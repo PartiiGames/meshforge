@@ -452,6 +452,26 @@ impl Session {
                         .hint("use fewer sections or fewer points per section"),
                 )
             }
+            c @ Command::Asset { .. } => {
+                let (kind, p) = super::asset_cmd::params_of(c)?;
+                let f = crate::ops::predict_asset_faces(kind, &p)?;
+                let (field, hint) = match kind {
+                    crate::ops::AssetKind::Barrel => ("segments", "lower segments or hoops"),
+                    crate::ops::AssetKind::Table
+                    | crate::ops::AssetKind::Stool
+                    | crate::ops::AssetKind::LampPost
+                    | crate::ops::AssetKind::PotionBottle
+                    | crate::ops::AssetKind::Sword
+                    | crate::ops::AssetKind::Shield => ("segments", "lower segments"),
+                    crate::ops::AssetKind::House => ("windows", "lower windows or floors"),
+                    crate::ops::AssetKind::Fence => ("pickets", "lower pickets or panels"),
+                    crate::ops::AssetKind::Staircase => ("steps", "lower steps"),
+                    crate::ops::AssetKind::Tree => ("crowns", "lower crowns"),
+                    crate::ops::AssetKind::Rock => ("pieces", "lower pieces"),
+                    _ => ("kind", "raise max_faces with set_limits"),
+                };
+                Some(Prediction::new_object(f).field(field).hint(hint))
+            }
             Command::Duplicate { object, .. } => {
                 let m = mesh(object)?;
                 Some(
@@ -802,6 +822,7 @@ impl Session {
             | Command::Pipe { .. }
             | Command::Revolve { .. }
             | Command::Loft { .. }
+            | Command::Asset { .. }
             | Command::Duplicate { .. }
             | Command::ImportGltf { .. }
             | Command::ImportObj { .. }
@@ -909,6 +930,7 @@ impl Session {
         let field = match cmd {
             Command::HairGenerate { density: Some(_), .. }
             | Command::HairInterpolate { density: Some(_), .. } => "density",
+            Command::HairCurl { .. } => "subdivision",
             _ => "count",
         };
         let err = |est: u64, limit: u64, kind: &str| CommandError::BudgetExceeded {
@@ -917,14 +939,18 @@ impl Session {
             limit,
             limit_kind: Some(kind.into()),
             field: Some(field.into()),
-            hint: "lower count, density or points (estimated_faces counts strand points here)".into(),
+            hint: match cmd {
+                Command::HairCurl { .. } => "lower subdivision (estimated_faces counts strand points here)",
+                _ => "lower count, density or points (estimated_faces counts strand points here)",
+            }
+            .into(),
         };
         if p > crate::strands::MAX_POINTS {
             return Err(err(p, crate::strands::MAX_POINTS, "hair_points"));
         }
-        // A stroke replaces its own object's points.
+        // A stroke or a curl replaces its own object's points.
         let replaced = match cmd {
-            Command::HairStroke { object, .. } => Some(object.as_str()),
+            Command::HairStroke { object, .. } | Command::HairCurl { object, .. } => Some(object.as_str()),
             _ => None,
         };
         let total = self

@@ -637,7 +637,7 @@ declare module "meshforge" {
     op: "query";
     /** Object name: that object's detail. Default: none (a scene table). */
     object?: string;
-    /** Scene table: "*" (every object, the default without object) or object names. One row per object {name, bbox [min,max], tris and shells (counts), volume, area, closed, valid (validate)}: include takes bbox, counts, volume, area, closed, validate (default ["bbox","closed"]). */
+    /** Scene table: "*" (every object, the default without object) or object names. One row per object {name, bbox [min,max], tris and shells (counts), volume, area, closed, valid (validate), tags {tag: faces}}: include takes bbox, counts, volume, area, closed, validate, tags (default ["bbox","closed"]). ["counts","tags"] checks every asset's parts in one call. */
     objects?: string | string[];
     /** What to report. Default ["counts","bbox","selection"] for one object, ["bbox","closed"] for a scene table; ["objects"] (no object) lists objects and skeletons. tags maps each face tag present to its face count; faces lists each face's tags. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes. closed alone adds only closed; valid is validate. */
     include?: Array<"counts" | "bbox" | "selection" | "faces" | "vertices" | "validate" | "valid" | "objects" | "modifiers" | "tags" | "volume" | "area" | "closed">;
@@ -1168,6 +1168,73 @@ declare module "meshforge" {
     /** Close both ends with flat polygons. Default true. */
     caps?: boolean;
   }
+  /** A whole prop in one call: closed parts on y = 0 filling size, metre UVs; tree, rock vary with seed. Facing: fence along x, bridge spans x, staircase rises to -z, sword/axe head up, shield faces +z. Part tags (new_tags; {"tag":"legs"}): chair seat/legs/backrest/arms, table tabletop/legs/apron, stool seat/legs/rungs, barrel body/lid/hoops, crate body/frame/braces, house walls/roof/door/windows/chimney, fence posts/rails/pickets, lamp_post base/pole/lamp/lamp_cap, staircase treads/stringers/posts/handrails, bridge planks/beams/posts/handrails, potion_bottle bottle/liquid/cork, sword blade/guard/grip/pommel, axe handle/head, shield board/boss/rim, tree trunk/branches/leaves, rock rocks.
+   *  @example {"kind":"house","op":"asset","size":[6,5.5,5],"windows":2} */
+  export interface AssetCommand {
+    op: "asset";
+    /** What to build. */
+    kind: "chair" | "table" | "stool" | "barrel" | "crate" | "house" | "fence" | "lamp_post" | "staircase" | "bridge" | "potion_bottle" | "sword" | "axe" | "shield" | "tree" | "rock";
+    /** Object name. Default: the kind, made unique. */
+    name?: string;
+    /** Overall [x, y, z] in metres, each 0.01..10000; largest / smallest at most 1000. Defaults: chair [0.45,0.9,0.5], table [1.6,0.75,0.9], stool [0.36,0.45,0.36], barrel [0.6,0.9,0.6], crate [0.6,0.6,0.6], house [6,h,5], fence [3,1,0.08], lamp_post [0.5,3,0.5], staircase [1,3,3.6], bridge [4,1.6,1.4], potion_bottle [0.1,0.18,0.1], sword [0.24,1,0.05], axe [0.3,0.75,0.05], shield [0.6,0.6,0.08], tree [2,4,2], rock [1,0.6,0.8]. */
+    size?: Vec3;
+    /** Where the base centre goes. Default [0,0,0]. */
+    center?: Vec3;
+    /** Turn about +Y, degrees. Default 0. */
+    rotate_deg?: number;
+    /** barrel, table, stool, lamp_post, potion_bottle, sword, shield: steps around round parts (other kinds have none and reject it). Default 32. Range >= 6, <= 128. */
+    segments?: number;
+    /** chair: seat top above the ground, 0.15..0.85 of the height. Default: half the height. */
+    seat_height?: number;
+    /** chair: backrest; false makes a stool whose height is the seat. Default true. */
+    back?: boolean;
+    /** chair: armrests (needs back). Default false. */
+    arms?: boolean;
+    /** table, stool, shield, tree: outline (round is oval when the sizes differ; heater: a pointed shield; cone: a pine). Defaults: table rect, stool round, shield round, tree round. */
+    shape?: "rect" | "round" | "heater" | "cone";
+    /** table: rails under a rect top. Default true. */
+    apron?: boolean;
+    /** barrel: metal hoops. Default 4. Range >= 0, <= 8. */
+    hoops?: number;
+    /** barrel: middle radius / end radius - 1. Default 0.15. Range >= 0, <= 0.5. */
+    bulge?: number;
+    /** crate: diagonal braces on the sides. Default true. */
+    braces?: boolean;
+    /** house: storeys (windows per floor). Default 1. Range >= 1, <= 4. */
+    floors?: number;
+    /** house: roof style. Default "gable". */
+    roof?: "gable" | "hip" | "flat";
+    /** house: front (+Z) door. Default true. */
+    door?: boolean;
+    /** house: windows per floor on the front and on the back. Default 2. Range >= 0, <= 8. */
+    windows?: number;
+    /** house: chimney. Default true. */
+    chimney?: boolean;
+    /** fence: panels between posts. Default 3. Range >= 1, <= 32. */
+    panels?: number;
+    /** fence: upright boards per panel (0: rails only). Default 4. Range >= 0, <= 16. */
+    pickets?: number;
+    /** potion_bottle: liquid level as a share of the body: 0 (empty) or 0.05..1. Default 0.7. Range >= 0, <= 1. */
+    fill?: number;
+    /** axe: a blade on both sides. Default false. */
+    double?: boolean;
+    /** stool: legs. Default 3. Range >= 3, <= 6. */
+    legs?: number;
+    /** stool: rungs between the legs. Default true. */
+    rungs?: boolean;
+    /** staircase: steps. Default: about 18 cm each. Range >= 2, <= 64. */
+    steps?: number;
+    /** staircase, bridge: handrails on both sides (part of the height: staircase 0.9 m, at most 30%; bridge 0.9 m, at most 45%). Default true. */
+    rails?: boolean;
+    /** bridge: the deck's rise to the middle as a share of its height (0: flat). Default 0.4. Range >= 0, <= 0.8. */
+    arch?: number;
+    /** tree: leaf clusters (round, each but the top one on a branch) or stacked cones (cone). Default 4. Range >= 1, <= 8. */
+    crowns?: number;
+    /** rock: stones (1: a boulder; more: a pile). Default 1. Range >= 1, <= 6. */
+    pieces?: number;
+    /** tree, rock: picks the variation; the same seed always builds the same mesh. Default 0. Range >= 0, <= 4294967295. */
+    seed?: number;
+  }
   /** Adds 3D text: the string extruded along Z into closed, manifold solids (front faces +Z, reading along +X, Y up), in the built-in blocky font (A-Z a-z 0-9 . , ! ? - + = : ; ' " / ( ) _) or a font from load_font, with an optional round or chamfered bevel. Faces are tagged front, back, side and bevel (select with {"tag":"front"}). Returns text {glyphs, lines, width, height, drawn (only when it differs from the text without spaces), missing, font, bevel, bevel_reduced}; with per_glyph the object names are in created_objects only.
    *  @example {"depth":0.1,"name":"sign","op":"create_text","size":0.5,"text":"OPEN"} */
   export interface CreateTextCommand {
@@ -1540,18 +1607,20 @@ declare module "meshforge" {
     /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
     vertex_group?: string;
   }
-  /** Straightens strands toward the line from the root to the tip (Blender's Straighten Hair Curves); lengths kept by default.
-   *  @example {"amount":0.5,"object":"hair","op":"hair_straighten"} */
+  /** Straightens strands (Blender's Straighten Hair Curves, matched as measured on 5.0.1): mode root pulls every point toward the root by amount x the shape profile, then restores segment lengths, so with shape 0 nothing changes and a shape straightens the tip part; mode line pulls toward the root-to-tip line.
+   *  @example {"amount":0.5,"object":"hair","op":"hair_straighten","shape":0.5} */
   export interface HairStraightenCommand {
     op: "hair_straighten";
     /** The hair object. */
     object: string;
-    /** 0 keeps the shape, 1 makes straight strands. Default 1. Range >= 0, <= 1. */
+    /** Blend; negative values push away. Default 1. Range >= -1, <= 1. */
     amount?: number;
-    /** Profile along the strand: 0 even, positive acts more near the root, negative near the tip. Default 0. Range >= -5, <= 5. */
+    /** Shape profile as in Blender's hair node groups: 0 even, 0.5 growing linearly from the root, 1 only at the tip; negative values reverse it. Default 0. Range >= -1, <= 1. */
     shape?: number;
     /** Restore every segment's length afterwards. Default true. */
     preserve_length?: boolean;
+    /** root: as Blender; line: toward the straight root-to-tip line. Default "root". */
+    mode?: "root" | "line";
     /** Only strands rooted on these faces of the surface. */
     faces?: number[];
     /** Only strands rooted on faces with this tag. */
@@ -1573,7 +1642,7 @@ declare module "meshforge" {
     guide_distance?: number;
     /** Pull at the tip. Default 1. Range >= 0, <= 1. */
     factor?: number;
-    /** Profile: the pull at arc fraction t is factor x t^(2^-shape). Default 0.5. Range >= -5, <= 5. */
+    /** Shape profile as in Blender's hair node groups: 0 even, 0.5 growing linearly from the root, 1 only at the tip; negative values reverse it. Default 0.5. Range >= -1, <= 1. */
     shape?: number;
     /** Spread kept at the tips (seeded per strand). Default 0. Range >= 0, <= 1000000000. */
     tip_spread?: number;
@@ -1590,15 +1659,15 @@ declare module "meshforge" {
     /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
     vertex_group?: string;
   }
-  /** Random offsets growing toward the tips (Blender's Frizz Hair Curves), seeded; cumulative makes wandering strands.
+  /** Random offsets along the strands (Blender's Frizz Hair Curves, matched to its measured statistics), seeded; cumulative makes wandering strands (offsets add up point by point, so strands with more points wander further, as in Blender).
    *  @example {"distance":0.004,"object":"hair","op":"hair_frizz","seed":2} */
   export interface HairFrizzCommand {
     op: "hair_frizz";
     /** The hair object. */
     object: string;
-    /** Offset at the tip. Default 0.01. Range >= 0, <= 1000000000. */
+    /** Size of the random offsets. Default 0.01. Range >= 0, <= 1000000000. */
     distance?: number;
-    /** Profile along the strand. Default 0.5. Range >= -5, <= 5. */
+    /** Shape profile as in Blender's hair node groups: 0 even, 0.5 growing linearly from the root, 1 only at the tip; negative values reverse it. Default 0.5. Range >= -1, <= 1. */
     shape?: number;
     /** Accumulate offsets along the strand. Default true. */
     cumulative?: boolean;
@@ -1615,24 +1684,32 @@ declare module "meshforge" {
     /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
     vertex_group?: string;
   }
-  /** Coils strands into helices around their own centre line (Blender's Curl Hair Curves), from start along the strand, each strand with a seeded phase.
-   *  @example {"frequency":40,"object":"hair","op":"hair_curl","preserve_length":true,"radius":0.006} */
+  /** Coils strands into helices (Blender's Curl Hair Curves, matched as measured on 5.0.1): strands are subdivided, then each coils around its own line, or with guide_distance around its guide's line (strands of a guide share its coil), the radius ramping up over start, each strand with a seeded phase.
+   *  @example {"frequency":10,"object":"hair","op":"hair_curl","radius":0.006,"subdivision":1} */
   export interface HairCurlCommand {
     op: "hair_curl";
     /** The hair object. */
     object: string;
     /** Helix radius. Default 0.01. Range >= 0, <= 1000000000. */
     radius?: number;
-    /** Turns per unit of strand length. Default 20. Range >= -1000000, <= 1000000. */
+    /** Blender's Frequency: 3 x frequency turns per unit of strand length. Default 10. Range >= -1000000, <= 1000000. */
     frequency?: number;
-    /** Arc fraction where curling starts (fades in over a tenth). Default 0.1. Range >= 0, <= 1. */
+    /** Arc fraction where the coil reaches its full radius. Default 0.1. Range >= 0, <= 1. */
     start?: number;
-    /** Random phase per strand, fraction of a turn. Default 1. Range >= 0, <= 1. */
-    random_phase?: number;
-    /** Seed of the phase. Default 0. Range >= 0, <= 4294967295. */
+    /** Strength. Default 1. Range >= 0, <= 1. */
+    factor?: number;
+    /** Radius multiplier at the root end. Default 1. Range >= -1000, <= 1000. */
+    factor_start?: number;
+    /** Radius multiplier at the tip end. Default 1. Range >= -1000, <= 1000. */
+    factor_end?: number;
+    /** Points inserted in every segment first; a strand of m points gets (m - 1) x (subdivision + 1) + 1, at most 1024. Default 1. Range >= 0, <= 64. */
+    subdivision?: number;
+    /** Guides at least this far apart; every strand coils around its guide's line. Default: each strand its own guide. Range > 0. */
+    guide_distance?: number;
+    /** Random phase per strand, fraction of a turn. Default 0.25. Range >= 0, <= 1. */
+    random_offset?: number;
+    /** Seed. Default 0. Range >= 0, <= 4294967295. */
     seed?: number;
-    /** Restore every segment's length afterwards. Default false. */
-    preserve_length?: boolean;
     /** Only strands rooted on these faces of the surface. */
     faces?: number[];
     /** Only strands rooted on faces with this tag. */
@@ -1656,7 +1733,7 @@ declare module "meshforge" {
     amount?: number;
     /** Lift off the surface. Default 0.2. Range >= 0, <= 1. */
     lift?: number;
-    /** Profile along the strand. Default 0. Range >= -5, <= 5. */
+    /** Shape profile as in Blender's hair node groups: 0 even, 0.5 growing linearly from the root, 1 only at the tip; negative values reverse it. Default 0. Range >= -1, <= 1. */
     shape?: number;
     /** Only strands rooted on these faces of the surface. */
     faces?: number[];
@@ -1700,14 +1777,14 @@ declare module "meshforge" {
     /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
     vertex_group?: string;
   }
-  /** One brush stroke on a hair object, the headless counterpart of Blender's curves sculpt brushes: a polyline of points on the surface with a radius and falloff; each strand's strength comes from its root's distance to the line. Brushes: comb (lay along the stroke), grow_shrink (scale lengths by factor), cut (to length), pinch (tips toward the line), puff (raise toward the normal), smooth, delete, add (count new strands shaped from their neighbours), density (thin or fill toward a density). Deterministic; one undo step. Returns hair and stroke {touched, added, removed}.
+  /** One brush stroke on a hair object (Blender's curves sculpt brushes, headless): a polyline on the surface with a radius and falloff; each strand's strength comes from its root's distance to it. Brushes: comb, snake_hook, grow_shrink, cut, pinch, puff, smooth, slide, delete, add, density, select. Deterministic; one undo step. Returns hair and stroke {touched, added, removed}.
    *  @example {"brush":"comb","object":"hair","op":"hair_stroke","points":[[0,0.1,0.05],[0,0,0.1]],"radius":0.04} */
   export interface HairStrokeCommand {
     op: "hair_stroke";
     /** The hair object. */
     object: string;
-    /** The brush. */
-    brush: "comb" | "grow_shrink" | "cut" | "pinch" | "puff" | "smooth" | "delete" | "add" | "density";
+    /** The brush: comb (lay along the stroke), snake_hook (drag strand points along the path), slide (move roots along the surface by the stroke's last minus first point), grow_shrink (scale lengths by factor), cut (to length), pinch (tips toward the line), puff (raise toward the normal), smooth, delete, add (count new strands shaped from their neighbours), density (thin or fill toward a density), select (paint the surface vertex group paint_group toward value; other brushes and hair ops then take it as vertex_group, like Blender's selection). */
+    brush: "comb" | "snake_hook" | "grow_shrink" | "cut" | "pinch" | "puff" | "smooth" | "slide" | "delete" | "add" | "density" | "select";
     /** The stroke line [[x,y,z],...] on or near the surface (1+ points; one is a dab; at most 4096). */
     points?: Vec3[];
     /** Instead of points: [{face, weights}] points on the surface mesh (weights per face corner). */
@@ -1734,6 +1811,18 @@ declare module "meshforge" {
     density?: number;
     /** add, density: seed. Default 0. Range >= 0, <= 4294967295. */
     seed?: number;
+    /** select: the surface's vertex group to paint (vertex float layer; created at 0 when missing; required). */
+    paint_group?: string;
+    /** select: the weight painted toward (0 deselects). Default 1. Range >= 0, <= 1. */
+    value?: number;
+    /** Only strands rooted on these faces of the surface (not select). */
+    faces?: number[];
+    /** Only strands rooted on faces with this tag (not select). */
+    tag?: string;
+    /** Only strands rooted on the surface's selected faces (not select). Default false. */
+    selected?: boolean;
+    /** Strength per strand from a vertex group of the surface at the root, e.g. one painted with select (not select). */
+    vertex_group?: string;
   }
   /** Builds game hair cards from a hair object: the strands are clustered into card strips that follow each clump, at several levels of detail (one mesh object per level, <name>_lod0 finest; coarser levels are merges of finer cards). Each card has atlas UVs (uv0: one cell of atlas_grid per texture variant, root at the top of the cell, tip at the bottom), normals facing away from the surface and tangents along +u (the strand runs along the bitangent, for anisotropic hair shading). Render double-sided with an alpha texture. Returns hair_cards (objects, cards and triangles per level).
    *  @example {"cards":[600,200,60],"object":"hair","op":"hair_cards"} */
@@ -1805,6 +1894,7 @@ declare module "meshforge" {
     | PipeCommand
     | RevolveCommand
     | LoftCommand
+    | AssetCommand
     | CreateTextCommand
     | LoadFontCommand
     | LoadImageCommand

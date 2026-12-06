@@ -34,15 +34,15 @@ impl PngColor {
 
 /// Why an image could not be encoded.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PngError(pub String);
+pub struct PngEncodeError(pub String);
 
-impl std::fmt::Display for PngError {
+impl std::fmt::Display for PngEncodeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "png: {}", self.0)
     }
 }
 
-impl std::error::Error for PngError {}
+impl std::error::Error for PngEncodeError {}
 
 fn crc32(data: &[&[u8]]) -> u32 {
     let mut table = [0u32; 256];
@@ -103,16 +103,16 @@ fn zlib(raw: &[u8]) -> Vec<u8> {
 }
 
 /// Encodes `data` (`width * height` pixels, rows top to bottom) as PNG.
-pub fn encode(width: u32, height: u32, color: PngColor, data: &[u8]) -> Result<Vec<u8>, PngError> {
+pub fn encode(width: u32, height: u32, color: PngColor, data: &[u8]) -> Result<Vec<u8>, PngEncodeError> {
     if width == 0 || height == 0 || width > 1 << 16 || height > 1 << 16 {
-        return Err(PngError(format!(
+        return Err(PngEncodeError(format!(
             "size {width}x{height} out of range 1..=65536"
         )));
     }
     let ch = color.channels();
     let row = width as usize * ch;
     if data.len() != row * height as usize {
-        return Err(PngError(format!(
+        return Err(PngEncodeError(format!(
             "{} bytes for {width}x{height}x{ch}",
             data.len()
         )));

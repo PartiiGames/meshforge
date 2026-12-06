@@ -35,9 +35,9 @@ COMBOS=(
   "weights-set|gltf,weights"
   "command-lite|command,weights"
   "weights-lod|gltf,weights,decimate"
-  "default|gltf,command,weights,uv,boolean,bevel,modifiers,decimate,ttf"
-  "default+rayon|gltf,command,weights,uv,boolean,bevel,modifiers,decimate,ttf,rayon"
-  "all|gltf,command,weights,uv,boolean,bevel,modifiers,decimate,ttf,face,hair,png,rayon"
+  "default|gltf,command,weights,uv,boolean,bevel,modifiers,decimate,ttf,png"
+  "default+rayon|gltf,command,weights,uv,boolean,bevel,modifiers,decimate,ttf,png,rayon"
+  "all|gltf,command,weights,uv,boolean,bevel,modifiers,decimate,ttf,png,face,hair,rayon"
 )
 
 PASSED=()

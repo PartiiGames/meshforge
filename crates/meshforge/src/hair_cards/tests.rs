@@ -347,22 +347,22 @@ fn bake_maps() {
     let t = bake::bake(s, &colors, &h, o.atlas_grid, &bo);
     assert_eq!(t.alpha.len(), 512 * 256);
     if let Ok(dir) = std::env::var("HAIR_CARDS_DUMP") {
-        let png = crate::io::png::encode(
+        let png = crate::io::png_encode::encode(
             t.width,
             t.height,
-            crate::io::png::PngColor::Rgba,
+            crate::io::png_encode::PngColor::Rgba,
             &t.base_color_rgba().concat(),
         )
         .unwrap();
         std::fs::write(format!("{dir}/bake_color.png"), png).unwrap();
         let png =
-            crate::io::png::encode(t.width, t.height, crate::io::png::PngColor::Gray, &t.alpha)
+            crate::io::png_encode::encode(t.width, t.height, crate::io::png_encode::PngColor::Gray, &t.alpha)
                 .unwrap();
         std::fs::write(format!("{dir}/bake_alpha.png"), png).unwrap();
-        let png = crate::io::png::encode(
+        let png = crate::io::png_encode::encode(
             t.width,
             t.height,
-            crate::io::png::PngColor::Rgba,
+            crate::io::png_encode::PngColor::Rgba,
             &t.data_rgba().concat(),
         )
         .unwrap();
@@ -429,11 +429,11 @@ fn bake_maps() {
     assert!(sil.mean_coverage > 0.5, "{sil:?}");
     // PNGs.
     for (img, ch) in [
-        (t.base_color_rgba().concat(), crate::io::png::PngColor::Rgba),
-        (t.data_rgba().concat(), crate::io::png::PngColor::Rgba),
-        (t.alpha.clone(), crate::io::png::PngColor::Gray),
+        (t.base_color_rgba().concat(), crate::io::png_encode::PngColor::Rgba),
+        (t.data_rgba().concat(), crate::io::png_encode::PngColor::Rgba),
+        (t.alpha.clone(), crate::io::png_encode::PngColor::Gray),
     ] {
-        let png = crate::io::png::encode(t.width, t.height, ch, &img).unwrap();
+        let png = crate::io::png_encode::encode(t.width, t.height, ch, &img).unwrap();
         assert_eq!(&png[1..4], b"PNG");
     }
 }

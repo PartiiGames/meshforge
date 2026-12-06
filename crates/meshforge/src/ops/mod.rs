@@ -30,6 +30,7 @@
 //! including the non-manifold-repaired output of the builders, and leave a
 //! mesh that validates.
 
+pub mod asset;
 #[cfg(feature = "bevel")]
 pub(crate) mod bevel;
 #[cfg(feature = "boolean")]
@@ -61,6 +62,10 @@ pub mod sweep;
 pub(crate) mod util;
 mod vertex_color;
 
+pub use asset::{
+    asset, predict_asset_faces, AssetKind, AssetMaterial, AssetOutput, AssetParams, AssetShape,
+    RoofStyle,
+};
 #[cfg(feature = "bevel")]
 pub use bevel::{
     bevel_edges, bevel_vertices, edges_by_angle, predict_bevel_edge_faces,

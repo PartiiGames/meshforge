@@ -118,20 +118,43 @@ pub fn read_file(path: &str) -> CliResult<Vec<u8>> {
     })
 }
 
-/// Reads a file of at most `max` bytes: the size is checked before reading,
-/// so a huge file is refused without loading it (fonts, images).
+/// Reads a file of at most `max` bytes (fonts, images). The size is checked
+/// before reading, and the read itself stops after `max + 1` bytes, so a
+/// device or pipe that reports size 0 (`/dev/zero`) cannot be read without
+/// bound.
 pub fn read_file_max(path: &str, max: u64) -> CliResult<Vec<u8>> {
+    use std::io::Read;
+    let too_big = |n: u64| {
+        CliError::io(format!(
+            "'{path}' is {}{} MB; at most {} MB is accepted",
+            if n > max { "over " } else { "" },
+            n >> 20,
+            max >> 20
+        ))
+        .hint("use a smaller file")
+    };
     if let Ok(m) = std::fs::metadata(path) {
         if m.len() > max {
-            return Err(CliError::io(format!(
-                "'{path}' is {} MB; at most {} MB is accepted",
-                m.len() >> 20,
-                max >> 20
-            ))
-            .hint("use a smaller file"));
+            return Err(too_big(m.len()));
         }
     }
-    read_file(path)
+    let io_err = |e: std::io::Error| {
+        let hint = match e.kind() {
+            std::io::ErrorKind::NotFound => {
+                "check the path (relative paths are resolved from the current directory)"
+            }
+            std::io::ErrorKind::PermissionDenied => "check the file permissions",
+            _ => "check that the path is a readable file",
+        };
+        CliError::io(format!("cannot read '{path}': {e}")).hint(hint)
+    };
+    let f = std::fs::File::open(path).map_err(io_err)?;
+    let mut out = Vec::new();
+    f.take(max + 1).read_to_end(&mut out).map_err(io_err)?;
+    if out.len() as u64 > max {
+        return Err(too_big(out.len() as u64));
+    }
+    Ok(out)
 }
 
 /// Writes a file, creating missing parent directories (reported on stderr).
@@ -164,4 +187,25 @@ pub fn write_file_with<T>(
             CliError::io(format!("cannot write '{path}': {e}"))
                 .hint("check that the path is not a directory and is writable")
         })
+}
+
+#[cfg(test)]
+mod read_max_tests {
+    use super::read_file_max;
+
+    #[test]
+    fn size_limit_holds_for_devices_and_files() {
+        // /dev/zero reports size 0: the bounded read must stop it.
+        if std::path::Path::new("/dev/zero").exists() {
+            assert!(read_file_max("/dev/zero", 1024).is_err());
+        }
+        let dir = std::env::temp_dir().join(format!("mf-readmax-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("f.bin");
+        std::fs::write(&p, vec![7u8; 100]).unwrap();
+        let ps = p.to_str().unwrap();
+        assert_eq!(read_file_max(ps, 100).unwrap().len(), 100);
+        assert!(read_file_max(ps, 99).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

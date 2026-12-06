@@ -224,7 +224,7 @@ fn finite(field: &str, x: f32) -> Result<f32, CommandError> {
 }
 
 impl Session {
-    fn materials_snapshot(&self, tx: &mut Vec<Saved>) {
+    pub(super) fn materials_snapshot(&self, tx: &mut Vec<Saved>) {
         tx.push(Saved::Materials(self.materials.clone()));
     }
 

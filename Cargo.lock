@@ -831,6 +831,7 @@ dependencies = [
  "image-webp",
  "meshforge",
  "miniz_oxide",
+ "rayon",
  "serde_json",
 ]
 

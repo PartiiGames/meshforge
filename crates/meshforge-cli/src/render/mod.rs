@@ -17,6 +17,8 @@ mod font;
 pub mod png;
 mod raster;
 mod rig;
+mod hair_preview;
+pub mod strands;
 pub mod uv;
 
 use crate::apidoc::nearest;
@@ -423,6 +425,8 @@ struct Item {
     sel_verts: Vec<u32>,
     /// `--skeleton`: bones and joints drawn over the mesh.
     rig: rig::Overlay,
+    /// A hair object's strands (its mesh is empty).
+    hair: Option<hair_preview::HairItem>,
 }
 
 pub struct Png {
@@ -508,6 +512,22 @@ fn items(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult
             return Err(CliError::usage(format!("no object named '{n}'"))
                 .hint(format!("objects in the file: {}", avail.join(", "))));
         };
+        if let Some(h) = &o.hair {
+            out.push(Item {
+                pos: Vec::new(),
+                nrm: Vec::new(),
+                tris: Vec::new(),
+                tri_sel: Vec::new(),
+                tri_color: Vec::new(),
+                tri_alpha: Vec::new(),
+                nbr: Vec::new(),
+                edges: Vec::new(),
+                sel_verts: Vec::new(),
+                rig: rig::Overlay::default(),
+                hair: Some(hair_preview::HairItem::from_curves(&h.curves)),
+            });
+            continue;
+        }
         // What export writes: the modifier stack evaluated (unless --cage),
         // in the object's pose (`pose`). Selection ids name cage elements,
         // so they are only highlighted when the drawn mesh is the cage.
@@ -613,6 +633,7 @@ fn items(session: &Session, names: &[String], opts: &RenderOptions) -> CliResult
             edges,
             sel_verts,
             rig,
+            hair: None,
         });
     }
     // Skeletons no drawn object is bound to ride on the first item.
@@ -698,7 +719,8 @@ fn render_view(
                 used[i as usize] = true;
             }
         }
-        for (p, _) in it.pos.iter().zip(&used).filter(|(_, &u)| u) {
+        let hair_pts = it.hair.as_ref().map_or(&[][..], |h| &h.pos[..]);
+        for p in it.pos.iter().zip(&used).filter(|(_, &u)| u).map(|(p, _)| p).chain(hair_pts) {
             let q = [dot(*p, r), dot(*p, u), dot(*p, bk)];
             for k in 0..3 {
                 lo[k] = lo[k].min(q[k]);
@@ -929,6 +951,13 @@ fn render_view(
         }
         st
     };
+    let hair: Vec<&hair_preview::HairItem> = items.iter().filter_map(|it| it.hair.as_ref()).collect();
+    if !hair.is_empty() {
+        let meshes: Vec<hair_preview::MeshRef> =
+            items.iter().filter(|it| !it.tris.is_empty()).map(|it| (&it.pos[..], &it.tris[..])).collect();
+        let frame = hair_preview::Frame { basis: (r, u, bk), center: [cx, cy], scale: s, z_front: hi[2], ext };
+        hair_preview::overlay(&mut cv, &hair, &meshes, &frame);
+    }
     for &it in items {
         let sv: Vec<Sv> = it.pos.iter().map(|&p| project(p, 1.0)).collect();
         for e in &it.edges {
@@ -1224,7 +1253,7 @@ pub fn render_session(session: &Session, names: &[String], opts: &RenderOptions)
     }
     let items = items(session, names, opts)?;
     let triangles: usize = items.iter().map(|i| i.tris.len()).sum();
-    if triangles == 0 {
+    if triangles == 0 && items.iter().all(|i| i.hair.is_none()) {
         return Err(CliError::command("empty", "nothing to render: the objects have no faces")
             .hint("check the file with 'meshforge info'; render-preview draws faces, not points or lines"));
     }
@@ -1326,6 +1355,30 @@ mod tests {
     fn px(cv: &Canvas, x: usize, y: usize) -> [u8; 3] {
         let i = (y * cv.w + x) * 3;
         [cv.rgb[i], cv.rgb[i + 1], cv.rgb[i + 2]]
+    }
+
+    #[test]
+    fn hair_objects_draw_over_the_tile() {
+        let s = session(json!([
+            {"op":"create_primitive","kind":"uv_sphere","name":"ball","radius":0.5,"segments":24,"rings":12},
+            {"op":"hair_generate","object":"ball","name":"fur","count":3000,"length":0.15,"points":6,"seed":3}
+        ]));
+        let bald = session(json!([
+            {"op":"create_primitive","kind":"uv_sphere","name":"ball","radius":0.5,"segments":24,"rings":12}
+        ]));
+        let a = tile(&s, View::Front, false);
+        let b = tile(&bald, View::Front, false);
+        // Deterministic.
+        assert_eq!(a.rgb, tile(&s, View::Front, false).rgb);
+        // Hair around the silhouette: the furry tile differs from the bald
+        // one along a row through the centre, outside the ball.
+        let y = a.h / 2;
+        let changed = (0..a.w).filter(|&x| px(&a, x, y) != px(&b, x, y)).count();
+        assert!(changed > a.w / 8, "{changed}");
+        // A hair object alone still renders (no faces needed).
+        let mut opts = RenderOptions::default_preview();
+        opts.size = 64;
+        assert!(render_session(&s, &["fur".to_string()], &opts).is_ok());
     }
 
     #[test]

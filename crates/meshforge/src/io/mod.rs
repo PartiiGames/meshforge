@@ -13,5 +13,5 @@ pub mod image;
 #[cfg(feature = "gltf")]
 mod meshopt;
 pub mod obj;
-pub mod png;
+pub mod png_encode;
 pub mod stl;

@@ -159,19 +159,26 @@ opting out; the Rust and JS `Session` APIs stay full by default). Then:
 * the reply ends with **one summary per object** the command or batch
   changed, as it is afterwards: `"objects":[{"name","tris","shells",
   "boundary_loops","bbox":[min,max]}]` (of what export writes, so with
-  modifiers evaluated), or `{"name","deleted":true}`. An object whose mesh
+  modifiers evaluated; the CLI lists `boundary_loops` only when it is
+  above 0, that is for an open object: absent = closed), or `{"name","deleted":true}`. An object whose mesh
   and modifiers did not change (a `query`, a `select`, a `tag`) is left
   out; one made and deleted in the same call is listed as deleted only
   when a command gave it its `"name"`; with nothing changed there is no
   `objects`. Then `redo` when there are steps to redo. The undo depth is
   not in brief replies (full results carry `history`);
 * **floats are rounded**: 5 significant digits on a line (`0.96282`), 7 in
-  a `query` payload; a box (`bbox`, or `min` / `max`) is rounded outwards
-  (min down, max up) to the digits of its own extent, so a 1.2 m part at
+  a `query` payload; a box (`bbox`, `cage_bbox`, `bind_bbox`, or `min` /
+  `max`) is rounded outwards (min down, max up) to 5 digits of its own
+  extent, in a `query` payload too (so a query box reads like the
+  `objects` summary's, without `f32` noise such as `0.8999998`; a query
+  box's `center` and `size` get the same decimal places): a 1.2 m part at
   x = 12345 reads `12345.0727..12346.2671`; a value is written as an
   integer only when it is whole; a component of a named vector
   (`position`, `normal`, `centroid`, `center`, `size`, `min`, `max`,
   `bbox`, `points`) under 1e-6 reads `0`. Full results keep every digit.
+  Because a brief box keeps 5 digits of its own size, a gap or overlap
+  smaller than that (a 2 m part's 0.1 mm contact) does not show in it:
+  measure contacts with `check_contacts`, or ask `"reply":"full"` / `--full`.
 
 Id lists, counts and selections are left out: chain with selections (an
 edit selects its result) or `query` when you need them. A **failed
@@ -207,7 +214,7 @@ Brief replies stay small however long the batch:
 {"op":"create_primitive","kind":"cube","name":"probe","reply":"brief"}
 ```
 
-Reply: `{"ok":true,"result":{"op":"create_primitive","object":"probe","ok":true,"new":["probe"]},"objects":[{"name":"probe","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}`
+Reply (library `Session`): `{"ok":true,"result":{"op":"create_primitive","object":"probe","ok":true,"new":["probe"]},"objects":[{"name":"probe","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}`
 
 A batch (a single command keeps its line):
 
@@ -219,12 +226,27 @@ A batch (a single command keeps its line):
 ]
 ```
 
-Reply (the CLI's default): `{"ok":true,"results":[{"op":"select","object":"step_demo","ok":true,"selected":{"faces":1},"index":1}],"applied":3,"objects":[{"name":"step_demo","tris":20,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,1,0.5]]}]}`
+Reply (the CLI's default): `{"ok":true,"results":[{"op":"select","object":"step_demo","ok":true,"selected":{"faces":1},"index":1}],"applied":3,"objects":[{"name":"step_demo","tris":20,"shells":1,"bbox":[[-0.5,-0.5,-0.5],[0.5,1,0.5]]}]}`
+
+The CLI's brief reply is leaner than the library's: it leaves out an
+empty `results` list, and an object summary lists `boundary_loops` only
+for an open object (absent = closed). The library's brief reply above
+would also carry `"boundary_loops":0`. When the call ran a scene-wide
+`query` (`"objects":"*"` or a list of names), the CLI does not describe
+an object twice: its summary entry drops each field the object's
+`query.scene` row already gives with the same value (`bbox`, `tris`,
+`shells`), an entry left with only its name is dropped, and `objects` is
+left out when no entry remains. So a batch that ends with
+`{"op":"query","objects":"*","include":["counts","bbox","closed"]}` replies
+with the table alone; a field that changed after the query stays in the
+summary. `--full` keeps everything.
 
 A 10-command chair batch (seat, bevel, four legs, back, join) replies in
-4,663 bytes in full and 330 bytes brief (about 1,170 vs 80 tokens,
-estimated as bytes / 4): every line only echoed its command, so the reply
-is `applied`, an empty `results` and the summary.
+4,663 bytes in full and 330 bytes brief in the library (about 1,170 vs
+80 tokens, estimated as bytes / 4): every line only echoed its command,
+so the library's brief reply is `applied`, an empty `results` and the
+summary; the CLI's reply leaves out the empty `results` and the closed
+objects' `boundary_loops` too, so it is only `applied` and the summary.
 
 ## Commands
 
@@ -874,9 +896,11 @@ the selection, else everything, up to `limit` (256).
 names), `query` returns one row per object in `query.scene`: `name` and
 what `include` asks for, of what export writes: `bbox` as `[min, max]`,
 `counts` as `tris` and `shells`, `volume` (when closed), `area`, `closed`,
-`validate` as `valid`. The default is `["bbox","closed"]`; `selection`,
-`faces`, `vertices`, `modifiers` and `tags` need one object. One call
-checks a whole build. A brief reply rounds the rows like any query and
+`validate` as `valid`, `tags` as each face tag on the object and its face
+count (`{}` when it has none). The default is `["bbox","closed"]`;
+`selection`, `faces`, `vertices` and `modifiers` need one object. One call
+checks a whole build: `["counts","tags"]` lists every asset's parts
+(`shells`) and part tags. A brief reply rounds the rows like any query and
 keeps the first 32 (then `brief_truncated`). Skeletons have no rows (a
 session holding only skeletons gets an empty `scene`): `["objects"]`
 without an object lists the objects and skeletons (counts, selection
@@ -892,6 +916,12 @@ size).
 
 Result for a 2 m cube and an open grid:
 `"query":{"scene":[{"name":"box","volume":8,"area":24,"closed":true},{"name":"sheet","area":1,"closed":false}]}`.
+
+```json
+{"op":"query","objects":"*","include":["counts","tags"]}
+```
+
+Result for a default chair and table: `"query":{"scene":[{"name":"chair","tris":72,"shells":6,"tags":{"backrest":6,"legs":24,"seat":6}},{"name":"table","tris":108,"shells":9,"tags":{"apron":24,"legs":24,"tabletop":6}}]}`.
 
 ```json
 {"op":"query","object":"chest","include":["modifiers"]}
@@ -1618,6 +1648,101 @@ points, a repeated point, or no area (`sections[k].points`); a scale of 0
 the wrong shape is a `parse` error naming it (`sections[2].offset`: offset
 takes 3 numbers `[x, y, z]`, not `[x, z]`); its hint shows a correct section.
 
+### asset
+
+Builds a whole game prop in one call from a few parameters: `chair`,
+`table`, `stool`, `barrel`, `crate`, `house`, `fence`, `lamp_post`,
+`staircase`, `bridge`, `potion_bottle`, `sword`, `axe`, `shield`, `tree`
+or `rock`. The asset fills `size` (`[x, y, z]` in metres; round parts fit inside it),
+stands on y = 0 with its base centre at `center` (default origin), and is
+turned by `rotate_deg` about +Y. It is one object made of separate closed
+parts (never welded; parts touch or overlap, and no two share a vertex),
+with UVs in metres (box projection on flat parts, cylindrical on round
+ones: one UV unit is one metre, for tiling textures) and materials. Each
+part's faces carry a tag, listed in `new_tags`, so a follow-up edit
+selects a part with `{"tag":"legs"}`. An existing session material of the
+same name is reused as it is: `set_material` `wood` once and every later
+asset uses it. Kind-specific fields on another kind are errors (`field`
+names the field; the message lists what the kind takes). Deterministic;
+the face count is checked against the budget first. To check every part
+of a scene in one call: `{"op":"query","objects":"*","include":["counts","tags"]}`.
+
+| kind | default size | fields | tags (materials) |
+|---|---|---|---|
+| `chair` | [0.45, 0.9, 0.5] | `seat_height` (half the height; 0.15..0.85 of it), `back` (true; false: a stool, height = seat), `arms` (false; needs back) | `seat`, `legs` (rear legs run up as back posts), `backrest`, `arms` (wood) |
+| `table` | [1.6, 0.75, 0.9] | `shape` rect / round (oval when x != z), `apron` (true; rect only), `segments` (32) | `tabletop`, `legs`, `apron` (wood) |
+| `stool` | [0.36, 0.45, 0.36] | `shape` round / rect (round), `legs` 3..=6 (3), `rungs` (true), `segments` (32) | `seat`, `legs`, `rungs` (wood) |
+| `barrel` | [0.6, 0.9, 0.6] | `hoops` 0..=8 (4), `bulge` 0..=0.5 (0.15: middle radius / end radius - 1), `segments` (32) | `body`, `lid` (the top cap, also `body`), `hoops` (wood, metal) |
+| `crate` | [0.6, 0.6, 0.6] | `braces` (true) | `body`, `frame`, `braces` (wood, wood_dark) |
+| `house` | [6, h, 5]: without `size` the height h follows `floors` and the roof; a given `size` needs all three | `floors` 1..=4 (1), `roof` gable / hip / flat (gable), `door` (true, on +Z), `windows` 0..=8 per floor on the front and on the back (2), `chimney` (true) | `walls`, `roof`, `door`, `windows`, `chimney` (wall, roof, wood, glass, stone) |
+| `fence` | [3, 1, 0.08], along x | `panels` 1..=32 (3), `pickets` 0..=16 per panel (4; 0: rails only) | `posts`, `rails` (two per panel), `pickets` (wood) |
+| `lamp_post` | [0.5, 3, 0.5] | `segments` (32) | `base`, `pole`, `lamp`, `lamp_cap` (metal, lamp_light: emissive) |
+| `staircase` | [1, 3, 3.6], rising towards -Z | `steps` 2..=64 (about 18 cm each), `rails` (true) | `treads`, `stringers`, `posts`, `handrails` (wood, wood_dark) |
+| `bridge` | [4, 1.6, 1.4], spanning x | `rails` (true), `arch` 0..=0.8 (0.4; 0: flat) | `planks`, `beams`, `posts` (corner legs, and rail posts), `handrails` (wood, wood_dark) |
+| `potion_bottle` | [0.1, 0.18, 0.1] | `fill` 0 or 0.05..=1 (0.7; 0: empty), `segments` (32) | `bottle`, `liquid`, `cork` (bottle_glass: alpha 0.35, potion: emissive, cork) |
+| `sword` | [0.24, 1, 0.05]: guard width, length, thickness | `segments` (32) | `blade`, `guard`, `grip`, `pommel` (metal, leather) |
+| `axe` | [0.3, 0.75, 0.05]: head width, length, thickness | `double` (false: butt at -X, edge at +X) | `handle`, `head` (wood, metal) |
+| `shield` | [0.6, 0.6, 0.08], facing +Z | `shape` round / heater / rect (round; round is oval when x != y), `segments` (32) | `board`, `boss`, `rim` (round only) (wood, metal) |
+| `tree` | [2, 4, 2] | `shape` round / cone (round: leafy; cone: pine), `crowns` 1..=8 (4: leaf clusters, or cones), `seed` (0) | `trunk`, `branches` (round, one per side crown), `leaves` (bark, leaves) |
+| `rock` | [1, 0.6, 0.8] | `pieces` 1..=6 (1: a boulder; more: a pile), `seed` (0) | `rocks` (stone) |
+
+House: without `size`'s height it is 2.7 m per floor plus the roof (and
+chimney); with it, the roof takes 15-50% of the height below the chimney
+top and the floors share the walls. Windows too wide for their wall are
+narrowed (a warning says so); if they cannot fit, `windows` is the error.
+
+Sword and axe stand on their pommel / handle end with the head up; lay
+one down with `transform` (`"rotate_deg":[0,0,90]`). With `rails` the
+staircase's and the bridge's heights include the handrails (staircase 0.9
+m, at most 30% of the height; bridge 0.9 m, at most 45%). A bridge stands
+on its four corner legs; its deck rises by `arch` of its height to the
+middle.
+
+Tree and rock are low-poly (8-sided trunk, faceted crowns and stones) and
+vary with `seed`: the same seed always builds the same mesh on a given
+platform (like every round part, they use `f32` sine and cosine, which
+may differ in the last bit between platforms), a different one another
+shape with the same parts, filling the same size. Scatter a
+forest by giving each tree its own `seed` and `center`.
+
+```json
+{"op":"asset","kind":"chair","seat_height":0.45}
+```
+
+```json
+{"op":"asset","kind":"house","size":[6,5.5,5],"roof":"hip","windows":2,"center":[4,0,0]}
+```
+
+```json
+{"op":"asset","kind":"fence","size":[6,1.1,0.1],"panels":4,"pickets":6}
+```
+
+```json
+{"op":"asset","kind":"shield","shape":"heater","size":[0.5,0.7,0.08]}
+```
+
+```json
+{"op":"asset","kind":"tree","shape":"cone","seed":7,"center":[3,0,-2]}
+```
+
+Result: `new_tags` lists the part tags in build order (`["seat","legs","backrest"]`;
+none is a built-in tag name, so `mirror` and edits leave them alone). A
+brief reply keeps the line (with `new_tags`, which the next edit selects
+by) and the object summary, whose `shells` counts the parts.
+
+Errors (`invalid_argument`, `field` names it): a field the kind does not
+take; a size component outside 0.01..10000 (`size[1]`); a largest size
+more than 1000 times the smallest (`size`); a `center` component that is
+not finite or beyond half the coordinate limit (`center[0]`); a
+`rotate_deg` that is not finite or beyond ±36000; a seat height outside
+0.15..0.85 of the height, or any `seat_height` with `back` false (the
+seat is then the top: set `size`'s y); `arms` without `back`; `apron` on a
+round table; a `shape` the kind does not have (heater on a table, cone
+on a shield, ...); `hoops`, `bulge`,
+`floors`, `windows`, `segments`, `panels`, `pickets`, `fill`, `legs`,
+`steps`, `arch`, `crowns` or `pieces` out of range; windows that do not fit the wall; more
+fence panels or pickets than the length can hold (`panels`, `pickets`).
+
 ### create_text
 
 Adds 3D text for signs, shop fronts, labels and titles: the string,
@@ -2284,8 +2409,10 @@ density both given, `points`, `length`, `length_random`, `guides`,
 
 Each grooms one hair object in place (one undo step), the headless
 counterparts of Blender's hair node groups (Trim, Smooth, Straighten,
-Clump, Frizz, Curl) and its comb brush. Roots never move and point counts
-never change. Every op takes the mask fields `faces`, `tag`, `selected`
+Clump, Frizz, Curl) and its comb brush. Roots never move, and point
+counts never change except in `hair_curl`, which subdivides first
+(`subdivision`, default 1: each strand of m points gets (m - 1) x
+(subdivision + 1) + 1, at most 1024). Every op takes the mask fields `faces`, `tag`, `selected`
 and `vertex_group` on the hair's surface: each strand gets the strength
 of its root (a vertex group's weight blends, e.g. "longer fur on the
 back only"). Ops with `preserve_length` restore every segment's length
@@ -2305,16 +2432,21 @@ target extends the tip; the new length is exact.
 {"op":"hair_trim","object":"hair","length":0.05,"random":0.3}
 ```
 
-`hair_smooth` (`iterations`, `weight`, `amount`, `lock_tips`) and
-`hair_straighten` (`amount`, `shape`) relax kinks and straighten toward
-the root-to-tip line; both keep lengths by default.
+`hair_smooth` (`iterations`, `weight`, `amount`, `lock_tips`) relaxes
+kinks. `hair_straighten` matches Blender's Straighten Hair Curves as
+measured on 5.0.1: every point moves toward the root by `amount` times
+the `shape` profile, then segment lengths are restored, so with shape 0
+nothing changes and a shape straightens the tip part harder; `"mode":
+"line"` pulls toward the straight root-to-tip line instead. `shape`
+everywhere follows Blender's hair node groups: 0 acts evenly, 0.5 grows
+linearly from the root, 1 only at the tip, negative values reverse it.
 
 ```json
 {"op":"hair_smooth","object":"hair","iterations":20}
 ```
 
 ```json
-{"op":"hair_straighten","object":"hair","amount":0.5}
+{"op":"hair_straighten","object":"hair","amount":0.5,"shape":0.5}
 ```
 
 `hair_clump` pulls strands onto clump centres, more toward the tip
@@ -2327,16 +2459,24 @@ per occupied cube of side `guide_distance` (seeded).
 {"op":"hair_clump","object":"hair","factor":0.8,"tip_spread":0.002}
 ```
 
-`hair_frizz` (`distance` at the tip, `shape`, `cumulative`, `seed`) and
-`hair_curl` (`radius`, `frequency` in turns per unit length, `start`,
-`random_phase`) add frizz and coils.
+`hair_frizz` (`distance`, `shape`, `cumulative`, `seed`) adds random
+offsets matched to the statistics of Blender's Frizz Hair Curves
+(cumulative offsets add up point by point, so, as in Blender, strands
+with more points wander further). `hair_curl` matches Blender's Curl
+Hair Curves as measured: strands are subdivided (`subdivision`, default
+1), then each coils around its own line, or with `guide_distance` around
+its guide's line (strands sharing a guide share its coil, sampled at
+their own arc length), with `radius`, `frequency` (Blender's: 3 x
+frequency turns per unit length), the radius ramping up over `start`,
+`factor`, `factor_start` / `factor_end`, and a seeded phase per strand
+(`random_offset`).
 
 ```json
 {"op":"hair_frizz","object":"hair","distance":0.004,"seed":2}
 ```
 
 ```json
-{"op":"hair_curl","object":"hair","radius":0.006,"frequency":40,"preserve_length":true}
+{"op":"hair_curl","object":"hair","radius":0.006,"frequency":10,"subdivision":1}
 ```
 
 `hair_comb` lays strands along `direction` (default down, `[0,-1,0]`),
@@ -2378,20 +2518,27 @@ points on (or near) the surface, given as `points` (positions) or
 `surface_points` (`{"face": f, "weights": [...]}`, one weight per face
 corner), a `radius` and a `falloff` (`smooth`, `linear`, `constant`), and
 a `strength`. Each strand's strength is the falloff of its root's
-distance to the line; the comb direction is the line's direction. One
-stroke is one undo step and is deterministic.
+distance to the line; the comb direction is the line's direction. The
+mask fields `faces`, `tag`, `selected` and `vertex_group` limit any brush
+but `select` to the strands rooted there (a vertex group scales the
+strength), like Blender's curve selection; `add` and `density` also grow
+new strands only there. One stroke is one undo step
+and is deterministic.
 
 | `brush` | does | fields |
 |---|---|---|
 | `comb` | lays strands along the stroke (lengths kept) | `lift` |
+| `snake_hook` | drags strand points along the stroke path: points within `radius` of the moving brush follow it, lengths kept, roots fixed (2+ points) | |
 | `grow_shrink` | scales lengths by `factor` at full strength | `factor` (1.5) |
 | `cut` | cuts strands under the brush to `length` | `length` |
 | `pinch` | pulls tips toward the line (lengths kept) | |
 | `puff` | raises strands toward the surface normal (lengths kept) | |
 | `smooth` | smooths strands | `iterations` (5) |
+| `slide` | slides strands along the surface by the stroke's last point minus its first (each by its root's strength); roots snap to the surface, strands keep their shape and turn with the normal | |
 | `delete` | removes strands under the brush | |
 | `add` | adds `count` strands under the brush, shaped from their nearest strands (or straight, `length` and `strand_points`, on empty hair) | `count`, `seed` |
 | `density` | thins strands closer than the target spacing, then fills sparse spots, toward `density` roots per unit area | `density`, `seed` |
+| `select` | selection paint: paints the surface's vertex group `paint_group` (created at 0) toward `value` by the stroke's strength at each vertex; pass it as `vertex_group` to other brushes and hair ops; `stroke.touched` counts painted vertices | `paint_group`, `value` (1; 0 deselects) |
 
 ```json
 {"op":"hair_stroke","object":"hair","brush":"comb","points":[[0,0.1,0.05],[0,0,0.1]],"radius":0.04}
@@ -2399,6 +2546,14 @@ stroke is one undo step and is deterministic.
 
 ```json
 {"op":"hair_stroke","object":"hair","brush":"add","points":[[0.05,0.05,0.05]],"radius":0.03,"count":200,"seed":1}
+```
+
+```json
+{"op":"hair_stroke","object":"hair","brush":"select","paint_group":"mane","points":[[0,0.5,0],[0,0.4,-0.3]],"radius":0.1}
+```
+
+```json
+{"op":"hair_stroke","object":"hair","brush":"comb","vertex_group":"mane","points":[[0,0.5,0],[0,0.3,-0.3]],"radius":0.3}
 ```
 
 Result: `"stroke":{"touched":512,"added":0,"removed":0}` plus the `hair`
@@ -2414,8 +2569,11 @@ per-strand strength at the roots, and `hair_generate` takes
 
 Errors: `invalid_argument` for points and surface_points together (or
 neither), a surface point whose weights do not match its face's corners,
-`cut` without `length`, `density` without `density`, a value out of
-range; `budget_exceeded` (`hair_points`) when `add` or `density` would
+`cut` without `length`, `density` without `density`, `select` without
+`paint_group` (or with a mask, naming a layer that is not a vertex
+float layer, or naming a bone of the surface's skeleton, whose skin
+weights the layer would hide), `snake_hook` or `slide` with a one-point stroke, a value out
+of range; `budget_exceeded` (`hair_points`) when `add` or `density` would
 pass the hair point cap.
 ### hair_cards
 

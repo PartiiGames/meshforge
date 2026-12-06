@@ -17,8 +17,8 @@ Everything below, plus the full CLI guide and command reference, as one plain-te
 
 - Send one JSON object with an `"op"` field, or a JSON array of them (applied in order): `meshforge apply --session NAME.mfs -e '<json>'`. The session file keeps the state between calls; `-o file.glb` writes the asset.
 - Reply: one JSON object on stdout. Success `{"ok":true,...}`; failure `{"ok":false,"error":{"code","message","hint",...}}` and exit code 1. A failed command changes nothing. Usage errors exit 2.
-- CLI replies are brief by default (news, `applied`, and an `objects` summary: `tris`, `shells`, `boundary_loops`, `bbox`); `--full` gives every field.
-- Unknown fields are errors: never guess field names. `meshforge ops --text` lists every op; `meshforge ops OP1 OP2` prints each op's fields, types and defaults in one line; `meshforge ops --all` is the whole API as JSON; `--format json-schema|gbnf` gives grammars.
+- CLI replies are brief by default (news, `applied`, and an `objects` summary: `tris`, `shells`, `bbox`, and `boundary_loops` only for open objects); `--full` gives every field.
+- Unknown fields are errors: never guess field names. `meshforge ops --text` lists every op; `meshforge ops OP1 OP2` prints each op's fields, types and defaults in one line; `meshforge ops OP` one op short (`--long`: in full); `meshforge ops --all` is the whole API as JSON; `--format json-schema|gbnf` gives grammars.
 - Select geometry by meaning, not ids: `{"op":"select","object":"crate","select":{"faces_facing":[0,1,0]}}`, `{"tag":"top"}`, `in_box`, edge selectors such as `{"sharper_than_deg":30}`. Edit commands without ids act on the selection.
 - Conventions: Y up, front faces +Z, metres, counter-clockwise winding. Ids are stable unless a reply says `"renumbered":true` (boolean, subdivide, decimate).
 - Look before you ship: `meshforge preview NAME.mfs -o view.png` renders four views; back faces show magenta hatching. With `--json`, the reply counts them in `back_faces_visible` (0 for a closed, correctly wound prop); the default text reply does not.
@@ -83,8 +83,8 @@ CLI details: [docs/cli.md](docs/cli.md).
 1. **Know the commands.** "Common ops" below covers a typical prop with
    exact field names. For anything else, `meshforge ops OP1 OP2` prints
    one line of fields, types and defaults per op plus an example;
-   `meshforge ops OP` the full detail; plain `meshforge ops` an index of every
-   op. Use the field names exactly: unknown fields are errors, never silently
+   `meshforge ops OP` one op short (summary, fields, defaults, an example);
+   `--long` the full detail; plain `meshforge ops` an index of every op. Use the field names exactly: unknown fields are errors, never silently
    ignored.
 2. **Make or load an object.** `create_primitive` (cube, grid, uv_sphere,
    cylinder, cone, torus, capsule), or `--in file.glb` / `import_gltf`.
@@ -98,7 +98,8 @@ CLI details: [docs/cli.md](docs/cli.md).
    are brief by default: a line only for commands with news (a payload such
    as `query`, a `select` count, `warnings`; a single command keeps its
    line), `applied` (how many commands ran) and a final `objects` summary
-   (`tris`, `shells`, `boundary_loops`, `bbox`) of every object changed;
+   (`tris`, `shells`, `bbox`; `boundary_loops` only when open, so absent
+   means closed) of every object changed;
    floats to 5 significant digits. Pass `--full` (or
    `"reply":"full"`) when you need every line, counts and ids.
 5. **Look.** `meshforge preview file.mfs -o shot.png` renders front, side, top
@@ -121,10 +122,11 @@ voids old ids, so select again.
 
 ## Common ops
 
-`?` optional, `=` default. Everything else: `meshforge ops OP --sig`.
+`?` optional, `=` default. Everything else: `meshforge ops OP` (short).
 
 | op | fields |
 |---|---|
+| `asset` | `kind` `chair`\|`table`\|`barrel`\|`crate`\|`house`: a whole prop, closed parts on y = 0 with UVs and materials. `size?` [x,y,z] (its bbox), `center?` (base), `rotate_deg?`. chair `seat_height?`, `back?`=true, `arms?`; table `shape?`=`rect`\|`round`, `apron?`; barrel `hoops?`=4, `bulge?`=0.15; crate `braces?`; house `floors?`=1, `roof?`=`gable`\|`hip`\|`flat`, `door?`, `windows?`=2 per floor front and back, `chimney?`. Each part is a tag (`{"tag":"legs"}`): see `meshforge ops asset`. |
 | `create_primitive` | `kind`, `name?`, `center?`=[0,0,0] (bbox centre). `cube`: `size?`=1, or [x,y,z] for a box. `cylinder`, `cone` (along Y): `radius?`=0.5, `height?`=1, `segments?`=16, `capped?`=true. `uv_sphere`: `radius?`=0.5, `segments?`=16, `rings?`=8. `torus`: `radius?`=0.5, `minor_radius?`=0.15, `segments?`=24, `rings?`=12. `capsule`: `radius?`=0.25, `height?`=1 tip to tip. `grid`: `nx`, `ny`, `size_x`, `size_y` (1 each; XY plane). Another kind's field is an error. |
 | `transform` | `object`, `target?`=`selection`\|`object`, `translate?`, `rotate_deg?` [x,y,z], `scale?` n or [x,y,z], `pivot?`=`centroid`\|`bbox_center`\|`origin`\|[x,y,z]. Scale, rotate, then translate. With nothing selected (a new object) the whole object moves, with a warning. |
 | `boolean` | `object`, `with`, `mode` `union`\|`difference`\|`intersection`. Both closed; `with` stays (delete a cutter). |
@@ -240,64 +242,46 @@ description: Build, edit, rig and preview 3D meshes (game props, glTF assets) wi
 
 # meshforge
 
-JSON-command modelling kernel driven by a CLI session. More: AGENTS.md.
+JSON-command modelling kernel driven by a CLI session. More: AGENTS.md;
+any op's fields: `meshforge ops OP` (short: fields, defaults, an example;
+unknown fields are errors).
 
 ## Loop
 
-1. `meshforge apply --session S.mfs -e '[<json>,...]'`. A failed batch
-   changes nothing: fix it from `error.hint`, resend. `{"op":"undo"}` undoes.
-2. Replies list only news (payloads, select counts, `warnings`), `applied`
-   and `objects`: `tris`, `shells`, `boundary_loops` (0 = closed), `bbox`
-   per changed object.
-3. Other ops: `meshforge ops OP1 OP2`; index: `meshforge ops`. Unknown
-   fields are errors.
-4. Look: `meshforge preview S.mfs -o v.png`. Magenta hatch = inside-out
-   faces (`back_faces_visible` 0 when clean). `--style beauty`: a clean
-   render; `--skeleton`: bones.
-
-Y up, front +Z, metres; props sit on y = 0. After `boolean`, `subdivide`,
-`decimate` ids change: select again.
+`meshforge apply --session S.mfs -e '[<json>,...]'`. A failed batch changes
+nothing: fix it from `error.hint`. `{"op":"undo"}` undoes. Replies: lines
+with news, `applied`, and `objects` (`tris`, `shells`, `bbox`;
+`boundary_loops` only if open). Export: `apply ... -o out.glb` (or
+`export_glb` path). Look: `meshforge preview S.mfs -o v.png` (magenta
+hatch = inside-out faces). Y up, front +Z, metres, props on y = 0. After
+`boolean`, `subdivide`, `decimate` ids change: select again.
 
 ## Common ops (`?` optional, `=` default)
 
-- `create_primitive` kind, name?, center?=[0,0,0]. `cube`
-  size?=1 or [x,y,z]; `cylinder`/`cone` (along Y) radius?=0.5 height?=1 segments?=16
-  capped?=true; `uv_sphere` radius?=0.5; `torus` radius?=0.5 minor_radius?=0.15;
-  `capsule` radius?=0.25 height?=1; `grid` nx?=1 ny?=1 size_x?=1 size_y?=1 (XY).
+- `asset` kind chair|table|stool|barrel|crate|house|fence|lamp_post|staircase|bridge|potion_bottle|sword|axe|shield|tree|rock (seed?):
+  a whole prop, closed parts on y = 0; size? [x,y,z] = its bbox, center?
+  (base), rotate_deg?. Kind fields and part tags (`{"tag":"legs"}`):
+  `meshforge ops asset`. `{"op":"asset","kind":"house","size":[6,5.5,5]}`
+- `create_primitive` kind cube|cylinder|cone|uv_sphere|torus|capsule|grid,
+  name?, center? (bbox centre); cube size? n or [x,y,z]; others radius?,
+  height?, segments?, along Y (defaults: `meshforge ops create_primitive`).
   `{"op":"create_primitive","kind":"cube","name":"top","size":[1.2,0.05,0.8],"center":[0,0.75,0]}`
 - `transform` object, target?=selection|object, translate?, rotate_deg?
-  [x,y,z], scale? n or [x,y,z], pivot?=centroid|bbox_center|origin|[x,y,z];
-  nothing selected: the whole object.
-  `{"op":"transform","object":"top","target":"object","rotate_deg":[0,30,0]}`
-- `boolean` object, with, mode union|difference|intersection; closed
-  operands; `with` stays: delete it.
-- `delete_object` object. `duplicate` object, name?, translate?.
-- `set_material` object, name?, color? linear [r,g,b], target?=object|selection.
-- `array` object, count, offset?=[1,0,0]; radial: axis "y", angle_deg?=360,
-  rotate_copies?=true.
-- `revolve` profile [[r,y],...], name?, segments?=24, axis?=y, caps?=true,
-  center?. Axis to axis, or capped: closed.
-- `select` object, select: one of faces_facing [x,y,z], in_box {min,max},
-  tag ("top","side","cap"), all true, faces [ids], grow n, invert true;
-  mode?=replace|add|subtract|intersect.
+  [x,y,z], scale?, pivot?=centroid|bbox_center|origin|[x,y,z].
+- `boolean` object, with, mode union|difference|intersection (closed
+  operands; delete `with` after). `delete_object` object; `duplicate`
+  object, name?, translate?; `set_material` object, name?, color? linear [r,g,b].
+- `array` object, count, offset?; radial: axis "y". `revolve` profile
+  [[r,y],...] (closed axis to axis). `pipe` path [[x,y,z],...], radius.
+- `select` object, select {faces_facing [x,y,z] | in_box {min,max} | tag |
+  all true}, mode?=replace|add|subtract|intersect; then `extrude`
+  distance, `inset` thickness, `bevel` width.
   `{"op":"select","object":"top","select":{"faces_facing":[0,1,0]}}`
-  Then `extrude` object, distance; `inset` object, thickness, depth?; `bevel`
-  object, width, segments?, select? {"sharper_than_deg":30} or
-  `{"op":"bevel","object":"top","select":{"edges":"border","of":{"tag":"top"}},"width":0.02}`
-- `query` object or objects "*", include [counts,bbox,volume,closed,
-  validate,selection,tags].
-- `pipe` path [[x,y,z],...], radius, name?, inner_radius?,
-  smooth? n.
-- `export_glb` path?, objects?.
-- Rig: `auto_weights` objects, skeleton? or joints [{name,parent,head,tail}];
-  `transfer_weights` object, from; `pose` object, rotations {"knee":[60,0,0]}
-  or reset.
-- Fit: `shrinkwrap`/`snap_to_surface` object, target; `check_poke_through`
-  object, against.
-- `place` object, on, at? [x,z], sink?, contact?=full|first;
-  `align` object, to, axis, mode?/target_mode?.
-- Finish: `{"op":"check_contacts","require":{"floating":0}}` (ground: terrain).
-  All objects export: delete cutters, helpers.
+- `query` object, include [counts,bbox,volume,closed,tags]; or objects "*",
+  a table: include [counts,bbox,volume,closed,tags].
+- `auto_weights` objects, joints [{name,parent,head,tail}]; `pose` object,
+  rotations. `place` object, on, at? [x,z]. Every object exports: delete
+  cutters. Finish: `{"op":"check_contacts","require":{"floating":0}}`.
 
 
 ================================================================
@@ -321,7 +305,7 @@ single-threaded, without the experimental subcommands).
 ## Quickstart
 
 ```sh
-meshforge ops --text                             # every op name; then: meshforge ops OP [OP...] [--sig]
+meshforge ops --text                             # every op name; then: meshforge ops OP [OP...] (short; --long: in full)
 meshforge apply -e '{"op":"create_primitive","kind":"cube","name":"crate"}' -o crate.glb
 meshforge preview crate.glb -o crate.png         # look at it
 meshforge info crate.glb                         # counts, bbox, skins, attributes (JSON; --text for humans)
@@ -437,8 +421,9 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|
   such as `query`, a `select` count), with its `index`, and `"applied"`
   counting the commands that ran; a single command keeps its one short
   line (`result`); then a final `"objects"` summary of every object
-  changed (`tris`, `shells`, `boundary_loops`, `bbox`; unchanged objects
-  are left out), floats rounded (5 significant digits, 7 in a `query`,
+  changed (`tris`, `shells`, `bbox`, and `boundary_loops` only when an
+  object is open; unchanged objects are left out; an empty `results` list
+  is left out too), floats rounded (5 significant digits, 7 in a `query`,
   boxes outwards), see "Brief replies" in `docs/command-api.md`. Payloads stay: `query` (lists capped
   at 32 entries, with a marker), `export_glb`'s `glb_path`, `undo`'s
   `reverted`. A brief reply leaves out the undo depth and the `--session`
@@ -472,7 +457,7 @@ meshforge apply --in part.stl -o part.glb         # STL in (welded), glTF out
 Reply (abridged):
 
 ```json
-{"ok":true,"results":[],"applied":2,"objects":[{"name":"crate","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}],"glb_path":"out/crate.glb","glb_bytes":1716,"triangles":12,"vertices":24,"bbox":{"min":[-0.5,-0.5,-0.5],"max":[0.5,0.5,0.5],"center":[0,0,0],"size":[1,1,1]}}
+{"ok":true,"applied":2,"objects":[{"name":"crate","tris":12,"shells":1,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}],"glb_path":"out/crate.glb","glb_bytes":1716,"triangles":12,"vertices":24,"bbox":{"min":[-0.5,-0.5,-0.5],"max":[0.5,0.5,0.5],"center":[0,0,0],"size":[1,1,1]}}
 ```
 
 ### Session files (`.mfs`)
@@ -514,6 +499,12 @@ meshforge preview <file.mfs|file.glb|file.obj> -o OUT.png [--views front,side,to
                   [--style debug|beauty] [--per-object] [--object NAME]... [--no-labels]
                   [--commands JSON] [--pose JSON] [--skeleton] [--weights JOINT]
 ```
+
+**Hair.** Hair objects (`hair_generate`, `hair_interpolate`) are drawn as
+strands with the CPU strand renderer (fibre shading from each strand's
+melanin or colour and width, shadows), in the tile's framing, hidden
+behind the meshes and shadowed by them, in both styles. A session with
+only hair objects renders too.
 
 **Two styles.** `--style debug` (the default) is for checking a model, and
 is what agents should look at while building: back faces hatched, a depth
@@ -643,8 +634,9 @@ examples come from `docs/command-api.md`.
 
 ```sh
 meshforge ops               # index: every op name, grouped (about 0.9 KB; JSON {"ops":{group:[names]},"aliases":{...},"usage":...})
-meshforge ops extrude       # one op in full (JSON; "select" adds the selector schema, modifier ops the modifier types)
+meshforge ops revolve       # one op, short (about 0.7 KB): summary, fields with types and defaults, an example
 meshforge ops transform boolean revolve   # several ops: signatures, one line of fields, types and defaults per op, then an example
+meshforge ops extrude --long              # one op in full (JSON; "select" adds the selector schema, modifier ops the modifier types)
 meshforge ops transform boolean --long    # several ops in full: {"commands":[...]}, in the order asked
 meshforge ops extrude --sig               # one op as a signature
 meshforge ops --sig         # every op as a signature (about 11 KB)
@@ -658,11 +650,16 @@ meshforge ops --format gbnf                 # GBNF grammar (llama.cpp) for const
 A signature reads `op: field: type, field?: type = default, ...`: `?`
 marks an optional field, an enum lists its values in place of the type
 (`mode: union|difference|intersection`), and `select` / bevel-style ops add
-one line with the selector's keys. For an agent: the index once (or the
-common ops in SKILL.md), then `meshforge ops A B` for the ops it needs in
-one call (signatures; `--long` for full entries);
-`meshforge ops OP` when a field's meaning or range matters. Op aliases
-(`lathe`, `tube`) resolve to their op.
+one line with the selector's keys. One op named gets the short form: its
+summary, signature, the defaults that depend on another field
+(create_primitive's `radius` and `segments` per `kind`) and an example,
+`{"signatures":[{"op","summary","sig","defaults"?,"example"}],"more":...}`,
+a few hundred bytes (`ops revolve`: about 0.75 KB, was 5.5 KB in full).
+For an agent: the index once (or the common ops in SKILL.md), then
+`meshforge ops A B` for the ops it needs in one call (signatures) or
+`meshforge ops OP` for one; `--long` when a field's exact meaning, range
+or the errors matter. Op aliases (`lathe`,
+`tube`) resolve to their op.
 
 `--format json-schema` and `--format gbnf` are generated
 (`meshforge::command::schema_export`) from the same tables as `--all`'s
@@ -868,6 +865,12 @@ default; `cargo install meshforge-cli --no-default-features` leaves them out).
 [face-corner-target.md](face-corner-target.md) and
 [hair-coverage.md](hair-coverage.md).
 
+`hair-look` (the CPU strand renderer on five seeded test grooms, with an
+export for Blender) and `hair-ops` (grooming steps on `MFH1`/`MFHC` curve
+files) drive the hair score in `bench-hair-look/`, which compares meshforge
+hair against Blender Cycles and Blender's hair node groups (method in
+`bench-blender/README.md`, "Hair score"). Same status: hidden, experimental.
+
 ## Notes
 
 * **Face budget.** Every op predicts its output face count from its
@@ -1020,9 +1023,11 @@ through JSON commands. The same contract works natively
 | `stats` | `{tris, vertices, faces, bbox}` of `object` afterwards, all of what export writes: the evaluated stack when `object` has modifiers, and then `cage_tris`, `cage_vertices`, `cage_faces` and `cage_bbox` describe its own mesh (the cage, which edits and selectors act on; `counts` above are the cage's too); for `export_glb` `{tris, vertices, bbox, glb_bytes}` of the file (vertices after splitting at seams and hard edges) |
 | `path` | `export_glb`: the `path` you passed (the CLI writes the file there) |
 | `limits` | `set_limits`: `{max_faces, max_total_faces, total_faces}` |
-| `material`, `assigned_faces` | `set_material`: `{name, index, color, metallic, roughness}` and how many faces got it |
+| `material`, `assigned_faces` | `set_material`: `{name, index, color, metallic, roughness}` plus any texture maps, `emissive`, `alpha_mode`, ... it has, and how many faces got it |
 | `text` | `create_text`: `{glyphs, lines, width, height, drawn, missing, font, bevel, bevel_reduced}` |
 | `font` | `load_font`: `{name, family, glyphs, units_per_em, cap_height_em, bytes, loaded}` |
+| `image` | `load_image`: `{name, mime, width, height, bytes, uri?, loaded}` |
+| `painted_corners` | `paint_vertex_colors`: face corners painted |
 | `modifiers` | modifier commands: the stack, per-stage reports, evaluated counts |
 | `query`, `glb_base64`, `glb_bytes` | output of `query` / `export_glb` |
 | `uv` | `uv_unwrap`: charts, seams and quality numbers |
@@ -1076,19 +1081,26 @@ opting out; the Rust and JS `Session` APIs stay full by default). Then:
 * the reply ends with **one summary per object** the command or batch
   changed, as it is afterwards: `"objects":[{"name","tris","shells",
   "boundary_loops","bbox":[min,max]}]` (of what export writes, so with
-  modifiers evaluated), or `{"name","deleted":true}`. An object whose mesh
+  modifiers evaluated; the CLI lists `boundary_loops` only when it is
+  above 0, that is for an open object: absent = closed), or `{"name","deleted":true}`. An object whose mesh
   and modifiers did not change (a `query`, a `select`, a `tag`) is left
   out; one made and deleted in the same call is listed as deleted only
   when a command gave it its `"name"`; with nothing changed there is no
   `objects`. Then `redo` when there are steps to redo. The undo depth is
   not in brief replies (full results carry `history`);
 * **floats are rounded**: 5 significant digits on a line (`0.96282`), 7 in
-  a `query` payload; a box (`bbox`, or `min` / `max`) is rounded outwards
-  (min down, max up) to the digits of its own extent, so a 1.2 m part at
+  a `query` payload; a box (`bbox`, `cage_bbox`, `bind_bbox`, or `min` /
+  `max`) is rounded outwards (min down, max up) to 5 digits of its own
+  extent, in a `query` payload too (so a query box reads like the
+  `objects` summary's, without `f32` noise such as `0.8999998`; a query
+  box's `center` and `size` get the same decimal places): a 1.2 m part at
   x = 12345 reads `12345.0727..12346.2671`; a value is written as an
   integer only when it is whole; a component of a named vector
   (`position`, `normal`, `centroid`, `center`, `size`, `min`, `max`,
   `bbox`, `points`) under 1e-6 reads `0`. Full results keep every digit.
+  Because a brief box keeps 5 digits of its own size, a gap or overlap
+  smaller than that (a 2 m part's 0.1 mm contact) does not show in it:
+  measure contacts with `check_contacts`, or ask `"reply":"full"` / `--full`.
 
 Id lists, counts and selections are left out: chain with selections (an
 edit selects its result) or `query` when you need them. A **failed
@@ -1124,7 +1136,7 @@ Brief replies stay small however long the batch:
 {"op":"create_primitive","kind":"cube","name":"probe","reply":"brief"}
 ```
 
-Reply: `{"ok":true,"result":{"op":"create_primitive","object":"probe","ok":true,"new":["probe"]},"objects":[{"name":"probe","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}`
+Reply (library `Session`): `{"ok":true,"result":{"op":"create_primitive","object":"probe","ok":true,"new":["probe"]},"objects":[{"name":"probe","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}`
 
 A batch (a single command keeps its line):
 
@@ -1136,12 +1148,27 @@ A batch (a single command keeps its line):
 ]
 ```
 
-Reply (the CLI's default): `{"ok":true,"results":[{"op":"select","object":"step_demo","ok":true,"selected":{"faces":1},"index":1}],"applied":3,"objects":[{"name":"step_demo","tris":20,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,1,0.5]]}]}`
+Reply (the CLI's default): `{"ok":true,"results":[{"op":"select","object":"step_demo","ok":true,"selected":{"faces":1},"index":1}],"applied":3,"objects":[{"name":"step_demo","tris":20,"shells":1,"bbox":[[-0.5,-0.5,-0.5],[0.5,1,0.5]]}]}`
+
+The CLI's brief reply is leaner than the library's: it leaves out an
+empty `results` list, and an object summary lists `boundary_loops` only
+for an open object (absent = closed). The library's brief reply above
+would also carry `"boundary_loops":0`. When the call ran a scene-wide
+`query` (`"objects":"*"` or a list of names), the CLI does not describe
+an object twice: its summary entry drops each field the object's
+`query.scene` row already gives with the same value (`bbox`, `tris`,
+`shells`), an entry left with only its name is dropped, and `objects` is
+left out when no entry remains. So a batch that ends with
+`{"op":"query","objects":"*","include":["counts","bbox","closed"]}` replies
+with the table alone; a field that changed after the query stays in the
+summary. `--full` keeps everything.
 
 A 10-command chair batch (seat, bevel, four legs, back, join) replies in
-4,663 bytes in full and 330 bytes brief (about 1,170 vs 80 tokens,
-estimated as bytes / 4): every line only echoed its command, so the reply
-is `applied`, an empty `results` and the summary.
+4,663 bytes in full and 330 bytes brief in the library (about 1,170 vs
+80 tokens, estimated as bytes / 4): every line only echoed its command,
+so the library's brief reply is `applied`, an empty `results` and the
+summary; the CLI's reply leaves out the empty `results` and the closed
+objects' `boundary_loops` too, so it is only `applied` and the summary.
 
 ## Commands
 
@@ -1791,9 +1818,11 @@ the selection, else everything, up to `limit` (256).
 names), `query` returns one row per object in `query.scene`: `name` and
 what `include` asks for, of what export writes: `bbox` as `[min, max]`,
 `counts` as `tris` and `shells`, `volume` (when closed), `area`, `closed`,
-`validate` as `valid`. The default is `["bbox","closed"]`; `selection`,
-`faces`, `vertices`, `modifiers` and `tags` need one object. One call
-checks a whole build. A brief reply rounds the rows like any query and
+`validate` as `valid`, `tags` as each face tag on the object and its face
+count (`{}` when it has none). The default is `["bbox","closed"]`;
+`selection`, `faces`, `vertices` and `modifiers` need one object. One call
+checks a whole build: `["counts","tags"]` lists every asset's parts
+(`shells`) and part tags. A brief reply rounds the rows like any query and
 keeps the first 32 (then `brief_truncated`). Skeletons have no rows (a
 session holding only skeletons gets an empty `scene`): `["objects"]`
 without an object lists the objects and skeletons (counts, selection
@@ -1809,6 +1838,12 @@ size).
 
 Result for a 2 m cube and an open grid:
 `"query":{"scene":[{"name":"box","volume":8,"area":24,"closed":true},{"name":"sheet","area":1,"closed":false}]}`.
+
+```json
+{"op":"query","objects":"*","include":["counts","tags"]}
+```
+
+Result for a default chair and table: `"query":{"scene":[{"name":"chair","tris":72,"shells":6,"tags":{"backrest":6,"legs":24,"seat":6}},{"name":"table","tris":108,"shells":9,"tags":{"apron":24,"legs":24,"tabletop":6}}]}`.
 
 ```json
 {"op":"query","object":"chest","include":["modifiers"]}
@@ -1836,6 +1871,23 @@ skin a skeleton. `name` names a single object, or prefixes several
 Result: `created_objects`, and `counts` for a single object; `warnings` list
 repairs (non-manifold edges cut, vertices split).
 
+Materials come in as session materials with their factors, texture maps
+(base colour, metallic-roughness, normal, occlusion, emissive, with UV set,
+`KHR_texture_transform` and sampler), emissive colour and strength, alpha
+mode and texture-free extensions (others are dropped with a warning). The
+images they use are loaded into the session as the file's own bytes
+(named after the glTF image; an image already loaded with the same bytes
+is reused), so exporting again writes the same texture bytes. Vertex
+colours (`COLOR_0`) come in as the `color0` layer.
+
+An image that cannot be read (a broken data URI or buffer view) costs only
+the texture maps using it: they are dropped with a warning, and the rest
+of the materials come in. A texture that names both a core image and a
+WebP / KTX2 one (`EXT_texture_webp`, `KHR_texture_basisu`) keeps the core
+image, the file's own fallback, so a re-export writes only that; WebP- or
+KTX2-only textures are kept as they are. AVIF-only textures
+(`EXT_texture_avif`) are dropped with a warning.
+
 ### import_obj
 
 Imports Wavefront OBJ text given as base64, as one object (default name
@@ -1862,7 +1914,11 @@ hard edges stay hard in any engine. `path` is echoed back in the result:
 the core never touches the filesystem, the CLI writes the file there.
 Faces with a material (`set_material`) export as one glTF primitive per
 material, with PBR `baseColorFactor`, `metallicFactor` and
-`roughnessFactor`.
+`roughnessFactor`, plus its texture maps: the images they use are
+embedded in the GLB as the bytes that were loaded (external `uri` images
+stay references), with samplers and `KHR_texture_transform`; WebP and KTX2
+images are written through `EXT_texture_webp` / `KHR_texture_basisu`
+(listed as required). Vertex colours export as `COLOR_0`.
 
 ```json
 {"op":"export_glb","objects":["box"],"normals":"flat","path":"out/box.glb"}
@@ -1883,6 +1939,9 @@ warning, and the clip uses the first one's (example under `pose`). A
 posed joint whose bind is scaled unevenly gets a warning: glTF applies the
 clip's rotation after that scale, so viewers show the pose only
 approximately.
+
+Hair objects export as `LINES` primitives (see `hair_generate`); the
+result's `stats.line_segments` counts their segments.
 
 Result: `{"op":"export_glb","glb_base64":"Z2xURgIAAAA...","glb_bytes":1684,"path":"out/box.glb","stats":{"tris":12,"vertices":24,"bbox":{...},"glb_bytes":1684},...}`
 
@@ -2052,6 +2111,81 @@ every edit, `duplicate` and `join`.
 ```json
 {"op":"set_material","object":"crate","name":"panel","color":[0.4,0.27,0.14],"target":"selection"}
 ```
+
+**Texture maps.** `base_color_texture`, `metallic_roughness_texture`
+(roughness in G, metallic in B), `normal_texture` (tangent space, the
+glTF / MikkTSpace convention), `occlusion_texture` (R) and
+`emissive_texture` each take `{image, uv?, offset?, scale?, rotation_deg?,
+rotation?, transform_uv?, wrap_u?, wrap_v?, filter?, min_filter?, strength?}`:
+`image` names a `load_image` (or imported) image; `uv` picks the UV set
+(0 = `uv0`); `scale` then `rotation_deg` then `offset` transform the UVs
+(`KHR_texture_transform`: `"scale":[4,4]` tiles 4 times; `rotation` is the
+same angle in radians, glTF's unit, and is what imported textures report,
+exactly as in the file); `wrap_u` /
+`wrap_v` are `repeat` (default), `clamp` or `mirror`; `filter` `nearest`
+suits pixel art; `strength` is the normal map's bump scale or the
+occlusion strength (other maps refuse it). Colour maps multiply the
+factors, so a textured material usually keeps `color` white.
+`clear_textures` removes maps (`["normal"]`). `emissive` `[r,g,b]` and
+`emissive_strength` make it glow; `alpha_mode` `mask` with `alpha_cutoff`
+cuts out leaves and fences, `blend` blends; `double_sided` draws both
+sides. Values you leave out keep their current value.
+
+Images come from `load_image` (bytes, or an external `uri` as here):
+
+```json
+[{"op":"load_image","name":"wood_albedo","uri":"textures/wood_albedo.png"},{"op":"load_image","name":"wood_normal","uri":"textures/wood_normal.png"},{"op":"load_image","name":"wood_orm","uri":"textures/wood_orm.png"}]
+```
+
+```json
+{"op":"set_material","object":"crate","name":"wood","color":[1,1,1],"base_color_texture":{"image":"wood_albedo"},"normal_texture":{"image":"wood_normal","strength":0.8},"metallic_roughness_texture":{"image":"wood_orm"},"occlusion_texture":{"image":"wood_orm"}}
+```
+
+```json
+{"op":"set_material","object":"crate","name":"tiles","base_color_texture":{"image":"wood_albedo","scale":[8,8],"rotation_deg":90},"roughness":0.6,"target":"selection"}
+```
+
+```json
+{"op":"set_material","object":"crate","name":"grille","base_color_texture":{"image":"wood_albedo"},"alpha_mode":"mask","alpha_cutoff":0.4,"double_sided":true,"faces":[0]}
+```
+
+Errors: `invalid_argument` (field e.g. `normal_texture.image`) for an image
+that is not loaded (the expected value lists the loaded names), a `uv`
+above 7, a `strength` on a map that has none, or a map both set and
+cleared.
+
+### paint_vertex_colors
+
+Paints vertex colours: linear RGBA per face corner, kept in the `color0`
+layer and exported as glTF `COLOR_0` (engines multiply it with the base
+colour, or use it for masks and tinting). `color` paints one colour;
+`gradient` spreads 2 to 16 `colors` evenly along a line (`from` -> `to`,
+`kind` `linear`, the default) or out from a `center` to a `radius`
+(`kind` `radial`), clamped past the ends. By default every face is
+painted; `faces` paints those faces' corners (sharp borders: neighbours
+keep their colours), `vertices` the corners around those vertices, and
+`"target":"selection"` the selected faces or vertices. Unpainted corners
+are white. `"remove":true` deletes the colours. Colours stay on their
+corners through every edit, modifiers, `duplicate` and `join`.
+
+```json
+{"op":"paint_vertex_colors","object":"leaves","gradient":{"colors":[[0.25,0.15,0.05],[0.2,0.6,0.15]],"from":[0,0,0],"to":[0,3,0]}}
+```
+
+```json
+{"op":"paint_vertex_colors","object":"crate","faces":[4],"color":[0.9,0.1,0.1]}
+```
+
+```json
+{"op":"paint_vertex_colors","object":"box","gradient":{"kind":"radial","colors":[[1,1,1],[0.3,0.3,0.3]],"center":[0,0.5,0],"radius":1.2}}
+```
+
+Result: `painted_corners`, plus the usual `counts` / `stats`.
+
+Errors: `invalid_argument` for a missing colour (field `color`), both
+`color` and `gradient`, a gradient with fewer than 2 or more than 16
+colours, a linear gradient without `from`/`to` (or with `from` equal to
+`to`), or a radial one without `center`/`radius`.
 
 ### duplicate
 
@@ -2436,6 +2570,101 @@ points, a repeated point, or no area (`sections[k].points`); a scale of 0
 the wrong shape is a `parse` error naming it (`sections[2].offset`: offset
 takes 3 numbers `[x, y, z]`, not `[x, z]`); its hint shows a correct section.
 
+### asset
+
+Builds a whole game prop in one call from a few parameters: `chair`,
+`table`, `stool`, `barrel`, `crate`, `house`, `fence`, `lamp_post`,
+`staircase`, `bridge`, `potion_bottle`, `sword`, `axe`, `shield`, `tree`
+or `rock`. The asset fills `size` (`[x, y, z]` in metres; round parts fit inside it),
+stands on y = 0 with its base centre at `center` (default origin), and is
+turned by `rotate_deg` about +Y. It is one object made of separate closed
+parts (never welded; parts touch or overlap, and no two share a vertex),
+with UVs in metres (box projection on flat parts, cylindrical on round
+ones: one UV unit is one metre, for tiling textures) and materials. Each
+part's faces carry a tag, listed in `new_tags`, so a follow-up edit
+selects a part with `{"tag":"legs"}`. An existing session material of the
+same name is reused as it is: `set_material` `wood` once and every later
+asset uses it. Kind-specific fields on another kind are errors (`field`
+names the field; the message lists what the kind takes). Deterministic;
+the face count is checked against the budget first. To check every part
+of a scene in one call: `{"op":"query","objects":"*","include":["counts","tags"]}`.
+
+| kind | default size | fields | tags (materials) |
+|---|---|---|---|
+| `chair` | [0.45, 0.9, 0.5] | `seat_height` (half the height; 0.15..0.85 of it), `back` (true; false: a stool, height = seat), `arms` (false; needs back) | `seat`, `legs` (rear legs run up as back posts), `backrest`, `arms` (wood) |
+| `table` | [1.6, 0.75, 0.9] | `shape` rect / round (oval when x != z), `apron` (true; rect only), `segments` (32) | `tabletop`, `legs`, `apron` (wood) |
+| `stool` | [0.36, 0.45, 0.36] | `shape` round / rect (round), `legs` 3..=6 (3), `rungs` (true), `segments` (32) | `seat`, `legs`, `rungs` (wood) |
+| `barrel` | [0.6, 0.9, 0.6] | `hoops` 0..=8 (4), `bulge` 0..=0.5 (0.15: middle radius / end radius - 1), `segments` (32) | `body`, `lid` (the top cap, also `body`), `hoops` (wood, metal) |
+| `crate` | [0.6, 0.6, 0.6] | `braces` (true) | `body`, `frame`, `braces` (wood, wood_dark) |
+| `house` | [6, h, 5]: without `size` the height h follows `floors` and the roof; a given `size` needs all three | `floors` 1..=4 (1), `roof` gable / hip / flat (gable), `door` (true, on +Z), `windows` 0..=8 per floor on the front and on the back (2), `chimney` (true) | `walls`, `roof`, `door`, `windows`, `chimney` (wall, roof, wood, glass, stone) |
+| `fence` | [3, 1, 0.08], along x | `panels` 1..=32 (3), `pickets` 0..=16 per panel (4; 0: rails only) | `posts`, `rails` (two per panel), `pickets` (wood) |
+| `lamp_post` | [0.5, 3, 0.5] | `segments` (32) | `base`, `pole`, `lamp`, `lamp_cap` (metal, lamp_light: emissive) |
+| `staircase` | [1, 3, 3.6], rising towards -Z | `steps` 2..=64 (about 18 cm each), `rails` (true) | `treads`, `stringers`, `posts`, `handrails` (wood, wood_dark) |
+| `bridge` | [4, 1.6, 1.4], spanning x | `rails` (true), `arch` 0..=0.8 (0.4; 0: flat) | `planks`, `beams`, `posts` (corner legs, and rail posts), `handrails` (wood, wood_dark) |
+| `potion_bottle` | [0.1, 0.18, 0.1] | `fill` 0 or 0.05..=1 (0.7; 0: empty), `segments` (32) | `bottle`, `liquid`, `cork` (bottle_glass: alpha 0.35, potion: emissive, cork) |
+| `sword` | [0.24, 1, 0.05]: guard width, length, thickness | `segments` (32) | `blade`, `guard`, `grip`, `pommel` (metal, leather) |
+| `axe` | [0.3, 0.75, 0.05]: head width, length, thickness | `double` (false: butt at -X, edge at +X) | `handle`, `head` (wood, metal) |
+| `shield` | [0.6, 0.6, 0.08], facing +Z | `shape` round / heater / rect (round; round is oval when x != y), `segments` (32) | `board`, `boss`, `rim` (round only) (wood, metal) |
+| `tree` | [2, 4, 2] | `shape` round / cone (round: leafy; cone: pine), `crowns` 1..=8 (4: leaf clusters, or cones), `seed` (0) | `trunk`, `branches` (round, one per side crown), `leaves` (bark, leaves) |
+| `rock` | [1, 0.6, 0.8] | `pieces` 1..=6 (1: a boulder; more: a pile), `seed` (0) | `rocks` (stone) |
+
+House: without `size`'s height it is 2.7 m per floor plus the roof (and
+chimney); with it, the roof takes 15-50% of the height below the chimney
+top and the floors share the walls. Windows too wide for their wall are
+narrowed (a warning says so); if they cannot fit, `windows` is the error.
+
+Sword and axe stand on their pommel / handle end with the head up; lay
+one down with `transform` (`"rotate_deg":[0,0,90]`). With `rails` the
+staircase's and the bridge's heights include the handrails (staircase 0.9
+m, at most 30% of the height; bridge 0.9 m, at most 45%). A bridge stands
+on its four corner legs; its deck rises by `arch` of its height to the
+middle.
+
+Tree and rock are low-poly (8-sided trunk, faceted crowns and stones) and
+vary with `seed`: the same seed always builds the same mesh on a given
+platform (like every round part, they use `f32` sine and cosine, which
+may differ in the last bit between platforms), a different one another
+shape with the same parts, filling the same size. Scatter a
+forest by giving each tree its own `seed` and `center`.
+
+```json
+{"op":"asset","kind":"chair","seat_height":0.45}
+```
+
+```json
+{"op":"asset","kind":"house","size":[6,5.5,5],"roof":"hip","windows":2,"center":[4,0,0]}
+```
+
+```json
+{"op":"asset","kind":"fence","size":[6,1.1,0.1],"panels":4,"pickets":6}
+```
+
+```json
+{"op":"asset","kind":"shield","shape":"heater","size":[0.5,0.7,0.08]}
+```
+
+```json
+{"op":"asset","kind":"tree","shape":"cone","seed":7,"center":[3,0,-2]}
+```
+
+Result: `new_tags` lists the part tags in build order (`["seat","legs","backrest"]`;
+none is a built-in tag name, so `mirror` and edits leave them alone). A
+brief reply keeps the line (with `new_tags`, which the next edit selects
+by) and the object summary, whose `shells` counts the parts.
+
+Errors (`invalid_argument`, `field` names it): a field the kind does not
+take; a size component outside 0.01..10000 (`size[1]`); a largest size
+more than 1000 times the smallest (`size`); a `center` component that is
+not finite or beyond half the coordinate limit (`center[0]`); a
+`rotate_deg` that is not finite or beyond ±36000; a seat height outside
+0.15..0.85 of the height, or any `seat_height` with `back` false (the
+seat is then the top: set `size`'s y); `arms` without `back`; `apron` on a
+round table; a `shape` the kind does not have (heater on a table, cone
+on a shield, ...); `hoops`, `bulge`,
+`floors`, `windows`, `segments`, `panels`, `pickets`, `fill`, `legs`,
+`steps`, `arch`, `crowns` or `pieces` out of range; windows that do not fit the wall; more
+fence panels or pickets than the length can hold (`panels`, `pickets`).
+
 ### create_text
 
 Adds 3D text for signs, shop fronts, labels and titles: the string,
@@ -2577,6 +2806,39 @@ convert it);
 `name`) for an empty name or `builtin`, or a ninth font; (field `data`)
 for data over 32 MB. Builds without the `ttf` cargo
 feature answer `unsupported_op`.
+
+### load_image
+
+Loads a texture image for `set_material`'s texture maps: PNG, JPEG, WebP
+or KTX2 bytes (base64 `data`; the meshforge CLI also takes `"path"`). The
+bytes are kept exactly as given, never decoded or re-encoded, and
+`export_glb` embeds them in the GLB. `uri` instead names an external image
+(`.png`, `.jpg`, `.webp`, `.ktx2`) that the glTF refers to; nothing is
+embedded and the file must sit next to the exported `.glb`. `name`
+defaults to `image` (made unique); loading a name again replaces that
+image (with a warning; materials using it show the new one). Images stay
+in the session and are not undo steps; at most 256 images, 64 MB each,
+512 MB in all.
+
+```json
+{"op":"load_image","name":"wood_albedo","path":"textures/wood_albedo.png"}
+```
+
+```json
+{"op":"load_image","name":"wood_normal","data":"iVBORw0KGgoAAAANSUhEUgAA..."}
+```
+
+```json
+{"op":"load_image","name":"sky","uri":"textures/sky.jpg"}
+```
+
+Result: `{"op":"load_image","image":{"name":"wood_albedo","mime":"image/png","width":1024,"height":1024,"bytes":812345,"loaded":["wood_albedo"]},...}`
+
+Errors: `invalid_argument` (field `data`) for bytes that are not PNG,
+JPEG, WebP or KTX2, or over the size limits; (field `path`) when `path`
+reaches the library instead of the CLI; (field `uri`) for an empty or
+`data:` URI or one without an image extension; (field `name`) for a 257th
+image.
 
 ### create_skeleton / auto_weights / transfer_weights
 
@@ -2984,6 +3246,291 @@ Errors: `invalid_argument` with a hint: field `object` (not skinned: run
 (both given, no such skeleton, or nothing bound to it), `rotations` (a joint the skeleton does not have:
 the hint lists the joints and the nearest names; no joints given; a
 non-finite angle), `reset` (with rotations or merge).
+
+### hair_generate / hair_interpolate
+
+Hair and fur as strands (curves) rooted on any mesh, like a Blender hair
+curves object. A **hair object** holds strands, not faces: it takes
+`hair_*` ops, `query`, `export_glb`, `rename_object`, `delete_object`,
+checkpoints and undo; mesh ops (and naming it as another op's operand)
+answer `invalid_argument` with a hint.
+
+`hair_generate` grows straight **guide** strands along the smooth normal
+of a mesh (Blender's Generate Hair Curves). Give `count` (exact, default
+1000) or `density` (strands per square unit of surface), a `seed`,
+`length` (default 0.1), `length_random` (0..1: lengths fall in
+`[length x (1 - length_random), length]`) and `points` per strand
+(2..1024, default 8). Roots are spread evenly: each triangle gets its
+area's share of the count rounded up or down, and roots inside a
+triangle follow a low-discrepancy sequence, so there are no random
+clumps or bald patches. Restrict where hair grows with `faces`, `tag`,
+`"selected":true` (the surface's face selection) and `vertex_group` (a
+vertex float layer, or a bone of the surface's skeleton: its skin
+weights scale the density, like a Blender vertex group); `min_distance`
+drops roots closer than that to an earlier one (Poisson-disk style).
+`radius` / `tip_radius` set each strand's width (default 0.0005 tapering
+to 0).
+
+```json
+{"op":"create_primitive","kind":"uv_sphere","name":"head","radius":0.1,"segments":32,"rings":16}
+```
+
+```json
+{"op":"hair_generate","object":"head","name":"guides","count":300,"length":0.15,"points":8}
+```
+
+```json
+{"op":"hair_generate","object":"head","name":"fuzz","density":40000,"length":0.02,"length_random":0.4,"points":4,"seed":7}
+```
+
+Result: `"hair":{"kind":"guides","strands":300,"points":2400,"points_per_strand":8,"surface":"head","length":[0.15,0.15,0.15],"radius":[0.0005,0.0],"colored":false}`
+plus `stats.bbox` of the strands.
+
+`hair_interpolate` adds a hair object of **child** strands from a guide
+hair object (Blender's Interpolate Hair Curves), rooted on the guides'
+surface with the same mask fields. Each child blends the shapes of its
+`guides` nearest guides (default 4; 1 copies the nearest guide) with
+weights that fall to zero smoothly as a guide leaves the neighbour set,
+so child shapes change continuously across the surface; a child on a
+guide's root copies that guide. `follow_normal` (default true) turns
+each guide's shape to the surface normal at the child's root;
+`part_by_islands` (default true) blends only guides on the child's own
+mesh island (two ears, separate eyebrows). `points` resamples (default:
+the guides'). Children blend width and melanin from their guides (and
+take `color` from the nearest one); `radius` / `tip_radius` override
+the width. Default `count`: 10 per guide.
+
+```json
+{"op":"hair_interpolate","object":"guides","name":"hair","count":20000,"guides":4}
+```
+
+Result: `"hair":{"kind":"children","strands":20000,...,"guides":"guides"}`.
+
+Export: `export_glb` writes each hair object as a node whose mesh has
+one `LINES` primitive (mode 1): `POSITION`, an index pair per segment,
+per-point `_RADIUS` (glTF allows application attributes starting with
+`_`; viewers ignore them), and when set `_MELANIN`, `_MELANIN_REDNESS`
+and `COLOR_0`. The node's `extras.meshforge_curves` holds `curves`,
+`points`, `points_per_curve`, `kind` and `surface`. three.js's
+GLTFLoader shows it as `LineSegments`. `export_stl` skips hair. A hair
+object made by these ops is replayed with the session like any other.
+
+Budget: hair counts points, not faces: at most 33,554,432 points per hair
+object and 67,108,864 for the session, checked from the arguments before
+anything is allocated (`budget_exceeded` with `limit_kind` `hair_points`
+or `hair_points_total`, and `estimated_faces` counting points).
+
+Errors: `invalid_argument` for a hair object as the surface (or a mesh
+as the guides), a mask that leaves no faces with area (field `faces`), an
+unknown `vertex_group` (the reason lists the float layers), count and
+density both given, `points`, `length`, `length_random`, `guides`,
+`min_distance` or a radius out of range; `object_exists` for a taken
+`name`; `empty_selection` for `selected` without a face selection.
+
+### Grooming: hair_trim / hair_smooth / hair_straighten / hair_clump / hair_frizz / hair_curl / hair_comb / hair_set_attributes
+
+Each grooms one hair object in place (one undo step), the headless
+counterparts of Blender's hair node groups (Trim, Smooth, Straighten,
+Clump, Frizz, Curl) and its comb brush. Roots never move, and point
+counts never change except in `hair_curl`, which subdivides first
+(`subdivision`, default 1: each strand of m points gets (m - 1) x
+(subdivision + 1) + 1, at most 1024). Every op takes the mask fields `faces`, `tag`, `selected`
+and `vertex_group` on the hair's surface: each strand gets the strength
+of its root (a vertex group's weight blends, e.g. "longer fur on the
+back only"). Ops with `preserve_length` restore every segment's length
+afterwards, so they change shape, not length. Random parts are seeded:
+the same command gives the same strands. Results carry the `hair`
+summary.
+
+Note: grooming guides after `hair_interpolate` does not change the
+children (there is no live link): groom guides first, then interpolate,
+or groom the children.
+
+`hair_trim` sets lengths: `length` (replace) or `factor` (scale), with
+`random` shortening (0..1). The shape is kept up to the cut and a longer
+target extends the tip; the new length is exact.
+
+```json
+{"op":"hair_trim","object":"hair","length":0.05,"random":0.3}
+```
+
+`hair_smooth` (`iterations`, `weight`, `amount`, `lock_tips`) relaxes
+kinks. `hair_straighten` matches Blender's Straighten Hair Curves as
+measured on 5.0.1: every point moves toward the root by `amount` times
+the `shape` profile, then segment lengths are restored, so with shape 0
+nothing changes and a shape straightens the tip part harder; `"mode":
+"line"` pulls toward the straight root-to-tip line instead. `shape`
+everywhere follows Blender's hair node groups: 0 acts evenly, 0.5 grows
+linearly from the root, 1 only at the tip, negative values reverse it.
+
+```json
+{"op":"hair_smooth","object":"hair","iterations":20}
+```
+
+```json
+{"op":"hair_straighten","object":"hair","amount":0.5,"shape":0.5}
+```
+
+`hair_clump` pulls strands onto clump centres, more toward the tip
+(`factor`, `shape`; `tip_spread` keeps tips apart): children onto the
+guides they came from (the default), onto another hair object's strands
+(`guides`), or onto centres picked among the strands themselves: one
+per occupied cube of side `guide_distance` (seeded).
+
+```json
+{"op":"hair_clump","object":"hair","factor":0.8,"tip_spread":0.002}
+```
+
+`hair_frizz` (`distance`, `shape`, `cumulative`, `seed`) adds random
+offsets matched to the statistics of Blender's Frizz Hair Curves
+(cumulative offsets add up point by point, so, as in Blender, strands
+with more points wander further). `hair_curl` matches Blender's Curl
+Hair Curves as measured: strands are subdivided (`subdivision`, default
+1), then each coils around its own line, or with `guide_distance` around
+its guide's line (strands sharing a guide share its coil, sampled at
+their own arc length), with `radius`, `frequency` (Blender's: 3 x
+frequency turns per unit length), the radius ramping up over `start`,
+`factor`, `factor_start` / `factor_end`, and a seeded phase per strand
+(`random_offset`).
+
+```json
+{"op":"hair_frizz","object":"hair","distance":0.004,"seed":2}
+```
+
+```json
+{"op":"hair_curl","object":"hair","radius":0.006,"frequency":10,"subdivision":1}
+```
+
+`hair_comb` lays strands along `direction` (default down, `[0,-1,0]`),
+or along a direction field: `field` names a vertex vector layer of the
+surface, sampled at each root (a flow map). The direction is laid onto
+the surface plane at the root, plus `lift` (default 0.2) times the
+normal so hair does not lie inside the surface; `amount` and `shape`
+set how far segments turn. Lengths never change.
+
+```json
+{"op":"hair_comb","object":"hair","direction":[0,-1,0.3],"amount":0.8}
+```
+
+`hair_set_attributes` sets per-strand attributes (with a mask, a strand
+of strength w moves w of the way to the new value, so a `vertex_group`
+works as a painted width or colour map): `radius` / `tip_radius`
+(the width taper), `melanin` (0 blond/white to 1 black) and
+`melanin_redness` (red tint), each with a seeded per-strand variation
+(`melanin_variation`, `redness_variation`), or a linear RGB `color`
+override (`clear_color` removes it). `export_glb` writes them as
+`_RADIUS`, `_MELANIN`, `_MELANIN_REDNESS` and `COLOR_0`; children made
+afterwards by `hair_interpolate` blend them from their guides.
+
+```json
+{"op":"hair_set_attributes","object":"hair","radius":0.0006,"tip_radius":0.0001,"melanin":0.7,"melanin_variation":0.1}
+```
+
+Errors: `invalid_argument` for a mesh as `object`, a value out of its
+range (the field and range are named), `length` with `factor`, `guides`
+with `guide_distance`, `direction` with `field`, `color` with
+`clear_color`, an unknown `field` or `vertex_group`, clumping without
+centres (field `guides`), a mask on hair whose surface was deleted.
+
+### hair_stroke: brushes and painted maps
+
+Drawing hair on a surface, for fur and animals, the way Blender's curves
+sculpt brushes do it, but as data: `hair_stroke` takes a polyline of
+points on (or near) the surface, given as `points` (positions) or
+`surface_points` (`{"face": f, "weights": [...]}`, one weight per face
+corner), a `radius` and a `falloff` (`smooth`, `linear`, `constant`), and
+a `strength`. Each strand's strength is the falloff of its root's
+distance to the line; the comb direction is the line's direction. The
+mask fields `faces`, `tag`, `selected` and `vertex_group` limit any brush
+but `select` to the strands rooted there (a vertex group scales the
+strength), like Blender's curve selection; `add` and `density` also grow
+new strands only there. One stroke is one undo step
+and is deterministic.
+
+| `brush` | does | fields |
+|---|---|---|
+| `comb` | lays strands along the stroke (lengths kept) | `lift` |
+| `snake_hook` | drags strand points along the stroke path: points within `radius` of the moving brush follow it, lengths kept, roots fixed (2+ points) | |
+| `grow_shrink` | scales lengths by `factor` at full strength | `factor` (1.5) |
+| `cut` | cuts strands under the brush to `length` | `length` |
+| `pinch` | pulls tips toward the line (lengths kept) | |
+| `puff` | raises strands toward the surface normal (lengths kept) | |
+| `smooth` | smooths strands | `iterations` (5) |
+| `slide` | slides strands along the surface by the stroke's last point minus its first (each by its root's strength); roots snap to the surface, strands keep their shape and turn with the normal | |
+| `delete` | removes strands under the brush | |
+| `add` | adds `count` strands under the brush, shaped from their nearest strands (or straight, `length` and `strand_points`, on empty hair) | `count`, `seed` |
+| `density` | thins strands closer than the target spacing, then fills sparse spots, toward `density` roots per unit area | `density`, `seed` |
+| `select` | selection paint: paints the surface's vertex group `paint_group` (created at 0) toward `value` by the stroke's strength at each vertex; pass it as `vertex_group` to other brushes and hair ops; `stroke.touched` counts painted vertices | `paint_group`, `value` (1; 0 deselects) |
+
+```json
+{"op":"hair_stroke","object":"hair","brush":"comb","points":[[0,0.1,0.05],[0,0,0.1]],"radius":0.04}
+```
+
+```json
+{"op":"hair_stroke","object":"hair","brush":"add","points":[[0.05,0.05,0.05]],"radius":0.03,"count":200,"seed":1}
+```
+
+```json
+{"op":"hair_stroke","object":"hair","brush":"select","paint_group":"mane","points":[[0,0.5,0],[0,0.4,-0.3]],"radius":0.1}
+```
+
+```json
+{"op":"hair_stroke","object":"hair","brush":"comb","vertex_group":"mane","points":[[0,0.5,0],[0,0.3,-0.3]],"radius":0.3}
+```
+
+Result: `"stroke":{"touched":512,"added":0,"removed":0}` plus the `hair`
+summary; a stroke that touches nothing warns.
+
+Painted maps drive the groom without strokes: every hair op takes
+`vertex_group` (a vertex float layer, or a bone's skin weights) as a
+per-strand strength at the roots, and `hair_generate` takes
+`vertex_group` as a density map and `length_group` as a length map, so
+"long fur on the back, short on the face" is a vertex group: grow with
+`length_group`, trim with `vertex_group`, set width or melanin with
+`hair_set_attributes` and a `vertex_group`, comb along a `field`.
+
+Errors: `invalid_argument` for points and surface_points together (or
+neither), a surface point whose weights do not match its face's corners,
+`cut` without `length`, `density` without `density`, `select` without
+`paint_group` (or with a mask, naming a layer that is not a vertex
+float layer, or naming a bone of the surface's skeleton, whose skin
+weights the layer would hide), `snake_hook` or `slide` with a one-point stroke, a value out
+of range; `budget_exceeded` (`hair_points`) when `add` or `density` would
+pass the hair point cap.
+### hair_cards
+
+Game hair cards from a hair object: the strands are clustered into card
+strips that follow each clump (its centreline out to the 90th length
+percentile, its spread across), at several levels of detail. Each level
+is a new mesh object `<name>_lod<k>` (`lod0` finest; default name
+`<object>_cards`); a coarser level's cards are merges of finer ones, so
+each card of `lod1` covers exactly the strands of the `lod0` cards it
+replaces. `cards` gives the count per level, finest first (default: three
+levels, strands / 25 capped at 2000, then a third and a ninth);
+`max_segments` caps the rows per card per level (default `[10, 6, 4]`;
+rows go where the clump bends, so straight clumps use fewer).
+
+Every card is a strip of quads with `uv0` in one cell of an
+`atlas_grid` (default `[8, 2]` columns x rows): `u` across the card,
+`v` from the root at the top of the cell to the tip at its bottom; cards
+pick a cell by their width-to-length class, so similar cards share a
+texture. Normals face away from the surface (the hair object's surface
+mesh, when it still exists); the mesh also carries a `tangent` corner
+layer (exported as glTF `TANGENT`) along `+u`, so the strand direction is
+the bitangent, which anisotropic hair shaders use for the highlight.
+Render the cards double-sided with an alpha texture.
+
+```json
+{"op":"hair_cards","object":"hair","cards":[600,200,60]}
+```
+
+Result: `"hair_cards":{"strands":20000,"skipped":0,"objects":["hair_cards_lod0","hair_cards_lod1","hair_cards_lod2"],"cards":[600,200,60],"triangles":[7212,1504,352],"atlas_grid":[8,2]}`.
+
+Budget: the face prediction is the sum over levels of cards x
+max_segments x 2 (an upper bound). Errors: `invalid_argument` for a mesh
+as `object`, an empty or increasing `cards` list, more than 8 levels,
+`max_segments` outside 1..64, `atlas_grid` outside 1..4096, a negative
+width.
 
 ## Batches
 

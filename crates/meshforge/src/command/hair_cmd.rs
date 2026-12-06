@@ -554,13 +554,21 @@ impl Session {
     /// surface's area only (`None`: not a hair command, or arguments the
     /// command itself rejects).
     pub(super) fn predict_hair_points(&self, cmd: &Command) -> Option<u64> {
+        if let Command::HairCurl { object, subdivision, .. } = cmd {
+            // Curl subdivides: the object's points after it (they replace
+            // its points now).
+            let h = self.objects[self.find(object)?].hair.as_ref()?;
+            return Some(strands::groom::subdivided_points(&h.curves, subdivision.unwrap_or(1)));
+        }
         if let Command::HairStroke { object, brush, count, strand_points, density, .. } = cmd {
             // Brushes that add strands: the object after the stroke (its
             // points now plus the added ones; density adds at most its
             // target count over the whole surface).
             let i = self.find(object)?;
             let h = self.objects[i].hair.as_ref()?;
-            let m = h.curves.uniform_points().unwrap_or(strand_points.unwrap_or(DEF_POINTS)) as u64;
+            // Added strands: generated with strand_points, or interpolated
+            // with up to the longest existing strand's count.
+            let m = h.curves.max_points().max(strand_points.unwrap_or(DEF_POINTS)) as u64;
             let add = match brush {
                 HairBrushArg::Add => count.unwrap_or(100) as u64,
                 HairBrushArg::Density => {
@@ -658,27 +666,38 @@ impl Session {
         ) {
             return Ok(());
         }
-        let v = serde_json::to_value(cmd).unwrap_or(Value::Null);
-        let Value::Object(map) = v else { return Ok(()) };
-        const KEYS: &[&str] = &["object", "objects", "target", "with", "from", "to", "ground", "source", "skeleton"];
-        for (k, v) in &map {
-            if !KEYS.contains(&k.as_str()) {
-                continue;
-            }
-            let names: Vec<&str> = match v {
-                Value::String(s) => vec![s.as_str()],
-                Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
-                _ => Vec::new(),
-            };
-            for n in names {
-                if self.find(n).is_some_and(|i| self.objects[i].hair.is_some()) {
-                    return Err(CommandError::invalid_with(
-                        k,
-                        format!("{n} is a hair object; {op} works on meshes"),
-                        "a mesh object",
-                        "hair objects take hair_* ops, query, export_glb, rename_object and delete_object",
-                    ));
+        // Every key that names an object, at any depth (nested arguments
+        // such as placement targets or selectors count too).
+        const KEYS: &[&str] = &["object", "objects", "target", "with", "from", "to", "ground", "source", "skeleton", "against", "on"];
+        fn walk<'v>(v: &'v Value, out: &mut Vec<(&'v str, &'v str)>) {
+            match v {
+                Value::Object(map) => {
+                    for (k, v) in map {
+                        if KEYS.contains(&k.as_str()) {
+                            match v {
+                                Value::String(s) => out.push((k, s)),
+                                Value::Array(a) => out.extend(a.iter().filter_map(Value::as_str).map(|s| (k.as_str(), s))),
+                                _ => {}
+                            }
+                        }
+                        walk(v, out);
+                    }
                 }
+                Value::Array(a) => a.iter().for_each(|v| walk(v, out)),
+                _ => {}
+            }
+        }
+        let v = serde_json::to_value(cmd).unwrap_or(Value::Null);
+        let mut names = Vec::new();
+        walk(&v, &mut names);
+        for (k, n) in names {
+            if self.find(n).is_some_and(|i| self.objects[i].hair.is_some()) {
+                return Err(CommandError::invalid_with(
+                    k,
+                    format!("{n} is a hair object; {op} works on meshes"),
+                    "a mesh object",
+                    "hair objects take hair_* ops, query, export_glb, rename_object and delete_object",
+                ));
             }
         }
         Ok(())

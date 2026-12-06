@@ -18,6 +18,7 @@
 //! merge_by_distance, loop_cut) are dispatched through `command/edit_ops.rs`,
 //! the single integration point for them.
 
+mod asset_cmd;
 mod budget;
 mod checkpoints;
 mod contact_geo;
@@ -41,6 +42,8 @@ mod sweep_cmd;
 mod tags;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_asset;
 #[cfg(test)]
 mod tests_checkpoints;
 #[cfg(test)]
@@ -2213,6 +2216,7 @@ impl Session {
                 name,
                 caps,
             } => self.loft_cmd(tx, op, &sections, name, caps),
+            c @ Command::Asset { .. } => self.asset_cmd(tx, op, &c),
             #[cfg(not(feature = "boolean"))]
             Command::Boolean { .. } => Err(CommandError::unsupported("boolean", "boolean")),
             #[cfg(feature = "boolean")]
@@ -3572,13 +3576,14 @@ impl Session {
                     | QueryItem::Area
                     | QueryItem::Closed
                     | QueryItem::Validate
+                    | QueryItem::Tags
             )
         }) {
             let name = serde_json::to_value(bad).unwrap_or(Value::Null);
             return Err(CommandError::invalid(
                 "include",
                 format!(
-                    "a scene query (objects, or no object) reports bbox, counts, volume, area, closed and validate per object; {name} needs one object"
+                    "a scene query (objects, or no object) reports bbox, counts, volume, area, closed, validate and tags per object; {name} needs one object"
                 ),
             ));
         }
@@ -3629,6 +3634,11 @@ impl Session {
             }
             if has(QueryItem::Validate) {
                 row.valid = Some(ops_ext::validate_info(&ev).valid);
+            }
+            if has(QueryItem::Tags) {
+                // The cage's tags, like the one-object query (selectors
+                // act on the cage).
+                row.tags = Some(tags::counts(&o.mesh));
             }
             rows.push(row);
         }
@@ -3837,7 +3847,8 @@ fn command_object(cmd: &Command) -> Option<&str> {
     match cmd {
         Command::CreatePrimitive { name, .. }
         | Command::Revolve { name, .. }
-        | Command::Loft { name, .. } => name.as_deref(),
+        | Command::Loft { name, .. }
+        | Command::Asset { name, .. } => name.as_deref(),
         Command::DeleteObject { object }
         | Command::RenameObject { object, .. }
         | Command::Extrude { object, .. }

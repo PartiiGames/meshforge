@@ -23,8 +23,8 @@
 //!   the raw primitive round trip (`io::gltf::read_primitive`).
 //! - `hair` (off): hair cards from guide strands, card metrics and a
 //!   verlet physics check (`hair`).
-//! - `png` (off): deflate compression for `io::png` (without it PNGs are
-//!   stored uncompressed).
+//! - `png`: PNG decoding (`io::png`) and deflate compression for
+//!   `io::png_encode` (without it encoded PNGs are stored uncompressed).
 //! - `rayon` (off): multithreaded kernels. Everything works without it,
 //!   including on `wasm32-unknown-unknown`.
 //!

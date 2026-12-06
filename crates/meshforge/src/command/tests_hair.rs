@@ -483,3 +483,237 @@ fn painted_length_map_and_blended_attributes() {
         assert!((c.melanin[i] - want).abs() < 0.03, "y {y}: {} vs {want}", c.melanin[i]);
     }
 }
+
+// ---- review fixes: curl budgets, operand checks, thread counts ----
+
+#[test]
+fn curl_respects_points_per_strand() {
+    let mut s = ball();
+    ok(&mut s, json!({"op":"hair_generate","object":"ball","name":"long","count":20,"points":600,"length":0.2}));
+    // 599 segments x 2 + 1 = 1199 points per strand: over 1024.
+    let e = err(&mut s, json!({"op":"hair_curl","object":"long","subdivision":1}));
+    assert_eq!(e["code"], "invalid_argument", "{e}");
+    assert_eq!(e["field"], "subdivision", "{e}");
+    assert!(e["message"].as_str().unwrap().contains("1024"), "{e}");
+    ok(&mut s, json!({"op":"hair_curl","object":"long","subdivision":0}));
+    ok(&mut s, json!({"op":"hair_generate","object":"ball","name":"edge","count":20,"points":512,"length":0.2}));
+    // 511 x 2 + 1 = 1023: allowed, and the result says so.
+    let r = ok(&mut s, json!({"op":"hair_curl","object":"edge","subdivision":1}));
+    assert_eq!(r["hair"]["points"], 20 * 1023, "{r}");
+    curves(&s, "edge").validate().unwrap();
+    ok(&mut s, json!({"op":"hair_generate","object":"ball","name":"edge2","count":20,"points":513,"length":0.2}));
+    let e = err(&mut s, json!({"op":"hair_curl","object":"edge2","subdivision":1}));
+    assert_eq!(e["field"], "subdivision", "{e}");
+}
+
+#[test]
+fn curl_is_checked_against_the_hair_budget() {
+    let mut s = ball();
+    ok(&mut s, json!({"op":"hair_generate","object":"ball","name":"fur","count":80000,"points":8}));
+    // 7 x 65 + 1 = 456 points x 80,000 strands: over the 32 Mi per object,
+    // refused by the budget before any work.
+    let e = err(&mut s, json!({"op":"hair_curl","object":"fur","subdivision":64}));
+    assert_eq!(e["code"], "budget_exceeded", "{e}");
+    assert_eq!(e["limit_kind"], "hair_points", "{e}");
+    assert_eq!(e["field"], "subdivision", "{e}");
+    assert_eq!(e["estimated_faces"], 80000u64 * 456, "{e}");
+    let msg = e["message"].as_str().unwrap();
+    assert!(msg.starts_with("hair_curl would make about 36480000 strand points"), "{e}");
+    assert_eq!(curves(&s, "fur").num_points(), 80000 * 8);
+}
+
+/// The reviewer's probe: four objects of 16 Mi points fill the 64 Mi
+/// session total; curling one (subdivision 1, about doubling it) must be
+/// refused. About 1 GB of memory: run with `--ignored` (the gate does).
+#[test]
+#[ignore]
+fn curl_respects_the_session_hair_total() {
+    let mut s = ball();
+    for k in 0..4 {
+        ok(&mut s, json!({"op":"hair_generate","object":"ball","name":format!("h{k}"),"count":2097152,"points":8}));
+    }
+    let e = err(&mut s, json!({"op":"hair_curl","object":"h0","subdivision":1}));
+    assert_eq!(e["code"], "budget_exceeded", "{e}");
+    assert_eq!(e["limit_kind"], "hair_points_total", "{e}");
+    assert_eq!(e["field"], "subdivision", "{e}");
+    // subdivision 0 keeps the count: allowed.
+    ok(&mut s, json!({"op":"hair_curl","object":"h0","subdivision":0}));
+}
+
+#[test]
+fn hair_operands_are_refused_at_any_depth() {
+    let mut s = furry();
+    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"box"}));
+    let e = err(&mut s, json!({"op":"check_poke_through","object":"box","against":"c"}));
+    assert_eq!(e["field"], "against", "{e}");
+    assert!(e["message"].as_str().unwrap().contains("hair object"), "{e}");
+    let e = err(&mut s, json!({"op":"place","object":"box","on":["ball","c"]}));
+    assert_eq!(e["field"], "on", "{e}");
+}
+
+#[test]
+fn tiny_min_distance_is_fast() {
+    let mut s = ball();
+    let t = std::time::Instant::now();
+    let r = ok(
+        &mut s,
+        json!({"op":"hair_generate","object":"ball","name":"fur","count":200000,"points":2,"min_distance":1e-30}),
+    );
+    assert_eq!(r["hair"]["strands"], 200000, "{r}");
+    // Quadratic thinning took minutes here; linear is well under a second
+    // in release (generous bound for debug builds).
+    assert!(t.elapsed().as_secs() < 30, "{:?}", t.elapsed());
+}
+
+/// Every hair op gives the same bits on 1 thread and on several.
+#[cfg(feature = "rayon")]
+#[test]
+fn hair_ops_are_thread_count_independent() {
+    fn run_all() -> Vec<crate::strands::Curves> {
+        let mut s = ball();
+        ok(&mut s, json!({"op":"hair_generate","object":"ball","name":"g","count":400,"length":0.1,"points":8,"seed":4}));
+        ok(&mut s, json!({"op":"hair_interpolate","object":"g","name":"c","count":20000,"seed":4}));
+        let mut out = vec![curves(&s, "g"), curves(&s, "c")];
+        for cmd in [
+            json!({"op":"hair_trim","object":"c","length":0.07,"random":0.3,"seed":2}),
+            json!({"op":"hair_frizz","object":"c","distance":0.004,"seed":3}),
+            json!({"op":"hair_smooth","object":"c","iterations":4,"weight":0.5}),
+            json!({"op":"hair_straighten","object":"c","amount":0.3}),
+            json!({"op":"hair_clump","object":"c","guide_distance":0.05,"factor":0.8}),
+            json!({"op":"hair_curl","object":"c","radius":0.004,"subdivision":1,"guide_distance":0.03,"seed":5}),
+            json!({"op":"hair_comb","object":"c","direction":[0,-1,0],"amount":0.4}),
+            json!({"op":"hair_set_attributes","object":"c","melanin":0.6,"melanin_variation":0.2,"seed":6}),
+            json!({"op":"hair_stroke","object":"c","brush":"puff","points":[[0,0,0.5],[0.3,0.2,0.4]],"radius":0.2}),
+            json!({"op":"hair_stroke","object":"c","brush":"density","points":[[0,0.5,0]],"radius":0.2,"density":3000,"seed":7}),
+            json!({"op":"hair_stroke","object":"c","brush":"snake_hook","points":[[0,0.58,0],[0.2,0.58,0.1]],"radius":0.1}),
+            json!({"op":"hair_stroke","object":"c","brush":"slide","points":[[0,0.5,0],[0.1,0.49,0]],"radius":0.2}),
+        ] {
+            ok(&mut s, cmd);
+            out.push(curves(&s, "c"));
+        }
+        out
+    }
+    let pool = |n| rayon::ThreadPoolBuilder::new().num_threads(n).build().unwrap();
+    let one = pool(1).install(run_all);
+    for n in [2usize, 4, 8] {
+        let many = pool(n).install(run_all);
+        for (k, (a, b)) in one.iter().zip(&many).enumerate() {
+            let bits = |c: &crate::strands::Curves| c.positions.iter().flatten().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!(a.offsets, b.offsets, "step {k}: {n} threads changed the strands");
+            assert_eq!(bits(a), bits(b), "step {k}: {n} threads changed positions");
+            assert_eq!(a, b, "step {k}: {n} threads changed attributes");
+        }
+    }
+}
+
+// ---- snake hook, slide, selection paint ----
+
+#[test]
+fn select_paints_a_group_that_masks_other_brushes() {
+    let mut s = furry();
+    let before = curves(&s, "c");
+    // Paint the top of the ball, then comb with it as the mask.
+    let r = ok(
+        &mut s,
+        json!({"op":"hair_stroke","object":"c","brush":"select","paint_group":"top","points":[[0,0.5,0]],"radius":0.3,"falloff":"constant"}),
+    );
+    assert_eq!(r["changed_objects"], json!(["ball"]), "{r}");
+    assert!(r["stroke"]["touched"].as_u64().unwrap() > 0, "{r}");
+    assert_eq!(curves(&s, "c"), before);
+    ok(
+        &mut s,
+        json!({"op":"hair_stroke","object":"c","brush":"comb","vertex_group":"top","points":[[-0.6,0,0],[0.6,0,0]],"radius":2.0,"falloff":"constant"}),
+    );
+    let c = curves(&s, "c");
+    let (mut top, mut low) = (0, 0);
+    for i in 0..c.len() {
+        let y = c.strand(i)[0][1];
+        if y < 0.3 {
+            assert_eq!(c.strand(i), before.strand(i), "unselected strand {i} moved");
+            low += 1;
+        } else if y > 0.45 && c.strand(i) != before.strand(i) {
+            top += 1;
+        }
+    }
+    assert!(top > 5 && low > 100, "{top} {low}");
+    // Undo restores the group too.
+    ok(&mut s, json!({"op":"undo"}));
+    ok(&mut s, json!({"op":"undo"}));
+    assert!(s.object("ball").unwrap().mesh.attr(crate::AttrDomain::Vertex, "top").is_none());
+    for (cmd, field) in [
+        (json!({"op":"hair_stroke","object":"c","brush":"select","points":[[0,0.5,0]],"radius":0.1}), "paint_group"),
+        (json!({"op":"hair_stroke","object":"c","brush":"select","paint_group":"g","value":2,"points":[[0,0.5,0]],"radius":0.1}), "value"),
+        (json!({"op":"hair_stroke","object":"c","brush":"select","paint_group":"g","tag":"x","points":[[0,0.5,0]],"radius":0.1}), "tag"),
+        (json!({"op":"hair_stroke","object":"c","brush":"comb","vertex_group":"nope","points":[[0,0.5,0],[0,0.4,0]],"radius":0.1}), "vertex_group"),
+    ] {
+        let e = err(&mut s, cmd.clone());
+        assert_eq!(e["field"], field, "{cmd} -> {e}");
+    }
+}
+
+#[test]
+fn snake_hook_and_slide_through_the_api() {
+    let mut s = furry();
+    let before = curves(&s, "c");
+    let r = ok(
+        &mut s,
+        json!({"op":"hair_stroke","object":"c","brush":"snake_hook","points":[[0,0.58,0],[0.2,0.58,0]],"radius":0.06}),
+    );
+    assert!(r["stroke"]["touched"].as_u64().unwrap() > 0, "{r}");
+    let c = curves(&s, "c");
+    for i in 0..c.len() {
+        assert_eq!(c.strand(i)[0], before.strand(i)[0]);
+        assert!((c.strand_length(i) - before.strand_length(i)).abs() < 1e-4);
+    }
+    let r = ok(
+        &mut s,
+        json!({"op":"hair_stroke","object":"c","brush":"slide","points":[[0,0.5,0],[0.1,0.49,0]],"radius":0.1}),
+    );
+    let moved = r["stroke"]["touched"].as_u64().unwrap();
+    assert!(moved > 0, "{r}");
+    let c = curves(&s, "c");
+    c.validate().unwrap();
+    // Roots stay on the ball (radius 0.5, faceted: within a few mm).
+    for i in 0..c.len() {
+        let p = c.strand(i)[0];
+        let d = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+        assert!((d - 0.5).abs() < 0.01, "strand {i} root at {d}");
+    }
+    let e = err(&mut s, json!({"op":"hair_stroke","object":"c","brush":"slide","points":[[0,0.5,0]],"radius":0.1}));
+    assert_eq!(e["code"], "invalid_argument", "{e}");
+    assert_eq!(e["field"], "points", "{e}");
+}
+
+#[test]
+fn add_and_density_respect_the_mask() {
+    let mut s = furry();
+    // "mane": the top cap of the ball only.
+    {
+        let i = s.find("ball").unwrap();
+        let o = s.obj_mut(i);
+        let w: Vec<f32> = o.mesh.positions().iter().map(|p| if p[1] > 0.3 { 1.0 } else { 0.0 }).collect();
+        o.mesh.set_attr(crate::AttrDomain::Vertex, "mane", crate::AttrData::F32(w)).unwrap();
+    }
+    let n0 = curves(&s, "c").len();
+    // A big dab over the whole ball: new strands only in the mane.
+    let r = ok(
+        &mut s,
+        json!({"op":"hair_stroke","object":"c","brush":"add","vertex_group":"mane","points":[[0,0,0]],"radius":2.0,"count":400,"seed":3}),
+    );
+    assert!(r["stroke"]["added"].as_u64().unwrap() > 300, "{r}");
+    let c = curves(&s, "c");
+    for i in n0..c.len() {
+        assert!(c.strand(i)[0][1] > 0.25, "new strand {i} outside the mane: {:?}", c.strand(i)[0]);
+    }
+    let below = |c: &crate::strands::Curves| (0..c.len()).filter(|&i| c.strand(i)[0][1] < 0.25).count();
+    let below_before = below(&c);
+    ok(
+        &mut s,
+        json!({"op":"hair_stroke","object":"c","brush":"density","vertex_group":"mane","points":[[0,0,0]],"radius":2.0,"density":40000,"seed":4}),
+    );
+    // Below the mane nothing was added or thinned.
+    assert_eq!(below(&curves(&s, "c")), below_before);
+    // select with tag names the tag field.
+    let e = err(&mut s, json!({"op":"hair_stroke","object":"c","brush":"select","paint_group":"g","tag":"x","points":[[0,0.5,0]],"radius":0.1}));
+    assert_eq!(e["field"], "tag", "{e}");
+}

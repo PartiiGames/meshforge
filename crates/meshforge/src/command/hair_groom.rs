@@ -30,12 +30,12 @@ fn unit(field: &str, x: Option<f32>, def: f32) -> Result<f32, CommandError> {
 
 fn shape(x: Option<f32>, def: f32) -> Result<f32, CommandError> {
     let v = x.unwrap_or(def);
-    if !(-5.0..=5.0).contains(&v) {
+    if !(-1.0..=1.0).contains(&v) {
         return Err(CommandError::invalid_with(
             "shape",
-            format!("must be in -5..=5, got {v}"),
-            "-5..=5",
-            "0 acts evenly along the strand; positive values act more near the root, negative near the tip",
+            format!("must be in -1..=1, got {v}"),
+            "-1..=1",
+            "as Blender's Shape: 0 acts evenly, 0.5 grows linearly from the root, 1 only at the tip; negative values reverse it",
         ));
     }
     Ok(v)
@@ -202,13 +202,21 @@ impl Session {
                 };
                 self.edit_hair(tx, op, idx, |h| groom::smooth(&mut h.curves, &o).map_err(|e| groom_err(op, e)))
             }
-            Command::HairStraighten { object, amount, shape: sh, preserve_length, faces, tag, selected, vertex_group } => {
+            Command::HairStraighten { object, amount, shape: sh, preserve_length, mode, faces, tag, selected, vertex_group } => {
                 let idx = self.hair_target(&object)?;
                 let weight = self.strand_weights(idx, &mask!(faces, tag, selected, vertex_group))?;
+                let a = amount.unwrap_or(1.0);
+                if !(-1.0..=1.0).contains(&a) {
+                    return Err(CommandError::invalid_with("amount", format!("must be in -1..=1, got {a}"), "-1..=1", "negative values push strands away"));
+                }
                 let o = StraightenOptions {
-                    amount: unit("amount", amount, 1.0)?,
+                    amount: a,
                     shape: shape(sh, 0.0)?,
                     preserve_length: preserve_length.unwrap_or(true),
+                    mode: match mode {
+                        Some(StraightenArg::Line) => groom::StraightenMode::Line,
+                        _ => groom::StraightenMode::Root,
+                    },
                     weight,
                 };
                 self.edit_hair(tx, op, idx, |h| groom::straighten(&mut h.curves, &o).map_err(|e| groom_err(op, e)))
@@ -281,23 +289,83 @@ impl Session {
                 };
                 self.edit_hair(tx, op, idx, |h| groom::frizz(&mut h.curves, &o).map_err(|e| groom_err(op, e)))
             }
-            Command::HairCurl { object, radius, frequency, start, random_phase, seed, preserve_length, faces, tag, selected, vertex_group } => {
+            Command::HairCurl {
+                object,
+                radius,
+                frequency,
+                start,
+                factor,
+                factor_start,
+                factor_end,
+                subdivision,
+                guide_distance,
+                random_offset,
+                seed,
+                faces,
+                tag,
+                selected,
+                vertex_group,
+            } => {
                 let idx = self.hair_target(&object)?;
                 let weight = self.strand_weights(idx, &mask!(faces, tag, selected, vertex_group))?;
-                let fq = frequency.unwrap_or(20.0);
+                let fq = frequency.unwrap_or(10.0);
                 if !(fq.is_finite() && fq.abs() <= 1e6) {
-                    return Err(CommandError::invalid_with("frequency", format!("must be within ±1e6, got {fq}"), "-1e6..=1e6", "turns per unit of strand length; 20 on 0.1-long hair gives 2 turns"));
+                    return Err(CommandError::invalid_with("frequency", format!("must be within ±1e6, got {fq}"), "-1e6..=1e6", "Blender's frequency: 3 x frequency turns per unit length; 10 on 0.1-long hair gives 3 turns"));
                 }
+                let sub = subdivision.unwrap_or(1);
+                if sub > 64 {
+                    return Err(CommandError::invalid_with("subdivision", format!("must be in 0..=64, got {sub}"), "0..=64", "1 doubles the points; more gives rounder coils"));
+                }
+                let fin = |f: &str, x: Option<f32>| -> Result<f32, CommandError> {
+                    let v = x.unwrap_or(1.0);
+                    if !(v.is_finite() && v.abs() <= 1e3) {
+                        return Err(CommandError::invalid_with(f, format!("must be within ±1000, got {v}"), "-1000..=1000", ""));
+                    }
+                    Ok(v)
+                };
                 let o = CurlOptions {
                     radius: dist("radius", radius, 0.01)?,
                     frequency: fq,
                     start: unit("start", start, 0.1)?,
-                    random_phase: unit("random_phase", random_phase, 1.0)?,
+                    factor: unit("factor", factor, 1.0)?,
+                    factor_start: fin("factor_start", factor_start)?,
+                    factor_end: fin("factor_end", factor_end)?,
+                    subdivision: sub,
+                    random_offset: unit("random_offset", random_offset, 0.25)?,
                     seed: seed.unwrap_or(0),
-                    preserve_length: preserve_length.unwrap_or(false),
                     weight,
                 };
-                self.edit_hair(tx, op, idx, |h| groom::curl(&mut h.curves, &o).map_err(|e| groom_err(op, e)))
+                let curves = &self.objects[idx].hair.as_ref().expect("hair").curves;
+                let n = curves.len();
+                // Per strand first (MAX_POINTS_PER_STRAND), then the object;
+                // the session total is checked with the budget.
+                groom::check_subdivision(curves, sub).map_err(|e| {
+                    CommandError::invalid_with("subdivision", e.to_string(), format!("at most {} points per strand after subdividing", crate::strands::MAX_POINTS_PER_STRAND), "lower subdivision, or resample long strands to fewer points first")
+                })?;
+                let new_points = groom::subdivided_points(curves, sub);
+                if new_points > crate::strands::MAX_POINTS {
+                    return Err(CommandError::BudgetExceeded {
+                        op: op.into(),
+                        estimated_faces: new_points,
+                        limit: crate::strands::MAX_POINTS,
+                        limit_kind: Some("hair_points".into()),
+                        field: Some("subdivision".into()),
+                        hint: "lower subdivision (estimated_faces counts strand points here)".into(),
+                    });
+                }
+                let (guides, map): (Vec<u32>, Vec<u32>) = match guide_distance {
+                    Some(d) => {
+                        if !(d.is_finite() && d > 0.0 && super::in_coord_range(d)) {
+                            return Err(CommandError::invalid_with("guide_distance", format!("must be > 0, got {d}"), "> 0", "strands within this distance share their guide's curl"));
+                        }
+                        groom::guide_map(curves, d, o.seed).map_err(|e| groom_err(op, e))?
+                    }
+                    None => ((0..n as u32).collect(), (0..n as u32).collect()),
+                };
+                self.edit_hair(tx, op, idx, |h| {
+                    h.curves = groom::curl(&h.curves, &map, &guides, &o).map_err(|e| groom_err(op, e))?;
+                    Ok(())
+                })
             }
             Command::HairComb { object, direction, field, amount, lift, shape: sh, faces, tag, selected, vertex_group } => {
                 let idx = self.hair_target(&object)?;
@@ -469,9 +537,22 @@ impl Session {
             iterations,
             density,
             seed,
+            paint_group,
+            value,
+            faces,
+            tag,
+            selected,
+            vertex_group,
         } = cmd
         else {
             unreachable!("hair_stroke_cmd gets hair_stroke")
+        };
+        let mask_args = MaskArgs {
+            faces: &faces,
+            tag: &tag,
+            selected,
+            vertex_group: &vertex_group,
+            min_distance: None,
         };
         let idx = self.hair_target(&object)?;
         let surf = self.hair_surface_of(idx).ok();
@@ -544,6 +625,15 @@ impl Session {
         };
         let brush = match b {
             HairBrushArg::Comb => Brush::Comb { lift: unit("lift", lift, 0.2)? },
+            HairBrushArg::SnakeHook => Brush::SnakeHook,
+            HairBrushArg::Slide => Brush::Slide,
+            HairBrushArg::Select => {
+                let given = [("faces", faces.is_some()), ("tag", tag.is_some()), ("selected", selected == Some(true)), ("vertex_group", vertex_group.is_some())];
+                if let Some((f, _)) = given.iter().find(|g| g.1) {
+                    return Err(CommandError::invalid(f, "select paints paint_group; it takes no strand mask"));
+                }
+                return self.hair_paint_group(tx, op, idx, &object, &stroke, paint_group, value);
+            }
             HairBrushArg::GrowShrink => {
                 let f = factor.unwrap_or(1.5);
                 if !(f.is_finite() && f > 0.0 && f <= 1e3) {
@@ -585,14 +675,33 @@ impl Session {
                 Brush::Density { density: d, seed: seed.unwrap_or(0) }
             }
         };
-        let needs_surface = matches!(brush, Brush::Add { .. } | Brush::Density { .. });
+        if matches!(brush, Brush::SnakeHook | Brush::Slide) && stroke.points.len() < 2 {
+            return Err(CommandError::invalid_with(
+                "points",
+                format!("{} needs a stroke of 2+ points", if matches!(brush, Brush::Slide) { "slide" } else { "snake_hook" }),
+                "[[x, y, z], [x, y, z], ...]",
+                "the path to drag along, or for slide its first and last points give the displacement",
+            ));
+        }
+        let strands = self.strand_weights(idx, &mask_args)?;
+        let has_mask = faces.is_some() || tag.is_some() || selected == Some(true) || vertex_group.is_some();
+        let mask = if has_mask {
+            // New strands (add, density's fill) grow only where the mask
+            // allows: the same faces and vertex weights.
+            let surf = self.hair_surface_of(idx)?;
+            let d = self.hair_distribute(surf, Some(0), None, 0, None, &mask_args)?;
+            brush::StrokeMask { strands, faces: d.face_mask, vertex_weight: d.vertex_weight }
+        } else {
+            brush::StrokeMask::default()
+        };
+        let needs_surface = matches!(brush, Brush::Add { .. } | Brush::Density { .. } | Brush::Slide);
         let surface = surf.map(|s| Surface::new(&self.objects[s].mesh));
         if needs_surface && surface.is_none() {
-            return Err(CommandError::invalid("object", format!("the surface of {object} no longer exists; add and density need it")));
+            return Err(CommandError::invalid("object", format!("the surface of {object} no longer exists; add, density and slide need it")));
         }
         let mut report = brush::StrokeReport::default();
         let mut res = self.edit_hair(tx, op, idx, |h| {
-            report = brush::stroke(&mut h.curves, surface.as_ref(), &stroke, &brush).map_err(|e| groom_err(op, e))?;
+            report = brush::stroke_masked(&mut h.curves, surface.as_ref(), &stroke, &brush, &mask).map_err(|e| groom_err(op, e))?;
             Ok(())
         })?;
         if report.touched == 0 && report.added == 0 {
@@ -603,6 +712,70 @@ impl Session {
             added: report.added,
             removed: report.removed,
         });
+        Ok(res)
+    }
+
+    /// `hair_stroke` `select`: paints the surface's vertex group (one undo
+    /// step on the surface object).
+    #[allow(clippy::too_many_arguments)]
+    fn hair_paint_group(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        idx: usize,
+        object: &str,
+        stroke: &crate::strands::brush::Stroke,
+        group: Option<String>,
+        value: Option<f32>,
+    ) -> Result<CommandResult, CommandError> {
+        let group = group.ok_or_else(|| {
+            CommandError::invalid_with("paint_group", "select needs the vertex group to paint", "a vertex group name", "then pass it as vertex_group to other brushes and hair ops")
+        })?;
+        if group.is_empty() || group.len() > 256 {
+            return Err(CommandError::invalid("paint_group", "must be 1..=256 characters"));
+        }
+        let value = unit("value", value, 1.0)?;
+        let surf = self.hair_surface_of(idx)?;
+        let sname = self.objects[surf].name.clone();
+        let m = &self.objects[surf].mesh;
+        let n = m.positions().len();
+        let o = &self.objects[surf];
+        let is_bone = o.skeleton.as_deref().and_then(|k| self.skeleton(k)).is_some_and(|sk| sk.find(&group).is_some());
+        if is_bone && m.attr(AttrDomain::Vertex, &group).is_none() {
+            // A new float layer would shadow the bone's skin weights.
+            return Err(CommandError::invalid_with(
+                "paint_group",
+                format!("{group} is a bone of {sname}'s skeleton; painting a layer of that name would hide its skin weights"),
+                "a name that is not a bone",
+                format!("pick another name, e.g. {group}_sel"),
+            ));
+        }
+        let mut w: Vec<f32> = match m.attr(AttrDomain::Vertex, &group) {
+            None => vec![0.0; n],
+            Some(AttrData::F32(v)) if v.len() == n => v.clone(),
+            Some(_) => {
+                return Err(CommandError::invalid_with(
+                    "paint_group",
+                    format!("{group} on {sname} is not a vertex float layer"),
+                    "a new name or a vertex float layer",
+                    "",
+                ))
+            }
+        };
+        let changed = crate::strands::brush::paint_vertex_weights(m.positions(), stroke, &mut w, value).map_err(|e| groom_err(op, e))?;
+        self.save_object(tx, &sname);
+        self.obj_mut(surf).mesh.set_attr(AttrDomain::Vertex, &group, AttrData::F32(w)).map_err(|_| groom_err(op, crate::strands::StrandsError::Invalid("vertex count changed".into())))?;
+        let mut res = CommandResult {
+            op: op.into(),
+            object: Some(object.to_string()),
+            changed_objects: vec![sname],
+            hair: Some(self.objects[idx].hair.as_ref().expect("hair").info()),
+            stroke: Some(StrokeInfo { touched: changed, added: 0, removed: 0 }),
+            ..Default::default()
+        };
+        if changed == 0 {
+            res.warnings.push("the stroke painted no vertices: move it onto the surface or raise radius".into());
+        }
         Ok(res)
     }
 }

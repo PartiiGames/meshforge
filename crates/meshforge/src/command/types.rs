@@ -974,6 +974,108 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         caps: Option<bool>,
     },
+    /// Builds a whole game prop from a few parameters (chair, table,
+    /// stool, barrel, crate, house, fence, lamp post, staircase, bridge,
+    /// potion bottle, sword, axe, shield, tree, rock). Closed parts on
+    /// y = 0, UVs,
+    /// materials, and a face tag per part (`seat`, `legs`, `roof`, ...)
+    /// for follow-up edits.
+    Asset {
+        /// What to build.
+        kind: AssetKindArg,
+        /// Object name. Default: the kind, made unique.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Overall size `[x, y, z]` in metres (default per kind).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<[f32; 3]>,
+        /// Where the base centre goes (default origin).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        center: Option<[f32; 3]>,
+        /// Turn about +Y in degrees (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rotate_deg: Option<f32>,
+        /// Steps around round parts (default 32).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        segments: Option<u32>,
+        /// Chair: seat top above the ground (default half the height).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seat_height: Option<f32>,
+        /// Chair: backrest (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        back: Option<bool>,
+        /// Chair: armrests (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        arms: Option<bool>,
+        /// Table, stool, shield: outline; tree: round (leafy) or cone
+        /// (pine).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shape: Option<ShapeArg>,
+        /// Table: rails under a rect top (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        apron: Option<bool>,
+        /// Barrel: hoops 0..=8 (default 4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hoops: Option<u32>,
+        /// Barrel: middle radius / end radius - 1, 0..=0.5 (default 0.15).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bulge: Option<f32>,
+        /// Crate: diagonal braces (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        braces: Option<bool>,
+        /// House: floors 1..=4 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        floors: Option<u32>,
+        /// House: roof style (default gable).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        roof: Option<RoofArg>,
+        /// House: front door (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        door: Option<bool>,
+        /// House: windows per floor, front and back, 0..=8 (default 2).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        windows: Option<u32>,
+        /// House: chimney (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chimney: Option<bool>,
+        /// Fence: panels, 1..=32 (default 3).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        panels: Option<u32>,
+        /// Fence: pickets per panel, 0..=16 (default 4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pickets: Option<u32>,
+        /// Potion bottle: liquid level, 0 or 0.05..=1 (default 0.7).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill: Option<f32>,
+        /// Axe: two blades (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        double: Option<bool>,
+        /// Stool: legs, 3..=6 (default 3).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        legs: Option<u32>,
+        /// Stool: rungs (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rungs: Option<bool>,
+        /// Staircase: steps, 2..=64 (default about 18 cm each).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        steps: Option<u32>,
+        /// Staircase, bridge: handrails (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rails: Option<bool>,
+        /// Bridge: deck rise to the middle, 0..=0.8 of its height
+        /// (default 0.4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        arch: Option<f32>,
+        /// Tree: leaf clusters or cones, 1..=8 (default 4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        crowns: Option<u32>,
+        /// Rock: stones, 1..=6 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pieces: Option<u32>,
+        /// Tree, rock: variation (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u32>,
+    },
     /// Adds 3D text: the string extruded along Z into closed solids (one
     /// object, or one per glyph), faces tagged `front` / `back` / `side`.
     CreateText {
@@ -1423,15 +1525,18 @@ pub enum Command {
     HairStraighten {
         /// The hair object.
         object: String,
-        /// 0..=1 (default 1).
+        /// -1..=1 (default 1).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         amount: Option<f32>,
-        /// Profile -5..=5 (default 0).
+        /// Shape profile -1..=1 (default 0).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shape: Option<f32>,
         /// Keep segment lengths (default true).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         preserve_length: Option<bool>,
+        /// `root` (default, as Blender) or `line`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<StraightenArg>,
         /// Only strands rooted on these faces of the surface.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         faces: Option<Vec<u32>>,
@@ -1526,21 +1631,36 @@ pub enum Command {
         /// Helix radius (default 0.01).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         radius: Option<f32>,
-        /// Turns per unit length (default 20).
+        /// Blender's Frequency: 3 x frequency turns per unit length (default 10).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         frequency: Option<f32>,
-        /// Arc fraction where curling starts 0..=1 (default 0.1).
+        /// Arc fraction where the curl reaches full radius 0..=1 (default 0.1).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         start: Option<f32>,
-        /// Random phase per strand 0..=1 of a turn (default 1).
+        /// Strength 0..=1 (default 1).
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        random_phase: Option<f32>,
+        factor: Option<f32>,
+        /// Radius multiplier at the root end (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        factor_start: Option<f32>,
+        /// Radius multiplier at the tip end (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        factor_end: Option<f32>,
+        /// Points inserted per segment first (default 1, at most 64); a
+        /// strand of m points gets (m - 1) x (subdivision + 1) + 1, at most
+        /// 1024.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subdivision: Option<u32>,
+        /// Guides at least this far apart; strands take their guide's curl
+        /// (default: every strand curls around its own line).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guide_distance: Option<f32>,
+        /// Random phase per guide, fraction of a turn 0..=1 (default 0.25).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        random_offset: Option<f32>,
         /// Seed (default 0).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seed: Option<u32>,
-        /// Keep segment lengths (default false).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        preserve_length: Option<bool>,
         /// Only strands rooted on these faces of the surface.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         faces: Option<Vec<u32>>,
@@ -1639,8 +1759,8 @@ pub enum Command {
     HairStroke {
         /// The hair object.
         object: String,
-        /// `comb`, `grow_shrink`, `cut`, `pinch`, `puff`, `smooth`,
-        /// `delete`, `add` or `density`.
+        /// `comb`, `snake_hook`, `grow_shrink`, `cut`, `pinch`, `puff`,
+        /// `smooth`, `slide`, `delete`, `add`, `density` or `select`.
         brush: HairBrushArg,
         /// The stroke as positions `[[x, y, z], ...]` (1+; one point is a dab).
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1682,6 +1802,27 @@ pub enum Command {
         /// Seed (add, density; default 0).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seed: Option<u32>,
+        /// select: the surface's vertex group to paint (a vertex float
+        /// layer; created at 0 when missing).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        paint_group: Option<String>,
+        /// select: the weight painted toward, 0..=1 (default 1; 0
+        /// deselects).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<f32>,
+        /// Only strands rooted on these faces of the surface.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Only strands rooted on faces with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+        /// Only strands rooted on the surface's selected faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<bool>,
+        /// Strength per strand from a vertex group of the surface at the
+        /// root (e.g. one painted with `select`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertex_group: Option<String>,
     },
     /// Builds game hair cards from a hair object: its strands are clustered
     /// into card strips (one mesh object per level of detail,
@@ -2308,6 +2449,7 @@ pub const ALL_OPS: &[&str] = &[
     "pipe",
     "revolve",
     "loft",
+    "asset",
     "create_text",
     "load_font",
     "load_image",
@@ -2389,6 +2531,7 @@ impl Command {
             Command::Pipe { .. } => "pipe",
             Command::Revolve { .. } => "revolve",
             Command::Loft { .. } => "loft",
+            Command::Asset { .. } => "asset",
             Command::CreateText { .. } => "create_text",
             Command::LoadFont { .. } => "load_font",
             Command::LoadImage { .. } => "load_image",
@@ -2575,6 +2718,70 @@ pub struct NoiseArg {
     /// Amplitude multiplier per octave (default 0.5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gain: Option<f32>,
+}
+
+/// `asset` kinds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssetKindArg {
+    /// Dining chair.
+    Chair,
+    /// Dining table.
+    Table,
+    /// Wooden barrel with hoops.
+    Barrel,
+    /// Wooden crate.
+    Crate,
+    /// House.
+    House,
+    /// Fence.
+    Fence,
+    /// Street lamp.
+    LampPost,
+    /// Potion bottle.
+    PotionBottle,
+    /// Sword.
+    Sword,
+    /// Axe.
+    Axe,
+    /// Shield.
+    Shield,
+    /// Stool.
+    Stool,
+    /// Staircase.
+    Staircase,
+    /// Footbridge.
+    Bridge,
+    /// Seeded tree.
+    Tree,
+    /// Seeded rock.
+    Rock,
+}
+
+/// `asset` outline of a table top, stool seat or shield.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShapeArg {
+    /// Rectangular.
+    Rect,
+    /// Round (oval when the two sizes differ).
+    Round,
+    /// Shield: flat top, pointed bottom.
+    Heater,
+    /// Tree: a pine.
+    Cone,
+}
+
+/// `asset` house roof style.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoofArg {
+    /// Two slopes, gable ends.
+    Gable,
+    /// Four slopes.
+    Hip,
+    /// Flat slab.
+    Flat,
 }
 
 /// A coordinate axis.
@@ -3107,6 +3314,10 @@ pub struct SceneRow {
     /// `validate`: passes validation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub valid: Option<bool>,
+    /// `tags`: each face tag present on the object and its face count
+    /// (an object without tags gets an empty map).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags: Option<std::collections::BTreeMap<String, usize>>,
 }
 
 /// Items a `query` can report.
@@ -3359,12 +3570,28 @@ pub struct Stats {
     pub line_segments: Option<usize>,
 }
 
+/// `hair_straighten` mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StraightenArg {
+    /// Toward the root, then lengths restored (Blender's Straighten Hair Curves).
+    Root,
+    /// Toward the root-to-tip line.
+    Line,
+}
+
 /// `hair_stroke` brush.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HairBrushArg {
     /// Lay strands along the stroke.
     Comb,
+    /// Drag strand points along the stroke path.
+    SnakeHook,
+    /// Slide strands along the surface by the stroke's displacement.
+    Slide,
+    /// Paint a vertex group on the surface (selection paint).
+    Select,
     /// Lengthen (factor > 1) or shorten.
     GrowShrink,
     /// Cut to a length.
@@ -3952,7 +4179,9 @@ pub enum CommandError {
         /// The session limit (`set_limits` changes it).
         limit: u64,
         /// Which limit was hit: `"object"` for the per-object `max_faces`,
-        /// `"total"` for the session-wide `max_total_faces`.
+        /// `"total"` for the session-wide `max_total_faces`; `"weights"`,
+        /// and for hair `"hair_points"` / `"hair_points_total"` (then
+        /// `estimated_faces` counts strand points).
         #[serde(skip_serializing_if = "Option::is_none")]
         limit_kind: Option<String>,
         /// The argument that drives the count, if one does.
@@ -4233,6 +4462,14 @@ impl fmt::Display for CommandError {
                 Some("weights") => write!(
                     f,
                     "{op} would solve about {estimated_faces} vertex-joint weights (vertices x deforming joints), over the limit of {limit}; nothing was changed; {hint}"
+                ),
+                Some("hair_points") => write!(
+                    f,
+                    "{op} would make about {estimated_faces} strand points in one hair object, over the limit of {limit}; nothing was allocated or changed; {hint}"
+                ),
+                Some("hair_points_total") => write!(
+                    f,
+                    "{op} would bring the session to about {estimated_faces} strand points in all hair objects, over the session limit of {limit}; nothing was allocated or changed; {hint}"
                 ),
                 Some("total") => write!(
                     f,

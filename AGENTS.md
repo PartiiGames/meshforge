@@ -21,8 +21,8 @@ CLI details: [docs/cli.md](docs/cli.md).
 1. **Know the commands.** "Common ops" below covers a typical prop with
    exact field names. For anything else, `meshforge ops OP1 OP2` prints
    one line of fields, types and defaults per op plus an example;
-   `meshforge ops OP` the full detail; plain `meshforge ops` an index of every
-   op. Use the field names exactly: unknown fields are errors, never silently
+   `meshforge ops OP` one op short (summary, fields, defaults, an example);
+   `--long` the full detail; plain `meshforge ops` an index of every op. Use the field names exactly: unknown fields are errors, never silently
    ignored.
 2. **Make or load an object.** `create_primitive` (cube, grid, uv_sphere,
    cylinder, cone, torus, capsule), or `--in file.glb` / `import_gltf`.
@@ -36,7 +36,8 @@ CLI details: [docs/cli.md](docs/cli.md).
    are brief by default: a line only for commands with news (a payload such
    as `query`, a `select` count, `warnings`; a single command keeps its
    line), `applied` (how many commands ran) and a final `objects` summary
-   (`tris`, `shells`, `boundary_loops`, `bbox`) of every object changed;
+   (`tris`, `shells`, `bbox`; `boundary_loops` only when open, so absent
+   means closed) of every object changed;
    floats to 5 significant digits. Pass `--full` (or
    `"reply":"full"`) when you need every line, counts and ids.
 5. **Look.** `meshforge preview file.mfs -o shot.png` renders front, side, top
@@ -59,10 +60,11 @@ voids old ids, so select again.
 
 ## Common ops
 
-`?` optional, `=` default. Everything else: `meshforge ops OP --sig`.
+`?` optional, `=` default. Everything else: `meshforge ops OP` (short).
 
 | op | fields |
 |---|---|
+| `asset` | `kind` `chair`\|`table`\|`barrel`\|`crate`\|`house`: a whole prop, closed parts on y = 0 with UVs and materials. `size?` [x,y,z] (its bbox), `center?` (base), `rotate_deg?`. chair `seat_height?`, `back?`=true, `arms?`; table `shape?`=`rect`\|`round`, `apron?`; barrel `hoops?`=4, `bulge?`=0.15; crate `braces?`; house `floors?`=1, `roof?`=`gable`\|`hip`\|`flat`, `door?`, `windows?`=2 per floor front and back, `chimney?`. Each part is a tag (`{"tag":"legs"}`): see `meshforge ops asset`. |
 | `create_primitive` | `kind`, `name?`, `center?`=[0,0,0] (bbox centre). `cube`: `size?`=1, or [x,y,z] for a box. `cylinder`, `cone` (along Y): `radius?`=0.5, `height?`=1, `segments?`=16, `capped?`=true. `uv_sphere`: `radius?`=0.5, `segments?`=16, `rings?`=8. `torus`: `radius?`=0.5, `minor_radius?`=0.15, `segments?`=24, `rings?`=12. `capsule`: `radius?`=0.25, `height?`=1 tip to tip. `grid`: `nx`, `ny`, `size_x`, `size_y` (1 each; XY plane). Another kind's field is an error. |
 | `transform` | `object`, `target?`=`selection`\|`object`, `translate?`, `rotate_deg?` [x,y,z], `scale?` n or [x,y,z], `pivot?`=`centroid`\|`bbox_center`\|`origin`\|[x,y,z]. Scale, rotate, then translate. With nothing selected (a new object) the whole object moves, with a warning. |
 | `boolean` | `object`, `with`, `mode` `union`\|`difference`\|`intersection`. Both closed; `with` stays (delete a cutter). |

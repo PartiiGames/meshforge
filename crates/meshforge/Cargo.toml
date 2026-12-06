@@ -19,7 +19,7 @@ rust-version.workspace = true
 # Skeleton, TriMesh, primitives, OBJ import and the light edit ops: extrude,
 # inset, loop cut, merge, mirror, subdivide, normals, displace, join) is always
 # built. See README.md "Cargo features".
-default = ["gltf", "command", "weights", "uv", "boolean", "bevel", "modifiers", "decimate", "ttf"]
+default = ["gltf", "command", "weights", "uv", "boolean", "bevel", "modifiers", "decimate", "ttf", "png"]
 ## glTF 2.0 import/export (.glb and .gltf with embedded base64 buffers).
 gltf = ["dep:serde_json"]
 ## Agent command API (`command::Session`, JSON in / JSON out). Needs `gltf`
@@ -55,9 +55,10 @@ hair = ["dep:serde_json"]
 ## API's `load_font`). Pulls in ttf-parser (MIT OR Apache-2.0). Without it
 ## `create_text` still works with the built-in font.
 ttf = ["dep:ttf-parser"]
-## Deflate-compressed PNG output (`io::png`, baked hair-card textures).
-## Pulls in miniz_oxide (MIT OR Zlib OR Apache-2.0). Off by default: without
-## it PNGs are written with stored (uncompressed) deflate blocks.
+## PNG textures: zlib for `io::png` decoding (texture maps that drive
+## geometry: hair groom maps) and deflate compression for `io::png_encode`
+## (baked hair-card textures; without the feature the encoder writes stored,
+## uncompressed blocks). Pulls in miniz_oxide (MIT OR Zlib OR Apache-2.0).
 png = ["dep:miniz_oxide"]
 ## Multithreaded kernels (vertex normals, ...). Off by default; wasm builds without it.
 rayon = ["dep:rayon", "faer?/rayon"]
@@ -66,7 +67,7 @@ rayon = ["dep:rayon", "faer?/rayon"]
 serde_json = { version = "1", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 rayon = { version = "1", optional = true }
-# zlib compression for io::png (MIT OR Zlib OR Apache-2.0).
+# zlib inflate (io::png) and deflate (io::png_encode); MIT OR Zlib OR Apache-2.0.
 miniz_oxide = { version = "0.8", optional = true }
 # TrueType / OpenType outlines for 3D text (MIT OR Apache-2.0); no default
 # features: std only, no layout or variation tables.
