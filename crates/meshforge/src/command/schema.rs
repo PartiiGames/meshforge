@@ -214,12 +214,17 @@ pub const TYPES: &[(&str, &str)] = &[
     ("number[2]", "[x, z] array of 2 numbers"),
     ("number[3]", "[x, y, z] array of 3 numbers"),
     ("int[]", "array of non-negative integer ids"),
+    ("number[]", "array of numbers"),
     ("int[2]", "array of 2 non-negative integer ids"),
     ("string[]", "array of strings"),
     ("string | string[]", "a string, or an array of strings"),
     ("int[2][]", "array of edges, each [a, b] vertex ids"),
     ("number[2][]", "array of [x, y] points"),
     ("number[3][]", "array of [x, y, z] points"),
+    (
+        "surface_point[]",
+        "array of points on mesh faces {face: int, weights: [number, ...] one per face corner, summing to 1}",
+    ),
     ("number | number[2]", "a number, or a [start, end] array of 2 numbers"),
     (
         "section[]",
@@ -296,6 +301,12 @@ pub const LOFT_SECTION_FIELDS: &[Field] = &[
         "number | number[3]",
         "A twist around Y in degrees, or [rx, ry, rz] Euler degrees.",
     ),
+];
+
+/// The keys of one surface point (the `surface_point[]` type).
+pub const SURFACE_POINT_FIELDS: &[Field] = &[
+    Field::req("face", "int", "Face id."),
+    Field::req("weights", "number[]", "One weight per face corner, in the face's corner order, summing to 1 (3 for a triangle, 4 for a quad)."),
 ];
 
 /// The keys of one skeleton joint (the `joint[]` type), in the order the
@@ -1118,6 +1129,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("length", "number", "Strand length.").def("0.1").positive(),
             Field::opt("length_random", "number", "Random shortening: lengths fall in [length x (1 - length_random), length].").def("0").range(0.0, 1.0),
             Field::opt("points", "int", "Points per strand, root to tip.").def("8").range(2.0, 1024.0),
+            Field::opt("length_group", "string", "Length map: a vertex group of the surface (vertex float layer or bone weights, 0..1) scaling each strand's length at its root (long fur on the back, short on the face)."),
             Field::opt("faces", "int[]", "Grow only from these faces of the surface."),
             Field::opt("tag", "string", "Grow only from faces carrying this tag (top, side, cap, ... or a user tag)."),
             Field::opt("selected", "bool", "Grow only from the surface's selected faces.").def("false"),
@@ -1186,18 +1198,19 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "hair_straighten",
-        summary: "Straightens strands toward the line from the root to the tip (Blender's Straighten Hair Curves); lengths kept by default.",
+        summary: "Straightens strands (Blender's Straighten Hair Curves, matched as measured on 5.0.1): mode root pulls every point toward the root by amount x the shape profile, then restores segment lengths, so with shape 0 nothing changes and a shape straightens the tip part; mode line pulls toward the root-to-tip line.",
         fields: &[
             Field::req("object", "string", "The hair object."),
-            Field::opt("amount", "number", "0 keeps the shape, 1 makes straight strands.").def("1").range(0.0, 1.0),
-            Field::opt("shape", "number", "Profile along the strand: 0 even, positive acts more near the root, negative near the tip.").def("0").range(-5.0, 5.0),
+            Field::opt("amount", "number", "Blend; negative values push away.").def("1").range(-1.0, 1.0),
+            Field::opt("shape", "number", "Shape profile as in Blender's hair node groups: 0 even, 0.5 growing linearly from the root, 1 only at the tip; negative values reverse it.").def("0").range(-1.0, 1.0),
             Field::opt("preserve_length", "bool", "Restore every segment's length afterwards.").def("true"),
+            Field::opt("mode", "string", "root: as Blender; line: toward the straight root-to-tip line.").def("\"root\"").enums(&["root", "line"]),
             Field::opt("faces", "int[]", "Only strands rooted on these faces of the surface."),
             Field::opt("tag", "string", "Only strands rooted on faces with this tag."),
             Field::opt("selected", "bool", "Only strands rooted on the surface's selected faces.").def("false"),
             Field::opt("vertex_group", "string", "Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root."),
         ],
-        example: r#"{"op":"hair_straighten","object":"hair","amount":0.5}"#,
+        example: r#"{"op":"hair_straighten","object":"hair","amount":0.5,"shape":0.5}"#,
     },
     OpSpec {
         op: "hair_clump",
@@ -1205,9 +1218,9 @@ pub const OPS: &[OpSpec] = &[
         fields: &[
             Field::req("object", "string", "The hair object."),
             Field::opt("guides", "string", "Hair object whose strands are the centres. Default: the guides the children came from."),
-            Field::opt("guide_distance", "number", "Instead: pick centres among the strands themselves, one per this distance.").positive(),
+            Field::opt("guide_distance", "number", "Instead: pick centres among the strands themselves, one per occupied cube of this side (seeded).").positive(),
             Field::opt("factor", "number", "Pull at the tip.").def("1").range(0.0, 1.0),
-            Field::opt("shape", "number", "Profile: the pull at arc fraction t is factor x t^(2^-shape).").def("0.5").range(-5.0, 5.0),
+            Field::opt("shape", "number", "Shape profile as in Blender's hair node groups: 0 even, 0.5 growing linearly from the root, 1 only at the tip; negative values reverse it.").def("0.5").range(-1.0, 1.0),
             Field::opt("tip_spread", "number", "Spread kept at the tips (seeded per strand).").def("0").range(0.0, 1e9),
             Field::opt("seed", "int", "Seed of tip_spread and of centre picking.").def("0").range(0.0, 4294967295.0),
             Field::opt("preserve_length", "bool", "Restore every segment's length afterwards.").def("false"),
@@ -1220,11 +1233,11 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "hair_frizz",
-        summary: "Random offsets growing toward the tips (Blender's Frizz Hair Curves), seeded; cumulative makes wandering strands.",
+        summary: "Random offsets along the strands (Blender's Frizz Hair Curves, matched to its measured statistics), seeded; cumulative makes wandering strands (offsets add up point by point, so strands with more points wander further, as in Blender).",
         fields: &[
             Field::req("object", "string", "The hair object."),
-            Field::opt("distance", "number", "Offset at the tip.").def("0.01").range(0.0, 1e9),
-            Field::opt("shape", "number", "Profile along the strand.").def("0.5").range(-5.0, 5.0),
+            Field::opt("distance", "number", "Size of the random offsets.").def("0.01").range(0.0, 1e9),
+            Field::opt("shape", "number", "Shape profile as in Blender's hair node groups: 0 even, 0.5 growing linearly from the root, 1 only at the tip; negative values reverse it.").def("0.5").range(-1.0, 1.0),
             Field::opt("cumulative", "bool", "Accumulate offsets along the strand.").def("true"),
             Field::opt("seed", "int", "Seed.").def("0").range(0.0, 4294967295.0),
             Field::opt("preserve_length", "bool", "Restore every segment's length afterwards.").def("false"),
@@ -1237,21 +1250,25 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "hair_curl",
-        summary: "Coils strands into helices around their own centre line (Blender's Curl Hair Curves), from start along the strand, each strand with a seeded phase.",
+        summary: "Coils strands into helices (Blender's Curl Hair Curves, matched as measured on 5.0.1): strands are subdivided, then each coils around its own line, or with guide_distance around its guide's line (strands of a guide share its coil), the radius ramping up over start, each strand with a seeded phase.",
         fields: &[
             Field::req("object", "string", "The hair object."),
             Field::opt("radius", "number", "Helix radius.").def("0.01").range(0.0, 1e9),
-            Field::opt("frequency", "number", "Turns per unit of strand length.").def("20").range(-1e6, 1e6),
-            Field::opt("start", "number", "Arc fraction where curling starts (fades in over a tenth).").def("0.1").range(0.0, 1.0),
-            Field::opt("random_phase", "number", "Random phase per strand, fraction of a turn.").def("1").range(0.0, 1.0),
-            Field::opt("seed", "int", "Seed of the phase.").def("0").range(0.0, 4294967295.0),
-            Field::opt("preserve_length", "bool", "Restore every segment's length afterwards.").def("false"),
+            Field::opt("frequency", "number", "Blender's Frequency: 3 x frequency turns per unit of strand length.").def("10").range(-1e6, 1e6),
+            Field::opt("start", "number", "Arc fraction where the coil reaches its full radius.").def("0.1").range(0.0, 1.0),
+            Field::opt("factor", "number", "Strength.").def("1").range(0.0, 1.0),
+            Field::opt("factor_start", "number", "Radius multiplier at the root end.").def("1").range(-1000.0, 1000.0),
+            Field::opt("factor_end", "number", "Radius multiplier at the tip end.").def("1").range(-1000.0, 1000.0),
+            Field::opt("subdivision", "int", "Points inserted in every segment first.").def("1").range(0.0, 64.0),
+            Field::opt("guide_distance", "number", "Guides at least this far apart; every strand coils around its guide's line. Default: each strand its own guide.").positive(),
+            Field::opt("random_offset", "number", "Random phase per strand, fraction of a turn.").def("0.25").range(0.0, 1.0),
+            Field::opt("seed", "int", "Seed.").def("0").range(0.0, 4294967295.0),
             Field::opt("faces", "int[]", "Only strands rooted on these faces of the surface."),
             Field::opt("tag", "string", "Only strands rooted on faces with this tag."),
             Field::opt("selected", "bool", "Only strands rooted on the surface's selected faces.").def("false"),
             Field::opt("vertex_group", "string", "Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root."),
         ],
-        example: r#"{"op":"hair_curl","object":"hair","radius":0.006,"frequency":40,"preserve_length":true}"#,
+        example: r#"{"op":"hair_curl","object":"hair","radius":0.006,"frequency":10,"subdivision":1}"#,
     },
     OpSpec {
         op: "hair_comb",
@@ -1262,7 +1279,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("field", "string", "Instead of direction: a vertex Vec3 layer of the surface (a flow map)."),
             Field::opt("amount", "number", "How far each segment turns to the combed direction.").def("1").range(0.0, 1.0),
             Field::opt("lift", "number", "Lift off the surface.").def("0.2").range(0.0, 1.0),
-            Field::opt("shape", "number", "Profile along the strand.").def("0").range(-5.0, 5.0),
+            Field::opt("shape", "number", "Shape profile as in Blender's hair node groups: 0 even, 0.5 growing linearly from the root, 1 only at the tip; negative values reverse it.").def("0").range(-1.0, 1.0),
             Field::opt("faces", "int[]", "Only strands rooted on these faces of the surface."),
             Field::opt("tag", "string", "Only strands rooted on faces with this tag."),
             Field::opt("selected", "bool", "Only strands rooted on the surface's selected faces.").def("false"),
@@ -1272,7 +1289,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "hair_set_attributes",
-        summary: "Sets per-strand attributes of a hair object: width taper (radius at root and tip), melanin and melanin_redness (Principled Hair style, 0..1) with seeded per-strand variation, or a linear RGB colour override. Exported as _RADIUS, _MELANIN, _MELANIN_REDNESS and COLOR_0.",
+        summary: "Sets per-strand attributes of a hair object (a mask blends: a strand of strength w moves w of the way, so a vertex group is a painted map): width taper (radius at root and tip), melanin and melanin_redness (Principled Hair style, 0..1) with seeded per-strand variation, or a linear RGB colour override. Exported as _RADIUS, _MELANIN, _MELANIN_REDNESS and COLOR_0.",
         fields: &[
             Field::req("object", "string", "The hair object."),
             Field::opt("radius", "number", "Root radius.").range(0.0, 1e9),
@@ -1290,6 +1307,28 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("vertex_group", "string", "Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root."),
         ],
         example: r#"{"op":"hair_set_attributes","object":"hair","radius":0.0006,"tip_radius":0.0001,"melanin":0.7,"melanin_variation":0.1}"#,
+    },
+    OpSpec {
+        op: "hair_stroke",
+        summary: "One brush stroke on a hair object, the headless counterpart of Blender's curves sculpt brushes: a polyline of points on the surface with a radius and falloff; each strand's strength comes from its root's distance to the line. Brushes: comb (lay along the stroke), grow_shrink (scale lengths by factor), cut (to length), pinch (tips toward the line), puff (raise toward the normal), smooth, delete, add (count new strands shaped from their neighbours), density (thin or fill toward a density). Deterministic; one undo step. Returns hair and stroke {touched, added, removed}.",
+        fields: &[
+            Field::req("object", "string", "The hair object."),
+            Field::req("brush", "string", "The brush.").enums(&["comb", "grow_shrink", "cut", "pinch", "puff", "smooth", "delete", "add", "density"]),
+            Field::opt("points", "number[3][]", "The stroke line [[x,y,z],...] on or near the surface (1+ points; one is a dab; at most 4096)."),
+            Field::opt("surface_points", "surface_point[]", "Instead of points: [{face, weights}] points on the surface mesh (weights per face corner)."),
+            Field::req("radius", "number", "Brush radius around the line.").positive(),
+            Field::opt("falloff", "string", "Strength from the line out to the radius.").def("\"smooth\"").enums(&["smooth", "linear", "constant"]),
+            Field::opt("strength", "number", "Overall strength.").def("1").range(0.0, 1.0),
+            Field::opt("lift", "number", "comb: lift off the surface.").def("0.2").range(0.0, 1.0),
+            Field::opt("factor", "number", "grow_shrink: length factor at full strength (2 doubles, 0.5 halves).").def("1.5").range(0.0, 1000.0),
+            Field::opt("length", "number", "cut: length left (required); add: length of new strands when the object has none to copy.").range(0.0, 1e9),
+            Field::opt("count", "int", "add: strands to add.").def("100").range(0.0, 4294967295.0),
+            Field::opt("strand_points", "int", "add: points per new strand when there is nothing to copy.").def("8").range(2.0, 1024.0),
+            Field::opt("iterations", "int", "smooth: passes at full strength.").def("5").range(0.0, 1000.0),
+            Field::opt("density", "number", "density: target roots per unit area (required).").positive(),
+            Field::opt("seed", "int", "add, density: seed.").def("0").range(0.0, 4294967295.0),
+        ],
+        example: r#"{"op":"hair_stroke","object":"hair","brush":"comb","points":[[0,0.1,0.05],[0,0,0.1]],"radius":0.04}"#,
     },
 ];
 
@@ -1905,11 +1944,11 @@ fn nested<'a>(
             }
             // Loft sections and skeleton joints: `sections[2].offset`, the
             // form loft's own errors use.
-            Some(Value::Array(a)) if matches!(f.ty, "section[]" | "joint[]") => {
-                let el = if f.ty == "section[]" {
-                    LOFT_SECTION_FIELDS
-                } else {
-                    JOINT_FIELDS
+            Some(Value::Array(a)) if matches!(f.ty, "section[]" | "joint[]" | "surface_point[]") => {
+                let el = match f.ty {
+                    "section[]" => LOFT_SECTION_FIELDS,
+                    "joint[]" => JOINT_FIELDS,
+                    _ => SURFACE_POINT_FIELDS,
                 };
                 for (i, v) in a.iter().enumerate() {
                     if let Value::Object(o) = v {
@@ -2029,6 +2068,7 @@ fn value_has_type(ty: &str, v: &Value) -> bool {
         "bool" => v.is_boolean(),
         "number[2]" => arr(v, Some(2), &num),
         "number[3]" => arr(v, Some(3), &num),
+        "number[]" => arr(v, None, &num),
         "number[3|4]" => arr(v, None, &num),
         "int[]" => arr(v, None, &int),
         "int[2]" => arr(v, Some(2), &int),
@@ -2038,7 +2078,7 @@ fn value_has_type(ty: &str, v: &Value) -> bool {
         "number[2][]" => arr(v, None, &|x: &Value| arr(x, Some(2), &num)),
         "number[3][]" => arr(v, None, &|x: &Value| arr(x, Some(3), &num)),
         "number | number[2]" => num(v) || arr(v, Some(2), &num),
-        "section[]" | "joint[]" => arr(v, None, &|x: &Value| x.is_object()),
+        "section[]" | "joint[]" | "surface_point[]" => arr(v, None, &|x: &Value| x.is_object()),
         "joint rotations" => v
             .as_object()
             .is_some_and(|m| m.values().all(|x| arr(x, Some(3), &num))),
@@ -2194,6 +2234,7 @@ mod tests {
             "bool" => json!(true),
             "number[2]" => json!([0.0, 0.0]),
             "number[3]" => json!([0.0, 1.0, 0.0]),
+            "number[]" => json!([0.5, 0.5]),
             "int[]" => json!([0]),
             "int[2]" => json!([0, 1]),
             "string[]" => json!(["x"]),
@@ -2201,6 +2242,7 @@ mod tests {
             "int[2][]" => json!([[0, 1]]),
             "number[2][]" => json!([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
             "number[3][]" => json!([[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+            "surface_point[]" => json!([{"face": 0, "weights": [0.2, 0.3, 0.5]}]),
             "number | number[2]" => json!([1.0, 0.5]),
             "section[]" => json!([{"points": [[0, 0], [1, 0], [0, 1]]}, {"y": 1}]),
             "joint[]" => {

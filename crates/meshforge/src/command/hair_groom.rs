@@ -30,12 +30,12 @@ fn unit(field: &str, x: Option<f32>, def: f32) -> Result<f32, CommandError> {
 
 fn shape(x: Option<f32>, def: f32) -> Result<f32, CommandError> {
     let v = x.unwrap_or(def);
-    if !(-5.0..=5.0).contains(&v) {
+    if !(-1.0..=1.0).contains(&v) {
         return Err(CommandError::invalid_with(
             "shape",
-            format!("must be in -5..=5, got {v}"),
-            "-5..=5",
-            "0 acts evenly along the strand; positive values act more near the root, negative near the tip",
+            format!("must be in -1..=1, got {v}"),
+            "-1..=1",
+            "as Blender's Shape: 0 acts evenly, 0.5 grows linearly from the root, 1 only at the tip; negative values reverse it",
         ));
     }
     Ok(v)
@@ -202,13 +202,21 @@ impl Session {
                 };
                 self.edit_hair(tx, op, idx, |h| groom::smooth(&mut h.curves, &o).map_err(|e| groom_err(op, e)))
             }
-            Command::HairStraighten { object, amount, shape: sh, preserve_length, faces, tag, selected, vertex_group } => {
+            Command::HairStraighten { object, amount, shape: sh, preserve_length, mode, faces, tag, selected, vertex_group } => {
                 let idx = self.hair_target(&object)?;
                 let weight = self.strand_weights(idx, &mask!(faces, tag, selected, vertex_group))?;
+                let a = amount.unwrap_or(1.0);
+                if !(-1.0..=1.0).contains(&a) {
+                    return Err(CommandError::invalid_with("amount", format!("must be in -1..=1, got {a}"), "-1..=1", "negative values push strands away"));
+                }
                 let o = StraightenOptions {
-                    amount: unit("amount", amount, 1.0)?,
+                    amount: a,
                     shape: shape(sh, 0.0)?,
                     preserve_length: preserve_length.unwrap_or(true),
+                    mode: match mode {
+                        Some(StraightenArg::Line) => groom::StraightenMode::Line,
+                        _ => groom::StraightenMode::Root,
+                    },
                     weight,
                 };
                 self.edit_hair(tx, op, idx, |h| groom::straighten(&mut h.curves, &o).map_err(|e| groom_err(op, e)))
@@ -281,23 +289,78 @@ impl Session {
                 };
                 self.edit_hair(tx, op, idx, |h| groom::frizz(&mut h.curves, &o).map_err(|e| groom_err(op, e)))
             }
-            Command::HairCurl { object, radius, frequency, start, random_phase, seed, preserve_length, faces, tag, selected, vertex_group } => {
+            Command::HairCurl {
+                object,
+                radius,
+                frequency,
+                start,
+                factor,
+                factor_start,
+                factor_end,
+                subdivision,
+                guide_distance,
+                random_offset,
+                seed,
+                faces,
+                tag,
+                selected,
+                vertex_group,
+            } => {
                 let idx = self.hair_target(&object)?;
                 let weight = self.strand_weights(idx, &mask!(faces, tag, selected, vertex_group))?;
-                let fq = frequency.unwrap_or(20.0);
+                let fq = frequency.unwrap_or(10.0);
                 if !(fq.is_finite() && fq.abs() <= 1e6) {
-                    return Err(CommandError::invalid_with("frequency", format!("must be within ±1e6, got {fq}"), "-1e6..=1e6", "turns per unit of strand length; 20 on 0.1-long hair gives 2 turns"));
+                    return Err(CommandError::invalid_with("frequency", format!("must be within ±1e6, got {fq}"), "-1e6..=1e6", "Blender's frequency: 3 x frequency turns per unit length; 10 on 0.1-long hair gives 3 turns"));
                 }
+                let sub = subdivision.unwrap_or(1);
+                if sub > 64 {
+                    return Err(CommandError::invalid_with("subdivision", format!("must be in 0..=64, got {sub}"), "0..=64", "1 doubles the points; more gives rounder coils"));
+                }
+                let fin = |f: &str, x: Option<f32>| -> Result<f32, CommandError> {
+                    let v = x.unwrap_or(1.0);
+                    if !(v.is_finite() && v.abs() <= 1e3) {
+                        return Err(CommandError::invalid_with(f, format!("must be within ±1000, got {v}"), "-1000..=1000", ""));
+                    }
+                    Ok(v)
+                };
                 let o = CurlOptions {
                     radius: dist("radius", radius, 0.01)?,
                     frequency: fq,
                     start: unit("start", start, 0.1)?,
-                    random_phase: unit("random_phase", random_phase, 1.0)?,
+                    factor: unit("factor", factor, 1.0)?,
+                    factor_start: fin("factor_start", factor_start)?,
+                    factor_end: fin("factor_end", factor_end)?,
+                    subdivision: sub,
+                    random_offset: unit("random_offset", random_offset, 0.25)?,
                     seed: seed.unwrap_or(0),
-                    preserve_length: preserve_length.unwrap_or(false),
                     weight,
                 };
-                self.edit_hair(tx, op, idx, |h| groom::curl(&mut h.curves, &o).map_err(|e| groom_err(op, e)))
+                let h = self.objects[idx].hair.clone().expect("hair");
+                let n = h.curves.len();
+                let new_points = (h.curves.num_points() as u64).saturating_add((h.curves.num_points().saturating_sub(n) as u64).saturating_mul(sub as u64));
+                if new_points > crate::strands::MAX_POINTS {
+                    return Err(CommandError::BudgetExceeded {
+                        op: op.into(),
+                        estimated_faces: new_points,
+                        limit: crate::strands::MAX_POINTS,
+                        limit_kind: Some("hair_points".into()),
+                        field: Some("subdivision".into()),
+                        hint: "lower subdivision (estimated_faces counts strand points here)".into(),
+                    });
+                }
+                let (guides, map): (Vec<u32>, Vec<u32>) = match guide_distance {
+                    Some(d) => {
+                        if !(d.is_finite() && d > 0.0 && super::in_coord_range(d)) {
+                            return Err(CommandError::invalid_with("guide_distance", format!("must be > 0, got {d}"), "> 0", "strands within this distance share their guide's curl"));
+                        }
+                        groom::guide_map(&h.curves, d, o.seed).map_err(|e| groom_err(op, e))?
+                    }
+                    None => ((0..n as u32).collect(), (0..n as u32).collect()),
+                };
+                self.edit_hair(tx, op, idx, |h| {
+                    h.curves = groom::curl(&h.curves, &map, &guides, &o).map_err(|e| groom_err(op, e))?;
+                    Ok(())
+                })
             }
             Command::HairComb { object, direction, field, amount, lift, shape: sh, faces, tag, selected, vertex_group } => {
                 let idx = self.hair_target(&object)?;
@@ -395,35 +458,40 @@ impl Session {
                 self.edit_hair(tx, op, idx, |h| {
                     let c = &mut h.curves;
                     let n = c.len();
-                    let w = |i: usize| weight.get(i).copied().unwrap_or(1.0);
-                    let sel = |i: usize| w(i) > 0.0;
+                    // A mask blends: strength w moves a value w of the way
+                    // to its new value (a painted width or colour map).
+                    let w = |i: usize| weight.get(i).copied().unwrap_or(1.0).clamp(0.0, 1.0);
+                    let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
                     if r0.is_some() || r1.is_some() {
                         let cur: Vec<[f32; 2]> = (0..n).map(|i| c.width_of(i)).collect();
                         c.width = (0..n)
-                            .map(|i| if sel(i) { [r0.unwrap_or(cur[i][0]), r1.unwrap_or(cur[i][1])] } else { cur[i] })
+                            .map(|i| {
+                                let t = [r0.unwrap_or(cur[i][0]), r1.unwrap_or(cur[i][1])];
+                                [mix(cur[i][0], t[0], w(i)), mix(cur[i][1], t[1], w(i))]
+                            })
                             .collect();
                     }
                     if mel.is_some() || mv > 0.0 {
-                        let base: Vec<f32> = (0..n).map(|i| mel.unwrap_or(c.melanin_of(i))).collect();
                         let var = groom::vary(n, 0.5, mv, seed, 51);
                         let cur: Vec<f32> = (0..n).map(|i| c.melanin_of(i)).collect();
                         c.melanin = (0..n)
-                            .map(|i| if sel(i) { (base[i] + var[i] - 0.5).clamp(0.0, 1.0) } else { cur[i] })
+                            .map(|i| mix(cur[i], (mel.unwrap_or(cur[i]) + var[i] - 0.5).clamp(0.0, 1.0), w(i)))
                             .collect();
                     }
                     if red.is_some() || rv > 0.0 {
-                        let base: Vec<f32> = (0..n).map(|i| red.unwrap_or(c.melanin_redness_of(i))).collect();
                         let var = groom::vary(n, 0.5, rv, seed, 52);
                         let cur: Vec<f32> = (0..n).map(|i| c.melanin_redness_of(i)).collect();
                         c.melanin_redness = (0..n)
-                            .map(|i| if sel(i) { (base[i] + var[i] - 0.5).clamp(0.0, 1.0) } else { cur[i] })
+                            .map(|i| mix(cur[i], (red.unwrap_or(cur[i]) + var[i] - 0.5).clamp(0.0, 1.0), w(i)))
                             .collect();
                     }
                     if clear_color == Some(true) {
                         c.color.clear();
                     } else if let Some(col) = color {
                         let cur: Vec<[f32; 3]> = (0..n).map(|i| c.color_of(i)).collect();
-                        c.color = (0..n).map(|i| if sel(i) { col } else { cur[i] }).collect();
+                        c.color = (0..n)
+                            .map(|i| std::array::from_fn(|k| mix(cur[i][k], col[k], w(i))))
+                            .collect();
                     }
                     Ok(())
                 })
@@ -437,4 +505,167 @@ impl Session {
 fn nearest_roots(c: &crate::strands::Curves, centres: &crate::strands::Curves) -> Vec<u32> {
     let roots: Vec<_> = (0..centres.len()).map(|g| centres.strand(g)[0]).collect();
     crate::strands::nearest_indices(&roots, &(0..c.len()).map(|i| c.strand(i)[0]).collect::<Vec<_>>())
+}
+
+impl Session {
+    /// `hair_stroke`: one brush stroke on a hair object.
+    pub(super) fn hair_stroke_cmd(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        cmd: Command,
+    ) -> Result<CommandResult, CommandError> {
+        use crate::strands::brush::{self, Brush, Falloff, Stroke};
+        let Command::HairStroke {
+            object,
+            brush: b,
+            points,
+            surface_points,
+            radius,
+            falloff,
+            strength,
+            lift,
+            factor,
+            length,
+            count,
+            strand_points,
+            iterations,
+            density,
+            seed,
+        } = cmd
+        else {
+            unreachable!("hair_stroke_cmd gets hair_stroke")
+        };
+        let idx = self.hair_target(&object)?;
+        let surf = self.hair_surface_of(idx).ok();
+        // The stroke line.
+        let line: Vec<[f32; 3]> = match (points, surface_points) {
+            (Some(_), Some(_)) => {
+                return Err(CommandError::invalid("surface_points", "give points or surface_points, not both"));
+            }
+            (None, None) => {
+                return Err(CommandError::invalid_with(
+                    "points",
+                    "a stroke needs points or surface_points",
+                    "[[x, y, z], ...] (1+; one point is a dab)",
+                    "points on (or near) the hair's surface, e.g. along the back of a model",
+                ));
+            }
+            (Some(p), None) => p,
+            (None, Some(sp)) => {
+                let s = surf.ok_or_else(|| {
+                    CommandError::invalid("surface_points", format!("the surface of {object} no longer exists"))
+                })?;
+                let m = &self.objects[s].mesh;
+                let mut out = Vec::with_capacity(sp.len());
+                for (k, q) in sp.iter().enumerate() {
+                    super::select::check_faces(m, &self.objects[s].name, &[q.face])?;
+                    let f = crate::FaceId::new(q.face);
+                    let vs: Vec<_> = m.face_vertices(f).collect();
+                    if q.weights.len() != vs.len() || q.weights.iter().any(|w| !w.is_finite()) {
+                        return Err(CommandError::invalid_with(
+                            &format!("surface_points[{k}].weights"),
+                            format!("face {} has {} corners; give one finite weight per corner", q.face, vs.len()),
+                            "one weight per face corner, summing to 1",
+                            "",
+                        ));
+                    }
+                    let sum: f32 = q.weights.iter().sum();
+                    if sum.is_nan() || sum.abs() <= 1e-12 {
+                        return Err(CommandError::invalid(&format!("surface_points[{k}].weights"), "weights sum to 0"));
+                    }
+                    let mut p = [0.0f32; 3];
+                    for (w, v) in q.weights.iter().zip(&vs) {
+                        let x = m.position(*v);
+                        for c in 0..3 {
+                            p[c] += w / sum * x[c];
+                        }
+                    }
+                    out.push(p);
+                }
+                out
+            }
+        };
+        if line.is_empty() || line.len() > 4096 {
+            return Err(CommandError::invalid_with("points", format!("{} points", line.len()), "1..=4096 points", ""));
+        }
+        if line.iter().flatten().any(|x| !(x.is_finite() && super::in_coord_range(*x))) {
+            return Err(CommandError::invalid_with("points", "every coordinate must be finite and within ±1e9", "±1e9", super::COORD_HINT));
+        }
+        if !(radius.is_finite() && radius > 0.0 && super::in_coord_range(radius)) {
+            return Err(CommandError::invalid_with("radius", format!("must be > 0, got {radius}"), "> 0", "the brush radius in scene units, e.g. 0.05"));
+        }
+        let stroke = Stroke {
+            points: line,
+            radius,
+            falloff: match falloff {
+                Some(FalloffArg::Linear) => Falloff::Linear,
+                Some(FalloffArg::Constant) => Falloff::Constant,
+                _ => Falloff::Smooth,
+            },
+            strength: unit("strength", strength, 1.0)?,
+        };
+        let brush = match b {
+            HairBrushArg::Comb => Brush::Comb { lift: unit("lift", lift, 0.2)? },
+            HairBrushArg::GrowShrink => {
+                let f = factor.unwrap_or(1.5);
+                if !(f.is_finite() && f > 0.0 && f <= 1e3) {
+                    return Err(CommandError::invalid_with("factor", format!("must be in 0 < factor <= 1000, got {f}"), "0 < factor <= 1000", "2 doubles lengths under the brush, 0.5 halves them"));
+                }
+                Brush::GrowShrink { factor: f }
+            }
+            HairBrushArg::Cut => {
+                let l = length.ok_or_else(|| CommandError::invalid("length", "cut needs the length to leave"))?;
+                Brush::Cut { length: dist("length", Some(l), 0.0)?.max(f32::MIN_POSITIVE) }
+            }
+            HairBrushArg::Pinch => Brush::Pinch,
+            HairBrushArg::Puff => Brush::Puff,
+            HairBrushArg::Smooth => {
+                let it = iterations.unwrap_or(5);
+                if it > 1000 {
+                    return Err(CommandError::invalid_with("iterations", format!("must be in 0..=1000, got {it}"), "0..=1000", ""));
+                }
+                Brush::Smooth { iterations: it }
+            }
+            HairBrushArg::Delete => Brush::Delete,
+            HairBrushArg::Add => {
+                let sp = strand_points.unwrap_or(8);
+                if !(2..=crate::strands::MAX_POINTS_PER_STRAND).contains(&sp) {
+                    return Err(CommandError::invalid_with("strand_points", format!("must be in 2..=1024, got {sp}"), "2..=1024", ""));
+                }
+                Brush::Add {
+                    count: count.unwrap_or(100),
+                    length: dist("length", length, 0.05)?.max(f32::MIN_POSITIVE),
+                    points: sp,
+                    seed: seed.unwrap_or(0),
+                }
+            }
+            HairBrushArg::Density => {
+                let d = density.ok_or_else(|| CommandError::invalid("density", "the density brush needs a target density (roots per unit area)"))?;
+                if !(d.is_finite() && d > 0.0) {
+                    return Err(CommandError::invalid_with("density", format!("must be > 0, got {d}"), "> 0", ""));
+                }
+                Brush::Density { density: d, seed: seed.unwrap_or(0) }
+            }
+        };
+        let needs_surface = matches!(brush, Brush::Add { .. } | Brush::Density { .. });
+        let surface = surf.map(|s| Surface::new(&self.objects[s].mesh));
+        if needs_surface && surface.is_none() {
+            return Err(CommandError::invalid("object", format!("the surface of {object} no longer exists; add and density need it")));
+        }
+        let mut report = brush::StrokeReport::default();
+        let mut res = self.edit_hair(tx, op, idx, |h| {
+            report = brush::stroke(&mut h.curves, surface.as_ref(), &stroke, &brush).map_err(|e| groom_err(op, e))?;
+            Ok(())
+        })?;
+        if report.touched == 0 && report.added == 0 {
+            res.warnings.push("the stroke touched no strands: move it onto the hair or raise radius".into());
+        }
+        res.stroke = Some(StrokeInfo {
+            touched: report.touched,
+            added: report.added,
+            removed: report.removed,
+        });
+        Ok(res)
+    }
 }

@@ -2171,6 +2171,7 @@ impl Session {
                 self.hair_cmd(tx, op, c)
             }
             c @ (Command::HairTrim { .. } | Command::HairSmooth { .. } | Command::HairStraighten { .. } | Command::HairClump { .. } | Command::HairFrizz { .. } | Command::HairCurl { .. } | Command::HairComb { .. } | Command::HairSetAttributes { .. }) => self.hair_groom_cmd(tx, op, c),
+            c @ Command::HairStroke { .. } => self.hair_stroke_cmd(tx, op, c),
             Command::Revolve {
                 mut profile,
                 name,
@@ -3816,7 +3817,8 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::HairFrizz { object, .. }
         | Command::HairCurl { object, .. }
         | Command::HairComb { object, .. }
-        | Command::HairSetAttributes { object, .. } => Some(object),
+        | Command::HairSetAttributes { object, .. }
+        | Command::HairStroke { object, .. } => Some(object),
         Command::Query { .. }
         | Command::CheckContacts { .. }
         | Command::LoadFont { .. }

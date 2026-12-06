@@ -34,6 +34,7 @@ fn gen_opts(p: &Value, count: u32, seed: u32) -> GenerateOptions {
         length_random: f(p, "length_random", 0.0) as f32,
         points: f(p, "points", 8.0) as u32,
         width: meshforge::strands::DEFAULT_WIDTH,
+        length_map: Vec::new(),
     }
 }
 
@@ -46,11 +47,28 @@ pub fn prepare(op: &str, p: &Value) -> Option<Result<(String, Runner), String>> 
     Some(Ok(match op {
         "hair_groom" => return Some(groom_runner(&p, seed)),
         "hair_generate" => {
-            let o = gen_opts(&p, f(&p, "count", 1000.0) as u32, seed);
+            let mut o = gen_opts(&p, f(&p, "count", 1000.0) as u32, seed);
+            let map = p["density_map"].as_str().map(str::to_string);
+            if let Some(k) = &map {
+                if k != "half_y" {
+                    return Some(Err(format!("unknown density_map {k}")));
+                }
+                // Painted map: the count is the unmasked target (Blender:
+                // Density = count / area, scaled by the mask), so ask for
+                // the same density over the weighted area.
+                o.distribute.count = None;
+            }
             (
                 "meshforge::strands::generate (Surface::new + stratified roots + strands)".into(),
-                Box::new(move |m| {
+                Box::new(move |m: meshforge::Mesh| {
                     LAST.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    let mut o = o.clone();
+                    if map.is_some() {
+                        // Density map weights (untimed, like Blender's vertex group).
+                        o.distribute.vertex_weight =
+                            Some(m.positions().iter().map(|q| (0.5f32 + 0.5 * q[1]).clamp(0.0, 1.0)).collect());
+                        o.distribute.density = (f(&p, "count", 1000.0) / unmasked_area(&m)) as f32;
+                    }
                     let (t, r) = timed(|| generate(&Surface::new(&m), &o));
                     let c = r.map_err(|e| e.to_string())?;
                     let extra = json!({ "output_counts": curve_counts(&c) });
@@ -90,6 +108,12 @@ pub fn prepare(op: &str, p: &Value) -> Option<Result<(String, Runner), String>> 
             )
         }
     }))
+}
+
+/// Surface area of `m` (all faces).
+fn unmasked_area(m: &meshforge::Mesh) -> f64 {
+    let s = Surface::new(m);
+    (0..s.tris.len()).map(|t| s.tri_area(t) as f64).sum()
 }
 
 fn file(c: &Curves) -> CurveFile {

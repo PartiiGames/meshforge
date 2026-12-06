@@ -88,6 +88,36 @@ For game code written against rc.1, the short upgrade guide is
   along a direction or a vertex vector field (flow map); per-strand width
   taper and melanin / redness / colour with seeded variation. Seeded and
   thread-count independent; curl uses `libm`.
+- **Grooming matched to Blender's hair node groups** (measured on 5.0.1 as
+  a black box, from its manual's parameter meanings and test strands, not
+  its node trees): `shape` everywhere follows Blender's Shape (0 even, 0.5
+  linear from the root, 1 only at the tip, negative reversed; range
+  -1..=1, was -5..=5); `straighten` pulls toward the root then restores
+  lengths, as Blender (new `mode: line` keeps the old root-to-tip line);
+  `frizz` offsets have Blender's measured size and point-to-point
+  correlation, cumulative offsets scaled by the profile at each point;
+  `curl` subdivides (`subdivision`, default 1), coils each strand around
+  its own or its guide's line (`guide_distance`), sampled at the strand's
+  arc length, Blender's frequency (3 x frequency turns per unit length),
+  start ramp and per-strand phase (`random_offset`; replaces
+  `random_phase` and `preserve_length`); `clump` samples the centre at the
+  same arc fraction; guide maps keep guides at least `guide_distance`
+  apart (`groom::guide_map`). Clump and frizz read their profile from a
+  table and reuse per-worker buffers.
+- Fuzz fix: root spacing grids no longer overflow on huge cell indices.
+- **Drawing hair on a surface** (`meshforge::strands::brush`, command
+  `hair_stroke`): the agent-friendly counterpart of Blender's curves
+  sculpt brushes. A stroke is a polyline of surface points (`points`, or
+  `surface_points` as face + corner weights) with a radius, a falloff and a
+  strength; brushes `comb`, `grow_shrink`, `cut`, `pinch`, `puff`,
+  `smooth`, `delete`, `add` (new strands shaped from their neighbours) and
+  `density` (thin, then fill toward a target density). One undo step,
+  deterministic; adding strands is checked against the hair point budget.
+- Painted maps: `hair_generate` `length_group` (a vertex group scales
+  lengths: long fur on the back, short on the face); a mask on
+  `hair_set_attributes` now blends (a strand of strength w moves w of the
+  way), so a vertex group is a painted width or melanin map. New schema
+  types `number[]` and `surface_point[]` (JSON Schema, GBNF, d.ts).
 
 - `io::stl::export_stl_to(meshes, z_up, writer)` streams a binary STL to any
   `Write` (the CLI writes `.stl` this way); `stl_triangles` /

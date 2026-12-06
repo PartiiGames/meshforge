@@ -373,6 +373,16 @@
       "quality": { "note": "Blender: Generate Hair Curves node group (bundled Essentials asset), Random distribution, Density = count / surface area, Viewport Amount 1; its count is random around the target" }
     },
     {
+      "name": "fur_generate_painted_100k",
+      "status": "active",
+      "phase": "parity-hair",
+      "input": { "generator": "uv_sphere", "params": { "segments": 128, "rings": 64, "radius": 1.0 } },
+      "op": "hair_generate",
+      "op_params": { "count": 100000, "length": 0.1, "length_random": 0.0, "points": 8, "seed": 1, "density_map": "half_y" },
+      "count_tolerance": { "verts": 0.02, "edges": 0.02, "faces": 0.02 },
+      "quality": { "note": "painted density map: weight 0.5 + 0.5 y per vertex (about 50,000 strands, 75% on the upper half); Blender: a vertex group on the surface read by a Named Attribute node into Generate Hair Curves' Density Mask (Density = 100,000 / area); ours: hair_generate's vertex_group path (density over the weighted area)" }
+    },
+    {
       "name": "hair_interpolate_1m",
       "status": "active",
       "phase": "parity-hair",

@@ -1505,6 +1505,14 @@ def curve_counts(cv):
     return {"verts": pts, "edges": pts - n, "faces": n}
 
 
+def density_map_weight(kind, co):
+    """Painted density maps of the hair cases (meshforge-bench/src/hair.rs
+    computes the same weights): `half_y` = clamp(0.5 + 0.5 y, 0, 1)."""
+    if kind == "half_y":
+        return min(max(0.5 + 0.5 * co[1], 0.0), 1.0)
+    raise ValueError("unknown density_map %r" % kind)
+
+
 class HairGenerate:
     impl = ("Generate Hair Curves node group (Essentials assets) on a hair curves object, "
             "evaluated + every point position read")
@@ -1514,6 +1522,12 @@ class HairGenerate:
         self.p = p
         self.surface = new_object("surface", base)
         self.area = sum(f.area for f in base.polygons)
+        if p.get("density_map"):
+            # A painted density map: a vertex group on the surface (untimed),
+            # read by a Named Attribute node into Density Mask.
+            vg = self.surface.vertex_groups.new(name="density_map")
+            for v in base.vertices:
+                vg.add([v.index], density_map_weight(p["density_map"], v.co), "REPLACE")
 
     def _wire(self, count):
         def wire(tree, g):
@@ -1523,6 +1537,11 @@ class HairGenerate:
             group_input(g, "Control Points").default_value = int(self.p.get("points", 8))
             group_input(g, "Viewport Amount").default_value = 1.0
             group_input(g, "Seed").default_value = int(self.p.get("seed", 1))
+            if self.p.get("density_map"):
+                na = tree.nodes.new("GeometryNodeInputNamedAttribute")
+                na.data_type = "FLOAT"
+                na.inputs["Name"].default_value = "density_map"
+                tree.links.new(na.outputs["Attribute"], group_input(g, "Density Mask"))
             return g.outputs["Curves"]
         return wire
 
