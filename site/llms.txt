@@ -8,6 +8,7 @@ Everything below, plus the full CLI guide and command reference, as one plain-te
 
 - Rust toolchain: `cargo install meshforge-cli` (installs the `meshforge` binary; pure Rust, no C toolchain)
 - Homebrew (macOS, Linux): `brew tap partiigames/tap && brew trust partiigames/tap && brew install meshforge`
+  If Homebrew says your Command Line Tools are outdated, update them in System Settings > Software Update, then run it again.
 - Prebuilt archives (Linux x86_64/aarch64, macOS x86_64/arm64, Windows x86_64) with SHA256SUMS: https://github.com/PartiiGames/meshforge/releases/latest
 - Rust library: `cargo add meshforge`
 - npm / npx: not published yet (coming soon)

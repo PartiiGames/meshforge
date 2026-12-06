@@ -22,7 +22,7 @@ meshforge ops --text                              # every op name; meshforge ops
 
 <!-- flip each line below to plain text when its channel is live -->
 - **npx** (coming soon: the npm package is not published yet): `npx meshforge <cmd>` will run the same CLI with zero install, through WebAssembly, on Linux, macOS and Windows.
-- **Homebrew** (macOS and Linux): `brew tap partiigames/tap && brew trust partiigames/tap && brew install meshforge`. Homebrew 7 asks you to trust a third-party tap once before it loads the formula.
+- **Homebrew** (macOS and Linux): `brew tap partiigames/tap && brew trust partiigames/tap && brew install meshforge`. Homebrew 7 asks you to trust a third-party tap once before it loads the formula. If Homebrew says your Command Line Tools are outdated, update them in System Settings > Software Update, then run it again.
 
 In Rust, add the library with `cargo add meshforge`:
 
