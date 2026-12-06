@@ -1347,7 +1347,7 @@ of a scene in one call: <code>{"op":"query","objects":"*","include":["counts","t
 <tr><td><code>crate</code></td><td>[0.6, 0.6, 0.6]</td><td><code>braces</code> (true)</td><td><code>body</code>, <code>frame</code>, <code>braces</code> (wood, wood_dark)</td></tr>
 <tr><td><code>house</code></td><td>[6, h, 5]: without <code>size</code> the height h follows <code>floors</code> and the roof; a given <code>size</code> needs all three</td><td><code>floors</code> 1..=4 (1), <code>roof</code> gable / hip / flat (gable), <code>door</code> (true, on +Z), <code>windows</code> 0..=8 per floor on the front and on the back (2), <code>chimney</code> (true)</td><td><code>walls</code>, <code>roof</code>, <code>door</code>, <code>windows</code>, <code>chimney</code> (wall, roof, wood, glass, stone)</td></tr>
 <tr><td><code>fence</code></td><td>[3, 1, 0.08], along x</td><td><code>panels</code> 1..=32 (3), <code>pickets</code> 0..=16 per panel (4; 0: rails only)</td><td><code>posts</code>, <code>rails</code> (two per panel), <code>pickets</code> (wood)</td></tr>
-<tr><td><code>lamp_post</code></td><td>[0.5, 3, 0.5]</td><td><code>segments</code> (32)</td><td><code>base</code>, <code>pole</code>, <code>lamp</code>, <code>cap</code> (metal, lamp_light: emissive)</td></tr>
+<tr><td><code>lamp_post</code></td><td>[0.5, 3, 0.5]</td><td><code>segments</code> (32)</td><td><code>base</code>, <code>pole</code>, <code>lamp</code>, <code>lamp_cap</code> (metal, lamp_light: emissive)</td></tr>
 <tr><td><code>staircase</code></td><td>[1, 3, 3.6], rising towards -Z</td><td><code>steps</code> 2..=64 (about 18 cm each), <code>rails</code> (true)</td><td><code>treads</code>, <code>stringers</code>, <code>posts</code>, <code>handrails</code> (wood, wood_dark)</td></tr>
 <tr><td><code>bridge</code></td><td>[4, 1.6, 1.4], spanning x</td><td><code>rails</code> (true), <code>arch</code> 0..=0.8 (0.4; 0: flat)</td><td><code>planks</code>, <code>beams</code>, <code>posts</code> (corner legs, and rail posts), <code>handrails</code> (wood, wood_dark)</td></tr>
 <tr><td><code>potion_bottle</code></td><td>[0.1, 0.18, 0.1]</td><td><code>fill</code> 0 or 0.05..=1 (0.7; 0: empty), <code>segments</code> (32)</td><td><code>bottle</code>, <code>liquid</code>, <code>cork</code> (bottle_glass: alpha 0.35, potion: emissive, cork)</td></tr>
@@ -1368,8 +1368,10 @@ m, at most 30% of the height; bridge 0.9 m, at most 45%). A bridge stands
 on its four corner legs; its deck rises by <code>arch</code> of its height to the
 middle.</p>
 <p>Tree and rock are low-poly (8-sided trunk, faceted crowns and stones) and
-vary with <code>seed</code>: the same seed always builds the same mesh, a different
-one another shape with the same parts, filling the same size. Scatter a
+vary with <code>seed</code>: the same seed always builds the same mesh on a given
+platform (like every round part, they use <code>f32</code> sine and cosine, which
+may differ in the last bit between platforms), a different one another
+shape with the same parts, filling the same size. Scatter a
 forest by giving each tree its own <code>seed</code> and <code>center</code>.</p>
 <pre><code>{"op":"asset","kind":"chair","seat_height":0.45}</code></pre>
 <pre><code>{"op":"asset","kind":"house","size":[6,5.5,5],"roof":"hip","windows":2,"center":[4,0,0]}</code></pre>

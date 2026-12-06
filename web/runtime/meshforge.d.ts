@@ -1162,21 +1162,21 @@ declare module "meshforge" {
     /** Close both ends with flat polygons. Default true. */
     caps?: boolean;
   }
-  /** Builds a whole game prop in one call: chair, table, stool, barrel, crate, house, fence, lamp_post, staircase, bridge, potion_bottle, sword, axe, shield, tree, rock (tree and rock vary with seed). It fills `size` (round parts fit inside), stands on y = 0 at `center`, is made of closed parts with UVs (metres) and materials (an existing material of the same name is reused: restyle "wood" once), and tags each part's faces: chair seat/legs/backrest/arms, table tabletop/legs/apron, stool seat/legs/rungs, barrel body/lid/hoops, crate body/frame/braces, house walls/roof/door/windows/chimney, fence posts/rails/pickets, lamp_post base/pole/lamp/cap, staircase treads/stringers/posts/handrails, bridge planks/beams/posts/handrails, potion_bottle bottle/liquid/cork, sword blade/guard/grip/pommel, axe handle/head, shield board/boss/rim, tree trunk/branches/leaves, rock rocks. Edit a part with {"tag":"legs"}. Kind-specific fields are errors on other kinds.
+  /** A whole game prop in one call: closed parts on y = 0 filling size, base at center; metre UVs; materials reused by name; tree and rock vary with seed. Part tags (chair: seat, legs, backrest, arms; all: --long, or query include tags) select parts: {"tag":"legs"}.
    *  @example {"kind":"house","op":"asset","size":[6,5.5,5],"windows":2} */
   export interface AssetCommand {
     op: "asset";
-    /** What to build. */
+    /** What to build. Part tags: chair seat/legs/backrest/arms, table tabletop/legs/apron, stool seat/legs/rungs, barrel body/lid/hoops, crate body/frame/braces, house walls/roof/door/windows/chimney, fence posts/rails/pickets, lamp_post base/pole/lamp/lamp_cap, staircase treads/stringers/posts/handrails, bridge planks/beams/posts/handrails, potion_bottle bottle/liquid/cork, sword blade/guard/grip/pommel, axe handle/head, shield board/boss/rim, tree trunk/branches/leaves, rock rocks. */
     kind: "chair" | "table" | "stool" | "barrel" | "crate" | "house" | "fence" | "lamp_post" | "staircase" | "bridge" | "potion_bottle" | "sword" | "axe" | "shield" | "tree" | "rock";
     /** Object name. Default: the kind, made unique. */
     name?: string;
-    /** Overall [x, y, z] in metres, each 0.01..10000. Defaults: chair [0.45,0.9,0.5], table [1.6,0.75,0.9], stool [0.36,0.45,0.36], barrel [0.6,0.9,0.6], crate [0.6,0.6,0.6], house [6,h,5] (without size, h follows floors and roof; a given size needs all three), fence [3,1,0.08] (runs along x), lamp_post [0.5,3,0.5], staircase [1,3,3.6] (rises towards -z), bridge [4,1.6,1.4] (spans x), potion_bottle [0.1,0.18,0.1], sword [0.24,1,0.05] and axe [0.3,0.75,0.05] (standing, head up), shield [0.6,0.6,0.08] (facing +z), tree [2,4,2], rock [1,0.6,0.8]. Largest / smallest at most 1000. */
+    /** Overall [x, y, z] in metres, each 0.01..10000; largest / smallest at most 1000. Fence runs along x, bridge spans x, staircase rises towards -z, sword and axe stand head up, shield faces +z. Defaults: chair [0.45,0.9,0.5], table [1.6,0.75,0.9], stool [0.36,0.45,0.36], barrel [0.6,0.9,0.6], crate [0.6,0.6,0.6], house [6,h,5], fence [3,1,0.08], lamp_post [0.5,3,0.5], staircase [1,3,3.6], bridge [4,1.6,1.4], potion_bottle [0.1,0.18,0.1], sword [0.24,1,0.05], axe [0.3,0.75,0.05], shield [0.6,0.6,0.08], tree [2,4,2], rock [1,0.6,0.8]. */
     size?: Vec3;
     /** Where the base centre goes. Default [0,0,0]. */
     center?: Vec3;
     /** Turn about +Y, degrees. Default 0. */
     rotate_deg?: number;
-    /** barrel, table, stool, lamp_post, potion_bottle, sword, shield: steps around round parts. Default 32. Range >= 6, <= 128. */
+    /** Steps around round parts (not tree, rock: low-poly). Default 32. Range >= 6, <= 128. */
     segments?: number;
     /** chair: seat top above the ground, 0.15..0.85 of the height. Default: half the height. */
     seat_height?: number;
@@ -1184,7 +1184,7 @@ declare module "meshforge" {
     back?: boolean;
     /** chair: armrests (needs back). Default false. */
     arms?: boolean;
-    /** Outline: table rect (default) | round (oval when x != z); stool round (default) | rect; shield round (default) | heater (flat top, pointed bottom) | rect; tree round (leafy, default) | cone (pine). */
+    /** table, stool, shield, tree: outline (round is oval when the sizes differ; heater: a pointed shield; cone: a pine). Defaults: table rect, stool round, shield round, tree round. */
     shape?: "rect" | "round" | "heater" | "cone";
     /** table: rails under a rect top. Default true. */
     apron?: boolean;

@@ -2478,9 +2478,13 @@ fn ops_short_is_the_default() {
     let sig = e["sig"].as_str().unwrap();
     for f in [
         "seat_height?: number (chair)",
-        "segments?: int = 32 (barrel,table)",
+        "segments?: int = 32,",
         "hoops?: int = 4 (barrel)",
         "windows?: int = 2 (house)",
+        "shape?: rect|round|heater|cone (table,stool,shield,tree)",
+        "panels?: int = 3 (fence)",
+        "steps?: int (staircase)",
+        "seed?: int = 0 (tree,rock)",
     ] {
         assert!(sig.contains(f), "{f}: {sig}");
     }
@@ -2493,6 +2497,15 @@ fn ops_short_is_the_default() {
         "{j}"
     );
     assert_eq!(e["defaults"]["seat_height"], "Default: half the height.", "{j}");
+    assert!(
+        e["defaults"]["size"].as_str().unwrap().contains("rock [1,0.6,0.8]"),
+        "{j}"
+    );
+    assert_eq!(
+        e["defaults"]["shape"],
+        "Defaults: table rect, stool round, shield round, tree round.",
+        "{j}"
+    );
     // Defaults named in prose: thread depth, sweep up, query include,
     // set_material alpha_mode.
     let j = run_in(&d, &["ops", "thread"], None).json();
