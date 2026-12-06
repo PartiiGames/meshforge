@@ -1309,8 +1309,8 @@ takes 3 numbers <code>[x, y, z]</code>, not <code>[x, z]</code>); its hint shows
 <h3 id="asset">asset</h3>
 <p>Builds a whole game prop in one call from a few parameters: <code>chair</code>,
 <code>table</code>, <code>stool</code>, <code>barrel</code>, <code>crate</code>, <code>house</code>, <code>fence</code>, <code>lamp_post</code>,
-<code>staircase</code>, <code>bridge</code>, <code>potion_bottle</code>, <code>sword</code>, <code>axe</code> or <code>shield</code>. The
-asset fills <code>size</code> (<code>[x, y, z]</code> in metres; round parts fit inside it),
+<code>staircase</code>, <code>bridge</code>, <code>potion_bottle</code>, <code>sword</code>, <code>axe</code>, <code>shield</code>, <code>tree</code>
+or <code>rock</code>. The asset fills <code>size</code> (<code>[x, y, z]</code> in metres; round parts fit inside it),
 stands on y = 0 with its base centre at <code>center</code> (default origin), and is
 turned by <code>rotate_deg</code> about +Y. It is one object made of separate closed
 parts (never welded; parts touch or overlap, and no two share a vertex),
@@ -1340,6 +1340,8 @@ of a scene in one call: <code>{"op":"query","objects":"*","include":["counts","t
 <tr><td><code>sword</code></td><td>[0.24, 1, 0.05]: guard width, length, thickness</td><td><code>segments</code> (32)</td><td><code>blade</code>, <code>guard</code>, <code>grip</code>, <code>pommel</code> (metal, leather)</td></tr>
 <tr><td><code>axe</code></td><td>[0.3, 0.75, 0.05]: head width, length, thickness</td><td><code>double</code> (false: butt at -X, edge at +X)</td><td><code>handle</code>, <code>head</code> (wood, metal)</td></tr>
 <tr><td><code>shield</code></td><td>[0.6, 0.6, 0.08], facing +Z</td><td><code>shape</code> round / heater / rect (round; round is oval when x != y), <code>segments</code> (32)</td><td><code>board</code>, <code>boss</code>, <code>rim</code> (round only) (wood, metal)</td></tr>
+<tr><td><code>tree</code></td><td>[2, 4, 2]</td><td><code>shape</code> round / cone (round: leafy; cone: pine), <code>crowns</code> 1..=8 (4: leaf clusters, or cones), <code>seed</code> (0)</td><td><code>trunk</code>, <code>branches</code> (round, one per side crown), <code>leaves</code> (bark, leaves)</td></tr>
+<tr><td><code>rock</code></td><td>[1, 0.6, 0.8]</td><td><code>pieces</code> 1..=6 (1: a boulder; more: a pile), <code>seed</code> (0)</td><td><code>rocks</code> (stone)</td></tr>
 </tbody></table></div>
 <p>House: without <code>size</code>'s height it is 2.7 m per floor plus the roof (and
 chimney); with it, the roof takes 15-50% of the height below the chimney
@@ -1351,10 +1353,15 @@ staircase's and the bridge's heights include the handrails (staircase 0.9
 m, at most 30% of the height; bridge 0.9 m, at most 45%). A bridge stands
 on its four corner legs; its deck rises by <code>arch</code> of its height to the
 middle.</p>
+<p>Tree and rock are low-poly (8-sided trunk, faceted crowns and stones) and
+vary with <code>seed</code>: the same seed always builds the same mesh, a different
+one another shape with the same parts, filling the same size. Scatter a
+forest by giving each tree its own <code>seed</code> and <code>center</code>.</p>
 <pre><code>{"op":"asset","kind":"chair","seat_height":0.45}</code></pre>
 <pre><code>{"op":"asset","kind":"house","size":[6,5.5,5],"roof":"hip","windows":2,"center":[4,0,0]}</code></pre>
 <pre><code>{"op":"asset","kind":"fence","size":[6,1.1,0.1],"panels":4,"pickets":6}</code></pre>
 <pre><code>{"op":"asset","kind":"shield","shape":"heater","size":[0.5,0.7,0.08]}</code></pre>
+<pre><code>{"op":"asset","kind":"tree","shape":"cone","seed":7,"center":[3,0,-2]}</code></pre>
 <p>Result: <code>new_tags</code> lists the part tags in build order (<code>["seat","legs","backrest"]</code>;
 none is a built-in tag name, so <code>mirror</code> and edits leave them alone). A
 brief reply drops the line like any other echo (the tags are fixed per
@@ -1367,9 +1374,10 @@ not finite or beyond half the coordinate limit (<code>center[0]</code>); a
 <code>rotate_deg</code> that is not finite or beyond ±36000; a seat height outside
 0.15..0.85 of the height, or any <code>seat_height</code> with <code>back</code> false (the
 seat is then the top: set <code>size</code>'s y); <code>arms</code> without <code>back</code>; <code>apron</code> on a
-round table; <code>shape</code> heater on a table or stool; <code>hoops</code>, <code>bulge</code>,
+round table; a <code>shape</code> the kind does not have (heater on a table, cone
+on a shield, ...); <code>hoops</code>, <code>bulge</code>,
 <code>floors</code>, <code>windows</code>, <code>segments</code>, <code>panels</code>, <code>pickets</code>, <code>fill</code>, <code>legs</code>,
-<code>steps</code> or <code>arch</code> out of range; windows that do not fit the wall; more
+<code>steps</code>, <code>arch</code>, <code>crowns</code> or <code>pieces</code> out of range; windows that do not fit the wall; more
 fence panels or pickets than the length can hold (<code>panels</code>, <code>pickets</code>).</p>
 <h3 id="create_text">create_text</h3>
 <p>Adds 3D text for signs, shop fronts, labels and titles: the string,

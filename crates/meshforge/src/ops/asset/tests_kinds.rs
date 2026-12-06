@@ -98,6 +98,8 @@ fn new_kinds_parts_and_tags() {
         names(Bridge),
         (31, vec!["planks", "beams", "posts", "handrails"])
     );
+    assert_eq!(names(Tree), (8, vec!["trunk", "branches", "leaves"]));
+    assert_eq!(names(Rock), (1, vec!["rocks"]));
     let with = |k: AssetKind, p: AssetParams| asset(k, &p).unwrap().shells;
     assert_eq!(
         with(
@@ -176,7 +178,7 @@ fn new_kinds_parts_and_tags() {
 fn defaults_pass_scorer_rules() {
     use AssetKind::*;
     type Range = (f32, f32);
-    let rules: [(AssetKind, usize, usize, Range, Range, Range); 14] = [
+    let rules: [(AssetKind, usize, usize, Range, Range, Range); 16] = [
         (Chair, 5, 5000, (0.8, 1.1), (0.38, 0.65), (0.38, 0.65)),
         (Table, 5, 5000, (0.65, 0.85), (1.2, 2.0), (0.7, 1.1)),
         (Barrel, 3, 6000, (0.75, 1.05), (0.5, 0.75), (0.5, 0.75)),
@@ -198,6 +200,8 @@ fn defaults_pass_scorer_rules() {
         (Stool, 4, 5000, (0.35, 0.8), (0.25, 0.5), (0.25, 0.5)),
         (Staircase, 5, 5000, (2.0, 4.0), (2.0, 5.0), (0.6, 1.5)),
         (Bridge, 8, 5000, (1.0, 2.5), (3.0, 8.0), (1.0, 2.5)),
+        (Tree, 3, 5000, (3.0, 6.0), (1.5, 3.0), (1.5, 3.0)),
+        (Rock, 1, 2000, (0.3, 1.0), (0.6, 1.4), (0.5, 1.2)),
     ];
     for (k, parts, max_tris, height, larger, smaller) in rules {
         let o = asset(k, &AssetParams::default()).unwrap();
@@ -486,4 +490,134 @@ fn new_kinds_stay_small() {
         let f = predict_asset_faces(k, &p).unwrap();
         assert!(f < 6000, "{k:?}: {f}");
     }
+}
+
+#[test]
+fn tree_and_rock_parts_follow_their_fields() {
+    use AssetKind::*;
+    let d = AssetParams::default();
+    let o = |k, f: &dyn Fn(&mut AssetParams)| {
+        let mut p = d.clone();
+        f(&mut p);
+        asset(k, &p).unwrap()
+    };
+    let pine = o(Tree, &|p| p.shape = Some(AssetShape::Cone));
+    assert_eq!(
+        (pine.shells, pine.tags.clone()),
+        (5, vec!["trunk", "leaves"])
+    );
+    let one = o(Tree, &|p| p.crowns = Some(1));
+    assert_eq!((one.shells, one.tags.clone()), (2, vec!["trunk", "leaves"]));
+    assert_eq!(o(Tree, &|p| p.crowns = Some(8)).shells, 16);
+    assert_eq!(o(Rock, &|p| p.pieces = Some(5)).shells, 5);
+    // The seed changes the shape, not the parts or the size.
+    let a = o(Tree, &|p| p.seed = Some(1));
+    let b = o(Tree, &|p| p.seed = Some(2));
+    assert_eq!(a.shells, b.shells);
+    assert_ne!(
+        a.mesh
+            .vertices()
+            .map(|v| a.mesh.position(v))
+            .collect::<Vec<_>>(),
+        b.mesh
+            .vertices()
+            .map(|v| b.mesh.position(v))
+            .collect::<Vec<_>>()
+    );
+    let e = |k, f: &dyn Fn(&mut AssetParams)| {
+        let mut p = d.clone();
+        f(&mut p);
+        asset(k, &p).unwrap_err().field
+    };
+    assert_eq!(e(Tree, &|p| p.crowns = Some(0)), "crowns");
+    assert_eq!(e(Tree, &|p| p.crowns = Some(9)), "crowns");
+    assert_eq!(e(Tree, &|p| p.shape = Some(AssetShape::Rect)), "shape");
+    assert_eq!(e(Rock, &|p| p.pieces = Some(7)), "pieces");
+    assert_eq!(e(Rock, &|p| p.crowns = Some(2)), "crowns");
+    assert_eq!(e(Shield, &|p| p.shape = Some(AssetShape::Cone)), "shape");
+    assert_eq!(e(Table, &|p| p.seed = Some(3)), "seed");
+}
+
+/// 64 seeds of every tree and rock variant at several sizes: closed,
+/// outward, no shared vertices, no zero-area faces, fills the size. Rock
+/// faces all face away from their stone's centre (a lifted bottom never
+/// folds one over).
+#[test]
+fn seeds_sweep_tree_and_rock() {
+    use AssetKind::*;
+    let mut failed = Vec::new();
+    // Kind, shape, crowns, pieces.
+    type Variant = (AssetKind, Option<AssetShape>, Option<u32>, Option<u32>);
+    let variants: [Variant; 6] = [
+        (Tree, None, None, None),
+        (Tree, None, Some(8), None),
+        (Tree, Some(AssetShape::Cone), Some(1), None),
+        (Tree, Some(AssetShape::Cone), Some(8), None),
+        (Rock, None, None, Some(1)),
+        (Rock, None, None, Some(6)),
+    ];
+    let sizes = [
+        None,
+        Some([0.01, 0.01, 0.01]),
+        Some([10_000.0, 5_000.0, 20.0]),
+        Some([0.5, 10.0, 0.5]),
+    ];
+    for (k, shape, crowns, pieces) in variants {
+        for seed in 0..64u32 {
+            for (si, size) in sizes.iter().enumerate() {
+                let p = AssetParams {
+                    shape,
+                    crowns,
+                    pieces,
+                    seed: Some(seed),
+                    size: *size,
+                    ..AssetParams::default()
+                };
+                let tag = format!("{k:?} {shape:?} {crowns:?} {pieces:?} seed {seed} size#{si}");
+                let r = std::panic::catch_unwind(|| {
+                    let o = asset(k, &p).unwrap();
+                    check(&o);
+                    no_zero_area_faces(&o, &tag);
+                    fits(k, &p, &o);
+                    if k == Rock {
+                        let m = &o.mesh;
+                        for s in m.shells() {
+                            let n =
+                                s.iter().map(|&f| m.face_vertices(f).count()).sum::<usize>() as f64;
+                            let mut c = [0.0f64; 3];
+                            for &f in &s {
+                                for v in m.face_vertices(f) {
+                                    let q = m.position(v);
+                                    for i in 0..3 {
+                                        c[i] += q[i] as f64 / n;
+                                    }
+                                }
+                            }
+                            for &f in &s {
+                                let q = m.face_centroid(f);
+                                let nn = m.face_normal(f);
+                                let dot: f64 =
+                                    (0..3).map(|i| (q[i] as f64 - c[i]) * nn[i] as f64).sum();
+                                assert!(dot > 0.0, "{tag}: face {f:?} folds inward");
+                            }
+                        }
+                    }
+                });
+                if let Err(e) = r {
+                    let msg = e
+                        .downcast_ref::<String>()
+                        .cloned()
+                        .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+                        .unwrap_or_default();
+                    failed.push(format!("{tag}: {msg}"));
+                }
+            }
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{} failed:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
 }

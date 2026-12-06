@@ -25,7 +25,7 @@ const GLASS: AssetMaterial = AssetMaterial {
     roughness: 0.1,
     emissive: None,
 };
-const STONE: AssetMaterial = AssetMaterial {
+pub(crate) const STONE: AssetMaterial = AssetMaterial {
     name: "stone",
     color: [0.36, 0.34, 0.33, 1.0],
     metallic: 0.0,

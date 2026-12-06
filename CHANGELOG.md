@@ -75,6 +75,11 @@ For game code written against rc.1, the short upgrade guide is
   `io::gltf::{Image, TextureRef, Sampler, TextureTransform, AlphaMode,
   MaterialSet, read_material_set}`, `ExportOptions::images`, new
   `Material` fields, `io::image::sniff`, `ops::paint_vertex_colors`.
+- **`asset` kinds `tree` and `rock`, seeded:** a low-poly tree (`shape`
+  round: a trunk, branches and `crowns` leaf clusters; `cone`: a pine of
+  `crowns` stacked cones) and a rock or rock pile (`pieces`), varied by
+  `seed` (the same seed always builds the same mesh, filling the same
+  size with the same parts). Materials `bark`, `leaves`, `stone`.
 - **`asset` kinds: `stool`, `fence`, `lamp_post`, `staircase`, `bridge`,
   `potion_bottle`, `sword`, `axe`, `shield`** (14 kinds in all), with the
   same rules as the first five (fills `size`, stands on y = 0, separate

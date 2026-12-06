@@ -20,7 +20,7 @@ hatch = inside-out faces). Y up, front +Z, metres, props on y = 0. After
 
 ## Common ops (`?` optional, `=` default)
 
-- `asset` kind chair|table|stool|barrel|crate|house|fence|lamp_post|staircase|bridge|potion_bottle|sword|axe|shield:
+- `asset` kind chair|table|stool|barrel|crate|house|fence|lamp_post|staircase|bridge|potion_bottle|sword|axe|shield|tree|rock (seed?):
   a whole prop, closed parts on y = 0; size? [x,y,z] = its bbox, center?
   (base), rotate_deg?. Kind fields and part tags (`{"tag":"legs"}`):
   `meshforge ops asset`. `{"op":"asset","kind":"house","size":[6,5.5,5]}`

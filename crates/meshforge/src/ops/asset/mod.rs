@@ -1,6 +1,7 @@
 //! Parametric game-asset generators: one call builds a whole prop (chair,
 //! table, stool, barrel, crate, house, fence, lamp post, staircase, bridge,
-//! potion bottle, sword, axe, shield) from a few validated parameters.
+//! potion bottle, sword, axe, shield, tree, rock) from a few validated
+//! parameters.
 //!
 //! Every asset:
 //!
@@ -22,6 +23,7 @@ mod buildings;
 mod containers;
 mod furniture;
 mod items;
+mod nature;
 mod outdoor;
 
 use crate::mesh::Mesh;
@@ -59,11 +61,15 @@ pub enum AssetKind {
     Staircase,
     /// Footbridge: planks, beams, posts, handrails, optional arch.
     Bridge,
+    /// Seeded low-poly tree: trunk, branches, leafy crowns or pine cones.
+    Tree,
+    /// Seeded low-poly rock or rock pile.
+    Rock,
 }
 
 impl AssetKind {
     /// Every kind, in documentation order.
-    pub const ALL: [AssetKind; 14] = [
+    pub const ALL: [AssetKind; 16] = [
         AssetKind::Chair,
         AssetKind::Table,
         AssetKind::Barrel,
@@ -78,6 +84,8 @@ impl AssetKind {
         AssetKind::Stool,
         AssetKind::Staircase,
         AssetKind::Bridge,
+        AssetKind::Tree,
+        AssetKind::Rock,
     ];
 
     /// The wire name.
@@ -97,6 +105,8 @@ impl AssetKind {
             AssetKind::Stool => "stool",
             AssetKind::Staircase => "staircase",
             AssetKind::Bridge => "bridge",
+            AssetKind::Tree => "tree",
+            AssetKind::Rock => "rock",
         }
     }
 
@@ -117,6 +127,8 @@ impl AssetKind {
             AssetKind::Stool => &["shape", "legs", "rungs", "segments"],
             AssetKind::Staircase => &["steps", "rails"],
             AssetKind::Bridge => &["rails", "arch"],
+            AssetKind::Tree => &["shape", "crowns", "seed"],
+            AssetKind::Rock => &["pieces", "seed"],
         }
     }
 
@@ -138,6 +150,8 @@ impl AssetKind {
             AssetKind::Stool => [0.36, 0.45, 0.36],
             AssetKind::Staircase => [1.0, 3.0, 3.6],
             AssetKind::Bridge => [4.0, 1.6, 1.4],
+            AssetKind::Tree => [2.0, 4.0, 2.0],
+            AssetKind::Rock => [1.0, 0.6, 0.8],
         }
     }
 }
@@ -151,6 +165,8 @@ pub enum AssetShape {
     Round,
     /// Shield only: flat top, sides curving to a point at the bottom.
     Heater,
+    /// Tree only: a pine of stacked cones.
+    Cone,
 }
 
 /// House roof style.
@@ -185,7 +201,8 @@ pub struct AssetParams {
     /// Chair: armrests (default false; needs the backrest).
     pub arms: Option<bool>,
     /// Table (rect, round; default rect), stool (rect, round; default
-    /// round), shield (round, heater, rect; default round): outline.
+    /// round), shield (round, heater, rect; default round): outline; tree
+    /// (round, cone; default round): leafy or pine.
     pub shape: Option<AssetShape>,
     /// Table: rails under a rectangular top (default true).
     pub apron: Option<bool>,
@@ -226,6 +243,14 @@ pub struct AssetParams {
     /// Bridge: how much the deck rises to the middle, 0..=0.8 of the deck
     /// height (default 0.4; 0 is flat).
     pub arch: Option<f32>,
+    /// Tree: leaf clusters (round) or stacked cones (cone), 1..=8
+    /// (default 4).
+    pub crowns: Option<u32>,
+    /// Rock: stones, 1..=6 (default 1).
+    pub pieces: Option<u32>,
+    /// Tree, rock: picks the variation (default 0); the same seed always
+    /// builds the same mesh.
+    pub seed: Option<u32>,
 }
 
 impl AssetParams {
@@ -260,6 +285,9 @@ impl AssetParams {
         put(self.steps.is_some(), "steps");
         put(self.rails.is_some(), "rails");
         put(self.arch.is_some(), "arch");
+        put(self.crowns.is_some(), "crowns");
+        put(self.pieces.is_some(), "pieces");
+        put(self.seed.is_some(), "seed");
         v
     }
 }
@@ -425,6 +453,8 @@ pub fn asset(kind: AssetKind, p: &AssetParams) -> Result<AssetOutput, ShapeError
         AssetKind::Axe => items::axe(&mut b, p)?,
         AssetKind::Shield => items::shield(&mut b, p)?,
         AssetKind::Stool => furniture::stool(&mut b, p)?,
+        AssetKind::Tree => nature::tree(&mut b, p)?,
+        AssetKind::Rock => nature::rock(&mut b, p)?,
     }
     Ok(b.finish(p.rotate_deg, p.center))
 }

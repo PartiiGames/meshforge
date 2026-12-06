@@ -94,10 +94,10 @@ pub(crate) fn chair(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
 pub(crate) fn table(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let [w, h, d] = size_of(AssetKind::Table, p);
     let shape = p.shape.unwrap_or(AssetShape::Rect);
-    if shape == AssetShape::Heater {
+    if matches!(shape, AssetShape::Heater | AssetShape::Cone) {
         return Err(err(
             "shape",
-            "heater is a shield outline",
+            "heater is a shield outline, cone a tree's",
             "table shape: rect or round",
             "use \"shape\":\"rect\" or \"round\"",
         ));
@@ -116,7 +116,7 @@ pub(crate) fn table(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
     let (hx, hz) = (0.5 * w, 0.5 * d);
     b.part(&["tabletop"], WOOD);
     let (lx, lz) = match shape {
-        AssetShape::Rect | AssetShape::Heater => {
+        AssetShape::Rect | AssetShape::Heater | AssetShape::Cone => {
             b.cuboid([-hx, h - tt, -hz], [hx, h, hz]);
             (hx - 1.5 * lt, hz - 1.5 * lt)
         }
@@ -156,10 +156,10 @@ pub(crate) fn table(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
 pub(crate) fn stool(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let [w, h, d] = size_of(AssetKind::Stool, p);
     let shape = p.shape.unwrap_or(AssetShape::Round);
-    if shape == AssetShape::Heater {
+    if matches!(shape, AssetShape::Heater | AssetShape::Cone) {
         return Err(err(
             "shape",
-            "heater is a shield outline",
+            "heater is a shield outline, cone a tree's",
             "stool shape: round or rect",
             "use \"shape\":\"round\" or \"rect\"",
         ));

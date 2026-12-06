@@ -324,3 +324,56 @@ fn fence_budget_names_pickets() {
     assert_eq!(e["code"], "budget_exceeded", "{e}");
     assert_eq!(e["field"], "pickets", "{e}");
 }
+
+#[test]
+fn seeded_trees_and_rocks_through_the_command() {
+    let mut s = Session::new();
+    for (i, seed) in [0u32, 1, 2].iter().enumerate() {
+        let r = ok(
+            &mut s,
+            json!({"op":"asset","kind":"tree","seed":seed,"center":[i as f32 * 3.0, 0, 0]}),
+        );
+        assert_eq!(r["new_tags"], json!(["trunk", "branches", "leaves"]), "{r}");
+    }
+    let r = ok(
+        &mut s,
+        json!({"op":"asset","kind":"tree","shape":"cone","crowns":5,"center":[0,0,4]}),
+    );
+    assert_eq!(r["new_tags"], json!(["trunk", "leaves"]), "{r}");
+    let r = ok(
+        &mut s,
+        json!({"op":"asset","kind":"rock","pieces":3,"seed":42,"center":[3,0,4]}),
+    );
+    assert_eq!(r["new_tags"], json!(["rocks"]), "{r}");
+    let q = ok(
+        &mut s,
+        json!({"op":"query","objects":"*","include":["counts","bbox","tags"]}),
+    );
+    let rows = q["query"]["scene"].as_array().unwrap();
+    assert_eq!(rows.len(), 5, "{q}");
+    // Same parts and size for every seed; different shapes.
+    for row in &rows[..3] {
+        assert_eq!(row["shells"], 8, "{row}");
+        let b = &row["bbox"];
+        let h = b[1][1].as_f64().unwrap() - b[0][1].as_f64().unwrap();
+        assert!((h - 4.0).abs() < 1e-3, "{row}");
+    }
+    assert_ne!(rows[0]["tags"]["leaves"], json!(null));
+    assert_eq!(rows[4]["shells"], 3, "{q}");
+    let mesh = |s: &Session, n: &str| {
+        let m = &s.object(n).unwrap().mesh;
+        m.vertices().map(|v| m.position(v)).collect::<Vec<_>>()
+    };
+    let (a, b) = (mesh(&s, "tree"), mesh(&s, "tree.1"));
+    assert_ne!(a, b, "seeds 0 and 1 differ");
+    let mut s2 = Session::new();
+    ok(
+        &mut s2,
+        json!({"op":"asset","kind":"tree","seed":1,"center":[3,0,0]}),
+    );
+    assert_eq!(mesh(&s2, "tree"), b, "same seed, same tree");
+    let e = err(&mut s, json!({"op":"asset","kind":"rock","seed":-1}));
+    assert_eq!(e["code"], "parse", "{e}");
+    let e = err(&mut s, json!({"op":"asset","kind":"house","seed":3}));
+    assert_eq!(e["field"], "seed", "{e}");
+}

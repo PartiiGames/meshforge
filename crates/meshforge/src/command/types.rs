@@ -1064,6 +1064,15 @@ pub enum Command {
         /// (default 0.4).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         arch: Option<f32>,
+        /// Tree: leaf clusters or cones, 1..=8 (default 4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        crowns: Option<u32>,
+        /// Rock: stones, 1..=6 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pieces: Option<u32>,
+        /// Tree, rock: variation (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u32>,
     },
     /// Adds 3D text: the string extruded along Z into closed solids (one
     /// object, or one per glyph), faces tagged `front` / `back` / `side`.
@@ -2206,6 +2215,10 @@ pub enum AssetKindArg {
     Staircase,
     /// Footbridge.
     Bridge,
+    /// Seeded tree.
+    Tree,
+    /// Seeded rock.
+    Rock,
 }
 
 /// `asset` outline of a table top, stool seat or shield.
@@ -2218,6 +2231,8 @@ pub enum ShapeArg {
     Round,
     /// Shield: flat top, pointed bottom.
     Heater,
+    /// Tree: a pine.
+    Cone,
 }
 
 /// `asset` house roof style.

@@ -466,6 +466,8 @@ impl Session {
                     crate::ops::AssetKind::House => ("windows", "lower windows or floors"),
                     crate::ops::AssetKind::Fence => ("pickets", "lower pickets or panels"),
                     crate::ops::AssetKind::Staircase => ("steps", "lower steps"),
+                    crate::ops::AssetKind::Tree => ("crowns", "lower crowns"),
+                    crate::ops::AssetKind::Rock => ("pieces", "lower pieces"),
                     _ => ("kind", "raise max_faces with set_limits"),
                 };
                 Some(Prediction::new_object(f).field(field).hint(hint))

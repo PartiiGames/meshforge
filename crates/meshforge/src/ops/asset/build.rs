@@ -352,12 +352,45 @@ impl Builder {
         self.pos.len()
     }
 
-    /// Moves every vertex added since `mark` by `f`, which must be a
-    /// rotation plus a translation (it keeps the winding `end_shell`
-    /// chose; UVs stay as built).
+    /// Moves every vertex added since `mark` by `f`, which must keep
+    /// orientation (a rotation, translation or shear: it keeps the winding
+    /// `end_shell` chose; UVs stay as built).
     pub(crate) fn map_from(&mut self, mark: usize, f: impl Fn(P3) -> P3) {
         for p in &mut self.pos[mark..] {
             *p = f(*p);
+        }
+    }
+
+    /// Faces added so far: a mark for [`Builder::fill_box_since`].
+    pub(crate) fn face_mark(&self) -> usize {
+        self.faces.len()
+    }
+
+    /// Scales and moves every vertex added since `vmark` so together they
+    /// fill `[w, h, d]` exactly with their base centre at the origin (each
+    /// axis scaled by a positive factor: the winding stays outward), then
+    /// box-projects the UVs of the faces since `fmark` again, in metres.
+    pub(crate) fn fill_box_since(&mut self, vmark: usize, fmark: usize, size: P3) {
+        let mut lo = [f32::MAX; 3];
+        let mut hi = [f32::MIN; 3];
+        for p in &self.pos[vmark..] {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        let s = [0, 1, 2].map(|k| size[k] / (hi[k] - lo[k]));
+        let c = [0.5 * (lo[0] + hi[0]), lo[1], 0.5 * (lo[2] + hi[2])];
+        for p in &mut self.pos[vmark..] {
+            *p = [0, 1, 2].map(|k| (p[k] - c[k]) * s[k]);
+        }
+        for f in fmark..self.faces.len() {
+            let pts: Vec<P3> = self.faces[f]
+                .iter()
+                .map(|&i| self.pos[i as usize])
+                .collect();
+            let n = newell(&pts);
+            self.uvs[f] = pts.iter().map(|&p| box_uv(n, p)).collect();
         }
     }
 

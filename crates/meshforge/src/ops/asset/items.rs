@@ -252,6 +252,14 @@ pub(crate) fn axe(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
 pub(crate) fn shield(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let [w, h, d] = size_of(AssetKind::Shield, p);
     let shape = p.shape.unwrap_or(AssetShape::Round);
+    if shape == AssetShape::Cone {
+        return Err(err(
+            "shape",
+            "cone is a tree's shape",
+            "shield shape: round, heater or rect",
+            "use \"shape\":\"heater\" for a pointed shield",
+        ));
+    }
     let seg = p.segments.unwrap_or(DEF_SEGMENTS);
     let (hx, hy, hz) = (0.5 * w, 0.5 * h, 0.5 * d);
     let bt = 0.4 * d;
@@ -306,7 +314,7 @@ pub(crate) fn shield(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError>
             ];
             b.prism_z(&prof, None, -hz, -hz + bt);
         }
-        AssetShape::Rect => b.cuboid([-hx, 0.0, -hz], [hx, h, -hz + bt]),
+        AssetShape::Rect | AssetShape::Cone => b.cuboid([-hx, 0.0, -hz], [hx, h, -hz + bt]),
     }
     let rb = match shape {
         AssetShape::Heater => 0.2 * hx.min(0.5 * h),

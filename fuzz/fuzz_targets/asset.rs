@@ -14,7 +14,7 @@ use libfuzzer_sys::fuzz_target;
 use meshforge::command::{Command, Session, SessionOptions};
 use serde_json::{json, Value};
 
-const KINDS: [&str; 14] = [
+const KINDS: [&str; 16] = [
     "chair",
     "table",
     "barrel",
@@ -29,8 +29,10 @@ const KINDS: [&str; 14] = [
     "stool",
     "staircase",
     "bridge",
+    "tree",
+    "rock",
 ];
-const TAGS: [&str; 41] = [
+const TAGS: [&str; 45] = [
     "seat",
     "legs",
     "backrest",
@@ -72,6 +74,10 @@ const TAGS: [&str; 41] = [
     "handrails",
     "planks",
     "beams",
+    "trunk",
+    "branches",
+    "leaves",
+    "rocks",
 ];
 // (plus two that no asset makes, below)
 const OTHER_TAGS: [&str; 2] = ["side", "nope"];
@@ -111,7 +117,7 @@ fn asset(b: &mut Bytes) -> Value {
         c["arms"] = json!(b.bool());
     }
     if f(7) {
-        c["shape"] = json!(["rect", "round", "heater"][b.below(3)]);
+        c["shape"] = json!(["rect", "round", "heater", "cone"][b.below(4)]);
     }
     if f(8) {
         c["apron"] = json!(b.bool());
@@ -164,6 +170,15 @@ fn asset(b: &mut Bytes) -> Value {
     }
     if f(24) {
         c["arch"] = json!(b.f32_in(-0.1, 1.0));
+    }
+    if f(25) {
+        c["crowns"] = json!(b.below(11));
+    }
+    if f(26) {
+        c["pieces"] = json!(b.below(9));
+    }
+    if f(27) {
+        c["seed"] = json!(b.u16() as u32 * 65599);
     }
     c
 }

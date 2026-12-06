@@ -41,6 +41,9 @@ pub(super) fn params_of(cmd: &Command) -> Option<(AssetKind, AssetParams)> {
         steps,
         rails,
         arch,
+        crowns,
+        pieces,
+        seed,
         ..
     } = cmd
     else {
@@ -61,6 +64,8 @@ pub(super) fn params_of(cmd: &Command) -> Option<(AssetKind, AssetParams)> {
         AssetKindArg::Stool => AssetKind::Stool,
         AssetKindArg::Staircase => AssetKind::Staircase,
         AssetKindArg::Bridge => AssetKind::Bridge,
+        AssetKindArg::Tree => AssetKind::Tree,
+        AssetKindArg::Rock => AssetKind::Rock,
     };
     Some((
         kind,
@@ -76,6 +81,7 @@ pub(super) fn params_of(cmd: &Command) -> Option<(AssetKind, AssetParams)> {
                 ShapeArg::Rect => AssetShape::Rect,
                 ShapeArg::Round => AssetShape::Round,
                 ShapeArg::Heater => AssetShape::Heater,
+                ShapeArg::Cone => AssetShape::Cone,
             }),
             apron: *apron,
             hoops: *hoops,
@@ -99,6 +105,9 @@ pub(super) fn params_of(cmd: &Command) -> Option<(AssetKind, AssetParams)> {
             steps: *steps,
             rails: *rails,
             arch: *arch,
+            crowns: *crowns,
+            pieces: *pieces,
+            seed: *seed,
         },
     ))
 }

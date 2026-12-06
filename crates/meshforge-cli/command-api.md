@@ -1635,8 +1635,8 @@ takes 3 numbers `[x, y, z]`, not `[x, z]`); its hint shows a correct section.
 
 Builds a whole game prop in one call from a few parameters: `chair`,
 `table`, `stool`, `barrel`, `crate`, `house`, `fence`, `lamp_post`,
-`staircase`, `bridge`, `potion_bottle`, `sword`, `axe` or `shield`. The
-asset fills `size` (`[x, y, z]` in metres; round parts fit inside it),
+`staircase`, `bridge`, `potion_bottle`, `sword`, `axe`, `shield`, `tree`
+or `rock`. The asset fills `size` (`[x, y, z]` in metres; round parts fit inside it),
 stands on y = 0 with its base centre at `center` (default origin), and is
 turned by `rotate_deg` about +Y. It is one object made of separate closed
 parts (never welded; parts touch or overlap, and no two share a vertex),
@@ -1666,6 +1666,8 @@ of a scene in one call: `{"op":"query","objects":"*","include":["counts","tags"]
 | `sword` | [0.24, 1, 0.05]: guard width, length, thickness | `segments` (32) | `blade`, `guard`, `grip`, `pommel` (metal, leather) |
 | `axe` | [0.3, 0.75, 0.05]: head width, length, thickness | `double` (false: butt at -X, edge at +X) | `handle`, `head` (wood, metal) |
 | `shield` | [0.6, 0.6, 0.08], facing +Z | `shape` round / heater / rect (round; round is oval when x != y), `segments` (32) | `board`, `boss`, `rim` (round only) (wood, metal) |
+| `tree` | [2, 4, 2] | `shape` round / cone (round: leafy; cone: pine), `crowns` 1..=8 (4: leaf clusters, or cones), `seed` (0) | `trunk`, `branches` (round, one per side crown), `leaves` (bark, leaves) |
+| `rock` | [1, 0.6, 0.8] | `pieces` 1..=6 (1: a boulder; more: a pile), `seed` (0) | `rocks` (stone) |
 
 House: without `size`'s height it is 2.7 m per floor plus the roof (and
 chimney); with it, the roof takes 15-50% of the height below the chimney
@@ -1678,6 +1680,11 @@ staircase's and the bridge's heights include the handrails (staircase 0.9
 m, at most 30% of the height; bridge 0.9 m, at most 45%). A bridge stands
 on its four corner legs; its deck rises by `arch` of its height to the
 middle.
+
+Tree and rock are low-poly (8-sided trunk, faceted crowns and stones) and
+vary with `seed`: the same seed always builds the same mesh, a different
+one another shape with the same parts, filling the same size. Scatter a
+forest by giving each tree its own `seed` and `center`.
 
 ```json
 {"op":"asset","kind":"chair","seat_height":0.45}
@@ -1695,6 +1702,10 @@ middle.
 {"op":"asset","kind":"shield","shape":"heater","size":[0.5,0.7,0.08]}
 ```
 
+```json
+{"op":"asset","kind":"tree","shape":"cone","seed":7,"center":[3,0,-2]}
+```
+
 Result: `new_tags` lists the part tags in build order (`["seat","legs","backrest"]`;
 none is a built-in tag name, so `mirror` and edits leave them alone). A
 brief reply drops the line like any other echo (the tags are fixed per
@@ -1708,9 +1719,10 @@ not finite or beyond half the coordinate limit (`center[0]`); a
 `rotate_deg` that is not finite or beyond ±36000; a seat height outside
 0.15..0.85 of the height, or any `seat_height` with `back` false (the
 seat is then the top: set `size`'s y); `arms` without `back`; `apron` on a
-round table; `shape` heater on a table or stool; `hoops`, `bulge`,
+round table; a `shape` the kind does not have (heater on a table, cone
+on a shield, ...); `hoops`, `bulge`,
 `floors`, `windows`, `segments`, `panels`, `pickets`, `fill`, `legs`,
-`steps` or `arch` out of range; windows that do not fit the wall; more
+`steps`, `arch`, `crowns` or `pieces` out of range; windows that do not fit the wall; more
 fence panels or pickets than the length can hold (`panels`, `pickets`).
 
 ### create_text
