@@ -902,8 +902,39 @@ declare module "meshforge" {
         /** normal_texture: bump scale (-100..=100); occlusion_texture: strength (0..=1). Not allowed on other maps. Default 1. */
         strength?: number;
       };
+    /** Anisotropy direction map (KHR_materials_anisotropy: R, G the direction in the tangent frame from -1..1 as 0..1, B strength; hair flow). Same keys as base_color_texture. */
+    anisotropy_texture?: {
+        /** Image name from load_image or an import (required). */
+        image?: string;
+        /** UV set: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+        /** UV offset, applied last (KHR_texture_transform). */
+        offset?: [number, number];
+        /** UV scale, applied first: [4,4] tiles the image 4 times. */
+        scale?: [number, number];
+        /** UV rotation, degrees counter-clockwise, applied after scale. Range >= -360, <= 360. */
+        rotation_deg?: number;
+        /** UV rotation in radians (glTF's unit) instead of rotation_deg; imported textures report this, exactly as in the file. Range >= -7, <= 7. */
+        rotation?: number;
+        /** UV set the transform reads instead of uv (rarely needed). Range >= 0, <= 7. */
+        transform_uv?: number;
+        /** Wrap along U. Default "repeat". */
+        wrap_u?: "repeat" | "clamp" | "mirror";
+        /** Wrap along V. Default "repeat". */
+        wrap_v?: "repeat" | "clamp" | "mirror";
+        /** Magnification filter (default: the viewer's choice); nearest for pixel art. */
+        filter?: "nearest" | "linear";
+        /** Minification filter (default: the viewer's choice). */
+        min_filter?: "nearest" | "linear" | "nearest_mipmap_nearest" | "linear_mipmap_nearest" | "nearest_mipmap_linear" | "linear_mipmap_linear";
+        /** normal_texture: bump scale (-100..=100); occlusion_texture: strength (0..=1). Not allowed on other maps. Default 1. */
+        strength?: number;
+      };
+    /** Anisotropy strength (KHR_materials_anisotropy). Default 1 with an anisotropy_texture, else 0. Range >= 0, <= 1. */
+    anisotropy_strength?: number;
+    /** Rotation of the anisotropy direction from the tangent, radians. Default 0. Range >= -1000, <= 1000. */
+    anisotropy_rotation?: number;
     /** Texture maps to remove from the material. */
-    clear_textures?: Array<"base_color" | "metallic_roughness" | "normal" | "occlusion" | "emissive">;
+    clear_textures?: Array<"base_color" | "metallic_roughness" | "normal" | "occlusion" | "emissive" | "anisotropy">;
     /** Linear emissive colour [r,g,b], each 0..=1 (new materials: black). Range >= 0, <= 1. */
     emissive?: Vec3;
     /** Multiplies emissive (KHR_materials_emissive_strength). Default 1. Range >= 0, <= 1000000. */
@@ -1825,7 +1856,7 @@ declare module "meshforge" {
     vertex_group?: string;
   }
   /** Builds game hair cards from a hair object: the strands are clustered into card strips that follow each clump, at several levels of detail (one mesh object per level, <name>_lod0 finest; coarser levels are merges of finer cards). Each card has atlas UVs (uv0: one cell of atlas_grid per texture variant, root at the top of the cell, tip at the bottom), normals facing away from the surface and tangents along +u (the strand runs along the bitangent, for anisotropic hair shading). Render double-sided with an alpha texture. Returns hair_cards (objects, cards and triangles per level).
-   *  @example {"cards":[600,200,60],"object":"hair","op":"hair_cards"} */
+   *  @example {"bake":{"size":[1024,512]},"cards":[600,200,60],"object":"hair","op":"hair_cards"} */
   export interface HairCardsCommand {
     op: "hair_cards";
     /** The hair object (from hair_generate or hair_interpolate). */
@@ -1842,6 +1873,17 @@ declare module "meshforge" {
     min_width?: number;
     /** Widest card; 0: no limit. Default 0. Range >= 0, <= 1000000000. */
     max_width?: number;
+    /** Bake card textures from the strands into the atlas and give every level one material <name>: base colour + alpha (alpha_mode mask), strand flow as a KHR_materials_anisotropy map, double sided. Images <name>_color, <name>_flow, <name>_data (R depth, G root-tip, B strand id, A alpha; session only). {} bakes with the defaults. */
+    bake?: {
+        /** Atlas size in pixels [width, height], each 16..=4096, at most 8 Mi pixels. Default [1024,512]. */
+        size?: [number, number];
+        /** Per-strand brightness variation (0.15: +-15 %). Default 0.15. Range >= 0, <= 1. */
+        color_variation?: number;
+        /** Seed of the per-strand variation and ids. Default 0. */
+        seed?: number;
+        /** Alpha below this is cut out (the material's alpha_cutoff). Default 0.3. Range >= 0, <= 1. */
+        alpha_cutoff?: number;
+      };
   }
   /** Any command (the "op" field picks the variant). */
   export type Command =
