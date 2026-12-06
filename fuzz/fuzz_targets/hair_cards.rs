@@ -19,22 +19,40 @@ fuzz_target!(|data: &[u8]| {
     let mut pos = Vec::new();
     for _ in 0..n {
         let np = b.below(10);
-        let mut p = [b.f32_in(-1.0, 1.0), b.f32_in(-1.0, 1.0), b.f32_in(-1.0, 1.0)];
+        let mut p = [
+            b.f32_in(-1.0, 1.0),
+            b.f32_in(-1.0, 1.0),
+            b.f32_in(-1.0, 1.0),
+        ];
         for _ in 0..np {
             pos.push(p.map(|c| c * scale));
             if b.bool() {
-                p = [p[0] + b.f32_in(-0.3, 0.3), p[1] + b.f32_in(-0.3, 0.3), p[2] + b.f32_in(-0.3, 0.3)];
+                p = [
+                    p[0] + b.f32_in(-0.3, 0.3),
+                    p[1] + b.f32_in(-0.3, 0.3),
+                    p[2] + b.f32_in(-0.3, 0.3),
+                ];
             }
         }
         offsets.push(pos.len() as u32);
     }
     let radius: Vec<[f32; 2]> = if b.bool() {
-        (0..n).map(|_| [b.f32_in(-0.01, 0.05) * scale, b.f32_in(-0.01, 0.05) * scale]).collect()
+        (0..n)
+            .map(|_| [b.f32_in(-0.01, 0.05) * scale, b.f32_in(-0.01, 0.05) * scale])
+            .collect()
     } else {
         Vec::new()
     };
     let normals: Vec<[f32; 3]> = if b.bool() {
-        (0..n).map(|_| [b.f32_in(-1.0, 1.0), b.f32_in(-1.0, 1.0), b.f32_in(-1.0, 1.0)]).collect()
+        (0..n)
+            .map(|_| {
+                [
+                    b.f32_in(-1.0, 1.0),
+                    b.f32_in(-1.0, 1.0),
+                    b.f32_in(-1.0, 1.0),
+                ]
+            })
+            .collect()
     } else {
         Vec::new()
     };
@@ -47,11 +65,17 @@ fuzz_target!(|data: &[u8]| {
     }
     let o = CardOptions {
         cards,
-        max_segments: (0..1 + b.below(3)).map(|_| 1 + b.below(70) as u32).collect(),
+        max_segments: (0..1 + b.below(3))
+            .map(|_| 1 + b.below(70) as u32)
+            .collect(),
         bend_tolerance: vec![b.f32_in(0.0, 0.2)],
         atlas_grid: [1 + b.below(8) as u32, 1 + b.below(8) as u32],
         min_width: b.f32_in(0.0, 0.05) * scale,
-        max_width: if b.bool() { b.f32_in(0.0, 0.1) * scale } else { 0.0 },
+        max_width: if b.bool() {
+            b.f32_in(0.0, 0.1) * scale
+        } else {
+            0.0
+        },
         length_percentile: b.f32_in(0.0, 1.0),
         ..Default::default()
     };
@@ -61,12 +85,23 @@ fuzz_target!(|data: &[u8]| {
         radius: &radius,
         root_normals: &normals,
     };
-    let Ok(h) = cards_from_strands(s, &o) else { return };
+    let Ok(h) = cards_from_strands(s, &o) else {
+        return;
+    };
     for lod in &h.lods {
-        assert!(lod.positions.iter().chain(&lod.normals).flatten().all(|c| c.is_finite()));
+        assert!(lod
+            .positions
+            .iter()
+            .chain(&lod.normals)
+            .flatten()
+            .all(|c| c.is_finite()));
         assert!(lod.tangents.iter().flatten().all(|c| c.is_finite()));
         assert!(lod.uvs.iter().flatten().all(|c| c.is_finite()));
-        assert!(lod.triangles.iter().flatten().all(|&i| (i as usize) < lod.positions.len()));
+        assert!(lod
+            .triangles
+            .iter()
+            .flatten()
+            .all(|&i| (i as usize) < lod.positions.len()));
         assert_eq!(lod.strand_card.len(), n);
     }
     for w in h.lods.windows(2) {
@@ -83,9 +118,22 @@ fuzz_target!(|data: &[u8]| {
             assert_eq!(map[k as usize], k2, "a fine card split across coarse cards");
         }
     }
-    assert_eq!(cards_from_strands(s, &o).unwrap().lods, h.lods, "deterministic");
+    assert_eq!(
+        cards_from_strands(s, &o).unwrap().lods,
+        h.lods,
+        "deterministic"
+    );
     if let Some(l0) = h.lods.first() {
-        let t = bake::bake(s, &[], &h, o.atlas_grid, &bake::BakeOptions { size: [64, 32], ..Default::default() });
+        let t = bake::bake(
+            s,
+            &[],
+            &h,
+            o.atlas_grid,
+            &bake::BakeOptions {
+                size: [64, 32],
+                ..Default::default()
+            },
+        );
         let _ = silhouette::compare_textured(&s, l0, &t, 0.5, 32);
     }
 });

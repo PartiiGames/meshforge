@@ -13,7 +13,11 @@ pub(super) fn default_cards(n: u64) -> u64 {
 }
 
 /// Upper bound on the triangles `hair_cards` makes over all levels.
-pub(super) fn predict_triangles(strands: u64, cards: Option<&[u32]>, max_segments: Option<&[u32]>) -> u64 {
+pub(super) fn predict_triangles(
+    strands: u64,
+    cards: Option<&[u32]>,
+    max_segments: Option<&[u32]>,
+) -> u64 {
     let levels: Vec<u64> = match cards {
         Some(c) if !c.is_empty() => c.iter().map(|&x| x as u64).collect(),
         _ => {
@@ -35,7 +39,12 @@ pub(super) fn predict_triangles(strands: u64, cards: Option<&[u32]>, max_segment
 }
 
 impl Session {
-    pub(super) fn hair_cards_cmd(&mut self, tx: &mut Vec<Saved>, op: &str, cmd: Command) -> Result<CommandResult, CommandError> {
+    pub(super) fn hair_cards_cmd(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        cmd: Command,
+    ) -> Result<CommandResult, CommandError> {
         let Command::HairCards {
             object,
             name,
@@ -71,17 +80,28 @@ impl Session {
         }
         if let Some(m) = max_segments {
             if m.is_empty() || m.len() > MAX_LODS {
-                return Err(CommandError::invalid("max_segments", format!("must list 1..={MAX_LODS} values")));
+                return Err(CommandError::invalid(
+                    "max_segments",
+                    format!("must list 1..={MAX_LODS} values"),
+                ));
             }
             o.max_segments = m;
         }
         if let Some(g) = atlas_grid {
             o.atlas_grid = g;
         }
-        for (field, v, slot) in [("min_width", min_width, &mut o.min_width), ("max_width", max_width, &mut o.max_width)] {
+        for (field, v, slot) in [
+            ("min_width", min_width, &mut o.min_width),
+            ("max_width", max_width, &mut o.max_width),
+        ] {
             if let Some(v) = v {
                 if !(v.is_finite() && v >= 0.0 && super::in_coord_range(v)) {
-                    return Err(CommandError::invalid_with(field, format!("must be >= 0, got {v}"), "0..=1e9", ""));
+                    return Err(CommandError::invalid_with(
+                        field,
+                        format!("must be >= 0, got {v}"),
+                        "0..=1e9",
+                        "",
+                    ));
                 }
                 *slot = v;
             }
@@ -117,8 +137,14 @@ impl Session {
         let names: Vec<String> = {
             let mut k = 0usize;
             loop {
-                let stem = if k == 0 { base.clone() } else { format!("{base}.{k}") };
-                let ns: Vec<String> = (0..h.lods.len()).map(|l| format!("{stem}_lod{l}")).collect();
+                let stem = if k == 0 {
+                    base.clone()
+                } else {
+                    format!("{base}.{k}")
+                };
+                let ns: Vec<String> = (0..h.lods.len())
+                    .map(|l| format!("{stem}_lod{l}"))
+                    .collect();
                 if ns.iter().all(|n| self.find(n).is_none()) {
                     break ns;
                 }
@@ -141,7 +167,10 @@ impl Session {
             atlas_grid: o.atlas_grid,
         });
         if h.report.skipped > 0 {
-            res.warnings.push(format!("{} strands skipped (fewer than 2 points or zero length)", h.report.skipped));
+            res.warnings.push(format!(
+                "{} strands skipped (fewer than 2 points or zero length)",
+                h.report.skipped
+            ));
         }
         Ok(res)
     }

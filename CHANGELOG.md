@@ -113,6 +113,14 @@ For game code written against rc.1, the short upgrade guide is
   hair shading). Default: three levels (`strands / 25` cards capped at 2000,
   then a third and a ninth). `hair_cards::silhouette::compare` reports the
   silhouette IoU and coverage of cards against the strands.
+- `hair_cards::fur`: fur on any mesh as shells (layers pushed out along
+  smooth normals with gravity droop, one tiling fur texture whose alpha is
+  hair height, per-layer alpha cutoffs) and fins (one quad per edge, or
+  only edges sharper than an angle, with a side-view hair texture);
+  `shell_texture` / `fin_texture` make the textures.
+  `silhouette::compare_layers` measures any set of alpha-tested layers
+  against strands (shells + fins on a ball vs 20,000 strands of the same
+  length: IoU 0.94 at 256 px, test `fur_shells_and_fins`).
 - Command `hair_cards`: game hair cards from a hair object, one mesh
   object per level of detail (`<name>_lod0` finest) with `uv0`, normals and
   tangents; result `hair_cards` (objects, cards and triangles per level).

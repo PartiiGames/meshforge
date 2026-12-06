@@ -437,3 +437,123 @@ fn bake_maps() {
         assert_eq!(&png[1..4], b"PNG");
     }
 }
+
+#[test]
+fn fur_shells_and_fins() {
+    use crate::strands::{generate, DistributeOptions, GenerateOptions, Surface};
+    let mut ball = crate::Mesh::uv_sphere(0.1, 32, 16);
+    let o = fur::FurOptions {
+        layers: 12,
+        length: 0.02,
+        gravity: 0.0,
+        uv_scale: 8.0,
+        fin_min_angle_deg: 0.0,
+    };
+    let sh = fur::shells(&ball, &o).unwrap();
+    assert_eq!(sh.positions.len(), 12);
+    assert_eq!(sh.cutoffs.len(), 12);
+    assert!(sh.cutoffs.windows(2).all(|w| w[0] < w[1]));
+    // The outermost layer sits `length` out along the normals (a sphere:
+    // radius 0.12 everywhere).
+    for p in &sh.positions[11] {
+        let r = length(*p);
+        assert!((r - 0.12).abs() < 2e-3, "{r}");
+    }
+    let fins = fur::fins(&ball, &o).unwrap();
+    assert_eq!(fins.triangles.len() % 2, 0);
+    assert!(fins.triangles.len() >= 2 * ball.num_faces());
+    let sharp = fur::fins(
+        &ball,
+        &fur::FurOptions {
+            fin_min_angle_deg: 30.0,
+            ..o.clone()
+        },
+    )
+    .unwrap();
+    assert!(sharp.triangles.len() < fins.triangles.len());
+    assert_eq!(sh.layer_mesh(0).num_faces(), sh.triangles.len());
+    assert_eq!(fins.to_mesh().num_faces(), fins.triangles.len());
+    // Silhouette against real strands of the same length on the ball.
+    let surf = Surface::new(&ball);
+    let strands = generate(
+        &surf,
+        &GenerateOptions {
+            distribute: DistributeOptions {
+                count: Some(20000),
+                seed: 1,
+                ..Default::default()
+            },
+            length: 0.02,
+            length_random: 0.0,
+            points: 4,
+            width: [0.0002, 0.0001],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let s = StrandsRef {
+        offsets: &strands.offsets,
+        positions: &strands.positions,
+        radius: &strands.width,
+        root_normals: &[],
+    };
+    let tex: Vec<u8> = fur::shell_texture(64, 0.5, 0.2, [0.3, 0.2, 0.1], 1)
+        .iter()
+        .map(|p| p[3])
+        .collect();
+    let fin_tex: Vec<u8> = fur::fin_texture(64, 32, 48, [0.3, 0.2, 0.1], 1)
+        .iter()
+        .map(|p| p[3])
+        .collect();
+    let mut layers: Vec<silhouette::AlphaLayer> = (0..12)
+        .map(|k| silhouette::AlphaLayer {
+            positions: &sh.positions[k],
+            triangles: &sh.triangles,
+            uvs: &sh.uvs,
+            alpha: &tex,
+            width: 64,
+            height: 64,
+            cutoff: sh.cutoffs[k],
+            repeat: true,
+        })
+        .collect();
+    let shells_only = silhouette::compare_layers(&s, &layers, 256);
+    layers.push(silhouette::AlphaLayer {
+        positions: &fins.positions,
+        triangles: &fins.triangles,
+        uvs: &fins.uvs,
+        alpha: &fin_tex,
+        width: 64,
+        height: 32,
+        cutoff: 0.3,
+        repeat: true,
+    });
+    let with_fins = silhouette::compare_layers(&s, &layers, 256);
+    eprintln!("fur silhouette: shells {shells_only:?}\nwith fins {with_fins:?}");
+    assert!(with_fins.mean_iou >= shells_only.mean_iou - 1e-6);
+    assert!(with_fins.mean_iou > 0.7, "{with_fins:?}");
+    // Box projection without uv0 works too.
+    ball.remove_attr(crate::attr::AttrDomain::Corner, crate::attr::UV0);
+    assert!(fur::shells(&ball, &o).is_ok());
+    // Options are checked.
+    for bad in [
+        fur::FurOptions {
+            layers: 0,
+            ..o.clone()
+        },
+        fur::FurOptions {
+            length: 0.0,
+            ..o.clone()
+        },
+        fur::FurOptions {
+            gravity: 2.0,
+            ..o.clone()
+        },
+        fur::FurOptions {
+            uv_scale: f32::NAN,
+            ..o.clone()
+        },
+    ] {
+        assert!(fur::shells(&ball, &bad).is_err());
+    }
+}

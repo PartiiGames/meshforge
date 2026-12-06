@@ -39,6 +39,7 @@
 pub mod bake;
 mod build;
 mod cluster;
+pub mod fur;
 pub mod silhouette;
 pub mod synth;
 #[cfg(test)]

@@ -291,3 +291,134 @@ pub fn compare_textured(
     out.mean_coverage = out.coverage.iter().sum::<f32>() / nv;
     out
 }
+
+/// One alpha-tested surface for [`compare_layers`]: triangles with UVs and
+/// an alpha texture (`width x height`, row-major, top row first), drawn
+/// where the sampled alpha is at least `cutoff`; `repeat` tiles the
+/// texture (UVs outside 0..1 wrap), else they clamp.
+#[derive(Clone, Copy, Debug)]
+pub struct AlphaLayer<'a> {
+    /// Vertex positions.
+    pub positions: &'a [Point3],
+    /// Triangles.
+    pub triangles: &'a [[u32; 3]],
+    /// UV per vertex.
+    pub uvs: &'a [[f32; 2]],
+    /// Alpha texels.
+    pub alpha: &'a [u8],
+    /// Texture width.
+    pub width: u32,
+    /// Texture height.
+    pub height: u32,
+    /// Alpha cutoff 0..=1.
+    pub cutoff: f32,
+    /// Tile the texture.
+    pub repeat: bool,
+}
+
+impl AlphaLayer<'_> {
+    fn alpha_at(&self, uv: [f32; 2]) -> f32 {
+        let (w, h) = (self.width.max(1) as i64, self.height.max(1) as i64);
+        let (mut x, mut y) = (
+            (uv[0] * w as f32).floor() as i64,
+            (uv[1] * h as f32).floor() as i64,
+        );
+        if self.repeat {
+            x = x.rem_euclid(w);
+            y = y.rem_euclid(h);
+        } else {
+            x = x.clamp(0, w - 1);
+            y = y.clamp(0, h - 1);
+        }
+        self.alpha
+            .get((y * w + x) as usize)
+            .map_or(0.0, |&a| a as f32 / 255.0)
+    }
+}
+
+fn layer_mask(l: &AlphaLayer, fr: &Frame, m: &mut [bool]) {
+    let res = fr.res;
+    for t in l.triangles {
+        let [a, b, d] = t.map(|v| fr.to_px(l.positions[v as usize]));
+        let [ua, ub, ud] = t.map(|v| l.uvs[v as usize]);
+        let area = (b[0] - a[0]) * (d[1] - a[1]) - (b[1] - a[1]) * (d[0] - a[0]);
+        if area.abs() < 1e-12 || !area.is_finite() {
+            continue;
+        }
+        let lo_x = a[0].min(b[0]).min(d[0]).floor().max(0.0) as usize;
+        let hi_x = (a[0].max(b[0]).max(d[0]).ceil() as isize).min(res as isize - 1);
+        let lo_y = a[1].min(b[1]).min(d[1]).floor().max(0.0) as usize;
+        let hi_y = (a[1].max(b[1]).max(d[1]).ceil() as isize).min(res as isize - 1);
+        let edge = |p: [f32; 2], q: [f32; 2], x: f32, y: f32| {
+            (q[0] - p[0]) * (y - p[1]) - (q[1] - p[1]) * (x - p[0])
+        };
+        for y in lo_y as isize..=hi_y {
+            for x in lo_x as isize..=hi_x {
+                let k = y as usize * res + x as usize;
+                if m[k] {
+                    continue;
+                }
+                let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+                let (w0, w1, w2) = (
+                    edge(b, d, fx, fy) / area,
+                    edge(d, a, fx, fy) / area,
+                    edge(a, b, fx, fy) / area,
+                );
+                if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                    continue;
+                }
+                let uv = [
+                    w0 * ua[0] + w1 * ub[0] + w2 * ud[0],
+                    w0 * ua[1] + w1 * ub[1] + w2 * ud[1],
+                ];
+                if l.alpha_at(uv) >= l.cutoff {
+                    m[k] = true;
+                }
+            }
+        }
+    }
+}
+
+/// Silhouette of several alpha-tested layers together (fur shells and
+/// fins, or cards) against the strands.
+pub fn compare_layers(strands: &StrandsRef, layers: &[AlphaLayer], res: u32) -> Silhouette {
+    let res = res.clamp(16, 4096) as usize;
+    let all: Vec<Point3> = strands
+        .positions
+        .iter()
+        .copied()
+        .chain(layers.iter().flat_map(|l| l.positions.iter().copied()))
+        .collect();
+    let mut out = Silhouette::default();
+    if all.is_empty() {
+        return out;
+    }
+    for dir in VIEWS {
+        let fr = frame(dir, &all, res);
+        let a = strand_mask(strands, &fr);
+        let mut b = vec![false; res * res];
+        for l in layers {
+            layer_mask(l, &fr, &mut b);
+        }
+        let (mut inter, mut uni, mut na) = (0usize, 0usize, 0usize);
+        for (x, y) in a.iter().zip(&b) {
+            inter += (*x && *y) as usize;
+            uni += (*x || *y) as usize;
+            na += *x as usize;
+        }
+        out.iou.push(if uni > 0 {
+            inter as f32 / uni as f32
+        } else {
+            1.0
+        });
+        out.coverage.push(if na > 0 {
+            inter as f32 / na as f32
+        } else {
+            1.0
+        });
+    }
+    let nv = out.iou.len() as f32;
+    out.mean_iou = out.iou.iter().sum::<f32>() / nv;
+    out.mean_coverage = out.coverage.iter().sum::<f32>() / nv;
+    out
+}

@@ -136,6 +136,8 @@ declare module "meshforge" {
     stroke?: { touched: number; added: number; removed: number };
     /** hair_generate, hair_interpolate, query of a hair object: the hair object's summary (length [min, mean, max], radius [root, tip]). */
     hair?: { kind: "guides" | "children"; strands: number; points: number; points_per_strand?: number; surface?: string; guides?: string; length: [number, number, number]; radius: [number, number]; colored: boolean };
+    /** hair_cards: the level objects (finest first) with cards and triangles per level. */
+    hair_cards?: { strands: number; skipped: number; objects: string[]; cards: number[]; triangles: number[]; atlas_grid: [number, number] };
     [key: string]: unknown;
   }
   export interface BBox { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }
@@ -1541,6 +1543,25 @@ declare module "meshforge" {
     /** add, density: seed. Default 0. Range >= 0, <= 4294967295. */
     seed?: number;
   }
+  /** Builds game hair cards from a hair object: the strands are clustered into card strips that follow each clump, at several levels of detail (one mesh object per level, <name>_lod0 finest; coarser levels are merges of finer cards). Each card has atlas UVs (uv0: one cell of atlas_grid per texture variant, root at the top of the cell, tip at the bottom), normals facing away from the surface and tangents along +u (the strand runs along the bitangent, for anisotropic hair shading). Render double-sided with an alpha texture. Returns hair_cards (objects, cards and triangles per level).
+   *  @example {"cards":[600,200,60],"object":"hair","op":"hair_cards"} */
+  export interface HairCardsCommand {
+    op: "hair_cards";
+    /** The hair object (from hair_generate or hair_interpolate). */
+    object: string;
+    /** Base name of the new objects; level k is <name>_lod<k>. Default: <object>_cards (made unique). */
+    name?: string;
+    /** Cards per level, finest first, each at most the previous (1..=8 levels, each 1..=1048576). Default: three levels, strands/25 capped at 2000, then a third and a ninth. */
+    cards?: number[];
+    /** Most segments per card per level (1..=64); the last value repeats. Straight clumps use fewer. Default [10,6,4]. */
+    max_segments?: number[];
+    /** Atlas cells [columns, rows] (1..=4096 each); cards pick a cell by width-to-length class. Default [8,2]. */
+    atlas_grid?: [number, number];
+    /** Narrowest card. Default 0.002. Range >= 0, <= 1000000000. */
+    min_width?: number;
+    /** Widest card; 0: no limit. Default 0. Range >= 0, <= 1000000000. */
+    max_width?: number;
+  }
   /** Any command (the "op" field picks the variant). */
   export type Command =
     | CreatePrimitiveCommand
@@ -1614,7 +1635,8 @@ declare module "meshforge" {
     | HairCurlCommand
     | HairCombCommand
     | HairSetAttributesCommand
-    | HairStrokeCommand;
+    | HairStrokeCommand
+    | HairCardsCommand;
   /** Every op name. */
   export type OpName = Command['op'];
   /** Catmull-Clark subdivision. */

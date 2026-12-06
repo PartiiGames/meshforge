@@ -116,7 +116,7 @@ impl CardTextures {
     }
 }
 
-fn hash01(seed: u32, i: u32, salt: u32) -> f32 {
+pub(crate) fn hash01(seed: u32, i: u32, salt: u32) -> f32 {
     let mut h = (seed as u64) << 32 | i as u64;
     h ^= (salt as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
