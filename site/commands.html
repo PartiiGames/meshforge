@@ -114,6 +114,9 @@ main{overflow-wrap:break-word}
 <li class="l3"><a href="#create_text">create_text</a></li>
 <li class="l3"><a href="#load_font">load_font</a></li>
 <li class="l3"><a href="#load_image">load_image</a></li>
+<li class="l3"><a href="#bake_ao">bake_ao</a></li>
+<li class="l3"><a href="#bake_normal">bake_normal</a></li>
+<li class="l3"><a href="#bake_curvature-bake_thickness">bake_curvature / bake_thickness</a></li>
 <li class="l3"><a href="#create_skeleton-auto_weights-transfer_weights">create_skeleton / auto_weights / transfer_weights</a></li>
 <li class="l3"><a href="#shrinkwrap-snap_to_surface-check_poke_through">shrinkwrap / snap_to_surface / check_poke_through</a></li>
 <li class="l3"><a href="#place-align-check_contacts">place / align / check_contacts</a></li>
@@ -230,7 +233,8 @@ transform, a mirroring negative scale.</li>
 <tr><td><code>material</code>, <code>assigned_faces</code></td><td><code>set_material</code>: <code>{name, index, color, metallic, roughness}</code> plus any texture maps, <code>emissive</code>, <code>alpha_mode</code>, ... it has, and how many faces got it</td></tr>
 <tr><td><code>text</code></td><td><code>create_text</code>: <code>{glyphs, lines, width, height, drawn, missing, font, bevel, bevel_reduced}</code></td></tr>
 <tr><td><code>font</code></td><td><code>load_font</code>: <code>{name, family, glyphs, units_per_em, cap_height_em, bytes, loaded}</code></td></tr>
-<tr><td><code>image</code></td><td><code>load_image</code>: <code>{name, mime, width, height, bytes, uri?, loaded}</code></td></tr>
+<tr><td><code>image</code></td><td><code>load_image</code> and the <code>bake_*</code> ops: <code>{name, mime, width, height, bytes, uri?, loaded}</code></td></tr>
+<tr><td><code>bake</code></td><td><code>bake_*</code>: <code>{map, width, height, samples, baked_texels, margin_texels, coverage, occluder_triangles}</code> plus <code>mean</code> (AO, thickness), <code>misses</code>, <code>height_image</code>, <code>height_range</code> (normal) or <code>scale</code> (curvature)</td></tr>
 <tr><td><code>painted_corners</code></td><td><code>paint_vertex_colors</code>: face corners painted</td></tr>
 <tr><td><code>modifiers</code></td><td>modifier commands: the stack, per-stage reports, evaluated counts</td></tr>
 <tr><td><code>query</code>, <code>glb_base64</code>, <code>glb_bytes</code></td><td>output of <code>query</code> / <code>export_glb</code></td></tr>
@@ -1533,6 +1537,83 @@ JPEG, WebP or KTX2, or over the size limits; (field <code>path</code>) when <cod
 reaches the library instead of the CLI; (field <code>uri</code>) for an empty or
 <code>data:</code> URI or one without an image extension; (field <code>name</code>) for a 257th
 image.</p>
+<h3 id="bake_ao">bake_ao</h3>
+<p>Bakes ambient occlusion of <code>object</code> into a session image (PNG, grey: 1 =
+open, 0 = occluded) over its UV set <code>uv</code> (default 0, so run <code>uv_unwrap</code>
+first if the object has no UVs). From every texel whose centre lies in a
+UV triangle, <code>samples</code> rays (default 64) leave the surface cosine-weighted
+around its normal; a ray hitting the object or an occluder within
+<code>distance</code> (scene units, default 1) darkens the texel. <code>occluders</code>
+defaults to every other object (<code>[]</code>: the object alone). <code>normals</code>: <code>mesh</code>
+(default: the object's own, as export shows it), <code>smooth</code> or <code>flat</code>.
+<code>margin</code> (default 16) pads the UV islands outward so mipmaps do not bleed.
+The image is stored as <code>image</code> (default <code>&lt;object&gt;_ao</code>; an image of that
+name is replaced) for <code>set_material</code>'s <code>occlusion_texture</code>, and
+<code>export_glb</code> embeds it. <code>size</code> (default 1024) or <code>width</code>/<code>height</code> set the
+resolution, <code>bit_depth</code> 8 (default) or 16 the PNG depth. The same <code>seed</code>
+gives the same bytes on every machine and thread count. Like
+<code>load_image</code>, a bake is not an undo step and does not change the object.</p>
+<pre><code>{"op":"bake_ao","object":"box","size":256,"samples":16,"distance":0.5}</code></pre>
+<pre><code>[{"op":"bake_ao","object":"box","image":"box_ao","size":256,"samples":16,"occluders":["plank"]},{"op":"set_material","object":"box","name":"box_ao_mat","occlusion_texture":{"image":"box_ao"}}]</code></pre>
+<p>Result: <code>{"op":"bake_ao","image":{"name":"box_ao","mime":"image/png","width":256,"height":256,"bytes":31842,"loaded":["box_ao"]},"bake":{"map":"ao","width":256,"height":256,"samples":16,"baked_texels":38000,"margin_texels":9100,"coverage":0.58,"mean":0.83,"occluder_triangles":24},...}</code></p>
+<p>Warns when no texel centre falls in a UV triangle (empty image). Errors:
+<code>unknown_object</code> (the object or an occluder); <code>invalid_argument</code> (field
+<code>uv</code>) when the object has no such UV set; (<code>distance</code>) not &gt; 0; (<code>size</code>,
+<code>width</code>, <code>height</code>) outside 1..=16384; (<code>samples</code>) outside 1..=65536 or
+width x height x samples over 2^34; (<code>margin</code>) over 1024; (<code>bit_depth</code>)
+not 8 or 16; (<code>image</code>) empty, or over the session's image limits; (<code>size</code>)
+when the bake's working memory would pass 2 GB (512 MB in 32-bit wasm)
+or its PNG could pass the 64 MB image limit (both checked before
+baking: bake smaller, or at 8 bits). Builds without the <code>bake</code> cargo
+feature answer <code>unsupported_op</code>.</p>
+<h3 id="bake_normal">bake_normal</h3>
+<p>The high-to-low bake: a normal map of detailed <code>source</code> objects (a
+sculpt, a dense scan, a boolean-heavy model) on <code>object</code>'s UV set <code>uv</code>, so
+a light model looks detailed. From every texel a ray starts <code>extrusion</code>
+outside the object (default 1% of its bounding-box diagonal: raise it until
+the source fits inside that cage) and runs inward along the object's
+normal; the first source surface it hits within <code>max_distance</code> (0 =
+unlimited) gives the normal stored. <code>space</code>: <code>tangent</code> (default:
+MikkTSpace as glTF, Blender and game engines read it, green up) or
+<code>object</code>. <code>samples</code> (default 1) spreads that many rays over each texel to
+smooth edges. A texel whose rays miss keeps the object's own normal and is
+counted in <code>misses</code> (a warning when over 10%). <code>height_image</code> also stores a
+16-bit height map: 0.5 on the object's surface, <code>0.5 ± h / (2 ·
+height_range)</code> for source surfaces <code>h</code> outside / inside it (<code>height_range</code>
+default: the largest height found, reported). Use the normal map as
+<code>set_material</code>'s <code>normal_texture</code>. Like <code>bake_ao</code>: <code>image</code> default
+<code>&lt;object&gt;_normal</code>, <code>size</code> / <code>width</code> / <code>height</code>, <code>margin</code>, <code>normals</code>,
+<code>bit_depth</code>, <code>apply_modifiers</code>; not an undo step.</p>
+<pre><code>{"op":"bake_normal","object":"box","source":["plank"],"size":256,"extrusion":0.1,"height_image":"box_height"}</code></pre>
+<p>Result: <code>{"op":"bake_normal","image":{"name":"box_normal","mime":"image/png","width":256,"height":256,...},"bake":{"map":"normal","width":256,"height":256,"samples":1,"baked_texels":38000,"margin_texels":9100,"coverage":0.58,"occluder_triangles":12,"misses":30000,"height_image":"box_height","height_range":0.4},...}</code></p>
+<p>Errors: <code>unknown_object</code> (the object or a source); <code>invalid_argument</code>
+(field <code>source</code>) empty or naming the object itself; (<code>extrusion</code>,
+<code>max_distance</code>) negative; (<code>samples</code>) outside 1..=256; (<code>height_image</code>)
+empty or the normal map's own name; (<code>height_range</code>) not &gt; 0; and the
+<code>bake_ao</code> errors for <code>uv</code>, <code>size</code>, <code>margin</code>, <code>bit_depth</code>, <code>image</code>.</p>
+<h3 id="bake_curvature-bake_thickness">bake_curvature / bake_thickness</h3>
+<p>Mask maps for texturing (edge wear, dirt, subsurface), baked into
+<code>object</code>'s UV set <code>uv</code> like <code>bake_ao</code> (same <code>image</code> default
+<code>&lt;object&gt;_curvature</code> / <code>&lt;object&gt;_thickness</code>, <code>size</code> / <code>width</code> /
+<code>height</code>, <code>margin</code>, <code>bit_depth</code>, <code>apply_modifiers</code>; not undo steps).</p>
+<p><code>bake_curvature</code> stores the mesh's mean curvature, computed per vertex
+(cotangent Laplacian on the welded mesh) and interpolated: <code>mode</code>
+<code>signed</code> (default) maps it to <code>0.5 + H · scale</code> (0.5 flat, lighter
+convex, darker concave, like Blender's Pointiness), <code>convexity</code> keeps
+the convex side and <code>cavity</code> the concave side (black elsewhere). <code>scale</code>
+0 (default) picks one so the 99th percentile fills the range; the result
+reports the scale used. Curvature follows the mesh's own resolution: bake
+from a well-tessellated mesh.</p>
+<p><code>bake_thickness</code> sends <code>samples</code> (default 64) cosine-weighted rays into
+the object from every texel and stores the mean distance to the far side,
+capped at <code>distance</code> (default 1), over <code>distance</code>: 1 = at least that thick
+(or open), towards 0 = thin. <code>seed</code>, <code>normals</code> as in <code>bake_ao</code>.</p>
+<pre><code>{"op":"bake_curvature","object":"box","size":256,"mode":"convexity"}</code></pre>
+<pre><code>{"op":"bake_thickness","object":"box","size":256,"samples":16,"distance":0.5}</code></pre>
+<p>Result: <code>{"op":"bake_curvature","image":{"name":"box_curvature",...},"bake":{"map":"curvature","width":256,"height":256,"samples":1,"baked_texels":38000,"margin_texels":9100,"coverage":0.58,"occluder_triangles":12,"scale":0.21},...}</code></p>
+<p>Errors: <code>invalid_argument</code> (field <code>scale</code>) negative; (<code>distance</code>) not
+&gt; 0; and the <code>bake_ao</code> errors for <code>uv</code>, <code>size</code>, <code>samples</code>, <code>margin</code>,
+<code>bit_depth</code>, <code>image</code>.</p>
 <h3 id="create_skeleton-auto_weights-transfer_weights">create_skeleton / auto_weights / transfer_weights</h3>
 <p>Rigging: rig a model inside the session, and re-rig it after editing it. A
 <strong>skeleton</strong> is a named list of joints; objects bound to one carry skin
