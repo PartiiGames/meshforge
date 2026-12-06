@@ -18,7 +18,7 @@ Everything below, plus the full CLI guide and command reference, as one plain-te
 - Send one JSON object with an `"op"` field, or a JSON array of them (applied in order): `meshforge apply --session NAME.mfs -e '<json>'`. The session file keeps the state between calls; `-o file.glb` writes the asset.
 - Reply: one JSON object on stdout. Success `{"ok":true,...}`; failure `{"ok":false,"error":{"code","message","hint",...}}` and exit code 1. A failed command changes nothing. Usage errors exit 2.
 - CLI replies are brief by default (news, `applied`, and an `objects` summary: `tris`, `shells`, `bbox`, and `boundary_loops` only for open objects); `--full` gives every field.
-- Unknown fields are errors: never guess field names. `meshforge ops --text` lists every op; `meshforge ops OP1 OP2` prints each op short (summary, fields with types and defaults, an example; `--long`: in full); `meshforge ops --all` is the whole API as JSON; `--format json-schema|gbnf` gives grammars.
+- Unknown fields are errors: never guess field names. `meshforge ops --text` lists every op; `meshforge ops OP1 OP2` prints each op's fields, types and defaults in one line; `meshforge ops OP` one op short (`--long`: in full); `meshforge ops --all` is the whole API as JSON; `--format json-schema|gbnf` gives grammars.
 - Select geometry by meaning, not ids: `{"op":"select","object":"crate","select":{"faces_facing":[0,1,0]}}`, `{"tag":"top"}`, `in_box`, edge selectors such as `{"sharper_than_deg":30}`. Edit commands without ids act on the selection.
 - Conventions: Y up, front faces +Z, metres, counter-clockwise winding. Ids are stable unless a reply says `"renumbered":true` (boolean, subdivide, decimate).
 - Look before you ship: `meshforge preview NAME.mfs -o view.png` renders four views; back faces show magenta hatching. With `--json`, the reply counts them in `back_faces_visible` (0 for a closed, correctly wound prop); the default text reply does not.
@@ -82,9 +82,9 @@ CLI details: [docs/cli.md](docs/cli.md).
 
 1. **Know the commands.** "Common ops" below covers a typical prop with
    exact field names. For anything else, `meshforge ops OP1 OP2` prints
-   each op short (a few hundred bytes): summary, fields with types and
-   defaults, an example; `--long` the full detail; plain `meshforge ops` an
-   index of every op. Use the field names exactly: unknown fields are errors, never silently
+   one line of fields, types and defaults per op plus an example;
+   `meshforge ops OP` one op short (summary, fields, defaults, an example);
+   `--long` the full detail; plain `meshforge ops` an index of every op. Use the field names exactly: unknown fields are errors, never silently
    ignored.
 2. **Make or load an object.** `create_primitive` (cube, grid, uv_sphere,
    cylinder, cone, torus, capsule), or `--in file.glb` / `import_gltf`.
@@ -243,8 +243,8 @@ description: Build, edit, rig and preview 3D meshes (game props, glTF assets) wi
 # meshforge
 
 JSON-command modelling kernel driven by a CLI session. More: AGENTS.md;
-any op's fields: `meshforge ops OP [OP...]`, short (fields, defaults, an
-example; unknown fields are errors).
+any op's fields: `meshforge ops OP` (short: fields, defaults, an example;
+unknown fields are errors).
 
 ## Loop
 
@@ -631,7 +631,7 @@ examples come from `docs/command-api.md`.
 ```sh
 meshforge ops               # index: every op name, grouped (about 0.9 KB; JSON {"ops":{group:[names]},"aliases":{...},"usage":...})
 meshforge ops revolve       # one op, short (about 0.7 KB): summary, fields with types and defaults, an example
-meshforge ops transform boolean revolve   # several ops, short: {"signatures":[...]}, in the order asked
+meshforge ops transform boolean revolve   # several ops: signatures, one line of fields, types and defaults per op, then an example
 meshforge ops extrude --long              # one op in full (JSON; "select" adds the selector schema, modifier ops the modifier types)
 meshforge ops transform boolean --long    # several ops in full: {"commands":[...]}, in the order asked
 meshforge ops extrude --sig               # one op as a signature
@@ -646,14 +646,15 @@ meshforge ops --format gbnf                 # GBNF grammar (llama.cpp) for const
 A signature reads `op: field: type, field?: type = default, ...`: `?`
 marks an optional field, an enum lists its values in place of the type
 (`mode: union|difference|intersection`), and `select` / bevel-style ops add
-one line with the selector's keys. The short form (the default for any
-op named) is the op's summary, its signature, the defaults that depend on
-another field (create_primitive's `radius` and `segments` per `kind`) and
-an example: `{"signatures":[{"op","summary","sig","defaults"?,"example"}],"more":...}`,
-a few hundred bytes per op (`ops revolve`: about 0.7 KB, was 5.5 KB in
-full). For an agent: the index once (or the common ops in SKILL.md), then
-`meshforge ops A B` for the ops it needs in one call; `--long` when a
-field's exact meaning, range or the errors matter. Op aliases (`lathe`,
+one line with the selector's keys. One op named gets the short form: its
+summary, signature, the defaults that depend on another field
+(create_primitive's `radius` and `segments` per `kind`) and an example,
+`{"signatures":[{"op","summary","sig","defaults"?,"example"}],"more":...}`,
+a few hundred bytes (`ops revolve`: about 0.75 KB, was 5.5 KB in full).
+For an agent: the index once (or the common ops in SKILL.md), then
+`meshforge ops A B` for the ops it needs in one call (signatures) or
+`meshforge ops OP` for one; `--long` when a field's exact meaning, range
+or the errors matter. Op aliases (`lathe`,
 `tube`) resolve to their op.
 
 `--format json-schema` and `--format gbnf` are generated

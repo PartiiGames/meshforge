@@ -338,7 +338,7 @@ examples come from `docs/command-api.md`.
 ```sh
 meshforge ops               # index: every op name, grouped (about 0.9 KB; JSON {"ops":{group:[names]},"aliases":{...},"usage":...})
 meshforge ops revolve       # one op, short (about 0.7 KB): summary, fields with types and defaults, an example
-meshforge ops transform boolean revolve   # several ops, short: {"signatures":[...]}, in the order asked
+meshforge ops transform boolean revolve   # several ops: signatures, one line of fields, types and defaults per op, then an example
 meshforge ops extrude --long              # one op in full (JSON; "select" adds the selector schema, modifier ops the modifier types)
 meshforge ops transform boolean --long    # several ops in full: {"commands":[...]}, in the order asked
 meshforge ops extrude --sig               # one op as a signature
@@ -353,14 +353,15 @@ meshforge ops --format gbnf                 # GBNF grammar (llama.cpp) for const
 A signature reads `op: field: type, field?: type = default, ...`: `?`
 marks an optional field, an enum lists its values in place of the type
 (`mode: union|difference|intersection`), and `select` / bevel-style ops add
-one line with the selector's keys. The short form (the default for any
-op named) is the op's summary, its signature, the defaults that depend on
-another field (create_primitive's `radius` and `segments` per `kind`) and
-an example: `{"signatures":[{"op","summary","sig","defaults"?,"example"}],"more":...}`,
-a few hundred bytes per op (`ops revolve`: about 0.7 KB, was 5.5 KB in
-full). For an agent: the index once (or the common ops in SKILL.md), then
-`meshforge ops A B` for the ops it needs in one call; `--long` when a
-field's exact meaning, range or the errors matter. Op aliases (`lathe`,
+one line with the selector's keys. One op named gets the short form: its
+summary, signature, the defaults that depend on another field
+(create_primitive's `radius` and `segments` per `kind`) and an example,
+`{"signatures":[{"op","summary","sig","defaults"?,"example"}],"more":...}`,
+a few hundred bytes (`ops revolve`: about 0.75 KB, was 5.5 KB in full).
+For an agent: the index once (or the common ops in SKILL.md), then
+`meshforge ops A B` for the ops it needs in one call (signatures) or
+`meshforge ops OP` for one; `--long` when a field's exact meaning, range
+or the errors matter. Op aliases (`lathe`,
 `tube`) resolve to their op.
 
 `--format json-schema` and `--format gbnf` are generated

@@ -500,12 +500,12 @@ drawn object is bound to (create_skeleton before auto_weights) are drawn in bind
     /// The JSON command API: an index of every op, or the ops you name. Alias: commands.
     #[command(
         visible_alias = "commands",
-        after_help = "Examples:\n  meshforge ops                          index: every op name, grouped (JSON; --text for plain text)\n  meshforge ops boolean                  one op, short: summary, fields with types and defaults, an example\n  meshforge ops boolean --long           one op in full: every field's doc, ranges, errors, reply\n  meshforge ops transform array          several ops, short\n  meshforge ops transform array --long   several ops in full\n  meshforge ops --sig                    every op as a signature\n  meshforge ops --all                    everything: every op, selector, modifier types, error codes\n  meshforge ops --format json-schema     JSON Schema of a command (or batch)\n  meshforge ops --format gbnf            GBNF grammar for constrained decoding"
+        after_help = "Examples:\n  meshforge ops                          index: every op name, grouped (JSON; --text for plain text)\n  meshforge ops boolean                  one op, short: summary, fields with types and defaults, an example\n  meshforge ops boolean --long           one op in full: every field's doc, ranges, errors, reply\n  meshforge ops transform array          several ops: one line of fields, types and defaults each, plus an example\n  meshforge ops transform array --long   several ops in full\n  meshforge ops --sig                    every op as a signature\n  meshforge ops --all                    everything: every op, selector, modifier types, error codes\n  meshforge ops --format json-schema     JSON Schema of a command (or batch)\n  meshforge ops --format gbnf            GBNF grammar for constrained decoding"
     )]
     Ops {
-        /// Ops to show (any number). None: an index of every op name. Each op
-        /// named: short (summary, fields with types and defaults, an
-        /// example); --long for the full entry.
+        /// Ops to show (any number). None: an index of every op name. One op:
+        /// short (summary, fields with types and defaults, an example);
+        /// several: one line of fields each; --long for full entries.
         op: Vec<String>,
         /// Signatures only: per op, its fields with types and defaults on one
         /// line, then an example (no summary). Alone: every op.

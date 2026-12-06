@@ -2319,12 +2319,19 @@ fn ops_index_signatures_and_several_ops() {
         .collect();
     assert_eq!(names, ["transform", "revolve", "boolean"]);
     // One op with --long keeps the old shape (the entry itself); without,
-    // it is short like several.
+    // it is short (summary + signature).
     let one = run_in(&d, &["ops", "extrude", "--long"], None).json();
     assert_eq!(one["op"], "extrude");
     assert!(one["description"].is_string(), "{one}");
     let one = run_in(&d, &["ops", "extrude"], None).json();
     assert_eq!(one["signatures"][0]["op"], "extrude", "{one}");
+    assert!(one["signatures"][0]["summary"].is_string(), "{one}");
+    // Several ops: signatures only, as before (no summaries).
+    let two = run_in(&d, &["ops", "create_primitive", "transform"], None);
+    let j = two.json();
+    assert!(j["signatures"][0].get("summary").is_none(), "{j}");
+    assert!(j["signatures"][0].get("defaults").is_none(), "{j}");
+    assert!(two.stdout.len() < 1_000, "{} bytes", two.stdout.len());
     let r = run_in(
         &d,
         &["ops", "transform", "boolean", "--long", "--text"],

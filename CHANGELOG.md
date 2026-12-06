@@ -16,16 +16,16 @@ For game code written against rc.1, the short upgrade guide is
 ### Changed (output)
 
 - **`meshforge ops OP` is short by default** (fewer agent tokens per
-  lookup): each op named, one or several, prints its summary, its
-  signature (fields, types, defaults), the defaults that depend on another
-  field (create_primitive's `radius`, `segments`, `rings` per `kind`), the
-  selector keys when it takes one, and an example, as
+  lookup): one op prints its summary, its signature (fields, types,
+  defaults), the defaults that depend on another field (create_primitive's
+  `radius`, `segments`, `rings` per `kind`), the selector keys when it
+  takes one, and an example, as
   `{"signatures":[{"op","summary","sig","defaults"?,"example"}],"more":...}`.
-  `ops revolve` is about 0.7 KB (was 5.5 KB in full),
-  `ops create_primitive` about 1.2 KB (was 5.2 KB). `--long` gives the full
-  entry (one op: the entry itself, as `ops OP` did before; several:
-  `{"commands":[...]}`); `--sig` (signature and example only, no summary)
-  and `--all` are unchanged.
+  `ops revolve` is about 0.75 KB (was 5.5 KB in full),
+  `ops create_primitive` about 1.1 KB (was 5.2 KB). `--long` gives the full
+  entry (the entry itself, as `ops OP` did before). Several ops still print
+  signatures (now with a `"more"` key), `--long` full entries
+  (`{"commands":[...]}`); `--sig` and `--all` are unchanged.
 - **Brief `query` boxes are rounded like the `objects` summary's** (5
   significant digits of the box's extent, outwards; `center` and `size`
   to the same decimals), so `f32` noise such as `0.8999998` or `4.049999`

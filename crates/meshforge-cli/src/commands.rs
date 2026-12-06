@@ -253,7 +253,7 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
 ];
 
 /// The usage line of the index.
-const INDEX_USAGE: &str = "meshforge ops OP [OP...]: short (summary, fields with types and defaults, an example; a few hundred bytes each); --long: in full (every field's doc, errors, reply); --sig: signatures only (alone: every op); --all: the whole API (JSON); --format json-schema|gbnf: generated grammars";
+const INDEX_USAGE: &str = "meshforge ops OP: short (summary, fields, defaults, an example); ops OP1 OP2 ...: one line of fields per op; --long: in full; --sig: signatures (alone: every op); --all: the whole API (JSON); --format json-schema|gbnf: grammars";
 
 /// `(group, ops)` for every op in [`ALL_OPS`], in [`INDEX_GROUPS`] order;
 /// ops no group names come last under "other".
@@ -436,7 +436,8 @@ fn short(spec: &schema::OpSpec) -> (Value, String) {
 /// How `meshforge ops OP...` shows each op.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Detail {
-    /// Summary, signature, case defaults, example (the default).
+    /// One op: summary, signature, case defaults, example; several:
+    /// signatures (the default).
     Short,
     /// The signature and example only (`--sig`).
     Sig,
@@ -471,9 +472,10 @@ fn unknown_op(name: &str) -> CliError {
     CliError::usage(format!("unknown op '{name}'")).hint(h)
 }
 
-/// `meshforge ops [OP...] [--sig|--long] [--all]` (JSON format). Named ops
-/// show short (summary, signature, example) unless `detail` says
-/// otherwise; `--sig` without names lists every op's signature.
+/// `meshforge ops [OP...] [--sig|--long] [--all]` (JSON format). One op
+/// shows short (summary, signature, case defaults, example), several ops
+/// as signatures, unless `detail` says otherwise; `--sig` without names
+/// lists every op's signature.
 pub fn commands(names: &[String], detail: Detail, all: bool) -> CliResult<Out> {
     let ops: Vec<&'static str> = names.iter().map(|n| resolve(n)).collect::<CliResult<_>>()?;
     let list: Vec<&str> = match (ops.is_empty(), detail) {
@@ -508,7 +510,8 @@ pub fn commands(names: &[String], detail: Detail, all: bool) -> CliResult<Out> {
             t.push_str(&d.text);
             continue;
         };
-        let (j, s) = if detail == Detail::Sig {
+        // Several ops: signatures only (one line each); one op: short.
+        let (j, s) = if detail == Detail::Sig || list.len() > 1 {
             signature(spec)
         } else {
             short(spec)
