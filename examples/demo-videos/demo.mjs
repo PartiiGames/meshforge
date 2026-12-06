@@ -1799,7 +1799,11 @@ async function prepareL(clip = null) {
           wireMat.opacity = 0.14 * (1 - smooth(u / 0.25));
           const e = smooth(u);
           const tg = new THREE.Vector3(-0.2 * e, 0.8 + 0.1 * e, -1.2 + 0.6 * e);
-          lookFrom(sph(-0.2 - e * 0.4, 13.5 - e * 5.0, 6.0 - e * 4.0, tg), tg);
+          // The world clip ends on a slow crane up and out, so its words sit over sky and hills.
+          const c = CLIP ? smooth((t - (T.race - 4.8)) / 1.9) : 0;
+          tg.y += (-0.6 - tg.y) * c;
+          tg.z += (0.6 - tg.z) * c;
+          lookFrom(sph(-0.2 - e * 0.4, (13.5 - e * 5.0) * (1 - c) + 15 * c, (6.0 - e * 4.0) * (1 - c) + 14 * c, tg), tg);
           fade = smooth((t - (T.race - 0.5)) / 0.5);
         }
       } else if (t < T.six) {
@@ -2425,7 +2429,7 @@ async function prepareV3(beat) {
     const tallH = 2.6;
     const mat = (c, e = 0) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.55, emissive: c, emissiveIntensity: e });
     const tall = new THREE.Mesh(new THREE.BoxGeometry(0.7, tallH, 0.7), mat(0x6f9cf5));
-    const CX = PORTRAIT ? 1.15 : 0.9;
+    const CX = PORTRAIT ? 1.35 : 1.7;
     tall.position.set(CX, tallH / 2, 0);
     const tinyH = tallH * ours / bl;
     const tiny = new THREE.Mesh(new THREE.BoxGeometry(0.7, tinyH, 0.7), mat(0xffb347, 0.6));
@@ -2437,7 +2441,9 @@ async function prepareV3(beat) {
     scene.add(glow);
     const lt = T('big', '11 MB', 0, 0, { size: (PORTRAIT ? 0.1 : 0.16) * H });
     const lb = T('med', '1,140 MB', 0, 0);
-    const under = T('med', 'installed: meshforge CLI vs Blender', 0.5, PORTRAIT ? 0.83 : 0.88);
+    const under = T('med', 'installed: meshforge CLI vs Blender', 0.5, PORTRAIT ? 0.86 : 0.9);
+    const nA = T('sm', 'meshforge CLI', 0, 0);
+    const nB = T('sm', 'Blender', 0, 0);
     const proj = (v) => { const p = v.clone().project(camera); return [(p.x + 1) / 2, (1 - p.y) / 2]; };
     return {
       duration: 5, ...report, numbers: { install_mb: V3.install, source: 'footprint.md' },
@@ -2448,7 +2454,7 @@ async function prepareV3(beat) {
         tall.position.y = tallH * g / 2;
         tiny.material.emissiveIntensity = 0.25 + 0.35 * smooth((t - 1.6) / 0.6);
         glow.material.opacity = 0.22 * smooth((t - 1.6) / 0.6);
-        view(new THREE.Vector3(0, 1.25, 0), 0.25 + t * 0.02, 8.6, 1.8, 0, PORTRAIT ? 0.9 : 1);
+        view(new THREE.Vector3(0, 1.25, 0), 0.04 * Math.sin(t * 0.3), PORTRAIT ? 10.5 : 8.8, 1.8, 0, PORTRAIT ? 0.9 : 1);
         camera.updateMatrixWorld();
         const [ax, ay] = proj(new THREE.Vector3(-CX, tinyH + 0.12, 0));
         const [bx, by] = proj(new THREE.Vector3(CX, tallH * g + 0.12, 0));
@@ -2457,6 +2463,12 @@ async function prepareV3(beat) {
         op(lt, o * smooth((t - 1.6) / 0.5));
         op(lb, o * smooth((t - 0.9) / 0.5));
         op(under, o * smooth((t - 0.6) / 0.5));
+        const [cx, cy] = proj(new THREE.Vector3(-CX, 0, 0.5));
+        const [dx, dy] = proj(new THREE.Vector3(CX, 0, 0.5));
+        nA.style.left = `${cx * W - nA.offsetWidth / 2}px`; nA.style.top = `${cy * H + 0.01 * H}px`;
+        nB.style.left = `${dx * W - nB.offsetWidth / 2}px`; nB.style.top = `${dy * H + 0.01 * H}px`;
+        op(nA, o * smooth((t - 0.6) / 0.5));
+        op(nB, o * smooth((t - 0.6) / 0.5));
         renderer.render(scene, camera);
       },
     };
@@ -2478,7 +2490,7 @@ async function prepareV3(beat) {
     for (const g of groups) { g.children[1].visible = false; scene.add(g); }
     const word = T('big', 'meshforge', 0.5, PORTRAIT ? 0.2 : 0.2);
     const sub = T('med', '3D modelling, driven by JSON', 0.5, PORTRAIT ? 0.31 : 0.34);
-    const lines = chair.map((c) => T('sm', cmdHTML({ op: c[0].op, kind: c[0].kind, name: c[0].name }), 0.5, PORTRAIT ? 0.88 : 0.9, { mono: true }));
+    const lines = chair.map((c) => T('sm', cmdHTML({ op: c[0].op, kind: c[0].kind, name: c[0].name }), 0.5, PORTRAIT ? 0.4 : 0.46, { mono: true }));
     return {
       duration: 5, ...report,
       renderAt(t) {
@@ -2491,7 +2503,7 @@ async function prepareV3(beat) {
           g.scale.set(1, Math.max(0.02, u), 1);
           op(lines[i], env(t, a - 0.15, a + 0.9, 0.2, 0.2));
         });
-        view(new THREE.Vector3(0, 0.45, 0), 0.6 + t * 0.04, 3.2, 1.2, PORTRAIT ? -0.2 : -0.26);
+        view(new THREE.Vector3(0, 0.45, 0), 0.6 + t * 0.04, PORTRAIT ? 3.6 : 3.9, 1.2, PORTRAIT ? -0.24 : -0.2);
         renderer.render(scene, camera);
       },
     };
@@ -2542,16 +2554,17 @@ async function prepareV3(beat) {
         { op: 'create_primitive', kind: 'cube', name: 'floor', size: [6, 0.2, 6], center: [0, -0.1, 0] },
         { op: 'place', object: 'terrain', on: 'floor' },
         { op: 'delete_object', object: 'floor' },
-      ], { op: 'export_glb', objects: ['terrain'] }, { op: 'export_glb', path: 'terrain.glb' }, [0, 0.2, 0], 4.6, 2.6, 0);
+      ], { op: 'export_glb', objects: ['terrain'] }, { op: 'export_glb', path: 'terrain.glb' }, [0, 0.2, 0], 5.8, 3.0, 0);
     }
     const ui = acts.map((a) => ({
       cmd: T('sm', cmdHTML(a.show), 0.05, 0.08, { align: 'left', mono: true }),
       big: T('big', a.n.big, 0.95, PORTRAIT ? 0.2 : 0.3, { align: 'right' }),
-      lbl: T('sm', a.n.lbl, 0.95, 0.8, { align: 'right' }),
-      faces: a.kind === 'gltf' ? T('sm', '1M faces', 0.5, PORTRAIT ? 0.66 : 0.72) : null,
+      lbl: T('sm', a.n.lbl, 0.95, PORTRAIT ? 0.885 : 0.8, { align: 'right' }),
+      faces: a.kind === 'gltf' ? T('sm', '1M faces', 0.95, PORTRAIT ? 0.3 : 0.42, { align: 'right' }) : null,
       bars: [bar(ORANGE, 0.014 * H), bar(BLUE, 0.014 * H), bar(ORANGE, 0.008 * H), bar(BLUE, 0.008 * H)],
     }));
     const icon = T('med', '<span style="display:inline-block;border:3px solid #f4f5f7;border-radius:6px;padding:0.15em 0.3em;font-size:0.6em">.glb</span>', 0.5, 0.25);
+    icon.style.left = `${(PORTRAIT ? 0.15 : 0.88) * W - icon.offsetWidth / 2}px`;
     const D = 3;
     return {
       duration: D * acts.length, ...report, numbers: Object.fromEntries(acts.map((a) => [a.kind, a.n])),
@@ -2571,7 +2584,7 @@ async function prepareV3(beat) {
           if (x.faces) op(x.faces, o);
           const g = on ? smooth((u - 0.9) / 1.1) : 0;
           const bx = 0.05;
-          const bw = 0.62;
+          const bw = PORTRAIT ? 0.52 : 0.62;
           setBar(x.bars[0], bx, 0.84, a.n.ms[0] / a.n.ms[1] * bw * g, on ? 1 : 0);
           setBar(x.bars[1], bx, 0.865, bw * g, on ? 1 : 0);
           setBar(x.bars[2], bx, 0.905, a.n.mb[0] / a.n.mb[1] * bw * g, on ? 1 : 0);
@@ -2581,7 +2594,7 @@ async function prepareV3(beat) {
         if (a.kind === 'gltf') {
           const d = smooth((u - 1.0) / 0.7);
           op(icon, d * env(u, 0, D + 0.2));
-          icon.style.top = `${(0.18 + 0.17 * d) * H}px`;
+          icon.style.top = `${((PORTRAIT ? 0.17 : 0.47) + 0.12 * d) * H}px`;
         } else op(icon, 0);
         view(a.tg, 0.5 + u * 0.05, a.r, a.h, -0.04);
         renderer.render(scene, camera);
@@ -2619,7 +2632,7 @@ async function prepareV3(beat) {
     lines.renderOrder = 10;
     scene.add(lines);
     const va = new THREE.Vector3();
-    const words = ['Rig.', 'Weight.', 'Pose.'].map((w) => T('big', w, 0.5, 0.12));
+    const words = ['Rig.', 'Weight.', 'Pose.'].map((w) => (PORTRAIT ? T('big', w, 0.5, 0.1, { size: 0.12 * H }) : T('big', w, 0.06, 0.45, { align: 'left' })));
     const P = [
       { L_upperarm: [0, 0, 80], R_upperarm: [0, 0, -80], L_shoulder: [0, 0, 10], R_shoulder: [0, 0, -10] },
       { L_thigh: [-60, 0, 0], L_shin: [75, 0, 0], L_foot: [-10, 0, 0], R_upperarm: [-40, 0, -10], L_upperarm: [35, 0, 10] },
@@ -2651,7 +2664,9 @@ async function prepareV3(beat) {
         op(words[0], env(t, 0.1, S.weight));
         op(words[1], env(t, S.weight, S.pose));
         op(words[2], env(t, S.pose, S.end - 0.1));
-        view(new THREE.Vector3(0, 0.88, 0), -0.35 + t * 0.05, PORTRAIT ? 3.7 : 3.7, 1.2, -0.07);
+        if (!PORTRAIT) camera.setViewOffset(W, H, -0.17 * W, 0, W, H);
+        view(new THREE.Vector3(0, 0.88, 0), -0.35 + t * 0.05, PORTRAIT ? 4.3 : 3.9, 1.2, PORTRAIT ? -0.1 : 0);
+        if (!PORTRAIT) { camera.setViewOffset(W, H, -0.17 * W, -0.02 * H, W, H); camera.updateProjectionMatrix(); }
         renderer.render(scene, camera);
       },
     };
@@ -2662,10 +2677,11 @@ async function prepareV3(beat) {
     params.set('reveal', '3.02');
     const w = await prepareL('world');
     const cssW = document.createElement('style');
-    cssW.textContent = `#L-cmd { top: 4% !important; bottom: auto !important; left: 4% !important; right: auto !important; text-align: left !important; font-size: ${SM * 0.8}px !important; }
+    cssW.textContent = `#L-cmd { top: 4% !important; bottom: auto !important; left: 4% !important; right: auto !important; text-align: left !important; font-size: ${SM * 0.8}px !important; white-space: nowrap; max-width: ${PORTRAIT ? 88 : 56}%; overflow: hidden; text-overflow: ellipsis; }
+      #L-cmd span { white-space: nowrap; }
       #L-cmd span { background: rgba(11,12,15,0.72) !important; color: #dfe5ec; } #L-cmd b { color: #ffc46b !important; } #L-cmd i { color: #9aa3b0 !important; }`;
     document.head.append(cssW);
-    const big = T('big', 'Build with words.', 0.5, 0.5);
+    const big = T('big', 'Build with words.', 0.5, PORTRAIT ? 0.87 : 0.8, { size: (PORTRAIT ? 0.075 : 0.13) * H });
     big.style.textShadow = '0 2px 6px rgba(0,0,0,0.6), 0 0 40px rgba(0,0,0,0.55)';
     return {
       ...w, ...report,
