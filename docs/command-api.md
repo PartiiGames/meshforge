@@ -159,7 +159,8 @@ opting out; the Rust and JS `Session` APIs stay full by default). Then:
 * the reply ends with **one summary per object** the command or batch
   changed, as it is afterwards: `"objects":[{"name","tris","shells",
   "boundary_loops","bbox":[min,max]}]` (of what export writes, so with
-  modifiers evaluated), or `{"name","deleted":true}`. An object whose mesh
+  modifiers evaluated; the CLI lists `boundary_loops` only when it is
+  above 0, that is for an open object: absent = closed), or `{"name","deleted":true}`. An object whose mesh
   and modifiers did not change (a `query`, a `select`, a `tag`) is left
   out; one made and deleted in the same call is listed as deleted only
   when a command gave it its `"name"`; with nothing changed there is no
@@ -207,7 +208,7 @@ Brief replies stay small however long the batch:
 {"op":"create_primitive","kind":"cube","name":"probe","reply":"brief"}
 ```
 
-Reply: `{"ok":true,"result":{"op":"create_primitive","object":"probe","ok":true,"new":["probe"]},"objects":[{"name":"probe","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}`
+Reply (library `Session`): `{"ok":true,"result":{"op":"create_primitive","object":"probe","ok":true,"new":["probe"]},"objects":[{"name":"probe","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}`
 
 A batch (a single command keeps its line):
 
@@ -219,12 +220,19 @@ A batch (a single command keeps its line):
 ]
 ```
 
-Reply (the CLI's default): `{"ok":true,"results":[{"op":"select","object":"step_demo","ok":true,"selected":{"faces":1},"index":1}],"applied":3,"objects":[{"name":"step_demo","tris":20,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,1,0.5]]}]}`
+Reply (the CLI's default): `{"ok":true,"results":[{"op":"select","object":"step_demo","ok":true,"selected":{"faces":1},"index":1}],"applied":3,"objects":[{"name":"step_demo","tris":20,"shells":1,"bbox":[[-0.5,-0.5,-0.5],[0.5,1,0.5]]}]}`
+
+The CLI's brief reply is leaner than the library's: it leaves out an
+empty `results` list, and an object summary lists `boundary_loops` only
+for an open object (absent = closed). The library's brief reply above
+would also carry `"boundary_loops":0`.
 
 A 10-command chair batch (seat, bevel, four legs, back, join) replies in
-4,663 bytes in full and 330 bytes brief (about 1,170 vs 80 tokens,
-estimated as bytes / 4): every line only echoed its command, so the reply
-is `applied`, an empty `results` and the summary.
+4,663 bytes in full and 330 bytes brief in the library (about 1,170 vs
+80 tokens, estimated as bytes / 4): every line only echoed its command,
+so the library's brief reply is `applied`, an empty `results` and the
+summary; the CLI's reply leaves out the empty `results` and the closed
+objects' `boundary_loops` too, so it is only `applied` and the summary.
 
 ## Commands
 
@@ -1614,6 +1622,59 @@ points, a repeated point, or no area (`sections[k].points`); a scale of 0
 (`sections[k]`); sections that enclose no volume (`sections`). A key of
 the wrong shape is a `parse` error naming it (`sections[2].offset`: offset
 takes 3 numbers `[x, y, z]`, not `[x, z]`); its hint shows a correct section.
+
+### asset
+
+Builds a whole game prop in one call from a few parameters: `chair`,
+`table`, `barrel`, `crate` or `house`. The asset fills `size` (`[x, y,
+z]` in metres; round parts fit inside it), stands on y = 0 with its base
+centre at `center` (default origin), and is turned by `rotate_deg` about
++Y. It is one object made of separate closed parts (never welded; parts
+touch or overlap), with UVs in metres (box projection on flat parts,
+cylindrical on round ones: one UV unit is one metre, for tiling textures)
+and materials. Each part's faces carry a tag, listed in `new_tags`, so a
+follow-up edit selects a part with `{"tag":"legs"}`. An existing session
+material of the same name is reused as it is: `set_material` `wood` once
+and every later asset uses it. Kind-specific fields on another kind are
+errors (`field` names the field; the message lists what the kind takes).
+Deterministic; the face count is checked against the budget first.
+
+| kind | default size | fields | tags (materials) |
+|---|---|---|---|
+| `chair` | [0.45, 0.9, 0.5] | `seat_height` (half the height; 0.15..0.85 of it), `back` (true; false: a stool, height = seat), `arms` (false; needs back) | `seat`, `legs` (rear legs run up as back posts), `backrest`, `arms` (wood) |
+| `table` | [1.6, 0.75, 0.9] | `shape` rect / round (oval when x != z), `apron` (true; rect only), `segments` (32) | `tabletop`, `legs`, `apron` (wood) |
+| `barrel` | [0.6, 0.9, 0.6] | `hoops` 0..=8 (4), `bulge` 0..=0.5 (0.15: middle radius / end radius - 1), `segments` (32) | `body`, `lid` (the top cap, also `body`), `hoops` (wood, metal) |
+| `crate` | [0.6, 0.6, 0.6] | `braces` (true) | `body`, `frame`, `braces` (wood, wood_dark) |
+| `house` | [6, h, 5]: without `size` the height h follows `floors` and the roof; a given `size` needs all three | `floors` 1..=4 (1), `roof` gable / hip / flat (gable), `door` (true, on +Z), `windows` 0..=8 per floor on the front and on the back (2), `chimney` (true) | `walls`, `roof`, `door`, `windows`, `chimney` (wall, roof, wood, glass, stone) |
+
+House: without `size`'s height it is 2.7 m per floor plus the roof (and
+chimney); with it, the roof takes 15-50% of the height below the chimney
+top and the floors share the walls. Windows too wide for their wall are
+narrowed (a warning says so); if they cannot fit, `windows` is the error.
+
+```json
+{"op":"asset","kind":"chair","seat_height":0.45}
+```
+
+```json
+{"op":"asset","kind":"house","size":[6,5.5,5],"roof":"hip","windows":2,"center":[4,0,0]}
+```
+
+Result: `new_tags` lists the part tags in build order (`["seat","legs","backrest"]`;
+none is a built-in tag name, so `mirror` and edits leave them alone). A
+brief reply drops the line like any other echo (the tags are fixed per
+kind, as above) and keeps the object summary, whose `shells` counts the
+parts.
+
+Errors (`invalid_argument`, `field` names it): a field the kind does not
+take; a size component outside 0.01..10000 (`size[1]`); a largest size
+more than 1000 times the smallest (`size`); a `center` component that is
+not finite or beyond half the coordinate limit (`center[0]`); a
+`rotate_deg` that is not finite or beyond ±36000; a seat height outside
+0.15..0.85 of the height, or any `seat_height` with `back` false (the
+seat is then the top: set `size`'s y); `arms` without `back`; `apron` on a
+round table; `hoops`, `bulge`, `floors`, `windows` or `segments` out of
+range; windows that do not fit the wall.
 
 ### create_text
 

@@ -98,6 +98,7 @@ main{overflow-wrap:break-word}
 <li class="l3"><a href="#inset">inset</a></li>
 <li class="l3"><a href="#displace">displace</a></li>
 <li class="l3"><a href="#set_material">set_material</a></li>
+<li class="l3"><a href="#paint_vertex_colors">paint_vertex_colors</a></li>
 <li class="l3"><a href="#duplicate">duplicate</a></li>
 <li class="l3"><a href="#join">join</a></li>
 <li class="l3"><a href="#undo-redo">undo / redo</a></li>
@@ -109,8 +110,10 @@ main{overflow-wrap:break-word}
 <li class="l3"><a href="#pipe">pipe</a></li>
 <li class="l3"><a href="#revolve">revolve</a></li>
 <li class="l3"><a href="#loft">loft</a></li>
+<li class="l3"><a href="#asset">asset</a></li>
 <li class="l3"><a href="#create_text">create_text</a></li>
 <li class="l3"><a href="#load_font">load_font</a></li>
+<li class="l3"><a href="#load_image">load_image</a></li>
 <li class="l3"><a href="#create_skeleton-auto_weights-transfer_weights">create_skeleton / auto_weights / transfer_weights</a></li>
 <li class="l3"><a href="#shrinkwrap-snap_to_surface-check_poke_through">shrinkwrap / snap_to_surface / check_poke_through</a></li>
 <li class="l3"><a href="#place-align-check_contacts">place / align / check_contacts</a></li>
@@ -221,9 +224,11 @@ transform, a mirroring negative scale.</li>
 <tr><td><code>stats</code></td><td><code>{tris, vertices, faces, bbox}</code> of <code>object</code> afterwards, all of what export writes: the evaluated stack when <code>object</code> has modifiers, and then <code>cage_tris</code>, <code>cage_vertices</code>, <code>cage_faces</code> and <code>cage_bbox</code> describe its own mesh (the cage, which edits and selectors act on; <code>counts</code> above are the cage's too); for <code>export_glb</code> <code>{tris, vertices, bbox, glb_bytes}</code> of the file (vertices after splitting at seams and hard edges)</td></tr>
 <tr><td><code>path</code></td><td><code>export_glb</code>: the <code>path</code> you passed (the CLI writes the file there)</td></tr>
 <tr><td><code>limits</code></td><td><code>set_limits</code>: <code>{max_faces, max_total_faces, total_faces}</code></td></tr>
-<tr><td><code>material</code>, <code>assigned_faces</code></td><td><code>set_material</code>: <code>{name, index, color, metallic, roughness}</code> and how many faces got it</td></tr>
+<tr><td><code>material</code>, <code>assigned_faces</code></td><td><code>set_material</code>: <code>{name, index, color, metallic, roughness}</code> plus any texture maps, <code>emissive</code>, <code>alpha_mode</code>, ... it has, and how many faces got it</td></tr>
 <tr><td><code>text</code></td><td><code>create_text</code>: <code>{glyphs, lines, width, height, drawn, missing, font, bevel, bevel_reduced}</code></td></tr>
 <tr><td><code>font</code></td><td><code>load_font</code>: <code>{name, family, glyphs, units_per_em, cap_height_em, bytes, loaded}</code></td></tr>
+<tr><td><code>image</code></td><td><code>load_image</code>: <code>{name, mime, width, height, bytes, uri?, loaded}</code></td></tr>
+<tr><td><code>painted_corners</code></td><td><code>paint_vertex_colors</code>: face corners painted</td></tr>
 <tr><td><code>modifiers</code></td><td>modifier commands: the stack, per-stage reports, evaluated counts</td></tr>
 <tr><td><code>query</code>, <code>glb_base64</code>, <code>glb_bytes</code></td><td>output of <code>query</code> / <code>export_glb</code></td></tr>
 <tr><td><code>uv</code></td><td><code>uv_unwrap</code>: charts, seams and quality numbers</td></tr>
@@ -275,7 +280,8 @@ command asked in full (<code>"reply":"full"</code>) are never dropped;</li>
 <li>the reply ends with <strong>one summary per object</strong> the command or batch
 changed, as it is afterwards: <code>"objects":[{"name","tris","shells",
 "boundary_loops","bbox":[min,max]}]</code> (of what export writes, so with
-modifiers evaluated), or <code>{"name","deleted":true}</code>. An object whose mesh
+modifiers evaluated; the CLI lists <code>boundary_loops</code> only when it is
+above 0, that is for an open object: absent = closed), or <code>{"name","deleted":true}</code>. An object whose mesh
 and modifiers did not change (a <code>query</code>, a <code>select</code>, a <code>tag</code>) is left
 out; one made and deleted in the same call is listed as deleted only
 when a command gave it its <code>"name"</code>; with nothing changed there is no
@@ -318,18 +324,24 @@ object (a box that changed after the query stays).</li>
 </ul>
 <p><code>error</code> and <code>warnings</code> are never cut.</p>
 <pre><code>{"op":"create_primitive","kind":"cube","name":"probe","reply":"brief"}</code></pre>
-<p>Reply: <code>{"ok":true,"result":{"op":"create_primitive","object":"probe","ok":true,"new":["probe"]},"objects":[{"name":"probe","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}</code></p>
+<p>Reply (library <code>Session</code>): <code>{"ok":true,"result":{"op":"create_primitive","object":"probe","ok":true,"new":["probe"]},"objects":[{"name":"probe","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}</code></p>
 <p>A batch (a single command keeps its line):</p>
 <pre><code>[
   {"op":"create_primitive","kind":"cube","name":"step_demo"},
   {"op":"select","object":"step_demo","select":{"faces_facing":[0,1,0]}},
   {"op":"extrude","object":"step_demo","distance":0.5}
 ]</code></pre>
-<p>Reply (the CLI's default): <code>{"ok":true,"results":[{"op":"select","object":"step_demo","ok":true,"selected":{"faces":1},"index":1}],"applied":3,"objects":[{"name":"step_demo","tris":20,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,1,0.5]]}]}</code></p>
+<p>Reply (the CLI's default): <code>{"ok":true,"results":[{"op":"select","object":"step_demo","ok":true,"selected":{"faces":1},"index":1}],"applied":3,"objects":[{"name":"step_demo","tris":20,"shells":1,"bbox":[[-0.5,-0.5,-0.5],[0.5,1,0.5]]}]}</code></p>
+<p>The CLI's brief reply is leaner than the library's: it leaves out an
+empty <code>results</code> list, and an object summary lists <code>boundary_loops</code> only
+for an open object (absent = closed). The library's brief reply above
+would also carry <code>"boundary_loops":0</code>.</p>
 <p>A 10-command chair batch (seat, bevel, four legs, back, join) replies in
-4,663 bytes in full and 330 bytes brief (about 1,170 vs 80 tokens,
-estimated as bytes / 4): every line only echoed its command, so the reply
-is <code>applied</code>, an empty <code>results</code> and the summary.</p>
+4,663 bytes in full and 330 bytes brief in the library (about 1,170 vs
+80 tokens, estimated as bytes / 4): every line only echoed its command,
+so the library's brief reply is <code>applied</code>, an empty <code>results</code> and the
+summary; the CLI's reply leaves out the empty <code>results</code> and the closed
+objects' <code>boundary_loops</code> too, so it is only <code>applied</code> and the summary.</p>
 <h2 id="commands">Commands</h2>
 <p>Every <code>json</code> block below is a complete, valid command. Optional fields
 show their default in the description.</p>
@@ -802,6 +814,21 @@ skin a skeleton. <code>name</code> names a single object, or prefixes several
 <pre><code>{"op":"import_gltf","data":"Z2xURgIAAAA...","name":"hero"}</code></pre>
 <p>Result: <code>created_objects</code>, and <code>counts</code> for a single object; <code>warnings</code> list
 repairs (non-manifold edges cut, vertices split).</p>
+<p>Materials come in as session materials with their factors, texture maps
+(base colour, metallic-roughness, normal, occlusion, emissive, with UV set,
+<code>KHR_texture_transform</code> and sampler), emissive colour and strength, alpha
+mode and texture-free extensions (others are dropped with a warning). The
+images they use are loaded into the session as the file's own bytes
+(named after the glTF image; an image already loaded with the same bytes
+is reused), so exporting again writes the same texture bytes. Vertex
+colours (<code>COLOR_0</code>) come in as the <code>color0</code> layer.</p>
+<p>An image that cannot be read (a broken data URI or buffer view) costs only
+the texture maps using it: they are dropped with a warning, and the rest
+of the materials come in. A texture that names both a core image and a
+WebP / KTX2 one (<code>EXT_texture_webp</code>, <code>KHR_texture_basisu</code>) keeps the core
+image, the file's own fallback, so a re-export writes only that; WebP- or
+KTX2-only textures are kept as they are. AVIF-only textures
+(<code>EXT_texture_avif</code>) are dropped with a warning.</p>
 <h3 id="import_obj">import_obj</h3>
 <p>Imports Wavefront OBJ text given as base64, as one object (default name
 <code>obj</code>).</p>
@@ -818,7 +845,11 @@ hard edges stay hard in any engine. <code>path</code> is echoed back in the resu
 the core never touches the filesystem, the CLI writes the file there.
 Faces with a material (<code>set_material</code>) export as one glTF primitive per
 material, with PBR <code>baseColorFactor</code>, <code>metallicFactor</code> and
-<code>roughnessFactor</code>.</p>
+<code>roughnessFactor</code>, plus its texture maps: the images they use are
+embedded in the GLB as the bytes that were loaded (external <code>uri</code> images
+stay references), with samplers and <code>KHR_texture_transform</code>; WebP and KTX2
+images are written through <code>EXT_texture_webp</code> / <code>KHR_texture_basisu</code>
+(listed as required). Vertex colours export as <code>COLOR_0</code>.</p>
 <pre><code>{"op":"export_glb","objects":["box"],"normals":"flat","path":"out/box.glb"}</code></pre>
 <pre><code>{"op":"export_glb","normals":"auto","angle_deg":40}</code></pre>
 <p>Skinned objects export in bind pose with their skin, whatever their
@@ -940,6 +971,53 @@ selection, <code>faces</code> explicit ids. Materials stay on their faces throug
 every edit, <code>duplicate</code> and <code>join</code>.</p>
 <pre><code>{"op":"set_material","object":"crate","name":"wood","color":[0.55,0.38,0.2],"metallic":0,"roughness":0.8}</code></pre>
 <pre><code>{"op":"set_material","object":"crate","name":"panel","color":[0.4,0.27,0.14],"target":"selection"}</code></pre>
+<p><strong>Texture maps.</strong> <code>base_color_texture</code>, <code>metallic_roughness_texture</code>
+(roughness in G, metallic in B), <code>normal_texture</code> (tangent space, the
+glTF / MikkTSpace convention), <code>occlusion_texture</code> (R) and
+<code>emissive_texture</code> each take <code>{image, uv?, offset?, scale?, rotation_deg?,
+rotation?, transform_uv?, wrap_u?, wrap_v?, filter?, min_filter?, strength?}</code>:
+<code>image</code> names a <code>load_image</code> (or imported) image; <code>uv</code> picks the UV set
+(0 = <code>uv0</code>); <code>scale</code> then <code>rotation_deg</code> then <code>offset</code> transform the UVs
+(<code>KHR_texture_transform</code>: <code>"scale":[4,4]</code> tiles 4 times; <code>rotation</code> is the
+same angle in radians, glTF's unit, and is what imported textures report,
+exactly as in the file); <code>wrap_u</code> /
+<code>wrap_v</code> are <code>repeat</code> (default), <code>clamp</code> or <code>mirror</code>; <code>filter</code> <code>nearest</code>
+suits pixel art; <code>strength</code> is the normal map's bump scale or the
+occlusion strength (other maps refuse it). Colour maps multiply the
+factors, so a textured material usually keeps <code>color</code> white.
+<code>clear_textures</code> removes maps (<code>["normal"]</code>). <code>emissive</code> <code>[r,g,b]</code> and
+<code>emissive_strength</code> make it glow; <code>alpha_mode</code> <code>mask</code> with <code>alpha_cutoff</code>
+cuts out leaves and fences, <code>blend</code> blends; <code>double_sided</code> draws both
+sides. Values you leave out keep their current value.</p>
+<p>Images come from <code>load_image</code> (bytes, or an external <code>uri</code> as here):</p>
+<pre><code>[{"op":"load_image","name":"wood_albedo","uri":"textures/wood_albedo.png"},{"op":"load_image","name":"wood_normal","uri":"textures/wood_normal.png"},{"op":"load_image","name":"wood_orm","uri":"textures/wood_orm.png"}]</code></pre>
+<pre><code>{"op":"set_material","object":"crate","name":"wood","color":[1,1,1],"base_color_texture":{"image":"wood_albedo"},"normal_texture":{"image":"wood_normal","strength":0.8},"metallic_roughness_texture":{"image":"wood_orm"},"occlusion_texture":{"image":"wood_orm"}}</code></pre>
+<pre><code>{"op":"set_material","object":"crate","name":"tiles","base_color_texture":{"image":"wood_albedo","scale":[8,8],"rotation_deg":90},"roughness":0.6,"target":"selection"}</code></pre>
+<pre><code>{"op":"set_material","object":"crate","name":"grille","base_color_texture":{"image":"wood_albedo"},"alpha_mode":"mask","alpha_cutoff":0.4,"double_sided":true,"faces":[0]}</code></pre>
+<p>Errors: <code>invalid_argument</code> (field e.g. <code>normal_texture.image</code>) for an image
+that is not loaded (the expected value lists the loaded names), a <code>uv</code>
+above 7, a <code>strength</code> on a map that has none, or a map both set and
+cleared.</p>
+<h3 id="paint_vertex_colors">paint_vertex_colors</h3>
+<p>Paints vertex colours: linear RGBA per face corner, kept in the <code>color0</code>
+layer and exported as glTF <code>COLOR_0</code> (engines multiply it with the base
+colour, or use it for masks and tinting). <code>color</code> paints one colour;
+<code>gradient</code> spreads 2 to 16 <code>colors</code> evenly along a line (<code>from</code> -&gt; <code>to</code>,
+<code>kind</code> <code>linear</code>, the default) or out from a <code>center</code> to a <code>radius</code>
+(<code>kind</code> <code>radial</code>), clamped past the ends. By default every face is
+painted; <code>faces</code> paints those faces' corners (sharp borders: neighbours
+keep their colours), <code>vertices</code> the corners around those vertices, and
+<code>"target":"selection"</code> the selected faces or vertices. Unpainted corners
+are white. <code>"remove":true</code> deletes the colours. Colours stay on their
+corners through every edit, modifiers, <code>duplicate</code> and <code>join</code>.</p>
+<pre><code>{"op":"paint_vertex_colors","object":"leaves","gradient":{"colors":[[0.25,0.15,0.05],[0.2,0.6,0.15]],"from":[0,0,0],"to":[0,3,0]}}</code></pre>
+<pre><code>{"op":"paint_vertex_colors","object":"crate","faces":[4],"color":[0.9,0.1,0.1]}</code></pre>
+<pre><code>{"op":"paint_vertex_colors","object":"box","gradient":{"kind":"radial","colors":[[1,1,1],[0.3,0.3,0.3]],"center":[0,0.5,0],"radius":1.2}}</code></pre>
+<p>Result: <code>painted_corners</code>, plus the usual <code>counts</code> / <code>stats</code>.</p>
+<p>Errors: <code>invalid_argument</code> for a missing colour (field <code>color</code>), both
+<code>color</code> and <code>gradient</code>, a gradient with fewer than 2 or more than 16
+colours, a linear gradient without <code>from</code>/<code>to</code> (or with <code>from</code> equal to
+<code>to</code>), or a radial one without <code>center</code>/<code>radius</code>.</p>
 <h3 id="duplicate">duplicate</h3>
 <p>Copies an object (geometry, materials, selection) to a new object, <code>name</code>
 defaulting to the source name made unique (<code>crate.1</code>). Optional
@@ -1224,6 +1302,49 @@ points, a repeated point, or no area (<code>sections[k].points</code>); a scale 
 (<code>sections[k]</code>); sections that enclose no volume (<code>sections</code>). A key of
 the wrong shape is a <code>parse</code> error naming it (<code>sections[2].offset</code>: offset
 takes 3 numbers <code>[x, y, z]</code>, not <code>[x, z]</code>); its hint shows a correct section.</p>
+<h3 id="asset">asset</h3>
+<p>Builds a whole game prop in one call from a few parameters: <code>chair</code>,
+<code>table</code>, <code>barrel</code>, <code>crate</code> or <code>house</code>. The asset fills <code>size</code> (<code>[x, y,
+z]</code> in metres; round parts fit inside it), stands on y = 0 with its base
+centre at <code>center</code> (default origin), and is turned by <code>rotate_deg</code> about
++Y. It is one object made of separate closed parts (never welded; parts
+touch or overlap), with UVs in metres (box projection on flat parts,
+cylindrical on round ones: one UV unit is one metre, for tiling textures)
+and materials. Each part's faces carry a tag, listed in <code>new_tags</code>, so a
+follow-up edit selects a part with <code>{"tag":"legs"}</code>. An existing session
+material of the same name is reused as it is: <code>set_material</code> <code>wood</code> once
+and every later asset uses it. Kind-specific fields on another kind are
+errors (<code>field</code> names the field; the message lists what the kind takes).
+Deterministic; the face count is checked against the budget first.</p>
+<div class="table"><table>
+<thead><tr><th>kind</th><th>default size</th><th>fields</th><th>tags (materials)</th></tr></thead>
+<tbody>
+<tr><td><code>chair</code></td><td>[0.45, 0.9, 0.5]</td><td><code>seat_height</code> (half the height; 0.15..0.85 of it), <code>back</code> (true; false: a stool, height = seat), <code>arms</code> (false; needs back)</td><td><code>seat</code>, <code>legs</code> (rear legs run up as back posts), <code>backrest</code>, <code>arms</code> (wood)</td></tr>
+<tr><td><code>table</code></td><td>[1.6, 0.75, 0.9]</td><td><code>shape</code> rect / round (oval when x != z), <code>apron</code> (true; rect only), <code>segments</code> (32)</td><td><code>tabletop</code>, <code>legs</code>, <code>apron</code> (wood)</td></tr>
+<tr><td><code>barrel</code></td><td>[0.6, 0.9, 0.6]</td><td><code>hoops</code> 0..=8 (4), <code>bulge</code> 0..=0.5 (0.15: middle radius / end radius - 1), <code>segments</code> (32)</td><td><code>body</code>, <code>lid</code> (the top cap, also <code>body</code>), <code>hoops</code> (wood, metal)</td></tr>
+<tr><td><code>crate</code></td><td>[0.6, 0.6, 0.6]</td><td><code>braces</code> (true)</td><td><code>body</code>, <code>frame</code>, <code>braces</code> (wood, wood_dark)</td></tr>
+<tr><td><code>house</code></td><td>[6, h, 5]: without <code>size</code> the height h follows <code>floors</code> and the roof; a given <code>size</code> needs all three</td><td><code>floors</code> 1..=4 (1), <code>roof</code> gable / hip / flat (gable), <code>door</code> (true, on +Z), <code>windows</code> 0..=8 per floor on the front and on the back (2), <code>chimney</code> (true)</td><td><code>walls</code>, <code>roof</code>, <code>door</code>, <code>windows</code>, <code>chimney</code> (wall, roof, wood, glass, stone)</td></tr>
+</tbody></table></div>
+<p>House: without <code>size</code>'s height it is 2.7 m per floor plus the roof (and
+chimney); with it, the roof takes 15-50% of the height below the chimney
+top and the floors share the walls. Windows too wide for their wall are
+narrowed (a warning says so); if they cannot fit, <code>windows</code> is the error.</p>
+<pre><code>{"op":"asset","kind":"chair","seat_height":0.45}</code></pre>
+<pre><code>{"op":"asset","kind":"house","size":[6,5.5,5],"roof":"hip","windows":2,"center":[4,0,0]}</code></pre>
+<p>Result: <code>new_tags</code> lists the part tags in build order (<code>["seat","legs","backrest"]</code>;
+none is a built-in tag name, so <code>mirror</code> and edits leave them alone). A
+brief reply drops the line like any other echo (the tags are fixed per
+kind, as above) and keeps the object summary, whose <code>shells</code> counts the
+parts.</p>
+<p>Errors (<code>invalid_argument</code>, <code>field</code> names it): a field the kind does not
+take; a size component outside 0.01..10000 (<code>size[1]</code>); a largest size
+more than 1000 times the smallest (<code>size</code>); a <code>center</code> component that is
+not finite or beyond half the coordinate limit (<code>center[0]</code>); a
+<code>rotate_deg</code> that is not finite or beyond ±36000; a seat height outside
+0.15..0.85 of the height, or any <code>seat_height</code> with <code>back</code> false (the
+seat is then the top: set <code>size</code>'s y); <code>arms</code> without <code>back</code>; <code>apron</code> on a
+round table; <code>hoops</code>, <code>bulge</code>, <code>floors</code>, <code>windows</code> or <code>segments</code> out of
+range; windows that do not fit the wall.</p>
 <h3 id="create_text">create_text</h3>
 <p>Adds 3D text for signs, shop fronts, labels and titles: the string,
 extruded along Z into closed, manifold solids. The text reads along +X with
@@ -1338,6 +1459,26 @@ convert it);
 <code>name</code>) for an empty name or <code>builtin</code>, or a ninth font; (field <code>data</code>)
 for data over 32 MB. Builds without the <code>ttf</code> cargo
 feature answer <code>unsupported_op</code>.</p>
+<h3 id="load_image">load_image</h3>
+<p>Loads a texture image for <code>set_material</code>'s texture maps: PNG, JPEG, WebP
+or KTX2 bytes (base64 <code>data</code>; the meshforge CLI also takes <code>"path"</code>). The
+bytes are kept exactly as given, never decoded or re-encoded, and
+<code>export_glb</code> embeds them in the GLB. <code>uri</code> instead names an external image
+(<code>.png</code>, <code>.jpg</code>, <code>.webp</code>, <code>.ktx2</code>) that the glTF refers to; nothing is
+embedded and the file must sit next to the exported <code>.glb</code>. <code>name</code>
+defaults to <code>image</code> (made unique); loading a name again replaces that
+image (with a warning; materials using it show the new one). Images stay
+in the session and are not undo steps; at most 256 images, 64 MB each,
+512 MB in all.</p>
+<pre><code>{"op":"load_image","name":"wood_albedo","path":"textures/wood_albedo.png"}</code></pre>
+<pre><code>{"op":"load_image","name":"wood_normal","data":"iVBORw0KGgoAAAANSUhEUgAA..."}</code></pre>
+<pre><code>{"op":"load_image","name":"sky","uri":"textures/sky.jpg"}</code></pre>
+<p>Result: <code>{"op":"load_image","image":{"name":"wood_albedo","mime":"image/png","width":1024,"height":1024,"bytes":812345,"loaded":["wood_albedo"]},...}</code></p>
+<p>Errors: <code>invalid_argument</code> (field <code>data</code>) for bytes that are not PNG,
+JPEG, WebP or KTX2, or over the size limits; (field <code>path</code>) when <code>path</code>
+reaches the library instead of the CLI; (field <code>uri</code>) for an empty or
+<code>data:</code> URI or one without an image extension; (field <code>name</code>) for a 257th
+image.</p>
 <h3 id="create_skeleton-auto_weights-transfer_weights">create_skeleton / auto_weights / transfer_weights</h3>
 <p>Rigging: rig a model inside the session, and re-rig it after editing it. A
 <strong>skeleton</strong> is a named list of joints; objects bound to one carry skin

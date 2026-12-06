@@ -1162,6 +1162,49 @@ declare module "meshforge" {
     /** Close both ends with flat polygons. Default true. */
     caps?: boolean;
   }
+  /** Builds a whole game prop in one call: chair, table, barrel, crate, house. It fills `size` (round parts fit inside), stands on y = 0 at `center`, is made of closed parts with UVs (metres) and materials (an existing material of the same name is reused: restyle "wood" once), and tags each part's faces: chair seat/legs/backrest/arms, table tabletop/legs/apron, barrel body/lid/hoops, crate body/frame/braces, house walls/roof/door/windows/chimney. Edit a part with {"tag":"legs"}. Kind-specific fields are errors on other kinds.
+   *  @example {"kind":"house","op":"asset","size":[6,5.5,5],"windows":2} */
+  export interface AssetCommand {
+    op: "asset";
+    /** What to build. */
+    kind: "chair" | "table" | "barrel" | "crate" | "house";
+    /** Object name. Default: the kind, made unique. */
+    name?: string;
+    /** Overall [x, y, z] in metres, each 0.01..10000. Defaults: chair [0.45,0.9,0.5], table [1.6,0.75,0.9], barrel [0.6,0.9,0.6], crate [0.6,0.6,0.6], house [6,h,5] (without size, h follows floors and roof; a given size needs all three). Largest / smallest at most 1000. */
+    size?: Vec3;
+    /** Where the base centre goes. Default [0,0,0]. */
+    center?: Vec3;
+    /** Turn about +Y, degrees. Default 0. */
+    rotate_deg?: number;
+    /** barrel, table: steps around round parts. Default 32. Range >= 6, <= 128. */
+    segments?: number;
+    /** chair: seat top above the ground, 0.15..0.85 of the height. Default: half the height. */
+    seat_height?: number;
+    /** chair: backrest; false makes a stool whose height is the seat. Default true. */
+    back?: boolean;
+    /** chair: armrests (needs back). Default false. */
+    arms?: boolean;
+    /** table: top outline (round: oval when x != z). Default "rect". */
+    shape?: "rect" | "round";
+    /** table: rails under a rect top. Default true. */
+    apron?: boolean;
+    /** barrel: metal hoops. Default 4. Range >= 0, <= 8. */
+    hoops?: number;
+    /** barrel: middle radius / end radius - 1. Default 0.15. Range >= 0, <= 0.5. */
+    bulge?: number;
+    /** crate: diagonal braces on the sides. Default true. */
+    braces?: boolean;
+    /** house: storeys (windows per floor). Default 1. Range >= 1, <= 4. */
+    floors?: number;
+    /** house: roof style. Default "gable". */
+    roof?: "gable" | "hip" | "flat";
+    /** house: front (+Z) door. Default true. */
+    door?: boolean;
+    /** house: windows per floor on the front and on the back. Default 2. Range >= 0, <= 8. */
+    windows?: number;
+    /** house: chimney. Default true. */
+    chimney?: boolean;
+  }
   /** Adds 3D text: the string extruded along Z into closed, manifold solids (front faces +Z, reading along +X, Y up), in the built-in blocky font (A-Z a-z 0-9 . , ! ? - + = : ; ' " / ( ) _) or a font from load_font, with an optional round or chamfered bevel. Faces are tagged front, back, side and bevel (select with {"tag":"front"}). Returns text {glyphs, lines, width, height, drawn (only when it differs from the text without spaces), missing, font, bevel, bevel_reduced}; with per_glyph the object names are in created_objects only.
    *  @example {"depth":0.1,"name":"sign","op":"create_text","size":0.5,"text":"OPEN"} */
   export interface CreateTextCommand {
@@ -1463,6 +1506,7 @@ declare module "meshforge" {
     | PipeCommand
     | RevolveCommand
     | LoftCommand
+    | AssetCommand
     | CreateTextCommand
     | LoadFontCommand
     | LoadImageCommand
