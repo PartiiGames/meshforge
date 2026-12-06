@@ -104,8 +104,8 @@ through JSON commands. The same contract works natively
 | `material`, `assigned_faces` | `set_material`: `{name, index, color, metallic, roughness}` plus any texture maps, `emissive`, `alpha_mode`, ... it has, and how many faces got it |
 | `text` | `create_text`: `{glyphs, lines, width, height, drawn, missing, font, bevel, bevel_reduced}` |
 | `font` | `load_font`: `{name, family, glyphs, units_per_em, cap_height_em, bytes, loaded}` |
-| `image` | `load_image`, `bake_ao`, `bake_normal`: `{name, mime, width, height, bytes, uri?, loaded}` |
-| `bake` | `bake_ao` / `bake_normal`: `{map, width, height, samples, baked_texels, margin_texels, coverage, occluder_triangles}` plus `mean` (AO) or `misses`, `height_image`, `height_range` (normal) |
+| `image` | `load_image` and the `bake_*` ops: `{name, mime, width, height, bytes, uri?, loaded}` |
+| `bake` | `bake_*`: `{map, width, height, samples, baked_texels, margin_texels, coverage, occluder_triangles}` plus `mean` (AO, thickness), `misses`, `height_image`, `height_range` (normal) or `scale` (curvature) |
 | `painted_corners` | `paint_vertex_colors`: face corners painted |
 | `modifiers` | modifier commands: the stack, per-stage reports, evaluated counts |
 | `query`, `glb_base64`, `glb_bytes` | output of `query` / `export_glb` |
@@ -1986,6 +1986,41 @@ Errors: `unknown_object` (the object or a source); `invalid_argument`
 `max_distance`) negative; (`samples`) outside 1..=256; (`height_image`)
 empty or the normal map's own name; (`height_range`) not > 0; and the
 `bake_ao` errors for `uv`, `size`, `margin`, `bit_depth`, `image`.
+
+### bake_curvature / bake_thickness
+
+Mask maps for texturing (edge wear, dirt, subsurface), baked into
+`object`'s UV set `uv` like `bake_ao` (same `image` default
+`<object>_curvature` / `<object>_thickness`, `size` / `width` /
+`height`, `margin`, `bit_depth`, `apply_modifiers`; not undo steps).
+
+`bake_curvature` stores the mesh's mean curvature, computed per vertex
+(cotangent Laplacian on the welded mesh) and interpolated: `mode`
+`signed` (default) maps it to `0.5 + H · scale` (0.5 flat, lighter
+convex, darker concave, like Blender's Pointiness), `convexity` keeps
+the convex side and `cavity` the concave side (black elsewhere). `scale`
+0 (default) picks one so the 99th percentile fills the range; the result
+reports the scale used. Curvature follows the mesh's own resolution: bake
+from a well-tessellated mesh.
+
+`bake_thickness` sends `samples` (default 64) cosine-weighted rays into
+the object from every texel and stores the mean distance to the far side,
+capped at `distance` (default 1), over `distance`: 1 = at least that thick
+(or open), towards 0 = thin. `seed`, `normals` as in `bake_ao`.
+
+```json
+{"op":"bake_curvature","object":"box","size":256,"mode":"convexity"}
+```
+
+```json
+{"op":"bake_thickness","object":"box","size":256,"samples":16,"distance":0.5}
+```
+
+Result: `{"op":"bake_curvature","image":{"name":"box_curvature",...},"bake":{"map":"curvature","width":256,"height":256,"samples":1,"baked_texels":38000,"margin_texels":9100,"coverage":0.58,"occluder_triangles":12,"scale":0.21},...}`
+
+Errors: `invalid_argument` (field `scale`) negative; (`distance`) not
+> 0; and the `bake_ao` errors for `uv`, `size`, `samples`, `margin`,
+`bit_depth`, `image`.
 
 ### create_skeleton / auto_weights / transfer_weights
 

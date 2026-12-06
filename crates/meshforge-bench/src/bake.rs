@@ -63,6 +63,97 @@ pub fn add_planar_uv(m: &mut Mesh, size: f32) {
         .expect("corner layer length");
 }
 
+/// The `torus_grid` generator: an (n+1) x (m+1) vertex grid wrapped onto a
+/// torus (major radius `big_r` around z, minor `small_r`), seams left
+/// open (duplicate vertices), vertex `j·(n+1) + i` at angles
+/// `u = 2π i / n` (around z), `v = 2π j / m` (around the tube; v = 0 on
+/// the outer equator), quads `[v, v+1, v+1+w, v+w]` facing outward.
+pub fn torus_grid(n: u32, m: u32, big_r: f64, small_r: f64) -> Result<Mesh, String> {
+    let w = n as usize + 1;
+    let mut pos = Vec::with_capacity(w * (m as usize + 1));
+    for j in 0..=m {
+        for i in 0..=n {
+            let (u, v) = (std::f64::consts::TAU * i as f64 / n as f64, std::f64::consts::TAU * j as f64 / m as f64);
+            let rr = big_r + small_r * v.cos();
+            pos.push([(rr * u.cos()) as f32, (rr * u.sin()) as f32, (small_r * v.sin()) as f32]);
+        }
+    }
+    let mut corners = Vec::with_capacity(4 * (n * m) as usize);
+    let mut offsets = vec![0u32];
+    for j in 0..m {
+        for i in 0..n {
+            let v = j * (n + 1) + i;
+            corners.extend_from_slice(&[v, v + 1, v + 1 + n + 1, v + n + 1]);
+            offsets.push(corners.len() as u32);
+        }
+    }
+    Mesh::from_flat_polygons(&pos, &corners, &offsets).map(|(m, _)| m).map_err(|e| e.to_string())
+}
+
+/// `uv0` for the bake inputs: planar for `terrain`, the grid indices
+/// `(i / n, 1 − j / m)` for `torus_grid` (glTF convention; Blender's v is `j / m`).
+pub fn add_input_uv(m: &mut Mesh, input: &Value) {
+    if m.attr(AttrDomain::Corner, UV0).is_some() {
+        return;
+    }
+    let p = &input["params"];
+    if input["generator"].as_str() == Some("torus_grid") {
+        let (n, mm) = (p["n"].as_u64().unwrap_or(1) as u32, p["m"].as_u64().unwrap_or(1) as u32);
+        let uvs: Vec<[f32; 2]> = (0..m.halfedge_slots())
+            .map(|h| {
+                let h = meshforge::HalfEdgeId::new(h as u32);
+                if !m.is_halfedge_alive(h) {
+                    return [0.0; 2];
+                }
+                let v = m.from_vertex(h).index() as u32;
+                let (i, j) = (v % (n + 1), v / (n + 1));
+                [i as f32 / n as f32, 1.0 - j as f32 / mm as f32]
+            })
+            .collect();
+        m.set_attr(AttrDomain::Corner, UV0, AttrData::Vec2(uvs)).expect("corner layer length");
+    } else {
+        add_planar_uv(m, p["size"].as_f64().unwrap_or(2.0) as f32);
+    }
+}
+
+/// `bake_curvature`: per-vertex mean curvature baked (signed, `op_params.scale`).
+pub fn run_curvature(m: &mut Mesh, p: &Value, input: &Value) -> Result<(BakeImage, f32), String> {
+    add_input_uv(m, input);
+    let size = p.get("size").and_then(Value::as_u64).unwrap_or(1024) as u32;
+    let h = meshforge::bake::vertex_mean_curvature(m);
+    let (s, src) = BakeSurface::from_mesh_with_sources(m, UV0, Some(NormalMode::Smooth)).map_err(|e| e.to_string())?;
+    let values: Vec<f32> = src.iter().map(|&v| h[v as usize]).collect();
+    meshforge::bake::bake_vertex_curvature(
+        &s,
+        &values,
+        size,
+        size,
+        meshforge::bake::CurvatureMode::Signed,
+        p.get("scale").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+        p.get("margin").and_then(Value::as_u64).unwrap_or(16) as u32,
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// `bake_thickness`: rays into the surface (`samples`, `distance`, `seed`, `margin`).
+pub fn run_thickness(m: &mut Mesh, p: &Value, input: &Value) -> Result<BakeImage, String> {
+    add_input_uv(m, input);
+    let o = ao_options(p);
+    let s = BakeSurface::from_mesh(m, UV0, Some(NormalMode::Smooth)).map_err(|e| e.to_string())?;
+    meshforge::bake::bake_thickness(
+        &s,
+        &meshforge::bake::ThicknessOptions {
+            width: o.width,
+            height: o.height,
+            samples: o.samples,
+            distance: o.distance,
+            seed: o.seed,
+            margin: o.margin,
+        },
+    )
+    .map_err(|e| e.to_string())
+}
+
 /// `bake_ao` options from `op_params`.
 pub fn ao_options(p: &Value) -> AoOptions {
     let g = |k: &str, d: u64| p.get(k).and_then(Value::as_u64).unwrap_or(d);
@@ -119,10 +210,7 @@ pub fn normal_high(p: &Value, input: &Value) -> Result<BakeSurface, String> {
 
 /// The timed normal bake: UVs, low surface (smooth normals), high-to-low.
 pub fn run_normal(m: &mut Mesh, p: &Value, input: &Value, high: &BakeSurface) -> Result<NormalBake, String> {
-    let size = input["params"]["size"].as_f64().unwrap_or(2.0) as f32;
-    if m.attr(AttrDomain::Corner, UV0).is_none() {
-        add_planar_uv(m, size);
-    }
+    add_input_uv(m, input);
     let s = BakeSurface::from_mesh(m, UV0, Some(NormalMode::Smooth)).map_err(|e| e.to_string())?;
     bake_normal(&s, &[high], &normal_options(p)).map_err(|e| e.to_string())
 }
@@ -141,10 +229,7 @@ pub fn normal_extra(r: &NormalBake, p: &Value) -> Value {
 
 /// The untimed-or-timed bake: UVs, surface (smooth normals), AO.
 pub fn run_bake(m: &mut Mesh, p: &Value, input: &Value) -> Result<BakeImage, String> {
-    let size = input["params"]["size"].as_f64().unwrap_or(2.0) as f32;
-    if m.attr(AttrDomain::Corner, UV0).is_none() {
-        add_planar_uv(m, size);
-    }
+    add_input_uv(m, input);
     let s = BakeSurface::from_mesh(m, UV0, Some(NormalMode::Smooth)).map_err(|e| e.to_string())?;
     bake_ao(&s, &[], &ao_options(p)).map_err(|e| e.to_string())
 }

@@ -3292,6 +3292,73 @@ impl Session {
             Command::BakeAo { .. } => Err(CommandError::unsupported("bake_ao", "bake")),
             #[cfg(not(feature = "bake"))]
             Command::BakeNormal { .. } => Err(CommandError::unsupported("bake_normal", "bake")),
+            #[cfg(not(feature = "bake"))]
+            Command::BakeCurvature { .. } => Err(CommandError::unsupported("bake_curvature", "bake")),
+            #[cfg(not(feature = "bake"))]
+            Command::BakeThickness { .. } => Err(CommandError::unsupported("bake_thickness", "bake")),
+            #[cfg(feature = "bake")]
+            Command::BakeCurvature {
+                object,
+                image,
+                size,
+                width,
+                height,
+                mode,
+                scale,
+                margin,
+                uv,
+                bit_depth,
+                apply_modifiers,
+            } => self.bake_curvature(
+                bake_cmd::BakeCommon {
+                    object,
+                    image,
+                    size,
+                    width,
+                    height,
+                    samples: None,
+                    seed: None,
+                    margin,
+                    uv,
+                    normals: None,
+                    bit_depth,
+                    apply_modifiers,
+                },
+                mode,
+                scale,
+            ),
+            #[cfg(feature = "bake")]
+            Command::BakeThickness {
+                object,
+                image,
+                size,
+                width,
+                height,
+                samples,
+                distance,
+                seed,
+                normals,
+                margin,
+                uv,
+                bit_depth,
+                apply_modifiers,
+            } => self.bake_thickness(
+                bake_cmd::BakeCommon {
+                    object,
+                    image,
+                    size,
+                    width,
+                    height,
+                    samples,
+                    seed,
+                    margin,
+                    uv,
+                    normals,
+                    bit_depth,
+                    apply_modifiers,
+                },
+                distance,
+            ),
             #[cfg(feature = "bake")]
             Command::BakeAo {
                 object,
@@ -3956,6 +4023,8 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::PaintVertexColors { object, .. }
         | Command::BakeAo { object, .. }
         | Command::BakeNormal { object, .. }
+        | Command::BakeCurvature { object, .. }
+        | Command::BakeThickness { object, .. }
         | Command::Duplicate { object, .. }
         | Command::Boolean { object, .. }
         | Command::Tag { object, .. }

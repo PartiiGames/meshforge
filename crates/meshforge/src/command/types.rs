@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-pub use super::bake_cmd::{BakeInfo, BakeNormalsArg, NormalSpaceArg};
+pub use super::bake_cmd::{BakeInfo, BakeNormalsArg, CurvatureModeArg, NormalSpaceArg};
 pub use super::texture_cmd::{
     AlphaModeArg, FilterArg, GradientArg, GradientKind, ImageInfo, MinFilterArg, TextureMap,
     TextureSlot, WrapArg,
@@ -730,6 +730,84 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bit_depth: Option<u8>,
         /// Bake the meshes with their modifier stacks evaluated (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        apply_modifiers: Option<bool>,
+    },
+    /// Bakes a curvature map (mean curvature: convex light, concave dark)
+    /// into an object's UV set. Not an undo step.
+    BakeCurvature {
+        /// Object to bake.
+        object: String,
+        /// Image name to store (default `<object>_curvature`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image: Option<String>,
+        /// Square size in texels (default 1024).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<u32>,
+        /// Width in texels (default `size`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<u32>,
+        /// Height in texels (default `size`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<u32>,
+        /// `signed` (default), `convexity` or `cavity`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<CurvatureModeArg>,
+        /// Curvature (1 / scene units) to texel scale; 0 = automatic (default).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale: Option<f32>,
+        /// Edge padding in texels (default 16).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        margin: Option<u32>,
+        /// UV set to bake into, 0..=7 (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uv: Option<u32>,
+        /// PNG bits per channel, 8 (default) or 16.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bit_depth: Option<u8>,
+        /// Bake the mesh with its modifier stack evaluated (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        apply_modifiers: Option<bool>,
+    },
+    /// Bakes a thickness map (rays into the object: 1 = at least
+    /// `distance` thick, towards 0 = thin) into its UV set. Not an undo step.
+    BakeThickness {
+        /// Object to bake.
+        object: String,
+        /// Image name to store (default `<object>_thickness`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image: Option<String>,
+        /// Square size in texels (default 1024).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<u32>,
+        /// Width in texels (default `size`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<u32>,
+        /// Height in texels (default `size`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<u32>,
+        /// Rays per texel (default 64).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        samples: Option<u32>,
+        /// Thickness that reads as 1 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        distance: Option<f32>,
+        /// Sampling seed (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u64>,
+        /// Shading normals: `mesh` (default), `smooth` or `flat`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        normals: Option<BakeNormalsArg>,
+        /// Edge padding in texels (default 16).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        margin: Option<u32>,
+        /// UV set to bake into, 0..=7 (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uv: Option<u32>,
+        /// PNG bits per channel, 8 (default) or 16.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bit_depth: Option<u8>,
+        /// Bake the mesh with its modifier stack evaluated (default true).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         apply_modifiers: Option<bool>,
     },
@@ -2531,6 +2609,8 @@ pub const ALL_OPS: &[&str] = &[
     "load_image",
     "bake_ao",
     "bake_normal",
+    "bake_curvature",
+    "bake_thickness",
     "paint_vertex_colors",
     "create_skeleton",
     "auto_weights",
@@ -2614,6 +2694,8 @@ impl Command {
             Command::LoadImage { .. } => "load_image",
             Command::BakeAo { .. } => "bake_ao",
             Command::BakeNormal { .. } => "bake_normal",
+            Command::BakeCurvature { .. } => "bake_curvature",
+            Command::BakeThickness { .. } => "bake_thickness",
             Command::PaintVertexColors { .. } => "paint_vertex_colors",
             Command::CreateSkeleton { .. } => "create_skeleton",
             Command::AutoWeights { .. } => "auto_weights",
@@ -4337,6 +4419,8 @@ pub const FEATURE_GATED_OPS: &[(&str, &str)] = &[
     ("load_font", "ttf"),
     ("bake_ao", "bake"),
     ("bake_normal", "bake"),
+    ("bake_curvature", "bake"),
+    ("bake_thickness", "bake"),
     ("auto_weights", "weights"),
     ("transfer_weights", "weights"),
 ];
@@ -4347,6 +4431,8 @@ const FEATURE_GATED_ON: &[bool] = &[
     cfg!(feature = "uv"),
     cfg!(feature = "decimate"),
     cfg!(feature = "ttf"),
+    cfg!(feature = "bake"),
+    cfg!(feature = "bake"),
     cfg!(feature = "bake"),
     cfg!(feature = "bake"),
     cfg!(feature = "weights"),

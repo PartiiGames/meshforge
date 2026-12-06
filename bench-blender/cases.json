@@ -477,6 +477,28 @@
       "expect": { "verts": 4225, "edges": 8320, "faces": 4096 }
     },
     {
+      "name": "bake_curvature_torus_1k",
+      "status": "active",
+      "phase": "parity",
+      "input": { "generator": "torus_grid", "params": { "n": 512, "m": 128, "major_radius": 1.0, "minor_radius": 0.3 } },
+      "op": "bake_curvature",
+      "op_params": { "size": 1024, "scale": 0.25, "margin": 16 },
+      "max_repeat": 3,
+      "quality": { "analytic_torus_curvature": true },
+      "expect": { "verts": 66177, "edges": 131712, "faces": 65536 }
+    },
+    {
+      "name": "bake_thickness_torus_1k",
+      "status": "active",
+      "phase": "parity",
+      "input": { "generator": "torus_grid", "params": { "n": 512, "m": 128, "major_radius": 1.0, "minor_radius": 0.3 } },
+      "op": "bake_thickness",
+      "op_params": { "size": 1024, "samples": 16, "distance": 0.6, "margin": 16, "seed": 0 },
+      "max_repeat": 3,
+      "quality": { "note": "Blender has no thickness bake; its closest is an AO node with Inside + Only Local baked as EMIT, a different measure (fraction of inward rays blocked within distance, not mean distance): correlation reported, not judged" },
+      "expect": { "verts": 66177, "edges": 131712, "faces": 65536 }
+    },
+    {
       "name": "auto_weights",
       "status": "planned",
       "phase": "M5",

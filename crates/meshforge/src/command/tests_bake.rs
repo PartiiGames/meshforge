@@ -167,3 +167,37 @@ fn bake_normal_rejects_bad_arguments() {
     assert_eq!(e["code"], "unknown_object", "{e}");
     assert!(s.images.is_empty());
 }
+
+#[test]
+fn bake_curvature_and_thickness_of_a_sphere() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"create_primitive","kind":"uv_sphere","name":"ball","radius":1,"segments":64,"rings":32}));
+    let r = ok(&mut s, json!({"op":"bake_curvature","object":"ball","size":64,"scale":0.25,"bit_depth":16,"margin":0}));
+    assert_eq!(r["bake"]["map"], "curvature");
+    assert_eq!(r["bake"]["scale"], 0.25);
+    let (_, _, c, v) = decode_png(&s, "ball_curvature");
+    assert_eq!(c, 1);
+    // H = 1 on a unit sphere: 0.5 + 1 * 0.25 = 0.75 at baked texels.
+    let baked: Vec<f32> = v.into_iter().filter(|&x| x > 0.0).collect();
+    let mut sorted = baked.clone();
+    sorted.sort_by(f32::total_cmp);
+    let med = sorted[sorted.len() / 2];
+    assert!((med - 0.75).abs() < 0.02, "median {med}");
+    let r = ok(&mut s, json!({"op":"bake_curvature","object":"ball","image":"cav","size":32,"mode":"cavity"}));
+    assert!(r["bake"]["scale"].as_f64().unwrap() > 0.0);
+    // A unit sphere's thickness through its centre is 2: with distance 4 the mean is ~0.33..0.5.
+    let r = ok(&mut s, json!({"op":"bake_thickness","object":"ball","size":32,"samples":32,"distance":4}));
+    let m = r["bake"]["mean"].as_f64().unwrap();
+    assert!((0.25..0.55).contains(&m), "mean thickness {m}");
+    for (cmd, field) in [
+        (json!({"op":"bake_curvature","object":"ball","size":8,"scale":-1}), "scale"),
+        (json!({"op":"bake_thickness","object":"ball","size":8,"distance":0}), "distance"),
+        (json!({"op":"bake_thickness","object":"ball","size":8,"samples":0}), "samples"),
+    ] {
+        let e = err(&mut s, cmd.clone());
+        assert_eq!(e["field"], field, "{cmd}: {e}");
+    }
+    // Curvature takes no samples.
+    let e = err(&mut s, json!({"op":"bake_curvature","object":"ball","size":8,"samples":4}));
+    assert_eq!(e["code"], "parse", "{e}");
+}

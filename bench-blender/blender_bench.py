@@ -216,11 +216,29 @@ def gen_terrain(n, size=2.0, amp=0.3, detail=0.0):
     return pos, sizes, corners
 
 
+def gen_torus_grid(n, m, major_radius=1.0, minor_radius=0.3):
+    """(n+1) x (m+1) vertex grid wrapped onto a torus around z, seams open
+    (duplicate vertices); vertex j*(n+1)+i at u = 2 pi i/n, v = 2 pi j/m."""
+    n, m = int(n), int(m)
+    i = np.tile(np.arange(n + 1), m + 1)
+    j = np.repeat(np.arange(m + 1), n + 1)
+    u = 2.0 * np.pi * i / n
+    v = 2.0 * np.pi * j / m
+    rr = major_radius + minor_radius * np.cos(v)
+    pos = np.stack([rr * np.cos(u), rr * np.sin(u), minor_radius * np.sin(v)], axis=1)
+    ii = np.tile(np.arange(n), m)
+    jj = np.repeat(np.arange(m), n)
+    v00 = jj * (n + 1) + ii
+    corners = np.stack([v00, v00 + 1, v00 + 1 + (n + 1), v00 + (n + 1)], axis=1).ravel()
+    return pos, np.full(n * m, 4), corners
+
+
 GENERATORS = {
     "obj_file": gen_obj_file,
     "grid": gen_grid,
     "grid_split": gen_grid_split,
     "terrain": gen_terrain,
+    "torus_grid": gen_torus_grid,
     "cube": gen_cube,
     "uv_sphere": gen_uv_sphere,
     "uv_sphere_pair": gen_boolean_a,
@@ -1815,16 +1833,22 @@ class BakeAO:
         sc.world.light_settings.distance = float(p.get("distance", 1.0))
         sc.render.bake.margin = self.margin
         sc.render.bake.margin_type = "EXTEND"
-        size_m = float(case["input"]["params"].get("size", 2.0))
+        ip = case["input"]["params"]
         me = base.copy()
         uv = me.uv_layers.new(name="UVMap")
         vi = np.zeros(len(me.loops), dtype=np.int32)
         me.loops.foreach_get("vertex_index", vi)
-        co = np.zeros(len(me.vertices) * 3, dtype=np.float32)
-        me.vertices.foreach_get("co", co)
-        co = co.reshape(-1, 3)[vi]
-        # Blender's v is up: v = (y + s/2) / s (meshforge's uv0 has 1 - v).
-        uvs = np.stack([(co[:, 0] + size_m / 2) / size_m, (co[:, 1] + size_m / 2) / size_m], axis=1)
+        if case["input"]["generator"] == "torus_grid":
+            # Grid indices: (i/n, j/m) (meshforge's uv0 has 1 - v).
+            n, m = int(ip["n"]), int(ip["m"])
+            uvs = np.stack([(vi % (n + 1)) / n, (vi // (n + 1)) / m], axis=1)
+        else:
+            size_m = float(ip.get("size", 2.0))
+            co = np.zeros(len(me.vertices) * 3, dtype=np.float32)
+            me.vertices.foreach_get("co", co)
+            co = co.reshape(-1, 3)[vi]
+            # Blender's v is up: v = (y + s/2) / s (meshforge's uv0 has 1 - v).
+            uvs = np.stack([(co[:, 0] + size_m / 2) / size_m, (co[:, 1] + size_m / 2) / size_m], axis=1)
         uv.data.foreach_set("uv", uvs.astype(np.float32).ravel())
         me.polygons.foreach_set("use_smooth", np.ones(len(me.polygons), dtype=bool))
         me.update()
@@ -1836,6 +1860,7 @@ class BakeAO:
         node.image = self.img
         node.select = True
         mat.node_tree.nodes.active = node
+        self.setup_material(mat, case)
         me.materials.append(mat)
         self.extra_objects = self.make_extra_objects(case)
         self.obj = new_object("bake", me)
@@ -1843,6 +1868,9 @@ class BakeAO:
 
     def make_extra_objects(self, case):
         return []
+
+    def setup_material(self, mat, case):
+        pass
 
     def prepare(self, i):
         for o in bpy.context.scene.objects:
@@ -1912,6 +1940,56 @@ class BakeNormal(BakeAO):
                             normal_space=self.space, normal_r="POS_X", normal_g="POS_Y", normal_b="POS_Z")
 
 
+class BakeEmitOf(BakeAO):
+    """Base for maps Blender bakes as EMIT of a shader value."""
+    impl = "bpy.ops.object.bake(type='EMIT') of a shader value, Cycles CPU"
+
+    def __init__(self, base, case):
+        super().__init__(base, case)
+        # One Cycles sample: Pointiness needs no sampling, and the AO node
+        # traces its own `samples` rays.
+        bpy.context.scene.cycles.samples = 1
+
+    def value_socket(self, nt, case):
+        raise NotImplementedError
+
+    def setup_material(self, mat, case):
+        nt = mat.node_tree
+        out = next(n for n in nt.nodes if n.type == "OUTPUT_MATERIAL")
+        em = nt.nodes.new("ShaderNodeEmission")
+        nt.links.new(self.value_socket(nt, case), em.inputs["Color"])
+        nt.links.new(em.outputs["Emission"], out.inputs["Surface"])
+
+    def bake(self):
+        bpy.ops.object.bake(type="EMIT", target="IMAGE_TEXTURES", margin=self.margin,
+                            margin_type="EXTEND", use_clear=True, use_selected_to_active=False)
+
+
+class BakePointiness(BakeEmitOf):
+    """bake_curvature: EMIT bake of the Geometry node's Pointiness (Blender's
+    per-vertex curvature approximation; there is no curvature bake type)."""
+    impl = "bpy.ops.object.bake(type='EMIT') of Geometry.Pointiness, Cycles CPU"
+
+    def value_socket(self, nt, case):
+        return nt.nodes.new("ShaderNodeNewGeometry").outputs["Pointiness"]
+
+
+class BakeAOInside(BakeEmitOf):
+    """bake_thickness: EMIT bake of an Ambient Occlusion node with Inside and
+    Only Local on (samples and distance from op_params), Blender's closest
+    built-in to a thickness map."""
+    impl = "bpy.ops.object.bake(type='EMIT') of AmbientOcclusion(inside, only_local), Cycles CPU"
+
+    def value_socket(self, nt, case):
+        p = case["op_params"]
+        ao = nt.nodes.new("ShaderNodeAmbientOcclusion")
+        ao.inside = True
+        ao.only_local = True
+        ao.samples = int(p.get("samples", 16))
+        ao.inputs["Distance"].default_value = float(p.get("distance", 1.0))
+        return ao.outputs["AO"]
+
+
 OPS = {
     "extrude_faces": {"default": ExtrudeFacesEditMode, "bmesh": ExtrudeFaces},
     "subdivide_cc": {"default": SubdivideCC},
@@ -1939,6 +2017,8 @@ OPS = {
     "gltf_roundtrip": {"default": GltfRoundtrip},
     "bake_ao": {"default": BakeAO},
     "bake_normal": {"default": BakeNormal},
+    "bake_curvature": {"default": BakePointiness},
+    "bake_thickness": {"default": BakeAOInside},
 }
 
 

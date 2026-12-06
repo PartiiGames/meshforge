@@ -1,4 +1,4 @@
-//! AO and normal bakes of small triangle soups with arbitrary (also NaN, degenerate,
+//! AO, normal, thickness and curvature bakes of small triangle soups with arbitrary (also NaN, degenerate,
 //! out-of-range) UVs, normals and positions, and arbitrary options.
 //! Checks on success: every texel value is in [0, 1], baked texels are
 //! exactly those with mask MASK_BAKED, margin texels are within `margin`
@@ -9,7 +9,10 @@ mod common;
 
 use common::Bytes;
 use libfuzzer_sys::fuzz_target;
-use meshforge::bake::{bake_ao, bake_normal, AoOptions, BakeSurface, NormalOptions, NormalSpace, MASK_EMPTY};
+use meshforge::bake::{
+    bake_ao, bake_normal, bake_thickness, bake_vertex_curvature, AoOptions, BakeSurface, CurvatureMode,
+    NormalOptions, NormalSpace, ThicknessOptions, MASK_EMPTY,
+};
 
 fuzz_target!(|data: &[u8]| {
     let mut b = Bytes::new(data);
@@ -55,6 +58,23 @@ fuzz_target!(|data: &[u8]| {
         assert!(r.height.data.iter().all(|v| v.is_finite()), "height not finite");
         assert!(r.misses <= r.normal.baked_texels());
         assert_eq!(bake_normal(&s, &[&high], &nopts).unwrap(), r, "normal bake is deterministic");
+    }
+    let topts = ThicknessOptions {
+        width: opts.width,
+        height: opts.height,
+        samples: opts.samples,
+        distance: opts.distance,
+        seed: opts.seed,
+        margin: opts.margin,
+    };
+    if let Ok(t) = bake_thickness(&s, &topts) {
+        assert!(t.data.iter().all(|v| (0.0..=1.0).contains(v)), "thickness out of range");
+    }
+    let values: Vec<f32> = (0..s.positions.len()).map(|_| b.f32_in(-10.0, 10.0)).collect();
+    let mode = [CurvatureMode::Signed, CurvatureMode::Convexity, CurvatureMode::Cavity][b.below(3)];
+    if let Ok((c, scale)) = bake_vertex_curvature(&s, &values, opts.width, opts.height, mode, b.f32_in(-1.0, 2.0), opts.margin) {
+        assert!(scale.is_finite() && scale > 0.0, "scale {scale}");
+        assert!(c.data.iter().all(|v| (0.0..=1.0).contains(v)), "curvature out of range");
     }
     let Ok(img) = bake_ao(&s, &[], &opts) else {
         return;

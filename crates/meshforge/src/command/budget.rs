@@ -680,7 +680,10 @@ impl Session {
             Command::LoadImage { .. } | Command::PaintVertexColors { .. } => None,
             // A bake writes images, never faces; its work is bounded by
             // MAX_BAKE_RAYS (bake_cmd.rs).
-            Command::BakeAo { .. } | Command::BakeNormal { .. } => None,
+            Command::BakeAo { .. }
+            | Command::BakeNormal { .. }
+            | Command::BakeCurvature { .. }
+            | Command::BakeThickness { .. } => None,
             // Skeletons and skin weights never add faces; their work is
             // bounded by `check_weights_work` (rig_cmd.rs) instead.
             Command::CreateSkeleton { .. }

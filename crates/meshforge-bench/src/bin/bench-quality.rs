@@ -1037,6 +1037,8 @@ fn checked_for(op: &str) -> &'static str {
             "both .glb read back: positions, normals, triangles vs input; meshforge import; size"
         }
         "decimate" => "each result vs input (Hausdorff, normals); ours vs Blender",
+        "bake_curvature" => "Pearson correlation of each side's map with the torus's analytic mean curvature inside the UV coverage",
+        "bake_thickness" => "Pearson correlation of ours with Blender's AO-inside map (different measures; reported)",
         "bake_normal" => "angle between ours and Blender's normals inside the UV coverage (mean, p95, max); object space: both vs the analytic terrain normal",
         "bake_ao" => "PSNR/SSIM inside the UV coverage (margin excluded): ours vs Blender, and both vs a converged high-sample reference",
         "boolean" => "Hausdorff, normals, closed/manifold, volume",
@@ -1088,6 +1090,9 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
     }
     if op == "bake_normal" {
         return normal_case(case, &bdir, &mdir);
+    }
+    if op == "bake_curvature" || op == "bake_thickness" {
+        return scalar_map_case(case, &bdir, &mdir);
     }
     let bpath = bdir.join(format!("{name}.mfbq"));
     let mpath = mdir.join(format!("{name}.mfbq"));
@@ -2168,6 +2173,69 @@ fn normal_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value, String> 
             verdict = "within tolerance".into();
             notes.push("ours differs from Blender but is no farther from the analytic normal".into());
         }
+    }
+    Ok(json!({
+        "name": name, "op": op, "status": "ok", "checked": checked_for(op),
+        "summary": summary, "verdict": verdict, "notes": notes, "metrics": metrics,
+    }))
+}
+
+fn pearson(a: &[f64], b: &[f64]) -> f64 {
+    let n = a.len().max(1) as f64;
+    let (ma, mb) = (a.iter().sum::<f64>() / n, b.iter().sum::<f64>() / n);
+    let (mut sab, mut saa, mut sbb) = (0.0, 0.0, 0.0);
+    for (x, y) in a.iter().zip(b) {
+        sab += (x - ma) * (y - mb);
+        saa += (x - ma) * (x - ma);
+        sbb += (y - mb) * (y - mb);
+    }
+    sab / (saa * sbb).sqrt().max(1e-300)
+}
+
+fn scalar_map_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value, String> {
+    let name = case["name"].as_str().unwrap_or("?");
+    let op = case["op"].as_str().unwrap_or("?");
+    let bp = bdir.join(format!("{name}.f32"));
+    let mp = mdir.join(format!("{name}.f32"));
+    for p in [&bp, &mp] {
+        if !p.exists() {
+            return Ok(json!({ "name": name, "op": op, "status": "missing",
+                              "error": format!("{} not found", p.display()) }));
+        }
+    }
+    let (b, m) = (load_raw(&bp)?, load_raw(&mp)?);
+    if (b.w, b.h, b.c) != (m.w, m.h, m.c) || m.c != 1 {
+        return Err(format!("{name}: image sizes or channels differ"));
+    }
+    let mask = inner_mask(&m);
+    let idx: Vec<usize> = (0..m.w * m.h).filter(|&i| mask[i]).collect();
+    let mv: Vec<f64> = idx.iter().map(|&i| m.data[i] as f64).collect();
+    let bv: Vec<f64> = idx.iter().map(|&i| b.data[i] as f64).collect();
+    let corr_mb = pearson(&mv, &bv);
+    let mut metrics = json!({ "texels": idx.len(), "corr_meshforge_blender": r6(corr_mb) });
+    let mut summary = format!("corr(ours, Blender) {corr_mb:.4}");
+    let mut notes = vec!["mask: texels whose centre and 4 neighbours lie in a UV triangle".to_string()];
+    let mut verdict = "unjudged (reported)".to_string();
+    if case["quality"]["analytic_torus_curvature"].as_bool() == Some(true) {
+        let p = &case["input"]["params"];
+        let (big_r, r) = (p["major_radius"].as_f64().unwrap_or(1.0), p["minor_radius"].as_f64().unwrap_or(0.3));
+        // Texel row y samples glTF v = (y + 0.5) / h = 1 - j/m: tube angle 2π (1 − v).
+        let hv: Vec<f64> = idx
+            .iter()
+            .map(|&i| {
+                let v = ((i / m.w) as f64 + 0.5) / m.h as f64;
+                let a = std::f64::consts::TAU * (1.0 - v);
+                (big_r + 2.0 * r * a.cos()) / (2.0 * r * (big_r + r * a.cos()))
+            })
+            .collect();
+        let (cm, cb) = (pearson(&mv, &hv), pearson(&bv, &hv));
+        metrics["corr_vs_analytic"] = json!({ "meshforge": r6(cm), "blender": r6(cb) });
+        summary += &format!(" · corr vs analytic mean curvature {cm:.4} / {cb:.4} (ours / Blender)");
+        verdict = if cm >= cb { "within tolerance" } else { "differs" }.to_string();
+        notes.push("judged by correlation with the analytic mean curvature (Blender's Pointiness is not linear in curvature, so values are not compared directly)".into());
+    }
+    if let Some(n) = case["quality"]["note"].as_str() {
+        notes.push(n.to_string());
     }
     Ok(json!({
         "name": name, "op": op, "status": "ok", "checked": checked_for(op),

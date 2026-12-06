@@ -38,7 +38,7 @@ pub enum NormalSpaceArg {
 /// What a bake produced.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct BakeInfo {
-    /// Map kind (`ao`, `normal`).
+    /// Map kind (`ao`, `normal`, `curvature`, `thickness`).
     pub map: String,
     /// Image width, texels.
     pub width: u32,
@@ -52,7 +52,7 @@ pub struct BakeInfo {
     pub margin_texels: usize,
     /// `baked_texels` / all texels.
     pub coverage: f32,
-    /// AO: mean value over the baked texels (1 = open).
+    /// AO / thickness: mean value over the baked texels.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mean: Option<f32>,
     /// Triangles traced against (the object's and the occluders' for AO,
@@ -69,6 +69,9 @@ pub struct BakeInfo {
     /// (`0.5 ± h / (2 · height_range)`), scene units.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub height_range: Option<f32>,
+    /// Curvature: the scale used (`0.5 + H · scale`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f32>,
 }
 
 #[cfg(feature = "bake")]
@@ -109,6 +112,19 @@ pub(super) struct BakeNormalArgs {
     pub max_distance: Option<f32>,
     pub height_image: Option<String>,
     pub height_range: Option<f32>,
+}
+
+/// Curvature map mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CurvatureModeArg {
+    /// 0.5 = flat, lighter = convex, darker = concave.
+    #[default]
+    Signed,
+    /// Convex parts only (edges, ridges bright).
+    Convexity,
+    /// Concave parts only (crevices bright).
+    Cavity,
 }
 
 /// Checked common arguments.
@@ -297,6 +313,7 @@ impl Session {
                 misses: None,
                 height_image: None,
                 height_range: None,
+                scale: None,
             }),
             warnings,
             ..Default::default()
@@ -437,6 +454,122 @@ impl Session {
                 misses: Some(r.misses),
                 height_image,
                 height_range,
+                scale: None,
+            }),
+            warnings,
+            ..Default::default()
+        })
+    }
+
+    pub(super) fn bake_curvature(
+        &mut self,
+        c: BakeCommon,
+        mode: Option<CurvatureModeArg>,
+        scale: Option<f32>,
+    ) -> Result<CommandResult, CommandError> {
+        use crate::bake::{bake_vertex_curvature, vertex_mean_curvature, BakeError, BakeSurface, CurvatureMode};
+        let ck = self.bake_common(&c, 1, 1, "curvature")?;
+        let scale = scale.unwrap_or(0.0);
+        if !(scale.is_finite() && scale >= 0.0) {
+            return Err(CommandError::invalid_with(
+                "scale",
+                format!("must be finite and >= 0, got {scale}"),
+                ">= 0 (0 = automatic)",
+                "",
+            ));
+        }
+        let mesh = self.bake_mesh(ck.idx, c.apply_modifiers.unwrap_or(true));
+        let h = vertex_mean_curvature(&mesh);
+        let layer = crate::attr::uv_name(c.uv.unwrap_or(0) as usize);
+        let (_, src) = BakeSurface::from_mesh_with_sources(&mesh, &layer, normal_mode(c.normals))
+            .map_err(|e| CommandError::invalid("object", e.to_string()))?;
+        let values: Vec<f32> = src.iter().map(|&v| h[v as usize]).collect();
+        let mode = match mode.unwrap_or_default() {
+            CurvatureModeArg::Signed => CurvatureMode::Signed,
+            CurvatureModeArg::Convexity => CurvatureMode::Convexity,
+            CurvatureModeArg::Cavity => CurvatureMode::Cavity,
+        };
+        let (img, used) = bake_vertex_curvature(&ck.surface, &values, ck.width, ck.height, mode, scale, c.margin.unwrap_or(16))
+            .map_err(|e| match e {
+                BakeError::Invalid(k, r) => CommandError::invalid(k, r),
+                e => CommandError::invalid("object", e.to_string()),
+            })?;
+        let baked = img.baked_texels();
+        let mut warnings = coverage_warning(baked, c.uv.unwrap_or(0));
+        let (info, w2) = self.store_generated_image(&ck.name, img.to_png(ck.depth), ck.width, ck.height)?;
+        warnings.extend(w2);
+        Ok(CommandResult {
+            op: "bake_curvature".into(),
+            object: Some(c.object.clone()),
+            image: Some(info),
+            bake: Some(BakeInfo {
+                map: "curvature".into(),
+                width: ck.width,
+                height: ck.height,
+                samples: 1,
+                baked_texels: baked,
+                margin_texels: img.margin_texels(),
+                coverage: baked as f32 / (ck.width as f32 * ck.height as f32),
+                mean: None,
+                occluder_triangles: ck.surface.tris.len(),
+                misses: None,
+                height_image: None,
+                height_range: None,
+                scale: Some(used),
+            }),
+            warnings,
+            ..Default::default()
+        })
+    }
+
+    pub(super) fn bake_thickness(&mut self, c: BakeCommon, distance: Option<f32>) -> Result<CommandResult, CommandError> {
+        use crate::bake::{bake_thickness, BakeError, ThicknessOptions, MASK_BAKED, MAX_BAKE_SAMPLES};
+        let ck = self.bake_common(&c, 64, MAX_BAKE_SAMPLES, "thickness")?;
+        let distance = distance.unwrap_or(1.0);
+        if !(distance.is_finite() && distance > 0.0 && distance <= crate::MAX_COORDINATE) {
+            return Err(CommandError::invalid_with(
+                "distance",
+                format!("must be finite, > 0 and <= {:e}, got {distance}", crate::MAX_COORDINATE),
+                "> 0 (scene units)",
+                "the thickness that should read as fully thick (white)",
+            ));
+        }
+        let opts = ThicknessOptions {
+            width: ck.width,
+            height: ck.height,
+            samples: ck.samples,
+            distance,
+            seed: c.seed.unwrap_or(0),
+            margin: c.margin.unwrap_or(16),
+        };
+        let img = bake_thickness(&ck.surface, &opts).map_err(|e| match e {
+            BakeError::Invalid(k, r) => CommandError::invalid(k, r),
+            e => CommandError::invalid("object", e.to_string()),
+        })?;
+        let baked = img.baked_texels();
+        let mean = img.data.iter().zip(&img.mask).filter(|(_, &m)| m == MASK_BAKED).map(|(&v, _)| v as f64).sum::<f64>()
+            / baked.max(1) as f64;
+        let mut warnings = coverage_warning(baked, c.uv.unwrap_or(0));
+        let (info, w2) = self.store_generated_image(&ck.name, img.to_png(ck.depth), ck.width, ck.height)?;
+        warnings.extend(w2);
+        Ok(CommandResult {
+            op: "bake_thickness".into(),
+            object: Some(c.object.clone()),
+            image: Some(info),
+            bake: Some(BakeInfo {
+                map: "thickness".into(),
+                width: ck.width,
+                height: ck.height,
+                samples: ck.samples,
+                baked_texels: baked,
+                margin_texels: img.margin_texels(),
+                coverage: baked as f32 / (ck.width as f32 * ck.height as f32),
+                mean: Some(mean as f32),
+                occluder_triangles: ck.surface.tris.len(),
+                misses: None,
+                height_image: None,
+                height_range: None,
+                scale: None,
             }),
             warnings,
             ..Default::default()

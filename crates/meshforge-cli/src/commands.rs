@@ -212,6 +212,8 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
             "load_image",
             "bake_ao",
             "bake_normal",
+            "bake_curvature",
+            "bake_thickness",
             "paint_vertex_colors",
             "tag",
             "untag",

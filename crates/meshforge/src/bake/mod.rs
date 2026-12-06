@@ -22,6 +22,7 @@
 //! convention `uv0` uses, so the PNG lines up with the exported model.
 
 mod ao;
+mod curvature;
 mod normal;
 pub(crate) mod tangent;
 pub mod dilate;
@@ -31,6 +32,7 @@ pub(crate) mod raster;
 pub(crate) mod sample;
 
 pub use ao::{bake_ao, AoOptions};
+pub use curvature::{bake_thickness, bake_vertex_curvature, vertex_mean_curvature, CurvatureMode, ThicknessOptions};
 pub use normal::{bake_normal, NormalBake, NormalOptions, NormalSpace};
 pub use dilate::{dilate, MASK_BAKED, MASK_EMPTY, MASK_MARGIN};
 pub use metrics::{psnr_masked, ssim_masked};
@@ -93,6 +95,16 @@ impl BakeSurface {
     /// layer, else its vertex `normal` layer, else smooth), as an export
     /// would shade it; `Some(mode)` computes them with [`crate::ops::corner_normals`].
     pub fn from_mesh(mesh: &Mesh, uv_layer: &str, normals: Option<NormalMode>) -> Result<Self, BakeError> {
+        Self::from_mesh_with_sources(mesh, uv_layer, normals).map(|(s, _)| s)
+    }
+
+    /// [`BakeSurface::from_mesh`], plus the mesh vertex slot of every
+    /// surface vertex (to carry per-vertex values such as curvature).
+    pub fn from_mesh_with_sources(
+        mesh: &Mesh,
+        uv_layer: &str,
+        normals: Option<NormalMode>,
+    ) -> Result<(Self, Vec<u32>), BakeError> {
         let uv = mesh
             .attr(AttrDomain::Corner, uv_layer)
             .filter(|a| a.as_vec2().is_some())
@@ -131,7 +143,7 @@ impl BakeSurface {
         if s.tris.is_empty() {
             return Err(BakeError::Empty);
         }
-        Ok(s)
+        Ok((s, flat.vert_src))
     }
 }
 

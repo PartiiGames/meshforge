@@ -166,6 +166,15 @@ For game code written against rc.1, the short upgrade guide is
   `hair_set_attributes` now blends (a strand of strength w moves w of the
   way), so a vertex group is a painted width or melanin map. New schema
   types `number[]` and `surface_point[]` (JSON Schema, GBNF, d.ts).
+- **Curvature and thickness bakes** (`bake_curvature`, `bake_thickness`;
+  `bake::vertex_mean_curvature`, `bake_vertex_curvature`,
+  `bake_thickness`): mean curvature per vertex (cotangent Laplacian, mixed
+  Voronoi areas) baked signed (0.5 flat, like Blender's Pointiness),
+  convexity or cavity, automatic or given scale; thickness from
+  cosine-weighted rays into the surface (mean capped distance). Bench rows
+  `bake_curvature_torus_1k` (judged by correlation with the torus's
+  analytic mean curvature, against Blender's Pointiness EMIT bake) and
+  `bake_thickness_torus_1k` (against an AO-inside EMIT bake, reported).
 - **Normal and height bake, high to low** (`bake_normal` command,
   `bake::bake_normal`): normals of detailed source objects onto an object's
   UV set, tangent space (MikkTSpace as glTF and Blender read it, green up;

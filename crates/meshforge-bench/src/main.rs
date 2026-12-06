@@ -433,6 +433,17 @@ fn gen_input(input: &Value) -> Result<Input, String> {
             }
             Ok(g)
         }
+        "torus_grid" => {
+            // Built by the bake module (same vertex order); returned as polygons.
+            let m = bake::torus_grid(u(&p, "n")?, u(&p, "m")?, f(&p, "major_radius", 1.0), f(&p, "minor_radius", 0.3))?;
+            let mut g = Input::new();
+            g.pos = m.positions().to_vec();
+            for fc in m.faces() {
+                let c: Vec<u32> = m.face_vertices(fc).map(|v| v.index() as u32).collect();
+                g.face(&c);
+            }
+            Ok(g)
+        }
         "grid_split" => Ok(gen_grid_split(u(&p, "n")?, f(&p, "size", 2.0), center(&p))),
         "cube" => gen_cube(u(&p, "n").unwrap_or(1), f(&p, "size", 2.0)),
         "uv_sphere" => Ok(gen_uv_sphere(
@@ -679,6 +690,30 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
                     let img = r?;
                     let extra = bake::image_extra(&img, &p2);
                     Ok((t, m, extra))
+                }),
+            ))
+        }
+        "bake_curvature" => {
+            let (p2, inp) = (p.clone(), input.clone());
+            Ok((
+                "meshforge::bake::vertex_mean_curvature (cotangent Laplacian, mixed areas) + bake_vertex_curvature (signed, interpolated, extend margin)".into(),
+                Box::new(move |mut m| {
+                    let (t, r) = timed(|| bake::run_curvature(&mut m, &p2, &inp));
+                    let (img, scale) = r?;
+                    let mut extra = bake::image_extra(&img, &p2);
+                    extra["scale"] = json!(scale);
+                    Ok((t, m, extra))
+                }),
+            ))
+        }
+        "bake_thickness" => {
+            let (p2, inp) = (p.clone(), input.clone());
+            Ok((
+                "meshforge::bake::bake_thickness (cosine-weighted rays into the surface, mean capped hit distance; BVH build included)".into(),
+                Box::new(move |mut m| {
+                    let (t, r) = timed(|| bake::run_thickness(&mut m, &p2, &inp));
+                    let img = r?;
+                    Ok((t, m, bake::image_extra(&img, &p2)))
                 }),
             ))
         }
@@ -1147,6 +1182,17 @@ fn dump_case(
         if img.baked_texels() as u64 != extra["baked_texels"].as_u64().unwrap_or(0) {
             return Err("bake_ao: re-bake differs from the timed bake".into());
         }
+        std::fs::write(dir.join(format!("{name}.png")), img.to_png(16)).map_err(io)?;
+        bake::write_raw(&dir.join(format!("{name}.f32")), &img).map_err(io)?;
+    }
+    if op == "bake_curvature" || op == "bake_thickness" {
+        let mut m = base.clone();
+        let p = case.get("op_params").cloned().unwrap_or(json!({}));
+        let img = if op == "bake_curvature" {
+            bake::run_curvature(&mut m, &p, &case["input"])?.0
+        } else {
+            bake::run_thickness(&mut m, &p, &case["input"])?
+        };
         std::fs::write(dir.join(format!("{name}.png")), img.to_png(16)).map_err(io)?;
         bake::write_raw(&dir.join(format!("{name}.f32")), &img).map_err(io)?;
     }
