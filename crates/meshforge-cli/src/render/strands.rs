@@ -1370,8 +1370,13 @@ fn dome() -> Vec<Vec3> {
 pub struct Stats {
     /// Hair coverage per pixel (0..255, linear), `width * height`.
     pub alpha: Vec<u8>,
+    // Read by hair-look's run report (experimental) and the tests; preview
+    // in a lean build uses only `alpha`.
+    #[cfg_attr(not(feature = "experimental"), allow(dead_code))]
     pub segments: usize,
+    #[cfg_attr(not(feature = "experimental"), allow(dead_code))]
     pub strands: usize,
+    #[cfg_attr(not(feature = "experimental"), allow(dead_code))]
     pub raster_ms: f64,
 }
 
@@ -1389,7 +1394,8 @@ pub struct Prepared<'a> {
     /// Index of each dome map's antipodal map.
     dome_anti: Vec<usize>,
     half: f32,
-    /// Time to build the maps, ms.
+    /// Time to build the maps, ms (hair-look's report; unused by preview).
+    #[cfg_attr(not(feature = "experimental"), allow(dead_code))]
     pub shadow_ms: f64,
 }
 
