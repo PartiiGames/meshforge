@@ -20,9 +20,9 @@ CLI details: [docs/cli.md](docs/cli.md).
 
 1. **Know the commands.** "Common ops" below covers a typical prop with
    exact field names. For anything else, `meshforge ops OP1 OP2` prints
-   one line of fields, types and defaults per op plus an example;
-   `meshforge ops OP` the full detail; plain `meshforge ops` an index of every
-   op. Use the field names exactly: unknown fields are errors, never silently
+   each op short (a few hundred bytes): summary, fields with types and
+   defaults, an example; `--long` the full detail; plain `meshforge ops` an
+   index of every op. Use the field names exactly: unknown fields are errors, never silently
    ignored.
 2. **Make or load an object.** `create_primitive` (cube, grid, uv_sphere,
    cylinder, cone, torus, capsule), or `--in file.glb` / `import_gltf`.
@@ -60,7 +60,7 @@ voids old ids, so select again.
 
 ## Common ops
 
-`?` optional, `=` default. Everything else: `meshforge ops OP --sig`.
+`?` optional, `=` default. Everything else: `meshforge ops OP` (short).
 
 | op | fields |
 |---|---|

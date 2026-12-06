@@ -6,7 +6,8 @@ description: Build, edit, rig and preview 3D meshes (game props, glTF assets) wi
 # meshforge
 
 JSON-command modelling kernel driven by a CLI session. More: AGENTS.md;
-any op's fields: `meshforge ops OP` (unknown fields are errors).
+any op's fields: `meshforge ops OP [OP...]`, short (fields, defaults, an
+example; unknown fields are errors).
 
 ## Loop
 

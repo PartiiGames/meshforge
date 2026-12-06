@@ -16,7 +16,7 @@ cargo install meshforge-cli                       # installs the `meshforge` bin
 meshforge apply -e '[{"op":"create_primitive","kind":"cube","name":"crate"},{"op":"bevel","object":"crate","select":{"sharper_than_deg":30},"width":0.05,"segments":3}]' -o crate.glb
 meshforge preview crate.glb -o crate.png          # 4-view PNG: look before you ship
 meshforge info crate.glb --text                   # counts, bounding box, materials
-meshforge ops --text                              # every op name; meshforge ops OP [OP...] --sig: fields and defaults
+meshforge ops --text                              # every op name; meshforge ops OP [OP...]: fields and defaults, short
 ```
 <!-- quickstart:end -->
 
@@ -55,7 +55,7 @@ Next: the [CLI guide](docs/cli.md) (a worked chair, session files, previews), th
 | Decimate | quadric edge collapse with UV seams, normals, colours and skin weights carried across |
 | Files | glTF 2.0 import and export (.glb, .gltf), STL import (binary, ASCII) and export (binary), OBJ import, `EXT_meshopt_compression` decoding |
 | Rigging | `create_skeleton`, `auto_weights` (local by default: weights stay near their bone; `profile:"hlab"` for the 0.3 behaviour), `transfer_weights` and `pose` (bend a rigged object; preview `--pose`, `--skeleton`, `--weights`) as JSON commands (native and wasm); `auto_weights` (bone heat; `AutoWeightsOptions::for_correctives_runtime()` for runtimes that apply corrective shapes), `transfer_weights` (robust weight inpainting) |
-| CLI | `apply`, session files, `preview` (4-view PNG; `--style beauty` for showing a model), `info`, `validate`, `ops` (an index; `ops NAME... --sig` for signatures, `--all` for everything; also as JSON Schema or a GBNF grammar: `--format json-schema\|gbnf`), `weights`, `transfer` |
+| CLI | `apply`, session files, `preview` (4-view PNG; `--style beauty` for showing a model), `info`, `validate`, `ops` (an index; `ops NAME...` short: fields, defaults, an example; `--long` in full, `--all` for everything; also as JSON Schema or a GBNF grammar: `--format json-schema\|gbnf`), `weights`, `transfer` |
 | wasm | `meshforge-wasm` (wasm-bindgen) and the ES-module runtime in `web/runtime/` |
 
 **Experimental** (may change without a major version): the `face` and `hair` cargo features of the `meshforge` crate (face refinement, hair cards and their metrics), the hidden `meshforge face-corner-metrics` and `hair-*` subcommands (cargo feature `experimental` of `meshforge-cli`, on by default), and garment fitting. They are not part of the stable API.
@@ -99,7 +99,7 @@ Machines: z13flow is an AMD Ryzen AI Max+ 395, luzz an x86_64 Linux farm node; 4
 
 meshforge is designed to be driven by a model in a loop. Read [AGENTS.md](AGENTS.md) (or [SKILL.md](SKILL.md) as a drop-in skill, and [llms.txt](llms.txt) for the doc index). In short:
 
-1. **Discover**: SKILL.md's "Common ops" covers a typical prop; `meshforge ops` lists every op, `meshforge ops OP1 OP2` gives their fields, types and defaults in one line each, and `meshforge ops --all` the whole schema as JSON (`command::schema::ops_schema()` in Rust, `meshforge.schema()` in JS). Do not guess field names; unknown fields are errors.
+1. **Discover**: SKILL.md's "Common ops" covers a typical prop; `meshforge ops` lists every op, `meshforge ops OP1 OP2` gives their fields, types and defaults short (`--long`: in full), and `meshforge ops --all` the whole schema as JSON (`command::schema::ops_schema()` in Rust, `meshforge.schema()` in JS). Do not guess field names; unknown fields are errors.
 2. **Act** in small batches: one JSON command or an array, kept in a session file (`--session crate.mfs`) between calls. Select by direction (`{"faces_facing":[0,1,0]}`) or box instead of tracking ids.
 3. **Read the reply**: `ok`, `counts`, `stats.bbox`, `selection`, `warnings`. A failed command changes nothing and returns `error.code`, `error.message` and a `hint` that says what to do next.
 4. **Look**: `meshforge preview` renders four views to one PNG; back faces are hatched magenta so inside-out parts stand out, and the reply counts them.

@@ -253,7 +253,7 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
 ];
 
 /// The usage line of the index.
-const INDEX_USAGE: &str = "meshforge ops OP: one op in full (fields, defaults, ranges, examples); ops OP1 OP2 ...: several, as signatures (one line of fields per op; --long: in full); --sig: signatures; --all: the whole API (JSON); --format json-schema|gbnf: generated grammars";
+const INDEX_USAGE: &str = "meshforge ops OP [OP...]: short (summary, fields with types and defaults, an example; a few hundred bytes each); --long: in full (every field's doc, errors, reply); --sig: signatures only (alone: every op); --all: the whole API (JSON); --format json-schema|gbnf: generated grammars";
 
 /// `(group, ops)` for every op in [`ALL_OPS`], in [`INDEX_GROUPS`] order;
 /// ops no group names come last under "other".
@@ -368,6 +368,82 @@ fn signature(spec: &schema::OpSpec) -> (Value, String) {
     (j, t)
 }
 
+/// Fields whose default depends on another field (no plain default, a
+/// doc that names defaults, such as create_primitive's `radius` per
+/// `kind`): `(name, doc)`, so the short entry still says what an omitted
+/// field becomes.
+fn case_defaults(spec: &schema::OpSpec) -> Vec<(&'static str, &'static str)> {
+    spec.fields
+        .iter()
+        .filter(|f| f.default.is_none() && f.doc.contains("(default "))
+        .map(|f| (f.name, f.doc))
+        .collect()
+}
+
+/// One op in short form (the default of `meshforge ops OP...`): its
+/// summary, the signature (fields, types, defaults), defaults that depend
+/// on another field, the selector keys when it takes one, and an example.
+/// `--long` gives the full entry.
+fn short(spec: &schema::OpSpec) -> (Value, String) {
+    let (mut j, sig_text) = signature(spec);
+    let mut lines = sig_text.lines();
+    let first = lines.next().unwrap_or("");
+    let sig = first
+        .strip_prefix(spec.op)
+        .and_then(|r| r.strip_prefix(": "))
+        .unwrap_or(first);
+    let mut t = format!(
+        "{}: {}
+  fields: {sig}
+",
+        spec.op, spec.summary
+    );
+    j["summary"] = json!(spec.summary);
+    let cases = case_defaults(spec);
+    if !cases.is_empty() {
+        let mut m = serde_json::Map::new();
+        for (name, doc) in &cases {
+            t.push_str(&format!(
+                "  {name}: {doc}
+"
+            ));
+            m.insert((*name).to_string(), json!(doc));
+        }
+        j["defaults"] = Value::Object(m);
+    }
+    for l in lines {
+        t.push_str(l);
+        t.push('\n');
+    }
+    // Key order for JSON readers: op, summary, sig, defaults, example, ...
+    let mut o = serde_json::Map::new();
+    for k in [
+        "op",
+        "summary",
+        "sig",
+        "defaults",
+        "example",
+        "selector",
+        "edge_selector",
+    ] {
+        if let Some(v) = j.get(k) {
+            o.insert(k.to_string(), v.clone());
+        }
+    }
+    (Value::Object(o), t)
+}
+
+/// How `meshforge ops OP...` shows each op.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Detail {
+    /// Summary, signature, case defaults, example (the default).
+    Short,
+    /// The signature and example only (`--sig`).
+    Sig,
+    /// The full entry: every field's doc, prose, errors (`--long`).
+    Long,
+}
+
 /// The canonical name of `name` (an op or one of its aliases), or a usage
 /// error that suggests the nearest ops.
 fn resolve(name: &str) -> CliResult<&'static str> {
@@ -395,49 +471,62 @@ fn unknown_op(name: &str) -> CliError {
     CliError::usage(format!("unknown op '{name}'")).hint(h)
 }
 
-/// `meshforge ops [OP...] [--sig] [--all]` (JSON format).
-pub fn commands(names: &[String], sig: bool, all: bool) -> CliResult<Out> {
+/// `meshforge ops [OP...] [--sig|--long] [--all]` (JSON format). Named ops
+/// show short (summary, signature, example) unless `detail` says
+/// otherwise; `--sig` without names lists every op's signature.
+pub fn commands(names: &[String], detail: Detail, all: bool) -> CliResult<Out> {
     let ops: Vec<&'static str> = names.iter().map(|n| resolve(n)).collect::<CliResult<_>>()?;
-    if sig {
-        let list: Vec<&str> = if ops.is_empty() {
-            ALL_OPS.to_vec()
-        } else {
-            ops
-        };
-        let (mut js, mut t) = (Vec::new(), String::new());
-        for o in list {
-            let Some(spec) = schema::op_spec(o) else {
-                continue;
-            };
-            let (j, s) = signature(spec);
-            js.push(j);
-            t.push_str(&s);
-        }
-        t.push_str(
-            "Fields: name?: optional, = default. Full detail: meshforge ops OP (several: --long)\n",
-        );
-        return Ok(Out {
-            json: json!({"signatures": js}),
-            text: t,
-        });
-    }
-    match ops.as_slice() {
-        [] if all => Ok(full_listing()),
-        [] => Ok(index()),
-        [one] => Ok(op_detail(one)),
-        many => {
-            let outs: Vec<Out> = many.iter().map(|o| op_detail(o)).collect();
-            let text = outs
-                .iter()
-                .map(|o| o.text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
-            Ok(Out {
-                json: json!({"commands": outs.into_iter().map(|o| o.json).collect::<Vec<_>>()}),
-                text,
+    let list: Vec<&str> = match (ops.is_empty(), detail) {
+        (true, Detail::Sig) => ALL_OPS.to_vec(),
+        (true, _) if all => return Ok(full_listing()),
+        (true, _) => return Ok(index()),
+        (false, Detail::Long) => {
+            return Ok(match ops.as_slice() {
+                [one] => op_detail(one),
+                many => {
+                    let outs: Vec<Out> = many.iter().map(|o| op_detail(o)).collect();
+                    let text = outs
+                        .iter()
+                        .map(|o| o.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    Out {
+                        json: json!({"commands": outs.into_iter().map(|o| o.json).collect::<Vec<_>>()}),
+                        text,
+                    }
+                }
             })
         }
+        (false, _) => ops,
+    };
+    let (mut js, mut t) = (Vec::new(), String::new());
+    for o in &list {
+        let Some(spec) = schema::op_spec(o) else {
+            // No schema entry (the core's tests forbid this): the full entry.
+            let d = op_detail(o);
+            js.push(d.json);
+            t.push_str(&d.text);
+            continue;
+        };
+        let (j, s) = if detail == Detail::Sig {
+            signature(spec)
+        } else {
+            short(spec)
+        };
+        js.push(j);
+        t.push_str(&s);
     }
+    let more = match list.as_slice() {
+        [one] => format!("meshforge ops {one} --long: every field's doc, errors, reply"),
+        _ => "meshforge ops OP --long: every field's doc, errors, reply".to_string(),
+    };
+    t.push_str(&format!(
+        "Fields: name?: optional, = default. More: {more}\n"
+    ));
+    Ok(Out {
+        json: json!({"signatures": js, "more": more}),
+        text: t,
+    })
 }
 
 /// One op in full: typed fields with docs, selector keys, the docs'
@@ -517,7 +606,7 @@ fn full_listing() -> Out {
         ));
     }
     t.push_str(
-        "\nDetails: meshforge ops OP [OP...]; one line per op: meshforge ops --sig; machine-readable: meshforge ops --all\n",
+        "\nDetails: meshforge ops OP [OP...] (short; --long: in full); one line per op: meshforge ops --sig; machine-readable: meshforge ops --all\n",
     );
     Out { json: j, text: t }
 }

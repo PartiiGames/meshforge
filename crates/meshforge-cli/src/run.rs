@@ -958,20 +958,54 @@ fn api_failure(reply: Value, cmds: &Value, lone: bool, ctx: &HintCtx, full: bool
 /// Brief replies on stdout carry only what an agent reads: an empty
 /// `results` list (every line was an echo) is dropped, and an object
 /// summary leaves out `boundary_loops` when it is 0 (closed): only open
-/// objects list it. `--full` keeps everything; the library's and the wasm
-/// runtime's replies are unchanged.
+/// objects list it. An object a scene-wide `query` (`objects` "*" or a
+/// list) already shows is not described twice: its summary entry drops
+/// every field the query's row gives with the same value (`bbox`, `tris`,
+/// `shells`), and an entry left with only its name is dropped (no
+/// `objects` key when none is left). `--full` keeps everything; the
+/// library's and the wasm runtime's replies are unchanged.
 fn lean_reply(reply: &mut Value) {
     let Value::Object(m) = reply else {
         return;
     };
-    if m.get("results").and_then(Value::as_array).is_some_and(|a| a.is_empty()) {
+    if m.get("results")
+        .and_then(Value::as_array)
+        .is_some_and(|a| a.is_empty())
+    {
         m.remove("results");
+    }
+    // Scene-table rows by name; a later query's row wins (the summary is
+    // the state at the end of the call).
+    let mut rows: Vec<Map<String, Value>> = Vec::new();
+    let lines: Vec<&Value> = match (m.get("results"), m.get("result")) {
+        (Some(Value::Array(r)), _) => r.iter().collect(),
+        (_, Some(r)) => vec![r],
+        _ => Vec::new(),
+    };
+    for l in lines {
+        for row in l["query"]["scene"].as_array().into_iter().flatten() {
+            if let Some(r) = row.as_object().filter(|r| r.get("name").is_some()) {
+                rows.retain(|x| x.get("name") != r.get("name"));
+                rows.push(r.clone());
+            }
+        }
     }
     if let Some(objs) = m.get_mut("objects").and_then(Value::as_array_mut) {
         for o in objs.iter_mut().filter_map(Value::as_object_mut) {
             if o.get("boundary_loops") == Some(&json!(0)) {
                 o.remove("boundary_loops");
             }
+            let Some(row) = rows.iter().find(|r| r.get("name") == o.get("name")) else {
+                continue;
+            };
+            o.retain(|k, v| k == "name" || row.get(k) != Some(v));
+        }
+        objs.retain(|o| {
+            o.as_object()
+                .is_none_or(|o| o.len() > 1 || o.get("name").is_none())
+        });
+        if objs.is_empty() {
+            m.remove("objects");
         }
     }
 }
