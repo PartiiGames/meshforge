@@ -765,13 +765,7 @@ impl ClothSim {
             sweep_stretch(&mut self.x, &self.w, &self.stretch, self.sweep_back);
             self.sweep_back = !self.sweep_back;
         }
-        solve_iso(
-            &mut self.x,
-            &self.w,
-            &self.iso,
-            inv_h2,
-            &mut self.scratch.iso,
-        );
+        solve_iso(&mut self.x, &self.w, &self.iso, &mut self.scratch.iso);
         solve_bend(
             &mut self.x,
             &self.w,
@@ -833,22 +827,21 @@ impl ClothSim {
         let g = length(self.opts.gravity);
         let nc = colliders.len();
         let (x, v, free) = (&self.x, &self.v, &self.free);
-        let lists: Vec<(f32, Vec<u32>, Vec<(u32, u32)>)> =
-            crate::ops::util::collect(free.len(), |k| {
-                let i = free[k] as usize;
-                let reach = 2.0 * th + 3.0 * length(v[i]) * dt + g * dt * dt;
-                let mut tris = Vec::new();
-                let mut heads = Vec::with_capacity(nc);
-                for c in colliders {
-                    let s = tris.len() as u32;
-                    if c.candidates(x[i], reach, MAX_CAND, &mut tris) {
-                        heads.push((s, tris.len() as u32 - s));
-                    } else {
-                        heads.push((0, u32::MAX));
-                    }
+        let lists: Vec<CandList> = crate::ops::util::collect(free.len(), |k| {
+            let i = free[k] as usize;
+            let reach = 2.0 * th + 3.0 * length(v[i]) * dt + g * dt * dt;
+            let mut tris = Vec::new();
+            let mut heads = Vec::with_capacity(nc);
+            for c in colliders {
+                let s = tris.len() as u32;
+                if c.candidates(x[i], reach, MAX_CAND, &mut tris) {
+                    heads.push((s, tris.len() as u32 - s));
+                } else {
+                    heads.push((0, u32::MAX));
                 }
-                (reach, tris, heads)
-            });
+            }
+            (reach, tris, heads)
+        });
         self.cand.clear();
         self.cand_tris.clear();
         self.cand_reach.clear();
@@ -1029,6 +1022,10 @@ fn dihedral(x: &[Point3], v: [u32; 4]) -> Option<(f32, [Vec3; 4])> {
 #[cfg(feature = "rayon")]
 const PAR_COLOR: usize = 1024;
 
+/// One free vertex's candidates: reach, triangle ids, and per collider a
+/// `(start, len)` into them.
+type CandList = (f32, Vec<u32>, Vec<(u32, u32)>);
+
 /// Scratch space for the parallel colour passes.
 #[derive(Clone, Debug, Default)]
 struct Scratch {
@@ -1153,8 +1150,7 @@ fn iso_apply(x: &mut [Point3], w: &[f32], k: &Iso, dl: Vec3) {
     }
 }
 
-#[cfg_attr(not(feature = "rayon"), allow(unused_variables))]
-fn solve_iso(x: &mut [Point3], w: &[f32], c: &Colored<Iso>, inv_h2: f32, scratch: &mut Vec<Vec3>) {
+fn solve_iso(x: &mut [Point3], w: &[f32], c: &Colored<Iso>, scratch: &mut Vec<Vec3>) {
     for &(s, e) in &c.ranges {
         let items = &c.items[s..e];
         #[cfg(feature = "rayon")]

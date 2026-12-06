@@ -68,8 +68,8 @@ pub fn options(p: &Value) -> Result<ClothOptions, String> {
         if g.len() != 3 {
             return Err("gravity: expected [x, y, z]".into());
         }
-        for k in 0..3 {
-            o.gravity[k] = g[k].as_f64().ok_or("gravity: not a number")? as f32;
+        for (o, g) in o.gravity.iter_mut().zip(g) {
+            *o = g.as_f64().ok_or("gravity: not a number")? as f32;
         }
     }
     o.density = f(p, "density", o.density as f64) as f32;
