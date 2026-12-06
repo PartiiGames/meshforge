@@ -12,6 +12,17 @@
 //!    surface manifold (the link condition): its endpoints weld into one
 //!    vertex (unconnected close vertices never weld, so touching solids
 //!    stay apart). Faces that drop below three corners disappear.
+//!    A short edge that fails the link condition only because it closes a
+//!    loop of three edges with one more vertex `x` (no face spans the
+//!    loop) is a **neck**: the surface passes through a loop narrower than
+//!    the tolerance, e.g. where a corner of one solid barely pierces the
+//!    other and the intersection curve is a needle. Collapsing it would
+//!    pinch the two sides of the loop onto one edge, so the neck is cut
+//!    instead: the edge collapses, and the loop's two sides each keep
+//!    their own copy of the merged vertex and of `x`, closing up
+//!    separately (the solids then touch along that edge without sharing
+//!    vertices, as touching solids elsewhere). Necks are only cut after no
+//!    ordinary collapse is left.
 //!    Then the shortest edge (up to `100 × tol`) of a zero-area triangle
 //!    too small to flip (a micro-triangle a few tolerances across) is
 //!    collapsed the same way.
@@ -35,6 +46,7 @@
 use crate::attr::AttrLayers;
 use crate::math::{length, sub, Point3};
 use crate::mesh::{Mesh, DEAD, NONE};
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 /// What the clean-up did.
@@ -212,8 +224,10 @@ fn collapse_impl(
 ) -> Option<(Mesh, CleanupStats)> {
     let diag = m.bounding_box().map_or(0.0, |b| length(b.size()));
     let tol = 1.5e-6 * diag.max(1e-6);
-    let pos = &m.pos;
+    // Positions and source slot per vertex id; a cut neck appends copies.
+    let mut pos: Cow<[Point3]> = Cow::Borrowed(&m.pos);
     let nv = m.v_he.len();
+    let mut origin: Vec<u32> = (0..nv as u32).collect();
 
     // 1. Collapse short edges one at a time, each only if it keeps the
     //    surface manifold (the link condition: the endpoints' common
@@ -283,7 +297,7 @@ fn collapse_impl(
                 .filter(|(p, a)| **a && p.verts.len() == 3)
             {
                 let t = [p.verts[0], p.verts[1], p.verts[2]];
-                if tri_area(pos, t) > tol * tol && newell_area(pos, t) > tol * tol {
+                if tri_area(&pos, t) > tol * tol && newell_area(&pos, t) > tol * tol {
                     continue;
                 }
                 let len = |k: usize| length(sub(pos[t[k] as usize], pos[t[(k + 1) % 3] as usize]));
@@ -378,9 +392,32 @@ fn collapse_impl(
                 collapsed += 1;
             }
             if retry.len() == pending.len() {
+                pending = retry;
                 break;
             }
             pending = retry;
+        }
+        if phase == 0 && !pinch {
+            for &(a, b) in &pending {
+                let (a, b) = (find(&mut uf, a), find(&mut uf, b));
+                if a != b
+                    && cut_neck(
+                        &mut polys,
+                        &mut alive,
+                        &mut vf,
+                        &mut uf,
+                        &mut origin,
+                        a.min(b),
+                        a.max(b),
+                    )
+                {
+                    let p = pos.to_mut();
+                    for &o in &origin[p.len()..] {
+                        p.push(p[o as usize]);
+                    }
+                    collapsed += 1;
+                }
+            }
         }
     }
     if pinch {
@@ -432,8 +469,8 @@ fn collapse_impl(
                 continue;
             }
             let tv = [t.verts[0], t.verts[1], t.verts[2]];
-            if tri_height(pos, tv) > tol
-                || (tri_area(pos, tv) > tol * tol && newell_area(pos, tv) > tol * tol)
+            if tri_height(&pos, tv) > tol
+                || (tri_area(&pos, tv) > tol * tol && newell_area(&pos, tv) > tol * tol)
             {
                 continue;
             }
@@ -480,7 +517,7 @@ fn collapse_impl(
                 .collect();
             if fans.iter().any(|f| {
                 let t = [f.verts[0], f.verts[1], f.verts[2]];
-                tri_area(pos, t) <= tol * tol || newell_area(pos, t) <= tol * tol
+                tri_area(&pos, t) <= tol * tol || newell_area(&pos, t) <= tol * tol
             }) {
                 continue;
             }
@@ -510,6 +547,7 @@ fn collapse_impl(
     }
 
     // 3. Rebuild over the used vertices, carrying every layer.
+    let nv = origin.len();
     let mut new_id = vec![NONE; nv];
     let mut vslot: Vec<u32> = Vec::new();
     let mut flat: Vec<u32> = Vec::new();
@@ -536,7 +574,7 @@ fn collapse_impl(
     let vsrc: Vec<u32> = report
         .vertex_origin
         .iter()
-        .map(|&i| vslot[i as usize])
+        .map(|&i| origin[vslot[i as usize] as usize])
         .collect();
     let csrc: Vec<u32> = report
         .corner_origin
@@ -579,4 +617,183 @@ fn collapse_impl(
             films: 0,
         },
     ))
+}
+
+/// Cuts a neck (see the module docs): collapses `gone` into `keep` where
+/// the edge closes a loop `keep`, `gone`, `x` that no face spans, giving the
+/// loop's second side its own copies of `keep` and `x` (appended to
+/// `vf`, `uf` and `origin`). Leaves everything unchanged and returns false
+/// unless the neighbourhood is exactly that: two triangles on the edge, one
+/// extra common neighbour `x`, and manifold fans that the loop splits in
+/// two consistently.
+fn cut_neck(
+    polys: &mut [Poly],
+    alive: &mut [bool],
+    vf: &mut Vec<Vec<usize>>,
+    uf: &mut Vec<u32>,
+    origin: &mut Vec<u32>,
+    keep: u32,
+    gone: u32,
+) -> bool {
+    // (prev, next) of `v` in poly `f`, if `v` occurs exactly once.
+    let around = |polys: &[Poly], f: usize, v: u32| -> Option<(u32, u32)> {
+        let p = &polys[f].verts;
+        let n = p.len();
+        let mut it = (0..n).filter(|&i| p[i] == v);
+        let i = it.next()?;
+        it.next()
+            .is_none()
+            .then(|| (p[(i + n - 1) % n], p[(i + 1) % n]))
+    };
+    let live = |vf: &[Vec<usize>], alive: &[bool], v: u32| -> Vec<usize> {
+        let mut f: Vec<usize> = vf[v as usize]
+            .iter()
+            .copied()
+            .filter(|&f| alive[f])
+            .collect();
+        f.sort_unstable();
+        f.dedup();
+        f
+    };
+    let fk = live(vf, alive, keep);
+    let fg = live(vf, alive, gone);
+    // The poly around `v` holding the directed edge `a -> b` (one end is `v`).
+    let with_edge = |fs: &[usize], v: u32, a: u32, b: u32| -> Option<usize> {
+        let mut it = fs.iter().copied().filter(|&f| {
+            around(polys, f, v).is_some_and(|(p, n)| (a == v && n == b) || (b == v && p == a))
+        });
+        let f = it.next()?;
+        it.next().is_none().then_some(f)
+    };
+    let (Some(ts), Some(to)) = (
+        with_edge(&fk, keep, gone, keep),
+        with_edge(&fk, keep, keep, gone),
+    ) else {
+        return false;
+    };
+    let shared: Vec<usize> = fk
+        .iter()
+        .copied()
+        .filter(|f| fg.binary_search(f).is_ok())
+        .collect();
+    if shared.len() != 2
+        || ![ts, to]
+            .iter()
+            .all(|f| shared.contains(f) && polys[*f].verts.len() == 3)
+    {
+        return false;
+    }
+    let third = |f: usize| {
+        polys[f]
+            .verts
+            .iter()
+            .copied()
+            .find(|&v| v != keep && v != gone)
+    };
+    let opposite = [third(ts), third(to)];
+    // Common neighbours other than the two opposite corners: exactly one.
+    let nbrs = |fs: &[usize], v: u32| -> Option<Vec<u32>> {
+        let mut out = Vec::new();
+        for &f in fs {
+            let (p, n) = around(polys, f, v)?;
+            out.extend([p, n]);
+        }
+        out.sort_unstable();
+        out.dedup();
+        Some(out)
+    };
+    let (Some(nk), Some(ng)) = (nbrs(&fk, keep), nbrs(&fg, gone)) else {
+        return false;
+    };
+    let extra: Vec<u32> = nk
+        .iter()
+        .copied()
+        .filter(|&v| v != gone && ng.binary_search(&v).is_ok() && !opposite.contains(&Some(v)))
+        .collect();
+    let &[x] = extra.as_slice() else {
+        return false;
+    };
+    let fx = live(vf, alive, x);
+    // Walks around `v` from `start` (whose edge into `v` comes from a stop
+    // vertex) across shared edges until the edge out of `v` reaches a stop
+    // vertex; returns the faces and that vertex.
+    let walk = |fs: &[usize], v: u32, start: usize, stop: [u32; 2]| -> Option<(Vec<usize>, u32)> {
+        let mut arc = vec![start];
+        let mut f = start;
+        loop {
+            let (_, n) = around(polys, f, v)?;
+            if stop.contains(&n) {
+                return Some((arc, n));
+            }
+            f = with_edge(fs, v, n, v)?;
+            if arc.contains(&f) || arc.len() > fs.len() {
+                return None;
+            }
+            arc.push(f);
+        }
+    };
+    let arcs = (|| {
+        let (ks, e1) = walk(&fk, keep, ts, [gone, x])?;
+        let (ko, e2) = walk(&fk, keep, with_edge(&fk, keep, x, keep)?, [gone, x])?;
+        let (go, e3) = walk(&fg, gone, to, [keep, x])?;
+        let (gs, e4) = walk(&fg, gone, with_edge(&fg, gone, x, gone)?, [keep, x])?;
+        let (xs, e5) = walk(&fx, x, with_edge(&fx, x, keep, x)?, [keep, gone])?;
+        let (xo, e6) = walk(&fx, x, with_edge(&fx, x, gone, x)?, [keep, gone])?;
+        let ends = [e1, e2, e3, e4, e5, e6] == [x, gone, x, keep, gone, keep];
+        let whole = ks.len() + ko.len() == fk.len()
+            && go.len() + gs.len() == fg.len()
+            && xs.len() + xo.len() == fx.len();
+        (ends && whole && ko.last() == Some(&to) && gs.last() == Some(&ts))
+            .then_some((ks, ko, go, gs, xs, xo))
+    })();
+    let Some((ks, ko, go, gs, xs, xo)) = arcs else {
+        return false;
+    };
+    // Every face must sit on one side only.
+    let side_s: Vec<usize> = ks.iter().chain(&gs).chain(&xs).copied().collect();
+    let side_o: Vec<usize> = ko.iter().chain(&go).chain(&xo).copied().collect();
+    if side_s.iter().any(|f| side_o.contains(f)) {
+        return false;
+    }
+    let (k2, x2) = (vf.len() as u32, vf.len() as u32 + 1);
+    for (new, src) in [(k2, keep), (x2, x)] {
+        vf.push(Vec::new());
+        uf.push(new);
+        origin.push(origin[src as usize]);
+    }
+    let mut touched: Vec<usize> = side_s.iter().chain(&side_o).copied().collect();
+    touched.sort_unstable();
+    touched.dedup();
+    for v in [keep, gone, x] {
+        vf[v as usize].clear();
+    }
+    for f in touched {
+        let other = side_o.contains(&f);
+        let p = &mut polys[f];
+        for v in p.verts.iter_mut() {
+            *v = match (*v, other) {
+                (w, false) if w == gone => keep,
+                (w, true) if w == gone || w == keep => k2,
+                (w, true) if w == x => x2,
+                (w, _) => w,
+            };
+        }
+        let n = p.verts.len();
+        let keep_i: Vec<usize> = (0..n)
+            .filter(|&i| p.verts[i] != p.verts[(i + 1) % n])
+            .collect();
+        p.verts = keep_i.iter().map(|&i| p.verts[i]).collect();
+        p.corners = keep_i.iter().map(|&i| p.corners[i]).collect();
+        if p.verts.len() < 3 {
+            alive[f] = false;
+            continue;
+        }
+        for &v in &p.verts {
+            if [keep, x, k2, x2].contains(&v) && !vf[v as usize].contains(&f) {
+                vf[v as usize].push(f);
+            }
+        }
+    }
+    uf[gone as usize] = keep;
+    true
 }
