@@ -669,6 +669,9 @@ impl Session {
             Command::Place { .. } | Command::Align { .. } | Command::CheckContacts { .. } => None,
             // A pose moves vertices only (in the preview, never the mesh).
             Command::Pose { .. } => None,
+            // Hair objects carry strands, not faces: their point count is
+            // checked by `check_hair_points` (from the same arguments).
+            Command::HairGenerate { .. } | Command::HairInterpolate { .. } => None,
             // These never add faces.
             Command::UvUnwrap { object, .. } => {
                 // Writes UVs only: the face count does not change.
@@ -781,6 +784,8 @@ impl Session {
             | Command::ImportStl { .. }
             | Command::Helix { .. }
             | Command::Thread { .. }
+            | Command::HairGenerate { .. }
+            | Command::HairInterpolate { .. }
             | Command::CreateText { .. } => 0,
             Command::Join {
                 objects,
@@ -847,6 +852,7 @@ impl Session {
     /// Runs the budget check for `cmd` (before dispatch).
     pub(crate) fn check_budget(&self, cmd: &Command) -> Result<(), CommandError> {
         self.check_weights_work(cmd)?;
+        self.check_hair_points(cmd)?;
         if matches!(cmd, Command::CreateText { .. }) {
             return match self.text_prediction(cmd)? {
                 Some(p) => self.check_prediction(cmd.op_name(), p, 0),
@@ -857,6 +863,50 @@ impl Session {
             Some(p) => self.check_prediction(cmd.op_name(), p, self.replaced_faces(cmd)),
             None => Ok(()),
         }
+    }
+}
+
+/// Most hair points of all hair objects of a session together (64 Mi,
+/// about 800 MB of positions).
+pub const MAX_TOTAL_HAIR_POINTS: u64 = 1 << 26;
+
+impl Session {
+    /// `hair_generate` / `hair_interpolate`: the strand points they would
+    /// make (count x points, or density x the surface's area x points),
+    /// against [`crate::strands::MAX_POINTS`] per object and
+    /// [`MAX_TOTAL_HAIR_POINTS`] for the session. Checked before anything
+    /// is allocated; errors are `budget_exceeded` with `limit_kind`
+    /// `hair_points` (`estimated_faces` then counts points).
+    fn check_hair_points(&self, cmd: &Command) -> Result<(), CommandError> {
+        let Some(p) = self.predict_hair_points(cmd) else {
+            return Ok(());
+        };
+        let field = match cmd {
+            Command::HairGenerate { density: Some(_), .. }
+            | Command::HairInterpolate { density: Some(_), .. } => "density",
+            _ => "count",
+        };
+        let err = |est: u64, limit: u64, kind: &str| CommandError::BudgetExceeded {
+            op: cmd.op_name().into(),
+            estimated_faces: est,
+            limit,
+            limit_kind: Some(kind.into()),
+            field: Some(field.into()),
+            hint: "lower count, density or points (estimated_faces counts strand points here)".into(),
+        };
+        if p > crate::strands::MAX_POINTS {
+            return Err(err(p, crate::strands::MAX_POINTS, "hair_points"));
+        }
+        let total = self
+            .objects
+            .iter()
+            .filter_map(|o| o.hair.as_ref())
+            .map(|h| h.curves.num_points() as u64)
+            .fold(p, u64::saturating_add);
+        if total > MAX_TOTAL_HAIR_POINTS {
+            return Err(err(total, MAX_TOTAL_HAIR_POINTS, "hair_points_total"));
+        }
+        Ok(())
     }
 }
 

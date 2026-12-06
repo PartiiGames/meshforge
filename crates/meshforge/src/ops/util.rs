@@ -21,6 +21,23 @@ pub(crate) fn fill<T: Send, F: Fn(usize) -> T + Sync + Send>(out: &mut [T], f: F
     }
 }
 
+/// Calls `f(i, chunk)` for each `chunk` (index `i`) of `out.chunks_mut(m)`,
+/// in parallel with the `rayon` feature. `m` must be non-zero.
+pub(crate) fn fill_chunks<T: Send, F: Fn(usize, &mut [T]) + Sync + Send>(out: &mut [T], m: usize, f: F) {
+    #[cfg(feature = "rayon")]
+    {
+        use rayon::prelude::*;
+        out.par_chunks_mut(m)
+            .with_min_len((2048 / m).max(1))
+            .enumerate()
+            .for_each(|(i, c)| f(i, c));
+    }
+    #[cfg(not(feature = "rayon"))]
+    for (i, c) in out.chunks_mut(m).enumerate() {
+        f(i, c);
+    }
+}
+
 /// `(0..n).map(f).collect()`, in parallel with the `rayon` feature.
 pub(crate) fn collect<T: Send, F: Fn(usize) -> T + Sync + Send>(n: usize, f: F) -> Vec<T> {
     #[cfg(feature = "rayon")]

@@ -25,7 +25,7 @@ use crate::attr::{self, AttrData, AttrDomain};
 use crate::hash::FxHashMap;
 use crate::math::{
     mat4_from_trs, mat4_inverse, mat4_mul, mat4_transform_point, mat4_transform_vector, normalize,
-    Mat4, MAT4_IDENTITY,
+    Mat4, Point3, MAT4_IDENTITY,
 };
 use crate::mesh::{flatten::flatten, BuildError, Mesh};
 use crate::scene::{Object, Scene};
@@ -85,6 +85,9 @@ pub struct ExportOptions {
     pub materials: Vec<Material>,
     /// A pose to write as a one-key animation clip (default none).
     pub pose_clip: Option<PoseClip>,
+    /// Polyline sets (hair strands, curves) written after the scene's
+    /// objects, each as one node with a `LINES` (mode 1) primitive.
+    pub lines: Vec<LineSet>,
 }
 
 impl Default for ExportOptions {
@@ -94,8 +97,38 @@ impl Default for ExportOptions {
             normals: ExportNormals::Keep,
             materials: Vec::new(),
             pose_clip: None,
+            lines: Vec::new(),
         }
     }
+}
+
+/// Polylines exported as one glTF mesh with a `LINES` primitive (mode 1):
+/// `POSITION`, an index pair per segment, and when given, a per-point
+/// radius as the application attribute `_RADIUS` (glTF allows attributes
+/// starting with `_`; viewers ignore it). The node's
+/// `extras.meshforge_curves` holds `{"curves": N, "points": P,
+/// "offsets_from_indices": true, ...extras}`: strand `i` is the run of
+/// segments whose indices continue one another.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LineSet {
+    /// Node and mesh name.
+    pub name: String,
+    /// Every point, polyline after polyline.
+    pub positions: Vec<Point3>,
+    /// Polyline `i` is `positions[offsets[i] .. offsets[i + 1]]` (one more
+    /// entry than polylines, starting at 0).
+    pub offsets: Vec<u32>,
+    /// Radius per point (empty: none written).
+    pub radius: Vec<f32>,
+    /// More per-point float attributes, written as given (names should
+    /// start with `_`, e.g. `_MELANIN`); each one value per point.
+    pub point_attrs: Vec<(String, Vec<f32>)>,
+    /// Linear RGB per point, written as `COLOR_0` (empty: none).
+    pub colors: Vec<[f32; 3]>,
+    /// Material index into [`ExportOptions::materials`] (`None`: none).
+    pub material: Option<usize>,
+    /// Extra keys merged into `extras.meshforge_curves`.
+    pub extras: serde_json::Map<String, Value>,
 }
 
 /// A static pose exported as a glTF animation with one keyframe (time 0)
@@ -257,6 +290,10 @@ pub struct ExportStats {
     /// applies TRS as `T * R * S`, so their animated rotation is only
     /// approximately the pose.
     pub nonuniform_pose_joints: usize,
+    /// Line segments written ([`ExportOptions::lines`]).
+    pub line_segments: usize,
+    /// Line points written.
+    pub line_points: usize,
 }
 
 /// Exports a scene as binary glTF (`.glb`).
@@ -740,6 +777,69 @@ fn build_document(
         if weights.is_some() {
             node["skin"] = json!(skin.expect("weights imply skin"));
         }
+        nodes.push(node);
+        scene_nodes.push(nodes.len() - 1);
+    }
+
+    for ls in &opts.lines {
+        let n = ls.offsets.len().saturating_sub(1);
+        let np = ls.positions.len();
+        if ls.offsets.first().copied().unwrap_or(0) != 0
+            || ls.offsets.windows(2).any(|w| w[1] < w[0])
+            || ls.offsets.last().copied().unwrap_or(0) as usize != np
+        {
+            return Err(GltfError::Invalid(format!("line set {}: bad offsets", ls.name)));
+        }
+        if (!ls.radius.is_empty() && ls.radius.len() != np)
+            || (!ls.colors.is_empty() && ls.colors.len() != np)
+            || ls.point_attrs.iter().any(|(_, v)| v.len() != np)
+        {
+            return Err(GltfError::Invalid(format!("line set {}: per-point attribute count", ls.name)));
+        }
+        let mut idx: Vec<u32> = Vec::with_capacity(np.saturating_sub(n) * 2);
+        for w in ls.offsets.windows(2) {
+            for k in w[0]..w[1].saturating_sub(1) {
+                idx.push(k);
+                idx.push(k + 1);
+            }
+        }
+        let mut node = json!({ "name": ls.name });
+        if np > 0 && !idx.is_empty() {
+            let pos = bin.floats(&ls.positions, "VEC3", Some(ARRAY_BUFFER), true);
+            let mut attrs = serde_json::Map::new();
+            attrs.insert("POSITION".into(), json!(pos));
+            if !ls.radius.is_empty() {
+                let r: Vec<[f32; 1]> = ls.radius.iter().map(|&x| [x]).collect();
+                let acc = bin.floats(&r, "SCALAR", Some(ARRAY_BUFFER), false);
+                attrs.insert("_RADIUS".into(), json!(acc));
+            }
+            for (name, vals) in &ls.point_attrs {
+                let r: Vec<[f32; 1]> = vals.iter().map(|&x| [x]).collect();
+                let acc = bin.floats(&r, "SCALAR", Some(ARRAY_BUFFER), false);
+                attrs.insert(name.clone(), json!(acc));
+            }
+            if !ls.colors.is_empty() {
+                let acc = bin.floats(&ls.colors, "VEC3", Some(ARRAY_BUFFER), false);
+                attrs.insert("COLOR_0".into(), json!(acc));
+            }
+            let acc = bin.indices(&idx, np.saturating_sub(1) as u32);
+            let mut prim = json!({ "attributes": Value::Object(attrs), "indices": acc, "mode": 1 });
+            if let Some(m) = ls.material {
+                prim["material"] = json!(m);
+                max_material = max_material.max(m as i32 + 1);
+            }
+            meshes.push(json!({ "name": ls.name, "primitives": [prim] }));
+            node["mesh"] = json!(meshes.len() - 1);
+        }
+        let mut ex = serde_json::Map::new();
+        ex.insert("curves".into(), json!(n));
+        ex.insert("points".into(), json!(np));
+        for (k, v) in &ls.extras {
+            ex.insert(k.clone(), v.clone());
+        }
+        node["extras"] = json!({ "meshforge_curves": Value::Object(ex) });
+        stats.line_segments += idx.len() / 2;
+        stats.line_points += np;
         nodes.push(node);
         scene_nodes.push(nodes.len() - 1);
     }
