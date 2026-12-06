@@ -328,6 +328,7 @@ impl Fibre {
 
     /// Scattering times cosine for light direction `wi` and view `wo`
     /// (both unit, towards light/camera), tangent `u`, offset `h`.
+    #[allow(clippy::needless_range_loop)]
     fn eval(&self, sigma_a: [f32; 3], u: Vec3, wo: Vec3, wi: Vec3, h: f32) -> [f32; 3] {
         let sin_to = dot(wo, u).clamp(-1.0, 1.0);
         let cos_to = safe_sqrt(1.0 - sin_to * sin_to);
@@ -1212,10 +1213,12 @@ impl BandCtx<'_> {
                 c = add(c, scale(mul3(fs, l.rgb), t));
             }
             if self.ms > 0.0 {
-                // Multiple scattering: a diffuse term in the cubed fibre
-                // albedo (several absorbing passes), shadowed like the light.
+                // Multiple scattering: a diffuse term in the fibre albedo to
+                // the fifth power (several absorbing passes), shadowed like
+                // the light; power and gain fitted to Cycles by the hair
+                // score (FLIP and mean colour over the five test grooms).
                 let soft = t;
-                let ms = fib.albedo_ms.map(|a| a * a * a);
+                let ms = fib.albedo_ms.map(|a| a.powi(5));
                 c = add(c, scale(mul3(ms, l.rgb), self.ms * soft * 0.45 / PI));
             }
         }

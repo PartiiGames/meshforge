@@ -26,13 +26,13 @@ for g in ${GROOMS//,/ }; do
   test -f "$OUT/$g/bl_run.json" || { echo "FAILED blender-$g: no bl_run.json"; fail=1; }
 done
 echo "LOAD end $(cat /proc/loadavg)"
-# Hair score (needs numpy + Pillow; FLIP via the BSD-3 flip-evaluator 1.7 if pip can fetch it).
-# Not a gate step: the score is recomputed from the artefact anywhere.
+# Hair score: system Python with numpy + Pillow, else Blender's Python (bpy
+# reads the PNGs). FLIP via the BSD-3 flip-evaluator 1.7 when pip can fetch it.
+python3 -m pip install -q --target /tmp/flippkg flip-evaluator==1.7 >/dev/null 2>&1 || echo "NOTE flip-evaluator not installed: FLIP column empty"
 if python3 -c "import numpy, PIL" 2>/dev/null; then
-  python3 -m pip install -q --target /tmp/flippkg flip-evaluator==1.7 >/dev/null 2>&1 || echo "NOTE flip-evaluator not installed: FLIP column empty"
-  PYTHONPATH=/tmp/flippkg python3 bench-hair-look/hair_metrics.py images $OUT --json $OUT/hair_score.json || echo "NOTE hair_metrics failed"
+  step hair-score env PYTHONPATH=/tmp/flippkg python3 bench-hair-look/hair_metrics.py images $OUT --json $OUT/hair_score.json
 else
-  echo "NOTE numpy/Pillow missing: hair score computed from the artefact"
+  step hair-score bash -c "'$BL' -b --factory-startup --python bench-hair-look/hair_metrics.py -- images $OUT --json $OUT/hair_score.json 2>&1 | grep -E '^\\||Error|Traceback' ; test -s $OUT/hair_score.json"
 fi
 tar -czf hair-look.tgz -C /tmp --exclude='*.bin' --exclude='*.obj' hair-look
 ls -l hair-look.tgz; sha256sum hair-look.tgz
