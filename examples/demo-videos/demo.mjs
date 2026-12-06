@@ -2385,7 +2385,7 @@ async function prepareV3(beat) {
     const head = T('med', 'boolean difference', 0.08, 0.6, { align: 'left' });
     const sub = T('sm', '1 of 37 operations', 0.08 + 0, 0.6 + 0.065, { align: 'left' });
     sub.style.left = head.style.left;
-    const Y = PORTRAIT ? { a: 0.72, b: 0.81, m1: 0.86, m2: 0.877, lbl: 0.925 } : { a: 0.74, b: 0.84, m1: 0.895, m2: 0.912, lbl: 0.96 };
+    const Y = PORTRAIT ? { a: 0.745, b: 0.83, m1: 0.875, m2: 0.892, lbl: 0.94 } : { a: 0.74, b: 0.84, m1: 0.895, m2: 0.912, lbl: 0.96 };
     const bigA = T('big', '20 ms', 0.08, Y.a, { align: 'left', size: 0.1 * H });
     const bigB = T('big', '497 ms', 0.08, Y.b, { align: 'left', size: 0.1 * H });
     const x0 = 0.08 + Math.max(bigA.offsetWidth, bigB.offsetWidth) / W + 0.02;
@@ -2416,7 +2416,11 @@ async function prepareV3(beat) {
         setBar(mA, x0, Y.m1, 17.9 / 75.6 * maxW * mu, mu);
         setBar(mB, x0, Y.m2, maxW * mu, mu);
         op(mem, smooth((t - 2.0) / 0.4));
-        view(new THREE.Vector3(0, 0.45, 0), 0.55 + t * 0.03, PORTRAIT ? 6.2 : 5.6, 2.4, PORTRAIT ? 0.12 : 0.16);
+        // Wide enough at first to hold the block and the whole cutters clear of
+        // the text, then ease in once the cutters are gone.
+        const e = smooth((t - 1.0) / 1.2);
+        const mix = (x, y) => x + (y - x) * e;
+        view(new THREE.Vector3(0, mix(0.75, 0.45), 0), 0.55 + t * 0.03, mix(PORTRAIT ? 9.0 : 8.6, PORTRAIT ? 6.2 : 5.6), mix(3.0, 2.4), mix(PORTRAIT ? 0.1 : 0.15, PORTRAIT ? 0.12 : 0.16));
         renderer.render(scene, camera);
       },
     };
@@ -2710,7 +2714,7 @@ async function prepareV3(beat) {
     const mark = T('med', 'meshforge', 0.5, 0.2, { size: 0.09 * H });
     const url = T('big', 'meshforge.partii.games', 0.5, 0.38);
     const code = T('med', '<span style="display:inline-block;background:#1a1e26;border:2px solid #2c323d;border-radius:14px;padding:0.3em 0.8em;font-family:\'DejaVu Sans Mono\',monospace;font-weight:400;color:#ffc46b">cargo install meshforge-cli</span>', 0.5, PORTRAIT ? 0.52 : 0.54, { size: 0.05 * H });
-    const brew = T('med', `<span style="display:inline-block;text-align:left;background:#1a1e26;border:2px solid #2c323d;border-radius:14px;padding:0.3em 0.8em;font-family:'DejaVu Sans Mono',monospace;font-weight:400;color:#ffc46b">${PORTRAIT ? 'brew tap partiigames/tap &amp;&amp;<br>brew trust partiigames/tap &amp;&amp;<br>brew install meshforge' : 'brew tap partiigames/tap &amp;&amp; brew trust partiigames/tap &amp;&amp;<br>brew install meshforge'}</span>`, 0.5, PORTRAIT ? 0.65 : 0.67, { size: (PORTRAIT ? 0.04 : 0.045) * H, maxW: 0.95 });
+    const brew = T('med', `<span style="display:inline-block;text-align:left;background:#1a1e26;border:2px solid #2c323d;border-radius:14px;padding:0.3em 0.8em;font-family:'DejaVu Sans Mono',monospace;font-weight:400;color:#ffc46b">${params.get('brew') === 'short' ? 'brew install partiigames/tap/meshforge' : PORTRAIT ? 'brew tap partiigames/tap &amp;&amp;<br>brew trust partiigames/tap &amp;&amp;<br>brew install meshforge' : 'brew tap partiigames/tap &amp;&amp; brew trust partiigames/tap &amp;&amp;<br>brew install meshforge'}</span>`, 0.5, PORTRAIT ? 0.65 : 0.67, { size: (PORTRAIT ? 0.04 : 0.045) * H, maxW: 0.95 });
     const l1 = PORTRAIT ? T('sm', 'Open source · MIT / Apache-2.0<br>Built with AI coding agents', 0.5, 0.8) : T('sm', 'Open source · MIT / Apache-2.0 · Built with AI coding agents', 0.5, 0.82);
     l1.style.textAlign = 'center'; l1.place();
     const l2 = T('sm', 'Music: AI-generated', 0.5, PORTRAIT ? 0.9 : 0.89, { size: parseFloat(l1.style.fontSize) });
