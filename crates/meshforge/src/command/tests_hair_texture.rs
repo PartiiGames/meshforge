@@ -224,6 +224,8 @@ fn texture_maps_are_thread_count_independent() {
             json!({"op":"hair_interpolate","object":"g","name":"c","count":20000,"seed":4,"density_texture":{"image":"stripes"}}),
             json!({"op":"hair_frizz","object":"c","distance":0.004,"seed":3,"texture":{"image":"stripes"}}),
             json!({"op":"hair_stroke","object":"c","brush":"density","points":[[0,0.5,0]],"radius":0.3,"density":3000,"seed":7,"texture":{"image":"stripes"}}),
+            json!({"op":"load_image","name":"flow","data":base64::encode(&png(2, 2, 3, &[255, 128, 128, 0, 200, 90, 128, 255, 128, 40, 40, 220]))}),
+            json!({"op":"hair_comb","object":"c","direction_texture":{"image":"flow"},"amount":0.7}),
         ] {
             let name = if cmd["op"] == "hair_generate" { "g" } else { "c" };
             ok(&mut s, cmd);
@@ -239,4 +241,37 @@ fn texture_maps_are_thread_count_independent() {
             assert_eq!(a, b, "step {k}: {n} threads changed the strands");
         }
     }
+}
+
+#[test]
+fn comb_follows_a_flow_map() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"create_primitive","kind":"grid","name":"mat","nx":4,"ny":4,"size_x":1,"size_y":1}));
+    for (name, rgb) in [("right", [255u8, 128, 128]), ("up", [128, 255, 128]), ("still", [128, 128, 128])] {
+        ok(&mut s, json!({"op":"load_image","name":name,"data":base64::encode(&png(1, 1, 3, &rgb))}));
+    }
+    ok(&mut s, json!({"op":"hair_generate","object":"mat","name":"h","count":200,"length":0.1,"points":5,"seed":1}));
+    let before = curves(&s, "h");
+    // Red: +u = +x on the grid; green: up the image = +y.
+    for (img, axis) in [("right", 0usize), ("up", 1)] {
+        ok(&mut s, json!({"op":"hair_comb","object":"h","direction_texture":{"image":img},"amount":1,"lift":0}));
+        let c = curves(&s, "h");
+        for i in 0..c.len() {
+            let p = c.strand(i);
+            let tip = p[p.len() - 1];
+            let d: [f32; 3] = std::array::from_fn(|k| tip[k] - p[0][k]);
+            assert!(d[axis] > 0.099, "{img}: strand {i} combed to {d:?}");
+            assert!((c.strand_length(i) - before.strand_length(i)).abs() < 1e-5);
+        }
+        ok(&mut s, json!({"op":"undo"}));
+    }
+    // A flat grey map leaves the strands alone.
+    ok(&mut s, json!({"op":"hair_comb","object":"h","direction_texture":{"image":"still"}}));
+    assert_eq!(curves(&s, "h"), before);
+    let e = err(&mut s, json!({"op":"hair_comb","object":"h","direction":[0,1,0],"direction_texture":{"image":"up"}}));
+    assert_eq!(e["field"], "direction_texture");
+    let e = err(&mut s, json!({"op":"hair_comb","object":"h","direction_texture":{"image":"up","channel":"r"}}));
+    assert_eq!(e["code"], "parse");
+    let e = err(&mut s, json!({"op":"hair_comb","object":"h","direction_texture":{"image":"up","uv":2}}));
+    assert_eq!(e["field"], "direction_texture.uv");
 }

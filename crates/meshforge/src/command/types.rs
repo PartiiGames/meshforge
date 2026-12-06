@@ -1723,6 +1723,10 @@ pub enum Command {
         /// Instead of direction: a vertex vector layer of the surface, sampled at each root.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         field: Option<String>,
+        /// Instead of direction: a flow map, an image in the surface's UV
+        /// layout (red along +u, green up the image, 0.5 = none).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        direction_texture: Option<FlowTextureArg>,
         /// 0..=1 (default 1).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         amount: Option<f32>,
@@ -3672,6 +3676,20 @@ pub struct TextureMaskArg {
     /// Use 1 - value (default false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invert: Option<bool>,
+}
+
+/// A flow (direction) map: an image (from `load_image`) in the surface's
+/// UV layout; red is the flow along +u, green up the image (-v), each as
+/// `0.5 + 0.5 x component`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlowTextureArg {
+    /// Image name (PNG, from `load_image` or an import); required.
+    #[serde(default)]
+    pub image: String,
+    /// UV set of the surface, 0..=7 (default 0: `uv0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uv: Option<u32>,
 }
 
 /// A point on a mesh face: weights per face corner.

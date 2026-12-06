@@ -371,6 +371,11 @@ const TEXTURE_MASK_FIELDS: &[Field] = &[
     Field::opt("invert", "bool", "Use 1 - value.").def("false"),
 ];
 
+const FLOW_TEXTURE_FIELDS: &[Field] = &[
+    Field::opt("image", "string", "PNG flow map name from load_image, painted in the surface's UV layout (required)."),
+    Field::opt("uv", "int", "UV set of the surface: 0 = uv0.").def("0").range(0.0, 7.0),
+];
+
 /// Every op, in [`ALL_OPS`] order.
 pub const OPS: &[OpSpec] = &[
     OpSpec {
@@ -1397,6 +1402,7 @@ pub const OPS: &[OpSpec] = &[
             Field::req("object", "string", "The hair object."),
             Field::opt("direction", "number[3]", "Direction for every strand.").def("[0,-1,0]"),
             Field::opt("field", "string", "Instead of direction: a vertex Vec3 layer of the surface (a flow map)."),
+            Field::opt("direction_texture", "object", "Instead of direction: a flow map {image, uv?}, an image in the surface's UV layout: red is the flow along +u (right in the image), green up the image, each 0.5 + 0.5 x component; (0.5, 0.5) leaves a strand alone.").children(FLOW_TEXTURE_FIELDS),
             Field::opt("amount", "number", "How far each segment turns to the combed direction.").def("1").range(0.0, 1.0),
             Field::opt("lift", "number", "Lift off the surface.").def("0.2").range(0.0, 1.0),
             Field::opt("shape", "number", "Shape profile as in Blender's hair node groups: 0 even, 0.5 growing linearly from the root, 1 only at the tip; negative values reverse it.").def("0").range(-1.0, 1.0),

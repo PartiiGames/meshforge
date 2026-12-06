@@ -2487,7 +2487,9 @@ or along a direction field: `field` names a vertex vector layer of the
 surface, sampled at each root (a flow map). The direction is laid onto
 the surface plane at the root, plus `lift` (default 0.2) times the
 normal so hair does not lie inside the surface; `amount` and `shape`
-set how far segments turn. Lengths never change.
+set how far segments turn. Lengths never change. `direction_texture`
+combs along a flow map painted in the surface's UV layout instead (see
+"Texture groom maps").
 
 ```json
 {"op":"hair_comb","object":"hair","direction":[0,-1,0.3],"amount":0.8}
@@ -2599,17 +2601,30 @@ is 0.5).
 | `density_texture` | `hair_generate`, `hair_interpolate` | each sampled root is kept with probability = value (seeded per root, before `min_distance`), so `count` / `density` give the number before the map (a half-white map keeps about half) |
 | `length_texture` | `hair_generate` | scales each strand's length by the value (0 gives a short stub); with `length_group`, both apply |
 | `texture` | every grooming op and `hair_stroke` (not `select`) | strength per strand, multiplying the other masks; `add` and `density` grow new strands with probability = value |
+| `direction_texture` | `hair_comb` (instead of `direction` / `field`; takes `image` and `uv` only) | a flow map: red is the flow along +u (right in the image), green up the image (-v), each stored as 0.5 + 0.5 x component (the usual flow-map encoding); the direction is turned onto the surface with the root triangle's UV axes (each normalised, so stretched UVs do not bend it). (0.5, 0.5), 8-bit 127 or 128, leaves a strand alone |
+
+Load a map from a file (`"path"`, read by the CLI) or inline as base64
+PNG `data`; here a 2 x 1 grey map (dark left, white right) and a 1 x 1
+flow map pointing right:
 
 ```json
-{"op":"load_image","name":"fur_density","path":"maps/fur_density.png"}
+{"op":"load_image","name":"fur_density","data":"iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAAAAADRSSBWAAAAC0lEQVR42mNw+A8AAYIBQDpIoLQAAAAASUVORK5CYII="}
 ```
 
 ```json
-{"op":"hair_generate","object":"dog","name":"fur","density":40000,"length":0.03,"density_texture":{"image":"fur_density"},"length_texture":{"image":"fur_length","channel":"r"}}
+{"op":"load_image","name":"fur_flow","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP439AAAASBAgC7qZxcAAAAAElFTkSuQmCC"}
 ```
 
 ```json
-{"op":"hair_clump","object":"fur","factor":0.7,"texture":{"image":"clump_mask","invert":true}}
+{"op":"hair_generate","object":"head","name":"fur","count":3000,"length":0.03,"density_texture":{"image":"fur_density"},"length_texture":{"image":"fur_density","channel":"r"}}
+```
+
+```json
+{"op":"hair_clump","object":"fur","guide_distance":0.02,"factor":0.7,"texture":{"image":"fur_density","invert":true}}
+```
+
+```json
+{"op":"hair_comb","object":"fur","direction_texture":{"image":"fur_flow"},"amount":0.8}
 ```
 
 Errors: `invalid_argument` with field `<field>.image` for a missing or

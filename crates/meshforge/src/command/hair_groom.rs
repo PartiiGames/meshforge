@@ -375,11 +375,17 @@ impl Session {
                     Ok(())
                 })
             }
-            Command::HairComb { object, direction, field, amount, lift, shape: sh, faces, tag, selected, vertex_group, texture } => {
+            Command::HairComb { object, direction, field, direction_texture, amount, lift, shape: sh, faces, tag, selected, vertex_group, texture } => {
                 let idx = self.hair_target(&object)?;
                 let weight = self.strand_weights(idx, &mask!(faces, tag, selected, vertex_group, texture))?;
                 if direction.is_some() && field.is_some() {
                     return Err(CommandError::invalid("field", "give direction or field, not both"));
+                }
+                if direction_texture.is_some() && (direction.is_some() || field.is_some()) {
+                    return Err(CommandError::invalid(
+                        "direction_texture",
+                        "give one of direction, field or direction_texture",
+                    ));
                 }
                 let h = self.objects[idx].hair.clone().expect("hair");
                 let attached = h.curves.roots.len() == h.curves.len();
@@ -392,8 +398,18 @@ impl Session {
                     }
                     _ => Vec::new(),
                 };
-                let dirs: Vec<[f32; 3]> = match field {
-                    Some(fname) => {
+                let dirs: Vec<[f32; 3]> = match (field, direction_texture) {
+                    (_, Some(ft)) => {
+                        let s = surf.ok_or_else(|| {
+                            CommandError::invalid("direction_texture", format!("{object} is not attached to an existing surface"))
+                        })?;
+                        let arg = TextureMaskArg { image: ft.image, channel: None, uv: ft.uv, invert: None };
+                        let t = self.root_texture(s, "direction_texture", &arg)?;
+                        let pos = self.objects[s].mesh.positions();
+                        let roots = &h.curves.roots;
+                        crate::ops::util::collect(roots.len(), |i| t.flow_direction(&roots[i], pos))
+                    }
+                    (Some(fname), None) => {
                         let s = surf.ok_or_else(|| {
                             CommandError::invalid("field", format!("{object} is not attached to an existing surface"))
                         })?;
@@ -417,7 +433,7 @@ impl Session {
                             })
                             .collect()
                     }
-                    None => {
+                    (None, None) => {
                         let d = direction.unwrap_or([0.0, -1.0, 0.0]);
                         if !d.iter().all(|x| x.is_finite()) || d == [0.0; 3] {
                             return Err(CommandError::invalid_with("direction", "must be finite and non-zero", "[x, y, z]", "[0,-1,0] combs downward"));
