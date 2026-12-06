@@ -80,7 +80,8 @@ For game code written against rc.1, the short upgrade guide is
   materials (an existing session material of the same name is reused),
   and every part's faces carry a tag (`seat`, `legs`, `roof`, ...; never a
   built-in tag name, so `mirror` and edits keep them) for
-  follow-up edits. Deterministic; budget-checked; fuzz target `asset`.
+  follow-up edits. Round parts default to 32 segments (smooth enough for a
+  prop, and what most "round" rules ask for). Deterministic; budget-checked; fuzz target `asset`.
   Kernel: `ops::asset`.
 
 - `io::stl::export_stl_to(meshes, z_up, writer)` streams a binary STL to any

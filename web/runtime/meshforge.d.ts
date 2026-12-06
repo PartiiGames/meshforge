@@ -1176,7 +1176,7 @@ declare module "meshforge" {
     center?: Vec3;
     /** Turn about +Y, degrees. Default 0. */
     rotate_deg?: number;
-    /** barrel, table: steps around round parts. Default 24. Range >= 6, <= 128. */
+    /** barrel, table: steps around round parts. Default 32. Range >= 6, <= 128. */
     segments?: number;
     /** chair: seat top above the ground, 0.15..0.85 of the height. Default: half the height. */
     seat_height?: number;

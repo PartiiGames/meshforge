@@ -118,7 +118,7 @@ pub struct AssetParams {
     pub center: [f32; 3],
     /// Turn about +Y in degrees (default 0).
     pub rotate_deg: f32,
-    /// Steps around round parts (barrel, round table; default 24).
+    /// Steps around round parts (barrel, round table; default 32).
     pub segments: Option<u32>,
     /// Chair: top of the seat above the ground (default 0.5 x height).
     pub seat_height: Option<f32>,
@@ -211,7 +211,7 @@ pub struct AssetOutput {
 }
 
 /// Default steps around round parts.
-pub const DEF_SEGMENTS: u32 = 24;
+pub const DEF_SEGMENTS: u32 = 32;
 /// Largest size component in metres.
 pub const MAX_SIZE: f32 = 10_000.0;
 /// Smallest size component in metres.

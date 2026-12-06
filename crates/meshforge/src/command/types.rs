@@ -992,7 +992,7 @@ pub enum Command {
         /// Turn about +Y in degrees (default 0).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rotate_deg: Option<f32>,
-        /// Steps around round parts (barrel, round table; default 24).
+        /// Steps around round parts (barrel, round table; default 32).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         segments: Option<u32>,
         /// Chair: seat top above the ground (default half the height).

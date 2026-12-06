@@ -980,7 +980,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("size", "number[3]", "Overall [x, y, z] in metres, each 0.01..10000. Defaults: chair [0.45,0.9,0.5], table [1.6,0.75,0.9], barrel [0.6,0.9,0.6], crate [0.6,0.6,0.6], house [6,h,5] (without size, h follows floors and roof; a given size needs all three). Largest / smallest at most 1000."),
             Field::opt("center", "number[3]", "Where the base centre goes.").def("[0,0,0]"),
             Field::opt("rotate_deg", "number", "Turn about +Y, degrees.").def("0"),
-            Field::opt("segments", "int", "barrel, table: steps around round parts.").def("24").range(6.0, 128.0),
+            Field::opt("segments", "int", "barrel, table: steps around round parts.").def("32").range(6.0, 128.0),
             Field::opt("seat_height", "number", "chair: seat top above the ground, 0.15..0.85 of the height. Default: half the height."),
             Field::opt("back", "bool", "chair: backrest; false makes a stool whose height is the seat.").def("true"),
             Field::opt("arms", "bool", "chair: armrests (needs back).").def("false"),
