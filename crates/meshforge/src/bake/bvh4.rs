@@ -338,14 +338,28 @@ mod tests {
                 tris.push([v, v + 1 + w, v + w]);
             }
         }
-        for _ in 0..2 {
-            let t0 = std::time::Instant::now();
-            let b = Bvh::new(&pos, &tris);
-            let tb = t0.elapsed();
-            let t0 = std::time::Instant::now();
-            let b4 = Bvh4::from_binary(&b);
-            eprintln!("2M build {:?} collapse {:?} ({} nodes)", tb, t0.elapsed(), b4.nodes.len());
-        }
+        let build = || {
+            for _ in 0..2 {
+                let t0 = std::time::Instant::now();
+                let b = Bvh::new(&pos, &tris);
+                let tb = t0.elapsed();
+                let t0 = std::time::Instant::now();
+                let b4 = Bvh4::from_binary(&b);
+                let tc = t0.elapsed();
+                // Normal-bake-like rays: straight down from 0.05 above, 1M of them.
+                let t0 = std::time::Instant::now();
+                let mut h = 0usize;
+                for i in 0..1_000_000u32 {
+                    let (x, y) = ((i % 1000) as f32 / 500.0 - 1.0, (i / 1000) as f32 / 500.0 - 1.0);
+                    h += b4.intersect_closest([x, y, 0.5], [0.0, 0.0, -1.0], 0.0, 1.0).is_some() as usize;
+                }
+                eprintln!("2M build {:?} collapse {:?} ({} nodes); 1M down rays {:?} ({h} hits)", tb, tc, b4.nodes.len(), t0.elapsed());
+            }
+        };
+        #[cfg(feature = "rayon")]
+        rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap().install(build);
+        #[cfg(not(feature = "rayon"))]
+        build();
         // AO-like rays over the field.
         let b4 = Bvh4::new(&pos, &tris);
         let b = Bvh::new(&pos, &tris);
@@ -478,14 +492,28 @@ mod perf {
                 tris.push([v, v + 1 + w, v + w]);
             }
         }
-        for _ in 0..2 {
-            let t0 = std::time::Instant::now();
-            let b = Bvh::new(&pos, &tris);
-            let tb = t0.elapsed();
-            let t0 = std::time::Instant::now();
-            let b4 = Bvh4::from_binary(&b);
-            eprintln!("2M build {:?} collapse {:?} ({} nodes)", tb, t0.elapsed(), b4.nodes.len());
-        }
+        let build = || {
+            for _ in 0..2 {
+                let t0 = std::time::Instant::now();
+                let b = Bvh::new(&pos, &tris);
+                let tb = t0.elapsed();
+                let t0 = std::time::Instant::now();
+                let b4 = Bvh4::from_binary(&b);
+                let tc = t0.elapsed();
+                // Normal-bake-like rays: straight down from 0.05 above, 1M of them.
+                let t0 = std::time::Instant::now();
+                let mut h = 0usize;
+                for i in 0..1_000_000u32 {
+                    let (x, y) = ((i % 1000) as f32 / 500.0 - 1.0, (i / 1000) as f32 / 500.0 - 1.0);
+                    h += b4.intersect_closest([x, y, 0.5], [0.0, 0.0, -1.0], 0.0, 1.0).is_some() as usize;
+                }
+                eprintln!("2M build {:?} collapse {:?} ({} nodes); 1M down rays {:?} ({h} hits)", tb, tc, b4.nodes.len(), t0.elapsed());
+            }
+        };
+        #[cfg(feature = "rayon")]
+        rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap().install(build);
+        #[cfg(not(feature = "rayon"))]
+        build();
         // AO-like rays over the field.
         let b4 = Bvh4::new(&pos, &tris);
         let b = Bvh::new(&pos, &tris);
