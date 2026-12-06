@@ -1615,6 +1615,54 @@ points, a repeated point, or no area (`sections[k].points`); a scale of 0
 the wrong shape is a `parse` error naming it (`sections[2].offset`: offset
 takes 3 numbers `[x, y, z]`, not `[x, z]`); its hint shows a correct section.
 
+### asset
+
+Builds a whole game prop in one call from a few parameters: `chair`,
+`table`, `barrel`, `crate` or `house`. The asset fills `size` (`[x, y,
+z]` in metres; round parts fit inside it), stands on y = 0 with its base
+centre at `center` (default origin), and is turned by `rotate_deg` about
++Y. It is one object made of separate closed parts (never welded; parts
+touch or overlap), with UVs in metres (box projection on flat parts,
+cylindrical on round ones: one UV unit is one metre, for tiling textures)
+and materials. Each part's faces carry a tag, listed in `new_tags`, so a
+follow-up edit selects a part with `{"tag":"legs"}`. An existing session
+material of the same name is reused as it is: `set_material` `wood` once
+and every later asset uses it. Kind-specific fields on another kind are
+errors (`field` names the field; the message lists what the kind takes).
+Deterministic; the face count is checked against the budget first.
+
+| kind | default size | fields | tags (materials) |
+|---|---|---|---|
+| `chair` | [0.45, 0.9, 0.5] | `seat_height` (half the height; 0.15..0.85 of it), `back` (true; false: a stool, height = seat), `arms` (false; needs back) | `seat`, `legs` (rear legs run up as back posts), `back`, `arms` (wood) |
+| `table` | [1.6, 0.75, 0.9] | `shape` rect / round (oval when x != z), `apron` (true; rect only), `segments` (24) | `top`, `legs`, `apron` (wood) |
+| `barrel` | [0.6, 0.9, 0.6] | `hoops` 0..=8 (4), `bulge` 0..=0.5 (0.15: middle radius / end radius - 1), `segments` (24) | `body`, `lid` (the top cap, also `body`), `hoops` (wood, metal) |
+| `crate` | [0.6, 0.6, 0.6] | `braces` (true) | `body`, `frame`, `braces` (wood, wood_dark) |
+| `house` | [6, auto, 5] | `floors` 1..=4 (1), `roof` gable / hip / flat (gable), `door` (true, on +Z), `windows` 0..=8 per floor on the front and on the back (2), `chimney` (true) | `walls`, `roof`, `door`, `windows`, `chimney` (wall, roof, wood, glass, stone) |
+
+House: without `size`'s height it is 2.7 m per floor plus the roof (and
+chimney); with it, the roof takes 15-50% of the height below the chimney
+top and the floors share the walls. Windows too wide for their wall are
+narrowed (a warning says so); if they cannot fit, `windows` is the error.
+
+```json
+{"op":"asset","kind":"chair","seat_height":0.45}
+```
+
+```json
+{"op":"asset","kind":"house","size":[6,5.5,5],"roof":"hip","windows":2,"center":[4,0,0]}
+```
+
+Result: `new_tags` lists the part tags (`["back","legs","seat"]`). A
+brief reply drops the line like any other echo (the tags are fixed per
+kind, as above) and keeps the object summary, whose `shells` counts the
+parts.
+
+Errors (`invalid_argument`, `field` names it): a field the kind does not
+take; a size component outside 0.01..10000 (`size[1]`); a seat height
+outside 0.15..0.85 of the height; `arms` without `back`; `apron` on a
+round table; `hoops`, `bulge`, `floors`, `windows` or `segments` out of
+range; windows that do not fit the wall.
+
 ### create_text
 
 Adds 3D text for signs, shop fronts, labels and titles: the string,

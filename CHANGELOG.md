@@ -70,6 +70,17 @@ For game code written against rc.1, the short upgrade guide is
   `io::gltf::{Image, TextureRef, Sampler, TextureTransform, AlphaMode,
   MaterialSet, read_material_set}`, `ExportOptions::images`, new
   `Material` fields, `io::image::sniff`, `ops::paint_vertex_colors`.
+- **`asset` command:** a whole game prop in one call, from a few validated
+  parameters with defaults: `chair` (seat height, backrest, arms),
+  `table` (rect / round, apron), `barrel` (hoops, bulge), `crate`
+  (braces) and `house` (floors, gable / hip / flat roof, door, windows,
+  chimney). It fills `size`, stands on y = 0 at `center`, turns by
+  `rotate_deg`; it is made of separate closed parts (no shared vertices,
+  so they stay separate when welded by position), with UVs in metres and
+  materials (an existing session material of the same name is reused),
+  and every part's faces carry a tag (`seat`, `legs`, `roof`, ...) for
+  follow-up edits. Deterministic; budget-checked; fuzz target `asset`.
+  Kernel: `ops::asset`.
 
 - `io::stl::export_stl_to(meshes, z_up, writer)` streams a binary STL to any
   `Write` (the CLI writes `.stl` this way); `stl_triangles` /

@@ -63,6 +63,7 @@ voids old ids, so select again.
 
 | op | fields |
 |---|---|
+| `asset` | `kind` `chair`\|`table`\|`barrel`\|`crate`\|`house`: a whole prop, closed parts on y = 0 with UVs and materials. `size?` [x,y,z] (its bbox), `center?` (base), `rotate_deg?`. chair `seat_height?`, `back?`=true, `arms?`; table `shape?`=`rect`\|`round`, `apron?`; barrel `hoops?`=4, `bulge?`=0.15; crate `braces?`; house `floors?`=1, `roof?`=`gable`\|`hip`\|`flat`, `door?`, `windows?`=2 per floor front and back, `chimney?`. Each part is a tag (`{"tag":"legs"}`): see `meshforge ops asset`. |
 | `create_primitive` | `kind`, `name?`, `center?`=[0,0,0] (bbox centre). `cube`: `size?`=1, or [x,y,z] for a box. `cylinder`, `cone` (along Y): `radius?`=0.5, `height?`=1, `segments?`=16, `capped?`=true. `uv_sphere`: `radius?`=0.5, `segments?`=16, `rings?`=8. `torus`: `radius?`=0.5, `minor_radius?`=0.15, `segments?`=24, `rings?`=12. `capsule`: `radius?`=0.25, `height?`=1 tip to tip. `grid`: `nx`, `ny`, `size_x`, `size_y` (1 each; XY plane). Another kind's field is an error. |
 | `transform` | `object`, `target?`=`selection`\|`object`, `translate?`, `rotate_deg?` [x,y,z], `scale?` n or [x,y,z], `pivot?`=`centroid`\|`bbox_center`\|`origin`\|[x,y,z]. Scale, rotate, then translate. With nothing selected (a new object) the whole object moves, with a warning. |
 | `boolean` | `object`, `with`, `mode` `union`\|`difference`\|`intersection`. Both closed; `with` stays (delete a cutter). |

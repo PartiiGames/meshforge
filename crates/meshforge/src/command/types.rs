@@ -974,6 +974,67 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         caps: Option<bool>,
     },
+    /// Builds a whole game prop from a few parameters: chair, table,
+    /// barrel, crate, house. Closed parts on y = 0, UVs, materials, and a
+    /// face tag per part (`seat`, `legs`, `roof`, ...) for follow-up edits.
+    Asset {
+        /// What to build.
+        kind: AssetKindArg,
+        /// Object name. Default: the kind, made unique.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Overall size `[x, y, z]` in metres (default per kind).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<[f32; 3]>,
+        /// Where the base centre goes (default origin).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        center: Option<[f32; 3]>,
+        /// Turn about +Y in degrees (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rotate_deg: Option<f32>,
+        /// Steps around round parts (barrel, round table; default 24).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        segments: Option<u32>,
+        /// Chair: seat top above the ground (default half the height).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seat_height: Option<f32>,
+        /// Chair: backrest (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        back: Option<bool>,
+        /// Chair: armrests (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        arms: Option<bool>,
+        /// Table: top outline (default rect).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shape: Option<TableShapeArg>,
+        /// Table: rails under a rect top (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        apron: Option<bool>,
+        /// Barrel: hoops 0..=8 (default 4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hoops: Option<u32>,
+        /// Barrel: middle radius / end radius - 1, 0..=0.5 (default 0.15).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bulge: Option<f32>,
+        /// Crate: diagonal braces (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        braces: Option<bool>,
+        /// House: floors 1..=4 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        floors: Option<u32>,
+        /// House: roof style (default gable).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        roof: Option<RoofArg>,
+        /// House: front door (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        door: Option<bool>,
+        /// House: windows per floor, front and back, 0..=8 (default 2).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        windows: Option<u32>,
+        /// House: chimney (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chimney: Option<bool>,
+    },
     /// Adds 3D text: the string extruded along Z into closed solids (one
     /// object, or one per glyph), faces tagged `front` / `back` / `side`.
     CreateText {
@@ -1836,6 +1897,7 @@ pub const ALL_OPS: &[&str] = &[
     "pipe",
     "revolve",
     "loft",
+    "asset",
     "create_text",
     "load_font",
     "load_image",
@@ -1905,6 +1967,7 @@ impl Command {
             Command::Pipe { .. } => "pipe",
             Command::Revolve { .. } => "revolve",
             Command::Loft { .. } => "loft",
+            Command::Asset { .. } => "asset",
             Command::CreateText { .. } => "create_text",
             Command::LoadFont { .. } => "load_font",
             Command::LoadImage { .. } => "load_image",
@@ -2079,6 +2142,44 @@ pub struct NoiseArg {
     /// Amplitude multiplier per octave (default 0.5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gain: Option<f32>,
+}
+
+/// `asset` kinds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssetKindArg {
+    /// Dining chair.
+    Chair,
+    /// Dining table.
+    Table,
+    /// Wooden barrel with hoops.
+    Barrel,
+    /// Wooden crate.
+    Crate,
+    /// House.
+    House,
+}
+
+/// `asset` table top outline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TableShapeArg {
+    /// Rectangular.
+    Rect,
+    /// Round (oval when width and depth differ).
+    Round,
+}
+
+/// `asset` house roof style.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoofArg {
+    /// Two slopes, gable ends.
+    Gable,
+    /// Four slopes.
+    Hip,
+    /// Flat slab.
+    Flat,
 }
 
 /// A coordinate axis.

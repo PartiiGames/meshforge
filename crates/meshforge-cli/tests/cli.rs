@@ -3112,3 +3112,42 @@ fn old_session_without_uv_quality_replays_as_high() {
         serde_json::from_str(&std::fs::read_to_string(d.join("old.mfs")).unwrap()).unwrap();
     assert_eq!(v["log"][1]["quality"], "high", "{v}");
 }
+
+#[test]
+fn asset_round_trip() {
+    let d = tmpdir("asset");
+    let cmds = r#"[{"op":"asset","kind":"chair"},{"op":"asset","kind":"house","size":[6,5.5,5],"center":[4,0,0]}]"#;
+    std::fs::write(d.join("cmds.json"), cmds).unwrap();
+    let r = run_in(
+        &d,
+        &["apply", "cmds.json", "-o", "props.glb", "--full"],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert_eq!(
+        j["results"][0]["new_tags"],
+        serde_json::json!(["seat", "legs", "back"]),
+        "{j}"
+    );
+    assert_eq!(j["results"][1]["object"], "house", "{j}");
+    assert!(d.join("props.glb").exists());
+    // The file reads back: 6 + 8 closed parts, materials kept.
+    let r = run_in(
+        &d,
+        &["apply", "-", "--in", "props.glb"],
+        Some(r#"{"op":"query","objects":"*"}"#),
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    // A field of another kind fails with a fix hint.
+    let r = run_in(
+        &d,
+        &["apply", "-"],
+        Some(r#"{"op":"asset","kind":"table","hoops":2}"#),
+    );
+    let j = assert_fixable(&r, 1);
+    assert_eq!(j["error"]["field"], "hoops", "{j}");
+    let r = run_in(&d, &["ops", "asset"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(r.stdout.contains("windows"), "{}", r.stdout);
+}

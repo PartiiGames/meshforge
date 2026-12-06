@@ -25,6 +25,15 @@ Y up, front +Z, metres; props sit on y = 0. After `boolean`, `subdivide`,
 
 ## Common ops (`?` optional, `=` default)
 
+- `asset` kind chair|table|barrel|crate|house: a whole prop in one call,
+  closed parts on y = 0, UVs, materials. size? [x,y,z] = its bbox,
+  center? (base), rotate_deg?. chair seat_height? back?=true arms?;
+  table shape?=rect|round apron?; barrel hoops?=4 bulge?=0.15; crate
+  braces?; house floors?=1 roof?=gable|hip|flat door? windows?=2 (per
+  floor, front + back) chimney?. Parts are tags: chair seat legs back
+  arms, table top legs apron, barrel body lid hoops, crate body frame
+  braces, house walls roof door windows chimney.
+  `{"op":"asset","kind":"house","size":[6,5.5,5]}`
 - `create_primitive` kind, name?, center?=[0,0,0]. `cube`
   size?=1 or [x,y,z]; `cylinder`/`cone` (along Y) radius?=0.5 height?=1 segments?=16
   capped?=true; `uv_sphere` radius?=0.5; `torus` radius?=0.5 minor_radius?=0.15;
