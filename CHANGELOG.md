@@ -50,6 +50,32 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Added
 
+- UV seams, pins and relax (parity track `parity-uv`, slice 1):
+  `mark_seam` (mark or clear seams by edge ids, an edge selector, the
+  selection's border, or from a UV layer's islands), `uv_pin` (pin or unpin
+  UV corners) and `uv_relax` (as-rigid-as-possible relaxing of existing UVs,
+  island by island; never adds flipped triangles; keeps pins and island size;
+  Blender's Minimize Stretch). `uv_unwrap` cuts at marked seams in every
+  method (`use_marked_seams`, default true) and keeps pinned UVs exactly
+  (`use_pins`, default true): a chart with two or more pins is flattened
+  around them, a chart with one is moved onto it, pinned charts are not
+  packed. Seams are stored on the mesh (`Mesh::set_seam`, `seam_edges`),
+  follow their edges through compaction, loop cuts and subdivision, are
+  undoable, and round-trip through glTF (`mesh.extras.meshforge_seams`); an
+  op that rebuilds edges warns when it dropped seams. Pins are the `I32`
+  corner layer `<layer>_pin` (`uv::set_pins`, `uv::pin_layer`). `query`
+  `"include":["seams"]` lists seams and pinned corners. Library:
+  `uv::relax`, `UnwrapOptions::{use_marked_seams, use_pins}`,
+  `UnwrapReport::pinned_charts`, `UvError::MissingLayer` (code that builds
+  `UnwrapOptions`, `UnwrapReport` or `UvInfo` field by field needs
+  `..Default::default()`; `UvError` matches need the new arm).
+- Benchmark: UV parity rows `uv_seams_conformal`, `uv_seams_min_stretch`,
+  `uv_pin_reunwrap` and `uv_relax` against Blender's Unwrap (Conformal,
+  Minimum Stretch, with pins) and Minimize Stretch, on 20 CC0 / CC BY parts
+  of the Mesh Parameterization Benchmark with their artist seams
+  (`param_set` input; fetched at bench time by
+  `bench-blender/fetch_param_subset.py`, never committed).
+
 - `io::stl::export_stl_to(meshes, z_up, writer)` streams a binary STL to any
   `Write` (the CLI writes `.stl` this way); `stl_triangles` /
   `stl_triangles_checked` count the records first; `import_stl_owned(Vec<u8>)`

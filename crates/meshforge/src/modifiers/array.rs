@@ -489,6 +489,12 @@ fn repeat_tiles(m: &Mesh, n0: &Mesh, xf: &[Rigid]) -> Option<Mesh> {
         cattrs: rep(&n0.cattrs, None),
         fattrs: rep(&n0.fattrs, None),
         weights,
+        seams: if n0.seams.is_empty() {
+            Vec::new()
+        } else {
+            let ne = nh / 2;
+            (0..ne * t).map(|k| n0.seam_raw(k % ne)).collect()
+        },
     })
 }
 

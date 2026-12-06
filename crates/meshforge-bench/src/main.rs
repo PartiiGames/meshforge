@@ -34,6 +34,7 @@ use std::time::Instant;
 mod alloc;
 
 mod shapes;
+mod uvparity;
 
 const SCHEMA: &str = "meshforge-bench-results/1";
 
@@ -108,6 +109,8 @@ struct Input {
     pos: Vec<Point3>,
     corners: Vec<u32>,
     offsets: Vec<u32>,
+    /// `param_set` inputs: artist UVs, seams and pins (put on the mesh).
+    uv_extras: Option<uvparity::UvExtras>,
 }
 
 impl Input {
@@ -116,6 +119,7 @@ impl Input {
             pos: Vec::new(),
             corners: Vec::new(),
             offsets: vec![0],
+            uv_extras: None,
         }
     }
     fn p(&mut self, x: f64, y: f64, z: f64) {
@@ -126,9 +130,15 @@ impl Input {
         self.offsets.push(self.corners.len() as u32);
     }
     fn mesh(&self) -> Result<Mesh, String> {
-        Mesh::from_flat_polygons(&self.pos, &self.corners, &self.offsets)
-            .map(|(m, _)| m)
-            .map_err(|e| e.to_string())
+        let (mut m, rep) = Mesh::from_flat_polygons(&self.pos, &self.corners, &self.offsets)
+            .map_err(|e| e.to_string())?;
+        if let Some(x) = &self.uv_extras {
+            if !rep.is_clean() {
+                return Err("param_set: the input did not build cleanly".into());
+            }
+            uvparity::apply(&mut m, &rep.corner_origin, x)?;
+        }
+        Ok(m)
     }
 }
 
@@ -400,6 +410,7 @@ fn gen_input(input: &Value) -> Result<Input, String> {
         .ok_or("input.generator missing")?;
     let p = input.get("params").cloned().unwrap_or(json!({}));
     match gen {
+        "param_set" => uvparity::param_set(&p, &REPO_ROOT.get().cloned().unwrap_or_default()),
         "obj_file" => gen_obj_file(
             p.get("path")
                 .and_then(Value::as_str)
@@ -632,6 +643,9 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
     let op = case.get("op").and_then(Value::as_str).ok_or("op missing")?;
     let p = case.get("op_params").cloned().unwrap_or(json!({}));
     if let Some(r) = shapes::prepare(op, &p, input) {
+        return r;
+    }
+    if let Some(r) = uvparity::prepare(op, &p) {
         return r;
     }
     match op {
@@ -1040,13 +1054,42 @@ fn dump_case(
         case["input"]["generator"].as_str(),
         Some("obj_file") | Some("none")
     ) {
-        MeshFile::from_mesh(base, None, None)
+        // param_set inputs carry their artist UVs (the relax and pin cases
+        // start from them).
+        let uvs = base
+            .attr(meshforge::attr::AttrDomain::Corner, meshforge::attr::UV0)
+            .map(|_| meshforge::attr::UV0);
+        MeshFile::from_mesh(base, None, uvs)
             .write(&dir.join(format!("{name}.input.mfbq")))
             .map_err(io)?;
     }
+    if op == "uv_pin_reunwrap" {
+        // The pinned corners, for bench-quality: (face, corner in face).
+        let pin = base
+            .attr(
+                meshforge::attr::AttrDomain::Corner,
+                &meshforge::uv::pin_layer(meshforge::attr::UV0),
+            )
+            .and_then(|a| a.as_i32())
+            .ok_or("uv_pin_reunwrap: no pins on the input")?;
+        let mut pinned = Vec::new();
+        for (fi, f) in base.faces().enumerate() {
+            for (k, h) in base.face_halfedges(f).enumerate() {
+                if pin[h.index()] != 0 {
+                    pinned.push([fi, k]);
+                }
+            }
+        }
+        std::fs::write(
+            dir.join(format!("{name}.pins.json")),
+            serde_json::to_string(&json!({ "corners": pinned })).map_err(|e| e.to_string())?,
+        )
+        .map_err(io)?;
+    }
     let file = match op {
         "vertex_normals" => MeshFile::from_mesh(out, Some(&vertex_normals(out)), None),
-        "uv_unwrap_pack" | "uv_project_pack" => {
+        "uv_unwrap_pack" | "uv_project_pack" | "uv_seams_unwrap" | "uv_pin_reunwrap"
+        | "uv_relax" => {
             MeshFile::from_mesh(out, None, Some(meshforge::attr::UV0)).without_positions()
         }
         _ => MeshFile::from_mesh(out, None, None),

@@ -66,7 +66,7 @@ through JSON commands. The same contract works natively
   An edit counts only the change to its object (subdividing one object
   counts its growth), `join` without `keep_sources` replaces its sources,
   and a command that leaves the total no higher than it was always runs.
-* **Coordinate limit.** Sizes, radii, distances, offsets, scales and
+* **Coordinate limit** (since 0.5.0). Sizes, radii, distances, offsets, scales and
   positions must be finite and within ±1e9 (`meshforge::MAX_COORDINATE`);
   beyond that `f32` positions lose all precision and products of two of
   them overflow. Most larger arguments are an `invalid_argument` naming
@@ -106,7 +106,8 @@ through JSON commands. The same contract works natively
 | `font` | `load_font`: `{name, family, glyphs, units_per_em, cap_height_em, bytes, loaded}` |
 | `modifiers` | modifier commands: the stack, per-stage reports, evaluated counts |
 | `query`, `glb_base64`, `glb_bytes` | output of `query` / `export_glb` |
-| `uv` | `uv_unwrap`: charts, seams and quality numbers |
+| `uv` | `uv_unwrap`, `uv_relax`: charts, seams and quality numbers |
+| `seams`, `pins` | `mark_seam` / `uv_pin`: `{changed, total}`: edges (corners) whose flag changed, and how many the object has now |
 | `reverted`, `reapplied` | `undo`: labels of the steps reverted; `redo`: labels of the steps re-applied |
 | `history` | `{undo, redo}`: steps available |
 | `new_tags` | face tags `object` has now that it did not have before (`extrude`: `["extrude_wall","extruded"]`; a new user tag). `create_primitive` does not list its positional tags (see "Tags") |
@@ -793,7 +794,7 @@ not change.
   less stretch.
 * `area_weight`: project charts: 0 (default) lets every face count the same
   when choosing projection directions, 1 weights them by area.
-* `quality`: auto and seam charts. `standard` (default) is fast and no worse
+* `quality` (since 0.5.0): auto and seam charts. `standard` (default) is fast and no worse
   than Blender's Smart UV Project on stretch (L2 and worst triangle),
   packing efficiency, flips and overlap on every `uv_quality` input except
   one (`cylinder_256x96` packs below Smart UV): it also
@@ -803,6 +804,15 @@ not change.
   gives the least stretch and fewest seams (no sharp-edge cuts, ARAP on
   every chart, face-level segmentation) and is slower.
 * `layer`: the corner layer to write (`uv0`, `uv1`, ...).
+* `use_marked_seams` (since 0.5.0): cut at the object's marked seams (`mark_seam`), in
+  every method (default true).
+* `use_pins` (since 0.5.0): keep pinned UVs (`uv_pin`) exactly where they are (default
+  true). A chart with two or more pinned UVs is flattened around them
+  (conformal, then isometric refinement with the pins held); a chart with
+  one is fitted to its previous UVs (rotation and scale) and moved onto the
+  pin. Pinned charts stay where they are; the other charts are packed into
+  the unit square as usual (they can overlap pinned charts: pin, then
+  re-unwrap the region you are fixing, or unpin to pack everything).
 
 ```json
 {"op":"uv_unwrap","object":"box","method":"auto","margin":0.01}
@@ -820,7 +830,84 @@ with `keep_seams`), except for the UVs a primitive was created with:
 `create_primitive`'s `uv0` (kept through edits, `duplicate`, and `join` /
 `boolean` of primitives) is replaced quietly. Imported UVs and an earlier
 `uv_unwrap` still warn. It also warns when `method: "seams"` gave a single chart. The face
-count does not change, so `max_faces` never blocks it.
+count does not change, so `max_faces` never blocks it. With pins, `uv`
+also has `pinned_charts` (charts held by pins, not packed).
+
+### mark_seam
+
+(since 0.5.0) Marks UV seams on edges, or clears them with `"clear":true`.
+`uv_unwrap` cuts at marked seams in every method; `method: "seams"` cuts
+only there (plus boundaries, and charts that are not disks are still cut).
+Seams belong to the object: they are kept in the session and undo history,
+written to glTF (as `mesh.extras.meshforge_seams`, pairs of vertex indices;
+other tools ignore it) and read back on import, and they follow their edges
+through edits that keep edge ids (`extrude`, `inset`, `transform`, `loop_cut`
+gives both halves of a cut edge the seam, `subdivide` both child edges). An
+op that rebuilds edges (`boolean`, `decimate`, `bevel`, ...) warns when it
+dropped seams; mark them again.
+
+Give one of:
+
+* `edges`: edges, each as two vertex ids (`[[0,1],[1,2]]`).
+* `select`: an edge selector (see "Tags"): `{"edges":"border","of":{"tag":"top"}}`
+  (a cylinder's top rim), `{"sharper_than_deg":60}`, `{"edges":"vertical"}`.
+* `from_uv`: a UV layer name: marks the edges where that layer's islands
+  meet (seams from islands; for an imported model, or after `uv_unwrap`).
+* none: the border of the selected faces, or the edges between selected
+  vertices.
+
+```json
+{"op":"mark_seam","object":"box","select":{"edges":"border","of":{"tag":"top"}}}
+```
+
+```json
+{"op":"mark_seam","object":"box","select":{"all":true},"clear":true}
+```
+
+Result: `seams` = `{changed, total}`. A warning says when nothing matched or
+nothing changed. `query` with `"include":["seams"]` lists them.
+
+### uv_pin
+
+(since 0.5.0) Pins UV corners of a layer (default `uv0`), or unpins them
+with `"clear":true`. `uv_unwrap` keeps pinned UVs exactly where they are
+(see `use_pins`) and `uv_relax` does not move them. Pins are stored as the
+corner layer `<layer>_pin` (removed once nothing is pinned); edit the pinned
+UVs by hand, then re-unwrap to fit the rest of their charts around them.
+
+* `vertices`: pin every corner at these vertices.
+* `all`: every corner (with `clear`: unpin everything).
+* neither: the corners of the selected faces, or at the selected vertices.
+* `layer`: the UV layer; it must exist to pin.
+
+```json
+{"op":"uv_pin","object":"box","vertices":[0,1,2,3]}
+```
+
+Result: `pins` = `{changed, total}` (corners).
+
+### uv_relax
+
+(since 0.5.0) Relaxes existing UVs towards the 3D shape, island by island (as-rigid-as-possible
+iterations with an inversion-free line search; Blender's Minimize Stretch):
+less stretch and angle distortion, never a new flipped triangle. Pinned
+corners stay; each island keeps its size, and an island without pins keeps
+its centre. Islands are the layer's own (faces joined where the UVs agree);
+seams and packing do not change.
+
+* `layer`: the UV layer (default `uv0`; must exist).
+* `iterations`: most iterations per island (default 20, 1 ..= 1000); an
+  island stops early once nothing moves.
+* `selected_only`: only the selected faces' UVs move (with a vertex
+  selection: faces whose vertices are all selected); default false.
+
+```json
+{"op":"uv_relax","object":"box","iterations":30}
+```
+
+Result: `uv` as for `uv_unwrap` (after relaxing) plus `relaxed_islands`
+and `l2_stretch_before`. Islands may grow into a neighbour's margin when a
+squeezed island relaxes; re-pack with `uv_unwrap` if they must not touch.
 
 ### query
 
@@ -859,7 +946,9 @@ loops; all of what export writes, in bind pose (the posed values are
 under `bbox`'s `pose`); `volume` is left out of an open mesh,
 and the shells of one object are summed, so overlapping shells count their
 shared space twice), `closed` (only `closed`), `valid` (the same as
-`validate`). `faces` entries
+`validate`), `seams` (since 0.5.0; marked UV seams: `{count, edges, pinned}` with the seam
+edges as vertex id pairs and the pinned UV corners per layer that has
+pins). `faces` entries
 also list each face's `tags`. Default: `["counts","bbox","selection"]`, or `["objects"]` when
 no `object` is given. `faces` / `vertices` details cover the given ids, else
 the selection, else everything, up to `limit` (256).

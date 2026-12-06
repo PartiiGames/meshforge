@@ -289,7 +289,7 @@ fn max_step(cm: &ChartMesh, frames: &[Option<[V2; 3]>], uv: &[V2], d: &[V2]) -> 
     tmax
 }
 
-fn smallest_positive_root(a: f64, b: f64, c: f64) -> Option<f64> {
+pub(super) fn smallest_positive_root(a: f64, b: f64, c: f64) -> Option<f64> {
     let scale = a.abs().max(b.abs()).max(c.abs());
     if scale == 0.0 {
         return None;
@@ -619,10 +619,10 @@ fn arap(
 /// large first step. Against the former 1e-5 (which never stopped early),
 /// on the `uv_quality` inputs L2 stretch moved by at most 1e-4 and max
 /// stretch by at most 0.01, for 2-4x fewer iterations on large charts.
-const ARAP_STOP: f64 = 1e-3;
+pub(super) const ARAP_STOP: f64 = 1e-3;
 
 /// Cotangent weights per triangle side opposite corner k: cot(angle_k) / 2.
-fn cot_weights(frames: &[Option<[V2; 3]>]) -> Vec<[f64; 3]> {
+pub(super) fn cot_weights(frames: &[Option<[V2; 3]>]) -> Vec<[f64; 3]> {
     frames
         .iter()
         .map(|f| {
@@ -640,7 +640,7 @@ fn cot_weights(frames: &[Option<[V2; 3]>]) -> Vec<[f64; 3]> {
         .collect()
 }
 
-fn uv_diameter(uv: &[V2]) -> f64 {
+pub(super) fn uv_diameter(uv: &[V2]) -> f64 {
     let mut lo = [f64::INFINITY; 2];
     let mut hi = [f64::NEG_INFINITY; 2];
     for p in uv {
@@ -656,7 +656,7 @@ fn uv_diameter(uv: &[V2]) -> f64 {
 /// the rotation part of `S = Σ w du dxᵀ` is `[a -b; b a] / |(a, b)|` with
 /// `a = S00 + S11`, `b = S10 - S01`); calls `add(wedge, w·R·dx)` /
 /// `add(wedge, -w·R·dx)` for both ends of every side.
-fn local_step(
+pub(super) fn local_step(
     cm: &ChartMesh,
     frames: &[Option<[V2; 3]>],
     wts: &[[f64; 3]],

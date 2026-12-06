@@ -36,14 +36,19 @@ mod geom;
 pub mod metrics;
 mod pack;
 mod param;
+mod pinned;
 mod project;
+mod relax;
 mod segment;
 mod solve;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_seams;
 
 pub use metrics::{measure, UvMetrics};
 pub use pack::PackRotation;
+pub use relax::{relax, RelaxOptions, RelaxReport};
 
 use crate::attr::{AttrDomain, AttrKind};
 use crate::handles::{EdgeId, FaceId};
@@ -113,6 +118,14 @@ pub struct UnwrapOptions {
     pub seams: Vec<EdgeId>,
     /// Treat edges where `layer` already has different corner UVs as seams.
     pub keep_existing_seams: bool,
+    /// Cut at the mesh's marked seams ([`Mesh::seam_edges`]). Default true.
+    pub use_marked_seams: bool,
+    /// Keep pinned UVs in place (see [`pin_layer`]): a chart with two or
+    /// more distinct pinned UVs is flattened with them held (LSCM, then
+    /// ARAP for [`Flatten::Isometric`]), a chart with one is fitted to its
+    /// previous UVs (rotation and scale) and moved onto the pin. Pinned
+    /// charts are not packed; the others are packed as usual. Default true.
+    pub use_pins: bool,
     /// Auto charts: how far (degrees) face normals may stray from the
     /// chart's developable proxy cone, as an RMS angle. Smaller gives more,
     /// flatter charts. Default 12.
@@ -148,6 +161,8 @@ impl Default for UnwrapOptions {
             charts: ChartMode::Auto,
             seams: Vec::new(),
             keep_existing_seams: false,
+            use_marked_seams: true,
+            use_pins: true,
             max_deviation_deg: 12.0,
             flatten: Flatten::Isometric,
             arap_iterations: 12,
@@ -176,6 +191,8 @@ pub struct UnwrapReport {
     pub flipped: usize,
     /// Total UV area / unit square area.
     pub pack_efficiency: f64,
+    /// Charts held by pinned UVs (left where the pins put them, not packed).
+    pub pinned_charts: usize,
     /// Non-fatal notes.
     pub warnings: Vec<String>,
 }
@@ -190,6 +207,8 @@ pub enum UvError {
     /// The target layer exists with a kind other than `Vec2` and
     /// `keep_existing_seams` was asked for.
     LayerKind(String),
+    /// The UV layer an operation reads does not exist.
+    MissingLayer(String),
 }
 
 impl fmt::Display for UvError {
@@ -198,11 +217,70 @@ impl fmt::Display for UvError {
             UvError::InvalidOption(s) => write!(f, "invalid option: {s}"),
             UvError::BadSeam(e) => write!(f, "seam edge {e} is not a live edge"),
             UvError::LayerKind(l) => write!(f, "layer {l} is not a Vec2 corner layer"),
+            UvError::MissingLayer(l) => write!(f, "the mesh has no UV layer {l}"),
         }
     }
 }
 
 impl std::error::Error for UvError {}
+
+/// Name of the corner layer holding the pins of UV layer `layer`
+/// (`uv0` -> `uv0_pin`): an `I32` corner layer, non-zero = pinned. A pin
+/// holds that face corner's UV through [`unwrap`] and [`relax`]. Ops carry
+/// it like any `I32` corner layer (subdivision copies the parent corner).
+pub fn pin_layer(layer: &str) -> String {
+    format!("{layer}_pin")
+}
+
+/// Number of pinned corners of UV layer `layer` (live faces only).
+pub fn num_pinned(mesh: &Mesh, layer: &str) -> usize {
+    let Some(p) = mesh
+        .attr(AttrDomain::Corner, &pin_layer(layer))
+        .and_then(|a| a.as_i32())
+    else {
+        return 0;
+    };
+    mesh.faces()
+        .flat_map(|f| mesh.face_halfedges(f))
+        .filter(|h| p[h.index()] != 0)
+        .count()
+}
+
+/// Pins (`pin = true`) or unpins the face corners `corners` (half-edges
+/// with a face) of UV layer `layer`, creating the pin layer when needed and
+/// removing it once nothing is pinned. Returns how many corners changed.
+pub fn set_pins(
+    mesh: &mut Mesh,
+    layer: &str,
+    corners: &[crate::handles::HalfEdgeId],
+    pin: bool,
+) -> usize {
+    let name = pin_layer(layer);
+    let exists = matches!(
+        mesh.attr(AttrDomain::Corner, &name).map(|a| a.kind()),
+        Some(AttrKind::I32)
+    );
+    if !pin && !exists {
+        return 0;
+    }
+    let data = mesh
+        .add_attr(AttrDomain::Corner, &name, AttrKind::I32)
+        .as_i32_mut()
+        .expect("I32 layer");
+    let v = i32::from(pin);
+    let mut changed = 0;
+    for h in corners {
+        let x = &mut data[h.index()];
+        if (*x != 0) != pin {
+            *x = v;
+            changed += 1;
+        }
+    }
+    if !pin && num_pinned(mesh, layer) == 0 {
+        mesh.remove_attr(AttrDomain::Corner, &name);
+    }
+    changed
+}
 
 /// Edges where the corner layer `layer` has different values on the two
 /// sides (at either end point). Empty if the layer is missing or not `Vec2`.
@@ -276,7 +354,14 @@ pub fn unwrap(mesh: &mut Mesh, opts: &UnwrapOptions) -> Result<UnwrapReport, UvE
 
     let (uv_out, report) = {
         let m: &Mesh = mesh;
-        compute(m, opts, &existing)
+        let marked = if opts.use_marked_seams {
+            m.seam_edges()
+        } else {
+            Vec::new()
+        };
+        let mut extra = existing;
+        extra.extend(marked);
+        compute(m, opts, &extra)
     };
     let layer = mesh.add_attr(AttrDomain::Corner, &opts.layer, AttrKind::Vec2);
     let data = layer.as_vec2_mut().expect("Vec2 layer");
@@ -299,11 +384,176 @@ fn compute(
     if opts.charts == ChartMode::Auto && opts.quality == UvQuality::Standard {
         cut_sharp_edges(mesh, &mut ctx);
     }
-    let done = match opts.charts {
+    let mut done = match opts.charts {
         ChartMode::Project => project_and_split(&mut ctx, opts, &mut report),
         ChartMode::Auto | ChartMode::Seams => flatten_charts(&mut ctx, opts, &mut report),
     };
-    finish(mesh, &ctx, done, opts, report)
+    let fixed = if opts.use_pins {
+        apply_pins(mesh, &mut done, opts)
+    } else {
+        vec![false; done.len()]
+    };
+    finish(mesh, &ctx, done, fixed, opts, report)
+}
+
+/// Pinned corners of `opts.layer`: re-flattens or moves every chart that
+/// holds one (see [`UnwrapOptions::use_pins`]). Returns which charts are
+/// pinned (they keep their UVs; the packer leaves them out).
+fn apply_pins(mesh: &Mesh, done: &mut [(ChartMesh, Vec<V2>)], opts: &UnwrapOptions) -> Vec<bool> {
+    let pins = mesh
+        .attr(AttrDomain::Corner, &pin_layer(&opts.layer))
+        .and_then(|a| a.as_i32());
+    let old = mesh
+        .attr(AttrDomain::Corner, &opts.layer)
+        .and_then(|a| a.as_vec2());
+    let (Some(pins), Some(old)) = (pins, old) else {
+        return vec![false; done.len()];
+    };
+    // Stored v points down; the solver works with v up.
+    let st = |h: u32| -> V2 {
+        let p = old[h as usize];
+        [p[0] as f64, 1.0 - p[1] as f64]
+    };
+    let arap = opts.flatten == Flatten::Isometric && opts.arap_iterations > 0;
+    par_map_mut(done, |(cm, uv)| {
+        let mut target: Vec<Option<V2>> = vec![None; cm.pos.len()];
+        let mut distinct: Vec<[u64; 2]> = Vec::new();
+        for &(h, w) in &cm.corners {
+            if pins[h as usize] != 0 && target[w as usize].is_none() {
+                let p = st(h);
+                target[w as usize] = Some(p);
+                let key = [p[0].to_bits(), p[1].to_bits()];
+                if distinct.len() < 2 && !distinct.contains(&key) {
+                    distinct.push(key);
+                }
+            }
+        }
+        if distinct.is_empty() {
+            return false;
+        }
+        // The chart's previous UVs; a mirrored layout (clockwise, v up) is
+        // solved mirrored (u negated) and mirrored back: a conformal or
+        // similarity map cannot reflect.
+        let mut prev: Vec<Option<V2>> = vec![None; cm.pos.len()];
+        for &(h, w) in &cm.corners {
+            prev[w as usize].get_or_insert_with(|| st(h));
+        }
+        let mut prev: Vec<V2> = prev.into_iter().map(|p| p.unwrap_or([0.0; 2])).collect();
+        let signed: f64 = cm
+            .tris
+            .iter()
+            .map(|t| {
+                geom::orient2(
+                    prev[t[0] as usize],
+                    prev[t[1] as usize],
+                    prev[t[2] as usize],
+                )
+            })
+            .sum();
+        let mirrored = signed < 0.0;
+        if mirrored {
+            for p in prev.iter_mut() {
+                p[0] = -p[0];
+            }
+            for t in target.iter_mut().flatten() {
+                t[0] = -t[0];
+            }
+        }
+        let unmirror = |uv: &mut Vec<V2>| {
+            if mirrored {
+                for p in uv.iter_mut() {
+                    p[0] = -p[0];
+                }
+            }
+        };
+        match distinct.len() {
+            1 => {
+                // Rotation and scale from the chart's previous UVs, then
+                // onto the pin.
+                if let Some(f) = pinned::similarity_fit(uv, &prev) {
+                    for p in uv.iter_mut() {
+                        *p = f(*p);
+                    }
+                }
+                let (w, t) = target
+                    .iter()
+                    .enumerate()
+                    .find_map(|(w, t)| t.map(|t| (w, t)))
+                    .expect("one pin");
+                let d = geom::sub2(t, uv[w]);
+                for p in uv.iter_mut() {
+                    p[0] += d[0];
+                    p[1] += d[1];
+                }
+                for (p, t) in uv.iter_mut().zip(&target) {
+                    if let Some(t) = t {
+                        *p = *t;
+                    }
+                }
+                unmirror(uv);
+                true
+            }
+            _ => {
+                let frames = pinned::frames(cm);
+                let Ok(mut out) = pinned::lscm_pinned(cm, &frames, &target) else {
+                    // The solve failed: fit the free layout to the pins
+                    // (least squares, rotation and scale) and snap them.
+                    let (from, to): (Vec<V2>, Vec<V2>) = target
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(w, t)| t.map(|t| (uv[w], t)))
+                        .unzip();
+                    if let Some(f) = pinned::similarity_fit(&from, &to) {
+                        for p in uv.iter_mut() {
+                            *p = f(*p);
+                        }
+                    }
+                    for (p, t) in uv.iter_mut().zip(&target) {
+                        if let Some(t) = t {
+                            *p = *t;
+                        }
+                    }
+                    unmirror(uv);
+                    return true;
+                };
+                if arap {
+                    let (_, auv, a3) = pinned::areas(cm, &frames, &out);
+                    if auv > 0.0 && a3 > 0.0 {
+                        let fixed: Vec<bool> = target.iter().map(|t| t.is_some()).collect();
+                        let guard: Vec<bool> = cm
+                            .tris
+                            .iter()
+                            .map(|t| {
+                                geom::orient2(
+                                    out[t[0] as usize],
+                                    out[t[1] as usize],
+                                    out[t[2] as usize],
+                                ) > 0.0
+                            })
+                            .collect();
+                        let mut refined = out.clone();
+                        let scale = (auv / a3).sqrt();
+                        if pinned::arap_pinned(
+                            cm,
+                            &frames,
+                            scale,
+                            &fixed,
+                            &guard,
+                            &mut refined,
+                            opts.arap_iterations,
+                        )
+                        .is_ok()
+                        {
+                            out = refined;
+                        }
+                    }
+                }
+                unmirror(&mut out);
+                *uv = out;
+                true
+            }
+        }
+    })
 }
 
 /// Project mode: group faces by normal, project each chart, bisect folds.
@@ -537,18 +787,24 @@ fn cut_sharp_edges(mesh: &Mesh, ctx: &mut Ctx) {
 fn finish(
     mesh: &Mesh,
     ctx: &Ctx,
-    mut done: Vec<(ChartMesh, Vec<V2>)>,
+    done: Vec<(ChartMesh, Vec<V2>)>,
+    fixed: Vec<bool>,
     opts: &UnwrapOptions,
     mut report: UnwrapReport,
 ) -> (Vec<(u32, [f32; 2])>, UnwrapReport) {
     // Deterministic chart order: by smallest face id.
-    done.sort_by_key(|(cm, _)| cm.faces.iter().map(|f| f.raw()).min().unwrap_or(u32::MAX));
+    let mut both: Vec<((ChartMesh, Vec<V2>), bool)> = done.into_iter().zip(fixed).collect();
+    both.sort_by_key(|((cm, _), _)| cm.faces.iter().map(|f| f.raw()).min().unwrap_or(u32::MAX));
+    let (mut done, fixed): (Vec<(ChartMesh, Vec<V2>)>, Vec<bool>) = both.into_iter().unzip();
+    report.pinned_charts = fixed.iter().filter(|&&f| f).count();
 
-    // The packer takes each chart's UVs (replaced by `packed.uvs`) and
-    // borrows its triangles and boundary.
+    // The packer takes each free chart's UVs (replaced by `packed.uvs`) and
+    // borrows its triangles and boundary; pinned charts stay where they are.
     let mut pcs: Vec<pack::PackChart> = done
         .iter_mut()
-        .map(|(cm, uv)| pack::PackChart {
+        .zip(&fixed)
+        .filter(|(_, &f)| !f)
+        .map(|((cm, uv), _)| pack::PackChart {
             uv: std::mem::take(uv),
             tris: &cm.tris,
             boundary: &cm.boundary,
@@ -563,9 +819,33 @@ fn finish(
         // High: the packing search as before the quality presets.
         pack::PackEffort::Full
     };
-    let packed = pack::pack(&mut pcs, opts.margin as f64, opts.rotation, effort);
+    let n_free = pcs.len();
+    let packed = if n_free == 0 {
+        pack::PackOutput {
+            uvs: Vec::new(),
+            margin_reduced: false,
+            margin: opts.margin as f64,
+            work: 0,
+        }
+    } else {
+        pack::pack(&mut pcs, opts.margin as f64, opts.rotation, effort)
+    };
+    drop(pcs);
+    // Final UVs per chart: packed for free charts, as pinned otherwise.
+    let mut free_uvs = packed.uvs.into_iter();
+    let uvs: Vec<Vec<V2>> = done
+        .iter_mut()
+        .zip(&fixed)
+        .map(|((_, uv), &f)| {
+            if f {
+                std::mem::take(uv)
+            } else {
+                free_uvs.next().expect("one packed layout per free chart")
+            }
+        })
+        .collect();
     if packed.margin_reduced {
-        let n = pcs.len();
+        let n = n_free;
         // Floored, so the printed margin is one the layout keeps.
         let kept = (packed.margin * 1e4).floor() / 1e4;
         report.warnings.push(format!(
@@ -575,7 +855,7 @@ fn finish(
         ));
     }
     let mut out: Vec<(u32, [f32; 2])> = Vec::with_capacity(mesh.halfedge_slots());
-    for ((cm, _), uv) in done.iter().zip(&packed.uvs) {
+    for ((cm, _), uv) in done.iter().zip(&uvs) {
         for &(h, w) in &cm.corners {
             let p = uv[w as usize];
             // Store in the glTF convention (v down).
@@ -587,7 +867,7 @@ fn finish(
     let idx: Vec<usize> = (0..done.len()).collect();
     let per_chart: Vec<(usize, f64)> = par_map(&idx, |&i| {
         let cm = &done[i].0;
-        let uv = &packed.uvs[i];
+        let uv = &uvs[i];
         let mut flipped = 0;
         for t in &cm.tris {
             let q = t.map(|w| {

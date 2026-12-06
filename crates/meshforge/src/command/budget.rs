@@ -670,6 +670,8 @@ impl Session {
             // A pose moves vertices only (in the preview, never the mesh).
             Command::Pose { .. } => None,
             // These never add faces.
+            // Seams, pins and relax change flags or UVs only.
+            Command::MarkSeam { .. } | Command::UvPin { .. } | Command::UvRelax { .. } => None,
             Command::UvUnwrap { object, .. } => {
                 // Writes UVs only: the face count does not change.
                 let m = mesh(object)?;

@@ -22,6 +22,9 @@
 //!   volume of both when closed;
 //! * `decimate`: also each result against the input;
 //! * `uv_*`: stretch, flips, overlap and packing of both (`uv::measure`);
+//!   `uv_relax` also against the input's own UVs (packing is not judged:
+//!   relaxing does not pack), `uv_pin_reunwrap` also how far each tool moved
+//!   the pinned UVs (`<case>.pins.json`);
 //! * `vertex_normals`: per-vertex angle of ours and Blender's against an f64
 //!   reference and against each other;
 //! * `gltf_export`: both .glb files read back (positions, normals, indices)
@@ -370,10 +373,53 @@ fn uvs_in_input_order(inp: &MeshFile, f: &MeshFile) -> Result<Vec<[f32; 2]>, Str
     Ok(out)
 }
 
+/// What a UV case is judged on (`uv_case`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UvKind {
+    /// Smart UV Project / auto unwrap: everything, packing included.
+    Unwrap,
+    /// Unwrap at the artist seams: everything, packing included.
+    Seams,
+    /// Re-unwrap with pins: also the pinned UVs must not move.
+    Pins,
+    /// Minimize Stretch: stretch, flips and overlap (no packing).
+    Relax,
+}
+
 fn uv_case(
     inp: &MeshFile,
     b: &MeshFile,
     m: &MeshFile,
+) -> Result<(Value, String, String, Vec<String>), String> {
+    uv_case_kind(inp, b, m, UvKind::Unwrap, None)
+}
+
+/// Largest UV move of the pinned corners (`pins`: (face, corner) pairs in
+/// the input's order), against the input's UVs.
+fn pin_moves(inp: &MeshFile, uv: &[[f32; 2]], pins: &[[usize; 2]]) -> Result<(f64, usize), String> {
+    let iuv = inp.uvs.as_ref().ok_or("the input file has no UVs")?;
+    let offs = inp.offsets();
+    let (mut worst, mut moved) = (0.0f64, 0usize);
+    for &[f, k] in pins {
+        let c = *offs.get(f).ok_or("pin face out of range")? as usize + k;
+        let (a, b) = (iuv[c], uv[c]);
+        let d = ((a[0] - b[0]) as f64)
+            .abs()
+            .max(((a[1] - b[1]) as f64).abs());
+        if d > 0.0 {
+            moved += 1;
+        }
+        worst = worst.max(d);
+    }
+    Ok((worst, moved))
+}
+
+fn uv_case_kind(
+    inp: &MeshFile,
+    b: &MeshFile,
+    m: &MeshFile,
+    kind: UvKind,
+    pins: Option<&[[usize; 2]]>,
 ) -> Result<(Value, String, String, Vec<String>), String> {
     let mut mb = inp.clone();
     mb.uvs = Some(uvs_in_input_order(inp, b)?);
@@ -384,6 +430,11 @@ fn uv_case(
             .ok_or("no uv layer".into())
     };
     let (qb, qm) = (measure(&mb)?, measure(&mm)?);
+    // The input's own UVs (relax and pin cases start from them).
+    let qi = match (&inp.uvs, kind) {
+        (Some(_), UvKind::Relax | UvKind::Pins) => Some(measure(inp)?),
+        _ => None,
+    };
     let j = |q: &meshforge::uv::UvMetrics| {
         json!({
             "charts": q.charts, "l2_stretch": r(q.l2_stretch), "max_stretch": r(q.max_stretch),
@@ -393,17 +444,44 @@ fn uv_case(
             "seam_length": r(q.seam_length),
         })
     };
-    let metrics = json!({
+    let mut metrics = json!({
         "geometry": "unchanged by both (topology checked against the input)",
         "uv": { "blender": j(&qb), "meshforge": j(&qm) },
     });
-    let summary = format!(
+    if let Some(qi) = &qi {
+        metrics["uv"]["input"] = j(qi);
+    }
+    let pinned = match pins {
+        Some(p) => {
+            let (wb, nb) = pin_moves(inp, mb.uvs.as_ref().expect("set"), p)?;
+            let (wm, nm) = pin_moves(inp, mm.uvs.as_ref().expect("set"), p)?;
+            metrics["pins"] = json!({
+                "pinned_corners": p.len(),
+                "blender": { "moved": nb, "max_move": wb },
+                "meshforge": { "moved": nm, "max_move": wm },
+            });
+            Some(((wb, nb), (wm, nm)))
+        }
+        None => None,
+    };
+    let mut summary = format!(
         "L2 {:.4} vs {:.4} · max {:.2} vs {:.2} · flips {} vs {} · overlap {:.2}% vs {:.2}% · pack {:.1}% vs {:.1}% · charts {} vs {} (ours vs Blender)",
         qm.l2_stretch, qb.l2_stretch, qm.max_stretch, qb.max_stretch, qm.flipped, qb.flipped,
         qm.overlap * 100.0, qb.overlap * 100.0, qm.pack_efficiency * 100.0, qb.pack_efficiency * 100.0,
         qm.charts, qb.charts
     );
+    if let Some(qi) = &qi {
+        summary += &format!(" · input L2 {:.4}", qi.l2_stretch);
+    }
+    if let Some(((wb, nb), (wm, nm))) = pinned {
+        summary += &format!(" · pins moved {nm} (max {wm:.1e}) vs {nb} (max {wb:.1e})");
+    }
     let mut worse = Vec::new();
+    if let Some(((wb, _), (wm, _))) = pinned {
+        if wm > wb {
+            worse.push(format!("pinned UVs moved {wm:.2e} > Blender's {wb:.2e}"));
+        }
+    }
     if qm.l2_stretch > qb.l2_stretch * 1.001 {
         worse.push(format!(
             "L2 stretch {:.4} > {:.4}",
@@ -416,8 +494,21 @@ fn uv_case(
             qm.max_stretch, qb.max_stretch
         ));
     }
-    if qm.flipped > qb.flipped {
-        worse.push(format!("flips {} > {}", qm.flipped, qb.flipped));
+    // Relax: an artist's mirrored triangles are deliberate (mirrored
+    // texture reuse), so relaxing must not add flips (ours <= the input's);
+    // unfolding them is not credited (Blender's Minimize Stretch unfolds
+    // some at the cost of stretch, which the L2 / max checks see).
+    match (kind, &qi) {
+        (UvKind::Relax, Some(qi)) => {
+            if qm.flipped > qi.flipped {
+                worse.push(format!("flips {} > the input's {}", qm.flipped, qi.flipped));
+            }
+        }
+        _ => {
+            if qm.flipped > qb.flipped {
+                worse.push(format!("flips {} > {}", qm.flipped, qb.flipped));
+            }
+        }
     }
     if qm.overlap > qb.overlap + 1e-4 {
         worse.push(format!(
@@ -426,10 +517,12 @@ fn uv_case(
             qb.overlap * 100.0
         ));
     }
-    if qm.out_of_bounds > 0 {
+    // Relax keeps islands where they were, and pinned charts stay where the
+    // pins are: neither is judged on the unit square or on packing.
+    if qm.out_of_bounds > 0 && matches!(kind, UvKind::Unwrap | UvKind::Seams) {
         worse.push(format!("{} UVs outside [0,1]²", qm.out_of_bounds));
     }
-    if qm.pack_efficiency < qb.pack_efficiency {
+    if qm.pack_efficiency < qb.pack_efficiency && matches!(kind, UvKind::Unwrap | UvKind::Seams) {
         worse.push(format!(
             "pack efficiency {:.1}% < {:.1}%",
             qm.pack_efficiency * 100.0,
@@ -440,8 +533,13 @@ fn uv_case(
     let v = if worse.is_empty() {
         notes.insert(
             0,
-            "stretch, packing, flips and overlap no worse than Smart UV Project; charts differ by design"
-                .into(),
+            match kind {
+                UvKind::Unwrap => "stretch, packing, flips and overlap no worse than Smart UV Project; charts differ by design",
+                UvKind::Seams => "stretch, packing, flips and overlap no worse than Blender's Unwrap at the same seams",
+                UvKind::Pins => "pinned UVs held at least as well as Blender's, stretch, flips and overlap no worse",
+                UvKind::Relax => "stretch and overlap after relaxing no worse than Blender's Minimize Stretch; no flips added to the input's",
+            }
+            .into(),
         );
         "within tolerance"
     } else {
@@ -851,9 +949,11 @@ fn gltf_case(
 
 fn checked_for(op: &str) -> &'static str {
     match op {
-        "uv_unwrap_pack" | "uv_project_pack" => {
+        "uv_unwrap_pack" | "uv_project_pack" | "uv_seams_unwrap" => {
             "UV stretch (L2, max), flips, overlap, packing, charts"
         }
+        "uv_pin_reunwrap" => "pinned UVs unchanged, UV stretch (L2, max), flips, overlap",
+        "uv_relax" => "UV stretch (L2, max) after vs Blender, flips vs the input, overlap",
         "vertex_normals" => "per-vertex angle vs f64 reference and vs Blender",
         "gltf_export" => {
             "both .glb read back: positions, normals, triangles vs input; meshforge import; size"
@@ -887,6 +987,24 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
     let (b, m) = (load(&bpath)?, load(&mpath)?);
     let (metrics, summary, verdict, notes) = match op {
         "uv_unwrap_pack" | "uv_project_pack" => uv_case(&input(case, &mdir, root)?, &b, &m)?,
+        "uv_seams_unwrap" => uv_case_kind(&input(case, &mdir, root)?, &b, &m, UvKind::Seams, None)?,
+        "uv_relax" => uv_case_kind(&input(case, &mdir, root)?, &b, &m, UvKind::Relax, None)?,
+        "uv_pin_reunwrap" => {
+            let path = mdir.join(format!("{name}.pins.json"));
+            let pj: Value = serde_json::from_str(
+                &std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?,
+            )
+            .map_err(|e| e.to_string())?;
+            let pins: Vec<[usize; 2]> = serde_json::from_value(pj["corners"].clone())
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            uv_case_kind(
+                &input(case, &mdir, root)?,
+                &b,
+                &m,
+                UvKind::Pins,
+                Some(&pins),
+            )?
+        }
         "vertex_normals" => normals_case(&b, &m, &tol)?,
         "gltf_export" => gltf_case(
             name,

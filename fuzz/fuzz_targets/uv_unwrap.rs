@@ -2,7 +2,10 @@
 //! partly extruded, or arbitrary polygon soups) with arbitrary options and
 //! seams. Checks on success: positions and topology unchanged, the mesh
 //! validates, every corner UV is finite and inside the unit square, and no
-//! more triangles are flipped than the report admits.
+//! more triangles are flipped than the report admits. Optionally with
+//! marked seams on the mesh, then pins and a re-unwrap (pinned UVs must
+//! stay bit for bit, every UV finite) and a relax (finite, pins kept, no
+//! new flipped triangles).
 #![no_main]
 
 mod common;
@@ -11,8 +14,11 @@ use common::{any_primitive, check_mesh, subset, transform, Bytes};
 use libfuzzer_sys::fuzz_target;
 use meshforge::attr::AttrDomain;
 use meshforge::ops::extrude_faces;
-use meshforge::uv::{measure, unwrap, ChartMode, Flatten, PackRotation, UnwrapOptions, UvQuality};
-use meshforge::{EdgeId, FaceId, Mesh};
+use meshforge::uv::{
+    measure, relax, set_pins, unwrap, ChartMode, Flatten, PackRotation, RelaxOptions,
+    UnwrapOptions, UvQuality,
+};
+use meshforge::{EdgeId, FaceId, HalfEdgeId, Mesh};
 
 fuzz_target!(|data: &[u8]| {
     let mut b = Bytes::new(data);
@@ -49,6 +55,11 @@ fuzz_target!(|data: &[u8]| {
         m
     };
     let edges: Vec<EdgeId> = m.edges().collect();
+    if flags & 128 != 0 {
+        for i in subset(&mut b, edges.len()) {
+            m.set_seam(edges[i], true);
+        }
+    }
     let opts = UnwrapOptions {
         layer: if flags & 4 != 0 {
             "uv1".into()
@@ -83,6 +94,7 @@ fuzz_target!(|data: &[u8]| {
         } else {
             UvQuality::Standard
         },
+        ..Default::default()
     };
     let before = m.clone();
     let Ok(rep) = unwrap(&mut m, &opts) else {
@@ -123,4 +135,55 @@ fuzz_target!(|data: &[u8]| {
         met.flipped,
         rep.flipped
     );
+
+    if flags & 64 == 0 {
+        return;
+    }
+    // Pin some corners, re-unwrap: pinned UVs stay exactly.
+    let corners: Vec<HalfEdgeId> = m.faces().flat_map(|f| m.face_halfedges(f)).collect();
+    let pins: Vec<HalfEdgeId> = subset(&mut b, corners.len())
+        .into_iter()
+        .map(|i| corners[i])
+        .collect();
+    set_pins(&mut m, &opts.layer, &pins, true);
+    let get = |m: &Mesh, h: HalfEdgeId| -> [u32; 2] {
+        m.attr(AttrDomain::Corner, &opts.layer)
+            .and_then(|a| a.as_vec2())
+            .expect("layer")[h.index()]
+        .map(f32::to_bits)
+    };
+    let held: Vec<[u32; 2]> = pins.iter().map(|&h| get(&m, h)).collect();
+    unwrap(&mut m, &opts).expect("the same options worked before");
+    check_mesh(&m, "re-unwrapped with pins");
+    let finite = |m: &Mesh| {
+        let uv = m
+            .attr(AttrDomain::Corner, &opts.layer)
+            .and_then(|a| a.as_vec2())
+            .expect("layer");
+        m.faces()
+            .flat_map(|f| m.face_halfedges(f))
+            .all(|h| uv[h.index()].iter().all(|x| x.is_finite()))
+    };
+    assert!(finite(&m), "non-finite UV after a pinned unwrap");
+    for (h, v) in pins.iter().zip(&held) {
+        assert_eq!(get(&m, *h), *v, "pinned corner {} moved", h.index());
+    }
+    // Relax: finite, pins kept, no new flipped triangles.
+    let flipped = measure(&m, &opts.layer).expect("layer").flipped;
+    relax(
+        &mut m,
+        &RelaxOptions {
+            layer: opts.layer.clone(),
+            iterations: 1 + b.below(30) as u32,
+            faces: None,
+        },
+    )
+    .expect("relax of an existing layer");
+    check_mesh(&m, "relaxed");
+    assert!(finite(&m), "non-finite UV after relax");
+    for (h, v) in pins.iter().zip(&held) {
+        assert_eq!(get(&m, *h), *v, "relax moved pinned corner {}", h.index());
+    }
+    let after = measure(&m, &opts.layer).expect("layer").flipped;
+    assert!(after <= flipped, "relax flipped triangles: {flipped} -> {after}");
 });
