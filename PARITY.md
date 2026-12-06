@@ -24,10 +24,11 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Textures | Vertex colours: paint by faces/vertices/selection, linear and radial gradients, glTF COLOR_0 | works |
 | Textures | Baking: ambient occlusion, normal (high to low), curvature, lightmaps | planned |
 | Hair | Hair cards | experimental |
-| Hair | Hair strands (curves) on any mesh, guide + interpolated children | planned |
-| Hair | Grooming: comb, cut, clump, frizz, curl, length | planned |
-| Hair | Cards from strands; fur on any mesh; glTF export | planned |
-| Hair | Draw hair on a surface: painted density/length/width/clump/direction maps, and brush strokes (add, comb, cut, grow, puff, smooth) | planned |
+| Hair | Hair strands (curves) on any mesh, guide + interpolated children (`hair_generate`, `hair_interpolate`; masks by faces, tags, selection, vertex groups; width taper, melanin/colour per strand) | works |
+| Hair | Strands in glTF (`LINES` primitive with radius and colour attributes) | works |
+| Hair | Grooming: trim/grow, smooth, straighten, clump, frizz, curl, comb (direction or flow field), width and melanin per strand (`hair_trim` ... `hair_set_attributes`) | works |
+| Hair | Painted groom maps (density, length, width, melanin, comb flow from vertex groups) and brush strokes (`hair_stroke`: add, delete, density, comb, grow/shrink, cut, pinch, puff, smooth) | works |
+| Hair | Cards from strands | planned |
 | Cloth | Garment fitting, poke-through removal | experimental |
 | Cloth | Cloth simulation: drape, pinning, collision with a body, self-collision | planned |
 

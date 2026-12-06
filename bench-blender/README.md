@@ -237,6 +237,33 @@ Blender 5.0.1 (official tarball, sha256 8019580e...0b09 checked), `-t 16` / `--t
 
 Not covered yet: `screw_thread` (`helix::screw_thread`). Blender has no like-for-like op: the usual way is a Screw modifier on one thread tooth, which leaves unwelded seams between turns, so a fair case needs a merge step and a definition of the tooth that both sides share. Follow-up.
 
+## Hair (parity wave): generate and interpolate strands
+
+Two cases (`"phase": "parity-hair"`) time strands on a surface: the input is the UV sphere generator (128 x 64, r 1, 16,384 faces); the output is curves, so `output_counts` are curve counts (`verts` = points, `edges` = segments, `faces` = strands) and `count_tolerance` is 2% (Blender's root count is random around the target).
+
+| case | meshforge (timed) | Blender (timed) | how the two were matched |
+|---|---|---|---|
+| `fur_generate_100k` | `strands::Surface::new` + `strands::generate`: 100,000 strands (exact), 8 points, length 0.1, seed 1 | a hair curves object whose geometry nodes modifier runs Blender's bundled **Generate Hair Curves** node group (Essentials asset `procedural_hair_node_assets.blend`, appended by name; its node tree is never opened): Surface = the sphere, Density = 100,000 / surface area, Hair Length 0.1, Control Points 8, Viewport Amount 1, Distribution Random (default); timed: depsgraph evaluation + reading every point position | same surface, same expected count, points and length; random roots differ, so distributions are compared |
+| `hair_interpolate_1m` | `strands::interpolate`: 1,000,000 children from 2,000 guides (each side's own generated guides, untimed), 4 guides per child, follow normal off, part by islands | **Interpolate Hair Curves** node group on a new hair object: Geometry = Object Info of the applied guides (2,000 strands from Generate Hair Curves, applied untimed), Surface = the sphere, Density = 1,000,000 / area, Interpolation Guides 4, Follow Surface Normal off, Part by Mesh Islands on, Viewport Amount 1; timed as above | same counts, guides per child and options; follow normal is off on both sides because with it on, Blender 5.0.1's children on this sphere point into the surface (tips at radius 0.9 instead of 1.1, measured with and without a UV map) |
+
+Both sides write the strands (and for interpolate the guides) untimed as `<case>.mfhc` / `<case>.guides.mfhc` (format: `crates/meshforge-bench/src/curvefile.rs`). `bench-quality` measures both with the same code (`meshforge::strands::metrics` and a BVH of the input): root distance to the surface (max, mean), root-density evenness (CV of the 8-nearest-neighbour density estimate), minimum and mean root spacing, lengths and the length error against the target (generate), and child-to-guide shape deviation against each side's own guides (interpolate). Verdict "within tolerance" when no measure is worse than Blender's (roots: within 1e-5 or no worse; density CV: within 5%; length error: within 1e-5 or no worse; deviation: within 10% + 1e-4).
+
+### Painted density map (`fur_generate_painted_100k`)
+
+Blender's curves sculpt brushes are interactive and cannot run headless, so strokes are tested by our own API tests, and the painted-map path is what is timed: the same sphere, a density map `0.5 + 0.5 y` per vertex (both sides compute it from the vertex positions, untimed), 100,000 strands before the mask (about 50,000 after). Blender: a vertex group on the surface, read by a Named Attribute node into Generate Hair Curves' Density Mask; ours: `hair_generate`'s `vertex_group` path. Quality adds the map's fidelity: the share of roots on the upper half against the map's 0.75 (no further from it than Blender plus 0.01); density evenness is not judged (the map makes it uneven on purpose). A length map through Blender's Hair Length socket gives zero-length strands on 5.0.1 (the attribute is not on the curves), so no length-map row.
+
+### Grooming cases (`hair_groom`)
+
+`hair_trim_200k`, `hair_smooth_straighten_200k` and `hair_clump_frizz_200k` groom 200,000 strands (16 points, length 0.1) on the same sphere. The input is made untimed by each side (Blender: Generate Hair Curves, applied; for the smooth case followed by Frizz Hair Curves 0.01, applied), because Blender's Generate Hair Curves has no length randomness, all input strands have length 0.1. Timed: the `op_params.steps` in order; Blender wires the bundled node groups in a chain (Object Info of the applied input -> Trim / Smooth / Straighten / Clump / Frizz Hair Curves) and is timed as above.
+
+| case | steps (both sides) | Blender sockets |
+|---|---|---|
+| `hair_trim_200k` | trim to 0.06 | Trim Hair Curves: Replace Length on, Length 0.06 |
+| `hair_smooth_straighten_200k` | smooth (10 iterations, weight 0.5), straighten 0.5 | Smooth Hair Curves: Iterations 10, Weight 0.5, Amount 1, Preserve Length on; Straighten Hair Curves: Amount 0.5, Preserve Length on |
+| `hair_clump_frizz_200k` | clump (centres one per 0.1, factor 1), frizz 0.01 | Clump Hair Curves: Guide Distance 0.1, Existing Guide Map off, Factor 1, Shape 0.5; Frizz Hair Curves: Distance 0.01, Shape 0.5, Cumulative on |
+
+Both sides write the input and the result (`<case>.input.mfhc`, `<case>.mfhc`). `bench-quality` measures, per side against its own input: root movement (must be none), lengths (trim: error against the target; smooth/straighten: largest relative length change), mean turning angle before and after (how much curvature is left: no more than 1.25x Blender's ratio), and tip spacing over root spacing (clumping). Clump and frizz profiles are each tool's own design (shape semantics differ), so `hair_clump_frizz_200k` reports its numbers with the verdict "reported (council)": it is judged on renders.
+
 ## Textured glTF round trip (`pbr_gltf_roundtrip`)
 
 Input: a seeded GLB that `meshforge-bench --write-inputs DIR` writes once

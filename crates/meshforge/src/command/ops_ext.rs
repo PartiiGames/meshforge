@@ -385,8 +385,22 @@ impl Session {
         let mut skel_map: Vec<(String, usize)> = Vec::new();
         let mut bbox: Option<crate::Aabb> = None;
         let idxs_for_clip = idxs.clone();
+        let mut lines = Vec::new();
         for i in idxs {
             let o = &self.objects[i];
+            if let Some(h) = &o.hair {
+                if let Some(b) = h.curves.bounding_box() {
+                    bbox = Some(match bbox {
+                        None => b,
+                        Some(a) => crate::Aabb {
+                            min: std::array::from_fn(|k| a.min[k].min(b.min[k])),
+                            max: std::array::from_fn(|k| a.max[k].max(b.max[k])),
+                        },
+                    });
+                }
+                lines.push(h.line_set(&o.name));
+                continue;
+            }
             let sk = match &o.skeleton {
                 Some(sn) => match skel_map.iter().find(|(n, _)| n == sn) {
                     Some((_, k)) => Some(*k),
@@ -450,6 +464,7 @@ impl Session {
             materials,
             images,
             pose_clip: clip,
+            lines,
             ..Default::default()
         };
         let (glb, st) =
@@ -473,6 +488,7 @@ impl Session {
                 faces: None,
                 bbox: bbox.map(bbox_info),
                 glb_bytes: Some(glb.len()),
+                line_segments: (st.line_segments > 0).then_some(st.line_segments),
                 ..Default::default()
             }),
             warnings,

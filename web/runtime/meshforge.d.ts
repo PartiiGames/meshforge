@@ -107,7 +107,7 @@ declare module "meshforge" {
     deleted_vertices?: number[];
     counts?: { vertices: number; edges: number; faces: number };
     selection?: { domain: "faces" | "vertices"; count: number; ids: number[]; truncated?: boolean };
-    stats?: { tris: number; vertices: number; faces?: number; bbox?: BBox; cage_tris?: number; cage_vertices?: number; cage_faces?: number; cage_bbox?: BBox; glb_bytes?: number };
+    stats?: { tris: number; vertices: number; faces?: number; bbox?: BBox; cage_tris?: number; cage_vertices?: number; cage_faces?: number; cage_bbox?: BBox; glb_bytes?: number; line_segments?: number };
     history?: { undo: number; redo: number };
     warnings?: string[];
     renumbered?: boolean;
@@ -132,6 +132,10 @@ declare module "meshforge" {
     contacts?: { objects: number; ground: string; tolerance: number; contact: number; intersecting: number; gap: number; floating?: { object: string; gap?: number; below?: string; weak?: string[]; group?: string; fix?: Command | Command[] }[]; pairs?: { a: string; b: string; kind: "contact" | "intersecting" | "gap"; distance: number; support?: number; spread?: number }[] };
     /** pose: the object's pose now (rotations in Euler degrees; bbox posed, bind_bbox at rest). */
     pose?: { skeleton: string; rotations: Record<string, Vec3>; bbox?: BBox; bind_bbox?: BBox; max_offset: number; volume?: number; closed: boolean; objects?: string[] };
+    /** hair_stroke: strands inside the brush, added and removed. */
+    stroke?: { touched: number; added: number; removed: number };
+    /** hair_generate, hair_interpolate, query of a hair object: the hair object's summary (length [min, mean, max], radius [root, tip]). */
+    hair?: { kind: "guides" | "children"; strands: number; points: number; points_per_strand?: number; surface?: string; guides?: string; length: [number, number, number]; radius: [number, number]; colored: boolean };
     [key: string]: unknown;
   }
   export interface BBox { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }
@@ -1455,6 +1459,333 @@ declare module "meshforge" {
     /** Back to the bind pose (alone, without rotations). Default false. */
     reset?: boolean;
   }
+  /** Adds a hair object: guide strands grown straight along the smooth normal of a mesh (Blender's Generate Hair Curves). Roots are attached to the surface's triangles and spread evenly (stratified, seeded). Returns hair {kind, strands, points, points_per_strand, surface, length [min, mean, max], radius, colored}. Hair objects take hair_* ops, query, export_glb (LINES primitive with _RADIUS), rename_object and delete_object; mesh ops refuse them.
+   *  @example {"count":300,"length":0.15,"name":"guides","object":"head","op":"hair_generate","points":8} */
+  export interface HairGenerateCommand {
+    op: "hair_generate";
+    /** The surface mesh. */
+    object: string;
+    /** New object name. Default: hair, made unique. */
+    name?: string;
+    /** Exact strand count (before min_distance). Default 1000 when density is not given. Range >= 0, <= 4294967295. */
+    count?: number;
+    /** Strands per square unit of (masked) surface, instead of count. Range > 0. */
+    density?: number;
+    /** Random seed. Default 0. Range >= 0, <= 4294967295. */
+    seed?: number;
+    /** Strand length. Default 0.1. Range > 0. */
+    length?: number;
+    /** Random shortening: lengths fall in [length x (1 - length_random), length]. Default 0. Range >= 0, <= 1. */
+    length_random?: number;
+    /** Points per strand, root to tip. Default 8. Range >= 2, <= 1024. */
+    points?: number;
+    /** Length map: a vertex group of the surface (vertex float layer or bone weights, 0..1) scaling each strand's length at its root (long fur on the back, short on the face). */
+    length_group?: string;
+    /** Grow only from these faces of the surface. */
+    faces?: number[];
+    /** Grow only from faces carrying this tag (top, side, cap, ... or a user tag). */
+    tag?: string;
+    /** Grow only from the surface's selected faces. Default false. */
+    selected?: boolean;
+    /** Density weight per vertex (0..1): a vertex float layer of this name, or a bone of the surface's skeleton (its skin weights), like a Blender vertex group. */
+    vertex_group?: string;
+    /** Minimum distance between roots (Poisson-disk style); closer roots are dropped, so fewer than count may remain. 0: off. Default 0. Range >= 0, <= 1000000000. */
+    min_distance?: number;
+    /** Strand radius at the root (width; written to glTF as _RADIUS). Default 0.0005. Range >= 0, <= 1000000000. */
+    radius?: number;
+    /** Strand radius at the tip (linear taper along the strand). Default 0. Range >= 0, <= 1000000000. */
+    tip_radius?: number;
+  }
+  /** Adds a hair object of child strands interpolated from a guide hair object (Blender's Interpolate Hair Curves), rooted on the guides' surface: each child blends the shapes of its nearest guides (weights fall to zero smoothly, so shapes change continuously), turned to the surface normal at its root. Width and melanin blend from the guides. Returns hair like hair_generate (kind children, guides).
+   *  @example {"count":20000,"guides":4,"name":"hair","object":"guides","op":"hair_interpolate"} */
+  export interface HairInterpolateCommand {
+    op: "hair_interpolate";
+    /** The guide hair object (from hair_generate). */
+    object: string;
+    /** New object name. Default: <object>_children, made unique. */
+    name?: string;
+    /** Exact child count. Default: 10 per guide when density is not given. Range >= 0, <= 4294967295. */
+    count?: number;
+    /** Children per square unit of (masked) surface, instead of count. Range > 0. */
+    density?: number;
+    /** Random seed. Default 0. Range >= 0, <= 4294967295. */
+    seed?: number;
+    /** Guides blended per child (1 copies the nearest guide). Default 4. Range >= 1, <= 31. */
+    guides?: number;
+    /** Points per child. Default: the guides' (resampled by arc length when they differ). Range >= 2, <= 1024. */
+    points?: number;
+    /** Turn each guide's shape from the normal at its root to the normal at the child's root. Default true. */
+    follow_normal?: boolean;
+    /** Blend only guides on the child's own mesh island (when the surface has several and guides exist there). Default true. */
+    part_by_islands?: boolean;
+    /** Grow only from these faces of the surface. */
+    faces?: number[];
+    /** Grow only from faces carrying this tag (top, side, cap, ... or a user tag). */
+    tag?: string;
+    /** Grow only from the surface's selected faces. Default false. */
+    selected?: boolean;
+    /** Density weight per vertex (0..1): a vertex float layer of this name, or a bone of the surface's skeleton (its skin weights), like a Blender vertex group. */
+    vertex_group?: string;
+    /** Minimum distance between roots (Poisson-disk style); closer roots are dropped, so fewer than count may remain. 0: off. Default 0. Range >= 0, <= 1000000000. */
+    min_distance?: number;
+    /** Root radius of every child. Default: blended from the guides. Range >= 0, <= 1000000000. */
+    radius?: number;
+    /** Tip radius of every child. Default: blended from the guides. Range >= 0, <= 1000000000. */
+    tip_radius?: number;
+  }
+  /** Cuts or grows every strand of a hair object to a length (Blender's Trim Hair Curves): the shape is kept up to the cut, points are respaced along the strand, a longer target extends the tip; roots never move. Returns hair (the new lengths).
+   *  @example {"length":0.05,"object":"hair","op":"hair_trim","random":0.3} */
+  export interface HairTrimCommand {
+    op: "hair_trim";
+    /** The hair object. */
+    object: string;
+    /** New length for every strand (replace). Range > 0. */
+    length?: number;
+    /** Scale each strand's length instead (0.5 halves). Default 1. Range > 0. */
+    factor?: number;
+    /** Random shortening per strand: target x (1 - random x r). Default 0. Range >= 0, <= 1. */
+    random?: number;
+    /** Seed of random. Default 0. Range >= 0, <= 4294967295. */
+    seed?: number;
+    /** Only strands rooted on these faces of the surface. */
+    faces?: number[];
+    /** Only strands rooted on faces with this tag. */
+    tag?: string;
+    /** Only strands rooted on the surface's selected faces. Default false. */
+    selected?: boolean;
+    /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
+    vertex_group?: string;
+  }
+  /** Smooths the strands of a hair object (Blender's Smooth Hair Curves): Laplacian passes on the points after the root, then segment lengths restored (preserve_length).
+   *  @example {"iterations":20,"object":"hair","op":"hair_smooth"} */
+  export interface HairSmoothCommand {
+    op: "hair_smooth";
+    /** The hair object. */
+    object: string;
+    /** Blend of the smoothed shape. Default 1. Range >= 0, <= 1. */
+    amount?: number;
+    /** Passes. Default 10. Range >= 0, <= 1000. */
+    iterations?: number;
+    /** Step per pass toward the neighbours' midpoint. Default 0.5. Range >= 0, <= 1. */
+    weight?: number;
+    /** Keep the tips in place. Default false. */
+    lock_tips?: boolean;
+    /** Restore every segment's length afterwards. Default true. */
+    preserve_length?: boolean;
+    /** Only strands rooted on these faces of the surface. */
+    faces?: number[];
+    /** Only strands rooted on faces with this tag. */
+    tag?: string;
+    /** Only strands rooted on the surface's selected faces. Default false. */
+    selected?: boolean;
+    /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
+    vertex_group?: string;
+  }
+  /** Straightens strands (Blender's Straighten Hair Curves, matched as measured on 5.0.1): mode root pulls every point toward the root by amount x the shape profile, then restores segment lengths, so with shape 0 nothing changes and a shape straightens the tip part; mode line pulls toward the root-to-tip line.
+   *  @example {"amount":0.5,"object":"hair","op":"hair_straighten","shape":0.5} */
+  export interface HairStraightenCommand {
+    op: "hair_straighten";
+    /** The hair object. */
+    object: string;
+    /** Blend; negative values push away. Default 1. Range >= -1, <= 1. */
+    amount?: number;
+    /** Shape profile as in Blender's hair node groups: 0 even, 0.5 growing linearly from the root, 1 only at the tip; negative values reverse it. Default 0. Range >= -1, <= 1. */
+    shape?: number;
+    /** Restore every segment's length afterwards. Default true. */
+    preserve_length?: boolean;
+    /** root: as Blender; line: toward the straight root-to-tip line. Default "root". */
+    mode?: "root" | "line";
+    /** Only strands rooted on these faces of the surface. */
+    faces?: number[];
+    /** Only strands rooted on faces with this tag. */
+    tag?: string;
+    /** Only strands rooted on the surface's selected faces. Default false. */
+    selected?: boolean;
+    /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
+    vertex_group?: string;
+  }
+  /** Pulls strands together onto clump centres (Blender's Clump Hair Curves): children onto the guides they came from, onto another hair object's strands (guides), or onto centres picked among the strands one per guide_distance. Roots never move; the pull grows toward the tip.
+   *  @example {"factor":0.8,"object":"hair","op":"hair_clump","tip_spread":0.002} */
+  export interface HairClumpCommand {
+    op: "hair_clump";
+    /** The hair object. */
+    object: string;
+    /** Hair object whose strands are the centres. Default: the guides the children came from. */
+    guides?: string;
+    /** Instead: pick centres among the strands themselves, one per occupied cube of this side (seeded). Range > 0. */
+    guide_distance?: number;
+    /** Pull at the tip. Default 1. Range >= 0, <= 1. */
+    factor?: number;
+    /** Shape profile as in Blender's hair node groups: 0 even, 0.5 growing linearly from the root, 1 only at the tip; negative values reverse it. Default 0.5. Range >= -1, <= 1. */
+    shape?: number;
+    /** Spread kept at the tips (seeded per strand). Default 0. Range >= 0, <= 1000000000. */
+    tip_spread?: number;
+    /** Seed of tip_spread and of centre picking. Default 0. Range >= 0, <= 4294967295. */
+    seed?: number;
+    /** Restore every segment's length afterwards. Default false. */
+    preserve_length?: boolean;
+    /** Only strands rooted on these faces of the surface. */
+    faces?: number[];
+    /** Only strands rooted on faces with this tag. */
+    tag?: string;
+    /** Only strands rooted on the surface's selected faces. Default false. */
+    selected?: boolean;
+    /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
+    vertex_group?: string;
+  }
+  /** Random offsets along the strands (Blender's Frizz Hair Curves, matched to its measured statistics), seeded; cumulative makes wandering strands (offsets add up point by point, so strands with more points wander further, as in Blender).
+   *  @example {"distance":0.004,"object":"hair","op":"hair_frizz","seed":2} */
+  export interface HairFrizzCommand {
+    op: "hair_frizz";
+    /** The hair object. */
+    object: string;
+    /** Size of the random offsets. Default 0.01. Range >= 0, <= 1000000000. */
+    distance?: number;
+    /** Shape profile as in Blender's hair node groups: 0 even, 0.5 growing linearly from the root, 1 only at the tip; negative values reverse it. Default 0.5. Range >= -1, <= 1. */
+    shape?: number;
+    /** Accumulate offsets along the strand. Default true. */
+    cumulative?: boolean;
+    /** Seed. Default 0. Range >= 0, <= 4294967295. */
+    seed?: number;
+    /** Restore every segment's length afterwards. Default false. */
+    preserve_length?: boolean;
+    /** Only strands rooted on these faces of the surface. */
+    faces?: number[];
+    /** Only strands rooted on faces with this tag. */
+    tag?: string;
+    /** Only strands rooted on the surface's selected faces. Default false. */
+    selected?: boolean;
+    /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
+    vertex_group?: string;
+  }
+  /** Coils strands into helices (Blender's Curl Hair Curves, matched as measured on 5.0.1): strands are subdivided, then each coils around its own line, or with guide_distance around its guide's line (strands of a guide share its coil), the radius ramping up over start, each strand with a seeded phase.
+   *  @example {"frequency":10,"object":"hair","op":"hair_curl","radius":0.006,"subdivision":1} */
+  export interface HairCurlCommand {
+    op: "hair_curl";
+    /** The hair object. */
+    object: string;
+    /** Helix radius. Default 0.01. Range >= 0, <= 1000000000. */
+    radius?: number;
+    /** Blender's Frequency: 3 x frequency turns per unit of strand length. Default 10. Range >= -1000000, <= 1000000. */
+    frequency?: number;
+    /** Arc fraction where the coil reaches its full radius. Default 0.1. Range >= 0, <= 1. */
+    start?: number;
+    /** Strength. Default 1. Range >= 0, <= 1. */
+    factor?: number;
+    /** Radius multiplier at the root end. Default 1. Range >= -1000, <= 1000. */
+    factor_start?: number;
+    /** Radius multiplier at the tip end. Default 1. Range >= -1000, <= 1000. */
+    factor_end?: number;
+    /** Points inserted in every segment first; a strand of m points gets (m - 1) x (subdivision + 1) + 1, at most 1024. Default 1. Range >= 0, <= 64. */
+    subdivision?: number;
+    /** Guides at least this far apart; every strand coils around its guide's line. Default: each strand its own guide. Range > 0. */
+    guide_distance?: number;
+    /** Random phase per strand, fraction of a turn. Default 0.25. Range >= 0, <= 1. */
+    random_offset?: number;
+    /** Seed. Default 0. Range >= 0, <= 4294967295. */
+    seed?: number;
+    /** Only strands rooted on these faces of the surface. */
+    faces?: number[];
+    /** Only strands rooted on faces with this tag. */
+    tag?: string;
+    /** Only strands rooted on the surface's selected faces. Default false. */
+    selected?: boolean;
+    /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
+    vertex_group?: string;
+  }
+  /** Combs strands along a direction (or a direction field: a vertex vector layer of the surface, sampled at each root), the headless counterpart of Blender's comb brush. The direction is laid onto the surface plane at the root plus lift x the normal; every segment length is kept.
+   *  @example {"amount":0.8,"direction":[0,-1,0.3],"object":"hair","op":"hair_comb"} */
+  export interface HairCombCommand {
+    op: "hair_comb";
+    /** The hair object. */
+    object: string;
+    /** Direction for every strand. Default [0,-1,0]. */
+    direction?: Vec3;
+    /** Instead of direction: a vertex Vec3 layer of the surface (a flow map). */
+    field?: string;
+    /** How far each segment turns to the combed direction. Default 1. Range >= 0, <= 1. */
+    amount?: number;
+    /** Lift off the surface. Default 0.2. Range >= 0, <= 1. */
+    lift?: number;
+    /** Shape profile as in Blender's hair node groups: 0 even, 0.5 growing linearly from the root, 1 only at the tip; negative values reverse it. Default 0. Range >= -1, <= 1. */
+    shape?: number;
+    /** Only strands rooted on these faces of the surface. */
+    faces?: number[];
+    /** Only strands rooted on faces with this tag. */
+    tag?: string;
+    /** Only strands rooted on the surface's selected faces. Default false. */
+    selected?: boolean;
+    /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
+    vertex_group?: string;
+  }
+  /** Sets per-strand attributes of a hair object (a mask blends: a strand of strength w moves w of the way, so a vertex group is a painted map): width taper (radius at root and tip), melanin and melanin_redness (Principled Hair style, 0..1) with seeded per-strand variation, or a linear RGB colour override. Exported as _RADIUS, _MELANIN, _MELANIN_REDNESS and COLOR_0.
+   *  @example {"melanin":0.7,"melanin_variation":0.1,"object":"hair","op":"hair_set_attributes","radius":0.0006,"tip_radius":0.0001} */
+  export interface HairSetAttributesCommand {
+    op: "hair_set_attributes";
+    /** The hair object. */
+    object: string;
+    /** Root radius. Range >= 0, <= 1000000000. */
+    radius?: number;
+    /** Tip radius. Range >= 0, <= 1000000000. */
+    tip_radius?: number;
+    /** Eumelanin: 0 white/blond .. 1 black. Range >= 0, <= 1. */
+    melanin?: number;
+    /** Pheomelanin share: red tint. Range >= 0, <= 1. */
+    melanin_redness?: number;
+    /** Linear RGB override (0..1 each). */
+    color?: Vec3;
+    /** Remove the colour override. Default false. */
+    clear_color?: boolean;
+    /** Random +- spread of melanin per strand. Default 0. Range >= 0, <= 1. */
+    melanin_variation?: number;
+    /** Random +- spread of redness per strand. Default 0. Range >= 0, <= 1. */
+    redness_variation?: number;
+    /** Seed of the variation. Default 0. Range >= 0, <= 4294967295. */
+    seed?: number;
+    /** Only strands rooted on these faces of the surface. */
+    faces?: number[];
+    /** Only strands rooted on faces with this tag. */
+    tag?: string;
+    /** Only strands rooted on the surface's selected faces. Default false. */
+    selected?: boolean;
+    /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
+    vertex_group?: string;
+  }
+  /** One brush stroke on a hair object, the headless counterpart of Blender's curves sculpt brushes: a polyline of points on the surface with a radius and falloff; each strand's strength comes from its root's distance to the line. Brushes: comb (lay along the stroke), grow_shrink (scale lengths by factor), cut (to length), pinch (tips toward the line), puff (raise toward the normal), smooth, delete, add (count new strands shaped from their neighbours), density (thin or fill toward a density). Deterministic; one undo step. Returns hair and stroke {touched, added, removed}.
+   *  @example {"brush":"comb","object":"hair","op":"hair_stroke","points":[[0,0.1,0.05],[0,0,0.1]],"radius":0.04} */
+  export interface HairStrokeCommand {
+    op: "hair_stroke";
+    /** The hair object. */
+    object: string;
+    /** The brush. */
+    brush: "comb" | "grow_shrink" | "cut" | "pinch" | "puff" | "smooth" | "delete" | "add" | "density";
+    /** The stroke line [[x,y,z],...] on or near the surface (1+ points; one is a dab; at most 4096). */
+    points?: Vec3[];
+    /** Instead of points: [{face, weights}] points on the surface mesh (weights per face corner). */
+    surface_points?: Array<{ face: number; weights: number[] }>;
+    /** Brush radius around the line. Range > 0. */
+    radius: number;
+    /** Strength from the line out to the radius. Default "smooth". */
+    falloff?: "smooth" | "linear" | "constant";
+    /** Overall strength. Default 1. Range >= 0, <= 1. */
+    strength?: number;
+    /** comb: lift off the surface. Default 0.2. Range >= 0, <= 1. */
+    lift?: number;
+    /** grow_shrink: length factor at full strength (2 doubles, 0.5 halves). Default 1.5. Range >= 0, <= 1000. */
+    factor?: number;
+    /** cut: length left (required); add: length of new strands when the object has none to copy. Range >= 0, <= 1000000000. */
+    length?: number;
+    /** add: strands to add. Default 100. Range >= 0, <= 4294967295. */
+    count?: number;
+    /** add: points per new strand when there is nothing to copy. Default 8. Range >= 2, <= 1024. */
+    strand_points?: number;
+    /** smooth: passes at full strength. Default 5. Range >= 0, <= 1000. */
+    iterations?: number;
+    /** density: target roots per unit area (required). Range > 0. */
+    density?: number;
+    /** add, density: seed. Default 0. Range >= 0, <= 4294967295. */
+    seed?: number;
+  }
   /** Any command (the "op" field picks the variant). */
   export type Command =
     | CreatePrimitiveCommand
@@ -1520,7 +1851,18 @@ declare module "meshforge" {
     | PlaceCommand
     | AlignCommand
     | CheckContactsCommand
-    | PoseCommand;
+    | PoseCommand
+    | HairGenerateCommand
+    | HairInterpolateCommand
+    | HairTrimCommand
+    | HairSmoothCommand
+    | HairStraightenCommand
+    | HairClumpCommand
+    | HairFrizzCommand
+    | HairCurlCommand
+    | HairCombCommand
+    | HairSetAttributesCommand
+    | HairStrokeCommand;
   /** Every op name. */
   export type OpName = Command['op'];
   /** Catmull-Clark subdivision. */

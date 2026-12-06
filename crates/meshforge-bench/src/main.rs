@@ -33,6 +33,7 @@ use std::time::Instant;
 #[path = "../../meshforge-cli/src/alloc.rs"]
 mod alloc;
 
+mod hair;
 mod shapes;
 
 const SCHEMA: &str = "meshforge-bench-results/1";
@@ -648,6 +649,9 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
     if let Some(r) = shapes::prepare(op, &p, input) {
         return r;
     }
+    if let Some(r) = hair::prepare(op, &p) {
+        return r;
+    }
     if op == "gltf_roundtrip" {
         return gltf_roundtrip(case);
     }
@@ -1077,6 +1081,9 @@ fn dump_case(
         }
         std::fs::write(dir.join(format!("{name}.glb")), bytes).map_err(io)?;
     }
+    if hair::OPS.contains(&op) {
+        hair::dump(dir, name, op)?;
+    }
     if op == "gltf_roundtrip" {
         // The input file and the last repeat's output file.
         std::fs::copy(
@@ -1208,7 +1215,10 @@ fn run_case(
         if let Some(dir) = mesh_out {
             dump_case(dir, case, &base, &out, &extra)?;
         }
-        let oc = counts(&out);
+        let oc = extra
+            .get("output_counts")
+            .cloned()
+            .unwrap_or_else(|| counts(&out));
         if let Some(e) = case.get("expect") {
             res["expect_match"] = json!(["verts", "edges", "faces"]
                 .iter()

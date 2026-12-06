@@ -1010,6 +1010,9 @@ posed joint whose bind is scaled unevenly gets a warning: glTF applies the
 clip's rotation after that scale, so viewers show the pose only
 approximately.
 
+Hair objects export as `LINES` primitives (see `hair_generate`); the
+result's `stats.line_segments` counts their segments.
+
 Result: `{"op":"export_glb","glb_base64":"Z2xURgIAAAA...","glb_bytes":1684,"path":"out/box.glb","stats":{"tris":12,"vertices":24,"bbox":{...},"glb_bytes":1684},...}`
 
 ### helix
@@ -2271,6 +2274,239 @@ Errors: `invalid_argument` with a hint: field `object` (not skinned: run
 (both given, no such skeleton, or nothing bound to it), `rotations` (a joint the skeleton does not have:
 the hint lists the joints and the nearest names; no joints given; a
 non-finite angle), `reset` (with rotations or merge).
+
+### hair_generate / hair_interpolate
+
+Hair and fur as strands (curves) rooted on any mesh, like a Blender hair
+curves object. A **hair object** holds strands, not faces: it takes
+`hair_*` ops, `query`, `export_glb`, `rename_object`, `delete_object`,
+checkpoints and undo; mesh ops (and naming it as another op's operand)
+answer `invalid_argument` with a hint.
+
+`hair_generate` grows straight **guide** strands along the smooth normal
+of a mesh (Blender's Generate Hair Curves). Give `count` (exact, default
+1000) or `density` (strands per square unit of surface), a `seed`,
+`length` (default 0.1), `length_random` (0..1: lengths fall in
+`[length x (1 - length_random), length]`) and `points` per strand
+(2..1024, default 8). Roots are spread evenly: each triangle gets its
+area's share of the count rounded up or down, and roots inside a
+triangle follow a low-discrepancy sequence, so there are no random
+clumps or bald patches. Restrict where hair grows with `faces`, `tag`,
+`"selected":true` (the surface's face selection) and `vertex_group` (a
+vertex float layer, or a bone of the surface's skeleton: its skin
+weights scale the density, like a Blender vertex group); `min_distance`
+drops roots closer than that to an earlier one (Poisson-disk style).
+`radius` / `tip_radius` set each strand's width (default 0.0005 tapering
+to 0).
+
+```json
+{"op":"create_primitive","kind":"uv_sphere","name":"head","radius":0.1,"segments":32,"rings":16}
+```
+
+```json
+{"op":"hair_generate","object":"head","name":"guides","count":300,"length":0.15,"points":8}
+```
+
+```json
+{"op":"hair_generate","object":"head","name":"fuzz","density":40000,"length":0.02,"length_random":0.4,"points":4,"seed":7}
+```
+
+Result: `"hair":{"kind":"guides","strands":300,"points":2400,"points_per_strand":8,"surface":"head","length":[0.15,0.15,0.15],"radius":[0.0005,0.0],"colored":false}`
+plus `stats.bbox` of the strands.
+
+`hair_interpolate` adds a hair object of **child** strands from a guide
+hair object (Blender's Interpolate Hair Curves), rooted on the guides'
+surface with the same mask fields. Each child blends the shapes of its
+`guides` nearest guides (default 4; 1 copies the nearest guide) with
+weights that fall to zero smoothly as a guide leaves the neighbour set,
+so child shapes change continuously across the surface; a child on a
+guide's root copies that guide. `follow_normal` (default true) turns
+each guide's shape to the surface normal at the child's root;
+`part_by_islands` (default true) blends only guides on the child's own
+mesh island (two ears, separate eyebrows). `points` resamples (default:
+the guides'). Children blend width and melanin from their guides (and
+take `color` from the nearest one); `radius` / `tip_radius` override
+the width. Default `count`: 10 per guide.
+
+```json
+{"op":"hair_interpolate","object":"guides","name":"hair","count":20000,"guides":4}
+```
+
+Result: `"hair":{"kind":"children","strands":20000,...,"guides":"guides"}`.
+
+Export: `export_glb` writes each hair object as a node whose mesh has
+one `LINES` primitive (mode 1): `POSITION`, an index pair per segment,
+per-point `_RADIUS` (glTF allows application attributes starting with
+`_`; viewers ignore them), and when set `_MELANIN`, `_MELANIN_REDNESS`
+and `COLOR_0`. The node's `extras.meshforge_curves` holds `curves`,
+`points`, `points_per_curve`, `kind` and `surface`. three.js's
+GLTFLoader shows it as `LineSegments`. `export_stl` skips hair. A hair
+object made by these ops is replayed with the session like any other.
+
+Budget: hair counts points, not faces: at most 33,554,432 points per hair
+object and 67,108,864 for the session, checked from the arguments before
+anything is allocated (`budget_exceeded` with `limit_kind` `hair_points`
+or `hair_points_total`, and `estimated_faces` counting points).
+
+Errors: `invalid_argument` for a hair object as the surface (or a mesh
+as the guides), a mask that leaves no faces with area (field `faces`), an
+unknown `vertex_group` (the reason lists the float layers), count and
+density both given, `points`, `length`, `length_random`, `guides`,
+`min_distance` or a radius out of range; `object_exists` for a taken
+`name`; `empty_selection` for `selected` without a face selection.
+
+### Grooming: hair_trim / hair_smooth / hair_straighten / hair_clump / hair_frizz / hair_curl / hair_comb / hair_set_attributes
+
+Each grooms one hair object in place (one undo step), the headless
+counterparts of Blender's hair node groups (Trim, Smooth, Straighten,
+Clump, Frizz, Curl) and its comb brush. Roots never move, and point
+counts never change except in `hair_curl`, which subdivides first
+(`subdivision`, default 1: each strand of m points gets (m - 1) x
+(subdivision + 1) + 1, at most 1024). Every op takes the mask fields `faces`, `tag`, `selected`
+and `vertex_group` on the hair's surface: each strand gets the strength
+of its root (a vertex group's weight blends, e.g. "longer fur on the
+back only"). Ops with `preserve_length` restore every segment's length
+afterwards, so they change shape, not length. Random parts are seeded:
+the same command gives the same strands. Results carry the `hair`
+summary.
+
+Note: grooming guides after `hair_interpolate` does not change the
+children (there is no live link): groom guides first, then interpolate,
+or groom the children.
+
+`hair_trim` sets lengths: `length` (replace) or `factor` (scale), with
+`random` shortening (0..1). The shape is kept up to the cut and a longer
+target extends the tip; the new length is exact.
+
+```json
+{"op":"hair_trim","object":"hair","length":0.05,"random":0.3}
+```
+
+`hair_smooth` (`iterations`, `weight`, `amount`, `lock_tips`) relaxes
+kinks. `hair_straighten` matches Blender's Straighten Hair Curves as
+measured on 5.0.1: every point moves toward the root by `amount` times
+the `shape` profile, then segment lengths are restored, so with shape 0
+nothing changes and a shape straightens the tip part harder; `"mode":
+"line"` pulls toward the straight root-to-tip line instead. `shape`
+everywhere follows Blender's hair node groups: 0 acts evenly, 0.5 grows
+linearly from the root, 1 only at the tip, negative values reverse it.
+
+```json
+{"op":"hair_smooth","object":"hair","iterations":20}
+```
+
+```json
+{"op":"hair_straighten","object":"hair","amount":0.5,"shape":0.5}
+```
+
+`hair_clump` pulls strands onto clump centres, more toward the tip
+(`factor`, `shape`; `tip_spread` keeps tips apart): children onto the
+guides they came from (the default), onto another hair object's strands
+(`guides`), or onto centres picked among the strands themselves: one
+per occupied cube of side `guide_distance` (seeded).
+
+```json
+{"op":"hair_clump","object":"hair","factor":0.8,"tip_spread":0.002}
+```
+
+`hair_frizz` (`distance`, `shape`, `cumulative`, `seed`) adds random
+offsets matched to the statistics of Blender's Frizz Hair Curves
+(cumulative offsets add up point by point, so, as in Blender, strands
+with more points wander further). `hair_curl` matches Blender's Curl
+Hair Curves as measured: strands are subdivided (`subdivision`, default
+1), then each coils around its own line, or with `guide_distance` around
+its guide's line (strands sharing a guide share its coil, sampled at
+their own arc length), with `radius`, `frequency` (Blender's: 3 x
+frequency turns per unit length), the radius ramping up over `start`,
+`factor`, `factor_start` / `factor_end`, and a seeded phase per strand
+(`random_offset`).
+
+```json
+{"op":"hair_frizz","object":"hair","distance":0.004,"seed":2}
+```
+
+```json
+{"op":"hair_curl","object":"hair","radius":0.006,"frequency":10,"subdivision":1}
+```
+
+`hair_comb` lays strands along `direction` (default down, `[0,-1,0]`),
+or along a direction field: `field` names a vertex vector layer of the
+surface, sampled at each root (a flow map). The direction is laid onto
+the surface plane at the root, plus `lift` (default 0.2) times the
+normal so hair does not lie inside the surface; `amount` and `shape`
+set how far segments turn. Lengths never change.
+
+```json
+{"op":"hair_comb","object":"hair","direction":[0,-1,0.3],"amount":0.8}
+```
+
+`hair_set_attributes` sets per-strand attributes (with a mask, a strand
+of strength w moves w of the way to the new value, so a `vertex_group`
+works as a painted width or colour map): `radius` / `tip_radius`
+(the width taper), `melanin` (0 blond/white to 1 black) and
+`melanin_redness` (red tint), each with a seeded per-strand variation
+(`melanin_variation`, `redness_variation`), or a linear RGB `color`
+override (`clear_color` removes it). `export_glb` writes them as
+`_RADIUS`, `_MELANIN`, `_MELANIN_REDNESS` and `COLOR_0`; children made
+afterwards by `hair_interpolate` blend them from their guides.
+
+```json
+{"op":"hair_set_attributes","object":"hair","radius":0.0006,"tip_radius":0.0001,"melanin":0.7,"melanin_variation":0.1}
+```
+
+Errors: `invalid_argument` for a mesh as `object`, a value out of its
+range (the field and range are named), `length` with `factor`, `guides`
+with `guide_distance`, `direction` with `field`, `color` with
+`clear_color`, an unknown `field` or `vertex_group`, clumping without
+centres (field `guides`), a mask on hair whose surface was deleted.
+
+### hair_stroke: brushes and painted maps
+
+Drawing hair on a surface, for fur and animals, the way Blender's curves
+sculpt brushes do it, but as data: `hair_stroke` takes a polyline of
+points on (or near) the surface, given as `points` (positions) or
+`surface_points` (`{"face": f, "weights": [...]}`, one weight per face
+corner), a `radius` and a `falloff` (`smooth`, `linear`, `constant`), and
+a `strength`. Each strand's strength is the falloff of its root's
+distance to the line; the comb direction is the line's direction. One
+stroke is one undo step and is deterministic.
+
+| `brush` | does | fields |
+|---|---|---|
+| `comb` | lays strands along the stroke (lengths kept) | `lift` |
+| `grow_shrink` | scales lengths by `factor` at full strength | `factor` (1.5) |
+| `cut` | cuts strands under the brush to `length` | `length` |
+| `pinch` | pulls tips toward the line (lengths kept) | |
+| `puff` | raises strands toward the surface normal (lengths kept) | |
+| `smooth` | smooths strands | `iterations` (5) |
+| `delete` | removes strands under the brush | |
+| `add` | adds `count` strands under the brush, shaped from their nearest strands (or straight, `length` and `strand_points`, on empty hair) | `count`, `seed` |
+| `density` | thins strands closer than the target spacing, then fills sparse spots, toward `density` roots per unit area | `density`, `seed` |
+
+```json
+{"op":"hair_stroke","object":"hair","brush":"comb","points":[[0,0.1,0.05],[0,0,0.1]],"radius":0.04}
+```
+
+```json
+{"op":"hair_stroke","object":"hair","brush":"add","points":[[0.05,0.05,0.05]],"radius":0.03,"count":200,"seed":1}
+```
+
+Result: `"stroke":{"touched":512,"added":0,"removed":0}` plus the `hair`
+summary; a stroke that touches nothing warns.
+
+Painted maps drive the groom without strokes: every hair op takes
+`vertex_group` (a vertex float layer, or a bone's skin weights) as a
+per-strand strength at the roots, and `hair_generate` takes
+`vertex_group` as a density map and `length_group` as a length map, so
+"long fur on the back, short on the face" is a vertex group: grow with
+`length_group`, trim with `vertex_group`, set width or melanin with
+`hair_set_attributes` and a `vertex_group`, comb along a `field`.
+
+Errors: `invalid_argument` for points and surface_points together (or
+neither), a surface point whose weights do not match its face's corners,
+`cut` without `length`, `density` without `density`, a value out of
+range; `budget_exceeded` (`hair_points`) when `add` or `density` would
+pass the hair point cap.
 
 ## Batches
 

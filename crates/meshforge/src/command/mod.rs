@@ -24,6 +24,8 @@ mod checkpoints;
 mod contact_geo;
 mod edit_ops;
 mod fit_cmd;
+mod hair_cmd;
+mod hair_groom;
 pub mod hints;
 mod ops_ext;
 mod place_cmd;
@@ -45,6 +47,8 @@ mod tests_asset;
 mod tests_checkpoints;
 #[cfg(test)]
 mod tests_fit;
+#[cfg(test)]
+mod tests_hair;
 #[cfg(test)]
 mod tests_followups;
 #[cfg(test)]
@@ -76,6 +80,7 @@ mod types;
 pub use budget::{
     DEFAULT_MAX_FACES, DEFAULT_MAX_TOTAL_FACES, MAX_FACES_CEILING, MAX_TOTAL_FACES_CEILING,
 };
+pub use hair_cmd::{HairKind, HairObject};
 pub use pose_cmd::ObjectPose;
 pub use preview::{preview_buffers, PreviewBuffers};
 pub use reply::{
@@ -170,6 +175,9 @@ pub struct SessionObject {
     /// `pose`: joint rotations shown by preview and query (`None` = bind
     /// pose). The mesh itself stays in bind pose.
     pub(crate) pose: Option<ObjectPose>,
+    /// A hair object (`hair_generate`, `hair_interpolate`): its strands.
+    /// Its `mesh` is then empty and mesh commands refuse it.
+    pub hair: Option<Arc<HairObject>>,
 }
 
 impl SessionObject {
@@ -311,7 +319,10 @@ fn approx_mesh_bytes(m: &Mesh) -> usize {
 fn saved_bytes(s: &Saved) -> usize {
     match s {
         Saved::Object { state, .. } => state.as_ref().map_or(64, |o| {
-            approx_mesh_bytes(&o.mesh) + o.selection.ids.len() * 4 + 64
+            approx_mesh_bytes(&o.mesh)
+                + o.hair.as_ref().map_or(0, |h| h.approx_bytes())
+                + o.selection.ids.len() * 4
+                + 64
         }),
         Saved::Positions {
             positions,
@@ -934,6 +945,7 @@ impl Session {
                     None => cmd.op_name().to_string(),
                 };
                 check_supported(&cmd)?;
+                self.check_hair_operands(&cmd)?;
                 self.check_budget(&cmd)?;
                 let mut tx = Vec::new();
                 let op = cmd.op_name();
@@ -969,7 +981,15 @@ impl Session {
             for name in self.saved_names(item) {
                 let Some(i) = self.find(&name) else { continue };
                 let o = &self.objects[i];
-                let bad = out_of_range(&o.mesh).or_else(|| {
+                let hair_bad = o.hair.as_ref().and_then(|h| {
+                    h.curves
+                        .positions
+                        .iter()
+                        .flatten()
+                        .find(|x| !(x.is_finite() && in_coord_range(**x)))
+                        .copied()
+                });
+                let bad = hair_bad.or_else(|| out_of_range(&o.mesh)).or_else(|| {
                     (!o.modifiers.is_empty())
                         .then(|| out_of_range(&o.evaluated()))
                         .flatten()
@@ -1470,6 +1490,7 @@ impl Session {
             modifiers: ModifierStack::new(),
             uv0_generated: false,
             pose: None,
+            hair: None,
         }));
     }
 
@@ -2155,6 +2176,11 @@ impl Session {
                 self.run_edit(tx, op, idx, |m| edit_ops::loop_cut(m, h, cuts))
             }
             c @ (Command::Sweep { .. } | Command::Pipe { .. }) => self.sweep_cmd(tx, op, c),
+            c @ (Command::HairGenerate { .. } | Command::HairInterpolate { .. }) => {
+                self.hair_cmd(tx, op, c)
+            }
+            c @ (Command::HairTrim { .. } | Command::HairSmooth { .. } | Command::HairStraighten { .. } | Command::HairClump { .. } | Command::HairFrizz { .. } | Command::HairCurl { .. } | Command::HairComb { .. } | Command::HairSetAttributes { .. }) => self.hair_groom_cmd(tx, op, c),
+            c @ Command::HairStroke { .. } => self.hair_stroke_cmd(tx, op, c),
             Command::Revolve {
                 mut profile,
                 name,
@@ -3569,6 +3595,17 @@ impl Session {
         let mut rows = Vec::with_capacity(idx.len());
         for i in idx {
             let o = &self.objects[i];
+            if let Some(h) = &o.hair {
+                rows.push(SceneRow {
+                    name: o.name.clone(),
+                    strands: Some(h.curves.len()),
+                    bbox: has(QueryItem::Bbox)
+                        .then(|| h.curves.bounding_box().map(|b| [b.min, b.max]))
+                        .flatten(),
+                    ..Default::default()
+                });
+                continue;
+            }
             let ev = o.evaluated();
             let mut row = SceneRow {
                 name: o.name.clone(),
@@ -3627,6 +3664,28 @@ impl Session {
             Some(n) => Some(self.require(n)?),
             None => None,
         };
+        if let Some(h) = idx.and_then(|i| self.objects[i].hair.as_ref()) {
+            // A hair object has strands, not faces: its summary and box.
+            if let Some(bad) = include
+                .iter()
+                .find(|i| !matches!(i, QueryItem::Counts | QueryItem::Bbox | QueryItem::Selection))
+            {
+                let name = serde_json::to_value(bad).unwrap_or(Value::Null);
+                return Err(CommandError::invalid_with(
+                    "include",
+                    format!("{} is a hair object; {name} applies to meshes", object.unwrap_or_default()),
+                    "counts, bbox (a hair object reports its hair summary)",
+                    "drop include to get the hair summary",
+                ));
+            }
+            res.object = object;
+            res.hair = Some(h.info());
+            res.stats = Some(Stats {
+                bbox: h.curves.bounding_box().map(bbox_info),
+                ..Default::default()
+            });
+            return Ok(res);
+        }
         for item in include {
             if item == QueryItem::Objects {
                 q.objects = Some(
@@ -3637,6 +3696,7 @@ impl Session {
                             counts: counts(&o.mesh),
                             skeleton: o.skeleton.clone(),
                             selected: o.selection.ids.len(),
+                            strands: o.hair.as_ref().map(|h| h.curves.len()),
                         })
                         .collect(),
                 );
@@ -3830,6 +3890,18 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Sweep { name, .. }
         | Command::Pipe { name, .. }
         | Command::CreateText { name, .. } => name.as_deref(),
+        Command::HairGenerate { name, object, .. } | Command::HairInterpolate { name, object, .. } => {
+            name.as_deref().or(Some(object))
+        }
+        Command::HairTrim { object, .. }
+        | Command::HairSmooth { object, .. }
+        | Command::HairStraighten { object, .. }
+        | Command::HairClump { object, .. }
+        | Command::HairFrizz { object, .. }
+        | Command::HairCurl { object, .. }
+        | Command::HairComb { object, .. }
+        | Command::HairSetAttributes { object, .. }
+        | Command::HairStroke { object, .. } => Some(object),
         Command::Query { .. }
         | Command::CheckContacts { .. }
         | Command::LoadFont { .. }

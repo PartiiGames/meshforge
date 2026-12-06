@@ -83,6 +83,74 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Added
 
+- **Hair strands** (`meshforge::strands`, always built, no dependencies):
+  curves rooted on any mesh, Blender hair-curves style. A flat,
+  documented data model (`Curves`: offsets, positions, roots on surface
+  triangles, guide index, per-strand `width` [root, tip], `melanin`,
+  `melanin_redness`, `color`). Root sampling by count or density, seeded,
+  masked by faces and per-vertex weights, stratified so density is even,
+  optional minimum spacing; `generate` (straight guides along the
+  surface normal, auto-smooth corner normals so a box's faces get
+  straight hair); `interpolate` (children blend their nearest guides with
+  modified Shepard weights, follow the surface normal, keep to their mesh
+  island; width and melanin blend too); metrics (root-density evenness,
+  child-to-guide deviation, lengths, root offset). Deterministic and
+  thread-count independent; no trigonometry, so native and wasm agree.
+- Commands `hair_generate` and `hair_interpolate`: hair objects (strands,
+  no faces) take part in undo, checkpoints, `query` (a `hair` summary),
+  scene tables (`strands`), `rename_object`, `delete_object` and
+  `export_glb`; mesh commands refuse them with a hint. Masks: `faces`,
+  `tag`, `selected`, `vertex_group` (a vertex float layer or a bone's skin
+  weights). Their own point budget (`budget_exceeded`, `limit_kind`
+  `hair_points` / `hair_points_total`).
+- glTF export of polylines (`io::gltf::LineSet`, `ExportOptions::lines`):
+  one `LINES` primitive per hair object with `_RADIUS`, and when set
+  `_MELANIN`, `_MELANIN_REDNESS` and `COLOR_0`; `extras.meshforge_curves`.
+- Fuzz target `strands`; `command_batch` checks hair objects too.
+- **Hair grooming** (`meshforge::strands::groom`, commands `hair_trim`,
+  `hair_smooth`, `hair_straighten`, `hair_clump`, `hair_frizz`,
+  `hair_curl`, `hair_comb`, `hair_set_attributes`): headless counterparts
+  of Blender's Trim / Smooth / Straighten / Clump / Frizz / Curl hair node
+  groups and its comb brush. Roots never move, point counts never change (except `hair_curl`, which subdivides),
+  `preserve_length` restores segment lengths; per-strand strength from a
+  face / tag / selection / vertex-group mask at the roots; clump onto
+  guides, another hair object or centres picked by `guide_distance`; comb
+  along a direction or a vertex vector field (flow map); per-strand width
+  taper and melanin / redness / colour with seeded variation. Seeded and
+  thread-count independent; curl uses `libm`.
+- **Grooming matched to Blender's hair node groups** (measured on 5.0.1 as
+  a black box, from its manual's parameter meanings and test strands, not
+  its node trees): `shape` everywhere follows Blender's Shape (0 even, 0.5
+  linear from the root, 1 only at the tip, negative reversed; range
+  -1..=1, was -5..=5); `straighten` pulls toward the root then restores
+  lengths, as Blender (new `mode: line` keeps the old root-to-tip line);
+  `frizz` offsets have Blender's measured size and point-to-point
+  correlation, cumulative offsets scaled by the profile at each point;
+  `curl` subdivides (`subdivision`, default 1), coils each strand around
+  its own or its guide's line (`guide_distance`), sampled at the strand's
+  arc length, Blender's frequency (3 x frequency turns per unit length),
+  start ramp and per-strand phase (`random_offset`; replaces
+  `random_phase` and `preserve_length`); `clump` samples the centre at the
+  same arc fraction; guide maps keep guides at least `guide_distance`
+  apart (`groom::guide_map`). Clump and frizz read their profile from a
+  table and reuse per-worker buffers.
+- Fuzz fix: root spacing grids no longer overflow on huge cell indices.
+- Strand ops (generate, interpolate, grooming, curl) return an error instead
+  of non-finite coordinates when inputs near the float range overflow
+  (fuzz, strands target).
+- **Drawing hair on a surface** (`meshforge::strands::brush`, command
+  `hair_stroke`): the agent-friendly counterpart of Blender's curves
+  sculpt brushes. A stroke is a polyline of surface points (`points`, or
+  `surface_points` as face + corner weights) with a radius, a falloff and a
+  strength; brushes `comb`, `grow_shrink`, `cut`, `pinch`, `puff`,
+  `smooth`, `delete`, `add` (new strands shaped from their neighbours) and
+  `density` (thin, then fill toward a target density). One undo step,
+  deterministic; adding strands is checked against the hair point budget.
+- Painted maps: `hair_generate` `length_group` (a vertex group scales
+  lengths: long fur on the back, short on the face); a mask on
+  `hair_set_attributes` now blends (a strand of strength w moves w of the
+  way), so a vertex group is a painted width or melanin map. New schema
+  types `number[]` and `surface_point[]` (JSON Schema, GBNF, d.ts).
 - **PBR texture maps and vertex colours.** `set_material` takes
   `base_color_texture`, `metallic_roughness_texture`, `normal_texture`,
   `occlusion_texture` and `emissive_texture` (`{image, uv, offset, scale,
@@ -181,6 +249,19 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Fixed
 
+- Hair (review fixes): `hair_curl` is checked against the hair point
+  budgets before any work (it subdivides, so it counts its object's points
+  after the curl against the 32 Mi per object and the 64 Mi session total)
+  and refuses a `subdivision` that would give a strand more than 1024
+  points (`invalid_argument`, field `subdivision`). Hair budget errors say
+  "strand points", not faces. Frizz's per-point random key no longer
+  overlaps between strands with many points (frizz output changes for the
+  same seed). Thinning by a tiny `min_distance` (generate) or a huge
+  `density` (density brush) no longer goes quadratic: spacings under 1e-6
+  of the roots' extent skip thinning. `hair_trim` respaces each strand in
+  linear time. Mesh commands also refuse a hair object passed as
+  `against`, `on` or a nested object name. Adding strands to a set with
+  mixed point counts is budgeted with its longest strand.
 - `decimate`: a polygon whose triangulation put a third triangle on an edge
   (a diagonal that is already an edge of the mesh, e.g. a polygon with two
   corners at the same position) made the rebuild cut the mesh there, before

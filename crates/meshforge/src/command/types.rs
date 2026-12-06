@@ -1303,6 +1303,465 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reset: Option<bool>,
     },
+    /// Adds a hair object: guide strands grown straight along the normal
+    /// of a mesh `object` (Blender's Generate Hair Curves). Roots are
+    /// attached to the surface's triangles.
+    HairGenerate {
+        /// The surface mesh.
+        object: String,
+        /// New object name (default `hair`, made unique).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Exact strand count (default 1000 when `density` is not given).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count: Option<u32>,
+        /// Strands per square unit of surface (instead of `count`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        density: Option<f32>,
+        /// Random seed (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u32>,
+        /// Strand length (default 0.1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        length: Option<f32>,
+        /// Random shortening, 0..=1 (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        length_random: Option<f32>,
+        /// Points per strand, 2..=1024 (default 8).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        points: Option<u32>,
+        /// Length map: a vertex group of the surface (vertex float layer or
+        /// bone weights) scaling each strand's length at its root.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        length_group: Option<String>,
+        /// Grow only from these faces of the surface.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Grow only from faces carrying this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+        /// Grow only from the surface's selected faces (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<bool>,
+        /// Density weight per vertex: a vertex float layer of this name, or
+        /// a bone of the surface's skeleton (its skin weights), like a
+        /// Blender vertex group.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertex_group: Option<String>,
+        /// Minimum distance between roots (default 0: none); closer roots
+        /// are dropped, so fewer than `count` may remain.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_distance: Option<f32>,
+        /// Strand radius at the root, written to glTF as `_RADIUS`
+        /// (default 0.0005).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f32>,
+        /// Strand radius at the tip (default 0: a taper to a point).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tip_radius: Option<f32>,
+    },
+    /// Adds a hair object of child strands interpolated from a guide hair
+    /// object (Blender's Interpolate Hair Curves), rooted on the guides'
+    /// surface.
+    HairInterpolate {
+        /// The guide hair object.
+        object: String,
+        /// New object name (default `<object>_children`, made unique).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Exact child count (default 10 per guide when `density` is not
+        /// given).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count: Option<u32>,
+        /// Children per square unit of surface (instead of `count`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        density: Option<f32>,
+        /// Random seed (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u32>,
+        /// Guides blended per child, 1..=31 (default 4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guides: Option<u32>,
+        /// Points per child (default: the guides').
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        points: Option<u32>,
+        /// Turn guide shapes to the surface normal at each child (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        follow_normal: Option<bool>,
+        /// Use only guides on the child's own mesh island (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part_by_islands: Option<bool>,
+        /// Grow only from these faces of the surface.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Grow only from faces carrying this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+        /// Grow only from the surface's selected faces (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<bool>,
+        /// Density weight per vertex: a vertex float layer of this name, or
+        /// a bone of the surface's skeleton (its skin weights), like a
+        /// Blender vertex group.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertex_group: Option<String>,
+        /// Minimum distance between roots (default 0: none); closer roots
+        /// are dropped, so fewer than `count` may remain.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_distance: Option<f32>,
+        /// Strand radius at the root, written to glTF as `_RADIUS`
+        /// (default 0.0005).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f32>,
+        /// Strand radius at the tip (default 0: a taper to a point).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tip_radius: Option<f32>,
+    },
+    /// Cuts or grows the strands of a hair object to a length (Blender's Trim Hair Curves); shape kept up to the cut.
+    HairTrim {
+        /// The hair object.
+        object: String,
+        /// New length (replace).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        length: Option<f32>,
+        /// Scale lengths by this (when no length; default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        factor: Option<f32>,
+        /// Random shortening 0..=1 (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        random: Option<f32>,
+        /// Seed (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u32>,
+        /// Only strands rooted on these faces of the surface.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Only strands rooted on faces with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+        /// Only strands rooted on the surface's selected faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<bool>,
+        /// Strength per strand from a vertex group of the surface (a vertex
+        /// float layer or a bone's skin weights) at the root.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertex_group: Option<String>,
+    },
+    /// Smooths the strands of a hair object (Blender's Smooth Hair Curves).
+    HairSmooth {
+        /// The hair object.
+        object: String,
+        /// Blend 0..=1 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        amount: Option<f32>,
+        /// Passes (default 10).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        iterations: Option<u32>,
+        /// Step per pass 0..=1 (default 0.5).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        weight: Option<f32>,
+        /// Keep tips in place (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lock_tips: Option<bool>,
+        /// Keep segment lengths (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preserve_length: Option<bool>,
+        /// Only strands rooted on these faces of the surface.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Only strands rooted on faces with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+        /// Only strands rooted on the surface's selected faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<bool>,
+        /// Strength per strand from a vertex group of the surface (a vertex
+        /// float layer or a bone's skin weights) at the root.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertex_group: Option<String>,
+    },
+    /// Straightens the strands of a hair object (Blender's Straighten Hair Curves).
+    HairStraighten {
+        /// The hair object.
+        object: String,
+        /// -1..=1 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        amount: Option<f32>,
+        /// Shape profile -1..=1 (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shape: Option<f32>,
+        /// Keep segment lengths (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preserve_length: Option<bool>,
+        /// `root` (default, as Blender) or `line`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<StraightenArg>,
+        /// Only strands rooted on these faces of the surface.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Only strands rooted on faces with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+        /// Only strands rooted on the surface's selected faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<bool>,
+        /// Strength per strand from a vertex group of the surface (a vertex
+        /// float layer or a bone's skin weights) at the root.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertex_group: Option<String>,
+    },
+    /// Pulls strands together onto clump centres (Blender's Clump Hair Curves): children onto their guides.
+    HairClump {
+        /// The hair object.
+        object: String,
+        /// Hair object whose strands are the centres (default: the guides the children came from).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guides: Option<String>,
+        /// Instead of guides: pick centres among the strands themselves, one
+        /// per this distance (Blender's guide distance).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guide_distance: Option<f32>,
+        /// Pull at the tip 0..=1 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        factor: Option<f32>,
+        /// Profile -5..=5 (default 0.5).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shape: Option<f32>,
+        /// Spread kept at the tips (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tip_spread: Option<f32>,
+        /// Seed (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u32>,
+        /// Keep segment lengths (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preserve_length: Option<bool>,
+        /// Only strands rooted on these faces of the surface.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Only strands rooted on faces with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+        /// Only strands rooted on the surface's selected faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<bool>,
+        /// Strength per strand from a vertex group of the surface (a vertex
+        /// float layer or a bone's skin weights) at the root.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertex_group: Option<String>,
+    },
+    /// Random offsets growing toward the tips (Blender's Frizz Hair Curves).
+    HairFrizz {
+        /// The hair object.
+        object: String,
+        /// Offset at the tip (default 0.01).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        distance: Option<f32>,
+        /// Profile -5..=5 (default 0.5).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shape: Option<f32>,
+        /// Wandering strands (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cumulative: Option<bool>,
+        /// Seed (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u32>,
+        /// Keep segment lengths (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preserve_length: Option<bool>,
+        /// Only strands rooted on these faces of the surface.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Only strands rooted on faces with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+        /// Only strands rooted on the surface's selected faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<bool>,
+        /// Strength per strand from a vertex group of the surface (a vertex
+        /// float layer or a bone's skin weights) at the root.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertex_group: Option<String>,
+    },
+    /// Coils strands into helices (Blender's Curl Hair Curves).
+    HairCurl {
+        /// The hair object.
+        object: String,
+        /// Helix radius (default 0.01).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f32>,
+        /// Blender's Frequency: 3 x frequency turns per unit length (default 10).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frequency: Option<f32>,
+        /// Arc fraction where the curl reaches full radius 0..=1 (default 0.1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<f32>,
+        /// Strength 0..=1 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        factor: Option<f32>,
+        /// Radius multiplier at the root end (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        factor_start: Option<f32>,
+        /// Radius multiplier at the tip end (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        factor_end: Option<f32>,
+        /// Points inserted per segment first (default 1, at most 64); a
+        /// strand of m points gets (m - 1) x (subdivision + 1) + 1, at most
+        /// 1024.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subdivision: Option<u32>,
+        /// Guides at least this far apart; strands take their guide's curl
+        /// (default: every strand curls around its own line).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guide_distance: Option<f32>,
+        /// Random phase per guide, fraction of a turn 0..=1 (default 0.25).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        random_offset: Option<f32>,
+        /// Seed (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u32>,
+        /// Only strands rooted on these faces of the surface.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Only strands rooted on faces with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+        /// Only strands rooted on the surface's selected faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<bool>,
+        /// Strength per strand from a vertex group of the surface (a vertex
+        /// float layer or a bone's skin weights) at the root.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertex_group: Option<String>,
+    },
+    /// Combs strands along a direction or a direction field (Blender's comb brush, headless); lengths kept.
+    HairComb {
+        /// The hair object.
+        object: String,
+        /// Direction for all strands (default [0,-1,0]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        direction: Option<[f32; 3]>,
+        /// Instead of direction: a vertex vector layer of the surface, sampled at each root.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        field: Option<String>,
+        /// 0..=1 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        amount: Option<f32>,
+        /// Lift off the surface 0..=1 (default 0.2).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lift: Option<f32>,
+        /// Profile -5..=5 (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shape: Option<f32>,
+        /// Only strands rooted on these faces of the surface.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Only strands rooted on faces with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+        /// Only strands rooted on the surface's selected faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<bool>,
+        /// Strength per strand from a vertex group of the surface (a vertex
+        /// float layer or a bone's skin weights) at the root.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertex_group: Option<String>,
+    },
+    /// Sets per-strand width and colour attributes of a hair object (width taper, melanin, redness, colour), with optional seeded variation.
+    HairSetAttributes {
+        /// The hair object.
+        object: String,
+        /// Root radius.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f32>,
+        /// Tip radius.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tip_radius: Option<f32>,
+        /// Eumelanin 0..=1.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        melanin: Option<f32>,
+        /// Pheomelanin share 0..=1.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        melanin_redness: Option<f32>,
+        /// Linear RGB override 0..=1.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<[f32; 3]>,
+        /// Remove the colour override (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clear_color: Option<bool>,
+        /// Random +- spread of melanin per strand (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        melanin_variation: Option<f32>,
+        /// Random +- spread of redness per strand (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        redness_variation: Option<f32>,
+        /// Seed (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u32>,
+        /// Only strands rooted on these faces of the surface.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Only strands rooted on faces with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+        /// Only strands rooted on the surface's selected faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<bool>,
+        /// Strength per strand from a vertex group of the surface (a vertex
+        /// float layer or a bone's skin weights) at the root.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertex_group: Option<String>,
+    },
+    /// A brush stroke on a hair object (Blender's curves sculpt brushes,
+    /// headless): a polyline of surface points with a radius and falloff;
+    /// each strand's strength comes from its root's distance to the line.
+    HairStroke {
+        /// The hair object.
+        object: String,
+        /// `comb`, `grow_shrink`, `cut`, `pinch`, `puff`, `smooth`,
+        /// `delete`, `add` or `density`.
+        brush: HairBrushArg,
+        /// The stroke as positions `[[x, y, z], ...]` (1+; one point is a dab).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        points: Option<Vec<[f32; 3]>>,
+        /// Instead of points: surface points `[{"face": f, "weights": [..]}]`,
+        /// weights per face corner (sum 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        surface_points: Option<Vec<SurfacePointArg>>,
+        /// Brush radius.
+        radius: f32,
+        /// `smooth` (default), `linear` or `constant`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        falloff: Option<FalloffArg>,
+        /// Strength 0..=1 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        strength: Option<f32>,
+        /// comb: lift off the surface 0..=1 (default 0.2).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lift: Option<f32>,
+        /// grow_shrink: length factor at full strength (default 1.5).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        factor: Option<f32>,
+        /// cut: length left; add: length of new strands when there is nothing
+        /// to copy (default 0.05).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        length: Option<f32>,
+        /// add: strands to add (default 100).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count: Option<u32>,
+        /// add: points per new strand when there is nothing to copy (default 8).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        strand_points: Option<u32>,
+        /// smooth: passes (default 5).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        iterations: Option<u32>,
+        /// density: target roots per unit area.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        density: Option<f32>,
+        /// Seed (add, density; default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u32>,
+    },
 }
 
 /// `place` contact rule.
@@ -1912,6 +2371,17 @@ pub const ALL_OPS: &[&str] = &[
     "align",
     "check_contacts",
     "pose",
+    "hair_generate",
+    "hair_interpolate",
+    "hair_trim",
+    "hair_smooth",
+    "hair_straighten",
+    "hair_clump",
+    "hair_frizz",
+    "hair_curl",
+    "hair_comb",
+    "hair_set_attributes",
+    "hair_stroke",
 ];
 
 impl Command {
@@ -1982,6 +2452,17 @@ impl Command {
             Command::Align { .. } => "align",
             Command::CheckContacts { .. } => "check_contacts",
             Command::Pose { .. } => "pose",
+            Command::HairGenerate { .. } => "hair_generate",
+            Command::HairInterpolate { .. } => "hair_interpolate",
+            Command::HairTrim { .. } => "hair_trim",
+            Command::HairSmooth { .. } => "hair_smooth",
+            Command::HairStraighten { .. } => "hair_straighten",
+            Command::HairClump { .. } => "hair_clump",
+            Command::HairFrizz { .. } => "hair_frizz",
+            Command::HairCurl { .. } => "hair_curl",
+            Command::HairComb { .. } => "hair_comb",
+            Command::HairSetAttributes { .. } => "hair_set_attributes",
+            Command::HairStroke { .. } => "hair_stroke",
         }
     }
 }
@@ -2688,6 +3169,9 @@ pub enum NameList {
 pub struct SceneRow {
     /// Object name.
     pub name: String,
+    /// Hair objects: strand count (their mesh counts are empty).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strands: Option<usize>,
     /// `bbox`: `[min, max]`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bbox: Option<[[f32; 3]; 2]>,
@@ -2955,6 +3439,104 @@ pub struct Stats {
     /// `export_glb`: file size.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub glb_bytes: Option<usize>,
+    /// `export_glb` with hair objects: line segments written (each hair
+    /// object is a `LINES` primitive).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_segments: Option<usize>,
+}
+
+/// `hair_straighten` mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StraightenArg {
+    /// Toward the root, then lengths restored (Blender's Straighten Hair Curves).
+    Root,
+    /// Toward the root-to-tip line.
+    Line,
+}
+
+/// `hair_stroke` brush.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HairBrushArg {
+    /// Lay strands along the stroke.
+    Comb,
+    /// Lengthen (factor > 1) or shorten.
+    GrowShrink,
+    /// Cut to a length.
+    Cut,
+    /// Pull tips toward the stroke line.
+    Pinch,
+    /// Raise toward the surface normal.
+    Puff,
+    /// Smooth.
+    Smooth,
+    /// Remove strands.
+    Delete,
+    /// Add strands.
+    Add,
+    /// Thin or fill toward a density.
+    Density,
+}
+
+/// `hair_stroke` falloff.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FalloffArg {
+    /// Smoothstep.
+    Smooth,
+    /// Linear.
+    Linear,
+    /// Constant.
+    Constant,
+}
+
+/// A point on a mesh face: weights per face corner.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SurfacePointArg {
+    /// Face id.
+    pub face: u32,
+    /// One weight per face corner (in the face's corner order), sum 1.
+    pub weights: Vec<f32>,
+}
+
+/// `hair_stroke` result: what the stroke changed.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct StrokeInfo {
+    /// Strands inside the brush.
+    pub touched: usize,
+    /// Strands added.
+    pub added: usize,
+    /// Strands removed.
+    pub removed: usize,
+}
+
+/// A hair object's summary (`hair` in results).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct HairInfo {
+    /// `guides` (from `hair_generate`) or `children` (from `hair_interpolate`).
+    pub kind: String,
+    /// Strands.
+    pub strands: usize,
+    /// Points of all strands.
+    pub points: usize,
+    /// Points per strand when every strand has the same count.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub points_per_strand: Option<u32>,
+    /// The mesh the roots are attached to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub surface: Option<String>,
+    /// Children: the guide hair object they were made from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guides: Option<String>,
+    /// Strand length `[min, mean, max]`.
+    pub length: [f32; 3],
+    /// Root and tip radius (of the first strand; `width` per strand in
+    /// the data model).
+    pub radius: [f32; 2],
+    /// Whether melanin or colour attributes are set.
+    pub colored: bool,
 }
 
 /// Session limits.
@@ -3031,6 +3613,9 @@ pub struct ObjectSummary {
     pub skeleton: Option<String>,
     /// Selected element count.
     pub selected: usize,
+    /// Hair objects: strand count.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strands: Option<usize>,
 }
 
 /// One skeleton in an `objects` listing.
@@ -3334,6 +3919,12 @@ pub struct CommandResult {
     /// Whether a built shape is closed (watertight).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub closed: Option<bool>,
+    /// `hair_*` and `query` of a hair object: what the hair object holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hair: Option<HairInfo>,
+    /// `hair_stroke`: strands touched, added and removed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stroke: Option<StrokeInfo>,
     /// Non-fatal notes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
@@ -3437,7 +4028,9 @@ pub enum CommandError {
         /// The session limit (`set_limits` changes it).
         limit: u64,
         /// Which limit was hit: `"object"` for the per-object `max_faces`,
-        /// `"total"` for the session-wide `max_total_faces`.
+        /// `"total"` for the session-wide `max_total_faces`; `"weights"`,
+        /// and for hair `"hair_points"` / `"hair_points_total"` (then
+        /// `estimated_faces` counts strand points).
         #[serde(skip_serializing_if = "Option::is_none")]
         limit_kind: Option<String>,
         /// The argument that drives the count, if one does.
@@ -3718,6 +4311,14 @@ impl fmt::Display for CommandError {
                 Some("weights") => write!(
                     f,
                     "{op} would solve about {estimated_faces} vertex-joint weights (vertices x deforming joints), over the limit of {limit}; nothing was changed; {hint}"
+                ),
+                Some("hair_points") => write!(
+                    f,
+                    "{op} would make about {estimated_faces} strand points in one hair object, over the limit of {limit}; nothing was allocated or changed; {hint}"
+                ),
+                Some("hair_points_total") => write!(
+                    f,
+                    "{op} would bring the session to about {estimated_faces} strand points in all hair objects, over the session limit of {limit}; nothing was allocated or changed; {hint}"
                 ),
                 Some("total") => write!(
                     f,
