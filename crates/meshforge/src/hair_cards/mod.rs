@@ -9,8 +9,11 @@
 //! 1. **Clustering.** Each strand is resampled to [`FEATURE_SAMPLES`]
 //!    points uniform in arc length; the strands are split top-down into a
 //!    binary tree (always splitting the cluster with the largest squared
-//!    error, by its principal direction refined with two 2-means steps).
-//!    Cutting the tree at `k` leaves gives `k` clumps; the levels of detail
+//!    error: 2-means seeded by its farthest pair, on at most 256 members,
+//!    then every member assigned by the bisecting hyperplane). Big sets
+//!    grow the tree on an even stride of the strands and send the rest
+//!    down its hyperplanes. Cutting the tree at `k` leaves gives `k`
+//!    clumps; the levels of detail
 //!    are cuts of the *same* tree, so a coarse card covers exactly the
 //!    strands of the fine cards it replaces.
 //! 2. **Strips.** A clump becomes one strip following its centreline (the
@@ -53,7 +56,7 @@ use crate::mesh::Mesh;
 use std::fmt;
 
 /// Points per strand used for clustering.
-pub const FEATURE_SAMPLES: usize = 8;
+pub const FEATURE_SAMPLES: usize = 6;
 
 /// Most levels of detail one call may build.
 pub const MAX_LODS: usize = 8;

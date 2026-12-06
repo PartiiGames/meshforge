@@ -121,6 +121,12 @@ For game code written against rc.1, the short upgrade guide is
   `silhouette::compare_layers` measures any set of alpha-tested layers
   against strands (shells + fins on a ball vs 20,000 strands of the same
   length: IoU 0.94 at 256 px, test `fur_shells_and_fins`).
+- `hair_cards` speed: one pass per split (hyperplane assignment with the
+  halves' error from running sums), split direction from 2-means on at
+  most 256 members seeded by the farthest pair, 6 feature samples, the tree
+  grown on a stride of big strand sets with the rest sent down its planes,
+  all levels' strips in one parallel pass and fewer samples on coarse
+  levels (single-thread instructions per 50k-strand call 1.8 G -> 0.9 G).
 - Command `hair_cards`: game hair cards from a hair object, one mesh
   object per level of detail (`<name>_lod0` finest) with `uv0`, normals and
   tangents; result `hair_cards` (objects, cards and triangles per level).
