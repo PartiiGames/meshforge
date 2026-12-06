@@ -1345,6 +1345,9 @@ fn run_case(
             res["expect_match"] = json!(closed_ok && vol_ok);
         }
         res["output_counts"] = oc;
+        if let Some(b) = case.get("board") {
+            res["board"] = b.clone();
+        }
         if let Some(tol) = case.get("count_tolerance") {
             res["count_tolerance"] = tol.clone();
         }

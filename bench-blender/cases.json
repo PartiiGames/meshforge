@@ -490,6 +490,7 @@
     {
       "name": "bake_thickness_torus_1k",
       "status": "active",
+      "board": "no_blender_equivalent",
       "phase": "parity",
       "input": { "generator": "torus_grid", "params": { "n": 512, "m": 128, "major_radius": 1.0, "minor_radius": 0.3 } },
       "op": "bake_thickness",
