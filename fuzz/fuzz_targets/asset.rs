@@ -178,7 +178,7 @@ fn asset(b: &mut Bytes) -> Value {
         c["pieces"] = json!(b.below(9));
     }
     if f(27) {
-        c["seed"] = json!(b.u16() as u32 * 65599);
+        c["seed"] = json!((b.u16() as u32).wrapping_mul(65599));
     }
     c
 }
