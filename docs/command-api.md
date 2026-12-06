@@ -845,9 +845,15 @@ Seams belong to the object: they are kept in the session and undo history,
 written to glTF (as `mesh.extras.meshforge_seams`, pairs of vertex indices;
 other tools ignore it) and read back on import, and they follow their edges
 through edits that keep edge ids (`extrude`, `inset`, `transform`, `loop_cut`
-gives both halves of a cut edge the seam, `subdivide` both child edges). An
+gives both halves of a cut edge the seam, `subdivide` both child edges,
+`mirror` gives the mirrored edges the seam, `join` keeps every part's). An
 op that rebuilds edges (`boolean`, `decimate`, `bevel`, ...) warns when it
-dropped seams; mark them again.
+dropped seams, an op that kept an edge but lost its flag says so, and an op
+that removes seam edges with their geometry (`delete_faces`) notes how many
+went; mark them again where needed. `export_glb` writes the seams of the
+mesh it exports: through a modifier stack that rebuilds edges (`bevel`,
+`decimate`) the evaluated mesh has none, so the file carries no seams for
+that object (apply or remove the modifier first, or export the cage).
 
 Give one of:
 
@@ -874,7 +880,10 @@ nothing changed. `query` with `"include":["seams"]` lists them.
 
 (since 0.5.0) Pins UV corners of a layer (default `uv0`), or unpins them
 with `"clear":true`. `uv_unwrap` keeps pinned UVs exactly where they are
-(see `use_pins`) and `uv_relax` does not move them. Pins are stored as the
+(see `use_pins`) and `uv_relax` does not move them: a pinned corner keeps its
+stored value bit for bit. Pinned corners of one UV point that hold different
+values (an old seam that is no longer a seam) each keep their own value, so
+the chart is torn there, and `uv_unwrap` warns: mark a seam along it. Pins are stored as the
 corner layer `<layer>_pin` (removed once nothing is pinned); edit the pinned
 UVs by hand, then re-unwrap to fit the rest of their charts around them.
 
@@ -937,7 +946,8 @@ lightmap resolution, so a baker writes each texel once and filtering does
 not bleed between charts (Blender's Lightmap Pack). `uv0` and other layers
 are not touched. glTF export writes `uv1` as `TEXCOORD_1`.
 
-* `layer`: the layer to write (default `uv1`).
+* `layer`: the layer to write (default `uv1`; `uv0` is refused: it holds the
+  texture UVs, which `uv_unwrap` writes).
 * `resolution`: the lightmap size in texels, 16 ..= 16384 (default 1024).
 * `padding`: gap between charts and to the border, texels at `resolution`
   (default 2, max 64).

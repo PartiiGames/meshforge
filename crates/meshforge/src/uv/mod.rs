@@ -49,9 +49,9 @@ mod tests;
 #[cfg(test)]
 mod tests_seams;
 
-pub use metrics::{measure, UvMetrics};
 pub use edit::{align, stitch, AlignAxis, AlignMode, AlignReport, StitchOptions, StitchReport};
 pub use lightmap::{lightmap_pack, LightmapIslands, LightmapOptions, LightmapReport};
+pub use metrics::{measure, UvMetrics};
 pub use pack::PackRotation;
 pub use relax::{relax, RelaxOptions, RelaxReport};
 
@@ -397,12 +397,69 @@ fn compute(
         ChartMode::Project => project_and_split(&mut ctx, opts, &mut report),
         ChartMode::Auto | ChartMode::Seams => flatten_charts(&mut ctx, opts, &mut report),
     };
-    let fixed = if opts.use_pins {
-        apply_pins(mesh, &mut done, opts)
+    let (fixed, torn) = if opts.use_pins {
+        (
+            apply_pins(mesh, &mut done, opts),
+            pin_conflicts(mesh, &done, opts),
+        )
     } else {
-        vec![false; done.len()]
+        (vec![false; done.len()], 0)
     };
-    finish(mesh, &ctx, done, fixed, opts, report)
+    let (mut out, mut report) = finish(mesh, &ctx, done, fixed, opts, report);
+    if opts.use_pins {
+        // Pinned corners keep their stored values bit for bit (the solver's
+        // v-up round trip `1 - (1 - v)` is not exact below about 2^-29),
+        // and each keeps its own value where pins disagree inside a chart.
+        if let (Some(pins), Some(old)) = (
+            mesh.attr(AttrDomain::Corner, &pin_layer(&opts.layer))
+                .and_then(|a| a.as_i32()),
+            mesh.attr(AttrDomain::Corner, &opts.layer)
+                .and_then(|a| a.as_vec2()),
+        ) {
+            for (h, p) in out.iter_mut() {
+                if pins[*h as usize] != 0 {
+                    *p = old[*h as usize];
+                }
+            }
+        }
+        if torn > 0 {
+            report.warnings.push(format!(
+                "{torn} vertices have pinned corners with different UVs inside one chart (an old UV seam that is not a seam now); each corner keeps its own UV, so the chart is torn there: mark a seam along it (mark_seam from_uv) or unpin one side"
+            ));
+        }
+    }
+    (out, report)
+}
+
+/// Wedges (UV points of a chart) whose pinned corners carry different
+/// stored UVs.
+fn pin_conflicts(mesh: &Mesh, done: &[(ChartMesh, Vec<V2>)], opts: &UnwrapOptions) -> usize {
+    let (Some(pins), Some(old)) = (
+        mesh.attr(AttrDomain::Corner, &pin_layer(&opts.layer))
+            .and_then(|a| a.as_i32()),
+        mesh.attr(AttrDomain::Corner, &opts.layer)
+            .and_then(|a| a.as_vec2()),
+    ) else {
+        return 0;
+    };
+    let mut n = 0;
+    for (cm, _) in done {
+        let mut first: Vec<Option<[u32; 2]>> = vec![None; cm.pos.len()];
+        let mut bad = vec![false; cm.pos.len()];
+        for &(h, w) in &cm.corners {
+            if pins[h as usize] == 0 {
+                continue;
+            }
+            let k = old[h as usize].map(f32::to_bits);
+            match first[w as usize] {
+                None => first[w as usize] = Some(k),
+                Some(f) if f != k => bad[w as usize] = true,
+                _ => {}
+            }
+        }
+        n += bad.iter().filter(|&&b| b).count();
+    }
+    n
 }
 
 /// Pinned corners of `opts.layer`: re-flattens or moves every chart that
@@ -659,7 +716,9 @@ fn flatten_charts(
         // Seam charts (an artist's seams, often long and spiky): ARAP leaves
         // the tips strongly compressed; SLIM spreads it out (the
         // `uv_seams_min_stretch` row's worst triangle).
-        slim_above: (opts.charts == ChartMode::Seams).then_some(SLIM_ABOVE),
+        // Standard quality only: `high` keeps its layouts.
+        slim_above: (opts.charts == ChartMode::Seams && opts.quality == UvQuality::Standard)
+            .then_some(SLIM_ABOVE),
     };
 
     let mut pending: Vec<Vec<FaceId>> = charts;

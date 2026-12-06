@@ -639,7 +639,7 @@ pub const OPS: &[OpSpec] = &[
         summary: "Writes lightmap UVs into a second UV layer (default uv1): charts that never overlap, packed into the unit square with a padding in texels at a lightmap resolution (Blender's Lightmap Pack). uv0 and other layers stay. The result's uv reports charts, stretch, pack efficiency and padding_px (the padding kept; a warning if less than asked).",
         fields: &[
             OBJECT,
-            Field::opt("layer", "string", "Layer to write.").def("\"uv1\""),
+            Field::opt("layer", "string", "Layer to write (not uv0, the texture UVs).").def("\"uv1\""),
             Field::opt("resolution", "int", "Lightmap resolution in texels (square).").def("1024").range(16.0, 16384.0),
             Field::opt("padding", "number", "Gap between charts and to the border, in texels at resolution.").def("2").range(0.0, 64.0),
             Field::opt("islands", "string", "auto: low-stretch charts (fewest seams); faces: one chart per face (Blender's Lightmap Pack); seams: the marked seams.")

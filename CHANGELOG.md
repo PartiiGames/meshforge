@@ -73,7 +73,8 @@ For game code written against rc.1, the short upgrade guide is
   packs with the fast raster search (no bounding-rectangle fallback): about
   as tight as the thorough search (814 artist charts: 55.4% vs 54.8%) and
   several times cheaper. Layouts of such unwraps change (OUTPUT CHANGE).
-- `uv_unwrap` `method: "seams"` with `flatten: "isometric"` (OUTPUT CHANGE):
+- `uv_unwrap` `method: "seams"` with `flatten: "isometric"`, standard quality
+  (OUTPUT CHANGE; `quality: "high"` unchanged):
   charts whose ARAP layout still has a worst-triangle stretch above 2 are
   refined with SLIM (symmetric Dirichlet, Rabinovich et al. 2017;
   `uv/slim.rs`), inversion-free and only while the energy drops. On the

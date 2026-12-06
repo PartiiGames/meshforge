@@ -313,6 +313,10 @@ fn lightmap_into_uv1() {
             json!({"op":"uv_lightmap","object":"can","layer":"normal"}),
             "layer",
         ),
+        (
+            json!({"op":"uv_lightmap","object":"can","layer":"uv0"}),
+            "layer",
+        ),
     ] {
         assert_eq!(err(&mut s, cmd)["field"], field);
     }
@@ -382,4 +386,26 @@ fn stitch_and_align_commands() {
         json!({"op":"uv_stitch","object":"can","layer":"uv3"}),
     );
     assert_eq!(e["field"], "layer");
+}
+
+#[test]
+fn seam_drop_warning_tells_removal_from_rebuild() {
+    let mut s = Session::new();
+    can(&mut s);
+    ok(
+        &mut s,
+        json!({"op":"mark_seam","object":"can","select":{"edges":"border","of":{"tag":"top"}}}),
+    );
+    // Mirror keeps seams (and their mirror images): no warning about seams.
+    let r = ok(&mut s, json!({"op":"mirror","object":"can","axis":"x"}));
+    assert!(!r["warnings"].to_string().contains("seam"), "{r}");
+    // Deleting the top cap removes its rim's seams with the geometry? The
+    // rim edges stay (the tube still uses them) but become boundaries.
+    ok(
+        &mut s,
+        json!({"op":"select","object":"can","select":{"tag":"top"}}),
+    );
+    let r = ok(&mut s, json!({"op":"delete_faces","object":"can"}));
+    let w = r["warnings"].to_string();
+    assert!(!w.contains("rebuilt"), "{r}");
 }

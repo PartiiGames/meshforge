@@ -1502,16 +1502,21 @@ impl Session {
         let o = self.obj_mut(idx);
         let tags_before = tags::counts(&o.mesh);
         let before = SlotSnapshot::capture(&o.mesh);
-        let seams_before = o.mesh.num_seams();
+        // Marked seams as vertex pairs, to follow them through the op.
+        let seam_pairs: Vec<(VertId, VertId)> = o
+            .mesh
+            .seam_edges()
+            .into_iter()
+            .map(|e| o.mesh.edge_vertices(e))
+            .collect();
         let mut outcome = f(&mut o.mesh)?;
-        if seams_before > 0 && outcome.seams.is_none() {
-            let left = o.mesh.num_seams();
-            if left < seams_before {
-                outcome.warnings.push(format!(
-                    "{op} rebuilt edges and dropped {} of the {seams_before} marked UV seams; mark them again (mark_seam) before uv_unwrap",
-                    seams_before - left
-                ));
-            }
+        if !seam_pairs.is_empty() && outcome.seams.is_none() {
+            outcome.warnings.extend(seam_drop_warning(
+                op,
+                &o.mesh,
+                &seam_pairs,
+                outcome.remap.as_ref(),
+            ));
         }
         if cfg!(debug_assertions) {
             if let Err(errs) = o.mesh.validate() {
@@ -2794,7 +2799,16 @@ impl Session {
                 select,
                 snap_islands,
                 clear_seams,
-            } => self.uv_stitch(tx, op, object, layer, edges, select, snap_islands, clear_seams),
+            } => self.uv_stitch(
+                tx,
+                op,
+                object,
+                layer,
+                edges,
+                select,
+                snap_islands,
+                clear_seams,
+            ),
             #[cfg(not(feature = "uv"))]
             Command::UvAlign { .. } => Err(CommandError::unsupported("uv_align", "uv")),
             #[cfg(feature = "uv")]
@@ -3903,6 +3917,56 @@ fn mat3_mul(a: &[[f32; 3]; 3], b: &[[f32; 3]; 3]) -> [[f32; 3]; 3] {
 }
 
 /// Edges whose two ends are both in `vs`.
+/// What happened to the marked seams `before` (vertex pairs before the op)
+/// through an op that did not manage seams itself: edges kept without
+/// their seam flag (an op that forgot to carry it), seams of a rebuilt mesh
+/// that cannot be followed, and seam edges removed with their geometry.
+/// Split edges (loop cut, subdivide) carry their flag and are not counted.
+fn seam_drop_warning(
+    op: &str,
+    m: &Mesh,
+    before: &[(VertId, VertId)],
+    remap: Option<&crate::mesh::Remap>,
+) -> Option<String> {
+    let total = before.len();
+    let left = m.num_seams();
+    let (mut cleared, mut lost, mut removed) = (0usize, 0usize, 0usize);
+    for &(a, b) in before {
+        let map = |v: VertId| match remap {
+            Some(r) => r.vertex(v),
+            None => m.is_vertex_alive(v).then_some(v),
+        };
+        match (map(a), map(b)) {
+            (Some(a), Some(b)) => match m.find_halfedge(a, b) {
+                Some(h) if !m.is_seam(h.edge()) => cleared += 1,
+                Some(_) => {}
+                None => removed += 1,
+            },
+            _ => lost += 1,
+        }
+    }
+    if cleared > 0 {
+        return Some(format!(
+            "{op} kept {cleared} edges that were marked UV seams but dropped their seam flag; mark them again (mark_seam) before uv_unwrap"
+        ));
+    }
+    if left >= total {
+        return None;
+    }
+    let gone = total - left;
+    if lost > 0 {
+        Some(format!(
+            "{op} rebuilt the mesh and dropped {gone} of the {total} marked UV seams; mark them again (mark_seam) before uv_unwrap"
+        ))
+    } else if removed > 0 {
+        Some(format!(
+            "{op} removed {gone} marked UV seam edges along with their geometry ({left} remain)"
+        ))
+    } else {
+        None
+    }
+}
+
 fn edges_between(m: &Mesh, vs: &[VertId]) -> Vec<crate::EdgeId> {
     let mut sel = vec![false; m.vertex_slots()];
     for v in vs {

@@ -309,6 +309,12 @@ impl Session {
     ) -> Result<CommandResult, CommandError> {
         let idx = self.require(&object)?;
         let layer = uv_layer(Some(layer.unwrap_or_else(|| "uv1".into())))?;
+        if layer == crate::attr::UV0 {
+            return Err(CommandError::invalid(
+                "layer",
+                "uv_lightmap writes a second UV layer and leaves uv0 (the texture UVs) alone: use uv1 (the default) or another uvN; for uv0 use uv_unwrap",
+            ));
+        }
         let mut opts = crate::uv::LightmapOptions {
             layer: layer.clone(),
             ..Default::default()
@@ -362,7 +368,15 @@ impl Session {
             let r = crate::uv::lightmap_pack(m, &opts)
                 .map_err(|e| super::edit_ops::failed("uv_lightmap", e))?;
             let q = crate::uv::measure(m, &opts.layer).unwrap_or_default();
-            let mut warnings = r.unwrap.warnings.clone();
+            // The packer's own margin note is replaced by the padding note
+            // below (one warning, in texels).
+            let mut warnings: Vec<String> = r
+                .unwrap
+                .warnings
+                .iter()
+                .filter(|w| !w.starts_with("margin "))
+                .cloned()
+                .collect();
             if r.padding_px + 1e-6 < opts.padding_px as f64 {
                 warnings.push(format!(
                     "uv_lightmap: kept a padding of {:.2} texels, not {} ({} charts at resolution {}); raise resolution or use islands auto",

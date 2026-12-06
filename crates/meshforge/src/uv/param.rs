@@ -103,7 +103,9 @@ pub(crate) fn parameterize(cm: &ChartMesh, o: &ParamOpts) -> Result<Vec<V2>, Par
         if count_flips(cm, &frames, &uv) > 0 {
             return Err(ParamFail::Flipped);
         }
-        if o.slim_above.is_some_and(|b| chart_linf(cm, &frames, &uv) > b) {
+        if o.slim_above
+            .is_some_and(|b| chart_linf(cm, &frames, &uv) > b)
+        {
             let mut refined = uv.clone();
             super::slim::refine(cm, &frames, vars.pin, &mut refined, super::slim::ITERATIONS);
             if count_flips(cm, &frames, &refined) == 0 {
