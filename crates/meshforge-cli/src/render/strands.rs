@@ -372,7 +372,12 @@ impl Fibre {
         let bn = m.radial_roughness.clamp(0.02, 1.0);
         let v0 = (0.726 * bm + 0.812 * bm * bm + 3.7 * bm.powi(20)).powi(2);
         let s = (PI / 8.0).sqrt() * (0.265 * bn + 1.194 * bn * bn + 5.372 * bn.powi(22));
-        let a = m.tilt_deg.to_radians();
+        // The cuticle tilts the scales towards the root: with alpha the
+        // user's tilt, R peaks at theta_o + 2 alpha, TT at theta_o - alpha
+        // and TRT at theta_o - 4 alpha in our angle convention (checked
+        // against Cycles' Principled Hair, which negates alpha the same
+        // way, so `tilt_deg` means the same in both).
+        let a = -m.tilt_deg.to_radians();
         let mut sin2k = [a.sin(), 0.0, 0.0];
         let mut cos2k = [a.cos(), 0.0, 0.0];
         for i in 1..3 {
