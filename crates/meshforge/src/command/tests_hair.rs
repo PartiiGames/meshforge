@@ -585,6 +585,8 @@ fn hair_ops_are_thread_count_independent() {
             json!({"op":"hair_set_attributes","object":"c","melanin":0.6,"melanin_variation":0.2,"seed":6}),
             json!({"op":"hair_stroke","object":"c","brush":"puff","points":[[0,0,0.5],[0.3,0.2,0.4]],"radius":0.2}),
             json!({"op":"hair_stroke","object":"c","brush":"density","points":[[0,0.5,0]],"radius":0.2,"density":3000,"seed":7}),
+            json!({"op":"hair_stroke","object":"c","brush":"snake_hook","points":[[0,0.58,0],[0.2,0.58,0.1]],"radius":0.1}),
+            json!({"op":"hair_stroke","object":"c","brush":"slide","points":[[0,0.5,0],[0.1,0.49,0]],"radius":0.2}),
         ] {
             ok(&mut s, cmd);
             out.push(curves(&s, "c"));
@@ -602,4 +604,82 @@ fn hair_ops_are_thread_count_independent() {
             assert_eq!(a, b, "step {k}: {n} threads changed attributes");
         }
     }
+}
+
+// ---- snake hook, slide, selection paint ----
+
+#[test]
+fn select_paints_a_group_that_masks_other_brushes() {
+    let mut s = furry();
+    let before = curves(&s, "c");
+    // Paint the top of the ball, then comb with it as the mask.
+    let r = ok(
+        &mut s,
+        json!({"op":"hair_stroke","object":"c","brush":"select","paint_group":"top","points":[[0,0.5,0]],"radius":0.3,"falloff":"constant"}),
+    );
+    assert_eq!(r["changed_objects"], json!(["ball"]), "{r}");
+    assert!(r["stroke"]["touched"].as_u64().unwrap() > 0, "{r}");
+    assert_eq!(curves(&s, "c"), before);
+    ok(
+        &mut s,
+        json!({"op":"hair_stroke","object":"c","brush":"comb","vertex_group":"top","points":[[-0.6,0,0],[0.6,0,0]],"radius":2.0,"falloff":"constant"}),
+    );
+    let c = curves(&s, "c");
+    let (mut top, mut low) = (0, 0);
+    for i in 0..c.len() {
+        let y = c.strand(i)[0][1];
+        if y < 0.3 {
+            assert_eq!(c.strand(i), before.strand(i), "unselected strand {i} moved");
+            low += 1;
+        } else if y > 0.45 && c.strand(i) != before.strand(i) {
+            top += 1;
+        }
+    }
+    assert!(top > 5 && low > 100, "{top} {low}");
+    // Undo restores the group too.
+    ok(&mut s, json!({"op":"undo"}));
+    ok(&mut s, json!({"op":"undo"}));
+    assert!(s.object("ball").unwrap().mesh.attr(crate::AttrDomain::Vertex, "top").is_none());
+    for (cmd, field) in [
+        (json!({"op":"hair_stroke","object":"c","brush":"select","points":[[0,0.5,0]],"radius":0.1}), "paint_group"),
+        (json!({"op":"hair_stroke","object":"c","brush":"select","paint_group":"g","value":2,"points":[[0,0.5,0]],"radius":0.1}), "value"),
+        (json!({"op":"hair_stroke","object":"c","brush":"select","paint_group":"g","tag":"x","points":[[0,0.5,0]],"radius":0.1}), "vertex_group"),
+        (json!({"op":"hair_stroke","object":"c","brush":"comb","vertex_group":"nope","points":[[0,0.5,0],[0,0.4,0]],"radius":0.1}), "vertex_group"),
+    ] {
+        let e = err(&mut s, cmd.clone());
+        assert_eq!(e["field"], field, "{cmd} -> {e}");
+    }
+}
+
+#[test]
+fn snake_hook_and_slide_through_the_api() {
+    let mut s = furry();
+    let before = curves(&s, "c");
+    let r = ok(
+        &mut s,
+        json!({"op":"hair_stroke","object":"c","brush":"snake_hook","points":[[0,0.58,0],[0.2,0.58,0]],"radius":0.06}),
+    );
+    assert!(r["stroke"]["touched"].as_u64().unwrap() > 0, "{r}");
+    let c = curves(&s, "c");
+    for i in 0..c.len() {
+        assert_eq!(c.strand(i)[0], before.strand(i)[0]);
+        assert!((c.strand_length(i) - before.strand_length(i)).abs() < 1e-4);
+    }
+    let r = ok(
+        &mut s,
+        json!({"op":"hair_stroke","object":"c","brush":"slide","points":[[0,0.5,0],[0.1,0.49,0]],"radius":0.1}),
+    );
+    let moved = r["stroke"]["touched"].as_u64().unwrap();
+    assert!(moved > 0, "{r}");
+    let c = curves(&s, "c");
+    c.validate().unwrap();
+    // Roots stay on the ball (radius 0.5, faceted: within a few mm).
+    for i in 0..c.len() {
+        let p = c.strand(i)[0];
+        let d = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+        assert!((d - 0.5).abs() < 0.01, "strand {i} root at {d}");
+    }
+    let e = err(&mut s, json!({"op":"hair_stroke","object":"c","brush":"slide","points":[[0,0.5,0]],"radius":0.1}));
+    assert_eq!(e["code"], "invalid_argument", "{e}");
+    assert_eq!(e["field"], "points", "{e}");
 }

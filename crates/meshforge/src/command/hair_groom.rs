@@ -537,9 +537,22 @@ impl Session {
             iterations,
             density,
             seed,
+            paint_group,
+            value,
+            faces,
+            tag,
+            selected,
+            vertex_group,
         } = cmd
         else {
             unreachable!("hair_stroke_cmd gets hair_stroke")
+        };
+        let mask_args = MaskArgs {
+            faces: &faces,
+            tag: &tag,
+            selected,
+            vertex_group: &vertex_group,
+            min_distance: None,
         };
         let idx = self.hair_target(&object)?;
         let surf = self.hair_surface_of(idx).ok();
@@ -612,6 +625,15 @@ impl Session {
         };
         let brush = match b {
             HairBrushArg::Comb => Brush::Comb { lift: unit("lift", lift, 0.2)? },
+            HairBrushArg::SnakeHook => Brush::SnakeHook,
+            HairBrushArg::Slide => Brush::Slide,
+            HairBrushArg::Select => {
+                let has_mask = faces.is_some() || tag.is_some() || selected == Some(true) || vertex_group.is_some();
+                if has_mask {
+                    return Err(CommandError::invalid("vertex_group", "select paints paint_group; it takes no strand mask"));
+                }
+                return self.hair_paint_group(tx, op, idx, &object, &stroke, paint_group, value);
+            }
             HairBrushArg::GrowShrink => {
                 let f = factor.unwrap_or(1.5);
                 if !(f.is_finite() && f > 0.0 && f <= 1e3) {
@@ -653,14 +675,23 @@ impl Session {
                 Brush::Density { density: d, seed: seed.unwrap_or(0) }
             }
         };
-        let needs_surface = matches!(brush, Brush::Add { .. } | Brush::Density { .. });
+        if matches!(brush, Brush::SnakeHook | Brush::Slide) && stroke.points.len() < 2 {
+            return Err(CommandError::invalid_with(
+                "points",
+                format!("{} needs a stroke of 2+ points", if matches!(brush, Brush::Slide) { "slide" } else { "snake_hook" }),
+                "[[x, y, z], [x, y, z], ...]",
+                "the path to drag along, or for slide its first and last points give the displacement",
+            ));
+        }
+        let mask = self.strand_weights(idx, &mask_args)?;
+        let needs_surface = matches!(brush, Brush::Add { .. } | Brush::Density { .. } | Brush::Slide);
         let surface = surf.map(|s| Surface::new(&self.objects[s].mesh));
         if needs_surface && surface.is_none() {
-            return Err(CommandError::invalid("object", format!("the surface of {object} no longer exists; add and density need it")));
+            return Err(CommandError::invalid("object", format!("the surface of {object} no longer exists; add, density and slide need it")));
         }
         let mut report = brush::StrokeReport::default();
         let mut res = self.edit_hair(tx, op, idx, |h| {
-            report = brush::stroke(&mut h.curves, surface.as_ref(), &stroke, &brush).map_err(|e| groom_err(op, e))?;
+            report = brush::stroke_masked(&mut h.curves, surface.as_ref(), &stroke, &brush, &mask).map_err(|e| groom_err(op, e))?;
             Ok(())
         })?;
         if report.touched == 0 && report.added == 0 {
@@ -671,6 +702,59 @@ impl Session {
             added: report.added,
             removed: report.removed,
         });
+        Ok(res)
+    }
+
+    /// `hair_stroke` `select`: paints the surface's vertex group (one undo
+    /// step on the surface object).
+    #[allow(clippy::too_many_arguments)]
+    fn hair_paint_group(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        idx: usize,
+        object: &str,
+        stroke: &crate::strands::brush::Stroke,
+        group: Option<String>,
+        value: Option<f32>,
+    ) -> Result<CommandResult, CommandError> {
+        let group = group.ok_or_else(|| {
+            CommandError::invalid_with("paint_group", "select needs the vertex group to paint", "a vertex group name", "then pass it as vertex_group to other brushes and hair ops")
+        })?;
+        if group.is_empty() || group.len() > 256 {
+            return Err(CommandError::invalid("paint_group", "must be 1..=256 characters"));
+        }
+        let value = unit("value", value, 1.0)?;
+        let surf = self.hair_surface_of(idx)?;
+        let sname = self.objects[surf].name.clone();
+        let m = &self.objects[surf].mesh;
+        let n = m.positions().len();
+        let mut w: Vec<f32> = match m.attr(AttrDomain::Vertex, &group) {
+            None => vec![0.0; n],
+            Some(AttrData::F32(v)) if v.len() == n => v.clone(),
+            Some(_) => {
+                return Err(CommandError::invalid_with(
+                    "paint_group",
+                    format!("{group} on {sname} is not a vertex float layer"),
+                    "a new name or a vertex float layer",
+                    "",
+                ))
+            }
+        };
+        let changed = crate::strands::brush::paint_vertex_weights(m.positions(), stroke, &mut w, value).map_err(|e| groom_err(op, e))?;
+        self.save_object(tx, &sname);
+        self.obj_mut(surf).mesh.set_attr(AttrDomain::Vertex, &group, AttrData::F32(w)).map_err(|_| groom_err(op, crate::strands::StrandsError::Invalid("vertex count changed".into())))?;
+        let mut res = CommandResult {
+            op: op.into(),
+            object: Some(object.to_string()),
+            changed_objects: vec![sname],
+            hair: Some(self.objects[idx].hair.as_ref().expect("hair").info()),
+            stroke: Some(StrokeInfo { touched: changed, added: 0, removed: 0 }),
+            ..Default::default()
+        };
+        if changed == 0 {
+            res.warnings.push("the stroke painted no vertices: move it onto the surface or raise radius".into());
+        }
         Ok(res)
     }
 }

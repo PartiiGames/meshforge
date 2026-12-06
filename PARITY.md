@@ -27,7 +27,7 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Hair | Hair strands (curves) on any mesh, guide + interpolated children (`hair_generate`, `hair_interpolate`; masks by faces, tags, selection, vertex groups; width taper, melanin/colour per strand) | works |
 | Hair | Strands in glTF (`LINES` primitive with radius and colour attributes) | works |
 | Hair | Grooming: trim/grow, smooth, straighten, clump, frizz, curl, comb (direction or flow field), width and melanin per strand (`hair_trim` ... `hair_set_attributes`) | works |
-| Hair | Painted groom maps (density, length, width, melanin, comb flow from vertex groups) and brush strokes (`hair_stroke`: add, delete, density, comb, grow/shrink, cut, pinch, puff, smooth) | works |
+| Hair | Painted groom maps (density, length, width, melanin, comb flow from vertex groups) and brush strokes (`hair_stroke`: add, delete, density, comb, snake hook, grow/shrink, cut, pinch, puff, smooth, slide, selection paint; masks on every brush) | works |
 | Hair | Cards from strands | planned |
 | Cloth | Garment fitting, poke-through removal | experimental |
 | Cloth | Cloth simulation: drape, pinning, collision with a body, self-collision | planned |

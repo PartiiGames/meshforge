@@ -1,6 +1,7 @@
 //! Brush strokes on hair: the agent-friendly counterpart of Blender's
-//! curves sculpt mode (Add, Delete, Density, Comb, Grow/Shrink, Cut, Pinch,
-//! Puff, Smooth), driven by a polyline of surface points instead of a mouse.
+//! curves sculpt mode (Add, Delete, Density, Comb, Snake Hook, Grow/Shrink,
+//! Cut, Pinch, Puff, Smooth, Slide, Selection Paint), driven by a polyline
+//! of surface points instead of a mouse.
 //!
 //! A [`Stroke`] is a polyline (positions on or near the surface) with a
 //! radius and a falloff. Each strand's strength is the falloff of the
@@ -140,6 +141,18 @@ pub enum Brush {
         /// Seed.
         seed: u32,
     },
+    /// Drags strand points along the stroke (Blender's Snake Hook): the
+    /// brush moves along the line in steps of at most a quarter radius; at
+    /// each step the points within the radius move with it (by the falloff
+    /// times the strength), then segment lengths are restored from the
+    /// root, so the strand follows the path. Weights come from the points,
+    /// not the roots; roots never move. Needs a stroke of 2+ points.
+    SnakeHook,
+    /// Slides strands along the surface by the stroke's displacement (last
+    /// point minus first), each by its root's weight: the root moves, snaps
+    /// to the closest surface point, and the strand turns with the surface
+    /// normal there (shape and lengths kept). Needs the surface.
+    Slide,
     /// Thins or fills under the stroke toward `density` roots per unit area:
     /// strands closer than the matching spacing are removed (in a seeded
     /// order), then strands are added where the area is sparser.
@@ -242,15 +255,31 @@ fn append(c: &mut Curves, mut new: Curves, nearest: &[u32]) {
 }
 
 /// Applies one stroke. `surface` is the strands' surface (needed by Puff,
-/// Comb's surface plane, Add and Density); `c.roots` must name its
+/// Comb's surface plane, Add, Density and Slide); `c.roots` must name its
 /// triangles for those.
 pub fn stroke(c: &mut Curves, surface: Option<&Surface>, s: &Stroke, brush: &Brush) -> Result<StrokeReport, StrandsError> {
+    stroke_masked(c, surface, s, brush, &[])
+}
+
+/// [`stroke`] limited by a per-strand mask (`mask[i]` in 0..=1 scales
+/// strand `i`'s weight, like a selection; empty: no mask).
+pub fn stroke_masked(
+    c: &mut Curves,
+    surface: Option<&Surface>,
+    s: &Stroke,
+    brush: &Brush,
+    mask: &[f32],
+) -> Result<StrokeReport, StrandsError> {
     s.validate()?;
     c.validate()?;
     let n = c.len();
+    if !mask.is_empty() && (mask.len() != n || mask.iter().any(|m| !(0.0..=1.0).contains(m))) {
+        return Err(StrandsError::Invalid(format!("mask needs one weight in 0..=1 per strand ({n})")));
+    }
+    let mk = |i: usize| if mask.is_empty() { 1.0 } else { mask[i] };
     let roots: Vec<Point3> = (0..n).map(|i| c.strand(i)[0]).collect();
     let near: Vec<(f32, Vec3)> = crate::ops::util::collect(n, |i| s.nearest(roots[i]));
-    let w: Vec<f32> = near.iter().map(|&(d, _)| s.strength * s.falloff.at(d / s.radius)).collect();
+    let w: Vec<f32> = near.iter().enumerate().map(|(i, &(d, _))| s.strength * s.falloff.at(d / s.radius) * mk(i)).collect();
     let mut rep = StrokeReport {
         touched: w.iter().filter(|&&x| x > 0.0).count(),
         ..Default::default()
@@ -339,6 +368,13 @@ pub fn stroke(c: &mut Curves, surface: Option<&Surface>, s: &Stroke, brush: &Bru
         }
         Brush::Add { count, length, points, seed } => {
             rep.added = add_under(c, surface, s, *count as u64, *length, *points, *seed)?;
+        }
+        Brush::SnakeHook => {
+            rep.touched = snake_hook(c, s, &mk)?;
+        }
+        Brush::Slide => {
+            let sf = surface.ok_or_else(|| StrandsError::Invalid("slide needs the surface".into()))?;
+            rep.touched = slide(c, sf, s, &w)?;
         }
         Brush::Density { density, seed } => {
             if !(density.is_finite() && *density > 0.0) {
@@ -474,4 +510,248 @@ fn add_under(
     };
     append(c, new, &nearest);
     Ok(added)
+}
+
+/// Most brush positions of one snake-hook stroke (longer strokes take
+/// longer steps).
+const MAX_SNAKE_STEPS: f32 = 4096.0;
+
+/// [`Brush::SnakeHook`]: returns the strands it moved.
+fn snake_hook(c: &mut Curves, s: &Stroke, mask: &(impl Fn(usize) -> f32 + Sync)) -> Result<usize, StrandsError> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let line = &s.points;
+    if line.len() < 2 {
+        return Err(StrandsError::Invalid("snake_hook needs a stroke of 2+ points (a path to drag along)".into()));
+    }
+    let seg = |w: &[Point3]| dist2(w[0], w[1]).sqrt();
+    let total: f32 = line.windows(2).map(seg).sum();
+    if !(total.is_finite() && total > 0.0) {
+        return Ok(0);
+    }
+    // Brush positions along the line, at most a quarter radius apart.
+    let step = (0.25 * s.radius).max(total / MAX_SNAKE_STEPS);
+    let mut pos = vec![line[0]];
+    for w in line.windows(2) {
+        let k = (seg(w) / step).ceil().clamp(1.0, MAX_SNAKE_STEPS) as usize;
+        for j in 1..=k {
+            let t = j as f32 / k as f32;
+            pos.push(std::array::from_fn(|a| w[0][a] + (w[1][a] - w[0][a]) * t));
+        }
+    }
+    // Strands with no point near the path never move.
+    let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    for p in &pos {
+        for a in 0..3 {
+            lo[a] = lo[a].min(p[a] - s.radius);
+            hi[a] = hi[a].max(p[a] + s.radius);
+        }
+    }
+    let r2 = s.radius * s.radius;
+    let moved = AtomicUsize::new(0);
+    groom::each_strand(c, |i, p| {
+        let m = mask(i) * s.strength;
+        if m <= 0.0 || !p.iter().any(|q| (0..3).all(|a| q[a] >= lo[a] && q[a] <= hi[a])) {
+            return;
+        }
+        let lens: Vec<f32> = p.windows(2).map(|q| dist2(q[0], q[1]).sqrt()).collect();
+        let mut any = false;
+        for w in pos.windows(2) {
+            let d = sub(w[1], w[0]);
+            let mut hit = false;
+            for q in p.iter_mut().skip(1) {
+                let dd = dist2(*q, w[0]);
+                if dd < r2 {
+                    let f = m * s.falloff.at(dd.sqrt() / s.radius);
+                    *q = add(*q, scale(d, f));
+                    hit = true;
+                }
+            }
+            if hit {
+                groom::restore_lengths(p, &lens);
+                any = true;
+            }
+        }
+        if any {
+            moved.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    Ok(moved.into_inner())
+}
+
+/// Closest point of triangle `abc` to `p` and its barycentric weights
+/// (the Voronoi-region walk of Ericson, Real-Time Collision Detection 5.1.5).
+fn closest_on_triangle(p: Point3, a: Point3, b: Point3, c: Point3) -> (Point3, [f32; 3]) {
+    let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
+    let (d1, d2) = (dot(ab, ap), dot(ac, ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return (a, [1.0, 0.0, 0.0]);
+    }
+    let bp = sub(p, b);
+    let (d3, d4) = (dot(ab, bp), dot(ac, bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return (b, [0.0, 1.0, 0.0]);
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        return (add(a, scale(ab, v)), [1.0 - v, v, 0.0]);
+    }
+    let cp = sub(p, c);
+    let (d5, d6) = (dot(ab, cp), dot(ac, cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return (c, [0.0, 0.0, 1.0]);
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        return (add(a, scale(ac, w)), [1.0 - w, 0.0, w]);
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return (add(b, scale(sub(c, b), w)), [0.0, 1.0 - w, w]);
+    }
+    let denom = va + vb + vc;
+    if !(denom.is_finite() && denom > 0.0) {
+        // Degenerate triangle: its nearest corner.
+        let (da, db, dc) = (dist2(p, a), dist2(p, b), dist2(p, c));
+        return if da <= db && da <= dc {
+            (a, [1.0, 0.0, 0.0])
+        } else if db <= dc {
+            (b, [0.0, 1.0, 0.0])
+        } else {
+            (c, [0.0, 0.0, 1.0])
+        };
+    }
+    let (v, w) = (vb / denom, vc / denom);
+    (add(a, add(scale(ab, v), scale(ac, w))), [1.0 - v - w, v, w])
+}
+
+/// [`Brush::Slide`]: returns the strands it moved.
+fn slide(c: &mut Curves, sf: &Surface, s: &Stroke, w: &[f32]) -> Result<usize, StrandsError> {
+    use std::collections::HashMap;
+    let n = c.len();
+    let line = &s.points;
+    if line.len() < 2 {
+        return Err(StrandsError::Invalid("slide needs a stroke of 2+ points (the displacement)".into()));
+    }
+    if c.roots.len() != n || !c.roots.iter().all(|r| sf.root_valid(r)) {
+        return Err(StrandsError::Invalid("slide needs strands attached to the surface".into()));
+    }
+    let delta = sub(line[line.len() - 1], line[0]);
+    let dl = dot(delta, delta).sqrt();
+    let movers: Vec<usize> = (0..n).filter(|&i| w[i] > 0.0).collect();
+    if movers.is_empty() || !(dl.is_finite() && dl > 0.0) || sf.tris.is_empty() {
+        return Ok(0);
+    }
+    let old: Vec<Point3> = movers.iter().map(|&i| sf.point(&c.roots[i])).collect();
+    let target: Vec<Point3> = movers.iter().zip(&old).map(|(&i, &p)| add(p, scale(delta, w[i]))).collect();
+    // Each target is at most dl * w from its old root, which is on the
+    // surface: only triangles within dl of the targets can be closest.
+    let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    for p in &target {
+        for a in 0..3 {
+            lo[a] = lo[a].min(p[a] - dl);
+            hi[a] = hi[a].max(p[a] + dl);
+        }
+    }
+    let tri_box = |t: usize| {
+        let v = sf.tris[t].map(|k| sf.positions[k as usize]);
+        let tl: [f32; 3] = std::array::from_fn(|a| v[0][a].min(v[1][a]).min(v[2][a]));
+        let th: [f32; 3] = std::array::from_fn(|a| v[0][a].max(v[1][a]).max(v[2][a]));
+        (tl, th)
+    };
+    let cand: Vec<u32> = (0..sf.tris.len())
+        .filter(|&t| {
+            let (tl, th) = tri_box(t);
+            (0..3).all(|a| tl[a] <= hi[a] && th[a] >= lo[a])
+        })
+        .map(|t| t as u32)
+        .collect();
+    // A grid over the candidates; cells of at least a quarter of the
+    // displacement and of the largest candidate, so a query and a triangle
+    // each cover few cells.
+    let ext = cand
+        .iter()
+        .map(|&t| {
+            let (tl, th) = tri_box(t as usize);
+            (0..3).map(|a| th[a] - tl[a]).fold(0.0f32, f32::max)
+        })
+        .fold(0.0f32, f32::max);
+    let h = (0.25 * dl).max(0.25 * ext).max(1e-6 * (0..3).map(|a| hi[a] - lo[a]).fold(0.0f32, f32::max));
+    let cell = |x: f32, a: usize| ((x - lo[a]) / h).floor() as i64;
+    let mut grid: HashMap<[i64; 3], Vec<u32>, crate::hash::FxBuild> = HashMap::default();
+    for &t in &cand {
+        let (tl, th) = tri_box(t as usize);
+        for x in cell(tl[0], 0)..=cell(th[0], 0) {
+            for y in cell(tl[1], 1)..=cell(th[1], 1) {
+                for z in cell(tl[2], 2)..=cell(th[2], 2) {
+                    grid.entry([x, y, z]).or_default().push(t);
+                }
+            }
+        }
+    }
+    let found: Vec<Option<super::SurfaceRoot>> = crate::ops::util::collect(movers.len(), |j| {
+        let (p, i) = (target[j], movers[j]);
+        let ub = dl * w[i] * (1.0 + 1e-4) + 1e-6 * h;
+        let mut best: Option<(f32, u32, [f32; 3])> = None;
+        for x in cell(p[0] - ub, 0)..=cell(p[0] + ub, 0) {
+            for y in cell(p[1] - ub, 1)..=cell(p[1] + ub, 1) {
+                for z in cell(p[2] - ub, 2)..=cell(p[2] + ub, 2) {
+                    for &t in grid.get(&[x, y, z]).map_or(&[][..], |v| v.as_slice()) {
+                        let v = sf.tris[t as usize].map(|k| sf.positions[k as usize]);
+                        let (q, bary) = closest_on_triangle(p, v[0], v[1], v[2]);
+                        let d = dist2(p, q);
+                        if best.is_none_or(|(bd, bt, _)| d < bd || (d == bd && t < bt)) {
+                            best = Some((d, t, bary));
+                        }
+                    }
+                }
+            }
+        }
+        best.map(|(_, t, bary)| super::SurfaceRoot {
+            face: sf.tri_face[t as usize],
+            verts: sf.tris[t as usize],
+            bary,
+        })
+    });
+    let mut moved = 0;
+    for (j, r) in found.into_iter().enumerate() {
+        let Some(r) = r else { continue };
+        let i = movers[j];
+        let (n0, n1) = (sf.normal(&c.roots[i]), sf.normal(&r));
+        let (p0, p1) = (old[j], sf.point(&r));
+        for q in c.strand_mut(i) {
+            *q = add(p1, super::rotate_between(n0, n1, sub(*q, p0)));
+        }
+        c.roots[i] = r;
+        moved += 1;
+    }
+    Ok(moved)
+}
+
+/// Paints a per-vertex weight map with a stroke (Blender's Selection
+/// Paint, on the surface's vertices): every vertex moves toward `value`
+/// by the stroke's weight at its position (`w += (value - w) x weight`).
+/// `weights` has one entry per position. Returns the vertices changed.
+pub fn paint_vertex_weights(positions: &[Point3], s: &Stroke, weights: &mut [f32], value: f32) -> Result<usize, StrandsError> {
+    s.validate()?;
+    if weights.len() != positions.len() {
+        return Err(StrandsError::Invalid(format!("weights needs one entry per vertex ({})", positions.len())));
+    }
+    if !(0.0..=1.0).contains(&value) {
+        return Err(StrandsError::Invalid(format!("value must be in 0..=1, got {value}")));
+    }
+    let k: Vec<f32> = crate::ops::util::collect(positions.len(), |v| s.weight(positions[v]));
+    let mut changed = 0;
+    for (w, k) in weights.iter_mut().zip(k) {
+        if k > 0.0 {
+            let nw = *w + (value - *w) * k;
+            if nw != *w {
+                *w = nw;
+                changed += 1;
+            }
+        }
+    }
+    Ok(changed)
 }

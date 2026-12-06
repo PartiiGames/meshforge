@@ -699,6 +699,109 @@ mod brush_tests {
         let bad = Stroke { radius: 0.0, ..line() };
         assert!(stroke(&mut c, Some(&s), &bad, &Brush::Puff).is_err());
     }
+
+    /// The grid's normal (the strands' direction) and a tangent.
+    fn frame(c: &Curves) -> ([f32; 3], [f32; 3]) {
+        let p = c.strand(0);
+        let n = crate::math::normalize(crate::math::sub(p[p.len() - 1], p[0]));
+        let pick = if n[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+        (n, crate::math::normalize(crate::math::cross(n, pick)))
+    }
+
+    fn at(a: [f32; 3], ka: f32, b: [f32; 3], kb: f32) -> [f32; 3] {
+        std::array::from_fn(|i| a[i] * ka + b[i] * kb)
+    }
+
+    #[test]
+    fn snake_hook_drags_tips_along_the_path() {
+        let (s, mut c) = furry_grid();
+        let before = c.clone();
+        let (n, t) = frame(&c);
+        let st = Stroke { points: vec![at(n, 0.09, t, 0.0), at(n, 0.09, t, 0.3)], radius: 0.06, falloff: Falloff::Smooth, strength: 1.0 };
+        let r = stroke(&mut c, Some(&s), &st, &Brush::SnakeHook).unwrap();
+        assert!(r.touched > 5, "{r:?}");
+        let mut dragged = 0;
+        for i in 0..c.len() {
+            let (p, q) = (c.strand(i), before.strand(i));
+            assert_eq!(p[0], q[0], "root {i} moved");
+            assert!((c.strand_length(i) - before.strand_length(i)).abs() < 1e-4);
+            if st.nearest(q[0]).0 > 0.3 {
+                assert_eq!(p, q, "far strand {i} moved");
+            }
+            let tip_shift = crate::math::dot(crate::math::sub(p[p.len() - 1], q[q.len() - 1]), t);
+            assert!(tip_shift > -1e-5, "strand {i} went backwards: {tip_shift}");
+            if tip_shift > 0.03 {
+                dragged += 1;
+            }
+        }
+        assert!(dragged > 3, "no strand followed the hook");
+        let dab = Stroke { points: vec![[0.0; 3]], ..st };
+        assert!(stroke(&mut c, Some(&s), &dab, &Brush::SnakeHook).is_err());
+        // Deterministic.
+        let mut d = before.clone();
+        stroke(&mut d, Some(&s), &Stroke { points: vec![at(n, 0.09, t, 0.0), at(n, 0.09, t, 0.3)], ..dab }, &Brush::SnakeHook).unwrap();
+        assert_eq!(c, d);
+    }
+
+    #[test]
+    fn slide_moves_roots_along_the_surface() {
+        let (s, mut c) = furry_grid();
+        let before = c.clone();
+        let (n, t) = frame(&c);
+        let st = Stroke { points: vec![[0.0; 3], at(t, 0.3, n, 0.0)], radius: 0.1, falloff: Falloff::Constant, strength: 1.0 };
+        let r = stroke(&mut c, Some(&s), &st, &Brush::Slide).unwrap();
+        assert!(r.touched > 5, "{r:?}");
+        c.validate().unwrap();
+        let mut moved = 0;
+        for i in 0..c.len() {
+            let (p, q) = (c.strand(i), before.strand(i));
+            // The root record and the first point agree, on the plane.
+            let rp = s.point(&c.roots[i]);
+            assert!(crate::math::length(crate::math::sub(rp, p[0])) < 1e-5, "strand {i}");
+            assert!((c.strand_length(i) - before.strand_length(i)).abs() < 1e-4);
+            if p[0] != q[0] {
+                moved += 1;
+                let d = crate::math::sub(p[0], q[0]);
+                assert!((crate::math::dot(d, t) - 0.3).abs() < 1e-4, "strand {i} slid {d:?}");
+                assert!(crate::math::dot(d, n).abs() < 1e-5);
+            } else {
+                assert_eq!(p, q);
+            }
+        }
+        assert_eq!(moved, r.touched);
+        // A dab has no displacement.
+        assert!(stroke(&mut c, Some(&s), &Stroke { points: vec![[0.0; 3]], ..st.clone() }, &Brush::Slide).is_err());
+        assert!(stroke(&mut c, None, &st, &Brush::Slide).is_err());
+    }
+
+    #[test]
+    fn masks_and_painted_weights() {
+        let (s, mut c) = furry_grid();
+        let before = c.clone();
+        let zero = vec![0.0; c.len()];
+        let r = stroke_masked(&mut c, Some(&s), &line(), &Brush::Comb { lift: 0.0 }, &zero).unwrap();
+        assert_eq!(r.touched, 0);
+        assert_eq!(c, before);
+        assert!(stroke_masked(&mut c, Some(&s), &line(), &Brush::Puff, &[1.0]).is_err());
+        // Selection paint: a dab at the origin.
+        let mut w = vec![0.0; s.positions.len()];
+        let dab = Stroke { points: vec![[0.0; 3]], radius: 0.3, falloff: Falloff::Linear, strength: 1.0 };
+        let k = paint_vertex_weights(&s.positions, &dab, &mut w, 1.0).unwrap();
+        assert!(k > 0);
+        for (v, p) in s.positions.iter().enumerate() {
+            let d = crate::math::length(*p);
+            let want = (1.0 - d / 0.3).max(0.0);
+            assert!((w[v] - want).abs() < 1e-5, "vertex {v}: {} vs {want}", w[v]);
+        }
+        let half = Stroke { strength: 0.5, falloff: Falloff::Constant, ..dab.clone() };
+        let w0 = w.clone();
+        paint_vertex_weights(&s.positions, &half, &mut w, 0.0).unwrap();
+        for v in 0..w.len() {
+            assert!((w[v] - 0.5 * w0[v]).abs() < 1e-6);
+        }
+        assert!(paint_vertex_weights(&s.positions, &dab, &mut w, 2.0).is_err());
+        assert!(paint_vertex_weights(&s.positions, &dab, &mut w[..1], 1.0).is_err());
+    }
 }
 
 #[test]

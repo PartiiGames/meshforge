@@ -111,7 +111,16 @@ fuzz_target!(|data: &[u8]| {
                     falloff: [Falloff::Smooth, Falloff::Linear, Falloff::Constant][b.below(3)],
                     strength: b.f32_in(0.0, 1.0),
                 };
-                let br = match b.below(9) {
+                if b.below(8) == 0 {
+                    // Selection paint on the surface's vertices.
+                    let mut w: Vec<f32> = (0..surface.positions.len()).map(|_| b.f32_in(0.0, 1.0)).collect();
+                    let r = paint_vertex_weights(&surface.positions, &st, &mut w, b.f32_in(0.0, 1.0));
+                    if r.is_ok() {
+                        assert!(w.iter().all(|x| (0.0..=1.0).contains(x)), "painted weights stay in 0..=1");
+                    }
+                    return r.map(|_| false).map_err(|_| ());
+                }
+                let br = match b.below(11) {
                     0 => Brush::Comb { lift: b.f32_in(0.0, 1.0) },
                     1 => Brush::GrowShrink { factor: b.f32_in(0.0, 3.0) },
                     2 => Brush::Cut { length: b.f32_in(0.0, 0.3) },
@@ -126,12 +135,19 @@ fuzz_target!(|data: &[u8]| {
                         set_changed = true;
                         Brush::Add { count: b.below(500) as u32, length: b.f32_in(0.0, 0.2), points: b.below(12) as u32, seed: 1 }
                     }
-                    _ => {
+                    8 => {
                         set_changed = true;
                         Brush::Density { density: b.f32_in(0.0, 3000.0), seed: 2 }
                     }
+                    9 => Brush::SnakeHook,
+                    _ => {
+                        // Moves roots (count kept).
+                        set_changed = true;
+                        Brush::Slide
+                    }
                 };
-                stroke(c, Some(&surface), &st, &br).map(|_| ())
+                let mask: Vec<f32> = if b.below(2) == 0 { Vec::new() } else { (0..c.len()).map(|_| b.f32_in(0.0, 1.0)).collect() };
+                stroke_masked(c, Some(&surface), &st, &br, &mask).map(|_| ())
             }
         };
         r.map(|_| set_changed).map_err(|_| ())
