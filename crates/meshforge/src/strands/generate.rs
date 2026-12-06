@@ -21,6 +21,9 @@ pub struct GenerateOptions {
     /// each strand's length is scaled by the weight at its root
     /// (barycentric blend), e.g. long fur on the back, short on the face.
     pub length_map: Vec<f32>,
+    /// Length texture (`None`: none): each strand's length is scaled by the
+    /// map's value at its root (0..=1), on top of `length_map`.
+    pub length_texture: Option<super::RootTexture>,
 }
 
 impl Default for GenerateOptions {
@@ -32,6 +35,7 @@ impl Default for GenerateOptions {
             points: 12,
             width: super::DEFAULT_WIDTH,
             length_map: Vec::new(),
+            length_texture: None,
         }
     }
 }
@@ -96,6 +100,9 @@ pub fn generate(surface: &Surface, o: &GenerateOptions) -> Result<Curves, Strand
                 .sum();
             // Strands never collapse to zero length (a tiny stub instead).
             len *= w.max(1e-3);
+        }
+        if let Some(t) = &o.length_texture {
+            len *= t.value(r).max(1e-3);
         }
         for (k, q) in out.iter_mut().enumerate() {
             let t = len * (k as f32 * inv);

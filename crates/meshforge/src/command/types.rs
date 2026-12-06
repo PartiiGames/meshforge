@@ -1389,6 +1389,15 @@ pub enum Command {
         /// Blender vertex group.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vertex_group: Option<String>,
+        /// Density map: an image sampled at each root's UV; a root is kept
+        /// with probability equal to the value (seeded, before
+        /// `min_distance`), so `count` is the number before the map.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        density_texture: Option<TextureMaskArg>,
+        /// Length map: an image sampled at each root's UV scaling the
+        /// strand's length (with `length_group`, both apply).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        length_texture: Option<TextureMaskArg>,
         /// Minimum distance between roots (default 0: none); closer roots
         /// are dropped, so fewer than `count` may remain.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1446,6 +1455,11 @@ pub enum Command {
         /// Blender vertex group.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vertex_group: Option<String>,
+        /// Density map: an image sampled at each root's UV; a root is kept
+        /// with probability equal to the value (seeded, before
+        /// `min_distance`), so `count` is the number before the map.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        density_texture: Option<TextureMaskArg>,
         /// Minimum distance between roots (default 0: none); closer roots
         /// are dropped, so fewer than `count` may remain.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1487,6 +1501,10 @@ pub enum Command {
         /// float layer or a bone's skin weights) at the root.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vertex_group: Option<String>,
+        /// Strength per strand from an image sampled at the root's UV
+        /// (multiplies the other masks).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<TextureMaskArg>,
     },
     /// Smooths the strands of a hair object (Blender's Smooth Hair Curves).
     HairSmooth {
@@ -1520,6 +1538,10 @@ pub enum Command {
         /// float layer or a bone's skin weights) at the root.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vertex_group: Option<String>,
+        /// Strength per strand from an image sampled at the root's UV
+        /// (multiplies the other masks).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<TextureMaskArg>,
     },
     /// Straightens the strands of a hair object (Blender's Straighten Hair Curves).
     HairStraighten {
@@ -1550,6 +1572,10 @@ pub enum Command {
         /// float layer or a bone's skin weights) at the root.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vertex_group: Option<String>,
+        /// Strength per strand from an image sampled at the root's UV
+        /// (multiplies the other masks).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<TextureMaskArg>,
     },
     /// Pulls strands together onto clump centres (Blender's Clump Hair Curves): children onto their guides.
     HairClump {
@@ -1590,6 +1616,10 @@ pub enum Command {
         /// float layer or a bone's skin weights) at the root.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vertex_group: Option<String>,
+        /// Strength per strand from an image sampled at the root's UV
+        /// (multiplies the other masks).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<TextureMaskArg>,
     },
     /// Random offsets growing toward the tips (Blender's Frizz Hair Curves).
     HairFrizz {
@@ -1623,6 +1653,10 @@ pub enum Command {
         /// float layer or a bone's skin weights) at the root.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vertex_group: Option<String>,
+        /// Strength per strand from an image sampled at the root's UV
+        /// (multiplies the other masks).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<TextureMaskArg>,
     },
     /// Coils strands into helices (Blender's Curl Hair Curves).
     HairCurl {
@@ -1674,6 +1708,10 @@ pub enum Command {
         /// float layer or a bone's skin weights) at the root.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vertex_group: Option<String>,
+        /// Strength per strand from an image sampled at the root's UV
+        /// (multiplies the other masks).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<TextureMaskArg>,
     },
     /// Combs strands along a direction or a direction field (Blender's comb brush, headless); lengths kept.
     HairComb {
@@ -1707,6 +1745,10 @@ pub enum Command {
         /// float layer or a bone's skin weights) at the root.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vertex_group: Option<String>,
+        /// Strength per strand from an image sampled at the root's UV
+        /// (multiplies the other masks).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<TextureMaskArg>,
     },
     /// Sets per-strand width and colour attributes of a hair object (width taper, melanin, redness, colour), with optional seeded variation.
     HairSetAttributes {
@@ -1752,6 +1794,10 @@ pub enum Command {
         /// float layer or a bone's skin weights) at the root.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vertex_group: Option<String>,
+        /// Strength per strand from an image sampled at the root's UV
+        /// (multiplies the other masks).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<TextureMaskArg>,
     },
     /// A brush stroke on a hair object (Blender's curves sculpt brushes,
     /// headless): a polyline of surface points with a radius and falloff;
@@ -1823,6 +1869,10 @@ pub enum Command {
         /// root (e.g. one painted with `select`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vertex_group: Option<String>,
+        /// Strength per strand from an image sampled at the root's UV
+        /// (multiplies the other masks).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<TextureMaskArg>,
     },
 }
 
@@ -3587,6 +3637,41 @@ pub enum FalloffArg {
     Linear,
     /// Constant.
     Constant,
+}
+
+/// Image channel a texture map reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelArg {
+    /// Red.
+    R,
+    /// Green.
+    G,
+    /// Blue.
+    B,
+    /// Alpha.
+    A,
+    /// Rec. 709 luma (grey images: the grey value).
+    Luma,
+}
+
+/// A texture groom map: an image (from `load_image`) sampled at each
+/// strand root through a UV layer of the hair's surface.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TextureMaskArg {
+    /// Image name (PNG, from `load_image` or an import); required.
+    #[serde(default)]
+    pub image: String,
+    /// Channel read (default luma).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<ChannelArg>,
+    /// UV set of the surface, 0..=7 (default 0: `uv0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uv: Option<u32>,
+    /// Use 1 - value (default false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invert: Option<bool>,
 }
 
 /// A point on a mesh face: weights per face corner.

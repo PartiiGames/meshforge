@@ -1259,6 +1259,9 @@ fn hair_side(
     // with y > 0 should be about 0.75 (the map's integral over the upper
     // half of a sphere).
     v["upper_share"] = json!(r(roots.iter().filter(|p| p[1] > 0.0).count() as f64 / n as f64));
+    // Texture density map u_wave: the mean map value at the roots (roots
+    // spread in proportion to the map give the integral of map^2 / map).
+    v["u_wave_mean"] = json!(r(roots.iter().map(u_wave_at).sum::<f64>() / n as f64));
     if let Some(g) = guides {
         let dev = child_guide_deviation(c, g);
         v["guides"] = json!(g.len());
@@ -1266,6 +1269,36 @@ fn hair_side(
         v["child_guide_dev_p95"] = json!(r(dev.p95));
     }
     v
+}
+
+/// The `u_wave` density texture of the hair cases (crates/meshforge-bench/src/hair.rs)
+/// at a point of the unit sphere: u = atan2(z, x) / 2 pi + 0.5, 8 texels,
+/// bilinear, repeating.
+fn u_wave_at(p: &[f32; 3]) -> f64 {
+    let u = (p[2] as f64).atan2(p[0] as f64) / std::f64::consts::TAU + 0.5;
+    u_wave(u)
+}
+
+fn u_wave(u: f64) -> f64 {
+    const T: [f64; 8] = [0.0, 0.25, 0.5, 1.0, 1.0, 0.5, 0.25, 0.0];
+    let x = (u - u.floor()) * 8.0 - 0.5;
+    let x0 = x.floor();
+    let t = x - x0;
+    let i = (x0 as i64).rem_euclid(8) as usize;
+    T[i] * (1.0 - t) + T[(i + 1) % 8] * t
+}
+
+/// What the mean `u_wave` value at roots spread by the map should be:
+/// integral of map^2 over integral of map (the sphere's area is uniform in u).
+fn u_wave_expected_mean() -> f64 {
+    let n = 100_000;
+    let (mut a, mut b) = (0.0, 0.0);
+    for k in 0..n {
+        let w = u_wave((k as f64 + 0.5) / n as f64);
+        a += w * w;
+        b += w;
+    }
+    a / b
 }
 
 fn hair_case(
@@ -1330,6 +1363,17 @@ fn hair_case(
             worse.push(format!("density map followed less closely: {um:.4} vs Blender {ub:.4} (map 0.75)"));
         }
         // The mask makes density uneven on purpose: evenness is not judged.
+        worse.retain(|w| !w.starts_with("density CV"));
+    }
+    if p["density_texture"].as_str() == Some("u_wave") {
+        // Map fidelity: the mean map value at the roots vs what roots spread
+        // in proportion to the map give.
+        let want = u_wave_expected_mean();
+        let (um, ub) = (num(&mf, "u_wave_mean"), num(&b, "u_wave_mean"));
+        notes.push(format!("density texture u_wave: mean map value at roots {um:.4} (Blender {ub:.4}, map {want:.4})"));
+        if !le((um - want).abs(), (ub - want).abs() + 0.01) {
+            worse.push(format!("density texture followed less closely: {um:.4} vs Blender {ub:.4} (map {want:.4})"));
+        }
         worse.retain(|w| !w.starts_with("density CV"));
     }
     if interp {

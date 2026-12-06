@@ -153,6 +153,66 @@ fn webp_size(b: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
+/// A decoded image: linear floats in `[0, 1]` as stored (no gamma or sRGB
+/// conversion: a painted map's 0.5 is 0.5), 1 to 4 channels per texel, row
+/// 0 at the top (the glTF UV convention: v grows downwards). `io::png`
+/// decodes PNG files into it (feature `png`); texture maps that drive
+/// geometry (hair groom maps, `strands::RootTexture`) sample it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Raster {
+    /// Width in texels.
+    pub width: u32,
+    /// Height in texels.
+    pub height: u32,
+    /// Channels per texel: 1 grey, 2 grey + alpha, 3 RGB, 4 RGBA (a PNG
+    /// palette gives 3, or 4 with a `tRNS` chunk).
+    pub channels: u32,
+    /// `width x height x channels` values in `[0, 1]`, row-major from the top.
+    pub data: Vec<f32>,
+}
+
+impl Raster {
+    /// Channel `ch` of texel (x, y) (clamped to the image).
+    fn texel(&self, x: i64, y: i64, ch: usize) -> f32 {
+        let x = x.clamp(0, self.width as i64 - 1) as usize;
+        let y = y.clamp(0, self.height as i64 - 1) as usize;
+        self.data[(y * self.width as usize + x) * self.channels as usize + ch]
+    }
+
+    /// Bilinear sample of channel `ch` at UV (glTF convention, texel
+    /// centres at (i + 0.5) / size), repeating outside 0..1. `ch` past the
+    /// image's channels reads the last one (grey images answer every
+    /// channel; a missing alpha reads the last colour channel).
+    pub fn sample(&self, uv: [f32; 2], ch: usize) -> f32 {
+        let ch = ch.min(self.channels as usize - 1);
+        let wrap = |t: f32| if t.is_finite() { t - t.floor() } else { 0.0 };
+        let fx = wrap(uv[0]) * self.width as f32 - 0.5;
+        let fy = wrap(uv[1]) * self.height as f32 - 0.5;
+        let (x0, y0) = (fx.floor(), fy.floor());
+        let (tx, ty) = (fx - x0, fy - y0);
+        let (w, h) = (self.width as i64, self.height as i64);
+        let rx = |x: i64| x.rem_euclid(w);
+        let ry = |y: i64| y.rem_euclid(h);
+        let (x0, y0) = (x0 as i64, y0 as i64);
+        let a = self.texel(rx(x0), ry(y0), ch);
+        let b = self.texel(rx(x0 + 1), ry(y0), ch);
+        let c = self.texel(rx(x0), ry(y0 + 1), ch);
+        let d = self.texel(rx(x0 + 1), ry(y0 + 1), ch);
+        let top = a + (b - a) * tx;
+        let bot = c + (d - c) * tx;
+        top + (bot - top) * ty
+    }
+
+    /// Rec. 709 luma of the colour channels at UV (grey: the grey value).
+    pub fn sample_luma(&self, uv: [f32; 2]) -> f32 {
+        if self.channels < 3 {
+            return self.sample(uv, 0);
+        }
+        0.2126 * self.sample(uv, 0) + 0.7152 * self.sample(uv, 1) + 0.0722 * self.sample(uv, 2)
+    }
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;

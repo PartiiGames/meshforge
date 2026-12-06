@@ -83,22 +83,27 @@ impl Session {
     /// Per-strand strength from a mask on the surface at each root (empty:
     /// no mask, every strand 1).
     fn strand_weights(&self, idx: usize, mask: &MaskArgs) -> Result<Vec<f32>, CommandError> {
-        if mask.faces.is_none() && mask.tag.is_none() && mask.selected != Some(true) && mask.vertex_group.is_none() {
+        if mask.faces.is_none() && mask.tag.is_none() && mask.selected != Some(true) && mask.vertex_group.is_none() && mask.texture.is_none() {
             return Ok(Vec::new());
         }
         let surf = self.hair_surface_of(idx)?;
-        // The distribute options carry the face mask and vertex weights.
+        // The distribute options carry the face mask, vertex weights and
+        // texture map.
         let d = self.hair_distribute(surf, Some(0), None, 0, None, mask)?;
+        self.strand_weights_from(idx, surf, &d)
+    }
+
+    /// Per-strand strength from distribute options' masks (face mask,
+    /// vertex weights, texture) at each root of hair object `idx`.
+    fn strand_weights_from(&self, idx: usize, surf: usize, d: &crate::strands::DistributeOptions) -> Result<Vec<f32>, CommandError> {
         let h = self.objects[idx].hair.as_ref().expect("hair");
         let m = &self.objects[surf].mesh;
         if h.curves.roots.len() != h.curves.len() {
             return Err(CommandError::invalid("object", "the strands are not attached to the surface; drop the mask"));
         }
-        Ok(h
-            .curves
-            .roots
-            .iter()
-            .map(|r| {
+        let roots = &h.curves.roots;
+        Ok(crate::ops::util::collect(roots.len(), |i| {
+                let r = &roots[i];
                 if r.verts.iter().any(|&v| v as usize >= m.vertex_slots()) {
                     return 0.0;
                 }
@@ -109,9 +114,9 @@ impl Session {
                 let vw = d.vertex_weight.as_ref().map_or(1.0, |w| {
                     (0..3).map(|k| r.bary[k] * w[r.verts[k] as usize].clamp(0.0, 1.0)).sum::<f32>()
                 });
-                fw * vw
-            })
-            .collect())
+                let tw = d.density_texture.as_ref().map_or(1.0, |t| t.value(r));
+                fw * vw * tw
+            }))
     }
 
     /// Replaces hair object `idx`'s strands via `f` (one undo step).
@@ -150,20 +155,22 @@ impl Session {
         cmd: Command,
     ) -> Result<CommandResult, CommandError> {
         macro_rules! mask {
-            ($faces:ident, $tag:ident, $selected:ident, $vg:ident) => {
+            ($faces:ident, $tag:ident, $selected:ident, $vg:ident, $tex:ident) => {
                 MaskArgs {
                     faces: &$faces,
                     tag: &$tag,
                     selected: $selected,
                     vertex_group: &$vg,
                     min_distance: None,
+                    texture: &$tex,
+                    texture_field: "texture",
                 }
             };
         }
         match cmd {
-            Command::HairTrim { object, length, factor, random, seed, faces, tag, selected, vertex_group } => {
+            Command::HairTrim { object, length, factor, random, seed, faces, tag, selected, vertex_group, texture } => {
                 let idx = self.hair_target(&object)?;
-                let weight = self.strand_weights(idx, &mask!(faces, tag, selected, vertex_group))?;
+                let weight = self.strand_weights(idx, &mask!(faces, tag, selected, vertex_group, texture))?;
                 if length.is_some() && factor.is_some() {
                     return Err(CommandError::invalid("factor", "give length or factor, not both"));
                 }
@@ -185,9 +192,9 @@ impl Session {
                 };
                 self.edit_hair(tx, op, idx, |h| groom::trim(&mut h.curves, &o).map_err(|e| groom_err(op, e)))
             }
-            Command::HairSmooth { object, amount, iterations, weight, lock_tips, preserve_length, faces, tag, selected, vertex_group } => {
+            Command::HairSmooth { object, amount, iterations, weight, lock_tips, preserve_length, faces, tag, selected, vertex_group, texture } => {
                 let idx = self.hair_target(&object)?;
-                let sw = self.strand_weights(idx, &mask!(faces, tag, selected, vertex_group))?;
+                let sw = self.strand_weights(idx, &mask!(faces, tag, selected, vertex_group, texture))?;
                 let it = iterations.unwrap_or(10);
                 if it > 1000 {
                     return Err(CommandError::invalid_with("iterations", format!("must be in 0..=1000, got {it}"), "0..=1000", "10 is a gentle smooth"));
@@ -202,9 +209,9 @@ impl Session {
                 };
                 self.edit_hair(tx, op, idx, |h| groom::smooth(&mut h.curves, &o).map_err(|e| groom_err(op, e)))
             }
-            Command::HairStraighten { object, amount, shape: sh, preserve_length, mode, faces, tag, selected, vertex_group } => {
+            Command::HairStraighten { object, amount, shape: sh, preserve_length, mode, faces, tag, selected, vertex_group, texture } => {
                 let idx = self.hair_target(&object)?;
-                let weight = self.strand_weights(idx, &mask!(faces, tag, selected, vertex_group))?;
+                let weight = self.strand_weights(idx, &mask!(faces, tag, selected, vertex_group, texture))?;
                 let a = amount.unwrap_or(1.0);
                 if !(-1.0..=1.0).contains(&a) {
                     return Err(CommandError::invalid_with("amount", format!("must be in -1..=1, got {a}"), "-1..=1", "negative values push strands away"));
@@ -221,9 +228,9 @@ impl Session {
                 };
                 self.edit_hair(tx, op, idx, |h| groom::straighten(&mut h.curves, &o).map_err(|e| groom_err(op, e)))
             }
-            Command::HairClump { object, guides, guide_distance, factor, shape: sh, tip_spread, seed, preserve_length, faces, tag, selected, vertex_group } => {
+            Command::HairClump { object, guides, guide_distance, factor, shape: sh, tip_spread, seed, preserve_length, faces, tag, selected, vertex_group, texture } => {
                 let idx = self.hair_target(&object)?;
-                let weight = self.strand_weights(idx, &mask!(faces, tag, selected, vertex_group))?;
+                let weight = self.strand_weights(idx, &mask!(faces, tag, selected, vertex_group, texture))?;
                 let h = self.objects[idx].hair.clone().expect("hair");
                 let o = ClumpOptions {
                     factor: unit("factor", factor, 1.0)?,
@@ -276,9 +283,9 @@ impl Session {
                     groom::clump(&mut h.curves, &centres.curves, &map, &o).map_err(|e| groom_err(op, e))
                 })
             }
-            Command::HairFrizz { object, distance, shape: sh, cumulative, seed, preserve_length, faces, tag, selected, vertex_group } => {
+            Command::HairFrizz { object, distance, shape: sh, cumulative, seed, preserve_length, faces, tag, selected, vertex_group, texture } => {
                 let idx = self.hair_target(&object)?;
-                let weight = self.strand_weights(idx, &mask!(faces, tag, selected, vertex_group))?;
+                let weight = self.strand_weights(idx, &mask!(faces, tag, selected, vertex_group, texture))?;
                 let o = FrizzOptions {
                     distance: dist("distance", distance, 0.01)?,
                     shape: shape(sh, 0.5)?,
@@ -305,9 +312,10 @@ impl Session {
                 tag,
                 selected,
                 vertex_group,
+                texture,
             } => {
                 let idx = self.hair_target(&object)?;
-                let weight = self.strand_weights(idx, &mask!(faces, tag, selected, vertex_group))?;
+                let weight = self.strand_weights(idx, &mask!(faces, tag, selected, vertex_group, texture))?;
                 let fq = frequency.unwrap_or(10.0);
                 if !(fq.is_finite() && fq.abs() <= 1e6) {
                     return Err(CommandError::invalid_with("frequency", format!("must be within ±1e6, got {fq}"), "-1e6..=1e6", "Blender's frequency: 3 x frequency turns per unit length; 10 on 0.1-long hair gives 3 turns"));
@@ -367,9 +375,9 @@ impl Session {
                     Ok(())
                 })
             }
-            Command::HairComb { object, direction, field, amount, lift, shape: sh, faces, tag, selected, vertex_group } => {
+            Command::HairComb { object, direction, field, amount, lift, shape: sh, faces, tag, selected, vertex_group, texture } => {
                 let idx = self.hair_target(&object)?;
-                let weight = self.strand_weights(idx, &mask!(faces, tag, selected, vertex_group))?;
+                let weight = self.strand_weights(idx, &mask!(faces, tag, selected, vertex_group, texture))?;
                 if direction.is_some() && field.is_some() {
                     return Err(CommandError::invalid("field", "give direction or field, not both"));
                 }
@@ -442,9 +450,10 @@ impl Session {
                 tag,
                 selected,
                 vertex_group,
+                texture,
             } => {
                 let idx = self.hair_target(&object)?;
-                let weight = self.strand_weights(idx, &mask!(faces, tag, selected, vertex_group))?;
+                let weight = self.strand_weights(idx, &mask!(faces, tag, selected, vertex_group, texture))?;
                 let r0 = radius.map(|r| dist("radius", Some(r), 0.0)).transpose()?;
                 let r1 = tip_radius.map(|r| dist("tip_radius", Some(r), 0.0)).transpose()?;
                 let mel = melanin.map(|x| unit("melanin", Some(x), 0.0)).transpose()?;
@@ -543,6 +552,7 @@ impl Session {
             tag,
             selected,
             vertex_group,
+            texture,
         } = cmd
         else {
             unreachable!("hair_stroke_cmd gets hair_stroke")
@@ -553,6 +563,8 @@ impl Session {
             selected,
             vertex_group: &vertex_group,
             min_distance: None,
+            texture: &texture,
+            texture_field: "texture",
         };
         let idx = self.hair_target(&object)?;
         let surf = self.hair_surface_of(idx).ok();
@@ -628,7 +640,7 @@ impl Session {
             HairBrushArg::SnakeHook => Brush::SnakeHook,
             HairBrushArg::Slide => Brush::Slide,
             HairBrushArg::Select => {
-                let given = [("faces", faces.is_some()), ("tag", tag.is_some()), ("selected", selected == Some(true)), ("vertex_group", vertex_group.is_some())];
+                let given = [("faces", faces.is_some()), ("tag", tag.is_some()), ("selected", selected == Some(true)), ("vertex_group", vertex_group.is_some()), ("texture", texture.is_some())];
                 if let Some((f, _)) = given.iter().find(|g| g.1) {
                     return Err(CommandError::invalid(f, "select paints paint_group; it takes no strand mask"));
                 }
@@ -683,14 +695,14 @@ impl Session {
                 "the path to drag along, or for slide its first and last points give the displacement",
             ));
         }
-        let strands = self.strand_weights(idx, &mask_args)?;
-        let has_mask = faces.is_some() || tag.is_some() || selected == Some(true) || vertex_group.is_some();
+        let has_mask = faces.is_some() || tag.is_some() || selected == Some(true) || vertex_group.is_some() || texture.is_some();
         let mask = if has_mask {
             // New strands (add, density's fill) grow only where the mask
-            // allows: the same faces and vertex weights.
+            // allows: the same faces, vertex weights and texture.
             let surf = self.hair_surface_of(idx)?;
             let d = self.hair_distribute(surf, Some(0), None, 0, None, &mask_args)?;
-            brush::StrokeMask { strands, faces: d.face_mask, vertex_weight: d.vertex_weight }
+            let strands = self.strand_weights_from(idx, surf, &d)?;
+            brush::StrokeMask { strands, faces: d.face_mask, vertex_weight: d.vertex_weight, texture: d.density_texture }
         } else {
             brush::StrokeMask::default()
         };

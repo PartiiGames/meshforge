@@ -26,6 +26,7 @@ fn gen(mesh: &Mesh, count: u32, seed: u32) -> (Surface, Curves) {
             points: 6,
             width: [0.002, 0.0005],
             length_map: Vec::new(),
+            length_texture: None,
         },
     )
     .unwrap();

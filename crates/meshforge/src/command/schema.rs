@@ -364,6 +364,13 @@ const TEXTURE_SLOT_FIELDS: &[Field] = &[
     Field::opt("strength", "number", "normal_texture: bump scale (-100..=100); occlusion_texture: strength (0..=1). Not allowed on other maps.").def("1"),
 ];
 
+const TEXTURE_MASK_FIELDS: &[Field] = &[
+    Field::opt("image", "string", "PNG image name from load_image, painted in the surface's UV layout (required)."),
+    Field::opt("channel", "string", "Value read: a colour channel or the luma.").def("\"luma\"").enums(&["r", "g", "b", "a", "luma"]),
+    Field::opt("uv", "int", "UV set of the surface: 0 = uv0.").def("0").range(0.0, 7.0),
+    Field::opt("invert", "bool", "Use 1 - value.").def("false"),
+];
+
 /// Every op, in [`ALL_OPS`] order.
 pub const OPS: &[OpSpec] = &[
     OpSpec {
@@ -1238,6 +1245,8 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("tag", "string", "Grow only from faces carrying this tag (top, side, cap, ... or a user tag)."),
             Field::opt("selected", "bool", "Grow only from the surface's selected faces.").def("false"),
             Field::opt("vertex_group", "string", "Density weight per vertex (0..1): a vertex float layer of this name, or a bone of the surface's skeleton (its skin weights), like a Blender vertex group."),
+            Field::opt("density_texture", "object", "Density map {image, channel?, uv?, invert?}: an image sampled at each root's UV; a root is kept with probability equal to the value (seeded, before min_distance), so count is the number before the map.").children(TEXTURE_MASK_FIELDS),
+            Field::opt("length_texture", "object", "Length map {image, channel?, uv?, invert?}: an image sampled at each root's UV (0..1) scaling the strand's length (with length_group, both apply).").children(TEXTURE_MASK_FIELDS),
             Field::opt("min_distance", "number", "Minimum distance between roots (Poisson-disk style); closer roots are dropped, so fewer than count may remain. 0: off.").def("0").range(0.0, 1e9),
             Field::opt("radius", "number", "Strand radius at the root (width; written to glTF as _RADIUS).").def("0.0005").range(0.0, 1e9),
             Field::opt("tip_radius", "number", "Strand radius at the tip (linear taper along the strand).").def("0").range(0.0, 1e9),
@@ -1261,6 +1270,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("tag", "string", "Grow only from faces carrying this tag (top, side, cap, ... or a user tag)."),
             Field::opt("selected", "bool", "Grow only from the surface's selected faces.").def("false"),
             Field::opt("vertex_group", "string", "Density weight per vertex (0..1): a vertex float layer of this name, or a bone of the surface's skeleton (its skin weights), like a Blender vertex group."),
+            Field::opt("density_texture", "object", "Density map {image, channel?, uv?, invert?}: an image sampled at each root's UV; a root is kept with probability equal to the value (seeded, before min_distance), so count is the number before the map.").children(TEXTURE_MASK_FIELDS),
             Field::opt("min_distance", "number", "Minimum distance between roots (Poisson-disk style); closer roots are dropped, so fewer than count may remain. 0: off.").def("0").range(0.0, 1e9),
             Field::opt("radius", "number", "Root radius of every child. Default: blended from the guides.").range(0.0, 1e9),
             Field::opt("tip_radius", "number", "Tip radius of every child. Default: blended from the guides.").range(0.0, 1e9),
@@ -1280,6 +1290,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("tag", "string", "Only strands rooted on faces with this tag."),
             Field::opt("selected", "bool", "Only strands rooted on the surface's selected faces.").def("false"),
             Field::opt("vertex_group", "string", "Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root."),
+            Field::opt("texture", "object", "Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks).").children(TEXTURE_MASK_FIELDS),
         ],
         example: r#"{"op":"hair_trim","object":"hair","length":0.05,"random":0.3}"#,
     },
@@ -1297,6 +1308,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("tag", "string", "Only strands rooted on faces with this tag."),
             Field::opt("selected", "bool", "Only strands rooted on the surface's selected faces.").def("false"),
             Field::opt("vertex_group", "string", "Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root."),
+            Field::opt("texture", "object", "Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks).").children(TEXTURE_MASK_FIELDS),
         ],
         example: r#"{"op":"hair_smooth","object":"hair","iterations":20}"#,
     },
@@ -1313,6 +1325,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("tag", "string", "Only strands rooted on faces with this tag."),
             Field::opt("selected", "bool", "Only strands rooted on the surface's selected faces.").def("false"),
             Field::opt("vertex_group", "string", "Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root."),
+            Field::opt("texture", "object", "Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks).").children(TEXTURE_MASK_FIELDS),
         ],
         example: r#"{"op":"hair_straighten","object":"hair","amount":0.5,"shape":0.5}"#,
     },
@@ -1332,6 +1345,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("tag", "string", "Only strands rooted on faces with this tag."),
             Field::opt("selected", "bool", "Only strands rooted on the surface's selected faces.").def("false"),
             Field::opt("vertex_group", "string", "Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root."),
+            Field::opt("texture", "object", "Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks).").children(TEXTURE_MASK_FIELDS),
         ],
         example: r#"{"op":"hair_clump","object":"hair","factor":0.8,"tip_spread":0.002}"#,
     },
@@ -1349,6 +1363,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("tag", "string", "Only strands rooted on faces with this tag."),
             Field::opt("selected", "bool", "Only strands rooted on the surface's selected faces.").def("false"),
             Field::opt("vertex_group", "string", "Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root."),
+            Field::opt("texture", "object", "Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks).").children(TEXTURE_MASK_FIELDS),
         ],
         example: r#"{"op":"hair_frizz","object":"hair","distance":0.004,"seed":2}"#,
     },
@@ -1371,6 +1386,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("tag", "string", "Only strands rooted on faces with this tag."),
             Field::opt("selected", "bool", "Only strands rooted on the surface's selected faces.").def("false"),
             Field::opt("vertex_group", "string", "Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root."),
+            Field::opt("texture", "object", "Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks).").children(TEXTURE_MASK_FIELDS),
         ],
         example: r#"{"op":"hair_curl","object":"hair","radius":0.006,"frequency":10,"subdivision":1}"#,
     },
@@ -1388,6 +1404,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("tag", "string", "Only strands rooted on faces with this tag."),
             Field::opt("selected", "bool", "Only strands rooted on the surface's selected faces.").def("false"),
             Field::opt("vertex_group", "string", "Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root."),
+            Field::opt("texture", "object", "Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks).").children(TEXTURE_MASK_FIELDS),
         ],
         example: r#"{"op":"hair_comb","object":"hair","direction":[0,-1,0.3],"amount":0.8}"#,
     },
@@ -1409,6 +1426,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("tag", "string", "Only strands rooted on faces with this tag."),
             Field::opt("selected", "bool", "Only strands rooted on the surface's selected faces.").def("false"),
             Field::opt("vertex_group", "string", "Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root."),
+            Field::opt("texture", "object", "Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks).").children(TEXTURE_MASK_FIELDS),
         ],
         example: r#"{"op":"hair_set_attributes","object":"hair","radius":0.0006,"tip_radius":0.0001,"melanin":0.7,"melanin_variation":0.1}"#,
     },
@@ -1437,6 +1455,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("tag", "string", "Only strands rooted on faces with this tag (not select)."),
             Field::opt("selected", "bool", "Only strands rooted on the surface's selected faces (not select).").def("false"),
             Field::opt("vertex_group", "string", "Strength per strand from a vertex group of the surface at the root, e.g. one painted with select (not select)."),
+            Field::opt("texture", "object", "Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (multiplies the other masks; add and density grow new strands with probability = value) (not select).").children(TEXTURE_MASK_FIELDS),
         ],
         example: r#"{"op":"hair_stroke","object":"hair","brush":"comb","points":[[0,0.1,0.05],[0,0,0.1]],"radius":0.04}"#,
     },
