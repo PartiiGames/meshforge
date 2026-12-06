@@ -340,6 +340,17 @@ pub fn nearest_indices(points: &[Point3], queries: &[Point3]) -> Vec<u32> {
     })
 }
 
+/// An error when a result has a non-finite coordinate (inputs near the
+/// float range can overflow when blended).
+pub(crate) fn check_finite(c: &Curves) -> Result<(), StrandsError> {
+    if c.positions.iter().flatten().any(|x| !x.is_finite()) {
+        return Err(StrandsError::Invalid(
+            "the result overflows the float range (coordinates or lengths too large)".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Squared distance.
 #[inline]
 pub(crate) fn dist2(a: Point3, b: Point3) -> f32 {

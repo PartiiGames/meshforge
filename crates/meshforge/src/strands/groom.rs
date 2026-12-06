@@ -221,7 +221,7 @@ pub fn trim(c: &mut Curves, o: &TrimOptions) -> Result<(), StrandsError> {
         let seg = vec![target / (m - 1) as f32; m - 1];
         restore_lengths(p, &seg);
     });
-    Ok(())
+    super::check_finite(c)
 }
 
 // ---------------------------------------------------------------------------
@@ -297,7 +297,7 @@ pub fn smooth(c: &mut Curves, o: &SmoothOptions) -> Result<(), StrandsError> {
             restore_lengths(p, &lens);
         }
     });
-    Ok(())
+    super::check_finite(c)
 }
 
 // ---------------------------------------------------------------------------
@@ -466,7 +466,7 @@ pub fn straighten(c: &mut Curves, o: &StraightenOptions) -> Result<(), StrandsEr
             restore_lengths(p, lens);
         }
     });
-    Ok(())
+    super::check_finite(c)
 }
 
 // ---------------------------------------------------------------------------
@@ -629,7 +629,7 @@ pub fn clump(c: &mut Curves, centres: &Curves, guide: &[u32], o: &ClumpOptions) 
             restore_lengths(p, lens);
         }
     });
-    Ok(())
+    super::check_finite(c)
 }
 
 // ---------------------------------------------------------------------------
@@ -714,7 +714,7 @@ pub fn frizz(c: &mut Curves, o: &FrizzOptions) -> Result<(), StrandsError> {
             restore_lengths(p, lens);
         }
     });
-    Ok(())
+    super::check_finite(c)
 }
 
 // ---------------------------------------------------------------------------
@@ -907,6 +907,7 @@ pub fn curl(c: &Curves, guide_of: &[u32], guides: &[u32], o: &CurlOptions) -> Re
             p[k] = std::array::from_fn(|c| q[c] + (axis[c] - q[c]) * blend + w * r * (cs * nv[c] + sn * bv[c]));
         }
     });
+    super::check_finite(&out)?;
     Ok(out)
 }
 
@@ -996,7 +997,7 @@ pub fn comb(c: &mut Curves, o: &CombOptions) -> Result<(), StrandsError> {
             p[k] = prev;
         }
     });
-    Ok(())
+    super::check_finite(c)
 }
 
 /// Per-strand values from a seeded variation: `base + spread x (r - 0.5) x 2`

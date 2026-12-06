@@ -700,3 +700,28 @@ mod brush_tests {
         assert!(stroke(&mut c, Some(&s), &bad, &Brush::Puff).is_err());
     }
 }
+
+#[test]
+fn overflowing_inputs_are_errors_not_infinities() {
+    // Fuzz: guides near the float range overflowed when blended.
+    let m = grid(2);
+    let s = Surface::new(&m);
+    assert!(generate(&s, &GenerateOptions { length: 1e30, ..Default::default() }).is_err());
+    let mut g = Curves::with_uniform(2, 2);
+    g.positions = vec![[0.0, 0.0, 0.0], [0.0, 0.0, 3e38], [0.5, 0.5, 0.0], [0.5, 0.5, 3e38]];
+    let r = interpolate(
+        &g,
+        &s,
+        &InterpolateOptions {
+            distribute: DistributeOptions { count: Some(20), ..Default::default() },
+            follow_normal: false,
+            ..Default::default()
+        },
+    );
+    if let Ok(c) = r {
+        c.validate().unwrap();
+    }
+    let mut c = g.clone();
+    let r = super::groom::trim(&mut c, &super::groom::TrimOptions { factor: 1e6, ..Default::default() });
+    assert!(r.is_err());
+}

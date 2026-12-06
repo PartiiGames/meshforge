@@ -246,5 +246,6 @@ pub fn interpolate(guides: &Curves, surface: &Surface, o: &InterpolateOptions) -
         c.color = nearest_guide.iter().map(|&g| guides.color[g as usize]).collect();
     }
     c.guide_index = nearest_guide;
+    super::check_finite(&c)?;
     Ok(c)
 }
