@@ -272,6 +272,8 @@ const API = `declare module "meshforge" {
     hair?: { kind: "guides" | "children"; strands: number; points: number; points_per_strand?: number; surface?: string; guides?: string; length: [number, number, number]; radius: [number, number]; colored: boolean };
     /** hair_cards: the level objects (finest first) with cards and triangles per level; with bake, the material and the baked images. */
     hair_cards?: { strands: number; skipped: number; objects: string[]; cards: number[]; triangles: number[]; atlas_grid: [number, number]; material?: string; images?: string[] };
+    /** hair_fur: the shells object (and the fins object), the layers' alpha cutoffs, triangles [shells, fins], the materials (one per layer, then the fins') and the two textures. */
+    hair_fur?: { objects: string[]; layers: number; cutoffs: number[]; triangles: [number, number]; materials: string[]; images: string[] };
     [key: string]: unknown;
   }
   export interface BBox { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }

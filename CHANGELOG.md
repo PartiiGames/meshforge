@@ -235,6 +235,19 @@ For game code written against rc.1, the short upgrade guide is
   export makes each tangent orthogonal to the normal it writes
   (Gram-Schmidt), so recomputed, flat or auto normals can't leave a skewed
   `TANGENT`; a layer with a tangent parallel to its normal is left out.
+- Command `hair_fur`: fur on any mesh as shells and fins. Makes `<name>`
+  (every shell layer in one mesh, layer `k` on its own material
+  `<name>_layer<k>`: `alpha_mode` mask at `(k + 0.5) / layers` over one
+  tiling shell texture whose alpha is hair height) and `<name>_fins` (one
+  quad per edge, side-view fin texture, double sided); images
+  `<name>_shell` and `<name>_fin` are generated (`texture`: `size`,
+  `density`, `length_random`, `color`, `seed`). Options `layers`, `length`,
+  `gravity`, `uv_scale`, `fins`, `fin_min_angle_deg`. Result `hair_fur`
+  (objects, layers, cutoffs, triangles, materials, images); face budget
+  predicted from the mesh (layers x triangles + two per triangulated edge).
+  Library: `FurShells::mesh` (all layers in one mesh) and
+  `layer_of_vertex`. Schema, docs, d.ts, tests; `command_batch` fuzzing
+  takes `hair_fur` with a texture of at most 128 px.
 - One PNG encoder: `bake` maps (`BakeImage::to_png`, `bake::encode_png`)
   now go through `io::png_encode` (new `encode_depth` for 16-bit, IDAT
   split below the chunk limit, `worst_case_bytes`), deflate with the `png`

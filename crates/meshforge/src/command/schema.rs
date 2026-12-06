@@ -356,6 +356,14 @@ const HAIR_BAKE_FIELDS: &[Field] = &[
     Field::opt("alpha_cutoff", "number", "Alpha below this is cut out (the material's alpha_cutoff).").def("0.3").range(0.0, 1.0),
 ];
 
+const HAIR_FUR_TEXTURE_FIELDS: &[Field] = &[
+    Field::opt("size", "int", "Shell texture side in pixels (the fin texture is size x size/2).").def("256").range(16.0, 2048.0),
+    Field::opt("density", "number", "Fraction of shell texels holding a hair.").def("0.5").range(0.0, 1.0),
+    Field::opt("length_random", "number", "Random shortening of hairs (0: all full length).").def("0.3").range(0.0, 1.0),
+    Field::opt("color", "number[3]", "Linear RGB, each 0..=1.").def("[0.35, 0.25, 0.15]").range(0.0, 1.0),
+    Field::opt("seed", "int", "Seed of the hair placement and variation.").def("0"),
+];
+
 const TEXTURE_SLOT_FIELDS: &[Field] = &[
     Field::opt("image", "string", "Image name from load_image or an import (required)."),
     Field::opt("uv", "int", "UV set: 0 = uv0.").def("0").range(0.0, 7.0),
@@ -1573,6 +1581,22 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("bake", "object", "Bake card textures from the strands into the atlas and give every level one material <name>: base colour + alpha (alpha_mode mask), strand flow as a KHR_materials_anisotropy map, double sided. Images <name>_color, <name>_flow, <name>_data (R depth, G root-tip, B strand id, A alpha; session only). {} bakes with the defaults.").children(HAIR_BAKE_FIELDS),
         ],
         example: r#"{"op":"hair_cards","object":"hair","cards":[600,200,60],"bake":{"size":[1024,512]}}"#,
+    },
+    OpSpec {
+        op: "hair_fur",
+        summary: "Fur on a mesh as shells and fins, the real-time technique for short dense hair (animals, plush, moss). Makes <name>: every shell layer (copies of the surface pushed out along smooth normals, drooping with gravity) in one mesh, layer k on its own material <name>_layer<k> that alpha-tests one tiling fur texture (alpha = hair height) at cutoff (k + 0.5) / layers, so hairs taper; and <name>_fins: one quad per edge standing along the normal with a side-view hair texture (double sided), so silhouettes read as fur. UVs: the mesh's uv0 times uv_scale, else a box projection. Images <name>_shell and <name>_fin. Returns hair_fur (objects, layers, cutoffs, triangles, materials, images).",
+        fields: &[
+            Field::req("object", "string", "The mesh to cover (its own faces; modifiers are not applied)."),
+            Field::opt("name", "string", "Name of the shells object; fins are <name>_fins. Default: <object>_fur (made unique)."),
+            Field::opt("layers", "int", "Shell layers.").def("16").range(1.0, 64.0),
+            Field::opt("length", "number", "Fur length.").def("0.02").range(0.0, 1e9),
+            Field::opt("gravity", "number", "Droop at the tips along -Y, a fraction of the length.").def("0.3").range(0.0, 1.0),
+            Field::opt("uv_scale", "number", "Texture repeats per unit of uv0 (or per scene unit without UVs).").def("4").range(0.0, 1e9),
+            Field::opt("fins", "bool", "Make the fins object.").def("true"),
+            Field::opt("fin_min_angle_deg", "number", "Fins only on edges whose faces meet at more than this angle (0: every edge).").def("0").range(0.0, 180.0),
+            Field::opt("texture", "object", "The generated fur textures.").children(HAIR_FUR_TEXTURE_FIELDS),
+        ],
+        example: r#"{"op":"hair_fur","object":"ball","layers":16,"length":0.03,"texture":{"size":128,"color":[0.4,0.28,0.16]}}"#,
     },
 ];
 

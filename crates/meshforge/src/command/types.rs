@@ -2107,6 +2107,65 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bake: Option<HairCardsBake>,
     },
+    /// Fur on a mesh as shells and fins (real-time fur for short dense
+    /// hair): one object `<name>` holding every shell layer (one material
+    /// per layer, alpha-tested at its own cutoff, sharing one tiling fur
+    /// texture) and `<name>_fins` (quads standing on the edges, a side-view
+    /// fin texture).
+    HairFur {
+        /// The mesh to cover.
+        object: String,
+        /// Name of the shells object (default `<object>_fur`, made unique);
+        /// the fins are `<name>_fins`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Shell layers 1..=64 (default 16).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layers: Option<u32>,
+        /// Fur length (default 0.02).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        length: Option<f32>,
+        /// Droop at the tips along -Y, a fraction of the length 0..=1
+        /// (default 0.3).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gravity: Option<f32>,
+        /// Texture repeats per unit of `uv0`, or per scene unit without
+        /// UVs (default 4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uv_scale: Option<f32>,
+        /// Make the fins object (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fins: Option<bool>,
+        /// Fins only on edges whose faces meet at more than this angle,
+        /// degrees 0..=180 (default 0: every edge).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fin_min_angle_deg: Option<f32>,
+        /// The generated fur textures.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<HairFurTexture>,
+    },
+}
+
+/// `hair_fur` texture options.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HairFurTexture {
+    /// Shell texture side in pixels 16..=2048 (default 256); the fin
+    /// texture is `size x size/2`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u32>,
+    /// Fraction of shell texels holding a hair 0..=1 (default 0.5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub density: Option<f32>,
+    /// Random shortening of hairs 0..=1 (default 0.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length_random: Option<f32>,
+    /// Linear RGB colour 0..=1 (default `[0.35, 0.25, 0.15]`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f32; 3]>,
+    /// Seed (default 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
 }
 
 /// `hair_cards` `bake` options.
@@ -2750,6 +2809,7 @@ pub const ALL_OPS: &[&str] = &[
     "hair_set_attributes",
     "hair_stroke",
     "hair_cards",
+    "hair_fur",
 ];
 
 impl Command {
@@ -2836,6 +2896,7 @@ impl Command {
             Command::HairSetAttributes { .. } => "hair_set_attributes",
             Command::HairStroke { .. } => "hair_stroke",
             Command::HairCards { .. } => "hair_cards",
+            Command::HairFur { .. } => "hair_fur",
         }
     }
 }
@@ -4020,6 +4081,23 @@ pub struct HairCardsInfo {
     pub images: Vec<String>,
 }
 
+/// `hair_fur` result.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct HairFurInfo {
+    /// The objects made: shells, then fins (when made).
+    pub objects: Vec<String>,
+    /// Shell layers.
+    pub layers: u32,
+    /// Alpha cutoff of each layer, innermost first.
+    pub cutoffs: Vec<f32>,
+    /// Triangles: shells (all layers), fins.
+    pub triangles: [u32; 2],
+    /// Materials: one per layer, then the fins'.
+    pub materials: Vec<String>,
+    /// Images: the shell texture, then the fin texture.
+    pub images: Vec<String>,
+}
+
 /// Session limits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Limits {
@@ -4421,6 +4499,9 @@ pub struct CommandResult {
     /// `hair_cards`: the levels made.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hair_cards: Option<HairCardsInfo>,
+    /// `hair_fur`: the shells and fins made.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hair_fur: Option<HairFurInfo>,
     /// Non-fatal notes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
