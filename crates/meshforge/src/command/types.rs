@@ -976,7 +976,8 @@ pub enum Command {
     },
     /// Builds a whole game prop from a few parameters (chair, table,
     /// stool, barrel, crate, house, fence, lamp post, staircase, bridge,
-    /// potion bottle, sword, axe, shield). Closed parts on y = 0, UVs,
+    /// potion bottle, sword, axe, shield, tree, rock). Closed parts on
+    /// y = 0, UVs,
     /// materials, and a face tag per part (`seat`, `legs`, `roof`, ...)
     /// for follow-up edits.
     Asset {
@@ -1006,7 +1007,8 @@ pub enum Command {
         /// Chair: armrests (default false).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         arms: Option<bool>,
-        /// Table, stool, shield: outline.
+        /// Table, stool, shield: outline; tree: round (leafy) or cone
+        /// (pine).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shape: Option<ShapeArg>,
         /// Table: rails under a rect top (default true).

@@ -78,7 +78,8 @@ For game code written against rc.1, the short upgrade guide is
 - **`asset` kinds `tree` and `rock`, seeded:** a low-poly tree (`shape`
   round: a trunk, branches and `crowns` leaf clusters; `cone`: a pine of
   `crowns` stacked cones) and a rock or rock pile (`pieces`), varied by
-  `seed` (the same seed always builds the same mesh, filling the same
+  `seed` (the same seed always builds the same mesh on a given platform,
+  filling the same
   size with the same parts). Materials `bark`, `leaves`, `stone`.
 - **`asset` kinds: `stool`, `fence`, `lamp_post`, `staircase`, `bridge`,
   `potion_bottle`, `sword`, `axe`, `shield`** (14 kinds in all), with the

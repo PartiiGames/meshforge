@@ -231,7 +231,7 @@ fn scene_query_lists_every_assets_parts_and_tags() {
 fn every_new_kind_builds_closed_tagged_and_grounded() {
     let kinds = [
         ("fence", vec!["posts", "rails", "pickets"]),
-        ("lamp_post", vec!["base", "pole", "lamp", "cap"]),
+        ("lamp_post", vec!["base", "pole", "lamp", "lamp_cap"]),
         ("potion_bottle", vec!["bottle", "liquid", "cork"]),
         ("sword", vec!["pommel", "grip", "guard", "blade"]),
         ("axe", vec!["handle", "head"]),
@@ -376,4 +376,44 @@ fn seeded_trees_and_rocks_through_the_command() {
     assert_eq!(e["code"], "parse", "{e}");
     let e = err(&mut s, json!({"op":"asset","kind":"house","seed":3}));
     assert_eq!(e["field"], "seed", "{e}");
+}
+
+#[test]
+fn no_asset_part_tag_is_a_built_in_tag() {
+    // Built-in tags are rewritten by edits (extrude, bevel, boolean) and
+    // shared with primitives: a part tag must never be one.
+    use crate::ops::{asset, AssetKind, AssetParams, AssetShape};
+    let d = AssetParams::default();
+    let mut cases: Vec<(AssetKind, AssetParams)> =
+        AssetKind::ALL.iter().map(|&k| (k, d.clone())).collect();
+    cases.push((
+        AssetKind::Chair,
+        AssetParams {
+            arms: Some(true),
+            ..d.clone()
+        },
+    ));
+    cases.push((
+        AssetKind::Tree,
+        AssetParams {
+            shape: Some(AssetShape::Cone),
+            ..d.clone()
+        },
+    ));
+    cases.push((
+        AssetKind::Rock,
+        AssetParams {
+            pieces: Some(4),
+            ..d.clone()
+        },
+    ));
+    for (k, p) in cases {
+        let o = asset(k, &p).unwrap();
+        for t in &o.tags {
+            assert!(
+                !tags::BUILTIN.contains(t),
+                "{k:?}: part tag {t} is a built-in tag"
+            );
+        }
+    }
 }

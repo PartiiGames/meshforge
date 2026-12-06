@@ -55,7 +55,7 @@ const TAGS: [&str; 45] = [
     "base",
     "pole",
     "lamp",
-    "cap",
+    "lamp_cap",
     "bottle",
     "liquid",
     "cork",

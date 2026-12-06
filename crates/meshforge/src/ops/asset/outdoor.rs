@@ -94,7 +94,7 @@ pub(crate) fn fence(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
 
 /// Street lamp: a stepped base, a pole, a glowing lantern (emissive
 /// `lamp_light` material) and a conical cap reaching the top. Tags:
-/// `base`, `pole`, `lamp`, `cap`.
+/// `base`, `pole`, `lamp`, `lamp_cap`.
 pub(crate) fn lamp_post(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let [w, h, d] = size_of(AssetKind::LampPost, p);
     let seg = p.segments.unwrap_or(DEF_SEGMENTS);
@@ -130,7 +130,7 @@ pub(crate) fn lamp_post(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeErr
         sx,
         sz,
     );
-    b.part(&["cap"], METAL);
+    b.part(&["lamp_cap"], METAL);
     b.lathe(
         &[[0.52, 0.92 * h], [0.08, 0.995 * h], [0.04, h]],
         seg,
