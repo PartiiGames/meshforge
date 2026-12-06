@@ -1107,7 +1107,7 @@ fn dump_case(
         "vertex_normals" => MeshFile::from_mesh(out, Some(&vertex_normals(out)), None),
         "uv_lightmap_pack" => MeshFile::from_mesh(out, None, Some("uv1")).without_positions(),
         "uv_unwrap_pack" | "uv_project_pack" | "uv_seams_unwrap" | "uv_pin_reunwrap"
-        | "uv_relax" | "uv_align_rotation" => {
+        | "uv_relax" | "uv_align_rotation" | "uv_texel_equalise" => {
             MeshFile::from_mesh(out, None, Some(meshforge::attr::UV0)).without_positions()
         }
         _ => MeshFile::from_mesh(out, None, None),

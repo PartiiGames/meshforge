@@ -25,6 +25,7 @@ pub const OPS: &[&str] = &[
     "uv_relax",
     "uv_lightmap_pack",
     "uv_align_rotation",
+    "uv_texel_equalise",
 ];
 
 /// Artist UVs, seams and pins of a `param_set` input.
@@ -367,6 +368,16 @@ fn prepare_inner(op: &str, p: &Value) -> Result<(String, Runner), String> {
                 let r = r.map_err(|e| e.to_string())?;
                 let mut extra = metrics_extra(&m, r.islands)?;
                 extra["max_rotation_deg"] = json!(r.max_rotation_deg);
+                Ok((t, m, extra))
+            }),
+        )),
+        "uv_texel_equalise" => Ok((
+            "meshforge::uv::set_texel_density (every island to the mean density)".into(),
+            Box::new(move |mut m| {
+                let (t, r) = timed(|| meshforge::uv::set_texel_density(&mut [&mut m], UV0, None));
+                let r = r.map_err(|e| e.to_string())?;
+                let mut extra = metrics_extra(&m, r.islands.len())?;
+                extra["texel_cv"] = json!(r.cv);
                 Ok((t, m, extra))
             }),
         )),

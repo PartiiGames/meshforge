@@ -537,3 +537,48 @@ fn align_rotates_islands_to_axes_and_straightens() {
     let us: Vec<f32> = m.face_halfedges(f).map(|h| uv[h.index()][0]).collect();
     assert!(us.iter().all(|&u| u == us[0]), "{us:?}");
 }
+
+#[test]
+fn texel_density_equalises_islands() {
+    // Six cube faces, each its own island, scaled differently in UV.
+    let mut m = Mesh::cube(1.0);
+    let all: Vec<EdgeId> = m.edges().collect();
+    for e in all {
+        m.set_seam(e, true);
+    }
+    unwrap(&mut m, &seams_opts()).unwrap();
+    let before = texel_density(&m, "uv0").unwrap();
+    assert_eq!(before.islands.len(), 6);
+    assert!(before.cv < 1e-3, "{before:?}");
+    // Scale one island's UVs by 1/2 about its centre: cv grows.
+    let f0 = m.faces().next().unwrap();
+    let corners: Vec<_> = m.face_halfedges(f0).collect();
+    {
+        let uv = m
+            .attr_mut(AttrDomain::Corner, "uv0")
+            .unwrap()
+            .as_vec2_mut()
+            .unwrap();
+        let c = corners.iter().fold([0.0f32; 2], |a, h| {
+            [a[0] + uv[h.index()][0] / 4.0, a[1] + uv[h.index()][1] / 4.0]
+        });
+        for h in &corners {
+            let p = uv[h.index()];
+            uv[h.index()] = [c[0] + 0.5 * (p[0] - c[0]), c[1] + 0.5 * (p[1] - c[1])];
+        }
+    }
+    let skewed = texel_density(&m, "uv0").unwrap();
+    assert!(skewed.cv > 0.1);
+    let after = set_texel_density(&mut [&mut m], "uv0", None).unwrap();
+    assert!(after.cv < 1e-4, "{after:?}");
+    // Set to a target: 512 texels per unit at 1024 = 0.5 UV units per unit.
+    let set = set_texel_density(&mut [&mut m], "uv0", Some(0.5)).unwrap();
+    assert!((set.mean - 0.5).abs() < 1e-5 && set.cv < 1e-4, "{set:?}");
+    assert_eq!(measure(&m, "uv0").unwrap().flipped, 0);
+    // Across two objects.
+    let mut a = m.clone();
+    let mut b = Mesh::cube(2.0);
+    let set = set_texel_density(&mut [&mut a, &mut b], "uv0", Some(0.25)).unwrap();
+    assert!(set.cv < 1e-4 && (set.mean - 0.25).abs() < 1e-5, "{set:?}");
+    assert!(set_texel_density(&mut [&mut a], "uv0", Some(-1.0)).is_err());
+}

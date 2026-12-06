@@ -109,6 +109,7 @@ through JSON commands. The same contract works natively
 | `modifiers` | modifier commands: the stack, per-stage reports, evaluated counts |
 | `query`, `glb_base64`, `glb_bytes` | output of `query` / `export_glb` |
 | `uv` | `uv_unwrap`, `uv_relax`, `uv_lightmap`, `uv_stitch`, `uv_align`: charts, seams and quality numbers |
+| `texel` | `uv_texel`: `{layer, resolution, islands, mean, min, max, cv, cv_before}` |
 | `seams`, `pins` | `mark_seam` / `uv_pin`: `{changed, total}`: edges (corners) whose flag changed, and how many the object has now |
 | `reverted`, `reapplied` | `undo`: labels of the steps reverted; `redo`: labels of the steps re-applied |
 | `history` | `{undo, redo}`: steps available |
@@ -947,6 +948,31 @@ of other faces holding the same UV points move with them, so no seam opens.
 ```
 
 Result: `uv` (metrics after) with `moved_islands` and `moved_corners`.
+
+### uv_texel
+
+(since 0.5.0) Texel density: how much UV space each island gets per unit of surface,
+reported in texels per metre at a texture `resolution` (default 1024).
+
+* `mode`: `measure` (default; changes nothing) reports the islands' area-weighted
+  `mean`, `min`, `max` and `cv` (spread: standard deviation / mean, 0 when
+  every island has the same density); `equalize` gives every island the mean
+  density (Blender's Average Islands Scale); `set` gives every island
+  `density` texels per metre.
+* `object`, or `objects` for one density across several objects (a prop's
+  parts textured at the same scale).
+* `layer`: the UV layer (default `uv0`; must exist).
+
+Islands scale about their own centres and are not repacked: run `uv_unwrap`
+(or `uv_lightmap`) afterwards if they must not overlap or must fit the unit
+square (a warning says so).
+
+```json
+{"op":"uv_texel","objects":["box","plank"],"mode":"equalize"}
+```
+
+Result: `texel` = `{layer, resolution, islands, mean, min, max, cv,
+cv_before}` (after; `cv_before` for equalize / set).
 
 ### uv_lightmap
 

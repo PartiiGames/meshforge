@@ -403,6 +403,16 @@
       "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
     },
     {
+      "name": "uv_texel_equalise",
+      "status": "active",
+      "phase": "parity-uv",
+      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json" } },
+      "op": "uv_texel_equalise",
+      "op_params": {},
+      "quality": { "gate": "texel-density spread (area-weighted CV of the islands' sqrt(UV area / 3D area)) no worse than Blender's Average Islands Scale; stretch no worse, no flips added to the artist UVs" },
+      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
+    },
+    {
       "name": "uv_lightmap_pack",
       "status": "active",
       "phase": "parity-uv",

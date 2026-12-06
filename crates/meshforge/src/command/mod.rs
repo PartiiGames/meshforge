@@ -2800,6 +2800,17 @@ impl Session {
                 clear,
             } => self.uv_pin(tx, op, object, layer, vertices, all, clear),
             #[cfg(not(feature = "uv"))]
+            Command::UvTexel { .. } => Err(CommandError::unsupported("uv_texel", "uv")),
+            #[cfg(feature = "uv")]
+            Command::UvTexel {
+                object,
+                objects,
+                layer,
+                mode,
+                density,
+                resolution,
+            } => self.uv_texel(tx, op, object, objects, layer, mode, density, resolution),
+            #[cfg(not(feature = "uv"))]
             Command::UvStitch { .. } => Err(CommandError::unsupported("uv_stitch", "uv")),
             #[cfg(feature = "uv")]
             Command::UvStitch {
@@ -3952,6 +3963,11 @@ fn command_object(cmd: &Command) -> Option<&str> {
         } => object.as_deref().or(skeleton.as_deref()),
         Command::AutoWeights { objects, .. } => objects.first().map(|s| s.as_str()),
         Command::CreateSkeleton { name, .. } => Some(name),
+        Command::UvTexel {
+            object, objects, ..
+        } => object
+            .as_deref()
+            .or(objects.as_ref().and_then(|o| o.first()).map(|s| s.as_str())),
         Command::Join { name, objects, .. } => {
             name.as_deref().or(objects.first().map(|s| s.as_str()))
         }

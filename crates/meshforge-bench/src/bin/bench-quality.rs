@@ -388,6 +388,8 @@ enum UvKind {
     Lightmap,
     /// Align rotation: axis alignment of UV edges; stretch unchanged.
     Align,
+    /// Texel density equalised: spread of island densities.
+    Texel,
 }
 
 /// Length-weighted mean of `|sin 2θ|` over the UV edges of every face
@@ -554,7 +556,9 @@ fn uv_case_kind(
     let (qb, qm) = (measure(&mb)?, measure(&mm)?);
     // The input's own UVs (relax and pin cases start from them).
     let qi = match (&inp.uvs, kind) {
-        (Some(_), UvKind::Relax | UvKind::Pins | UvKind::Align) => Some(measure(inp)?),
+        (Some(_), UvKind::Relax | UvKind::Pins | UvKind::Align | UvKind::Texel) => {
+            Some(measure(inp)?)
+        }
         _ => None,
     };
     let j = |q: &meshforge::uv::UvMetrics| {
@@ -572,6 +576,18 @@ fn uv_case_kind(
     });
     if let Some(qi) = &qi {
         metrics["uv"]["input"] = j(qi);
+    }
+    if kind == UvKind::Texel {
+        let cv = |f: &MeshFile| -> Result<f64, String> {
+            Ok(
+                meshforge::uv::texel_density(&f.to_mesh(&f.pos)?, meshforge::attr::UV0)
+                    .map_err(|e| e.to_string())?
+                    .cv,
+            )
+        };
+        metrics["texel_cv"] = json!({
+            "blender": r(cv(&mb)?), "meshforge": r(cv(&mm)?), "input": r(cv(inp)?),
+        });
     }
     if kind == UvKind::Align {
         metrics["misalignment"] = json!({
@@ -608,6 +624,20 @@ fn uv_case_kind(
         summary += &format!(" · pins moved {nm} (max {wm:.1e}) vs {nb} (max {wb:.1e})");
     }
     let mut worse = Vec::new();
+    if kind == UvKind::Texel {
+        let c = &metrics["texel_cv"];
+        let (cb, cm) = (
+            c["blender"].as_f64().unwrap_or(0.0),
+            c["meshforge"].as_f64().unwrap_or(0.0),
+        );
+        summary += &format!(
+            " · texel CV {cm:.4} vs {cb:.4} (input {:.4})",
+            c["input"].as_f64().unwrap_or(0.0)
+        );
+        if cm > cb + 1e-4 {
+            worse.push(format!("texel CV {cm:.4} > Blender's {cb:.4}"));
+        }
+    }
     if kind == UvKind::Align {
         let a = &metrics["misalignment"];
         let (ab, am) = (
@@ -658,7 +688,7 @@ fn uv_case_kind(
     // unfolding them is not credited (Blender's Minimize Stretch unfolds
     // some at the cost of stretch, which the L2 / max checks see).
     match (kind, &qi) {
-        (UvKind::Relax | UvKind::Align, Some(qi)) => {
+        (UvKind::Relax | UvKind::Align | UvKind::Texel, Some(qi)) => {
             if qm.flipped > qi.flipped {
                 worse.push(format!("flips {} > the input's {}", qm.flipped, qi.flipped));
             }
@@ -698,6 +728,7 @@ fn uv_case_kind(
                 UvKind::Unwrap => "stretch, packing, flips and overlap no worse than Smart UV Project; charts differ by design",
                 UvKind::Seams => "stretch, packing, flips and overlap no worse than Blender's Unwrap at the same seams",
                 UvKind::Pins => "pinned UVs held at least as well as Blender's, stretch, flips and overlap no worse",
+                UvKind::Texel => "texel-density spread no worse than Blender's Average Islands Scale; stretch no worse; no flips added",
                 UvKind::Align => "islands at least as axis-aligned as Blender's Align Rotation; stretch no worse; no flips added",
                 UvKind::Lightmap => "no overlap; packing, smallest chart gap, stretch and flips no worse than Blender's Lightmap Pack",
                 UvKind::Relax => "stretch and overlap after relaxing no worse than Blender's Minimize Stretch; no flips added to the input's",
@@ -1294,6 +1325,7 @@ fn checked_for(op: &str) -> &'static str {
             "UV stretch (L2, max), flips, overlap, packing, charts"
         }
         "uv_pin_reunwrap" => "pinned UVs unchanged, UV stretch (L2, max), flips, overlap",
+        "uv_texel_equalise" => "texel-density CV vs Blender, stretch, flips vs the input",
         "uv_align_rotation" => "axis alignment of UV edges vs Blender, stretch, flips vs the input",
         "uv_lightmap_pack" => "overlap (0), packing, smallest chart gap in texels, stretch, flips",
         "uv_relax" => "UV stretch (L2, max) after vs Blender, flips vs the input, overlap",
@@ -1334,6 +1366,9 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
     let (metrics, summary, verdict, notes) = match op {
         "uv_unwrap_pack" | "uv_project_pack" => uv_case(&input(case, &mdir, root)?, &b, &m)?,
         "uv_seams_unwrap" => uv_case_kind(&input(case, &mdir, root)?, &b, &m, UvKind::Seams, None)?,
+        "uv_texel_equalise" => {
+            uv_case_kind(&input(case, &mdir, root)?, &b, &m, UvKind::Texel, None)?
+        }
         "uv_align_rotation" => {
             uv_case_kind(&input(case, &mdir, root)?, &b, &m, UvKind::Align, None)?
         }

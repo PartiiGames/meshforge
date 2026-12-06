@@ -409,3 +409,48 @@ fn seam_drop_warning_tells_removal_from_rebuild() {
     let w = r["warnings"].to_string();
     assert!(!w.contains("rebuilt"), "{r}");
 }
+
+#[test]
+fn texel_measure_equalize_set() {
+    let mut s = Session::new();
+    can(&mut s);
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"box","size":3}),
+    );
+    let m = ok(&mut s, json!({"op":"uv_texel","objects":["can","box"]}));
+    let t = &m["texel"];
+    assert!(t["cv"].as_f64().unwrap() > 0.05, "{m}");
+    assert_eq!(s.history().undo, 2, "measure is not an edit");
+    let r = ok(
+        &mut s,
+        json!({"op":"uv_texel","objects":["can","box"],"mode":"equalize"}),
+    );
+    assert!(r["texel"]["cv"].as_f64().unwrap() < 1e-4, "{r}");
+    assert!(r["texel"]["cv_before"].as_f64().unwrap() > 0.05);
+    let r = ok(
+        &mut s,
+        json!({"op":"uv_texel","object":"box","mode":"set","density":256,"resolution":512}),
+    );
+    assert!(
+        (r["texel"]["mean"].as_f64().unwrap() - 256.0).abs() < 0.01,
+        "{r}"
+    );
+    for (cmd, field) in [
+        (
+            json!({"op":"uv_texel","object":"box","mode":"set"}),
+            "density",
+        ),
+        (
+            json!({"op":"uv_texel","object":"box","density":5}),
+            "density",
+        ),
+        (json!({"op":"uv_texel"}), "object"),
+        (
+            json!({"op":"uv_texel","object":"box","layer":"uv2"}),
+            "layer",
+        ),
+    ] {
+        assert_eq!(err(&mut s, cmd)["field"], field);
+    }
+}

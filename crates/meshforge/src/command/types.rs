@@ -514,6 +514,28 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         selected_only: Option<bool>,
     },
+    /// Measures, equalises or sets texel density (UV size per surface
+    /// size) of UV islands, on one object or several together.
+    UvTexel {
+        /// Object name (or `objects`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        object: Option<String>,
+        /// Several objects: one density across all of them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        objects: Option<Vec<String>>,
+        /// UV layer (default `uv0`; must exist).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        /// `measure` (default), `equalize` or `set`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<UvTexelMode>,
+        /// `set`: texels per metre at `resolution`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        density: Option<f64>,
+        /// Texture size in texels the densities are given for (default 1024).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resolution: Option<u32>,
+    },
     /// Writes lightmap UVs into a second layer (default `uv1`): charts that
     /// never overlap, with a padding in texels at a lightmap resolution
     /// (Blender's Lightmap Pack). Other UV layers are not touched.
@@ -1995,6 +2017,7 @@ pub const ALL_OPS: &[&str] = &[
     "uv_unwrap",
     "mark_seam",
     "uv_pin",
+    "uv_texel",
     "uv_lightmap",
     "uv_stitch",
     "uv_align",
@@ -2075,6 +2098,7 @@ impl Command {
             Command::UvLightmap { .. } => "uv_lightmap",
             Command::UvStitch { .. } => "uv_stitch",
             Command::UvAlign { .. } => "uv_align",
+            Command::UvTexel { .. } => "uv_texel",
             Command::Select { .. } => "select",
             Command::Query { .. } => "query",
             Command::ImportGltf { .. } => "import_gltf",
@@ -2162,6 +2186,40 @@ pub enum UvFlatten {
     Isometric,
     /// LSCM only: least angle distortion.
     Conformal,
+}
+
+/// `uv_texel` mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UvTexelMode {
+    /// Report only.
+    Measure,
+    /// Every island gets the mean density (Blender's Average Islands Scale).
+    Equalize,
+    /// Every island gets `density`.
+    Set,
+}
+
+/// `uv_texel` result: densities in texels per metre at `resolution`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct TexelInfo {
+    /// Layer measured.
+    pub layer: String,
+    /// Texture size the densities are for.
+    pub resolution: u32,
+    /// Islands (over all objects).
+    pub islands: usize,
+    /// Area-weighted mean density, texels per metre.
+    pub mean: f64,
+    /// Smallest island density.
+    pub min: f64,
+    /// Largest island density.
+    pub max: f64,
+    /// Coefficient of variation of the islands' densities (0 = even).
+    pub cv: f64,
+    /// `equalize` / `set`: `cv` before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cv_before: Option<f64>,
 }
 
 /// `uv_align` mode.
@@ -3448,6 +3506,9 @@ pub struct CommandResult {
     /// `uv_unwrap` / `uv_relax` output.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uv: Option<UvInfo>,
+    /// `uv_texel`: texel density.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub texel: Option<TexelInfo>,
     /// `mark_seam`: seams changed and marked afterwards.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seams: Option<MarkInfo>,
@@ -3756,6 +3817,7 @@ pub const FEATURE_GATED_OPS: &[(&str, &str)] = &[
     ("uv_lightmap", "uv"),
     ("uv_stitch", "uv"),
     ("uv_align", "uv"),
+    ("uv_texel", "uv"),
     ("decimate", "decimate"),
     ("load_font", "ttf"),
     ("auto_weights", "weights"),
@@ -3765,6 +3827,7 @@ pub const FEATURE_GATED_OPS: &[(&str, &str)] = &[
 /// Whether each [`FEATURE_GATED_OPS`] entry is compiled in (same order).
 const FEATURE_GATED_ON: &[bool] = &[
     cfg!(feature = "boolean"),
+    cfg!(feature = "uv"),
     cfg!(feature = "uv"),
     cfg!(feature = "uv"),
     cfg!(feature = "uv"),

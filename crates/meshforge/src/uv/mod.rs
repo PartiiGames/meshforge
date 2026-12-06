@@ -44,6 +44,7 @@ mod relax;
 mod segment;
 mod slim;
 mod solve;
+mod texel;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -53,6 +54,7 @@ pub use edit::{align, stitch, AlignAxis, AlignMode, AlignReport, StitchOptions, 
 pub use lightmap::{lightmap_pack, LightmapIslands, LightmapOptions, LightmapReport};
 pub use metrics::{measure, UvMetrics};
 pub use pack::PackRotation;
+pub use texel::{set_texel_density, texel_density, texel_density_all, IslandDensity, TexelStats};
 pub use relax::{relax, RelaxOptions, RelaxReport};
 
 use crate::attr::{AttrDomain, AttrKind};
@@ -232,6 +234,11 @@ impl fmt::Display for UvError {
 }
 
 impl std::error::Error for UvError {}
+
+/// `!(x > 0)`, true for NaN too (for option checks).
+pub(crate) fn not_positive(x: f64) -> bool {
+    geom::not_gt(x, 0.0)
+}
 
 /// Name of the corner layer holding the pins of UV layer `layer`
 /// (`uv0` -> `uv0_pin`): an `I32` corner layer, non-zero = pinned. A pin

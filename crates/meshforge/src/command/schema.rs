@@ -654,6 +654,19 @@ pub const OPS: &[OpSpec] = &[
         example: r#"{"op":"uv_pin","object":"box","vertices":[0,1,2,3]}"#,
     },
     OpSpec {
+        op: "uv_texel",
+        summary: "Texel density of UV islands (UV size per surface size, in texels per metre at a texture resolution): measure (default) reports mean, min, max and spread (cv); equalize gives every island the mean density (Blender's Average Islands Scale); set gives every island a target density. With objects, one density across all of them. Islands scale about their centres without repacking. The result's texel has the numbers after.",
+        fields: &[
+            Field::opt("object", "string", "Object name (or objects)."),
+            Field::opt("objects", "string[]", "Several objects: one density across all of them."),
+            Field::opt("layer", "string", "UV layer (must exist).").def("\"uv0\""),
+            Field::opt("mode", "string", "measure, equalize or set.").def("\"measure\"").enums(&["measure", "equalize", "set"]),
+            Field::opt("density", "number", "set: texels per metre at resolution (e.g. 512 at 1024: half a texture per metre)."),
+            Field::opt("resolution", "int", "Texture size in texels the densities are given for.").def("1024").range(16.0, 16384.0),
+        ],
+        example: r#"{"op":"uv_texel","objects":["box","plank"],"mode":"equalize"}"#,
+    },
+    OpSpec {
         op: "uv_lightmap",
         summary: "Writes lightmap UVs into a second UV layer (default uv1): charts that never overlap, packed into the unit square with a padding in texels at a lightmap resolution (Blender's Lightmap Pack). uv0 and other layers stay. The result's uv reports charts, stretch, pack efficiency and padding_px (the padding kept; a warning if less than asked).",
         fields: &[

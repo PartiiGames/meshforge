@@ -90,6 +90,11 @@ For game code written against rc.1, the short upgrade guide is
   rigidly onto the other, points merged exactly, the edges' marked seams
   cleared; mirrored pairs skipped), rotate islands to the axes, straighten
   UV points onto a line (corners holding the same point move with it).
+- `uv_texel` command and `uv::{texel_density, texel_density_all,
+  set_texel_density}`: measure texel density (texels per metre at a
+  resolution; mean, min, max, spread), equalise it across islands
+  (Blender's Average Islands Scale) or set it to a target, on one object or
+  several together. Bench row `uv_texel_equalise`.
 - `uv_lightmap` command and `uv::lightmap_pack` (parity-uv): lightmap UVs
   into a second layer (default `uv1`, exported as `TEXCOORD_1`), charts that
   never overlap with a padding in texels at a lightmap resolution; islands

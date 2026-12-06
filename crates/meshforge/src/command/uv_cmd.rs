@@ -574,6 +574,125 @@ impl Session {
     }
 }
 
+impl Session {
+    /// `uv_texel`.
+    #[cfg(feature = "uv")]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn uv_texel(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        object: Option<String>,
+        objects: Option<Vec<String>>,
+        layer: Option<String>,
+        mode: Option<UvTexelMode>,
+        density: Option<f64>,
+        resolution: Option<u32>,
+    ) -> Result<CommandResult, CommandError> {
+        let names: Vec<String> = match (object, objects) {
+            (Some(o), None) => vec![o],
+            (None, Some(os)) if !os.is_empty() => os,
+            (Some(_), Some(_)) => {
+                return Err(CommandError::invalid(
+                    "objects",
+                    "give object or objects, not both",
+                ))
+            }
+            _ => return Err(CommandError::invalid("object", "give object (or objects)")),
+        };
+        let idxs: Vec<usize> = names
+            .iter()
+            .map(|n| self.require(n))
+            .collect::<Result<_, _>>()?;
+        let layer = uv_layer(layer)?;
+        let res = resolution.unwrap_or(1024);
+        if !(16..=16384).contains(&res) {
+            return Err(CommandError::invalid(
+                "resolution",
+                "must be in 16 ..= 16384",
+            ));
+        }
+        for &i in &idxs {
+            let o = &self.objects[i];
+            if o.mesh
+                .attr(AttrDomain::Corner, &layer)
+                .and_then(|a| a.as_vec2())
+                .is_none()
+            {
+                return Err(CommandError::invalid(
+                    "layer",
+                    format!(
+                        "'{}' has no UV layer '{layer}'; run uv_unwrap first",
+                        o.name
+                    ),
+                ));
+            }
+        }
+        let mode = mode.unwrap_or(UvTexelMode::Measure);
+        let r = res as f64;
+        let target = match (mode, density) {
+            (UvTexelMode::Set, Some(d)) if d.is_finite() && d > 0.0 => Some(d / r),
+            (UvTexelMode::Set, _) => {
+                return Err(CommandError::invalid(
+                    "density",
+                    "set needs density: texels per metre at resolution, > 0",
+                ))
+            }
+            (_, Some(_)) => return Err(CommandError::invalid("density", "only with mode set")),
+            _ => None,
+        };
+        let stats_now = |s: &Session| {
+            let ms: Vec<&Mesh> = idxs.iter().map(|&i| &s.objects[i].mesh).collect();
+            crate::uv::texel_density_all(&ms, &layer).expect("layers checked")
+        };
+        let before = stats_now(self);
+        let info = |st: &crate::uv::TexelStats, cv_before: Option<f64>| TexelInfo {
+            layer: layer.clone(),
+            resolution: res,
+            islands: st.islands.len(),
+            mean: st.mean * r,
+            min: st.min * r,
+            max: st.max * r,
+            cv: st.cv,
+            cv_before,
+        };
+        if mode == UvTexelMode::Measure {
+            let mut res = self.base_result(op, idxs[0]);
+            res.texel = Some(info(&before, None));
+            return Ok(res);
+        }
+        // One density for every object: the mean over all of them.
+        let t = target.unwrap_or(before.mean);
+        if crate::uv::not_positive(t) {
+            return Err(CommandError::invalid(
+                "object",
+                "the islands have no UV or surface area",
+            ));
+        }
+        let mut last = None;
+        for &i in &idxs {
+            let l = layer.clone();
+            last = Some(self.run_edit(tx, op, i, move |m| {
+                crate::uv::set_texel_density(&mut [m], &l, Some(t))
+                    .map_err(|e| super::edit_ops::failed("uv_texel", e))?;
+                Ok(OpOutcome {
+                    keep_normals: true,
+                    ..Default::default()
+                })
+            })?);
+        }
+        let mut res = last.expect("at least one object");
+        let after = stats_now(self);
+        res.texel = Some(info(&after, Some(before.cv)));
+        res.changed_objects = idxs.iter().map(|&i| self.objects[i].name.clone()).collect();
+        res.warnings.push(
+            "uv_texel scaled islands about their centres without repacking: run uv_unwrap (or uv_lightmap) if they must not overlap or must fit the unit square"
+                .into(),
+        );
+        Ok(res)
+    }
+}
+
 /// The `uv` reply of a UV edit: the layer's metrics, then `extra`.
 #[cfg(feature = "uv")]
 fn uv_info(m: &Mesh, layer: &str, extra: impl FnOnce(&mut UvInfo)) -> UvInfo {

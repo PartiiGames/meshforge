@@ -648,6 +648,23 @@ declare module "meshforge" {
     /** Unpin instead of pin. Default false. */
     clear?: boolean;
   }
+  /** Texel density of UV islands (UV size per surface size, in texels per metre at a texture resolution): measure (default) reports mean, min, max and spread (cv); equalize gives every island the mean density (Blender's Average Islands Scale); set gives every island a target density. With objects, one density across all of them. Islands scale about their centres without repacking. The result's texel has the numbers after.
+   *  @example {"mode":"equalize","objects":["box","plank"],"op":"uv_texel"} */
+  export interface UvTexelCommand {
+    op: "uv_texel";
+    /** Object name (or objects). */
+    object?: string;
+    /** Several objects: one density across all of them. */
+    objects?: string[];
+    /** UV layer (must exist). Default "uv0". */
+    layer?: string;
+    /** measure, equalize or set. Default "measure". */
+    mode?: "measure" | "equalize" | "set";
+    /** set: texels per metre at resolution (e.g. 512 at 1024: half a texture per metre). */
+    density?: number;
+    /** Texture size in texels the densities are given for. Default 1024. Range >= 16, <= 16384. */
+    resolution?: number;
+  }
   /** Writes lightmap UVs into a second UV layer (default uv1): charts that never overlap, packed into the unit square with a padding in texels at a lightmap resolution (Blender's Lightmap Pack). uv0 and other layers stay. The result's uv reports charts, stretch, pack efficiency and padding_px (the padding kept; a warning if less than asked).
    *  @example {"object":"box","op":"uv_lightmap","padding":4,"resolution":512} */
   export interface UvLightmapCommand {
@@ -1576,6 +1593,7 @@ declare module "meshforge" {
     | UvUnwrapCommand
     | MarkSeamCommand
     | UvPinCommand
+    | UvTexelCommand
     | UvLightmapCommand
     | UvStitchCommand
     | UvAlignCommand

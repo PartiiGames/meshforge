@@ -90,6 +90,7 @@ main{overflow-wrap:break-word}
 <li class="l3"><a href="#uv_pin">uv_pin</a></li>
 <li class="l3"><a href="#uv_stitch">uv_stitch</a></li>
 <li class="l3"><a href="#uv_align">uv_align</a></li>
+<li class="l3"><a href="#uv_texel">uv_texel</a></li>
 <li class="l3"><a href="#uv_lightmap">uv_lightmap</a></li>
 <li class="l3"><a href="#uv_relax">uv_relax</a></li>
 <li class="l3"><a href="#query">query</a></li>
@@ -238,6 +239,7 @@ transform, a mirroring negative scale.</li>
 <tr><td><code>modifiers</code></td><td>modifier commands: the stack, per-stage reports, evaluated counts</td></tr>
 <tr><td><code>query</code>, <code>glb_base64</code>, <code>glb_bytes</code></td><td>output of <code>query</code> / <code>export_glb</code></td></tr>
 <tr><td><code>uv</code></td><td><code>uv_unwrap</code>, <code>uv_relax</code>, <code>uv_lightmap</code>, <code>uv_stitch</code>, <code>uv_align</code>: charts, seams and quality numbers</td></tr>
+<tr><td><code>texel</code></td><td><code>uv_texel</code>: <code>{layer, resolution, islands, mean, min, max, cv, cv_before}</code></td></tr>
 <tr><td><code>seams</code>, <code>pins</code></td><td><code>mark_seam</code> / <code>uv_pin</code>: <code>{changed, total}</code>: edges (corners) whose flag changed, and how many the object has now</td></tr>
 <tr><td><code>reverted</code>, <code>reapplied</code></td><td><code>undo</code>: labels of the steps reverted; <code>redo</code>: labels of the steps re-applied</td></tr>
 <tr><td><code>history</code></td><td><code>{undo, redo}</code>: steps available</td></tr>
@@ -844,6 +846,25 @@ nothing is selected).</li>
 </ul>
 <pre><code>{"op":"uv_align","object":"box","mode":"rotate"}</code></pre>
 <p>Result: <code>uv</code> (metrics after) with <code>moved_islands</code> and <code>moved_corners</code>.</p>
+<h3 id="uv_texel">uv_texel</h3>
+<p>(since 0.5.0) Texel density: how much UV space each island gets per unit of surface,
+reported in texels per metre at a texture <code>resolution</code> (default 1024).</p>
+<ul>
+<li><code>mode</code>: <code>measure</code> (default; changes nothing) reports the islands' area-weighted
+<code>mean</code>, <code>min</code>, <code>max</code> and <code>cv</code> (spread: standard deviation / mean, 0 when
+every island has the same density); <code>equalize</code> gives every island the mean
+density (Blender's Average Islands Scale); <code>set</code> gives every island
+<code>density</code> texels per metre.</li>
+<li><code>object</code>, or <code>objects</code> for one density across several objects (a prop's
+parts textured at the same scale).</li>
+<li><code>layer</code>: the UV layer (default <code>uv0</code>; must exist).</li>
+</ul>
+<p>Islands scale about their own centres and are not repacked: run <code>uv_unwrap</code>
+(or <code>uv_lightmap</code>) afterwards if they must not overlap or must fit the unit
+square (a warning says so).</p>
+<pre><code>{"op":"uv_texel","objects":["box","plank"],"mode":"equalize"}</code></pre>
+<p>Result: <code>texel</code> = <code>{layer, resolution, islands, mean, min, max, cv,
+cv_before}</code> (after; <code>cv_before</code> for equalize / set).</p>
 <h3 id="uv_lightmap">uv_lightmap</h3>
 <p>(since 0.5.0) Writes lightmap UVs into a second UV layer (default <code>uv1</code>): charts that
 never overlap, packed into the unit square with a padding in texels at a

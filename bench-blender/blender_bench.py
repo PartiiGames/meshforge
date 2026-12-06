@@ -898,6 +898,23 @@ class UvAlignRotation(UvSmartProject):
         bpy.ops.uv.align_rotation(**self._filtered(bpy.ops.uv.align_rotation, method="AUTO"))
 
 
+class UvAverageIslandsScale(UvSmartProject):
+    """uv_texel_equalise: Average Islands Scale on the artist UVs, timed
+    alone in edit mode with every face and UV selected."""
+
+    def __init__(self, base, case):
+        super().__init__(base, case)
+        apply_param_extras(base, case)
+        self.impl = "bpy.ops.uv.average_islands_scale() in edit mode, all UVs selected"
+
+    def prepare(self, i):
+        super().prepare(i)
+        bpy.ops.uv.select_all(action="SELECT")
+
+    def run(self):
+        bpy.ops.uv.average_islands_scale()
+
+
 class BooleanModifier(ModifierApply):
     """Boolean modifier against a second object, applied (timed). Output is
     checked by closedness and volume, not counts (see README)."""
@@ -1705,6 +1722,7 @@ OPS = {
     "uv_relax": {"default": UvMinimizeStretch},
     "uv_lightmap_pack": {"default": UvLightmapPack},
     "uv_align_rotation": {"default": UvAlignRotation},
+    "uv_texel_equalise": {"default": UvAverageIslandsScale},
     "boolean": {"default": BooleanModifier, "exact": BooleanModifier, "fast": BooleanFast,
                 "manifold": BooleanManifold},
     "decimate": {"default": Decimate},

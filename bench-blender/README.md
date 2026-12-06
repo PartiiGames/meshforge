@@ -123,6 +123,7 @@ M1 cases are `"status": "active"`. Later phases are listed as `"status": "planne
 | `uv_seams_min_stretch` | the same | unwrap at the artist seams, isometric (LSCM + ARAP where LSCM stretches) | `bpy.ops.uv.unwrap(method="MINIMUM_STRETCH", iterations=10)` |
 | `uv_pin_reunwrap` | the same, every corner at a seam or boundary vertex pinned at its artist UV | re-unwrap at the artist seams, conformal, pins held | `bpy.ops.uv.unwrap(method="CONFORMAL")` with the same pins set |
 | `uv_align_rotation` | `param_set`, starting from the artist UVs | `uv::align` rotate: every island to the axes | `bpy.ops.uv.align_rotation(method="AUTO")`, all UVs selected |
+| `uv_texel_equalise` | `param_set`, starting from the artist UVs | `uv::set_texel_density` to the mean: every island the same texel density | `bpy.ops.uv.average_islands_scale()`, all UVs selected |
 | `uv_lightmap_pack` | `param_set` (no artist UVs used) | `uv::lightmap_pack` into `uv1`: automatic charts, padding 2 texels at 1024² | `bpy.ops.uv.lightmap_pack(PREF_CONTEXT="ALL_FACES", PREF_MARGIN_DIV=0.1, PREF_BOX_DIV=12)` into a new empty layer |
 | `uv_relax` | the same, starting from the artist UVs | `uv::relax`, 20 iterations | `bpy.ops.uv.minimize_stretch(iterations=20)` |
 
