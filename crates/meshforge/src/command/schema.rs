@@ -243,6 +243,10 @@ pub const TYPES: &[(&str, &str)] = &[
         "some keys of a modifier object (its type's fields and \"enabled\"), e.g. {\"count\":5}",
     ),
     (
+        "recipe",
+        "a procedural texture recipe object {fields, base_color, roughness, metallic, height, normal, ao, wear, size, seed, tileable}; see generate_texture",
+    ),
+    (
         "number | number[3]",
         "a number (uniform) or an [x, y, z] array",
     ),
@@ -1012,6 +1016,26 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("uri", "string", "External image URI (.png, .jpg, .webp, .ktx2) written into the glTF as is; nothing is embedded."),
         ],
         example: r#"{"op":"load_image","name":"wood","path":"textures/wood.png"}"#,
+    },
+    OpSpec {
+        op: "generate_texture",
+        summary: "Generates procedural PBR textures, seeded, deterministic and seamless, from a preset (wood, stone, brick, metal, fabric, grass, dirt, rust, tiles, marble) or a recipe (named fields of noise / voronoi / wave / gradient / brick / checker layers with blend modes, colour ramps, height -> normal / ambient occlusion / edge wear). Stores PNG images <name>_base_color, <name>_normal (when the recipe has a normal map) and <name>_orm (R occlusion, G roughness, B metallic) like load_image (no undo step; reusing a name replaces them). With object, also creates or updates a material using them (factors 1) and assigns it like set_material; the object needs UVs (uv0). Returns texture {width, height, seed, tileable, images [{name, map, bytes}], ms} (+ material and assigned_faces with object).",
+        fields: &[
+            Field::opt("name", "string", "Image name prefix (1..=64 bytes). Default: the preset name, or texture."),
+            Field::opt("preset", "string", "Built-in recipe: wood, stone, brick, metal, fabric, grass, dirt, rust, tiles or marble. Give preset or recipe."),
+            Field::opt("recipe", "recipe", "A recipe: {size?, seed?, tileable?, fields: [{name, layers: [{pattern: {type, ...}, levels?, power?, ramp?, invert?, blend?, opacity?, mask?}]}], base_color?: [{field + ramp, or color; blend?, opacity?, mask?}], roughness?, metallic?: {value} or {field, ramp?}, height?: {field, depth?}, normal?: {strength?}, ao?: {radius?, strength?, directions?, steps?}, wear?: {amount?, radius?, color?, roughness?, metallic?, mask?}}. Pattern types: noise, voronoi, wave, gradient, brick, checker, field, constant (see docs/command-api.md)."),
+            Field::opt("size", "int", "Texture side in texels. Default: the recipe's (presets: 1024).").range(1.0, 4096.0),
+            Field::opt("seed", "int", "Seed; same seed, same texels. Default: the recipe's.").range(0.0, 4294967295.0),
+            Field::opt("tileable", "bool", "Seamless tiling. Default: the recipe's (presets: true)."),
+            Field::opt("object", "string", "Object to give a material using the textures."),
+            Field::opt("material", "string", "Material name (needs object). Default: name."),
+            Field::opt("uv_scale", "number[2]", "UV scale of the texture slots: [4,4] repeats the tile 4 times across the UVs (needs object)."),
+            Field::opt("target", "string", "object (every face) or selection (needs object).")
+                .def("\"object\"")
+                .enums(&["selection", "object"]),
+            Field::opt("faces", "int[]", "Assign to these faces only (needs object)."),
+        ],
+        example: r#"{"op":"generate_texture","preset":"wood","size":1024,"seed":3,"object":"box","uv_scale":[2,2]}"#,
     },
     OpSpec {
         op: "paint_vertex_colors",
@@ -1926,7 +1950,9 @@ fn value_has_type(ty: &str, v: &Value) -> bool {
             .is_some_and(|m| m.values().all(|x| arr(x, Some(3), &num))),
         "number | number[3]" => num(v) || arr(v, Some(3), &num),
         "string | number[3]" => v.is_string() || arr(v, Some(3), &num),
-        "object" | "modifier" | "selector" | "edge_selector" | "modifier keys" => v.is_object(),
+        "object" | "modifier" | "selector" | "edge_selector" | "modifier keys" | "recipe" => {
+            v.is_object()
+        }
         "modifier[]" => arr(v, None, &|x: &Value| x.is_object()),
         _ => true,
     }
@@ -2097,6 +2123,7 @@ mod tests {
             "number[3|4][]" => json!([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0, 1.0]]),
             "object" => json!({}),
             "modifier keys" => json!({"enabled": true}),
+            "recipe" => json!({"size": 8}),
             "joint rotations" => json!({"a": [0.0, 0.0, 30.0]}),
             "selector" => json!({"all": true}),
             "edge_selector" => json!({"edges": "boundary"}),

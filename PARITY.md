@@ -23,7 +23,7 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Textures | PBR texture maps (base colour, metallic-roughness, normal, occlusion, emissive), texture transform, samplers; images embedded or external, round trip keeps image bytes | works |
 | Textures | Vertex colours: paint by faces/vertices/selection, linear and radial gradients, glTF COLOR_0 | works |
 | Textures | Baking: ambient occlusion, normal (high to low), curvature, lightmaps | planned |
-| Textures | Procedural textures: noise, Voronoi, wave, gradient, brick, checker; layered recipes; presets; height to normal / AO / edge wear; seamless | partial (library; command, triplanar and mesh-UV generation planned) |
+| Textures | Procedural textures: noise, Voronoi, wave, gradient, brick, checker; layered recipes; presets; height to normal / AO / edge wear; seamless | partial (library + `generate_texture`; triplanar and mesh-curvature wear planned) |
 | Hair | Hair cards | experimental |
 | Hair | Hair strands (curves) on any mesh, guide + interpolated children | planned |
 | Hair | Grooming: comb, cut, clump, frizz, curl, length | planned |

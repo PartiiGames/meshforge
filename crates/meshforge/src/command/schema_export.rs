@@ -182,6 +182,7 @@ fn type_schema(ty: &str, f: &Field) -> Value {
         "modifier" => json!({"$ref": "#/$defs/modifier"}),
         "modifier[]" => array(json!({"$ref": "#/$defs/modifier"}), None, None),
         "modifier keys" => json!({"type": "object"}),
+        "recipe" => json!({"type": "object"}),
         "joint rotations" => json!({
             "type": "object",
             "additionalProperties": type_schema("number[3]", &plain),
@@ -536,7 +537,7 @@ impl Gbnf {
             }
             "modifier" => "modifier".into(),
             "modifier[]" => "modifier-list".into(),
-            "modifier keys" => "json-object".into(),
+            "modifier keys" | "recipe" => "json-object".into(),
             "joint rotations" => self.add(
                 "joint-rotations".into(),
                 r#""{" ws ( string ws ":" ws number3 ( ws "," ws string ws ":" ws number3 )* )? ws "}""#.into(),

@@ -658,6 +658,8 @@ impl Session {
             Command::LoadFont { .. } => None,
             // Images and vertex colours never add faces.
             Command::LoadImage { .. } | Command::PaintVertexColors { .. } => None,
+            // Images only (a material at most): no faces.
+            Command::GenerateTexture { .. } => None,
             // Skeletons and skin weights never add faces; their work is
             // bounded by `check_weights_work` (rig_cmd.rs) instead.
             Command::CreateSkeleton { .. }

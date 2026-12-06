@@ -626,6 +626,51 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         uri: Option<String>,
     },
+    /// Generates procedural PBR textures (base colour, normal, packed
+    /// occlusion-roughness-metallic) from a preset or a recipe, seeded and
+    /// seamless, as session images; with `object`, also makes a material
+    /// using them and assigns it (like `set_material`).
+    GenerateTexture {
+        /// Image name prefix: images are `<name>_base_color`,
+        /// `<name>_normal`, `<name>_orm` (default: the preset name, or
+        /// `texture`). Reusing a name replaces those images.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// A built-in recipe: wood, stone, brick, metal, fabric, grass,
+        /// dirt, rust, tiles, marble.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preset: Option<String>,
+        /// A recipe object (layers of noise/voronoi/wave/gradient/brick/
+        /// checker patterns, colour ramps, maps); see docs/command-api.md.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recipe: Option<serde_json::Value>,
+        /// Texture side, texels, 1..=4096 (default: the recipe's, 1024 for
+        /// presets).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<u32>,
+        /// Seed (default: the recipe's). Same seed, same texels.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u32>,
+        /// Seamless tiling (default: the recipe's, true for presets).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tileable: Option<bool>,
+        /// Object to give the material (optional).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        object: Option<String>,
+        /// Material name (default: `name`). Needs `object`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        material: Option<String>,
+        /// UV scale of the texture slots, e.g. `[4, 4]` repeats the tile 4
+        /// times across the UVs. Needs `object`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uv_scale: Option<[f32; 2]>,
+        /// `object` (default: every face) or `selection`. Needs `object`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<Target>,
+        /// Assign to these faces only. Needs `object`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+    },
     /// Paints vertex colours (linear RGBA per face corner, exported as glTF
     /// `COLOR_0`): a solid colour or a gradient, on every face, the
     /// selection, given faces or the corners around given vertices.
@@ -1839,6 +1884,7 @@ pub const ALL_OPS: &[&str] = &[
     "create_text",
     "load_font",
     "load_image",
+    "generate_texture",
     "paint_vertex_colors",
     "create_skeleton",
     "auto_weights",
@@ -1909,6 +1955,7 @@ impl Command {
             Command::LoadFont { .. } => "load_font",
             Command::LoadImage { .. } => "load_image",
             Command::PaintVertexColors { .. } => "paint_vertex_colors",
+            Command::GenerateTexture { .. } => "generate_texture",
             Command::CreateSkeleton { .. } => "create_skeleton",
             Command::AutoWeights { .. } => "auto_weights",
             Command::TransferWeights { .. } => "transfer_weights",
@@ -3189,6 +3236,9 @@ pub struct CommandResult {
     /// `paint_vertex_colors`: face corners painted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub painted_corners: Option<usize>,
+    /// `generate_texture`: the maps made.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub texture: Option<super::texgen_cmd::TextureInfo>,
     /// `create_skeleton`, and `auto_weights` with inline joints: the new skeleton.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skeleton: Option<SkeletonInfo>,
@@ -3431,6 +3481,7 @@ pub const FEATURE_GATED_OPS: &[(&str, &str)] = &[
     ("load_font", "ttf"),
     ("auto_weights", "weights"),
     ("transfer_weights", "weights"),
+    ("generate_texture", "texgen"),
 ];
 
 /// Whether each [`FEATURE_GATED_OPS`] entry is compiled in (same order).
@@ -3441,6 +3492,7 @@ const FEATURE_GATED_ON: &[bool] = &[
     cfg!(feature = "ttf"),
     cfg!(feature = "weights"),
     cfg!(feature = "weights"),
+    cfg!(feature = "texgen"),
 ];
 
 /// The cargo feature `op` needs if this build was compiled without it

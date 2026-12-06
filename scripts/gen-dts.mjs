@@ -41,6 +41,8 @@ function tsType(f, indent) {
     case 'int[2][]': return 'Array<[number, number]>';
     case 'number[2][]': return 'Array<[number, number]>';
     case 'number[3][]': return 'Vec3[]';
+    case 'number[3|4]': return 'Vec3 | [number, number, number, number]';
+    case 'number[3|4][]': return 'Array<Vec3 | [number, number, number, number]>';
     case 'number | number[2]': return 'number | [number, number]';
     case 'section[]': return 'Array<{ points?: Array<[number, number]>; y?: number; offset?: Vec3; scale?: number | [number, number]; rotate_deg?: number | Vec3 }>';
     case 'joint[]': return 'Array<{ name: string; parent?: string; head: Vec3; tail?: Vec3 }>';
@@ -53,6 +55,7 @@ function tsType(f, indent) {
     case 'modifier': return 'Modifier';
     case 'modifier[]': return 'Modifier[]';
     case 'modifier keys': return 'ModifierKeys';
+    case 'recipe': return 'Record<string, unknown>';
     case 'selector': return 'Selector';
     case 'edge_selector': return 'EdgeSelector';
     case 'object': return objType(f.fields ?? [], indent);

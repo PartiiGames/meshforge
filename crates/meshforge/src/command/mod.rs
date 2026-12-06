@@ -63,9 +63,12 @@ mod tests_sweep;
 #[cfg(test)]
 mod tests_tags;
 #[cfg(test)]
+mod tests_texgen;
+#[cfg(test)]
 mod tests_text;
 #[cfg(test)]
 mod tests_texture;
+mod texgen_cmd;
 mod text_cmd;
 mod texture_cmd;
 mod types;
@@ -3297,6 +3300,55 @@ impl Session {
                 let args = text_cmd::TextArgs::of(&c).expect("create_text");
                 self.create_text(args, tx)
             }
+            #[cfg(feature = "texgen")]
+            Command::GenerateTexture {
+                name,
+                preset,
+                recipe,
+                size,
+                seed,
+                tileable,
+                object,
+                material,
+                uv_scale,
+                target,
+                faces,
+            } => {
+                let recipe = match recipe {
+                    Some(v) => Some(Box::new(
+                        serde_json::from_value::<crate::texture::Recipe>(v).map_err(|e| {
+                            CommandError::invalid_with(
+                                "recipe",
+                                e.to_string(),
+                                "a recipe object (fields, base_color, roughness, metallic, height, normal, ao, wear)",
+                                "start from a preset, or see generate_texture in docs/command-api.md",
+                            )
+                        })?,
+                    )),
+                    None => None,
+                };
+                self.generate_texture(
+                    tx,
+                    op,
+                    texgen_cmd::GenArgs {
+                        name,
+                        preset,
+                        recipe,
+                        size,
+                        seed,
+                        tileable,
+                        object,
+                        material,
+                        uv_scale,
+                        target,
+                        faces,
+                    },
+                )
+            }
+            #[cfg(not(feature = "texgen"))]
+            Command::GenerateTexture { .. } => {
+                Err(CommandError::unsupported("generate_texture", "texgen"))
+            }
             #[cfg(feature = "ttf")]
             Command::LoadFont { name, data, path } => self.load_font(name, data, path),
             #[cfg(not(feature = "ttf"))]
@@ -3812,6 +3864,7 @@ fn command_object(cmd: &Command) -> Option<&str> {
         Command::Pose {
             object, skeleton, ..
         } => object.as_deref().or(skeleton.as_deref()),
+        Command::GenerateTexture { object, .. } => object.as_deref(),
         Command::AutoWeights { objects, .. } => objects.first().map(|s| s.as_str()),
         Command::CreateSkeleton { name, .. } => Some(name),
         Command::Join { name, objects, .. } => {

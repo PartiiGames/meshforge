@@ -50,6 +50,16 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Added
 
+- **`generate_texture`** command: procedural PBR textures from a
+  `preset` or a `recipe` (`size` up to 4096, `seed`, `tileable`), stored
+  as session images `<name>_base_color`, `<name>_normal`, `<name>_orm`
+  (occlusion-roughness-metallic, one image for both glTF slots) like
+  `load_image` images; with `object` it also creates the material with
+  those maps (factors 1, optional `uv_scale`) and assigns it like
+  `set_material`. Result `texture` `{width, height, seed, tileable,
+  images, ms}`. Builds without `texgen` answer `unsupported_op`; the full
+  wasm build has it.
+
 - **Procedural textures (library, feature `texgen`, on by default).**
   `texture::generate(&Recipe)` makes seeded, deterministic, seamless PBR
   maps: base colour, roughness, metallic, height, normal (glTF

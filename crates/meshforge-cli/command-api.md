@@ -105,6 +105,7 @@ through JSON commands. The same contract works natively
 | `text` | `create_text`: `{glyphs, lines, width, height, drawn, missing, font, bevel, bevel_reduced}` |
 | `font` | `load_font`: `{name, family, glyphs, units_per_em, cap_height_em, bytes, loaded}` |
 | `image` | `load_image`: `{name, mime, width, height, bytes, uri?, loaded}` |
+| `texture` | `generate_texture`: `{width, height, seed, tileable, images: [{name, map, bytes}], ms}` |
 | `painted_corners` | `paint_vertex_colors`: face corners painted |
 | `modifiers` | modifier commands: the stack, per-stage reports, evaluated counts |
 | `query`, `glb_base64`, `glb_bytes` | output of `query` / `export_glb` |
@@ -1789,6 +1790,93 @@ JPEG, WebP or KTX2, or over the size limits; (field `path`) when `path`
 reaches the library instead of the CLI; (field `uri`) for an empty or
 `data:` URI or one without an image extension; (field `name`) for a 257th
 image.
+
+### generate_texture
+
+Procedural PBR textures, made in the session: seeded and deterministic
+(same recipe and seed, same texels on every machine and thread count),
+seamless by default, multithreaded. Give a `preset` (`wood`, `stone`,
+`brick`, `metal`, `fabric`, `grass`, `dirt`, `rust`, `tiles`, `marble`)
+or a `recipe` (below), optionally `size` (1..=4096 texels, presets 1024),
+`seed` and `tileable`. The maps are stored as PNG images like
+`load_image` images (no undo step; at most 256 images, 512 MB in all):
+`<name>_base_color` (sRGB), `<name>_normal` (when the recipe has a
+`normal` map; glTF convention) and `<name>_orm` (R ambient occlusion, G
+roughness, B metallic: one image for glTF's occlusion and
+metallic-roughness maps). `name` defaults to the preset name (else
+`texture`); generating the same name again replaces those images.
+
+With `object`, it also creates or updates the material `material`
+(default: `name`) with those maps and factors 1, and assigns it like
+`set_material` (`target`, `faces`; `uv_scale` `[4,4]` repeats the tile 4
+times across the UVs). The object needs UVs (`uv0`: primitives have them,
+else run `uv_unwrap`); without them the result warns.
+
+```json
+{"op":"generate_texture","preset":"wood","size":256,"seed":3,"object":"box","uv_scale":[2,2]}
+```
+
+```json
+{"op":"generate_texture","name":"tiles","preset":"tiles","size":128}
+```
+
+A **recipe** is a list of named scalar `fields` (each a stack of
+`layers`, bottom first; a field may use earlier fields), then outputs that
+read the fields:
+
+```json
+{"op":"generate_texture","name":"rock","recipe":{"size":256,"seed":7,"fields":[{"name":"cells","layers":[{"pattern":{"type":"voronoi","scale":6,"feature":"edge"},"levels":[0,0.12]}]},{"name":"grit","layers":[{"pattern":{"type":"noise","scale":24,"detail":6}}]},{"name":"h","layers":[{"pattern":{"type":"field","name":"cells"},"power":0.5},{"pattern":{"type":"field","name":"grit"},"blend":"overlay","opacity":0.3}]}],"base_color":[{"field":"grit","ramp":[{"pos":0,"color":"#5d5850"},{"pos":1,"color":"#b0a99c"}]}],"roughness":{"field":"grit","ramp":[[0,0.95],[1,0.75]]},"height":{"field":"h","depth":0.015},"normal":{},"ao":{"radius":0.02}}}
+```
+
+Patterns (`{"type": ..., ...}`; every value about 0..1; `scale` is cells
+across the tile, a number or `[x, y]`, rounded to whole cells when
+tileable; `seed` adds to the recipe seed):
+
+* `noise`: `scale` (4), `basis` `perlin` | `simplex`, `fractal` `fbm` |
+  `multifractal` | `hybrid` | `ridged` | `hetero`, `detail` (octaves
+  1..=16, fractional, 4), `roughness` (0.5), `lacunarity` (2), `offset`
+  (1), `gain` (2), `distortion` (domain warp, 0).
+* `voronoi`: `scale` (5), `randomness` (1), `metric` `euclidean` |
+  `manhattan` | `chebyshev` | `minkowski` (`exponent` 0.5), `feature`
+  `f1` | `f2` | `f2_f1` | `edge` (distance to the cell border) | `cell` (a
+  random value per cell).
+* `wave`: `kind` `bands` | `rings`, `direction` `x` | `y` | `diagonal`,
+  `profile` `sine` | `saw` | `triangle`, `scale` (waves across, 5),
+  `phase`, `distortion` (in waves), `detail`, `detail_scale`,
+  `detail_roughness`.
+* `gradient`: `kind` `linear` | `quadratic` | `easing` | `diagonal` |
+  `spherical` | `quadratic_sphere` | `radial`, `direction`.
+* `brick`: `columns` (4), `rows` (8), `mortar` (fraction of the row
+  height, 0.06), `mortar_smooth`, `offset` (0.5), `offset_frequency` (2),
+  `output` `mask` (1 on bricks) | `mortar` | `value` (random per brick).
+* `checker`: `scale` (8); 1 on even squares.
+* `field` (`name`: an earlier field), `constant` (`value`).
+
+Each layer may remap its pattern (`levels` `[lo, hi]` to 0..1 clamped,
+then `power`, then scalar `ramp` `[[pos, value], ...]`, then `invert`)
+and blends onto the layers below with `blend` `mix` (default) | `add` |
+`subtract` | `multiply` | `screen` | `overlay` | `soft_light` |
+`difference` | `darken` | `lighten`, `opacity` (1) and `mask` (an earlier
+field scaling the opacity per texel).
+
+Outputs: `base_color` is a stack of `{field, ramp: [{pos, color}]}` or
+`{color}` layers (colours `"#rrggbb"` or sRGB `[r,g,b]`; ramps blend in
+linear light) with `blend`, `opacity`, `mask`; `roughness` and `metallic`
+are `{value}` or `{field, ramp?}` (defaults 0.5 and 0); `height`
+`{field, depth}` (depth: relief of height 0..1 as a fraction of the tile
+width, 0.02) drives `normal` `{strength?}`, `ao` `{radius?, strength?,
+directions?, steps?}` (horizon search on the height) and `wear`
+`{amount?, radius?, color?, roughness?, metallic?, mask?}` (edge wear on
+convex parts of the height).
+
+Result: `{"op":"generate_texture","texture":{"width":1024,"height":1024,"seed":3,"tileable":true,"images":[{"name":"wood_base_color","map":"base_color","bytes":912345},{"name":"wood_normal","map":"normal","bytes":1204567},{"name":"wood_orm","map":"orm","bytes":402345}],"ms":180.5},"material":{...},"assigned_faces":6,...}`
+
+Errors: `invalid_argument` (field `preset`) for a missing or unknown
+preset; (field `recipe`) for a bad recipe (the reason names the bad key or
+value); (field `size`) for a side over 4096, more than 2^30 texel-layer
+evaluations, or images over the session's limits; (field `object`) for
+`material`, `uv_scale`, `target` or `faces` without `object`. Builds
+without the `texgen` cargo feature answer `unsupported_op`.
 
 ### create_skeleton / auto_weights / transfer_weights
 
