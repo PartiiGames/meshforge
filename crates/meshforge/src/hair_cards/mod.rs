@@ -99,7 +99,12 @@ impl<'a> StrandsRef<'a> {
 
     fn radius_of(&self, i: usize) -> [f32; 2] {
         match self.radius.get(i) {
-            Some(r) if r[0].is_finite() && r[1].is_finite() => [r[0].max(0.0), r[1].max(0.0)],
+            // Radii past MAX_COORDINATE are clamped (a card width built from
+            // them must stay finite).
+            Some(r) if r[0].is_finite() && r[1].is_finite() => [
+                r[0].clamp(0.0, crate::MAX_COORDINATE),
+                r[1].clamp(0.0, crate::MAX_COORDINATE),
+            ],
             _ => [DEFAULT_RADIUS, 0.0],
         }
     }

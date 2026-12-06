@@ -557,3 +557,51 @@ fn fur_shells_and_fins() {
         assert!(fur::shells(&ball, &bad).is_err());
     }
 }
+
+/// fuzz target `hair_cards`: a finite but huge strand radius (3e38) made
+/// the card width (spread + 2 x radius) infinite.
+#[test]
+fn huge_radius_stays_finite() {
+    let pos = [
+        [0.0f32, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.1, 0.0, 0.0],
+        [0.1, 1.0, 0.0],
+        [0.2, 0.0, 0.0],
+        [0.2, 1.0, 0.1],
+    ];
+    let s = StrandsRef {
+        offsets: &[0, 2, 4, 6],
+        positions: &pos,
+        radius: &[[1.0, 3.1e38], [1250.0, 3.1e38], [3.4e38, 0.0]],
+        root_normals: &[],
+    };
+    let h = cards_from_strands(
+        s,
+        &CardOptions {
+            cards: vec![3, 1],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for lod in &h.lods {
+        assert!(lod
+            .positions
+            .iter()
+            .chain(&lod.normals)
+            .flatten()
+            .all(|c| c.is_finite()));
+        assert!(lod.tangents.iter().flatten().all(|c| c.is_finite()));
+    }
+    let t = bake::bake(
+        s,
+        &[],
+        &h,
+        [2, 2],
+        &bake::BakeOptions {
+            size: [32, 32],
+            ..Default::default()
+        },
+    );
+    assert_eq!(t.alpha.len(), 32 * 32);
+}
