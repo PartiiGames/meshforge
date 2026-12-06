@@ -17,8 +17,13 @@
 //! identical skin data are welded (UV/normal seams become corner attributes),
 //! then the standard builder policy repairs non-manifold parts. Unskinned
 //! meshes are baked into world space; skinned meshes stay in bind space as
-//! the glTF spec prescribes. Morph targets, materials, textures and
-//! animations are not imported.
+//! the glTF spec prescribes. Morph targets and animations are not imported.
+//!
+//! **Materials and textures**: [`read_material_set`] reads the file's PBR
+//! materials (factors, the five texture maps with samplers and
+//! `KHR_texture_transform`, alpha mode, emissive strength) and their images
+//! as the file's own bytes; [`ExportOptions::images`] writes them back, so
+//! a round trip keeps texture bytes identical.
 
 use super::{base64, meshopt};
 use crate::attr::{self, AttrData, AttrDomain};
@@ -32,6 +37,13 @@ use crate::scene::{Object, Scene};
 use crate::skin::{Influence, Skeleton, SkinWeights, MAX_INFLUENCES};
 use serde_json::{json, Map, Value};
 use std::fmt;
+
+mod tex;
+use tex::TexWriter;
+pub use tex::{
+    AlphaMode, Image, Sampler, TextureRef, TextureTransform, FILTER_LINEAR, FILTER_NEAREST,
+    WRAP_CLAMP, WRAP_MIRROR, WRAP_REPEAT,
+};
 
 /// glTF import/export failure.
 #[derive(Clone, Debug, PartialEq)]
@@ -85,6 +97,10 @@ pub struct ExportOptions {
     pub materials: Vec<Material>,
     /// A pose to write as a one-key animation clip (default none).
     pub pose_clip: Option<PoseClip>,
+    /// Texture images, indexed by the materials' [`TextureRef::image`].
+    /// Embedded ones go into the binary buffer (GLB) or the embedded buffer
+    /// (`.gltf`); only images a written material uses are exported.
+    pub images: Vec<Image>,
 }
 
 impl Default for ExportOptions {
@@ -94,6 +110,7 @@ impl Default for ExportOptions {
             normals: ExportNormals::Keep,
             materials: Vec::new(),
             pose_clip: None,
+            images: Vec::new(),
         }
     }
 }
@@ -206,18 +223,41 @@ pub enum ExportNormals {
     Auto(f32),
 }
 
-/// A PBR metallic-roughness material.
+/// A PBR metallic-roughness material, with optional texture maps.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Material {
     /// Material name.
     pub name: String,
     /// Linear RGBA base colour (glTF `baseColorFactor`). Alpha < 1 exports
-    /// with `alphaMode` `BLEND`.
+    /// with `alphaMode` `BLEND` unless [`Material::alpha_mode`] says otherwise.
     pub base_color: [f32; 4],
     /// `metallicFactor`, 0..=1.
     pub metallic: f32,
     /// `roughnessFactor`, 0..=1.
     pub roughness: f32,
+    /// `baseColorTexture` (sRGB colour; multiplied by `base_color`).
+    pub base_color_texture: Option<TextureRef>,
+    /// `metallicRoughnessTexture` (roughness in G, metallic in B).
+    pub metallic_roughness_texture: Option<TextureRef>,
+    /// `normalTexture` (tangent space; [`TextureRef::scale`] is its `scale`).
+    pub normal_texture: Option<TextureRef>,
+    /// `occlusionTexture` (R channel; [`TextureRef::scale`] is its `strength`).
+    pub occlusion_texture: Option<TextureRef>,
+    /// `emissiveTexture` (sRGB; multiplied by `emissive`).
+    pub emissive_texture: Option<TextureRef>,
+    /// Linear `emissiveFactor`.
+    pub emissive: [f32; 3],
+    /// `KHR_materials_emissive_strength` (1 = not written).
+    pub emissive_strength: f32,
+    /// `alphaMode`; `None`: `BLEND` if the base alpha is below 1, else opaque.
+    pub alpha_mode: Option<AlphaMode>,
+    /// `alphaCutoff` for [`AlphaMode::Mask`] (default 0.5).
+    pub alpha_cutoff: f32,
+    /// `doubleSided`.
+    pub double_sided: bool,
+    /// Other material extensions copied verbatim (only ones without
+    /// texture references; import drops the rest and says so).
+    pub extensions: Map<String, Value>,
 }
 
 impl Default for Material {
@@ -227,11 +267,41 @@ impl Default for Material {
             base_color: [1.0; 4],
             metallic: 1.0,
             roughness: 1.0,
+            base_color_texture: None,
+            metallic_roughness_texture: None,
+            normal_texture: None,
+            occlusion_texture: None,
+            emissive_texture: None,
+            emissive: [0.0; 3],
+            emissive_strength: 1.0,
+            alpha_mode: None,
+            alpha_cutoff: 0.5,
+            double_sided: false,
+            extensions: Map::new(),
         }
     }
 }
 
-fn material_json(m: &Material) -> Value {
+impl Material {
+    /// The texture slots, in a fixed order: base colour, metallic-roughness,
+    /// normal, occlusion, emissive.
+    pub fn textures(&self) -> [Option<&TextureRef>; 5] {
+        [
+            self.base_color_texture.as_ref(),
+            self.metallic_roughness_texture.as_ref(),
+            self.normal_texture.as_ref(),
+            self.occlusion_texture.as_ref(),
+            self.emissive_texture.as_ref(),
+        ]
+    }
+}
+
+fn material_json(
+    m: &Material,
+    tw: &mut TexWriter,
+    images: &[Image],
+    bin: &mut dyn FnMut(&[u8]) -> usize,
+) -> Result<Value, GltfError> {
     let mut v = json!({
         "name": m.name,
         "pbrMetallicRoughness": {
@@ -240,11 +310,49 @@ fn material_json(m: &Material) -> Value {
             "roughnessFactor": m.roughness,
         }
     });
-    if m.base_color[3] < 1.0 {
-        v["alphaMode"] = json!("BLEND");
+    if let Some(t) = &m.base_color_texture {
+        v["pbrMetallicRoughness"]["baseColorTexture"] = tw.info(t, None, images, bin)?;
     }
-    v
+    if let Some(t) = &m.metallic_roughness_texture {
+        v["pbrMetallicRoughness"]["metallicRoughnessTexture"] = tw.info(t, None, images, bin)?;
+    }
+    if let Some(t) = &m.normal_texture {
+        v["normalTexture"] = tw.info(t, Some("scale"), images, bin)?;
+    }
+    if let Some(t) = &m.occlusion_texture {
+        v["occlusionTexture"] = tw.info(t, Some("strength"), images, bin)?;
+    }
+    if let Some(t) = &m.emissive_texture {
+        v["emissiveTexture"] = tw.info(t, None, images, bin)?;
+    }
+    if m.emissive != [0.0; 3] {
+        v["emissiveFactor"] = json!(m.emissive.to_vec());
+    }
+    match m.alpha_mode {
+        None if m.base_color[3] < 1.0 => v["alphaMode"] = json!("BLEND"),
+        None | Some(AlphaMode::Opaque) => {}
+        Some(a) => v["alphaMode"] = a.json(),
+    }
+    if m.alpha_mode == Some(AlphaMode::Mask) && m.alpha_cutoff != 0.5 {
+        v["alphaCutoff"] = json!(m.alpha_cutoff);
+    }
+    if m.double_sided {
+        v["doubleSided"] = json!(true);
+    }
+    let mut ext = m.extensions.clone();
+    if m.emissive_strength != 1.0 {
+        ext.insert(
+            EMISSIVE_STRENGTH.into(),
+            json!({ "emissiveStrength": m.emissive_strength }),
+        );
+    }
+    if !ext.is_empty() {
+        v["extensions"] = Value::Object(ext);
+    }
+    Ok(v)
 }
+
+const EMISSIVE_STRENGTH: &str = "KHR_materials_emissive_strength";
 
 /// Size of what was exported.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -770,12 +878,38 @@ fn build_document(
     }
     if max_material > 0 {
         // Indices without a material in the options get a placeholder so they stay valid.
-        doc["materials"] = json!((0..max_material)
-            .map(|k| match opts.materials.get(k as usize) {
-                Some(m) => material_json(m),
+        let mut tw = TexWriter::new(opts.images.len());
+        let mut put = |b: &[u8]| bin.view(b, None);
+        let mut mats = Vec::with_capacity(max_material as usize);
+        for k in 0..max_material {
+            mats.push(match opts.materials.get(k as usize) {
+                Some(m) => material_json(m, &mut tw, &opts.images, &mut put)?,
                 None => json!({ "name": format!("material{k}") }),
-            })
-            .collect::<Vec<_>>());
+            });
+        }
+        let mut used: Vec<&str> = tw.used.clone();
+        let required: Vec<&str> = tw.required.clone();
+        for m in opts.materials.iter().take(max_material as usize) {
+            if m.emissive_strength != 1.0 && !used.contains(&EMISSIVE_STRENGTH) {
+                used.push(EMISSIVE_STRENGTH);
+            }
+            for k in m.extensions.keys() {
+                if !used.contains(&k.as_str()) {
+                    used.push(k);
+                }
+            }
+        }
+        doc["materials"] = json!(mats);
+        tw.finish(&mut doc, &opts.images);
+        if !used.is_empty() {
+            used.sort_unstable();
+            doc["extensionsUsed"] = json!(used);
+        }
+        if !required.is_empty() {
+            let mut r = required;
+            r.sort_unstable();
+            doc["extensionsRequired"] = json!(r);
+        }
     }
     if !bin.accessors.is_empty() {
         doc["accessors"] = json!(bin.accessors);
@@ -903,14 +1037,80 @@ pub fn estimate_triangles(bytes: &[u8]) -> Result<u64, GltfError> {
         .fold(0u64, u64::saturating_add))
 }
 
-/// Reads the file's materials (name, base colour factor, metallic and
-/// roughness factors), in glTF order, so material indices on imported faces
-/// (the face `material` layer) can be resolved. Textures are ignored.
+/// Reads the file's materials (factors, texture references, alpha mode,
+/// emissive, texture-free extensions), in glTF order, so material indices
+/// on imported faces (the face `material` layer) can be resolved. Texture
+/// references index the file's images (see [`read_material_set`]).
 pub fn read_materials(bytes: &[u8]) -> Result<Vec<Material>, GltfError> {
     let (json_bytes, _) = split_container(bytes)?;
     let doc: Value =
         serde_json::from_slice(json_bytes).map_err(|e| GltfError::Json(e.to_string()))?;
-    Ok(arr(&doc, "materials")
+    Ok(parse_materials(&doc, &mut Vec::new()))
+}
+
+/// A file's materials with the images their textures use.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MaterialSet {
+    /// Materials in glTF order; [`TextureRef::image`] indexes `images`.
+    pub materials: Vec<Material>,
+    /// The file's images in glTF order (embedded bytes kept as they are;
+    /// external URIs the resolver could not read stay URIs).
+    pub images: Vec<Image>,
+    /// What was dropped (unsupported material extensions, unreadable
+    /// textures).
+    pub warnings: Vec<String>,
+}
+
+/// Reads materials and images. `resolver` provides external buffer and
+/// image URIs (without it, external images stay URIs and images in
+/// external buffers are an error).
+pub fn read_material_set(
+    bytes: &[u8],
+    resolver: Option<Resolver<'_>>,
+) -> Result<MaterialSet, GltfError> {
+    let (json_bytes, glb_bin) = split_container(bytes)?;
+    let doc: Value =
+        serde_json::from_slice(json_bytes).map_err(|e| GltfError::Json(e.to_string()))?;
+    let mut warnings = Vec::new();
+    let materials = parse_materials(&doc, &mut warnings);
+    let images_json = arr(&doc, "images");
+    let mut images = Vec::with_capacity(images_json.len());
+    if !images_json.is_empty() {
+        let ctx = Ctx::new(&doc, glb_bin, resolver)?;
+        let view = |i: usize| ctx.view_bytes(i).map(<[u8]>::to_vec);
+        for (i, img) in images_json.iter().enumerate() {
+            images.push(tex::read_image(i, img, &view, resolver)?);
+        }
+    }
+    // Texture references to images that do not exist are dropped.
+    let n = images.len();
+    let mut materials = materials;
+    for m in &mut materials {
+        for slot in [
+            &mut m.base_color_texture,
+            &mut m.metallic_roughness_texture,
+            &mut m.normal_texture,
+            &mut m.occlusion_texture,
+            &mut m.emissive_texture,
+        ] {
+            if slot.is_some_and(|t| t.image >= n) {
+                warnings.push(format!(
+                    "material '{}': a texture refers to a missing image; dropped",
+                    m.name
+                ));
+                *slot = None;
+            }
+        }
+    }
+    Ok(MaterialSet {
+        materials,
+        images,
+        warnings,
+    })
+}
+
+fn parse_materials(doc: &Value, warnings: &mut Vec<String>) -> Vec<Material> {
+    arr(doc, "materials")
         .iter()
         .enumerate()
         .map(|(i, m)| {
@@ -929,17 +1129,67 @@ pub fn read_materials(bytes: &[u8]) -> Result<Vec<Material>, GltfError> {
                     base_color[k] = x.as_f64().unwrap_or(1.0) as f32;
                 }
             }
+            let mut emissive = [0.0f32; 3];
+            if let Some(c) = m.get("emissiveFactor").and_then(Value::as_array) {
+                for (k, x) in c.iter().take(3).enumerate() {
+                    emissive[k] = x.as_f64().unwrap_or(0.0) as f32;
+                }
+            }
+            let name = m
+                .get("name")
+                .and_then(Value::as_str)
+                .map_or_else(|| format!("material{i}"), str::to_string);
+            let tex =
+                |v: Option<&Value>, key: Option<&str>| v.and_then(|v| tex::read_info(doc, v, key));
+            let mut extensions = Map::new();
+            let mut emissive_strength = 1.0;
+            if let Some(ext) = m.get("extensions").and_then(Value::as_object) {
+                for (k, v) in ext {
+                    if k == EMISSIVE_STRENGTH {
+                        emissive_strength = v
+                            .get("emissiveStrength")
+                            .and_then(Value::as_f64)
+                            .map_or(1.0, |x| x as f32);
+                    } else if tex::has_texture_ref(v) {
+                        warnings.push(format!(
+                            "material '{name}': extension {k} uses textures and is not kept"
+                        ));
+                    } else {
+                        extensions.insert(k.clone(), v.clone());
+                    }
+                }
+            }
             Material {
-                name: m
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .map_or_else(|| format!("material{i}"), str::to_string),
                 base_color,
                 metallic: f("metallicFactor", 1.0),
                 roughness: f("roughnessFactor", 1.0),
+                base_color_texture: tex(pbr.and_then(|p| p.get("baseColorTexture")), None),
+                metallic_roughness_texture: tex(
+                    pbr.and_then(|p| p.get("metallicRoughnessTexture")),
+                    None,
+                ),
+                normal_texture: tex(m.get("normalTexture"), Some("scale")),
+                occlusion_texture: tex(m.get("occlusionTexture"), Some("strength")),
+                emissive_texture: tex(m.get("emissiveTexture"), None),
+                emissive,
+                emissive_strength,
+                alpha_mode: m
+                    .get("alphaMode")
+                    .and_then(Value::as_str)
+                    .and_then(AlphaMode::parse),
+                alpha_cutoff: m
+                    .get("alphaCutoff")
+                    .and_then(Value::as_f64)
+                    .map_or(0.5, |x| x as f32),
+                double_sided: m
+                    .get("doubleSided")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                extensions,
+                name,
             }
         })
-        .collect())
+        .collect()
 }
 
 fn split_container(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>), GltfError> {
@@ -1148,6 +1398,25 @@ impl<'a> Ctx<'a> {
         };
         let _ = cell.set(data);
         Ok(cell.get().expect("just set"))
+    }
+
+    /// A plain bufferView's bytes without a copy (images); compressed
+    /// views go through [`Ctx::view`].
+    fn view_bytes(&self, i: usize) -> Result<&[u8], GltfError> {
+        let v = arr(self.doc, "bufferViews")
+            .get(i)
+            .ok_or_else(|| GltfError::Invalid(format!("bufferView {i} does not exist")))?;
+        if v.get("extensions").is_some() {
+            return self.view(i);
+        }
+        let buf = self.buffer(
+            get_usize(v, "buffer").ok_or_else(|| GltfError::Invalid("bufferView.buffer".into()))?,
+        )?;
+        let off = get_usize(v, "byteOffset").unwrap_or(0);
+        let len = get_usize(v, "byteLength")
+            .ok_or_else(|| GltfError::Invalid("bufferView.byteLength".into()))?;
+        buf.get(off..off.saturating_add(len))
+            .ok_or_else(|| GltfError::Invalid(format!("bufferView {i} outside its buffer")))
     }
 
     /// Reads an accessor as f32 components (normalised integers mapped to
@@ -2169,12 +2438,14 @@ mod tests {
                             base_color: [0.5, 0.3, 0.1, 1.0],
                             metallic: 0.0,
                             roughness: 0.8,
+                            ..Default::default()
                         },
                         Material {
                             name: "glass".into(),
                             base_color: [0.8, 0.9, 1.0, 0.4],
                             metallic: 0.0,
                             roughness: 0.1,
+                            ..Default::default()
                         },
                     ],
                     ..Default::default()
