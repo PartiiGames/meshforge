@@ -692,6 +692,8 @@ impl Session {
                         .hint("bisect a smaller mesh (decimate first), or clear one side"),
                 )
             }
+            // Dissolving only merges faces.
+            Command::Dissolve { .. } | Command::LimitedDissolve { .. } => None,
             Command::Bridge {
                 object,
                 loops,

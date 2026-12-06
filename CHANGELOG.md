@@ -76,6 +76,14 @@ For game code written against rc.1, the short upgrade guide is
   `n/2 - span` edges), like Blender's Grid Fill. Bench rows
   `fill_ngon_open_sphere`, `fill_beauty_open_sphere`,
   `grid_fill_open_sphere` (input generator `uv_sphere_cut`).
+- **`dissolve`** (command, `ops::dissolve_faces` / `dissolve_edges` /
+  `dissolve_verts`): merge connected faces into one face over their
+  outline, merge the faces on both sides of edges, or remove vertices
+  (fans merge; two-edge vertices leave their faces' outlines); UVs stay on
+  their corners. **`limited_dissolve`** (command, `ops::limited_dissolve`):
+  merge faces flat to within an angle and drop straight two-edge vertices.
+  Bench rows `dissolve_faces_grid`, `dissolve_edges_grid`,
+  `dissolve_verts_grid`, `limited_dissolve_cube`.
 - `io::stl::export_stl_to(meshes, z_up, writer)` streams a binary STL to any
   `Write` (the CLI writes `.stl` this way); `stl_triangles` /
   `stl_triangles_checked` count the records first; `import_stl_owned(Vec<u8>)`

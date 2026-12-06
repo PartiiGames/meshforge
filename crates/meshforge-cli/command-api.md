@@ -2192,6 +2192,54 @@ Errors: `invalid_argument` for an odd loop, fewer than 4 vertices, or a
 `span` of 0 or at least half the loop, and for `loop_vertex` (not on an
 open loop, or missing while the object has several loops).
 
+### dissolve
+
+Removes edges or vertices and merges the faces around them, like
+Blender's Dissolve Faces / Edges / Vertices. Give one of:
+
+* `faces` (default: the face selection): every connected group of them
+  becomes one face over the group's outline; inner vertices go.
+* `edges` (vertex-id pairs): the faces on both sides of each edge merge.
+* `vertices` (default when the selection is vertices): the faces around
+  each vertex merge into one face without it; a vertex with only two
+  edges is taken out of its faces' outlines instead (its edges join).
+
+UVs stay on their corners; merged faces keep the first face's material
+and are selected. A group whose outline is not a single loop (a ring
+around a hole) and boundary vertices are left as they were, with a
+warning.
+
+```json
+[
+  {"op":"create_primitive","kind":"grid","name":"floor","nx":4,"ny":4,"size_x":4,"size_y":4},
+  {"op":"dissolve","object":"floor","faces":[5,6,9,10]}
+]
+```
+
+```json
+{"op":"dissolve","object":"floor","vertices":[0]}
+```
+
+Errors: `invalid_argument` for more than one of faces, edges, vertices
+or an empty list; `edge_not_found` for a pair that is not an edge.
+
+### limited_dissolve
+
+Merges neighbouring faces that are flat to within `angle_deg` (default 5)
+and removes two-edge vertices that lie within that angle of a straight
+line, like Blender's Limited Dissolve: a subdivided box becomes a box of
+6 faces again, flat areas of scans and boolean results become single
+faces.
+
+```json
+[
+  {"op":"create_primitive","kind":"grid","name":"slab","nx":8,"ny":8,"size_x":2,"size_y":2},
+  {"op":"limited_dissolve","object":"slab","angle_deg":5}
+]
+```
+
+Errors: `invalid_argument` for an `angle_deg` outside 0..=180.
+
 ## Batches
 
 ```json

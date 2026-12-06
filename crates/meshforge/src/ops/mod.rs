@@ -17,6 +17,7 @@
 //! | [`recompute_normals`] | writes the vertex `normal` layer |
 //! | [`fill_holes`], [`grid_fill`] | in place; new faces (and grid vertices) are appended |
 //! | [`inset_faces`] | in place; existing handles stay valid |
+//! | [`dissolve_faces`], [`dissolve_edges`], [`dissolve_verts`], [`limited_dissolve`] | in place; merged faces are appended, removed elements tombstoned |
 //! | [`displace`] | moves vertices only |
 //! | [`knife_project`] | in place; existing handles stay valid |
 //! | [`join_meshes`] | builds a new mesh (part ids follow each other) |
@@ -43,6 +44,7 @@ mod corner_normals;
 #[cfg(feature = "decimate")]
 pub mod decimate;
 mod displace;
+mod dissolve;
 mod extrude;
 mod fill;
 mod fill_loops;
@@ -89,6 +91,9 @@ pub use bridge::{
 pub use corner_normals::{corner_normals, NormalMode};
 #[cfg(feature = "decimate")]
 pub use decimate::{decimate, DecimateError, DecimateOptions, DecimateResult, DecimateTarget};
+pub use dissolve::{
+    dissolve_edges, dissolve_faces, dissolve_verts, limited_dissolve, DissolveResult,
+};
 pub use displace::{displace, fbm3, noise3, NoiseParams};
 pub use fill::{fill_holes, grid_fill, FillError, FillResult};
 pub use extrude::{extrude_faces, ExtrudeResult};

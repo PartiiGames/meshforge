@@ -1166,6 +1166,26 @@ pub const OPS: &[OpSpec] = &[
         ],
         example: r#"{"op":"grid_fill","object":"pot","span":4}"#,
     },
+    OpSpec {
+        op: "dissolve",
+        summary: "Removes edges or vertices and merges the faces around them (Blender's Dissolve): faces (default: the face selection) merge each connected group into one face over its outline; edges merge the faces on both sides; vertices merge each vertex's faces without it (a vertex with two edges is taken out of its faces' outlines). Selects the merged faces.",
+        fields: &[
+            OBJECT,
+            Field::opt("faces", "int[]", "Face ids; default: the face selection. Give one of faces, edges, vertices."),
+            Field::opt("edges", "int[2][]", "Edges as vertex-id pairs."),
+            Field::opt("vertices", "int[]", "Vertex ids (default when the selection is vertices)."),
+        ],
+        example: r#"{"op":"dissolve","object":"floor","faces":[0,1,2,3]}"#,
+    },
+    OpSpec {
+        op: "limited_dissolve",
+        summary: "Merges neighbouring faces that are flat to within angle_deg and removes straight two-edge vertices (Blender's Limited Dissolve): cleans up flat areas of scans, booleans and subdivided boxes.",
+        fields: &[
+            OBJECT,
+            Field::opt("angle_deg", "number", "Faces meeting at less than this merge; vertices within it of a straight line go.").def("5").range(0.0, 180.0),
+        ],
+        example: r#"{"op":"limited_dissolve","object":"rock","angle_deg":5}"#,
+    },
 ];
 
 /// One key of the `select` selector.

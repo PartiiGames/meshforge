@@ -1295,6 +1295,28 @@ declare module "meshforge" {
     /** Shifts where the first side starts, in vertices. Default 0. */
     offset?: number;
   }
+  /** Removes edges or vertices and merges the faces around them (Blender's Dissolve): faces (default: the face selection) merge each connected group into one face over its outline; edges merge the faces on both sides; vertices merge each vertex's faces without it (a vertex with two edges is taken out of its faces' outlines). Selects the merged faces.
+   *  @example {"faces":[0,1,2,3],"object":"floor","op":"dissolve"} */
+  export interface DissolveCommand {
+    op: "dissolve";
+    /** Object name. */
+    object: string;
+    /** Face ids; default: the face selection. Give one of faces, edges, vertices. */
+    faces?: number[];
+    /** Edges as vertex-id pairs. */
+    edges?: Array<[number, number]>;
+    /** Vertex ids (default when the selection is vertices). */
+    vertices?: number[];
+  }
+  /** Merges neighbouring faces that are flat to within angle_deg and removes straight two-edge vertices (Blender's Limited Dissolve): cleans up flat areas of scans, booleans and subdivided boxes.
+   *  @example {"angle_deg":5,"object":"rock","op":"limited_dissolve"} */
+  export interface LimitedDissolveCommand {
+    op: "limited_dissolve";
+    /** Object name. */
+    object: string;
+    /** Faces meeting at less than this merge; vertices within it of a straight line go. Default 5. Range >= 0, <= 180. */
+    angle_deg?: number;
+  }
   /** Any command (the "op" field picks the variant). */
   export type Command =
     | CreatePrimitiveCommand
@@ -1362,7 +1384,9 @@ declare module "meshforge" {
     | KnifeCommand
     | BridgeCommand
     | FillCommand
-    | GridFillCommand;
+    | GridFillCommand
+    | DissolveCommand
+    | LimitedDissolveCommand;
   /** Every op name. */
   export type OpName = Command['op'];
   /** Catmull-Clark subdivision. */

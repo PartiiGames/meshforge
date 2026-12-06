@@ -75,9 +75,13 @@ fuzz_target!(|data: &[u8]| {
             match b.u8() % 3 {
                 0 => {
                     let (tri, beauty) = (b.bool(), b.bool());
-                    let r = fill_holes(&mut m, &loops, tri, beauty).expect("boundary loops");
                     let n: usize = loops.iter().map(|&h| m.loop_halfedges(h).count()).sum();
-                    assert!(r.faces.len() <= n, "{what}: fill made too many faces");
+                    let r = fill_holes(&mut m, &loops, tri, beauty).expect("boundary loops");
+                    // Triangles over n loop vertices with h holes: n + 2h - 2.
+                    assert!(
+                        r.faces.len() <= n + 2 * loops.len(),
+                        "{what}: fill made too many faces"
+                    );
                 }
                 1 => {
                     let span = if b.bool() { None } else { Some(1 + b.below(8)) };

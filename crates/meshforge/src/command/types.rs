@@ -1247,6 +1247,30 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         offset: Option<u32>,
     },
+    /// Removes faces' shared edges, edges or vertices, merging the faces
+    /// around them (Blender's Dissolve Faces / Edges / Vertices).
+    Dissolve {
+        /// Object name.
+        object: String,
+        /// Face ids: each connected group becomes one face.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Edges as vertex-id pairs: the faces on both sides merge.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edges: Option<Vec<[u32; 2]>>,
+        /// Vertex ids: the faces around each merge without it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertices: Option<Vec<u32>>,
+    },
+    /// Merges faces that meet at less than an angle and removes straight
+    /// two-edge vertices (Blender's Limited Dissolve).
+    LimitedDissolve {
+        /// Object name.
+        object: String,
+        /// Angle limit in degrees (default 5).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle_deg: Option<f32>,
+    },
 }
 
 /// How `fill` closes a loop.
@@ -1868,6 +1892,8 @@ pub const ALL_OPS: &[&str] = &[
     "bridge",
     "fill",
     "grid_fill",
+    "dissolve",
+    "limited_dissolve",
 ];
 
 impl Command {
@@ -1940,6 +1966,8 @@ impl Command {
             Command::Bridge { .. } => "bridge",
             Command::Fill { .. } => "fill",
             Command::GridFill { .. } => "grid_fill",
+            Command::Dissolve { .. } => "dissolve",
+            Command::LimitedDissolve { .. } => "limited_dissolve",
         }
     }
 }

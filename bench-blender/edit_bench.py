@@ -175,6 +175,87 @@ class GridFill(_BoundaryOp):
             raise RuntimeError("fill_grid returned %r" % (r,))
 
 
+def grid_sets(case):
+    """Element sets of the dissolve cases on `grid` inputs (ids as both
+    benches number them: face j*n+i, vertex j*(n+1)+i)."""
+    n = int(case["input"]["params"]["n"])
+    p = case.get("op_params", {})
+    lo, hi = int(p.get("lo", 0)), int(p.get("hi", n))
+    rule = p["rule"]
+    if rule == "face_block":
+        return "faces", [j * n + i for j in range(lo, hi) for i in range(lo, hi)]
+    if rule == "vertical_edges_in_block":
+        # Edge (i, j)-(i, j+1) for lo < i < hi, lo <= j < hi.
+        return "edges", [(j * (n + 1) + i, (j + 1) * (n + 1) + i)
+                         for j in range(lo, hi) for i in range(lo + 1, hi)]
+    if rule == "verts_every":
+        k = int(p["every"])
+        return "verts", [j * (n + 1) + i for j in range(k, n, k) for i in range(k, n, k)]
+    raise ValueError("unknown rule %r" % rule)
+
+
+class _GridSelOp(_EditModeOp):
+    """Selects one element set by id (untimed), then times the operator."""
+
+    def __init__(self, base, case):
+        super().__init__(base, case)
+        self.kind, self.ids = grid_sets(case)
+
+    def prepare(self, i):
+        self.obj = bb.new_object(self.case["name"], self.base.copy())
+        bpy.ops.object.mode_set(mode="EDIT")
+        mode = {"faces": "FACE", "edges": "EDGE", "verts": "VERT"}[self.kind]
+        bpy.ops.mesh.select_mode(type=mode)
+        bpy.ops.mesh.select_all(action="DESELECT")
+        bm = bmesh.from_edit_mesh(self.obj.data)
+        if self.kind == "faces":
+            bm.faces.ensure_lookup_table()
+            for k in self.ids:
+                bm.faces[k].select_set(True)
+        elif self.kind == "verts":
+            bm.verts.ensure_lookup_table()
+            for k in self.ids:
+                bm.verts[k].select_set(True)
+        else:
+            bm.verts.ensure_lookup_table()
+            want = set((min(a, b), max(a, b)) for a, b in self.ids)
+            for e in bm.edges:
+                a, b = e.verts[0].index, e.verts[1].index
+                if (min(a, b), max(a, b)) in want:
+                    e.select_set(True)
+        bm.select_flush_mode()
+        bmesh.update_edit_mesh(self.obj.data)
+
+
+class DissolveFaces(_GridSelOp):
+    impl = "bpy.ops.mesh.dissolve_faces (use_verts off)"
+
+    def run(self):
+        bpy.ops.mesh.dissolve_faces(use_verts=False)
+
+
+class DissolveEdges(_GridSelOp):
+    impl = "bpy.ops.mesh.dissolve_edges (use_verts off, use_face_split off)"
+
+    def run(self):
+        bpy.ops.mesh.dissolve_edges(use_verts=False, use_face_split=False)
+
+
+class DissolveVerts(_GridSelOp):
+    impl = "bpy.ops.mesh.dissolve_verts (use_face_split off, use_boundary_tear off)"
+
+    def run(self):
+        bpy.ops.mesh.dissolve_verts(use_face_split=False, use_boundary_tear=False)
+
+
+class LimitedDissolve(_EditModeOp):
+    impl = "bpy.ops.mesh.dissolve_limited (all selected, delimit NORMAL)"
+
+    def run(self):
+        bpy.ops.mesh.dissolve_limited(angle_limit=math.radians(float(self.p.get("angle_deg", 5.0))),
+                                      use_dissolve_boundaries=False, delimit={"NORMAL"})
+
+
 OPS = {
     "bisect": {"default": Bisect},
     "knife_line": {"default": KnifeLine},
@@ -182,4 +263,8 @@ OPS = {
     "fill": {"default": FillTriangles, "ngon": FillNgon},
     "fill_ngon": {"default": FillNgon},
     "grid_fill": {"default": GridFill},
+    "dissolve_faces": {"default": DissolveFaces},
+    "dissolve_edges": {"default": DissolveEdges},
+    "dissolve_verts": {"default": DissolveVerts},
+    "limited_dissolve": {"default": LimitedDissolve},
 }

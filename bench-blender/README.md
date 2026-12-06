@@ -185,7 +185,7 @@ Ten cases cover the ops added for 0.3.0 (`"phase": "0.3.0"` in `cases.json`). Sh
 | `stl_export` | UV sphere 512 x 256 (131,072 faces) | `io::stl::export_stl_to` streamed into the file (binary, axes unchanged; same bytes as `export_stl`) | `bpy.ops.wm.stl_export` (binary, all objects, forward Y / up Z, i.e. no conversion, scale 1) | both files go to the mesh dir and are read back by bench-quality's own reader |
 | `stl_import` | the same sphere, fan-triangulated (261,120 triangles), written untimed as one binary STL (fixed header, zero facet normals) | read + `io::stl::import_stl_owned` (frees the file before the mesh build; same result as `import_stl`), exact weld | `bpy.ops.wm.stl_import` (no facet normals, no axis change, scale 1) | both sides build the file with their own code and record its sha256; bench-quality checks the two are equal |
 
-## Mesh editing (parity track): bisect, knife, bridge, fill, grid fill
+## Mesh editing (parity track): bisect, knife, bridge, fill, grid fill, dissolve
 
 Cases with `"phase": "parity-edit"` in `cases.json`. The Blender side is `bench-blender/edit_bench.py` (imported by `blender_bench.py`); ours is `crates/meshforge-bench/src/edit.rs`. Blender's edit-mode operators run on a fresh object per repeat with edit mode entered and everything selected untimed; only the operator call is timed (leaving edit mode, which writes the mesh back, is not). Quality: the generic check (Hausdorff and normals of ours vs Blender's result, closed/boundary/non-manifold edge counts, volume when both are closed) plus the output counts.
 
@@ -198,6 +198,11 @@ Cases with `"phase": "parity-edit"` in `cases.json`. The Blender side is `bench-
 | `fill_ngon_open_sphere` | `uv_sphere_cut` 512 x 256 without face rows 0..31 (one flat 512-vertex hole) | `ops::fill_holes`, n-gon (loop search timed) | `bpy.ops.mesh.edge_face_add` (Make Face) on the selected boundary | one n-gon each |
 | `fill_beauty_open_sphere` | the same | `ops::fill_holes`, triangles, beauty | `bpy.ops.mesh.fill(use_beauty=True)` | 510 triangles each over the same flat loop |
 | `grid_fill_open_sphere` | the same | `ops::grid_fill`, span 128 | `bpy.ops.mesh.fill_grid(span=128, offset=0, use_interp_simple=False)` | 128 x 128 quads each; the loop is flat, so both grids lie in its plane |
+
+| `dissolve_faces_grid` | grid n = 512 | `ops::dissolve_faces` on the 256 x 256 face block (face `j*512+i`, 128 <= i, j < 384) | `bpy.ops.mesh.dissolve_faces(use_verts=False)`, the same faces selected untimed | one face each |
+| `dissolve_edges_grid` | grid n = 512 | `ops::dissolve_edges` on the vertical edges inside that block (looked up inside the timed call) | `bpy.ops.mesh.dissolve_edges(use_verts=False, use_face_split=False)` | each face row of the block becomes one face; two-edge vertices kept on both sides |
+| `dissolve_verts_grid` | grid n = 512 | `ops::dissolve_verts` on every inner vertex with i, j multiples of 3 | `bpy.ops.mesh.dissolve_verts(use_face_split=False, use_boundary_tear=False)` | the fans do not touch: four quads become one octagon per vertex |
+| `limited_dissolve_cube` | cube n = 64 | `ops::limited_dissolve`, 5 degrees | `bpy.ops.mesh.dissolve_limited(angle_limit=5°, delimit NORMAL)` on everything | 8 vertices, 12 edges, 6 faces each |
 
 `uv_sphere_cut {segments, rings, radius, drop_rows}` is `uv_sphere` with whole face rows dropped (row 0 the north fan, row k the quads between rings k and k+1, row rings-1 the south fan), then the unused vertices removed keeping the order of the rest; `gen_uv_sphere_cut` in `edit_bench.py` and `edit.rs` build it the same way.
 

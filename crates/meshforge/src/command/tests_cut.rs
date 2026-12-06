@@ -222,3 +222,46 @@ fn bridge_fill_grid_fill_through_commands() {
     let e = err(&mut s, json!({"op":"bridge","object":"b"}));
     assert_eq!(e["field"], "loops");
 }
+
+#[test]
+fn dissolve_and_limited_dissolve_through_commands() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"grid","name":"g","nx":4,"ny":4,"size_x":4,"size_y":4}),
+    );
+    let r = ok(
+        &mut s,
+        full(json!({"op":"dissolve","object":"g","faces":[5,6,9,10]})),
+    );
+    assert_eq!(r["selection"]["count"], 1, "{r}");
+    assert_eq!(r["counts"]["faces"], 13, "{r}");
+    let e = err(
+        &mut s,
+        json!({"op":"dissolve","object":"g","faces":[0],"vertices":[0]}),
+    );
+    assert_eq!(e["code"], "invalid_argument");
+    let e = err(
+        &mut s,
+        json!({"op":"dissolve","object":"g","edges":[[0,24]]}),
+    );
+    assert_eq!(e["code"], "edge_not_found");
+    let r = ok(
+        &mut s,
+        json!({"op":"dissolve","object":"g","edges":[[1,6]]}),
+    );
+    assert!(r["warnings"].as_array().is_none_or(|w| w.is_empty()), "{r}");
+    let r = ok(&mut s, full(json!({"op":"limited_dissolve","object":"g"})));
+    assert_eq!(
+        r["counts"],
+        json!({"vertices":4,"edges":4,"faces":1}),
+        "{r}"
+    );
+    let e = err(
+        &mut s,
+        json!({"op":"limited_dissolve","object":"g","angle_deg":200}),
+    );
+    assert_eq!(e["field"], "angle_deg");
+    ok(&mut s, json!({"op":"undo","steps":2}));
+    assert_eq!(query(&mut s, "g")["counts"]["faces"], 13);
+}

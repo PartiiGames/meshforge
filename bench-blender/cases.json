@@ -433,6 +433,46 @@
       "expect": { "verts": 130818, "edges": 261888, "faces": 131072 }
     },
     {
+      "name": "dissolve_faces_grid",
+      "status": "active",
+      "phase": "parity-edit",
+      "input": { "generator": "grid", "params": { "n": 512, "size": 2.0, "center": [0.0, 0.0, 0.0] } },
+      "op": "dissolve_faces",
+      "op_params": { "rule": "face_block", "lo": 128, "hi": 384 },
+      "quality": { "note": "the 256 x 256 face block (face j*512+i, 128 <= i, j < 384) becomes one face" },
+      "expect": { "verts": 198144, "edges": 394752, "faces": 196609 }
+    },
+    {
+      "name": "dissolve_edges_grid",
+      "status": "active",
+      "phase": "parity-edit",
+      "input": { "generator": "grid", "params": { "n": 512, "size": 2.0, "center": [0.0, 0.0, 0.0] } },
+      "op": "dissolve_edges",
+      "op_params": { "rule": "vertical_edges_in_block", "lo": 128, "hi": 384 },
+      "quality": { "note": "the vertical edges inside the block go: each of its 256 face rows becomes one face (two-edge vertices kept, Blender's use_verts off)" },
+      "expect": { "verts": 263169, "edges": 460032, "faces": 196864 }
+    },
+    {
+      "name": "dissolve_verts_grid",
+      "status": "active",
+      "phase": "parity-edit",
+      "input": { "generator": "grid", "params": { "n": 512, "size": 2.0, "center": [0.0, 0.0, 0.0] } },
+      "op": "dissolve_verts",
+      "op_params": { "rule": "verts_every", "every": 3 },
+      "quality": { "note": "every inner vertex with i and j multiples of 3 goes; its four quads become one octagon (the fans do not touch)" },
+      "expect": { "verts": 234269, "edges": 409712, "faces": 175444 }
+    },
+    {
+      "name": "limited_dissolve_cube",
+      "status": "active",
+      "phase": "parity-edit",
+      "input": { "generator": "cube", "params": { "n": 64, "size": 2.0 } },
+      "op": "limited_dissolve",
+      "op_params": { "angle_deg": 5.0 },
+      "quality": { "note": "a cube of 64 x 64 quads per side back to 6 faces and 8 vertices" },
+      "expect": { "verts": 8, "edges": 12, "faces": 6 }
+    },
+    {
       "name": "auto_weights",
       "status": "planned",
       "phase": "M5",
