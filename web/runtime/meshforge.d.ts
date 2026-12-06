@@ -107,7 +107,7 @@ declare module "meshforge" {
     deleted_vertices?: number[];
     counts?: { vertices: number; edges: number; faces: number };
     selection?: { domain: "faces" | "vertices"; count: number; ids: number[]; truncated?: boolean };
-    stats?: { tris: number; vertices: number; faces?: number; bbox?: BBox; cage_tris?: number; cage_vertices?: number; cage_faces?: number; cage_bbox?: BBox; glb_bytes?: number };
+    stats?: { tris: number; vertices: number; faces?: number; bbox?: BBox; cage_tris?: number; cage_vertices?: number; cage_faces?: number; cage_bbox?: BBox; glb_bytes?: number; line_segments?: number };
     history?: { undo: number; redo: number };
     warnings?: string[];
     renumbered?: boolean;
@@ -132,6 +132,8 @@ declare module "meshforge" {
     contacts?: { objects: number; ground: string; tolerance: number; contact: number; intersecting: number; gap: number; floating?: { object: string; gap?: number; below?: string; weak?: string[]; group?: string; fix?: Command | Command[] }[]; pairs?: { a: string; b: string; kind: "contact" | "intersecting" | "gap"; distance: number; support?: number; spread?: number }[] };
     /** pose: the object's pose now (rotations in Euler degrees; bbox posed, bind_bbox at rest). */
     pose?: { skeleton: string; rotations: Record<string, Vec3>; bbox?: BBox; bind_bbox?: BBox; max_offset: number; volume?: number; closed: boolean; objects?: string[] };
+    /** hair_generate, hair_interpolate, query of a hair object: the hair object's summary (length [min, mean, max], radius [root, tip]). */
+    hair?: { kind: "guides" | "children"; strands: number; points: number; points_per_strand?: number; surface?: string; guides?: string; length: [number, number, number]; radius: [number, number]; colored: boolean };
     [key: string]: unknown;
   }
   export interface BBox { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }
@@ -1220,6 +1222,78 @@ declare module "meshforge" {
     /** Back to the bind pose (alone, without rotations). Default false. */
     reset?: boolean;
   }
+  /** Adds a hair object: guide strands grown straight along the smooth normal of a mesh (Blender's Generate Hair Curves). Roots are attached to the surface's triangles and spread evenly (stratified, seeded). Returns hair {kind, strands, points, points_per_strand, surface, length [min, mean, max], radius, colored}. Hair objects take hair_* ops, query, export_glb (LINES primitive with _RADIUS), rename_object and delete_object; mesh ops refuse them.
+   *  @example {"count":300,"length":0.15,"name":"guides","object":"head","op":"hair_generate","points":8} */
+  export interface HairGenerateCommand {
+    op: "hair_generate";
+    /** The surface mesh. */
+    object: string;
+    /** New object name. Default: hair, made unique. */
+    name?: string;
+    /** Exact strand count (before min_distance). Default 1000 when density is not given. Range >= 0, <= 4294967295. */
+    count?: number;
+    /** Strands per square unit of (masked) surface, instead of count. Range > 0. */
+    density?: number;
+    /** Random seed. Default 0. Range >= 0, <= 4294967295. */
+    seed?: number;
+    /** Strand length. Default 0.1. Range > 0. */
+    length?: number;
+    /** Random shortening: lengths fall in [length x (1 - length_random), length]. Default 0. Range >= 0, <= 1. */
+    length_random?: number;
+    /** Points per strand, root to tip. Default 8. Range >= 2, <= 1024. */
+    points?: number;
+    /** Grow only from these faces of the surface. */
+    faces?: number[];
+    /** Grow only from faces carrying this tag (top, side, cap, ... or a user tag). */
+    tag?: string;
+    /** Grow only from the surface's selected faces. Default false. */
+    selected?: boolean;
+    /** Density weight per vertex (0..1): a vertex float layer of this name, or a bone of the surface's skeleton (its skin weights), like a Blender vertex group. */
+    vertex_group?: string;
+    /** Minimum distance between roots (Poisson-disk style); closer roots are dropped, so fewer than count may remain. 0: off. Default 0. Range >= 0, <= 1000000000. */
+    min_distance?: number;
+    /** Strand radius at the root (width; written to glTF as _RADIUS). Default 0.0005. Range >= 0, <= 1000000000. */
+    radius?: number;
+    /** Strand radius at the tip (linear taper along the strand). Default 0. Range >= 0, <= 1000000000. */
+    tip_radius?: number;
+  }
+  /** Adds a hair object of child strands interpolated from a guide hair object (Blender's Interpolate Hair Curves), rooted on the guides' surface: each child blends the shapes of its nearest guides (weights fall to zero smoothly, so shapes change continuously), turned to the surface normal at its root. Width and melanin blend from the guides. Returns hair like hair_generate (kind children, guides).
+   *  @example {"count":20000,"guides":4,"name":"hair","object":"guides","op":"hair_interpolate"} */
+  export interface HairInterpolateCommand {
+    op: "hair_interpolate";
+    /** The guide hair object (from hair_generate). */
+    object: string;
+    /** New object name. Default: <object>_children, made unique. */
+    name?: string;
+    /** Exact child count. Default: 10 per guide when density is not given. Range >= 0, <= 4294967295. */
+    count?: number;
+    /** Children per square unit of (masked) surface, instead of count. Range > 0. */
+    density?: number;
+    /** Random seed. Default 0. Range >= 0, <= 4294967295. */
+    seed?: number;
+    /** Guides blended per child (1 copies the nearest guide). Default 4. Range >= 1, <= 31. */
+    guides?: number;
+    /** Points per child. Default: the guides' (resampled by arc length when they differ). Range >= 2, <= 1024. */
+    points?: number;
+    /** Turn each guide's shape from the normal at its root to the normal at the child's root. Default true. */
+    follow_normal?: boolean;
+    /** Blend only guides on the child's own mesh island (when the surface has several and guides exist there). Default true. */
+    part_by_islands?: boolean;
+    /** Grow only from these faces of the surface. */
+    faces?: number[];
+    /** Grow only from faces carrying this tag (top, side, cap, ... or a user tag). */
+    tag?: string;
+    /** Grow only from the surface's selected faces. Default false. */
+    selected?: boolean;
+    /** Density weight per vertex (0..1): a vertex float layer of this name, or a bone of the surface's skeleton (its skin weights), like a Blender vertex group. */
+    vertex_group?: string;
+    /** Minimum distance between roots (Poisson-disk style); closer roots are dropped, so fewer than count may remain. 0: off. Default 0. Range >= 0, <= 1000000000. */
+    min_distance?: number;
+    /** Root radius of every child. Default: blended from the guides. Range >= 0, <= 1000000000. */
+    radius?: number;
+    /** Tip radius of every child. Default: blended from the guides. Range >= 0, <= 1000000000. */
+    tip_radius?: number;
+  }
   /** Any command (the "op" field picks the variant). */
   export type Command =
     | CreatePrimitiveCommand
@@ -1282,7 +1356,9 @@ declare module "meshforge" {
     | PlaceCommand
     | AlignCommand
     | CheckContactsCommand
-    | PoseCommand;
+    | PoseCommand
+    | HairGenerateCommand
+    | HairInterpolateCommand;
   /** Every op name. */
   export type OpName = Command['op'];
   /** Catmull-Clark subdivision. */
