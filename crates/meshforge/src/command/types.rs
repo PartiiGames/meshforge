@@ -468,6 +468,47 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         clear: Option<bool>,
     },
+    /// Stitches UV islands together along seam edges: both sides get the
+    /// same UVs (Blender's Stitch).
+    UvStitch {
+        /// Object name.
+        object: String,
+        /// UV layer (default `uv0`; must exist).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        /// Edges, each named by its two vertex ids.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edges: Option<Vec<[u32; 2]>>,
+        /// Edges by rule (an edge selector).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        select: Option<EdgeSelect>,
+        /// Move islands rigidly onto each other first (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        snap_islands: Option<bool>,
+        /// Clear the marked seams of stitched edges (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clear_seams: Option<bool>,
+    },
+    /// Aligns UVs: rotates islands to the axes, or straightens UV points
+    /// onto a line (Blender's Align Rotation / Align).
+    UvAlign {
+        /// Object name.
+        object: String,
+        /// UV layer (default `uv0`; must exist).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        /// `rotate` (default) or `straighten`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<UvAlignMode>,
+        /// Straighten: `auto` (default), `u` or `v`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        axis: Option<UvAlignAxis>,
+        /// Only the selected faces' islands (rotate) or UV points
+        /// (straighten). Default false (rotate) / true when faces are
+        /// selected (straighten).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected_only: Option<bool>,
+    },
     /// Writes lightmap UVs into a second layer (default `uv1`): charts that
     /// never overlap, with a padding in texels at a lightmap resolution
     /// (Blender's Lightmap Pack). Other UV layers are not touched.
@@ -1810,6 +1851,8 @@ pub const ALL_OPS: &[&str] = &[
     "mark_seam",
     "uv_pin",
     "uv_lightmap",
+    "uv_stitch",
+    "uv_align",
     "uv_relax",
     "select",
     "query",
@@ -1882,6 +1925,8 @@ impl Command {
             Command::UvPin { .. } => "uv_pin",
             Command::UvRelax { .. } => "uv_relax",
             Command::UvLightmap { .. } => "uv_lightmap",
+            Command::UvStitch { .. } => "uv_stitch",
+            Command::UvAlign { .. } => "uv_align",
             Command::Select { .. } => "select",
             Command::Query { .. } => "query",
             Command::ImportGltf { .. } => "import_gltf",
@@ -1968,6 +2013,28 @@ pub enum UvFlatten {
     Conformal,
 }
 
+/// `uv_align` mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UvAlignMode {
+    /// Rotate islands so their edges follow the axes.
+    Rotate,
+    /// Put UV points on one line.
+    Straighten,
+}
+
+/// `uv_align` straighten axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UvAlignAxis {
+    /// The axis the points spread least along.
+    Auto,
+    /// Same u.
+    U,
+    /// Same v.
+    V,
+}
+
 /// `uv_lightmap` chart source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -2031,6 +2098,15 @@ pub struct UvInfo {
     /// `uv_relax`: `l2_stretch` before relaxing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub l2_stretch_before: Option<f64>,
+    /// `uv_stitch`: edges stitched and islands moved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stitched_edges: Option<usize>,
+    /// `uv_stitch`: islands moved rigidly; `uv_align`: islands rotated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moved_islands: Option<usize>,
+    /// `uv_align`: face corners moved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moved_corners: Option<usize>,
     /// `uv_lightmap`: padding kept between charts, texels at `resolution`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub padding_px: Option<f64>,
@@ -3449,6 +3525,8 @@ pub const FEATURE_GATED_OPS: &[(&str, &str)] = &[
     ("uv_pin", "uv"),
     ("uv_relax", "uv"),
     ("uv_lightmap", "uv"),
+    ("uv_stitch", "uv"),
+    ("uv_align", "uv"),
     ("decimate", "decimate"),
     ("load_font", "ttf"),
     ("auto_weights", "weights"),
@@ -3458,6 +3536,8 @@ pub const FEATURE_GATED_OPS: &[(&str, &str)] = &[
 /// Whether each [`FEATURE_GATED_OPS`] entry is compiled in (same order).
 const FEATURE_GATED_ON: &[bool] = &[
     cfg!(feature = "boolean"),
+    cfg!(feature = "uv"),
+    cfg!(feature = "uv"),
     cfg!(feature = "uv"),
     cfg!(feature = "uv"),
     cfg!(feature = "uv"),

@@ -2785,6 +2785,27 @@ impl Session {
                 clear,
             } => self.uv_pin(tx, op, object, layer, vertices, all, clear),
             #[cfg(not(feature = "uv"))]
+            Command::UvStitch { .. } => Err(CommandError::unsupported("uv_stitch", "uv")),
+            #[cfg(feature = "uv")]
+            Command::UvStitch {
+                object,
+                layer,
+                edges,
+                select,
+                snap_islands,
+                clear_seams,
+            } => self.uv_stitch(tx, op, object, layer, edges, select, snap_islands, clear_seams),
+            #[cfg(not(feature = "uv"))]
+            Command::UvAlign { .. } => Err(CommandError::unsupported("uv_align", "uv")),
+            #[cfg(feature = "uv")]
+            Command::UvAlign {
+                object,
+                layer,
+                mode,
+                axis,
+                selected_only,
+            } => self.uv_align(tx, op, object, layer, mode, axis, selected_only),
+            #[cfg(not(feature = "uv"))]
             Command::UvLightmap { .. } => Err(CommandError::unsupported("uv_lightmap", "uv")),
             #[cfg(feature = "uv")]
             Command::UvLightmap {
@@ -3814,6 +3835,8 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::UvPin { object, .. }
         | Command::UvRelax { object, .. }
         | Command::UvLightmap { object, .. }
+        | Command::UvStitch { object, .. }
+        | Command::UvAlign { object, .. }
         | Command::Inset { object, .. }
         | Command::Displace { object, .. }
         | Command::SetMaterial { object, .. }

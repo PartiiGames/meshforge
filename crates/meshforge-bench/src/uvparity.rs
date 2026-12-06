@@ -351,6 +351,24 @@ fn prepare_inner(op: &str, p: &Value) -> Result<(String, Runner), String> {
                 }),
             ))
         }
+        "uv_align_rotation" => Ok((
+            "meshforge::uv::align (rotate every island to the axes)".into(),
+            Box::new(move |mut m| {
+                let (t, r) = timed(|| {
+                    meshforge::uv::align(
+                        &mut m,
+                        UV0,
+                        meshforge::uv::AlignMode::Rotate,
+                        meshforge::uv::AlignAxis::Auto,
+                        None,
+                    )
+                });
+                let r = r.map_err(|e| e.to_string())?;
+                let mut extra = metrics_extra(&m, r.islands)?;
+                extra["max_rotation_deg"] = json!(r.max_rotation_deg);
+                Ok((t, m, extra))
+            }),
+        )),
         _ => unreachable!("listed in OPS"),
     }
 }

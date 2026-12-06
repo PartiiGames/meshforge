@@ -79,6 +79,11 @@ For game code written against rc.1, the short upgrade guide is
   `uv/slim.rs`), inversion-free and only while the energy drops. On the
   `uv_seams_min_stretch` row the worst stretch fell from 13.9 to 2.3
   (Blender's Minimum Stretch: 11.2), flips stay 0.
+- `uv_stitch` and `uv_align` commands, `uv::stitch` / `uv::align`
+  (parity-uv slice 2): stitch islands along seam edges (smaller island moved
+  rigidly onto the other, points merged exactly, the edges' marked seams
+  cleared; mirrored pairs skipped), rotate islands to the axes, straighten
+  UV points onto a line (corners holding the same point move with it).
 - `uv_lightmap` command and `uv::lightmap_pack` (parity-uv): lightmap UVs
   into a second layer (default `uv1`, exported as `TEXCOORD_1`), charts that
   never overlap with a padding in texels at a lightmap resolution; islands

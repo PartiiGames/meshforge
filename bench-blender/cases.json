@@ -413,6 +413,16 @@
       "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
     },
     {
+      "name": "uv_align_rotation",
+      "status": "active",
+      "phase": "parity-uv",
+      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json" } },
+      "op": "uv_align_rotation",
+      "op_params": {},
+      "quality": { "gate": "islands at least as axis-aligned as Blender's Align Rotation (length-weighted |sin 2θ| of UV edges); stretch and flips unchanged from the artist UVs" },
+      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
+    },
+    {
       "name": "auto_weights",
       "status": "planned",
       "phase": "M5",

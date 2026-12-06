@@ -212,6 +212,8 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
             "uv_pin",
             "uv_relax",
             "uv_lightmap",
+            "uv_stitch",
+            "uv_align",
             "set_material",
             "tag",
             "untag",

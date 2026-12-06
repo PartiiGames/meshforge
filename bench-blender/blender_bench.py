@@ -879,6 +879,24 @@ class UvLightmapPack(UvSmartProject):
             PREF_NEW_UVLAYER=False, PREF_BOX_DIV=self.box_div, PREF_MARGIN_DIV=self.margin_div))
 
 
+class UvAlignRotation(UvSmartProject):
+    """uv_align_rotation: Align Rotation (method AUTO) of every island of
+    the artist UVs, timed alone in edit mode with every face and UV
+    selected."""
+
+    def __init__(self, base, case):
+        super().__init__(base, case)
+        apply_param_extras(base, case)
+        self.impl = "bpy.ops.uv.align_rotation(method='AUTO') in edit mode, all UVs selected"
+
+    def prepare(self, i):
+        super().prepare(i)
+        bpy.ops.uv.select_all(action="SELECT")
+
+    def run(self):
+        bpy.ops.uv.align_rotation(**self._filtered(bpy.ops.uv.align_rotation, method="AUTO"))
+
+
 class BooleanModifier(ModifierApply):
     """Boolean modifier against a second object, applied (timed). Output is
     checked by closedness and volume, not counts (see README)."""
@@ -1606,6 +1624,7 @@ OPS = {
     "uv_pin_reunwrap": {"default": UvSeamsUnwrap},
     "uv_relax": {"default": UvMinimizeStretch},
     "uv_lightmap_pack": {"default": UvLightmapPack},
+    "uv_align_rotation": {"default": UvAlignRotation},
     "boolean": {"default": BooleanModifier, "exact": BooleanModifier, "fast": BooleanFast,
                 "manifold": BooleanManifold},
     "decimate": {"default": Decimate},

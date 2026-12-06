@@ -665,6 +665,38 @@ declare module "meshforge" {
     /** standard or high (as uv_unwrap). Default "standard". */
     quality?: "standard" | "high";
   }
+  /** Stitches UV islands together along seam edges: both sides of each edge get the same UVs, after the smaller island of each pair is moved rigidly (rotation + translation) onto the other (Blender's Stitch). With no edges/select: the border of the selected faces, or the edges between selected vertices. The result's uv has the metrics after, stitched_edges and moved_islands.
+   *  @example {"object":"box","op":"uv_stitch","select":{"edges":"border","of":{"tag":"top"}}} */
+  export interface UvStitchCommand {
+    op: "uv_stitch";
+    /** Object name. */
+    object: string;
+    /** UV layer (must exist). Default "uv0". */
+    layer?: string;
+    /** Edges, each as two vertex ids. */
+    edges?: Array<[number, number]>;
+    /** Edges by rule, e.g. {"edges":"between","a":{"tag":"top"},"b":{"tag":"side"}}; see "edge_selector". */
+    select?: EdgeSelector;
+    /** Move islands rigidly onto each other before merging the points (false: only merge the points, the islands stretch near the seam). Default true. */
+    snap_islands?: boolean;
+    /** Clear the marked seams of the stitched edges. Default true. */
+    clear_seams?: boolean;
+  }
+  /** Aligns UVs: rotate (default) turns each island so its edges follow the u and v axes, keeping its centre (Blender's Align Rotation); straighten puts the selected UV points on one line, the same u or v (Blender's Align). The result's uv has the metrics after, moved_islands and moved_corners.
+   *  @example {"mode":"rotate","object":"box","op":"uv_align"} */
+  export interface UvAlignCommand {
+    op: "uv_align";
+    /** Object name. */
+    object: string;
+    /** UV layer (must exist). Default "uv0". */
+    layer?: string;
+    /** rotate or straighten. Default "rotate". */
+    mode?: "rotate" | "straighten";
+    /** straighten: u (same u), v (same v) or auto (the axis the points spread least along). Default "auto". */
+    axis?: "auto" | "u" | "v";
+    /** Only the selected faces' islands (rotate) or UV points (straighten). Default false for rotate, true for straighten. */
+    selected_only?: boolean;
+  }
   /** Relaxes existing UVs towards the 3D shape (as-rigid-as-possible), island by island: less stretch, never new flipped triangles; pins stay, islands keep their size and place (Blender's Minimize Stretch). The result's uv has the metrics after and l2_stretch_before.
    *  @example {"iterations":30,"object":"box","op":"uv_relax"} */
   export interface UvRelaxCommand {
@@ -1310,6 +1342,8 @@ declare module "meshforge" {
     | MarkSeamCommand
     | UvPinCommand
     | UvLightmapCommand
+    | UvStitchCommand
+    | UvAlignCommand
     | UvRelaxCommand
     | SelectCommand
     | QueryCommand

@@ -106,7 +106,7 @@ through JSON commands. The same contract works natively
 | `font` | `load_font`: `{name, family, glyphs, units_per_em, cap_height_em, bytes, loaded}` |
 | `modifiers` | modifier commands: the stack, per-stage reports, evaluated counts |
 | `query`, `glb_base64`, `glb_bytes` | output of `query` / `export_glb` |
-| `uv` | `uv_unwrap`, `uv_relax`, `uv_lightmap`: charts, seams and quality numbers |
+| `uv` | `uv_unwrap`, `uv_relax`, `uv_lightmap`, `uv_stitch`, `uv_align`: charts, seams and quality numbers |
 | `seams`, `pins` | `mark_seam` / `uv_pin`: `{changed, total}`: edges (corners) whose flag changed, and how many the object has now |
 | `reverted`, `reapplied` | `undo`: labels of the steps reverted; `redo`: labels of the steps re-applied |
 | `history` | `{undo, redo}`: steps available |
@@ -888,6 +888,46 @@ UVs by hand, then re-unwrap to fit the rest of their charts around them.
 ```
 
 Result: `pins` = `{changed, total}` (corners).
+
+### uv_stitch
+
+(since 0.5.0) Stitches UV islands together along seam edges: both sides of each edge get
+the same UVs (Blender's Stitch). By default the smaller island of each pair
+is first moved rigidly (rotation and translation) so the edges line up, then
+the points are merged at their midpoint; `"snap_islands": false` only merges
+the points (the islands stretch near the seam). The stitched edges' marked
+seams are cleared (`"clear_seams": false` keeps them). Edges on a boundary,
+already continuous, or joining two mirrored islands are skipped.
+
+* `edges` (vertex id pairs) or `select` (an edge selector); neither: the
+  border of the selected faces, or the edges between selected vertices.
+* `layer`: the UV layer (default `uv0`; must exist).
+
+```json
+{"op":"uv_stitch","object":"box","select":{"edges":"border","of":{"tag":"top"}}}
+```
+
+Result: `uv` (metrics after) with `stitched_edges` and `moved_islands`, and
+`seams` `{changed, total}` (the marked seams cleared).
+
+### uv_align
+
+(since 0.5.0) Aligns UVs. `mode: "rotate"` (default) turns each island so its edges
+follow the u and v axes (length-weighted, modulo 90 degrees), keeping its
+centre (Blender's Align Rotation). `mode: "straighten"` puts the selected
+UV points on one line: the same u (`axis: "u"`), the same v (`"v"`), or
+whichever spread is smaller (`"auto"`, default) (Blender's Align); corners
+of other faces holding the same UV points move with them, so no seam opens.
+
+* `selected_only`: rotate only the islands of the selected faces (default
+  false); straighten acts on the selection (default true; an error if
+  nothing is selected).
+
+```json
+{"op":"uv_align","object":"box","mode":"rotate"}
+```
+
+Result: `uv` (metrics after) with `moved_islands` and `moved_corners`.
 
 ### uv_lightmap
 

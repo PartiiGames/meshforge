@@ -18,7 +18,7 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | UVs | Automatic unwrap (LSCM/ARAP charts) + packing, vs Smart UV Project | works |
 | UVs | Planar / project unwrap | works |
 | UVs | Hand-marked seams (mark/clear, seams from islands, kept in sessions and glTF), pins, relax (Minimize Stretch) | works |
-| UVs | Stitch, align / straighten islands | planned |
+| UVs | Stitch, align / straighten islands | works |
 | UVs | Lightmap pack (second UV layer, no overlap, padding in texels) | works |
 | UVs | Texel density, UDIM tiles | planned |
 | Textures | Basic materials (colour, metallic, roughness) in glTF | partial |

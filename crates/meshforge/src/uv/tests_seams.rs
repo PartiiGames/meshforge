@@ -416,3 +416,124 @@ fn lightmap_pack_keeps_padding_and_leaves_uv0() {
         ));
     }
 }
+
+#[test]
+fn stitch_joins_islands_exactly() {
+    // A grid cut down the middle into two islands, then stitched back.
+    let mut m = Mesh::grid(6, 4, 3.0, 2.0);
+    m.remove_attr(AttrDomain::Corner, "uv0");
+    let cut: Vec<EdgeId> = m
+        .edges()
+        .filter(|&e| {
+            let (a, b) = m.edge_vertices(e);
+            m.position(a)[0].abs() < 1e-6 && m.position(b)[0].abs() < 1e-6 && !m.is_boundary_edge(e)
+        })
+        .collect();
+    assert!(!cut.is_empty());
+    for &e in &cut {
+        m.set_seam(e, true);
+    }
+    unwrap(&mut m, &seams_opts()).unwrap();
+    assert_eq!(measure(&m, "uv0").unwrap().charts, 2);
+    for snap in [true, false] {
+        let mut a = m.clone();
+        let r = stitch(
+            &mut a,
+            &cut,
+            &StitchOptions {
+                snap_islands: snap,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(r.stitched_edges, cut.len(), "snap {snap}");
+        let left = seams_from_layer(&a, "uv0");
+        for e in &cut {
+            assert!(!left.contains(e), "snap {snap}: edge still a seam");
+            assert!(!a.is_seam(*e));
+        }
+        let met = measure(&a, "uv0").unwrap();
+        assert_eq!(met.charts, 1);
+        assert_eq!(met.flipped, 0, "snap {snap}");
+        if snap {
+            assert_eq!(r.moved_islands, 1);
+            assert!(met.max_stretch < 1.01, "{met:?}");
+        }
+        // Deterministic.
+        let mut b = m.clone();
+        stitch(
+            &mut b,
+            &cut,
+            &StitchOptions {
+                snap_islands: snap,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(a, b);
+    }
+    // Missing layer / dead edge.
+    let mut c = Mesh::cube(1.0);
+    assert!(stitch(
+        &mut c,
+        &[],
+        &StitchOptions {
+            layer: "uv4".into(),
+            ..Default::default()
+        }
+    )
+    .is_err());
+}
+
+#[test]
+fn align_rotates_islands_to_axes_and_straightens() {
+    let mut m = Mesh::cube(1.0);
+    // Rotate every stored UV by 30 degrees about (0.5, 0.5).
+    {
+        let uv = m
+            .attr_mut(AttrDomain::Corner, "uv0")
+            .unwrap()
+            .as_vec2_mut()
+            .unwrap();
+        let (c, s) = (30f32.to_radians().cos(), 30f32.to_radians().sin());
+        for p in uv.iter_mut() {
+            let a = [p[0] - 0.5, p[1] - 0.5];
+            *p = [0.5 + c * a[0] - s * a[1], 0.5 + s * a[0] + c * a[1]];
+        }
+    }
+    let r = align(&mut m, "uv0", AlignMode::Rotate, AlignAxis::Auto, None).unwrap();
+    assert!(r.islands >= 1 && r.max_rotation_deg > 29.0, "{r:?}");
+    let uv = m
+        .attr(AttrDomain::Corner, "uv0")
+        .unwrap()
+        .as_vec2()
+        .unwrap()
+        .to_vec();
+    for f in m.faces() {
+        for h in m.face_halfedges(f) {
+            let (p, q) = (uv[h.index()], uv[m.next(h).index()]);
+            let (dx, dy) = ((q[0] - p[0]).abs(), (q[1] - p[1]).abs());
+            assert!(
+                dx.min(dy) < 1e-4 * dx.max(dy).max(1e-6),
+                "edge not axis-aligned: {p:?} {q:?}"
+            );
+        }
+    }
+    // Straighten one face's corners onto a vertical line.
+    let f = m.faces().next().unwrap();
+    align(
+        &mut m,
+        "uv0",
+        AlignMode::Straighten,
+        AlignAxis::U,
+        Some(&[f]),
+    )
+    .unwrap();
+    let uv = m
+        .attr(AttrDomain::Corner, "uv0")
+        .unwrap()
+        .as_vec2()
+        .unwrap();
+    let us: Vec<f32> = m.face_halfedges(f).map(|h| uv[h.index()][0]).collect();
+    assert!(us.iter().all(|&u| u == us[0]), "{us:?}");
+}

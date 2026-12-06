@@ -652,6 +652,31 @@ pub const OPS: &[OpSpec] = &[
         example: r#"{"op":"uv_lightmap","object":"box","resolution":512,"padding":4}"#,
     },
     OpSpec {
+        op: "uv_stitch",
+        summary: "Stitches UV islands together along seam edges: both sides of each edge get the same UVs, after the smaller island of each pair is moved rigidly (rotation + translation) onto the other (Blender's Stitch). With no edges/select: the border of the selected faces, or the edges between selected vertices. The result's uv has the metrics after, stitched_edges and moved_islands.",
+        fields: &[
+            OBJECT,
+            Field::opt("layer", "string", "UV layer (must exist).").def("\"uv0\""),
+            Field::opt("edges", "int[2][]", "Edges, each as two vertex ids."),
+            Field::opt("select", "edge_selector", "Edges by rule, e.g. {\"edges\":\"between\",\"a\":{\"tag\":\"top\"},\"b\":{\"tag\":\"side\"}}; see \"edge_selector\"."),
+            Field::opt("snap_islands", "bool", "Move islands rigidly onto each other before merging the points (false: only merge the points, the islands stretch near the seam).").def("true"),
+            Field::opt("clear_seams", "bool", "Clear the marked seams of the stitched edges.").def("true"),
+        ],
+        example: r#"{"op":"uv_stitch","object":"box","select":{"edges":"border","of":{"tag":"top"}}}"#,
+    },
+    OpSpec {
+        op: "uv_align",
+        summary: "Aligns UVs: rotate (default) turns each island so its edges follow the u and v axes, keeping its centre (Blender's Align Rotation); straighten puts the selected UV points on one line, the same u or v (Blender's Align). The result's uv has the metrics after, moved_islands and moved_corners.",
+        fields: &[
+            OBJECT,
+            Field::opt("layer", "string", "UV layer (must exist).").def("\"uv0\""),
+            Field::opt("mode", "string", "rotate or straighten.").def("\"rotate\"").enums(&["rotate", "straighten"]),
+            Field::opt("axis", "string", "straighten: u (same u), v (same v) or auto (the axis the points spread least along).").def("\"auto\"").enums(&["auto", "u", "v"]),
+            Field::opt("selected_only", "bool", "Only the selected faces' islands (rotate) or UV points (straighten). Default false for rotate, true for straighten."),
+        ],
+        example: r#"{"op":"uv_align","object":"box","mode":"rotate"}"#,
+    },
+    OpSpec {
         op: "uv_relax",
         summary: "Relaxes existing UVs towards the 3D shape (as-rigid-as-possible), island by island: less stretch, never new flipped triangles; pins stay, islands keep their size and place (Blender's Minimize Stretch). The result's uv has the metrics after and l2_stretch_before.",
         fields: &[

@@ -390,6 +390,195 @@ impl Session {
     }
 }
 
+impl Session {
+    /// `uv_stitch`.
+    #[cfg(feature = "uv")]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn uv_stitch(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        object: String,
+        layer: Option<String>,
+        edges: Option<Vec<[u32; 2]>>,
+        sel: Option<EdgeSelect>,
+        snap_islands: Option<bool>,
+        clear_seams: Option<bool>,
+    ) -> Result<CommandResult, CommandError> {
+        let idx = self.require(&object)?;
+        let layer = uv_layer(layer)?;
+        let o = &self.objects[idx];
+        let m = &o.mesh;
+        if m.attr(AttrDomain::Corner, &layer)
+            .and_then(|a| a.as_vec2())
+            .is_none()
+        {
+            return Err(CommandError::invalid(
+                "layer",
+                format!(
+                    "'{}' has no UV layer '{layer}' to stitch; run uv_unwrap first",
+                    o.name
+                ),
+            ));
+        }
+        if edges.is_some() && sel.is_some() {
+            return Err(CommandError::invalid(
+                "select",
+                "give edges or select, not both",
+            ));
+        }
+        let target: Vec<EdgeId> = if let Some(pairs) = edges {
+            let mut out = Vec::with_capacity(pairs.len());
+            for pair in pairs {
+                select::check_vertices(m, &o.name, &pair)?;
+                let h = m
+                    .find_halfedge(VertId::new(pair[0]), VertId::new(pair[1]))
+                    .ok_or_else(|| CommandError::EdgeNotFound {
+                        object: o.name.clone(),
+                        edge: pair,
+                    })?;
+                out.push(h.edge());
+            }
+            out
+        } else if let Some(s) = sel {
+            select::evaluate_edges(m, &o.name, &o.selection, &s, "select")?
+        } else {
+            selection_edges(m, &o.selection)
+        };
+        let opts = crate::uv::StitchOptions {
+            layer: layer.clone(),
+            snap_islands: snap_islands.unwrap_or(true),
+            clear_seams: clear_seams.unwrap_or(true),
+        };
+        self.run_edit(tx, op, idx, move |m| {
+            let seams_before = m.num_seams();
+            let r = crate::uv::stitch(m, &target, &opts)
+                .map_err(|e| super::edit_ops::failed("uv_stitch", e))?;
+            let mut warnings = Vec::new();
+            if r.stitched_edges == 0 {
+                warnings.push(
+                    "uv_stitch: no edge was stitched (none matched, or they are boundaries, already continuous or join mirrored islands)"
+                        .to_string(),
+                );
+            } else if r.skipped_edges > 0 {
+                warnings.push(format!(
+                    "uv_stitch: {} edges skipped (boundaries, already continuous, or joining mirrored islands)",
+                    r.skipped_edges
+                ));
+            }
+            Ok(OpOutcome {
+                warnings,
+                keep_normals: true,
+                // Clearing the stitched edges' seams is the point: report
+                // it (this also keeps the dropped-seams warning quiet).
+                seams: Some(MarkInfo {
+                    changed: seams_before - m.num_seams(),
+                    total: m.num_seams(),
+                }),
+                uv: Some(uv_info(m, &layer, |i| {
+                    i.stitched_edges = Some(r.stitched_edges);
+                    i.moved_islands = Some(r.moved_islands);
+                })),
+                ..Default::default()
+            })
+        })
+    }
+
+    /// `uv_align`.
+    #[cfg(feature = "uv")]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn uv_align(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        object: String,
+        layer: Option<String>,
+        mode: Option<UvAlignMode>,
+        axis: Option<UvAlignAxis>,
+        selected_only: Option<bool>,
+    ) -> Result<CommandResult, CommandError> {
+        let idx = self.require(&object)?;
+        let layer = uv_layer(layer)?;
+        let o = &self.objects[idx];
+        let m = &o.mesh;
+        if m.attr(AttrDomain::Corner, &layer)
+            .and_then(|a| a.as_vec2())
+            .is_none()
+        {
+            return Err(CommandError::invalid(
+                "layer",
+                format!(
+                    "'{}' has no UV layer '{layer}' to align; run uv_unwrap first",
+                    o.name
+                ),
+            ));
+        }
+        let mode = match mode.unwrap_or(UvAlignMode::Rotate) {
+            UvAlignMode::Rotate => crate::uv::AlignMode::Rotate,
+            UvAlignMode::Straighten => crate::uv::AlignMode::Straighten,
+        };
+        let axis = match axis.unwrap_or(UvAlignAxis::Auto) {
+            UvAlignAxis::Auto => crate::uv::AlignAxis::Auto,
+            UvAlignAxis::U => crate::uv::AlignAxis::U,
+            UvAlignAxis::V => crate::uv::AlignAxis::V,
+        };
+        let selected: Vec<crate::FaceId> = match o.selection.domain {
+            Domain::Faces => o
+                .selection
+                .ids
+                .iter()
+                .map(|&f| crate::FaceId::new(f))
+                .collect(),
+            Domain::Vertices => m
+                .faces()
+                .filter(|&f| {
+                    m.face_vertices(f)
+                        .all(|v| o.selection.ids.binary_search(&v.raw()).is_ok())
+                })
+                .collect(),
+        };
+        let only = selected_only.unwrap_or(mode == crate::uv::AlignMode::Straighten);
+        if only && selected.is_empty() {
+            return Err(CommandError::invalid(
+                "selected_only",
+                "nothing is selected; select faces first (straighten acts on the selection) or pass selected_only false",
+            ));
+        }
+        let faces = only.then_some(selected);
+        self.run_edit(tx, op, idx, move |m| {
+            let r = crate::uv::align(m, &layer, mode, axis, faces.as_deref())
+                .map_err(|e| super::edit_ops::failed("uv_align", e))?;
+            Ok(OpOutcome {
+                keep_normals: true,
+                uv: Some(uv_info(m, &layer, |i| {
+                    i.moved_islands = Some(r.islands);
+                    i.moved_corners = Some(r.corners);
+                })),
+                ..Default::default()
+            })
+        })
+    }
+}
+
+/// The `uv` reply of a UV edit: the layer's metrics, then `extra`.
+#[cfg(feature = "uv")]
+fn uv_info(m: &Mesh, layer: &str, extra: impl FnOnce(&mut UvInfo)) -> UvInfo {
+    let q = crate::uv::measure(m, layer).unwrap_or_default();
+    let mut i = UvInfo {
+        layer: layer.to_string(),
+        charts: q.charts,
+        seam_edges: crate::uv::seams_from_layer(m, layer).len(),
+        flipped: q.flipped,
+        pack_efficiency: q.pack_efficiency,
+        l2_stretch: q.l2_stretch,
+        max_stretch: q.max_stretch,
+        angle_distortion_deg: q.angle_distortion_deg,
+        ..Default::default()
+    };
+    extra(&mut i);
+    i
+}
+
 /// Edges of the selection: the border of a face selection, or the edges
 /// with both ends in a vertex selection.
 fn selection_edges(m: &Mesh, sel: &super::select::Selection) -> Vec<EdgeId> {

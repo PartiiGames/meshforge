@@ -386,6 +386,33 @@ enum UvKind {
     Relax,
     /// Lightmap pack: no overlap, packing, smallest gap between charts.
     Lightmap,
+    /// Align rotation: axis alignment of UV edges; stretch unchanged.
+    Align,
+}
+
+/// Length-weighted mean of `|sin 2θ|` over the UV edges of every face
+/// (θ: the edge's angle to the u axis): 0 when every edge follows an axis.
+fn misalignment(f: &MeshFile) -> f64 {
+    let uv = f.uvs.as_ref().expect("uvs");
+    let offs = f.offsets();
+    let (mut num, mut den) = (0.0f64, 0.0f64);
+    for fi in 0..f.sizes.len() {
+        let (s0, s1) = (offs[fi] as usize, offs[fi + 1] as usize);
+        for c in s0..s1 {
+            let d = if c + 1 < s1 { c + 1 } else { s0 };
+            let (dx, dy) = ((uv[d][0] - uv[c][0]) as f64, (uv[d][1] - uv[c][1]) as f64);
+            let l = (dx * dx + dy * dy).sqrt();
+            if l > 0.0 {
+                num += l * (2.0 * dy.atan2(dx)).sin().abs();
+                den += l;
+            }
+        }
+    }
+    if den > 0.0 {
+        num / den
+    } else {
+        0.0
+    }
 }
 
 /// Smallest gap between two different charts, in texels of a `res`²
@@ -527,7 +554,7 @@ fn uv_case_kind(
     let (qb, qm) = (measure(&mb)?, measure(&mm)?);
     // The input's own UVs (relax and pin cases start from them).
     let qi = match (&inp.uvs, kind) {
-        (Some(_), UvKind::Relax | UvKind::Pins) => Some(measure(inp)?),
+        (Some(_), UvKind::Relax | UvKind::Pins | UvKind::Align) => Some(measure(inp)?),
         _ => None,
     };
     let j = |q: &meshforge::uv::UvMetrics| {
@@ -545,6 +572,11 @@ fn uv_case_kind(
     });
     if let Some(qi) = &qi {
         metrics["uv"]["input"] = j(qi);
+    }
+    if kind == UvKind::Align {
+        metrics["misalignment"] = json!({
+            "blender": r(misalignment(&mb)), "meshforge": r(misalignment(&mm)), "input": r(misalignment(inp)),
+        });
     }
     if kind == UvKind::Lightmap {
         let (gb, gm) = (min_chart_gap(&mb, 1024)?, min_chart_gap(&mm, 1024)?);
@@ -576,6 +608,20 @@ fn uv_case_kind(
         summary += &format!(" · pins moved {nm} (max {wm:.1e}) vs {nb} (max {wb:.1e})");
     }
     let mut worse = Vec::new();
+    if kind == UvKind::Align {
+        let a = &metrics["misalignment"];
+        let (ab, am) = (
+            a["blender"].as_f64().unwrap_or(0.0),
+            a["meshforge"].as_f64().unwrap_or(0.0),
+        );
+        summary += &format!(
+            " · misalignment {am:.4} vs {ab:.4} (input {:.4})",
+            a["input"].as_f64().unwrap_or(0.0)
+        );
+        if am > ab + 1e-4 {
+            worse.push(format!("misalignment {am:.4} > Blender's {ab:.4}"));
+        }
+    }
     if kind == UvKind::Lightmap {
         let g = &metrics["min_gap_texels_1024"];
         let (gb, gm) = (
@@ -612,7 +658,7 @@ fn uv_case_kind(
     // unfolding them is not credited (Blender's Minimize Stretch unfolds
     // some at the cost of stretch, which the L2 / max checks see).
     match (kind, &qi) {
-        (UvKind::Relax, Some(qi)) => {
+        (UvKind::Relax | UvKind::Align, Some(qi)) => {
             if qm.flipped > qi.flipped {
                 worse.push(format!("flips {} > the input's {}", qm.flipped, qi.flipped));
             }
@@ -652,6 +698,7 @@ fn uv_case_kind(
                 UvKind::Unwrap => "stretch, packing, flips and overlap no worse than Smart UV Project; charts differ by design",
                 UvKind::Seams => "stretch, packing, flips and overlap no worse than Blender's Unwrap at the same seams",
                 UvKind::Pins => "pinned UVs held at least as well as Blender's, stretch, flips and overlap no worse",
+                UvKind::Align => "islands at least as axis-aligned as Blender's Align Rotation; stretch no worse; no flips added",
                 UvKind::Lightmap => "no overlap; packing, smallest chart gap, stretch and flips no worse than Blender's Lightmap Pack",
                 UvKind::Relax => "stretch and overlap after relaxing no worse than Blender's Minimize Stretch; no flips added to the input's",
             }
@@ -1069,6 +1116,7 @@ fn checked_for(op: &str) -> &'static str {
             "UV stretch (L2, max), flips, overlap, packing, charts"
         }
         "uv_pin_reunwrap" => "pinned UVs unchanged, UV stretch (L2, max), flips, overlap",
+        "uv_align_rotation" => "axis alignment of UV edges vs Blender, stretch, flips vs the input",
         "uv_lightmap_pack" => "overlap (0), packing, smallest chart gap in texels, stretch, flips",
         "uv_relax" => "UV stretch (L2, max) after vs Blender, flips vs the input, overlap",
         "vertex_normals" => "per-vertex angle vs f64 reference and vs Blender",
@@ -1105,6 +1153,9 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
     let (metrics, summary, verdict, notes) = match op {
         "uv_unwrap_pack" | "uv_project_pack" => uv_case(&input(case, &mdir, root)?, &b, &m)?,
         "uv_seams_unwrap" => uv_case_kind(&input(case, &mdir, root)?, &b, &m, UvKind::Seams, None)?,
+        "uv_align_rotation" => {
+            uv_case_kind(&input(case, &mdir, root)?, &b, &m, UvKind::Align, None)?
+        }
         "uv_lightmap_pack" => {
             uv_case_kind(&input(case, &mdir, root)?, &b, &m, UvKind::Lightmap, None)?
         }

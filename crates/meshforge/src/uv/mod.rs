@@ -32,6 +32,7 @@
 
 mod boxpack;
 mod chart;
+mod edit;
 mod geom;
 mod lightmap;
 pub mod metrics;
@@ -49,6 +50,7 @@ mod tests;
 mod tests_seams;
 
 pub use metrics::{measure, UvMetrics};
+pub use edit::{align, stitch, AlignAxis, AlignMode, AlignReport, StitchOptions, StitchReport};
 pub use lightmap::{lightmap_pack, LightmapIslands, LightmapOptions, LightmapReport};
 pub use pack::PackRotation;
 pub use relax::{relax, RelaxOptions, RelaxReport};

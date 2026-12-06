@@ -674,7 +674,9 @@ impl Session {
             Command::MarkSeam { .. }
             | Command::UvPin { .. }
             | Command::UvRelax { .. }
-            | Command::UvLightmap { .. } => None,
+            | Command::UvLightmap { .. }
+            | Command::UvStitch { .. }
+            | Command::UvAlign { .. } => None,
             Command::UvUnwrap { object, .. } => {
                 // Writes UVs only: the face count does not change.
                 let m = mesh(object)?;

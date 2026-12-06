@@ -317,3 +317,69 @@ fn lightmap_into_uv1() {
         assert_eq!(err(&mut s, cmd)["field"], field);
     }
 }
+
+#[test]
+fn stitch_and_align_commands() {
+    let mut s = Session::new();
+    can(&mut s);
+    ok(
+        &mut s,
+        json!({"op":"mark_seam","object":"can","select":{"edges":"border","of":{"tag":"cap"}}}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"uv_unwrap","object":"can","method":"seams"}),
+    );
+    // Split the tube with two vertical seams, re-unwrap, stitch one back.
+    ok(
+        &mut s,
+        json!({"op":"mark_seam","object":"can","select":{"edges":"vertical"}}),
+    );
+    let verts = ok(
+        &mut s,
+        json!({"op":"query","object":"can","include":["seams"],"limit":64}),
+    )["query"]["seams"]["edges"]
+        .clone();
+    ok(
+        &mut s,
+        json!({"op":"uv_unwrap","object":"can","method":"seams"}),
+    );
+    let before = seams(&mut s)["count"].as_u64().unwrap();
+    assert_eq!(before, 48);
+    // One vertical edge: the last seam listed is a vertical one (seams
+    // are listed in edge order; rims come first on the primitive).
+    let vertical = verts.as_array().unwrap().last().unwrap().clone();
+    let r = ok(
+        &mut s,
+        json!({"op":"uv_stitch","object":"can","edges":[vertical]}),
+    );
+    assert_eq!(r["uv"]["stitched_edges"], 1, "{r}");
+    assert_eq!(r["uv"]["moved_islands"], 1, "{r}");
+    assert_eq!(r["uv"]["flipped"], 0, "{r}");
+    assert_eq!(r["seams"]["changed"], 1, "{r}");
+    assert!(r.get("warnings").is_none(), "{r}");
+    assert_eq!(seams(&mut s)["count"], 47);
+    ok(&mut s, json!({"op":"undo"}));
+    assert_eq!(seams(&mut s)["count"], 48);
+    let r = ok(&mut s, json!({"op":"uv_align","object":"can"}));
+    assert!(r["uv"]["moved_islands"].as_u64().unwrap() >= 1, "{r}");
+    let e = err(
+        &mut s,
+        json!({"op":"uv_align","object":"can","mode":"straighten"}),
+    );
+    assert_eq!(e["field"], "selected_only", "{e}");
+    ok(
+        &mut s,
+        json!({"op":"select","object":"can","select":{"tag":"top"}}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"uv_align","object":"can","mode":"straighten","axis":"v"}),
+    );
+    assert!(r["uv"]["moved_corners"].as_u64().unwrap() >= 16, "{r}");
+    let e = err(
+        &mut s,
+        json!({"op":"uv_stitch","object":"can","layer":"uv3"}),
+    );
+    assert_eq!(e["field"], "layer");
+}
