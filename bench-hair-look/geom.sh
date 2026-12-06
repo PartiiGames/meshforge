@@ -10,6 +10,7 @@ OUT=${1:?out dir}; MF=${2:-target/release/meshforge}; BL=${3:-$HOME/.cache/blend
 mkdir -p "$OUT"; fail=0
 # The metrics need numpy: system Python if it has it, else Blender's own.
 if python3 -c "import numpy" 2>/dev/null; then metrics() { python3 bench-hair-look/hair_metrics.py "$@"; }
+elif PYTHONPATH=/tmp/flippkg python3 -c "import numpy" 2>/dev/null; then metrics() { PYTHONPATH=/tmp/flippkg python3 bench-hair-look/hair_metrics.py "$@"; }
 else metrics() { "$BL" -b --factory-startup --python bench-hair-look/hair_metrics.py -- "$@" > "$OUT/.metrics.log" 2>&1 || { cat "$OUT/.metrics.log"; return 1; }; }; fi
 GROOMS=$(python3 -c "import json;print(' '.join(sorted({c['groom'] for c in json.load(open('bench-hair-look/geom_cases.json'))['cases']})))")
 $MF hair-look --out-dir "$OUT/in" --grooms "${GROOMS// /,}" --size 16 --azimuths 0 --ss 1 > /dev/null || { echo "FAILED groom export"; exit 2; }

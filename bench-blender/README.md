@@ -331,7 +331,7 @@ The same groom, camera (four turntable views, 512 x 512, 30 deg vertical FOV), t
 | FLIP | NVIDIA FLIP (LDR, default 67 px/deg; BSD-3 package `flip-evaluator` 1.7, installed at bench time, not vendored), mean over the hair mask | <= 0.12 |
 | SSIM | luminance SSIM (Gaussian window, sigma 1.5), mean over the hair mask | >= 0.80 |
 | PSNR | over the hair mask, sRGB values 0..1 | >= 26 dB |
-| coverage IoU | IoU of coverage > 0.5 (soft IoU, the sum of min over the sum of max, is reported too) | >= 0.90 |
+| coverage IoU | soft IoU (sum of min over sum of max) of the two coverages blurred with a 1.5 px Gaussian: density agreement, stable for strands thinner than a pixel (fur). The plain IoU of coverage > 0.5 and the unblurred soft IoU are reported too | >= 0.90 |
 | orientation error | structure-tensor orientation field of the luminance (gradient sigma 1, tensor sigma 2.5), absolute angle difference weighted by the smaller coherence where both coverages are above 0.5 | <= 12 deg |
 | colour | CIELAB dE76 between the mean hair colours | <= 6 |
 | speed | Blender seconds per view (128 spp + denoise) over meshforge seconds per view (render plus a share of the per-groom shadow maps), same VM, all threads | >= 5x |

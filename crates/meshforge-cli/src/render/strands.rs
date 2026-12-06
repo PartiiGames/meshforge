@@ -302,7 +302,7 @@ impl Fibre {
         let _ = tt;
         // Opacity per unit projected fibre coverage (calibrated against
         // Cycles on the hair-look grooms).
-        f.kappa = 1.5;
+        f.kappa = 1.0;
         f
     }
 
@@ -392,16 +392,17 @@ impl Fibre {
         out
     }
 
-    /// Total directional albedo at `wo` (sum of A_p), for ambient light.
-    fn albedo(&self, sigma_a: [f32; 3], u: Vec3, wo: Vec3, h: f32) -> [f32; 3] {
+    /// Surface reflection A_0 at `wo` (white), for ambient light.
+    fn albedo_r(&self, u: Vec3, wo: Vec3, h: f32) -> f32 {
         if self.model == HairModel::KajiyaKay {
-            return sigma_a.map(|s| 0.25 * (-2.0 * s).exp() + 0.04);
+            return 0.04;
         }
         let sin_to = dot(wo, u).clamp(-1.0, 1.0);
         let cos_to = safe_sqrt(1.0 - sin_to * sin_to);
-        let ap = self.ap(sigma_a, sin_to, cos_to, h.clamp(-0.999, 0.999));
-        [0, 1, 2].map(|c| ap[0][c] + ap[1][c] + ap[2][c] + ap[3][c])
+        let cos_go = safe_sqrt(1.0 - h * h);
+        fr_dielectric(cos_to * cos_go, self.eta)
     }
+
 }
 
 // ---------------------------------------------------------------- utilities
@@ -1203,28 +1204,46 @@ impl BandCtx<'_> {
         };
         let u = normalize(lerp3(self.flat.tangent[s], self.flat.tangent[s + 1], f.a));
         let wo = normalize(sub(self.pj.eye, p));
-        let h = f.b;
+        // A strand narrower than the sample covers its whole width: average
+        // the near-field lobes over the fibre (four stratified offsets)
+        // instead of one offset, so sub-sample strands do not glint.
+        let hs: &[f32] = if f.alpha < 0.99 { &[-0.75, -0.25, 0.25, 0.75] } else { std::slice::from_ref(&f.b) };
+        let inv_n = 1.0 / hs.len() as f32;
         let mut c = [0.0f32; 3];
         let bias = 2.0 * self.texel_world;
         for (li, (l, d)) in self.lights.iter().enumerate() {
             let t = self.maps[li].as_ref().map_or(1.0, |m| m.transmit(add(p, scale(m.dir, self.hair_bias)), bias));
             if t > 1e-4 {
-                let fs = fib.eval(sigma, u, wo, *d, h);
-                c = add(c, scale(mul3(fs, l.rgb), t));
+                let mut fs = [0.0f32; 3];
+                for &h in hs {
+                    fs = add(fs, fib.eval(sigma, u, wo, *d, h));
+                }
+                c = add(c, scale(mul3(fs, l.rgb), t * inv_n));
             }
             if self.ms > 0.0 {
                 // Multiple scattering: a diffuse term in the fibre albedo to
-                // the fifth power (several absorbing passes), shadowed like
-                // the light; power and gain fitted to Cycles by the hair
-                // score (FLIP and mean colour over the five test grooms).
-                let soft = t;
+                // the fifth power (several absorbing passes); it reaches
+                // deeper than direct light (transmittance^0.3). Power, depth
+                // and gain fitted to Cycles by the hair score (FLIP and mean
+                // colour over the five test grooms).
+                let soft = t.powf(0.3);
                 let ms = fib.albedo_ms.map(|a| a.powi(5));
-                c = add(c, scale(mul3(ms, l.rgb), self.ms * soft * 0.45 / PI));
+                c = add(c, scale(mul3(ms, l.rgb), self.ms * soft * 0.19 / PI));
             }
         }
         if !self.dome_maps.is_empty() {
             let occ = self.dome_maps.iter().map(|m| m.transmit(add(p, scale(m.dir, self.hair_bias)), bias)).sum::<f32>() / self.dome_maps.len() as f32;
-            let alb = fib.albedo(sigma, u, wo, h);
+            // Environment light: the white surface reflection (A_0) plus
+            // a multiply-scattered colour term (light that went through
+            // several fibres before leaving towards the camera).
+            // Gains fitted to Cycles world-only renders (hair score).
+            let (ka, pa, kr) = (0.9f32, 2.2f32, 0.8f32);
+            let mut a0 = 0.0f32;
+            for &h in hs {
+                a0 += fib.albedo_r(u, wo, h);
+            }
+            let col = fib.albedo_ms.map(|a| ka * a.powf(pa));
+            let alb = col.map(|x| x + kr * a0 * inv_n);
             c = add(c, scale(mul3(alb, self.scene.ambient), occ));
         }
         c
@@ -1364,8 +1383,11 @@ mod tests {
         assert_eq!(st.strands, 200);
         let c = (24 * 48 + 24) * 3;
         let bg = srgb8(0.05);
-        assert!(a[c] > bg + 20, "{:?}", &a[c..c + 3]);
-        // Corner: background.
+        // Lit hair in front of the background: brighter and warmer.
+        assert!(a[c] > bg + 8 && a[c] > a[c + 2], "{:?}", &a[c..c + 3]);
+        // Coverage there, none in the corner (background).
+        assert!(st.alpha[24 * 48 + 24] > 64, "{}", st.alpha[24 * 48 + 24]);
+        assert_eq!(st.alpha[0], 0);
         assert_eq!(a[0], bg);
     }
 }

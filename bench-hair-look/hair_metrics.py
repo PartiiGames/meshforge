@@ -26,7 +26,7 @@ THRESH = {
     "flip_mean_max": 0.12,        # NVIDIA FLIP (LDR), mean over the hair mask
     "ssim_min": 0.80,             # luminance SSIM over the hair mask
     "psnr_min_db": 26.0,          # PSNR (sRGB, 0..1) over the hair mask
-    "coverage_iou_min": 0.90,     # hair coverage (alpha > 0.5) IoU
+    "coverage_iou_min": 0.90,     # soft IoU of the hair coverage blurred over 1.5 px
     "orient_err_max_deg": 12.0,   # coherence-weighted orientation-field error
     "color_de_max": 6.0,          # CIELAB dE76 of the mean hair colour
     "speedup_min": 5.0,           # Blender s per view / meshforge s per view
@@ -129,8 +129,12 @@ def compare_images(ref, ref_a, test, test_a):
     sm = ssim_map(luma(ref), luma(test))
     fm = flip_mean_map(ref, test)
     ra, ta = ref_a > 0.5, test_a > 0.5
-    iou = float((ra & ta).sum() / max(1, (ra | ta).sum()))
+    iou_bin = float((ra & ta).sum() / max(1, (ra | ta).sum()))
     soft = float(np.minimum(ref_a, test_a).sum() / max(1e-6, np.maximum(ref_a, test_a).sum()))
+    # Coverage agreement as density: strands thinner than a pixel make a
+    # 0.5 cut noisy (fur), so compare the alphas blurred over ~1.5 px.
+    rb, tb = gauss(ref_a, 1.5), gauss(test_a, 1.5)
+    iou = float(np.minimum(rb, tb).sum() / max(1e-6, np.maximum(rb, tb).sum()))
     th_r, co_r = orientation(luma(ref))
     th_t, co_t = orientation(luma(test))
     dth = np.abs(np.angle(np.exp(2j * (th_r - th_t)))) / 2  # 0..pi/2
@@ -146,6 +150,7 @@ def compare_images(ref, ref_a, test, test_a):
         "ssim": float(sm[union].mean()),
         "psnr_db": round(psnr, 2),
         "coverage_iou": round(iou, 4),
+        "coverage_iou_binary": round(iou_bin, 4),
         "coverage_soft_iou": round(soft, 4),
         "orient_err_deg": round(orient, 2),
         "color_de": None if de is None else round(de, 2),
