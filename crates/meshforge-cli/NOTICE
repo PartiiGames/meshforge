@@ -16,6 +16,15 @@ Runtime dependencies of crates/meshforge (all pure Rust, no C/C++):
   supplies; meshforge ships no font files. The built-in font in crates/meshforge/src/text/builtin.rs
   was drawn for this project, and the test font in crates/meshforge/src/text/fixture.rs is
   generated in code.
+- miniz_oxide 0.8 (MIT OR Zlib OR Apache-2.0), https://github.com/Frommi/miniz_oxide  [feature
+  "texgen", default; zlib compression for the procedural textures' PNG encoder in
+  crates/meshforge/src/texture/png.rs (PNG chunks and CRC written by meshforge, from the PNG
+  specification, W3C/ISO 15948)]
+  - adler2 (0BSD OR MIT OR Apache-2.0)
+- Procedural noise in crates/meshforge/src/texture/noise.rs is our own code after published
+  papers: Perlin 2002 ("Improving Noise"), Perlin 2001 / Gustavson 2005 (simplex noise),
+  Worley 1996 (cellular noise), Musgrave (fractal sums, "Texturing and Modeling"); the integer
+  hash is C. Wellons' lowbias32 (public domain).
 - rayon 1 (MIT OR Apache-2.0), https://github.com/rayon-rs/rayon  [feature "rayon", off by default]
   - rayon-core, crossbeam-deque, crossbeam-epoch, crossbeam-utils, either (all MIT OR Apache-2.0)
 - libm 0.2 (MIT OR Apache-2.0), https://github.com/rust-lang/libm  [always on; portable
