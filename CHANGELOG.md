@@ -18,8 +18,11 @@ For game code written against rc.1, the short upgrade guide is
 - **`meshforge ops OP` is short by default** (fewer agent tokens per
   lookup): one op prints its summary, its signature (fields, types,
   defaults), the defaults that depend on another field (create_primitive's
-  `radius`, `segments`, `rings` per `kind`), the selector keys when it
-  takes one, and an example, as
+  `radius`, `segments`, `rings` per `kind`; asset's `size` per kind;
+  defaults named in prose such as thread's `depth`, sweep's `up`, query's
+  `include`), the kinds a kind-specific field belongs to
+  (`seat_height?: number (chair)`), the selector keys when it takes one,
+  and an example, as
   `{"signatures":[{"op","summary","sig","defaults"?,"example"}],"more":...}`.
   `ops revolve` is about 0.75 KB (was 5.5 KB in full),
   `ops create_primitive` about 1.1 KB (was 5.2 KB). `--long` gives the full
@@ -31,7 +34,8 @@ For game code written against rc.1, the short upgrade guide is
   to the same decimals), so `f32` noise such as `0.8999998` or `4.049999`
   no longer shows in a brief `query` payload (library, wasm and CLI
   brief replies). Other query values keep 7 digits; full replies keep
-  every digit.
+  every digit. A gap or overlap below a box's 5 digits (0.1 mm on a 2 m
+  part) does not show in it: use `check_contacts` or `--full`.
 - **CLI: a scene-wide `query` is not repeated in the `objects` summary**
   (stdout of `meshforge apply` without `--full`): an object the call's
   `query.scene` table shows drops from its summary entry every field the

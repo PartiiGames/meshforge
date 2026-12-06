@@ -1088,6 +1088,9 @@ opting out; the Rust and JS `Session` APIs stay full by default). Then:
   integer only when it is whole; a component of a named vector
   (`position`, `normal`, `centroid`, `center`, `size`, `min`, `max`,
   `bbox`, `points`) under 1e-6 reads `0`. Full results keep every digit.
+  Because a brief box keeps 5 digits of its own size, a gap or overlap
+  smaller than that (a 2 m part's 0.1 mm contact) does not show in it:
+  measure contacts with `check_contacts`, or ask `"reply":"full"` / `--full`.
 
 Id lists, counts and selections are left out: chain with selections (an
 edit selects its result) or `query` when you need them. A **failed

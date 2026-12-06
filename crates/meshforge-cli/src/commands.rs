@@ -368,50 +368,117 @@ fn signature(spec: &schema::OpSpec) -> (Value, String) {
     (j, t)
 }
 
-/// Fields whose default depends on another field (no plain default, a
-/// doc that names defaults, such as create_primitive's `radius` per
-/// `kind`): `(name, doc)`, so the short entry still says what an omitted
-/// field becomes.
-fn case_defaults(spec: &schema::OpSpec) -> Vec<(&'static str, &'static str)> {
+/// What an omitted field becomes when it has no plain default (the
+/// schema's `default` is set only for plain values): `(name, note)` per
+/// such field whose doc names a default. A doc with per-case defaults,
+/// such as create_primitive's `radius` ("cylinder ... (default 0.5);
+/// capsule ... (default 0.25)"), is kept whole; otherwise the note is the
+/// sentence that starts with `Default` / `Defaults` (asset's `size` per
+/// kind, thread's `depth`, query's `include`). `name` is left out: every
+/// op names a new object after itself, made unique.
+fn case_defaults(spec: &schema::OpSpec) -> Vec<(&'static str, String)> {
     spec.fields
         .iter()
-        .filter(|f| f.default.is_none() && f.doc.contains("(default "))
-        .map(|f| (f.name, f.doc))
+        .filter(|f| f.default.is_none() && f.name != "name")
+        .filter_map(|f| default_note(f.doc).map(|n| (f.name, n)))
         .collect()
 }
 
-/// One op in short form (the default of `meshforge ops OP...`): its
-/// summary, the signature (fields, types, defaults), defaults that depend
-/// on another field, the selector keys when it takes one, and an example.
+/// The default a field doc names (see [`case_defaults`]), or `None`.
+fn default_note(doc: &str) -> Option<String> {
+    if doc.contains("(default ") {
+        return Some(doc.to_string());
+    }
+    let start = ["Defaults:", "Default:", "Default "]
+        .iter()
+        .filter_map(|k| doc.find(k))
+        .min()?;
+    // The sentence from there: up to ". " or "; " outside brackets, or
+    // the end of the doc.
+    let rest = &doc[start..];
+    let b = rest.as_bytes();
+    let mut depth = 0i32;
+    let mut end = rest.len();
+    for (i, &c) in b.iter().enumerate() {
+        match c {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            b'.' | b';' if depth <= 0 && b.get(i + 1).is_none_or(|n| *n == b' ') => {
+                end = if c == b'.' { i + 1 } else { i };
+                break;
+            }
+            _ => {}
+        }
+    }
+    Some(rest[..end].trim_end_matches(';').to_string())
+}
+
+/// The values of the op's `kind` field a field doc says it applies to
+/// (`"chair: seat top ..."`, `"barrel, table: steps around ..."`): each
+/// `;`- or `. `-separated clause that starts with kind names and a colon.
+/// Empty when the op has no `kind` enum or the field is for every kind.
+fn field_kinds(spec: &schema::OpSpec, f: &schema::Field) -> Vec<&'static str> {
+    let Some(kind) = spec.fields.iter().find(|k| k.name == "kind") else {
+        return Vec::new();
+    };
+    if kind.enum_values.is_empty() || f.name == "kind" {
+        return Vec::new();
+    }
+    let mut out: Vec<&'static str> = Vec::new();
+    for clause in f.doc.split("; ").flat_map(|c| c.split(". ")) {
+        let Some((head, _)) = clause.split_once(':') else {
+            continue;
+        };
+        let names: Vec<&str> = head.split(',').map(str::trim).collect();
+        let found: Vec<&'static str> = names
+            .iter()
+            .filter_map(|n| kind.enum_values.iter().copied().find(|k| k == n))
+            .collect();
+        if found.len() == names.len() {
+            for k in found {
+                if !out.contains(&k) {
+                    out.push(k);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// One op in short form (the default of `meshforge ops OP`): its summary,
+/// the signature (fields, types, defaults; a kind-specific field names
+/// its kinds, `seat_height?: number (chair)`), the defaults that are not
+/// plain values, the selector keys when it takes one, and an example.
 /// `--long` gives the full entry.
 fn short(spec: &schema::OpSpec) -> (Value, String) {
     let (mut j, sig_text) = signature(spec);
-    let mut lines = sig_text.lines();
-    let first = lines.next().unwrap_or("");
-    let sig = first
-        .strip_prefix(spec.op)
-        .and_then(|r| r.strip_prefix(": "))
-        .unwrap_or(first);
-    let mut t = format!(
-        "{}: {}
-  fields: {sig}
-",
-        spec.op, spec.summary
-    );
+    let sig = spec
+        .fields
+        .iter()
+        .map(|f| {
+            let kinds = field_kinds(spec, f);
+            if kinds.is_empty() {
+                sig_field(f)
+            } else {
+                format!("{} ({})", sig_field(f), kinds.join(","))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    j["sig"] = json!(sig);
     j["summary"] = json!(spec.summary);
+    let mut t = format!("{}: {}\n  fields: {sig}\n", spec.op, spec.summary);
     let cases = case_defaults(spec);
     if !cases.is_empty() {
         let mut m = serde_json::Map::new();
-        for (name, doc) in &cases {
-            t.push_str(&format!(
-                "  {name}: {doc}
-"
-            ));
-            m.insert((*name).to_string(), json!(doc));
+        for (name, note) in &cases {
+            t.push_str(&format!("  {name}: {note}\n"));
+            m.insert((*name).to_string(), json!(note));
         }
         j["defaults"] = Value::Object(m);
     }
-    for l in lines {
+    // The signature's other lines: example, selector keys.
+    for l in sig_text.lines().skip(1) {
         t.push_str(l);
         t.push('\n');
     }

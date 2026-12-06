@@ -2467,6 +2467,45 @@ fn ops_short_is_the_default() {
         defs.get("size").is_none(),
         "plain defaults stay in sig: {j}"
     );
+    assert!(defs.get("name").is_none(), "{j}");
+    let sig = j["signatures"][0]["sig"].as_str().unwrap();
+    assert!(sig.contains("minor_radius?: number = 0.15 (torus)"), "{sig}");
+    // asset: per-kind defaults and which kind each field belongs to.
+    let r = run_in(&d, &["ops", "asset"], None);
+    assert!(r.stdout.len() < 2_000, "{} bytes", r.stdout.len());
+    let j = r.json();
+    let e = &j["signatures"][0];
+    let sig = e["sig"].as_str().unwrap();
+    for f in [
+        "seat_height?: number (chair)",
+        "segments?: int = 32 (barrel,table)",
+        "hoops?: int = 4 (barrel)",
+        "windows?: int = 2 (house)",
+    ] {
+        assert!(sig.contains(f), "{f}: {sig}");
+    }
+    assert!(!sig.contains("center?: number[3] = [0,0,0] ("), "{sig}");
+    assert!(
+        e["defaults"]["size"]
+            .as_str()
+            .unwrap()
+            .starts_with("Defaults: chair [0.45,0.9,0.5]"),
+        "{j}"
+    );
+    assert_eq!(e["defaults"]["seat_height"], "Default: half the height.", "{j}");
+    // Defaults named in prose: thread depth, sweep up, query include,
+    // set_material alpha_mode.
+    let j = run_in(&d, &["ops", "thread"], None).json();
+    assert_eq!(j["signatures"][0]["defaults"]["depth"], "Default 0.6 x pitch.", "{j}");
+    for (op, field, want) in [
+        ("sweep", "up", "Default [0,1,0]"),
+        ("query", "include", "Default [\"counts\""),
+        ("set_material", "alpha_mode", "Default: blend"),
+    ] {
+        let j = run_in(&d, &["ops", op], None).json();
+        let note = j["signatures"][0]["defaults"][field].as_str().unwrap_or("");
+        assert!(note.starts_with(want), "{op}.{field}: {j}");
+    }
     // Text: the summary on the first line, then the fields.
     let r = run_in(&d, &["ops", "revolve", "--text"], None);
     let lines: Vec<&str> = r.stdout.lines().collect();

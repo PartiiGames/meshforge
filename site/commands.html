@@ -296,7 +296,10 @@ box's <code>center</code> and <code>size</code> get the same decimal places): a 
 x = 12345 reads <code>12345.0727..12346.2671</code>; a value is written as an
 integer only when it is whole; a component of a named vector
 (<code>position</code>, <code>normal</code>, <code>centroid</code>, <code>center</code>, <code>size</code>, <code>min</code>, <code>max</code>,
-<code>bbox</code>, <code>points</code>) under 1e-6 reads <code>0</code>. Full results keep every digit.</li>
+<code>bbox</code>, <code>points</code>) under 1e-6 reads <code>0</code>. Full results keep every digit.
+Because a brief box keeps 5 digits of its own size, a gap or overlap
+smaller than that (a 2 m part's 0.1 mm contact) does not show in it:
+measure contacts with <code>check_contacts</code>, or ask <code>"reply":"full"</code> / <code>--full</code>.</li>
 </ul>
 <p>Id lists, counts and selections are left out: chain with selections (an
 edit selects its result) or <code>query</code> when you need them. A <strong>failed
