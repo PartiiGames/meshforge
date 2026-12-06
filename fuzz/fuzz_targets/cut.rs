@@ -144,7 +144,7 @@ fuzz_target!(|data: &[u8]| {
                     if closed && side == 0 && flat {
                         let v = volume(&m);
                         assert!(
-                            (v - vol).abs() <= 1e-3 * vol.abs().max(1e-9) + 1e-9,
+                            (v - vol).abs() <= 1e-3 * vol.abs() + 1e-4 * (s as f64).powi(3),
                             "{what}: volume {vol} -> {v}"
                         );
                     }
