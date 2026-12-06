@@ -157,27 +157,6 @@ pub fn read_file_max(path: &str, max: u64) -> CliResult<Vec<u8>> {
     Ok(out)
 }
 
-#[cfg(test)]
-mod read_max_tests {
-    use super::read_file_max;
-
-    #[test]
-    fn size_limit_holds_for_devices_and_files() {
-        // /dev/zero reports size 0: the bounded read must stop it.
-        if std::path::Path::new("/dev/zero").exists() {
-            assert!(read_file_max("/dev/zero", 1024).is_err());
-        }
-        let dir = std::env::temp_dir().join(format!("mf-readmax-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join("f.bin");
-        std::fs::write(&p, vec![7u8; 100]).unwrap();
-        let ps = p.to_str().unwrap();
-        assert_eq!(read_file_max(ps, 100).unwrap().len(), 100);
-        assert!(read_file_max(ps, 99).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
 /// Writes a file, creating missing parent directories (reported on stderr).
 pub fn write_file(path: &str, bytes: &[u8]) -> CliResult<()> {
     write_file_with(path, |f| std::io::Write::write_all(f, bytes))
@@ -208,4 +187,25 @@ pub fn write_file_with<T>(
             CliError::io(format!("cannot write '{path}': {e}"))
                 .hint("check that the path is not a directory and is writable")
         })
+}
+
+#[cfg(test)]
+mod read_max_tests {
+    use super::read_file_max;
+
+    #[test]
+    fn size_limit_holds_for_devices_and_files() {
+        // /dev/zero reports size 0: the bounded read must stop it.
+        if std::path::Path::new("/dev/zero").exists() {
+            assert!(read_file_max("/dev/zero", 1024).is_err());
+        }
+        let dir = std::env::temp_dir().join(format!("mf-readmax-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("f.bin");
+        std::fs::write(&p, vec![7u8; 100]).unwrap();
+        let ps = p.to_str().unwrap();
+        assert_eq!(read_file_max(ps, 100).unwrap().len(), 100);
+        assert!(read_file_max(ps, 99).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
