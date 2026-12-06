@@ -332,6 +332,8 @@ pub struct ClothSim {
     pinned: Vec<u32>,
     /// Stretch and shear constraints in mesh order (swept, not coloured).
     stretch: Vec<Stretch>,
+    /// Stretch blocks by colour (see [`stretch_blocks`]).
+    blocks: Vec<Vec<Block>>,
     /// Direction of the next stretch sweep.
     sweep_back: bool,
     bend: Colored<Bend>,
@@ -345,15 +347,14 @@ pub struct ClothSim {
     rms_speed: f32,
     max_speed: f32,
     scratch: Scratch,
-    /// Per-frame collision candidates: for free vertex `k` and collider
-    /// `c`, entry `k * colliders + c` is a range of `cand_tris` (`len` 0:
-    /// nothing within reach this frame; `u32::MAX`: too many, query the
-    /// BVH), valid while the vertex stays within `cand_reach[k]` of
-    /// `cand_from[k]`.
-    cand: Vec<(u32, u32)>,
-    cand_tris: Vec<u32>,
-    cand_from: Vec<Point3>,
-    cand_reach: Vec<f32>,
+    /// Contact planes, refreshed every [`PLANE_REFRESH`] substeps: for
+    /// free vertex `k` and collider `c`, entry `k * colliders + c` is the
+    /// closest surface point and the direction leaving the surface there,
+    /// if the collider was within `plane_reach[k]` of `plane_from[k]`. A
+    /// vertex that moves further than that falls back to a full query.
+    planes: Vec<Option<(Point3, Vec3)>>,
+    plane_from: Vec<Point3>,
+    plane_reach: Vec<f32>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -631,6 +632,7 @@ impl ClothSim {
             w,
             free,
             pinned: pinned_v,
+            blocks: stretch_blocks(&stretch, n),
             stretch,
             sweep_back: false,
             bend,
@@ -643,10 +645,9 @@ impl ClothSim {
             rms_speed: 0.0,
             max_speed: 0.0,
             scratch: Scratch::default(),
-            cand: Vec::new(),
-            cand_tris: Vec::new(),
-            cand_from: Vec::new(),
-            cand_reach: Vec::new(),
+            planes: Vec::new(),
+            plane_from: Vec::new(),
+            plane_reach: Vec::new(),
         })
     }
 
@@ -691,10 +692,10 @@ impl ClothSim {
     /// Simulates one frame against `colliders`.
     pub fn step_frame(&mut self, colliders: &[&ClothCollider]) -> Result<(), ClothError> {
         let h = 1.0 / (self.opts.fps * self.opts.substeps as f32);
-        if !colliders.is_empty() {
-            self.build_candidates(colliders);
-        }
-        for _ in 0..self.opts.substeps {
+        for step in 0..self.opts.substeps {
+            if !colliders.is_empty() && step % PLANE_REFRESH == 0 {
+                self.refresh_planes(colliders, h);
+            }
             self.substep(h, colliders);
         }
         self.frame += 1;
@@ -762,7 +763,13 @@ impl ClothSim {
         // pass moves it one edge), so a draped sheet does not sag under
         // its own weight. Sequential, so thread-count independent.
         for _ in 0..self.opts.stretch_iterations {
-            sweep_stretch(&mut self.x, &self.w, &self.stretch, self.sweep_back);
+            sweep_stretch(
+                &mut self.x,
+                &self.w,
+                &self.stretch,
+                &self.blocks,
+                self.sweep_back,
+            );
             self.sweep_back = !self.sweep_back;
         }
         solve_iso(&mut self.x, &self.w, &self.iso, &mut self.scratch.iso);
@@ -816,46 +823,29 @@ impl ClothSim {
         }
     }
 
-    /// Lists, per free vertex and collider, the triangles it can reach
-    /// this frame: within `reach = 2·thickness + 3·|v|·dt + |g|·dt²` of where
-    /// it starts. A vertex that moves further during the frame falls back
-    /// to a full BVH query, so the lists only save time, never contacts.
-    fn build_candidates(&mut self, colliders: &[&ClothCollider]) {
-        const MAX_CAND: usize = 48;
-        let dt = 1.0 / self.opts.fps;
+    /// Finds, per free vertex and collider, the closest surface point
+    /// within reach of the next [`PLANE_REFRESH`] substeps: `reach =
+    /// 2·thickness + 2·|v|·t + |g|·t²` with `t` their duration.
+    fn refresh_planes(&mut self, colliders: &[&ClothCollider], h: f32) {
+        let t = h * PLANE_REFRESH as f32;
         let th = self.opts.thickness;
         let g = length(self.opts.gravity);
         let nc = colliders.len();
         let (x, v, free) = (&self.x, &self.v, &self.free);
-        let lists: Vec<CandList> = crate::ops::util::collect(free.len(), |k| {
-            let i = free[k] as usize;
-            let reach = 2.0 * th + 3.0 * length(v[i]) * dt + g * dt * dt;
-            let mut tris = Vec::new();
-            let mut heads = Vec::with_capacity(nc);
-            for c in colliders {
-                let s = tris.len() as u32;
-                if c.candidates(x[i], reach, MAX_CAND, &mut tris) {
-                    heads.push((s, tris.len() as u32 - s));
-                } else {
-                    heads.push((0, u32::MAX));
-                }
-            }
-            (reach, tris, heads)
+        self.plane_reach.resize(free.len(), 0.0);
+        crate::ops::util::fill(&mut self.plane_reach, |k| {
+            2.0 * th + 2.0 * length(v[free[k] as usize]) * t + g * t * t
         });
-        self.cand.clear();
-        self.cand_tris.clear();
-        self.cand_reach.clear();
-        self.cand_from.clear();
-        for (k, (reach, tris, heads)) in lists.into_iter().enumerate() {
-            let base = self.cand_tris.len() as u32;
-            for (s, l) in heads {
-                self.cand
-                    .push(if l == u32::MAX { (0, l) } else { (base + s, l) });
-            }
-            self.cand_tris.extend_from_slice(&tris);
-            self.cand_reach.push(reach);
-            self.cand_from.push(self.x[free[k] as usize]);
-        }
+        let reach = &self.plane_reach;
+        self.planes.resize(free.len() * nc, None);
+        crate::ops::util::fill(&mut self.planes, |e| {
+            let (k, c) = (e / nc, e % nc);
+            colliders[c]
+                .query(x[free[k] as usize], reach[k])
+                .map(|h| (h.point, h.normal))
+        });
+        self.plane_from.clear();
+        self.plane_from.extend(free.iter().map(|&i| x[i as usize]));
     }
 
     /// Pushes points closer than `thickness` to a collider out along the
@@ -868,14 +858,12 @@ impl ClothSim {
             prev,
             free,
             scratch,
-            cand,
-            cand_tris,
-            cand_from,
-            cand_reach,
+            planes,
+            plane_from,
+            plane_reach,
             ..
         } = self;
-        let (cand, cand_tris, cand_from, cand_reach) =
-            (&*cand, &*cand_tris, &*cand_from, &*cand_reach);
+        let (planes, plane_from, plane_reach) = (&*planes, &*plane_from, &*plane_reach);
         let out = &mut scratch.collide;
         out.resize(free.len(), ([0.0; 3], [0.0; 3], 0.0));
         let (xr, prev, free) = (&*x, &*prev, &*free);
@@ -885,19 +873,23 @@ impl ClothSim {
             let moved = length(sub(p, prev[i]));
             let mut n_sum = [0.0f32; 3];
             let mut depth_sum = 0.0f32;
-            let fresh = length(sub(p, cand_from[k])) + th <= cand_reach[k];
+            let fresh = length(sub(p, plane_from[k])) + th <= plane_reach[k];
             for (ci, c) in colliders.iter().enumerate() {
-                let r = th + moved + 1e-6;
-                let (s, l) = cand[k * colliders.len() + ci];
-                let hit = if !fresh || l == u32::MAX {
-                    c.query(p, r)
-                } else if l == 0 {
-                    None
+                // Within reach: the contact plane found at the last refresh
+                // (no plane: nothing within reach). Otherwise a full query.
+                let sd = if fresh {
+                    planes[k * colliders.len() + ci].map(|(q, n)| (dot(sub(p, q), n), n))
                 } else {
-                    c.query_in(p, r, &cand_tris[s as usize..(s + l) as usize])
+                    c.query(p, th + moved + 1e-6)
+                        .map(|h| (h.signed_distance, h.normal))
                 };
-                let Some(hit) = hit else {
+                let Some((signed_distance, normal)) = sd else {
                     continue;
+                };
+                let hit = ColliderHit {
+                    signed_distance,
+                    point: p,
+                    normal,
                 };
                 let depth = th - hit.signed_distance;
                 if depth <= 0.0 {
@@ -1022,9 +1014,8 @@ fn dihedral(x: &[Point3], v: [u32; 4]) -> Option<(f32, [Vec3; 4])> {
 #[cfg(feature = "rayon")]
 const PAR_COLOR: usize = 1024;
 
-/// One free vertex's candidates: reach, triangle ids, and per collider a
-/// `(start, len)` into them.
-type CandList = (f32, Vec<u32>, Vec<(u32, u32)>);
+/// Substeps between contact-plane refreshes.
+const PLANE_REFRESH: u32 = 4;
 
 /// Scratch space for the parallel colour passes.
 #[derive(Clone, Debug, Default)]
@@ -1033,26 +1024,6 @@ struct Scratch {
     iso: Vec<Vec3>,
     /// Per free vertex: new position, depth-weighted contact normal, depth.
     collide: Vec<(Point3, Vec3, f32)>,
-}
-
-/// The correction of one stretch constraint: `x_i -= n w_i`, `x_j += n w_j`.
-#[inline]
-fn stretch_delta(x: &[Point3], k: &Stretch) -> Option<Vec3> {
-    let (i, j) = (k.i as usize, k.j as usize);
-    let d = sub(x[j], x[i]);
-    let l = length(d);
-    if l <= 1e-12 {
-        return None;
-    }
-    let dl = -(l - k.rest) * k.inv_denom;
-    Some(scale(d, dl / l))
-}
-
-#[inline]
-fn stretch_apply(x: &mut [Point3], w: &[f32], k: &Stretch, n: Vec3) {
-    let (i, j) = (k.i as usize, k.j as usize);
-    x[i] = sub(x[i], scale(n, w[i]));
-    x[j] = add(x[j], scale(n, w[j]));
 }
 
 /// The correction of one bending constraint: `x_m += g_m w_m dl`.
@@ -1084,16 +1055,106 @@ fn bend_apply(x: &mut [Point3], w: &[f32], k: &Bend, dl: f32, g: &[Vec3; 4]) {
     }
 }
 
-fn sweep_stretch(x: &mut [Point3], w: &[f32], items: &[Stretch], back: bool) {
-    let mut one = |k: &Stretch| {
-        if let Some(n) = stretch_delta(x, k) {
-            stretch_apply(x, w, k, n);
+/// A run of consecutive stretch constraints and the vertex range
+/// `lo..hi` they touch.
+#[derive(Clone, Copy, Debug)]
+struct Block {
+    start: usize,
+    end: usize,
+    lo: usize,
+    hi: usize,
+}
+
+/// Stretch constraints per block.
+const BLOCK: usize = 2048;
+
+/// Splits the stretch constraints (in mesh order) into blocks and colours
+/// the blocks so the vertex ranges of one colour do not overlap (greedy, in
+/// order; usually two colours on a grid). Blocks of a colour can then be
+/// swept at the same time, each over its own slice of the positions.
+fn stretch_blocks(items: &[Stretch], n: usize) -> Vec<Vec<Block>> {
+    let mut colours: Vec<Vec<Block>> = Vec::new();
+    for start in (0..items.len()).step_by(BLOCK) {
+        let end = (start + BLOCK).min(items.len());
+        let (lo, hi) = items[start..end].iter().fold((n, 0), |(lo, hi), k| {
+            (
+                lo.min(k.i.min(k.j) as usize),
+                hi.max(k.i.max(k.j) as usize + 1),
+            )
+        });
+        let b = Block { start, end, lo, hi };
+        let free = colours
+            .iter()
+            .position(|c| c.iter().all(|o| o.hi <= b.lo || b.hi <= o.lo));
+        match free {
+            Some(c) => colours[c].push(b),
+            None => colours.push(vec![b]),
         }
+    }
+    for c in &mut colours {
+        c.sort_unstable_by_key(|b| b.lo);
+    }
+    colours
+}
+
+/// One Gauss-Seidel sweep over a block, on its own slice of the positions
+/// (`xs[0]` is vertex `off`).
+fn sweep_block(xs: &mut [Point3], off: usize, w: &[f32], items: &[Stretch], back: bool) {
+    let mut one = |k: &Stretch| {
+        let (i, j) = (k.i as usize - off, k.j as usize - off);
+        let d = sub(xs[j], xs[i]);
+        let l = length(d);
+        if l <= 1e-12 {
+            return;
+        }
+        let n = scale(d, -(l - k.rest) * k.inv_denom / l);
+        xs[i] = sub(xs[i], scale(n, w[k.i as usize]));
+        xs[j] = add(xs[j], scale(n, w[k.j as usize]));
     };
     if back {
         items.iter().rev().for_each(&mut one);
     } else {
         items.iter().for_each(&mut one);
+    }
+}
+
+/// A stretch sweep: colour by colour (reversed when `back`), the blocks
+/// of a colour in parallel, each swept in mesh order (or reversed). No two
+/// blocks of a colour share a vertex, so the result does not depend on the
+/// thread count.
+fn sweep_stretch(
+    x: &mut [Point3],
+    w: &[f32],
+    items: &[Stretch],
+    blocks: &[Vec<Block>],
+    back: bool,
+) {
+    let order: Vec<&Vec<Block>> = if back {
+        blocks.iter().rev().collect()
+    } else {
+        blocks.iter().collect()
+    };
+    for colour in order {
+        let mut jobs: Vec<(&mut [Point3], &Block)> = Vec::with_capacity(colour.len());
+        let mut rest: &mut [Point3] = &mut *x;
+        let mut base = 0usize;
+        for b in colour {
+            let (_, r) = std::mem::take(&mut rest).split_at_mut(b.lo - base);
+            let (mine, r) = r.split_at_mut(b.hi - b.lo);
+            jobs.push((mine, b));
+            rest = r;
+            base = b.hi;
+        }
+        #[cfg(feature = "rayon")]
+        {
+            use rayon::prelude::*;
+            jobs.into_par_iter()
+                .for_each(|(xs, b)| sweep_block(xs, b.lo, w, &items[b.start..b.end], back));
+        }
+        #[cfg(not(feature = "rayon"))]
+        for (xs, b) in jobs {
+            sweep_block(xs, b.lo, w, &items[b.start..b.end], back);
+        }
     }
 }
 
@@ -1150,6 +1211,7 @@ fn iso_apply(x: &mut [Point3], w: &[f32], k: &Iso, dl: Vec3) {
     }
 }
 
+#[cfg_attr(not(feature = "rayon"), allow(unused_variables))]
 fn solve_iso(x: &mut [Point3], w: &[f32], c: &Colored<Iso>, scratch: &mut Vec<Vec3>) {
     for &(s, e) in &c.ranges {
         let items = &c.items[s..e];

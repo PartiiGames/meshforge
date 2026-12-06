@@ -284,47 +284,38 @@ fn cusick_debug() {
         c
     };
     let col = ClothCollider::new(&ped).unwrap();
-    let m = disc(50, 200, 0.15, 0.006);
-    for (name, o, cols) in [
-        ("base", ClothOptions::default(), vec![&col]),
-        ("nocol", ClothOptions::default(), vec![]),
-        (
-            "nobend",
-            ClothOptions {
-                bend: 0.0,
-                ..Default::default()
-            },
-            vec![&col],
-        ),
-        (
-            "noshear",
-            ClothOptions {
-                shear: 0.0,
-                ..Default::default()
-            },
-            vec![&col],
-        ),
-        (
-            "nofric",
-            ClothOptions {
-                friction: 0.0,
-                ..Default::default()
-            },
-            vec![&col],
-        ),
-    ] {
-        let mut s = ClothSim::new(&m, &[], &o).unwrap();
-        for f in 0..72 {
-            s.step_frame(&cols).unwrap();
-            if f % 12 == 11 {
-                let r = s.report(&cols);
+    for jitter in [0.0f32, 1e-4, 1e-3] {
+        let mut m = disc(50, 200, 0.15, 0.006);
+        for (k, q) in m.positions_mut().iter_mut().enumerate() {
+            let h = (k as u32).wrapping_mul(2654435761) >> 8;
+            q[1] += jitter * ((h % 1000) as f32 / 1000.0 - 0.5);
+        }
+        let pins: Vec<u32> = (0..m.positions().len() as u32)
+            .filter(|&i| {
+                let q = m.positions()[i as usize];
+                q[0] * q[0] + q[2] * q[2] <= 0.09 * 0.09 * 1.000001
+            })
+            .collect();
+        let mut s = ClothSim::new(&m, &pins, &ClothOptions::default()).unwrap();
+        for f in 0..96 {
+            s.step_frame(&[&col]).unwrap();
+            if f % 24 == 23 {
+                let r = s.report(&[&col]);
+                // Shadow radius proxy: mean horizontal radius of the rim.
+                let rim: f32 = (0..200)
+                    .map(|j| {
+                        let q = s.positions()[(1 + 49 * 200 + j) as usize];
+                        (q[0] * q[0] + q[2] * q[2]).sqrt()
+                    })
+                    .sum::<f32>()
+                    / 200.0;
                 println!(
-                    "{name} f{} max {:.3} p95 {:.3} rms {:.3} pen {}",
+                    "jit {jitter} f{} max {:.3} p95 {:.4} rms {:.4} rim r {:.4}",
                     f + 1,
                     r.max_strain,
                     r.p95_strain,
                     r.rms_speed,
-                    r.penetrations
+                    rim
                 );
             }
         }
@@ -363,4 +354,25 @@ fn cusick_worst_edges() {
             );
         }
     }
+}
+
+/// Same bits on 1 and 4 threads (stretch blocks, colours, collision).
+#[cfg(feature = "rayon")]
+#[test]
+fn thread_count_does_not_change_the_result() {
+    let ball = Mesh::uv_sphere(0.3, 48, 24);
+    let col = ClothCollider::new(&ball).unwrap();
+    let m = sheet(120, 1.2, 0.4);
+    let run = |threads: usize| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            let mut s = ClothSim::new(&m, &[0, 120], &ClothOptions::default()).unwrap();
+            s.run(6, false, &[&col]).unwrap();
+            hash(s.positions())
+        })
+    };
+    assert_eq!(run(1), run(4));
 }
