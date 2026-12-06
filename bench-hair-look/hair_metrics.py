@@ -8,7 +8,7 @@
 #       (meshforge colour + hair coverage) against bl_v<k>.png / bl_a<k>.png
 #       (Blender Cycles colour + coverage), and bl2_v<k>.png (Blender again with
 #       another seed: the noise floor, what Blender scores against itself).
-#   python3 bench-hair-look/hair_metrics.py geom <ours.bin> <blender.bin> [--json out.json]
+#   python3 bench-hair-look/hair_metrics.py geom <ours.bin> <blender.bin> [--distribution] [--json out.json]
 #       Two curve sets (MFH1 files, see crates/meshforge-cli/src/hair_look.rs)
 #       grown from the same roots/guides: geometry metrics.
 #
@@ -210,6 +210,7 @@ def images(run_dir):
         }
         if "speed" in entry:
             checks["speed"] = entry["speed"]["speedup"] >= THRESH["speedup_min"]
+        checks = {k: bool(v) for k, v in checks.items()}
         entry["pass"] = checks
         entry["passed"] = f"{sum(checks.values())}/{len(checks)}"
         res["grooms"][g] = entry
@@ -219,10 +220,15 @@ def images(run_dir):
 # ---------------------------------------------------------------- geometry
 
 def load_mfh1(path):
+    """MFH1 (hair-look groom) or MFHC (bench result curves)."""
     raw = open(path, "rb").read()
-    assert raw[:4] == b"MFH1", path
-    nc, npnt = struct.unpack_from("<II", raw, 4)
-    o = 12
+    if raw[:4] == b"MFHC":
+        _, nc, npnt = struct.unpack_from("<III", raw, 4)
+        o = 16
+    else:
+        assert raw[:4] == b"MFH1", path
+        nc, npnt = struct.unpack_from("<II", raw, 4)
+        o = 12
     off = np.frombuffer(raw, "<u4", nc + 1, o); o += 4 * (nc + 1)
     pos = np.frombuffer(raw, "<f4", npnt * 3, o).reshape(-1, 3).astype(np.float64)
     return off.astype(np.int64), pos
@@ -315,7 +321,7 @@ def voxels(off, pos, cell):
     return set(map(tuple, np.floor(pts / cell).astype(np.int64)))
 
 
-def geom(a_path, b_path, sample=20000, seed=0):
+def geom(a_path, b_path, sample=20000, seed=0, distribution=False):
     oa, pa = load_mfh1(a_path)
     ob, pb = load_mfh1(b_path)
     lo = np.minimum(pa.min(0), pb.min(0))
@@ -351,15 +357,29 @@ def geom(a_path, b_path, sample=20000, seed=0):
         "clump_spread": [round(clump_spread(oa, pa), 3), round(clump_spread(ob, pb), 3)],
         "root_density_cv": [round(root_cv(oa, pa, scale / 40), 3), round(root_cv(ob, pb, scale / 40), 3)],
         "voxel_iou": round(len(va & vb) / max(1, len(va | vb)), 4),
+        "length_mean_m": [round(float(la.mean()), 5), round(float(lb.mean()), 5)],
     }
+    if len(oa) == len(ob) and np.array_equal(oa, ob):
+        # Same topology: corresponding points (strand i, point j) directly.
+        dp = np.linalg.norm(pa - pb, axis=1) / scale
+        tp = np.degrees(np.arccos(np.clip(np.abs((ta * tb).sum(1)), 0, 1)))
+        r["paired"] = {"mean": round(float(dp.mean()), 6), "p95": round(float(np.percentile(dp, 95)), 6),
+                       "max": round(float(dp.max()), 6), "tangent_mean_deg": round(float(tp.mean()), 2),
+                       "tangent_p95_deg": round(float(np.percentile(tp, 95)), 2)}
+    # Seeded steps (frizz, curl, clump) use different random streams: judge
+    # them on distributions, not point by point.
+    use_paired = "paired" in r and not distribution
+    tan_mean = r["paired"]["tangent_mean_deg"] if use_paired else r["tangent_mean_deg"]
     r["pass"] = {
-        "chamfer": r["chamfer"] <= THRESH["chamfer_max"],
+        "chamfer": (r["paired"]["mean"] if use_paired else r["chamfer"]) <= THRESH["chamfer_max"],
         "hausdorff_p95": r["hausdorff_p95"] <= THRESH["hausdorff_p95_max"],
-        "tangent": r["tangent_mean_deg"] <= THRESH["tangent_mean_max_deg"],
-        "length": r["length_ks"] <= THRESH["length_ks_max"],
+        "tangent": tan_mean <= THRESH["tangent_mean_max_deg"],
+        # KS alone fails equal-length grooms that differ by rounding (trim).
+        "length": r["length_ks"] <= THRESH["length_ks_max"] or r["length_w1_rel"] <= 0.01,
         "curvature": r["curvature_ks"] <= THRESH["curvature_ks_max"],
         "voxel_iou": r["voxel_iou"] >= THRESH["voxel_iou_min"],
     }
+    r["pass"] = {k: bool(v) for k, v in r["pass"].items()}
     return r
 
 
@@ -388,7 +408,7 @@ def main(argv):
         res = images(argv[1])
         print(table(res))
     else:
-        res = geom(argv[1], argv[2])
+        res = geom(argv[1], argv[2], distribution="--distribution" in argv)
         print(json.dumps(res, indent=1))
     if out:
         json.dump(res, open(out, "w"), indent=1)

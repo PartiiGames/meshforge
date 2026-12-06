@@ -297,6 +297,49 @@ both keep everything; `within tolerance` when ours keeps everything and
 is no worse than Blender on every count (e.g. Blender re-encodes images);
 `differs` when ours keeps less.
 
+## Hair score (`bench-hair-look/`): measured against Blender on the same grooms
+
+The primary hair benchmark is numeric. A blind council of judges (`bench-hair-look/sheets.py`, `judge_brief.md`) is an optional second opinion only. Every hair track (strands and grooming, cards, look) is measured by the same two parts. Both use the same input on both sides and Blender 5.0.1 as a black box (public Python API, bundled node groups through their sockets, Cycles renders).
+
+**Inputs.** `meshforge hair-look` builds five seeded test grooms on our own synthetic head with clothed shoulders: `short`, `long` (straight), `curly`, `ponytail`, and `fur` (70k strands on a four-legged creature built from primitives). No external data, no hlab data. Each groom is written as `groom.bin` (`MFH1`: offsets, positions, per-point radius, per-strand absorption), plus OBJ meshes and `scene.json` (camera, lights, world, fibre material).
+
+### A. Geometry (`geom.sh`, `hair_metrics.py geom`)
+
+Each case in `bench-hair-look/geom_cases.json` sends the **same input curves** (a hair-look groom) through `meshforge hair-ops` (`meshforge::strands::groom`) and through Blender's bundled Trim / Smooth / Straighten / Frizz / Curl / Clump Hair Curves groups (`blender_hair_ops.py`: Object Info of the loaded curves, then the chain; evaluated and every point read; first and warm timings). Both results are written as `MFHC`. Metrics, ours against Blender's, distances normalised by the bounding-box diagonal of both results:
+
+| metric | definition | pass |
+|---|---|---|
+| chamfer | mean of the two nearest-point distances (20k points sampled per side, seed 0) | <= 0.005 |
+| Hausdorff p95 | larger of the two 95th percentiles of nearest-point distance (the max is reported too) | <= 0.02 |
+| tangent agreement | angle between the tangents of nearest-point pairs (0-90 deg): mean and p95 | mean <= 10 deg |
+| length distribution | KS statistic and Wasserstein-1 (relative to Blender's mean length) of strand lengths | KS <= 0.10 |
+| curvature distribution | KS and W1 of per-point discrete curvature (turning angle / mean segment length) | KS <= 0.15 |
+| clump spread | per strand, distance of its 75 % arc-length point from the mean of its 8 root-nearest neighbours' points, over their mean root spacing (both sides reported) | reported |
+| root-density evenness | coefficient of variation of root counts per cell (cell = diagonal / 40), both sides | reported |
+| voxel IoU | IoU of the occupied voxels (diagonal / 100) of points and segment midpoints | >= 0.85 |
+
+When both results have the same topology (same strand and point counts), the corresponding points are also compared directly (`paired`: mean, p95 and max distance, tangent angle mean and p95); for deterministic steps the chamfer and tangent pass use these paired values. Cases marked `"compare": "distribution"` (seeded steps) are passed on chamfer, the distributions and voxel IoU only. The length pass also accepts a relative W1 under 1 %, because KS alone fails equal-length grooms that differ only by rounding (trim).
+
+The run also reports how far Blender moved the curves from the input (same metrics, input against Blender), so a chamfer can be read against the size of the edit. Deterministic steps (trim, smooth, straighten) should agree point by point. Seeded steps (frizz, curl, clump) are judged on the distribution metrics: their random streams differ by design.
+
+### B. Images (`run.sh`, `hair_metrics.py images`)
+
+The same groom, camera (four turntable views, 512 x 512, 30 deg vertical FOV), three sun lights, world colour and fibre absorption are rendered by meshforge's CPU strand renderer and by Cycles (CPU, 128 samples, denoised, Principled Hair BSDF Chiang model in absorption-coefficient mode fed the same per-strand `sigma_a`, thick curves, Standard view transform). Each side also writes its hair coverage: meshforge's composited hair alpha (`mf_a<k>.png`) and a Cycles pass with the meshes as holdouts on a transparent film (`bl_a<k>.png`, 32 samples). Cycles renders every view a second time with another seed (`bl2_v<k>.png`): the **Blender floor**, which shows what Blender scores against itself (noise, denoiser). Metrics per view, means per groom; the hair mask is the union of both coverages above 0.1:
+
+| metric | definition | pass |
+|---|---|---|
+| FLIP | NVIDIA FLIP (LDR, default 67 px/deg; BSD-3 package `flip-evaluator` 1.7, installed at bench time, not vendored), mean over the hair mask | <= 0.12 |
+| SSIM | luminance SSIM (Gaussian window, sigma 1.5), mean over the hair mask | >= 0.80 |
+| PSNR | over the hair mask, sRGB values 0..1 | >= 26 dB |
+| coverage IoU | IoU of coverage > 0.5 (soft IoU, the sum of min over the sum of max, is reported too) | >= 0.90 |
+| orientation error | structure-tensor orientation field of the luminance (gradient sigma 1, tensor sigma 2.5), absolute angle difference weighted by the smaller coherence where both coverages are above 0.5 | <= 12 deg |
+| colour | CIELAB dE76 between the mean hair colours | <= 6 |
+| speed | Blender seconds per view (128 spp + denoise) over meshforge seconds per view (render plus a share of the per-groom shadow maps), same VM, all threads | >= 5x |
+
+Thresholds are set between the Blender floor and a visible difference. They are checked against the floor in every run, so a threshold the floor itself fails would be wrong.
+
+Run: `WANT=<sha> bash bench-hair-look/run.sh` (images) and `bash bench-hair-look/geom.sh <dir>` (geometry) on one VM; then `python3 bench-hair-look/hair_metrics.py images <dir>/hair-look`. Needs numpy and Pillow (or Blender's Python), and optionally the FLIP package.
+
 ## Quality check (`bench-quality`, every case)
 
 Every timed case is also a quality comparison on the same input in the same job:
