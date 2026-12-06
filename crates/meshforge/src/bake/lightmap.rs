@@ -18,7 +18,7 @@
 //! does not depend on the thread count.
 
 use super::sample::{cosine_dir, mix64, onb, sobol2, texel_key};
-use super::{bake_bands, check_size, dilate, is_unit, BakeError, BakeImage, BakeSurface, MAX_BAKE_MARGIN, MAX_BAKE_SAMPLES};
+use super::{bake_bands, check_memory, check_size, BYTES_PER_TEXEL_LIGHTMAP, dilate, is_unit, BakeError, BakeImage, BakeSurface, MAX_BAKE_MARGIN, MAX_BAKE_SAMPLES};
 use crate::math::{cross, dot, normalize, sub, Point3, Vec3};
 use crate::weights::bvh::Bvh;
 
@@ -204,6 +204,7 @@ pub fn bake_lightmaps(
         }
         if o.bake {
             check_size(o.width, o.height)?;
+            check_memory(o.width, o.height, BYTES_PER_TEXEL_LIGHTMAP)?;
         }
         let off = pos.len() as u32;
         pos.extend_from_slice(&o.surface.positions);

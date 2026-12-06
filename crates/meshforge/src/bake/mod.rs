@@ -301,6 +301,10 @@ pub const BYTES_PER_TEXEL_1CH: u64 = 16;
 /// height images, their masks and the margin's scratch.
 pub const BYTES_PER_TEXEL_NORMAL: u64 = 64;
 
+/// Bytes per texel a lightmap holds at its peak (objects bake one at a
+/// time): 3 floats, the mask, the margin's scratch and the PNG's raw rows.
+pub const BYTES_PER_TEXEL_LIGHTMAP: u64 = 40;
+
 /// Working memory of a `width × height` bake at `bytes_per_texel`.
 pub fn bake_memory_bytes(width: u32, height: u32, bytes_per_texel: u64) -> u64 {
     width as u64 * height as u64 * bytes_per_texel

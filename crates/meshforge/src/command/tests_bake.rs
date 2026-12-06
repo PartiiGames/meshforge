@@ -238,6 +238,8 @@ fn bakes_are_identical_on_1_and_8_threads() {
     let many = pool(8).install(run);
     assert_eq!(one, many);
 }
+
+#[test]
 fn bake_lightmap_sun_on_floor_matches_cos_over_pi_and_box_shadows() {
     let mut s = scene();
     ok(&mut s, json!({"op":"uv_lightmap","object":"floor","resolution":64}));

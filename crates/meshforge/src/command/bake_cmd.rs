@@ -770,6 +770,7 @@ impl Session {
                 .collect();
             built.push((i, Built { surface, albedo, emission, bake }));
         }
+        check_png_size("size", size, size, 3, depth)?;
         let rays = size as u64 * size as u64 * samples as u64 * (bounces.max(1) as u64) * targets.len() as u64;
         if rays > MAX_BAKE_RAYS {
             return Err(CommandError::invalid_with("samples", format!("size² x samples x bounces x objects = {rays}, above the limit {MAX_BAKE_RAYS}"), format!("<= {MAX_BAKE_RAYS}"), "lower samples, bounces or size, or bake fewer objects per call"));
@@ -802,7 +803,7 @@ impl Session {
                 warnings.push(format!("bake_lightmap: '{oname}' covers no texel centre in {layer}; its lightmap is empty"));
             }
             let name = format!("{oname}_lightmap");
-            let (ii, w) = self.store_generated_image(&name, img.to_png(depth), size, size)?;
+            let (ii, w) = self.store_generated_image(&name, png_of(&img, depth)?, size, size)?;
             warnings.extend(w);
             info = Some(ii);
             names.push(name);
