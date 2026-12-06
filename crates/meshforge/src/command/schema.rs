@@ -1217,7 +1217,7 @@ pub const OPS: &[OpSpec] = &[
         fields: &[
             Field::req("object", "string", "The hair object."),
             Field::opt("guides", "string", "Hair object whose strands are the centres. Default: the guides the children came from."),
-            Field::opt("guide_distance", "number", "Instead: pick centres among the strands themselves, one per this distance.").positive(),
+            Field::opt("guide_distance", "number", "Instead: pick centres among the strands themselves, one per occupied cube of this side (seeded).").positive(),
             Field::opt("factor", "number", "Pull at the tip.").def("1").range(0.0, 1.0),
             Field::opt("shape", "number", "Profile: the pull at arc fraction t is factor x t^(2^-shape).").def("0.5").range(-5.0, 5.0),
             Field::opt("tip_spread", "number", "Spread kept at the tips (seeded per strand).").def("0").range(0.0, 1e9),

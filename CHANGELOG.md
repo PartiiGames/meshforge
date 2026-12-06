@@ -85,6 +85,10 @@ For game code written against rc.1, the short upgrade guide is
   along a direction or a vertex vector field (flow map); per-strand width
   taper and melanin / redness / colour with seeded variation. Seeded and
   thread-count independent; curl uses `libm`.
+- Clump centres by distance are one per occupied cube of side
+  `guide_distance` (parallel sort, deterministic); clump and frizz read
+  their profile from a table and reuse per-worker buffers; frizz offsets
+  are uniform in a ball (one hash per try).
 - **Drawing hair on a surface** (`meshforge::strands::brush`, command
   `hair_stroke`): the agent-friendly counterpart of Blender's curves
   sculpt brushes. A stroke is a polyline of surface points (`points`, or
