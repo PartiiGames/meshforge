@@ -791,9 +791,11 @@ the selection, else everything, up to <code>limit</code> (256).</p>
 names), <code>query</code> returns one row per object in <code>query.scene</code>: <code>name</code> and
 what <code>include</code> asks for, of what export writes: <code>bbox</code> as <code>[min, max]</code>,
 <code>counts</code> as <code>tris</code> and <code>shells</code>, <code>volume</code> (when closed), <code>area</code>, <code>closed</code>,
-<code>validate</code> as <code>valid</code>. The default is <code>["bbox","closed"]</code>; <code>selection</code>,
-<code>faces</code>, <code>vertices</code>, <code>modifiers</code> and <code>tags</code> need one object. One call
-checks a whole build. A brief reply rounds the rows like any query and
+<code>validate</code> as <code>valid</code>, <code>tags</code> as each face tag on the object and its face
+count (<code>{}</code> when it has none). The default is <code>["bbox","closed"]</code>;
+<code>selection</code>, <code>faces</code>, <code>vertices</code> and <code>modifiers</code> need one object. One call
+checks a whole build: <code>["counts","tags"]</code> lists every asset's parts
+(<code>shells</code>) and part tags. A brief reply rounds the rows like any query and
 keeps the first 32 (then <code>brief_truncated</code>). Skeletons have no rows (a
 session holding only skeletons gets an empty <code>scene</code>): <code>["objects"]</code>
 without an object lists the objects and skeletons (counts, selection
@@ -802,6 +804,8 @@ size).</p>
 <pre><code>{"op":"query","objects":"*","include":["volume","closed"]}</code></pre>
 <p>Result for a 2 m cube and an open grid:
 <code>"query":{"scene":[{"name":"box","volume":8,"area":24,"closed":true},{"name":"sheet","area":1,"closed":false}]}</code>.</p>
+<pre><code>{"op":"query","objects":"*","include":["counts","tags"]}</code></pre>
+<p>Result for a default chair and table: <code>"query":{"scene":[{"name":"chair","tris":72,"shells":6,"tags":{"backrest":6,"legs":24,"seat":6}},{"name":"table","tris":108,"shells":9,"tags":{"apron":24,"legs":24,"tabletop":6}}]}</code>.</p>
 <pre><code>{"op":"query","object":"chest","include":["modifiers"]}</code></pre>
 <pre><code>{"op":"query","object":"box","include":["volume"]}</code></pre>
 <p>Result for the 2 m cube: <code>"query":{"volume":8,"area":24,"closed":true}</code>.</p>

@@ -882,9 +882,11 @@ the selection, else everything, up to `limit` (256).
 names), `query` returns one row per object in `query.scene`: `name` and
 what `include` asks for, of what export writes: `bbox` as `[min, max]`,
 `counts` as `tris` and `shells`, `volume` (when closed), `area`, `closed`,
-`validate` as `valid`. The default is `["bbox","closed"]`; `selection`,
-`faces`, `vertices`, `modifiers` and `tags` need one object. One call
-checks a whole build. A brief reply rounds the rows like any query and
+`validate` as `valid`, `tags` as each face tag on the object and its face
+count (`{}` when it has none). The default is `["bbox","closed"]`;
+`selection`, `faces`, `vertices` and `modifiers` need one object. One call
+checks a whole build: `["counts","tags"]` lists every asset's parts
+(`shells`) and part tags. A brief reply rounds the rows like any query and
 keeps the first 32 (then `brief_truncated`). Skeletons have no rows (a
 session holding only skeletons gets an empty `scene`): `["objects"]`
 without an object lists the objects and skeletons (counts, selection
@@ -900,6 +902,12 @@ size).
 
 Result for a 2 m cube and an open grid:
 `"query":{"scene":[{"name":"box","volume":8,"area":24,"closed":true},{"name":"sheet","area":1,"closed":false}]}`.
+
+```json
+{"op":"query","objects":"*","include":["counts","tags"]}
+```
+
+Result for a default chair and table: `"query":{"scene":[{"name":"chair","tris":72,"shells":6,"tags":{"backrest":6,"legs":24,"seat":6}},{"name":"table","tris":108,"shells":9,"tags":{"apron":24,"legs":24,"tabletop":6}}]}`.
 
 ```json
 {"op":"query","object":"chest","include":["modifiers"]}

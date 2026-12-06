@@ -42,7 +42,7 @@ hatch = inside-out faces). Y up, front +Z, metres, props on y = 0. After
   distance, `inset` thickness, `bevel` width.
   `{"op":"select","object":"top","select":{"faces_facing":[0,1,0]}}`
 - `query` object, include [counts,bbox,volume,closed,tags]; or objects "*",
-  a table: include [counts,bbox,volume,closed].
+  a table: include [counts,bbox,volume,closed,tags].
 - `auto_weights` objects, joints [{name,parent,head,tail}]; `pose` object,
   rotations. `place` object, on, at? [x,z]. Every object exports: delete
   cutters. Finish: `{"op":"check_contacts","require":{"floating":0}}`.

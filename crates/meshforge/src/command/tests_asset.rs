@@ -168,3 +168,61 @@ fn asset_brief_reply_is_one_summary() {
     let text = out.to_string();
     assert!(text.len() < 700, "{} bytes: {text}", text.len());
 }
+
+#[test]
+fn scene_query_lists_every_assets_parts_and_tags() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"asset","kind":"chair"}));
+    ok(
+        &mut s,
+        json!({"op":"asset","kind":"table","center":[2,0,0]}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"plain"}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"tag","object":"plain","name":"x","faces":[0]}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"query","objects":"*","include":["counts","tags"]}),
+    );
+    let rows = r["query"]["scene"].as_array().unwrap();
+    assert_eq!(rows.len(), 3, "{r}");
+    // The documented example (docs/command-api.md, scene table).
+    assert_eq!(
+        rows[0],
+        json!({"name":"chair","tris":72,"shells":6,"tags":{"backrest":6,"legs":24,"seat":6}})
+    );
+    assert_eq!(
+        rows[1],
+        json!({"name":"table","tris":108,"shells":9,"tags":{"apron":24,"legs":24,"tabletop":6}})
+    );
+    assert_eq!(rows[2]["tags"]["x"], 1, "{r}");
+    // The same counts as the one-object query.
+    let one = ok(
+        &mut s,
+        json!({"op":"query","object":"plain","include":["tags"]}),
+    );
+    assert_eq!(one["query"]["tags"], rows[2]["tags"]);
+    // A list of names, tags alone.
+    let r = ok(
+        &mut s,
+        json!({"op":"query","objects":["table"],"include":["tags"]}),
+    );
+    assert_eq!(
+        r["query"]["scene"],
+        json!([{"name":"table","tags":{"apron":24,"legs":24,"tabletop":6}}])
+    );
+    // A brief reply keeps the rows (one call checks the build).
+    let out = run(
+        &mut s,
+        json!({"op":"query","objects":"*","include":["counts","tags"],"reply":"brief"}),
+    );
+    assert_eq!(
+        out["result"]["query"]["scene"][0]["tags"]["legs"], 24,
+        "{out}"
+    );
+}

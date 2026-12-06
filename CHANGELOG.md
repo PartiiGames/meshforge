@@ -75,6 +75,10 @@ For game code written against rc.1, the short upgrade guide is
   `io::gltf::{Image, TextureRef, Sampler, TextureTransform, AlphaMode,
   MaterialSet, read_material_set}`, `ExportOptions::images`, new
   `Material` fields, `io::image::sniff`, `ops::paint_vertex_colors`.
+- **Scene `query` reports `tags`:** `{"op":"query","objects":"*","include":["counts","tags"]}`
+  gives every object's face tags and their face counts in its row (the
+  same map as the one-object `tags`), so one call checks the parts of
+  every asset in a scene.
 - **`asset` command:** a whole game prop in one call, from a few validated
   parameters with defaults: `chair` (seat height, backrest, arms),
   `table` (rect / round, apron), `barrel` (hoops, bulge), `crate`

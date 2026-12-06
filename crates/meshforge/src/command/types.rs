@@ -2709,6 +2709,10 @@ pub struct SceneRow {
     /// `validate`: passes validation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub valid: Option<bool>,
+    /// `tags`: each face tag present on the object and its face count
+    /// (an object without tags gets an empty map).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags: Option<std::collections::BTreeMap<String, usize>>,
 }
 
 /// Items a `query` can report.
