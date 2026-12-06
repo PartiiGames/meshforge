@@ -89,12 +89,13 @@ fn chunked<T: Send>(members: &[u32], map: impl Fn(&[u32]) -> T + Sync, mut fold:
 
 const _: () = assert!(D % 6 == 0);
 
-/// Squared distance, in a fixed order of six partial sums (as [`dot_row`]).
-fn dist2(f: &Row, c: &[f64; D]) -> f64 {
-    let mut acc = [0.0f64; 6];
+/// Squared distance (f32: it only ranks members), in a fixed order of
+/// six partial sums (as [`dot_row`]).
+fn dist2(f: &Row, c: &Row) -> f32 {
+    let mut acc = [0.0f32; 6];
     for g in 0..D / 6 {
         for l in 0..6 {
-            let e = f[g * 6 + l] as f64 - c[g * 6 + l];
+            let e = f[g * 6 + l] - c[g * 6 + l];
             acc[l] += e * e;
         }
     }
@@ -173,11 +174,11 @@ fn split_centroids(members: &[u32], feats: &[Row]) -> Option<([f64; D], [f64; D]
         }
     }
     let inv = 1.0 / ns.max(1) as f64;
-    c.iter_mut().for_each(|x| *x *= inv);
+    let c: Row = c.map(|x| (x * inv) as f32);
     // Seeds: the member farthest from the centroid, then the member
     // farthest from that one (first on ties); one 2-means step from there.
-    let farthest = |from: &[f64; D]| {
-        let mut best = (-1.0f64, sample(0));
+    let farthest = |from: &Row| {
+        let mut best = (-1.0f32, sample(0));
         for i in 0..ns {
             let m = sample(i);
             let e = dist2(row(m), from);
@@ -188,15 +189,15 @@ fn split_centroids(members: &[u32], feats: &[Row]) -> Option<([f64; D], [f64; D]
         best
     };
     let (e, a) = farthest(&c);
-    if e <= 1e-18 {
+    if e <= 1e-12 {
         return None;
     }
-    let ra: [f64; D] = row(a).map(|x| x as f64);
+    let ra: Row = *row(a);
     let (e, b) = farthest(&ra);
-    if e <= 1e-18 {
+    if e <= 1e-12 {
         return None;
     }
-    let rb: [f64; D] = row(b).map(|x| x as f64);
+    let rb: Row = *row(b);
     let mut sums = [[0.0f64; D]; 2];
     let mut counts = [0usize; 2];
     for i in 0..ns {

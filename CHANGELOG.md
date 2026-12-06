@@ -191,6 +191,14 @@ For game code written against rc.1, the short upgrade guide is
   grown on a stride of big strand sets with the rest sent down its planes,
   all levels' strips in one parallel pass and fewer samples on coarse
   levels (single-thread instructions per 50k-strand call 1.8 G -> 0.9 G).
+  Then: one prepare pass over the strands (points checked, length and
+  features together; no table of cumulative lengths), fixed-width feature
+  rows, the tree's planes in one flat table walked 8 strands at a time,
+  dot products and distances in six partial sums (f32 distances to rank
+  members), strands reordered by leaf so every card of every level is one
+  contiguous range, per-thread scratch buffers, and quantiles without
+  selection. Coarse levels take their shape from 48 strands (was 32);
+  silhouette IoU 0.941 / 0.910 / 0.890 (was 0.941 / 0.907 / 0.888).
 - Command `hair_cards`: game hair cards from a hair object, one mesh
   object per level of detail (`<name>_lod0` finest) with `uv0`, normals and
   tangents; result `hair_cards` (objects, cards and triangles per level).

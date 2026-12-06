@@ -340,19 +340,33 @@ struct Gathered {
 }
 
 impl Gathered {
-    fn new(ns: usize, cap: usize, lcard: f32, nsum: Vec3, strands: u32, q: f32) -> Gathered {
+    fn empty() -> Gathered {
         Gathered {
-            ns,
-            cap,
-            at: vec![At::default(); ns * cap],
-            at_n: vec![0; ns],
-            tip: vec![At::default(); ns * cap],
-            tip_n: vec![0; ns],
-            lcard,
-            nsum,
-            strands,
-            q,
+            ns: 0,
+            cap: 0,
+            at: Vec::new(),
+            at_n: Vec::new(),
+            tip: Vec::new(),
+            tip_n: Vec::new(),
+            lcard: 0.0,
+            nsum: [0.0; 3],
+            strands: 0,
+            q: 0.0,
         }
+    }
+    /// Empties the buffers (kept allocated) for `ns` samples of `cap`
+    /// lines.
+    #[allow(clippy::too_many_arguments)]
+    fn reset(&mut self, ns: usize, cap: usize, lcard: f32, nsum: Vec3, strands: u32, q: f32) {
+        (self.ns, self.cap, self.lcard, self.nsum, self.strands, self.q) =
+            (ns, cap, lcard, nsum, strands, q);
+        // Slots past each sample's count are never read.
+        self.at.resize(ns * cap, At::default());
+        self.tip.resize(ns * cap, At::default());
+        self.at_n.clear();
+        self.at_n.resize(ns, 0);
+        self.tip_n.clear();
+        self.tip_n.resize(ns, 0);
     }
     /// Samples one member line (`pts`, arc length `len`, radius at root
     /// and tip) at every sample's arc length.
@@ -381,25 +395,15 @@ impl Gathered {
     }
 }
 
-/// Strands ahead whose points are prefetched.
-const PREFETCH: usize = 3;
-
-/// Touches `pts` (one load per cache line) so the loads start early, ahead
-/// of the walk that needs them (safe code has no prefetch instruction).
-#[inline(always)]
-fn prefetch_points(pts: &[Point3]) {
-    let mut acc = 0.0f32;
-    let mut i = 0;
-    while i < pts.len() {
-        acc += pts[i][0];
-        i += 5;
-    }
-    std::hint::black_box(acc);
-}
-
 /// A card's shape statistics from its strands (at most STAT_MEMBERS of
 /// them, an even stride of big clumps).
-fn gather_strands(s: &StrandsRef, members: &[Prepared], o: &CardOptions, lod: usize) -> Gathered {
+fn gather_strands(
+    g: &mut Gathered,
+    s: &StrandsRef,
+    members: &[Prepared],
+    o: &CardOptions,
+    lod: usize,
+) {
     let max_seg = pick(&o.max_segments, lod) as usize;
     // Dense samples along the clump: enough for the row cap to pick from.
     let ns = (max_seg + 2).max(6);
@@ -409,7 +413,7 @@ fn gather_strands(s: &StrandsRef, members: &[Prepared], o: &CardOptions, lod: us
     let nsum = members.iter().fold([0.0f32; 3], |a, p| add(a, p.normal));
     let stat = if lod == 0 { STAT_MEMBERS } else { STAT_MEMBERS_COARSE };
     let cap = members.len().min(stat);
-    let mut g = Gathered::new(ns, cap, lcard, nsum, members.len() as u32, 0.05);
+    g.reset(ns, cap, lcard, nsum, members.len() as u32, 0.05);
     let member = |i: usize| {
         if members.len() <= stat {
             &members[i]
@@ -418,15 +422,9 @@ fn gather_strands(s: &StrandsRef, members: &[Prepared], o: &CardOptions, lod: us
         }
     };
     for i in 0..cap {
-        // The strands are scattered in memory: ask for the next ones'
-        // points ahead of the walk.
-        if i + PREFETCH < cap {
-            prefetch_points(member(i + PREFETCH).points(s));
-        }
         let p = member(i);
         g.add_line(p.points(s), p.length, p.radius, 1.0);
     }
-    g
 }
 
 fn build_strip(g: &Gathered, o: &CardOptions, lod: usize) -> Strip {
@@ -699,16 +697,46 @@ pub fn cards_from_strands(
         if b < a + 2 {
             return None;
         }
-        let len = pts
-            .windows(2)
-            .fold(0.0f32, |c, w| c + length(sub(w[1], w[0])));
+        // Segment lengths kept on the stack for short strands (the usual
+        // case), so the feature walk doesn't take them again.
+        const SHORT: usize = 64;
+        let mut seg = [0.0f32; SHORT];
+        let short = pts.len() <= SHORT;
+        let mut len = 0.0f32;
+        for (j, w) in pts.windows(2).enumerate() {
+            let l = length(sub(w[1], w[0]));
+            if short {
+                seg[j] = l;
+            }
+            len += l;
+        }
         if !(len > 0.0 && len.is_finite()) {
             return None;
         }
-        let mut walk = ArcWalk::new(pts);
-        for k in 0..FEATURE_SAMPLES {
-            let t = len * k as f32 / (FEATURE_SAMPLES - 1) as f32;
-            row[k * 3..k * 3 + 3].copy_from_slice(&walk.at(t));
+        if short {
+            // The same walk as ArcWalk::at, on the stored lengths.
+            let (mut j, mut c0) = (0usize, 0.0f32);
+            for k in 0..FEATURE_SAMPLES {
+                let t = len * k as f32 / (FEATURE_SAMPLES - 1) as f32;
+                while j + 2 < pts.len() && c0 + seg[j] < t {
+                    c0 += seg[j];
+                    j += 1;
+                }
+                let l = seg[j];
+                let f = if l > 0.0 { ((t - c0) / l).clamp(0.0, 1.0) } else { 0.0 };
+                let (a, b) = (pts[j], pts[j + 1]);
+                row[k * 3..k * 3 + 3].copy_from_slice(&[
+                    a[0] + (b[0] - a[0]) * f,
+                    a[1] + (b[1] - a[1]) * f,
+                    a[2] + (b[2] - a[2]) * f,
+                ]);
+            }
+        } else {
+            let mut walk = ArcWalk::new(pts);
+            for k in 0..FEATURE_SAMPLES {
+                let t = len * k as f32 / (FEATURE_SAMPLES - 1) as f32;
+                row[k * 3..k * 3 + 3].copy_from_slice(&walk.at(t));
+            }
         }
         let normal = strands
             .root_normals
@@ -833,18 +861,21 @@ pub fn cards_from_strands(
         .enumerate()
         .flat_map(|(lod, c)| (0..c.len() as u32).map(move |k| (lod, k)))
         .collect();
-    let build = |&(lod, k): &(usize, u32)| {
-        let g = gather_strands(&strands, card_range(lod, k as usize), opts, lod);
-        build_strip(&g, opts, lod)
+    let build = |g: &mut Gathered, &(lod, k): &(usize, u32)| {
+        gather_strands(g, &strands, card_range(lod, k as usize), opts, lod);
+        build_strip(g, opts, lod)
     };
     // Every level's strips in one parallel pass (levels are independent).
     #[cfg(feature = "rayon")]
     let all_strips: Vec<Strip> = {
         use rayon::prelude::*;
-        jobs.par_iter().map(build).collect()
+        jobs.par_iter().map_init(Gathered::empty, build).collect()
     };
     #[cfg(not(feature = "rayon"))]
-    let all_strips: Vec<Strip> = jobs.iter().map(build).collect();
+    let all_strips: Vec<Strip> = {
+        let mut g = Gathered::empty();
+        jobs.iter().map(|j| build(&mut g, j)).collect()
+    };
     let mut all_strips = all_strips.into_iter();
     let per_lod: Vec<Vec<Strip>> = cuts
         .iter()
