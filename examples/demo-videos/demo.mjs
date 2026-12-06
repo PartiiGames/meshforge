@@ -2308,6 +2308,7 @@ const V3 = {
   install: [11.31, 1139.9],
 };
 async function prepareV3(beat) {
+  if (beat === '8s') { params.set('short', '1'); beat = '8'; } // 5 s end card for the 30 s cut
   const PORTRAIT = H > W;
   for (const id of ['title', 'step', 'cap', 'legend', 'panel', 'timer', 'bars', 'lbl-a', 'lbl-b']) $(id).style.display = 'none';
   const BIG = 0.16 * H;
@@ -2364,6 +2365,33 @@ async function prepareV3(beat) {
     orbit(a, r, h, tg);
   };
   const report = { beat, board: 'bench-results/blender-568f752' };
+
+  if (beat === '0') {
+    // Cold open: the rigged robot of beat 6, on the floor, waving.
+    floorOn();
+    shadowBox(-1.5, 1.5, 2.2, -0.5);
+    const sr = meshforge.session({});
+    check(sr.apply(robotSteps), 'robot');
+    check(sr.apply([{ op: 'create_primitive', kind: 'cube', name: 'floor', size: [6, 0.2, 6], center: [0, -0.1, 0] }, { op: 'place', object: 'feet', on: 'floor', with: robotObjects.filter((o) => o !== 'feet') }]), 'place');
+    const lint = sr.apply({ op: 'check_contacts', ground: 'floor', tolerance: 0.002 });
+    report.floating = lint.ok ? (lint.result?.contacts?.floating ?? []).map((f) => f.object) : lint.error;
+    check(sr.apply({ op: 'delete_object', object: 'floor' }), 'floor');
+    check(sr.apply({ op: 'create_skeleton', name: 'rig', joints: figureJoints }), 'sk');
+    check(sr.apply([...robotObjects.filter((o) => o !== 'lamp' && o !== 'visor').map((o) => ({ op: 'auto_weights', objects: [o], skeleton: 'rig' })), { op: 'transfer_weights', object: 'lamp', from: 'torso' }, { op: 'transfer_weights', object: 'visor', from: 'head' }]), 'aw');
+    const rb = await loadGlb(sr.exportGlb(robotObjects));
+    const bones = bonesByName(rb.root);
+    scene.add(rb.root);
+    return {
+      duration: 3, ...report,
+      renderAt(t) {
+        const up = smooth((t - 0.2) / 0.6);
+        const wave = Math.sin((t - 0.6) * 9) * 28 * smooth((t - 0.6) / 0.3);
+        applyPose(bones, { R_shoulder: [0, 0, -12 * up], R_upperarm: [0, 0, -135 * up], R_forearm: [0, 0, (-25 + wave) * up], head: [0, 0, 6 * up], spine: [0, 0, -3 * up] });
+        view(new THREE.Vector3(0, 0.98, 0), 0.18 + t * 0.03, PORTRAIT ? 4.0 : 4.4, 1.3, 0);
+        renderer.render(scene, camera);
+      },
+    };
+  }
 
   if (beat === '1') {
     floorOn();
@@ -2520,11 +2548,11 @@ async function prepareV3(beat) {
     const sm = T('sm', 'than headless Blender 5.0.1, on average', 0.5, 0.56);
     const med = T('med', 'faster on 32 of 37 operations', 0.5, 0.7);
     return {
-      duration: 6, ...report, numbers: { geomean: 5.05, faster: '32 of 37' },
+      duration: 5, ...report, numbers: { geomean: 5.05, faster: '32 of 37' },
       renderAt(t) {
-        op(big, env(t, 0.3, 6.3, 0.8));
-        op(sm, env(t, 0.9, 6.3, 0.6));
-        op(med, env(t, 4.0, 6.3, 0.5));
+        op(big, env(t, 0.3, 5.3, 0.8));
+        op(sm, env(t, 0.9, 5.3, 0.6));
+        op(med, env(t, 3.0, 5.3, 0.5));
         renderer.render(scene, camera);
       },
     };
@@ -2644,10 +2672,10 @@ async function prepareV3(beat) {
       { L_thigh: [-60, 0, 0], L_shin: [75, 0, 0], L_foot: [-10, 0, 0], R_upperarm: [-40, 0, -10], L_upperarm: [35, 0, 10] },
       { spine: [0, 0, 12], chest: [0, 0, 10], R_upperarm: [0, 0, -150], R_forearm: [0, 0, -30], L_upperarm: [0, 0, 20], head: [0, 0, -8] },
     ];
-    const heatBeats = [{ dur: 0.3, pose: {} }, { dur: 1.0, pose: { L_upperarm: [0, 0, 70] } }, { dur: 0.7, pose: {} }];
-    const poseBeats = [{ dur: 0.2, pose: {} }, { dur: 0.8, pose: P[0] }, { dur: 0.8, pose: P[1] }, { dur: 0.8, pose: P[2] }];
+    const heatBeats = [{ dur: 0.25, pose: {} }, { dur: 0.8, pose: { L_upperarm: [0, 0, 70] } }, { dur: 0.45, pose: {} }];
+    const poseBeats = [{ dur: 0.15, pose: {} }, { dur: 0.65, pose: P[0] }, { dur: 0.65, pose: P[1] }, { dur: 0.65, pose: P[2] }];
     const manBeats = [{ dur: 0.2, pose: {} }, { dur: 1.6, pose: { L_upperarm: [-30, 0, 25], R_upperarm: [-30, 0, -25], L_forearm: [-100, 0, 0], R_forearm: [-100, 0, 0], spine: [0, 15, 0], chest: [0, 15, 0], head: [5, 12, 0] } }];
-    const S = { rig: 0, weight: 1.8, pose: 3.8, man: 6.4, end: 8 };
+    const S = { rig: 0, weight: 1.3, pose: 2.8, man: 4.9, end: 6 };
     return {
       duration: S.end, ...report,
       renderAt(t) {
@@ -2712,21 +2740,18 @@ async function prepareV3(beat) {
     scene.background = new THREE.Color(0x0b0c0f);
     for (const o of [...scene.children]) if (o.isMesh) o.visible = false;
     const mark = T('med', 'meshforge', 0.5, 0.2, { size: 0.09 * H });
-    const url = T('big', 'meshforge.partii.games', 0.5, 0.38);
+    const url = T('big', 'github.com/PartiiGames/meshforge', 0.5, 0.38);
     const code = T('med', '<span style="display:inline-block;background:#1a1e26;border:2px solid #2c323d;border-radius:14px;padding:0.3em 0.8em;font-family:\'DejaVu Sans Mono\',monospace;font-weight:400;color:#ffc46b">cargo install meshforge-cli</span>', 0.5, PORTRAIT ? 0.52 : 0.54, { size: 0.05 * H });
-    const brew = T('med', `<span style="display:inline-block;text-align:left;background:#1a1e26;border:2px solid #2c323d;border-radius:14px;padding:0.3em 0.8em;font-family:'DejaVu Sans Mono',monospace;font-weight:400;color:#ffc46b">${params.get('brew') === 'short' ? 'brew install partiigames/tap/meshforge' : PORTRAIT ? 'brew tap partiigames/tap &amp;&amp;<br>brew trust partiigames/tap &amp;&amp;<br>brew install meshforge' : 'brew tap partiigames/tap &amp;&amp; brew trust partiigames/tap &amp;&amp;<br>brew install meshforge'}</span>`, 0.5, PORTRAIT ? 0.65 : 0.67, { size: (PORTRAIT ? 0.04 : 0.045) * H, maxW: 0.95 });
-    const l1 = PORTRAIT ? T('sm', 'Open source · MIT / Apache-2.0<br>Built with AI coding agents', 0.5, 0.8) : T('sm', 'Open source · MIT / Apache-2.0 · Built with AI coding agents', 0.5, 0.82);
-    l1.style.textAlign = 'center'; l1.place();
-    const l2 = T('sm', 'Music: AI-generated', 0.5, PORTRAIT ? 0.9 : 0.89, { size: parseFloat(l1.style.fontSize) });
+    const brew = T('med', `<span style="display:inline-block;text-align:left;background:#1a1e26;border:2px solid #2c323d;border-radius:14px;padding:0.3em 0.8em;font-family:'DejaVu Sans Mono',monospace;font-weight:400;color:#ffc46b">${params.get('brew') !== 'long' ? 'brew install partiigames/tap/meshforge' : PORTRAIT ? 'brew tap partiigames/tap &amp;&amp;<br>brew trust partiigames/tap &amp;&amp;<br>brew install meshforge' : 'brew tap partiigames/tap &amp;&amp; brew trust partiigames/tap &amp;&amp;<br>brew install meshforge'}</span>`, 0.5, PORTRAIT ? 0.65 : 0.67, { size: (PORTRAIT ? 0.04 : 0.045) * H, maxW: 0.95 });
+    const l1 = T('sm', 'Open source · MIT / Apache-2.0', 0.5, 0.84);
     return {
-      duration: 7, ...report,
+      duration: params.get('short') ? 5 : 7, ...report,
       renderAt(t) {
         op(mark, smooth((t - 0.2) / 0.6));
         op(url, smooth((t - 0.5) / 0.6));
         op(code, smooth((t - 1.0) / 0.6));
         op(brew, smooth((t - 1.2) / 0.6));
         op(l1, smooth((t - 1.4) / 0.6));
-        op(l2, smooth((t - 1.4) / 0.6));
         renderer.render(scene, camera);
       },
     };
