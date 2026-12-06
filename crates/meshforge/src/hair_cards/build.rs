@@ -733,8 +733,12 @@ pub fn cards_from_strands(
     let all_strips: Vec<Strip> = jobs.iter().map(build).collect();
     clock.lap("strips", &mut timings);
     let mut all_strips = all_strips.into_iter();
-    for (lod, leaves) in cuts.iter().enumerate() {
-        let strips: Vec<Strip> = all_strips.by_ref().take(leaves.len()).collect();
+    let per_lod: Vec<Vec<Strip>> = cuts
+        .iter()
+        .map(|c| all_strips.by_ref().take(c.len()).collect())
+        .collect();
+    // Levels are assembled in parallel (each is independent).
+    let assemble = |(lod, strips): (usize, &Vec<Strip>)| -> CardLod {
         // Atlas cells by width-to-length class.
         let mut order: Vec<usize> = (0..strips.len()).collect();
         let ratio = |s: &Strip| s.max_width / s.length.max(1e-30);
@@ -789,10 +793,21 @@ pub fn cards_from_strands(
                 max_width: st.max_width,
             });
         }
+        out
+    };
+    #[cfg(feature = "rayon")]
+    let built: Vec<CardLod> = {
+        use rayon::prelude::*;
+        per_lod.par_iter().enumerate().map(assemble).collect()
+    };
+    #[cfg(not(feature = "rayon"))]
+    let built: Vec<CardLod> = per_lod.iter().enumerate().map(assemble).collect();
+    for out in built {
         report.cards.push(out.cards.len() as u32);
         report.triangles.push(out.triangles.len() as u32);
         lods.push(out);
     }
+    clock.lap("assemble", &mut timings);
     report.timings_ms = timings;
     Ok(HairCards { lods, report })
 }
