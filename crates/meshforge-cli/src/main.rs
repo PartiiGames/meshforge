@@ -469,6 +469,7 @@ drawn evaluated, as exported; --cage draws their own meshes (and their selection
 key + fill + hemisphere light, 2x2 anti-aliasing, no depth cue, see-through materials (alpha < 1)
 blended over what is behind them; the reply still counts back faces (not those of see-through
 faces: debug draws them opaque, hatched and counted).
+Hair objects (hair_generate, hair_interpolate) are drawn as shaded strands, hidden and shadowed by the meshes.
 Rigs: posed objects (the 'pose' op) are drawn in their pose; --pose '{\"knee\":[60,0,0]}' poses every
 skinned object for this preview only (Euler degrees about X, then Y, then Z, in the joint's frame).
 --skeleton draws the joints (dots) and bones (lines) over the mesh, in the pose; skeletons no

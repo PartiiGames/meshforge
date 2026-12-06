@@ -228,11 +228,13 @@ pub struct Options {
     pub dome_res: usize,
     /// Multiple-scattering strength (0 disables).
     pub multiple_scattering: f32,
+    /// Background radiance where no surface is (`None`: the ambient).
+    pub background: Option<[f32; 3]>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { ss: 3, shadow_res: 1024, dome_res: 256, multiple_scattering: 1.0 }
+        Options { ss: 3, shadow_res: 1024, dome_res: 256, multiple_scattering: 1.0, background: None }
     }
 }
 
@@ -1576,6 +1578,7 @@ fn render_prepared(pr: &Prepared, cam: &Camera) -> (Vec<u8>, Stats) {
     }
     let ctx = BandCtx {
         scene,
+        background: pr.opts.background,
         card_fibres: &pr.card_fibres,
         csp: &csp,
         flat,
@@ -1662,6 +1665,7 @@ fn render_prepared(pr: &Prepared, cam: &Camera) -> (Vec<u8>, Stats) {
 
 struct BandCtx<'a> {
     scene: &'a Scene<'a>,
+    background: Option<[f32; 3]>,
     card_fibres: &'a [Fibre],
     csp: &'a [Vec<[f32; 3]>],
     flat: &'a Flat,
@@ -1741,7 +1745,7 @@ impl BandCtx<'_> {
                 kb_insert(&mut kb[k], Frag { z, prim: ti, a: b1, b: b2, alpha: alpha.min(1.0), item: ci, kind: 3 });
             });
         }
-        let amb = self.scene.ambient;
+        let amb = self.background.unwrap_or(self.scene.ambient);
         let fin = |c: [f32; 3]| c.map(|v| if v.is_finite() { v.max(0.0) } else { 0.0 });
         // Thin strands are shaded fibre-averaged, so their colour depends
         // only on where along the segment the sample is: shade each short

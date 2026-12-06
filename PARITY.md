@@ -26,6 +26,7 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Hair | Hair cards | experimental |
 | Hair | Hair strands (curves) on any mesh, guide + interpolated children (`hair_generate`, `hair_interpolate`; masks by faces, tags, selection, vertex groups; width taper, melanin/colour per strand) | works |
 | Hair | Strands in glTF (`LINES` primitive with radius and colour attributes) | works |
+| Hair | Strands drawn in `meshforge preview` (CPU strand renderer: Chiang fibre model, deep opacity shadows, scored against Cycles in bench-hair-look) | works |
 | Hair | Grooming: trim/grow, smooth, straighten, clump, frizz, curl, comb (direction or flow field), width and melanin per strand (`hair_trim` ... `hair_set_attributes`) | works |
 | Hair | Painted groom maps (density, length, width, melanin, comb flow from vertex groups) and brush strokes (`hair_stroke`: add, delete, density, comb, grow/shrink, cut, pinch, puff, smooth) | works |
 | Hair | Cards from strands | planned |
