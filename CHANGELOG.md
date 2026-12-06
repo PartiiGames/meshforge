@@ -113,6 +113,12 @@ For game code written against rc.1, the short upgrade guide is
   hair shading). Default: three levels (`strands / 25` cards capped at 2000,
   then a third and a ninth). `hair_cards::silhouette::compare` reports the
   silhouette IoU and coverage of cards against the strands.
+- Command `hair_cards`: game hair cards from a hair object, one mesh
+  object per level of detail (`<name>_lod0` finest) with `uv0`, normals and
+  tangents; result `hair_cards` (objects, cards and triangles per level).
+  Face budget predicted from the arguments (sum over levels). Schema, docs,
+  d.ts, tests and a `hair_cards` fuzz target (library: arbitrary strand
+  sets and options, level nesting, determinism, bake and silhouette).
 - `hair_cards::bake`: card textures baked from the strands into the
   atlas (each cell from up to 6 of its cards, through each card's own
   frame): alpha coverage, depth above the card, root-tip gradient, per-strand

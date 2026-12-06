@@ -2286,6 +2286,40 @@ neither), a surface point whose weights do not match its face's corners,
 `cut` without `length`, `density` without `density`, a value out of
 range; `budget_exceeded` (`hair_points`) when `add` or `density` would
 pass the hair point cap.
+### hair_cards
+
+Game hair cards from a hair object: the strands are clustered into card
+strips that follow each clump (its centreline out to the 90th length
+percentile, its spread across), at several levels of detail. Each level
+is a new mesh object `<name>_lod<k>` (`lod0` finest; default name
+`<object>_cards`); a coarser level's cards are merges of finer ones, so
+each card of `lod1` covers exactly the strands of the `lod0` cards it
+replaces. `cards` gives the count per level, finest first (default: three
+levels, strands / 25 capped at 2000, then a third and a ninth);
+`max_segments` caps the rows per card per level (default `[10, 6, 4]`;
+rows go where the clump bends, so straight clumps use fewer).
+
+Every card is a strip of quads with `uv0` in one cell of an
+`atlas_grid` (default `[8, 2]` columns x rows): `u` across the card,
+`v` from the root at the top of the cell to the tip at its bottom; cards
+pick a cell by their width-to-length class, so similar cards share a
+texture. Normals face away from the surface (the hair object's surface
+mesh, when it still exists); the mesh also carries a `tangent` corner
+layer (exported as glTF `TANGENT`) along `+u`, so the strand direction is
+the bitangent, which anisotropic hair shaders use for the highlight.
+Render the cards double-sided with an alpha texture.
+
+```json
+{"op":"hair_cards","object":"hair","cards":[600,200,60]}
+```
+
+Result: `"hair_cards":{"strands":20000,"skipped":0,"objects":["hair_cards_lod0","hair_cards_lod1","hair_cards_lod2"],"cards":[600,200,60],"triangles":[7212,1504,352],"atlas_grid":[8,2]}`.
+
+Budget: the face prediction is the sum over levels of cards x
+max_segments x 2 (an upper bound). Errors: `invalid_argument` for a mesh
+as `object`, an empty or increasing `cards` list, more than 8 levels,
+`max_segments` outside 1..64, `atlas_grid` outside 1..4096, a negative
+width.
 
 ## Batches
 

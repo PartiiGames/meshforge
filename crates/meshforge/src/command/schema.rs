@@ -1325,6 +1325,20 @@ pub const OPS: &[OpSpec] = &[
         ],
         example: r#"{"op":"hair_stroke","object":"hair","brush":"comb","points":[[0,0.1,0.05],[0,0,0.1]],"radius":0.04}"#,
     },
+    OpSpec {
+        op: "hair_cards",
+        summary: "Builds game hair cards from a hair object: the strands are clustered into card strips that follow each clump, at several levels of detail (one mesh object per level, <name>_lod0 finest; coarser levels are merges of finer cards). Each card has atlas UVs (uv0: one cell of atlas_grid per texture variant, root at the top of the cell, tip at the bottom), normals facing away from the surface and tangents along +u (the strand runs along the bitangent, for anisotropic hair shading). Render double-sided with an alpha texture. Returns hair_cards (objects, cards and triangles per level).",
+        fields: &[
+            Field::req("object", "string", "The hair object (from hair_generate or hair_interpolate)."),
+            Field::opt("name", "string", "Base name of the new objects; level k is <name>_lod<k>. Default: <object>_cards (made unique)."),
+            Field::opt("cards", "int[]", "Cards per level, finest first, each at most the previous (1..=8 levels, each 1..=1048576). Default: three levels, strands/25 capped at 2000, then a third and a ninth."),
+            Field::opt("max_segments", "int[]", "Most segments per card per level (1..=64); the last value repeats. Straight clumps use fewer.").def("[10, 6, 4]"),
+            Field::opt("atlas_grid", "int[2]", "Atlas cells [columns, rows] (1..=4096 each); cards pick a cell by width-to-length class.").def("[8, 2]"),
+            Field::opt("min_width", "number", "Narrowest card.").def("0.002").range(0.0, 1e9),
+            Field::opt("max_width", "number", "Widest card; 0: no limit.").def("0").range(0.0, 1e9),
+        ],
+        example: r#"{"op":"hair_cards","object":"hair","cards":[600,200,60]}"#,
+    },
 ];
 
 /// One key of the `select` selector.

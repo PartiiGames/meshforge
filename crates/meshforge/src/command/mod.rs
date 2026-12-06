@@ -23,6 +23,7 @@ mod checkpoints;
 mod contact_geo;
 mod edit_ops;
 mod fit_cmd;
+mod hair_cards_cmd;
 mod hair_cmd;
 mod hair_groom;
 pub mod hints;
@@ -46,6 +47,8 @@ mod tests_checkpoints;
 mod tests_fit;
 #[cfg(test)]
 mod tests_hair;
+#[cfg(test)]
+mod tests_hair_cards;
 #[cfg(test)]
 mod tests_followups;
 #[cfg(test)]
@@ -2172,6 +2175,7 @@ impl Session {
             }
             c @ (Command::HairTrim { .. } | Command::HairSmooth { .. } | Command::HairStraighten { .. } | Command::HairClump { .. } | Command::HairFrizz { .. } | Command::HairCurl { .. } | Command::HairComb { .. } | Command::HairSetAttributes { .. }) => self.hair_groom_cmd(tx, op, c),
             c @ Command::HairStroke { .. } => self.hair_stroke_cmd(tx, op, c),
+            c @ Command::HairCards { .. } => self.hair_cards_cmd(tx, op, c),
             Command::Revolve {
                 mut profile,
                 name,
@@ -3807,9 +3811,9 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Sweep { name, .. }
         | Command::Pipe { name, .. }
         | Command::CreateText { name, .. } => name.as_deref(),
-        Command::HairGenerate { name, object, .. } | Command::HairInterpolate { name, object, .. } => {
-            name.as_deref().or(Some(object))
-        }
+        Command::HairGenerate { name, object, .. }
+        | Command::HairInterpolate { name, object, .. }
+        | Command::HairCards { name, object, .. } => name.as_deref().or(Some(object)),
         Command::HairTrim { object, .. }
         | Command::HairSmooth { object, .. }
         | Command::HairStraighten { object, .. }

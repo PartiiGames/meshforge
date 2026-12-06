@@ -676,6 +676,24 @@ impl Session {
             Command::HairTrim { .. } | Command::HairSmooth { .. } | Command::HairStraighten { .. } | Command::HairClump { .. } | Command::HairFrizz { .. } | Command::HairCurl { .. } | Command::HairComb { .. } | Command::HairSetAttributes { .. } => None,
             // Brushes that add strands are checked by `check_hair_points`.
             Command::HairStroke { .. } => None,
+            // Cards: an upper bound over all levels (each level is its own
+            // object; the sum keeps the session total honest).
+            Command::HairCards {
+                object,
+                cards,
+                max_segments,
+                ..
+            } => {
+                let n = self.object(object)?.hair.as_ref()?.curves.len() as u64;
+                Some(
+                    Prediction::new_object(super::hair_cards_cmd::predict_triangles(
+                        n,
+                        cards.as_deref(),
+                        max_segments.as_deref(),
+                    ))
+                    .field("cards"),
+                )
+            }
             // These never add faces.
             Command::UvUnwrap { object, .. } => {
                 // Writes UVs only: the face count does not change.
@@ -790,6 +808,7 @@ impl Session {
             | Command::Thread { .. }
             | Command::HairGenerate { .. }
             | Command::HairInterpolate { .. }
+            | Command::HairCards { .. }
             | Command::CreateText { .. } => 0,
             Command::Join {
                 objects,
