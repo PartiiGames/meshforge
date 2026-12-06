@@ -1938,14 +1938,14 @@ gives the same bytes on every machine and thread count. Like
 `load_image`, a bake is not an undo step and does not change the object.
 
 ```json
-{"op":"bake_ao","object":"crate","size":1024,"samples":64,"distance":0.5}
+{"op":"bake_ao","object":"box","size":256,"samples":16,"distance":0.5}
 ```
 
 ```json
-[{"op":"bake_ao","object":"crate","image":"crate_ao","occluders":["floor"]},{"op":"set_material","object":"crate","name":"crate","occlusion_texture":{"image":"crate_ao"}}]
+[{"op":"bake_ao","object":"box","image":"box_ao","size":256,"samples":16,"occluders":["plank"]},{"op":"set_material","object":"box","name":"box_ao_mat","occlusion_texture":{"image":"box_ao"}}]
 ```
 
-Result: `{"op":"bake_ao","image":{"name":"crate_ao","mime":"image/png","width":1024,"height":1024,"bytes":402113,"loaded":["crate_ao"]},"bake":{"map":"ao","width":1024,"height":1024,"samples":64,"baked_texels":612000,"margin_texels":98000,"coverage":0.58,"mean":0.83,"occluder_triangles":24},...}`
+Result: `{"op":"bake_ao","image":{"name":"box_ao","mime":"image/png","width":256,"height":256,"bytes":31842,"loaded":["box_ao"]},"bake":{"map":"ao","width":256,"height":256,"samples":16,"baked_texels":38000,"margin_texels":9100,"coverage":0.58,"mean":0.83,"occluder_triangles":24},...}`
 
 Warns when no texel centre falls in a UV triangle (empty image). Errors:
 `unknown_object` (the object or an occluder); `invalid_argument` (field
