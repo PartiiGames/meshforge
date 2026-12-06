@@ -118,6 +118,22 @@ pub fn read_file(path: &str) -> CliResult<Vec<u8>> {
     })
 }
 
+/// Reads a file of at most `max` bytes: the size is checked before reading,
+/// so a huge file is refused without loading it (fonts, images).
+pub fn read_file_max(path: &str, max: u64) -> CliResult<Vec<u8>> {
+    if let Ok(m) = std::fs::metadata(path) {
+        if m.len() > max {
+            return Err(CliError::io(format!(
+                "'{path}' is {} MB; at most {} MB is accepted",
+                m.len() >> 20,
+                max >> 20
+            ))
+            .hint("use a smaller file"));
+        }
+    }
+    read_file(path)
+}
+
 /// Writes a file, creating missing parent directories (reported on stderr).
 pub fn write_file(path: &str, bytes: &[u8]) -> CliResult<()> {
     write_file_with(path, |f| std::io::Write::write_all(f, bytes))

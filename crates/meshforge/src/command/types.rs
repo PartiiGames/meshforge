@@ -5,6 +5,11 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+pub use super::texture_cmd::{
+    AlphaModeArg, FilterArg, GradientArg, GradientKind, ImageInfo, MinFilterArg, TextureMap,
+    TextureSlot, WrapArg,
+};
+
 /// One command. Serialized with an `"op"` tag in snake_case, e.g.
 /// `{"op":"extrude","object":"a","distance":0.2}`. Unknown fields are
 /// rejected so a misspelled argument is an error, not a silent default.
@@ -567,6 +572,85 @@ pub enum Command {
         /// Assign to these faces only.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         faces: Option<Vec<u32>>,
+        /// Base colour map (sRGB; multiplied by `color`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base_color_texture: Option<Box<TextureSlot>>,
+        /// Metallic-roughness map (roughness in G, metallic in B; multiplied
+        /// by the factors).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        metallic_roughness_texture: Option<Box<TextureSlot>>,
+        /// Tangent-space normal map (`strength` = glTF `scale`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        normal_texture: Option<Box<TextureSlot>>,
+        /// Ambient occlusion map (R channel; `strength` = glTF `strength`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        occlusion_texture: Option<Box<TextureSlot>>,
+        /// Emissive map (sRGB; multiplied by `emissive`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        emissive_texture: Option<Box<TextureSlot>>,
+        /// Texture maps to remove from the material.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clear_textures: Option<Vec<TextureMap>>,
+        /// Linear emissive colour `[r, g, b]`, each 0..=1 (default black).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        emissive: Option<Vec<f32>>,
+        /// Multiplies `emissive` (`KHR_materials_emissive_strength`; default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        emissive_strength: Option<f32>,
+        /// `opaque`, `mask` (cut out below `alpha_cutoff`) or `blend`.
+        /// Default: `blend` when the colour's alpha is below 1.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        alpha_mode: Option<AlphaModeArg>,
+        /// Alpha below this is cut out with `alpha_mode` `mask` (default 0.5).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        alpha_cutoff: Option<f32>,
+        /// Render both sides of each face (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        double_sided: Option<bool>,
+    },
+    /// Loads a texture image (PNG, JPEG, WebP or KTX2 bytes, kept as they
+    /// are) for `set_material`'s texture maps, or names an external image
+    /// URI the export refers to.
+    LoadImage {
+        /// Name the texture maps use (default `image`, made unique).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// The image file's bytes, base64.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data: Option<String>,
+        /// A file path: read by the meshforge CLI, which sends `data`
+        /// instead (the library and wasm need `data`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        /// An external URI written into the glTF as is (no bytes embedded).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uri: Option<String>,
+    },
+    /// Paints vertex colours (linear RGBA per face corner, exported as glTF
+    /// `COLOR_0`): a solid colour or a gradient, on every face, the
+    /// selection, given faces or the corners around given vertices.
+    PaintVertexColors {
+        /// Object name.
+        object: String,
+        /// Linear `[r, g, b]` or `[r, g, b, a]`, each 0..=1.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<Vec<f32>>,
+        /// A gradient instead of a solid colour.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gradient: Option<GradientArg>,
+        /// `object` (default: every face) or `selection` (the faces or
+        /// vertices selected).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<Target>,
+        /// Paint these faces only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Paint the corners around these vertices only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertices: Option<Vec<u32>>,
+        /// Remove the object's vertex colours instead (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        remove: bool,
     },
     /// Copies an object to a new object, optionally transformed.
     Duplicate {
@@ -1754,6 +1838,8 @@ pub const ALL_OPS: &[&str] = &[
     "loft",
     "create_text",
     "load_font",
+    "load_image",
+    "paint_vertex_colors",
     "create_skeleton",
     "auto_weights",
     "transfer_weights",
@@ -1821,6 +1907,8 @@ impl Command {
             Command::Loft { .. } => "loft",
             Command::CreateText { .. } => "create_text",
             Command::LoadFont { .. } => "load_font",
+            Command::LoadImage { .. } => "load_image",
+            Command::PaintVertexColors { .. } => "paint_vertex_colors",
             Command::CreateSkeleton { .. } => "create_skeleton",
             Command::AutoWeights { .. } => "auto_weights",
             Command::TransferWeights { .. } => "transfer_weights",
@@ -2780,8 +2868,9 @@ pub struct Limits {
     pub total_faces: u64,
 }
 
-/// A material of the session (glTF PBR metallic-roughness).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A material of the session (glTF PBR metallic-roughness, with optional
+/// texture maps that name images from `load_image` or an import).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MaterialInfo {
     /// Unique name.
     pub name: String,
@@ -2794,6 +2883,39 @@ pub struct MaterialInfo {
     pub metallic: f32,
     /// 0..=1.
     pub roughness: f32,
+    /// Base colour map.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_color_texture: Option<TextureSlot>,
+    /// Metallic-roughness map.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metallic_roughness_texture: Option<TextureSlot>,
+    /// Normal map.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal_texture: Option<TextureSlot>,
+    /// Occlusion map.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occlusion_texture: Option<TextureSlot>,
+    /// Emissive map.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emissive_texture: Option<TextureSlot>,
+    /// Linear emissive colour (absent = black).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emissive: Option<[f32; 3]>,
+    /// `KHR_materials_emissive_strength` (absent = 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emissive_strength: Option<f32>,
+    /// Alpha mode (absent: `blend` when alpha < 1, else opaque).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha_mode: Option<AlphaModeArg>,
+    /// Alpha cutoff for `mask` (absent = 0.5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha_cutoff: Option<f32>,
+    /// Both sides rendered.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub double_sided: bool,
+    /// Other glTF material extensions kept from an import, verbatim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extensions: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 /// One object in an `objects` listing.
@@ -3061,6 +3183,12 @@ pub struct CommandResult {
     /// `load_font`: the font loaded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font: Option<FontInfo>,
+    /// `load_image`: the image loaded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<ImageInfo>,
+    /// `paint_vertex_colors`: face corners painted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub painted_corners: Option<usize>,
     /// `create_skeleton`, and `auto_weights` with inline joints: the new skeleton.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skeleton: Option<SkeletonInfo>,

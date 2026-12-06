@@ -98,6 +98,7 @@ fn default_material() -> MaterialInfo {
         color: [0.8, 0.8, 0.8, 1.0],
         metallic: 0.0,
         roughness: 0.8,
+        ..Default::default()
     }
 }
 

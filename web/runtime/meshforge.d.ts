@@ -743,7 +743,7 @@ declare module "meshforge" {
     /** Displace only these vertices. */
     vertices?: number[];
   }
-  /** Creates or updates a named PBR material and assigns it to every face of the object, its face selection, or given faces.
+  /** Creates or updates a named PBR material (factors, texture maps from load_image, emissive, alpha mode) and assigns it to every face of the object, its face selection, or given faces. Values not given keep their current value. Returns material and assigned_faces.
    *  @example {"color":[0.55,0.38,0.2],"metallic":0,"name":"wood","object":"crate","op":"set_material","roughness":0.8} */
   export interface SetMaterialCommand {
     op: "set_material";
@@ -761,6 +761,153 @@ declare module "meshforge" {
     target?: "selection" | "object";
     /** Assign to these faces only. */
     faces?: number[];
+    /** Base colour map {image, uv?, offset?, scale?, rotation_deg?, wrap_u?, wrap_v?, filter?, min_filter?} (sRGB; multiplied by color). */
+    base_color_texture?: {
+        /** Image name from load_image or an import (required). */
+        image?: string;
+        /** UV set: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+        /** UV offset, applied last (KHR_texture_transform). */
+        offset?: [number, number];
+        /** UV scale, applied first: [4,4] tiles the image 4 times. */
+        scale?: [number, number];
+        /** UV rotation, degrees counter-clockwise, applied after scale. Range >= -360, <= 360. */
+        rotation_deg?: number;
+        /** UV rotation in radians (glTF's unit) instead of rotation_deg; imported textures report this, exactly as in the file. Range >= -7, <= 7. */
+        rotation?: number;
+        /** UV set the transform reads instead of uv (rarely needed). Range >= 0, <= 7. */
+        transform_uv?: number;
+        /** Wrap along U. Default "repeat". */
+        wrap_u?: "repeat" | "clamp" | "mirror";
+        /** Wrap along V. Default "repeat". */
+        wrap_v?: "repeat" | "clamp" | "mirror";
+        /** Magnification filter (default: the viewer's choice); nearest for pixel art. */
+        filter?: "nearest" | "linear";
+        /** Minification filter (default: the viewer's choice). */
+        min_filter?: "nearest" | "linear" | "nearest_mipmap_nearest" | "linear_mipmap_nearest" | "nearest_mipmap_linear" | "linear_mipmap_linear";
+        /** normal_texture: bump scale (-100..=100); occlusion_texture: strength (0..=1). Not allowed on other maps. Default 1. */
+        strength?: number;
+      };
+    /** Metallic-roughness map (roughness in G, metallic in B; multiplied by the factors). Same keys as base_color_texture. */
+    metallic_roughness_texture?: {
+        /** Image name from load_image or an import (required). */
+        image?: string;
+        /** UV set: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+        /** UV offset, applied last (KHR_texture_transform). */
+        offset?: [number, number];
+        /** UV scale, applied first: [4,4] tiles the image 4 times. */
+        scale?: [number, number];
+        /** UV rotation, degrees counter-clockwise, applied after scale. Range >= -360, <= 360. */
+        rotation_deg?: number;
+        /** UV rotation in radians (glTF's unit) instead of rotation_deg; imported textures report this, exactly as in the file. Range >= -7, <= 7. */
+        rotation?: number;
+        /** UV set the transform reads instead of uv (rarely needed). Range >= 0, <= 7. */
+        transform_uv?: number;
+        /** Wrap along U. Default "repeat". */
+        wrap_u?: "repeat" | "clamp" | "mirror";
+        /** Wrap along V. Default "repeat". */
+        wrap_v?: "repeat" | "clamp" | "mirror";
+        /** Magnification filter (default: the viewer's choice); nearest for pixel art. */
+        filter?: "nearest" | "linear";
+        /** Minification filter (default: the viewer's choice). */
+        min_filter?: "nearest" | "linear" | "nearest_mipmap_nearest" | "linear_mipmap_nearest" | "nearest_mipmap_linear" | "linear_mipmap_linear";
+        /** normal_texture: bump scale (-100..=100); occlusion_texture: strength (0..=1). Not allowed on other maps. Default 1. */
+        strength?: number;
+      };
+    /** Tangent-space normal map (glTF/MikkTSpace convention); strength is the bump scale. Same keys as base_color_texture. */
+    normal_texture?: {
+        /** Image name from load_image or an import (required). */
+        image?: string;
+        /** UV set: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+        /** UV offset, applied last (KHR_texture_transform). */
+        offset?: [number, number];
+        /** UV scale, applied first: [4,4] tiles the image 4 times. */
+        scale?: [number, number];
+        /** UV rotation, degrees counter-clockwise, applied after scale. Range >= -360, <= 360. */
+        rotation_deg?: number;
+        /** UV rotation in radians (glTF's unit) instead of rotation_deg; imported textures report this, exactly as in the file. Range >= -7, <= 7. */
+        rotation?: number;
+        /** UV set the transform reads instead of uv (rarely needed). Range >= 0, <= 7. */
+        transform_uv?: number;
+        /** Wrap along U. Default "repeat". */
+        wrap_u?: "repeat" | "clamp" | "mirror";
+        /** Wrap along V. Default "repeat". */
+        wrap_v?: "repeat" | "clamp" | "mirror";
+        /** Magnification filter (default: the viewer's choice); nearest for pixel art. */
+        filter?: "nearest" | "linear";
+        /** Minification filter (default: the viewer's choice). */
+        min_filter?: "nearest" | "linear" | "nearest_mipmap_nearest" | "linear_mipmap_nearest" | "nearest_mipmap_linear" | "linear_mipmap_linear";
+        /** normal_texture: bump scale (-100..=100); occlusion_texture: strength (0..=1). Not allowed on other maps. Default 1. */
+        strength?: number;
+      };
+    /** Ambient occlusion map (R channel); strength 0..=1. Same keys as base_color_texture. */
+    occlusion_texture?: {
+        /** Image name from load_image or an import (required). */
+        image?: string;
+        /** UV set: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+        /** UV offset, applied last (KHR_texture_transform). */
+        offset?: [number, number];
+        /** UV scale, applied first: [4,4] tiles the image 4 times. */
+        scale?: [number, number];
+        /** UV rotation, degrees counter-clockwise, applied after scale. Range >= -360, <= 360. */
+        rotation_deg?: number;
+        /** UV rotation in radians (glTF's unit) instead of rotation_deg; imported textures report this, exactly as in the file. Range >= -7, <= 7. */
+        rotation?: number;
+        /** UV set the transform reads instead of uv (rarely needed). Range >= 0, <= 7. */
+        transform_uv?: number;
+        /** Wrap along U. Default "repeat". */
+        wrap_u?: "repeat" | "clamp" | "mirror";
+        /** Wrap along V. Default "repeat". */
+        wrap_v?: "repeat" | "clamp" | "mirror";
+        /** Magnification filter (default: the viewer's choice); nearest for pixel art. */
+        filter?: "nearest" | "linear";
+        /** Minification filter (default: the viewer's choice). */
+        min_filter?: "nearest" | "linear" | "nearest_mipmap_nearest" | "linear_mipmap_nearest" | "nearest_mipmap_linear" | "linear_mipmap_linear";
+        /** normal_texture: bump scale (-100..=100); occlusion_texture: strength (0..=1). Not allowed on other maps. Default 1. */
+        strength?: number;
+      };
+    /** Emissive map (sRGB; multiplied by emissive). Same keys as base_color_texture. */
+    emissive_texture?: {
+        /** Image name from load_image or an import (required). */
+        image?: string;
+        /** UV set: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+        /** UV offset, applied last (KHR_texture_transform). */
+        offset?: [number, number];
+        /** UV scale, applied first: [4,4] tiles the image 4 times. */
+        scale?: [number, number];
+        /** UV rotation, degrees counter-clockwise, applied after scale. Range >= -360, <= 360. */
+        rotation_deg?: number;
+        /** UV rotation in radians (glTF's unit) instead of rotation_deg; imported textures report this, exactly as in the file. Range >= -7, <= 7. */
+        rotation?: number;
+        /** UV set the transform reads instead of uv (rarely needed). Range >= 0, <= 7. */
+        transform_uv?: number;
+        /** Wrap along U. Default "repeat". */
+        wrap_u?: "repeat" | "clamp" | "mirror";
+        /** Wrap along V. Default "repeat". */
+        wrap_v?: "repeat" | "clamp" | "mirror";
+        /** Magnification filter (default: the viewer's choice); nearest for pixel art. */
+        filter?: "nearest" | "linear";
+        /** Minification filter (default: the viewer's choice). */
+        min_filter?: "nearest" | "linear" | "nearest_mipmap_nearest" | "linear_mipmap_nearest" | "nearest_mipmap_linear" | "linear_mipmap_linear";
+        /** normal_texture: bump scale (-100..=100); occlusion_texture: strength (0..=1). Not allowed on other maps. Default 1. */
+        strength?: number;
+      };
+    /** Texture maps to remove from the material. */
+    clear_textures?: Array<"base_color" | "metallic_roughness" | "normal" | "occlusion" | "emissive">;
+    /** Linear emissive colour [r,g,b], each 0..=1 (new materials: black). Range >= 0, <= 1. */
+    emissive?: Vec3;
+    /** Multiplies emissive (KHR_materials_emissive_strength). Default 1. Range >= 0, <= 1000000. */
+    emissive_strength?: number;
+    /** opaque, mask (cut out where alpha < alpha_cutoff: leaves, fences) or blend. Default: blend when the colour's alpha is below 1, else opaque. */
+    alpha_mode?: "opaque" | "mask" | "blend";
+    /** Alpha below this is cut out with alpha_mode mask. Default 0.5. Range >= 0, <= 1. */
+    alpha_cutoff?: number;
+    /** Render both sides of each face (leaves, cloth, cards). Default false. */
+    double_sided?: boolean;
   }
   /** Copies an object (geometry, materials, selection) to a new object, optionally transformed like transform with target object.
    *  @example {"name":"crate2","object":"crate","op":"duplicate","rotate_deg":[0,30,0],"translate":[1.5,0,0]} */
@@ -1059,6 +1206,51 @@ declare module "meshforge" {
     /** Font file path: the meshforge CLI reads it and sends data; the library and wasm refuse it (a server must never read a client's path). */
     path?: string;
   }
+  /** Loads a texture image (PNG, JPEG, WebP or KTX2; the bytes are kept as they are, never re-encoded) for set_material's texture maps, or names an external image URI that export_glb refers to. Images stay in the session (no undo step); at most 256 images, 64 MB each, 512 MB in all. Returns image {name, mime, width, height, bytes, uri?, loaded}.
+   *  @example {"name":"wood","op":"load_image","path":"textures/wood.png"} */
+  export interface LoadImageCommand {
+    op: "load_image";
+    /** Name the texture maps use; loading the same name again replaces that image. Default: image, made unique. Default "image". */
+    name?: string;
+    /** The image file's bytes. Required unless path or uri is given. */
+    data?: string;
+    /** Image file path: the meshforge CLI reads it and sends data; the library and wasm refuse it. */
+    path?: string;
+    /** External image URI (.png, .jpg, .webp, .ktx2) written into the glTF as is; nothing is embedded. */
+    uri?: string;
+  }
+  /** Paints vertex colours (linear RGBA per face corner; exported as glTF COLOR_0): a solid color or a gradient, on every face, the selection (faces or vertices), given faces, or the corners around given vertices. remove clears them. Returns painted_corners.
+   *  @example {"gradient":{"colors":[[0.25,0.15,0.05],[0.2,0.6,0.15]],"from":[0,0,0],"to":[0,3,0]},"object":"leaves","op":"paint_vertex_colors"} */
+  export interface PaintVertexColorsCommand {
+    op: "paint_vertex_colors";
+    /** Object name. */
+    object: string;
+    /** Linear [r,g,b] or [r,g,b,a], each 0..=1. Range >= 0, <= 1. */
+    color?: Vec3 | [number, number, number, number];
+    /** A gradient instead of color: {colors: 2..16 colours, kind?: linear (from -> to) or radial (center, radius)}. */
+    gradient?: {
+        /** Colour stops, spread evenly (2 to 16; required). Range >= 0, <= 1. */
+        colors?: Array<Vec3 | [number, number, number, number]>;
+        /** linear or radial. Default "linear". */
+        kind?: "linear" | "radial";
+        /** linear: where the first colour sits. */
+        from?: Vec3;
+        /** linear: where the last colour sits. */
+        to?: Vec3;
+        /** radial: the centre (first colour). */
+        center?: Vec3;
+        /** radial: distance of the last colour. Range > 0. */
+        radius?: number;
+      };
+    /** object (every face) or selection (the faces or vertices selected). Default "object". */
+    target?: "selection" | "object";
+    /** Paint these faces only. */
+    faces?: number[];
+    /** Paint the corners around these vertices only. */
+    vertices?: number[];
+    /** Remove the object's vertex colours instead. Default false. */
+    remove?: boolean;
+  }
   /** Adds a named skeleton from joints {name, parent?, head, tail?}, parents first; binds have no rotation. A joint without children that has a tail gets a <name>_end tip joint there (tips take no weight). Use it with auto_weights. Returns skeleton {name, joints, tips}.
    *  @example {"joints":[{"head":[0,0,0],"name":"upper"},{"head":[0,1,0],"name":"lower","parent":"upper","tail":[0,2,0]}],"name":"arm_rig","op":"create_skeleton"} */
   export interface CreateSkeletonCommand {
@@ -1273,6 +1465,8 @@ declare module "meshforge" {
     | LoftCommand
     | CreateTextCommand
     | LoadFontCommand
+    | LoadImageCommand
+    | PaintVertexColorsCommand
     | CreateSkeletonCommand
     | AutoWeightsCommand
     | TransferWeightsCommand

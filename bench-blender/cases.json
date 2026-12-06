@@ -363,6 +363,15 @@
       "expect": { "verts": 130562, "edges": 391680, "faces": 261120 }
     },
     {
+      "name": "pbr_gltf_roundtrip",
+      "status": "active",
+      "phase": "parity-tex",
+      "input": { "generator": "pbr_glb", "params": { "segments": 256, "rings": 128, "texture_size": 1024, "seed": 7 } },
+      "op": "gltf_roundtrip",
+      "op_params": { "format": "glb", "materials": "all", "images": "embedded" },
+      "quality": { "note": "textured GLB (2 materials, all 5 PBR maps, KHR_texture_transform, alpha mask, vertex colours, five 1024x1024 PNGs) written by meshforge-bench --write-inputs; both sides import it and export a GLB" }
+    },
+    {
       "name": "auto_weights",
       "status": "planned",
       "phase": "M5",

@@ -255,6 +255,10 @@ pub const TYPES: &[(&str, &str)] = &[
         "array of 3 or 4 numbers ([r,g,b] or [r,g,b,a])",
     ),
     (
+        "number[3|4][]",
+        "array of colours, each [r,g,b] or [r,g,b,a]",
+    ),
+    (
         "object",
         "JSON object; its keys are listed under \"fields\"",
     ),
@@ -333,6 +337,21 @@ const FACES_SEL: Field = Field::opt(
 const STEPS: Field = Field::opt("steps", "int", "How many steps.")
     .def("1")
     .at_least(1.0);
+
+const TEXTURE_SLOT_FIELDS: &[Field] = &[
+    Field::opt("image", "string", "Image name from load_image or an import (required)."),
+    Field::opt("uv", "int", "UV set: 0 = uv0.").def("0").range(0.0, 7.0),
+    Field::opt("offset", "number[2]", "UV offset, applied last (KHR_texture_transform)."),
+    Field::opt("scale", "number[2]", "UV scale, applied first: [4,4] tiles the image 4 times."),
+    Field::opt("rotation_deg", "number", "UV rotation, degrees counter-clockwise, applied after scale.").range(-360.0, 360.0),
+    Field::opt("rotation", "number", "UV rotation in radians (glTF's unit) instead of rotation_deg; imported textures report this, exactly as in the file.").range(-7.0, 7.0),
+    Field::opt("transform_uv", "int", "UV set the transform reads instead of uv (rarely needed).").range(0.0, 7.0),
+    Field::opt("wrap_u", "string", "Wrap along U.").def("\"repeat\"").enums(&["repeat", "clamp", "mirror"]),
+    Field::opt("wrap_v", "string", "Wrap along V.").def("\"repeat\"").enums(&["repeat", "clamp", "mirror"]),
+    Field::opt("filter", "string", "Magnification filter (default: the viewer's choice); nearest for pixel art.").enums(&["nearest", "linear"]),
+    Field::opt("min_filter", "string", "Minification filter (default: the viewer's choice).").enums(&["nearest", "linear", "nearest_mipmap_nearest", "linear_mipmap_nearest", "nearest_mipmap_linear", "linear_mipmap_linear"]),
+    Field::opt("strength", "number", "normal_texture: bump scale (-100..=100); occlusion_texture: strength (0..=1). Not allowed on other maps.").def("1"),
+];
 
 /// Every op, in [`ALL_OPS`] order.
 pub const OPS: &[OpSpec] = &[
@@ -722,7 +741,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "set_material",
-        summary: "Creates or updates a named PBR material and assigns it to every face of the object, its face selection, or given faces.",
+        summary: "Creates or updates a named PBR material (factors, texture maps from load_image, emissive, alpha mode) and assigns it to every face of the object, its face selection, or given faces. Values not given keep their current value. Returns material and assigned_faces.",
         fields: &[
             OBJECT,
             Field::opt("name", "string", "Material name; an existing one is reused and updated by the values given. Default: the object name."),
@@ -733,6 +752,19 @@ pub const OPS: &[OpSpec] = &[
                 .def("\"object\"")
                 .enums(&["selection", "object"]),
             Field::opt("faces", "int[]", "Assign to these faces only."),
+            Field::opt("base_color_texture", "object", "Base colour map {image, uv?, offset?, scale?, rotation_deg?, wrap_u?, wrap_v?, filter?, min_filter?} (sRGB; multiplied by color).").children(TEXTURE_SLOT_FIELDS),
+            Field::opt("metallic_roughness_texture", "object", "Metallic-roughness map (roughness in G, metallic in B; multiplied by the factors). Same keys as base_color_texture.").children(TEXTURE_SLOT_FIELDS),
+            Field::opt("normal_texture", "object", "Tangent-space normal map (glTF/MikkTSpace convention); strength is the bump scale. Same keys as base_color_texture.").children(TEXTURE_SLOT_FIELDS),
+            Field::opt("occlusion_texture", "object", "Ambient occlusion map (R channel); strength 0..=1. Same keys as base_color_texture.").children(TEXTURE_SLOT_FIELDS),
+            Field::opt("emissive_texture", "object", "Emissive map (sRGB; multiplied by emissive). Same keys as base_color_texture.").children(TEXTURE_SLOT_FIELDS),
+            Field::opt("clear_textures", "string[]", "Texture maps to remove from the material.")
+                .enums(&["base_color", "metallic_roughness", "normal", "occlusion", "emissive"]),
+            Field::opt("emissive", "number[3]", "Linear emissive colour [r,g,b], each 0..=1 (new materials: black).").range(0.0, 1.0),
+            Field::opt("emissive_strength", "number", "Multiplies emissive (KHR_materials_emissive_strength).").def("1").range(0.0, 1e6),
+            Field::opt("alpha_mode", "string", "opaque, mask (cut out where alpha < alpha_cutoff: leaves, fences) or blend. Default: blend when the colour's alpha is below 1, else opaque.")
+                .enums(&["opaque", "mask", "blend"]),
+            Field::opt("alpha_cutoff", "number", "Alpha below this is cut out with alpha_mode mask.").def("0.5").range(0.0, 1.0),
+            Field::opt("double_sided", "bool", "Render both sides of each face (leaves, cloth, cards).").def("false"),
         ],
         example: r#"{"op":"set_material","object":"crate","name":"wood","color":[0.55,0.38,0.2],"metallic":0,"roughness":0.8}"#,
     },
@@ -969,6 +1001,40 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("path", "string", "Font file path: the meshforge CLI reads it and sends data; the library and wasm refuse it (a server must never read a client's path)."),
         ],
         example: r#"{"op":"load_font","name":"sign","path":"fonts/MyFont.ttf"}"#,
+    },
+    OpSpec {
+        op: "load_image",
+        summary: "Loads a texture image (PNG, JPEG, WebP or KTX2; the bytes are kept as they are, never re-encoded) for set_material's texture maps, or names an external image URI that export_glb refers to. Images stay in the session (no undo step); at most 256 images, 64 MB each, 512 MB in all. Returns image {name, mime, width, height, bytes, uri?, loaded}.",
+        fields: &[
+            Field::opt("name", "string", "Name the texture maps use; loading the same name again replaces that image. Default: image, made unique.").def("\"image\""),
+            Field::opt("data", "base64", "The image file's bytes. Required unless path or uri is given."),
+            Field::opt("path", "string", "Image file path: the meshforge CLI reads it and sends data; the library and wasm refuse it."),
+            Field::opt("uri", "string", "External image URI (.png, .jpg, .webp, .ktx2) written into the glTF as is; nothing is embedded."),
+        ],
+        example: r#"{"op":"load_image","name":"wood","path":"textures/wood.png"}"#,
+    },
+    OpSpec {
+        op: "paint_vertex_colors",
+        summary: "Paints vertex colours (linear RGBA per face corner; exported as glTF COLOR_0): a solid color or a gradient, on every face, the selection (faces or vertices), given faces, or the corners around given vertices. remove clears them. Returns painted_corners.",
+        fields: &[
+            OBJECT,
+            Field::opt("color", "number[3|4]", "Linear [r,g,b] or [r,g,b,a], each 0..=1.").range(0.0, 1.0),
+            Field::opt("gradient", "object", "A gradient instead of color: {colors: 2..16 colours, kind?: linear (from -> to) or radial (center, radius)}.").children(&[
+                Field::opt("colors", "number[3|4][]", "Colour stops, spread evenly (2 to 16; required).").range(0.0, 1.0),
+                Field::opt("kind", "string", "linear or radial.").def("\"linear\"").enums(&["linear", "radial"]),
+                Field::opt("from", "number[3]", "linear: where the first colour sits."),
+                Field::opt("to", "number[3]", "linear: where the last colour sits."),
+                Field::opt("center", "number[3]", "radial: the centre (first colour)."),
+                Field::opt("radius", "number", "radial: distance of the last colour.").positive(),
+            ]),
+            Field::opt("target", "string", "object (every face) or selection (the faces or vertices selected).")
+                .def("\"object\"")
+                .enums(&["selection", "object"]),
+            Field::opt("faces", "int[]", "Paint these faces only."),
+            Field::opt("vertices", "int[]", "Paint the corners around these vertices only."),
+            Field::opt("remove", "bool", "Remove the object's vertex colours instead.").def("false"),
+        ],
+        example: r#"{"op":"paint_vertex_colors","object":"leaves","gradient":{"colors":[[0.25,0.15,0.05],[0.2,0.6,0.15]],"from":[0,0,0],"to":[0,3,0]}}"#,
     },
     OpSpec {
         op: "create_skeleton",
@@ -1845,6 +1911,7 @@ fn value_has_type(ty: &str, v: &Value) -> bool {
         "number[2]" => arr(v, Some(2), &num),
         "number[3]" => arr(v, Some(3), &num),
         "number[3|4]" => arr(v, None, &num),
+        "number[3|4][]" => arr(v, None, &|x: &Value| arr(x, None, &num)),
         "int[]" => arr(v, None, &int),
         "int[2]" => arr(v, Some(2), &int),
         "string[]" => arr(v, None, &|x: &Value| x.is_string()),
@@ -2027,6 +2094,7 @@ mod tests {
             "string | number[3]" => json!([0.0, 0.0, 0.0]),
             "base64" => json!("AA=="),
             "number[3|4]" => json!([0.5, 0.5, 0.5]),
+            "number[3|4][]" => json!([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0, 1.0]]),
             "object" => json!({}),
             "modifier keys" => json!({"enabled": true}),
             "joint rotations" => json!({"a": [0.0, 0.0, 30.0]}),
@@ -2115,7 +2183,10 @@ mod tests {
                         let mut v = json!({});
                         v[c.name] = match c.default {
                             Some(d) => serde_json::from_str(d).unwrap(),
-                            None => sample(c.ty),
+                            None => c
+                                .enum_values
+                                .first()
+                                .map_or_else(|| sample(c.ty), |e| json!(e)),
                         };
                         parse(&with(&min, f.name, v))
                             .unwrap_or_else(|e| panic!("{op}.{}.{}: {e}", f.name, c.name));

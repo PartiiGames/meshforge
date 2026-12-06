@@ -656,6 +656,8 @@ impl Session {
             // counts against max_faces too.
             Command::CreateText { .. } => self.text_prediction(cmd).ok().flatten(),
             Command::LoadFont { .. } => None,
+            // Images and vertex colours never add faces.
+            Command::LoadImage { .. } | Command::PaintVertexColors { .. } => None,
             // Skeletons and skin weights never add faces; their work is
             // bounded by `check_weights_work` (rig_cmd.rs) instead.
             Command::CreateSkeleton { .. }
