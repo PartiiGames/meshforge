@@ -38,8 +38,6 @@ const STAT_MEMBERS: usize = 64;
 struct Prepared {
     /// Index of the strand in the input.
     index: u32,
-    /// Cumulative arc length at each point.
-    cum: Vec<f32>,
     length: f32,
     radius: [f32; 2],
     normal: Vec3,
@@ -49,6 +47,12 @@ impl Prepared {
     fn points<'a>(&self, s: &StrandsRef<'a>) -> &'a [Point3] {
         let i = self.index as usize;
         &s.positions[s.offsets[i] as usize..s.offsets[i + 1] as usize]
+    }
+    /// Cumulative arc length at each point (from the flat table, which is
+    /// indexed like the positions).
+    fn cum<'a>(&self, s: &StrandsRef, cum: &'a [f32]) -> &'a [f32] {
+        let i = self.index as usize;
+        &cum[s.offsets[i] as usize..s.offsets[i + 1] as usize]
     }
 }
 
@@ -262,6 +266,7 @@ struct Strip {
 
 fn build_strip(
     s: &StrandsRef,
+    cum: &[f32],
     prep: &[Prepared],
     members: &[u32],
     o: &CardOptions,
@@ -313,7 +318,7 @@ fn build_strip(
             }
             let f = (t / p.length).min(1.0);
             let r = p.radius[0] + (p.radius[1] - p.radius[0]) * f;
-            at_buf[k * cap + at_n[k]] = (at_arc(pts, &p.cum, t.min(p.length), &mut seg), r);
+            at_buf[k * cap + at_n[k]] = (at_arc(pts, p.cum(s, cum), t.min(p.length), &mut seg), r);
             at_n[k] += 1;
         }
     }
@@ -568,17 +573,38 @@ pub fn cards_from_strands(
     let mut clock = Clock::start();
     let mut timings = Vec::new();
     let n = strands.len();
+    // Cumulative arc length per point, flat like the positions: segment
+    // lengths in parallel, then a running sum per strand.
+    let npts = strands.positions.len();
+    let seglen = |j: usize| -> f32 {
+        if j == 0 {
+            0.0
+        } else {
+            length(sub(strands.positions[j], strands.positions[j - 1]))
+        }
+    };
+    #[cfg(feature = "rayon")]
+    let mut cum: Vec<f32> = {
+        use rayon::prelude::*;
+        (0..npts).into_par_iter().map(seglen).collect()
+    };
+    #[cfg(not(feature = "rayon"))]
+    let mut cum: Vec<f32> = (0..npts).map(seglen).collect();
+    for i in 0..n {
+        let (a, b) = (strands.offsets[i] as usize, strands.offsets[i + 1] as usize);
+        if a < b {
+            cum[a] = 0.0;
+            for j in a + 1..b {
+                cum[j] += cum[j - 1];
+            }
+        }
+    }
     let prep_one = |i: usize| -> Option<Prepared> {
-        let pts = &strands.positions[strands.offsets[i] as usize..strands.offsets[i + 1] as usize];
-        if pts.len() < 2 {
+        let (a, b) = (strands.offsets[i] as usize, strands.offsets[i + 1] as usize);
+        if b < a + 2 {
             return None;
         }
-        let mut cum = Vec::with_capacity(pts.len());
-        cum.push(0.0f32);
-        for w in pts.windows(2) {
-            cum.push(cum.last().copied().unwrap_or(0.0) + length(sub(w[1], w[0])));
-        }
-        let len = *cum.last().unwrap_or(&0.0);
+        let len = cum[b - 1];
         if !(len > 0.0 && len.is_finite()) {
             return None;
         }
@@ -590,18 +616,11 @@ pub fn cards_from_strands(
             .unwrap_or([0.0; 3]);
         Some(Prepared {
             index: i as u32,
-            cum,
             length: len,
             radius: strands.radius_of(i),
             normal,
         })
     };
-    #[cfg(feature = "rayon")]
-    let mut prep: Vec<Prepared> = {
-        use rayon::prelude::*;
-        (0..n).into_par_iter().filter_map(prep_one).collect()
-    };
-    #[cfg(not(feature = "rayon"))]
     let mut prep: Vec<Prepared> = (0..n).filter_map(prep_one).collect();
     // Estimated root normals: away from the centre of all roots.
     if prep.iter().any(|p| p.normal == [0.0; 3]) {
@@ -653,7 +672,7 @@ pub fn cards_from_strands(
         let mut seg = 0usize;
         for k in 0..FEATURE_SAMPLES {
             let t = p.length * k as f32 / (FEATURE_SAMPLES - 1) as f32;
-            let q = at_arc(pts, &p.cum, t, &mut seg);
+            let q = at_arc(pts, p.cum(&strands, &cum), t, &mut seg);
             row[k * 3..k * 3 + 3].copy_from_slice(&q);
         }
     };
@@ -696,7 +715,14 @@ pub fn cards_from_strands(
         .flat_map(|(lod, c)| (0..c.len() as u32).map(move |k| (lod, k)))
         .collect();
     let build = |&(lod, k): &(usize, u32)| {
-        build_strip(&strands, &prep, &cut_members[lod][k as usize], opts, lod)
+        build_strip(
+            &strands,
+            &cum,
+            &prep,
+            &cut_members[lod][k as usize],
+            opts,
+            lod,
+        )
     };
     #[cfg(feature = "rayon")]
     let all_strips: Vec<Strip> = {
