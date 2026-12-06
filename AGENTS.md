@@ -36,7 +36,8 @@ CLI details: [docs/cli.md](docs/cli.md).
    are brief by default: a line only for commands with news (a payload such
    as `query`, a `select` count, `warnings`; a single command keeps its
    line), `applied` (how many commands ran) and a final `objects` summary
-   (`tris`, `shells`, `boundary_loops`, `bbox`) of every object changed;
+   (`tris`, `shells`, `bbox`; `boundary_loops` only when open, so absent
+   means closed) of every object changed;
    floats to 5 significant digits. Pass `--full` (or
    `"reply":"full"`) when you need every line, counts and ids.
 5. **Look.** `meshforge preview file.mfs -o shot.png` renders front, side, top

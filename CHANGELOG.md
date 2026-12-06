@@ -15,6 +15,11 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Changed (output)
 
+- **CLI brief replies are leaner** (stdout of `meshforge apply` without
+  `--full`): an empty `results` list is left out, and an object summary
+  lists `boundary_loops` only when the object is open (absent = closed).
+  Fewer tokens per agent call; `--full`, the library and the wasm runtime
+  replies are unchanged.
 - **OUTPUT CHANGE (`uv_unwrap` / `uv::unwrap`, default `standard` quality,
   auto charts, meshes from 2048 faces):** patch segmentation now
   starts at 2048 faces (was 4096), patches hold 12 to 32 faces (was 16 to

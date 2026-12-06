@@ -12,8 +12,8 @@ JSON-command modelling kernel driven by a CLI session. More: AGENTS.md.
 1. `meshforge apply --session S.mfs -e '[<json>,...]'`. A failed batch
    changes nothing: fix it from `error.hint`, resend. `{"op":"undo"}` undoes.
 2. Replies list only news (payloads, select counts, `warnings`), `applied`
-   and `objects`: `tris`, `shells`, `boundary_loops` (0 = closed), `bbox`
-   per changed object.
+   and `objects`: `tris`, `shells`, `bbox` per changed object, plus
+   `boundary_loops` only when it is open (absent = closed).
 3. Other ops: `meshforge ops OP1 OP2`; index: `meshforge ops`. Unknown
    fields are errors.
 4. Look: `meshforge preview S.mfs -o v.png`. Magenta hatch = inside-out

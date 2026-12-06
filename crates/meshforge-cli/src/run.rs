@@ -722,6 +722,9 @@ pub fn run(a: RunArgs) -> CliResult<Out> {
     if let Value::Object(m) = &mut reply {
         m.extend(extra);
     }
+    if brief_reply {
+        lean_reply(&mut reply);
+    }
     Ok(Out {
         json: reply,
         text: String::new(),
@@ -950,4 +953,25 @@ fn api_failure(reply: Value, cmds: &Value, lone: bool, ctx: &HintCtx, full: bool
     }
     e.body = Box::new(body);
     e
+}
+
+/// Brief replies on stdout carry only what an agent reads: an empty
+/// `results` list (every line was an echo) is dropped, and an object
+/// summary leaves out `boundary_loops` when it is 0 (closed): only open
+/// objects list it. `--full` keeps everything; the library's and the wasm
+/// runtime's replies are unchanged.
+fn lean_reply(reply: &mut Value) {
+    let Value::Object(m) = reply else {
+        return;
+    };
+    if m.get("results").and_then(Value::as_array).is_some_and(|a| a.is_empty()) {
+        m.remove("results");
+    }
+    if let Some(objs) = m.get_mut("objects").and_then(Value::as_array_mut) {
+        for o in objs.iter_mut().filter_map(Value::as_object_mut) {
+            if o.get("boundary_loops") == Some(&json!(0)) {
+                o.remove("boundary_loops");
+            }
+        }
+    }
 }

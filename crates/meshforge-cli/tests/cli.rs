@@ -3151,3 +3151,30 @@ fn asset_round_trip() {
     assert_eq!(r.code, 0, "{}", r.stderr);
     assert!(r.stdout.contains("windows"), "{}", r.stdout);
 }
+
+#[test]
+fn brief_replies_leave_out_closed_loops_and_empty_results() {
+    let d = tmpdir("lean");
+    let r = run_in(
+        &d,
+        &["apply", "-"],
+        Some(r#"[{"op":"create_primitive","kind":"cube","name":"a"},{"op":"create_primitive","kind":"grid","name":"g"}]"#),
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert!(j.get("results").is_none(), "{j}");
+    assert_eq!(j["applied"], 2, "{j}");
+    let objs = j["objects"].as_array().unwrap();
+    let a = objs.iter().find(|o| o["name"] == "a").unwrap();
+    let g = objs.iter().find(|o| o["name"] == "g").unwrap();
+    assert!(a.get("boundary_loops").is_none(), "closed: left out: {j}");
+    assert_eq!(g["boundary_loops"], 1, "open: listed: {j}");
+    // --full keeps every field.
+    let r = run_in(
+        &d,
+        &["apply", "-", "--full"],
+        Some(r#"[{"op":"create_primitive","kind":"cube","name":"b"}]"#),
+    );
+    let j = r.json();
+    assert!(j.get("results").is_some(), "{j}");
+}
