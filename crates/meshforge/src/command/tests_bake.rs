@@ -238,3 +238,45 @@ fn bakes_are_identical_on_1_and_8_threads() {
     let many = pool(8).install(run);
     assert_eq!(one, many);
 }
+fn bake_lightmap_sun_on_floor_matches_cos_over_pi_and_box_shadows() {
+    let mut s = scene();
+    ok(&mut s, json!({"op":"uv_lightmap","object":"floor","resolution":64}));
+    // No material: albedo 0.8. A slanted sun (45° down along +x) of
+    // strength 2: open floor reads 2 cos45° / π; the box's shadow beside it
+    // gets only light bounced off the box.
+    let r = ok(&mut s, json!({"op":"bake_lightmap","objects":["floor"],"lights":[{"type":"sun","direction":[1,0,-1],"strength":2}],
+        "size":64,"samples":4,"bounces":1,"margin":0,"exposure":0.25}));
+    assert_eq!(r["lightmap"]["objects"], json!(["floor"]));
+    assert_eq!(r["lightmap"]["scene_triangles"], 140, "{r}");
+    assert_eq!(r["lightmap"]["images"], json!(["floor_lightmap"]));
+    let mx = r["lightmap"]["max_value"].as_f64().unwrap();
+    let open = 2.0 * std::f64::consts::FRAC_1_SQRT_2 / std::f64::consts::PI;
+    // Bounce light off the box can only add.
+    assert!(mx >= open - 1e-3 && mx < open * 1.5, "max {mx}");
+    let (_, _, c, v) = decode_png(&s, "floor_lightmap");
+    assert_eq!(c, 3);
+    let lit = |v: &[f32]| v.chunks(3).filter(|p| p[0] > 0.0).count();
+    let slanted = lit(&v);
+    // Every lit texel reads the open-floor value or more (bounce adds).
+    let mn = v.chunks(3).map(|p| p[0]).filter(|&x| x > 0.0).fold(1.0f32, f32::min);
+    assert!((mn as f64 - 0.25 * open).abs() < 2e-3, "min lit {mn}");
+    // With a straight-down sun only the box's footprint is dark; slanted, its
+    // shadow beside it is dark too (one bounce from it sees only the box's
+    // shaded side), so fewer texels are lit.
+    ok(&mut s, json!({"op":"bake_lightmap","objects":["floor"],"lights":[{"type":"sun","direction":[0,0,-1],"strength":2}],
+        "size":64,"samples":4,"bounces":1,"margin":0,"exposure":0.25}));
+    let (_, _, _, v2) = decode_png(&s, "floor_lightmap");
+    assert!(slanted + 50 < lit(&v2), "slanted {slanted} vs straight {}", lit(&v2));
+    for (cmd, field) in [
+        (json!({"op":"bake_lightmap","objects":["box"],"size":8}), "uv"),
+        (json!({"op":"bake_lightmap","objects":["floor"],"size":8,"lights":[{"type":"sun","direction":[0,0,0]}]}), "lights[0]"),
+        (json!({"op":"bake_lightmap","objects":["floor"],"size":8,"lights":[{"type":"point","position":[0,0,1],"power":-1}]}), "lights[0]"),
+        (json!({"op":"bake_lightmap","objects":["floor"],"size":8,"bounces":17}), "bounces"),
+        (json!({"op":"bake_lightmap","objects":["floor"],"size":8,"exposure":0}), "exposure"),
+        (json!({"op":"bake_lightmap","objects":[],"size":8}), "objects"),
+    ] {
+        let e = err(&mut s, cmd.clone());
+        assert_eq!(e["field"], field, "{cmd}: {e}");
+    }
+}
+

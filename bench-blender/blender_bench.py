@@ -336,6 +336,43 @@ def gen_param_set(manifest, pins=None, **_):
     return pos, sizes, corners
 
 
+def room_rects(n):
+    """The `room` generator's rectangles (origin, a, b, na, nb); quad normal
+    = a x b (into the room for the shell, out of the box). 4 x 4 x 3, -y open."""
+    n = int(n)
+    m = max(1, n // 4)
+    return [
+        ((-2.0, -2.0, 0.0), (4.0, 0.0, 0.0), (0.0, 4.0, 0.0), n, n),
+        ((-2.0, -2.0, 3.0), (0.0, 4.0, 0.0), (4.0, 0.0, 0.0), n, n),
+        ((-2.0, 2.0, 0.0), (4.0, 0.0, 0.0), (0.0, 0.0, 3.0), n, n),
+        ((-2.0, -2.0, 0.0), (0.0, 4.0, 0.0), (0.0, 0.0, 3.0), n, n),
+        ((2.0, -2.0, 0.0), (0.0, 0.0, 3.0), (0.0, 4.0, 0.0), n, n),
+        ((0.1, -0.1, 1.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), m, m),
+        ((0.1, -0.1, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0), m, m),
+        ((1.1, 0.9, 0.0), (-1.0, 0.0, 0.0), (0.0, 0.0, 1.0), m, m),
+        ((0.1, 0.9, 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, 1.0), m, m),
+        ((1.1, -0.1, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), m, m),
+    ]
+
+
+def gen_room(n, pad=0.1):
+    """Room shell + box as quads (per rectangle: vertex j*(na+1)+i along a
+    then b; quads [v, v+1, v+1+w, v+w])."""
+    pos, corners = [], []
+    for o, a, b, na, nb in room_rects(n):
+        base = len(pos)
+        for j in range(nb + 1):
+            for i in range(na + 1):
+                s_, t_ = i / na, j / nb
+                pos.append([o[k] + a[k] * s_ + b[k] * t_ for k in range(3)])
+        w = na + 1
+        for j in range(nb):
+            for i in range(na):
+                v = base + j * w + i
+                corners += [v, v + 1, v + 1 + w, v + w]
+    return np.array(pos), np.full(len(corners) // 4, 4), np.array(corners)
+
+
 GENERATORS = {
     "param_set": gen_param_set,
     "obj_file": gen_obj_file,
@@ -343,6 +380,7 @@ GENERATORS = {
     "grid_split": gen_grid_split,
     "terrain": gen_terrain,
     "torus_grid": gen_torus_grid,
+    "room": gen_room,
     "cube": gen_cube,
     "uv_sphere": gen_uv_sphere,
     "uv_sphere_pair": gen_boolean_a,
@@ -2083,7 +2121,18 @@ class BakeAO:
         uv = me.uv_layers.new(name="UVMap")
         vi = np.zeros(len(me.loops), dtype=np.int32)
         me.loops.foreach_get("vertex_index", vi)
-        if case["input"]["generator"] == "torus_grid":
+        if case["input"]["generator"] == "room":
+            # Tile per quad in a G x G grid, inset by pad (meshforge's uv1 has 1 - v).
+            nq = len(me.polygons)
+            g = int(np.ceil(np.sqrt(nq)))
+            pad = float(ip.get("pad", 0.1))
+            k = np.repeat(np.arange(nq), 4)
+            c = np.tile(np.arange(4), nq)
+            st = np.array([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])[c]
+            u = ((k % g) + pad + (1 - 2 * pad) * st[:, 0]) / g
+            v = ((k // g) + pad + (1 - 2 * pad) * st[:, 1]) / g
+            uvs = np.stack([u, 1.0 - v], axis=1)
+        elif case["input"]["generator"] == "torus_grid":
             # Grid indices: (i/n, j/m) (meshforge's uv0 has 1 - v).
             n, m = int(ip["n"]), int(ip["m"])
             uvs = np.stack([(vi % (n + 1)) / n, (vi // (n + 1)) / m], axis=1)
@@ -2235,6 +2284,71 @@ class BakeAOInside(BakeEmitOf):
         return ao.outputs["AO"]
 
 
+class BakeLightmap(BakeAO):
+    """bake_lightmap: Cycles DIFFUSE bake, Direct + Indirect, Color off
+    (irradiance / pi), of the room: Diffuse BSDF of albedo op_params.albedo,
+    flat shading, black world, sun (angle 0) and point lights (radius 0)
+    from op_params.lights, diffuse bounces = max bounces = op_params.bounces
+    (other bounce types 0), samples per texel = op_params.samples."""
+    impl = "bpy.ops.object.bake(type='DIFFUSE', pass_filter={'DIRECT','INDIRECT'}), Cycles CPU"
+    channels = 3
+
+    def setup_material(self, mat, case):
+        p = case["op_params"]
+        nt = mat.node_tree
+        out = next(n for n in nt.nodes if n.type == "OUTPUT_MATERIAL")
+        for n in list(nt.nodes):
+            if n.type == "BSDF_PRINCIPLED":
+                nt.nodes.remove(n)
+        d = nt.nodes.new("ShaderNodeBsdfDiffuse")
+        a = float(p.get("albedo", 0.8))
+        d.inputs["Color"].default_value = (a, a, a, 1.0)
+        d.inputs["Roughness"].default_value = 0.0
+        nt.links.new(d.outputs["BSDF"], out.inputs["Surface"])
+
+    def make_extra_objects(self, case):
+        import mathutils
+        p = case["op_params"]
+        sc = bpy.context.scene
+        b = int(p.get("bounces", 3))
+        sc.cycles.max_bounces = b
+        sc.cycles.diffuse_bounces = b
+        sc.cycles.glossy_bounces = 0
+        sc.cycles.transmission_bounces = 0
+        sc.cycles.volume_bounces = 0
+        sc.cycles.transparent_max_bounces = 0
+        sc.cycles.caustics_reflective = False
+        sc.cycles.caustics_refractive = False
+        w = sc.world
+        w.use_nodes = True
+        bg = next((n for n in w.node_tree.nodes if n.type == "BACKGROUND"), None)
+        if bg is not None:
+            bg.inputs["Strength"].default_value = 0.0
+        objs = []
+        for i, l in enumerate(p.get("lights", [])):
+            if l["type"] == "sun":
+                ld = bpy.data.lights.new("sun%d" % i, "SUN")
+                ld.energy = float(l.get("strength", 1.0))
+                ld.angle = 0.0
+                ob = bpy.data.objects.new("sun%d" % i, ld)
+                d = mathutils.Vector(l["direction"]).normalized()
+                ob.rotation_euler = d.to_track_quat("-Z", "Y").to_euler()
+            else:
+                ld = bpy.data.lights.new("point%d" % i, "POINT")
+                ld.energy = float(l.get("power", 100.0))
+                ld.shadow_soft_size = 0.0
+                ob = bpy.data.objects.new("point%d" % i, ld)
+                ob.location = l["position"]
+            sc.collection.objects.link(ob)
+            objs.append(ob)
+        return []
+
+    def bake(self):
+        bpy.ops.object.bake(type="DIFFUSE", pass_filter={"DIRECT", "INDIRECT"}, target="IMAGE_TEXTURES",
+                            margin=self.margin, margin_type="EXTEND", use_clear=True,
+                            use_selected_to_active=False)
+
+
 OPS = {
     "extrude_faces": {"default": ExtrudeFacesEditMode, "bmesh": ExtrudeFaces},
     "subdivide_cc": {"default": SubdivideCC},
@@ -2268,6 +2382,7 @@ OPS = {
     "bake_normal": {"default": BakeNormal},
     "bake_curvature": {"default": BakePointiness},
     "bake_thickness": {"default": BakeAOInside},
+    "bake_lightmap": {"default": BakeLightmap},
 }
 
 

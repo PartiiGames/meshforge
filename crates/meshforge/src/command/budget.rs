@@ -683,7 +683,8 @@ impl Session {
             Command::BakeAo { .. }
             | Command::BakeNormal { .. }
             | Command::BakeCurvature { .. }
-            | Command::BakeThickness { .. } => None,
+            | Command::BakeThickness { .. }
+            | Command::BakeLightmap { .. } => None,
             // Skeletons and skin weights never add faces; their work is
             // bounded by `check_weights_work` (rig_cmd.rs) instead.
             Command::CreateSkeleton { .. }

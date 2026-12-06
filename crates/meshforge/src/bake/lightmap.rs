@@ -1,0 +1,388 @@
+//! Lightmaps: diffuse lighting (direct + indirect) of a whole scene baked
+//! into each object's lightmap UV set (`uv1`, from `uv::lightmap_pack`).
+//!
+//! The stored value is the lighting a white diffuse surface would reflect:
+//! irradiance / π, linear RGB, without the surface's own albedo (Blender's
+//! Diffuse bake with Direct + Indirect and Color off; multiply by the base
+//! colour at render time). Per texel: direct light from every light with a
+//! shadow ray (next-event estimation), plus `samples` cosine-weighted paths
+//! of up to `bounces` diffuse bounces; at each path vertex the hit surface
+//! adds its emission and its albedo times the direct light there, and the
+//! path continues with throughput times albedo (Kajiya 1986; Pharr, Jakob
+//! and Humphreys, "Physically Based Rendering", ch. 13–14). Light units
+//! follow Cycles: a sun of strength `S` gives irradiance `S` on a surface
+//! facing it; a point light of power `P` has intensity `P / 4π` per steradian
+//! (Cycles `scene/light.cpp`, Apache-2.0, read as a reference). Surfaces are
+//! two-sided; rays that escape see a black world. Sampling is the per-texel
+//! scrambled Sobol sequence, one scramble key per bounce, so the result
+//! does not depend on the thread count.
+
+use super::sample::{cosine_dir, mix64, onb, sobol2, texel_key};
+use super::{bake_bands, check_size, dilate, is_unit, BakeError, BakeImage, BakeSurface, MAX_BAKE_MARGIN, MAX_BAKE_SAMPLES};
+use crate::math::{cross, dot, normalize, sub, Point3, Vec3};
+use crate::weights::bvh::Bvh;
+
+/// A light.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Light {
+    /// Parallel light travelling along `direction` (need not be unit);
+    /// `irradiance` (RGB, W/m²) on a surface facing it.
+    Sun {
+        /// Direction the light travels.
+        direction: Vec3,
+        /// Irradiance per channel.
+        irradiance: [f32; 3],
+    },
+    /// Point light at `position` with `intensity` (RGB, W/sr).
+    Point {
+        /// Position.
+        position: Point3,
+        /// Radiant intensity per channel.
+        intensity: [f32; 3],
+    },
+}
+
+/// One object of a lightmap bake.
+#[derive(Clone, Debug)]
+pub struct LightmapObject<'a> {
+    /// The surface; its `uvs` are the lightmap UVs.
+    pub surface: &'a BakeSurface,
+    /// Diffuse albedo per triangle (linear RGB, 0..1).
+    pub albedo: Vec<[f32; 3]>,
+    /// Emitted radiance per triangle (linear RGB).
+    pub emission: Vec<[f32; 3]>,
+    /// Whether this object gets a lightmap (false: it only casts and bounces light).
+    pub bake: bool,
+    /// Its lightmap size in texels.
+    pub width: u32,
+    /// Its lightmap height in texels.
+    pub height: u32,
+}
+
+/// Lightmap bake settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LightmapBakeOptions {
+    /// Indirect paths per texel.
+    pub samples: u32,
+    /// Diffuse bounces per path (0 = direct light only).
+    pub bounces: u32,
+    /// Sampling seed.
+    pub seed: u64,
+    /// Edge-padding rings in texels.
+    pub margin: u32,
+}
+
+impl Default for LightmapBakeOptions {
+    fn default() -> Self {
+        LightmapBakeOptions { samples: 64, bounces: 3, seed: 0, margin: 4 }
+    }
+}
+
+struct Scene<'a> {
+    bvh: Bvh,
+    /// Global triangle -> (object, local triangle).
+    owner: Vec<(u32, u32)>,
+    objects: &'a [LightmapObject<'a>],
+    lights: &'a [Light],
+    eps: f32,
+}
+
+impl Scene<'_> {
+    /// Point, shading normal and geometric normal (both towards `toward`,
+    /// when given) of local triangle `t` of object `o` at barycentrics.
+    fn shade(&self, o: usize, t: usize, b: [f32; 3], toward: Option<Vec3>) -> Option<(Point3, Vec3, Vec3)> {
+        let s = self.objects[o].surface;
+        let tv = s.tris[t];
+        let v = tv.map(|k| s.positions[k as usize]);
+        let p = [0, 1, 2].map(|c| b[0] * v[0][c] + b[1] * v[1][c] + b[2] * v[2][c]);
+        let nv = tv.map(|k| s.normals[k as usize]);
+        let mut g = normalize(cross(sub(v[1], v[0]), sub(v[2], v[0])));
+        let mut n = normalize([0, 1, 2].map(|c| b[0] * nv[0][c] + b[1] * nv[1][c] + b[2] * nv[2][c]));
+        if !is_unit(n) {
+            n = g;
+        }
+        if !is_unit(g) {
+            g = n;
+        }
+        if !is_unit(n) {
+            return None;
+        }
+        if dot(g, n) < 0.0 {
+            g = g.map(|x| -x);
+        }
+        if let Some(d) = toward {
+            // Two-sided: face the side the ray came from.
+            if dot(g, d) < 0.0 {
+                g = g.map(|x| -x);
+                n = n.map(|x| -x);
+            }
+        }
+        Some((p, n, g))
+    }
+
+    /// Direct irradiance (RGB) at `p` with normal `n`, geometric `g`.
+    fn direct(&self, p: Point3, n: Vec3, g: Vec3) -> [f32; 3] {
+        let o = [0, 1, 2].map(|c| p[c] + g[c] * self.eps);
+        let mut e = [0.0f32; 3];
+        for l in self.lights {
+            match *l {
+                Light::Sun { direction, irradiance } => {
+                    let d = normalize(direction).map(|x| -x);
+                    let c = dot(n, d);
+                    if c <= 0.0 || dot(g, d) <= 0.0 {
+                        continue;
+                    }
+                    if !self.bvh.intersect_any(o, d, 0.0, f32::INFINITY) {
+                        for k in 0..3 {
+                            e[k] += irradiance[k] * c;
+                        }
+                    }
+                }
+                Light::Point { position, intensity } => {
+                    let d = sub(position, o);
+                    let r2 = dot(d, d);
+                    if !r2.is_finite() || r2 <= 0.0 {
+                        continue;
+                    }
+                    let r = r2.sqrt();
+                    let dn = d.map(|x| x / r);
+                    let c = dot(n, dn);
+                    if c <= 0.0 || dot(g, dn) <= 0.0 {
+                        continue;
+                    }
+                    // Segment test to the light (t in units of d).
+                    if !self.bvh.intersect_any(o, d, 0.0, 1.0 - 1e-4) {
+                        for k in 0..3 {
+                            e[k] += intensity[k] * c / r2;
+                        }
+                    }
+                }
+            }
+        }
+        e
+    }
+}
+
+/// Bakes lightmaps for every object with `bake` set (in order; `None`
+/// for the others). Images have 3 channels (linear irradiance / π).
+pub fn bake_lightmaps(
+    objects: &[LightmapObject],
+    lights: &[Light],
+    opts: &LightmapBakeOptions,
+) -> Result<Vec<Option<BakeImage>>, BakeError> {
+    if !(1..=MAX_BAKE_SAMPLES).contains(&opts.samples) {
+        return Err(BakeError::Invalid("samples", format!("must be in 1..={MAX_BAKE_SAMPLES}, got {}", opts.samples)));
+    }
+    if opts.bounces > 64 {
+        return Err(BakeError::Invalid("bounces", format!("must be in 0..=64, got {}", opts.bounces)));
+    }
+    if opts.margin > MAX_BAKE_MARGIN {
+        return Err(BakeError::Invalid("margin", format!("must be in 0..={MAX_BAKE_MARGIN}, got {}", opts.margin)));
+    }
+    let finite3 = |v: &[f32; 3]| v.iter().all(|x| x.is_finite() && *x >= 0.0);
+    for l in lights {
+        let ok = match l {
+            Light::Sun { direction, irradiance } => is_unit(normalize(*direction)) && finite3(irradiance),
+            Light::Point { position, intensity } => {
+                position.iter().all(|c| c.is_finite() && c.abs() <= crate::MAX_COORDINATE) && finite3(intensity)
+            }
+        };
+        if !ok {
+            return Err(BakeError::Invalid("lights", "light directions must be non-zero and values finite and >= 0".into()));
+        }
+    }
+    let mut pos = Vec::new();
+    let mut tris = Vec::new();
+    let mut owner = Vec::new();
+    for (oi, o) in objects.iter().enumerate() {
+        o.surface.validate(o.bake)?;
+        if o.albedo.len() != o.surface.tris.len() || o.emission.len() != o.surface.tris.len() {
+            return Err(BakeError::Invalid("albedo", "need one albedo and emission per triangle".into()));
+        }
+        if !o.albedo.iter().all(finite3) || !o.emission.iter().all(finite3) {
+            return Err(BakeError::Invalid("albedo", "albedo and emission must be finite and >= 0".into()));
+        }
+        if o.bake {
+            check_size(o.width, o.height)?;
+        }
+        let off = pos.len() as u32;
+        pos.extend_from_slice(&o.surface.positions);
+        for (ti, t) in o.surface.tris.iter().enumerate() {
+            tris.push(t.map(|i| i + off));
+            owner.push((oi as u32, ti as u32));
+        }
+    }
+    let bb = crate::math::Aabb::from_points(pos.iter().copied());
+    let diag = bb.map_or(1.0, |b| {
+        let d = sub(b.max, b.min);
+        dot(d, d).sqrt()
+    });
+    let scene = Scene { bvh: Bvh::new(&pos, &tris), owner, objects, lights, eps: (diag * 2e-5).max(1e-6) };
+    drop((pos, tris));
+    let inv_pi = core::f32::consts::FRAC_1_PI;
+    let mut out = Vec::with_capacity(objects.len());
+    for (oi, o) in objects.iter().enumerate() {
+        if !o.bake {
+            out.push(None);
+            continue;
+        }
+        let (mut data, mut mask) = bake_bands(o.surface, o.width, o.height, 3, |texel, t, [w1, w2], px| {
+            let Some((p, n, g)) = scene.shade(oi, t as usize, [1.0 - w1 - w2, w1, w2], None) else {
+                return false;
+            };
+            let mut acc = scene.direct(p, n, g).map(|x| x * inv_pi);
+            if opts.bounces > 0 {
+                let key = texel_key(opts.seed ^ ((oi as u64) << 40), texel);
+                let mut ind = [0.0f64; 3];
+                for s in 0..opts.samples {
+                    let (mut pp, mut nn, mut gg) = (p, n, g);
+                    let mut thr = [1.0f32; 3];
+                    for b in 0..opts.bounces {
+                        let (tb, bb) = onb(nn);
+                        let kb = if b == 0 { key } else { mix64(key ^ (b as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)) };
+                        let mut d = cosine_dir(sobol2(s, kb), nn, tb, bb);
+                        let dg = dot(d, gg);
+                        if dg < 0.0 {
+                            d = [0, 1, 2].map(|c| d[c] - 2.0 * dg * gg[c]);
+                        }
+                        let org = [0, 1, 2].map(|c| pp[c] + gg[c] * scene.eps);
+                        let Some(hit) = scene.bvh.intersect_closest(org, d, 0.0, f32::INFINITY) else {
+                            break;
+                        };
+                        let (ho, ht) = scene.owner[hit.tri as usize];
+                        let Some((hp, hn, hg)) = scene.shade(ho as usize, ht as usize, hit.bary, Some(d.map(|x| -x))) else {
+                            break;
+                        };
+                        let obj = &objects[ho as usize];
+                        let (alb, em) = (obj.albedo[ht as usize], obj.emission[ht as usize]);
+                        let dir = scene.direct(hp, hn, hg);
+                        for k in 0..3 {
+                            ind[k] += (thr[k] * (em[k] + alb[k] * dir[k] * inv_pi)) as f64;
+                            thr[k] *= alb[k];
+                        }
+                        if thr.iter().all(|&x| x == 0.0) {
+                            break;
+                        }
+                        (pp, nn, gg) = (hp, hn, hg);
+                    }
+                }
+                for k in 0..3 {
+                    acc[k] += (ind[k] / opts.samples as f64) as f32;
+                }
+            }
+            px.copy_from_slice(&acc);
+            true
+        });
+        dilate(&mut data, &mut mask, o.width, o.height, 3, opts.margin);
+        out.push(Some(BakeImage { width: o.width, height: o.height, channels: 3, data, mask }));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quad(z: f32, size: f32, flip: bool) -> BakeSurface {
+        let h = size / 2.0;
+        let n = if flip { -1.0 } else { 1.0 };
+        BakeSurface {
+            positions: vec![[-h, -h, z], [h, -h, z], [h, h, z], [-h, h, z]],
+            normals: vec![[0.0, 0.0, n]; 4],
+            uvs: vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+            tris: if flip { vec![[0, 2, 1], [0, 3, 2]] } else { vec![[0, 1, 2], [0, 2, 3]] },
+        }
+    }
+
+    fn obj(s: &BakeSurface, albedo: f32, emission: f32, bake: bool) -> LightmapObject<'_> {
+        LightmapObject { surface: s, albedo: vec![[albedo; 3]; 2], emission: vec![[emission; 3]; 2], bake, width: 8, height: 8 }
+    }
+
+    #[test]
+    fn sun_on_a_plane_is_cos_over_pi() {
+        let floor = quad(0.0, 2.0, false);
+        let sun = Light::Sun { direction: [0.0, -0.6, -0.8], irradiance: [3.0, 2.0, 1.0] };
+        let r = bake_lightmaps(&[obj(&floor, 0.5, 0.0, true)], &[sun], &LightmapBakeOptions { samples: 4, bounces: 2, margin: 0, ..Default::default() }).unwrap();
+        let img = r[0].as_ref().unwrap();
+        for px in img.data.chunks(3) {
+            for (k, e) in [3.0f32, 2.0, 1.0].iter().enumerate() {
+                assert!((px[k] - e * 0.8 / std::f32::consts::PI).abs() < 1e-5, "{px:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn point_light_falls_off_and_shadows() {
+        let floor = quad(0.0, 2.0, false);
+        let light = Light::Point { position: [0.0, 0.0, 1.0], intensity: [1.0; 3] };
+        let o = LightmapBakeOptions { samples: 1, bounces: 0, margin: 0, ..Default::default() };
+        let r = bake_lightmaps(&[obj(&floor, 0.5, 0.0, true)], &[light], &o).unwrap();
+        let img = r[0].as_ref().unwrap();
+        // Texel (3, 3) centre: uv (0.4375, 0.4375) -> x = -0.125, y = 0.125.
+        let i = (3 * 8 + 3) * 3;
+        let (x, y) = (-0.125f32, 0.125f32);
+        let r2 = x * x + y * y + 1.0;
+        let expect = (1.0 / r2) * (1.0 / r2.sqrt()) / std::f32::consts::PI;
+        assert!((img.data[i] - expect).abs() < 1e-4, "{} vs {expect}", img.data[i]);
+        // A blocker between: the floor goes dark.
+        let blocker = quad(0.5, 3.0, true);
+        let r = bake_lightmaps(&[obj(&floor, 0.5, 0.0, true), obj(&blocker, 0.0, 0.0, false)], &[light], &o).unwrap();
+        assert!(r[0].as_ref().unwrap().data.iter().all(|&v| v == 0.0));
+        assert!(r[1].is_none());
+    }
+
+    #[test]
+    fn emissive_ceiling_lights_the_floor_indirectly_and_deterministically() {
+        // Floor under a large emissive ceiling (facing down) of radiance 1:
+        // irradiance / π at the floor centre approaches 1 · (view factor).
+        let floor = quad(0.0, 2.0, false);
+        let ceil = quad(0.2, 50.0, true);
+        let o = LightmapBakeOptions { samples: 256, bounces: 1, margin: 0, ..Default::default() };
+        let objs = [obj(&floor, 0.0, 0.0, true), obj(&ceil, 0.0, 1.0, false)];
+        let a = bake_lightmaps(&objs, &[], &o).unwrap();
+        let img = a[0].as_ref().unwrap();
+        let mean = img.data.iter().sum::<f32>() / img.data.len() as f32;
+        assert!((mean - 1.0).abs() < 0.02, "{mean}");
+        assert_eq!(a[0], bake_lightmaps(&objs, &[], &o).unwrap()[0]);
+    }
+
+    #[test]
+    fn rejects_bad_options() {
+        let floor = quad(0.0, 2.0, false);
+        let objs = [obj(&floor, 0.5, 0.0, true)];
+        assert!(bake_lightmaps(&objs, &[], &LightmapBakeOptions { samples: 0, ..Default::default() }).is_err());
+        assert!(bake_lightmaps(&objs, &[], &LightmapBakeOptions { bounces: 100, ..Default::default() }).is_err());
+        let bad = Light::Sun { direction: [0.0; 3], irradiance: [1.0; 3] };
+        assert!(bake_lightmaps(&objs, &[bad], &Default::default()).is_err());
+        let nan = Light::Point { position: [f32::NAN, 0.0, 0.0], intensity: [1.0; 3] };
+        assert!(bake_lightmaps(&objs, &[nan], &Default::default()).is_err());
+        let mut o = obj(&floor, 0.5, 0.0, true);
+        o.albedo.pop();
+        assert!(bake_lightmaps(&[o], &[], &Default::default()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod sun_shadow_tests {
+    use super::*;
+
+    #[test]
+    fn sun_is_blocked_by_a_roof() {
+        let floor = BakeSurface {
+            positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]],
+            normals: vec![[0.0, 0.0, 1.0]; 4],
+            uvs: vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+            tris: vec![[0, 1, 2], [0, 2, 3]],
+        };
+        let mut roof = floor.clone();
+        for p in &mut roof.positions {
+            *p = [p[0] * 5.0, p[1] * 5.0, 1.0];
+        }
+        fn o(s: &BakeSurface, bake: bool) -> LightmapObject<'_> {
+            LightmapObject { surface: s, albedo: vec![[0.0; 3]; 2], emission: vec![[0.0; 3]; 2], bake, width: 4, height: 4 }
+        }
+        let sun = Light::Sun { direction: [1.0, 0.0, -1.0], irradiance: [1.0; 3] };
+        let r = bake_lightmaps(&[o(&floor, true), o(&roof, false)], &[sun], &LightmapBakeOptions { bounces: 0, margin: 0, ..Default::default() }).unwrap();
+        assert!(r[0].as_ref().unwrap().data.iter().all(|&v| v == 0.0), "{:?}", r[0].as_ref().unwrap().data);
+    }
+}

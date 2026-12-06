@@ -169,6 +169,17 @@ For game code written against rc.1, the short upgrade guide is
   `hair_set_attributes` now blends (a strand of strength w moves w of the
   way), so a vertex group is a painted width or melanin map. New schema
   types `number[]` and `surface_point[]` (JSON Schema, GBNF, d.ts).
+- **Lightmap bake** (`bake_lightmap` command, `bake::bake_lightmaps`): a
+  scene's diffuse lighting (irradiance / π, linear RGB, without albedo:
+  Blender's Diffuse bake with Direct + Indirect, Color off) into each
+  object's lightmap UV set (uv1 from `uv_lightmap`), one 16-bit PNG per
+  object. Sun and point lights in Cycles units, emissive materials,
+  material base colours for bounces, next-event estimation plus
+  cosine-weighted paths of fixed bounces; deterministic per seed. New
+  schema type `light[]`. Bench row `bake_lightmap_room_1k` (generator
+  `room`: a 4 x 4 x 3 room open on one side with a box, per-quad lightmap
+  tiles on both sides) against Cycles' Diffuse bake, judged against
+  Blender's 4096-path reference; sweep in `cases-bake.json`.
 - **Curvature and thickness bakes** (`bake_curvature`, `bake_thickness`;
   `bake::vertex_mean_curvature`, `bake_vertex_curvature`,
   `bake_thickness`): mean curvature per vertex (cotangent Laplacian, mixed

@@ -28,6 +28,7 @@
 
 mod ao;
 mod curvature;
+mod lightmap;
 mod normal;
 pub(crate) mod tangent;
 pub mod dilate;
@@ -37,6 +38,7 @@ pub(crate) mod raster;
 pub(crate) mod sample;
 
 pub use ao::{bake_ao, AoOptions};
+pub use lightmap::{bake_lightmaps, Light, LightmapBakeOptions, LightmapObject};
 pub use curvature::{bake_thickness, bake_vertex_curvature, vertex_mean_curvature, CurvatureMode, ThicknessOptions};
 pub use normal::{bake_normal, NormalBake, NormalOptions, NormalSpace};
 pub use dilate::{dilate, MASK_BAKED, MASK_EMPTY, MASK_MARGIN};
@@ -110,6 +112,16 @@ impl BakeSurface {
         uv_layer: &str,
         normals: Option<NormalMode>,
     ) -> Result<(Self, Vec<u32>), BakeError> {
+        Self::from_mesh_with_faces(mesh, uv_layer, normals).map(|(s, v, _)| (s, v))
+    }
+
+    /// [`BakeSurface::from_mesh_with_sources`], plus the mesh face slot of
+    /// every triangle (to carry per-face values such as materials).
+    pub fn from_mesh_with_faces(
+        mesh: &Mesh,
+        uv_layer: &str,
+        normals: Option<NormalMode>,
+    ) -> Result<(Self, Vec<u32>, Vec<u32>), BakeError> {
         let uv = mesh
             .attr(AttrDomain::Corner, uv_layer)
             .filter(|a| a.as_vec2().is_some())
@@ -148,7 +160,7 @@ impl BakeSurface {
         if s.tris.is_empty() {
             return Err(BakeError::Empty);
         }
-        Ok((s, flat.vert_src))
+        Ok((s, flat.vert_src, flat.tri_face))
     }
 }
 

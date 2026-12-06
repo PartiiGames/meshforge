@@ -560,6 +560,58 @@
       "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
     },
     {
+      "name": "bake_lightmap_room_1k",
+      "status": "active",
+      "phase": "parity",
+      "input": {
+        "generator": "room",
+        "params": {
+          "n": 16,
+          "pad": 0.1
+        }
+      },
+      "op": "bake_lightmap",
+      "op_params": {
+        "size": 1024,
+        "samples": 64,
+        "bounces": 3,
+        "margin": 4,
+        "seed": 0,
+        "albedo": 0.8,
+        "lights": [
+          {
+            "type": "sun",
+            "direction": [
+              0.2,
+              0.7,
+              -0.6
+            ],
+            "strength": 3.0
+          },
+          {
+            "type": "point",
+            "position": [
+              -0.5,
+              0.3,
+              2.5
+            ],
+            "power": 300.0
+          }
+        ]
+      },
+      "max_repeat": 3,
+      "quality": {
+        "reference_case": "bake_lightmap_room_1k_ref",
+        "tol_psnr_db": 0.0,
+        "note": "channel 0 of the RGB lightmap (grey scene, white lights); PSNR with peak 1 on irradiance / pi"
+      },
+      "expect": {
+        "verts": 1570,
+        "edges": 2920,
+        "faces": 1360
+      }
+    },
+    {
       "name": "auto_weights",
       "status": "planned",
       "phase": "M5",

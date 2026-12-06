@@ -444,6 +444,15 @@ fn gen_input(input: &Value) -> Result<Input, String> {
             }
             Ok(g)
         }
+        "room" => {
+            let (pos, quads) = bake::room_polygons(u(&p, "n")?);
+            let mut g = Input::new();
+            g.pos = pos;
+            for q in &quads {
+                g.face(q);
+            }
+            Ok(g)
+        }
         "torus_grid" => {
             // Built by the bake module (same vertex order); returned as polygons.
             let m = bake::torus_grid(u(&p, "n")?, u(&p, "m")?, f(&p, "major_radius", 1.0), f(&p, "minor_radius", 0.3))?;
@@ -704,6 +713,17 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
                     let img = r?;
                     let extra = bake::image_extra(&img, &p2);
                     Ok((t, m, extra))
+                }),
+            ))
+        }
+        "bake_lightmap" => {
+            let (p2, inp) = (p.clone(), input.clone());
+            Ok((
+                "meshforge::bake::bake_lightmaps (next-event estimation to sun + point lights, cosine-weighted diffuse paths, fixed bounces, irradiance / pi without albedo; BVH build included)".into(),
+                Box::new(move |mut m| {
+                    let (t, r) = timed(|| bake::run_lightmap(&mut m, &p2, &inp));
+                    let img = r?;
+                    Ok((t, m, bake::image_extra(&img, &p2)))
                 }),
             ))
         }
@@ -1229,11 +1249,13 @@ fn dump_case(
         std::fs::write(dir.join(format!("{name}.png")), img.to_png(16).map_err(|e| e.to_string())?).map_err(io)?;
         bake::write_raw(&dir.join(format!("{name}.f32")), &img).map_err(io)?;
     }
-    if op == "bake_curvature" || op == "bake_thickness" {
+    if op == "bake_curvature" || op == "bake_thickness" || op == "bake_lightmap" {
         let mut m = base.clone();
         let p = case.get("op_params").cloned().unwrap_or(json!({}));
         let img = if op == "bake_curvature" {
             bake::run_curvature(&mut m, &p, &case["input"])?.0
+        } else if op == "bake_lightmap" {
+            bake::run_lightmap(&mut m, &p, &case["input"])?
         } else {
             bake::run_thickness(&mut m, &p, &case["input"])?
         };

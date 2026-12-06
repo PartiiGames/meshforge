@@ -1,6 +1,6 @@
 {
   "schema": "meshforge-bench-cases/1",
-  "description": "bake_ao matched-quality sweep: the terrain 1k row at 4..256 samples per texel on both sides, plus the converged 4096-sample references (seed 1) that bench-quality judges against. Time at matched PSNR = the cheapest sample count of each side that reaches a given PSNR vs Blender's reference.",
+  "description": "bake_ao matched-quality sweep: the terrain 1k row at 4..256 samples per texel on both sides, plus the converged 4096-sample references (seed 1) that bench-quality judges against. Time at matched PSNR = the cheapest sample count of each side that reaches a given PSNR vs Blender's reference. Also the room lightmap: 8..256 paths per texel and a 4096-path reference.",
   "defaults": {
     "warmup": 1,
     "repeat": 3
@@ -207,6 +207,331 @@
         "distance": 0.5,
         "margin": 16,
         "seed": 1
+      },
+      "max_repeat": 1,
+      "max_warmup": 0
+    },
+    {
+      "name": "bake_lightmap_room_1k_s8",
+      "status": "active",
+      "phase": "parity",
+      "input": {
+        "generator": "room",
+        "params": {
+          "n": 16,
+          "pad": 0.1
+        }
+      },
+      "op": "bake_lightmap",
+      "op_params": {
+        "size": 1024,
+        "samples": 8,
+        "bounces": 3,
+        "margin": 4,
+        "seed": 0,
+        "albedo": 0.8,
+        "lights": [
+          {
+            "type": "sun",
+            "direction": [
+              0.2,
+              0.7,
+              -0.6
+            ],
+            "strength": 3.0
+          },
+          {
+            "type": "point",
+            "position": [
+              -0.5,
+              0.3,
+              2.5
+            ],
+            "power": 300.0
+          }
+        ]
+      },
+      "max_repeat": 3,
+      "quality": {
+        "reference_case": "bake_lightmap_room_1k_ref",
+        "tol_psnr_db": 0.0,
+        "note": "channel 0 of the RGB lightmap (grey scene, white lights); PSNR with peak 1 on irradiance / pi"
+      }
+    },
+    {
+      "name": "bake_lightmap_room_1k_s16",
+      "status": "active",
+      "phase": "parity",
+      "input": {
+        "generator": "room",
+        "params": {
+          "n": 16,
+          "pad": 0.1
+        }
+      },
+      "op": "bake_lightmap",
+      "op_params": {
+        "size": 1024,
+        "samples": 16,
+        "bounces": 3,
+        "margin": 4,
+        "seed": 0,
+        "albedo": 0.8,
+        "lights": [
+          {
+            "type": "sun",
+            "direction": [
+              0.2,
+              0.7,
+              -0.6
+            ],
+            "strength": 3.0
+          },
+          {
+            "type": "point",
+            "position": [
+              -0.5,
+              0.3,
+              2.5
+            ],
+            "power": 300.0
+          }
+        ]
+      },
+      "max_repeat": 3,
+      "quality": {
+        "reference_case": "bake_lightmap_room_1k_ref",
+        "tol_psnr_db": 0.0,
+        "note": "channel 0 of the RGB lightmap (grey scene, white lights); PSNR with peak 1 on irradiance / pi"
+      }
+    },
+    {
+      "name": "bake_lightmap_room_1k_s32",
+      "status": "active",
+      "phase": "parity",
+      "input": {
+        "generator": "room",
+        "params": {
+          "n": 16,
+          "pad": 0.1
+        }
+      },
+      "op": "bake_lightmap",
+      "op_params": {
+        "size": 1024,
+        "samples": 32,
+        "bounces": 3,
+        "margin": 4,
+        "seed": 0,
+        "albedo": 0.8,
+        "lights": [
+          {
+            "type": "sun",
+            "direction": [
+              0.2,
+              0.7,
+              -0.6
+            ],
+            "strength": 3.0
+          },
+          {
+            "type": "point",
+            "position": [
+              -0.5,
+              0.3,
+              2.5
+            ],
+            "power": 300.0
+          }
+        ]
+      },
+      "max_repeat": 3,
+      "quality": {
+        "reference_case": "bake_lightmap_room_1k_ref",
+        "tol_psnr_db": 0.0,
+        "note": "channel 0 of the RGB lightmap (grey scene, white lights); PSNR with peak 1 on irradiance / pi"
+      }
+    },
+    {
+      "name": "bake_lightmap_room_1k_s64",
+      "status": "active",
+      "phase": "parity",
+      "input": {
+        "generator": "room",
+        "params": {
+          "n": 16,
+          "pad": 0.1
+        }
+      },
+      "op": "bake_lightmap",
+      "op_params": {
+        "size": 1024,
+        "samples": 64,
+        "bounces": 3,
+        "margin": 4,
+        "seed": 0,
+        "albedo": 0.8,
+        "lights": [
+          {
+            "type": "sun",
+            "direction": [
+              0.2,
+              0.7,
+              -0.6
+            ],
+            "strength": 3.0
+          },
+          {
+            "type": "point",
+            "position": [
+              -0.5,
+              0.3,
+              2.5
+            ],
+            "power": 300.0
+          }
+        ]
+      },
+      "max_repeat": 3,
+      "quality": {
+        "reference_case": "bake_lightmap_room_1k_ref",
+        "tol_psnr_db": 0.0,
+        "note": "channel 0 of the RGB lightmap (grey scene, white lights); PSNR with peak 1 on irradiance / pi"
+      }
+    },
+    {
+      "name": "bake_lightmap_room_1k_s128",
+      "status": "active",
+      "phase": "parity",
+      "input": {
+        "generator": "room",
+        "params": {
+          "n": 16,
+          "pad": 0.1
+        }
+      },
+      "op": "bake_lightmap",
+      "op_params": {
+        "size": 1024,
+        "samples": 128,
+        "bounces": 3,
+        "margin": 4,
+        "seed": 0,
+        "albedo": 0.8,
+        "lights": [
+          {
+            "type": "sun",
+            "direction": [
+              0.2,
+              0.7,
+              -0.6
+            ],
+            "strength": 3.0
+          },
+          {
+            "type": "point",
+            "position": [
+              -0.5,
+              0.3,
+              2.5
+            ],
+            "power": 300.0
+          }
+        ]
+      },
+      "max_repeat": 3,
+      "quality": {
+        "reference_case": "bake_lightmap_room_1k_ref",
+        "tol_psnr_db": 0.0,
+        "note": "channel 0 of the RGB lightmap (grey scene, white lights); PSNR with peak 1 on irradiance / pi"
+      }
+    },
+    {
+      "name": "bake_lightmap_room_1k_s256",
+      "status": "active",
+      "phase": "parity",
+      "input": {
+        "generator": "room",
+        "params": {
+          "n": 16,
+          "pad": 0.1
+        }
+      },
+      "op": "bake_lightmap",
+      "op_params": {
+        "size": 1024,
+        "samples": 256,
+        "bounces": 3,
+        "margin": 4,
+        "seed": 0,
+        "albedo": 0.8,
+        "lights": [
+          {
+            "type": "sun",
+            "direction": [
+              0.2,
+              0.7,
+              -0.6
+            ],
+            "strength": 3.0
+          },
+          {
+            "type": "point",
+            "position": [
+              -0.5,
+              0.3,
+              2.5
+            ],
+            "power": 300.0
+          }
+        ]
+      },
+      "max_repeat": 3,
+      "quality": {
+        "reference_case": "bake_lightmap_room_1k_ref",
+        "tol_psnr_db": 0.0,
+        "note": "channel 0 of the RGB lightmap (grey scene, white lights); PSNR with peak 1 on irradiance / pi"
+      }
+    },
+    {
+      "name": "bake_lightmap_room_1k_ref",
+      "status": "active",
+      "phase": "parity",
+      "input": {
+        "generator": "room",
+        "params": {
+          "n": 16,
+          "pad": 0.1
+        }
+      },
+      "op": "bake_lightmap",
+      "op_params": {
+        "size": 1024,
+        "samples": 4096,
+        "bounces": 3,
+        "margin": 4,
+        "seed": 1,
+        "albedo": 0.8,
+        "lights": [
+          {
+            "type": "sun",
+            "direction": [
+              0.2,
+              0.7,
+              -0.6
+            ],
+            "strength": 3.0
+          },
+          {
+            "type": "point",
+            "position": [
+              -0.5,
+              0.3,
+              2.5
+            ],
+            "power": 300.0
+          }
+        ]
       },
       "max_repeat": 1,
       "max_warmup": 0

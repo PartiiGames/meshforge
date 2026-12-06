@@ -47,6 +47,7 @@ function tsType(f, indent) {
     case 'joint rotations': return 'Record<string, Vec3>';
     case 'number[]': return 'number[]';
     case 'surface_point[]': return 'Array<{ face: number; weights: number[] }>';
+    case 'light[]': return 'Array<{ type: "sun"; direction: Vec3; strength?: number; color?: Vec3 } | { type: "point"; position: Vec3; power?: number; color?: Vec3 }>';
     case 'string[]': return f.enum ? `Array<${en}>` : 'string[]';
     case 'string | string[]': return 'string | string[]';
     case 'number | number[3]': return 'number | Vec3';
