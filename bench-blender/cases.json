@@ -450,7 +450,7 @@
       "op": "bake_ao",
       "op_params": { "size": 2048, "samples": 64, "distance": 0.5, "margin": 16, "seed": 0 },
       "max_repeat": 3,
-      "expect": { "verts": 263169, "edges": 526336, "faces": 262144 }
+      "expect": { "verts": 263169, "edges": 525312, "faces": 262144 }
     },
     {
       "name": "bake_normal_terrain_1k",
