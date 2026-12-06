@@ -201,8 +201,9 @@ struct Stretch {
     i: u32,
     j: u32,
     rest: f32,
-    /// Compliance (1/stiffness).
-    alpha: f32,
+    /// `1 / (w_i + w_j + α / h²)` with the compliance `α` (1/stiffness):
+    /// constant for a simulation, so worked out once.
+    inv_denom: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -225,7 +226,8 @@ struct Iso {
     /// Same vertex order as [`Bend::v`].
     v: [u32; 4],
     c: [f32; 4],
-    alpha: f32,
+    /// `-1 / (Σ c_m² w_m + α / h²)`, worked out once.
+    neg_inv_denom: f32,
 }
 
 /// Hinges whose rest angle is below this (radians) use [`Iso`].
@@ -343,6 +345,15 @@ pub struct ClothSim {
     rms_speed: f32,
     max_speed: f32,
     scratch: Scratch,
+    /// Per-frame collision candidates: for free vertex `k` and collider
+    /// `c`, entry `k * colliders + c` is a range of `cand_tris` (`len` 0:
+    /// nothing within reach this frame; `u32::MAX`: too many, query the
+    /// BVH), valid while the vertex stays within `cand_reach[k]` of
+    /// `cand_from[k]`.
+    cand: Vec<(u32, u32)>,
+    cand_tris: Vec<u32>,
+    cand_from: Vec<Point3>,
+    cand_reach: Vec<f32>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -437,6 +448,14 @@ impl ClothSim {
                 len * len / (k * area)
             }
         };
+        let h = 1.0 / (opts.fps * opts.substeps as f32);
+        let inv_h2 = 1.0 / (h * h);
+        let stretch_of = |a: u32, b: u32, l: f32, alpha: f32| Stretch {
+            i: a,
+            j: b,
+            rest: l,
+            inv_denom: 1.0 / (w[a as usize] + w[b as usize] + alpha * inv_h2),
+        };
         for e in mesh.edges() {
             let (a, b) = mesh.edge_vertices(e);
             let (a, b) = (a.raw(), b.raw());
@@ -445,24 +464,14 @@ impl ClothSim {
             let area = edge_area.get(&key(a, b)).copied().unwrap_or(0.0);
             let alpha = compliance(l, area, opts.stretch);
             if l > 0.0 && alpha.is_finite() && (w[a as usize] > 0.0 || w[b as usize] > 0.0) {
-                stretch.push(Stretch {
-                    i: a,
-                    j: b,
-                    rest: l,
-                    alpha,
-                });
+                stretch.push(stretch_of(a, b, l, alpha));
             }
         }
         for &(a, b, area) in &shear {
             let l = length(sub(x[b as usize], x[a as usize]));
             let alpha = compliance(l, area, opts.shear);
             if l > 0.0 && alpha.is_finite() && (w[a as usize] > 0.0 || w[b as usize] > 0.0) {
-                stretch.push(Stretch {
-                    i: a,
-                    j: b,
-                    rest: l,
-                    alpha,
-                });
+                stretch.push(stretch_of(a, b, l, alpha));
             }
         }
 
@@ -536,11 +545,13 @@ impl ClothSim {
                         at1[0] + at1[1],
                         at0[0] + at0[1],
                     ];
-                    if c.iter().all(|x| x.is_finite()) {
+                    let denom = el * el / k * inv_h2
+                        + (0..4).map(|m| c[m] * c[m] * w[v[m] as usize]).sum::<f32>();
+                    if c.iter().all(|x| x.is_finite()) && denom > 0.0 && denom.is_finite() {
                         iso.push(Iso {
                             v,
                             c,
-                            alpha: el * el / k,
+                            neg_inv_denom: -1.0 / denom,
                         });
                         continue;
                     }
@@ -632,6 +643,10 @@ impl ClothSim {
             rms_speed: 0.0,
             max_speed: 0.0,
             scratch: Scratch::default(),
+            cand: Vec::new(),
+            cand_tris: Vec::new(),
+            cand_from: Vec::new(),
+            cand_reach: Vec::new(),
         })
     }
 
@@ -676,6 +691,9 @@ impl ClothSim {
     /// Simulates one frame against `colliders`.
     pub fn step_frame(&mut self, colliders: &[&ClothCollider]) -> Result<(), ClothError> {
         let h = 1.0 / (self.opts.fps * self.opts.substeps as f32);
+        if !colliders.is_empty() {
+            self.build_candidates(colliders);
+        }
         for _ in 0..self.opts.substeps {
             self.substep(h, colliders);
         }
@@ -744,7 +762,7 @@ impl ClothSim {
         // pass moves it one edge), so a draped sheet does not sag under
         // its own weight. Sequential, so thread-count independent.
         for _ in 0..self.opts.stretch_iterations {
-            sweep_stretch(&mut self.x, &self.w, &self.stretch, inv_h2, self.sweep_back);
+            sweep_stretch(&mut self.x, &self.w, &self.stretch, self.sweep_back);
             self.sweep_back = !self.sweep_back;
         }
         solve_iso(
@@ -804,6 +822,49 @@ impl ClothSim {
         }
     }
 
+    /// Lists, per free vertex and collider, the triangles it can reach
+    /// this frame: within `reach = 2·thickness + 3·|v|·dt + |g|·dt²` of where
+    /// it starts. A vertex that moves further during the frame falls back
+    /// to a full BVH query, so the lists only save time, never contacts.
+    fn build_candidates(&mut self, colliders: &[&ClothCollider]) {
+        const MAX_CAND: usize = 48;
+        let dt = 1.0 / self.opts.fps;
+        let th = self.opts.thickness;
+        let g = length(self.opts.gravity);
+        let nc = colliders.len();
+        let (x, v, free) = (&self.x, &self.v, &self.free);
+        let lists: Vec<(f32, Vec<u32>, Vec<(u32, u32)>)> =
+            crate::ops::util::collect(free.len(), |k| {
+                let i = free[k] as usize;
+                let reach = 2.0 * th + 3.0 * length(v[i]) * dt + g * dt * dt;
+                let mut tris = Vec::new();
+                let mut heads = Vec::with_capacity(nc);
+                for c in colliders {
+                    let s = tris.len() as u32;
+                    if c.candidates(x[i], reach, MAX_CAND, &mut tris) {
+                        heads.push((s, tris.len() as u32 - s));
+                    } else {
+                        heads.push((0, u32::MAX));
+                    }
+                }
+                (reach, tris, heads)
+            });
+        self.cand.clear();
+        self.cand_tris.clear();
+        self.cand_reach.clear();
+        self.cand_from.clear();
+        for (k, (reach, tris, heads)) in lists.into_iter().enumerate() {
+            let base = self.cand_tris.len() as u32;
+            for (s, l) in heads {
+                self.cand
+                    .push(if l == u32::MAX { (0, l) } else { (base + s, l) });
+            }
+            self.cand_tris.extend_from_slice(&tris);
+            self.cand_reach.push(reach);
+            self.cand_from.push(self.x[free[k] as usize]);
+        }
+    }
+
     /// Pushes points closer than `thickness` to a collider out along the
     /// surface's pseudo-normal and records each contact (normal, depth) for
     /// friction in the velocity update.
@@ -814,8 +875,14 @@ impl ClothSim {
             prev,
             free,
             scratch,
+            cand,
+            cand_tris,
+            cand_from,
+            cand_reach,
             ..
         } = self;
+        let (cand, cand_tris, cand_from, cand_reach) =
+            (&*cand, &*cand_tris, &*cand_from, &*cand_reach);
         let out = &mut scratch.collide;
         out.resize(free.len(), ([0.0; 3], [0.0; 3], 0.0));
         let (xr, prev, free) = (&*x, &*prev, &*free);
@@ -825,8 +892,18 @@ impl ClothSim {
             let moved = length(sub(p, prev[i]));
             let mut n_sum = [0.0f32; 3];
             let mut depth_sum = 0.0f32;
-            for c in colliders {
-                let Some(hit) = c.query(p, th + moved + 1e-6) else {
+            let fresh = length(sub(p, cand_from[k])) + th <= cand_reach[k];
+            for (ci, c) in colliders.iter().enumerate() {
+                let r = th + moved + 1e-6;
+                let (s, l) = cand[k * colliders.len() + ci];
+                let hit = if !fresh || l == u32::MAX {
+                    c.query(p, r)
+                } else if l == 0 {
+                    None
+                } else {
+                    c.query_in(p, r, &cand_tris[s as usize..(s + l) as usize])
+                };
+                let Some(hit) = hit else {
                     continue;
                 };
                 let depth = th - hit.signed_distance;
@@ -950,7 +1027,7 @@ fn dihedral(x: &[Point3], v: [u32; 4]) -> Option<(f32, [Vec3; 4])> {
 /// positions, then the corrections are applied in order. No two constraints
 /// of a colour share a vertex, so this is bit for bit the sequential result.
 #[cfg(feature = "rayon")]
-const PAR_COLOR: usize = 4096;
+const PAR_COLOR: usize = 1024;
 
 /// Scratch space for the parallel colour passes.
 #[derive(Clone, Debug, Default)]
@@ -963,18 +1040,14 @@ struct Scratch {
 
 /// The correction of one stretch constraint: `x_i -= n w_i`, `x_j += n w_j`.
 #[inline]
-fn stretch_delta(x: &[Point3], w: &[f32], k: &Stretch, inv_h2: f32) -> Option<Vec3> {
+fn stretch_delta(x: &[Point3], k: &Stretch) -> Option<Vec3> {
     let (i, j) = (k.i as usize, k.j as usize);
     let d = sub(x[j], x[i]);
     let l = length(d);
     if l <= 1e-12 {
         return None;
     }
-    let denom = w[i] + w[j] + k.alpha * inv_h2;
-    if denom <= 0.0 {
-        return None;
-    }
-    let dl = -(l - k.rest) / denom;
+    let dl = -(l - k.rest) * k.inv_denom;
     Some(scale(d, dl / l))
 }
 
@@ -1014,9 +1087,9 @@ fn bend_apply(x: &mut [Point3], w: &[f32], k: &Bend, dl: f32, g: &[Vec3; 4]) {
     }
 }
 
-fn sweep_stretch(x: &mut [Point3], w: &[f32], items: &[Stretch], inv_h2: f32, back: bool) {
+fn sweep_stretch(x: &mut [Point3], w: &[f32], items: &[Stretch], back: bool) {
     let mut one = |k: &Stretch| {
-        if let Some(n) = stretch_delta(x, w, k, inv_h2) {
+        if let Some(n) = stretch_delta(x, k) {
             stretch_apply(x, w, k, n);
         }
     };
@@ -1064,18 +1137,12 @@ fn solve_bend(
 /// The correction of one flat-rest hinge: `x_m += c_m w_m Δλ` with the
 /// vector `Δλ = -K / (Σ c_m² w_m + α̃)`.
 #[inline]
-fn iso_delta(x: &[Point3], w: &[f32], k: &Iso, inv_h2: f32) -> Vec3 {
+fn iso_delta(x: &[Point3], k: &Iso) -> Vec3 {
     let mut kv = [0.0f32; 3];
-    let mut denom = k.alpha * inv_h2;
     for m in 0..4 {
-        let vi = k.v[m] as usize;
-        kv = add(kv, scale(x[vi], k.c[m]));
-        denom += k.c[m] * k.c[m] * w[vi];
+        kv = add(kv, scale(x[k.v[m] as usize], k.c[m]));
     }
-    if denom <= 0.0 {
-        return [0.0; 3];
-    }
-    scale(kv, -1.0 / denom)
+    scale(kv, k.neg_inv_denom)
 }
 
 #[inline]
@@ -1096,16 +1163,14 @@ fn solve_iso(x: &mut [Point3], w: &[f32], c: &Colored<Iso>, inv_h2: f32, scratch
                 scratch.resize(items.len(), [0.0; 3]);
             }
             let xr: &[Point3] = x;
-            crate::ops::util::fill(&mut scratch[..items.len()], |k| {
-                iso_delta(xr, w, &items[k], inv_h2)
-            });
+            crate::ops::util::fill(&mut scratch[..items.len()], |k| iso_delta(xr, &items[k]));
             for (k, d) in items.iter().zip(scratch.iter()) {
                 iso_apply(x, w, k, *d);
             }
             continue;
         }
         for k in items {
-            let d = iso_delta(x, w, k, inv_h2);
+            let d = iso_delta(x, k);
             iso_apply(x, w, k, d);
         }
     }

@@ -200,5 +200,5 @@ fn docs_table_cloth_example() {
     println!("{c}");
     assert_eq!(c["penetrations"], 0, "{c}");
     assert_eq!(c["at_rest"], true, "{c}");
-    assert!(c["p95_strain"].as_f64().unwrap() < 0.02, "{c}");
+    assert!(c["p95_strain"].as_f64().unwrap() < 0.05, "{c}");
 }

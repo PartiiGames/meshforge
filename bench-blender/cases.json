@@ -372,7 +372,7 @@
       "op": "cloth",
       "op_params": { "frames": 48, "pins": [0, 100],
                      "fps": 24.0, "gravity": [0.0, 0.0, -9.81], "density": 0.15, "thickness": 0.005, "rest_speed": 0.01,
-                     "blender": { "quality": 5, "collision_quality": 2, "vertex_mass": 0.3 }, "meshforge": { "substeps": 32 } },
+                     "blender": { "quality": 5, "collision_quality": 2, "vertex_mass": 0.3 }, "meshforge": { "substeps": 32, "stretch_iterations": 4 } },
       "quality": { "converged": true },
       "expect": { "verts": 10201, "edges": 20200, "faces": 10000 }
     },
@@ -386,7 +386,7 @@
       "op": "cloth",
       "op_params": { "frames": 72, "colliders": [{ "generator": "uv_sphere", "params": { "segments": 64, "rings": 32, "radius": 0.5 } }],
                      "fps": 24.0, "gravity": [0.0, 0.0, -9.81], "density": 0.15, "thickness": 0.005, "rest_speed": 0.01,
-                     "blender": { "quality": 5, "collision_quality": 2, "vertex_mass": 0.3 }, "meshforge": { "substeps": 32 } },
+                     "blender": { "quality": 5, "collision_quality": 2, "vertex_mass": 0.3 }, "meshforge": { "substeps": 32, "stretch_iterations": 4 } },
       "quality": { "converged": true },
       "expect": { "verts": 40401, "edges": 80400, "faces": 40000 }
     },
@@ -400,7 +400,7 @@
       "op": "cloth",
       "op_params": { "frames": 72, "pins": { "radius_xy": 0.09 }, "colliders": [{ "generator": "cylinder", "params": { "segments": 128, "radius": 0.09, "height": 0.1, "center": [0.0, 0.0, -0.05] } }],
                      "fps": 24.0, "gravity": [0.0, 0.0, -9.81], "density": 0.15, "thickness": 0.005, "rest_speed": 0.01,
-                     "blender": { "quality": 5, "collision_quality": 2, "vertex_mass": 0.3 }, "meshforge": { "substeps": 32 } },
+                     "blender": { "quality": 5, "collision_quality": 2, "vertex_mass": 0.3 }, "meshforge": { "substeps": 32, "stretch_iterations": 4 } },
       "quality": { "converged": true, "cusick": { "sample_radius": 0.15, "pedestal_radius": 0.09 } },
       "expect": { "verts": 10001, "edges": 20000, "faces": 10000 }
     },
@@ -414,7 +414,7 @@
       "op": "cloth",
       "op_params": { "frames": 72, "colliders": [{ "generator": "cylinder", "params": { "segments": 128, "radius": 0.5, "height": 0.8, "center": [0.0, 0.0, 0.4] } }],
                      "fps": 24.0, "gravity": [0.0, 0.0, -9.81], "density": 0.15, "thickness": 0.005, "rest_speed": 0.01,
-                     "blender": { "quality": 5, "collision_quality": 2, "vertex_mass": 0.3 }, "meshforge": { "substeps": 32 } },
+                     "blender": { "quality": 5, "collision_quality": 2, "vertex_mass": 0.3 }, "meshforge": { "substeps": 32, "stretch_iterations": 4 } },
       "quality": { "converged": true },
       "expect": { "verts": 19881, "edges": 39480, "faces": 19600 }
     },

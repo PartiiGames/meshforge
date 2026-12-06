@@ -77,6 +77,7 @@ pub fn options(p: &Value) -> Result<ClothOptions, String> {
     o.fps = f(p, "fps", o.fps as f64) as f32;
     let m = p.get("meshforge").cloned().unwrap_or(json!({}));
     o.substeps = f(&m, "substeps", o.substeps as f64) as u32;
+    o.stretch_iterations = f(&m, "stretch_iterations", o.stretch_iterations as f64) as u32;
     o.stretch = f(&m, "stretch", o.stretch as f64) as f32;
     o.shear = f(&m, "shear", o.shear as f64) as f32;
     o.bend = f(&m, "bend", o.bend as f64) as f32;

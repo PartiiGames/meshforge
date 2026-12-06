@@ -232,7 +232,7 @@ fn flat_hinges_use_isometric_bending_with_the_dihedral_scale() {
 #[ignore]
 fn strain_sweep() {
     let m = sheet(100, 1.0, 1.0);
-    for (sub, it) in [(16, 1), (16, 2), (16, 4), (32, 2), (8, 2)] {
+    for (sub, it) in [(32, 2), (32, 4), (32, 8), (24, 8), (48, 2), (64, 4)] {
         let opts = ClothOptions {
             substeps: sub,
             stretch_iterations: it,

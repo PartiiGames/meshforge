@@ -2104,7 +2104,7 @@ A table cloth: a 1.6 m sheet over a round table.
 ]
 ```
 
-Result: `"cloth":{"material":"cotton","frames":61,"seconds":2.54,"at_rest":true,"rest_frame":59,"rms_speed":0.009,"max_strain":0.04,"p95_strain":0.006,"pinned":0,"penetrations":0,"colliders":["table"]}`:
+Result: `"cloth":{"material":"cotton","frames":90,"seconds":3.75,"at_rest":true,"rest_frame":88,"rms_speed":0.0083,"max_strain":0.25,"p95_strain":0.02,"pinned":0,"penetrations":0,"colliders":["table"]}`:
 `max_strain` / `p95_strain` are how far edges stretched past their rest
 length (0.01 = 1 %), `penetrations` the cloth vertices left inside a
 collider (0 when clean, with the deepest as `max_penetration`).

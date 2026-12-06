@@ -26,6 +26,8 @@ const BARY_EPS: f32 = 1e-5;
 #[derive(Clone, Debug)]
 pub struct ClothCollider {
     bvh: Bvh,
+    /// Triangle corners, for the per-frame candidate tests.
+    corners: Vec<[Point3; 3]>,
     tris: Vec<[u32; 3]>,
     face_n: Vec<Vec3>,
     /// Pseudo-normal of each triangle's edge opposite corner `k`.
@@ -133,8 +135,10 @@ impl ClothCollider {
             })
             .collect();
         let bvh = Bvh::new(&pos, &tris);
+        let corners = tris.iter().map(|t| t.map(|i| pos[i as usize])).collect();
         Some(ClothCollider {
             bvh,
+            corners,
             tris,
             face_n,
             edge_n,
@@ -183,28 +187,75 @@ impl ClothCollider {
         }
     }
 
-    /// The closest surface point to `p` within `radius`, with the signed
-    /// distance and the direction that leaves the surface. `None` if
-    /// nothing is that close.
-    pub fn query(&self, p: Point3, radius: f32) -> Option<ColliderHit> {
-        let h = self.bvh.closest_point(p, radius * radius)?;
-        let pn = self.pseudo_normal(h.tri, h.bary);
-        let d = sub(p, h.point);
-        let dist = h.dist2.max(0.0).sqrt();
+    /// Appends to `out` the triangles whose bounding boxes come within
+    /// `radius` of `p` (the candidates a point moving at most `radius`
+    /// can touch). Returns false (and leaves `out` as it was) when more
+    /// than `max` would be listed.
+    pub(crate) fn candidates(
+        &self,
+        p: Point3,
+        radius: f32,
+        max: usize,
+        out: &mut Vec<u32>,
+    ) -> bool {
+        let start = out.len();
+        let lo = [p[0] - radius, p[1] - radius, p[2] - radius];
+        let hi = [p[0] + radius, p[1] + radius, p[2] + radius];
+        let mut over = false;
+        self.bvh.for_each_box_overlap(lo, hi, |t| {
+            if out.len() - start < max {
+                out.push(t);
+            } else {
+                over = true;
+            }
+        });
+        if over {
+            out.truncate(start);
+            return false;
+        }
+        out[start..].sort_unstable();
+        true
+    }
+
+    /// Like [`ClothCollider::query`], over the triangles `tris` only.
+    pub(crate) fn query_in(&self, p: Point3, radius: f32, tris: &[u32]) -> Option<ColliderHit> {
+        let mut best: Option<(f32, u32, Point3, [f32; 3])> = None;
+        let r2 = radius * radius;
+        for &t in tris {
+            let (q, bary) = crate::weights::bvh::closest_on_tri(p, &self.corners[t as usize]);
+            let d = sub(p, q);
+            let d2 = dot(d, d);
+            if d2 <= r2 && best.is_none_or(|b| d2 < b.0) {
+                best = Some((d2, t, q, bary));
+            }
+        }
+        let (d2, t, q, bary) = best?;
+        Some(self.hit(p, d2, t, q, bary))
+    }
+
+    fn hit(&self, p: Point3, d2: f32, tri: u32, point: Point3, bary: [f32; 3]) -> ColliderHit {
+        let pn = self.pseudo_normal(tri, bary);
+        let d = sub(p, point);
+        let dist = d2.max(0.0).sqrt();
         let outside = dot(d, pn) >= 0.0;
-        // Outside and clear of the surface: the direction from the surface
-        // to the point rounds creases and corners; otherwise (inside, or on
-        // the surface) the feature's pseudo-normal.
         let normal = if outside && dist > 1e-7 {
             scale(d, 1.0 / dist)
         } else {
             pn
         };
-        Some(ColliderHit {
+        ColliderHit {
             signed_distance: if outside { dist } else { -dist },
-            point: h.point,
+            point,
             normal,
-        })
+        }
+    }
+
+    /// The closest surface point to `p` within `radius`, with the signed
+    /// distance and the direction that leaves the surface. `None` if
+    /// nothing is that close.
+    pub fn query(&self, p: Point3, radius: f32) -> Option<ColliderHit> {
+        let h = self.bvh.closest_point(p, radius * radius)?;
+        Some(self.hit(p, h.dist2, h.tri, h.point, h.bary))
     }
 }
 
