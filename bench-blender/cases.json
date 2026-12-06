@@ -403,6 +403,16 @@
       "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
     },
     {
+      "name": "uv_lightmap_pack",
+      "status": "active",
+      "phase": "parity-uv",
+      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json" } },
+      "op": "uv_lightmap_pack",
+      "op_params": { "islands": "auto", "resolution": 1024, "padding": 2, "blender_margin_div": 0.1, "blender_box_div": 12 },
+      "quality": { "gate": "no overlap; pack efficiency, smallest chart gap (texels at 1024²), stretch and flips no worse than Blender's Lightmap Pack (all faces)" },
+      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
+    },
+    {
       "name": "auto_weights",
       "status": "planned",
       "phase": "M5",

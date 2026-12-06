@@ -468,6 +468,29 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         clear: Option<bool>,
     },
+    /// Writes lightmap UVs into a second layer (default `uv1`): charts that
+    /// never overlap, with a padding in texels at a lightmap resolution
+    /// (Blender's Lightmap Pack). Other UV layers are not touched.
+    UvLightmap {
+        /// Object name.
+        object: String,
+        /// Layer to write (default `uv1`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        /// Lightmap resolution in texels, 16 ..= 16384 (default 1024).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resolution: Option<u32>,
+        /// Gap between charts and to the border, texels (default 2, max 64).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        padding: Option<f32>,
+        /// `auto` (default: low-stretch charts), `faces` (one chart per
+        /// face) or `seams` (the marked seams).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        islands: Option<LightmapIslandsArg>,
+        /// `standard` (default) or `high`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quality: Option<UvQualityLevel>,
+    },
     /// Relaxes existing UVs towards the 3D shape (less stretch), island by
     /// island, keeping pins, island size and place (Blender's Minimize
     /// Stretch).
@@ -1786,6 +1809,7 @@ pub const ALL_OPS: &[&str] = &[
     "uv_unwrap",
     "mark_seam",
     "uv_pin",
+    "uv_lightmap",
     "uv_relax",
     "select",
     "query",
@@ -1857,6 +1881,7 @@ impl Command {
             Command::MarkSeam { .. } => "mark_seam",
             Command::UvPin { .. } => "uv_pin",
             Command::UvRelax { .. } => "uv_relax",
+            Command::UvLightmap { .. } => "uv_lightmap",
             Command::Select { .. } => "select",
             Command::Query { .. } => "query",
             Command::ImportGltf { .. } => "import_gltf",
@@ -1943,6 +1968,18 @@ pub enum UvFlatten {
     Conformal,
 }
 
+/// `uv_lightmap` chart source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LightmapIslandsArg {
+    /// Automatic low-stretch charts.
+    Auto,
+    /// One chart per face.
+    Faces,
+    /// The marked seams.
+    Seams,
+}
+
 /// `uv_unwrap` speed/quality preset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1994,6 +2031,9 @@ pub struct UvInfo {
     /// `uv_relax`: `l2_stretch` before relaxing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub l2_stretch_before: Option<f64>,
+    /// `uv_lightmap`: padding kept between charts, texels at `resolution`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub padding_px: Option<f64>,
 }
 
 /// `query` `seams`: marked seams and pins of one object.
@@ -3408,6 +3448,7 @@ pub const FEATURE_GATED_OPS: &[(&str, &str)] = &[
     ("uv_unwrap", "uv"),
     ("uv_pin", "uv"),
     ("uv_relax", "uv"),
+    ("uv_lightmap", "uv"),
     ("decimate", "decimate"),
     ("load_font", "ttf"),
     ("auto_weights", "weights"),
@@ -3417,6 +3458,7 @@ pub const FEATURE_GATED_OPS: &[(&str, &str)] = &[
 /// Whether each [`FEATURE_GATED_OPS`] entry is compiled in (same order).
 const FEATURE_GATED_ON: &[bool] = &[
     cfg!(feature = "boolean"),
+    cfg!(feature = "uv"),
     cfg!(feature = "uv"),
     cfg!(feature = "uv"),
     cfg!(feature = "uv"),

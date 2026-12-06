@@ -106,7 +106,7 @@ through JSON commands. The same contract works natively
 | `font` | `load_font`: `{name, family, glyphs, units_per_em, cap_height_em, bytes, loaded}` |
 | `modifiers` | modifier commands: the stack, per-stage reports, evaluated counts |
 | `query`, `glb_base64`, `glb_bytes` | output of `query` / `export_glb` |
-| `uv` | `uv_unwrap`, `uv_relax`: charts, seams and quality numbers |
+| `uv` | `uv_unwrap`, `uv_relax`, `uv_lightmap`: charts, seams and quality numbers |
 | `seams`, `pins` | `mark_seam` / `uv_pin`: `{changed, total}`: edges (corners) whose flag changed, and how many the object has now |
 | `reverted`, `reapplied` | `undo`: labels of the steps reverted; `redo`: labels of the steps re-applied |
 | `history` | `{undo, redo}`: steps available |
@@ -885,6 +885,31 @@ UVs by hand, then re-unwrap to fit the rest of their charts around them.
 ```
 
 Result: `pins` = `{changed, total}` (corners).
+
+### uv_lightmap
+
+(since 0.5.0) Writes lightmap UVs into a second UV layer (default `uv1`): charts that
+never overlap, packed into the unit square with a padding in texels at a
+lightmap resolution, so a baker writes each texel once and filtering does
+not bleed between charts (Blender's Lightmap Pack). `uv0` and other layers
+are not touched. glTF export writes `uv1` as `TEXCOORD_1`.
+
+* `layer`: the layer to write (default `uv1`).
+* `resolution`: the lightmap size in texels, 16 ..= 16384 (default 1024).
+* `padding`: gap between charts and to the border, texels at `resolution`
+  (default 2, max 64).
+* `islands`: `auto` (default: automatic low-stretch charts, fewest seams),
+  `faces` (one chart per face, like Blender's Lightmap Pack: no stretch,
+  many seams) or `seams` (the marked seams).
+* `quality`: `standard` (default) or `high`, as `uv_unwrap`.
+
+```json
+{"op":"uv_lightmap","object":"box","resolution":512,"padding":4}
+```
+
+Result: `uv` as for `uv_unwrap` plus `padding_px`, the padding kept. When
+that many charts cannot keep the padding it is narrowed and a warning says
+so (raise `resolution`, or use `islands: "auto"` for fewer charts).
 
 ### uv_relax
 

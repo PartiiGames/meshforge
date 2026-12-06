@@ -635,6 +635,23 @@ pub const OPS: &[OpSpec] = &[
         example: r#"{"op":"uv_pin","object":"box","vertices":[0,1,2,3]}"#,
     },
     OpSpec {
+        op: "uv_lightmap",
+        summary: "Writes lightmap UVs into a second UV layer (default uv1): charts that never overlap, packed into the unit square with a padding in texels at a lightmap resolution (Blender's Lightmap Pack). uv0 and other layers stay. The result's uv reports charts, stretch, pack efficiency and padding_px (the padding kept; a warning if less than asked).",
+        fields: &[
+            OBJECT,
+            Field::opt("layer", "string", "Layer to write.").def("\"uv1\""),
+            Field::opt("resolution", "int", "Lightmap resolution in texels (square).").def("1024").range(16.0, 16384.0),
+            Field::opt("padding", "number", "Gap between charts and to the border, in texels at resolution.").def("2").range(0.0, 64.0),
+            Field::opt("islands", "string", "auto: low-stretch charts (fewest seams); faces: one chart per face (Blender's Lightmap Pack); seams: the marked seams.")
+                .def("\"auto\"")
+                .enums(&["auto", "faces", "seams"]),
+            Field::opt("quality", "string", "standard or high (as uv_unwrap).")
+                .def("\"standard\"")
+                .enums(&["standard", "high"]),
+        ],
+        example: r#"{"op":"uv_lightmap","object":"box","resolution":512,"padding":4}"#,
+    },
+    OpSpec {
         op: "uv_relax",
         summary: "Relaxes existing UVs towards the 3D shape (as-rigid-as-possible), island by island: less stretch, never new flipped triangles; pins stay, islands keep their size and place (Blender's Minimize Stretch). The result's uv has the metrics after and l2_stretch_before.",
         fields: &[

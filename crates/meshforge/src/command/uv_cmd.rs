@@ -4,7 +4,9 @@
 use super::edit_ops::OpOutcome;
 use super::types::*;
 use super::{select, Saved, Session};
-use crate::attr::{AttrDomain, NORMAL};
+use crate::attr::AttrDomain;
+#[cfg(feature = "uv")]
+use crate::attr::NORMAL;
 use crate::{EdgeId, Mesh, VertId};
 
 /// The UV layer an op names (`uv0` by default), checked.
@@ -280,9 +282,107 @@ impl Session {
                     l2_stretch: after.l2_stretch,
                     max_stretch: after.max_stretch,
                     angle_distortion_deg: after.angle_distortion_deg,
-                    pinned_charts: 0,
                     relaxed_islands: Some(r.islands),
                     l2_stretch_before: Some(before.l2_stretch),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+        })
+    }
+}
+
+impl Session {
+    /// `uv_lightmap`.
+    #[cfg(feature = "uv")]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn uv_lightmap(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        object: String,
+        layer: Option<String>,
+        resolution: Option<u32>,
+        padding: Option<f32>,
+        islands: Option<LightmapIslandsArg>,
+        quality: Option<UvQualityLevel>,
+    ) -> Result<CommandResult, CommandError> {
+        let idx = self.require(&object)?;
+        let layer = uv_layer(Some(layer.unwrap_or_else(|| "uv1".into())))?;
+        let mut opts = crate::uv::LightmapOptions {
+            layer: layer.clone(),
+            ..Default::default()
+        };
+        if let Some(r) = resolution {
+            if !(16..=16384).contains(&r) {
+                return Err(CommandError::invalid(
+                    "resolution",
+                    "must be in 16 ..= 16384",
+                ));
+            }
+            opts.resolution = r;
+        }
+        if let Some(p) = padding {
+            if !(p.is_finite() && (0.0..=64.0).contains(&p)) {
+                return Err(CommandError::invalid(
+                    "padding",
+                    "must be in 0 ..= 64 texels",
+                ));
+            }
+            opts.padding_px = p;
+        }
+        if opts.padding_px / opts.resolution as f32 > 0.2 {
+            return Err(CommandError::invalid(
+                "padding",
+                "is more than 20% of the map at this resolution; raise resolution",
+            ));
+        }
+        if let Some(i) = islands {
+            opts.islands = match i {
+                LightmapIslandsArg::Auto => crate::uv::LightmapIslands::Auto,
+                LightmapIslandsArg::Faces => crate::uv::LightmapIslands::Faces,
+                LightmapIslandsArg::Seams => crate::uv::LightmapIslands::Seams,
+            };
+        }
+        if let Some(q) = quality {
+            opts.quality = match q {
+                UvQualityLevel::Standard => crate::uv::UvQuality::Standard,
+                UvQualityLevel::High => crate::uv::UvQuality::High,
+            };
+        }
+        if let Some(a) = self.objects[idx].mesh.attr(AttrDomain::Corner, &layer) {
+            if a.kind() != crate::attr::AttrKind::Vec2 {
+                return Err(CommandError::invalid(
+                    "layer",
+                    "exists and is not a Vec2 layer",
+                ));
+            }
+        }
+        self.run_edit(tx, op, idx, move |m| {
+            let r = crate::uv::lightmap_pack(m, &opts)
+                .map_err(|e| super::edit_ops::failed("uv_lightmap", e))?;
+            let q = crate::uv::measure(m, &opts.layer).unwrap_or_default();
+            let mut warnings = r.unwrap.warnings.clone();
+            if r.padding_px + 1e-6 < opts.padding_px as f64 {
+                warnings.push(format!(
+                    "uv_lightmap: kept a padding of {:.2} texels, not {} ({} charts at resolution {}); raise resolution or use islands auto",
+                    r.padding_px, opts.padding_px, r.unwrap.charts, opts.resolution
+                ));
+            }
+            Ok(OpOutcome {
+                warnings,
+                keep_normals: true,
+                uv: Some(UvInfo {
+                    layer: opts.layer.clone(),
+                    charts: r.unwrap.charts,
+                    seam_edges: r.unwrap.seam_edges,
+                    flipped: q.flipped,
+                    pack_efficiency: q.pack_efficiency,
+                    l2_stretch: q.l2_stretch,
+                    max_stretch: q.max_stretch,
+                    angle_distortion_deg: q.angle_distortion_deg,
+                    padding_px: Some(r.padding_px),
+                    ..Default::default()
                 }),
                 ..Default::default()
             })

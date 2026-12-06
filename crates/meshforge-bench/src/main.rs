@@ -1088,6 +1088,7 @@ fn dump_case(
     }
     let file = match op {
         "vertex_normals" => MeshFile::from_mesh(out, Some(&vertex_normals(out)), None),
+        "uv_lightmap_pack" => MeshFile::from_mesh(out, None, Some("uv1")).without_positions(),
         "uv_unwrap_pack" | "uv_project_pack" | "uv_seams_unwrap" | "uv_pin_reunwrap"
         | "uv_relax" => {
             MeshFile::from_mesh(out, None, Some(meshforge::attr::UV0)).without_positions()

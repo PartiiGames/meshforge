@@ -19,7 +19,12 @@ use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 
 /// Ops this module implements.
-pub const OPS: &[&str] = &["uv_seams_unwrap", "uv_pin_reunwrap", "uv_relax"];
+pub const OPS: &[&str] = &[
+    "uv_seams_unwrap",
+    "uv_pin_reunwrap",
+    "uv_relax",
+    "uv_lightmap_pack",
+];
 
 /// Artist UVs, seams and pins of a `param_set` input.
 pub struct UvExtras {
@@ -308,6 +313,40 @@ fn prepare_inner(op: &str, p: &Value) -> Result<(String, Runner), String> {
                     let mut extra = metrics_extra(&m, r.islands)?;
                     extra["l2_stretch_before"] = json!(before.l2_stretch);
                     extra["iterations_run"] = json!(r.iterations);
+                    Ok((t, m, extra))
+                }),
+            ))
+        }
+        "uv_lightmap_pack" => {
+            let islands = match p["islands"].as_str().unwrap_or("auto") {
+                "auto" => meshforge::uv::LightmapIslands::Auto,
+                "faces" => meshforge::uv::LightmapIslands::Faces,
+                "seams" => meshforge::uv::LightmapIslands::Seams,
+                i => return Err(format!("{op}: unknown islands {i:?}")),
+            };
+            let opts = meshforge::uv::LightmapOptions {
+                layer: "uv1".into(),
+                resolution: f(p, "resolution", 1024.0) as u32,
+                padding_px: f(p, "padding", 2.0) as f32,
+                islands,
+                ..Default::default()
+            };
+            Ok((
+                format!(
+                    "meshforge::uv::lightmap_pack (islands {}, padding {} texels at {}², into uv1)",
+                    p["islands"].as_str().unwrap_or("auto"),
+                    opts.padding_px,
+                    opts.resolution
+                ),
+                Box::new(move |mut m| {
+                    let (t, r) = timed(|| meshforge::uv::lightmap_pack(&mut m, &opts));
+                    let r = r.map_err(|e| e.to_string())?;
+                    let q = measure(&m, "uv1").ok_or("no uv1 layer")?;
+                    let extra = json!({
+                        "charts": r.unwrap.charts, "flipped": q.flipped, "l2_stretch": q.l2_stretch,
+                        "max_stretch": q.max_stretch, "pack_efficiency": q.pack_efficiency,
+                        "padding_px": r.padding_px,
+                    });
                     Ok((t, m, extra))
                 }),
             ))

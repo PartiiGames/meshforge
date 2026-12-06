@@ -2785,6 +2785,17 @@ impl Session {
                 clear,
             } => self.uv_pin(tx, op, object, layer, vertices, all, clear),
             #[cfg(not(feature = "uv"))]
+            Command::UvLightmap { .. } => Err(CommandError::unsupported("uv_lightmap", "uv")),
+            #[cfg(feature = "uv")]
+            Command::UvLightmap {
+                object,
+                layer,
+                resolution,
+                padding,
+                islands,
+                quality,
+            } => self.uv_lightmap(tx, op, object, layer, resolution, padding, islands, quality),
+            #[cfg(not(feature = "uv"))]
             Command::UvRelax { .. } => Err(CommandError::unsupported("uv_relax", "uv")),
             #[cfg(feature = "uv")]
             Command::UvRelax {
@@ -3802,6 +3813,7 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::MarkSeam { object, .. }
         | Command::UvPin { object, .. }
         | Command::UvRelax { object, .. }
+        | Command::UvLightmap { object, .. }
         | Command::Inset { object, .. }
         | Command::Displace { object, .. }
         | Command::SetMaterial { object, .. }

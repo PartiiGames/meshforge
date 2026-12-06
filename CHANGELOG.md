@@ -73,8 +73,14 @@ For game code written against rc.1, the short upgrade guide is
   packs with the fast raster search (no bounding-rectangle fallback): about
   as tight as the thorough search (814 artist charts: 55.4% vs 54.8%) and
   several times cheaper. Layouts of such unwraps change (OUTPUT CHANGE).
+- `uv_lightmap` command and `uv::lightmap_pack` (parity-uv): lightmap UVs
+  into a second layer (default `uv1`, exported as `TEXCOORD_1`), charts that
+  never overlap with a padding in texels at a lightmap resolution; islands
+  `auto` (low-stretch charts), `faces` (one per face, as Blender's Lightmap
+  Pack; slow on large meshes) or `seams`. `UnwrapReport::margin` gives the
+  margin the packer kept.
 - Benchmark: UV parity rows `uv_seams_conformal`, `uv_seams_min_stretch`,
-  `uv_pin_reunwrap` and `uv_relax` against Blender's Unwrap (Conformal,
+  `uv_pin_reunwrap`, `uv_relax` and `uv_lightmap_pack` against Blender's Unwrap (Conformal,
   Minimum Stretch, with pins) and Minimize Stretch, on 20 CC0 / CC BY parts
   of the Mesh Parameterization Benchmark with their artist seams
   (`param_set` input; fetched at bench time by

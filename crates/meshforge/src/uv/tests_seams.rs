@@ -134,6 +134,7 @@ fn seams_round_trip_through_glb() {
     assert!(!String::from_utf8_lossy(&plain).contains(crate::io::gltf::SEAMS_EXTRA));
 }
 
+#[cfg(feature = "gltf")]
 type VertIdLike = crate::handles::VertId;
 
 /// Corners of the face-boundary vertices at the tube's bottom ring.
@@ -351,4 +352,67 @@ fn mirrored_pinned_chart_stays_consistently_mirrored() {
     }
     // Every triangle mirrored the same way: no folds inside the chart.
     assert_eq!(measure(&m, "uv0").unwrap().flipped, tris);
+}
+
+#[test]
+fn lightmap_pack_keeps_padding_and_leaves_uv0() {
+    use super::tests::chart_gaps;
+    for islands in [
+        LightmapIslands::Auto,
+        LightmapIslands::Faces,
+        LightmapIslands::Seams,
+    ] {
+        let mut m = mechanical();
+        unwrap(&mut m, &UnwrapOptions::default()).unwrap();
+        let uv0 = m.attr(AttrDomain::Corner, "uv0").unwrap().clone();
+        let opts = LightmapOptions {
+            resolution: 256,
+            padding_px: 4.0,
+            islands,
+            ..Default::default()
+        };
+        let r = lightmap_pack(&mut m, &opts).unwrap();
+        assert_eq!(
+            m.attr(AttrDomain::Corner, "uv0").unwrap(),
+            &uv0,
+            "{islands:?}"
+        );
+        let met = measure(&m, "uv1").unwrap();
+        assert_eq!(met.flipped, 0, "{islands:?}");
+        assert_eq!(met.overlap, 0.0, "{islands:?}");
+        assert_eq!(met.out_of_bounds, 0, "{islands:?}");
+        assert!(
+            (r.padding_px - 4.0).abs() < 1e-3,
+            "{islands:?}: {}",
+            r.padding_px
+        );
+        let (gap, border) = chart_gaps(&m, "uv1");
+        let want = 4.0 / 256.0;
+        assert!(gap > want * 0.999, "{islands:?}: charts {gap} apart");
+        assert!(border >= want * 0.999, "{islands:?}: border {border}");
+        if islands == LightmapIslands::Faces {
+            assert_eq!(r.unwrap.charts, m.num_faces());
+        }
+    }
+    let mut m = Mesh::cube(1.0);
+    for bad in [
+        LightmapOptions {
+            resolution: 8,
+            ..Default::default()
+        },
+        LightmapOptions {
+            padding_px: -1.0,
+            ..Default::default()
+        },
+        LightmapOptions {
+            padding_px: 64.0,
+            resolution: 64,
+            ..Default::default()
+        },
+    ] {
+        assert!(matches!(
+            lightmap_pack(&mut m, &bad),
+            Err(UvError::InvalidOption(_))
+        ));
+    }
 }

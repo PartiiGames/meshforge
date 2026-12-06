@@ -384,6 +384,101 @@ enum UvKind {
     Pins,
     /// Minimize Stretch: stretch, flips and overlap (no packing).
     Relax,
+    /// Lightmap pack: no overlap, packing, smallest gap between charts.
+    Lightmap,
+}
+
+/// Smallest gap between two different charts, in texels of a `res`²
+/// raster: charts (faces joined where corner UVs agree) are rasterised at
+/// texel centres, then every covered texel looks up to `R` texels away
+/// (Chebyshev) for a texel of another chart. `R` (16) if none is closer.
+fn min_chart_gap(f: &MeshFile, res: usize) -> Result<usize, String> {
+    const R: usize = 16;
+    let uv = f.uvs.as_ref().ok_or("no UVs")?;
+    let offs = f.offsets();
+    // Charts: union faces across edges whose corner UVs agree.
+    let nf = f.sizes.len();
+    let mut parent: Vec<usize> = (0..nf).collect();
+    fn find(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    let key = |c: usize| (uv[c][0].to_bits(), uv[c][1].to_bits());
+    let mut edges: std::collections::HashMap<(u32, u32), (usize, usize, usize)> =
+        std::collections::HashMap::new();
+    for fi in 0..nf {
+        let (s0, s1) = (offs[fi] as usize, offs[fi + 1] as usize);
+        let n = s1 - s0;
+        for k in 0..n {
+            let (ca, cb) = (s0 + k, s0 + (k + 1) % n);
+            let (a, b) = (f.corners[ca], f.corners[cb]);
+            if let Some(&(g, ga, gb)) = edges.get(&(b, a)) {
+                // The twin runs b -> a: corner gb is at a, ga at b.
+                if key(ca) == key(gb) && key(cb) == key(ga) {
+                    let (x, y) = (find(&mut parent, fi), find(&mut parent, g));
+                    parent[x] = y;
+                }
+            } else {
+                edges.insert((a, b), (fi, ca, cb));
+            }
+        }
+    }
+    let mut grid = vec![u32::MAX; res * res];
+    for fi in 0..nf {
+        let id = find(&mut parent, fi) as u32;
+        let (s0, s1) = (offs[fi] as usize, offs[fi + 1] as usize);
+        for k in 1..(s1 - s0).saturating_sub(1) {
+            let t = [s0, s0 + k, s0 + k + 1].map(|c| {
+                let p = uv[c];
+                [p[0] as f64 * res as f64, (1.0 - p[1] as f64) * res as f64]
+            });
+            let lo = |i: usize| t.iter().map(|p| p[i]).fold(f64::INFINITY, f64::min);
+            let hi = |i: usize| t.iter().map(|p| p[i]).fold(f64::NEG_INFINITY, f64::max);
+            let cl = |x: f64| (x.max(0.0) as usize).min(res - 1);
+            let area = (t[1][0] - t[0][0]) * (t[2][1] - t[0][1])
+                - (t[2][0] - t[0][0]) * (t[1][1] - t[0][1]);
+            if area == 0.0 {
+                continue;
+            }
+            for y in cl(lo(1).floor())..=cl(hi(1).ceil()) {
+                for x in cl(lo(0).floor())..=cl(hi(0).ceil()) {
+                    let q = [x as f64 + 0.5, y as f64 + 0.5];
+                    let e = |a: [f64; 2], b: [f64; 2]| {
+                        ((b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]))
+                            * area.signum()
+                    };
+                    if e(t[0], t[1]) >= 0.0 && e(t[1], t[2]) >= 0.0 && e(t[2], t[0]) >= 0.0 {
+                        grid[y * res + x] = id;
+                    }
+                }
+            }
+        }
+    }
+    let mut best = R;
+    for y in 0..res {
+        for x in 0..res {
+            let id = grid[y * res + x];
+            if id == u32::MAX {
+                continue;
+            }
+            let r = best.saturating_sub(1);
+            for yy in y.saturating_sub(r)..=(y + r).min(res - 1) {
+                for xx in x.saturating_sub(r)..=(x + r).min(res - 1) {
+                    let o = grid[yy * res + xx];
+                    if o != u32::MAX && o != id {
+                        let d = (xx as isize - x as isize)
+                            .unsigned_abs()
+                            .max((yy as isize - y as isize).unsigned_abs());
+                        best = best.min(d);
+                    }
+                }
+            }
+        }
+    }
+    Ok(best)
 }
 
 fn uv_case(
@@ -451,6 +546,10 @@ fn uv_case_kind(
     if let Some(qi) = &qi {
         metrics["uv"]["input"] = j(qi);
     }
+    if kind == UvKind::Lightmap {
+        let (gb, gm) = (min_chart_gap(&mb, 1024)?, min_chart_gap(&mm, 1024)?);
+        metrics["min_gap_texels_1024"] = json!({ "blender": gb, "meshforge": gm });
+    }
     let pinned = match pins {
         Some(p) => {
             let (wb, nb) = pin_moves(inp, mb.uvs.as_ref().expect("set"), p)?;
@@ -477,6 +576,20 @@ fn uv_case_kind(
         summary += &format!(" · pins moved {nm} (max {wm:.1e}) vs {nb} (max {wb:.1e})");
     }
     let mut worse = Vec::new();
+    if kind == UvKind::Lightmap {
+        let g = &metrics["min_gap_texels_1024"];
+        let (gb, gm) = (
+            g["blender"].as_u64().unwrap_or(0),
+            g["meshforge"].as_u64().unwrap_or(0),
+        );
+        summary += &format!(" · min gap {gm} vs {gb} texels at 1024²");
+        if gm < gb {
+            worse.push(format!("smallest chart gap {gm} < Blender's {gb} texels"));
+        }
+        if qm.overlap > 0.0 {
+            worse.push(format!("overlap {:.4}% (must be 0)", qm.overlap * 100.0));
+        }
+    }
     if let Some(((wb, _), (wm, _))) = pinned {
         if wm > wb {
             worse.push(format!("pinned UVs moved {wm:.2e} > Blender's {wb:.2e}"));
@@ -519,10 +632,12 @@ fn uv_case_kind(
     }
     // Relax keeps islands where they were, and pinned charts stay where the
     // pins are: neither is judged on the unit square or on packing.
-    if qm.out_of_bounds > 0 && matches!(kind, UvKind::Unwrap | UvKind::Seams) {
+    if qm.out_of_bounds > 0 && matches!(kind, UvKind::Unwrap | UvKind::Seams | UvKind::Lightmap) {
         worse.push(format!("{} UVs outside [0,1]²", qm.out_of_bounds));
     }
-    if qm.pack_efficiency < qb.pack_efficiency && matches!(kind, UvKind::Unwrap | UvKind::Seams) {
+    if qm.pack_efficiency < qb.pack_efficiency
+        && matches!(kind, UvKind::Unwrap | UvKind::Seams | UvKind::Lightmap)
+    {
         worse.push(format!(
             "pack efficiency {:.1}% < {:.1}%",
             qm.pack_efficiency * 100.0,
@@ -537,6 +652,7 @@ fn uv_case_kind(
                 UvKind::Unwrap => "stretch, packing, flips and overlap no worse than Smart UV Project; charts differ by design",
                 UvKind::Seams => "stretch, packing, flips and overlap no worse than Blender's Unwrap at the same seams",
                 UvKind::Pins => "pinned UVs held at least as well as Blender's, stretch, flips and overlap no worse",
+                UvKind::Lightmap => "no overlap; packing, smallest chart gap, stretch and flips no worse than Blender's Lightmap Pack",
                 UvKind::Relax => "stretch and overlap after relaxing no worse than Blender's Minimize Stretch; no flips added to the input's",
             }
             .into(),
@@ -953,6 +1069,7 @@ fn checked_for(op: &str) -> &'static str {
             "UV stretch (L2, max), flips, overlap, packing, charts"
         }
         "uv_pin_reunwrap" => "pinned UVs unchanged, UV stretch (L2, max), flips, overlap",
+        "uv_lightmap_pack" => "overlap (0), packing, smallest chart gap in texels, stretch, flips",
         "uv_relax" => "UV stretch (L2, max) after vs Blender, flips vs the input, overlap",
         "vertex_normals" => "per-vertex angle vs f64 reference and vs Blender",
         "gltf_export" => {
@@ -988,6 +1105,9 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
     let (metrics, summary, verdict, notes) = match op {
         "uv_unwrap_pack" | "uv_project_pack" => uv_case(&input(case, &mdir, root)?, &b, &m)?,
         "uv_seams_unwrap" => uv_case_kind(&input(case, &mdir, root)?, &b, &m, UvKind::Seams, None)?,
+        "uv_lightmap_pack" => {
+            uv_case_kind(&input(case, &mdir, root)?, &b, &m, UvKind::Lightmap, None)?
+        }
         "uv_relax" => uv_case_kind(&input(case, &mdir, root)?, &b, &m, UvKind::Relax, None)?,
         "uv_pin_reunwrap" => {
             let path = mdir.join(format!("{name}.pins.json"));

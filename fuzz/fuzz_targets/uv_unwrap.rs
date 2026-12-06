@@ -15,8 +15,8 @@ use libfuzzer_sys::fuzz_target;
 use meshforge::attr::AttrDomain;
 use meshforge::ops::extrude_faces;
 use meshforge::uv::{
-    measure, relax, set_pins, unwrap, ChartMode, Flatten, PackRotation, RelaxOptions,
-    UnwrapOptions, UvQuality,
+    lightmap_pack, measure, relax, set_pins, unwrap, ChartMode, Flatten, LightmapIslands,
+    LightmapOptions, PackRotation, RelaxOptions, UnwrapOptions, UvQuality,
 };
 use meshforge::{EdgeId, FaceId, HalfEdgeId, Mesh};
 
@@ -136,6 +136,47 @@ fuzz_target!(|data: &[u8]| {
         rep.flipped
     );
 
+    // Lightmap UVs into uv2: inside the unit square, no more flips than
+    // reported, uv0/uv1 untouched.
+    {
+        let before = m.clone();
+        let lm = LightmapOptions {
+            layer: "uv2".into(),
+            resolution: 16 + b.below(2048) as u32,
+            padding_px: b.f32_in(0.0, 8.0),
+            islands: [
+                LightmapIslands::Auto,
+                LightmapIslands::Faces,
+                LightmapIslands::Seams,
+            ][b.below(3)],
+            ..Default::default()
+        };
+        if let Ok(r) = lightmap_pack(&mut m, &lm) {
+            check_mesh(&m, "lightmapped");
+            assert_eq!(
+                m.attr(AttrDomain::Corner, &opts.layer),
+                before.attr(AttrDomain::Corner, &opts.layer),
+                "lightmap_pack changed the unwrap layer"
+            );
+            let uv2 = m
+                .attr(AttrDomain::Corner, "uv2")
+                .and_then(|a| a.as_vec2())
+                .expect("uv2");
+            for f in m.faces() {
+                for h in m.face_halfedges(f) {
+                    let t = uv2[h.index()];
+                    assert!(t
+                        .iter()
+                        .all(|x| x.is_finite() && *x >= -EPS && *x <= 1.0 + EPS));
+                }
+            }
+            let q = measure(&m, "uv2").expect("uv2 metrics");
+            assert!(q.flipped <= r.unwrap.flipped);
+            m.remove_attr(AttrDomain::Corner, "uv2");
+        } else {
+            assert!(m == before, "lightmap_pack failed but changed the mesh");
+        }
+    }
     if flags & 64 == 0 {
         return;
     }
@@ -185,5 +226,8 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(get(&m, *h), *v, "relax moved pinned corner {}", h.index());
     }
     let after = measure(&m, &opts.layer).expect("layer").flipped;
-    assert!(after <= flipped, "relax flipped triangles: {flipped} -> {after}");
+    assert!(
+        after <= flipped,
+        "relax flipped triangles: {flipped} -> {after}"
+    );
 });

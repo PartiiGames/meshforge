@@ -858,6 +858,27 @@ class UvMinimizeStretch(UvSmartProject):
                                                      blend=0.0, iterations=self.iterations))
 
 
+class UvLightmapPack(UvSmartProject):
+    """uv_lightmap_pack: Lightmap Pack on every face (into a new, empty UV
+    layer; the param_set's artist UVs are not added), timed alone in edit
+    mode. op_params.blender_margin_div: Blender's own margin setting."""
+
+    def __init__(self, base, case):
+        super().__init__(base, case)
+        layer = base.uv_layers.new(name="Lightmap")
+        base.uv_layers.active = layer
+        op = case["op_params"]
+        self.margin_div = float(op.get("blender_margin_div", 0.1))
+        self.box_div = int(op.get("blender_box_div", 12))
+        self.impl = ("bpy.ops.uv.lightmap_pack(PREF_CONTEXT='ALL_FACES', PREF_PACK_IN_ONE, "
+                     "PREF_BOX_DIV=%d, PREF_MARGIN_DIV=%g) in edit mode" % (self.box_div, self.margin_div))
+
+    def run(self):
+        bpy.ops.uv.lightmap_pack(**self._filtered(
+            bpy.ops.uv.lightmap_pack, PREF_CONTEXT="ALL_FACES", PREF_PACK_IN_ONE=True,
+            PREF_NEW_UVLAYER=False, PREF_BOX_DIV=self.box_div, PREF_MARGIN_DIV=self.margin_div))
+
+
 class BooleanModifier(ModifierApply):
     """Boolean modifier against a second object, applied (timed). Output is
     checked by closedness and volume, not counts (see README)."""
@@ -1584,6 +1605,7 @@ OPS = {
     "uv_seams_unwrap": {"default": UvSeamsUnwrap},
     "uv_pin_reunwrap": {"default": UvSeamsUnwrap},
     "uv_relax": {"default": UvMinimizeStretch},
+    "uv_lightmap_pack": {"default": UvLightmapPack},
     "boolean": {"default": BooleanModifier, "exact": BooleanModifier, "fast": BooleanFast,
                 "manifold": BooleanManifold},
     "decimate": {"default": Decimate},

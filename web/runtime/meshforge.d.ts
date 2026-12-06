@@ -648,6 +648,23 @@ declare module "meshforge" {
     /** Unpin instead of pin. Default false. */
     clear?: boolean;
   }
+  /** Writes lightmap UVs into a second UV layer (default uv1): charts that never overlap, packed into the unit square with a padding in texels at a lightmap resolution (Blender's Lightmap Pack). uv0 and other layers stay. The result's uv reports charts, stretch, pack efficiency and padding_px (the padding kept; a warning if less than asked).
+   *  @example {"object":"box","op":"uv_lightmap","padding":4,"resolution":512} */
+  export interface UvLightmapCommand {
+    op: "uv_lightmap";
+    /** Object name. */
+    object: string;
+    /** Layer to write. Default "uv1". */
+    layer?: string;
+    /** Lightmap resolution in texels (square). Default 1024. Range >= 16, <= 16384. */
+    resolution?: number;
+    /** Gap between charts and to the border, in texels at resolution. Default 2. Range >= 0, <= 64. */
+    padding?: number;
+    /** auto: low-stretch charts (fewest seams); faces: one chart per face (Blender's Lightmap Pack); seams: the marked seams. Default "auto". */
+    islands?: "auto" | "faces" | "seams";
+    /** standard or high (as uv_unwrap). Default "standard". */
+    quality?: "standard" | "high";
+  }
   /** Relaxes existing UVs towards the 3D shape (as-rigid-as-possible), island by island: less stretch, never new flipped triangles; pins stay, islands keep their size and place (Blender's Minimize Stretch). The result's uv has the metrics after and l2_stretch_before.
    *  @example {"iterations":30,"object":"box","op":"uv_relax"} */
   export interface UvRelaxCommand {
@@ -1292,6 +1309,7 @@ declare module "meshforge" {
     | UvUnwrapCommand
     | MarkSeamCommand
     | UvPinCommand
+    | UvLightmapCommand
     | UvRelaxCommand
     | SelectCommand
     | QueryCommand

@@ -262,3 +262,58 @@ fn pins_hold_through_unwrap_and_relax() {
     );
     assert_eq!(e["field"], "selected_only", "{e}");
 }
+
+#[test]
+fn lightmap_into_uv1() {
+    let mut s = Session::new();
+    can(&mut s);
+    let before = s
+        .object("can")
+        .unwrap()
+        .mesh
+        .attr(AttrDomain::Corner, "uv0")
+        .unwrap()
+        .clone();
+    let r = ok(
+        &mut s,
+        json!({"op":"uv_lightmap","object":"can","resolution":256,"padding":4}),
+    );
+    let uv = &r["uv"];
+    assert_eq!(uv["layer"], "uv1", "{r}");
+    assert_eq!(uv["flipped"], 0);
+    assert!(
+        (uv["padding_px"].as_f64().unwrap() - 4.0).abs() < 1e-3,
+        "{r}"
+    );
+    let m = &s.object("can").unwrap().mesh;
+    assert_eq!(m.attr(AttrDomain::Corner, "uv0").unwrap(), &before);
+    assert_eq!(crate::uv::measure(m, "uv1").unwrap().overlap, 0.0);
+    let r = ok(
+        &mut s,
+        json!({"op":"uv_lightmap","object":"can","islands":"faces"}),
+    );
+    assert_eq!(
+        r["uv"]["charts"].as_u64().unwrap() as usize,
+        s.object("can").unwrap().mesh.num_faces()
+    );
+    for (cmd, field) in [
+        (
+            json!({"op":"uv_lightmap","object":"can","resolution":8}),
+            "resolution",
+        ),
+        (
+            json!({"op":"uv_lightmap","object":"can","padding":65}),
+            "padding",
+        ),
+        (
+            json!({"op":"uv_lightmap","object":"can","padding":64,"resolution":64}),
+            "padding",
+        ),
+        (
+            json!({"op":"uv_lightmap","object":"can","layer":"normal"}),
+            "layer",
+        ),
+    ] {
+        assert_eq!(err(&mut s, cmd)["field"], field);
+    }
+}

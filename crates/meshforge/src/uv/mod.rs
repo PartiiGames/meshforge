@@ -33,6 +33,7 @@
 mod boxpack;
 mod chart;
 mod geom;
+mod lightmap;
 pub mod metrics;
 mod pack;
 mod param;
@@ -47,6 +48,7 @@ mod tests;
 mod tests_seams;
 
 pub use metrics::{measure, UvMetrics};
+pub use lightmap::{lightmap_pack, LightmapIslands, LightmapOptions, LightmapReport};
 pub use pack::PackRotation;
 pub use relax::{relax, RelaxOptions, RelaxReport};
 
@@ -193,6 +195,10 @@ pub struct UnwrapReport {
     pub pack_efficiency: f64,
     /// Charts held by pinned UVs (left where the pins put them, not packed).
     pub pinned_charts: usize,
+    /// The gap the packed charts keep between each other and to the border,
+    /// in UV units: the requested margin, or less if it could not be kept
+    /// (then a warning says so).
+    pub margin: f64,
     /// Non-fatal notes.
     pub warnings: Vec<String>,
 }
@@ -905,6 +911,7 @@ fn finish(
         report.pack_efficiency += a;
     }
     report.charts = done.len();
+    report.margin = packed.margin;
     report.seam_edges = mesh
         .edges()
         .filter(|&e| !mesh.is_boundary_edge(e) && !ctx.joined(e.halfedge(0)))
