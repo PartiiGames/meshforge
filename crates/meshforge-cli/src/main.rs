@@ -23,6 +23,8 @@ mod hair_cov;
 #[cfg(feature = "experimental")]
 mod hair_cov_cli;
 #[cfg(feature = "experimental")]
+mod hair_look;
+#[cfg(feature = "experimental")]
 mod hair_render;
 mod hints;
 mod inspect;
@@ -282,6 +284,36 @@ stability of the file's hair_{k}_{i} chains (verlet, gravity, head/shoulder coll
         /// Head sphere segments.
         #[arg(long, default_value_t = 64)]
         head_segments: u32,
+    },
+    // Experimental (hidden from --help; see docs/cli.md "Experimental commands").
+    #[cfg(feature = "experimental")]
+    /// Hair look harness: build the test grooms, render turntables with the strand renderer, export for Blender.
+    #[command(hide = true, after_help = "Examples:\n  meshforge hair-look --out-dir out/look\n  meshforge hair-look --grooms short,fur --size 256 --strands-scale 0.25 --no-export\n\nGrooms: short, long, curly, ponytail, fur. Writes <out-dir>/<groom>/mf_v<k>.png, scene.json, groom.bin, *.obj\nand <out-dir>/mf_run.json. bench-hair-look/ renders the same grooms in Blender and builds the council sheets.")]
+    HairLook {
+        /// Output directory.
+        #[arg(long, default_value = "hair-look")]
+        out_dir: String,
+        /// Grooms (comma list).
+        #[arg(long, default_value = "short,long,curly,ponytail,fur")]
+        grooms: String,
+        /// Image size in pixels (square).
+        #[arg(long, default_value_t = 512)]
+        size: usize,
+        /// Turntable azimuths in degrees (comma list).
+        #[arg(long, default_value = "25,115,205,295")]
+        azimuths: String,
+        /// Strand count multiplier.
+        #[arg(long, default_value_t = 1.0)]
+        strands_scale: f32,
+        /// Shading model: physical or kajiya-kay.
+        #[arg(long, default_value = "physical")]
+        model: String,
+        /// Sub-samples per pixel side.
+        #[arg(long, default_value_t = 3)]
+        ss: usize,
+        /// Skip writing groom.bin, OBJ and scene.json.
+        #[arg(long)]
+        no_export: bool,
     },
     // Experimental (hidden from --help; see docs/cli.md "Experimental commands").
     #[cfg(feature = "experimental")]
@@ -803,6 +835,32 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
         #[cfg(feature = "experimental")]
         Cmd::HairSynth { style, out_dir, strands, per_clump, head_segments } => {
             hair::synth(&style, &out_dir, strands, per_clump, head_segments)
+        }
+        #[cfg(feature = "experimental")]
+        Cmd::HairLook { out_dir, grooms, size, azimuths, strands_scale, model, ss, no_export } => {
+            let azimuths = azimuths
+                .split(',')
+                .filter(|x| !x.trim().is_empty())
+                .map(|x| x.trim().parse::<f32>().map_err(|_| CliError::usage(format!("bad azimuth '{x}'"))))
+                .collect::<CliResult<Vec<f32>>>()?;
+            let model = match model.as_str() {
+                "physical" => render::strands::HairModel::Physical,
+                "kajiya-kay" | "kk" => render::strands::HairModel::KajiyaKay,
+                o => return Err(CliError::usage(format!("unknown model '{o}'")).hint("physical or kajiya-kay")),
+            };
+            if !(16..=4096).contains(&size) || azimuths.is_empty() || !(strands_scale > 0.0 && strands_scale <= 8.0) {
+                return Err(CliError::usage("size 16..4096, at least one azimuth, strands-scale in (0, 8]"));
+            }
+            hair_look::run(&hair_look::LookArgs {
+                out_dir,
+                grooms: grooms.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect(),
+                size,
+                azimuths,
+                strands_scale,
+                model,
+                ss,
+                export: !no_export,
+            })
         }
         #[cfg(feature = "experimental")]
         Cmd::HairBench { out_dir, repeat, strands, res } => hair::bench(&out_dir, repeat, strands, res),
