@@ -2783,8 +2783,12 @@ fn pose_and_rig_previews_round_trip() {
         );
         assert_eq!(j["weights"], "knee");
         let (_, _, rgb) = decode_png(&w);
-        let red = count_px(&rgb, |r, g, b| r > 110 && r > 2 * g.max(b));
-        let blue = count_px(&rgb, |r, _, b| b > 110 && b > 2 * r);
+        // In u16: 2 * a channel over 127 overflows u8 (debug builds panic;
+        // release wrapped, so near-white pixels counted as red or blue).
+        let red = count_px(&rgb, |r, g, b| {
+            r > 110 && u16::from(r) > 2 * u16::from(g.max(b))
+        });
+        let blue = count_px(&rgb, |r, _, b| b > 110 && u16::from(b) > 2 * u16::from(r));
         assert!(red > 100 && blue > 100, "{style}: red {red} blue {blue}");
     }
     // Errors say what the joints are.
