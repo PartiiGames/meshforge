@@ -692,6 +692,56 @@ impl Session {
                         .hint("bisect a smaller mesh (decimate first), or clear one side"),
                 )
             }
+            Command::Bridge {
+                object,
+                loops,
+                cuts,
+                ..
+            } => {
+                let m = mesh(object)?;
+                let hs: Vec<crate::HalfEdgeId> = match loops {
+                    Some(vs) => vs
+                        .iter()
+                        .map(|&v| {
+                            m.is_vertex_alive(VertId::new(v))
+                                .then(|| m.vertex_outgoing(VertId::new(v)).find(|&h| m.is_boundary_halfedge(h)))
+                                .flatten()
+                        })
+                        .collect::<Option<_>>()?,
+                    None => super::edit_fill::open_loops(m),
+                };
+                if hs.len() != 2 {
+                    return None;
+                }
+                let (na, nb) = (super::edit_fill::loop_len(m, hs[0]), super::edit_fill::loop_len(m, hs[1]));
+                let f = (m.num_faces() as u64)
+                    .saturating_add(crate::ops::predict_bridge_faces(na, nb, cuts.unwrap_or(0)));
+                Some(Prediction::grow(m, f).field("cuts").hint("use fewer cuts"))
+            }
+            Command::Fill { object, .. } => {
+                let m = mesh(object)?;
+                // At most one face per loop vertex (triangles).
+                let n: u64 = super::edit_fill::open_loops(m)
+                    .iter()
+                    .map(|&h| super::edit_fill::loop_len(m, h) as u64)
+                    .sum();
+                Some(Prediction::grow(m, (m.num_faces() as u64).saturating_add(n)).hint("fill fewer loops"))
+            }
+            Command::GridFill { object, span, .. } => {
+                let m = mesh(object)?;
+                let n = super::edit_fill::open_loops(m)
+                    .iter()
+                    .map(|&h| super::edit_fill::loop_len(m, h) as u64)
+                    .max()
+                    .unwrap_or(0);
+                let a = span.map(|s| s as u64).unwrap_or(n / 4).max(1);
+                let b = (n / 2).saturating_sub(a);
+                Some(
+                    Prediction::grow(m, (m.num_faces() as u64).saturating_add(a.saturating_mul(b)))
+                        .field("span")
+                        .hint("grid fill a smaller loop"),
+                )
+            }
             Command::Knife {
                 object,
                 points,

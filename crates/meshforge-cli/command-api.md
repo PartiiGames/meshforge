@@ -2124,6 +2124,74 @@ Errors: `invalid_argument` for fewer than 2 points (3 when closed) or more
 than 4096, a point outside ±1e9, a zero `direction`, or a `threshold`
 outside 0..=1e9.
 
+### bridge
+
+Joins two open boundary loops with a band of faces, like Blender's Bridge
+Edge Loops. Name the loops by a vertex on each (`"loops":[a, b]`), or leave
+it out when the object has exactly two open loops. The band is oriented
+like the faces beside the first loop, so a tube cut in two closes again
+with outward normals. Loops with the same vertex count get quads, paired at
+the rotation with the least summed distance (`twist` shifts it); `cuts`
+adds that many rings between them, by straight interpolation. Loops of
+different sizes are zipped by arc length into quads and triangles (no
+cuts). The band is selected.
+
+```json
+[
+  {"op":"create_primitive","kind":"cylinder","name":"cuff","capped":false},
+  {"op":"bridge","object":"cuff","cuts":3}
+]
+```
+
+```json
+[
+  {"op":"create_primitive","kind":"cylinder","name":"collar","capped":false,"segments":12},
+  {"op":"bridge","object":"collar","loops":[0,12],"twist":1}
+]
+```
+
+Errors: `invalid_argument` for `loops` (a vertex not on an open loop, both
+on one loop, or no `loops` while the object has other than two open
+loops) and `cuts` (above 64, or with loops of different sizes).
+
+### fill
+
+Closes open boundary loops with faces, like Blender's Make Face (one
+n-gon per loop, the default) or Fill (`"mode":"triangles"`, with `beauty`,
+default true, flipping diagonals towards even triangles). `loops` names a
+vertex on each loop to fill; without it every open loop is filled. Loops
+inside other loops (seen along their combined normal) stay open as holes
+in the face around them. New faces copy the material of the face beside
+them and are selected.
+
+```json
+[
+  {"op":"create_primitive","kind":"cylinder","name":"planter","capped":false},
+  {"op":"fill","object":"planter","loops":[0],"mode":"triangles"}
+]
+```
+
+Warnings: no open loops (nothing changed); loops that could not be
+filled. Errors: `invalid_argument` for a vertex not on an open loop.
+
+### grid_fill
+
+Fills one open loop with a grid of quads, like Blender's Grid Fill. The
+loop needs an even number of vertices `n`; it is split into four sides of
+`span`, `n/2 - span`, `span` and `n/2 - span` edges, starting `offset`
+vertices along the loop, and the inside is a smooth (Coons) patch between
+the sides: flat for a flat loop. `span` defaults to a quarter of the loop
+(a square grid on a round hole). `loop_vertex` picks the loop; without it
+the object must have exactly one open loop. The grid is selected.
+
+```json
+{"op":"grid_fill","object":"planter","span":4}
+```
+
+Errors: `invalid_argument` for an odd loop, fewer than 4 vertices, or a
+`span` of 0 or at least half the loop, and for `loop_vertex` (not on an
+open loop, or missing while the object has several loops).
+
 ## Batches
 
 ```json

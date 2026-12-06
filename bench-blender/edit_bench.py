@@ -15,6 +15,38 @@ import bmesh
 import __main__ as bb  # blender_bench.py, run as the script
 
 
+import numpy as np
+
+
+def gen_uv_sphere_cut(segments, rings, radius=1.0, drop_rows=()):
+    """uv_sphere with whole face rows dropped (row 0: the north fan, row k:
+    the quads between rings k and k+1, row rings-1: the south fan), then
+    unused vertices removed keeping the order of the rest."""
+    pos, sizes, corners = bb.gen_uv_sphere(segments, rings, radius)
+    s, r = int(segments), int(rings)
+    row = np.repeat(np.arange(r), s)  # face row of each face, in face order
+    keep = ~np.isin(row, np.asarray(list(drop_rows), dtype=np.int64))
+    starts = np.zeros(len(sizes), dtype=np.int64)
+    starts[1:] = np.cumsum(sizes)[:-1]
+    kept = [corners[starts[f]:starts[f] + sizes[f]] for f in np.nonzero(keep)[0]]
+    used = np.zeros(len(pos), dtype=bool)
+    for c in kept:
+        used[c] = True
+    remap = np.cumsum(used) - 1
+    new_corners = np.concatenate([remap[c] for c in kept])
+    return pos[used], sizes[keep], new_corners
+
+
+bb.GENERATORS["uv_sphere_cut"] = gen_uv_sphere_cut
+
+
+def _select_boundary():
+    bpy.ops.mesh.select_all(action="DESELECT")
+    bpy.ops.mesh.select_mode(type="EDGE")
+    bpy.ops.mesh.select_non_manifold(extend=False, use_wire=False, use_boundary=True,
+                                     use_multi_face=False, use_non_contiguous=False, use_verts=False)
+
+
 def _vec(p, key, default):
     v = p.get(key, default)
     return (float(v[0]), float(v[1]), float(v[2]))
@@ -96,7 +128,58 @@ class KnifeLine(Bisect):
         super().__init__(base, case)
 
 
+class _BoundaryOp(_EditModeOp):
+    """Edit mode with every open boundary edge selected (untimed)."""
+
+    def prepare(self, i):
+        self.obj = bb.new_object(self.case["name"], self.base.copy())
+        bpy.ops.object.mode_set(mode="EDIT")
+        _select_boundary()
+
+
+class Bridge(_BoundaryOp):
+    impl = "bpy.ops.mesh.bridge_edge_loops (boundary edges selected; interpolation LINEAR, smoothness 0)"
+
+    def run(self):
+        r = bpy.ops.mesh.bridge_edge_loops(number_cuts=int(self.p.get("cuts", 0)), interpolation="LINEAR",
+                                           smoothness=0.0, twist_offset=int(self.p.get("twist", 0)))
+        if "FINISHED" not in r:
+            raise RuntimeError("bridge_edge_loops returned %r" % (r,))
+
+
+class FillNgon(_BoundaryOp):
+    impl = "bpy.ops.mesh.edge_face_add (boundary loop selected: Make Face)"
+
+    def run(self):
+        r = bpy.ops.mesh.edge_face_add()
+        if "FINISHED" not in r:
+            raise RuntimeError("edge_face_add returned %r" % (r,))
+
+
+class FillTriangles(_BoundaryOp):
+    impl = "bpy.ops.mesh.fill (boundary loop selected, use_beauty)"
+
+    def run(self):
+        r = bpy.ops.mesh.fill(use_beauty=bool(self.p.get("beauty", True)))
+        if "FINISHED" not in r:
+            raise RuntimeError("mesh.fill returned %r" % (r,))
+
+
+class GridFill(_BoundaryOp):
+    impl = "bpy.ops.mesh.fill_grid (boundary loop selected; span, offset, use_interp_simple off)"
+
+    def run(self):
+        r = bpy.ops.mesh.fill_grid(span=int(self.p["span"]), offset=int(self.p.get("offset", 0)),
+                                   use_interp_simple=False)
+        if "FINISHED" not in r:
+            raise RuntimeError("fill_grid returned %r" % (r,))
+
+
 OPS = {
     "bisect": {"default": Bisect},
     "knife_line": {"default": KnifeLine},
+    "bridge": {"default": Bridge},
+    "fill": {"default": FillTriangles, "ngon": FillNgon},
+    "fill_ngon": {"default": FillNgon},
+    "grid_fill": {"default": GridFill},
 }

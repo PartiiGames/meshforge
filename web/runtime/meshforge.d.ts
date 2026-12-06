@@ -1256,6 +1256,45 @@ declare module "meshforge" {
     /** A vertex this close to the line (seen along direction) is used as the cut point instead of splitting next to it. Default 0.00001. Range >= 0, <= 1000000000. */
     threshold?: number;
   }
+  /** Joins two open boundary loops with a band of faces (Blender's Bridge Edge Loops), oriented like the faces beside the first loop; equal loops get quads paired at the closest rotation (cuts adds rings between them), unequal loops quads and triangles. Selects the band.
+   *  @example {"cuts":3,"object":"sleeve","op":"bridge"} */
+  export interface BridgeCommand {
+    op: "bridge";
+    /** Object name. */
+    object: string;
+    /** A vertex id on each loop; default: the object's two open loops (an error if it has another number). */
+    loops?: [number, number];
+    /** Rings added between the loops (equal vertex counts only). Default 0. Range >= 0, <= 64. */
+    cuts?: number;
+    /** Extra rotation of the pairing, in vertices (fixes a twisted band). */
+    twist?: number;
+  }
+  /** Closes open boundary loops with faces (Blender's Make Face / Fill): one n-gon per loop by default, or triangles (beauty: even shapes); loops inside other loops stay open as holes. Selects the new faces.
+   *  @example {"loops":[0],"mode":"triangles","object":"pot","op":"fill"} */
+  export interface FillCommand {
+    op: "fill";
+    /** Object name. */
+    object: string;
+    /** A vertex id on each loop to fill; default: every open loop. */
+    loops?: number[];
+    /** ngon (one face per loop) or triangles. Default "ngon". */
+    mode?: "ngon" | "triangles";
+    /** With triangles: flip diagonals towards even triangles. Default true. */
+    beauty?: boolean;
+  }
+  /** Fills one open loop with a grid of quads (Blender's Grid Fill): the loop (an even number of vertices) is split into four sides of span, n/2 - span, span, n/2 - span edges and the inside is a smooth patch between them. Selects the grid.
+   *  @example {"object":"pot","op":"grid_fill","span":4} */
+  export interface GridFillCommand {
+    op: "grid_fill";
+    /** Object name. */
+    object: string;
+    /** A vertex id on the loop; default: the object's only open loop. */
+    loop_vertex?: number;
+    /** Quads along the first side; default a quarter of the loop (a square grid on a round hole). Range >= 1. */
+    span?: number;
+    /** Shifts where the first side starts, in vertices. Default 0. */
+    offset?: number;
+  }
   /** Any command (the "op" field picks the variant). */
   export type Command =
     | CreatePrimitiveCommand
@@ -1320,7 +1359,10 @@ declare module "meshforge" {
     | CheckContactsCommand
     | PoseCommand
     | BisectCommand
-    | KnifeCommand;
+    | KnifeCommand
+    | BridgeCommand
+    | FillCommand
+    | GridFillCommand;
   /** Every op name. */
   export type OpName = Command['op'];
   /** Catmull-Clark subdivision. */

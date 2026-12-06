@@ -1,0 +1,112 @@
+use super::*;
+
+/// A UV sphere without its top `rows` face rows: one open loop of `seg`.
+fn open_sphere(seg: u32, rings: u32, cut_z: f32) -> Mesh {
+    let mut m = Mesh::uv_sphere(1.0, seg, rings);
+    let cut: Vec<FaceId> = m
+        .faces()
+        .filter(|&f| m.face_centroid(f)[1] > cut_z)
+        .collect();
+    for f in cut {
+        m.delete_face(f, true).unwrap();
+    }
+    m
+}
+
+fn the_loop(m: &Mesh) -> HalfEdgeId {
+    let l = m.boundary_loops();
+    assert_eq!(l.len(), 1);
+    l[0][0]
+}
+
+#[test]
+fn ngon_and_triangle_fill_close_the_hole() {
+    for (tri, beauty) in [(false, false), (true, false), (true, true)] {
+        let mut m = open_sphere(16, 8, 0.5);
+        let h = the_loop(&m);
+        let r = fill_holes(&mut m, &[h, h], tri, beauty).unwrap();
+        m.validate().unwrap();
+        assert!(m.boundary_loops().is_empty());
+        assert_eq!(r.unfilled, 0);
+        assert_eq!(r.faces.len(), if tri { 14 } else { 1 });
+        for &f in &r.faces {
+            assert!(m.face_normal(f)[1] > 0.99, "cap faces up");
+        }
+    }
+}
+
+#[test]
+fn beauty_avoids_slivers() {
+    // A long thin loop: plain ear clipping makes fans, beauty evens them.
+    let mut pts = Vec::new();
+    for i in 0..10 {
+        pts.push([i as f32, 0.0, 0.0]);
+    }
+    for i in (0..10).rev() {
+        pts.push([i as f32, 1.0, 0.0]);
+    }
+    let ring: Vec<u32> = (0..20).collect();
+    let rev: Vec<u32> = ring.iter().rev().copied().collect();
+    let min_angle = |beauty: bool| {
+        // One face: its other side is the open loop to fill.
+        let mut m = Mesh::from_polygons(&pts, std::slice::from_ref(&rev)).unwrap();
+        let h = the_loop(&m);
+        let r = fill_holes(&mut m, &[h], true, beauty).unwrap();
+        let mut worst = 180.0f32;
+        for &f in &r.faces {
+            let v: Vec<_> = m.face_vertices(f).map(|v| m.position(v)).collect();
+            for k in 0..3 {
+                let a = sub(v[(k + 1) % 3], v[k]);
+                let b = sub(v[(k + 2) % 3], v[k]);
+                worst = worst.min(crate::math::angle(a, b).to_degrees());
+            }
+        }
+        worst
+    };
+    assert!(min_angle(true) > min_angle(false) - 1e-3);
+    assert!(min_angle(true) > 40.0, "{}", min_angle(true));
+}
+
+#[test]
+fn grid_fill_makes_quads() {
+    let mut m = open_sphere(16, 8, 0.5);
+    let h = the_loop(&m);
+    let f0 = m.num_faces();
+    let r = grid_fill(&mut m, h, None, 0).unwrap();
+    m.validate().unwrap();
+    assert!(m.boundary_loops().is_empty());
+    assert_eq!(r.faces.len(), 4 * 4);
+    assert_eq!(r.new_vertices.len(), 3 * 3);
+    assert_eq!(m.num_faces(), f0 + 16);
+    assert_eq!(m.euler_characteristic(), 2);
+    for &f in &r.faces {
+        assert_eq!(m.face_degree(f), 4);
+        assert!(m.face_normal(f)[1] > 0.5);
+    }
+    // Span 2: 2 x 6.
+    let mut m = open_sphere(16, 8, 0.5);
+    let h = the_loop(&m);
+    let r = grid_fill(&mut m, h, Some(2), 3).unwrap();
+    assert_eq!(r.faces.len(), 12);
+    m.validate().unwrap();
+}
+
+#[test]
+fn grid_fill_refuses_bad_spans() {
+    let mut m = open_sphere(15, 8, 0.5);
+    let h = the_loop(&m);
+    let before = m.clone();
+    assert!(matches!(
+        grid_fill(&mut m, h, None, 0),
+        Err(FillError::BadSpan { .. })
+    ));
+    let mut m2 = open_sphere(16, 8, 0.5);
+    let h2 = the_loop(&m2);
+    assert!(grid_fill(&mut m2, h2, Some(8), 0).is_err());
+    assert_eq!(m, before);
+    let inner = m.halfedges().find(|&x| !m.is_boundary_halfedge(x)).unwrap();
+    assert_eq!(
+        grid_fill(&mut m, inner, None, 0),
+        Err(FillError::NotBoundary)
+    );
+}

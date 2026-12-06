@@ -37,8 +37,8 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Primitives | cube, UV sphere, cylinder, cone, torus, capsule, grid | works |
 | Primitives | ico sphere, circle | missing |
 | Mesh editing | extrude, inset, bevel (edges, vertices), loop cut, subdivide, mirror, merge by distance, delete faces, solidify, displace | works |
-| Mesh editing | bisect (plane cut, clear inner/outer, fill), knife project (polyline along a view direction) | works |
-| Mesh editing | bridge loops, fill / grid fill, dissolve, edge/vertex slide, smooth / relax, separate, triangulate / tris-to-quads, symmetrize, convex hull, spin/screw, proportional editing | missing |
+| Mesh editing | bisect (plane cut, clear inner/outer, fill), knife project (polyline along a view direction), bridge edge loops, fill (n-gon / beauty triangles), grid fill | works |
+| Mesh editing | dissolve, edge/vertex slide, smooth / relax, separate, triangulate / tris-to-quads, symmetrize, convex hull, spin/screw, proportional editing | missing |
 | Booleans | union, difference, intersection (exact, watertight) | works |
 | Shapes | sweep, pipe, revolve (lathe), loft, helix, thread, 3D text (TTF) | works |
 | Curves | Bezier / NURBS curves with bevel and extrude; text on curve | missing |

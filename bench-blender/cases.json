@@ -393,6 +393,46 @@
       "expect": { "verts": 264117, "edges": 527209, "faces": 263093 }
     },
     {
+      "name": "bridge_sphere_band",
+      "status": "active",
+      "phase": "parity-edit",
+      "input": { "generator": "uv_sphere_cut", "params": { "segments": 512, "rings": 256, "radius": 1.0, "drop_rows": [124, 125, 126, 127, 128, 129, 130, 131] } },
+      "op": "bridge",
+      "op_params": { "cuts": 7, "twist": 0 },
+      "quality": { "note": "a UV sphere with 8 face rows taken out of its middle; both bridge the two 512-vertex loops with 7 straight cut rings (Blender: interpolation LINEAR, smoothness 0)" },
+      "expect": { "verts": 130562, "edges": 261632, "faces": 131072 }
+    },
+    {
+      "name": "fill_ngon_open_sphere",
+      "status": "active",
+      "phase": "parity-edit",
+      "input": { "generator": "uv_sphere_cut", "params": { "segments": 512, "rings": 256, "radius": 1.0, "drop_rows": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31] } },
+      "op": "fill_ngon",
+      "op_params": {},
+      "quality": { "note": "one 512-vertex hole (the top 32 face rows removed) closed with one n-gon (Blender: Make Face)" },
+      "expect": { "verts": 114689, "edges": 229376, "faces": 114689 }
+    },
+    {
+      "name": "fill_beauty_open_sphere",
+      "status": "active",
+      "phase": "parity-edit",
+      "input": { "generator": "uv_sphere_cut", "params": { "segments": 512, "rings": 256, "radius": 1.0, "drop_rows": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31] } },
+      "op": "fill",
+      "op_params": { "beauty": true },
+      "quality": { "note": "the same hole triangulated with beauty flips (Blender: Fill, beauty on); both are 510 triangles over the same flat loop" },
+      "expect": { "verts": 114689, "edges": 229885, "faces": 115198 }
+    },
+    {
+      "name": "grid_fill_open_sphere",
+      "status": "active",
+      "phase": "parity-edit",
+      "input": { "generator": "uv_sphere_cut", "params": { "segments": 512, "rings": 256, "radius": 1.0, "drop_rows": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31] } },
+      "op": "grid_fill",
+      "op_params": { "span": 128, "offset": 0 },
+      "quality": { "note": "the same hole as a 128 x 128 quad grid (Blender: Grid Fill span 128); the loop is flat, so both grids lie in its plane" },
+      "expect": { "verts": 130818, "edges": 261888, "faces": 131072 }
+    },
+    {
       "name": "auto_weights",
       "status": "planned",
       "phase": "M5",

@@ -11,8 +11,10 @@ mod common;
 use common::{any_primitive, check_mesh, is_closed, transform, volume, Bytes};
 use libfuzzer_sys::fuzz_target;
 use meshforge::ops::{
-    bisect, knife_project, predict_bisect_faces, predict_knife_faces, BisectOptions, KnifeOptions,
+    bisect, bridge_loops, fill_holes, grid_fill, knife_project, predict_bisect_faces,
+    predict_bridge_faces, predict_knife_faces, BisectOptions, BridgeOptions, KnifeOptions,
 };
+use meshforge::FaceId;
 
 const MAX_FACES: usize = 20_000;
 
@@ -39,7 +41,52 @@ fuzz_target!(|data: &[u8]| {
                 c[2] + s * b.finite_in(-0.7, 0.7),
             ]
         };
-        if b.bool() {
+        if b.u8() % 3 == 0 {
+            // Open holes, then fill / grid fill / bridge them.
+            let faces: Vec<FaceId> = m.faces().collect();
+            for i in common::subset(&mut b, faces.len()).into_iter().take(8) {
+                let _ = m.delete_face(faces[i], true);
+            }
+            check_mesh(&m, "holes");
+            let loops: Vec<_> = m.boundary_loops().into_iter().map(|l| l[0]).collect();
+            if loops.is_empty() {
+                continue;
+            }
+            let before = m.num_faces();
+            let what = format!("step {step} fill-kind");
+            match b.u8() % 3 {
+                0 => {
+                    let (tri, beauty) = (b.bool(), b.bool());
+                    let r = fill_holes(&mut m, &loops, tri, beauty).expect("boundary loops");
+                    let n: usize = loops.iter().map(|&h| m.loop_halfedges(h).count()).sum();
+                    assert!(r.faces.len() <= n, "{what}: fill made too many faces");
+                }
+                1 => {
+                    let span = if b.bool() { None } else { Some(1 + b.below(8)) };
+                    let _ = grid_fill(&mut m, loops[0], span, b.below(16));
+                }
+                _ => {
+                    if loops.len() >= 2 {
+                        let o = BridgeOptions {
+                            cuts: b.below(4) as u32,
+                            twist: b.below(5) as i32 - 2,
+                        };
+                        let (na, nb) = (
+                            m.loop_halfedges(loops[0]).count(),
+                            m.loop_halfedges(loops[1]).count(),
+                        );
+                        if let Ok(r) = bridge_loops(&mut m, loops[0], loops[1], &o) {
+                            assert!(
+                                r.faces.len() as u64 <= predict_bridge_faces(na, nb, o.cuts),
+                                "{what}: bridge count"
+                            );
+                        }
+                    }
+                }
+            }
+            check_mesh(&m, &what);
+            assert!(m.num_faces() >= before, "{what}: faces lost");
+        } else if b.bool() {
             let point = pt(&mut b);
             let normal = [
                 b.finite_in(-1.0, 1.0),

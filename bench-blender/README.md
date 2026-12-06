@@ -185,7 +185,7 @@ Ten cases cover the ops added for 0.3.0 (`"phase": "0.3.0"` in `cases.json`). Sh
 | `stl_export` | UV sphere 512 x 256 (131,072 faces) | `io::stl::export_stl_to` streamed into the file (binary, axes unchanged; same bytes as `export_stl`) | `bpy.ops.wm.stl_export` (binary, all objects, forward Y / up Z, i.e. no conversion, scale 1) | both files go to the mesh dir and are read back by bench-quality's own reader |
 | `stl_import` | the same sphere, fan-triangulated (261,120 triangles), written untimed as one binary STL (fixed header, zero facet normals) | read + `io::stl::import_stl_owned` (frees the file before the mesh build; same result as `import_stl`), exact weld | `bpy.ops.wm.stl_import` (no facet normals, no axis change, scale 1) | both sides build the file with their own code and record its sha256; bench-quality checks the two are equal |
 
-## Mesh editing (parity track): bisect, knife
+## Mesh editing (parity track): bisect, knife, bridge, fill, grid fill
 
 Cases with `"phase": "parity-edit"` in `cases.json`. The Blender side is `bench-blender/edit_bench.py` (imported by `blender_bench.py`); ours is `crates/meshforge-bench/src/edit.rs`. Blender's edit-mode operators run on a fresh object per repeat with edit mode entered and everything selected untimed; only the operator call is timed (leaving edit mode, which writes the mesh back, is not). Quality: the generic check (Hausdorff and normals of ours vs Blender's result, closed/boundary/non-manifold edge counts, volume when both are closed) plus the output counts.
 
@@ -194,6 +194,12 @@ Cases with `"phase": "parity-edit"` in `cases.json`. The Blender side is `bench-
 | `bisect_sphere_fill` | UV sphere 512 x 256, r 1 (131,072 faces) | `ops::bisect`, plane through (0.1, 0.05, 0.07), normal (0.3, 0.2, 1), clear inner, fill, threshold 1e-4 | `bpy.ops.mesh.bisect` with the same plane, `clear_inner`, `use_fill`, `threshold` 1e-4 | same plane and threshold; both fill the cut with one n-gon |
 | `bisect_cube_cut` | cube n = 128, size 2 (98,304 quads) | `ops::bisect`, plane through (0.0123, 0.0071, 0.0031), normal (1, 0.7, 0.4), cut only | `bpy.ops.mesh.bisect`, same plane, no fill, no clear | the surface is unchanged; the counts show every split edge and face |
 | `knife_line_grid` | grid n = 512, size 2 (262,144 quads) | `ops::knife_project`: the line (-1.5, -1.2) to (1.5, 1.37) seen along -Z, cut through | `bpy.ops.mesh.bisect` on the plane through the line and the view direction, threshold 1e-7 | Blender's Knife Project needs a 3D view (`poll()` fails under `blender -b`), so it cannot be timed headless; a straight line running past the object on both ends cuts exactly what a bisect on that plane cuts. Both sides use threshold 1e-7 (Blender's bisect threshold, our knife threshold: a vertex that close to the line is the cut point). `plane_no` is passed normalised: Blender clamps each component to [-1, 1] (measured) |
+| `bridge_sphere_band` | `uv_sphere_cut` 512 x 256 without face rows 124..131 (two 512-vertex loops) | `ops::bridge_loops`, 7 cuts (finding the two loops is inside the timed call) | `bpy.ops.mesh.bridge_edge_loops`, 7 cuts, interpolation LINEAR, smoothness 0, boundary edges selected untimed (`select_non_manifold`, boundary only) | straight cut rings on both sides; both pair the loops at the same rotation |
+| `fill_ngon_open_sphere` | `uv_sphere_cut` 512 x 256 without face rows 0..31 (one flat 512-vertex hole) | `ops::fill_holes`, n-gon (loop search timed) | `bpy.ops.mesh.edge_face_add` (Make Face) on the selected boundary | one n-gon each |
+| `fill_beauty_open_sphere` | the same | `ops::fill_holes`, triangles, beauty | `bpy.ops.mesh.fill(use_beauty=True)` | 510 triangles each over the same flat loop |
+| `grid_fill_open_sphere` | the same | `ops::grid_fill`, span 128 | `bpy.ops.mesh.fill_grid(span=128, offset=0, use_interp_simple=False)` | 128 x 128 quads each; the loop is flat, so both grids lie in its plane |
+
+`uv_sphere_cut {segments, rings, radius, drop_rows}` is `uv_sphere` with whole face rows dropped (row 0 the north fan, row k the quads between rings k and k+1, row rings-1 the south fan), then the unused vertices removed keeping the order of the rest; `gen_uv_sphere_cut` in `edit_bench.py` and `edit.rs` build it the same way.
 
 ### Reference surfaces
 

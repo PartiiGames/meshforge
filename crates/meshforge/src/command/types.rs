@@ -1204,6 +1204,59 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         threshold: Option<f32>,
     },
+    /// Joins two open boundary loops with a band of faces (Blender's
+    /// Bridge Edge Loops).
+    Bridge {
+        /// Object name.
+        object: String,
+        /// A vertex on each loop; default: the object's two open loops.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        loops: Option<[u32; 2]>,
+        /// Rings added between the loops (default 0; equal loops only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cuts: Option<u32>,
+        /// Extra rotation of the pairing in vertices (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        twist: Option<i32>,
+    },
+    /// Closes open boundary loops with faces (Blender's Fill / Make Face).
+    Fill {
+        /// Object name.
+        object: String,
+        /// A vertex on each loop to fill; default: every open loop.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        loops: Option<Vec<u32>>,
+        /// `ngon` (default: one face per loop) or `triangles`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<FillMode>,
+        /// With triangles: flip towards even triangles (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        beauty: Option<bool>,
+    },
+    /// Fills one open loop with a grid of quads (Blender's Grid Fill).
+    GridFill {
+        /// Object name.
+        object: String,
+        /// A vertex on the loop; default: the object's only open loop.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        loop_vertex: Option<u32>,
+        /// Quads along the first side (default: a quarter of the loop).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        span: Option<u32>,
+        /// Rotates where the first side starts, in vertices (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u32>,
+    },
+}
+
+/// How `fill` closes a loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FillMode {
+    /// One n-gon per loop (loops inside others become triangulated holes).
+    Ngon,
+    /// Triangles.
+    Triangles,
 }
 
 /// `place` contact rule.
@@ -1812,6 +1865,9 @@ pub const ALL_OPS: &[&str] = &[
     "pose",
     "bisect",
     "knife",
+    "bridge",
+    "fill",
+    "grid_fill",
 ];
 
 impl Command {
@@ -1881,6 +1937,9 @@ impl Command {
             Command::Pose { .. } => "pose",
             Command::Bisect { .. } => "bisect",
             Command::Knife { .. } => "knife",
+            Command::Bridge { .. } => "bridge",
+            Command::Fill { .. } => "fill",
+            Command::GridFill { .. } => "grid_fill",
         }
     }
 }

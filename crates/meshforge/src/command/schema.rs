@@ -1133,6 +1133,39 @@ pub const OPS: &[OpSpec] = &[
         ],
         example: r#"{"op":"knife","object":"panel","points":[[-0.2,0.1,1],[0.2,0.1,1],[0.2,0.3,1],[-0.2,0.3,1]],"closed":true,"through":false}"#,
     },
+    OpSpec {
+        op: "bridge",
+        summary: "Joins two open boundary loops with a band of faces (Blender's Bridge Edge Loops), oriented like the faces beside the first loop; equal loops get quads paired at the closest rotation (cuts adds rings between them), unequal loops quads and triangles. Selects the band.",
+        fields: &[
+            OBJECT,
+            Field::opt("loops", "int[2]", "A vertex id on each loop; default: the object's two open loops (an error if it has another number)."),
+            Field::opt("cuts", "int", "Rings added between the loops (equal vertex counts only).").def("0").range(0.0, 64.0),
+            Field::opt("twist", "int", "Extra rotation of the pairing, in vertices (fixes a twisted band)."),
+        ],
+        example: r#"{"op":"bridge","object":"sleeve","cuts":3}"#,
+    },
+    OpSpec {
+        op: "fill",
+        summary: "Closes open boundary loops with faces (Blender's Make Face / Fill): one n-gon per loop by default, or triangles (beauty: even shapes); loops inside other loops stay open as holes. Selects the new faces.",
+        fields: &[
+            OBJECT,
+            Field::opt("loops", "int[]", "A vertex id on each loop to fill; default: every open loop."),
+            Field::opt("mode", "string", "ngon (one face per loop) or triangles.").def("\"ngon\"").enums(&["ngon", "triangles"]),
+            Field::opt("beauty", "bool", "With triangles: flip diagonals towards even triangles.").def("true"),
+        ],
+        example: r#"{"op":"fill","object":"pot","loops":[0],"mode":"triangles"}"#,
+    },
+    OpSpec {
+        op: "grid_fill",
+        summary: "Fills one open loop with a grid of quads (Blender's Grid Fill): the loop (an even number of vertices) is split into four sides of span, n/2 - span, span, n/2 - span edges and the inside is a smooth patch between them. Selects the grid.",
+        fields: &[
+            OBJECT,
+            Field::opt("loop_vertex", "int", "A vertex id on the loop; default: the object's only open loop."),
+            Field::opt("span", "int", "Quads along the first side; default a quarter of the loop (a square grid on a round hole).").at_least(1.0),
+            Field::opt("offset", "int", "Shifts where the first side starts, in vertices.").def("0"),
+        ],
+        example: r#"{"op":"grid_fill","object":"pot","span":4}"#,
+    },
 ];
 
 /// One key of the `select` selector.

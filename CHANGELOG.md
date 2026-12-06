@@ -64,6 +64,18 @@ For game code written against rc.1, the short upgrade guide is
   mean value coordinates); `closed` cuts out a shape, `through: false` cuts
   only faces turned to the viewer. Bench row `knife_line_grid` (a straight
   line, against Blender's headless equivalent, a bisect).
+- **`bridge`** (command, `ops::bridge_loops`): join two open boundary loops
+  with a band of faces, like Blender's Bridge Edge Loops: equal loops get
+  quads at the closest rotation (`twist` shifts it) and `cuts` straight
+  rings between them; unequal loops are zipped by arc length into quads and
+  triangles. Bench row `bridge_sphere_band`.
+- **`fill`** (command, `ops::fill_holes`): close open loops with one n-gon
+  each (Make Face) or triangles with beauty flips (Fill); loops inside
+  others stay holes. **`grid_fill`** (command, `ops::grid_fill`): a quad
+  grid over one even loop (Coons patch between four sides of `span` and
+  `n/2 - span` edges), like Blender's Grid Fill. Bench rows
+  `fill_ngon_open_sphere`, `fill_beauty_open_sphere`,
+  `grid_fill_open_sphere` (input generator `uv_sphere_cut`).
 - `io::stl::export_stl_to(meshes, z_up, writer)` streams a binary STL to any
   `Write` (the CLI writes `.stl` this way); `stl_triangles` /
   `stl_triangles_checked` count the records first; `import_stl_owned(Vec<u8>)`

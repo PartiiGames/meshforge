@@ -22,6 +22,7 @@ mod budget;
 mod checkpoints;
 mod contact_geo;
 mod edit_cut;
+mod edit_fill;
 mod edit_ops;
 mod fit_cmd;
 pub mod hints;
@@ -3327,6 +3328,9 @@ impl Session {
                 reset.unwrap_or(false),
             ),
             c @ (Command::Bisect { .. } | Command::Knife { .. }) => self.cut_cmd(tx, op, c),
+            c @ (Command::Bridge { .. } | Command::Fill { .. } | Command::GridFill { .. }) => {
+                self.fill_cmd(tx, op, c)
+            }
             Command::Undo { .. } | Command::Redo { .. } => unreachable!("handled in apply"),
         }
     }
@@ -3736,7 +3740,10 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Place { object, .. }
         | Command::Align { object, .. }
         | Command::Bisect { object, .. }
-        | Command::Knife { object, .. } => Some(object),
+        | Command::Knife { object, .. }
+        | Command::Bridge { object, .. }
+        | Command::Fill { object, .. }
+        | Command::GridFill { object, .. } => Some(object),
         Command::Pose {
             object, skeleton, ..
         } => object.as_deref().or(skeleton.as_deref()),

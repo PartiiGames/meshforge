@@ -181,3 +181,44 @@ fn knife_warnings_and_errors() {
     );
     assert_eq!(e["field"], "points");
 }
+
+#[test]
+fn bridge_fill_grid_fill_through_commands() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cylinder","name":"t","capped":false,"segments":16}),
+    );
+    let e = err(&mut s, json!({"op":"grid_fill","object":"t"}));
+    assert_eq!(e["field"], "loop_vertex");
+    // Grid fill the bottom, triangle-fill the top: closed.
+    let r = ok(
+        &mut s,
+        full(json!({"op":"grid_fill","object":"t","loop_vertex":0})),
+    );
+    assert_eq!(r["selection"]["count"], 16, "{r}");
+    let r = ok(
+        &mut s,
+        full(json!({"op":"fill","object":"t","mode":"triangles"})),
+    );
+    assert_eq!(r["selection"]["count"], 14, "{r}");
+    let q = query(&mut s, "t");
+    assert_eq!(q["closed"], true, "{q}");
+    assert_eq!(q["validate"]["valid"], true);
+    let r = ok(&mut s, json!({"op":"fill","object":"t"}));
+    assert!(r["warnings"].to_string().contains("no open loops"));
+    // Bridge two loops; errors name their fields.
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cylinder","name":"b","capped":false,"segments":8}),
+    );
+    let e = err(&mut s, json!({"op":"bridge","object":"b","loops":[0,1]}));
+    assert_eq!(e["field"], "loops");
+    let e = err(&mut s, json!({"op":"bridge","object":"b","cuts":65}));
+    assert_eq!(e["field"], "cuts");
+    let r = ok(&mut s, full(json!({"op":"bridge","object":"b","cuts":2})));
+    assert_eq!(r["selection"]["count"], 24, "{r}");
+    assert_eq!(query(&mut s, "b")["closed"], true);
+    let e = err(&mut s, json!({"op":"bridge","object":"b"}));
+    assert_eq!(e["field"], "loops");
+}

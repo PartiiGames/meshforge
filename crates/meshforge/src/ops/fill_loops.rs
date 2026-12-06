@@ -70,6 +70,26 @@ fn inside(poly: &[[f64; 2]], q: [f64; 2]) -> bool {
 /// seen along `-fill_normal`: faces get normals close to `fill_normal`.
 /// New faces copy the face layers of the face across their first edge.
 pub(crate) fn fill_loops(mesh: &mut Mesh, loops: &[Vec<VertId>], fill_normal: Vec3) -> FillOutcome {
+    fill_loops_with(mesh, loops, fill_normal, FillStyle::default())
+}
+
+/// How [`fill_loops_with`] fills an outline.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FillStyle {
+    /// Triangles even without holes (default: one n-gon per outline).
+    pub triangles: bool,
+    /// Flip triangle diagonals towards a Delaunay triangulation (largest
+    /// smallest angle), never across the loops.
+    pub beauty: bool,
+}
+
+/// [`fill_loops`] with a [`FillStyle`].
+pub(crate) fn fill_loops_with(
+    mesh: &mut Mesh,
+    loops: &[Vec<VertId>],
+    fill_normal: Vec3,
+    style: FillStyle,
+) -> FillOutcome {
     let mut out = FillOutcome::default();
     if loops.is_empty() {
         return out;
@@ -107,7 +127,7 @@ pub(crate) fn fill_loops(mesh: &mut Mesh, loops: &[Vec<VertId>], fill_normal: Ve
         }
     }
     for (k, &o) in outers.iter().enumerate() {
-        if owned[k].is_empty() {
+        if owned[k].is_empty() && !style.triangles {
             match mesh.add_face(&loops[o]) {
                 Ok(f) => {
                     inherit_face_layers(mesh, f);
@@ -158,10 +178,19 @@ pub(crate) fn fill_loops(mesh: &mut Mesh, loops: &[Vec<VertId>], fill_normal: Ve
                 .saturating_mul(64)
                 .max(1 << 20),
         );
-        let (tris, _) = geom::triangulate(&outer, &hs, &mut work);
+        let (mut tris, _) = geom::triangulate(&outer, &hs, &mut work);
         if work.over() || tris.len() + 2 < n {
             out.unfilled += 1 + owned[k].len();
             continue;
+        }
+        if style.beauty {
+            let mut at: std::collections::HashMap<u32, [f64; 2]> = std::collections::HashMap::new();
+            for i in std::iter::once(o).chain(owned[k].iter().copied()) {
+                for (p, &x) in pts[i].iter().zip(&loops[i]) {
+                    at.insert(x.raw(), *p);
+                }
+            }
+            beautify(&mut tris, &|v| at[&v]);
         }
         let first = out.faces.len();
         let mut failed = false;
@@ -196,6 +225,102 @@ pub(crate) fn inherit_face_layers(mesh: &mut Mesh, f: FaceId) {
     if let Some(g) = src {
         for (_, d) in &mut mesh.fattrs.layers {
             d.copy_value(g.index(), f.index());
+        }
+    }
+}
+
+/// Delaunay flips on counter-clockwise triangles `tris` (2D positions from
+/// `at`): an interior edge flips when the opposite vertex of one side lies
+/// inside the other side's circumcircle and the quad is convex. Edges used
+/// by one triangle (the loops) never flip.
+pub(crate) fn beautify(tris: &mut [[u32; 3]], at: &dyn Fn(u32) -> [f64; 2]) {
+    use std::collections::HashMap;
+    let key = |a: u32, b: u32| (a.min(b), a.max(b));
+    let mut edges: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+    for (t, tri) in tris.iter().enumerate() {
+        for k in 0..3 {
+            edges
+                .entry(key(tri[k], tri[(k + 1) % 3]))
+                .or_default()
+                .push(t);
+        }
+    }
+    let mut queue: Vec<(u32, u32)> = edges
+        .iter()
+        .filter(|(_, v)| v.len() == 2)
+        .map(|(k, _)| *k)
+        .collect();
+    queue.sort_unstable();
+    let orient = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| {
+        (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    };
+    let incircle = |a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]| {
+        let (ax, ay) = (a[0] - d[0], a[1] - d[1]);
+        let (bx, by) = (b[0] - d[0], b[1] - d[1]);
+        let (cx, cy) = (c[0] - d[0], c[1] - d[1]);
+        (ax * ax + ay * ay) * (bx * cy - cx * by) - (bx * bx + by * by) * (ax * cy - cx * ay)
+            + (cx * cx + cy * cy) * (ax * by - bx * ay)
+    };
+    let mut budget = tris.len().saturating_mul(64).max(1024);
+    while let Some(e) = queue.pop() {
+        if budget == 0 {
+            break;
+        }
+        budget -= 1;
+        let Some(ts) = edges.get(&e).filter(|v| v.len() == 2).cloned() else {
+            continue;
+        };
+        let (t1, t2) = (ts[0], ts[1]);
+        // Rotate t1 to (a, b, c) with edge a-b, t2 to (b, a, d).
+        let rot = |t: [u32; 3], a: u32, b: u32| -> Option<[u32; 3]> {
+            (0..3)
+                .map(|k| [t[k], t[(k + 1) % 3], t[(k + 2) % 3]])
+                .find(|r| r[0] == a && r[1] == b)
+        };
+        let (a, b) = (e.0, e.1);
+        let (r1, r2) = match (rot(tris[t1], a, b), rot(tris[t2], b, a)) {
+            (Some(r1), Some(r2)) => (r1, r2),
+            _ => match (rot(tris[t1], b, a), rot(tris[t2], a, b)) {
+                (Some(r1), Some(r2)) => (r1, r2),
+                _ => continue,
+            },
+        };
+        let (a, b, c, d) = (r1[0], r1[1], r1[2], r2[2]);
+        let (pa, pb, pc, pd) = (at(a), at(b), at(c), at(d));
+        let ext = [pb, pc, pd]
+            .iter()
+            .map(|q| (q[0] - pa[0]).abs().max((q[1] - pa[1]).abs()))
+            .fold(0.0f64, f64::max);
+        // Cocircular (within rounding): keep, so flips cannot cycle.
+        if incircle(pa, pb, pc, pd) <= 1e-9 * ext.powi(4) {
+            continue;
+        }
+        // Convex quad a, d, b, c: both new triangles counter-clockwise.
+        if orient(pa, pd, pc) <= 0.0 || orient(pd, pb, pc) <= 0.0 {
+            continue;
+        }
+        let n1 = [a, d, c];
+        let n2 = [d, b, c];
+        tris[t1] = n1;
+        tris[t2] = n2;
+        edges.remove(&key(a, b));
+        edges.insert(key(c, d), vec![t1, t2]);
+        for (x, y, from, to) in [
+            (a, c, t1, t1),
+            (b, c, t1, t2),
+            (a, d, t2, t1),
+            (b, d, t2, t2),
+        ] {
+            if let Some(v) = edges.get_mut(&key(x, y)) {
+                for t in v.iter_mut() {
+                    if *t == from {
+                        *t = to;
+                    }
+                }
+                if v.len() == 2 {
+                    queue.push(key(x, y));
+                }
+            }
         }
     }
 }
