@@ -12,8 +12,13 @@
 //!   highest point is 1 and its lowest 0;
 //! * **root-tip**: arc-length fraction along the strand (0 root, 1 tip);
 //! * **id**: a per-strand random value in 0..=1;
-//! * **flow**: the strand direction in UV space, `0.5 + 0.5 (du, dv)`
-//!   (red across the card, green root to tip);
+//! * **flow**: the strand direction in the card's tangent frame (from the
+//!   card's own width and length, not the atlas pixels), encoded as a
+//!   `KHR_materials_anisotropy` direction: red `0.5 + 0.5 x` along the
+//!   tangent (`+u`), green `0.5 + 0.5 y` along the bitangent (tip to root,
+//!   the glTF / MikkTSpace convention), so a straight strand is
+//!   `(0.5, 0.0)`. Coarser levels whose cards share a cell use these
+//!   directions too (the cell is baked from the finest level's cards);
 //! * **base colour**: the strands' linear colour, coverage-weighted, with
 //!   per-strand brightness variation, stored sRGB.
 //!
@@ -53,6 +58,19 @@ impl Default for BakeOptions {
 
 /// Most pixels one atlas may have (each side at most 8192).
 pub const MAX_SIDE: u32 = 8192;
+
+/// Smallest atlas cell baked, in pixels (an atlas grid with more cells than
+/// `width * height / MIN_CELL_PIXELS` is not baked: the cells would be
+/// too small to show a strand, and per-cell work would grow with the grid).
+pub const MIN_CELL_PIXELS: u64 = 16;
+
+/// Whether an atlas of `size` pixels can hold `grid` cells (see
+/// [`MIN_CELL_PIXELS`]).
+pub fn grid_fits(size: [u32; 2], grid: [u32; 2]) -> bool {
+    let [w, h] = size.map(|v| v.clamp(1, MAX_SIDE) as u64);
+    let [gc, gr] = grid.map(|v| v.max(1) as u64);
+    gc * gr <= (w * h / MIN_CELL_PIXELS).max(1) && gc <= w && gr <= h
+}
 
 /// The baked maps, row-major from the top-left pixel (glTF UV `(0, 0)`).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -94,7 +112,7 @@ impl CardTextures {
             .collect()
     }
 
-    /// Flow map: R, G the UV-space direction, B 255, A alpha.
+    /// Flow map: R, G the direction in the card tangent frame (see the module docs), B 255, A alpha.
     pub fn flow_rgba(&self) -> Vec<[u8; 4]> {
         self.flow
             .iter()
@@ -146,6 +164,8 @@ struct Frame {
     width: Vec<f32>,
     n: Vec<Vec3>,
     v: Vec<f32>,
+    /// Card length (scene units).
+    length: f32,
 }
 
 fn frame_of(lod: &CardLod, card: usize) -> Frame {
@@ -157,6 +177,7 @@ fn frame_of(lod: &CardLod, card: usize) -> Frame {
         width: Vec::with_capacity(rows),
         n: Vec::with_capacity(rows),
         v: Vec::with_capacity(rows),
+        length: ci.length,
     };
     let (vmin, vmax) = (lod.uvs[f][1], lod.uvs[f + 2 * (rows - 1)][1]);
     for r in 0..rows {
@@ -304,8 +325,13 @@ fn bake_cell(
                 let rpx = (r0 / w0.max(1e-12)) * cw as f32;
                 let (dx, dy) = (x1 - x0, y1 - y0);
                 let l2 = dx * dx + dy * dy;
-                let fl = if l2 > 0.0 {
-                    [dx / l2.sqrt(), dy / l2.sqrt()]
+                // Direction in the card's own metric (across: u times the
+                // card width; along: v times the card length), not in atlas
+                // pixels, whose aspect differs from the card's.
+                let (fx, fy) = ((u1 - u0) * w0, (v1 - v0) * fr.length);
+                let fl2 = fx * fx + fy * fy;
+                let fl = if fl2 > 0.0 {
+                    [fx / fl2.sqrt(), fy / fl2.sqrt()]
                 } else {
                     [0.0, 1.0]
                 };
@@ -370,7 +396,9 @@ pub fn bake(
 ) -> CardTextures {
     let [w, h] = opts.size.map(|v| v.clamp(1, MAX_SIDE));
     let [gc, gr] = grid.map(|v| v.max(1));
-    let ncell = (gc * gr) as usize;
+    let fits = grid_fits([w, h], [gc, gr]);
+    // A grid too fine for the atlas is not baked (empty maps, no cells).
+    let ncell = if fits { (gc as usize) * (gr as usize) } else { 0 };
     let mut out = CardTextures {
         width: w,
         height: h,
@@ -378,13 +406,16 @@ pub fn bake(
         depth: vec![128; (w * h) as usize],
         root_tip: vec![0; (w * h) as usize],
         id: vec![0; (w * h) as usize],
-        flow: vec![[128, 255]; (w * h) as usize],
+        flow: vec![[128, 0]; (w * h) as usize],
         color: vec![[0; 3]; (w * h) as usize],
         cell_cards: vec![Vec::new(); ncell],
     };
     let Some(lod) = cards.lods.get(opts.lod) else {
         return out;
     };
+    if !fits {
+        return out;
+    }
     // Cards baked per cell: the ones standing for the most strands (first
     // on ties), so the texture is as full as the cell's cards get.
     let mut by_cell: Vec<Vec<usize>> = vec![Vec::new(); ncell];
@@ -406,6 +437,8 @@ pub fn bake(
             .map(|&c| c as u32)
             .collect();
     }
+    // Only cells some card uses are baked.
+    let occupied: Vec<usize> = (0..ncell).filter(|&c| !out.cell_cards[c].is_empty()).collect();
     let mut members: Vec<Vec<u32>> = vec![Vec::new(); lod.cards.len()];
     for (si, &k) in lod.strand_card.iter().enumerate() {
         if (k as usize) < members.len() {
@@ -413,7 +446,8 @@ pub fn bake(
         }
     }
     let rect = |cell: usize| {
-        let (col, row) = (cell as u32 % gc, cell as u32 / gc);
+        let (col, row) = ((cell as u64) % gc as u64, (cell as u64) / gc as u64);
+        let (w, h, gc, gr) = (w as u64, h as u64, gc as u64, gr as u64);
         let (x0, x1) = ((col * w / gc) as usize, ((col + 1) * w / gc) as usize);
         let (y0, y1) = ((row * h / gr) as usize, ((row + 1) * h / gr) as usize);
         (x0, x1, y0, y1)
@@ -443,11 +477,11 @@ pub fn bake(
     #[cfg(feature = "rayon")]
     let baked: Vec<Option<(CellMaps, f32)>> = {
         use rayon::prelude::*;
-        (0..ncell).into_par_iter().map(job).collect()
+        occupied.par_iter().map(|&c| job(c)).collect()
     };
     #[cfg(not(feature = "rayon"))]
-    let baked: Vec<Option<(CellMaps, f32)>> = (0..ncell).map(job).collect();
-    for (cell, b) in baked.into_iter().enumerate() {
+    let baked: Vec<Option<(CellMaps, f32)>> = occupied.iter().map(|&c| job(c)).collect();
+    for (&cell, b) in occupied.iter().zip(baked) {
         let Some((m, dmax)) = b else { continue };
         let (x0, x1, y0, y1) = rect(cell);
         let cw = x1 - x0;
@@ -465,7 +499,7 @@ pub fn bake(
                     out.depth[o] = q8(0.5 + m.depth[k] * dscale);
                     out.root_tip[o] = q8(m.root[k]);
                     out.id[o] = q8(m.id[k]);
-                    out.flow[o] = [q8(0.5 + 0.5 * m.flow[k][0]), q8(0.5 + 0.5 * m.flow[k][1])];
+                    out.flow[o] = [q8(0.5 + 0.5 * m.flow[k][0]), q8(0.5 - 0.5 * m.flow[k][1])];
                 }
             }
         }

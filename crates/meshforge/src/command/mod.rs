@@ -595,10 +595,13 @@ fn capped(ids: Vec<u32>, truncated: &mut bool) -> Vec<u32> {
 }
 
 /// Removes stored normals after a geometry edit so they are recomputed from
-/// the new shape (stale normals would shade and export wrongly).
+/// the new shape (stale normals would shade and export wrongly). Stored
+/// tangents go too: they belong to the old normals.
 fn strip_normals(m: &mut Mesh) {
     m.remove_attr(AttrDomain::Corner, NORMAL);
     m.remove_attr(AttrDomain::Vertex, NORMAL);
+    m.remove_attr(AttrDomain::Corner, crate::attr::TANGENT);
+    m.remove_attr(AttrDomain::Vertex, crate::attr::TANGENT);
 }
 
 fn has_normals(m: &Mesh) -> bool {

@@ -29,9 +29,10 @@
 //!    card, `v` from the root at the cell's top to the tip at its bottom),
 //!    chosen by its width-to-length class so similar cards share a texture.
 //!    Normals face away from the surface; tangents (glTF `TANGENT`, along
-//!    `+u`) and the bitangent sign are set so the strand direction is the
-//!    bitangent (`+v`), which anisotropic hair shaders use for the
-//!    highlight.
+//!    `+u`) and the bitangent sign follow the glTF / MikkTSpace convention
+//!    (bitangent toward decreasing `v`, image up), so the bitangent runs
+//!    along the strand, tip to root: the axis anisotropic hair shaders use
+//!    for the highlight.
 //!
 //! [`silhouette`] measures how well cards cover the strands they replace
 //! (silhouette IoU over orthographic views), for the parity benchmark.
@@ -195,7 +196,8 @@ pub struct CardLod {
     /// Vertex normals (away from the surface).
     pub normals: Vec<Vec3>,
     /// glTF tangents: `xyz` along `+u` (across the card), `w` the
-    /// bitangent sign so that `cross(n, t) * w` runs root to tip.
+    /// bitangent sign so that `cross(n, t) * w` runs tip to root (toward
+    /// decreasing `v`, the glTF / MikkTSpace convention).
     pub tangents: Vec<[f32; 4]>,
     /// Atlas UVs.
     pub uvs: Vec<[f32; 2]>,

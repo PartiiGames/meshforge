@@ -654,10 +654,12 @@ fn build_strip(g: &Gathered, o: &CardOptions, lod: usize) -> Strip {
     for (j, &k) in rows.iter().enumerate() {
         let (w, t) = (rw[j], rt[j]);
         let n = normal_of(w, t);
+        // glTF / MikkTSpace: the bitangent `cross(n, t) * w` points to
+        // decreasing `v` (image up), here tip to root.
         let sign = if dot(cross(n, w), t) >= 0.0 {
-            1.0
-        } else {
             -1.0
+        } else {
+            1.0
         };
         let hw = rh[j];
         st.pos.push(sub(rc[j], scale(w, hw)));
@@ -894,7 +896,7 @@ pub fn cards_from_strands(
         });
         let mut cell = vec![0u32; strips.len()];
         for (rank, &i) in order.iter().enumerate() {
-            cell[i] = (rank * ncell / strips.len()) as u32;
+            cell[i] = (rank as u64 * ncell as u64 / strips.len() as u64) as u32;
         }
         let mut out = CardLod {
             strand_card: vec![u32::MAX; n],

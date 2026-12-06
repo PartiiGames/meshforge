@@ -270,8 +270,8 @@ const API = `declare module "meshforge" {
     stroke?: { touched: number; added: number; removed: number };
     /** hair_generate, hair_interpolate, query of a hair object: the hair object's summary (length [min, mean, max], radius [root, tip]). */
     hair?: { kind: "guides" | "children"; strands: number; points: number; points_per_strand?: number; surface?: string; guides?: string; length: [number, number, number]; radius: [number, number]; colored: boolean };
-    /** hair_cards: the level objects (finest first) with cards and triangles per level. */
-    hair_cards?: { strands: number; skipped: number; objects: string[]; cards: number[]; triangles: number[]; atlas_grid: [number, number] };
+    /** hair_cards: the level objects (finest first) with cards and triangles per level; with bake, the material and the baked images. */
+    hair_cards?: { strands: number; skipped: number; objects: string[]; cards: number[]; triangles: number[]; atlas_grid: [number, number]; material?: string; images?: string[] };
     [key: string]: unknown;
   }
   export interface BBox { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }

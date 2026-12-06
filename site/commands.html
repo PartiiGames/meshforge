@@ -2148,21 +2148,27 @@ rows go where the clump bends, so straight clumps use fewer).</p>
 pick a cell by their width-to-length class, so similar cards share a
 texture. Normals face away from the surface (the hair object's surface
 mesh, when it still exists); the mesh also carries a <code>tangent</code> corner
-layer (exported as glTF <code>TANGENT</code>) along <code>+u</code>, so the strand direction is
-the bitangent, which anisotropic hair shaders use for the highlight.
+layer (exported as glTF <code>TANGENT</code>) along <code>+u</code>, with the bitangent sign in
+the glTF / MikkTSpace convention (bitangent toward decreasing <code>v</code>), so the
+bitangent runs along the strand, tip to root: the axis anisotropic hair
+shaders use for the highlight. Edits that recompute normals drop the
+tangents (and the transform modifier turns them with the mesh).
 Render the cards double-sided with an alpha texture.</p>
 <p><code>bake</code> (an object; <code>{}</code> uses the defaults) bakes that texture from the
 strands: each atlas cell from the strands of up to 6 of its cards, seen
 through each card's own frame. It adds three PNG images, <code>&lt;name&gt;_color</code>
 (base colour with per-strand variation, alpha = coverage),
-<code>&lt;name&gt;_flow</code> (the strand direction in the card's tangent frame, as a
-<code>KHR_materials_anisotropy</code> map) and <code>&lt;name&gt;_data</code> (R depth above the card,
+<code>&lt;name&gt;_flow</code> (the strand direction in the card's tangent frame, measured
+in the card's own width and length, as a <code>KHR_materials_anisotropy</code> map:
+red along the tangent, green along the bitangent; a cell shared by several
+levels holds the finest level's directions) and <code>&lt;name&gt;_data</code> (R depth above the card,
 G root-to-tip, B a per-strand id, A coverage: for custom shaders; it stays
 in the session and is not exported, since glTF has no slot for it), and
 one material <code>&lt;name&gt;</code> on every level: white base colour times the colour
 map, <code>alpha_mode</code> <code>mask</code> at <code>alpha_cutoff</code> (default 0.3), double sided,
 roughness 0.6, the flow as its anisotropy map. Keys: <code>size</code> (atlas pixels,
-default <code>[1024, 512]</code>, each side 16..4096, at most 8 Mi pixels),
+default <code>[1024, 512]</code>, each side 16..4096, at most 8 Mi pixels, and at
+least 16 pixels per <code>atlas_grid</code> cell),
 <code>color_variation</code> (default 0.15), <code>seed</code>, <code>alpha_cutoff</code>. <code>undo</code> removes
 the objects and the material; the images stay loaded, like <code>load_image</code>'s.</p>
 <pre><code>{"op":"hair_cards","object":"hair","cards":[600,200,60],"bake":{"size":[1024,512]}}</code></pre>

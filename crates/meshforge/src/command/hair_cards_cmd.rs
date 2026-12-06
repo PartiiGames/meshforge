@@ -156,6 +156,39 @@ impl Session {
             }
         }
         let plan = bake.as_ref().map(bake_plan).transpose()?;
+        // Bake limits before any work: the grid must fit the atlas, and the
+        // three images (at most their uncompressed size) the session.
+        if let Some(p) = &plan {
+            let size = p.opts.size;
+            if !bake::grid_fits(size, o.atlas_grid) {
+                return Err(CommandError::invalid_with(
+                    "bake.size",
+                    format!(
+                        "atlas_grid {:?} is too fine for {size:?} pixels (each cell needs at least {} pixels)",
+                        o.atlas_grid,
+                        bake::MIN_CELL_PIXELS
+                    ),
+                    "a bigger bake.size or a coarser atlas_grid",
+                    "",
+                ));
+            }
+            let px = size[0] as usize * size[1] as usize;
+            let bound = |ch: usize| px * ch + size[1] as usize * (1 + 5) + 4096;
+            let total = bound(4) + bound(3) + bound(4);
+            if self.images.len() + 3 > MAX_IMAGES
+                || bound(4) > MAX_IMAGE_BYTES
+                || self.total_image_bytes() + total > MAX_TOTAL_IMAGE_BYTES
+            {
+                return Err(CommandError::OpFailed {
+                    op: op.into(),
+                    reason: format!(
+                        "the baked images would exceed the session's image limits ({MAX_IMAGES} images, {} MB each, {} MB in all); use a smaller bake.size",
+                        MAX_IMAGE_BYTES >> 20,
+                        MAX_TOTAL_IMAGE_BYTES >> 20
+                    ),
+                });
+            }
+        }
         let base = match name {
             Some(n) => {
                 if n.trim().is_empty() {
@@ -286,7 +319,11 @@ impl Session {
             material: material.as_ref().map(|(mi, _)| self.materials[*mi].name.clone()),
             images: material.map(|m| m.1).unwrap_or_default(),
         });
-        if h.report.skipped > 0 {
+        if h.report.skipped == h.report.strands {
+            res.warnings.push(
+                "no usable strands (all have fewer than 2 points or zero length): the card objects are empty".into(),
+            );
+        } else if h.report.skipped > 0 {
             res.warnings.push(format!(
                 "{} strands skipped (fewer than 2 points or zero length)",
                 h.report.skipped

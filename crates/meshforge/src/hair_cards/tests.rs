@@ -89,10 +89,11 @@ fn shading_frames_and_uvs() {
         for card in &lod.cards {
             let f = card.first_vertex as usize;
             let last = f + 2 * (card.rows as usize - 1);
-            // Bitangent (cross(n, t) * w) runs root to tip; v grows to the tip.
+            // Bitangent (cross(n, t) * w) runs tip to root (toward decreasing
+            // v, glTF / MikkTSpace); v grows to the tip.
             let t = lod.tangents[f];
             let b = cross(lod.normals[f], [t[0] * t[3], t[1] * t[3], t[2] * t[3]]);
-            assert!(dot(b, sub(lod.positions[f + 2], lod.positions[f])) > 0.0);
+            assert!(dot(b, sub(lod.positions[f + 2], lod.positions[f])) < 0.0);
             assert!(lod.uvs[last][1] > lod.uvs[f][1]);
             // Tangent points from the left (u0) vertex to the right (u1) one.
             assert!(
@@ -390,9 +391,16 @@ fn bake_maps() {
             "cell {cell}: {cov} covered px"
         );
     }
-    // Root-tip runs down the cells; flow points mostly root to tip (G > 0.5).
+    // Root-tip runs down the cells; flow points mostly root to tip, which is
+    // against the bitangent (tip to root): G < 0.5. And mostly along the
+    // card, not across (directions in the card's own metric).
     let covered: Vec<usize> = (0..t.alpha.len()).filter(|&i| t.alpha[i] > 32).collect();
-    let down = covered.iter().filter(|&&i| t.flow[i][1] > 128).count();
+    let down = covered.iter().filter(|&&i| t.flow[i][1] < 128).count();
+    let along = covered
+        .iter()
+        .filter(|&&i| (t.flow[i][0] as f32 - 127.5).abs() < (t.flow[i][1] as f32 - 127.5).abs())
+        .count();
+    assert!(along as f32 > 0.7 * covered.len() as f32, "{along} of {} along", covered.len());
     assert!(
         down as f32 > 0.7 * covered.len() as f32,
         "{down} of {}",

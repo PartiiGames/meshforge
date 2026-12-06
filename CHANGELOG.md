@@ -223,6 +223,14 @@ For game code written against rc.1, the short upgrade guide is
   every level (colour map, `alpha_mode` mask at `alpha_cutoff` 0.3, double
   sided, the flow as its anisotropy map), so exported cards carry their
   textures. Keys `size`, `color_variation`, `seed`, `alpha_cutoff`.
+- Tangents (`attr::TANGENT`) follow edits: removed wherever stored normals
+  are dropped and by mirror, turned (with the bitangent sign flipped on a
+  mirror) by the transform modifier and with array copies; glTF export
+  leaves out a tangent layer that is not all unit vectors with w = +-1.
+  Hair cards use the glTF / MikkTSpace bitangent sign (toward decreasing v).
+  The baked flow map measures directions in the card's own width and length
+  and is encoded along tangent / bitangent; bakes run only the cells cards
+  use, and a grid finer than 16 pixels per cell is refused.
 - `KHR_materials_anisotropy` in glTF export and import
   (`io::gltf::Material::{anisotropy_texture, anisotropy_strength,
   anisotropy_rotation}`), and `set_material` `anisotropy_texture`,

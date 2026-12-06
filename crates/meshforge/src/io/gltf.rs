@@ -723,13 +723,20 @@ fn build_document(
             )
         });
         // Tangents (`xyz` along +u, `w` = ±1) only with normals and UVs, as
-        // glTF requires.
+        // glTF requires, and only when every one is a unit vector with w ±1
+        // (an edit that added corners without tangents leaves zeros: the
+        // layer is then left out rather than written wrong).
+        let unit = |t: &[f32; 4]| {
+            let l = t[0] * t[0] + t[1] * t[1] + t[2] * t[2];
+            (0.98..=1.02).contains(&l) && t[3].abs() == 1.0
+        };
         let tangent = find_layer(m, attr::TANGENT)
-            .filter(|s| {
-                matches!(
-                    s,
-                    Src::Corner(AttrData::Vec4(_)) | Src::Vertex(AttrData::Vec4(_))
-                )
+            .filter(|s| match s {
+                Src::Corner(AttrData::Vec4(t)) => {
+                    m.faces().flat_map(|f| m.face_halfedges(f)).all(|h| t.get(h.index()).is_some_and(unit))
+                }
+                Src::Vertex(AttrData::Vec4(t)) => m.vertices().all(|v| t.get(v.index()).is_some_and(unit)),
+                _ => false,
             })
             .filter(|_| normal.is_some() && !uvs.is_empty());
         let mut corner_layers: Vec<&AttrData> = Vec::new();

@@ -246,3 +246,63 @@ fn baked_textures_go_into_gltf() {
     assert_eq!(set.images[an.image].name, "hair_cards_flow");
     assert_eq!(gm.anisotropy_strength, 1.0);
 }
+
+/// Largest |n . t| over the exported TANGENT / NORMAL of the first mesh
+/// (`None` when no TANGENT is written). Reads the GLB's float accessors
+/// directly (tightly packed, as the exporter writes them).
+fn worst_tangent_dot(glb: &[u8]) -> Option<f32> {
+    let jlen = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let doc: Value = serde_json::from_slice(&glb[20..20 + jlen]).unwrap();
+    let bin = &glb[20 + jlen + 8..];
+    let floats = |acc: u64, comps: usize| -> Vec<f32> {
+        let a = &doc["accessors"][acc as usize];
+        let v = &doc["bufferViews"][a["bufferView"].as_u64().unwrap() as usize];
+        let off = v["byteOffset"].as_u64().unwrap_or(0) as usize + a["byteOffset"].as_u64().unwrap_or(0) as usize;
+        let stride = v["byteStride"].as_u64().unwrap_or(4 * comps as u64) as usize;
+        let n = a["count"].as_u64().unwrap() as usize;
+        (0..n)
+            .flat_map(|i| (0..comps).map(move |c| (i, c)))
+            .map(|(i, c)| {
+                let o = off + i * stride + 4 * c;
+                f32::from_le_bytes(bin[o..o + 4].try_into().unwrap())
+            })
+            .collect()
+    };
+    let attrs = &doc["meshes"][0]["primitives"][0]["attributes"];
+    let t = floats(attrs.get("TANGENT")?.as_u64()?, 4);
+    let n = floats(attrs["NORMAL"].as_u64()?, 3);
+    Some(
+        n.chunks(3)
+            .zip(t.chunks(4))
+            .map(|(n, t)| (n[0] * t[0] + n[1] * t[1] + n[2] * t[2]).abs())
+            .fold(0.0, f32::max),
+    )
+}
+
+#[test]
+fn tangents_follow_edits() {
+    let mut s = furry();
+    ok(&mut s, json!({"op":"hair_cards","object":"hair","cards":[60,20]}));
+    let export = |s: &mut Session, o: &str| {
+        let r = ok(s, json!({"op":"export_glb","objects":[o]}));
+        crate::io::base64::decode(r["glb_base64"].as_str().unwrap()).unwrap()
+    };
+    let d = worst_tangent_dot(&export(&mut s, "hair_cards_lod0")).expect("tangents written");
+    assert!(d < 0.05, "fresh cards n.t {d}");
+    // A transform modifier turns the tangents with the normals (and a
+    // mirror flips w).
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"hair_cards_lod0","modifier":{"type":"transform","rotate_deg":[90,0,30],"scale":[-1,2,1]}}),
+    );
+    let d = worst_tangent_dot(&export(&mut s, "hair_cards_lod0")).expect("tangents kept");
+    assert!(d < 0.05, "after the transform modifier n.t {d}");
+    // A destructive transform drops stored normals and their tangents.
+    ok(
+        &mut s,
+        json!({"op":"transform","object":"hair_cards_lod1","target":"object","rotate_deg":[90,0,0]}),
+    );
+    if let Some(d) = worst_tangent_dot(&export(&mut s, "hair_cards_lod1")) {
+        assert!(d < 0.05, "after transform n.t {d}");
+    }
+}

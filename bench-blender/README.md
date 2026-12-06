@@ -269,15 +269,15 @@ Strand `i` of `n`, point `k` of `p`, `t = k / (p - 1)`, in f64:
 
 **Ops.** Blender has no strand-to-card clustering. Its closest built-in
 path is one flat ribbon per strand: a hair Curves object with a geometry
-nodes modifier (Curve to Mesh, Curve Line profile, no caps), evaluated and
-converted with `bpy.data.meshes.new_from_object` (timed). Ours,
+nodes modifier (Curve to Mesh, Curve Line profile, no caps); timed: the
+depsgraph evaluation and reading the mesh from `Object.evaluated_geometry()`
+(Curves objects have no `new_from_object` path). Ours,
 `hair_cards::cards_from_strands`, clusters the strands and builds cards at
 three levels of detail (timed: all three). The outputs differ in kind:
 Blender's mesh has `strands x (points - 1) x 2` triangles; ours has a
 few thousand. Quality is reported, not gated, for this row: triangles per
 level and the silhouette IoU and coverage of each level against the strands
-(4 orthographic views at 512 px, cards opaque: alpha textures come with the
-bake slice). Blender's ribbons match the strand silhouette by construction.
+(4 orthographic views at 512 px, cards opaque). Blender's ribbons match the strand silhouette by construction.
 The row also reports, untimed, our texture bake (`bake_ms`, 1024 x 512)
 and the silhouette of the finest level with the baked alpha applied
 (`textured_lod0`, at cutoff 1/255 and 0.5).

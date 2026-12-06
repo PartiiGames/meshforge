@@ -3634,22 +3634,28 @@ Every card is a strip of quads with `uv0` in one cell of an
 pick a cell by their width-to-length class, so similar cards share a
 texture. Normals face away from the surface (the hair object's surface
 mesh, when it still exists); the mesh also carries a `tangent` corner
-layer (exported as glTF `TANGENT`) along `+u`, so the strand direction is
-the bitangent, which anisotropic hair shaders use for the highlight.
+layer (exported as glTF `TANGENT`) along `+u`, with the bitangent sign in
+the glTF / MikkTSpace convention (bitangent toward decreasing `v`), so the
+bitangent runs along the strand, tip to root: the axis anisotropic hair
+shaders use for the highlight. Edits that recompute normals drop the
+tangents (and the transform modifier turns them with the mesh).
 Render the cards double-sided with an alpha texture.
 
 `bake` (an object; `{}` uses the defaults) bakes that texture from the
 strands: each atlas cell from the strands of up to 6 of its cards, seen
 through each card's own frame. It adds three PNG images, `<name>_color`
 (base colour with per-strand variation, alpha = coverage),
-`<name>_flow` (the strand direction in the card's tangent frame, as a
-`KHR_materials_anisotropy` map) and `<name>_data` (R depth above the card,
+`<name>_flow` (the strand direction in the card's tangent frame, measured
+in the card's own width and length, as a `KHR_materials_anisotropy` map:
+red along the tangent, green along the bitangent; a cell shared by several
+levels holds the finest level's directions) and `<name>_data` (R depth above the card,
 G root-to-tip, B a per-strand id, A coverage: for custom shaders; it stays
 in the session and is not exported, since glTF has no slot for it), and
 one material `<name>` on every level: white base colour times the colour
 map, `alpha_mode` `mask` at `alpha_cutoff` (default 0.3), double sided,
 roughness 0.6, the flow as its anisotropy map. Keys: `size` (atlas pixels,
-default `[1024, 512]`, each side 16..4096, at most 8 Mi pixels),
+default `[1024, 512]`, each side 16..4096, at most 8 Mi pixels, and at
+least 16 pixels per `atlas_grid` cell),
 `color_variation` (default 0.15), `seed`, `alpha_cutoff`. `undo` removes
 the objects and the material; the images stay loaded, like `load_image`'s.
 
