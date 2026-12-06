@@ -300,49 +300,56 @@ pub fn smooth(c: &mut Curves, o: &SmoothOptions) -> Result<(), StrandsError> {
     Ok(())
 }
 
-/// Options of [`straighten`] (Blender's Straighten Hair Curves).
-#[derive(Clone, Debug, PartialEq)]
-pub struct StraightenOptions {
-    /// 0 keeps the shape, 1 makes every strand a straight line from its
-    /// root toward its tip.
-    pub amount: f32,
-    /// Profile along the strand: the blend at arc fraction `t` is
-    /// `amount x t^(2^-shape)`; 0 is even, > 0 straightens more near the
-    /// root, < 0 more near the tip (-5..=5).
-    pub shape: f32,
-    /// Restore segment lengths afterwards (default true).
-    pub preserve_length: bool,
-    /// Strand weights.
-    pub weight: Vec<f32>,
+// ---------------------------------------------------------------------------
+// Shape profile (shared by straighten, clump, frizz)
+// ---------------------------------------------------------------------------
+
+/// Exponent of the shape profile for shape `s` in 0..=0.5, at steps of
+/// 0.025: measured from Blender 5.0.1's hair node groups as a black box
+/// (Straighten Hair Curves on straight test strands, displacement over
+/// distance to the root; every sample fits `t^e` to 1e-3), not taken from
+/// its node trees.
+const SHAPE_EXP: [f32; 21] = [
+    0.0, 0.03212, 0.06530, 0.09962, 0.13516, 0.17201, 0.21027, 0.25006, 0.29149, 0.33471, 0.37989, 0.42720,
+    0.47686, 0.52912, 0.58426, 0.64263, 0.70461, 0.77068, 0.84143, 0.91758, 1.0,
+];
+
+fn shape_exp(s: f32) -> f32 {
+    let x = s.clamp(0.0, 0.5) / 0.025;
+    let i = (x as usize).min(19);
+    let f = x - i as f32;
+    SHAPE_EXP[i] + (SHAPE_EXP[i + 1] - SHAPE_EXP[i]) * f
 }
 
-impl Default for StraightenOptions {
-    fn default() -> Self {
-        StraightenOptions {
-            amount: 1.0,
-            shape: 0.0,
-            preserve_length: true,
-            weight: Vec::new(),
-        }
+/// The influence along a strand of Blender's hair node group "Shape"
+/// input, `t` the arc-length fraction from the root: shape 0 is constant
+/// (1), 0.5 linear (`t`), between them `t^e` (flat near the tip), above 0.5
+/// `1 - (1 - t)^e'` (rising late, 1 only at the tip), and a negative shape
+/// is the same profile reversed (`f(1 - t)`, strongest at the root).
+pub fn shape_profile(t: f32, shape: f32) -> f32 {
+    let (t, s) = if shape < 0.0 { (1.0 - t, -shape) } else { (t, shape) };
+    let t = t.clamp(0.0, 1.0);
+    let s = s.min(1.0);
+    if s == 0.0 {
+        1.0
+    } else if s <= 0.5 {
+        libm::powf(t, shape_exp(s))
+    } else if s < 1.0 {
+        1.0 - libm::powf(1.0 - t, shape_exp(1.0 - s))
+    } else if t >= 1.0 {
+        1.0
+    } else {
+        0.0
     }
 }
 
-/// Blend profile `t^(2^-shape)` (1 everywhere for shape 0).
-fn profile(t: f32, shape: f32) -> f32 {
-    if shape == 0.0 {
-        return 1.0;
-    }
-    profile_exp(t, libm::exp2f(-shape))
-}
+/// [`shape_profile`] sampled at 1025 points, read with linear interpolation.
+struct ShapeLut(Vec<f32>);
 
-/// `t^e` sampled at 1025 points of 0..=1 (`e` = `2^-shape`), read with
-/// linear interpolation: the profile of every point without a `powf`.
-struct ProfileLut(Vec<f32>);
-
-impl ProfileLut {
+impl ShapeLut {
     const N: usize = 1024;
-    fn new(e: f32) -> ProfileLut {
-        ProfileLut((0..=Self::N).map(|k| profile_exp(k as f32 / Self::N as f32, e)).collect())
+    fn new(shape: f32) -> ShapeLut {
+        ShapeLut((0..=Self::N).map(|k| shape_profile(k as f32 / Self::N as f32, shape)).collect())
     }
     #[inline]
     fn at(&self, t: f32) -> f32 {
@@ -369,60 +376,172 @@ fn params_into(p: &[Point3], tp: &mut Vec<f32>, lens: &mut Vec<f32>) -> f32 {
     total
 }
 
-/// `t^e` for `t` in 0..=1 (`e` = `2^-shape`, computed once per op).
-#[inline]
-fn profile_exp(t: f32, e: f32) -> f32 {
-    if e == 1.0 {
-        return t.clamp(0.0, 1.0);
+fn check_shape(shape: f32) -> Result<(), StrandsError> {
+    if !(-1.0..=1.0).contains(&shape) {
+        return Err(StrandsError::Invalid(format!("shape must be in -1..=1, got {shape}")));
     }
-    libm::powf(t.clamp(0.0, 1.0), e)
+    Ok(())
 }
 
-/// Straightens strands toward the line from the root in the root-to-tip
-/// direction (each point toward the root plus that direction times its
-/// arc length).
+// ---------------------------------------------------------------------------
+// Straighten
+// ---------------------------------------------------------------------------
+
+/// Where [`straighten`] pulls points.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StraightenMode {
+    /// As Blender's Straighten Hair Curves (measured, 5.0.1): every point
+    /// moves toward the root by `amount x profile(t)`, then segment lengths
+    /// are restored. With shape 0 and preserved lengths this is a uniform
+    /// scale undone by the restore, so strands do not change; a shape
+    /// pulls the tip part harder and straightens it.
+    #[default]
+    Root,
+    /// Toward the straight line from the root in the root-to-tip
+    /// direction (each point toward the root plus that direction times
+    /// its arc length).
+    Line,
+}
+
+/// Options of [`straighten`] (Blender's Straighten Hair Curves).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StraightenOptions {
+    /// Blend, 0..=1 (Blender also takes negative values, which push away).
+    pub amount: f32,
+    /// Shape profile along the strand, -1..=1 ([`shape_profile`]).
+    pub shape: f32,
+    /// Restore segment lengths afterwards (default true).
+    pub preserve_length: bool,
+    /// Root (Blender's) or line.
+    pub mode: StraightenMode,
+    /// Strand weights.
+    pub weight: Vec<f32>,
+}
+
+impl Default for StraightenOptions {
+    fn default() -> Self {
+        StraightenOptions {
+            amount: 1.0,
+            shape: 0.0,
+            preserve_length: true,
+            mode: StraightenMode::Root,
+            weight: Vec::new(),
+        }
+    }
+}
+
+/// Straightens strands (see [`StraightenMode`]).
 pub fn straighten(c: &mut Curves, o: &StraightenOptions) -> Result<(), StrandsError> {
     check_weights(c, &o.weight)?;
-    if !(0.0..=1.0).contains(&o.amount) || !(-5.0..=5.0).contains(&o.shape) {
-        return Err(StrandsError::Invalid("amount must be in 0..=1, shape in -5..=5".into()));
+    check_shape(o.shape)?;
+    if !(-1.0..=1.0).contains(&o.amount) {
+        return Err(StrandsError::Invalid(format!("amount must be in -1..=1, got {}", o.amount)));
     }
-    each_strand(c, |i, p| {
+    let lut = ShapeLut::new(o.shape);
+    each_strand_with(c, |sc: &mut (Vec<f32>, Vec<f32>), i, p| {
         let a = o.amount * wt(&o.weight, i);
         let n = p.len();
-        let d = normalize(sub(p[n - 1], p[0]));
-        if a == 0.0 || d == [0.0; 3] {
+        if a == 0.0 {
             return;
         }
-        let lens = seg_lengths(p);
-        let tp = arc_params(p);
-        let total: f32 = lens.iter().sum();
+        let (tp, lens) = (&mut sc.0, &mut sc.1);
+        let total = params_into(p, tp, lens);
         let root = p[0];
+        let d = normalize(sub(p[n - 1], root));
+        if o.mode == StraightenMode::Line && d == [0.0; 3] {
+            return;
+        }
         for k in 1..n {
-            let line = add(root, scale(d, tp[k] * total));
-            let b = a * if o.shape == 0.0 { 1.0 } else { profile(tp[k], o.shape) };
-            p[k] = std::array::from_fn(|c_| p[k][c_] + (line[c_] - p[k][c_]) * b);
+            let target = match o.mode {
+                StraightenMode::Root => root,
+                StraightenMode::Line => add(root, scale(d, tp[k] * total)),
+            };
+            let b = a * lut.at(tp[k]);
+            p[k] = std::array::from_fn(|c_| p[k][c_] + (target[c_] - p[k][c_]) * b);
         }
         if o.preserve_length {
-            restore_lengths(p, &lens);
+            restore_lengths(p, lens);
         }
     });
     Ok(())
 }
 
 // ---------------------------------------------------------------------------
-// Clump
+// Guide map, clump
 // ---------------------------------------------------------------------------
+
+/// A guide map like Blender's (guide curves at least `distance` apart,
+/// every strand following the guide with the nearest root): one candidate
+/// per occupied cube of side `distance` (the strand with the smallest
+/// seeded hash, in parallel), then the candidates in hash order become
+/// guides unless one closer than `distance` was taken already. Returns
+/// the guide strand indices and, per strand, its index into them.
+/// Deterministic (total orders on hash and index).
+pub fn guide_map(c: &Curves, distance: f32, seed: u32) -> Result<(Vec<u32>, Vec<u32>), StrandsError> {
+    if !(distance.is_finite() && distance > 0.0) {
+        return Err(StrandsError::Invalid(format!("guide distance must be > 0, got {distance}")));
+    }
+    let n = c.len();
+    let roots: Vec<Point3> = (0..n).map(|i| c.strand(i)[0]).collect();
+    let cell = |p: Point3| p.map(|x| (x / distance).floor() as i64);
+    let mut keyed: Vec<([i64; 3], u64, u32)> =
+        crate::ops::util::collect(n, |i| (cell(roots[i]), super::hash3(seed, i as u64, 61), i as u32));
+    #[cfg(feature = "rayon")]
+    {
+        use rayon::prelude::*;
+        keyed.par_sort_unstable();
+    }
+    #[cfg(not(feature = "rayon"))]
+    keyed.sort_unstable();
+    let mut cands: Vec<(u64, u32)> = Vec::new();
+    for (k, e) in keyed.iter().enumerate() {
+        if k == 0 || keyed[k - 1].0 != e.0 {
+            cands.push((e.1, e.2));
+        }
+    }
+    cands.sort_unstable();
+    let r2 = distance * distance;
+    let mut grid: std::collections::HashMap<[i64; 3], Vec<Point3>, crate::hash::FxBuild> = Default::default();
+    let mut guides = Vec::new();
+    for &(_, i) in &cands {
+        let p = roots[i as usize];
+        let k = cell(p);
+        let mut near = false;
+        'o: for dx in -1i64..=1 {
+            for dy in -1i64..=1 {
+                for dz in -1i64..=1 {
+                    let key = [k[0].wrapping_add(dx), k[1].wrapping_add(dy), k[2].wrapping_add(dz)];
+                    if grid.get(&key).is_some_and(|v| v.iter().any(|&q| dist2(p, q) < r2)) {
+                        near = true;
+                        break 'o;
+                    }
+                }
+            }
+        }
+        if !near {
+            grid.entry(k).or_default().push(p);
+            guides.push(i);
+        }
+    }
+    let groots: Vec<Point3> = guides.iter().map(|&i| roots[i as usize]).collect();
+    Ok((guides, super::nearest_indices(&groots, &roots)))
+}
+
+/// [`guide_map`] under its earlier name.
+pub fn clump_centres(c: &Curves, distance: f32, seed: u32) -> Result<(Vec<u32>, Vec<u32>), StrandsError> {
+    guide_map(c, distance, seed)
+}
 
 /// Options of [`clump`] (Blender's Clump Hair Curves).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClumpOptions {
-    /// How far strands pull onto their clump centre at the tip, 0..=1.
+    /// Pull, 0..=1 (1: onto the centre where the profile is 1).
     pub factor: f32,
-    /// Profile: the pull at arc fraction `t` is `factor x t^(2^-shape)`
-    /// (-5..=5; 0.5 by default: strands meet near the tip).
+    /// Shape profile, -1..=1 ([`shape_profile`]; Blender's default 0.5 is
+    /// linear from the root).
     pub shape: f32,
-    /// Spread kept at the tip, in units: tips stay up to this far from the
-    /// centre (each strand its own seeded direction).
+    /// Spread kept at the tip, in units (each strand its own seeded
+    /// direction).
     pub tip_spread: f32,
     /// Seed of the tip spread.
     pub seed: u32,
@@ -445,23 +564,24 @@ impl Default for ClumpOptions {
     }
 }
 
-/// Pulls each strand toward its clump centre: the centre strand
-/// `centres.strand(guide[i])`, resampled to the strand's arc length (so a
-/// short child follows the first part of a long guide). `guide[i]` is the
-/// centre index of strand `i` (e.g. [`Curves::guide_index`] of children).
+/// Pulls each strand toward its clump centre `centres.strand(guide[i])`,
+/// point by point at the same arc fraction (as Blender's Clump Hair Curves,
+/// measured: a strand of another length takes the centre's length where
+/// the pull is full).
 pub fn clump(c: &mut Curves, centres: &Curves, guide: &[u32], o: &ClumpOptions) -> Result<(), StrandsError> {
     check_weights(c, &o.weight)?;
+    check_shape(o.shape)?;
     if guide.len() != c.len() {
         return Err(StrandsError::Invalid("clump needs one centre index per strand".into()));
     }
     if guide.iter().any(|&g| g as usize >= centres.len()) {
         return Err(StrandsError::Invalid("a centre index is out of range".into()));
     }
-    if !(0.0..=1.0).contains(&o.factor) || !(-5.0..=5.0).contains(&o.shape) {
-        return Err(StrandsError::Invalid("factor must be in 0..=1, shape in -5..=5".into()));
+    if !(0.0..=1.0).contains(&o.factor) {
+        return Err(StrandsError::Invalid("factor must be in 0..=1".into()));
     }
     let spread = finite("tip_spread", o.tip_spread)?.max(0.0);
-    let lut = ProfileLut::new(libm::exp2f(-o.shape));
+    let lut = ShapeLut::new(o.shape);
     each_strand_with(c, |sc: &mut (Vec<f32>, Vec<f32>), i, p| {
         let f = o.factor * wt(&o.weight, i);
         if f == 0.0 {
@@ -469,8 +589,7 @@ pub fn clump(c: &mut Curves, centres: &Curves, guide: &[u32], o: &ClumpOptions) 
         }
         let g = centres.strand(guide[i] as usize);
         let (tp, lens) = (&mut sc.0, &mut sc.1);
-        let total = params_into(p, tp, lens);
-        // Seeded spread direction perpendicular to the guide's tip segment.
+        params_into(p, tp, lens);
         let off = if spread > 0.0 {
             let gd = normalize(sub(g[g.len() - 1], g[g.len() - 2]));
             let r: Vec3 = [
@@ -483,12 +602,12 @@ pub fn clump(c: &mut Curves, centres: &Curves, guide: &[u32], o: &ClumpOptions) 
         } else {
             [0.0; 3]
         };
-        // Walk the centre strand once (arc lengths only grow along p).
+        // Walk the centre strand once (fractions only grow along p).
         let glen = polyline_length(g);
         let (mut seg, mut acc) = (0usize, 0.0f32);
         let mut seg_len = dist2(g[0], g[1]).sqrt();
         for k in 1..p.len() {
-            let s = (tp[k] * total).min(glen);
+            let s = (tp[k] * glen).min(glen);
             while seg + 2 < g.len() && acc + seg_len < s {
                 acc += seg_len;
                 seg += 1;
@@ -507,58 +626,18 @@ pub fn clump(c: &mut Curves, centres: &Curves, guide: &[u32], o: &ClumpOptions) 
     Ok(())
 }
 
-/// Clump centres picked from the strands themselves (Blender's guide map
-/// by distance): the roots are binned into cubes of side `distance`, and in
-/// each occupied cube the strand with the smallest seeded hash becomes a
-/// centre (so about one centre per `distance`); every strand then follows
-/// the centre with the nearest root. Returns the centre strand indices
-/// (in cube order) and, per strand, its index into them. Parallel and
-/// deterministic (a total order on cube, hash and index).
-pub fn clump_centres(c: &Curves, distance: f32, seed: u32) -> Result<(Vec<u32>, Vec<u32>), StrandsError> {
-    if !(distance.is_finite() && distance > 0.0) {
-        return Err(StrandsError::Invalid(format!("guide distance must be > 0, got {distance}")));
-    }
-    let n = c.len();
-    let roots: Vec<Point3> = (0..n).map(|i| c.strand(i)[0]).collect();
-    let mut keyed: Vec<([i64; 3], u64, u32)> = crate::ops::util::collect(n, |i| {
-        (
-            roots[i].map(|x| (x / distance).floor() as i64),
-            super::hash3(seed, i as u64, 61),
-            i as u32,
-        )
-    });
-    #[cfg(feature = "rayon")]
-    {
-        use rayon::prelude::*;
-        keyed.par_sort_unstable();
-    }
-    #[cfg(not(feature = "rayon"))]
-    keyed.sort_unstable();
-    let mut centres = Vec::new();
-    for (k, e) in keyed.iter().enumerate() {
-        if k == 0 || keyed[k - 1].0 != e.0 {
-            centres.push(e.2);
-        }
-    }
-    let croots: Vec<Point3> = centres.iter().map(|&i| roots[i as usize]).collect();
-    Ok((centres, super::nearest_indices(&croots, &roots)))
-}
-
 // ---------------------------------------------------------------------------
-// Frizz / curl
+// Frizz
 // ---------------------------------------------------------------------------
 
 /// Options of [`frizz`] (Blender's Frizz Hair Curves).
 #[derive(Clone, Debug, PartialEq)]
 pub struct FrizzOptions {
-    /// Largest offset at the tip, in units (each point's random offset is
-    /// uniform in a ball of this radius times the profile).
+    /// Size of the random offsets (Blender's Distance).
     pub distance: f32,
-    /// Profile along the strand (as [`StraightenOptions::shape`]; default
-    /// 0.5: mostly near the tip).
+    /// Shape profile, -1..=1 ([`shape_profile`]; Blender's default 0.5).
     pub shape: f32,
-    /// Accumulate the offsets along the strand (a wandering strand)
-    /// instead of displacing each point on its own.
+    /// Accumulate the offsets along the strand (wandering strands).
     pub cumulative: bool,
     /// Seed.
     pub seed: u32,
@@ -581,28 +660,27 @@ impl Default for FrizzOptions {
     }
 }
 
-/// A seeded random point uniform in the unit ball (rejection from the cube;
-/// one hash per try gives three 21-bit coordinates).
-fn rand_in_ball(seed: u32, i: u64, stream: u32) -> Vec3 {
-    for t in 0..16u32 {
-        let h = super::hash3(seed, i, stream + 100 * t);
-        let u = |s: u32| ((h >> s) & 0x1F_FFFF) as f32 * (2.0 / 0x1F_FFFF as f32) - 1.0;
-        let v = [u(0), u(21), u(42)];
-        if dot(v, v) <= 1.0 {
-            return v;
-        }
-    }
-    [0.0; 3]
+/// Uniform in the cube [-1, 1]^3 from one hash (three 21-bit coordinates).
+#[inline]
+fn rand_cube(seed: u32, i: u64, stream: u32) -> Vec3 {
+    let h = super::hash3(seed, i, stream);
+    let u = |s: u32| ((h >> s) & 0x1F_FFFF) as f32 * (2.0 / 0x1F_FFFF as f32) - 1.0;
+    [u(0), u(21), u(42)]
 }
 
-/// Random per-point offsets growing toward the tip.
+/// Random offsets along each strand, matching the statistics measured on
+/// Blender 5.0.1's Frizz Hair Curves (a black box): every point's random
+/// vector `r_k = 1.23 (u_k + 0.6 u_(k-1))` (u uniform in a cube; mean
+/// length about 1.32, neighbour correlation about 0.44, independent per
+/// strand and per point index). Not cumulative: point k moves by
+/// `distance x profile(t) x r_k`. Cumulative: it moves by `profile(t_k)`
+/// times the running sum of `distance / 2 x r_j` (so, as in Blender, the
+/// tip wanders further on strands with more points). The root never moves.
 pub fn frizz(c: &mut Curves, o: &FrizzOptions) -> Result<(), StrandsError> {
     check_weights(c, &o.weight)?;
+    check_shape(o.shape)?;
     let dist = finite("distance", o.distance)?;
-    if !(-5.0..=5.0).contains(&o.shape) {
-        return Err(StrandsError::Invalid("shape must be in -5..=5".into()));
-    }
-    let lut = ProfileLut::new(libm::exp2f(-o.shape));
+    let lut = ShapeLut::new(o.shape);
     each_strand_with(c, |sc: &mut (Vec<f32>, Vec<f32>), i, p| {
         let w = wt(&o.weight, i) * dist;
         if w == 0.0 {
@@ -610,18 +688,19 @@ pub fn frizz(c: &mut Curves, o: &FrizzOptions) -> Result<(), StrandsError> {
         }
         let (tp, lens) = (&mut sc.0, &mut sc.1);
         params_into(p, tp, lens);
-        let n = p.len();
-        let key = (i as u64) << 12;
+        let key = (i as u64) << 16;
+        let mut prev = rand_cube(o.seed, key, 31);
         let mut acc = [0.0f32; 3];
-        for k in 1..n {
-            let r = rand_in_ball(o.seed, key | k as u64, 31);
-            let amt = w * lut.at(tp[k]);
+        for k in 1..p.len() {
+            let u = rand_cube(o.seed, key | k as u64, 31);
+            let r: Vec3 = std::array::from_fn(|a| 1.229 * (u[a] + 0.6 * prev[a]));
+            prev = u;
+            let prof = lut.at(tp[k]);
             let off = if o.cumulative {
-                // Scaled so the expected tip offset is about `distance`.
-                acc = add(acc, scale(r, 1.0 / ((n - 1) as f32).sqrt()));
-                scale(acc, amt)
+                acc = add(acc, scale(r, 0.5 * w));
+                scale(acc, prof)
             } else {
-                scale(r, amt)
+                scale(r, w * prof)
             };
             p[k] = add(p[k], off);
         }
@@ -632,22 +711,48 @@ pub fn frizz(c: &mut Curves, o: &FrizzOptions) -> Result<(), StrandsError> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Curl
+// ---------------------------------------------------------------------------
+
+/// Radius ramp of the curl start region, measured on Blender 5.0.1's Curl
+/// Hair Curves (radius over the full radius at fractions 0, 0.05 .. 1 of
+/// the start region).
+const CURL_RAMP: [f32; 21] = [
+    0.0, 0.0341, 0.0926, 0.1633, 0.2408, 0.3219, 0.4039, 0.4850, 0.5635, 0.6379, 0.7072, 0.7702, 0.8262,
+    0.8746, 0.9149, 0.9468, 0.9706, 0.9866, 0.9957, 0.9994, 1.0,
+];
+
+fn curl_ramp(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0) * 20.0;
+    let i = (x as usize).min(19);
+    CURL_RAMP[i] + (CURL_RAMP[i + 1] - CURL_RAMP[i]) * (x - i as f32)
+}
+
 /// Options of [`curl`] (Blender's Curl Hair Curves).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CurlOptions {
     /// Helix radius, in units.
     pub radius: f32,
-    /// Turns per unit of strand length.
+    /// Blender's Frequency: the helix turns `3 x frequency` times per unit
+    /// of strand length (measured on 5.0.1).
     pub frequency: f32,
-    /// Arc fraction where the curl starts (0..=1); it fades in over the next
-    /// tenth of the strand.
+    /// Arc fraction where the curl reaches its full radius (0..=1); the
+    /// radius ramps up from the root over that part.
     pub start: f32,
-    /// Random phase per strand, 0..=1 of a turn.
-    pub random_phase: f32,
-    /// Seed of the phase.
+    /// Overall strength, 0..=1 (radius and the pull onto the guide).
+    pub factor: f32,
+    /// Radius multipliers at the start and the end of the strand.
+    pub factor_start: f32,
+    /// See `factor_start`.
+    pub factor_end: f32,
+    /// Points inserted in every segment before curling (Blender's
+    /// Subdivision, default 1).
+    pub subdivision: u32,
+    /// Random phase per guide, as a fraction of a turn (0..=1).
+    pub random_offset: f32,
+    /// Seed.
     pub seed: u32,
-    /// Restore segment lengths afterwards.
-    pub preserve_length: bool,
     /// Strand weights.
     pub weight: Vec<f32>,
 }
@@ -655,67 +760,146 @@ pub struct CurlOptions {
 impl Default for CurlOptions {
     fn default() -> Self {
         CurlOptions {
-            radius: 0.01,
-            frequency: 20.0,
+            radius: 0.1,
+            frequency: 1.0,
             start: 0.1,
-            random_phase: 1.0,
+            factor: 1.0,
+            factor_start: 1.0,
+            factor_end: 1.0,
+            subdivision: 1,
+            random_offset: 0.25,
             seed: 0,
-            preserve_length: false,
             weight: Vec::new(),
         }
     }
 }
 
-/// Coils strands around their own centre line (a helix around the
-/// root-to-tip direction, frame from rotation-minimising transport along
-/// the strand).
-pub fn curl(c: &mut Curves, o: &CurlOptions) -> Result<(), StrandsError> {
+/// `c` with `n` points inserted evenly in every segment (attributes kept).
+pub fn subdivide(c: &Curves, n: u32) -> Curves {
+    if n == 0 {
+        return c.clone();
+    }
+    let mut out = c.clone();
+    out.positions.clear();
+    out.offsets.clear();
+    out.offsets.push(0);
+    for i in 0..c.len() {
+        let p = c.strand(i);
+        for w in p.windows(2) {
+            for k in 0..=n {
+                let t = k as f32 / (n + 1) as f32;
+                out.positions.push(std::array::from_fn(|a| w[0][a] + (w[1][a] - w[0][a]) * t));
+            }
+        }
+        out.positions.push(p[p.len() - 1]);
+        out.offsets.push(out.positions.len() as u32);
+    }
+    out
+}
+
+/// Coils strands as Blender's Curl Hair Curves does (measured on 5.0.1, a
+/// black box): strands are subdivided, then every strand becomes a helix
+/// of `radius` around its guide's line (`guides[guide_of[i]]`), sampled
+/// at the strand's own arc length (clamped to the guide's length), with a
+/// random phase per strand (`random_offset` of a turn); over the start
+/// region it moves from its own line onto the guide's and the radius ramps
+/// up. A strand that is its own guide coils around its own line. Returns
+/// the curled set (more points when `subdivision > 0`).
+pub fn curl(c: &Curves, guide_of: &[u32], guides: &[u32], o: &CurlOptions) -> Result<Curves, StrandsError> {
     check_weights(c, &o.weight)?;
     let radius = finite("radius", o.radius)?;
     let freq = finite("frequency", o.frequency)?;
-    if !(0.0..=1.0).contains(&o.start) || !(0.0..=1.0).contains(&o.random_phase) {
-        return Err(StrandsError::Invalid("start and random_phase must be in 0..=1".into()));
+    for (n, v) in [("start", o.start), ("factor", o.factor), ("random_offset", o.random_offset)] {
+        if !(0.0..=1.0).contains(&v) {
+            return Err(StrandsError::Invalid(format!("{n} must be in 0..=1, got {v}")));
+        }
     }
-    if freq.abs() > 1e6 {
-        return Err(StrandsError::Invalid("frequency must be within ±1e6".into()));
+    finite("factor_start", o.factor_start)?;
+    finite("factor_end", o.factor_end)?;
+    if freq.abs() > 1e6 || radius < 0.0 {
+        return Err(StrandsError::Invalid("frequency must be within ±1e6 and radius >= 0".into()));
     }
-    each_strand(c, |i, p| {
+    if o.subdivision > 64 {
+        return Err(StrandsError::Invalid("subdivision must be in 0..=64".into()));
+    }
+    if guide_of.len() != c.len() || guide_of.iter().any(|&g| g as usize >= guides.len()) || guides.iter().any(|&g| g as usize >= c.len()) {
+        return Err(StrandsError::Invalid("curl needs a guide per strand".into()));
+    }
+    let src = subdivide(c, o.subdivision);
+    // Per guide: its (subdivided) line, arc length at every point and a
+    // rotation-minimising frame (normal, binormal) at every point.
+    struct GuideLine {
+        pts: Vec<Point3>,
+        arc: Vec<f32>,
+        nrm: Vec<Vec3>,
+        bin: Vec<Vec3>,
+    }
+    let lines: Vec<GuideLine> = crate::ops::util::collect(guides.len(), |gi| {
+        let g = src.strand(guides[gi] as usize);
+        let n = g.len();
+        let mut arc = Vec::with_capacity(n);
+        let mut nrm = Vec::with_capacity(n);
+        let mut bin = Vec::with_capacity(n);
+        let t0 = normalize(sub(g[1], g[0]));
+        let pick = if t0[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+        let mut nv = normalize(cross(t0, pick));
+        let mut tan = t0;
+        let mut s = 0.0f32;
+        for k in 0..n {
+            if k > 0 {
+                s += dist2(g[k - 1], g[k]).sqrt();
+                let tk = normalize(sub(g[k], g[k - 1]));
+                if tk != [0.0; 3] {
+                    nv = normalize(super::rotate_between(tan, tk, nv));
+                    tan = tk;
+                }
+            }
+            arc.push(s);
+            nrm.push(nv);
+            bin.push(cross(tan, nv));
+        }
+        GuideLine { pts: g.to_vec(), arc, nrm, bin }
+    });
+    let rate = -6.0 * std::f32::consts::PI * freq;
+    let start = o.start;
+    let mut out = src;
+    // Every strand coils around its guide's line, sampled at the strand's
+    // own arc length (clamped to the guide's length, as measured), with
+    // its own random phase; it moves onto that line over the start region.
+    each_strand_with(&mut out, |sc: &mut (Vec<f32>, Vec<f32>), i, p| {
         let w = wt(&o.weight, i);
-        if w == 0.0 || radius == 0.0 {
+        if w == 0.0 {
             return;
         }
-        let n = p.len();
-        let lens = seg_lengths(p);
-        let tp = arc_params(p);
-        let total: f32 = lens.iter().sum();
-        let src: Vec<Point3> = p.to_vec();
-        // Initial normal: perpendicular to the first segment.
-        let t0 = normalize(sub(src[1], src[0]));
-        let pick = if t0[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
-        let mut nrm = normalize(cross(t0, pick));
-        let mut tan = t0;
-        let phase0 = o.random_phase * rand01(o.seed, i as u64, 41) * std::f32::consts::TAU;
-        for k in 1..n {
-            let tk = normalize(sub(src[k], src[k - 1]));
-            if tk != [0.0; 3] {
-                nrm = normalize(super::rotate_between(tan, tk, nrm));
-                tan = tk;
+        let gl = &lines[guide_of[i] as usize];
+        let (tp, lens) = (&mut sc.0, &mut sc.1);
+        let total = params_into(p, tp, lens);
+        let glen = *gl.arc.last().unwrap_or(&0.0);
+        let phase = std::f32::consts::TAU * o.random_offset * (rand01(o.seed, i as u64, 41) - 0.5);
+        let mut seg = 0usize;
+        let mut s = 0.0f32;
+        for k in 1..p.len() {
+            s += lens[k - 1];
+            let sg = s.min(glen);
+            while seg + 2 < gl.pts.len() && gl.arc[seg + 1] < sg {
+                seg += 1;
             }
-            let bin = cross(tan, nrm);
-            let fade = ((tp[k] - o.start) / 0.1).clamp(0.0, 1.0);
-            if fade == 0.0 {
-                continue;
-            }
-            let ang = phase0 + std::f32::consts::TAU * freq * (tp[k] - o.start).max(0.0) * total;
-            let (s, co) = (libm::sinf(ang), libm::cosf(ang));
-            let r = radius * w * fade;
-            p[k] = add(src[k], add(scale(nrm, r * co), scale(bin, r * s)));
-        }
-        if o.preserve_length {
-            restore_lengths(p, &lens);
+            let (a0, a1) = (gl.arc[seg], gl.arc[seg + 1]);
+            let f = if a1 > a0 { ((sg - a0) / (a1 - a0)).clamp(0.0, 1.0) } else { 0.0 };
+            let axis: Point3 = std::array::from_fn(|c| gl.pts[seg][c] + (gl.pts[seg + 1][c] - gl.pts[seg][c]) * f);
+            let nv = normalize(std::array::from_fn(|c| gl.nrm[seg][c] + (gl.nrm[seg + 1][c] - gl.nrm[seg][c]) * f));
+            let bv = normalize(std::array::from_fn(|c| gl.bin[seg][c] + (gl.bin[seg + 1][c] - gl.bin[seg][c]) * f));
+            let t = if total > 0.0 { tp[k] } else { 1.0 };
+            let ramp = if start > 0.0 { curl_ramp(t / start) } else { 1.0 };
+            let r = radius * o.factor * ramp * (o.factor_start + (o.factor_end - o.factor_start) * t);
+            let ang = phase + rate * sg;
+            let (sn, cs) = (libm::sinf(ang), libm::cosf(ang));
+            let blend = w * o.factor * ramp;
+            let q = p[k];
+            p[k] = std::array::from_fn(|c| q[c] + (axis[c] - q[c]) * blend + w * r * (cs * nv[c] + sn * bv[c]));
         }
     });
-    Ok(())
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------
@@ -767,8 +951,8 @@ pub fn comb(c: &mut Curves, o: &CombOptions) -> Result<(), StrandsError> {
     if !o.normal.is_empty() && o.normal.len() != n {
         return Err(StrandsError::Invalid("normal: empty or one per strand".into()));
     }
-    if !(0.0..=1.0).contains(&o.amount) || !(0.0..=1.0).contains(&o.lift) || !(-5.0..=5.0).contains(&o.shape) {
-        return Err(StrandsError::Invalid("amount and lift must be in 0..=1, shape in -5..=5".into()));
+    if !(0.0..=1.0).contains(&o.amount) || !(0.0..=1.0).contains(&o.lift) || !(-1.0..=1.0).contains(&o.shape) {
+        return Err(StrandsError::Invalid("amount and lift must be in 0..=1, shape in -1..=1".into()));
     }
     if o.direction.iter().flatten().any(|x| !x.is_finite()) {
         return Err(StrandsError::Invalid("direction must be finite".into()));
@@ -797,7 +981,7 @@ pub fn comb(c: &mut Curves, o: &CombOptions) -> Result<(), StrandsError> {
         let src: Vec<Point3> = p.to_vec();
         for k in 1..p.len() {
             let sd = normalize(sub(src[k], src[k - 1]));
-            let b = a * profile(tp[k], o.shape);
+            let b = a * shape_profile(tp[k], o.shape);
             let dir = normalize(add(scale(sd, 1.0 - b), scale(want, b)));
             let dir = if dir == [0.0; 3] { want } else { dir };
             prev = add(prev, scale(dir, lens[k - 1]));

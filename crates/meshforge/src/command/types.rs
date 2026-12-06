@@ -1339,15 +1339,18 @@ pub enum Command {
     HairStraighten {
         /// The hair object.
         object: String,
-        /// 0..=1 (default 1).
+        /// -1..=1 (default 1).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         amount: Option<f32>,
-        /// Profile -5..=5 (default 0).
+        /// Shape profile -1..=1 (default 0).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shape: Option<f32>,
         /// Keep segment lengths (default true).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         preserve_length: Option<bool>,
+        /// `root` (default, as Blender) or `line`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<StraightenArg>,
         /// Only strands rooted on these faces of the surface.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         faces: Option<Vec<u32>>,
@@ -1442,21 +1445,34 @@ pub enum Command {
         /// Helix radius (default 0.01).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         radius: Option<f32>,
-        /// Turns per unit length (default 20).
+        /// Blender's Frequency: 3 x frequency turns per unit length (default 10).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         frequency: Option<f32>,
-        /// Arc fraction where curling starts 0..=1 (default 0.1).
+        /// Arc fraction where the curl reaches full radius 0..=1 (default 0.1).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         start: Option<f32>,
-        /// Random phase per strand 0..=1 of a turn (default 1).
+        /// Strength 0..=1 (default 1).
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        random_phase: Option<f32>,
+        factor: Option<f32>,
+        /// Radius multiplier at the root end (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        factor_start: Option<f32>,
+        /// Radius multiplier at the tip end (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        factor_end: Option<f32>,
+        /// Points inserted per segment first (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subdivision: Option<u32>,
+        /// Guides at least this far apart; strands take their guide's curl
+        /// (default: every strand curls around its own line).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guide_distance: Option<f32>,
+        /// Random phase per guide, fraction of a turn 0..=1 (default 0.25).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        random_offset: Option<f32>,
         /// Seed (default 0).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seed: Option<u32>,
-        /// Keep segment lengths (default false).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        preserve_length: Option<bool>,
         /// Only strands rooted on these faces of the surface.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         faces: Option<Vec<u32>>,
@@ -3236,6 +3252,16 @@ pub struct Stats {
     /// object is a `LINES` primitive).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line_segments: Option<usize>,
+}
+
+/// `hair_straighten` mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StraightenArg {
+    /// Toward the root, then lengths restored (Blender's Straighten Hair Curves).
+    Root,
+    /// Toward the root-to-tip line.
+    Line,
 }
 
 /// `hair_stroke` brush.

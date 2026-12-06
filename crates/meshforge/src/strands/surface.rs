@@ -309,7 +309,7 @@ impl Surface {
             'outer: for dx in -1..=1 {
                 for dy in -1..=1 {
                     for dz in -1..=1 {
-                        if let Some(v) = grid.get(&[c[0] + dx, c[1] + dy, c[2] + dz]) {
+                        if let Some(v) = grid.get(&[c[0].wrapping_add(dx), c[1].wrapping_add(dy), c[2].wrapping_add(dz)]) {
                             if v.iter().any(|&q| dist2(p, q) < r2) {
                                 near = true;
                                 break 'outer;

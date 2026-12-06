@@ -2174,16 +2174,21 @@ target extends the tip; the new length is exact.
 {"op":"hair_trim","object":"hair","length":0.05,"random":0.3}
 ```
 
-`hair_smooth` (`iterations`, `weight`, `amount`, `lock_tips`) and
-`hair_straighten` (`amount`, `shape`) relax kinks and straighten toward
-the root-to-tip line; both keep lengths by default.
+`hair_smooth` (`iterations`, `weight`, `amount`, `lock_tips`) relaxes
+kinks. `hair_straighten` matches Blender's Straighten Hair Curves as
+measured on 5.0.1: every point moves toward the root by `amount` times
+the `shape` profile, then segment lengths are restored, so with shape 0
+nothing changes and a shape straightens the tip part harder; `"mode":
+"line"` pulls toward the straight root-to-tip line instead. `shape`
+everywhere follows Blender's hair node groups: 0 acts evenly, 0.5 grows
+linearly from the root, 1 only at the tip, negative values reverse it.
 
 ```json
 {"op":"hair_smooth","object":"hair","iterations":20}
 ```
 
 ```json
-{"op":"hair_straighten","object":"hair","amount":0.5}
+{"op":"hair_straighten","object":"hair","amount":0.5,"shape":0.5}
 ```
 
 `hair_clump` pulls strands onto clump centres, more toward the tip
@@ -2196,16 +2201,24 @@ per occupied cube of side `guide_distance` (seeded).
 {"op":"hair_clump","object":"hair","factor":0.8,"tip_spread":0.002}
 ```
 
-`hair_frizz` (`distance` at the tip, `shape`, `cumulative`, `seed`) and
-`hair_curl` (`radius`, `frequency` in turns per unit length, `start`,
-`random_phase`) add frizz and coils.
+`hair_frizz` (`distance`, `shape`, `cumulative`, `seed`) adds random
+offsets matched to the statistics of Blender's Frizz Hair Curves
+(cumulative offsets add up point by point, so, as in Blender, strands
+with more points wander further). `hair_curl` matches Blender's Curl
+Hair Curves as measured: strands are subdivided (`subdivision`, default
+1), then each coils around its own line, or with `guide_distance` around
+its guide's line (strands sharing a guide share its coil, sampled at
+their own arc length), with `radius`, `frequency` (Blender's: 3 x
+frequency turns per unit length), the radius ramping up over `start`,
+`factor`, `factor_start` / `factor_end`, and a seeded phase per strand
+(`random_offset`).
 
 ```json
 {"op":"hair_frizz","object":"hair","distance":0.004,"seed":2}
 ```
 
 ```json
-{"op":"hair_curl","object":"hair","radius":0.006,"frequency":40,"preserve_length":true}
+{"op":"hair_curl","object":"hair","radius":0.006,"frequency":10,"subdivision":1}
 ```
 
 `hair_comb` lays strands along `direction` (default down, `[0,-1,0]`),

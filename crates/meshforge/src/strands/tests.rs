@@ -470,7 +470,7 @@ mod groom_tests {
     fn straighten_full_gives_lines() {
         let mut c = wavy(10, 16);
         let l0: Vec<f32> = (0..10).map(|i| c.strand_length(i)).collect();
-        straighten(&mut c, &StraightenOptions::default()).unwrap();
+        straighten(&mut c, &StraightenOptions { mode: StraightenMode::Line, ..Default::default() }).unwrap();
         for i in 0..10 {
             let p = c.strand(i);
             let d = normalize(sub(p[15], p[0]));
@@ -515,15 +515,69 @@ mod groom_tests {
         for i in 0..30 {
             assert_eq!(a.strand(i)[0], base.strand(i)[0]);
         }
-        let mut c = base.clone();
-        curl(&mut c, &CurlOptions { radius: 0.02, preserve_length: true, ..Default::default() }).unwrap();
+        // Curl, every strand its own guide: a helix of the given radius
+        // around each strand's line, roots kept, points doubled.
+        let ids: Vec<u32> = (0..30).collect();
+        let c = curl(&base, &ids, &ids, &CurlOptions { radius: 0.004, frequency: 5.0, subdivision: 1, ..Default::default() }).unwrap();
+        c.validate().unwrap();
+        assert_eq!(c.uniform_points(), Some(19));
         for i in 0..30 {
             assert_eq!(c.strand(i)[0], base.strand(i)[0]);
-            for (x, y) in seg_lens(&c, i).iter().zip(seg_lens(&base, i)) {
-                assert!((x - y).abs() < 1e-5);
+            assert!(c.strand_length(i) > base.strand_length(i));
+        }
+        assert!(curl(&base, &ids, &ids, &CurlOptions { radius: f32::NAN, ..Default::default() }).is_err());
+        // Two strands sharing a guide end up on the same coil past the start.
+        let g = guide_map(&base, 1.0, 0).unwrap();
+        assert_eq!(g.0.len(), 1);
+        let one = curl(&base, &g.1, &g.0, &CurlOptions { radius: 0.004, subdivision: 0, start: 0.2, ..Default::default() }).unwrap();
+        // Past the start, every strand lies on the guide's coil cylinder.
+        let gl = base.strand(g.0[0] as usize);
+        for i in [3usize, 17] {
+            for &q in &one.strand(i)[4..] {
+                let d = gl
+                    .windows(2)
+                    .map(|w| {
+                        let e = sub(w[1], w[0]);
+                        let t = (dot(sub(q, w[0]), e) / dot(e, e)).clamp(0.0, 1.0);
+                        length(sub(q, add(w[0], scale(e, t))))
+                    })
+                    .fold(f32::MAX, f32::min);
+                assert!((d - 0.004).abs() < 1.5e-3, "strand {i}: {d}");
             }
         }
-        assert!(curl(&mut c, &CurlOptions { radius: f32::NAN, ..Default::default() }).is_err());
+    }
+
+    #[test]
+    fn shape_profile_matches_blender_landmarks() {
+        assert_eq!(shape_profile(0.3, 0.0), 1.0);
+        assert!((shape_profile(0.3, 0.5) - 0.3).abs() < 1e-6);
+        assert!((shape_profile(0.3, -0.5) - 0.7).abs() < 1e-6);
+        // 0.25 -> t^0.38 (measured); 0.75 is its mirror.
+        assert!((shape_profile(0.45, 0.25) - 0.738).abs() < 2e-3);
+        assert!((shape_profile(0.95, 0.75) - 0.680).abs() < 2e-3);
+        assert_eq!(shape_profile(0.5, 1.0), 0.0);
+        assert_eq!(shape_profile(1.0, 1.0), 1.0);
+    }
+
+    #[test]
+    fn straighten_root_mode_is_blenders() {
+        // Shape 0 with preserved lengths: unchanged (as Blender 5.0.1).
+        let base = wavy(10, 16);
+        let mut c = base.clone();
+        straighten(&mut c, &StraightenOptions { amount: 0.5, ..Default::default() }).unwrap();
+        for i in 0..10 {
+            for (a, b) in c.strand(i).iter().zip(base.strand(i)) {
+                assert!(length(sub(*a, *b)) < 1e-5);
+            }
+        }
+        // Without preserving lengths, every point moves halfway to the root.
+        let mut d = base.clone();
+        straighten(&mut d, &StraightenOptions { amount: 0.5, preserve_length: false, ..Default::default() }).unwrap();
+        let (p, q) = (d.strand(2), base.strand(2));
+        for k in 0..16 {
+            let want: [f32; 3] = std::array::from_fn(|a| q[k][a] + (q[0][a] - q[k][a]) * 0.5);
+            assert!(length(sub(p[k], want)) < 1e-6);
+        }
     }
 
     #[test]

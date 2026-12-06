@@ -362,7 +362,7 @@ pub fn stroke(c: &mut Curves, surface: Option<&Surface>, s: &Stroke, brush: &Bru
                 'o: for dx in -1..=1 {
                     for dy in -1..=1 {
                         for dz in -1..=1 {
-                            if let Some(v) = grid.get(&[k[0] + dx, k[1] + dy, k[2] + dz]) {
+                            if let Some(v) = grid.get(&[k[0].wrapping_add(dx), k[1].wrapping_add(dy), k[2].wrapping_add(dz)]) {
                                 if v.iter().any(|&q| dist2(p, q) < spacing * spacing) {
                                     near = true;
                                     break 'o;

@@ -80,14 +80,27 @@ fuzz_target!(|data: &[u8]| {
         let r = match b.u8() % 9 {
             0 => trim(c, &TrimOptions { length: Some(b.f32_in(0.0, 0.5)), factor: 1.0, random: b.f32_in(0.0, 1.0), seed: 1, weight: weight.clone() }),
             1 => smooth(c, &SmoothOptions { amount: b.f32_in(0.0, 1.0), iterations: b.below(30) as u32, weight: b.f32_in(0.0, 1.0), lock_tips: b.bool(), preserve_length: b.bool(), strand_weight: weight.clone() }),
-            2 => straighten(c, &StraightenOptions { amount: b.f32_in(0.0, 1.0), shape: b.f32_in(-5.0, 5.0), preserve_length: b.bool(), weight: weight.clone() }),
+            2 => straighten(c, &StraightenOptions { amount: b.f32_in(-1.0, 1.0), shape: b.f32_in(-1.0, 1.0), preserve_length: b.bool(), mode: if b.bool() { StraightenMode::Line } else { StraightenMode::Root }, weight: weight.clone() }),
             3 => {
                 let gi = c.guide_index.clone();
-                clump(c, &g, &gi, &ClumpOptions { factor: b.f32_in(0.0, 1.0), shape: b.f32_in(-5.0, 5.0), tip_spread: b.f32_in(0.0, 0.1), seed: 2, preserve_length: b.bool(), weight: weight.clone() })
+                clump(c, &g, &gi, &ClumpOptions { factor: b.f32_in(0.0, 1.0), shape: b.f32_in(-1.0, 1.0), tip_spread: b.f32_in(0.0, 0.1), seed: 2, preserve_length: b.bool(), weight: weight.clone() })
             }
-            4 => frizz(c, &FrizzOptions { distance: b.f32_in(0.0, 0.1), shape: b.f32_in(-5.0, 5.0), cumulative: b.bool(), seed: 3, preserve_length: b.bool(), weight: weight.clone() }),
-            5 => curl(c, &CurlOptions { radius: b.f32_in(0.0, 0.05), frequency: b.f32_in(-100.0, 100.0), start: b.f32_in(0.0, 1.0), random_phase: b.f32_in(0.0, 1.0), seed: 4, preserve_length: b.bool(), weight: weight.clone() }),
-            6 => comb(c, &CombOptions { direction: vec![[b.f32_in(-1.0, 1.0), b.f32_in(-1.0, 1.0), b.f32_in(-1.0, 1.0)]], normal: Vec::new(), amount: b.f32_in(0.0, 1.0), lift: b.f32_in(0.0, 1.0), shape: b.f32_in(-5.0, 5.0), weight: weight.clone() }),
+            4 => frizz(c, &FrizzOptions { distance: b.f32_in(0.0, 0.1), shape: b.f32_in(-1.0, 1.0), cumulative: b.bool(), seed: 3, preserve_length: b.bool(), weight: weight.clone() }),
+            5 => {
+                let n = c.len() as u32;
+                let ids: Vec<u32> = (0..n).collect();
+                let (g, m) = if b.bool() { guide_map(c, b.f32_in(0.0, 0.5), 3).unwrap_or((ids.clone(), ids.clone())) } else { (ids.clone(), ids) };
+                let o = CurlOptions { radius: b.f32_in(0.0, 0.05), frequency: b.f32_in(-100.0, 100.0), start: b.f32_in(0.0, 1.0), random_offset: b.f32_in(0.0, 1.0), subdivision: b.below(4) as u32, seed: 4, weight: weight.clone(), ..Default::default() };
+                match curl(c, &m, &g, &o) {
+                    Ok(nc) => {
+                        set_changed = true; // more points per strand
+                        *c = nc;
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            6 => comb(c, &CombOptions { direction: vec![[b.f32_in(-1.0, 1.0), b.f32_in(-1.0, 1.0), b.f32_in(-1.0, 1.0)]], normal: Vec::new(), amount: b.f32_in(0.0, 1.0), lift: b.f32_in(0.0, 1.0), shape: b.f32_in(-1.0, 1.0), weight: weight.clone() }),
             7 => clump_centres(c, b.f32_in(0.0, 0.5), 5).map(|_| ()),
             _ => {
                 use meshforge::strands::brush::*;
