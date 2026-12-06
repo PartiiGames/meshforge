@@ -85,6 +85,19 @@ For game code written against rc.1, the short upgrade guide is
   along a direction or a vertex vector field (flow map); per-strand width
   taper and melanin / redness / colour with seeded variation. Seeded and
   thread-count independent; curl uses `libm`.
+- **Drawing hair on a surface** (`meshforge::strands::brush`, command
+  `hair_stroke`): the agent-friendly counterpart of Blender's curves
+  sculpt brushes. A stroke is a polyline of surface points (`points`, or
+  `surface_points` as face + corner weights) with a radius, a falloff and a
+  strength; brushes `comb`, `grow_shrink`, `cut`, `pinch`, `puff`,
+  `smooth`, `delete`, `add` (new strands shaped from their neighbours) and
+  `density` (thin, then fill toward a target density). One undo step,
+  deterministic; adding strands is checked against the hair point budget.
+- Painted maps: `hair_generate` `length_group` (a vertex group scales
+  lengths: long fur on the back, short on the face); a mask on
+  `hair_set_attributes` now blends (a strand of strength w moves w of the
+  way), so a vertex group is a painted width or melanin map. New schema
+  types `number[]` and `surface_point[]` (JSON Schema, GBNF, d.ts).
 
 - `io::stl::export_stl_to(meshes, z_up, writer)` streams a binary STL to any
   `Write` (the CLI writes `.stl` this way); `stl_triangles` /

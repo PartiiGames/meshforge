@@ -384,3 +384,102 @@ fn set_attributes_variation_and_export() {
     let r = ok(&mut s, json!({"op":"export_glb","objects":["c"]}));
     assert!(r["stats"]["line_segments"].as_u64().unwrap() == 2000 * 7);
 }
+
+// ---- strokes and painted maps ----
+
+#[test]
+fn strokes_comb_add_delete_and_undo() {
+    let mut s = furry();
+    let before = curves(&s, "c");
+    // A comb stroke across the front (+Z) of the ball.
+    let r = ok(
+        &mut s,
+        json!({"op":"hair_stroke","object":"c","brush":"comb","points":[[-0.3,0.0,0.42],[0.3,0.0,0.42]],"radius":0.2}),
+    );
+    let touched = r["stroke"]["touched"].as_u64().unwrap();
+    assert!(touched > 20 && touched < 2000, "{r}");
+    let c = curves(&s, "c");
+    for i in 0..c.len() {
+        assert!((c.strand_length(i) - before.strand_length(i)).abs() < 1e-4);
+        if c.strand(i)[0][2] < 0.0 {
+            assert_eq!(c.strand(i), before.strand(i), "back strand {i} moved");
+        }
+    }
+    ok(&mut s, json!({"op":"undo"}));
+    assert_eq!(curves(&s, "c"), before);
+    // Add by surface point (face 0's corners), then delete with a dab.
+    let face_deg = {
+        let m = &s.object("ball").unwrap().mesh;
+        m.face_degree(crate::FaceId::new(200))
+    };
+    let w = vec![1.0 / face_deg as f32; face_deg];
+    let r = ok(
+        &mut s,
+        json!({"op":"hair_stroke","object":"c","brush":"add","surface_points":[{"face":200,"weights":w}],"radius":0.1,"count":50,"seed":2}),
+    );
+    assert_eq!(r["stroke"]["added"], 50);
+    assert_eq!(r["hair"]["strands"], 2050);
+    let c = curves(&s, "c");
+    c.validate().unwrap();
+    assert_eq!(c.guide_index.len(), 2050);
+    let r = ok(
+        &mut s,
+        json!({"op":"hair_stroke","object":"c","brush":"delete","points":[[0,0.5,0]],"radius":0.15}),
+    );
+    assert!(r["stroke"]["removed"].as_u64().unwrap() > 0);
+    // Errors.
+    for (cmd, field) in [
+        (json!({"op":"hair_stroke","object":"c","brush":"comb","radius":0.1}), "points"),
+        (json!({"op":"hair_stroke","object":"c","brush":"cut","points":[[0,0,0]],"radius":0.1}), "length"),
+        (json!({"op":"hair_stroke","object":"c","brush":"density","points":[[0,0,0]],"radius":0.1}), "density"),
+        (json!({"op":"hair_stroke","object":"c","brush":"comb","points":[[0,0,0]],"radius":0}), "radius"),
+        (json!({"op":"hair_stroke","object":"c","brush":"add","surface_points":[{"face":200,"weights":[1.0]}],"radius":0.1}), "surface_points[0].weights"),
+    ] {
+        let e = err(&mut s, cmd.clone());
+        assert_eq!(e["field"], field, "{cmd} -> {e}");
+    }
+    let e = err(
+        &mut s,
+        json!({"op":"hair_stroke","object":"c","brush":"add","points":[[0,0,0.5]],"radius":0.1,"count":40000000}),
+    );
+    assert_eq!(e["code"], "budget_exceeded", "{e}");
+    // A stroke far away warns.
+    let r = ok(
+        &mut s,
+        json!({"op":"hair_stroke","object":"c","brush":"puff","points":[[9,9,9]],"radius":0.1}),
+    );
+    assert!(r["warnings"][0].as_str().unwrap().contains("touched no strands"));
+}
+
+#[test]
+fn painted_length_map_and_blended_attributes() {
+    let mut s = ball();
+    {
+        let i = s.find("ball").unwrap();
+        let o = s.obj_mut(i);
+        // Long on top, short below: weight = (y + 0.5).
+        let w: Vec<f32> = o.mesh.positions().iter().map(|p| (p[1] + 0.5).clamp(0.0, 1.0)).collect();
+        o.mesh.set_attr(crate::AttrDomain::Vertex, "back", crate::AttrData::F32(w)).unwrap();
+    }
+    ok(
+        &mut s,
+        json!({"op":"hair_generate","object":"ball","name":"fur","count":3000,"length":0.1,"length_group":"back"}),
+    );
+    let c = curves(&s, "fur");
+    for i in 0..c.len() {
+        let y = c.strand(i)[0][1];
+        let want = 0.1 * (y + 0.5).clamp(1e-3, 1.0);
+        assert!((c.strand_length(i) - want).abs() < 0.01, "y {y}: {} vs {want}", c.strand_length(i));
+    }
+    let e = err(&mut s, json!({"op":"hair_generate","object":"ball","length_group":"nope"}));
+    assert_eq!(e["field"], "length_group");
+    // Melanin painted with the same group: dark on top, the base below.
+    ok(&mut s, json!({"op":"hair_set_attributes","object":"fur","melanin":1.0,"vertex_group":"back"}));
+    let c = curves(&s, "fur");
+    for i in 0..c.len() {
+        let y = c.strand(i)[0][1];
+        let w = (y + 0.5).clamp(0.0, 1.0);
+        let want = crate::strands::DEFAULT_MELANIN + (1.0 - crate::strands::DEFAULT_MELANIN) * w;
+        assert!((c.melanin[i] - want).abs() < 0.03, "y {y}: {} vs {want}", c.melanin[i]);
+    }
+}

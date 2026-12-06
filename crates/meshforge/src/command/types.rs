@@ -1185,6 +1185,10 @@ pub enum Command {
         /// Points per strand, 2..=1024 (default 8).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         points: Option<u32>,
+        /// Length map: a vertex group of the surface (vertex float layer or
+        /// bone weights) scaling each strand's length at its root.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        length_group: Option<String>,
         /// Grow only from these faces of the surface.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         faces: Option<Vec<u32>>,
@@ -1544,6 +1548,56 @@ pub enum Command {
         /// float layer or a bone's skin weights) at the root.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vertex_group: Option<String>,
+    },
+    /// A brush stroke on a hair object (Blender's curves sculpt brushes,
+    /// headless): a polyline of surface points with a radius and falloff;
+    /// each strand's strength comes from its root's distance to the line.
+    HairStroke {
+        /// The hair object.
+        object: String,
+        /// `comb`, `grow_shrink`, `cut`, `pinch`, `puff`, `smooth`,
+        /// `delete`, `add` or `density`.
+        brush: HairBrushArg,
+        /// The stroke as positions `[[x, y, z], ...]` (1+; one point is a dab).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        points: Option<Vec<[f32; 3]>>,
+        /// Instead of points: surface points `[{"face": f, "weights": [..]}]`,
+        /// weights per face corner (sum 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        surface_points: Option<Vec<SurfacePointArg>>,
+        /// Brush radius.
+        radius: f32,
+        /// `smooth` (default), `linear` or `constant`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        falloff: Option<FalloffArg>,
+        /// Strength 0..=1 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        strength: Option<f32>,
+        /// comb: lift off the surface 0..=1 (default 0.2).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lift: Option<f32>,
+        /// grow_shrink: length factor at full strength (default 1.5).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        factor: Option<f32>,
+        /// cut: length left; add: length of new strands when there is nothing
+        /// to copy (default 0.05).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        length: Option<f32>,
+        /// add: strands to add (default 100).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count: Option<u32>,
+        /// add: points per new strand when there is nothing to copy (default 8).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        strand_points: Option<u32>,
+        /// smooth: passes (default 5).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        iterations: Option<u32>,
+        /// density: target roots per unit area.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        density: Option<f32>,
+        /// Seed (add, density; default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u32>,
     },
 }
 
@@ -2161,6 +2215,7 @@ pub const ALL_OPS: &[&str] = &[
     "hair_curl",
     "hair_comb",
     "hair_set_attributes",
+    "hair_stroke",
 ];
 
 impl Command {
@@ -2238,6 +2293,7 @@ impl Command {
             Command::HairCurl { .. } => "hair_curl",
             Command::HairComb { .. } => "hair_comb",
             Command::HairSetAttributes { .. } => "hair_set_attributes",
+            Command::HairStroke { .. } => "hair_stroke",
         }
     }
 }
@@ -3182,6 +3238,63 @@ pub struct Stats {
     pub line_segments: Option<usize>,
 }
 
+/// `hair_stroke` brush.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HairBrushArg {
+    /// Lay strands along the stroke.
+    Comb,
+    /// Lengthen (factor > 1) or shorten.
+    GrowShrink,
+    /// Cut to a length.
+    Cut,
+    /// Pull tips toward the stroke line.
+    Pinch,
+    /// Raise toward the surface normal.
+    Puff,
+    /// Smooth.
+    Smooth,
+    /// Remove strands.
+    Delete,
+    /// Add strands.
+    Add,
+    /// Thin or fill toward a density.
+    Density,
+}
+
+/// `hair_stroke` falloff.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FalloffArg {
+    /// Smoothstep.
+    Smooth,
+    /// Linear.
+    Linear,
+    /// Constant.
+    Constant,
+}
+
+/// A point on a mesh face: weights per face corner.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SurfacePointArg {
+    /// Face id.
+    pub face: u32,
+    /// One weight per face corner (in the face's corner order), sum 1.
+    pub weights: Vec<f32>,
+}
+
+/// `hair_stroke` result: what the stroke changed.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct StrokeInfo {
+    /// Strands inside the brush.
+    pub touched: usize,
+    /// Strands added.
+    pub added: usize,
+    /// Strands removed.
+    pub removed: usize,
+}
+
 /// A hair object's summary (`hair` in results).
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct HairInfo {
@@ -3552,6 +3665,9 @@ pub struct CommandResult {
     /// `hair_*` and `query` of a hair object: what the hair object holds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hair: Option<HairInfo>,
+    /// `hair_stroke`: strands touched, added and removed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stroke: Option<StrokeInfo>,
     /// Non-fatal notes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,

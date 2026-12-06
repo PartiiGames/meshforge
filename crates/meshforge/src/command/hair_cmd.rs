@@ -354,6 +354,7 @@ impl Session {
                 length,
                 length_random,
                 points,
+                length_group,
                 faces,
                 tag,
                 selected,
@@ -363,6 +364,18 @@ impl Session {
                 tip_radius,
             } => {
                 let surf = self.hair_surface("object", &object)?;
+                let length_map = match &length_group {
+                    Some(g) => self.vertex_group(surf, g).map_err(|e| match e {
+                        CommandError::InvalidArgument { reason, valid_range, hint, .. } => CommandError::InvalidArgument {
+                            field: "length_group".into(),
+                            reason,
+                            valid_range,
+                            hint,
+                        },
+                        e => e,
+                    })?,
+                    None => Vec::new(),
+                };
                 if let Some(n) = &name {
                     self.check_new_name(n)?;
                 }
@@ -405,6 +418,7 @@ impl Session {
                         length_random,
                         points,
                         width: [r0, r1],
+                        length_map,
                     },
                 )
                 .map_err(|e| strands_err(op, e))?;
@@ -540,6 +554,27 @@ impl Session {
     /// surface's area only (`None`: not a hair command, or arguments the
     /// command itself rejects).
     pub(super) fn predict_hair_points(&self, cmd: &Command) -> Option<u64> {
+        if let Command::HairStroke { object, brush, count, strand_points, density, .. } = cmd {
+            // Brushes that add strands: the object after the stroke (its
+            // points now plus the added ones; density adds at most its
+            // target count over the whole surface).
+            let i = self.find(object)?;
+            let h = self.objects[i].hair.as_ref()?;
+            let m = h.curves.uniform_points().unwrap_or(strand_points.unwrap_or(DEF_POINTS)) as u64;
+            let add = match brush {
+                HairBrushArg::Add => count.unwrap_or(100) as u64,
+                HairBrushArg::Density => {
+                    let surf = self.find(h.surface.as_deref()?)?;
+                    let d = (*density)?;
+                    if !(d.is_finite() && d > 0.0) {
+                        return None;
+                    }
+                    (super::volume_area(&self.objects[surf].mesh).1 * d as f64).min(u64::MAX as f64) as u64
+                }
+                _ => return None,
+            };
+            return Some((h.curves.num_points() as u64).saturating_add(add.saturating_mul(m)));
+        }
         let (surf, count, density, def, points) = match cmd {
             Command::HairGenerate {
                 object,
@@ -607,6 +642,7 @@ impl Session {
                 | Command::HairCurl { .. }
                 | Command::HairComb { .. }
                 | Command::HairSetAttributes { .. }
+                | Command::HairStroke { .. }
                 | Command::DeleteObject { .. }
                 | Command::RenameObject { .. }
                 | Command::Query { .. }

@@ -17,6 +17,10 @@ pub struct GenerateOptions {
     pub points: u32,
     /// `[root, tip]` radius written to every strand's `width`.
     pub width: [f32; 2],
+    /// Length map: a weight per surface vertex slot (0..=1, empty: none);
+    /// each strand's length is scaled by the weight at its root
+    /// (barycentric blend), e.g. long fur on the back, short on the face.
+    pub length_map: Vec<f32>,
 }
 
 impl Default for GenerateOptions {
@@ -27,6 +31,7 @@ impl Default for GenerateOptions {
             length_random: 0.0,
             points: 12,
             width: super::DEFAULT_WIDTH,
+            length_map: Vec::new(),
         }
     }
 }
@@ -57,6 +62,13 @@ pub fn generate(surface: &Surface, o: &GenerateOptions) -> Result<Curves, Strand
             o.length_random
         )));
     }
+    if !o.length_map.is_empty() && o.length_map.len() < surface.positions.len() {
+        return Err(StrandsError::Invalid(format!(
+            "length map has {} entries, the surface has {} vertex slots",
+            o.length_map.len(),
+            surface.positions.len()
+        )));
+    }
     let n_pred = surface.root_count(&o.distribute)?;
     if n_pred.saturating_mul(o.points as u64) > MAX_POINTS {
         return Err(StrandsError::Invalid(format!(
@@ -74,7 +86,17 @@ pub fn generate(surface: &Surface, o: &GenerateOptions) -> Result<Curves, Strand
         let r = &roots[i];
         let p = surface.point(r);
         let nrm = surface.normal(r);
-        let len = o.length * length_factor(seed, i as u64, o.length_random);
+        let mut len = o.length * length_factor(seed, i as u64, o.length_random);
+        if !o.length_map.is_empty() {
+            let w: f32 = (0..3)
+                .map(|k| {
+                    let x = o.length_map[r.verts[k] as usize];
+                    r.bary[k] * if x.is_finite() { x.clamp(0.0, 1.0) } else { 0.0 }
+                })
+                .sum();
+            // Strands never collapse to zero length (a tiny stub instead).
+            len *= w.max(1e-3);
+        }
         for (k, q) in out.iter_mut().enumerate() {
             let t = len * (k as f32 * inv);
             *q = std::array::from_fn(|a| p[a] + nrm[a] * t);

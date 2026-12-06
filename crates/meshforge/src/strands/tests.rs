@@ -25,6 +25,7 @@ fn gen(mesh: &Mesh, count: u32, seed: u32) -> (Surface, Curves) {
             length_random: 0.3,
             points: 6,
             width: [0.002, 0.0005],
+            length_map: Vec::new(),
         },
     )
     .unwrap();
@@ -551,5 +552,97 @@ mod groom_tests {
         assert!(d[0] > 0.9, "{d:?}");
         // A per-strand field of the wrong size is an error.
         assert!(comb(&mut c, &CombOptions { direction: vec![[1.0, 0.0, 0.0]; 3], ..Default::default() }).is_err());
+    }
+}
+
+mod brush_tests {
+    use super::super::brush::*;
+    use super::*;
+
+    fn furry_grid() -> (Surface, Curves) {
+        let m = grid(16);
+        let s = Surface::new(&m);
+        let c = generate(
+            &s,
+            &GenerateOptions {
+                distribute: DistributeOptions { count: Some(4000), seed: 2, ..Default::default() },
+                length: 0.1,
+                points: 6,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        (s, c)
+    }
+
+    fn line() -> Stroke {
+        Stroke { points: vec![[-0.5, 0.0, 0.0], [0.5, 0.0, 0.0]], radius: 0.2, falloff: Falloff::Smooth, strength: 1.0 }
+    }
+
+    #[test]
+    fn comb_follows_the_stroke_inside_its_radius_only() {
+        let (s, mut c) = furry_grid();
+        let before = c.clone();
+        let r = stroke(&mut c, Some(&s), &line(), &Brush::Comb { lift: 0.0 }).unwrap();
+        assert!(r.touched > 100 && r.touched < 4000);
+        for i in 0..c.len() {
+            let p = c.strand(i);
+            let y = p[0][1];
+            if y.abs() > 0.21 || p[0][0].abs() > 0.71 {
+                assert_eq!(p, before.strand(i), "strand {i} outside the brush moved");
+            } else if y.abs() < 0.02 && p[0][0].abs() < 0.4 {
+                let d = normalize(sub(p[5], p[0]));
+                assert!(d[0] > 0.9, "strand {i} not combed along +X: {d:?}");
+            }
+            assert!((c.strand_length(i) - 0.1).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn grow_cut_delete_add_density() {
+        let (s, mut c) = furry_grid();
+        stroke(&mut c, Some(&s), &line(), &Brush::GrowShrink { factor: 2.0 }).unwrap();
+        let mx = (0..c.len()).map(|i| c.strand_length(i)).fold(0.0f32, f32::max);
+        assert!((mx - 0.2).abs() < 2e-3, "{mx}");
+        stroke(&mut c, Some(&s), &line(), &Brush::Cut { length: 0.03 }).unwrap();
+        let near: Vec<usize> = (0..c.len()).filter(|&i| c.strand(i)[0][1].abs() < 0.05 && c.strand(i)[0][0].abs() < 0.4).collect();
+        assert!(near.iter().all(|&i| (c.strand_length(i) - 0.03).abs() < 1e-5));
+        let n0 = c.len();
+        let r = stroke(&mut c, Some(&s), &line(), &Brush::Delete).unwrap();
+        assert_eq!(c.len(), n0 - r.removed);
+        assert!(r.removed > 50);
+        c.validate().unwrap();
+        assert!((0..c.len()).all(|i| c.strand(i)[0][1].abs() > 0.05 || c.strand(i)[0][0].abs() > 0.55));
+        let r = stroke(&mut c, Some(&s), &line(), &Brush::Add { count: 300, length: 0.1, points: 6, seed: 1 }).unwrap();
+        assert_eq!(r.added, 300);
+        c.validate().unwrap();
+        assert_eq!(c.roots.len(), c.len());
+        assert!(root_offset_max(&c, &s.positions) < 1e-6);
+        // Density: thin a dense patch.
+        let (s2, mut d) = furry_grid();
+        let n1 = d.len();
+        let r = stroke(&mut d, Some(&s2), &line(), &Brush::Density { density: 100.0, seed: 3 }).unwrap();
+        assert!(r.removed > 0 && d.len() < n1, "{r:?}");
+        d.validate().unwrap();
+        // Deterministic.
+        let (s3, mut e) = furry_grid();
+        stroke(&mut e, Some(&s3), &line(), &Brush::Density { density: 100.0, seed: 3 }).unwrap();
+        assert_eq!(d, e);
+    }
+
+    #[test]
+    fn puff_smooth_pinch_keep_roots_and_lengths() {
+        let (s, mut c) = furry_grid();
+        stroke(&mut c, Some(&s), &line(), &Brush::Comb { lift: 0.0 }).unwrap();
+        let roots: Vec<_> = (0..c.len()).map(|i| c.strand(i)[0]).collect();
+        for b in [Brush::Puff, Brush::Smooth { iterations: 5 }, Brush::Pinch] {
+            stroke(&mut c, Some(&s), &line(), &b).unwrap();
+            for i in 0..c.len() {
+                assert_eq!(c.strand(i)[0], roots[i]);
+                assert!((c.strand_length(i) - 0.1).abs() < 1e-4, "{b:?}");
+            }
+        }
+        let bad = Stroke { radius: 0.0, ..line() };
+        assert!(stroke(&mut c, Some(&s), &bad, &Brush::Puff).is_err());
     }
 }

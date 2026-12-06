@@ -1073,6 +1073,10 @@ fn hair_side(
     if target_len > 0.0 {
         v["length_err_max"] = json!(r((l.max - target_len).abs().max((l.min - target_len).abs())));
     }
+    // Painted density map half_y (weight 0.5 + 0.5 y): the share of roots
+    // with y > 0 should be about 0.75 (the map's integral over the upper
+    // half of a sphere).
+    v["upper_share"] = json!(r(roots.iter().filter(|p| p[1] > 0.0).count() as f64 / n as f64));
     if let Some(g) = guides {
         let dev = child_guide_deviation(c, g);
         v["guides"] = json!(g.len());
@@ -1135,6 +1139,16 @@ fn hair_case(
         if !le(lm, lb.max(1e-5)) {
             worse.push(format!("length error {lm:.2e} vs Blender {lb:.2e}"));
         }
+    }
+    if p["density_map"].as_str() == Some("half_y") {
+        // Map fidelity: the share of roots on the upper half vs the map's 0.75.
+        let (um, ub) = (num(&mf, "upper_share"), num(&b, "upper_share"));
+        notes.push(format!("density map half_y: upper-half share {um:.4} (Blender {ub:.4}, map 0.75)"));
+        if !le((um - 0.75).abs(), (ub - 0.75).abs() + 0.01) {
+            worse.push(format!("density map followed less closely: {um:.4} vs Blender {ub:.4} (map 0.75)"));
+        }
+        // The mask makes density uneven on purpose: evenness is not judged.
+        worse.retain(|w| !w.starts_with("density CV"));
     }
     if interp {
         let (gm, gb) = (num(&mf, "child_guide_dev_mean"), num(&b, "child_guide_dev_mean"));

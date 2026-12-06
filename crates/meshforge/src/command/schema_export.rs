@@ -13,7 +13,7 @@
 
 use super::schema::{
     op_aliases, Field, OpSpec, SelectorKey, COMMON_FIELDS, EDGE_RULES, EDGE_SELECTOR_KEYS,
-    JOINT_FIELDS, LOFT_SECTION_FIELDS, MODIFIER_TYPES, OPS, SELECTOR_KEYS,
+    JOINT_FIELDS, LOFT_SECTION_FIELDS, SURFACE_POINT_FIELDS, MODIFIER_TYPES, OPS, SELECTOR_KEYS,
 };
 use super::types::unavailable_feature;
 use serde_json::{json, Map, Value};
@@ -155,6 +155,7 @@ fn type_schema(ty: &str, f: &Field) -> Value {
     match ty {
         "number" | "int" | "string" | "base64" | "bool" => scalar(ty, f),
         "number[3]" => array(scalar("number", f), Some(3), Some(3)),
+        "number[]" => array(scalar("number", &plain), None, None),
         "number[3|4]" => array(scalar("number", f), Some(3), Some(4)),
         "int[]" => array(scalar("int", f), None, None),
         "int[2]" => array(scalar("int", f), Some(2), Some(2)),
@@ -171,6 +172,7 @@ fn type_schema(ty: &str, f: &Field) -> Value {
         }
         "section[]" => array(object_schema(LOFT_SECTION_FIELDS, &[]), None, None),
         "joint[]" => array(object_schema(JOINT_FIELDS, &[]), None, None),
+        "surface_point[]" => array(object_schema(SURFACE_POINT_FIELDS, &[]), None, None),
         "number | number[3]" => {
             json!({"anyOf": [scalar("number", f), type_schema("number[3]", f)]})
         }
@@ -365,6 +367,7 @@ const PRIMITIVES: &[(&str, &str)] = &[
         r#""[" ws number ws "," ws number ws "," ws number ( ws "," ws number )? ws "]""#,
     ),
     ("int-list", r#""[" ws ( int ( ws "," ws int )* )? ws "]""#),
+    ("number-list", r#""[" ws ( number ( ws "," ws number )* )? ws "]""#),
     ("number2", r#""[" ws number ws "," ws number ws "]""#),
     (
         "number2-list",
@@ -489,6 +492,7 @@ impl Gbnf {
             "int" => "int".into(),
             "bool" => "bool".into(),
             "number[3]" => "number3".into(),
+            "number[]" => "number-list".into(),
             "number[3|4]" => "number34".into(),
             "int[]" => "int-list".into(),
             "int[2]" => "int2".into(),
@@ -504,6 +508,14 @@ impl Gbnf {
                 let obj = self.object("section", &members);
                 self.add(
                     "section-list".into(),
+                    format!("\"[\" ws ( {obj} ( ws \",\" ws {obj} )* )? ws \"]\""),
+                )
+            }
+            "surface_point[]" => {
+                let members = self.members("surface-point", SURFACE_POINT_FIELDS);
+                let obj = self.object("surface-point", &members);
+                self.add(
+                    "surface-point-list".into(),
                     format!("\"[\" ws ( {obj} ( ws \",\" ws {obj} )* )? ws \"]\""),
                 )
             }

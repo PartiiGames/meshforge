@@ -674,6 +674,8 @@ impl Session {
             Command::HairGenerate { .. } | Command::HairInterpolate { .. } => None,
             // Grooming changes strands in place: same point count.
             Command::HairTrim { .. } | Command::HairSmooth { .. } | Command::HairStraighten { .. } | Command::HairClump { .. } | Command::HairFrizz { .. } | Command::HairCurl { .. } | Command::HairComb { .. } | Command::HairSetAttributes { .. } => None,
+            // Brushes that add strands are checked by `check_hair_points`.
+            Command::HairStroke { .. } => None,
             // These never add faces.
             Command::UvUnwrap { object, .. } => {
                 // Writes UVs only: the face count does not change.
@@ -899,9 +901,15 @@ impl Session {
         if p > crate::strands::MAX_POINTS {
             return Err(err(p, crate::strands::MAX_POINTS, "hair_points"));
         }
+        // A stroke replaces its own object's points.
+        let replaced = match cmd {
+            Command::HairStroke { object, .. } => Some(object.as_str()),
+            _ => None,
+        };
         let total = self
             .objects
             .iter()
+            .filter(|o| Some(o.name.as_str()) != replaced)
             .filter_map(|o| o.hair.as_ref())
             .map(|h| h.curves.num_points() as u64)
             .fold(p, u64::saturating_add);

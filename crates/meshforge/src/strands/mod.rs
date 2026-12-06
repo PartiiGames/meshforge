@@ -55,6 +55,7 @@
 //! primitive per hair object with per-point `_RADIUS`, and when set
 //! `_MELANIN`, `_MELANIN_REDNESS` and `COLOR_0`.
 
+pub mod brush;
 pub mod generate;
 pub mod groom;
 pub mod interpolate;

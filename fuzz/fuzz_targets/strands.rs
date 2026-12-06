@@ -42,6 +42,7 @@ fuzz_target!(|data: &[u8]| {
         length_random: b.f32_in(0.0, 1.0),
         points: b.below(20) as u32,
         width: [b.f32_in(0.0, 0.01), b.f32_in(0.0, 0.01)],
+        length_map: if b.bool() { (0..mesh.vertex_slots()).map(|_| b.f32_in(-0.5, 1.5)).collect() } else { Vec::new() },
     };
     let Ok(g) = generate(&surface, &go) else { return };
     g.validate().expect("generate output validates");
@@ -73,8 +74,10 @@ fuzz_target!(|data: &[u8]| {
     // Grooming on the children, op picked by the input.
     let roots: Vec<_> = (0..c.len()).map(|i| c.strand(i)[0]).collect();
     let weight: Vec<f32> = if b.bool() { (0..c.len()).map(|_| b.f32_in(0.0, 1.0)).collect() } else { Vec::new() };
-    let run = |c: &mut Curves, b: &mut common::Bytes| -> bool {
-        let r = match b.u8() % 8 {
+    // Ok(set_changed) or Err: set_changed when a brush added or removed strands.
+    let run = |c: &mut Curves, b: &mut common::Bytes| -> Result<bool, ()> {
+        let mut set_changed = false;
+        let r = match b.u8() % 9 {
             0 => trim(c, &TrimOptions { length: Some(b.f32_in(0.0, 0.5)), factor: 1.0, random: b.f32_in(0.0, 1.0), seed: 1, weight: weight.clone() }),
             1 => smooth(c, &SmoothOptions { amount: b.f32_in(0.0, 1.0), iterations: b.below(30) as u32, weight: b.f32_in(0.0, 1.0), lock_tips: b.bool(), preserve_length: b.bool(), strand_weight: weight.clone() }),
             2 => straighten(c, &StraightenOptions { amount: b.f32_in(0.0, 1.0), shape: b.f32_in(-5.0, 5.0), preserve_length: b.bool(), weight: weight.clone() }),
@@ -85,9 +88,40 @@ fuzz_target!(|data: &[u8]| {
             4 => frizz(c, &FrizzOptions { distance: b.f32_in(0.0, 0.1), shape: b.f32_in(-5.0, 5.0), cumulative: b.bool(), seed: 3, preserve_length: b.bool(), weight: weight.clone() }),
             5 => curl(c, &CurlOptions { radius: b.f32_in(0.0, 0.05), frequency: b.f32_in(-100.0, 100.0), start: b.f32_in(0.0, 1.0), random_phase: b.f32_in(0.0, 1.0), seed: 4, preserve_length: b.bool(), weight: weight.clone() }),
             6 => comb(c, &CombOptions { direction: vec![[b.f32_in(-1.0, 1.0), b.f32_in(-1.0, 1.0), b.f32_in(-1.0, 1.0)]], normal: Vec::new(), amount: b.f32_in(0.0, 1.0), lift: b.f32_in(0.0, 1.0), shape: b.f32_in(-5.0, 5.0), weight: weight.clone() }),
-            _ => clump_centres(c, b.f32_in(0.0, 0.5), 5).map(|_| ()),
+            7 => clump_centres(c, b.f32_in(0.0, 0.5), 5).map(|_| ()),
+            _ => {
+                use meshforge::strands::brush::*;
+                let np = 1 + b.below(4);
+                let st = Stroke {
+                    points: (0..np).map(|_| [b.f32_in(-1.0, 1.0), b.f32_in(-1.0, 1.0), b.f32_in(-1.0, 1.0)]).collect(),
+                    radius: b.f32_in(0.0, 1.0),
+                    falloff: [Falloff::Smooth, Falloff::Linear, Falloff::Constant][b.below(3)],
+                    strength: b.f32_in(0.0, 1.0),
+                };
+                let br = match b.below(9) {
+                    0 => Brush::Comb { lift: b.f32_in(0.0, 1.0) },
+                    1 => Brush::GrowShrink { factor: b.f32_in(0.0, 3.0) },
+                    2 => Brush::Cut { length: b.f32_in(0.0, 0.3) },
+                    3 => Brush::Pinch,
+                    4 => Brush::Puff,
+                    5 => Brush::Smooth { iterations: b.below(10) as u32 },
+                    6 => {
+                        set_changed = true;
+                        Brush::Delete
+                    }
+                    7 => {
+                        set_changed = true;
+                        Brush::Add { count: b.below(500) as u32, length: b.f32_in(0.0, 0.2), points: b.below(12) as u32, seed: 1 }
+                    }
+                    _ => {
+                        set_changed = true;
+                        Brush::Density { density: b.f32_in(0.0, 3000.0), seed: 2 }
+                    }
+                };
+                stroke(c, Some(&surface), &st, &br).map(|_| ())
+            }
         };
-        r.is_ok()
+        r.map(|_| set_changed).map_err(|_| ())
     };
     let mut b2 = Bytes::new(b.rest());
     let mut b3 = Bytes::new(b.rest());
@@ -97,8 +131,12 @@ fuzz_target!(|data: &[u8]| {
     let ok3 = run(&mut c3, &mut b3);
     assert_eq!(ok2, ok3);
     assert_eq!(c2, c3, "grooming is deterministic");
-    if ok2 {
+    if ok2.is_ok() {
         c2.validate().expect("groomed strands validate");
+    }
+    // Brushes that add or delete change the strand list; the rest keep
+    // every root and point count.
+    if ok2 == Ok(false) {
         assert_eq!(c2.offsets, c.offsets);
         for (i, r) in roots.iter().enumerate() {
             assert_eq!(c2.strand(i)[0], *r, "root {i} moved");
