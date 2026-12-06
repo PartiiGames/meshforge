@@ -1261,7 +1261,12 @@ fn hair_side(
     v["upper_share"] = json!(r(roots.iter().filter(|p| p[1] > 0.0).count() as f64 / n as f64));
     // Texture density map u_wave: the mean map value at the roots (roots
     // spread in proportion to the map give the integral of map^2 / map).
-    v["u_wave_mean"] = json!(r(roots.iter().map(u_wave_at).sum::<f64>() / n as f64));
+    // Roots in the UV seam strip (one segment of the 128-segment sphere on
+    // each side of u = 0 / 1) are left out: there the triangles' corner UVs
+    // jump from 1 to 0, so a root's UV is not the u of its position.
+    let off_seam: Vec<f64> =
+        roots.iter().map(u_of).filter(|u| (U_SEAM..1.0 - U_SEAM).contains(u)).map(u_wave).collect();
+    v["u_wave_mean"] = json!(r(off_seam.iter().sum::<f64>() / off_seam.len().max(1) as f64));
     if let Some(g) = guides {
         let dev = child_guide_deviation(c, g);
         v["guides"] = json!(g.len());
@@ -1272,12 +1277,14 @@ fn hair_side(
 }
 
 /// The `u_wave` density texture of the hair cases (crates/meshforge-bench/src/hair.rs)
-/// at a point of the unit sphere: u = atan2(z, x) / 2 pi + 0.5, 8 texels,
+/// value at u (u = atan2(z, x) / 2 pi + 0.5 on the unit sphere): 8 texels,
 /// bilinear, repeating.
-fn u_wave_at(p: &[f32; 3]) -> f64 {
-    let u = (p[2] as f64).atan2(p[0] as f64) / std::f64::consts::TAU + 0.5;
-    u_wave(u)
+fn u_of(p: &[f32; 3]) -> f64 {
+    (p[2] as f64).atan2(p[0] as f64) / std::f64::consts::TAU + 0.5
 }
+
+/// Half-width of the left-out seam strip in u (1.5 segments of 128).
+const U_SEAM: f64 = 1.5 / 128.0;
 
 fn u_wave(u: f64) -> f64 {
     const T: [f64; 8] = [0.0, 0.25, 0.5, 1.0, 1.0, 0.5, 0.25, 0.0];
@@ -1294,7 +1301,11 @@ fn u_wave_expected_mean() -> f64 {
     let n = 100_000;
     let (mut a, mut b) = (0.0, 0.0);
     for k in 0..n {
-        let w = u_wave((k as f64 + 0.5) / n as f64);
+        let u = (k as f64 + 0.5) / n as f64;
+        if !(U_SEAM..1.0 - U_SEAM).contains(&u) {
+            continue;
+        }
+        let w = u_wave(u);
         a += w * w;
         b += w;
     }
