@@ -62,6 +62,14 @@ fn main() {
             }
         }
     }
+    // Textures: real image bytes (the docs' base64 is a placeholder), then
+    // texture maps and vertex colours on them.
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let tex = format!(
+        r#"[{{"op":"create_primitive","kind":"cube","name":"c"}},{{"op":"load_image","name":"a","data":"{png}"}},{{"op":"load_image","name":"u","uri":"t/u.jpg"}},{{"op":"set_material","object":"c","name":"m","base_color_texture":{{"image":"a","scale":[2,2],"rotation_deg":30,"wrap_u":"clamp"}},"normal_texture":{{"image":"a","strength":0.5}},"emissive_texture":{{"image":"u"}},"alpha_mode":"mask","double_sided":true}},{{"op":"paint_vertex_colors","object":"c","gradient":{{"colors":[[0,0,0],[1,1,1]],"from":[0,0,0],"to":[0,1,0]}}}},{{"op":"subdivide","object":"c","levels":1}},{{"op":"export_glb"}}]"#
+    );
+    walk(&serde_json::from_str::<Value>(&tex).unwrap(), &mut words);
+    write(&tex);
     let dict: String = words
         .iter()
         .map(|w| {

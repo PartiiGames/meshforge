@@ -237,6 +237,39 @@ Blender 5.0.1 (official tarball, sha256 8019580e...0b09 checked), `-t 16` / `--t
 
 Not covered yet: `screw_thread` (`helix::screw_thread`). Blender has no like-for-like op: the usual way is a Screw modifier on one thread tooth, which leaves unwelded seams between turns, so a fair case needs a merge step and a definition of the tooth that both sides share. Follow-up.
 
+## Textured glTF round trip (`pbr_gltf_roundtrip`)
+
+Input: a seeded GLB that `meshforge-bench --write-inputs DIR` writes once
+per run, untimed, before either side runs (`run_suite` in `bench_lib.sh`
+does it and exports `MESHFORGE_BENCH_INPUTS=DIR`): a UV sphere (256 x 128)
+with vertex colours (`COLOR_0`) and two materials. `bark` uses all five PBR
+maps (base colour with `KHR_texture_transform` scale/rotation/offset,
+metallic-roughness, normal with scale 0.8, occlusion with strength 0.9,
+emissive with a mirrored-wrap sampler, emissive factor x
+`KHR_materials_emissive_strength` 2); `leaf` is alpha-masked
+(cutoff 0.4) and double-sided with an RGBA base colour map. The five
+images are 1024 x 1024 PNGs from seeded value noise
+(`crates/meshforge-bench/src/pbr.rs`; PNG encoder on miniz_oxide). Both
+sides read the same file and record its sha256 (`extra.input_sha256`);
+`bench-quality` refuses a row whose two hashes differ.
+
+Timed, Blender: `bpy.ops.import_scene.gltf` then
+`bpy.ops.export_scene.gltf` (GLB, whole scene, image format AUTO, active
+vertex colours). meshforge: `std::fs::read`, `io::gltf::import_with`,
+`read_material_set`, `export_glb_with` with the materials and images,
+`std::fs::write`. Everything the Blender import created is removed after
+each repeat, untimed.
+
+Quality (`bench-quality`), both output files against the input file:
+material factors and flags equal (base colour, metallic, roughness,
+effective emissive, alpha mode and cutoff, double-sided; within 1e-4),
+texture maps kept with the same UV set, transform, scale/strength and
+wrap, map images byte-identical to the input's, geometry Hausdorff vs the
+input mesh, and whether vertex colours survived. Verdict: `match` when
+both keep everything; `within tolerance` when ours keeps everything and
+is no worse than Blender on every count (e.g. Blender re-encodes images);
+`differs` when ours keeps less.
+
 ## Quality check (`bench-quality`, every case)
 
 Every timed case is also a quality comparison on the same input in the same job:
