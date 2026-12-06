@@ -139,8 +139,10 @@ fuzz_target!(|data: &[u8]| {
                 }
                 // Same command, fresh session: same mesh.
                 let mut s2 = Session::new();
-                s2.apply(cmd).expect("rebuilds");
-                let m2 = &s2.object(&name).expect("rebuilt").mesh;
+                // (A fresh session may name it differently: `chair` vs `chair.1`.)
+                let r2 = s2.apply(cmd).expect("rebuilds");
+                let name2 = r2.object.expect("rebuilt object named");
+                let m2 = &s2.object(&name2).expect("rebuilt").mesh;
                 let pa: Vec<_> = m.vertices().map(|x| m.position(x)).collect();
                 let pb: Vec<_> = m2.vertices().map(|x| m2.position(x)).collect();
                 assert_eq!(pa, pb, "{v}: not deterministic");
