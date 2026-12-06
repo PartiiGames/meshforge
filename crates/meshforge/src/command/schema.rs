@@ -1106,6 +1106,33 @@ pub const OPS: &[OpSpec] = &[
         ],
         example: r#"{"op":"pose","object":"arm","rotations":{"lower":[60,0,0]}}"#,
     },
+    OpSpec {
+        op: "bisect",
+        summary: "Cuts the whole object along a plane (Blender's Bisect): crossing edges and faces are split on the plane. clear_inner / clear_outer delete the part behind / in front of it, and fill closes the cut with a face per loop (triangles where loops nest), tagged cap and selected. Ids stay stable; deleted faces are reported.",
+        fields: &[
+            OBJECT,
+            Field::opt("point", "number[3]", "A point on the plane.").def("[0,0,0]"),
+            Field::req("normal", "number[3]", "Plane normal (non-zero); \"outer\" is the side it points to, e.g. [0,1,0]: outer is above."),
+            Field::opt("fill", "bool", "Close the cut with faces (needs exactly one of clear_inner, clear_outer).").def("false"),
+            Field::opt("clear_inner", "bool", "Delete the part behind the plane (against the normal).").def("false"),
+            Field::opt("clear_outer", "bool", "Delete the part in front of the plane (along the normal).").def("false"),
+            Field::opt("threshold", "number", "Vertices this close to the plane count as on it (not split around).").def("0.0001").range(0.0, 1e9),
+        ],
+        example: r#"{"op":"bisect","object":"vase","point":[0,0.4,0],"normal":[0,1,0],"clear_outer":true,"fill":true}"#,
+    },
+    OpSpec {
+        op: "knife",
+        summary: "Cuts the object along a polyline seen along a direction (Blender's Knife Project): every edge the line crosses is split and each face it runs across from edge to edge gets new edges; line corners inside a face become vertices on its surface. Stretches that end inside a face are not cut (warning).",
+        fields: &[
+            OBJECT,
+            Field::req("points", "number[3][]", "Polyline points [[x,y,z],...] (2+, 3+ when closed, at most 4096); only their position across direction matters."),
+            Field::opt("direction", "number[3]", "View direction the line is projected along; [0,0,-1] looks at the front (+Z side), [0,-1,0] down from the top.").def("[0,0,-1]"),
+            Field::opt("closed", "bool", "Join the last point back to the first (cut out a shape).").def("false"),
+            Field::opt("through", "bool", "Cut faces facing away from the view too (both sides of a closed object); false: only faces turned towards the viewer (no occlusion test).").def("true"),
+            Field::opt("threshold", "number", "A vertex this close to the line (seen along direction) is used as the cut point instead of splitting next to it.").def("0.00001").range(0.0, 1e9),
+        ],
+        example: r#"{"op":"knife","object":"panel","points":[[-0.2,0.1,1],[0.2,0.1,1],[0.2,0.3,1],[-0.2,0.3,1]],"closed":true,"through":false}"#,
+    },
 ];
 
 /// One key of the `select` selector.

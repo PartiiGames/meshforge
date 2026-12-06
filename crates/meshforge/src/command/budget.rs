@@ -669,6 +669,51 @@ impl Session {
             Command::Place { .. } | Command::Align { .. } | Command::CheckContacts { .. } => None,
             // A pose moves vertices only (in the preview, never the mesh).
             Command::Pose { .. } => None,
+            Command::Bisect {
+                object,
+                point,
+                normal,
+                fill,
+                clear_inner,
+                clear_outer,
+                threshold,
+            } => {
+                let m = mesh(object)?;
+                let o = crate::ops::BisectOptions {
+                    fill: *fill,
+                    clear_inner: *clear_inner,
+                    clear_outer: *clear_outer,
+                    threshold: threshold.unwrap_or(crate::ops::DEFAULT_BISECT_THRESHOLD),
+                };
+                let f = crate::ops::predict_bisect_faces(m, point.unwrap_or([0.0; 3]), *normal, &o);
+                Some(
+                    Prediction::grow(m, f)
+                        .field("normal")
+                        .hint("bisect a smaller mesh (decimate first), or clear one side"),
+                )
+            }
+            Command::Knife {
+                object,
+                points,
+                direction,
+                closed,
+                through,
+                threshold,
+            } => {
+                let m = mesh(object)?;
+                let o = crate::ops::KnifeOptions {
+                    direction: direction.unwrap_or([0.0, 0.0, -1.0]),
+                    closed: *closed,
+                    through: through.unwrap_or(true),
+                    threshold: threshold.unwrap_or(crate::ops::DEFAULT_KNIFE_THRESHOLD),
+                };
+                let f = crate::ops::predict_knife_faces(m, points, &o)?;
+                Some(
+                    Prediction::grow(m, f)
+                        .field("points")
+                        .hint("cut across fewer faces (a shorter line, or through: false)"),
+                )
+            }
             // These never add faces.
             Command::UvUnwrap { object, .. } => {
                 // Writes UVs only: the face count does not change.

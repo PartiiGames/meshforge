@@ -50,6 +50,20 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Added
 
+- **`bisect`** (command, `ops::bisect`): cut an object along a plane, like
+  Blender's Bisect: crossing edges and faces are split on the plane (UVs,
+  colours and skin weights interpolated), `clear_inner` / `clear_outer`
+  delete a side, `fill` closes each cut loop with one n-gon (nested loops,
+  e.g. a cut through a ring, are triangulated), tagged `cap` and selected.
+  Vertices within `threshold` (default 0.0001, Blender's) count as on the
+  plane. Bench rows `bisect_sphere_fill`, `bisect_cube_cut`.
+- **`knife`** (command, `ops::knife_project`): cut along a polyline
+  projected along a view direction, like Blender's Knife Project: crossed
+  edges are split, faces crossed edge to edge get new edges, polyline
+  corners inside a face become vertices on its surface (layers blended by
+  mean value coordinates); `closed` cuts out a shape, `through: false` cuts
+  only faces turned to the viewer. Bench row `knife_line_grid` (a straight
+  line, against Blender's headless equivalent, a bisect).
 - `io::stl::export_stl_to(meshes, z_up, writer)` streams a binary STL to any
   `Write` (the CLI writes `.stl` this way); `stl_triangles` /
   `stl_triangles_checked` count the records first; `import_stl_owned(Vec<u8>)`

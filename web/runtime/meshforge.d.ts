@@ -1220,6 +1220,42 @@ declare module "meshforge" {
     /** Back to the bind pose (alone, without rotations). Default false. */
     reset?: boolean;
   }
+  /** Cuts the whole object along a plane (Blender's Bisect): crossing edges and faces are split on the plane. clear_inner / clear_outer delete the part behind / in front of it, and fill closes the cut with a face per loop (triangles where loops nest), tagged cap and selected. Ids stay stable; deleted faces are reported.
+   *  @example {"clear_outer":true,"fill":true,"normal":[0,1,0],"object":"vase","op":"bisect","point":[0,0.4,0]} */
+  export interface BisectCommand {
+    op: "bisect";
+    /** Object name. */
+    object: string;
+    /** A point on the plane. Default [0,0,0]. */
+    point?: Vec3;
+    /** Plane normal (non-zero); "outer" is the side it points to, e.g. [0,1,0]: outer is above. */
+    normal: Vec3;
+    /** Close the cut with faces (needs exactly one of clear_inner, clear_outer). Default false. */
+    fill?: boolean;
+    /** Delete the part behind the plane (against the normal). Default false. */
+    clear_inner?: boolean;
+    /** Delete the part in front of the plane (along the normal). Default false. */
+    clear_outer?: boolean;
+    /** Vertices this close to the plane count as on it (not split around). Default 0.0001. Range >= 0, <= 1000000000. */
+    threshold?: number;
+  }
+  /** Cuts the object along a polyline seen along a direction (Blender's Knife Project): every edge the line crosses is split and each face it runs across from edge to edge gets new edges; line corners inside a face become vertices on its surface. Stretches that end inside a face are not cut (warning).
+   *  @example {"closed":true,"object":"panel","op":"knife","points":[[-0.2,0.1,1],[0.2,0.1,1],[0.2,0.3,1],[-0.2,0.3,1]],"through":false} */
+  export interface KnifeCommand {
+    op: "knife";
+    /** Object name. */
+    object: string;
+    /** Polyline points [[x,y,z],...] (2+, 3+ when closed, at most 4096); only their position across direction matters. */
+    points: Vec3[];
+    /** View direction the line is projected along; [0,0,-1] looks at the front (+Z side), [0,-1,0] down from the top. Default [0,0,-1]. */
+    direction?: Vec3;
+    /** Join the last point back to the first (cut out a shape). Default false. */
+    closed?: boolean;
+    /** Cut faces facing away from the view too (both sides of a closed object); false: only faces turned towards the viewer (no occlusion test). Default true. */
+    through?: boolean;
+    /** A vertex this close to the line (seen along direction) is used as the cut point instead of splitting next to it. Default 0.00001. Range >= 0, <= 1000000000. */
+    threshold?: number;
+  }
   /** Any command (the "op" field picks the variant). */
   export type Command =
     | CreatePrimitiveCommand
@@ -1282,7 +1318,9 @@ declare module "meshforge" {
     | PlaceCommand
     | AlignCommand
     | CheckContactsCommand
-    | PoseCommand;
+    | PoseCommand
+    | BisectCommand
+    | KnifeCommand;
   /** Every op name. */
   export type OpName = Command['op'];
   /** Catmull-Clark subdivision. */

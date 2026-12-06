@@ -363,6 +363,36 @@
       "expect": { "verts": 130562, "edges": 391680, "faces": 261120 }
     },
     {
+      "name": "bisect_sphere_fill",
+      "status": "active",
+      "phase": "parity-edit",
+      "input": { "generator": "uv_sphere", "params": { "segments": 512, "rings": 256, "radius": 1.0 } },
+      "op": "bisect",
+      "op_params": { "point": [0.1, 0.05, 0.07], "normal": [0.3, 0.2, 1.0], "fill": true, "clear_inner": true, "clear_outer": false, "threshold": 0.0001 },
+      "quality": { "tol_hausdorff_pct": 0.005, "note": "same plane, same threshold: same counts and the same vertex positions as Blender; the cap is one 612-gon whose snapped vertices sit up to 1e-4 off the plane, so the two files' caps triangulate differently in the checker (H within 1e-4 absolute)" },
+      "expect": { "verts": 61431, "edges": 122810, "faces": 61381 }
+    },
+    {
+      "name": "bisect_cube_cut",
+      "status": "active",
+      "phase": "parity-edit",
+      "input": { "generator": "cube", "params": { "n": 128, "size": 2.0 } },
+      "op": "bisect",
+      "op_params": { "point": [0.0123, 0.0071, 0.0031], "normal": [1.0, 0.7, 0.4], "fill": false, "clear_inner": false, "clear_outer": false, "threshold": 0.0001 },
+      "quality": { "note": "cut only: both sides kept, so the surface is unchanged and the counts show the split edges and faces" },
+      "expect": { "verts": 99074, "edges": 198144, "faces": 99072 }
+    },
+    {
+      "name": "knife_line_grid",
+      "status": "active",
+      "phase": "parity-edit",
+      "input": { "generator": "grid", "params": { "n": 512, "size": 2.0, "center": [0.0, 0.0, 0.0] } },
+      "op": "knife_line",
+      "op_params": { "points": [[-1.5, -1.2, 1.0], [1.5, 1.37, 1.0]], "direction": [0.0, 0.0, -1.0], "threshold": 1e-7 },
+      "quality": { "note": "Knife Project needs a 3D view in Blender (no headless run); a straight line through the whole object is Bisect on the plane through the line and the view direction, which Blender runs headless" },
+      "expect": { "verts": 264117, "edges": 527209, "faces": 263093 }
+    },
+    {
       "name": "auto_weights",
       "status": "planned",
       "phase": "M5",

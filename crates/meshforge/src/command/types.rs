@@ -1158,6 +1158,52 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reset: Option<bool>,
     },
+    /// Cuts an object along a plane; optionally deletes one or both sides
+    /// and fills the cut (Blender's Bisect).
+    Bisect {
+        /// Object name.
+        object: String,
+        /// A point on the plane (default the origin).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        point: Option<[f32; 3]>,
+        /// Plane normal (non-zero); "outer" is the side it points to.
+        normal: [f32; 3],
+        /// Close the cut with faces when one side is cleared (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fill: bool,
+        /// Delete the part behind the plane (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        clear_inner: bool,
+        /// Delete the part in front of the plane (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        clear_outer: bool,
+        /// Vertices this close to the plane count as on it (default 0.0001).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        threshold: Option<f32>,
+    },
+    /// Cuts an object along a polyline projected onto it along a view
+    /// direction (Blender's Knife Project).
+    Knife {
+        /// Object name.
+        object: String,
+        /// Polyline points (2 or more; 3 or more if closed). Only their
+        /// position across the view direction matters.
+        points: Vec<[f32; 3]>,
+        /// View direction (default [0, 0, -1]: looking at the front).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        direction: Option<[f32; 3]>,
+        /// Join the last point to the first (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        closed: bool,
+        /// Cut faces facing away from the view too (default true; false
+        /// cuts only faces turned towards the viewer).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        through: Option<bool>,
+        /// Vertices this close to the line are used as cut points
+        /// (default 0.00001).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        threshold: Option<f32>,
+    },
 }
 
 /// `place` contact rule.
@@ -1764,6 +1810,8 @@ pub const ALL_OPS: &[&str] = &[
     "align",
     "check_contacts",
     "pose",
+    "bisect",
+    "knife",
 ];
 
 impl Command {
@@ -1831,6 +1879,8 @@ impl Command {
             Command::Align { .. } => "align",
             Command::CheckContacts { .. } => "check_contacts",
             Command::Pose { .. } => "pose",
+            Command::Bisect { .. } => "bisect",
+            Command::Knife { .. } => "knife",
         }
     }
 }

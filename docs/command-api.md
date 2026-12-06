@@ -2066,6 +2066,64 @@ Errors: `invalid_argument` with a hint: field `object` (not skinned: run
 the hint lists the joints and the nearest names; no joints given; a
 non-finite angle), `reset` (with rotations or merge).
 
+### bisect
+
+Cuts the whole object along a plane, like Blender's Bisect. `normal`
+(required, non-zero) points to the "outer" side; `point` (default the
+origin) is any point on the plane. Every edge whose ends lie on opposite
+sides is split where it crosses (UVs, colours and skin weights are
+interpolated), and every face across the plane is split along it.
+`clear_inner` deletes the part behind the plane (against the normal),
+`clear_outer` the part in front; with exactly one of them, `"fill":true`
+closes each cut loop with one face (an annulus, where loops nest, is
+triangulated). Fill faces are tagged `cap` and selected. Vertices within
+`threshold` (default 0.0001, Blender's default) of the plane count as on
+it, so a plane through existing vertices splits nothing there.
+
+```json
+{"op":"bisect","object":"vase","point":[0,0.4,0],"normal":[0,1,0],"clear_outer":true,"fill":true}
+```
+
+```json
+{"op":"bisect","object":"box","normal":[0.3,1,0.2]}
+```
+
+Warnings: a plane that misses the object (nothing changed), `fill`
+without exactly one cleared side (nothing filled), faces too far from flat
+to split, and cut loops that could not be filled.
+Errors: `invalid_argument` for a zero or non-finite `normal`, a `point`
+outside ±1e9, or a `threshold` outside 0..=1e9.
+
+### knife
+
+Cuts the object along a polyline seen along `direction` (default
+`[0,0,-1]`, looking at the front), like Blender's Knife Project. Only the
+points' positions across the direction matter. Every edge the line crosses
+(seen along the direction) is split, and every face it runs across from
+one edge to another gets new edges; line corners that fall inside a face
+become vertices on that face's surface. `"closed":true` joins the last
+point to the first, to cut out a shape (a panel outline, a window).
+`through` (default true) cuts every face under the line, front and back;
+`false` cuts only faces turned towards the viewer (there is no occlusion
+test, so hidden front faces are cut too). A vertex within `threshold`
+(default 0.00001) of the line, seen along the direction, is used as the
+cut point instead of splitting its edges next to it. Stretches of an open line that
+end inside a face are not cut: start and end the line outside the object.
+
+```json
+{"op":"knife","object":"box","points":[[-0.4,0.8,1],[0.4,0.8,1],[0.4,1.6,1],[-0.4,1.6,1]],"closed":true,"through":false}
+```
+
+```json
+{"op":"knife","object":"box","points":[[-2,0.25,0],[2,0.4,0]],"direction":[0,0,-1]}
+```
+
+Warnings: a line that crosses no face from edge to edge (nothing cut),
+and stretches that end inside a face (not cut).
+Errors: `invalid_argument` for fewer than 2 points (3 when closed) or more
+than 4096, a point outside ±1e9, a zero `direction`, or a `threshold`
+outside 0..=1e9.
+
 ## Batches
 
 ```json

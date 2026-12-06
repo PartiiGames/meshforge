@@ -7,6 +7,7 @@
 //! | op | handles |
 //! |---|---|
 //! | [`bevel_edges`], [`bevel_vertices`] | rebuilds; original faces and untouched vertices keep their ids |
+//! | [`bisect`] | in place; existing handles stay valid (cleared faces become tombstones) |
 //! | [`extrude_faces`] | in place; existing handles stay valid |
 //! | [`subdivide_catmull_clark`] | replaces the mesh (result maps faces/vertices back) |
 //! | [`mirror`] | in place; mirrored elements are appended |
@@ -15,6 +16,7 @@
 //! | [`recompute_normals`] | writes the vertex `normal` layer |
 //! | [`inset_faces`] | in place; existing handles stay valid |
 //! | [`displace`] | moves vertices only |
+//! | [`knife_project`] | in place; existing handles stay valid |
 //! | [`join_meshes`] | builds a new mesh (part ids follow each other) |
 //! | [`corner_normals`] | read-only: per-corner normals with hard edges |
 //! | [`boolean`] | returns a new mesh (union / difference / intersection of two closed meshes) |
@@ -31,6 +33,7 @@
 
 #[cfg(feature = "bevel")]
 pub(crate) mod bevel;
+mod bisect;
 #[cfg(feature = "boolean")]
 pub mod boolean;
 mod corner_normals;
@@ -38,6 +41,7 @@ mod corner_normals;
 pub mod decimate;
 mod displace;
 mod extrude;
+mod fill_loops;
 #[cfg(any(
     feature = "weights",
     feature = "command",
@@ -47,6 +51,7 @@ mod extrude;
 pub mod fit;
 mod inset;
 mod join;
+mod knife;
 pub mod loft;
 mod loop_cut;
 mod merge;
@@ -65,6 +70,10 @@ pub use bevel::{
     predict_bevel_vertex_faces, region_border_edges, BevelError, BevelOptions, BevelResult,
     WidthMode, MAX_BEVEL_SEGMENTS, MAX_BEVEL_WIDTH,
 };
+pub use bisect::{
+    bisect, predict_bisect_faces, BisectError, BisectOptions, BisectResult,
+    DEFAULT_BISECT_THRESHOLD,
+};
 #[cfg(feature = "boolean")]
 pub use boolean::{
     boolean, boolean_with_report, predict_faces, BooleanError, BooleanOp, BooleanOperand,
@@ -77,6 +86,10 @@ pub use displace::{displace, fbm3, noise3, NoiseParams};
 pub use extrude::{extrude_faces, ExtrudeResult};
 pub use inset::{inset_faces, InsetError, InsetResult};
 pub use join::{join_meshes, JoinError};
+pub use knife::{
+    knife_project, predict_knife_faces, KnifeError, KnifeOptions, KnifeResult,
+    DEFAULT_KNIFE_THRESHOLD, MAX_KNIFE_POINTS,
+};
 pub use loft::{loft, predict_loft_faces, LoftOptions, LoftSection, MAX_LOFT_POINTS};
 #[cfg(feature = "command")]
 pub(crate) use loop_cut::edge_ring;

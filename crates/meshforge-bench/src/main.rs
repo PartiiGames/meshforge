@@ -33,6 +33,7 @@ use std::time::Instant;
 #[path = "../../meshforge-cli/src/alloc.rs"]
 mod alloc;
 
+mod edit;
 mod shapes;
 
 const SCHEMA: &str = "meshforge-bench-results/1";
@@ -632,6 +633,9 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
     let op = case.get("op").and_then(Value::as_str).ok_or("op missing")?;
     let p = case.get("op_params").cloned().unwrap_or(json!({}));
     if let Some(r) = shapes::prepare(op, &p, input) {
+        return r;
+    }
+    if let Some(r) = edit::prepare(op, &p, input) {
         return r;
     }
     match op {
