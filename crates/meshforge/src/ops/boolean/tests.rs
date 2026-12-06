@@ -559,11 +559,12 @@ proptest! {
         let a = transformed(make(&fix(&sa)), la.0, 1.0, la.1);
         let b = transformed(make(&fix(&sb)), lb.0, 1.0, lb.1);
         // Rotations by multiples of 90 degrees carry ~1e-7 of float noise,
-        // so faces are coplanar only up to noise. About one case in a
-        // thousand keeps zero-length edges whose collapse would pinch the
-        // surface (e.g. three coincident vertices joined in a loop where
-        // two cubes touch along an edge); the clean-up leaves those rather
-        // than break manifoldness, so here they are bounded, not zero.
+        // so faces are coplanar only up to noise. Short edges whose collapse
+        // would pinch a loop of three edges are cut as necks (see
+        // `cleanup`), but just under one case in a thousand (16 in 20000,
+        // down from 45 before necks were cut) still keeps a zero-length edge
+        // or zero-area face in a configuration the clean-up cannot fix
+        // without breaking manifoldness, so here they are bounded, not zero.
         all_three_with(&a, &b, 1e-4, "lattice", false);
     }
 
