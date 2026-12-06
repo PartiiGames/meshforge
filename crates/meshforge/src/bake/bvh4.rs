@@ -63,6 +63,18 @@ fn safe_inv(x: f32) -> f32 {
     }
 }
 
+/// Sorts up to four `(distance, child)` far to near (insertion sort).
+#[inline]
+fn sort_far_first(v: &mut [(f32, u32)]) {
+    for i in 1..v.len() {
+        let mut j = i;
+        while j > 0 && v[j - 1].0 < v[j].0 {
+            v.swap(j - 1, j);
+            j -= 1;
+        }
+    }
+}
+
 impl Bvh4 {
     /// Builds over the triangles `tris` of `positions` (out-of-range
     /// triangles are skipped, as in [`Bvh::new`]).
@@ -153,19 +165,20 @@ impl Bvh4 {
     fn boxes(n: &Node4, o: Point3, inv: Vec3, t_min: f32, t_max: f32) -> [f32; 4] {
         let mut tn = [t_min; 4];
         let mut tf = [t_max; 4];
+        // Plain compares (not f32::min/max, whose NaN rules block SIMD);
+        // inv is finite, so no NaN arises from finite boxes.
         for a in 0..3 {
             for k in 0..4 {
                 let t1 = (n.bmin[a][k] - o[a]) * inv[a];
                 let t2 = (n.bmax[a][k] - o[a]) * inv[a];
-                tn[k] = tn[k].max(t1.min(t2));
-                tf[k] = tf[k].min(t1.max(t2));
+                let (lo, hi) = if t1 < t2 { (t1, t2) } else { (t2, t1) };
+                tn[k] = if lo > tn[k] { lo } else { tn[k] };
+                tf[k] = if hi < tf[k] { hi } else { tf[k] };
             }
         }
         let mut out = [f32::INFINITY; 4];
         for k in 0..4 {
-            if tn[k] <= tf[k] && n.child[k] != NONE {
-                out[k] = tn[k];
-            }
+            out[k] = if (tn[k] <= tf[k]) & (n.child[k] != NONE) { tn[k] } else { f32::INFINITY };
         }
         out
     }
@@ -188,18 +201,18 @@ impl Bvh4 {
             let qv = [tv[1] * e1[2] - tv[2] * e1[1], tv[2] * e1[0] - tv[0] * e1[2], tv[0] * e1[1] - tv[1] * e1[0]];
             let w = (d[0] * qv[0] + d[1] * qv[1] + d[2] * qv[2]) * inv;
             let t = (e2[0] * qv[0] + e2[1] * qv[1] + e2[2] * qv[2]) * inv;
-            let ok = det != 0.0
-                && det.is_finite()
-                && (-TOL..=1.0 + TOL).contains(&u)
-                && w >= -TOL
-                && u + w <= 1.0 + TOL
-                && t > t_min
-                && t < t_max;
-            if ok {
-                tt[k] = t;
-                uu[k] = u;
-                ww[k] = w;
-            }
+            // Non-short-circuit `&` so the lanes stay branch-free.
+            let ok = (det != 0.0)
+                & det.is_finite()
+                & (u >= -TOL)
+                & (u <= 1.0 + TOL)
+                & (w >= -TOL)
+                & (u + w <= 1.0 + TOL)
+                & (t > t_min)
+                & (t < t_max);
+            tt[k] = if ok { t } else { f32::INFINITY };
+            uu[k] = u;
+            ww[k] = w;
         }
         (tt, uu, ww)
     }
@@ -216,6 +229,10 @@ impl Bvh4 {
             sp -= 1;
             let n = &self.nodes[stack[sp] as usize];
             let hit = Self::boxes(n, o, inv, t_min, t_max);
+            // Leaves first; interior children pushed far to near, so the
+            // nearest (where occluders are likeliest) is visited next.
+            let mut order = [(f32::INFINITY, NONE); 4];
+            let mut m = 0;
             for k in 0..4 {
                 if hit[k] == f32::INFINITY {
                     continue;
@@ -223,10 +240,17 @@ impl Bvh4 {
                 let c = n.child[k];
                 if c & LEAF != 0 {
                     let (t, _, _) = Self::tris(&self.packets[(c & !LEAF) as usize], o, d, t_min, t_max);
-                    if t.iter().any(|&x| x < f32::INFINITY) {
+                    if (t[0] < f32::INFINITY) | (t[1] < f32::INFINITY) | (t[2] < f32::INFINITY) | (t[3] < f32::INFINITY) {
                         return true;
                     }
-                } else if sp < stack.len() {
+                } else {
+                    order[m] = (hit[k], c);
+                    m += 1;
+                }
+            }
+            sort_far_first(&mut order[..m]);
+            for &(_, c) in &order[..m] {
+                if sp < stack.len() {
                     stack[sp] = c;
                     sp += 1;
                 }
@@ -276,7 +300,7 @@ impl Bvh4 {
                     m += 1;
                 }
             }
-            order[..m].sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+            sort_far_first(&mut order[..m]);
             for &(t, c) in &order[..m] {
                 if t < t_far && sp < stack.len() {
                     stack[sp] = (c, t);
@@ -293,6 +317,53 @@ mod tests {
     use super::*;
 
     /// Deterministic pseudo-random values in [-1, 1).
+    /// Build time of a 2M-triangle heightfield (the normal bake's source).
+    #[test]
+    #[ignore]
+    fn build_2m() {
+        let n = 1024u32;
+        let w = n + 1;
+        let mut pos = Vec::new();
+        for j in 0..=n {
+            for i in 0..=n {
+                let (x, y) = (i as f32 / n as f32 * 2.0 - 1.0, j as f32 / n as f32 * 2.0 - 1.0);
+                pos.push([x, y, 0.3 * (3.0 * x).sin() * (2.5 * y).cos() + 0.02 * (40.0 * x).sin() * (37.0 * y).sin()]);
+            }
+        }
+        let mut tris = Vec::new();
+        for j in 0..n {
+            for i in 0..n {
+                let v = j * w + i;
+                tris.push([v, v + 1, v + 1 + w]);
+                tris.push([v, v + 1 + w, v + w]);
+            }
+        }
+        for _ in 0..2 {
+            let t0 = std::time::Instant::now();
+            let b = Bvh::new(&pos, &tris);
+            let tb = t0.elapsed();
+            let t0 = std::time::Instant::now();
+            let b4 = Bvh4::from_binary(&b);
+            eprintln!("2M build {:?} collapse {:?} ({} nodes)", tb, t0.elapsed(), b4.nodes.len());
+        }
+        // AO-like rays over the field.
+        let b4 = Bvh4::new(&pos, &tris);
+        let b = Bvh::new(&pos, &tris);
+        let mut s = 3u64;
+        let rays: Vec<(Point3, Vec3)> = (0..400_000)
+            .map(|i| {
+                let p = pos[(i * 7919) % pos.len()];
+                let d = [rng(&mut s) * 0.7, rng(&mut s) * 0.7, rng(&mut s).abs() + 0.1];
+                ([p[0], p[1], p[2] + 1e-4], d)
+            })
+            .collect();
+        for (name, any) in [("bin", false), ("b4", true)] {
+            let t0 = std::time::Instant::now();
+            let h: usize = rays.iter().map(|&(o, d)| if any { b4.intersect_any(o, d, 0.0, 0.5) } else { b.intersect_any(o, d, 0.0, 0.5) } as usize).sum();
+            eprintln!("terrain AO {name}: {:.2} Mrays/s, hits {h}", rays.len() as f64 / t0.elapsed().as_secs_f64() / 1e6);
+        }
+    }
+
     fn rng(seed: &mut u64) -> f32 {
         *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         ((*seed >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0
@@ -338,5 +409,103 @@ mod tests {
         let h = b4.intersect_closest([0.0; 3], [0.0, 0.0, 1.0], 0.0, 2.0).unwrap();
         assert!((h.t - 1.0).abs() < 1e-6 && h.tri == 0);
         assert!(!b4.intersect_any([0.0; 3], [0.0, 0.0, -1.0], 0.0, 2.0));
+    }
+}
+
+#[cfg(test)]
+mod perf {
+    use super::*;
+
+    /// `cargo test --profile loop -p meshforge --lib bvh4::perf -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn rays_per_second() {
+        let m = crate::Mesh::torus(1.0, 0.3, 512, 128);
+        let t = m.to_tri_mesh();
+        let tris: Vec<[u32; 3]> = t.indices.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+        let t0 = std::time::Instant::now();
+        let b = Bvh::new(&t.positions, &tris);
+        let tb = t0.elapsed();
+        let t0 = std::time::Instant::now();
+        let b4 = Bvh4::from_binary(&b);
+        let tc = t0.elapsed();
+        eprintln!("tris {} build {:?} collapse {:?} nodes {} packets {}", tris.len(), tb, tc, b4.nodes.len(), b4.packets.len());
+        let mut s = 1u64;
+        let mut rays = Vec::new();
+        for i in 0..400_000 {
+            let v = t.positions[(i * 7919) % t.positions.len()];
+            let n = t.normals.as_ref().unwrap()[(i * 7919) % t.positions.len()];
+            let mut d = [rng(&mut s), rng(&mut s), rng(&mut s)];
+            if d[0] * n[0] + d[1] * n[1] + d[2] * n[2] > 0.0 {
+                d = d.map(|x| -x);
+            }
+            rays.push(([v[0] - n[0] * 1e-4, v[1] - n[1] * 1e-4, v[2] - n[2] * 1e-4], d));
+        }
+        for (name, f) in [
+            ("bin any", &(|o, d| b.intersect_any(o, d, 0.0, 0.6)) as &dyn Fn(Point3, Vec3) -> bool),
+            ("b4 any", &|o, d| b4.intersect_any(o, d, 0.0, 0.6)),
+            ("bin closest", &|o, d| b.intersect_closest(o, d, 0.0, 0.6).is_some()),
+            ("b4 closest", &|o, d| b4.intersect_closest(o, d, 0.0, 0.6).is_some()),
+        ] {
+            let t0 = std::time::Instant::now();
+            let mut h = 0;
+            for &(o, d) in &rays {
+                h += f(o, d) as usize;
+            }
+            let dt = t0.elapsed().as_secs_f64();
+            eprintln!("{name}: {:.2} Mrays/s, hits {h}", rays.len() as f64 / dt / 1e6);
+        }
+    }
+
+    /// Build time of a 2M-triangle heightfield (the normal bake's source).
+    #[test]
+    #[ignore]
+    fn build_2m() {
+        let n = 1024u32;
+        let w = n + 1;
+        let mut pos = Vec::new();
+        for j in 0..=n {
+            for i in 0..=n {
+                let (x, y) = (i as f32 / n as f32 * 2.0 - 1.0, j as f32 / n as f32 * 2.0 - 1.0);
+                pos.push([x, y, 0.3 * (3.0 * x).sin() * (2.5 * y).cos() + 0.02 * (40.0 * x).sin() * (37.0 * y).sin()]);
+            }
+        }
+        let mut tris = Vec::new();
+        for j in 0..n {
+            for i in 0..n {
+                let v = j * w + i;
+                tris.push([v, v + 1, v + 1 + w]);
+                tris.push([v, v + 1 + w, v + w]);
+            }
+        }
+        for _ in 0..2 {
+            let t0 = std::time::Instant::now();
+            let b = Bvh::new(&pos, &tris);
+            let tb = t0.elapsed();
+            let t0 = std::time::Instant::now();
+            let b4 = Bvh4::from_binary(&b);
+            eprintln!("2M build {:?} collapse {:?} ({} nodes)", tb, t0.elapsed(), b4.nodes.len());
+        }
+        // AO-like rays over the field.
+        let b4 = Bvh4::new(&pos, &tris);
+        let b = Bvh::new(&pos, &tris);
+        let mut s = 3u64;
+        let rays: Vec<(Point3, Vec3)> = (0..400_000)
+            .map(|i| {
+                let p = pos[(i * 7919) % pos.len()];
+                let d = [rng(&mut s) * 0.7, rng(&mut s) * 0.7, rng(&mut s).abs() + 0.1];
+                ([p[0], p[1], p[2] + 1e-4], d)
+            })
+            .collect();
+        for (name, any) in [("bin", false), ("b4", true)] {
+            let t0 = std::time::Instant::now();
+            let h: usize = rays.iter().map(|&(o, d)| if any { b4.intersect_any(o, d, 0.0, 0.5) } else { b.intersect_any(o, d, 0.0, 0.5) } as usize).sum();
+            eprintln!("terrain AO {name}: {:.2} Mrays/s, hits {h}", rays.len() as f64 / t0.elapsed().as_secs_f64() / 1e6);
+        }
+    }
+
+    fn rng(seed: &mut u64) -> f32 {
+        *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((*seed >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0
     }
 }
