@@ -11,7 +11,7 @@
 //! a hash of `(seed, strand, point)`: output never depends on the thread
 //! count. Trigonometry (curl only) uses `libm`, so native and wasm agree.
 
-use super::{dist2, polyline_length, rand01, Curves, StrandsError};
+use super::{dist2, polyline_length, rand01, Curves, StrandsError, MAX_POINTS_PER_STRAND};
 use crate::math::{add, cross, dot, normalize, scale, sub, Point3, Vec3};
 
 /// Per-strand weight `i` (1 when `w` is empty).
@@ -135,20 +135,38 @@ fn arc_params(p: &[Point3]) -> Vec<f32> {
     out
 }
 
-/// The point at arc length `s` along `p`, extending the last segment
-/// beyond the tip.
-fn point_at(p: &[Point3], s: f32) -> Point3 {
-    let mut acc = 0.0f32;
-    for k in 0..p.len() - 1 {
-        let l = dist2(p[k], p[k + 1]).sqrt();
-        if acc + l >= s || k + 2 == p.len() {
-            let t = if l > 0.0 { (s - acc) / l } else { 0.0 };
-            let t = if k + 2 == p.len() { t.max(0.0) } else { t.clamp(0.0, 1.0) };
-            return add(p[k], scale(sub(p[k + 1], p[k]), t));
-        }
-        acc += l;
+/// Points at increasing arc lengths along `p`, extending the last segment
+/// beyond the tip. A cursor: each [`ArcWalk::at`] continues from the last
+/// segment, so a whole strand is linear (the same results as a fresh walk
+/// from the root for every point, since earlier segments stay short of
+/// any later, larger `s`).
+struct ArcWalk<'a> {
+    p: &'a [Point3],
+    k: usize,
+    acc: f32,
+}
+
+impl<'a> ArcWalk<'a> {
+    fn new(p: &'a [Point3]) -> Self {
+        ArcWalk { p, k: 0, acc: 0.0 }
     }
-    p[p.len() - 1]
+
+    /// The point at arc length `s` (`s` never smaller than the last call's).
+    fn at(&mut self, s: f32) -> Point3 {
+        let p = self.p;
+        while self.k < p.len() - 1 {
+            let k = self.k;
+            let l = dist2(p[k], p[k + 1]).sqrt();
+            if self.acc + l >= s || k + 2 == p.len() {
+                let t = if l > 0.0 { (s - self.acc) / l } else { 0.0 };
+                let t = if k + 2 == p.len() { t.max(0.0) } else { t.clamp(0.0, 1.0) };
+                return add(p[k], scale(sub(p[k + 1], p[k]), t));
+            }
+            self.acc += l;
+            self.k += 1;
+        }
+        p[p.len() - 1]
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -213,8 +231,9 @@ pub fn trim(c: &mut Curves, o: &TrimOptions) -> Result<(), StrandsError> {
         }
         let m = p.len();
         let src: Vec<Point3> = p.to_vec();
+        let mut walk = ArcWalk::new(&src);
         for (k, q) in p.iter_mut().enumerate() {
-            *q = point_at(&src, target * k as f32 / (m - 1) as f32);
+            *q = walk.at(target * k as f32 / (m - 1) as f32);
         }
         // Respacing a curved polyline shortens it a little: give every
         // segment an equal share of the target.
@@ -694,7 +713,8 @@ pub fn frizz(c: &mut Curves, o: &FrizzOptions) -> Result<(), StrandsError> {
         }
         let (tp, lens) = (&mut sc.0, &mut sc.1);
         params_into(p, tp, lens);
-        let key = (i as u64) << 16;
+        // Strand in the high 32 bits, point in the low: no overlap.
+        let key = (i as u64) << 32;
         let mut prev = rand_cube(o.seed, key, 31);
         let mut acc = [0.0f32; 3];
         for k in 1..p.len() {
@@ -780,10 +800,34 @@ impl Default for CurlOptions {
     }
 }
 
+/// Points of `c` after inserting `n` points in every segment:
+/// `(points - strands) x (n + 1) + strands` (saturating).
+pub fn subdivided_points(c: &Curves, n: u32) -> u64 {
+    let (p, s) = (c.num_points() as u64, c.len() as u64);
+    p.saturating_sub(s).saturating_mul(n as u64 + 1).saturating_add(s)
+}
+
+/// Refuses a subdivision that would give a strand more than
+/// [`MAX_POINTS_PER_STRAND`] points (`(m - 1) x (n + 1) + 1` for a strand
+/// of `m` points).
+pub fn check_subdivision(c: &Curves, n: u32) -> Result<(), StrandsError> {
+    let m = c.max_points() as u64;
+    let after = m.saturating_sub(1).saturating_mul(n as u64 + 1) + 1;
+    if m > 0 && after > MAX_POINTS_PER_STRAND as u64 {
+        return Err(StrandsError::Invalid(format!(
+            "subdivision {n} would turn a strand of {m} points into {after}, over {MAX_POINTS_PER_STRAND} points per strand"
+        )));
+    }
+    Ok(())
+}
+
 /// `c` with `n` points inserted evenly in every segment (attributes kept).
-pub fn subdivide(c: &Curves, n: u32) -> Curves {
+/// Errors when a strand would pass [`MAX_POINTS_PER_STRAND`]
+/// ([`check_subdivision`]).
+pub fn subdivide(c: &Curves, n: u32) -> Result<Curves, StrandsError> {
+    check_subdivision(c, n)?;
     if n == 0 {
-        return c.clone();
+        return Ok(c.clone());
     }
     let mut out = c.clone();
     out.positions.clear();
@@ -800,7 +844,7 @@ pub fn subdivide(c: &Curves, n: u32) -> Curves {
         out.positions.push(p[p.len() - 1]);
         out.offsets.push(out.positions.len() as u32);
     }
-    out
+    Ok(out)
 }
 
 /// Coils strands as Blender's Curl Hair Curves does (measured on 5.0.1, a
@@ -831,7 +875,7 @@ pub fn curl(c: &Curves, guide_of: &[u32], guides: &[u32], o: &CurlOptions) -> Re
     if guide_of.len() != c.len() || guide_of.iter().any(|&g| g as usize >= guides.len()) || guides.iter().any(|&g| g as usize >= c.len()) {
         return Err(StrandsError::Invalid("curl needs a guide per strand".into()));
     }
-    let src = subdivide(c, o.subdivision);
+    let src = subdivide(c, o.subdivision)?;
     // Per guide: its (subdivided) line, arc length at every point and a
     // rotation-minimising frame (normal, binormal) at every point.
     struct GuideLine {

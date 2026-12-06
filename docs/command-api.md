@@ -2345,8 +2345,10 @@ density both given, `points`, `length`, `length_random`, `guides`,
 
 Each grooms one hair object in place (one undo step), the headless
 counterparts of Blender's hair node groups (Trim, Smooth, Straighten,
-Clump, Frizz, Curl) and its comb brush. Roots never move and point counts
-never change. Every op takes the mask fields `faces`, `tag`, `selected`
+Clump, Frizz, Curl) and its comb brush. Roots never move, and point
+counts never change except in `hair_curl`, which subdivides first
+(`subdivision`, default 1: each strand of m points gets (m - 1) x
+(subdivision + 1) + 1, at most 1024). Every op takes the mask fields `faces`, `tag`, `selected`
 and `vertex_group` on the hair's surface: each strand gets the strength
 of its root (a vertex group's weight blends, e.g. "longer fur on the
 back only"). Ops with `preserve_length` restore every segment's length

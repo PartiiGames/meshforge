@@ -1605,7 +1605,9 @@ pub enum Command {
         /// Radius multiplier at the tip end (default 1).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         factor_end: Option<f32>,
-        /// Points inserted per segment first (default 1).
+        /// Points inserted per segment first (default 1, at most 64); a
+        /// strand of m points gets (m - 1) x (subdivision + 1) + 1, at most
+        /// 1024.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subdivision: Option<u32>,
         /// Guides at least this far apart; strands take their guide's curl
@@ -4026,7 +4028,9 @@ pub enum CommandError {
         /// The session limit (`set_limits` changes it).
         limit: u64,
         /// Which limit was hit: `"object"` for the per-object `max_faces`,
-        /// `"total"` for the session-wide `max_total_faces`.
+        /// `"total"` for the session-wide `max_total_faces`; `"weights"`,
+        /// and for hair `"hair_points"` / `"hair_points_total"` (then
+        /// `estimated_faces` counts strand points).
         #[serde(skip_serializing_if = "Option::is_none")]
         limit_kind: Option<String>,
         /// The argument that drives the count, if one does.
@@ -4307,6 +4311,14 @@ impl fmt::Display for CommandError {
                 Some("weights") => write!(
                     f,
                     "{op} would solve about {estimated_faces} vertex-joint weights (vertices x deforming joints), over the limit of {limit}; nothing was changed; {hint}"
+                ),
+                Some("hair_points") => write!(
+                    f,
+                    "{op} would make about {estimated_faces} strand points in one hair object, over the limit of {limit}; nothing was allocated or changed; {hint}"
+                ),
+                Some("hair_points_total") => write!(
+                    f,
+                    "{op} would bring the session to about {estimated_faces} strand points in all hair objects, over the session limit of {limit}; nothing was allocated or changed; {hint}"
                 ),
                 Some("total") => write!(
                     f,

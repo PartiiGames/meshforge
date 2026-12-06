@@ -83,7 +83,7 @@ For game code written against rc.1, the short upgrade guide is
   `hair_smooth`, `hair_straighten`, `hair_clump`, `hair_frizz`,
   `hair_curl`, `hair_comb`, `hair_set_attributes`): headless counterparts
   of Blender's Trim / Smooth / Straighten / Clump / Frizz / Curl hair node
-  groups and its comb brush. Roots never move, point counts never change,
+  groups and its comb brush. Roots never move, point counts never change (except `hair_curl`, which subdivides),
   `preserve_length` restores segment lengths; per-strand strength from a
   face / tag / selection / vertex-group mask at the roots; clump onto
   guides, another hair object or centres picked by `guide_distance`; comb
@@ -221,6 +221,19 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Fixed
 
+- Hair (review fixes): `hair_curl` is checked against the hair point
+  budgets before any work (it subdivides, so it counts its object's points
+  after the curl against the 32 Mi per object and the 64 Mi session total)
+  and refuses a `subdivision` that would give a strand more than 1024
+  points (`invalid_argument`, field `subdivision`). Hair budget errors say
+  "strand points", not faces. Frizz's per-point random key no longer
+  overlaps between strands with many points (frizz output changes for the
+  same seed). Thinning by a tiny `min_distance` (generate) or a huge
+  `density` (density brush) no longer goes quadratic: spacings under 1e-6
+  of the roots' extent skip thinning. `hair_trim` respaces each strand in
+  linear time. Mesh commands also refuse a hair object passed as
+  `against`, `on` or a nested object name. Adding strands to a set with
+  mixed point counts is budgeted with its longest strand.
 - `decimate`: a polygon whose triangulation put a third triangle on an edge
   (a diagonal that is already an edge of the mesh, e.g. a polygon with two
   corners at the same position) made the rebuild cut the mesh there, before

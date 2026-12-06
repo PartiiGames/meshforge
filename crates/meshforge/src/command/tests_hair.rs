@@ -483,3 +483,123 @@ fn painted_length_map_and_blended_attributes() {
         assert!((c.melanin[i] - want).abs() < 0.03, "y {y}: {} vs {want}", c.melanin[i]);
     }
 }
+
+// ---- review fixes: curl budgets, operand checks, thread counts ----
+
+#[test]
+fn curl_respects_points_per_strand() {
+    let mut s = ball();
+    ok(&mut s, json!({"op":"hair_generate","object":"ball","name":"long","count":20,"points":600,"length":0.2}));
+    // 599 segments x 2 + 1 = 1199 points per strand: over 1024.
+    let e = err(&mut s, json!({"op":"hair_curl","object":"long","subdivision":1}));
+    assert_eq!(e["code"], "invalid_argument", "{e}");
+    assert_eq!(e["field"], "subdivision", "{e}");
+    assert!(e["message"].as_str().unwrap().contains("1024"), "{e}");
+    ok(&mut s, json!({"op":"hair_curl","object":"long","subdivision":0}));
+    ok(&mut s, json!({"op":"hair_generate","object":"ball","name":"edge","count":20,"points":512,"length":0.2}));
+    // 511 x 2 + 1 = 1023: allowed, and the result says so.
+    let r = ok(&mut s, json!({"op":"hair_curl","object":"edge","subdivision":1}));
+    assert_eq!(r["hair"]["points"], 20 * 1023, "{r}");
+    curves(&s, "edge").validate().unwrap();
+    ok(&mut s, json!({"op":"hair_generate","object":"ball","name":"edge2","count":20,"points":513,"length":0.2}));
+    let e = err(&mut s, json!({"op":"hair_curl","object":"edge2","subdivision":1}));
+    assert_eq!(e["field"], "subdivision", "{e}");
+}
+
+#[test]
+fn curl_is_checked_against_the_hair_budget() {
+    let mut s = ball();
+    ok(&mut s, json!({"op":"hair_generate","object":"ball","name":"fur","count":80000,"points":8}));
+    // 7 x 65 + 1 = 456 points x 80,000 strands: over the 32 Mi per object,
+    // refused by the budget before any work.
+    let e = err(&mut s, json!({"op":"hair_curl","object":"fur","subdivision":64}));
+    assert_eq!(e["code"], "budget_exceeded", "{e}");
+    assert_eq!(e["limit_kind"], "hair_points", "{e}");
+    assert_eq!(e["field"], "subdivision", "{e}");
+    assert_eq!(e["estimated_faces"], 80000u64 * 456, "{e}");
+    let msg = e["message"].as_str().unwrap();
+    assert!(msg.starts_with("hair_curl would make about 36480000 strand points"), "{e}");
+    assert_eq!(curves(&s, "fur").num_points(), 80000 * 8);
+}
+
+/// The reviewer's probe: four objects of 16 Mi points fill the 64 Mi
+/// session total; curling one (subdivision 1, about doubling it) must be
+/// refused. About 1 GB of memory: run with `--ignored` (the gate does).
+#[test]
+#[ignore]
+fn curl_respects_the_session_hair_total() {
+    let mut s = ball();
+    for k in 0..4 {
+        ok(&mut s, json!({"op":"hair_generate","object":"ball","name":format!("h{k}"),"count":2097152,"points":8}));
+    }
+    let e = err(&mut s, json!({"op":"hair_curl","object":"h0","subdivision":1}));
+    assert_eq!(e["code"], "budget_exceeded", "{e}");
+    assert_eq!(e["limit_kind"], "hair_points_total", "{e}");
+    assert_eq!(e["field"], "subdivision", "{e}");
+    // subdivision 0 keeps the count: allowed.
+    ok(&mut s, json!({"op":"hair_curl","object":"h0","subdivision":0}));
+}
+
+#[test]
+fn hair_operands_are_refused_at_any_depth() {
+    let mut s = furry();
+    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"box"}));
+    let e = err(&mut s, json!({"op":"check_poke_through","object":"box","against":"c"}));
+    assert_eq!(e["field"], "against", "{e}");
+    assert!(e["message"].as_str().unwrap().contains("hair object"), "{e}");
+    let e = err(&mut s, json!({"op":"place","object":"box","on":["ball","c"]}));
+    assert_eq!(e["field"], "on", "{e}");
+}
+
+#[test]
+fn tiny_min_distance_is_fast() {
+    let mut s = ball();
+    let t = std::time::Instant::now();
+    let r = ok(
+        &mut s,
+        json!({"op":"hair_generate","object":"ball","name":"fur","count":200000,"points":2,"min_distance":1e-30}),
+    );
+    assert_eq!(r["hair"]["strands"], 200000, "{r}");
+    // Quadratic thinning took minutes here; linear is well under a second
+    // in release (generous bound for debug builds).
+    assert!(t.elapsed().as_secs() < 30, "{:?}", t.elapsed());
+}
+
+/// Every hair op gives the same bits on 1 thread and on several.
+#[cfg(feature = "rayon")]
+#[test]
+fn hair_ops_are_thread_count_independent() {
+    fn run_all() -> Vec<crate::strands::Curves> {
+        let mut s = ball();
+        ok(&mut s, json!({"op":"hair_generate","object":"ball","name":"g","count":400,"length":0.1,"points":8,"seed":4}));
+        ok(&mut s, json!({"op":"hair_interpolate","object":"g","name":"c","count":20000,"seed":4}));
+        let mut out = vec![curves(&s, "g"), curves(&s, "c")];
+        for cmd in [
+            json!({"op":"hair_trim","object":"c","length":0.07,"random":0.3,"seed":2}),
+            json!({"op":"hair_frizz","object":"c","distance":0.004,"seed":3}),
+            json!({"op":"hair_smooth","object":"c","iterations":4,"weight":0.5}),
+            json!({"op":"hair_straighten","object":"c","amount":0.3}),
+            json!({"op":"hair_clump","object":"c","guide_distance":0.05,"factor":0.8}),
+            json!({"op":"hair_curl","object":"c","radius":0.004,"subdivision":1,"guide_distance":0.03,"seed":5}),
+            json!({"op":"hair_comb","object":"c","direction":[0,-1,0],"amount":0.4}),
+            json!({"op":"hair_set_attributes","object":"c","melanin":0.6,"melanin_variation":0.2,"seed":6}),
+            json!({"op":"hair_stroke","object":"c","brush":"puff","points":[[0,0,0.5],[0.3,0.2,0.4]],"radius":0.2}),
+            json!({"op":"hair_stroke","object":"c","brush":"density","points":[[0,0.5,0]],"radius":0.2,"density":3000,"seed":7}),
+        ] {
+            ok(&mut s, cmd);
+            out.push(curves(&s, "c"));
+        }
+        out
+    }
+    let pool = |n| rayon::ThreadPoolBuilder::new().num_threads(n).build().unwrap();
+    let one = pool(1).install(run_all);
+    for n in [2usize, 4, 8] {
+        let many = pool(n).install(run_all);
+        for (k, (a, b)) in one.iter().zip(&many).enumerate() {
+            let bits = |c: &crate::strands::Curves| c.positions.iter().flatten().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!(a.offsets, b.offsets, "step {k}: {n} threads changed the strands");
+            assert_eq!(bits(a), bits(b), "step {k}: {n} threads changed positions");
+            assert_eq!(a, b, "step {k}: {n} threads changed attributes");
+        }
+    }
+}

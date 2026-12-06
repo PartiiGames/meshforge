@@ -123,9 +123,11 @@ impl Default for ExportOptions {
 /// `POSITION`, an index pair per segment, and when given, a per-point
 /// radius as the application attribute `_RADIUS` (glTF allows attributes
 /// starting with `_`; viewers ignore it). The node's
-/// `extras.meshforge_curves` holds `{"curves": N, "points": P,
-/// "offsets_from_indices": true, ...extras}`: strand `i` is the run of
-/// segments whose indices continue one another.
+/// `extras.meshforge_curves` holds `{"curves": N, "points": P, ...extras}`
+/// (the command layer adds `points_per_curve` when every strand has the
+/// same count). Strands are recovered from the indices: a strand is a run
+/// of segments each starting at the previous one's end index; a new strand
+/// starts where that chain breaks.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LineSet {
     /// Node and mesh name.

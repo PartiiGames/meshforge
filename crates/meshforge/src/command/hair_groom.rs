@@ -335,9 +335,14 @@ impl Session {
                     seed: seed.unwrap_or(0),
                     weight,
                 };
-                let h = self.objects[idx].hair.clone().expect("hair");
-                let n = h.curves.len();
-                let new_points = (h.curves.num_points() as u64).saturating_add((h.curves.num_points().saturating_sub(n) as u64).saturating_mul(sub as u64));
+                let curves = &self.objects[idx].hair.as_ref().expect("hair").curves;
+                let n = curves.len();
+                // Per strand first (MAX_POINTS_PER_STRAND), then the object;
+                // the session total is checked with the budget.
+                groom::check_subdivision(curves, sub).map_err(|e| {
+                    CommandError::invalid_with("subdivision", e.to_string(), format!("at most {} points per strand after subdividing", crate::strands::MAX_POINTS_PER_STRAND), "lower subdivision, or resample long strands to fewer points first")
+                })?;
+                let new_points = groom::subdivided_points(curves, sub);
                 if new_points > crate::strands::MAX_POINTS {
                     return Err(CommandError::BudgetExceeded {
                         op: op.into(),
@@ -353,7 +358,7 @@ impl Session {
                         if !(d.is_finite() && d > 0.0 && super::in_coord_range(d)) {
                             return Err(CommandError::invalid_with("guide_distance", format!("must be > 0, got {d}"), "> 0", "strands within this distance share their guide's curl"));
                         }
-                        groom::guide_map(&h.curves, d, o.seed).map_err(|e| groom_err(op, e))?
+                        groom::guide_map(curves, d, o.seed).map_err(|e| groom_err(op, e))?
                     }
                     None => ((0..n as u32).collect(), (0..n as u32).collect()),
                 };

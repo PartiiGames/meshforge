@@ -350,33 +350,12 @@ pub fn stroke(c: &mut Curves, surface: Option<&Surface>, s: &Stroke, brush: &Bru
             let spacing = (1.0 / density).sqrt() * 0.8;
             let mut order: Vec<u32> = (0..n as u32).filter(|&i| w[i as usize] > 0.0).collect();
             order.sort_by_key(|&i| (super::hash3(*seed, i as u64, 71), i));
+            let pts: Vec<Point3> = order.iter().map(|&i| roots[i as usize]).collect();
             let mut keep = vec![true; n];
             let mut kept = 0usize;
-            let cell = |p: Point3| p.map(|x| (x / spacing).floor() as i64);
-            let mut grid: std::collections::HashMap<[i64; 3], Vec<Point3>, crate::hash::FxBuild> =
-                Default::default();
-            for &i in &order {
-                let p = roots[i as usize];
-                let k = cell(p);
-                let mut near = false;
-                'o: for dx in -1..=1 {
-                    for dy in -1..=1 {
-                        for dz in -1..=1 {
-                            if let Some(v) = grid.get(&[k[0].wrapping_add(dx), k[1].wrapping_add(dy), k[2].wrapping_add(dz)]) {
-                                if v.iter().any(|&q| dist2(p, q) < spacing * spacing) {
-                                    near = true;
-                                    break 'o;
-                                }
-                            }
-                        }
-                    }
-                }
-                if near {
-                    keep[i as usize] = false;
-                } else {
-                    grid.entry(k).or_default().push(p);
-                    kept += 1;
-                }
+            for (&i, k) in order.iter().zip(super::keep_spaced(&pts, spacing)) {
+                keep[i as usize] = k;
+                kept += k as usize;
             }
             rep.removed = keep.iter().filter(|k| !**k).count();
             retain(c, &keep);
@@ -445,7 +424,10 @@ fn add_under(
     if count == 0 {
         return Ok(0);
     }
-    if count.saturating_add(c.len() as u64).saturating_mul(points.max(c.uniform_points().unwrap_or(2)) as u64) > super::MAX_POINTS {
+    // New strands are generated with `points`, or interpolated from the
+    // existing ones with up to their longest strand's count.
+    let per_new = points.max(c.max_points()) as u64;
+    if (c.num_points() as u64).saturating_add(count.saturating_mul(per_new)) > super::MAX_POINTS {
         return Err(StrandsError::Invalid("too many strands for one set".into()));
     }
     let dist = DistributeOptions {

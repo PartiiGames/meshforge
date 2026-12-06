@@ -1,6 +1,6 @@
 //! Root sampling on a mesh surface.
 
-use super::{dist2, rand01, StrandsError, SurfaceRoot};
+use super::{rand01, StrandsError, SurfaceRoot};
 use crate::math::{cross, normalize, sub, Point3, Vec3};
 use crate::mesh::Mesh;
 
@@ -295,35 +295,12 @@ impl Surface {
         Ok(roots)
     }
 
-    /// Drops roots closer than `r` to an earlier kept root (grid hash).
+    /// Drops roots closer than `r` to an earlier kept root
+    /// ([`super::keep_spaced`]).
     fn thin(&self, roots: Vec<SurfaceRoot>, r: f32) -> Vec<SurfaceRoot> {
-        use std::collections::HashMap;
-        let r2 = r * r;
-        let cell = |p: Point3| p.map(|x| (x / r).floor() as i64);
-        let mut grid: HashMap<[i64; 3], Vec<Point3>, crate::hash::FxBuild> = HashMap::default();
-        let mut out = Vec::with_capacity(roots.len());
-        for root in roots {
-            let p = self.point(&root);
-            let c = cell(p);
-            let mut near = false;
-            'outer: for dx in -1..=1 {
-                for dy in -1..=1 {
-                    for dz in -1..=1 {
-                        if let Some(v) = grid.get(&[c[0].wrapping_add(dx), c[1].wrapping_add(dy), c[2].wrapping_add(dz)]) {
-                            if v.iter().any(|&q| dist2(p, q) < r2) {
-                                near = true;
-                                break 'outer;
-                            }
-                        }
-                    }
-                }
-            }
-            if !near {
-                grid.entry(c).or_default().push(p);
-                out.push(root);
-            }
-        }
-        out
+        let pts: Vec<Point3> = roots.iter().map(|root| self.point(root)).collect();
+        let keep = super::keep_spaced(&pts, r);
+        roots.into_iter().zip(keep).filter_map(|(root, k)| k.then_some(root)).collect()
     }
 }
 

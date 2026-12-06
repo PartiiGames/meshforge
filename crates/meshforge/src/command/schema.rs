@@ -1351,7 +1351,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("factor", "number", "Strength.").def("1").range(0.0, 1.0),
             Field::opt("factor_start", "number", "Radius multiplier at the root end.").def("1").range(-1000.0, 1000.0),
             Field::opt("factor_end", "number", "Radius multiplier at the tip end.").def("1").range(-1000.0, 1000.0),
-            Field::opt("subdivision", "int", "Points inserted in every segment first.").def("1").range(0.0, 64.0),
+            Field::opt("subdivision", "int", "Points inserted in every segment first; a strand of m points gets (m - 1) x (subdivision + 1) + 1, at most 1024.").def("1").range(0.0, 64.0),
             Field::opt("guide_distance", "number", "Guides at least this far apart; every strand coils around its guide's line. Default: each strand its own guide.").positive(),
             Field::opt("random_offset", "number", "Random phase per strand, fraction of a turn.").def("0.25").range(0.0, 1.0),
             Field::opt("seed", "int", "Seed.").def("0").range(0.0, 4294967295.0),

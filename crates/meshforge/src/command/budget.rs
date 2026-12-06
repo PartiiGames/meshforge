@@ -902,6 +902,7 @@ impl Session {
         let field = match cmd {
             Command::HairGenerate { density: Some(_), .. }
             | Command::HairInterpolate { density: Some(_), .. } => "density",
+            Command::HairCurl { .. } => "subdivision",
             _ => "count",
         };
         let err = |est: u64, limit: u64, kind: &str| CommandError::BudgetExceeded {
@@ -910,14 +911,18 @@ impl Session {
             limit,
             limit_kind: Some(kind.into()),
             field: Some(field.into()),
-            hint: "lower count, density or points (estimated_faces counts strand points here)".into(),
+            hint: match cmd {
+                Command::HairCurl { .. } => "lower subdivision (estimated_faces counts strand points here)",
+                _ => "lower count, density or points (estimated_faces counts strand points here)",
+            }
+            .into(),
         };
         if p > crate::strands::MAX_POINTS {
             return Err(err(p, crate::strands::MAX_POINTS, "hair_points"));
         }
-        // A stroke replaces its own object's points.
+        // A stroke or a curl replaces its own object's points.
         let replaced = match cmd {
-            Command::HairStroke { object, .. } => Some(object.as_str()),
+            Command::HairStroke { object, .. } | Command::HairCurl { object, .. } => Some(object.as_str()),
             _ => None,
         };
         let total = self

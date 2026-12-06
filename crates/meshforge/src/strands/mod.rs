@@ -25,8 +25,10 @@
 //!
 //! Every function is deterministic: output depends only on the inputs and
 //! the seed, never on the thread count (per-strand random numbers come from
-//! a hash of `(seed, index)`), and uses no transcendental functions, so
-//! native and wasm32 builds give the same bits.
+//! a hash of `(seed, index)`). Generation and interpolation use no
+//! transcendental functions; grooming's shape profiles, frizz and curl use
+//! `libm` (`powf`, `sinf`, `cosf`), a pure-Rust implementation that gives
+//! the same bits on every target, so native and wasm32 builds agree.
 //!
 //! Units are scene units (metres for glTF), Y up.
 //!
@@ -186,6 +188,11 @@ impl Curves {
             .windows(2)
             .all(|w| w[1] - w[0] == first)
             .then_some(first)
+    }
+
+    /// Points of the longest strand (0 for an empty set).
+    pub fn max_points(&self) -> u32 {
+        self.offsets.windows(2).map(|w| w[1] - w[0]).max().unwrap_or(0)
     }
 
     /// A set of `n` strands of `m` points each, positions zeroed.
@@ -413,6 +420,53 @@ impl fmt::Display for StrandsError {
 }
 
 impl std::error::Error for StrandsError {}
+
+/// Keeps the points, in order, that are at least `r` from every earlier
+/// kept one (grid hash with cell `r`, from the points' minimum corner);
+/// `keep[j]` is for `pts[j]`. When `r` is below 1e-6 of the points'
+/// extent, or `r^2` underflows, nothing is dropped: such a spacing is
+/// under the positions' float resolution, and the grid would collapse into
+/// one cell (quadratic time).
+pub(crate) fn keep_spaced(pts: &[Point3], r: f32) -> Vec<bool> {
+    use std::collections::HashMap;
+    let mut keep = vec![true; pts.len()];
+    let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    for p in pts {
+        for a in 0..3 {
+            lo[a] = lo[a].min(p[a]);
+            hi[a] = hi[a].max(p[a]);
+        }
+    }
+    let extent = (0..3).map(|a| hi[a] - lo[a]).fold(0.0f32, f32::max);
+    let r2 = r * r;
+    if pts.is_empty() || !(r.is_finite() && r2 >= f32::MIN_POSITIVE && r >= 1e-6 * extent) {
+        return keep;
+    }
+    let cell = |p: Point3| -> [i64; 3] { std::array::from_fn(|a| ((p[a] - lo[a]) / r).floor() as i64) };
+    let mut grid: HashMap<[i64; 3], Vec<Point3>, crate::hash::FxBuild> = HashMap::default();
+    for (j, &p) in pts.iter().enumerate() {
+        let c = cell(p);
+        let mut near = false;
+        'outer: for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    if let Some(v) = grid.get(&[c[0] + dx, c[1] + dy, c[2] + dz]) {
+                        if v.iter().any(|&q| dist2(p, q) < r2) {
+                            near = true;
+                            break 'outer;
+                        }
+                    }
+                }
+            }
+        }
+        if near {
+            keep[j] = false;
+        } else {
+            grid.entry(c).or_default().push(p);
+        }
+    }
+    keep
+}
 
 /// Deterministic per-element random numbers: a SplitMix64 hash of
 /// `(seed, index, stream)`. Independent of evaluation order.
