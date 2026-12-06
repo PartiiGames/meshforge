@@ -279,6 +279,12 @@ For game code written against rc.1, the short upgrade guide is
   now cuts the neck: the two sides close up separately and the result is
   two closed shells that touch. Found by the `random_transforms` property
   test; other inputs give the same output as before.
+- Boolean clean-up after a neck cut: the short edges still left are tried
+  again as ordinary collapses (a cut can make them legal, including edges
+  whose faces moved to the cut's vertex copy), and a neck is only cut while
+  its edge is still within the tolerance. Lattice-snapped cases that keep a
+  zero-length edge or zero-area face drop from about 45 to about 16 in
+  20000.
 
 - Hair (review fixes): `hair_curl` is checked against the hair point
   budgets before any work (it subdivides, so it counts its object's points
