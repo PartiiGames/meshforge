@@ -103,6 +103,20 @@ For game code written against rc.1, the short upgrade guide is
   way), so a vertex group is a painted width or melanin map. New schema
   types `number[]` and `surface_point[]` (JSON Schema, GBNF, d.ts).
 
+- `hair_cards` (always built): hair cards from strands.
+  `cards_from_strands` / `cards_from_curves` cluster any strand set (top-down
+  2-means tree; levels of detail are cuts of one tree, so coarse cards cover
+  exactly the strands of the fine cards they replace) into card strips that
+  follow each clump's centreline and spread, with rows where the clump bends,
+  atlas UVs (cells by width-to-length class, root at the cell top), outward
+  normals and glTF tangents (strand direction = bitangent, for anisotropic
+  hair shading). Default: three levels (`strands / 25` cards capped at 2000,
+  then a third and a ninth). `hair_cards::silhouette::compare` reports the
+  silhouette IoU and coverage of cards against the strands.
+- glTF export writes `TANGENT` from a `tangent` (`Vec4`) layer when the mesh
+  also has normals and UVs (`attr::TANGENT`).
+- Benchmark row `hair_cards_50k` (strands to cards vs Blender's ribbon per
+  strand; input `strands_ball`, bench-blender/README.md "Hair").
 - `io::stl::export_stl_to(meshes, z_up, writer)` streams a binary STL to any
   `Write` (the CLI writes `.stl` this way); `stl_triangles` /
   `stl_triangles_checked` count the records first; `import_stl_owned(Vec<u8>)`

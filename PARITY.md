@@ -28,7 +28,7 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Hair | Strands in glTF (`LINES` primitive with radius and colour attributes) | works |
 | Hair | Grooming: trim/grow, smooth, straighten, clump, frizz, curl, comb (direction or flow field), width and melanin per strand (`hair_trim` ... `hair_set_attributes`) | works |
 | Hair | Painted groom maps (density, length, width, melanin, comb flow from vertex groups) and brush strokes (`hair_stroke`: add, delete, density, comb, grow/shrink, cut, pinch, puff, smooth) | works |
-| Hair | Cards from strands; fur on any mesh | planned |
+| Hair | Cards from strands; fur on any mesh | partial: cards from strands with LODs, atlas UVs, tangents, glTF (textures, fur shells/fins next) |
 | Cloth | Garment fitting, poke-through removal | experimental |
 | Cloth | Cloth simulation: drape, pinning, collision with a body, self-collision | planned |
 

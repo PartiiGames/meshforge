@@ -27,7 +27,8 @@
 //!   including on `wasm32-unknown-unknown`.
 //!
 //! The mesh core (`Mesh`, `Scene`, `Skeleton`, `TriMesh`, primitives, OBJ
-//! import and the light edit ops in [`ops`]) is always built.
+//! import and the light edit ops in [`ops`]) is always built, and so is
+//! [`hair_cards`] (cards from strands).
 //!
 //! The library never touches the filesystem: all I/O takes and returns bytes.
 #![forbid(unsafe_code)]
@@ -43,6 +44,7 @@ pub mod command;
 pub mod face;
 #[cfg(feature = "hair")]
 pub mod hair;
+pub mod hair_cards;
 mod handles;
 pub(crate) mod hash;
 pub mod helix;

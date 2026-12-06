@@ -423,6 +423,15 @@
       "quality": { "note": "input (untimed): 200k generated strands, 16 points; Blender: Clump Hair Curves (Guide Distance 0.1, Existing Guide Map off, Factor 1, Shape 0.5) then Frizz Hair Curves (Distance 0.01, Shape 0.5, Cumulative); profiles differ by design: clump strength is reported, judged on renders" }
     },
     {
+      "name": "hair_cards_50k",
+      "status": "active",
+      "phase": "parity",
+      "input": { "generator": "strands_ball", "params": { "strands": 50000, "points": 16, "clumps": 800 } },
+      "op": "hair_cards",
+      "op_params": { "ribbon_width": 0.00008, "silhouette_res": 512 },
+      "quality": { "metric": "cards: triangles per level and silhouette IoU/coverage of each level vs the strands (4 orthographic views, 512 px); Blender: one ribbon per strand (different output type, README Hair)" }
+    },
+    {
       "name": "auto_weights",
       "status": "planned",
       "phase": "M5",

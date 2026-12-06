@@ -1,0 +1,199 @@
+//! Silhouette match of cards against the strands they replace.
+//!
+//! Both are drawn as binary masks in orthographic views (along X, Y, Z and
+//! the (1, 1, 1) diagonal) over one shared square frame: strands as lines
+//! as thick as their diameter (at least one pixel), cards as filled
+//! triangles (fully opaque; alpha textures are not applied). Reports the
+//! intersection over union per view and the share of strand pixels the
+//! cards cover.
+
+use super::{CardLod, StrandsRef};
+use crate::math::{cross, dot, normalize, Point3, Vec3};
+
+/// Result of [`compare`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Silhouette {
+    /// Intersection over union per view.
+    pub iou: Vec<f32>,
+    /// Strand pixels covered by cards / strand pixels, per view.
+    pub coverage: Vec<f32>,
+    /// Mean of `iou`.
+    pub mean_iou: f32,
+    /// Mean of `coverage`.
+    pub mean_coverage: f32,
+}
+
+/// View directions.
+pub const VIEWS: [[f32; 3]; 4] = [
+    [1.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0],
+    [0.0, 0.0, 1.0],
+    [1.0, 1.0, 1.0],
+];
+
+struct Frame {
+    e1: Vec3,
+    e2: Vec3,
+    o: [f32; 2],
+    px: f32,
+    res: usize,
+}
+
+impl Frame {
+    fn to_px(&self, p: Point3) -> [f32; 2] {
+        [
+            (dot(p, self.e1) - self.o[0]) / self.px,
+            (dot(p, self.e2) - self.o[1]) / self.px,
+        ]
+    }
+}
+
+fn frame(dir: [f32; 3], pts: &[Point3], res: usize) -> Frame {
+    let d = normalize(dir);
+    let up = if d[1].abs() > 0.9 {
+        [0.0, 0.0, 1.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let e1 = normalize(cross(up, d));
+    let e2 = cross(d, e1);
+    let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+    for &p in pts {
+        let q = [dot(p, e1), dot(p, e2)];
+        for k in 0..2 {
+            lo[k] = lo[k].min(q[k]);
+            hi[k] = hi[k].max(q[k]);
+        }
+    }
+    let span = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(1e-12) * 1.04;
+    let c = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5];
+    Frame {
+        e1,
+        e2,
+        o: [c[0] - span * 0.5, c[1] - span * 0.5],
+        px: span / res as f32,
+        res,
+    }
+}
+
+fn disc(mask: &mut [bool], res: usize, c: [f32; 2], r: f32) {
+    let r = r.max(0.5);
+    let (x0, x1) = (
+        (c[0] - r).floor().max(0.0) as usize,
+        ((c[0] + r).ceil() as isize).min(res as isize - 1),
+    );
+    let (y0, y1) = (
+        (c[1] - r).floor().max(0.0) as usize,
+        ((c[1] + r).ceil() as isize).min(res as isize - 1),
+    );
+    for y in y0 as isize..=y1 {
+        for x in x0 as isize..=x1 {
+            let (dx, dy) = (x as f32 + 0.5 - c[0], y as f32 + 0.5 - c[1]);
+            if dx * dx + dy * dy <= r * r {
+                mask[y as usize * res + x as usize] = true;
+            }
+        }
+    }
+}
+
+fn fill_tri(mask: &mut [bool], res: usize, a: [f32; 2], b: [f32; 2], c: [f32; 2]) {
+    let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    if area.abs() < 1e-12 {
+        return;
+    }
+    let lo_x = a[0].min(b[0]).min(c[0]).floor().max(0.0) as usize;
+    let hi_x = (a[0].max(b[0]).max(c[0]).ceil() as isize).min(res as isize - 1);
+    let lo_y = a[1].min(b[1]).min(c[1]).floor().max(0.0) as usize;
+    let hi_y = (a[1].max(b[1]).max(c[1]).ceil() as isize).min(res as isize - 1);
+    let edge = |p: [f32; 2], q: [f32; 2], x: f32, y: f32| {
+        (q[0] - p[0]) * (y - p[1]) - (q[1] - p[1]) * (x - p[0])
+    };
+    for y in lo_y as isize..=hi_y {
+        for x in lo_x as isize..=hi_x {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let (w0, w1, w2) = (edge(b, c, fx, fy), edge(c, a, fx, fy), edge(a, b, fx, fy));
+            if (w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0) || (w0 <= 0.0 && w1 <= 0.0 && w2 <= 0.0) {
+                mask[y as usize * res + x as usize] = true;
+            }
+        }
+    }
+}
+
+/// Strand mask in one view.
+fn strand_mask(s: &StrandsRef, fr: &Frame) -> Vec<bool> {
+    let res = fr.res;
+    let mut m = vec![false; res * res];
+    for i in 0..s.len() {
+        let pts = &s.positions[s.offsets[i] as usize..s.offsets[i + 1] as usize];
+        let r = s.radius_of(i);
+        let n = pts.len();
+        for (j, w) in pts.windows(2).enumerate() {
+            let (a, b) = (fr.to_px(w[0]), fr.to_px(w[1]));
+            let f0 = j as f32 / (n - 1).max(1) as f32;
+            let rad = (r[0] + (r[1] - r[0]) * f0) / fr.px;
+            let steps = (((b[0] - a[0]).abs().max((b[1] - a[1]).abs())) * 2.0)
+                .ceil()
+                .max(1.0) as usize;
+            for k in 0..=steps {
+                let t = k as f32 / steps as f32;
+                disc(
+                    &mut m,
+                    res,
+                    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t],
+                    rad,
+                );
+            }
+        }
+    }
+    m
+}
+
+fn card_mask(c: &CardLod, fr: &Frame) -> Vec<bool> {
+    let res = fr.res;
+    let mut m = vec![false; res * res];
+    for t in &c.triangles {
+        let [a, b, d] = t.map(|v| fr.to_px(c.positions[v as usize]));
+        fill_tri(&mut m, res, a, b, d);
+    }
+    m
+}
+
+/// Compares `cards` with `strands` at `res` x `res` pixels per view.
+pub fn compare(strands: &StrandsRef, cards: &CardLod, res: u32) -> Silhouette {
+    let res = res.clamp(16, 4096) as usize;
+    let all: Vec<Point3> = strands
+        .positions
+        .iter()
+        .chain(cards.positions.iter())
+        .copied()
+        .collect();
+    let mut out = Silhouette::default();
+    if all.is_empty() {
+        return out;
+    }
+    for dir in VIEWS {
+        let fr = frame(dir, &all, res);
+        let a = strand_mask(strands, &fr);
+        let b = card_mask(cards, &fr);
+        let (mut inter, mut uni, mut na) = (0usize, 0usize, 0usize);
+        for (x, y) in a.iter().zip(&b) {
+            inter += (*x && *y) as usize;
+            uni += (*x || *y) as usize;
+            na += *x as usize;
+        }
+        out.iou.push(if uni > 0 {
+            inter as f32 / uni as f32
+        } else {
+            1.0
+        });
+        out.coverage.push(if na > 0 {
+            inter as f32 / na as f32
+        } else {
+            1.0
+        });
+    }
+    let nv = out.iou.len() as f32;
+    out.mean_iou = out.iou.iter().sum::<f32>() / nv;
+    out.mean_coverage = out.coverage.iter().sum::<f32>() / nv;
+    out
+}

@@ -587,8 +587,18 @@ fn build_document(
                     | Src::Vertex(AttrData::Vec4(_) | AttrData::Vec3(_))
             )
         });
+        // Tangents (`xyz` along +u, `w` = ±1) only with normals and UVs, as
+        // glTF requires.
+        let tangent = find_layer(m, attr::TANGENT)
+            .filter(|s| {
+                matches!(
+                    s,
+                    Src::Corner(AttrData::Vec4(_)) | Src::Vertex(AttrData::Vec4(_))
+                )
+            })
+            .filter(|_| normal.is_some() && !uvs.is_empty());
         let mut corner_layers: Vec<&AttrData> = Vec::new();
-        for s in normal.iter().chain(uvs.iter()).chain(color.iter()) {
+        for s in normal.iter().chain(uvs.iter()).chain(color.iter()).chain(tangent.iter()) {
             if let Src::Corner(a) = s {
                 corner_layers.push(a);
             }
@@ -644,6 +654,26 @@ fn build_document(
             json!(bin.floats(&normals, "VEC3", Some(ARRAY_BUFFER), false)),
         );
 
+        if let Some(s) = &tangent {
+            let (Src::Corner(a) | Src::Vertex(a)) = s;
+            let v = a.as_vec4().expect("filtered");
+            let vals: Vec<[f32; 4]> = (0..nout)
+                .map(|o| {
+                    let c = pick(s, o);
+                    let t = if c == u32::MAX as usize { [1.0, 0.0, 0.0, 1.0] } else { v[c] };
+                    let l = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+                    if l.is_finite() && l > 1e-12 {
+                        [t[0] / l, t[1] / l, t[2] / l, if t[3] < 0.0 { -1.0 } else { 1.0 }]
+                    } else {
+                        [1.0, 0.0, 0.0, 1.0]
+                    }
+                })
+                .collect();
+            attrs.insert(
+                "TANGENT".into(),
+                json!(bin.floats(&vals, "VEC4", Some(ARRAY_BUFFER), false)),
+            );
+        }
         for (n, s) in uvs.iter().enumerate() {
             let (Src::Corner(a) | Src::Vertex(a)) = s;
             let v = a.as_vec2().expect("filtered");

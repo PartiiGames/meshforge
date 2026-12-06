@@ -34,6 +34,7 @@ use std::time::Instant;
 mod alloc;
 
 mod hair;
+mod hair_cards;
 mod shapes;
 
 const SCHEMA: &str = "meshforge-bench-results/1";
@@ -416,6 +417,8 @@ fn gen_input(input: &Value) -> Result<Input, String> {
         )),
         // Shape builders: no input mesh (their input is op_params).
         "none" => Ok(Input::new()),
+        // Hair: strands are built by the op's runner (hair.rs), untimed.
+        "strands_ball" => Ok(Input::new()),
         "cylinder" => {
             let mut g = Input::new();
             gen_cylinder(
@@ -636,6 +639,9 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
         return r;
     }
     if let Some(r) = hair::prepare(op, &p) {
+        return r;
+    }
+    if let Some(r) = hair_cards::prepare(op, &p, input) {
         return r;
     }
     match op {
