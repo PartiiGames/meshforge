@@ -11,7 +11,7 @@
 //!    binary tree (always splitting the cluster with the largest squared
 //!    error: 2-means seeded by its farthest pair, on at most 256 members,
 //!    then every member assigned by the bisecting hyperplane). Big sets
-//!    grow the tree on an even stride of the strands and send the rest
+//!    (over 8192 strands) grow the tree on an even stride of the strands and send the rest
 //!    down its hyperplanes. Cutting the tree at `k` leaves gives `k`
 //!    clumps; the levels of detail
 //!    are cuts of the *same* tree, so a coarse card covers exactly the

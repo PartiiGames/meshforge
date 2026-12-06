@@ -32,7 +32,7 @@ impl Clock {
 }
 
 /// Most strands one card's shape statistics are taken from.
-const STAT_MEMBERS: usize = 64;
+const STAT_MEMBERS: usize = 32;
 
 /// A strand ready for the builder.
 struct Prepared {
@@ -688,10 +688,10 @@ pub fn cards_from_strands(
     feats.chunks_mut(d).zip(prep.iter()).for_each(feat_one);
     clock.lap("prepare", &mut timings);
     // Big sets: the tree is grown on an even stride of the strands (at
-    // least 16384, 8 per finest card, a quarter of all), then every other
+    // least 8192, 4 per finest card, an eighth of all), then every other
     // strand walks down its split planes.
     let np = prep.len();
-    let ns = np.min(16384.max(8 * counts[0] as usize).max(np / 4));
+    let ns = np.min(8192.max(4 * counts[0] as usize).max(np / 8));
     let sample: Vec<u32> = if ns >= np {
         (0..np as u32).collect()
     } else {
