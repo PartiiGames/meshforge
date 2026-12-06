@@ -419,6 +419,7 @@ pub fn run(a: &LookArgs) -> CliResult<Out> {
         let cams = cameras(&g, a.size, &a.azimuths);
         let scene = Scene {
             meshes: g.meshes.iter().map(|(_, s, al)| MeshItem { pos: &s.positions, tris: &s.triangles, albedo: *al }).collect(),
+            cards: Vec::new(),
             hair: vec![Strands { offsets: &g.offsets, positions: &g.positions, radius: &g.radius, sigma_a: &g.sigma, material: g.material }],
             lights: lts.clone(),
             ambient,
@@ -494,6 +495,7 @@ mod tests {
         let (lts, ambient) = lights();
         let scene = Scene {
             meshes: g.meshes.iter().map(|(_, s, al)| MeshItem { pos: &s.positions, tris: &s.triangles, albedo: *al }).collect(),
+            cards: Vec::new(),
             hair: vec![Strands { offsets: &g.offsets, positions: &g.positions, radius: &g.radius, sigma_a: &g.sigma, material: g.material }],
             lights: lts,
             ambient,

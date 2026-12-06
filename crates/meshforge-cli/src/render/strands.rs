@@ -153,10 +153,51 @@ pub struct MeshItem<'a> {
     pub albedo: [f32; 3],
 }
 
+/// A single-channel coverage texture (row 0 at the top, glTF UVs).
+#[derive(Clone, Copy)]
+pub struct AlphaTex<'a> {
+    pub width: usize,
+    pub height: usize,
+    /// `width * height` coverage bytes.
+    pub alpha: &'a [u8],
+}
+
+impl AlphaTex<'_> {
+    /// Bilinear coverage at `uv` (clamped), 0..1.
+    pub fn sample(&self, uv: [f32; 2]) -> f32 {
+        let (w, h) = (self.width, self.height);
+        if w == 0 || h == 0 || self.alpha.len() < w * h {
+            return 1.0;
+        }
+        let x = (uv[0].clamp(0.0, 1.0) * w as f32 - 0.5).max(0.0);
+        let y = (uv[1].clamp(0.0, 1.0) * h as f32 - 0.5).max(0.0);
+        let (x0, y0) = ((x as usize).min(w - 1), (y as usize).min(h - 1));
+        let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+        let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+        let px = |xx: usize, yy: usize| self.alpha[yy * w + xx] as f32 / 255.0;
+        let a = lerp(px(x0, y0), px(x1, y0), fx);
+        let b = lerp(px(x0, y1), px(x1, y1), fx);
+        lerp(a, b, fy)
+    }
+}
+
+/// Hair cards: triangles with UVs whose `v` runs from root to tip (the
+/// strand direction) and an alpha texture for coverage, shaded with the
+/// same fibre model (averaged over the fibre width: a card stands for many
+/// strands) and blended with their coverage.
+pub struct CardSet<'a> {
+    pub pos: &'a [Point3],
+    pub tris: &'a [[u32; 3]],
+    pub uvs: &'a [[f32; 2]],
+    pub alpha: AlphaTex<'a>,
+    pub material: HairMaterial,
+}
+
 /// What to draw and how it is lit.
 pub struct Scene<'a> {
     pub meshes: Vec<MeshItem<'a>>,
     pub hair: Vec<Strands<'a>>,
+    pub cards: Vec<CardSet<'a>>,
     pub lights: Vec<Light>,
     /// Uniform environment radiance (also the background).
     pub ambient: [f32; 3],
@@ -537,7 +578,17 @@ impl DeepMap {
         ((dot(d, self.right) + self.half) * s, (dot(d, self.up) + self.half) * s)
     }
 
-    fn build(dir: Vec3, center: Point3, half: f32, res: usize, flat: &Flat, fibres: &[Fibre], meshes: &[MeshItem]) -> DeepMap {
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        dir: Vec3,
+        center: Point3,
+        half: f32,
+        res: usize,
+        flat: &Flat,
+        fibres: &[Fibre],
+        meshes: &[MeshItem],
+        cards: &[CardSet],
+    ) -> DeepMap {
         let dir = normalize(dir);
         let a = if dir[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
         let right = normalize(cross(a, dir));
@@ -614,8 +665,53 @@ impl DeepMap {
                 }
             }
         };
+        // Cards: their triangles with the texture's coverage.
+        let card_pass = |m: &mut DeepMap, pass: u8| {
+            for cs in cards {
+                let sp: Vec<[f32; 3]> = cs
+                    .pos
+                    .iter()
+                    .map(|&p| {
+                        let (u, v) = m.uv(p);
+                        [u, v, m.depth(p)]
+                    })
+                    .collect();
+                for t in cs.tris {
+                    let (i0, i1, i2) = (t[0] as usize, t[1] as usize, t[2] as usize);
+                    if i0.max(i1).max(i2) >= sp.len() || i0.max(i1).max(i2) >= cs.uvs.len() {
+                        continue;
+                    }
+                    let (a, b, c) = (sp[i0], sp[i1], sp[i2]);
+                    let (ua, ub, uc) = (cs.uvs[i0], cs.uvs[i1], cs.uvs[i2]);
+                    raster_tri(a, b, c, 0, res, res, |x, y, w0, w1, w2| {
+                        let z = a[2] * w0 + b[2] * w1 + c[2] * w2;
+                        let k = y * res + x;
+                        let uv = [ua[0] * w0 + ub[0] * w1 + uc[0] * w2, ua[1] * w0 + ub[1] * w1 + uc[1] * w2];
+                        let cov = cs.alpha.sample(uv);
+                        if cov <= 0.01 {
+                            return;
+                        }
+                        if pass == 0 {
+                            if z < m.z0[k] {
+                                m.z0[k] = z;
+                            }
+                        } else {
+                            let rel = z - m.z0[k];
+                            let l = &mut m.layers[k];
+                            for (bi, &d) in LAYERS.iter().enumerate() {
+                                if rel <= d {
+                                    l[bi] += cov;
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+        };
         visit(&mut m, 0);
+        card_pass(&mut m, 0);
         visit(&mut m, 1);
+        card_pass(&mut m, 1);
         m
     }
 
@@ -745,11 +841,15 @@ struct Frag {
     /// Coverage (hair).
     alpha: f32,
     item: u16,
-    /// 0 background, 1 hair, 2 mesh.
+    /// 0 background, 1 hair, 2 mesh, 3 card.
     kind: u8,
 }
 
 const EMPTY: Frag = Frag { z: f32::INFINITY, prim: 0, a: 0.0, b: 0.0, alpha: 0.0, item: 0, kind: 0 };
+
+/// Fibre offsets averaged when one sample covers a whole strand (or a
+/// card texel stands for many): four stratified values of h.
+const FIBRE_HS: [f32; 4] = [-0.75, -0.25, 0.25, 0.75];
 
 /// Hair fragments kept per sub-sample (nearest first), composited front
 /// to back with their coverage.
@@ -776,6 +876,23 @@ impl Px {
 }
 
 const NEAR: f32 = 0.01;
+
+/// Inserts a blended fragment, nearest first; what falls off the end is
+/// folded into the sample's remainder.
+fn kb_insert(px: &mut Px, fr: Frag) {
+    let Some(pos) = px.f.iter().position(|f| fr.z < f.z) else {
+        px.overflow(fr);
+        return;
+    };
+    if px.f[K - 1].kind != 0 {
+        let out = px.f[K - 1];
+        px.overflow(out);
+    }
+    for i in (pos + 1..K).rev() {
+        px.f[i] = px.f[i - 1];
+    }
+    px.f[pos] = fr;
+}
 
 /// Rasterises one tapered capsule (screen space, sub-pixels) into `buf`
 /// rows `y0..y1`.
@@ -827,19 +944,7 @@ fn raster_capsule(
         }
         let side = if len > 1e-6 { (dx * ey - dy * ex).signum() } else { 1.0 };
         let fr = Frag { z, prim: seg, a: t, b: side * d2.sqrt() / rd, alpha, item: 0, kind: 1 };
-        let px = &mut buf[k];
-        let Some(pos) = px.f.iter().position(|f| z < f.z) else {
-            px.overflow(fr);
-            return;
-        };
-        if px.f[K - 1].kind == 1 {
-            let out = px.f[K - 1];
-            px.overflow(out);
-        }
-        for i in (pos + 1..K).rev() {
-            px.f[i] = px.f[i - 1];
-        }
-        px.f[pos] = fr;
+        kb_insert(&mut buf[k], fr);
     };
     if dx.abs() >= dy.abs() {
         let (xa, xb) = if a[0] <= b[0] { (a, b) } else { (b, a) };
@@ -888,6 +993,9 @@ fn bounds(scene: &Scene, flat: &Flat) -> (Point3, f32) {
         m.pos.iter().for_each(|&p| grow(p));
     }
     flat.pos.iter().for_each(|&p| grow(p));
+    for c in &scene.cards {
+        c.pos.iter().for_each(|&p| grow(p));
+    }
     if !lo[0].is_finite() {
         return ([0.0; 3], 1.0);
     }
@@ -926,6 +1034,7 @@ pub struct Prepared<'a> {
     opts: Options,
     flat: Flat,
     fibres: Vec<Fibre>,
+    card_fibres: Vec<Fibre>,
     lights: Vec<(Light, Vec3)>,
     maps: Vec<Option<DeepMap>>,
     dome_maps: Vec<DeepMap>,
@@ -952,17 +1061,18 @@ impl<'a> Prepared<'a> {
         let t0 = std::time::Instant::now();
         let flat = flatten(scene);
         let fibres: Vec<Fibre> = scene.hair.iter().map(|s| Fibre::new(&s.material)).collect();
+        let card_fibres: Vec<Fibre> = scene.cards.iter().map(|c| Fibre::new(&c.material)).collect();
         let (center, half) = bounds(scene, &flat);
         let lights: Vec<(Light, Vec3)> = scene.lights.iter().map(|l| (*l, normalize(l.dir))).collect();
         let maps = par_map(&lights, |(l, d)| {
-            l.shadow.then(|| DeepMap::build(*d, center, half, opts.shadow_res.max(16), &flat, &fibres, &scene.meshes))
+            l.shadow.then(|| DeepMap::build(*d, center, half, opts.shadow_res.max(16), &flat, &fibres, &scene.meshes, &scene.cards))
         });
         let dome_maps: Vec<DeepMap> = if scene.ambient.iter().any(|&a| a > 0.0) {
-            par_map(&dome(), |&d| DeepMap::build(d, center, half, opts.dome_res.max(16), &flat, &fibres, &scene.meshes))
+            par_map(&dome(), |&d| DeepMap::build(d, center, half, opts.dome_res.max(16), &flat, &fibres, &scene.meshes, &scene.cards))
         } else {
             Vec::new()
         };
-        Prepared { scene, opts: *opts, flat, fibres, lights, maps, dome_maps, half, shadow_ms: t0.elapsed().as_secs_f64() * 1e3 }
+        Prepared { scene, opts: *opts, flat, fibres, card_fibres, lights, maps, dome_maps, half, shadow_ms: t0.elapsed().as_secs_f64() * 1e3 }
     }
 
     /// Renders one view; returns `width * height * 3` sRGB bytes.
@@ -997,6 +1107,7 @@ fn render_prepared(pr: &Prepared, cam: &Camera) -> (Vec<u8>, Stats) {
         .collect();
     let msp: Vec<Vec<[f32; 3]>> = scene.meshes.iter().map(|m| m.pos.iter().map(|&p| pj.project(p)).collect()).collect();
     let mnorm: Vec<Vec<Vec3>> = scene.meshes.iter().map(|m| smooth_normals(m.pos, m.tris)).collect();
+    let csp: Vec<Vec<[f32; 3]>> = scene.cards.iter().map(|c| c.pos.iter().map(|&p| pj.project(p)).collect()).collect();
     // Bands of rows; bin segments and triangles by row range.
     let band = (32 * ss).max(16);
     let nb = h.div_ceil(band);
@@ -1033,8 +1144,31 @@ fn render_prepared(pr: &Prepared, cam: &Camera) -> (Vec<u8>, Stats) {
             }
         }
     }
+    let mut card_bins: Vec<Vec<(u16, u32)>> = vec![Vec::new(); nb];
+    for (ci, cs) in scene.cards.iter().enumerate() {
+        for (ti, t) in cs.tris.iter().enumerate() {
+            let (i0, i1, i2) = (t[0] as usize, t[1] as usize, t[2] as usize);
+            if i0.max(i1).max(i2) >= csp[ci].len() || i0.max(i1).max(i2) >= cs.uvs.len() {
+                continue;
+            }
+            let (a, b, c) = (csp[ci][i0], csp[ci][i1], csp[ci][i2]);
+            if a[2] <= NEAR || b[2] <= NEAR || c[2] <= NEAR {
+                continue;
+            }
+            let lo = a[1].min(b[1]).min(c[1]).max(0.0);
+            let hi = a[1].max(b[1]).max(c[1]).min(h as f32 - 1.0);
+            if hi < lo {
+                continue;
+            }
+            for bin in card_bins.iter_mut().take(hi as usize / band + 1).skip(lo as usize / band) {
+                bin.push((ci as u16, ti as u32));
+            }
+        }
+    }
     let ctx = BandCtx {
         scene,
+        card_fibres: &pr.card_fibres,
+        csp: &csp,
         flat,
         fibres,
         lights,
@@ -1052,7 +1186,7 @@ fn render_prepared(pr: &Prepared, cam: &Camera) -> (Vec<u8>, Stats) {
         texel_world: 2.0 * half / opts.shadow_res.max(16) as f32,
         hair_bias: 0.002,
     };
-    let run = |bi: usize| -> Vec<[f32; 4]> { ctx.band(bi, &seg_bins[bi], &tri_bins[bi]) };
+    let run = |bi: usize| -> Vec<[f32; 4]> { ctx.band(bi, &seg_bins[bi], &tri_bins[bi], &card_bins[bi]) };
     #[cfg(feature = "parallel")]
     let bands: Vec<Vec<[f32; 4]>> = {
         use rayon::prelude::*;
@@ -1113,6 +1247,8 @@ fn render_prepared(pr: &Prepared, cam: &Camera) -> (Vec<u8>, Stats) {
 
 struct BandCtx<'a> {
     scene: &'a Scene<'a>,
+    card_fibres: &'a [Fibre],
+    csp: &'a [Vec<[f32; 3]>],
     flat: &'a Flat,
     fibres: &'a [Fibre],
     lights: &'a [(Light, Vec3)],
@@ -1134,7 +1270,7 @@ struct BandCtx<'a> {
 }
 
 impl BandCtx<'_> {
-    fn band(&self, bi: usize, segs: &[u32], tris: &[(u16, u32)]) -> Vec<[f32; 4]> {
+    fn band(&self, bi: usize, segs: &[u32], tris: &[(u16, u32)], cards: &[(u16, u32)]) -> Vec<[f32; 4]> {
         let y0 = bi * self.band;
         let y1 = ((bi + 1) * self.band).min(self.h);
         let w = self.w;
@@ -1163,6 +1299,30 @@ impl BandCtx<'_> {
             let last = s + 2 >= self.flat.pos.len() || self.flat.strand[s + 2] != self.flat.strand[s];
             raster_capsule(&mut kb, &opz, w, y0, y1, self.sp[s], self.sp[s + 1], self.rpx[s], self.rpx[s + 1], si, last);
         }
+        for &(ci, ti) in cards {
+            let cs = &self.scene.cards[ci as usize];
+            let t = cs.tris[ti as usize];
+            let sp = &self.csp[ci as usize];
+            let (a, b, c) = (sp[t[0] as usize], sp[t[1] as usize], sp[t[2] as usize]);
+            let (ua, ub, uc) = (cs.uvs[t[0] as usize], cs.uvs[t[1] as usize], cs.uvs[t[2] as usize]);
+            raster_tri(a, b, c, y0, y1, w, |x, y, w0, w1, w2| {
+                let (q0, q1, q2) = (w0 / a[2], w1 / b[2], w2 / c[2]);
+                let qs = q0 + q1 + q2;
+                let z = 1.0 / qs;
+                let k = (y - y0) * w + x;
+                if z >= opz[k] {
+                    return;
+                }
+                let (b1, b2) = (q1 / qs, q2 / qs);
+                let b0 = 1.0 - b1 - b2;
+                let uv = [ua[0] * b0 + ub[0] * b1 + uc[0] * b2, ua[1] * b0 + ub[1] * b1 + uc[1] * b2];
+                let alpha = cs.alpha.sample(uv);
+                if alpha <= 0.004 {
+                    return;
+                }
+                kb_insert(&mut kb[k], Frag { z, prim: ti, a: b1, b: b2, alpha: alpha.min(1.0), item: ci, kind: 3 });
+            });
+        }
         let amb = self.scene.ambient;
         let fin = |c: [f32; 3]| c.map(|v| if v.is_finite() { v.max(0.0) } else { 0.0 });
         (0..n)
@@ -1171,16 +1331,16 @@ impl BandCtx<'_> {
                 let mut c = [0.0f32; 3];
                 let mut tr = 1.0f32;
                 let px = &kb[k];
-                for f in px.f.iter().take_while(|f| f.kind == 1) {
-                    let h = fin(self.shade_hair(f, x, y));
+                for f in px.f.iter().take_while(|f| f.kind != 0) {
+                    let h = fin(if f.kind == 3 { self.shade_card(f) } else { self.shade_hair(f, x, y) });
                     c = add(c, scale(h, tr * f.alpha));
                     tr *= 1.0 - f.alpha;
                     if tr < 1e-3 {
                         break;
                     }
                 }
-                if px.rep.kind == 1 && tr >= 1e-3 {
-                    let h = fin(self.shade_hair(&px.rep, x, y));
+                if px.rep.kind != 0 && tr >= 1e-3 {
+                    let h = fin(if px.rep.kind == 3 { self.shade_card(&px.rep) } else { self.shade_hair(&px.rep, x, y) });
                     c = add(c, scale(h, tr * (1.0 - px.rest)));
                     tr *= px.rest;
                 }
@@ -1203,11 +1363,15 @@ impl BandCtx<'_> {
             if length(sub(q, p_axis)) < 0.01 { q } else { p_axis }
         };
         let u = normalize(lerp3(self.flat.tangent[s], self.flat.tangent[s + 1], f.a));
-        let wo = normalize(sub(self.pj.eye, p));
         // A strand narrower than the sample covers its whole width: average
-        // the near-field lobes over the fibre (four stratified offsets)
-        // instead of one offset, so sub-sample strands do not glint.
-        let hs: &[f32] = if f.alpha < 0.99 { &[-0.75, -0.25, 0.25, 0.75] } else { std::slice::from_ref(&f.b) };
+        // over the fibre instead of one offset, so thin strands do not glint.
+        let hs: &[f32] = if f.alpha < 0.99 { &FIBRE_HS } else { std::slice::from_ref(&f.b) };
+        self.shade_fibre(fib, sigma, p, u, hs)
+    }
+
+    /// Fibre shading at `p` with tangent `u`, averaged over offsets `hs`.
+    fn shade_fibre(&self, fib: &Fibre, sigma: [f32; 3], p: Point3, u: Vec3, hs: &[f32]) -> [f32; 3] {
+        let wo = normalize(sub(self.pj.eye, p));
         let inv_n = 1.0 / hs.len() as f32;
         let mut c = [0.0f32; 3];
         let bias = 2.0 * self.texel_world;
@@ -1247,6 +1411,28 @@ impl BandCtx<'_> {
             c = add(c, scale(mul3(alb, self.scene.ambient), occ));
         }
         c
+    }
+
+    fn shade_card(&self, f: &Frag) -> [f32; 3] {
+        let ci = f.item as usize;
+        let cs = &self.scene.cards[ci];
+        let t = cs.tris[f.prim as usize];
+        let (b1, b2) = (f.a, f.b);
+        let b0 = 1.0 - b1 - b2;
+        let (pa, pb, pc) = (cs.pos[t[0] as usize], cs.pos[t[1] as usize], cs.pos[t[2] as usize]);
+        let p = add(add(scale(pa, b0), scale(pb, b1)), scale(pc, b2));
+        // Strand direction: where v grows on the triangle.
+        let (ua, ub, uc) = (cs.uvs[t[0] as usize], cs.uvs[t[1] as usize], cs.uvs[t[2] as usize]);
+        let (e1, e2) = (sub(pb, pa), sub(pc, pa));
+        let (d1, d2) = ([ub[0] - ua[0], ub[1] - ua[1]], [uc[0] - ua[0], uc[1] - ua[1]]);
+        let det = d1[0] * d2[1] - d2[0] * d1[1];
+        let u = if det.abs() > 1e-12 {
+            normalize(scale(sub(scale(e2, d1[0]), scale(e1, d2[0])), 1.0 / det))
+        } else {
+            normalize(e1)
+        };
+        // A card texel stands for many strands: average over the fibre.
+        self.shade_fibre(&self.card_fibres[ci], cs.material.sigma_a, p, u, &FIBRE_HS)
     }
 
     fn shade_mesh(&self, f: &Frag) -> [f32; 3] {
@@ -1372,6 +1558,7 @@ mod tests {
         let cam = Camera { eye: [0.0, 0.0, 0.4], target: [0.0; 3], up: [0.0, 1.0, 0.0], fov_deg: 30.0, width: 48, height: 48 };
         let mk = || Scene {
             meshes: vec![],
+            cards: Vec::new(),
             hair: vec![Strands { offsets: &off, positions: &pos, radius: &rad, sigma_a: &[], material: HairMaterial { sigma_a: sigma_a_from_melanin(0.3, 0.1), ..Default::default() } }],
             lights: vec![Light { dir: [0.3, 0.5, 1.0], rgb: [3.0; 3], shadow: true }],
             ambient: [0.05; 3],
@@ -1389,5 +1576,47 @@ mod tests {
         assert!(st.alpha[24 * 48 + 24] > 64, "{}", st.alpha[24 * 48 + 24]);
         assert_eq!(st.alpha[0], 0);
         assert_eq!(a[0], bg);
+    }
+
+    #[test]
+    fn cards_draw_where_their_alpha_is_and_cast_shadows() {
+        // A vertical quad, v down from root (top) to tip; left half of the
+        // texture transparent, right half opaque.
+        let pos = vec![[-0.05, 0.05, 0.0], [0.05, 0.05, 0.0], [0.05, -0.05, 0.0], [-0.05, -0.05, 0.0]];
+        let tris = vec![[0, 2, 1], [0, 3, 2]];
+        let uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let tex: Vec<u8> = (0..8 * 8).map(|i| if i % 8 >= 4 { 255 } else { 0 }).collect();
+        // A wall behind, to catch the card's shadow.
+        let wall = vec![[-0.2, -0.2, -0.05], [0.2, -0.2, -0.05], [0.2, 0.2, -0.05], [-0.2, 0.2, -0.05]];
+        let wtris = vec![[0, 1, 2], [0, 2, 3]];
+        let mk = || Scene {
+            meshes: vec![MeshItem { pos: &wall, tris: &wtris, albedo: [0.5; 3] }],
+            hair: vec![],
+            cards: vec![CardSet {
+                pos: &pos,
+                tris: &tris,
+                uvs: &uvs,
+                alpha: AlphaTex { width: 8, height: 8, alpha: &tex },
+                material: HairMaterial { sigma_a: sigma_a_from_melanin(0.4, 0.6), ..Default::default() },
+            }],
+            lights: vec![Light { dir: [0.0, 0.0, 1.0], rgb: [3.0; 3], shadow: true }],
+            ambient: [0.05; 3],
+        };
+        let cam = Camera { eye: [0.0, 0.0, 0.5], target: [0.0; 3], up: [0.0, 1.0, 0.0], fov_deg: 30.0, width: 64, height: 64 };
+        let o = Options { ss: 2, shadow_res: 128, dome_res: 32, ..Default::default() };
+        let (img, st) = render(&cam, &mk(), &o);
+        assert_eq!(img, render(&cam, &mk(), &o).0);
+        let at = |x: usize, y: usize| st.alpha[y * 64 + x];
+        // Right half of the card covered, left half not.
+        assert!(at(40, 32) > 200, "{}", at(40, 32));
+        assert_eq!(at(24, 32), 0);
+        // Shadow map: behind the opaque half the wall is shadowed, behind
+        // the transparent half it is lit.
+        let scene = mk();
+        let pr = Prepared::new(&scene, &o);
+        let m = pr.maps[0].as_ref().unwrap();
+        let behind_opaque = m.transmit([0.025, 0.0, -0.049], 0.0);
+        let behind_clear = m.transmit([-0.025, 0.0, -0.049], 0.0);
+        assert!(behind_opaque < 0.5 && behind_clear > 0.9, "{behind_opaque} {behind_clear}");
     }
 }
