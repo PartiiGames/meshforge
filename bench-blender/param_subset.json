@@ -1,0 +1,209 @@
+{
+ "description": "UV benchmark subset of the Mesh Parameterization Benchmark (G. Shay, J. Solomon, O. Stein, 'A Dataset and Benchmark for Mesh Parameterization', arXiv 2208.01772): 20 'Artist_UVs/Uncut' parts (artist UVs; seams are where the OBJ texture indices differ), CC0 or CC-BY 4.0 only (per the dataset's credits.xlsx), manifold, not marked small, and with usable artist UVs (no degenerate UV triangles; parts with broken artist UVs were left out). Never committed: bench-blender/fetch_param_subset.py reads only these members from the dataset zip with HTTP range requests and checks each sha256. CC-BY assets: credit the authors below in any published result.",
+ "zip_url": "https://data.csail.mit.edu/gdp-datasets/parameterization/Obj_Files.zip",
+ "zip_bytes": 3130551108,
+ "credits_url": "https://data.csail.mit.edu/gdp-datasets/parameterization/credits.xlsx",
+ "credits_sha256": "a501293876c97e0676582b4598da0948c8c1d0b4454b40f4c172abc5a11ece1f",
+ "files": [
+  {
+   "member": "Obj_Files/Artist_UVs/Uncut/object_4_spot_cow_0.obj",
+   "bytes": 30771,
+   "sha256": "b274b915a10493f6a46d97255810948a50312937c76ddec5b2817b259ab08f65",
+   "asset": "spot_cow",
+   "licence": "CC0-1.0",
+   "author": "Keenan Crane",
+   "source": "Keenan Crane",
+   "url": "https://www.cs.cmu.edu/~kmcrane/Projects/ModelRepository/"
+  },
+  {
+   "member": "Obj_Files/Artist_UVs/Uncut/object_6_crumpled_developable_0.obj",
+   "bytes": 41903,
+   "sha256": "9b5b6c1db6b65ce4be1705dd1d81e75e5017fe0af0bb9abef71c24986362e891",
+   "asset": "crumpled_developable",
+   "licence": "CC0-1.0",
+   "author": "Keenan Crane",
+   "source": "Keenan Crane",
+   "url": "https://www.cs.cmu.edu/~kmcrane/Projects/ModelRepository/"
+  },
+  {
+   "member": "Obj_Files/Artist_UVs/Uncut/object_10_bob_floatie_0.obj",
+   "bytes": 54117,
+   "sha256": "41b5786072251666ef010d06e3b7e7eaffa89660d45fccbef895a2d5d1c51f4c",
+   "asset": "bob_floatie",
+   "licence": "CC0-1.0",
+   "author": "Keenan Crane",
+   "source": "Keenan Crane",
+   "url": "https://www.cs.cmu.edu/~kmcrane/Projects/ModelRepository/"
+  },
+  {
+   "member": "Obj_Files/Artist_UVs/Uncut/object_2_blub_fish_0.obj",
+   "bytes": 16886,
+   "sha256": "db7cb585f342c7f29dba2aca77b50b9ea5d0543c2fa1d963a9a0dbbed6e5e86d",
+   "asset": "blub_fish",
+   "licence": "CC0-1.0",
+   "author": "Keenan Crane",
+   "source": "Keenan Crane",
+   "url": "https://www.cs.cmu.edu/~kmcrane/Projects/ModelRepository/"
+  },
+  {
+   "member": "Obj_Files/Artist_UVs/Uncut/object_31_snakeboard_0.obj",
+   "bytes": 15168,
+   "sha256": "05ffd8adaa5ab1bc1e7a89e858178841a600f52a020b6bf35770cb4d9e8d86e1",
+   "asset": "snakeboard",
+   "licence": "CC0-1.0",
+   "author": "Keenan Crane",
+   "source": "Keenan Crane",
+   "url": "https://www.cs.cmu.edu/~kmcrane/Projects/ModelRepository/"
+  },
+  {
+   "member": "Obj_Files/Artist_UVs/Uncut/object_101_city_0.obj",
+   "bytes": 101185,
+   "sha256": "31d34384d95439f27781663b8ab3f97d5aa9d6c3af4b98123ec36a714d049de5",
+   "asset": "city",
+   "licence": "CC0-1.0",
+   "author": "Keenan Crane",
+   "source": "Keenan Crane",
+   "url": "https://www.cs.cmu.edu/~kmcrane/Projects/ModelRepository/"
+  },
+  {
+   "member": "Obj_Files/Artist_UVs/Uncut/object_243_building_sdcc_0.obj",
+   "bytes": 192695,
+   "sha256": "c627b54210d10b8e34a756b36d2232ccc4ab4e6032e55b6446856ae5591c6d02",
+   "asset": "building_sdcc",
+   "licence": "CC0-1.0",
+   "author": "Keenan Crane",
+   "source": "Keenan Crane",
+   "url": "https://www.cs.cmu.edu/~kmcrane/Projects/ModelRepository/"
+  },
+  {
+   "member": "Obj_Files/Artist_UVs/Uncut/object_8_moon_charm_0.obj",
+   "bytes": 32601,
+   "sha256": "0d7e29d7e87f3e06d8f8c83f11eca0e97eb3c008f0b2cde1e027fa7d05414df6",
+   "asset": "moon_charm",
+   "licence": "CC0-1.0",
+   "author": "LeanOnMyHouse",
+   "source": "Thingiverse",
+   "url": "https://www.thingiverse.com/thing:4549066/files"
+  },
+  {
+   "member": "Obj_Files/Artist_UVs/Uncut/object_51_seahorse_0.obj",
+   "bytes": 218845,
+   "sha256": "66abfd154118f0be245d6592286c067a681ea30fdf5eab8e59938a89a6d8c0f8",
+   "asset": "seahorse",
+   "licence": "CC-BY-4.0",
+   "author": "Ian Christopher",
+   "source": "Sketchfab",
+   "url": "https://sketchfab.com/3d-models/seahorse-952f35a14f2e4fc0937325ecc09f8175"
+  },
+  {
+   "member": "Obj_Files/Artist_UVs/Uncut/object_179_ornate_book_0.obj",
+   "bytes": 472337,
+   "sha256": "2e0d16db8a8a11da78e84bb1b59fe6d3c8a554a86672f122966ef18021c315a0",
+   "asset": "ornate_book",
+   "licence": "CC-BY-4.0",
+   "author": "N8",
+   "source": "Sketchfab",
+   "url": "https://sketchfab.com/3d-models/ornate-book-f55f8ffd11ef48629962d0f178039849"
+  },
+  {
+   "member": "Obj_Files/Artist_UVs/Uncut/object_130_rover_1.obj",
+   "bytes": 73534,
+   "sha256": "0421ce602a7981c5f1665987af084855c01502cd5803d246ad9fe52b7eef8612",
+   "asset": "rover",
+   "licence": "CC-BY-4.0",
+   "author": "clgreene86",
+   "source": "Sketchfab",
+   "url": "https://sketchfab.com/3d-models/nasa-opportunity-rover-448474b302be4035baa2895878d6b29b"
+  },
+  {
+   "member": "Obj_Files/Artist_UVs/Uncut/object_35_refrigerator_0.obj",
+   "bytes": 31219,
+   "sha256": "a6fe0cbb304d49f3f3514e6e7ef1b7a3dc37ceff43a10bc0a9f8dbfe84dae51b",
+   "asset": "refrigerator",
+   "licence": "CC-BY-4.0",
+   "author": "shedmon",
+   "source": "Sketchfab",
+   "url": "https://sketchfab.com/3d-models/refrigerator-64a8489527994fb498af1cca4a6fda9f"
+  },
+  {
+   "member": "Obj_Files/Artist_UVs/Uncut/object_32_simple_cutting_board_0.obj",
+   "bytes": 156625,
+   "sha256": "b2f994b862a2dc864e866f25312827fd9a03c216a05b411b5b685cbf3840c6b3",
+   "asset": "simple_cutting_board",
+   "licence": "CC-BY-4.0",
+   "author": "Blender3D",
+   "source": "Sketchfab",
+   "url": "https://sketchfab.com/3d-models/simple-cutting-board-368f525cf8704607bc37f6eacbdc48d8"
+  },
+  {
+   "member": "Obj_Files/Artist_UVs/Uncut/object_77_remote_holder_0.obj",
+   "bytes": 260106,
+   "sha256": "990120d41b0baada8f89c1afd409ba4610d541d7eed3fa8dbc54ed8306741bc5",
+   "asset": "remote_holder",
+   "licence": "CC-BY-4.0",
+   "author": "Bazzatron",
+   "source": "Thingiverse",
+   "url": "https://www.thingiverse.com/thing:4216395/files"
+  },
+  {
+   "member": "Obj_Files/Artist_UVs/Uncut/object_162_chess_king_0.obj",
+   "bytes": 1113581,
+   "sha256": "299a1aa7231b7a93d2864ff1f41bf3dbc470ede1d019bce80e688cb2aa427a6c",
+   "asset": "chess_king",
+   "licence": "CC-BY-4.0",
+   "author": "g4bbigo",
+   "source": "Thingiverse",
+   "url": "https://www.thingiverse.com/thing:4485321/files"
+  },
+  {
+   "member": "Obj_Files/Artist_UVs/Uncut/object_49_manzana_0.obj",
+   "bytes": 194814,
+   "sha256": "1c32aac4dec3b853f86f16b1becd9ffb6c2bd27b8d7c09078b14a0731dc70095",
+   "asset": "manzana",
+   "licence": "CC-BY-4.0",
+   "author": "Disennior",
+   "source": "Thingiverse",
+   "url": "https://www.thingiverse.com/thing:3694321/files"
+  },
+  {
+   "member": "Obj_Files/Artist_UVs/Uncut/object_149_ice_cream_smooth_0.obj",
+   "bytes": 784342,
+   "sha256": "2262e115ed99641a29f5e8890eebe6ceb19f954018c36704d50ee21ccc2a5652",
+   "asset": "ice_cream_smooth",
+   "licence": "CC-BY-4.0",
+   "author": "tasha.kosaykina",
+   "source": "Sketchfab",
+   "url": "https://sketchfab.com/3d-models/3december2020-ice-cream-cc5e3d70ebba4215890504ea311252ba"
+  },
+  {
+   "member": "Obj_Files/Artist_UVs/Uncut/object_19_wood_hanger_1.obj",
+   "bytes": 27629,
+   "sha256": "c0f77c09d27bd6f91bb23b5af7cc683ef6cdcac44e0db4ddffca184713595a3a",
+   "asset": "wood_hanger",
+   "licence": "CC-BY-4.0",
+   "author": "tedpermana",
+   "source": "Sketchfab",
+   "url": "https://sketchfab.com/3d-models/wood-clothes-hanger-3b5ada364d634aa18007f9c8d8dc79ce"
+  },
+  {
+   "member": "Obj_Files/Artist_UVs/Uncut/object_182_suitcase_1.obj",
+   "bytes": 140943,
+   "sha256": "37c9355cf6cb07addbef4be6fb37482813b8d4218c9ae032be444dc03ce31575",
+   "asset": "suitcase",
+   "licence": "CC-BY-4.0",
+   "author": "ioannapnl",
+   "source": "Sketchfab",
+   "url": "https://sketchfab.com/3d-models/suitcase-f24171aefcbe4541afa1e3d958366f7d"
+  },
+  {
+   "member": "Obj_Files/Artist_UVs/Uncut/object_118_footstool_0.obj",
+   "bytes": 814695,
+   "sha256": "f39565733f92597d34e257ef41e28a613da2766b277311c6a1e2d461403001cb",
+   "asset": "footstool",
+   "licence": "CC-BY-4.0",
+   "author": "CreativeTools",
+   "source": "Thingiverse",
+   "url": "https://www.thingiverse.com/thing:94572/files"
+  }
+ ]
+}

@@ -61,8 +61,13 @@ pub(crate) enum PackEffort {
     /// width sweep ([`UvQuality::Standard`](super::UvQuality::Standard)).
     Thorough,
     /// Two strategies, up to three width refinements, a coarser x step and
-    /// fewer texels per chart.
+    /// fewer texels per chart; from [`BOX_MIN_CHARTS`] charts on, bounding
+    /// rectangles instead of rasters (project mode).
     Fast,
+    /// [`PackEffort::Fast`] without the rectangle fallback: always the
+    /// raster layout (seam charts at the standard quality: many irregular
+    /// charts nest into each other's gaps, which rectangles lose).
+    FastRaster,
 }
 
 pub(crate) struct PackOutput {
@@ -100,7 +105,7 @@ struct Orient {
 /// (an organic mesh in project mode) the raster layout dominated the whole
 /// unwrap (about 80 % of 20 ms on the CC0 body) while rectangles lose little:
 /// the charts are small and convex enough that their rectangles fill well.
-const BOX_MIN_CHARTS: usize = 128;
+pub(crate) const BOX_MIN_CHARTS: usize = 128;
 
 /// Largest raster side of one chart, in texels.
 const MAX_RASTER: f64 = 4096.0;
@@ -284,7 +289,7 @@ pub(crate) fn pack(
     // many-chart inputs and cuts the layout time.)
     let per_chart = match effort {
         PackEffort::Full | PackEffort::Thorough => 1500.0,
-        PackEffort::Fast => 600.0,
+        PackEffort::Fast | PackEffort::FastRaster => 600.0,
     };
     // (Thorough, the standard quality: a smaller floor; few-chart layouts
     // are cheap at 150k texels and pack as well on the uv_quality inputs.)
@@ -368,7 +373,7 @@ fn search(
     // Width refinements and the coarse x step (footprint / stride_div).
     let (refinements, stride_div) = match effort {
         PackEffort::Full | PackEffort::Thorough => (6, 8),
-        PackEffort::Fast => {
+        PackEffort::Fast | PackEffort::FastRaster => {
             strategies.retain(|&(oi, sc)| oi < 2 && sc == Scoring::Growth);
             (3, 4)
         }

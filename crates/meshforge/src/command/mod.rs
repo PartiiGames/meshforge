@@ -79,9 +79,12 @@ mod tests_text;
 mod tests_texture;
 #[cfg(all(test, feature = "bake"))]
 mod tests_bake;
+#[cfg(all(test, feature = "uv"))]
+mod tests_uv_edit;
 mod text_cmd;
 mod texture_cmd;
 mod types;
+mod uv_cmd;
 
 pub use budget::{
     DEFAULT_MAX_FACES, DEFAULT_MAX_TOTAL_FACES, MAX_FACES_CEILING, MAX_TOTAL_FACES_CEILING,
@@ -1535,7 +1538,17 @@ impl Session {
         let o = self.obj_mut(idx);
         let tags_before = tags::counts(&o.mesh);
         let before = SlotSnapshot::capture(&o.mesh);
-        let outcome = f(&mut o.mesh)?;
+        let seams_before = o.mesh.num_seams();
+        let mut outcome = f(&mut o.mesh)?;
+        if seams_before > 0 && outcome.seams.is_none() {
+            let left = o.mesh.num_seams();
+            if left < seams_before {
+                outcome.warnings.push(format!(
+                    "{op} rebuilt edges and dropped {} of the {seams_before} marked UV seams; mark them again (mark_seam) before uv_unwrap",
+                    seams_before - left
+                ));
+            }
+        }
         if cfg!(debug_assertions) {
             if let Err(errs) = o.mesh.validate() {
                 return Err(CommandError::Internal {
@@ -1608,6 +1621,8 @@ impl Session {
         res.warnings = outcome.warnings;
         res.uv = outcome.uv;
         res.edges = outcome.edges;
+        res.seams = outcome.seams;
+        res.pins = outcome.pins;
         Ok(res)
     }
 
@@ -2670,10 +2685,16 @@ impl Session {
                 angle_limit_deg,
                 area_weight,
                 quality,
+                use_marked_seams,
+                use_pins,
             } => {
                 let idx = self.require(&object)?;
                 let o = &self.objects[idx];
-                let mut opts = crate::uv::UnwrapOptions::default();
+                let mut opts = crate::uv::UnwrapOptions {
+                    use_marked_seams: use_marked_seams.unwrap_or(true),
+                    use_pins: use_pins.unwrap_or(true),
+                    ..Default::default()
+                };
                 if let Some(q) = quality {
                     opts.quality = match q {
                         UvQualityLevel::Standard => crate::uv::UvQuality::Standard,
@@ -2788,6 +2809,43 @@ impl Session {
                 }
                 Ok(res)
             }
+            Command::MarkSeam {
+                object,
+                edges,
+                select,
+                from_uv,
+                clear,
+            } => self.mark_seam(tx, op, object, edges, select, from_uv, clear),
+            #[cfg(not(feature = "uv"))]
+            Command::UvPin { .. } => Err(CommandError::unsupported("uv_pin", "uv")),
+            #[cfg(feature = "uv")]
+            Command::UvPin {
+                object,
+                layer,
+                vertices,
+                all,
+                clear,
+            } => self.uv_pin(tx, op, object, layer, vertices, all, clear),
+            #[cfg(not(feature = "uv"))]
+            Command::UvLightmap { .. } => Err(CommandError::unsupported("uv_lightmap", "uv")),
+            #[cfg(feature = "uv")]
+            Command::UvLightmap {
+                object,
+                layer,
+                resolution,
+                padding,
+                islands,
+                quality,
+            } => self.uv_lightmap(tx, op, object, layer, resolution, padding, islands, quality),
+            #[cfg(not(feature = "uv"))]
+            Command::UvRelax { .. } => Err(CommandError::unsupported("uv_relax", "uv")),
+            #[cfg(feature = "uv")]
+            Command::UvRelax {
+                object,
+                layer,
+                iterations,
+                selected_only,
+            } => self.uv_relax(tx, op, object, layer, iterations, selected_only),
             Command::Select {
                 object,
                 select,
@@ -3952,6 +4010,40 @@ impl Session {
                 QueryItem::Validate => q.validate = Some(ops_ext::validate_info(m)),
                 QueryItem::Modifiers => q.modifiers = Some(o.modifiers_info()),
                 QueryItem::Tags => q.tags = Some(tags::counts(m)),
+                QueryItem::Seams => {
+                    let edges = m.seam_edges();
+                    q.truncated |= edges.len() > limit;
+                    let mut pinned = std::collections::BTreeMap::new();
+                    for name in m.attr_names(AttrDomain::Corner) {
+                        let Some(layer) = name.strip_suffix("_pin") else {
+                            continue;
+                        };
+                        let Some(p) = m.attr(AttrDomain::Corner, name).and_then(|a| a.as_i32())
+                        else {
+                            continue;
+                        };
+                        let n = m
+                            .faces()
+                            .flat_map(|f| m.face_halfedges(f))
+                            .filter(|h| p[h.index()] != 0)
+                            .count();
+                        if n > 0 {
+                            pinned.insert(layer.to_string(), n);
+                        }
+                    }
+                    q.seams = Some(SeamsInfo {
+                        count: edges.len(),
+                        edges: edges
+                            .iter()
+                            .take(limit)
+                            .map(|&e| {
+                                let (a, b) = m.edge_vertices(e);
+                                [a.raw(), b.raw()]
+                            })
+                            .collect(),
+                        pinned,
+                    });
+                }
                 QueryItem::Volume | QueryItem::Area => {
                     let ev = o.evaluated();
                     let (v, a) = volume_area(&ev);
@@ -4020,6 +4112,10 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::SetModifiers { object, .. }
         | Command::Select { object, .. }
         | Command::UvUnwrap { object, .. }
+        | Command::MarkSeam { object, .. }
+        | Command::UvPin { object, .. }
+        | Command::UvRelax { object, .. }
+        | Command::UvLightmap { object, .. }
         | Command::Inset { object, .. }
         | Command::Displace { object, .. }
         | Command::SetMaterial { object, .. }

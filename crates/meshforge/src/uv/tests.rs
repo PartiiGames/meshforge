@@ -181,7 +181,7 @@ fn margin_is_respected_between_charts() {
 
 /// The smallest UV distance between two charts, and between a chart and
 /// the border of the unit square.
-fn chart_gaps(m: &Mesh, layer: &str) -> (f64, f64) {
+pub(super) fn chart_gaps(m: &Mesh, layer: &str) -> (f64, f64) {
     // Per-chart UV bounding boxes can overlap for concave charts, so check
     // vertex-to-triangle distances between different charts instead.
     let uv = m

@@ -233,7 +233,111 @@ def gen_torus_grid(n, m, major_radius=1.0, minor_radius=0.3):
     return pos, np.full(n * m, 4), corners
 
 
+def param_dir():
+    """Where bench-blender/fetch_param_subset.py put the parameterization
+    benchmark subset (the same rule as meshforge-bench)."""
+    return os.environ.get("MESHFORGE_PARAM_DIR") or os.path.join(REPO_ROOT, ".cache", "param-subset")
+
+
+_PARAM_SETS = {}
+
+
+def load_param_set(manifest, pins=None, **_):
+    """The UV benchmark subset (bench-blender/param_subset.json) as one mesh:
+    every listed OBJ in manifest order, vertices offset so the parts stay
+    separate shells. Also returns, per corner, the artist UV (OBJ `vt`, v up),
+    the artist seams (interior edges whose two faces use different `vt`
+    indices at either end, as sorted vertex pairs) and, with
+    pins="seam_vertices", the vertices on a seam or an open boundary.
+    meshforge-bench builds the same (README "UV parity inputs")."""
+    key = (manifest, pins)
+    if key in _PARAM_SETS:
+        return _PARAM_SETS[key]
+    man = json.load(open(os.path.join(REPO_ROOT, manifest)))
+    pos, sizes, corners, tex, tid, cscale = [], [], [], [], [], []
+    for f in man["files"]:
+        path = os.path.join(param_dir(), os.path.basename(f["member"]))
+        data = open(path, "rb").read()
+        if hashlib.sha256(data).hexdigest() != f["sha256"]:
+            raise RuntimeError("%s: sha256 mismatch (run bench-blender/fetch_param_subset.py)" % path)
+        vbase = len(pos)
+        cbase, fbase = len(corners), len(sizes)
+        vts = []
+        for line in data.decode("utf-8").splitlines():
+            t = line.split()
+            if not t:
+                continue
+            if t[0] == "v":
+                pos.append([float(x) for x in t[1:4]])
+            elif t[0] == "vt":
+                vts.append((float(t[1]), float(t[2])))
+            elif t[0] == "f":
+                ws = [w.split("/") for w in t[1:]]
+                sizes.append(len(ws))
+                for w in ws:
+                    corners.append(vbase + int(w[0]) - 1)
+                    tex.append(vts[int(w[1]) - 1])
+                    # vt index in its file (edges never join two files).
+                    tid.append(int(w[1]))
+        # Artist UV scales differ wildly between parts (unit square or
+        # hundreds of units): each part's UVs are scaled by the power of two
+        # nearest to sqrt(3D area / UV area) (fan triangles), exact in
+        # float32, so all parts have about one texel density.
+        a3 = auv = 0.0
+        c = cbase
+        for sz in sizes[fbase:]:
+            for k in range(1, sz - 1):
+                p0, p1, p2 = (pos[corners[c]], pos[corners[c + k]], pos[corners[c + k + 1]])
+                e1 = [p1[i] - p0[i] for i in range(3)]
+                e2 = [p2[i] - p0[i] for i in range(3)]
+                cr = (e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2],
+                      e1[0] * e2[1] - e1[1] * e2[0])
+                a3 += 0.5 * math.sqrt(cr[0] ** 2 + cr[1] ** 2 + cr[2] ** 2)
+                t0, t1, t2 = tex[c], tex[c + k], tex[c + k + 1]
+                auv += 0.5 * abs((t1[0] - t0[0]) * (t2[1] - t0[1]) - (t2[0] - t0[0]) * (t1[1] - t0[1]))
+            c += sz
+        e = int(round(0.5 * math.log2(a3 / auv))) if a3 > 0.0 and auv > 0.0 else 0
+        cscale.extend([2.0 ** e] * (len(corners) - cbase))
+    # Directed edge -> its two corners.
+    first = 0
+    directed = {}
+    for sz in sizes:
+        for k in range(sz):
+            a, b = corners[first + k], corners[first + (k + 1) % sz]
+            directed[(a, b)] = (first + k, first + (k + 1) % sz)
+        first += sz
+    seams, boundary = set(), set()
+    for (a, b), (ca, cb) in directed.items():
+        r = directed.get((b, a))
+        if r is None:
+            boundary.add((min(a, b), max(a, b)))
+            continue
+        if a > b:
+            continue
+        # A seam: the faces on the two sides use different vt entries at
+        # either end.
+        if tid[ca] != tid[r[1]] or tid[cb] != tid[r[0]]:
+            seams.add((a, b))
+    seams = sorted(seams)
+    pinv = []
+    if pins == "seam_vertices":
+        pinv = sorted({v for e in seams for v in e} | {v for e in boundary for v in e})
+    elif pins is not None:
+        raise ValueError("unknown pins rule %r" % pins)
+    out = (np.asarray(pos, dtype=float), np.asarray(sizes), np.asarray(corners),
+           {"uv": np.asarray(tex, dtype=np.float32) * np.asarray(cscale, dtype=np.float32)[:, None],
+            "seams": seams, "pin_vertices": pinv})
+    _PARAM_SETS[key] = out
+    return out
+
+
+def gen_param_set(manifest, pins=None, **_):
+    pos, sizes, corners, _extras = load_param_set(manifest, pins)
+    return pos, sizes, corners
+
+
 GENERATORS = {
+    "param_set": gen_param_set,
     "obj_file": gen_obj_file,
     "grid": gen_grid,
     "grid_split": gen_grid_split,
@@ -710,6 +814,102 @@ class UvAngleBased(UvSmartProject):
         bpy.ops.uv.select_all(action="SELECT")
         bpy.ops.uv.pack_islands(**self._filtered(bpy.ops.uv.pack_islands, rotate=True, scale=True,
                                                  margin_method="FRACTION", margin=self.margin))
+
+
+def apply_param_extras(me, case):
+    """UV layer (artist UVs), marked seams and, when the input names a pins
+    rule, pinned UVs on the base mesh of a param_set case (untimed)."""
+    p = case["input"]["params"]
+    _pos, _sizes, corners, x = load_param_set(p["manifest"], p.get("pins"))
+    layer = me.uv_layers.new(name="UVMap")
+    me.uv_layers.active = layer
+    # Loops are in polygon order (build_mesh), so loop i is corner i.
+    layer.data.foreach_set("uv", x["uv"].ravel())
+    ev = np.empty(len(me.edges) * 2, dtype=np.int32)
+    me.edges.foreach_get("vertices", ev)
+    index = {}
+    for i in range(len(me.edges)):
+        a, b = int(ev[2 * i]), int(ev[2 * i + 1])
+        index[(min(a, b), max(a, b))] = i
+    seam = np.zeros(len(me.edges), dtype=bool)
+    for e in x["seams"]:
+        seam[index[e]] = True
+    me.edges.foreach_set("use_seam", seam)
+    if x["pin_vertices"]:
+        pinned = np.zeros(int(corners.max()) + 1, dtype=bool)
+        pinned[np.asarray(x["pin_vertices"])] = True
+        # The pin layer exists only once something is pinned (a boolean
+        # corner attribute named ".pn.<layer>").
+        if len(layer.pin) == 0:
+            me.attributes.new(".pn." + layer.name, "BOOLEAN", "CORNER")
+        layer.pin.foreach_set("value", pinned[np.asarray(corners)])
+    me.update()
+
+
+class UvSeamsUnwrap(UvSmartProject):
+    """uv_seams_unwrap / uv_pin_reunwrap: Unwrap with the artist seams marked
+    (and pins set, for uv_pin_reunwrap), timed alone in edit mode with every
+    face selected. op_params.method: conformal or minimum_stretch."""
+
+    def __init__(self, base, case):
+        super().__init__(base, case)
+        apply_param_extras(base, case)
+        op = case["op_params"]
+        self.method = {"conformal": "CONFORMAL", "minimum_stretch": "MINIMUM_STRETCH",
+                       "angle_based": "ANGLE_BASED"}[op.get("method", "conformal")]
+        self.iterations = int(op.get("iterations", 10))
+        self.impl = ("bpy.ops.uv.unwrap(method='%s'%s, fill_holes, margin_method FRACTION) in edit mode, "
+                     "artist seams marked%s" % (self.method,
+                                                ", iterations %d" % self.iterations
+                                                if self.method == "MINIMUM_STRETCH" else "",
+                                                ", seam/boundary vertices pinned"
+                                                if case["input"]["params"].get("pins") else ""))
+
+    def run(self):
+        bpy.ops.uv.unwrap(**self._filtered(bpy.ops.uv.unwrap, method=self.method, fill_holes=True,
+                                           correct_aspect=True, margin_method="FRACTION",
+                                           margin=self.margin, iterations=self.iterations))
+
+
+class UvMinimizeStretch(UvSmartProject):
+    """uv_relax: Minimize Stretch on the artist UVs (every face and UV
+    selected), timed alone in edit mode."""
+
+    def __init__(self, base, case):
+        super().__init__(base, case)
+        apply_param_extras(base, case)
+        self.iterations = int(case["op_params"].get("iterations", 20))
+        self.impl = ("bpy.ops.uv.minimize_stretch(iterations=%d, blend 0, fill_holes) in edit mode, "
+                     "all UVs selected" % self.iterations)
+
+    def prepare(self, i):
+        super().prepare(i)
+        bpy.ops.uv.select_all(action="SELECT")
+
+    def run(self):
+        bpy.ops.uv.minimize_stretch(**self._filtered(bpy.ops.uv.minimize_stretch, fill_holes=True,
+                                                     blend=0.0, iterations=self.iterations))
+
+
+class UvLightmapPack(UvSmartProject):
+    """uv_lightmap_pack: Lightmap Pack on every face (into a new, empty UV
+    layer; the param_set's artist UVs are not added), timed alone in edit
+    mode. op_params.blender_margin_div: Blender's own margin setting."""
+
+    def __init__(self, base, case):
+        super().__init__(base, case)
+        layer = base.uv_layers.new(name="Lightmap")
+        base.uv_layers.active = layer
+        op = case["op_params"]
+        self.margin_div = float(op.get("blender_margin_div", 0.1))
+        self.box_div = int(op.get("blender_box_div", 12))
+        self.impl = ("bpy.ops.uv.lightmap_pack(PREF_CONTEXT='ALL_FACES', PREF_PACK_IN_ONE, "
+                     "PREF_BOX_DIV=%d, PREF_MARGIN_DIV=%g) in edit mode" % (self.box_div, self.margin_div))
+
+    def run(self):
+        bpy.ops.uv.lightmap_pack(**self._filtered(
+            bpy.ops.uv.lightmap_pack, PREF_CONTEXT="ALL_FACES", PREF_PACK_IN_ONE=True,
+            PREF_NEW_UVLAYER=False, PREF_BOX_DIV=self.box_div, PREF_MARGIN_DIV=self.margin_div))
 
 
 class BooleanModifier(ModifierApply):
@@ -2045,6 +2245,10 @@ OPS = {
     "gltf_export": {"default": GltfExport},
     "uv_unwrap_pack": {"default": UvSmartProject, "angle_based": UvAngleBased},
     "uv_project_pack": {"default": UvSmartProject},
+    "uv_seams_unwrap": {"default": UvSeamsUnwrap},
+    "uv_pin_reunwrap": {"default": UvSeamsUnwrap},
+    "uv_relax": {"default": UvMinimizeStretch},
+    "uv_lightmap_pack": {"default": UvLightmapPack},
     "boolean": {"default": BooleanModifier, "exact": BooleanModifier, "fast": BooleanFast,
                 "manifold": BooleanManifold},
     "decimate": {"default": Decimate},

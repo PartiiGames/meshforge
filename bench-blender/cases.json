@@ -510,6 +510,56 @@
       "expect": { "verts": 66177, "edges": 131712, "faces": 65536 }
     },
     {
+      "name": "uv_seams_conformal",
+      "status": "active",
+      "phase": "parity-uv",
+      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json" } },
+      "op": "uv_seams_unwrap",
+      "op_params": { "method": "conformal", "margin": 0.001 },
+      "quality": { "gate": "no worse than Blender's Unwrap (Conformal) at the same artist seams: L2 and max stretch, flips, overlap, pack efficiency" },
+      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
+    },
+    {
+      "name": "uv_seams_min_stretch",
+      "status": "active",
+      "phase": "parity-uv",
+      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json" } },
+      "op": "uv_seams_unwrap",
+      "op_params": { "method": "minimum_stretch", "iterations": 10, "margin": 0.001 },
+      "quality": { "gate": "no worse than Blender's Unwrap (Minimum Stretch) at the same artist seams: L2 and max stretch, flips, overlap, pack efficiency" },
+      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
+    },
+    {
+      "name": "uv_pin_reunwrap",
+      "status": "active",
+      "phase": "parity-uv",
+      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json", "pins": "seam_vertices" } },
+      "op": "uv_pin_reunwrap",
+      "op_params": { "method": "conformal", "margin": 0.001 },
+      "quality": { "gate": "pinned UVs (every seam and boundary vertex) held at least as exactly as Blender's Unwrap holds them; stretch, flips, overlap no worse" },
+      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
+    },
+    {
+      "name": "uv_relax",
+      "status": "active",
+      "phase": "parity-uv",
+      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json" } },
+      "op": "uv_relax",
+      "op_params": { "iterations": 20 },
+      "quality": { "gate": "after relaxing the artist UVs: L2 and max stretch and overlap no worse than Blender's Minimize Stretch (20 iterations); no flipped triangles added to the input's (mirrored artist pieces stay mirrored)" },
+      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
+    },
+    {
+      "name": "uv_lightmap_pack",
+      "status": "active",
+      "phase": "parity-uv",
+      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json" } },
+      "op": "uv_lightmap_pack",
+      "op_params": { "islands": "auto", "resolution": 1024, "padding": 2, "blender_margin_div": 0.1, "blender_box_div": 12 },
+      "quality": { "gate": "no overlap; pack efficiency, smallest chart gap (texels at 1024²), stretch and flips no worse than Blender's Lightmap Pack (all faces)" },
+      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
+    },
+    {
       "name": "auto_weights",
       "status": "planned",
       "phase": "M5",

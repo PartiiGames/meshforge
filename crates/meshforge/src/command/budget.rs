@@ -705,6 +705,11 @@ impl Session {
             // Brushes that add strands are checked by `check_hair_points`.
             Command::HairStroke { .. } => None,
             // These never add faces.
+            // Seams, pins and relax change flags or UVs only.
+            Command::MarkSeam { .. }
+            | Command::UvPin { .. }
+            | Command::UvRelax { .. }
+            | Command::UvLightmap { .. } => None,
             Command::UvUnwrap { object, .. } => {
                 // Writes UVs only: the face count does not change.
                 let m = mesh(object)?;

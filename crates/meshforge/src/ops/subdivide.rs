@@ -580,6 +580,12 @@ fn cc_step(m: &Mesh) -> (Mesh, Vec<u32>) {
             .collect(),
     };
     let weights = m.weights.as_ref().map(|w| stencil_weights(m, &kinds, w));
+    // Edge e becomes the output edges 2e and 2e + 1: both keep its seam.
+    let seams: Vec<bool> = if m.seams.is_empty() {
+        Vec::new()
+    } else {
+        (0..2 * ne).map(|k| m.seam_raw(k / 2)).collect()
+    };
 
     let out = Mesh {
         v_he,
@@ -593,6 +599,7 @@ fn cc_step(m: &Mesh) -> (Mesh, Vec<u32>) {
         cattrs,
         fattrs,
         weights,
+        seams,
     };
     (out, parent)
 }
