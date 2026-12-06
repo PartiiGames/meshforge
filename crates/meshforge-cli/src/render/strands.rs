@@ -23,15 +23,24 @@
 //! per light, the nearest hair depth per texel and opacity accumulated in a
 //! few layers behind it, so hair darkens with depth into the volume and
 //! casts soft shadows on skin; opaque meshes shadow by depth. Ambient light
-//! uses the same maps from a fixed dome of directions. Multiple scattering
-//! inside the hair volume is a single soft, coloured term per light (an
-//! approximation; path tracers integrate it exactly).
+//! uses the same maps from a fixed dome of directions.
+//!
+//! Multiple scattering: dual scattering (Zinke, Yuksel, Weber and Keyser
+//! 2008, "Dual scattering approximation for fast multiple scattering in
+//! hair"). The deep opacity map gives the expected number of fibres n
+//! between a point and the light; light scattered forward through them
+//! arrives attenuated by d_f a_f^n and spread longitudinally by n beta_f^2,
+//! and the fibres around add a local backscattering lobe f_back. The
+//! fibre's average forward and backward attenuations a_f, a_b are
+//! precomputed per material by integrating the fibre model above.
 //!
 //! Thin strands: a strand narrower than one sub-sample is drawn one
-//! sub-sample wide and kept with probability equal to its true coverage (a
-//! hash of strand and sample, so the image is deterministic). The image is
-//! rendered in horizontal bands (in parallel with the `parallel` feature);
-//! every band is independent, so the bytes do not depend on thread count.
+//! sub-sample wide with its true coverage as alpha; each sample keeps its
+//! nearest fragments and composites them front to back. Thin strands are
+//! shaded averaged over the fibre width, once per short stretch of segment
+//! per tile. The image is rendered in tiles (in parallel with the
+//! `parallel` feature); every tile is independent, so the bytes do not
+//! depend on thread count.
 
 use meshforge::math::{add, cross, dot, length, normalize, scale, sub, Point3, Vec3};
 use std::f32::consts::PI;
@@ -286,14 +295,29 @@ fn logistic_cdf(x: f32, s: f32) -> f32 {
     1.0 / (1.0 + (-x / s).exp())
 }
 
-fn trimmed_logistic(x: f32, s: f32) -> f32 {
-    logistic(x, s) / (logistic_cdf(PI, s) - logistic_cdf(-PI, s))
+/// What one fibre offset looks like from the camera (see [`Fibre::view`]).
+#[derive(Clone, Copy, Debug)]
+struct FibreView {
+    sin_to: f32,
+    cos_to: f32,
+    y: Vec3,
+    z: Vec3,
+    ap: [[f32; 3]; 4],
+    gamma_o: f32,
+    gamma_t: f32,
+    /// Tilted (sin, |cos|) of the view angle for the R, TT and TRT lobes.
+    tilt: [(f32, f32); 3],
 }
 
 /// Precomputed per-material constants.
 #[derive(Clone, Copy, Debug)]
 struct Fibre {
     v: [f32; 4],
+    inv_v: [f32; 4],
+    /// M_p constant: the log-space offset (v <= 0.1) or the normaliser.
+    mp_const: [f32; 4],
+    /// 1 / (CDF(pi) - CDF(-pi)) of the azimuthal logistic.
+    trim_norm: f32,
     s: f32,
     sin2k: [f32; 3],
     cos2k: [f32; 3],
@@ -303,6 +327,43 @@ struct Fibre {
     albedo_ms: [f32; 3],
     /// Shadow opacity per unit coverage.
     kappa: f32,
+    /// Dual scattering (Zinke et al. 2008): average forward and backward
+    /// scattering attenuation of one fibre ([`DS_N`] incident angles).
+    a_f: [[f32; 3]; DS_N],
+    a_b: [[f32; 3]; DS_N],
+    /// Average longitudinal variances of forward and backward scattering.
+    beta_f2: f32,
+    beta_b2: f32,
+}
+
+/// Hasher for the per-tile shading cache (keys are already well spread).
+#[derive(Default)]
+struct IdHash(u64);
+
+impl std::hash::Hasher for IdHash {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    fn write_u64(&mut self, x: u64) {
+        self.0 = (x ^ (x >> 29)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
+/// Table size of the dual-scattering attenuations (normal incidence: the
+/// grazing entries over-brighten hanging hair against Cycles).
+const DS_N: usize = 1;
+/// Dual scattering density factors (Zinke et al. use 0.7).
+const DS_DF: f32 = 0.7;
+const DS_DB: f32 = 0.45;
+
+fn gauss1(x: f32, var: f32) -> f32 {
+    let v = var.max(1e-4);
+    (-x * x / (2.0 * v)).exp() / (2.0 * PI * v).sqrt()
 }
 
 impl Fibre {
@@ -318,8 +379,19 @@ impl Fibre {
             sin2k[i] = 2.0 * cos2k[i - 1] * sin2k[i - 1];
             cos2k[i] = cos2k[i - 1] * cos2k[i - 1] - sin2k[i - 1] * sin2k[i - 1];
         }
+        let vv = [v0, 0.25 * v0, 4.0 * v0, 4.0 * v0];
+        let mp_const = vv.map(|v| {
+            if v <= 0.1 {
+                -1.0 / v + std::f32::consts::LN_2 + (1.0 / (2.0 * v)).ln()
+            } else {
+                1.0 / ((1.0 / v).sinh() * 2.0 * v)
+            }
+        });
         let mut f = Fibre {
-            v: [v0, 0.25 * v0, 4.0 * v0, 4.0 * v0],
+            v: vv,
+            inv_v: vv.map(|v| 1.0 / v),
+            mp_const,
+            trim_norm: 1.0 / (logistic_cdf(PI, s) - logistic_cdf(-PI, s)),
             s,
             sin2k,
             cos2k,
@@ -327,6 +399,10 @@ impl Fibre {
             model: m.model,
             albedo_ms: [0.0; 3],
             kappa: 1.0,
+            a_f: [[0.0; 3]; DS_N],
+            a_b: [[0.0; 3]; DS_N],
+            beta_f2: 0.0,
+            beta_b2: 0.0,
         };
         // Mean transmission lobes over h at normal incidence.
         let mut acc = [0.0f32; 3];
@@ -339,12 +415,67 @@ impl Fibre {
             }
         }
         f.albedo_ms = acc;
-        let tt = (acc[0] + acc[1] + acc[2]) / 3.0;
-        let _ = tt;
         // Opacity per unit projected fibre coverage (calibrated against
         // Cycles on the hair-look grooms).
         f.kappa = 1.0;
+        f.precompute_dual(m.sigma_a);
         f
+    }
+
+    /// Tabulates a_f and a_b (Zinke et al. 2008, eq. 6): the fibre's
+    /// scattering integrated over the forward and the backward half of the
+    /// sphere (split by the azimuth relative to the incident direction),
+    /// averaged over the fibre offset, for incident |sin theta| = j / DS_N
+    /// steps; and the average forward / backward longitudinal variances.
+    fn precompute_dual(&mut self, sigma: [f32; 3]) {
+        let u = [1.0, 0.0, 0.0];
+        let (nt, np) = (24usize, 24usize);
+        let mut af = [[0.0f32; 3]; DS_N];
+        let mut ab = [[0.0f32; 3]; DS_N];
+        for j in 0..DS_N {
+            let si = j as f32 / DS_N as f32;
+            let ci = safe_sqrt(1.0 - si * si);
+            let wi = [si, ci, 0.0];
+            for a in 0..nt {
+                let so = -1.0 + (2.0 * a as f32 + 1.0) / nt as f32;
+                let co = safe_sqrt(1.0 - so * so);
+                for b in 0..np {
+                    let ph = (b as f32 + 0.5) / np as f32 * 2.0 * PI;
+                    let wo = [so, co * ph.cos(), co * ph.sin()];
+                    let dw = (2.0 / nt as f32) * (2.0 * PI / np as f32) / co.max(1e-3);
+                    let mut v = [0.0f32; 3];
+                    for &h in &FIBRE_HS {
+                        v = add(v, self.eval(sigma, u, wo, wi, h));
+                    }
+                    let tgt = if ph.cos() < 0.0 { &mut af[j] } else { &mut ab[j] };
+                    for c in 0..3 {
+                        tgt[c] += v[c] * 0.25 * dw;
+                    }
+                }
+            }
+            // Quadrature near grazing incidence can overshoot: keep the
+            // fibre energy-conserving (a_f + a_b <= 0.95).
+            for c in 0..3 {
+                let tot = af[j][c] + ab[j][c];
+                if tot > 0.95 {
+                    af[j][c] *= 0.95 / tot;
+                    ab[j][c] *= 0.95 / tot;
+                }
+            }
+        }
+        self.a_f = af;
+        self.a_b = ab;
+        // Forward scattering is mostly TT; backward is R and TRT weighted
+        // by their energy at normal incidence.
+        self.beta_f2 = self.v[1];
+        let mut er = 0.0;
+        let mut et = 0.0;
+        for &h in &FIBRE_HS {
+            let ap = self.ap(sigma, 0.0, 1.0, h);
+            er += ap[0][1];
+            et += ap[2][1];
+        }
+        self.beta_b2 = (er * self.v[0] + et * self.v[2]) / (er + et).max(1e-6);
     }
 
     /// Attenuation A_0..A_3 (A_3: residual p >= 3).
@@ -371,10 +502,15 @@ impl Fibre {
     /// (both unit, towards light/camera), tangent `u`, offset `h`.
     #[allow(clippy::needless_range_loop)]
     fn eval(&self, sigma_a: [f32; 3], u: Vec3, wo: Vec3, wi: Vec3, h: f32) -> [f32; 3] {
+        let v = self.view(sigma_a, u, wo, h);
+        self.eval_view(&v, sigma_a, u, wi)
+    }
+
+    /// Everything of [`Fibre::eval`] that depends only on the view and the
+    /// fibre offset (computed once per fragment, reused for every light).
+    fn view(&self, sigma_a: [f32; 3], u: Vec3, wo: Vec3, h: f32) -> FibreView {
         let sin_to = dot(wo, u).clamp(-1.0, 1.0);
         let cos_to = safe_sqrt(1.0 - sin_to * sin_to);
-        let sin_ti = dot(wi, u).clamp(-1.0, 1.0);
-        let cos_ti = safe_sqrt(1.0 - sin_ti * sin_ti);
         // Normal plane frame with wo at azimuth 0.
         let mut y = sub(wo, scale(u, sin_to));
         if length(y) < 1e-5 {
@@ -382,38 +518,38 @@ impl Fibre {
         }
         let y = normalize(y);
         let z = cross(u, y);
-        let phi = dot(wi, z).atan2(dot(wi, y));
+        let h = h.clamp(-0.999, 0.999);
+        let ap = if self.model == HairModel::Physical { self.ap(sigma_a, sin_to, cos_to, h) } else { [[0.0; 3]; 4] };
+        let gamma_o = h.asin();
+        let etap = safe_sqrt(self.eta * self.eta - sin_to * sin_to) / cos_to.max(1e-4);
+        let gamma_t = (h / etap).clamp(-1.0, 1.0).asin();
+        let tilt = [
+            (sin_to * self.cos2k[1] - cos_to * self.sin2k[1], (cos_to * self.cos2k[1] + sin_to * self.sin2k[1]).abs()),
+            (sin_to * self.cos2k[0] + cos_to * self.sin2k[0], (cos_to * self.cos2k[0] - sin_to * self.sin2k[0]).abs()),
+            (sin_to * self.cos2k[2] + cos_to * self.sin2k[2], (cos_to * self.cos2k[2] - sin_to * self.sin2k[2]).abs()),
+        ];
+        FibreView { sin_to, cos_to, y, z, ap, gamma_o, gamma_t, tilt }
+    }
+
+    /// Scattering times cosine towards the light `wi` for a prepared view.
+    #[allow(clippy::needless_range_loop)]
+    fn eval_view(&self, v: &FibreView, sigma_a: [f32; 3], u: Vec3, wi: Vec3) -> [f32; 3] {
+        let sin_ti = dot(wi, u).clamp(-1.0, 1.0);
+        let cos_ti = safe_sqrt(1.0 - sin_ti * sin_ti);
         if self.model == HairModel::KajiyaKay {
             // Diffuse ~ sin(T, L); specular around the reflection cone.
             let base = sigma_a.map(|s| (-2.0 * s).exp());
             let diff = cos_ti * 0.25 / PI;
-            let spec_cos = (cos_ti * cos_to - sin_ti * sin_to).max(0.0);
+            let spec_cos = (cos_ti * v.cos_to - sin_ti * v.sin_to).max(0.0);
             let spec = 0.06 * spec_cos.powf(60.0) * cos_ti;
             return [0, 1, 2].map(|c| base[c] * diff + spec);
         }
-        let h = h.clamp(-0.999, 0.999);
-        let ap = self.ap(sigma_a, sin_to, cos_to, h);
-        let gamma_o = h.asin();
-        let etap = safe_sqrt(self.eta * self.eta - sin_to * sin_to) / cos_to.max(1e-4);
-        let gamma_t = (h / etap).clamp(-1.0, 1.0).asin();
+        let phi = dot(wi, v.z).atan2(dot(wi, v.y));
         let mut out = [0.0f32; 3];
         for p in 0..3 {
-            let (sp, cp) = match p {
-                0 => (
-                    sin_to * self.cos2k[1] - cos_to * self.sin2k[1],
-                    cos_to * self.cos2k[1] + sin_to * self.sin2k[1],
-                ),
-                1 => (
-                    sin_to * self.cos2k[0] + cos_to * self.sin2k[0],
-                    cos_to * self.cos2k[0] - sin_to * self.sin2k[0],
-                ),
-                _ => (
-                    sin_to * self.cos2k[2] + cos_to * self.sin2k[2],
-                    cos_to * self.cos2k[2] - sin_to * self.sin2k[2],
-                ),
-            };
-            let m = mp(cos_ti, cp.abs(), sin_ti, sp, self.v[p]);
-            let big_phi = 2.0 * p as f32 * gamma_t - 2.0 * gamma_o + p as f32 * PI;
+            let (sp, cp) = v.tilt[p];
+            let m = self.mp_lobe(cos_ti, cp, sin_ti, sp, p);
+            let big_phi = 2.0 * p as f32 * v.gamma_t - 2.0 * v.gamma_o + p as f32 * PI;
             let mut d = phi - big_phi;
             while d > PI {
                 d -= 2.0 * PI;
@@ -421,16 +557,28 @@ impl Fibre {
             while d < -PI {
                 d += 2.0 * PI;
             }
-            let n = trimmed_logistic(d, self.s);
+            let n = logistic(d, self.s) * self.trim_norm;
             for c in 0..3 {
-                out[c] += m * ap[p][c] * n;
+                out[c] += m * v.ap[p][c] * n;
             }
         }
-        let m3 = mp(cos_ti, cos_to, sin_ti, sin_to, self.v[3]);
+        let m3 = self.mp_lobe(cos_ti, v.cos_to, sin_ti, v.sin_to, 3);
         for c in 0..3 {
-            out[c] += m3 * ap[3][c] / (2.0 * PI);
+            out[c] += m3 * v.ap[3][c] / (2.0 * PI);
         }
         out
+    }
+
+    /// d'Eon's M_p for lobe `p` with its constant factors precomputed.
+    fn mp_lobe(&self, cos_ti: f32, cos_to: f32, sin_ti: f32, sin_to: f32, p: usize) -> f32 {
+        let iv = self.inv_v[p];
+        let a = cos_ti * cos_to * iv;
+        let b = sin_ti * sin_to * iv;
+        if self.v[p] <= 0.1 {
+            (log_i0(a) - b + self.mp_const[p]).exp()
+        } else {
+            (-b).exp() * i0(a) * self.mp_const[p]
+        }
     }
 
     /// Surface reflection A_0 at `wo` (white), for ambient light.
@@ -552,6 +700,9 @@ fn flatten(scene: &Scene) -> Flat {
 // ---------------------------------------------------------------- deep opacity maps
 
 /// Layer boundaries behind the first hair, metres.
+/// Optical depth standing for an opaque blocker.
+const OPAQUE_O: f32 = 60.0;
+
 const LAYERS: [f32; NL] = [0.002, 0.006, 0.014, 0.03, 0.06, 0.12, 0.25, 1.0e3];
 const NL: usize = 8;
 
@@ -617,7 +768,7 @@ impl DeepMap {
                 .collect();
             for t in it.tris {
                 let (a, b, c) = (sp[t[0] as usize], sp[t[1] as usize], sp[t[2] as usize]);
-                raster_tri(a, b, c, 0, res, res, |x, y, w0, w1, w2| {
+                raster_tri(a, b, c, 0, res, 0, res, |x, y, w0, w1, w2| {
                     let z = a[2] * w0 + b[2] * w1 + c[2] * w2;
                     let k = y * res + x;
                     if z < m.zop[k] {
@@ -626,7 +777,7 @@ impl DeepMap {
                 });
             }
         }
-        // Hair samples along every segment (step <= half a texel).
+        // Hair samples along every segment (step <= one texel).
         let visit = |m: &mut DeepMap, pass: u8| {
             for &s in &flat.segs {
                 let (i, j) = (s as usize, s as usize + 1);
@@ -634,7 +785,7 @@ impl DeepMap {
                 let (pu, pv) = m.uv(p);
                 let (qu, qv) = m.uv(q);
                 let len_tx = ((qu - pu).powi(2) + (qv - pv).powi(2)).sqrt();
-                let n = (len_tx * 2.0).ceil().max(1.0) as usize;
+                let n = len_tx.ceil().max(1.0) as usize;
                 let step = len_tx / n as f32;
                 let g = flat.group[i] as usize;
                 let kappa = fibres[g].kappa;
@@ -683,7 +834,7 @@ impl DeepMap {
                     }
                     let (a, b, c) = (sp[i0], sp[i1], sp[i2]);
                     let (ua, ub, uc) = (cs.uvs[i0], cs.uvs[i1], cs.uvs[i2]);
-                    raster_tri(a, b, c, 0, res, res, |x, y, w0, w1, w2| {
+                    raster_tri(a, b, c, 0, res, 0, res, |x, y, w0, w1, w2| {
                         let z = a[2] * w0 + b[2] * w1 + c[2] * w2;
                         let k = y * res + x;
                         let uv = [ua[0] * w0 + ub[0] * w1 + uc[0] * w2, ua[1] * w0 + ub[1] * w1 + uc[1] * w2];
@@ -715,14 +866,15 @@ impl DeepMap {
         m
     }
 
-    fn texel_t(&self, x: usize, y: usize, z: f32, op_bias: f32) -> f32 {
+    /// Optical depth at texel (x, y) and depth z (opaque: OPAQUE_O).
+    fn texel_o(&self, x: usize, y: usize, z: f32, op_bias: f32) -> f32 {
         let k = y * self.res + x;
         if z > self.zop[k] + op_bias {
-            return 0.0;
+            return OPAQUE_O;
         }
         let z0 = self.z0[k];
         if !z0.is_finite() || z <= z0 {
-            return 1.0;
+            return 0.0;
         }
         let rel = z - z0;
         let l = &self.layers[k];
@@ -738,7 +890,28 @@ impl DeepMap {
             prev_d = LAYERS[b];
             prev_o = l[b];
         }
-        (-o).exp()
+        o
+    }
+
+    /// Transmittance and optical depth (expected number of fibres crossed)
+    /// towards the light at `p`, bilinear over texels.
+    fn lookup(&self, p: Point3, op_bias: f32) -> (f32, f32) {
+        let (u, v) = self.uv(p);
+        let z = self.depth(p);
+        let (u, v) = (u - 0.5, v - 0.5);
+        if u < 0.0 || v < 0.0 || u >= (self.res - 1) as f32 || v >= (self.res - 1) as f32 {
+            return (1.0, 0.0);
+        }
+        let (x0, y0) = (u as usize, v as usize);
+        let (fx, fy) = (u - x0 as f32, v - y0 as f32);
+        let o = [
+            self.texel_o(x0, y0, z, op_bias),
+            self.texel_o(x0 + 1, y0, z, op_bias),
+            self.texel_o(x0, y0 + 1, z, op_bias),
+            self.texel_o(x0 + 1, y0 + 1, z, op_bias),
+        ];
+        let t = o.map(|x| (-x).exp());
+        (lerp(lerp(t[0], t[1], fx), lerp(t[2], t[3], fx), fy), lerp(lerp(o[0], o[1], fx), lerp(o[2], o[3], fx), fy))
     }
 
     /// Transmittance towards the light at `p` (bilinear over texels).
@@ -751,23 +924,24 @@ impl DeepMap {
         }
         let (x0, y0) = (u as usize, v as usize);
         let (fx, fy) = (u - x0 as f32, v - y0 as f32);
-        let a = self.texel_t(x0, y0, z, op_bias);
-        let b = self.texel_t(x0 + 1, y0, z, op_bias);
-        let c = self.texel_t(x0, y0 + 1, z, op_bias);
-        let d = self.texel_t(x0 + 1, y0 + 1, z, op_bias);
+        let a = (-self.texel_o(x0, y0, z, op_bias)).exp();
+        let b = (-self.texel_o(x0 + 1, y0, z, op_bias)).exp();
+        let c = (-self.texel_o(x0, y0 + 1, z, op_bias)).exp();
+        let d = (-self.texel_o(x0 + 1, y0 + 1, z, op_bias)).exp();
         lerp(lerp(a, b, fx), lerp(c, d, fx), fy)
     }
 }
 
 /// Rasterises a screen triangle (x, y in pixels, any winding) over rows
 /// `y0..y1`, calling `f(x, y, w0, w1, w2)` with screen-space barycentrics.
-fn raster_tri(a: [f32; 3], b: [f32; 3], c: [f32; 3], y0: usize, y1: usize, w: usize, mut f: impl FnMut(usize, usize, f32, f32, f32)) {
+#[allow(clippy::too_many_arguments)]
+fn raster_tri(a: [f32; 3], b: [f32; 3], c: [f32; 3], x0: usize, x1: usize, y0: usize, y1: usize, mut f: impl FnMut(usize, usize, f32, f32, f32)) {
     let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
     if area.abs() < 1e-12 || !area.is_finite() {
         return;
     }
-    let minx = a[0].min(b[0]).min(c[0]).floor().max(0.0);
-    let maxx = a[0].max(b[0]).max(c[0]).ceil().min(w as f32 - 1.0);
+    let minx = a[0].min(b[0]).min(c[0]).floor().max(x0 as f32);
+    let maxx = a[0].max(b[0]).max(c[0]).ceil().min(x1 as f32 - 1.0);
     let miny = a[1].min(b[1]).min(c[1]).floor().max(y0 as f32);
     let maxy = a[1].max(b[1]).max(c[1]).ceil().min(y1 as f32 - 1.0);
     if maxx < minx || maxy < miny {
@@ -900,7 +1074,8 @@ fn kb_insert(px: &mut Px, fr: Frag) {
 fn raster_capsule(
     buf: &mut [Px],
     opz: &[f32],
-    w: usize,
+    x0: usize,
+    x1: usize,
     y0: usize,
     y1: usize,
     a: [f32; 3],
@@ -916,8 +1091,9 @@ fn raster_capsule(
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let len2 = dx * dx + dy * dy;
     let len = len2.sqrt();
+    let tw = x1 - x0;
     let plot = |x: i64, y: i64, buf: &mut [Px]| {
-        if x < 0 || x >= w as i64 || y < y0 as i64 || y >= y1 as i64 {
+        if x < x0 as i64 || x >= x1 as i64 || y < y0 as i64 || y >= y1 as i64 {
             return;
         }
         let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
@@ -938,7 +1114,7 @@ fn raster_capsule(
         let rt = lerp(ra, rb, t);
         let alpha = (rt / rd).min(1.0);
         let z = lerp(a[2], b[2], t);
-        let k = (y as usize - y0) * w + x as usize;
+        let k = (y as usize - y0) * tw + (x as usize - x0);
         if z >= opz[k] {
             return;
         }
@@ -951,12 +1127,14 @@ fn raster_capsule(
         let x_lo = (xa[0] - rmax).floor() as i64;
         let x_hi = (xb[0] + rmax).ceil() as i64;
         let slope = if dx.abs() > 1e-9 { dy / dx } else { 0.0 };
-        let half = rmax * (1.0 + slope * slope).sqrt() + 1.0;
-        for x in x_lo.max(0)..=x_hi.min(w as i64 - 1) {
+        // Sample centres sit at +0.5: only rows whose centre can be within
+        // the (slanted) radius of the line at this column.
+        let half = rmax * (1.0 + slope * slope).sqrt() + 0.5 * slope.abs() + 1e-3;
+        for x in x_lo.max(x0 as i64)..=x_hi.min(x1 as i64 - 1) {
             let xc = (x as f32 + 0.5).clamp(xa[0], xb[0]);
             let yc = xa[1] + (xc - xa[0]) * slope;
-            let ylo = ((yc - half).floor() as i64).max(y0 as i64);
-            let yhi = ((yc + half).ceil() as i64).min(y1 as i64 - 1);
+            let ylo = ((yc - half - 0.5).ceil() as i64).max(y0 as i64);
+            let yhi = ((yc + half - 0.5).floor() as i64).min(y1 as i64 - 1);
             for y in ylo..=yhi {
                 plot(x, y, buf);
             }
@@ -966,12 +1144,12 @@ fn raster_capsule(
         let y_lo = ((ya[1] - rmax).floor() as i64).max(y0 as i64);
         let y_hi = ((yb[1] + rmax).ceil() as i64).min(y1 as i64 - 1);
         let slope = if dy.abs() > 1e-9 { dx / dy } else { 0.0 };
-        let half = rmax * (1.0 + slope * slope).sqrt() + 1.0;
+        let half = rmax * (1.0 + slope * slope).sqrt() + 0.5 * slope.abs() + 1e-3;
         for y in y_lo..=y_hi {
             let yc = (y as f32 + 0.5).clamp(ya[1], yb[1]);
             let xc = ya[0] + (yc - ya[1]) * slope;
-            let xlo = ((xc - half).floor() as i64).max(0);
-            let xhi = ((xc + half).ceil() as i64).min(w as i64 - 1);
+            let xlo = ((xc - half - 0.5).ceil() as i64).max(x0 as i64);
+            let xhi = ((xc + half - 0.5).floor() as i64).min(x1 as i64 - 1);
             for x in xlo..=xhi {
                 plot(x, y, buf);
             }
@@ -1006,13 +1184,9 @@ fn bounds(scene: &Scene, flat: &Flat) -> (Point3, f32) {
 /// Fixed ambient dome: directions towards the sky and the horizon.
 fn dome() -> Vec<Vec3> {
     let mut d = vec![[0.0, 1.0, 0.0]];
-    for k in 0..6 {
-        let a = k as f32 * PI / 3.0 + 0.3;
-        d.push(normalize([a.cos() * 0.8, 0.6, a.sin() * 0.8]));
-    }
     for k in 0..5 {
-        let a = k as f32 * 2.0 * PI / 5.0;
-        d.push(normalize([a.cos(), 0.0, a.sin()]));
+        let a = k as f32 * 2.0 * PI / 5.0 + 0.3;
+        d.push(normalize([a.cos() * 0.9, 0.45, a.sin() * 0.9]));
     }
     d
 }
@@ -1064,14 +1238,30 @@ impl<'a> Prepared<'a> {
         let card_fibres: Vec<Fibre> = scene.cards.iter().map(|c| Fibre::new(&c.material)).collect();
         let (center, half) = bounds(scene, &flat);
         let lights: Vec<(Light, Vec3)> = scene.lights.iter().map(|l| (*l, normalize(l.dir))).collect();
-        let maps = par_map(&lights, |(l, d)| {
-            l.shadow.then(|| DeepMap::build(*d, center, half, opts.shadow_res.max(16), &flat, &fibres, &scene.meshes, &scene.cards))
-        });
-        let dome_maps: Vec<DeepMap> = if scene.ambient.iter().any(|&a| a > 0.0) {
-            par_map(&dome(), |&d| DeepMap::build(d, center, half, opts.dome_res.max(16), &flat, &fibres, &scene.meshes, &scene.cards))
-        } else {
-            Vec::new()
-        };
+        // Every map in one parallel batch: the brightest light at full
+        // resolution, the other lights at half (softer fill and rim), the
+        // ambient dome at `dome_res`.
+        let key = lights
+            .iter()
+            .enumerate()
+            .max_by(|a, b| {
+                let (la, lb) = (a.1 .0.rgb.iter().sum::<f32>(), b.1 .0.rgb.iter().sum::<f32>());
+                la.partial_cmp(&lb).unwrap_or(std::cmp::Ordering::Equal).then(b.0.cmp(&a.0))
+            })
+            .map(|(i, _)| i);
+        let full = opts.shadow_res.max(16);
+        let mut specs: Vec<(Vec3, usize, bool)> = lights
+            .iter()
+            .enumerate()
+            .map(|(i, (l, d))| (*d, if Some(i) == key { full } else { (full / 2).max(16) }, l.shadow))
+            .collect();
+        let with_dome = scene.ambient.iter().any(|&a| a > 0.0);
+        if with_dome {
+            specs.extend(dome().into_iter().map(|d| (d, opts.dome_res.max(16), true)));
+        }
+        let mut built = par_map(&specs, |&(d, res, on)| on.then(|| DeepMap::build(d, center, half, res, &flat, &fibres, &scene.meshes, &scene.cards)));
+        let dome_maps: Vec<DeepMap> = built.split_off(lights.len()).into_iter().flatten().collect();
+        let maps = built;
         Prepared { scene, opts: *opts, flat, fibres, card_fibres, lights, maps, dome_maps, half, shadow_ms: t0.elapsed().as_secs_f64() * 1e3 }
     }
 
@@ -1108,9 +1298,21 @@ fn render_prepared(pr: &Prepared, cam: &Camera) -> (Vec<u8>, Stats) {
     let msp: Vec<Vec<[f32; 3]>> = scene.meshes.iter().map(|m| m.pos.iter().map(|&p| pj.project(p)).collect()).collect();
     let mnorm: Vec<Vec<Vec3>> = scene.meshes.iter().map(|m| smooth_normals(m.pos, m.tris)).collect();
     let csp: Vec<Vec<[f32; 3]>> = scene.cards.iter().map(|c| c.pos.iter().map(|&p| pj.project(p)).collect()).collect();
-    // Bands of rows; bin segments and triangles by row range.
-    let band = (32 * ss).max(16);
-    let nb = h.div_ceil(band);
+    // Tiles of sub-samples (small enough for the fragment buffers to stay
+    // in cache); bin segments and triangles by their screen boxes.
+    let (tw, th) = (128usize, 64usize);
+    let (ntx, nty) = (w.div_ceil(tw), h.div_ceil(th));
+    let nb = ntx * nty;
+    let tiles_of = |lo: [f32; 2], hi: [f32; 2]| -> Option<(usize, usize, usize, usize)> {
+        if hi[0] < 0.0 || hi[1] < 0.0 || lo[0] > w as f32 - 1.0 || lo[1] > h as f32 - 1.0 || hi[0] < lo[0] || hi[1] < lo[1] {
+            return None;
+        }
+        let tx0 = (lo[0].max(0.0) as usize) / tw;
+        let tx1 = (hi[0].min(w as f32 - 1.0) as usize) / tw;
+        let ty0 = (lo[1].max(0.0) as usize) / th;
+        let ty1 = (hi[1].min(h as f32 - 1.0) as usize) / th;
+        Some((tx0, tx1, ty0, ty1))
+    };
     let mut seg_bins: Vec<Vec<u32>> = vec![Vec::new(); nb];
     for (si, &s) in flat.segs.iter().enumerate() {
         let (a, b) = (sp[s as usize], sp[s as usize + 1]);
@@ -1118,15 +1320,17 @@ fn render_prepared(pr: &Prepared, cam: &Camera) -> (Vec<u8>, Stats) {
             continue;
         }
         let r = rpx[s as usize].max(rpx[s as usize + 1]).max(0.5) + 2.0;
-        let lo = (a[1].min(b[1]) - r).max(0.0);
-        let hi = (a[1].max(b[1]) + r).min(h as f32 - 1.0);
-        if hi < lo || a[0].max(b[0]) + r < 0.0 || a[0].min(b[0]) - r > w as f32 {
-            continue;
-        }
-        for bin in seg_bins.iter_mut().take(hi as usize / band + 1).skip(lo as usize / band) {
-            bin.push(si as u32);
+        if let Some((tx0, tx1, ty0, ty1)) = tiles_of([a[0].min(b[0]) - r, a[1].min(b[1]) - r], [a[0].max(b[0]) + r, a[1].max(b[1]) + r]) {
+            for ty in ty0..=ty1 {
+                for tx in tx0..=tx1 {
+                    seg_bins[ty * ntx + tx].push(si as u32);
+                }
+            }
         }
     }
+    let tri_box = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| {
+        ([a[0].min(b[0]).min(c[0]), a[1].min(b[1]).min(c[1])], [a[0].max(b[0]).max(c[0]), a[1].max(b[1]).max(c[1])])
+    };
     let mut tri_bins: Vec<Vec<(u16, u32)>> = vec![Vec::new(); nb];
     for (mi, m) in scene.meshes.iter().enumerate() {
         for (ti, t) in m.tris.iter().enumerate() {
@@ -1134,13 +1338,13 @@ fn render_prepared(pr: &Prepared, cam: &Camera) -> (Vec<u8>, Stats) {
             if a[2] <= NEAR || b[2] <= NEAR || c[2] <= NEAR {
                 continue;
             }
-            let lo = a[1].min(b[1]).min(c[1]).max(0.0);
-            let hi = a[1].max(b[1]).max(c[1]).min(h as f32 - 1.0);
-            if hi < lo {
-                continue;
-            }
-            for bin in tri_bins.iter_mut().take(hi as usize / band + 1).skip(lo as usize / band) {
-                bin.push((mi as u16, ti as u32));
+            let (lo, hi) = tri_box(a, b, c);
+            if let Some((tx0, tx1, ty0, ty1)) = tiles_of(lo, hi) {
+                for ty in ty0..=ty1 {
+                    for tx in tx0..=tx1 {
+                        tri_bins[ty * ntx + tx].push((mi as u16, ti as u32));
+                    }
+                }
             }
         }
     }
@@ -1155,13 +1359,13 @@ fn render_prepared(pr: &Prepared, cam: &Camera) -> (Vec<u8>, Stats) {
             if a[2] <= NEAR || b[2] <= NEAR || c[2] <= NEAR {
                 continue;
             }
-            let lo = a[1].min(b[1]).min(c[1]).max(0.0);
-            let hi = a[1].max(b[1]).max(c[1]).min(h as f32 - 1.0);
-            if hi < lo {
-                continue;
-            }
-            for bin in card_bins.iter_mut().take(hi as usize / band + 1).skip(lo as usize / band) {
-                bin.push((ci as u16, ti as u32));
+            let (lo, hi) = tri_box(a, b, c);
+            if let Some((tx0, tx1, ty0, ty1)) = tiles_of(lo, hi) {
+                for ty in ty0..=ty1 {
+                    for tx in tx0..=tx1 {
+                        card_bins[ty * ntx + tx].push((ci as u16, ti as u32));
+                    }
+                }
             }
         }
     }
@@ -1181,12 +1385,12 @@ fn render_prepared(pr: &Prepared, cam: &Camera) -> (Vec<u8>, Stats) {
         mnorm: &mnorm,
         w,
         h,
-        band,
+        tile: (tw, th, ntx),
         ms: opts.multiple_scattering,
-        texel_world: 2.0 * half / opts.shadow_res.max(16) as f32,
+        texel_world: 2.0 * half / (opts.shadow_res.max(32) / 2) as f32,
         hair_bias: 0.002,
     };
-    let run = |bi: usize| -> Vec<[f32; 4]> { ctx.band(bi, &seg_bins[bi], &tri_bins[bi], &card_bins[bi]) };
+    let run = |bi: usize| -> Vec<[f32; 4]> { ctx.tile(bi, &seg_bins[bi], &tri_bins[bi], &card_bins[bi]) };
     #[cfg(feature = "parallel")]
     let bands: Vec<Vec<[f32; 4]>> = {
         use rayon::prelude::*;
@@ -1194,9 +1398,14 @@ fn render_prepared(pr: &Prepared, cam: &Camera) -> (Vec<u8>, Stats) {
     };
     #[cfg(not(feature = "parallel"))]
     let bands: Vec<Vec<[f32; 4]>> = (0..nb).map(run).collect();
-    let mut col = Vec::with_capacity(w * h);
-    for b in bands {
-        col.extend(b);
+    let mut col = vec![[0.0f32; 4]; w * h];
+    for (bi, t) in bands.iter().enumerate() {
+        let (x0, y0) = ((bi % ntx) * tw, (bi / ntx) * th);
+        let x1 = (x0 + tw).min(w);
+        let rw = x1 - x0;
+        for (r, row) in t.chunks_exact(rw).enumerate() {
+            col[(y0 + r) * w + x0..(y0 + r) * w + x1].copy_from_slice(row);
+        }
     }
     // Downsample with a tent filter of radius one pixel, then encode.
     let mut out = vec![0u8; cam.width * cam.height * 3];
@@ -1261,7 +1470,8 @@ struct BandCtx<'a> {
     mnorm: &'a [Vec<Vec3>],
     w: usize,
     h: usize,
-    band: usize,
+    /// Tile width, height and tiles per row (sub-samples).
+    tile: (usize, usize, usize),
     ms: f32,
     texel_world: f32,
     /// Hair shadow lookups start this far towards the light, so the outer
@@ -1270,10 +1480,11 @@ struct BandCtx<'a> {
 }
 
 impl BandCtx<'_> {
-    fn band(&self, bi: usize, segs: &[u32], tris: &[(u16, u32)], cards: &[(u16, u32)]) -> Vec<[f32; 4]> {
-        let y0 = bi * self.band;
-        let y1 = ((bi + 1) * self.band).min(self.h);
-        let w = self.w;
+    fn tile(&self, bi: usize, segs: &[u32], tris: &[(u16, u32)], cards: &[(u16, u32)]) -> Vec<[f32; 4]> {
+        let (tw, th, ntx) = self.tile;
+        let (x0, y0) = ((bi % ntx) * tw, (bi / ntx) * th);
+        let (x1, y1) = ((x0 + tw).min(self.w), (y0 + th).min(self.h));
+        let w = x1 - x0;
         let n = (y1 - y0) * w;
         let mut op = vec![EMPTY; n];
         // Meshes first (perspective-correct barycentrics).
@@ -1282,11 +1493,11 @@ impl BandCtx<'_> {
             let t = m.tris[ti as usize];
             let sp = &self.msp[mi as usize];
             let (a, b, c) = (sp[t[0] as usize], sp[t[1] as usize], sp[t[2] as usize]);
-            raster_tri(a, b, c, y0, y1, w, |x, y, w0, w1, w2| {
+            raster_tri(a, b, c, x0, x1, y0, y1, |x, y, w0, w1, w2| {
                 let (q0, q1, q2) = (w0 / a[2], w1 / b[2], w2 / c[2]);
                 let qs = q0 + q1 + q2;
                 let z = 1.0 / qs;
-                let k = (y - y0) * w + x;
+                let k = (y - y0) * w + (x - x0);
                 if z < op[k].z {
                     op[k] = Frag { z, prim: ti, a: q1 / qs, b: q2 / qs, alpha: 1.0, item: mi, kind: 2 };
                 }
@@ -1297,7 +1508,7 @@ impl BandCtx<'_> {
         for &si in segs {
             let s = self.flat.segs[si as usize] as usize;
             let last = s + 2 >= self.flat.pos.len() || self.flat.strand[s + 2] != self.flat.strand[s];
-            raster_capsule(&mut kb, &opz, w, y0, y1, self.sp[s], self.sp[s + 1], self.rpx[s], self.rpx[s + 1], si, last);
+            raster_capsule(&mut kb, &opz, x0, x1, y0, y1, self.sp[s], self.sp[s + 1], self.rpx[s], self.rpx[s + 1], si, last);
         }
         for &(ci, ti) in cards {
             let cs = &self.scene.cards[ci as usize];
@@ -1305,11 +1516,11 @@ impl BandCtx<'_> {
             let sp = &self.csp[ci as usize];
             let (a, b, c) = (sp[t[0] as usize], sp[t[1] as usize], sp[t[2] as usize]);
             let (ua, ub, uc) = (cs.uvs[t[0] as usize], cs.uvs[t[1] as usize], cs.uvs[t[2] as usize]);
-            raster_tri(a, b, c, y0, y1, w, |x, y, w0, w1, w2| {
+            raster_tri(a, b, c, x0, x1, y0, y1, |x, y, w0, w1, w2| {
                 let (q0, q1, q2) = (w0 / a[2], w1 / b[2], w2 / c[2]);
                 let qs = q0 + q1 + q2;
                 let z = 1.0 / qs;
-                let k = (y - y0) * w + x;
+                let k = (y - y0) * w + (x - x0);
                 if z >= opz[k] {
                     return;
                 }
@@ -1325,22 +1536,44 @@ impl BandCtx<'_> {
         }
         let amb = self.scene.ambient;
         let fin = |c: [f32; 3]| c.map(|v| if v.is_finite() { v.max(0.0) } else { 0.0 });
+        // Thin strands are shaded fibre-averaged, so their colour depends
+        // only on where along the segment the sample is: shade each short
+        // stretch (at most ~4 sub-samples long) once per tile and reuse it.
+        let mut cache: std::collections::HashMap<u64, [f32; 3], std::hash::BuildHasherDefault<IdHash>> = Default::default();
+        let mut shade = |f: &Frag, x: usize, y: usize| -> [f32; 3] {
+            match f.kind {
+                3 => fin(self.shade_card(f)),
+                _ if f.alpha < 0.99 => {
+                    let s = self.flat.segs[f.prim as usize] as usize;
+                    let (a, b) = (self.sp[s], self.sp[s + 1]);
+                    let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+                    let nb = (len * 0.25).ceil().clamp(1.0, 64.0);
+                    let bucket = ((f.a * nb) as u64).min(nb as u64 - 1);
+                    let key = (u64::from(f.prim) << 6) | bucket;
+                    *cache.entry(key).or_insert_with(|| {
+                        let mid = Frag { a: (bucket as f32 + 0.5) / nb, ..*f };
+                        fin(self.shade_hair_axis(&mid))
+                    })
+                }
+                _ => fin(self.shade_hair(f, x, y)),
+            }
+        };
         (0..n)
             .map(|k| {
-                let (x, y) = (k % w, y0 + k / w);
+                let (x, y) = (x0 + k % w, y0 + k / w);
                 let mut c = [0.0f32; 3];
                 let mut tr = 1.0f32;
                 let px = &kb[k];
                 for f in px.f.iter().take_while(|f| f.kind != 0) {
-                    let h = fin(if f.kind == 3 { self.shade_card(f) } else { self.shade_hair(f, x, y) });
+                    let h = shade(f, x, y);
                     c = add(c, scale(h, tr * f.alpha));
                     tr *= 1.0 - f.alpha;
-                    if tr < 1e-3 {
+                    if tr < 0.01 {
                         break;
                     }
                 }
                 if px.rep.kind != 0 && tr >= 1e-3 {
-                    let h = fin(if px.rep.kind == 3 { self.shade_card(&px.rep) } else { self.shade_hair(&px.rep, x, y) });
+                    let h = shade(&px.rep, x, y);
                     c = add(c, scale(h, tr * (1.0 - px.rest)));
                     tr *= px.rest;
                 }
@@ -1349,6 +1582,17 @@ impl BandCtx<'_> {
                 [o[0], o[1], o[2], 1.0 - tr]
             })
             .collect()
+    }
+
+    /// Fibre-averaged shading of a thin strand at the segment parameter
+    /// `f.a`, on the strand axis.
+    fn shade_hair_axis(&self, f: &Frag) -> [f32; 3] {
+        let s = self.flat.segs[f.prim as usize] as usize;
+        let g = self.flat.group[s] as usize;
+        let sigma = self.flat.sigma[self.flat.strand[s] as usize];
+        let p = lerp3(self.flat.pos[s], self.flat.pos[s + 1], f.a);
+        let u = normalize(lerp3(self.flat.tangent[s], self.flat.tangent[s + 1], f.a));
+        self.shade_fibre(&self.fibres[g], sigma, p, u, &FIBRE_HS)
     }
 
     fn shade_hair(&self, f: &Frag, x: usize, y: usize) -> [f32; 3] {
@@ -1375,24 +1619,68 @@ impl BandCtx<'_> {
         let inv_n = 1.0 / hs.len() as f32;
         let mut c = [0.0f32; 3];
         let bias = 2.0 * self.texel_world;
+        // Fibre-averaged attenuation at the view angle, for the scattered
+        // part of dual scattering (azimuth fully diffused).
+        let sin_to = dot(wo, u).clamp(-1.0, 1.0);
+        let cos_to = safe_sqrt(1.0 - sin_to * sin_to);
+        let mut views = [None; 4];
+        for (k, &h) in hs.iter().take(4).enumerate() {
+            views[k] = Some(fib.view(sigma, u, wo, h));
+        }
+        let mut ap_avg = [[0.0f32; 3]; 4];
+        for v in views.iter().flatten() {
+            for (q, a) in ap_avg.iter_mut().zip(v.ap) {
+                for c in 0..3 {
+                    q[c] += a[c] * inv_n;
+                }
+            }
+        }
         for (li, (l, d)) in self.lights.iter().enumerate() {
-            let t = self.maps[li].as_ref().map_or(1.0, |m| m.transmit(add(p, scale(m.dir, self.hair_bias)), bias));
+            let (t, n) = self.maps[li].as_ref().map_or((1.0, 0.0), |m| m.lookup(add(p, scale(m.dir, self.hair_bias)), bias));
+            // Dual scattering (Zinke et al. 2008): direct light reaches the
+            // fibre with transmittance t; light scattered forward through
+            // n fibres on the way arrives attenuated by d_f a_f^n and
+            // spread longitudinally by n beta_f^2; both add a local
+            // backscattering term f_back from the fibres around.
+            let sin_ti = dot(*d, u).clamp(-1.0, 1.0);
+            let cos_ti = safe_sqrt(1.0 - sin_ti * sin_ti);
+            let (th_i, th_o) = (sin_ti.asin(), sin_to.asin());
+            let th_h = 0.5 * (th_i + th_o);
+            let cos_td = (0.5 * (th_o - th_i)).cos().max(0.1);
+            let j = 0usize;
+            let (af, ab) = (fib.a_f[j], fib.a_b[j]);
+            let a_back = [0, 1, 2].map(|c| {
+                let f2 = af[c] * af[c];
+                let den = (1.0 - f2).max(0.1);
+                ab[c] * f2 / den + ab[c].powi(3) * f2 / den.powi(3)
+            });
+            let sb2 = fib.beta_b2 + 2.0 * fib.beta_f2;
+            let f_back = |extra: f32| a_back.map(|a| 2.0 * a * gauss1(th_h, sb2 + extra) / (PI * cos_td * cos_td) * cos_ti);
             if t > 1e-4 {
                 let mut fs = [0.0f32; 3];
-                for &h in hs {
-                    fs = add(fs, fib.eval(sigma, u, wo, *d, h));
+                for v in views.iter().flatten() {
+                    fs = add(fs, fib.eval_view(v, sigma, u, *d));
                 }
-                c = add(c, scale(mul3(fs, l.rgb), t * inv_n));
+                let fb = f_back(0.0);
+                let dir = [0, 1, 2].map(|c| fs[c] * inv_n + DS_DB * fb[c]);
+                c = add(c, scale(mul3(dir, l.rgb), t));
             }
-            if self.ms > 0.0 {
-                // Multiple scattering: a diffuse term in the fibre albedo to
-                // the fifth power (several absorbing passes); it reaches
-                // deeper than direct light (transmittance^0.3). Power, depth
-                // and gain fitted to Cycles by the hair score (FLIP and mean
-                // colour over the five test grooms).
-                let soft = t.powf(0.3);
-                let ms = fib.albedo_ms.map(|a| a.powi(5));
-                c = add(c, scale(mul3(ms, l.rgb), self.ms * soft * 0.19 / PI));
+            if self.ms > 0.0 && n > 1e-3 {
+                let sf2 = n * fib.beta_f2;
+                let tf = af.map(|a| DS_DF * a.powf(n));
+                let w = tf.map(|x| (x - t).max(0.0));
+                if w.iter().any(|&x| x > 1e-5) {
+                    let mut fss = [0.0f32; 3];
+                    for (v, a) in fib.v.iter().zip(&ap_avg) {
+                        let m = mp(cos_ti, cos_to, sin_ti, sin_to, v + sf2);
+                        for c in 0..3 {
+                            fss[c] += m * a[c] / (2.0 * PI);
+                        }
+                    }
+                    let fb = f_back(sf2);
+                    let sc = [0, 1, 2].map(|c| self.ms * w[c] * DS_DF * (fss[c] + PI * DS_DB * fb[c]));
+                    c = add(c, mul3(sc, l.rgb));
+                }
             }
         }
         if !self.dome_maps.is_empty() {
