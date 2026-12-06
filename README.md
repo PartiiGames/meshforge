@@ -60,6 +60,8 @@ Next: the [CLI guide](docs/cli.md) (a worked chair, session files, previews), th
 
 **Experimental** (may change without a major version): the `face` and `hair` cargo features of the `meshforge` crate (face refinement, hair cards and their metrics), the hidden `meshforge face-corner-metrics` and `hair-*` subcommands (cargo feature `experimental` of `meshforge-cli`, on by default), and garment fitting. They are not part of the stable API.
 
+What works today and what we are building toward Blender parity: [PARITY.md](PARITY.md).
+
 ## Benchmarks against Blender
 
 ![meshforge vs headless Blender 5.0.1, speed and memory per op](bench-results/blender-568f752/board.png)
