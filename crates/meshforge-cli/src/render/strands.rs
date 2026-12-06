@@ -777,8 +777,8 @@ struct DeepMap {
     z0: Vec<f32>,
     zop: Vec<f32>,
     layers: Vec<[f32; NL]>,
-    /// Dome maps only: per texel, the first opaque surface's albedo and its
-    /// unit normal facing the dome (empty for light maps), then its
+    /// Dome maps only: per texel, the two nearest dome-facing opaque
+    /// surfaces' albedo and unit normal (empty for light maps), then their
     /// outgoing radiance (see [`DeepMap::light_bounce`]).
     surf: Vec<[Surf; 2]>,
     bounce: Vec<[[f32; 3]; 2]>,
