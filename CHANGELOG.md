@@ -105,6 +105,9 @@ For game code written against rc.1, the short upgrade guide is
   apart (`groom::guide_map`). Clump and frizz read their profile from a
   table and reuse per-worker buffers.
 - Fuzz fix: root spacing grids no longer overflow on huge cell indices.
+- Strand ops (generate, interpolate, grooming, curl) return an error instead
+  of non-finite coordinates when inputs near the float range overflow
+  (fuzz, strands target).
 - **Drawing hair on a surface** (`meshforge::strands::brush`, command
   `hair_stroke`): the agent-friendly counterpart of Blender's curves
   sculpt brushes. A stroke is a polyline of surface points (`points`, or

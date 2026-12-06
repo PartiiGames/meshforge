@@ -53,8 +53,8 @@ pub fn generate(surface: &Surface, o: &GenerateOptions) -> Result<Curves, Strand
     if !o.width.iter().all(|x| x.is_finite() && *x >= 0.0) {
         return Err(StrandsError::Invalid(format!("width must be >= 0, got {:?}", o.width)));
     }
-    if !(o.length.is_finite() && o.length > 0.0) {
-        return Err(StrandsError::Invalid(format!("length must be > 0, got {}", o.length)));
+    if !(o.length.is_finite() && o.length > 0.0 && o.length <= crate::MAX_COORDINATE) {
+        return Err(StrandsError::Invalid(format!("length must be in (0, 1e9], got {}", o.length)));
     }
     if !(0.0..=1.0).contains(&o.length_random) {
         return Err(StrandsError::Invalid(format!(
@@ -104,5 +104,6 @@ pub fn generate(surface: &Surface, o: &GenerateOptions) -> Result<Curves, Strand
     });
     c.roots = roots;
     c.width = vec![o.width; n];
+    super::check_finite(&c)?;
     Ok(c)
 }
