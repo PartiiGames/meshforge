@@ -46,6 +46,15 @@ def sock(node, name):
 hc = bpy.data.hair_curves.new("input")
 hc.add_curves(np.diff(off).astype(int).tolist())
 hc.position_data.foreach_set("vector", pos)
+# Guide maps from meshforge's hair-ops (<out>.guides.json next to the
+# meshforge result, passed as --guides): the Clump / Curl groups' Guide Index
+# input then uses the same guides on both sides.
+gmaps = []
+if "--guides" in argv and os.path.exists(argv[argv.index("--guides") + 1]):
+    gmaps = json.load(open(argv[argv.index("--guides") + 1]))
+    for k, gm in enumerate(gmaps):
+        a = hc.attributes.new("mf_guide_%d" % k, "INT", "CURVE")
+        a.data.foreach_set("value", gm)
 src = bpy.data.objects.new("input", hc)
 bpy.context.scene.collection.objects.link(src)
 
@@ -95,6 +104,12 @@ for st in steps:
         sock(g, "Seed").default_value = int(st.get("seed", 7))
     else:
         raise SystemExit("unknown step " + op)
+    if op in ("clump", "curl") and gmaps:
+        k = sum(1 for x in steps[: steps.index(st)] if x["op"] in ("clump", "curl"))
+        na = tree.nodes.new("GeometryNodeInputNamedAttribute")
+        na.data_type = "INT"
+        na.inputs["Name"].default_value = "mf_guide_%d" % k
+        tree.links.new(na.outputs["Attribute"], sock(g, "Guide Index"))
     tree.links.new(cur, sock(g, "Geometry"))
     cur = g.outputs["Geometry"]
 tree.links.new(cur, gout.inputs[0])

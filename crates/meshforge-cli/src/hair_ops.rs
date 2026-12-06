@@ -83,7 +83,17 @@ fn num(s: &Value, k: &str, d: f64) -> f32 {
     s.get(k).and_then(Value::as_f64).unwrap_or(d) as f32
 }
 
-fn step(c: &mut Curves, s: &Value) -> CliResult<()> {
+/// Guide maps the steps used (`guide index per strand`), for the Blender
+/// side to use the same guides (its Clump / Curl groups take a Guide Index):
+/// Blender's own guide selection is deterministic but not documented, so
+/// without a shared map the two clump around different guides.
+fn guide_map(c: &Curves, d: f32, seed: u32, maps: &mut Vec<Vec<u32>>) -> CliResult<(Vec<u32>, Vec<u32>)> {
+    let (g, m) = groom::guide_map(c, d, seed).map_err(|x| CliError::new(Exit::Command, "hair_ops", format!("guide map: {x}")))?;
+    maps.push(m.iter().map(|&k| g[k as usize]).collect());
+    Ok((g, m))
+}
+
+fn step(c: &mut Curves, s: &Value, maps: &mut Vec<Vec<u32>>) -> CliResult<()> {
     let op = s.get("op").and_then(Value::as_str).unwrap_or("");
     let e = |x: meshforge::strands::StrandsError| CliError::new(Exit::Command, "hair_ops", format!("{op}: {x}"));
     let seed = s.get("seed").and_then(Value::as_u64).unwrap_or(7) as u32;
@@ -110,19 +120,24 @@ fn step(c: &mut Curves, s: &Value) -> CliResult<()> {
             &groom::FrizzOptions { distance: num(s, "distance", 0.01), shape: 0.5, cumulative: true, seed, ..Default::default() },
         )
         .map_err(e),
-        "curl" => groom::curl(
-            c,
-            &groom::CurlOptions {
+        "curl" => {
+            // Blender's Curl defaults: Guide Distance 0.1, Subdivision 1,
+            // Random Offset 0.25.
+            let (g, m) = guide_map(c, num(s, "guide_distance", 0.1), seed, maps)?;
+            let o = groom::CurlOptions {
                 radius: num(s, "radius", 0.01),
                 frequency: num(s, "frequency", 10.0),
                 start: num(s, "start", 0.1),
+                subdivision: s.get("subdivision").and_then(Value::as_u64).unwrap_or(1) as u32,
+                random_offset: num(s, "random_offset", 0.25),
                 seed,
                 ..Default::default()
-            },
-        )
-        .map_err(e),
+            };
+            *c = groom::curl(c, &m, &g, &o).map_err(e)?;
+            Ok(())
+        }
         "clump" => {
-            let (centres, map) = groom::clump_centres(c, num(s, "guide_distance", 0.02), seed).map_err(e)?;
+            let (centres, map) = guide_map(c, num(s, "guide_distance", 0.02), seed, maps)?;
             let mut cs = Curves::new();
             for &ci in &centres {
                 cs.positions.extend_from_slice(c.strand(ci as usize));
@@ -142,11 +157,15 @@ pub fn run(input: &str, steps_path: &str, output: &str) -> CliResult<Out> {
     let steps = steps.get("steps").cloned().unwrap_or(steps);
     let list = steps.as_array().ok_or_else(|| bad(format!("{steps_path}: expected a list of steps")))?;
     let t = Instant::now();
+    let mut maps = Vec::new();
     for s in list {
-        step(&mut c, s)?;
+        step(&mut c, s, &mut maps)?;
     }
     let ms = t.elapsed().as_secs_f64() * 1e3;
     write_mfhc(output, &c)?;
+    if !maps.is_empty() {
+        write_file(&format!("{output}.guides.json"), serde_json::to_string(&maps).unwrap_or_default().as_bytes())?;
+    }
     let j = json!({"strands": c.len(), "points": c.positions.len(), "ms": (ms * 100.0).round() / 100.0, "steps": list.len()});
     Ok(Out { text: format!("{} strands, {} steps, {:.1} ms\n", c.len(), list.len(), ms), json: j })
 }

@@ -18,9 +18,17 @@ while read -r name groom mode steps; do
   echo "$steps" > "$OUT/$name.steps.json"
   in="$OUT/in/$groom/groom.bin"
   $MF hair-ops "$in" "$OUT/$name.steps.json" -o "$OUT/$name.mf.mfhc" --json > "$OUT/$name.mf.json" || { echo "FAILED $name meshforge"; fail=1; continue; }
-  "$BL" -b --factory-startup --python bench-hair-look/blender_hair_ops.py -- "$in" "$OUT/$name.steps.json" "$OUT/$name.bl.mfhc" --threads "$(nproc)" > "$OUT/$name.bl.log" 2>&1 || { echo "FAILED $name blender"; grep -E "Error|Traceback" -A3 "$OUT/$name.bl.log" | head; fail=1; continue; }
+  "$BL" -b --factory-startup --python bench-hair-look/blender_hair_ops.py -- "$in" "$OUT/$name.steps.json" "$OUT/$name.bl.mfhc" --threads "$(nproc)" --guides "$OUT/$name.mf.mfhc.guides.json" > "$OUT/$name.bl.log" 2>&1 || { echo "FAILED $name blender"; grep -E "Error|Traceback" -A3 "$OUT/$name.bl.log" | head; fail=1; continue; }
   metrics geom "$OUT/$name.mf.mfhc" "$OUT/$name.bl.mfhc" $dist --json "$OUT/$name.geom.json" > /dev/null || { echo "FAILED $name metrics"; fail=1; continue; }
   metrics geom "$in" "$OUT/$name.bl.mfhc" --json "$OUT/$name.blmove.json" > /dev/null || true
+  # Seeded steps: Blender against itself with another seed (the floor a
+  # seeded comparison can reach).
+  if [ "$mode" = distribution ]; then
+    python3 -c "import json,sys;s=json.load(open(sys.argv[1]));[x.__setitem__('seed',int(x.get('seed',7))+1) for x in s];json.dump(s,open(sys.argv[2],'w'))" "$OUT/$name.steps.json" "$OUT/$name.steps2.json"
+    "$BL" -b --factory-startup --python bench-hair-look/blender_hair_ops.py -- "$in" "$OUT/$name.steps2.json" "$OUT/$name.bl2.mfhc" --threads "$(nproc)" --guides "$OUT/$name.mf.mfhc.guides.json" > "$OUT/$name.bl2.log" 2>&1 \
+      && metrics geom "$OUT/$name.bl2.mfhc" "$OUT/$name.bl.mfhc" --distribution --json "$OUT/$name.floor.json" > /dev/null \
+      && python3 -c "import json,sys;g=json.load(open(sys.argv[1]));print('FLOOR',sys.argv[2],'blender seed+1 vs blender: pass',sum(g['pass'].values()),'/',len(g['pass']),'chamfer',g['chamfer'],'vox',g['voxel_iou'],'curvKS',g['curvature_ks'],'lenKS',g['length_ks'],'tan',g['tangent_mean_deg'])" "$OUT/$name.floor.json" "$name"
+  fi
   python3 - "$OUT" "$name" <<'PY'
 import json, sys
 o, n = sys.argv[1], sys.argv[2]
