@@ -1759,8 +1759,8 @@ pub enum Command {
     HairStroke {
         /// The hair object.
         object: String,
-        /// `comb`, `grow_shrink`, `cut`, `pinch`, `puff`, `smooth`,
-        /// `delete`, `add` or `density`.
+        /// `comb`, `snake_hook`, `grow_shrink`, `cut`, `pinch`, `puff`,
+        /// `smooth`, `slide`, `delete`, `add`, `density` or `select`.
         brush: HairBrushArg,
         /// The stroke as positions `[[x, y, z], ...]` (1+; one point is a dab).
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1802,6 +1802,27 @@ pub enum Command {
         /// Seed (add, density; default 0).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seed: Option<u32>,
+        /// select: the surface's vertex group to paint (a vertex float
+        /// layer; created at 0 when missing).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        paint_group: Option<String>,
+        /// select: the weight painted toward, 0..=1 (default 1; 0
+        /// deselects).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<f32>,
+        /// Only strands rooted on these faces of the surface.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Only strands rooted on faces with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+        /// Only strands rooted on the surface's selected faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<bool>,
+        /// Strength per strand from a vertex group of the surface at the
+        /// root (e.g. one painted with `select`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertex_group: Option<String>,
     },
 }
 
@@ -3532,6 +3553,12 @@ pub enum StraightenArg {
 pub enum HairBrushArg {
     /// Lay strands along the stroke.
     Comb,
+    /// Drag strand points along the stroke path.
+    SnakeHook,
+    /// Slide strands along the surface by the stroke's displacement.
+    Slide,
+    /// Paint a vertex group on the surface (selection paint).
+    Select,
     /// Lengthen (factor > 1) or shorten.
     GrowShrink,
     /// Cut to a length.

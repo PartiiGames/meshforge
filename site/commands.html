@@ -1994,23 +1994,32 @@ points on (or near) the surface, given as <code>points</code> (positions) or
 <code>surface_points</code> (<code>{"face": f, "weights": [...]}</code>, one weight per face
 corner), a <code>radius</code> and a <code>falloff</code> (<code>smooth</code>, <code>linear</code>, <code>constant</code>), and
 a <code>strength</code>. Each strand's strength is the falloff of its root's
-distance to the line; the comb direction is the line's direction. One
-stroke is one undo step and is deterministic.</p>
+distance to the line; the comb direction is the line's direction. The
+mask fields <code>faces</code>, <code>tag</code>, <code>selected</code> and <code>vertex_group</code> limit any brush
+but <code>select</code> to the strands rooted there (a vertex group scales the
+strength), like Blender's curve selection; <code>add</code> and <code>density</code> also grow
+new strands only there. One stroke is one undo step
+and is deterministic.</p>
 <div class="table"><table>
 <thead><tr><th><code>brush</code></th><th>does</th><th>fields</th></tr></thead>
 <tbody>
 <tr><td><code>comb</code></td><td>lays strands along the stroke (lengths kept)</td><td><code>lift</code></td></tr>
+<tr><td><code>snake_hook</code></td><td>drags strand points along the stroke path: points within <code>radius</code> of the moving brush follow it, lengths kept, roots fixed (2+ points)</td><td></td></tr>
 <tr><td><code>grow_shrink</code></td><td>scales lengths by <code>factor</code> at full strength</td><td><code>factor</code> (1.5)</td></tr>
 <tr><td><code>cut</code></td><td>cuts strands under the brush to <code>length</code></td><td><code>length</code></td></tr>
 <tr><td><code>pinch</code></td><td>pulls tips toward the line (lengths kept)</td><td></td></tr>
 <tr><td><code>puff</code></td><td>raises strands toward the surface normal (lengths kept)</td><td></td></tr>
 <tr><td><code>smooth</code></td><td>smooths strands</td><td><code>iterations</code> (5)</td></tr>
+<tr><td><code>slide</code></td><td>slides strands along the surface by the stroke's last point minus its first (each by its root's strength); roots snap to the surface, strands keep their shape and turn with the normal</td><td></td></tr>
 <tr><td><code>delete</code></td><td>removes strands under the brush</td><td></td></tr>
 <tr><td><code>add</code></td><td>adds <code>count</code> strands under the brush, shaped from their nearest strands (or straight, <code>length</code> and <code>strand_points</code>, on empty hair)</td><td><code>count</code>, <code>seed</code></td></tr>
 <tr><td><code>density</code></td><td>thins strands closer than the target spacing, then fills sparse spots, toward <code>density</code> roots per unit area</td><td><code>density</code>, <code>seed</code></td></tr>
+<tr><td><code>select</code></td><td>selection paint: paints the surface's vertex group <code>paint_group</code> (created at 0) toward <code>value</code> by the stroke's strength at each vertex; pass it as <code>vertex_group</code> to other brushes and hair ops; <code>stroke.touched</code> counts painted vertices</td><td><code>paint_group</code>, <code>value</code> (1; 0 deselects)</td></tr>
 </tbody></table></div>
 <pre><code>{"op":"hair_stroke","object":"hair","brush":"comb","points":[[0,0.1,0.05],[0,0,0.1]],"radius":0.04}</code></pre>
 <pre><code>{"op":"hair_stroke","object":"hair","brush":"add","points":[[0.05,0.05,0.05]],"radius":0.03,"count":200,"seed":1}</code></pre>
+<pre><code>{"op":"hair_stroke","object":"hair","brush":"select","paint_group":"mane","points":[[0,0.5,0],[0,0.4,-0.3]],"radius":0.1}</code></pre>
+<pre><code>{"op":"hair_stroke","object":"hair","brush":"comb","vertex_group":"mane","points":[[0,0.5,0],[0,0.3,-0.3]],"radius":0.3}</code></pre>
 <p>Result: <code>"stroke":{"touched":512,"added":0,"removed":0}</code> plus the <code>hair</code>
 summary; a stroke that touches nothing warns.</p>
 <p>Painted maps drive the groom without strokes: every hair op takes
@@ -2022,8 +2031,11 @@ per-strand strength at the roots, and <code>hair_generate</code> takes
 <code>hair_set_attributes</code> and a <code>vertex_group</code>, comb along a <code>field</code>.</p>
 <p>Errors: <code>invalid_argument</code> for points and surface_points together (or
 neither), a surface point whose weights do not match its face's corners,
-<code>cut</code> without <code>length</code>, <code>density</code> without <code>density</code>, a value out of
-range; <code>budget_exceeded</code> (<code>hair_points</code>) when <code>add</code> or <code>density</code> would
+<code>cut</code> without <code>length</code>, <code>density</code> without <code>density</code>, <code>select</code> without
+<code>paint_group</code> (or with a mask, naming a layer that is not a vertex
+float layer, or naming a bone of the surface's skeleton, whose skin
+weights the layer would hide), <code>snake_hook</code> or <code>slide</code> with a one-point stroke, a value out
+of range; <code>budget_exceeded</code> (<code>hair_points</code>) when <code>add</code> or <code>density</code> would
 pass the hair point cap.</p>
 <h2 id="batches">Batches</h2>
 <pre><code>[

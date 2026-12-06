@@ -150,6 +150,17 @@ For game code written against rc.1, the short upgrade guide is
   `smooth`, `delete`, `add` (new strands shaped from their neighbours) and
   `density` (thin, then fill toward a target density). One undo step,
   deterministic; adding strands is checked against the hair point budget.
+- More hair brushes (`hair_stroke`): `snake_hook` (points near the moving
+  brush follow it along the path, lengths kept, roots fixed), `slide`
+  (roots slide along the surface by the stroke's displacement and snap
+  to it; strands keep their shape and turn with the normal) and `select`
+  (selection paint: paints a surface vertex group, `paint_group` toward
+  `value`, one undo step on the surface). Every brush but `select` takes
+  the mask fields `faces`, `tag`, `selected` and `vertex_group`, so a
+  painted selection limits later strokes as in Blender (`add` and
+  `density` grow new strands only inside the mask). Library:
+  `brush::stroke_masked` + `StrokeMask`, `brush::paint_vertex_weights`,
+  `Brush::{SnakeHook, Slide}`. Fuzz target `strands` covers them.
 - Painted maps: `hair_generate` `length_group` (a vertex group scales
   lengths: long fur on the back, short on the face); a mask on
   `hair_set_attributes` now blends (a strand of strength w moves w of the

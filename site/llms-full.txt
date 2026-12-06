@@ -3440,20 +3440,27 @@ points on (or near) the surface, given as `points` (positions) or
 `surface_points` (`{"face": f, "weights": [...]}`, one weight per face
 corner), a `radius` and a `falloff` (`smooth`, `linear`, `constant`), and
 a `strength`. Each strand's strength is the falloff of its root's
-distance to the line; the comb direction is the line's direction. One
-stroke is one undo step and is deterministic.
+distance to the line; the comb direction is the line's direction. The
+mask fields `faces`, `tag`, `selected` and `vertex_group` limit any brush
+but `select` to the strands rooted there (a vertex group scales the
+strength), like Blender's curve selection; `add` and `density` also grow
+new strands only there. One stroke is one undo step
+and is deterministic.
 
 | `brush` | does | fields |
 |---|---|---|
 | `comb` | lays strands along the stroke (lengths kept) | `lift` |
+| `snake_hook` | drags strand points along the stroke path: points within `radius` of the moving brush follow it, lengths kept, roots fixed (2+ points) | |
 | `grow_shrink` | scales lengths by `factor` at full strength | `factor` (1.5) |
 | `cut` | cuts strands under the brush to `length` | `length` |
 | `pinch` | pulls tips toward the line (lengths kept) | |
 | `puff` | raises strands toward the surface normal (lengths kept) | |
 | `smooth` | smooths strands | `iterations` (5) |
+| `slide` | slides strands along the surface by the stroke's last point minus its first (each by its root's strength); roots snap to the surface, strands keep their shape and turn with the normal | |
 | `delete` | removes strands under the brush | |
 | `add` | adds `count` strands under the brush, shaped from their nearest strands (or straight, `length` and `strand_points`, on empty hair) | `count`, `seed` |
 | `density` | thins strands closer than the target spacing, then fills sparse spots, toward `density` roots per unit area | `density`, `seed` |
+| `select` | selection paint: paints the surface's vertex group `paint_group` (created at 0) toward `value` by the stroke's strength at each vertex; pass it as `vertex_group` to other brushes and hair ops; `stroke.touched` counts painted vertices | `paint_group`, `value` (1; 0 deselects) |
 
 ```json
 {"op":"hair_stroke","object":"hair","brush":"comb","points":[[0,0.1,0.05],[0,0,0.1]],"radius":0.04}
@@ -3461,6 +3468,14 @@ stroke is one undo step and is deterministic.
 
 ```json
 {"op":"hair_stroke","object":"hair","brush":"add","points":[[0.05,0.05,0.05]],"radius":0.03,"count":200,"seed":1}
+```
+
+```json
+{"op":"hair_stroke","object":"hair","brush":"select","paint_group":"mane","points":[[0,0.5,0],[0,0.4,-0.3]],"radius":0.1}
+```
+
+```json
+{"op":"hair_stroke","object":"hair","brush":"comb","vertex_group":"mane","points":[[0,0.5,0],[0,0.3,-0.3]],"radius":0.3}
 ```
 
 Result: `"stroke":{"touched":512,"added":0,"removed":0}` plus the `hair`
@@ -3476,8 +3491,11 @@ per-strand strength at the roots, and `hair_generate` takes
 
 Errors: `invalid_argument` for points and surface_points together (or
 neither), a surface point whose weights do not match its face's corners,
-`cut` without `length`, `density` without `density`, a value out of
-range; `budget_exceeded` (`hair_points`) when `add` or `density` would
+`cut` without `length`, `density` without `density`, `select` without
+`paint_group` (or with a mask, naming a layer that is not a vertex
+float layer, or naming a bone of the surface's skeleton, whose skin
+weights the layer would hide), `snake_hook` or `slide` with a one-point stroke, a value out
+of range; `budget_exceeded` (`hair_points`) when `add` or `density` would
 pass the hair point cap.
 
 ## Batches

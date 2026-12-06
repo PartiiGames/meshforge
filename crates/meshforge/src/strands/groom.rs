@@ -66,7 +66,7 @@ pub(crate) fn restore_lengths(p: &mut [Point3], len: &[f32]) {
 }
 
 /// Runs `f(i, strand)` on every strand, in parallel with `rayon`.
-fn each_strand(c: &mut Curves, f: impl Fn(usize, &mut [Point3]) + Sync + Send) {
+pub(crate) fn each_strand(c: &mut Curves, f: impl Fn(usize, &mut [Point3]) + Sync + Send) {
     let offsets = &c.offsets;
     let pos = &mut c.positions;
     // Split the flat array at the strand offsets.
