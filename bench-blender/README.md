@@ -121,6 +121,8 @@ M1 cases are `"status": "active"`. Later phases are listed as `"status": "planne
 
 0.3.0 cases (`revolve_vase`, `loft_circle_square`, `sweep_pipe_knot`, `helix_spring`, `text_ttf`, `array_linear`, `array_linear_merge`, `array_radial`, `stl_export`, `stl_import`): see "New ops (0.3.0)" below.
 
+Bake cases (`bake_ao_terrain_1k`, `bake_ao_terrain_2k`, and the sample sweep in `cases-bake.json`): see "Bake cases" below.
+
 Planned: `auto_weights`, `weight_transfer`.
 
 How each op is set up in Blender:
@@ -974,3 +976,16 @@ Timed cases: `uv_project_body` (CC0 body, new) 4.03 ms vs 10.3 ms (**2.56x**, wa
 0 overlap on every meshforge row (Smart UV: 0.02% on the body). What changed: packing 784 charts with the skyline raster was about 80% of the body's time, so from 128 charts on, project mode packs the charts' bounding rectangles with a continuous skyline (`uv/boxpack.rs`; about 0.3 ms on the body, pack efficiency 36.3% to 32.4%, still above Smart UV's 24.4%). The rest of the pipeline lost allocations and passes: per-thread scratch instead of a mesh-sized buffer per rayon task, packer charts borrow their triangles, normalisation and flip checks in parallel, no buckets for small boundaries, one gather of triangle normals per chart direction. Chart count is unchanged: merging small charts (larger merge cones and size limits, a majority-vote smoothing of the face directions) took the body to 720 charts at best but lowered pack efficiency and did not save time, so it was left out. The other inputs have under 128 charts and keep the raster packer, with identical layouts.
 
 
+
+## Bake cases
+
+Input generator **terrain** `(n, size, amp)`: the `grid` generator (n x n quads of side `size`, centred at the origin, same vertex order), with `z = amp * (sin(3x + 0.5) cos(2.5y) + 0.5 sin(7x) sin(6y + 1) + 0.25 cos(11x - 9y))` computed in f64. UVs are planar and identical on both sides: meshforge's `uv0` is `((x + s/2)/s, (s/2 - y)/s)` (glTF convention, v down), Blender's `UVMap` is `((x + s/2)/s, (y + s/2)/s)` (v up); both images are compared top row first. Smooth shading on both sides.
+
+| case | input | op | Blender API timed |
+|---|---|---|---|
+| `bake_ao_terrain_1k` | terrain n=256 (65,536 quads), size 2, amp 0.3 | AO bake, 1024², 64 samples, distance 0.5, margin 16 (extend), seed 0 | `bpy.ops.object.bake(type='AO', target='IMAGE_TEXTURES', margin_type='EXTEND')` |
+| `bake_ao_terrain_2k` | terrain n=512 (262,144 quads) | the same at 2048² | the same |
+
+Blender setup (untimed): Cycles, CPU device, `samples` = the case's samples, adaptive sampling and denoising off, `seed` fixed, render threads = `-t`, `world.light_settings.distance` = the AO distance, a float Non-Color image (the active Image Texture node of the object's material) as target. The timed call is the bake operator alone (image pixels stay in memory; no file save on either side). The first call of each case (Cycles kernel load and scene sync) is reported as `extra.cold_ms`; the board times the warm calls. meshforge: `meshforge::bake::bake_ao` on `BakeSurface::from_mesh(uv0, smooth normals)`, timed from the surface build through BVH build, raster, rays and margin.
+
+Quality (`bench-quality`): PSNR and SSIM (11 x 11 Gaussian window) inside our UV coverage mask shrunk by one texel (margin texels and UV borders excluded), of each side against **Blender's converged bake** (`bake_ao_terrain_1k_ref`: 4096 samples, seed 1, from `cases-bake.json`), and ours against Blender at the same sample count. A row is "within tolerance" when our PSNR against that reference is no lower than Blender's (`tol_psnr_db`, 0 dB). The two samplers differ (texel-centre rays with a per-texel scrambled Sobol sequence here; Cycles' own sampler there), so equal sample counts are not equal work: `cases-bake.json` runs both sides at 4 to 256 samples, and **time at matched quality** is the time of the cheapest sample count of each side that reaches a given PSNR against Blender's reference. The reference of our own sampler (`meshforge.f32` of the same case) is reported next to it ("refs agree") as the bias floor: the PSNR a perfect estimator of our definition would reach against Cycles' definition. Run the sweep with `BENCH_CASES=bench-blender/cases-bake.json KEEP_MESHES=1 bench-blender/run_farm.sh ...`.

@@ -49,6 +49,12 @@ impl Default for AoOptions {
     }
 }
 
+/// True for a (nearly) unit vector; false for zero or NaN.
+#[inline]
+fn is_unit(v: crate::math::Vec3) -> bool {
+    dot(v, v) > 0.5
+}
+
 /// Rows per band (the unit of parallel work and of raster scratch memory).
 const BAND: u32 = 8;
 
@@ -83,13 +89,30 @@ pub fn bake_ao(
     if surface.tris.is_empty() {
         return Err(BakeError::Empty);
     }
+    let n = surface.positions.len();
+    if surface.normals.len() != n || surface.uvs.len() != n {
+        return Err(BakeError::Invalid(
+            "surface",
+            "normals and uvs must have one entry per position".into(),
+        ));
+    }
+    if let Some(t) = surface.tris.iter().find(|t| t.iter().any(|&i| i as usize >= n)) {
+        return Err(BakeError::Invalid("surface", format!("triangle {t:?} indexes past {n} positions")));
+    }
+    let in_range = |p: &Point3| p.iter().all(|c| c.is_finite() && c.abs() <= crate::MAX_COORDINATE);
+    if !surface.positions.iter().all(in_range) || !occluders.iter().all(|(p, _)| p.iter().all(in_range)) {
+        return Err(BakeError::Invalid(
+            "positions",
+            format!("every coordinate must be finite and within ±{:e}", crate::MAX_COORDINATE),
+        ));
+    }
     // One BVH over the surface and every occluder.
     let mut pos: Vec<Point3> = surface.positions.clone();
     let mut tris: Vec<[u32; 3]> = surface.tris.clone();
     for (p, t) in occluders {
         let off = pos.len() as u32;
         pos.extend_from_slice(p);
-        tris.extend(t.iter().map(|t| t.map(|i| i.saturating_add(off))));
+        tris.extend(t.iter().map(|t| t.map(|i| if (i as usize) < p.len() { i + off } else { u32::MAX })));
     }
     let bvh = Bvh::new(&pos, &tris);
     drop((pos, tris));
@@ -124,13 +147,13 @@ pub fn bake_ao(
             let nv = tv.map(|k| surface.normals[k as usize]);
             let mut g = normalize(cross(sub(v[1], v[0]), sub(v[2], v[0])));
             let mut n = normalize([0, 1, 2].map(|c| w0 * nv[0][c] + w1 * nv[1][c] + w2 * nv[2][c]));
-            if !(dot(n, n) > 0.5) {
+            if !is_unit(n) {
                 n = g;
             }
-            if !(dot(g, g) > 0.5) {
+            if !is_unit(g) {
                 g = n;
             }
-            if !(dot(n, n) > 0.5) {
+            if !is_unit(n) {
                 // Degenerate triangle without normals: nothing to bake.
                 continue;
             }

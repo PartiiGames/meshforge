@@ -19,6 +19,7 @@
 //! the single integration point for them.
 
 mod asset_cmd;
+mod bake_cmd;
 mod budget;
 mod checkpoints;
 mod contact_geo;
@@ -73,6 +74,8 @@ mod tests_tags;
 mod tests_text;
 #[cfg(test)]
 mod tests_texture;
+#[cfg(all(test, feature = "bake"))]
+mod tests_bake;
 mod text_cmd;
 mod texture_cmd;
 mod types;
@@ -3285,6 +3288,40 @@ impl Session {
                 path,
                 uri,
             } => self.load_image(name, data, path, uri),
+            #[cfg(not(feature = "bake"))]
+            Command::BakeAo { .. } => Err(CommandError::unsupported("bake_ao", "bake")),
+            #[cfg(feature = "bake")]
+            Command::BakeAo {
+                object,
+                image,
+                size,
+                width,
+                height,
+                samples,
+                distance,
+                seed,
+                margin,
+                uv,
+                normals,
+                occluders,
+                bit_depth,
+                apply_modifiers,
+            } => self.bake_ao(bake_cmd::BakeAoArgs {
+                object,
+                image,
+                size,
+                width,
+                height,
+                samples,
+                distance,
+                seed,
+                margin,
+                uv,
+                normals,
+                occluders,
+                bit_depth,
+                apply_modifiers,
+            }),
             Command::PaintVertexColors {
                 object,
                 color,
@@ -3870,6 +3907,7 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Displace { object, .. }
         | Command::SetMaterial { object, .. }
         | Command::PaintVertexColors { object, .. }
+        | Command::BakeAo { object, .. }
         | Command::Duplicate { object, .. }
         | Command::Boolean { object, .. }
         | Command::Tag { object, .. }

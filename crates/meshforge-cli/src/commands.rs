@@ -210,6 +210,7 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
             "uv_unwrap",
             "set_material",
             "load_image",
+            "bake_ao",
             "paint_vertex_colors",
             "tag",
             "untag",

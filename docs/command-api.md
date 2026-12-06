@@ -104,7 +104,8 @@ through JSON commands. The same contract works natively
 | `material`, `assigned_faces` | `set_material`: `{name, index, color, metallic, roughness}` plus any texture maps, `emissive`, `alpha_mode`, ... it has, and how many faces got it |
 | `text` | `create_text`: `{glyphs, lines, width, height, drawn, missing, font, bevel, bevel_reduced}` |
 | `font` | `load_font`: `{name, family, glyphs, units_per_em, cap_height_em, bytes, loaded}` |
-| `image` | `load_image`: `{name, mime, width, height, bytes, uri?, loaded}` |
+| `image` | `load_image`, `bake_ao`: `{name, mime, width, height, bytes, uri?, loaded}` |
+| `bake` | `bake_ao`: `{map, width, height, samples, baked_texels, margin_texels, coverage, mean, occluder_triangles}` |
 | `painted_corners` | `paint_vertex_colors`: face corners painted |
 | `modifiers` | modifier commands: the stack, per-stage reports, evaluated counts |
 | `query`, `glb_base64`, `glb_bytes` | output of `query` / `export_glb` |
@@ -1917,6 +1918,42 @@ JPEG, WebP or KTX2, or over the size limits; (field `path`) when `path`
 reaches the library instead of the CLI; (field `uri`) for an empty or
 `data:` URI or one without an image extension; (field `name`) for a 257th
 image.
+
+### bake_ao
+
+Bakes ambient occlusion of `object` into a session image (PNG, grey: 1 =
+open, 0 = occluded) over its UV set `uv` (default 0, so run `uv_unwrap`
+first if the object has no UVs). From every texel whose centre lies in a
+UV triangle, `samples` rays (default 64) leave the surface cosine-weighted
+around its normal; a ray hitting the object or an occluder within
+`distance` (scene units, default 1) darkens the texel. `occluders`
+defaults to every other object (`[]`: the object alone). `normals`: `mesh`
+(default: the object's own, as export shows it), `smooth` or `flat`.
+`margin` (default 16) pads the UV islands outward so mipmaps do not bleed.
+The image is stored as `image` (default `<object>_ao`; an image of that
+name is replaced) for `set_material`'s `occlusion_texture`, and
+`export_glb` embeds it. `size` (default 1024) or `width`/`height` set the
+resolution, `bit_depth` 8 (default) or 16 the PNG depth. The same `seed`
+gives the same bytes on every machine and thread count. Like
+`load_image`, a bake is not an undo step and does not change the object.
+
+```json
+{"op":"bake_ao","object":"crate","size":1024,"samples":64,"distance":0.5}
+```
+
+```json
+[{"op":"bake_ao","object":"crate","image":"crate_ao","occluders":["floor"]},{"op":"set_material","object":"crate","name":"crate","occlusion_texture":{"image":"crate_ao"}}]
+```
+
+Result: `{"op":"bake_ao","image":{"name":"crate_ao","mime":"image/png","width":1024,"height":1024,"bytes":402113,"loaded":["crate_ao"]},"bake":{"map":"ao","width":1024,"height":1024,"samples":64,"baked_texels":612000,"margin_texels":98000,"coverage":0.58,"mean":0.83,"occluder_triangles":24},...}`
+
+Warns when no texel centre falls in a UV triangle (empty image). Errors:
+`unknown_object` (the object or an occluder); `invalid_argument` (field
+`uv`) when the object has no such UV set; (`distance`) not > 0; (`size`,
+`width`, `height`) outside 1..=16384; (`samples`) outside 1..=65536 or
+width x height x samples over 2^34; (`margin`) over 1024; (`bit_depth`)
+not 8 or 16; (`image`) empty, or over the session's image limits. Builds
+without the `bake` cargo feature answer `unsupported_op`.
 
 ### create_skeleton / auto_weights / transfer_weights
 

@@ -221,7 +221,7 @@ pub(super) struct SessionImage {
 }
 
 impl SessionImage {
-    fn bytes(&self) -> usize {
+    pub(super) fn bytes(&self) -> usize {
         self.image.data.as_ref().map_or(0, |d| d.len())
     }
 }
@@ -463,15 +463,15 @@ fn slot_mut(m: &mut MaterialInfo, k: TextureMap) -> &mut Option<TextureSlot> {
 }
 
 impl Session {
-    fn image_index(&self, name: &str) -> Option<usize> {
+    pub(super) fn image_index(&self, name: &str) -> Option<usize> {
         self.images.iter().position(|i| i.name == name)
     }
 
-    fn image_names(&self) -> Vec<String> {
+    pub(super) fn image_names(&self) -> Vec<String> {
         self.images.iter().map(|i| i.name.clone()).collect()
     }
 
-    fn total_image_bytes(&self) -> usize {
+    pub(super) fn total_image_bytes(&self) -> usize {
         self.images.iter().map(SessionImage::bytes).sum()
     }
 

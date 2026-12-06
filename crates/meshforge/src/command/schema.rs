@@ -1063,6 +1063,27 @@ pub const OPS: &[OpSpec] = &[
         example: r#"{"op":"load_image","name":"wood","path":"textures/wood.png"}"#,
     },
     OpSpec {
+        op: "bake_ao",
+        summary: "Bakes ambient occlusion of an object into a session image (PNG, 1 = open, 0 = occluded) over one of its UV sets: cosine-weighted rays from every texel, blocked by the object and the occluders within distance; deterministic for a seed. Use the image as set_material's occlusion map. Not an undo step; the object does not change. Returns image {name, mime, width, height, bytes, loaded} and bake {map, width, height, samples, baked_texels, margin_texels, coverage, mean, occluder_triangles}.",
+        fields: &[
+            OBJECT,
+            Field::opt("image", "string", "Image name to store; an image of that name is replaced. Default: <object>_ao."),
+            Field::opt("size", "int", "Square image size in texels.").def("1024").range(1.0, 16384.0),
+            Field::opt("width", "int", "Image width (overrides size).").range(1.0, 16384.0),
+            Field::opt("height", "int", "Image height (overrides size).").range(1.0, 16384.0),
+            Field::opt("samples", "int", "Rays per texel; width x height x samples at most 2^34.").def("64").range(1.0, 65536.0),
+            Field::opt("distance", "number", "Occlusion distance in scene units: farther hits do not darken.").def("1"),
+            Field::opt("seed", "int", "Sampling seed; the same seed gives the same image.").def("0"),
+            Field::opt("margin", "int", "Edge padding in texels around UV islands (so mipmaps do not bleed).").def("16").range(0.0, 1024.0),
+            Field::opt("uv", "int", "UV set to bake into (0 = uv0).").def("0").range(0.0, 7.0),
+            Field::opt("normals", "string", "Shading normals: mesh (the object's own, as export shows it), smooth or flat.").def("\"mesh\"").enums(&["mesh", "smooth", "flat"]),
+            Field::opt("occluders", "string[]", "Objects casting occlusion besides the object. Default: every other object; [] for the object alone."),
+            Field::opt("bit_depth", "int", "PNG bits per channel: 8 or 16 (other values are refused).").def("8").range(8.0, 16.0),
+            Field::opt("apply_modifiers", "bool", "Bake the meshes with their modifier stacks evaluated.").def("true"),
+        ],
+        example: r#"{"op":"bake_ao","object":"crate","size":1024,"samples":64,"distance":0.5}"#,
+    },
+    OpSpec {
         op: "paint_vertex_colors",
         summary: "Paints vertex colours (linear RGBA per face corner; exported as glTF COLOR_0): a solid color or a gradient, on every face, the selection (faces or vertices), given faces, or the corners around given vertices. remove clears them. Returns painted_corners.",
         fields: &[

@@ -678,6 +678,9 @@ impl Session {
             Command::LoadFont { .. } => None,
             // Images and vertex colours never add faces.
             Command::LoadImage { .. } | Command::PaintVertexColors { .. } => None,
+            // A bake writes an image, never faces; its work is bounded by
+            // MAX_BAKE_RAYS (bake_cmd.rs).
+            Command::BakeAo { .. } => None,
             // Skeletons and skin weights never add faces; their work is
             // bounded by `check_weights_work` (rig_cmd.rs) instead.
             Command::CreateSkeleton { .. }

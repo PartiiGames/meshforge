@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+pub use super::bake_cmd::{BakeInfo, BakeNormalsArg};
 pub use super::texture_cmd::{
     AlphaModeArg, FilterArg, GradientArg, GradientKind, ImageInfo, MinFilterArg, TextureMap,
     TextureSlot, WrapArg,
@@ -625,6 +626,54 @@ pub enum Command {
         /// An external URI written into the glTF as is (no bytes embedded).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         uri: Option<String>,
+    },
+    /// Bakes ambient occlusion of an object into a session image (PNG) over
+    /// one of its UV sets, for a material's occlusion map. Not an undo step;
+    /// the object does not change.
+    BakeAo {
+        /// Object to bake.
+        object: String,
+        /// Image name to store (default `<object>_ao`); an existing image of
+        /// that name is replaced.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image: Option<String>,
+        /// Square size in texels (default 1024).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<u32>,
+        /// Width in texels (default `size`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<u32>,
+        /// Height in texels (default `size`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<u32>,
+        /// Rays per texel (default 64).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        samples: Option<u32>,
+        /// Occlusion distance in scene units (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        distance: Option<f32>,
+        /// Sampling seed (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u64>,
+        /// Edge padding in texels (default 16).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        margin: Option<u32>,
+        /// UV set to bake into, 0..=7 (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uv: Option<u32>,
+        /// Shading normals: `mesh` (default), `smooth` or `flat`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        normals: Option<BakeNormalsArg>,
+        /// Objects that cast occlusion besides the object itself (default:
+        /// every other object; `[]` for the object alone).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        occluders: Option<Vec<String>>,
+        /// PNG bits per channel, 8 (default) or 16.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bit_depth: Option<u8>,
+        /// Bake the meshes with their modifier stacks evaluated (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        apply_modifiers: Option<bool>,
     },
     /// Paints vertex colours (linear RGBA per face corner, exported as glTF
     /// `COLOR_0`): a solid colour or a gradient, on every face, the
@@ -2422,6 +2471,7 @@ pub const ALL_OPS: &[&str] = &[
     "create_text",
     "load_font",
     "load_image",
+    "bake_ao",
     "paint_vertex_colors",
     "create_skeleton",
     "auto_weights",
@@ -2503,6 +2553,7 @@ impl Command {
             Command::CreateText { .. } => "create_text",
             Command::LoadFont { .. } => "load_font",
             Command::LoadImage { .. } => "load_image",
+            Command::BakeAo { .. } => "bake_ao",
             Command::PaintVertexColors { .. } => "paint_vertex_colors",
             Command::CreateSkeleton { .. } => "create_skeleton",
             Command::AutoWeights { .. } => "auto_weights",
@@ -3970,6 +4021,9 @@ pub struct CommandResult {
     /// `load_image`: the image loaded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<ImageInfo>,
+    /// `bake_ao`: what was baked (the image is in `image`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bake: Option<BakeInfo>,
     /// `paint_vertex_colors`: face corners painted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub painted_corners: Option<usize>,
@@ -4221,6 +4275,7 @@ pub const FEATURE_GATED_OPS: &[(&str, &str)] = &[
     ("uv_unwrap", "uv"),
     ("decimate", "decimate"),
     ("load_font", "ttf"),
+    ("bake_ao", "bake"),
     ("auto_weights", "weights"),
     ("transfer_weights", "weights"),
 ];
@@ -4231,6 +4286,7 @@ const FEATURE_GATED_ON: &[bool] = &[
     cfg!(feature = "uv"),
     cfg!(feature = "decimate"),
     cfg!(feature = "ttf"),
+    cfg!(feature = "bake"),
     cfg!(feature = "weights"),
     cfg!(feature = "weights"),
 ];

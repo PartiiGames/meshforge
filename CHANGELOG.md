@@ -166,6 +166,18 @@ For game code written against rc.1, the short upgrade guide is
   `hair_set_attributes` now blends (a strand of strength w moves w of the
   way), so a vertex group is a painted width or melanin map. New schema
   types `number[]` and `surface_point[]` (JSON Schema, GBNF, d.ts).
+- **Ambient-occlusion bake** (`bake_ao` command, `meshforge::bake`, cargo
+  feature `bake`, in the defaults and the full wasm): ray-traced AO into an
+  object's UV set (cosine-weighted rays on the crate BVH, a scrambled Sobol
+  sequence per texel, distance-limited, other objects occlude by default),
+  "extend" edge padding, stored as a session PNG (8 or 16 bit) for a
+  material's `occlusion_texture` and embedded by `export_glb`. The same seed
+  gives the same bytes on every machine and thread count; with `rayon`,
+  bands of rows bake in parallel. Also a dependency-free PNG encoder and
+  masked PSNR/SSIM (`bake::metrics`). Bench rows `bake_ao_terrain_1k` /
+  `_2k` against Cycles' AO bake, and `bench-blender/cases-bake.json` (sample
+  sweep + converged references) for time at matched PSNR.
+
 - **PBR texture maps and vertex colours.** `set_material` takes
   `base_color_texture`, `metallic_roughness_texture`, `normal_texture`,
   `occlusion_texture` and `emissive_texture` (`{image, uv, offset, scale,
