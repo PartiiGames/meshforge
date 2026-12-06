@@ -14,7 +14,7 @@ single-threaded, without the experimental subcommands).
 ## Quickstart
 
 ```sh
-meshforge ops --text                             # every op name; then: meshforge ops OP [OP...] [--sig]
+meshforge ops --text                             # every op name; then: meshforge ops OP [OP...] (short; --long: in full)
 meshforge apply -e '{"op":"create_primitive","kind":"cube","name":"crate"}' -o crate.glb
 meshforge preview crate.glb -o crate.png         # look at it
 meshforge info crate.glb                         # counts, bbox, skins, attributes (JSON; --text for humans)
@@ -337,8 +337,9 @@ examples come from `docs/command-api.md`.
 
 ```sh
 meshforge ops               # index: every op name, grouped (about 0.9 KB; JSON {"ops":{group:[names]},"aliases":{...},"usage":...})
-meshforge ops extrude       # one op in full (JSON; "select" adds the selector schema, modifier ops the modifier types)
+meshforge ops revolve       # one op, short (about 0.7 KB): summary, fields with types and defaults, an example
 meshforge ops transform boolean revolve   # several ops: signatures, one line of fields, types and defaults per op, then an example
+meshforge ops extrude --long              # one op in full (JSON; "select" adds the selector schema, modifier ops the modifier types)
 meshforge ops transform boolean --long    # several ops in full: {"commands":[...]}, in the order asked
 meshforge ops extrude --sig               # one op as a signature
 meshforge ops --sig         # every op as a signature (about 11 KB)
@@ -352,11 +353,16 @@ meshforge ops --format gbnf                 # GBNF grammar (llama.cpp) for const
 A signature reads `op: field: type, field?: type = default, ...`: `?`
 marks an optional field, an enum lists its values in place of the type
 (`mode: union|difference|intersection`), and `select` / bevel-style ops add
-one line with the selector's keys. For an agent: the index once (or the
-common ops in SKILL.md), then `meshforge ops A B` for the ops it needs in
-one call (signatures; `--long` for full entries);
-`meshforge ops OP` when a field's meaning or range matters. Op aliases
-(`lathe`, `tube`) resolve to their op.
+one line with the selector's keys. One op named gets the short form: its
+summary, signature, the defaults that depend on another field
+(create_primitive's `radius` and `segments` per `kind`) and an example,
+`{"signatures":[{"op","summary","sig","defaults"?,"example"}],"more":...}`,
+a few hundred bytes (`ops revolve`: about 0.75 KB, was 5.5 KB in full).
+For an agent: the index once (or the common ops in SKILL.md), then
+`meshforge ops A B` for the ops it needs in one call (signatures) or
+`meshforge ops OP` for one; `--long` when a field's exact meaning, range
+or the errors matter. Op aliases (`lathe`,
+`tube`) resolve to their op.
 
 `--format json-schema` and `--format gbnf` are generated
 (`meshforge::command::schema_export`) from the same tables as `--all`'s

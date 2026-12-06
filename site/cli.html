@@ -83,7 +83,7 @@ repository with <code>cargo build --release -p meshforge-cli</code>; the binary 
 package (coming soon) will run the same CLI as WebAssembly (<code>npx meshforge ...</code>,
 single-threaded, without the experimental subcommands).</p>
 <h2 id="quickstart">Quickstart</h2>
-<pre><code>meshforge ops --text                             # every op name; then: meshforge ops OP [OP...] [--sig]
+<pre><code>meshforge ops --text                             # every op name; then: meshforge ops OP [OP...] (short; --long: in full)
 meshforge apply -e '{"op":"create_primitive","kind":"cube","name":"crate"}' -o crate.glb
 meshforge preview crate.glb -o crate.png         # look at it
 meshforge info crate.glb                         # counts, bbox, skins, attributes (JSON; --text for humans)</code></pre>
@@ -365,8 +365,9 @@ whether it is required, default, range and allowed values; the full
 <code>select</code> selector; every error code with its fields. Prose and extra
 examples come from <code>docs/command-api.md</code>.</p>
 <pre><code>meshforge ops               # index: every op name, grouped (about 0.9 KB; JSON {"ops":{group:[names]},"aliases":{...},"usage":...})
-meshforge ops extrude       # one op in full (JSON; "select" adds the selector schema, modifier ops the modifier types)
+meshforge ops revolve       # one op, short (about 0.7 KB): summary, fields with types and defaults, an example
 meshforge ops transform boolean revolve   # several ops: signatures, one line of fields, types and defaults per op, then an example
+meshforge ops extrude --long              # one op in full (JSON; "select" adds the selector schema, modifier ops the modifier types)
 meshforge ops transform boolean --long    # several ops in full: {"commands":[...]}, in the order asked
 meshforge ops extrude --sig               # one op as a signature
 meshforge ops --sig         # every op as a signature (about 11 KB)
@@ -378,11 +379,16 @@ meshforge ops --format gbnf                 # GBNF grammar (llama.cpp) for const
 <p>A signature reads <code>op: field: type, field?: type = default, ...</code>: <code>?</code>
 marks an optional field, an enum lists its values in place of the type
 (<code>mode: union|difference|intersection</code>), and <code>select</code> / bevel-style ops add
-one line with the selector's keys. For an agent: the index once (or the
-common ops in SKILL.md), then <code>meshforge ops A B</code> for the ops it needs in
-one call (signatures; <code>--long</code> for full entries);
-<code>meshforge ops OP</code> when a field's meaning or range matters. Op aliases
-(<code>lathe</code>, <code>tube</code>) resolve to their op.</p>
+one line with the selector's keys. One op named gets the short form: its
+summary, signature, the defaults that depend on another field
+(create_primitive's <code>radius</code> and <code>segments</code> per <code>kind</code>) and an example,
+<code>{"signatures":[{"op","summary","sig","defaults"?,"example"}],"more":...}</code>,
+a few hundred bytes (<code>ops revolve</code>: about 0.75 KB, was 5.5 KB in full).
+For an agent: the index once (or the common ops in SKILL.md), then
+<code>meshforge ops A B</code> for the ops it needs in one call (signatures) or
+<code>meshforge ops OP</code> for one; <code>--long</code> when a field's exact meaning, range
+or the errors matter. Op aliases (<code>lathe</code>,
+<code>tube</code>) resolve to their op.</p>
 <p><code>--format json-schema</code> and <code>--format gbnf</code> are generated
 (<code>meshforge::command::schema_export</code>) from the same tables as <code>--all</code>'s
 JSON, never written by hand; the core's tests check that every example in

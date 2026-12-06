@@ -706,8 +706,14 @@ fn ops_lists_every_api_command() {
     // JSON is the default; --text for humans; --json still accepted.
     let r2 = run_in(&d, &["ops", "--all"], None);
     assert_eq!(r2.json()["commands"], j["commands"]);
-    let r = run_in(&d, &["ops", "select"], None);
+    let r = run_in(&d, &["ops", "select", "--long"], None);
     assert!(r.json()["selector"]["exactly_one_of"].is_array());
+    // Short (the default): the selector's keys on one line.
+    let r = run_in(&d, &["ops", "select"], None);
+    assert!(r.json()["signatures"][0]["selector"]
+        .as_str()
+        .unwrap()
+        .contains("faces_facing"));
     let r = run_in(&d, &["ops", "--all", "--text"], None);
     assert!(r.stdout.starts_with("meshforge command API"));
     let r = run_in(&d, &["commands", "loop_cut"], None);
@@ -1063,7 +1069,7 @@ fn preview_is_deterministic_and_draws_the_mesh() {
         None,
     );
     assert_eq!(cage.json()["triangles"], 12);
-    let r = run_in(&d, &["ops", "add_modifier"], None);
+    let r = run_in(&d, &["ops", "add_modifier", "--long"], None);
     assert!(r.json()["modifier"]["types"]
         .as_array()
         .unwrap()
@@ -2312,9 +2318,20 @@ fn ops_index_signatures_and_several_ops() {
         .map(|c| c["op"].as_str().unwrap())
         .collect();
     assert_eq!(names, ["transform", "revolve", "boolean"]);
-    // One op keeps its old shape (the entry itself).
-    let one = run_in(&d, &["ops", "extrude"], None).json();
+    // One op with --long keeps the old shape (the entry itself); without,
+    // it is short (summary + signature).
+    let one = run_in(&d, &["ops", "extrude", "--long"], None).json();
     assert_eq!(one["op"], "extrude");
+    assert!(one["description"].is_string(), "{one}");
+    let one = run_in(&d, &["ops", "extrude"], None).json();
+    assert_eq!(one["signatures"][0]["op"], "extrude", "{one}");
+    assert!(one["signatures"][0]["summary"].is_string(), "{one}");
+    // Several ops: signatures only, as before (no summaries).
+    let two = run_in(&d, &["ops", "create_primitive", "transform"], None);
+    let j = two.json();
+    assert!(j["signatures"][0].get("summary").is_none(), "{j}");
+    assert!(j["signatures"][0].get("defaults").is_none(), "{j}");
+    assert!(two.stdout.len() < 1_000, "{} bytes", two.stdout.len());
     let r = run_in(
         &d,
         &["ops", "transform", "boolean", "--long", "--text"],
@@ -2410,6 +2427,186 @@ fn ops_index_signatures_and_several_ops() {
     // --format json-schema takes one op at most.
     let r = run_in(&d, &["ops", "a", "b", "--format", "json-schema"], None);
     assert_eq!(r.code, 2);
+}
+
+#[test]
+fn ops_short_is_the_default() {
+    let d = tmpdir("ops_short");
+    // One op: summary, signature, example and a pointer to --long, in a
+    // few hundred bytes (the full entry is about 5.5 KB).
+    let r = run_in(&d, &["ops", "revolve"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(r.stdout.len() < 1_000, "{} bytes", r.stdout.len());
+    let j = r.json();
+    let e = &j["signatures"][0];
+    assert_eq!(e["op"], "revolve", "{j}");
+    assert!(e["summary"].as_str().unwrap().contains("cap_top"), "{j}");
+    assert!(
+        e["sig"].as_str().unwrap().contains("segments?: int = 24"),
+        "{j}"
+    );
+    assert_eq!(e["example"]["op"], "revolve", "{j}");
+    assert_eq!(
+        j["more"], "meshforge ops revolve --long: every field's doc, errors, reply",
+        "{j}"
+    );
+    let long = run_in(&d, &["ops", "revolve", "--long"], None);
+    assert!(
+        long.stdout.len() > 4 * r.stdout.len(),
+        "{}",
+        long.stdout.len()
+    );
+    assert!(long.json()["description"].is_string());
+    // Defaults that depend on another field are spelled out.
+    let j = run_in(&d, &["ops", "create_primitive"], None).json();
+    let defs = &j["signatures"][0]["defaults"];
+    for k in ["radius", "segments", "rings"] {
+        assert!(defs[k].as_str().unwrap().contains("(default "), "{k}: {j}");
+    }
+    assert!(
+        defs.get("size").is_none(),
+        "plain defaults stay in sig: {j}"
+    );
+    assert!(defs.get("name").is_none(), "{j}");
+    let sig = j["signatures"][0]["sig"].as_str().unwrap();
+    assert!(sig.contains("minor_radius?: number = 0.15 (torus)"), "{sig}");
+    // asset: per-kind defaults and which kind each field belongs to.
+    let r = run_in(&d, &["ops", "asset"], None);
+    assert!(r.stdout.len() < 2_000, "{} bytes", r.stdout.len());
+    let j = r.json();
+    let e = &j["signatures"][0];
+    let sig = e["sig"].as_str().unwrap();
+    for f in [
+        "seat_height?: number (chair)",
+        "segments?: int = 32 (barrel,table)",
+        "hoops?: int = 4 (barrel)",
+        "windows?: int = 2 (house)",
+    ] {
+        assert!(sig.contains(f), "{f}: {sig}");
+    }
+    assert!(!sig.contains("center?: number[3] = [0,0,0] ("), "{sig}");
+    assert!(
+        e["defaults"]["size"]
+            .as_str()
+            .unwrap()
+            .starts_with("Defaults: chair [0.45,0.9,0.5]"),
+        "{j}"
+    );
+    assert_eq!(e["defaults"]["seat_height"], "Default: half the height.", "{j}");
+    // Defaults named in prose: thread depth, sweep up, query include,
+    // set_material alpha_mode.
+    let j = run_in(&d, &["ops", "thread"], None).json();
+    assert_eq!(j["signatures"][0]["defaults"]["depth"], "Default 0.6 x pitch.", "{j}");
+    for (op, field, want) in [
+        ("sweep", "up", "Default [0,1,0]"),
+        ("query", "include", "Default [\"counts\""),
+        ("set_material", "alpha_mode", "Default: blend"),
+    ] {
+        let j = run_in(&d, &["ops", op], None).json();
+        let note = j["signatures"][0]["defaults"][field].as_str().unwrap_or("");
+        assert!(note.starts_with(want), "{op}.{field}: {j}");
+    }
+    // Text: the summary on the first line, then the fields.
+    let r = run_in(&d, &["ops", "revolve", "--text"], None);
+    let lines: Vec<&str> = r.stdout.lines().collect();
+    assert!(lines[0].starts_with("revolve: Spins"), "{}", r.stdout);
+    assert!(
+        lines[1].starts_with("  fields: profile: number[2][]"),
+        "{}",
+        r.stdout
+    );
+    assert!(r.stdout.contains("--long"), "{}", r.stdout);
+    // Every op: short, at most a quarter of its full entry, its example
+    // a valid command.
+    let all = run_in(&d, &["ops", "--sig"], None).json();
+    for s in all["signatures"].as_array().unwrap() {
+        let op = s["op"].as_str().unwrap();
+        let short = run_in(&d, &["ops", op], None);
+        let long = run_in(&d, &["ops", op, "--long"], None);
+        assert_eq!(short.code, 0, "{op}: {}", short.stderr);
+        assert!(
+            short.stdout.len() < 2_000,
+            "{op}: {} bytes",
+            short.stdout.len()
+        );
+        assert!(
+            short.stdout.len() * 4 < long.stdout.len() + 1_200,
+            "{op}: short {} vs long {}",
+            short.stdout.len(),
+            long.stdout.len()
+        );
+        let ex = short.json()["signatures"][0]["example"].clone();
+        assert!(
+            serde_json::from_value::<meshforge::command::Command>(ex.clone()).is_ok(),
+            "{op}: {ex}"
+        );
+    }
+}
+
+#[test]
+fn brief_scene_query_is_not_repeated_in_objects() {
+    let d = tmpdir("scene_dedupe");
+    // Three posts and a scene query: the table says it all, so no
+    // `objects` summary; the query's boxes are rounded (no f32 noise).
+    let batch = r#"[{"op":"create_primitive","kind":"cube","name":"p0","size":[0.09,1.1,0.09],"center":[0.3,0.55,0]},
+        {"op":"duplicate","object":"p0","name":"p1","translate":[0.6,0,0]},
+        {"op":"duplicate","object":"p1","name":"p2","translate":[0.6,0,0]},
+        {"op":"query","objects":"*","include":["counts","bbox","closed"]}]"#;
+    let r = run_in(&d, &["apply", "--session", "s.mfs", "-"], Some(batch));
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let j = r.json();
+    assert!(j.get("objects").is_none(), "{j}");
+    let rows = j["results"][0]["query"]["scene"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(rows.len(), 3, "{j}");
+    assert_eq!(
+        rows[2]["bbox"],
+        json!([[1.455, 0, -0.045], [1.545, 1.1, 0.045]]),
+        "{j}"
+    );
+    assert!(
+        !r.stdout.contains("99999") && !r.stdout.contains("00001"),
+        "{}",
+        r.stdout
+    );
+    // A query asking less: the summary keeps only what the row lacks.
+    let r = run_in(
+        &d,
+        &["apply", "--session", "s.mfs", "-"],
+        Some(
+            r#"[{"op":"transform","object":"p2","translate":[0,0,1]},{"op":"query","objects":"*","include":["bbox"]}]"#,
+        ),
+    );
+    let j = r.json();
+    assert_eq!(
+        j["objects"],
+        json!([{"name":"p2","tris":12,"shells":1}]),
+        "{j}"
+    );
+    // Changed after the query: the summary keeps the new box.
+    let r = run_in(
+        &d,
+        &["apply", "--session", "s.mfs", "-"],
+        Some(
+            r#"[{"op":"query","objects":["p2"],"include":["counts","bbox"]},{"op":"transform","object":"p2","translate":[0,1,0]}]"#,
+        ),
+    );
+    let j = r.json();
+    let o = &j["objects"][0];
+    assert_eq!(o["name"], "p2", "{j}");
+    assert!(o.get("bbox").is_some() && o.get("tris").is_none(), "{j}");
+    // --full keeps everything.
+    let r = run_in(
+        &d,
+        &["apply", "--session", "s.mfs", "--full", "-"],
+        Some(
+            r#"[{"op":"transform","object":"p0","translate":[0,0,0.5]},{"op":"query","objects":"*"}]"#,
+        ),
+    );
+    let j = r.json();
+    assert!(j["results"].as_array().unwrap().len() == 2, "{j}");
 }
 
 #[test]
