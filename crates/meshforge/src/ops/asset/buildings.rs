@@ -82,6 +82,13 @@ pub(crate) fn house(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
     } else {
         0.0
     };
+    // A given height caps the chimney's rise at a fifth of it, so a low,
+    // wide house keeps its walls above the ground.
+    let chim_extra = if size[1].is_nan() {
+        chim_extra
+    } else {
+        chim_extra.min(0.2 * size[1])
+    };
     let (eave, ridge, top) = if size[1].is_nan() {
         let eave = floors as f32 * FLOOR_H;
         (eave, eave + natural_roof, eave + natural_roof + chim_extra)
@@ -97,7 +104,9 @@ pub(crate) fn house(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
     let fh = eave / floors as f32;
     let (hx, hz) = (0.5 * ww, 0.5 * wd);
     let rh = ridge - eave;
-    let rt = (0.12 * rh).clamp(0.02 * w.min(d), 0.25).min(0.5 * rh);
+    // Roof slab thickness: proportional, at most 0.25 m and half the roof
+    // height (max then min: never a clamp with crossed bounds).
+    let rt = (0.12 * rh).max(0.02 * w.min(d)).min(0.25).min(0.5 * rh);
 
     // Walls; a gable roof gets gable ends reaching into the roof slab.
     b.part(&["walls"], WALL);

@@ -285,6 +285,33 @@ fn variants_build_clean() {
                 ..d.clone()
             },
         ),
+        // Fuzz finds: a low, wide flat-roofed house (chimney taller than the
+        // house); houses wider than 12.5 m (crossed roof-thickness bounds).
+        (
+            AssetKind::House,
+            AssetParams {
+                roof: Some(RoofStyle::Flat),
+                size: Some([8.975, 0.65625, 8.21875]),
+                windows: Some(2),
+                ..d.clone()
+            },
+        ),
+        (
+            AssetKind::House,
+            AssetParams {
+                size: Some([40.0, 0.5, 30.0]),
+                windows: Some(0),
+                ..d.clone()
+            },
+        ),
+        (
+            AssetKind::House,
+            AssetParams {
+                roof: Some(RoofStyle::Hip),
+                size: Some([200.0, 30.0, 150.0]),
+                ..d.clone()
+            },
+        ),
     ];
     for (k, p) in cases {
         let o = asset(k, &p).unwrap_or_else(|e| panic!("{k:?} {p:?}: {e}"));
