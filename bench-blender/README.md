@@ -240,7 +240,7 @@ Not covered yet: `screw_thread` (`helix::screw_thread`). Blender has no like-for
 
 ## Cloth (parity wave): hanging, sphere drape, Cusick, table cloth
 
-`op: "cloth"`: the case input is the cloth, `op_params.colliders` lists static collider meshes (inputs in the same form as `input`), `op_params.pins` the pinned vertex ids. Everything is Z-up with gravity `[0, 0, -9.81]` on both sides (Blender: `scene.gravity`).
+`op: "cloth"`: the case input is the cloth, `op_params.colliders` lists static collider meshes (inputs in the same form as `input`), `op_params.pins` the pinned vertex ids (a list, or `{"radius_xy": r}` for every vertex within r of the z axis). Everything is Z-up with gravity `[0, 0, -9.81]` on both sides (Blender: `scene.gravity`).
 
 **Matched (the physical setup):** the meshes, mass per area `density` (Blender's per-vertex `mass` = density x area / vertex count), gravity, `fps` 24 with speed multiplier 1, `frames` simulated frames, collision distance `thickness` (Blender: the cloth's `collision_settings.distance_min`; the colliders' outer thickness at its minimum, 0.001), and the pins (Blender: a vertex group `pin` with weight 1 as the pin group). **Not matched (each solver's own knobs):** Blender keeps its default stiffness and damping and uses `op_params.blender` (`quality` steps per frame, `collision_quality`); meshforge uses its cotton preset and `op_params.meshforge` (`substeps`). Per the parity rules, Blender's steps should be the lowest that pass the quality gate; the first rows use Blender's defaults (5 / 2) until that sweep is run.
 
@@ -252,7 +252,7 @@ Not covered yet: `screw_thread` (`helix::screw_thread`). Blender has no like-for
 |---|---|---|---|
 | `cloth_hang_2pin_10k` | `grid` n=100, 1 m, z = 1, corners 0 and 100 pinned | none | 48 (2 s) |
 | `cloth_drape_sphere_40k` | `grid` n=200, 2 m, z = 0.6 | `uv_sphere` 64 x 32, r = 0.5 | 72 (3 s) |
-| `cloth_cusick_10k` | `disc` 50 rings x 200, r = 0.15 (30 cm specimen), z = 0.006 | pedestal `cylinder` r = 0.09 (18 cm), top at z = 0 | 72 (3 s) |
+| `cloth_cusick_10k` | `disc` 50 rings x 200, r = 0.15 (30 cm specimen), z = 0.006; the centre within r = 0.09 pinned (`pins: {radius_xy}`: the standard clamps the specimen between two 18 cm discs) | pedestal `cylinder` r = 0.09 (18 cm), top at z = 0 | 72 (3 s) |
 | `cloth_tablecloth_20k` | `grid` n=140, 1.6 m, z = 0.81 | table `cylinder` r = 0.5, h = 0.8, top at z = 0.8 | 72 (3 s) |
 
 ## Quality check (`bench-quality`, every case)

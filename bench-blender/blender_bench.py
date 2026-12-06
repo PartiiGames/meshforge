@@ -1463,7 +1463,17 @@ class Cloth:
         self.p = p
         self.frames = int(p.get("frames", 48))
         self.fps = float(p.get("fps", 24.0))
-        self.pins = [int(v) for v in p.get("pins", [])]
+        pins = p.get("pins", [])
+        if isinstance(pins, dict):
+            # {"radius_xy": r}: every vertex with x^2 + y^2 <= r^2 (the
+            # Cusick test's clamped centre).
+            co = np.empty(len(base.vertices) * 3, dtype=np.float32)
+            base.vertices.foreach_get("co", co)
+            co = co.reshape(-1, 3).astype(np.float64)
+            r2 = float(pins["radius_xy"]) ** 2 * (1.0 + 1e-6)
+            self.pins = [int(i) for i in np.nonzero(co[:, 0] ** 2 + co[:, 1] ** 2 <= r2)[0]]
+        else:
+            self.pins = [int(v) for v in pins]
         self.density = float(p.get("density", 0.15))
         self.thickness = float(p.get("thickness", 0.005))
         self.gravity = tuple(p.get("gravity", [0.0, 0.0, -9.81]))

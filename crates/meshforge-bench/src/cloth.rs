@@ -20,8 +20,10 @@ use std::time::Instant;
 /// Frames in a row below the rest speed that count as at rest.
 pub const REST_FRAMES: usize = 3;
 
-/// Pinned vertex ids of a case (`op_params.pins`: a list of ids).
-pub fn pins(p: &Value) -> Result<Vec<u32>, String> {
+/// Pinned vertex ids of a case: `op_params.pins` is a list of ids, or
+/// `{"radius_xy": r}` for every vertex with `x² + y² <= r²` (the Cusick
+/// test's clamped centre).
+pub fn pins(p: &Value, pos: &[Point3]) -> Result<Vec<u32>, String> {
     match p.get("pins") {
         None | Some(Value::Null) => Ok(Vec::new()),
         Some(Value::Array(a)) => a
@@ -32,6 +34,19 @@ pub fn pins(p: &Value) -> Result<Vec<u32>, String> {
                     .ok_or_else(|| format!("pins: bad id {v}"))
             })
             .collect(),
+        Some(Value::Object(o)) => {
+            let r = o
+                .get("radius_xy")
+                .and_then(Value::as_f64)
+                .ok_or("pins: expected {\"radius_xy\": r}")?;
+            let r2 = r * r * (1.0 + 1e-6);
+            Ok((0..pos.len() as u32)
+                .filter(|&i| {
+                    let q = pos[i as usize];
+                    (q[0] as f64).powi(2) + (q[1] as f64).powi(2) <= r2
+                })
+                .collect())
+        }
         Some(v) => Err(format!("pins: expected a list of vertex ids, got {v}")),
     }
 }
@@ -114,15 +129,16 @@ pub fn prepare(op: &str, p: &Value, _input: &Value) -> Option<Result<(String, Ru
     }
     Some((|| {
         let opts = options(p)?;
-        let pins = pins(p)?;
         let cols = colliders(p)?;
         let frames = f(p, "frames", 48.0) as usize;
         let rest_eps = f(p, "rest_speed", 0.01);
+        let p = p.clone();
         let impl_name = format!(
             "meshforge::ops::cloth::ClothSim (XPBD, {} substeps/frame)",
             opts.substeps
         );
         let runner: Runner = Box::new(move |mut m: Mesh| {
+            let pins = pins(&p, m.positions())?;
             let mut frame_ms = Vec::with_capacity(frames);
             let mut speeds = Vec::with_capacity(frames);
             let mut setup_ms = 0.0;
@@ -193,7 +209,7 @@ pub fn converged(case: &Value, input: &Mesh) -> Result<Option<Mesh>, String> {
     let p = &case["op_params"];
     let mut opts = options(p)?;
     opts.substeps = (opts.substeps * 4).min(meshforge::ops::cloth::MAX_SUBSTEPS);
-    let pins = pins(p)?;
+    let pins = pins(p, input.positions())?;
     let meshes = colliders(p)?;
     let cs: Vec<ClothCollider> = meshes
         .iter()

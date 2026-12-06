@@ -398,7 +398,7 @@
       "repeat": 3,
       "input": { "generator": "disc", "params": { "rings": 50, "segments": 200, "radius": 0.15, "center": [0.0, 0.0, 0.006] } },
       "op": "cloth",
-      "op_params": { "frames": 72, "colliders": [{ "generator": "cylinder", "params": { "segments": 128, "radius": 0.09, "height": 0.1, "center": [0.0, 0.0, -0.05] } }],
+      "op_params": { "frames": 72, "pins": { "radius_xy": 0.09 }, "colliders": [{ "generator": "cylinder", "params": { "segments": 128, "radius": 0.09, "height": 0.1, "center": [0.0, 0.0, -0.05] } }],
                      "fps": 24.0, "gravity": [0.0, 0.0, -9.81], "density": 0.15, "thickness": 0.005, "rest_speed": 0.01,
                      "blender": { "quality": 5, "collision_quality": 2 }, "meshforge": { "substeps": 16 } },
       "quality": { "converged": true, "cusick": { "sample_radius": 0.15, "pedestal_radius": 0.09 } },

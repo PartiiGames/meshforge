@@ -291,14 +291,20 @@ pub fn cloth_case(
             colliders.len()
         ));
     }
-    let pins: Vec<u32> = case["op_params"]["pins"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_u64().map(|x| x as u32))
+    let pins: Vec<u32> = match &case["op_params"]["pins"] {
+        Value::Array(a) => a.iter().filter_map(|v| v.as_u64().map(|x| x as u32)).collect(),
+        Value::Object(o) => {
+            let r = o.get("radius_xy").and_then(Value::as_f64).unwrap_or(0.0);
+            let r2 = r * r * (1.0 + 1e-6);
+            (0..input.pos.len() as u32)
+                .filter(|&i| {
+                    let q = input.pos[i as usize];
+                    (q[0] as f64).powi(2) + (q[1] as f64).powi(2) <= r2
+                })
                 .collect()
-        })
-        .unwrap_or_default();
+        }
+        _ => Vec::new(),
+    };
     let read_ref = |d: &Path| -> Result<Option<MeshFile>, String> {
         let p = d.join(format!("{name}.reference.mfbq"));
         if p.exists() {
