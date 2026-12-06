@@ -137,3 +137,59 @@ prism("slot", [(x, y, 18) for x, y in st], [(x, y, 34) for x, y in st]); cut("br
 cube("corner", (0, 58.5, 28.5), (84, 5, 5)); cyl("round", (0, 56, 26), 4, 86, 64, axis='x'); cut("corner", "round"); cut("bracket", "corner")
 ''')],
 }
+
+TAV = r'''
+def join(name, objs):
+    for o in objs: o.select_set(False)
+    bpy.ops.object.select_all(action='DESELECT')
+    for o in objs: o.select_set(True)
+    bpy.context.view_layer.objects.active = objs[0]
+    bpy.ops.object.join(); objs[0].name = name; objs[0].data.name = name
+def table(name, x, z, h=0.75):
+    p = [cube(name + 't', (x, h - 0.02, z), (1.6, 0.04, 0.9))]
+    for dx in (-0.72, 0.72):
+        for dz in (-0.37, 0.37): p.append(cube(name + 'l', (x + dx, (h - 0.03) / 2, z + dz), (0.06, h - 0.03, 0.06)))
+    join(name, p)
+def chair(name, x, z, back_z=-1, sx=0.45, sz=0.5):
+    hx, hz = sx / 2, sz / 2
+    p = [cube(name + 's', (x, 0.43, z), (sx, 0.04, sz))]
+    for dx in (-hx + 0.02, hx - 0.02):
+        for dz in (-hz + 0.02, hz - 0.02):
+            top = 0.9 if (dz * back_z > 0 and sz >= sx) or (dx * back_z > 0 and sx > sz) else 0.41
+            p.append(cube(name + 'l', (x + dx, top / 2, z + dz), (0.04, top, 0.04)))
+    if sz >= sx: p.append(cube(name + 'b', (x, 0.7, z + back_z * (hz - 0.02)), (sx - 0.08, 0.3, 0.02)))
+    else: p.append(cube(name + 'b', (x + back_z * (hx - 0.02), 0.7, z), (0.02, 0.3, sz - 0.08)))
+    join(name, p)
+def barrel(name, x, z, h=0.9):
+    prof = [(0.26 + 0.04 * math.sin(math.pi * i / 8), h * i / 8) for i in range(9)]
+    seg = 32; verts = [(x + r * math.cos(2 * math.pi * k / seg), y, z + r * math.sin(2 * math.pi * k / seg)) for r, y in prof for k in range(seg)]
+    faces = [(i * seg + k, i * seg + (k + 1) % seg, (i + 1) * seg + (k + 1) % seg, (i + 1) * seg + k) for i in range(8) for k in range(seg)]
+    faces += [tuple(range(seg)), tuple(8 * seg + k for k in range(seg))]
+    p = [mesh_obj(name + 'b', verts, faces)]
+    for f in (0.15, 0.85):
+        p.append(cyl(name + 'h', (x, f * h, z), 0.3, 0.04))
+    join(name, p)
+def crate(name, x, z, y0=0.0): cube(name, (x, y0 + 0.3, z), (0.6, 0.6, 0.6))
+'''
+
+
+def ST(body):
+    return PRE + TAV + body
+
+
+SOLUTIONS["ms_tavern"] = [
+    ST("table('table_1', -3, 0); table('table_2', 0, 0); table('table_3', 3, 0)"),
+    ST("chair('chair_1', -3, -0.8, -1); chair('chair_2', -3, 0.8, 1); chair('chair_3', 0, -0.8, -1); chair('chair_4', 0, 0.8, 1); chair('chair_5', 3, -0.8, -1); chair('chair_6', 3, 0.8, 1)"),
+    ST("barrel('barrel_1', 4.2, 3.2); barrel('barrel_2', 3.4, 3.2); barrel('barrel_3', 4.2, 2.4); barrel('barrel_4', 3.4, 2.4)"),
+    ST("crate('crate_1', -4.2, -3.2); crate('crate_2', -3.4, -3.2); crate('crate_3', -4.2, -3.2, 0.6)"),
+    ST("move('table_2', (1, 0, 0)); move('chair_3', (1, 0, 0)); move('chair_4', (1, 0, 0))"),
+    ST("bpy.data.objects.remove(O('table_3'))\np = [cyl('t3t', (3, 0.73, 0), 0.6, 0.04), cyl('t3l', (3, 0.355, 0), 0.05, 0.71)]\njoin('table_3', p)"),
+    ST("bpy.data.objects.remove(O('chair_1')); bpy.data.objects.remove(O('chair_2'))\nchair('chair_1', -3, -0.8, -1, 0.5, 0.45); chair('chair_2', -3, 0.8, 1, 0.5, 0.45)"),
+    ST("\n".join(f"bpy.data.objects.remove(O('barrel_{k}'))" for k in range(1, 5)) + "\nbarrel('barrel_1', 4.2, 3.2, 1.1); barrel('barrel_2', 3.4, 3.2, 1.1); barrel('barrel_3', 4.2, 2.4, 1.1); barrel('barrel_4', 3.4, 2.4, 1.1)"),
+    ST("bpy.data.objects.remove(O('chair_6')); bpy.data.objects.remove(O('crate_2'))"),
+    ST("table('table_4', -3, 2.6); chair('chair_7', -3, 1.8, -1); chair('chair_8', -3, 3.4, 1)"),
+    ST("bpy.data.objects.remove(O('table_1')); table('table_1', -3, 0, 0.85)"),
+    ST("p = [cube('hw', (0, 1.5, -9), (5.4, 3.0, 4.4)), prism('hr', [(-3, 3.0, -11.5), (-3, 3.0, -6.5), (-3, 4.8, -9)], [(3, 3.0, -11.5), (3, 3.0, -6.5), (3, 4.8, -9)]),"
+       " cube('hd', (0, 1.0, -6.78), (0.9, 2.0, 0.1)), cube('hw1', (-1.8, 1.5, -6.78), (0.8, 0.9, 0.1)), cube('hw2', (1.8, 1.5, -6.78), (0.8, 0.9, 0.1)),"
+       " cube('hc', (1.5, 4.5, -10), (0.5, 2.0, 0.5))]\njoin('house', p)"),
+]

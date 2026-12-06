@@ -90,7 +90,11 @@ def bracket():
     return [_n("bracket", S.extrude_x(prof, -40, 40, fan_from=4))], None
 
 
-STARTS = {"ms_mug": mug, "ms_cabinet": cabinet, "ms_sword": sword, "ms_box_lid": box_lid, "ms_house": house,
+def tavern():
+    return [_n("floor", S.box_minmax((-5.0, -0.1, -4.0), (5.0, 0.0, 4.0)))], None
+
+
+STARTS = {"ms_tavern": tavern, "ms_mug": mug, "ms_cabinet": cabinet, "ms_sword": sword, "ms_box_lid": box_lid, "ms_house": house,
           "ms_table": table, "ms_pipe": pipe, "ms_robot_arm": robot_arm, "ms_chair": chair, "ms_fence": fence,
           "ms_bracket": bracket}
 

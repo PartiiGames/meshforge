@@ -1,0 +1,1396 @@
+{
+ "id": "ms_tavern",
+ "weights": false,
+ "kind": "edit",
+ "title": "Tavern scene (long session)",
+ "units": "m",
+ "start_text": "The scene holds `floor`, the tavern's floor: a slab 10 m (X) x 8 m (Z), 0.1 m thick, centred on the origin, its top surface at y = 0 (the ground). You will furnish the room in several steps. Each piece of furniture is ONE object with the given name; its parts (top, legs, ...) may be separate closed solids inside that object. \"Standing on the floor\" means its lowest point is at y = 0. Positions are the (x, z) centre of an object's bounding box.",
+ "units_text": "Units are metres. \"Up\" is the vertical axis (+Y in the exported file); the ground is up = 0. Every part must stay a closed solid (watertight, normals facing out). Round parts use at least 32 segments. Exact sizes and positions are checked to within 2 mm at least, volumes to within 1% at least; ranges are checked as given.",
+ "steps": [
+  {
+   "prompt": "Add three rectangular wooden dining tables `table_1`, `table_2` and `table_3`, each with a top and four legs, 1.6 m (X) x 0.75 m tall x 0.9 m (Z), standing on the floor at (x, z) = (-3, 0), (0, 0) and (3, 0). Keep every other object, its place and its name as they are. Checked limits: every part a closed solid with outward-facing normals; `table_1`: a closed solid with outward-facing normals, at least 5 separate parts, size 1.6 m x 0.75 m x 0.9 m along x, y (up), z (each within \u00b10.016 m, \u00b10.01 m, \u00b10.01 m), bounding-box centre x -3.01 to -2.99 m, bounding-box centre z -0.01 to 0.01 m, lowest y (up) -0.003 to 0.003 m; `table_2`: a closed solid with outward-facing normals, at least 5 separate parts, size 1.6 m x 0.75 m x 0.9 m along x, y (up), z (each within \u00b10.016 m, \u00b10.01 m, \u00b10.01 m), bounding-box centre x -0.01 to 0.01 m, bounding-box centre z -0.01 to 0.01 m, lowest y (up) -0.003 to 0.003 m; `table_3`: a closed solid with outward-facing normals, at least 5 separate parts, size 1.6 m x 0.75 m x 0.9 m along x, y (up), z (each within \u00b10.016 m, \u00b10.01 m, \u00b10.01 m), bounding-box centre x 2.99 to 3.01 m, bounding-box centre z -0.01 to 0.01 m, lowest y (up) -0.003 to 0.003 m. A part is one connected piece: pieces that only touch or overlap count separately; pieces that share vertices or were joined by a boolean count as one.",
+   "score": {
+    "watertight": true,
+    "nodes": {
+     "table_1": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        1.6,
+        0.75,
+        0.9
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         -3.01,
+         -2.99
+        ],
+        null,
+        [
+         -0.01,
+         0.01
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 5
+      }
+     },
+     "table_2": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        1.6,
+        0.75,
+        0.9
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         -0.01,
+         0.01
+        ],
+        null,
+        [
+         -0.01,
+         0.01
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 5
+      }
+     },
+     "table_3": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        1.6,
+        0.75,
+        0.9
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         2.99,
+         3.01
+        ],
+        null,
+        [
+         -0.01,
+         0.01
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 5
+      }
+     }
+    }
+   }
+  },
+  {
+   "prompt": "Add six wooden chairs, two per table, one on each long side: `chair_1` and `chair_2` at (-3, -0.8) and (-3, 0.8), `chair_3` and `chair_4` at (0, -0.8) and (0, 0.8), `chair_5` and `chair_6` at (3, -0.8) and (3, 0.8). Each chair has a seat 0.45 m high, four legs and a backrest on the side away from its table, and is 0.45 m (X) x 0.9 m tall x 0.5 m (Z), standing on the floor. Keep every other object, its place and its name as they are. Checked limits: every part a closed solid with outward-facing normals; `chair_1`: a closed solid with outward-facing normals, at least 5 separate parts, size 0.45 m x 0.9 m x 0.5 m along x, y (up), z (each within \u00b10.01 m, \u00b10.01 m, \u00b10.01 m), bounding-box centre x -3.01 to -2.99 m, bounding-box centre z -0.81 to -0.79 m, lowest y (up) -0.003 to 0.003 m; `chair_2`: a closed solid with outward-facing normals, at least 5 separate parts, size 0.45 m x 0.9 m x 0.5 m along x, y (up), z (each within \u00b10.01 m, \u00b10.01 m, \u00b10.01 m), bounding-box centre x -3.01 to -2.99 m, bounding-box centre z 0.79 to 0.81 m, lowest y (up) -0.003 to 0.003 m; `chair_3`: a closed solid with outward-facing normals, at least 5 separate parts, size 0.45 m x 0.9 m x 0.5 m along x, y (up), z (each within \u00b10.01 m, \u00b10.01 m, \u00b10.01 m), bounding-box centre x -0.01 to 0.01 m, bounding-box centre z -0.81 to -0.79 m, lowest y (up) -0.003 to 0.003 m; `chair_4`: a closed solid with outward-facing normals, at least 5 separate parts, size 0.45 m x 0.9 m x 0.5 m along x, y (up), z (each within \u00b10.01 m, \u00b10.01 m, \u00b10.01 m), bounding-box centre x -0.01 to 0.01 m, bounding-box centre z 0.79 to 0.81 m, lowest y (up) -0.003 to 0.003 m; `chair_5`: a closed solid with outward-facing normals, at least 5 separate parts, size 0.45 m x 0.9 m x 0.5 m along x, y (up), z (each within \u00b10.01 m, \u00b10.01 m, \u00b10.01 m), bounding-box centre x 2.99 to 3.01 m, bounding-box centre z -0.81 to -0.79 m, lowest y (up) -0.003 to 0.003 m; `chair_6`: a closed solid with outward-facing normals, at least 5 separate parts, size 0.45 m x 0.9 m x 0.5 m along x, y (up), z (each within \u00b10.01 m, \u00b10.01 m, \u00b10.01 m), bounding-box centre x 2.99 to 3.01 m, bounding-box centre z 0.79 to 0.81 m, lowest y (up) -0.003 to 0.003 m. A part is one connected piece: pieces that only touch or overlap count separately; pieces that share vertices or were joined by a boolean count as one.",
+   "score": {
+    "watertight": true,
+    "nodes": {
+     "chair_1": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.45,
+        0.9,
+        0.5
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         -3.01,
+         -2.99
+        ],
+        null,
+        [
+         -0.81,
+         -0.79
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 5
+      }
+     },
+     "chair_2": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.45,
+        0.9,
+        0.5
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         -3.01,
+         -2.99
+        ],
+        null,
+        [
+         0.79,
+         0.81
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 5
+      }
+     },
+     "chair_3": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.45,
+        0.9,
+        0.5
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         -0.01,
+         0.01
+        ],
+        null,
+        [
+         -0.81,
+         -0.79
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 5
+      }
+     },
+     "chair_4": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.45,
+        0.9,
+        0.5
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         -0.01,
+         0.01
+        ],
+        null,
+        [
+         0.79,
+         0.81
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 5
+      }
+     },
+     "chair_5": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.45,
+        0.9,
+        0.5
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         2.99,
+         3.01
+        ],
+        null,
+        [
+         -0.81,
+         -0.79
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 5
+      }
+     },
+     "chair_6": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.45,
+        0.9,
+        0.5
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         2.99,
+         3.01
+        ],
+        null,
+        [
+         0.79,
+         0.81
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 5
+      }
+     }
+    }
+   }
+  },
+  {
+   "prompt": "Add four wooden barrels in the back corner, each 0.6 m across and 0.9 m tall with a bulging middle and at least two metal hoops (hoops may be separate solids in the barrel object), standing on the floor: `barrel_1` at (4.2, 3.2), `barrel_2` at (3.4, 3.2), `barrel_3` at (4.2, 2.4), `barrel_4` at (3.4, 2.4). Keep every other object, its place and its name as they are. Checked limits: every part a closed solid with outward-facing normals; `barrel_1`: a closed solid with outward-facing normals, at least 3 separate parts, size 0.6 m x 0.9 m x 0.6 m along x, y (up), z (each within \u00b10.01 m, \u00b10.01 m, \u00b10.01 m), bounding-box centre x 4.19 to 4.21 m, bounding-box centre z 3.19 to 3.21 m, lowest y (up) -0.003 to 0.003 m; `barrel_2`: a closed solid with outward-facing normals, at least 3 separate parts, size 0.6 m x 0.9 m x 0.6 m along x, y (up), z (each within \u00b10.01 m, \u00b10.01 m, \u00b10.01 m), bounding-box centre x 3.39 to 3.41 m, bounding-box centre z 3.19 to 3.21 m, lowest y (up) -0.003 to 0.003 m; `barrel_3`: a closed solid with outward-facing normals, at least 3 separate parts, size 0.6 m x 0.9 m x 0.6 m along x, y (up), z (each within \u00b10.01 m, \u00b10.01 m, \u00b10.01 m), bounding-box centre x 4.19 to 4.21 m, bounding-box centre z 2.39 to 2.41 m, lowest y (up) -0.003 to 0.003 m; `barrel_4`: a closed solid with outward-facing normals, at least 3 separate parts, size 0.6 m x 0.9 m x 0.6 m along x, y (up), z (each within \u00b10.01 m, \u00b10.01 m, \u00b10.01 m), bounding-box centre x 3.39 to 3.41 m, bounding-box centre z 2.39 to 2.41 m, lowest y (up) -0.003 to 0.003 m. A part is one connected piece: pieces that only touch or overlap count separately; pieces that share vertices or were joined by a boolean count as one.",
+   "score": {
+    "watertight": true,
+    "nodes": {
+     "barrel_1": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.6,
+        0.9,
+        0.6
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         4.19,
+         4.21
+        ],
+        null,
+        [
+         3.19,
+         3.21
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 3
+      }
+     },
+     "barrel_2": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.6,
+        0.9,
+        0.6
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         3.39,
+         3.41
+        ],
+        null,
+        [
+         3.19,
+         3.21
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 3
+      }
+     },
+     "barrel_3": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.6,
+        0.9,
+        0.6
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         4.19,
+         4.21
+        ],
+        null,
+        [
+         2.39,
+         2.41
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 3
+      }
+     },
+     "barrel_4": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.6,
+        0.9,
+        0.6
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         3.39,
+         3.41
+        ],
+        null,
+        [
+         2.39,
+         2.41
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 3
+      }
+     }
+    }
+   }
+  },
+  {
+   "prompt": "Add three wooden crates, each a 0.6 m cube: `crate_1` at (-4.2, -3.2) and `crate_2` at (-3.4, -3.2) standing on the floor, and `crate_3` stacked on top of `crate_1` (same x, z; its bottom at y = 0.6). Keep every other object, its place and its name as they are. Checked limits: every part a closed solid with outward-facing normals; `crate_1`: a closed solid with outward-facing normals, size 0.6 m x 0.6 m x 0.6 m along x, y (up), z (each within \u00b10.01 m, \u00b10.01 m, \u00b10.01 m), bounding-box centre x -4.21 to -4.19 m, bounding-box centre z -3.21 to -3.19 m, lowest y (up) -0.003 to 0.003 m; `crate_2`: a closed solid with outward-facing normals, size 0.6 m x 0.6 m x 0.6 m along x, y (up), z (each within \u00b10.01 m, \u00b10.01 m, \u00b10.01 m), bounding-box centre x -3.41 to -3.39 m, bounding-box centre z -3.21 to -3.19 m, lowest y (up) -0.003 to 0.003 m; `crate_3`: a closed solid with outward-facing normals, size 0.6 m x 0.6 m x 0.6 m along x, y (up), z (each within \u00b10.01 m, \u00b10.01 m, \u00b10.01 m), bounding-box centre x -4.21 to -4.19 m, bounding-box centre z -3.21 to -3.19 m, lowest y (up) 0.597 to 0.603 m.",
+   "score": {
+    "watertight": true,
+    "nodes": {
+     "crate_1": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.6,
+        0.6,
+        0.6
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         -4.21,
+         -4.19
+        ],
+        null,
+        [
+         -3.21,
+         -3.19
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      }
+     },
+     "crate_2": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.6,
+        0.6,
+        0.6
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         -3.41,
+         -3.39
+        ],
+        null,
+        [
+         -3.21,
+         -3.19
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      }
+     },
+     "crate_3": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.6,
+        0.6,
+        0.6
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         -4.21,
+         -4.19
+        ],
+        null,
+        [
+         -3.21,
+         -3.19
+        ]
+       ],
+       "min": [
+        null,
+        [
+         0.597,
+         0.603
+        ],
+        null
+       ]
+      }
+     }
+    }
+   }
+  },
+  {
+   "prompt": "Move `table_2` and its two chairs (`chair_3`, `chair_4`) 1 m along +X, so they are centred at x = 1. Keep every other object, its place and its name as they are. Checked limits: every part a closed solid with outward-facing normals; `table_2`: a closed solid with outward-facing normals, at least 5 separate parts, size 1.6 m x 0.75 m x 0.9 m along x, y (up), z (each within \u00b10.016 m, \u00b10.01 m, \u00b10.01 m), bounding-box centre x 0.99 to 1.01 m, bounding-box centre z -0.01 to 0.01 m, lowest y (up) -0.003 to 0.003 m; `chair_3`: a closed solid with outward-facing normals, at least 5 separate parts, size 0.45 m x 0.9 m x 0.5 m along x, y (up), z (each within \u00b10.01 m, \u00b10.01 m, \u00b10.01 m), bounding-box centre x 0.99 to 1.01 m, bounding-box centre z -0.81 to -0.79 m, lowest y (up) -0.003 to 0.003 m; `chair_4`: a closed solid with outward-facing normals, at least 5 separate parts, size 0.45 m x 0.9 m x 0.5 m along x, y (up), z (each within \u00b10.01 m, \u00b10.01 m, \u00b10.01 m), bounding-box centre x 0.99 to 1.01 m, bounding-box centre z 0.79 to 0.81 m, lowest y (up) -0.003 to 0.003 m; `table_1`: a closed solid with outward-facing normals, at least 5 separate parts, size 1.6 m x 0.75 m x 0.9 m along x, y (up), z (each within \u00b10.016 m, \u00b10.01 m, \u00b10.01 m), bounding-box centre x -3.01 to -2.99 m, bounding-box centre z -0.01 to 0.01 m, lowest y (up) -0.003 to 0.003 m. A part is one connected piece: pieces that only touch or overlap count separately; pieces that share vertices or were joined by a boolean count as one.",
+   "score": {
+    "watertight": true,
+    "nodes": {
+     "table_2": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        1.6,
+        0.75,
+        0.9
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         0.99,
+         1.01
+        ],
+        null,
+        [
+         -0.01,
+         0.01
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 5
+      }
+     },
+     "chair_3": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.45,
+        0.9,
+        0.5
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         0.99,
+         1.01
+        ],
+        null,
+        [
+         -0.81,
+         -0.79
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 5
+      }
+     },
+     "chair_4": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.45,
+        0.9,
+        0.5
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         0.99,
+         1.01
+        ],
+        null,
+        [
+         0.79,
+         0.81
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 5
+      }
+     },
+     "table_1": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        1.6,
+        0.75,
+        0.9
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         -3.01,
+         -2.99
+        ],
+        null,
+        [
+         -0.01,
+         0.01
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 5
+      }
+     }
+    }
+   }
+  },
+  {
+   "prompt": "Replace `table_3` with a round table of the same name: a round top 1.2 m across, 0.75 m tall, with legs, standing on the floor at (3, 0). Keep every other object, its place and its name as they are. Checked limits: every part a closed solid with outward-facing normals; `table_3`: a closed solid with outward-facing normals, at least 2 separate parts, size 1.2 m x 0.75 m x 1.2 m along x, y (up), z (each within \u00b10.012 m, \u00b10.01 m, \u00b10.012 m), bounding-box centre x 2.99 to 3.01 m, bounding-box centre z -0.01 to 0.01 m, lowest y (up) -0.003 to 0.003 m; `chair_5`: a closed solid with outward-facing normals, at least 5 separate parts, size 0.45 m x 0.9 m x 0.5 m along x, y (up), z (each within \u00b10.01 m, \u00b10.01 m, \u00b10.01 m), bounding-box centre x 2.99 to 3.01 m, bounding-box centre z -0.81 to -0.79 m, lowest y (up) -0.003 to 0.003 m; `chair_6`: a closed solid with outward-facing normals, at least 5 separate parts, size 0.45 m x 0.9 m x 0.5 m along x, y (up), z (each within \u00b10.01 m, \u00b10.01 m, \u00b10.01 m), bounding-box centre x 2.99 to 3.01 m, bounding-box centre z 0.79 to 0.81 m, lowest y (up) -0.003 to 0.003 m. A part is one connected piece: pieces that only touch or overlap count separately; pieces that share vertices or were joined by a boolean count as one.",
+   "score": {
+    "watertight": true,
+    "nodes": {
+     "table_3": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        1.2,
+        0.75,
+        1.2
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         2.99,
+         3.01
+        ],
+        null,
+        [
+         -0.01,
+         0.01
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 2
+      }
+     },
+     "chair_5": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.45,
+        0.9,
+        0.5
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         2.99,
+         3.01
+        ],
+        null,
+        [
+         -0.81,
+         -0.79
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 5
+      }
+     },
+     "chair_6": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.45,
+        0.9,
+        0.5
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         2.99,
+         3.01
+        ],
+        null,
+        [
+         0.79,
+         0.81
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 5
+      }
+     }
+    }
+   }
+  },
+  {
+   "prompt": "Turn `chair_1` and `chair_2` a quarter turn (90 degrees) about the vertical axis, each in place (same centre), so each is now 0.5 m along X and 0.45 m along Z. Keep every other object, its place and its name as they are. Checked limits: every part a closed solid with outward-facing normals; `chair_1`: a closed solid with outward-facing normals, at least 5 separate parts, size 0.5 m x 0.9 m x 0.45 m along x, y (up), z (each within \u00b10.01 m, \u00b10.01 m, \u00b10.01 m), bounding-box centre x -3.01 to -2.99 m, bounding-box centre z -0.81 to -0.79 m, lowest y (up) -0.003 to 0.003 m; `chair_2`: a closed solid with outward-facing normals, at least 5 separate parts, size 0.5 m x 0.9 m x 0.45 m along x, y (up), z (each within \u00b10.01 m, \u00b10.01 m, \u00b10.01 m), bounding-box centre x -3.01 to -2.99 m, bounding-box centre z 0.79 to 0.81 m, lowest y (up) -0.003 to 0.003 m. A part is one connected piece: pieces that only touch or overlap count separately; pieces that share vertices or were joined by a boolean count as one.",
+   "score": {
+    "watertight": true,
+    "nodes": {
+     "chair_1": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.5,
+        0.9,
+        0.45
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         -3.01,
+         -2.99
+        ],
+        null,
+        [
+         -0.81,
+         -0.79
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 5
+      }
+     },
+     "chair_2": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.5,
+        0.9,
+        0.45
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         -3.01,
+         -2.99
+        ],
+        null,
+        [
+         0.79,
+         0.81
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 5
+      }
+     }
+    }
+   }
+  },
+  {
+   "prompt": "Make all four barrels 1.1 m tall (still 0.6 m across), still standing on the floor at the same places. Keep every other object, its place and its name as they are. Checked limits: every part a closed solid with outward-facing normals; `barrel_1`: a closed solid with outward-facing normals, at least 3 separate parts, size 0.6 m x 1.1 m x 0.6 m along x, y (up), z (each within \u00b10.01 m, \u00b10.011 m, \u00b10.01 m), bounding-box centre x 4.19 to 4.21 m, bounding-box centre z 3.19 to 3.21 m, lowest y (up) -0.003 to 0.003 m; `barrel_2`: a closed solid with outward-facing normals, at least 3 separate parts, size 0.6 m x 1.1 m x 0.6 m along x, y (up), z (each within \u00b10.01 m, \u00b10.011 m, \u00b10.01 m), bounding-box centre x 3.39 to 3.41 m, bounding-box centre z 3.19 to 3.21 m, lowest y (up) -0.003 to 0.003 m; `barrel_3`: a closed solid with outward-facing normals, at least 3 separate parts, size 0.6 m x 1.1 m x 0.6 m along x, y (up), z (each within \u00b10.01 m, \u00b10.011 m, \u00b10.01 m), bounding-box centre x 4.19 to 4.21 m, bounding-box centre z 2.39 to 2.41 m, lowest y (up) -0.003 to 0.003 m; `barrel_4`: a closed solid with outward-facing normals, at least 3 separate parts, size 0.6 m x 1.1 m x 0.6 m along x, y (up), z (each within \u00b10.01 m, \u00b10.011 m, \u00b10.01 m), bounding-box centre x 3.39 to 3.41 m, bounding-box centre z 2.39 to 2.41 m, lowest y (up) -0.003 to 0.003 m. A part is one connected piece: pieces that only touch or overlap count separately; pieces that share vertices or were joined by a boolean count as one.",
+   "score": {
+    "watertight": true,
+    "nodes": {
+     "barrel_1": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.6,
+        1.1,
+        0.6
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         4.19,
+         4.21
+        ],
+        null,
+        [
+         3.19,
+         3.21
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 3
+      }
+     },
+     "barrel_2": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.6,
+        1.1,
+        0.6
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         3.39,
+         3.41
+        ],
+        null,
+        [
+         3.19,
+         3.21
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 3
+      }
+     },
+     "barrel_3": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.6,
+        1.1,
+        0.6
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         4.19,
+         4.21
+        ],
+        null,
+        [
+         2.39,
+         2.41
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 3
+      }
+     },
+     "barrel_4": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.6,
+        1.1,
+        0.6
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         3.39,
+         3.41
+        ],
+        null,
+        [
+         2.39,
+         2.41
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 3
+      }
+     }
+    }
+   }
+  },
+  {
+   "prompt": "Remove `chair_6` and `crate_2` from the scene. Keep every other object, its place and its name as they are. Checked limits: every part a closed solid with outward-facing normals; no object named `chair_6`; no object named `crate_2`; `crate_3`: a closed solid with outward-facing normals, size 0.6 m x 0.6 m x 0.6 m along x, y (up), z (each within \u00b10.01 m, \u00b10.01 m, \u00b10.01 m), bounding-box centre x -4.21 to -4.19 m, bounding-box centre z -3.21 to -3.19 m, lowest y (up) 0.597 to 0.603 m; `chair_5`: a closed solid with outward-facing normals, at least 5 separate parts, size 0.45 m x 0.9 m x 0.5 m along x, y (up), z (each within \u00b10.01 m, \u00b10.01 m, \u00b10.01 m), bounding-box centre x 2.99 to 3.01 m, bounding-box centre z -0.81 to -0.79 m, lowest y (up) -0.003 to 0.003 m. A part is one connected piece: pieces that only touch or overlap count separately; pieces that share vertices or were joined by a boolean count as one.",
+   "score": {
+    "watertight": true,
+    "nodes": {
+     "chair_6": {
+      "absent": true
+     },
+     "crate_2": {
+      "absent": true
+     },
+     "crate_3": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.6,
+        0.6,
+        0.6
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         -4.21,
+         -4.19
+        ],
+        null,
+        [
+         -3.21,
+         -3.19
+        ]
+       ],
+       "min": [
+        null,
+        [
+         0.597,
+         0.603
+        ],
+        null
+       ]
+      }
+     },
+     "chair_5": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.45,
+        0.9,
+        0.5
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         2.99,
+         3.01
+        ],
+        null,
+        [
+         -0.81,
+         -0.79
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 5
+      }
+     }
+    }
+   }
+  },
+  {
+   "prompt": "Add a fourth table `table_4` like the original `table_1` (1.6 m x 0.75 m x 0.9 m, top and four legs) at (-3, 2.6), with two chairs like the original chairs (0.45 m along X, 0.5 m along Z, backrest away from the table): `chair_7` at (-3, 1.8) and `chair_8` at (-3, 3.4). Keep every other object, its place and its name as they are. Checked limits: every part a closed solid with outward-facing normals; `table_4`: a closed solid with outward-facing normals, at least 5 separate parts, size 1.6 m x 0.75 m x 0.9 m along x, y (up), z (each within \u00b10.016 m, \u00b10.01 m, \u00b10.01 m), bounding-box centre x -3.01 to -2.99 m, bounding-box centre z 2.59 to 2.61 m, lowest y (up) -0.003 to 0.003 m; `chair_7`: a closed solid with outward-facing normals, at least 5 separate parts, size 0.45 m x 0.9 m x 0.5 m along x, y (up), z (each within \u00b10.01 m, \u00b10.01 m, \u00b10.01 m), bounding-box centre x -3.01 to -2.99 m, bounding-box centre z 1.79 to 1.81 m, lowest y (up) -0.003 to 0.003 m; `chair_8`: a closed solid with outward-facing normals, at least 5 separate parts, size 0.45 m x 0.9 m x 0.5 m along x, y (up), z (each within \u00b10.01 m, \u00b10.01 m, \u00b10.01 m), bounding-box centre x -3.01 to -2.99 m, bounding-box centre z 3.39 to 3.41 m, lowest y (up) -0.003 to 0.003 m. A part is one connected piece: pieces that only touch or overlap count separately; pieces that share vertices or were joined by a boolean count as one.",
+   "score": {
+    "watertight": true,
+    "nodes": {
+     "table_4": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        1.6,
+        0.75,
+        0.9
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         -3.01,
+         -2.99
+        ],
+        null,
+        [
+         2.59,
+         2.61
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 5
+      }
+     },
+     "chair_7": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.45,
+        0.9,
+        0.5
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         -3.01,
+         -2.99
+        ],
+        null,
+        [
+         1.79,
+         1.81
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 5
+      }
+     },
+     "chair_8": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        0.45,
+        0.9,
+        0.5
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         -3.01,
+         -2.99
+        ],
+        null,
+        [
+         3.39,
+         3.41
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 5
+      }
+     }
+    }
+   }
+  },
+  {
+   "prompt": "Make `table_1` taller: 0.85 m tall instead of 0.75 m, its top still 1.6 m x 0.9 m, still standing on the floor at (-3, 0). Keep every other object, its place and its name as they are. Checked limits: every part a closed solid with outward-facing normals; `table_1`: a closed solid with outward-facing normals, at least 5 separate parts, size 1.6 m x 0.85 m x 0.9 m along x, y (up), z (each within \u00b10.016 m, \u00b10.01 m, \u00b10.01 m), bounding-box centre x -3.01 to -2.99 m, bounding-box centre z -0.01 to 0.01 m, lowest y (up) -0.003 to 0.003 m; `table_4`: a closed solid with outward-facing normals, at least 5 separate parts, size 1.6 m x 0.75 m x 0.9 m along x, y (up), z (each within \u00b10.016 m, \u00b10.01 m, \u00b10.01 m), bounding-box centre x -3.01 to -2.99 m, bounding-box centre z 2.59 to 2.61 m, lowest y (up) -0.003 to 0.003 m. A part is one connected piece: pieces that only touch or overlap count separately; pieces that share vertices or were joined by a boolean count as one.",
+   "score": {
+    "watertight": true,
+    "nodes": {
+     "table_1": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        1.6,
+        0.85,
+        0.9
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         -3.01,
+         -2.99
+        ],
+        null,
+        [
+         -0.01,
+         0.01
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 5
+      }
+     },
+     "table_4": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        1.6,
+        0.75,
+        0.9
+       ],
+       "tol_abs": 0.01
+      },
+      "ranges": {
+       "center": [
+        [
+         -3.01,
+         -2.99
+        ],
+        null,
+        [
+         2.59,
+         2.61
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 5
+      }
+     }
+    }
+   }
+  },
+  {
+   "prompt": "Add a small house `house` behind the tavern, as one object: walls, a pitched roof, a door, at least two windows and a chimney, 6 m (X) x 5.5 m tall (to the top of the chimney) x 5 m (Z), standing on the ground at (0, -9). Keep every other object, its place and its name as they are. Checked limits: every part a closed solid with outward-facing normals; `house`: a closed solid with outward-facing normals, at least 5 separate parts, size 6 m x 5.5 m x 5 m along x, y (up), z (each within \u00b10.06 m, \u00b10.055 m, \u00b10.05 m), bounding-box centre x -0.05 to 0.05 m, bounding-box centre z -9.05 to -8.95 m, lowest y (up) -0.003 to 0.003 m. A part is one connected piece: pieces that only touch or overlap count separately; pieces that share vertices or were joined by a boolean count as one.",
+   "score": {
+    "watertight": true,
+    "nodes": {
+     "house": {
+      "watertight": true,
+      "bbox": {
+       "size": [
+        6.0,
+        5.5,
+        5.0
+       ],
+       "tol_abs": 0.05
+      },
+      "ranges": {
+       "center": [
+        [
+         -0.05,
+         0.05
+        ],
+        null,
+        [
+         -9.05,
+         -8.95
+        ]
+       ],
+       "min": [
+        null,
+        [
+         -0.003,
+         0.003
+        ],
+        null
+       ]
+      },
+      "components": {
+       "min": 5
+      }
+     }
+    }
+   }
+  }
+ ]
+}

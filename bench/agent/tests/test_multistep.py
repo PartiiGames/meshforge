@@ -34,7 +34,7 @@ class Starts(unittest.TestCase):
                     for c in geom.analyze([p])["components"]:
                         self.assertTrue(c["closed"] and c["volume"] > 0, (t["id"], p["node"]))
                 self.assertFalse(score_glb(a, t["steps"][0]["score"])["passed"], t["id"])
-                self.assertTrue(2 <= len(t["steps"]) <= 4, t["id"])
+                self.assertTrue(2 <= len(t["steps"]) <= (12 if t["id"] == "ms_tavern" else 4), t["id"])  # tavern: the long session
 
     def test_robot_arm_start_is_skinned(self):
         with tempfile.TemporaryDirectory() as d:

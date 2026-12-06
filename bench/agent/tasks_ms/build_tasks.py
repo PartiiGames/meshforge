@@ -293,6 +293,79 @@ tasks.append(T("ms_bracket", "Bracket: holes, slot, rounded edge", "mm",
                                                                 [[0, 46, 26], [0, 59.5, 27], [0, 59.6, 22.4]]),
                                                          "volume": {"value": round(v2 - 80 * (1 - PI / 4) * 16, 1), "tol_rel": 0.01}}}}}]))
 
+# 12 tavern: a long session (12 steps in one conversation) ------------------------------------
+def placed(size, x, z, y0=0.0, parts=None, tol=0.01):
+    r = {"watertight": True, "bbox": {"size": size, "tol_abs": tol},
+         "ranges": {"center": [[round(x - tol, 4), round(x + tol, 4)], None, [round(z - tol, 4), round(z + tol, 4)]],
+                    "min": [None, [round(y0 - 0.003, 4), round(y0 + 0.003, 4)], None]}}
+    if parts:
+        r["components"] = {"min": parts}
+    return r
+
+
+TABLE, CHAIR, BARREL, CRATE = [1.6, 0.75, 0.9], [0.45, 0.9, 0.5], [0.6, 0.9, 0.6], [0.6, 0.6, 0.6]
+CHAIR_T = [0.5, 0.9, 0.45]   # a chair turned a quarter turn
+table = lambda x, z, size=TABLE: placed(size, x, z, parts=5)
+chair = lambda x, z, size=CHAIR: placed(size, x, z, parts=5)
+barrel = lambda x, z, h=0.9: placed([0.6, h, 0.6], x, z, parts=3)
+crate = lambda x, z, y0=0.0: placed(CRATE, x, z, y0)
+TAV_KEEP = " Keep every other object, its place and its name as they are."
+tasks.append(T("ms_tavern", "Tavern scene (long session)", "m",
+    "The scene holds `floor`, the tavern's floor: a slab 10 m (X) x 8 m (Z), 0.1 m thick, centred on the origin, its top "
+    "surface at y = 0 (the ground). You will furnish the room in several steps. Each piece of furniture is ONE object "
+    "with the given name; its parts (top, legs, ...) may be separate closed solids inside that object. \"Standing on "
+    "the floor\" means its lowest point is at y = 0. Positions are the (x, z) centre of an object's bounding box.",
+    [{"prompt": "Add three rectangular wooden dining tables `table_1`, `table_2` and `table_3`, each with a top and four "
+                "legs, 1.6 m (X) x 0.75 m tall x 0.9 m (Z), standing on the floor at (x, z) = (-3, 0), (0, 0) and (3, 0)."
+                + TAV_KEEP,
+      "score": {"watertight": True, "nodes": {"table_1": table(-3, 0), "table_2": table(0, 0), "table_3": table(3, 0)}}},
+     {"prompt": "Add six wooden chairs, two per table, one on each long side: `chair_1` and `chair_2` at (-3, -0.8) and "
+                "(-3, 0.8), `chair_3` and `chair_4` at (0, -0.8) and (0, 0.8), `chair_5` and `chair_6` at (3, -0.8) and "
+                "(3, 0.8). Each chair has a seat 0.45 m high, four legs and a backrest on the side away from its table, "
+                "and is 0.45 m (X) x 0.9 m tall x 0.5 m (Z), standing on the floor." + TAV_KEEP,
+      "score": {"watertight": True, "nodes": {f"chair_{k + 1}": chair(x, z) for k, (x, z) in
+                enumerate([(-3, -0.8), (-3, 0.8), (0, -0.8), (0, 0.8), (3, -0.8), (3, 0.8)])}}},
+     {"prompt": "Add four wooden barrels in the back corner, each 0.6 m across and 0.9 m tall with a bulging middle and "
+                "at least two metal hoops (hoops may be separate solids in the barrel object), standing on the floor: "
+                "`barrel_1` at (4.2, 3.2), `barrel_2` at (3.4, 3.2), `barrel_3` at (4.2, 2.4), `barrel_4` at (3.4, 2.4)."
+                + TAV_KEEP,
+      "score": {"watertight": True, "nodes": {"barrel_1": barrel(4.2, 3.2), "barrel_2": barrel(3.4, 3.2),
+                                              "barrel_3": barrel(4.2, 2.4), "barrel_4": barrel(3.4, 2.4)}}},
+     {"prompt": "Add three wooden crates, each a 0.6 m cube: `crate_1` at (-4.2, -3.2) and `crate_2` at (-3.4, -3.2) "
+                "standing on the floor, and `crate_3` stacked on top of `crate_1` (same x, z; its bottom at y = 0.6)."
+                + TAV_KEEP,
+      "score": {"watertight": True, "nodes": {"crate_1": crate(-4.2, -3.2), "crate_2": crate(-3.4, -3.2),
+                                              "crate_3": crate(-4.2, -3.2, 0.6)}}},
+     {"prompt": "Move `table_2` and its two chairs (`chair_3`, `chair_4`) 1 m along +X, so they are centred at x = 1."
+                + TAV_KEEP,
+      "score": {"watertight": True, "nodes": {"table_2": table(1, 0), "chair_3": chair(1, -0.8), "chair_4": chair(1, 0.8),
+                                              "table_1": table(-3, 0)}}},
+     {"prompt": "Replace `table_3` with a round table of the same name: a round top 1.2 m across, 0.75 m tall, with legs, "
+                "standing on the floor at (3, 0)." + TAV_KEEP,
+      "score": {"watertight": True, "nodes": {"table_3": placed([1.2, 0.75, 1.2], 3, 0, parts=2),
+                                              "chair_5": chair(3, -0.8), "chair_6": chair(3, 0.8)}}},
+     {"prompt": "Turn `chair_1` and `chair_2` a quarter turn (90 degrees) about the vertical axis, each in place (same "
+                "centre), so each is now 0.5 m along X and 0.45 m along Z." + TAV_KEEP,
+      "score": {"watertight": True, "nodes": {"chair_1": chair(-3, -0.8, CHAIR_T), "chair_2": chair(-3, 0.8, CHAIR_T)}}},
+     {"prompt": "Make all four barrels 1.1 m tall (still 0.6 m across), still standing on the floor at the same places."
+                + TAV_KEEP,
+      "score": {"watertight": True, "nodes": {"barrel_1": barrel(4.2, 3.2, 1.1), "barrel_2": barrel(3.4, 3.2, 1.1),
+                                              "barrel_3": barrel(4.2, 2.4, 1.1), "barrel_4": barrel(3.4, 2.4, 1.1)}}},
+     {"prompt": "Remove `chair_6` and `crate_2` from the scene." + TAV_KEEP,
+      "score": {"watertight": True, "nodes": {"chair_6": {"absent": True}, "crate_2": {"absent": True},
+                                              "crate_3": crate(-4.2, -3.2, 0.6), "chair_5": chair(3, -0.8)}}},
+     {"prompt": "Add a fourth table `table_4` like the original `table_1` (1.6 m x 0.75 m x 0.9 m, top and four legs) at "
+                "(-3, 2.6), with two chairs like the original chairs (0.45 m along X, 0.5 m along Z, backrest away from "
+                "the table): `chair_7` at (-3, 1.8) and `chair_8` at (-3, 3.4)." + TAV_KEEP,
+      "score": {"watertight": True, "nodes": {"table_4": table(-3, 2.6), "chair_7": chair(-3, 1.8), "chair_8": chair(-3, 3.4)}}},
+     {"prompt": "Make `table_1` taller: 0.85 m tall instead of 0.75 m, its top still 1.6 m x 0.9 m, still standing on the "
+                "floor at (-3, 0)." + TAV_KEEP,
+      "score": {"watertight": True, "nodes": {"table_1": table(-3, 0, [1.6, 0.85, 0.9]), "table_4": table(-3, 2.6)}}},
+     {"prompt": "Add a small house `house` behind the tavern, as one object: walls, a pitched roof, a door, at least two "
+                "windows and a chimney, 6 m (X) x 5.5 m tall (to the top of the chimney) x 5 m (Z), standing on the ground "
+                "at (0, -9)." + TAV_KEEP,
+      "score": {"watertight": True, "nodes": {"house": placed([6.0, 5.5, 5.0], 0, -9, parts=5, tol=0.05)}}}]))
+
 for t in tasks:
     for st in t["steps"]:   # every checked rule, in words (generated from the score, so no hidden limits)
         st["prompt"] = st["prompt"].rstrip() + " " + checked_limits(st["score"], t["units"])
