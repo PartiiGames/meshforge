@@ -33,6 +33,7 @@ use std::time::Instant;
 #[path = "../../meshforge-cli/src/alloc.rs"]
 mod alloc;
 
+mod cloth;
 mod shapes;
 
 const SCHEMA: &str = "meshforge-bench-results/1";
@@ -306,6 +307,34 @@ fn gen_cylinder(g: &mut Input, s: u32, r: f64, h: f64, c: [f64; 3]) {
     g.face(&top);
 }
 
+/// `disc {rings, segments, radius, center}` in the xy plane, facing +z
+/// (cloth cases): vertex 0 at the centre, then ring `k = 1..=rings` at
+/// radius `radius k / rings`, vertex `j` at angle `2πj/segments`; a fan
+/// `[0, r1_j, r1_j+1]` round the centre, then quads
+/// `[rk_j, rk+1_j, rk+1_j+1, rk_j+1]`.
+fn gen_disc(rings: u32, s: u32, radius: f64, c: [f64; 3]) -> Input {
+    use std::f64::consts::PI;
+    let mut g = Input::new();
+    g.p(c[0], c[1], c[2]);
+    for k in 1..=rings {
+        let r = radius * k as f64 / rings as f64;
+        for j in 0..s {
+            let ph = 2.0 * PI * j as f64 / s as f64;
+            g.p(c[0] + r * ph.cos(), c[1] + r * ph.sin(), c[2]);
+        }
+    }
+    let v = |k: u32, j: u32| 1 + (k - 1) * s + (j % s);
+    for j in 0..s {
+        g.face(&[0, v(1, j), v(1, j + 1)]);
+    }
+    for k in 1..rings {
+        for j in 0..s {
+            g.face(&[v(k, j), v(k + 1, j), v(k + 1, j + 1), v(k, j + 1)]);
+        }
+    }
+    g
+}
+
 /// The second operand of a boolean case (the first is built by `gen_input`).
 fn gen_input_b(input: &Value) -> Result<Input, String> {
     let gen = input.get("generator").and_then(Value::as_str).unwrap_or("");
@@ -406,6 +435,12 @@ fn gen_input(input: &Value) -> Result<Input, String> {
                 .ok_or("input param path missing")?,
         ),
         "grid" => Ok(gen_grid(u(&p, "n")?, f(&p, "size", 2.0), center(&p))),
+        "disc" => Ok(gen_disc(
+            u(&p, "rings")?,
+            u(&p, "segments")?,
+            f(&p, "radius", 1.0),
+            center(&p),
+        )),
         "grid_split" => Ok(gen_grid_split(u(&p, "n")?, f(&p, "size", 2.0), center(&p))),
         "cube" => gen_cube(u(&p, "n").unwrap_or(1), f(&p, "size", 2.0)),
         "uv_sphere" => Ok(gen_uv_sphere(
@@ -632,6 +667,9 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
     let op = case.get("op").and_then(Value::as_str).ok_or("op missing")?;
     let p = case.get("op_params").cloned().unwrap_or(json!({}));
     if let Some(r) = shapes::prepare(op, &p, input) {
+        return r;
+    }
+    if let Some(r) = cloth::prepare(op, &p, input) {
         return r;
     }
     match op {
@@ -1067,6 +1105,18 @@ fn dump_case(
         }
         std::fs::write(dir.join(format!("{name}.stl")), bytes).map_err(io)?;
     }
+    if op == "cloth" {
+        for (k, c) in cloth::colliders(&case["op_params"])?.iter().enumerate() {
+            MeshFile::from_mesh(c, None, None)
+                .write(&dir.join(format!("{name}.collider{k}.mfbq")))
+                .map_err(io)?;
+        }
+        if let Some(r) = cloth::converged(case, base)? {
+            MeshFile::from_mesh(&r, None, None)
+                .write(&dir.join(format!("{name}.reference.mfbq")))
+                .map_err(io)?;
+        }
+    }
     // Reference surface (0.3.0 cases with quality.reference), untimed.
     if let Some(r) = shapes::reference(case, base)? {
         MeshFile::from_mesh(&r, None, None)
@@ -1284,6 +1334,11 @@ fn main() -> ExitCode {
     let mut results = Vec::new();
     let mut failed = false;
     for c in selected {
+        // A case may set its own warmup/repeat (long cloth cases); the
+        // command line still wins.
+        let per = |k: &str| c.get(k).and_then(Value::as_u64).map(|x| x as usize);
+        let warmup = args.warmup.or(per("warmup")).unwrap_or(warmup);
+        let repeat = args.repeat.or(per("repeat")).unwrap_or(repeat);
         let r = pool.install(|| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 run_case(

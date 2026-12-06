@@ -1,0 +1,246 @@
+//! `cloth_simulate`: an object simulated as cloth against static colliders
+//! (`meshforge::ops::cloth`).
+
+use super::types::*;
+use super::{has_normals, select, strip_normals, Saved, Session};
+use crate::ops::cloth::{
+    ClothCollider, ClothError, ClothOptions, ClothSim, MAX_FRAMES, MAX_SUBSTEPS,
+};
+use crate::MAX_COORDINATE;
+
+/// Most work one `cloth_simulate` call may do: free vertices x substeps x
+/// frames (about a minute on one core).
+pub const MAX_CLOTH_WORK: u64 = 1 << 32;
+/// Default frames (5 s at 24 fps).
+pub const DEF_CLOTH_FRAMES: u32 = 120;
+
+/// The arguments of a `cloth_simulate` command, in one place.
+pub(super) struct ClothArgs {
+    pub object: String,
+    pub colliders: Option<Vec<String>>,
+    pub pin: Option<Selector>,
+    pub frames: Option<u32>,
+    pub until_rest: Option<bool>,
+    pub material: Option<ClothMaterial>,
+    pub density: Option<f32>,
+    pub stretch: Option<f32>,
+    pub shear: Option<f32>,
+    pub bend: Option<f32>,
+    pub damping: Option<f32>,
+    pub thickness: Option<f32>,
+    pub friction: Option<f32>,
+    pub gravity: Option<[f32; 3]>,
+    pub fps: Option<f32>,
+    pub substeps: Option<u32>,
+}
+
+fn opt_err(e: ClothError) -> CommandError {
+    match e {
+        ClothError::BadOption(k, why) => {
+            let hint = match k {
+                "substeps" => format!("1..={MAX_SUBSTEPS}; 16 is usually enough"),
+                "density" => "mass per area in kg/m², e.g. 0.15 for cotton".into(),
+                "fps" => "frames per second, e.g. 24".into(),
+                _ => "a finite, non-negative number".into(),
+            };
+            CommandError::invalid_with(k, why, hint, "")
+        }
+        other => CommandError::invalid("object", other.to_string()),
+    }
+}
+
+impl Session {
+    /// Options from the arguments (preset, then overrides), checked.
+    fn cloth_options(a: &ClothArgs) -> Result<ClothOptions, CommandError> {
+        let mat = a.material.unwrap_or(ClothMaterial::Cotton);
+        let (density, stretch, shear, bend) = mat.params();
+        let mut o = ClothOptions::default();
+        o.density = a.density.unwrap_or(density);
+        o.stretch = a.stretch.unwrap_or(stretch);
+        o.shear = a.shear.unwrap_or(shear);
+        o.bend = a.bend.unwrap_or(bend);
+        if let Some(x) = a.damping {
+            o.damping = x;
+        }
+        if let Some(x) = a.thickness {
+            o.thickness = x;
+        }
+        if let Some(x) = a.friction {
+            o.friction = x;
+        }
+        if let Some(g) = a.gravity {
+            o.gravity = g;
+        }
+        if let Some(x) = a.fps {
+            o.fps = x;
+        }
+        if let Some(x) = a.substeps {
+            o.substeps = x;
+        }
+        if a.thickness.is_some_and(|t| t > MAX_COORDINATE) {
+            return Err(CommandError::invalid_with(
+                "thickness",
+                "is past the coordinate limit",
+                format!("0..={MAX_COORDINATE}"),
+                "",
+            ));
+        }
+        o.validate().map_err(opt_err)?;
+        Ok(o)
+    }
+
+    /// Fails with `budget_exceeded` when the call would do more than
+    /// [`MAX_CLOTH_WORK`] (before dispatch, like the other budget checks).
+    pub(super) fn check_cloth_work(&self, cmd: &Command) -> Result<(), CommandError> {
+        let Command::ClothSimulate {
+            object,
+            frames,
+            substeps,
+            ..
+        } = cmd
+        else {
+            return Ok(());
+        };
+        let verts = self
+            .object(object)
+            .map_or(0, |o| o.mesh.num_vertices() as u64);
+        let frames = frames.unwrap_or(DEF_CLOTH_FRAMES) as u64;
+        let substeps = substeps.unwrap_or(ClothOptions::default().substeps) as u64;
+        let work = verts.saturating_mul(frames).saturating_mul(substeps);
+        if work <= MAX_CLOTH_WORK {
+            return Ok(());
+        }
+        Err(CommandError::BudgetExceeded {
+            op: cmd.op_name().into(),
+            estimated_faces: work,
+            limit: MAX_CLOTH_WORK,
+            limit_kind: Some("cloth".into()),
+            field: Some("frames".into()),
+            hint: format!(
+                "{verts} vertices x {frames} frames x {substeps} substeps is too much work for one call; simulate fewer frames per call (the cloth keeps its shape between calls), lower substeps, or decimate the cloth"
+            ),
+        })
+    }
+
+    pub(super) fn cloth_simulate(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        a: ClothArgs,
+    ) -> Result<CommandResult, CommandError> {
+        let idx = self.require(&a.object)?;
+        let opts = Self::cloth_options(&a)?;
+        let frames = a.frames.unwrap_or(DEF_CLOTH_FRAMES);
+        if frames == 0 || frames > MAX_FRAMES {
+            return Err(CommandError::invalid_with(
+                "frames",
+                format!("must be in 1..={MAX_FRAMES}, got {frames}"),
+                format!("1..={MAX_FRAMES}"),
+                "24 frames is one second at the default fps",
+            ));
+        }
+        let until_rest = a.until_rest.unwrap_or(true);
+        let names = a.colliders.clone().unwrap_or_default();
+        let mut colliders = Vec::with_capacity(names.len());
+        for n in &names {
+            let ci = self.require(n)?;
+            if ci == idx {
+                return Err(CommandError::invalid_with(
+                    "colliders",
+                    format!("'{n}' is the cloth itself"),
+                    "other objects",
+                    "self-collision is not part of cloth_simulate yet; list only the bodies the cloth falls onto",
+                ));
+            }
+            let m = self.objects[ci].evaluated();
+            colliders.push(ClothCollider::new(&m).ok_or_else(|| {
+                CommandError::invalid_with(
+                    "colliders",
+                    format!("'{n}' has no faces"),
+                    "objects with faces",
+                    "",
+                )
+            })?);
+        }
+        let o = &self.objects[idx];
+        let pins: Vec<u32> = match &a.pin {
+            Some(s) => select::evaluate(&o.mesh, &o.name, &o.selection, s, SelectMode::Replace)?
+                .vertex_ids(&o.mesh),
+            None => Vec::new(),
+        };
+        let mut warnings = Vec::new();
+        if a.pin.is_some() && pins.is_empty() {
+            warnings.push(format!(
+                "cloth_simulate: pin matched nothing on '{}'; the whole cloth is free",
+                a.object
+            ));
+        }
+        if pins.is_empty() && colliders.is_empty() && opts.gravity != [0.0; 3] {
+            warnings.push(
+                "cloth_simulate: nothing holds the cloth (no colliders, no pins), so it only falls; add colliders or pin"
+                    .to_string(),
+            );
+        }
+        let mut sim = ClothSim::new(&o.mesh, &pins, &opts).map_err(|e| match e {
+            ClothError::NoFaces => CommandError::invalid_with(
+                "object",
+                format!("'{}' has no faces", a.object),
+                "an object with faces",
+                "cloth is a surface: build a grid or a garment first",
+            ),
+            e => opt_err(e),
+        })?;
+        let refs: Vec<&ClothCollider> = colliders.iter().collect();
+        sim.run(frames, until_rest, &refs)
+            .map_err(|e| CommandError::OpFailed {
+                op: op.into(),
+                reason: format!("{e}; nothing was changed"),
+            })?;
+        let rep = sim.report(&refs);
+        if has_normals(&self.objects[idx].mesh) {
+            self.save_object(tx, &a.object);
+        } else {
+            self.save_positions(tx, idx);
+        }
+        let mesh = &mut self.obj_mut(idx).mesh;
+        sim.write_back(mesh);
+        strip_normals(mesh);
+        if rep.rest_frame.is_none() && until_rest {
+            warnings.push(format!(
+                "cloth_simulate: still moving after {} frames (rms speed {:.3} m/s); run it again to continue, or raise frames or damping",
+                rep.frames, rep.rms_speed
+            ));
+        }
+        if rep.penetrations > 0 {
+            warnings.push(format!(
+                "cloth_simulate: {} cloth vertices ended inside a collider (deepest {:.4}); raise substeps or thickness",
+                rep.penetrations, rep.max_penetration
+            ));
+        }
+        if rep.max_strain > 0.25 {
+            warnings.push(format!(
+                "cloth_simulate: some edges stretched {:.0}%; raise substeps or stretch, or pin fewer vertices",
+                rep.max_strain * 100.0
+            ));
+        }
+        let mut res = self.base_result(op, idx);
+        res.moved_vertices = Some(sim.positions().len() - rep.pinned);
+        res.changed_objects = vec![a.object.clone()];
+        res.cloth = Some(ClothInfo {
+            material: a.material.unwrap_or(ClothMaterial::Cotton).as_str().into(),
+            frames: rep.frames,
+            seconds: rep.seconds,
+            at_rest: rep.rest_frame.is_some(),
+            rest_frame: rep.rest_frame,
+            rms_speed: rep.rms_speed,
+            max_strain: rep.max_strain,
+            p95_strain: rep.p95_strain,
+            pinned: rep.pinned,
+            penetrations: rep.penetrations,
+            max_penetration: rep.max_penetration,
+            colliders: names,
+        });
+        res.warnings = warnings;
+        Ok(res)
+    }
+}

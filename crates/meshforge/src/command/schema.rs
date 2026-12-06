@@ -1106,6 +1106,31 @@ pub const OPS: &[OpSpec] = &[
         ],
         example: r#"{"op":"pose","object":"arm","rotations":{"lower":[60,0,0]}}"#,
     },
+    OpSpec {
+        op: "cloth_simulate",
+        summary: "Simulates object as cloth (XPBD: stretch, shear and bending in physical units) falling under gravity onto static colliders, with pin vertices held in place, for frames frames or until it comes to rest, and keeps the settled shape (vertices move, topology stays; undo restores). Deterministic. Units: metres, kg, seconds; Y is up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, pinned, penetrations, max_penetration, colliders}. Self-collision is not handled yet.",
+        fields: &[
+            Field::req("object", "string", "The cloth: a sheet (create_primitive grid) or a garment; quads or triangles."),
+            Field::opt("colliders", "string[]", "Objects the cloth collides with (static; closed meshes or surfaces facing the cloth); their evaluated meshes are used."),
+            Field::opt("pin", "selector", "Vertices held in place (faces pick their vertices), e.g. {\"tag\":\"top\"} or {\"vertices\":[0,40]}; default none."),
+            Field::opt("frames", "int", "Frames to simulate; with until_rest the most.").def("120").range(1.0, 100000.0),
+            Field::opt("until_rest", "bool", "Stop once the cloth is at rest (rms speed below 0.01 m/s for 3 frames).").def("true"),
+            Field::opt("material", "string", "Fabric preset for density and stiffness; the fields below override it.")
+                .def("\"cotton\"")
+                .enums(&["cotton", "silk", "denim", "leather", "jersey"]),
+            Field::opt("density", "number", "Mass per area (kg/m²); cotton 0.15.").at_least(0.0),
+            Field::opt("stretch", "number", "Stretch stiffness (N/m); cotton 5000.").at_least(0.0),
+            Field::opt("shear", "number", "Shear stiffness of quad diagonals (N/m); cotton 500.").at_least(0.0),
+            Field::opt("bend", "number", "Bending stiffness (N·m); cotton 1e-5, denim 1e-4.").at_least(0.0),
+            Field::opt("damping", "number", "Velocity damping (1/s).").def("1").at_least(0.0),
+            Field::opt("thickness", "number", "Distance kept from colliders.").def("0.005").at_least(0.0),
+            Field::opt("friction", "number", "Friction coefficient against colliders.").def("0.5").at_least(0.0),
+            Field::opt("gravity", "number[3]", "Gravity (m/s²).").def("[0,-9.81,0]"),
+            Field::opt("fps", "number", "Frames per second.").def("24"),
+            Field::opt("substeps", "int", "Solver substeps per frame (more: stiffer and slower).").def("16").range(1.0, 256.0),
+        ],
+        example: r#"{"op":"cloth_simulate","object":"cloth","colliders":["table"],"material":"cotton","frames":96}"#,
+    },
 ];
 
 /// One key of the `select` selector.

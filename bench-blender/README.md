@@ -161,6 +161,7 @@ These definitions are exact. meshforge-bench must build the same vertex order an
 - **`stl_file`** `{mesh: {generator, params}}`: the inner generator's mesh, each face fan-triangulated from its first corner; `stl_import` writes it as one binary STL (80-byte header `meshforge-bench stl input` padded with spaces, zero facet normals, attribute 0) with each side's own code, and both record the file's sha256.
 - **`obj_file`** `{path}`: a mesh file in the repository, path relative to the repository root (the parent of `bench-blender/`): `v` lines are the vertices in order, `f` lines the polygons with their corners in order (only the vertex index of `v/vt/vn` is used; negative indices count back from the last vertex). Nothing else in the file is read.
 - **`cylinder`** `{segments s, radius r, height h, center}` (part of the above): along z; bottom ring vertex `j` at `center + (r cos φ, r sin φ, -h/2)`, `φ = 2πj/s`, then the top ring at `+h/2`; faces: s side quads `[b_j, b_j+1, t_j+1, t_j]`, the bottom cap `[b_s-1, ..., b_0]`, the top cap `[t_0, ..., t_s-1]`.
+- **`disc`** `{rings R, segments s, radius, center}` (cloth cases): in the plane z = center.z, facing +z. Vertex 0 at the centre; ring `k = 1..R` holds `s` vertices `1 + (k-1)*s + j` at radius `radius*k/R`, angle `φ = 2πj/s`. Faces: `s` centre triangles `[0, ring1[j], ring1[j+1]]`, then for `k = 1..R-1` the quads `[ring_k[j], ring_k+1[j], ring_k+1[j+1], ring_k[j+1]]` (j+1 wraps). V = 1 + Rs, E = 2Rs, F = Rs.
 
 `blender_bench.py` (functions `gen_*`) is the reference implementation.
 
@@ -236,6 +237,23 @@ Blender 5.0.1 (official tarball, sha256 8019580e...0b09 checked), `-t 16` / `--t
 | stl_import | **match** | identical faces and vertex order | H 1.9e-6 % both | same input file (sha256 c1da9634...) |
 
 Not covered yet: `screw_thread` (`helix::screw_thread`). Blender has no like-for-like op: the usual way is a Screw modifier on one thread tooth, which leaves unwelded seams between turns, so a fair case needs a merge step and a definition of the tooth that both sides share. Follow-up.
+
+## Cloth (parity wave): hanging, sphere drape, Cusick, table cloth
+
+`op: "cloth"`: the case input is the cloth, `op_params.colliders` lists static collider meshes (inputs in the same form as `input`), `op_params.pins` the pinned vertex ids. Everything is Z-up with gravity `[0, 0, -9.81]` on both sides (Blender: `scene.gravity`).
+
+**Matched (the physical setup):** the meshes, mass per area `density` (Blender's per-vertex `mass` = density x area / vertex count), gravity, `fps` 24 with speed multiplier 1, `frames` simulated frames, collision distance `thickness` (Blender: the cloth's `collision_settings.distance_min`; the colliders' outer thickness at its minimum, 0.001), and the pins (Blender: a vertex group `pin` with weight 1 as the pin group). **Not matched (each solver's own knobs):** Blender keeps its default stiffness and damping and uses `op_params.blender` (`quality` steps per frame, `collision_quality`); meshforge uses its cotton preset and `op_params.meshforge` (`substeps`). Per the parity rules, Blender's steps should be the lowest that pass the quality gate; the first rows use Blender's defaults (5 / 2) until that sweep is run.
+
+**Timed:** meshforge: building the colliders and the simulation, then every frame. Blender: frames 2 .. frames+1 (`scene.frame_set`), after frame 1 (the rest state) was evaluated untimed in `prepare`. Both read every frame's positions inside the timed loop (to measure speed); this costs well under 1 % of a frame. Speed is the case's total (equivalently `extra.ms_per_sim_s` x simulated seconds). `extra` also holds `frame_ms`, the RMS speed of the free vertices per frame (`rms_speed`, from frame-to-frame positions, the same rule on both sides), `rest_frame` (first of 3 frames in a row under `rest_speed`, 0.01 m/s) and `ms_to_rest`. These cases run `warmup` 1 and `repeat` 3 (a case may set its own; the command line still wins).
+
+**Quality** (`bench-quality`, `src/cloth_quality.rs`): each side on its own: stable (finite), pins exact, penetrations (cloth vertices behind a collider by signed distance), self-intersecting triangle pairs, edge strain against the input (max, p95, mean), and for `cloth_cusick_10k` the drape coefficient `DC = (A_shadow - A_pedestal) / (A_sample - A_pedestal)` (shadow rasterised at 0.5 mm) and node count. With `quality.converged` each side also writes a run at 4x its own steps (`<case>.reference.mfbq`): its result against that measures convergence. Verdict **no worse** when ours is stable, pins exact, and has no more penetrations or self-intersections and no higher p95 strain (or under 1 %) than Blender's; otherwise **worse** with reasons. The two drapes' shapes are compared (Hausdorff / mean) but not judged.
+
+| case | cloth | colliders | frames |
+|---|---|---|---|
+| `cloth_hang_2pin_10k` | `grid` n=100, 1 m, z = 1, corners 0 and 100 pinned | none | 48 (2 s) |
+| `cloth_drape_sphere_40k` | `grid` n=200, 2 m, z = 0.6 | `uv_sphere` 64 x 32, r = 0.5 | 72 (3 s) |
+| `cloth_cusick_10k` | `disc` 50 rings x 200, r = 0.15 (30 cm specimen), z = 0.006 | pedestal `cylinder` r = 0.09 (18 cm), top at z = 0 | 72 (3 s) |
+| `cloth_tablecloth_20k` | `grid` n=140, 1.6 m, z = 0.81 | table `cylinder` r = 0.5, h = 0.8, top at z = 0.8 | 72 (3 s) |
 
 ## Quality check (`bench-quality`, every case)
 

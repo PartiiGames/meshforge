@@ -105,6 +105,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "cloth"
+path = "fuzz_targets/cloth.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "fit"
 path = "fuzz_targets/fit.rs"
 test = false

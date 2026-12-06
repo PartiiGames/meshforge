@@ -253,6 +253,8 @@ const API = `declare module "meshforge" {
     skin?: { skeleton: string; objects: number; vertices: number; weighted: number; unweighted: number; max_influences: number; joints: number; joints_used: number; detail?: { dominant: { joint: string; vertices: number }[]; objects: { name: string; vertices: number; matched?: number; inpainted?: number }[]; fallback_used: boolean } };
     /** shrinkwrap: what moved (flipped: faces turned over; missed: project-mode vertices whose normal line missed). */
     fit?: { target: string; moved: number; max_displacement: number; flipped: number; flipped_faces?: number[]; missed?: number; degenerate?: number; self_intersections?: number };
+    /** cloth_simulate: how the simulation went (strain: stretch past rest length, 0.01 = 1 %; penetrations: cloth vertices left inside a collider). */
+    cloth?: { material: string; frames: number; seconds: number; at_rest: boolean; rest_frame?: number; rms_speed: number; max_strain: number; p95_strain: number; pinned: number; penetrations: number; max_penetration?: number; colliders?: string[] };
     /** snap_to_surface: where the anchor landed, the surface normal there, the move and the turn. */
     snap?: { target: string; point: Vec3; normal: Vec3; translate: Vec3; rotation_deg: number };
     /** check_poke_through: garment vertices inside the body (deepest samples) and crossing triangle pairs. */

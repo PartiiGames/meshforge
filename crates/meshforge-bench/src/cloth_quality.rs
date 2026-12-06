@@ -1,0 +1,387 @@
+//! Quality of the `cloth` cases (bench-quality): each tool's final cloth
+//! judged on its own, then the two side by side.
+//!
+//! Per side: stable (every position finite), pins exact (pinned vertices
+//! where they started), penetrations (cloth vertices behind a collider's
+//! surface by signed distance: count and deepest), self-intersecting
+//! triangle pairs (`ops::self_intersections`), edge strain against the
+//! input's rest lengths (max, p95, mean of |l/l0 - 1|), and for the Cusick
+//! case the drape coefficient and node count. With `quality.converged`
+//! each tool also dumped a run at 4x its own steps (`<case>.reference.mfbq`
+//! in its folder): its result against that (Hausdorff and mean distance,
+//! drape coefficient) says how converged it is.
+//!
+//! Verdict: "no worse" when ours is stable, pins exact, has no more
+//! penetrations or self-intersections than Blender's, and its p95 strain is
+//! no worse than Blender's (or under 1 %); otherwise "worse", with the
+//! reasons. The shapes of the two drapes are reported (Hausdorff / mean in %
+//! of Blender's bounding-box diagonal) but not judged: two solvers with
+//! different stiffness models settle into different folds.
+
+use meshforge::ops::decimate::quality::{compare, QualityOptions};
+use meshforge::ops::fit::FitTarget;
+use meshforge::ops::self_intersections;
+use meshforge::{Mesh, Point3};
+use meshforge_bench::meshfile::MeshFile;
+use serde_json::{json, Value};
+use std::path::Path;
+
+fn mesh_of(f: &MeshFile) -> Result<Mesh, String> {
+    f.to_mesh(&f.pos)
+}
+
+/// Drape coefficient and node count of a Cusick test (ISO 9073-9): the
+/// cloth's shadow on the xy plane, rasterised at 0.5 mm.
+pub fn cusick(pos: &[Point3], f: &MeshFile, sample_r: f64, pedestal_r: f64) -> (f64, usize, f64) {
+    let px = 0.0005f64;
+    let half = (sample_r * 1.1 / px).ceil() as i64;
+    let n = (2 * half + 1) as usize;
+    let mut cov = vec![false; n * n];
+    let to = |x: f64| x / px + half as f64;
+    for face in f.faces() {
+        for k in 1..face.len() - 1 {
+            let t = [face[0], face[k], face[k + 1]].map(|i| {
+                let p = pos[i as usize];
+                (to(p[0] as f64), to(p[1] as f64))
+            });
+            let (x0, x1) = (
+                t.iter()
+                    .map(|p| p.0)
+                    .fold(f64::INFINITY, f64::min)
+                    .floor()
+                    .max(0.0) as usize,
+                t.iter()
+                    .map(|p| p.0)
+                    .fold(f64::NEG_INFINITY, f64::max)
+                    .ceil()
+                    .min((n - 1) as f64) as usize,
+            );
+            let (y0, y1) = (
+                t.iter()
+                    .map(|p| p.1)
+                    .fold(f64::INFINITY, f64::min)
+                    .floor()
+                    .max(0.0) as usize,
+                t.iter()
+                    .map(|p| p.1)
+                    .fold(f64::NEG_INFINITY, f64::max)
+                    .ceil()
+                    .min((n - 1) as f64) as usize,
+            );
+            let e = |a: (f64, f64), b: (f64, f64), x: f64, y: f64| {
+                (b.0 - a.0) * (y - a.1) - (b.1 - a.1) * (x - a.0)
+            };
+            let area = e(t[0], t[1], t[2].0, t[2].1);
+            if area == 0.0 {
+                continue;
+            }
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let (cx, cy) = (x as f64 + 0.5, y as f64 + 0.5);
+                    let w = [
+                        e(t[1], t[2], cx, cy),
+                        e(t[2], t[0], cx, cy),
+                        e(t[0], t[1], cx, cy),
+                    ];
+                    if w.iter().all(|&v| v * area >= 0.0) {
+                        cov[y * n + x] = true;
+                    }
+                }
+            }
+        }
+    }
+    let shadow = cov.iter().filter(|&&c| c).count() as f64 * px * px;
+    let pi = std::f64::consts::PI;
+    let (a_s, a_p) = (pi * sample_r * sample_r, pi * pedestal_r * pedestal_r);
+    let dc = (shadow - a_p) / (a_s - a_p);
+    // Outline radius every degree; nodes = local maxima of the smoothed
+    // outline that stand at least 3 mm above the lowest point within 20°.
+    let rays: Vec<f64> = (0..360)
+        .map(|d| {
+            let a = (d as f64).to_radians();
+            let mut last = 0.0;
+            let mut r = 0.0;
+            while r < sample_r * 1.1 {
+                let x = to(r * a.cos()) as i64;
+                let y = to(r * a.sin()) as i64;
+                if x >= 0
+                    && y >= 0
+                    && (x as usize) < n
+                    && (y as usize) < n
+                    && cov[y as usize * n + x as usize]
+                {
+                    last = r;
+                }
+                r += px * 0.5;
+            }
+            last
+        })
+        .collect();
+    let sm: Vec<f64> = (0..360)
+        .map(|i| (0..5).map(|k| rays[(i + 358 + k) % 360]).sum::<f64>() / 5.0)
+        .collect();
+    let mut nodes = 0;
+    for i in 0..360 {
+        let win = |w: usize| (1..=w).flat_map(move |k| [(i + k) % 360, (i + 360 - k) % 360]);
+        let is_max = win(10).all(|j| sm[i] > sm[j] || (sm[i] == sm[j] && i < j));
+        let low = win(20).map(|j| sm[j]).fold(f64::INFINITY, f64::min);
+        if is_max && sm[i] - low >= 0.003 {
+            nodes += 1;
+        }
+    }
+    (dc, nodes, shadow)
+}
+
+struct Side {
+    json: Value,
+    stable: bool,
+    pins_moved: usize,
+    penetrations: usize,
+    self_x: usize,
+    p95: f64,
+    dc: Option<f64>,
+}
+
+fn side(
+    f: &MeshFile,
+    input: &MeshFile,
+    colliders: &[FitTarget],
+    pins: &[u32],
+    case: &Value,
+    reference: Option<&MeshFile>,
+    samples: usize,
+) -> Result<Side, String> {
+    let stable = f.pos.iter().flatten().all(|c| c.is_finite());
+    if f.pos.len() != input.pos.len() || f.sizes != input.sizes || f.corners != input.corners {
+        return Err("result topology differs from the input".into());
+    }
+    let pins_moved = pins
+        .iter()
+        .filter(|&&p| f.pos.get(p as usize) != input.pos.get(p as usize))
+        .count();
+    let mut pen = 0usize;
+    let mut depth = 0f64;
+    if stable {
+        for p in &f.pos {
+            let mut d = 0f64;
+            for c in colliders {
+                if let Some((s, _)) = c.signed_distance(*p) {
+                    if s < 0.0 {
+                        d = d.max(-s as f64);
+                    }
+                }
+            }
+            if d > 0.0 {
+                pen += 1;
+                depth = depth.max(d);
+            }
+        }
+    }
+    let m = mesh_of(f)?;
+    let si = self_intersections(&m, usize::MAX);
+    // Strain on the input's polygon edges.
+    let mut edges: Vec<(u32, u32)> = f
+        .faces()
+        .flat_map(|fc| {
+            (0..fc.len()).map(move |k| {
+                let (a, b) = (fc[k], fc[(k + 1) % fc.len()]);
+                (a.min(b), a.max(b))
+            })
+        })
+        .collect();
+    edges.sort_unstable();
+    edges.dedup();
+    let len = |p: &[Point3], a: u32, b: u32| {
+        let (x, y) = (p[a as usize], p[b as usize]);
+        (0..3)
+            .map(|k| ((x[k] - y[k]) as f64).powi(2))
+            .sum::<f64>()
+            .sqrt()
+    };
+    let mut strain: Vec<f64> = edges
+        .iter()
+        .filter_map(|&(a, b)| {
+            let l0 = len(&input.pos, a, b);
+            (l0 > 0.0).then(|| (len(&f.pos, a, b) / l0 - 1.0).abs())
+        })
+        .collect();
+    strain.sort_unstable_by(f64::total_cmp);
+    let pct = |q: f64| {
+        strain
+            .get(((strain.len().max(1) - 1) as f64 * q).round() as usize)
+            .copied()
+            .unwrap_or(0.0)
+    };
+    let p95 = pct(0.95);
+    let mean = strain.iter().sum::<f64>() / strain.len().max(1) as f64;
+    let mut json = json!({
+        "stable": stable,
+        "pins_moved": pins_moved,
+        "penetrations": pen,
+        "max_penetration": depth,
+        "self_intersections": si.count,
+        "strain": { "max": strain.last().copied().unwrap_or(0.0), "p95": p95, "mean": mean },
+    });
+    let mut dc = None;
+    if let Some(c) = case["quality"].get("cusick") {
+        let (sr, pr) = (
+            c["sample_radius"].as_f64().unwrap_or(0.15),
+            c["pedestal_radius"].as_f64().unwrap_or(0.09),
+        );
+        let (d, nodes, shadow) = cusick(&f.pos, f, sr, pr);
+        dc = Some(d);
+        json["cusick"] = json!({ "drape_coefficient": d, "nodes": nodes, "shadow_m2": shadow });
+        if let Some(r) = reference {
+            let (dr, nr, _) = cusick(&r.pos, r, sr, pr);
+            json["cusick"]["reference"] = json!({ "drape_coefficient": dr, "nodes": nr });
+        }
+    }
+    if let Some(r) = reference {
+        let q = compare(
+            &mesh_of(r)?,
+            &m,
+            &QualityOptions {
+                samples,
+                ..Default::default()
+            },
+        );
+        json["vs_own_converged"] = json!({
+            "hausdorff_pct": q.hausdorff as f64 * 100.0,
+            "mean_pct": q.mean as f64 * 100.0,
+        });
+    }
+    Ok(Side {
+        json,
+        stable,
+        pins_moved,
+        penetrations: pen,
+        self_x: si.count,
+        p95,
+        dc,
+    })
+}
+
+/// The cloth case: (metrics, summary, verdict, notes).
+pub fn cloth_case(
+    case: &Value,
+    dir: &Path,
+    input: &MeshFile,
+    b: &MeshFile,
+    m: &MeshFile,
+    samples: usize,
+) -> Result<(Value, String, String, Vec<String>), String> {
+    let name = case["name"].as_str().unwrap_or("?");
+    let mdir = dir.join("meshes/meshforge");
+    let bdir = dir.join("meshes/blender");
+    let mut colliders = Vec::new();
+    for k in 0.. {
+        let p = mdir.join(format!("{name}.collider{k}.mfbq"));
+        if !p.exists() {
+            break;
+        }
+        let f = MeshFile::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        colliders.push(FitTarget::new(&mesh_of(&f)?).ok_or("collider has no faces")?);
+    }
+    let want = case["op_params"]["colliders"]
+        .as_array()
+        .map_or(0, |a| a.len());
+    if colliders.len() != want {
+        return Err(format!(
+            "{want} colliders in the case, {} dumped",
+            colliders.len()
+        ));
+    }
+    let pins: Vec<u32> = case["op_params"]["pins"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_u64().map(|x| x as u32))
+                .collect()
+        })
+        .unwrap_or_default();
+    let read_ref = |d: &Path| -> Result<Option<MeshFile>, String> {
+        let p = d.join(format!("{name}.reference.mfbq"));
+        if p.exists() {
+            MeshFile::read(&p)
+                .map(Some)
+                .map_err(|e| format!("{}: {e}", p.display()))
+        } else {
+            Ok(None)
+        }
+    };
+    let (rb, rm) = (read_ref(&bdir)?, read_ref(&mdir)?);
+    let sb = side(b, input, &colliders, &pins, case, rb.as_ref(), samples)?;
+    let sm = side(m, input, &colliders, &pins, case, rm.as_ref(), samples)?;
+    let shape = compare(
+        &mesh_of(b)?,
+        &mesh_of(m)?,
+        &QualityOptions {
+            samples,
+            ..Default::default()
+        },
+    );
+    let mut notes = Vec::new();
+    let mut worse = Vec::new();
+    if !sm.stable {
+        worse.push("ours is not stable".to_string());
+    }
+    if sm.pins_moved > 0 {
+        worse.push(format!("{} of our pins moved", sm.pins_moved));
+    }
+    if sm.penetrations > sb.penetrations {
+        worse.push(format!(
+            "penetrations {} vs Blender's {}",
+            sm.penetrations, sb.penetrations
+        ));
+    }
+    if sm.self_x > sb.self_x {
+        worse.push(format!(
+            "self-intersecting pairs {} vs Blender's {}",
+            sm.self_x, sb.self_x
+        ));
+    }
+    if sm.p95 > sb.p95.max(0.01) {
+        worse.push(format!(
+            "p95 strain {:.2}% vs Blender's {:.2}%",
+            sm.p95 * 100.0,
+            sb.p95 * 100.0
+        ));
+    }
+    if sb.pins_moved > 0 {
+        notes.push(format!("{} of Blender's pins moved", sb.pins_moved));
+    }
+    notes.push(
+        "different solvers: each judged on its own (penetrations, self-intersections, strain, pins); the shapes are compared but not judged"
+            .into(),
+    );
+    let verdict = if worse.is_empty() {
+        "no worse"
+    } else {
+        "worse"
+    };
+    notes.extend(worse);
+    let dc = match (sm.dc, sb.dc) {
+        (Some(a), Some(b)) => format!(" · DC {a:.3} / {b:.3}"),
+        _ => String::new(),
+    };
+    let summary = format!(
+        "pen {} / {} · self-x {} / {} · p95 strain {:.2}% / {:.2}%{dc} · shape vs Blender H {:.2}% mean {:.2}% (ours / Blender)",
+        sm.penetrations,
+        sb.penetrations,
+        sm.self_x,
+        sb.self_x,
+        sm.p95 * 100.0,
+        sb.p95 * 100.0,
+        shape.hausdorff * 100.0,
+        shape.mean * 100.0,
+    );
+    let metrics = json!({
+        "meshforge": sm.json,
+        "blender": sb.json,
+        "shape_vs_blender": {
+            "hausdorff_pct": shape.hausdorff as f64 * 100.0,
+            "mean_pct": shape.mean as f64 * 100.0,
+        },
+    });
+    Ok((metrics, summary, verdict.to_string(), notes))
+}

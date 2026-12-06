@@ -1,0 +1,229 @@
+use super::*;
+use crate::Mesh;
+
+/// Horizontal `size` x `size` sheet at height `y`, `n` x `n` quads, rows
+/// along +Z, normals up (+Y).
+fn sheet(n: u32, size: f32, y: f32) -> Mesh {
+    let w = n + 1;
+    let mut p = Vec::new();
+    for j in 0..=n {
+        for i in 0..=n {
+            p.push([
+                -0.5 * size + size * i as f32 / n as f32,
+                y,
+                -0.5 * size + size * j as f32 / n as f32,
+            ]);
+        }
+    }
+    let mut f = Vec::new();
+    for j in 0..n {
+        for i in 0..n {
+            let a = j * w + i;
+            f.push([a, a + w, a + w + 1, a + 1]);
+        }
+    }
+    Mesh::from_polygons(&p, &f).unwrap()
+}
+
+fn hash(p: &[Point3]) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    for q in p {
+        for c in q {
+            h ^= c.to_bits() as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    }
+    h
+}
+
+#[test]
+fn dihedral_gradient_matches_finite_differences() {
+    let mut x: Vec<Point3> = vec![
+        [0.1, 0.3, -0.7],
+        [0.9, -0.2, 0.4],
+        [-0.3, 0.05, 0.1],
+        [0.6, 0.4, 0.2],
+    ];
+    let v = [0, 1, 2, 3];
+    let (_, g) = dihedral(&x, v).unwrap();
+    for k in 0..4 {
+        for c in 0..3 {
+            let eps = 1e-3f32;
+            let o = x[k][c];
+            x[k][c] = o + eps;
+            let (tp, _) = dihedral(&x, v).unwrap();
+            x[k][c] = o - eps;
+            let (tm, _) = dihedral(&x, v).unwrap();
+            x[k][c] = o;
+            let fd = (tp - tm) / (2.0 * eps);
+            assert!(
+                (fd - g[k][c]).abs() < 2e-3 * (1.0 + fd.abs()),
+                "vertex {k} axis {c}: fd {fd} analytic {}",
+                g[k][c]
+            );
+        }
+    }
+}
+
+#[test]
+fn hanging_sheet_keeps_pins_and_barely_stretches() {
+    let m = sheet(24, 1.0, 1.0);
+    let n = 25u32;
+    let pins = [0, n - 1];
+    let mut sim = ClothSim::new(&m, &pins, &ClothOptions::default()).unwrap();
+    sim.run(48, false, &[]).unwrap();
+    let r = sim.report(&[]);
+    assert_eq!(r.pins_moved, 0);
+    assert_eq!(r.pinned, 2);
+    assert!(r.max_strain < 0.10, "max strain {}", r.max_strain);
+    assert!(r.p95_strain < 0.03, "p95 strain {}", r.p95_strain);
+    // It fell: the free far edge hangs well below the pins.
+    let low = sim
+        .positions()
+        .iter()
+        .map(|p| p[1])
+        .fold(f32::INFINITY, f32::min);
+    assert!(low < 0.3, "lowest point {low}");
+}
+
+#[test]
+fn same_result_every_run() {
+    let m = sheet(16, 1.0, 1.0);
+    let a = {
+        let mut s = ClothSim::new(&m, &[0, 16], &ClothOptions::default()).unwrap();
+        s.run(20, false, &[]).unwrap();
+        hash(s.positions())
+    };
+    let b = {
+        let mut s = ClothSim::new(&m, &[0, 16], &ClothOptions::default()).unwrap();
+        s.run(20, false, &[]).unwrap();
+        hash(s.positions())
+    };
+    assert_eq!(a, b);
+}
+
+#[test]
+fn sheet_drapes_over_sphere_without_passing_through() {
+    let ball = Mesh::uv_sphere(0.3, 48, 24);
+    let col = ClothCollider::new(&ball).unwrap();
+    assert!(col.is_closed());
+    let m = sheet(40, 1.2, 0.4);
+    let opts = ClothOptions::default();
+    let mut sim = ClothSim::new(&m, &[], &opts).unwrap();
+    sim.run(72, false, &[&col]).unwrap();
+    let r = sim.report(&[&col]);
+    assert_eq!(r.penetrations, 0, "max depth {}", r.max_penetration);
+    // The centre rests on top of the ball, the corners hang below its equator.
+    let c = sim.positions()[(20 * 41 + 20) as usize];
+    assert!((c[1] - 0.3).abs() < 0.03, "centre at {c:?}");
+    let corner = sim.positions()[0];
+    assert!(corner[1] < 0.0, "corner at {corner:?}");
+    assert!(r.max_strain < 0.2, "max strain {}", r.max_strain);
+}
+
+#[test]
+fn free_fall_without_constraints_violations() {
+    // No gravity, no motion: a flat sheet stays exactly where it is.
+    let m = sheet(8, 1.0, 0.0);
+    let opts = ClothOptions {
+        gravity: [0.0; 3],
+        ..Default::default()
+    };
+    let mut sim = ClothSim::new(&m, &[], &opts).unwrap();
+    sim.run(10, false, &[]).unwrap();
+    for (a, b) in sim.positions().iter().zip(m.positions()) {
+        assert_eq!(a, b);
+    }
+    assert_eq!(sim.rest_frame(), Some(1));
+}
+
+#[test]
+fn comes_to_rest_and_stops_early() {
+    let ball = Mesh::uv_sphere(0.3, 32, 16);
+    let col = ClothCollider::new(&ball).unwrap();
+    let m = sheet(20, 1.0, 0.35);
+    let mut sim = ClothSim::new(&m, &[], &ClothOptions::default()).unwrap();
+    let ran = sim.run(2000, true, &[&col]).unwrap();
+    assert!(ran < 2000, "never came to rest");
+    assert!(sim.rest_frame().is_some());
+}
+
+#[test]
+fn rejects_bad_options_and_pins() {
+    let m = sheet(2, 1.0, 0.0);
+    let bad = ClothOptions {
+        substeps: 0,
+        ..Default::default()
+    };
+    assert!(matches!(
+        ClothSim::new(&m, &[], &bad),
+        Err(ClothError::BadOption("substeps", _))
+    ));
+    let bad = ClothOptions {
+        density: f32::NAN,
+        ..Default::default()
+    };
+    assert!(ClothSim::new(&m, &[], &bad).is_err());
+    assert_eq!(
+        ClothSim::new(&m, &[99], &ClothOptions::default()).err(),
+        Some(ClothError::BadPin(99))
+    );
+    assert_eq!(
+        ClothSim::new(&Mesh::new(), &[], &ClothOptions::default()).err(),
+        Some(ClothError::NoFaces)
+    );
+}
+
+#[test]
+fn resolution_barely_changes_the_drape() {
+    // Physical stiffness: a coarse and a fine sheet hang to nearly the same
+    // depth (the far corners, pinned at the near ones).
+    let depth = |n: u32| {
+        let m = sheet(n, 1.0, 1.0);
+        let mut s = ClothSim::new(&m, &[0, n], &ClothOptions::default()).unwrap();
+        s.run(72, false, &[]).unwrap();
+        s.positions()
+            .iter()
+            .map(|p| p[1])
+            .fold(f32::INFINITY, f32::min)
+    };
+    let (a, b) = (depth(16), depth(32));
+    assert!((a - b).abs() < 0.05, "coarse {a} fine {b}");
+}
+
+#[test]
+fn flat_hinges_use_isometric_bending_with_the_dihedral_scale() {
+    // Two triangles in a plane share edge 2-3; fold one by a small angle.
+    let p = vec![
+        [0.3f32, 0.0, 0.9],
+        [0.6, 0.0, -0.8],
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.1],
+    ];
+    let m = Mesh::from_polygons(&p, &[[2u32, 0, 3], [3, 1, 2]]).unwrap();
+    let sim = ClothSim::new(&m, &[], &ClothOptions::default()).unwrap();
+    assert_eq!(sim.iso.items.len(), 1);
+    assert_eq!(sim.bend.items.len(), 0);
+    let k = sim.iso.items[0];
+    let at = |x: &[Point3]| {
+        let mut v = [0.0f32; 3];
+        for m in 0..4 {
+            v = add(v, scale(x[k.v[m] as usize], k.c[m]));
+        }
+        length(v)
+    };
+    assert!(at(&p) < 1e-6);
+    // Rotate vertex 1 about the edge by 0.02 rad: |K| = |e| θ.
+    let (e0, e1) = (p[2], p[3]);
+    let ax = scale(sub(e1, e0), 1.0 / length(sub(e1, e0)));
+    let t = 0.02f32;
+    let v = sub(p[1], e0);
+    let r = add(
+        add(scale(v, t.cos()), scale(cross(ax, v), t.sin())),
+        scale(ax, dot(ax, v) * (1.0 - t.cos())),
+    );
+    let mut q = p.clone();
+    q[1] = add(e0, r);
+    let want = length(sub(e1, e0)) * t;
+    assert!((at(&q) - want).abs() < 0.01 * want, "{} vs {want}", at(&q));
+}

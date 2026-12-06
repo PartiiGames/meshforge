@@ -28,7 +28,8 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Hair | Grooming: comb, cut, clump, frizz, curl, length | planned |
 | Hair | Cards from strands; fur on any mesh; glTF export | planned |
 | Cloth | Garment fitting, poke-through removal | experimental |
-| Cloth | Cloth simulation: drape, pinning, collision with a body, self-collision | planned |
+| Cloth | Cloth simulation: drape, pinning, collision with static meshes (`cloth_simulate`, XPBD; hanging, sphere, Cusick and table-cloth rows on the board) | partial |
+| Cloth | Self-collision, garment drape on a character, animated colliders | planned |
 
 ## Everything else
 

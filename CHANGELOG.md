@@ -50,6 +50,20 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Added
 
+- **Cloth simulation** (`cloth_simulate`; `meshforge::ops::cloth`): a mesh
+  simulated as cloth with extended position-based dynamics (small substeps):
+  stretch, shear and bending in physical units (N/m, N·m) with fabric
+  presets (`cotton`, `silk`, `denim`, `leather`, `jersey`), gravity,
+  damping, pins (any selector) with long-range attachments, and collision
+  with static meshes (BVH, pseudo-normal signed distance, friction). Runs a
+  number of frames or until the cloth comes to rest; the same result on any
+  thread count, native or wasm. Bounded per call (vertices x frames x
+  substeps, `budget_exceeded` with `limit_kind` `cloth`). Self-collision is
+  not handled yet. New bench rows against Blender 5.0.1's cloth modifier:
+  `cloth_hang_2pin_10k`, `cloth_drape_sphere_40k`, `cloth_cusick_10k`
+  (ISO 9073-9 drape coefficient and nodes), `cloth_tablecloth_20k`, judged
+  per side on penetrations, self-intersections, edge strain and pins.
+
 - `io::stl::export_stl_to(meshes, z_up, writer)` streams a binary STL to any
   `Write` (the CLI writes `.stl` this way); `stl_triangles` /
   `stl_triangles_checked` count the records first; `import_stl_owned(Vec<u8>)`
