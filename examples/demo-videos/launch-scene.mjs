@@ -63,11 +63,13 @@ export const courtyardSteps = [
   {
     caption: 'workshop: a box, loop cut, window band',
     cmds: [
-      { op: 'create_primitive', kind: 'cube', name: 'workshop', size: [4.4, 2.8, 3.0], center: [-0.6, 1.48, -5.0] },
+      { op: 'create_primitive', kind: 'cube', name: 'workshop', size: [4.4, 2.8, 3.0], center: [-0.6, 1.4, -5.8] },
       mat('workshop', 'wall', [0.8, 0.74, 0.64], 0.9),
+      // Fully on the lawn, clear of the paving's edge, resting on it.
+      { op: 'place', object: 'workshop', on: 'lawn' },
       { op: 'loop_cut', object: 'workshop', select: { edges: 'vertical' }, cuts: 2 },
       { op: 'select', object: 'workshop', select: { tag: 'front' } },
-      { op: 'select', object: 'workshop', select: { in_box: { min: [-5, 2.0, -9], max: [5, 2.6, 9] } }, mode: 'intersect' },
+      { op: 'select', object: 'workshop', select: { in_box: { min: [-5, 1.92, -9], max: [5, 2.52, 9] } }, mode: 'intersect' },
       { op: 'inset', object: 'workshop', thickness: 0.12, depth: -0.06, individual: true },
       mat('workshop', 'glass', [0.12, 0.2, 0.28], 0.15, { target: 'selection' }),
     ],
@@ -75,7 +77,7 @@ export const courtyardSteps = [
   {
     caption: 'a door: boolean difference',
     cmds: [
-      { op: 'create_primitive', kind: 'cube', name: 'door', size: [1.5, 1.7, 0.5], center: [-0.6, 0.93, -3.5] },
+      { op: 'create_primitive', kind: 'cube', name: 'door', size: [1.5, 1.7, 0.5], center: [-0.6, 0.85, -4.3] },
       mat('door', 'door', [0.32, 0.17, 0.07], 0.7),
       { op: 'boolean', object: 'workshop', with: 'door', mode: 'difference' },
       { op: 'delete_object', object: 'door' },
@@ -84,9 +86,9 @@ export const courtyardSteps = [
   {
     caption: 'roof: sweep a triangle, a flue',
     cmds: [
-      { op: 'sweep', name: 'roof', profile: [[-2.5, 0], [2.5, 0], [0, 1.15]], path: [[-0.6, 2.88, -6.7], [-0.6, 2.88, -3.3]] },
+      { op: 'sweep', name: 'roof', profile: [[-2.5, 0], [2.5, 0], [0, 1.15]], path: [[-0.6, 2.8, -7.5], [-0.6, 2.8, -4.1]] },
       mat('roof', 'tiles', [0.42, 0.13, 0.08], 0.8),
-      { op: 'create_primitive', kind: 'cylinder', name: 'flue', radius: 0.12, height: 1.0, segments: 16, center: [0.6, 3.6, -5.6] },
+      { op: 'create_primitive', kind: 'cylinder', name: 'flue', radius: 0.12, height: 1.0, segments: 16, center: [0.6, 3.52, -6.4] },
       mat('flue', 'steel', [0.18, 0.19, 0.21], 0.45, { metallic: 0.7 }),
       { op: 'join', objects: ['roof', 'flue'], name: 'roof' },
     ],
@@ -115,23 +117,24 @@ export const courtyardSteps = [
   {
     caption: 'crates: bevelled boxes, arrayed',
     cmds: [
-      { op: 'create_primitive', kind: 'cube', name: 'crates', size: [0.6, 0.6, 0.6], center: [2.0, 0.38, -3.0] },
+      { op: 'create_primitive', kind: 'cube', name: 'crates', size: [0.6, 0.6, 0.6], center: [1.0, 0.38, -2.2] },
       { op: 'bevel', object: 'crates', select: { all: true }, width: 0.04, segments: 2 },
       { op: 'array', object: 'crates', count: 3, offset: [0.66, 0, 0] },
       { op: 'duplicate', object: 'crates', name: 'crate_top', translate: [0.33, 0.6, 0.02], scale: 1 },
       { op: 'join', objects: ['crates', 'crate_top'], name: 'crates' },
+      { op: 'place', object: 'crates', on: 'paving' },
       mat('crates', 'wood', [0.5, 0.32, 0.15], 0.85),
     ],
   },
   {
     caption: 'a lamp: pipe along a curve, a globe',
     cmds: [
-      { op: 'pipe', name: 'lamp', path: [[3.0, 0.08, 1.4], [3.0, 2.5, 1.4], [2.9, 2.85, 1.4], [2.5, 2.8, 1.4]], radius: 0.05, segments: 12, smooth: 6 },
+      { op: 'pipe', name: 'lamp', path: [[2.7, 0.08, 1.4], [2.7, 2.5, 1.4], [2.6, 2.85, 1.4], [2.2, 2.8, 1.4]], radius: 0.05, segments: 12, smooth: 6 },
       mat('lamp', 'iron', [0.08, 0.08, 0.09], 0.5, { metallic: 0.6 }),
-      { op: 'place', object: 'lamp', on: 'paving' },
-      { op: 'create_primitive', kind: 'uv_sphere', name: 'globe', radius: 0.16, segments: 16, rings: 10, center: [2.45, 2.6, 1.4] },
+      { op: 'create_primitive', kind: 'uv_sphere', name: 'globe', radius: 0.16, segments: 16, rings: 10, center: [2.15, 2.6, 1.4] },
       mat('globe', 'glow', [1.0, 0.86, 0.55], 0.3),
       { op: 'join', objects: ['lamp', 'globe'], name: 'lamp' },
+      { op: 'place', object: 'lamp', on: 'paving' },
     ],
   },
   {

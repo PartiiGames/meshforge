@@ -2563,6 +2563,7 @@ async function prepareV3(beat) {
       faces: a.kind === 'gltf' ? T('sm', '1M faces', 0.95, PORTRAIT ? 0.3 : 0.42, { align: 'right' }) : null,
       bars: [bar(ORANGE, 0.014 * H), bar(BLUE, 0.014 * H), bar(ORANGE, 0.008 * H), bar(BLUE, 0.008 * H)],
     }));
+    const legend = T('sm', `<span style="color:${ORANGE}">meshforge</span>&nbsp;&nbsp;&nbsp;<span style="color:${BLUE}">Blender</span>`, 0.05, PORTRAIT ? 0.8 : 0.79, { align: 'left', size: 0.034 * H });
     const icon = T('med', '<span style="display:inline-block;border:3px solid #f4f5f7;border-radius:6px;padding:0.15em 0.3em;font-size:0.6em">.glb</span>', 0.5, 0.25);
     icon.style.left = `${(PORTRAIT ? 0.15 : 0.88) * W - icon.offsetWidth / 2}px`;
     const D = 3;
@@ -2596,7 +2597,8 @@ async function prepareV3(beat) {
           op(icon, d * env(u, 0, D + 0.2));
           icon.style.top = `${((PORTRAIT ? 0.17 : 0.47) + 0.12 * d) * H}px`;
         } else op(icon, 0);
-        view(a.tg, 0.5 + u * 0.05, a.r, a.h, -0.04);
+        op(legend, env(u, 0.9, D + 0.2, 0.4, 0.25));
+        view(a.tg, 0.5 + u * 0.05, a.r * (PORTRAIT ? 1.12 : 1.15), a.h, PORTRAIT ? -0.04 : 0.04);
         renderer.render(scene, camera);
       },
     };
@@ -2681,14 +2683,23 @@ async function prepareV3(beat) {
       #L-cmd span { white-space: nowrap; }
       #L-cmd span { background: rgba(11,12,15,0.72) !important; color: #dfe5ec; } #L-cmd b { color: #ffc46b !important; } #L-cmd i { color: #9aa3b0 !important; }`;
     document.head.append(cssW);
-    const big = T('big', 'Build with words.', 0.5, PORTRAIT ? 0.87 : 0.8, { size: (PORTRAIT ? 0.075 : 0.13) * H });
+    const big = T('big', 'One command at a time.', 0.5, PORTRAIT ? 0.87 : 0.8, { size: (PORTRAIT ? 0.075 : 0.13) * H });
     big.style.textShadow = '0 2px 6px rgba(0,0,0,0.6), 0 0 40px rgba(0,0,0,0.55)';
     return {
       ...w, ...report,
       renderAt(t) {
         w.renderAt(t);
+        if (params.get('housecam')) {
+          // Check frame: low and close on the workshop's base and the paving edge.
+          camera.clearViewOffset();
+          camera.zoom = 1;
+          camera.updateProjectionMatrix();
+          camera.position.set(-4.6, 1.2, -1.0);
+          camera.lookAt(-0.8, 0.8, -5.4);
+          renderer.render(scene, camera);
+        }
         const tb = w.duration - 1.0;
-        op(big, env(t, tb - 2, tb, 0.4, 0.4));
+        op(big, 0);
       },
     };
   }
@@ -2698,16 +2709,18 @@ async function prepareV3(beat) {
     for (const o of [...scene.children]) if (o.isMesh) o.visible = false;
     const mark = T('med', 'meshforge', 0.5, 0.2, { size: 0.09 * H });
     const url = T('big', 'meshforge.partii.games', 0.5, 0.38);
-    const code = T('med', '<span style="display:inline-block;background:#1a1e26;border:2px solid #2c323d;border-radius:14px;padding:0.3em 0.8em;font-family:\'DejaVu Sans Mono\',monospace;font-weight:400;color:#ffc46b">cargo install meshforge-cli</span>', 0.5, 0.6, { size: 0.06 * H });
+    const code = T('med', '<span style="display:inline-block;background:#1a1e26;border:2px solid #2c323d;border-radius:14px;padding:0.3em 0.8em;font-family:\'DejaVu Sans Mono\',monospace;font-weight:400;color:#ffc46b">cargo install meshforge-cli</span>', 0.5, PORTRAIT ? 0.52 : 0.54, { size: 0.05 * H });
+    const brew = T('med', `<span style="display:inline-block;text-align:left;background:#1a1e26;border:2px solid #2c323d;border-radius:14px;padding:0.3em 0.8em;font-family:'DejaVu Sans Mono',monospace;font-weight:400;color:#ffc46b">${PORTRAIT ? 'brew tap partiigames/tap &amp;&amp;<br>brew trust partiigames/tap &amp;&amp;<br>brew install meshforge' : 'brew tap partiigames/tap &amp;&amp; brew trust partiigames/tap &amp;&amp;<br>brew install meshforge'}</span>`, 0.5, PORTRAIT ? 0.65 : 0.67, { size: (PORTRAIT ? 0.04 : 0.045) * H, maxW: 0.95 });
     const l1 = PORTRAIT ? T('sm', 'Open source · MIT / Apache-2.0<br>Built with AI coding agents', 0.5, 0.8) : T('sm', 'Open source · MIT / Apache-2.0 · Built with AI coding agents', 0.5, 0.82);
     l1.style.textAlign = 'center'; l1.place();
-    const l2 = T('sm', 'Voice: AI-generated', 0.5, PORTRAIT ? 0.9 : 0.89, { size: parseFloat(l1.style.fontSize) });
+    const l2 = T('sm', 'Music: AI-generated', 0.5, PORTRAIT ? 0.9 : 0.89, { size: parseFloat(l1.style.fontSize) });
     return {
       duration: 7, ...report,
       renderAt(t) {
         op(mark, smooth((t - 0.2) / 0.6));
         op(url, smooth((t - 0.5) / 0.6));
         op(code, smooth((t - 1.0) / 0.6));
+        op(brew, smooth((t - 1.2) / 0.6));
         op(l1, smooth((t - 1.4) / 0.6));
         op(l2, smooth((t - 1.4) / 0.6));
         renderer.render(scene, camera);
