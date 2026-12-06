@@ -1346,18 +1346,20 @@ declare module "meshforge" {
     /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
     vertex_group?: string;
   }
-  /** Straightens strands toward the line from the root to the tip (Blender's Straighten Hair Curves); lengths kept by default.
-   *  @example {"amount":0.5,"object":"hair","op":"hair_straighten"} */
+  /** Straightens strands (Blender's Straighten Hair Curves, matched as measured on 5.0.1): mode root pulls every point toward the root by amount x the shape profile, then restores segment lengths, so with shape 0 nothing changes and a shape straightens the tip part; mode line pulls toward the root-to-tip line.
+   *  @example {"amount":0.5,"object":"hair","op":"hair_straighten","shape":0.5} */
   export interface HairStraightenCommand {
     op: "hair_straighten";
     /** The hair object. */
     object: string;
-    /** 0 keeps the shape, 1 makes straight strands. Default 1. Range >= 0, <= 1. */
+    /** Blend; negative values push away. Default 1. Range >= -1, <= 1. */
     amount?: number;
-    /** Profile along the strand: 0 even, positive acts more near the root, negative near the tip. Default 0. Range >= -5, <= 5. */
+    /** Shape profile as in Blender's hair node groups: 0 even, 0.5 growing linearly from the root, 1 only at the tip; negative values reverse it. Default 0. Range >= -1, <= 1. */
     shape?: number;
     /** Restore every segment's length afterwards. Default true. */
     preserve_length?: boolean;
+    /** root: as Blender; line: toward the straight root-to-tip line. Default "root". */
+    mode?: "root" | "line";
     /** Only strands rooted on these faces of the surface. */
     faces?: number[];
     /** Only strands rooted on faces with this tag. */
@@ -1379,7 +1381,7 @@ declare module "meshforge" {
     guide_distance?: number;
     /** Pull at the tip. Default 1. Range >= 0, <= 1. */
     factor?: number;
-    /** Profile: the pull at arc fraction t is factor x t^(2^-shape). Default 0.5. Range >= -5, <= 5. */
+    /** Shape profile as in Blender's hair node groups: 0 even, 0.5 growing linearly from the root, 1 only at the tip; negative values reverse it. Default 0.5. Range >= -1, <= 1. */
     shape?: number;
     /** Spread kept at the tips (seeded per strand). Default 0. Range >= 0, <= 1000000000. */
     tip_spread?: number;
@@ -1396,15 +1398,15 @@ declare module "meshforge" {
     /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
     vertex_group?: string;
   }
-  /** Random offsets growing toward the tips (Blender's Frizz Hair Curves), seeded; cumulative makes wandering strands.
+  /** Random offsets along the strands (Blender's Frizz Hair Curves, matched to its measured statistics), seeded; cumulative makes wandering strands (offsets add up point by point, so strands with more points wander further, as in Blender).
    *  @example {"distance":0.004,"object":"hair","op":"hair_frizz","seed":2} */
   export interface HairFrizzCommand {
     op: "hair_frizz";
     /** The hair object. */
     object: string;
-    /** Offset at the tip. Default 0.01. Range >= 0, <= 1000000000. */
+    /** Size of the random offsets. Default 0.01. Range >= 0, <= 1000000000. */
     distance?: number;
-    /** Profile along the strand. Default 0.5. Range >= -5, <= 5. */
+    /** Shape profile as in Blender's hair node groups: 0 even, 0.5 growing linearly from the root, 1 only at the tip; negative values reverse it. Default 0.5. Range >= -1, <= 1. */
     shape?: number;
     /** Accumulate offsets along the strand. Default true. */
     cumulative?: boolean;
@@ -1421,24 +1423,32 @@ declare module "meshforge" {
     /** Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root. */
     vertex_group?: string;
   }
-  /** Coils strands into helices around their own centre line (Blender's Curl Hair Curves), from start along the strand, each strand with a seeded phase.
-   *  @example {"frequency":40,"object":"hair","op":"hair_curl","preserve_length":true,"radius":0.006} */
+  /** Coils strands into helices (Blender's Curl Hair Curves, matched as measured on 5.0.1): strands are subdivided, then each coils around its own line, or with guide_distance around its guide's line (strands of a guide share its coil), the radius ramping up over start, each strand with a seeded phase.
+   *  @example {"frequency":10,"object":"hair","op":"hair_curl","radius":0.006,"subdivision":1} */
   export interface HairCurlCommand {
     op: "hair_curl";
     /** The hair object. */
     object: string;
     /** Helix radius. Default 0.01. Range >= 0, <= 1000000000. */
     radius?: number;
-    /** Turns per unit of strand length. Default 20. Range >= -1000000, <= 1000000. */
+    /** Blender's Frequency: 3 x frequency turns per unit of strand length. Default 10. Range >= -1000000, <= 1000000. */
     frequency?: number;
-    /** Arc fraction where curling starts (fades in over a tenth). Default 0.1. Range >= 0, <= 1. */
+    /** Arc fraction where the coil reaches its full radius. Default 0.1. Range >= 0, <= 1. */
     start?: number;
-    /** Random phase per strand, fraction of a turn. Default 1. Range >= 0, <= 1. */
-    random_phase?: number;
-    /** Seed of the phase. Default 0. Range >= 0, <= 4294967295. */
+    /** Strength. Default 1. Range >= 0, <= 1. */
+    factor?: number;
+    /** Radius multiplier at the root end. Default 1. Range >= -1000, <= 1000. */
+    factor_start?: number;
+    /** Radius multiplier at the tip end. Default 1. Range >= -1000, <= 1000. */
+    factor_end?: number;
+    /** Points inserted in every segment first. Default 1. Range >= 0, <= 64. */
+    subdivision?: number;
+    /** Guides at least this far apart; every strand coils around its guide's line. Default: each strand its own guide. Range > 0. */
+    guide_distance?: number;
+    /** Random phase per strand, fraction of a turn. Default 0.25. Range >= 0, <= 1. */
+    random_offset?: number;
+    /** Seed. Default 0. Range >= 0, <= 4294967295. */
     seed?: number;
-    /** Restore every segment's length afterwards. Default false. */
-    preserve_length?: boolean;
     /** Only strands rooted on these faces of the surface. */
     faces?: number[];
     /** Only strands rooted on faces with this tag. */
@@ -1462,7 +1472,7 @@ declare module "meshforge" {
     amount?: number;
     /** Lift off the surface. Default 0.2. Range >= 0, <= 1. */
     lift?: number;
-    /** Profile along the strand. Default 0. Range >= -5, <= 5. */
+    /** Shape profile as in Blender's hair node groups: 0 even, 0.5 growing linearly from the root, 1 only at the tip; negative values reverse it. Default 0. Range >= -1, <= 1. */
     shape?: number;
     /** Only strands rooted on these faces of the surface. */
     faces?: number[];
