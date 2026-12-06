@@ -274,10 +274,6 @@ fn build_strip(
     let mut lens: Vec<f32> = members.iter().map(|&m| prep[m as usize].length).collect();
     lens.sort_by(f32::total_cmp);
     let lcard = quantile(&lens, o.length_percentile).max(lens[0]);
-    // Member points at matching arc lengths (None past a strand's tip).
-    let mut at: Vec<Vec<(Point3, f32)>> =
-        vec![Vec::with_capacity(members.len().min(STAT_MEMBERS)); ns];
-    let mut tips: Vec<Vec<(Point3, f32)>> = vec![Vec::new(); ns];
     let nsum = members
         .iter()
         .fold([0.0f32; 3], |a, &m| add(a, prep[m as usize].normal));
@@ -290,28 +286,43 @@ fn build_strip(
             .map(|i| members[i * members.len() / STAT_MEMBERS])
             .collect()
     };
+    // Member points at matching arc lengths (none past a strand's tip), and
+    // tips that ended within the last two samples, sample-major in two flat
+    // grids of `cap` slots per sample.
+    let cap = stat.len();
+    let mut at_buf = vec![([0.0f32; 3], 0.0f32); ns * cap];
+    let mut at_n = vec![0usize; ns];
+    let mut tip_buf = vec![([0.0f32; 3], 0.0f32); ns * cap];
+    let mut tip_n = vec![0usize; ns];
+    let step = lcard / (ns - 1) as f32;
     for &m in &stat {
         let p = &prep[m as usize];
         let pts = p.points(s);
         let mut seg = 0usize;
-        let step = lcard / (ns - 1) as f32;
-        for (k, slot) in at.iter_mut().enumerate() {
+        for k in 0..ns {
             let t = step * k as f32;
             if t > p.length * (1.0 + 1e-5) && k > 0 {
-                // Tips that ended within the last two samples still count
-                // towards the width there (so the card covers them).
+                // Tips still count towards the width there (so the card
+                // covers them).
                 if t - 2.0 * step < p.length {
-                    let r = p.radius[1];
-                    tips[k].push((*pts.last().unwrap_or(&pts[0]), r));
+                    tip_buf[k * cap + tip_n[k]] = (*pts.last().unwrap_or(&pts[0]), p.radius[1]);
+                    tip_n[k] += 1;
                     continue;
                 }
                 break;
             }
             let f = (t / p.length).min(1.0);
             let r = p.radius[0] + (p.radius[1] - p.radius[0]) * f;
-            slot.push((at_arc(pts, &p.cum, t.min(p.length), &mut seg), r));
+            at_buf[k * cap + at_n[k]] = (at_arc(pts, &p.cum, t.min(p.length), &mut seg), r);
+            at_n[k] += 1;
         }
     }
+    let at: Vec<&[(Point3, f32)]> = (0..ns)
+        .map(|k| &at_buf[k * cap..k * cap + at_n[k]])
+        .collect();
+    let tips: Vec<&[(Point3, f32)]> = (0..ns)
+        .map(|k| &tip_buf[k * cap..k * cap + tip_n[k]])
+        .collect();
     let nroot = {
         let n = normalize(nsum);
         if length(n) > 0.5 {
@@ -324,7 +335,7 @@ fn build_strip(
         .iter()
         .map(|v| {
             let mut c = [0.0f32; 3];
-            for (p, _) in v {
+            for (p, _) in v.iter() {
                 c = add(c, *p);
             }
             scale(c, 1.0 / v.len().max(1) as f32)
@@ -347,7 +358,7 @@ fn build_strip(
     let mut wax: Vec<Vec3> = Vec::with_capacity(ns);
     for k in 0..ns {
         let t = tang[k];
-        let spread = spread_axis(&at[k], cl[k], t);
+        let spread = spread_axis(at[k], cl[k], t);
         let mut w = if k == 0 {
             let a = cross(nroot, t);
             if length(a) > 0.2 {
@@ -397,7 +408,7 @@ fn build_strip(
         pr.extend(
             at[k]
                 .iter()
-                .chain(&tips[k])
+                .chain(tips[k])
                 .map(|(p, _)| dot(sub(*p, cl[k]), wax[k])),
         );
         let rmean = at[k].iter().map(|p| p.1).sum::<f32>() / at[k].len().max(1) as f32;
