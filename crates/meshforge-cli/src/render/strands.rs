@@ -2,7 +2,12 @@
 //! tip width taper, shaded with a physically based fibre model, plus opaque
 //! meshes (head, clothing) and alpha-tested hair cards.
 //!
-//! Shading follows the published fibre models, written from the papers:
+//! Shading follows the published fibre models below. The fibre functions
+//! (I0 / log I0, M_p, dielectric Fresnel, trimmed logistic, A_p with the
+//! residual term, the tilt recurrence, the roughness polynomials and the
+//! per-lobe variances) follow pbrt-v3's `src/materials/hair.cpp`
+//! (Copyright (c) 1998-2015, Matt Pharr, Greg Humphreys, and Wenzel Jakob;
+//! BSD 2-Clause, full notice in NOTICE). Papers:
 //! - Kajiya and Kay 1989 ("Rendering fur with three dimensional textures"):
 //!   the baseline ([`HairModel::KajiyaKay`]).
 //! - Marschner et al. 2003 ("Light scattering from human hair fibers"): the
@@ -1270,6 +1275,10 @@ fn raster_capsule(
         }
         let rt = lerp(ra, rb, t);
         let alpha = (rt / rd).min(1.0);
+        // A zero-radius point (a tapered tip) covers nothing.
+        if alpha <= 0.0 {
+            return;
+        }
         let z = lerp(a[2], b[2], t);
         let k = (y as usize - y0) * tw + (x as usize - x0);
         if z >= opz[k] {
@@ -1588,20 +1597,20 @@ fn render_prepared(pr: &Prepared, cam: &Camera) -> (Vec<u8>, Stats) {
         hair_bias: 0.002,
     };
     let run = |bi: usize| -> Vec<[f32; 4]> { ctx.tile(bi, &seg_bins[bi], &tri_bins[bi], &card_bins[bi]) };
-    #[cfg(feature = "parallel")]
-    let bands: Vec<Vec<[f32; 4]>> = {
-        use rayon::prelude::*;
-        (0..nb).into_par_iter().map(run).collect()
-    };
-    #[cfg(not(feature = "parallel"))]
-    let bands: Vec<Vec<[f32; 4]>> = (0..nb).map(run).collect();
+    // One row of tiles at a time (in parallel across the row), copied into
+    // the sub-sample buffer as it finishes: peak memory is the buffer plus
+    // one tile row, not every tile at once.
     let mut col = vec![[0.0f32; 4]; w * h];
-    for (bi, t) in bands.iter().enumerate() {
-        let (x0, y0) = ((bi % ntx) * tw, (bi / ntx) * th);
-        let x1 = (x0 + tw).min(w);
-        let rw = x1 - x0;
-        for (r, row) in t.chunks_exact(rw).enumerate() {
-            col[(y0 + r) * w + x0..(y0 + r) * w + x1].copy_from_slice(row);
+    for ty in 0..nb.div_ceil(ntx) {
+        let ids: Vec<usize> = (ty * ntx..((ty + 1) * ntx).min(nb)).collect();
+        let row_tiles = par_map(&ids, |&bi| run(bi));
+        for (&bi, t) in ids.iter().zip(row_tiles) {
+            let (x0, y0) = ((bi % ntx) * tw, (bi / ntx) * th);
+            let x1 = (x0 + tw).min(w);
+            let rw = x1 - x0;
+            for (r, row) in t.chunks_exact(rw).enumerate() {
+                col[(y0 + r) * w + x0..(y0 + r) * w + x1].copy_from_slice(row);
+            }
         }
     }
     // Downsample with a tent filter of radius one pixel, then encode.
@@ -2085,6 +2094,31 @@ mod tests {
         assert!(st.alpha[24 * 48 + 24] > 64, "{}", st.alpha[24 * 48 + 24]);
         assert_eq!(st.alpha[0], 0);
         assert_eq!(a[0], bg);
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn output_does_not_depend_on_the_thread_count() {
+        let (off, pos, rad) = scene_one();
+        let cam = Camera { eye: [0.05, 0.02, 0.4], target: [0.0; 3], up: [0.0, 1.0, 0.0], fov_deg: 30.0, width: 300, height: 140 };
+        let floor = vec![[-0.3, -0.08, -0.3], [0.3, -0.08, -0.3], [0.3, -0.08, 0.3], [-0.3, -0.08, 0.3]];
+        let tris = vec![[0u32, 2, 1], [0, 3, 2]];
+        let scene = Scene {
+            meshes: vec![MeshItem { pos: &floor, tris: &tris, albedo: [0.5; 3] }],
+            cards: Vec::new(),
+            hair: vec![Strands { offsets: &off, positions: &pos, radius: &rad, sigma_a: &[], material: HairMaterial::default() }],
+            lights: vec![Light { dir: [0.3, 1.0, 0.4], rgb: [3.0; 3], shadow: true }, Light { dir: [-0.5, 0.2, 0.6], rgb: [1.0; 3], shadow: true }],
+            ambient: [0.1; 3],
+        };
+        let o = Options { ss: 2, shadow_res: 128, dome_res: 32, ..Default::default() };
+        let go = |n: usize| {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(n).build().unwrap();
+            pool.install(|| render(&cam, &scene, &o))
+        };
+        let (a, sa) = go(1);
+        let (b, sb) = go(4);
+        assert_eq!(a, b);
+        assert_eq!(sa.alpha, sb.alpha);
     }
 
     #[test]

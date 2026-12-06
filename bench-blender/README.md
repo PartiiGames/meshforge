@@ -320,6 +320,8 @@ Each case in `bench-hair-look/geom_cases.json` sends the **same input curves** (
 
 When both results have the same topology (same strand and point counts), the corresponding points are also compared directly (`paired`: mean, p95 and max distance, tangent angle mean and p95); for deterministic steps the chamfer and tangent pass use these paired values. Cases marked `"compare": "distribution"` (seeded steps) are passed on chamfer, the distributions and voxel IoU only. The length pass also accepts a relative W1 under 1 %, because KS alone fails equal-length grooms that differ only by rounding (trim).
 
+**Seed floor (geometry).** For seeded cases (`"compare": "distribution"`: frizz, curl, clump) `geom.sh` also runs Blender a second time with the seed plus one and compares that against Blender's first result (`FLOOR` line, `<case>.floor.json`): the score a seeded comparison can reach at best. A seeded case whose own pass count is at or above its floor's matches Blender as closely as Blender matches itself. Both sides share the guide maps (`hair-ops` writes `<out>.guides.json`, `blender_hair_ops.py --guides` feeds them to the Clump / Curl groups' Guide Index).
+
 The run also reports how far Blender moved the curves from the input (same metrics, input against Blender), so a chamfer can be read against the size of the edit. Deterministic steps (trim, smooth, straighten) should agree point by point. Seeded steps (frizz, curl, clump) are judged on the distribution metrics: their random streams differ by design.
 
 ### B. Images (`run.sh`, `hair_metrics.py images`)

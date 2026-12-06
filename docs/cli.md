@@ -568,6 +568,12 @@ default; `cargo install meshforge-cli --no-default-features` leaves them out).
 [face-corner-target.md](face-corner-target.md) and
 [hair-coverage.md](hair-coverage.md).
 
+`hair-look` (the CPU strand renderer on five seeded test grooms, with an
+export for Blender) and `hair-ops` (grooming steps on `MFH1`/`MFHC` curve
+files) drive the hair score in `bench-hair-look/`, which compares meshforge
+hair against Blender Cycles and Blender's hair node groups (method in
+`bench-blender/README.md`, "Hair score"). Same status: hidden, experimental.
+
 ## Notes
 
 * **Face budget.** Every op predicts its output face count from its

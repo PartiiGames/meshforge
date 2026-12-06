@@ -406,6 +406,12 @@ pub struct LookArgs {
 
 /// Builds, renders and exports every requested groom.
 pub fn run(a: &LookArgs) -> CliResult<Out> {
+    if !(1..=4).contains(&a.ss) {
+        return Err(CliError::usage(format!("--ss {} is out of range", a.ss)).hint("use 1 to 4 sub-samples per pixel side"));
+    }
+    if a.size == 0 || a.size * a.ss > 8192 {
+        return Err(CliError::usage(format!("--size {} x --ss {} is out of range", a.size, a.ss)).hint("keep size x ss between 1 and 8192"));
+    }
     let (lts, ambient) = lights();
     let mut rows = Vec::new();
     let mut text = String::new();

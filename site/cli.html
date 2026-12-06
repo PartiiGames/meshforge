@@ -534,6 +534,11 @@ default; <code>cargo install meshforge-cli --no-default-features</code> leaves t
 <code>meshforge &lt;command&gt; --help</code> still documents each; see
 <a href="https://github.com/PartiiGames/meshforge/blob/main/docs/face-corner-target.md">face-corner-target.md</a> and
 <a href="https://github.com/PartiiGames/meshforge/blob/main/docs/hair-coverage.md">hair-coverage.md</a>.</p>
+<p><code>hair-look</code> (the CPU strand renderer on five seeded test grooms, with an
+export for Blender) and <code>hair-ops</code> (grooming steps on <code>MFH1</code>/<code>MFHC</code> curve
+files) drive the hair score in <code>bench-hair-look/</code>, which compares meshforge
+hair against Blender Cycles and Blender's hair node groups (method in
+<code>bench-blender/README.md</code>, "Hair score"). Same status: hidden, experimental.</p>
 <h2 id="notes">Notes</h2>
 <ul>
 <li><strong>Face budget.</strong> Every op predicts its output face count from its

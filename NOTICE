@@ -178,3 +178,40 @@ Robust Mesh Booleans" (SIGGRAPH Asia 2022); Shewchuk, "Adaptive Precision Floati
 Arithmetic and Fast Robust Geometric Predicates" (1997); Sloan, "A fast algorithm for
 generating constrained Delaunay triangulations" (1993). No Blender, CGAL, libigl, Cork or
 Manifold source was read.
+
+crates/meshforge-cli/src/render/strands.rs (the CPU hair renderer behind the experimental
+hair-look command and preview's hair) follows Kajiya and Kay, "Rendering fur with three
+dimensional textures" (1989); Marschner, Jensen, Cammarano, Worley, Hanrahan, "Light Scattering
+from Human Hair Fibers" (2003); d'Eon, Francois, Hill, Letteri, Aubry, "An Energy-Conserving
+Hair Reflectance Model" (2011); Chiang, Bitterli, Tappan, Burley, "A Practical and Controllable
+Hair and Fur Model for Production Path Tracing" (2016); Zinke, Yuksel, Weber, Keyser, "Dual
+Scattering Approximation for Fast Multiple Scattering in Hair" (2008); Yuksel and Keyser,
+"Deep Opacity Maps" (2008). Its fibre functions (I0 and log I0, M_p, dielectric Fresnel, the
+trimmed logistic, A_p with the residual term, the cuticle-tilt angle recurrence, the roughness
+to variance / logistic-scale polynomials and the per-lobe variance table) follow pbrt-v3's
+src/materials/hair.cpp, used under the BSD 2-Clause licence:
+
+  Copyright (c) 1998-2015, Matt Pharr, Greg Humphreys, and Wenzel Jakob.
+  All rights reserved.
+
+  Redistribution and use in source and binary forms, with or without modification, are
+  permitted provided that the following conditions are met:
+  - Redistributions of source code must retain the above copyright notice, this list of
+    conditions and the following disclaimer.
+  - Redistributions in binary form must reproduce the above copyright notice, this list of
+    conditions and the following disclaimer in the documentation and/or other materials
+    provided with the distribution.
+
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS
+  OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+  MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
+  COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+  EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE
+  GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+  ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+  NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
+  OF THE POSSIBILITY OF SUCH DAMAGE.
+
+The renderer was also compared, without copying code, against Cycles'
+src/kernel/closure/bsdf_principled_hair_chiang.h (Apache-2.0) for parameter conventions
+(cuticle tilt sign, coat/roughness mapping).

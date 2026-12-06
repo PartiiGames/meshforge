@@ -169,3 +169,68 @@ pub fn run(input: &str, steps_path: &str, output: &str) -> CliResult<Out> {
     let j = json!({"strands": c.len(), "points": c.positions.len(), "ms": (ms * 100.0).round() / 100.0, "steps": list.len()});
     Ok(Out { text: format!("{} strands, {} steps, {:.1} ms\n", c.len(), list.len(), ms), json: j })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> String {
+        let d = std::env::temp_dir().join(format!("mf-hair-ops-{}-{name}", std::process::id()));
+        d.to_string_lossy().into_owned()
+    }
+
+    fn two_strands() -> Curves {
+        let mut c = Curves::new();
+        c.offsets = vec![0, 4, 8];
+        c.positions = (0..8).map(|i| [(i / 4) as f32 * 0.01, 0.0, (i % 4) as f32 * 0.02]).collect();
+        c
+    }
+
+    #[test]
+    fn mfhc_round_trips_and_bad_files_are_refused() {
+        let p = tmp("rt.mfhc");
+        let c = two_strands();
+        write_mfhc(&p, &c).unwrap();
+        let r = read_curves(&p).unwrap();
+        assert_eq!(r.offsets, c.offsets);
+        assert_eq!(r.positions, c.positions);
+        // Wrong magic, truncated, bad offsets, non-finite point.
+        let mut raw = std::fs::read(&p).unwrap();
+        for (k, mutate) in [
+            (0usize, Box::new(|b: &mut Vec<u8>| b[0] = b'X') as Box<dyn Fn(&mut Vec<u8>)>),
+            (1, Box::new(|b: &mut Vec<u8>| b.truncate(30))),
+            (2, Box::new(|b: &mut Vec<u8>| b[20..24].copy_from_slice(&9u32.to_le_bytes()))),
+            (3, Box::new(|b: &mut Vec<u8>| { let n = b.len(); b[n - 4..].copy_from_slice(&f32::NAN.to_le_bytes()) })),
+        ] {
+            let mut b = raw.clone();
+            mutate(&mut b);
+            let q = tmp(&format!("bad{k}.mfhc"));
+            std::fs::write(&q, &b).unwrap();
+            assert!(read_curves(&q).is_err(), "case {k}");
+            let _ = std::fs::remove_file(&q);
+        }
+        raw.clear();
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn run_applies_steps_and_writes_the_result() {
+        let (i, s, o) = (tmp("in.mfhc"), tmp("steps.json"), tmp("out.mfhc"));
+        write_mfhc(&i, &two_strands()).unwrap();
+        std::fs::write(&s, r#"[{"op":"trim","length":0.03}]"#).unwrap();
+        let out = run(&i, &s, &o).unwrap();
+        assert_eq!(out.json["strands"], 2);
+        let r = read_curves(&o).unwrap();
+        assert_eq!(r.offsets.len(), 3);
+        for st in 0..2 {
+            let p = &r.positions[r.offsets[st] as usize..r.offsets[st + 1] as usize];
+            let len: f32 = p.windows(2).map(|w| meshforge::math::length(meshforge::math::sub(w[1], w[0]))).sum();
+            assert!((len - 0.03).abs() < 1e-4, "{len}");
+        }
+        std::fs::write(&s, r#"[{"op":"nope"}]"#).unwrap();
+        assert!(run(&i, &s, &o).is_err());
+        for f in [i, s, o] {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+}
