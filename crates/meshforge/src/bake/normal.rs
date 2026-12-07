@@ -282,6 +282,31 @@ mod tests {
         [p[0] * 2.0 - 1.0, p[1] * 2.0 - 1.0, p[2] * 2.0 - 1.0]
     }
 
+    /// Perf probe: where a 1k normal bake from a 2M-triangle source spends
+    /// its time. `cargo test --release -p meshforge --lib normal::tests::perf -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn perf_split() {
+        let z = |x: f32, y: f32| 0.3 * (6.0 * x).sin() * (5.0 * y).cos() + 0.02 * (80.0 * x).sin() * (74.0 * y).sin();
+        let low = grid(64, |x, y| 0.3 * (6.0 * x).sin() * (5.0 * y).cos(), |_, _| [0.0, 0.0, 1.0]);
+        let high = grid(1024, z, |_, _| [0.0, 0.0, 1.0]);
+        let opts = NormalOptions { width: 1024, height: 1024, extrusion: 0.05, max_distance: 0.1, margin: 16, ..Default::default() };
+        for _ in 0..3 {
+            let t0 = std::time::Instant::now();
+            let b = Bvh::new(&high.positions, &high.tris);
+            let tb = t0.elapsed();
+            drop(b);
+            let t0 = std::time::Instant::now();
+            let t = corner_tangents(&low);
+            let tt = t0.elapsed();
+            drop(t);
+            let t0 = std::time::Instant::now();
+            let r = bake_normal(&low, &[&high], &opts).unwrap();
+            let tall = t0.elapsed();
+            eprintln!("normal 1k from {} tris: build {tb:?}, tangents {tt:?}, whole bake {tall:?} (misses {})", high.tris.len(), r.misses);
+        }
+    }
+
     #[test]
     fn flat_onto_flat_is_up_and_height_matches() {
         let low = grid(2, |_, _| 0.0, |_, _| [0.0, 0.0, 1.0]);
