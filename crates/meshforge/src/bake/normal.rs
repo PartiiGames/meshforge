@@ -25,7 +25,7 @@ use super::sample::{sobol2, texel_key};
 use super::tangent::corner_tangents;
 use super::{bake_bands, check_memory, is_unit, check_size, BYTES_PER_TEXEL_NORMAL, dilate, BakeError, BakeImage, BakeSurface, MAX_BAKE_MARGIN};
 use crate::math::{cross, dot, normalize, Vec3};
-use super::bvh4::Bvh4 as Bvh;
+use crate::weights::bvh::Bvh;
 
 /// Space a normal map is written in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -129,8 +129,11 @@ pub fn bake_normal(low: &BakeSurface, high: &[&BakeSurface], opts: &NormalOption
         nrm.extend_from_slice(&h.normals);
         tris.extend(h.tris.iter().map(|t| t.map(|i| i + off)));
     }
-    // Build-bound (one ray per sample into a dense source): the linear build.
-    let bvh = Bvh::new_linear(&pos, &tris);
+    // Build-bound (one ray per sample into a dense source): the binary SAH
+    // tree without the 4-wide collapse is the fastest total today (measured
+    // on a 2M-triangle source: SAH 0.45 s + rays, vs SAH + collapse 0.57 s,
+    // vs the linear 4-wide build 0.29 s with rays twice as slow).
+    let bvh = Bvh::new(&pos, &tris);
     let tangents = match opts.space {
         NormalSpace::Tangent => corner_tangents(low),
         NormalSpace::Object => Vec::new(),
