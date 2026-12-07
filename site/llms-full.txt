@@ -3874,10 +3874,8 @@ tangents (and the transform modifier turns them with the mesh).
 Render the cards double-sided with an alpha texture.
 
 `bake` (an object; `{}` uses the defaults) bakes that texture from the
-strands: each atlas cell from the strands of up to 32 of its cards, seen
-through each card's own frame; its coverage is that of about one card (a
-power mean of the cards' own coverages), since every card sharing the
-cell shows it. It adds three PNG images, `<name>_color`
+strands: each atlas cell from the strands of up to 6 of its cards, seen
+through each card's own frame. It adds three PNG images, `<name>_color`
 (base colour with per-strand variation, alpha = coverage),
 `<name>_flow` (the strand direction in the card's tangent frame, measured
 in the card's own width and length, as a `KHR_materials_anisotropy` map:

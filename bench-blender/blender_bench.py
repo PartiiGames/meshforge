@@ -2292,13 +2292,25 @@ class HairCardsBake:
         cv = cv @ mw[:3, :3].T + mw[:3, 3]
         self.card_bbox = [cv.min(axis=0).tolist(), cv.max(axis=0).tolist()]
         self.strand_bbox = [pos.min(axis=0).tolist(), pos.max(axis=0).tolist()]
-        # Untimed check: the cards sit among the strands (overlapping boxes,
-        # card centre inside the strands' box).
-        cmin, cmax = np.array(self.card_bbox[0]), np.array(self.card_bbox[1])
-        smin, smax = np.array(self.strand_bbox[0]), np.array(self.strand_bbox[1])
-        cc = 0.5 * (cmin + cmax)
-        if not (np.all(cmin <= smax) and np.all(smin <= cmax) and np.all(cc >= smin) and np.all(cc <= smax)):
-            raise RuntimeError("cards %s and strands %s do not overlap (axis mismatch?)" % (self.card_bbox, self.strand_bbox))
+        # Untimed axis check: the cards must sit on their strands. The median
+        # distance from a card vertex (up to 4,096 sampled evenly) to the
+        # nearest strand point must be under the cage (extrusion) and below
+        # the same distance with the Y-up/Z-up swap undone. (A box overlap
+        # test passed with the swap wrong.)
+        from mathutils.kdtree import KDTree
+        kd = KDTree(len(pos))
+        for i, q in enumerate(pos.astype(np.float64)):
+            kd.insert(q, i)
+        kd.balance()
+        step = max(1, len(cv) // 4096)
+        samp = cv[::step]
+        d_now = float(np.median([kd.find(q)[2] for q in samp]))
+        swapped = np.stack([samp[:, 0], -samp[:, 2], samp[:, 1]], axis=1)
+        d_swap = float(np.median([kd.find(q)[2] for q in swapped]))
+        self.axis_check = {"median_card_to_strand": d_now, "median_with_swap_undone": d_swap, "cage": self.extrusion}
+        if not (d_now < self.extrusion and d_now < d_swap):
+            raise RuntimeError("axis check failed: median card-to-strand distance %.4g (cage %.4g), %.4g with the swap undone"
+                               % (d_now, self.extrusion, d_swap))
         # Which strands become tubes: "all" (default), "members" (the kept
         # cards' own strands: <case>.strands from --write-inputs, u32 LE) or
         # "near" (strands with a segment within `blender_cull_reach`, default
@@ -2378,7 +2390,7 @@ class HairCardsBake:
             "tube_faces": self.tube_faces, "covered_texels": int((a > 0).sum()),
             "mean_alpha": float(a.mean()),
             "cards_per_cell": self.per_cell, "strands_mode": self.strands_mode,
-            "strands_used": self.strands_used, "card_bbox": self.card_bbox, "strand_bbox": self.strand_bbox,
+            "strands_used": self.strands_used, "card_bbox": self.card_bbox, "strand_bbox": self.strand_bbox, "axis_check": self.axis_check,
         }
 
 

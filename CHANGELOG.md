@@ -22,14 +22,6 @@ For game code written against rc.1, the short upgrade guide is
 - CPU strand renderer (`meshforge-cli` `render::strands`, used by the hidden `hair-look` command): camera-facing tapered ribbons, a physically based fibre model (Kajiya-Kay baseline; Marschner R/TT/TRT with d'Eon longitudinal and Chiang near-field azimuthal lobes, melanin absorption), deep opacity map shadows, ambient dome occlusion, approximate multiple scattering, per-sample fragment compositing with coverage and a tent filter. Multiple scattering by dual scattering (Zinke et al. 2008) with per-material precomputed fibre attenuations; tiled rendering with a per-tile shading cache for thin strands. Deterministic, parallel by tiles. Hair cards (`CardSet`: triangles, root-to-tip UVs, alpha texture) render with the same fibre model, blend with their coverage and cast deep-opacity shadows. Thin strands average the fibre over 12 offsets (4 aliased the azimuthal lobes into broad shading bands against Cycles), with M_p and the azimuth computed once per light; the ambient dome covers the whole sphere (12 directions), so hair and meshes are lit from below like Cycles' uniform world. One diffuse bounce off the meshes: each dome map keeps its first opaque surface's lit radiance, and hair or skin looking at a mesh in a dome direction receives that surface's light (from the antipodal map, attenuated by the hair in between) instead of none. Two dome-facing surface layers per texel, so a point behind the first surface (fur under a body, hair below the head) still sees the next one. Renders rows of tiles in parallel (peak memory: the sub-sample buffer plus the tiles in flight, at most about one more buffer); output identical for any thread count. Dome maps store only faces whose counter-clockwise normal faces the dome, so inverted or back-facing single-sided surfaces give no bounce light. `hair-look` checks `--ss` (1-4) and size x ss. Fibre functions credited to pbrt-v3 (BSD-2-Clause) in NOTICE.
 
 ### Changed (output)
-- `hair_cards` `bake`: the alpha map now shows about one card's coverage
-  (a power mean, `p` 1.6, of each drawn card's own coverage,
-  `hair_cards::bake::CardAlpha`), drawn from up to 32 cards per atlas cell
-  (was the union of up to 6 cards' strands, which made the cards nearly
-  opaque: on `strands_ball` 50k the mean alpha drops from 0.97 to 0.59, and
-  the cards' opacity error against the strands' true coverage from 0.204
-  to 0.147, at silhouette IoU 0.941 / 0.905 instead of 0.941 / 0.940).
-  Colour, depth, flow, root-tip and id maps are unchanged in kind.
 
 - **`meshforge ops OP` is short by default** (fewer agent tokens per
   lookup): one op prints its summary, its signature (fields, types,
@@ -374,17 +366,19 @@ For game code written against rc.1, the short upgrade guide is
   strands Blender's Generate Hair Curves grows; bench-blender/README.md
   "Hair").
 - Benchmark row `hair_cards_bake_50k_careful`, the hair-card bake's speed
-  claim row: Blender's active object is the 6 cards per atlas cell with the
-  most strands (new `op_params.blender_cards_per_cell`, written by
+  claim row: Blender's active object is the cards our bake uses, up to 6
+  per atlas cell (new `op_params.blender_cards_per_cell`, written by
   `meshforge-bench --write-inputs`), every strand as a tube, 4x
   supersampled. Setup from a probe of cards per cell, supersample, tube
   sides, cage and strand culling (`op_params.blender_strands`: `all`,
   `members`, `near`) (bench-blender/README.md "Hair-card bake"). Each bake
-  row's quality verdict is against its own Blender output and judges both
-  silhouette IoU and coverage accuracy (`hair_cards::silhouette::compare_opacity`:
-  alpha-blended opacity vs the strands' fractional coverage, mean absolute
-  error no higher than Blender's), beside an opaque-card control; worse on
-  either makes the verdict "differs". Both sides
+  row's quality verdict is against its own Blender output on silhouette IoU
+  (alpha cutoffs 1/255, 0.3 and 0.5), worded "no worse on silhouette IoU".
+  Coverage accuracy is reported, not judged: new
+  `hair_cards::silhouette::compare_opacity` (alpha-blended card opacity vs
+  the strands' fractional coverage, mean absolute error and bias, over one
+  pixel mask shared by every texture), beside opaque-card and flat-grey
+  controls (a flat 50 % alpha scores well on it, so it cannot rank bakes). Both sides
   count the coverage map's texels as the bake's output counts.
 - **Curvature and thickness bakes** (`bake_curvature`, `bake_thickness`;
   `bake::vertex_mean_curvature`, `bake_vertex_curvature`,

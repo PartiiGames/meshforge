@@ -297,7 +297,9 @@ pub fn compare_textured(
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Opacity {
     /// Mean absolute error of the cards' opacity against the strands'
-    /// coverage, over pixels where either is above zero, per view.
+    /// coverage, per view, over one mask that does not depend on the
+    /// texture: pixels the strands or the card geometry touch (so two
+    /// textures on the same cards are compared over the same pixels).
     pub mae: Vec<f32>,
     /// Mean of `opacity - coverage` over the same pixels (above zero: the
     /// cards are more opaque than the strands), per view.
@@ -397,7 +399,9 @@ fn card_opacity(c: &CardLod, tex: Option<&CardTextures>, fr: &Frame, ss: usize) 
 
 /// Coverage accuracy: the cards' alpha-blended opacity (`tex`; `None`:
 /// opaque cards) against the strands' fractional coverage, per pixel, at
-/// `res` x `res` per view (cards area-sampled 4 x 4 per pixel).
+/// `res` x `res` per view (cards area-sampled 4 x 4 per pixel), over the
+/// pixels the strands or the card geometry touch. A flat texture can score
+/// well on it: compare against flat and opaque controls.
 pub fn compare_opacity(strands: &StrandsRef, cards: &CardLod, tex: Option<&CardTextures>, res: u32) -> Opacity {
     let res = res.clamp(16, 2048) as usize;
     let all: Vec<Point3> = strands
@@ -414,9 +418,12 @@ pub fn compare_opacity(strands: &StrandsRef, cards: &CardLod, tex: Option<&CardT
         let fr = frame(dir, &all, res);
         let a = strand_fraction(strands, &fr);
         let b = card_opacity(cards, tex, &fr, 4);
+        // The mask: strands or card geometry (opaque cards), whatever the
+        // texture.
+        let g = if tex.is_some() { card_opacity(cards, None, &fr, 4) } else { b.clone() };
         let (mut n, mut e, mut bias) = (0usize, 0.0f64, 0.0f64);
-        for (x, y) in a.iter().zip(&b) {
-            if *x > 0.0 || *y > 0.0 {
+        for ((x, y), gm) in a.iter().zip(&b).zip(&g) {
+            if *x > 0.0 || *gm > 0.0 {
                 n += 1;
                 e += (y - x).abs() as f64;
                 bias += (y - x) as f64;

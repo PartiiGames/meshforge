@@ -6,11 +6,7 @@
 //! into its `(u, v)` space (`u` across the card, `v` root to tip along the
 //! rows) and drawn as anti-aliased lines as thick as the strands:
 //!
-//! * **alpha**: coverage of about one card: the power mean (`p` 1.6) over
-//!   the drawn cards of each card's own `1 - prod(1 - c_i)` over its
-//!   strands at a pixel ([`CardAlpha`]); the union of all drawn strands
-//!   would be several cards' worth, far more opaque than the strands a
-//!   card stands for;
+//! * **alpha**: coverage, `1 - prod(1 - c_i)` over the strands at a pixel;
 //! * **depth**: height above the card plane (along its normal) of the
 //!   frontmost strand, `0.5` on the plane, scaled per cell so the cell's
 //!   highest point is 1 and its lowest 0;
@@ -32,19 +28,6 @@
 use super::{CardLod, HairCards, StrandsRef};
 use crate::math::{add, dot, length, normalize, scale, sub, Point3, Vec3};
 
-/// How a cell's alpha combines the cards drawn into it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum CardAlpha {
-    /// The power mean `(mean a_c^p)^(1/p)` of the drawn cards' own
-    /// coverages `a_c`: `p` 1 is about as opaque as one of the cell's cards
-    /// (every card sharing the cell uses the texture); larger `p` leans
-    /// toward the most covered card.
-    Mean(f32),
-    /// The union of all drawn strands (`1 - prod(1 - c)` over every card):
-    /// several cards' worth of strands, more opaque than any one card.
-    Union,
-}
-
 /// Options of [`bake`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct BakeOptions {
@@ -59,8 +42,6 @@ pub struct BakeOptions {
     /// Cards whose strands are baked into each cell (the cell's cards with
     /// the most strands), each through its own card frame.
     pub cards_per_cell: u32,
-    /// How the drawn cards' strands make the cell's alpha.
-    pub card_alpha: CardAlpha,
 }
 
 impl Default for BakeOptions {
@@ -70,8 +51,7 @@ impl Default for BakeOptions {
             lod: 0,
             color_variation: 0.15,
             seed: 0,
-            cards_per_cell: 32,
-            card_alpha: CardAlpha::Mean(1.6),
+            cards_per_cell: 6,
         }
     }
 }
@@ -307,13 +287,6 @@ fn bake_cell(
         colw: vec![0.0; np],
     };
     let mut dmax = 0.0f32;
-    let (mean, pw) = match o.card_alpha {
-        CardAlpha::Mean(p) if cards.len() > 1 && p.is_finite() && p > 0.0 => (true, p),
-        _ => (false, 1.0),
-    };
-    // Mean: per-card transmittance, summed into `acc` as coverage.
-    let mut card_t = if mean { vec![1.0f32; np] } else { Vec::new() };
-    let mut acc = if mean { vec![0.0f32; np] } else { Vec::new() };
     for &(card, members) in cards {
         let fr = frame_of(lod, card);
         for &si in members {
@@ -389,11 +362,7 @@ fn bake_cell(
                             continue;
                         }
                         let k = y as usize * cw + x as usize;
-                        if mean {
-                            card_t[k] *= 1.0 - cov;
-                        } else {
-                            m.alpha[k] *= 1.0 - cov;
-                        }
+                        m.alpha[k] *= 1.0 - cov;
                         let d = d0 + (d1 - d0) * f;
                         m.col[k] = [
                             m.col[k][0] + col[0] * cov,
@@ -411,18 +380,6 @@ fn bake_cell(
                     }
                 }
             }
-        }
-        if mean {
-            for (a, t) in acc.iter_mut().zip(card_t.iter_mut()) {
-                *a += if pw == 1.0 { 1.0 - *t } else { (1.0 - *t).powf(pw) };
-                *t = 1.0;
-            }
-        }
-    }
-    if mean {
-        let inv = 1.0 / cards.len() as f32;
-        for (t, a) in m.alpha.iter_mut().zip(&acc) {
-            *t = 1.0 - if pw == 1.0 { a * inv } else { (a * inv).powf(1.0 / pw) };
         }
     }
     (m, dmax)

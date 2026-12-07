@@ -1591,7 +1591,7 @@ fn checked_for(op: &str) -> &'static str {
             "our alpha-tested shells + fins vs Blender's generated strands of the same length: silhouette IoU and coverage (4 ortho views)"
         }
         "hair_cards_bake" => {
-            "the finest card level textured with each side's baked alpha: silhouette IoU and coverage vs the strands (4 ortho views) at alpha cutoffs 1/255 and 0.5, beside opaque cards (control); coverage accuracy: alpha-blended opacity vs the strands' fractional coverage per pixel (mean absolute error, bias), judged too"
+            "the finest card level textured with each side's baked alpha: silhouette IoU and coverage vs the strands (4 ortho views) at alpha cutoffs 1/255, 0.3 (the hair_cards material's cutoff) and 0.5, beside opaque and flat-grey cards (controls); coverage accuracy (alpha-blended opacity vs the strands' fractional coverage per pixel: mean absolute error, bias) reported, not judged"
         }
         "hair_interpolate" => {
             "children of both: root distance to the surface, density evenness, child-to-guide deviation (own guides), lengths"
@@ -2966,11 +2966,10 @@ fn hair_cards_bake_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value,
     };
     let h = cards_from_strands(s, &CardOptions::default()).map_err(|e| e.to_string())?;
     let res = case["op_params"]["silhouette_res"].as_u64().unwrap_or(512) as u32;
-    let cuts = [1.0f32 / 255.0, 0.5];
+    let cuts = [1.0f32 / 255.0, 0.3, 0.5];
     let mut sides = serde_json::Map::new();
     let mut parts = Vec::new();
     let mut ious: Vec<Vec<f32>> = Vec::new();
-    let mut maes: Vec<f32> = Vec::new();
     for (side, dir) in [("meshforge", mdir), ("blender", bdir)] {
         let path = dir.join(format!("{name}.f32"));
         if !path.exists() {
@@ -2997,35 +2996,40 @@ fn hair_cards_bake_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value,
             per.push(json!({ "cutoff": c, "iou": r6(q.mean_iou as f64), "coverage": r6(q.mean_coverage as f64) }));
         }
         let op = silhouette::compare_opacity(&s, &h.lods[0], Some(&tex), res);
-        maes.push(op.mean_mae);
         parts.push(format!(
-            "{side}: IoU {:.3} / {:.3} (cutoff 1/255 / 0.5), opacity MAE {:.3} (bias {:+.3})",
-            iv[0], iv[1], op.mean_mae, op.mean_bias
+            "{side}: IoU {:.3} / {:.3} / {:.3} (cutoff 1/255 / 0.3 / 0.5), opacity MAE {:.3} (bias {:+.3}, reported)",
+            iv[0], iv[1], iv[2], op.mean_mae, op.mean_bias
         ));
         ious.push(iv);
         sides.insert(side.into(), json!({ "size": [r.w, r.h], "covered_texels": r6(covered), "mean_alpha": r6(mean), "textured_lod0": per,
                                           "opacity": { "mae": r6(op.mean_mae as f64), "bias": r6(op.mean_bias as f64), "mae_per_view": op.mae.iter().map(|&v| r6(v as f64)).collect::<Vec<_>>() } }));
     }
-    // Control: the same cards fully opaque (what IoU gives with no texture).
+    // Controls: the same cards fully opaque, and with a flat 50 % grey
+    // alpha (what the coverage measure gives without any bake).
     let ctl = silhouette::compare(&s, &h.lods[0], res);
     let cop = silhouette::compare_opacity(&s, &h.lods[0], None, res);
+    let (gw, gh) = (64u32, 32u32);
+    let grey = CardTextures {
+        width: gw,
+        height: gh,
+        alpha: vec![128; (gw * gh) as usize],
+        ..Default::default()
+    };
+    let gop = silhouette::compare_opacity(&s, &h.lods[0], Some(&grey), res);
+    let giou: Vec<f32> = cuts.iter().map(|&c| silhouette::compare_textured(&s, &h.lods[0], &grey, c, res).mean_iou).collect();
     parts.push(format!(
-        "opaque cards (control): IoU {:.3}, opacity MAE {:.3} (bias {:+.3})",
-        ctl.mean_iou, cop.mean_mae, cop.mean_bias
+        "controls: opaque cards IoU {:.3}, MAE {:.3} (bias {:+.3}); flat 50 % alpha IoU {:.3} / {:.3} / {:.3}, MAE {:.3} (bias {:+.3})",
+        ctl.mean_iou, cop.mean_mae, cop.mean_bias, giou[0], giou[1], giou[2], gop.mean_mae, gop.mean_bias
     ));
     sides.insert("opaque_control".into(), json!({ "iou": r6(ctl.mean_iou as f64), "coverage": r6(ctl.mean_coverage as f64),
                                                    "opacity": { "mae": r6(cop.mean_mae as f64), "bias": r6(cop.mean_bias as f64) } }));
-    // Judged: silhouette IoU (ours no lower than Blender's - 0.005 at both
-    // cutoffs) and coverage accuracy (our opacity MAE no higher than
-    // Blender's).
-    let iou_ok = ious[0].iter().zip(&ious[1]).all(|(m, b)| *m >= b - 0.005);
-    let mae_ok = maes[0] <= maes[1];
-    let verdict = match (iou_ok, mae_ok) {
-        (true, true) => "no worse on silhouette IoU and coverage accuracy",
-        (false, true) => "differs: worse on silhouette IoU",
-        (true, false) => "differs: worse on coverage accuracy",
-        (false, false) => "differs: worse on silhouette IoU and coverage accuracy",
-    };
+    sides.insert("flat_grey_control".into(), json!({ "iou": giou.iter().map(|&v| r6(v as f64)).collect::<Vec<_>>(),
+                                                      "opacity": { "mae": r6(gop.mean_mae as f64), "bias": r6(gop.mean_bias as f64) } }));
+    // Judged: silhouette IoU only (ours no lower than Blender's - 0.005 at
+    // every cutoff). Coverage MAE is reported, not judged: a flat grey
+    // alpha scores well on it, so it cannot rank bakes yet.
+    let ok = ious[0].iter().zip(&ious[1]).all(|(m, b)| *m >= b - 0.005);
+    let verdict = if ok { "no worse on silhouette IoU" } else { "differs: worse on silhouette IoU" };
     Ok(json!({
         "name": name, "op": "hair_cards_bake", "status": "ok",
         "checked": checked_for("hair_cards_bake"),
@@ -3033,7 +3037,7 @@ fn hair_cards_bake_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value,
         "verdict": verdict,
         "notes": [
             "the same finest-level cards (shared atlas cells) textured with each side's coverage map; Blender: Cycles EMIT bake of the strands, selected to active".to_string(),
-            "verdict against this row's own Blender output: silhouette IoU (opaque cards score about as high, see the control) and coverage accuracy (opacity MAE vs the strands' fractional coverage), both judged".to_string(),
+            "verdict against this row's own Blender output on silhouette IoU only (opaque cards score about as high, see the controls); coverage accuracy (opacity MAE vs the strands' fractional coverage, one pixel mask for every texture) is reported, not judged: a flat 50 % alpha scores well on it".to_string(),
             match case["op_params"]["supersample"].as_u64().unwrap_or(1) {
                 1 => "Blender at 1x: one ray per texel centre (binary coverage, no anti-aliasing)".to_string(),
                 s => format!("Blender supersampled {s}x per side ({} rays per texel, box-averaged)", s * s),
