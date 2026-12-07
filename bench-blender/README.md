@@ -299,13 +299,19 @@ float, non-colour) and the tubes emit white: an EMIT bake with
 one sample (a probe found more samples change nothing: Cycles bakes one
 ray per texel centre, so its coverage is 0 or 1 per texel). That 1x bake
 misses most strands (they are 0.02 to 0.08 mm wide, a texel is about
-0.1 mm on a card), so it is kept only as a reference row
-(`hair_cards_bake_50k`, `"board": "reference"`: bracketed, out of the
-geometric mean). The claim row `hair_cards_bake_50k_ss4` gives Blender
+0.1 mm on a card). The row `hair_cards_bake_50k_ss4` gives Blender
 anti-aliasing: it bakes a 4x wider and taller image (4096 x 2048, 16 rays
 per output texel) and box-averages each 4 x 4 block into fractional
-coverage at 1024 x 512 (the averaging is untimed). Both rows are timed;
-the speed claim and the quality verdict use the supersampled one.
+coverage at 1024 x 512 (the averaging is untimed). Both rows are timed,
+but **both are reference rows with no claim** (`"board": "reference"`:
+bracketed, out of the geometric mean): neither is a careful-user setup.
+The atlas cells are shared by many cards (about 125 per cell), and the
+selected-to-active bake writes each cell from every card that uses it in
+turn, each overwriting the last: about 125x the rays needed, and it likely
+also caps Blender's IoU (0.72 to 0.77 at 4x). A careful-user row (one card,
+or the same up to 6 cards we use, per cell; the smallest supersample that
+keeps IoU; the tightest cage) will carry the speed claim and the quality
+verdict when it lands.
 Timed: the bake operator (scene sync, BVH build, bake). Ours, timed:
 `hair_cards::bake::bake` of the finest level (colour, flow, depth,
 root-tip, id and alpha maps from up to 6 cards per atlas cell; the cards
@@ -313,9 +319,10 @@ are built before the clock). Quality: the cards textured with each side's
 coverage (our alpha, Blender's red channel) against the strands,
 silhouette IoU and coverage over 4 orthographic views at 512 px, at alpha
 cutoffs 1/255 and 0.5; verdict "within tolerance" when ours is no lower
-than Blender's minus 0.005 at both. The atlas cells are shared by many
-cards (cells by width-to-length class), so Blender's bake writes each cell
-from every card that uses it, ours from the 6 with the most strands.
+than Blender's minus 0.005 at both (reported per row; no claim yet). The
+atlas cells are shared by many cards (cells by width-to-length class);
+these rows bake each cell in Blender from every card that uses it, ours
+from the 6 with the most strands.
 
 ### Fur shells and fins (`hair_fur_ball`, quality only)
 

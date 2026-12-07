@@ -2454,6 +2454,7 @@ fn hair_cards_bake_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value,
                 1 => "Blender at 1x: one ray per texel centre (binary coverage, no anti-aliasing)".to_string(),
                 s => format!("Blender supersampled {s}x per side ({} rays per texel, box-averaged)", s * s),
             },
+            "reference row, no claim: Blender bakes every card that shares an atlas cell into it in turn (not a careful-user setup)".to_string(),
         ],
         "metrics": Value::Object(sides),
     }))

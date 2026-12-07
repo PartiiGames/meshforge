@@ -283,9 +283,10 @@ For game code written against rc.1, the short upgrade guide is
   the strands as tubes onto the same cards, read from an input GLB that
   `meshforge-bench --write-inputs` writes; Blender supersampled 4x per side
   and box-averaged; quality: the cards textured with each side's coverage
-  vs the strands, silhouette IoU at two cutoffs), its 1x reference row
-  `hair_cards_bake_50k` (board value `reference`: bracketed, out of the
-  geometric mean) and
+  vs the strands, silhouette IoU at two cutoffs) and its 1x row
+  `hair_cards_bake_50k`, both board value `reference` (bracketed, out of
+  the geometric mean, no claim: Blender bakes every card sharing an atlas
+  cell in turn, not a careful-user setup), and
   `hair_fur_ball` (quality only: `hair_fur`'s shells and fins vs the
   strands Blender's Generate Hair Curves grows; bench-blender/README.md
   "Hair").
