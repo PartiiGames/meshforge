@@ -413,7 +413,7 @@ MAE in the probe tables used each texture's own pixel mask (since replaced
 by the shared mask); compare MAE only within a table.
 
 **Claim** (median of 3 boat xlarge VMs: the paired re-time on commit
-836d36a and two more on 4a3b543. Between the two commits the hair-card
+836d36a (VM1) and two more on 4a3b543 (VM2, VM3). Between the two commits the hair-card
 code (`hair_cards/`, which uses no `bake/` or `uv/` code), the benchmark
 harness crates and `blender_bench.py` are identical; the other changes are
 in `bake/` (lightmap, curvature, sampling), `uv/` and lightmap rows of
