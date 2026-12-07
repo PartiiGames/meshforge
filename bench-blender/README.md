@@ -420,6 +420,25 @@ faster and has the lowest MAE but a lower IoU (0.900 / 0.800): it is not
 the same output, so it is not the claim setup. Blender's best IoU of all
 rows is the every-card ss4 reference row (0.933 / 0.908).
 
+The paired gate on commit e506f50 (the power-mean alpha; boat xlarge,
+Blender `-t 4`, ours `--threads 4`, 4 rounds alternating which side runs
+first, each round 1 warm-up + 3 repeats; medians; 1-minute load 0.80 at
+the start of timing, 2.09 at the end). Ours on every row: IoU 0.941 /
+0.905, MAE 0.147 (bias +0.112); every row's verdict "no worse on
+silhouette IoU and coverage accuracy". Drawing 32 cards per cell instead
+of 6 makes our bake about 3.7x slower (179 ms instead of 48):
+
+| row | ours ms | Blender ms | speed-up | Blender IoU | Blender MAE | op memory ours / Blender |
+|---|---|---|---|---|---|---|
+| `hair_cards_bake_50k_careful` (claim) | 178.9 | 60,921 | 340x | 0.925 / 0.884 | 0.148 | 26 / 8,916 MB |
+| `hair_cards_bake_50k_ss4` (reference) | 180.3 | 67,770 | (376x) | 0.933 / 0.908 | 0.158 | 26 / 8,921 MB |
+| `hair_cards_bake_50k` (reference) | 178.7 | 14,906 | (83x) | 0.895 / 0.895 | 0.160 | 26 / 8,263 MB |
+
+An untimed check in the same gate baked Blender at 32 cards per cell
+(the count ours draws): 68,036 ms (one cold bake), IoU 0.928 / 0.896,
+MAE 0.153; ours is no worse on both there too. The culled-strands check
+again found 0 of 524,288 texels different.
+
 The previous paired gate, with the union-of-6 alpha (commit 89fb8eb, another boat xlarge VM, Blender `-t 4`,
 ours `--threads 4`, 4 rounds alternating which side runs first, each round
 1 warm-up + 3 repeats; medians; 1-minute load 0.92 at the start of timing,
