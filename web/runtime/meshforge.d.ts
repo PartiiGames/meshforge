@@ -1601,7 +1601,7 @@ declare module "meshforge" {
     samples?: number;
     /** Diffuse bounces; 0 = direct light only. Default 3. Range >= 0, <= 16. */
     bounces?: number;
-    /** Edge-aware denoise passes (0 = off): smooths sampling noise but keeps creases and UV islands apart; deterministic. Loses some brightness where it rejects outliers (provisionally about -1.2% of the mean at 16 samples, more at fewer). Default 0. Range >= 0, <= 8. */
+    /** Edge-aware denoise passes (0 = off): smooths sampling noise but keeps creases and UV islands apart; deterministic. Loses some brightness where it rejects outliers (about -1.1% of the mean at 16 samples, more at fewer). Default 0. Range >= 0, <= 8. */
     denoise?: number;
     /** Sampling seed; the same seed gives the same images. Default 0. */
     seed?: number;

@@ -110,5 +110,42 @@ class GeometricMean(unittest.TestCase):
         self.assertIn("(9.00x, unknown board kind", text)
 
 
+class BoardFallback(unittest.TestCase):
+    def test_cases_board_fills_in(self):
+        with tempfile.TemporaryDirectory() as d:
+            cp = os.path.join(d, "cases.json")
+            with open(cp, "w") as fh:
+                json.dump({"cases": [{"name": "a", "board": "no_claim", "board_note": "why"}, {"name": "b"}]}, fh)
+            mcases = {"a": {"name": "a"}, "b": {"name": "b", "board": "reference"}}
+            compare.fill_board_kinds(mcases, compare.load_case_meta([cp]))
+        self.assertEqual(mcases["a"]["board"], "no_claim")
+        self.assertEqual(mcases["a"]["board_note"], "why")
+        self.assertEqual(mcases["b"]["board"], "reference")
+
+
+class RepeatedEdits(unittest.TestCase):
+    def run_rows(self, verdict, board=None):
+        with tempfile.TemporaryDirectory() as d:
+            mc = {"name": "vn", "status": "ok", "median_ms": 100.0, "extra": {"repeated_edits": {"median_ms": 10.0}}}
+            if board:
+                mc["board"] = board
+            docs = {"blender.json": {"schema": "meshforge-bench-results/1", "cases": [{"name": "vn", "status": "ok", "median_ms": 300.0}]},
+                    "meshforge.json": {"schema": "meshforge-bench-results/1", "cases": [mc]},
+                    "quality.json": {"schema": "meshforge-bench-quality/1", "cases": [{"name": "vn", "status": "ok", "verdict": verdict}]}}
+            for f, doc in docs.items():
+                with open(os.path.join(d, f), "w") as fh:
+                    json.dump(doc, fh)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                compare.main([d, "--cases", os.path.join(d, "none.json")])
+        return [l for l in out.getvalue().splitlines() if "(repeated edits) |" in l][0]
+
+    def test_bracket_rules(self):
+        self.assertIn("| 30.00x |", self.run_rows("match"))
+        self.assertIn("(30.00x, not judged: unjudged (no reference))", self.run_rows("unjudged (no reference)"))
+        self.assertIn("(30.00x, quality differs)", self.run_rows("differs"))
+        self.assertIn("(30.00x, no claim", self.run_rows("match", board="no_claim"))
+
+
 if __name__ == "__main__":
     unittest.main()
