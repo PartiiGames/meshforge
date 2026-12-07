@@ -15,6 +15,7 @@ mod build;
 pub(crate) mod edit;
 pub(crate) mod flatten;
 mod query;
+mod seam;
 mod validate;
 
 pub use build::{BuildError, BuildReport};
@@ -60,6 +61,10 @@ pub struct Mesh {
     pub(crate) cattrs: AttrLayers,
     pub(crate) fattrs: AttrLayers,
     pub(crate) weights: Option<SkinWeights>,
+    /// Marked UV seams, one flag per edge slot (`mesh/seam.rs`). Empty
+    /// when the mesh has no seams; shorter than the edge slots when edges
+    /// were added after the last mark (the rest are not seams).
+    pub(crate) seams: Vec<bool>,
 }
 
 impl Mesh {

@@ -245,7 +245,15 @@ pub fn mirror(mesh: &mut Mesh, opts: &MirrorOptions) -> MirrorResult {
         .collect();
     let new_fhe: Vec<u32> = fsrc.iter().map(|&f| mh(mesh.f_he[f as usize])).collect();
 
-    // Commit topology.
+    // Commit topology. Mirrored edges keep their source edge's UV seam.
+    let ebase = mesh.he.len() / 2;
+    if !mesh.seams.is_empty() {
+        for (k, &e) in esrc.iter().enumerate() {
+            if mesh.seam_raw(e as usize) {
+                mesh.set_seam_raw(ebase + k, true);
+            }
+        }
+    }
     mesh.he.extend_from_slice(&new_he);
     for &(slot, x) in &folded {
         mesh.he[slot as usize] = x;

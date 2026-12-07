@@ -619,8 +619,136 @@ declare module "meshforge" {
     angle_limit_deg?: number;
     /** project: 0 = every face counts the same when choosing projection directions, 1 = weighted by face area. Default 0. Range >= 0, <= 1. */
     area_weight?: number;
+    /** Cut at the object's marked seams (mark_seam). Default true. */
+    use_marked_seams?: boolean;
+    /** Keep pinned UVs (uv_pin) in place; pinned charts are not packed. Default true. */
+    use_pins?: boolean;
     /** auto/seams: standard (fast; no worse than Blender's Smart UV Project on stretch and packing on the benchmark inputs, one known packing exception) or high (least stretch and fewest seams: no cuts at sharp edges, ARAP on every chart; slower). Default "standard". */
     quality?: "standard" | "high";
+  }
+  /** Marks (or clears) UV seams on edges; uv_unwrap cuts at marked seams in every method (method seams: only there). Seams stay with the object (session, undo, glTF export/import) and follow their edges through edits that keep edge ids; an op that rebuilds edges warns if it dropped any. With no edges/select/from_uv: the border of the selected faces, or the edges between selected vertices. The result's seams reports changed and total.
+   *  @example {"object":"box","op":"mark_seam","select":{"edges":"border","of":{"tag":"top"}}} */
+  export interface MarkSeamCommand {
+    op: "mark_seam";
+    /** Object name. */
+    object: string;
+    /** Edges, each as two vertex ids. */
+    edges?: Array<[number, number]>;
+    /** Edges by rule, e.g. {"edges":"border","of":{"tag":"top"}} or {"sharper_than_deg":60}; see "edge_selector". */
+    select?: EdgeSelector;
+    /** Mark the edges where this UV layer's islands meet (seams from islands), e.g. "uv0" of an imported model. */
+    from_uv?: string;
+    /** Clear the seams instead of marking them. Default false. */
+    clear?: boolean;
+  }
+  /** Pins (or unpins) UV corners of a layer: uv_unwrap keeps pinned UVs exactly where they are (a chart with two or more pins is flattened around them, one with a single pin is moved onto it; pinned charts are not packed) and uv_relax does not move them. With no vertices/all: the corners of the selected faces, or of the selected vertices. The result's pins reports changed and total.
+   *  @example {"object":"box","op":"uv_pin","vertices":[0,1,2,3]} */
+  export interface UvPinCommand {
+    op: "uv_pin";
+    /** Object name. */
+    object: string;
+    /** UV layer (it must exist to pin). Default "uv0". */
+    layer?: string;
+    /** Pin every corner at these vertices. */
+    vertices?: number[];
+    /** Every corner of the object (with clear: unpin everything). Default false. */
+    all?: boolean;
+    /** Unpin instead of pin. Default false. */
+    clear?: boolean;
+  }
+  /** Texel density of UV islands (UV size per surface size, in texels per metre at a texture resolution): measure (default) reports mean, min, max and spread (cv); equalize gives every island the mean density (Blender's Average Islands Scale); set gives every island a target density. With objects, one density across all of them. Islands scale about their centres without repacking; islands holding a pinned UV are left as they are (warned). The result's texel has the numbers after.
+   *  @example {"mode":"equalize","objects":["box","plank"],"op":"uv_texel"} */
+  export interface UvTexelCommand {
+    op: "uv_texel";
+    /** Object name (or objects). */
+    object?: string;
+    /** Several objects: one density across all of them. */
+    objects?: string[];
+    /** UV layer (must exist). Default "uv0". */
+    layer?: string;
+    /** measure, equalize or set. Default "measure". */
+    mode?: "measure" | "equalize" | "set";
+    /** set: texels per metre at resolution (e.g. 512 at 1024: half a texture per metre). */
+    density?: number;
+    /** Texture size in texels the densities are given for. Default 1024. Range >= 16, <= 16384. */
+    resolution?: number;
+  }
+  /** Packs the UV islands over UDIM tiles, each island inside one tile (tile 1001 + k covers u in [k % 10, k % 10 + 1], v in [k / 10, k / 10 + 1], v up): balance spreads them over tiles by area, keep packs each island inside the tile it is in now (Blender's Pack Islands, closest UDIM). Islands keep their relative sizes, one scale for every tile (uv_texel equalize first evens density out); rotation and a margin per tile; pinned UVs move too (warned). The result's udim lists each tile: {tile, islands, efficiency}.
+   *  @example {"object":"box","op":"uv_udim","tiles":2} */
+  export interface UvUdimCommand {
+    op: "uv_udim";
+    /** Object name. */
+    object: string;
+    /** UV layer (must exist). Default "uv0". */
+    layer?: string;
+    /** balance: tiles to fill (1001, 1002, ... ten per row). Default 4. Range >= 1, <= 100. */
+    tiles?: number;
+    /** balance or keep. Default "balance". */
+    assign?: "balance" | "keep";
+    /** Gap between islands and to the tile border, in tile units. Default 0.005. Range >= 0, <= 0.2. */
+    margin?: number;
+  }
+  /** Writes lightmap UVs into a second UV layer (default uv1): charts that never overlap, packed into the unit square with a padding in texels at a lightmap resolution (Blender's Lightmap Pack). uv0 and other layers stay. The result's uv reports charts, stretch, pack efficiency and padding_px (the padding kept; a warning if less than asked).
+   *  @example {"object":"box","op":"uv_lightmap","padding":4,"resolution":512} */
+  export interface UvLightmapCommand {
+    op: "uv_lightmap";
+    /** Object name. */
+    object: string;
+    /** Layer to write (not uv0, the texture UVs). Default "uv1". */
+    layer?: string;
+    /** Lightmap resolution in texels (square). Default 1024. Range >= 16, <= 16384. */
+    resolution?: number;
+    /** Gap between charts and to the border, in texels at resolution. Default 2. Range >= 0, <= 64. */
+    padding?: number;
+    /** auto: low-stretch charts (fewest seams); faces: one chart per face (Blender's Lightmap Pack); seams: the marked seams. Default "auto". */
+    islands?: "auto" | "faces" | "seams";
+    /** standard or high (as uv_unwrap). Default "standard". */
+    quality?: "standard" | "high";
+  }
+  /** Stitches UV islands together along seam edges: both sides of each edge get the same UVs, after the smaller island of each pair is moved rigidly (rotation + translation) onto the other (Blender's Stitch). Pinned UVs never move. With no edges/select: the border of the selected faces, or the edges between selected vertices. The result's uv has the metrics after, stitched_edges and moved_islands.
+   *  @example {"object":"box","op":"uv_stitch","select":{"edges":"border","of":{"tag":"top"}}} */
+  export interface UvStitchCommand {
+    op: "uv_stitch";
+    /** Object name. */
+    object: string;
+    /** UV layer (must exist). Default "uv0". */
+    layer?: string;
+    /** Edges, each as two vertex ids. */
+    edges?: Array<[number, number]>;
+    /** Edges by rule, e.g. {"edges":"between","a":{"tag":"top"},"b":{"tag":"side"}}; see "edge_selector". */
+    select?: EdgeSelector;
+    /** Move islands rigidly onto each other before merging the points (false: only merge the points, the islands stretch near the seam). Default true. */
+    snap_islands?: boolean;
+    /** Clear the marked seams of the stitched edges. Default true. */
+    clear_seams?: boolean;
+  }
+  /** Aligns UVs: rotate (default) turns each island so its edges follow the u and v axes, keeping its centre (Blender's Align Rotation); straighten puts the selected UV points on one line, the same u or v (Blender's Align). Pinned UVs never move: rotate skips islands holding a pin, straighten runs the line through the pinned points. The result's uv has the metrics after, moved_islands and moved_corners.
+   *  @example {"mode":"rotate","object":"box","op":"uv_align"} */
+  export interface UvAlignCommand {
+    op: "uv_align";
+    /** Object name. */
+    object: string;
+    /** UV layer (must exist). Default "uv0". */
+    layer?: string;
+    /** rotate or straighten. Default "rotate". */
+    mode?: "rotate" | "straighten";
+    /** straighten: u (same u), v (same v) or auto (the axis the points spread least along). Default "auto". */
+    axis?: "auto" | "u" | "v";
+    /** Only the selected faces' islands (rotate) or UV points (straighten). Default false for rotate, true for straighten. */
+    selected_only?: boolean;
+  }
+  /** Relaxes existing UVs towards the 3D shape (as-rigid-as-possible), island by island: less stretch, never new flipped triangles; pins stay, islands keep their size and place (Blender's Minimize Stretch). The result's uv has the metrics after and l2_stretch_before.
+   *  @example {"iterations":30,"object":"box","op":"uv_relax"} */
+  export interface UvRelaxCommand {
+    op: "uv_relax";
+    /** Object name. */
+    object: string;
+    /** UV layer to relax (must exist). Default "uv0". */
+    layer?: string;
+    /** Most iterations per island; an island stops early once nothing moves. Default 20. Range >= 1, <= 1000. */
+    iterations?: number;
+    /** Only the selected faces' UVs move (with a vertex selection: faces whose vertices are all selected). Default false. */
+    selected_only?: boolean;
   }
   /** Sets the object's selection (faces or vertices) by direction, region, ids or topology; edit ops then act on it. Not recorded in undo history.
    *  @example {"object":"box","op":"select","select":{"faces_facing":[0,1,0],"within_deg":10}} */
@@ -641,8 +769,8 @@ declare module "meshforge" {
     object?: string;
     /** Scene table: "*" (every object, the default without object) or object names. One row per object {name, bbox [min,max], tris and shells (counts), volume, area, closed, valid (validate), tags {tag: faces}}: include takes bbox, counts, volume, area, closed, validate, tags (default ["bbox","closed"]). ["counts","tags"] checks every asset's parts in one call. */
     objects?: string | string[];
-    /** What to report. Default ["counts","bbox","selection"] for one object, ["bbox","closed"] for a scene table; ["objects"] (no object) lists objects and skeletons. tags maps each face tag present to its face count; faces lists each face's tags. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes. closed alone adds only closed; valid is validate. */
-    include?: Array<"counts" | "bbox" | "selection" | "faces" | "vertices" | "validate" | "valid" | "objects" | "modifiers" | "tags" | "volume" | "area" | "closed">;
+    /** What to report. Default ["counts","bbox","selection"] for one object, ["bbox","closed"] for a scene table; ["objects"] (no object) lists objects and skeletons. tags maps each face tag present to its face count; faces lists each face's tags. seams: {count, edges (vertex id pairs), pinned (pinned corners per UV layer)}. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes. closed alone adds only closed; valid is validate. */
+    include?: Array<"counts" | "bbox" | "selection" | "faces" | "vertices" | "validate" | "valid" | "objects" | "modifiers" | "tags" | "volume" | "area" | "closed" | "seams">;
     /** Faces for the faces detail. Default: the face selection, else all. */
     faces?: number[];
     /** Vertices for the vertices detail. Default: the selection's vertices, else all. */
@@ -2215,6 +2343,14 @@ declare module "meshforge" {
     | ApplyModifierCommand
     | SetModifiersCommand
     | UvUnwrapCommand
+    | MarkSeamCommand
+    | UvPinCommand
+    | UvTexelCommand
+    | UvUdimCommand
+    | UvLightmapCommand
+    | UvStitchCommand
+    | UvAlignCommand
+    | UvRelaxCommand
     | SelectCommand
     | QueryCommand
     | ImportGltfCommand

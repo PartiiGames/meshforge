@@ -22,6 +22,9 @@
 //!   volume of both when closed;
 //! * `decimate`: also each result against the input;
 //! * `uv_*`: stretch, flips, overlap and packing of both (`uv::measure`);
+//!   `uv_relax` also against the input's own UVs (packing is not judged:
+//!   relaxing does not pack), `uv_pin_reunwrap` also how far each tool moved
+//!   the pinned UVs (`<case>.pins.json`);
 //! * `vertex_normals`: per-vertex angle of ours and Blender's against an f64
 //!   reference and against each other;
 //! * `gltf_export`: both .glb files read back (positions, normals, indices)
@@ -370,10 +373,213 @@ fn uvs_in_input_order(inp: &MeshFile, f: &MeshFile) -> Result<Vec<[f32; 2]>, Str
     Ok(out)
 }
 
+/// What a UV case is judged on (`uv_case`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UvKind {
+    /// Smart UV Project / auto unwrap: everything, packing included.
+    Unwrap,
+    /// Unwrap at the artist seams: everything, packing included.
+    Seams,
+    /// Re-unwrap with pins: also the pinned UVs must not move.
+    Pins,
+    /// Minimize Stretch: stretch, flips and overlap (no packing).
+    Relax,
+    /// Lightmap pack: no overlap, packing, smallest gap between charts.
+    Lightmap,
+    /// Align rotation: axis alignment of UV edges; stretch unchanged.
+    Align,
+    /// Texel density equalised: spread of island densities.
+    Texel,
+    /// UDIM pack: faces never span tiles; per-tile efficiency.
+    Udim,
+}
+
+/// UDIM numbers: faces whose corners lie in more than one tile, tiles
+/// used, and the mean UV area per used tile (v up: stored v is down).
+fn udim_numbers(f: &MeshFile) -> (usize, usize, f64) {
+    let uv = f.uvs.as_ref().expect("uvs");
+    let offs = f.offsets();
+    let tile = |p: [f32; 2]| {
+        let (u, v) = (p[0] as f64, 1.0 - p[1] as f64);
+        ((u - 1e-6).floor() as i64, (v - 1e-6).floor() as i64)
+    };
+    let mut crossing = 0;
+    let mut area: std::collections::BTreeMap<(i64, i64), f64> = Default::default();
+    for fi in 0..f.sizes.len() {
+        let (s0, s1) = (offs[fi] as usize, offs[fi + 1] as usize);
+        let t0 = tile(uv[s0]);
+        if (s0..s1).any(|c| tile(uv[c]) != t0) {
+            crossing += 1;
+        }
+        let mut a = 0.0;
+        for k in s0 + 1..s1.saturating_sub(1) {
+            let (p, q, r) = (uv[s0], uv[k], uv[k + 1]);
+            a += 0.5
+                * (((q[0] - p[0]) * (r[1] - p[1]) - (r[0] - p[0]) * (q[1] - p[1])) as f64).abs();
+        }
+        *area.entry(t0).or_default() += a;
+    }
+    let n = area.len();
+    let mean = if n > 0 {
+        area.values().sum::<f64>() / n as f64
+    } else {
+        0.0
+    };
+    (crossing, n, mean)
+}
+
+/// Length-weighted mean of `|sin 2θ|` over the UV edges of every face
+/// (θ: the edge's angle to the u axis): 0 when every edge follows an axis.
+fn misalignment(f: &MeshFile) -> f64 {
+    let uv = f.uvs.as_ref().expect("uvs");
+    let offs = f.offsets();
+    let (mut num, mut den) = (0.0f64, 0.0f64);
+    for fi in 0..f.sizes.len() {
+        let (s0, s1) = (offs[fi] as usize, offs[fi + 1] as usize);
+        for c in s0..s1 {
+            let d = if c + 1 < s1 { c + 1 } else { s0 };
+            let (dx, dy) = ((uv[d][0] - uv[c][0]) as f64, (uv[d][1] - uv[c][1]) as f64);
+            let l = (dx * dx + dy * dy).sqrt();
+            if l > 0.0 {
+                num += l * (2.0 * dy.atan2(dx)).sin().abs();
+                den += l;
+            }
+        }
+    }
+    if den > 0.0 {
+        num / den
+    } else {
+        0.0
+    }
+}
+
+/// Smallest gap between two different charts, in texels of a `res`²
+/// raster: charts (faces joined where corner UVs agree) are rasterised at
+/// texel centres, then every covered texel looks up to `R` texels away
+/// (Chebyshev) for a texel of another chart. `R` (16) if none is closer.
+fn min_chart_gap(f: &MeshFile, res: usize) -> Result<usize, String> {
+    const R: usize = 16;
+    let uv = f.uvs.as_ref().ok_or("no UVs")?;
+    let offs = f.offsets();
+    // Charts: union faces across edges whose corner UVs agree.
+    let nf = f.sizes.len();
+    let mut parent: Vec<usize> = (0..nf).collect();
+    fn find(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    let key = |c: usize| (uv[c][0].to_bits(), uv[c][1].to_bits());
+    let mut edges: std::collections::HashMap<(u32, u32), (usize, usize, usize)> =
+        std::collections::HashMap::new();
+    for fi in 0..nf {
+        let (s0, s1) = (offs[fi] as usize, offs[fi + 1] as usize);
+        let n = s1 - s0;
+        for k in 0..n {
+            let (ca, cb) = (s0 + k, s0 + (k + 1) % n);
+            let (a, b) = (f.corners[ca], f.corners[cb]);
+            if let Some(&(g, ga, gb)) = edges.get(&(b, a)) {
+                // The twin runs b -> a: corner gb is at a, ga at b.
+                if key(ca) == key(gb) && key(cb) == key(ga) {
+                    let (x, y) = (find(&mut parent, fi), find(&mut parent, g));
+                    parent[x] = y;
+                }
+            } else {
+                edges.insert((a, b), (fi, ca, cb));
+            }
+        }
+    }
+    let mut grid = vec![u32::MAX; res * res];
+    for fi in 0..nf {
+        let id = find(&mut parent, fi) as u32;
+        let (s0, s1) = (offs[fi] as usize, offs[fi + 1] as usize);
+        for k in 1..(s1 - s0).saturating_sub(1) {
+            let t = [s0, s0 + k, s0 + k + 1].map(|c| {
+                let p = uv[c];
+                [p[0] as f64 * res as f64, (1.0 - p[1] as f64) * res as f64]
+            });
+            let lo = |i: usize| t.iter().map(|p| p[i]).fold(f64::INFINITY, f64::min);
+            let hi = |i: usize| t.iter().map(|p| p[i]).fold(f64::NEG_INFINITY, f64::max);
+            let cl = |x: f64| (x.max(0.0) as usize).min(res - 1);
+            let area = (t[1][0] - t[0][0]) * (t[2][1] - t[0][1])
+                - (t[2][0] - t[0][0]) * (t[1][1] - t[0][1]);
+            if area == 0.0 {
+                continue;
+            }
+            for y in cl(lo(1).floor())..=cl(hi(1).ceil()) {
+                for x in cl(lo(0).floor())..=cl(hi(0).ceil()) {
+                    let q = [x as f64 + 0.5, y as f64 + 0.5];
+                    let e = |a: [f64; 2], b: [f64; 2]| {
+                        ((b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]))
+                            * area.signum()
+                    };
+                    if e(t[0], t[1]) >= 0.0 && e(t[1], t[2]) >= 0.0 && e(t[2], t[0]) >= 0.0 {
+                        grid[y * res + x] = id;
+                    }
+                }
+            }
+        }
+    }
+    let mut best = R;
+    for y in 0..res {
+        for x in 0..res {
+            let id = grid[y * res + x];
+            if id == u32::MAX {
+                continue;
+            }
+            let r = best.saturating_sub(1);
+            for yy in y.saturating_sub(r)..=(y + r).min(res - 1) {
+                for xx in x.saturating_sub(r)..=(x + r).min(res - 1) {
+                    let o = grid[yy * res + xx];
+                    if o != u32::MAX && o != id {
+                        let d = (xx as isize - x as isize)
+                            .unsigned_abs()
+                            .max((yy as isize - y as isize).unsigned_abs());
+                        best = best.min(d);
+                    }
+                }
+            }
+        }
+    }
+    Ok(best)
+}
+
 fn uv_case(
     inp: &MeshFile,
     b: &MeshFile,
     m: &MeshFile,
+) -> Result<(Value, String, String, Vec<String>), String> {
+    uv_case_kind(inp, b, m, UvKind::Unwrap, None)
+}
+
+/// Largest UV move of the pinned corners (`pins`: (face, corner) pairs in
+/// the input's order), against the input's UVs.
+fn pin_moves(inp: &MeshFile, uv: &[[f32; 2]], pins: &[[usize; 2]]) -> Result<(f64, usize), String> {
+    let iuv = inp.uvs.as_ref().ok_or("the input file has no UVs")?;
+    let offs = inp.offsets();
+    let (mut worst, mut moved) = (0.0f64, 0usize);
+    for &[f, k] in pins {
+        let c = *offs.get(f).ok_or("pin face out of range")? as usize + k;
+        let (a, b) = (iuv[c], uv[c]);
+        let d = ((a[0] - b[0]) as f64)
+            .abs()
+            .max(((a[1] - b[1]) as f64).abs());
+        if d > 0.0 {
+            moved += 1;
+        }
+        worst = worst.max(d);
+    }
+    Ok((worst, moved))
+}
+
+fn uv_case_kind(
+    inp: &MeshFile,
+    b: &MeshFile,
+    m: &MeshFile,
+    kind: UvKind,
+    pins: Option<&[[usize; 2]]>,
 ) -> Result<(Value, String, String, Vec<String>), String> {
     let mut mb = inp.clone();
     mb.uvs = Some(uvs_in_input_order(inp, b)?);
@@ -384,6 +590,13 @@ fn uv_case(
             .ok_or("no uv layer".into())
     };
     let (qb, qm) = (measure(&mb)?, measure(&mm)?);
+    // The input's own UVs (relax and pin cases start from them).
+    let qi = match (&inp.uvs, kind) {
+        (Some(_), UvKind::Relax | UvKind::Pins | UvKind::Align | UvKind::Texel | UvKind::Udim) => {
+            Some(measure(inp)?)
+        }
+        _ => None,
+    };
     let j = |q: &meshforge::uv::UvMetrics| {
         json!({
             "charts": q.charts, "l2_stretch": r(q.l2_stretch), "max_stretch": r(q.max_stretch),
@@ -393,31 +606,191 @@ fn uv_case(
             "seam_length": r(q.seam_length),
         })
     };
-    let metrics = json!({
+    let mut metrics = json!({
         "geometry": "unchanged by both (topology checked against the input)",
         "uv": { "blender": j(&qb), "meshforge": j(&qm) },
     });
-    let summary = format!(
+    if let Some(qi) = &qi {
+        metrics["uv"]["input"] = j(qi);
+    }
+    if kind == UvKind::Udim {
+        let (xb, nb, eb) = udim_numbers(&mb);
+        let (xm, nm, em) = udim_numbers(&mm);
+        let ni = if inp.uvs.is_some() {
+            udim_numbers(inp).1
+        } else {
+            0
+        };
+        metrics["udim"] = json!({
+            "input_tiles": ni,
+            "blender": { "crossing_faces": xb, "tiles": nb, "mean_tile_efficiency": r(eb) },
+            "meshforge": { "crossing_faces": xm, "tiles": nm, "mean_tile_efficiency": r(em) },
+        });
+    }
+    if kind == UvKind::Texel {
+        let cv = |f: &MeshFile| -> Result<f64, String> {
+            Ok(
+                meshforge::uv::texel_density(&f.to_mesh(&f.pos)?, meshforge::attr::UV0)
+                    .map_err(|e| e.to_string())?
+                    .cv,
+            )
+        };
+        metrics["texel_cv"] = json!({
+            "blender": r(cv(&mb)?), "meshforge": r(cv(&mm)?), "input": r(cv(inp)?),
+        });
+    }
+    if kind == UvKind::Align {
+        metrics["misalignment"] = json!({
+            "blender": r(misalignment(&mb)), "meshforge": r(misalignment(&mm)), "input": r(misalignment(inp)),
+        });
+    }
+    if kind == UvKind::Lightmap {
+        let (gb, gm) = (min_chart_gap(&mb, 1024)?, min_chart_gap(&mm, 1024)?);
+        metrics["min_gap_texels_1024"] = json!({ "blender": gb, "meshforge": gm });
+    }
+    let pinned = match pins {
+        Some(p) => {
+            let (wb, nb) = pin_moves(inp, mb.uvs.as_ref().expect("set"), p)?;
+            let (wm, nm) = pin_moves(inp, mm.uvs.as_ref().expect("set"), p)?;
+            metrics["pins"] = json!({
+                "pinned_corners": p.len(),
+                "blender": { "moved": nb, "max_move": wb },
+                "meshforge": { "moved": nm, "max_move": wm },
+            });
+            Some(((wb, nb), (wm, nm)))
+        }
+        None => None,
+    };
+    let mut summary = format!(
         "L2 {:.4} vs {:.4} · max {:.2} vs {:.2} · flips {} vs {} · overlap {:.2}% vs {:.2}% · pack {:.1}% vs {:.1}% · charts {} vs {} (ours vs Blender)",
         qm.l2_stretch, qb.l2_stretch, qm.max_stretch, qb.max_stretch, qm.flipped, qb.flipped,
         qm.overlap * 100.0, qb.overlap * 100.0, qm.pack_efficiency * 100.0, qb.pack_efficiency * 100.0,
         qm.charts, qb.charts
     );
+    if let Some(qi) = &qi {
+        summary += &format!(" · input L2 {:.4}", qi.l2_stretch);
+    }
+    if let Some(((wb, nb), (wm, nm))) = pinned {
+        summary += &format!(" · pins moved {nm} (max {wm:.1e}) vs {nb} (max {wb:.1e})");
+    }
     let mut worse = Vec::new();
-    if qm.l2_stretch > qb.l2_stretch * 1.001 {
+    if kind == UvKind::Udim {
+        let u = &metrics["udim"];
+        let g = |w: &str, k: &str| u[w][k].as_f64().unwrap_or(0.0);
+        summary += &format!(
+            " · tiles {} vs {} · crossing faces {} vs {} · mean tile efficiency {:.1}% vs {:.1}%",
+            g("meshforge", "tiles"),
+            g("blender", "tiles"),
+            g("meshforge", "crossing_faces"),
+            g("blender", "crossing_faces"),
+            100.0 * g("meshforge", "mean_tile_efficiency"),
+            100.0 * g("blender", "mean_tile_efficiency")
+        );
+        // Keep: every island stays in the tile it is in.
+        let ni = u["input_tiles"].as_f64().unwrap_or(0.0);
+        summary += &format!(" · input tiles {ni}");
+        if ni > 0.0 && g("meshforge", "tiles") != ni {
+            worse.push(format!(
+                "{} tiles used, the input has {ni}",
+                g("meshforge", "tiles")
+            ));
+        }
+        if g("meshforge", "crossing_faces") > 0.0 {
+            worse.push(format!(
+                "{} faces span two tiles",
+                g("meshforge", "crossing_faces")
+            ));
+        }
+        // Efficiency is reported, not judged: headless Blender packs one
+        // tile, ours fills the tiles at one shared texel density.
+    }
+    if kind == UvKind::Texel {
+        let c = &metrics["texel_cv"];
+        let (cb, cm) = (
+            c["blender"].as_f64().unwrap_or(0.0),
+            c["meshforge"].as_f64().unwrap_or(0.0),
+        );
+        summary += &format!(
+            " · texel CV {cm:.4} vs {cb:.4} (input {:.4})",
+            c["input"].as_f64().unwrap_or(0.0)
+        );
+        if cm > cb + 1e-4 {
+            worse.push(format!("texel CV {cm:.4} > Blender's {cb:.4}"));
+        }
+    }
+    if kind == UvKind::Align {
+        let a = &metrics["misalignment"];
+        let (ab, am) = (
+            a["blender"].as_f64().unwrap_or(0.0),
+            a["meshforge"].as_f64().unwrap_or(0.0),
+        );
+        summary += &format!(
+            " · misalignment {am:.4} vs {ab:.4} (input {:.4})",
+            a["input"].as_f64().unwrap_or(0.0)
+        );
+        if am > ab + 1e-4 {
+            worse.push(format!("misalignment {am:.4} > Blender's {ab:.4}"));
+        }
+    }
+    if kind == UvKind::Lightmap {
+        let g = &metrics["min_gap_texels_1024"];
+        let (gb, gm) = (
+            g["blender"].as_u64().unwrap_or(0),
+            g["meshforge"].as_u64().unwrap_or(0),
+        );
+        summary += &format!(" · min gap {gm} vs {gb} texels at 1024²");
+        if gm < gb {
+            worse.push(format!("smallest chart gap {gm} < Blender's {gb} texels"));
+        }
+        if qm.overlap > 0.0 {
+            worse.push(format!("overlap {:.4}% (must be 0)", qm.overlap * 100.0));
+        }
+    }
+    if let Some(((wb, _), (wm, _))) = pinned {
+        if wm > wb {
+            worse.push(format!("pinned UVs moved {wm:.2e} > Blender's {wb:.2e}"));
+        }
+    }
+    // Align rotation moves islands rigidly, so stretch is the input's: it
+    // is judged against the input. L2 keeps the usual 0.1%; the max gets
+    // room for float32 rounding of the artist UVs' worst sliver (its
+    // stretch is in the tens of thousands, where rounding one corner moves
+    // it by a few tenths of a percent; Blender's moves the same way).
+    // UDIM: Blender's headless row is a one-tile pack (README), so the
+    // stretch reference is the input too (packing moves islands rigidly and
+    // scales all of them by one factor; it must not stretch them).
+    let (ref_l2, ref_max, max_tol, against) = match (kind, &qi) {
+        (UvKind::Align, Some(qi)) => (qi.l2_stretch, qi.max_stretch, 1.005, "the input's"),
+        (UvKind::Udim, Some(qi)) => (qi.l2_stretch, qi.max_stretch, 1.001, "the input's"),
+        _ => (qb.l2_stretch, qb.max_stretch, 1.001, "Blender's"),
+    };
+    if qm.l2_stretch > ref_l2 * 1.001 {
         worse.push(format!(
-            "L2 stretch {:.4} > {:.4}",
-            qm.l2_stretch, qb.l2_stretch
+            "L2 stretch {:.4} > {against} {:.4}",
+            qm.l2_stretch, ref_l2
         ));
     }
-    if qm.max_stretch > qb.max_stretch * 1.001 {
+    if qm.max_stretch > ref_max * max_tol {
         worse.push(format!(
-            "max stretch {:.3} > {:.3}",
-            qm.max_stretch, qb.max_stretch
+            "max stretch {:.3} > {against} {:.3}",
+            qm.max_stretch, ref_max
         ));
     }
-    if qm.flipped > qb.flipped {
-        worse.push(format!("flips {} > {}", qm.flipped, qb.flipped));
+    // Relax: an artist's mirrored triangles are deliberate (mirrored
+    // texture reuse), so relaxing must not add flips (ours <= the input's);
+    // unfolding them is not credited (Blender's Minimize Stretch unfolds
+    // some at the cost of stretch, which the L2 / max checks see).
+    match (kind, &qi) {
+        (UvKind::Relax | UvKind::Align | UvKind::Texel | UvKind::Udim, Some(qi)) => {
+            if qm.flipped > qi.flipped {
+                worse.push(format!("flips {} > the input's {}", qm.flipped, qi.flipped));
+            }
+        }
+        _ => {
+            if qm.flipped > qb.flipped {
+                worse.push(format!("flips {} > {}", qm.flipped, qb.flipped));
+            }
+        }
     }
     if qm.overlap > qb.overlap + 1e-4 {
         worse.push(format!(
@@ -426,10 +799,14 @@ fn uv_case(
             qb.overlap * 100.0
         ));
     }
-    if qm.out_of_bounds > 0 {
+    // Relax keeps islands where they were, and pinned charts stay where the
+    // pins are: neither is judged on the unit square or on packing.
+    if qm.out_of_bounds > 0 && matches!(kind, UvKind::Unwrap | UvKind::Seams | UvKind::Lightmap) {
         worse.push(format!("{} UVs outside [0,1]²", qm.out_of_bounds));
     }
-    if qm.pack_efficiency < qb.pack_efficiency {
+    if qm.pack_efficiency < qb.pack_efficiency
+        && matches!(kind, UvKind::Unwrap | UvKind::Seams | UvKind::Lightmap)
+    {
         worse.push(format!(
             "pack efficiency {:.1}% < {:.1}%",
             qm.pack_efficiency * 100.0,
@@ -440,8 +817,17 @@ fn uv_case(
     let v = if worse.is_empty() {
         notes.insert(
             0,
-            "stretch, packing, flips and overlap no worse than Smart UV Project; charts differ by design"
-                .into(),
+            match kind {
+                UvKind::Unwrap => "stretch, packing, flips and overlap no worse than Smart UV Project; charts differ by design",
+                UvKind::Seams => "stretch, packing, flips and overlap no worse than Blender's Unwrap at the same seams",
+                UvKind::Pins => "pinned UVs held at least as well as Blender's, stretch, flips and overlap no worse",
+                UvKind::Udim => "the input's tiles, no face spans two tiles, stretch and flips no worse than the input's, overlap no worse than Blender's (its headless Pack Islands packs one tile: efficiency reported only)",
+                UvKind::Texel => "texel-density spread no worse than Blender's Average Islands Scale; stretch no worse; no flips added",
+                UvKind::Align => "islands at least as axis-aligned as Blender's Align Rotation; stretch no worse; no flips added",
+                UvKind::Lightmap => "no overlap; packing, smallest chart gap, stretch and flips no worse than Blender's Lightmap Pack",
+                UvKind::Relax => "stretch and overlap after relaxing no worse than Blender's Minimize Stretch; no flips added to the input's",
+            }
+            .into(),
         );
         "within tolerance"
     } else {
@@ -1030,9 +1416,15 @@ fn roundtrip_case(
 
 fn checked_for(op: &str) -> &'static str {
     match op {
-        "uv_unwrap_pack" | "uv_project_pack" => {
+        "uv_unwrap_pack" | "uv_project_pack" | "uv_seams_unwrap" => {
             "UV stretch (L2, max), flips, overlap, packing, charts"
         }
+        "uv_pin_reunwrap" => "pinned UVs unchanged, UV stretch (L2, max), flips, overlap",
+        "uv_udim_pack" => "tiles = input, faces spanning tiles (0), stretch and flips vs the input, efficiency (reported)",
+        "uv_texel_equalise" => "texel-density CV vs Blender, stretch, flips vs the input",
+        "uv_align_rotation" => "axis alignment of UV edges vs Blender, stretch, flips vs the input",
+        "uv_lightmap_pack" => "overlap (0), packing, smallest chart gap in texels, stretch, flips",
+        "uv_relax" => "UV stretch (L2, max) after vs Blender, flips vs the input, overlap",
         "vertex_normals" => "per-vertex angle vs f64 reference and vs Blender",
         "gltf_export" => {
             "both .glb read back: positions, normals, triangles vs input; meshforge import; size"
@@ -1124,6 +1516,34 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
     let (b, m) = (load(&bpath)?, load(&mpath)?);
     let (metrics, summary, verdict, notes) = match op {
         "uv_unwrap_pack" | "uv_project_pack" => uv_case(&input(case, &mdir, root)?, &b, &m)?,
+        "uv_seams_unwrap" => uv_case_kind(&input(case, &mdir, root)?, &b, &m, UvKind::Seams, None)?,
+        "uv_udim_pack" => uv_case_kind(&input(case, &mdir, root)?, &b, &m, UvKind::Udim, None)?,
+        "uv_texel_equalise" => {
+            uv_case_kind(&input(case, &mdir, root)?, &b, &m, UvKind::Texel, None)?
+        }
+        "uv_align_rotation" => {
+            uv_case_kind(&input(case, &mdir, root)?, &b, &m, UvKind::Align, None)?
+        }
+        "uv_lightmap_pack" => {
+            uv_case_kind(&input(case, &mdir, root)?, &b, &m, UvKind::Lightmap, None)?
+        }
+        "uv_relax" => uv_case_kind(&input(case, &mdir, root)?, &b, &m, UvKind::Relax, None)?,
+        "uv_pin_reunwrap" => {
+            let path = mdir.join(format!("{name}.pins.json"));
+            let pj: Value = serde_json::from_str(
+                &std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?,
+            )
+            .map_err(|e| e.to_string())?;
+            let pins: Vec<[usize; 2]> = serde_json::from_value(pj["corners"].clone())
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            uv_case_kind(
+                &input(case, &mdir, root)?,
+                &b,
+                &m,
+                UvKind::Pins,
+                Some(&pins),
+            )?
+        }
         "vertex_normals" => normals_case(&b, &m, &tol)?,
         "gltf_export" => gltf_case(
             name,

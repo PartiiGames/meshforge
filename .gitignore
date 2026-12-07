@@ -13,3 +13,4 @@ web/pkg-weights/
 web/pkg-weights-lod/
 dist/
 fuzz/dicts/
+.cache/

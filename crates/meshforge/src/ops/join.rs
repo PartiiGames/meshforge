@@ -69,7 +69,7 @@ fn append_layer(dst: &mut AttrData, name: &str, part: Option<&AttrData>, len: us
 /// a part without a layer gets defaults (`material` -1, colours white, zero
 /// otherwise). Skin weights are concatenated if any part has them (parts
 /// without get empty influences); bone indices are kept as they are, so
-/// skinned parts must share one skeleton.
+/// skinned parts must share one skeleton. Marked UV seams are kept.
 pub fn join_meshes(parts: &[&Mesh]) -> Result<Mesh, JoinError> {
     let owned: Vec<std::borrow::Cow<Mesh>> = parts
         .iter()
@@ -117,6 +117,12 @@ pub fn join_meshes(parts: &[&Mesh]) -> Result<Mesh, JoinError> {
             y
         }));
         out.f_he.extend(m.f_he.iter().map(|&h| off(h, ho)));
+        // Marked UV seams: edge e of this part is edge ho/2 + e.
+        for (e, &seam) in m.seams.iter().enumerate() {
+            if seam {
+                out.set_seam_raw(ho as usize / 2 + e, true);
+            }
+        }
         out.dead_v += m.dead_v;
         out.dead_e += m.dead_e;
         out.dead_f += m.dead_f;

@@ -17,8 +17,11 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 |---|---|---|
 | UVs | Automatic unwrap (LSCM/ARAP charts) + packing, vs Smart UV Project | works |
 | UVs | Planar / project unwrap | works |
-| UVs | Hand-marked seams, pins, stitch, align, relax | planned |
-| UVs | Lightmap pack, texel density, UDIM tiles | planned |
+| UVs | Hand-marked seams (mark/clear, seams from islands, kept in sessions and glTF), pins, relax (Minimize Stretch) | works |
+| UVs | Stitch, align / straighten islands | works |
+| UVs | Lightmap pack (second UV layer, no overlap, padding in texels) | works |
+| UVs | Texel density: measure, equalise, set (across objects) | works |
+| UVs | UDIM tile layout (balance or keep tiles) | works |
 | Textures | Materials in glTF: PBR factors, emissive (+ strength), alpha mask/blend, double-sided; import and export | works |
 | Textures | PBR texture maps (base colour, metallic-roughness, normal, occlusion, emissive, anisotropy via KHR_materials_anisotropy), texture transform, samplers; images embedded or external, round trip keeps image bytes | works |
 | Textures | Vertex colours: paint by faces/vertices/selection, linear and radial gradients, glTF COLOR_0 | works |
