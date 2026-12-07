@@ -488,9 +488,12 @@ mod tests {
 mod convergence_tests {
     use super::*;
 
-    /// Two seeds agree more and more as samples grow (each 4x halves the
-    /// error: ~6 dB). With bounces sharing one sample index they did not
-    /// (flat ~11 dB from 64 to 4096 samples).
+    /// Two seeds agree more and more as samples grow: for an unbiased
+    /// estimator each 4x samples halves the error (~6 dB), so 64 -> 1024
+    /// (16x) should gain ~12 dB; the test asks for more than 9 dB. It prints
+    /// both PSNRs (run with --nocapture). With bounces sharing one sample
+    /// index (before the per-bounce shuffle) it gained under 1 dB here
+    /// (10.58 -> 11.50 dB; now 14.86 -> 25.18 dB).
     #[test]
     fn seeds_converge_with_samples() {
         fn q(z: f32, s: f32, flip: bool) -> BakeSurface {
@@ -522,6 +525,7 @@ mod convergence_tests {
             10.0 * (n as f64 / se).log10()
         };
         let (p64, p1024) = (psnr(64), psnr(1024));
+        println!("seeds_converge_with_samples: seed 1 vs seed 2 PSNR 64 spp {p64:.2} dB, 1024 spp {p1024:.2} dB, gain {:.2} dB", p1024 - p64);
         assert!(p1024 > p64 + 9.0, "64 spp {p64:.2} dB, 1024 spp {p1024:.2} dB");
     }
 }

@@ -29,7 +29,9 @@ its quality columns show both PSNRs against the converged reference, and
 the label carries the denoise's mean bias (ours' mean over Blender's, from
 the quality metrics). When the two sides' converged references agree by less
 than REFS_AGREE_MIN_DB, or the case is marked
-`"board": "denoised_no_claim"`, the row says "no claim" instead.
+`"board": "denoised_no_claim"`, the row says "no claim" instead. A case in the
+cases files whose params ask for a denoise pass (denoise > 0) and that has no
+board kind is treated as `denoised_matched_psnr`, so it never counts as a plain row.
 Only rows whose quality verdict is "match" or "within tolerance" count in the
 geometric mean and the tally. Any other verdict brackets the speed: "differs"
 or "worse than Blender" as "quality differs", unjudged or reported verdicts as
@@ -147,8 +149,21 @@ def load_case_meta(paths=None):
         with open(p) as f:
             doc = json.load(f)
         for c in (doc.get("cases", []) if isinstance(doc, dict) else doc):
-            meta.setdefault(c.get("name"), {k: c[k] for k in ("board", "board_note") if k in c})
+            mk = {k: c[k] for k in ("board", "board_note") if k in c}
+            if "board" not in mk and is_denoised(c):
+                # A denoised case is never a plain row: it needs the matched-PSNR rules.
+                mk["board"] = "denoised_matched_psnr"
+            meta.setdefault(c.get("name"), mk)
     return meta
+
+
+def is_denoised(case):
+    """True when either side's params ask for a denoise pass (denoise > 0)."""
+    for k in ("meshforge_params", "op_params"):
+        v = (case.get(k) or {}).get("denoise")
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+            return True
+    return False
 
 
 def fill_board_kinds(mcases, meta):

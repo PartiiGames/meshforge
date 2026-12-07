@@ -139,6 +139,60 @@ class BoardFallback(unittest.TestCase):
         self.assertEqual(mcases["a"]["board_note"], "why")
         self.assertEqual(mcases["b"]["board"], "reference")
 
+    def test_cases_flag_replaces_the_default_files(self):
+        # bake_thickness_torus_1k is no_blender_equivalent in the default cases.json;
+        # with --cases naming another file, that board kind must not apply.
+        self.assertEqual(compare.load_case_meta()["bake_thickness_torus_1k"].get("board"), "no_blender_equivalent")
+        with tempfile.TemporaryDirectory() as d:
+            cp = os.path.join(d, "only.json")
+            with open(cp, "w") as fh:
+                json.dump({"cases": [{"name": "other", "board": "no_claim"}]}, fh)
+            meta = compare.load_case_meta([cp])
+            self.assertEqual(set(meta), {"other"})
+            n = "bake_thickness_torus_1k"
+            docs = {"blender.json": {"schema": "meshforge-bench-results/1", "cases": [{"name": n, "status": "ok", "median_ms": 300.0}]},
+                    "meshforge.json": {"schema": "meshforge-bench-results/1", "cases": [{"name": n, "status": "ok", "median_ms": 100.0}]},
+                    "quality.json": {"schema": "meshforge-bench-quality/1", "cases": [{"name": n, "status": "ok", "verdict": "match"}]}}
+            for f, doc in docs.items():
+                with open(os.path.join(d, f), "w") as fh:
+                    json.dump(doc, fh)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                compare.main([d, "--cases", cp])
+        self.assertIn("Geometric-mean speed-up over 1 cases: **3.00x**", out.getvalue())
+        self.assertNotIn("no Blender equivalent", out.getvalue())
+
+
+class DenoisedCases(unittest.TestCase):
+    def test_every_denoised_case_has_a_denoised_board_kind(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        seen = 0
+        for f in ("cases.json", "cases-bake.json"):
+            with open(os.path.join(here, f)) as fh:
+                for c in json.load(fh)["cases"]:
+                    if compare.is_denoised(c):
+                        seen += 1
+                        self.assertIn(c.get("board"), ("denoised_matched_psnr", "denoised_no_claim"), c["name"])
+        self.assertGreaterEqual(seen, 10)
+
+    def test_denoised_case_without_board_is_treated_as_denoised(self):
+        with tempfile.TemporaryDirectory() as d:
+            cp = os.path.join(d, "cases.json")
+            with open(cp, "w") as fh:
+                json.dump({"cases": [{"name": "dn", "meshforge_params": {"denoise": 3}},
+                                     {"name": "dn0", "meshforge_params": {"denoise": 0}},
+                                     {"name": "dn_op", "op_params": {"denoise": 2}},
+                                     {"name": "dn_set", "board": "no_claim", "meshforge_params": {"denoise": 3}}]}, fh)
+            meta = compare.load_case_meta([cp])
+        self.assertEqual(meta["dn"]["board"], "denoised_matched_psnr")
+        self.assertNotIn("board", meta["dn0"])
+        self.assertEqual(meta["dn_op"]["board"], "denoised_matched_psnr")
+        self.assertEqual(meta["dn_set"]["board"], "no_claim")
+        # Such a row stays out of the mean even with a claiming verdict.
+        mc = {"status": "ok"}
+        compare.fill_board_kinds({"dn": mc}, meta)
+        self.assertEqual(compare.speed_cell(300.0, 100.0, mc, q("within tolerance", agree=35.0), True)[1], "board")
+
 
 class RepeatedEdits(unittest.TestCase):
     def run_rows(self, verdict, board=None):
@@ -155,13 +209,22 @@ class RepeatedEdits(unittest.TestCase):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 compare.main([d, "--cases", os.path.join(d, "none.json")])
-        return [l for l in out.getvalue().splitlines() if "(repeated edits) |" in l][0]
+        text = out.getvalue()
+        row = [l for l in text.splitlines() if "(repeated edits) |" in l][0]
+        geo = [l for l in text.splitlines() if l.startswith("Geometric-mean speed-up")]
+        return row, geo
 
     def test_bracket_rules(self):
-        self.assertIn("| 30.00x |", self.run_rows("match"))
-        self.assertIn("(30.00x, not judged: unjudged (no reference))", self.run_rows("unjudged (no reference)"))
-        self.assertIn("(30.00x, quality differs)", self.run_rows("differs"))
-        self.assertIn("(30.00x, no claim", self.run_rows("match", board="no_claim"))
+        row, geo = self.run_rows("match")
+        self.assertIn("| 30.00x |", row)
+        # Only the main row (3x) reaches the mean, never the 30x repeated-edits row.
+        self.assertEqual(geo, ["Geometric-mean speed-up over 1 cases: **3.00x**; 1 of 1 at 2x or better."])
+        for verdict, board, cell in (("unjudged (no reference)", None, "(30.00x, not judged: unjudged (no reference))"),
+                                     ("differs", None, "(30.00x, quality differs)"),
+                                     ("match", "no_claim", "(30.00x, no claim")):
+            row, geo = self.run_rows(verdict, board=board)
+            self.assertIn(cell, row)
+            self.assertEqual(geo, [], (verdict, board))
 
 
 if __name__ == "__main__":

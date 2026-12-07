@@ -163,10 +163,16 @@ fn main() {
     // Past crash inputs seed the corpus of their target.
     let mut r = 0;
     for t in fs::read_dir("regressions").into_iter().flatten().flatten() {
+        if !t.path().is_dir() {
+            continue; // e.g. a README beside the target folders
+        }
         let target = t.file_name();
         let out = format!("corpus/{}", target.to_string_lossy());
         fs::create_dir_all(&out).unwrap();
         for f in fs::read_dir(t.path()).unwrap().flatten() {
+            if !f.path().is_file() {
+                continue;
+            }
             fs::copy(f.path(), format!("{out}/{}", f.file_name().to_string_lossy())).unwrap();
             r += 1;
         }

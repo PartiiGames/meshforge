@@ -45,6 +45,7 @@
       "status": "active",
       "phase": "parity",
       "name": "bake_ao_terrain_1k_dn3_s4",
+      "board": "denoised_matched_psnr",
       "op_params": {
         "size": 1024,
         "samples": 4,
@@ -74,6 +75,7 @@
       "status": "active",
       "phase": "parity",
       "name": "bake_ao_terrain_1k_dn3_s8",
+      "board": "denoised_matched_psnr",
       "op_params": {
         "size": 1024,
         "samples": 8,
@@ -103,6 +105,7 @@
       "status": "active",
       "phase": "parity",
       "name": "bake_ao_terrain_1k_dn3_s16",
+      "board": "denoised_matched_psnr",
       "op_params": {
         "size": 1024,
         "samples": 16,
@@ -132,6 +135,7 @@
       "status": "active",
       "phase": "parity",
       "name": "bake_ao_terrain_1k_dn3_s32",
+      "board": "denoised_matched_psnr",
       "op_params": {
         "size": 1024,
         "samples": 32,
@@ -329,6 +333,7 @@
     },
     {
       "name": "bake_lightmap_room_1k_dn3_s4",
+      "board": "denoised_matched_psnr",
       "status": "active",
       "phase": "parity",
       "input": {
@@ -379,6 +384,7 @@
     },
     {
       "name": "bake_lightmap_room_1k_dn3_s8",
+      "board": "denoised_matched_psnr",
       "status": "active",
       "phase": "parity",
       "input": {
@@ -429,6 +435,7 @@
     },
     {
       "name": "bake_lightmap_room_1k_dn3_s16",
+      "board": "denoised_matched_psnr",
       "status": "active",
       "phase": "parity",
       "input": {
@@ -479,6 +486,7 @@
     },
     {
       "name": "bake_lightmap_room_1k_dn3_s32",
+      "board": "denoised_matched_psnr",
       "status": "active",
       "phase": "parity",
       "input": {
@@ -827,6 +835,92 @@
         "bounces": 3,
         "margin": 4,
         "seed": 1,
+        "albedo": 0.8,
+        "lights": [
+          {
+            "type": "sun",
+            "direction": [
+              0.2,
+              0.7,
+              -0.6
+            ],
+            "strength": 3.0
+          },
+          {
+            "type": "point",
+            "position": [
+              -0.5,
+              0.3,
+              2.5
+            ],
+            "power": 300.0
+          }
+        ]
+      },
+      "max_repeat": 1,
+      "max_warmup": 0
+    },
+    {
+      "name": "bake_lightmap_room_1k_ref16k",
+      "status": "active",
+      "phase": "parity",
+      "input": {
+        "generator": "room",
+        "params": {
+          "n": 16,
+          "pad": 0.1
+        }
+      },
+      "op": "bake_lightmap",
+      "op_params": {
+        "size": 1024,
+        "samples": 16384,
+        "bounces": 3,
+        "margin": 4,
+        "seed": 1,
+        "albedo": 0.8,
+        "lights": [
+          {
+            "type": "sun",
+            "direction": [
+              0.2,
+              0.7,
+              -0.6
+            ],
+            "strength": 3.0
+          },
+          {
+            "type": "point",
+            "position": [
+              -0.5,
+              0.3,
+              2.5
+            ],
+            "power": 300.0
+          }
+        ]
+      },
+      "max_repeat": 1,
+      "max_warmup": 0
+    },
+    {
+      "name": "bake_lightmap_room_1k_ref16k_s2",
+      "status": "active",
+      "phase": "parity",
+      "input": {
+        "generator": "room",
+        "params": {
+          "n": 16,
+          "pad": 0.1
+        }
+      },
+      "op": "bake_lightmap",
+      "op_params": {
+        "size": 1024,
+        "samples": 16384,
+        "bounces": 3,
+        "margin": 4,
+        "seed": 2,
         "albedo": 0.8,
         "lights": [
           {
