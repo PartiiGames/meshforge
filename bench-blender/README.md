@@ -302,47 +302,146 @@ The row also reports, untimed, our texture bake (`bake_ms`, 1024 x 512)
 and the silhouette of the finest level with the baked alpha applied
 (`textured_lod0`, at cutoff 1/255 and 0.5).
 
-### Hair-card bake (`hair_cards_bake_50k`)
+### Hair-card bake (`hair_cards_bake_50k_careful`, `hair_cards_bake_50k_ss4`, `hair_cards_bake_50k`)
 
 The same `strands_ball` strands baked onto the same cards. The cards are
 our finest level (default options), written once per run by
 `meshforge-bench --write-inputs` as `<case>.glb` (positions, normals, atlas
-`uv0`; both sides record its sha256) and imported by Blender untimed.
+`uv0`; both sides record its sha256) and imported by Blender untimed. The
+glTF importer turns the cards from Y-up to Z-up, so Blender builds the
+strands in the same space. An untimed check stops the run unless the
+median distance from a card vertex to the nearest strand point is under
+a quarter of the cage (0.02) and under a quarter of the same distance with
+the swap undone (measured: 0.0008 against 0.0213). (Before the fix
+every card sat rotated 90 degrees away from its strands, and all earlier
+Blender numbers on these rows were wrong.)
+
 Blender's path for "strands to a card texture" is a Cycles bake, selected
-to active: Cycles bakes only from meshes (a hair Curves object as the
-selected source is refused: "not a mesh"), so the strands are given as
-closed hexagonal tubes with the strands' tapering radius
-(`radius_root` 0.00004 to `radius_tip` 0.00001; `tube_sides` 6), built
-untimed; the cards are active, with one image texture (`size` 1024 x 512,
-float, non-colour) and the tubes emit white: an EMIT bake with
-`cage_extrusion` = `extrusion` (0.02), `max_ray_distance` 0.04, margin 0,
-one sample (a probe found more samples change nothing: Cycles bakes one
-ray per texel centre, so its coverage is 0 or 1 per texel). That 1x bake
-misses most strands (they are 0.02 to 0.08 mm wide, a texel is about
-0.1 mm on a card). The row `hair_cards_bake_50k_ss4` gives Blender
-anti-aliasing: it bakes a 4x wider and taller image (4096 x 2048, 16 rays
-per output texel) and box-averages each 4 x 4 block into fractional
-coverage at 1024 x 512 (the averaging is untimed). Both rows are timed,
-but **both are reference rows with no claim** (`"board": "reference"`:
-bracketed, out of the geometric mean): neither is a careful-user setup.
-The atlas cells are shared by many cards (about 125 per cell), and the
-selected-to-active bake writes each cell from every card that uses it in
-turn, each overwriting the last: about 125x the rays needed, and it likely
-also caps Blender's IoU (0.72 to 0.77 at 4x). A careful-user row (one card,
-or the same up to 6 cards we use, per cell; the smallest supersample that
-keeps IoU; the tightest cage) will carry the speed claim and the quality
-verdict when it lands.
+to active. Cycles bakes only from meshes (a hair Curves object as the
+selected source is refused: "not a mesh"), so the strands are closed
+hexagonal tubes with the strands' tapering radius (`radius_root` 0.00004
+to `radius_tip` 0.00001; `tube_sides` 6), built untimed. The cards are
+active, with one image texture (`size` 1024 x 512, float, non-colour), and
+the tubes emit white: an EMIT bake with `cage_extrusion` = `extrusion`
+(0.02), `max_ray_distance` 0.04, margin 0, one sample. Cycles bakes one ray
+per texel centre, so a 1x map is 0 or 1 per texel; `supersample` s bakes an
+s-times wider and taller image and box-averages each s x s block untimed.
 Timed: the bake operator (scene sync, BVH build, bake). Ours, timed:
 `hair_cards::bake::bake` of the finest level (colour, flow, depth,
-root-tip, id and alpha maps from up to 6 cards per atlas cell; the cards
-are built before the clock). Quality: the cards textured with each side's
-coverage (our alpha, Blender's red channel) against the strands,
-silhouette IoU and coverage over 4 orthographic views at 512 px, at alpha
-cutoffs 1/255 and 0.5; verdict "within tolerance" when ours is no lower
-than Blender's minus 0.005 at both (reported per row; no claim yet). The
-atlas cells are shared by many cards (cells by width-to-length class);
-these rows bake each cell in Blender from every card that uses it, ours
-from the 6 with the most strands.
+root-tip, id and alpha maps from the member strands of up to 6 cards per
+atlas cell, mapped into card space; alpha is the union of those strands'
+coverage; the cards are built before the clock).
+The output is a coverage map, so both sides report its texels as the
+output counts (the claim row bakes onto a subset of the cards).
+
+Three rows:
+
+- `hair_cards_bake_50k_careful` (**speed claim**, shown separately, out
+  of the board means: `"board": "coverage_caveat"`): what a careful user
+  bakes. The active object is the cards our bake uses, up to 6 per atlas
+  cell, joined (`blender_cards_per_cell` 6: `--write-inputs` writes only
+  those cards), every strand selected, 4x supersampled.
+- `hair_cards_bake_50k_ss4` and `hair_cards_bake_50k` (`"board":
+  "reference"`: bracketed, out of the geometric mean, no speed claim):
+  every card is active, so each atlas cell (shared by about 125 cards) is
+  baked from every card that uses it in turn, each overwriting the last;
+  at 4x and at 1x.
+
+Quality, per row against **that row's own Blender output**: the cards
+textured with each side's coverage (our alpha, Blender's red channel)
+against the strands, 4 orthographic views at 512 px.
+Judged: silhouette IoU at alpha cutoffs 1/255, 0.3 (the `hair_cards`
+material's cutoff) and 0.5, ours no lower than Blender's minus 0.005 at
+each: "no worse on silhouette IoU". That is all the verdict says, and only
+for this input: opaque cards score about the same IoU (0.941).
+
+Reported, not judged: coverage accuracy, per pixel the cards'
+alpha-blended opacity against the strands' fractional coverage (their area
+per pixel), mean absolute error (MAE) and bias, over one pixel mask for
+every texture (pixels the strands or the card geometry touch). Each row
+also reports two controls: the cards fully opaque, and a flat 50 % alpha.
+A flat grey alpha scores well on this MAE, so it cannot rank bakes yet;
+a bake would only win on coverage if it beat both controls. On it our
+union alpha is about as far off as opaque cards, and Blender's bakes are
+closer. (A per-card power-mean alpha that beat Blender on this input was
+tried and dropped: it did not hold on other grooms; see the handoff.)
+
+
+The settings come from a probe on one boat VM (xlarge, 16 vCPU AMD EPYC,
+Blender `-t 4`, ours `--threads 4`, one cold bake per setting: no warm-up,
+one repeat; not a timing run, the paired gate's times are below it).
+Ours at the time (union of 6 cards): 44 to 84 ms, IoU 0.941 / 0.940, MAE
+0.204; opaque cards IoU 0.941, MAE 0.208. Blender ms, IoU at 1/255 / 0.5,
+MAE:
+
+| Blender active cards | ss1 | ss2 | ss3 | ss4 |
+|---|---|---|---|---|
+| every card | 28,875; 0.895 / 0.895; 0.160 | 34,995; 0.927 / 0.915; 0.159 | 53,710; 0.931 / 0.902; 0.158 | 78,590; 0.933 / 0.908; 0.158 |
+| 1 per cell | 20,410; 0.880 / 0.880; 0.157 | 34,006; 0.917 / 0.900; 0.155 | 60,211; 0.922 / 0.888; 0.155 | 85,106; 0.923 / 0.894; 0.155 |
+| 2 per cell | 19,616; 0.887 / 0.887; 0.160 | 31,630; 0.922 / 0.907; 0.159 | 52,727; 0.927 / 0.895; 0.159 | 85,966; 0.929 / 0.901; 0.159 |
+| 6 per cell (ours) | 29,683; 0.873 / 0.873; 0.151 | 41,176; 0.916 / 0.895; 0.149 | 45,463; 0.923 / 0.878; 0.148 | 65,761; 0.925 / 0.884; 0.148 |
+
+At 6 cards per cell, ss4 (one cold bake each):
+
+| variant | ms | IoU | MAE |
+|---|---|---|---|
+| 4 tube sides | 46,274 | 0.924 / 0.879 | 0.146 |
+| 3 tube sides | 36,023 | 0.923 / 0.873 | 0.141 |
+| cage 0.015 / ray 0.03 | 60,616 | 0.922 / 0.879 | 0.144 |
+| cage 0.01 / ray 0.02 | 58,211 | 0.921 / 0.872 | 0.139 |
+| cage 0.005 / ray 0.01 | 55,218 | 0.917 / 0.854 | 0.128 |
+| only the cards' own strands (3,818) | 18,090 | 0.900 / 0.800 | 0.113 |
+| strands within reach (culled untimed) | 62,662 | 0.925 / 0.884 | 0.148 |
+
+Choices: 6 cards per cell, the cards ours uses, the fastest careful
+setup at ss4 in this probe and the one with the lowest MAE (so the speed
+claim is against Blender's quickest careful bake); 2 per cell has a higher
+IoU (0.929 / 0.901) but took 86 s. Then, each the cheapest
+setting within 0.005 IoU (both cutoffs) of the best tested: ss4 (ss3
+drops 0.007 at cutoff 0.5, ss2 0.008 at 1/255); 6 tube sides (4 drops
+0.006 at cutoff 0.5); cage 0.02 / ray 0.04 (0.015 / 0.03 is at the limit,
+0.005 below, and was not faster). Every strand stays selected: culling to the strands a ray can
+reach (within max(extrusion, ray distance - extrusion) = 0.02 of a card
+triangle's box) keeps all 50,000 for these cards (at 1 card per cell it
+keeps 36,939, with the same IoU and MAE; the gate checks those two maps
+texel for texel). Baking only the cards' own strands is
+faster and has the lowest MAE but a lower IoU (0.900 / 0.800): it is not
+the same output, so it is not the claim setup. Blender's best IoU of all
+rows is the every-card ss4 reference row (0.933 / 0.908).
+
+MAE in the probe tables used each texture's own pixel mask (since replaced
+by the shared mask); compare MAE only within a table.
+
+**Claim** (paired re-time on commit 836d36a, a single boat xlarge VM, not
+yet the 3-VM median; Blender `-t 4` and ours `--threads 4` on the same VM,
+4 rounds alternating which side runs first, each round 1 warm-up + 3
+repeats, medians of the 4 round medians. Every timed row started only once
+the 1-minute load was at or below 1 (0.86 to 1.00 at row start); the
+1-minute load logged at the end of each bake row was 1.90 to 2.83, from
+Blender's own 4 threads. Across the 4 rounds this row's ratio ranged from
+1292x to 1627x, with Blender's round medians from 79 s to 137 s):
+
+- Speed: ours 68.6 ms, Blender 103,085 ms (careful row): 1503x. Shown
+  separately here and out of the board's means: the row is marked
+  `"board": "coverage_caveat"`, since its coverage accuracy is worse than
+  Blender's.
+- Memory (the op's own peak): ours 25 MB, Blender 8,912 MB.
+- Quality: silhouette no worse on this input (ours IoU 0.941 / 0.940 /
+  0.940 at cutoffs 1/255 / 0.3 / 0.5, Blender 0.925 / 0.908 / 0.884), which
+  is no more than plain opaque cards reach here (the opaque control scores
+  0.941 too). Coverage accuracy is not claimed: our MAE is 0.204, Blender's
+  0.148; the controls score 0.208 (opaque) and 0.136 (flat 50 % alpha).
+- Beside it: Blender baking only the cards' own strands (members only):
+  in the functional gate on the same commit and VM (one cold bake each,
+  untimed, started at load 1.7 to 2.0), 52,181 ms against 144,583 ms for
+  the careful setup; a lower IoU (0.900 / 0.856 / 0.800), coverage MAE
+  0.112 (shared mask), and a different output.
+
+Reference rows in the same re-time (no claim): every card active at 4x,
+ours 76.2 ms vs Blender 114,517 ms; at 1x, 83.0 ms vs 26,404 ms. Quality
+figures above are from the functional gate on the same commit. The axis
+check measured a median card-to-strand distance of 0.0008 (0.0213 with the
+swap undone); the culled-strands check found 0 of 524,288 texels different.
 
 ### Fur shells and fins (`hair_fur_ball`, quality only)
 

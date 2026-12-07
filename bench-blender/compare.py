@@ -43,8 +43,16 @@ bracket rules and are never counted.
 A case marked `"board": "reference"` is a weaker setting of another row's
 Blender side, kept for comparison only (hair_cards_bake_50k and
 hair_cards_bake_50k_ss4: Blender bakes every card sharing an atlas cell in
-turn, not a careful-user setup; uv_udim_pack: headless Blender packs every island
-into tile 1001, see README): also bracketed and left out.
+turn, not a careful-user setup; the claim uses hair_cards_bake_50k_careful;
+uv_udim_pack: headless Blender packs every island into tile 1001, see README):
+also bracketed and left out.
+A case marked `"board": "coverage_caveat"` (hair_cards_bake_50k_careful)
+carries a speed claim made separately in the README ("Hair-card bake") with a
+stated caveat: the silhouette is no worse but coverage accuracy is worse than
+Blender's. It is bracketed with that note and left out of the geometric mean
+and the 2x tally.
+Every row with a board kind is likewise left out of the memory mean: its
+memory ratio is printed in brackets.
 A second table gives peak memory per op from the untimed memory pass of the
 same run (README "Peak memory"): the op's own extra resident memory (peak RSS
 during the op minus RSS just before it), Blender/ours ratio (above 1 means
@@ -68,7 +76,8 @@ REFS_AGREE_MIN_DB = 30.0
 # reported, differs, worse) keeps the row out of the mean.
 CLAIM_VERDICTS = ("match", "within tolerance")
 # Board kinds a case may carry in cases.json; any other value is bracketed.
-BOARD_KINDS = ("no_blender_equivalent", "reference", "denoised_matched_psnr", "denoised_no_claim", "no_claim")
+BOARD_KINDS = ("no_blender_equivalent", "reference", "denoised_matched_psnr", "denoised_no_claim", "no_claim",
+               "coverage_caveat")
 
 
 def denoise_note(qc):
@@ -100,6 +109,9 @@ def speed_cell(bt, mt, mc, qc, cm):
         return "(%.2fx, no Blender equivalent)" % s, "board"
     if board == "reference":
         return "(%.2fx, reference row)" % s, "board"
+    if board == "coverage_caveat":
+        return ("(%.2fx, speed claim shown separately: coverage accuracy worse than Blender, "
+                "README Hair-card bake)" % s), "board"
     if board == "no_claim":
         return "(%.2fx, no claim: %s)" % (s, (mc or {}).get("board_note") or "see cases.json"), "board"
     if board in ("denoised_matched_psnr", "denoised_no_claim"):
@@ -229,8 +241,11 @@ def print_memory(names, bcases, mcases):
         # Under 1 MiB the page-granular numbers are noise: no ratio.
         if mo is not None and bo is not None and max(mo, bo) >= 1024 and mo > 0 and bo > 0:
             r = bo / mo
-            ratios.append(r)
-            rs = "**%.2fx**" % r if r >= 2.0 else "%.2fx" % r
+            if (mcases.get(n) or {}).get("board") is not None:
+                rs = "(%.2fx, %s)" % (r, mcases[n]["board"])  # same rule as the speed table: out of the mean
+            else:
+                ratios.append(r)
+                rs = "**%.2fx**" % r if r >= 2.0 else "%.2fx" % r
         elif mo is not None and bo is not None and mo == 0 and bo >= 1024:
             rs = "ours 0"
         elif mo is not None and bo is not None and bo == 0 and mo >= 1024:
@@ -242,7 +257,8 @@ def print_memory(names, bcases, mcases):
     print()
     if ratios:
         geo = math.exp(sum(math.log(r) for r in ratios) / len(ratios))
-        print("Geometric-mean memory ratio (Blender/ours) over %d cases with at least 1 MB on one side and neither side 0: **%.2fx**; "
+        print("Geometric-mean memory ratio (Blender/ours) over %d cases with at least 1 MB on one side, neither side 0 "
+              "and no board kind: **%.2fx**; "
               "%d of %d use less memory in meshforge." % (len(ratios), geo, sum(r > 1.0 for r in ratios), len(ratios)))
     print("MB = MiB. 'ours MB' / 'Blender MB': peak RSS during the op minus RSS just before it (the op's own memory, "
           "transients included); 'peak MB': the process's absolute peak during the op. Method: %s." % (

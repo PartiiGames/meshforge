@@ -1581,6 +1581,24 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         for c in &selected {
+            if c["op"].as_str() == Some("hair_cards_bake") {
+                let name = c["name"].as_str().unwrap_or("?");
+                match hair_cards::input_strands(c) {
+                    Ok(None) => {}
+                    Ok(Some(b)) => {
+                        let path = std::path::Path::new(dir).join(format!("{name}.strands"));
+                        if let Err(e) = std::fs::write(&path, &b) {
+                            eprintln!("{}: {e}", path.display());
+                            return ExitCode::from(2);
+                        }
+                        println!("INPUT {name}.strands {} strands", b.len() / 4);
+                    }
+                    Err(e) => {
+                        eprintln!("{name}: {e}");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
             let made = if c["op"].as_str() == Some("hair_cards_bake") {
                 hair_cards::input_glb(c)
             } else if c["input"]["generator"].as_str() == Some("pbr_glb") {
