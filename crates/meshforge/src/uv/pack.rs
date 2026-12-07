@@ -179,8 +179,10 @@ pub(crate) fn pack(
             p[1] *= s;
         }
         if rotation == PackRotation::Arbitrary {
-            let ang = min_area_rect_angle(&c.uv);
-            let (sn, cs) = (-ang).sin_cos();
+            // Rotate by minus the rectangle's angle (no platform trig, so
+            // the layout is bit-identical on every target).
+            let [cs, sn] = min_area_rect_dir(&c.uv);
+            let sn = -sn;
             for p in &mut c.uv {
                 *p = [cs * p[0] - sn * p[1], sn * p[0] + cs * p[1]];
             }
@@ -1089,17 +1091,21 @@ fn layout(
     }
 }
 
-/// Angle of the minimum-area bounding rectangle's first side.
-fn min_area_rect_angle(pts: &[V2]) -> f64 {
+/// Direction `(cos, sin)` of the minimum-area bounding rectangle's first
+/// side (`(1, 0)` for fewer than two distinct points).
+fn min_area_rect_dir(pts: &[V2]) -> V2 {
     let hull = convex_hull(pts);
     if hull.len() < 3 {
         if hull.len() == 2 {
             let d = sub2(hull[1], hull[0]);
-            return d[1].atan2(d[0]);
+            let l = (d[0] * d[0] + d[1] * d[1]).sqrt();
+            if l > 0.0 {
+                return [d[0] / l, d[1] / l];
+            }
         }
-        return 0.0;
+        return [1.0, 0.0];
     }
-    let mut best = (f64::INFINITY, 0.0);
+    let mut best = (f64::INFINITY, [1.0, 0.0]);
     for i in 0..hull.len() {
         let d = sub2(hull[(i + 1) % hull.len()], hull[i]);
         let l = (d[0] * d[0] + d[1] * d[1]).sqrt();
@@ -1124,7 +1130,7 @@ fn min_area_rect_angle(pts: &[V2]) -> f64 {
         }
         let area = (a1 - a0) * (b1 - b0);
         if area < best.0 - 1e-12 * area.abs() {
-            best = (area, ex[1].atan2(ex[0]));
+            best = (area, ex);
         }
     }
     best.1
@@ -1179,7 +1185,8 @@ mod tests {
             .iter()
             .map(|p| [c * p[0] - s * p[1], s * p[0] + c * p[1]])
             .collect();
-        let got = min_area_rect_angle(&r);
+        let d = min_area_rect_dir(&r);
+        let got = d[1].atan2(d[0]);
         let diff = ((got - a) / std::f64::consts::FRAC_PI_2).rem_euclid(1.0);
         assert!(!(1e-9..=1.0 - 1e-9).contains(&diff), "{got}");
     }

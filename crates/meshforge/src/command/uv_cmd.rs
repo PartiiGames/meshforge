@@ -480,6 +480,12 @@ impl Session {
                     r.skipped_edges
                 ));
             }
+            if r.pin_conflicts > 0 {
+                warnings.push(format!(
+                    "uv_stitch: {} stitched points left open: pinned corners with different UVs meet there (pins never move; unpin one side to close them)",
+                    r.pin_conflicts
+                ));
+            }
             Ok(OpOutcome {
                 warnings,
                 keep_normals: true,
@@ -562,7 +568,21 @@ impl Session {
         self.run_edit(tx, op, idx, move |m| {
             let r = crate::uv::align(m, &layer, mode, axis, faces.as_deref())
                 .map_err(|e| super::edit_ops::failed("uv_align", e))?;
+            let mut warnings = Vec::new();
+            if r.pinned_islands > 0 {
+                warnings.push(format!(
+                    "uv_align: {} islands with pinned UVs left unrotated (unpin them to rotate)",
+                    r.pinned_islands
+                ));
+            }
+            if r.pinned_points > 0 {
+                warnings.push(format!(
+                    "uv_align: {} pinned UV points kept in place; the line goes through them",
+                    r.pinned_points
+                ));
+            }
             Ok(OpOutcome {
+                warnings,
                 keep_normals: true,
                 uv: Some(uv_info(m, &layer, |i| {
                     i.moved_islands = Some(r.islands);

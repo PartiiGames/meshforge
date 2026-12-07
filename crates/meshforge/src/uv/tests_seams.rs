@@ -485,6 +485,194 @@ fn stitch_joins_islands_exactly() {
     .is_err());
 }
 
+/// A 2 x 2 grid cut at every interior edge (4 one-face islands) and the
+/// two interior edges of the face at the origin's lower left.
+fn grid_four_islands() -> (Mesh, FaceId, Vec<EdgeId>) {
+    let mut m = Mesh::grid(2, 2, 2.0, 2.0);
+    m.remove_attr(AttrDomain::Corner, "uv0");
+    let inner: Vec<EdgeId> = m.edges().filter(|&e| !m.is_boundary_edge(e)).collect();
+    for &e in &inner {
+        m.set_seam(e, true);
+    }
+    unwrap(&mut m, &seams_opts()).unwrap();
+    assert_eq!(measure(&m, "uv0").unwrap().charts, 4);
+    let f0 = m
+        .faces()
+        .find(|&f| {
+            m.face_vertices(f)
+                .all(|v| m.position(v)[0] <= 0.0 && m.position(v)[1] <= 0.0)
+        })
+        .unwrap();
+    let edges: Vec<EdgeId> = m
+        .face_halfedges(f0)
+        .map(|h| h.edge())
+        .filter(|e| inner.contains(e))
+        .collect();
+    assert_eq!(edges.len(), 2);
+    (m, f0, edges)
+}
+
+#[test]
+fn stitch_three_islands_at_a_vertex_stay_closed() {
+    // Face 0 stitched to both neighbours: the centre vertex joins three
+    // islands; the first edge stitched must not reopen.
+    for snap in [true, false] {
+        let (mut m, _, edges) = grid_four_islands();
+        let r = stitch(
+            &mut m,
+            &edges,
+            &StitchOptions {
+                snap_islands: snap,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(r.stitched_edges, 2, "snap {snap}");
+        let left = seams_from_layer(&m, "uv0");
+        for e in &edges {
+            assert!(!left.contains(e), "snap {snap}: edge torn");
+        }
+        let met = measure(&m, "uv0").unwrap();
+        // The three stitched faces, and the diagonal one alone.
+        assert_eq!(met.charts, 2, "snap {snap}: {met:?} {r:?}");
+        if snap {
+            // Without snapping, the merged points of islands packed far
+            // apart may fold faces: only the snapped result is flip-free.
+            assert_eq!(met.flipped, 0);
+        }
+        // The reversed edge order also closes both edges.
+        let (mut b, _, mut rev) = grid_four_islands();
+        rev.reverse();
+        stitch(
+            &mut b,
+            &rev,
+            &StitchOptions {
+                snap_islands: snap,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            measure(&b, "uv0").unwrap().charts,
+            2,
+            "snap {snap} reversed"
+        );
+    }
+}
+
+#[test]
+fn stitch_keeps_pinned_corners() {
+    for snap in [true, false] {
+        let (mut m, f0, edges) = grid_four_islands();
+        let pins: Vec<HalfEdgeId> = m.face_halfedges(f0).collect();
+        set_pins(&mut m, "uv0", &pins, true);
+        let held: Vec<[f32; 2]> = pins.iter().map(|&h| uv_at(&m, "uv0", h)).collect();
+        let r = stitch(
+            &mut m,
+            &edges,
+            &StitchOptions {
+                snap_islands: snap,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(r.pin_conflicts, 0);
+        for (h, v) in pins.iter().zip(&held) {
+            assert_eq!(uv_at(&m, "uv0", *h).map(f32::to_bits), v.map(f32::to_bits));
+        }
+        // The neighbours came to the pinned face: both edges closed.
+        assert_eq!(measure(&m, "uv0").unwrap().charts, 2, "snap {snap}");
+        if snap {
+            assert_eq!(r.moved_islands, 2);
+        }
+    }
+    // Two pinned islands with different UVs at the stitched points: pins
+    // win, the points stay open and are reported.
+    let (mut m, _, edges) = grid_four_islands();
+    let all: Vec<HalfEdgeId> = m
+        .faces()
+        .flat_map(|f| m.face_halfedges(f).collect::<Vec<_>>())
+        .collect();
+    set_pins(&mut m, "uv0", &all, true);
+    let before = m.clone();
+    let r = stitch(&mut m, &edges, &StitchOptions::default()).unwrap();
+    assert_eq!(r.moved_islands, 0);
+    assert!(r.pin_conflicts > 0);
+    assert_eq!(
+        m.attr(AttrDomain::Corner, "uv0"),
+        before.attr(AttrDomain::Corner, "uv0")
+    );
+}
+
+#[test]
+fn relax_keeps_zero_area_triangles_bit_identical() {
+    // A grid with planar UVs, one quad collapsed onto a line in UV (its
+    // upper vertices moved down onto its lower ones' v), the rest
+    // stretched: relax moves the free points but none of the collapsed
+    // quad's corners.
+    let mut m = Mesh::grid(4, 4, 2.0, 2.0);
+    let target = m
+        .faces()
+        .find(|&f| {
+            let c = m.face_vertices(f).fold([0.0f32; 2], |a, v| {
+                let p = m.position(v);
+                [a[0] + p[0] / 4.0, a[1] + p[1] / 4.0]
+            });
+            (c[0] - 0.25).abs() < 1e-6 && (c[1] - 0.25).abs() < 1e-6
+        })
+        .unwrap();
+    let verts: Vec<_> = m.face_vertices(target).collect();
+    let uv0: Vec<[f32; 2]> = m
+        .attr(AttrDomain::Corner, "uv0")
+        .unwrap()
+        .as_vec2()
+        .unwrap()
+        .to_vec();
+    let corners_at = |m: &Mesh, v| -> Vec<HalfEdgeId> {
+        m.vertex_outgoing(v)
+            .filter(|&c| m.face(c).is_some())
+            .collect()
+    };
+    // The quad's lowest stored v among its corners (any one is fine).
+    let vmin = m
+        .face_halfedges(target)
+        .map(|h| uv0[h.index()][1])
+        .fold(f32::INFINITY, f32::min);
+    let vmax = m
+        .face_halfedges(target)
+        .map(|h| uv0[h.index()][1])
+        .fold(f32::NEG_INFINITY, f32::max);
+    let ring: Vec<HalfEdgeId> = verts.iter().flat_map(|&v| corners_at(&m, v)).collect();
+    {
+        let uv = m
+            .attr_mut(AttrDomain::Corner, "uv0")
+            .unwrap()
+            .as_vec2_mut()
+            .unwrap();
+        for h in &ring {
+            if uv[h.index()][1] == vmax {
+                uv[h.index()][1] = vmin;
+            }
+        }
+    }
+    let before = m.clone();
+    let watched = ring;
+    let r = relax(&mut m, &RelaxOptions::default()).unwrap();
+    assert!(r.islands >= 1 && r.free_points > 0, "{r:?}");
+    for &h in &watched {
+        assert_eq!(
+            uv_at(&m, "uv0", h).map(f32::to_bits),
+            uv_at(&before, "uv0", h).map(f32::to_bits),
+            "corner {h:?} moved"
+        );
+    }
+    // Something else did move.
+    assert_ne!(
+        m.attr(AttrDomain::Corner, "uv0"),
+        before.attr(AttrDomain::Corner, "uv0")
+    );
+}
+
 #[test]
 fn align_rotates_islands_to_axes_and_straightens() {
     let mut m = Mesh::cube(1.0);

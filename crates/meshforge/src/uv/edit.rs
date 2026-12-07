@@ -7,9 +7,10 @@
 //! UVs are stored v down (glTF); rotations here act on the stored values,
 //! which mirrors their sense but not the result (an axis stays an axis).
 
+use super::geom::unit_sqrt;
 use super::UvError;
 use crate::attr::AttrDomain;
-use crate::handles::{EdgeId, FaceId, HalfEdgeId, VertId};
+use crate::handles::{EdgeId, FaceId, HalfEdgeId};
 use crate::mesh::Mesh;
 
 type P = [f64; 2];
@@ -36,6 +37,17 @@ fn write_back(mesh: &mut Mesh, layer: &str, uv: &[P], touched: &[bool]) {
         if t {
             data[h] = [p[0] as f32, p[1] as f32];
         }
+    }
+}
+
+/// Pinned corners of `layer` ([`super::pin_layer`]), one flag per corner.
+fn pinned_corners(mesh: &Mesh, layer: &str, n: usize) -> Vec<bool> {
+    match mesh
+        .attr(AttrDomain::Corner, &super::pin_layer(layer))
+        .and_then(|a| a.as_i32())
+    {
+        Some(p) => p.iter().map(|&x| x != 0).collect(),
+        None => vec![false; n],
     }
 }
 
@@ -115,6 +127,9 @@ pub struct StitchReport {
     /// Edges skipped: on a boundary, already continuous, or joining two
     /// mirrored islands (which cannot be stitched without folding one).
     pub skipped_edges: usize,
+    /// Stitched points left open because pinned corners with different
+    /// UVs met there (pins never move; see [`stitch`]).
+    pub pin_conflicts: usize,
 }
 
 /// Rigid (rotation + translation) least-squares map of `from` onto `to`.
@@ -170,8 +185,17 @@ fn island_area(mesh: &Mesh, uv: &[P], faces: &[FaceId]) -> f64 {
 
 /// Stitches the UV seams along `edges`: the two sides of each edge get the
 /// same UVs (the midpoint of both), after (by default) the smaller island
-/// of each pair is moved rigidly onto the other. Deterministic: island
-/// pairs are joined in order of their first edge in `edges`.
+/// of each pair is moved rigidly onto the other. Where three or more
+/// islands meet at a stitched vertex, all their points there become one
+/// (their mean), so no edge stitched earlier reopens. Deterministic:
+/// island pairs are joined in order of their first edge in `edges`.
+///
+/// Pins ([`super::pin_layer`]) are respected: pinned corners never move.
+/// An island holding a pinned corner is never the one moved rigidly (two
+/// pinned islands are not snapped, only their points merged), and a
+/// stitched point that holds pinned corners takes the pinned value; where
+/// pinned corners with different UVs meet, the unpinned ones go to the
+/// pins' mean and the point stays open ([`StitchReport::pin_conflicts`]).
 pub fn stitch(
     mesh: &mut Mesh,
     edges: &[EdgeId],
@@ -183,6 +207,7 @@ pub fn stitch(
         }
     }
     let mut uv = layer_uv(mesh, &opts.layer)?;
+    let pinned = pinned_corners(mesh, &opts.layer, uv.len());
     let island = islands(mesh, &uv);
     let mut report = StitchReport::default();
     let mut touched = vec![false; uv.len()];
@@ -246,7 +271,9 @@ pub fn stitch(
             if ga == gb {
                 continue;
             }
-            // Move the smaller group onto the larger.
+            // Move the smaller group onto the larger; a group holding a
+            // pinned corner never moves (two pinned groups: no snap, only
+            // the points merge below).
             let size = |g: u32, grp: &mut std::collections::BTreeMap<u32, u32>| -> usize {
                 faces_of
                     .iter()
@@ -254,8 +281,20 @@ pub fn stitch(
                     .map(|(_, v)| v.len())
                     .sum()
             };
+            let held = |g: u32, grp: &mut std::collections::BTreeMap<u32, u32>| -> bool {
+                faces_of
+                    .iter()
+                    .filter(|(k, _)| gfind(grp, **k) == g)
+                    .flat_map(|(_, v)| v.iter())
+                    .any(|&f| mesh.face_halfedges(f).any(|h| pinned[h.index()]))
+            };
+            let (pa, pb) = (held(ga, &mut group), held(gb, &mut group));
+            if pa && pb {
+                continue;
+            }
             let (sa, sb) = (size(ga, &mut group), size(gb, &mut group));
-            let (keep, mover, cps): (u32, u32, Vec<(HalfEdgeId, HalfEdgeId)>) = if sb <= sa {
+            let b_moves = if pa != pb { pa } else { sb <= sa };
+            let (keep, mover, cps): (u32, u32, Vec<(HalfEdgeId, HalfEdgeId)>) = if b_moves {
                 (ga, gb, cps)
             } else {
                 (gb, ga, cps.into_iter().map(|(x, y)| (y, x)).collect())
@@ -301,9 +340,13 @@ pub fn stitch(
             }
         })
         .collect();
-    // Merge the points: per edge endpoint, both sides' values (and every
-    // corner of the same islands around that vertex holding them) go to
-    // their midpoint.
+    // Merge the points. A point is one UV value of one island at one
+    // vertex (every corner there holding it); each stitched edge joins the
+    // two sides' points at both of its ends. Joined points are grouped
+    // transitively (three or more islands meeting at a vertex end up as
+    // one point), and every corner of a group gets the group's mean, or,
+    // when the group holds pinned points, the pinned value.
+    let mut ok_edges: Vec<(HalfEdgeId, HalfEdgeId, EdgeId)> = Vec::new();
     for &e in &todo {
         let h = e.halfedge(0);
         let t = h.twin();
@@ -316,24 +359,87 @@ pub fn stitch(
             report.skipped_edges += 1;
             continue;
         }
-        for (x, y) in [(h, mesh.next(t)), (mesh.next(h), t)] {
-            let (px, py) = (uv[x.index()], uv[y.index()]);
-            let mid = [0.5 * (px[0] + py[0]), 0.5 * (px[1] + py[1])];
-            let v: VertId = mesh.from_vertex(x);
-            let (ia, ib) = (island[fa.index()], island[fb.index()]);
+        ok_edges.push((h, t, e));
+    }
+    // Points at the stitched edges' vertices, numbered in first-seen order
+    // (edges in input order), with their corners.
+    let mut point_of: std::collections::BTreeMap<(u32, u32, u32, u32), u32> = Default::default();
+    let mut corners_of: Vec<Vec<HalfEdgeId>> = Vec::new();
+    let mut seen_vert: std::collections::BTreeSet<u32> = Default::default();
+    let key = |c: HalfEdgeId, uv: &[P]| {
+        let f = mesh.face(c).expect("face");
+        let p = uv[c.index()];
+        (
+            island[f.index()],
+            mesh.from_vertex(c).raw(),
+            (p[0] as f32).to_bits(),
+            (p[1] as f32).to_bits(),
+        )
+    };
+    for &(h, t, _) in &ok_edges {
+        for v in [mesh.from_vertex(h), mesh.from_vertex(t)] {
+            if !seen_vert.insert(v.raw()) {
+                continue;
+            }
             let ring: Vec<HalfEdgeId> = mesh
                 .vertex_outgoing(v)
                 .filter(|&c| mesh.face(c).is_some())
                 .collect();
             for c in ring {
-                let fi = island[mesh.face(c).expect("face").index()];
-                let p = uv[c.index()];
-                if (fi == ia && same(p, px)) || (fi == ib && same(p, py)) {
-                    uv[c.index()] = mid;
-                    touched[c.index()] = true;
+                let k = key(c, &uv);
+                let next = corners_of.len() as u32;
+                let id = *point_of.entry(k).or_insert(next);
+                if id == next {
+                    corners_of.push(Vec::new());
                 }
+                corners_of[id as usize].push(c);
             }
         }
+    }
+    let mut parent: Vec<u32> = (0..corners_of.len() as u32).collect();
+    for &(h, t, _) in &ok_edges {
+        for (x, y) in [(h, mesh.next(t)), (mesh.next(h), t)] {
+            let (a, b) = (
+                find(&mut parent, point_of[&key(x, &uv)]),
+                find(&mut parent, point_of[&key(y, &uv)]),
+            );
+            if a != b {
+                parent[a.max(b) as usize] = a.min(b);
+            }
+        }
+    }
+    let mut groups: std::collections::BTreeMap<u32, Vec<u32>> = Default::default();
+    for p in 0..corners_of.len() as u32 {
+        groups.entry(find(&mut parent, p)).or_default().push(p);
+    }
+    for pts in groups.values().filter(|g| g.len() > 1) {
+        let value = |p: u32| uv[corners_of[p as usize][0].index()];
+        let held: Vec<u32> = pts
+            .iter()
+            .copied()
+            .filter(|&p| corners_of[p as usize].iter().any(|c| pinned[c.index()]))
+            .collect();
+        let from: &[u32] = if held.is_empty() { pts } else { &held };
+        let mut mean = [0.0; 2];
+        for &p in from {
+            let q = value(p);
+            mean[0] += q[0] / from.len() as f64;
+            mean[1] += q[1] / from.len() as f64;
+        }
+        if held.len() > 1 && held.iter().any(|&p| !same(value(p), value(held[0]))) {
+            report.pin_conflicts += 1;
+        }
+        for &p in pts {
+            if held.contains(&p) {
+                continue;
+            }
+            for c in &corners_of[p as usize] {
+                uv[c.index()] = mean;
+                touched[c.index()] = true;
+            }
+        }
+    }
+    for &(_, _, e) in &ok_edges {
         report.stitched_edges += 1;
         if opts.clear_seams {
             mesh.set_seam(e, false);
@@ -376,11 +482,22 @@ pub struct AlignReport {
     pub corners: usize,
     /// Rotate: largest rotation applied, degrees.
     pub max_rotation_deg: f64,
+    /// Rotate: islands left as they were because they hold a pinned
+    /// corner.
+    pub pinned_islands: usize,
+    /// Straighten: UV points held by a pinned corner (they stay put; the
+    /// line goes through their mean).
+    pub pinned_points: usize,
 }
 
 /// Aligns UVs of `layer` (see [`AlignMode`]). `faces`: only islands that
 /// hold one of them (rotate) or only their corners (straighten); `None`:
-/// every face.
+/// every face. Pins ([`super::pin_layer`]) are respected: rotate leaves
+/// islands holding a pinned corner as they are
+/// ([`AlignReport::pinned_islands`]); straighten keeps pinned points in
+/// place and puts the line through them ([`AlignReport::pinned_points`]).
+/// Uses no platform trigonometry, so the result is bit-identical on every
+/// target.
 pub fn align(
     mesh: &mut Mesh,
     layer: &str,
@@ -389,6 +506,7 @@ pub fn align(
     faces: Option<&[FaceId]>,
 ) -> Result<AlignReport, UvError> {
     let mut uv = layer_uv(mesh, layer)?;
+    let pinned = pinned_corners(mesh, layer, uv.len());
     let mut touched = vec![false; uv.len()];
     let mut report = AlignReport::default();
     let mut sel = vec![faces.is_none(); mesh.face_slots()];
@@ -414,7 +532,16 @@ pub fn align(
                 if !fs.iter().any(|f| sel[f.index()]) {
                     continue;
                 }
-                // Length-weighted mean of 4θ over the island's edges.
+                if fs
+                    .iter()
+                    .any(|&f| mesh.face_halfedges(f).any(|h| pinned[h.index()]))
+                {
+                    report.pinned_islands += 1;
+                    continue;
+                }
+                // Length-weighted mean of the edge directions to the 4th
+                // power (angle 4θ: modulo 90 degrees), as complex numbers,
+                // so no platform trig is needed (identical on every target).
                 let (mut c4, mut s4, mut cx, mut cy, mut n) = (0.0, 0.0, 0.0, 0.0, 0.0);
                 for &f in fs {
                     for h in mesh.face_halfedges(f) {
@@ -422,21 +549,27 @@ pub fn align(
                         let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
                         let l = (dx * dx + dy * dy).sqrt();
                         if l > 0.0 {
-                            let a = 4.0 * dy.atan2(dx);
-                            c4 += l * a.cos();
-                            s4 += l * a.sin();
+                            let (x, y) = (dx / l, dy / l);
+                            let (x2, y2) = (x * x - y * y, 2.0 * x * y);
+                            c4 += l * (x2 * x2 - y2 * y2);
+                            s4 += l * (2.0 * x2 * y2);
                         }
                         cx += p[0];
                         cy += p[1];
                         n += 1.0;
                     }
                 }
-                if c4 == 0.0 && s4 == 0.0 {
+                let len = (c4 * c4 + s4 * s4).sqrt();
+                if !(len > 0.0) || !len.is_finite() {
                     continue;
                 }
-                let theta = 0.25 * s4.atan2(c4);
+                // Principal 4th root of the mean direction: (cos θ, sin θ),
+                // θ in (-45, 45] degrees.
+                let (c, s) = unit_sqrt(unit_sqrt((c4 / len, s4 / len)));
+                let theta = s.atan2(c);
                 let (cx, cy) = (cx / n, cy / n);
-                let (c, s) = ((-theta).cos(), (-theta).sin());
+                // Rotate by -θ.
+                let s = -s;
                 for &f in fs {
                     for h in mesh.face_halfedges(f) {
                         let p = uv[h.index()];
@@ -491,6 +624,26 @@ pub fn align(
                 AlignAxis::V => 1,
                 AlignAxis::Auto => usize::from(hi[1] - lo[1] < hi[0] - lo[0]),
             };
+            // Points holding a pinned corner stay put, and the line goes
+            // through their mean.
+            let held: std::collections::BTreeSet<(u32, u32, u32)> = corners
+                .iter()
+                .filter(|h| pinned[h.index()])
+                .map(|&h| key(h, &uv))
+                .collect();
+            report.pinned_points = held.len();
+            if !held.is_empty() {
+                let hc: Vec<HalfEdgeId> = corners
+                    .iter()
+                    .copied()
+                    .filter(|&h| held.contains(&key(h, &uv)))
+                    .collect();
+                mean[k] = hc.iter().map(|h| uv[h.index()][k] / hc.len() as f64).sum();
+            }
+            let corners: Vec<HalfEdgeId> = corners
+                .into_iter()
+                .filter(|&h| !held.contains(&key(h, &uv)))
+                .collect();
             for h in corners {
                 uv[h.index()][k] = mean[k];
                 touched[h.index()] = true;

@@ -697,7 +697,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "uv_stitch",
-        summary: "Stitches UV islands together along seam edges: both sides of each edge get the same UVs, after the smaller island of each pair is moved rigidly (rotation + translation) onto the other (Blender's Stitch). With no edges/select: the border of the selected faces, or the edges between selected vertices. The result's uv has the metrics after, stitched_edges and moved_islands.",
+        summary: "Stitches UV islands together along seam edges: both sides of each edge get the same UVs, after the smaller island of each pair is moved rigidly (rotation + translation) onto the other (Blender's Stitch). Pinned UVs never move. With no edges/select: the border of the selected faces, or the edges between selected vertices. The result's uv has the metrics after, stitched_edges and moved_islands.",
         fields: &[
             OBJECT,
             Field::opt("layer", "string", "UV layer (must exist).").def("\"uv0\""),
@@ -710,7 +710,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "uv_align",
-        summary: "Aligns UVs: rotate (default) turns each island so its edges follow the u and v axes, keeping its centre (Blender's Align Rotation); straighten puts the selected UV points on one line, the same u or v (Blender's Align). The result's uv has the metrics after, moved_islands and moved_corners.",
+        summary: "Aligns UVs: rotate (default) turns each island so its edges follow the u and v axes, keeping its centre (Blender's Align Rotation); straighten puts the selected UV points on one line, the same u or v (Blender's Align). Pinned UVs never move: rotate skips islands holding a pin, straighten runs the line through the pinned points. The result's uv has the metrics after, moved_islands and moved_corners.",
         fields: &[
             OBJECT,
             Field::opt("layer", "string", "UV layer (must exist).").def("\"uv0\""),

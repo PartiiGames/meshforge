@@ -22,7 +22,8 @@ pub enum UdimAssign {
     /// Spread the islands over `tiles` tiles, balancing UV area.
     #[default]
     Balance,
-    /// Keep each island in the tile its UV centre is in now.
+    /// Keep each island in the tile its UV centre (the mean of its distinct
+    /// UV points) is in now.
     Keep,
 }
 

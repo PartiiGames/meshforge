@@ -90,6 +90,13 @@ For game code written against rc.1, the short upgrade guide is
   rigidly onto the other, points merged exactly, the edges' marked seams
   cleared; mirrored pairs skipped), rotate islands to the axes, straighten
   UV points onto a line (corners holding the same point move with it).
+  Three or more islands meeting at a stitched vertex become one point there
+  (no stitched edge reopens, with or without `snap_islands`). Pins are
+  respected: pinned UVs never move (stitch moves the unpinned island and
+  takes the pinned value; align skips pinned islands and runs the
+  straighten line through pinned points), with warnings. SLIM's 2x2 SVD,
+  align's rotation and the packer's rectangle rotation use no platform
+  trigonometry, so seam-mode layouts are pinned on wasm32 too.
 - `uv_texel` command and `uv::{texel_density, texel_density_all,
   set_texel_density}`: measure texel density (texels per metre at a
   resolution; mean, min, max, spread), equalise it across islands
@@ -98,7 +105,8 @@ For game code written against rc.1, the short upgrade guide is
 - `uv_udim` command and `uv::pack_udim`: pack UV islands over UDIM tiles
   (1001, 1002, ...), each island inside one tile, balancing area over N
   tiles or keeping each island's tile (Blender's closest-UDIM packing).
-  Bench row `uv_udim_pack`.
+  Bench row `uv_udim_pack` (its input islands are shrunk into their tiles;
+  headless Blender packs everything into 1001: see bench-blender/README.md).
 - `uv_lightmap` command and `uv::lightmap_pack` (parity-uv): lightmap UVs
   into a second layer (default `uv1`, exported as `TEXCOORD_1`), charts that
   never overlap with a padding in texels at a lightmap resolution; islands

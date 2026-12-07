@@ -281,9 +281,10 @@ fn high_quality_layouts_equal_the_previous_default() {
 /// Seam mode (standard quality), pinned: a cube-sphere slit along half a
 /// great circle (one strongly stretched disk: SLIM refines it after ARAP)
 /// and the same cube-sphere cut at every edge (216 one-face charts: the
-/// fast raster packer for 128 or more seam charts). SLIM's SVD uses the
-/// platform's atan2/sin/cos, so the hashes are checked on x86_64 Linux
-/// only (printed elsewhere).
+/// fast raster packer for 128 or more seam charts). The seams path uses no
+/// platform trigonometry (SLIM's SVD and the packer's rectangle rotation
+/// are sqrt-only), and the cube-sphere input is bit-identical everywhere,
+/// so the hashes are checked on every target, wasm32 included.
 #[test]
 fn seam_mode_layouts_are_pinned() {
     use meshforge::uv::Flatten;
@@ -344,9 +345,7 @@ fn seam_mode_layouts_are_pinned() {
             bad.push((name, got, want));
         }
     }
-    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        assert!(bad.is_empty(), "seam layouts moved: {bad:?}");
-    }
+    assert!(bad.is_empty(), "seam layouts moved: {bad:?}");
     // SLIM ran on the slit: its worst stretch is below ARAP's alone
     // (quality high: ARAP on every chart, no SLIM).
     let worst = |quality| {

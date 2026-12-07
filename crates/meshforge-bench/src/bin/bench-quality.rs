@@ -616,7 +616,13 @@ fn uv_case_kind(
     if kind == UvKind::Udim {
         let (xb, nb, eb) = udim_numbers(&mb);
         let (xm, nm, em) = udim_numbers(&mm);
+        let ni = if inp.uvs.is_some() {
+            udim_numbers(inp).1
+        } else {
+            0
+        };
         metrics["udim"] = json!({
+            "input_tiles": ni,
             "blender": { "crossing_faces": xb, "tiles": nb, "mean_tile_efficiency": r(eb) },
             "meshforge": { "crossing_faces": xm, "tiles": nm, "mean_tile_efficiency": r(em) },
         });
@@ -680,6 +686,15 @@ fn uv_case_kind(
             100.0 * g("meshforge", "mean_tile_efficiency"),
             100.0 * g("blender", "mean_tile_efficiency")
         );
+        // Keep: every island stays in the tile it is in.
+        let ni = u["input_tiles"].as_f64().unwrap_or(0.0);
+        summary += &format!(" · input tiles {ni}");
+        if ni > 0.0 && g("meshforge", "tiles") != ni {
+            worse.push(format!(
+                "{} tiles used, the input has {ni}",
+                g("meshforge", "tiles")
+            ));
+        }
         if g("meshforge", "crossing_faces") > 0.0 {
             worse.push(format!(
                 "{} faces span two tiles",
@@ -738,21 +753,21 @@ fn uv_case_kind(
         }
     }
     // Align rotation moves islands rigidly, so stretch is the input's: it
-    // is judged against the input, with room for float32 rounding of the
-    // artist UVs' slivers (their stretch is in the tens of thousands, where
-    // rounding one corner moves it by a few tenths of a percent; Blender's
-    // moves the same way).
-    let (ref_l2, ref_max, tol, against) = match (kind, &qi) {
+    // is judged against the input. L2 keeps the usual 0.1%; the max gets
+    // room for float32 rounding of the artist UVs' worst sliver (its
+    // stretch is in the tens of thousands, where rounding one corner moves
+    // it by a few tenths of a percent; Blender's moves the same way).
+    let (ref_l2, ref_max, max_tol, against) = match (kind, &qi) {
         (UvKind::Align, Some(qi)) => (qi.l2_stretch, qi.max_stretch, 1.005, "the input's"),
         _ => (qb.l2_stretch, qb.max_stretch, 1.001, "Blender's"),
     };
-    if qm.l2_stretch > ref_l2 * tol {
+    if qm.l2_stretch > ref_l2 * 1.001 {
         worse.push(format!(
             "L2 stretch {:.4} > {against} {:.4}",
             qm.l2_stretch, ref_l2
         ));
     }
-    if qm.max_stretch > ref_max * tol {
+    if qm.max_stretch > ref_max * max_tol {
         worse.push(format!(
             "max stretch {:.3} > {against} {:.3}",
             qm.max_stretch, ref_max

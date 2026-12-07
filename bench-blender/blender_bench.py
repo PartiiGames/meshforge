@@ -297,8 +297,10 @@ def load_param_set(manifest, pins=None, udim_tiles=None, **_):
     uv = np.asarray(tex, dtype=np.float32) * np.asarray(cscale, dtype=np.float32)[:, None]
     if udim_tiles:
         # Islands (faces joined across interior non-seam edges), numbered by
-        # their first face; island k is moved (one translation, float32)
-        # so its corner mean sits at the centre of tile k % udim_tiles.
+        # their first face; island k is shrunk by a power of two until its
+        # bounding box is at most 0.9 tiles across, and moved so the box's
+        # centre is the centre of tile k % udim_tiles (one float64
+        # expression per corner rounded to float32, as meshforge-bench).
         nf = len(sizes)
         face_of = np.repeat(np.arange(nf), sizes)
         parent = list(range(nf))
@@ -321,9 +323,15 @@ def load_param_set(manifest, pins=None, udim_tiles=None, **_):
         island = np.asarray([order[roots[int(f)]] for f in face_of])
         for k in range(len(order)):
             sel = island == k
-            c = uv[sel].astype(np.float64).mean(axis=0)
-            d = np.asarray([(k % int(udim_tiles)) + 0.5 - c[0], 0.5 - c[1]]).astype(np.float32)
-            uv[sel] = uv[sel] + d
+            p = uv[sel].astype(np.float64)
+            lo, hi = p.min(axis=0), p.max(axis=0)
+            c = 0.5 * (lo + hi)
+            ext = max(hi[0] - lo[0], hi[1] - lo[1])
+            s = 1.0
+            while ext * s > 0.9:
+                s *= 0.5
+            t = np.asarray([(k % int(udim_tiles)) + 0.5, 0.5])
+            uv[sel] = ((p - c) * s + t).astype(np.float32)
     out = (np.asarray(pos, dtype=float), np.asarray(sizes), np.asarray(corners),
            {"uv": uv, "seams": seams, "pin_vertices": pinv})
     _PARAM_SETS[key] = out

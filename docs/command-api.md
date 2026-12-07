@@ -918,7 +918,12 @@ is first moved rigidly (rotation and translation) so the edges line up, then
 the points are merged at their midpoint; `"snap_islands": false` only merges
 the points (the islands stretch near the seam). The stitched edges' marked
 seams are cleared (`"clear_seams": false` keeps them). Edges on a boundary,
-already continuous, or joining two mirrored islands are skipped.
+already continuous, or joining two mirrored islands are skipped. Where
+three or more islands meet at a stitched vertex, all their points there
+become one. Pinned UVs (`uv_pin`) never move: an island holding a pin is
+never the one moved, and a stitched point with pinned corners takes their
+value (pinned corners with different UVs leave that point open, with a
+warning).
 
 * `edges` (vertex id pairs) or `select` (an edge selector); neither: the
   border of the selected faces, or the edges between selected vertices.
@@ -939,6 +944,9 @@ centre (Blender's Align Rotation). `mode: "straighten"` puts the selected
 UV points on one line: the same u (`axis: "u"`), the same v (`"v"`), or
 whichever spread is smaller (`"auto"`, default) (Blender's Align); corners
 of other faces holding the same UV points move with them, so no seam opens.
+Pinned UVs (`uv_pin`) never move: rotate leaves islands holding a pin as
+they are, and straighten runs the line through the pinned points (both with
+a warning).
 
 * `selected_only`: rotate only the islands of the selected faces (default
   false); straighten acts on the selection (default true; an error if

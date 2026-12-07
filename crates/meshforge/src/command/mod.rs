@@ -4028,7 +4028,6 @@ fn mat3_mul(a: &[[f32; 3]; 3], b: &[[f32; 3]; 3]) -> [[f32; 3]; 3] {
     o
 }
 
-/// Edges whose two ends are both in `vs`.
 /// What happened to the marked seams `before` (vertex pairs before the op)
 /// through an op that did not manage seams itself: edges kept without
 /// their seam flag (an op that forgot to carry it), seams of a rebuilt mesh
@@ -4079,6 +4078,7 @@ fn seam_drop_warning(
     }
 }
 
+/// Edges whose two ends are both in `vs`.
 fn edges_between(m: &Mesh, vs: &[VertId]) -> Vec<crate::EdgeId> {
     let mut sel = vec![false; m.vertex_slots()];
     for v in vs {

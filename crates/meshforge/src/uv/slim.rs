@@ -74,12 +74,19 @@ fn svd2(m: [f64; 4]) -> ([f64; 2], f64, f64, [f64; 2]) {
     let q = (e * e + h * h).sqrt();
     let r = (f * f + g * g).sqrt();
     let (s1, s2) = (q + r, q - r);
-    let a1 = g.atan2(f);
-    let a2 = h.atan2(e);
-    let theta = 0.5 * (a2 - a1);
-    let phi = 0.5 * (a2 + a1);
+    // Angles as unit complex numbers (no platform trig, so the result is
+    // bit-identical on every target): conformal part a2 = arg(e + ih),
+    // anti-conformal a1 = arg(f + ig); phi = (a2 + a1) / 2 and
+    // theta = a2 - phi (a root of the other sign flips both U and V,
+    // which leaves M unchanged).
+    let unit = |x: f64, y: f64, l: f64| if l > 0.0 { (x / l, y / l) } else { (1.0, 0.0) };
+    let (c2, s2a) = unit(e, h, q);
+    let (c1, s1a) = unit(f, g, r);
+    let u = unit_sqrt((c2 * c1 - s2a * s1a, c2 * s1a + s2a * c1));
+    // R(theta) = R(a2) R(-phi).
+    let (ct, st) = (c2 * u.0 + s2a * u.1, s2a * u.0 - c2 * u.1);
     // M = R(phi) diag(s1, s2) R(theta), so V = R(-theta).
-    ([phi.cos(), phi.sin()], s1, s2, [theta.cos(), -theta.sin()])
+    ([u.0, u.1], s1, s2, [ct, -st])
 }
 
 /// SLIM weight of a singular value for the symmetric Dirichlet energy.
@@ -285,6 +292,15 @@ mod tests {
             [2.0, 0.3, -0.4, 0.7],
             [1.0, 0.0, 0.0, 1.0],
             [0.1, 2.0, -1.5, 0.2],
+            // Reflection, rotation by 180 degrees (the x = -1 root branch),
+            // pure anti-conformal, signed zeros, zero.
+            [1.0, 0.0, 0.0, -1.0],
+            [-1.0, 0.0, 0.0, -1.0],
+            [-1.0, 0.0, 1e-300, -1.0],
+            [0.5, 1.5, 1.5, -0.5],
+            [-0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0],
+            [3.0, -2.0, 2.0, 3.0],
         ] {
             let (u, s1, s2, v) = svd2(m);
             let um = [u[0], -u[1], u[1], u[0]];
@@ -301,6 +317,9 @@ mod tests {
                 assert!((r[k] - m[k]).abs() < 1e-12, "{m:?} -> {r:?}");
             }
             assert!(s1 >= s2.abs() - 1e-12);
+            for w in [u, v] {
+                assert!((w[0] * w[0] + w[1] * w[1] - 1.0).abs() < 1e-12, "{m:?}");
+            }
         }
         assert!((weight(1.0) - 2.0).abs() < 1e-12);
         assert!((weight(1.0 + 1e-6) - 2.0).abs() < 1e-4);

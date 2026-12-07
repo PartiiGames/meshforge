@@ -203,8 +203,12 @@ pub fn param_set(p: &Value, root: &std::path::Path) -> Result<Input, String> {
 }
 
 /// Islands (faces joined across interior non-seam edges), numbered by their
-/// first face; island k moves (one f32 translation, v up) so its corner
-/// mean is the centre of tile `k % tiles` (as `load_param_set`).
+/// first face; island k is shrunk by a power of two until its bounding box
+/// is at most 0.9 tiles wide and tall, and moved so the box's centre is the
+/// centre of tile `k % tiles` (v up; one f64 expression per corner rounded
+/// to f32, exactly as `load_param_set`). The artist islands span up to
+/// hundreds of tiles, so without the shrink "the tile an island is in"
+/// depends on which centre is taken.
 fn udim_spread(
     g: &Input,
     directed: &HashMap<(u32, u32), (usize, usize)>,
@@ -244,30 +248,41 @@ fn udim_spread(
     let mut ids: Vec<usize> = roots.clone();
     ids.sort_unstable();
     ids.dedup();
-    let mut acc: HashMap<usize, ([f64; 2], f64)> = HashMap::new();
+    // Bounding box per island (min / max: exact, the same in Python).
+    let mut bb: HashMap<usize, ([f64; 2], [f64; 2])> = HashMap::new();
     for (c, p) in uv.iter().enumerate() {
-        let e = acc.entry(roots[face_of[c]]).or_insert(([0.0; 2], 0.0));
-        e.0[0] += p[0] as f64;
-        e.0[1] += p[1] as f64;
-        e.1 += 1.0;
+        let e = bb
+            .entry(roots[face_of[c]])
+            .or_insert(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]));
+        for k in 0..2 {
+            e.0[k] = e.0[k].min(p[k] as f64);
+            e.1[k] = e.1[k].max(p[k] as f64);
+        }
     }
-    let mut shift: HashMap<usize, [f32; 2]> = HashMap::new();
+    // Per island: (box centre, power-of-two scale, tile centre).
+    let mut place: HashMap<usize, ([f64; 2], f64, [f64; 2])> = HashMap::new();
     for (k, r) in ids.iter().enumerate() {
-        let (s, n) = acc[r];
-        let c = [s[0] / n, s[1] / n];
-        shift.insert(
-            *r,
-            [
-                ((k as u32 % tiles) as f64 + 0.5 - c[0]) as f32,
-                (0.5 - c[1]) as f32,
-            ],
-        );
+        let (lo, hi) = bb[r];
+        let c = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])];
+        let ext = (hi[0] - lo[0]).max(hi[1] - lo[1]);
+        let mut s = 1.0f64;
+        while ext * s > UDIM_FIT {
+            s *= 0.5;
+        }
+        place.insert(*r, (c, s, [(k as u32 % tiles) as f64 + 0.5, 0.5]));
     }
     for (c, p) in uv.iter_mut().enumerate() {
-        let d = shift[&roots[face_of[c]]];
-        *p = [p[0] + d[0], p[1] + d[1]];
+        let (ctr, s, t) = place[&roots[face_of[c]]];
+        *p = [
+            ((p[0] as f64 - ctr[0]) * s + t[0]) as f32,
+            ((p[1] as f64 - ctr[1]) * s + t[1]) as f32,
+        ];
     }
 }
+
+/// Largest island extent (in tiles) after the UDIM spread's power-of-two
+/// shrink: every island lies well inside its tile.
+const UDIM_FIT: f64 = 0.9;
 
 fn meshforge_bench_sha256(b: &[u8]) -> String {
     meshforge_bench::sha256::hex(b)
