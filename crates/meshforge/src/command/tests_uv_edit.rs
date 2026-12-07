@@ -476,3 +476,50 @@ fn udim_command() {
         "tiles"
     );
 }
+
+#[test]
+fn align_and_texel_keep_pins_and_warn() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"box"}),
+    );
+    // Pin everything: rotate leaves every island, warns.
+    ok(&mut s, json!({"op":"uv_pin","object":"box","all":true}));
+    let r = ok(&mut s, json!({"op":"uv_align","object":"box"}));
+    assert_eq!(r["uv"]["moved_islands"], 0, "{r}");
+    assert_eq!(r["uv"]["moved_corners"], 0, "{r}");
+    let w = r["warnings"].to_string();
+    assert!(w.contains("pinned UVs left unrotated"), "{r}");
+    // Straighten: every point is held, nothing moves, warned.
+    ok(
+        &mut s,
+        json!({"op":"select","object":"box","select":{"tag":"top"}}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"uv_align","object":"box","mode":"straighten","axis":"u"}),
+    );
+    assert_eq!(r["uv"]["moved_corners"], 0, "{r}");
+    assert!(
+        r["warnings"].to_string().contains("pinned UV points kept"),
+        "{r}"
+    );
+    // Texel: pinned islands keep their density, warned.
+    let r = ok(
+        &mut s,
+        json!({"op":"uv_texel","object":"box","mode":"set","density":100.0}),
+    );
+    assert!(r["warnings"].to_string().contains("pinned UVs left"), "{r}");
+    // Unpinned: straighten moves the points onto one u.
+    ok(
+        &mut s,
+        json!({"op":"uv_pin","object":"box","all":true,"clear":true}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"uv_align","object":"box","mode":"straighten","axis":"u"}),
+    );
+    assert!(r["uv"]["moved_corners"].as_u64().unwrap() > 0, "{r}");
+    assert!(r.get("warnings").is_none(), "{r}");
+}

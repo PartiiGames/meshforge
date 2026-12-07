@@ -415,11 +415,12 @@
     {
       "name": "uv_udim_pack",
       "status": "active",
+      "board": "reference",
       "phase": "parity-uv",
       "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json", "udim_tiles": 4 } },
       "op": "uv_udim_pack",
       "op_params": { "margin": 0.005 },
-      "quality": { "gate": "no face spans two tiles; mean per-tile pack efficiency, stretch, flips no worse than Blender's Pack Islands (closest UDIM), islands pre-placed over 4 tiles" },
+      "quality": { "gate": "exactly the input's 4 tiles, no face spans two tiles; stretch and flips no worse than the input (one scale across tiles keeps relative island sizes); mean per-tile efficiency, flips and overlap reported next to Blender's Pack Islands (closest UDIM), which headless packs into one tile (reference row, not in the speed claim)" },
       "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
     },
     {

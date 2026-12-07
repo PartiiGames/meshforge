@@ -24,7 +24,8 @@ in brackets with that note and left out of the geometric mean and the 2x tally.
 A case marked `"board": "reference"` is a weaker setting of another row's
 Blender side, kept for comparison only (hair_cards_bake_50k and
 hair_cards_bake_50k_ss4: Blender bakes every card sharing an atlas cell in
-turn, not a careful-user setup): also bracketed and left out.
+turn, not a careful-user setup; uv_udim_pack: headless Blender packs every island
+into tile 1001, see README): also bracketed and left out.
 A second table gives peak memory per op from the untimed memory pass of the
 same run (README "Peak memory"): the op's own extra resident memory (peak RSS
 during the op minus RSS just before it), Blender/ours ratio (above 1 means

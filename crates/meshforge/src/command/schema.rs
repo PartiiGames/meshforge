@@ -693,7 +693,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "uv_texel",
-        summary: "Texel density of UV islands (UV size per surface size, in texels per metre at a texture resolution): measure (default) reports mean, min, max and spread (cv); equalize gives every island the mean density (Blender's Average Islands Scale); set gives every island a target density. With objects, one density across all of them. Islands scale about their centres without repacking. The result's texel has the numbers after.",
+        summary: "Texel density of UV islands (UV size per surface size, in texels per metre at a texture resolution): measure (default) reports mean, min, max and spread (cv); equalize gives every island the mean density (Blender's Average Islands Scale); set gives every island a target density. With objects, one density across all of them. Islands scale about their centres without repacking; islands holding a pinned UV are left as they are (warned). The result's texel has the numbers after.",
         fields: &[
             Field::opt("object", "string", "Object name (or objects)."),
             Field::opt("objects", "string[]", "Several objects: one density across all of them."),
@@ -706,7 +706,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "uv_udim",
-        summary: "Packs the UV islands over UDIM tiles, each island inside one tile (tile 1001 + k covers u in [k % 10, k % 10 + 1], v in [k / 10, k / 10 + 1], v up): balance spreads them over tiles by area, keep packs each island inside the tile it is in now (Blender's Pack Islands, closest UDIM). One texel density, rotation and a margin per tile. The result's udim lists each tile: {tile, islands, efficiency}.",
+        summary: "Packs the UV islands over UDIM tiles, each island inside one tile (tile 1001 + k covers u in [k % 10, k % 10 + 1], v in [k / 10, k / 10 + 1], v up): balance spreads them over tiles by area, keep packs each island inside the tile it is in now (Blender's Pack Islands, closest UDIM). Islands keep their relative sizes, one scale for every tile (uv_texel equalize first evens density out); rotation and a margin per tile; pinned UVs move too (warned). The result's udim lists each tile: {tile, islands, efficiency}.",
         fields: &[
             OBJECT,
             Field::opt("layer", "string", "UV layer (must exist).").def("\"uv0\""),

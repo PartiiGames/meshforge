@@ -131,15 +131,25 @@ For game code written against rc.1, the short upgrade guide is
   takes the pinned value; align skips pinned islands and runs the
   straighten line through pinned points), with warnings. SLIM's 2x2 SVD,
   align's rotation and the packer's rectangle rotation use no platform
-  trigonometry, so seam-mode layouts are pinned on wasm32 too.
+  trigonometry, so seam-mode layouts are pinned on wasm32 too. Stitch
+  merges islands with a union-find (2,500 one-face islands: near linear,
+  was quadratic). The UV edit commands (relax, lightmap, stitch, align,
+  texel, udim) have budget arms (an object over the face budget is
+  refused), and stitch, align, texel and udim reject NaN or infinite UVs
+  (`UvError::NonFinite`).
 - `uv_texel` command and `uv::{texel_density, texel_density_all,
   set_texel_density}`: measure texel density (texels per metre at a
   resolution; mean, min, max, spread), equalise it across islands
   (Blender's Average Islands Scale) or set it to a target, on one object or
-  several together. Bench row `uv_texel_equalise`.
+  several together; islands holding a pinned UV keep their density
+  (warned); a density that would move UVs beyond ±1e9 is an error. Bench
+  row `uv_texel_equalise`.
 - `uv_udim` command and `uv::pack_udim`: pack UV islands over UDIM tiles
   (1001, 1002, ...), each island inside one tile, balancing area over N
   tiles or keeping each island's tile (Blender's closest-UDIM packing).
+  Islands keep their relative sizes with one scale for every tile (every
+  tile brought to the smallest tile's scale), so one texel density stays
+  one; pinned UVs are moved (reported, warned).
   Bench row `uv_udim_pack` (its input islands are shrunk into their tiles;
   headless Blender packs everything into 1001: see bench-blender/README.md).
 - `uv_lightmap` command and `uv::lightmap_pack` (parity-uv): lightmap UVs

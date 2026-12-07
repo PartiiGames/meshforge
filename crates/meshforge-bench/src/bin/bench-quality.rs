@@ -592,7 +592,7 @@ fn uv_case_kind(
     let (qb, qm) = (measure(&mb)?, measure(&mm)?);
     // The input's own UVs (relax and pin cases start from them).
     let qi = match (&inp.uvs, kind) {
-        (Some(_), UvKind::Relax | UvKind::Pins | UvKind::Align | UvKind::Texel) => {
+        (Some(_), UvKind::Relax | UvKind::Pins | UvKind::Align | UvKind::Texel | UvKind::Udim) => {
             Some(measure(inp)?)
         }
         _ => None,
@@ -701,9 +701,8 @@ fn uv_case_kind(
                 g("meshforge", "crossing_faces")
             ));
         }
-        if g("meshforge", "mean_tile_efficiency") < g("blender", "mean_tile_efficiency") {
-            worse.push("mean tile efficiency below Blender's".into());
-        }
+        // Efficiency is reported, not judged: headless Blender packs one
+        // tile, ours fills the tiles at one shared texel density.
     }
     if kind == UvKind::Texel {
         let c = &metrics["texel_cv"];
@@ -757,8 +756,12 @@ fn uv_case_kind(
     // room for float32 rounding of the artist UVs' worst sliver (its
     // stretch is in the tens of thousands, where rounding one corner moves
     // it by a few tenths of a percent; Blender's moves the same way).
+    // UDIM: Blender's headless row is a one-tile pack (README), so the
+    // stretch reference is the input too (packing moves islands rigidly and
+    // scales all of them by one factor; it must not stretch them).
     let (ref_l2, ref_max, max_tol, against) = match (kind, &qi) {
         (UvKind::Align, Some(qi)) => (qi.l2_stretch, qi.max_stretch, 1.005, "the input's"),
+        (UvKind::Udim, Some(qi)) => (qi.l2_stretch, qi.max_stretch, 1.001, "the input's"),
         _ => (qb.l2_stretch, qb.max_stretch, 1.001, "Blender's"),
     };
     if qm.l2_stretch > ref_l2 * 1.001 {
@@ -778,7 +781,7 @@ fn uv_case_kind(
     // unfolding them is not credited (Blender's Minimize Stretch unfolds
     // some at the cost of stretch, which the L2 / max checks see).
     match (kind, &qi) {
-        (UvKind::Relax | UvKind::Align | UvKind::Texel, Some(qi)) => {
+        (UvKind::Relax | UvKind::Align | UvKind::Texel | UvKind::Udim, Some(qi)) => {
             if qm.flipped > qi.flipped {
                 worse.push(format!("flips {} > the input's {}", qm.flipped, qi.flipped));
             }
@@ -818,7 +821,7 @@ fn uv_case_kind(
                 UvKind::Unwrap => "stretch, packing, flips and overlap no worse than Smart UV Project; charts differ by design",
                 UvKind::Seams => "stretch, packing, flips and overlap no worse than Blender's Unwrap at the same seams",
                 UvKind::Pins => "pinned UVs held at least as well as Blender's, stretch, flips and overlap no worse",
-                UvKind::Udim => "no face spans two tiles; per-tile packing, stretch, flips and overlap no worse than Blender's Pack Islands (closest UDIM)",
+                UvKind::Udim => "the input's tiles, no face spans two tiles, stretch and flips no worse than the input's, overlap no worse than Blender's (its headless Pack Islands packs one tile: efficiency reported only)",
                 UvKind::Texel => "texel-density spread no worse than Blender's Average Islands Scale; stretch no worse; no flips added",
                 UvKind::Align => "islands at least as axis-aligned as Blender's Align Rotation; stretch no worse; no flips added",
                 UvKind::Lightmap => "no overlap; packing, smallest chart gap, stretch and flips no worse than Blender's Lightmap Pack",
@@ -1417,7 +1420,7 @@ fn checked_for(op: &str) -> &'static str {
             "UV stretch (L2, max), flips, overlap, packing, charts"
         }
         "uv_pin_reunwrap" => "pinned UVs unchanged, UV stretch (L2, max), flips, overlap",
-        "uv_udim_pack" => "faces spanning tiles (0), mean per-tile efficiency, stretch, flips",
+        "uv_udim_pack" => "tiles = input, faces spanning tiles (0), stretch and flips vs the input, efficiency (reported)",
         "uv_texel_equalise" => "texel-density CV vs Blender, stretch, flips vs the input",
         "uv_align_rotation" => "axis alignment of UV edges vs Blender, stretch, flips vs the input",
         "uv_lightmap_pack" => "overlap (0), packing, smallest chart gap in texels, stretch, flips",

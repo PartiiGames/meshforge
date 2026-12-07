@@ -21,10 +21,13 @@ type IslandPair = ((u32, u32), Vec<(HalfEdgeId, HalfEdgeId)>);
 fn layer_uv(mesh: &Mesh, layer: &str) -> Result<Vec<P>, UvError> {
     match mesh.attr(AttrDomain::Corner, layer) {
         None => Err(UvError::MissingLayer(layer.into())),
-        Some(a) => a
-            .as_vec2()
-            .map(|v| v.iter().map(|p| [p[0] as f64, p[1] as f64]).collect())
-            .ok_or_else(|| UvError::LayerKind(layer.into())),
+        Some(a) => {
+            let v = a
+                .as_vec2()
+                .ok_or_else(|| UvError::LayerKind(layer.into()))?;
+            super::check_finite(mesh, layer, v)?;
+            Ok(v.iter().map(|p| [p[0] as f64, p[1] as f64]).collect())
+        }
     }
 }
 
@@ -211,19 +214,20 @@ pub fn stitch(
     let island = islands(mesh, &uv);
     let mut report = StitchReport::default();
     let mut touched = vec![false; uv.len()];
-    // Faces per island, and the merged-island union-find.
-    let mut faces_of: std::collections::BTreeMap<u32, Vec<FaceId>> = Default::default();
+    // Merged-island union-find over island ids (face slots): per root its
+    // faces (merged small into large), whether it holds a pinned corner,
+    // and its signed UV area (rigid moves keep it, so merged areas add).
+    let nf = mesh.face_slots();
+    let mut parent: Vec<u32> = (0..nf as u32).collect();
+    let mut members: Vec<Vec<FaceId>> = vec![Vec::new(); nf];
+    let mut held = vec![false; nf];
+    let mut area = vec![0.0f64; nf];
     for f in mesh.faces() {
-        faces_of.entry(island[f.index()]).or_default().push(f);
+        let i = island[f.index()] as usize;
+        members[i].push(f);
+        held[i] |= mesh.face_halfedges(f).any(|h| pinned[h.index()]);
+        area[i] += island_area(mesh, &uv, &[f]);
     }
-    let mut group: std::collections::BTreeMap<u32, u32> =
-        faces_of.keys().map(|&k| (k, k)).collect();
-    let gfind = |g: &mut std::collections::BTreeMap<u32, u32>, mut x: u32| {
-        while g[&x] != x {
-            x = g[&x];
-        }
-        x
-    };
     // Usable edges: interior and discontinuous.
     let mut todo: Vec<EdgeId> = Vec::new();
     for &e in edges {
@@ -242,6 +246,7 @@ pub fn stitch(
     if opts.snap_islands {
         // Island pairs in first-seen order, with their corner pairs.
         let mut pairs: Vec<IslandPair> = Vec::new();
+        let mut pair_of: std::collections::BTreeMap<(u32, u32), usize> = Default::default();
         for &e in &todo {
             let h = e.halfedge(0);
             let t = h.twin();
@@ -255,62 +260,43 @@ pub fn stitch(
             // Corner of each side at the edge's two vertices: h at from(h),
             // next(t) at from(h); next(h) and t at to(h).
             let cp = [(h, mesh.next(t)), (mesh.next(h), t)];
-            match pairs.iter_mut().find(|p| p.0 == (a, b) || p.0 == (b, a)) {
-                Some(p) => {
+            match pair_of.get(&(a.min(b), a.max(b))) {
+                Some(&i) => {
+                    let p = &mut pairs[i];
                     if p.0 == (a, b) {
                         p.1.extend(cp);
                     } else {
                         p.1.extend(cp.map(|(x, y)| (y, x)));
                     }
                 }
-                None => pairs.push(((a, b), cp.to_vec())),
+                None => {
+                    pair_of.insert((a.min(b), a.max(b)), pairs.len());
+                    pairs.push(((a, b), cp.to_vec()));
+                }
             }
         }
         for ((a, b), cps) in pairs {
-            let (ga, gb) = (gfind(&mut group, a), gfind(&mut group, b));
+            let (ga, gb) = (find(&mut parent, a), find(&mut parent, b));
             if ga == gb {
                 continue;
             }
             // Move the smaller group onto the larger; a group holding a
             // pinned corner never moves (two pinned groups: no snap, only
             // the points merge below).
-            let size = |g: u32, grp: &mut std::collections::BTreeMap<u32, u32>| -> usize {
-                faces_of
-                    .iter()
-                    .filter(|(k, _)| gfind(grp, **k) == g)
-                    .map(|(_, v)| v.len())
-                    .sum()
-            };
-            let held = |g: u32, grp: &mut std::collections::BTreeMap<u32, u32>| -> bool {
-                faces_of
-                    .iter()
-                    .filter(|(k, _)| gfind(grp, **k) == g)
-                    .flat_map(|(_, v)| v.iter())
-                    .any(|&f| mesh.face_halfedges(f).any(|h| pinned[h.index()]))
-            };
-            let (pa, pb) = (held(ga, &mut group), held(gb, &mut group));
+            let (pa, pb) = (held[ga as usize], held[gb as usize]);
             if pa && pb {
                 continue;
             }
-            let (sa, sb) = (size(ga, &mut group), size(gb, &mut group));
+            let (sa, sb) = (members[ga as usize].len(), members[gb as usize].len());
             let b_moves = if pa != pb { pa } else { sb <= sa };
             let (keep, mover, cps): (u32, u32, Vec<(HalfEdgeId, HalfEdgeId)>) = if b_moves {
                 (ga, gb, cps)
             } else {
                 (gb, ga, cps.into_iter().map(|(x, y)| (y, x)).collect())
             };
-            let mover_faces: Vec<FaceId> = faces_of
-                .iter()
-                .filter(|(k, _)| gfind(&mut group, **k) == mover)
-                .flat_map(|(_, v)| v.iter().copied())
-                .collect();
-            let keep_faces: Vec<FaceId> = faces_of
-                .iter()
-                .filter(|(k, _)| gfind(&mut group, **k) == keep)
-                .flat_map(|(_, v)| v.iter().copied())
-                .collect();
+            let (k, mv) = (keep as usize, mover as usize);
             // Mirrored relative to each other: cannot snap rigidly.
-            if island_area(mesh, &uv, &mover_faces) * island_area(mesh, &uv, &keep_faces) < 0.0 {
+            if area[mv] * area[k] < 0.0 {
                 continue;
             }
             let from: Vec<P> = cps.iter().map(|(_, m)| uv[m.index()]).collect();
@@ -318,13 +304,23 @@ pub fn stitch(
             let Some(fit) = rigid_fit(&from, &to) else {
                 continue;
             };
-            for &f in &mover_faces {
+            for &f in &members[mv] {
                 for h in mesh.face_halfedges(f) {
                     uv[h.index()] = fit(uv[h.index()]);
                     touched[h.index()] = true;
                 }
             }
-            group.insert(mover, keep);
+            // Union: the larger face list absorbs the smaller.
+            let mut big = std::mem::take(&mut members[k]);
+            let mut small = std::mem::take(&mut members[mv]);
+            if big.len() < small.len() {
+                std::mem::swap(&mut big, &mut small);
+            }
+            big.extend(small);
+            members[k] = big;
+            held[k] |= held[mv];
+            area[k] += area[mv];
+            parent[mv] = keep;
             report.moved_islands += 1;
         }
     }
@@ -480,7 +476,9 @@ pub struct AlignReport {
     pub islands: usize,
     /// Face corners moved.
     pub corners: usize,
-    /// Rotate: largest rotation applied, degrees.
+    /// Rotate: largest rotation applied, degrees. Only this reported number
+    /// uses platform trigonometry (`atan2`), so it may differ in the last
+    /// bits across targets; the UVs themselves do not.
     pub max_rotation_deg: f64,
     /// Rotate: islands left as they were because they hold a pinned
     /// corner.
@@ -496,8 +494,8 @@ pub struct AlignReport {
 /// islands holding a pinned corner as they are
 /// ([`AlignReport::pinned_islands`]); straighten keeps pinned points in
 /// place and puts the line through them ([`AlignReport::pinned_points`]).
-/// Uses no platform trigonometry, so the result is bit-identical on every
-/// target.
+/// The UVs use no platform trigonometry, so they are bit-identical on every
+/// target. Errors on NaN or infinite UVs ([`UvError::NonFinite`]).
 pub fn align(
     mesh: &mut Mesh,
     layer: &str,

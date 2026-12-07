@@ -222,6 +222,9 @@ pub enum UvError {
     LayerKind(String),
     /// The UV layer an operation reads does not exist.
     MissingLayer(String),
+    /// The UV layer an operation reads holds NaN or infinite UVs on live
+    /// faces (e.g. from an imported file).
+    NonFinite(String),
 }
 
 impl fmt::Display for UvError {
@@ -231,11 +234,29 @@ impl fmt::Display for UvError {
             UvError::BadSeam(e) => write!(f, "seam edge {e} is not a live edge"),
             UvError::LayerKind(l) => write!(f, "layer {l} is not a Vec2 corner layer"),
             UvError::MissingLayer(l) => write!(f, "the mesh has no UV layer {l}"),
+            UvError::NonFinite(l) => write!(
+                f,
+                "UV layer {l} holds NaN or infinite UVs; re-unwrap it (uv_unwrap) first"
+            ),
         }
     }
 }
 
 impl std::error::Error for UvError {}
+
+/// `Err(NonFinite)` if a live face's corner of `uv` (layer `layer`) is NaN
+/// or infinite.
+pub(crate) fn check_finite(mesh: &Mesh, layer: &str, uv: &[[f32; 2]]) -> Result<(), UvError> {
+    let bad = mesh
+        .faces()
+        .flat_map(|f| mesh.face_halfedges(f))
+        .any(|h| !(uv[h.index()][0].is_finite() && uv[h.index()][1].is_finite()));
+    if bad {
+        Err(UvError::NonFinite(layer.into()))
+    } else {
+        Ok(())
+    }
+}
 
 /// `!(x > 0)`, true for NaN too (for option checks).
 #[cfg(feature = "command")]

@@ -656,7 +656,7 @@ declare module "meshforge" {
     /** Unpin instead of pin. Default false. */
     clear?: boolean;
   }
-  /** Texel density of UV islands (UV size per surface size, in texels per metre at a texture resolution): measure (default) reports mean, min, max and spread (cv); equalize gives every island the mean density (Blender's Average Islands Scale); set gives every island a target density. With objects, one density across all of them. Islands scale about their centres without repacking. The result's texel has the numbers after.
+  /** Texel density of UV islands (UV size per surface size, in texels per metre at a texture resolution): measure (default) reports mean, min, max and spread (cv); equalize gives every island the mean density (Blender's Average Islands Scale); set gives every island a target density. With objects, one density across all of them. Islands scale about their centres without repacking; islands holding a pinned UV are left as they are (warned). The result's texel has the numbers after.
    *  @example {"mode":"equalize","objects":["box","plank"],"op":"uv_texel"} */
   export interface UvTexelCommand {
     op: "uv_texel";
@@ -673,7 +673,7 @@ declare module "meshforge" {
     /** Texture size in texels the densities are given for. Default 1024. Range >= 16, <= 16384. */
     resolution?: number;
   }
-  /** Packs the UV islands over UDIM tiles, each island inside one tile (tile 1001 + k covers u in [k % 10, k % 10 + 1], v in [k / 10, k / 10 + 1], v up): balance spreads them over tiles by area, keep packs each island inside the tile it is in now (Blender's Pack Islands, closest UDIM). One texel density, rotation and a margin per tile. The result's udim lists each tile: {tile, islands, efficiency}.
+  /** Packs the UV islands over UDIM tiles, each island inside one tile (tile 1001 + k covers u in [k % 10, k % 10 + 1], v in [k / 10, k / 10 + 1], v up): balance spreads them over tiles by area, keep packs each island inside the tile it is in now (Blender's Pack Islands, closest UDIM). Islands keep their relative sizes, one scale for every tile (uv_texel equalize first evens density out); rotation and a margin per tile; pinned UVs move too (warned). The result's udim lists each tile: {tile, islands, efficiency}.
    *  @example {"object":"box","op":"uv_udim","tiles":2} */
   export interface UvUdimCommand {
     op: "uv_udim";

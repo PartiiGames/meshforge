@@ -4,8 +4,13 @@
 //! UDIM convention); layers store v down (glTF), so tile row `r` holds
 //! stored `v ∈ [-r, 1 - r]`.
 //!
-//! Islands keep their shape; like [`super::unwrap`]'s packer they get one
-//! texel density, rotation and a guaranteed margin inside their tile.
+//! Islands keep their shape and their relative sizes: every island in
+//! every tile is scaled by the same factor (each tile is packed, then all
+//! are brought to the smallest tile's scale), so the layer keeps one texel
+//! density wherever it had one (run [`super::set_texel_density`] first to
+//! even it out, as Blender's Average Islands Scale before Pack Islands).
+//! Islands get rotation and a guaranteed margin inside their tile. Pins are not kept: every island is packed
+//! ([`UdimReport::pinned_corners`]). NaN or infinite UVs are an error.
 //! Islands go to tiles either by balancing UV area (largest first into the
 //! emptiest tile) or by keeping the tile each island's centre is in now
 //! (Blender's Pack Islands with "closest UDIM").
@@ -65,6 +70,12 @@ pub struct UdimReport {
     pub islands: usize,
     /// Margin kept (may be less than asked for a crowded tile).
     pub margin: f64,
+    /// The one scale every island got (its UV size after over before; the
+    /// same in every tile, so texel densities keep their ratios).
+    pub scale: f64,
+    /// Pinned corners ([`super::pin_layer`]) of the layer: packing moves
+    /// every island, pinned UVs included (a warning says so).
+    pub pinned_corners: usize,
     /// Notes.
     pub warnings: Vec<String>,
 }
@@ -89,7 +100,9 @@ pub fn pack_udim(mesh: &mut Mesh, opts: &UdimOptions) -> Result<UdimReport, UvEr
             .ok_or_else(|| UvError::LayerKind(opts.layer.clone()))?
             .to_vec(),
     };
-    let (writes, report) = {
+    super::check_finite(mesh, &opts.layer, &uv)?;
+    let pinned_corners = super::num_pinned(mesh, &opts.layer);
+    let (writes, mut report) = {
         let m: &Mesh = mesh;
         let mut ctx = Ctx::new(m);
         for e in seams_from_layer(m, &opts.layer) {
@@ -146,15 +159,33 @@ pub fn pack_udim(mesh: &mut Mesh, opts: &UdimOptions) -> Result<UdimReport, UvEr
         let mut used: Vec<u32> = tile.clone();
         used.sort_unstable();
         used.dedup();
-        for k in used {
-            let members: Vec<usize> = (0..charts.len()).filter(|&i| tile[i] == k).collect();
+        let members_of: Vec<Vec<usize>> = used
+            .iter()
+            .map(|&k| (0..charts.len()).filter(|&i| tile[i] == k).collect())
+            .collect();
+        // Islands keep their relative UV sizes (the packer scales each
+        // chart by `area3d / UV area`: give it the UV area), and every tile
+        // gets the same scale.
+        let a_uv: Vec<f64> = charts
+            .iter()
+            .zip(&wuv)
+            .map(|(c, w)| {
+                c.tris
+                    .iter()
+                    .map(|t| {
+                        0.5 * orient2(w[t[0] as usize], w[t[1] as usize], w[t[2] as usize]).abs()
+                    })
+                    .sum()
+            })
+            .collect();
+        let run = |members: &[usize], margin: f64| -> pack::PackOutput {
             let mut pcs: Vec<pack::PackChart> = members
                 .iter()
                 .map(|&i| pack::PackChart {
                     uv: wuv[i].clone(),
                     tris: &charts[i].tris,
                     boundary: &charts[i].boundary,
-                    area3d: charts[i].area3d(),
+                    area3d: a_uv[i],
                 })
                 .collect();
             let effort = if pcs.len() >= pack::BOX_MIN_CHARTS {
@@ -162,35 +193,90 @@ pub fn pack_udim(mesh: &mut Mesh, opts: &UdimOptions) -> Result<UdimReport, UvEr
             } else {
                 pack::PackEffort::Thorough
             };
-            let out = pack::pack(&mut pcs, opts.margin as f64, opts.rotation, effort);
-            if out.margin_reduced {
+            pack::pack(&mut pcs, margin, opts.rotation, effort)
+        };
+        // UV area of a packed tile, and its scale (packed UV size over the
+        // islands' size before; infinite when there is no area to measure).
+        let uv_area = |members: &[usize], out: &pack::PackOutput| -> f64 {
+            members
+                .iter()
+                .zip(&out.uvs)
+                .map(|(&i, puv)| {
+                    charts[i]
+                        .tris
+                        .iter()
+                        .map(|t| {
+                            0.5 * orient2(
+                                puv[t[0] as usize],
+                                puv[t[1] as usize],
+                                puv[t[2] as usize],
+                            )
+                            .abs()
+                        })
+                        .sum::<f64>()
+                })
+                .sum()
+        };
+        let density = |members: &[usize], out: &pack::PackOutput| -> f64 {
+            let a0: f64 = members.iter().map(|&i| a_uv[i]).sum();
+            let auv = uv_area(members, out);
+            if a0 > 0.0 && auv > 0.0 {
+                (auv / a0).sqrt()
+            } else {
+                f64::INFINITY
+            }
+        };
+        // Each tile packed to fill itself, then every tile brought to the
+        // smallest tile scale, so the whole layer keeps one texel density
+        // ratio between islands and tiles.
+        // A tile scaled down by f keeps margins of f times its own: it is
+        // repacked with the margin divided by f first, and that layout is
+        // used when it still reaches the shared density.
+        let margin = opts.margin as f64;
+        let first: Vec<pack::PackOutput> = members_of.iter().map(|ms| run(ms, margin)).collect();
+        let dens: Vec<f64> = members_of
+            .iter()
+            .zip(&first)
+            .map(|(ms, o)| density(ms, o))
+            .collect();
+        let d = dens.iter().copied().fold(f64::INFINITY, f64::min);
+        for (((&k, members), out), &dk) in used.iter().zip(&members_of).zip(first).zip(&dens) {
+            let (mut out, mut f) = (out, 1.0);
+            if d.is_finite() && dk.is_finite() && dk > d {
+                f = d / dk;
+                if margin > 0.0 {
+                    let again = run(members, (margin / f).min(0.25));
+                    let d2 = density(members, &again);
+                    if d2.is_finite() && d2 >= d {
+                        f = d / d2;
+                        out = again;
+                    }
+                }
+            }
+            let kept = out.margin * f;
+            if out.margin_reduced || kept < margin * (1.0 - 1e-9) {
                 report.warnings.push(format!(
                     "tile {}: margin narrowed to {:.4} for its {} islands",
                     udim_number(k),
-                    out.margin,
+                    kept,
                     members.len()
                 ));
-                report.margin = report.margin.min(out.margin);
+                report.margin = report.margin.min(kept);
             }
             let (col, row) = ((k % 10) as f64, (k / 10) as f64);
-            let mut area = 0.0;
             for (&i, puv) in members.iter().zip(&out.uvs) {
-                let cm = &charts[i];
-                area += cm
-                    .tris
-                    .iter()
-                    .map(|t| {
-                        0.5 * orient2(puv[t[0] as usize], puv[t[1] as usize], puv[t[2] as usize])
-                            .abs()
-                    })
-                    .sum::<f64>();
-                for &(h, w) in &cm.corners {
+                for &(h, w) in &charts[i].corners {
                     let p = puv[w as usize];
-                    writes.push((h, [(p[0] + col) as f32, (1.0 - (p[1] + row)) as f32]));
+                    writes.push((
+                        h,
+                        [(f * p[0] + col) as f32, (1.0 - (f * p[1] + row)) as f32],
+                    ));
                 }
             }
+            let area = f * f * uv_area(members, &out);
             report.tiles.push((udim_number(k), members.len(), area));
         }
+        report.scale = if d.is_finite() { d } else { 1.0 };
         (writes, report)
     };
     let data = mesh
@@ -199,6 +285,12 @@ pub fn pack_udim(mesh: &mut Mesh, opts: &UdimOptions) -> Result<UdimReport, UvEr
         .expect("checked");
     for (h, p) in writes {
         data[h as usize] = p;
+    }
+    if pinned_corners > 0 {
+        report.pinned_corners = pinned_corners;
+        report.warnings.push(format!(
+            "{pinned_corners} pinned UV corners moved: uv_udim packs every island and does not keep pins"
+        ));
     }
     Ok(report)
 }

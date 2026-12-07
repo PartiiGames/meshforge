@@ -1909,7 +1909,9 @@ reported in texels per metre at a texture `resolution` (default 1024).
   parts textured at the same scale).
 * `layer`: the UV layer (default `uv0`; must exist).
 
-Islands scale about their own centres and are not repacked: run `uv_unwrap`
+Islands holding a pinned UV (`uv_pin`) keep their density (with a warning);
+NaN or infinite UVs are an error, and so is a density that would move UVs
+beyond ±1e9. Islands scale about their own centres and are not repacked: run `uv_unwrap`
 (or `uv_lightmap`) afterwards if they must not overlap or must fit the unit
 square (a warning says so).
 
@@ -1926,7 +1928,13 @@ cv_before}` (after; `cv_before` for equalize / set).
 tile. Tile `1001 + k` covers `u` in `[k % 10, k % 10 + 1]` and `v` in
 `[k / 10, k / 10 + 1]` (v up, the UDIM convention; glTF stores v down, so
 the stored v of row `r` is in `[-r, 1 - r]`). Islands keep their shape and
-get one texel density, rotation and a margin inside their tile.
+their relative sizes, and get rotation and a margin inside their tile.
+Every island in every tile is scaled by the same factor (each tile is
+packed, then all are brought to the smallest tile's scale: the fullest tile
+is filled, the others keep some room), so islands that shared one texel
+density still do; run `uv_texel` with `equalize` first to even it out (as
+Blender's Average Islands Scale before Pack Islands). Pinned UVs are not kept: every island is packed (with a warning).
+NaN or infinite UVs are an error.
 
 * `assign`: `balance` (default) spreads the islands over `tiles` tiles
   (default 4), balancing their area; `keep` packs each island inside the

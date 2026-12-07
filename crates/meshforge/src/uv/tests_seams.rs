@@ -776,6 +776,7 @@ fn udim_tiles_hold_whole_islands() {
     let mut m = mechanical();
     unwrap(&mut m, &UnwrapOptions::default()).unwrap();
     let charts = measure(&m, "uv0").unwrap().charts;
+    let density_before = texel_density(&m, "uv0").unwrap().mean;
     let r = pack_udim(
         &mut m,
         &UdimOptions {
@@ -812,6 +813,18 @@ fn udim_tiles_hold_whole_islands() {
     let met = measure(&m, "uv0").unwrap();
     assert_eq!(met.charts, charts);
     assert_eq!(met.flipped, 0);
+    // One scale across every tile: the unwrap gave every island the same
+    // density, so it still is (and every density is the scale times the
+    // density before).
+    let td = texel_density(&m, "uv0").unwrap();
+    assert!(td.cv < 1e-3, "densities differ: cv {}", td.cv);
+    assert!(
+        (td.mean - r.scale * density_before).abs() < 1e-3 * td.mean,
+        "{} vs {} x {density_before}",
+        td.mean,
+        r.scale
+    );
+    assert!(r.margin >= 0.01 - 1e-9 || !r.warnings.is_empty(), "{r:?}");
     // Keep: islands stay in the tile they are in.
     let r2 = pack_udim(
         &mut m,
@@ -833,4 +846,150 @@ fn udim_tiles_hold_whole_islands() {
         }
     )
     .is_err());
+}
+
+#[test]
+fn texel_respects_pins_and_limits() {
+    let mut m = Mesh::cube(1.0);
+    let all: Vec<EdgeId> = m.edges().collect();
+    for e in all {
+        m.set_seam(e, true);
+    }
+    unwrap(&mut m, &seams_opts()).unwrap();
+    let f0 = m.faces().next().unwrap();
+    let pins: Vec<HalfEdgeId> = m.face_halfedges(f0).collect();
+    set_pins(&mut m, "uv0", &pins, true);
+    let held: Vec<[f32; 2]> = pins.iter().map(|&h| uv_at(&m, "uv0", h)).collect();
+    let r = set_texel_density(&mut [&mut m], "uv0", Some(0.1)).unwrap();
+    assert_eq!(r.pinned_islands, 1);
+    for (h, v) in pins.iter().zip(&held) {
+        assert_eq!(uv_at(&m, "uv0", *h), *v);
+    }
+    // A density that would leave the coordinate limit: error, unchanged.
+    let before = m.clone();
+    assert!(matches!(
+        set_texel_density(&mut [&mut m], "uv0", Some(1e30)),
+        Err(UvError::InvalidOption(_))
+    ));
+    assert_eq!(m, before);
+}
+
+#[test]
+fn non_finite_uvs_are_rejected() {
+    let mut m = Mesh::cube(1.0);
+    let h = m.face_halfedges(m.faces().next().unwrap()).next().unwrap();
+    m.attr_mut(AttrDomain::Corner, "uv0")
+        .unwrap()
+        .as_vec2_mut()
+        .unwrap()[h.index()] = [f32::NAN, 0.0];
+    let before = m.clone();
+    let e: Vec<EdgeId> = m.edges().collect();
+    assert!(matches!(
+        stitch(&mut m, &e, &StitchOptions::default()),
+        Err(UvError::NonFinite(_))
+    ));
+    assert!(matches!(
+        align(&mut m, "uv0", AlignMode::Rotate, AlignAxis::Auto, None),
+        Err(UvError::NonFinite(_))
+    ));
+    assert!(matches!(
+        pack_udim(&mut m, &UdimOptions::default()),
+        Err(UvError::NonFinite(_))
+    ));
+    assert!(matches!(
+        set_texel_density(&mut [&mut m], "uv0", None),
+        Err(UvError::NonFinite(_))
+    ));
+    assert!(matches!(
+        texel_density(&m, "uv0"),
+        Err(UvError::NonFinite(_))
+    ));
+    // Unchanged (NaN != NaN: compare bits).
+    let bits = |m: &Mesh| -> Vec<[u32; 2]> {
+        m.attr(AttrDomain::Corner, "uv0")
+            .unwrap()
+            .as_vec2()
+            .unwrap()
+            .iter()
+            .map(|p| p.map(f32::to_bits))
+            .collect()
+    };
+    assert_eq!(bits(&m), bits(&before));
+}
+
+#[test]
+fn stitch_of_many_islands_is_fast_and_closes_all() {
+    // 50 x 50 one-face islands (2,500), every interior edge stitched: the
+    // union-find keeps this near linear (it was quadratic: ~2 s release).
+    let mut m = Mesh::grid(50, 50, 5.0, 5.0);
+    m.remove_attr(AttrDomain::Corner, "uv0");
+    let inner: Vec<EdgeId> = m.edges().filter(|&e| !m.is_boundary_edge(e)).collect();
+    for &e in &inner {
+        m.set_seam(e, true);
+    }
+    unwrap(
+        &mut m,
+        &UnwrapOptions {
+            charts: ChartMode::Seams,
+            flatten: Flatten::Conformal,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(measure(&m, "uv0").unwrap().charts, 2500);
+    let t = std::time::Instant::now();
+    let r = stitch(&mut m, &inner, &StitchOptions::default()).unwrap();
+    let dt = t.elapsed();
+    assert_eq!(r.stitched_edges, inner.len());
+    assert_eq!(r.moved_islands, 2499);
+    let met = measure(&m, "uv0").unwrap();
+    assert_eq!(met.charts, 1);
+    assert_eq!(met.flipped, 0);
+    // Generous even for a debug build on a loaded box.
+    println!("STITCH2500 {dt:?}");
+    assert!(dt.as_secs_f64() < 20.0, "stitch took {dt:?}");
+}
+
+#[test]
+fn udim_keeps_relative_island_sizes() {
+    // Six cube faces, one twice as large in UV as the others: packing over
+    // two tiles keeps that ratio (one scale for every island and tile).
+    let mut m = Mesh::cube(1.0);
+    let all: Vec<EdgeId> = m.edges().collect();
+    for e in all {
+        m.set_seam(e, true);
+    }
+    unwrap(&mut m, &seams_opts()).unwrap();
+    let f0 = m.faces().next().unwrap();
+    let corners: Vec<_> = m.face_halfedges(f0).collect();
+    {
+        let uv = m
+            .attr_mut(AttrDomain::Corner, "uv0")
+            .unwrap()
+            .as_vec2_mut()
+            .unwrap();
+        for h in &corners {
+            let p = uv[h.index()];
+            uv[h.index()] = [2.0 * p[0], 2.0 * p[1]];
+        }
+    }
+    let before = texel_density(&m, "uv0").unwrap();
+    let r = pack_udim(
+        &mut m,
+        &UdimOptions {
+            tiles: 2,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(r.tiles.len(), 2);
+    let after = texel_density(&m, "uv0").unwrap();
+    for (a, b) in after.islands.iter().zip(&before.islands) {
+        assert_eq!(a.first_face, b.first_face);
+        assert!(
+            (a.density - r.scale * b.density).abs() < 1e-4 * a.density,
+            "{a:?} vs {b:?} x {}",
+            r.scale
+        );
+    }
 }

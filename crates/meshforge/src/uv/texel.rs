@@ -37,6 +37,9 @@ pub struct TexelStats {
     pub min: f64,
     /// See `min`.
     pub max: f64,
+    /// [`set_texel_density`] only: islands left as they were because they
+    /// hold a pinned corner ([`super::pin_layer`]).
+    pub pinned_islands: usize,
 }
 
 /// Faces of each island of `layer` (faces joined where corner UVs agree
@@ -109,7 +112,11 @@ fn island_numbers(mesh: &Mesh, uv: &[[f32; 2]], faces: &[FaceId]) -> IslandDensi
 fn layer<'m>(mesh: &'m Mesh, name: &str) -> Result<&'m [[f32; 2]], UvError> {
     match mesh.attr(AttrDomain::Corner, name) {
         None => Err(UvError::MissingLayer(name.into())),
-        Some(a) => a.as_vec2().ok_or_else(|| UvError::LayerKind(name.into())),
+        Some(a) => {
+            let v = a.as_vec2().ok_or_else(|| UvError::LayerKind(name.into()))?;
+            super::check_finite(mesh, name, v)?;
+            Ok(v)
+        }
     }
 }
 
@@ -151,6 +158,7 @@ fn stats(islands: Vec<IslandDensity>) -> TexelStats {
         min: if min.is_finite() { min } else { 0.0 },
         max,
         islands,
+        pinned_islands: 0,
     }
 }
 
@@ -176,8 +184,10 @@ pub fn texel_density_all(meshes: &[&Mesh], layer_name: &str) -> Result<TexelStat
 /// density becomes `target` (UV units per unit length); `None`: the
 /// 3D-area-weighted mean density of all the meshes' islands together, so
 /// the total UV area stays about the same (Blender's Average Islands
-/// Scale). Islands with no 3D or UV area are left alone. Returns the stats
-/// after.
+/// Scale). Islands with no 3D or UV area, and islands holding a pinned
+/// corner ([`super::pin_layer`]; counted in `pinned_islands`), are left
+/// alone. Errors (mesh unchanged) on NaN or infinite UVs, or if the new UVs
+/// would leave ±[`crate::MAX_COORDINATE`]. Returns the stats after.
 pub fn set_texel_density(
     meshes: &mut [&mut Mesh],
     layer_name: &str,
@@ -200,14 +210,27 @@ pub fn set_texel_density(
     for m in meshes.iter() {
         layer(m, layer_name)?;
     }
-    let mut after = Vec::new();
-    for m in meshes.iter_mut() {
+    // Every mesh's new UVs first: nothing is written unless all of them
+    // stay finite and within the coordinate limit.
+    let mut outs: Vec<Vec<[f32; 2]>> = Vec::with_capacity(meshes.len());
+    let mut pinned_islands = 0;
+    for m in meshes.iter() {
         let uv: Vec<[f32; 2]> = layer(m, layer_name)?.to_vec();
+        let pins = m
+            .attr(AttrDomain::Corner, &super::pin_layer(layer_name))
+            .and_then(|a| a.as_i32());
         let isl = islands(m, &uv);
         let mut out = uv.clone();
         for fs in &isl {
             let n = island_numbers(m, &uv, fs);
             if n.density <= 0.0 || target <= 0.0 {
+                continue;
+            }
+            if pins.is_some_and(|p| {
+                fs.iter()
+                    .any(|&f| m.face_halfedges(f).any(|h| p[h.index()] != 0))
+            }) {
+                pinned_islands += 1;
                 continue;
             }
             let s = target / n.density;
@@ -231,11 +254,27 @@ pub fn set_texel_density(
                 }
             }
         }
+        let lim = crate::MAX_COORDINATE;
+        if !out
+            .iter()
+            .flatten()
+            .all(|x| x.is_finite() && x.abs() <= lim)
+        {
+            return Err(UvError::InvalidOption(format!(
+                "this density would move UVs beyond ±{lim:e}"
+            )));
+        }
+        outs.push(out);
+    }
+    let mut after = Vec::new();
+    for (m, out) in meshes.iter_mut().zip(outs) {
         m.attr_mut(AttrDomain::Corner, layer_name)
             .and_then(|a| a.as_vec2_mut())
             .expect("checked")
             .copy_from_slice(&out);
         after.extend(texel_density(m, layer_name)?.islands);
     }
-    Ok(stats(after))
+    let mut st = stats(after);
+    st.pinned_islands = pinned_islands;
+    Ok(st)
 }

@@ -663,9 +663,10 @@ impl Session {
         };
         let stats_now = |s: &Session| {
             let ms: Vec<&Mesh> = idxs.iter().map(|&i| &s.objects[i].mesh).collect();
-            crate::uv::texel_density_all(&ms, &layer).expect("layers checked")
+            crate::uv::texel_density_all(&ms, &layer)
+                .map_err(|e| CommandError::invalid("layer", e.to_string()))
         };
-        let before = stats_now(self);
+        let before = stats_now(self)?;
         let info = |st: &crate::uv::TexelStats, cv_before: Option<f64>| TexelInfo {
             layer: layer.clone(),
             resolution: res,
@@ -690,19 +691,28 @@ impl Session {
             ));
         }
         let mut last = None;
+        let mut pinned = 0;
         for &i in &idxs {
             let l = layer.clone();
-            last = Some(self.run_edit(tx, op, i, move |m| {
-                crate::uv::set_texel_density(&mut [m], &l, Some(t))
-                    .map_err(|e| super::edit_ops::failed("uv_texel", e))?;
+            let mut held = 0;
+            last = Some(self.run_edit(tx, op, i, |m| {
+                held = crate::uv::set_texel_density(&mut [m], &l, Some(t))
+                    .map_err(|e| super::edit_ops::failed("uv_texel", e))?
+                    .pinned_islands;
                 Ok(OpOutcome {
                     keep_normals: true,
                     ..Default::default()
                 })
             })?);
+            pinned += held;
         }
         let mut res = last.expect("at least one object");
-        let after = stats_now(self);
+        let after = stats_now(self)?;
+        if pinned > 0 {
+            res.warnings.push(format!(
+                "uv_texel: {pinned} islands with pinned UVs left at their density (unpin them to scale)"
+            ));
+        }
         res.texel = Some(info(&after, Some(before.cv)));
         res.changed_objects = idxs.iter().map(|&i| self.objects[i].name.clone()).collect();
         res.warnings.push(
