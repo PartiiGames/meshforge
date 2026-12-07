@@ -2185,6 +2185,31 @@ def strand_tubes(pos, points, sides, r0, r1):
     return verts.astype(np.float32), np.full(len(quads), 4, dtype=np.int32), quads.ravel().astype(np.int32)
 
 
+def near_strands(P, me, mw, reach):
+    """Indices of the strands (P: [n, points, 3], Blender space) with a
+    segment whose box comes within `reach` of a triangle's box of mesh `me`
+    (object matrix `mw`): conservative, every strand a bake ray from those
+    triangles could hit is kept. Untimed."""
+    me.calc_loop_triangles()
+    nt = len(me.loop_triangles)
+    tri = np.zeros(nt * 3, dtype=np.int64)
+    me.loop_triangles.foreach_get("vertices", tri)
+    co = np.zeros(len(me.vertices) * 3, dtype=np.float64)
+    me.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3) @ mw[:3, :3].T + mw[:3, 3]
+    t = co[tri.reshape(-1, 3)]
+    tmin, tmax = t.min(axis=1) - reach, t.max(axis=1) + reach
+    a, b = P[:, :-1, :], P[:, 1:, :]
+    smin = np.minimum(a, b).reshape(-1, 3)
+    smax = np.maximum(a, b).reshape(-1, 3)
+    hit = np.zeros(len(smin), dtype=bool)
+    for i in range(0, nt, 32):
+        lo, hi = tmin[i:i + 32], tmax[i:i + 32]
+        m = np.all(smin[:, None, :] <= hi[None, :, :], axis=2) & np.all(smax[:, None, :] >= lo[None, :, :], axis=2)
+        hit |= m.any(axis=1)
+    return np.nonzero(hit.reshape(P.shape[0], P.shape[1] - 1).any(axis=1))[0]
+
+
 class HairCardsBake:
     """hair_cards_bake: the strands baked onto hair cards. Blender's path is
     a Cycles bake, selected to active: the strands (strands_ball, as closed
@@ -2256,6 +2281,46 @@ class HairCardsBake:
         ip = case["input"]["params"]
         pts = max(2, int(ip["points"]))
         pos = strands_ball(ip["strands"], ip["points"], ip["clumps"])
+        # strands_ball is glTF space (Y up); the glTF importer turns the
+        # cards into Blender space (Z up): (x, y, z) -> (x, -z, y). Put the
+        # strands in the same space.
+        pos = np.stack([pos[:, 0], -pos[:, 2], pos[:, 1]], axis=1).astype(np.float32)
+        cv = np.zeros(len(me.vertices) * 3, dtype=np.float64)
+        me.vertices.foreach_get("co", cv)
+        cv = cv.reshape(-1, 3)
+        mw = np.array(self.cards.matrix_world, dtype=np.float64)
+        cv = cv @ mw[:3, :3].T + mw[:3, 3]
+        self.card_bbox = [cv.min(axis=0).tolist(), cv.max(axis=0).tolist()]
+        self.strand_bbox = [pos.min(axis=0).tolist(), pos.max(axis=0).tolist()]
+        # Untimed check: the cards sit among the strands (overlapping boxes,
+        # card centre inside the strands' box).
+        cmin, cmax = np.array(self.card_bbox[0]), np.array(self.card_bbox[1])
+        smin, smax = np.array(self.strand_bbox[0]), np.array(self.strand_bbox[1])
+        cc = 0.5 * (cmin + cmax)
+        if not (np.all(cmin <= smax) and np.all(smin <= cmax) and np.all(cc >= smin) and np.all(cc <= smax)):
+            raise RuntimeError("cards %s and strands %s do not overlap (axis mismatch?)" % (self.card_bbox, self.strand_bbox))
+        # Which strands become tubes: "all" (default), "members" (the kept
+        # cards' own strands: <case>.strands from --write-inputs, u32 LE) or
+        # "near" (strands with a segment within `blender_cull_reach`, default
+        # extrusion + max_ray_distance, of a card triangle's box: the only
+        # ones a bake ray can reach).
+        mode = p.get("blender_strands", "all")
+        n_all = len(pos) // pts
+        P = pos.reshape(n_all, pts, 3)
+        if mode == "members":
+            sp = os.path.join(d, case["name"] + ".strands")
+            keep = np.fromfile(sp, dtype="<u4").astype(np.int64)
+        elif mode == "near":
+            reach = float(p.get("blender_cull_reach", self.extrusion + self.max_dist))
+            keep = near_strands(P, me, mw, reach + float(p.get("radius_root", 0.00004)))
+        elif mode == "all":
+            keep = np.arange(n_all)
+        else:
+            raise RuntimeError("blender_strands: unknown mode %r" % mode)
+        if keep.size == 0:
+            raise RuntimeError("blender_strands %s keeps no strands" % mode)
+        self.strands_mode, self.strands_used = mode, int(keep.size)
+        pos = P[keep].reshape(-1, 3)
         r0, r1 = float(p.get("radius_root", 0.00004)), float(p.get("radius_tip", 0.00001))
         tv, ts, tc = strand_tubes(pos, pts, int(p.get("tube_sides", 6)), r0, r1)
         tm = build_mesh("strand_tubes", tv, ts, tc)
@@ -2304,12 +2369,16 @@ class HairCardsBake:
 
     def finish(self):
         a = self.coverage()
-        return mesh_counts(self.cards.data), {
+        # The output is a coverage map: counts are its texels (as faces) on
+        # both sides, not the card mesh (the careful rows bake onto a subset).
+        return {"verts": 0, "edges": 0, "faces": self.w * self.h}, {
+            "active_card_counts": mesh_counts(self.cards.data),
             "cold_ms": self.cold_ms, "width": self.w, "height": self.h, "supersample": self.ss,
             "baked_size": [self.w * self.ss, self.h * self.ss], "input_sha256": self.sha,
             "tube_faces": self.tube_faces, "covered_texels": int((a > 0).sum()),
             "mean_alpha": float(a.mean()),
-            "cards_per_cell": self.per_cell,
+            "cards_per_cell": self.per_cell, "strands_mode": self.strands_mode,
+            "strands_used": self.strands_used, "card_bbox": self.card_bbox, "strand_bbox": self.strand_bbox,
         }
 
 

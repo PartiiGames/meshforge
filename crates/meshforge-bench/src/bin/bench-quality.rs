@@ -1454,7 +1454,7 @@ fn checked_for(op: &str) -> &'static str {
             "our alpha-tested shells + fins vs Blender's generated strands of the same length: silhouette IoU and coverage (4 ortho views)"
         }
         "hair_cards_bake" => {
-            "the finest card level textured with each side's baked alpha: silhouette IoU and coverage vs the strands (4 ortho views) at alpha cutoffs 1/255 and 0.5"
+            "the finest card level textured with each side's baked alpha: silhouette IoU and coverage vs the strands (4 ortho views) at alpha cutoffs 1/255 and 0.5, beside opaque cards (control); coverage accuracy: alpha-blended opacity vs the strands' fractional coverage per pixel (mean absolute error, bias)"
         }
         "hair_interpolate" => {
             "children of both: root distance to the surface, density evenness, child-to-guide deviation (own guides), lengths"
@@ -2858,25 +2858,45 @@ fn hair_cards_bake_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value,
             iv.push(q.mean_iou);
             per.push(json!({ "cutoff": c, "iou": r6(q.mean_iou as f64), "coverage": r6(q.mean_coverage as f64) }));
         }
-        parts.push(format!("{side}: IoU {:.3} / {:.3} (cutoff 1/255 / 0.5)", iv[0], iv[1]));
+        let op = silhouette::compare_opacity(&s, &h.lods[0], Some(&tex), res);
+        parts.push(format!(
+            "{side}: IoU {:.3} / {:.3} (cutoff 1/255 / 0.5), opacity MAE {:.3} (bias {:+.3})",
+            iv[0], iv[1], op.mean_mae, op.mean_bias
+        ));
         ious.push(iv);
-        sides.insert(side.into(), json!({ "size": [r.w, r.h], "covered_texels": r6(covered), "mean_alpha": r6(mean), "textured_lod0": per }));
+        sides.insert(side.into(), json!({ "size": [r.w, r.h], "covered_texels": r6(covered), "mean_alpha": r6(mean), "textured_lod0": per,
+                                          "opacity": { "mae": r6(op.mean_mae as f64), "bias": r6(op.mean_bias as f64), "mae_per_view": op.mae.iter().map(|&v| r6(v as f64)).collect::<Vec<_>>() } }));
     }
+    // Control: the same cards fully opaque (what IoU gives with no texture).
+    let ctl = silhouette::compare(&s, &h.lods[0], res);
+    let cop = silhouette::compare_opacity(&s, &h.lods[0], None, res);
+    parts.push(format!(
+        "opaque cards (control): IoU {:.3}, opacity MAE {:.3} (bias {:+.3})",
+        ctl.mean_iou, cop.mean_mae, cop.mean_bias
+    ));
+    sides.insert("opaque_control".into(), json!({ "iou": r6(ctl.mean_iou as f64), "coverage": r6(ctl.mean_coverage as f64),
+                                                   "opacity": { "mae": r6(cop.mean_mae as f64), "bias": r6(cop.mean_bias as f64) } }));
     let ok = ious[0].iter().zip(&ious[1]).all(|(m, b)| *m >= b - 0.005);
     Ok(json!({
         "name": name, "op": "hair_cards_bake", "status": "ok",
         "checked": checked_for("hair_cards_bake"),
         "summary": parts.join(" · "),
-        "verdict": if ok { "within tolerance" } else { "worse than Blender" },
+        "verdict": if ok { "no worse on silhouette IoU" } else { "worse than Blender on silhouette IoU" },
         "notes": [
             "the same finest-level cards (shared atlas cells) textured with each side's coverage map; Blender: Cycles EMIT bake of the strands, selected to active".to_string(),
+            "verdict against this row's own Blender output; silhouette IoU only (opaque cards score about as high, see the control), not a judgement of texture quality".to_string(),
             match case["op_params"]["supersample"].as_u64().unwrap_or(1) {
                 1 => "Blender at 1x: one ray per texel centre (binary coverage, no anti-aliasing)".to_string(),
                 s => format!("Blender supersampled {s}x per side ({} rays per texel, box-averaged)", s * s),
             },
             match case["op_params"]["blender_cards_per_cell"].as_u64() {
-                None => "reference row, no speed claim: Blender bakes every card that shares an atlas cell into it in turn (not a careful-user setup); the bake's quality verdict is against Blender's best bake row".to_string(),
-                Some(k) => format!("careful-user row (speed claim): Blender's active object is {k} card(s) per atlas cell, the ones our bake uses; the bake's quality verdict is against Blender's best bake row (README Hair-card bake)"),
+                None => "reference row, no speed claim: Blender bakes every card that shares an atlas cell into it in turn (not a careful-user setup)".to_string(),
+                Some(k) => format!("careful-user row (speed claim): Blender's active object is {k} card(s) per atlas cell, the ones our bake uses (README Hair-card bake)"),
+            },
+            match case["op_params"]["blender_strands"].as_str().unwrap_or("all") {
+                "near" => "Blender's tubes: the strands within reach of the active cards (culled untimed)".to_string(),
+                "members" => "Blender's tubes: only the active cards' own strands".to_string(),
+                _ => "Blender's tubes: every strand".to_string(),
             },
         ],
         "metrics": Value::Object(sides),

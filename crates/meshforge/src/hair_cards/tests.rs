@@ -435,6 +435,23 @@ fn bake_maps() {
     let sil = silhouette::compare_textured(&s, &h.lods[0], &t, 1.0 / 255.0, 256);
     eprintln!("textured silhouette {sil:?}");
     assert!(sil.mean_coverage > 0.5, "{sil:?}");
+    // Coverage accuracy: the baked alpha tracks the strands' fractional
+    // coverage better than opaque cards, which overshoot (bias > 0).
+    let op = silhouette::compare_opacity(&s, &h.lods[0], Some(&t), 128);
+    let opaque = silhouette::compare_opacity(&s, &h.lods[0], None, 128);
+    eprintln!("opacity {op:?} opaque {opaque:?}");
+    assert_eq!(op.mae.len(), silhouette::VIEWS.len());
+    assert!(op.mae.iter().chain(&opaque.mae).all(|e| (0.0..=1.0).contains(e)));
+    assert!(opaque.mean_bias > 0.0, "{opaque:?}");
+    assert!(op.mean_bias <= opaque.mean_bias, "{op:?} vs {opaque:?}");
+    let none = bake::CardTextures {
+        width: t.width,
+        height: t.height,
+        alpha: vec![0; t.alpha.len()],
+        ..Default::default()
+    };
+    let empty = silhouette::compare_opacity(&s, &h.lods[0], Some(&none), 128);
+    assert!(empty.mean_bias < 0.0, "{empty:?}");
     // PNGs.
     for (img, ch) in [
         (t.base_color_rgba().concat(), crate::io::png_encode::PngColor::Rgba),

@@ -94,28 +94,68 @@ fn cards_of(c: &meshforge::strands::Curves, normals: &[[f32; 3]]) -> Result<mesh
 pub fn input_glb(case: &Value) -> Result<Vec<u8>, String> {
     let (c, n) = strands_of(&case["input"])?;
     let h = cards_of(&c, &n)?;
-    let p = &case["op_params"];
-    let mesh = match p.get("blender_cards_per_cell").and_then(Value::as_u64) {
+    let mesh = match kept_cards(case, &c, &n, &h)? {
         None => h.lods[0].to_mesh(),
-        Some(k) => {
-            let s = StrandsRef {
-                offsets: &c.offsets,
-                positions: &c.positions,
-                radius: &c.width,
-                root_normals: &n,
-            };
-            let bo = bake::BakeOptions {
-                size: bake_size(p)?,
-                cards_per_cell: k.clamp(1, 64) as u32,
-                ..Default::default()
-            };
-            let tex = bake::bake(s, &[], &h, CardOptions::default().atlas_grid, &bo);
-            let mut keep: Vec<usize> = tex.cell_cards.iter().flatten().map(|&c| c as usize).collect();
-            keep.sort_unstable();
-            card_subset(&h.lods[0], &keep).to_mesh()
-        }
+        Some(keep) => card_subset(&h.lods[0], &keep).to_mesh(),
     };
     meshforge::io::gltf::export_glb(&meshforge::Scene::from_mesh("cards", mesh)).map_err(|e| e.to_string())
+}
+
+/// With `op_params.blender_strands` "members" (and `blender_cards_per_cell`):
+/// the strands those cards stand for, ascending, as little-endian u32
+/// (`<case>.strands`): the only strands our bake draws, so Blender's
+/// selected tubes are the same strands. `None` otherwise.
+pub fn input_strands(case: &Value) -> Result<Option<Vec<u8>>, String> {
+    if case["op_params"]["blender_strands"].as_str() != Some("members") {
+        return Ok(None);
+    }
+    let (c, n) = strands_of(&case["input"])?;
+    let h = cards_of(&c, &n)?;
+    let keep = kept_cards(case, &c, &n, &h)?.ok_or("blender_strands \"members\" needs blender_cards_per_cell")?;
+    let mut is_kept = vec![false; h.lods[0].cards.len()];
+    for k in keep {
+        is_kept[k] = true;
+    }
+    let mut b = Vec::new();
+    for (si, &k) in h.lods[0].strand_card.iter().enumerate() {
+        if is_kept.get(k as usize) == Some(&true) {
+            b.extend_from_slice(&(si as u32).to_le_bytes());
+        }
+    }
+    Ok(Some(b))
+}
+
+/// The finest-level cards our bake uses (ascending), with
+/// `blender_cards_per_cell` k; `None` without it.
+fn kept_cards(
+    case: &Value,
+    c: &meshforge::strands::Curves,
+    n: &[[f32; 3]],
+    h: &meshforge::hair_cards::HairCards,
+) -> Result<Option<Vec<usize>>, String> {
+    let p = &case["op_params"];
+    let Some(v) = p.get("blender_cards_per_cell") else {
+        return Ok(None);
+    };
+    let k = v
+        .as_u64()
+        .filter(|k| (1..=64).contains(k))
+        .ok_or_else(|| format!("blender_cards_per_cell must be 1..=64, got {v}"))?;
+    let s = StrandsRef {
+        offsets: &c.offsets,
+        positions: &c.positions,
+        radius: &c.width,
+        root_normals: n,
+    };
+    let bo = bake::BakeOptions {
+        size: bake_size(p)?,
+        cards_per_cell: k as u32,
+        ..Default::default()
+    };
+    let tex = bake::bake(s, &[], h, CardOptions::default().atlas_grid, &bo);
+    let mut keep: Vec<usize> = tex.cell_cards.iter().flatten().map(|&c| c as usize).collect();
+    keep.sort_unstable();
+    Ok(Some(keep))
 }
 
 /// The cards `keep` (ascending card indices) of `lod`, as their own level:
@@ -204,6 +244,10 @@ fn prepare_bake(p: &Value, input: &Value) -> Result<(String, Runner), String> {
                 "width": tex.width, "height": tex.height, "cards": h.report.cards[0],
                 "covered_texels": covered,
                 "mean_alpha": tex.alpha.iter().map(|&a| a as f64).sum::<f64>() / 255.0 / tex.alpha.len().max(1) as f64,
+                // The op's output is a coverage map: both sides count its
+                // texels (faces), not the card mesh (Blender may bake onto
+                // a subset of the cards).
+                "output_counts": { "verts": 0, "edges": 0, "faces": tex.width as u64 * tex.height as u64 },
             });
             *LAST_ALPHA.lock().unwrap_or_else(|e| e.into_inner()) = Some((
                 tex.width,
@@ -286,6 +330,49 @@ fn prepare_inner(p: &Value, input: &Value) -> Result<(String, Runner), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kept_cards_are_the_bakes_cell_cards() {
+        let case = json!({
+            "input": { "generator": "strands_ball", "params": { "strands": 2000, "points": 8, "clumps": 40 } },
+            "op_params": { "size": [256, 128], "blender_cards_per_cell": 1 },
+        });
+        let (c, n) = strands_of(&case["input"]).unwrap();
+        let h = cards_of(&c, &n).unwrap();
+        let keep = kept_cards(&case, &c, &n, &h).unwrap().unwrap();
+        let s = StrandsRef {
+            offsets: &c.offsets,
+            positions: &c.positions,
+            radius: &c.width,
+            root_normals: &n,
+        };
+        let bo = bake::BakeOptions {
+            size: [256, 128],
+            cards_per_cell: 1,
+            ..Default::default()
+        };
+        let tex = bake::bake(s, &[], &h, CardOptions::default().atlas_grid, &bo);
+        let mut want: Vec<usize> = tex.cell_cards.iter().flatten().map(|&c| c as usize).collect();
+        assert!(tex.cell_cards.iter().all(|c| c.len() <= 1));
+        want.sort_unstable();
+        assert!(!want.is_empty());
+        assert_eq!(keep, want);
+        // Each kept card is the cell's card with the most strands.
+        for &k in &keep {
+            let cell = h.lods[0].cards[k].cell;
+            let most = h.lods[0].cards.iter().filter(|c| c.cell == cell).map(|c| c.strands).max().unwrap();
+            assert_eq!(h.lods[0].cards[k].strands, most);
+        }
+        let bad = json!({ "input": case["input"].clone(), "op_params": { "blender_cards_per_cell": 0 } });
+        assert!(kept_cards(&bad, &c, &n, &h).is_err());
+        let members = json!({ "input": case["input"].clone(), "op_params": { "size": [256, 128], "blender_cards_per_cell": 1, "blender_strands": "members" } });
+        let b = input_strands(&members).unwrap().unwrap();
+        let ids: Vec<u32> = b.chunks(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect();
+        let want_ids: Vec<u32> = (0..h.lods[0].strand_card.len() as u32)
+            .filter(|&si| keep.contains(&(h.lods[0].strand_card[si as usize] as usize)))
+            .collect();
+        assert_eq!(ids, want_ids);
+    }
 
     #[test]
     fn card_subset_keeps_whole_cards() {

@@ -292,6 +292,146 @@ pub fn compare_textured(
     out
 }
 
+/// Result of [`compare_opacity`]: how well alpha-blended cards reproduce
+/// the strands' fractional coverage, per view.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Opacity {
+    /// Mean absolute error of the cards' opacity against the strands'
+    /// coverage, over pixels where either is above zero, per view.
+    pub mae: Vec<f32>,
+    /// Mean of `opacity - coverage` over the same pixels (above zero: the
+    /// cards are more opaque than the strands), per view.
+    pub bias: Vec<f32>,
+    /// Mean of `mae`.
+    pub mean_mae: f32,
+    /// Mean of `bias`.
+    pub mean_bias: f32,
+}
+
+/// Strands' fractional coverage of each pixel: each strand contributes its
+/// area (length x diameter) per pixel area, in steps of at most a quarter
+/// pixel, combined as independent layers (`1 - prod(1 - c)`).
+fn strand_fraction(s: &StrandsRef, fr: &Frame) -> Vec<f32> {
+    let res = fr.res;
+    let mut t = vec![1.0f32; res * res];
+    for i in 0..s.len() {
+        let pts = &s.positions[s.offsets[i] as usize..s.offsets[i + 1] as usize];
+        let r = s.radius_of(i);
+        let n = pts.len();
+        for (j, w) in pts.windows(2).enumerate() {
+            let (a, b) = (fr.to_px(w[0]), fr.to_px(w[1]));
+            let f0 = (j as f32 + 0.5) / (n - 1).max(1) as f32;
+            let dia = 2.0 * (r[0] + (r[1] - r[0]) * f0) / fr.px;
+            let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+            let steps = (len * 4.0).ceil().max(1.0) as usize;
+            let c = (len / steps as f32 * dia).min(1.0);
+            for k in 0..steps {
+                let u = (k as f32 + 0.5) / steps as f32;
+                let (x, y) = (a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u);
+                if x < 0.0 || y < 0.0 || x >= res as f32 || y >= res as f32 {
+                    continue;
+                }
+                let q = y as usize * res + x as usize;
+                t[q] *= 1.0 - c;
+            }
+        }
+    }
+    t.iter().map(|v| 1.0 - v).collect()
+}
+
+/// Cards' opacity per pixel with alpha blending (`1 - prod(1 - alpha)`
+/// over the card layers), area-averaged over `ss x ss` samples per pixel;
+/// `tex` `None`: opaque cards.
+fn card_opacity(c: &CardLod, tex: Option<&CardTextures>, fr: &Frame, ss: usize) -> Vec<f32> {
+    let res = fr.res;
+    let fine = res * ss;
+    let mut t = vec![1.0f32; fine * fine];
+    let s = ss as f32;
+    for tri in &c.triangles {
+        let [a, b, d] = tri.map(|v| {
+            let p = fr.to_px(c.positions[v as usize]);
+            [p[0] * s, p[1] * s]
+        });
+        let [ua, ub, ud] = tri.map(|v| c.uvs[v as usize]);
+        let area = (b[0] - a[0]) * (d[1] - a[1]) - (b[1] - a[1]) * (d[0] - a[0]);
+        if area.abs() < 1e-12 {
+            continue;
+        }
+        let lo_x = a[0].min(b[0]).min(d[0]).floor().max(0.0) as usize;
+        let hi_x = (a[0].max(b[0]).max(d[0]).ceil() as isize).min(fine as isize - 1);
+        let lo_y = a[1].min(b[1]).min(d[1]).floor().max(0.0) as usize;
+        let hi_y = (a[1].max(b[1]).max(d[1]).ceil() as isize).min(fine as isize - 1);
+        let edge = |p: [f32; 2], q: [f32; 2], x: f32, y: f32| {
+            (q[0] - p[0]) * (y - p[1]) - (q[1] - p[1]) * (x - p[0])
+        };
+        for y in lo_y as isize..=hi_y {
+            for x in lo_x as isize..=hi_x {
+                let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+                let (w0, w1, w2) = (
+                    edge(b, d, fx, fy) / area,
+                    edge(d, a, fx, fy) / area,
+                    edge(a, b, fx, fy) / area,
+                );
+                if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                    continue;
+                }
+                let al = match tex {
+                    None => 1.0,
+                    Some(tx) => tx.alpha_at([
+                        w0 * ua[0] + w1 * ub[0] + w2 * ud[0],
+                        w0 * ua[1] + w1 * ub[1] + w2 * ud[1],
+                    ]),
+                };
+                t[y as usize * fine + x as usize] *= 1.0 - al;
+            }
+        }
+    }
+    let mut out = vec![0.0f32; res * res];
+    for y in 0..fine {
+        for x in 0..fine {
+            out[(y / ss) * res + x / ss] += (1.0 - t[y * fine + x]) / (ss * ss) as f32;
+        }
+    }
+    out
+}
+
+/// Coverage accuracy: the cards' alpha-blended opacity (`tex`; `None`:
+/// opaque cards) against the strands' fractional coverage, per pixel, at
+/// `res` x `res` per view (cards area-sampled 4 x 4 per pixel).
+pub fn compare_opacity(strands: &StrandsRef, cards: &CardLod, tex: Option<&CardTextures>, res: u32) -> Opacity {
+    let res = res.clamp(16, 2048) as usize;
+    let all: Vec<Point3> = strands
+        .positions
+        .iter()
+        .chain(cards.positions.iter())
+        .copied()
+        .collect();
+    let mut out = Opacity::default();
+    if all.is_empty() {
+        return out;
+    }
+    for dir in VIEWS {
+        let fr = frame(dir, &all, res);
+        let a = strand_fraction(strands, &fr);
+        let b = card_opacity(cards, tex, &fr, 4);
+        let (mut n, mut e, mut bias) = (0usize, 0.0f64, 0.0f64);
+        for (x, y) in a.iter().zip(&b) {
+            if *x > 0.0 || *y > 0.0 {
+                n += 1;
+                e += (y - x).abs() as f64;
+                bias += (y - x) as f64;
+            }
+        }
+        let n = n.max(1) as f64;
+        out.mae.push((e / n) as f32);
+        out.bias.push((bias / n) as f32);
+    }
+    let nv = out.mae.len() as f32;
+    out.mean_mae = out.mae.iter().sum::<f32>() / nv;
+    out.mean_bias = out.bias.iter().sum::<f32>() / nv;
+    out
+}
+
 /// One alpha-tested surface for [`compare_layers`]: triangles with UVs and
 /// an alpha texture (`width x height`, row-major, top row first), drawn
 /// where the sampled alpha is at least `cutoff`; `repeat` tiles the
