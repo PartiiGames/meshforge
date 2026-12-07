@@ -349,6 +349,16 @@ pub fn seams_from_layer(mesh: &Mesh, layer: &str) -> Vec<EdgeId> {
 
 /// Unwraps `mesh` into the corner layer `opts.layer`. See the module docs.
 pub fn unwrap(mesh: &mut Mesh, opts: &UnwrapOptions) -> Result<UnwrapReport, UvError> {
+    unwrap_as(mesh, opts, false)
+}
+
+/// [`unwrap`]; `lightmap`: many automatic charts use the fast raster
+/// packer (see [`AUTO_FAST_MIN_CHARTS`]; only `lightmap_pack` asks).
+pub(crate) fn unwrap_as(
+    mesh: &mut Mesh,
+    opts: &UnwrapOptions,
+    lightmap: bool,
+) -> Result<UnwrapReport, UvError> {
     if !(opts.margin.is_finite() && (0.0..=0.2).contains(&opts.margin)) {
         return Err(UvError::InvalidOption("margin must be in 0 ..= 0.2".into()));
     }
@@ -401,7 +411,7 @@ pub fn unwrap(mesh: &mut Mesh, opts: &UnwrapOptions) -> Result<UnwrapReport, UvE
         };
         let mut extra = existing;
         extra.extend(marked);
-        compute(m, opts, &extra)
+        compute(m, opts, &extra, lightmap)
     };
     let layer = mesh.add_attr(AttrDomain::Corner, &opts.layer, AttrKind::Vec2);
     let data = layer.as_vec2_mut().expect("Vec2 layer");
@@ -415,6 +425,7 @@ fn compute(
     mesh: &Mesh,
     opts: &UnwrapOptions,
     existing: &[EdgeId],
+    lightmap: bool,
 ) -> (Vec<(u32, [f32; 2])>, UnwrapReport) {
     let mut report = UnwrapReport::default();
     let mut ctx = Ctx::new(mesh);
@@ -436,7 +447,7 @@ fn compute(
     } else {
         (vec![false; done.len()], 0)
     };
-    let (mut out, mut report) = finish(mesh, &ctx, done, fixed, opts, report);
+    let (mut out, mut report) = finish(mesh, &ctx, done, fixed, opts, report, lightmap);
     if opts.use_pins {
         // Pinned corners keep their stored values bit for bit (the solver's
         // v-up round trip `1 - (1 - v)` is not exact below about 2^-29),
@@ -851,6 +862,10 @@ fn flatten_charts(
 /// (1.1 and 1.2 also pass but run ARAP on more charts; LSCM alone does not:
 /// body_game max stretch 1.88 vs 1.69).
 const ARAP_ABOVE: f64 = 1.3;
+/// Lightmap automatic charts (Standard quality) from this many on use the
+/// fast raster packer (a lightmap of a many-part model: 1449 charts, pack
+/// 46.3% instead of 54.8%; Blender's Lightmap Pack 40.1%).
+const AUTO_FAST_MIN_CHARTS: usize = 512;
 
 /// Seam charts: SLIM refines a chart whose ARAP layout still has a
 /// normalised worst-triangle stretch above this.
@@ -899,6 +914,7 @@ fn finish(
     fixed: Vec<bool>,
     opts: &UnwrapOptions,
     mut report: UnwrapReport,
+    lightmap: bool,
 ) -> (Vec<(u32, [f32; 2])>, UnwrapReport) {
     // Deterministic chart order: by smallest face id.
     let mut both: Vec<((ChartMesh, Vec<V2>), bool)> = done.into_iter().zip(fixed).collect();
@@ -921,14 +937,22 @@ fn finish(
         .collect();
     let effort = if opts.charts == ChartMode::Project {
         pack::PackEffort::Fast
-    } else if opts.charts == ChartMode::Seams
-        && opts.quality == UvQuality::Standard
-        && pcs.len() >= pack::BOX_MIN_CHARTS
+    } else if opts.quality == UvQuality::Standard
+        && match opts.charts {
+            ChartMode::Seams => pcs.len() >= pack::BOX_MIN_CHARTS,
+            // Lightmaps only: other automatic unwraps keep the thorough
+            // search (fewer automatic charts, e.g. 152 one-face charts,
+            // also pack tighter with it and cost little either way).
+            ChartMode::Auto => lightmap && pcs.len() >= AUTO_FAST_MIN_CHARTS,
+            ChartMode::Project => false,
+        }
     {
-        // Many seam charts (an artist's seams on a multi-part model): the
-        // fast raster search packs them as tightly as the thorough one at
-        // a fraction of the cost (`uv_seams_*` rows, 814 charts: 55.4% vs
-        // 54.8%). Few charts keep the thorough search.
+        // Many charts (an artist's seams on a multi-part model, or the
+        // automatic charts of a lightmap): the fast raster search packs
+        // them nearly as tightly as the thorough one at a fraction of the
+        // cost (`uv_seams_*` rows, 814 charts: 56.2% vs 54.8%;
+        // `uv_lightmap_pack`, 1449 charts: 46.3% vs 54.8%, Blender 40.1%).
+        // Few charts keep the thorough search.
         pack::PackEffort::FastRaster
     } else if opts.quality == UvQuality::Standard {
         pack::PackEffort::Thorough
