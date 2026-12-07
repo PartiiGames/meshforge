@@ -1154,6 +1154,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("height", "int", "Image height (overrides size).").range(1.0, 16384.0),
             Field::opt("samples", "int", "Rays per texel; width x height x samples at most 2^34.").def("64").range(1.0, 65536.0),
             Field::opt("distance", "number", "Occlusion distance in scene units: farther hits do not darken.").def("1"),
+            Field::opt("denoise", "int", "Edge-aware denoise passes (0 = off): smooths sampling noise but keeps creases, contact edges and UV islands apart; deterministic. 2-4 let fewer samples look like more.").def("0").range(0.0, 8.0),
             Field::opt("seed", "int", "Sampling seed; the same seed gives the same image.").def("0"),
             Field::opt("margin", "int", "Edge padding in texels around UV islands (so mipmaps do not bleed).").def("16").range(0.0, 1024.0),
             Field::opt("uv", "int", "UV set to bake into (0 = uv0).").def("0").range(0.0, 7.0),

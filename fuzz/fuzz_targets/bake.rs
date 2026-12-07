@@ -36,6 +36,7 @@ fuzz_target!(|data: &[u8]| {
         distance: b.f32_in(-1.0, 4.0),
         seed: b.u16() as u64,
         margin: b.below(6) as u32,
+        denoise: b.below(4) as u32,
     };
     // The same soup as its own "high" surface, shifted along z.
     let dz = b.finite_in(-0.5, 0.5);

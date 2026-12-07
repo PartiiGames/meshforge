@@ -12,7 +12,7 @@
 //! Kronin 1998; Landis 2002).
 
 use super::sample::{cosine_dir, onb, sobol2, texel_key};
-use super::{bake_bands, check_memory, is_unit, check_size, BYTES_PER_TEXEL_1CH, dilate, BakeError, BakeImage, BakeSurface};
+use super::{bake_bands, check_memory, is_unit, check_size, BYTES_PER_TEXEL_1CH, BYTES_PER_TEXEL_DENOISE, dilate, BakeError, BakeImage, BakeSurface};
 use super::{MAX_BAKE_MARGIN, MAX_BAKE_SAMPLES};
 use crate::math::{cross, dot, normalize, sub, Point3};
 use super::bvh4::Bvh4 as Bvh;
@@ -33,7 +33,15 @@ pub struct AoOptions {
     pub seed: u64,
     /// Edge-padding rings in texels (default 16).
     pub margin: u32,
+    /// Edge-aware denoise passes (default 0: off). Each pass doubles the
+    /// filter's reach (up to [`MAX_DENOISE_PASSES`]); creases, contact
+    /// edges and UV islands are kept apart. Deterministic. Lets fewer
+    /// samples reach the quality of more.
+    pub denoise: u32,
 }
+
+/// Largest `denoise` pass count.
+pub const MAX_DENOISE_PASSES: u32 = 8;
 
 impl Default for AoOptions {
     fn default() -> Self {
@@ -44,6 +52,7 @@ impl Default for AoOptions {
             distance: 1.0,
             seed: 0,
             margin: 16,
+            denoise: 0,
         }
     }
 }
@@ -58,7 +67,14 @@ pub fn bake_ao(
     opts: &AoOptions,
 ) -> Result<BakeImage, BakeError> {
     check_size(opts.width, opts.height)?;
-    check_memory(opts.width, opts.height, BYTES_PER_TEXEL_1CH)?;
+    let den = opts.denoise > 0;
+    check_memory(opts.width, opts.height, BYTES_PER_TEXEL_1CH + if den { BYTES_PER_TEXEL_DENOISE } else { 0 })?;
+    if opts.denoise > MAX_DENOISE_PASSES {
+        return Err(BakeError::Invalid(
+            "denoise",
+            format!("must be in 0..={MAX_DENOISE_PASSES}, got {}", opts.denoise),
+        ));
+    }
     if !(1..=MAX_BAKE_SAMPLES).contains(&opts.samples) {
         return Err(BakeError::Invalid(
             "samples",
@@ -104,7 +120,10 @@ pub fn bake_ao(
     let eps = (diag * 2e-5).max(1e-6);
 
     let (w, h) = (opts.width, opts.height);
-    let (mut data, mut mask) = bake_bands(surface, w, h, 1, |texel, t, [w1, w2], out| {
+    // With denoise on, each texel also keeps its position and normal
+    // (channels 1..7) to guide the filter.
+    let ch = if den { 7 } else { 1 };
+    let (mut data, mut mask) = bake_bands(surface, w, h, ch, |texel, t, [w1, w2], out| {
         let tv = surface.tris[t as usize];
         let w0 = 1.0 - w1 - w2;
         let v = tv.map(|k| surface.positions[k as usize]);
@@ -140,8 +159,18 @@ pub fn bake_ao(
             }
         }
         out[0] = open as f32 / opts.samples as f32;
+        if den {
+            out[1..4].copy_from_slice(&p);
+            out[4..7].copy_from_slice(&n);
+        }
         true
     });
+    if den {
+        let g = |k: usize| -> Vec<[f32; 3]> { data.chunks_exact(7).map(|c| [c[k], c[k + 1], c[k + 2]]).collect() };
+        let (gp, gn) = (g(1), g(4));
+        data = data.chunks_exact(7).map(|c| c[0]).collect();
+        super::denoise::denoise(&mut data, 1, &mask, w, h, &gp, &gn, opts.denoise, 1.0);
+    }
     dilate(&mut data, &mut mask, w, h, 1, opts.margin);
     Ok(BakeImage {
         width: w,
@@ -186,6 +215,24 @@ mod tests {
         let row = &img.data[64..128];
         assert!((row[31] - 0.5).abs() < 0.03, "{}", row[31]);
         assert!((row[32] - 0.5).abs() < 0.03, "{}", row[32]);
+    }
+
+    #[test]
+    fn denoise_brings_few_samples_closer_to_many() {
+        let wall_p = [[0.5, -2.0, 0.0], [0.5, 2.0, 0.0], [0.5, 2.0, 1.0], [0.5, -2.0, 1.0]];
+        let wall_t = [[0u32, 1, 2], [0, 2, 3]];
+        let o = AoOptions { width: 64, height: 64, samples: 8, distance: 2.0, ..Default::default() };
+        let occ = [(&wall_p[..], &wall_t[..])];
+        let reference = bake_ao(&quad(), &occ, &AoOptions { samples: 2048, ..o.clone() }).unwrap();
+        let raw = bake_ao(&quad(), &occ, &o).unwrap();
+        let den = bake_ao(&quad(), &occ, &AoOptions { denoise: 3, ..o.clone() }).unwrap();
+        let mse = |a: &BakeImage| {
+            a.data.iter().zip(&reference.data).map(|(x, y)| ((x - y) as f64).powi(2)).sum::<f64>()
+        };
+        assert!(mse(&den) < 0.5 * mse(&raw), "{} vs {}", mse(&den), mse(&raw));
+        assert_eq!(den.mask, raw.mask);
+        assert_eq!(den, bake_ao(&quad(), &occ, &AoOptions { denoise: 3, ..o.clone() }).unwrap());
+        assert!(bake_ao(&quad(), &occ, &AoOptions { denoise: 9, ..o }).is_err());
     }
 
     #[test]

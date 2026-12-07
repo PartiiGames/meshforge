@@ -688,9 +688,21 @@ fn mem_child(args: &Args, name: &str) -> Value {
     }
 }
 
+/// The case's `op_params`, with `meshforge_params` (ours only, e.g. a
+/// denoised row at fewer samples against Blender's default) merged over them.
+fn op_params(case: &Value) -> Value {
+    let mut p = case.get("op_params").cloned().unwrap_or(json!({}));
+    if let (Some(o), Some(m)) = (p.as_object_mut(), case.get("meshforge_params").and_then(Value::as_object)) {
+        for (k, v) in m {
+            o.insert(k.clone(), v.clone());
+        }
+    }
+    p
+}
+
 fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
     let op = case.get("op").and_then(Value::as_str).ok_or("op missing")?;
-    let p = case.get("op_params").cloned().unwrap_or(json!({}));
+    let p = op_params(case);
     if let Some(r) = shapes::prepare(op, &p, input) {
         return r;
     }
@@ -1241,7 +1253,7 @@ fn dump_case(
     if op == "bake_ao" {
         // Deterministic: the untimed re-bake equals the timed one.
         let mut m = base.clone();
-        let p = case.get("op_params").cloned().unwrap_or(json!({}));
+        let p = op_params(case);
         let img = bake::run_bake(&mut m, &p, &case["input"])?;
         if img.baked_texels() as u64 != extra["baked_texels"].as_u64().unwrap_or(0) {
             return Err("bake_ao: re-bake differs from the timed bake".into());
@@ -1251,7 +1263,7 @@ fn dump_case(
     }
     if op == "bake_curvature" || op == "bake_thickness" || op == "bake_lightmap" {
         let mut m = base.clone();
-        let p = case.get("op_params").cloned().unwrap_or(json!({}));
+        let p = op_params(case);
         let img = if op == "bake_curvature" {
             bake::run_curvature(&mut m, &p, &case["input"])?.0
         } else if op == "bake_lightmap" {
@@ -1264,7 +1276,7 @@ fn dump_case(
     }
     if op == "bake_normal" {
         let mut m = base.clone();
-        let p = case.get("op_params").cloned().unwrap_or(json!({}));
+        let p = op_params(case);
         let high = bake::normal_high(&p, &case["input"])?;
         let r = bake::run_normal(&mut m, &p, &case["input"], &high)?;
         if r.misses as u64 != extra["misses"].as_u64().unwrap_or(u64::MAX) {

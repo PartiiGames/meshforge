@@ -3457,6 +3457,7 @@ impl Session {
                 height,
                 samples,
                 distance,
+                denoise,
                 seed,
                 margin,
                 uv,
@@ -3479,7 +3480,7 @@ impl Session {
                     bit_depth,
                     apply_modifiers,
                 },
-                bake_cmd::BakeAoArgs { distance, occluders },
+                bake_cmd::BakeAoArgs { distance, occluders, denoise },
             ),
             #[cfg(feature = "bake")]
             Command::BakeNormal {

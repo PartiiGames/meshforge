@@ -165,6 +165,7 @@ pub fn ao_options(p: &Value) -> AoOptions {
         distance: p.get("distance").and_then(Value::as_f64).unwrap_or(1.0) as f32,
         seed: g("seed", 0),
         margin: g("margin", 16) as u32,
+        denoise: g("denoise", 0) as u32,
     }
 }
 

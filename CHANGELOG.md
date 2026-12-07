@@ -169,6 +169,19 @@ For game code written against rc.1, the short upgrade guide is
   `hair_set_attributes` now blends (a strand of strength w moves w of the
   way), so a vertex group is a painted width or melanin map. New schema
   types `number[]` and `surface_point[]` (JSON Schema, GBNF, d.ts).
+- **Bake denoise (opt-in)**: `bake_ao`'s `denoise` (0..=8 passes,
+  default 0 = off; `AoOptions::denoise`) runs an edge-aware à-trous filter
+  over the bake, guided by each texel's surface position and normal and a
+  local noise estimate, so creases, contact edges and UV islands stay
+  apart. Deterministic for any thread count. Default bakes are unchanged.
+  Bench: sweep rows `bake_ao_terrain_1k_dn3_s{4,8,16,32}` and the board
+  row `bake_ao_terrain_1k_denoised` (labelled "denoised, matched PSNR vs
+  Blender's converged reference", outside the geometric mean; cases take
+  `meshforge_params`, merged over `op_params` on our side only).
+- **Faster bakes**: AO, thickness and lightmap rays run on a 4-wide BVH
+  (collapsed from the SAH tree, 4-triangle packets); the SAH BVH build
+  scans and gathers in parallel (the same tree); the normal bake borrows a
+  single source mesh instead of copying it.
 - **Lightmap bake** (`bake_lightmap` command, `bake::bake_lightmaps`): a
   scene's diffuse lighting (irradiance / π, linear RGB, without albedo:
   Blender's Diffuse bake with Direct + Indirect, Color off) into each

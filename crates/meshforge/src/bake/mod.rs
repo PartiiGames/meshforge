@@ -29,6 +29,7 @@
 mod ao;
 pub mod bvh4;
 mod curvature;
+mod denoise;
 mod lightmap;
 mod normal;
 pub(crate) mod tangent;
@@ -38,7 +39,7 @@ pub mod png;
 pub(crate) mod raster;
 pub(crate) mod sample;
 
-pub use ao::{bake_ao, AoOptions};
+pub use ao::{bake_ao, AoOptions, MAX_DENOISE_PASSES};
 pub use lightmap::{bake_lightmaps, Light, LightmapBakeOptions, LightmapObject};
 pub use curvature::{bake_thickness, bake_vertex_curvature, vertex_mean_curvature, CurvatureMode, ThicknessOptions};
 pub use normal::{bake_normal, NormalBake, NormalOptions, NormalSpace};
@@ -301,6 +302,11 @@ pub const BYTES_PER_TEXEL_1CH: u64 = 16;
 /// height) per texel while baking, then the 3-channel normal and 1-channel
 /// height images, their masks and the margin's scratch.
 pub const BYTES_PER_TEXEL_NORMAL: u64 = 64;
+
+/// Extra bytes per texel the edge-aware denoise holds: the guide position
+/// and normal while baking and as separate buffers (48), the noise level
+/// and the filter's two value buffers (12).
+pub const BYTES_PER_TEXEL_DENOISE: u64 = 64;
 
 /// Bytes per texel a lightmap holds at its peak (objects bake one at a
 /// time): 3 floats, the mask, the margin's scratch and the PNG's raw rows.

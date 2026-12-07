@@ -735,6 +735,9 @@ pub enum Command {
         /// Occlusion distance in scene units (default 1).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         distance: Option<f32>,
+        /// Edge-aware denoise passes, 0..=8 (default 0: off).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        denoise: Option<u32>,
         /// Sampling seed (default 0).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seed: Option<u64>,

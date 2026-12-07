@@ -44,6 +44,122 @@
       "op": "bake_ao",
       "status": "active",
       "phase": "parity",
+      "name": "bake_ao_terrain_1k_dn3_s4",
+      "op_params": {
+        "size": 1024,
+        "samples": 4,
+        "distance": 0.5,
+        "margin": 16,
+        "seed": 0
+      },
+      "max_repeat": 3,
+      "quality": {
+        "reference_case": "bake_ao_terrain_1k_ref",
+        "tol_psnr_db": 0.0
+      },
+      "meshforge_params": {
+        "denoise": 3
+      }
+    },
+    {
+      "input": {
+        "generator": "terrain",
+        "params": {
+          "n": 256,
+          "size": 2.0,
+          "amp": 0.3
+        }
+      },
+      "op": "bake_ao",
+      "status": "active",
+      "phase": "parity",
+      "name": "bake_ao_terrain_1k_dn3_s8",
+      "op_params": {
+        "size": 1024,
+        "samples": 8,
+        "distance": 0.5,
+        "margin": 16,
+        "seed": 0
+      },
+      "max_repeat": 3,
+      "quality": {
+        "reference_case": "bake_ao_terrain_1k_ref",
+        "tol_psnr_db": 0.0
+      },
+      "meshforge_params": {
+        "denoise": 3
+      }
+    },
+    {
+      "input": {
+        "generator": "terrain",
+        "params": {
+          "n": 256,
+          "size": 2.0,
+          "amp": 0.3
+        }
+      },
+      "op": "bake_ao",
+      "status": "active",
+      "phase": "parity",
+      "name": "bake_ao_terrain_1k_dn3_s16",
+      "op_params": {
+        "size": 1024,
+        "samples": 16,
+        "distance": 0.5,
+        "margin": 16,
+        "seed": 0
+      },
+      "max_repeat": 3,
+      "quality": {
+        "reference_case": "bake_ao_terrain_1k_ref",
+        "tol_psnr_db": 0.0
+      },
+      "meshforge_params": {
+        "denoise": 3
+      }
+    },
+    {
+      "input": {
+        "generator": "terrain",
+        "params": {
+          "n": 256,
+          "size": 2.0,
+          "amp": 0.3
+        }
+      },
+      "op": "bake_ao",
+      "status": "active",
+      "phase": "parity",
+      "name": "bake_ao_terrain_1k_dn3_s32",
+      "op_params": {
+        "size": 1024,
+        "samples": 32,
+        "distance": 0.5,
+        "margin": 16,
+        "seed": 0
+      },
+      "max_repeat": 3,
+      "quality": {
+        "reference_case": "bake_ao_terrain_1k_ref",
+        "tol_psnr_db": 0.0
+      },
+      "meshforge_params": {
+        "denoise": 3
+      }
+    },
+    {
+      "input": {
+        "generator": "terrain",
+        "params": {
+          "n": 256,
+          "size": 2.0,
+          "amp": 0.3
+        }
+      },
+      "op": "bake_ao",
+      "status": "active",
+      "phase": "parity",
       "name": "bake_ao_terrain_1k_s8",
       "op_params": {
         "size": 1024,

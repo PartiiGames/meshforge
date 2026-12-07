@@ -2049,7 +2049,11 @@ The image is stored as `image` (default `<object>_ao`; an image of that
 name is replaced) for `set_material`'s `occlusion_texture`, and
 `export_glb` embeds it. `size` (default 1024) or `width`/`height` set the
 resolution, `bit_depth` 8 (default) or 16 the PNG depth. The same `seed`
-gives the same bytes on every machine and thread count. Like
+gives the same bytes on every machine and thread count. `denoise`
+(0..=8 passes, default 0 = off) runs an edge-aware filter over the
+result: it smooths sampling noise but keeps creases, contact edges and
+UV islands apart, so 2-4 passes let a low `samples` bake look like a
+high one; it is deterministic too. Like
 `load_image`, a bake is not an undo step and does not change the object.
 
 ```json

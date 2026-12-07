@@ -453,6 +453,19 @@
       "expect": { "verts": 66049, "edges": 131584, "faces": 65536 }
     },
     {
+      "name": "bake_ao_terrain_1k_denoised",
+      "status": "active",
+      "phase": "parity",
+      "board": "denoised_matched_psnr",
+      "input": { "generator": "terrain", "params": { "n": 256, "size": 2.0, "amp": 0.3 } },
+      "op": "bake_ao",
+      "op_params": { "size": 1024, "samples": 64, "distance": 0.5, "margin": 16, "seed": 0 },
+      "meshforge_params": { "samples": 8, "denoise": 3 },
+      "max_repeat": 3,
+      "quality": { "reference_case": "bake_ao_terrain_1k_ref", "tol_psnr_db": 0.0 },
+      "expect": { "verts": 66049, "edges": 131584, "faces": 65536 }
+    },
+    {
       "name": "bake_ao_terrain_2k",
       "status": "active",
       "phase": "parity",

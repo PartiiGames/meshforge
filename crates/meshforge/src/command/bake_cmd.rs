@@ -101,6 +101,7 @@ pub(super) struct BakeCommon {
 pub(super) struct BakeAoArgs {
     pub distance: Option<f32>,
     pub occluders: Option<Vec<String>>,
+    pub denoise: Option<u32>,
 }
 
 /// `bake_normal`'s own arguments.
@@ -319,8 +320,18 @@ impl Session {
     }
 
     pub(super) fn bake_ao(&mut self, c: BakeCommon, a: BakeAoArgs) -> Result<CommandResult, CommandError> {
-        use crate::bake::{bake_ao, AoOptions, BakeError, MAX_BAKE_SAMPLES, MASK_BAKED};
-        let ck = self.bake_common(&c, 64, MAX_BAKE_SAMPLES, "ao", 1, crate::bake::BYTES_PER_TEXEL_1CH)?;
+        use crate::bake::{bake_ao, AoOptions, BakeError, MAX_BAKE_SAMPLES, MASK_BAKED, MAX_DENOISE_PASSES};
+        let denoise = a.denoise.unwrap_or(0);
+        if denoise > MAX_DENOISE_PASSES {
+            return Err(CommandError::invalid_with(
+                "denoise",
+                format!("must be in 0..={MAX_DENOISE_PASSES}, got {denoise}"),
+                "0 (off) to 8",
+                "2-4 passes clean a low-sample bake; 0 keeps the raw estimate",
+            ));
+        }
+        let per_texel = crate::bake::BYTES_PER_TEXEL_1CH + if denoise > 0 { crate::bake::BYTES_PER_TEXEL_DENOISE } else { 0 };
+        let ck = self.bake_common(&c, 64, MAX_BAKE_SAMPLES, "ao", 1, per_texel)?;
         let distance = a.distance.unwrap_or(1.0);
         if !(distance.is_finite() && distance > 0.0 && distance <= crate::MAX_COORDINATE) {
             return Err(CommandError::invalid_with(
@@ -355,6 +366,7 @@ impl Session {
             distance,
             seed: c.seed.unwrap_or(0),
             margin: c.margin.unwrap_or(16),
+            denoise,
         };
         let img = bake_ao(&ck.surface, &occ_refs, &opts).map_err(|e| match e {
             BakeError::Invalid(k, r) => CommandError::invalid(k, r),
