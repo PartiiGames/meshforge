@@ -624,3 +624,157 @@ fn few_charts_wide_margins_pack_without_panicking() {
         }
     }
 }
+
+/// A twisted pentagon (one face, a fuzz grid point set) that no flattening
+/// keeps fold-free: the single-face fallback lays it out with a warning,
+/// finite and inside the unit square. The uv_unwrap fuzz seed
+/// `single-face-fallback` decodes to this face and these options.
+#[test]
+fn single_face_fallback_warns_and_stays_finite() {
+    let g = |t: u8| -1.0 + 2.0 * t as f32 / 16.0;
+    let pos: Vec<[f32; 3]> = [[13, 12, 14], [5, 8, 12], [5, 4, 0], [12, 14, 9], [1, 7, 10]]
+        .iter()
+        .map(|p| p.map(g))
+        .collect();
+    let mut m = Mesh::from_polygons(&pos, &[vec![0, 1, 2, 3, 4]]).unwrap();
+    let o = UnwrapOptions {
+        max_deviation_deg: 90.0 * 2.0 / 16.0,
+        margin: 0.2 / 16.0,
+        angle_limit_deg: 180.0 * 6.0 / 16.0,
+        ..Default::default()
+    };
+    let r = unwrap(&mut m, &o).unwrap();
+    assert!(
+        r.warnings
+            .iter()
+            .any(|w| w.contains("could not be flattened")),
+        "fallback not reached: {:?}",
+        r.warnings
+    );
+    let uv = m
+        .attr(AttrDomain::Corner, &o.layer)
+        .and_then(|a| a.as_vec2())
+        .unwrap();
+    for f in m.faces() {
+        for h in m.face_halfedges(f) {
+            assert!(uv[h.index()]
+                .iter()
+                .all(|x| x.is_finite() && (-1e-4..=1.0 + 1e-4).contains(x)));
+        }
+    }
+}
+
+/// A pathologically unbalanced bisection (each split peels one face off a
+/// 20,000-face piece): the nested solve switches to the worklist after
+/// `MAX_NESTED_SPLITS` levels, so it finishes on a 1 MiB stack (wasm's main
+/// stack), with the same pieces, splits and order as the worklist alone and
+/// as fully nested recursion on a shallow case.
+#[test]
+fn unbalanced_bisection_is_depth_guarded_and_order_stable() {
+    fn peel(faces: Vec<FaceId>) -> Step {
+        if faces.len() == 1 {
+            Step::Leaf(Pieces {
+                warnings: vec![faces[0].raw().to_string()],
+                ..Default::default()
+            })
+        } else {
+            Step::Split(vec![faces[..1].to_vec(), faces[1..].to_vec()])
+        }
+    }
+    let ids = |n: u32| (0..n).map(FaceId::new).collect::<Vec<_>>();
+    let key = |t: &Pieces| (t.made.clone(), t.splits, t.warnings.clone());
+    let deep = std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(move || {
+            let n = 20_000u32;
+            let all = ids(n);
+            let ps = vec![all[..1].to_vec(), all[1..].to_vec()];
+            let t = solve_pieces(ps.clone(), 0, MAX_NESTED_SPLITS, &peel);
+            let flat = solve_pieces_flat(ps, &peel);
+            assert_eq!(t.splits, n as usize - 1);
+            let order: Vec<String> = (0..n).map(|i| i.to_string()).collect();
+            assert_eq!(t.warnings, order, "leaves out of piece order");
+            assert_eq!(key(&t), key(&flat), "guarded differs from the worklist");
+        })
+        .unwrap();
+    deep.join().unwrap();
+    // Shallow (no guard reached): nested == worklist == guard at every level.
+    let all = ids(40);
+    let ps = vec![all[..1].to_vec(), all[1..].to_vec()];
+    let nested = solve_pieces(ps.clone(), 0, usize::MAX, &peel);
+    for limit in [0, 1, 7] {
+        assert_eq!(
+            key(&solve_pieces(ps.clone(), 0, limit, &peel)),
+            key(&nested)
+        );
+    }
+    assert_eq!(key(&solve_pieces_flat(ps, &peel)), key(&nested));
+}
+
+/// The guard keeps real layouts: a crumpled grid chart that bisects deeply,
+/// solved with every level on the worklist (limit 0) and with a few nested
+/// levels, equals the fully nested solve bit for bit.
+#[test]
+fn worklist_and_nested_bisection_agree_on_a_real_chart() {
+    let n = 30u32;
+    let mut pos = Vec::new();
+    for j in 0..=n {
+        for i in 0..=n {
+            let mut h = (i as u64).wrapping_mul(0x9e3779b97f4a7c15)
+                ^ (j as u64).wrapping_mul(0xc2b2ae3d27d4eb4f);
+            h ^= h >> 29;
+            h = h.wrapping_mul(0xbf58476d1ce4e5b9);
+            h ^= h >> 32;
+            let z = (h % 1024) as f32 / 1024.0 * 0.12;
+            pos.push([i as f32 / n as f32, j as f32 / n as f32, z]);
+        }
+    }
+    let w = n + 1;
+    let faces: Vec<[u32; 4]> = (0..n)
+        .flat_map(|j| (0..n).map(move |i| j * w + i))
+        .map(|a| [a, a + 1, a + w + 1, a + w])
+        .collect();
+    let m = Mesh::from_polygons(&pos, &faces).unwrap();
+    let ctx = chart::Ctx::new(&m);
+    let popts = ParamOpts {
+        arap_iterations: 12,
+        arap_above: None,
+        slim_above: None,
+    };
+    let all: Vec<FaceId> = m.faces().collect();
+    let cm = ctx.build_piece(all.clone()).without_topology();
+    assert!(
+        param::parameterize(&cm, &popts).is_err(),
+        "needs a bisection"
+    );
+    let ps = ctx.bisect_pieces(&all).unwrap();
+    let step = |f: Vec<FaceId>| piece_step(&ctx, f, &popts);
+    type Key = (
+        Vec<Vec<FaceId>>,
+        usize,
+        Vec<Vec<FaceId>>,
+        Vec<Vec<[u64; 2]>>,
+        Vec<String>,
+    );
+    let key = |t: Pieces| -> Key {
+        (
+            t.made,
+            t.splits,
+            t.deferred,
+            t.done
+                .iter()
+                .map(|(_, uv)| uv.iter().map(|p| p.map(f64::to_bits)).collect())
+                .collect(),
+            t.warnings,
+        )
+    };
+    let nested = key(solve_pieces(ps.clone(), 0, usize::MAX, &step));
+    assert!(nested.1 >= 4, "only {} splits", nested.1);
+    for limit in [0, 1, 2] {
+        assert_eq!(
+            key(solve_pieces(ps.clone(), 0, limit, &step)),
+            nested,
+            "limit {limit}"
+        );
+    }
+}

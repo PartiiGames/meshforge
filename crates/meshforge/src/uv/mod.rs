@@ -44,20 +44,20 @@ mod relax;
 mod segment;
 mod slim;
 mod solve;
-mod texel;
-mod udim;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_seams;
+mod texel;
+mod udim;
 
 pub use edit::{align, stitch, AlignAxis, AlignMode, AlignReport, StitchOptions, StitchReport};
 pub use lightmap::{lightmap_pack, LightmapIslands, LightmapOptions, LightmapReport};
 pub use metrics::{measure, UvMetrics};
 pub use pack::PackRotation;
-pub use udim::{pack_udim, udim_number, UdimAssign, UdimOptions, UdimReport};
-pub use texel::{set_texel_density, texel_density, texel_density_all, IslandDensity, TexelStats};
 pub use relax::{relax, RelaxOptions, RelaxReport};
+pub use texel::{set_texel_density, texel_density, texel_density_all, IslandDensity, TexelStats};
+pub use udim::{pack_udim, udim_number, UdimAssign, UdimOptions, UdimReport};
 
 use crate::attr::{AttrDomain, AttrKind};
 use crate::handles::{EdgeId, FaceId};
@@ -854,6 +854,7 @@ enum Solved {
 }
 
 /// The pieces of a chart that did not flatten cleanly.
+#[derive(Default)]
 struct Pieces {
     /// Every piece made, in order (each gets a fresh label).
     made: Vec<Vec<FaceId>>,
@@ -863,6 +864,38 @@ struct Pieces {
     deferred: Vec<Vec<FaceId>>,
     warnings: Vec<String>,
 }
+
+impl Pieces {
+    /// One bisection into `ps`, nothing solved yet.
+    fn split_into(ps: &[Vec<FaceId>]) -> Self {
+        Pieces {
+            made: ps.to_vec(),
+            splits: 1,
+            ..Default::default()
+        }
+    }
+    fn absorb(&mut self, sub: Pieces) {
+        self.made.extend(sub.made);
+        self.splits += sub.splits;
+        self.done.extend(sub.done);
+        self.deferred.extend(sub.deferred);
+        self.warnings.extend(sub.warnings);
+    }
+}
+
+/// What one piece of a bisection turned into.
+enum Step {
+    /// Solved (flattened, deferred for a cut, or the single-face fallback).
+    Leaf(Pieces),
+    /// Bisected again into these pieces.
+    Split(Vec<Vec<FaceId>>),
+}
+
+/// Bisection levels run as nested parallel tasks; deeper levels of the
+/// same chart run on a worklist instead, so a badly unbalanced bisection
+/// cannot overflow the stack (wasm builds without rayon have a 1 MiB main
+/// stack). 64 levels already give far more tasks than threads.
+const MAX_NESTED_SPLITS: usize = 64;
 
 /// Flattens `cm`; on failure bisects it and flattens the pieces (the same
 /// steps as the global loop: pieces that are not disks are bisected again,
@@ -874,7 +907,9 @@ fn solve_chart(ctx: &Ctx, cm: &ChartMesh, popts: &ParamOpts) -> Solved {
     match param::parameterize(cm, popts) {
         Ok(uv) => Solved::Whole(uv),
         Err(_) => match ctx.bisect_pieces(&cm.faces) {
-            Some(ps) => Solved::Split(solve_pieces(ctx, ps, popts)),
+            Some(ps) => Solved::Split(solve_pieces(ps, 0, MAX_NESTED_SPLITS, &|faces| {
+                piece_step(ctx, faces, popts)
+            })),
             None => {
                 let (uv, w) = flatten_single_face(cm);
                 Solved::Single(uv, w)
@@ -883,50 +918,67 @@ fn solve_chart(ctx: &Ctx, cm: &ChartMesh, popts: &ParamOpts) -> Solved {
     }
 }
 
-/// The pieces of one bisection, each flattened (and split further) in
-/// parallel, joined in piece order after the bisection itself.
-fn solve_pieces(ctx: &Ctx, ps: Vec<Vec<FaceId>>, popts: &ParamOpts) -> Pieces {
-    let mut t = Pieces {
-        made: ps.clone(),
-        splits: 1,
-        done: Vec::new(),
-        deferred: Vec::new(),
-        warnings: Vec::new(),
-    };
-    for sub in par_map_owned(ps, |faces| solve_piece(ctx, faces, popts)) {
-        t.made.extend(sub.made);
-        t.splits += sub.splits;
-        t.done.extend(sub.done);
-        t.deferred.extend(sub.deferred);
-        t.warnings.extend(sub.warnings);
+/// The pieces of one bisection at nesting `depth`, each solved (and split
+/// further) in parallel and joined in piece order; from `limit` levels on,
+/// [`solve_pieces_flat`] (the same result, sequential, no recursion).
+fn solve_pieces<F>(ps: Vec<Vec<FaceId>>, depth: usize, limit: usize, step: &F) -> Pieces
+where
+    F: Fn(Vec<FaceId>) -> Step + Sync + Send,
+{
+    if depth >= limit {
+        return solve_pieces_flat(ps, step);
+    }
+    let mut t = Pieces::split_into(&ps);
+    for sub in par_map_owned(ps, |faces| match step(faces) {
+        Step::Leaf(p) => p,
+        Step::Split(qs) => solve_pieces(qs, depth + 1, limit, step),
+    }) {
+        t.absorb(sub);
     }
     t
 }
 
-/// One piece of a bisection: built, flattened, or bisected again.
-fn solve_piece(ctx: &Ctx, faces: Vec<FaceId>, popts: &ParamOpts) -> Pieces {
-    let mut t = Pieces {
-        made: Vec::new(),
-        splits: 0,
-        done: Vec::new(),
-        deferred: Vec::new(),
-        warnings: Vec::new(),
-    };
+/// [`solve_pieces`] on a worklist: depth first, in piece order, so `made`
+/// (each bisection's pieces, then its pieces' own) and the solved pieces
+/// come out in the same order as the nested version.
+fn solve_pieces_flat<F>(ps: Vec<Vec<FaceId>>, step: &F) -> Pieces
+where
+    F: Fn(Vec<FaceId>) -> Step,
+{
+    let mut t = Pieces::split_into(&ps);
+    let mut stack: Vec<Vec<FaceId>> = ps.into_iter().rev().collect();
+    while let Some(faces) = stack.pop() {
+        match step(faces) {
+            Step::Leaf(p) => t.absorb(p),
+            Step::Split(qs) => {
+                t.splits += 1;
+                t.made.extend(qs.iter().cloned());
+                stack.extend(qs.into_iter().rev());
+            }
+        }
+    }
+    t
+}
+
+/// One piece of a bisection: built, then deferred (needs a cut), flattened,
+/// bisected again, or laid out by the single-face fallback.
+fn piece_step(ctx: &Ctx, faces: Vec<FaceId>, popts: &ParamOpts) -> Step {
+    let mut t = Pieces::default();
     let cm = ctx.build_piece(faces);
     if cm.loops.len() >= 2 && !cm.nonmanifold {
         t.deferred.push(cm.faces);
-        return t;
+        return Step::Leaf(t);
     }
     if !(cm.is_disk() || cm.faces.len() == 1) {
         if let Some(ps) = ctx.bisect_pieces(&cm.faces) {
-            return solve_pieces(ctx, ps, popts);
+            return Step::Split(ps);
         }
     }
     let cm = cm.without_topology();
     match param::parameterize(&cm, popts) {
         Ok(uv) => t.done.push((cm, uv)),
         Err(_) => match ctx.bisect_pieces(&cm.faces) {
-            Some(ps) => return solve_pieces(ctx, ps, popts),
+            Some(ps) => return Step::Split(ps),
             None => {
                 let (uv, w) = flatten_single_face(&cm);
                 t.warnings.push(w);
@@ -934,7 +986,7 @@ fn solve_piece(ctx: &Ctx, faces: Vec<FaceId>, popts: &ParamOpts) -> Pieces {
             }
         },
     }
-    t
+    Step::Leaf(t)
 }
 
 /// A single face that cannot be flattened cleanly: its LSCM layout without
