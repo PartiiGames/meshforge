@@ -13,6 +13,7 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- UV packing of many seam or lightmap charts (the fast raster packer) uses half the texels per chart: about a third less layout time. Pack efficiency: `uv_seams_conformal` 54.1% (was 56.2%; Blender 52.5%), `uv_seams_min_stretch` 54.2% (was 56.6%; Blender 39.8%), `uv_lightmap_pack` 50.6% (was 46.3%; Blender 40.1%).
 - UV unwrap is faster on many-chart inputs. For seam charts (`charts: seams`, 128 charts or more) the fast raster packer lays out its first strategy at three widths in one parallel round instead of refining the width in a chain (ordinary margins only; `uv_seams_conformal` packs 56.2% vs 55.4%, `uv_seams_min_stretch` 56.6% vs 54.2%); project charts keep the chain. `uv_lightmap_pack` (`islands: auto`) with 512 or more charts now uses the fast raster packer: lower pack efficiency for a much cheaper pack (`uv_lightmap_pack`, 1449 charts: 46.3%, was 54.8%; Blender's Lightmap Pack 40.1%); `uv_unwrap` with automatic charts is unchanged. Chart systems with at most 32 unknowns are factored densely (plain scalar code, same on every target) instead of through the sparse ordering and analysis. The pinned UV hashes are unchanged.
 - Texture groom maps for hair: an image painted in the surface's UV layout (PNG from `load_image`, read through `uv0`..`uv7`, a channel or the luma, optionally inverted) sampled at each strand root. `hair_generate` / `hair_interpolate` take `density_texture` (each root kept with probability = value, seeded per root, before `min_distance`) and `hair_generate` `length_texture` (scales lengths); every grooming op and `hair_stroke` take `texture` as a per-strand strength (`add` and `density` grow new strands by it). `hair_comb` takes `direction_texture`: a flow map (red along +u, green up the image, 0.5 = none) turned onto the surface with each root triangle's UV axes. Deterministic for any thread count. `load_image` refuses a PNG whose first chunk is not IHDR. Library: `io::png::decode` / `decode_with_limit` (PNG decoder: every colour type, 1-16 bits, interlaced refused; IHDR must be the first and only header and the texel limit is checked against it before inflating; sizes in 64-bit, so wasm32 refuses instead of wrapping; compressed data capped by what the image needs; zlib inflate by miniz_oxide behind the new default feature `png`), `io::image::Raster` (bilinear repeat sampling; channels by role: grey answers r, g, b; a missing alpha reads 1), `strands::RootTexture` (values and flow directions at roots), `DistributeOptions::density_texture`, `GenerateOptions::length_texture`, `brush::StrokeMask::texture` (new public fields: struct literals need them or `..Default::default()`).
 - Hair score (`bench-hair-look/`, method in `bench-blender/README.md`): numeric comparison of meshforge hair against Blender 5.0.1 on the same grooms. Geometry: the same input curves through `meshforge hair-ops` (hidden, experimental) and Blender's bundled hair node groups, compared by chamfer, Hausdorff p95, paired point distance, tangent agreement, length and curvature distributions (KS, W1), clump spread, root-density evenness and voxel IoU. Images: the same groom, camera and lights in the CPU strand renderer and in Cycles, compared by FLIP, SSIM, PSNR, coverage IoU, orientation-field error and mean colour, with Blender's own seed-to-seed floor and the speed per view.
@@ -244,6 +245,52 @@ For game code written against rc.1, the short upgrade guide is
   `hair_set_attributes` now blends (a strand of strength w moves w of the
   way), so a vertex group is a painted width or melanin map. New schema
   types `number[]` and `surface_point[]` (JSON Schema, GBNF, d.ts).
+- **Bake denoise (opt-in)**: `bake_ao`'s `denoise` (0..=8 passes,
+  default 0 = off; `AoOptions::denoise`) runs an edge-aware à-trous filter
+  over the bake, guided by each texel's surface position and normal and a
+  local noise estimate, so creases, contact edges and UV islands stay
+  apart. Deterministic for any thread count. Default bakes are unchanged.
+  Bench: sweep rows `bake_ao_terrain_1k_dn3_s{4,8,16,32}` and the board
+  row `bake_ao_terrain_1k_denoised` (labelled "denoised, matched PSNR vs
+  Blender's converged reference", outside the geometric mean; cases take
+  `meshforge_params`, merged over `op_params` on our side only).
+  `bake_lightmap` takes the same `denoise` (`LightmapBakeOptions::denoise`);
+  bench sweep rows `bake_lightmap_room_1k_dn3_s{4,8,16,32}` and board row
+  `bake_lightmap_room_1k_denoised`. The filter is not exactly
+  energy-preserving: on the bench rows the mean shifts by +0.3% (AO, 8
+  samples) and, provisionally, -4.2%, -2.3%, -1.2%, -0.6% (lightmap, 4, 8,
+  16, 32 samples; measured before the lightmap sampler fix); the board
+  prints this bias beside each denoised row. Both lightmap board rows (raw
+  and denoised) are "no claim" until the lightmap sampler converges: our
+  4096-path lightmap agrees with another seed of itself only 10.6 dB
+  (Blender's 27.9 dB), because the footprint and every bounce share one
+  Sobol index. The bench board (`compare.py`) counts a row in the mean only
+  when its quality verdict is "match" or "within tolerance".
+- **Faster bakes**: AO, thickness and lightmap rays run on a 4-wide BVH
+  (collapsed from the SAH tree, 4-triangle packets); the SAH BVH build
+  scans and gathers in parallel (the same tree); the normal bake borrows a
+  single source mesh instead of copying it. Traversal stacks spill to the
+  heap instead of skipping nodes on very deep trees. The normal bake traces a linear
+  (Morton) 4-wide BVH: much quicker to build over a dense source, 1.36x /
+  1.45x faster in total on `bake_normal_terrain_1k` (`_object`).
+- **Lightmap bake** (`bake_lightmap` command, `bake::bake_lightmaps`): a
+  scene's diffuse lighting (irradiance / π, linear RGB, without albedo:
+  Blender's Diffuse bake with Direct + Indirect, Color off) into each
+  object's lightmap UV set (uv1 from `uv_lightmap`), one 16-bit PNG per
+  object. Sun and point lights in Cycles units, emissive materials,
+  material base colours for bounces, next-event estimation plus
+  cosine-weighted paths of fixed bounces; deterministic per seed. New
+  schema type `light[]`. Bench row `bake_lightmap_room_1k` (generator
+  `room`: a 4 x 4 x 3 room open on one side with a box, per-quad lightmap
+  tiles on both sides) against Cycles' Diffuse bake, judged against
+  Blender's 4096-path reference; sweep in `cases-bake.json`. At most 64
+  lights; the ray limit counts size² x samples x (bounces + 1) x (lights +
+  1) per object and, like the PNG size and image count, is checked before
+  any mesh is built. Objects bake, encode and drop their float image one
+  at a time (`bake::bake_lightmaps_each`; `bake_lightmaps`, which keeps
+  every image, budgets their sum), and the PNGs are stored only when all
+  of them fit the session's image limits, so a refusal stores none. A
+  listed object without triangles gets a warning.
 
 - `hair_cards` (always built): hair cards from strands.
   `cards_from_strands` / `cards_from_curves` cluster any strand set (top-down

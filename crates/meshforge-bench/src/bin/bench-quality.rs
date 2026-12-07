@@ -1570,6 +1570,7 @@ fn checked_for(op: &str) -> &'static str {
         "bake_curvature" => "Pearson correlation of each side's map with the torus's analytic mean curvature inside the UV coverage",
         "bake_thickness" => "Pearson correlation of ours with Blender's AO-inside map (different measures; reported)",
         "bake_normal" => "angle between ours and Blender's normals inside the UV coverage (mean, p95, max); object space: both vs the analytic terrain normal",
+        "bake_lightmap" => "PSNR/SSIM of channel 0 inside the UV coverage: ours vs Blender, and both vs a converged 4096-path reference",
         "bake_ao" => "PSNR/SSIM inside the UV coverage (margin excluded): ours vs Blender, and both vs a converged high-sample reference",
         "boolean" => "Hausdorff, normals, closed/manifold, volume",
         "revolve" | "loft" | "sweep_pipe" | "helix_tube" | "text" | "array" | "stl_import" => {
@@ -1633,7 +1634,7 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
             "metrics": metrics,
         }));
     }
-    if op == "bake_ao" {
+    if op == "bake_ao" || op == "bake_lightmap" {
         return bake_case(case, &bdir, &mdir);
     }
     if op == "bake_normal" {
@@ -2629,7 +2630,15 @@ fn bake_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value, String> {
                               "error": format!("{} not found", p.display()) }));
         }
     }
-    let (b, m) = (load_raw(&bp)?, load_raw(&mp)?);
+    // RGB maps (lightmaps): channel 0.
+    let ch0 = |r: Raw| -> Raw {
+        if r.c == 1 {
+            return r;
+        }
+        let data = r.data.chunks(r.c).map(|p| p[0]).collect();
+        Raw { w: r.w, h: r.h, c: 1, data, mask: r.mask }
+    };
+    let (b, m) = (ch0(load_raw(&bp)?), ch0(load_raw(&mp)?));
     if (b.w, b.h) != (m.w, m.h) {
         return Err(format!("{name}: image sizes differ"));
     }
@@ -2661,17 +2670,18 @@ fn bake_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value, String> {
     ];
     let mut verdict = "unjudged (no reference)".to_string();
     let mut summary = format!(
-        "ours vs Blender PSNR {:.2} dB, SSIM {:.4}; mean AO {:.4} / {:.4}",
+        "ours vs Blender PSNR {:.2} dB, SSIM {:.4}; mean {:.4} / {:.4} (ours {:+.1}%)",
         metrics["meshforge_vs_blender"]["psnr_db"].as_f64().unwrap_or(f64::NAN),
         metrics["meshforge_vs_blender"]["ssim"].as_f64().unwrap_or(f64::NAN),
         mean(&m.data),
-        mean(&b.data)
+        mean(&b.data),
+        100.0 * (mean(&m.data) / mean(&b.data) - 1.0)
     );
     if let Some(rc) = case["quality"]["reference_case"].as_str() {
         let rb = bdir.join(format!("{rc}.f32"));
         let rm = mdir.join(format!("{rc}.f32"));
         if rb.exists() {
-            let r = load_raw(&rb)?;
+            let r = ch0(load_raw(&rb)?);
             let pb = pair(&b.data, &r.data);
             let pm = pair(&m.data, &r.data);
             let (qb, qm) = (
@@ -2682,7 +2692,7 @@ fn bake_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value, String> {
             metrics["vs_blender_reference"] = json!({ "case": rc, "meshforge": pm, "blender": pb });
             summary += &format!(" · vs Blender's converged ref: PSNR {qm:.2} / {qb:.2} dB (ours / Blender)");
             if rm.exists() {
-                let r2 = load_raw(&rm)?;
+                let r2 = ch0(load_raw(&rm)?);
                 metrics["vs_meshforge_reference"] = json!({ "case": rc,
                     "meshforge": pair(&m.data, &r2.data), "blender": pair(&b.data, &r2.data),
                     "references_agree": pair(&r2.data, &r.data) });

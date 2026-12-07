@@ -13,7 +13,7 @@
 
 use super::schema::{
     op_aliases, Field, OpSpec, SelectorKey, COMMON_FIELDS, EDGE_RULES, EDGE_SELECTOR_KEYS,
-    JOINT_FIELDS, LOFT_SECTION_FIELDS, SURFACE_POINT_FIELDS, MODIFIER_TYPES, OPS, SELECTOR_KEYS,
+    JOINT_FIELDS, LIGHT_FIELDS, LOFT_SECTION_FIELDS, SURFACE_POINT_FIELDS, MODIFIER_TYPES, OPS, SELECTOR_KEYS,
 };
 use super::types::unavailable_feature;
 use serde_json::{json, Map, Value};
@@ -174,6 +174,7 @@ fn type_schema(ty: &str, f: &Field) -> Value {
         "section[]" => array(object_schema(LOFT_SECTION_FIELDS, &[]), None, None),
         "joint[]" => array(object_schema(JOINT_FIELDS, &[]), None, None),
         "surface_point[]" => array(object_schema(SURFACE_POINT_FIELDS, &[]), None, None),
+        "light[]" => array(object_schema(LIGHT_FIELDS, &[]), None, None),
         "number | number[3]" => {
             json!({"anyOf": [scalar("number", f), type_schema("number[3]", f)]})
         }
@@ -530,6 +531,14 @@ impl Gbnf {
                 let obj = self.object("joint", &members);
                 self.add(
                     "joint-list".into(),
+                    format!("\"[\" ws ( {obj} ( ws \",\" ws {obj} )* )? ws \"]\""),
+                )
+            }
+            "light[]" => {
+                let members = self.members("light", LIGHT_FIELDS);
+                let obj = self.object("light", &members);
+                self.add(
+                    "light-list".into(),
                     format!("\"[\" ws ( {obj} ( ws \",\" ws {obj} )* )? ws \"]\""),
                 )
             }

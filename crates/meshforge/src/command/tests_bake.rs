@@ -231,10 +231,123 @@ fn bakes_are_identical_on_1_and_8_threads() {
         let ao = bake_ao(&s, &[], &AoOptions { width: 96, height: 96, samples: 16, distance: 0.5, ..Default::default() }).unwrap();
         let nb = bake_normal(&s, &[&high], &NormalOptions { width: 96, height: 96, extrusion: 0.05, samples: 4, ..Default::default() }).unwrap();
         let th = bake_thickness(&s, &ThicknessOptions { width: 96, height: 96, samples: 8, distance: 1.0, ..Default::default() }).unwrap();
-        (ao, nb, th)
+        let ao_dn = bake_ao(&s, &[], &AoOptions { width: 96, height: 96, samples: 4, distance: 0.5, denoise: 3, ..Default::default() }).unwrap();
+        let nt = s.tris.len();
+        let lm_obj = LightmapObject { surface: &s, albedo: vec![[0.8; 3]; nt], emission: vec![[0.0; 3]; nt], bake: true, width: 64, height: 64 };
+        let lights = [Light::Sun { direction: [0.3, 0.4, -1.0], irradiance: [2.0; 3] }, Light::Point { position: [0.0, 0.0, 0.8], intensity: [5.0; 3] }];
+        let lm = |denoise| bake_lightmaps(std::slice::from_ref(&lm_obj), &lights, &LightmapBakeOptions { samples: 4, bounces: 2, denoise, ..Default::default() }).unwrap();
+        (ao, nb, th, ao_dn, lm(0), lm(3))
     };
     let pool = |n| rayon::ThreadPoolBuilder::new().num_threads(n).build().unwrap();
     let one = pool(1).install(run);
     let many = pool(8).install(run);
     assert_eq!(one, many);
+}
+
+#[test]
+fn bake_lightmap_sun_on_floor_matches_cos_over_pi_and_box_shadows() {
+    let mut s = scene();
+    ok(&mut s, json!({"op":"uv_lightmap","object":"floor","resolution":64}));
+    // No material: albedo 0.8. A slanted sun (45° down along +x) of
+    // strength 2: open floor reads 2 cos45° / π; the box's shadow beside it
+    // gets only light bounced off the box.
+    let r = ok(&mut s, json!({"op":"bake_lightmap","objects":["floor"],"lights":[{"type":"sun","direction":[1,0,-1],"strength":2}],
+        "size":64,"samples":4,"bounces":1,"margin":0,"exposure":0.25}));
+    assert_eq!(r["lightmap"]["objects"], json!(["floor"]));
+    assert_eq!(r["lightmap"]["scene_triangles"], 140, "{r}");
+    assert_eq!(r["lightmap"]["images"], json!(["floor_lightmap"]));
+    let mx = r["lightmap"]["max_value"].as_f64().unwrap();
+    let open = 2.0 * std::f64::consts::FRAC_1_SQRT_2 / std::f64::consts::PI;
+    // Bounce light off the box can only add.
+    assert!(mx >= open - 1e-3 && mx < open * 1.5, "max {mx}");
+    let (_, _, c, v) = decode_png(&s, "floor_lightmap");
+    assert_eq!(c, 3);
+    let lit = |v: &[f32]| v.chunks(3).filter(|p| p[0] > 0.0).count();
+    let slanted = lit(&v);
+    // Every lit texel reads the open-floor value or more (bounce adds).
+    let mn = v.chunks(3).map(|p| p[0]).filter(|&x| x > 0.0).fold(1.0f32, f32::min);
+    assert!((mn as f64 - 0.25 * open).abs() < 2e-3, "min lit {mn}");
+    // With a straight-down sun only the box's footprint is dark; slanted, its
+    // shadow beside it is dark too (one bounce from it sees only the box's
+    // shaded side), so fewer texels are lit.
+    ok(&mut s, json!({"op":"bake_lightmap","objects":["floor"],"lights":[{"type":"sun","direction":[0,0,-1],"strength":2}],
+        "size":64,"samples":4,"bounces":1,"margin":0,"exposure":0.25}));
+    let (_, _, _, v2) = decode_png(&s, "floor_lightmap");
+    assert!(slanted + 50 < lit(&v2), "slanted {slanted} vs straight {}", lit(&v2));
+    for (cmd, field) in [
+        (json!({"op":"bake_lightmap","objects":["box"],"size":8}), "uv"),
+        (json!({"op":"bake_lightmap","objects":["floor"],"size":8,"lights":[{"type":"sun","direction":[0,0,0]}]}), "lights[0]"),
+        (json!({"op":"bake_lightmap","objects":["floor"],"size":8,"lights":[{"type":"point","position":[0,0,1],"power":-1}]}), "lights[0]"),
+        (json!({"op":"bake_lightmap","objects":["floor"],"size":8,"bounces":17}), "bounces"),
+        (json!({"op":"bake_lightmap","objects":["floor"],"size":8,"exposure":0}), "exposure"),
+        (json!({"op":"bake_lightmap","objects":[],"size":8}), "objects"),
+    ] {
+        let e = err(&mut s, cmd.clone());
+        assert_eq!(e["field"], field, "{cmd}: {e}");
+    }
+}
+
+
+#[test]
+fn bake_lightmap_checks_before_building_and_caps_lights() {
+    let mut s = scene();
+    // The box has no uv1, but the PNG size check comes first: 8192² at
+    // 16 bits per channel could reach ~400 MB.
+    let e = err(&mut s, json!({"op":"bake_lightmap","objects":["box"],"size":8192}));
+    assert_eq!(e["field"], "size", "{e}");
+    let sun = json!({"type":"sun","direction":[0,0,-1]});
+    let e = err(&mut s, json!({"op":"bake_lightmap","objects":["floor"],"size":8,"lights":vec![sun.clone(); 65]}));
+    assert_eq!(e["field"], "lights", "{e}");
+    // The ray estimate counts lights: 4096² x 64 x 4 x 1 fits, x 65 does not.
+    let e = err(&mut s, json!({"op":"bake_lightmap","objects":["floor"],"size":4096,"bit_depth":8,"samples":64,"bounces":3,"lights":vec![sun; 64]}));
+    assert_eq!(e["field"], "samples", "{e}");
+    assert!(e["message"].as_str().unwrap().contains("lights"), "{e}");
+    assert!(s.images.is_empty());
+}
+
+#[test]
+fn bake_lightmap_warns_on_an_empty_target() {
+    let mut s = scene();
+    ok(&mut s, json!({"op":"uv_lightmap","object":"floor","resolution":16}));
+    ok(&mut s, json!({"op":"uv_lightmap","object":"box","resolution":16}));
+    ok(&mut s, json!({"op":"delete_faces","object":"box","faces":[0,1,2,3,4,5]}));
+    let r = ok(&mut s, json!({"op":"bake_lightmap","size":8,"samples":1,"bounces":0}));
+    assert_eq!(r["lightmap"]["objects"], json!(["floor"]), "{r}");
+    let w = r["warnings"].to_string();
+    assert!(w.contains("'box' has no triangles"), "{r}");
+}
+
+#[test]
+fn bake_lightmap_stores_all_or_nothing() {
+    use super::texture_cmd::{SessionImage, MAX_TOTAL_IMAGE_BYTES};
+    let prep = || {
+        let mut s = scene();
+        ok(&mut s, json!({"op":"uv_lightmap","object":"floor","resolution":16}));
+        ok(&mut s, json!({"op":"uv_lightmap","object":"box","resolution":16}));
+        s
+    };
+    let cmd = json!({"op":"bake_lightmap","lights":[{"type":"sun","direction":[1,0,-1],"strength":2}],"size":16,"samples":2,"bounces":1});
+    let mut s = prep();
+    ok(&mut s, cmd.clone());
+    let (pf, pb) = (image_bytes(&s, "floor_lightmap").len(), image_bytes(&s, "box_lightmap").len());
+    // Fill the session so the floor's PNG fits and the box's does not.
+    let mut s = prep();
+    let fake = |name: String, data: std::sync::Arc<[u8]>| SessionImage {
+        name: name.clone(),
+        image: gltf::Image { name, mime_type: "image/png".into(), data: Some(data), uri: None },
+        width: 1,
+        height: 1,
+    };
+    let chunk: std::sync::Arc<[u8]> = vec![0u8; 2 << 20].into();
+    let mut used = 0;
+    for k in 0..200 {
+        s.images.push(fake(format!("fill{k}"), chunk.clone()));
+        used += chunk.len();
+    }
+    let rest = MAX_TOTAL_IMAGE_BYTES - used - (pf + pb - 1);
+    s.images.push(fake("rest".into(), vec![0u8; rest].into()));
+    let e = err(&mut s, cmd);
+    assert_eq!(e["field"], "objects", "{e}");
+    assert_eq!(s.images.len(), 201, "nothing stored after a refusal");
+    assert!(s.image_index("floor_lightmap").is_none());
 }

@@ -51,6 +51,29 @@ pub(crate) fn sobol2(i: u32, key: u64) -> [f32; 2] {
     [(a >> 8) as f32 * S, (b >> 8) as f32 * S]
 }
 
+/// Barycentrics `(w1, w2)` of footprint sample `s` of a texel centred at
+/// `c`, where `grad` is the change of the barycentrics per texel step
+/// ([`super::raster::bary_grad`]). Sample 0 is the centre; the others are
+/// scrambled Sobol points over the texel square, retried (up to three more
+/// points) when they fall outside the triangle and the centre if none fits.
+#[inline]
+pub(crate) fn footprint_bary(c: [f32; 2], grad: Option<[[f32; 2]; 2]>, s: u32, key: u64) -> [f32; 2] {
+    let Some(g) = grad else { return c };
+    if s == 0 {
+        return c;
+    }
+    for r in 0..4u64 {
+        let [jx, jy] = sobol2(s, if r == 0 { key } else { mix64(key ^ r) });
+        let (dx, dy) = (jx - 0.5, jy - 0.5);
+        let a = c[0] + g[0][0] * dx + g[0][1] * dy;
+        let b = c[1] + g[1][0] * dx + g[1][1] * dy;
+        if a >= 0.0 && b >= 0.0 && a + b <= 1.0 {
+            return [a, b];
+        }
+    }
+    c
+}
+
 /// An orthonormal basis `(t, b)` around unit `n` (Duff et al., "Building an
 /// orthonormal basis, revisited", JCGT 2017).
 #[inline]

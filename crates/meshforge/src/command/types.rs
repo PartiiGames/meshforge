@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-pub use super::bake_cmd::{BakeInfo, BakeNormalsArg, CurvatureModeArg, NormalSpaceArg};
+pub use super::bake_cmd::{BakeInfo, BakeNormalsArg, CurvatureModeArg, LightArg, LightmapInfo, NormalSpaceArg};
 pub use super::texture_cmd::{
     AlphaModeArg, FilterArg, GradientArg, GradientKind, ImageInfo, MinFilterArg, TextureMap,
     TextureSlot, WrapArg,
@@ -824,6 +824,9 @@ pub enum Command {
         /// Occlusion distance in scene units (default 1).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         distance: Option<f32>,
+        /// Edge-aware denoise passes, 0..=8 (default 0: off).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        denoise: Option<u32>,
         /// Sampling seed (default 0).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seed: Option<u64>,
@@ -980,6 +983,48 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bit_depth: Option<u8>,
         /// Bake the mesh with its modifier stack evaluated (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        apply_modifiers: Option<bool>,
+    },
+    /// Bakes lightmaps: the scene's diffuse lighting (direct + indirect,
+    /// irradiance / π, without albedo) into each object's lightmap UV set
+    /// (uv1 from `uv_lightmap`). Not an undo step.
+    BakeLightmap {
+        /// Objects to bake (default all); every object takes part in the lighting.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        objects: Option<Vec<String>>,
+        /// Lights (suns and point lights); emissive materials light too.
+        #[serde(default)]
+        lights: Vec<LightArg>,
+        /// Lightmap size in texels, square, per object (default 512).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<u32>,
+        /// Samples per texel (default 64): points over the texel, each with
+        /// direct light and one indirect path.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        samples: Option<u32>,
+        /// Diffuse bounces (default 3; 0 = direct only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bounces: Option<u32>,
+        /// Edge-aware denoise passes, 0..=8 (default 0: off).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        denoise: Option<u32>,
+        /// Sampling seed (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u64>,
+        /// Edge padding in texels (default 4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        margin: Option<u32>,
+        /// Lightmap UV set (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uv: Option<u32>,
+        /// Scale applied before writing the PNG (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exposure: Option<f32>,
+        /// PNG bits per channel, 16 (default) or 8.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bit_depth: Option<u8>,
+        /// Use the meshes with their modifier stacks evaluated (default true).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         apply_modifiers: Option<bool>,
     },
@@ -2957,6 +3002,7 @@ pub const ALL_OPS: &[&str] = &[
     "bake_normal",
     "bake_curvature",
     "bake_thickness",
+    "bake_lightmap",
     "paint_vertex_colors",
     "create_skeleton",
     "auto_weights",
@@ -3052,6 +3098,7 @@ impl Command {
             Command::BakeNormal { .. } => "bake_normal",
             Command::BakeCurvature { .. } => "bake_curvature",
             Command::BakeThickness { .. } => "bake_thickness",
+            Command::BakeLightmap { .. } => "bake_lightmap",
             Command::PaintVertexColors { .. } => "paint_vertex_colors",
             Command::CreateSkeleton { .. } => "create_skeleton",
             Command::AutoWeights { .. } => "auto_weights",
@@ -4767,6 +4814,9 @@ pub struct CommandResult {
     /// `load_image`: the image loaded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<ImageInfo>,
+    /// `bake_lightmap`: the lightmaps stored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lightmap: Option<LightmapInfo>,
     /// `bake_ao`: what was baked (the image is in `image`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bake: Option<BakeInfo>,
@@ -5038,6 +5088,7 @@ pub const FEATURE_GATED_OPS: &[(&str, &str)] = &[
     ("bake_normal", "bake"),
     ("bake_curvature", "bake"),
     ("bake_thickness", "bake"),
+    ("bake_lightmap", "bake"),
     ("auto_weights", "weights"),
     ("transfer_weights", "weights"),
 ];
@@ -5055,6 +5106,7 @@ const FEATURE_GATED_ON: &[bool] = &[
     cfg!(feature = "uv"),
     cfg!(feature = "decimate"),
     cfg!(feature = "ttf"),
+    cfg!(feature = "bake"),
     cfg!(feature = "bake"),
     cfg!(feature = "bake"),
     cfg!(feature = "bake"),

@@ -124,8 +124,9 @@ const MARGIN_ATTEMPTS: usize = 3;
 const MAX_MARGIN_TEXELS: f64 = 128.0;
 /// Widths (as factors of the first width) the fast efforts also try with
 /// the first strategy, in the first round of layouts (see `search`). On the
-/// `uv_seams_*` rows (814 charts) this packs 56.2% / 56.6% against 55.4% /
-/// 54.2% with the refinement chain, in one round instead of three.
+/// `uv_seams_*` rows (814 charts, 600 texels per chart) this packed 56.2% /
+/// 56.6% against 55.4% / 54.2% with the refinement chain, in one round
+/// instead of three.
 const FAST_WIDTHS: [f64; 2] = [0.975, 1.025];
 /// [`FAST_WIDTHS`] only up to this margin in texels (the `uv_seams_*` and
 /// `uv_lightmap_pack` rows: 1 to 3 texels).
@@ -296,10 +297,14 @@ pub(crate) fn pack(
     };
     // Fixed texel density: about `target` texels of chart area in total.
     // (Fast: fewer texels per chart; costs well under 1 % of efficiency on
-    // many-chart inputs and cuts the layout time.)
+    // many-chart inputs and cuts the layout time. FastRaster, many seam or
+    // lightmap charts: fewer still, a third less layout time; `uv_seams_*`
+    // pack 54.1% / 54.2% instead of 56.2% / 56.6% (Blender 52.5% / 39.8%),
+    // `uv_lightmap_pack` 50.6% instead of 46.3% (Blender 40.1%).)
     let per_chart = match effort {
         PackEffort::Full | PackEffort::Thorough => 1500.0,
-        PackEffort::Fast | PackEffort::FastRaster => 600.0,
+        PackEffort::Fast => 600.0,
+        PackEffort::FastRaster => 300.0,
     };
     // (Thorough, the standard quality: a smaller floor; few-chart layouts
     // are cheap at 150k texels and pack as well on the uv_quality inputs.)

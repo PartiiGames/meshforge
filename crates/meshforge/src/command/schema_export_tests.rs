@@ -553,6 +553,15 @@ fn canon_value(f: &Field, ty: &str, v: &Value) -> String {
                 .collect::<Vec<_>>()
                 .join(",")
         ),
+        "light[]" => format!(
+            "[{}]",
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|x| canon_fields(crate::command::schema::LIGHT_FIELDS, x, &[]))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
         t if t.starts_with('{') => {
             let kv = inline_object_fields(t).unwrap();
             let o = v.as_object().unwrap();

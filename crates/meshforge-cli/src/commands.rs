@@ -222,6 +222,7 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
             "bake_normal",
             "bake_curvature",
             "bake_thickness",
+            "bake_lightmap",
             "paint_vertex_colors",
             "tag",
             "untag",

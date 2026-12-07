@@ -106,6 +106,7 @@ through JSON commands. The same contract works natively
 | `font` | `load_font`: `{name, family, glyphs, units_per_em, cap_height_em, bytes, loaded}` |
 | `image` | `load_image` and the `bake_*` ops: `{name, mime, width, height, bytes, uri?, loaded}` |
 | `bake` | `bake_*`: `{map, width, height, samples, baked_texels, margin_texels, coverage, occluder_triangles}` plus `mean` (AO, thickness), `misses`, `height_image`, `height_range` (normal) or `scale` (curvature) |
+| `lightmap` | `bake_lightmap`: `{images, objects, size, samples, bounces, scene_triangles, max_value}` |
 | `painted_corners` | `paint_vertex_colors`: face corners painted |
 | `modifiers` | modifier commands: the stack, per-stage reports, evaluated counts |
 | `query`, `glb_base64`, `glb_bytes` | output of `query` / `export_glb` |
@@ -2170,7 +2171,14 @@ The image is stored as `image` (default `<object>_ao`; an image of that
 name is replaced) for `set_material`'s `occlusion_texture`, and
 `export_glb` embeds it. `size` (default 1024) or `width`/`height` set the
 resolution, `bit_depth` 8 (default) or 16 the PNG depth. The same `seed`
-gives the same bytes on every machine and thread count. Like
+gives the same bytes on every machine and thread count. `denoise`
+(0..=8 passes, default 0 = off) runs an edge-aware filter over the
+result: it smooths sampling noise but keeps creases, contact edges and
+UV islands apart, so 2-4 passes bring a low `samples` bake much closer to
+a converged one (judged by PSNR against a converged reference, not
+identical); it is deterministic too. It is not exactly energy-preserving:
+on the bench terrain it raises the mean occlusion value by about 0.3% at
+8 samples. Like
 `load_image`, a bake is not an undo step and does not change the object.
 
 ```json
@@ -2260,6 +2268,44 @@ Result: `{"op":"bake_curvature","image":{"name":"box_curvature",...},"bake":{"ma
 Errors: `invalid_argument` (field `scale`) negative; (`distance`) not
 > 0; and the `bake_ao` errors for `uv`, `size`, `samples`, `margin`,
 `bit_depth`, `image`.
+
+### bake_lightmap
+
+Bakes lightmaps for a whole scene: the diffuse light each surface
+receives, direct from the `lights` plus `bounces` (default 3) indirect
+bounces off every other surface, into each object's lightmap UV set `uv`
+(default 1: run `uv_lightmap` first). Stored as `<object>_lightmap`
+images (16-bit PNG by default), one per baked object (`objects`, default
+all; every object still casts shadows and bounces light). The value is
+irradiance / π in linear RGB without the surface's own colour (as
+Blender's Diffuse bake with Color off): multiply by the base colour when
+shading. Surfaces bounce light in their material's base colour (0.8 grey
+without a material); emissive materials (`emissive` × `emissive_strength`)
+are lights too. Lights use Blender's units: `{"type":"sun","direction":
+[x,y,z],"strength":3}` (irradiance in W/m² facing it, `direction` is where
+the light travels) and `{"type":"point","position":[x,y,z],"power":100}`
+(watts). `samples` (default 64) points per texel (spread over its area, each with direct light and one indirect path), `size` (default 512)
+texels per side per object, `margin` (default 4). PNGs clip above 1:
+`exposure` scales before writing, and the result's `max_value` reports
+the brightest texel. The same `seed` gives the same images on every machine.
+`denoise` (0..=8 passes, default 0 = off) runs the same edge-aware filter
+as `bake_ao`'s over each lightmap. It loses some energy where it rejects
+bright outliers (fireflies near lights): on the bench room the mean
+lightmap value drops by about 4.2%, 2.3%, 1.2% and 0.6% at 4, 8, 16 and 32
+samples (provisional: measured before a lightmap sampler fix), so use more samples (16 or more) where absolute brightness
+matters. `lights` takes at most 64 lights.
+
+```json
+[{"op":"uv_lightmap","object":"box"},{"op":"bake_lightmap","objects":["box"],"lights":[{"type":"sun","direction":[0.3,0.5,-1],"strength":3},{"type":"point","position":[0,0,3],"power":200}],"size":64,"samples":8,"bounces":2}]
+```
+
+Result: `{"op":"bake_lightmap","image":{"name":"box_lightmap",...},"lightmap":{"images":["box_lightmap"],"objects":["box"],"size":64,"samples":8,"bounces":2,"scene_triangles":2400,"max_value":1.12},...}`
+
+Errors: `unknown_object`; `invalid_argument` (field `uv`) when a baked
+object has no such UV set; (`lights[i]`) a sun without a direction, a
+negative strength or power, a non-finite position or colour; (`size`,
+`samples`, `bounces`, `denoise`, `margin`, `exposure`, `bit_depth`) out of range,
+or size² × samples × bounces × objects over 2^34.
 
 ### create_skeleton / auto_weights / transfer_weights
 

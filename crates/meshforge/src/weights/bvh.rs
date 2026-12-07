@@ -97,6 +97,14 @@ impl Bvh {
     /// out-of-range index are skipped.
     pub fn new(positions: &[Point3], tris: &[[u32; 3]]) -> Bvh {
         let n = positions.len();
+        #[cfg(feature = "rayon")]
+        if tris.len() >= PAR_MIN {
+            use rayon::prelude::*;
+            if tris.par_iter().all(|t| t.iter().all(|&v| (v as usize) < n)) {
+                let verts = tris.par_iter().map(|t| t.map(|v| positions[v as usize])).collect();
+                return Self::build(verts, (0..tris.len() as u32).collect());
+            }
+        }
         let mut verts = Vec::with_capacity(tris.len());
         let mut tri_id = Vec::with_capacity(tris.len());
         for (i, t) in tris.iter().enumerate() {
@@ -118,22 +126,46 @@ impl Bvh {
     }
 
     fn build(verts: Vec<[Point3; 3]>, tri_id: Vec<u32>) -> Bvh {
-        Self::build_with(verts, tri_id, PAR_MIN)
+        Self::build_with(verts, tri_id, PAR_MIN, PAR_SCAN)
     }
 
     /// [`Bvh::build`], splitting ranges of at least `par_min` triangles in
-    /// parallel (the tree does not depend on it).
-    fn build_with(mut verts: Vec<[Point3; 3]>, mut tri_id: Vec<u32>, par_min: usize) -> Bvh {
+    /// parallel and scanning ranges of at least `par_scan` in parallel (the
+    /// tree does not depend on either).
+    fn build_with(
+        mut verts: Vec<[Point3; 3]>,
+        mut tri_id: Vec<u32>,
+        par_min: usize,
+        par_scan: usize,
+    ) -> Bvh {
         let nt = verts.len();
         let mut bmin = vec![[0f32; 3]; nt];
         let mut bmax = vec![[0f32; 3]; nt];
         let mut cen = vec![[0f32; 3]; nt];
-        for i in 0..nt {
-            let v = &verts[i];
+        let tri_box = |v: &[Point3; 3], lo: &mut [f32; 3], hi: &mut [f32; 3], c: &mut [f32; 3]| {
             for k in 0..3 {
-                bmin[i][k] = v[0][k].min(v[1][k]).min(v[2][k]);
-                bmax[i][k] = v[0][k].max(v[1][k]).max(v[2][k]);
-                cen[i][k] = 0.5 * (bmin[i][k] + bmax[i][k]);
+                lo[k] = v[0][k].min(v[1][k]).min(v[2][k]);
+                hi[k] = v[0][k].max(v[1][k]).max(v[2][k]);
+                c[k] = 0.5 * (lo[k] + hi[k]);
+            }
+        };
+        #[cfg(feature = "rayon")]
+        if nt >= par_min {
+            use rayon::prelude::*;
+            const CH: usize = 4096;
+            verts
+                .par_chunks(CH)
+                .zip(bmin.par_chunks_mut(CH))
+                .zip(bmax.par_chunks_mut(CH).zip(cen.par_chunks_mut(CH)))
+                .for_each(|((v, lo), (hi, c))| {
+                    for i in 0..v.len() {
+                        tri_box(&v[i], &mut lo[i], &mut hi[i], &mut c[i]);
+                    }
+                });
+        }
+        if !(cfg!(feature = "rayon") && nt >= par_min) {
+            for i in 0..nt {
+                tri_box(&verts[i], &mut bmin[i], &mut bmax[i], &mut cen[i]);
             }
         }
         let mut order: Vec<u32> = (0..nt as u32).collect();
@@ -142,6 +174,7 @@ impl Bvh {
             bmax: &bmax,
             cen: &cen,
             par_min,
+            par_scan,
         };
         let tree = build_sub(&boxes, &mut order, 0, 0);
         // Lay the nodes out in the order a single depth-first build
@@ -154,8 +187,16 @@ impl Bvh {
         // Reorder triangles into leaf order.
         let old_verts = std::mem::take(&mut verts);
         let old_ids = std::mem::take(&mut tri_id);
-        verts = order.iter().map(|&t| old_verts[t as usize]).collect();
-        tri_id = order.iter().map(|&t| old_ids[t as usize]).collect();
+        #[cfg(feature = "rayon")]
+        if nt >= par_min {
+            use rayon::prelude::*;
+            verts = order.par_iter().map(|&t| old_verts[t as usize]).collect();
+            tri_id = order.par_iter().map(|&t| old_ids[t as usize]).collect();
+        }
+        if !(cfg!(feature = "rayon") && nt >= par_min) {
+            verts = order.iter().map(|&t| old_verts[t as usize]).collect();
+            tri_id = order.iter().map(|&t| old_ids[t as usize]).collect();
+        }
         if nt == 0 {
             nodes.clear();
         }
@@ -174,6 +215,22 @@ impl Bvh {
     /// Number of nodes.
     pub fn num_nodes(&self) -> usize {
         self.nodes.len()
+    }
+
+    /// Node `i` as `(min, max, first, count)`: a leaf (`count > 0`) holds
+    /// triangles `first..first + count` in leaf order, an interior node has
+    /// children `first` and `first + 1`. Node 0 is the root. For wide
+    /// trees built from this one (`bake::bvh4`).
+    #[cfg_attr(not(feature = "bake"), allow(dead_code))]
+    pub(crate) fn node(&self, i: usize) -> ([f32; 3], [f32; 3], u32, u32) {
+        let n = &self.nodes[i];
+        (n.min, n.max, n.first, n.count)
+    }
+
+    /// Triangle vertices in leaf order, and each one's input index.
+    #[cfg_attr(not(feature = "bake"), allow(dead_code))]
+    pub(crate) fn leaf_triangles(&self) -> (&[[Point3; 3]], &[u32]) {
+        (&self.verts, &self.tri_id)
     }
 
     /// Heap bytes held.
@@ -442,6 +499,30 @@ const EMPTY_NODE: Node = Node {
 
 /// Ranges at least this large split their two halves in parallel.
 const PAR_MIN: usize = 1 << 15;
+/// Ranges at least this large scan their bounds and bins in parallel.
+const PAR_SCAN: usize = 1 << 17;
+
+/// Maps chunks of `xs` with `f` and merges the results with `merge` (an
+/// exact, order-free merge: min/max/counts). Serial without rayon.
+fn par_fold<T: Send>(
+    xs: &[u32],
+    f: impl Fn(&[u32]) -> T + Sync,
+    merge: impl Fn(T, T) -> T + Sync,
+) -> T {
+    #[cfg(feature = "rayon")]
+    {
+        use rayon::prelude::*;
+        let parts: Vec<T> = xs.par_chunks((xs.len() / 32).max(16)).map(&f).collect();
+        let mut it = parts.into_iter();
+        let first = it.next().unwrap_or_else(|| f(&[]));
+        it.fold(first, merge)
+    }
+    #[cfg(not(feature = "rayon"))]
+    {
+        let _ = &merge;
+        f(xs)
+    }
+}
 
 struct Boxes<'a> {
     bmin: &'a [[f32; 3]],
@@ -449,6 +530,7 @@ struct Boxes<'a> {
     cen: &'a [[f32; 3]],
     #[cfg_attr(not(feature = "rayon"), allow(dead_code))]
     par_min: usize,
+    par_scan: usize,
 }
 
 /// A subtree being built: a large node split here (its halves built
@@ -464,15 +546,29 @@ enum Sub {
 /// order) and where to split it (`None`: a leaf). Partitions `order`.
 fn split_range(b: &Boxes, order: &mut [u32], base: usize, depth: usize) -> (Node, Option<usize>) {
     let (bmin, bmax, cen) = (b.bmin, b.bmax, b.cen);
-    let mut nmin = [f32::INFINITY; 3];
-    let mut nmax = [f32::NEG_INFINITY; 3];
-    let mut cmin = [f32::INFINITY; 3];
-    let mut cmax = [f32::NEG_INFINITY; 3];
-    for &t in order.iter() {
-        grow(&mut nmin, &mut nmax, &bmin[t as usize], &bmax[t as usize]);
-        grow(&mut cmin, &mut cmax, &cen[t as usize], &cen[t as usize]);
-    }
+    // Min/max and counts are exact and order-free, so the parallel scans
+    // below give the same tree as the serial ones.
+    let bounds = |part: &[u32]| {
+        let mut r = [[f32::INFINITY; 3], [f32::NEG_INFINITY; 3], [f32::INFINITY; 3], [f32::NEG_INFINITY; 3]];
+        for &t in part {
+            let [a, b, c, d] = &mut r;
+            grow(a, b, &bmin[t as usize], &bmax[t as usize]);
+            grow(c, d, &cen[t as usize], &cen[t as usize]);
+        }
+        r
+    };
     let count = order.len();
+    let par = cfg!(feature = "rayon") && count >= b.par_scan;
+    let [nmin, nmax, cmin, cmax] = if par {
+        par_fold(order, bounds, |mut x, y| {
+            let [a, b, c, d] = &mut x;
+            grow(a, b, &y[0], &y[1]);
+            grow(c, d, &y[2], &y[3]);
+            x
+        })
+    } else {
+        bounds(order)
+    };
     let node = Node {
         min: nmin,
         max: nmax,
@@ -504,12 +600,26 @@ fn split_range(b: &Boxes, order: &mut [u32], base: usize, depth: usize) -> (Node
         let bin_of = |t: u32| -> usize {
             (((cen[t as usize][axis] - cmin[axis]) * scale) as usize).min(BINS - 1)
         };
-        let mut bins = [EMPTY_BIN; BINS];
-        for &t in order.iter() {
-            let b = &mut bins[bin_of(t)];
-            grow(&mut b.min, &mut b.max, &bmin[t as usize], &bmax[t as usize]);
-            b.count += 1;
-        }
+        let fill = |part: &[u32]| {
+            let mut bins = [EMPTY_BIN; BINS];
+            for &t in part {
+                let b = &mut bins[bin_of(t)];
+                grow(&mut b.min, &mut b.max, &bmin[t as usize], &bmax[t as usize]);
+                b.count += 1;
+            }
+            bins
+        };
+        let bins = if par {
+            par_fold(order, fill, |mut x, y| {
+                for (a, b) in x.iter_mut().zip(y.iter()) {
+                    grow(&mut a.min, &mut a.max, &b.min, &b.max);
+                    a.count += b.count;
+                }
+                x
+            })
+        } else {
+            fill(order)
+        };
         // Sweep from the right for suffix areas, then from the left.
         let mut right_area = [0f32; BINS];
         let mut right_count = [0u32; BINS];
@@ -1000,7 +1110,7 @@ mod tests {
         let mk = |par_min| {
             let verts: Vec<[Point3; 3]> = tris.iter().map(|t| t.map(|v| pos[v as usize])).collect();
             let ids = (0..tris.len() as u32).collect();
-            Bvh::build_with(verts, ids, par_min)
+            Bvh::build_with(verts, ids, par_min, par_min)
         };
         let (a, b) = (mk(usize::MAX), mk(8));
         assert_eq!(a.tri_id, b.tri_id);

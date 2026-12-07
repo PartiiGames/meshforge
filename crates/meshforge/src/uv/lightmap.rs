@@ -11,7 +11,7 @@
 //! be kept for that many charts it is narrowed and the report (and a
 //! warning) give the padding actually kept. From 512 automatic charts on
 //! (Standard quality) the packer's fast raster search is used: a much
-//! cheaper pack, a little less tight (1449 charts: 46.3% instead of 54.8%).
+//! cheaper pack, a little less tight (1449 charts: 50.6% instead of 54.8%).
 
 use super::{ChartMode, Flatten, PackRotation, UnwrapOptions, UnwrapReport, UvError, UvQuality};
 use crate::handles::EdgeId;
