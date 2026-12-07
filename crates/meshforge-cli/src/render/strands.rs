@@ -1637,7 +1637,7 @@ fn render_prepared(pr: &Prepared, cam: &Camera) -> (Vec<u8>, Stats) {
         tile: (tw, th, ntx),
         ms: opts.multiple_scattering,
         texel_world: 2.0 * half / (opts.shadow_res.max(32) / 2) as f32,
-        hair_bias: 0.0005,
+        hair_bias: kn("MF_HB", 0.0005),
         amb_bias: 0.002,
     };
     let run = |bi: usize| -> Vec<[f32; 4]> { ctx.tile(bi, &seg_bins[bi], &tri_bins[bi], &card_bins[bi]) };
@@ -1949,7 +1949,7 @@ impl BandCtx<'_> {
                         }
                     }
                     let fb = f_back(sf2);
-                    let sc = [0, 1, 2].map(|c| self.ms * w[c] * DSDF() * (fss[c] + PI * DSDB() * fb[c]));
+                    let sc = [0, 1, 2].map(|c| kn("MF_MSG", 1.0) * self.ms * w[c] * DSDF() * (fss[c] + PI * DSDB() * fb[c]));
                     c = add(c, mul3(sc, l.rgb));
                 }
             }
