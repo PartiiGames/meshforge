@@ -1,4 +1,4 @@
-//! AO, normal, thickness and curvature bakes of small triangle soups with arbitrary (also NaN, degenerate,
+//! AO, normal, thickness, curvature and lightmap bakes of small triangle soups with arbitrary (also NaN, degenerate,
 //! out-of-range) UVs, normals and positions, and arbitrary options.
 //! Checks on success: every texel value is in [0, 1], baked texels are
 //! exactly those with mask MASK_BAKED, margin texels are within `margin`
@@ -10,8 +10,9 @@ mod common;
 use common::Bytes;
 use libfuzzer_sys::fuzz_target;
 use meshforge::bake::{
-    bake_ao, bake_normal, bake_thickness, bake_vertex_curvature, AoOptions, BakeSurface, CurvatureMode,
-    NormalOptions, NormalSpace, ThicknessOptions, MASK_EMPTY,
+    bake_ao, bake_lightmaps, bake_lightmaps_each, bake_normal, bake_thickness, bake_vertex_curvature, AoOptions, BakeSurface,
+    CurvatureMode, Light, LightmapBakeOptions, LightmapObject, NormalOptions, NormalSpace, ThicknessOptions,
+    MASK_EMPTY,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -35,6 +36,7 @@ fuzz_target!(|data: &[u8]| {
         distance: b.f32_in(-1.0, 4.0),
         seed: b.u16() as u64,
         margin: b.below(6) as u32,
+        denoise: b.below(4) as u32,
     };
     // The same soup as its own "high" surface, shifted along z.
     let dz = b.finite_in(-0.5, 0.5);
@@ -75,6 +77,33 @@ fuzz_target!(|data: &[u8]| {
     if let Ok((c, scale)) = bake_vertex_curvature(&s, &values, opts.width, opts.height, mode, b.f32_in(-1.0, 2.0), opts.margin) {
         assert!(scale.is_finite() && scale > 0.0, "scale {scale}");
         assert!(c.data.iter().all(|v| (0.0..=1.0).contains(v)), "curvature out of range");
+    }
+    let nt = s.tris.len();
+    let lobj = |surface, bake| LightmapObject {
+        surface,
+        albedo: vec![[0.8; 3]; nt],
+        emission: vec![[0.0; 3]; nt],
+        bake,
+        width: opts.width,
+        height: opts.height,
+    };
+    let lights = [
+        Light::Sun { direction: [b.f32_in(-1.0, 1.0), b.f32_in(-1.0, 1.0), b.f32_in(-1.0, 1.0)], irradiance: [b.f32_in(0.0, 4.0); 3] },
+        Light::Point { position: [b.f32_in(-2.0, 2.0), b.f32_in(-2.0, 2.0), b.f32_in(-2.0, 2.0)], intensity: [b.f32_in(0.0, 10.0); 3] },
+    ];
+    let lopts = LightmapBakeOptions { samples: 1 + b.below(4) as u32, bounces: b.below(4) as u32, seed: b.u16() as u64, margin: b.below(4) as u32, denoise: b.below(3) as u32 };
+    if let Ok(r) = bake_lightmaps(&[lobj(&s, true), lobj(&high, false)], &lights, &lopts) {
+        let img = r[0].as_ref().expect("baked");
+        assert!(r[1].is_none());
+        assert!(img.data.iter().all(|v| v.is_finite() && *v >= 0.0), "lightmap value not finite / negative");
+        // One at a time gives the same image.
+        let mut each = Vec::new();
+        bake_lightmaps_each(&[lobj(&s, true), lobj(&high, false)], &lights, &lopts, |i, im| {
+            each.push((i, im));
+            true
+        })
+        .expect("same inputs bake");
+        assert!(each.len() == 1 && each[0].0 == 0 && &each[0].1 == img, "bake_lightmaps_each differs");
     }
     let Ok(img) = bake_ao(&s, &[], &opts) else {
         return;

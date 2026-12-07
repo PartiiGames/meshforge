@@ -3431,6 +3431,36 @@ impl Session {
             Command::BakeCurvature { .. } => Err(CommandError::unsupported("bake_curvature", "bake")),
             #[cfg(not(feature = "bake"))]
             Command::BakeThickness { .. } => Err(CommandError::unsupported("bake_thickness", "bake")),
+            #[cfg(not(feature = "bake"))]
+            Command::BakeLightmap { .. } => Err(CommandError::unsupported("bake_lightmap", "bake")),
+            #[cfg(feature = "bake")]
+            Command::BakeLightmap {
+                objects,
+                lights,
+                size,
+                samples,
+                bounces,
+                denoise,
+                seed,
+                margin,
+                uv,
+                exposure,
+                bit_depth,
+                apply_modifiers,
+            } => self.bake_lightmap(bake_cmd::BakeLightmapArgs {
+                objects,
+                lights,
+                size,
+                samples,
+                bounces,
+                denoise,
+                seed,
+                margin,
+                uv,
+                exposure,
+                bit_depth,
+                apply_modifiers,
+            }),
             #[cfg(feature = "bake")]
             Command::BakeCurvature {
                 object,
@@ -3503,6 +3533,7 @@ impl Session {
                 height,
                 samples,
                 distance,
+                denoise,
                 seed,
                 margin,
                 uv,
@@ -3525,7 +3556,7 @@ impl Session {
                     bit_depth,
                     apply_modifiers,
                 },
-                bake_cmd::BakeAoArgs { distance, occluders },
+                bake_cmd::BakeAoArgs { distance, occluders, denoise },
             ),
             #[cfg(feature = "bake")]
             Command::BakeNormal {
@@ -4249,6 +4280,7 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::CheckContacts { .. }
         | Command::LoadFont { .. }
         | Command::LoadImage { .. }
+        | Command::BakeLightmap { .. }
         | Command::ExportGlb { .. }
         | Command::ExportStl { .. }
         | Command::SetLimits { .. }

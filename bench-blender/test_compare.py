@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Tests of compare.py's speed claims: which rows reach the geometric mean.
+
+  python3 -m unittest discover -s bench-blender -p 'test_*.py'
+"""
+
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import compare  # noqa: E402
+
+
+def q(verdict, agree=None, mean=(1.0, 1.0)):
+    m = {"mean": {"meshforge": mean[0], "blender": mean[1]}}
+    if agree is not None:
+        m["vs_meshforge_reference"] = {"references_agree": {"psnr_db": agree}}
+    return {"status": "ok", "verdict": verdict, "metrics": m}
+
+
+class SpeedCell(unittest.TestCase):
+    def kind(self, qc, board=None, cm=True, note=None):
+        mc = {"status": "ok"}
+        if board is not None:
+            mc["board"] = board
+        if note is not None:
+            mc["board_note"] = note
+        return compare.speed_cell(300.0, 100.0, mc, qc, cm)
+
+    def test_claiming_verdicts_count(self):
+        for v in ("match", "within tolerance"):
+            self.assertEqual(self.kind(q(v)), ("**3.00x**", "counted"))
+
+    def test_other_verdicts_are_bracketed(self):
+        self.assertEqual(self.kind(q("differs"))[1], "differs")
+        self.assertEqual(self.kind(q("worse than Blender"))[1], "differs")
+        for v in ("unjudged (no reference)", "unjudged (reported)", "unjudged (own reference)",
+                  "reported (different output types)", "reported (council)", ""):
+            text, kind = self.kind(q(v))
+            self.assertEqual(kind, "not judged", v)
+            self.assertTrue(text.startswith("(3.00x, not judged"), text)
+
+    def test_missing_quality_is_withheld(self):
+        self.assertEqual(self.kind(None), ("withheld", "withheld"))
+        self.assertEqual(self.kind({"status": "error"}), ("withheld", "withheld"))
+
+    def test_count_mismatch_is_bracketed(self):
+        self.assertEqual(self.kind(q("match"), cm=False), ("(3.00x)", "mismatch"))
+
+    def test_board_kinds_never_count(self):
+        for b in ("no_blender_equivalent", "reference", "no_claim", "denoised_no_claim", "denoised_matched_psnr"):
+            self.assertEqual(self.kind(q("within tolerance", agree=50.0), board=b)[1], "board", b)
+        text, kind = self.kind(q("within tolerance"), board="no_claim", note="sampler fix pending")
+        self.assertIn("no claim: sampler fix pending", text)
+
+    def test_unknown_board_kind_is_bracketed(self):
+        text, kind = self.kind(q("within tolerance"), board="denoised_matched_psrn")
+        self.assertEqual(kind, "board")
+        self.assertIn("unknown board kind", text)
+
+    def test_denoised_claim_needs_verdict_and_agreeing_refs(self):
+        ok = self.kind(q("within tolerance", agree=58.9, mean=(0.8267, 0.8240)), board="denoised_matched_psnr")[0]
+        self.assertIn("matched PSNR", ok)
+        self.assertIn("mean bias +0.3%", ok)
+        for qc in (q("within tolerance"),                       # refs not compared
+                   q("within tolerance", agree=13.6),           # refs disagree
+                   q("differs", agree=58.9),                    # verdict
+                   q("unjudged (no reference)", agree=58.9)):
+            text, kind = self.kind(qc, board="denoised_matched_psnr")
+            self.assertEqual(kind, "board")
+            self.assertIn("no claim", text)
+            self.assertNotIn("matched PSNR", text)
+        text = self.kind(q("within tolerance", agree=58.9), board="denoised_no_claim")[0]
+        self.assertIn("no claim", text)
+
+
+class GeometricMean(unittest.TestCase):
+    def test_only_judged_rows_reach_the_mean(self):
+        rows = [  # name, blender ms, ours ms, verdict, board
+            ("judged_a", 400.0, 100.0, "within tolerance", None),
+            ("judged_b", 100.0, 100.0, "match", None),
+            ("differs", 900.0, 100.0, "differs", None),
+            ("unjudged", 900.0, 100.0, "unjudged (no reference)", None),
+            ("reported", 900.0, 100.0, "reported (council)", None),
+            ("no_claim", 900.0, 100.0, "within tolerance", "no_claim"),
+            ("typo", 900.0, 100.0, "within tolerance", "refrence"),
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            res = lambda side: {"schema": "meshforge-bench-results/1", "node": "n", "threads": 4, "cases": [
+                dict({"name": n, "status": "ok", "median_ms": bt if side == "b" else mt}, **({"board": bd} if bd and side == "m" else {}))
+                for n, bt, mt, _, bd in rows]}
+            for f, doc in (("blender.json", res("b")), ("meshforge.json", res("m")),
+                           ("quality.json", {"schema": "meshforge-bench-quality/1", "cases": [
+                               {"name": n, "status": "ok", "verdict": v} for n, _, _, v, _ in rows]})):
+                with open(os.path.join(d, f), "w") as fh:
+                    json.dump(doc, fh)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                compare.main([d])
+        text = out.getvalue()
+        # geometric mean of 4x and 1x only.
+        self.assertIn("Geometric-mean speed-up over 2 cases: **2.00x**", text)
+        self.assertIn("3 case(s) have a quality verdict other than", text)
+        self.assertIn("(9.00x, unknown board kind", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

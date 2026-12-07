@@ -1471,6 +1471,8 @@ declare module "meshforge" {
     samples?: number;
     /** Occlusion distance in scene units: farther hits do not darken. Default 1. */
     distance?: number;
+    /** Edge-aware denoise passes (0 = off): smooths sampling noise but keeps creases, contact edges and UV islands apart; deterministic. 2-4 bring a low-sample bake closer to a converged one; the mean shifts slightly (about +0.3% at 8 samples). Default 0. Range >= 0, <= 8. */
+    denoise?: number;
     /** Sampling seed; the same seed gives the same image. Default 0. */
     seed?: number;
     /** Edge padding in texels around UV islands (so mipmaps do not bleed). Default 16. Range >= 0, <= 1024. */
@@ -1583,6 +1585,35 @@ declare module "meshforge" {
     /** PNG bits per channel: 8 or 16 (other values are refused). Default 8. Range >= 8, <= 16. */
     bit_depth?: number;
     /** Bake the mesh with its modifier stack evaluated. Default true. */
+    apply_modifiers?: boolean;
+  }
+  /** Bakes lightmaps for a scene: the diffuse lighting (direct + indirect bounces) every object receives, as irradiance / π in linear RGB without the surface's own colour (multiply by the base colour at render time; Blender's Diffuse bake with Color off), into each baked object's lightmap UV set (uv1 from uv_lightmap). Every object casts shadows and bounces light in its material colour (0.8 grey without one); emissive materials light too. Images <object>_lightmap (16-bit PNG by default). Not an undo step. Returns lightmap {images, objects, size, samples, bounces, scene_triangles, max_value}.
+   *  @example {"bounces":3,"lights":[{"direction":[0.3,0.5,-1],"strength":3,"type":"sun"}],"op":"bake_lightmap","samples":64,"size":512} */
+  export interface BakeLightmapCommand {
+    op: "bake_lightmap";
+    /** Objects to bake. Default: all (each needs the UV set). */
+    objects?: string[];
+    /** Suns {type:sun, direction, strength (W/m², default 1), color} and point lights {type:point, position, power (W, default 100), color}; Blender's units. At most 64. */
+    lights?: Array<{ type: "sun"; direction: Vec3; strength?: number; color?: Vec3 } | { type: "point"; position: Vec3; power?: number; color?: Vec3 }>;
+    /** Lightmap size per object, texels (square). Default 512. Range >= 1, <= 16384. */
+    size?: number;
+    /** Samples per texel: points over the texel, each with direct light and one indirect path. Default 64. Range >= 1, <= 65536. */
+    samples?: number;
+    /** Diffuse bounces; 0 = direct light only. Default 3. Range >= 0, <= 16. */
+    bounces?: number;
+    /** Edge-aware denoise passes (0 = off): smooths sampling noise but keeps creases and UV islands apart; deterministic. Loses some brightness where it rejects outliers (provisionally about -1.2% of the mean at 16 samples, more at fewer). Default 0. Range >= 0, <= 8. */
+    denoise?: number;
+    /** Sampling seed; the same seed gives the same images. Default 0. */
+    seed?: number;
+    /** Edge padding in texels around UV islands. Default 4. Range >= 0, <= 1024. */
+    margin?: number;
+    /** Lightmap UV set (1 = uv1, what uv_lightmap writes). Default 1. Range >= 0, <= 7. */
+    uv?: number;
+    /** Scale applied before writing the PNG (values above 1 clip; the result's max_value tells the brightest texel). Default 1. */
+    exposure?: number;
+    /** PNG bits per channel: 16 or 8 (other values are refused). Default 16. Range >= 8, <= 16. */
+    bit_depth?: number;
+    /** Use the meshes with their modifier stacks evaluated. Default true. */
     apply_modifiers?: boolean;
   }
   /** Paints vertex colours (linear RGBA per face corner; exported as glTF COLOR_0): a solid color or a gradient, on every face, the selection (faces or vertices), given faces, or the corners around given vertices. remove clears them. Returns painted_corners.
@@ -2387,6 +2418,7 @@ declare module "meshforge" {
     | BakeNormalCommand
     | BakeCurvatureCommand
     | BakeThicknessCommand
+    | BakeLightmapCommand
     | PaintVertexColorsCommand
     | CreateSkeletonCommand
     | AutoWeightsCommand

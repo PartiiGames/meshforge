@@ -235,6 +235,10 @@ pub const TYPES: &[(&str, &str)] = &[
         "array of skeleton joints {name: string, parent?: string, head: [x,y,z], tail?: [x,y,z]}, parents first",
     ),
     (
+        "light[]",
+        "array of lights: {\"type\":\"sun\", direction: [x,y,z], strength?: W/m², color?: [r,g,b]} or {\"type\":\"point\", position: [x,y,z], power?: W, color?: [r,g,b]}",
+    ),
+    (
         "joint rotations",
         "object of joint name -> [rx, ry, rz] Euler angles, e.g. {\"knee\": [60, 0, 0]}",
     ),
@@ -305,6 +309,17 @@ pub const LOFT_SECTION_FIELDS: &[Field] = &[
         "number | number[3]",
         "A twist around Y in degrees, or [rx, ry, rz] Euler degrees.",
     ),
+];
+
+/// Fields of one `bake_lightmap` light (`"light[]"`): `type` sun takes
+/// direction / strength / color, point takes position / power / color.
+pub const LIGHT_FIELDS: &[Field] = &[
+    Field::req("type", "string", "sun or point.").enums(&["sun", "point"]),
+    Field::opt("direction", "number[3]", "sun: the direction the light travels."),
+    Field::opt("strength", "number", "sun: irradiance in W/m² facing it (default 1)."),
+    Field::opt("position", "number[3]", "point: position."),
+    Field::opt("power", "number", "point: power in watts (default 100)."),
+    Field::opt("color", "number[3]", "Linear RGB colour (default white)."),
 ];
 
 /// The keys of one surface point (the `surface_point[]` type).
@@ -1207,6 +1222,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("height", "int", "Image height (overrides size).").range(1.0, 16384.0),
             Field::opt("samples", "int", "Rays per texel; width x height x samples at most 2^34.").def("64").range(1.0, 65536.0),
             Field::opt("distance", "number", "Occlusion distance in scene units: farther hits do not darken.").def("1"),
+            Field::opt("denoise", "int", "Edge-aware denoise passes (0 = off): smooths sampling noise but keeps creases, contact edges and UV islands apart; deterministic. 2-4 bring a low-sample bake closer to a converged one; the mean shifts slightly (about +0.3% at 8 samples).").def("0").range(0.0, 8.0),
             Field::opt("seed", "int", "Sampling seed; the same seed gives the same image.").def("0"),
             Field::opt("margin", "int", "Edge padding in texels around UV islands (so mipmaps do not bleed).").def("16").range(0.0, 1024.0),
             Field::opt("uv", "int", "UV set to bake into (0 = uv0).").def("0").range(0.0, 7.0),
@@ -1279,6 +1295,25 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("apply_modifiers", "bool", "Bake the mesh with its modifier stack evaluated.").def("true"),
         ],
         example: r#"{"op":"bake_thickness","object":"leaf","size":512,"samples":32,"distance":0.05}"#,
+    },
+    OpSpec {
+        op: "bake_lightmap",
+        summary: "Bakes lightmaps for a scene: the diffuse lighting (direct + indirect bounces) every object receives, as irradiance / π in linear RGB without the surface's own colour (multiply by the base colour at render time; Blender's Diffuse bake with Color off), into each baked object's lightmap UV set (uv1 from uv_lightmap). Every object casts shadows and bounces light in its material colour (0.8 grey without one); emissive materials light too. Images <object>_lightmap (16-bit PNG by default). Not an undo step. Returns lightmap {images, objects, size, samples, bounces, scene_triangles, max_value}.",
+        fields: &[
+            Field::opt("objects", "string[]", "Objects to bake. Default: all (each needs the UV set)."),
+            Field::opt("lights", "light[]", "Suns {type:sun, direction, strength (W/m², default 1), color} and point lights {type:point, position, power (W, default 100), color}; Blender's units. At most 64."),
+            Field::opt("size", "int", "Lightmap size per object, texels (square).").def("512").range(1.0, 16384.0),
+            Field::opt("samples", "int", "Samples per texel: points over the texel, each with direct light and one indirect path.").def("64").range(1.0, 65536.0),
+            Field::opt("bounces", "int", "Diffuse bounces; 0 = direct light only.").def("3").range(0.0, 16.0),
+            Field::opt("denoise", "int", "Edge-aware denoise passes (0 = off): smooths sampling noise but keeps creases and UV islands apart; deterministic. Loses some brightness where it rejects outliers (provisionally about -1.2% of the mean at 16 samples, more at fewer).").def("0").range(0.0, 8.0),
+            Field::opt("seed", "int", "Sampling seed; the same seed gives the same images.").def("0"),
+            Field::opt("margin", "int", "Edge padding in texels around UV islands.").def("4").range(0.0, 1024.0),
+            Field::opt("uv", "int", "Lightmap UV set (1 = uv1, what uv_lightmap writes).").def("1").range(0.0, 7.0),
+            Field::opt("exposure", "number", "Scale applied before writing the PNG (values above 1 clip; the result's max_value tells the brightest texel).").def("1"),
+            Field::opt("bit_depth", "int", "PNG bits per channel: 16 or 8 (other values are refused).").def("16").range(8.0, 16.0),
+            Field::opt("apply_modifiers", "bool", "Use the meshes with their modifier stacks evaluated.").def("true"),
+        ],
+        example: r#"{"op":"bake_lightmap","lights":[{"type":"sun","direction":[0.3,0.5,-1],"strength":3}],"size":512,"samples":64,"bounces":3}"#,
     },
     OpSpec {
         op: "paint_vertex_colors",
@@ -2316,10 +2351,11 @@ fn nested<'a>(
             }
             // Loft sections and skeleton joints: `sections[2].offset`, the
             // form loft's own errors use.
-            Some(Value::Array(a)) if matches!(f.ty, "section[]" | "joint[]" | "surface_point[]") => {
+            Some(Value::Array(a)) if matches!(f.ty, "section[]" | "joint[]" | "surface_point[]" | "light[]") => {
                 let el = match f.ty {
                     "section[]" => LOFT_SECTION_FIELDS,
                     "joint[]" => JOINT_FIELDS,
+                    "light[]" => LIGHT_FIELDS,
                     _ => SURFACE_POINT_FIELDS,
                 };
                 for (i, v) in a.iter().enumerate() {
@@ -2451,7 +2487,7 @@ fn value_has_type(ty: &str, v: &Value) -> bool {
         "number[2][]" => arr(v, None, &|x: &Value| arr(x, Some(2), &num)),
         "number[3][]" => arr(v, None, &|x: &Value| arr(x, Some(3), &num)),
         "number | number[2]" => num(v) || arr(v, Some(2), &num),
-        "section[]" | "joint[]" | "surface_point[]" => arr(v, None, &|x: &Value| x.is_object()),
+        "section[]" | "joint[]" | "surface_point[]" | "light[]" => arr(v, None, &|x: &Value| x.is_object()),
         "joint rotations" => v
             .as_object()
             .is_some_and(|m| m.values().all(|x| arr(x, Some(3), &num))),
@@ -2621,6 +2657,7 @@ mod tests {
             "joint[]" => {
                 json!([{"name": "a", "head": [0, 0, 0]}, {"name": "b", "parent": "a", "head": [0, 1, 0], "tail": [0, 2, 0]}])
             }
+            "light[]" => json!([{"type": "sun", "direction": [0.0, 0.0, -1.0], "strength": 2.0}, {"type": "point", "position": [0.0, 0.0, 2.0]}]),
             "modifier" => json!({"type": "subdivide"}),
             "modifier[]" => json!([{"type": "subdivide"}]),
             "number | number[3]" => json!(2.0),

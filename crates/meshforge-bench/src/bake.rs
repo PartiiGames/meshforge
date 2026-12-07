@@ -165,6 +165,7 @@ pub fn ao_options(p: &Value) -> AoOptions {
         distance: p.get("distance").and_then(Value::as_f64).unwrap_or(1.0) as f32,
         seed: g("seed", 0),
         margin: g("margin", 16) as u32,
+        denoise: g("denoise", 0) as u32,
     }
 }
 
@@ -265,4 +266,118 @@ pub fn write_raw(path: &std::path::Path, img: &BakeImage) -> std::io::Result<()>
     }
     b.extend_from_slice(&img.mask);
     std::fs::write(path, b)
+}
+
+/// One rectangle of the `room`: origin, edge `a`, edge `b`, subdivisions along `a`, along `b`.
+pub type RoomRect = ([f64; 3], [f64; 3], [f64; 3], u32, u32);
+
+/// The `room` generator's rectangles `(origin, a, b, subdivisions along a,
+/// along b)`; each quad's normal is `a × b` (into the room for the shell,
+/// out of the boxes). The room is 4 x 4 x 3 with its -y side open.
+pub fn room_rects(n: u32) -> Vec<RoomRect> {
+    let m = (n / 4).max(1);
+    vec![
+        ([-2.0, -2.0, 0.0], [4.0, 0.0, 0.0], [0.0, 4.0, 0.0], n, n),
+        ([-2.0, -2.0, 3.0], [0.0, 4.0, 0.0], [4.0, 0.0, 0.0], n, n),
+        ([-2.0, 2.0, 0.0], [4.0, 0.0, 0.0], [0.0, 0.0, 3.0], n, n),
+        ([-2.0, -2.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 3.0], n, n),
+        ([2.0, -2.0, 0.0], [0.0, 0.0, 3.0], [0.0, 4.0, 0.0], n, n),
+        ([0.1, -0.1, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], m, m),
+        ([0.1, -0.1, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], m, m),
+        ([1.1, 0.9, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], m, m),
+        ([0.1, 0.9, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0], m, m),
+        ([1.1, -0.1, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], m, m),
+    ]
+}
+
+/// The `room` generator: positions and quads (vertex order per rectangle:
+/// `j·(na+1) + i` along `a` then `b`; quads `[v, v+1, v+1+w, v+w]`).
+pub fn room_polygons(n: u32) -> (Vec<[f32; 3]>, Vec<[u32; 4]>) {
+    let mut pos = Vec::new();
+    let mut quads = Vec::new();
+    for (o, a, b, na, nb) in room_rects(n) {
+        let base = pos.len() as u32;
+        for j in 0..=nb {
+            for i in 0..=na {
+                let (s, t) = (i as f64 / na as f64, j as f64 / nb as f64);
+                pos.push(std::array::from_fn(|k| (o[k] + a[k] * s + b[k] * t) as f32));
+            }
+        }
+        let w = na + 1;
+        for j in 0..nb {
+            for i in 0..na {
+                let v = base + j * w + i;
+                quads.push([v, v + 1, v + 1 + w, v + w]);
+            }
+        }
+    }
+    (pos, quads)
+}
+
+/// Lightmap UVs of the `room`: quad `k` gets tile `(k mod G, k div G)` of a
+/// G x G grid (G = ceil(sqrt(quads))), inset by `pad` of a tile; corners
+/// `[v, v+1, v+1+w, v+w]` map to the tile's (0,0), (1,0), (1,1), (0,1) in
+/// glTF v-down coordinates (Blender's v is 1 − v).
+pub fn room_tile_uv(k: usize, corner: usize, quads: usize, pad: f64) -> [f32; 2] {
+    let g = (quads as f64).sqrt().ceil() as usize;
+    let (tx, ty) = ((k % g) as f64, (k / g) as f64);
+    let (s, t) = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)][corner];
+    [
+        ((tx + pad + (1.0 - 2.0 * pad) * s) / g as f64) as f32,
+        ((ty + pad + (1.0 - 2.0 * pad) * t) / g as f64) as f32,
+    ]
+}
+
+/// `bake_lightmap` on the room (one object; its `uv1` = the tile layout).
+pub fn run_lightmap(m: &mut Mesh, p: &Value, input: &Value) -> Result<BakeImage, String> {
+    use meshforge::bake::{bake_lightmaps, Light, LightmapBakeOptions, LightmapObject};
+    let layer = meshforge::attr::uv_name(1);
+    if m.attr(AttrDomain::Corner, &layer).is_none() {
+        let pad = input["params"]["pad"].as_f64().unwrap_or(0.1);
+        let nq = m.num_faces();
+        let mut uvs = vec![[0.0f32; 2]; m.halfedge_slots()];
+        for (k, f) in m.faces().enumerate() {
+            // Corner 0 is the quad's first vertex `v`, its smallest index.
+            let first = m.face_halfedges(f).min_by_key(|&h| m.from_vertex(h).index()).ok_or("room: empty face")?;
+            let (h0, mut h) = (first, first);
+            for c in 0..4 {
+                uvs[h.index()] = room_tile_uv(k, c, nq, pad);
+                h = m.next(h);
+            }
+            if h != h0 {
+                return Err("room: faces must be quads".into());
+            }
+        }
+        m.set_attr(AttrDomain::Corner, &layer, AttrData::Vec2(uvs)).map_err(|e| format!("{e:?}"))?;
+    }
+    let s = BakeSurface::from_mesh(m, &layer, Some(NormalMode::Flat)).map_err(|e| e.to_string())?;
+    let g = |k: &str, d: u64| p.get(k).and_then(Value::as_u64).unwrap_or(d);
+    let size = g("size", 512) as u32;
+    let mut lights = Vec::new();
+    for l in p["lights"].as_array().cloned().unwrap_or_default() {
+        let v3 = |k: &str| -> [f32; 3] { std::array::from_fn(|i| l[k][i].as_f64().unwrap_or(0.0) as f32) };
+        match l["type"].as_str() {
+            Some("sun") => {
+                let st = l["strength"].as_f64().unwrap_or(1.0) as f32;
+                lights.push(Light::Sun { direction: v3("direction"), irradiance: [st; 3] });
+            }
+            Some("point") => {
+                let pw = l["power"].as_f64().unwrap_or(100.0) as f32;
+                lights.push(Light::Point { position: v3("position"), intensity: [pw / (4.0 * std::f32::consts::PI); 3] });
+            }
+            t => return Err(format!("bake_lightmap: unknown light type {t:?}")),
+        }
+    }
+    let alb = p["albedo"].as_f64().unwrap_or(0.8) as f32;
+    let nt = s.tris.len();
+    let obj = LightmapObject { surface: &s, albedo: vec![[alb; 3]; nt], emission: vec![[0.0; 3]; nt], bake: true, width: size, height: size };
+    let opts = LightmapBakeOptions {
+        samples: g("samples", 64) as u32,
+        bounces: g("bounces", 3) as u32,
+        seed: g("seed", 0),
+        margin: g("margin", 4) as u32,
+        denoise: g("denoise", 0) as u32,
+    };
+    let mut r = bake_lightmaps(&[obj], &lights, &opts).map_err(|e| e.to_string())?;
+    r.pop().flatten().ok_or_else(|| "no lightmap".to_string())
 }
