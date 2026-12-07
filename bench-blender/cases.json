@@ -452,7 +452,7 @@
       "op_params": { "size": [1024, 512], "extrusion": 0.02, "max_ray_distance": 0.04, "tube_sides": 6,
                      "radius_root": 0.00004, "radius_tip": 0.00001, "silhouette_res": 512 },
       "max_repeat": 3,
-      "quality": { "metric": "the finest card level (input GLB from --write-inputs, both sides) textured with each side's coverage map: silhouette IoU/coverage vs the strands at alpha cutoffs 1/255 and 0.5; ours no worse than Blender's - 0.005 (README Hair)", "note": "reference row, no claim: Blender at 1x, one ray per texel centre (no anti-aliasing), so thin strands are mostly missed; Blender also bakes every card that shares an atlas cell into it in turn (each overwrites the last). Both bake rows are reference until a careful-user row lands" }
+      "quality": { "metric": "the finest card level (input GLB from --write-inputs, both sides) textured with each side's coverage map: silhouette IoU/coverage vs the strands at alpha cutoffs 1/255 and 0.5; ours no worse than Blender's - 0.005 (README Hair)", "note": "reference row, no claim: Blender at 1x, one ray per texel centre (no anti-aliasing), so thin strands are mostly missed; Blender also bakes every card that shares an atlas cell into it in turn (each overwrites the last). the claim uses hair_cards_bake_50k_careful" }
     },
     {
       "name": "hair_cards_bake_50k_ss4",
@@ -464,7 +464,18 @@
       "op_params": { "size": [1024, 512], "supersample": 4, "extrusion": 0.02, "max_ray_distance": 0.04, "tube_sides": 6,
                      "radius_root": 0.00004, "radius_tip": 0.00001, "silhouette_res": 512 },
       "max_repeat": 3,
-      "quality": { "metric": "as hair_cards_bake_50k, with Blender baking 4096 x 2048 (16 rays per output texel) box-averaged untimed to 1024 x 512: fractional coverage like ours (README Hair)", "note": "reference row, no claim: not a careful-user setup; every card that shares an atlas cell (about 125 per cell) is baked into it in turn, each overwriting the last (about 125x the rays needed, and it likely caps Blender's IoU). Both bake rows are reference until a careful-user row lands" }
+      "quality": { "metric": "as hair_cards_bake_50k, with Blender baking 4096 x 2048 (16 rays per output texel) box-averaged untimed to 1024 x 512: fractional coverage like ours (README Hair)", "note": "reference row, no claim: not a careful-user setup; every card that shares an atlas cell (about 125 per cell) is baked into it in turn, each overwriting the last (about 125x the rays needed, and it likely caps Blender's IoU). the claim uses hair_cards_bake_50k_careful" }
+    },
+    {
+      "name": "hair_cards_bake_50k_careful",
+      "status": "active",
+      "phase": "parity",
+      "input": { "generator": "strands_ball", "params": { "strands": 50000, "points": 16, "clumps": 800 } },
+      "op": "hair_cards_bake",
+      "op_params": { "size": [1024, 512], "supersample": 4, "blender_cards_per_cell": 1, "extrusion": 0.02, "max_ray_distance": 0.04, "tube_sides": 6,
+                     "radius_root": 0.00004, "radius_tip": 0.00001, "silhouette_res": 512 },
+      "max_repeat": 3,
+      "quality": { "metric": "as hair_cards_bake_50k; Blender's active object is one card per atlas cell (the cell's card with the most strands, as our bake picks; input GLB from --write-inputs), all strands as tubes selected, baked at 4096 x 2048 and box-averaged untimed to 1024 x 512 (README Hair)", "note": "careful-user row, carries the claim: chosen by a probe (README Hair-card bake): 1 card per cell beat 2 or 6 joined (they overwrite each other); ss4 is the only factor within 0.005 IoU of ss4 (ss3 drops 0.010/0.024); 6 tube sides (4 or 3 lose 0.007 / 0.016 IoU at cutoff 0.5; Blender 49 / 39 s instead of 63 s); cage 0.02 / ray 0.04 (0.01 / 0.02 loses 0.09 IoU, no time saved)" }
     },
     {
       "name": "hair_fur_ball",

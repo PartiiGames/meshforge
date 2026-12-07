@@ -290,6 +290,12 @@ For game code written against rc.1, the short upgrade guide is
   `hair_fur_ball` (quality only: `hair_fur`'s shells and fins vs the
   strands Blender's Generate Hair Curves grows; bench-blender/README.md
   "Hair").
+- Benchmark row `hair_cards_bake_50k_careful`, the hair-card bake's claim
+  row: Blender's active object is one card per atlas cell (the card our
+  bake uses first; new `op_params.blender_cards_per_cell`, written by
+  `meshforge-bench --write-inputs`), all strands as tubes, 4x supersampled.
+  Setup from a probe of cards per cell, supersample, tube sides and cage
+  (bench-blender/README.md "Hair-card bake").
 - **Curvature and thickness bakes** (`bake_curvature`, `bake_thickness`;
   `bake::vertex_mean_curvature`, `bake_vertex_curvature`,
   `bake_thickness`): mean curvature per vertex (cotangent Laplacian, mixed

@@ -282,7 +282,7 @@ The row also reports, untimed, our texture bake (`bake_ms`, 1024 x 512)
 and the silhouette of the finest level with the baked alpha applied
 (`textured_lod0`, at cutoff 1/255 and 0.5).
 
-### Hair-card bake (`hair_cards_bake_50k`)
+### Hair-card bake (`hair_cards_bake_50k_careful`, `hair_cards_bake_50k`, `hair_cards_bake_50k_ss4`)
 
 The same `strands_ball` strands baked onto the same cards. The cards are
 our finest level (default options), written once per run by
@@ -307,11 +307,35 @@ but **both are reference rows with no claim** (`"board": "reference"`:
 bracketed, out of the geometric mean): neither is a careful-user setup.
 The atlas cells are shared by many cards (about 125 per cell), and the
 selected-to-active bake writes each cell from every card that uses it in
-turn, each overwriting the last: about 125x the rays needed, and it likely
-also caps Blender's IoU (0.72 to 0.77 at 4x). A careful-user row (one card,
-or the same up to 6 cards we use, per cell; the smallest supersample that
-keeps IoU; the tightest cage) will carry the speed claim and the quality
-verdict when it lands.
+turn, each overwriting the last: about 125x the rays needed.
+
+**Claim row `hair_cards_bake_50k_careful`.** What a careful user bakes:
+the active object is one card per atlas cell (the cell's card with the
+most strands, the first our bake uses; `blender_cards_per_cell` 1:
+`--write-inputs` writes only those cards, 174 triangles), every strand as
+a tube selected, 4x supersampled. The settings come from a probe on one
+boat VM (Blender ms for one bake, IoU at cutoffs 1/255 / 0.5; ours 0.941 /
+0.940 throughout):
+
+| Blender setup | ss1 | ss2 | ss3 | ss4 |
+|---|---|---|---|---|
+| 1 card per cell | 19,127 ms, 0.585 / 0.585 | 25,822, 0.652 / 0.636 | 43,030, 0.674 / 0.590 | 63,212, 0.684 / 0.614 |
+| 2 cards per cell, joined | 19,487, 0.528 / 0.528 | 30,656, 0.593 / 0.575 | 47,053, 0.615 / 0.533 | 66,627, 0.624 / 0.555 |
+| 6 cards per cell, joined | 20,584, 0.543 / 0.543 | 31,927, 0.611 / 0.595 | 47,303, 0.632 / 0.548 | 73,808, 0.639 / 0.573 |
+
+Joined cards in one cell overwrite each other texel by texel, so one card
+per cell is both the fastest and the best. Only ss4 itself is within
+0.005 IoU of ss4 (ss3 drops 0.010 / 0.024). At 1 card, ss4: 4 or 3 tube
+sides lose IoU (0.682 / 0.607, 0.681 / 0.598; Blender 49 and 39 s), and a
+tighter cage loses more and saves no time (`extrusion` / `max_ray_distance`
+0.01 / 0.02: 0.595 / 0.507; 0.005 / 0.01: 0.531 / 0.402; both 63 s), so
+the row keeps 6 sides and 0.02 / 0.04. Baking only the kept cards' own
+strands (702 tubes) is fast (0.4 to 3.9 s) but nearly empty (IoU 0.013 to
+0.035): a card's rays see the strands around it, so all strands stay
+selected. Blender's IoU on this row is below the every-card reference
+rows' (0.767 / 0.723 at ss4): overwriting from many cards fills more
+texels. The claim row is still the careful setup: the same cards and
+cells as ours, the fewest rays.
 Timed: the bake operator (scene sync, BVH build, bake). Ours, timed:
 `hair_cards::bake::bake` of the finest level (colour, flow, depth,
 root-tip, id and alpha maps from up to 6 cards per atlas cell; the cards
@@ -319,10 +343,10 @@ are built before the clock). Quality: the cards textured with each side's
 coverage (our alpha, Blender's red channel) against the strands,
 silhouette IoU and coverage over 4 orthographic views at 512 px, at alpha
 cutoffs 1/255 and 0.5; verdict "within tolerance" when ours is no lower
-than Blender's minus 0.005 at both (reported per row; no claim yet). The
-atlas cells are shared by many cards (cells by width-to-length class);
-these rows bake each cell in Blender from every card that uses it, ours
-from the 6 with the most strands.
+than Blender's minus 0.005 at both. The atlas cells are shared by many
+cards (cells by width-to-length class); ours bakes each cell from the
+member strands of its 6 cards with the most strands, mapped into card
+space.
 
 ### Fur shells and fins (`hair_fur_ball`, quality only)
 
