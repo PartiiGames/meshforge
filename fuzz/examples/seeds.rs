@@ -6,7 +6,9 @@
 //!   in those examples, as libFuzzer dictionary entries;
 //! * `corpus/png/`: the PNG groom maps inlined in docs/command-api.md;
 //! * `corpus/text/`: the generated TrueType fixtures (plain, hostile and
-//!   CFF) behind a few option/text prefixes.
+//!   CFF) behind a few option/text prefixes;
+//! * `corpus/<target>/`: every past crash input kept in `regressions/<target>/`
+//!   (committed; replay one with `cargo fuzz run <target> regressions/<target>/<file>`).
 //!
 //! Run from `fuzz/`: `cargo run --example seeds` (any toolchain).
 
@@ -157,4 +159,17 @@ fn main() {
         }
     }
     println!("text: {k} seeds");
+
+    // Past crash inputs seed the corpus of their target.
+    let mut r = 0;
+    for t in fs::read_dir("regressions").into_iter().flatten().flatten() {
+        let target = t.file_name();
+        let out = format!("corpus/{}", target.to_string_lossy());
+        fs::create_dir_all(&out).unwrap();
+        for f in fs::read_dir(t.path()).unwrap().flatten() {
+            fs::copy(f.path(), format!("{out}/{}", f.file_name().to_string_lossy())).unwrap();
+            r += 1;
+        }
+    }
+    println!("regressions: {r} seeds");
 }
