@@ -2692,8 +2692,8 @@ fn bake_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value, String> {
         100.0 * (mean(&m.data) / mean(&b.data) - 1.0)
     );
     if let Some(rc) = case["quality"]["reference_case"].as_str() {
-        let rb = ref_file(&bdir, "blender", rc);
-        let rm = ref_file(&mdir, "meshforge", rc);
+        let rb = ref_file(bdir, "blender", rc);
+        let rm = ref_file(mdir, "meshforge", rc);
         if rb.exists() {
             let r = ch0(load_raw(&rb)?);
             let pb = pair(&b.data, &r.data);
