@@ -364,3 +364,100 @@ fn seam_mode_layouts_are_pinned() {
     let (std_max, high_max) = (worst(UvQuality::Standard), worst(UvQuality::High));
     assert!(std_max < high_max, "SLIM {std_max} vs ARAP {high_max}");
 }
+
+/// A crumpled `n x n` grid: heights from an integer hash, so the input is
+/// bit-identical on every target. One seam chart that folds: the unwrap
+/// bisects it many times (deep bisection of a single chart).
+fn crumpled(n: u32, amp: f32) -> Mesh {
+    let mut pos = Vec::new();
+    for j in 0..=n {
+        for i in 0..=n {
+            let mut h = (i as u64).wrapping_mul(0x9e3779b97f4a7c15)
+                ^ (j as u64).wrapping_mul(0xc2b2ae3d27d4eb4f);
+            h ^= h >> 29;
+            h = h.wrapping_mul(0xbf58476d1ce4e5b9);
+            h ^= h >> 32;
+            let z = (h % 1024) as f32 / 1024.0 * amp;
+            pos.push([i as f32 / n as f32, j as f32 / n as f32, z]);
+        }
+    }
+    let w = n + 1;
+    let mut faces = Vec::new();
+    for j in 0..n {
+        for i in 0..n {
+            let a = j * w + i;
+            faces.push([a, a + 1, a + w + 1, a + w]);
+        }
+    }
+    Mesh::from_polygons(&pos, &faces).unwrap()
+}
+
+/// Deep bisection of one chart: the pieces of each bisection are flattened
+/// in parallel and joined in piece order, so the layout is pinned and the
+/// same in pools of 1, 2, 4 and 8 threads.
+#[test]
+fn deep_bisection_layout_is_pinned_and_thread_independent() {
+    let want = 0x51174fa4ccfe1a6bu64;
+    let run = || {
+        let mut m = crumpled(40, 0.12);
+        let r = unwrap(
+            &mut m,
+            &UnwrapOptions {
+                charts: ChartMode::Seams,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        (uv_hash(&m), r.splits, r.charts)
+    };
+    let (got, splits, charts) = run();
+    println!("UVHASH deep (\"crumpled40\", {got:#018x}) splits {splits} charts {charts}");
+    assert!(splits >= 20, "the case must bisect deeply: {splits} splits");
+    #[cfg(feature = "rayon")]
+    for threads in [1usize, 2, 4, 8] {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        assert_eq!(pool.install(run).0, got, "{threads} threads differ");
+    }
+    assert_eq!(got, want, "deep-bisection UVs moved: {got:#018x}");
+}
+
+/// Timing of single-chart deep bisection (not a check; the UV gate runs it
+/// with `--ignored` and logs the lines): median of 5 at 1, 4 and 8 threads.
+/// With the pieces of each bisection in parallel, more threads must not be
+/// slower than one.
+#[cfg(feature = "rayon")]
+#[test]
+#[ignore]
+fn deep_bisection_timing() {
+    for (name, n) in [("crumpled50", 50u32), ("crumpled100", 100)] {
+        let base = crumpled(n, 0.12);
+        for threads in [1usize, 4, 8] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            let mut ms: Vec<f64> = (0..5)
+                .map(|_| {
+                    let mut m = base.clone();
+                    let t = std::time::Instant::now();
+                    pool.install(|| {
+                        unwrap(
+                            &mut m,
+                            &UnwrapOptions {
+                                charts: ChartMode::Seams,
+                                ..Default::default()
+                            },
+                        )
+                    })
+                    .unwrap();
+                    t.elapsed().as_secs_f64() * 1e3
+                })
+                .collect();
+            ms.sort_by(f64::total_cmp);
+            println!("DEEPTIME {name} threads {threads} median_ms {:.1}", ms[2]);
+        }
+    }
+}
