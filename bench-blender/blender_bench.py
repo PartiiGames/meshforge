@@ -2287,7 +2287,7 @@ class BakeAOInside(BakeEmitOf):
 class BakeLightmap(BakeAO):
     """bake_lightmap: Cycles DIFFUSE bake, Direct + Indirect, Color off
     (irradiance / pi), of the room: Diffuse BSDF of albedo op_params.albedo,
-    flat shading, black world, sun (angle 0) and point lights (radius 0)
+    flat shading, black world, no sample clamping, sun (angle 0) and point lights (radius 0)
     from op_params.lights, diffuse bounces = max bounces = op_params.bounces
     (other bounce types 0), samples per texel = op_params.samples."""
     impl = "bpy.ops.object.bake(type='DIFFUSE', pass_filter={'DIRECT','INDIRECT'}), Cycles CPU"
@@ -2319,6 +2319,10 @@ class BakeLightmap(BakeAO):
         sc.cycles.transparent_max_bounces = 0
         sc.cycles.caustics_reflective = False
         sc.cycles.caustics_refractive = False
+        # Cycles clamps indirect samples at 10 by default (a biased firefly
+        # filter); meshforge does not clamp, so compare unclamped.
+        sc.cycles.sample_clamp_direct = 0.0
+        sc.cycles.sample_clamp_indirect = 0.0
         w = sc.world
         w.use_nodes = True
         bg = next((n for n in w.node_tree.nodes if n.type == "BACKGROUND"), None)
