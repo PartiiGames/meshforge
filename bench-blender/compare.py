@@ -29,16 +29,14 @@ its quality columns show both PSNRs against the converged reference, and
 the label carries the denoise's mean bias (ours' mean over Blender's, from
 the quality metrics). When the two sides' converged references agree by less
 than REFS_AGREE_MIN_DB, or the case is marked
-`"board": "denoised_no_claim"` (bake_lightmap_room_1k_denoised: the
-lightmap references disagree), the row says "no claim" instead.
+`"board": "denoised_no_claim"`, the row says "no claim" instead.
 Only rows whose quality verdict is "match" or "within tolerance" count in the
 geometric mean and the tally. Any other verdict brackets the speed: "differs"
 or "worse than Blender" as "quality differs", unjudged or reported verdicts as
 "not judged: <verdict>". A denoised row claims matched PSNR only with a
 claiming verdict and references that agree by REFS_AGREE_MIN_DB or more in the
 same run; otherwise it says "no claim". `"board": "no_claim"` (with an optional
-`board_note`) brackets a row as "no claim" (bake_lightmap_room_1k until the
-lightmap sampler fix), and an unknown board kind is bracketed as such. A
+`board_note`) brackets a row as "no claim", and an unknown board kind is bracketed as such. A
 meshforge result without a board kind takes the one in cases.json /
 cases-bake.json (or --cases files). "(repeated edits)" rows follow the same
 bracket rules and are never counted.

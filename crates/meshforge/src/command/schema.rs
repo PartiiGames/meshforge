@@ -1305,7 +1305,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("size", "int", "Lightmap size per object, texels (square).").def("512").range(1.0, 16384.0),
             Field::opt("samples", "int", "Samples per texel: points over the texel, each with direct light and one indirect path.").def("64").range(1.0, 65536.0),
             Field::opt("bounces", "int", "Diffuse bounces; 0 = direct light only.").def("3").range(0.0, 16.0),
-            Field::opt("denoise", "int", "Edge-aware denoise passes (0 = off): smooths sampling noise but keeps creases and UV islands apart; deterministic. Loses some brightness where it rejects outliers (provisionally about -1.2% of the mean at 16 samples, more at fewer).").def("0").range(0.0, 8.0),
+            Field::opt("denoise", "int", "Edge-aware denoise passes (0 = off): smooths sampling noise but keeps creases and UV islands apart; deterministic. Loses some brightness where it rejects outliers (about -1.1% of the mean at 16 samples, more at fewer).").def("0").range(0.0, 8.0),
             Field::opt("seed", "int", "Sampling seed; the same seed gives the same images.").def("0"),
             Field::opt("margin", "int", "Edge padding in texels around UV islands.").def("4").range(0.0, 1024.0),
             Field::opt("uv", "int", "Lightmap UV set (1 = uv1, what uv_lightmap writes).").def("1").range(0.0, 7.0),
