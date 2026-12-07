@@ -145,6 +145,11 @@ pub(crate) fn denoise(
             let tol = sigma_v * sigma[i] + 1e-4;
             let mut acc = [0f32; 4];
             let mut wsum = 0f32;
+            // The result is a convex combination of the taps: clamp it to
+            // their range so rounding cannot step outside (an AO of 1.0 stays
+            // 1.0, never 1.0000001).
+            let mut lo = [f32::INFINITY; 4];
+            let mut hi = [f32::NEG_INFINITY; 4];
             for (ky, hy) in B3.iter().enumerate() {
                 let ny = y as i64 + (ky as i64 - 2) * step as i64;
                 if ny < 0 || ny >= h as i64 {
@@ -167,14 +172,17 @@ pub(crate) fn denoise(
                     let wv = fall((luma(src, j) - li).abs() / tol);
                     let wt = hx * hy * g * wv;
                     for c in 0..channels.min(4) {
-                        acc[c] += wt * src[j * channels + c];
+                        let v = src[j * channels + c];
+                        acc[c] += wt * v;
+                        lo[c] = lo[c].min(v);
+                        hi[c] = hi[c].max(v);
                     }
                     wsum += wt;
                 }
             }
             if wsum > 0.0 {
                 for c in 0..channels.min(4) {
-                    out[x * channels + c] = acc[c] / wsum;
+                    out[x * channels + c] = (acc[c] / wsum).clamp(lo[c], hi[c]);
                 }
             }
         }
@@ -227,6 +235,22 @@ mod tests {
         // The step stays sharp: the texels either side of it keep their side.
         for y in 0..h {
             assert!(d[y * w + w / 2 - 1] < 0.35 && d[y * w + w / 2] > 0.65);
+        }
+    }
+
+    #[test]
+    fn stays_within_the_input_range() {
+        // Many weights summing a constant: rounding must not leave [lo, hi].
+        let (w, h) = (37usize, 23usize);
+        let (mut pos, nrm) = plane(w, h);
+        for (i, p) in pos.iter_mut().enumerate() {
+            p[2] = 0.3 * noise(i * 7);
+        }
+        for v0 in [1.0f32, 0.1, 0.7, 1e-3] {
+            let mut d: Vec<f32> = (0..w * h).map(|i| if noise(i) > 0.3 { v0 * 0.999 } else { v0 }).collect();
+            let mask = vec![MASK_BAKED; w * h];
+            denoise(&mut d, 1, &mask, w as u32, h as u32, &pos, &nrm, 5, 2.0);
+            assert!(d.iter().all(|&x| x <= v0 && x >= v0 * 0.999), "{v0}");
         }
     }
 
