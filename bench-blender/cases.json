@@ -662,6 +662,8 @@
     {
       "name": "bake_lightmap_room_1k",
       "status": "active",
+      "board": "no_claim",
+      "board_note": "our lightmap sampler does not converge yet (seed-to-seed 10.6 dB at 4096 paths vs Blender 27.9 dB); no claim until the sampler fix",
       "phase": "parity",
       "input": {
         "generator": "room",

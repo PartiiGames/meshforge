@@ -2292,7 +2292,7 @@ the brightest texel. The same `seed` gives the same images on every machine.
 as `bake_ao`'s over each lightmap. It loses some energy where it rejects
 bright outliers (fireflies near lights): on the bench room the mean
 lightmap value drops by about 4.2%, 2.3%, 1.2% and 0.6% at 4, 8, 16 and 32
-samples, so use more samples (16 or more) where absolute brightness
+samples (provisional: measured before a lightmap sampler fix), so use more samples (16 or more) where absolute brightness
 matters. `lights` takes at most 64 lights.
 
 ```json

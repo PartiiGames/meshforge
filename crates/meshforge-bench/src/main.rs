@@ -1436,6 +1436,9 @@ fn run_case(
         if let Some(b) = case.get("board") {
             res["board"] = b.clone();
         }
+        if let Some(b) = case.get("board_note") {
+            res["board_note"] = b.clone();
+        }
         if let Some(tol) = case.get("count_tolerance") {
             res["count_tolerance"] = tol.clone();
         }

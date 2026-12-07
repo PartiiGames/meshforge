@@ -31,9 +31,14 @@ the quality metrics). When the two sides' converged references agree by less
 than REFS_AGREE_MIN_DB, or the case is marked
 `"board": "denoised_no_claim"` (bake_lightmap_room_1k_denoised: the
 lightmap references disagree), the row says "no claim" instead.
-A case whose quality verdict is "differs" (or "worse than Blender") is not a
-claim either: its speed is bracketed with "quality differs" and left out of
-the geometric mean and the tally.
+Only rows whose quality verdict is "match" or "within tolerance" count in the
+geometric mean and the tally. Any other verdict brackets the speed: "differs"
+or "worse than Blender" as "quality differs", unjudged or reported verdicts as
+"not judged: <verdict>". A denoised row claims matched PSNR only with a
+claiming verdict and references that agree by REFS_AGREE_MIN_DB or more in the
+same run; otherwise it says "no claim". `"board": "no_claim"` (with an optional
+`board_note`) brackets a row as "no claim" (bake_lightmap_room_1k until the
+lightmap sampler fix), and an unknown board kind is bracketed as such.
 A case marked `"board": "reference"` is a weaker setting of another row's
 Blender side, kept for comparison only (hair_cards_bake_50k and
 hair_cards_bake_50k_ss4: Blender bakes every card sharing an atlas cell in
@@ -58,8 +63,15 @@ COUNT_KEYS = ("verts", "edges", "faces")
 REFS_AGREE_MIN_DB = 30.0
 
 
+# Quality verdicts that back a speed claim; every other verdict (unjudged,
+# reported, differs, worse) keeps the row out of the mean.
+CLAIM_VERDICTS = ("match", "within tolerance")
+# Board kinds a case may carry in cases.json; any other value is bracketed.
+BOARD_KINDS = ("no_blender_equivalent", "reference", "denoised_matched_psnr", "denoised_no_claim", "no_claim")
+
+
 def denoise_note(qc):
-    """'mean bias +0.3%' (ours vs Blender) and the references' agreement in dB, from bake quality metrics."""
+    """('mean bias +0.3%' (ours vs Blender), references' agreement in dB or None), from bake quality metrics."""
     mt = ((qc or {}).get("metrics") or {})
     mean = mt.get("mean") or {}
     mm, mb = mean.get("meshforge"), mean.get("blender")
@@ -68,10 +80,47 @@ def denoise_note(qc):
     return bias, agree
 
 
-def claim_blocked(qc):
-    """True when the quality verdict says ours is worse or different."""
-    v = str((qc or {}).get("verdict", ""))
-    return v.startswith("differs") or v.startswith("worse")
+def speed_cell(bt, mt, mc, qc, cm):
+    """The speed-up cell of one row and how it counts: (text, kind), kind one of
+    'counted' (in the geometric mean and tally), 'withheld' (no quality result),
+    'differs' / 'not judged' (verdict not in CLAIM_VERDICTS), 'board' (a board
+    kind keeps it out), 'mismatch' (output counts differ) or 'none' (no time)."""
+    if not (bt and mt):
+        return "–", "none"
+    q_ok = bool(qc) and qc.get("status") == "ok"
+    if not q_ok:
+        return "withheld", "withheld"
+    s = bt / mt
+    verdict = str(qc.get("verdict", ""))
+    board = (mc or {}).get("board")
+    if board is not None and board not in BOARD_KINDS:
+        return "(%.2fx, unknown board kind %r)" % (s, board), "board"
+    if board == "no_blender_equivalent":
+        return "(%.2fx, no Blender equivalent)" % s, "board"
+    if board == "reference":
+        return "(%.2fx, reference row)" % s, "board"
+    if board == "no_claim":
+        return "(%.2fx, no claim: %s)" % (s, (mc or {}).get("board_note") or "see cases.json"), "board"
+    if board in ("denoised_matched_psnr", "denoised_no_claim"):
+        bias, agree = denoise_note(qc)
+        if board == "denoised_no_claim":
+            why = "the converged references disagree"
+        elif agree is None:
+            why = "references not compared in this run"
+        elif agree < REFS_AGREE_MIN_DB:
+            why = "references agree only %.1f dB" % agree
+        elif verdict not in CLAIM_VERDICTS:
+            why = "verdict %s" % (verdict or "missing")
+        else:
+            return "(%.2fx, denoised, matched PSNR vs Blender's converged reference; %s)" % (s, bias), "board"
+        return "(%.2fx, denoised, no claim: %s; %s)" % (s, why, bias), "board"
+    if verdict.startswith("differs") or verdict.startswith("worse"):
+        return "(%.2fx, quality differs)" % s, "differs"
+    if verdict not in CLAIM_VERDICTS:
+        return "(%.2fx, not judged: %s)" % (s, verdict or "no verdict"), "not judged"
+    if cm is False:
+        return "(%.2fx)" % s, "mismatch"  # not comparable: different output
+    return ("**%.2fx**" % s if s >= 2.0 else "%.2fx" % s), "counted"
 
 
 def load(path):
@@ -241,33 +290,13 @@ def main(argv=None):
             qcols = ("–", why, "–")
         if cm is False:
             mismatches += 1
-        if bt and mt and not q_ok:
+        sp, kind = speed_cell(bt, mt, mc, qc, cm)
+        if kind == "withheld":
             withheld.append(n)
-            sp = "withheld"
-        elif bt and mt and mc.get("board") == "no_blender_equivalent":
-            sp = "(%.2fx, no Blender equivalent)" % (bt / mt)
-        elif bt and mt and mc.get("board") in ("denoised_matched_psnr", "denoised_no_claim"):
-            bias, agree = denoise_note(qc)
-            if mc.get("board") == "denoised_no_claim":
-                sp = "(%.2fx, denoised, no claim: the converged references disagree; %s)" % (bt / mt, bias)
-            elif agree is not None and agree < REFS_AGREE_MIN_DB:
-                sp = "(%.2fx, denoised, no claim: references agree only %.1f dB; %s)" % (bt / mt, agree, bias)
-            else:
-                sp = "(%.2fx, denoised, matched PSNR vs Blender's converged reference; %s)" % (bt / mt, bias)
-        elif bt and mt and mc.get("board") == "reference":
-            sp = "(%.2fx, reference row)" % (bt / mt)
-        elif bt and mt and claim_blocked(qc):
+        elif kind == "counted":
+            speedups.append(bt / mt)
+        elif kind in ("differs", "not judged"):
             quality_blocked.append(n)
-            sp = "(%.2fx, quality differs)" % (bt / mt)
-        elif bt and mt:
-            s = bt / mt
-            if cm is False:
-                sp = "(%.2fx)" % s  # not comparable: different output
-            else:
-                speedups.append(s)
-                sp = "**%.2fx**" % s if s >= 2.0 else "%.2fx" % s
-        else:
-            sp = "–"
         cms = {True: "yes", False: "**no**", None: "–"}[cm]
         threads = (bc or mc).get("threads", b.get("threads"))
         times = (fmt_ms(mt), fmt_ms(bt)) if q_ok else ("withheld", "withheld")
@@ -299,8 +328,9 @@ def main(argv=None):
     if mismatches:
         print("%d case(s) have different output counts; their speed-up is shown in brackets and left out of the mean." % mismatches)
     if quality_blocked:
-        print("Quality differs from Blender's for %d case(s), so their speed is bracketed and left out of the mean: %s." % (
-            len(quality_blocked), ", ".join(quality_blocked)))
+        print("%d case(s) have a quality verdict other than %s (differs, unjudged or reported), so their speed is "
+              "bracketed and left out of the mean: %s." % (
+                  len(quality_blocked), " / ".join(CLAIM_VERDICTS), ", ".join(quality_blocked)))
     if withheld:
         print("No quality result for %d case(s), so their speed is withheld and left out of the mean: %s." % (
             len(withheld), ", ".join(withheld)))

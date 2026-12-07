@@ -256,11 +256,14 @@ For game code written against rc.1, the short upgrade guide is
   bench sweep rows `bake_lightmap_room_1k_dn3_s{4,8,16,32}` and board row
   `bake_lightmap_room_1k_denoised`. The filter is not exactly
   energy-preserving: on the bench rows the mean shifts by +0.3% (AO, 8
-  samples) and -4.2%, -2.3%, -1.2%, -0.6% (lightmap, 4, 8, 16, 32 samples:
-  rejected fireflies near the point light); the board prints this bias
-  beside each denoised row. The denoised lightmap row is a reference row
-  (no quality claim) until our and Blender's converged lightmap references
-  agree.
+  samples) and, provisionally, -4.2%, -2.3%, -1.2%, -0.6% (lightmap, 4, 8,
+  16, 32 samples; measured before the lightmap sampler fix); the board
+  prints this bias beside each denoised row. Both lightmap board rows (raw
+  and denoised) are "no claim" until the lightmap sampler converges: our
+  4096-path lightmap agrees with another seed of itself only 10.6 dB
+  (Blender's 27.9 dB), because the footprint and every bounce share one
+  Sobol index. The bench board (`compare.py`) counts a row in the mean only
+  when its quality verdict is "match" or "within tolerance".
 - **Faster bakes**: AO, thickness and lightmap rays run on a 4-wide BVH
   (collapsed from the SAH tree, 4-triangle packets); the SAH BVH build
   scans and gathers in parallel (the same tree); the normal bake borrows a
