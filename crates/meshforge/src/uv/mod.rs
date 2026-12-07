@@ -238,6 +238,7 @@ impl fmt::Display for UvError {
 impl std::error::Error for UvError {}
 
 /// `!(x > 0)`, true for NaN too (for option checks).
+#[cfg(feature = "command")]
 pub(crate) fn not_positive(x: f64) -> bool {
     geom::not_gt(x, 0.0)
 }

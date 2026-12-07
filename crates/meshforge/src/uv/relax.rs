@@ -215,6 +215,9 @@ fn relax_island(
             for &w in t {
                 fixed[w as usize] = true;
             }
+            // Held corners must stay put: no centroid restore, and only
+            // free corners are written.
+            has_pin = true;
         }
     }
     if !has_pin {
