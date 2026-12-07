@@ -357,13 +357,23 @@ impl std::hash::Hasher for IdHash {
 const DS_N: usize = 1;
 /// Dual scattering density factors (Zinke et al. use 0.7; fitted to
 /// Cycles on the hair-score grooms).
-const DS_DF: f32 = 0.2;
-const DS_DB: f32 = 0.45;
+// DIAG ONLY (hair-look-diag): env knobs.
+fn kn(name: &str, d: f32) -> f32 {
+    static K: std::sync::OnceLock<Vec<(String, f32)>> = std::sync::OnceLock::new();
+    let k = K.get_or_init(|| std::env::vars().filter(|(a, _)| a.starts_with("MF_")).filter_map(|(a, b)| b.parse().ok().map(|v| (a, v))).collect());
+    k.iter().find(|(a, _)| a == name).map_or(d, |x| x.1)
+}
+#[allow(non_snake_case)]
+fn DSDF() -> f32 { kn("MF_DF", 0.2) }
+#[allow(non_snake_case)]
+fn DSDB() -> f32 { kn("MF_DB", 0.45) }
+#[allow(non_snake_case)]
+fn DSGEO() -> f32 { kn("MF_GEO", 0.6) }
+fn lobe_on(p: usize) -> f32 { if (kn("MF_LOBE", 15.0) as u32) & (1 << p) != 0 { 1.0 } else { 0.0 } }
 /// Gain of the repeated forward scattering in the multiple-scattering
 /// colour: the scattered light is boosted by 1 / (1 - DS_GEO a_f) per
 /// channel (a geometric series of further fibre crossings), so dark hair
 /// keeps the saturated brown Cycles' path tracing gives it.
-const DS_GEO: f32 = 0.6;
 
 fn gauss1(x: f32, var: f32) -> f32 {
     let v = var.max(1e-4);
@@ -607,13 +617,13 @@ impl Fibre {
                 while d < -PI {
                     d += 2.0 * PI;
                 }
-                let w = m[p] * logistic(d, self.s) * self.trim_norm;
+                let w = lobe_on(p) * m[p] * logistic(d, self.s) * self.trim_norm;
                 for c in 0..3 {
                     out[c] += w * v.ap[p][c];
                 }
             }
             for c in 0..3 {
-                out[c] += m[3] * v.ap[3][c];
+                out[c] += lobe_on(3) * m[3] * v.ap[3][c];
             }
         }
         out
@@ -1914,7 +1924,7 @@ impl BandCtx<'_> {
             if t > 1e-4 {
                 let fs = fib.eval_views(views, sigma, u, *d);
                 let fb = f_back(0.0);
-                let dir = [0, 1, 2].map(|c| fs[c] * inv_n + DS_DB * fb[c]);
+                let dir = [0, 1, 2].map(|c| fs[c] * inv_n + DSDB() * fb[c]);
                 c = add(c, scale(mul3(dir, l.rgb), t));
             }
             if self.ms > 0.0 {
@@ -1923,7 +1933,7 @@ impl BandCtx<'_> {
                 // exp(-n (1 - a_f)) arrives, the surface layer included
                 // (lit by its neighbours as much as by the light).
                 let sf2 = n * fib.beta_f2;
-                let w = af.map(|a| DS_DF * (-n * (1.0 - a)).exp() / (1.0 - DS_GEO * a).max(0.05));
+                let w = af.map(|a| DSDF() * (-n * (1.0 - a)).exp() / (1.0 - DSGEO() * a).max(0.05));
                 if w.iter().any(|&x| x > 2e-3) {
                     // Wide lobes: Marschner's Gaussian in theta_i + theta_o
                     // over cos^2 theta_d stands in for d'Eon's M_p (a tenth
@@ -1937,7 +1947,7 @@ impl BandCtx<'_> {
                         }
                     }
                     let fb = f_back(sf2);
-                    let sc = [0, 1, 2].map(|c| self.ms * w[c] * DS_DF * (fss[c] + PI * DS_DB * fb[c]));
+                    let sc = [0, 1, 2].map(|c| self.ms * w[c] * DSDF() * (fss[c] + PI * DSDB() * fb[c]));
                     c = add(c, mul3(sc, l.rgb));
                 }
             }
@@ -1947,12 +1957,12 @@ impl BandCtx<'_> {
             let env = self.dome_maps.iter().zip(self.dome_anti).fold([0.0f32; 3], |acc, (m, &a)| {
                 add(acc, m.env(&self.dome_maps[a], add(p, scale(m.dir, self.amb_bias)), bias, self.scene.ambient))
             });
-            let env = scale(env, inv_d);
+            let env = scale(env, inv_d * kn("MF_ENV", 1.0));
             // Environment light: the white surface reflection (A_0) plus
             // a multiply-scattered colour term (light that went through
             // several fibres before leaving towards the camera).
             // Gains fitted to Cycles world-only renders (hair score).
-            let (ka, pa, kr) = (0.9f32, 2.2f32, 0.9f32);
+            let (ka, pa, kr) = (kn("MF_KA", 0.9), kn("MF_PA", 2.2), kn("MF_KR", 0.9));
             let mut a0 = 0.0f32;
             for &h in hs {
                 a0 += fib.albedo_r(u, wo, h);
