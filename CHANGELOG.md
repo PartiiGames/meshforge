@@ -421,12 +421,18 @@ For game code written against rc.1, the short upgrade guide is
   `members`, `near`) (bench-blender/README.md "Hair-card bake"). Each bake
   row's quality verdict is against its own Blender output on silhouette IoU
   (alpha cutoffs 1/255, 0.3 and 0.5), worded "no worse on silhouette IoU".
-  Coverage accuracy is reported, not judged: new
-  `hair_cards::silhouette::compare_opacity` (alpha-blended card opacity vs
-  the strands' fractional coverage, mean absolute error and bias, over one
-  pixel mask shared by every texture), beside opaque-card and flat-grey
-  controls (a flat 50 % alpha scores well on it, so it cannot rank bakes). Both sides
-  count the coverage map's texels as the bake's output counts.
+  Coverage accuracy is reported, not judged (`compare_opacity`, below),
+  beside opaque-card and flat-grey controls. Both sides count the coverage
+  map's texels as the bake's output counts. The row is marked
+  `"board": "coverage_caveat"`: compare.py brackets it and keeps it out of
+  the speed and memory means, since the claim is made separately in the
+  README with its caveat; every row with a board kind is now also left out
+  of the memory mean.
+- `hair_cards::silhouette::compare_opacity` and `silhouette::Opacity`:
+  alpha-blended card opacity against the strands' fractional coverage
+  (mean absolute error and bias, per pixel and for the mean), over one
+  pixel mask shared by every texture compared (strands or card geometry).
+  A flat 50 % alpha scores well on it, so it cannot rank bakes by itself.
 - **Curvature and thickness bakes** (`bake_curvature`, `bake_thickness`;
   `bake::vertex_mean_curvature`, `bake_vertex_curvature`,
   `bake_thickness`): mean curvature per vertex (cotangent Laplacian, mixed
@@ -580,11 +586,15 @@ For game code written against rc.1, the short upgrade guide is
   and 3.7 to 2.5 MiB (capped), which is the finished mesh itself.
 
 ### Fixed
+
 - Benchmark `hair_cards_bake` rows (Blender side): the strand tubes were
   built Y-up while the glTF importer turns the cards Z-up, so every card sat
   rotated 90 degrees about X away from its strands; Blender's numbers on
   these rows before the fix were wrong. The tubes are now built in
-  Blender's space, with an untimed check that cards and strands overlap.
+  Blender's space, with an untimed check that fails the case unless the
+  median distance from a card vertex to the nearest strand point is under
+  a quarter of the cage and a quarter of the same distance with the swap
+  undone.
 
 - Boolean: a union whose operands meet through a loop narrower than the
   clean-up tolerance (a corner of one solid barely piercing the other, so

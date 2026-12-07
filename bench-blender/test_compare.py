@@ -54,10 +54,17 @@ class SpeedCell(unittest.TestCase):
         self.assertEqual(self.kind(q("match"), cm=False), ("(3.00x)", "mismatch"))
 
     def test_board_kinds_never_count(self):
-        for b in ("no_blender_equivalent", "reference", "no_claim", "denoised_no_claim", "denoised_matched_psnr"):
+        for b in ("no_blender_equivalent", "reference", "no_claim", "denoised_no_claim", "denoised_matched_psnr",
+                  "coverage_caveat"):
             self.assertEqual(self.kind(q("within tolerance", agree=50.0), board=b)[1], "board", b)
         text, kind = self.kind(q("within tolerance"), board="no_claim", note="sampler fix pending")
         self.assertIn("no claim: sampler fix pending", text)
+
+    def test_coverage_caveat_is_bracketed_with_its_note(self):
+        text, kind = self.kind(q("no worse on silhouette IoU"), board="coverage_caveat")
+        self.assertEqual(kind, "board")
+        self.assertEqual(text, "(3.00x, speed claim shown separately: coverage accuracy worse than Blender, "
+                               "README Hair-card bake)")
 
     def test_unknown_board_kind_is_bracketed(self):
         text, kind = self.kind(q("within tolerance"), board="denoised_matched_psrn")
@@ -90,10 +97,16 @@ class GeometricMean(unittest.TestCase):
             ("reported", 900.0, 100.0, "reported (council)", None),
             ("no_claim", 900.0, 100.0, "within tolerance", "no_claim"),
             ("typo", 900.0, 100.0, "within tolerance", "refrence"),
+            ("caveat", 900.0, 100.0, "within tolerance", "coverage_caveat"),
         ]
+        # Memory (KiB, ours / Blender): only the two unmarked rows reach the memory mean.
+        mem = {"judged_a": (2048, 8192), "judged_b": (2048, 2048), "caveat": (25600, 9128960)}
         with tempfile.TemporaryDirectory() as d:
             res = lambda side: {"schema": "meshforge-bench-results/1", "node": "n", "threads": 4, "cases": [
-                dict({"name": n, "status": "ok", "median_ms": bt if side == "b" else mt}, **({"board": bd} if bd and side == "m" else {}))
+                dict({"name": n, "status": "ok", "median_ms": bt if side == "b" else mt},
+                     **({"board": bd} if bd and side == "m" else {}),
+                     **({"mem": {"status": "ok", "method": "t", "peak_kib": 1,
+                                 "op_peak_extra_kib": mem[n][0 if side == "m" else 1]}} if mem.get(n) else {}))
                 for n, bt, mt, _, bd in rows]}
             for f, doc in (("blender.json", res("b")), ("meshforge.json", res("m")),
                            ("quality.json", {"schema": "meshforge-bench-quality/1", "cases": [
@@ -108,6 +121,10 @@ class GeometricMean(unittest.TestCase):
         self.assertIn("Geometric-mean speed-up over 2 cases: **2.00x**", text)
         self.assertIn("3 case(s) have a quality verdict other than", text)
         self.assertIn("(9.00x, unknown board kind", text)
+        self.assertIn("(9.00x, speed claim shown separately", text)
+        # memory: geometric mean of 4x and 1x; the caveat row bracketed.
+        self.assertIn("no board kind: **2.00x**", text)
+        self.assertIn("(356.60x, coverage_caveat)", text)
 
 
 if __name__ == "__main__":

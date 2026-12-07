@@ -311,7 +311,8 @@ our finest level (default options), written once per run by
 glTF importer turns the cards from Y-up to Z-up, so Blender builds the
 strands in the same space. An untimed check stops the run unless the
 median distance from a card vertex to the nearest strand point is under
-the cage (0.02) and smaller than with the swap undone. (Before the fix
+a quarter of the cage (0.02) and under a quarter of the same distance with
+the swap undone (measured: 0.0008 against 0.0213). (Before the fix
 every card sat rotated 90 degrees away from its strands, and all earlier
 Blender numbers on these rows were wrong.)
 
@@ -415,15 +416,19 @@ by the shared mask); compare MAE only within a table.
 side runs first, each round 1 warm-up + 3 repeats, medians; 1-minute load
 0.94 at the start of timing, 1.82 at the end):
 
-- Speed: ours 54.9 ms, Blender 70,548 ms (careful row): 1286x.
+- Speed: ours 54.9 ms, Blender 70,548 ms (careful row): 1286x. Shown
+  separately here and out of the board's means: the row is marked
+  `"board": "coverage_caveat"`, since its coverage accuracy is worse than
+  Blender's.
 - Memory (the op's own peak): ours 25 MB, Blender 8,915 MB.
 - Quality: silhouette no worse on this input (ours IoU 0.941 / 0.940 /
-  0.940 at cutoffs 1/255 / 0.3 / 0.5, Blender 0.925 / 0.908 / 0.884).
-  Coverage accuracy is not claimed: our MAE is 0.204, Blender's 0.148;
-  the controls score 0.208 (opaque) and 0.136 (flat 50 % alpha).
+  0.940 at cutoffs 1/255 / 0.3 / 0.5, Blender 0.925 / 0.908 / 0.884), which
+  is no more than plain opaque cards reach here (the opaque control scores
+  0.941 too). Coverage accuracy is not claimed: our MAE is 0.204, Blender's
+  0.148; the controls score 0.208 (opaque) and 0.136 (flat 50 % alpha).
 - Beside it: Blender baking only the cards' own strands (members only) took
-  18 s (one cold bake in the probe) with MAE 0.113, a lower IoU (0.900 /
-  0.800) and a different output.
+  18 s (one cold bake in the probe), with a lower IoU (0.900 / 0.800) and a
+  different output.
 
 Reference rows in the same gate (no claim): every card active at 4x, ours
 54.9 ms vs Blender 74,934 ms; at 1x, 49.2 ms vs 17,364 ms. The axis check

@@ -2332,9 +2332,10 @@ class HairCardsBake:
         self.strand_bbox = [pos.min(axis=0).tolist(), pos.max(axis=0).tolist()]
         # Untimed axis check: the cards must sit on their strands. The median
         # distance from a card vertex (up to 4,096 sampled evenly) to the
-        # nearest strand point must be under the cage (extrusion) and below
-        # the same distance with the Y-up/Z-up swap undone. (A box overlap
-        # test passed with the swap wrong.)
+        # nearest strand point must be under a quarter of the cage
+        # (extrusion) and under a quarter of the same distance with the
+        # Y-up/Z-up swap undone. (A box overlap test passed with the swap
+        # wrong, and a simulation of the old bug gave 0.0132, under the cage.)
         from mathutils.kdtree import KDTree
         kd = KDTree(len(pos))
         for i, q in enumerate(pos.astype(np.float64)):
@@ -2346,8 +2347,8 @@ class HairCardsBake:
         swapped = np.stack([samp[:, 0], -samp[:, 2], samp[:, 1]], axis=1)
         d_swap = float(np.median([kd.find(q)[2] for q in swapped]))
         self.axis_check = {"median_card_to_strand": d_now, "median_with_swap_undone": d_swap, "cage": self.extrusion}
-        if not (d_now < self.extrusion and d_now < d_swap):
-            raise RuntimeError("axis check failed: median card-to-strand distance %.4g (cage %.4g), %.4g with the swap undone"
+        if not (d_now < 0.25 * self.extrusion and d_now < 0.25 * d_swap):
+            raise RuntimeError("axis check failed: median card-to-strand distance %.4g, needs < 0.25 x cage %.4g and < 0.25 x %.4g (swap undone)"
                                % (d_now, self.extrusion, d_swap))
         # Which strands become tubes: "all" (default), "members" (the kept
         # cards' own strands: <case>.strands from --write-inputs, u32 LE) or

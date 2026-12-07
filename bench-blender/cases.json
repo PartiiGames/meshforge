@@ -560,13 +560,14 @@
     {
       "name": "hair_cards_bake_50k_careful",
       "status": "active",
+      "board": "coverage_caveat",
       "phase": "parity",
       "input": { "generator": "strands_ball", "params": { "strands": 50000, "points": 16, "clumps": 800 } },
       "op": "hair_cards_bake",
       "op_params": { "size": [1024, 512], "supersample": 4, "blender_cards_per_cell": 6, "blender_strands": "all", "extrusion": 0.02, "max_ray_distance": 0.04, "tube_sides": 6,
                      "radius_root": 0.00004, "radius_tip": 0.00001, "silhouette_res": 512 },
       "max_repeat": 3,
-      "quality": { "metric": "as hair_cards_bake_50k; Blender's active object is the cards our bake uses, up to 6 per atlas cell (most strands first; input GLB from --write-inputs), joined; every strand as a tube selected (culling to the strands a ray can reach keeps all 50,000 for these cards); baked at 4096 x 2048 and box-averaged untimed to 1024 x 512 (README Hair-card bake)", "note": "careful-user row, carries the speed claim. Quality: against this row's own Blender output, silhouette IoU only (no worse on this input; opaque cards score about the same, see the controls); coverage accuracy (opacity MAE) reported, not judged, beside opaque and flat-grey controls. Blender's members-only setup (only the cards' own strands as tubes) is faster and more accurate on coverage but a different output: README Hair-card bake" }
+      "quality": { "metric": "as hair_cards_bake_50k; Blender's active object is the cards our bake uses, up to 6 per atlas cell (most strands first; input GLB from --write-inputs), joined; every strand as a tube selected (culling to the strands a ray can reach keeps all 50,000 for these cards); baked at 4096 x 2048 and box-averaged untimed to 1024 x 512 (README Hair-card bake)", "note": "careful-user row, carries the speed claim, shown separately and out of the board means (coverage accuracy worse than Blender's). Quality: against this row's own Blender output, silhouette IoU only (no worse on this input; opaque cards score about the same, see the controls); coverage accuracy (opacity MAE) reported, not judged, beside opaque and flat-grey controls. Blender's members-only setup (only the cards' own strands as tubes) is faster and more accurate on coverage but a different output: README Hair-card bake" }
     },
     {
       "name": "hair_fur_ball",
