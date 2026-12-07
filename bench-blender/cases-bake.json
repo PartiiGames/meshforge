@@ -45,6 +45,7 @@
       "status": "active",
       "phase": "parity",
       "name": "bake_ao_terrain_1k_dn3_s4",
+      "board": "denoised_matched_psnr",
       "op_params": {
         "size": 1024,
         "samples": 4,
@@ -74,6 +75,7 @@
       "status": "active",
       "phase": "parity",
       "name": "bake_ao_terrain_1k_dn3_s8",
+      "board": "denoised_matched_psnr",
       "op_params": {
         "size": 1024,
         "samples": 8,
@@ -103,6 +105,7 @@
       "status": "active",
       "phase": "parity",
       "name": "bake_ao_terrain_1k_dn3_s16",
+      "board": "denoised_matched_psnr",
       "op_params": {
         "size": 1024,
         "samples": 16,
@@ -132,6 +135,7 @@
       "status": "active",
       "phase": "parity",
       "name": "bake_ao_terrain_1k_dn3_s32",
+      "board": "denoised_matched_psnr",
       "op_params": {
         "size": 1024,
         "samples": 32,
@@ -329,6 +333,7 @@
     },
     {
       "name": "bake_lightmap_room_1k_dn3_s4",
+      "board": "denoised_matched_psnr",
       "status": "active",
       "phase": "parity",
       "input": {
@@ -379,6 +384,7 @@
     },
     {
       "name": "bake_lightmap_room_1k_dn3_s8",
+      "board": "denoised_matched_psnr",
       "status": "active",
       "phase": "parity",
       "input": {
@@ -429,6 +435,7 @@
     },
     {
       "name": "bake_lightmap_room_1k_dn3_s16",
+      "board": "denoised_matched_psnr",
       "status": "active",
       "phase": "parity",
       "input": {
@@ -479,6 +486,7 @@
     },
     {
       "name": "bake_lightmap_room_1k_dn3_s32",
+      "board": "denoised_matched_psnr",
       "status": "active",
       "phase": "parity",
       "input": {
