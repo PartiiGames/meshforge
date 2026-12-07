@@ -416,8 +416,8 @@ by the shared mask); compare MAE only within a table.
 836d36a (VM1) and two more on 4a3b543 (VM2, VM3). Between the two commits the hair-card
 code (`hair_cards/`, which uses no `bake/` or `uv/` code), the benchmark
 harness crates and `blender_bench.py` are identical; the other changes are
-in `bake/` (lightmap, curvature, sampling), `uv/` and lightmap rows of
-`cases.json`. On each VM Blender `-t 4` and ours `--threads 4` ran on that VM, 4
+in `bake/` (lightmap, curvature, sampling), `uv/`, the command schema text,
+`compare.py` (board printing) and lightmap rows of `cases.json`. On each VM Blender `-t 4` and ours `--threads 4` ran on that VM, 4
 rounds alternating which side runs first, each round 1 warm-up + 3
 repeats; a VM's figure is the median of its 4 round medians. Every timed
 row started only once the 1-minute load was at or below 1 (0.85 to 1.00 at
