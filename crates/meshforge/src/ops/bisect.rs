@@ -437,20 +437,20 @@ pub fn predict_bisect_faces(mesh: &Mesh, point: Point3, normal: Vec3, opts: &Bis
     let mut cut_corners = 0u64;
     for f in mesh.faces() {
         faces += 1;
-        let (mut pos, mut neg, mut deg) = (false, false, 0u64);
+        let (mut pos, mut neg, mut zc) = (false, false, 0u64);
         let mut prev = side(mesh.he[mesh.he[mesh.f_he[f.index()] as usize].prev as usize].from);
         for h in mesh.face_halfedges(f) {
             let sv = side(mesh.he[h.index()].from);
             pos |= sv > 0;
             neg |= sv < 0;
-            deg += 1;
-            if sv == 0 || sv * prev < 0 {
-                cut_corners += 1;
-            }
+            // On-plane corners and crossing edges: the cut's end points.
+            zc += (sv == 0) as u64 + (sv * prev < 0) as u64;
             prev = sv;
         }
+        cut_corners += zc;
         if pos && neg {
-            extra += (deg / 2).max(1);
+            // Every cut joins two of those points and makes one more face.
+            extra += zc.saturating_sub(1).max(1);
         }
     }
     let fill = if opts.fill { cut_corners } else { 0 };
