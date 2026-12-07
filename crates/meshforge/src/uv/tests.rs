@@ -842,3 +842,35 @@ fn worklist_and_nested_bisection_agree_on_a_real_chart() {
         );
     }
 }
+
+/// Lightmap faces mode lays each face flat in its own plane: a twisted
+/// (non-planar) face folds there, and the report counts the flipped
+/// triangles `measure` finds (found by the uv_unwrap fuzz target from the
+/// single-face-fallback seed).
+#[test]
+fn lightmap_faces_reports_folded_faces() {
+    let g = |t: u8| -1.0 + 2.0 * t as f32 / 16.0;
+    let pos: Vec<[f32; 3]> = [[13, 12, 14], [5, 8, 12], [5, 4, 0], [12, 14, 9], [1, 7, 10]]
+        .iter()
+        .map(|p| p.map(g))
+        .collect();
+    let mut m = Mesh::from_polygons(&pos, &[vec![0, 1, 2, 3, 4]]).unwrap();
+    let r = lightmap_pack(
+        &mut m,
+        &LightmapOptions {
+            layer: "uv2".into(),
+            islands: LightmapIslands::Faces,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let q = measure(&m, "uv2").unwrap();
+    assert!(q.flipped >= 1, "the twisted face should fold");
+    assert!(
+        q.flipped <= r.unwrap.flipped,
+        "{} measured, {} reported",
+        q.flipped,
+        r.unwrap.flipped
+    );
+    assert!(r.unwrap.warnings.iter().any(|w| w.contains("flipped")));
+}
