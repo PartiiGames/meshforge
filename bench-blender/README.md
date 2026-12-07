@@ -413,16 +413,19 @@ MAE in the probe tables used each texture's own pixel mask (since replaced
 by the shared mask); compare MAE only within a table.
 
 **Claim** (median of 3 boat xlarge VMs: the paired re-time on commit
-836d36a and two more on 4a3b543, whose hair-card and benchmark code is the
-same. On each VM Blender `-t 4` and ours `--threads 4` ran on that VM, 4
+836d36a and two more on 4a3b543. Between the two commits the hair-card
+code (`hair_cards/`, which uses no `bake/` or `uv/` code), the benchmark
+harness crates and `blender_bench.py` are identical; the other changes are
+in `bake/` (lightmap, curvature, sampling), `uv/` and lightmap rows of
+`cases.json`. On each VM Blender `-t 4` and ours `--threads 4` ran on that VM, 4
 rounds alternating which side runs first, each round 1 warm-up + 3
 repeats; a VM's figure is the median of its 4 round medians. Every timed
 row started only once the 1-minute load was at or below 1 (0.85 to 1.00 at
 row start); the 1-minute load logged at the end of each bake row was 1.90
 to 3.46, from Blender's own 4 threads):
 
-- Speed: ours 67.8 ms, Blender 103,085 ms (careful row): 1526x, the
-  median of the three VMs' ratios 1503x, 1526x and 1664x. Across all 12
+- Speed (careful row): 1526x, the median of the three VMs' ratios 1503x,
+  1526x and 1664x; on the median VM (VM2) ours 67.8 ms, Blender 103,448 ms. Across all 12
   rounds the ratio ranged from 1292x to 1925x, with Blender's round
   medians from 67 s to 137 s. Shown separately here and out of the board's
   means: the row is marked `"board": "coverage_caveat"`, since its coverage
@@ -440,9 +443,11 @@ to 3.46, from Blender's own 4 threads):
   the careful setup; a lower IoU (0.900 / 0.856 / 0.800), coverage MAE
   0.112 (shared mask), and a different output.
 
-Reference rows in the same re-times (no claim; medians of the 3 VMs):
-every card active at 4x, ours 68.7 ms vs Blender 107,025 ms (VM ratios
-1502x, 1559x, 1308x); at 1x, 64.4 ms vs 22,425 ms (318x, 348x, 300x).
+Reference rows in the same re-times (no claim; ours vs Blender ms on VM1 /
+VM2 / VM3): every card active at 4x, median ratio 1502x (VM1): 76.2 vs
+114,517 (1502x) / 68.7 vs 107,025 (1559x) / 57.5 vs 75,226 (1308x); at 1x,
+median ratio 318x (VM1): 83.0 vs 26,404 (318x) / 64.4 vs 22,425 (348x) /
+63.6 vs 19,077 (300x).
 Quality figures above are from the functional gate on 836d36a. The axis
 check measured a median card-to-strand distance of 0.0008 (0.0213 with the
 swap undone); the culled-strands check found 0 of 524,288 texels different.
