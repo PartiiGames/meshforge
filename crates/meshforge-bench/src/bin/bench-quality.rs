@@ -1454,7 +1454,7 @@ fn checked_for(op: &str) -> &'static str {
             "our alpha-tested shells + fins vs Blender's generated strands of the same length: silhouette IoU and coverage (4 ortho views)"
         }
         "hair_cards_bake" => {
-            "the finest card level textured with each side's baked alpha: silhouette IoU and coverage vs the strands (4 ortho views) at alpha cutoffs 1/255 and 0.5, beside opaque cards (control); coverage accuracy: alpha-blended opacity vs the strands' fractional coverage per pixel (mean absolute error, bias)"
+            "the finest card level textured with each side's baked alpha: silhouette IoU and coverage vs the strands (4 ortho views) at alpha cutoffs 1/255 and 0.5, beside opaque cards (control); coverage accuracy: alpha-blended opacity vs the strands' fractional coverage per pixel (mean absolute error, bias), judged too"
         }
         "hair_interpolate" => {
             "children of both: root distance to the surface, density evenness, child-to-guide deviation (own guides), lengths"
@@ -2833,6 +2833,7 @@ fn hair_cards_bake_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value,
     let mut sides = serde_json::Map::new();
     let mut parts = Vec::new();
     let mut ious: Vec<Vec<f32>> = Vec::new();
+    let mut maes: Vec<f32> = Vec::new();
     for (side, dir) in [("meshforge", mdir), ("blender", bdir)] {
         let path = dir.join(format!("{name}.f32"));
         if !path.exists() {
@@ -2859,6 +2860,7 @@ fn hair_cards_bake_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value,
             per.push(json!({ "cutoff": c, "iou": r6(q.mean_iou as f64), "coverage": r6(q.mean_coverage as f64) }));
         }
         let op = silhouette::compare_opacity(&s, &h.lods[0], Some(&tex), res);
+        maes.push(op.mean_mae);
         parts.push(format!(
             "{side}: IoU {:.3} / {:.3} (cutoff 1/255 / 0.5), opacity MAE {:.3} (bias {:+.3})",
             iv[0], iv[1], op.mean_mae, op.mean_bias
@@ -2876,15 +2878,25 @@ fn hair_cards_bake_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value,
     ));
     sides.insert("opaque_control".into(), json!({ "iou": r6(ctl.mean_iou as f64), "coverage": r6(ctl.mean_coverage as f64),
                                                    "opacity": { "mae": r6(cop.mean_mae as f64), "bias": r6(cop.mean_bias as f64) } }));
-    let ok = ious[0].iter().zip(&ious[1]).all(|(m, b)| *m >= b - 0.005);
+    // Judged: silhouette IoU (ours no lower than Blender's - 0.005 at both
+    // cutoffs) and coverage accuracy (our opacity MAE no higher than
+    // Blender's).
+    let iou_ok = ious[0].iter().zip(&ious[1]).all(|(m, b)| *m >= b - 0.005);
+    let mae_ok = maes[0] <= maes[1];
+    let verdict = match (iou_ok, mae_ok) {
+        (true, true) => "no worse on silhouette IoU and coverage accuracy",
+        (false, true) => "differs: worse on silhouette IoU",
+        (true, false) => "differs: worse on coverage accuracy",
+        (false, false) => "differs: worse on silhouette IoU and coverage accuracy",
+    };
     Ok(json!({
         "name": name, "op": "hair_cards_bake", "status": "ok",
         "checked": checked_for("hair_cards_bake"),
         "summary": parts.join(" · "),
-        "verdict": if ok { "no worse on silhouette IoU" } else { "worse than Blender on silhouette IoU" },
+        "verdict": verdict,
         "notes": [
             "the same finest-level cards (shared atlas cells) textured with each side's coverage map; Blender: Cycles EMIT bake of the strands, selected to active".to_string(),
-            "verdict against this row's own Blender output; silhouette IoU only (opaque cards score about as high, see the control), not a judgement of texture quality".to_string(),
+            "verdict against this row's own Blender output: silhouette IoU (opaque cards score about as high, see the control) and coverage accuracy (opacity MAE vs the strands' fractional coverage), both judged".to_string(),
             match case["op_params"]["supersample"].as_u64().unwrap_or(1) {
                 1 => "Blender at 1x: one ray per texel centre (binary coverage, no anti-aliasing)".to_string(),
                 s => format!("Blender supersampled {s}x per side ({} rays per texel, box-averaged)", s * s),

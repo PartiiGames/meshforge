@@ -2351,8 +2351,10 @@ shaders use for the highlight. Edits that recompute normals drop the
 tangents (and the transform modifier turns them with the mesh).
 Render the cards double-sided with an alpha texture.</p>
 <p><code>bake</code> (an object; <code>{}</code> uses the defaults) bakes that texture from the
-strands: each atlas cell from the strands of up to 6 of its cards, seen
-through each card's own frame. It adds three PNG images, <code>&lt;name&gt;_color</code>
+strands: each atlas cell from the strands of up to 32 of its cards, seen
+through each card's own frame; its coverage is that of about one card (a
+power mean of the cards' own coverages), since every card sharing the
+cell shows it. It adds three PNG images, <code>&lt;name&gt;_color</code>
 (base colour with per-strand variation, alpha = coverage),
 <code>&lt;name&gt;_flow</code> (the strand direction in the card's tangent frame, measured
 in the card's own width and length, as a <code>KHR_materials_anisotropy</code> map:
