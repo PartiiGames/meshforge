@@ -623,6 +623,7 @@ mod tests {
     }
 
     /// Every bit of a tree, for exact comparisons.
+    #[cfg(feature = "rayon")]
     fn bits(b: &Bvh4) -> Vec<u32> {
         let mut v = Vec::new();
         for n in &b.nodes {
