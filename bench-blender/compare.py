@@ -94,6 +94,13 @@ def denoise_note(qc):
     return bias, agree
 
 
+def ref_mismatches(qc):
+    """Paths of the converged references whose sha256 differs from
+    bench-blender/refs/SHA256SUMS (bench-quality's metrics.reference_check)."""
+    rc = (((qc or {}).get("metrics") or {}).get("reference_check")) or {}
+    return [v.get("path", "?") for v in rc.values() if isinstance(v, dict) and v.get("matches") is False]
+
+
 def speed_cell(bt, mt, mc, qc, cm):
     """The speed-up cell of one row and how it counts: (text, kind), kind one of
     'counted' (in the geometric mean and tally), 'withheld' (no quality result),
@@ -122,6 +129,8 @@ def speed_cell(bt, mt, mc, qc, cm):
         bias, agree = denoise_note(qc)
         if board == "denoised_no_claim":
             why = "the converged references disagree"
+        elif ref_mismatches(qc):
+            why = "ref sha differs from refs/SHA256SUMS"
         elif agree is None:
             why = "references not compared in this run"
         elif agree < REFS_AGREE_MIN_DB:
@@ -433,6 +442,9 @@ def main(argv=None):
     st = b.get("startup_ms")
     if st:
         print("Blender start-up (not included above): median %.0f ms." % st["median_ms"])
+    for n in names:
+        for path in ref_mismatches(qcases.get(n)):
+            notes.append("%s: ref sha differs from refs/SHA256SUMS (%s); rebuild or check bench-blender/refs/README.md" % (n, path))
     for note in notes:
         print("WARNING: " + note)
     return 1 if withheld or qdoc is None else 0

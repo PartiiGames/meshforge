@@ -15,6 +15,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import compare  # noqa: E402
+import cases_select  # noqa: E402
 
 
 def q(verdict, agree=None, mean=(1.0, 1.0)):
@@ -245,6 +246,51 @@ class RepeatedEdits(unittest.TestCase):
             row, geo = self.run_rows(verdict, board=board)
             self.assertIn(cell, row)
             self.assertEqual(geo, [], (verdict, board))
+
+
+class FullRunSelection(unittest.TestCase):
+    def test_reference_and_planned_cases_are_skipped(self):
+        spec = {"cases": [{"name": "a"}, {"name": "b", "status": "active"}, {"name": "p", "status": "planned"},
+                          {"name": "r", "status": "reference"}]}
+        self.assertEqual([c["name"] for c in cases_select.full_run_cases(spec)], ["a", "b"])
+
+    def test_the_16k_lightmap_references_are_reference_only(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "cases-bake.json")) as fh:
+            spec = json.load(fh)
+        names = {c["name"] for c in cases_select.full_run_cases(spec)}
+        for n in ("bake_lightmap_room_1k_ref16k", "bake_lightmap_room_1k_ref16k_s2", "bake_lightmap_room_1k_ref"):
+            self.assertNotIn(n, names)
+        self.assertIn("bake_lightmap_room_1k_s8", names)
+
+
+class RefShaMismatch(unittest.TestCase):
+    def qc(self, matches):
+        c = q("within tolerance", agree=34.0)
+        c["metrics"]["reference_check"] = {"blender": {"path": "/r/blender/x.f32", "matches": matches},
+                                           "meshforge": {"path": "/r/meshforge/x.f32", "matches": True}}
+        return c
+
+    def test_a_mismatched_ref_blocks_the_denoised_claim(self):
+        ok = compare.speed_cell(300.0, 100.0, {"status": "ok", "board": "denoised_matched_psnr"}, self.qc(True), True)[0]
+        self.assertIn("matched PSNR", ok)
+        bad = compare.speed_cell(300.0, 100.0, {"status": "ok", "board": "denoised_matched_psnr"}, self.qc(False), True)[0]
+        self.assertIn("no claim: ref sha differs from refs/SHA256SUMS", bad)
+        self.assertEqual(compare.ref_mismatches(self.qc(False)), ["/r/blender/x.f32"])
+        self.assertEqual(compare.ref_mismatches(self.qc(None)), [])
+
+    def test_the_board_warns(self):
+        with tempfile.TemporaryDirectory() as d:
+            docs = {"blender.json": {"schema": "meshforge-bench-results/1", "cases": [{"name": "lm", "status": "ok", "median_ms": 300.0}]},
+                    "meshforge.json": {"schema": "meshforge-bench-results/1", "cases": [{"name": "lm", "status": "ok", "median_ms": 100.0}]},
+                    "quality.json": {"schema": "meshforge-bench-quality/1", "cases": [dict(self.qc(False), name="lm")]}}
+            for f, doc in docs.items():
+                with open(os.path.join(d, f), "w") as fh:
+                    json.dump(doc, fh)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                compare.main([d, "--cases", os.path.join(d, "none.json")])
+        self.assertIn("WARNING: lm: ref sha differs from refs/SHA256SUMS (/r/blender/x.f32)", out.getvalue())
 
 
 if __name__ == "__main__":

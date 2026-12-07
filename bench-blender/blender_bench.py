@@ -3140,7 +3140,9 @@ def main():
     with open(args.cases) as f:
         spec = json.load(f)
     # "reference" cases (converged references, hours of Cycles) run only when named with --case.
-    active = [c for c in spec["cases"] if c.get("status", "active") not in ("planned", "reference")]
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from cases_select import full_run_cases
+    active = full_run_cases(spec)
 
     if args.list:
         for c in active:
