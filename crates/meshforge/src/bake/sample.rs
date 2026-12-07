@@ -51,6 +51,35 @@ pub(crate) fn sobol2(i: u32, key: u64) -> [f32; 2] {
     [(a >> 8) as f32 * S, (b >> 8) as f32 * S]
 }
 
+/// Sample `i`'s index in a dimension pair of its own: a hashed nested
+/// uniform scramble of `i` (Burley 2020, "Practical Hash-based Owen
+/// Scrambling", after Laine and Karras). Every aligned block of 2^k indices
+/// maps onto an aligned block of 2^k, so a power-of-two prefix still reads a
+/// stratified (0,2)-net, but each `seed` visits it in its own order. Without
+/// it, dimension pairs that share the index and differ only by an XOR
+/// scramble are copies of one point set: a path's bounces are correlated and
+/// a texel's estimate settles on a seed-dependent value instead of
+/// converging.
+#[inline]
+pub(crate) fn shuffle_index(i: u32, seed: u32) -> u32 {
+    let mut x = i.reverse_bits();
+    x = x.wrapping_add(seed);
+    x ^= x.wrapping_mul(0x6c50_b47c);
+    x ^= x.wrapping_mul(0xb82f_1e52);
+    x ^= x.wrapping_mul(0xc7af_e638);
+    x ^= x.wrapping_mul(0x8d22_f6e6);
+    x.reverse_bits()
+}
+
+/// Sample `i` of a 2D dimension pair independent of every other pair with a
+/// different `key`: [`sobol2`] at the index shuffled by `key`
+/// ([`shuffle_index`]). For integrands of more than two dimensions (a
+/// path's bounces).
+#[inline]
+pub(crate) fn sobol2_pair(i: u32, key: u64) -> [f32; 2] {
+    sobol2(shuffle_index(i, (key >> 17) as u32 ^ key as u32), key)
+}
+
 /// Barycentrics `(w1, w2)` of footprint sample `s` of a texel centred at
 /// `c`, where `grad` is the change of the barycentrics per texel step
 /// ([`super::raster::bary_grad`]). Sample 0 is the centre; the others are
@@ -120,6 +149,29 @@ mod tests {
                 seen[c] = true;
             }
         }
+    }
+
+    #[test]
+    fn shuffled_pairs_keep_stratified_prefixes_and_decorrelate() {
+        // A power-of-two prefix of a shuffled pair is still one point per cell.
+        for key in [0u64, 9, 0xDEAD_BEEF_1234_5678] {
+            let mut seen = [false; 64];
+            for i in 0..64 {
+                let [x, y] = sobol2_pair(i, key);
+                let c = (x * 8.0) as usize + 8 * (y * 8.0) as usize;
+                assert!(!seen[c], "cell {c} twice (key {key:#x})");
+                seen[c] = true;
+            }
+        }
+        // Two pairs with different keys: their first coordinates are
+        // uncorrelated (plain XOR scrambles give |r| near 1 here).
+        let n = 4096;
+        let (a, b): (Vec<f64>, Vec<f64>) = (0..n).map(|i| (sobol2_pair(i, 11)[0] as f64, sobol2_pair(i, 12)[0] as f64)).unzip();
+        let m = |v: &[f64]| v.iter().sum::<f64>() / n as f64;
+        let (ma, mb) = (m(&a), m(&b));
+        let cov = a.iter().zip(&b).map(|(x, y)| (x - ma) * (y - mb)).sum::<f64>() / n as f64;
+        let r = cov / (a.iter().map(|x| (x - ma).powi(2)).sum::<f64>() / n as f64).sqrt() / (b.iter().map(|y| (y - mb).powi(2)).sum::<f64>() / n as f64).sqrt();
+        assert!(r.abs() < 0.05, "correlation {r}");
     }
 
     #[test]

@@ -16,11 +16,13 @@
 //! facing it; a point light of power `P` has intensity `P / 4π` per steradian
 //! (Cycles `scene/light.cpp`, Apache-2.0, read as a reference). Surfaces are
 //! two-sided; rays that escape see a black world. Sampling is the per-texel
-//! scrambled Sobol sequence, one scramble key per bounce, so the result
-//! does not depend on the thread count.
+//! scrambled Sobol sequence: the footprint takes the plain 2D sequence and
+//! each bounce its own dimension pair (the index shuffled per bounce key,
+//! [`super::sample::sobol2_pair`]), so a path's bounces are independent and
+//! the estimate converges; the result does not depend on the thread count.
 
 use super::raster::bary_grad;
-use super::sample::{cosine_dir, footprint_bary, mix64, onb, sobol2, texel_key};
+use super::sample::{cosine_dir, footprint_bary, mix64, onb, sobol2_pair, texel_key};
 use super::{bake_bands, check_memory, check_size, BYTES_PER_TEXEL_LIGHTMAP, dilate, is_unit, BakeError, BakeImage, BakeSurface, MAX_BAKE_MARGIN, MAX_BAKE_SAMPLES};
 use crate::math::{cross, dot, normalize, sub, Point3, Vec3};
 use super::bvh4::Bvh4 as Bvh;
@@ -324,7 +326,7 @@ fn run(objects: &[LightmapObject], lights: &[Light], opts: &LightmapBakeOptions,
                 for b in 0..opts.bounces {
                     let (tb, bb) = onb(nn);
                     let kb = if b == 0 { key } else { mix64(key ^ (b as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)) };
-                    let mut d = cosine_dir(sobol2(s, kb), nn, tb, bb);
+                    let mut d = cosine_dir(sobol2_pair(s, kb), nn, tb, bb);
                     let dg = dot(d, gg);
                     if dg < 0.0 {
                         d = [0, 1, 2].map(|c| d[c] - 2.0 * dg * gg[c]);
@@ -479,6 +481,48 @@ mod tests {
         let mut o = obj(&floor, 0.5, 0.0, true);
         o.albedo.pop();
         assert!(bake_lightmaps(&[o], &[], &Default::default()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod convergence_tests {
+    use super::*;
+
+    /// Two seeds agree more and more as samples grow (each 4x halves the
+    /// error: ~6 dB). With bounces sharing one sample index they did not
+    /// (flat ~11 dB from 64 to 4096 samples).
+    #[test]
+    fn seeds_converge_with_samples() {
+        fn q(z: f32, s: f32, flip: bool) -> BakeSurface {
+            let h = s / 2.0;
+            let n = if flip { -1.0 } else { 1.0 };
+            BakeSurface {
+                positions: vec![[-h, -h, z], [h, -h, z], [h, h, z], [-h, h, z]],
+                normals: vec![[0.0, 0.0, n]; 4],
+                uvs: vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+                tris: if flip { vec![[0, 2, 1], [0, 3, 2]] } else { vec![[0, 1, 2], [0, 2, 3]] },
+            }
+        }
+        fn o(s: &BakeSurface) -> LightmapObject<'_> {
+            LightmapObject { surface: s, albedo: vec![[0.8; 3]; 2], emission: vec![[0.0; 3]; 2], bake: true, width: 16, height: 16 }
+        }
+        let (floor, ceil) = (q(0.0, 4.0, false), q(3.0, 4.0, true));
+        let objs = [o(&floor), o(&ceil)];
+        let lights = [Light::Point { position: [0.3, 0.2, 2.5], intensity: [24.0; 3] }, Light::Sun { direction: [0.2, 0.7, -0.6], irradiance: [3.0; 3] }];
+        let psnr = |spp| {
+            let run = |seed| bake_lightmaps(&objs, &lights, &LightmapBakeOptions { samples: spp, bounces: 3, seed, margin: 0, denoise: 0 }).unwrap();
+            let (a, b) = (run(1), run(2));
+            let (mut se, mut n) = (0f64, 0usize);
+            for k in 0..2 {
+                for (x, y) in a[k].as_ref().unwrap().data.iter().zip(&b[k].as_ref().unwrap().data) {
+                    se += ((x - y) as f64).powi(2);
+                    n += 1;
+                }
+            }
+            10.0 * (n as f64 / se).log10()
+        };
+        let (p64, p1024) = (psnr(64), psnr(1024));
+        assert!(p1024 > p64 + 9.0, "64 spp {p64:.2} dB, 1024 spp {p1024:.2} dB");
     }
 }
 

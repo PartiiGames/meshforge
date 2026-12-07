@@ -38,7 +38,10 @@ or "worse than Blender" as "quality differs", unjudged or reported verdicts as
 claiming verdict and references that agree by REFS_AGREE_MIN_DB or more in the
 same run; otherwise it says "no claim". `"board": "no_claim"` (with an optional
 `board_note`) brackets a row as "no claim" (bake_lightmap_room_1k until the
-lightmap sampler fix), and an unknown board kind is bracketed as such.
+lightmap sampler fix), and an unknown board kind is bracketed as such. A
+meshforge result without a board kind takes the one in cases.json /
+cases-bake.json (or --cases files). "(repeated edits)" rows follow the same
+bracket rules and are never counted.
 A case marked `"board": "reference"` is a weaker setting of another row's
 Blender side, kept for comparison only (hair_cards_bake_50k and
 hair_cards_bake_50k_ss4: Blender bakes every card sharing an atlas cell in
@@ -121,6 +124,30 @@ def speed_cell(bt, mt, mc, qc, cm):
     if cm is False:
         return "(%.2fx)" % s, "mismatch"  # not comparable: different output
     return ("**%.2fx**" % s if s >= 2.0 else "%.2fx" % s), "counted"
+
+
+def load_case_meta(paths=None):
+    """name -> {board, board_note} from cases files (missing files are skipped)."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    paths = paths or [os.path.join(here, "cases.json"), os.path.join(here, "cases-bake.json")]
+    meta = {}
+    for p in paths:
+        if not os.path.exists(p):
+            continue
+        with open(p) as f:
+            doc = json.load(f)
+        for c in (doc.get("cases", []) if isinstance(doc, dict) else doc):
+            meta.setdefault(c.get("name"), {k: c[k] for k in ("board", "board_note") if k in c})
+    return meta
+
+
+def fill_board_kinds(mcases, meta):
+    """Board kinds from the cases files where a meshforge result lacks them
+    (results from a harness that did not copy them)."""
+    for n, mc in mcases.items():
+        for k, v in (meta.get(n) or {}).items():
+            if k not in mc:
+                mc[k] = v
 
 
 def load(path):
@@ -231,6 +258,9 @@ def main(argv=None):
     ap.add_argument("--meshforge")
     ap.add_argument("--quality", help="quality.json from bench-quality (default: <dir>/quality.json)")
     ap.add_argument("--stat", choices=("min", "median", "mean"), default="median")
+    ap.add_argument("--cases", action="append",
+                    help="cases file(s) whose board kinds fill in when meshforge.json lacks them "
+                         "(default: cases.json and cases-bake.json beside this script)")
     args = ap.parse_args(argv)
 
     bpath = args.blender or (args.dir and os.path.join(args.dir, "blender.json"))
@@ -262,6 +292,7 @@ def main(argv=None):
 
     bcases = {c["name"]: c for c in b.get("cases", [])}
     mcases = {c["name"]: c for c in m.get("cases", [])}
+    fill_board_kinds(mcases, load_case_meta(args.cases))
     names = list(bcases) + [n for n in mcases if n not in bcases]
     key = args.stat + "_ms"
 
@@ -305,13 +336,10 @@ def main(argv=None):
         rep = mc.get("extra", {}).get("repeated_edits") if mc and mc.get("status") == "ok" else None
         if isinstance(rep, dict):
             rt = rep.get(key)
-            if bt and rt and not q_ok:
-                rsp = "withheld"
-            elif bt and rt:
-                s = bt / rt
-                rsp = ("(%.2fx)" if cm is False else "%.2fx") % s
-            else:
-                rsp = "–"
+            # Same bracket rules as the main row; never in the mean.
+            rsp, rkind = speed_cell(bt, rt, mc, qc, cm)
+            if rkind == "counted":
+                rsp = rsp.replace("**", "")
             print("| %s (repeated edits) | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
                 (n,) + ((fmt_ms(rt), fmt_ms(bt)) if q_ok else times) + (rsp, cms) + ("same as above", "same normals as above", qcols[2])
                 + (b.get("node", "?"), threads)))
