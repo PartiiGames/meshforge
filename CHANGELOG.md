@@ -364,14 +364,18 @@ For game code written against rc.1, the short upgrade guide is
   `hair_fur_ball` (quality only: `hair_fur`'s shells and fins vs the
   strands Blender's Generate Hair Curves grows; bench-blender/README.md
   "Hair").
-- Benchmark row `hair_cards_bake_50k_careful`, the hair-card bake's claim
-  row: Blender's active object is one card per atlas cell (the card our
-  bake uses first; new `op_params.blender_cards_per_cell`, written by
-  `meshforge-bench --write-inputs`), all strands as tubes, 4x supersampled.
-  Setup from a probe of cards per cell, supersample, tube sides and cage
-  (bench-blender/README.md "Hair-card bake"). The speed claim uses this
-  row; the quality verdict is against Blender's best bake output, whichever
-  row has it (today the every-card ss4 reference row).
+- Benchmark row `hair_cards_bake_50k_careful`, the hair-card bake's speed
+  claim row: Blender's active object is the cards our bake uses, up to 6
+  per atlas cell (new `op_params.blender_cards_per_cell`, written by
+  `meshforge-bench --write-inputs`), every strand as a tube, 4x
+  supersampled. Setup from a probe of cards per cell, supersample, tube
+  sides, cage and strand culling (`op_params.blender_strands`: `all`,
+  `members`, `near`) (bench-blender/README.md "Hair-card bake"). Each bake
+  row's quality verdict is against its own Blender output, worded "no
+  worse on silhouette IoU", and is reported beside an opaque-card control
+  and a coverage-accuracy measure (`hair_cards::silhouette::compare_opacity`:
+  alpha-blended opacity vs the strands' fractional coverage). Both sides
+  count the coverage map's texels as the bake's output counts.
 - **Curvature and thickness bakes** (`bake_curvature`, `bake_thickness`;
   `bake::vertex_mean_curvature`, `bake_vertex_curvature`,
   `bake_thickness`): mean curvature per vertex (cotangent Laplacian, mixed
@@ -525,6 +529,11 @@ For game code written against rc.1, the short upgrade guide is
   and 3.7 to 2.5 MiB (capped), which is the finished mesh itself.
 
 ### Fixed
+- Benchmark `hair_cards_bake` rows (Blender side): the strand tubes were
+  built Y-up while the glTF importer turns the cards Z-up, so every card sat
+  rotated 90 degrees about X away from its strands; Blender's numbers on
+  these rows before the fix were wrong. The tubes are now built in
+  Blender's space, with an untimed check that cards and strands overlap.
 
 - Boolean: a union whose operands meet through a loop narrower than the
   clean-up tolerance (a corner of one solid barely piercing the other, so
