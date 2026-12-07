@@ -1903,8 +1903,11 @@ class HairCardsBake:
     texel centre (more samples change nothing), so the 1x map is 0 or 1 per
     texel; `supersample` s bakes an s-times wider and taller image instead
     and box-averages each s x s block (untimed) into fractional coverage
-    at `size`. Timed: the bake operator (scene sync, BVH build and the
-    bake)."""
+    at `size`. With `blender_cards_per_cell` k the input GLB holds only the
+    k cards per atlas cell our bake uses (most strands first): the active
+    object a careful user would bake, instead of every card sharing the
+    cell (each overwriting the last). Timed: the bake operator (scene sync,
+    BVH build and the bake)."""
     impl = ("bpy.ops.object.bake(type='EMIT', use_selected_to_active=True) of strand tubes "
             "onto the card mesh (imported GLB), Cycles CPU, one sample")
     channels = 1
@@ -1923,6 +1926,9 @@ class HairCardsBake:
         self.ss = max(1, int(p.get("supersample", 1)))
         self.extrusion = float(p.get("extrusion", 0.02))
         self.max_dist = float(p.get("max_ray_distance", 0.04))
+        # None: every card (each cell baked from all the cards sharing it);
+        # k: the input GLB holds only the k cards per cell our bake uses.
+        self.per_cell = p.get("blender_cards_per_cell")
         sc = bpy.context.scene
         sc.render.engine = "CYCLES"
         sc.cycles.device = "CPU"
@@ -2009,6 +2015,7 @@ class HairCardsBake:
             "baked_size": [self.w * self.ss, self.h * self.ss], "input_sha256": self.sha,
             "tube_faces": self.tube_faces, "covered_texels": int((a > 0).sum()),
             "mean_alpha": float(a.mean()),
+            "cards_per_cell": self.per_cell,
         }
 
 

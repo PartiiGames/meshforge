@@ -86,12 +86,78 @@ fn cards_of(c: &meshforge::strands::Curves, normals: &[[f32; 3]]) -> Result<mesh
 }
 
 /// `hair_cards_bake`'s input file: the finest level's cards (positions,
-/// normals, atlas `uv0`) as GLB, for Blender to bake onto.
+/// normals, atlas `uv0`) as GLB, for Blender to bake onto. With
+/// `op_params.blender_cards_per_cell` k, only the cards our bake uses per
+/// atlas cell, the first k of them (most strands first, the same choice as
+/// [`bake::bake`] with `cards_per_cell` k): what a careful user would make
+/// the active object, instead of every card that shares the cell.
 pub fn input_glb(case: &Value) -> Result<Vec<u8>, String> {
     let (c, n) = strands_of(&case["input"])?;
     let h = cards_of(&c, &n)?;
-    let mesh = h.lods[0].to_mesh();
+    let p = &case["op_params"];
+    let mesh = match p.get("blender_cards_per_cell").and_then(Value::as_u64) {
+        None => h.lods[0].to_mesh(),
+        Some(k) => {
+            let s = StrandsRef {
+                offsets: &c.offsets,
+                positions: &c.positions,
+                radius: &c.width,
+                root_normals: &n,
+            };
+            let bo = bake::BakeOptions {
+                size: bake_size(p)?,
+                cards_per_cell: k.clamp(1, 64) as u32,
+                ..Default::default()
+            };
+            let tex = bake::bake(s, &[], &h, CardOptions::default().atlas_grid, &bo);
+            let mut keep: Vec<usize> = tex.cell_cards.iter().flatten().map(|&c| c as usize).collect();
+            keep.sort_unstable();
+            card_subset(&h.lods[0], &keep).to_mesh()
+        }
+    };
     meshforge::io::gltf::export_glb(&meshforge::Scene::from_mesh("cards", mesh)).map_err(|e| e.to_string())
+}
+
+/// The cards `keep` (ascending card indices) of `lod`, as their own level:
+/// vertices, triangles and card records copied, `strand_card` empty.
+pub fn card_subset(lod: &meshforge::hair_cards::CardLod, keep: &[usize]) -> meshforge::hair_cards::CardLod {
+    let mut out = meshforge::hair_cards::CardLod::default();
+    // Old first vertex -> new first vertex, per kept card.
+    let mut remap = std::collections::HashMap::new();
+    for &k in keep {
+        let ci = &lod.cards[k];
+        let (f, nv) = (ci.first_vertex as usize, 2 * ci.rows as usize);
+        let nf = out.positions.len() as u32;
+        remap.insert(ci.first_vertex, (nf, ci.first_vertex + nv as u32));
+        out.positions.extend_from_slice(&lod.positions[f..f + nv]);
+        out.normals.extend_from_slice(&lod.normals[f..f + nv]);
+        out.tangents.extend_from_slice(&lod.tangents[f..f + nv]);
+        out.uvs.extend_from_slice(&lod.uvs[f..f + nv]);
+        let mut c = ci.clone();
+        c.first_vertex = nf;
+        out.cards.push(c);
+    }
+    // Each triangle belongs to the card owning its first vertex.
+    let starts: Vec<u32> = lod.cards.iter().map(|c| c.first_vertex).collect();
+    for t in &lod.triangles {
+        let card = starts.partition_point(|&s| s <= t[0]) - 1;
+        if let Some(&(nf, end)) = remap.get(&lod.cards[card].first_vertex) {
+            let base = lod.cards[card].first_vertex;
+            debug_assert!(t.iter().all(|&v| v >= base && v < end));
+            out.triangles.push(t.map(|v| v - base + nf));
+        }
+    }
+    out
+}
+
+fn bake_size(p: &Value) -> Result<[u32; 2], String> {
+    Ok(match p.get("size").and_then(Value::as_array) {
+        Some(a) if a.len() == 2 => [
+            a[0].as_u64().ok_or("size")? as u32,
+            a[1].as_u64().ok_or("size")? as u32,
+        ],
+        _ => [1024, 512],
+    })
 }
 
 /// Writes the last bake's coverage as `<case>.f32` (the bake rows' raw
@@ -116,13 +182,7 @@ pub fn dump(dir: &std::path::Path, name: &str) -> Result<(), String> {
 fn prepare_bake(p: &Value, input: &Value) -> Result<(String, Runner), String> {
     let (curves, normals) = strands_of(input)?;
     let h = cards_of(&curves, &normals)?;
-    let size = match p.get("size").and_then(Value::as_array) {
-        Some(a) if a.len() == 2 => [
-            a[0].as_u64().ok_or("size")? as u32,
-            a[1].as_u64().ok_or("size")? as u32,
-        ],
-        _ => [1024, 512],
-    };
+    let size = bake_size(p)?;
     let colors: Vec<[f32; 3]> = (0..curves.len()).map(|i| curves.color_of(i)).collect();
     let grid = CardOptions::default().atlas_grid;
     Ok((
@@ -221,4 +281,33 @@ fn prepare_inner(p: &Value, input: &Value) -> Result<(String, Runner), String> {
             Ok((t, h.lods[0].to_mesh(), extra))
         }),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn card_subset_keeps_whole_cards() {
+        let (c, n) = synth::clumped_ball(400, 8, 20);
+        let h = cards_of(&c, &n).unwrap();
+        let lod = &h.lods[0];
+        let all: Vec<usize> = (0..lod.cards.len()).collect();
+        let same = card_subset(lod, &all);
+        assert_eq!(same.positions, lod.positions);
+        assert_eq!(same.uvs, lod.uvs);
+        assert_eq!(same.triangles, lod.triangles);
+        let keep: Vec<usize> = (0..lod.cards.len()).step_by(3).collect();
+        let sub = card_subset(lod, &keep);
+        assert_eq!(sub.cards.len(), keep.len());
+        let tris: usize = keep.iter().map(|&k| 2 * (lod.cards[k].rows as usize - 1)).sum();
+        assert_eq!(sub.triangles.len(), tris);
+        let verts: usize = keep.iter().map(|&k| 2 * lod.cards[k].rows as usize).sum();
+        assert_eq!(sub.positions.len(), verts);
+        assert!(sub.triangles.iter().flatten().all(|&v| (v as usize) < verts));
+        // The first kept card after the first: same UVs, rebased.
+        let (k, nc) = (keep[1], &sub.cards[1]);
+        let f = lod.cards[k].first_vertex as usize;
+        assert_eq!(&sub.uvs[nc.first_vertex as usize..][..2 * nc.rows as usize], &lod.uvs[f..f + 2 * nc.rows as usize]);
+    }
 }
