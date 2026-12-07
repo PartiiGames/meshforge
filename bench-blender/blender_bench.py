@@ -1962,16 +1962,6 @@ class HairCardsBake:
         ip = case["input"]["params"]
         pts = max(2, int(ip["points"]))
         pos = strands_ball(ip["strands"], ip["points"], ip["clumps"])
-        self.member_strands = None
-        if p.get("blender_member_strands"):
-            # Only the strands of the cards baked (meshforge-bench
-            # --write-inputs writes them as <case>.strands, u32 LE).
-            sp = os.path.join(d, case["name"] + ".strands")
-            keep = np.fromfile(sp, dtype="<u4").astype(np.int64)
-            if keep.size == 0:
-                raise RuntimeError("%s lists no strands" % sp)
-            pos = pos.reshape(-1, pts, 3)[keep].reshape(-1, 3)
-            self.member_strands = int(keep.size)
         r0, r1 = float(p.get("radius_root", 0.00004)), float(p.get("radius_tip", 0.00001))
         tv, ts, tc = strand_tubes(pos, pts, int(p.get("tube_sides", 6)), r0, r1)
         tm = build_mesh("strand_tubes", tv, ts, tc)
@@ -2025,7 +2015,7 @@ class HairCardsBake:
             "baked_size": [self.w * self.ss, self.h * self.ss], "input_sha256": self.sha,
             "tube_faces": self.tube_faces, "covered_texels": int((a > 0).sum()),
             "mean_alpha": float(a.mean()),
-            "cards_per_cell": self.per_cell, "member_strands": self.member_strands,
+            "cards_per_cell": self.per_cell,
         }
 
 

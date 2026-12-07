@@ -94,64 +94,28 @@ fn cards_of(c: &meshforge::strands::Curves, normals: &[[f32; 3]]) -> Result<mesh
 pub fn input_glb(case: &Value) -> Result<Vec<u8>, String> {
     let (c, n) = strands_of(&case["input"])?;
     let h = cards_of(&c, &n)?;
-    let mesh = match kept_cards(case, &c, &n, &h)? {
+    let p = &case["op_params"];
+    let mesh = match p.get("blender_cards_per_cell").and_then(Value::as_u64) {
         None => h.lods[0].to_mesh(),
-        Some(keep) => card_subset(&h.lods[0], &keep).to_mesh(),
+        Some(k) => {
+            let s = StrandsRef {
+                offsets: &c.offsets,
+                positions: &c.positions,
+                radius: &c.width,
+                root_normals: &n,
+            };
+            let bo = bake::BakeOptions {
+                size: bake_size(p)?,
+                cards_per_cell: k.clamp(1, 64) as u32,
+                ..Default::default()
+            };
+            let tex = bake::bake(s, &[], &h, CardOptions::default().atlas_grid, &bo);
+            let mut keep: Vec<usize> = tex.cell_cards.iter().flatten().map(|&c| c as usize).collect();
+            keep.sort_unstable();
+            card_subset(&h.lods[0], &keep).to_mesh()
+        }
     };
     meshforge::io::gltf::export_glb(&meshforge::Scene::from_mesh("cards", mesh)).map_err(|e| e.to_string())
-}
-
-/// With `op_params.blender_member_strands` (and `blender_cards_per_cell`):
-/// the strands those cards stand for, ascending, as little-endian u32
-/// (`<case>.strands`): the only strands our bake draws, so Blender's
-/// selected tubes are the same strands. `None` otherwise.
-pub fn input_strands(case: &Value) -> Result<Option<Vec<u8>>, String> {
-    if case["op_params"]["blender_member_strands"].as_bool() != Some(true) {
-        return Ok(None);
-    }
-    let (c, n) = strands_of(&case["input"])?;
-    let h = cards_of(&c, &n)?;
-    let keep = kept_cards(case, &c, &n, &h)?.ok_or("blender_member_strands needs blender_cards_per_cell")?;
-    let mut is_kept = vec![false; h.lods[0].cards.len()];
-    for k in keep {
-        is_kept[k] = true;
-    }
-    let mut b = Vec::new();
-    for (si, &k) in h.lods[0].strand_card.iter().enumerate() {
-        if is_kept.get(k as usize) == Some(&true) {
-            b.extend_from_slice(&(si as u32).to_le_bytes());
-        }
-    }
-    Ok(Some(b))
-}
-
-/// The finest-level cards our bake uses (ascending), with
-/// `blender_cards_per_cell` k; `None` without it.
-fn kept_cards(
-    case: &Value,
-    c: &meshforge::strands::Curves,
-    n: &[[f32; 3]],
-    h: &meshforge::hair_cards::HairCards,
-) -> Result<Option<Vec<usize>>, String> {
-    let p = &case["op_params"];
-    let Some(k) = p.get("blender_cards_per_cell").and_then(Value::as_u64) else {
-        return Ok(None);
-    };
-    let s = StrandsRef {
-        offsets: &c.offsets,
-        positions: &c.positions,
-        radius: &c.width,
-        root_normals: n,
-    };
-    let bo = bake::BakeOptions {
-        size: bake_size(p)?,
-        cards_per_cell: k.clamp(1, 64) as u32,
-        ..Default::default()
-    };
-    let tex = bake::bake(s, &[], h, CardOptions::default().atlas_grid, &bo);
-    let mut keep: Vec<usize> = tex.cell_cards.iter().flatten().map(|&c| c as usize).collect();
-    keep.sort_unstable();
-    Ok(Some(keep))
 }
 
 /// The cards `keep` (ascending card indices) of `lod`, as their own level:
