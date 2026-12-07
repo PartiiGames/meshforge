@@ -711,9 +711,9 @@ fn unbalanced_bisection_is_depth_guarded_and_order_stable() {
     assert_eq!(key(&solve_pieces_flat(ps, &peel)), key(&nested));
 }
 
-/// A unit grid of `n` x `n` quads with hashed heights (amplitude 0.12):
-/// one chart whose free LSCM folds, so it bisects deeply.
-fn crumpled_grid(n: u32) -> Mesh {
+/// A unit grid of `n` x `n` quads with hashed heights (`amp`; at 0.12 one
+/// chart whose free LSCM folds, so it bisects deeply).
+fn crumpled_grid(n: u32, amp: f32) -> Mesh {
     let mut pos = Vec::new();
     for j in 0..=n {
         for i in 0..=n {
@@ -722,7 +722,7 @@ fn crumpled_grid(n: u32) -> Mesh {
             h ^= h >> 29;
             h = h.wrapping_mul(0xbf58476d1ce4e5b9);
             h ^= h >> 32;
-            let z = (h % 1024) as f32 / 1024.0 * 0.12;
+            let z = (h % 1024) as f32 / 1024.0 * amp;
             pos.push([i as f32 / n as f32, j as f32 / n as f32, z]);
         }
     }
@@ -734,20 +734,12 @@ fn crumpled_grid(n: u32) -> Mesh {
     Mesh::from_polygons(&pos, &faces).unwrap()
 }
 
-/// A chart pinned along its whole boundary skips the free flattening: one
-/// chart, held by its pins, never bisected (its free LSCM folds and would
-/// split it), every pinned corner kept bit for bit.
-#[test]
-fn pinned_chart_is_solved_whole_without_free_retries() {
-    let mut m = crumpled_grid(30);
-    let o = UnwrapOptions {
-        charts: ChartMode::Seams,
-        flatten: Flatten::Conformal,
-        ..Default::default()
-    };
-    let mut free = m.clone();
-    let r = unwrap(&mut free, &o).unwrap();
-    assert!(r.splits > 0, "the free unwrap should fold and split");
+/// Writes planar UVs (x, 1 - y: stored v points down) into `layer` and
+/// pins every boundary corner; returns those corners and their stored bits.
+fn pin_boundary_planar(
+    m: &mut Mesh,
+    layer: &str,
+) -> (Vec<crate::handles::HalfEdgeId>, Vec<[u32; 2]>) {
     // Planar UVs (x, 1 - y: stored v points down), boundary corners pinned.
     let uv: Vec<[f32; 2]> = (0..m.halfedge_slots())
         .map(|h| {
@@ -760,21 +752,17 @@ fn pinned_chart_is_solved_whole_without_free_retries() {
             }
         })
         .collect();
-    m.set_attr(
-        AttrDomain::Corner,
-        &o.layer,
-        crate::attr::AttrData::Vec2(uv),
-    )
-    .unwrap();
+    m.set_attr(AttrDomain::Corner, layer, crate::attr::AttrData::Vec2(uv))
+        .unwrap();
     let boundary: Vec<_> = m
         .faces()
         .flat_map(|f| m.face_halfedges(f))
         .filter(|&h| m.is_boundary_vertex(m.from_vertex(h)))
         .collect();
-    set_pins(&mut m, &o.layer, &boundary, true);
+    set_pins(m, layer, &boundary, true);
     let held: Vec<[u32; 2]> = {
         let a = m
-            .attr(AttrDomain::Corner, &o.layer)
+            .attr(AttrDomain::Corner, layer)
             .and_then(|a| a.as_vec2())
             .unwrap();
         boundary
@@ -782,6 +770,74 @@ fn pinned_chart_is_solved_whole_without_free_retries() {
             .map(|h| a[h.index()].map(f32::to_bits))
             .collect()
     };
+    (boundary, held)
+}
+
+/// When the pinned solve fails, the chart keeps its free LSCM layout fitted
+/// to the pins (even where that layout folds), with a warning: never
+/// collapsed wedges. Flat grid (free LSCM clean) and crumpled grid (free
+/// LSCM folds).
+#[test]
+fn failed_pinned_solve_falls_back_to_the_free_layout_with_a_warning() {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            pinned::FAIL_PINNED_FACES.store(usize::MAX, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    let _reset = Reset;
+    // 29 x 29 = 841 faces: no other test has a pinned chart of that size.
+    pinned::FAIL_PINNED_FACES.store(841, std::sync::atomic::Ordering::Relaxed);
+    for amp in [0.0, 0.12] {
+        let mut m = crumpled_grid(29, amp);
+        let o = UnwrapOptions {
+            charts: ChartMode::Seams,
+            flatten: Flatten::Conformal,
+            ..Default::default()
+        };
+        let (boundary, held) = pin_boundary_planar(&mut m, &o.layer);
+        let r = unwrap(&mut m, &o).unwrap();
+        assert!(
+            r.warnings.iter().any(|w| w.contains("pinned solve failed")),
+            "amp {amp}: {:?}",
+            r.warnings
+        );
+        assert_eq!(r.pinned_charts, 1);
+        let a = m
+            .attr(AttrDomain::Corner, &o.layer)
+            .and_then(|a| a.as_vec2())
+            .unwrap();
+        for (h, v) in boundary.iter().zip(&held) {
+            assert_eq!(a[h.index()].map(f32::to_bits), *v);
+        }
+        let mut seen = std::collections::HashSet::new();
+        for f in m.faces() {
+            for h in m.face_halfedges(f) {
+                let p = a[h.index()];
+                assert!(p.iter().all(|x| x.is_finite()));
+                seen.insert(p.map(f32::to_bits));
+            }
+        }
+        // 30 x 30 vertices: every one keeps its own UV (no collapse).
+        assert_eq!(seen.len(), 900, "amp {amp}: collapsed wedges");
+    }
+}
+
+/// A chart pinned along its whole boundary skips the free flattening: one
+/// chart, held by its pins, never bisected (its free LSCM folds and would
+/// split it), every pinned corner kept bit for bit.
+#[test]
+fn pinned_chart_is_solved_whole_without_free_retries() {
+    let mut m = crumpled_grid(30, 0.12);
+    let o = UnwrapOptions {
+        charts: ChartMode::Seams,
+        flatten: Flatten::Conformal,
+        ..Default::default()
+    };
+    let mut free = m.clone();
+    let r = unwrap(&mut free, &o).unwrap();
+    assert!(r.splits > 0, "the free unwrap should fold and split");
+    let (boundary, held) = pin_boundary_planar(&mut m, &o.layer);
     let r = unwrap(&mut m, &o).unwrap();
     assert_eq!((r.charts, r.pinned_charts, r.splits), (1, 1, 0), "{r:?}");
     let a = m
@@ -798,7 +854,7 @@ fn pinned_chart_is_solved_whole_without_free_retries() {
 /// levels, equals the fully nested solve bit for bit.
 #[test]
 fn worklist_and_nested_bisection_agree_on_a_real_chart() {
-    let m = crumpled_grid(30);
+    let m = crumpled_grid(30, 0.12);
     let ctx = chart::Ctx::new(&m);
     let popts = ParamOpts {
         arap_iterations: 12,
@@ -866,11 +922,6 @@ fn lightmap_faces_reports_folded_faces() {
     .unwrap();
     let q = measure(&m, "uv2").unwrap();
     assert!(q.flipped >= 1, "the twisted face should fold");
-    assert!(
-        q.flipped <= r.unwrap.flipped,
-        "{} measured, {} reported",
-        q.flipped,
-        r.unwrap.flipped
-    );
+    assert_eq!(q.flipped, r.unwrap.flipped, "measured vs reported flips");
     assert!(r.unwrap.warnings.iter().any(|w| w.contains("flipped")));
 }

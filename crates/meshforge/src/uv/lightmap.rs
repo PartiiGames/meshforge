@@ -187,12 +187,16 @@ fn faces_pack(
             };
             tri.clear();
             mesh.triangulate_face_into(f, &mut tri, &mut scratch);
-            let at = |h: crate::handles::HalfEdgeId| {
-                c.corners
+            // Through the stored f32 (v down) and back, as `finish` does,
+            // so the count matches what `measure` reads.
+            let at = |h: crate::handles::HalfEdgeId| -> V2 {
+                let p = c
+                    .corners
                     .iter()
                     .position(|&k| k == h)
                     .map(|i| puv[i])
-                    .unwrap_or([0.0; 2])
+                    .unwrap_or([0.0; 2]);
+                [p[0] as f32 as f64, 1.0 - (1.0 - p[1]) as f32 as f64]
             };
             for t in &tri {
                 let q = t.map(|h| v3(mesh.position(mesh.from_vertex(h))));

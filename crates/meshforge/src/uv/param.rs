@@ -51,19 +51,24 @@ pub(crate) struct ParamOpts {
     pub slim_above: Option<f64>,
 }
 
-impl ParamOpts {
-    /// LSCM only: no ARAP, no SLIM.
-    pub(crate) fn conformal() -> Self {
-        ParamOpts {
-            arap_iterations: 0,
-            arap_above: None,
-            slim_above: None,
-        }
-    }
+/// Flattens a disk chart. UVs per wedge, counter-clockwise = front.
+/// The LSCM solve and what the refinements reuse.
+struct Lscm {
+    frames: Vec<Option<[V2; 3]>>,
+    chol: Chol,
+    slots: Vec<[u32; 6]>,
+    vars: Vars,
+    uv: Vec<V2>,
 }
 
-/// Flattens a disk chart. UVs per wedge, counter-clockwise = front.
-pub(crate) fn parameterize(cm: &ChartMesh, o: &ParamOpts) -> Result<Vec<V2>, ParamFail> {
+enum Stage {
+    /// No solve needed (no triangle with area, or one triangle).
+    Done(Vec<V2>),
+    Lscm(Box<Lscm>),
+}
+
+/// LSCM of a disk chart, before any check.
+fn lscm_stage(cm: &ChartMesh) -> Result<Stage, ParamFail> {
     let frames: Vec<Option<[V2; 3]>> = cm
         .tris
         .iter()
@@ -72,7 +77,7 @@ pub(crate) fn parameterize(cm: &ChartMesh, o: &ParamOpts) -> Result<Vec<V2>, Par
     let n = cm.pos.len();
     let good = frames.iter().filter(|f| f.is_some()).count();
     if good == 0 {
-        return Ok(project_flat(&cm.pos));
+        return Ok(Stage::Done(project_flat(&cm.pos)));
     }
     if cm.tris.len() == 1 {
         let f = frames[0].expect("good == 1");
@@ -80,7 +85,7 @@ pub(crate) fn parameterize(cm: &ChartMesh, o: &ParamOpts) -> Result<Vec<V2>, Par
         for k in 0..3 {
             uv[cm.tris[0][k] as usize] = f[k];
         }
-        return Ok(uv);
+        return Ok(Stage::Done(uv));
     }
     // One pattern for both solves: the wedge adjacency, wedge `pa` removed
     // (it is pinned at the origin in both), analysed once.
@@ -100,7 +105,38 @@ pub(crate) fn parameterize(cm: &ChartMesh, o: &ParamOpts) -> Result<Vec<V2>, Par
     // LSCM first; its factor is freed before the ARAP system is factored
     // (one factor resident per chart), and a chart LSCM rejects never
     // builds the ARAP system.
-    let mut uv = lscm(cm, &frames, &chol, &slots, vars, pb)?;
+    let uv = lscm(cm, &frames, &chol, &slots, vars, pb)?;
+    Ok(Stage::Lscm(Box::new(Lscm {
+        frames,
+        chol,
+        slots,
+        vars,
+        uv,
+    })))
+}
+
+/// The chart's LSCM layout even when it folds (no flip or overlap check);
+/// a planar projection if the solve itself fails. For fallbacks that fit
+/// it to pins.
+pub(crate) fn lscm_unchecked(cm: &ChartMesh) -> Vec<V2> {
+    match lscm_stage(cm) {
+        Ok(Stage::Done(uv)) => uv,
+        Ok(Stage::Lscm(l)) => l.uv,
+        Err(_) => project_flat(&cm.pos),
+    }
+}
+
+pub(crate) fn parameterize(cm: &ChartMesh, o: &ParamOpts) -> Result<Vec<V2>, ParamFail> {
+    let Lscm {
+        frames,
+        chol,
+        slots,
+        vars,
+        mut uv,
+    } = match lscm_stage(cm)? {
+        Stage::Done(uv) => return Ok(uv),
+        Stage::Lscm(l) => *l,
+    };
     if count_flips(cm, &frames, &uv) > 0 {
         return Err(ParamFail::Flipped);
     }

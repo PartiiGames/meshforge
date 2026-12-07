@@ -62,11 +62,20 @@ fn pattern(cm: &ChartMesh, of: &[u32], n: usize) -> Result<Chol, ParamFail> {
 /// LSCM with the wedges that have a target held there. The caller makes
 /// sure at least two distinct targets exist (otherwise the system is
 /// singular up to the regularisation). Returns every wedge's UV.
+/// Tests: charts with exactly this many faces fail the pinned solve.
+#[cfg(test)]
+pub(crate) static FAIL_PINNED_FACES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(usize::MAX);
+
 pub(crate) fn lscm_pinned(
     cm: &ChartMesh,
     frames: &[Option<[V2; 3]>],
     target: &[Option<V2>],
 ) -> Result<Vec<V2>, ParamFail> {
+    #[cfg(test)]
+    if cm.faces.len() == FAIL_PINNED_FACES.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(ParamFail::Solver);
+    }
     let fixed: Vec<bool> = target.iter().map(|t| t.is_some()).collect();
     let (of, n) = numbering(&fixed);
     let mut uv: Vec<V2> = target.iter().map(|t| t.unwrap_or([0.0; 2])).collect();

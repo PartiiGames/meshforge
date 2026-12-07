@@ -442,7 +442,11 @@ fn compute(
     };
     let (fixed, torn) = if opts.use_pins {
         (
-            apply_pins(mesh, &mut done, opts),
+            {
+                let (fixed, warnings) = apply_pins(mesh, &mut done, opts);
+                report.warnings.extend(warnings);
+                fixed
+            },
             pin_conflicts(mesh, &done, opts),
         )
     } else {
@@ -508,7 +512,11 @@ fn pin_conflicts(mesh: &Mesh, done: &[(ChartMesh, Vec<V2>)], opts: &UnwrapOption
 /// Pinned corners of `opts.layer`: re-flattens or moves every chart that
 /// holds one (see [`UnwrapOptions::use_pins`]). Returns which charts are
 /// pinned (they keep their UVs; the packer leaves them out).
-fn apply_pins(mesh: &Mesh, done: &mut [(ChartMesh, Vec<V2>)], opts: &UnwrapOptions) -> Vec<bool> {
+fn apply_pins(
+    mesh: &Mesh,
+    done: &mut [(ChartMesh, Vec<V2>)],
+    opts: &UnwrapOptions,
+) -> (Vec<bool>, Vec<String>) {
     let pins = mesh
         .attr(AttrDomain::Corner, &pin_layer(&opts.layer))
         .and_then(|a| a.as_i32());
@@ -516,7 +524,7 @@ fn apply_pins(mesh: &Mesh, done: &mut [(ChartMesh, Vec<V2>)], opts: &UnwrapOptio
         .attr(AttrDomain::Corner, &opts.layer)
         .and_then(|a| a.as_vec2());
     let (Some(pins), Some(old)) = (pins, old) else {
-        return vec![false; done.len()];
+        return (vec![false; done.len()], Vec::new());
     };
     // Stored v points down; the solver works with v up.
     let st = |h: u32| -> V2 {
@@ -524,10 +532,10 @@ fn apply_pins(mesh: &Mesh, done: &mut [(ChartMesh, Vec<V2>)], opts: &UnwrapOptio
         [p[0] as f64, 1.0 - p[1] as f64]
     };
     let arap = opts.flatten == Flatten::Isometric && opts.arap_iterations > 0;
-    par_map_mut(done, |(cm, uv)| {
+    let res = par_map_mut(done, |(cm, uv)| {
         let (mut target, distinct) = pin_targets(cm, pins, old);
         if distinct == 0 {
-            return false;
+            return (false, None);
         }
         // The chart's previous UVs; a mirrored layout (clockwise, v up) is
         // solved mirrored (u negated) and mirrored back: a conformal or
@@ -589,7 +597,7 @@ fn apply_pins(mesh: &Mesh, done: &mut [(ChartMesh, Vec<V2>)], opts: &UnwrapOptio
                     }
                 }
                 unmirror(uv);
-                true
+                (true, None)
             }
             _ => {
                 let frames = pinned::frames(cm);
@@ -597,11 +605,16 @@ fn apply_pins(mesh: &Mesh, done: &mut [(ChartMesh, Vec<V2>)], opts: &UnwrapOptio
                     // The solve failed: fit the free layout to the pins
                     // (least squares, rotation and scale) and snap them.
                     // `flatten_charts` skips the free solve of charts with
-                    // two or more pins: make it now.
+                    // two or more pins: make it now (its LSCM even where it
+                    // folds; the pins decide the shape anyway).
                     if uv.is_empty() {
-                        *uv = param::parameterize(cm, &ParamOpts::conformal())
-                            .unwrap_or_else(|_| flatten_single_face(cm).0);
+                        *uv = param::lscm_unchecked(cm);
                     }
+                    let warning = format!(
+                        "the pinned solve failed on a chart of {} faces (face {}): its free layout was fitted to the pins instead",
+                        cm.faces.len(),
+                        cm.faces.first().map_or(0, |f| f.raw())
+                    );
                     let (from, to): (Vec<V2>, Vec<V2>) = target
                         .iter()
                         .enumerate()
@@ -618,7 +631,7 @@ fn apply_pins(mesh: &Mesh, done: &mut [(ChartMesh, Vec<V2>)], opts: &UnwrapOptio
                         }
                     }
                     unmirror(uv);
-                    return true;
+                    return (true, Some(warning));
                 };
                 if arap {
                     let (_, auv, a3) = pinned::areas(cm, &frames, &out);
@@ -654,10 +667,19 @@ fn apply_pins(mesh: &Mesh, done: &mut [(ChartMesh, Vec<V2>)], opts: &UnwrapOptio
                 }
                 unmirror(&mut out);
                 *uv = out;
-                true
+                (true, None)
             }
         }
-    })
+    });
+    let mut warnings = Vec::new();
+    let fixed = res
+        .into_iter()
+        .map(|(f, w)| {
+            warnings.extend(w);
+            f
+        })
+        .collect();
+    (fixed, warnings)
 }
 
 /// The pinned target of each wedge of `cm` (its first pinned corner's
@@ -1029,10 +1051,10 @@ fn piece_step(ctx: &Ctx, faces: Vec<FaceId>, popts: &ParamOpts) -> Step {
 }
 
 /// A single face that cannot be flattened cleanly: its LSCM layout without
-/// refinement, and the warning.
+/// refinement, kept even where it folds (a planar projection if the solve
+/// itself fails), and the warning.
 fn flatten_single_face(cm: &ChartMesh) -> (Vec<V2>, String) {
-    let uv = param::parameterize(cm, &ParamOpts::conformal())
-        .unwrap_or_else(|_| vec![[0.0, 0.0]; cm.pos.len()]);
+    let uv = param::lscm_unchecked(cm);
     (
         uv,
         format!(
