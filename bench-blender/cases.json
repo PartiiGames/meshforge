@@ -590,6 +590,19 @@
       "expect": { "verts": 66049, "edges": 131584, "faces": 65536 }
     },
     {
+      "name": "bake_ao_terrain_1k_denoised",
+      "status": "active",
+      "phase": "parity",
+      "board": "denoised_matched_psnr",
+      "input": { "generator": "terrain", "params": { "n": 256, "size": 2.0, "amp": 0.3 } },
+      "op": "bake_ao",
+      "op_params": { "size": 1024, "samples": 64, "distance": 0.5, "margin": 16, "seed": 0 },
+      "meshforge_params": { "samples": 8, "denoise": 3 },
+      "max_repeat": 3,
+      "quality": { "reference_case": "bake_ao_terrain_1k_ref", "tol_psnr_db": 0.0 },
+      "expect": { "verts": 66049, "edges": 131584, "faces": 65536 }
+    },
+    {
       "name": "bake_ao_terrain_2k",
       "status": "active",
       "phase": "parity",
@@ -645,6 +658,114 @@
       "max_repeat": 3,
       "quality": { "note": "Blender has no thickness bake; its closest is an AO node with Inside + Only Local baked as EMIT, a different measure (fraction of inward rays blocked within distance, not mean distance): correlation reported, not judged" },
       "expect": { "verts": 66177, "edges": 131712, "faces": 65536 }
+    },
+    {
+      "name": "bake_lightmap_room_1k",
+      "status": "active",
+      "board": "no_claim",
+      "board_note": "our lightmap sampler does not converge yet (seed-to-seed 10.6 dB at 4096 paths vs Blender 27.9 dB); no claim until the sampler fix",
+      "phase": "parity",
+      "input": {
+        "generator": "room",
+        "params": {
+          "n": 16,
+          "pad": 0.1
+        }
+      },
+      "op": "bake_lightmap",
+      "op_params": {
+        "size": 1024,
+        "samples": 64,
+        "bounces": 3,
+        "margin": 4,
+        "seed": 0,
+        "albedo": 0.8,
+        "lights": [
+          {
+            "type": "sun",
+            "direction": [
+              0.2,
+              0.7,
+              -0.6
+            ],
+            "strength": 3.0
+          },
+          {
+            "type": "point",
+            "position": [
+              -0.5,
+              0.3,
+              2.5
+            ],
+            "power": 300.0
+          }
+        ]
+      },
+      "max_repeat": 3,
+      "quality": {
+        "reference_case": "bake_lightmap_room_1k_ref",
+        "tol_psnr_db": 0.0,
+        "note": "channel 0 of the RGB lightmap (grey scene, white lights); PSNR with peak 1 on irradiance / pi"
+      },
+      "expect": {
+        "verts": 1570,
+        "edges": 2920,
+        "faces": 1360
+      }
+    },
+    {
+      "name": "bake_lightmap_room_1k_denoised",
+      "status": "active",
+      "board": "denoised_no_claim",
+      "phase": "parity",
+      "input": {
+        "generator": "room",
+        "params": {
+          "n": 16,
+          "pad": 0.1
+        }
+      },
+      "op": "bake_lightmap",
+      "op_params": {
+        "size": 1024,
+        "samples": 64,
+        "bounces": 3,
+        "margin": 4,
+        "seed": 0,
+        "albedo": 0.8,
+        "lights": [
+          {
+            "type": "sun",
+            "direction": [
+              0.2,
+              0.7,
+              -0.6
+            ],
+            "strength": 3.0
+          },
+          {
+            "type": "point",
+            "position": [
+              -0.5,
+              0.3,
+              2.5
+            ],
+            "power": 300.0
+          }
+        ]
+      },
+      "max_repeat": 3,
+      "meshforge_params": { "samples": 16, "denoise": 3 },
+      "quality": {
+        "reference_case": "bake_lightmap_room_1k_ref",
+        "tol_psnr_db": 0.0,
+        "note": "channel 0 of the RGB lightmap (grey scene, white lights); PSNR with peak 1 on irradiance / pi. No claim (board denoised_no_claim) until our and Blender's converged references agree: they agree only ~13.6 dB per texel"
+      },
+      "expect": {
+        "verts": 1570,
+        "edges": 2920,
+        "faces": 1360
+      }
     },
     {
       "name": "auto_weights",

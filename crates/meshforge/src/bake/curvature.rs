@@ -20,7 +20,7 @@
 use super::sample::{cosine_dir, onb, sobol2, texel_key};
 use super::{bake_bands, check_memory, check_size, BYTES_PER_TEXEL_1CH, dilate, is_unit, BakeError, BakeImage, BakeSurface, MAX_BAKE_MARGIN, MAX_BAKE_SAMPLES};
 use crate::math::{cross, dot, normalize, sub};
-use crate::weights::bvh::Bvh;
+use super::bvh4::Bvh4 as Bvh;
 use crate::Mesh;
 
 /// Mean curvature `H` per vertex slot of `mesh` (1 / radius on a sphere;

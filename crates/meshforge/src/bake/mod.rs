@@ -27,7 +27,10 @@
 //! convention `uv0` uses, so the PNG lines up with the exported model.
 
 mod ao;
+pub mod bvh4;
 mod curvature;
+mod denoise;
+mod lightmap;
 mod normal;
 pub(crate) mod tangent;
 pub mod dilate;
@@ -36,7 +39,8 @@ pub mod png;
 pub(crate) mod raster;
 pub(crate) mod sample;
 
-pub use ao::{bake_ao, AoOptions};
+pub use ao::{bake_ao, AoOptions, MAX_DENOISE_PASSES};
+pub use lightmap::{bake_lightmaps, bake_lightmaps_each, Light, LightmapBakeOptions, LightmapObject, BYTES_PER_TEXEL_LIGHTMAP_KEPT, MAX_LIGHTS};
 pub use curvature::{bake_thickness, bake_vertex_curvature, vertex_mean_curvature, CurvatureMode, ThicknessOptions};
 pub use normal::{bake_normal, NormalBake, NormalOptions, NormalSpace};
 pub use dilate::{dilate, MASK_BAKED, MASK_EMPTY, MASK_MARGIN};
@@ -110,6 +114,16 @@ impl BakeSurface {
         uv_layer: &str,
         normals: Option<NormalMode>,
     ) -> Result<(Self, Vec<u32>), BakeError> {
+        Self::from_mesh_with_faces(mesh, uv_layer, normals).map(|(s, v, _)| (s, v))
+    }
+
+    /// [`BakeSurface::from_mesh_with_sources`], plus the mesh face slot of
+    /// every triangle (to carry per-face values such as materials).
+    pub fn from_mesh_with_faces(
+        mesh: &Mesh,
+        uv_layer: &str,
+        normals: Option<NormalMode>,
+    ) -> Result<(Self, Vec<u32>, Vec<u32>), BakeError> {
         let uv = mesh
             .attr(AttrDomain::Corner, uv_layer)
             .filter(|a| a.as_vec2().is_some())
@@ -148,7 +162,7 @@ impl BakeSurface {
         if s.tris.is_empty() {
             return Err(BakeError::Empty);
         }
-        Ok((s, flat.vert_src))
+        Ok((s, flat.vert_src, flat.tri_face))
     }
 }
 
@@ -288,6 +302,15 @@ pub const BYTES_PER_TEXEL_1CH: u64 = 16;
 /// height) per texel while baking, then the 3-channel normal and 1-channel
 /// height images, their masks and the margin's scratch.
 pub const BYTES_PER_TEXEL_NORMAL: u64 = 64;
+
+/// Extra bytes per texel the edge-aware denoise holds: the guide position
+/// and normal while baking and as separate buffers (48), the noise level
+/// and the filter's two value buffers (12).
+pub const BYTES_PER_TEXEL_DENOISE: u64 = 64;
+
+/// Bytes per texel a lightmap holds at its peak (objects bake one at a
+/// time): 3 floats, the mask, the margin's scratch and the PNG's raw rows.
+pub const BYTES_PER_TEXEL_LIGHTMAP: u64 = 40;
 
 /// Working memory of a `width × height` bake at `bytes_per_texel`.
 pub fn bake_memory_bytes(width: u32, height: u32, bytes_per_texel: u64) -> u64 {

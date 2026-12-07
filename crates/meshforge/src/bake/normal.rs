@@ -24,8 +24,7 @@ use super::raster::bary_grad;
 use super::sample::{sobol2, texel_key};
 use super::tangent::corner_tangents;
 use super::{bake_bands, check_memory, is_unit, check_size, BYTES_PER_TEXEL_NORMAL, dilate, BakeError, BakeImage, BakeSurface, MAX_BAKE_MARGIN};
-use crate::math::{cross, dot, normalize, Vec3};
-use crate::weights::bvh::Bvh;
+use crate::math::{cross, dot, normalize, Point3, Vec3};
 
 /// Space a normal map is written in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -119,17 +118,29 @@ pub fn bake_normal(low: &BakeSurface, high: &[&BakeSurface], opts: &NormalOption
     if opts.margin > MAX_BAKE_MARGIN {
         return Err(BakeError::Invalid("margin", format!("must be in 0..={MAX_BAKE_MARGIN}, got {}", opts.margin)));
     }
-    // One BVH over every high surface; normals concatenated alongside.
-    let mut pos = Vec::new();
-    let mut nrm = Vec::new();
-    let mut tris = Vec::new();
-    for h in high {
-        let off = pos.len() as u32;
-        pos.extend_from_slice(&h.positions);
-        nrm.extend_from_slice(&h.normals);
-        tris.extend(h.tris.iter().map(|t| t.map(|i| i + off)));
-    }
-    let bvh = Bvh::new(&pos, &tris);
+    // One BVH over every high surface; normals concatenated alongside
+    // (borrowed as they are when there is a single source).
+    use std::borrow::Cow;
+    type Source<'a> = (Cow<'a, [Point3]>, Cow<'a, [Vec3]>, Cow<'a, [[u32; 3]]>);
+    let (pos, nrm, tris): Source = match high {
+        [h] => (Cow::Borrowed(&h.positions[..]), Cow::Borrowed(&h.normals[..]), Cow::Borrowed(&h.tris[..])),
+        _ => {
+            let (mut pos, mut nrm, mut tris) = (Vec::new(), Vec::new(), Vec::new());
+            for h in high {
+                let off = pos.len() as u32;
+                pos.extend_from_slice(&h.positions);
+                nrm.extend_from_slice(&h.normals);
+                tris.extend(h.tris.iter().map(|t| t.map(|i| i + off)));
+            }
+            (Cow::Owned(pos), Cow::Owned(nrm), Cow::Owned(tris))
+        }
+    };
+    // Build-bound (one short ray per texel into a dense source): the linear
+    // (Morton) 4-wide build is the fastest total (bench row
+    // bake_normal_terrain_1k, 2M-triangle source, 4 threads: 295 ms vs
+    // 405 ms on the binned-SAH tree; its rays are slower, its build far
+    // quicker).
+    let bvh = super::bvh4::Bvh4::new_linear(&pos, &tris);
     let tangents = match opts.space {
         NormalSpace::Tangent => corner_tangents(low),
         NormalSpace::Object => Vec::new(),
@@ -269,6 +280,31 @@ mod tests {
     fn decode(img: &BakeImage, i: usize) -> Vec3 {
         let p = &img.data[i * 3..i * 3 + 3];
         [p[0] * 2.0 - 1.0, p[1] * 2.0 - 1.0, p[2] * 2.0 - 1.0]
+    }
+
+    /// Perf probe: where a 1k normal bake from a 2M-triangle source spends
+    /// its time. `cargo test --release -p meshforge --lib normal::tests::perf -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn perf_split() {
+        let z = |x: f32, y: f32| 0.3 * (6.0 * x).sin() * (5.0 * y).cos() + 0.02 * (80.0 * x).sin() * (74.0 * y).sin();
+        let low = grid(64, |x, y| 0.3 * (6.0 * x).sin() * (5.0 * y).cos(), |_, _| [0.0, 0.0, 1.0]);
+        let high = grid(1024, z, |_, _| [0.0, 0.0, 1.0]);
+        let opts = NormalOptions { width: 1024, height: 1024, extrusion: 0.05, max_distance: 0.1, margin: 16, ..Default::default() };
+        for _ in 0..3 {
+            let t0 = std::time::Instant::now();
+            let b = super::super::bvh4::Bvh4::new_linear(&high.positions, &high.tris);
+            let tb = t0.elapsed();
+            drop(b);
+            let t0 = std::time::Instant::now();
+            let t = corner_tangents(&low);
+            let tt = t0.elapsed();
+            drop(t);
+            let t0 = std::time::Instant::now();
+            let r = bake_normal(&low, &[&high], &opts).unwrap();
+            let tall = t0.elapsed();
+            eprintln!("normal 1k from {} tris: build {tb:?}, tangents {tt:?}, whole bake {tall:?} (misses {})", high.tris.len(), r.misses);
+        }
     }
 
     #[test]
