@@ -492,7 +492,8 @@ mod convergence_tests {
     /// estimator each 4x samples halves the error (~6 dB), so 64 -> 1024
     /// (16x) should gain ~12 dB; the test asks for more than 9 dB. It prints
     /// both PSNRs (run with --nocapture). With bounces sharing one sample
-    /// index (before the per-bounce shuffle) the gain fell short.
+    /// index (before the per-bounce shuffle) it gained under 1 dB here
+    /// (10.58 -> 11.50 dB; now 14.86 -> 25.18 dB).
     #[test]
     fn seeds_converge_with_samples() {
         fn q(z: f32, s: f32, flip: bool) -> BakeSurface {
