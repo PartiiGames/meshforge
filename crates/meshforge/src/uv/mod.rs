@@ -864,7 +864,7 @@ fn flatten_charts(
 const ARAP_ABOVE: f64 = 1.3;
 /// Lightmap automatic charts (Standard quality) from this many on use the
 /// fast raster packer (a lightmap of a many-part model: 1449 charts, pack
-/// 46.3% instead of 54.8%; Blender's Lightmap Pack 40.1%).
+/// 50.6% instead of 54.8%; Blender's Lightmap Pack 40.1%).
 const AUTO_FAST_MIN_CHARTS: usize = 512;
 
 /// Seam charts: SLIM refines a chart whose ARAP layout still has a
@@ -950,8 +950,9 @@ fn finish(
         // Many charts (an artist's seams on a multi-part model, or the
         // automatic charts of a lightmap): the fast raster search packs
         // them nearly as tightly as the thorough one at a fraction of the
-        // cost (`uv_seams_*` rows, 814 charts: 56.2% vs 54.8%;
-        // `uv_lightmap_pack`, 1449 charts: 46.3% vs 54.8%, Blender 40.1%).
+        // cost (`uv_seams_*` rows, 814 charts: 54.1% vs 54.8%, Blender
+        // 52.5%; `uv_lightmap_pack`, 1449 charts: 50.6% vs 54.8%, Blender
+        // 40.1%).
         // Few charts keep the thorough search.
         pack::PackEffort::FastRaster
     } else if opts.quality == UvQuality::Standard {
