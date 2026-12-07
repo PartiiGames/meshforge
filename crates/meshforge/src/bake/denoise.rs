@@ -19,6 +19,13 @@
 
 use crate::math::{dot, sub, Point3, Vec3};
 
+/// A cheap, exact-arithmetic stand-in for `exp(-x)` (x >= 0): the
+/// reciprocal of exp's cubic Taylor polynomial. Positive, 1 at 0, falling.
+#[inline]
+fn fall(x: f32) -> f32 {
+    1.0 / (1.0 + x * (1.0 + x * (0.5 + x * (1.0 / 6.0))))
+}
+
 /// B3 spline weights for offsets -2..=2.
 const B3: [f32; 5] = [1.0 / 16.0, 1.0 / 4.0, 3.0 / 8.0, 1.0 / 4.0, 1.0 / 16.0];
 
@@ -83,44 +90,49 @@ pub(crate) fn denoise(
         for _ in 0..6 {
             c64 *= c64;
         }
-        c64 * (-plane * plane * 4.0).exp()
+        c64 * fall(plane * plane * 4.0)
     };
     // Noise level: the smallest standard deviation of the luma over the
     // four 3x3 windows that have the texel as a corner (Kuwahara), over the
     // same surface: a window on one side of a real step sees only noise.
-    let sigma: Vec<f32> = (0..n)
-        .map(|i| {
-            if !baked(i) {
-                return 0.0;
-            }
-            let (x, y) = ((i % w) as i64, (i / w) as i64);
-            let mut best = f32::INFINITY;
-            for (qx, qy) in [(-2i64, -2i64), (0, -2), (-2, 0), (0, 0)] {
-                let (mut s, mut s2, mut k) = (0f64, 0f64, 0u32);
-                for dy in 0..3 {
-                    for dx in 0..3 {
-                        let (nx, ny) = (x + qx + dx, y + qy + dy);
-                        if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
-                            continue;
-                        }
-                        let j = ny as usize * w + nx as usize;
-                        if !baked(j) || (j != i && geo(i, j, 3.0) == 0.0) {
-                            continue;
-                        }
-                        let v = luma(data, j) as f64;
-                        s += v;
-                        s2 += v * v;
-                        k += 1;
+    let sigma_of = |i: usize| -> f32 {
+        if !baked(i) {
+            return 0.0;
+        }
+        let (x, y) = ((i % w) as i64, (i / w) as i64);
+        let mut best = f32::INFINITY;
+        for (qx, qy) in [(-2i64, -2i64), (0, -2), (-2, 0), (0, 0)] {
+            let (mut s, mut s2, mut k) = (0f64, 0f64, 0u32);
+            for dy in 0..3 {
+                for dx in 0..3 {
+                    let (nx, ny) = (x + qx + dx, y + qy + dy);
+                    if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
+                        continue;
                     }
-                }
-                if k >= 4 {
-                    let m = s / k as f64;
-                    best = best.min(((s2 / k as f64 - m * m).max(0.0)).sqrt() as f32);
+                    let j = ny as usize * w + nx as usize;
+                    if !baked(j) || (j != i && geo(i, j, 3.0) == 0.0) {
+                        continue;
+                    }
+                    let v = luma(data, j) as f64;
+                    s += v;
+                    s2 += v * v;
+                    k += 1;
                 }
             }
-            if best.is_finite() { best } else { 0.0 }
-        })
-        .collect();
+            if k >= 4 {
+                let m = s / k as f64;
+                best = best.min(((s2 / k as f64 - m * m).max(0.0)).sqrt() as f32);
+            }
+        }
+        if best.is_finite() { best } else { 0.0 }
+    };
+    #[cfg(feature = "rayon")]
+    let sigma: Vec<f32> = {
+        use rayon::prelude::*;
+        (0..n).into_par_iter().map(sigma_of).collect()
+    };
+    #[cfg(not(feature = "rayon"))]
+    let sigma: Vec<f32> = (0..n).map(sigma_of).collect();
     let sigma_v = 4.0 * strength;
     let mut src = data.to_vec();
     let filter_row = |src: &[f32], y: usize, step: usize, out: &mut [f32]| {
@@ -152,7 +164,7 @@ pub(crate) fn denoise(
                     if g == 0.0 {
                         continue;
                     }
-                    let wv = (-(luma(src, j) - li).abs() / tol).exp();
+                    let wv = fall((luma(src, j) - li).abs() / tol);
                     let wt = hx * hy * g * wv;
                     for c in 0..channels.min(4) {
                         acc[c] += wt * src[j * channels + c];
