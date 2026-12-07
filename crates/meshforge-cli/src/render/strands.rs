@@ -1933,7 +1933,9 @@ impl BandCtx<'_> {
                 // exp(-n (1 - a_f)) arrives, the surface layer included
                 // (lit by its neighbours as much as by the light).
                 let sf2 = n * fib.beta_f2;
-                let w = af.map(|a| DSDF() * (-n * (1.0 - a)).exp() / (1.0 - DSGEO() * a).max(0.05));
+                let nn = n + kn("MF_N0", 0.0);
+                let p0 = kn("MF_P0", 0.0);
+                let w = af.map(|a| DSDF() * ((-nn * (1.0 - a)).exp() - p0 * (-nn).exp()).max(0.0) / (1.0 - DSGEO() * a).max(0.05));
                 if w.iter().any(|&x| x > 2e-3) {
                     // Wide lobes: Marschner's Gaussian in theta_i + theta_o
                     // over cos^2 theta_d stands in for d'Eon's M_p (a tenth
