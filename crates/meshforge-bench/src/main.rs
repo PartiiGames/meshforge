@@ -1209,6 +1209,9 @@ fn dump_case(
     if hair::OPS.contains(&op) {
         hair::dump(dir, name, op)?;
     }
+    if op == "hair_cards_bake" {
+        hair_cards::dump(dir, name)?;
+    }
     if op == "gltf_roundtrip" {
         // The input file and the last repeat's output file.
         std::fs::copy(
@@ -1541,12 +1544,16 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         for c in &selected {
-            if c["input"]["generator"].as_str() != Some("pbr_glb") {
+            let made = if c["op"].as_str() == Some("hair_cards_bake") {
+                hair_cards::input_glb(c)
+            } else if c["input"]["generator"].as_str() == Some("pbr_glb") {
+                meshforge_bench::pbr::pbr_glb(&c["input"]["params"])
+            } else {
                 continue;
-            }
+            };
             let name = c["name"].as_str().unwrap_or("?");
             let path = std::path::Path::new(dir).join(format!("{name}.glb"));
-            match meshforge_bench::pbr::pbr_glb(&c["input"]["params"]) {
+            match made {
                 Ok(b) => {
                     if let Err(e) = std::fs::write(&path, &b) {
                         eprintln!("{}: {e}", path.display());

@@ -1447,6 +1447,12 @@ fn checked_for(op: &str) -> &'static str {
         "hair_cards" => {
             "silhouette IoU and coverage of each result vs the strands (4 ortho views), triangles"
         }
+        "hair_fur" => {
+            "our alpha-tested shells + fins vs Blender's generated strands of the same length: silhouette IoU and coverage (4 ortho views)"
+        }
+        "hair_cards_bake" => {
+            "the finest card level textured with each side's baked alpha: silhouette IoU and coverage vs the strands (4 ortho views) at alpha cutoffs 1/255 and 0.5"
+        }
         "hair_interpolate" => {
             "children of both: root distance to the surface, density evenness, child-to-guide deviation (own guides), lengths"
         }
@@ -1465,6 +1471,12 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
     let tol = Tol::of(case);
     if op == "hair_cards" {
         return hair_cards_case(case, &bdir, &mdir);
+    }
+    if op == "hair_cards_bake" {
+        return hair_cards_bake_case(case, &bdir, &mdir);
+    }
+    if op == "hair_fur" {
+        return hair_fur_case(case, &bdir, &mdir, root);
     }
     if op.starts_with("hair_") {
         let (metrics, summary, verdict, notes) = if op == "hair_groom" {
@@ -2719,6 +2731,149 @@ fn scalar_map_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value, Stri
     Ok(json!({
         "name": name, "op": op, "status": "ok", "checked": checked_for(op),
         "summary": summary, "verdict": verdict, "notes": notes, "metrics": metrics,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// hair_fur: our shells and fins against Blender's strands
+// ---------------------------------------------------------------------------
+
+/// Our shells + fins (rebuilt from the input mesh and op_params, as the
+/// timed run built them; textures alpha-tested with repeat) against the
+/// strands Blender's Generate Hair Curves made on the same mesh: the
+/// silhouette IoU says how well the cheap fur stands for real strands.
+/// Reported, not judged (different output types).
+fn hair_fur_case(case: &Value, bdir: &Path, mdir: &Path, root: &Path) -> Result<Value, String> {
+    use meshforge::hair_cards::{fur, silhouette, StrandsRef};
+    use meshforge_bench::curvefile::CurveFile;
+    let name = case["name"].as_str().unwrap_or("?");
+    let p = &case["op_params"];
+    let inp = input(case, mdir, root)?;
+    let m = mesh(&inp)?;
+    let bpath = bdir.join(format!("{name}.mfhc"));
+    if !bpath.exists() {
+        return Ok(json!({ "name": name, "op": "hair_fur", "status": "missing",
+                          "error": format!("{} not found", bpath.display()) }));
+    }
+    let c = CurveFile::read(&bpath)?.to_curves();
+    // Blender's strands carry no radius: the op_params radius (root, tip).
+    let r0 = p["strand_radius"].as_f64().unwrap_or(0.0001) as f32;
+    let radius: Vec<[f32; 2]> = vec![[r0, r0 * 0.25]; c.len()];
+    let s = StrandsRef { offsets: &c.offsets, positions: &c.positions, radius: &radius, root_normals: &[] };
+    let o = meshforge_bench::fur::options(p);
+    let sh = fur::shells(&m, &o).map_err(|e| e.to_string())?;
+    let fi = fur::fins(&m, &o).map_err(|e| e.to_string())?;
+    let ((shell, size, _), (fin, fw, fh)) = meshforge_bench::fur::textures(p);
+    let mut layers: Vec<silhouette::AlphaLayer> = (0..sh.positions.len())
+        .map(|k| silhouette::AlphaLayer {
+            positions: &sh.positions[k],
+            triangles: &sh.triangles,
+            uvs: &sh.uvs,
+            alpha: &shell,
+            width: size,
+            height: size,
+            cutoff: sh.cutoffs[k],
+            repeat: true,
+        })
+        .collect();
+    let res = p["silhouette_res"].as_u64().unwrap_or(512) as u32;
+    let shells_only = silhouette::compare_layers(&s, &layers, res);
+    layers.push(silhouette::AlphaLayer {
+        positions: &fi.positions,
+        triangles: &fi.triangles,
+        uvs: &fi.uvs,
+        alpha: &fin,
+        width: fw,
+        height: fh,
+        cutoff: 0.3,
+        repeat: true,
+    });
+    let q = silhouette::compare_layers(&s, &layers, res);
+    Ok(json!({
+        "name": name, "op": "hair_fur", "status": "ok",
+        "checked": checked_for("hair_fur"),
+        "summary": format!("shells + fins vs Blender's {} strands: IoU {:.3}, coverage {:.3} (shells alone {:.3})", c.len(), q.mean_iou, q.mean_coverage, shells_only.mean_iou),
+        "verdict": "reported (different output types)",
+        "notes": ["ours: alpha-tested shell layers and fins (the hair_fur command's geometry and textures); Blender: Generate Hair Curves strands, drawn with op_params.strand_radius"],
+        "metrics": {
+            "strands": c.len(), "layers": o.layers,
+            "iou": r6(q.mean_iou as f64), "coverage": r6(q.mean_coverage as f64), "iou_views": q.iou,
+            "shells_only_iou": r6(shells_only.mean_iou as f64),
+        },
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// hair_cards_bake: the same cards textured with each side's baked alpha
+// ---------------------------------------------------------------------------
+
+/// The `strands_ball` strands and the finest card level (default options,
+/// as both sides got them), textured with each side's baked coverage
+/// (`<case>.f32`), against the strands: silhouette IoU and coverage at
+/// two alpha cutoffs. Ours is judged no worse when its IoU at both
+/// cutoffs is at least Blender's minus 0.005.
+fn hair_cards_bake_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value, String> {
+    use meshforge::hair_cards::{bake::CardTextures, cards_from_strands, silhouette, synth, CardOptions, StrandsRef};
+    let name = case["name"].as_str().unwrap_or("?");
+    let ip = &case["input"]["params"];
+    let geti = |k: &str| ip[k].as_u64().map(|v| v as usize).ok_or(format!("input.params.{k} missing"));
+    let (curves, normals) = synth::clumped_ball(geti("strands")?, geti("points")?, geti("clumps")?);
+    let s = StrandsRef {
+        offsets: &curves.offsets,
+        positions: &curves.positions,
+        radius: &curves.width,
+        root_normals: &normals,
+    };
+    let h = cards_from_strands(s, &CardOptions::default()).map_err(|e| e.to_string())?;
+    let res = case["op_params"]["silhouette_res"].as_u64().unwrap_or(512) as u32;
+    let cuts = [1.0f32 / 255.0, 0.5];
+    let mut sides = serde_json::Map::new();
+    let mut parts = Vec::new();
+    let mut ious: Vec<Vec<f32>> = Vec::new();
+    for (side, dir) in [("meshforge", mdir), ("blender", bdir)] {
+        let path = dir.join(format!("{name}.f32"));
+        if !path.exists() {
+            return Ok(json!({ "name": name, "op": "hair_cards_bake", "status": "missing",
+                              "error": format!("{} not found", path.display()) }));
+        }
+        let r = load_raw(&path)?;
+        if r.c != 1 {
+            return Err(format!("{}: one channel (coverage) expected", path.display()));
+        }
+        let tex = CardTextures {
+            width: r.w as u32,
+            height: r.h as u32,
+            alpha: r.data.iter().map(|&v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8).collect(),
+            ..Default::default()
+        };
+        let covered = tex.alpha.iter().filter(|&&a| a > 0).count() as f64 / tex.alpha.len().max(1) as f64;
+        let mean = r.data.iter().map(|&v| v as f64).sum::<f64>() / r.data.len().max(1) as f64;
+        let mut per = Vec::new();
+        let mut iv = Vec::new();
+        for &c in &cuts {
+            let q = silhouette::compare_textured(&s, &h.lods[0], &tex, c, res);
+            iv.push(q.mean_iou);
+            per.push(json!({ "cutoff": c, "iou": r6(q.mean_iou as f64), "coverage": r6(q.mean_coverage as f64) }));
+        }
+        parts.push(format!("{side}: IoU {:.3} / {:.3} (cutoff 1/255 / 0.5)", iv[0], iv[1]));
+        ious.push(iv);
+        sides.insert(side.into(), json!({ "size": [r.w, r.h], "covered_texels": r6(covered), "mean_alpha": r6(mean), "textured_lod0": per }));
+    }
+    let ok = ious[0].iter().zip(&ious[1]).all(|(m, b)| *m >= b - 0.005);
+    Ok(json!({
+        "name": name, "op": "hair_cards_bake", "status": "ok",
+        "checked": checked_for("hair_cards_bake"),
+        "summary": parts.join(" · "),
+        "verdict": if ok { "within tolerance" } else { "worse than Blender" },
+        "notes": [
+            "the same finest-level cards (shared atlas cells) textured with each side's coverage map; Blender: Cycles EMIT bake of the strands, selected to active".to_string(),
+            match case["op_params"]["supersample"].as_u64().unwrap_or(1) {
+                1 => "Blender at 1x: one ray per texel centre (binary coverage, no anti-aliasing)".to_string(),
+                s => format!("Blender supersampled {s}x per side ({} rays per texel, box-averaged)", s * s),
+            },
+            "reference row, no claim: Blender bakes every card that shares an atlas cell into it in turn (not a careful-user setup)".to_string(),
+        ],
+        "metrics": Value::Object(sides),
     }))
 }
 

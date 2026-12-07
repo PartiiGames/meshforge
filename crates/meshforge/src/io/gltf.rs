@@ -429,6 +429,9 @@ pub struct ExportStats {
     pub line_segments: usize,
     /// Line points written.
     pub line_points: usize,
+    /// Vertices whose stored tangent was (nearly) parallel to the written
+    /// normal, or missing: written as an arbitrary unit vector across it.
+    pub fallback_tangents: usize,
 }
 
 /// Exports a scene as binary glTF (`.glb`).
@@ -796,24 +799,32 @@ fn build_document(
             json!(bin.floats(&normals, "VEC3", Some(ARRAY_BUFFER), false)),
         );
 
-        if let Some(s) = &tangent {
+        // Tangents are made orthogonal to the normals actually written
+        // (Gram-Schmidt: t - n (n.t), normalised), so a merge, recomputed or
+        // flat/auto normals can't leave a skewed TANGENT; one already
+        // orthogonal is written as stored. A tangent (nearly) parallel to
+        // its normal has no usable direction: that corner gets any unit
+        // vector across the normal and is counted
+        // ([`ExportStats::fallback_tangents`]).
+        let tangent_vals: Option<Vec<[f32; 4]>> = tangent.as_ref().map(|s| {
             let (Src::Corner(a) | Src::Vertex(a)) = s;
             let v = a.as_vec4().expect("filtered");
-            let vals: Vec<[f32; 4]> = (0..nout)
+            (0..nout)
                 .map(|o| {
                     let c = pick(s, o);
-                    let t = if c == u32::MAX as usize { [1.0, 0.0, 0.0, 1.0] } else { v[c] };
-                    let l = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
-                    if l.is_finite() && l > 1e-12 {
-                        [t[0] / l, t[1] / l, t[2] / l, if t[3] < 0.0 { -1.0 } else { 1.0 }]
-                    } else {
-                        [1.0, 0.0, 0.0, 1.0]
-                    }
+                    let n = normals[o];
+                    let t = if c == u32::MAX as usize { None } else { orthogonal_tangent(v[c], n) };
+                    t.unwrap_or_else(|| {
+                        stats.fallback_tangents += 1;
+                        any_perpendicular(n)
+                    })
                 })
-                .collect();
+                .collect()
+        });
+        if let Some(vals) = &tangent_vals {
             attrs.insert(
                 "TANGENT".into(),
-                json!(bin.floats(&vals, "VEC4", Some(ARRAY_BUFFER), false)),
+                json!(bin.floats(vals, "VEC4", Some(ARRAY_BUFFER), false)),
             );
         }
         for (n, s) in uvs.iter().enumerate() {
@@ -1123,6 +1134,33 @@ fn seam_pairs(m: &Mesh, vert_src: &[u32], tris: &[[u32; 3]]) -> Vec<u32> {
         }
     }
     out
+}
+
+/// `t` made orthogonal to the unit normal `n` (Gram-Schmidt) and
+/// normalised, `w` snapped to ±1; `None` when `t` is (nearly) parallel to
+/// `n` or not finite.
+fn orthogonal_tangent(t: [f32; 4], n: [f32; 3]) -> Option<[f32; 4]> {
+    let d = t[0] * n[0] + t[1] * n[1] + t[2] * n[2];
+    let w = if t[3] < 0.0 { -1.0 } else { 1.0 };
+    let l2 = t[0] * t[0] + t[1] * t[1] + t[2] * t[2];
+    if d.abs() < 1e-6 && (l2 - 1.0).abs() < 1e-6 {
+        // Already a unit vector across the normal: written as stored.
+        return Some([t[0], t[1], t[2], w]);
+    }
+    let r = [t[0] - n[0] * d, t[1] - n[1] * d, t[2] - n[2] * d];
+    let l = (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]).sqrt();
+    if !(l.is_finite() && l > 1e-2) {
+        return None;
+    }
+    Some([r[0] / l, r[1] / l, r[2] / l, w])
+}
+
+/// A unit tangent perpendicular to the unit normal `n`, `w` = 1 (for
+/// corners without a usable tangent).
+fn any_perpendicular(n: [f32; 3]) -> [f32; 4] {
+    let a = if n[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let t = orthogonal_tangent([a[0], a[1], a[2], 1.0], n);
+    t.unwrap_or([1.0, 0.0, 0.0, 1.0])
 }
 
 fn fix_normal(n: [f32; 3]) -> [f32; 3] {
@@ -2631,6 +2669,54 @@ mod tests {
     use super::*;
     use crate::math::mat4_from_trs;
     use crate::{AttrKind, Mesh};
+
+    #[test]
+    fn tangent_gram_schmidt() {
+        let t = orthogonal_tangent([1.0, 0.0, 0.5, -0.3], [0.0, 0.0, 1.0]).unwrap();
+        assert_eq!(t, [1.0, 0.0, 0.0, -1.0]);
+        // Already orthogonal: written as stored (bit for bit).
+        let u = [0.6, 0.8, 0.0, 1.0];
+        assert_eq!(orthogonal_tangent(u, [0.0, 0.0, 1.0]), Some(u));
+        assert_eq!(orthogonal_tangent([0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0]), None);
+        assert_eq!(orthogonal_tangent([f32::NAN, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0]), None);
+        for n in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0], [0.6, 0.8, 0.0]] {
+            let t = any_perpendicular(n);
+            let d = t[0] * n[0] + t[1] * n[1] + t[2] * n[2];
+            let l = t[0] * t[0] + t[1] * t[1] + t[2] * t[2];
+            assert!(d.abs() < 1e-6 && (l - 1.0).abs() < 1e-5, "{n:?} {t:?}");
+        }
+    }
+
+    #[test]
+    fn parallel_tangents_fall_back_per_corner() {
+        use crate::attr::{AttrDomain, NORMAL, TANGENT, UV0};
+        let mut m = Mesh::cylinder(0.2, 2.0, 8, true);
+        let hs = m.halfedge_slots();
+        let mut n = vec![[0.0f32, 0.0, 1.0]; hs];
+        for f in m.faces() {
+            let fn_ = m.face_normal(f);
+            for h in m.face_halfedges(f) {
+                n[h.index()] = fn_;
+            }
+        }
+        m.add_attr(AttrDomain::Corner, UV0, AttrKind::Vec2);
+        if let AttrData::Vec3(v) = m.add_attr(AttrDomain::Corner, NORMAL, AttrKind::Vec3) {
+            v.copy_from_slice(&n);
+        }
+        // Every tangent along its own normal: each corner falls back, the
+        // layer is still written.
+        if let AttrData::Vec4(t) = m.add_attr(AttrDomain::Corner, TANGENT, AttrKind::Vec4) {
+            for (t, n) in t.iter_mut().zip(&n) {
+                *t = [n[0], n[1], n[2], 1.0];
+            }
+        }
+        assert_eq!(n.len(), hs);
+        let (glb, st) = export_glb_with_stats(&Scene::from_mesh("c", m), &ExportOptions::default()).unwrap();
+        assert!(st.fallback_tangents > 0, "{st:?}");
+        let jlen = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + jlen]).unwrap();
+        assert!(doc["meshes"][0]["primitives"][0]["attributes"]["TANGENT"].is_u64());
+    }
 
     fn skinned_scene() -> Scene {
         let mut mesh = Mesh::cylinder(0.2, 2.0, 8, true);
