@@ -867,12 +867,44 @@ struct Pieces {
 /// Flattens `cm`; on failure bisects it and flattens the pieces (the same
 /// steps as the global loop: pieces that are not disks are bisected again,
 /// or deferred when they need a cut; a single face that cannot be flattened
-/// keeps its LSCM layout with a warning).
+/// keeps its LSCM layout with a warning). The pieces of each bisection run
+/// in parallel; their results are joined in piece order, so the outcome
+/// does not depend on the thread count.
 fn solve_chart(ctx: &Ctx, cm: &ChartMesh, popts: &ParamOpts) -> Solved {
-    let first = match param::parameterize(cm, popts) {
-        Ok(uv) => return Solved::Whole(uv),
-        Err(_) => ctx.bisect_pieces(&cm.faces),
+    match param::parameterize(cm, popts) {
+        Ok(uv) => Solved::Whole(uv),
+        Err(_) => match ctx.bisect_pieces(&cm.faces) {
+            Some(ps) => Solved::Split(solve_pieces(ctx, ps, popts)),
+            None => {
+                let (uv, w) = flatten_single_face(cm);
+                Solved::Single(uv, w)
+            }
+        },
+    }
+}
+
+/// The pieces of one bisection, each flattened (and split further) in
+/// parallel, joined in piece order after the bisection itself.
+fn solve_pieces(ctx: &Ctx, ps: Vec<Vec<FaceId>>, popts: &ParamOpts) -> Pieces {
+    let mut t = Pieces {
+        made: ps.clone(),
+        splits: 1,
+        done: Vec::new(),
+        deferred: Vec::new(),
+        warnings: Vec::new(),
     };
+    for sub in par_map_owned(ps, |faces| solve_piece(ctx, faces, popts)) {
+        t.made.extend(sub.made);
+        t.splits += sub.splits;
+        t.done.extend(sub.done);
+        t.deferred.extend(sub.deferred);
+        t.warnings.extend(sub.warnings);
+    }
+    t
+}
+
+/// One piece of a bisection: built, flattened, or bisected again.
+fn solve_piece(ctx: &Ctx, faces: Vec<FaceId>, popts: &ParamOpts) -> Pieces {
     let mut t = Pieces {
         made: Vec::new(),
         splits: 0,
@@ -880,46 +912,29 @@ fn solve_chart(ctx: &Ctx, cm: &ChartMesh, popts: &ParamOpts) -> Solved {
         deferred: Vec::new(),
         warnings: Vec::new(),
     };
-    let Some(pieces) = first else {
-        let (uv, w) = flatten_single_face(cm);
-        return Solved::Single(uv, w);
-    };
-    t.splits += 1;
-    let mut stack: Vec<Vec<FaceId>> = Vec::new();
-    t.made.extend(pieces.iter().cloned());
-    stack.extend(pieces);
-    while let Some(faces) = stack.pop() {
-        let cm = ctx.build_piece(faces);
-        if cm.loops.len() >= 2 && !cm.nonmanifold {
-            t.deferred.push(cm.faces);
-            continue;
-        }
-        if !(cm.is_disk() || cm.faces.len() == 1) {
-            if let Some(ps) = ctx.bisect_pieces(&cm.faces) {
-                t.splits += 1;
-                t.made.extend(ps.iter().cloned());
-                stack.extend(ps);
-                continue;
-            }
-        }
-        let cm = cm.without_topology();
-        match param::parameterize(&cm, popts) {
-            Ok(uv) => t.done.push((cm, uv)),
-            Err(_) => match ctx.bisect_pieces(&cm.faces) {
-                Some(ps) => {
-                    t.splits += 1;
-                    t.made.extend(ps.iter().cloned());
-                    stack.extend(ps);
-                }
-                None => {
-                    let (uv, w) = flatten_single_face(&cm);
-                    t.warnings.push(w);
-                    t.done.push((cm, uv));
-                }
-            },
+    let cm = ctx.build_piece(faces);
+    if cm.loops.len() >= 2 && !cm.nonmanifold {
+        t.deferred.push(cm.faces);
+        return t;
+    }
+    if !(cm.is_disk() || cm.faces.len() == 1) {
+        if let Some(ps) = ctx.bisect_pieces(&cm.faces) {
+            return solve_pieces(ctx, ps, popts);
         }
     }
-    Solved::Split(t)
+    let cm = cm.without_topology();
+    match param::parameterize(&cm, popts) {
+        Ok(uv) => t.done.push((cm, uv)),
+        Err(_) => match ctx.bisect_pieces(&cm.faces) {
+            Some(ps) => return solve_pieces(ctx, ps, popts),
+            None => {
+                let (uv, w) = flatten_single_face(&cm);
+                t.warnings.push(w);
+                t.done.push((cm, uv));
+            }
+        },
+    }
+    t
 }
 
 /// A single face that cannot be flattened cleanly: its LSCM layout without
