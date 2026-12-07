@@ -125,7 +125,8 @@ pub enum CurvatureMode {
 /// surface's UV layout, mapped by `mode` and `scale`, then padded by
 /// `margin`. With `scale` 0, the scale is `0.5 / p99(|value|)` (reported),
 /// capped at `f32::MAX`, or 1 when every value is 0 or non-finite; the
-/// reported scale is always finite and above 0.
+/// reported scale is always finite and above 0. A non-finite vertex value
+/// counts as 0 at that vertex.
 pub fn bake_vertex_curvature(
     surface: &BakeSurface,
     values: &[f32],
@@ -155,7 +156,8 @@ pub fn bake_vertex_curvature(
         let p99 = a.get(((a.len() as f64 * 0.99) as usize).min(a.len().saturating_sub(1))).copied().unwrap_or(0.0);
         if p99 > 0.0 {
             // A subnormal p99 overflows 0.5 / p99 to infinity: cap it at the
-            // largest finite scale (such tiny values still map near 0.5).
+            // largest finite scale (such tiny values then map near 0.5 in
+            // Signed mode and near 0 in Convexity / Cavity).
             (0.5 / p99).min(f32::MAX)
         } else {
             1.0
@@ -165,7 +167,13 @@ pub fn bake_vertex_curvature(
     let (mut data, mut mask) = bake_bands(surface, width, height, 1, |_, t, [w1, w2], out| {
         let tv = surface.tris[t as usize];
         let w0 = 1.0 - w1 - w2;
-        let v = w0 * values[tv[0] as usize] + w1 * values[tv[1] as usize] + w2 * values[tv[2] as usize];
+        // A non-finite vertex value reads as 0 (flat) at that vertex only, so
+        // the triangle's other vertices still interpolate.
+        let at = |i: u32| {
+            let x = values[i as usize];
+            if x.is_finite() { x } else { 0.0 }
+        };
+        let v = w0 * at(tv[0]) + w1 * at(tv[1]) + w2 * at(tv[2]);
         let v = if v.is_finite() { v } else { 0.0 };
         out[0] = match mode {
             CurvatureMode::Signed => 0.5 + v * scale,
@@ -268,6 +276,21 @@ pub fn bake_thickness(surface: &BakeSurface, opts: &ThicknessOptions) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A NaN at one vertex reads as 0 there; the other two still interpolate.
+    #[test]
+    fn nan_vertex_value_reads_as_zero_at_that_vertex_only() {
+        let tri = BakeSurface {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            tris: vec![[0, 1, 2]],
+        };
+        let (img, _) = bake_vertex_curvature(&tri, &[f32::NAN, 1.0, 1.0], 16, 16, CurvatureMode::Signed, 0.25, 0).unwrap();
+        let (clean, _) = bake_vertex_curvature(&tri, &[0.0, 1.0, 1.0], 16, 16, CurvatureMode::Signed, 0.25, 0).unwrap();
+        assert_eq!(img, clean);
+        assert!(img.data.iter().zip(&img.mask).any(|(&v, &m)| m == super::super::MASK_BAKED && v > 0.6), "{:?}", img.data);
+    }
 
     /// Fuzz crashes (bake target, artifacts crash-072ccd71 and crash-af6f8ce2):
     /// a subnormal value made the automatic scale 0.5 / p99 infinite.
