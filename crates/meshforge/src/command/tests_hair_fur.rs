@@ -156,6 +156,3 @@ fn errors_and_budget() {
     assert_eq!(e["code"], "budget_exceeded", "{e}");
     assert!(s.object("big").is_none() && s.materials().len() == n);
 }
-
-
-
