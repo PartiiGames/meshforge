@@ -225,8 +225,9 @@ fn spread_axis(pts: &[At], c: Point3, t: Vec3) -> Option<(Vec3, f32)> {
 }
 
 /// Rows kept by Douglas-Peucker on `c`, at most `max_seg` segments.
-fn pick_rows(c: &[Point3], tol: f32, max_seg: usize) -> Vec<usize> {
-    let mut rows = vec![0, c.len() - 1];
+fn pick_rows(c: &[Point3], tol: f32, max_seg: usize, rows: &mut Vec<usize>) {
+    rows.clear();
+    rows.extend([0, c.len() - 1]);
     while rows.len() - 1 < max_seg {
         let mut best = (tol, usize::MAX);
         for w in rows.windows(2) {
@@ -252,7 +253,6 @@ fn pick_rows(c: &[Point3], tol: f32, max_seg: usize) -> Vec<usize> {
         let pos = rows.partition_point(|&r| r < best.1);
         rows.insert(pos, best.1);
     }
-    rows
 }
 
 /// Quantile `q` of `v` (nearest rank), reordering `v`.
@@ -395,6 +395,26 @@ impl Gathered {
     }
 }
 
+/// Per-thread buffers of [`build_strip`], kept allocated from card to card
+/// (a card needs about fifteen short vectors).
+#[derive(Default)]
+struct Scratch {
+    cl: Vec<Point3>,
+    tang: Vec<Vec3>,
+    wax: Vec<Vec3>,
+    width: Vec<f32>,
+    off: Vec<f32>,
+    tmp: Vec<f32>,
+    pr: Vec<f32>,
+    centre: Vec<Point3>,
+    cum: Vec<f32>,
+    rows: Vec<usize>,
+    rc: Vec<Point3>,
+    rt: Vec<Vec3>,
+    rw: Vec<Vec3>,
+    rh: Vec<f32>,
+}
+
 /// A card's shape statistics from its strands (at most STAT_MEMBERS of
 /// them, an even stride of big clumps).
 fn gather_strands(
@@ -436,16 +456,28 @@ fn gather_strands(
     }
 }
 
-fn build_strip(g: &Gathered, o: &CardOptions, lod: usize) -> Strip {
+fn build_strip(g: &Gathered, sc: &mut Scratch, o: &CardOptions, lod: usize) -> Strip {
     let tol_frac = pick(&o.bend_tolerance, lod);
     let max_seg = pick(&o.max_segments, lod) as usize;
     let (ns, cap, lcard, nsum) = (g.ns, g.cap, g.lcard, g.nsum);
-    let at: Vec<&[At]> = (0..ns)
-        .map(|k| &g.at[k * cap..k * cap + g.at_n[k]])
-        .collect();
-    let tips: Vec<&[At]> = (0..ns)
-        .map(|k| &g.tip[k * cap..k * cap + g.tip_n[k]])
-        .collect();
+    let at = |k: usize| &g.at[k * cap..k * cap + g.at_n[k]];
+    let tips = |k: usize| &g.tip[k * cap..k * cap + g.tip_n[k]];
+    let Scratch {
+        cl,
+        tang,
+        wax,
+        width,
+        off,
+        tmp,
+        pr,
+        centre,
+        cum,
+        rows,
+        rc,
+        rt,
+        rw,
+        rh,
+    } = sc;
     let nroot = {
         let n = normalize(nsum);
         if length(n) > 0.5 {
@@ -454,9 +486,8 @@ fn build_strip(g: &Gathered, o: &CardOptions, lod: usize) -> Strip {
             [0.0, 1.0, 0.0]
         }
     };
-    let cl: Vec<Point3> = at
-        .iter()
-        .map(|v| {
+    cl.clear();
+    cl.extend((0..ns).map(at).map(|v| {
             let mut c = [0.0f32; 3];
             let mut wsum = 0.0f32;
             for a in v.iter() {
@@ -464,11 +495,10 @@ fn build_strip(g: &Gathered, o: &CardOptions, lod: usize) -> Strip {
                 wsum += a.w;
             }
             scale(c, 1.0 / if wsum > 0.0 { wsum } else { 1.0 })
-        })
-        .collect();
+        }));
     // Tangents.
-    let tang: Vec<Vec3> = (0..ns)
-        .map(|k| {
+    tang.clear();
+    tang.extend((0..ns).map(|k| {
             let (a, b) = (cl[k.saturating_sub(1)], cl[(k + 1).min(ns - 1)]);
             let t = normalize(sub(b, a));
             if length(t) > 0.5 {
@@ -476,14 +506,13 @@ fn build_strip(g: &Gathered, o: &CardOptions, lod: usize) -> Strip {
             } else {
                 nroot
             }
-        })
-        .collect();
+        }));
     // Width axes: flat on the surface at the root, transported, leaning to
     // the clump's own flat direction.
-    let mut wax: Vec<Vec3> = Vec::with_capacity(ns);
+    wax.clear();
     for k in 0..ns {
         let t = tang[k];
-        let spread = spread_axis(at[k], cl[k], t);
+        let spread = spread_axis(at(k), cl[k], t);
         let mut w = if k == 0 {
             let a = cross(nroot, t);
             if length(a) > 0.2 {
@@ -525,24 +554,27 @@ fn build_strip(g: &Gathered, o: &CardOptions, lod: usize) -> Strip {
     } else {
         f32::INFINITY
     };
-    let mut width = vec![0.0f32; ns];
-    let mut off = vec![0.0f32; ns];
-    let mut pr: Vec<f32> = Vec::with_capacity(2 * cap);
+    width.clear();
+    width.resize(ns, 0.0);
+    off.clear();
+    off.resize(ns, 0.0);
     for k in 0..ns {
         pr.clear();
         pr.extend(
-            at[k]
+            at(k)
                 .iter()
-                .chain(tips[k])
+                .chain(tips(k))
                 .map(|a| dot(sub(a.p, cl[k]), wax[k])),
         );
-        let rmean = at[k].iter().map(|a| a.r).sum::<f32>() / at[k].len().max(1) as f32;
-        let (q0, q1) = low_high_quantiles(&mut pr, g.q);
+        let rmean = at(k).iter().map(|a| a.r).sum::<f32>() / at(k).len().max(1) as f32;
+        let (q0, q1) = low_high_quantiles(pr, g.q);
         width[k] = ((q1 - q0) + 2.0 * rmean).clamp(o.min_width, maxw.max(o.min_width));
         off[k] = (q0 + q1) * 0.5;
     }
-    for arr in [&mut width, &mut off] {
-        let src = arr.clone();
+    for arr in [&mut *width, &mut *off] {
+        tmp.clear();
+        tmp.extend_from_slice(arr);
+        let src = &*tmp;
         for k in 1..ns - 1 {
             arr[k] = 0.25 * src[k - 1] + 0.5 * src[k] + 0.25 * src[k + 1];
         }
@@ -552,10 +584,13 @@ fn build_strip(g: &Gathered, o: &CardOptions, lod: usize) -> Strip {
     for k in 1..ns {
         width[k] = width[k].max(width[k - 1] * 0.8).min(maxw.max(o.min_width));
     }
-    let centre: Vec<Point3> = (0..ns).map(|k| add(cl[k], scale(wax[k], off[k]))).collect();
-    let rows = pick_rows(&centre, tol_frac * lcard, max_seg);
+    centre.clear();
+    centre.extend((0..ns).map(|k| add(cl[k], scale(wax[k], off[k]))));
+    pick_rows(centre, tol_frac * lcard, max_seg, rows);
+    let rows = &*rows;
     // Arc length along the card centre for v.
-    let mut cum = vec![0.0f32; ns];
+    cum.clear();
+    cum.resize(ns, 0.0);
     for k in 1..ns {
         cum[k] = cum[k - 1] + length(sub(centre[k], centre[k - 1]));
     }
@@ -570,33 +605,33 @@ fn build_strip(g: &Gathered, o: &CardOptions, lod: usize) -> Strip {
         max_width: 0.0,
     };
     // Per row: centre, width axis, tangent, half width, normal.
-    let rc: Vec<Point3> = rows.iter().map(|&k| centre[k]).collect();
+    rc.clear();
+    rc.extend(rows.iter().map(|&k| centre[k]));
+    let rc = &*rc;
     // Row tangents from the neighbouring rows (not the dense samples), so
     // the normals agree with the quads actually built.
     let nr = rows.len();
-    let rt: Vec<Vec3> = (0..nr)
-        .map(|j| {
+    rt.clear();
+    rt.extend((0..nr).map(|j| {
             let t = normalize(sub(rc[(j + 1).min(nr - 1)], rc[j.saturating_sub(1)]));
             if length(t) > 0.5 {
                 t
             } else {
                 tang[rows[j]]
             }
-        })
-        .collect();
-    let mut rw: Vec<Vec3> = rows
-        .iter()
-        .zip(&rt)
-        .map(|(&k, &t)| {
+        }));
+    let rt = &*rt;
+    rw.clear();
+    rw.extend(rows.iter().zip(rt).map(|(&k, &t)| {
             let w = normalize(sub(wax[k], scale(t, dot(wax[k], t))));
             if length(w) > 0.5 {
                 w
             } else {
                 any_perp(t)
             }
-        })
-        .collect();
-    let mut rh: Vec<f32> = rows.iter().map(|&k| width[k] * 0.5).collect();
+        }));
+    rh.clear();
+    rh.extend(rows.iter().map(|&k| width[k] * 0.5));
     let normal_of = |w: Vec3, t: Vec3| {
         let n = normalize(cross(t, w));
         if length(n) > 0.5 {
@@ -635,7 +670,7 @@ fn build_strip(g: &Gathered, o: &CardOptions, lod: usize) -> Strip {
     for _sweep in 0..4 {
         let mut any = false;
         for r in 0..nr - 1 {
-            if !folded(r, &rw, &rh) {
+            if !folded(r, rw, rh) {
                 continue;
             }
             any = true;
@@ -645,12 +680,12 @@ fn build_strip(g: &Gathered, o: &CardOptions, lod: usize) -> Strip {
             if length(w) > 0.5 && dot(w, rw[r + 1]) < 0.999 {
                 let keep = rw[r + 1];
                 rw[r + 1] = w;
-                if folded(r, &rw, &rh) {
+                if folded(r, rw, rh) {
                     rw[r + 1] = keep;
                 }
             }
             let mut tries = 0;
-            while folded(r, &rw, &rh) && tries < 10 {
+            while folded(r, rw, rh) && tries < 10 {
                 rh[r] *= 0.7;
                 rh[r + 1] *= 0.7;
                 tries += 1;
@@ -872,9 +907,9 @@ pub fn cards_from_strands(
         .enumerate()
         .flat_map(|(lod, c)| (0..c.len() as u32).map(move |k| (lod, k)))
         .collect();
-    let build = |g: &mut Gathered, &(lod, k): &(usize, u32)| {
+    let build = |(g, sc): &mut (Gathered, Scratch), &(lod, k): &(usize, u32)| {
         gather_strands(g, &strands, card_range(lod, k as usize), opts, lod);
-        build_strip(g, opts, lod)
+        build_strip(g, sc, opts, lod)
     };
     // Every level's strips in one parallel pass (levels are independent).
     // The tree is no longer needed: freed alongside (its node lists are
@@ -883,7 +918,11 @@ pub fn cards_from_strands(
     let all_strips: Vec<Strip> = {
         use rayon::prelude::*;
         rayon::join(
-            || jobs.par_iter().map_init(Gathered::empty, build).collect(),
+            || {
+                jobs.par_iter()
+                    .map_init(|| (Gathered::empty(), Scratch::default()), build)
+                    .collect()
+            },
             move || drop(tree),
         )
         .0
@@ -891,7 +930,7 @@ pub fn cards_from_strands(
     #[cfg(not(feature = "rayon"))]
     let all_strips: Vec<Strip> = {
         drop(tree);
-        let mut g = Gathered::empty();
+        let mut g = (Gathered::empty(), Scratch::default());
         jobs.iter().map(|j| build(&mut g, j)).collect()
     };
     let mut all_strips = all_strips.into_iter();
