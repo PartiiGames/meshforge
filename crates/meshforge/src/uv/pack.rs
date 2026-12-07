@@ -127,6 +127,9 @@ const MAX_MARGIN_TEXELS: f64 = 128.0;
 /// `uv_seams_*` rows (814 charts) this packs 56.2% / 56.6% against 55.4% /
 /// 54.2% with the refinement chain, in one round instead of three.
 const FAST_WIDTHS: [f64; 2] = [0.975, 1.025];
+/// [`FAST_WIDTHS`] only up to this margin in texels (the `uv_seams_*` and
+/// `uv_lightmap_pack` rows: 1 to 3 texels).
+const FAST_WIDTHS_MAX_MARGIN_TEXELS: f64 = 8.0;
 
 /// Up to this many charts, [`Grid`] adds placement orders (each chart
 /// moved to the front and to the back of the first order).
@@ -435,12 +438,16 @@ fn search(
     let m0 = margin_texels(w0, 1.05);
     let ors = orient_all(&g, m0);
     let ors_m = m0;
-    // Fast efforts: the first strategy also at widths around the first
-    // (FAST_WIDTHS), in the same parallel round; a layout there that keeps
-    // the margin ends the search without a refinement chain (one round of
-    // layouts instead of a chain of them; the widths are fixed, so the
-    // result does not depend on the thread count).
-    let fast = matches!(effort, PackEffort::Fast | PackEffort::FastRaster);
+    // FastRaster at an ordinary margin: the first strategy also at widths
+    // around the first (FAST_WIDTHS), in the same parallel round; a layout
+    // there that keeps the margin ends the search without a refinement
+    // chain (one round of layouts instead of a chain of them; the widths
+    // are fixed, so the result does not depend on the thread count). Fast
+    // (project charts) keeps the chain: it packs those tighter. Wide
+    // margins and the degraded last attempt also keep the chain alone, so
+    // their work stays that of one ordinary search.
+    let fast =
+        effort == PackEffort::FastRaster && !degrade && m0 as f64 <= FAST_WIDTHS_MAX_MARGIN_TEXELS;
     let mut jobs: Vec<(f64, (usize, Scoring))> = strategies.iter().map(|&st| (1.0, st)).collect();
     if fast {
         jobs.extend(FAST_WIDTHS.iter().map(|&f| (f, strategies[0])));
@@ -1336,18 +1343,18 @@ mod tests {
         // (Fast packs rectangles from BOX_MIN_CHARTS charts on, so it gets
         // fewer charts to test its raster layout.)
         let mut bad = Vec::new();
-        for (n, effort) in [(152, PackEffort::Full), (100, PackEffort::Fast)] {
+        for (n, effort) in [
+            (152, PackEffort::Full),
+            (100, PackEffort::Fast),
+            (100, PackEffort::FastRaster),
+        ] {
             let normal = work(n, 0.005, effort);
             for margin in [0.02, 0.05, 0.07, 0.1, 0.15, 0.2] {
                 let w = work(n, margin, effort);
                 println!("{effort:?} {n} charts, margin {margin}: {w} columns compared ({normal} at 0.005)");
                 // At most MARGIN_ATTEMPTS searches, each about as much work
                 // as one at an ordinary margin (before the fix: ~1000x).
-                // (Fast: an ordinary search is one round of layouts with no
-                // refinement chain, so a margin that needs the chain costs
-                // up to twice that per attempt.)
-                let per = if effort == PackEffort::Fast { 2 } else { 1 };
-                if w > (per * MARGIN_ATTEMPTS as u64 + 2) * normal {
+                if w > (MARGIN_ATTEMPTS as u64 + 2) * normal {
                     bad.push((effort, margin, w, normal));
                 }
             }
