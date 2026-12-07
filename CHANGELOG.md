@@ -184,7 +184,9 @@ For game code written against rc.1, the short upgrade guide is
 - **Faster bakes**: AO, thickness and lightmap rays run on a 4-wide BVH
   (collapsed from the SAH tree, 4-triangle packets); the SAH BVH build
   scans and gathers in parallel (the same tree); the normal bake borrows a
-  single source mesh instead of copying it.
+  single source mesh instead of copying it. The normal bake traces a linear
+  (Morton) 4-wide BVH: much quicker to build over a dense source, 1.36x /
+  1.45x faster in total on `bake_normal_terrain_1k` (`_object`).
 - **Lightmap bake** (`bake_lightmap` command, `bake::bake_lightmaps`): a
   scene's diffuse lighting (irradiance / π, linear RGB, without albedo:
   Blender's Diffuse bake with Direct + Indirect, Color off) into each

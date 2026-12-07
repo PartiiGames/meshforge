@@ -25,7 +25,6 @@ use super::sample::{sobol2, texel_key};
 use super::tangent::corner_tangents;
 use super::{bake_bands, check_memory, is_unit, check_size, BYTES_PER_TEXEL_NORMAL, dilate, BakeError, BakeImage, BakeSurface, MAX_BAKE_MARGIN};
 use crate::math::{cross, dot, normalize, Point3, Vec3};
-use crate::weights::bvh::Bvh;
 
 /// Space a normal map is written in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -136,11 +135,12 @@ pub fn bake_normal(low: &BakeSurface, high: &[&BakeSurface], opts: &NormalOption
             (Cow::Owned(pos), Cow::Owned(nrm), Cow::Owned(tris))
         }
     };
-    // Build-bound (one ray per sample into a dense source): the binary SAH
-    // tree without the 4-wide collapse is the fastest total today (measured
-    // on a 2M-triangle source: SAH 0.45 s + rays, vs SAH + collapse 0.57 s,
-    // vs the linear 4-wide build 0.29 s with rays twice as slow).
-    let bvh = Bvh::new(&pos, &tris);
+    // Build-bound (one short ray per texel into a dense source): the linear
+    // (Morton) 4-wide build is the fastest total (bench row
+    // bake_normal_terrain_1k, 2M-triangle source, 4 threads: 295 ms vs
+    // 405 ms on the binned-SAH tree; its rays are slower, its build far
+    // quicker).
+    let bvh = super::bvh4::Bvh4::new_linear(&pos, &tris);
     let tangents = match opts.space {
         NormalSpace::Tangent => corner_tangents(low),
         NormalSpace::Object => Vec::new(),
@@ -293,7 +293,7 @@ mod tests {
         let opts = NormalOptions { width: 1024, height: 1024, extrusion: 0.05, max_distance: 0.1, margin: 16, ..Default::default() };
         for _ in 0..3 {
             let t0 = std::time::Instant::now();
-            let b = Bvh::new(&high.positions, &high.tris);
+            let b = super::super::bvh4::Bvh4::new_linear(&high.positions, &high.tris);
             let tb = t0.elapsed();
             drop(b);
             let t0 = std::time::Instant::now();
