@@ -350,6 +350,10 @@ pub fn mirror(mesh: &mut Mesh, opts: &MirrorOptions) -> MirrorResult {
             }
         }
     };
+    // The mirrored half has the other handedness: stored tangents no longer
+    // fit it, so they are dropped (exporters and shaders derive their own).
+    mesh.remove_attr(AttrDomain::Corner, crate::attr::TANGENT);
+    mesh.remove_attr(AttrDomain::Vertex, crate::attr::TANGENT);
     flip(
         mesh.attr_mut(AttrDomain::Vertex, NORMAL),
         nv..nv + vsrc.len(),

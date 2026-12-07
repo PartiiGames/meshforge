@@ -6,7 +6,8 @@ description: Build, edit, rig and preview 3D meshes (game props, glTF assets) wi
 # meshforge
 
 JSON-command modelling kernel driven by a CLI session. More: AGENTS.md;
-any op's fields: `meshforge ops OP` (unknown fields are errors).
+any op's fields: `meshforge ops OP` (short: fields, defaults, an example;
+unknown fields are errors).
 
 ## Loop
 
@@ -20,12 +21,10 @@ hatch = inside-out faces). Y up, front +Z, metres, props on y = 0. After
 
 ## Common ops (`?` optional, `=` default)
 
-- `asset` kind chair|table|barrel|crate|house: a whole prop, closed parts
-  on y = 0. size? [x,y,z] = its bbox, center? (base), rotate_deg?; chair
-  seat_height? back? arms?; table shape? rect|round; barrel hoops?=4;
-  house floors? roof? gable|hip|flat windows?=2. Parts are tags
-  (`{"tag":"legs"}`): `meshforge ops asset`.
-  `{"op":"asset","kind":"house","size":[6,5.5,5]}`
+- `asset` kind chair|table|stool|barrel|crate|house|fence|lamp_post|staircase|bridge|potion_bottle|sword|axe|shield|tree|rock (seed?):
+  a whole prop, closed parts on y = 0; size? [x,y,z] = its bbox, center?
+  (base), rotate_deg?. Kind fields and part tags (`{"tag":"legs"}`):
+  `meshforge ops asset`. `{"op":"asset","kind":"house","size":[6,5.5,5]}`
 - `create_primitive` kind cube|cylinder|cone|uv_sphere|torus|capsule|grid,
   name?, center? (bbox centre); cube size? n or [x,y,z]; others radius?,
   height?, segments?, along Y (defaults: `meshforge ops create_primitive`).
@@ -42,7 +41,7 @@ hatch = inside-out faces). Y up, front +Z, metres, props on y = 0. After
   distance, `inset` thickness, `bevel` width.
   `{"op":"select","object":"top","select":{"faces_facing":[0,1,0]}}`
 - `query` object, include [counts,bbox,volume,closed,tags]; or objects "*",
-  a table: include [counts,bbox,volume,closed].
+  a table: include [counts,bbox,volume,closed,tags].
 - `auto_weights` objects, joints [{name,parent,head,tail}]; `pose` object,
   rotations. `place` object, on, at? [x,z]. Every object exports: delete
   cutters. Finish: `{"op":"check_contacts","require":{"floating":0}}`.

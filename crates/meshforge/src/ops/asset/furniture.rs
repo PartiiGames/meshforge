@@ -1,7 +1,7 @@
 //! Chair and table.
 
 use super::{
-    err, size_of, AssetKind, AssetMaterial, AssetParams, Builder, TableShape, DEF_SEGMENTS,
+    err, size_of, AssetKind, AssetMaterial, AssetParams, AssetShape, Builder, DEF_SEGMENTS,
 };
 use crate::ops::ShapeError;
 
@@ -10,6 +10,7 @@ pub(crate) const WOOD: AssetMaterial = AssetMaterial {
     color: [0.40, 0.22, 0.10, 1.0],
     metallic: 0.0,
     roughness: 0.75,
+    emissive: None,
 };
 
 /// Chair: seat, legs (the rear ones run up as back posts), backrest panel,
@@ -92,8 +93,16 @@ pub(crate) fn chair(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
 /// `legs`, `apron`.
 pub(crate) fn table(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
     let [w, h, d] = size_of(AssetKind::Table, p);
-    let shape = p.shape.unwrap_or_default();
-    if shape == TableShape::Round && p.apron == Some(true) {
+    let shape = p.shape.unwrap_or(AssetShape::Rect);
+    if matches!(shape, AssetShape::Heater | AssetShape::Cone) {
+        return Err(err(
+            "shape",
+            "heater is a shield outline, cone a tree's",
+            "table shape: rect or round",
+            "use \"shape\":\"rect\" or \"round\"",
+        ));
+    }
+    if shape == AssetShape::Round && p.apron == Some(true) {
         return Err(err(
             "apron",
             "applies to rect tables only",
@@ -101,17 +110,17 @@ pub(crate) fn table(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
             "drop \"apron\" for a round table",
         ));
     }
-    let apron = shape == TableShape::Rect && p.apron.unwrap_or(true);
+    let apron = shape == AssetShape::Rect && p.apron.unwrap_or(true);
     let tt = (0.05 * h).min(0.04 * w.min(d)).max(1e-3);
     let lt = (0.06 * w.min(d)).min(0.1 * h).max(1e-3);
     let (hx, hz) = (0.5 * w, 0.5 * d);
     b.part(&["tabletop"], WOOD);
     let (lx, lz) = match shape {
-        TableShape::Rect => {
+        AssetShape::Rect | AssetShape::Heater | AssetShape::Cone => {
             b.cuboid([-hx, h - tt, -hz], [hx, h, hz]);
             (hx - 1.5 * lt, hz - 1.5 * lt)
         }
-        TableShape::Round => {
+        AssetShape::Round => {
             let seg = p.segments.unwrap_or(DEF_SEGMENTS);
             b.lathe(&[[1.0, h - tt], [1.0, h]], seg, false, 0.0, 0.0, hx, hz);
             // Legs on the diagonals, well inside the rim.
@@ -136,6 +145,105 @@ pub(crate) fn table(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> 
         }
         for x in [-lx, lx] {
             b.cuboid([x - 0.5 * at, y0, -lz], [x + 0.5 * at, y1, lz]);
+        }
+    }
+    Ok(())
+}
+
+/// Stool: a round (or rect) seat, `legs` straight legs on an ellipse
+/// inside it, and rungs between neighbouring legs (rungs sharing a leg at
+/// different heights, so no two meet). Tags: `seat`, `legs`, `rungs`.
+pub(crate) fn stool(b: &mut Builder, p: &AssetParams) -> Result<(), ShapeError> {
+    let [w, h, d] = size_of(AssetKind::Stool, p);
+    let shape = p.shape.unwrap_or(AssetShape::Round);
+    if matches!(shape, AssetShape::Heater | AssetShape::Cone) {
+        return Err(err(
+            "shape",
+            "heater is a shield outline, cone a tree's",
+            "stool shape: round or rect",
+            "use \"shape\":\"round\" or \"rect\"",
+        ));
+    }
+    let n = p.legs.unwrap_or(3);
+    if !(3..=6).contains(&n) {
+        return Err(err(
+            "legs",
+            format!("must be 3..=6, got {n}"),
+            "int, 3 <= legs <= 6",
+            "3 for a milking stool, 4 for a bar stool",
+        ));
+    }
+    let rungs = p.rungs.unwrap_or(true);
+    let seg = p.segments.unwrap_or(DEF_SEGMENTS);
+    let (hx, hz) = (0.5 * w, 0.5 * d);
+    let st = (0.08 * h).min(0.1 * w.min(d)).max(1e-3);
+    let lt = (0.1 * w.min(d)).min(0.15 * h).max(1e-3);
+    b.part(&["seat"], WOOD);
+    match shape {
+        AssetShape::Round => {
+            b.lathe(&[[1.0, h - st], [1.0, h]], seg, false, 0.0, 0.0, hx, hz);
+        }
+        _ => b.cuboid([-hx, h - st, -hz], [hx, h, hz]),
+    }
+    // Leg centres on an ellipse well inside the seat (a rect seat's four
+    // legs sit near its corners).
+    let k = if shape == AssetShape::Rect && n == 4 {
+        0.95
+    } else {
+        0.68
+    };
+    let turn = if n == 4 && shape == AssetShape::Rect {
+        std::f32::consts::FRAC_PI_4
+    } else {
+        0.0
+    };
+    let centres: Vec<[f32; 2]> = (0..n)
+        .map(|i| {
+            let t = turn + std::f32::consts::TAU * i as f32 / n as f32;
+            let (sx, sz) = if k > 0.9 {
+                // Corners: the unit square's, inset by the leg.
+                (
+                    (hx - 0.9 * lt) * t.sin().signum(),
+                    (hz - 0.9 * lt) * t.cos().signum(),
+                )
+            } else {
+                (k * hx * t.sin(), k * hz * t.cos())
+            };
+            [sx, sz]
+        })
+        .collect();
+    b.part(&["legs"], WOOD);
+    for c in &centres {
+        b.cuboid(
+            [c[0] - 0.5 * lt, 0.0, c[1] - 0.5 * lt],
+            [c[0] + 0.5 * lt, h - 0.5 * st, c[1] + 0.5 * lt],
+        );
+    }
+    if rungs {
+        b.part(&["rungs"], WOOD);
+        let rt = 0.3 * lt;
+        for i in 0..n as usize {
+            let (a, c) = (centres[i], centres[(i + 1) % n as usize]);
+            // Rungs sharing a leg sit at different heights (an odd count
+            // gives the last one a third height).
+            let level = if n % 2 == 1 && i + 1 == n as usize {
+                2.0
+            } else {
+                (i % 2) as f32
+            };
+            let y = 0.3 * h + level * 2.5 * rt;
+            // Ends a quarter leg inside each leg's centre, so two rungs
+            // meeting at a leg never share a corner.
+            let (dx, dz) = (c[0] - a[0], c[1] - a[1]);
+            let l = (dx * dx + dz * dz).sqrt();
+            let (ix, iz) = (0.25 * lt * dx / l, 0.25 * lt * dz / l);
+            b.beam(
+                [a[0] + ix, y, a[1] + iz],
+                [c[0] - ix, y, c[1] - iz],
+                [0.0, 1.0, 0.0],
+                rt,
+                rt,
+            );
         }
     }
     Ok(())

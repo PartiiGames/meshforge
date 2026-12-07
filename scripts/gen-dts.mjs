@@ -45,6 +45,8 @@ function tsType(f, indent) {
     case 'section[]': return 'Array<{ points?: Array<[number, number]>; y?: number; offset?: Vec3; scale?: number | [number, number]; rotate_deg?: number | Vec3 }>';
     case 'joint[]': return 'Array<{ name: string; parent?: string; head: Vec3; tail?: Vec3 }>';
     case 'joint rotations': return 'Record<string, Vec3>';
+    case 'number[]': return 'number[]';
+    case 'surface_point[]': return 'Array<{ face: number; weights: number[] }>';
     case 'string[]': return f.enum ? `Array<${en}>` : 'string[]';
     case 'string | string[]': return 'string | string[]';
     case 'number | number[3]': return 'number | Vec3';
@@ -239,7 +241,7 @@ const API = `declare module "meshforge" {
     deleted_vertices?: number[];
     counts?: { vertices: number; edges: number; faces: number };
     selection?: { domain: "faces" | "vertices"; count: number; ids: number[]; truncated?: boolean };
-    stats?: { tris: number; vertices: number; faces?: number; bbox?: BBox; cage_tris?: number; cage_vertices?: number; cage_faces?: number; cage_bbox?: BBox; glb_bytes?: number };
+    stats?: { tris: number; vertices: number; faces?: number; bbox?: BBox; cage_tris?: number; cage_vertices?: number; cage_faces?: number; cage_bbox?: BBox; glb_bytes?: number; line_segments?: number };
     history?: { undo: number; redo: number };
     warnings?: string[];
     renumbered?: boolean;
@@ -264,6 +266,12 @@ const API = `declare module "meshforge" {
     contacts?: { objects: number; ground: string; tolerance: number; contact: number; intersecting: number; gap: number; floating?: { object: string; gap?: number; below?: string; weak?: string[]; group?: string; fix?: Command | Command[] }[]; pairs?: { a: string; b: string; kind: "contact" | "intersecting" | "gap"; distance: number; support?: number; spread?: number }[] };
     /** pose: the object's pose now (rotations in Euler degrees; bbox posed, bind_bbox at rest). */
     pose?: { skeleton: string; rotations: Record<string, Vec3>; bbox?: BBox; bind_bbox?: BBox; max_offset: number; volume?: number; closed: boolean; objects?: string[] };
+    /** hair_stroke: strands inside the brush, added and removed. */
+    stroke?: { touched: number; added: number; removed: number };
+    /** hair_generate, hair_interpolate, query of a hair object: the hair object's summary (length [min, mean, max], radius [root, tip]). */
+    hair?: { kind: "guides" | "children"; strands: number; points: number; points_per_strand?: number; surface?: string; guides?: string; length: [number, number, number]; radius: [number, number]; colored: boolean };
+    /** hair_cards: the level objects (finest first) with cards and triangles per level; with bake, the material and the baked images. */
+    hair_cards?: { strands: number; skipped: number; objects: string[]; cards: number[]; triangles: number[]; atlas_grid: [number, number]; material?: string; images?: string[] };
     [key: string]: unknown;
   }
   export interface BBox { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }

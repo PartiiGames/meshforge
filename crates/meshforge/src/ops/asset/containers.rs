@@ -10,6 +10,7 @@ pub(crate) const METAL: AssetMaterial = AssetMaterial {
     color: [0.32, 0.32, 0.34, 1.0],
     metallic: 0.8,
     roughness: 0.4,
+    emissive: None,
 };
 
 pub(crate) const WOOD_DARK: AssetMaterial = AssetMaterial {
@@ -17,6 +18,7 @@ pub(crate) const WOOD_DARK: AssetMaterial = AssetMaterial {
     color: [0.22, 0.12, 0.05, 1.0],
     metallic: 0.0,
     roughness: 0.8,
+    emissive: None,
 };
 
 /// Hoop heights as fractions of the barrel's height.

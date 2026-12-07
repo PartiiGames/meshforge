@@ -30,7 +30,7 @@ use crate::attr::{self, AttrData, AttrDomain};
 use crate::hash::{FxHashMap, FxHashSet};
 use crate::math::{
     mat4_from_trs, mat4_inverse, mat4_mul, mat4_transform_point, mat4_transform_vector, normalize,
-    Mat4, MAT4_IDENTITY,
+    Mat4, Point3, MAT4_IDENTITY,
 };
 use crate::mesh::{flatten::flatten, BuildError, Mesh};
 use crate::scene::{Object, Scene};
@@ -97,6 +97,9 @@ pub struct ExportOptions {
     pub materials: Vec<Material>,
     /// A pose to write as a one-key animation clip (default none).
     pub pose_clip: Option<PoseClip>,
+    /// Polyline sets (hair strands, curves) written after the scene's
+    /// objects, each as one node with a `LINES` (mode 1) primitive.
+    pub lines: Vec<LineSet>,
     /// Texture images, indexed by the materials' [`TextureRef::image`].
     /// Embedded ones go into the binary buffer (GLB) or the embedded buffer
     /// (`.gltf`); only images a written material uses are exported.
@@ -110,9 +113,41 @@ impl Default for ExportOptions {
             normals: ExportNormals::Keep,
             materials: Vec::new(),
             pose_clip: None,
+            lines: Vec::new(),
             images: Vec::new(),
         }
     }
+}
+
+/// Polylines exported as one glTF mesh with a `LINES` primitive (mode 1):
+/// `POSITION`, an index pair per segment, and when given, a per-point
+/// radius as the application attribute `_RADIUS` (glTF allows attributes
+/// starting with `_`; viewers ignore it). The node's
+/// `extras.meshforge_curves` holds `{"curves": N, "points": P, ...extras}`
+/// (the command layer adds `points_per_curve` when every strand has the
+/// same count). Strands are recovered from the indices: a strand is a run
+/// of segments each starting at the previous one's end index; a new strand
+/// starts where that chain breaks.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LineSet {
+    /// Node and mesh name.
+    pub name: String,
+    /// Every point, polyline after polyline.
+    pub positions: Vec<Point3>,
+    /// Polyline `i` is `positions[offsets[i] .. offsets[i + 1]]` (one more
+    /// entry than polylines, starting at 0).
+    pub offsets: Vec<u32>,
+    /// Radius per point (empty: none written).
+    pub radius: Vec<f32>,
+    /// More per-point float attributes, written as given (names should
+    /// start with `_`, e.g. `_MELANIN`); each one value per point.
+    pub point_attrs: Vec<(String, Vec<f32>)>,
+    /// Linear RGB per point, written as `COLOR_0` (empty: none).
+    pub colors: Vec<[f32; 3]>,
+    /// Material index into [`ExportOptions::materials`] (`None`: none).
+    pub material: Option<usize>,
+    /// Extra keys merged into `extras.meshforge_curves`.
+    pub extras: serde_json::Map<String, Value>,
 }
 
 /// A static pose exported as a glTF animation with one keyframe (time 0)
@@ -245,6 +280,16 @@ pub struct Material {
     pub occlusion_texture: Option<TextureRef>,
     /// `emissiveTexture` (sRGB; multiplied by `emissive`).
     pub emissive_texture: Option<TextureRef>,
+    /// `KHR_materials_anisotropy` direction map (red, green: direction in
+    /// the tangent frame, mapped from -1..1 to 0..1; blue: strength). Hair
+    /// cards use it for the strand flow.
+    pub anisotropy_texture: Option<TextureRef>,
+    /// `KHR_materials_anisotropy` strength, 0..=1 (written when above 0 or
+    /// with a map).
+    pub anisotropy_strength: f32,
+    /// `KHR_materials_anisotropy` rotation of the direction, radians
+    /// (counter-clockwise from the tangent).
+    pub anisotropy_rotation: f32,
     /// Linear `emissiveFactor`.
     pub emissive: [f32; 3],
     /// `KHR_materials_emissive_strength` (1 = not written).
@@ -272,6 +317,9 @@ impl Default for Material {
             normal_texture: None,
             occlusion_texture: None,
             emissive_texture: None,
+            anisotropy_texture: None,
+            anisotropy_strength: 0.0,
+            anisotropy_rotation: 0.0,
             emissive: [0.0; 3],
             emissive_strength: 1.0,
             alpha_mode: None,
@@ -284,14 +332,15 @@ impl Default for Material {
 
 impl Material {
     /// The texture slots, in a fixed order: base colour, metallic-roughness,
-    /// normal, occlusion, emissive.
-    pub fn textures(&self) -> [Option<&TextureRef>; 5] {
+    /// normal, occlusion, emissive, anisotropy.
+    pub fn textures(&self) -> [Option<&TextureRef>; 6] {
         [
             self.base_color_texture.as_ref(),
             self.metallic_roughness_texture.as_ref(),
             self.normal_texture.as_ref(),
             self.occlusion_texture.as_ref(),
             self.emissive_texture.as_ref(),
+            self.anisotropy_texture.as_ref(),
         ]
     }
 }
@@ -340,6 +389,16 @@ fn material_json(
         v["doubleSided"] = json!(true);
     }
     let mut ext = m.extensions.clone();
+    if m.anisotropy_strength > 0.0 || m.anisotropy_texture.is_some() {
+        let mut a = json!({ "anisotropyStrength": m.anisotropy_strength });
+        if m.anisotropy_rotation != 0.0 {
+            a["anisotropyRotation"] = json!(m.anisotropy_rotation);
+        }
+        if let Some(t) = &m.anisotropy_texture {
+            a["anisotropyTexture"] = tw.info(t, None, images, bin)?;
+        }
+        ext.insert(ANISOTROPY.into(), a);
+    }
     if m.emissive_strength != 1.0 {
         ext.insert(
             EMISSIVE_STRENGTH.into(),
@@ -353,6 +412,7 @@ fn material_json(
 }
 
 const EMISSIVE_STRENGTH: &str = "KHR_materials_emissive_strength";
+const ANISOTROPY: &str = "KHR_materials_anisotropy";
 
 /// Size of what was exported.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -365,6 +425,10 @@ pub struct ExportStats {
     /// applies TRS as `T * R * S`, so their animated rotation is only
     /// approximately the pose.
     pub nonuniform_pose_joints: usize,
+    /// Line segments written ([`ExportOptions::lines`]).
+    pub line_segments: usize,
+    /// Line points written.
+    pub line_points: usize,
 }
 
 /// Exports a scene as binary glTF (`.glb`).
@@ -658,8 +722,25 @@ fn build_document(
                     | Src::Vertex(AttrData::Vec4(_) | AttrData::Vec3(_))
             )
         });
+        // Tangents (`xyz` along +u, `w` = ±1) only with normals and UVs, as
+        // glTF requires, and only when every one is a unit vector with w ±1
+        // (an edit that added corners without tangents leaves zeros: the
+        // layer is then left out rather than written wrong).
+        let unit = |t: &[f32; 4]| {
+            let l = t[0] * t[0] + t[1] * t[1] + t[2] * t[2];
+            (0.98..=1.02).contains(&l) && t[3].abs() == 1.0
+        };
+        let tangent = find_layer(m, attr::TANGENT)
+            .filter(|s| match s {
+                Src::Corner(AttrData::Vec4(t)) => {
+                    m.faces().flat_map(|f| m.face_halfedges(f)).all(|h| t.get(h.index()).is_some_and(unit))
+                }
+                Src::Vertex(AttrData::Vec4(t)) => m.vertices().all(|v| t.get(v.index()).is_some_and(unit)),
+                _ => false,
+            })
+            .filter(|_| normal.is_some() && !uvs.is_empty());
         let mut corner_layers: Vec<&AttrData> = Vec::new();
-        for s in normal.iter().chain(uvs.iter()).chain(color.iter()) {
+        for s in normal.iter().chain(uvs.iter()).chain(color.iter()).chain(tangent.iter()) {
             if let Src::Corner(a) = s {
                 corner_layers.push(a);
             }
@@ -715,6 +796,26 @@ fn build_document(
             json!(bin.floats(&normals, "VEC3", Some(ARRAY_BUFFER), false)),
         );
 
+        if let Some(s) = &tangent {
+            let (Src::Corner(a) | Src::Vertex(a)) = s;
+            let v = a.as_vec4().expect("filtered");
+            let vals: Vec<[f32; 4]> = (0..nout)
+                .map(|o| {
+                    let c = pick(s, o);
+                    let t = if c == u32::MAX as usize { [1.0, 0.0, 0.0, 1.0] } else { v[c] };
+                    let l = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+                    if l.is_finite() && l > 1e-12 {
+                        [t[0] / l, t[1] / l, t[2] / l, if t[3] < 0.0 { -1.0 } else { 1.0 }]
+                    } else {
+                        [1.0, 0.0, 0.0, 1.0]
+                    }
+                })
+                .collect();
+            attrs.insert(
+                "TANGENT".into(),
+                json!(bin.floats(&vals, "VEC4", Some(ARRAY_BUFFER), false)),
+            );
+        }
         for (n, s) in uvs.iter().enumerate() {
             let (Src::Corner(a) | Src::Vertex(a)) = s;
             let v = a.as_vec2().expect("filtered");
@@ -857,6 +958,69 @@ fn build_document(
         scene_nodes.push(nodes.len() - 1);
     }
 
+    for ls in &opts.lines {
+        let n = ls.offsets.len().saturating_sub(1);
+        let np = ls.positions.len();
+        if ls.offsets.first().copied().unwrap_or(0) != 0
+            || ls.offsets.windows(2).any(|w| w[1] < w[0])
+            || ls.offsets.last().copied().unwrap_or(0) as usize != np
+        {
+            return Err(GltfError::Invalid(format!("line set {}: bad offsets", ls.name)));
+        }
+        if (!ls.radius.is_empty() && ls.radius.len() != np)
+            || (!ls.colors.is_empty() && ls.colors.len() != np)
+            || ls.point_attrs.iter().any(|(_, v)| v.len() != np)
+        {
+            return Err(GltfError::Invalid(format!("line set {}: per-point attribute count", ls.name)));
+        }
+        let mut idx: Vec<u32> = Vec::with_capacity(np.saturating_sub(n) * 2);
+        for w in ls.offsets.windows(2) {
+            for k in w[0]..w[1].saturating_sub(1) {
+                idx.push(k);
+                idx.push(k + 1);
+            }
+        }
+        let mut node = json!({ "name": ls.name });
+        if np > 0 && !idx.is_empty() {
+            let pos = bin.floats(&ls.positions, "VEC3", Some(ARRAY_BUFFER), true);
+            let mut attrs = serde_json::Map::new();
+            attrs.insert("POSITION".into(), json!(pos));
+            if !ls.radius.is_empty() {
+                let r: Vec<[f32; 1]> = ls.radius.iter().map(|&x| [x]).collect();
+                let acc = bin.floats(&r, "SCALAR", Some(ARRAY_BUFFER), false);
+                attrs.insert("_RADIUS".into(), json!(acc));
+            }
+            for (name, vals) in &ls.point_attrs {
+                let r: Vec<[f32; 1]> = vals.iter().map(|&x| [x]).collect();
+                let acc = bin.floats(&r, "SCALAR", Some(ARRAY_BUFFER), false);
+                attrs.insert(name.clone(), json!(acc));
+            }
+            if !ls.colors.is_empty() {
+                let acc = bin.floats(&ls.colors, "VEC3", Some(ARRAY_BUFFER), false);
+                attrs.insert("COLOR_0".into(), json!(acc));
+            }
+            let acc = bin.indices(&idx, np.saturating_sub(1) as u32);
+            let mut prim = json!({ "attributes": Value::Object(attrs), "indices": acc, "mode": 1 });
+            if let Some(m) = ls.material {
+                prim["material"] = json!(m);
+                max_material = max_material.max(m as i32 + 1);
+            }
+            meshes.push(json!({ "name": ls.name, "primitives": [prim] }));
+            node["mesh"] = json!(meshes.len() - 1);
+        }
+        let mut ex = serde_json::Map::new();
+        ex.insert("curves".into(), json!(n));
+        ex.insert("points".into(), json!(np));
+        for (k, v) in &ls.extras {
+            ex.insert(k.clone(), v.clone());
+        }
+        node["extras"] = json!({ "meshforge_curves": Value::Object(ex) });
+        stats.line_segments += idx.len() / 2;
+        stats.line_points += np;
+        nodes.push(node);
+        scene_nodes.push(nodes.len() - 1);
+    }
+
     let mut doc = json!({
         "asset": { "version": "2.0", "generator": "meshforge" },
         "scene": 0,
@@ -897,6 +1061,11 @@ fn build_document(
         for m in opts.materials.iter().take(max_material as usize) {
             if m.emissive_strength != 1.0 && !used.contains(&EMISSIVE_STRENGTH) {
                 used.push(EMISSIVE_STRENGTH);
+            }
+            if (m.anisotropy_strength > 0.0 || m.anisotropy_texture.is_some())
+                && !used.contains(&ANISOTROPY)
+            {
+                used.push(ANISOTROPY);
             }
             for k in m.extensions.keys() {
                 if !used.contains(&k.as_str()) {
@@ -1162,6 +1331,7 @@ pub fn read_material_set(
             &mut m.normal_texture,
             &mut m.occlusion_texture,
             &mut m.emissive_texture,
+            &mut m.anisotropy_texture,
         ] {
             if slot.is_some_and(|t| !usable.get(t.image).copied().unwrap_or(false)) {
                 warnings.push(format!(
@@ -1223,16 +1393,23 @@ fn parse_materials(doc: &Value, warnings: &mut Vec<String>) -> Vec<Material> {
             let normal_texture = tex(m.get("normalTexture"), Some("scale"));
             let occlusion_texture = tex(m.get("occlusionTexture"), Some("strength"));
             let emissive_texture = tex(m.get("emissiveTexture"), None);
-            if dropped > 0 {
-                warnings.push(format!(
-                    "material '{name}': {dropped} texture map(s) dropped (bad texture index, or an image only an unsupported extension gives, e.g. EXT_texture_avif)"
-                ));
-            }
             let mut extensions = Map::new();
             let mut emissive_strength = 1.0;
+            let (mut anisotropy_texture, mut anisotropy_strength, mut anisotropy_rotation) =
+                (None, 0.0f32, 0.0f32);
             if let Some(ext) = m.get("extensions").and_then(Value::as_object) {
                 for (k, v) in ext {
-                    if k == EMISSIVE_STRENGTH {
+                    if k == ANISOTROPY {
+                        let num = |key: &str| {
+                            v.get(key)
+                                .and_then(Value::as_f64)
+                                .map(|x| x as f32)
+                                .filter(|x| x.is_finite())
+                        };
+                        anisotropy_strength = num("anisotropyStrength").unwrap_or(0.0).clamp(0.0, 1.0);
+                        anisotropy_rotation = num("anisotropyRotation").unwrap_or(0.0);
+                        anisotropy_texture = tex(v.get("anisotropyTexture"), None);
+                    } else if k == EMISSIVE_STRENGTH {
                         emissive_strength = v
                             .get("emissiveStrength")
                             .and_then(Value::as_f64)
@@ -1246,6 +1423,11 @@ fn parse_materials(doc: &Value, warnings: &mut Vec<String>) -> Vec<Material> {
                     }
                 }
             }
+            if dropped > 0 {
+                warnings.push(format!(
+                    "material '{name}': {dropped} texture map(s) dropped (bad texture index, or an image only an unsupported extension gives, e.g. EXT_texture_avif)"
+                ));
+            }
             Material {
                 base_color,
                 metallic: f("metallicFactor", 1.0),
@@ -1255,6 +1437,9 @@ fn parse_materials(doc: &Value, warnings: &mut Vec<String>) -> Vec<Material> {
                 normal_texture,
                 occlusion_texture,
                 emissive_texture,
+                anisotropy_texture,
+                anisotropy_strength,
+                anisotropy_rotation,
                 emissive,
                 emissive_strength,
                 alpha_mode: m

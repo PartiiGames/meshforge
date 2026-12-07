@@ -82,7 +82,7 @@ parse_bench_args() {
 # end unless KEEP_MESHES=1.
 run_suite() {
   local blender="$1"
-  local cases_json="$BENCH_DIR/cases.json"
+  local cases_json="${BENCH_CASES:-$BENCH_DIR/cases.json}"
   local order="${BENCH_ORDER:-blender-first}"
   case "$order" in blender-first|meshforge-first) ;; *) die "BENCH_ORDER must be blender-first or meshforge-first, not $order" ;; esac
   local node; node="$(hostname -s 2>/dev/null || hostname)"

@@ -689,3 +689,50 @@ fn revolve_profile_closed_by_repeating_its_start() {
         "{e}"
     );
 }
+
+#[test]
+fn brief_query_boxes_round_like_the_summary() {
+    // f32 sums such as 0.15 + 0.75 = 0.9000001 used to show in a brief
+    // query (7 digits) while the summary (5 digits) read 0.9.
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"rail","size":[4.1,0.08,0.04],"center":[2.0,0.3,0.07]}),
+    );
+    for i in 0..3 {
+        ok(
+            &mut s,
+            json!({"op":"transform","object":"rail","translate":[0.1, 0.2, 0.0]}),
+        );
+        let _ = i;
+    }
+    let (r, _) = run(
+        &mut s,
+        &json!([
+            {"op":"query","objects":"*","include":["bbox"],"reply":"brief"},
+            {"op":"query","object":"rail","include":["bbox","counts"],"reply":"brief"},
+            {"op":"transform","object":"rail","translate":[0,0,0],"reply":"brief"}
+        ]),
+    );
+    let row = &r["results"][0]["query"]["scene"][0]["bbox"];
+    assert_eq!(row, &json!([[0.25, 0.86, 0.05], [4.35, 0.94, 0.09]]), "{r}");
+    // The summary carries the same box.
+    assert_eq!(&r["objects"][0]["bbox"], row, "{r}");
+    // One object's box: corners, centre and size to the same decimals.
+    let (r, _) = run(
+        &mut s,
+        &json!({"op":"query","object":"rail","include":["bbox"],"reply":"brief"}),
+    );
+    let b = &r["result"]["query"]["bbox"];
+    assert_eq!(b["min"], json!([0.25, 0.86, 0.05]), "{r}");
+    assert_eq!(b["max"], json!([4.35, 0.94, 0.09]), "{r}");
+    assert_eq!(b["center"], json!([2.3, 0.9, 0.07]), "{r}");
+    assert_eq!(b["size"], json!([4.1, 0.08, 0.04]), "{r}");
+    // Full replies keep every digit.
+    let r = ok(
+        &mut s,
+        json!({"op":"query","objects":"*","include":["bbox"]}),
+    );
+    let full = r["result"]["query"]["scene"][0]["bbox"].to_string();
+    assert!(full.len() > row.to_string().len(), "{full}");
+}

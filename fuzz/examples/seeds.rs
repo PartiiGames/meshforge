@@ -4,6 +4,7 @@
 //!   (whole blocks, and each command of an array on its own);
 //! * `dicts/command_batch.dict`: the op names, keys and string values seen
 //!   in those examples, as libFuzzer dictionary entries;
+//! * `corpus/png/`: the PNG groom maps inlined in docs/command-api.md;
 //! * `corpus/text/`: the generated TrueType fixtures (plain, hostile and
 //!   CFF) behind a few option/text prefixes.
 //!
@@ -109,6 +110,11 @@ fn main() {
             .push(serde_json::json!({"uri": "data:image/png,abc"}));
         fs::write(format!("{dir_ib}/bad-image.gltf"), doc.to_string()).unwrap();
     }
+    // png: the docs' inline groom maps (2 x 1 grey, 1 x 1 RGB flow).
+    let dir_png = "corpus/png";
+    fs::create_dir_all(dir_png).unwrap();
+    fs::write(format!("{dir_png}/grey.png"), [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0, 0, 1, 8, 0, 0, 0, 0, 209, 73, 32, 86, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 112, 248, 15, 0, 1, 130, 1, 64, 58, 72, 160, 180, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]).unwrap();
+    fs::write(format!("{dir_png}/flow.png"), [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 218, 99, 248, 223, 208, 0, 0, 4, 129, 2, 0, 187, 169, 156, 92, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]).unwrap();
     let dict: String = words
         .iter()
         .map(|w| {

@@ -33,6 +33,9 @@ use std::time::Instant;
 #[path = "../../meshforge-cli/src/alloc.rs"]
 mod alloc;
 
+mod hair;
+mod hair_cards;
+mod bake;
 mod shapes;
 mod uvparity;
 
@@ -429,6 +432,30 @@ fn gen_input(input: &Value) -> Result<Input, String> {
                 .ok_or("input param path missing")?,
         ),
         "grid" => Ok(gen_grid(u(&p, "n")?, f(&p, "size", 2.0), center(&p))),
+        "terrain" => {
+            let mut g = gen_grid(u(&p, "n")?, f(&p, "size", 2.0), [0.0; 3]);
+            let (amp, detail) = (f(&p, "amp", 0.3), f(&p, "detail", 0.0));
+            // Recompute from the f64 grid coordinates, as blender_bench.py does.
+            let (n, size) = (u(&p, "n")? as f64, f(&p, "size", 2.0));
+            let w = n as usize + 1;
+            for (k, q) in g.pos.iter_mut().enumerate() {
+                let (i, j) = ((k % w) as f64, (k / w) as f64);
+                let (x, y) = (-size / 2.0 + size * i / n, -size / 2.0 + size * j / n);
+                q[2] = bake::terrain_z(x, y, amp, detail) as f32;
+            }
+            Ok(g)
+        }
+        "torus_grid" => {
+            // Built by the bake module (same vertex order); returned as polygons.
+            let m = bake::torus_grid(u(&p, "n")?, u(&p, "m")?, f(&p, "major_radius", 1.0), f(&p, "minor_radius", 0.3))?;
+            let mut g = Input::new();
+            g.pos = m.positions().to_vec();
+            for fc in m.faces() {
+                let c: Vec<u32> = m.face_vertices(fc).map(|v| v.index() as u32).collect();
+                g.face(&c);
+            }
+            Ok(g)
+        }
         "grid_split" => Ok(gen_grid_split(u(&p, "n")?, f(&p, "size", 2.0), center(&p))),
         "cube" => gen_cube(u(&p, "n").unwrap_or(1), f(&p, "size", 2.0)),
         "uv_sphere" => Ok(gen_uv_sphere(
@@ -438,6 +465,8 @@ fn gen_input(input: &Value) -> Result<Input, String> {
         )),
         // Shape builders: no input mesh (their input is op_params).
         "none" => Ok(Input::new()),
+        // Hair: strands are built by the op's runner (hair.rs), untimed.
+        "strands_ball" => Ok(Input::new()),
         "cylinder" => {
             let mut g = Input::new();
             gen_cylinder(
@@ -662,10 +691,65 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
     if let Some(r) = uvparity::prepare(op, &p) {
         return r;
     }
+    if let Some(r) = hair::prepare(op, &p) {
+        return r;
+    }
+    if let Some(r) = hair_cards::prepare(op, &p, input) {
+        return r;
+    }
     if op == "gltf_roundtrip" {
         return gltf_roundtrip(case);
     }
     match op {
+        "bake_ao" => {
+            let (p2, inp) = (p.clone(), input.clone());
+            Ok((
+                "meshforge::bake::bake_ao (UV raster at texel centres, cosine-weighted any-hit rays on the crate BVH, scrambled Sobol per texel, extend margin; smooth normals; includes BVH build)".into(),
+                Box::new(move |mut m| {
+                    let (t, r) = timed(|| bake::run_bake(&mut m, &p2, &inp));
+                    let img = r?;
+                    let extra = bake::image_extra(&img, &p2);
+                    Ok((t, m, extra))
+                }),
+            ))
+        }
+        "bake_curvature" => {
+            let (p2, inp) = (p.clone(), input.clone());
+            Ok((
+                "meshforge::bake::vertex_mean_curvature (cotangent Laplacian, mixed areas) + bake_vertex_curvature (signed, interpolated, extend margin)".into(),
+                Box::new(move |mut m| {
+                    let (t, r) = timed(|| bake::run_curvature(&mut m, &p2, &inp));
+                    let (img, scale) = r?;
+                    let mut extra = bake::image_extra(&img, &p2);
+                    extra["scale"] = json!(scale);
+                    Ok((t, m, extra))
+                }),
+            ))
+        }
+        "bake_thickness" => {
+            let (p2, inp) = (p.clone(), input.clone());
+            Ok((
+                "meshforge::bake::bake_thickness (cosine-weighted rays into the surface, mean capped hit distance; BVH build included)".into(),
+                Box::new(move |mut m| {
+                    let (t, r) = timed(|| bake::run_thickness(&mut m, &p2, &inp));
+                    let img = r?;
+                    Ok((t, m, bake::image_extra(&img, &p2)))
+                }),
+            ))
+        }
+        "bake_normal" => {
+            let (p2, inp) = (p.clone(), input.clone());
+            // The high surface is built once, untimed (Blender's is a separate object too).
+            let high = bake::normal_high(&p, input)?;
+            Ok((
+                "meshforge::bake::bake_normal (cage rays along -n, closest hit on the high BVH, high's interpolated normal, MikkTSpace frame inverted per texel, extend margin; includes low surface, tangents and BVH build)".into(),
+                Box::new(move |mut m| {
+                    let (t, r) = timed(|| bake::run_normal(&mut m, &p2, &inp, &high));
+                    let r = r?;
+                    Ok((t, m, bake::normal_extra(&r, &p2)))
+                }),
+            ))
+        }
         "extrude_faces" => {
             let fs = p.get("face_set").ok_or("face_set missing")?;
             if fs.get("rule").and_then(Value::as_str) != Some("block") {
@@ -1122,6 +1206,9 @@ fn dump_case(
         }
         std::fs::write(dir.join(format!("{name}.glb")), bytes).map_err(io)?;
     }
+    if hair::OPS.contains(&op) {
+        hair::dump(dir, name, op)?;
+    }
     if op == "gltf_roundtrip" {
         // The input file and the last repeat's output file.
         std::fs::copy(
@@ -1137,6 +1224,39 @@ fn dump_case(
             return Err("stl_export: re-export differs in size from the timed export".into());
         }
         std::fs::write(dir.join(format!("{name}.stl")), bytes).map_err(io)?;
+    }
+    if op == "bake_ao" {
+        // Deterministic: the untimed re-bake equals the timed one.
+        let mut m = base.clone();
+        let p = case.get("op_params").cloned().unwrap_or(json!({}));
+        let img = bake::run_bake(&mut m, &p, &case["input"])?;
+        if img.baked_texels() as u64 != extra["baked_texels"].as_u64().unwrap_or(0) {
+            return Err("bake_ao: re-bake differs from the timed bake".into());
+        }
+        std::fs::write(dir.join(format!("{name}.png")), img.to_png(16).map_err(|e| e.to_string())?).map_err(io)?;
+        bake::write_raw(&dir.join(format!("{name}.f32")), &img).map_err(io)?;
+    }
+    if op == "bake_curvature" || op == "bake_thickness" {
+        let mut m = base.clone();
+        let p = case.get("op_params").cloned().unwrap_or(json!({}));
+        let img = if op == "bake_curvature" {
+            bake::run_curvature(&mut m, &p, &case["input"])?.0
+        } else {
+            bake::run_thickness(&mut m, &p, &case["input"])?
+        };
+        std::fs::write(dir.join(format!("{name}.png")), img.to_png(16).map_err(|e| e.to_string())?).map_err(io)?;
+        bake::write_raw(&dir.join(format!("{name}.f32")), &img).map_err(io)?;
+    }
+    if op == "bake_normal" {
+        let mut m = base.clone();
+        let p = case.get("op_params").cloned().unwrap_or(json!({}));
+        let high = bake::normal_high(&p, &case["input"])?;
+        let r = bake::run_normal(&mut m, &p, &case["input"], &high)?;
+        if r.misses as u64 != extra["misses"].as_u64().unwrap_or(u64::MAX) {
+            return Err("bake_normal: re-bake differs from the timed bake".into());
+        }
+        std::fs::write(dir.join(format!("{name}.png")), r.normal.to_png(16).map_err(|e| e.to_string())?).map_err(io)?;
+        bake::write_raw(&dir.join(format!("{name}.f32")), &r.normal).map_err(io)?;
     }
     // Reference surface (0.3.0 cases with quality.reference), untimed.
     if let Some(r) = shapes::reference(case, base)? {
@@ -1253,7 +1373,10 @@ fn run_case(
         if let Some(dir) = mesh_out {
             dump_case(dir, case, &base, &out, &extra)?;
         }
-        let oc = counts(&out);
+        let oc = extra
+            .get("output_counts")
+            .cloned()
+            .unwrap_or_else(|| counts(&out));
         if let Some(e) = case.get("expect") {
             res["expect_match"] = json!(["verts", "edges", "faces"]
                 .iter()
@@ -1273,6 +1396,9 @@ fn run_case(
             res["expect_match"] = json!(closed_ok && vol_ok);
         }
         res["output_counts"] = oc;
+        if let Some(b) = case.get("board") {
+            res["board"] = b.clone();
+        }
         if let Some(tol) = case.get("count_tolerance") {
             res["count_tolerance"] = tol.clone();
         }
@@ -1455,11 +1581,13 @@ fn main() -> ExitCode {
     for c in selected {
         let r = pool.install(|| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // Optional per-case caps (expensive rows such as converged bake references).
+                let cap = |k: &str, v: usize| c[k].as_u64().map_or(v, |m| v.min(m as usize));
                 run_case(
                     c,
                     args.threads,
-                    warmup,
-                    repeat,
+                    cap("max_warmup", warmup),
+                    cap("max_repeat", repeat),
                     args.mesh_out.as_deref().map(std::path::Path::new),
                 )
             }))

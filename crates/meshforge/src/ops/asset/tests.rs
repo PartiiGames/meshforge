@@ -25,7 +25,7 @@ fn shell_volume(m: &Mesh, faces: &[crate::FaceId]) -> f64 {
     v
 }
 
-fn bbox(m: &Mesh) -> ([f32; 3], [f32; 3]) {
+pub(super) fn bbox(m: &Mesh) -> ([f32; 3], [f32; 3]) {
     let mut lo = [f32::MAX; 3];
     let mut hi = [f32::MIN; 3];
     for v in m.vertices() {
@@ -40,7 +40,7 @@ fn bbox(m: &Mesh) -> ([f32; 3], [f32; 3]) {
 
 /// Every shell closed and outward, valid mesh, uv0 on every corner, one
 /// tag and one material per face, shells counted right.
-fn check(o: &AssetOutput) {
+pub(super) fn check(o: &AssetOutput) {
     let m = &o.mesh;
     m.validate().expect("valid mesh");
     assert!(m.edges().all(|e| !m.is_boundary_edge(e)), "closed");
@@ -95,7 +95,14 @@ fn defaults_are_closed_grounded_and_fill_their_size() {
         assert!(lo[1].abs() < 1e-6, "{kind:?} grounded: {lo:?}");
         let s = kind.default_size();
         let size = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
-        let flat = !matches!(kind, AssetKind::Barrel);
+        let flat = !matches!(
+            kind,
+            AssetKind::Barrel
+                | AssetKind::LampPost
+                | AssetKind::PotionBottle
+                | AssetKind::Stool
+                | AssetKind::Shield
+        );
         if flat {
             if s[1].is_nan() {
                 assert!(
@@ -180,7 +187,7 @@ fn variants_build_clean() {
         (
             AssetKind::Table,
             AssetParams {
-                shape: Some(TableShape::Round),
+                shape: Some(AssetShape::Round),
                 size: Some([1.2, 0.75, 1.2]),
                 ..d.clone()
             },
@@ -188,7 +195,7 @@ fn variants_build_clean() {
         (
             AssetKind::Table,
             AssetParams {
-                shape: Some(TableShape::Round),
+                shape: Some(AssetShape::Round),
                 segments: Some(7),
                 ..d.clone()
             },
@@ -418,7 +425,7 @@ fn errors_name_the_field() {
         e(
             AssetKind::Table,
             AssetParams {
-                shape: Some(TableShape::Round),
+                shape: Some(AssetShape::Round),
                 apron: Some(true),
                 ..d.clone()
             }

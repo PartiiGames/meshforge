@@ -1284,6 +1284,7 @@ fn rt_check(inp: &[u8], out: &[u8], opts: &QualityOptions) -> Result<RtCheck, St
             "normal",
             "occlusion",
             "emissive",
+            "anisotropy",
         ];
         for (k, (ti, to)) in mi.textures().iter().zip(mo.textures()).enumerate() {
             let Some(ti) = ti else { continue };
@@ -1426,12 +1427,28 @@ fn checked_for(op: &str) -> &'static str {
             "both .glb read back: positions, normals, triangles vs input; meshforge import; size"
         }
         "decimate" => "each result vs input (Hausdorff, normals); ours vs Blender",
+        "bake_curvature" => "Pearson correlation of each side's map with the torus's analytic mean curvature inside the UV coverage",
+        "bake_thickness" => "Pearson correlation of ours with Blender's AO-inside map (different measures; reported)",
+        "bake_normal" => "angle between ours and Blender's normals inside the UV coverage (mean, p95, max); object space: both vs the analytic terrain normal",
+        "bake_ao" => "PSNR/SSIM inside the UV coverage (margin excluded): ours vs Blender, and both vs a converged high-sample reference",
         "boolean" => "Hausdorff, normals, closed/manifold, volume",
         "revolve" | "loft" | "sweep_pipe" | "helix_tube" | "text" | "array" | "stl_import" => {
             "ours vs Blender, and each vs a reference surface: Hausdorff, normals, closed/manifold, volume"
         }
         "stl_export" => {
             "both .stl read back: triangles, positions, winding and facet normals vs input; welded closedness; size"
+        }
+        "hair_generate" => {
+            "strands of both: root distance to the surface, root-density evenness (CV), spacing, length vs target"
+        }
+        "hair_groom" => {
+            "groomed strands of both vs their own input: roots kept, lengths (trim target / preserved), curvature before and after, tip clumping (tip vs root spacing)"
+        }
+        "hair_cards" => {
+            "silhouette IoU and coverage of each result vs the strands (4 ortho views), triangles"
+        }
+        "hair_interpolate" => {
+            "children of both: root distance to the surface, density evenness, child-to-guide deviation (own guides), lengths"
         }
         "gltf_roundtrip" => {
             "both .glb read back vs the input file: material factors, texture maps (UV set, transform, wrap), image bytes, geometry (Hausdorff), same input sha256"
@@ -1446,6 +1463,33 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
     let bdir = dir.join("meshes/blender");
     let mdir = dir.join("meshes/meshforge");
     let tol = Tol::of(case);
+    if op == "hair_cards" {
+        return hair_cards_case(case, &bdir, &mdir);
+    }
+    if op.starts_with("hair_") {
+        let (metrics, summary, verdict, notes) = if op == "hair_groom" {
+            groom_case(case, &bdir, &mdir)?
+        } else {
+            hair_case(case, &bdir, &mdir, root)?
+        };
+        return Ok(json!({
+            "name": name, "op": op, "status": "ok",
+            "checked": checked_for(op),
+            "summary": summary,
+            "verdict": verdict,
+            "notes": notes,
+            "metrics": metrics,
+        }));
+    }
+    if op == "bake_ao" {
+        return bake_case(case, &bdir, &mdir);
+    }
+    if op == "bake_normal" {
+        return normal_case(case, &bdir, &mdir);
+    }
+    if op == "bake_curvature" || op == "bake_thickness" {
+        return scalar_map_case(case, &bdir, &mdir);
+    }
     let bpath = bdir.join(format!("{name}.mfbq"));
     let mpath = mdir.join(format!("{name}.mfbq"));
     for p in [&bpath, &mpath] {
@@ -1611,6 +1655,346 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
         "notes": notes,
         "metrics": metrics,
     }))
+}
+
+// ---------------------------------------------------------------------------
+// Hair cases: the same measures on both sides' strands (.mfhc).
+// ---------------------------------------------------------------------------
+
+/// Measures of one side's strands.
+fn hair_side(
+    c: &meshforge::strands::Curves,
+    guides: Option<&meshforge::strands::Curves>,
+    bvh: &meshforge::weights::bvh::Bvh,
+    target_len: f64,
+) -> Value {
+    use meshforge::strands::metrics::{child_guide_deviation, density_stats, length_stats};
+    let roots: Vec<Point3> = (0..c.len()).map(|i| c.strand(i)[0]).collect();
+    let mut rerr: Vec<f64> = roots
+        .iter()
+        .map(|&p| bvh.closest_point_f64(p, f32::INFINITY).map_or(f64::INFINITY, |h| (h.dist2 as f64).sqrt()))
+        .collect();
+    rerr.sort_by(f64::total_cmp);
+    let n = rerr.len().max(1);
+    let d = density_stats(&roots, 8);
+    let l = length_stats(c);
+    let mut v = json!({
+        "strands": c.len(),
+        "points": c.num_points(),
+        "points_per_strand": c.uniform_points(),
+        "root_dist_max": r(*rerr.last().unwrap_or(&0.0)),
+        "root_dist_mean": r(rerr.iter().sum::<f64>() / n as f64),
+        "density_cv_k8": r(d.density_cv),
+        "min_spacing": r(d.min_spacing),
+        "mean_spacing": r(d.mean_spacing),
+        "length_min": r(l.min), "length_mean": r(l.mean), "length_max": r(l.max),
+    });
+    if target_len > 0.0 {
+        v["length_err_max"] = json!(r((l.max - target_len).abs().max((l.min - target_len).abs())));
+    }
+    // Painted density map half_y (weight 0.5 + 0.5 y): the share of roots
+    // with y > 0 should be about 0.75 (the map's integral over the upper
+    // half of a sphere).
+    v["upper_share"] = json!(r(roots.iter().filter(|p| p[1] > 0.0).count() as f64 / n as f64));
+    // Texture density map u_wave: the mean map value at the roots (roots
+    // spread in proportion to the map give the integral of map^2 / map).
+    // Roots in the UV seam strip (one segment of the 128-segment sphere on
+    // each side of u = 0 / 1) are left out: there the triangles' corner UVs
+    // jump from 1 to 0, so a root's UV is not the u of its position.
+    let off_seam: Vec<f64> =
+        roots.iter().map(u_of).filter(|u| (U_SEAM..1.0 - U_SEAM).contains(u)).map(u_wave).collect();
+    v["u_wave_mean"] = json!(r(off_seam.iter().sum::<f64>() / off_seam.len().max(1) as f64));
+    if let Some(g) = guides {
+        let dev = child_guide_deviation(c, g);
+        v["guides"] = json!(g.len());
+        v["child_guide_dev_mean"] = json!(r(dev.mean));
+        v["child_guide_dev_p95"] = json!(r(dev.p95));
+    }
+    v
+}
+
+/// The `u_wave` density texture of the hair cases (crates/meshforge-bench/src/hair.rs)
+/// value at u (u = atan2(z, x) / 2 pi + 0.5 on the unit sphere): 8 texels,
+/// bilinear, repeating.
+fn u_of(p: &[f32; 3]) -> f64 {
+    (p[2] as f64).atan2(p[0] as f64) / std::f64::consts::TAU + 0.5
+}
+
+/// Half-width of the left-out seam strip in u (1.5 segments of 128).
+const U_SEAM: f64 = 1.5 / 128.0;
+
+fn u_wave(u: f64) -> f64 {
+    const T: [f64; 8] = [0.0, 0.25, 0.5, 1.0, 1.0, 0.5, 0.25, 0.0];
+    let x = (u - u.floor()) * 8.0 - 0.5;
+    let x0 = x.floor();
+    let t = x - x0;
+    let i = (x0 as i64).rem_euclid(8) as usize;
+    T[i] * (1.0 - t) + T[(i + 1) % 8] * t
+}
+
+/// What the mean `u_wave` value at roots spread by the map should be:
+/// integral of map^2 over integral of map (the sphere's area is uniform in u).
+fn u_wave_expected_mean() -> f64 {
+    let n = 100_000;
+    let (mut a, mut b) = (0.0, 0.0);
+    for k in 0..n {
+        let u = (k as f64 + 0.5) / n as f64;
+        if !(U_SEAM..1.0 - U_SEAM).contains(&u) {
+            continue;
+        }
+        let w = u_wave(u);
+        a += w * w;
+        b += w;
+    }
+    a / b
+}
+
+fn hair_case(
+    case: &Value,
+    bdir: &Path,
+    mdir: &Path,
+    root: &Path,
+) -> Result<(Value, String, String, Vec<String>), String> {
+    use meshforge_bench::curvefile::CurveFile;
+    let name = case["name"].as_str().unwrap_or("?");
+    let op = case["op"].as_str().unwrap_or("?");
+    let inp = input(case, mdir, root)?;
+    let m = mesh(&inp)?;
+    let tris: Vec<[u32; 3]> = m.to_triangles();
+    let bvh = meshforge::weights::bvh::Bvh::new(m.positions(), &tris);
+    let p = &case["op_params"];
+    let interp = op == "hair_interpolate";
+    // Generate: straight strands of exactly `length` (length_random 0).
+    let target = if !interp && p["length_random"].as_f64().unwrap_or(0.0) == 0.0 {
+        p["length"].as_f64().unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    let side = |dir: &Path| -> Result<Value, String> {
+        let c = CurveFile::read(&dir.join(format!("{name}.mfhc")))?.to_curves();
+        let g = if interp {
+            Some(CurveFile::read(&dir.join(format!("{name}.guides.mfhc")))?.to_curves())
+        } else {
+            None
+        };
+        Ok(hair_side(&c, g.as_ref(), &bvh, target))
+    };
+    let (b, mf) = (side(bdir)?, side(mdir)?);
+    let num = |v: &Value, k: &str| v[k].as_f64().unwrap_or(f64::NAN);
+    let mut notes = vec![
+        "different random roots on each side: distributions are compared, not points".to_string(),
+    ];
+    let mut worse = Vec::new();
+    // NaN (a missing measure) counts as worse.
+    let le = |a: f64, b: f64| a <= b;
+    // Roots on the surface: ours within 1e-5 or no worse than Blender's.
+    let (rm, rb) = (num(&mf, "root_dist_max"), num(&b, "root_dist_max"));
+    if !le(rm, rb.max(1e-5)) {
+        worse.push(format!("root distance max {rm:.2e} vs Blender {rb:.2e}"));
+    }
+    // Density evenness: no worse than Blender's (5% slack for sampling).
+    let (dm, db) = (num(&mf, "density_cv_k8"), num(&b, "density_cv_k8"));
+    if !le(dm, db * 1.05) {
+        worse.push(format!("density CV {dm:.3} vs Blender {db:.3}"));
+    }
+    if target > 0.0 {
+        let (lm, lb) = (num(&mf, "length_err_max"), num(&b, "length_err_max"));
+        if !le(lm, lb.max(1e-5)) {
+            worse.push(format!("length error {lm:.2e} vs Blender {lb:.2e}"));
+        }
+    }
+    if p["density_map"].as_str() == Some("half_y") {
+        // Map fidelity: the share of roots on the upper half vs the map's 0.75.
+        let (um, ub) = (num(&mf, "upper_share"), num(&b, "upper_share"));
+        notes.push(format!("density map half_y: upper-half share {um:.4} (Blender {ub:.4}, map 0.75)"));
+        if !le((um - 0.75).abs(), (ub - 0.75).abs() + 0.01) {
+            worse.push(format!("density map followed less closely: {um:.4} vs Blender {ub:.4} (map 0.75)"));
+        }
+        // The mask makes density uneven on purpose: evenness is not judged.
+        worse.retain(|w| !w.starts_with("density CV"));
+    }
+    if p["density_texture"].as_str() == Some("u_wave") {
+        // Map fidelity: the mean map value at the roots vs what roots spread
+        // in proportion to the map give.
+        let want = u_wave_expected_mean();
+        let (um, ub) = (num(&mf, "u_wave_mean"), num(&b, "u_wave_mean"));
+        notes.push(format!("density texture u_wave: mean map value at roots {um:.4} (Blender {ub:.4}, map {want:.4})"));
+        if !le((um - want).abs(), (ub - want).abs() + 0.01) {
+            worse.push(format!("density texture followed less closely: {um:.4} vs Blender {ub:.4} (map {want:.4})"));
+        }
+        worse.retain(|w| !w.starts_with("density CV"));
+    }
+    if interp {
+        let (gm, gb) = (num(&mf, "child_guide_dev_mean"), num(&b, "child_guide_dev_mean"));
+        if !le(gm, gb * 1.1 + 1e-4) {
+            worse.push(format!("child-guide deviation {gm:.4} vs Blender {gb:.4}"));
+        }
+        let (lm, lb) = (num(&mf, "length_max"), num(&b, "length_max"));
+        notes.push(format!("longest child {lm:.4} (Blender {lb:.4}); guides {}", p["length"]));
+    }
+    let summary = format!(
+        "roots max {:.1e} / {:.1e}, density CV {:.3} / {:.3}, min spacing {:.2e} / {:.2e}{} (ours / Blender)",
+        rm,
+        rb,
+        dm,
+        db,
+        num(&mf, "min_spacing"),
+        num(&b, "min_spacing"),
+        if interp {
+            format!(
+                ", child-guide dev {:.4} / {:.4}",
+                num(&mf, "child_guide_dev_mean"),
+                num(&b, "child_guide_dev_mean")
+            )
+        } else {
+            format!(", length err {:.1e} / {:.1e}", num(&mf, "length_err_max"), num(&b, "length_err_max"))
+        }
+    );
+    let verdict = if worse.is_empty() {
+        notes.push("no measure worse than Blender's".into());
+        "within tolerance"
+    } else {
+        notes.extend(worse);
+        "differs"
+    };
+    if let Some(n) = case.get("quality").and_then(|q| q["note"].as_str()) {
+        notes.push(n.to_string());
+    }
+    Ok((json!({ "blender": b, "meshforge": mf }), summary, verdict.to_string(), notes))
+}
+
+/// Mean turning angle (degrees) at the interior points of all strands.
+fn mean_turn_deg(c: &meshforge::strands::Curves) -> f64 {
+    let (mut sum, mut n) = (0.0f64, 0usize);
+    for i in 0..c.len() {
+        for w in c.strand(i).windows(3) {
+            let a = sub(w[1].map(f64::from), w[0].map(f64::from));
+            let b = sub(w[2].map(f64::from), w[1].map(f64::from));
+            if len(a) > 0.0 && len(b) > 0.0 {
+                sum += angle_deg(a, b);
+                n += 1;
+            }
+        }
+    }
+    if n == 0 {
+        0.0
+    } else {
+        sum / n as f64
+    }
+}
+
+fn groom_side(inp: &meshforge::strands::Curves, out: &meshforge::strands::Curves, target: Option<f64>) -> Result<Value, String> {
+    use meshforge::strands::metrics::{density_stats, length_stats};
+    if inp.len() != out.len() {
+        return Err(format!("groomed strand count {} differs from the input's {}", out.len(), inp.len()));
+    }
+    let n = out.len();
+    let mut root_disp = 0.0f64;
+    let mut len_change = 0.0f64;
+    for i in 0..n {
+        let (a, b) = (inp.strand(i)[0], out.strand(i)[0]);
+        root_disp = root_disp.max(len(sub(a.map(f64::from), b.map(f64::from))));
+        let (li, lo) = (inp.strand_length(i) as f64, out.strand_length(i) as f64);
+        if li > 0.0 {
+            len_change = len_change.max((lo - li).abs() / li);
+        }
+    }
+    let tips: Vec<Point3> = (0..n).map(|i| *out.strand(i).last().unwrap_or(&[0.0; 3])).collect();
+    let roots: Vec<Point3> = (0..n).map(|i| out.strand(i)[0]).collect();
+    let (dt, dr) = (density_stats(&tips, 1), density_stats(&roots, 1));
+    let l = length_stats(out);
+    let mut v = json!({
+        "strands": n,
+        "points_per_strand": out.uniform_points(),
+        "root_disp_max": r(root_disp),
+        "length_change_rel_max": r(len_change),
+        "length_min": r(l.min), "length_mean": r(l.mean), "length_max": r(l.max),
+        "turn_deg_in": r(mean_turn_deg(inp)),
+        "turn_deg_out": r(mean_turn_deg(out)),
+        "tip_spacing_over_root_spacing": r(dt.mean_spacing / dr.mean_spacing.max(1e-30)),
+    });
+    if let Some(t) = target {
+        v["length_err_max"] = json!(r((l.max - t).abs().max((l.min - t).abs())));
+    }
+    Ok(v)
+}
+
+fn groom_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<(Value, String, String, Vec<String>), String> {
+    use meshforge_bench::curvefile::CurveFile;
+    let name = case["name"].as_str().unwrap_or("?");
+    let steps: Vec<&str> = case["op_params"]["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s["op"].as_str())
+        .collect();
+    let target = case["op_params"]["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rev()
+        .filter(|s| s["op"] == "trim")
+        .find_map(|s| s["length"].as_f64());
+    let side = |dir: &Path| -> Result<Value, String> {
+        let i = CurveFile::read(&dir.join(format!("{name}.input.mfhc")))?.to_curves();
+        let o = CurveFile::read(&dir.join(format!("{name}.mfhc")))?.to_curves();
+        groom_side(&i, &o, target)
+    };
+    let (b, m) = (side(bdir)?, side(mdir)?);
+    let num = |v: &Value, k: &str| v[k].as_f64().unwrap_or(f64::NAN);
+    let le = |a: f64, b: f64| a <= b;
+    let mut notes = vec!["each side grooms its own generated input: changes are compared, not points".to_string()];
+    let mut worse = Vec::new();
+    let (rm, rb) = (num(&m, "root_disp_max"), num(&b, "root_disp_max"));
+    if !le(rm, rb.max(1e-6)) {
+        worse.push(format!("roots moved {rm:.2e} (Blender {rb:.2e})"));
+    }
+    let shape_only = steps.iter().all(|s| matches!(*s, "smooth" | "straighten"));
+    let mut judged = true;
+    if target.is_some() {
+        let (lm, lb) = (num(&m, "length_err_max"), num(&b, "length_err_max"));
+        if !le(lm, lb.max(1e-5)) {
+            worse.push(format!("length error {lm:.2e} (Blender {lb:.2e})"));
+        }
+    } else if shape_only {
+        let (cm, cb) = (num(&m, "length_change_rel_max"), num(&b, "length_change_rel_max"));
+        if !le(cm, cb.max(1e-4)) {
+            worse.push(format!("length change {cm:.2e} (Blender {cb:.2e})"));
+        }
+        let ratio = |v: &Value| num(v, "turn_deg_out") / num(v, "turn_deg_in").max(1e-12);
+        let (sm, sb) = (ratio(&m), ratio(&b));
+        notes.push(format!("curvature kept: {sm:.3} of the input's (Blender {sb:.3})"));
+        if !le(sm, sb * 1.25) {
+            worse.push(format!("smooths less: curvature ratio {sm:.3} vs Blender {sb:.3}"));
+        }
+    } else {
+        judged = false;
+        notes.push(format!(
+            "clump strength: tip spacing / root spacing {:.3} (Blender {:.3}); judged on renders by the council",
+            num(&m, "tip_spacing_over_root_spacing"),
+            num(&b, "tip_spacing_over_root_spacing")
+        ));
+    }
+    let summary = format!(
+        "roots moved {:.1e} / {:.1e}, length {:.4}..{:.4} / {:.4}..{:.4}, turn {:.2}°->{:.2}° / {:.2}°->{:.2}°, tips/roots spacing {:.3} / {:.3} (ours / Blender)",
+        rm, rb,
+        num(&m, "length_min"), num(&m, "length_max"), num(&b, "length_min"), num(&b, "length_max"),
+        num(&m, "turn_deg_in"), num(&m, "turn_deg_out"), num(&b, "turn_deg_in"), num(&b, "turn_deg_out"),
+        num(&m, "tip_spacing_over_root_spacing"), num(&b, "tip_spacing_over_root_spacing"),
+    );
+    let verdict = if !worse.is_empty() {
+        notes.extend(worse);
+        "differs"
+    } else if judged {
+        notes.push("no measure worse than Blender's".into());
+        "within tolerance"
+    } else {
+        "reported (council)"
+    };
+    if let Some(n) = case.get("quality").and_then(|q| q["note"].as_str()) {
+        notes.push(n.to_string());
+    }
+    Ok((json!({ "blender": b, "meshforge": m }), summary, verdict.to_string(), notes))
 }
 
 // ---------------------------------------------------------------------------
@@ -2048,4 +2432,347 @@ fn main() -> ExitCode {
 
 fn meshforge_bench_sha(b: &[u8]) -> String {
     meshforge_bench::sha256::hex(b)
+}
+
+// ---------------------------------------------------------------------------
+// Bakes: images compared inside the UV coverage mask.
+// ---------------------------------------------------------------------------
+
+/// A `.f32` bake dump: `w, h, channels` (u32 LE), floats, then a u8 mask.
+struct Raw {
+    w: usize,
+    h: usize,
+    c: usize,
+    data: Vec<f32>,
+    mask: Vec<u8>,
+}
+
+fn load_raw(p: &Path) -> Result<Raw, String> {
+    let b = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    let u = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap()) as usize;
+    if b.len() < 12 {
+        return Err(format!("{}: short file", p.display()));
+    }
+    let (w, h, c) = (u(0), u(1), u(2));
+    let n = w * h;
+    if !(c == 1 || c == 3) || b.len() != 12 + n * c * 4 + n {
+        return Err(format!("{}: bad size or channels", p.display()));
+    }
+    let data = b[12..12 + n * c * 4]
+        .chunks_exact(4)
+        .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+        .collect();
+    Ok(Raw { w, h, c, data, mask: b[12 + n * c * 4..].to_vec() })
+}
+
+fn bake_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value, String> {
+    use meshforge::bake::{psnr_masked, ssim_masked, MASK_BAKED};
+    let name = case["name"].as_str().unwrap_or("?");
+    let op = case["op"].as_str().unwrap_or("?");
+    let bp = bdir.join(format!("{name}.f32"));
+    let mp = mdir.join(format!("{name}.f32"));
+    for p in [&bp, &mp] {
+        if !p.exists() {
+            return Ok(json!({ "name": name, "op": op, "status": "missing",
+                              "error": format!("{} not found", p.display()) }));
+        }
+    }
+    let (b, m) = (load_raw(&bp)?, load_raw(&mp)?);
+    if (b.w, b.h) != (m.w, m.h) {
+        return Err(format!("{name}: image sizes differ"));
+    }
+    // Our coverage (texel centres inside UV triangles), shrunk by one texel
+    // so texels on a UV border, where the two rasterisers may disagree, are
+    // left out.
+    let (w, h) = (m.w, m.h);
+    let mut mask = vec![false; w * h];
+    for y in 1..h.saturating_sub(1) {
+        for x in 1..w.saturating_sub(1) {
+            let i = y * w + x;
+            mask[i] = [i, i - 1, i + 1, i - w, i + w].iter().all(|&j| m.mask[j] == MASK_BAKED);
+        }
+    }
+    let texels = mask.iter().filter(|&&x| x).count();
+    let pair = |a: &[f32], r: &[f32]| -> Value {
+        json!({ "psnr_db": psnr_masked(a, r, &mask).map(r6), "ssim": ssim_masked(a, r, &mask, w, h).map(r6) })
+    };
+    let mean = |a: &[f32]| {
+        a.iter().zip(&mask).filter(|(_, &k)| k).map(|(&v, _)| v as f64).sum::<f64>() / texels.max(1) as f64
+    };
+    let mut metrics = json!({
+        "texels": texels,
+        "mean": { "meshforge": r6(mean(&m.data)), "blender": r6(mean(&b.data)) },
+        "meshforge_vs_blender": pair(&m.data, &b.data),
+    });
+    let mut notes = vec![
+        "mask: texels whose centre and 4 neighbours lie in a UV triangle (margin and UV borders excluded)".to_string(),
+    ];
+    let mut verdict = "unjudged (no reference)".to_string();
+    let mut summary = format!(
+        "ours vs Blender PSNR {:.2} dB, SSIM {:.4}; mean AO {:.4} / {:.4}",
+        metrics["meshforge_vs_blender"]["psnr_db"].as_f64().unwrap_or(f64::NAN),
+        metrics["meshforge_vs_blender"]["ssim"].as_f64().unwrap_or(f64::NAN),
+        mean(&m.data),
+        mean(&b.data)
+    );
+    if let Some(rc) = case["quality"]["reference_case"].as_str() {
+        let rb = bdir.join(format!("{rc}.f32"));
+        let rm = mdir.join(format!("{rc}.f32"));
+        if rb.exists() {
+            let r = load_raw(&rb)?;
+            let pb = pair(&b.data, &r.data);
+            let pm = pair(&m.data, &r.data);
+            let (qb, qm) = (
+                pb["psnr_db"].as_f64().unwrap_or(f64::NAN),
+                pm["psnr_db"].as_f64().unwrap_or(f64::NAN),
+            );
+            let tol_db = case["quality"]["tol_psnr_db"].as_f64().unwrap_or(0.0);
+            metrics["vs_blender_reference"] = json!({ "case": rc, "meshforge": pm, "blender": pb });
+            summary += &format!(" · vs Blender's converged ref: PSNR {qm:.2} / {qb:.2} dB (ours / Blender)");
+            if rm.exists() {
+                let r2 = load_raw(&rm)?;
+                metrics["vs_meshforge_reference"] = json!({ "case": rc,
+                    "meshforge": pair(&m.data, &r2.data), "blender": pair(&b.data, &r2.data),
+                    "references_agree": pair(&r2.data, &r.data) });
+                summary += &format!(
+                    "; refs agree {:.2} dB",
+                    metrics["vs_meshforge_reference"]["references_agree"]["psnr_db"].as_f64().unwrap_or(f64::NAN)
+                );
+            }
+            verdict = if qm >= qb - tol_db { "within tolerance" } else { "differs" }.to_string();
+            notes.push(format!("judged by PSNR against Blender's converged bake ({rc}); tolerance {tol_db} dB"));
+        } else {
+            notes.push(format!("reference {rc} not found: not judged"));
+        }
+    }
+    Ok(json!({
+        "name": name, "op": op, "status": "ok", "checked": checked_for(op),
+        "summary": summary, "verdict": verdict, "notes": notes, "metrics": metrics,
+    }))
+}
+
+fn r6(x: f64) -> f64 {
+    if x.is_finite() { (x * 1e6).round() / 1e6 } else { x }
+}
+
+/// Coverage mask of our bake shrunk by one texel (UV borders excluded).
+fn inner_mask(m: &Raw) -> Vec<bool> {
+    use meshforge::bake::MASK_BAKED;
+    let (w, h) = (m.w, m.h);
+    let mut mask = vec![false; w * h];
+    for y in 1..h.saturating_sub(1) {
+        for x in 1..w.saturating_sub(1) {
+            let i = y * w + x;
+            mask[i] = [i, i - 1, i + 1, i - w, i + w].iter().all(|&j| m.mask[j] == MASK_BAKED);
+        }
+    }
+    mask
+}
+
+fn decode_n(d: &[f32], i: usize) -> [f64; 3] {
+    let v = [0, 1, 2].map(|k| d[i * 3 + k] as f64 * 2.0 - 1.0);
+    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-12);
+    v.map(|x| x / l)
+}
+
+fn angle_stats(mut a: Vec<f64>) -> Value {
+    if a.is_empty() {
+        return json!(null);
+    }
+    a.sort_by(|x, y| x.total_cmp(y));
+    let mean = a.iter().sum::<f64>() / a.len() as f64;
+    let p95 = a[((a.len() as f64 * 0.95) as usize).min(a.len() - 1)];
+    json!({ "mean_deg": r6(mean), "p95_deg": r6(p95), "max_deg": r6(*a.last().unwrap()), "texels": a.len() })
+}
+
+fn normal_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value, String> {
+    let name = case["name"].as_str().unwrap_or("?");
+    let op = case["op"].as_str().unwrap_or("?");
+    let bp = bdir.join(format!("{name}.f32"));
+    let mp = mdir.join(format!("{name}.f32"));
+    for p in [&bp, &mp] {
+        if !p.exists() {
+            return Ok(json!({ "name": name, "op": op, "status": "missing",
+                              "error": format!("{} not found", p.display()) }));
+        }
+    }
+    let (b, m) = (load_raw(&bp)?, load_raw(&mp)?);
+    if (b.w, b.h, b.c) != (m.w, m.h, m.c) || m.c != 3 {
+        return Err(format!("{name}: image sizes or channels differ"));
+    }
+    let mask = inner_mask(&m);
+    let ang = |a: [f64; 3], c: [f64; 3]| (a[0] * c[0] + a[1] * c[1] + a[2] * c[2]).clamp(-1.0, 1.0).acos().to_degrees();
+    let diffs: Vec<f64> = (0..m.w * m.h).filter(|&i| mask[i]).map(|i| ang(decode_n(&m.data, i), decode_n(&b.data, i))).collect();
+    let vs = angle_stats(diffs);
+    let q = &case["quality"];
+    let (tm, tp) = (q["tol_mean_deg"].as_f64().unwrap_or(1.0), q["tol_p95_deg"].as_f64().unwrap_or(3.0));
+    let (mean, p95) = (vs["mean_deg"].as_f64().unwrap_or(f64::NAN), vs["p95_deg"].as_f64().unwrap_or(f64::NAN));
+    let mut metrics = json!({ "meshforge_vs_blender": vs });
+    let mut summary = format!("ours vs Blender: mean {mean:.3}°, p95 {p95:.3}°");
+    let mut notes = vec![
+        "mask: texels whose centre and 4 neighbours lie in a UV triangle (margin and UV borders excluded)".to_string(),
+    ];
+    let mut verdict = if mean <= tm && p95 <= tp { "within tolerance" } else { "differs" }.to_string();
+    if q["analytic_terrain"].as_bool() == Some(true) {
+        // Object space: the analytic normal of the high terrain under the
+        // texel (vertical projection from the texel's UV, which is planar:
+        // x = u·s − s/2, y = s/2 − v·s), for both sides.
+        let h = &case["op_params"]["high"];
+        let (amp, detail) = (h["amp"].as_f64().unwrap_or(0.3), h["detail"].as_f64().unwrap_or(0.0));
+        let s = case["input"]["params"]["size"].as_f64().unwrap_or(2.0);
+        let z = |x: f64, y: f64| {
+            let mut z = amp * ((3.0 * x + 0.5).sin() * (2.5 * y).cos() + 0.5 * (7.0 * x).sin() * (6.0 * y + 1.0).sin()
+                + 0.25 * (11.0 * x - 9.0 * y).cos());
+            if detail != 0.0 {
+                z += detail * ((40.0 * x).sin() * (37.0 * y).sin() + 0.5 * (90.0 * x + 60.0 * y).sin());
+            }
+            z
+        };
+        let refn = |i: usize| {
+            let (u, v) = (((i % m.w) as f64 + 0.5) / m.w as f64, ((i / m.w) as f64 + 0.5) / m.h as f64);
+            let (x, y) = (u * s - s / 2.0, s / 2.0 - v * s);
+            let e = 1e-5;
+            let (dx, dy) = ((z(x + e, y) - z(x - e, y)) / (2.0 * e), (z(x, y + e) - z(x, y - e)) / (2.0 * e));
+            let l = (dx * dx + dy * dy + 1.0).sqrt();
+            [-dx / l, -dy / l, 1.0 / l]
+        };
+        let idx: Vec<usize> = (0..m.w * m.h).filter(|&i| mask[i]).collect();
+        let am = angle_stats(idx.iter().map(|&i| ang(decode_n(&m.data, i), refn(i))).collect());
+        let ab = angle_stats(idx.iter().map(|&i| ang(decode_n(&b.data, i), refn(i))).collect());
+        summary += &format!(
+            " · vs analytic normal: mean {:.3}° / {:.3}°, p95 {:.3}° / {:.3}° (ours / Blender)",
+            am["mean_deg"].as_f64().unwrap_or(f64::NAN), ab["mean_deg"].as_f64().unwrap_or(f64::NAN),
+            am["p95_deg"].as_f64().unwrap_or(f64::NAN), ab["p95_deg"].as_f64().unwrap_or(f64::NAN)
+        );
+        let better = am["mean_deg"].as_f64() <= ab["mean_deg"].as_f64().map(|x| x * 1.0001)
+            && am["p95_deg"].as_f64() <= ab["p95_deg"].as_f64().map(|x| x * 1.0001);
+        metrics["vs_analytic"] = json!({ "meshforge": am, "blender": ab });
+        notes.push("analytic reference: the continuous terrain's normal under the texel (vertical projection; both bakers cast along the low normal, so neither is exact)".into());
+        if verdict == "differs" && better {
+            verdict = "within tolerance".into();
+            notes.push("ours differs from Blender but is no farther from the analytic normal".into());
+        }
+    }
+    Ok(json!({
+        "name": name, "op": op, "status": "ok", "checked": checked_for(op),
+        "summary": summary, "verdict": verdict, "notes": notes, "metrics": metrics,
+    }))
+}
+
+fn pearson(a: &[f64], b: &[f64]) -> f64 {
+    let n = a.len().max(1) as f64;
+    let (ma, mb) = (a.iter().sum::<f64>() / n, b.iter().sum::<f64>() / n);
+    let (mut sab, mut saa, mut sbb) = (0.0, 0.0, 0.0);
+    for (x, y) in a.iter().zip(b) {
+        sab += (x - ma) * (y - mb);
+        saa += (x - ma) * (x - ma);
+        sbb += (y - mb) * (y - mb);
+    }
+    sab / (saa * sbb).sqrt().max(1e-300)
+}
+
+fn scalar_map_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value, String> {
+    let name = case["name"].as_str().unwrap_or("?");
+    let op = case["op"].as_str().unwrap_or("?");
+    let bp = bdir.join(format!("{name}.f32"));
+    let mp = mdir.join(format!("{name}.f32"));
+    for p in [&bp, &mp] {
+        if !p.exists() {
+            return Ok(json!({ "name": name, "op": op, "status": "missing",
+                              "error": format!("{} not found", p.display()) }));
+        }
+    }
+    let (b, m) = (load_raw(&bp)?, load_raw(&mp)?);
+    if (b.w, b.h, b.c) != (m.w, m.h, m.c) || m.c != 1 {
+        return Err(format!("{name}: image sizes or channels differ"));
+    }
+    let mask = inner_mask(&m);
+    let idx: Vec<usize> = (0..m.w * m.h).filter(|&i| mask[i]).collect();
+    let mv: Vec<f64> = idx.iter().map(|&i| m.data[i] as f64).collect();
+    let bv: Vec<f64> = idx.iter().map(|&i| b.data[i] as f64).collect();
+    let corr_mb = pearson(&mv, &bv);
+    let mut metrics = json!({ "texels": idx.len(), "corr_meshforge_blender": r6(corr_mb) });
+    let mut summary = format!("corr(ours, Blender) {corr_mb:.4}");
+    let mut notes = vec!["mask: texels whose centre and 4 neighbours lie in a UV triangle".to_string()];
+    let mut verdict = "unjudged (reported)".to_string();
+    if case["quality"]["analytic_torus_curvature"].as_bool() == Some(true) {
+        let p = &case["input"]["params"];
+        let (big_r, r) = (p["major_radius"].as_f64().unwrap_or(1.0), p["minor_radius"].as_f64().unwrap_or(0.3));
+        // Texel row y samples glTF v = (y + 0.5) / h = 1 - j/m: tube angle 2π (1 − v).
+        let hv: Vec<f64> = idx
+            .iter()
+            .map(|&i| {
+                let v = ((i / m.w) as f64 + 0.5) / m.h as f64;
+                let a = std::f64::consts::TAU * (1.0 - v);
+                (big_r + 2.0 * r * a.cos()) / (2.0 * r * (big_r + r * a.cos()))
+            })
+            .collect();
+        let (cm, cb) = (pearson(&mv, &hv), pearson(&bv, &hv));
+        metrics["corr_vs_analytic"] = json!({ "meshforge": r6(cm), "blender": r6(cb) });
+        summary += &format!(" · corr vs analytic mean curvature {cm:.4} / {cb:.4} (ours / Blender)");
+        verdict = if cm >= cb { "within tolerance" } else { "differs" }.to_string();
+        notes.push("judged by correlation with the analytic mean curvature (Blender's Pointiness is not linear in curvature, so values are not compared directly)".into());
+    }
+    if let Some(n) = case["quality"]["note"].as_str() {
+        notes.push(n.to_string());
+    }
+    Ok(json!({
+        "name": name, "op": op, "status": "ok", "checked": checked_for(op),
+        "summary": summary, "verdict": verdict, "notes": notes, "metrics": metrics,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// hair_cards: both results against the strands they stand for
+// ---------------------------------------------------------------------------
+
+/// Silhouette of each side's mesh (our finest card level, Blender's ribbon
+/// per strand) against the `strands_ball` strands, rebuilt here from the
+/// case's input parameters. Different output types, so reported, not judged.
+fn hair_cards_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value, String> {
+    use meshforge::hair_cards::{silhouette, synth, CardLod, StrandsRef};
+    let name = case["name"].as_str().unwrap_or("?");
+    let ip = &case["input"]["params"];
+    let geti = |k: &str| ip[k].as_u64().map(|v| v as usize).ok_or(format!("input.params.{k} missing"));
+    let (curves, normals) = synth::clumped_ball(geti("strands")?, geti("points")?, geti("clumps")?);
+    let s = StrandsRef {
+        offsets: &curves.offsets,
+        positions: &curves.positions,
+        radius: &curves.width,
+        root_normals: &normals,
+    };
+    let res = case["op_params"]["silhouette_res"].as_u64().unwrap_or(512) as u32;
+    let mut sides = serde_json::Map::new();
+    let mut parts = Vec::new();
+    for (side, dir) in [("meshforge", mdir), ("blender", bdir)] {
+        let path = dir.join(format!("{name}.mfbq"));
+        if !path.exists() {
+            return Ok(json!({ "name": name, "op": "hair_cards", "status": "missing",
+                              "error": format!("{} not found", path.display()) }));
+        }
+        let f = load(&path)?;
+        let mut lod = CardLod { positions: f.pos.clone(), ..Default::default() };
+        let mut at = 0usize;
+        for &n in &f.sizes {
+            let c = &f.corners[at..at + n as usize];
+            for k in 1..c.len().saturating_sub(1) {
+                lod.triangles.push([c[0], c[k], c[k + 1]]);
+            }
+            at += n as usize;
+        }
+        let q = silhouette::compare(&s, &lod, res);
+        parts.push(format!("{side}: {} tris, IoU {:.3}, coverage {:.3}", lod.triangles.len(), q.mean_iou, q.mean_coverage));
+        sides.insert(
+            side.into(),
+            json!({ "triangles": lod.triangles.len(), "iou": q.mean_iou, "coverage": q.mean_coverage, "iou_views": q.iou }),
+        );
+    }
+    Ok(json!({
+        "name": name, "op": "hair_cards", "status": "ok",
+        "checked": checked_for("hair_cards"),
+        "summary": parts.join(" · "),
+        "verdict": "reported (different output types)",
+        "notes": ["ours: finest card level (opaque, no alpha); Blender: one ribbon per strand"],
+        "metrics": Value::Object(sides),
+    }))
 }

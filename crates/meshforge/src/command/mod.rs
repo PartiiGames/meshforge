@@ -19,11 +19,16 @@
 //! the single integration point for them.
 
 mod asset_cmd;
+mod bake_cmd;
 mod budget;
 mod checkpoints;
 mod contact_geo;
 mod edit_ops;
 mod fit_cmd;
+mod hair_cards_cmd;
+mod hair_cmd;
+mod hair_groom;
+mod hair_texture;
 pub mod hints;
 mod ops_ext;
 mod place_cmd;
@@ -45,6 +50,12 @@ mod tests_asset;
 mod tests_checkpoints;
 #[cfg(test)]
 mod tests_fit;
+#[cfg(test)]
+mod tests_hair;
+#[cfg(all(test, feature = "png"))]
+mod tests_hair_texture;
+#[cfg(test)]
+mod tests_hair_cards;
 #[cfg(test)]
 mod tests_followups;
 #[cfg(test)]
@@ -71,6 +82,8 @@ mod tests_text;
 mod tests_uv_edit;
 #[cfg(test)]
 mod tests_texture;
+#[cfg(all(test, feature = "bake"))]
+mod tests_bake;
 mod text_cmd;
 mod texture_cmd;
 mod types;
@@ -79,6 +92,7 @@ mod uv_cmd;
 pub use budget::{
     DEFAULT_MAX_FACES, DEFAULT_MAX_TOTAL_FACES, MAX_FACES_CEILING, MAX_TOTAL_FACES_CEILING,
 };
+pub use hair_cmd::{HairKind, HairObject};
 pub use pose_cmd::ObjectPose;
 pub use preview::{preview_buffers, PreviewBuffers};
 pub use reply::{
@@ -173,6 +187,9 @@ pub struct SessionObject {
     /// `pose`: joint rotations shown by preview and query (`None` = bind
     /// pose). The mesh itself stays in bind pose.
     pub(crate) pose: Option<ObjectPose>,
+    /// A hair object (`hair_generate`, `hair_interpolate`): its strands.
+    /// Its `mesh` is then empty and mesh commands refuse it.
+    pub hair: Option<Arc<HairObject>>,
 }
 
 impl SessionObject {
@@ -314,7 +331,10 @@ fn approx_mesh_bytes(m: &Mesh) -> usize {
 fn saved_bytes(s: &Saved) -> usize {
     match s {
         Saved::Object { state, .. } => state.as_ref().map_or(64, |o| {
-            approx_mesh_bytes(&o.mesh) + o.selection.ids.len() * 4 + 64
+            approx_mesh_bytes(&o.mesh)
+                + o.hair.as_ref().map_or(0, |h| h.approx_bytes())
+                + o.selection.ids.len() * 4
+                + 64
         }),
         Saved::Positions {
             positions,
@@ -578,10 +598,13 @@ fn capped(ids: Vec<u32>, truncated: &mut bool) -> Vec<u32> {
 }
 
 /// Removes stored normals after a geometry edit so they are recomputed from
-/// the new shape (stale normals would shade and export wrongly).
+/// the new shape (stale normals would shade and export wrongly). Stored
+/// tangents go too: they belong to the old normals.
 fn strip_normals(m: &mut Mesh) {
     m.remove_attr(AttrDomain::Corner, NORMAL);
     m.remove_attr(AttrDomain::Vertex, NORMAL);
+    m.remove_attr(AttrDomain::Corner, crate::attr::TANGENT);
+    m.remove_attr(AttrDomain::Vertex, crate::attr::TANGENT);
 }
 
 fn has_normals(m: &Mesh) -> bool {
@@ -937,6 +960,7 @@ impl Session {
                     None => cmd.op_name().to_string(),
                 };
                 check_supported(&cmd)?;
+                self.check_hair_operands(&cmd)?;
                 self.check_budget(&cmd)?;
                 let mut tx = Vec::new();
                 let op = cmd.op_name();
@@ -972,7 +996,15 @@ impl Session {
             for name in self.saved_names(item) {
                 let Some(i) = self.find(&name) else { continue };
                 let o = &self.objects[i];
-                let bad = out_of_range(&o.mesh).or_else(|| {
+                let hair_bad = o.hair.as_ref().and_then(|h| {
+                    h.curves
+                        .positions
+                        .iter()
+                        .flatten()
+                        .find(|x| !(x.is_finite() && in_coord_range(**x)))
+                        .copied()
+                });
+                let bad = hair_bad.or_else(|| out_of_range(&o.mesh)).or_else(|| {
                     (!o.modifiers.is_empty())
                         .then(|| out_of_range(&o.evaluated()))
                         .flatten()
@@ -1473,6 +1505,7 @@ impl Session {
             modifiers: ModifierStack::new(),
             uv0_generated: false,
             pose: None,
+            hair: None,
         }));
     }
 
@@ -2176,6 +2209,12 @@ impl Session {
                 self.run_edit(tx, op, idx, |m| edit_ops::loop_cut(m, h, cuts))
             }
             c @ (Command::Sweep { .. } | Command::Pipe { .. }) => self.sweep_cmd(tx, op, c),
+            c @ (Command::HairGenerate { .. } | Command::HairInterpolate { .. }) => {
+                self.hair_cmd(tx, op, c)
+            }
+            c @ (Command::HairTrim { .. } | Command::HairSmooth { .. } | Command::HairStraighten { .. } | Command::HairClump { .. } | Command::HairFrizz { .. } | Command::HairCurl { .. } | Command::HairComb { .. } | Command::HairSetAttributes { .. }) => self.hair_groom_cmd(tx, op, c),
+            c @ Command::HairStroke { .. } => self.hair_stroke_cmd(tx, op, c),
+            c @ Command::HairCards { .. } => self.hair_cards_cmd(tx, op, c),
             Command::Revolve {
                 mut profile,
                 name,
@@ -3335,6 +3374,9 @@ impl Session {
                 normal_texture,
                 occlusion_texture,
                 emissive_texture,
+                anisotropy_texture,
+                anisotropy_strength,
+                anisotropy_rotation,
                 clear_textures,
                 emissive,
                 emissive_strength,
@@ -3358,8 +3400,11 @@ impl Session {
                         normal_texture,
                         occlusion_texture,
                         emissive_texture,
+                        anisotropy_texture,
                     ]
                     .map(|t| t.map(|b| *b)),
+                    anisotropy_strength,
+                    anisotropy_rotation,
                     clear: clear_textures.unwrap_or_default(),
                     emissive,
                     emissive_strength,
@@ -3374,6 +3419,154 @@ impl Session {
                 path,
                 uri,
             } => self.load_image(name, data, path, uri),
+            #[cfg(not(feature = "bake"))]
+            Command::BakeAo { .. } => Err(CommandError::unsupported("bake_ao", "bake")),
+            #[cfg(not(feature = "bake"))]
+            Command::BakeNormal { .. } => Err(CommandError::unsupported("bake_normal", "bake")),
+            #[cfg(not(feature = "bake"))]
+            Command::BakeCurvature { .. } => Err(CommandError::unsupported("bake_curvature", "bake")),
+            #[cfg(not(feature = "bake"))]
+            Command::BakeThickness { .. } => Err(CommandError::unsupported("bake_thickness", "bake")),
+            #[cfg(feature = "bake")]
+            Command::BakeCurvature {
+                object,
+                image,
+                size,
+                width,
+                height,
+                mode,
+                scale,
+                margin,
+                uv,
+                bit_depth,
+                apply_modifiers,
+            } => self.bake_curvature(
+                bake_cmd::BakeCommon {
+                    object,
+                    image,
+                    size,
+                    width,
+                    height,
+                    samples: None,
+                    seed: None,
+                    margin,
+                    uv,
+                    normals: None,
+                    bit_depth,
+                    apply_modifiers,
+                },
+                mode,
+                scale,
+            ),
+            #[cfg(feature = "bake")]
+            Command::BakeThickness {
+                object,
+                image,
+                size,
+                width,
+                height,
+                samples,
+                distance,
+                seed,
+                normals,
+                margin,
+                uv,
+                bit_depth,
+                apply_modifiers,
+            } => self.bake_thickness(
+                bake_cmd::BakeCommon {
+                    object,
+                    image,
+                    size,
+                    width,
+                    height,
+                    samples,
+                    seed,
+                    margin,
+                    uv,
+                    normals,
+                    bit_depth,
+                    apply_modifiers,
+                },
+                distance,
+            ),
+            #[cfg(feature = "bake")]
+            Command::BakeAo {
+                object,
+                image,
+                size,
+                width,
+                height,
+                samples,
+                distance,
+                seed,
+                margin,
+                uv,
+                normals,
+                occluders,
+                bit_depth,
+                apply_modifiers,
+            } => self.bake_ao(
+                bake_cmd::BakeCommon {
+                    object,
+                    image,
+                    size,
+                    width,
+                    height,
+                    samples,
+                    seed,
+                    margin,
+                    uv,
+                    normals,
+                    bit_depth,
+                    apply_modifiers,
+                },
+                bake_cmd::BakeAoArgs { distance, occluders },
+            ),
+            #[cfg(feature = "bake")]
+            Command::BakeNormal {
+                object,
+                source,
+                image,
+                size,
+                width,
+                height,
+                space,
+                extrusion,
+                max_distance,
+                samples,
+                seed,
+                margin,
+                uv,
+                normals,
+                height_image,
+                height_range,
+                bit_depth,
+                apply_modifiers,
+            } => self.bake_normal(
+                bake_cmd::BakeCommon {
+                    object,
+                    image,
+                    size,
+                    width,
+                    height,
+                    samples,
+                    seed,
+                    margin,
+                    uv,
+                    normals,
+                    bit_depth,
+                    apply_modifiers,
+                },
+                bake_cmd::BakeNormalArgs {
+                    source,
+                    space,
+                    extrusion,
+                    max_distance,
+                    height_image,
+                    height_range,
+                },
+            ),
             Command::PaintVertexColors {
                 object,
                 color,
@@ -3661,13 +3854,14 @@ impl Session {
                     | QueryItem::Area
                     | QueryItem::Closed
                     | QueryItem::Validate
+                    | QueryItem::Tags
             )
         }) {
             let name = serde_json::to_value(bad).unwrap_or(Value::Null);
             return Err(CommandError::invalid(
                 "include",
                 format!(
-                    "a scene query (objects, or no object) reports bbox, counts, volume, area, closed and validate per object; {name} needs one object"
+                    "a scene query (objects, or no object) reports bbox, counts, volume, area, closed, validate and tags per object; {name} needs one object"
                 ),
             ));
         }
@@ -3684,6 +3878,17 @@ impl Session {
         let mut rows = Vec::with_capacity(idx.len());
         for i in idx {
             let o = &self.objects[i];
+            if let Some(h) = &o.hair {
+                rows.push(SceneRow {
+                    name: o.name.clone(),
+                    strands: Some(h.curves.len()),
+                    bbox: has(QueryItem::Bbox)
+                        .then(|| h.curves.bounding_box().map(|b| [b.min, b.max]))
+                        .flatten(),
+                    ..Default::default()
+                });
+                continue;
+            }
             let ev = o.evaluated();
             let mut row = SceneRow {
                 name: o.name.clone(),
@@ -3707,6 +3912,11 @@ impl Session {
             }
             if has(QueryItem::Validate) {
                 row.valid = Some(ops_ext::validate_info(&ev).valid);
+            }
+            if has(QueryItem::Tags) {
+                // The cage's tags, like the one-object query (selectors
+                // act on the cage).
+                row.tags = Some(tags::counts(&o.mesh));
             }
             rows.push(row);
         }
@@ -3742,6 +3952,28 @@ impl Session {
             Some(n) => Some(self.require(n)?),
             None => None,
         };
+        if let Some(h) = idx.and_then(|i| self.objects[i].hair.as_ref()) {
+            // A hair object has strands, not faces: its summary and box.
+            if let Some(bad) = include
+                .iter()
+                .find(|i| !matches!(i, QueryItem::Counts | QueryItem::Bbox | QueryItem::Selection))
+            {
+                let name = serde_json::to_value(bad).unwrap_or(Value::Null);
+                return Err(CommandError::invalid_with(
+                    "include",
+                    format!("{} is a hair object; {name} applies to meshes", object.unwrap_or_default()),
+                    "counts, bbox (a hair object reports its hair summary)",
+                    "drop include to get the hair summary",
+                ));
+            }
+            res.object = object;
+            res.hair = Some(h.info());
+            res.stats = Some(Stats {
+                bbox: h.curves.bounding_box().map(bbox_info),
+                ..Default::default()
+            });
+            return Ok(res);
+        }
         for item in include {
             if item == QueryItem::Objects {
                 q.objects = Some(
@@ -3752,6 +3984,7 @@ impl Session {
                             counts: counts(&o.mesh),
                             skeleton: o.skeleton.clone(),
                             selected: o.selection.ids.len(),
+                            strands: o.hair.as_ref().map(|h| h.curves.len()),
                         })
                         .collect(),
                 );
@@ -3960,6 +4193,10 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Displace { object, .. }
         | Command::SetMaterial { object, .. }
         | Command::PaintVertexColors { object, .. }
+        | Command::BakeAo { object, .. }
+        | Command::BakeNormal { object, .. }
+        | Command::BakeCurvature { object, .. }
+        | Command::BakeThickness { object, .. }
         | Command::Duplicate { object, .. }
         | Command::Boolean { object, .. }
         | Command::Tag { object, .. }
@@ -3991,6 +4228,18 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Sweep { name, .. }
         | Command::Pipe { name, .. }
         | Command::CreateText { name, .. } => name.as_deref(),
+        Command::HairGenerate { name, object, .. }
+        | Command::HairInterpolate { name, object, .. }
+        | Command::HairCards { name, object, .. } => name.as_deref().or(Some(object)),
+        Command::HairTrim { object, .. }
+        | Command::HairSmooth { object, .. }
+        | Command::HairStraighten { object, .. }
+        | Command::HairClump { object, .. }
+        | Command::HairFrizz { object, .. }
+        | Command::HairCurl { object, .. }
+        | Command::HairComb { object, .. }
+        | Command::HairSetAttributes { object, .. }
+        | Command::HairStroke { object, .. } => Some(object),
         Command::Query { .. }
         | Command::CheckContacts { .. }
         | Command::LoadFont { .. }

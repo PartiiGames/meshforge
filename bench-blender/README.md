@@ -130,6 +130,8 @@ M1 cases are `"status": "active"`. Later phases are listed as `"status": "planne
 
 0.3.0 cases (`revolve_vase`, `loft_circle_square`, `sweep_pipe_knot`, `helix_spring`, `text_ttf`, `array_linear`, `array_linear_merge`, `array_radial`, `stl_export`, `stl_import`): see "New ops (0.3.0)" below.
 
+Bake cases (`bake_ao_terrain_1k`, `bake_ao_terrain_2k`, and the sample sweep in `cases-bake.json`): see "Bake cases" below.
+
 Planned: `auto_weights`, `weight_transfer`.
 
 How each op is set up in Blender:
@@ -257,6 +259,69 @@ Blender 5.0.1 (official tarball, sha256 8019580e...0b09 checked), `-t 16` / `--t
 
 Not covered yet: `screw_thread` (`helix::screw_thread`). Blender has no like-for-like op: the usual way is a Screw modifier on one thread tooth, which leaves unwelded seams between turns, so a fair case needs a merge step and a definition of the tooth that both sides share. Follow-up.
 
+## Hair (parity wave): generate and interpolate strands
+
+Two cases (`"phase": "parity-hair"`) time strands on a surface: the input is the UV sphere generator (128 x 64, r 1, 16,384 faces); the output is curves, so `output_counts` are curve counts (`verts` = points, `edges` = segments, `faces` = strands) and `count_tolerance` is 2% (Blender's root count is random around the target).
+
+| case | meshforge (timed) | Blender (timed) | how the two were matched |
+|---|---|---|---|
+| `fur_generate_100k` | `strands::Surface::new` + `strands::generate`: 100,000 strands (exact), 8 points, length 0.1, seed 1 | a hair curves object whose geometry nodes modifier runs Blender's bundled **Generate Hair Curves** node group (Essentials asset `procedural_hair_node_assets.blend`, appended by name; its node tree is never opened): Surface = the sphere, Density = 100,000 / surface area, Hair Length 0.1, Control Points 8, Viewport Amount 1, Distribution Random (default); timed: depsgraph evaluation + reading every point position | same surface, same expected count, points and length; random roots differ, so distributions are compared |
+| `hair_interpolate_1m` | `strands::interpolate`: 1,000,000 children from 2,000 guides (each side's own generated guides, untimed), 4 guides per child, follow normal off, part by islands | **Interpolate Hair Curves** node group on a new hair object: Geometry = Object Info of the applied guides (2,000 strands from Generate Hair Curves, applied untimed), Surface = the sphere, Density = 1,000,000 / area, Interpolation Guides 4, Follow Surface Normal off, Part by Mesh Islands on, Viewport Amount 1; timed as above | same counts, guides per child and options; follow normal is off on both sides because with it on, Blender 5.0.1's children on this sphere point into the surface (tips at radius 0.9 instead of 1.1, measured with and without a UV map) |
+
+Both sides write the strands (and for interpolate the guides) untimed as `<case>.mfhc` / `<case>.guides.mfhc` (format: `crates/meshforge-bench/src/curvefile.rs`). `bench-quality` measures both with the same code (`meshforge::strands::metrics` and a BVH of the input): root distance to the surface (max, mean), root-density evenness (CV of the 8-nearest-neighbour density estimate), minimum and mean root spacing, lengths and the length error against the target (generate), and child-to-guide shape deviation against each side's own guides (interpolate). Verdict "within tolerance" when no measure is worse than Blender's (roots: within 1e-5 or no worse; density CV: within 5%; length error: within 1e-5 or no worse; deviation: within 10% + 1e-4).
+## Hair: `hair_cards` (parity)
+
+**Input `strands_ball`** (`strands`, `points`, `clumps`): clumped strands on
+a ball, built by the op on both sides before the clock starts (mirrors:
+`strands_ball` in blender_bench.py, `meshforge::hair_cards::synth::clumped_ball`; bench module
+`crates/meshforge-bench/src/hair_cards.rs`).
+Strand `i` of `n`, point `k` of `p`, `t = k / (p - 1)`, in f64:
+
+* root direction `d_i`: `y = 1 - 1.2 (i + 0.5) / n`, `r = sqrt(1 - y^2)`,
+  `phi = 2.399963229728653 i`, `d = (r cos phi, y, r sin phi)`; root `0.1 d`;
+* clump guide `g`: the nearest of `clumps` directions made by the same
+  formula with `n = clumps` (ties: lowest index);
+* length `L_i = 0.25 (0.8 + 0.2 frac(0.6180339887 i))`;
+* `shape(d, L, t) = 0.1 d + L (0.35 t d + (0, -0.8 t^2, 0))`;
+* point `= shape(d_g, L_i, t) + 0.1 (d_i - d_g)(1 - 0.75 t) + 0.004 sin(12 t + g) (-d_i.z, 0, d_i.x)`;
+* radius 0.00004 at the root, 0.00001 at the tip (ours; Blender's ribbon
+  width is `op_params.ribbon_width` = the root diameter).
+
+**Ops.** Blender has no strand-to-card clustering. Its closest built-in
+path is one flat ribbon per strand: a hair Curves object with a geometry
+nodes modifier (Curve to Mesh, Curve Line profile, no caps); timed: the
+depsgraph evaluation and reading the mesh from `Object.evaluated_geometry()`
+(Curves objects have no `new_from_object` path). Ours,
+`hair_cards::cards_from_strands`, clusters the strands and builds cards at
+three levels of detail (timed: all three). The outputs differ in kind:
+Blender's mesh has `strands x (points - 1) x 2` triangles; ours has a
+few thousand. Quality is reported, not gated, for this row: triangles per
+level and the silhouette IoU and coverage of each level against the strands
+(4 orthographic views at 512 px, cards opaque). Blender's ribbons match the strand silhouette by construction.
+The row also reports, untimed, our texture bake (`bake_ms`, 1024 x 512)
+and the silhouette of the finest level with the baked alpha applied
+(`textured_lod0`, at cutoff 1/255 and 0.5).
+
+### Painted density map (`fur_generate_painted_100k`)
+
+Blender's curves sculpt brushes are interactive and cannot run headless, so strokes are tested by our own API tests, and the painted-map path is what is timed: the same sphere, a density map `0.5 + 0.5 y` per vertex (both sides compute it from the vertex positions, untimed), 100,000 strands before the mask (about 50,000 after). Blender: a vertex group on the surface, read by a Named Attribute node into Generate Hair Curves' Density Mask; ours: `hair_generate`'s `vertex_group` path. Quality adds the map's fidelity: the share of roots on the upper half against the map's 0.75 (no further from it than Blender plus 0.01); density evenness is not judged (the map makes it uneven on purpose). A length map through Blender's Hair Length socket gives zero-length strands on 5.0.1 (the attribute is not on the curves), so no length-map row.
+
+### Texture density map (`fur_generate_texture_100k`)
+
+The same sphere and 100,000 strands before the map, with the density read from an image instead of a vertex group: an 8 x 1 grey float image (0, 0.25, 0.5, 1, 1, 0.5, 0.25, 0; bilinear, repeating) through a UV layer whose every corner has u = atan2(z, x) / 2 pi + 0.5 of its vertex (v = 0.5: the image is constant along v, so Blender's v-up and our v-down UVs read the same). Both sides build image and UVs untimed. Blender: Image Texture (Linear, Repeat, Non-Color) on a Named Attribute `UVMap` into Generate Hair Curves' Density Mask, Density = 100,000 / area; ours: `strands::RootTexture` (built inside the timed region, as `hair_generate`'s `density_texture` builds it per command) in `DistributeOptions::density_texture`: each root kept with probability = value. Quality adds the map's fidelity: the mean map value at the roots against the integral of map^2 / map (roots spread in proportion to the map), no further from it than Blender plus 0.01, leaving out roots within 1.5 segments of the UV seam (there the corner UVs jump from 1 to 0, so a root's UV is not the u of its position); density evenness is not judged. No length-texture row, for the reason given above for length maps.
+
+### Grooming cases (`hair_groom`)
+
+`hair_trim_200k`, `hair_smooth_straighten_200k` and `hair_clump_frizz_200k` groom 200,000 strands (16 points, length 0.1) on the same sphere. The input is made untimed by each side (Blender: Generate Hair Curves, applied; for the smooth case followed by Frizz Hair Curves 0.01, applied), because Blender's Generate Hair Curves has no length randomness, all input strands have length 0.1. Timed: the `op_params.steps` in order; Blender wires the bundled node groups in a chain (Object Info of the applied input -> Trim / Smooth / Straighten / Clump / Frizz Hair Curves) and is timed as above.
+
+| case | steps (both sides) | Blender sockets |
+|---|---|---|
+| `hair_trim_200k` | trim to 0.06 | Trim Hair Curves: Replace Length on, Length 0.06 |
+| `hair_smooth_straighten_200k` | smooth (10 iterations, weight 0.5), straighten 0.5 | Smooth Hair Curves: Iterations 10, Weight 0.5, Amount 1, Preserve Length on; Straighten Hair Curves: Amount 0.5, Preserve Length on |
+| `hair_clump_frizz_200k` | clump (centres one per 0.1, factor 1), frizz 0.01 | Clump Hair Curves: Guide Distance 0.1, Existing Guide Map off, Factor 1, Shape 0.5; Frizz Hair Curves: Distance 0.01, Shape 0.5, Cumulative on |
+
+Both sides write the input and the result (`<case>.input.mfhc`, `<case>.mfhc`). `bench-quality` measures, per side against its own input: root movement (must be none), lengths (trim: error against the target; smooth/straighten: largest relative length change), mean turning angle before and after (how much curvature is left: no more than 1.25x Blender's ratio), and tip spacing over root spacing (clumping). Clump and frizz profiles are each tool's own design (shape semantics differ), so `hair_clump_frizz_200k` reports its numbers with the verdict "reported (council)": it is judged on renders.
+
 ## Textured glTF round trip (`pbr_gltf_roundtrip`)
 
 Input: a seeded GLB that `meshforge-bench --write-inputs DIR` writes once
@@ -289,6 +354,51 @@ input mesh, and whether vertex colours survived. Verdict: `match` when
 both keep everything; `within tolerance` when ours keeps everything and
 is no worse than Blender on every count (e.g. Blender re-encodes images);
 `differs` when ours keeps less.
+
+## Hair score (`bench-hair-look/`): measured against Blender on the same grooms
+
+The primary hair benchmark is numeric. A blind council of judges (`bench-hair-look/sheets.py`, `judge_brief.md`) is an optional second opinion only. Every hair track (strands and grooming, cards, look) is measured by the same two parts. Both use the same input on both sides and Blender 5.0.1 as a black box (public Python API, bundled node groups through their sockets, Cycles renders).
+
+**Inputs.** `meshforge hair-look` builds five seeded test grooms on our own synthetic head with clothed shoulders: `short`, `long` (straight), `curly`, `ponytail`, and `fur` (70k strands on a four-legged creature built from primitives). No external data, no hlab data. Each groom is written as `groom.bin` (`MFH1`: offsets, positions, per-point radius, per-strand absorption), plus OBJ meshes and `scene.json` (camera, lights, world, fibre material).
+
+### A. Geometry (`geom.sh`, `hair_metrics.py geom`)
+
+Each case in `bench-hair-look/geom_cases.json` sends the **same input curves** (a hair-look groom) through `meshforge hair-ops` (`meshforge::strands::groom`) and through Blender's bundled Trim / Smooth / Straighten / Frizz / Curl / Clump Hair Curves groups (`blender_hair_ops.py`: Object Info of the loaded curves, then the chain; evaluated and every point read; first and warm timings). Both results are written as `MFHC`. Metrics, ours against Blender's, distances normalised by the bounding-box diagonal of both results:
+
+| metric | definition | pass |
+|---|---|---|
+| chamfer | mean of the two nearest-point distances (20k points sampled per side, seed 0) | <= 0.005 |
+| Hausdorff p95 | larger of the two 95th percentiles of nearest-point distance (the max is reported too) | <= 0.02 |
+| tangent agreement | angle between the tangents of nearest-point pairs (0-90 deg): mean and p95 | mean <= 10 deg |
+| length distribution | KS statistic and Wasserstein-1 (relative to Blender's mean length) of strand lengths | KS <= 0.10 |
+| curvature distribution | KS and W1 of per-point discrete curvature (turning angle / mean segment length) | KS <= 0.15 |
+| clump spread | per strand, distance of its 75 % arc-length point from the mean of its 8 root-nearest neighbours' points, over their mean root spacing (both sides reported) | reported |
+| root-density evenness | coefficient of variation of root counts per cell (cell = diagonal / 40), both sides | reported |
+| voxel IoU | IoU of the occupied voxels (diagonal / 100) of points and segment midpoints | >= 0.85 |
+
+When both results have the same topology (same strand and point counts), the corresponding points are also compared directly (`paired`: mean, p95 and max distance, tangent angle mean and p95); for deterministic steps the chamfer and tangent pass use these paired values. Cases marked `"compare": "distribution"` (seeded steps) are passed on chamfer, the distributions and voxel IoU only. The length pass also accepts a relative W1 under 1 %, because KS alone fails equal-length grooms that differ only by rounding (trim).
+
+**Seed floor (geometry).** For seeded cases (`"compare": "distribution"`: frizz, curl, clump) `geom.sh` also runs Blender a second time with the seed plus one and compares that against Blender's first result (`FLOOR` line, `<case>.floor.json`): the score a seeded comparison can reach at best. A seeded case whose own pass count is at or above its floor's matches Blender as closely as Blender matches itself. Both sides share the guide maps (`hair-ops` writes `<out>.guides.json`, `blender_hair_ops.py --guides` feeds them to the Clump / Curl groups' Guide Index).
+
+The run also reports how far Blender moved the curves from the input (same metrics, input against Blender), so a chamfer can be read against the size of the edit. Deterministic steps (trim, smooth, straighten) should agree point by point. Seeded steps (frizz, curl, clump) are judged on the distribution metrics: their random streams differ by design.
+
+### B. Images (`run.sh`, `hair_metrics.py images`)
+
+The same groom, camera (four turntable views, 512 x 512, 30 deg vertical FOV), three sun lights, world colour and fibre absorption are rendered by meshforge's CPU strand renderer and by Cycles (CPU, 128 samples, denoised, Principled Hair BSDF Chiang model in absorption-coefficient mode fed the same per-strand `sigma_a`, thick curves, Standard view transform). Each side also writes its hair coverage: meshforge's composited hair alpha (`mf_a<k>.png`) and a Cycles pass with the meshes as holdouts on a transparent film (`bl_a<k>.png`, 32 samples). Cycles renders every view a second time with another seed (`bl2_v<k>.png`): the **Blender floor**, which shows what Blender scores against itself (noise, denoiser). Metrics per view, means per groom; the hair mask is the union of both coverages above 0.1:
+
+| metric | definition | pass |
+|---|---|---|
+| FLIP | NVIDIA FLIP (LDR, default 67 px/deg; BSD-3 package `flip-evaluator` 1.7, installed at bench time, not vendored), mean over the hair mask | <= 0.12 |
+| SSIM | luminance SSIM (Gaussian window, sigma 1.5), mean over the hair mask | >= 0.80 |
+| PSNR | over the hair mask, sRGB values 0..1 | >= 26 dB |
+| coverage IoU | soft IoU (sum of min over sum of max) of the two coverages blurred with a 1.5 px Gaussian: density agreement, stable for strands thinner than a pixel (fur). The plain IoU of coverage > 0.5 and the unblurred soft IoU are reported too | >= 0.90 |
+| orientation error | structure-tensor orientation field of the luminance (gradient sigma 1, tensor sigma 2.5), absolute angle difference weighted by the smaller coherence where both coverages are above 0.5 | <= 12 deg |
+| colour | CIELAB dE76 between the mean hair colours | <= 6 |
+| speed | Blender seconds per view (128 spp + denoise) over meshforge seconds per view (render plus a share of the per-groom shadow maps), same VM, all threads | >= 5x |
+
+Thresholds are set between the Blender floor and a visible difference. They are checked against the floor in every run, so a threshold the floor itself fails would be wrong.
+
+Run: `WANT=<sha> bash bench-hair-look/run.sh` (images) and `bash bench-hair-look/geom.sh <dir>` (geometry) on one VM; then `python3 bench-hair-look/hair_metrics.py images <dir>/hair-look`. Needs numpy and Pillow (or Blender's Python), and optionally the FLIP package.
 
 ## Quality check (`bench-quality`, every case)
 
@@ -922,3 +1032,26 @@ Timed cases: `uv_project_body` (CC0 body, new) 4.03 ms vs 10.3 ms (**2.56x**, wa
 0 overlap on every meshforge row (Smart UV: 0.02% on the body). What changed: packing 784 charts with the skyline raster was about 80% of the body's time, so from 128 charts on, project mode packs the charts' bounding rectangles with a continuous skyline (`uv/boxpack.rs`; about 0.3 ms on the body, pack efficiency 36.3% to 32.4%, still above Smart UV's 24.4%). The rest of the pipeline lost allocations and passes: per-thread scratch instead of a mesh-sized buffer per rayon task, packer charts borrow their triangles, normalisation and flip checks in parallel, no buckets for small boundaries, one gather of triangle normals per chart direction. Chart count is unchanged: merging small charts (larger merge cones and size limits, a majority-vote smoothing of the face directions) took the body to 720 charts at best but lowered pack efficiency and did not save time, so it was left out. The other inputs have under 128 charts and keep the raster packer, with identical layouts.
 
 
+
+## Bake cases
+
+Input generator **terrain** `(n, size, amp, detail)`: the `grid` generator (n x n quads of side `size`, centred at the origin, same vertex order), with `z = amp * (sin(3x + 0.5) cos(2.5y) + 0.5 sin(7x) sin(6y + 1) + 0.25 cos(11x - 9y)) + detail * (sin(40x) sin(37y) + 0.5 sin(90x + 60y))` computed in f64. UVs are planar and identical on both sides: meshforge's `uv0` is `((x + s/2)/s, (s/2 - y)/s)` (glTF convention, v down), Blender's `UVMap` is `((x + s/2)/s, (y + s/2)/s)` (v up); both images are compared top row first. Smooth shading on both sides.
+
+| case | input | op | Blender API timed |
+|---|---|---|---|
+| `bake_ao_terrain_1k` | terrain n=256 (65,536 quads), size 2, amp 0.3 | AO bake, 1024², 64 samples, distance 0.5, margin 16 (extend), seed 0 | `bpy.ops.object.bake(type='AO', target='IMAGE_TEXTURES', margin_type='EXTEND')` |
+| `bake_ao_terrain_2k` | terrain n=512 (262,144 quads) | the same at 2048² | the same |
+| `bake_normal_terrain_1k` | low: terrain n=64 (4,096 quads); high (`op_params.high`, built untimed): terrain n=1024 with `detail` 0.02 (1M quads) | tangent-space normal map high to low, 1024², cage extrusion 0.05, max distance 0.1, 1 sample, margin 16 | `bpy.ops.object.bake(type='NORMAL', use_selected_to_active=True, cage_extrusion, max_ray_distance, normal_space='TANGENT', +X +Y +Z)` |
+| `bake_normal_terrain_1k_object` | the same | the same in object space | the same with `normal_space='OBJECT'` |
+| `bake_curvature_torus_1k` | torus_grid n=512, m=128, R=1, r=0.3 (65,536 quads) | mean curvature per vertex, signed, scale 0.25, 1024² | EMIT bake of the Geometry node's Pointiness (1 Cycles sample) |
+| `bake_thickness_torus_1k` | the same | thickness, 16 rays, distance 0.6, 1024² | EMIT bake of an Ambient Occlusion node (Inside, Only Local, 16 samples, distance 0.6; 1 Cycles sample) |
+
+Blender setup (untimed): Cycles, CPU device, `samples` = the case's samples, adaptive sampling and denoising off, `seed` fixed, render threads = `-t`, `world.light_settings.distance` = the AO distance, a float Non-Color image (the active Image Texture node of the object's material) as target. The timed call is the bake operator alone (image pixels stay in memory; no file save on either side). The first call of each case (Cycles kernel load and scene sync) is reported as `extra.cold_ms`; the board times the warm calls. meshforge: `meshforge::bake::bake_ao` on `BakeSurface::from_mesh(uv0, smooth normals)`, timed from the surface build through BVH build, raster, rays and margin.
+
+Quality (`bench-quality`): PSNR and SSIM (11 x 11 Gaussian window) inside our UV coverage mask shrunk by one texel (margin texels and UV borders excluded), of each side against **Blender's converged bake** (`bake_ao_terrain_1k_ref`: 4096 samples, seed 1, from `cases-bake.json`), and ours against Blender at the same sample count. A row is "within tolerance" when our PSNR against that reference is no lower than Blender's (`tol_psnr_db`, 0 dB). The two samplers differ (texel-centre rays with a per-texel scrambled Sobol sequence here; Cycles' own sampler there), so equal sample counts are not equal work: `cases-bake.json` runs both sides at 4 to 256 samples, and **time at matched quality** is the time of the cheapest sample count of each side that reaches a given PSNR against Blender's reference. The reference of our own sampler (`meshforge.f32` of the same case) is reported next to it ("refs agree") as the bias floor: the PSNR a perfect estimator of our definition would reach against Cycles' definition. Run the sweep with `BENCH_CASES=bench-blender/cases-bake.json KEEP_MESHES=1 bench-blender/run_farm.sh ...`.
+
+Normal bakes: both sides bake the low terrain (smooth shading, planar UVs as above) from the high terrain, casting from the cage (the low surface pushed out by `extrusion` along its normal) inward. meshforge times the low surface build, its MikkTSpace tangents, the BVH over the high mesh (2M triangles) and the bake; Blender times the bake operator (it builds its own BVH and tangents inside it). Quality: the angle between the two decoded normal maps inside our UV coverage (shrunk by one texel), mean and p95, "within tolerance" at mean <= 1° and p95 <= 3° (`tol_mean_deg`, `tol_p95_deg`); the object-space row also measures both against the analytic normal of the continuous high terrain under each texel and passes when ours is no farther from it than Blender's. Small differences are expected where the two triangulate the low quads along different diagonals (the interpolated normal, and so the ray, differs inside a quad).
+
+Input generator **torus_grid** `(n, m, major_radius, minor_radius)`: an (n+1) x (m+1) vertex grid wrapped onto a torus around z with the seams left open (duplicate vertices), vertex `j(n+1) + i` at `u = 2πi/n` around z and `v = 2πj/m` around the tube (`v = 0` on the outer equator), quads `[v, v+1, v+1+w, v+w]`. UVs are the grid indices: meshforge `(i/n, 1 − j/m)`, Blender `(i/n, j/m)`.
+
+Curvature and thickness: Blender has neither bake type. Its closest are Pointiness (a per-vertex curvature approximation, not linear in curvature) and the AO node with Inside (the fraction of inward rays blocked within the distance, where our thickness is the mean capped distance), each baked as EMIT. So the curvature row is judged by the Pearson correlation of each side's map with the torus's analytic mean curvature `H = (R + 2r cos v) / (2r (R + r cos v))` ("within tolerance" when ours correlates at least as well), and the thickness row reports the correlation of the two maps without a verdict. Because Blender has no thickness bake, `bake_thickness_torus_1k` is marked `"board": "no_blender_equivalent"`: the board prints its timing in brackets as "no Blender equivalent" and leaves it out of the geometric-mean speed-up and the 2x tally (it is reported separately, like the repeated-edits rows).

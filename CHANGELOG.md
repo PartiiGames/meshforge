@@ -13,8 +13,43 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- Texture groom maps for hair: an image painted in the surface's UV layout (PNG from `load_image`, read through `uv0`..`uv7`, a channel or the luma, optionally inverted) sampled at each strand root. `hair_generate` / `hair_interpolate` take `density_texture` (each root kept with probability = value, seeded per root, before `min_distance`) and `hair_generate` `length_texture` (scales lengths); every grooming op and `hair_stroke` take `texture` as a per-strand strength (`add` and `density` grow new strands by it). `hair_comb` takes `direction_texture`: a flow map (red along +u, green up the image, 0.5 = none) turned onto the surface with each root triangle's UV axes. Deterministic for any thread count. `load_image` refuses a PNG whose first chunk is not IHDR. Library: `io::png::decode` / `decode_with_limit` (PNG decoder: every colour type, 1-16 bits, interlaced refused; IHDR must be the first and only header and the texel limit is checked against it before inflating; sizes in 64-bit, so wasm32 refuses instead of wrapping; compressed data capped by what the image needs; zlib inflate by miniz_oxide behind the new default feature `png`), `io::image::Raster` (bilinear repeat sampling; channels by role: grey answers r, g, b; a missing alpha reads 1), `strands::RootTexture` (values and flow directions at roots), `DistributeOptions::density_texture`, `GenerateOptions::length_texture`, `brush::StrokeMask::texture` (new public fields: struct literals need them or `..Default::default()`).
+- Hair score (`bench-hair-look/`, method in `bench-blender/README.md`): numeric comparison of meshforge hair against Blender 5.0.1 on the same grooms. Geometry: the same input curves through `meshforge hair-ops` (hidden, experimental) and Blender's bundled hair node groups, compared by chamfer, Hausdorff p95, paired point distance, tangent agreement, length and curvature distributions (KS, W1), clump spread, root-density evenness and voxel IoU. Images: the same groom, camera and lights in the CPU strand renderer and in Cycles, compared by FLIP, SSIM, PSNR, coverage IoU, orientation-field error and mean colour, with Blender's own seed-to-seed floor and the speed per view.
+- CPU strand renderer closer to Cycles on the hair score (mean FLIP 0.127 -> 0.120 locally): hair shadow lookups start 0.5 mm towards the light instead of 2 mm (direct light now matches Cycles' direct-only renders within ~5 % on four of five grooms instead of 1.3-1.8x too bright), and the multiply scattered light uses a Poisson count of the fibres crossed, reaches the lit surface layer too, and keeps dark hair's saturated brown (it came out bluer and whiter than Cycles). Rows of tiles no longer wait for each other (one barrier per row of tiles left ~3/4 of a 16-core VM idle; views were 2-4x slower than at the hair-score merge).
+- `meshforge preview` keeps memory bounded on very large grooms: past 2M strand points over all hair objects it draws an evenly spread subset of the strands (every k-th, widened by sqrt(k)), the same subset every time (a session near the 2^26-point cap previewed with several GB per view before).
+- `meshforge preview` draws hair objects: their strands through the CPU strand renderer (melanin or colour and width per strand), in each tile's framing, hidden behind and shadowed by the meshes; a session of only hair objects renders too.
+- CPU strand renderer (`meshforge-cli` `render::strands`, used by the hidden `hair-look` command): camera-facing tapered ribbons, a physically based fibre model (Kajiya-Kay baseline; Marschner R/TT/TRT with d'Eon longitudinal and Chiang near-field azimuthal lobes, melanin absorption), deep opacity map shadows, ambient dome occlusion, approximate multiple scattering, per-sample fragment compositing with coverage and a tent filter. Multiple scattering by dual scattering (Zinke et al. 2008) with per-material precomputed fibre attenuations; tiled rendering with a per-tile shading cache for thin strands. Deterministic, parallel by tiles. Hair cards (`CardSet`: triangles, root-to-tip UVs, alpha texture) render with the same fibre model, blend with their coverage and cast deep-opacity shadows. Thin strands average the fibre over 12 offsets (4 aliased the azimuthal lobes into broad shading bands against Cycles), with M_p and the azimuth computed once per light; the ambient dome covers the whole sphere (12 directions), so hair and meshes are lit from below like Cycles' uniform world. One diffuse bounce off the meshes: each dome map keeps its first opaque surface's lit radiance, and hair or skin looking at a mesh in a dome direction receives that surface's light (from the antipodal map, attenuated by the hair in between) instead of none. Two dome-facing surface layers per texel, so a point behind the first surface (fur under a body, hair below the head) still sees the next one. Renders rows of tiles in parallel (peak memory: the sub-sample buffer plus the tiles in flight, at most about one more buffer); output identical for any thread count. Dome maps store only faces whose counter-clockwise normal faces the dome, so inverted or back-facing single-sided surfaces give no bounce light. `hair-look` checks `--ss` (1-4) and size x ss. Fibre functions credited to pbrt-v3 (BSD-2-Clause) in NOTICE.
+
 ### Changed (output)
 
+- **`meshforge ops OP` is short by default** (fewer agent tokens per
+  lookup): one op prints its summary, its signature (fields, types,
+  defaults), the defaults that depend on another field (create_primitive's
+  `radius`, `segments`, `rings` per `kind`; asset's `size` per kind;
+  defaults named in prose such as thread's `depth`, sweep's `up`, query's
+  `include`), the kinds a kind-specific field belongs to
+  (`seat_height?: number (chair)`), the selector keys when it takes one,
+  and an example, as
+  `{"signatures":[{"op","summary","sig","defaults"?,"example"}],"more":...}`.
+  `ops revolve` is about 0.75 KB (was 5.5 KB in full),
+  `ops create_primitive` about 1.1 KB (was 5.2 KB). `--long` gives the full
+  entry (the entry itself, as `ops OP` did before). Several ops still print
+  signatures (now with a `"more"` key), `--long` full entries
+  (`{"commands":[...]}`); `--sig` and `--all` are unchanged.
+- **Brief `query` boxes are rounded like the `objects` summary's** (5
+  significant digits of the box's extent, outwards; `center` and `size`
+  to the same decimals), so `f32` noise such as `0.8999998` or `4.049999`
+  no longer shows in a brief `query` payload (library, wasm and CLI
+  brief replies). Other query values keep 7 digits; full replies keep
+  every digit. A gap or overlap below a box's 5 digits (0.1 mm on a 2 m
+  part) does not show in it: use `check_contacts` or `--full`.
+- **CLI: a scene-wide `query` is not repeated in the `objects` summary**
+  (stdout of `meshforge apply` without `--full`): an object the call's
+  `query.scene` table shows drops from its summary entry every field the
+  row gives with the same value (`bbox`, `tris`, `shells`); an entry left
+  with only its name is dropped, and so is an empty `objects`. A
+  16-object fence batch ending with a scene query replied in about half
+  the bytes. The library and the wasm runtime replies are unchanged.
 - **CLI brief replies are leaner** (stdout of `meshforge apply` without
   `--full`): an empty `results` list is left out, and an object summary
   lists `boundary_loops` only when the object is open (absent = closed).
@@ -119,6 +154,192 @@ For game code written against rc.1, the short upgrade guide is
   of the Mesh Parameterization Benchmark with their artist seams
   (`param_set` input; fetched at bench time by
   `bench-blender/fetch_param_subset.py`, never committed).
+- **Hair strands** (`meshforge::strands`, always built, no dependencies):
+  curves rooted on any mesh, Blender hair-curves style. A flat,
+  documented data model (`Curves`: offsets, positions, roots on surface
+  triangles, guide index, per-strand `width` [root, tip], `melanin`,
+  `melanin_redness`, `color`). Root sampling by count or density, seeded,
+  masked by faces and per-vertex weights, stratified so density is even,
+  optional minimum spacing; `generate` (straight guides along the
+  surface normal, auto-smooth corner normals so a box's faces get
+  straight hair); `interpolate` (children blend their nearest guides with
+  modified Shepard weights, follow the surface normal, keep to their mesh
+  island; width and melanin blend too); metrics (root-density evenness,
+  child-to-guide deviation, lengths, root offset). Deterministic and
+  thread-count independent; no trigonometry, so native and wasm agree.
+- Commands `hair_generate` and `hair_interpolate`: hair objects (strands,
+  no faces) take part in undo, checkpoints, `query` (a `hair` summary),
+  scene tables (`strands`), `rename_object`, `delete_object` and
+  `export_glb`; mesh commands refuse them with a hint. Masks: `faces`,
+  `tag`, `selected`, `vertex_group` (a vertex float layer or a bone's skin
+  weights). Their own point budget (`budget_exceeded`, `limit_kind`
+  `hair_points` / `hair_points_total`).
+- glTF export of polylines (`io::gltf::LineSet`, `ExportOptions::lines`):
+  one `LINES` primitive per hair object with `_RADIUS`, and when set
+  `_MELANIN`, `_MELANIN_REDNESS` and `COLOR_0`; `extras.meshforge_curves`.
+- Fuzz target `strands`; `command_batch` checks hair objects too.
+- **Hair grooming** (`meshforge::strands::groom`, commands `hair_trim`,
+  `hair_smooth`, `hair_straighten`, `hair_clump`, `hair_frizz`,
+  `hair_curl`, `hair_comb`, `hair_set_attributes`): headless counterparts
+  of Blender's Trim / Smooth / Straighten / Clump / Frizz / Curl hair node
+  groups and its comb brush. Roots never move, point counts never change (except `hair_curl`, which subdivides),
+  `preserve_length` restores segment lengths; per-strand strength from a
+  face / tag / selection / vertex-group mask at the roots; clump onto
+  guides, another hair object or centres picked by `guide_distance`; comb
+  along a direction or a vertex vector field (flow map); per-strand width
+  taper and melanin / redness / colour with seeded variation. Seeded and
+  thread-count independent; curl uses `libm`.
+- **Grooming matched to Blender's hair node groups** (measured on 5.0.1 as
+  a black box, from its manual's parameter meanings and test strands, not
+  its node trees): `shape` everywhere follows Blender's Shape (0 even, 0.5
+  linear from the root, 1 only at the tip, negative reversed; range
+  -1..=1, was -5..=5); `straighten` pulls toward the root then restores
+  lengths, as Blender (new `mode: line` keeps the old root-to-tip line);
+  `frizz` offsets have Blender's measured size and point-to-point
+  correlation, cumulative offsets scaled by the profile at each point;
+  `curl` subdivides (`subdivision`, default 1), coils each strand around
+  its own or its guide's line (`guide_distance`), sampled at the strand's
+  arc length, Blender's frequency (3 x frequency turns per unit length),
+  start ramp and per-strand phase (`random_offset`; replaces
+  `random_phase` and `preserve_length`); `clump` samples the centre at the
+  same arc fraction; guide maps keep guides at least `guide_distance`
+  apart (`groom::guide_map`). Clump and frizz read their profile from a
+  table and reuse per-worker buffers.
+- Fuzz fix: root spacing grids no longer overflow on huge cell indices.
+- Strand ops (generate, interpolate, grooming, curl) return an error instead
+  of non-finite coordinates when inputs near the float range overflow
+  (fuzz, strands target).
+- **Drawing hair on a surface** (`meshforge::strands::brush`, command
+  `hair_stroke`): the agent-friendly counterpart of Blender's curves
+  sculpt brushes. A stroke is a polyline of surface points (`points`, or
+  `surface_points` as face + corner weights) with a radius, a falloff and a
+  strength; brushes `comb`, `grow_shrink`, `cut`, `pinch`, `puff`,
+  `smooth`, `delete`, `add` (new strands shaped from their neighbours) and
+  `density` (thin, then fill toward a target density). One undo step,
+  deterministic; adding strands is checked against the hair point budget.
+- More hair brushes (`hair_stroke`): `snake_hook` (points near the moving
+  brush follow it along the path, lengths kept, roots fixed), `slide`
+  (roots slide along the surface by the stroke's displacement and snap
+  to it; strands keep their shape and turn with the normal) and `select`
+  (selection paint: paints a surface vertex group, `paint_group` toward
+  `value`, one undo step on the surface). Every brush but `select` takes
+  the mask fields `faces`, `tag`, `selected` and `vertex_group`, so a
+  painted selection limits later strokes as in Blender (`add` and
+  `density` grow new strands only inside the mask). Library:
+  `brush::stroke_masked` + `StrokeMask`, `brush::paint_vertex_weights`,
+  `Brush::{SnakeHook, Slide}`. Fuzz target `strands` covers them.
+- Painted maps: `hair_generate` `length_group` (a vertex group scales
+  lengths: long fur on the back, short on the face); a mask on
+  `hair_set_attributes` now blends (a strand of strength w moves w of the
+  way), so a vertex group is a painted width or melanin map. New schema
+  types `number[]` and `surface_point[]` (JSON Schema, GBNF, d.ts).
+
+- `hair_cards` (always built): hair cards from strands.
+  `cards_from_strands` / `cards_from_curves` cluster any strand set (top-down
+  2-means tree; levels of detail are cuts of one tree, so coarse cards cover
+  exactly the strands of the fine cards they replace) into card strips that
+  follow each clump's centreline and spread, with rows where the clump bends,
+  atlas UVs (cells by width-to-length class, root at the cell top), outward
+  normals and glTF tangents (strand direction = bitangent, for anisotropic
+  hair shading). Default: three levels (`strands / 25` cards capped at 2000,
+  then a third and a ninth). `hair_cards::silhouette::compare` reports the
+  silhouette IoU and coverage of cards against the strands.
+- `hair_cards::fur`: fur on any mesh as shells (layers pushed out along
+  smooth normals with gravity droop, one tiling fur texture whose alpha is
+  hair height, per-layer alpha cutoffs) and fins (one quad per edge, or
+  only edges sharper than an angle, with a side-view hair texture);
+  `shell_texture` / `fin_texture` make the textures.
+  `silhouette::compare_layers` measures any set of alpha-tested layers
+  against strands (shells + fins on a ball vs 20,000 strands of the same
+  length: IoU 0.94 at 256 px, test `fur_shells_and_fins`).
+- `hair_cards` speed: one pass per split (hyperplane assignment with the
+  halves' error from running sums), split direction from 2-means on at
+  most 256 members seeded by the farthest pair, 6 feature samples, the tree
+  grown on a stride of big strand sets with the rest sent down its planes,
+  all levels' strips in one parallel pass and fewer samples on coarse
+  levels (single-thread instructions per 50k-strand call 1.8 G -> 0.9 G).
+  Then: one prepare pass over the strands (points checked, length and
+  features together; no table of cumulative lengths), fixed-width feature
+  rows, the tree's planes in one flat table walked 8 strands at a time,
+  dot products and distances in six partial sums (f32 distances to rank
+  members), strands reordered by leaf so every card of every level is one
+  contiguous range, per-thread scratch buffers, and quantiles without
+  selection. Coarse levels take their shape from 48 strands (was 32);
+  silhouette IoU 0.941 / 0.910 / 0.890 (was 0.941 / 0.907 / 0.888).
+- Command `hair_cards`: game hair cards from a hair object, one mesh
+  object per level of detail (`<name>_lod0` finest) with `uv0`, normals and
+  tangents; result `hair_cards` (objects, cards and triangles per level).
+  Face budget predicted from the arguments (sum over levels). Schema, docs,
+  d.ts, tests and a `hair_cards` fuzz target (library: arbitrary strand
+  sets and options, level nesting, determinism, bake and silhouette).
+- `hair_cards::bake`: card textures baked from the strands into the
+  atlas (each cell from up to 6 of its cards, through each card's own
+  frame): alpha coverage, depth above the card, root-tip gradient, per-strand
+  id, flow (strand direction in UV space) and base colour with per-strand
+  variation (sRGB, colour bled into empty texels); packed as base colour +
+  alpha, data (depth, root-tip, id, alpha) and flow maps.
+  `silhouette::compare_textured` applies the alpha at a cutoff. Cards now
+  keep their width towards the tip (taper limit, and strand tips that end
+  near a row count towards its width).
+- `hair_cards` `bake`: card textures baked from the strands into three
+  session images (`<name>_color` base colour + alpha, `<name>_flow` strand
+  flow, `<name>_data` depth / root-tip / id / alpha) and one material on
+  every level (colour map, `alpha_mode` mask at `alpha_cutoff` 0.3, double
+  sided, the flow as its anisotropy map), so exported cards carry their
+  textures. Keys `size`, `color_variation`, `seed`, `alpha_cutoff`.
+- Tangents (`attr::TANGENT`) follow edits: removed wherever stored normals
+  are dropped and by mirror, turned (with the bitangent sign flipped on a
+  mirror) by the transform modifier and with array copies; glTF export
+  leaves out a tangent layer that is not all unit vectors with w = +-1.
+  Hair cards use the glTF / MikkTSpace bitangent sign (toward decreasing v).
+  The baked flow map measures directions in the card's own width and length
+  and is encoded along tangent / bitangent; bakes run only the cells cards
+  use, and a grid finer than 16 pixels per cell is refused.
+- `KHR_materials_anisotropy` in glTF export and import
+  (`io::gltf::Material::{anisotropy_texture, anisotropy_strength,
+  anisotropy_rotation}`), and `set_material` `anisotropy_texture`,
+  `anisotropy_strength`, `anisotropy_rotation` (`clear_textures`
+  `anisotropy`).
+- `io::png_encode::encode`: 8-bit grey / RGB / RGBA PNG; deflate-compressed
+  with the `png` feature (miniz_oxide, now on by default; one feature shared
+  with the PNG decoder `io::png`), stored blocks without it.
+- glTF export writes `TANGENT` from a `tangent` (`Vec4`) layer when the mesh
+  also has normals and UVs (`attr::TANGENT`).
+- Benchmark row `hair_cards_50k` (strands to cards vs Blender's ribbon per
+  strand; input `strands_ball`, bench-blender/README.md "Hair").
+- **Curvature and thickness bakes** (`bake_curvature`, `bake_thickness`;
+  `bake::vertex_mean_curvature`, `bake_vertex_curvature`,
+  `bake_thickness`): mean curvature per vertex (cotangent Laplacian, mixed
+  Voronoi areas) baked signed (0.5 flat, like Blender's Pointiness),
+  convexity or cavity, automatic or given scale; thickness from
+  cosine-weighted rays into the surface (mean capped distance). Bench rows
+  `bake_curvature_torus_1k` (judged by correlation with the torus's
+  analytic mean curvature, against Blender's Pointiness EMIT bake) and
+  `bake_thickness_torus_1k` (against an AO-inside EMIT bake, reported).
+- **Normal and height bake, high to low** (`bake_normal` command,
+  `bake::bake_normal`): normals of detailed source objects onto an object's
+  UV set, tangent space (MikkTSpace as glTF and Blender read it, green up;
+  the per-texel frame is inverted exactly) or object space, cage
+  `extrusion` and `max_distance` like Blender's selected-to-active bake,
+  optional footprint samples, misses counted (they keep the object's own
+  normal), optional 16-bit height map. New dependency `bevy_mikktspace`
+  (Zlib AND (MIT OR Apache-2.0), no dependencies) behind `bake`. Bench rows
+  `bake_normal_terrain_1k` (tangent) and `_object` against Cycles' NORMAL
+  bake (selected to active), judged by the angle to Blender's normals and,
+  in object space, to the analytic surface normal.
+- **Ambient-occlusion bake** (`bake_ao` command, `meshforge::bake`, cargo
+  feature `bake`, in the defaults and the full wasm): ray-traced AO into an
+  object's UV set (cosine-weighted rays on the crate BVH, a scrambled Sobol
+  sequence per texel, distance-limited, other objects occlude by default),
+  "extend" edge padding, stored as a session PNG (8 or 16 bit) for a
+  material's `occlusion_texture` and embedded by `export_glb`. The same seed
+  gives the same bytes on every machine and thread count; with `rayon`,
+  bands of rows bake in parallel. Working memory (2 GB native, 512 MB on
+  32-bit wasm) and the worst-case PNG size are checked before baking. Also
+  a dependency-free PNG encoder and masked PSNR/SSIM (`bake::metrics`). Bench rows `bake_ao_terrain_1k` /
+  `_2k` against Cycles' AO bake, and `bench-blender/cases-bake.json` (sample
+  sweep + converged references) for time at matched PSNR.
+
 - **PBR texture maps and vertex colours.** `set_material` takes
   `base_color_texture`, `metallic_roughness_texture`, `normal_texture`,
   `occlusion_texture` and `emissive_texture` (`{image, uv, offset, scale,
@@ -139,6 +360,29 @@ For game code written against rc.1, the short upgrade guide is
   `io::gltf::{Image, TextureRef, Sampler, TextureTransform, AlphaMode,
   MaterialSet, read_material_set}`, `ExportOptions::images`, new
   `Material` fields, `io::image::sniff`, `ops::paint_vertex_colors`.
+- **`asset` kinds `tree` and `rock`, seeded:** a low-poly tree (`shape`
+  round: a trunk, branches and `crowns` leaf clusters; `cone`: a pine of
+  `crowns` stacked cones) and a rock or rock pile (`pieces`), varied by
+  `seed` (the same seed always builds the same mesh on a given platform,
+  filling the same size with the same parts). Materials `bark`, `leaves`, `stone`.
+- **`asset` kinds: `stool`, `fence`, `lamp_post`, `staircase`, `bridge`,
+  `potion_bottle`, `sword`, `axe`, `shield`** (14 kinds in all), with the
+  same rules as the first five (fills `size`, stands on y = 0, separate
+  closed parts with no shared vertices, metre UVs, materials reused by
+  name, a tag per part, deterministic, budget-checked). New fields:
+  `panels`, `pickets` (fence), `fill` (potion bottle), `double` (axe),
+  `legs`, `rungs` (stool), `steps` (staircase), `rails` (staircase,
+  bridge), `arch` (bridge); `shape` takes `heater` (shield) besides `rect`
+  and `round` (table, stool, shield). New materials: `lamp_light` and
+  `potion` (emissive), `bottle_glass` (alpha 0.35), `cork`, `leather`.
+  A brief reply keeps each `asset` line with its `new_tags` (the part
+  tags the next edit selects by).
+  Kernel: `AssetKind`'s new variants, `AssetShape` (replaces the
+  unreleased `TableShape`), `AssetMaterial::emissive`.
+- **Scene `query` reports `tags`:** `{"op":"query","objects":"*","include":["counts","tags"]}`
+  gives every object's face tags and their face counts in its row (the
+  same map as the one-object `tags`), so one call checks the parts of
+  every asset in a scene.
 - **`asset` command:** a whole game prop in one call, from a few validated
   parameters with defaults: `chair` (seat height, backrest, arms),
   `table` (rect / round, apron), `barrel` (hoops, bulge), `crate`
@@ -217,6 +461,33 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Fixed
 
+- Boolean: a union whose operands meet through a loop narrower than the
+  clean-up tolerance (a corner of one solid barely piercing the other, so
+  the intersection curve is a needle) no longer keeps a zero-length edge.
+  Collapsing the loop's last short edge would pinch it, so the clean-up
+  now cuts the neck: the two sides close up separately and the result is
+  two closed shells that touch. Found by the `random_transforms` property
+  test; other inputs give the same output as before.
+- Boolean clean-up after a neck cut: the short edges still left are tried
+  again as ordinary collapses (a cut can make them legal, including edges
+  whose faces moved to the cut's vertex copy), and a neck is only cut while
+  its edge is still within the tolerance. Lattice-snapped cases that keep a
+  zero-length edge or zero-area face drop from about 45 to about 16 in
+  20000.
+
+- Hair (review fixes): `hair_curl` is checked against the hair point
+  budgets before any work (it subdivides, so it counts its object's points
+  after the curl against the 32 Mi per object and the 64 Mi session total)
+  and refuses a `subdivision` that would give a strand more than 1024
+  points (`invalid_argument`, field `subdivision`). Hair budget errors say
+  "strand points", not faces. Frizz's per-point random key no longer
+  overlaps between strands with many points (frizz output changes for the
+  same seed). Thinning by a tiny `min_distance` (generate) or a huge
+  `density` (density brush) no longer goes quadratic: spacings under 1e-6
+  of the roots' extent skip thinning. `hair_trim` respaces each strand in
+  linear time. Mesh commands also refuse a hair object passed as
+  `against`, `on` or a nested object name. Adding strands to a set with
+  mixed point counts is budgeted with its longest strand.
 - `decimate`: a polygon whose triangulation put a third triangle on an edge
   (a diagonal that is already an edge of the mesh, e.g. a polygon with two
   corners at the same position) made the rebuild cut the mesh there, before
