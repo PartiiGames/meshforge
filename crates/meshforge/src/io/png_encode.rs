@@ -1,5 +1,6 @@
-//! PNG encoding (8-bit greyscale, RGB or RGBA), written from the PNG
-//! specification (W3C / ISO 15948). With the `png` feature the image data
+//! PNG encoding (greyscale, RGB or RGBA at 8 or 16 bits per channel),
+//! written from the PNG specification (W3C / ISO 15948). The one encoder
+//! of the crate: baked hair-card textures and `bake` maps both use it. With the `png` feature the image data
 //! is deflate-compressed by `miniz_oxide`; without it, it is stored in
 //! uncompressed deflate blocks (valid PNG, larger files). Each row uses
 //! filter type 1 (Sub) with `png`, 0 (None) without.
@@ -102,18 +103,41 @@ fn zlib(raw: &[u8]) -> Vec<u8> {
     miniz_oxide::deflate::compress_to_vec_zlib(raw, 6)
 }
 
-/// Encodes `data` (`width * height` pixels, rows top to bottom) as PNG.
+/// Largest IDAT chunk written (the PNG limit is 2^31 - 1 bytes).
+const IDAT_MAX: usize = 1 << 30;
+
+/// Encodes `data` (`width * height` pixels, rows top to bottom, one byte
+/// per channel) as an 8-bit PNG.
 pub fn encode(width: u32, height: u32, color: PngColor, data: &[u8]) -> Result<Vec<u8>, PngEncodeError> {
+    encode_depth(width, height, color, 8, data)
+}
+
+/// Encodes `data` (`width * height` pixels, rows top to bottom) as a PNG
+/// of `depth` 8 or 16 bits per channel; at 16 bits each sample is two
+/// big-endian bytes (PNG's own order).
+pub fn encode_depth(
+    width: u32,
+    height: u32,
+    color: PngColor,
+    depth: u8,
+    data: &[u8],
+) -> Result<Vec<u8>, PngEncodeError> {
     if width == 0 || height == 0 || width > 1 << 16 || height > 1 << 16 {
         return Err(PngEncodeError(format!(
             "size {width}x{height} out of range 1..=65536"
         )));
     }
-    let ch = color.channels();
-    let row = width as usize * ch;
-    if data.len() != row * height as usize {
+    if !matches!(depth, 8 | 16) {
+        return Err(PngEncodeError(format!("bit depth {depth} is not 8 or 16")));
+    }
+    // Bytes per pixel (the Sub filter's distance) and per row.
+    let bpp = color.channels() * depth as usize / 8;
+    let row = (width as usize)
+        .checked_mul(bpp)
+        .ok_or_else(|| PngEncodeError("row too large".into()))?;
+    if Some(data.len()) != row.checked_mul(height as usize) {
         return Err(PngEncodeError(format!(
-            "{} bytes for {width}x{height}x{ch}",
+            "{} bytes for {width}x{height}x{bpp}",
             data.len()
         )));
     }
@@ -121,22 +145,35 @@ pub fn encode(width: u32, height: u32, color: PngColor, data: &[u8]) -> Result<V
     for r in data.chunks(row) {
         if cfg!(feature = "png") {
             raw.push(1);
-            raw.extend_from_slice(&r[..ch]);
-            raw.extend((ch..row).map(|i| r[i].wrapping_sub(r[i - ch])));
+            raw.extend_from_slice(&r[..bpp]);
+            raw.extend((bpp..row).map(|i| r[i].wrapping_sub(r[i - bpp])));
         } else {
             raw.push(0);
             raw.extend_from_slice(r);
         }
     }
-    let mut out = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    let z = zlib(&raw);
+    drop(raw);
+    let mut out = Vec::with_capacity(z.len() + 64);
+    out.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
     let mut ihdr = Vec::with_capacity(13);
     ihdr.extend_from_slice(&width.to_be_bytes());
     ihdr.extend_from_slice(&height.to_be_bytes());
-    ihdr.extend_from_slice(&[8, color.code(), 0, 0, 0]);
+    ihdr.extend_from_slice(&[depth, color.code(), 0, 0, 0]);
     chunk(&mut out, b"IHDR", &ihdr);
-    chunk(&mut out, b"IDAT", &zlib(&raw));
+    for part in z.chunks(IDAT_MAX) {
+        chunk(&mut out, b"IDAT", part);
+    }
     chunk(&mut out, b"IEND", &[]);
     Ok(out)
+}
+
+/// Upper bound on [`encode_depth`]'s output size in bytes for an image of
+/// `channels` (1, 3 or 4) at `depth` bits: filtered rows plus deflate's
+/// worst case (stored blocks, 5 bytes per 64 KiB), zlib and chunk headers.
+pub fn worst_case_bytes(width: u32, height: u32, channels: usize, depth: u8) -> u64 {
+    let raw = (width as u64 * channels as u64 * (depth as u64 / 8) + 1) * height as u64;
+    raw + raw / 8 + 1024 + 12 * (raw / IDAT_MAX as u64 + 1)
 }
 
 #[cfg(test)]
@@ -155,6 +192,12 @@ mod tests {
         assert_eq!(&png[png.len() - 8..png.len() - 4], b"IEND");
         assert!(encode(3, 2, PngColor::Rgb, &px).is_err());
         assert!(encode(0, 2, PngColor::Gray, &[]).is_err());
+        assert!(encode_depth(3, 2, PngColor::Gray, 12, &px[..6]).is_err());
+        // 16 bits: two bytes per sample; IHDR says 16.
+        let png = encode_depth(3, 2, PngColor::Rgba, 16, &[7u8; 48]).unwrap();
+        assert_eq!(png[24], 16);
+        assert!(encode_depth(3, 2, PngColor::Rgba, 16, &px).is_err());
+        assert!(png.len() as u64 <= worst_case_bytes(3, 2, 4, 16));
     }
 
     #[cfg(not(feature = "png"))]

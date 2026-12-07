@@ -306,3 +306,40 @@ fn tangents_follow_edits() {
         assert!(d < 0.05, "after transform n.t {d}");
     }
 }
+
+#[test]
+fn merge_modifier_drops_welded_tangents() {
+    let mut s = furry();
+    ok(&mut s, json!({"op":"hair_cards","object":"hair","cards":[60,20]}));
+    let export = |s: &mut Session, o: &str| {
+        let r = ok(s, json!({"op":"export_glb","objects":[o]}));
+        crate::io::base64::decode(r["glb_base64"].as_str().unwrap()).unwrap()
+    };
+    // A merge that welds nothing keeps the tangents.
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"hair_cards_lod1","modifier":{"type":"merge","distance":1e-7}}),
+    );
+    assert!(worst_tangent_dot(&export(&mut s, "hair_cards_lod1")).is_some(), "no weld keeps TANGENT");
+    // One that welds drops them (corner frames of the old topology).
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"hair_cards_lod0","modifier":{"type":"merge","distance":0.5}}),
+    );
+    assert_eq!(worst_tangent_dot(&export(&mut s, "hair_cards_lod0")), None);
+}
+
+#[test]
+fn exported_tangents_are_orthogonal_to_exported_normals() {
+    let mut s = furry();
+    ok(&mut s, json!({"op":"hair_cards","object":"hair","cards":[60,20]}));
+    for normals in ["auto", "flat", "smooth", "keep"] {
+        let r = ok(
+            &mut s,
+            json!({"op":"export_glb","objects":["hair_cards_lod0"],"normals":normals}),
+        );
+        let glb = crate::io::base64::decode(r["glb_base64"].as_str().unwrap()).unwrap();
+        let d = worst_tangent_dot(&glb).unwrap_or_else(|| panic!("normals {normals}: no TANGENT"));
+        assert!(d < 1e-4, "normals {normals}: n.t {d}");
+    }
+}

@@ -57,8 +57,8 @@ hair = ["dep:serde_json"]
 ttf = ["dep:ttf-parser"]
 ## PNG textures: zlib for `io::png` decoding (texture maps that drive
 ## geometry: hair groom maps) and deflate compression for `io::png_encode`
-## (baked hair-card textures; without the feature the encoder writes stored,
-## uncompressed blocks). Pulls in miniz_oxide (MIT OR Zlib OR Apache-2.0).
+## (baked hair-card textures and `bake` maps; without the feature the encoder
+## writes stored, uncompressed blocks). Pulls in miniz_oxide (MIT OR Zlib OR Apache-2.0).
 png = ["dep:miniz_oxide"]
 ## Texture baking (`bake`) into a UV layout: ambient occlusion, normal and
 ## height maps from a detailed source (MikkTSpace tangent or object space),

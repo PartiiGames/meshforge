@@ -138,6 +138,8 @@ declare module "meshforge" {
     hair?: { kind: "guides" | "children"; strands: number; points: number; points_per_strand?: number; surface?: string; guides?: string; length: [number, number, number]; radius: [number, number]; colored: boolean };
     /** hair_cards: the level objects (finest first) with cards and triangles per level; with bake, the material and the baked images. */
     hair_cards?: { strands: number; skipped: number; objects: string[]; cards: number[]; triangles: number[]; atlas_grid: [number, number]; material?: string; images?: string[] };
+    /** hair_fur: the shells object (and the fins object), the layers' alpha cutoffs, triangles [shells, fins], the materials (one per layer, then the fins') and the two textures. */
+    hair_fur?: { objects: string[]; layers: number; cutoffs: number[]; triangles: [number, number]; materials: string[]; images: string[] };
     [key: string]: unknown;
   }
   export interface BBox { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }
@@ -2156,6 +2158,40 @@ declare module "meshforge" {
         alpha_cutoff?: number;
       };
   }
+  /** Fur on a mesh as shells and fins, the real-time technique for short dense hair (animals, plush, moss). Makes <name>: every shell layer (copies of the surface pushed out along smooth normals, drooping with gravity) in one mesh, layer k on its own material <name>_layer<k> that alpha-tests one tiling fur texture (alpha = hair height) at cutoff (k + 0.5) / layers, so hairs taper; and <name>_fins: one quad per edge standing along the normal with a side-view hair texture (double sided), so silhouettes read as fur. UVs: the mesh's uv0 times uv_scale, else a box projection. Images <name>_shell and <name>_fin. Returns hair_fur (objects, layers, cutoffs, triangles, materials, images).
+   *  @example {"layers":16,"length":0.03,"object":"ball","op":"hair_fur","texture":{"color":[0.4,0.28,0.16],"size":128}} */
+  export interface HairFurCommand {
+    op: "hair_fur";
+    /** The mesh to cover (its own faces; modifiers are not applied). */
+    object: string;
+    /** Name of the shells object; fins are <name>_fins. Default: <object>_fur (made unique). */
+    name?: string;
+    /** Shell layers. Default 16. Range >= 1, <= 64. */
+    layers?: number;
+    /** Fur length (> 0). Default 0.02. Range > 0, <= 1000000000. */
+    length?: number;
+    /** Droop at the tips along -Y, a fraction of the length. Default 0.3. Range >= 0, <= 1. */
+    gravity?: number;
+    /** Texture repeats per unit of uv0 (or per scene unit without UVs; > 0). Default 4. Range > 0, <= 1000000000. */
+    uv_scale?: number;
+    /** Make the fins object. Default true. */
+    fins?: boolean;
+    /** Fins only on edges whose faces meet at more than this angle (0: every edge). Default 0. Range >= 0, <= 180. */
+    fin_min_angle_deg?: number;
+    /** The generated fur textures. */
+    texture?: {
+        /** Shell texture side in pixels (the fin texture is size x size/2). Default 256. Range >= 16, <= 2048. */
+        size?: number;
+        /** Fraction of shell texels holding a hair. Default 0.5. Range >= 0, <= 1. */
+        density?: number;
+        /** Random shortening of hairs (0: all full length). Default 0.3. Range >= 0, <= 1. */
+        length_random?: number;
+        /** Linear RGB, each 0..=1. Default [0.35,0.25,0.15]. Range >= 0, <= 1. */
+        color?: Vec3;
+        /** Seed of the hair placement and variation. Default 0. */
+        seed?: number;
+      };
+  }
   /** Any command (the "op" field picks the variant). */
   export type Command =
     | CreatePrimitiveCommand
@@ -2237,7 +2273,8 @@ declare module "meshforge" {
     | HairCombCommand
     | HairSetAttributesCommand
     | HairStrokeCommand
-    | HairCardsCommand;
+    | HairCardsCommand
+    | HairFurCommand;
   /** Every op name. */
   export type OpName = Command['op'];
   /** Catmull-Clark subdivision. */

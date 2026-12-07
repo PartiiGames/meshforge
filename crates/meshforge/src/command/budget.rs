@@ -722,6 +722,17 @@ impl Session {
                     .field("cards"),
                 )
             }
+            // Fur: every layer is the triangulated surface, plus fins.
+            Command::HairFur {
+                object,
+                layers,
+                fins,
+                ..
+            } => Some(
+                Prediction::new_object(super::hair_fur_cmd::predict_faces(mesh(object)?, *layers, *fins))
+                    .field("layers")
+                    .hint("fewer layers, fins false, or a coarser mesh"),
+            ),
             // These never add faces.
             Command::UvUnwrap { object, .. } => {
                 // Writes UVs only: the face count does not change.
@@ -838,6 +849,7 @@ impl Session {
             | Command::HairGenerate { .. }
             | Command::HairInterpolate { .. }
             | Command::HairCards { .. }
+            | Command::HairFur { .. }
             | Command::CreateText { .. } => 0,
             Command::Join {
                 objects,

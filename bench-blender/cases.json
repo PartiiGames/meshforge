@@ -443,6 +443,42 @@
       "quality": { "metric": "cards: triangles per level and silhouette IoU/coverage of each level vs the strands (4 orthographic views, 512 px); Blender: one ribbon per strand (different output type, README Hair)" }
     },
     {
+      "name": "hair_cards_bake_50k",
+      "status": "active",
+      "board": "reference",
+      "phase": "parity",
+      "input": { "generator": "strands_ball", "params": { "strands": 50000, "points": 16, "clumps": 800 } },
+      "op": "hair_cards_bake",
+      "op_params": { "size": [1024, 512], "extrusion": 0.02, "max_ray_distance": 0.04, "tube_sides": 6,
+                     "radius_root": 0.00004, "radius_tip": 0.00001, "silhouette_res": 512 },
+      "max_repeat": 3,
+      "quality": { "metric": "the finest card level (input GLB from --write-inputs, both sides) textured with each side's coverage map: silhouette IoU/coverage vs the strands at alpha cutoffs 1/255 and 0.5; ours no worse than Blender's - 0.005 (README Hair)", "note": "reference row, no claim: Blender at 1x, one ray per texel centre (no anti-aliasing), so thin strands are mostly missed; Blender also bakes every card that shares an atlas cell into it in turn (each overwrites the last). Both bake rows are reference until a careful-user row lands" }
+    },
+    {
+      "name": "hair_cards_bake_50k_ss4",
+      "status": "active",
+      "board": "reference",
+      "phase": "parity",
+      "input": { "generator": "strands_ball", "params": { "strands": 50000, "points": 16, "clumps": 800 } },
+      "op": "hair_cards_bake",
+      "op_params": { "size": [1024, 512], "supersample": 4, "extrusion": 0.02, "max_ray_distance": 0.04, "tube_sides": 6,
+                     "radius_root": 0.00004, "radius_tip": 0.00001, "silhouette_res": 512 },
+      "max_repeat": 3,
+      "quality": { "metric": "as hair_cards_bake_50k, with Blender baking 4096 x 2048 (16 rays per output texel) box-averaged untimed to 1024 x 512: fractional coverage like ours (README Hair)", "note": "reference row, no claim: not a careful-user setup; every card that shares an atlas cell (about 125 per cell) is baked into it in turn, each overwriting the last (about 125x the rays needed, and it likely caps Blender's IoU). Both bake rows are reference until a careful-user row lands" }
+    },
+    {
+      "name": "hair_fur_ball",
+      "status": "active",
+      "board": "no_blender_equivalent",
+      "phase": "parity",
+      "input": { "generator": "uv_sphere", "params": { "segments": 64, "rings": 32, "radius": 0.1 } },
+      "op": "hair_fur",
+      "op_params": { "count": 20000, "length": 0.02, "length_random": 0.0, "points": 4, "seed": 1,
+                     "layers": 16, "gravity": 0.0, "uv_scale": 8.0, "texture_size": 256, "texture_density": 0.5,
+                     "strand_radius": 0.0001, "silhouette_res": 512 },
+      "quality": { "metric": "quality only: our shells + fins (alpha-tested, hair_fur's geometry and textures) vs the strands Blender's Generate Hair Curves grows with the same count and length: silhouette IoU/coverage, 4 ortho views (README Hair); Blender's timing is strand generation, a different output" }
+    },
+    {
       "name": "pbr_gltf_roundtrip",
       "status": "active",
       "phase": "parity-tex",

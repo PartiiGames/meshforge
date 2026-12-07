@@ -1862,6 +1862,156 @@ class HairRibbons:
         return c, extra
 
 
+def strand_tubes(pos, points, sides, r0, r1):
+    """Closed-ring tubes (`sides`-gon cross sections, radius r0 at the root
+    to r1 at the tip, no caps) around each polyline of `pos` ([n*points, 3]),
+    as (positions, face sizes, corners) for build_mesh. Cycles bakes only
+    from meshes, so strands are given to it as tubes."""
+    n = len(pos) // points
+    P = pos.reshape(n, points, 3).astype(np.float64)
+    t = np.zeros_like(P)
+    t[:, 1:-1] = P[:, 2:] - P[:, :-2]
+    t[:, 0] = P[:, 1] - P[:, 0]
+    t[:, -1] = P[:, -1] - P[:, -2]
+    t /= np.maximum(np.linalg.norm(t, axis=2, keepdims=True), 1e-30)
+    a = np.where(np.abs(t[:, :, :1]) < 0.9, np.array([1.0, 0.0, 0.0]), np.array([0.0, 1.0, 0.0]))
+    u = np.cross(t, a)
+    u /= np.maximum(np.linalg.norm(u, axis=2, keepdims=True), 1e-30)
+    v = np.cross(t, u)
+    f = np.arange(points, dtype=np.float64) / (points - 1)
+    r = (r0 + (r1 - r0) * f)[None, :, None, None]
+    ang = 2.0 * np.pi * np.arange(sides) / sides
+    ring = np.cos(ang)[None, None, :, None] * u[:, :, None, :] + np.sin(ang)[None, None, :, None] * v[:, :, None, :]
+    verts = (P[:, :, None, :] + r * ring).reshape(-1, 3)
+    # Quads between ring k and k+1 of each strand.
+    s_, k_, j_ = np.meshgrid(np.arange(n), np.arange(points - 1), np.arange(sides), indexing="ij")
+    base = (s_ * points + k_) * sides
+    j1 = (j_ + 1) % sides
+    quads = np.stack([base + j_, base + j1, base + sides + j1, base + sides + j_], axis=-1).reshape(-1, 4)
+    return verts.astype(np.float32), np.full(len(quads), 4, dtype=np.int32), quads.ravel().astype(np.int32)
+
+
+class HairCardsBake:
+    """hair_cards_bake: the strands baked onto hair cards. Blender's path is
+    a Cycles bake, selected to active: the strands (strands_ball, as closed
+    `tube_sides`-gon tubes with the strands' tapering radius: Cycles bakes
+    only from meshes) selected, our finest card level (the input GLB that
+    `meshforge-bench --write-inputs` writes, imported untimed) active, an
+    EMIT bake of white emission into one image texture (`size`, margin 0,
+    cage_extrusion `extrusion`, max_ray_distance `max_ray_distance`, one
+    sample). The red channel is the coverage map. Cycles bakes one ray per
+    texel centre (more samples change nothing), so the 1x map is 0 or 1 per
+    texel; `supersample` s bakes an s-times wider and taller image instead
+    and box-averages each s x s block (untimed) into fractional coverage
+    at `size`. Timed: the bake operator (scene sync, BVH build and the
+    bake)."""
+    impl = ("bpy.ops.object.bake(type='EMIT', use_selected_to_active=True) of strand tubes "
+            "onto the card mesh (imported GLB), Cycles CPU, one sample")
+    channels = 1
+
+    def __init__(self, base, case):
+        d = os.environ.get("MESHFORGE_BENCH_INPUTS")
+        if not d:
+            raise RuntimeError("MESHFORGE_BENCH_INPUTS is not set: run meshforge-bench --write-inputs DIR first")
+        path = os.path.join(d, case["name"] + ".glb")
+        if not os.path.exists(path):
+            raise RuntimeError("%s not found (meshforge-bench --write-inputs)" % path)
+        self.sha = sha256_file(path)
+        p = case["op_params"]
+        size = p.get("size", [1024, 512])
+        self.w, self.h = int(size[0]), int(size[1])
+        self.ss = max(1, int(p.get("supersample", 1)))
+        self.extrusion = float(p.get("extrusion", 0.02))
+        self.max_dist = float(p.get("max_ray_distance", 0.04))
+        sc = bpy.context.scene
+        sc.render.engine = "CYCLES"
+        sc.cycles.device = "CPU"
+        sc.cycles.samples = 1
+        sc.cycles.use_adaptive_sampling = False
+        sc.cycles.use_denoising = False
+        t = blender_argv_threads()
+        if t:
+            sc.render.threads_mode = "FIXED"
+            sc.render.threads = t
+        before = set(bpy.data.objects)
+        iprops = bpy.ops.import_scene.gltf.get_rna_type().properties.keys()
+        bpy.ops.import_scene.gltf(**{k: v for k, v in {"filepath": path}.items() if k in iprops})
+        cards = [o for o in bpy.data.objects if o not in before and o.type == "MESH"]
+        if len(cards) != 1:
+            raise RuntimeError("cards GLB import made %d mesh objects" % len(cards))
+        self.cards = cards[0]
+        me = self.cards.data
+        if not me.uv_layers:
+            raise RuntimeError("cards GLB has no UVs")
+        self.img = bpy.data.images.new("hair_bake", self.w * self.ss, self.h * self.ss, alpha=False,
+                                       float_buffer=True, is_data=True)
+        self.img.colorspace_settings.name = "Non-Color"
+        mat = bpy.data.materials.new("hair_bake")
+        mat.use_nodes = True
+        node = mat.node_tree.nodes.new("ShaderNodeTexImage")
+        node.image = self.img
+        mat.node_tree.nodes.active = node
+        me.materials.clear()
+        me.materials.append(mat)
+        ip = case["input"]["params"]
+        pts = max(2, int(ip["points"]))
+        pos = strands_ball(ip["strands"], ip["points"], ip["clumps"])
+        r0, r1 = float(p.get("radius_root", 0.00004)), float(p.get("radius_tip", 0.00001))
+        tv, ts, tc = strand_tubes(pos, pts, int(p.get("tube_sides", 6)), r0, r1)
+        tm = build_mesh("strand_tubes", tv, ts, tc)
+        em = bpy.data.materials.new("strand_emit")
+        em.use_nodes = True
+        nt = em.node_tree
+        out = next(x for x in nt.nodes if x.type == "OUTPUT_MATERIAL")
+        e = nt.nodes.new("ShaderNodeEmission")
+        e.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
+        e.inputs["Strength"].default_value = 1.0
+        nt.links.new(e.outputs["Emission"], out.inputs["Surface"])
+        tm.materials.append(em)
+        self.tubes = bpy.data.objects.new("strand_tubes", tm)
+        sc.collection.objects.link(self.tubes)
+        self.tube_faces = len(tm.polygons)
+        self.cold_ms = None
+
+    def prepare(self, i):
+        for o in bpy.context.scene.objects:
+            o.select_set(o is self.cards or o is self.tubes)
+        bpy.context.view_layer.objects.active = self.cards
+
+    def run(self):
+        t = time.perf_counter()
+        bpy.ops.object.bake(type="EMIT", target="IMAGE_TEXTURES", margin=0, use_clear=True,
+                            use_selected_to_active=True, cage_extrusion=self.extrusion,
+                            max_ray_distance=self.max_dist)
+        if self.cold_ms is None:
+            self.cold_ms = (time.perf_counter() - t) * 1000.0
+
+    def coverage(self):
+        s, w, h = self.ss, self.w, self.h
+        px = np.zeros(w * s * h * s * 4, dtype=np.float32)
+        self.img.pixels.foreach_get(px)
+        # Blender's row 0 is the bottom; flip to top-down rows (glTF v).
+        r = px.reshape(h * s, w * s, 4)[::-1, :, 0]
+        # Supersampled: the mean of each s x s block (untimed).
+        return r.reshape(h, s, w, s).mean(axis=(1, 3)).astype(np.float32)
+
+    def dump(self, path):
+        a = self.coverage()
+        with open(path[:-len(".mfbq")] + ".f32", "wb") as f:
+            f.write(np.array([self.w, self.h, 1], dtype="<u4").tobytes())
+            f.write(a.astype("<f4").tobytes())
+            f.write(np.zeros(self.w * self.h, dtype=np.uint8).tobytes())
+
+    def finish(self):
+        a = self.coverage()
+        return mesh_counts(self.cards.data), {
+            "cold_ms": self.cold_ms, "width": self.w, "height": self.h, "supersample": self.ss,
+            "baked_size": [self.w * self.ss, self.h * self.ss], "input_sha256": self.sha,
+            "tube_faces": self.tube_faces, "covered_texels": int((a > 0).sum()),
+            "mean_alpha": float(a.mean()),
+        }
+
+
 # Grooming steps -> (node group, input sockets). Blender's Generate Hair
 # Curves has no length randomness, so groom inputs are equal-length strands.
 def groom_step(tree, src, st):
@@ -2159,6 +2309,8 @@ OPS = {
     "hair_interpolate": {"default": HairInterpolate},
     "hair_groom": {"default": HairGroom},
     "hair_cards": {"default": HairRibbons},
+    "hair_cards_bake": {"default": HairCardsBake},
+    "hair_fur": {"default": HairGenerate},
     "gltf_roundtrip": {"default": GltfRoundtrip},
     "bake_ao": {"default": BakeAO},
     "bake_normal": {"default": BakeNormal},

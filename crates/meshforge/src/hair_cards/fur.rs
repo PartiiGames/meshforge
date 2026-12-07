@@ -90,6 +90,35 @@ impl FurShells {
             &self.triangles,
         )
     }
+
+    /// Vertices per layer (every layer has the same).
+    pub fn vertices_per_layer(&self) -> usize {
+        self.normals.len()
+    }
+
+    /// Every layer in one mesh with `uv0` and corner normals, innermost
+    /// first: layer `k` owns vertices `k * V .. (k + 1) * V` (`V` =
+    /// [`FurShells::vertices_per_layer`]) and, in triangle order, faces
+    /// `k * T .. (k + 1) * T`. [`FurShells::layer_of_vertex`] maps back.
+    pub fn mesh(&self) -> Mesh {
+        let v = self.vertices_per_layer();
+        let n = self.positions.len();
+        let pos: Vec<Point3> = self.positions.concat();
+        let nrm: Vec<Vec3> = (0..n).flat_map(|_| self.normals.iter().copied()).collect();
+        let uvs: Vec<[f32; 2]> = (0..n).flat_map(|_| self.uvs.iter().copied()).collect();
+        let tris: Vec<[u32; 3]> = (0..n)
+            .flat_map(|k| {
+                let o = (k * v) as u32;
+                self.triangles.iter().map(move |t| t.map(|i| i + o))
+            })
+            .collect();
+        strip_mesh(&pos, &nrm, &uvs, &tris)
+    }
+
+    /// The layer a vertex of [`FurShells::mesh`] belongs to.
+    pub fn layer_of_vertex(&self, vertex: usize) -> usize {
+        vertex / self.vertices_per_layer().max(1)
+    }
 }
 
 /// Fin quads (two triangles each), one per chosen edge.

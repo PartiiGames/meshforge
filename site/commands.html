@@ -125,6 +125,7 @@ main{overflow-wrap:break-word}
 <li class="l3"><a href="#grooming-hair_trim-hair_smooth-hair_straighten-hair_clump-hair_frizz-hair_curl-hair_comb-hair_set_attributes">Grooming: hair_trim / hair_smooth / hair_straighten / hair_clump / hair_frizz / hair_curl / hair_comb / hair_set_attributes</a></li>
 <li class="l3"><a href="#hair_stroke-brushes-and-painted-maps">hair_stroke: brushes and painted maps</a></li>
 <li class="l3"><a href="#hair_cards">hair_cards</a></li>
+<li class="l3"><a href="#hair_fur">hair_fur</a></li>
 <li class="l3"><a href="#texture-groom-maps">Texture groom maps</a></li>
 <li class="l2"><a href="#batches">Batches</a></li>
 <li class="l2"><a href="#error-codes">Error codes</a></li>
@@ -2179,6 +2180,47 @@ as <code>object</code>, an empty or increasing <code>cards</code> list, more tha
 <code>max_segments</code> outside 1..64, <code>atlas_grid</code> outside 1..4096, a negative
 width, a <code>bake.size</code> or <code>bake.alpha_cutoff</code> out of range; <code>op_failed</code> when
 the baked images would exceed the session's image limits.</p>
+<h3 id="hair_fur">hair_fur</h3>
+<p>Fur on any mesh as shells and fins, the real-time technique for short,
+dense hair (animals, plush, moss, velvet). Two new objects:</p>
+<ul>
+<li><code>&lt;name&gt;</code> (default <code>&lt;object&gt;_fur</code>, made unique): <code>layers</code> (default 16,
+1..64) copies of the surface, layer <code>k</code> pushed out along the smooth
+vertex normals to <code>length * (k + 1) / layers</code> (default length 0.02) and
+drooping by <code>gravity * length * f^2</code> along -Y at height fraction <code>f</code>
+(default gravity 0.3). All layers sample one tiling <strong>shell texture</strong>
+whose alpha is each hair's height (0 between hairs); layer <code>k</code> has its
+own material <code>&lt;name&gt;_layer&lt;k&gt;</code> with <code>alpha_mode</code> <code>mask</code> at cutoff
+<code>(k + 0.5) / layers</code>, so a hair shows up to its own height and the fur
+thins towards the tips. Single sided, roughness 0.8.</li>
+<li><code>&lt;name&gt;_fins</code> (unless <code>fins</code> is false): one quad per edge of the
+triangulated surface, standing along the edge's normal, <code>length</code> tall,
+with a side-view <strong>fin texture</strong> (<code>&lt;name&gt;_fins</code> material, mask at 0.3,
+double sided), so the silhouette reads as fur where shells are seen
+edge-on. <code>fin_min_angle_deg</code> keeps only edges whose faces meet at more
+than that angle (border edges always count).</li>
+</ul>
+<p>UVs: the mesh's <code>uv0</code> times <code>uv_scale</code> (default 4; the textures repeat),
+else a box projection of the positions times <code>uv_scale</code>; fins run <code>u</code> along
+the edge and <code>v</code> from root (0) to tip (1). The source is the object's own
+mesh (its modifiers are not applied). <code>texture</code> sets the generated images
+<code>&lt;name&gt;_shell</code> (<code>size</code> x <code>size</code>, default 256, 16..2048) and <code>&lt;name&gt;_fin</code>
+(<code>size</code> x <code>size/2</code>): <code>density</code> (fraction of shell texels holding a hair,
+default 0.5), <code>length_random</code> (default 0.3), <code>color</code> (linear RGB, default
+<code>[0.35, 0.25, 0.15]</code>), <code>seed</code>. <code>undo</code> removes the objects and materials;
+the images stay loaded, like <code>load_image</code>'s.</p>
+<pre><code>[{"op":"create_primitive","kind":"uv_sphere","name":"ball"},
+ {"op":"hair_fur","object":"ball","layers":16,"length":0.03,"texture":{"size":128,"color":[0.4,0.28,0.16]}}]</code></pre>
+<p>Result of <code>hair_fur</code>: <code>"hair_fur":{"objects":["ball_fur","ball_fur_fins"],"layers":16,"cutoffs":[0.03125,0.09375,...,0.96875],"triangles":[3584,672],"materials":["ball_fur_layer0",...,"ball_fur_layer15","ball_fur_fins"],"images":["ball_fur_shell","ball_fur_fin"]}</code>.</p>
+<p>Budget: the face prediction is layers x the triangulated faces plus two
+per edge of the triangulation (an upper bound). Errors: <code>invalid_argument</code>
+for a hair object as <code>object</code>, <code>layers</code> outside 1..64, a <code>length</code> or
+<code>uv_scale</code> that is not positive, <code>gravity</code> outside 0..1,
+<code>fin_min_angle_deg</code> outside 0..180, a <code>texture</code> key out of range;
+<code>op_failed</code> for a mesh without faces or with non-finite positions, faces
+that can't be turned into fur geometry (repeated or degenerate triangles:
+no objects are made), or when the textures would exceed the session's
+image limits.</p>
 <h3 id="texture-groom-maps">Texture groom maps</h3>
 <p>A groom map is an image painted in the hair surface's UV layout, like a
 texture on the density, length or selection input of Blender's hair node
