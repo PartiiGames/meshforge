@@ -67,7 +67,11 @@ fn patch_cos(seg: &Seg<'_, '_>) -> f64 {
     let mut c: Vec<f64> = Vec::with_capacity(seg.adj.len());
     for f in 0..seg.label.len() {
         let n = seg.g.normal[f];
-        c.extend(seg.nbrs(f).iter().map(|&(o, _)| dot3(n, seg.g.normal[o as usize])));
+        c.extend(
+            seg.nbrs(f)
+                .iter()
+                .map(|&(o, _)| dot3(n, seg.g.normal[o as usize])),
+        );
     }
     if c.is_empty() {
         return PATCH_COS;
@@ -197,101 +201,113 @@ impl Patches {
         }
         let np = start.len() - 1;
 
-        // Per-patch data, each patch on its own (in parallel), in patch order.
-        struct Info {
-            stats: Stats,
-            centroid: V3,
-            perim: f64,
-            outside: u32,
-            safe: bool,
+        // Per-patch data, each patch on its own, in chunks of patches run
+        // in parallel (scratch reused within a chunk) and joined in patch
+        // order: the same contents as one sequential pass.
+        const CHUNK: usize = 64;
+        #[derive(Default)]
+        struct Chunk {
+            stats: Vec<Stats>,
+            centroid: Vec<V3>,
+            perim: Vec<f64>,
+            outside: Vec<u32>,
+            safe: Vec<bool>,
+            nrm: Vec<V3>,
+            spread: Vec<f64>,
+            inner_defect: Vec<f64>,
             adj: Vec<(u32, f64, u32)>,
-            inner_defect: f64,
+            adj_len: Vec<u32>,
             bv: Vec<u32>,
-            nrm: V3,
-            spread: f64,
+            bv_len: Vec<u32>,
         }
-        let pids: Vec<u32> = (0..np as u32).collect();
-        let infos: Vec<Info> = super::super::par_map(&pids, |&p| {
-            let pf = &faces[start[p as usize] as usize..start[p as usize + 1] as usize];
-            let mut st = Stats::default();
-            let mut c = [0.0; 3];
-            let mut a = 0.0;
-            let mut per = 0.0;
-            let mut sides = 0u32;
-            let mut safe = true;
+        let chunk_ids: Vec<usize> = (0..np.div_ceil(CHUNK)).collect();
+        let chunks: Vec<Chunk> = super::super::par_map(&chunk_ids, |&ci| {
+            let (p0, p1) = (ci * CHUNK, ((ci + 1) * CHUNK).min(np));
+            let mut out = Chunk::default();
+            // Scratch: the patch's boundary sides, and its vertices in
+            // first-seen order (`seen`: the same, sorted, for the lookups).
             let mut row: Vec<(u32, f64, u32)> = Vec::new();
-            // The patch's vertices in first-seen order (`seen`: the same,
-            // sorted, for the lookups).
             let mut verts: Vec<u32> = Vec::new();
             let mut seen: Vec<u32> = Vec::new();
-            for &f in pf {
-                let fi = f as usize;
-                let af = seg.area(fi);
-                st.add(seg.g.normal[fi], af);
-                c = add3(c, scale3(seg.centroid[fi], af));
-                a += af;
-                per += seg.perim[fi];
-                safe &= seg.safe[fi];
-                let deg = seg.face_verts(fi).len() as u32;
-                let mut inner_sides = 0u32;
-                for &(o, l) in seg.nbrs(fi) {
-                    let q = of[o as usize];
-                    if q == p {
-                        per -= l;
-                        inner_sides += 1;
+            for p in p0 as u32..p1 as u32 {
+                let pf = &faces[start[p as usize] as usize..start[p as usize + 1] as usize];
+                let mut st = Stats::default();
+                let mut c = [0.0; 3];
+                let mut a = 0.0;
+                let mut per = 0.0;
+                let mut sides = 0u32;
+                let mut safe = true;
+                row.clear();
+                verts.clear();
+                seen.clear();
+                for &f in pf {
+                    let fi = f as usize;
+                    let af = seg.area(fi);
+                    st.add(seg.g.normal[fi], af);
+                    c = add3(c, scale3(seg.centroid[fi], af));
+                    a += af;
+                    per += seg.perim[fi];
+                    safe &= seg.safe[fi];
+                    let deg = seg.face_verts(fi).len() as u32;
+                    let mut inner_sides = 0u32;
+                    for &(o, l) in seg.nbrs(fi) {
+                        let q = of[o as usize];
+                        if q == p {
+                            per -= l;
+                            inner_sides += 1;
+                        } else {
+                            row.push((q, l, 1));
+                        }
+                    }
+                    sides += deg - inner_sides;
+                    for &v in seg.face_verts(fi) {
+                        if let Err(i) = seen.binary_search(&v) {
+                            seen.insert(i, v);
+                            verts.push(v);
+                        }
+                    }
+                }
+                row.sort_by_key(|x| x.0);
+                let adj0 = out.adj.len();
+                for &(q, l, s) in row.iter() {
+                    match out.adj[adj0..].last_mut() {
+                        Some(last) if last.0 == q => {
+                            last.1 += l;
+                            last.2 += s;
+                        }
+                        _ => out.adj.push((q, l, s)),
+                    }
+                }
+                out.adj_len.push((out.adj.len() - adj0) as u32);
+                let mut inner_defect = 0.0;
+                let bv0 = out.bv.len();
+                for &v in &verts {
+                    let vi = v as usize;
+                    if seg.on_cut[vi] {
+                        continue;
+                    }
+                    if seg.vert_faces(vi).iter().all(|&x| of[x as usize] == p) {
+                        inner_defect += seg.g.defect[vi].abs();
                     } else {
-                        row.push((q, l, 1));
+                        out.bv.push(v);
                     }
                 }
-                sides += deg - inner_sides;
-                for &v in seg.face_verts(fi) {
-                    if let Err(i) = seen.binary_search(&v) {
-                        seen.insert(i, v);
-                        verts.push(v);
-                    }
-                }
+                out.bv_len.push((out.bv.len() - bv0) as u32);
+                let nrm = norm3(st.m);
+                let spread = pf
+                    .iter()
+                    .map(|&f| len3(sub3(seg.g.normal[f as usize], nrm)))
+                    .fold(0.0, f64::max);
+                out.nrm.push(nrm);
+                out.spread.push(spread);
+                out.stats.push(st);
+                out.centroid.push(scale3(c, 1.0 / a.max(1e-300)));
+                out.perim.push(per.max(1e-300));
+                out.outside.push(sides);
+                out.safe.push(safe);
+                out.inner_defect.push(inner_defect);
             }
-            row.sort_by_key(|x| x.0);
-            let mut adj: Vec<(u32, f64, u32)> = Vec::with_capacity(row.len());
-            for &(q, l, s) in row.iter() {
-                match adj.last_mut() {
-                    Some(last) if last.0 == q => {
-                        last.1 += l;
-                        last.2 += s;
-                    }
-                    _ => adj.push((q, l, s)),
-                }
-            }
-            let mut inner_defect = 0.0;
-            let mut bv = Vec::new();
-            for &v in &verts {
-                let vi = v as usize;
-                if seg.on_cut[vi] {
-                    continue;
-                }
-                if seg.vert_faces(vi).iter().all(|&x| of[x as usize] == p) {
-                    inner_defect += seg.g.defect[vi].abs();
-                } else {
-                    bv.push(v);
-                }
-            }
-            let nrm = norm3(st.m);
-            let spread = pf
-                .iter()
-                .map(|&f| len3(sub3(seg.g.normal[f as usize], nrm)))
-                .fold(0.0, f64::max);
-            Info {
-                nrm,
-                spread,
-                stats: st,
-                centroid: scale3(c, 1.0 / a.max(1e-300)),
-                perim: per.max(1e-300),
-                outside: sides,
-                safe,
-                adj,
-                inner_defect,
-                bv,
-            }
+            out
         });
         let mut stats = Vec::with_capacity(np);
         let mut centroid = Vec::with_capacity(np);
@@ -306,21 +322,26 @@ impl Patches {
         adj_start.push(0u32);
         bv_start.push(0u32);
         let mut adj: Vec<(u32, f64, u32)> =
-            Vec::with_capacity(infos.iter().map(|x| x.adj.len()).sum());
-        let mut bv: Vec<u32> = Vec::with_capacity(infos.iter().map(|x| x.bv.len()).sum());
-        for x in infos {
-            stats.push(x.stats);
-            centroid.push(x.centroid);
-            perim.push(x.perim);
-            outside.push(x.outside);
-            safe.push(x.safe);
-            nrm.push(x.nrm);
-            spread.push(x.spread);
-            inner_defect.push(x.inner_defect);
+            Vec::with_capacity(chunks.iter().map(|x| x.adj.len()).sum());
+        let mut bv: Vec<u32> = Vec::with_capacity(chunks.iter().map(|x| x.bv.len()).sum());
+        for x in chunks {
+            stats.extend_from_slice(&x.stats);
+            centroid.extend_from_slice(&x.centroid);
+            perim.extend_from_slice(&x.perim);
+            outside.extend_from_slice(&x.outside);
+            safe.extend_from_slice(&x.safe);
+            nrm.extend_from_slice(&x.nrm);
+            spread.extend_from_slice(&x.spread);
+            inner_defect.extend_from_slice(&x.inner_defect);
+            let (mut a0, mut b0) = (adj.len() as u32, bv.len() as u32);
+            for (&la, &lb) in x.adj_len.iter().zip(&x.bv_len) {
+                a0 += la;
+                b0 += lb;
+                adj_start.push(a0);
+                bv_start.push(b0);
+            }
             adj.extend_from_slice(&x.adj);
-            adj_start.push(adj.len() as u32);
             bv.extend_from_slice(&x.bv);
-            bv_start.push(bv.len() as u32);
         }
         Patches {
             of,
