@@ -303,7 +303,7 @@ misses most strands (they are 0.02 to 0.08 mm wide, a texel is about
 anti-aliasing: it bakes a 4x wider and taller image (4096 x 2048, 16 rays
 per output texel) and box-averages each 4 x 4 block into fractional
 coverage at 1024 x 512 (the averaging is untimed). Both rows are timed,
-but **both are reference rows with no claim** (`"board": "reference"`:
+but **both are reference rows with no speed claim** (`"board": "reference"`:
 bracketed, out of the geometric mean): neither is a careful-user setup.
 The atlas cells are shared by many cards (about 125 per cell), and the
 selected-to-active bake writes each cell from every card that uses it in
@@ -334,8 +334,15 @@ strands (702 tubes) is fast (0.4 to 3.9 s) but nearly empty (IoU 0.013 to
 0.035): a card's rays see the strands around it, so all strands stay
 selected. Blender's IoU on this row is below the every-card reference
 rows' (0.767 / 0.723 at ss4): overwriting from many cards fills more
-texels. The claim row is still the careful setup: the same cards and
-cells as ours, the fewest rays.
+texels.
+
+**Speed and quality are judged on different rows.** The speed claim uses
+the careful row (the same cards and cells as ours, the fewest rays). The
+quality verdict is against Blender at its best: the highest Blender IoU of
+any bake row, whichever row has it (today the every-card ss4 reference
+row, 0.767 / 0.723). Ours (0.941 / 0.940) is within tolerance of that, so
+the hair-card bake's verdict is "within tolerance". Each row's own
+`quality.json` verdict still compares ours with that row's Blender output.
 Timed: the bake operator (scene sync, BVH build, bake). Ours, timed:
 `hair_cards::bake::bake` of the finest level (colour, flow, depth,
 root-tip, id and alpha maps from up to 6 cards per atlas cell; the cards

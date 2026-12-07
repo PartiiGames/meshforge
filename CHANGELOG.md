@@ -295,7 +295,9 @@ For game code written against rc.1, the short upgrade guide is
   bake uses first; new `op_params.blender_cards_per_cell`, written by
   `meshforge-bench --write-inputs`), all strands as tubes, 4x supersampled.
   Setup from a probe of cards per cell, supersample, tube sides and cage
-  (bench-blender/README.md "Hair-card bake").
+  (bench-blender/README.md "Hair-card bake"). The speed claim uses this
+  row; the quality verdict is against Blender's best bake output, whichever
+  row has it (today the every-card ss4 reference row).
 - **Curvature and thickness bakes** (`bake_curvature`, `bake_thickness`;
   `bake::vertex_mean_curvature`, `bake_vertex_curvature`,
   `bake_thickness`): mean curvature per vertex (cotangent Laplacian, mixed
