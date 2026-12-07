@@ -705,12 +705,59 @@ impl Session {
             Command::HairTrim { .. } | Command::HairSmooth { .. } | Command::HairStraighten { .. } | Command::HairClump { .. } | Command::HairFrizz { .. } | Command::HairCurl { .. } | Command::HairComb { .. } | Command::HairSetAttributes { .. } => None,
             // Brushes that add strands are checked by `check_hair_points`.
             Command::HairStroke { .. } => None,
-            // These never add faces.
-            // Seams, pins and relax change flags or UVs only.
-            Command::MarkSeam { .. }
-            | Command::UvPin { .. }
-            | Command::UvRelax { .. }
-            | Command::UvLightmap { .. } => None,
+            // Cards: an upper bound over all levels (each level is its own
+            // object; the sum keeps the session total honest).
+            Command::HairCards {
+                object,
+                cards,
+                max_segments,
+                ..
+            } => {
+                let n = self.object(object)?.hair.as_ref()?.curves.len() as u64;
+                Some(
+                    Prediction::new_object(super::hair_cards_cmd::predict_triangles(
+                        n,
+                        cards.as_deref(),
+                        max_segments.as_deref(),
+                    ))
+                    .field("cards"),
+                )
+            }
+            // Fur: every layer is the triangulated surface, plus fins.
+            Command::HairFur {
+                object,
+                layers,
+                fins,
+                ..
+            } => Some(
+                Prediction::new_object(super::hair_fur_cmd::predict_faces(mesh(object)?, *layers, *fins))
+                    .field("layers")
+                    .hint("fewer layers, fins false, or a coarser mesh"),
+            ),
+            // Seams and pins change flags only.
+            Command::MarkSeam { .. } | Command::UvPin { .. } => None,
+            // The UV edits write UVs only: the face count does not change,
+            // and their work is about linear in it (like uv_unwrap), so an
+            // object already over the face budget is refused.
+            Command::UvRelax { object, .. }
+            | Command::UvLightmap { object, .. }
+            | Command::UvStitch { object, .. }
+            | Command::UvAlign { object, .. }
+            | Command::UvUdim { object, .. } => {
+                let m = mesh(object)?;
+                Some(Prediction::grow(m, m.num_faces() as u64))
+            }
+            // Several objects: the largest one.
+            Command::UvTexel {
+                object, objects, ..
+            } => {
+                let m = object
+                    .iter()
+                    .chain(objects.iter().flatten())
+                    .filter_map(|o| mesh(o))
+                    .max_by_key(|m| m.num_faces())?;
+                Some(Prediction::grow(m, m.num_faces() as u64))
+            }
             Command::UvUnwrap { object, .. } => {
                 // Writes UVs only: the face count does not change.
                 let m = mesh(object)?;
@@ -825,6 +872,8 @@ impl Session {
             | Command::Thread { .. }
             | Command::HairGenerate { .. }
             | Command::HairInterpolate { .. }
+            | Command::HairCards { .. }
+            | Command::HairFur { .. }
             | Command::CreateText { .. } => 0,
             Command::Join {
                 objects,

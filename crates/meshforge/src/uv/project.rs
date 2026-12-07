@@ -605,6 +605,7 @@ pub(crate) fn single_face(cm: &ChartMesh, normal: V3) -> Option<Vec<V2>> {
         &ParamOpts {
             arap_iterations: 0,
             arap_above: None,
+            slim_above: None,
         },
     )
     .ok()

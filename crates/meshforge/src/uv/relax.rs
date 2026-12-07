@@ -10,8 +10,9 @@
 //! a line search that stops before any triangle's UV area reaches zero, so
 //! every triangle keeps its orientation: relaxing never adds flipped
 //! triangles, and an artist's deliberately mirrored triangles stay mirrored
-//! (they get a mirrored target, so ARAP does not try to unfold them). An
-//! island with no pin keeps its area-weighted UV centroid.
+//! (they get a mirrored target, so ARAP does not try to unfold them).
+//! Triangles with exactly zero UV area keep their corners. An island with
+//! no pin keeps its area-weighted UV centroid.
 
 use super::chart::{ChartMesh, Ctx};
 use super::geom::*;
@@ -207,6 +208,18 @@ fn relax_island(
         }
     };
     let c0 = centroid(&p);
+    // A UV triangle with exactly zero area has no orientation to keep: its
+    // corners are held, so it stays degenerate instead of opening up flipped.
+    for t in &cm.tris {
+        if orient2(p[t[0] as usize], p[t[1] as usize], p[t[2] as usize]) == 0.0 {
+            for &w in t {
+                fixed[w as usize] = true;
+            }
+            // Held corners must stay put: no centroid restore, and only
+            // free corners are written.
+            has_pin = true;
+        }
+    }
     if !has_pin {
         // Hold the wedge nearest the centroid (removes the translation
         // freedom); the centroid is restored afterwards.

@@ -90,6 +90,80 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Added
 
+- UV seams, pins and relax (parity track `parity-uv`, slice 1):
+  `mark_seam` (mark or clear seams by edge ids, an edge selector, the
+  selection's border, or from a UV layer's islands), `uv_pin` (pin or unpin
+  UV corners) and `uv_relax` (as-rigid-as-possible relaxing of existing UVs,
+  island by island; never adds flipped triangles; keeps pins and island size;
+  Blender's Minimize Stretch). `uv_unwrap` cuts at marked seams in every
+  method (`use_marked_seams`, default true) and keeps pinned UVs exactly
+  (`use_pins`, default true): a chart with two or more pins is flattened
+  around them, a chart with one is moved onto it, pinned charts are not
+  packed. Seams are stored on the mesh (`Mesh::set_seam`, `seam_edges`),
+  follow their edges through compaction, loop cuts and subdivision, are
+  undoable, and round-trip through glTF (`mesh.extras.meshforge_seams`); an
+  op that rebuilds edges warns when it dropped seams. Pins are the `I32`
+  corner layer `<layer>_pin` (`uv::set_pins`, `uv::pin_layer`). `query`
+  `"include":["seams"]` lists seams and pinned corners. Library:
+  `uv::relax`, `UnwrapOptions::{use_marked_seams, use_pins}`,
+  `UnwrapReport::pinned_charts`, `UvError::MissingLayer` (code that builds
+  `UnwrapOptions`, `UnwrapReport` or `UvInfo` field by field needs
+  `..Default::default()`; `UvError` matches need the new arm).
+- `uv_unwrap` `method: "seams"` (standard quality) with 128 or more charts
+  packs with the fast raster search (no bounding-rectangle fallback): about
+  as tight as the thorough search (814 artist charts: 55.4% vs 54.8%) and
+  several times cheaper. Layouts of such unwraps change (OUTPUT CHANGE).
+- `uv_unwrap` `method: "seams"` with `flatten: "isometric"`, standard quality
+  (OUTPUT CHANGE; `quality: "high"` unchanged):
+  charts whose ARAP layout still has a worst-triangle stretch above 2 are
+  refined with SLIM (symmetric Dirichlet, Rabinovich et al. 2017;
+  `uv/slim.rs`), inversion-free and only while the energy drops. On the
+  `uv_seams_min_stretch` row the worst stretch fell from 13.9 to 2.3
+  (Blender's Minimum Stretch: 11.2), flips stay 0.
+- `uv_stitch` and `uv_align` commands, `uv::stitch` / `uv::align`
+  (parity-uv slice 2): stitch islands along seam edges (smaller island moved
+  rigidly onto the other, points merged exactly, the edges' marked seams
+  cleared; mirrored pairs skipped), rotate islands to the axes, straighten
+  UV points onto a line (corners holding the same point move with it).
+  Three or more islands meeting at a stitched vertex become one point there
+  (no stitched edge reopens, with or without `snap_islands`). Pins are
+  respected: pinned UVs never move (stitch moves the unpinned island and
+  takes the pinned value; align skips pinned islands and runs the
+  straighten line through pinned points), with warnings. SLIM's 2x2 SVD,
+  align's rotation and the packer's rectangle rotation use no platform
+  trigonometry, so seam-mode layouts are pinned on wasm32 too. Stitch
+  merges islands with a union-find (2,500 one-face islands: near linear,
+  was quadratic). The UV edit commands (relax, lightmap, stitch, align,
+  texel, udim) have budget arms (an object over the face budget is
+  refused), and stitch, align, texel and udim reject NaN or infinite UVs
+  (`UvError::NonFinite`).
+- `uv_texel` command and `uv::{texel_density, texel_density_all,
+  set_texel_density}`: measure texel density (texels per metre at a
+  resolution; mean, min, max, spread), equalise it across islands
+  (Blender's Average Islands Scale) or set it to a target, on one object or
+  several together; islands holding a pinned UV keep their density
+  (warned); a density that would move UVs beyond ±1e9 is an error. Bench
+  row `uv_texel_equalise`.
+- `uv_udim` command and `uv::pack_udim`: pack UV islands over UDIM tiles
+  (1001, 1002, ...), each island inside one tile, balancing area over N
+  tiles or keeping each island's tile (Blender's closest-UDIM packing).
+  Islands keep their relative sizes with one scale for every tile (every
+  tile brought to the smallest tile's scale), so one texel density stays
+  one; pinned UVs are moved (reported, warned).
+  Bench row `uv_udim_pack` (its input islands are shrunk into their tiles;
+  headless Blender packs everything into 1001: see bench-blender/README.md).
+- `uv_lightmap` command and `uv::lightmap_pack` (parity-uv): lightmap UVs
+  into a second layer (default `uv1`, exported as `TEXCOORD_1`), charts that
+  never overlap with a padding in texels at a lightmap resolution; islands
+  `auto` (low-stretch charts), `faces` (one per face, as Blender's Lightmap
+  Pack: each face laid flat, rectangles packed, no solve) or `seams`. `UnwrapReport::margin` gives the
+  margin the packer kept.
+- Benchmark: UV parity rows `uv_seams_conformal`, `uv_seams_min_stretch`,
+  `uv_pin_reunwrap`, `uv_relax` and `uv_lightmap_pack` against Blender's Unwrap (Conformal,
+  Minimum Stretch, with pins) and Minimize Stretch, on 20 CC0 / CC BY parts
+  of the Mesh Parameterization Benchmark with their artist seams
+  (`param_set` input; fetched at bench time by
+  `bench-blender/fetch_param_subset.py`, never committed).
 - **Hair strands** (`meshforge::strands`, always built, no dependencies):
   curves rooted on any mesh, Blender hair-curves style. A flat,
   documented data model (`Curves`: offsets, positions, roots on surface
@@ -198,6 +272,127 @@ For game code written against rc.1, the short upgrade guide is
   `room`: a 4 x 4 x 3 room open on one side with a box, per-quad lightmap
   tiles on both sides) against Cycles' Diffuse bake, judged against
   Blender's 4096-path reference; sweep in `cases-bake.json`.
+
+- `hair_cards` (always built): hair cards from strands.
+  `cards_from_strands` / `cards_from_curves` cluster any strand set (top-down
+  2-means tree; levels of detail are cuts of one tree, so coarse cards cover
+  exactly the strands of the fine cards they replace) into card strips that
+  follow each clump's centreline and spread, with rows where the clump bends,
+  atlas UVs (cells by width-to-length class, root at the cell top), outward
+  normals and glTF tangents (strand direction = bitangent, for anisotropic
+  hair shading). Default: three levels (`strands / 25` cards capped at 2000,
+  then a third and a ninth). `hair_cards::silhouette::compare` reports the
+  silhouette IoU and coverage of cards against the strands.
+- `hair_cards::fur`: fur on any mesh as shells (layers pushed out along
+  smooth normals with gravity droop, one tiling fur texture whose alpha is
+  hair height, per-layer alpha cutoffs) and fins (one quad per edge, or
+  only edges sharper than an angle, with a side-view hair texture);
+  `shell_texture` / `fin_texture` make the textures.
+  `silhouette::compare_layers` measures any set of alpha-tested layers
+  against strands (shells + fins on a ball vs 20,000 strands of the same
+  length: IoU 0.94 at 256 px, test `fur_shells_and_fins`).
+- `hair_cards` speed: one pass per split (hyperplane assignment with the
+  halves' error from running sums), split direction from 2-means on at
+  most 256 members seeded by the farthest pair, 6 feature samples, the tree
+  grown on a stride of big strand sets with the rest sent down its planes,
+  all levels' strips in one parallel pass and fewer samples on coarse
+  levels (single-thread instructions per 50k-strand call 1.8 G -> 0.9 G).
+  Then: one prepare pass over the strands (points checked, length and
+  features together; no table of cumulative lengths), fixed-width feature
+  rows, the tree's planes in one flat table walked 8 strands at a time,
+  dot products and distances in six partial sums (f32 distances to rank
+  members), strands reordered by leaf so every card of every level is one
+  contiguous range, per-thread scratch buffers, and quantiles without
+  selection. Coarse levels take their shape from 48 strands (was 32);
+  silhouette IoU 0.941 / 0.910 / 0.890 (was 0.941 / 0.907 / 0.888).
+- Command `hair_cards`: game hair cards from a hair object, one mesh
+  object per level of detail (`<name>_lod0` finest) with `uv0`, normals and
+  tangents; result `hair_cards` (objects, cards and triangles per level).
+  Face budget predicted from the arguments (sum over levels). Schema, docs,
+  d.ts, tests and a `hair_cards` fuzz target (library: arbitrary strand
+  sets and options, level nesting, determinism, bake and silhouette).
+- `hair_cards::bake`: card textures baked from the strands into the
+  atlas (each cell from up to 6 of its cards, through each card's own
+  frame): alpha coverage, depth above the card, root-tip gradient, per-strand
+  id, flow (strand direction in UV space) and base colour with per-strand
+  variation (sRGB, colour bled into empty texels); packed as base colour +
+  alpha, data (depth, root-tip, id, alpha) and flow maps.
+  `silhouette::compare_textured` applies the alpha at a cutoff. Cards now
+  keep their width towards the tip (taper limit, and strand tips that end
+  near a row count towards its width).
+- `hair_cards` `bake`: card textures baked from the strands into three
+  session images (`<name>_color` base colour + alpha, `<name>_flow` strand
+  flow, `<name>_data` depth / root-tip / id / alpha) and one material on
+  every level (colour map, `alpha_mode` mask at `alpha_cutoff` 0.3, double
+  sided, the flow as its anisotropy map), so exported cards carry their
+  textures. Keys `size`, `color_variation`, `seed`, `alpha_cutoff`.
+- Tangents (`attr::TANGENT`) follow edits: removed wherever stored normals
+  are dropped and by mirror, turned (with the bitangent sign flipped on a
+  mirror) by the transform modifier and with array copies; glTF export
+  leaves out a tangent layer that is not all unit vectors with w = +-1.
+  Hair cards use the glTF / MikkTSpace bitangent sign (toward decreasing v).
+  The baked flow map measures directions in the card's own width and length
+  and is encoded along tangent / bitangent; bakes run only the cells cards
+  use, and a grid finer than 16 pixels per cell is refused.
+- Tangents: the merge modifier drops them when it welds vertices, and glTF
+  export makes each tangent orthogonal to the normal it writes
+  (Gram-Schmidt; a unit tangent already across its normal is written as
+  stored), so recomputed, flat or auto normals can't leave a skewed
+  `TANGENT`. A tangent parallel to its normal is replaced, at that vertex
+  only, by a direction across the normal; `export_glb` warns with the count
+  (`ExportStats::fallback_tangents`).
+- Command `hair_fur`: fur on any mesh as shells and fins. Makes `<name>`
+  (every shell layer in one mesh, layer `k` on its own material
+  `<name>_layer<k>`: `alpha_mode` mask at `(k + 0.5) / layers` over one
+  tiling shell texture whose alpha is hair height) and `<name>_fins` (one
+  quad per edge, side-view fin texture, double sided); images
+  `<name>_shell` and `<name>_fin` are generated (`texture`: `size`,
+  `density`, `length_random`, `color`, `seed`). Options `layers`, `length`,
+  `gravity`, `uv_scale`, `fins`, `fin_min_angle_deg`. Result `hair_fur`
+  (objects, layers, cutoffs, triangles, materials, images); face budget
+  predicted from the mesh (layers x triangles + two per triangulated edge).
+  Faces that can't be turned into fur geometry are an `op_failed` error
+  (no empty objects). Library: `FurShells::mesh` (all layers in one mesh) and
+  `layer_of_vertex`. Schema, docs, d.ts, tests; `command_batch` fuzzing
+  takes `hair_fur` with a texture of at most 128 px.
+- One PNG encoder: `bake` maps (`BakeImage::to_png`, `bake::encode_png`)
+  now go through `io::png_encode` (new `encode_depth` for 16-bit, IDAT
+  split below the chunk limit, `worst_case_bytes`); bake's own
+  fixed-Huffman encoder is gone. The pixels are identical; the files differ
+  (Sub row filter and miniz deflate instead of Paeth and fixed Huffman) and
+  are usually smaller. Builds without the `png` feature now write bake PNGs
+  uncompressed (stored deflate blocks). `encode_png` refuses images wider
+  or taller than 65,536 px (bakes are capped at 16,384).
+- `KHR_materials_anisotropy` in glTF export and import
+  (`io::gltf::Material::{anisotropy_texture, anisotropy_strength,
+  anisotropy_rotation}`), and `set_material` `anisotropy_texture`,
+  `anisotropy_strength`, `anisotropy_rotation` (`clear_textures`
+  `anisotropy`).
+- `io::png_encode::encode`: 8-bit grey / RGB / RGBA PNG; deflate-compressed
+  with the `png` feature (miniz_oxide, now on by default; one feature shared
+  with the PNG decoder `io::png`), stored blocks without it.
+- glTF export writes `TANGENT` from a `tangent` (`Vec4`) layer when the mesh
+  also has normals and UVs (`attr::TANGENT`).
+- Benchmark row `hair_cards_50k` (strands to cards vs Blender's ribbon per
+  strand; input `strands_ball`, bench-blender/README.md "Hair").
+- `hair_cards` speed: each card loads one word of every member strand
+  before walking them (the strands are scattered through the input, so the
+  cache misses overlap instead of stalling each walk), and the tree
+  computes up to 128 pending splits together (was 32); the tree is freed
+  while the strips are built, each level's strips as it is assembled, and
+  the level buffers are sized up front. Same output.
+- Benchmark rows `hair_cards_bake_50k_ss4` (the strands baked onto the
+  finest card level's atlas vs a Cycles EMIT bake, selected to active, of
+  the strands as tubes onto the same cards, read from an input GLB that
+  `meshforge-bench --write-inputs` writes; Blender supersampled 4x per side
+  and box-averaged; quality: the cards textured with each side's coverage
+  vs the strands, silhouette IoU at two cutoffs) and its 1x row
+  `hair_cards_bake_50k`, both board value `reference` (bracketed, out of
+  the geometric mean, no claim: Blender bakes every card sharing an atlas
+  cell in turn, not a careful-user setup), and
+  `hair_fur_ball` (quality only: `hair_fur`'s shells and fins vs the
+  strands Blender's Generate Hair Curves grows; bench-blender/README.md
+  "Hair").
 - **Curvature and thickness bakes** (`bake_curvature`, `bake_thickness`;
   `bake::vertex_mean_curvature`, `bake_vertex_curvature`,
   `bake_thickness`): mean curvature per vertex (cotangent Laplacian, mixed
@@ -287,41 +482,6 @@ For game code written against rc.1, the short upgrade guide is
   follow-up edits. Round parts default to 32 segments (smooth enough for a
   prop, and what most "round" rules ask for). Deterministic; budget-checked; fuzz target `asset`.
   Kernel: `ops::asset`.
-- UV seams, pins and relax (parity track `parity-uv`, slice 1):
-  `mark_seam` (mark or clear seams by edge ids, an edge selector, the
-  selection's border, or from a UV layer's islands), `uv_pin` (pin or unpin
-  UV corners) and `uv_relax` (as-rigid-as-possible relaxing of existing UVs,
-  island by island; never adds flipped triangles; keeps pins and island size;
-  Blender's Minimize Stretch). `uv_unwrap` cuts at marked seams in every
-  method (`use_marked_seams`, default true) and keeps pinned UVs exactly
-  (`use_pins`, default true): a chart with two or more pins is flattened
-  around them, a chart with one is moved onto it, pinned charts are not
-  packed. Seams are stored on the mesh (`Mesh::set_seam`, `seam_edges`),
-  follow their edges through compaction, loop cuts and subdivision, are
-  undoable, and round-trip through glTF (`mesh.extras.meshforge_seams`); an
-  op that rebuilds edges warns when it dropped seams. Pins are the `I32`
-  corner layer `<layer>_pin` (`uv::set_pins`, `uv::pin_layer`). `query`
-  `"include":["seams"]` lists seams and pinned corners. Library:
-  `uv::relax`, `UnwrapOptions::{use_marked_seams, use_pins}`,
-  `UnwrapReport::pinned_charts`, `UvError::MissingLayer` (code that builds
-  `UnwrapOptions`, `UnwrapReport` or `UvInfo` field by field needs
-  `..Default::default()`; `UvError` matches need the new arm).
-- `uv_unwrap` `method: "seams"` (standard quality) with 128 or more charts
-  packs with the fast raster search (no bounding-rectangle fallback): about
-  as tight as the thorough search (814 artist charts: 55.4% vs 54.8%) and
-  several times cheaper. Layouts of such unwraps change (OUTPUT CHANGE).
-- `uv_lightmap` command and `uv::lightmap_pack` (parity-uv): lightmap UVs
-  into a second layer (default `uv1`, exported as `TEXCOORD_1`), charts that
-  never overlap with a padding in texels at a lightmap resolution; islands
-  `auto` (low-stretch charts), `faces` (one per face, as Blender's Lightmap
-  Pack; slow on large meshes) or `seams`. `UnwrapReport::margin` gives the
-  margin the packer kept.
-- Benchmark: UV parity rows `uv_seams_conformal`, `uv_seams_min_stretch`,
-  `uv_pin_reunwrap`, `uv_relax` and `uv_lightmap_pack` against Blender's Unwrap (Conformal,
-  Minimum Stretch, with pins) and Minimize Stretch, on 20 CC0 / CC BY parts
-  of the Mesh Parameterization Benchmark with their artist seams
-  (`param_set` input; fetched at bench time by
-  `bench-blender/fetch_param_subset.py`, never committed).
 
 - `io::stl::export_stl_to(meshes, z_up, writer)` streams a binary STL to any
   `Write` (the CLI writes `.stl` this way); `stl_triangles` /

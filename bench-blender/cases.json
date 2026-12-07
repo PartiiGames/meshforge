@@ -363,6 +363,97 @@
       "expect": { "verts": 130562, "edges": 391680, "faces": 261120 }
     },
     {
+      "name": "uv_seams_conformal",
+      "status": "active",
+      "phase": "parity-uv",
+      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json" } },
+      "op": "uv_seams_unwrap",
+      "op_params": { "method": "conformal", "margin": 0.001 },
+      "quality": { "gate": "no worse than Blender's Unwrap (Conformal) at the same artist seams: L2 and max stretch, flips, overlap, pack efficiency" },
+      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
+    },
+    {
+      "name": "uv_seams_min_stretch",
+      "status": "active",
+      "phase": "parity-uv",
+      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json" } },
+      "op": "uv_seams_unwrap",
+      "op_params": { "method": "minimum_stretch", "iterations": 10, "margin": 0.001 },
+      "quality": { "gate": "no worse than Blender's Unwrap (Minimum Stretch) at the same artist seams: L2 and max stretch, flips, overlap, pack efficiency" },
+      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
+    },
+    {
+      "name": "uv_pin_reunwrap",
+      "status": "active",
+      "phase": "parity-uv",
+      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json", "pins": "seam_vertices" } },
+      "op": "uv_pin_reunwrap",
+      "op_params": { "method": "conformal", "margin": 0.001 },
+      "quality": { "gate": "pinned UVs (every seam and boundary vertex) held at least as exactly as Blender's Unwrap holds them; stretch, flips, overlap no worse" },
+      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
+    },
+    {
+      "name": "uv_relax",
+      "status": "active",
+      "phase": "parity-uv",
+      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json" } },
+      "op": "uv_relax",
+      "op_params": { "iterations": 20 },
+      "quality": { "gate": "after relaxing the artist UVs: L2 and max stretch and overlap no worse than Blender's Minimize Stretch (20 iterations); no flipped triangles added to the input's (mirrored artist pieces stay mirrored)" },
+      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
+    },
+    {
+      "name": "uv_texel_equalise",
+      "status": "active",
+      "phase": "parity-uv",
+      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json" } },
+      "op": "uv_texel_equalise",
+      "op_params": {},
+      "quality": { "gate": "texel-density spread (area-weighted CV of the islands' sqrt(UV area / 3D area)) no worse than Blender's Average Islands Scale; stretch no worse, no flips added to the artist UVs" },
+      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
+    },
+    {
+      "name": "uv_udim_pack",
+      "status": "active",
+      "board": "reference",
+      "phase": "parity-uv",
+      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json", "udim_tiles": 4 } },
+      "op": "uv_udim_pack",
+      "op_params": { "margin": 0.005 },
+      "quality": { "gate": "exactly the input's 4 tiles, no face spans two tiles; stretch and flips no worse than the input (one scale across tiles keeps relative island sizes); mean per-tile efficiency, flips and overlap reported next to Blender's Pack Islands (closest UDIM), which headless packs into one tile (reference row, not in the speed claim)" },
+      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
+    },
+    {
+      "name": "uv_lightmap_pack_faces",
+      "status": "active",
+      "phase": "parity-uv",
+      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json" } },
+      "op": "uv_lightmap_pack",
+      "op_params": { "islands": "faces", "resolution": 1024, "padding": 2, "blender_margin_div": 0.1, "blender_box_div": 12 },
+      "quality": { "gate": "like for like with Blender's per-face Lightmap Pack: no overlap; pack efficiency, smallest chart gap (texels at 1024²), stretch and flips no worse" },
+      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
+    },
+    {
+      "name": "uv_lightmap_pack",
+      "status": "active",
+      "phase": "parity-uv",
+      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json" } },
+      "op": "uv_lightmap_pack",
+      "op_params": { "islands": "auto", "resolution": 1024, "padding": 2, "blender_margin_div": 0.1, "blender_box_div": 12 },
+      "quality": { "gate": "no overlap; pack efficiency, smallest chart gap (texels at 1024²), stretch and flips no worse than Blender's Lightmap Pack (all faces)" },
+      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
+    },
+    {
+      "name": "uv_align_rotation",
+      "status": "active",
+      "phase": "parity-uv",
+      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json" } },
+      "op": "uv_align_rotation",
+      "op_params": {},
+      "quality": { "gate": "islands at least as axis-aligned as Blender's Align Rotation (length-weighted |sin 2θ| of UV edges); stretch and flips unchanged from the artist UVs" },
+      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
+    },
+    {
       "name": "fur_generate_100k",
       "status": "active",
       "phase": "parity-hair",
@@ -431,6 +522,52 @@
       "op_params": { "input": { "count": 200000, "length": 0.1, "points": 16 }, "steps": [{ "op": "clump", "guide_distance": 0.1, "factor": 1.0 }, { "op": "frizz", "distance": 0.01 }], "seed": 1 },
       "count_tolerance": { "verts": 0.02, "edges": 0.02, "faces": 0.02 },
       "quality": { "note": "input (untimed): 200k generated strands, 16 points; Blender: Clump Hair Curves (Guide Distance 0.1, Existing Guide Map off, Factor 1, Shape 0.5) then Frizz Hair Curves (Distance 0.01, Shape 0.5, Cumulative); profiles differ by design: clump strength is reported, judged on renders" }
+    },
+    {
+      "name": "hair_cards_50k",
+      "status": "active",
+      "board": "no_blender_equivalent",
+      "phase": "parity",
+      "input": { "generator": "strands_ball", "params": { "strands": 50000, "points": 16, "clumps": 800 } },
+      "op": "hair_cards",
+      "op_params": { "ribbon_width": 0.00008, "silhouette_res": 512 },
+      "quality": { "metric": "cards: triangles per level and silhouette IoU/coverage of each level vs the strands (4 orthographic views, 512 px); Blender: one ribbon per strand (different output type, README Hair)" }
+    },
+    {
+      "name": "hair_cards_bake_50k",
+      "status": "active",
+      "board": "reference",
+      "phase": "parity",
+      "input": { "generator": "strands_ball", "params": { "strands": 50000, "points": 16, "clumps": 800 } },
+      "op": "hair_cards_bake",
+      "op_params": { "size": [1024, 512], "extrusion": 0.02, "max_ray_distance": 0.04, "tube_sides": 6,
+                     "radius_root": 0.00004, "radius_tip": 0.00001, "silhouette_res": 512 },
+      "max_repeat": 3,
+      "quality": { "metric": "the finest card level (input GLB from --write-inputs, both sides) textured with each side's coverage map: silhouette IoU/coverage vs the strands at alpha cutoffs 1/255 and 0.5; ours no worse than Blender's - 0.005 (README Hair)", "note": "reference row, no claim: Blender at 1x, one ray per texel centre (no anti-aliasing), so thin strands are mostly missed; Blender also bakes every card that shares an atlas cell into it in turn (each overwrites the last). Both bake rows are reference until a careful-user row lands" }
+    },
+    {
+      "name": "hair_cards_bake_50k_ss4",
+      "status": "active",
+      "board": "reference",
+      "phase": "parity",
+      "input": { "generator": "strands_ball", "params": { "strands": 50000, "points": 16, "clumps": 800 } },
+      "op": "hair_cards_bake",
+      "op_params": { "size": [1024, 512], "supersample": 4, "extrusion": 0.02, "max_ray_distance": 0.04, "tube_sides": 6,
+                     "radius_root": 0.00004, "radius_tip": 0.00001, "silhouette_res": 512 },
+      "max_repeat": 3,
+      "quality": { "metric": "as hair_cards_bake_50k, with Blender baking 4096 x 2048 (16 rays per output texel) box-averaged untimed to 1024 x 512: fractional coverage like ours (README Hair)", "note": "reference row, no claim: not a careful-user setup; every card that shares an atlas cell (about 125 per cell) is baked into it in turn, each overwriting the last (about 125x the rays needed, and it likely caps Blender's IoU). Both bake rows are reference until a careful-user row lands" }
+    },
+    {
+      "name": "hair_fur_ball",
+      "status": "active",
+      "board": "no_blender_equivalent",
+      "phase": "parity",
+      "input": { "generator": "uv_sphere", "params": { "segments": 64, "rings": 32, "radius": 0.1 } },
+      "op": "hair_fur",
+      "op_params": { "count": 20000, "length": 0.02, "length_random": 0.0, "points": 4, "seed": 1,
+                     "layers": 16, "gravity": 0.0, "uv_scale": 8.0, "texture_size": 256, "texture_density": 0.5,
+                     "strand_radius": 0.0001, "silhouette_res": 512 },
+      "quality": { "metric": "quality only: our shells + fins (alpha-tested, hair_fur's geometry and textures) vs the strands Blender's Generate Hair Curves grows with the same count and length: silhouette IoU/coverage, 4 ortho views (README Hair); Blender's timing is strand generation, a different output" }
     },
     {
       "name": "pbr_gltf_roundtrip",
@@ -521,56 +658,6 @@
       "max_repeat": 3,
       "quality": { "note": "Blender has no thickness bake; its closest is an AO node with Inside + Only Local baked as EMIT, a different measure (fraction of inward rays blocked within distance, not mean distance): correlation reported, not judged" },
       "expect": { "verts": 66177, "edges": 131712, "faces": 65536 }
-    },
-    {
-      "name": "uv_seams_conformal",
-      "status": "active",
-      "phase": "parity-uv",
-      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json" } },
-      "op": "uv_seams_unwrap",
-      "op_params": { "method": "conformal", "margin": 0.001 },
-      "quality": { "gate": "no worse than Blender's Unwrap (Conformal) at the same artist seams: L2 and max stretch, flips, overlap, pack efficiency" },
-      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
-    },
-    {
-      "name": "uv_seams_min_stretch",
-      "status": "active",
-      "phase": "parity-uv",
-      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json" } },
-      "op": "uv_seams_unwrap",
-      "op_params": { "method": "minimum_stretch", "iterations": 10, "margin": 0.001 },
-      "quality": { "gate": "no worse than Blender's Unwrap (Minimum Stretch) at the same artist seams: L2 and max stretch, flips, overlap, pack efficiency" },
-      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
-    },
-    {
-      "name": "uv_pin_reunwrap",
-      "status": "active",
-      "phase": "parity-uv",
-      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json", "pins": "seam_vertices" } },
-      "op": "uv_pin_reunwrap",
-      "op_params": { "method": "conformal", "margin": 0.001 },
-      "quality": { "gate": "pinned UVs (every seam and boundary vertex) held at least as exactly as Blender's Unwrap holds them; stretch, flips, overlap no worse" },
-      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
-    },
-    {
-      "name": "uv_relax",
-      "status": "active",
-      "phase": "parity-uv",
-      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json" } },
-      "op": "uv_relax",
-      "op_params": { "iterations": 20 },
-      "quality": { "gate": "after relaxing the artist UVs: L2 and max stretch and overlap no worse than Blender's Minimize Stretch (20 iterations); no flipped triangles added to the input's (mirrored artist pieces stay mirrored)" },
-      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
-    },
-    {
-      "name": "uv_lightmap_pack",
-      "status": "active",
-      "phase": "parity-uv",
-      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json" } },
-      "op": "uv_lightmap_pack",
-      "op_params": { "islands": "auto", "resolution": 1024, "padding": 2, "blender_margin_div": 0.1, "blender_box_div": 12 },
-      "quality": { "gate": "no overlap; pack efficiency, smallest chart gap (texels at 1024²), stretch and flips no worse than Blender's Lightmap Pack (all faces)" },
-      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
     },
     {
       "name": "bake_lightmap_room_1k",

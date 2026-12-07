@@ -313,7 +313,213 @@ fn lightmap_into_uv1() {
             json!({"op":"uv_lightmap","object":"can","layer":"normal"}),
             "layer",
         ),
+        (
+            json!({"op":"uv_lightmap","object":"can","layer":"uv0"}),
+            "layer",
+        ),
     ] {
         assert_eq!(err(&mut s, cmd)["field"], field);
     }
+}
+
+#[test]
+fn stitch_and_align_commands() {
+    let mut s = Session::new();
+    can(&mut s);
+    ok(
+        &mut s,
+        json!({"op":"mark_seam","object":"can","select":{"edges":"border","of":{"tag":"cap"}}}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"uv_unwrap","object":"can","method":"seams"}),
+    );
+    // Split the tube with two vertical seams, re-unwrap, stitch one back.
+    ok(
+        &mut s,
+        json!({"op":"mark_seam","object":"can","select":{"edges":"vertical"}}),
+    );
+    let verts = ok(
+        &mut s,
+        json!({"op":"query","object":"can","include":["seams"],"limit":64}),
+    )["query"]["seams"]["edges"]
+        .clone();
+    ok(
+        &mut s,
+        json!({"op":"uv_unwrap","object":"can","method":"seams"}),
+    );
+    let before = seams(&mut s)["count"].as_u64().unwrap();
+    assert_eq!(before, 48);
+    // One vertical edge: the last seam listed is a vertical one (seams
+    // are listed in edge order; rims come first on the primitive).
+    let vertical = verts.as_array().unwrap().last().unwrap().clone();
+    let r = ok(
+        &mut s,
+        json!({"op":"uv_stitch","object":"can","edges":[vertical]}),
+    );
+    assert_eq!(r["uv"]["stitched_edges"], 1, "{r}");
+    assert_eq!(r["uv"]["moved_islands"], 1, "{r}");
+    assert_eq!(r["uv"]["flipped"], 0, "{r}");
+    assert_eq!(r["seams"]["changed"], 1, "{r}");
+    assert!(r.get("warnings").is_none(), "{r}");
+    assert_eq!(seams(&mut s)["count"], 47);
+    ok(&mut s, json!({"op":"undo"}));
+    assert_eq!(seams(&mut s)["count"], 48);
+    let r = ok(&mut s, json!({"op":"uv_align","object":"can"}));
+    assert!(r["uv"]["moved_islands"].as_u64().unwrap() >= 1, "{r}");
+    let e = err(
+        &mut s,
+        json!({"op":"uv_align","object":"can","mode":"straighten"}),
+    );
+    assert_eq!(e["field"], "selected_only", "{e}");
+    ok(
+        &mut s,
+        json!({"op":"select","object":"can","select":{"tag":"top"}}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"uv_align","object":"can","mode":"straighten","axis":"v"}),
+    );
+    assert!(r["uv"]["moved_corners"].as_u64().unwrap() >= 16, "{r}");
+    let e = err(
+        &mut s,
+        json!({"op":"uv_stitch","object":"can","layer":"uv3"}),
+    );
+    assert_eq!(e["field"], "layer");
+}
+
+#[test]
+fn seam_drop_warning_tells_removal_from_rebuild() {
+    let mut s = Session::new();
+    can(&mut s);
+    ok(
+        &mut s,
+        json!({"op":"mark_seam","object":"can","select":{"edges":"border","of":{"tag":"top"}}}),
+    );
+    // Mirror keeps seams (and their mirror images): no warning about seams.
+    let r = ok(&mut s, json!({"op":"mirror","object":"can","axis":"x"}));
+    assert!(!r["warnings"].to_string().contains("seam"), "{r}");
+    // Deleting the top cap removes its rim's seams with the geometry? The
+    // rim edges stay (the tube still uses them) but become boundaries.
+    ok(
+        &mut s,
+        json!({"op":"select","object":"can","select":{"tag":"top"}}),
+    );
+    let r = ok(&mut s, json!({"op":"delete_faces","object":"can"}));
+    let w = r["warnings"].to_string();
+    assert!(!w.contains("rebuilt"), "{r}");
+}
+
+#[test]
+fn texel_measure_equalize_set() {
+    let mut s = Session::new();
+    can(&mut s);
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"box","size":3}),
+    );
+    let m = ok(&mut s, json!({"op":"uv_texel","objects":["can","box"]}));
+    let t = &m["texel"];
+    assert!(t["cv"].as_f64().unwrap() > 0.05, "{m}");
+    assert_eq!(s.history().undo, 2, "measure is not an edit");
+    let r = ok(
+        &mut s,
+        json!({"op":"uv_texel","objects":["can","box"],"mode":"equalize"}),
+    );
+    assert!(r["texel"]["cv"].as_f64().unwrap() < 1e-4, "{r}");
+    assert!(r["texel"]["cv_before"].as_f64().unwrap() > 0.05);
+    let r = ok(
+        &mut s,
+        json!({"op":"uv_texel","object":"box","mode":"set","density":256,"resolution":512}),
+    );
+    assert!(
+        (r["texel"]["mean"].as_f64().unwrap() - 256.0).abs() < 0.01,
+        "{r}"
+    );
+    for (cmd, field) in [
+        (
+            json!({"op":"uv_texel","object":"box","mode":"set"}),
+            "density",
+        ),
+        (
+            json!({"op":"uv_texel","object":"box","density":5}),
+            "density",
+        ),
+        (json!({"op":"uv_texel"}), "object"),
+        (
+            json!({"op":"uv_texel","object":"box","layer":"uv2"}),
+            "layer",
+        ),
+    ] {
+        assert_eq!(err(&mut s, cmd)["field"], field);
+    }
+}
+
+#[test]
+fn udim_command() {
+    let mut s = Session::new();
+    can(&mut s);
+    ok(&mut s, json!({"op":"uv_unwrap","object":"can"}));
+    let r = ok(&mut s, json!({"op":"uv_udim","object":"can","tiles":2}));
+    let t = r["udim"].as_array().unwrap();
+    assert_eq!(t.len(), 2, "{r}");
+    assert_eq!(t[0]["tile"], 1001);
+    assert_eq!(t[1]["tile"], 1002);
+    assert_eq!(r["uv"]["flipped"], 0);
+    let r = ok(
+        &mut s,
+        json!({"op":"uv_udim","object":"can","assign":"keep","margin":0.01}),
+    );
+    assert_eq!(r["udim"].as_array().unwrap().len(), 2, "{r}");
+    assert_eq!(
+        err(&mut s, json!({"op":"uv_udim","object":"can","tiles":0}))["field"],
+        "tiles"
+    );
+}
+
+#[test]
+fn align_and_texel_keep_pins_and_warn() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"box"}),
+    );
+    // Pin everything: rotate leaves every island, warns.
+    ok(&mut s, json!({"op":"uv_pin","object":"box","all":true}));
+    let r = ok(&mut s, json!({"op":"uv_align","object":"box"}));
+    assert_eq!(r["uv"]["moved_islands"], 0, "{r}");
+    assert_eq!(r["uv"]["moved_corners"], 0, "{r}");
+    let w = r["warnings"].to_string();
+    assert!(w.contains("pinned UVs left unrotated"), "{r}");
+    // Straighten: every point is held, nothing moves, warned.
+    ok(
+        &mut s,
+        json!({"op":"select","object":"box","select":{"tag":"top"}}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"uv_align","object":"box","mode":"straighten","axis":"u"}),
+    );
+    assert_eq!(r["uv"]["moved_corners"], 0, "{r}");
+    assert!(
+        r["warnings"].to_string().contains("pinned UV points kept"),
+        "{r}"
+    );
+    // Texel: pinned islands keep their density, warned.
+    let r = ok(
+        &mut s,
+        json!({"op":"uv_texel","object":"box","mode":"set","density":100.0}),
+    );
+    assert!(r["warnings"].to_string().contains("pinned UVs left"), "{r}");
+    // Unpinned: straighten moves the points onto one u.
+    ok(
+        &mut s,
+        json!({"op":"uv_pin","object":"box","all":true,"clear":true}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"uv_align","object":"box","mode":"straighten","axis":"u"}),
+    );
+    assert!(r["uv"]["moved_corners"].as_u64().unwrap() > 0, "{r}");
+    assert!(r.get("warnings").is_none(), "{r}");
 }

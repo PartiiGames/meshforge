@@ -55,6 +55,8 @@ pub(crate) struct OpOutcome {
     pub seams: Option<super::types::MarkInfo>,
     /// `uv_pin` result.
     pub pins: Option<super::types::MarkInfo>,
+    /// `uv_udim` result.
+    pub udim: Option<Vec<super::types::UdimTileInfo>>,
 }
 
 pub(crate) type OpResult = Result<OpOutcome, CommandError>;

@@ -122,6 +122,9 @@ M1 cases are `"status": "active"`. Later phases are listed as `"status": "planne
 | `uv_seams_conformal` | `param_set`: 20 artist-UV parts of the parameterization benchmark (55,863 triangles) | unwrap at the artist seams, conformal (LSCM), pack with margin 0.001 | `bpy.ops.uv.unwrap(method="CONFORMAL")` with the same seams marked |
 | `uv_seams_min_stretch` | the same | unwrap at the artist seams, isometric (LSCM + ARAP where LSCM stretches) | `bpy.ops.uv.unwrap(method="MINIMUM_STRETCH", iterations=10)` |
 | `uv_pin_reunwrap` | the same, every corner at a seam or boundary vertex pinned at its artist UV | re-unwrap at the artist seams, conformal, pins held | `bpy.ops.uv.unwrap(method="CONFORMAL")` with the same pins set |
+| `uv_align_rotation` | `param_set`, starting from the artist UVs | `uv::align` rotate: every island to the axes | `bpy.ops.uv.align_rotation(method="AUTO")`, all UVs selected |
+| `uv_texel_equalise` | `param_set`, starting from the artist UVs | `uv::set_texel_density` to the mean: every island the same texel density | `bpy.ops.uv.average_islands_scale()`, all UVs selected |
+| `uv_udim_pack` | `param_set` with `udim_tiles: 4`: artist islands moved over tiles 1001-1004 | `uv::pack_udim` keep: every island packed inside its tile | `bpy.ops.uv.pack_islands(udim_source="CLOSEST_UDIM", rotate, scale, margin 0.005)` |
 | `uv_lightmap_pack` | `param_set` (no artist UVs used) | `uv::lightmap_pack` into `uv1`: automatic charts, padding 2 texels at 1024² | `bpy.ops.uv.lightmap_pack(PREF_CONTEXT="ALL_FACES", PREF_MARGIN_DIV=0.1, PREF_BOX_DIV=12)` into a new empty layer |
 | `uv_relax` | the same, starting from the artist UVs | `uv::relax`, 20 iterations | `bpy.ops.uv.minimize_stretch(iterations=20)` |
 
@@ -148,7 +151,9 @@ How each op is set up in Blender:
 - **uv_project_pack**: the like-for-like Smart UV Project comparison. Blender: the same setup and timed call as `uv_unwrap_pack`, with `angle_limit`, `area_weight` and `island_margin` from `op_params`. meshforge: `uv::unwrap` with `ChartMode::Project` (`method: "project"`): faces grouped by normal direction, each chart projected orthographically, skyline raster packing (from 128 charts on, a skyline of the charts' bounding rectangles instead, see `uv/boxpack.rs`). `uv_project_body` is the same op on the CC0 body, the organic case with hundreds of charts; it is read as numbers only and never rendered or exported. The meanings of the angle limit differ: ours bounds the angle between normals inside one chart (each face within about half of it of its projection direction), so at the same value we make more charts with less stretch. Quality is measured by `uv_quality --method project` against `uv_quality.py --methods smart_project`.
 - **uv_unwrap_pack** (and the `_high` / `_8k_*` rows): the claim uses the default (`standard`) quality, which must be no worse than Smart UV Project on every quality measure (L2 and max stretch, pack efficiency, flips, overlap) on every input of `uv_quality` (base set, `--set big` and `--set board`, the board's own spheres), with one known exception: `cylinder_256x96` packs below Smart UV (73% vs 77%; open). `uv_unwrap_pack_high` shows the slower `quality: "high"` next to it. Patch segmentation (patches of 12 to 32 faces) starts at 2048 faces (`uv/segment_patch.rs`, `PATCH_MIN_FACES`), with a patch angle of three times the 75th-percentile angle between neighbouring faces, clamped to 5 to 12 degrees (`patch_cos`): on coarse meshes a fixed 5 degrees was below the angle between neighbours, patches held about 3 faces and the face-level path (below 4096 faces) spent most of the unwrap in its Lloyd rounds; fine meshes (the 256 x 128 sphere, `cylinder_256x96`) keep 5 degrees. The two `_4k_` rows mark the former 4096-face threshold, the `_8k_` rows the one before it. edit mode, all faces selected (untimed). Default: the timed call is `bpy.ops.uv.smart_project(angle_limit=66°, margin_method="FRACTION", island_margin=0.001, area_weight=0, correct_aspect=True, scale_to_bounds=False)`, which segments, projects and packs in one operator. `--impl angle_based`: Smart UV Project, Seams from Islands and select-all run untimed; the timed calls are `bpy.ops.uv.unwrap(method="ANGLE_BASED", fill_holes=True, margin_method="FRACTION", margin=0.001)` and `bpy.ops.uv.pack_islands(rotate=True, scale=True, margin_method="FRACTION", margin=0.001)`. The two are not the same work: smart_project projects each island flat (fast, more stretch); meshforge's `uv::unwrap` segments, solves LSCM + ARAP per chart and packs, which is closer to the `angle_based` path in quality. Counts do not change. Quality (stretch, flips, packing) is measured separately by `crates/meshforge-bench/src/bin/uv_quality.rs` with `uv_quality.py` on several inputs.
 
-- **uv_lightmap_pack**: Blender's Lightmap Pack makes per-face islands; ours (`islands: "auto"`, the default) packs automatic low-stretch charts with the padding kept on the packer's raster. Judged by `bench-quality` on: overlap (must be 0), pack efficiency, smallest gap between two charts in texels on a 1024² raster, stretch and flips, each no worse than Blender's. Our `islands: "faces"` (Blender's per-face islands) is not on the board: with 55k one-face charts it packs at 12.8% (2-texel gaps around every triangle) and takes tens of seconds.
+- **uv_udim_pack**: islands of the artist UVs are first spread over tiles 1001-1004 (see `param_set`'s `udim_tiles`: each island shrunk by a power of two to at most 0.9 tiles across, its bounding box centred in tile `k % 4`; the artist islands span up to hundreds of tiles, so without the shrink the tile an island is in depends on which centre is taken); then both pack each island inside the tile it is in. **Blender under `blender -b` packs everything into tile 1001**: with no UV editor there is no UDIM grid, so Closest UDIM finds 1001 for every island (checked on 4 one-face islands centred in 1001-1004: all landed in 1001). Its row is therefore a one-tile Pack Islands of the same islands, so the case is marked `"board": "reference"` (bracketed, outside the speed claim). Ours must use exactly the input's tiles (4) with no face spanning two, and its L2 and max stretch and flips must be no worse than the input's (packing moves islands rigidly and scales every island in every tile by one factor); pack efficiency is reported next to Blender's one tile, not judged. Judged on faces spanning two tiles (must be 0), the mean per-tile pack efficiency, stretch and flips. Gates time it with one repeat and no warm-up: Blender's Pack Islands with closest UDIM took 163 s on this input locally (2 threads), so the default 1 + 5 runs per round do not fit.
+- **uv_align_rotation**: judged on axis alignment (length-weighted mean of `|sin 2θ|` over UV edges, 0 = every edge on an axis), no worse than Blender's; stretch no worse and no flips added to the artist UVs'. Align moves islands rigidly, so the stretch reference is the input (the artist UVs), not Blender's output: L2 stretch within 0.1% of the input's, max stretch within 0.5% (float32 rounding of the input's worst sliver, stretch ~29,000, moves the max by a few tenths of a percent on both sides: +0.14% ours, -0.08% Blender's at 26f52ca). Stitch has no row: `bpy.ops.uv.stitch` returns CANCELLED under `blender -b` with every selection and sync mode we tried (n/a headless); ours is checked by tests (exactly equal UVs across stitched edges, no flips).
+- **uv_lightmap_pack**: Blender's Lightmap Pack makes per-face islands; ours (`islands: "auto"`, the default) packs automatic low-stretch charts with the padding kept on the packer's raster. Judged by `bench-quality` on: overlap (must be 0), pack efficiency, smallest gap between two charts in texels on a 1024² raster, stretch and flips, each no worse than Blender's. `uv_lightmap_pack_faces` is the like-for-like row: our `islands: "faces"` lays every face flat in its plane (no solve) and packs the faces' bounding rectangles, as Blender's Lightmap Pack makes per-face islands.
 - **UV parity cases** (`uv_seams_conformal`, `uv_seams_min_stretch`, `uv_pin_reunwrap`, `uv_relax`; parity track, see "UV parity inputs"): the base mesh gets the artist UVs as its UV layer, the artist seams marked (`use_seam`; ours: `Mesh::set_seam`) and, for `uv_pin_reunwrap`, the pins (`uv_layers.active.pin`; ours: `uv::set_pins`), all untimed. Blender: edit mode, every face selected (and, for `uv_relax`, every UV with `uv.select_all`), untimed; the timed call is `bpy.ops.uv.unwrap(method=..., fill_holes=True, correct_aspect=True, margin_method="FRACTION", margin=0.001, iterations=10)` or `bpy.ops.uv.minimize_stretch(fill_holes=True, blend=0, iterations=20)`. meshforge: `uv::unwrap` with `ChartMode::Seams` (`Flatten::Conformal` or `Isometric`, margin 0.001; pinned charts are held and not packed) or `uv::relax` (20 iterations). Quality (`bench-quality`): L2 and max stretch, flips, overlap, and, for the unwraps, pack efficiency; `uv_relax` also reports the artist UVs' own numbers; `uv_pin_reunwrap` how far each tool moved the pinned UVs (`<case>.pins.json`, written by meshforge-bench: the pinned corners as (face, corner) in the input's order).
 
 Every repeat starts from a fresh copy of the input. Input generation, BMesh or object setup, selection and modifier setup are untimed. Python's garbage collector is turned off during the timed call.
@@ -173,7 +178,7 @@ These definitions are exact. meshforge-bench must build the same vertex order an
 - **`obj_file`** `{path}`: a mesh file in the repository, path relative to the repository root (the parent of `bench-blender/`): `v` lines are the vertices in order, `f` lines the polygons with their corners in order (only the vertex index of `v/vt/vn` is used; negative indices count back from the last vertex). Nothing else in the file is read.
 - **`cylinder`** `{segments s, radius r, height h, center}` (part of the above): along z; bottom ring vertex `j` at `center + (r cos φ, r sin φ, -h/2)`, `φ = 2πj/s`, then the top ring at `+h/2`; faces: s side quads `[b_j, b_j+1, t_j+1, t_j]`, the bottom cap `[b_s-1, ..., b_0]`, the top cap `[t_0, ..., t_s-1]`.
 
-- **`param_set`** `{manifest, pins?}` (UV parity cases): every file of the manifest (`bench-blender/param_subset.json`) in its order, read from `$MESHFORGE_PARAM_DIR` (default `<repo>/.cache/param-subset`), concatenated into one mesh: each file's vertices follow the previous file's (indices offset), faces in file order with the vertex index of each `v/vt` corner. Also, per corner, the artist UV: the `vt` it names, `(u, v)` as float32, times a per-part power of two `2^e` with `e = round(0.5·log2(A3 / Auv))` (`A3`, `Auv`: the part's 3D and UV area over fan triangles of its faces, in double precision), so parts whose artists used different UV scales get about one texel density; the product is exact in float32 (Blender's UV layer as is; stored v down as `1 - v` in float32, in the result files and in meshforge's `uv0`). Seams: the interior edges (used once in each direction) whose two faces name different `vt` indices at either end. `pins: "seam_vertices"`: every corner of a vertex on a seam or on an open boundary edge is pinned. See "UV parity inputs".
+- **`param_set`** `{manifest, pins?}` (UV parity cases): every file of the manifest (`bench-blender/param_subset.json`) in its order, read from `$MESHFORGE_PARAM_DIR` (default `<repo>/.cache/param-subset`), concatenated into one mesh: each file's vertices follow the previous file's (indices offset), faces in file order with the vertex index of each `v/vt` corner. Also, per corner, the artist UV: the `vt` it names, `(u, v)` as float32, times a per-part power of two `2^e` with `e = round(0.5·log2(A3 / Auv))` (`A3`, `Auv`: the part's 3D and UV area over fan triangles of its faces, in double precision), so parts whose artists used different UV scales get about one texel density; the product is exact in float32 (Blender's UV layer as is; stored v down as `1 - v` in float32, in the result files and in meshforge's `uv0`). Seams: the interior edges (used once in each direction) whose two faces name different `vt` indices at either end. `udim_tiles: n`: islands (faces joined across interior non-seam edges, numbered by their first face) are moved, one float32 translation each (v up), so island `k`'s corner mean sits at the centre of tile `k % n` (the translation is computed in double precision from the mean; the two sides may round its last bit differently). `pins: "seam_vertices"`: every corner of a vertex on a seam or on an open boundary edge is pinned. See "UV parity inputs".
 
 `blender_bench.py` (functions `gen_*`, and `load_param_set`) is the reference implementation.
 
@@ -264,6 +269,95 @@ Two cases (`"phase": "parity-hair"`) time strands on a surface: the input is the
 | `hair_interpolate_1m` | `strands::interpolate`: 1,000,000 children from 2,000 guides (each side's own generated guides, untimed), 4 guides per child, follow normal off, part by islands | **Interpolate Hair Curves** node group on a new hair object: Geometry = Object Info of the applied guides (2,000 strands from Generate Hair Curves, applied untimed), Surface = the sphere, Density = 1,000,000 / area, Interpolation Guides 4, Follow Surface Normal off, Part by Mesh Islands on, Viewport Amount 1; timed as above | same counts, guides per child and options; follow normal is off on both sides because with it on, Blender 5.0.1's children on this sphere point into the surface (tips at radius 0.9 instead of 1.1, measured with and without a UV map) |
 
 Both sides write the strands (and for interpolate the guides) untimed as `<case>.mfhc` / `<case>.guides.mfhc` (format: `crates/meshforge-bench/src/curvefile.rs`). `bench-quality` measures both with the same code (`meshforge::strands::metrics` and a BVH of the input): root distance to the surface (max, mean), root-density evenness (CV of the 8-nearest-neighbour density estimate), minimum and mean root spacing, lengths and the length error against the target (generate), and child-to-guide shape deviation against each side's own guides (interpolate). Verdict "within tolerance" when no measure is worse than Blender's (roots: within 1e-5 or no worse; density CV: within 5%; length error: within 1e-5 or no worse; deviation: within 10% + 1e-4).
+## Hair: `hair_cards` (parity)
+
+**Input `strands_ball`** (`strands`, `points`, `clumps`): clumped strands on
+a ball, built by the op on both sides before the clock starts (mirrors:
+`strands_ball` in blender_bench.py, `meshforge::hair_cards::synth::clumped_ball`; bench module
+`crates/meshforge-bench/src/hair_cards.rs`).
+Strand `i` of `n`, point `k` of `p`, `t = k / (p - 1)`, in f64:
+
+* root direction `d_i`: `y = 1 - 1.2 (i + 0.5) / n`, `r = sqrt(1 - y^2)`,
+  `phi = 2.399963229728653 i`, `d = (r cos phi, y, r sin phi)`; root `0.1 d`;
+* clump guide `g`: the nearest of `clumps` directions made by the same
+  formula with `n = clumps` (ties: lowest index);
+* length `L_i = 0.25 (0.8 + 0.2 frac(0.6180339887 i))`;
+* `shape(d, L, t) = 0.1 d + L (0.35 t d + (0, -0.8 t^2, 0))`;
+* point `= shape(d_g, L_i, t) + 0.1 (d_i - d_g)(1 - 0.75 t) + 0.004 sin(12 t + g) (-d_i.z, 0, d_i.x)`;
+* radius 0.00004 at the root, 0.00001 at the tip (ours; Blender's ribbon
+  width is `op_params.ribbon_width` = the root diameter).
+
+**Ops.** Blender has no strand-to-card clustering. Its closest built-in
+path is one flat ribbon per strand: a hair Curves object with a geometry
+nodes modifier (Curve to Mesh, Curve Line profile, no caps); timed: the
+depsgraph evaluation and reading the mesh from `Object.evaluated_geometry()`
+(Curves objects have no `new_from_object` path). Ours,
+`hair_cards::cards_from_strands`, clusters the strands and builds cards at
+three levels of detail (timed: all three). The outputs differ in kind:
+Blender's mesh has `strands x (points - 1) x 2` triangles; ours has a
+few thousand. Quality is reported, not gated, for this row: triangles per
+level and the silhouette IoU and coverage of each level against the strands
+(4 orthographic views at 512 px, cards opaque). Blender's ribbons match the strand silhouette by construction.
+The row also reports, untimed, our texture bake (`bake_ms`, 1024 x 512)
+and the silhouette of the finest level with the baked alpha applied
+(`textured_lod0`, at cutoff 1/255 and 0.5).
+
+### Hair-card bake (`hair_cards_bake_50k`)
+
+The same `strands_ball` strands baked onto the same cards. The cards are
+our finest level (default options), written once per run by
+`meshforge-bench --write-inputs` as `<case>.glb` (positions, normals, atlas
+`uv0`; both sides record its sha256) and imported by Blender untimed.
+Blender's path for "strands to a card texture" is a Cycles bake, selected
+to active: Cycles bakes only from meshes (a hair Curves object as the
+selected source is refused: "not a mesh"), so the strands are given as
+closed hexagonal tubes with the strands' tapering radius
+(`radius_root` 0.00004 to `radius_tip` 0.00001; `tube_sides` 6), built
+untimed; the cards are active, with one image texture (`size` 1024 x 512,
+float, non-colour) and the tubes emit white: an EMIT bake with
+`cage_extrusion` = `extrusion` (0.02), `max_ray_distance` 0.04, margin 0,
+one sample (a probe found more samples change nothing: Cycles bakes one
+ray per texel centre, so its coverage is 0 or 1 per texel). That 1x bake
+misses most strands (they are 0.02 to 0.08 mm wide, a texel is about
+0.1 mm on a card). The row `hair_cards_bake_50k_ss4` gives Blender
+anti-aliasing: it bakes a 4x wider and taller image (4096 x 2048, 16 rays
+per output texel) and box-averages each 4 x 4 block into fractional
+coverage at 1024 x 512 (the averaging is untimed). Both rows are timed,
+but **both are reference rows with no claim** (`"board": "reference"`:
+bracketed, out of the geometric mean): neither is a careful-user setup.
+The atlas cells are shared by many cards (about 125 per cell), and the
+selected-to-active bake writes each cell from every card that uses it in
+turn, each overwriting the last: about 125x the rays needed, and it likely
+also caps Blender's IoU (0.72 to 0.77 at 4x). A careful-user row (one card,
+or the same up to 6 cards we use, per cell; the smallest supersample that
+keeps IoU; the tightest cage) will carry the speed claim and the quality
+verdict when it lands.
+Timed: the bake operator (scene sync, BVH build, bake). Ours, timed:
+`hair_cards::bake::bake` of the finest level (colour, flow, depth,
+root-tip, id and alpha maps from up to 6 cards per atlas cell; the cards
+are built before the clock). Quality: the cards textured with each side's
+coverage (our alpha, Blender's red channel) against the strands,
+silhouette IoU and coverage over 4 orthographic views at 512 px, at alpha
+cutoffs 1/255 and 0.5; verdict "within tolerance" when ours is no lower
+than Blender's minus 0.005 at both (reported per row; no claim yet). The
+atlas cells are shared by many cards (cells by width-to-length class);
+these rows bake each cell in Blender from every card that uses it, ours
+from the 6 with the most strands.
+
+### Fur shells and fins (`hair_fur_ball`, quality only)
+
+Blender has no shell-and-fin fur: its fur is real strands. The row grows
+them with Generate Hair Curves on the same sphere (radius 0.1, count
+20,000, length 0.02, 4 points; the `hair_generate` path above, timed as
+there) and times our `hair_fur` geometry and texture generation (shells,
+fins and both textures' texels: 16 layers, gravity 0, `uv_scale` 8, a
+256 px shell texture at density 0.5; the command's PNG encoding of the
+two textures is not in the timed region); the board marks it
+`no_blender_equivalent`. Quality: our
+alpha-tested layers (each shell at its own cutoff, fins at 0.3, textures
+repeating) against Blender's strands drawn with radius `strand_radius`
+(0.0001 at the root, a quarter at the tip): silhouette IoU and coverage,
+4 orthographic views at 512 px, reported, not judged.
 
 ### Painted density map (`fur_generate_painted_100k`)
 

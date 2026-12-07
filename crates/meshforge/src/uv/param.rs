@@ -46,6 +46,9 @@ pub(crate) struct ParamOpts {
     /// Run ARAP only on charts whose LSCM result has a normalised `L∞`
     /// stretch above this; `None`: always (when `arap_iterations > 0`).
     pub arap_above: Option<f64>,
+    /// Refine with SLIM (`slim.rs`) after ARAP when the chart's normalised
+    /// `L∞` stretch is still above this; `None`: never.
+    pub slim_above: Option<f64>,
 }
 
 /// Flattens a disk chart. UVs per wedge, counter-clockwise = front.
@@ -99,6 +102,15 @@ pub(crate) fn parameterize(cm: &ChartMesh, o: &ParamOpts) -> Result<Vec<V2>, Par
         // (Without ARAP the LSCM result was checked above.)
         if count_flips(cm, &frames, &uv) > 0 {
             return Err(ParamFail::Flipped);
+        }
+        if o.slim_above
+            .is_some_and(|b| chart_linf(cm, &frames, &uv) > b)
+        {
+            let mut refined = uv.clone();
+            super::slim::refine(cm, &frames, vars.pin, &mut refined, super::slim::ITERATIONS);
+            if count_flips(cm, &frames, &refined) == 0 {
+                uv = refined;
+            }
         }
     }
     if boundary_self_intersects(cm, &uv) {

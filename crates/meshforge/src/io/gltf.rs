@@ -280,6 +280,16 @@ pub struct Material {
     pub occlusion_texture: Option<TextureRef>,
     /// `emissiveTexture` (sRGB; multiplied by `emissive`).
     pub emissive_texture: Option<TextureRef>,
+    /// `KHR_materials_anisotropy` direction map (red, green: direction in
+    /// the tangent frame, mapped from -1..1 to 0..1; blue: strength). Hair
+    /// cards use it for the strand flow.
+    pub anisotropy_texture: Option<TextureRef>,
+    /// `KHR_materials_anisotropy` strength, 0..=1 (written when above 0 or
+    /// with a map).
+    pub anisotropy_strength: f32,
+    /// `KHR_materials_anisotropy` rotation of the direction, radians
+    /// (counter-clockwise from the tangent).
+    pub anisotropy_rotation: f32,
     /// Linear `emissiveFactor`.
     pub emissive: [f32; 3],
     /// `KHR_materials_emissive_strength` (1 = not written).
@@ -307,6 +317,9 @@ impl Default for Material {
             normal_texture: None,
             occlusion_texture: None,
             emissive_texture: None,
+            anisotropy_texture: None,
+            anisotropy_strength: 0.0,
+            anisotropy_rotation: 0.0,
             emissive: [0.0; 3],
             emissive_strength: 1.0,
             alpha_mode: None,
@@ -319,14 +332,15 @@ impl Default for Material {
 
 impl Material {
     /// The texture slots, in a fixed order: base colour, metallic-roughness,
-    /// normal, occlusion, emissive.
-    pub fn textures(&self) -> [Option<&TextureRef>; 5] {
+    /// normal, occlusion, emissive, anisotropy.
+    pub fn textures(&self) -> [Option<&TextureRef>; 6] {
         [
             self.base_color_texture.as_ref(),
             self.metallic_roughness_texture.as_ref(),
             self.normal_texture.as_ref(),
             self.occlusion_texture.as_ref(),
             self.emissive_texture.as_ref(),
+            self.anisotropy_texture.as_ref(),
         ]
     }
 }
@@ -375,6 +389,16 @@ fn material_json(
         v["doubleSided"] = json!(true);
     }
     let mut ext = m.extensions.clone();
+    if m.anisotropy_strength > 0.0 || m.anisotropy_texture.is_some() {
+        let mut a = json!({ "anisotropyStrength": m.anisotropy_strength });
+        if m.anisotropy_rotation != 0.0 {
+            a["anisotropyRotation"] = json!(m.anisotropy_rotation);
+        }
+        if let Some(t) = &m.anisotropy_texture {
+            a["anisotropyTexture"] = tw.info(t, None, images, bin)?;
+        }
+        ext.insert(ANISOTROPY.into(), a);
+    }
     if m.emissive_strength != 1.0 {
         ext.insert(
             EMISSIVE_STRENGTH.into(),
@@ -388,6 +412,7 @@ fn material_json(
 }
 
 const EMISSIVE_STRENGTH: &str = "KHR_materials_emissive_strength";
+const ANISOTROPY: &str = "KHR_materials_anisotropy";
 
 /// Size of what was exported.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -404,6 +429,9 @@ pub struct ExportStats {
     pub line_segments: usize,
     /// Line points written.
     pub line_points: usize,
+    /// Vertices whose stored tangent was (nearly) parallel to the written
+    /// normal, or missing: written as an arbitrary unit vector across it.
+    pub fallback_tangents: usize,
 }
 
 /// Exports a scene as binary glTF (`.glb`).
@@ -697,8 +725,25 @@ fn build_document(
                     | Src::Vertex(AttrData::Vec4(_) | AttrData::Vec3(_))
             )
         });
+        // Tangents (`xyz` along +u, `w` = ±1) only with normals and UVs, as
+        // glTF requires, and only when every one is a unit vector with w ±1
+        // (an edit that added corners without tangents leaves zeros: the
+        // layer is then left out rather than written wrong).
+        let unit = |t: &[f32; 4]| {
+            let l = t[0] * t[0] + t[1] * t[1] + t[2] * t[2];
+            (0.98..=1.02).contains(&l) && t[3].abs() == 1.0
+        };
+        let tangent = find_layer(m, attr::TANGENT)
+            .filter(|s| match s {
+                Src::Corner(AttrData::Vec4(t)) => {
+                    m.faces().flat_map(|f| m.face_halfedges(f)).all(|h| t.get(h.index()).is_some_and(unit))
+                }
+                Src::Vertex(AttrData::Vec4(t)) => m.vertices().all(|v| t.get(v.index()).is_some_and(unit)),
+                _ => false,
+            })
+            .filter(|_| normal.is_some() && !uvs.is_empty());
         let mut corner_layers: Vec<&AttrData> = Vec::new();
-        for s in normal.iter().chain(uvs.iter()).chain(color.iter()) {
+        for s in normal.iter().chain(uvs.iter()).chain(color.iter()).chain(tangent.iter()) {
             if let Src::Corner(a) = s {
                 corner_layers.push(a);
             }
@@ -754,6 +799,34 @@ fn build_document(
             json!(bin.floats(&normals, "VEC3", Some(ARRAY_BUFFER), false)),
         );
 
+        // Tangents are made orthogonal to the normals actually written
+        // (Gram-Schmidt: t - n (n.t), normalised), so a merge, recomputed or
+        // flat/auto normals can't leave a skewed TANGENT; one already
+        // orthogonal is written as stored. A tangent (nearly) parallel to
+        // its normal has no usable direction: that corner gets any unit
+        // vector across the normal and is counted
+        // ([`ExportStats::fallback_tangents`]).
+        let tangent_vals: Option<Vec<[f32; 4]>> = tangent.as_ref().map(|s| {
+            let (Src::Corner(a) | Src::Vertex(a)) = s;
+            let v = a.as_vec4().expect("filtered");
+            (0..nout)
+                .map(|o| {
+                    let c = pick(s, o);
+                    let n = normals[o];
+                    let t = if c == u32::MAX as usize { None } else { orthogonal_tangent(v[c], n) };
+                    t.unwrap_or_else(|| {
+                        stats.fallback_tangents += 1;
+                        any_perpendicular(n)
+                    })
+                })
+                .collect()
+        });
+        if let Some(vals) = &tangent_vals {
+            attrs.insert(
+                "TANGENT".into(),
+                json!(bin.floats(vals, "VEC4", Some(ARRAY_BUFFER), false)),
+            );
+        }
         for (n, s) in uvs.iter().enumerate() {
             let (Src::Corner(a) | Src::Vertex(a)) = s;
             let v = a.as_vec2().expect("filtered");
@@ -1000,6 +1073,11 @@ fn build_document(
             if m.emissive_strength != 1.0 && !used.contains(&EMISSIVE_STRENGTH) {
                 used.push(EMISSIVE_STRENGTH);
             }
+            if (m.anisotropy_strength > 0.0 || m.anisotropy_texture.is_some())
+                && !used.contains(&ANISOTROPY)
+            {
+                used.push(ANISOTROPY);
+            }
             for k in m.extensions.keys() {
                 if !used.contains(&k.as_str()) {
                     used.push(k);
@@ -1056,6 +1134,33 @@ fn seam_pairs(m: &Mesh, vert_src: &[u32], tris: &[[u32; 3]]) -> Vec<u32> {
         }
     }
     out
+}
+
+/// `t` made orthogonal to the unit normal `n` (Gram-Schmidt) and
+/// normalised, `w` snapped to ±1; `None` when `t` is (nearly) parallel to
+/// `n` or not finite.
+fn orthogonal_tangent(t: [f32; 4], n: [f32; 3]) -> Option<[f32; 4]> {
+    let d = t[0] * n[0] + t[1] * n[1] + t[2] * n[2];
+    let w = if t[3] < 0.0 { -1.0 } else { 1.0 };
+    let l2 = t[0] * t[0] + t[1] * t[1] + t[2] * t[2];
+    if d.abs() < 1e-6 && (l2 - 1.0).abs() < 1e-6 {
+        // Already a unit vector across the normal: written as stored.
+        return Some([t[0], t[1], t[2], w]);
+    }
+    let r = [t[0] - n[0] * d, t[1] - n[1] * d, t[2] - n[2] * d];
+    let l = (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]).sqrt();
+    if !(l.is_finite() && l > 1e-2) {
+        return None;
+    }
+    Some([r[0] / l, r[1] / l, r[2] / l, w])
+}
+
+/// A unit tangent perpendicular to the unit normal `n`, `w` = 1 (for
+/// corners without a usable tangent).
+fn any_perpendicular(n: [f32; 3]) -> [f32; 4] {
+    let a = if n[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let t = orthogonal_tangent([a[0], a[1], a[2], 1.0], n);
+    t.unwrap_or([1.0, 0.0, 0.0, 1.0])
 }
 
 fn fix_normal(n: [f32; 3]) -> [f32; 3] {
@@ -1264,6 +1369,7 @@ pub fn read_material_set(
             &mut m.normal_texture,
             &mut m.occlusion_texture,
             &mut m.emissive_texture,
+            &mut m.anisotropy_texture,
         ] {
             if slot.is_some_and(|t| !usable.get(t.image).copied().unwrap_or(false)) {
                 warnings.push(format!(
@@ -1325,16 +1431,23 @@ fn parse_materials(doc: &Value, warnings: &mut Vec<String>) -> Vec<Material> {
             let normal_texture = tex(m.get("normalTexture"), Some("scale"));
             let occlusion_texture = tex(m.get("occlusionTexture"), Some("strength"));
             let emissive_texture = tex(m.get("emissiveTexture"), None);
-            if dropped > 0 {
-                warnings.push(format!(
-                    "material '{name}': {dropped} texture map(s) dropped (bad texture index, or an image only an unsupported extension gives, e.g. EXT_texture_avif)"
-                ));
-            }
             let mut extensions = Map::new();
             let mut emissive_strength = 1.0;
+            let (mut anisotropy_texture, mut anisotropy_strength, mut anisotropy_rotation) =
+                (None, 0.0f32, 0.0f32);
             if let Some(ext) = m.get("extensions").and_then(Value::as_object) {
                 for (k, v) in ext {
-                    if k == EMISSIVE_STRENGTH {
+                    if k == ANISOTROPY {
+                        let num = |key: &str| {
+                            v.get(key)
+                                .and_then(Value::as_f64)
+                                .map(|x| x as f32)
+                                .filter(|x| x.is_finite())
+                        };
+                        anisotropy_strength = num("anisotropyStrength").unwrap_or(0.0).clamp(0.0, 1.0);
+                        anisotropy_rotation = num("anisotropyRotation").unwrap_or(0.0);
+                        anisotropy_texture = tex(v.get("anisotropyTexture"), None);
+                    } else if k == EMISSIVE_STRENGTH {
                         emissive_strength = v
                             .get("emissiveStrength")
                             .and_then(Value::as_f64)
@@ -1348,6 +1461,11 @@ fn parse_materials(doc: &Value, warnings: &mut Vec<String>) -> Vec<Material> {
                     }
                 }
             }
+            if dropped > 0 {
+                warnings.push(format!(
+                    "material '{name}': {dropped} texture map(s) dropped (bad texture index, or an image only an unsupported extension gives, e.g. EXT_texture_avif)"
+                ));
+            }
             Material {
                 base_color,
                 metallic: f("metallicFactor", 1.0),
@@ -1357,6 +1475,9 @@ fn parse_materials(doc: &Value, warnings: &mut Vec<String>) -> Vec<Material> {
                 normal_texture,
                 occlusion_texture,
                 emissive_texture,
+                anisotropy_texture,
+                anisotropy_strength,
+                anisotropy_rotation,
                 emissive,
                 emissive_strength,
                 alpha_mode: m
@@ -2548,6 +2669,54 @@ mod tests {
     use super::*;
     use crate::math::mat4_from_trs;
     use crate::{AttrKind, Mesh};
+
+    #[test]
+    fn tangent_gram_schmidt() {
+        let t = orthogonal_tangent([1.0, 0.0, 0.5, -0.3], [0.0, 0.0, 1.0]).unwrap();
+        assert_eq!(t, [1.0, 0.0, 0.0, -1.0]);
+        // Already orthogonal: written as stored (bit for bit).
+        let u = [0.6, 0.8, 0.0, 1.0];
+        assert_eq!(orthogonal_tangent(u, [0.0, 0.0, 1.0]), Some(u));
+        assert_eq!(orthogonal_tangent([0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0]), None);
+        assert_eq!(orthogonal_tangent([f32::NAN, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0]), None);
+        for n in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0], [0.6, 0.8, 0.0]] {
+            let t = any_perpendicular(n);
+            let d = t[0] * n[0] + t[1] * n[1] + t[2] * n[2];
+            let l = t[0] * t[0] + t[1] * t[1] + t[2] * t[2];
+            assert!(d.abs() < 1e-6 && (l - 1.0).abs() < 1e-5, "{n:?} {t:?}");
+        }
+    }
+
+    #[test]
+    fn parallel_tangents_fall_back_per_corner() {
+        use crate::attr::{AttrDomain, NORMAL, TANGENT, UV0};
+        let mut m = Mesh::cylinder(0.2, 2.0, 8, true);
+        let hs = m.halfedge_slots();
+        let mut n = vec![[0.0f32, 0.0, 1.0]; hs];
+        for f in m.faces() {
+            let fn_ = m.face_normal(f);
+            for h in m.face_halfedges(f) {
+                n[h.index()] = fn_;
+            }
+        }
+        m.add_attr(AttrDomain::Corner, UV0, AttrKind::Vec2);
+        if let AttrData::Vec3(v) = m.add_attr(AttrDomain::Corner, NORMAL, AttrKind::Vec3) {
+            v.copy_from_slice(&n);
+        }
+        // Every tangent along its own normal: each corner falls back, the
+        // layer is still written.
+        if let AttrData::Vec4(t) = m.add_attr(AttrDomain::Corner, TANGENT, AttrKind::Vec4) {
+            for (t, n) in t.iter_mut().zip(&n) {
+                *t = [n[0], n[1], n[2], 1.0];
+            }
+        }
+        assert_eq!(n.len(), hs);
+        let (glb, st) = export_glb_with_stats(&Scene::from_mesh("c", m), &ExportOptions::default()).unwrap();
+        assert!(st.fallback_tangents > 0, "{st:?}");
+        let jlen = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + jlen]).unwrap();
+        assert!(doc["meshes"][0]["primitives"][0]["attributes"]["TANGENT"].is_u64());
+    }
 
     fn skinned_scene() -> Scene {
         let mut mesh = Mesh::cylinder(0.2, 2.0, 8, true);

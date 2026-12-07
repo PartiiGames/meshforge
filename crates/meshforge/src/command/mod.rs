@@ -25,6 +25,8 @@ mod checkpoints;
 mod contact_geo;
 mod edit_ops;
 mod fit_cmd;
+mod hair_cards_cmd;
+mod hair_fur_cmd;
 mod hair_cmd;
 mod hair_groom;
 mod hair_texture;
@@ -54,6 +56,10 @@ mod tests_hair;
 #[cfg(all(test, feature = "png"))]
 mod tests_hair_texture;
 #[cfg(test)]
+mod tests_hair_cards;
+#[cfg(test)]
+mod tests_hair_fur;
+#[cfg(test)]
 mod tests_followups;
 #[cfg(test)]
 mod tests_modifiers;
@@ -75,12 +81,12 @@ mod tests_sweep;
 mod tests_tags;
 #[cfg(test)]
 mod tests_text;
+#[cfg(all(test, feature = "uv"))]
+mod tests_uv_edit;
 #[cfg(test)]
 mod tests_texture;
 #[cfg(all(test, feature = "bake"))]
 mod tests_bake;
-#[cfg(all(test, feature = "uv"))]
-mod tests_uv_edit;
 mod text_cmd;
 mod texture_cmd;
 mod types;
@@ -595,10 +601,13 @@ fn capped(ids: Vec<u32>, truncated: &mut bool) -> Vec<u32> {
 }
 
 /// Removes stored normals after a geometry edit so they are recomputed from
-/// the new shape (stale normals would shade and export wrongly).
+/// the new shape (stale normals would shade and export wrongly). Stored
+/// tangents go too: they belong to the old normals.
 fn strip_normals(m: &mut Mesh) {
     m.remove_attr(AttrDomain::Corner, NORMAL);
     m.remove_attr(AttrDomain::Vertex, NORMAL);
+    m.remove_attr(AttrDomain::Corner, crate::attr::TANGENT);
+    m.remove_attr(AttrDomain::Vertex, crate::attr::TANGENT);
 }
 
 fn has_normals(m: &Mesh) -> bool {
@@ -1538,16 +1547,21 @@ impl Session {
         let o = self.obj_mut(idx);
         let tags_before = tags::counts(&o.mesh);
         let before = SlotSnapshot::capture(&o.mesh);
-        let seams_before = o.mesh.num_seams();
+        // Marked seams as vertex pairs, to follow them through the op.
+        let seam_pairs: Vec<(VertId, VertId)> = o
+            .mesh
+            .seam_edges()
+            .into_iter()
+            .map(|e| o.mesh.edge_vertices(e))
+            .collect();
         let mut outcome = f(&mut o.mesh)?;
-        if seams_before > 0 && outcome.seams.is_none() {
-            let left = o.mesh.num_seams();
-            if left < seams_before {
-                outcome.warnings.push(format!(
-                    "{op} rebuilt edges and dropped {} of the {seams_before} marked UV seams; mark them again (mark_seam) before uv_unwrap",
-                    seams_before - left
-                ));
-            }
+        if !seam_pairs.is_empty() && outcome.seams.is_none() {
+            outcome.warnings.extend(seam_drop_warning(
+                op,
+                &o.mesh,
+                &seam_pairs,
+                outcome.remap.as_ref(),
+            ));
         }
         if cfg!(debug_assertions) {
             if let Err(errs) = o.mesh.validate() {
@@ -1622,6 +1636,7 @@ impl Session {
         res.uv = outcome.uv;
         res.edges = outcome.edges;
         res.seams = outcome.seams;
+        res.udim = outcome.udim;
         res.pins = outcome.pins;
         Ok(res)
     }
@@ -2202,6 +2217,8 @@ impl Session {
             }
             c @ (Command::HairTrim { .. } | Command::HairSmooth { .. } | Command::HairStraighten { .. } | Command::HairClump { .. } | Command::HairFrizz { .. } | Command::HairCurl { .. } | Command::HairComb { .. } | Command::HairSetAttributes { .. }) => self.hair_groom_cmd(tx, op, c),
             c @ Command::HairStroke { .. } => self.hair_stroke_cmd(tx, op, c),
+            c @ Command::HairCards { .. } => self.hair_cards_cmd(tx, op, c),
+            c @ Command::HairFur { .. } => self.hair_fur_cmd(tx, op, c),
             Command::Revolve {
                 mut profile,
                 name,
@@ -2827,6 +2844,57 @@ impl Session {
                 clear,
             } => self.uv_pin(tx, op, object, layer, vertices, all, clear),
             #[cfg(not(feature = "uv"))]
+            Command::UvUdim { .. } => Err(CommandError::unsupported("uv_udim", "uv")),
+            #[cfg(feature = "uv")]
+            Command::UvUdim {
+                object,
+                layer,
+                tiles,
+                assign,
+                margin,
+            } => self.uv_udim(tx, op, object, layer, tiles, assign, margin),
+            #[cfg(not(feature = "uv"))]
+            Command::UvTexel { .. } => Err(CommandError::unsupported("uv_texel", "uv")),
+            #[cfg(feature = "uv")]
+            Command::UvTexel {
+                object,
+                objects,
+                layer,
+                mode,
+                density,
+                resolution,
+            } => self.uv_texel(tx, op, object, objects, layer, mode, density, resolution),
+            #[cfg(not(feature = "uv"))]
+            Command::UvStitch { .. } => Err(CommandError::unsupported("uv_stitch", "uv")),
+            #[cfg(feature = "uv")]
+            Command::UvStitch {
+                object,
+                layer,
+                edges,
+                select,
+                snap_islands,
+                clear_seams,
+            } => self.uv_stitch(
+                tx,
+                op,
+                object,
+                layer,
+                edges,
+                select,
+                snap_islands,
+                clear_seams,
+            ),
+            #[cfg(not(feature = "uv"))]
+            Command::UvAlign { .. } => Err(CommandError::unsupported("uv_align", "uv")),
+            #[cfg(feature = "uv")]
+            Command::UvAlign {
+                object,
+                layer,
+                mode,
+                axis,
+                selected_only,
+            } => self.uv_align(tx, op, object, layer, mode, axis, selected_only),
+            #[cfg(not(feature = "uv"))]
             Command::UvLightmap { .. } => Err(CommandError::unsupported("uv_lightmap", "uv")),
             #[cfg(feature = "uv")]
             Command::UvLightmap {
@@ -3310,6 +3378,9 @@ impl Session {
                 normal_texture,
                 occlusion_texture,
                 emissive_texture,
+                anisotropy_texture,
+                anisotropy_strength,
+                anisotropy_rotation,
                 clear_textures,
                 emissive,
                 emissive_strength,
@@ -3333,8 +3404,11 @@ impl Session {
                         normal_texture,
                         occlusion_texture,
                         emissive_texture,
+                        anisotropy_texture,
                     ]
                     .map(|t| t.map(|b| *b)),
+                    anisotropy_strength,
+                    anisotropy_rotation,
                     clear: clear_textures.unwrap_or_default(),
                     emissive,
                     emissive_strength,
@@ -4147,6 +4221,9 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::UvPin { object, .. }
         | Command::UvRelax { object, .. }
         | Command::UvLightmap { object, .. }
+        | Command::UvStitch { object, .. }
+        | Command::UvAlign { object, .. }
+        | Command::UvUdim { object, .. }
         | Command::Inset { object, .. }
         | Command::Displace { object, .. }
         | Command::SetMaterial { object, .. }
@@ -4170,6 +4247,11 @@ fn command_object(cmd: &Command) -> Option<&str> {
         } => object.as_deref().or(skeleton.as_deref()),
         Command::AutoWeights { objects, .. } => objects.first().map(|s| s.as_str()),
         Command::CreateSkeleton { name, .. } => Some(name),
+        Command::UvTexel {
+            object, objects, ..
+        } => object
+            .as_deref()
+            .or(objects.as_ref().and_then(|o| o.first()).map(|s| s.as_str())),
         Command::Join { name, objects, .. } => {
             name.as_deref().or(objects.first().map(|s| s.as_str()))
         }
@@ -4181,9 +4263,10 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Sweep { name, .. }
         | Command::Pipe { name, .. }
         | Command::CreateText { name, .. } => name.as_deref(),
-        Command::HairGenerate { name, object, .. } | Command::HairInterpolate { name, object, .. } => {
-            name.as_deref().or(Some(object))
-        }
+        Command::HairGenerate { name, object, .. }
+        | Command::HairInterpolate { name, object, .. }
+        | Command::HairCards { name, object, .. }
+        | Command::HairFur { name, object, .. } => name.as_deref().or(Some(object)),
         Command::HairTrim { object, .. }
         | Command::HairSmooth { object, .. }
         | Command::HairStraighten { object, .. }
@@ -4229,6 +4312,56 @@ fn mat3_mul(a: &[[f32; 3]; 3], b: &[[f32; 3]; 3]) -> [[f32; 3]; 3] {
         }
     }
     o
+}
+
+/// What happened to the marked seams `before` (vertex pairs before the op)
+/// through an op that did not manage seams itself: edges kept without
+/// their seam flag (an op that forgot to carry it), seams of a rebuilt mesh
+/// that cannot be followed, and seam edges removed with their geometry.
+/// Split edges (loop cut, subdivide) carry their flag and are not counted.
+fn seam_drop_warning(
+    op: &str,
+    m: &Mesh,
+    before: &[(VertId, VertId)],
+    remap: Option<&crate::mesh::Remap>,
+) -> Option<String> {
+    let total = before.len();
+    let left = m.num_seams();
+    let (mut cleared, mut lost, mut removed) = (0usize, 0usize, 0usize);
+    for &(a, b) in before {
+        let map = |v: VertId| match remap {
+            Some(r) => r.vertex(v),
+            None => m.is_vertex_alive(v).then_some(v),
+        };
+        match (map(a), map(b)) {
+            (Some(a), Some(b)) => match m.find_halfedge(a, b) {
+                Some(h) if !m.is_seam(h.edge()) => cleared += 1,
+                Some(_) => {}
+                None => removed += 1,
+            },
+            _ => lost += 1,
+        }
+    }
+    if cleared > 0 {
+        return Some(format!(
+            "{op} kept {cleared} edges that were marked UV seams but dropped their seam flag; mark them again (mark_seam) before uv_unwrap"
+        ));
+    }
+    if left >= total {
+        return None;
+    }
+    let gone = total - left;
+    if lost > 0 {
+        Some(format!(
+            "{op} rebuilt the mesh and dropped {gone} of the {total} marked UV seams; mark them again (mark_seam) before uv_unwrap"
+        ))
+    } else if removed > 0 {
+        Some(format!(
+            "{op} removed {gone} marked UV seam edges along with their geometry ({left} remain)"
+        ))
+    } else {
+        None
+    }
 }
 
 /// Edges whose two ends are both in `vs`.

@@ -203,36 +203,6 @@ def gen_obj_file(path):
     return np.asarray(pos, dtype=float), np.asarray(sizes), np.asarray(corners)
 
 
-def gen_terrain(n, size=2.0, amp=0.3, detail=0.0):
-    """grid n x n of side `size` (gen_grid's vertex order), z = terrain height:
-    smooth hills of amplitude `amp` plus fine ripples of amplitude `detail`."""
-    pos, sizes, corners = gen_grid(n, size)
-    x, y = pos[:, 0], pos[:, 1]
-    pos[:, 2] = amp * (np.sin(3.0 * x + 0.5) * np.cos(2.5 * y)
-                       + 0.5 * np.sin(7.0 * x) * np.sin(6.0 * y + 1.0)
-                       + 0.25 * np.cos(11.0 * x - 9.0 * y))
-    if detail:
-        pos[:, 2] += detail * (np.sin(40.0 * x) * np.sin(37.0 * y) + 0.5 * np.sin(90.0 * x + 60.0 * y))
-    return pos, sizes, corners
-
-
-def gen_torus_grid(n, m, major_radius=1.0, minor_radius=0.3):
-    """(n+1) x (m+1) vertex grid wrapped onto a torus around z, seams open
-    (duplicate vertices); vertex j*(n+1)+i at u = 2 pi i/n, v = 2 pi j/m."""
-    n, m = int(n), int(m)
-    i = np.tile(np.arange(n + 1), m + 1)
-    j = np.repeat(np.arange(m + 1), n + 1)
-    u = 2.0 * np.pi * i / n
-    v = 2.0 * np.pi * j / m
-    rr = major_radius + minor_radius * np.cos(v)
-    pos = np.stack([rr * np.cos(u), rr * np.sin(u), minor_radius * np.sin(v)], axis=1)
-    ii = np.tile(np.arange(n), m)
-    jj = np.repeat(np.arange(m), n)
-    v00 = jj * (n + 1) + ii
-    corners = np.stack([v00, v00 + 1, v00 + 1 + (n + 1), v00 + (n + 1)], axis=1).ravel()
-    return pos, np.full(n * m, 4), corners
-
-
 def param_dir():
     """Where bench-blender/fetch_param_subset.py put the parameterization
     benchmark subset (the same rule as meshforge-bench)."""
@@ -242,7 +212,7 @@ def param_dir():
 _PARAM_SETS = {}
 
 
-def load_param_set(manifest, pins=None, **_):
+def load_param_set(manifest, pins=None, udim_tiles=None, **_):
     """The UV benchmark subset (bench-blender/param_subset.json) as one mesh:
     every listed OBJ in manifest order, vertices offset so the parts stay
     separate shells. Also returns, per corner, the artist UV (OBJ `vt`, v up),
@@ -250,7 +220,7 @@ def load_param_set(manifest, pins=None, **_):
     indices at either end, as sorted vertex pairs) and, with
     pins="seam_vertices", the vertices on a seam or an open boundary.
     meshforge-bench builds the same (README "UV parity inputs")."""
-    key = (manifest, pins)
+    key = (manifest, pins, udim_tiles)
     if key in _PARAM_SETS:
         return _PARAM_SETS[key]
     man = json.load(open(os.path.join(REPO_ROOT, manifest)))
@@ -324,15 +294,52 @@ def load_param_set(manifest, pins=None, **_):
         pinv = sorted({v for e in seams for v in e} | {v for e in boundary for v in e})
     elif pins is not None:
         raise ValueError("unknown pins rule %r" % pins)
+    uv = np.asarray(tex, dtype=np.float32) * np.asarray(cscale, dtype=np.float32)[:, None]
+    if udim_tiles:
+        # Islands (faces joined across interior non-seam edges), numbered by
+        # their first face; island k is shrunk by a power of two until its
+        # bounding box is at most 0.9 tiles across, and moved so the box's
+        # centre is the centre of tile k % udim_tiles (one float64
+        # expression per corner rounded to float32, as meshforge-bench).
+        nf = len(sizes)
+        face_of = np.repeat(np.arange(nf), sizes)
+        parent = list(range(nf))
+
+        def find(x):
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+        seamset = set(seams)
+        for (a, b), (ca, _cb) in directed.items():
+            r = directed.get((b, a))
+            if r is None or a > b or (a, b) in seamset:
+                continue
+            x, y = find(int(face_of[ca])), find(int(face_of[r[0]]))
+            if x != y:
+                parent[max(x, y)] = min(x, y)
+        roots = [find(f) for f in range(nf)]
+        order = {r: k for k, r in enumerate(sorted(set(roots)))}
+        island = np.asarray([order[roots[int(f)]] for f in face_of])
+        for k in range(len(order)):
+            sel = island == k
+            p = uv[sel].astype(np.float64)
+            lo, hi = p.min(axis=0), p.max(axis=0)
+            c = 0.5 * (lo + hi)
+            ext = max(hi[0] - lo[0], hi[1] - lo[1])
+            s = 1.0
+            while ext * s > 0.9:
+                s *= 0.5
+            t = np.asarray([(k % int(udim_tiles)) + 0.5, 0.5])
+            uv[sel] = ((p - c) * s + t).astype(np.float32)
     out = (np.asarray(pos, dtype=float), np.asarray(sizes), np.asarray(corners),
-           {"uv": np.asarray(tex, dtype=np.float32) * np.asarray(cscale, dtype=np.float32)[:, None],
-            "seams": seams, "pin_vertices": pinv})
+           {"uv": uv, "seams": seams, "pin_vertices": pinv})
     _PARAM_SETS[key] = out
     return out
 
 
-def gen_param_set(manifest, pins=None, **_):
-    pos, sizes, corners, _extras = load_param_set(manifest, pins)
+def gen_param_set(manifest, pins=None, udim_tiles=None, **_):
+    pos, sizes, corners, _extras = load_param_set(manifest, pins, udim_tiles)
     return pos, sizes, corners
 
 
@@ -353,6 +360,36 @@ def room_rects(n):
         ((0.1, 0.9, 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, 1.0), m, m),
         ((1.1, -0.1, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), m, m),
     ]
+
+
+def gen_terrain(n, size=2.0, amp=0.3, detail=0.0):
+    """grid n x n of side `size` (gen_grid's vertex order), z = terrain height:
+    smooth hills of amplitude `amp` plus fine ripples of amplitude `detail`."""
+    pos, sizes, corners = gen_grid(n, size)
+    x, y = pos[:, 0], pos[:, 1]
+    pos[:, 2] = amp * (np.sin(3.0 * x + 0.5) * np.cos(2.5 * y)
+                       + 0.5 * np.sin(7.0 * x) * np.sin(6.0 * y + 1.0)
+                       + 0.25 * np.cos(11.0 * x - 9.0 * y))
+    if detail:
+        pos[:, 2] += detail * (np.sin(40.0 * x) * np.sin(37.0 * y) + 0.5 * np.sin(90.0 * x + 60.0 * y))
+    return pos, sizes, corners
+
+
+def gen_torus_grid(n, m, major_radius=1.0, minor_radius=0.3):
+    """(n+1) x (m+1) vertex grid wrapped onto a torus around z, seams open
+    (duplicate vertices); vertex j*(n+1)+i at u = 2 pi i/n, v = 2 pi j/m."""
+    n, m = int(n), int(m)
+    i = np.tile(np.arange(n + 1), m + 1)
+    j = np.repeat(np.arange(m + 1), n + 1)
+    u = 2.0 * np.pi * i / n
+    v = 2.0 * np.pi * j / m
+    rr = major_radius + minor_radius * np.cos(v)
+    pos = np.stack([rr * np.cos(u), rr * np.sin(u), minor_radius * np.sin(v)], axis=1)
+    ii = np.tile(np.arange(n), m)
+    jj = np.repeat(np.arange(m), n)
+    v00 = jj * (n + 1) + ii
+    corners = np.stack([v00, v00 + 1, v00 + 1 + (n + 1), v00 + (n + 1)], axis=1).ravel()
+    return pos, np.full(n * m, 4), corners
 
 
 def gen_room(n, pad=0.1):
@@ -386,6 +423,8 @@ GENERATORS = {
     "uv_sphere_pair": gen_boolean_a,
     "sphere_cylinder_grid": gen_boolean_a,
     "none": lambda: gen_none(),
+    # Hair: the strands are built by the op (HairRibbons), untimed.
+    "strands_ball": lambda **k: gen_none(),
     "cylinder": lambda **k: gen_cylinder_input(**k),
     "stl_file": lambda **k: gen_stl_file(**k),
     "pbr_glb": lambda **k: gen_pbr_glb(**k),
@@ -858,7 +897,7 @@ def apply_param_extras(me, case):
     """UV layer (artist UVs), marked seams and, when the input names a pins
     rule, pinned UVs on the base mesh of a param_set case (untimed)."""
     p = case["input"]["params"]
-    _pos, _sizes, corners, x = load_param_set(p["manifest"], p.get("pins"))
+    _pos, _sizes, corners, x = load_param_set(p["manifest"], p.get("pins"), p.get("udim_tiles"))
     layer = me.uv_layers.new(name="UVMap")
     me.uv_layers.active = layer
     # Loops are in polygon order (build_mesh), so loop i is corner i.
@@ -948,6 +987,63 @@ class UvLightmapPack(UvSmartProject):
         bpy.ops.uv.lightmap_pack(**self._filtered(
             bpy.ops.uv.lightmap_pack, PREF_CONTEXT="ALL_FACES", PREF_PACK_IN_ONE=True,
             PREF_NEW_UVLAYER=False, PREF_BOX_DIV=self.box_div, PREF_MARGIN_DIV=self.margin_div))
+
+
+class UvAlignRotation(UvSmartProject):
+    """uv_align_rotation: Align Rotation (method AUTO) of every island of
+    the artist UVs, timed alone in edit mode with every face and UV
+    selected."""
+
+    def __init__(self, base, case):
+        super().__init__(base, case)
+        apply_param_extras(base, case)
+        self.impl = "bpy.ops.uv.align_rotation(method='AUTO') in edit mode, all UVs selected"
+
+    def prepare(self, i):
+        super().prepare(i)
+        bpy.ops.uv.select_all(action="SELECT")
+
+    def run(self):
+        bpy.ops.uv.align_rotation(**self._filtered(bpy.ops.uv.align_rotation, method="AUTO"))
+
+
+class UvAverageIslandsScale(UvSmartProject):
+    """uv_texel_equalise: Average Islands Scale on the artist UVs, timed
+    alone in edit mode with every face and UV selected."""
+
+    def __init__(self, base, case):
+        super().__init__(base, case)
+        apply_param_extras(base, case)
+        self.impl = "bpy.ops.uv.average_islands_scale() in edit mode, all UVs selected"
+
+    def prepare(self, i):
+        super().prepare(i)
+        bpy.ops.uv.select_all(action="SELECT")
+
+    def run(self):
+        bpy.ops.uv.average_islands_scale()
+
+
+class UvPackUdim(UvSmartProject):
+    """uv_udim_pack: Pack Islands into the closest UDIM tile (islands
+    pre-placed over op_params.tiles tiles), timed alone in edit mode with
+    every face and UV selected."""
+
+    def __init__(self, base, case):
+        super().__init__(base, case)
+        apply_param_extras(base, case)
+        self.margin = float(case["op_params"].get("margin", 0.005))
+        self.impl = ("bpy.ops.uv.pack_islands(udim_source='CLOSEST_UDIM', rotate, scale, "
+                     "margin_method FRACTION, margin %g) in edit mode" % self.margin)
+
+    def prepare(self, i):
+        super().prepare(i)
+        bpy.ops.uv.select_all(action="SELECT")
+
+    def run(self):
+        bpy.ops.uv.pack_islands(**self._filtered(
+            bpy.ops.uv.pack_islands, udim_source="CLOSEST_UDIM", rotate=True, scale=True,
+            margin_method="FRACTION", margin=self.margin))
 
 
 class BooleanModifier(ModifierApply):
@@ -1101,6 +1197,38 @@ def stl_bytes(pos, sizes, corners):
 def gen_none():
     """Shape builders have no input mesh: their input is op_params."""
     return np.zeros((0, 3)), np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64)
+
+
+def strands_ball(strands, points, clumps):
+    """The strands_ball groom (README "Hair"; mirror of
+    meshforge::hair_cards::synth::clumped_ball). Returns positions [n*p, 3]."""
+    n, pn, c = int(strands), max(2, int(points)), max(1, int(clumps))
+    R = 0.1
+
+    def fib(m):
+        i = np.arange(m, dtype=float)
+        y = 1.0 - 1.2 * (i + 0.5) / m
+        r = np.sqrt(np.maximum(1.0 - y * y, 0.0))
+        phi = 2.399963229728653 * i
+        return np.stack([r * np.cos(phi), y, r * np.sin(phi)], axis=1)
+
+    d = fib(n)
+    gd = fib(c)
+    g = np.empty(n, dtype=np.int64)
+    for a in range(0, n, 4096):  # nearest guide, lowest index on ties
+        e = ((d[a:a + 4096, None, :] - gd[None, :, :]) ** 2).sum(axis=2)
+        g[a:a + 4096] = np.argmin(e, axis=1)
+    dg = gd[g]
+    i = np.arange(n, dtype=float)
+    L = 0.25 * (0.8 + 0.2 * np.modf(0.6180339887 * i)[0])
+    side = np.stack([-d[:, 2], np.zeros(n), d[:, 0]], axis=1)
+    t = np.arange(pn, dtype=float) / (pn - 1)
+    T = t[None, :, None]
+    shape = R * dg[:, None, :] + L[:, None, None] * (0.35 * T * dg[:, None, :])
+    shape[:, :, 1] += L[:, None] * (-0.8 * t[None, :] ** 2)
+    w = 0.004 * np.sin(12.0 * t[None, :] + g[:, None].astype(float))
+    pos = shape + (R * d - R * dg)[:, None, :] * (1.0 - 0.75 * T) + w[:, :, None] * side[:, None, :]
+    return pos.reshape(-1, 3).astype(np.float32)
 
 
 def gen_stl_file(mesh):
@@ -1999,6 +2127,221 @@ class HairInterpolate(HairGenerate):
     def close(self):
         remove_hair_object(self.guides)
         super().close()
+class HairRibbons:
+    """hair_cards: Blender has no strand-to-card clustering, so the closest
+    built-in path is one flat ribbon per strand: a Curves (hair) object of
+    the strands_ball strands with a geometry-nodes modifier Curve to Mesh +
+    Curve Line profile (width = the strand's root diameter, no caps).
+    Timed: depsgraph evaluation + reading the evaluated mesh. Building
+    the curves datablock and the node group is untimed (Object.evaluated_geometry
+    gives the mesh; Curves objects have no new_from_object path). Note the different
+    output: one ribbon per strand vs clustered cards (README "Hair")."""
+    impl = ("hair curves + GN Curve to Mesh (Curve Line profile, ribbon per "
+            "strand) evaluated, mesh read from Object.evaluated_geometry()")
+
+    def __init__(self, base, case):
+        ip = case["input"]["params"]
+        self.points = max(2, int(ip["points"]))
+        self.pos = strands_ball(ip["strands"], ip["points"], ip["clumps"])
+        self.n = len(self.pos) // self.points
+        w = float(case["op_params"].get("ribbon_width", 0.00008))
+        ng = bpy.data.node_groups.new("ribbons", "GeometryNodeTree")
+        ng.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+        ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+        gi = ng.nodes.new("NodeGroupInput")
+        go = ng.nodes.new("NodeGroupOutput")
+        c2m = ng.nodes.new("GeometryNodeCurveToMesh")
+        line = ng.nodes.new("GeometryNodeCurvePrimitiveLine")
+        line.inputs["Start"].default_value = (-w / 2, 0.0, 0.0)
+        line.inputs["End"].default_value = (w / 2, 0.0, 0.0)
+        ng.links.new(gi.outputs[0], c2m.inputs["Curve"])
+        ng.links.new(line.outputs[0], c2m.inputs["Profile Curve"])
+        ng.links.new(c2m.outputs[0], go.inputs[0])
+        self.ng = ng
+
+    def prepare(self, i):
+        cv = bpy.data.hair_curves.new("strands")
+        cv.add_curves([self.points] * self.n)
+        cv.position_data.foreach_set("vector", self.pos.ravel())
+        # Polylines through the points (hair curves default to Catmull-Rom,
+        # which would evaluate 12 points per segment).
+        cv.set_types(type="POLY")
+        self.obj = new_object("strands", cv)
+        mod = self.obj.modifiers.new("ribbons", "NODES")
+        mod.node_group = self.ng
+        self.out = None
+
+    def run(self):
+        dg = bpy.context.evaluated_depsgraph_get()
+        dg.update()
+        # A Curves object has no mesh data to convert: read the evaluated
+        # geometry set's mesh (the modifier's output) instead.
+        self.geo = self.obj.evaluated_get(dg).evaluated_geometry()
+        self.out = self.geo.mesh
+        _ = len(self.out.polygons)
+
+    def dump(self, path):
+        write_meshfile(path, self.out)
+
+    def finish(self):
+        c = mesh_counts(self.out)
+        extra = {"strands": self.n, "points_per_strand": self.points,
+                 "triangles": 2 * len(self.out.polygons)}
+        cv = self.obj.data
+        bpy.data.objects.remove(self.obj, do_unlink=True)
+        bpy.data.hair_curves.remove(cv)
+        self.out = self.geo = None
+        return c, extra
+
+
+def strand_tubes(pos, points, sides, r0, r1):
+    """Closed-ring tubes (`sides`-gon cross sections, radius r0 at the root
+    to r1 at the tip, no caps) around each polyline of `pos` ([n*points, 3]),
+    as (positions, face sizes, corners) for build_mesh. Cycles bakes only
+    from meshes, so strands are given to it as tubes."""
+    n = len(pos) // points
+    P = pos.reshape(n, points, 3).astype(np.float64)
+    t = np.zeros_like(P)
+    t[:, 1:-1] = P[:, 2:] - P[:, :-2]
+    t[:, 0] = P[:, 1] - P[:, 0]
+    t[:, -1] = P[:, -1] - P[:, -2]
+    t /= np.maximum(np.linalg.norm(t, axis=2, keepdims=True), 1e-30)
+    a = np.where(np.abs(t[:, :, :1]) < 0.9, np.array([1.0, 0.0, 0.0]), np.array([0.0, 1.0, 0.0]))
+    u = np.cross(t, a)
+    u /= np.maximum(np.linalg.norm(u, axis=2, keepdims=True), 1e-30)
+    v = np.cross(t, u)
+    f = np.arange(points, dtype=np.float64) / (points - 1)
+    r = (r0 + (r1 - r0) * f)[None, :, None, None]
+    ang = 2.0 * np.pi * np.arange(sides) / sides
+    ring = np.cos(ang)[None, None, :, None] * u[:, :, None, :] + np.sin(ang)[None, None, :, None] * v[:, :, None, :]
+    verts = (P[:, :, None, :] + r * ring).reshape(-1, 3)
+    # Quads between ring k and k+1 of each strand.
+    s_, k_, j_ = np.meshgrid(np.arange(n), np.arange(points - 1), np.arange(sides), indexing="ij")
+    base = (s_ * points + k_) * sides
+    j1 = (j_ + 1) % sides
+    quads = np.stack([base + j_, base + j1, base + sides + j1, base + sides + j_], axis=-1).reshape(-1, 4)
+    return verts.astype(np.float32), np.full(len(quads), 4, dtype=np.int32), quads.ravel().astype(np.int32)
+
+
+class HairCardsBake:
+    """hair_cards_bake: the strands baked onto hair cards. Blender's path is
+    a Cycles bake, selected to active: the strands (strands_ball, as closed
+    `tube_sides`-gon tubes with the strands' tapering radius: Cycles bakes
+    only from meshes) selected, our finest card level (the input GLB that
+    `meshforge-bench --write-inputs` writes, imported untimed) active, an
+    EMIT bake of white emission into one image texture (`size`, margin 0,
+    cage_extrusion `extrusion`, max_ray_distance `max_ray_distance`, one
+    sample). The red channel is the coverage map. Cycles bakes one ray per
+    texel centre (more samples change nothing), so the 1x map is 0 or 1 per
+    texel; `supersample` s bakes an s-times wider and taller image instead
+    and box-averages each s x s block (untimed) into fractional coverage
+    at `size`. Timed: the bake operator (scene sync, BVH build and the
+    bake)."""
+    impl = ("bpy.ops.object.bake(type='EMIT', use_selected_to_active=True) of strand tubes "
+            "onto the card mesh (imported GLB), Cycles CPU, one sample")
+    channels = 1
+
+    def __init__(self, base, case):
+        d = os.environ.get("MESHFORGE_BENCH_INPUTS")
+        if not d:
+            raise RuntimeError("MESHFORGE_BENCH_INPUTS is not set: run meshforge-bench --write-inputs DIR first")
+        path = os.path.join(d, case["name"] + ".glb")
+        if not os.path.exists(path):
+            raise RuntimeError("%s not found (meshforge-bench --write-inputs)" % path)
+        self.sha = sha256_file(path)
+        p = case["op_params"]
+        size = p.get("size", [1024, 512])
+        self.w, self.h = int(size[0]), int(size[1])
+        self.ss = max(1, int(p.get("supersample", 1)))
+        self.extrusion = float(p.get("extrusion", 0.02))
+        self.max_dist = float(p.get("max_ray_distance", 0.04))
+        sc = bpy.context.scene
+        sc.render.engine = "CYCLES"
+        sc.cycles.device = "CPU"
+        sc.cycles.samples = 1
+        sc.cycles.use_adaptive_sampling = False
+        sc.cycles.use_denoising = False
+        t = blender_argv_threads()
+        if t:
+            sc.render.threads_mode = "FIXED"
+            sc.render.threads = t
+        before = set(bpy.data.objects)
+        iprops = bpy.ops.import_scene.gltf.get_rna_type().properties.keys()
+        bpy.ops.import_scene.gltf(**{k: v for k, v in {"filepath": path}.items() if k in iprops})
+        cards = [o for o in bpy.data.objects if o not in before and o.type == "MESH"]
+        if len(cards) != 1:
+            raise RuntimeError("cards GLB import made %d mesh objects" % len(cards))
+        self.cards = cards[0]
+        me = self.cards.data
+        if not me.uv_layers:
+            raise RuntimeError("cards GLB has no UVs")
+        self.img = bpy.data.images.new("hair_bake", self.w * self.ss, self.h * self.ss, alpha=False,
+                                       float_buffer=True, is_data=True)
+        self.img.colorspace_settings.name = "Non-Color"
+        mat = bpy.data.materials.new("hair_bake")
+        mat.use_nodes = True
+        node = mat.node_tree.nodes.new("ShaderNodeTexImage")
+        node.image = self.img
+        mat.node_tree.nodes.active = node
+        me.materials.clear()
+        me.materials.append(mat)
+        ip = case["input"]["params"]
+        pts = max(2, int(ip["points"]))
+        pos = strands_ball(ip["strands"], ip["points"], ip["clumps"])
+        r0, r1 = float(p.get("radius_root", 0.00004)), float(p.get("radius_tip", 0.00001))
+        tv, ts, tc = strand_tubes(pos, pts, int(p.get("tube_sides", 6)), r0, r1)
+        tm = build_mesh("strand_tubes", tv, ts, tc)
+        em = bpy.data.materials.new("strand_emit")
+        em.use_nodes = True
+        nt = em.node_tree
+        out = next(x for x in nt.nodes if x.type == "OUTPUT_MATERIAL")
+        e = nt.nodes.new("ShaderNodeEmission")
+        e.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
+        e.inputs["Strength"].default_value = 1.0
+        nt.links.new(e.outputs["Emission"], out.inputs["Surface"])
+        tm.materials.append(em)
+        self.tubes = bpy.data.objects.new("strand_tubes", tm)
+        sc.collection.objects.link(self.tubes)
+        self.tube_faces = len(tm.polygons)
+        self.cold_ms = None
+
+    def prepare(self, i):
+        for o in bpy.context.scene.objects:
+            o.select_set(o is self.cards or o is self.tubes)
+        bpy.context.view_layer.objects.active = self.cards
+
+    def run(self):
+        t = time.perf_counter()
+        bpy.ops.object.bake(type="EMIT", target="IMAGE_TEXTURES", margin=0, use_clear=True,
+                            use_selected_to_active=True, cage_extrusion=self.extrusion,
+                            max_ray_distance=self.max_dist)
+        if self.cold_ms is None:
+            self.cold_ms = (time.perf_counter() - t) * 1000.0
+
+    def coverage(self):
+        s, w, h = self.ss, self.w, self.h
+        px = np.zeros(w * s * h * s * 4, dtype=np.float32)
+        self.img.pixels.foreach_get(px)
+        # Blender's row 0 is the bottom; flip to top-down rows (glTF v).
+        r = px.reshape(h * s, w * s, 4)[::-1, :, 0]
+        # Supersampled: the mean of each s x s block (untimed).
+        return r.reshape(h, s, w, s).mean(axis=(1, 3)).astype(np.float32)
+
+    def dump(self, path):
+        a = self.coverage()
+        with open(path[:-len(".mfbq")] + ".f32", "wb") as f:
+            f.write(np.array([self.w, self.h, 1], dtype="<u4").tobytes())
+            f.write(a.astype("<f4").tobytes())
+            f.write(np.zeros(self.w * self.h, dtype=np.uint8).tobytes())
+
+    def finish(self):
+        a = self.coverage()
+        return mesh_counts(self.cards.data), {
+            "cold_ms": self.cold_ms, "width": self.w, "height": self.h, "supersample": self.ss,
+            "baked_size": [self.w * self.ss, self.h * self.ss], "input_sha256": self.sha,
+            "tube_faces": self.tube_faces, "covered_texels": int((a > 0).sum()),
+            "mean_alpha": float(a.mean()),
+        }
 
 
 # Grooming steps -> (node group, input sockets). Blender's Generate Hair
@@ -2367,6 +2710,9 @@ OPS = {
     "uv_pin_reunwrap": {"default": UvSeamsUnwrap},
     "uv_relax": {"default": UvMinimizeStretch},
     "uv_lightmap_pack": {"default": UvLightmapPack},
+    "uv_align_rotation": {"default": UvAlignRotation},
+    "uv_texel_equalise": {"default": UvAverageIslandsScale},
+    "uv_udim_pack": {"default": UvPackUdim},
     "boolean": {"default": BooleanModifier, "exact": BooleanModifier, "fast": BooleanFast,
                 "manifold": BooleanManifold},
     "decimate": {"default": Decimate},
@@ -2381,6 +2727,9 @@ OPS = {
     "hair_generate": {"default": HairGenerate},
     "hair_interpolate": {"default": HairInterpolate},
     "hair_groom": {"default": HairGroom},
+    "hair_cards": {"default": HairRibbons},
+    "hair_cards_bake": {"default": HairCardsBake},
+    "hair_fur": {"default": HairGenerate},
     "gltf_roundtrip": {"default": GltfRoundtrip},
     "bake_ao": {"default": BakeAO},
     "bake_normal": {"default": BakeNormal},

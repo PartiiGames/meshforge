@@ -364,6 +364,21 @@ const STEPS: Field = Field::opt("steps", "int", "How many steps.")
     .def("1")
     .at_least(1.0);
 
+const HAIR_BAKE_FIELDS: &[Field] = &[
+    Field::opt("size", "int[2]", "Atlas size in pixels [width, height], each 16..=4096, at most 8 Mi pixels.").def("[1024, 512]"),
+    Field::opt("color_variation", "number", "Per-strand brightness variation (0.15: +-15 %).").def("0.15").range(0.0, 1.0),
+    Field::opt("seed", "int", "Seed of the per-strand variation and ids.").def("0"),
+    Field::opt("alpha_cutoff", "number", "Alpha below this is cut out (the material's alpha_cutoff).").def("0.3").range(0.0, 1.0),
+];
+
+const HAIR_FUR_TEXTURE_FIELDS: &[Field] = &[
+    Field::opt("size", "int", "Shell texture side in pixels (the fin texture is size x size/2).").def("256").range(16.0, 2048.0),
+    Field::opt("density", "number", "Fraction of shell texels holding a hair.").def("0.5").range(0.0, 1.0),
+    Field::opt("length_random", "number", "Random shortening of hairs (0: all full length).").def("0.3").range(0.0, 1.0),
+    Field::opt("color", "number[3]", "Linear RGB, each 0..=1.").def("[0.35, 0.25, 0.15]").range(0.0, 1.0),
+    Field::opt("seed", "int", "Seed of the hair placement and variation.").def("0"),
+];
+
 const TEXTURE_SLOT_FIELDS: &[Field] = &[
     Field::opt("image", "string", "Image name from load_image or an import (required)."),
     Field::opt("uv", "int", "UV set: 0 = uv0.").def("0").range(0.0, 7.0),
@@ -692,11 +707,36 @@ pub const OPS: &[OpSpec] = &[
         example: r#"{"op":"uv_pin","object":"box","vertices":[0,1,2,3]}"#,
     },
     OpSpec {
+        op: "uv_texel",
+        summary: "Texel density of UV islands (UV size per surface size, in texels per metre at a texture resolution): measure (default) reports mean, min, max and spread (cv); equalize gives every island the mean density (Blender's Average Islands Scale); set gives every island a target density. With objects, one density across all of them. Islands scale about their centres without repacking; islands holding a pinned UV are left as they are (warned). The result's texel has the numbers after.",
+        fields: &[
+            Field::opt("object", "string", "Object name (or objects)."),
+            Field::opt("objects", "string[]", "Several objects: one density across all of them."),
+            Field::opt("layer", "string", "UV layer (must exist).").def("\"uv0\""),
+            Field::opt("mode", "string", "measure, equalize or set.").def("\"measure\"").enums(&["measure", "equalize", "set"]),
+            Field::opt("density", "number", "set: texels per metre at resolution (e.g. 512 at 1024: half a texture per metre)."),
+            Field::opt("resolution", "int", "Texture size in texels the densities are given for.").def("1024").range(16.0, 16384.0),
+        ],
+        example: r#"{"op":"uv_texel","objects":["box","plank"],"mode":"equalize"}"#,
+    },
+    OpSpec {
+        op: "uv_udim",
+        summary: "Packs the UV islands over UDIM tiles, each island inside one tile (tile 1001 + k covers u in [k % 10, k % 10 + 1], v in [k / 10, k / 10 + 1], v up): balance spreads them over tiles by area, keep packs each island inside the tile it is in now (Blender's Pack Islands, closest UDIM). Islands keep their relative sizes, one scale for every tile (uv_texel equalize first evens density out); rotation and a margin per tile; pinned UVs move too (warned). The result's udim lists each tile: {tile, islands, efficiency}.",
+        fields: &[
+            OBJECT,
+            Field::opt("layer", "string", "UV layer (must exist).").def("\"uv0\""),
+            Field::opt("tiles", "int", "balance: tiles to fill (1001, 1002, ... ten per row).").def("4").range(1.0, 100.0),
+            Field::opt("assign", "string", "balance or keep.").def("\"balance\"").enums(&["balance", "keep"]),
+            Field::opt("margin", "number", "Gap between islands and to the tile border, in tile units.").def("0.005").range(0.0, 0.2),
+        ],
+        example: r#"{"op":"uv_udim","object":"box","tiles":2}"#,
+    },
+    OpSpec {
         op: "uv_lightmap",
         summary: "Writes lightmap UVs into a second UV layer (default uv1): charts that never overlap, packed into the unit square with a padding in texels at a lightmap resolution (Blender's Lightmap Pack). uv0 and other layers stay. The result's uv reports charts, stretch, pack efficiency and padding_px (the padding kept; a warning if less than asked).",
         fields: &[
             OBJECT,
-            Field::opt("layer", "string", "Layer to write.").def("\"uv1\""),
+            Field::opt("layer", "string", "Layer to write (not uv0, the texture UVs).").def("\"uv1\""),
             Field::opt("resolution", "int", "Lightmap resolution in texels (square).").def("1024").range(16.0, 16384.0),
             Field::opt("padding", "number", "Gap between charts and to the border, in texels at resolution.").def("2").range(0.0, 64.0),
             Field::opt("islands", "string", "auto: low-stretch charts (fewest seams); faces: one chart per face (Blender's Lightmap Pack); seams: the marked seams.")
@@ -707,6 +747,31 @@ pub const OPS: &[OpSpec] = &[
                 .enums(&["standard", "high"]),
         ],
         example: r#"{"op":"uv_lightmap","object":"box","resolution":512,"padding":4}"#,
+    },
+    OpSpec {
+        op: "uv_stitch",
+        summary: "Stitches UV islands together along seam edges: both sides of each edge get the same UVs, after the smaller island of each pair is moved rigidly (rotation + translation) onto the other (Blender's Stitch). Pinned UVs never move. With no edges/select: the border of the selected faces, or the edges between selected vertices. The result's uv has the metrics after, stitched_edges and moved_islands.",
+        fields: &[
+            OBJECT,
+            Field::opt("layer", "string", "UV layer (must exist).").def("\"uv0\""),
+            Field::opt("edges", "int[2][]", "Edges, each as two vertex ids."),
+            Field::opt("select", "edge_selector", "Edges by rule, e.g. {\"edges\":\"between\",\"a\":{\"tag\":\"top\"},\"b\":{\"tag\":\"side\"}}; see \"edge_selector\"."),
+            Field::opt("snap_islands", "bool", "Move islands rigidly onto each other before merging the points (false: only merge the points, the islands stretch near the seam).").def("true"),
+            Field::opt("clear_seams", "bool", "Clear the marked seams of the stitched edges.").def("true"),
+        ],
+        example: r#"{"op":"uv_stitch","object":"box","select":{"edges":"border","of":{"tag":"top"}}}"#,
+    },
+    OpSpec {
+        op: "uv_align",
+        summary: "Aligns UVs: rotate (default) turns each island so its edges follow the u and v axes, keeping its centre (Blender's Align Rotation); straighten puts the selected UV points on one line, the same u or v (Blender's Align). Pinned UVs never move: rotate skips islands holding a pin, straighten runs the line through the pinned points. The result's uv has the metrics after, moved_islands and moved_corners.",
+        fields: &[
+            OBJECT,
+            Field::opt("layer", "string", "UV layer (must exist).").def("\"uv0\""),
+            Field::opt("mode", "string", "rotate or straighten.").def("\"rotate\"").enums(&["rotate", "straighten"]),
+            Field::opt("axis", "string", "straighten: u (same u), v (same v) or auto (the axis the points spread least along).").def("\"auto\"").enums(&["auto", "u", "v"]),
+            Field::opt("selected_only", "bool", "Only the selected faces' islands (rotate) or UV points (straighten). Default false for rotate, true for straighten."),
+        ],
+        example: r#"{"op":"uv_align","object":"box","mode":"rotate"}"#,
     },
     OpSpec {
         op: "uv_relax",
@@ -849,8 +914,11 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("normal_texture", "object", "Tangent-space normal map (glTF/MikkTSpace convention); strength is the bump scale. Same keys as base_color_texture.").children(TEXTURE_SLOT_FIELDS),
             Field::opt("occlusion_texture", "object", "Ambient occlusion map (R channel); strength 0..=1. Same keys as base_color_texture.").children(TEXTURE_SLOT_FIELDS),
             Field::opt("emissive_texture", "object", "Emissive map (sRGB; multiplied by emissive). Same keys as base_color_texture.").children(TEXTURE_SLOT_FIELDS),
+            Field::opt("anisotropy_texture", "object", "Anisotropy direction map (KHR_materials_anisotropy: R, G the direction in the tangent frame from -1..1 as 0..1, B strength; hair flow). Same keys as base_color_texture.").children(TEXTURE_SLOT_FIELDS),
+            Field::opt("anisotropy_strength", "number", "Anisotropy strength (KHR_materials_anisotropy). Default 1 with an anisotropy_texture, else 0.").range(0.0, 1.0),
+            Field::opt("anisotropy_rotation", "number", "Rotation of the anisotropy direction from the tangent, radians.").def("0").range(-1e3, 1e3),
             Field::opt("clear_textures", "string[]", "Texture maps to remove from the material.")
-                .enums(&["base_color", "metallic_roughness", "normal", "occlusion", "emissive"]),
+                .enums(&["base_color", "metallic_roughness", "normal", "occlusion", "emissive", "anisotropy"]),
             Field::opt("emissive", "number[3]", "Linear emissive colour [r,g,b], each 0..=1 (new materials: black).").range(0.0, 1.0),
             Field::opt("emissive_strength", "number", "Multiplies emissive (KHR_materials_emissive_strength).").def("1").range(0.0, 1e6),
             Field::opt("alpha_mode", "string", "opaque, mask (cut out where alpha < alpha_cutoff: leaves, fences) or blend. Default: blend when the colour's alpha is below 1, else opaque.")
@@ -1637,6 +1705,37 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("texture", "object", "Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (multiplies the other masks; add and density grow new strands with probability = value) (not select).").children(TEXTURE_MASK_FIELDS),
         ],
         example: r#"{"op":"hair_stroke","object":"hair","brush":"comb","points":[[0,0.1,0.05],[0,0,0.1]],"radius":0.04}"#,
+    },
+    OpSpec {
+        op: "hair_cards",
+        summary: "Builds game hair cards from a hair object: the strands are clustered into card strips that follow each clump, at several levels of detail (one mesh object per level, <name>_lod0 finest; coarser levels are merges of finer cards). Each card has atlas UVs (uv0: one cell of atlas_grid per texture variant, root at the top of the cell, tip at the bottom), normals facing away from the surface and tangents along +u (the strand runs along the bitangent, for anisotropic hair shading). Render double-sided with an alpha texture. Returns hair_cards (objects, cards and triangles per level).",
+        fields: &[
+            Field::req("object", "string", "The hair object (from hair_generate or hair_interpolate)."),
+            Field::opt("name", "string", "Base name of the new objects; level k is <name>_lod<k>. Default: <object>_cards (made unique)."),
+            Field::opt("cards", "int[]", "Cards per level, finest first, each at most the previous (1..=8 levels, each 1..=1048576). Default: three levels, strands/25 capped at 2000, then a third and a ninth."),
+            Field::opt("max_segments", "int[]", "Most segments per card per level (1..=64); the last value repeats. Straight clumps use fewer.").def("[10, 6, 4]"),
+            Field::opt("atlas_grid", "int[2]", "Atlas cells [columns, rows] (1..=4096 each); cards pick a cell by width-to-length class.").def("[8, 2]"),
+            Field::opt("min_width", "number", "Narrowest card.").def("0.002").range(0.0, 1e9),
+            Field::opt("max_width", "number", "Widest card; 0: no limit.").def("0").range(0.0, 1e9),
+            Field::opt("bake", "object", "Bake card textures from the strands into the atlas and give every level one material <name>: base colour + alpha (alpha_mode mask), strand flow as a KHR_materials_anisotropy map, double sided. Images <name>_color, <name>_flow, <name>_data (R depth, G root-tip, B strand id, A alpha; session only). {} bakes with the defaults.").children(HAIR_BAKE_FIELDS),
+        ],
+        example: r#"{"op":"hair_cards","object":"hair","cards":[600,200,60],"bake":{"size":[1024,512]}}"#,
+    },
+    OpSpec {
+        op: "hair_fur",
+        summary: "Fur on a mesh as shells and fins, the real-time technique for short dense hair (animals, plush, moss). Makes <name>: every shell layer (copies of the surface pushed out along smooth normals, drooping with gravity) in one mesh, layer k on its own material <name>_layer<k> that alpha-tests one tiling fur texture (alpha = hair height) at cutoff (k + 0.5) / layers, so hairs taper; and <name>_fins: one quad per edge standing along the normal with a side-view hair texture (double sided), so silhouettes read as fur. UVs: the mesh's uv0 times uv_scale, else a box projection. Images <name>_shell and <name>_fin. Returns hair_fur (objects, layers, cutoffs, triangles, materials, images).",
+        fields: &[
+            Field::req("object", "string", "The mesh to cover (its own faces; modifiers are not applied)."),
+            Field::opt("name", "string", "Name of the shells object; fins are <name>_fins. Default: <object>_fur (made unique)."),
+            Field::opt("layers", "int", "Shell layers.").def("16").range(1.0, 64.0),
+            Field::opt("length", "number", "Fur length (> 0).").def("0.02").above_up_to(0.0, 1e9),
+            Field::opt("gravity", "number", "Droop at the tips along -Y, a fraction of the length.").def("0.3").range(0.0, 1.0),
+            Field::opt("uv_scale", "number", "Texture repeats per unit of uv0 (or per scene unit without UVs; > 0).").def("4").above_up_to(0.0, 1e9),
+            Field::opt("fins", "bool", "Make the fins object.").def("true"),
+            Field::opt("fin_min_angle_deg", "number", "Fins only on edges whose faces meet at more than this angle (0: every edge).").def("0").range(0.0, 180.0),
+            Field::opt("texture", "object", "The generated fur textures.").children(HAIR_FUR_TEXTURE_FIELDS),
+        ],
+        example: r#"{"op":"hair_fur","object":"ball","layers":16,"length":0.03,"texture":{"size":128,"color":[0.4,0.28,0.16]}}"#,
     },
 ];
 

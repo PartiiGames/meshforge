@@ -26,6 +26,11 @@ A case marked `"board": "denoised_matched_psnr"` runs ours with its
 default bake: its speed is printed in brackets with that label, beside the
 raw default row, and is likewise left out of the geometric mean and the tally;
 its quality columns show both PSNRs against the converged reference.
+A case marked `"board": "reference"` is a weaker setting of another row's
+Blender side, kept for comparison only (hair_cards_bake_50k and
+hair_cards_bake_50k_ss4: Blender bakes every card sharing an atlas cell in
+turn, not a careful-user setup; uv_udim_pack: headless Blender packs every island
+into tile 1001, see README): also bracketed and left out.
 A second table gives peak memory per op from the untimed memory pass of the
 same run (README "Peak memory"): the op's own extra resident memory (peak RSS
 during the op minus RSS just before it), Blender/ours ratio (above 1 means
@@ -215,6 +220,8 @@ def main(argv=None):
             sp = "(%.2fx, no Blender equivalent)" % (bt / mt)
         elif bt and mt and mc.get("board") == "denoised_matched_psnr":
             sp = "(%.2fx, denoised, matched PSNR vs Blender's converged reference)" % (bt / mt)
+        elif bt and mt and mc.get("board") == "reference":
+            sp = "(%.2fx, reference row)" % (bt / mt)
         elif bt and mt:
             s = bt / mt
             if cm is False:

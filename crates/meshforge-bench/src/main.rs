@@ -34,6 +34,7 @@ use std::time::Instant;
 mod alloc;
 
 mod hair;
+mod hair_cards;
 mod bake;
 mod shapes;
 mod uvparity;
@@ -473,6 +474,8 @@ fn gen_input(input: &Value) -> Result<Input, String> {
         )),
         // Shape builders: no input mesh (their input is op_params).
         "none" => Ok(Input::new()),
+        // Hair: strands are built by the op's runner (hair.rs), untimed.
+        "strands_ball" => Ok(Input::new()),
         "cylinder" => {
             let mut g = Input::new();
             gen_cylinder(
@@ -706,14 +709,17 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
     if let Some(r) = shapes::prepare(op, &p, input) {
         return r;
     }
+    if let Some(r) = uvparity::prepare(op, &p) {
+        return r;
+    }
     if let Some(r) = hair::prepare(op, &p) {
+        return r;
+    }
+    if let Some(r) = hair_cards::prepare(op, &p, input) {
         return r;
     }
     if op == "gltf_roundtrip" {
         return gltf_roundtrip(case);
-    }
-    if let Some(r) = uvparity::prepare(op, &p) {
-        return r;
     }
     match op {
         "bake_ao" => {
@@ -1217,7 +1223,8 @@ fn dump_case(
         "vertex_normals" => MeshFile::from_mesh(out, Some(&vertex_normals(out)), None),
         "uv_lightmap_pack" => MeshFile::from_mesh(out, None, Some("uv1")).without_positions(),
         "uv_unwrap_pack" | "uv_project_pack" | "uv_seams_unwrap" | "uv_pin_reunwrap"
-        | "uv_relax" => {
+        | "uv_relax" | "uv_align_rotation" | "uv_texel_equalise"
+        | "uv_udim_pack" => {
             MeshFile::from_mesh(out, None, Some(meshforge::attr::UV0)).without_positions()
         }
         _ => MeshFile::from_mesh(out, None, None),
@@ -1233,6 +1240,9 @@ fn dump_case(
     }
     if hair::OPS.contains(&op) {
         hair::dump(dir, name, op)?;
+    }
+    if op == "hair_cards_bake" {
+        hair_cards::dump(dir, name)?;
     }
     if op == "gltf_roundtrip" {
         // The input file and the last repeat's output file.
@@ -1568,12 +1578,16 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         for c in &selected {
-            if c["input"]["generator"].as_str() != Some("pbr_glb") {
+            let made = if c["op"].as_str() == Some("hair_cards_bake") {
+                hair_cards::input_glb(c)
+            } else if c["input"]["generator"].as_str() == Some("pbr_glb") {
+                meshforge_bench::pbr::pbr_glb(&c["input"]["params"])
+            } else {
                 continue;
-            }
+            };
             let name = c["name"].as_str().unwrap_or("?");
             let path = std::path::Path::new(dir).join(format!("{name}.glb"));
-            match meshforge_bench::pbr::pbr_glb(&c["input"]["params"]) {
+            match made {
                 Ok(b) => {
                     if let Err(e) = std::fs::write(&path, &b) {
                         eprintln!("{}: {e}", path.display());

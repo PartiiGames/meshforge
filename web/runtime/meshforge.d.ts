@@ -136,6 +136,10 @@ declare module "meshforge" {
     stroke?: { touched: number; added: number; removed: number };
     /** hair_generate, hair_interpolate, query of a hair object: the hair object's summary (length [min, mean, max], radius [root, tip]). */
     hair?: { kind: "guides" | "children"; strands: number; points: number; points_per_strand?: number; surface?: string; guides?: string; length: [number, number, number]; radius: [number, number]; colored: boolean };
+    /** hair_cards: the level objects (finest first) with cards and triangles per level; with bake, the material and the baked images. */
+    hair_cards?: { strands: number; skipped: number; objects: string[]; cards: number[]; triangles: number[]; atlas_grid: [number, number]; material?: string; images?: string[] };
+    /** hair_fur: the shells object (and the fins object), the layers' alpha cutoffs, triangles [shells, fins], the materials (one per layer, then the fins') and the two textures. */
+    hair_fur?: { objects: string[]; layers: number; cutoffs: number[]; triangles: [number, number]; materials: string[]; images: string[] };
     [key: string]: unknown;
   }
   export interface BBox { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }
@@ -652,13 +656,45 @@ declare module "meshforge" {
     /** Unpin instead of pin. Default false. */
     clear?: boolean;
   }
+  /** Texel density of UV islands (UV size per surface size, in texels per metre at a texture resolution): measure (default) reports mean, min, max and spread (cv); equalize gives every island the mean density (Blender's Average Islands Scale); set gives every island a target density. With objects, one density across all of them. Islands scale about their centres without repacking; islands holding a pinned UV are left as they are (warned). The result's texel has the numbers after.
+   *  @example {"mode":"equalize","objects":["box","plank"],"op":"uv_texel"} */
+  export interface UvTexelCommand {
+    op: "uv_texel";
+    /** Object name (or objects). */
+    object?: string;
+    /** Several objects: one density across all of them. */
+    objects?: string[];
+    /** UV layer (must exist). Default "uv0". */
+    layer?: string;
+    /** measure, equalize or set. Default "measure". */
+    mode?: "measure" | "equalize" | "set";
+    /** set: texels per metre at resolution (e.g. 512 at 1024: half a texture per metre). */
+    density?: number;
+    /** Texture size in texels the densities are given for. Default 1024. Range >= 16, <= 16384. */
+    resolution?: number;
+  }
+  /** Packs the UV islands over UDIM tiles, each island inside one tile (tile 1001 + k covers u in [k % 10, k % 10 + 1], v in [k / 10, k / 10 + 1], v up): balance spreads them over tiles by area, keep packs each island inside the tile it is in now (Blender's Pack Islands, closest UDIM). Islands keep their relative sizes, one scale for every tile (uv_texel equalize first evens density out); rotation and a margin per tile; pinned UVs move too (warned). The result's udim lists each tile: {tile, islands, efficiency}.
+   *  @example {"object":"box","op":"uv_udim","tiles":2} */
+  export interface UvUdimCommand {
+    op: "uv_udim";
+    /** Object name. */
+    object: string;
+    /** UV layer (must exist). Default "uv0". */
+    layer?: string;
+    /** balance: tiles to fill (1001, 1002, ... ten per row). Default 4. Range >= 1, <= 100. */
+    tiles?: number;
+    /** balance or keep. Default "balance". */
+    assign?: "balance" | "keep";
+    /** Gap between islands and to the tile border, in tile units. Default 0.005. Range >= 0, <= 0.2. */
+    margin?: number;
+  }
   /** Writes lightmap UVs into a second UV layer (default uv1): charts that never overlap, packed into the unit square with a padding in texels at a lightmap resolution (Blender's Lightmap Pack). uv0 and other layers stay. The result's uv reports charts, stretch, pack efficiency and padding_px (the padding kept; a warning if less than asked).
    *  @example {"object":"box","op":"uv_lightmap","padding":4,"resolution":512} */
   export interface UvLightmapCommand {
     op: "uv_lightmap";
     /** Object name. */
     object: string;
-    /** Layer to write. Default "uv1". */
+    /** Layer to write (not uv0, the texture UVs). Default "uv1". */
     layer?: string;
     /** Lightmap resolution in texels (square). Default 1024. Range >= 16, <= 16384. */
     resolution?: number;
@@ -668,6 +704,38 @@ declare module "meshforge" {
     islands?: "auto" | "faces" | "seams";
     /** standard or high (as uv_unwrap). Default "standard". */
     quality?: "standard" | "high";
+  }
+  /** Stitches UV islands together along seam edges: both sides of each edge get the same UVs, after the smaller island of each pair is moved rigidly (rotation + translation) onto the other (Blender's Stitch). Pinned UVs never move. With no edges/select: the border of the selected faces, or the edges between selected vertices. The result's uv has the metrics after, stitched_edges and moved_islands.
+   *  @example {"object":"box","op":"uv_stitch","select":{"edges":"border","of":{"tag":"top"}}} */
+  export interface UvStitchCommand {
+    op: "uv_stitch";
+    /** Object name. */
+    object: string;
+    /** UV layer (must exist). Default "uv0". */
+    layer?: string;
+    /** Edges, each as two vertex ids. */
+    edges?: Array<[number, number]>;
+    /** Edges by rule, e.g. {"edges":"between","a":{"tag":"top"},"b":{"tag":"side"}}; see "edge_selector". */
+    select?: EdgeSelector;
+    /** Move islands rigidly onto each other before merging the points (false: only merge the points, the islands stretch near the seam). Default true. */
+    snap_islands?: boolean;
+    /** Clear the marked seams of the stitched edges. Default true. */
+    clear_seams?: boolean;
+  }
+  /** Aligns UVs: rotate (default) turns each island so its edges follow the u and v axes, keeping its centre (Blender's Align Rotation); straighten puts the selected UV points on one line, the same u or v (Blender's Align). Pinned UVs never move: rotate skips islands holding a pin, straighten runs the line through the pinned points. The result's uv has the metrics after, moved_islands and moved_corners.
+   *  @example {"mode":"rotate","object":"box","op":"uv_align"} */
+  export interface UvAlignCommand {
+    op: "uv_align";
+    /** Object name. */
+    object: string;
+    /** UV layer (must exist). Default "uv0". */
+    layer?: string;
+    /** rotate or straighten. Default "rotate". */
+    mode?: "rotate" | "straighten";
+    /** straighten: u (same u), v (same v) or auto (the axis the points spread least along). Default "auto". */
+    axis?: "auto" | "u" | "v";
+    /** Only the selected faces' islands (rotate) or UV points (straighten). Default false for rotate, true for straighten. */
+    selected_only?: boolean;
   }
   /** Relaxes existing UVs towards the 3D shape (as-rigid-as-possible), island by island: less stretch, never new flipped triangles; pins stay, islands keep their size and place (Blender's Minimize Stretch). The result's uv has the metrics after and l2_stretch_before.
    *  @example {"iterations":30,"object":"box","op":"uv_relax"} */
@@ -964,8 +1032,39 @@ declare module "meshforge" {
         /** normal_texture: bump scale (-100..=100); occlusion_texture: strength (0..=1). Not allowed on other maps. Default 1. */
         strength?: number;
       };
+    /** Anisotropy direction map (KHR_materials_anisotropy: R, G the direction in the tangent frame from -1..1 as 0..1, B strength; hair flow). Same keys as base_color_texture. */
+    anisotropy_texture?: {
+        /** Image name from load_image or an import (required). */
+        image?: string;
+        /** UV set: 0 = uv0. Default 0. Range >= 0, <= 7. */
+        uv?: number;
+        /** UV offset, applied last (KHR_texture_transform). */
+        offset?: [number, number];
+        /** UV scale, applied first: [4,4] tiles the image 4 times. */
+        scale?: [number, number];
+        /** UV rotation, degrees counter-clockwise, applied after scale. Range >= -360, <= 360. */
+        rotation_deg?: number;
+        /** UV rotation in radians (glTF's unit) instead of rotation_deg; imported textures report this, exactly as in the file. Range >= -7, <= 7. */
+        rotation?: number;
+        /** UV set the transform reads instead of uv (rarely needed). Range >= 0, <= 7. */
+        transform_uv?: number;
+        /** Wrap along U. Default "repeat". */
+        wrap_u?: "repeat" | "clamp" | "mirror";
+        /** Wrap along V. Default "repeat". */
+        wrap_v?: "repeat" | "clamp" | "mirror";
+        /** Magnification filter (default: the viewer's choice); nearest for pixel art. */
+        filter?: "nearest" | "linear";
+        /** Minification filter (default: the viewer's choice). */
+        min_filter?: "nearest" | "linear" | "nearest_mipmap_nearest" | "linear_mipmap_nearest" | "nearest_mipmap_linear" | "linear_mipmap_linear";
+        /** normal_texture: bump scale (-100..=100); occlusion_texture: strength (0..=1). Not allowed on other maps. Default 1. */
+        strength?: number;
+      };
+    /** Anisotropy strength (KHR_materials_anisotropy). Default 1 with an anisotropy_texture, else 0. Range >= 0, <= 1. */
+    anisotropy_strength?: number;
+    /** Rotation of the anisotropy direction from the tangent, radians. Default 0. Range >= -1000, <= 1000. */
+    anisotropy_rotation?: number;
     /** Texture maps to remove from the material. */
-    clear_textures?: Array<"base_color" | "metallic_roughness" | "normal" | "occlusion" | "emissive">;
+    clear_textures?: Array<"base_color" | "metallic_roughness" | "normal" | "occlusion" | "emissive" | "anisotropy">;
     /** Linear emissive colour [r,g,b], each 0..=1 (new materials: black). Range >= 0, <= 1. */
     emissive?: Vec3;
     /** Multiplies emissive (KHR_materials_emissive_strength). Default 1. Range >= 0, <= 1000000. */
@@ -2188,6 +2287,70 @@ declare module "meshforge" {
         invert?: boolean;
       };
   }
+  /** Builds game hair cards from a hair object: the strands are clustered into card strips that follow each clump, at several levels of detail (one mesh object per level, <name>_lod0 finest; coarser levels are merges of finer cards). Each card has atlas UVs (uv0: one cell of atlas_grid per texture variant, root at the top of the cell, tip at the bottom), normals facing away from the surface and tangents along +u (the strand runs along the bitangent, for anisotropic hair shading). Render double-sided with an alpha texture. Returns hair_cards (objects, cards and triangles per level).
+   *  @example {"bake":{"size":[1024,512]},"cards":[600,200,60],"object":"hair","op":"hair_cards"} */
+  export interface HairCardsCommand {
+    op: "hair_cards";
+    /** The hair object (from hair_generate or hair_interpolate). */
+    object: string;
+    /** Base name of the new objects; level k is <name>_lod<k>. Default: <object>_cards (made unique). */
+    name?: string;
+    /** Cards per level, finest first, each at most the previous (1..=8 levels, each 1..=1048576). Default: three levels, strands/25 capped at 2000, then a third and a ninth. */
+    cards?: number[];
+    /** Most segments per card per level (1..=64); the last value repeats. Straight clumps use fewer. Default [10,6,4]. */
+    max_segments?: number[];
+    /** Atlas cells [columns, rows] (1..=4096 each); cards pick a cell by width-to-length class. Default [8,2]. */
+    atlas_grid?: [number, number];
+    /** Narrowest card. Default 0.002. Range >= 0, <= 1000000000. */
+    min_width?: number;
+    /** Widest card; 0: no limit. Default 0. Range >= 0, <= 1000000000. */
+    max_width?: number;
+    /** Bake card textures from the strands into the atlas and give every level one material <name>: base colour + alpha (alpha_mode mask), strand flow as a KHR_materials_anisotropy map, double sided. Images <name>_color, <name>_flow, <name>_data (R depth, G root-tip, B strand id, A alpha; session only). {} bakes with the defaults. */
+    bake?: {
+        /** Atlas size in pixels [width, height], each 16..=4096, at most 8 Mi pixels. Default [1024,512]. */
+        size?: [number, number];
+        /** Per-strand brightness variation (0.15: +-15 %). Default 0.15. Range >= 0, <= 1. */
+        color_variation?: number;
+        /** Seed of the per-strand variation and ids. Default 0. */
+        seed?: number;
+        /** Alpha below this is cut out (the material's alpha_cutoff). Default 0.3. Range >= 0, <= 1. */
+        alpha_cutoff?: number;
+      };
+  }
+  /** Fur on a mesh as shells and fins, the real-time technique for short dense hair (animals, plush, moss). Makes <name>: every shell layer (copies of the surface pushed out along smooth normals, drooping with gravity) in one mesh, layer k on its own material <name>_layer<k> that alpha-tests one tiling fur texture (alpha = hair height) at cutoff (k + 0.5) / layers, so hairs taper; and <name>_fins: one quad per edge standing along the normal with a side-view hair texture (double sided), so silhouettes read as fur. UVs: the mesh's uv0 times uv_scale, else a box projection. Images <name>_shell and <name>_fin. Returns hair_fur (objects, layers, cutoffs, triangles, materials, images).
+   *  @example {"layers":16,"length":0.03,"object":"ball","op":"hair_fur","texture":{"color":[0.4,0.28,0.16],"size":128}} */
+  export interface HairFurCommand {
+    op: "hair_fur";
+    /** The mesh to cover (its own faces; modifiers are not applied). */
+    object: string;
+    /** Name of the shells object; fins are <name>_fins. Default: <object>_fur (made unique). */
+    name?: string;
+    /** Shell layers. Default 16. Range >= 1, <= 64. */
+    layers?: number;
+    /** Fur length (> 0). Default 0.02. Range > 0, <= 1000000000. */
+    length?: number;
+    /** Droop at the tips along -Y, a fraction of the length. Default 0.3. Range >= 0, <= 1. */
+    gravity?: number;
+    /** Texture repeats per unit of uv0 (or per scene unit without UVs; > 0). Default 4. Range > 0, <= 1000000000. */
+    uv_scale?: number;
+    /** Make the fins object. Default true. */
+    fins?: boolean;
+    /** Fins only on edges whose faces meet at more than this angle (0: every edge). Default 0. Range >= 0, <= 180. */
+    fin_min_angle_deg?: number;
+    /** The generated fur textures. */
+    texture?: {
+        /** Shell texture side in pixels (the fin texture is size x size/2). Default 256. Range >= 16, <= 2048. */
+        size?: number;
+        /** Fraction of shell texels holding a hair. Default 0.5. Range >= 0, <= 1. */
+        density?: number;
+        /** Random shortening of hairs (0: all full length). Default 0.3. Range >= 0, <= 1. */
+        length_random?: number;
+        /** Linear RGB, each 0..=1. Default [0.35,0.25,0.15]. Range >= 0, <= 1. */
+        color?: Vec3;
+        /** Seed of the hair placement and variation. Default 0. */
+        seed?: number;
+      };
+  }
   /** Any command (the "op" field picks the variant). */
   export type Command =
     | CreatePrimitiveCommand
@@ -2213,7 +2376,11 @@ declare module "meshforge" {
     | UvUnwrapCommand
     | MarkSeamCommand
     | UvPinCommand
+    | UvTexelCommand
+    | UvUdimCommand
     | UvLightmapCommand
+    | UvStitchCommand
+    | UvAlignCommand
     | UvRelaxCommand
     | SelectCommand
     | QueryCommand
@@ -2273,7 +2440,9 @@ declare module "meshforge" {
     | HairCurlCommand
     | HairCombCommand
     | HairSetAttributesCommand
-    | HairStrokeCommand;
+    | HairStrokeCommand
+    | HairCardsCommand
+    | HairFurCommand;
   /** Every op name. */
   export type OpName = Command['op'];
   /** Catmull-Clark subdivision. */

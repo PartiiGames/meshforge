@@ -32,6 +32,7 @@
 
 mod boxpack;
 mod chart;
+mod edit;
 mod geom;
 mod lightmap;
 pub mod metrics;
@@ -41,15 +42,21 @@ mod pinned;
 mod project;
 mod relax;
 mod segment;
+mod slim;
 mod solve;
+mod texel;
+mod udim;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_seams;
 
-pub use metrics::{measure, UvMetrics};
+pub use edit::{align, stitch, AlignAxis, AlignMode, AlignReport, StitchOptions, StitchReport};
 pub use lightmap::{lightmap_pack, LightmapIslands, LightmapOptions, LightmapReport};
+pub use metrics::{measure, UvMetrics};
 pub use pack::PackRotation;
+pub use udim::{pack_udim, udim_number, UdimAssign, UdimOptions, UdimReport};
+pub use texel::{set_texel_density, texel_density, texel_density_all, IslandDensity, TexelStats};
 pub use relax::{relax, RelaxOptions, RelaxReport};
 
 use crate::attr::{AttrDomain, AttrKind};
@@ -215,6 +222,9 @@ pub enum UvError {
     LayerKind(String),
     /// The UV layer an operation reads does not exist.
     MissingLayer(String),
+    /// The UV layer an operation reads holds NaN or infinite UVs on live
+    /// faces (e.g. from an imported file).
+    NonFinite(String),
 }
 
 impl fmt::Display for UvError {
@@ -224,11 +234,35 @@ impl fmt::Display for UvError {
             UvError::BadSeam(e) => write!(f, "seam edge {e} is not a live edge"),
             UvError::LayerKind(l) => write!(f, "layer {l} is not a Vec2 corner layer"),
             UvError::MissingLayer(l) => write!(f, "the mesh has no UV layer {l}"),
+            UvError::NonFinite(l) => write!(
+                f,
+                "UV layer {l} holds NaN or infinite UVs; re-unwrap it (uv_unwrap) first"
+            ),
         }
     }
 }
 
 impl std::error::Error for UvError {}
+
+/// `Err(NonFinite)` if a live face's corner of `uv` (layer `layer`) is NaN
+/// or infinite.
+pub(crate) fn check_finite(mesh: &Mesh, layer: &str, uv: &[[f32; 2]]) -> Result<(), UvError> {
+    let bad = mesh
+        .faces()
+        .flat_map(|f| mesh.face_halfedges(f))
+        .any(|h| !(uv[h.index()][0].is_finite() && uv[h.index()][1].is_finite()));
+    if bad {
+        Err(UvError::NonFinite(layer.into()))
+    } else {
+        Ok(())
+    }
+}
+
+/// `!(x > 0)`, true for NaN too (for option checks).
+#[cfg(feature = "command")]
+pub(crate) fn not_positive(x: f64) -> bool {
+    geom::not_gt(x, 0.0)
+}
 
 /// Name of the corner layer holding the pins of UV layer `layer`
 /// (`uv0` -> `uv0_pin`): an `I32` corner layer, non-zero = pinned. A pin
@@ -394,12 +428,69 @@ fn compute(
         ChartMode::Project => project_and_split(&mut ctx, opts, &mut report),
         ChartMode::Auto | ChartMode::Seams => flatten_charts(&mut ctx, opts, &mut report),
     };
-    let fixed = if opts.use_pins {
-        apply_pins(mesh, &mut done, opts)
+    let (fixed, torn) = if opts.use_pins {
+        (
+            apply_pins(mesh, &mut done, opts),
+            pin_conflicts(mesh, &done, opts),
+        )
     } else {
-        vec![false; done.len()]
+        (vec![false; done.len()], 0)
     };
-    finish(mesh, &ctx, done, fixed, opts, report)
+    let (mut out, mut report) = finish(mesh, &ctx, done, fixed, opts, report);
+    if opts.use_pins {
+        // Pinned corners keep their stored values bit for bit (the solver's
+        // v-up round trip `1 - (1 - v)` is not exact below about 2^-29),
+        // and each keeps its own value where pins disagree inside a chart.
+        if let (Some(pins), Some(old)) = (
+            mesh.attr(AttrDomain::Corner, &pin_layer(&opts.layer))
+                .and_then(|a| a.as_i32()),
+            mesh.attr(AttrDomain::Corner, &opts.layer)
+                .and_then(|a| a.as_vec2()),
+        ) {
+            for (h, p) in out.iter_mut() {
+                if pins[*h as usize] != 0 {
+                    *p = old[*h as usize];
+                }
+            }
+        }
+        if torn > 0 {
+            report.warnings.push(format!(
+                "{torn} vertices have pinned corners with different UVs inside one chart (an old UV seam that is not a seam now); each corner keeps its own UV, so the chart is torn there: mark a seam along it (mark_seam from_uv) or unpin one side"
+            ));
+        }
+    }
+    (out, report)
+}
+
+/// Wedges (UV points of a chart) whose pinned corners carry different
+/// stored UVs.
+fn pin_conflicts(mesh: &Mesh, done: &[(ChartMesh, Vec<V2>)], opts: &UnwrapOptions) -> usize {
+    let (Some(pins), Some(old)) = (
+        mesh.attr(AttrDomain::Corner, &pin_layer(&opts.layer))
+            .and_then(|a| a.as_i32()),
+        mesh.attr(AttrDomain::Corner, &opts.layer)
+            .and_then(|a| a.as_vec2()),
+    ) else {
+        return 0;
+    };
+    let mut n = 0;
+    for (cm, _) in done {
+        let mut first: Vec<Option<[u32; 2]>> = vec![None; cm.pos.len()];
+        let mut bad = vec![false; cm.pos.len()];
+        for &(h, w) in &cm.corners {
+            if pins[h as usize] == 0 {
+                continue;
+            }
+            let k = old[h as usize].map(f32::to_bits);
+            match first[w as usize] {
+                None => first[w as usize] = Some(k),
+                Some(f) if f != k => bad[w as usize] = true,
+                _ => {}
+            }
+        }
+        n += bad.iter().filter(|&&b| b).count();
+    }
+    n
 }
 
 /// Pinned corners of `opts.layer`: re-flattens or moves every chart that
@@ -653,6 +744,12 @@ fn flatten_charts(
         },
         // Standard quality: ARAP only where the conformal map stretches.
         arap_above: (opts.quality == UvQuality::Standard).then_some(ARAP_ABOVE),
+        // Seam charts (an artist's seams, often long and spiky): ARAP leaves
+        // the tips strongly compressed; SLIM spreads it out (the
+        // `uv_seams_min_stretch` row's worst triangle).
+        // Standard quality only: `high` keeps its layouts.
+        slim_above: (opts.charts == ChartMode::Seams && opts.quality == UvQuality::Standard)
+            .then_some(SLIM_ABOVE),
     };
 
     let mut pending: Vec<Vec<FaceId>> = charts;
@@ -730,6 +827,7 @@ fn flatten_charts(
                             &ParamOpts {
                                 arap_iterations: 0,
                                 arap_above: None,
+                                slim_above: None,
                             },
                         )
                         .unwrap_or_else(|_| vec![[0.0, 0.0]; cm.pos.len()]);
@@ -753,6 +851,10 @@ fn flatten_charts(
 /// (1.1 and 1.2 also pass but run ARAP on more charts; LSCM alone does not:
 /// body_game max stretch 1.88 vs 1.69).
 const ARAP_ABOVE: f64 = 1.3;
+
+/// Seam charts: SLIM refines a chart whose ARAP layout still has a
+/// normalised worst-triangle stretch above this.
+const SLIM_ABOVE: f64 = 2.0;
 
 /// Cuts every interior edge whose two faces' normals differ by more than
 /// 60 degrees ([`UvQuality::Standard`] auto charts). Developable segmentation

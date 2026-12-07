@@ -110,7 +110,9 @@ through JSON commands. The same contract works natively
 | `painted_corners` | `paint_vertex_colors`: face corners painted |
 | `modifiers` | modifier commands: the stack, per-stage reports, evaluated counts |
 | `query`, `glb_base64`, `glb_bytes` | output of `query` / `export_glb` |
-| `uv` | `uv_unwrap`, `uv_relax`, `uv_lightmap`: charts, seams and quality numbers |
+| `uv` | `uv_unwrap`, `uv_relax`, `uv_lightmap`, `uv_stitch`, `uv_align`: charts, seams and quality numbers |
+| `udim` | `uv_udim`: `[{tile, islands, efficiency}]` per tile used |
+| `texel` | `uv_texel`: `{layer, resolution, islands, mean, min, max, cv, cv_before}` |
 | `seams`, `pins` | `mark_seam` / `uv_pin`: `{changed, total}`: edges (corners) whose flag changed, and how many the object has now |
 | `reverted`, `reapplied` | `undo`: labels of the steps reverted; `redo`: labels of the steps re-applied |
 | `history` | `{undo, redo}`: steps available |
@@ -811,6 +813,9 @@ not change.
   charts (0.075 for 152 charts); a margin it cannot keep is lowered, and a
   warning gives the margin used, which is a margin that works.
 * `flatten`: `isometric` (default: least stretch) or `conformal` (least angle distortion).
+  With `method: "seams"`, isometric charts that still stretch strongly after
+  ARAP get a symmetric-Dirichlet (SLIM) refinement, which evens out their
+  worst triangles (since 0.5.0).
 * `rotate`: `arbitrary` (default), `ninety` or `none`.
 * `max_deviation_deg`: auto-chart tolerance (default 12; smaller gives more, flatter charts).
 * `angle_limit_deg`: project charts: the largest angle between the normals
@@ -868,9 +873,15 @@ Seams belong to the object: they are kept in the session and undo history,
 written to glTF (as `mesh.extras.meshforge_seams`, pairs of vertex indices;
 other tools ignore it) and read back on import, and they follow their edges
 through edits that keep edge ids (`extrude`, `inset`, `transform`, `loop_cut`
-gives both halves of a cut edge the seam, `subdivide` both child edges). An
+gives both halves of a cut edge the seam, `subdivide` both child edges,
+`mirror` gives the mirrored edges the seam, `join` keeps every part's). An
 op that rebuilds edges (`boolean`, `decimate`, `bevel`, ...) warns when it
-dropped seams; mark them again.
+dropped seams, an op that kept an edge but lost its flag says so, and an op
+that removes seam edges with their geometry (`delete_faces`) notes how many
+went; mark them again where needed. `export_glb` writes the seams of the
+mesh it exports: through a modifier stack that rebuilds edges (`bevel`,
+`decimate`) the evaluated mesh has none, so the file carries no seams for
+that object (apply or remove the modifier first, or export the cage).
 
 Give one of:
 
@@ -897,7 +908,10 @@ nothing changed. `query` with `"include":["seams"]` lists them.
 
 (since 0.5.0) Pins UV corners of a layer (default `uv0`), or unpins them
 with `"clear":true`. `uv_unwrap` keeps pinned UVs exactly where they are
-(see `use_pins`) and `uv_relax` does not move them. Pins are stored as the
+(see `use_pins`) and `uv_relax` does not move them: a pinned corner keeps its
+stored value bit for bit. Pinned corners of one UV point that hold different
+values (an old seam that is no longer a seam) each keep their own value, so
+the chart is torn there, and `uv_unwrap` warns: mark a seam along it. Pins are stored as the
 corner layer `<layer>_pin` (removed once nothing is pinned); edit the pinned
 UVs by hand, then re-unwrap to fit the rest of their charts around them.
 
@@ -912,6 +926,109 @@ UVs by hand, then re-unwrap to fit the rest of their charts around them.
 
 Result: `pins` = `{changed, total}` (corners).
 
+### uv_stitch
+
+(since 0.5.0) Stitches UV islands together along seam edges: both sides of each edge get
+the same UVs (Blender's Stitch). By default the smaller island of each pair
+is first moved rigidly (rotation and translation) so the edges line up, then
+the points are merged at their midpoint; `"snap_islands": false` only merges
+the points (the islands stretch near the seam). The stitched edges' marked
+seams are cleared (`"clear_seams": false` keeps them). Edges on a boundary,
+already continuous, or joining two mirrored islands are skipped. Where
+three or more islands meet at a stitched vertex, all their points there
+become one. Pinned UVs (`uv_pin`) never move: an island holding a pin is
+never the one moved, and a stitched point with pinned corners takes their
+value (pinned corners with different UVs leave that point open, with a
+warning).
+
+* `edges` (vertex id pairs) or `select` (an edge selector); neither: the
+  border of the selected faces, or the edges between selected vertices.
+* `layer`: the UV layer (default `uv0`; must exist).
+
+```json
+{"op":"uv_stitch","object":"box","select":{"edges":"border","of":{"tag":"top"}}}
+```
+
+Result: `uv` (metrics after) with `stitched_edges` and `moved_islands`, and
+`seams` `{changed, total}` (the marked seams cleared).
+
+### uv_align
+
+(since 0.5.0) Aligns UVs. `mode: "rotate"` (default) turns each island so its edges
+follow the u and v axes (length-weighted, modulo 90 degrees), keeping its
+centre (Blender's Align Rotation). `mode: "straighten"` puts the selected
+UV points on one line: the same u (`axis: "u"`), the same v (`"v"`), or
+whichever spread is smaller (`"auto"`, default) (Blender's Align); corners
+of other faces holding the same UV points move with them, so no seam opens.
+Pinned UVs (`uv_pin`) never move: rotate leaves islands holding a pin as
+they are, and straighten runs the line through the pinned points (both with
+a warning).
+
+* `selected_only`: rotate only the islands of the selected faces (default
+  false); straighten acts on the selection (default true; an error if
+  nothing is selected).
+
+```json
+{"op":"uv_align","object":"box","mode":"rotate"}
+```
+
+Result: `uv` (metrics after) with `moved_islands` and `moved_corners`.
+
+### uv_texel
+
+(since 0.5.0) Texel density: how much UV space each island gets per unit of surface,
+reported in texels per metre at a texture `resolution` (default 1024).
+
+* `mode`: `measure` (default; changes nothing) reports the islands' area-weighted
+  `mean`, `min`, `max` and `cv` (spread: standard deviation / mean, 0 when
+  every island has the same density); `equalize` gives every island the mean
+  density (Blender's Average Islands Scale); `set` gives every island
+  `density` texels per metre.
+* `object`, or `objects` for one density across several objects (a prop's
+  parts textured at the same scale).
+* `layer`: the UV layer (default `uv0`; must exist).
+
+Islands holding a pinned UV (`uv_pin`) keep their density (with a warning);
+NaN or infinite UVs are an error, and so is a density that would move UVs
+beyond ±1e9. Islands scale about their own centres and are not repacked: run `uv_unwrap`
+(or `uv_lightmap`) afterwards if they must not overlap or must fit the unit
+square (a warning says so).
+
+```json
+{"op":"uv_texel","objects":["box","plank"],"mode":"equalize"}
+```
+
+Result: `texel` = `{layer, resolution, islands, mean, min, max, cv,
+cv_before}` (after; `cv_before` for equalize / set).
+
+### uv_udim
+
+(since 0.5.0) Packs the islands of a UV layer over UDIM tiles, each island inside one
+tile. Tile `1001 + k` covers `u` in `[k % 10, k % 10 + 1]` and `v` in
+`[k / 10, k / 10 + 1]` (v up, the UDIM convention; glTF stores v down, so
+the stored v of row `r` is in `[-r, 1 - r]`). Islands keep their shape and
+their relative sizes, and get rotation and a margin inside their tile.
+Every island in every tile is scaled by the same factor (each tile is
+packed, then all are brought to the smallest tile's scale: the fullest tile
+is filled, the others keep some room), so islands that shared one texel
+density still do; run `uv_texel` with `equalize` first to even it out (as
+Blender's Average Islands Scale before Pack Islands). Pinned UVs are not kept: every island is packed (with a warning).
+NaN or infinite UVs are an error.
+
+* `assign`: `balance` (default) spreads the islands over `tiles` tiles
+  (default 4), balancing their area; `keep` packs each island inside the
+  tile its centre is in now (Blender's Pack Islands with closest UDIM).
+* `margin`: gap between islands and to the tile border, tile units
+  (default 0.005, max 0.2).
+* `layer`: the UV layer (default `uv0`; must exist).
+
+```json
+{"op":"uv_udim","object":"box","tiles":2}
+```
+
+Result: `udim` = `[{tile, islands, efficiency}, ...]` (the tiles used) and
+`uv` (metrics after; UVs outside the unit square are expected).
+
 ### uv_lightmap
 
 (since 0.5.0) Writes lightmap UVs into a second UV layer (default `uv1`): charts that
@@ -920,13 +1037,14 @@ lightmap resolution, so a baker writes each texel once and filtering does
 not bleed between charts (Blender's Lightmap Pack). `uv0` and other layers
 are not touched. glTF export writes `uv1` as `TEXCOORD_1`.
 
-* `layer`: the layer to write (default `uv1`).
+* `layer`: the layer to write (default `uv1`; `uv0` is refused: it holds the
+  texture UVs, which `uv_unwrap` writes).
 * `resolution`: the lightmap size in texels, 16 ..= 16384 (default 1024).
 * `padding`: gap between charts and to the border, texels at `resolution`
   (default 2, max 64).
 * `islands`: `auto` (default: automatic low-stretch charts, fewest seams),
-  `faces` (one chart per face, like Blender's Lightmap Pack: no stretch,
-  many seams) or `seams` (the marked seams).
+  `faces` (one chart per face, like Blender's Lightmap Pack: each face
+  laid flat and packed by its bounding rectangle; no stretch, many seams) or `seams` (the marked seams).
 * `quality`: `standard` (default) or `high`, as `uv_unwrap`.
 
 ```json
@@ -1320,6 +1438,10 @@ exactly as in the file); `wrap_u` /
 suits pixel art; `strength` is the normal map's bump scale or the
 occlusion strength (other maps refuse it). Colour maps multiply the
 factors, so a textured material usually keeps `color` white.
+`anisotropy_texture` (`KHR_materials_anisotropy`: R, G the direction in
+the tangent frame mapped from -1..1 to 0..1, B the strength; brushed metal,
+hair flow) takes the same keys, with `anisotropy_strength` (0..1; default
+1 with a map, else 0) and `anisotropy_rotation` (radians from the tangent).
 `clear_textures` removes maps (`["normal"]`). `emissive` `[r,g,b]` and
 `emissive_strength` make it glow; `alpha_mode` `mask` with `alpha_cutoff`
 cuts out leaves and fences, `blend` blends; `double_sided` draws both
@@ -2842,6 +2964,110 @@ float layer, or naming a bone of the surface's skeleton, whose skin
 weights the layer would hide), `snake_hook` or `slide` with a one-point stroke, a value out
 of range; `budget_exceeded` (`hair_points`) when `add` or `density` would
 pass the hair point cap.
+### hair_cards
+
+Game hair cards from a hair object: the strands are clustered into card
+strips that follow each clump (its centreline out to the 90th length
+percentile, its spread across), at several levels of detail. Each level
+is a new mesh object `<name>_lod<k>` (`lod0` finest; default name
+`<object>_cards`); a coarser level's cards are merges of finer ones, so
+each card of `lod1` covers exactly the strands of the `lod0` cards it
+replaces. `cards` gives the count per level, finest first (default: three
+levels, strands / 25 capped at 2000, then a third and a ninth);
+`max_segments` caps the rows per card per level (default `[10, 6, 4]`;
+rows go where the clump bends, so straight clumps use fewer).
+
+Every card is a strip of quads with `uv0` in one cell of an
+`atlas_grid` (default `[8, 2]` columns x rows): `u` across the card,
+`v` from the root at the top of the cell to the tip at its bottom; cards
+pick a cell by their width-to-length class, so similar cards share a
+texture. Normals face away from the surface (the hair object's surface
+mesh, when it still exists); the mesh also carries a `tangent` corner
+layer (exported as glTF `TANGENT`) along `+u`, with the bitangent sign in
+the glTF / MikkTSpace convention (bitangent toward decreasing `v`), so the
+bitangent runs along the strand, tip to root: the axis anisotropic hair
+shaders use for the highlight. Edits that recompute normals drop the
+tangents (and the transform modifier turns them with the mesh).
+Render the cards double-sided with an alpha texture.
+
+`bake` (an object; `{}` uses the defaults) bakes that texture from the
+strands: each atlas cell from the strands of up to 6 of its cards, seen
+through each card's own frame. It adds three PNG images, `<name>_color`
+(base colour with per-strand variation, alpha = coverage),
+`<name>_flow` (the strand direction in the card's tangent frame, measured
+in the card's own width and length, as a `KHR_materials_anisotropy` map:
+red along the tangent, green along the bitangent; a cell shared by several
+levels holds the finest level's directions) and `<name>_data` (R depth above the card,
+G root-to-tip, B a per-strand id, A coverage: for custom shaders; it stays
+in the session and is not exported, since glTF has no slot for it), and
+one material `<name>` on every level: white base colour times the colour
+map, `alpha_mode` `mask` at `alpha_cutoff` (default 0.3), double sided,
+roughness 0.6, the flow as its anisotropy map. Keys: `size` (atlas pixels,
+default `[1024, 512]`, each side 16..4096, at most 8 Mi pixels, and at
+least 16 pixels per `atlas_grid` cell),
+`color_variation` (default 0.15), `seed`, `alpha_cutoff`. `undo` removes
+the objects and the material; the images stay loaded, like `load_image`'s.
+
+```json
+{"op":"hair_cards","object":"hair","cards":[600,200,60],"bake":{"size":[1024,512]}}
+```
+
+Result: `"hair_cards":{"strands":20000,"skipped":0,"objects":["hair_cards_lod0","hair_cards_lod1","hair_cards_lod2"],"cards":[600,200,60],"triangles":[7212,1504,352],"atlas_grid":[8,2],"material":"hair_cards","images":["hair_cards_color","hair_cards_flow","hair_cards_data"]}`.
+
+Budget: the face prediction is the sum over levels of cards x
+max_segments x 2 (an upper bound). Errors: `invalid_argument` for a mesh
+as `object`, an empty or increasing `cards` list, more than 8 levels,
+`max_segments` outside 1..64, `atlas_grid` outside 1..4096, a negative
+width, a `bake.size` or `bake.alpha_cutoff` out of range; `op_failed` when
+the baked images would exceed the session's image limits.
+
+### hair_fur
+
+Fur on any mesh as shells and fins, the real-time technique for short,
+dense hair (animals, plush, moss, velvet). Two new objects:
+
+- `<name>` (default `<object>_fur`, made unique): `layers` (default 16,
+  1..64) copies of the surface, layer `k` pushed out along the smooth
+  vertex normals to `length * (k + 1) / layers` (default length 0.02) and
+  drooping by `gravity * length * f^2` along -Y at height fraction `f`
+  (default gravity 0.3). All layers sample one tiling **shell texture**
+  whose alpha is each hair's height (0 between hairs); layer `k` has its
+  own material `<name>_layer<k>` with `alpha_mode` `mask` at cutoff
+  `(k + 0.5) / layers`, so a hair shows up to its own height and the fur
+  thins towards the tips. Single sided, roughness 0.8.
+- `<name>_fins` (unless `fins` is false): one quad per edge of the
+  triangulated surface, standing along the edge's normal, `length` tall,
+  with a side-view **fin texture** (`<name>_fins` material, mask at 0.3,
+  double sided), so the silhouette reads as fur where shells are seen
+  edge-on. `fin_min_angle_deg` keeps only edges whose faces meet at more
+  than that angle (border edges always count).
+
+UVs: the mesh's `uv0` times `uv_scale` (default 4; the textures repeat),
+else a box projection of the positions times `uv_scale`; fins run `u` along
+the edge and `v` from root (0) to tip (1). The source is the object's own
+mesh (its modifiers are not applied). `texture` sets the generated images
+`<name>_shell` (`size` x `size`, default 256, 16..2048) and `<name>_fin`
+(`size` x `size/2`): `density` (fraction of shell texels holding a hair,
+default 0.5), `length_random` (default 0.3), `color` (linear RGB, default
+`[0.35, 0.25, 0.15]`), `seed`. `undo` removes the objects and materials;
+the images stay loaded, like `load_image`'s.
+
+```json
+[{"op":"create_primitive","kind":"uv_sphere","name":"ball"},
+ {"op":"hair_fur","object":"ball","layers":16,"length":0.03,"texture":{"size":128,"color":[0.4,0.28,0.16]}}]
+```
+
+Result of `hair_fur`: `"hair_fur":{"objects":["ball_fur","ball_fur_fins"],"layers":16,"cutoffs":[0.03125,0.09375,...,0.96875],"triangles":[3584,672],"materials":["ball_fur_layer0",...,"ball_fur_layer15","ball_fur_fins"],"images":["ball_fur_shell","ball_fur_fin"]}`.
+
+Budget: the face prediction is layers x the triangulated faces plus two
+per edge of the triangulation (an upper bound). Errors: `invalid_argument`
+for a hair object as `object`, `layers` outside 1..64, a `length` or
+`uv_scale` that is not positive, `gravity` outside 0..1,
+`fin_min_angle_deg` outside 0..180, a `texture` key out of range;
+`op_failed` for a mesh without faces or with non-finite positions, faces
+that can't be turned into fur geometry (repeated or degenerate triangles:
+no objects are made), or when the textures would exceed the session's
+image limits.
 
 ### Texture groom maps
 

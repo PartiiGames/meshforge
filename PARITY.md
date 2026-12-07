@@ -18,11 +18,12 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | UVs | Automatic unwrap (LSCM/ARAP charts) + packing, vs Smart UV Project | works |
 | UVs | Planar / project unwrap | works |
 | UVs | Hand-marked seams (mark/clear, seams from islands, kept in sessions and glTF), pins, relax (Minimize Stretch) | works |
-| UVs | Stitch, align / straighten islands | planned |
+| UVs | Stitch, align / straighten islands | works |
 | UVs | Lightmap pack (second UV layer, no overlap, padding in texels) | works |
-| UVs | Texel density, UDIM tiles | planned |
+| UVs | Texel density: measure, equalise, set (across objects) | works |
+| UVs | UDIM tile layout (balance or keep tiles) | works |
 | Textures | Materials in glTF: PBR factors, emissive (+ strength), alpha mask/blend, double-sided; import and export | works |
-| Textures | PBR texture maps (base colour, metallic-roughness, normal, occlusion, emissive), texture transform, samplers; images embedded or external, round trip keeps image bytes | works |
+| Textures | PBR texture maps (base colour, metallic-roughness, normal, occlusion, emissive, anisotropy via KHR_materials_anisotropy), texture transform, samplers; images embedded or external, round trip keeps image bytes | works |
 | Textures | Vertex colours: paint by faces/vertices/selection, linear and radial gradients, glTF COLOR_0 | works |
 | Textures | Baking: ambient occlusion (`bake_ao`), normal + height high to low (`bake_normal`), curvature (`bake_curvature`), thickness (`bake_thickness`), lightmaps (`bake_lightmap`, sun/point/emissive, bounces) | works (classroom-scale scene row pending) |
 | Hair | Hair cards | experimental |
@@ -31,7 +32,7 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Hair | Strands drawn in `meshforge preview` (CPU strand renderer: Chiang fibre model, deep opacity shadows, scored against Cycles in bench-hair-look) | works |
 | Hair | Grooming: trim/grow, smooth, straighten, clump, frizz, curl, comb (direction or flow field), width and melanin per strand (`hair_trim` ... `hair_set_attributes`) | works |
 | Hair | Painted groom maps (density, length, width, melanin, comb flow from vertex groups; density, length, strength and comb flow from image textures in the surface's UVs) and brush strokes (`hair_stroke`: add, delete, density, comb, snake hook, grow/shrink, cut, pinch, puff, smooth, slide, selection paint; masks on every brush) | works |
-| Hair | Cards from strands | planned |
+| Hair | Cards from strands; fur on any mesh | partial: `hair_cards` command (clustered LODs, atlas UVs, tangents, glTF; `bake`: colour + alpha and flow textures and a material in the glTF); `hair_fur` command: fur shells (per-layer alpha-tested materials on one tiling texture) and fins on any mesh, textures generated, exported to glTF |
 | Cloth | Garment fitting, poke-through removal | experimental |
 | Cloth | Cloth simulation: drape, pinning, collision with a body, self-collision | planned |
 

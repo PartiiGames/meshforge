@@ -131,4 +131,38 @@ mod tests {
         let (c, d) = m.edge_vertices(s[1]);
         assert!(a == c || a == d || b == c || b == d);
     }
+
+    #[test]
+    fn mirror_and_join_keep_seams() {
+        use crate::ops::{join_meshes, mirror, Axis, MirrorOptions};
+        // A grid in x >= 0 with one seam not on the plane: the mirror half
+        // gets the mirrored seam.
+        let mut m = Mesh::grid(4, 2, 2.0, 1.0);
+        let shift: Vec<_> = m.vertices().collect();
+        for v in shift {
+            let p = m.position(v);
+            m.set_position(v, [p[0] + 1.0, p[1], p[2]]);
+        }
+        let e = m
+            .edges()
+            .find(|&e| {
+                let (a, b) = m.edge_vertices(e);
+                (m.position(a)[0] - 1.5).abs() < 1e-6 && (m.position(b)[0] - 1.5).abs() < 1e-6
+            })
+            .expect("edge at x = 1.5");
+        m.set_seam(e, true);
+        mirror(&mut m, &MirrorOptions::new(Axis::X, 1e-4));
+        assert_eq!(m.num_seams(), 2);
+        let mirrored = m.seam_edges().into_iter().any(|e| {
+            let (a, b) = m.edge_vertices(e);
+            (m.position(a)[0] + 1.5).abs() < 1e-6 && (m.position(b)[0] + 1.5).abs() < 1e-6
+        });
+        assert!(mirrored);
+        // Join: each part's seams land on its own edges.
+        let mut c = Mesh::cube(1.0);
+        let ce = c.edges().nth(3).unwrap();
+        c.set_seam(ce, true);
+        let j = join_meshes(&[&m, &c]).unwrap();
+        assert_eq!(j.num_seams(), 3);
+    }
 }

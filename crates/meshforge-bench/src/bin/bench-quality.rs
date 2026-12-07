@@ -386,6 +386,71 @@ enum UvKind {
     Relax,
     /// Lightmap pack: no overlap, packing, smallest gap between charts.
     Lightmap,
+    /// Align rotation: axis alignment of UV edges; stretch unchanged.
+    Align,
+    /// Texel density equalised: spread of island densities.
+    Texel,
+    /// UDIM pack: faces never span tiles; per-tile efficiency.
+    Udim,
+}
+
+/// UDIM numbers: faces whose corners lie in more than one tile, tiles
+/// used, and the mean UV area per used tile (v up: stored v is down).
+fn udim_numbers(f: &MeshFile) -> (usize, usize, f64) {
+    let uv = f.uvs.as_ref().expect("uvs");
+    let offs = f.offsets();
+    let tile = |p: [f32; 2]| {
+        let (u, v) = (p[0] as f64, 1.0 - p[1] as f64);
+        ((u - 1e-6).floor() as i64, (v - 1e-6).floor() as i64)
+    };
+    let mut crossing = 0;
+    let mut area: std::collections::BTreeMap<(i64, i64), f64> = Default::default();
+    for fi in 0..f.sizes.len() {
+        let (s0, s1) = (offs[fi] as usize, offs[fi + 1] as usize);
+        let t0 = tile(uv[s0]);
+        if (s0..s1).any(|c| tile(uv[c]) != t0) {
+            crossing += 1;
+        }
+        let mut a = 0.0;
+        for k in s0 + 1..s1.saturating_sub(1) {
+            let (p, q, r) = (uv[s0], uv[k], uv[k + 1]);
+            a += 0.5
+                * (((q[0] - p[0]) * (r[1] - p[1]) - (r[0] - p[0]) * (q[1] - p[1])) as f64).abs();
+        }
+        *area.entry(t0).or_default() += a;
+    }
+    let n = area.len();
+    let mean = if n > 0 {
+        area.values().sum::<f64>() / n as f64
+    } else {
+        0.0
+    };
+    (crossing, n, mean)
+}
+
+/// Length-weighted mean of `|sin 2θ|` over the UV edges of every face
+/// (θ: the edge's angle to the u axis): 0 when every edge follows an axis.
+fn misalignment(f: &MeshFile) -> f64 {
+    let uv = f.uvs.as_ref().expect("uvs");
+    let offs = f.offsets();
+    let (mut num, mut den) = (0.0f64, 0.0f64);
+    for fi in 0..f.sizes.len() {
+        let (s0, s1) = (offs[fi] as usize, offs[fi + 1] as usize);
+        for c in s0..s1 {
+            let d = if c + 1 < s1 { c + 1 } else { s0 };
+            let (dx, dy) = ((uv[d][0] - uv[c][0]) as f64, (uv[d][1] - uv[c][1]) as f64);
+            let l = (dx * dx + dy * dy).sqrt();
+            if l > 0.0 {
+                num += l * (2.0 * dy.atan2(dx)).sin().abs();
+                den += l;
+            }
+        }
+    }
+    if den > 0.0 {
+        num / den
+    } else {
+        0.0
+    }
 }
 
 /// Smallest gap between two different charts, in texels of a `res`²
@@ -527,7 +592,9 @@ fn uv_case_kind(
     let (qb, qm) = (measure(&mb)?, measure(&mm)?);
     // The input's own UVs (relax and pin cases start from them).
     let qi = match (&inp.uvs, kind) {
-        (Some(_), UvKind::Relax | UvKind::Pins) => Some(measure(inp)?),
+        (Some(_), UvKind::Relax | UvKind::Pins | UvKind::Align | UvKind::Texel | UvKind::Udim) => {
+            Some(measure(inp)?)
+        }
         _ => None,
     };
     let j = |q: &meshforge::uv::UvMetrics| {
@@ -545,6 +612,37 @@ fn uv_case_kind(
     });
     if let Some(qi) = &qi {
         metrics["uv"]["input"] = j(qi);
+    }
+    if kind == UvKind::Udim {
+        let (xb, nb, eb) = udim_numbers(&mb);
+        let (xm, nm, em) = udim_numbers(&mm);
+        let ni = if inp.uvs.is_some() {
+            udim_numbers(inp).1
+        } else {
+            0
+        };
+        metrics["udim"] = json!({
+            "input_tiles": ni,
+            "blender": { "crossing_faces": xb, "tiles": nb, "mean_tile_efficiency": r(eb) },
+            "meshforge": { "crossing_faces": xm, "tiles": nm, "mean_tile_efficiency": r(em) },
+        });
+    }
+    if kind == UvKind::Texel {
+        let cv = |f: &MeshFile| -> Result<f64, String> {
+            Ok(
+                meshforge::uv::texel_density(&f.to_mesh(&f.pos)?, meshforge::attr::UV0)
+                    .map_err(|e| e.to_string())?
+                    .cv,
+            )
+        };
+        metrics["texel_cv"] = json!({
+            "blender": r(cv(&mb)?), "meshforge": r(cv(&mm)?), "input": r(cv(inp)?),
+        });
+    }
+    if kind == UvKind::Align {
+        metrics["misalignment"] = json!({
+            "blender": r(misalignment(&mb)), "meshforge": r(misalignment(&mm)), "input": r(misalignment(inp)),
+        });
     }
     if kind == UvKind::Lightmap {
         let (gb, gm) = (min_chart_gap(&mb, 1024)?, min_chart_gap(&mm, 1024)?);
@@ -576,6 +674,64 @@ fn uv_case_kind(
         summary += &format!(" · pins moved {nm} (max {wm:.1e}) vs {nb} (max {wb:.1e})");
     }
     let mut worse = Vec::new();
+    if kind == UvKind::Udim {
+        let u = &metrics["udim"];
+        let g = |w: &str, k: &str| u[w][k].as_f64().unwrap_or(0.0);
+        summary += &format!(
+            " · tiles {} vs {} · crossing faces {} vs {} · mean tile efficiency {:.1}% vs {:.1}%",
+            g("meshforge", "tiles"),
+            g("blender", "tiles"),
+            g("meshforge", "crossing_faces"),
+            g("blender", "crossing_faces"),
+            100.0 * g("meshforge", "mean_tile_efficiency"),
+            100.0 * g("blender", "mean_tile_efficiency")
+        );
+        // Keep: every island stays in the tile it is in.
+        let ni = u["input_tiles"].as_f64().unwrap_or(0.0);
+        summary += &format!(" · input tiles {ni}");
+        if ni > 0.0 && g("meshforge", "tiles") != ni {
+            worse.push(format!(
+                "{} tiles used, the input has {ni}",
+                g("meshforge", "tiles")
+            ));
+        }
+        if g("meshforge", "crossing_faces") > 0.0 {
+            worse.push(format!(
+                "{} faces span two tiles",
+                g("meshforge", "crossing_faces")
+            ));
+        }
+        // Efficiency is reported, not judged: headless Blender packs one
+        // tile, ours fills the tiles at one shared texel density.
+    }
+    if kind == UvKind::Texel {
+        let c = &metrics["texel_cv"];
+        let (cb, cm) = (
+            c["blender"].as_f64().unwrap_or(0.0),
+            c["meshforge"].as_f64().unwrap_or(0.0),
+        );
+        summary += &format!(
+            " · texel CV {cm:.4} vs {cb:.4} (input {:.4})",
+            c["input"].as_f64().unwrap_or(0.0)
+        );
+        if cm > cb + 1e-4 {
+            worse.push(format!("texel CV {cm:.4} > Blender's {cb:.4}"));
+        }
+    }
+    if kind == UvKind::Align {
+        let a = &metrics["misalignment"];
+        let (ab, am) = (
+            a["blender"].as_f64().unwrap_or(0.0),
+            a["meshforge"].as_f64().unwrap_or(0.0),
+        );
+        summary += &format!(
+            " · misalignment {am:.4} vs {ab:.4} (input {:.4})",
+            a["input"].as_f64().unwrap_or(0.0)
+        );
+        if am > ab + 1e-4 {
+            worse.push(format!("misalignment {am:.4} > Blender's {ab:.4}"));
+        }
+    }
     if kind == UvKind::Lightmap {
         let g = &metrics["min_gap_texels_1024"];
         let (gb, gm) = (
@@ -595,16 +751,29 @@ fn uv_case_kind(
             worse.push(format!("pinned UVs moved {wm:.2e} > Blender's {wb:.2e}"));
         }
     }
-    if qm.l2_stretch > qb.l2_stretch * 1.001 {
+    // Align rotation moves islands rigidly, so stretch is the input's: it
+    // is judged against the input. L2 keeps the usual 0.1%; the max gets
+    // room for float32 rounding of the artist UVs' worst sliver (its
+    // stretch is in the tens of thousands, where rounding one corner moves
+    // it by a few tenths of a percent; Blender's moves the same way).
+    // UDIM: Blender's headless row is a one-tile pack (README), so the
+    // stretch reference is the input too (packing moves islands rigidly and
+    // scales all of them by one factor; it must not stretch them).
+    let (ref_l2, ref_max, max_tol, against) = match (kind, &qi) {
+        (UvKind::Align, Some(qi)) => (qi.l2_stretch, qi.max_stretch, 1.005, "the input's"),
+        (UvKind::Udim, Some(qi)) => (qi.l2_stretch, qi.max_stretch, 1.001, "the input's"),
+        _ => (qb.l2_stretch, qb.max_stretch, 1.001, "Blender's"),
+    };
+    if qm.l2_stretch > ref_l2 * 1.001 {
         worse.push(format!(
-            "L2 stretch {:.4} > {:.4}",
-            qm.l2_stretch, qb.l2_stretch
+            "L2 stretch {:.4} > {against} {:.4}",
+            qm.l2_stretch, ref_l2
         ));
     }
-    if qm.max_stretch > qb.max_stretch * 1.001 {
+    if qm.max_stretch > ref_max * max_tol {
         worse.push(format!(
-            "max stretch {:.3} > {:.3}",
-            qm.max_stretch, qb.max_stretch
+            "max stretch {:.3} > {against} {:.3}",
+            qm.max_stretch, ref_max
         ));
     }
     // Relax: an artist's mirrored triangles are deliberate (mirrored
@@ -612,7 +781,7 @@ fn uv_case_kind(
     // unfolding them is not credited (Blender's Minimize Stretch unfolds
     // some at the cost of stretch, which the L2 / max checks see).
     match (kind, &qi) {
-        (UvKind::Relax, Some(qi)) => {
+        (UvKind::Relax | UvKind::Align | UvKind::Texel | UvKind::Udim, Some(qi)) => {
             if qm.flipped > qi.flipped {
                 worse.push(format!("flips {} > the input's {}", qm.flipped, qi.flipped));
             }
@@ -652,6 +821,9 @@ fn uv_case_kind(
                 UvKind::Unwrap => "stretch, packing, flips and overlap no worse than Smart UV Project; charts differ by design",
                 UvKind::Seams => "stretch, packing, flips and overlap no worse than Blender's Unwrap at the same seams",
                 UvKind::Pins => "pinned UVs held at least as well as Blender's, stretch, flips and overlap no worse",
+                UvKind::Udim => "the input's tiles, no face spans two tiles, stretch and flips no worse than the input's, overlap no worse than Blender's (its headless Pack Islands packs one tile: efficiency reported only)",
+                UvKind::Texel => "texel-density spread no worse than Blender's Average Islands Scale; stretch no worse; no flips added",
+                UvKind::Align => "islands at least as axis-aligned as Blender's Align Rotation; stretch no worse; no flips added",
                 UvKind::Lightmap => "no overlap; packing, smallest chart gap, stretch and flips no worse than Blender's Lightmap Pack",
                 UvKind::Relax => "stretch and overlap after relaxing no worse than Blender's Minimize Stretch; no flips added to the input's",
             }
@@ -1115,6 +1287,7 @@ fn rt_check(inp: &[u8], out: &[u8], opts: &QualityOptions) -> Result<RtCheck, St
             "normal",
             "occlusion",
             "emissive",
+            "anisotropy",
         ];
         for (k, (ti, to)) in mi.textures().iter().zip(mo.textures()).enumerate() {
             let Some(ti) = ti else { continue };
@@ -1247,6 +1420,9 @@ fn checked_for(op: &str) -> &'static str {
             "UV stretch (L2, max), flips, overlap, packing, charts"
         }
         "uv_pin_reunwrap" => "pinned UVs unchanged, UV stretch (L2, max), flips, overlap",
+        "uv_udim_pack" => "tiles = input, faces spanning tiles (0), stretch and flips vs the input, efficiency (reported)",
+        "uv_texel_equalise" => "texel-density CV vs Blender, stretch, flips vs the input",
+        "uv_align_rotation" => "axis alignment of UV edges vs Blender, stretch, flips vs the input",
         "uv_lightmap_pack" => "overlap (0), packing, smallest chart gap in texels, stretch, flips",
         "uv_relax" => "UV stretch (L2, max) after vs Blender, flips vs the input, overlap",
         "vertex_normals" => "per-vertex angle vs f64 reference and vs Blender",
@@ -1272,6 +1448,15 @@ fn checked_for(op: &str) -> &'static str {
         "hair_groom" => {
             "groomed strands of both vs their own input: roots kept, lengths (trim target / preserved), curvature before and after, tip clumping (tip vs root spacing)"
         }
+        "hair_cards" => {
+            "silhouette IoU and coverage of each result vs the strands (4 ortho views), triangles"
+        }
+        "hair_fur" => {
+            "our alpha-tested shells + fins vs Blender's generated strands of the same length: silhouette IoU and coverage (4 ortho views)"
+        }
+        "hair_cards_bake" => {
+            "the finest card level textured with each side's baked alpha: silhouette IoU and coverage vs the strands (4 ortho views) at alpha cutoffs 1/255 and 0.5"
+        }
         "hair_interpolate" => {
             "children of both: root distance to the surface, density evenness, child-to-guide deviation (own guides), lengths"
         }
@@ -1288,6 +1473,15 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
     let bdir = dir.join("meshes/blender");
     let mdir = dir.join("meshes/meshforge");
     let tol = Tol::of(case);
+    if op == "hair_cards" {
+        return hair_cards_case(case, &bdir, &mdir);
+    }
+    if op == "hair_cards_bake" {
+        return hair_cards_bake_case(case, &bdir, &mdir);
+    }
+    if op == "hair_fur" {
+        return hair_fur_case(case, &bdir, &mdir, root);
+    }
     if op.starts_with("hair_") {
         let (metrics, summary, verdict, notes) = if op == "hair_groom" {
             groom_case(case, &bdir, &mdir)?
@@ -1324,6 +1518,13 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
     let (metrics, summary, verdict, notes) = match op {
         "uv_unwrap_pack" | "uv_project_pack" => uv_case(&input(case, &mdir, root)?, &b, &m)?,
         "uv_seams_unwrap" => uv_case_kind(&input(case, &mdir, root)?, &b, &m, UvKind::Seams, None)?,
+        "uv_udim_pack" => uv_case_kind(&input(case, &mdir, root)?, &b, &m, UvKind::Udim, None)?,
+        "uv_texel_equalise" => {
+            uv_case_kind(&input(case, &mdir, root)?, &b, &m, UvKind::Texel, None)?
+        }
+        "uv_align_rotation" => {
+            uv_case_kind(&input(case, &mdir, root)?, &b, &m, UvKind::Align, None)?
+        }
         "uv_lightmap_pack" => {
             uv_case_kind(&input(case, &mdir, root)?, &b, &m, UvKind::Lightmap, None)?
         }
@@ -2542,5 +2743,203 @@ fn scalar_map_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value, Stri
     Ok(json!({
         "name": name, "op": op, "status": "ok", "checked": checked_for(op),
         "summary": summary, "verdict": verdict, "notes": notes, "metrics": metrics,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// hair_fur: our shells and fins against Blender's strands
+// ---------------------------------------------------------------------------
+
+/// Our shells + fins (rebuilt from the input mesh and op_params, as the
+/// timed run built them; textures alpha-tested with repeat) against the
+/// strands Blender's Generate Hair Curves made on the same mesh: the
+/// silhouette IoU says how well the cheap fur stands for real strands.
+/// Reported, not judged (different output types).
+fn hair_fur_case(case: &Value, bdir: &Path, mdir: &Path, root: &Path) -> Result<Value, String> {
+    use meshforge::hair_cards::{fur, silhouette, StrandsRef};
+    use meshforge_bench::curvefile::CurveFile;
+    let name = case["name"].as_str().unwrap_or("?");
+    let p = &case["op_params"];
+    let inp = input(case, mdir, root)?;
+    let m = mesh(&inp)?;
+    let bpath = bdir.join(format!("{name}.mfhc"));
+    if !bpath.exists() {
+        return Ok(json!({ "name": name, "op": "hair_fur", "status": "missing",
+                          "error": format!("{} not found", bpath.display()) }));
+    }
+    let c = CurveFile::read(&bpath)?.to_curves();
+    // Blender's strands carry no radius: the op_params radius (root, tip).
+    let r0 = p["strand_radius"].as_f64().unwrap_or(0.0001) as f32;
+    let radius: Vec<[f32; 2]> = vec![[r0, r0 * 0.25]; c.len()];
+    let s = StrandsRef { offsets: &c.offsets, positions: &c.positions, radius: &radius, root_normals: &[] };
+    let o = meshforge_bench::fur::options(p);
+    let sh = fur::shells(&m, &o).map_err(|e| e.to_string())?;
+    let fi = fur::fins(&m, &o).map_err(|e| e.to_string())?;
+    let ((shell, size, _), (fin, fw, fh)) = meshforge_bench::fur::textures(p);
+    let mut layers: Vec<silhouette::AlphaLayer> = (0..sh.positions.len())
+        .map(|k| silhouette::AlphaLayer {
+            positions: &sh.positions[k],
+            triangles: &sh.triangles,
+            uvs: &sh.uvs,
+            alpha: &shell,
+            width: size,
+            height: size,
+            cutoff: sh.cutoffs[k],
+            repeat: true,
+        })
+        .collect();
+    let res = p["silhouette_res"].as_u64().unwrap_or(512) as u32;
+    let shells_only = silhouette::compare_layers(&s, &layers, res);
+    layers.push(silhouette::AlphaLayer {
+        positions: &fi.positions,
+        triangles: &fi.triangles,
+        uvs: &fi.uvs,
+        alpha: &fin,
+        width: fw,
+        height: fh,
+        cutoff: 0.3,
+        repeat: true,
+    });
+    let q = silhouette::compare_layers(&s, &layers, res);
+    Ok(json!({
+        "name": name, "op": "hair_fur", "status": "ok",
+        "checked": checked_for("hair_fur"),
+        "summary": format!("shells + fins vs Blender's {} strands: IoU {:.3}, coverage {:.3} (shells alone {:.3})", c.len(), q.mean_iou, q.mean_coverage, shells_only.mean_iou),
+        "verdict": "reported (different output types)",
+        "notes": ["ours: alpha-tested shell layers and fins (the hair_fur command's geometry and textures); Blender: Generate Hair Curves strands, drawn with op_params.strand_radius"],
+        "metrics": {
+            "strands": c.len(), "layers": o.layers,
+            "iou": r6(q.mean_iou as f64), "coverage": r6(q.mean_coverage as f64), "iou_views": q.iou,
+            "shells_only_iou": r6(shells_only.mean_iou as f64),
+        },
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// hair_cards_bake: the same cards textured with each side's baked alpha
+// ---------------------------------------------------------------------------
+
+/// The `strands_ball` strands and the finest card level (default options,
+/// as both sides got them), textured with each side's baked coverage
+/// (`<case>.f32`), against the strands: silhouette IoU and coverage at
+/// two alpha cutoffs. Ours is judged no worse when its IoU at both
+/// cutoffs is at least Blender's minus 0.005.
+fn hair_cards_bake_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value, String> {
+    use meshforge::hair_cards::{bake::CardTextures, cards_from_strands, silhouette, synth, CardOptions, StrandsRef};
+    let name = case["name"].as_str().unwrap_or("?");
+    let ip = &case["input"]["params"];
+    let geti = |k: &str| ip[k].as_u64().map(|v| v as usize).ok_or(format!("input.params.{k} missing"));
+    let (curves, normals) = synth::clumped_ball(geti("strands")?, geti("points")?, geti("clumps")?);
+    let s = StrandsRef {
+        offsets: &curves.offsets,
+        positions: &curves.positions,
+        radius: &curves.width,
+        root_normals: &normals,
+    };
+    let h = cards_from_strands(s, &CardOptions::default()).map_err(|e| e.to_string())?;
+    let res = case["op_params"]["silhouette_res"].as_u64().unwrap_or(512) as u32;
+    let cuts = [1.0f32 / 255.0, 0.5];
+    let mut sides = serde_json::Map::new();
+    let mut parts = Vec::new();
+    let mut ious: Vec<Vec<f32>> = Vec::new();
+    for (side, dir) in [("meshforge", mdir), ("blender", bdir)] {
+        let path = dir.join(format!("{name}.f32"));
+        if !path.exists() {
+            return Ok(json!({ "name": name, "op": "hair_cards_bake", "status": "missing",
+                              "error": format!("{} not found", path.display()) }));
+        }
+        let r = load_raw(&path)?;
+        if r.c != 1 {
+            return Err(format!("{}: one channel (coverage) expected", path.display()));
+        }
+        let tex = CardTextures {
+            width: r.w as u32,
+            height: r.h as u32,
+            alpha: r.data.iter().map(|&v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8).collect(),
+            ..Default::default()
+        };
+        let covered = tex.alpha.iter().filter(|&&a| a > 0).count() as f64 / tex.alpha.len().max(1) as f64;
+        let mean = r.data.iter().map(|&v| v as f64).sum::<f64>() / r.data.len().max(1) as f64;
+        let mut per = Vec::new();
+        let mut iv = Vec::new();
+        for &c in &cuts {
+            let q = silhouette::compare_textured(&s, &h.lods[0], &tex, c, res);
+            iv.push(q.mean_iou);
+            per.push(json!({ "cutoff": c, "iou": r6(q.mean_iou as f64), "coverage": r6(q.mean_coverage as f64) }));
+        }
+        parts.push(format!("{side}: IoU {:.3} / {:.3} (cutoff 1/255 / 0.5)", iv[0], iv[1]));
+        ious.push(iv);
+        sides.insert(side.into(), json!({ "size": [r.w, r.h], "covered_texels": r6(covered), "mean_alpha": r6(mean), "textured_lod0": per }));
+    }
+    let ok = ious[0].iter().zip(&ious[1]).all(|(m, b)| *m >= b - 0.005);
+    Ok(json!({
+        "name": name, "op": "hair_cards_bake", "status": "ok",
+        "checked": checked_for("hair_cards_bake"),
+        "summary": parts.join(" · "),
+        "verdict": if ok { "within tolerance" } else { "worse than Blender" },
+        "notes": [
+            "the same finest-level cards (shared atlas cells) textured with each side's coverage map; Blender: Cycles EMIT bake of the strands, selected to active".to_string(),
+            match case["op_params"]["supersample"].as_u64().unwrap_or(1) {
+                1 => "Blender at 1x: one ray per texel centre (binary coverage, no anti-aliasing)".to_string(),
+                s => format!("Blender supersampled {s}x per side ({} rays per texel, box-averaged)", s * s),
+            },
+            "reference row, no claim: Blender bakes every card that shares an atlas cell into it in turn (not a careful-user setup)".to_string(),
+        ],
+        "metrics": Value::Object(sides),
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// hair_cards: both results against the strands they stand for
+// ---------------------------------------------------------------------------
+
+/// Silhouette of each side's mesh (our finest card level, Blender's ribbon
+/// per strand) against the `strands_ball` strands, rebuilt here from the
+/// case's input parameters. Different output types, so reported, not judged.
+fn hair_cards_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value, String> {
+    use meshforge::hair_cards::{silhouette, synth, CardLod, StrandsRef};
+    let name = case["name"].as_str().unwrap_or("?");
+    let ip = &case["input"]["params"];
+    let geti = |k: &str| ip[k].as_u64().map(|v| v as usize).ok_or(format!("input.params.{k} missing"));
+    let (curves, normals) = synth::clumped_ball(geti("strands")?, geti("points")?, geti("clumps")?);
+    let s = StrandsRef {
+        offsets: &curves.offsets,
+        positions: &curves.positions,
+        radius: &curves.width,
+        root_normals: &normals,
+    };
+    let res = case["op_params"]["silhouette_res"].as_u64().unwrap_or(512) as u32;
+    let mut sides = serde_json::Map::new();
+    let mut parts = Vec::new();
+    for (side, dir) in [("meshforge", mdir), ("blender", bdir)] {
+        let path = dir.join(format!("{name}.mfbq"));
+        if !path.exists() {
+            return Ok(json!({ "name": name, "op": "hair_cards", "status": "missing",
+                              "error": format!("{} not found", path.display()) }));
+        }
+        let f = load(&path)?;
+        let mut lod = CardLod { positions: f.pos.clone(), ..Default::default() };
+        let mut at = 0usize;
+        for &n in &f.sizes {
+            let c = &f.corners[at..at + n as usize];
+            for k in 1..c.len().saturating_sub(1) {
+                lod.triangles.push([c[0], c[k], c[k + 1]]);
+            }
+            at += n as usize;
+        }
+        let q = silhouette::compare(&s, &lod, res);
+        parts.push(format!("{side}: {} tris, IoU {:.3}, coverage {:.3}", lod.triangles.len(), q.mean_iou, q.mean_coverage));
+        sides.insert(
+            side.into(),
+            json!({ "triangles": lod.triangles.len(), "iou": q.mean_iou, "coverage": q.mean_coverage, "iou_views": q.iou }),
+        );
+    }
+    Ok(json!({
+        "name": name, "op": "hair_cards", "status": "ok",
+        "checked": checked_for("hair_cards"),
+        "summary": parts.join(" · "),
+        "verdict": "reported (different output types)",
+        "notes": ["ours: finest card level (opaque, no alpha); Blender: one ribbon per strand"],
+        "metrics": Value::Object(sides),
     }))
 }

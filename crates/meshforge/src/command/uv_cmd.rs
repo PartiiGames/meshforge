@@ -309,6 +309,12 @@ impl Session {
     ) -> Result<CommandResult, CommandError> {
         let idx = self.require(&object)?;
         let layer = uv_layer(Some(layer.unwrap_or_else(|| "uv1".into())))?;
+        if layer == crate::attr::UV0 {
+            return Err(CommandError::invalid(
+                "layer",
+                "uv_lightmap writes a second UV layer and leaves uv0 (the texture UVs) alone: use uv1 (the default) or another uvN; for uv0 use uv_unwrap",
+            ));
+        }
         let mut opts = crate::uv::LightmapOptions {
             layer: layer.clone(),
             ..Default::default()
@@ -362,7 +368,15 @@ impl Session {
             let r = crate::uv::lightmap_pack(m, &opts)
                 .map_err(|e| super::edit_ops::failed("uv_lightmap", e))?;
             let q = crate::uv::measure(m, &opts.layer).unwrap_or_default();
-            let mut warnings = r.unwrap.warnings.clone();
+            // The packer's own margin note is replaced by the padding note
+            // below (one warning, in texels).
+            let mut warnings: Vec<String> = r
+                .unwrap
+                .warnings
+                .iter()
+                .filter(|w| !w.starts_with("margin "))
+                .cloned()
+                .collect();
             if r.padding_px + 1e-6 < opts.padding_px as f64 {
                 warnings.push(format!(
                     "uv_lightmap: kept a padding of {:.2} texels, not {} ({} charts at resolution {}); raise resolution or use islands auto",
@@ -388,6 +402,419 @@ impl Session {
             })
         })
     }
+}
+
+impl Session {
+    /// `uv_stitch`.
+    #[cfg(feature = "uv")]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn uv_stitch(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        object: String,
+        layer: Option<String>,
+        edges: Option<Vec<[u32; 2]>>,
+        sel: Option<EdgeSelect>,
+        snap_islands: Option<bool>,
+        clear_seams: Option<bool>,
+    ) -> Result<CommandResult, CommandError> {
+        let idx = self.require(&object)?;
+        let layer = uv_layer(layer)?;
+        let o = &self.objects[idx];
+        let m = &o.mesh;
+        if m.attr(AttrDomain::Corner, &layer)
+            .and_then(|a| a.as_vec2())
+            .is_none()
+        {
+            return Err(CommandError::invalid(
+                "layer",
+                format!(
+                    "'{}' has no UV layer '{layer}' to stitch; run uv_unwrap first",
+                    o.name
+                ),
+            ));
+        }
+        if edges.is_some() && sel.is_some() {
+            return Err(CommandError::invalid(
+                "select",
+                "give edges or select, not both",
+            ));
+        }
+        let target: Vec<EdgeId> = if let Some(pairs) = edges {
+            let mut out = Vec::with_capacity(pairs.len());
+            for pair in pairs {
+                select::check_vertices(m, &o.name, &pair)?;
+                let h = m
+                    .find_halfedge(VertId::new(pair[0]), VertId::new(pair[1]))
+                    .ok_or_else(|| CommandError::EdgeNotFound {
+                        object: o.name.clone(),
+                        edge: pair,
+                    })?;
+                out.push(h.edge());
+            }
+            out
+        } else if let Some(s) = sel {
+            select::evaluate_edges(m, &o.name, &o.selection, &s, "select")?
+        } else {
+            selection_edges(m, &o.selection)
+        };
+        let opts = crate::uv::StitchOptions {
+            layer: layer.clone(),
+            snap_islands: snap_islands.unwrap_or(true),
+            clear_seams: clear_seams.unwrap_or(true),
+        };
+        self.run_edit(tx, op, idx, move |m| {
+            let seams_before = m.num_seams();
+            let r = crate::uv::stitch(m, &target, &opts)
+                .map_err(|e| super::edit_ops::failed("uv_stitch", e))?;
+            let mut warnings = Vec::new();
+            if r.stitched_edges == 0 {
+                warnings.push(
+                    "uv_stitch: no edge was stitched (none matched, or they are boundaries, already continuous or join mirrored islands)"
+                        .to_string(),
+                );
+            } else if r.skipped_edges > 0 {
+                warnings.push(format!(
+                    "uv_stitch: {} edges skipped (boundaries, already continuous, or joining mirrored islands)",
+                    r.skipped_edges
+                ));
+            }
+            if r.pin_conflicts > 0 {
+                warnings.push(format!(
+                    "uv_stitch: {} stitched points left open: pinned corners with different UVs meet there (pins never move; unpin one side to close them)",
+                    r.pin_conflicts
+                ));
+            }
+            Ok(OpOutcome {
+                warnings,
+                keep_normals: true,
+                // Clearing the stitched edges' seams is the point: report
+                // it (this also keeps the dropped-seams warning quiet).
+                seams: Some(MarkInfo {
+                    changed: seams_before - m.num_seams(),
+                    total: m.num_seams(),
+                }),
+                uv: Some(uv_info(m, &layer, |i| {
+                    i.stitched_edges = Some(r.stitched_edges);
+                    i.moved_islands = Some(r.moved_islands);
+                })),
+                ..Default::default()
+            })
+        })
+    }
+
+    /// `uv_align`.
+    #[cfg(feature = "uv")]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn uv_align(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        object: String,
+        layer: Option<String>,
+        mode: Option<UvAlignMode>,
+        axis: Option<UvAlignAxis>,
+        selected_only: Option<bool>,
+    ) -> Result<CommandResult, CommandError> {
+        let idx = self.require(&object)?;
+        let layer = uv_layer(layer)?;
+        let o = &self.objects[idx];
+        let m = &o.mesh;
+        if m.attr(AttrDomain::Corner, &layer)
+            .and_then(|a| a.as_vec2())
+            .is_none()
+        {
+            return Err(CommandError::invalid(
+                "layer",
+                format!(
+                    "'{}' has no UV layer '{layer}' to align; run uv_unwrap first",
+                    o.name
+                ),
+            ));
+        }
+        let mode = match mode.unwrap_or(UvAlignMode::Rotate) {
+            UvAlignMode::Rotate => crate::uv::AlignMode::Rotate,
+            UvAlignMode::Straighten => crate::uv::AlignMode::Straighten,
+        };
+        let axis = match axis.unwrap_or(UvAlignAxis::Auto) {
+            UvAlignAxis::Auto => crate::uv::AlignAxis::Auto,
+            UvAlignAxis::U => crate::uv::AlignAxis::U,
+            UvAlignAxis::V => crate::uv::AlignAxis::V,
+        };
+        let selected: Vec<crate::FaceId> = match o.selection.domain {
+            Domain::Faces => o
+                .selection
+                .ids
+                .iter()
+                .map(|&f| crate::FaceId::new(f))
+                .collect(),
+            Domain::Vertices => m
+                .faces()
+                .filter(|&f| {
+                    m.face_vertices(f)
+                        .all(|v| o.selection.ids.binary_search(&v.raw()).is_ok())
+                })
+                .collect(),
+        };
+        let only = selected_only.unwrap_or(mode == crate::uv::AlignMode::Straighten);
+        if only && selected.is_empty() {
+            return Err(CommandError::invalid(
+                "selected_only",
+                "nothing is selected; select faces first (straighten acts on the selection) or pass selected_only false",
+            ));
+        }
+        let faces = only.then_some(selected);
+        self.run_edit(tx, op, idx, move |m| {
+            let r = crate::uv::align(m, &layer, mode, axis, faces.as_deref())
+                .map_err(|e| super::edit_ops::failed("uv_align", e))?;
+            let mut warnings = Vec::new();
+            if r.pinned_islands > 0 {
+                warnings.push(format!(
+                    "uv_align: {} islands with pinned UVs left unrotated (unpin them to rotate)",
+                    r.pinned_islands
+                ));
+            }
+            if r.pinned_points > 0 {
+                warnings.push(format!(
+                    "uv_align: {} pinned UV points kept in place; the line goes through them",
+                    r.pinned_points
+                ));
+            }
+            Ok(OpOutcome {
+                warnings,
+                keep_normals: true,
+                uv: Some(uv_info(m, &layer, |i| {
+                    i.moved_islands = Some(r.islands);
+                    i.moved_corners = Some(r.corners);
+                })),
+                ..Default::default()
+            })
+        })
+    }
+}
+
+impl Session {
+    /// `uv_texel`.
+    #[cfg(feature = "uv")]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn uv_texel(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        object: Option<String>,
+        objects: Option<Vec<String>>,
+        layer: Option<String>,
+        mode: Option<UvTexelMode>,
+        density: Option<f64>,
+        resolution: Option<u32>,
+    ) -> Result<CommandResult, CommandError> {
+        let names: Vec<String> = match (object, objects) {
+            (Some(o), None) => vec![o],
+            (None, Some(os)) if !os.is_empty() => os,
+            (Some(_), Some(_)) => {
+                return Err(CommandError::invalid(
+                    "objects",
+                    "give object or objects, not both",
+                ))
+            }
+            _ => return Err(CommandError::invalid("object", "give object (or objects)")),
+        };
+        let idxs: Vec<usize> = names
+            .iter()
+            .map(|n| self.require(n))
+            .collect::<Result<_, _>>()?;
+        let layer = uv_layer(layer)?;
+        let res = resolution.unwrap_or(1024);
+        if !(16..=16384).contains(&res) {
+            return Err(CommandError::invalid(
+                "resolution",
+                "must be in 16 ..= 16384",
+            ));
+        }
+        for &i in &idxs {
+            let o = &self.objects[i];
+            if o.mesh
+                .attr(AttrDomain::Corner, &layer)
+                .and_then(|a| a.as_vec2())
+                .is_none()
+            {
+                return Err(CommandError::invalid(
+                    "layer",
+                    format!(
+                        "'{}' has no UV layer '{layer}'; run uv_unwrap first",
+                        o.name
+                    ),
+                ));
+            }
+        }
+        let mode = mode.unwrap_or(UvTexelMode::Measure);
+        let r = res as f64;
+        let target = match (mode, density) {
+            (UvTexelMode::Set, Some(d)) if d.is_finite() && d > 0.0 => Some(d / r),
+            (UvTexelMode::Set, _) => {
+                return Err(CommandError::invalid(
+                    "density",
+                    "set needs density: texels per metre at resolution, > 0",
+                ))
+            }
+            (_, Some(_)) => return Err(CommandError::invalid("density", "only with mode set")),
+            _ => None,
+        };
+        let stats_now = |s: &Session| {
+            let ms: Vec<&Mesh> = idxs.iter().map(|&i| &s.objects[i].mesh).collect();
+            crate::uv::texel_density_all(&ms, &layer)
+                .map_err(|e| CommandError::invalid("layer", e.to_string()))
+        };
+        let before = stats_now(self)?;
+        let info = |st: &crate::uv::TexelStats, cv_before: Option<f64>| TexelInfo {
+            layer: layer.clone(),
+            resolution: res,
+            islands: st.islands.len(),
+            mean: st.mean * r,
+            min: st.min * r,
+            max: st.max * r,
+            cv: st.cv,
+            cv_before,
+        };
+        if mode == UvTexelMode::Measure {
+            let mut res = self.base_result(op, idxs[0]);
+            res.texel = Some(info(&before, None));
+            return Ok(res);
+        }
+        // One density for every object: the mean over all of them.
+        let t = target.unwrap_or(before.mean);
+        if crate::uv::not_positive(t) {
+            return Err(CommandError::invalid(
+                "object",
+                "the islands have no UV or surface area",
+            ));
+        }
+        let mut last = None;
+        let mut pinned = 0;
+        for &i in &idxs {
+            let l = layer.clone();
+            let mut held = 0;
+            last = Some(self.run_edit(tx, op, i, |m| {
+                held = crate::uv::set_texel_density(&mut [m], &l, Some(t))
+                    .map_err(|e| super::edit_ops::failed("uv_texel", e))?
+                    .pinned_islands;
+                Ok(OpOutcome {
+                    keep_normals: true,
+                    ..Default::default()
+                })
+            })?);
+            pinned += held;
+        }
+        let mut res = last.expect("at least one object");
+        let after = stats_now(self)?;
+        if pinned > 0 {
+            res.warnings.push(format!(
+                "uv_texel: {pinned} islands with pinned UVs left at their density (unpin them to scale)"
+            ));
+        }
+        res.texel = Some(info(&after, Some(before.cv)));
+        res.changed_objects = idxs.iter().map(|&i| self.objects[i].name.clone()).collect();
+        res.warnings.push(
+            "uv_texel scaled islands about their centres without repacking: run uv_unwrap (or uv_lightmap) if they must not overlap or must fit the unit square"
+                .into(),
+        );
+        Ok(res)
+    }
+}
+
+impl Session {
+    /// `uv_udim`.
+    #[cfg(feature = "uv")]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn uv_udim(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        object: String,
+        layer: Option<String>,
+        tiles: Option<u32>,
+        assign: Option<UvUdimAssign>,
+        margin: Option<f32>,
+    ) -> Result<CommandResult, CommandError> {
+        let idx = self.require(&object)?;
+        let layer = uv_layer(layer)?;
+        let o = &self.objects[idx];
+        if o.mesh
+            .attr(AttrDomain::Corner, &layer)
+            .and_then(|a| a.as_vec2())
+            .is_none()
+        {
+            return Err(CommandError::invalid(
+                "layer",
+                format!(
+                    "'{}' has no UV layer '{layer}'; run uv_unwrap first",
+                    o.name
+                ),
+            ));
+        }
+        let mut opts = crate::uv::UdimOptions {
+            layer: layer.clone(),
+            ..Default::default()
+        };
+        if let Some(t) = tiles {
+            if !(1..=100).contains(&t) {
+                return Err(CommandError::invalid("tiles", "must be in 1 ..= 100"));
+            }
+            opts.tiles = t;
+        }
+        if let Some(m) = margin {
+            if !(m.is_finite() && (0.0..=0.2).contains(&m)) {
+                return Err(CommandError::invalid("margin", "must be in 0 ..= 0.2"));
+            }
+            opts.margin = m;
+        }
+        if let Some(a) = assign {
+            opts.assign = match a {
+                UvUdimAssign::Balance => crate::uv::UdimAssign::Balance,
+                UvUdimAssign::Keep => crate::uv::UdimAssign::Keep,
+            };
+        }
+        self.run_edit(tx, op, idx, move |m| {
+            let r = crate::uv::pack_udim(m, &opts)
+                .map_err(|e| super::edit_ops::failed("uv_udim", e))?;
+            Ok(OpOutcome {
+                warnings: r.warnings.clone(),
+                keep_normals: true,
+                udim: Some(
+                    r.tiles
+                        .iter()
+                        .map(|&(tile, islands, efficiency)| UdimTileInfo {
+                            tile,
+                            islands,
+                            efficiency,
+                        })
+                        .collect(),
+                ),
+                uv: Some(uv_info(m, &layer, |_| {})),
+                ..Default::default()
+            })
+        })
+    }
+}
+
+/// The `uv` reply of a UV edit: the layer's metrics, then `extra`.
+#[cfg(feature = "uv")]
+fn uv_info(m: &Mesh, layer: &str, extra: impl FnOnce(&mut UvInfo)) -> UvInfo {
+    let q = crate::uv::measure(m, layer).unwrap_or_default();
+    let mut i = UvInfo {
+        layer: layer.to_string(),
+        charts: q.charts,
+        seam_edges: crate::uv::seams_from_layer(m, layer).len(),
+        flipped: q.flipped,
+        pack_efficiency: q.pack_efficiency,
+        l2_stretch: q.l2_stretch,
+        max_stretch: q.max_stretch,
+        angle_distortion_deg: q.angle_distortion_deg,
+        ..Default::default()
+    };
+    extra(&mut i);
+    i
 }
 
 /// Edges of the selection: the border of a face selection, or the edges

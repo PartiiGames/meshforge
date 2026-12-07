@@ -38,7 +38,7 @@ bevel = ["meshforge/bevel"]
 modifiers = ["meshforge/modifiers"]
 ttf = ["meshforge/ttf"]
 bake = ["meshforge/bake"]
-## PNG decoding for hair groom maps (texture, density_texture, ...).
+## PNG textures: hair groom maps (decode) and compressed baked card textures (encode).
 png = ["meshforge/png"]
 
 [dependencies]

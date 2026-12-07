@@ -24,6 +24,9 @@ pub const OPS: &[&str] = &[
     "uv_pin_reunwrap",
     "uv_relax",
     "uv_lightmap_pack",
+    "uv_align_rotation",
+    "uv_texel_equalise",
+    "uv_udim_pack",
 ];
 
 /// Artist UVs, seams and pins of a `param_set` input.
@@ -148,9 +151,9 @@ pub fn param_set(p: &Value, root: &std::path::Path) -> Result<Input, String> {
         };
         let scale = 2f32.powi(e);
         for t in ftex {
-            // f32(u), f32(v) times a power of two, then 1 - v in f32:
-            // Blender's float UVs, as its result files store them.
-            uv.push([t[0] as f32 * scale, 1.0f32 - t[1] as f32 * scale]);
+            // f32(u), f32(v) times a power of two (v up, Blender's float
+            // UVs); stored v down (1 - v in f32) at the end.
+            uv.push([t[0] as f32 * scale, t[1] as f32 * scale]);
         }
     }
     // Directed edge -> its two corners.
@@ -185,6 +188,12 @@ pub fn param_set(p: &Value, root: &std::path::Path) -> Result<Input, String> {
         }
         Some(r) => return Err(format!("param_set: unknown pins rule {r:?}")),
     };
+    if let Some(tiles) = p.get("udim_tiles").and_then(Value::as_u64) {
+        udim_spread(&g, &directed, &seams, &mut uv, tiles as u32);
+    }
+    for t in &mut uv {
+        t[1] = 1.0f32 - t[1];
+    }
     g.uv_extras = Some(UvExtras {
         uv,
         seams: seams.into_iter().collect(),
@@ -192,6 +201,88 @@ pub fn param_set(p: &Value, root: &std::path::Path) -> Result<Input, String> {
     });
     Ok(g)
 }
+
+/// Islands (faces joined across interior non-seam edges), numbered by their
+/// first face; island k is shrunk by a power of two until its bounding box
+/// is at most 0.9 tiles wide and tall, and moved so the box's centre is the
+/// centre of tile `k % tiles` (v up; one f64 expression per corner rounded
+/// to f32, exactly as `load_param_set`). The artist islands span up to
+/// hundreds of tiles, so without the shrink "the tile an island is in"
+/// depends on which centre is taken.
+fn udim_spread(
+    g: &Input,
+    directed: &HashMap<(u32, u32), (usize, usize)>,
+    seams: &BTreeSet<[u32; 2]>,
+    uv: &mut [[f32; 2]],
+    tiles: u32,
+) {
+    let nf = g.offsets.len() - 1;
+    let mut face_of = vec![0usize; g.corners.len()];
+    for f in 0..nf {
+        face_of[g.offsets[f] as usize..g.offsets[f + 1] as usize].fill(f);
+    }
+    let mut parent: Vec<usize> = (0..nf).collect();
+    fn find(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    for (&(a, b), &(ca, _)) in directed {
+        let Some(&(rb, _)) = directed.get(&(b, a)) else {
+            continue;
+        };
+        if a > b || seams.contains(&[a, b]) {
+            continue;
+        }
+        let (x, y) = (
+            find(&mut parent, face_of[ca]),
+            find(&mut parent, face_of[rb]),
+        );
+        if x != y {
+            parent[x.max(y)] = x.min(y);
+        }
+    }
+    let roots: Vec<usize> = (0..nf).map(|f| find(&mut parent, f)).collect();
+    let mut ids: Vec<usize> = roots.clone();
+    ids.sort_unstable();
+    ids.dedup();
+    // Bounding box per island (min / max: exact, the same in Python).
+    let mut bb: HashMap<usize, ([f64; 2], [f64; 2])> = HashMap::new();
+    for (c, p) in uv.iter().enumerate() {
+        let e = bb
+            .entry(roots[face_of[c]])
+            .or_insert(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]));
+        for (k, &x) in p.iter().enumerate() {
+            e.0[k] = e.0[k].min(x as f64);
+            e.1[k] = e.1[k].max(x as f64);
+        }
+    }
+    // Per island: (box centre, power-of-two scale, tile centre).
+    let mut place: HashMap<usize, ([f64; 2], f64, [f64; 2])> = HashMap::new();
+    for (k, r) in ids.iter().enumerate() {
+        let (lo, hi) = bb[r];
+        let c = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])];
+        let ext = (hi[0] - lo[0]).max(hi[1] - lo[1]);
+        let mut s = 1.0f64;
+        while ext * s > UDIM_FIT {
+            s *= 0.5;
+        }
+        place.insert(*r, (c, s, [(k as u32 % tiles) as f64 + 0.5, 0.5]));
+    }
+    for (c, p) in uv.iter_mut().enumerate() {
+        let (ctr, s, t) = place[&roots[face_of[c]]];
+        *p = [
+            ((p[0] as f64 - ctr[0]) * s + t[0]) as f32,
+            ((p[1] as f64 - ctr[1]) * s + t[1]) as f32,
+        ];
+    }
+}
+
+/// Largest island extent (in tiles) after the UDIM spread's power-of-two
+/// shrink: every island lies well inside its tile.
+const UDIM_FIT: f64 = 0.9;
 
 fn meshforge_bench_sha256(b: &[u8]) -> String {
     meshforge_bench::sha256::hex(b)
@@ -347,6 +438,51 @@ fn prepare_inner(op: &str, p: &Value) -> Result<(String, Runner), String> {
                         "max_stretch": q.max_stretch, "pack_efficiency": q.pack_efficiency,
                         "padding_px": r.padding_px,
                     });
+                    Ok((t, m, extra))
+                }),
+            ))
+        }
+        "uv_align_rotation" => Ok((
+            "meshforge::uv::align (rotate every island to the axes)".into(),
+            Box::new(move |mut m| {
+                let (t, r) = timed(|| {
+                    meshforge::uv::align(
+                        &mut m,
+                        UV0,
+                        meshforge::uv::AlignMode::Rotate,
+                        meshforge::uv::AlignAxis::Auto,
+                        None,
+                    )
+                });
+                let r = r.map_err(|e| e.to_string())?;
+                let mut extra = metrics_extra(&m, r.islands)?;
+                extra["max_rotation_deg"] = json!(r.max_rotation_deg);
+                Ok((t, m, extra))
+            }),
+        )),
+        "uv_texel_equalise" => Ok((
+            "meshforge::uv::set_texel_density (every island to the mean density)".into(),
+            Box::new(move |mut m| {
+                let (t, r) = timed(|| meshforge::uv::set_texel_density(&mut [&mut m], UV0, None));
+                let r = r.map_err(|e| e.to_string())?;
+                let mut extra = metrics_extra(&m, r.islands.len())?;
+                extra["texel_cv"] = json!(r.cv);
+                Ok((t, m, extra))
+            }),
+        )),
+        "uv_udim_pack" => {
+            let opts = meshforge::uv::UdimOptions {
+                assign: meshforge::uv::UdimAssign::Keep,
+                margin: f(p, "margin", 0.005) as f32,
+                ..Default::default()
+            };
+            Ok((
+                "meshforge::uv::pack_udim (keep each island's tile; pack every tile)".into(),
+                Box::new(move |mut m| {
+                    let (t, r) = timed(|| meshforge::uv::pack_udim(&mut m, &opts));
+                    let r = r.map_err(|e| e.to_string())?;
+                    let mut extra = metrics_extra(&m, r.islands)?;
+                    extra["tiles"] = json!(r.tiles);
                     Ok((t, m, extra))
                 }),
             ))
