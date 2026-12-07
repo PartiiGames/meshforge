@@ -18,6 +18,18 @@ fn main() {
         for (a, b) in stages.iter_mut().zip(&h.report.timings_ms) { a.1.push(b.1); }
         std::hint::black_box(h);
     }
+    let h = cards_from_strands(s, &o).unwrap();
+    let mut x: u64 = 0xcbf29ce484222325;
+    let mut eat = |v: u32| { x ^= v as u64; x = x.wrapping_mul(0x100000001b3); };
+    for l in &h.lods {
+        for p in &l.positions { for c in p { eat(c.to_bits()); } }
+        for p in &l.normals { for c in p { eat(c.to_bits()); } }
+        for p in &l.tangents { for c in p { eat(c.to_bits()); } }
+        for p in &l.uvs { for c in p { eat(c.to_bits()); } }
+        for t in &l.triangles { for c in t { eat(*c); } }
+        for c in &l.strand_card { eat(*c); }
+    }
+    println!("HASH {x:016x}");
     ms.sort_by(|a, b| a.total_cmp(b));
     let med = |v: &mut Vec<f32>| { v.sort_by(|a, b| a.total_cmp(b)); v[v.len() / 2] };
     let st: Vec<String> = stages.iter_mut().map(|(k, v)| format!("{k} {:.2}", med(v))).collect();
