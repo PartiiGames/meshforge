@@ -397,6 +397,23 @@ faster and has the lowest MAE but a lower IoU (0.900 / 0.800): it is not
 the same output, so it is not the claim setup. Blender's best IoU of all
 rows is the every-card ss4 reference row (0.933 / 0.908).
 
+The paired gate (commit 89fb8eb, another boat xlarge VM, Blender `-t 4`,
+ours `--threads 4`, 4 rounds alternating which side runs first, each round
+1 warm-up + 3 repeats; medians; 1-minute load 0.92 at the start of timing,
+2.45 at the end, steal 0):
+
+| row | ours ms | Blender ms (probe, cold) | speed-up | Blender IoU | Blender MAE | op memory ours / Blender |
+|---|---|---|---|---|---|---|
+| `hair_cards_bake_50k_careful` (claim) | 48.4 | 68,583 (65,761) | 1417x | 0.925 / 0.884 | 0.148 | 25 / 8,918 MB |
+| `hair_cards_bake_50k_ss4` (reference) | 45.0 | 69,528 (78,590) | (1544x) | 0.933 / 0.908 | 0.158 | 25 / 8,921 MB |
+| `hair_cards_bake_50k` (reference) | 45.4 | 15,132 (28,875) | (334x) | 0.895 / 0.895 | 0.160 | 25 / 8,261 MB |
+
+Ours on every row: IoU 0.941 / 0.940, MAE 0.204 (bias +0.183); opaque
+cards: IoU 0.941, MAE 0.208 (bias +0.188). The same gate checked that
+culling to the strands within reach gives the same Blender map texel for
+texel (1 card per cell: 36,939 of 50,000 strands, 0 of 524,288 texels
+differ).
+
 ### Fur shells and fins (`hair_fur_ball`, quality only)
 
 Blender has no shell-and-fin fur: its fur is real strands. The row grows
