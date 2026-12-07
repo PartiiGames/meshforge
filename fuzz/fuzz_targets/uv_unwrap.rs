@@ -4,8 +4,9 @@
 //! validates, every corner UV is finite and inside the unit square, and no
 //! more triangles are flipped than the report admits. Optionally with
 //! marked seams on the mesh, then pins and a re-unwrap (pinned UVs must
-//! stay bit for bit, every UV finite) and a relax (finite, pins kept, no
-//! new flipped triangles).
+//! stay bit for bit, every UV finite), a relax (finite, pins kept, no
+//! new flipped triangles), then a stitch and an align (pins kept bit for
+//! bit).
 #![no_main]
 
 mod common;
@@ -264,4 +265,37 @@ fuzz_target!(|data: &[u8]| {
         after <= flipped,
         "relax flipped triangles: {flipped} -> {after}"
     );
+    // Stitch and align respect pins: pinned corners stay bit for bit.
+    let edges: Vec<EdgeId> = m.edges().collect();
+    let pick: Vec<EdgeId> = subset(&mut b, edges.len())
+        .into_iter()
+        .map(|i| edges[i])
+        .collect();
+    let so = StitchOptions {
+        layer: opts.layer.clone(),
+        snap_islands: b.u8() & 1 == 0,
+        clear_seams: b.u8() & 1 == 0,
+    };
+    stitch(&mut m, &pick, &so).expect("stitch of an existing layer");
+    let faces: Vec<_> = m.faces().collect();
+    let some: Vec<_> = subset(&mut b, faces.len())
+        .into_iter()
+        .map(|i| faces[i])
+        .collect();
+    for (mode, sel) in [
+        (AlignMode::Rotate, None),
+        (AlignMode::Straighten, Some(&some[..])),
+    ] {
+        align(&mut m, &opts.layer, mode, AlignAxis::Auto, sel).expect("align");
+    }
+    check_mesh(&m, "stitched and aligned with pins");
+    assert!(finite(&m), "non-finite UV after stitch / align");
+    for (h, v) in pins.iter().zip(&held) {
+        assert_eq!(
+            get(&m, *h),
+            *v,
+            "stitch / align moved pinned corner {}",
+            h.index()
+        );
+    }
 });
