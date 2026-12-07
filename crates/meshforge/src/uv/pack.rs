@@ -122,6 +122,14 @@ const MARGIN_ATTEMPTS: usize = 3;
 /// coarser scale instead: when the margin is that wide, chart detail finer
 /// than 1/128 of it barely changes the layout.
 const MAX_MARGIN_TEXELS: f64 = 128.0;
+/// Widths (as factors of the first width) the fast efforts also try with
+/// the first strategy, in the first round of layouts (see `search`). On the
+/// `uv_seams_*` rows (814 charts) this packs 56.2% / 56.6% against 55.4% /
+/// 54.2% with the refinement chain, in one round instead of three.
+const FAST_WIDTHS: [f64; 2] = [0.975, 1.025];
+/// [`FAST_WIDTHS`] only up to this margin in texels (the `uv_seams_*` and
+/// `uv_lightmap_pack` rows: 1 to 3 texels).
+const FAST_WIDTHS_MAX_MARGIN_TEXELS: f64 = 8.0;
 
 /// Up to this many charts, [`Grid`] adds placement orders (each chart
 /// moved to the front and to the back of the first order).
@@ -430,15 +438,40 @@ fn search(
     let m0 = margin_texels(w0, 1.05);
     let ors = orient_all(&g, m0);
     let ors_m = m0;
-    let first: Vec<(Layout, bool)> =
-        super::par_map(&strategies, |&(oi, sc)| run(&g, &ors, w0, m0, oi, sc));
-    let mut work: u64 = grid_work + first.iter().map(|(l, _)| l.work).sum::<u64>();
+    // FastRaster at an ordinary margin: the first strategy also at widths
+    // around the first (FAST_WIDTHS), in the same parallel round; a layout
+    // there that keeps the margin ends the search without a refinement
+    // chain (one round of layouts instead of a chain of them; the widths
+    // are fixed, so the result does not depend on the thread count). Fast
+    // (project charts) keeps the chain: it packs those tighter. Wide
+    // margins and the degraded last attempt also keep the chain alone, so
+    // their work stays that of one ordinary search.
+    let fast =
+        effort == PackEffort::FastRaster && !degrade && m0 as f64 <= FAST_WIDTHS_MAX_MARGIN_TEXELS;
+    let mut jobs: Vec<(f64, (usize, Scoring))> = strategies.iter().map(|&st| (1.0, st)).collect();
+    if fast {
+        jobs.extend(FAST_WIDTHS.iter().map(|&f| (f, strategies[0])));
+    }
+    let first: Vec<(Layout, bool, usize)> = super::par_map_each(&jobs, |&(f, (oi, sc))| {
+        if f == 1.0 {
+            let (l, ok) = run(&g, &ors, w0, m0, oi, sc);
+            return (l, ok, m0);
+        }
+        let w = w0 * f;
+        let m = margin_texels(w, 1.05);
+        let own = (m != m0).then(|| orient_all(&g, m));
+        let (l, ok) = run(&g, own.as_deref().unwrap_or(&ors), w, m, oi, sc);
+        (l, ok, m)
+    });
+    let mut work: u64 = grid_work + first.iter().map(|(l, _, _)| l.work).sum::<u64>();
     // (strategy, side, height, ok) of every strategy at w0, best first.
     let mut at_w0: Vec<((usize, Scoring), usize, usize, bool)> = Vec::new();
-    for (&st, (l, ok)) in strategies.iter().zip(first) {
-        at_w0.push((st, l.side, l.height, ok));
+    for (&(f, st), (l, ok, m)) in jobs.iter().zip(first) {
+        if f == 1.0 {
+            at_w0.push((st, l.side, l.height, ok));
+        }
         if ok && best.as_ref().is_none_or(|b| l.side as f64 / g.k < b.0) {
-            best = Some((l.side as f64 / g.k, l, g.k, m0));
+            best = Some((l.side as f64 / g.k, l, g.k, m));
             best_st = Some(st);
         }
     }
@@ -521,7 +554,11 @@ fn search(
         }
         (best, work, own.map_or(base.k, |x| x.k))
     };
-    let chains = super::par_map_each(&cand, chain);
+    let chains = if fast && best.is_some() {
+        Vec::new()
+    } else {
+        super::par_map_each(&cand, chain)
+    };
     // The raster scale after the best strategy's own refinement: the
     // degraded fallback below uses that raster (as before the extra
     // strategies existed).
@@ -1306,7 +1343,11 @@ mod tests {
         // (Fast packs rectangles from BOX_MIN_CHARTS charts on, so it gets
         // fewer charts to test its raster layout.)
         let mut bad = Vec::new();
-        for (n, effort) in [(152, PackEffort::Full), (100, PackEffort::Fast)] {
+        for (n, effort) in [
+            (152, PackEffort::Full),
+            (100, PackEffort::Fast),
+            (100, PackEffort::FastRaster),
+        ] {
             let normal = work(n, 0.005, effort);
             for margin in [0.02, 0.05, 0.07, 0.1, 0.15, 0.2] {
                 let w = work(n, margin, effort);
