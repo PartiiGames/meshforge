@@ -851,6 +851,9 @@ fn flatten_charts(
 /// (1.1 and 1.2 also pass but run ARAP on more charts; LSCM alone does not:
 /// body_game max stretch 1.88 vs 1.69).
 const ARAP_ABOVE: f64 = 1.3;
+/// Automatic charts (Standard quality) from this many on use the fast
+/// raster packer (a lightmap of a many-part model: 1449 charts).
+const AUTO_FAST_MIN_CHARTS: usize = 512;
 
 /// Seam charts: SLIM refines a chart whose ARAP layout still has a
 /// normalised worst-triangle stretch above this.
@@ -921,14 +924,20 @@ fn finish(
         .collect();
     let effort = if opts.charts == ChartMode::Project {
         pack::PackEffort::Fast
-    } else if opts.charts == ChartMode::Seams
-        && opts.quality == UvQuality::Standard
-        && pcs.len() >= pack::BOX_MIN_CHARTS
+    } else if opts.quality == UvQuality::Standard
+        && match opts.charts {
+            ChartMode::Seams => pcs.len() >= pack::BOX_MIN_CHARTS,
+            // (Fewer automatic charts, e.g. 152 one-face charts, pack
+            // tighter with the thorough search and cost little either way.)
+            _ => pcs.len() >= AUTO_FAST_MIN_CHARTS,
+        }
     {
-        // Many seam charts (an artist's seams on a multi-part model): the
-        // fast raster search packs them as tightly as the thorough one at
-        // a fraction of the cost (`uv_seams_*` rows, 814 charts: 55.4% vs
-        // 54.8%). Few charts keep the thorough search.
+        // Many charts (an artist's seams on a multi-part model, or the
+        // automatic charts of a lightmap): the fast raster search packs
+        // them nearly as tightly as the thorough one at a fraction of the
+        // cost (`uv_seams_*` rows, 814 charts: 56.2% vs 54.8%;
+        // `uv_lightmap_pack`, 1449 charts: 46.3% vs 54.8%, Blender 40.1%).
+        // Few charts keep the thorough search.
         pack::PackEffort::FastRaster
     } else if opts.quality == UvQuality::Standard {
         pack::PackEffort::Thorough
