@@ -61,8 +61,13 @@ pub(crate) enum PackEffort {
     /// width sweep ([`UvQuality::Standard`](super::UvQuality::Standard)).
     Thorough,
     /// Two strategies, up to three width refinements, a coarser x step and
-    /// fewer texels per chart.
+    /// fewer texels per chart; from [`BOX_MIN_CHARTS`] charts on, bounding
+    /// rectangles instead of rasters (project mode).
     Fast,
+    /// [`PackEffort::Fast`] without the rectangle fallback: always the
+    /// raster layout (seam charts at the standard quality: many irregular
+    /// charts nest into each other's gaps, which rectangles lose).
+    FastRaster,
 }
 
 pub(crate) struct PackOutput {
@@ -100,7 +105,7 @@ struct Orient {
 /// (an organic mesh in project mode) the raster layout dominated the whole
 /// unwrap (about 80 % of 20 ms on the CC0 body) while rectangles lose little:
 /// the charts are small and convex enough that their rectangles fill well.
-const BOX_MIN_CHARTS: usize = 128;
+pub(crate) const BOX_MIN_CHARTS: usize = 128;
 
 /// Largest raster side of one chart, in texels.
 const MAX_RASTER: f64 = 4096.0;
@@ -174,8 +179,10 @@ pub(crate) fn pack(
             p[1] *= s;
         }
         if rotation == PackRotation::Arbitrary {
-            let ang = min_area_rect_angle(&c.uv);
-            let (sn, cs) = (-ang).sin_cos();
+            // Rotate by minus the rectangle's angle (no platform trig, so
+            // the layout is bit-identical on every target).
+            let [cs, sn] = min_area_rect_dir(&c.uv);
+            let sn = -sn;
             for p in &mut c.uv {
                 *p = [cs * p[0] - sn * p[1], sn * p[0] + cs * p[1]];
             }
@@ -284,7 +291,7 @@ pub(crate) fn pack(
     // many-chart inputs and cuts the layout time.)
     let per_chart = match effort {
         PackEffort::Full | PackEffort::Thorough => 1500.0,
-        PackEffort::Fast => 600.0,
+        PackEffort::Fast | PackEffort::FastRaster => 600.0,
     };
     // (Thorough, the standard quality: a smaller floor; few-chart layouts
     // are cheap at 150k texels and pack as well on the uv_quality inputs.)
@@ -368,7 +375,7 @@ fn search(
     // Width refinements and the coarse x step (footprint / stride_div).
     let (refinements, stride_div) = match effort {
         PackEffort::Full | PackEffort::Thorough => (6, 8),
-        PackEffort::Fast => {
+        PackEffort::Fast | PackEffort::FastRaster => {
             strategies.retain(|&(oi, sc)| oi < 2 && sc == Scoring::Growth);
             (3, 4)
         }
@@ -1084,17 +1091,21 @@ fn layout(
     }
 }
 
-/// Angle of the minimum-area bounding rectangle's first side.
-fn min_area_rect_angle(pts: &[V2]) -> f64 {
+/// Direction `(cos, sin)` of the minimum-area bounding rectangle's first
+/// side (`(1, 0)` for fewer than two distinct points).
+fn min_area_rect_dir(pts: &[V2]) -> V2 {
     let hull = convex_hull(pts);
     if hull.len() < 3 {
         if hull.len() == 2 {
             let d = sub2(hull[1], hull[0]);
-            return d[1].atan2(d[0]);
+            let l = (d[0] * d[0] + d[1] * d[1]).sqrt();
+            if l > 0.0 {
+                return [d[0] / l, d[1] / l];
+            }
         }
-        return 0.0;
+        return [1.0, 0.0];
     }
-    let mut best = (f64::INFINITY, 0.0);
+    let mut best = (f64::INFINITY, [1.0, 0.0]);
     for i in 0..hull.len() {
         let d = sub2(hull[(i + 1) % hull.len()], hull[i]);
         let l = (d[0] * d[0] + d[1] * d[1]).sqrt();
@@ -1119,7 +1130,7 @@ fn min_area_rect_angle(pts: &[V2]) -> f64 {
         }
         let area = (a1 - a0) * (b1 - b0);
         if area < best.0 - 1e-12 * area.abs() {
-            best = (area, ex[1].atan2(ex[0]));
+            best = (area, ex);
         }
     }
     best.1
@@ -1174,7 +1185,8 @@ mod tests {
             .iter()
             .map(|p| [c * p[0] - s * p[1], s * p[0] + c * p[1]])
             .collect();
-        let got = min_area_rect_angle(&r);
+        let d = min_area_rect_dir(&r);
+        let got = d[1].atan2(d[0]);
         let diff = ((got - a) / std::f64::consts::FRAC_PI_2).rem_euclid(1.0);
         assert!(!(1e-9..=1.0 - 1e-9).contains(&diff), "{got}");
     }

@@ -27,7 +27,7 @@
 
 use super::{base64, meshopt};
 use crate::attr::{self, AttrData, AttrDomain};
-use crate::hash::FxHashMap;
+use crate::hash::{FxHashMap, FxHashSet};
 use crate::math::{
     mat4_from_trs, mat4_inverse, mat4_mul, mat4_transform_point, mat4_transform_vector, normalize,
     Mat4, Point3, MAT4_IDENTITY,
@@ -955,7 +955,12 @@ fn build_document(
             }
             prims.push(prim);
         }
-        meshes.push(json!({ "name": obj.name, "primitives": prims }));
+        let mut mesh_json = json!({ "name": obj.name, "primitives": prims });
+        let seams = seam_pairs(m, &flat.vert_src, &flat.tris);
+        if !seams.is_empty() {
+            mesh_json["extras"] = json!({ SEAMS_EXTRA: seams });
+        }
+        meshes.push(mesh_json);
         let mut node = json!({ "name": obj.name, "mesh": meshes.len() - 1 });
         if weights.is_some() {
             node["skin"] = json!(skin.expect("weights imply skin"));
@@ -1096,6 +1101,39 @@ fn build_document(
         doc["bufferViews"] = json!(bin.views);
     }
     Ok((doc, bin.data, stats))
+}
+
+/// glTF has no UV seams: meshforge writes an object's marked seams as
+/// `mesh.extras.meshforge_seams`, a flat list of glTF vertex index pairs
+/// (`[a0, b0, a1, b1, ...]`, indices into the primitives' shared vertex
+/// accessors), and reads them back on import. Other tools ignore it.
+pub const SEAMS_EXTRA: &str = "meshforge_seams";
+
+/// One exported vertex pair per marked seam edge (each pair is an edge of
+/// some exported triangle), in triangle order.
+fn seam_pairs(m: &Mesh, vert_src: &[u32], tris: &[[u32; 3]]) -> Vec<u32> {
+    if !m.has_seams() {
+        return Vec::new();
+    }
+    let mut want: FxHashSet<(u32, u32)> = m
+        .seam_edges()
+        .into_iter()
+        .map(|e| {
+            let (a, b) = m.edge_vertices(e);
+            (a.raw().min(b.raw()), a.raw().max(b.raw()))
+        })
+        .collect();
+    let mut out = Vec::with_capacity(2 * want.len());
+    for t in tris {
+        for k in 0..3 {
+            let (oa, ob) = (t[k], t[(k + 1) % 3]);
+            let (a, b) = (vert_src[oa as usize], vert_src[ob as usize]);
+            if want.remove(&(a.min(b), a.max(b))) {
+                out.extend([oa, ob]);
+            }
+        }
+    }
+    out
 }
 
 /// `t` made orthogonal to the unit normal `n` (Gram-Schmidt) and
@@ -1533,6 +1571,8 @@ struct Gather {
     tri_material: Vec<i32>,
     any_material: bool,
     prims: usize,
+    /// Vertices of the first primitive (the range seam pairs index).
+    first_prim_vertices: usize,
 }
 
 impl<'a> Ctx<'a> {
@@ -2021,6 +2061,9 @@ impl<'a> Ctx<'a> {
             }
             let base = g.pos.len();
             let n = pos.len() / 3;
+            if g.prims == 0 {
+                g.first_prim_vertices = n;
+            }
             g.pos
                 .extend(pos.chunks_exact(3).map(|c| [c[0], c[1], c[2]]));
             // NORMAL
@@ -2224,6 +2267,41 @@ impl<'a> Ctx<'a> {
             m.set_attr(AttrDomain::Face, attr::MATERIAL, AttrData::I32(layer))
                 .expect("len");
         }
+        // Marked seams (see `SEAMS_EXTRA`): glTF vertex pairs of the first
+        // primitive's vertex range, matched to mesh edges through the weld.
+        let seam_idx: Vec<u32> = mesh
+            .get("extras")
+            .and_then(|x| x.get(SEAMS_EXTRA))
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_u64())
+                    .map(|v| v.min(u32::MAX as u64) as u32)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !seam_idx.is_empty() {
+            let n0 = g.first_prim_vertices;
+            let pairs: FxHashSet<(u32, u32)> = seam_idx
+                .chunks_exact(2)
+                .filter(|p| (p[0] as usize) < n0 && (p[1] as usize) < n0 && p[0] != p[1])
+                .map(|p| {
+                    let (a, b) = (uniq_of[p[0] as usize], uniq_of[p[1] as usize]);
+                    (a.min(b), a.max(b))
+                })
+                .collect();
+            let edges: Vec<crate::handles::EdgeId> = m
+                .edges()
+                .filter(|&e| {
+                    let (a, b) = m.edge_vertices(e);
+                    let (a, b) = (rep.vertex_origin[a.index()], rep.vertex_origin[b.index()]);
+                    pairs.contains(&(a.min(b), a.max(b)))
+                })
+                .collect();
+            for e in edges {
+                m.set_seam(e, true);
+            }
+        }
         if let Some(sk) = &g.skin {
             let mut w = SkinWeights::new(0);
             for &o in &rep.vertex_origin {
@@ -2264,7 +2342,6 @@ fn det3(m: &Mat4) -> f32 {
     m[0] * (m[5] * m[10] - m[9] * m[6]) - m[4] * (m[1] * m[10] - m[9] * m[2])
         + m[8] * (m[1] * m[6] - m[5] * m[2])
 }
-
 
 // =====================================================================
 // Raw primitives (vertex order kept)
@@ -2349,12 +2426,19 @@ pub fn read_primitive(bytes: &[u8], mesh: usize, prim: usize) -> Result<RawPrimi
         None => (0..nv as u32).collect(),
     };
     let mut targets = Vec::new();
-    for t in p.get("targets").and_then(Value::as_array).into_iter().flatten() {
+    for t in p
+        .get("targets")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         let mut chans = Vec::new();
         for (name, ai) in t.as_object().into_iter().flatten() {
             let (v, nc) = ctx.read_f32(ai.as_u64().unwrap_or(u64::MAX) as usize)?;
             if nc != 3 {
-                return Err(GltfError::Unsupported(format!("morph channel {name} with {nc} components")));
+                return Err(GltfError::Unsupported(format!(
+                    "morph channel {name} with {nc} components"
+                )));
             }
             let dense: Vec<[f32; 3]> = v.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
             chans.push(RawTargetChannel {
@@ -2389,8 +2473,14 @@ pub fn write_primitive(
     let glb_bin = glb_bin.ok_or(GltfError::Glb("not a .glb with a BIN chunk"))?;
     let mut doc: Value =
         serde_json::from_slice(json_bytes).map_err(|e| GltfError::Json(e.to_string()))?;
-    if arr(&doc, "buffers").first().and_then(|b| b.get("uri")).is_some() {
-        return Err(GltfError::Unsupported("buffer 0 is not the GLB BIN chunk".into()));
+    if arr(&doc, "buffers")
+        .first()
+        .and_then(|b| b.get("uri"))
+        .is_some()
+    {
+        return Err(GltfError::Unsupported(
+            "buffer 0 is not the GLB BIN chunk".into(),
+        ));
     }
     let old_prim = doc
         .pointer(&format!("/meshes/{mesh}/primitives/{prim}"))
@@ -2402,18 +2492,19 @@ pub fn write_primitive(
     let mut accs: Vec<Value> = Vec::new();
     let nviews0 = arr(&doc, "bufferViews").len();
     let naccs0 = arr(&doc, "accessors").len();
-    let push_view = |bin: &mut Vec<u8>, data: &[u8], target: Option<u32>, views: &mut Vec<Value>| -> usize {
-        while bin.len() % 4 != 0 {
-            bin.push(0);
-        }
-        let mut v = json!({"buffer": 0, "byteOffset": bin.len(), "byteLength": data.len()});
-        if let Some(t) = target {
-            v["target"] = json!(t);
-        }
-        bin.extend_from_slice(data);
-        views.push(v);
-        nviews0 + views.len() - 1
-    };
+    let push_view =
+        |bin: &mut Vec<u8>, data: &[u8], target: Option<u32>, views: &mut Vec<Value>| -> usize {
+            while bin.len() % 4 != 0 {
+                bin.push(0);
+            }
+            let mut v = json!({"buffer": 0, "byteOffset": bin.len(), "byteLength": data.len()});
+            if let Some(t) = target {
+                v["target"] = json!(t);
+            }
+            bin.extend_from_slice(data);
+            views.push(v);
+            nviews0 + views.len() - 1
+        };
     let ty = |nc: usize| match nc {
         1 => "SCALAR",
         2 => "VEC2",
@@ -2423,7 +2514,10 @@ pub fn write_primitive(
     let mut attr_map = Map::new();
     for (name, nc, vals) in &new.attributes {
         if vals.len() != nv * nc {
-            return Err(GltfError::Invalid(format!("attribute {name}: {} values for {nv} vertices", vals.len())));
+            return Err(GltfError::Invalid(format!(
+                "attribute {name}: {} values for {nv} vertices",
+                vals.len()
+            )));
         }
         let old_ct = old_prim
             .pointer(&format!("/attributes/{name}"))
@@ -2433,12 +2527,18 @@ pub fn write_primitive(
             .unwrap_or(5126);
         let mut acc = json!({"count": nv, "type": ty(*nc)});
         let data: Vec<u8> = if name.starts_with("JOINTS_") {
-            let ct = if old_ct == 5121 && vals.iter().all(|&x| x <= 255.0) { 5121 } else { 5123 };
+            let ct = if old_ct == 5121 && vals.iter().all(|&x| x <= 255.0) {
+                5121
+            } else {
+                5123
+            };
             acc["componentType"] = json!(ct);
             if ct == 5121 {
                 vals.iter().map(|&x| x as u8).collect()
             } else {
-                vals.iter().flat_map(|&x| (x as u16).to_le_bytes()).collect()
+                vals.iter()
+                    .flat_map(|&x| (x as u16).to_le_bytes())
+                    .collect()
             }
         } else {
             acc["componentType"] = json!(5126);
@@ -2490,7 +2590,12 @@ pub fn write_primitive(
                     return Err(GltfError::Invalid("morph index out of range".into()));
                 }
                 let iv: Vec<u8> = d.indices.iter().flat_map(|x| x.to_le_bytes()).collect();
-                let vv: Vec<u8> = d.values.iter().flatten().flat_map(|x| x.to_le_bytes()).collect();
+                let vv: Vec<u8> = d
+                    .values
+                    .iter()
+                    .flatten()
+                    .flat_map(|x| x.to_le_bytes())
+                    .collect();
                 let ib = push_view(&mut bin, &iv, None, &mut views);
                 let vb = push_view(&mut bin, &vv, None, &mut views);
                 acc["sparse"] = json!({
@@ -2508,9 +2613,19 @@ pub fn write_primitive(
         bin.push(0);
     }
     {
-        let root = doc.as_object_mut().ok_or_else(|| GltfError::Invalid("root".into()))?;
-        root.entry("bufferViews").or_insert_with(|| json!([])).as_array_mut().unwrap().extend(views);
-        root.entry("accessors").or_insert_with(|| json!([])).as_array_mut().unwrap().extend(accs);
+        let root = doc
+            .as_object_mut()
+            .ok_or_else(|| GltfError::Invalid("root".into()))?;
+        root.entry("bufferViews")
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .unwrap()
+            .extend(views);
+        root.entry("accessors")
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .unwrap()
+            .extend(accs);
     }
     doc["buffers"][0]["byteLength"] = json!(bin.len());
     let p = doc

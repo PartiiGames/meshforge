@@ -81,6 +81,8 @@ mod tests_sweep;
 mod tests_tags;
 #[cfg(test)]
 mod tests_text;
+#[cfg(all(test, feature = "uv"))]
+mod tests_uv_edit;
 #[cfg(test)]
 mod tests_texture;
 #[cfg(all(test, feature = "bake"))]
@@ -88,6 +90,7 @@ mod tests_bake;
 mod text_cmd;
 mod texture_cmd;
 mod types;
+mod uv_cmd;
 
 pub use budget::{
     DEFAULT_MAX_FACES, DEFAULT_MAX_TOTAL_FACES, MAX_FACES_CEILING, MAX_TOTAL_FACES_CEILING,
@@ -1544,7 +1547,22 @@ impl Session {
         let o = self.obj_mut(idx);
         let tags_before = tags::counts(&o.mesh);
         let before = SlotSnapshot::capture(&o.mesh);
-        let outcome = f(&mut o.mesh)?;
+        // Marked seams as vertex pairs, to follow them through the op.
+        let seam_pairs: Vec<(VertId, VertId)> = o
+            .mesh
+            .seam_edges()
+            .into_iter()
+            .map(|e| o.mesh.edge_vertices(e))
+            .collect();
+        let mut outcome = f(&mut o.mesh)?;
+        if !seam_pairs.is_empty() && outcome.seams.is_none() {
+            outcome.warnings.extend(seam_drop_warning(
+                op,
+                &o.mesh,
+                &seam_pairs,
+                outcome.remap.as_ref(),
+            ));
+        }
         if cfg!(debug_assertions) {
             if let Err(errs) = o.mesh.validate() {
                 return Err(CommandError::Internal {
@@ -1617,6 +1635,9 @@ impl Session {
         res.warnings = outcome.warnings;
         res.uv = outcome.uv;
         res.edges = outcome.edges;
+        res.seams = outcome.seams;
+        res.udim = outcome.udim;
+        res.pins = outcome.pins;
         Ok(res)
     }
 
@@ -2681,10 +2702,16 @@ impl Session {
                 angle_limit_deg,
                 area_weight,
                 quality,
+                use_marked_seams,
+                use_pins,
             } => {
                 let idx = self.require(&object)?;
                 let o = &self.objects[idx];
-                let mut opts = crate::uv::UnwrapOptions::default();
+                let mut opts = crate::uv::UnwrapOptions {
+                    use_marked_seams: use_marked_seams.unwrap_or(true),
+                    use_pins: use_pins.unwrap_or(true),
+                    ..Default::default()
+                };
                 if let Some(q) = quality {
                     opts.quality = match q {
                         UvQualityLevel::Standard => crate::uv::UvQuality::Standard,
@@ -2799,6 +2826,94 @@ impl Session {
                 }
                 Ok(res)
             }
+            Command::MarkSeam {
+                object,
+                edges,
+                select,
+                from_uv,
+                clear,
+            } => self.mark_seam(tx, op, object, edges, select, from_uv, clear),
+            #[cfg(not(feature = "uv"))]
+            Command::UvPin { .. } => Err(CommandError::unsupported("uv_pin", "uv")),
+            #[cfg(feature = "uv")]
+            Command::UvPin {
+                object,
+                layer,
+                vertices,
+                all,
+                clear,
+            } => self.uv_pin(tx, op, object, layer, vertices, all, clear),
+            #[cfg(not(feature = "uv"))]
+            Command::UvUdim { .. } => Err(CommandError::unsupported("uv_udim", "uv")),
+            #[cfg(feature = "uv")]
+            Command::UvUdim {
+                object,
+                layer,
+                tiles,
+                assign,
+                margin,
+            } => self.uv_udim(tx, op, object, layer, tiles, assign, margin),
+            #[cfg(not(feature = "uv"))]
+            Command::UvTexel { .. } => Err(CommandError::unsupported("uv_texel", "uv")),
+            #[cfg(feature = "uv")]
+            Command::UvTexel {
+                object,
+                objects,
+                layer,
+                mode,
+                density,
+                resolution,
+            } => self.uv_texel(tx, op, object, objects, layer, mode, density, resolution),
+            #[cfg(not(feature = "uv"))]
+            Command::UvStitch { .. } => Err(CommandError::unsupported("uv_stitch", "uv")),
+            #[cfg(feature = "uv")]
+            Command::UvStitch {
+                object,
+                layer,
+                edges,
+                select,
+                snap_islands,
+                clear_seams,
+            } => self.uv_stitch(
+                tx,
+                op,
+                object,
+                layer,
+                edges,
+                select,
+                snap_islands,
+                clear_seams,
+            ),
+            #[cfg(not(feature = "uv"))]
+            Command::UvAlign { .. } => Err(CommandError::unsupported("uv_align", "uv")),
+            #[cfg(feature = "uv")]
+            Command::UvAlign {
+                object,
+                layer,
+                mode,
+                axis,
+                selected_only,
+            } => self.uv_align(tx, op, object, layer, mode, axis, selected_only),
+            #[cfg(not(feature = "uv"))]
+            Command::UvLightmap { .. } => Err(CommandError::unsupported("uv_lightmap", "uv")),
+            #[cfg(feature = "uv")]
+            Command::UvLightmap {
+                object,
+                layer,
+                resolution,
+                padding,
+                islands,
+                quality,
+            } => self.uv_lightmap(tx, op, object, layer, resolution, padding, islands, quality),
+            #[cfg(not(feature = "uv"))]
+            Command::UvRelax { .. } => Err(CommandError::unsupported("uv_relax", "uv")),
+            #[cfg(feature = "uv")]
+            Command::UvRelax {
+                object,
+                layer,
+                iterations,
+                selected_only,
+            } => self.uv_relax(tx, op, object, layer, iterations, selected_only),
             Command::Select {
                 object,
                 select,
@@ -3969,6 +4084,40 @@ impl Session {
                 QueryItem::Validate => q.validate = Some(ops_ext::validate_info(m)),
                 QueryItem::Modifiers => q.modifiers = Some(o.modifiers_info()),
                 QueryItem::Tags => q.tags = Some(tags::counts(m)),
+                QueryItem::Seams => {
+                    let edges = m.seam_edges();
+                    q.truncated |= edges.len() > limit;
+                    let mut pinned = std::collections::BTreeMap::new();
+                    for name in m.attr_names(AttrDomain::Corner) {
+                        let Some(layer) = name.strip_suffix("_pin") else {
+                            continue;
+                        };
+                        let Some(p) = m.attr(AttrDomain::Corner, name).and_then(|a| a.as_i32())
+                        else {
+                            continue;
+                        };
+                        let n = m
+                            .faces()
+                            .flat_map(|f| m.face_halfedges(f))
+                            .filter(|h| p[h.index()] != 0)
+                            .count();
+                        if n > 0 {
+                            pinned.insert(layer.to_string(), n);
+                        }
+                    }
+                    q.seams = Some(SeamsInfo {
+                        count: edges.len(),
+                        edges: edges
+                            .iter()
+                            .take(limit)
+                            .map(|&e| {
+                                let (a, b) = m.edge_vertices(e);
+                                [a.raw(), b.raw()]
+                            })
+                            .collect(),
+                        pinned,
+                    });
+                }
                 QueryItem::Volume | QueryItem::Area => {
                     let ev = o.evaluated();
                     let (v, a) = volume_area(&ev);
@@ -4037,6 +4186,13 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::SetModifiers { object, .. }
         | Command::Select { object, .. }
         | Command::UvUnwrap { object, .. }
+        | Command::MarkSeam { object, .. }
+        | Command::UvPin { object, .. }
+        | Command::UvRelax { object, .. }
+        | Command::UvLightmap { object, .. }
+        | Command::UvStitch { object, .. }
+        | Command::UvAlign { object, .. }
+        | Command::UvUdim { object, .. }
         | Command::Inset { object, .. }
         | Command::Displace { object, .. }
         | Command::SetMaterial { object, .. }
@@ -4060,6 +4216,11 @@ fn command_object(cmd: &Command) -> Option<&str> {
         } => object.as_deref().or(skeleton.as_deref()),
         Command::AutoWeights { objects, .. } => objects.first().map(|s| s.as_str()),
         Command::CreateSkeleton { name, .. } => Some(name),
+        Command::UvTexel {
+            object, objects, ..
+        } => object
+            .as_deref()
+            .or(objects.as_ref().and_then(|o| o.first()).map(|s| s.as_str())),
         Command::Join { name, objects, .. } => {
             name.as_deref().or(objects.first().map(|s| s.as_str()))
         }
@@ -4119,6 +4280,56 @@ fn mat3_mul(a: &[[f32; 3]; 3], b: &[[f32; 3]; 3]) -> [[f32; 3]; 3] {
         }
     }
     o
+}
+
+/// What happened to the marked seams `before` (vertex pairs before the op)
+/// through an op that did not manage seams itself: edges kept without
+/// their seam flag (an op that forgot to carry it), seams of a rebuilt mesh
+/// that cannot be followed, and seam edges removed with their geometry.
+/// Split edges (loop cut, subdivide) carry their flag and are not counted.
+fn seam_drop_warning(
+    op: &str,
+    m: &Mesh,
+    before: &[(VertId, VertId)],
+    remap: Option<&crate::mesh::Remap>,
+) -> Option<String> {
+    let total = before.len();
+    let left = m.num_seams();
+    let (mut cleared, mut lost, mut removed) = (0usize, 0usize, 0usize);
+    for &(a, b) in before {
+        let map = |v: VertId| match remap {
+            Some(r) => r.vertex(v),
+            None => m.is_vertex_alive(v).then_some(v),
+        };
+        match (map(a), map(b)) {
+            (Some(a), Some(b)) => match m.find_halfedge(a, b) {
+                Some(h) if !m.is_seam(h.edge()) => cleared += 1,
+                Some(_) => {}
+                None => removed += 1,
+            },
+            _ => lost += 1,
+        }
+    }
+    if cleared > 0 {
+        return Some(format!(
+            "{op} kept {cleared} edges that were marked UV seams but dropped their seam flag; mark them again (mark_seam) before uv_unwrap"
+        ));
+    }
+    if left >= total {
+        return None;
+    }
+    let gone = total - left;
+    if lost > 0 {
+        Some(format!(
+            "{op} rebuilt the mesh and dropped {gone} of the {total} marked UV seams; mark them again (mark_seam) before uv_unwrap"
+        ))
+    } else if removed > 0 {
+        Some(format!(
+            "{op} removed {gone} marked UV seam edges along with their geometry ({left} remain)"
+        ))
+    } else {
+        None
+    }
 }
 
 /// Edges whose two ends are both in `vs`.

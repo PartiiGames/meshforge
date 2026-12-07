@@ -107,6 +107,18 @@ run_suite() {
   fi
   ((${#case_list[@]})) || die "no cases to run"
 
+  # param_set inputs (UV parity cases): fetch the parameterization benchmark
+  # subset once (range requests, sha256-checked; never committed).
+  if python3 -I - "$cases_json" "${case_list[@]}" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+want = set(sys.argv[2:])
+sys.exit(0 if any(c["name"] in want and c["input"].get("generator") == "param_set" for c in d["cases"]) else 1)
+PY
+  then
+    python3 -I "$BENCH_DIR/fetch_param_subset.py" || die "could not fetch the parameterization subset"
+  fi
+
   log "measuring Blender start-up time (3 runs)"
   local startup; startup="$(measure_startup "$blender" 3)"
   log "start-up ms: $startup"

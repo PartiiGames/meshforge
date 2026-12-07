@@ -659,11 +659,115 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("max_deviation_deg", "number", "auto: allowed RMS normal deviation from a chart's developable proxy; smaller gives more, flatter charts.").def("12").above_up_to(0.0, 90.0),
             Field::opt("angle_limit_deg", "number", "project: largest angle between face normals in one chart (each face within about half of it of its projection direction); smaller gives more charts and less stretch.").def("66").above_up_to(0.0, 180.0),
             Field::opt("area_weight", "number", "project: 0 = every face counts the same when choosing projection directions, 1 = weighted by face area.").def("0").range(0.0, 1.0),
+            Field::opt("use_marked_seams", "bool", "Cut at the object's marked seams (mark_seam).").def("true"),
+            Field::opt("use_pins", "bool", "Keep pinned UVs (uv_pin) in place; pinned charts are not packed.").def("true"),
             Field::opt("quality", "string", "auto/seams: standard (fast; no worse than Blender's Smart UV Project on stretch and packing on the benchmark inputs, one known packing exception) or high (least stretch and fewest seams: no cuts at sharp edges, ARAP on every chart; slower).")
                 .def("\"standard\"")
                 .enums(&["standard", "high"]),
         ],
         example: r#"{"op":"uv_unwrap","object":"box","method":"auto","margin":0.01}"#,
+    },
+    OpSpec {
+        op: "mark_seam",
+        summary: "Marks (or clears) UV seams on edges; uv_unwrap cuts at marked seams in every method (method seams: only there). Seams stay with the object (session, undo, glTF export/import) and follow their edges through edits that keep edge ids; an op that rebuilds edges warns if it dropped any. With no edges/select/from_uv: the border of the selected faces, or the edges between selected vertices. The result's seams reports changed and total.",
+        fields: &[
+            OBJECT,
+            Field::opt("edges", "int[2][]", "Edges, each as two vertex ids."),
+            Field::opt("select", "edge_selector", "Edges by rule, e.g. {\"edges\":\"border\",\"of\":{\"tag\":\"top\"}} or {\"sharper_than_deg\":60}; see \"edge_selector\"."),
+            Field::opt("from_uv", "string", "Mark the edges where this UV layer's islands meet (seams from islands), e.g. \"uv0\" of an imported model."),
+            Field::opt("clear", "bool", "Clear the seams instead of marking them.").def("false"),
+        ],
+        example: r#"{"op":"mark_seam","object":"box","select":{"edges":"border","of":{"tag":"top"}}}"#,
+    },
+    OpSpec {
+        op: "uv_pin",
+        summary: "Pins (or unpins) UV corners of a layer: uv_unwrap keeps pinned UVs exactly where they are (a chart with two or more pins is flattened around them, one with a single pin is moved onto it; pinned charts are not packed) and uv_relax does not move them. With no vertices/all: the corners of the selected faces, or of the selected vertices. The result's pins reports changed and total.",
+        fields: &[
+            OBJECT,
+            Field::opt("layer", "string", "UV layer (it must exist to pin).").def("\"uv0\""),
+            Field::opt("vertices", "int[]", "Pin every corner at these vertices."),
+            Field::opt("all", "bool", "Every corner of the object (with clear: unpin everything).").def("false"),
+            Field::opt("clear", "bool", "Unpin instead of pin.").def("false"),
+        ],
+        example: r#"{"op":"uv_pin","object":"box","vertices":[0,1,2,3]}"#,
+    },
+    OpSpec {
+        op: "uv_texel",
+        summary: "Texel density of UV islands (UV size per surface size, in texels per metre at a texture resolution): measure (default) reports mean, min, max and spread (cv); equalize gives every island the mean density (Blender's Average Islands Scale); set gives every island a target density. With objects, one density across all of them. Islands scale about their centres without repacking; islands holding a pinned UV are left as they are (warned). The result's texel has the numbers after.",
+        fields: &[
+            Field::opt("object", "string", "Object name (or objects)."),
+            Field::opt("objects", "string[]", "Several objects: one density across all of them."),
+            Field::opt("layer", "string", "UV layer (must exist).").def("\"uv0\""),
+            Field::opt("mode", "string", "measure, equalize or set.").def("\"measure\"").enums(&["measure", "equalize", "set"]),
+            Field::opt("density", "number", "set: texels per metre at resolution (e.g. 512 at 1024: half a texture per metre)."),
+            Field::opt("resolution", "int", "Texture size in texels the densities are given for.").def("1024").range(16.0, 16384.0),
+        ],
+        example: r#"{"op":"uv_texel","objects":["box","plank"],"mode":"equalize"}"#,
+    },
+    OpSpec {
+        op: "uv_udim",
+        summary: "Packs the UV islands over UDIM tiles, each island inside one tile (tile 1001 + k covers u in [k % 10, k % 10 + 1], v in [k / 10, k / 10 + 1], v up): balance spreads them over tiles by area, keep packs each island inside the tile it is in now (Blender's Pack Islands, closest UDIM). Islands keep their relative sizes, one scale for every tile (uv_texel equalize first evens density out); rotation and a margin per tile; pinned UVs move too (warned). The result's udim lists each tile: {tile, islands, efficiency}.",
+        fields: &[
+            OBJECT,
+            Field::opt("layer", "string", "UV layer (must exist).").def("\"uv0\""),
+            Field::opt("tiles", "int", "balance: tiles to fill (1001, 1002, ... ten per row).").def("4").range(1.0, 100.0),
+            Field::opt("assign", "string", "balance or keep.").def("\"balance\"").enums(&["balance", "keep"]),
+            Field::opt("margin", "number", "Gap between islands and to the tile border, in tile units.").def("0.005").range(0.0, 0.2),
+        ],
+        example: r#"{"op":"uv_udim","object":"box","tiles":2}"#,
+    },
+    OpSpec {
+        op: "uv_lightmap",
+        summary: "Writes lightmap UVs into a second UV layer (default uv1): charts that never overlap, packed into the unit square with a padding in texels at a lightmap resolution (Blender's Lightmap Pack). uv0 and other layers stay. The result's uv reports charts, stretch, pack efficiency and padding_px (the padding kept; a warning if less than asked).",
+        fields: &[
+            OBJECT,
+            Field::opt("layer", "string", "Layer to write (not uv0, the texture UVs).").def("\"uv1\""),
+            Field::opt("resolution", "int", "Lightmap resolution in texels (square).").def("1024").range(16.0, 16384.0),
+            Field::opt("padding", "number", "Gap between charts and to the border, in texels at resolution.").def("2").range(0.0, 64.0),
+            Field::opt("islands", "string", "auto: low-stretch charts (fewest seams); faces: one chart per face (Blender's Lightmap Pack); seams: the marked seams.")
+                .def("\"auto\"")
+                .enums(&["auto", "faces", "seams"]),
+            Field::opt("quality", "string", "standard or high (as uv_unwrap).")
+                .def("\"standard\"")
+                .enums(&["standard", "high"]),
+        ],
+        example: r#"{"op":"uv_lightmap","object":"box","resolution":512,"padding":4}"#,
+    },
+    OpSpec {
+        op: "uv_stitch",
+        summary: "Stitches UV islands together along seam edges: both sides of each edge get the same UVs, after the smaller island of each pair is moved rigidly (rotation + translation) onto the other (Blender's Stitch). Pinned UVs never move. With no edges/select: the border of the selected faces, or the edges between selected vertices. The result's uv has the metrics after, stitched_edges and moved_islands.",
+        fields: &[
+            OBJECT,
+            Field::opt("layer", "string", "UV layer (must exist).").def("\"uv0\""),
+            Field::opt("edges", "int[2][]", "Edges, each as two vertex ids."),
+            Field::opt("select", "edge_selector", "Edges by rule, e.g. {\"edges\":\"between\",\"a\":{\"tag\":\"top\"},\"b\":{\"tag\":\"side\"}}; see \"edge_selector\"."),
+            Field::opt("snap_islands", "bool", "Move islands rigidly onto each other before merging the points (false: only merge the points, the islands stretch near the seam).").def("true"),
+            Field::opt("clear_seams", "bool", "Clear the marked seams of the stitched edges.").def("true"),
+        ],
+        example: r#"{"op":"uv_stitch","object":"box","select":{"edges":"border","of":{"tag":"top"}}}"#,
+    },
+    OpSpec {
+        op: "uv_align",
+        summary: "Aligns UVs: rotate (default) turns each island so its edges follow the u and v axes, keeping its centre (Blender's Align Rotation); straighten puts the selected UV points on one line, the same u or v (Blender's Align). Pinned UVs never move: rotate skips islands holding a pin, straighten runs the line through the pinned points. The result's uv has the metrics after, moved_islands and moved_corners.",
+        fields: &[
+            OBJECT,
+            Field::opt("layer", "string", "UV layer (must exist).").def("\"uv0\""),
+            Field::opt("mode", "string", "rotate or straighten.").def("\"rotate\"").enums(&["rotate", "straighten"]),
+            Field::opt("axis", "string", "straighten: u (same u), v (same v) or auto (the axis the points spread least along).").def("\"auto\"").enums(&["auto", "u", "v"]),
+            Field::opt("selected_only", "bool", "Only the selected faces' islands (rotate) or UV points (straighten). Default false for rotate, true for straighten."),
+        ],
+        example: r#"{"op":"uv_align","object":"box","mode":"rotate"}"#,
+    },
+    OpSpec {
+        op: "uv_relax",
+        summary: "Relaxes existing UVs towards the 3D shape (as-rigid-as-possible), island by island: less stretch, never new flipped triangles; pins stay, islands keep their size and place (Blender's Minimize Stretch). The result's uv has the metrics after and l2_stretch_before.",
+        fields: &[
+            OBJECT,
+            Field::opt("layer", "string", "UV layer to relax (must exist).").def("\"uv0\""),
+            Field::opt("iterations", "int", "Most iterations per island; an island stops early once nothing moves.").def("20").range(1.0, 1000.0),
+            Field::opt("selected_only", "bool", "Only the selected faces' UVs move (with a vertex selection: faces whose vertices are all selected).").def("false"),
+        ],
+        example: r#"{"op":"uv_relax","object":"box","iterations":30}"#,
     },
     OpSpec {
         op: "select",
@@ -683,8 +787,8 @@ pub const OPS: &[OpSpec] = &[
         fields: &[
             Field::opt("object", "string", "Object name: that object's detail. Default: none (a scene table)."),
             Field::opt("objects", "string | string[]", "Scene table: \"*\" (every object, the default without object) or object names. One row per object {name, bbox [min,max], tris and shells (counts), volume, area, closed, valid (validate), tags {tag: faces}}: include takes bbox, counts, volume, area, closed, validate, tags (default [\"bbox\",\"closed\"]). [\"counts\",\"tags\"] checks every asset's parts in one call."),
-            Field::opt("include", "string[]", "What to report. Default [\"counts\",\"bbox\",\"selection\"] for one object, [\"bbox\",\"closed\"] for a scene table; [\"objects\"] (no object) lists objects and skeletons. tags maps each face tag present to its face count; faces lists each face's tags. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes. closed alone adds only closed; valid is validate.")
-                .enums(&["counts", "bbox", "selection", "faces", "vertices", "validate", "valid", "objects", "modifiers", "tags", "volume", "area", "closed"]),
+            Field::opt("include", "string[]", "What to report. Default [\"counts\",\"bbox\",\"selection\"] for one object, [\"bbox\",\"closed\"] for a scene table; [\"objects\"] (no object) lists objects and skeletons. tags maps each face tag present to its face count; faces lists each face's tags. seams: {count, edges (vertex id pairs), pinned (pinned corners per UV layer)}. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes. closed alone adds only closed; valid is validate.")
+                .enums(&["counts", "bbox", "selection", "faces", "vertices", "validate", "valid", "objects", "modifiers", "tags", "volume", "area", "closed", "seams"]),
             Field::opt("faces", "int[]", "Faces for the faces detail. Default: the face selection, else all."),
             Field::opt("vertices", "int[]", "Vertices for the vertices detail. Default: the selection's vertices, else all."),
             Field::opt("limit", "int", "Most faces / vertices listed.").def("256"),

@@ -62,6 +62,21 @@ pub(crate) fn orient2(a: V2, b: V2, c: V2) -> f64 {
     cross2(sub2(b, a), sub2(c, a))
 }
 
+/// Principal square root of the unit complex number `(x, y)` (angle
+/// halved into (-90, 90] degrees), with `sqrt` only.
+pub(crate) fn unit_sqrt((x, y): (f64, f64)) -> (f64, f64) {
+    // The larger of the two halves from its own formula, the other from
+    // 2 c s = y (no cancellation in 1 ± x).
+    if x >= 0.0 {
+        let c = (0.5 * (1.0 + x)).sqrt();
+        (c, y / (2.0 * c))
+    } else {
+        let s = (0.5 * (1.0 - x)).sqrt();
+        let c = y.abs() / (2.0 * s);
+        (c, if y < 0.0 { -s } else { s })
+    }
+}
+
 /// `!(a > b)`, true when either is NaN.
 pub(crate) fn not_gt(a: f64, b: f64) -> bool {
     a.partial_cmp(&b) != Some(std::cmp::Ordering::Greater)

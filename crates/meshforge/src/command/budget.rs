@@ -733,7 +733,30 @@ impl Session {
                     .field("layers")
                     .hint("fewer layers, fins false, or a coarser mesh"),
             ),
-            // These never add faces.
+            // Seams and pins change flags only.
+            Command::MarkSeam { .. } | Command::UvPin { .. } => None,
+            // The UV edits write UVs only: the face count does not change,
+            // and their work is about linear in it (like uv_unwrap), so an
+            // object already over the face budget is refused.
+            Command::UvRelax { object, .. }
+            | Command::UvLightmap { object, .. }
+            | Command::UvStitch { object, .. }
+            | Command::UvAlign { object, .. }
+            | Command::UvUdim { object, .. } => {
+                let m = mesh(object)?;
+                Some(Prediction::grow(m, m.num_faces() as u64))
+            }
+            // Several objects: the largest one.
+            Command::UvTexel {
+                object, objects, ..
+            } => {
+                let m = object
+                    .iter()
+                    .chain(objects.iter().flatten())
+                    .filter_map(|o| mesh(o))
+                    .max_by_key(|m| m.num_faces())?;
+                Some(Prediction::grow(m, m.num_faces() as u64))
+            }
             Command::UvUnwrap { object, .. } => {
                 // Writes UVs only: the face count does not change.
                 let m = mesh(object)?;

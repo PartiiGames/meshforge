@@ -1031,7 +1031,10 @@ through JSON commands. The same contract works natively
 | `painted_corners` | `paint_vertex_colors`: face corners painted |
 | `modifiers` | modifier commands: the stack, per-stage reports, evaluated counts |
 | `query`, `glb_base64`, `glb_bytes` | output of `query` / `export_glb` |
-| `uv` | `uv_unwrap`: charts, seams and quality numbers |
+| `uv` | `uv_unwrap`, `uv_relax`, `uv_lightmap`, `uv_stitch`, `uv_align`: charts, seams and quality numbers |
+| `udim` | `uv_udim`: `[{tile, islands, efficiency}]` per tile used |
+| `texel` | `uv_texel`: `{layer, resolution, islands, mean, min, max, cv, cv_before}` |
+| `seams`, `pins` | `mark_seam` / `uv_pin`: `{changed, total}`: edges (corners) whose flag changed, and how many the object has now |
 | `reverted`, `reapplied` | `undo`: labels of the steps reverted; `redo`: labels of the steps re-applied |
 | `history` | `{undo, redo}`: steps available |
 | `new_tags` | face tags `object` has now that it did not have before (`extrude`: `["extrude_wall","extruded"]`; a new user tag). `create_primitive` does not list its positional tags (see "Tags") |
@@ -1731,6 +1734,9 @@ not change.
   charts (0.075 for 152 charts); a margin it cannot keep is lowered, and a
   warning gives the margin used, which is a margin that works.
 * `flatten`: `isometric` (default: least stretch) or `conformal` (least angle distortion).
+  With `method: "seams"`, isometric charts that still stretch strongly after
+  ARAP get a symmetric-Dirichlet (SLIM) refinement, which evens out their
+  worst triangles (since 0.5.0).
 * `rotate`: `arbitrary` (default), `ninety` or `none`.
 * `max_deviation_deg`: auto-chart tolerance (default 12; smaller gives more, flatter charts).
 * `angle_limit_deg`: project charts: the largest angle between the normals
@@ -1750,6 +1756,15 @@ not change.
   gives the least stretch and fewest seams (no sharp-edge cuts, ARAP on
   every chart, face-level segmentation) and is slower.
 * `layer`: the corner layer to write (`uv0`, `uv1`, ...).
+* `use_marked_seams` (since 0.5.0): cut at the object's marked seams (`mark_seam`), in
+  every method (default true).
+* `use_pins` (since 0.5.0): keep pinned UVs (`uv_pin`) exactly where they are (default
+  true). A chart with two or more pinned UVs is flattened around them
+  (conformal, then isometric refinement with the pins held); a chart with
+  one is fitted to its previous UVs (rotation and scale) and moved onto the
+  pin. Pinned charts stay where they are; the other charts are packed into
+  the unit square as usual (they can overlap pinned charts: pin, then
+  re-unwrap the region you are fixing, or unpin to pack everything).
 
 ```json
 {"op":"uv_unwrap","object":"box","method":"auto","margin":0.01}
@@ -1767,7 +1782,222 @@ with `keep_seams`), except for the UVs a primitive was created with:
 `create_primitive`'s `uv0` (kept through edits, `duplicate`, and `join` /
 `boolean` of primitives) is replaced quietly. Imported UVs and an earlier
 `uv_unwrap` still warn. It also warns when `method: "seams"` gave a single chart. The face
-count does not change, so `max_faces` never blocks it.
+count does not change, so `max_faces` never blocks it. With pins, `uv`
+also has `pinned_charts` (charts held by pins, not packed).
+
+### mark_seam
+
+(since 0.5.0) Marks UV seams on edges, or clears them with `"clear":true`.
+`uv_unwrap` cuts at marked seams in every method; `method: "seams"` cuts
+only there (plus boundaries, and charts that are not disks are still cut).
+Seams belong to the object: they are kept in the session and undo history,
+written to glTF (as `mesh.extras.meshforge_seams`, pairs of vertex indices;
+other tools ignore it) and read back on import, and they follow their edges
+through edits that keep edge ids (`extrude`, `inset`, `transform`, `loop_cut`
+gives both halves of a cut edge the seam, `subdivide` both child edges,
+`mirror` gives the mirrored edges the seam, `join` keeps every part's). An
+op that rebuilds edges (`boolean`, `decimate`, `bevel`, ...) warns when it
+dropped seams, an op that kept an edge but lost its flag says so, and an op
+that removes seam edges with their geometry (`delete_faces`) notes how many
+went; mark them again where needed. `export_glb` writes the seams of the
+mesh it exports: through a modifier stack that rebuilds edges (`bevel`,
+`decimate`) the evaluated mesh has none, so the file carries no seams for
+that object (apply or remove the modifier first, or export the cage).
+
+Give one of:
+
+* `edges`: edges, each as two vertex ids (`[[0,1],[1,2]]`).
+* `select`: an edge selector (see "Tags"): `{"edges":"border","of":{"tag":"top"}}`
+  (a cylinder's top rim), `{"sharper_than_deg":60}`, `{"edges":"vertical"}`.
+* `from_uv`: a UV layer name: marks the edges where that layer's islands
+  meet (seams from islands; for an imported model, or after `uv_unwrap`).
+* none: the border of the selected faces, or the edges between selected
+  vertices.
+
+```json
+{"op":"mark_seam","object":"box","select":{"edges":"border","of":{"tag":"top"}}}
+```
+
+```json
+{"op":"mark_seam","object":"box","select":{"all":true},"clear":true}
+```
+
+Result: `seams` = `{changed, total}`. A warning says when nothing matched or
+nothing changed. `query` with `"include":["seams"]` lists them.
+
+### uv_pin
+
+(since 0.5.0) Pins UV corners of a layer (default `uv0`), or unpins them
+with `"clear":true`. `uv_unwrap` keeps pinned UVs exactly where they are
+(see `use_pins`) and `uv_relax` does not move them: a pinned corner keeps its
+stored value bit for bit. Pinned corners of one UV point that hold different
+values (an old seam that is no longer a seam) each keep their own value, so
+the chart is torn there, and `uv_unwrap` warns: mark a seam along it. Pins are stored as the
+corner layer `<layer>_pin` (removed once nothing is pinned); edit the pinned
+UVs by hand, then re-unwrap to fit the rest of their charts around them.
+
+* `vertices`: pin every corner at these vertices.
+* `all`: every corner (with `clear`: unpin everything).
+* neither: the corners of the selected faces, or at the selected vertices.
+* `layer`: the UV layer; it must exist to pin.
+
+```json
+{"op":"uv_pin","object":"box","vertices":[0,1,2,3]}
+```
+
+Result: `pins` = `{changed, total}` (corners).
+
+### uv_stitch
+
+(since 0.5.0) Stitches UV islands together along seam edges: both sides of each edge get
+the same UVs (Blender's Stitch). By default the smaller island of each pair
+is first moved rigidly (rotation and translation) so the edges line up, then
+the points are merged at their midpoint; `"snap_islands": false` only merges
+the points (the islands stretch near the seam). The stitched edges' marked
+seams are cleared (`"clear_seams": false` keeps them). Edges on a boundary,
+already continuous, or joining two mirrored islands are skipped. Where
+three or more islands meet at a stitched vertex, all their points there
+become one. Pinned UVs (`uv_pin`) never move: an island holding a pin is
+never the one moved, and a stitched point with pinned corners takes their
+value (pinned corners with different UVs leave that point open, with a
+warning).
+
+* `edges` (vertex id pairs) or `select` (an edge selector); neither: the
+  border of the selected faces, or the edges between selected vertices.
+* `layer`: the UV layer (default `uv0`; must exist).
+
+```json
+{"op":"uv_stitch","object":"box","select":{"edges":"border","of":{"tag":"top"}}}
+```
+
+Result: `uv` (metrics after) with `stitched_edges` and `moved_islands`, and
+`seams` `{changed, total}` (the marked seams cleared).
+
+### uv_align
+
+(since 0.5.0) Aligns UVs. `mode: "rotate"` (default) turns each island so its edges
+follow the u and v axes (length-weighted, modulo 90 degrees), keeping its
+centre (Blender's Align Rotation). `mode: "straighten"` puts the selected
+UV points on one line: the same u (`axis: "u"`), the same v (`"v"`), or
+whichever spread is smaller (`"auto"`, default) (Blender's Align); corners
+of other faces holding the same UV points move with them, so no seam opens.
+Pinned UVs (`uv_pin`) never move: rotate leaves islands holding a pin as
+they are, and straighten runs the line through the pinned points (both with
+a warning).
+
+* `selected_only`: rotate only the islands of the selected faces (default
+  false); straighten acts on the selection (default true; an error if
+  nothing is selected).
+
+```json
+{"op":"uv_align","object":"box","mode":"rotate"}
+```
+
+Result: `uv` (metrics after) with `moved_islands` and `moved_corners`.
+
+### uv_texel
+
+(since 0.5.0) Texel density: how much UV space each island gets per unit of surface,
+reported in texels per metre at a texture `resolution` (default 1024).
+
+* `mode`: `measure` (default; changes nothing) reports the islands' area-weighted
+  `mean`, `min`, `max` and `cv` (spread: standard deviation / mean, 0 when
+  every island has the same density); `equalize` gives every island the mean
+  density (Blender's Average Islands Scale); `set` gives every island
+  `density` texels per metre.
+* `object`, or `objects` for one density across several objects (a prop's
+  parts textured at the same scale).
+* `layer`: the UV layer (default `uv0`; must exist).
+
+Islands holding a pinned UV (`uv_pin`) keep their density (with a warning);
+NaN or infinite UVs are an error, and so is a density that would move UVs
+beyond ±1e9. Islands scale about their own centres and are not repacked: run `uv_unwrap`
+(or `uv_lightmap`) afterwards if they must not overlap or must fit the unit
+square (a warning says so).
+
+```json
+{"op":"uv_texel","objects":["box","plank"],"mode":"equalize"}
+```
+
+Result: `texel` = `{layer, resolution, islands, mean, min, max, cv,
+cv_before}` (after; `cv_before` for equalize / set).
+
+### uv_udim
+
+(since 0.5.0) Packs the islands of a UV layer over UDIM tiles, each island inside one
+tile. Tile `1001 + k` covers `u` in `[k % 10, k % 10 + 1]` and `v` in
+`[k / 10, k / 10 + 1]` (v up, the UDIM convention; glTF stores v down, so
+the stored v of row `r` is in `[-r, 1 - r]`). Islands keep their shape and
+their relative sizes, and get rotation and a margin inside their tile.
+Every island in every tile is scaled by the same factor (each tile is
+packed, then all are brought to the smallest tile's scale: the fullest tile
+is filled, the others keep some room), so islands that shared one texel
+density still do; run `uv_texel` with `equalize` first to even it out (as
+Blender's Average Islands Scale before Pack Islands). Pinned UVs are not kept: every island is packed (with a warning).
+NaN or infinite UVs are an error.
+
+* `assign`: `balance` (default) spreads the islands over `tiles` tiles
+  (default 4), balancing their area; `keep` packs each island inside the
+  tile its centre is in now (Blender's Pack Islands with closest UDIM).
+* `margin`: gap between islands and to the tile border, tile units
+  (default 0.005, max 0.2).
+* `layer`: the UV layer (default `uv0`; must exist).
+
+```json
+{"op":"uv_udim","object":"box","tiles":2}
+```
+
+Result: `udim` = `[{tile, islands, efficiency}, ...]` (the tiles used) and
+`uv` (metrics after; UVs outside the unit square are expected).
+
+### uv_lightmap
+
+(since 0.5.0) Writes lightmap UVs into a second UV layer (default `uv1`): charts that
+never overlap, packed into the unit square with a padding in texels at a
+lightmap resolution, so a baker writes each texel once and filtering does
+not bleed between charts (Blender's Lightmap Pack). `uv0` and other layers
+are not touched. glTF export writes `uv1` as `TEXCOORD_1`.
+
+* `layer`: the layer to write (default `uv1`; `uv0` is refused: it holds the
+  texture UVs, which `uv_unwrap` writes).
+* `resolution`: the lightmap size in texels, 16 ..= 16384 (default 1024).
+* `padding`: gap between charts and to the border, texels at `resolution`
+  (default 2, max 64).
+* `islands`: `auto` (default: automatic low-stretch charts, fewest seams),
+  `faces` (one chart per face, like Blender's Lightmap Pack: each face
+  laid flat and packed by its bounding rectangle; no stretch, many seams) or `seams` (the marked seams).
+* `quality`: `standard` (default) or `high`, as `uv_unwrap`.
+
+```json
+{"op":"uv_lightmap","object":"box","resolution":512,"padding":4}
+```
+
+Result: `uv` as for `uv_unwrap` plus `padding_px`, the padding kept. When
+that many charts cannot keep the padding it is narrowed and a warning says
+so (raise `resolution`, or use `islands: "auto"` for fewer charts).
+
+### uv_relax
+
+(since 0.5.0) Relaxes existing UVs towards the 3D shape, island by island (as-rigid-as-possible
+iterations with an inversion-free line search; Blender's Minimize Stretch):
+less stretch and angle distortion, never a new flipped triangle. Pinned
+corners stay; each island keeps its size, and an island without pins keeps
+its centre. Islands are the layer's own (faces joined where the UVs agree);
+seams and packing do not change.
+
+* `layer`: the UV layer (default `uv0`; must exist).
+* `iterations`: most iterations per island (default 20, 1 ..= 1000); an
+  island stops early once nothing moves.
+* `selected_only`: only the selected faces' UVs move (with a vertex
+  selection: faces whose vertices are all selected); default false.
+
+```json
+{"op":"uv_relax","object":"box","iterations":30}
+```
+
+Result: `uv` as for `uv_unwrap` (after relaxing) plus `relaxed_islands`
+and `l2_stretch_before`. Islands may grow into a neighbour's margin when a
+squeezed island relaxes; re-pack with `uv_unwrap` if they must not touch.
 
 ### query
 
@@ -1806,7 +2036,9 @@ loops; all of what export writes, in bind pose (the posed values are
 under `bbox`'s `pose`); `volume` is left out of an open mesh,
 and the shells of one object are summed, so overlapping shells count their
 shared space twice), `closed` (only `closed`), `valid` (the same as
-`validate`). `faces` entries
+`validate`), `seams` (since 0.5.0; marked UV seams: `{count, edges, pinned}` with the seam
+edges as vertex id pairs and the pinned UV corners per layer that has
+pins). `faces` entries
 also list each face's `tags`. Default: `["counts","bbox","selection"]`, or `["objects"]` when
 no `object` is given. `faces` / `vertices` details cover the given ids, else
 the selection, else everything, up to `limit` (256).

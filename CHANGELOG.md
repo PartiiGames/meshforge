@@ -90,6 +90,80 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Added
 
+- UV seams, pins and relax (parity track `parity-uv`, slice 1):
+  `mark_seam` (mark or clear seams by edge ids, an edge selector, the
+  selection's border, or from a UV layer's islands), `uv_pin` (pin or unpin
+  UV corners) and `uv_relax` (as-rigid-as-possible relaxing of existing UVs,
+  island by island; never adds flipped triangles; keeps pins and island size;
+  Blender's Minimize Stretch). `uv_unwrap` cuts at marked seams in every
+  method (`use_marked_seams`, default true) and keeps pinned UVs exactly
+  (`use_pins`, default true): a chart with two or more pins is flattened
+  around them, a chart with one is moved onto it, pinned charts are not
+  packed. Seams are stored on the mesh (`Mesh::set_seam`, `seam_edges`),
+  follow their edges through compaction, loop cuts and subdivision, are
+  undoable, and round-trip through glTF (`mesh.extras.meshforge_seams`); an
+  op that rebuilds edges warns when it dropped seams. Pins are the `I32`
+  corner layer `<layer>_pin` (`uv::set_pins`, `uv::pin_layer`). `query`
+  `"include":["seams"]` lists seams and pinned corners. Library:
+  `uv::relax`, `UnwrapOptions::{use_marked_seams, use_pins}`,
+  `UnwrapReport::pinned_charts`, `UvError::MissingLayer` (code that builds
+  `UnwrapOptions`, `UnwrapReport` or `UvInfo` field by field needs
+  `..Default::default()`; `UvError` matches need the new arm).
+- `uv_unwrap` `method: "seams"` (standard quality) with 128 or more charts
+  packs with the fast raster search (no bounding-rectangle fallback): about
+  as tight as the thorough search (814 artist charts: 55.4% vs 54.8%) and
+  several times cheaper. Layouts of such unwraps change (OUTPUT CHANGE).
+- `uv_unwrap` `method: "seams"` with `flatten: "isometric"`, standard quality
+  (OUTPUT CHANGE; `quality: "high"` unchanged):
+  charts whose ARAP layout still has a worst-triangle stretch above 2 are
+  refined with SLIM (symmetric Dirichlet, Rabinovich et al. 2017;
+  `uv/slim.rs`), inversion-free and only while the energy drops. On the
+  `uv_seams_min_stretch` row the worst stretch fell from 13.9 to 2.3
+  (Blender's Minimum Stretch: 11.2), flips stay 0.
+- `uv_stitch` and `uv_align` commands, `uv::stitch` / `uv::align`
+  (parity-uv slice 2): stitch islands along seam edges (smaller island moved
+  rigidly onto the other, points merged exactly, the edges' marked seams
+  cleared; mirrored pairs skipped), rotate islands to the axes, straighten
+  UV points onto a line (corners holding the same point move with it).
+  Three or more islands meeting at a stitched vertex become one point there
+  (no stitched edge reopens, with or without `snap_islands`). Pins are
+  respected: pinned UVs never move (stitch moves the unpinned island and
+  takes the pinned value; align skips pinned islands and runs the
+  straighten line through pinned points), with warnings. SLIM's 2x2 SVD,
+  align's rotation and the packer's rectangle rotation use no platform
+  trigonometry, so seam-mode layouts are pinned on wasm32 too. Stitch
+  merges islands with a union-find (2,500 one-face islands: near linear,
+  was quadratic). The UV edit commands (relax, lightmap, stitch, align,
+  texel, udim) have budget arms (an object over the face budget is
+  refused), and stitch, align, texel and udim reject NaN or infinite UVs
+  (`UvError::NonFinite`).
+- `uv_texel` command and `uv::{texel_density, texel_density_all,
+  set_texel_density}`: measure texel density (texels per metre at a
+  resolution; mean, min, max, spread), equalise it across islands
+  (Blender's Average Islands Scale) or set it to a target, on one object or
+  several together; islands holding a pinned UV keep their density
+  (warned); a density that would move UVs beyond ±1e9 is an error. Bench
+  row `uv_texel_equalise`.
+- `uv_udim` command and `uv::pack_udim`: pack UV islands over UDIM tiles
+  (1001, 1002, ...), each island inside one tile, balancing area over N
+  tiles or keeping each island's tile (Blender's closest-UDIM packing).
+  Islands keep their relative sizes with one scale for every tile (every
+  tile brought to the smallest tile's scale), so one texel density stays
+  one; pinned UVs are moved (reported, warned).
+  Bench row `uv_udim_pack` (its input islands are shrunk into their tiles;
+  headless Blender packs everything into 1001: see bench-blender/README.md).
+- `uv_lightmap` command and `uv::lightmap_pack` (parity-uv): lightmap UVs
+  into a second layer (default `uv1`, exported as `TEXCOORD_1`), charts that
+  never overlap with a padding in texels at a lightmap resolution; islands
+  `auto` (low-stretch charts), `faces` (one per face, as Blender's Lightmap
+  Pack: each face laid flat, rectangles packed, no solve) or `seams`. `UnwrapReport::margin` gives the
+  margin the packer kept.
+- Benchmark: UV parity rows `uv_seams_conformal`, `uv_seams_min_stretch`,
+  `uv_pin_reunwrap`, `uv_relax` and `uv_lightmap_pack` against Blender's Unwrap (Conformal,
+  Minimum Stretch, with pins) and Minimize Stretch, on 20 CC0 / CC BY parts
+  of the Mesh Parameterization Benchmark with their artist seams
+  (`param_set` input; fetched at bench time by
+  `bench-blender/fetch_param_subset.py`, never committed).
 - **Hair strands** (`meshforge::strands`, always built, no dependencies):
   curves rooted on any mesh, Blender hair-curves style. A flat,
   documented data model (`Curves`: offsets, positions, roots on surface

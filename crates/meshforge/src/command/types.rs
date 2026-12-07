@@ -429,6 +429,169 @@ pub enum Command {
         /// `high` (least stretch, fewest seams; slower).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         quality: Option<UvQualityLevel>,
+        /// Cut at the object's marked seams (`mark_seam`). Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        use_marked_seams: Option<bool>,
+        /// Keep pinned UVs (`uv_pin`) in place. Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        use_pins: Option<bool>,
+    },
+    /// Marks (or clears) UV seams on edges. `uv_unwrap` cuts at marked
+    /// seams in every method; they are kept in the session, follow their
+    /// edges through edits that keep edge ids, and round-trip through glTF.
+    MarkSeam {
+        /// Object name.
+        object: String,
+        /// Edges, each named by its two vertex ids.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edges: Option<Vec<[u32; 2]>>,
+        /// Edges by rule, e.g. `{"edges":"border","of":{"tag":"top"}}`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        select: Option<EdgeSelect>,
+        /// Mark the edges where this UV layer's islands meet (Blender's
+        /// Seams from Islands).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_uv: Option<String>,
+        /// Clear instead of mark (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clear: Option<bool>,
+    },
+    /// Pins (or unpins) UV corners: `uv_unwrap` keeps pinned UVs where they
+    /// are and `uv_relax` does not move them.
+    UvPin {
+        /// Object name.
+        object: String,
+        /// UV layer (default `uv0`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        /// Vertices whose corners to pin (default: the selection).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertices: Option<Vec<u32>>,
+        /// Every corner of the object.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        all: Option<bool>,
+        /// Unpin instead of pin (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clear: Option<bool>,
+    },
+    /// Stitches UV islands together along seam edges: both sides get the
+    /// same UVs (Blender's Stitch).
+    UvStitch {
+        /// Object name.
+        object: String,
+        /// UV layer (default `uv0`; must exist).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        /// Edges, each named by its two vertex ids.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edges: Option<Vec<[u32; 2]>>,
+        /// Edges by rule (an edge selector).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        select: Option<EdgeSelect>,
+        /// Move islands rigidly onto each other first (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        snap_islands: Option<bool>,
+        /// Clear the marked seams of stitched edges (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clear_seams: Option<bool>,
+    },
+    /// Aligns UVs: rotates islands to the axes, or straightens UV points
+    /// onto a line (Blender's Align Rotation / Align).
+    UvAlign {
+        /// Object name.
+        object: String,
+        /// UV layer (default `uv0`; must exist).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        /// `rotate` (default) or `straighten`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<UvAlignMode>,
+        /// Straighten: `auto` (default), `u` or `v`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        axis: Option<UvAlignAxis>,
+        /// Only the selected faces' islands (rotate) or UV points
+        /// (straighten). Default false (rotate) / true when faces are
+        /// selected (straighten).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected_only: Option<bool>,
+    },
+    /// Measures, equalises or sets texel density (UV size per surface
+    /// size) of UV islands, on one object or several together.
+    UvTexel {
+        /// Object name (or `objects`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        object: Option<String>,
+        /// Several objects: one density across all of them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        objects: Option<Vec<String>>,
+        /// UV layer (default `uv0`; must exist).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        /// `measure` (default), `equalize` or `set`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<UvTexelMode>,
+        /// `set`: texels per metre at `resolution`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        density: Option<f64>,
+        /// Texture size in texels the densities are given for (default 1024).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resolution: Option<u32>,
+    },
+    /// Packs the UV islands over UDIM tiles (each island inside one tile).
+    UvUdim {
+        /// Object name.
+        object: String,
+        /// UV layer (default `uv0`; must exist).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        /// Tiles to spread over (1 ..= 100, default 4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tiles: Option<u32>,
+        /// `balance` (default) or `keep` (each island's current tile).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        assign: Option<UvUdimAssign>,
+        /// Gap between islands and to the tile border, tile units (default 0.005).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        margin: Option<f32>,
+    },
+    /// Writes lightmap UVs into a second layer (default `uv1`): charts that
+    /// never overlap, with a padding in texels at a lightmap resolution
+    /// (Blender's Lightmap Pack). Other UV layers are not touched.
+    UvLightmap {
+        /// Object name.
+        object: String,
+        /// Layer to write (default `uv1`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        /// Lightmap resolution in texels, 16 ..= 16384 (default 1024).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resolution: Option<u32>,
+        /// Gap between charts and to the border, texels (default 2, max 64).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        padding: Option<f32>,
+        /// `auto` (default: low-stretch charts), `faces` (one chart per
+        /// face) or `seams` (the marked seams).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        islands: Option<LightmapIslandsArg>,
+        /// `standard` (default) or `high`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quality: Option<UvQualityLevel>,
+    },
+    /// Relaxes existing UVs towards the 3D shape (less stretch), island by
+    /// island, keeping pins, island size and place (Blender's Minimize
+    /// Stretch).
+    UvRelax {
+        /// Object name.
+        object: String,
+        /// UV layer (default `uv0`; must exist).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        /// Most iterations per island (1 ..= 1000, default 20).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        iterations: Option<u32>,
+        /// Only the selected faces' UVs move (default false: all).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected_only: Option<bool>,
     },
     /// Changes the object's selection. Not recorded in undo history.
     Select {
@@ -2750,6 +2913,14 @@ pub const ALL_OPS: &[&str] = &[
     "apply_modifier",
     "set_modifiers",
     "uv_unwrap",
+    "mark_seam",
+    "uv_pin",
+    "uv_texel",
+    "uv_udim",
+    "uv_lightmap",
+    "uv_stitch",
+    "uv_align",
+    "uv_relax",
     "select",
     "query",
     "import_gltf",
@@ -2837,6 +3008,14 @@ impl Command {
             Command::ApplyModifier { .. } => "apply_modifier",
             Command::SetModifiers { .. } => "set_modifiers",
             Command::UvUnwrap { .. } => "uv_unwrap",
+            Command::MarkSeam { .. } => "mark_seam",
+            Command::UvPin { .. } => "uv_pin",
+            Command::UvRelax { .. } => "uv_relax",
+            Command::UvLightmap { .. } => "uv_lightmap",
+            Command::UvStitch { .. } => "uv_stitch",
+            Command::UvAlign { .. } => "uv_align",
+            Command::UvTexel { .. } => "uv_texel",
+            Command::UvUdim { .. } => "uv_udim",
             Command::Select { .. } => "select",
             Command::Query { .. } => "query",
             Command::ImportGltf { .. } => "import_gltf",
@@ -2943,6 +3122,95 @@ pub enum UvFlatten {
     Conformal,
 }
 
+/// `uv_udim` assignment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UvUdimAssign {
+    /// Spread over `tiles`, balancing area.
+    Balance,
+    /// Keep each island's current tile.
+    Keep,
+}
+
+/// One UDIM tile in a `uv_udim` result.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct UdimTileInfo {
+    /// UDIM number (1001, 1002, ...).
+    pub tile: u32,
+    /// Islands in it.
+    pub islands: usize,
+    /// UV area / tile area.
+    pub efficiency: f64,
+}
+
+/// `uv_texel` mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UvTexelMode {
+    /// Report only.
+    Measure,
+    /// Every island gets the mean density (Blender's Average Islands Scale).
+    Equalize,
+    /// Every island gets `density`.
+    Set,
+}
+
+/// `uv_texel` result: densities in texels per metre at `resolution`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct TexelInfo {
+    /// Layer measured.
+    pub layer: String,
+    /// Texture size the densities are for.
+    pub resolution: u32,
+    /// Islands (over all objects).
+    pub islands: usize,
+    /// Area-weighted mean density, texels per metre.
+    pub mean: f64,
+    /// Smallest island density.
+    pub min: f64,
+    /// Largest island density.
+    pub max: f64,
+    /// Coefficient of variation of the islands' densities (0 = even).
+    pub cv: f64,
+    /// `equalize` / `set`: `cv` before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cv_before: Option<f64>,
+}
+
+/// `uv_align` mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UvAlignMode {
+    /// Rotate islands so their edges follow the axes.
+    Rotate,
+    /// Put UV points on one line.
+    Straighten,
+}
+
+/// `uv_align` straighten axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UvAlignAxis {
+    /// The axis the points spread least along.
+    Auto,
+    /// Same u.
+    U,
+    /// Same v.
+    V,
+}
+
+/// `uv_lightmap` chart source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LightmapIslandsArg {
+    /// Automatic low-stretch charts.
+    Auto,
+    /// One chart per face.
+    Faces,
+    /// The marked seams.
+    Seams,
+}
+
 /// `uv_unwrap` speed/quality preset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -2985,6 +3253,48 @@ pub struct UvInfo {
     pub max_stretch: f64,
     /// Mean corner angle error, degrees.
     pub angle_distortion_deg: f64,
+    /// `uv_unwrap`: charts held by pinned UVs (left in place, not packed).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub pinned_charts: usize,
+    /// `uv_relax`: islands relaxed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relaxed_islands: Option<usize>,
+    /// `uv_relax`: `l2_stretch` before relaxing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub l2_stretch_before: Option<f64>,
+    /// `uv_stitch`: edges stitched and islands moved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stitched_edges: Option<usize>,
+    /// `uv_stitch`: islands moved rigidly; `uv_align`: islands rotated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moved_islands: Option<usize>,
+    /// `uv_align`: face corners moved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moved_corners: Option<usize>,
+    /// `uv_lightmap`: padding kept between charts, texels at `resolution`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub padding_px: Option<f64>,
+}
+
+/// `query` `seams`: marked seams and pins of one object.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct SeamsInfo {
+    /// Marked seam edges.
+    pub count: usize,
+    /// Seam edges as vertex id pairs, in edge order (at most `limit`).
+    pub edges: Vec<[u32; 2]>,
+    /// Pinned corners per UV layer that has pins.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub pinned: std::collections::BTreeMap<String, usize>,
+}
+
+/// What `mark_seam` / `uv_pin` changed.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct MarkInfo {
+    /// Edges (seams) or corners (pins) whose flag changed.
+    pub changed: usize,
+    /// Marked seam edges / pinned corners of the object afterwards.
+    pub total: usize,
 }
 
 /// Primitive shapes (Y-up; the grid lies in XY facing +Z).
@@ -3691,6 +4001,8 @@ pub enum QueryItem {
     /// Only `closed`: whether the mesh has no boundary loops (of what
     /// export writes).
     Closed,
+    /// Marked UV seams (`mark_seam`) and pinned UV corners (`uv_pin`).
+    Seams,
 }
 
 // ---------------------------------------------------------------------------
@@ -4251,6 +4563,9 @@ pub struct QueryOutput {
     /// Face tags present on the object, with how many faces carry each.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tags: Option<std::collections::BTreeMap<String, usize>>,
+    /// Marked UV seams and pins (`"include":["seams"]`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seams: Option<SeamsInfo>,
     /// `volume` / `area`: enclosed volume, of what export writes, only when
     /// `closed`. Signed: negative when the faces point inwards. Shells are
     /// summed, so overlapping shells count their shared space twice.
@@ -4381,9 +4696,21 @@ pub struct CommandResult {
     /// `query` output.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub query: Option<QueryOutput>,
-    /// `uv_unwrap` output.
+    /// `uv_unwrap` / `uv_relax` output.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uv: Option<UvInfo>,
+    /// `uv_udim`: the tiles used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub udim: Option<Vec<UdimTileInfo>>,
+    /// `uv_texel`: texel density.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub texel: Option<TexelInfo>,
+    /// `mark_seam`: seams changed and marked afterwards.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seams: Option<MarkInfo>,
+    /// `uv_pin`: corners changed and pinned afterwards.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pins: Option<MarkInfo>,
     /// `bevel` of edges: how many edges the target matched and were
     /// bevelled (so a selector that caught more than meant shows).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -4698,6 +5025,13 @@ pub enum CommandError {
 pub const FEATURE_GATED_OPS: &[(&str, &str)] = &[
     ("boolean", "boolean"),
     ("uv_unwrap", "uv"),
+    ("uv_pin", "uv"),
+    ("uv_relax", "uv"),
+    ("uv_lightmap", "uv"),
+    ("uv_stitch", "uv"),
+    ("uv_align", "uv"),
+    ("uv_texel", "uv"),
+    ("uv_udim", "uv"),
     ("decimate", "decimate"),
     ("load_font", "ttf"),
     ("bake_ao", "bake"),
@@ -4711,6 +5045,13 @@ pub const FEATURE_GATED_OPS: &[(&str, &str)] = &[
 /// Whether each [`FEATURE_GATED_OPS`] entry is compiled in (same order).
 const FEATURE_GATED_ON: &[bool] = &[
     cfg!(feature = "boolean"),
+    cfg!(feature = "uv"),
+    cfg!(feature = "uv"),
+    cfg!(feature = "uv"),
+    cfg!(feature = "uv"),
+    cfg!(feature = "uv"),
+    cfg!(feature = "uv"),
+    cfg!(feature = "uv"),
     cfg!(feature = "uv"),
     cfg!(feature = "decimate"),
     cfg!(feature = "ttf"),
