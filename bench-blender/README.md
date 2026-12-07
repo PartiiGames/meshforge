@@ -410,22 +410,25 @@ rows is the every-card ss4 reference row (0.933 / 0.908).
 MAE in the probe tables used each texture's own pixel mask (since replaced
 by the shared mask); compare MAE only within a table.
 
-**Claim** (paired gate on commit 89fb8eb, one boat xlarge VM, Blender
+**Claim** (paired gate on commit 7a88a4f, one boat xlarge VM, Blender
 `-t 4` and ours `--threads 4` on the same VM, 4 rounds alternating which
 side runs first, each round 1 warm-up + 3 repeats, medians; 1-minute load
-0.92 at the start of timing, 2.45 at the end):
+0.94 at the start of timing, 1.82 at the end):
 
-- Speed: ours 48.4 ms, Blender 68,583 ms (careful row): 1417x.
-- Memory (the op's own peak): ours 25 MB, Blender 8,918 MB.
-- Quality: silhouette no worse on this input (ours IoU 0.941 / 0.940,
-  Blender 0.925 / 0.884). Coverage accuracy is not claimed: our MAE is
-  higher than Blender's.
+- Speed: ours 54.9 ms, Blender 70,548 ms (careful row): 1286x.
+- Memory (the op's own peak): ours 25 MB, Blender 8,915 MB.
+- Quality: silhouette no worse on this input (ours IoU 0.941 / 0.940 /
+  0.940 at cutoffs 1/255 / 0.3 / 0.5, Blender 0.925 / 0.908 / 0.884).
+  Coverage accuracy is not claimed: our MAE is 0.204, Blender's 0.148;
+  the controls score 0.208 (opaque) and 0.136 (flat 50 % alpha).
 - Beside it: Blender baking only the cards' own strands (members only) took
-  18 s (one cold bake) with MAE 0.113, a lower IoU (0.900 / 0.800) and a
-  different output.
+  18 s (one cold bake in the probe) with MAE 0.113, a lower IoU (0.900 /
+  0.800) and a different output.
 
-Reference rows in the same gate (no claim): every card active at 4x,
-ours 45.0 ms vs Blender 69,528 ms; at 1x, 45.4 ms vs 15,132 ms.
+Reference rows in the same gate (no claim): every card active at 4x, ours
+54.9 ms vs Blender 74,934 ms; at 1x, 49.2 ms vs 17,364 ms. The axis check
+measured a median card-to-strand distance of 0.0008 (0.0213 with the swap
+undone); the culled-strands check found 0 of 524,288 texels different.
 
 ### Fur shells and fins (`hair_fur_ball`, quality only)
 
