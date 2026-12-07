@@ -24,7 +24,7 @@ use super::raster::bary_grad;
 use super::sample::{sobol2, texel_key};
 use super::tangent::corner_tangents;
 use super::{bake_bands, check_memory, is_unit, check_size, BYTES_PER_TEXEL_NORMAL, dilate, BakeError, BakeImage, BakeSurface, MAX_BAKE_MARGIN};
-use crate::math::{cross, dot, normalize, Vec3};
+use crate::math::{cross, dot, normalize, Point3, Vec3};
 use crate::weights::bvh::Bvh;
 
 /// Space a normal map is written in.
@@ -119,16 +119,23 @@ pub fn bake_normal(low: &BakeSurface, high: &[&BakeSurface], opts: &NormalOption
     if opts.margin > MAX_BAKE_MARGIN {
         return Err(BakeError::Invalid("margin", format!("must be in 0..={MAX_BAKE_MARGIN}, got {}", opts.margin)));
     }
-    // One BVH over every high surface; normals concatenated alongside.
-    let mut pos = Vec::new();
-    let mut nrm = Vec::new();
-    let mut tris = Vec::new();
-    for h in high {
-        let off = pos.len() as u32;
-        pos.extend_from_slice(&h.positions);
-        nrm.extend_from_slice(&h.normals);
-        tris.extend(h.tris.iter().map(|t| t.map(|i| i + off)));
-    }
+    // One BVH over every high surface; normals concatenated alongside
+    // (borrowed as they are when there is a single source).
+    use std::borrow::Cow;
+    type Source<'a> = (Cow<'a, [Point3]>, Cow<'a, [Vec3]>, Cow<'a, [[u32; 3]]>);
+    let (pos, nrm, tris): Source = match high {
+        [h] => (Cow::Borrowed(&h.positions[..]), Cow::Borrowed(&h.normals[..]), Cow::Borrowed(&h.tris[..])),
+        _ => {
+            let (mut pos, mut nrm, mut tris) = (Vec::new(), Vec::new(), Vec::new());
+            for h in high {
+                let off = pos.len() as u32;
+                pos.extend_from_slice(&h.positions);
+                nrm.extend_from_slice(&h.normals);
+                tris.extend(h.tris.iter().map(|t| t.map(|i| i + off)));
+            }
+            (Cow::Owned(pos), Cow::Owned(nrm), Cow::Owned(tris))
+        }
+    };
     // Build-bound (one ray per sample into a dense source): the binary SAH
     // tree without the 4-wide collapse is the fastest total today (measured
     // on a 2M-triangle source: SAH 0.45 s + rays, vs SAH + collapse 0.57 s,
