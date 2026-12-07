@@ -1372,6 +1372,8 @@ declare module "meshforge" {
     samples?: number;
     /** Occlusion distance in scene units: farther hits do not darken. Default 1. */
     distance?: number;
+    /** Edge-aware denoise passes (0 = off): smooths sampling noise but keeps creases, contact edges and UV islands apart; deterministic. 2-4 let fewer samples look like more. Default 0. Range >= 0, <= 8. */
+    denoise?: number;
     /** Sampling seed; the same seed gives the same image. Default 0. */
     seed?: number;
     /** Edge padding in texels around UV islands (so mipmaps do not bleed). Default 16. Range >= 0, <= 1024. */
