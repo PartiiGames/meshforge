@@ -161,21 +161,57 @@ fn main() {
     println!("text: {k} seeds");
 
     // Past crash inputs seed the corpus of their target.
-    let mut r = 0;
-    for t in fs::read_dir("regressions").into_iter().flatten().flatten() {
-        if !t.path().is_dir() {
-            continue; // e.g. a README beside the target folders
+    match copy_regressions("regressions", "corpus") {
+        Ok(r) => println!("regressions: {r} seeds"),
+        Err(e) => {
+            eprintln!("seeds: {e}");
+            std::process::exit(1);
         }
-        let target = t.file_name();
-        let out = format!("corpus/{}", target.to_string_lossy());
-        fs::create_dir_all(&out).unwrap();
-        for f in fs::read_dir(t.path()).unwrap().flatten() {
-            if !f.path().is_file() {
+    }
+}
+
+/// Dotfiles and README files are notes, not inputs.
+fn is_note(name: &str) -> bool {
+    name.starts_with('.') || name.starts_with("README")
+}
+
+/// Copies `regressions/<target>/<file>` to `corpus/<target>/<file>`.
+/// Anything else (a stray file at the top, a nested folder, a broken
+/// symlink) is an error, not silently dropped.
+fn copy_regressions(src: &str, dst: &str) -> Result<usize, String> {
+    let rd = match fs::read_dir(src) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(format!("{src}: {e}")),
+    };
+    let mut r = 0;
+    for t in rd {
+        let t = t.map_err(|e| format!("{src}: {e}"))?;
+        let name = t.file_name().to_string_lossy().into_owned();
+        if is_note(&name) {
+            continue;
+        }
+        let path = t.path();
+        let md = fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if !md.is_dir() {
+            return Err(format!("{}: expected a folder per fuzz target", path.display()));
+        }
+        let out = format!("{dst}/{name}");
+        fs::create_dir_all(&out).map_err(|e| format!("{out}: {e}"))?;
+        for f in fs::read_dir(&path).map_err(|e| format!("{}: {e}", path.display()))? {
+            let f = f.map_err(|e| format!("{}: {e}", path.display()))?;
+            let fname = f.file_name().to_string_lossy().into_owned();
+            if is_note(&fname) {
                 continue;
             }
-            fs::copy(f.path(), format!("{out}/{}", f.file_name().to_string_lossy())).unwrap();
+            let fp = f.path();
+            let md = fs::metadata(&fp).map_err(|e| format!("{}: {e} (broken symlink?)", fp.display()))?;
+            if !md.is_file() {
+                return Err(format!("{}: expected a file (nested folders are not read)", fp.display()));
+            }
+            fs::copy(&fp, format!("{out}/{fname}")).map_err(|e| format!("{}: {e}", fp.display()))?;
             r += 1;
         }
     }
-    println!("regressions: {r} seeds");
+    Ok(r)
 }

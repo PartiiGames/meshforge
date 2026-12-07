@@ -374,7 +374,7 @@
       },
       "max_repeat": 3,
       "quality": {
-        "reference_case": "bake_lightmap_room_1k_ref",
+        "reference_case": "bake_lightmap_room_1k_ref16k",
         "tol_psnr_db": 0.0,
         "note": "channel 0 of the RGB lightmap (grey scene, white lights); PSNR with peak 1 on irradiance / pi"
       },
@@ -425,7 +425,7 @@
       },
       "max_repeat": 3,
       "quality": {
-        "reference_case": "bake_lightmap_room_1k_ref",
+        "reference_case": "bake_lightmap_room_1k_ref16k",
         "tol_psnr_db": 0.0,
         "note": "channel 0 of the RGB lightmap (grey scene, white lights); PSNR with peak 1 on irradiance / pi"
       },
@@ -476,7 +476,7 @@
       },
       "max_repeat": 3,
       "quality": {
-        "reference_case": "bake_lightmap_room_1k_ref",
+        "reference_case": "bake_lightmap_room_1k_ref16k",
         "tol_psnr_db": 0.0,
         "note": "channel 0 of the RGB lightmap (grey scene, white lights); PSNR with peak 1 on irradiance / pi"
       },
@@ -527,7 +527,7 @@
       },
       "max_repeat": 3,
       "quality": {
-        "reference_case": "bake_lightmap_room_1k_ref",
+        "reference_case": "bake_lightmap_room_1k_ref16k",
         "tol_psnr_db": 0.0,
         "note": "channel 0 of the RGB lightmap (grey scene, white lights); PSNR with peak 1 on irradiance / pi"
       },
@@ -577,7 +577,7 @@
       },
       "max_repeat": 3,
       "quality": {
-        "reference_case": "bake_lightmap_room_1k_ref",
+        "reference_case": "bake_lightmap_room_1k_ref16k",
         "tol_psnr_db": 0.0,
         "note": "channel 0 of the RGB lightmap (grey scene, white lights); PSNR with peak 1 on irradiance / pi"
       }
@@ -624,7 +624,7 @@
       },
       "max_repeat": 3,
       "quality": {
-        "reference_case": "bake_lightmap_room_1k_ref",
+        "reference_case": "bake_lightmap_room_1k_ref16k",
         "tol_psnr_db": 0.0,
         "note": "channel 0 of the RGB lightmap (grey scene, white lights); PSNR with peak 1 on irradiance / pi"
       }
@@ -671,7 +671,7 @@
       },
       "max_repeat": 3,
       "quality": {
-        "reference_case": "bake_lightmap_room_1k_ref",
+        "reference_case": "bake_lightmap_room_1k_ref16k",
         "tol_psnr_db": 0.0,
         "note": "channel 0 of the RGB lightmap (grey scene, white lights); PSNR with peak 1 on irradiance / pi"
       }
@@ -718,7 +718,7 @@
       },
       "max_repeat": 3,
       "quality": {
-        "reference_case": "bake_lightmap_room_1k_ref",
+        "reference_case": "bake_lightmap_room_1k_ref16k",
         "tol_psnr_db": 0.0,
         "note": "channel 0 of the RGB lightmap (grey scene, white lights); PSNR with peak 1 on irradiance / pi"
       }
@@ -765,7 +765,7 @@
       },
       "max_repeat": 3,
       "quality": {
-        "reference_case": "bake_lightmap_room_1k_ref",
+        "reference_case": "bake_lightmap_room_1k_ref16k",
         "tol_psnr_db": 0.0,
         "note": "channel 0 of the RGB lightmap (grey scene, white lights); PSNR with peak 1 on irradiance / pi"
       }
@@ -812,14 +812,14 @@
       },
       "max_repeat": 3,
       "quality": {
-        "reference_case": "bake_lightmap_room_1k_ref",
+        "reference_case": "bake_lightmap_room_1k_ref16k",
         "tol_psnr_db": 0.0,
         "note": "channel 0 of the RGB lightmap (grey scene, white lights); PSNR with peak 1 on irradiance / pi"
       }
     },
     {
       "name": "bake_lightmap_room_1k_ref",
-      "status": "active",
+      "status": "reference",
       "phase": "parity",
       "input": {
         "generator": "room",
@@ -862,7 +862,7 @@
     },
     {
       "name": "bake_lightmap_room_1k_ref16k",
-      "status": "active",
+      "status": "reference",
       "phase": "parity",
       "input": {
         "generator": "room",
@@ -905,7 +905,7 @@
     },
     {
       "name": "bake_lightmap_room_1k_ref16k_s2",
-      "status": "active",
+      "status": "reference",
       "phase": "parity",
       "input": {
         "generator": "room",

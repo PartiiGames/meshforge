@@ -99,8 +99,10 @@ class GeometricMean(unittest.TestCase):
             ("typo", 900.0, 100.0, "within tolerance", "refrence"),
             ("caveat", 900.0, 100.0, "within tolerance", "coverage_caveat"),
         ]
-        # Memory (KiB, ours / Blender): only the two unmarked rows reach the memory mean.
-        mem = {"judged_a": (2048, 8192), "judged_b": (2048, 2048), "caveat": (25600, 9128960)}
+        # Memory (KiB, ours / Blender): only the two counted rows reach the memory
+        # mean; unjudged, differs and board rows are bracketed with their reason.
+        mem = {"judged_a": (2048, 8192), "judged_b": (2048, 2048), "caveat": (25600, 9128960),
+               "differs": (2048, 61440), "unjudged": (2048, 30720), "no_claim": (2048, 20480)}
         with tempfile.TemporaryDirectory() as d:
             res = lambda side: {"schema": "meshforge-bench-results/1", "node": "n", "threads": 4, "cases": [
                 dict({"name": n, "status": "ok", "median_ms": bt if side == "b" else mt},
@@ -122,9 +124,15 @@ class GeometricMean(unittest.TestCase):
         self.assertIn("3 case(s) have a quality verdict other than", text)
         self.assertIn("(9.00x, unknown board kind", text)
         self.assertIn("(9.00x, speed claim shown separately", text)
-        # memory: geometric mean of 4x and 1x; the caveat row bracketed.
-        self.assertIn("no board kind: **2.00x**", text)
+        # memory: geometric mean of 4x and 1x only; every other row bracketed.
+        mline = [l for l in text.splitlines() if l.startswith("Geometric-mean memory ratio")]
+        self.assertEqual(len(mline), 1)
+        self.assertIn("over 2 cases", mline[0])
+        self.assertIn("**2.00x**; 1 of 2 use less memory", mline[0])
         self.assertIn("(356.60x, coverage_caveat)", text)
+        self.assertIn("| (30.00x, quality differs) |", text)
+        self.assertIn("| (15.00x, not judged) |", text)
+        self.assertIn("| (10.00x, no_claim) |", text)
 
 
 class BoardFallback(unittest.TestCase):
@@ -184,14 +192,26 @@ class DenoisedCases(unittest.TestCase):
                                      {"name": "dn_op", "op_params": {"denoise": 2}},
                                      {"name": "dn_set", "board": "no_claim", "meshforge_params": {"denoise": 3}}]}, fh)
             meta = compare.load_case_meta([cp])
-        self.assertEqual(meta["dn"]["board"], "denoised_matched_psnr")
-        self.assertNotIn("board", meta["dn0"])
-        self.assertEqual(meta["dn_op"]["board"], "denoised_matched_psnr")
-        self.assertEqual(meta["dn_set"]["board"], "no_claim")
+        res = {n: {"status": "ok"} for n in ("dn", "dn0", "dn_op", "dn_set")}
+        compare.fill_board_kinds(res, meta)
+        self.assertEqual(res["dn"]["board"], "denoised_matched_psnr")
+        self.assertNotIn("board", res["dn0"])
+        self.assertEqual(res["dn_op"]["board"], "denoised_matched_psnr")
+        self.assertEqual(res["dn_set"]["board"], "no_claim")
         # Such a row stays out of the mean even with a claiming verdict.
-        mc = {"status": "ok"}
-        compare.fill_board_kinds({"dn": mc}, meta)
-        self.assertEqual(compare.speed_cell(300.0, 100.0, mc, q("within tolerance", agree=35.0), True)[1], "board")
+        self.assertEqual(compare.speed_cell(300.0, 100.0, res["dn"], q("within tolerance", agree=35.0), True)[1], "board")
+
+    def test_a_results_own_denoise_field_decides(self):
+        meta = {"dn": {"denoise": 3}, "plain": {"denoise": 0}, "nometa": {}}
+        res = {"dn": {"status": "ok", "denoise": 0},       # result says not denoised: plain row
+               "plain": {"status": "ok", "denoise": 2},    # result says denoised: bracketed
+               "nometa": {"status": "ok", "denoise": 1},   # not in any cases file
+               "explicit": {"status": "ok", "denoise": 3, "board": "denoised_no_claim"}}
+        compare.fill_board_kinds(res, meta)
+        self.assertNotIn("board", res["dn"])
+        self.assertEqual(res["plain"]["board"], "denoised_matched_psnr")
+        self.assertEqual(res["nometa"]["board"], "denoised_matched_psnr")
+        self.assertEqual(res["explicit"]["board"], "denoised_no_claim")
 
 
 class RepeatedEdits(unittest.TestCase):

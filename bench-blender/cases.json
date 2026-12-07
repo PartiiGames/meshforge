@@ -713,7 +713,7 @@
       },
       "max_repeat": 3,
       "quality": {
-        "reference_case": "bake_lightmap_room_1k_ref",
+        "reference_case": "bake_lightmap_room_1k_ref16k",
         "tol_psnr_db": 0.0,
         "note": "channel 0 of the RGB lightmap (grey scene, white lights); PSNR with peak 1 on irradiance / pi"
       },
@@ -767,9 +767,9 @@
       "max_repeat": 3,
       "meshforge_params": { "samples": 16, "denoise": 3 },
       "quality": {
-        "reference_case": "bake_lightmap_room_1k_ref",
+        "reference_case": "bake_lightmap_room_1k_ref16k",
         "tol_psnr_db": 0.0,
-        "note": "channel 0 of the RGB lightmap (grey scene, white lights); PSNR with peak 1 on irradiance / pi. compare.py claims matched PSNR only when the run's two converged references agree by 30 dB or more; after the sampler fix they agree 28.5 dB (ours 29.7 dB seed-to-seed, Blender 27.9 dB), so the row stays no claim"
+        "note": "channel 0 of the RGB lightmap (grey scene, white lights); PSNR with peak 1 on irradiance / pi. compare.py claims matched PSNR only when the run's two converged references agree by 30 dB or more; the 16384-path references agree 33.98 dB (README Lightmaps)"
       },
       "expect": {
         "verts": 1570,

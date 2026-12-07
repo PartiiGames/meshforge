@@ -1570,7 +1570,7 @@ fn checked_for(op: &str) -> &'static str {
         "bake_curvature" => "Pearson correlation of each side's map with the torus's analytic mean curvature inside the UV coverage",
         "bake_thickness" => "Pearson correlation of ours with Blender's AO-inside map (different measures; reported)",
         "bake_normal" => "angle between ours and Blender's normals inside the UV coverage (mean, p95, max); object space: both vs the analytic terrain normal",
-        "bake_lightmap" => "PSNR/SSIM of channel 0 inside the UV coverage: ours vs Blender, and both vs a converged 4096-path reference",
+        "bake_lightmap" => "PSNR/SSIM of channel 0 inside the UV coverage: ours vs Blender, and both vs a converged 16384-path reference",
         "bake_ao" => "PSNR/SSIM inside the UV coverage (margin excluded): ours vs Blender, and both vs a converged high-sample reference",
         "boolean" => "Hausdorff, normals, closed/manifold, volume",
         "revolve" | "loft" | "sweep_pipe" | "helix_tube" | "text" | "array" | "stl_import" => {
@@ -1601,6 +1601,20 @@ fn checked_for(op: &str) -> &'static str {
             "both .glb read back vs the input file: material factors, texture maps (UV set, transform, wrap), image bytes, geometry (Hausdorff), same input sha256"
         }
         _ => "Hausdorff, normals, closed/boundary, volume (closed)",
+    }
+}
+
+/// A bake reference `<rc>.f32` of one side: from this run's meshes, else from
+/// the cached references in `$MESHFORGE_BENCH_REFS/<side>/` (converged
+/// references are "reference" cases, built once with `--case`, not in a sweep).
+fn ref_file(side_dir: &Path, side: &str, rc: &str) -> PathBuf {
+    let here = side_dir.join(format!("{rc}.f32"));
+    if here.exists() {
+        return here;
+    }
+    match std::env::var_os("MESHFORGE_BENCH_REFS") {
+        Some(d) => Path::new(&d).join(side).join(format!("{rc}.f32")),
+        None => here,
     }
 }
 
@@ -2537,7 +2551,7 @@ fn main() -> ExitCode {
         .into_iter()
         .flatten()
         .filter(|c| c["status"].as_str() != Some("planned"))
-        .filter(|c| a.case.is_empty() || a.case.iter().any(|n| c["name"].as_str() == Some(n)))
+        .filter(|c| if a.case.is_empty() { c["status"].as_str() != Some("reference") } else { a.case.iter().any(|n| c["name"].as_str() == Some(n)) })
         .collect();
     let mut out = Vec::new();
     let mut failed = false;
@@ -2678,8 +2692,8 @@ fn bake_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value, String> {
         100.0 * (mean(&m.data) / mean(&b.data) - 1.0)
     );
     if let Some(rc) = case["quality"]["reference_case"].as_str() {
-        let rb = bdir.join(format!("{rc}.f32"));
-        let rm = mdir.join(format!("{rc}.f32"));
+        let rb = ref_file(&bdir, "blender", rc);
+        let rm = ref_file(&mdir, "meshforge", rc);
         if rb.exists() {
             let r = ch0(load_raw(&rb)?);
             let pb = pair(&b.data, &r.data);

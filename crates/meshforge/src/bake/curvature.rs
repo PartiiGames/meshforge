@@ -156,8 +156,8 @@ pub fn bake_vertex_curvature(
         let p99 = a.get(((a.len() as f64 * 0.99) as usize).min(a.len().saturating_sub(1))).copied().unwrap_or(0.0);
         if p99 > 0.0 {
             // A subnormal p99 overflows 0.5 / p99 to infinity: cap it at the
-            // largest finite scale (such tiny values then map near 0.5 in
-            // Signed mode and near 0 in Convexity / Cavity).
+            // largest finite scale (such tiny values then map somewhere
+            // between flat and full scale).
             (0.5 / p99).min(f32::MAX)
         } else {
             1.0

@@ -3139,7 +3139,8 @@ def main():
 
     with open(args.cases) as f:
         spec = json.load(f)
-    active = [c for c in spec["cases"] if c.get("status", "active") != "planned"]
+    # "reference" cases (converged references, hours of Cycles) run only when named with --case.
+    active = [c for c in spec["cases"] if c.get("status", "active") not in ("planned", "reference")]
 
     if args.list:
         for c in active:
