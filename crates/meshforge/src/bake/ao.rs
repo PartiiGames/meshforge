@@ -35,8 +35,10 @@ pub struct AoOptions {
     pub margin: u32,
     /// Edge-aware denoise passes (default 0: off). Each pass doubles the
     /// filter's reach (up to [`MAX_DENOISE_PASSES`]); creases, contact
-    /// edges and UV islands are kept apart. Deterministic. Lets fewer
-    /// samples reach the quality of more.
+    /// edges and UV islands are kept apart. Deterministic. Brings a
+    /// low-sample bake closer to a converged one; not exactly
+    /// energy-preserving (the mean shifts slightly: +0.3% at 8 samples on
+    /// the bench terrain).
     pub denoise: u32,
 }
 
@@ -169,7 +171,7 @@ pub fn bake_ao(
         let g = |k: usize| -> Vec<[f32; 3]> { data.chunks_exact(7).map(|c| [c[k], c[k + 1], c[k + 2]]).collect() };
         let (gp, gn) = (g(1), g(4));
         data = data.chunks_exact(7).map(|c| c[0]).collect();
-        super::denoise::denoise(&mut data, 1, &mask, w, h, &gp, &gn, opts.denoise, 1.0);
+        super::denoise::denoise(&mut data, 1, &mask, w, h, &gp, &gn, opts.denoise);
     }
     dilate(&mut data, &mut mask, w, h, 1, opts.margin);
     Ok(BakeImage {

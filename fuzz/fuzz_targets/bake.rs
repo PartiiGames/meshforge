@@ -10,7 +10,7 @@ mod common;
 use common::Bytes;
 use libfuzzer_sys::fuzz_target;
 use meshforge::bake::{
-    bake_ao, bake_lightmaps, bake_normal, bake_thickness, bake_vertex_curvature, AoOptions, BakeSurface,
+    bake_ao, bake_lightmaps, bake_lightmaps_each, bake_normal, bake_thickness, bake_vertex_curvature, AoOptions, BakeSurface,
     CurvatureMode, Light, LightmapBakeOptions, LightmapObject, NormalOptions, NormalSpace, ThicknessOptions,
     MASK_EMPTY,
 };
@@ -96,6 +96,14 @@ fuzz_target!(|data: &[u8]| {
         let img = r[0].as_ref().expect("baked");
         assert!(r[1].is_none());
         assert!(img.data.iter().all(|v| v.is_finite() && *v >= 0.0), "lightmap value not finite / negative");
+        // One at a time gives the same image.
+        let mut each = Vec::new();
+        bake_lightmaps_each(&[lobj(&s, true), lobj(&high, false)], &lights, &lopts, |i, im| {
+            each.push((i, im));
+            true
+        })
+        .expect("same inputs bake");
+        assert!(each.len() == 1 && each[0].0 == 0 && &each[0].1 == img, "bake_lightmaps_each differs");
     }
     let Ok(img) = bake_ao(&s, &[], &opts) else {
         return;

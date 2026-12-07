@@ -668,7 +668,8 @@ impl Session {
 
     pub(super) fn bake_lightmap(&mut self, a: BakeLightmapArgs) -> Result<CommandResult, CommandError> {
         use crate::attr::{AttrDomain, MATERIAL};
-        use crate::bake::{bake_lightmaps, BakeError, BakeSurface, Light, LightmapBakeOptions, LightmapObject, MAX_BAKE_SAMPLES, MAX_BAKE_SIZE};
+        use super::texture_cmd::{MAX_IMAGES, MAX_IMAGE_BYTES, MAX_TOTAL_IMAGE_BYTES};
+        use crate::bake::{bake_lightmaps_each, BakeError, BakeSurface, Light, LightmapBakeOptions, LightmapObject, MAX_BAKE_SAMPLES, MAX_BAKE_SIZE, MAX_LIGHTS};
         let size = a.size.unwrap_or(512);
         if !(1..=MAX_BAKE_SIZE).contains(&size) {
             return Err(CommandError::invalid_with("size", format!("must be in 1..={MAX_BAKE_SIZE}, got {size}"), format!("1..={MAX_BAKE_SIZE}"), "256 to 1024 suits most objects"));
@@ -700,6 +701,9 @@ impl Session {
         let depth = a.bit_depth.unwrap_or(16);
         if depth != 8 && depth != 16 {
             return Err(CommandError::invalid_with("bit_depth", format!("must be 8 or 16, got {depth}"), "8 or 16", ""));
+        }
+        if a.lights.len() > MAX_LIGHTS {
+            return Err(CommandError::invalid_with("lights", format!("at most {MAX_LIGHTS} lights, got {}", a.lights.len()), format!("<= {MAX_LIGHTS} lights"), "merge nearby lights, or light the scene with emissive materials"));
         }
         let mut lights = Vec::with_capacity(a.lights.len());
         for (i, l) in a.lights.iter().enumerate() {
@@ -737,8 +741,38 @@ impl Session {
         if self.objects.is_empty() {
             return Err(CommandError::invalid("objects", "the session has no objects"));
         }
+        // Every check that needs no mesh runs before any mesh is built.
+        check_png_size("size", size, size, 3, depth)?;
+        // Per sample: bounces + 1 path vertices, each with one shadow ray
+        // per light plus the ray that continues the path.
+        let rays = (size as u64 * size as u64)
+            .saturating_mul(samples as u64)
+            .saturating_mul(bounces as u64 + 1)
+            .saturating_mul(1 + lights.len() as u64)
+            .saturating_mul(targets.len() as u64);
+        if rays > MAX_BAKE_RAYS {
+            return Err(CommandError::invalid_with(
+                "samples",
+                format!("size² x samples x (bounces + 1) x (lights + 1) x objects = {rays}, above the limit {MAX_BAKE_RAYS}"),
+                format!("<= {MAX_BAKE_RAYS}"),
+                "lower samples, bounces or size, use fewer lights, or bake fewer objects per call",
+            ));
+        }
+        let new_images = targets
+            .iter()
+            .filter(|&&i| self.image_index(&format!("{}_lightmap", self.objects[i].name)).is_none())
+            .count();
+        if self.images.len() + new_images > MAX_IMAGES {
+            return Err(CommandError::invalid_with(
+                "objects",
+                format!("{} new lightmaps would take the session past {MAX_IMAGES} images ({} loaded)", new_images, self.images.len()),
+                format!("at most {MAX_IMAGES} images in all"),
+                "bake fewer objects per call, or replace earlier lightmaps by baking the same objects",
+            ));
+        }
         let apply = a.apply_modifiers.unwrap_or(true);
         let layer = crate::attr::uv_name(uv as usize);
+        let mut warnings = Vec::new();
         // Every object takes part in the lighting; listed ones get a lightmap.
         struct Built {
             surface: BakeSurface,
@@ -771,7 +805,12 @@ impl Session {
             };
             let (surface, _, tri_face) = match res {
                 Ok(r) => r,
-                Err(BakeError::Empty) => continue,
+                Err(BakeError::Empty) => {
+                    if bake {
+                        warnings.push(format!("bake_lightmap: '{}' has no triangles to bake; no lightmap for it", self.objects[i].name));
+                    }
+                    continue;
+                }
                 Err(e) => return Err(CommandError::invalid("objects", e.to_string())),
             };
             let mats = mesh.attr(AttrDomain::Face, MATERIAL).and_then(|a| a.as_i32());
@@ -787,27 +826,25 @@ impl Session {
                 .collect();
             built.push((i, Built { surface, albedo, emission, bake }));
         }
-        check_png_size("size", size, size, 3, depth)?;
-        let rays = size as u64 * size as u64 * samples as u64 * (bounces.max(1) as u64) * targets.len() as u64;
-        if rays > MAX_BAKE_RAYS {
-            return Err(CommandError::invalid_with("samples", format!("size² x samples x bounces x objects = {rays}, above the limit {MAX_BAKE_RAYS}"), format!("<= {MAX_BAKE_RAYS}"), "lower samples, bounces or size, or bake fewer objects per call"));
-        }
         let objs: Vec<LightmapObject> = built
             .iter()
             .map(|(_, b)| LightmapObject { surface: &b.surface, albedo: b.albedo.clone(), emission: b.emission.clone(), bake: b.bake, width: size, height: size })
             .collect();
-        let imgs = bake_lightmaps(&objs, &lights, &LightmapBakeOptions { samples, bounces, seed: a.seed.unwrap_or(0), margin, denoise }).map_err(|e| match e {
-            BakeError::Invalid(k, r) => CommandError::invalid(k, r),
-            e => CommandError::invalid("objects", e.to_string()),
-        })?;
-        let scene_triangles = built.iter().map(|(_, b)| b.surface.tris.len()).sum();
-        drop(objs);
-        let mut warnings = Vec::new();
-        let (mut names, mut baked_objects, mut max_value) = (Vec::new(), Vec::new(), 0.0f32);
-        let mut info = None;
-        for ((i, _), img) in built.iter().zip(imgs) {
-            let Some(mut img) = img else { continue };
-            let oname = self.objects[*i].name.clone();
+        // Bake, scale and encode one object at a time (one float image
+        // alive), keeping the PNGs; store them only once every one fits, so
+        // a refusal leaves the session's images as they were.
+        let replaced: usize = built
+            .iter()
+            .filter(|(_, b)| b.bake)
+            .filter_map(|(i, _)| self.image_index(&format!("{}_lightmap", self.objects[*i].name)))
+            .map(|k| self.images[k].bytes())
+            .sum();
+        let mut total = self.total_image_bytes() - replaced;
+        let mut pngs: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut max_value = 0.0f32;
+        let mut refused: Option<CommandError> = None;
+        let res = bake_lightmaps_each(&objs, &lights, &LightmapBakeOptions { samples, bounces, seed: a.seed.unwrap_or(0), margin, denoise }, |k, mut img| {
+            let oname = self.objects[built[k].0].name.clone();
             for (v, m) in img.data.chunks(3).zip(&img.mask) {
                 if *m == crate::bake::MASK_BAKED {
                     max_value = v.iter().fold(max_value, |a, &b| a.max(b));
@@ -819,8 +856,45 @@ impl Session {
             if img.baked_texels() == 0 {
                 warnings.push(format!("bake_lightmap: '{oname}' covers no texel centre in {layer}; its lightmap is empty"));
             }
+            let png = match png_of(&img, depth) {
+                Ok(p) => p,
+                Err(e) => {
+                    refused = Some(e);
+                    return false;
+                }
+            };
+            drop(img);
+            total += png.len();
+            if png.len() > MAX_IMAGE_BYTES {
+                refused = Some(CommandError::invalid_with("size", format!("the PNG of '{oname}' would be {} MB", png.len() >> 20), format!("an image of at most {} MB", MAX_IMAGE_BYTES >> 20), "bake a smaller size, or bit_depth 8"));
+                return false;
+            }
+            if total > MAX_TOTAL_IMAGE_BYTES {
+                refused = Some(CommandError::invalid_with(
+                    "objects",
+                    format!("the lightmaps would take the session's images past {} MB", MAX_TOTAL_IMAGE_BYTES >> 20),
+                    format!("at most {} MB of images in all", MAX_TOTAL_IMAGE_BYTES >> 20),
+                    "bake fewer objects or a smaller size per call, or bit_depth 8",
+                ));
+                return false;
+            }
+            pngs.push((oname, png));
+            true
+        });
+        res.map_err(|e| match e {
+            BakeError::Invalid(k, r) => CommandError::invalid(k, r),
+            e => CommandError::invalid("objects", e.to_string()),
+        })?;
+        if let Some(e) = refused {
+            return Err(e);
+        }
+        let scene_triangles = built.iter().map(|(_, b)| b.surface.tris.len()).sum();
+        drop(objs);
+        let (mut names, mut baked_objects) = (Vec::new(), Vec::new());
+        let mut info = None;
+        for (oname, png) in pngs {
             let name = format!("{oname}_lightmap");
-            let (ii, w) = self.store_generated_image(&name, png_of(&img, depth)?, size, size)?;
+            let (ii, w) = self.store_generated_image(&name, png, size, size)?;
             warnings.extend(w);
             info = Some(ii);
             names.push(name);

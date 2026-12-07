@@ -1471,7 +1471,7 @@ declare module "meshforge" {
     samples?: number;
     /** Occlusion distance in scene units: farther hits do not darken. Default 1. */
     distance?: number;
-    /** Edge-aware denoise passes (0 = off): smooths sampling noise but keeps creases, contact edges and UV islands apart; deterministic. 2-4 let fewer samples look like more. Default 0. Range >= 0, <= 8. */
+    /** Edge-aware denoise passes (0 = off): smooths sampling noise but keeps creases, contact edges and UV islands apart; deterministic. 2-4 bring a low-sample bake closer to a converged one; the mean shifts slightly (about +0.3% at 8 samples). Default 0. Range >= 0, <= 8. */
     denoise?: number;
     /** Sampling seed; the same seed gives the same image. Default 0. */
     seed?: number;
@@ -1593,7 +1593,7 @@ declare module "meshforge" {
     op: "bake_lightmap";
     /** Objects to bake. Default: all (each needs the UV set). */
     objects?: string[];
-    /** Suns {type:sun, direction, strength (W/m², default 1), color} and point lights {type:point, position, power (W, default 100), color}; Blender's units. */
+    /** Suns {type:sun, direction, strength (W/m², default 1), color} and point lights {type:point, position, power (W, default 100), color}; Blender's units. At most 64. */
     lights?: Array<{ type: "sun"; direction: Vec3; strength?: number; color?: Vec3 } | { type: "point"; position: Vec3; power?: number; color?: Vec3 }>;
     /** Lightmap size per object, texels (square). Default 512. Range >= 1, <= 16384. */
     size?: number;
@@ -1601,7 +1601,7 @@ declare module "meshforge" {
     samples?: number;
     /** Diffuse bounces; 0 = direct light only. Default 3. Range >= 0, <= 16. */
     bounces?: number;
-    /** Edge-aware denoise passes (0 = off): smooths sampling noise but keeps creases and UV islands apart; deterministic. Default 0. Range >= 0, <= 8. */
+    /** Edge-aware denoise passes (0 = off): smooths sampling noise but keeps creases and UV islands apart; deterministic. Loses some brightness where it rejects outliers (mean about -1.2% at 16 samples, more at fewer). Default 0. Range >= 0, <= 8. */
     denoise?: number;
     /** Sampling seed; the same seed gives the same images. Default 0. */
     seed?: number;

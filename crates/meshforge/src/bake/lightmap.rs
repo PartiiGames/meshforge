@@ -169,13 +169,64 @@ impl Scene<'_> {
     }
 }
 
+/// Most lights one lightmap bake takes: every path vertex traces one
+/// shadow ray per light.
+pub const MAX_LIGHTS: usize = 64;
+
+/// Bytes per texel a finished lightmap keeps while [`bake_lightmaps`]
+/// holds every image until the end: 3 floats and the mask.
+pub const BYTES_PER_TEXEL_LIGHTMAP_KEPT: u64 = 13;
+
 /// Bakes lightmaps for every object with `bake` set (in order; `None`
 /// for the others). Images have 3 channels (linear irradiance / π).
+///
+/// Every image is kept until the end, so their sum is checked against
+/// [`super::MAX_BAKE_MEMORY`]; [`bake_lightmaps_each`] hands each image
+/// over as soon as it is done and holds only one at a time.
 pub fn bake_lightmaps(
     objects: &[LightmapObject],
     lights: &[Light],
     opts: &LightmapBakeOptions,
 ) -> Result<Vec<Option<BakeImage>>, BakeError> {
+    validate(objects, lights, opts)?;
+    let den = if opts.denoise > 0 { super::BYTES_PER_TEXEL_DENOISE } else { 0 };
+    let baked = || objects.iter().filter(|o| o.bake);
+    let kept: u64 = baked().map(|o| super::bake_memory_bytes(o.width, o.height, BYTES_PER_TEXEL_LIGHTMAP_KEPT)).sum();
+    let peak = baked().map(|o| super::bake_memory_bytes(o.width, o.height, BYTES_PER_TEXEL_LIGHTMAP + den)).max().unwrap_or(0);
+    if kept + peak > super::MAX_BAKE_MEMORY {
+        return Err(BakeError::Invalid(
+            "size",
+            format!(
+                "these lightmaps need about {} MB of memory together, above the {} MB limit; bake fewer or smaller maps per call",
+                (kept + peak) >> 20,
+                super::MAX_BAKE_MEMORY >> 20
+            ),
+        ));
+    }
+    let mut out: Vec<Option<BakeImage>> = (0..objects.len()).map(|_| None).collect();
+    run(objects, lights, opts, |i, img| {
+        out[i] = Some(img);
+        true
+    })?;
+    Ok(out)
+}
+
+/// Like [`bake_lightmaps`], but bakes one object at a time and hands each
+/// finished image to `each` (object index, image) before starting the
+/// next, so only one image's working memory is held. `each` returns false
+/// to stop: the remaining objects are not baked. The scene is checked and
+/// its BVH built once, before the first object.
+pub fn bake_lightmaps_each(
+    objects: &[LightmapObject],
+    lights: &[Light],
+    opts: &LightmapBakeOptions,
+    each: impl FnMut(usize, BakeImage) -> bool,
+) -> Result<(), BakeError> {
+    validate(objects, lights, opts)?;
+    run(objects, lights, opts, each)
+}
+
+fn validate(objects: &[LightmapObject], lights: &[Light], opts: &LightmapBakeOptions) -> Result<(), BakeError> {
     if !(1..=MAX_BAKE_SAMPLES).contains(&opts.samples) {
         return Err(BakeError::Invalid("samples", format!("must be in 1..={MAX_BAKE_SAMPLES}, got {}", opts.samples)));
     }
@@ -187,6 +238,9 @@ pub fn bake_lightmaps(
     }
     if opts.denoise > super::MAX_DENOISE_PASSES {
         return Err(BakeError::Invalid("denoise", format!("must be in 0..={}, got {}", super::MAX_DENOISE_PASSES, opts.denoise)));
+    }
+    if lights.len() > MAX_LIGHTS {
+        return Err(BakeError::Invalid("lights", format!("at most {MAX_LIGHTS} lights, got {}", lights.len())));
     }
     let den = opts.denoise > 0;
     let finite3 = |v: &[f32; 3]| v.iter().all(|x| x.is_finite() && *x >= 0.0);
@@ -201,10 +255,7 @@ pub fn bake_lightmaps(
             return Err(BakeError::Invalid("lights", "light directions must be non-zero and values finite and >= 0".into()));
         }
     }
-    let mut pos = Vec::new();
-    let mut tris = Vec::new();
-    let mut owner = Vec::new();
-    for (oi, o) in objects.iter().enumerate() {
+    for o in objects {
         o.surface.validate(o.bake)?;
         if o.albedo.len() != o.surface.tris.len() || o.emission.len() != o.surface.tris.len() {
             return Err(BakeError::Invalid("albedo", "need one albedo and emission per triangle".into()));
@@ -216,6 +267,17 @@ pub fn bake_lightmaps(
             check_size(o.width, o.height)?;
             check_memory(o.width, o.height, BYTES_PER_TEXEL_LIGHTMAP + if den { super::BYTES_PER_TEXEL_DENOISE } else { 0 })?;
         }
+    }
+    Ok(())
+}
+
+/// Bakes after [`validate`]: one object at a time, each image handed to `each`.
+fn run(objects: &[LightmapObject], lights: &[Light], opts: &LightmapBakeOptions, mut each: impl FnMut(usize, BakeImage) -> bool) -> Result<(), BakeError> {
+    let den = opts.denoise > 0;
+    let mut pos = Vec::new();
+    let mut tris = Vec::new();
+    let mut owner = Vec::new();
+    for (oi, o) in objects.iter().enumerate() {
         let off = pos.len() as u32;
         pos.extend_from_slice(&o.surface.positions);
         for (ti, t) in o.surface.tris.iter().enumerate() {
@@ -231,10 +293,8 @@ pub fn bake_lightmaps(
     let scene = Scene { bvh: Bvh::new(&pos, &tris), owner, objects, lights, eps: (diag * 2e-5).max(1e-6) };
     drop((pos, tris));
     let inv_pi = core::f32::consts::FRAC_1_PI;
-    let mut out = Vec::with_capacity(objects.len());
     for (oi, o) in objects.iter().enumerate() {
         if !o.bake {
-            out.push(None);
             continue;
         }
         // With denoise on, texels also keep the centre's position and
@@ -310,12 +370,14 @@ pub fn bake_lightmaps(
             let g = |k: usize| -> Vec<[f32; 3]> { data.chunks_exact(9).map(|c| [c[k], c[k + 1], c[k + 2]]).collect() };
             let (gp, gn) = (g(3), g(6));
             data = data.chunks_exact(9).flat_map(|c| [c[0], c[1], c[2]]).collect();
-            super::denoise::denoise(&mut data, 3, &mask, o.width, o.height, &gp, &gn, opts.denoise, 1.0);
+            super::denoise::denoise(&mut data, 3, &mask, o.width, o.height, &gp, &gn, opts.denoise);
         }
         dilate(&mut data, &mut mask, o.width, o.height, 3, opts.margin);
-        out.push(Some(BakeImage { width: o.width, height: o.height, channels: 3, data, mask }));
+        if !each(oi, BakeImage { width: o.width, height: o.height, channels: 3, data, mask }) {
+            break;
+        }
     }
-    Ok(out)
+    Ok(())
 }
 
 #[cfg(test)]

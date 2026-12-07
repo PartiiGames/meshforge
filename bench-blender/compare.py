@@ -25,7 +25,15 @@ A case marked `"board": "denoised_matched_psnr"` runs ours with its
 `meshforge_params` (fewer samples plus the opt-in denoise) against Blender's
 default bake: its speed is printed in brackets with that label, beside the
 raw default row, and is likewise left out of the geometric mean and the tally;
-its quality columns show both PSNRs against the converged reference.
+its quality columns show both PSNRs against the converged reference, and
+the label carries the denoise's mean bias (ours' mean over Blender's, from
+the quality metrics). When the two sides' converged references agree by less
+than REFS_AGREE_MIN_DB, or the case is marked
+`"board": "denoised_no_claim"` (bake_lightmap_room_1k_denoised: the
+lightmap references disagree), the row says "no claim" instead.
+A case whose quality verdict is "differs" (or "worse than Blender") is not a
+claim either: its speed is bracketed with "quality differs" and left out of
+the geometric mean and the tally.
 A case marked `"board": "reference"` is a weaker setting of another row's
 Blender side, kept for comparison only (hair_cards_bake_50k and
 hair_cards_bake_50k_ss4: Blender bakes every card sharing an atlas cell in
@@ -45,6 +53,25 @@ import os
 import sys
 
 COUNT_KEYS = ("verts", "edges", "faces")
+# Below this PSNR between our and Blender's converged references, a
+# PSNR-matched claim against Blender's reference is not meaningful.
+REFS_AGREE_MIN_DB = 30.0
+
+
+def denoise_note(qc):
+    """'mean bias +0.3%' (ours vs Blender) and the references' agreement in dB, from bake quality metrics."""
+    mt = ((qc or {}).get("metrics") or {})
+    mean = mt.get("mean") or {}
+    mm, mb = mean.get("meshforge"), mean.get("blender")
+    bias = "mean bias %+.1f%%" % (100.0 * (mm / mb - 1.0)) if mm is not None and mb else "mean bias –"
+    agree = (((mt.get("vs_meshforge_reference") or {}).get("references_agree")) or {}).get("psnr_db")
+    return bias, agree
+
+
+def claim_blocked(qc):
+    """True when the quality verdict says ours is worse or different."""
+    v = str((qc or {}).get("verdict", ""))
+    return v.startswith("differs") or v.startswith("worse")
 
 
 def load(path):
@@ -196,6 +223,7 @@ def main(argv=None):
     speedups = []
     mismatches = 0
     withheld = []
+    quality_blocked = []
     extra_rows = []
     for n in names:
         bc, mc = bcases.get(n), mcases.get(n)
@@ -218,10 +246,19 @@ def main(argv=None):
             sp = "withheld"
         elif bt and mt and mc.get("board") == "no_blender_equivalent":
             sp = "(%.2fx, no Blender equivalent)" % (bt / mt)
-        elif bt and mt and mc.get("board") == "denoised_matched_psnr":
-            sp = "(%.2fx, denoised, matched PSNR vs Blender's converged reference)" % (bt / mt)
+        elif bt and mt and mc.get("board") in ("denoised_matched_psnr", "denoised_no_claim"):
+            bias, agree = denoise_note(qc)
+            if mc.get("board") == "denoised_no_claim":
+                sp = "(%.2fx, denoised, no claim: the converged references disagree; %s)" % (bt / mt, bias)
+            elif agree is not None and agree < REFS_AGREE_MIN_DB:
+                sp = "(%.2fx, denoised, no claim: references agree only %.1f dB; %s)" % (bt / mt, agree, bias)
+            else:
+                sp = "(%.2fx, denoised, matched PSNR vs Blender's converged reference; %s)" % (bt / mt, bias)
         elif bt and mt and mc.get("board") == "reference":
             sp = "(%.2fx, reference row)" % (bt / mt)
+        elif bt and mt and claim_blocked(qc):
+            quality_blocked.append(n)
+            sp = "(%.2fx, quality differs)" % (bt / mt)
         elif bt and mt:
             s = bt / mt
             if cm is False:
@@ -261,6 +298,9 @@ def main(argv=None):
               "re-normalising one mesh after each edit); they are not counted above.")
     if mismatches:
         print("%d case(s) have different output counts; their speed-up is shown in brackets and left out of the mean." % mismatches)
+    if quality_blocked:
+        print("Quality differs from Blender's for %d case(s), so their speed is bracketed and left out of the mean: %s." % (
+            len(quality_blocked), ", ".join(quality_blocked)))
     if withheld:
         print("No quality result for %d case(s), so their speed is withheld and left out of the mean: %s." % (
             len(withheld), ", ".join(withheld)))

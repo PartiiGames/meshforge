@@ -221,14 +221,14 @@ impl Bvh {
     /// triangles `first..first + count` in leaf order, an interior node has
     /// children `first` and `first + 1`. Node 0 is the root. For wide
     /// trees built from this one (`bake::bvh4`).
-    #[allow(dead_code)]
+    #[cfg_attr(not(feature = "bake"), allow(dead_code))]
     pub(crate) fn node(&self, i: usize) -> ([f32; 3], [f32; 3], u32, u32) {
         let n = &self.nodes[i];
         (n.min, n.max, n.first, n.count)
     }
 
     /// Triangle vertices in leaf order, and each one's input index.
-    #[allow(dead_code)]
+    #[cfg_attr(not(feature = "bake"), allow(dead_code))]
     pub(crate) fn leaf_triangles(&self) -> (&[[Point3; 3]], &[u32]) {
         (&self.verts, &self.tri_id)
     }

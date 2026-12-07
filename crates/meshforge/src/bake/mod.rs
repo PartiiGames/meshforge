@@ -40,7 +40,7 @@ pub(crate) mod raster;
 pub(crate) mod sample;
 
 pub use ao::{bake_ao, AoOptions, MAX_DENOISE_PASSES};
-pub use lightmap::{bake_lightmaps, Light, LightmapBakeOptions, LightmapObject};
+pub use lightmap::{bake_lightmaps, bake_lightmaps_each, Light, LightmapBakeOptions, LightmapObject, BYTES_PER_TEXEL_LIGHTMAP_KEPT, MAX_LIGHTS};
 pub use curvature::{bake_thickness, bake_vertex_curvature, vertex_mean_curvature, CurvatureMode, ThicknessOptions};
 pub use normal::{bake_normal, NormalBake, NormalOptions, NormalSpace};
 pub use dilate::{dilate, MASK_BAKED, MASK_EMPTY, MASK_MARGIN};

@@ -45,6 +45,45 @@ pub struct Bvh4 {
     packets: Vec<Packet>,
 }
 
+/// Traversal stack: a fixed array, spilling to the heap past its size, so
+/// a deep tree (degenerate input) never drops a node.
+struct Stack<T: Copy, const N: usize> {
+    buf: [T; N],
+    sp: usize,
+    spill: Vec<T>,
+}
+
+impl<T: Copy, const N: usize> Stack<T, N> {
+    #[inline]
+    fn new(fill: T) -> Self {
+        Stack { buf: [fill; N], sp: 0, spill: Vec::new() }
+    }
+
+    #[inline]
+    fn push(&mut self, v: T) {
+        if self.sp < N {
+            self.buf[self.sp] = v;
+            self.sp += 1;
+        } else {
+            self.spill.push(v);
+        }
+    }
+
+    /// Last pushed first: the spill (filled only once the array is full)
+    /// empties before the array.
+    #[inline]
+    fn pop(&mut self) -> Option<T> {
+        if let Some(v) = self.spill.pop() {
+            return Some(v);
+        }
+        if self.sp == 0 {
+            return None;
+        }
+        self.sp -= 1;
+        Some(self.buf[self.sp])
+    }
+}
+
 #[inline]
 fn half_area(min: [f32; 3], max: [f32; 3]) -> f32 {
     let d = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
@@ -433,11 +472,10 @@ impl Bvh4 {
             return false;
         }
         let inv = d.map(safe_inv);
-        let mut stack = [0u32; 128];
-        let mut sp = 1usize;
-        while sp > 0 {
-            sp -= 1;
-            let n = &self.nodes[stack[sp] as usize];
+        let mut stack = Stack::<u32, 128>::new(0);
+        stack.push(0);
+        while let Some(ni) = stack.pop() {
+            let n = &self.nodes[ni as usize];
             let hit = Self::boxes(n, o, inv, t_min, t_max);
             // Leaves first; interior children pushed far to near, so the
             // nearest (where occluders are likeliest) is visited next.
@@ -460,10 +498,7 @@ impl Bvh4 {
             }
             sort_far_first(&mut order[..m]);
             for &(_, c) in &order[..m] {
-                if sp < stack.len() {
-                    stack[sp] = c;
-                    sp += 1;
-                }
+                stack.push(c);
             }
         }
         false
@@ -477,12 +512,9 @@ impl Bvh4 {
         let inv = d.map(safe_inv);
         let mut best: Option<RayHit> = None;
         let mut t_far = t_max;
-        let mut stack = [(0u32, 0.0f32); 128];
-        let mut sp = 1usize;
-        stack[0] = (0, t_min);
-        while sp > 0 {
-            sp -= 1;
-            let (ni, tn) = stack[sp];
+        let mut stack = Stack::<(u32, f32), 128>::new((0, 0.0));
+        stack.push((0, t_min));
+        while let Some((ni, tn)) = stack.pop() {
             if tn >= t_far {
                 continue;
             }
@@ -512,9 +544,8 @@ impl Bvh4 {
             }
             sort_far_first(&mut order[..m]);
             for &(t, c) in &order[..m] {
-                if t < t_far && sp < stack.len() {
-                    stack[sp] = (c, t);
-                    sp += 1;
+                if t < t_far {
+                    stack.push((c, t));
                 }
             }
         }
@@ -527,78 +558,7 @@ mod tests {
     use super::*;
 
     /// Deterministic pseudo-random values in [-1, 1).
-    /// Build time of a 2M-triangle heightfield (the normal bake's source).
-    #[test]
-    #[ignore]
-    fn build_2m() {
-        let n = 1024u32;
-        let w = n + 1;
-        let mut pos = Vec::new();
-        for j in 0..=n {
-            for i in 0..=n {
-                let (x, y) = (i as f32 / n as f32 * 2.0 - 1.0, j as f32 / n as f32 * 2.0 - 1.0);
-                pos.push([x, y, 0.3 * (3.0 * x).sin() * (2.5 * y).cos() + 0.02 * (40.0 * x).sin() * (37.0 * y).sin()]);
-            }
-        }
-        let mut tris = Vec::new();
-        for j in 0..n {
-            for i in 0..n {
-                let v = j * w + i;
-                tris.push([v, v + 1, v + 1 + w]);
-                tris.push([v, v + 1 + w, v + w]);
-            }
-        }
-        let build = || {
-            for _ in 0..2 {
-                let t0 = std::time::Instant::now();
-                let b = Bvh::new(&pos, &tris);
-                let tb = t0.elapsed();
-                let t0 = std::time::Instant::now();
-                let b4 = Bvh4::from_binary(&b);
-                let tc = t0.elapsed();
-                let t0 = std::time::Instant::now();
-                let bl = Bvh4::new_linear(&pos, &tris);
-                let tl = t0.elapsed();
-                let t0 = std::time::Instant::now();
-                let mut hl = 0usize;
-                for i in 0..1_000_000u32 {
-                    let (x, y) = ((i % 1000) as f32 / 500.0 - 1.0, (i / 1000) as f32 / 500.0 - 1.0);
-                    hl += bl.intersect_closest([x, y, 0.5], [0.0, 0.0, -1.0], 0.0, 1.0).is_some() as usize;
-                }
-                eprintln!("linear build {:?} ({} nodes); 1M down rays {:?} ({hl} hits)", tl, bl.nodes.len(), t0.elapsed());
-                // Normal-bake-like rays: straight down from 0.05 above, 1M of them.
-                let t0 = std::time::Instant::now();
-                let mut h = 0usize;
-                for i in 0..1_000_000u32 {
-                    let (x, y) = ((i % 1000) as f32 / 500.0 - 1.0, (i / 1000) as f32 / 500.0 - 1.0);
-                    h += b4.intersect_closest([x, y, 0.5], [0.0, 0.0, -1.0], 0.0, 1.0).is_some() as usize;
-                }
-                eprintln!("2M build {:?} collapse {:?} ({} nodes); 1M down rays {:?} ({h} hits)", tb, tc, b4.nodes.len(), t0.elapsed());
-            }
-        };
-        #[cfg(feature = "rayon")]
-        rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap().install(build);
-        #[cfg(not(feature = "rayon"))]
-        build();
-        // AO-like rays over the field.
-        let b4 = Bvh4::new(&pos, &tris);
-        let b = Bvh::new(&pos, &tris);
-        let mut s = 3u64;
-        let rays: Vec<(Point3, Vec3)> = (0..400_000)
-            .map(|i| {
-                let p = pos[(i * 7919) % pos.len()];
-                let d = [rng(&mut s) * 0.7, rng(&mut s) * 0.7, rng(&mut s).abs() + 0.1];
-                ([p[0], p[1], p[2] + 1e-4], d)
-            })
-            .collect();
-        for (name, any) in [("bin", false), ("b4", true)] {
-            let t0 = std::time::Instant::now();
-            let h: usize = rays.iter().map(|&(o, d)| if any { b4.intersect_any(o, d, 0.0, 0.5) } else { b.intersect_any(o, d, 0.0, 0.5) } as usize).sum();
-            eprintln!("terrain AO {name}: {:.2} Mrays/s, hits {h}", rays.len() as f64 / t0.elapsed().as_secs_f64() / 1e6);
-        }
-    }
-
-    fn rng(seed: &mut u64) -> f32 {
+    pub(super) fn rng(seed: &mut u64) -> f32 {
         *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         ((*seed >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0
     }
@@ -662,6 +622,51 @@ mod tests {
         assert!(Bvh4::new_linear(&[], &[]).nodes.is_empty());
     }
 
+    /// Every bit of a tree, for exact comparisons.
+    fn bits(b: &Bvh4) -> Vec<u32> {
+        let mut v = Vec::new();
+        for n in &b.nodes {
+            v.extend(n.bmin.iter().chain(&n.bmax).flatten().map(|x| x.to_bits()));
+            v.extend(n.child);
+        }
+        for p in &b.packets {
+            v.extend(p.v0.iter().chain(&p.e1).chain(&p.e2).flatten().map(|x| x.to_bits()));
+            v.extend(p.id);
+        }
+        v
+    }
+
+    /// Above the parallel thresholds (linear build 16k, SAH split 32k and
+    /// scan 128k triangles), both builds give the same tree on 1 and 8 threads.
+    #[cfg(feature = "rayon")]
+    #[test]
+    fn parallel_builds_match_one_thread() {
+        let mut s = 5u64;
+        let (mut pos, mut tris) = (Vec::new(), Vec::new());
+        for i in 0..150_000u32 {
+            let c = [rng(&mut s) * 20.0, rng(&mut s) * 20.0, rng(&mut s) * 2.0];
+            for _ in 0..3 {
+                pos.push([c[0] + rng(&mut s) * 0.1, c[1] + rng(&mut s) * 0.1, c[2] + rng(&mut s) * 0.1]);
+            }
+            tris.push([3 * i, 3 * i + 1, 3 * i + 2]);
+        }
+        let run = || (bits(&Bvh4::new(&pos, &tris)), bits(&Bvh4::new_linear(&pos, &tris)));
+        let pool = |n| rayon::ThreadPoolBuilder::new().num_threads(n).build().unwrap();
+        let one = pool(1).install(run);
+        let many = pool(8).install(run);
+        assert!(one == many, "trees differ between 1 and 8 threads");
+    }
+
+    #[test]
+    fn deep_trees_spill_the_stack() {
+        let mut st = Stack::<u32, 2>::new(0);
+        for k in 0..5 {
+            st.push(k);
+        }
+        let out: Vec<u32> = std::iter::from_fn(|| st.pop()).collect();
+        assert_eq!(out, [4, 3, 2, 1, 0]);
+    }
+
     #[test]
     fn small_and_empty() {
         let b4 = Bvh4::new(&[], &[]);
@@ -677,6 +682,7 @@ mod tests {
 
 #[cfg(test)]
 mod perf {
+    use super::tests::rng;
     use super::*;
 
     /// `cargo test --profile loop -p meshforge --lib bvh4::perf -- --ignored --nocapture`
@@ -789,10 +795,5 @@ mod perf {
             let h: usize = rays.iter().map(|&(o, d)| if any { b4.intersect_any(o, d, 0.0, 0.5) } else { b.intersect_any(o, d, 0.0, 0.5) } as usize).sum();
             eprintln!("terrain AO {name}: {:.2} Mrays/s, hits {h}", rays.len() as f64 / t0.elapsed().as_secs_f64() / 1e6);
         }
-    }
-
-    fn rng(seed: &mut u64) -> f32 {
-        *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        ((*seed >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0
     }
 }

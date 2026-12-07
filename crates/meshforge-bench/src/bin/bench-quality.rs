@@ -2533,11 +2533,12 @@ fn bake_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value, String> {
     ];
     let mut verdict = "unjudged (no reference)".to_string();
     let mut summary = format!(
-        "ours vs Blender PSNR {:.2} dB, SSIM {:.4}; mean AO {:.4} / {:.4}",
+        "ours vs Blender PSNR {:.2} dB, SSIM {:.4}; mean {:.4} / {:.4} (ours {:+.1}%)",
         metrics["meshforge_vs_blender"]["psnr_db"].as_f64().unwrap_or(f64::NAN),
         metrics["meshforge_vs_blender"]["ssim"].as_f64().unwrap_or(f64::NAN),
         mean(&m.data),
-        mean(&b.data)
+        mean(&b.data),
+        100.0 * (mean(&m.data) / mean(&b.data) - 1.0)
     );
     if let Some(rc) = case["quality"]["reference_case"].as_str() {
         let rb = bdir.join(format!("{rc}.f32"));

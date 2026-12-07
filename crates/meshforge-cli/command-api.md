@@ -2174,8 +2174,11 @@ resolution, `bit_depth` 8 (default) or 16 the PNG depth. The same `seed`
 gives the same bytes on every machine and thread count. `denoise`
 (0..=8 passes, default 0 = off) runs an edge-aware filter over the
 result: it smooths sampling noise but keeps creases, contact edges and
-UV islands apart, so 2-4 passes let a low `samples` bake look like a
-high one; it is deterministic too. Like
+UV islands apart, so 2-4 passes bring a low `samples` bake much closer to
+a converged one (judged by PSNR against a converged reference, not
+identical); it is deterministic too. It is not exactly energy-preserving:
+on the bench terrain it raises the mean occlusion value by about 0.3% at
+8 samples. Like
 `load_image`, a bake is not an undo step and does not change the object.
 
 ```json
@@ -2286,7 +2289,11 @@ texels per side per object, `margin` (default 4). PNGs clip above 1:
 `exposure` scales before writing, and the result's `max_value` reports
 the brightest texel. The same `seed` gives the same images on every machine.
 `denoise` (0..=8 passes, default 0 = off) runs the same edge-aware filter
-as `bake_ao`'s over each lightmap.
+as `bake_ao`'s over each lightmap. It loses some energy where it rejects
+bright outliers (fireflies near lights): on the bench room the mean
+lightmap value drops by about 4.2%, 2.3%, 1.2% and 0.6% at 4, 8, 16 and 32
+samples, so use more samples (16 or more) where absolute brightness
+matters. `lights` takes at most 64 lights.
 
 ```json
 [{"op":"uv_lightmap","object":"box"},{"op":"bake_lightmap","objects":["box"],"lights":[{"type":"sun","direction":[0.3,0.5,-1],"strength":3},{"type":"point","position":[0,0,3],"power":200}],"size":64,"samples":8,"bounces":2}]

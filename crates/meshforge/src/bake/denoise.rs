@@ -32,8 +32,8 @@ const B3: [f32; 5] = [1.0 / 16.0, 1.0 / 4.0, 3.0 / 8.0, 1.0 / 4.0, 1.0 / 16.0];
 /// Filters `data` (`channels` floats per texel, `w` x `h`) in place where
 /// `mask` is [`super::MASK_BAKED`], guided by the surface position and
 /// normal of each texel. `passes` (1..=8) sets the reach (2^passes texels);
-/// `strength` scales the value tolerance (1 is the default; 0 leaves the
-/// map as it is).
+/// 0 leaves the map as it is. At most 4 channels (the value weight uses
+/// their mean).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn denoise(
     data: &mut [f32],
@@ -44,12 +44,12 @@ pub(crate) fn denoise(
     pos: &[Point3],
     nrm: &[Vec3],
     passes: u32,
-    strength: f32,
 ) {
     let (w, h) = (w as usize, h as usize);
     let n = w * h;
     debug_assert!(data.len() == n * channels && mask.len() == n && pos.len() == n && nrm.len() == n);
-    if passes == 0 || strength.is_nan() || strength <= 0.0 || n == 0 || channels == 0 {
+    debug_assert!(channels <= 4, "denoise filters at most 4 channels, got {channels}");
+    if passes == 0 || n == 0 || channels == 0 {
         return;
     }
     let baked = |i: usize| mask[i] == super::MASK_BAKED;
@@ -133,7 +133,7 @@ pub(crate) fn denoise(
     };
     #[cfg(not(feature = "rayon"))]
     let sigma: Vec<f32> = (0..n).map(sigma_of).collect();
-    let sigma_v = 4.0 * strength;
+    let sigma_v = 4.0f32;
     let mut src = data.to_vec();
     let filter_row = |src: &[f32], y: usize, step: usize, out: &mut [f32]| {
         for x in 0..w {
@@ -230,7 +230,7 @@ mod tests {
         let mask = vec![MASK_BAKED; w * h];
         let err = |d: &[f32]| d.iter().zip(&clean).map(|(a, b)| (a - b).powi(2)).sum::<f32>();
         let before = err(&d);
-        denoise(&mut d, 1, &mask, w as u32, h as u32, &pos, &nrm, 4, 1.0);
+        denoise(&mut d, 1, &mask, w as u32, h as u32, &pos, &nrm, 4);
         assert!(err(&d) < before * 0.25, "{} vs {}", err(&d), before);
         // The step stays sharp: the texels either side of it keep their side.
         for y in 0..h {
@@ -249,7 +249,7 @@ mod tests {
         for v0 in [1.0f32, 0.1, 0.7, 1e-3] {
             let mut d: Vec<f32> = (0..w * h).map(|i| if noise(i) > 0.3 { v0 * 0.999 } else { v0 }).collect();
             let mask = vec![MASK_BAKED; w * h];
-            denoise(&mut d, 1, &mask, w as u32, h as u32, &pos, &nrm, 5, 2.0);
+            denoise(&mut d, 1, &mask, w as u32, h as u32, &pos, &nrm, 5);
             assert!(d.iter().all(|&x| x <= v0 && x >= v0 * 0.999), "{v0}");
         }
     }
@@ -269,7 +269,7 @@ mod tests {
         let mut mask = vec![MASK_BAKED; w * h];
         mask[0] = MASK_EMPTY;
         let keep = d.clone();
-        denoise(&mut d, 1, &mask, w as u32, h as u32, &pos, &nrm, 5, 4.0);
+        denoise(&mut d, 1, &mask, w as u32, h as u32, &pos, &nrm, 5);
         assert_eq!(d, keep);
     }
 
@@ -280,16 +280,16 @@ mod tests {
         let src: Vec<f32> = (0..w * h * 3).map(|i| 0.5 + 0.2 * noise(i)).collect();
         let mask = vec![MASK_BAKED; w * h];
         let mut a = src.clone();
-        denoise(&mut a, 3, &mask, w as u32, h as u32, &pos, &nrm, 0, 1.0);
+        denoise(&mut a, 3, &mask, w as u32, h as u32, &pos, &nrm, 0);
         assert_eq!(a, src);
-        denoise(&mut a, 3, &mask, w as u32, h as u32, &pos, &nrm, 3, 1.0);
+        denoise(&mut a, 3, &mask, w as u32, h as u32, &pos, &nrm, 3);
         let mut b = src.clone();
         #[cfg(feature = "rayon")]
         rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap().install(|| {
-            denoise(&mut b, 3, &mask, w as u32, h as u32, &pos, &nrm, 3, 1.0)
+            denoise(&mut b, 3, &mask, w as u32, h as u32, &pos, &nrm, 3)
         });
         #[cfg(not(feature = "rayon"))]
-        denoise(&mut b, 3, &mask, w as u32, h as u32, &pos, &nrm, 3, 1.0);
+        denoise(&mut b, 3, &mask, w as u32, h as u32, &pos, &nrm, 3);
         assert_eq!(a, b);
         assert_ne!(a, src);
     }

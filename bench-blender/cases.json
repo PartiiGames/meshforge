@@ -714,7 +714,7 @@
     {
       "name": "bake_lightmap_room_1k_denoised",
       "status": "active",
-      "board": "denoised_matched_psnr",
+      "board": "denoised_no_claim",
       "phase": "parity",
       "input": {
         "generator": "room",
@@ -757,7 +757,7 @@
       "quality": {
         "reference_case": "bake_lightmap_room_1k_ref",
         "tol_psnr_db": 0.0,
-        "note": "channel 0 of the RGB lightmap (grey scene, white lights); PSNR with peak 1 on irradiance / pi"
+        "note": "channel 0 of the RGB lightmap (grey scene, white lights); PSNR with peak 1 on irradiance / pi. No claim (board denoised_no_claim) until our and Blender's converged references agree: they agree only ~13.6 dB per texel"
       },
       "expect": {
         "verts": 1570,
