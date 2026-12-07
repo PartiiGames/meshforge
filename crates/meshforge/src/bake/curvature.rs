@@ -269,8 +269,8 @@ pub fn bake_thickness(surface: &BakeSurface, opts: &ThicknessOptions) -> Result<
 mod tests {
     use super::*;
 
-    /// Fuzz crash (bake target, artifact crash-072ccd71): a subnormal value
-    /// made the automatic scale 0.5 / p99 infinite.
+    /// Fuzz crashes (bake target, artifacts crash-072ccd71 and crash-af6f8ce2):
+    /// a subnormal value made the automatic scale 0.5 / p99 infinite.
     #[test]
     fn auto_scale_stays_finite_for_subnormal_values() {
         let artifact = BakeSurface {
@@ -285,9 +285,20 @@ mod tests {
             uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
             tris: vec![[0, 1, 2]],
         };
-        let tiny = f32::from_bits(0xff); // 3.57e-43, subnormal
-        for (s, w, h, margin) in [(&artifact, 1, 16, 3), (&tri, 8, 8, 0)] {
-            for values in [vec![f32::NAN, f32::NAN, tiny], vec![tiny, -tiny, f32::MIN_POSITIVE / 4.0]] {
+        let artifact2 = BakeSurface {
+            positions: vec![[0.125, 0.25, -1.0], [-1.0, -1.0, -1.0], [0.875, -0.375, -1.0]],
+            normals: vec![[-1.0, -1.0, 0.875], [1.0, -0.375, -1.0], [-0.875, -1.0, 0.875]],
+            uvs: vec![[-0.375, -0.5], [-0.5, 0.5], [1.375, 1.375]],
+            tris: vec![[0, 2, 2]],
+        };
+        let tiny = f32::from_bits(0xff); // 3.57e-43, subnormal (crash-072ccd71)
+        let tiny2 = f32::from_bits(0x12); // 2.52e-44, subnormal (crash-af6f8ce2)
+        for (s, w, h, margin) in [(&artifact, 1, 16, 3), (&artifact2, 15, 17, 3), (&tri, 8, 8, 0)] {
+            for values in [
+                vec![f32::NAN, f32::NAN, tiny],
+                vec![f32::NAN, f32::NAN, tiny2],
+                vec![tiny, -tiny, f32::MIN_POSITIVE / 4.0],
+            ] {
                 for mode in [CurvatureMode::Signed, CurvatureMode::Convexity, CurvatureMode::Cavity] {
                     let (img, scale) = bake_vertex_curvature(s, &values, w, h, mode, 0.0, margin).unwrap();
                     assert!(scale.is_finite() && scale > 0.0, "scale {scale}");
