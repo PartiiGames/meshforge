@@ -64,7 +64,7 @@ use crate::handles::{EdgeId, FaceId};
 use crate::mesh::Mesh;
 use chart::{ChartMesh, Ctx};
 use geom::{V2, V3};
-use param::{ParamFail, ParamOpts};
+use param::ParamOpts;
 use std::fmt;
 
 /// How charts are formed.
@@ -807,52 +807,155 @@ fn flatten_charts(
             }
         }
         ctx.free_scratch();
-        // Flatten (parallel with rayon).
+        // Flatten (parallel with rayon), each chart with its own retries:
+        // a chart that does not flatten cleanly is bisected and its pieces
+        // flattened in the same task (pieces are built without labels, see
+        // `Ctx::build_piece`), so the retries of one chart run alongside the
+        // other charts instead of in global rounds. A piece that needs a
+        // topology cut goes back to `pending` (cuts edit the shared `Ctx`).
         // Largest charts first, one task each, so the biggest chart does not
         // start last on a busy thread; results go back in chart order.
         let mut by_size: Vec<usize> = (0..ready.len()).collect();
         by_size.sort_by_key(|&i| (std::cmp::Reverse(ready[i].tris.len()), i));
-        let solved = par_map_each(&by_size, |&i| param::parameterize(&ready[i], &popts));
-        let mut slots: Vec<Option<Result<Vec<V2>, ParamFail>>> =
-            (0..ready.len()).map(|_| None).collect();
+        let c: &Ctx = ctx;
+        let solved = par_map_each(&by_size, |&i| solve_chart(c, &ready[i], &popts));
+        let mut slots: Vec<Option<Solved>> = (0..ready.len()).map(|_| None).collect();
         for (&i, r) in by_size.iter().zip(solved) {
             slots[i] = Some(r);
         }
-        let results: Vec<Result<Vec<V2>, ParamFail>> = slots
-            .into_iter()
-            .map(|r| r.expect("every chart solved"))
-            .collect();
-        for (cm, r) in ready.into_iter().zip(results) {
-            match r {
-                Ok(uv) => done.push((cm, uv)),
-                Err(_) => match ctx.bisect(&cm.faces) {
-                    Some(pieces) => {
-                        report.splits += 1;
-                        pending.extend(pieces);
-                    }
-                    None => {
-                        // A single face that cannot be flattened cleanly:
-                        // keep the LSCM layout without refinement.
-                        let uv = param::parameterize(
-                            &cm,
-                            &ParamOpts {
-                                arap_iterations: 0,
-                                arap_above: None,
-                                slim_above: None,
-                            },
-                        )
-                        .unwrap_or_else(|_| vec![[0.0, 0.0]; cm.pos.len()]);
-                        report.warnings.push(format!(
-                            "face {} could not be flattened without folds",
-                            cm.faces[0].raw()
-                        ));
-                        done.push((cm, uv));
-                    }
-                },
+        for (cm, r) in ready.into_iter().zip(slots) {
+            match r.expect("every chart solved") {
+                Solved::Whole(uv) => done.push((cm, uv)),
+                Solved::Single(uv, w) => {
+                    report.warnings.push(w);
+                    done.push((cm, uv));
+                }
+                Solved::Split(t) => {
+                    // Labels in the order the pieces were made (a piece's
+                    // own pieces relabel it).
+                    ctx.label_pieces(&t.made);
+                    report.splits += t.splits;
+                    done.extend(t.done);
+                    pending.extend(t.deferred);
+                    report.warnings.extend(t.warnings);
+                }
             }
         }
     }
     done
+}
+
+/// One chart's flattening: the whole chart, or its pieces after bisection.
+enum Solved {
+    Whole(Vec<V2>),
+    /// A single face that cannot be flattened cleanly, and the warning.
+    Single(Vec<V2>, String),
+    Split(Pieces),
+}
+
+/// The pieces of a chart that did not flatten cleanly.
+struct Pieces {
+    /// Every piece made, in order (each gets a fresh label).
+    made: Vec<Vec<FaceId>>,
+    splits: usize,
+    done: Vec<(ChartMesh, Vec<V2>)>,
+    /// Pieces that need a topology cut (back to the global loop).
+    deferred: Vec<Vec<FaceId>>,
+    warnings: Vec<String>,
+}
+
+/// Flattens `cm`; on failure bisects it and flattens the pieces (the same
+/// steps as the global loop: pieces that are not disks are bisected again,
+/// or deferred when they need a cut; a single face that cannot be flattened
+/// keeps its LSCM layout with a warning). The pieces of each bisection run
+/// in parallel; their results are joined in piece order, so the outcome
+/// does not depend on the thread count.
+fn solve_chart(ctx: &Ctx, cm: &ChartMesh, popts: &ParamOpts) -> Solved {
+    match param::parameterize(cm, popts) {
+        Ok(uv) => Solved::Whole(uv),
+        Err(_) => match ctx.bisect_pieces(&cm.faces) {
+            Some(ps) => Solved::Split(solve_pieces(ctx, ps, popts)),
+            None => {
+                let (uv, w) = flatten_single_face(cm);
+                Solved::Single(uv, w)
+            }
+        },
+    }
+}
+
+/// The pieces of one bisection, each flattened (and split further) in
+/// parallel, joined in piece order after the bisection itself.
+fn solve_pieces(ctx: &Ctx, ps: Vec<Vec<FaceId>>, popts: &ParamOpts) -> Pieces {
+    let mut t = Pieces {
+        made: ps.clone(),
+        splits: 1,
+        done: Vec::new(),
+        deferred: Vec::new(),
+        warnings: Vec::new(),
+    };
+    for sub in par_map_owned(ps, |faces| solve_piece(ctx, faces, popts)) {
+        t.made.extend(sub.made);
+        t.splits += sub.splits;
+        t.done.extend(sub.done);
+        t.deferred.extend(sub.deferred);
+        t.warnings.extend(sub.warnings);
+    }
+    t
+}
+
+/// One piece of a bisection: built, flattened, or bisected again.
+fn solve_piece(ctx: &Ctx, faces: Vec<FaceId>, popts: &ParamOpts) -> Pieces {
+    let mut t = Pieces {
+        made: Vec::new(),
+        splits: 0,
+        done: Vec::new(),
+        deferred: Vec::new(),
+        warnings: Vec::new(),
+    };
+    let cm = ctx.build_piece(faces);
+    if cm.loops.len() >= 2 && !cm.nonmanifold {
+        t.deferred.push(cm.faces);
+        return t;
+    }
+    if !(cm.is_disk() || cm.faces.len() == 1) {
+        if let Some(ps) = ctx.bisect_pieces(&cm.faces) {
+            return solve_pieces(ctx, ps, popts);
+        }
+    }
+    let cm = cm.without_topology();
+    match param::parameterize(&cm, popts) {
+        Ok(uv) => t.done.push((cm, uv)),
+        Err(_) => match ctx.bisect_pieces(&cm.faces) {
+            Some(ps) => return solve_pieces(ctx, ps, popts),
+            None => {
+                let (uv, w) = flatten_single_face(&cm);
+                t.warnings.push(w);
+                t.done.push((cm, uv));
+            }
+        },
+    }
+    t
+}
+
+/// A single face that cannot be flattened cleanly: its LSCM layout without
+/// refinement, and the warning.
+fn flatten_single_face(cm: &ChartMesh) -> (Vec<V2>, String) {
+    let uv = param::parameterize(
+        cm,
+        &ParamOpts {
+            arap_iterations: 0,
+            arap_above: None,
+            slim_above: None,
+        },
+    )
+    .unwrap_or_else(|_| vec![[0.0, 0.0]; cm.pos.len()]);
+    (
+        uv,
+        format!(
+            "face {} could not be flattened without folds",
+            cm.faces[0].raw()
+        ),
+    )
 }
 
 /// [`UvQuality::Standard`]: ARAP runs only on charts whose LSCM map has a
