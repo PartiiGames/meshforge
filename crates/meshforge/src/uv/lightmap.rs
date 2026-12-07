@@ -177,6 +177,42 @@ fn faces_pack(
                 out.margin
             ));
         }
+        // A non-planar face laid flat can fold: count its flipped
+        // triangles (the mesh's triangulation, as `measure` and `finish`
+        // count them).
+        let (mut tri, mut scratch) = (Vec::new(), Vec::new());
+        for (c, puv) in flat.iter().zip(&out.uvs) {
+            let Some(f) = c.corners.first().and_then(|&h| mesh.face(h)) else {
+                continue;
+            };
+            tri.clear();
+            mesh.triangulate_face_into(f, &mut tri, &mut scratch);
+            // Through the stored f32 (v down) and back, as `finish` does,
+            // so the count matches what `measure` reads.
+            let at = |h: crate::handles::HalfEdgeId| -> V2 {
+                let p = c
+                    .corners
+                    .iter()
+                    .position(|&k| k == h)
+                    .map(|i| puv[i])
+                    .unwrap_or([0.0; 2]);
+                [p[0] as f32 as f64, 1.0 - (1.0 - p[1]) as f32 as f64]
+            };
+            for t in &tri {
+                let q = t.map(|h| v3(mesh.position(mesh.from_vertex(h))));
+                let (e1, e2) = (sub3(q[1], q[0]), sub3(q[2], q[0]));
+                let a3 = len3(cross3(e1, e2));
+                let scale = dot3(e1, e1).max(dot3(e2, e2));
+                if a3 > 2e-12 * scale && orient2(at(t[0]), at(t[1]), at(t[2])) < 0.0 {
+                    report.flipped += 1;
+                }
+            }
+        }
+        if report.flipped > 0 {
+            report
+                .warnings
+                .push(format!("{} triangles flipped", report.flipped));
+        }
         for (c, puv) in flat.iter().zip(&out.uvs) {
             report.pack_efficiency += c
                 .tris

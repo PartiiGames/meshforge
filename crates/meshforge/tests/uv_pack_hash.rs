@@ -424,16 +424,23 @@ fn deep_bisection_layout_is_pinned_and_thread_independent() {
     assert_eq!(got, want, "deep-bisection UVs moved: {got:#018x}");
 }
 
-/// Timing of single-chart deep bisection (not a check; the UV gate runs it
-/// with `--ignored` and logs the lines): median of 5 at 1, 4 and 8 threads.
+/// Timing of single-chart deep bisection (the UV gate runs it with
+/// `--ignored` and logs the lines): median of 5 at 1, 4 and 8 threads.
 /// With the pieces of each bisection in parallel, more threads must not be
-/// slower than one.
+/// slower than one: a loose check (4 or 8 threads at most 1.5x the
+/// one-thread median) that catches a serial regression, skipped on a box
+/// with fewer than 4 CPUs.
 #[cfg(feature = "rayon")]
 #[test]
 #[ignore]
 fn deep_bisection_timing() {
+    let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
+    if cpus < 4 {
+        println!("DEEPTIME thread check skipped: {cpus} CPUs");
+    }
     for (name, n) in [("crumpled50", 50u32), ("crumpled100", 100)] {
         let base = crumpled(n, 0.12);
+        let mut one = 0.0;
         for threads in [1usize, 4, 8] {
             let pool = rayon::ThreadPoolBuilder::new()
                 .num_threads(threads)
@@ -458,6 +465,15 @@ fn deep_bisection_timing() {
                 .collect();
             ms.sort_by(f64::total_cmp);
             println!("DEEPTIME {name} threads {threads} median_ms {:.1}", ms[2]);
+            if threads == 1 {
+                one = ms[2];
+            } else if cpus >= 4 {
+                assert!(
+                    ms[2] <= 1.5 * one,
+                    "{name}: {threads} threads {:.1} ms vs 1 thread {one:.1} ms",
+                    ms[2]
+                );
+            }
         }
     }
 }

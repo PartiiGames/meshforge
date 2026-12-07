@@ -178,4 +178,22 @@ fn main() {
         }
     }
     println!("regressions: {r} seeds");
+
+    // uv_unwrap: one twisted pentagon (polygon-soup path, Auto charts,
+    // near-default options) that reaches the single-face fallback
+    // (`flatten_single_face`); meshforge's
+    // `uv::tests::single_face_fallback_warns_and_stays_finite` is the same
+    // face and options.
+    let dir = "corpus/uv_unwrap";
+    fs::create_dir_all(dir).unwrap();
+    // Flags (polygon soup), 5 vertices, their grid coordinates.
+    let mut v: Vec<u8> = vec![1, 2, 0];
+    v.extend_from_slice(&[13, 12, 14, 5, 8, 12, 5, 4, 0, 12, 14, 9, 1, 7, 10]);
+    // One face of 5 corners: 0, 1, 2, 3, 4.
+    v.extend_from_slice(&[0, 0, 2, 0, 0, 0, 1, 0, 2, 0, 3, 0, 4, 0]);
+    // Auto, no seams, deviation 11.25, 12 ARAP, margin 0.0125, arbitrary
+    // rotation, angle limit 67.5, area weight 0.
+    v.extend_from_slice(&[0, 0, 0, 0, 2, 12, 0, 1, 2, 0, 6, 0]);
+    fs::write(format!("{dir}/single-face-fallback"), v).unwrap();
+    println!("uv_unwrap: 1 seed");
 }

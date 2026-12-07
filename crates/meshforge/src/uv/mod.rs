@@ -44,20 +44,20 @@ mod relax;
 mod segment;
 mod slim;
 mod solve;
-mod texel;
-mod udim;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_seams;
+mod texel;
+mod udim;
 
 pub use edit::{align, stitch, AlignAxis, AlignMode, AlignReport, StitchOptions, StitchReport};
 pub use lightmap::{lightmap_pack, LightmapIslands, LightmapOptions, LightmapReport};
 pub use metrics::{measure, UvMetrics};
 pub use pack::PackRotation;
-pub use udim::{pack_udim, udim_number, UdimAssign, UdimOptions, UdimReport};
-pub use texel::{set_texel_density, texel_density, texel_density_all, IslandDensity, TexelStats};
 pub use relax::{relax, RelaxOptions, RelaxReport};
+pub use texel::{set_texel_density, texel_density, texel_density_all, IslandDensity, TexelStats};
+pub use udim::{pack_udim, udim_number, UdimAssign, UdimOptions, UdimReport};
 
 use crate::attr::{AttrDomain, AttrKind};
 use crate::handles::{EdgeId, FaceId};
@@ -131,7 +131,8 @@ pub struct UnwrapOptions {
     pub use_marked_seams: bool,
     /// Keep pinned UVs in place (see [`pin_layer`]): a chart with two or
     /// more distinct pinned UVs is flattened with them held (LSCM, then
-    /// ARAP for [`Flatten::Isometric`]), a chart with one is fitted to its
+    /// ARAP for [`Flatten::Isometric`]) as one piece, without the free
+    /// flattening or its fold retries; a chart with one is fitted to its
     /// previous UVs (rotation and scale) and moved onto the pin. Pinned
     /// charts are not packed; the others are packed as usual. Default true.
     pub use_pins: bool,
@@ -441,7 +442,11 @@ fn compute(
     };
     let (fixed, torn) = if opts.use_pins {
         (
-            apply_pins(mesh, &mut done, opts),
+            {
+                let (fixed, warnings) = apply_pins(mesh, &mut done, opts);
+                report.warnings.extend(warnings);
+                fixed
+            },
             pin_conflicts(mesh, &done, opts),
         )
     } else {
@@ -507,7 +512,11 @@ fn pin_conflicts(mesh: &Mesh, done: &[(ChartMesh, Vec<V2>)], opts: &UnwrapOption
 /// Pinned corners of `opts.layer`: re-flattens or moves every chart that
 /// holds one (see [`UnwrapOptions::use_pins`]). Returns which charts are
 /// pinned (they keep their UVs; the packer leaves them out).
-fn apply_pins(mesh: &Mesh, done: &mut [(ChartMesh, Vec<V2>)], opts: &UnwrapOptions) -> Vec<bool> {
+fn apply_pins(
+    mesh: &Mesh,
+    done: &mut [(ChartMesh, Vec<V2>)],
+    opts: &UnwrapOptions,
+) -> (Vec<bool>, Vec<String>) {
     let pins = mesh
         .attr(AttrDomain::Corner, &pin_layer(&opts.layer))
         .and_then(|a| a.as_i32());
@@ -515,7 +524,7 @@ fn apply_pins(mesh: &Mesh, done: &mut [(ChartMesh, Vec<V2>)], opts: &UnwrapOptio
         .attr(AttrDomain::Corner, &opts.layer)
         .and_then(|a| a.as_vec2());
     let (Some(pins), Some(old)) = (pins, old) else {
-        return vec![false; done.len()];
+        return (vec![false; done.len()], Vec::new());
     };
     // Stored v points down; the solver works with v up.
     let st = |h: u32| -> V2 {
@@ -523,21 +532,10 @@ fn apply_pins(mesh: &Mesh, done: &mut [(ChartMesh, Vec<V2>)], opts: &UnwrapOptio
         [p[0] as f64, 1.0 - p[1] as f64]
     };
     let arap = opts.flatten == Flatten::Isometric && opts.arap_iterations > 0;
-    par_map_mut(done, |(cm, uv)| {
-        let mut target: Vec<Option<V2>> = vec![None; cm.pos.len()];
-        let mut distinct: Vec<[u64; 2]> = Vec::new();
-        for &(h, w) in &cm.corners {
-            if pins[h as usize] != 0 && target[w as usize].is_none() {
-                let p = st(h);
-                target[w as usize] = Some(p);
-                let key = [p[0].to_bits(), p[1].to_bits()];
-                if distinct.len() < 2 && !distinct.contains(&key) {
-                    distinct.push(key);
-                }
-            }
-        }
-        if distinct.is_empty() {
-            return false;
+    let res = par_map_mut(done, |(cm, uv)| {
+        let (mut target, distinct) = pin_targets(cm, pins, old);
+        if distinct == 0 {
+            return (false, None);
         }
         // The chart's previous UVs; a mirrored layout (clockwise, v up) is
         // solved mirrored (u negated) and mirrored back: a conformal or
@@ -574,7 +572,7 @@ fn apply_pins(mesh: &Mesh, done: &mut [(ChartMesh, Vec<V2>)], opts: &UnwrapOptio
                 }
             }
         };
-        match distinct.len() {
+        match distinct {
             1 => {
                 // Rotation and scale from the chart's previous UVs, then
                 // onto the pin.
@@ -599,13 +597,24 @@ fn apply_pins(mesh: &Mesh, done: &mut [(ChartMesh, Vec<V2>)], opts: &UnwrapOptio
                     }
                 }
                 unmirror(uv);
-                true
+                (true, None)
             }
             _ => {
                 let frames = pinned::frames(cm);
                 let Ok(mut out) = pinned::lscm_pinned(cm, &frames, &target) else {
                     // The solve failed: fit the free layout to the pins
                     // (least squares, rotation and scale) and snap them.
+                    // `flatten_charts` skips the free solve of charts with
+                    // two or more pins: make it now (its LSCM even where it
+                    // folds; the pins decide the shape anyway).
+                    if uv.is_empty() {
+                        *uv = param::lscm_unchecked(cm);
+                    }
+                    let warning = format!(
+                        "the pinned solve failed on a chart of {} faces (face {}): its free layout was fitted to the pins instead",
+                        cm.faces.len(),
+                        cm.faces.first().map_or(0, |f| f.raw())
+                    );
                     let (from, to): (Vec<V2>, Vec<V2>) = target
                         .iter()
                         .enumerate()
@@ -622,7 +631,7 @@ fn apply_pins(mesh: &Mesh, done: &mut [(ChartMesh, Vec<V2>)], opts: &UnwrapOptio
                         }
                     }
                     unmirror(uv);
-                    return true;
+                    return (true, Some(warning));
                 };
                 if arap {
                     let (_, auv, a3) = pinned::areas(cm, &frames, &out);
@@ -658,10 +667,40 @@ fn apply_pins(mesh: &Mesh, done: &mut [(ChartMesh, Vec<V2>)], opts: &UnwrapOptio
                 }
                 unmirror(&mut out);
                 *uv = out;
-                true
+                (true, None)
             }
         }
-    })
+    });
+    let mut warnings = Vec::new();
+    let fixed = res
+        .into_iter()
+        .map(|(f, w)| {
+            warnings.extend(w);
+            f
+        })
+        .collect();
+    (fixed, warnings)
+}
+
+/// The pinned target of each wedge of `cm` (its first pinned corner's
+/// stored UV, v up) and how many distinct targets there are (0, 1, or 2
+/// for two or more).
+fn pin_targets(cm: &ChartMesh, pins: &[i32], old: &[[f32; 2]]) -> (Vec<Option<V2>>, usize) {
+    let mut target: Vec<Option<V2>> = vec![None; cm.pos.len()];
+    let mut distinct: Vec<[u64; 2]> = Vec::new();
+    for &(h, w) in &cm.corners {
+        if pins[h as usize] != 0 && target[w as usize].is_none() {
+            let p = old[h as usize];
+            // Stored v points down; the solver works with v up.
+            let p = [p[0] as f64, 1.0 - p[1] as f64];
+            target[w as usize] = Some(p);
+            let key = [p[0].to_bits(), p[1].to_bits()];
+            if distinct.len() < 2 && !distinct.contains(&key) {
+                distinct.push(key);
+            }
+        }
+    }
+    (target, distinct.len())
 }
 
 /// Project mode: group faces by normal, project each chart, bisect folds.
@@ -763,6 +802,20 @@ fn flatten_charts(
             .then_some(SLIM_ABOVE),
     };
 
+    // Pinned corners (see `apply_pins`), when they are used.
+    let mesh = ctx.mesh;
+    let pin_src = opts
+        .use_pins
+        .then(|| {
+            let pins = mesh
+                .attr(AttrDomain::Corner, &pin_layer(&opts.layer))
+                .and_then(|a| a.as_i32())?;
+            let old = mesh
+                .attr(AttrDomain::Corner, &opts.layer)
+                .and_then(|a| a.as_vec2())?;
+            Some((pins, old))
+        })
+        .flatten();
     let mut pending: Vec<Vec<FaceId>> = charts;
     let mut done: Vec<(ChartMesh, Vec<V2>)> = Vec::new();
     while !pending.is_empty() {
@@ -818,7 +871,15 @@ fn flatten_charts(
         let mut by_size: Vec<usize> = (0..ready.len()).collect();
         by_size.sort_by_key(|&i| (std::cmp::Reverse(ready[i].tris.len()), i));
         let c: &Ctx = ctx;
-        let solved = par_map_each(&by_size, |&i| solve_chart(c, &ready[i], &popts));
+        let solved = par_map_each(&by_size, |&i| match pin_src {
+            // Two or more pins: `apply_pins` solves the whole chart with
+            // the pins held, so its free layout (and any bisection of it)
+            // would be thrown away.
+            Some((pins, old)) if pin_targets(&ready[i], pins, old).1 >= 2 => {
+                Solved::Whole(Vec::new())
+            }
+            _ => solve_chart(c, &ready[i], &popts),
+        });
         let mut slots: Vec<Option<Solved>> = (0..ready.len()).map(|_| None).collect();
         for (&i, r) in by_size.iter().zip(solved) {
             slots[i] = Some(r);
@@ -854,6 +915,7 @@ enum Solved {
 }
 
 /// The pieces of a chart that did not flatten cleanly.
+#[derive(Default)]
 struct Pieces {
     /// Every piece made, in order (each gets a fresh label).
     made: Vec<Vec<FaceId>>,
@@ -863,6 +925,38 @@ struct Pieces {
     deferred: Vec<Vec<FaceId>>,
     warnings: Vec<String>,
 }
+
+impl Pieces {
+    /// One bisection into `ps`, nothing solved yet.
+    fn split_into(ps: &[Vec<FaceId>]) -> Self {
+        Pieces {
+            made: ps.to_vec(),
+            splits: 1,
+            ..Default::default()
+        }
+    }
+    fn absorb(&mut self, sub: Pieces) {
+        self.made.extend(sub.made);
+        self.splits += sub.splits;
+        self.done.extend(sub.done);
+        self.deferred.extend(sub.deferred);
+        self.warnings.extend(sub.warnings);
+    }
+}
+
+/// What one piece of a bisection turned into.
+enum Step {
+    /// Solved (flattened, deferred for a cut, or the single-face fallback).
+    Leaf(Pieces),
+    /// Bisected again into these pieces.
+    Split(Vec<Vec<FaceId>>),
+}
+
+/// Bisection levels run as nested parallel tasks; deeper levels of the
+/// same chart run on a worklist instead, so a badly unbalanced bisection
+/// cannot overflow the stack (wasm builds without rayon have a 1 MiB main
+/// stack). 64 levels already give far more tasks than threads.
+const MAX_NESTED_SPLITS: usize = 64;
 
 /// Flattens `cm`; on failure bisects it and flattens the pieces (the same
 /// steps as the global loop: pieces that are not disks are bisected again,
@@ -874,7 +968,9 @@ fn solve_chart(ctx: &Ctx, cm: &ChartMesh, popts: &ParamOpts) -> Solved {
     match param::parameterize(cm, popts) {
         Ok(uv) => Solved::Whole(uv),
         Err(_) => match ctx.bisect_pieces(&cm.faces) {
-            Some(ps) => Solved::Split(solve_pieces(ctx, ps, popts)),
+            Some(ps) => Solved::Split(solve_pieces(ps, 0, MAX_NESTED_SPLITS, &|faces| {
+                piece_step(ctx, faces, popts)
+            })),
             None => {
                 let (uv, w) = flatten_single_face(cm);
                 Solved::Single(uv, w)
@@ -883,50 +979,67 @@ fn solve_chart(ctx: &Ctx, cm: &ChartMesh, popts: &ParamOpts) -> Solved {
     }
 }
 
-/// The pieces of one bisection, each flattened (and split further) in
-/// parallel, joined in piece order after the bisection itself.
-fn solve_pieces(ctx: &Ctx, ps: Vec<Vec<FaceId>>, popts: &ParamOpts) -> Pieces {
-    let mut t = Pieces {
-        made: ps.clone(),
-        splits: 1,
-        done: Vec::new(),
-        deferred: Vec::new(),
-        warnings: Vec::new(),
-    };
-    for sub in par_map_owned(ps, |faces| solve_piece(ctx, faces, popts)) {
-        t.made.extend(sub.made);
-        t.splits += sub.splits;
-        t.done.extend(sub.done);
-        t.deferred.extend(sub.deferred);
-        t.warnings.extend(sub.warnings);
+/// The pieces of one bisection at nesting `depth`, each solved (and split
+/// further) in parallel and joined in piece order; from `limit` levels on,
+/// [`solve_pieces_flat`] (the same result, sequential, no recursion).
+fn solve_pieces<F>(ps: Vec<Vec<FaceId>>, depth: usize, limit: usize, step: &F) -> Pieces
+where
+    F: Fn(Vec<FaceId>) -> Step + Sync + Send,
+{
+    if depth >= limit {
+        return solve_pieces_flat(ps, step);
+    }
+    let mut t = Pieces::split_into(&ps);
+    for sub in par_map_owned(ps, |faces| match step(faces) {
+        Step::Leaf(p) => p,
+        Step::Split(qs) => solve_pieces(qs, depth + 1, limit, step),
+    }) {
+        t.absorb(sub);
     }
     t
 }
 
-/// One piece of a bisection: built, flattened, or bisected again.
-fn solve_piece(ctx: &Ctx, faces: Vec<FaceId>, popts: &ParamOpts) -> Pieces {
-    let mut t = Pieces {
-        made: Vec::new(),
-        splits: 0,
-        done: Vec::new(),
-        deferred: Vec::new(),
-        warnings: Vec::new(),
-    };
+/// [`solve_pieces`] on a worklist: depth first, in piece order, so `made`
+/// (each bisection's pieces, then its pieces' own) and the solved pieces
+/// come out in the same order as the nested version.
+fn solve_pieces_flat<F>(ps: Vec<Vec<FaceId>>, step: &F) -> Pieces
+where
+    F: Fn(Vec<FaceId>) -> Step,
+{
+    let mut t = Pieces::split_into(&ps);
+    let mut stack: Vec<Vec<FaceId>> = ps.into_iter().rev().collect();
+    while let Some(faces) = stack.pop() {
+        match step(faces) {
+            Step::Leaf(p) => t.absorb(p),
+            Step::Split(qs) => {
+                t.splits += 1;
+                t.made.extend(qs.iter().cloned());
+                stack.extend(qs.into_iter().rev());
+            }
+        }
+    }
+    t
+}
+
+/// One piece of a bisection: built, then deferred (needs a cut), flattened,
+/// bisected again, or laid out by the single-face fallback.
+fn piece_step(ctx: &Ctx, faces: Vec<FaceId>, popts: &ParamOpts) -> Step {
+    let mut t = Pieces::default();
     let cm = ctx.build_piece(faces);
     if cm.loops.len() >= 2 && !cm.nonmanifold {
         t.deferred.push(cm.faces);
-        return t;
+        return Step::Leaf(t);
     }
     if !(cm.is_disk() || cm.faces.len() == 1) {
         if let Some(ps) = ctx.bisect_pieces(&cm.faces) {
-            return solve_pieces(ctx, ps, popts);
+            return Step::Split(ps);
         }
     }
     let cm = cm.without_topology();
     match param::parameterize(&cm, popts) {
         Ok(uv) => t.done.push((cm, uv)),
         Err(_) => match ctx.bisect_pieces(&cm.faces) {
-            Some(ps) => return solve_pieces(ctx, ps, popts),
+            Some(ps) => return Step::Split(ps),
             None => {
                 let (uv, w) = flatten_single_face(&cm);
                 t.warnings.push(w);
@@ -934,21 +1047,14 @@ fn solve_piece(ctx: &Ctx, faces: Vec<FaceId>, popts: &ParamOpts) -> Pieces {
             }
         },
     }
-    t
+    Step::Leaf(t)
 }
 
 /// A single face that cannot be flattened cleanly: its LSCM layout without
-/// refinement, and the warning.
+/// refinement, kept even where it folds (a planar projection if the solve
+/// itself fails), and the warning.
 fn flatten_single_face(cm: &ChartMesh) -> (Vec<V2>, String) {
-    let uv = param::parameterize(
-        cm,
-        &ParamOpts {
-            arap_iterations: 0,
-            arap_above: None,
-            slim_above: None,
-        },
-    )
-    .unwrap_or_else(|_| vec![[0.0, 0.0]; cm.pos.len()]);
+    let uv = param::lscm_unchecked(cm);
     (
         uv,
         format!(
