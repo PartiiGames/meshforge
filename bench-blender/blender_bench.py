@@ -1899,8 +1899,12 @@ class HairCardsBake:
     `meshforge-bench --write-inputs` writes, imported untimed) active, an
     EMIT bake of white emission into one image texture (`size`, margin 0,
     cage_extrusion `extrusion`, max_ray_distance `max_ray_distance`, one
-    sample). The red channel is the coverage map. Timed: the bake operator
-    (scene sync, BVH build and the bake)."""
+    sample). The red channel is the coverage map. Cycles bakes one ray per
+    texel centre (more samples change nothing), so the 1x map is 0 or 1 per
+    texel; `supersample` s bakes an s-times wider and taller image instead
+    and box-averages each s x s block (untimed) into fractional coverage
+    at `size`. Timed: the bake operator (scene sync, BVH build and the
+    bake)."""
     impl = ("bpy.ops.object.bake(type='EMIT', use_selected_to_active=True) of strand tubes "
             "onto the card mesh (imported GLB), Cycles CPU, one sample")
     channels = 1
@@ -1916,6 +1920,7 @@ class HairCardsBake:
         p = case["op_params"]
         size = p.get("size", [1024, 512])
         self.w, self.h = int(size[0]), int(size[1])
+        self.ss = max(1, int(p.get("supersample", 1)))
         self.extrusion = float(p.get("extrusion", 0.02))
         self.max_dist = float(p.get("max_ray_distance", 0.04))
         sc = bpy.context.scene
@@ -1938,7 +1943,8 @@ class HairCardsBake:
         me = self.cards.data
         if not me.uv_layers:
             raise RuntimeError("cards GLB has no UVs")
-        self.img = bpy.data.images.new("hair_bake", self.w, self.h, alpha=False, float_buffer=True, is_data=True)
+        self.img = bpy.data.images.new("hair_bake", self.w * self.ss, self.h * self.ss, alpha=False,
+                                       float_buffer=True, is_data=True)
         self.img.colorspace_settings.name = "Non-Color"
         mat = bpy.data.materials.new("hair_bake")
         mat.use_nodes = True
@@ -1981,10 +1987,13 @@ class HairCardsBake:
             self.cold_ms = (time.perf_counter() - t) * 1000.0
 
     def coverage(self):
-        px = np.zeros(self.w * self.h * 4, dtype=np.float32)
+        s, w, h = self.ss, self.w, self.h
+        px = np.zeros(w * s * h * s * 4, dtype=np.float32)
         self.img.pixels.foreach_get(px)
         # Blender's row 0 is the bottom; flip to top-down rows (glTF v).
-        return px.reshape(self.h, self.w, 4)[::-1, :, 0].copy()
+        r = px.reshape(h * s, w * s, 4)[::-1, :, 0]
+        # Supersampled: the mean of each s x s block (untimed).
+        return r.reshape(h, s, w, s).mean(axis=(1, 3)).astype(np.float32)
 
     def dump(self, path):
         a = self.coverage()
@@ -1996,7 +2005,8 @@ class HairCardsBake:
     def finish(self):
         a = self.coverage()
         return mesh_counts(self.cards.data), {
-            "cold_ms": self.cold_ms, "width": self.w, "height": self.h, "input_sha256": self.sha,
+            "cold_ms": self.cold_ms, "width": self.w, "height": self.h, "supersample": self.ss,
+            "baked_size": [self.w * self.ss, self.h * self.ss], "input_sha256": self.sha,
             "tube_faces": self.tube_faces, "covered_texels": int((a > 0).sum()),
             "mean_alpha": float(a.mean()),
         }

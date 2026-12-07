@@ -339,8 +339,7 @@ fn exported_tangents_are_orthogonal_to_exported_normals() {
             json!({"op":"export_glb","objects":["hair_cards_lod0"],"normals":normals}),
         );
         let glb = crate::io::base64::decode(r["glb_base64"].as_str().unwrap()).unwrap();
-        if let Some(d) = worst_tangent_dot(&glb) {
-            assert!(d < 1e-4, "normals {normals}: n.t {d}");
-        }
+        let d = worst_tangent_dot(&glb).unwrap_or_else(|| panic!("normals {normals}: no TANGENT"));
+        assert!(d < 1e-4, "normals {normals}: n.t {d}");
     }
 }

@@ -163,6 +163,27 @@ impl Session {
         } else {
             None
         };
+        // Shells: every layer in one mesh; fins: one mesh. Checked before
+        // anything is added to the session.
+        let mut mesh = shells.mesh();
+        let want = shells.triangles.len() * shells.positions.len();
+        let fin_mesh = fin_set.as_ref().map(|f| f.to_mesh());
+        let fins_ok = match (&fin_set, &fin_mesh) {
+            (Some(f), Some(m)) => m.num_faces() == f.triangles.len(),
+            _ => true,
+        };
+        if mesh.num_faces() != want || !fins_ok {
+            // The surface's triangles could not be made into a mesh (they
+            // repeat or are degenerate): fail rather than leave empty or
+            // partial objects.
+            return Err(CommandError::OpFailed {
+                op: op.into(),
+                reason: format!(
+                    "{object}'s faces could not be turned into fur geometry ({} of {want} shell triangles); clean the mesh (merge_by_distance, delete loose or degenerate faces) and retry",
+                    mesh.num_faces()
+                ),
+            });
+        }
         // Names: `<base>` and `<base>_fins`, made unique together.
         let (shell_name, fin_name) = {
             let mut k = 0usize;
@@ -231,8 +252,7 @@ impl Session {
                 ..Default::default()
             })
         });
-        // Shells: every layer in one mesh, each face on its layer's material.
-        let mut mesh = shells.mesh();
+        // Shells: each face on its layer's material.
         let mats: Vec<i32> = (0..mesh.face_slots())
             .map(|f| {
                 let fid = crate::FaceId::new(f as u32);
@@ -248,8 +268,7 @@ impl Session {
         let mut names = vec![shell_name.clone()];
         self.insert_object(tx, shell_name, mesh, None);
         let mut fin_tris = 0;
-        if let (Some(f), Some(mi)) = (fin_set, fin_mat) {
-            let mut m = f.to_mesh();
+        if let (Some(mut m), Some(mi)) = (fin_mesh, fin_mat) {
             fin_tris = m.num_faces() as u32;
             let nf = m.face_slots();
             let _ = m.set_attr(AttrDomain::Face, MATERIAL, AttrData::I32(vec![mi as i32; nf]));

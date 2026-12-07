@@ -21,6 +21,9 @@ A case marked `"board": "no_blender_equivalent"` in cases.json (copied into
 meshforge.json) has no Blender op that does the same thing (bake_thickness:
 Blender's closest stand-in measures something else): its speed is printed
 in brackets with that note and left out of the geometric mean and the 2x tally.
+A case marked `"board": "reference"` is a weaker setting of another row's
+Blender side, kept for comparison (hair_cards_bake_50k: Cycles at one ray per
+texel; the claim uses hair_cards_bake_50k_ss4): also bracketed and left out.
 A second table gives peak memory per op from the untimed memory pass of the
 same run (README "Peak memory"): the op's own extra resident memory (peak RSS
 during the op minus RSS just before it), Blender/ours ratio (above 1 means
@@ -208,6 +211,8 @@ def main(argv=None):
             sp = "withheld"
         elif bt and mt and mc.get("board") == "no_blender_equivalent":
             sp = "(%.2fx, no Blender equivalent)" % (bt / mt)
+        elif bt and mt and mc.get("board") == "reference":
+            sp = "(%.2fx, reference row)" % (bt / mt)
         elif bt and mt:
             s = bt / mt
             if cm is False:

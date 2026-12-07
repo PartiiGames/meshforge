@@ -445,13 +445,25 @@
     {
       "name": "hair_cards_bake_50k",
       "status": "active",
+      "board": "reference",
       "phase": "parity",
       "input": { "generator": "strands_ball", "params": { "strands": 50000, "points": 16, "clumps": 800 } },
       "op": "hair_cards_bake",
       "op_params": { "size": [1024, 512], "extrusion": 0.02, "max_ray_distance": 0.04, "tube_sides": 6,
                      "radius_root": 0.00004, "radius_tip": 0.00001, "silhouette_res": 512 },
       "max_repeat": 3,
-      "quality": { "metric": "the finest card level (input GLB from --write-inputs, both sides) textured with each side's coverage map: silhouette IoU/coverage vs the strands at alpha cutoffs 1/255 and 0.5; ours no worse than Blender's - 0.005 (README Hair)" }
+      "quality": { "metric": "the finest card level (input GLB from --write-inputs, both sides) textured with each side's coverage map: silhouette IoU/coverage vs the strands at alpha cutoffs 1/255 and 0.5; ours no worse than Blender's - 0.005 (README Hair)", "note": "reference row: Blender at 1x, one ray per texel centre (no anti-aliasing), so thin strands are mostly missed; the claim and the verdict use hair_cards_bake_50k_ss4" }
+    },
+    {
+      "name": "hair_cards_bake_50k_ss4",
+      "status": "active",
+      "phase": "parity",
+      "input": { "generator": "strands_ball", "params": { "strands": 50000, "points": 16, "clumps": 800 } },
+      "op": "hair_cards_bake",
+      "op_params": { "size": [1024, 512], "supersample": 4, "extrusion": 0.02, "max_ray_distance": 0.04, "tube_sides": 6,
+                     "radius_root": 0.00004, "radius_tip": 0.00001, "silhouette_res": 512 },
+      "max_repeat": 3,
+      "quality": { "metric": "as hair_cards_bake_50k, with Blender baking 4096 x 2048 (16 rays per output texel) box-averaged untimed to 1024 x 512: fractional coverage like ours; this row carries the claim and the quality verdict (README Hair)" }
     },
     {
       "name": "hair_fur_ball",

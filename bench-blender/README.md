@@ -297,8 +297,16 @@ untimed; the cards are active, with one image texture (`size` 1024 x 512,
 float, non-colour) and the tubes emit white: an EMIT bake with
 `cage_extrusion` = `extrusion` (0.02), `max_ray_distance` 0.04, margin 0,
 one sample (a probe found more samples change nothing: Cycles bakes one
-ray per texel centre, so its coverage is 0 or 1 per texel). Timed: the
-bake operator (scene sync, BVH build, bake). Ours, timed:
+ray per texel centre, so its coverage is 0 or 1 per texel). That 1x bake
+misses most strands (they are 0.02 to 0.08 mm wide, a texel is about
+0.1 mm on a card), so it is kept only as a reference row
+(`hair_cards_bake_50k`, `"board": "reference"`: bracketed, out of the
+geometric mean). The claim row `hair_cards_bake_50k_ss4` gives Blender
+anti-aliasing: it bakes a 4x wider and taller image (4096 x 2048, 16 rays
+per output texel) and box-averages each 4 x 4 block into fractional
+coverage at 1024 x 512 (the averaging is untimed). Both rows are timed;
+the speed claim and the quality verdict use the supersampled one.
+Timed: the bake operator (scene sync, BVH build, bake). Ours, timed:
 `hair_cards::bake::bake` of the finest level (colour, flow, depth,
 root-tip, id and alpha maps from up to 6 cards per atlas cell; the cards
 are built before the clock). Quality: the cards textured with each side's
@@ -314,9 +322,11 @@ from every card that uses it, ours from the 6 with the most strands.
 Blender has no shell-and-fin fur: its fur is real strands. The row grows
 them with Generate Hair Curves on the same sphere (radius 0.1, count
 20,000, length 0.02, 4 points; the `hair_generate` path above, timed as
-there) and times our `hair_fur` work (shells, fins and both textures:
-16 layers, gravity 0, `uv_scale` 8, a 256 px shell texture at density
-0.5); the board marks it `no_blender_equivalent`. Quality: our
+there) and times our `hair_fur` geometry and texture generation (shells,
+fins and both textures' texels: 16 layers, gravity 0, `uv_scale` 8, a
+256 px shell texture at density 0.5; the command's PNG encoding of the
+two textures is not in the timed region); the board marks it
+`no_blender_equivalent`. Quality: our
 alpha-tested layers (each shell at its own cutoff, fins at 0.3, textures
 repeating) against Blender's strands drawn with radius `strand_radius`
 (0.0001 at the root, a quarter at the tip): silhouette IoU and coverage,

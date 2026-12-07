@@ -2448,7 +2448,13 @@ fn hair_cards_bake_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value,
         "checked": checked_for("hair_cards_bake"),
         "summary": parts.join(" · "),
         "verdict": if ok { "within tolerance" } else { "worse than Blender" },
-        "notes": ["the same finest-level cards (shared atlas cells) textured with each side's coverage map; Blender: Cycles EMIT bake of the strands, selected to active"],
+        "notes": [
+            "the same finest-level cards (shared atlas cells) textured with each side's coverage map; Blender: Cycles EMIT bake of the strands, selected to active".to_string(),
+            match case["op_params"]["supersample"].as_u64().unwrap_or(1) {
+                1 => "Blender at 1x: one ray per texel centre (binary coverage, no anti-aliasing)".to_string(),
+                s => format!("Blender supersampled {s}x per side ({} rays per texel, box-averaged)", s * s),
+            },
+        ],
         "metrics": Value::Object(sides),
     }))
 }

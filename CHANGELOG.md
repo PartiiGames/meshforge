@@ -233,8 +233,11 @@ For game code written against rc.1, the short upgrade guide is
   use, and a grid finer than 16 pixels per cell is refused.
 - Tangents: the merge modifier drops them when it welds vertices, and glTF
   export makes each tangent orthogonal to the normal it writes
-  (Gram-Schmidt), so recomputed, flat or auto normals can't leave a skewed
-  `TANGENT`; a layer with a tangent parallel to its normal is left out.
+  (Gram-Schmidt; a unit tangent already across its normal is written as
+  stored), so recomputed, flat or auto normals can't leave a skewed
+  `TANGENT`. A tangent parallel to its normal is replaced, at that vertex
+  only, by a direction across the normal; `export_glb` warns with the count
+  (`ExportStats::fallback_tangents`).
 - Command `hair_fur`: fur on any mesh as shells and fins. Makes `<name>`
   (every shell layer in one mesh, layer `k` on its own material
   `<name>_layer<k>`: `alpha_mode` mask at `(k + 0.5) / layers` over one
@@ -245,13 +248,18 @@ For game code written against rc.1, the short upgrade guide is
   `gravity`, `uv_scale`, `fins`, `fin_min_angle_deg`. Result `hair_fur`
   (objects, layers, cutoffs, triangles, materials, images); face budget
   predicted from the mesh (layers x triangles + two per triangulated edge).
-  Library: `FurShells::mesh` (all layers in one mesh) and
+  Faces that can't be turned into fur geometry are an `op_failed` error
+  (no empty objects). Library: `FurShells::mesh` (all layers in one mesh) and
   `layer_of_vertex`. Schema, docs, d.ts, tests; `command_batch` fuzzing
   takes `hair_fur` with a texture of at most 128 px.
 - One PNG encoder: `bake` maps (`BakeImage::to_png`, `bake::encode_png`)
   now go through `io::png_encode` (new `encode_depth` for 16-bit, IDAT
-  split below the chunk limit, `worst_case_bytes`), deflate with the `png`
-  feature, stored blocks without; bake's own fixed-Huffman encoder is gone.
+  split below the chunk limit, `worst_case_bytes`); bake's own
+  fixed-Huffman encoder is gone. The pixels are identical; the files differ
+  (Sub row filter and miniz deflate instead of Paeth and fixed Huffman) and
+  are usually smaller. Builds without the `png` feature now write bake PNGs
+  uncompressed (stored deflate blocks). `encode_png` refuses images wider
+  or taller than 65,536 px (bakes are capped at 16,384).
 - `KHR_materials_anisotropy` in glTF export and import
   (`io::gltf::Material::{anisotropy_texture, anisotropy_strength,
   anisotropy_rotation}`), and `set_material` `anisotropy_texture`,
@@ -270,11 +278,14 @@ For game code written against rc.1, the short upgrade guide is
   computes up to 128 pending splits together (was 32); the tree is freed
   while the strips are built, each level's strips as it is assembled, and
   the level buffers are sized up front. Same output.
-- Benchmark rows `hair_cards_bake_50k` (the strands baked onto the finest
-  card level's atlas vs a Cycles EMIT bake, selected to active, of the
-  strands as tubes onto the same cards, read from an input GLB that
-  `meshforge-bench --write-inputs` writes; quality: the cards textured with
-  each side's coverage vs the strands, silhouette IoU at two cutoffs) and
+- Benchmark rows `hair_cards_bake_50k_ss4` (the strands baked onto the
+  finest card level's atlas vs a Cycles EMIT bake, selected to active, of
+  the strands as tubes onto the same cards, read from an input GLB that
+  `meshforge-bench --write-inputs` writes; Blender supersampled 4x per side
+  and box-averaged; quality: the cards textured with each side's coverage
+  vs the strands, silhouette IoU at two cutoffs), its 1x reference row
+  `hair_cards_bake_50k` (board value `reference`: bracketed, out of the
+  geometric mean) and
   `hair_fur_ball` (quality only: `hair_fur`'s shells and fins vs the
   strands Blender's Generate Hair Curves grows; bench-blender/README.md
   "Hair").

@@ -2217,8 +2217,10 @@ per edge of the triangulation (an upper bound). Errors: <code>invalid_argument</
 for a hair object as <code>object</code>, <code>layers</code> outside 1..64, a <code>length</code> or
 <code>uv_scale</code> that is not positive, <code>gravity</code> outside 0..1,
 <code>fin_min_angle_deg</code> outside 0..180, a <code>texture</code> key out of range;
-<code>op_failed</code> for a mesh without faces or with non-finite positions, or when
-the textures would exceed the session's image limits.</p>
+<code>op_failed</code> for a mesh without faces or with non-finite positions, faces
+that can't be turned into fur geometry (repeated or degenerate triangles:
+no objects are made), or when the textures would exceed the session's
+image limits.</p>
 <h3 id="texture-groom-maps">Texture groom maps</h3>
 <p>A groom map is an image painted in the hair surface's UV layout, like a
 texture on the density, length or selection input of Blender's hair node

@@ -2168,11 +2168,11 @@ declare module "meshforge" {
     name?: string;
     /** Shell layers. Default 16. Range >= 1, <= 64. */
     layers?: number;
-    /** Fur length. Default 0.02. Range >= 0, <= 1000000000. */
+    /** Fur length (> 0). Default 0.02. Range > 0, <= 1000000000. */
     length?: number;
     /** Droop at the tips along -Y, a fraction of the length. Default 0.3. Range >= 0, <= 1. */
     gravity?: number;
-    /** Texture repeats per unit of uv0 (or per scene unit without UVs). Default 4. Range >= 0, <= 1000000000. */
+    /** Texture repeats per unit of uv0 (or per scene unit without UVs; > 0). Default 4. Range > 0, <= 1000000000. */
     uv_scale?: number;
     /** Make the fins object. Default true. */
     fins?: boolean;

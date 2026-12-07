@@ -2793,8 +2793,10 @@ per edge of the triangulation (an upper bound). Errors: `invalid_argument`
 for a hair object as `object`, `layers` outside 1..64, a `length` or
 `uv_scale` that is not positive, `gravity` outside 0..1,
 `fin_min_angle_deg` outside 0..180, a `texture` key out of range;
-`op_failed` for a mesh without faces or with non-finite positions, or when
-the textures would exceed the session's image limits.
+`op_failed` for a mesh without faces or with non-finite positions, faces
+that can't be turned into fur geometry (repeated or degenerate triangles:
+no objects are made), or when the textures would exceed the session's
+image limits.
 
 ### Texture groom maps
 

@@ -471,6 +471,12 @@ impl Session {
             gltf::export_glb_with_stats(&scene, &opts).map_err(|e| CommandError::Export {
                 reason: e.to_string(),
             })?;
+        if st.fallback_tangents > 0 {
+            warnings.push(format!(
+                "{} vertex tangent(s) were parallel to their normal (or missing): written as an arbitrary direction across the normal; re-run the op that made them after editing normals",
+                st.fallback_tangents
+            ));
+        }
         if st.nonuniform_pose_joints > 0 {
             warnings.push(format!(
                 "{} posed joint(s) have a non-uniformly scaled bind: glTF applies the clip's rotation after that scale, so viewers show the pose only approximately (preview is exact)",

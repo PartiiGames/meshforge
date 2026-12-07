@@ -15,8 +15,9 @@ pub fn png_worst_case_bytes(w: u32, h: u32, channels: usize, depth: u8) -> u64 {
 /// Encodes `data` (`channels` floats per texel in `[0, 1]`, row-major,
 /// row 0 at the top) as PNG. `channels` is 1 (grey), 3 (RGB) or 4 (RGBA);
 /// `depth` is 8 or 16. Values are clamped and rounded; NaN becomes 0.
-/// Refuses (with [`BakeError::Invalid`]) a zero size, another channel count
-/// or depth, or data of the wrong length.
+/// Refuses (with [`BakeError::Invalid`]) a zero size, a side above 65,536
+/// pixels (the encoder's limit; bakes stop at [`super::MAX_BAKE_SIZE`]),
+/// another channel count or depth, or data of the wrong length.
 pub fn encode_png(data: &[f32], w: u32, h: u32, channels: usize, depth: u8) -> Result<Vec<u8>, BakeError> {
     if w == 0 || h == 0 {
         return Err(BakeError::Invalid("size", format!("a PNG needs a non-zero size, got {w} x {h}")));

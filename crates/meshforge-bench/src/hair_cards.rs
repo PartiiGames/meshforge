@@ -32,8 +32,9 @@ pub fn prepare(op: &str, p: &Value, input: &Value) -> Option<Result<(String, Run
     })
 }
 
-/// `hair_fur`: shells and fins on the input mesh with their textures (what
-/// the `hair_fur` command builds), timed together. Blender's side of the
+/// `hair_fur`: shells and fins on the input mesh with their textures' texels
+/// (what the `hair_fur` command builds, without its PNG encoding), timed
+/// together. Blender's side of the
 /// row grows real strands (Generate Hair Curves); quality compares our
 /// alpha-tested layers' silhouette with those strands.
 fn prepare_fur(p: &Value) -> (String, Runner) {
@@ -41,7 +42,7 @@ fn prepare_fur(p: &Value) -> (String, Runner) {
     let o = meshforge_bench::fur::options(p);
     let p = p.clone();
     (
-        "meshforge::hair_cards::fur::{shells, fins, shell_texture, fin_texture} (the hair_fur command's work)".into(),
+        "meshforge::hair_cards::fur::{shells, fins, shell_texture, fin_texture} (the hair_fur command's work without PNG encoding)".into(),
         Box::new(move |m| {
             let (t, r) = timed(|| -> Result<_, String> {
                 let sh = fur::shells(&m, &o).map_err(|e| e.to_string())?;
