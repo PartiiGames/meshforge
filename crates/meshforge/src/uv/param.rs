@@ -51,6 +51,17 @@ pub(crate) struct ParamOpts {
     pub slim_above: Option<f64>,
 }
 
+impl ParamOpts {
+    /// LSCM only: no ARAP, no SLIM.
+    pub(crate) fn conformal() -> Self {
+        ParamOpts {
+            arap_iterations: 0,
+            arap_above: None,
+            slim_above: None,
+        }
+    }
+}
+
 /// Flattens a disk chart. UVs per wedge, counter-clockwise = front.
 pub(crate) fn parameterize(cm: &ChartMesh, o: &ParamOpts) -> Result<Vec<V2>, ParamFail> {
     let frames: Vec<Option<[V2; 3]>> = cm

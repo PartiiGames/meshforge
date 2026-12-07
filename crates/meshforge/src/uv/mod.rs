@@ -131,7 +131,8 @@ pub struct UnwrapOptions {
     pub use_marked_seams: bool,
     /// Keep pinned UVs in place (see [`pin_layer`]): a chart with two or
     /// more distinct pinned UVs is flattened with them held (LSCM, then
-    /// ARAP for [`Flatten::Isometric`]), a chart with one is fitted to its
+    /// ARAP for [`Flatten::Isometric`]) as one piece, without the free
+    /// flattening or its fold retries; a chart with one is fitted to its
     /// previous UVs (rotation and scale) and moved onto the pin. Pinned
     /// charts are not packed; the others are packed as usual. Default true.
     pub use_pins: bool,
@@ -524,19 +525,8 @@ fn apply_pins(mesh: &Mesh, done: &mut [(ChartMesh, Vec<V2>)], opts: &UnwrapOptio
     };
     let arap = opts.flatten == Flatten::Isometric && opts.arap_iterations > 0;
     par_map_mut(done, |(cm, uv)| {
-        let mut target: Vec<Option<V2>> = vec![None; cm.pos.len()];
-        let mut distinct: Vec<[u64; 2]> = Vec::new();
-        for &(h, w) in &cm.corners {
-            if pins[h as usize] != 0 && target[w as usize].is_none() {
-                let p = st(h);
-                target[w as usize] = Some(p);
-                let key = [p[0].to_bits(), p[1].to_bits()];
-                if distinct.len() < 2 && !distinct.contains(&key) {
-                    distinct.push(key);
-                }
-            }
-        }
-        if distinct.is_empty() {
+        let (mut target, distinct) = pin_targets(cm, pins, old);
+        if distinct == 0 {
             return false;
         }
         // The chart's previous UVs; a mirrored layout (clockwise, v up) is
@@ -574,7 +564,7 @@ fn apply_pins(mesh: &Mesh, done: &mut [(ChartMesh, Vec<V2>)], opts: &UnwrapOptio
                 }
             }
         };
-        match distinct.len() {
+        match distinct {
             1 => {
                 // Rotation and scale from the chart's previous UVs, then
                 // onto the pin.
@@ -606,6 +596,12 @@ fn apply_pins(mesh: &Mesh, done: &mut [(ChartMesh, Vec<V2>)], opts: &UnwrapOptio
                 let Ok(mut out) = pinned::lscm_pinned(cm, &frames, &target) else {
                     // The solve failed: fit the free layout to the pins
                     // (least squares, rotation and scale) and snap them.
+                    // `flatten_charts` skips the free solve of charts with
+                    // two or more pins: make it now.
+                    if uv.is_empty() {
+                        *uv = param::parameterize(cm, &ParamOpts::conformal())
+                            .unwrap_or_else(|_| flatten_single_face(cm).0);
+                    }
                     let (from, to): (Vec<V2>, Vec<V2>) = target
                         .iter()
                         .enumerate()
@@ -662,6 +658,27 @@ fn apply_pins(mesh: &Mesh, done: &mut [(ChartMesh, Vec<V2>)], opts: &UnwrapOptio
             }
         }
     })
+}
+
+/// The pinned target of each wedge of `cm` (its first pinned corner's
+/// stored UV, v up) and how many distinct targets there are (0, 1, or 2
+/// for two or more).
+fn pin_targets(cm: &ChartMesh, pins: &[i32], old: &[[f32; 2]]) -> (Vec<Option<V2>>, usize) {
+    let mut target: Vec<Option<V2>> = vec![None; cm.pos.len()];
+    let mut distinct: Vec<[u64; 2]> = Vec::new();
+    for &(h, w) in &cm.corners {
+        if pins[h as usize] != 0 && target[w as usize].is_none() {
+            let p = old[h as usize];
+            // Stored v points down; the solver works with v up.
+            let p = [p[0] as f64, 1.0 - p[1] as f64];
+            target[w as usize] = Some(p);
+            let key = [p[0].to_bits(), p[1].to_bits()];
+            if distinct.len() < 2 && !distinct.contains(&key) {
+                distinct.push(key);
+            }
+        }
+    }
+    (target, distinct.len())
 }
 
 /// Project mode: group faces by normal, project each chart, bisect folds.
@@ -763,6 +780,20 @@ fn flatten_charts(
             .then_some(SLIM_ABOVE),
     };
 
+    // Pinned corners (see `apply_pins`), when they are used.
+    let mesh = ctx.mesh;
+    let pin_src = opts
+        .use_pins
+        .then(|| {
+            let pins = mesh
+                .attr(AttrDomain::Corner, &pin_layer(&opts.layer))
+                .and_then(|a| a.as_i32())?;
+            let old = mesh
+                .attr(AttrDomain::Corner, &opts.layer)
+                .and_then(|a| a.as_vec2())?;
+            Some((pins, old))
+        })
+        .flatten();
     let mut pending: Vec<Vec<FaceId>> = charts;
     let mut done: Vec<(ChartMesh, Vec<V2>)> = Vec::new();
     while !pending.is_empty() {
@@ -818,7 +849,15 @@ fn flatten_charts(
         let mut by_size: Vec<usize> = (0..ready.len()).collect();
         by_size.sort_by_key(|&i| (std::cmp::Reverse(ready[i].tris.len()), i));
         let c: &Ctx = ctx;
-        let solved = par_map_each(&by_size, |&i| solve_chart(c, &ready[i], &popts));
+        let solved = par_map_each(&by_size, |&i| match pin_src {
+            // Two or more pins: `apply_pins` solves the whole chart with
+            // the pins held, so its free layout (and any bisection of it)
+            // would be thrown away.
+            Some((pins, old)) if pin_targets(&ready[i], pins, old).1 >= 2 => {
+                Solved::Whole(Vec::new())
+            }
+            _ => solve_chart(c, &ready[i], &popts),
+        });
         let mut slots: Vec<Option<Solved>> = (0..ready.len()).map(|_| None).collect();
         for (&i, r) in by_size.iter().zip(solved) {
             slots[i] = Some(r);
@@ -992,15 +1031,8 @@ fn piece_step(ctx: &Ctx, faces: Vec<FaceId>, popts: &ParamOpts) -> Step {
 /// A single face that cannot be flattened cleanly: its LSCM layout without
 /// refinement, and the warning.
 fn flatten_single_face(cm: &ChartMesh) -> (Vec<V2>, String) {
-    let uv = param::parameterize(
-        cm,
-        &ParamOpts {
-            arap_iterations: 0,
-            arap_above: None,
-            slim_above: None,
-        },
-    )
-    .unwrap_or_else(|_| vec![[0.0, 0.0]; cm.pos.len()]);
+    let uv = param::parameterize(cm, &ParamOpts::conformal())
+        .unwrap_or_else(|_| vec![[0.0, 0.0]; cm.pos.len()]);
     (
         uv,
         format!(

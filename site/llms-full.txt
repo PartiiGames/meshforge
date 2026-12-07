@@ -1761,7 +1761,8 @@ not change.
   every method (default true).
 * `use_pins` (since 0.5.0): keep pinned UVs (`uv_pin`) exactly where they are (default
   true). A chart with two or more pinned UVs is flattened around them
-  (conformal, then isometric refinement with the pins held); a chart with
+  (conformal, then isometric refinement with the pins held), whole: it is
+  not split where it folds, the pins decide its shape; a chart with
   one is fitted to its previous UVs (rotation and scale) and moved onto the
   pin. Pinned charts stay where they are; the other charts are packed into
   the unit square as usual (they can overlap pinned charts: pin, then
@@ -3213,8 +3214,8 @@ the brightest texel. The same `seed` gives the same images on every machine.
 `denoise` (0..=8 passes, default 0 = off) runs the same edge-aware filter
 as `bake_ao`'s over each lightmap. It loses some energy where it rejects
 bright outliers (fireflies near lights): on the bench room the mean
-lightmap value drops by about 4.2%, 2.3%, 1.2% and 0.6% at 4, 8, 16 and 32
-samples (provisional: measured before a lightmap sampler fix), so use more samples (16 or more) where absolute brightness
+lightmap value drops by about 4.3%, 2.3%, 1.1% and 0.5% at 4, 8, 16 and 32
+samples, so use more samples (16 or more) where absolute brightness
 matters. `lights` takes at most 64 lights.
 
 ```json

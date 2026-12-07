@@ -711,12 +711,9 @@ fn unbalanced_bisection_is_depth_guarded_and_order_stable() {
     assert_eq!(key(&solve_pieces_flat(ps, &peel)), key(&nested));
 }
 
-/// The guard keeps real layouts: a crumpled grid chart that bisects deeply,
-/// solved with every level on the worklist (limit 0) and with a few nested
-/// levels, equals the fully nested solve bit for bit.
-#[test]
-fn worklist_and_nested_bisection_agree_on_a_real_chart() {
-    let n = 30u32;
+/// A unit grid of `n` x `n` quads with hashed heights (amplitude 0.12):
+/// one chart whose free LSCM folds, so it bisects deeply.
+fn crumpled_grid(n: u32) -> Mesh {
     let mut pos = Vec::new();
     for j in 0..=n {
         for i in 0..=n {
@@ -734,7 +731,74 @@ fn worklist_and_nested_bisection_agree_on_a_real_chart() {
         .flat_map(|j| (0..n).map(move |i| j * w + i))
         .map(|a| [a, a + 1, a + w + 1, a + w])
         .collect();
-    let m = Mesh::from_polygons(&pos, &faces).unwrap();
+    Mesh::from_polygons(&pos, &faces).unwrap()
+}
+
+/// A chart pinned along its whole boundary skips the free flattening: one
+/// chart, held by its pins, never bisected (its free LSCM folds and would
+/// split it), every pinned corner kept bit for bit.
+#[test]
+fn pinned_chart_is_solved_whole_without_free_retries() {
+    let mut m = crumpled_grid(30);
+    let o = UnwrapOptions {
+        charts: ChartMode::Seams,
+        flatten: Flatten::Conformal,
+        ..Default::default()
+    };
+    let mut free = m.clone();
+    let r = unwrap(&mut free, &o).unwrap();
+    assert!(r.splits > 0, "the free unwrap should fold and split");
+    // Planar UVs (x, 1 - y: stored v points down), boundary corners pinned.
+    let uv: Vec<[f32; 2]> = (0..m.halfedge_slots())
+        .map(|h| {
+            let h = crate::handles::HalfEdgeId::new(h as u32);
+            if m.is_halfedge_alive(h) && m.face(h).is_some() {
+                let p = m.position(m.from_vertex(h));
+                [p[0], 1.0 - p[1]]
+            } else {
+                [0.0, 0.0]
+            }
+        })
+        .collect();
+    m.set_attr(
+        AttrDomain::Corner,
+        &o.layer,
+        crate::attr::AttrData::Vec2(uv),
+    )
+    .unwrap();
+    let boundary: Vec<_> = m
+        .faces()
+        .flat_map(|f| m.face_halfedges(f))
+        .filter(|&h| m.is_boundary_vertex(m.from_vertex(h)))
+        .collect();
+    set_pins(&mut m, &o.layer, &boundary, true);
+    let held: Vec<[u32; 2]> = {
+        let a = m
+            .attr(AttrDomain::Corner, &o.layer)
+            .and_then(|a| a.as_vec2())
+            .unwrap();
+        boundary
+            .iter()
+            .map(|h| a[h.index()].map(f32::to_bits))
+            .collect()
+    };
+    let r = unwrap(&mut m, &o).unwrap();
+    assert_eq!((r.charts, r.pinned_charts, r.splits), (1, 1, 0), "{r:?}");
+    let a = m
+        .attr(AttrDomain::Corner, &o.layer)
+        .and_then(|a| a.as_vec2())
+        .unwrap();
+    for (h, v) in boundary.iter().zip(&held) {
+        assert_eq!(a[h.index()].map(f32::to_bits), *v);
+    }
+}
+
+/// The guard keeps real layouts: a crumpled grid chart that bisects deeply,
+/// solved with every level on the worklist (limit 0) and with a few nested
+/// levels, equals the fully nested solve bit for bit.
+#[test]
+fn worklist_and_nested_bisection_agree_on_a_real_chart() {
+    let m = crumpled_grid(30);
     let ctx = chart::Ctx::new(&m);
     let popts = ParamOpts {
         arap_iterations: 12,
