@@ -7,7 +7,7 @@
 //! UVs are stored v down (glTF); rotations here act on the stored values,
 //! which mirrors their sense but not the result (an axis stays an axis).
 
-use super::geom::unit_sqrt;
+use super::geom::{not_gt, unit_sqrt};
 use super::UvError;
 use crate::attr::AttrDomain;
 use crate::handles::{EdgeId, FaceId, HalfEdgeId};
@@ -560,7 +560,7 @@ pub fn align(
                     }
                 }
                 let len = (c4 * c4 + s4 * s4).sqrt();
-                if !(len > 0.0) || !len.is_finite() {
+                if not_gt(len, 0.0) || !len.is_finite() {
                     continue;
                 }
                 // Principal 4th root of the mean direction: (cos θ, sin θ),

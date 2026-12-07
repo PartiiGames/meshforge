@@ -254,9 +254,9 @@ fn udim_spread(
         let e = bb
             .entry(roots[face_of[c]])
             .or_insert(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]));
-        for k in 0..2 {
-            e.0[k] = e.0[k].min(p[k] as f64);
-            e.1[k] = e.1[k].max(p[k] as f64);
+        for (k, &x) in p.iter().enumerate() {
+            e.0[k] = e.0[k].min(x as f64);
+            e.1[k] = e.1[k].max(x as f64);
         }
     }
     // Per island: (box centre, power-of-two scale, tile centre).
