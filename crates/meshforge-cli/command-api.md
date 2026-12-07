@@ -2163,6 +2163,8 @@ the light travels) and `{"type":"point","position":[x,y,z],"power":100}`
 texels per side per object, `margin` (default 4). PNGs clip above 1:
 `exposure` scales before writing, and the result's `max_value` reports
 the brightest texel. The same `seed` gives the same images on every machine.
+`denoise` (0..=8 passes, default 0 = off) runs the same edge-aware filter
+as `bake_ao`'s over each lightmap.
 
 ```json
 [{"op":"uv_lightmap","object":"box"},{"op":"bake_lightmap","objects":["box"],"lights":[{"type":"sun","direction":[0.3,0.5,-1],"strength":3},{"type":"point","position":[0,0,3],"power":200}],"size":64,"samples":8,"bounces":2}]
@@ -2173,7 +2175,7 @@ Result: `{"op":"bake_lightmap","image":{"name":"box_lightmap",...},"lightmap":{"
 Errors: `unknown_object`; `invalid_argument` (field `uv`) when a baked
 object has no such UV set; (`lights[i]`) a sun without a direction, a
 negative strength or power, a non-finite position or colour; (`size`,
-`samples`, `bounces`, `margin`, `exposure`, `bit_depth`) out of range,
+`samples`, `bounces`, `denoise`, `margin`, `exposure`, `bit_depth`) out of range,
 or size² × samples × bounces × objects over 2^34.
 
 ### create_skeleton / auto_weights / transfer_weights

@@ -376,6 +376,7 @@ pub fn run_lightmap(m: &mut Mesh, p: &Value, input: &Value) -> Result<BakeImage,
         bounces: g("bounces", 3) as u32,
         seed: g("seed", 0),
         margin: g("margin", 4) as u32,
+        denoise: g("denoise", 0) as u32,
     };
     let mut r = bake_lightmaps(&[obj], &lights, &opts).map_err(|e| e.to_string())?;
     r.pop().flatten().ok_or_else(|| "no lightmap".to_string())

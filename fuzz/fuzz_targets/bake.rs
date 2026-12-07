@@ -91,7 +91,7 @@ fuzz_target!(|data: &[u8]| {
         Light::Sun { direction: [b.f32_in(-1.0, 1.0), b.f32_in(-1.0, 1.0), b.f32_in(-1.0, 1.0)], irradiance: [b.f32_in(0.0, 4.0); 3] },
         Light::Point { position: [b.f32_in(-2.0, 2.0), b.f32_in(-2.0, 2.0), b.f32_in(-2.0, 2.0)], intensity: [b.f32_in(0.0, 10.0); 3] },
     ];
-    let lopts = LightmapBakeOptions { samples: 1 + b.below(4) as u32, bounces: b.below(4) as u32, seed: b.u16() as u64, margin: b.below(4) as u32 };
+    let lopts = LightmapBakeOptions { samples: 1 + b.below(4) as u32, bounces: b.below(4) as u32, seed: b.u16() as u64, margin: b.below(4) as u32, denoise: b.below(3) as u32 };
     if let Ok(r) = bake_lightmaps(&[lobj(&s, true), lobj(&high, false)], &lights, &lopts) {
         let img = r[0].as_ref().expect("baked");
         assert!(r[1].is_none());

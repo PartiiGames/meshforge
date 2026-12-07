@@ -73,11 +73,14 @@ pub struct LightmapBakeOptions {
     pub seed: u64,
     /// Edge-padding rings in texels.
     pub margin: u32,
+    /// Edge-aware denoise passes (0 = off, up to
+    /// [`super::MAX_DENOISE_PASSES`]); see [`super::AoOptions::denoise`].
+    pub denoise: u32,
 }
 
 impl Default for LightmapBakeOptions {
     fn default() -> Self {
-        LightmapBakeOptions { samples: 64, bounces: 3, seed: 0, margin: 4 }
+        LightmapBakeOptions { samples: 64, bounces: 3, seed: 0, margin: 4, denoise: 0 }
     }
 }
 
@@ -182,6 +185,10 @@ pub fn bake_lightmaps(
     if opts.margin > MAX_BAKE_MARGIN {
         return Err(BakeError::Invalid("margin", format!("must be in 0..={MAX_BAKE_MARGIN}, got {}", opts.margin)));
     }
+    if opts.denoise > super::MAX_DENOISE_PASSES {
+        return Err(BakeError::Invalid("denoise", format!("must be in 0..={}, got {}", super::MAX_DENOISE_PASSES, opts.denoise)));
+    }
+    let den = opts.denoise > 0;
     let finite3 = |v: &[f32; 3]| v.iter().all(|x| x.is_finite() && *x >= 0.0);
     for l in lights {
         let ok = match l {
@@ -207,7 +214,7 @@ pub fn bake_lightmaps(
         }
         if o.bake {
             check_size(o.width, o.height)?;
-            check_memory(o.width, o.height, BYTES_PER_TEXEL_LIGHTMAP)?;
+            check_memory(o.width, o.height, BYTES_PER_TEXEL_LIGHTMAP + if den { super::BYTES_PER_TEXEL_DENOISE } else { 0 })?;
         }
         let off = pos.len() as u32;
         pos.extend_from_slice(&o.surface.positions);
@@ -230,7 +237,10 @@ pub fn bake_lightmaps(
             out.push(None);
             continue;
         }
-        let (mut data, mut mask) = bake_bands(o.surface, o.width, o.height, 3, |texel, t, [c1, c2], px| {
+        // With denoise on, texels also keep the centre's position and
+        // normal (channels 3..9) to guide the filter.
+        let ch = if den { 9 } else { 3 };
+        let (mut data, mut mask) = bake_bands(o.surface, o.width, o.height, ch, |texel, t, [c1, c2], px| {
             let tv = o.surface.tris[t as usize];
             let grad = bary_grad(&o.surface.uvs, tv, o.width, o.height);
             let key = texel_key(opts.seed ^ ((oi as u64) << 40), texel);
@@ -286,8 +296,22 @@ pub fn bake_lightmaps(
             for k in 0..3 {
                 px[k] = (acc[k] / n_ok as f64) as f32;
             }
+            if den {
+                let (p, n) = match scene.shade(oi, t as usize, [1.0 - c1 - c2, c1, c2], None) {
+                    Some((p, n, _)) => (p, n),
+                    None => ([f32::NAN; 3], [0.0; 3]),
+                };
+                px[3..6].copy_from_slice(&p);
+                px[6..9].copy_from_slice(&n);
+            }
             true
         });
+        if den {
+            let g = |k: usize| -> Vec<[f32; 3]> { data.chunks_exact(9).map(|c| [c[k], c[k + 1], c[k + 2]]).collect() };
+            let (gp, gn) = (g(3), g(6));
+            data = data.chunks_exact(9).flat_map(|c| [c[0], c[1], c[2]]).collect();
+            super::denoise::denoise(&mut data, 3, &mask, o.width, o.height, &gp, &gn, opts.denoise, 1.0);
+        }
         dilate(&mut data, &mut mask, o.width, o.height, 3, opts.margin);
         out.push(Some(BakeImage { width: o.width, height: o.height, channels: 3, data, mask }));
     }
@@ -359,6 +383,25 @@ mod tests {
         let mean = img.data.iter().sum::<f32>() / img.data.len() as f32;
         assert!((mean - 1.0).abs() < 0.02, "{mean}");
         assert_eq!(a[0], bake_lightmaps(&objs, &[], &o).unwrap()[0]);
+    }
+
+    #[test]
+    fn denoise_brings_few_samples_closer_to_many() {
+        // Emissive ceiling of finite size over the floor: smooth indirect
+        // light, noisy at few samples.
+        let floor = quad(0.0, 2.0, false);
+        let ceil = quad(0.5, 1.5, true);
+        let mut objs = [obj(&floor, 0.0, 0.0, true), obj(&ceil, 0.0, 1.0, false)];
+        objs[0].width = 48;
+        objs[0].height = 48;
+        let o = LightmapBakeOptions { samples: 4, bounces: 1, margin: 0, ..Default::default() };
+        let reference = bake_lightmaps(&objs, &[], &LightmapBakeOptions { samples: 1024, ..o.clone() }).unwrap().remove(0).unwrap();
+        let raw = bake_lightmaps(&objs, &[], &o).unwrap().remove(0).unwrap();
+        let den = bake_lightmaps(&objs, &[], &LightmapBakeOptions { denoise: 3, ..o.clone() }).unwrap().remove(0).unwrap();
+        let mse = |a: &BakeImage| a.data.iter().zip(&reference.data).map(|(x, y)| ((x - y) as f64).powi(2)).sum::<f64>();
+        assert!(mse(&den) < 0.5 * mse(&raw), "{} vs {}", mse(&den), mse(&raw));
+        assert_eq!(den, bake_lightmaps(&objs, &[], &LightmapBakeOptions { denoise: 3, ..o.clone() }).unwrap().remove(0).unwrap());
+        assert!(bake_lightmaps(&objs, &[], &LightmapBakeOptions { denoise: 9, ..o }).is_err());
     }
 
     #[test]

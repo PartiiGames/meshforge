@@ -164,6 +164,7 @@ pub(super) struct BakeLightmapArgs {
     pub size: Option<u32>,
     pub samples: Option<u32>,
     pub bounces: Option<u32>,
+    pub denoise: Option<u32>,
     pub seed: Option<u64>,
     pub margin: Option<u32>,
     pub uv: Option<u32>,
@@ -680,6 +681,10 @@ impl Session {
         if bounces > 16 {
             return Err(CommandError::invalid_with("bounces", format!("must be in 0..=16, got {bounces}"), "0..=16", "3 is usually enough for interiors"));
         }
+        let denoise = a.denoise.unwrap_or(0);
+        if denoise > crate::bake::MAX_DENOISE_PASSES {
+            return Err(CommandError::invalid_with("denoise", format!("must be in 0..={}, got {denoise}", crate::bake::MAX_DENOISE_PASSES), "0 (off) to 8", "2-4 passes clean a low-sample bake; 0 keeps the raw estimate"));
+        }
         let margin = a.margin.unwrap_or(4);
         if margin > crate::bake::MAX_BAKE_MARGIN {
             return Err(CommandError::invalid_with("margin", format!("must be in 0..={}, got {margin}", crate::bake::MAX_BAKE_MARGIN), format!("0..={}", crate::bake::MAX_BAKE_MARGIN), ""));
@@ -791,7 +796,7 @@ impl Session {
             .iter()
             .map(|(_, b)| LightmapObject { surface: &b.surface, albedo: b.albedo.clone(), emission: b.emission.clone(), bake: b.bake, width: size, height: size })
             .collect();
-        let imgs = bake_lightmaps(&objs, &lights, &LightmapBakeOptions { samples, bounces, seed: a.seed.unwrap_or(0), margin }).map_err(|e| match e {
+        let imgs = bake_lightmaps(&objs, &lights, &LightmapBakeOptions { samples, bounces, seed: a.seed.unwrap_or(0), margin, denoise }).map_err(|e| match e {
             BakeError::Invalid(k, r) => CommandError::invalid(k, r),
             e => CommandError::invalid("objects", e.to_string()),
         })?;

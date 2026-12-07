@@ -178,6 +178,9 @@ For game code written against rc.1, the short upgrade guide is
   row `bake_ao_terrain_1k_denoised` (labelled "denoised, matched PSNR vs
   Blender's converged reference", outside the geometric mean; cases take
   `meshforge_params`, merged over `op_params` on our side only).
+  `bake_lightmap` takes the same `denoise` (`LightmapBakeOptions::denoise`);
+  bench sweep rows `bake_lightmap_room_1k_dn3_s{4,8,16,32}` and board row
+  `bake_lightmap_room_1k_denoised`.
 - **Faster bakes**: AO, thickness and lightmap rays run on a 4-wide BVH
   (collapsed from the SAH tree, 4-triangle packets); the SAH BVH build
   scans and gathers in parallel (the same tree); the normal bake borrows a
