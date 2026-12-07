@@ -9,11 +9,11 @@
 //! The packer keeps that gap between every pair of charts and to the
 //! border on its raster, so the layout has no overlap. When the gap cannot
 //! be kept for that many charts it is narrowed and the report (and a
-//! warning) give the padding actually kept.
+//! warning) give the padding actually kept. From 512 automatic charts on
+//! (Standard quality) the packer's fast raster search is used: a much
+//! cheaper pack, a little less tight (1449 charts: 46.3% instead of 54.8%).
 
-use super::{
-    unwrap, ChartMode, Flatten, PackRotation, UnwrapOptions, UnwrapReport, UvError, UvQuality,
-};
+use super::{ChartMode, Flatten, PackRotation, UnwrapOptions, UnwrapReport, UvError, UvQuality};
 use crate::handles::EdgeId;
 use crate::mesh::Mesh;
 
@@ -242,7 +242,7 @@ pub fn lightmap_pack(mesh: &mut Mesh, opts: &LightmapOptions) -> Result<Lightmap
         use_pins: false,
         ..Default::default()
     };
-    let r = unwrap(mesh, &u)?;
+    let r = super::unwrap_as(mesh, &u, true)?;
     let padding_px = r.margin * opts.resolution as f64;
     Ok(LightmapReport {
         unwrap: r,

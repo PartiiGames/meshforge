@@ -394,6 +394,119 @@ enum UvKind {
     Udim,
 }
 
+/// Overlap between different UV islands (faces joined across edges whose
+/// corners carry identical UVs on both sides), per tile at `res`² texel
+/// centres over every tile used: (texels covered by two or more islands,
+/// texels covered). An island folding over itself (an artist's mirrored or
+/// folded triangles) does not count: packing can only add overlap between
+/// islands.
+fn island_overlap(f: &MeshFile, res: usize) -> (usize, usize) {
+    let uv = f.uvs.as_ref().expect("uvs");
+    let offs = f.offsets();
+    let nf = f.sizes.len();
+    let mut face_of = vec![0usize; f.corners.len()];
+    for fi in 0..nf {
+        face_of[offs[fi] as usize..offs[fi + 1] as usize].fill(fi);
+    }
+    // Directed edge (a, b) -> its corners (at a, at b).
+    let mut directed: std::collections::HashMap<(u32, u32), (usize, usize)> = Default::default();
+    for fi in 0..nf {
+        let (s0, s1) = (offs[fi] as usize, offs[fi + 1] as usize);
+        for c in s0..s1 {
+            let d = if c + 1 == s1 { s0 } else { c + 1 };
+            directed.insert((f.corners[c], f.corners[d]), (c, d));
+        }
+    }
+    let mut parent: Vec<usize> = (0..nf).collect();
+    fn find(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    let bits = |p: [f32; 2]| p.map(f32::to_bits);
+    for (&(a, b), &(ca, cb)) in &directed {
+        if a > b {
+            continue;
+        }
+        let Some(&(rb, ra)) = directed.get(&(b, a)) else {
+            continue;
+        };
+        // (b, a)'s corners: rb at b, ra at a.
+        if bits(uv[ca]) == bits(uv[ra]) && bits(uv[cb]) == bits(uv[rb]) {
+            let (x, y) = (find(&mut parent, face_of[ca]), find(&mut parent, face_of[rb]));
+            if x != y {
+                parent[x.max(y)] = x.min(y);
+            }
+        }
+    }
+    // Per tile: the first island covering each texel centre (u32::MAX if
+    // none); another island there marks the texel overlapped.
+    type Grid = (Vec<u32>, Vec<bool>);
+    let r = res as f64;
+    let mut grids: std::collections::BTreeMap<(i64, i64), Grid> = Default::default();
+    let side = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| {
+        (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])
+    };
+    for fi in 0..nf {
+        let isl = find(&mut parent, fi) as u32;
+        let (s0, s1) = (offs[fi] as usize, offs[fi + 1] as usize);
+        // v up, as the UDIM tiles are numbered.
+        let q = |c: usize| [uv[c][0] as f64, 1.0 - uv[c][1] as f64];
+        for k in s0 + 1..s1.saturating_sub(1) {
+            let mut t = [q(s0), q(k), q(k + 1)];
+            let o = side(t[0], t[1], t[2]);
+            if o == 0.0 || !o.is_finite() {
+                continue;
+            }
+            if o < 0.0 {
+                t.swap(1, 2);
+            }
+            let tile = (
+                ((t[0][0] + t[1][0] + t[2][0]) / 3.0).floor() as i64,
+                ((t[0][1] + t[1][1] + t[2][1]) / 3.0).floor() as i64,
+            );
+            let (gx, gy) = (tile.0 as f64, tile.1 as f64);
+            let (g, over) = grids
+                .entry(tile)
+                .or_insert_with(|| (vec![u32::MAX; res * res], vec![false; res * res]));
+            let lo = |k: usize| t.iter().map(|p| p[k]).fold(f64::INFINITY, f64::min);
+            let hi = |k: usize| t.iter().map(|p| p[k]).fold(f64::NEG_INFINITY, f64::max);
+            let ix0 = ((lo(0) - gx) * r - 0.5).ceil().max(0.0) as usize;
+            let iy0 = ((lo(1) - gy) * r - 0.5).ceil().max(0.0) as usize;
+            let ix1 = (((hi(0) - gx) * r - 0.5).floor().min(r - 1.0)).max(-1.0);
+            let iy1 = (((hi(1) - gy) * r - 0.5).floor().min(r - 1.0)).max(-1.0);
+            if ix1 < 0.0 || iy1 < 0.0 {
+                continue;
+            }
+            for iy in iy0..=iy1 as usize {
+                let y = gy + (iy as f64 + 0.5) / r;
+                for ix in ix0..=ix1 as usize {
+                    let c = [gx + (ix as f64 + 0.5) / r, y];
+                    if side(t[0], t[1], c) > 0.0
+                        && side(t[1], t[2], c) > 0.0
+                        && side(t[2], t[0], c) > 0.0
+                    {
+                        let i = iy * res + ix;
+                        if g[i] == u32::MAX {
+                            g[i] = isl;
+                        } else if g[i] != isl {
+                            over[i] = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let (mut n_over, mut n_cov) = (0, 0);
+    for (g, over) in grids.values() {
+        n_cov += g.iter().filter(|&&x| x != u32::MAX).count();
+        n_over += over.iter().filter(|&&x| x).count();
+    }
+    (n_over, n_cov)
+}
+
 /// UDIM numbers: faces whose corners lie in more than one tile, tiles
 /// used, and the mean UV area per used tile (v up: stored v is down).
 fn udim_numbers(f: &MeshFile) -> (usize, usize, f64) {
@@ -621,8 +734,12 @@ fn uv_case_kind(
         } else {
             0
         };
+        let (ob, cb) = island_overlap(&mb, 1024);
+        let (om, cm) = island_overlap(&mm, 1024);
+        let frac = |o: usize, c: usize| if c > 0 { o as f64 / c as f64 } else { 0.0 };
         metrics["udim"] = json!({
             "input_tiles": ni,
+            "island_overlap": { "blender": r(frac(ob, cb)), "meshforge": r(frac(om, cm)) },
             "blender": { "crossing_faces": xb, "tiles": nb, "mean_tile_efficiency": r(eb) },
             "meshforge": { "crossing_faces": xm, "tiles": nm, "mean_tile_efficiency": r(em) },
         });
@@ -686,6 +803,23 @@ fn uv_case_kind(
             100.0 * g("meshforge", "mean_tile_efficiency"),
             100.0 * g("blender", "mean_tile_efficiency")
         );
+        let io = &u["island_overlap"];
+        let (iob, iom) = (
+            io["blender"].as_f64().unwrap_or(0.0),
+            io["meshforge"].as_f64().unwrap_or(0.0),
+        );
+        summary += &format!(
+            " · overlap between islands {:.3}% vs {:.3}%",
+            100.0 * iom,
+            100.0 * iob
+        );
+        if iom > iob + 1e-6 {
+            worse.push(format!(
+                "overlap between islands {:.3}% > Blender's {:.3}%",
+                100.0 * iom,
+                100.0 * iob
+            ));
+        }
         // Keep: every island stays in the tile it is in.
         let ni = u["input_tiles"].as_f64().unwrap_or(0.0);
         summary += &format!(" · input tiles {ni}");
@@ -792,7 +926,10 @@ fn uv_case_kind(
             }
         }
     }
-    if qm.overlap > qb.overlap + 1e-4 {
+    // UDIM: overlap is judged between different islands only (above): the
+    // artist islands fold over themselves, and the unit-square raster sees
+    // only tile 1001 of ours against all of Blender's one tile.
+    if qm.overlap > qb.overlap + 1e-4 && kind != UvKind::Udim {
         worse.push(format!(
             "overlap {:.3}% > {:.3}%",
             qm.overlap * 100.0,
@@ -821,7 +958,7 @@ fn uv_case_kind(
                 UvKind::Unwrap => "stretch, packing, flips and overlap no worse than Smart UV Project; charts differ by design",
                 UvKind::Seams => "stretch, packing, flips and overlap no worse than Blender's Unwrap at the same seams",
                 UvKind::Pins => "pinned UVs held at least as well as Blender's, stretch, flips and overlap no worse",
-                UvKind::Udim => "the input's tiles, no face spans two tiles, stretch and flips no worse than the input's, overlap no worse than Blender's (its headless Pack Islands packs one tile: efficiency reported only)",
+                UvKind::Udim => "the input's tiles, no face spans two tiles, stretch and flips no worse than the input's, overlap between different islands no worse than Blender's (its headless Pack Islands packs one tile: efficiency reported only)",
                 UvKind::Texel => "texel-density spread no worse than Blender's Average Islands Scale; stretch no worse; no flips added",
                 UvKind::Align => "islands at least as axis-aligned as Blender's Align Rotation; stretch no worse; no flips added",
                 UvKind::Lightmap => "no overlap; packing, smallest chart gap, stretch and flips no worse than Blender's Lightmap Pack",
@@ -2968,4 +3105,55 @@ fn hair_cards_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value, Stri
         "notes": ["ours: finest card level (opaque, no alpha); Blender: one ribbon per strand"],
         "metrics": Value::Object(sides),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two unit-ish quads sharing no edge: overlapping in UV they count,
+    /// side by side they do not; one quad folded onto itself does not.
+    #[test]
+    fn island_overlap_counts_only_different_islands() {
+        let quad = |uv: [[f32; 2]; 4], base: u32| (vec![base, base + 1, base + 2, base + 3], uv);
+        let sq = |x: f32, y: f32, s: f32| [[x, y], [x + s, y], [x + s, y - s], [x, y - s]];
+        let file = |quads: Vec<(Vec<u32>, [[f32; 2]; 4])>| MeshFile {
+            pos: Vec::new(),
+            sizes: vec![4; quads.len()],
+            corners: quads.iter().flat_map(|q| q.0.clone()).collect(),
+            normals: None,
+            uvs: Some(quads.iter().flat_map(|q| q.1).collect()),
+            no_positions: true,
+        };
+        // Stored v down: v = 1 - y.
+        let apart = file(vec![
+            quad(sq(0.1, 0.9, 0.3), 0),
+            quad(sq(0.6, 0.9, 0.3), 4),
+        ]);
+        assert_eq!(island_overlap(&apart, 64).0, 0);
+        let stacked = file(vec![
+            quad(sq(0.1, 0.9, 0.3), 0),
+            quad(sq(0.2, 0.8, 0.3), 4),
+        ]);
+        let (o, c) = island_overlap(&stacked, 64);
+        assert!(o > 0 && o < c, "{o} of {c}");
+        // One island of two faces (shared edge, same UVs) folded: the
+        // second face mirrored over the first. No overlap between islands.
+        let folded = MeshFile {
+            pos: Vec::new(),
+            sizes: vec![3, 3],
+            corners: vec![0, 1, 2, 1, 0, 3],
+            normals: None,
+            uvs: Some(vec![
+                [0.1, 0.9],
+                [0.5, 0.9],
+                [0.3, 0.5],
+                [0.5, 0.9],
+                [0.1, 0.9],
+                [0.3, 0.6],
+            ]),
+            no_positions: true,
+        };
+        assert_eq!(island_overlap(&folded, 64).0, 0);
+    }
 }
