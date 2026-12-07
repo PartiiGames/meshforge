@@ -336,7 +336,8 @@ output counts (the claim row bakes onto a subset of the cards).
 
 Three rows:
 
-- `hair_cards_bake_50k_careful` (**speed claim**): what a careful user
+- `hair_cards_bake_50k_careful` (**speed claim**, shown separately, out
+  of the board means: `"board": "coverage_caveat"`): what a careful user
   bakes. The active object is the cards our bake uses, up to 6 per atlas
   cell, joined (`blender_cards_per_cell` 6: `--write-inputs` writes only
   those cards), every strand selected, 4x supersampled.
@@ -411,13 +412,14 @@ rows is the every-card ss4 reference row (0.933 / 0.908).
 MAE in the probe tables used each texture's own pixel mask (since replaced
 by the shared mask); compare MAE only within a table.
 
-**Claim** (paired re-time on commit 836d36a, one boat xlarge VM, Blender
-`-t 4` and ours `--threads 4` on the same VM, 4 rounds alternating which
-side runs first, each round 1 warm-up + 3 repeats, medians of the 4 round
-medians; every timed row started only once the 1-minute load was at or
-below 1 (0.86 to 1.00 at row start; 1.9 to 2.8 at the end of the bake rows,
-Blender's own 4 threads); Blender's round medians on this row spread from
-79 s to 137 s):
+**Claim** (paired re-time on commit 836d36a, a single boat xlarge VM, not
+yet the 3-VM median; Blender `-t 4` and ours `--threads 4` on the same VM,
+4 rounds alternating which side runs first, each round 1 warm-up + 3
+repeats, medians of the 4 round medians. Every timed row started only once
+the 1-minute load was at or below 1 (0.86 to 1.00 at row start); the
+1-minute load logged at the end of each bake row was 1.90 to 2.83, from
+Blender's own 4 threads. Across the 4 rounds this row's ratio ranged from
+1292x to 1627x, with Blender's round medians from 79 s to 137 s):
 
 - Speed: ours 68.6 ms, Blender 103,085 ms (careful row): 1503x. Shown
   separately here and out of the board's means: the row is marked
@@ -429,10 +431,11 @@ Blender's own 4 threads); Blender's round medians on this row spread from
   is no more than plain opaque cards reach here (the opaque control scores
   0.941 too). Coverage accuracy is not claimed: our MAE is 0.204, Blender's
   0.148; the controls score 0.208 (opaque) and 0.136 (flat 50 % alpha).
-- Beside it: Blender baking only the cards' own strands (members only) took
-  18 s (one cold bake in the probe), with a lower IoU (0.900 / 0.856 /
-  0.800) and a different output; its coverage MAE, re-measured with the
-  shared mask in the functional gate, is 0.112.
+- Beside it: Blender baking only the cards' own strands (members only):
+  in the functional gate on the same commit and VM (one cold bake each,
+  untimed, started at load 1.7 to 2.0), 52,181 ms against 144,583 ms for
+  the careful setup; a lower IoU (0.900 / 0.856 / 0.800), coverage MAE
+  0.112 (shared mask), and a different output.
 
 Reference rows in the same re-time (no claim): every card active at 4x,
 ours 76.2 ms vs Blender 114,517 ms; at 1x, 83.0 ms vs 26,404 ms. Quality
