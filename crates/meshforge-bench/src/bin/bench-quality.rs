@@ -2714,11 +2714,22 @@ fn bake_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value, String> {
                     "; refs agree {:.2} dB",
                     metrics["vs_meshforge_reference"]["references_agree"]["psnr_db"].as_f64().unwrap_or(f64::NAN)
                 );
+            } else {
+                notes.push(format!(
+                    "our reference {rc} not found (looked at {}): references not compared, so a denoised row cannot claim; rebuild: bench-blender/refs/README.md",
+                    rm.display()
+                ));
             }
             verdict = if qm >= qb - tol_db { "within tolerance" } else { "differs" }.to_string();
             notes.push(format!("judged by PSNR against Blender's converged bake ({rc}); tolerance {tol_db} dB"));
         } else {
-            notes.push(format!("reference {rc} not found: not judged"));
+            // Never a silent fallback to another reference: say which file is missing.
+            notes.push(format!(
+                "reference {rc} not found (looked at {}{}): not judged; rebuild: bench-blender/refs/README.md",
+                rb.display(),
+                if std::env::var_os("MESHFORGE_BENCH_REFS").is_some() { "" } else { "; MESHFORGE_BENCH_REFS not set" }
+            ));
+            eprintln!("bench-quality: {name}: reference {rc} not found at {}: row unjudged", rb.display());
         }
     }
     Ok(json!({
