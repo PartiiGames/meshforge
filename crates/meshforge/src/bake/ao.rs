@@ -158,6 +158,7 @@ pub fn bake_ao(
         let mut s = 0;
         while s < opts.samples {
             fan.clear();
+            fan.set_hemisphere(g);
             while s < opts.samples && fan.len() < FAN {
                 let mut d = cosine_dir(sobol2(s, key), n, tb, bb);
                 let dg = dot(d, g);
@@ -271,6 +272,61 @@ mod tests {
         ] {
             assert!(bake_ao(&q, &[], &o).is_err());
         }
+    }
+
+    /// The fan traversal (with its whole-fan culls) gives the same image,
+    /// bit for bit, as tracing each sample alone.
+    #[test]
+    fn fans_bake_the_same_bits_as_single_rays() {
+        use crate::bake::sample::{cosine_dir, onb, sobol2, texel_key};
+        let m = crate::Mesh::torus(1.0, 0.4, 48, 24);
+        let s = BakeSurface::from_mesh(&m, crate::attr::UV0, None).unwrap();
+        let opts = AoOptions { width: 96, height: 96, samples: 80, distance: 0.6, margin: 0, ..Default::default() };
+        let img = bake_ao(&s, &[], &opts).unwrap();
+        let bvh = Bvh::new(&s.positions, &s.tris);
+        let bb = crate::math::Aabb::from_points(s.positions.iter().copied()).unwrap();
+        let d = sub(bb.max, bb.min);
+        let eps = (dot(d, d).sqrt() * 2e-5).max(1e-6);
+        let (data, _) = bake_bands(&s, 96, 96, 1, |texel, t, [w1, w2], out| {
+            let tv = s.tris[t as usize];
+            let w0 = 1.0 - w1 - w2;
+            let v = tv.map(|k| s.positions[k as usize]);
+            let p = [0, 1, 2].map(|c| w0 * v[0][c] + w1 * v[1][c] + w2 * v[2][c]);
+            let nv = tv.map(|k| s.normals[k as usize]);
+            let mut g = normalize(cross(sub(v[1], v[0]), sub(v[2], v[0])));
+            let mut n = normalize([0, 1, 2].map(|c| w0 * nv[0][c] + w1 * nv[1][c] + w2 * nv[2][c]));
+            if !is_unit(n) {
+                n = g;
+            }
+            if !is_unit(g) {
+                g = n;
+            }
+            if !is_unit(n) {
+                return false;
+            }
+            if dot(g, n) < 0.0 {
+                g = g.map(|x| -x);
+            }
+            let o = [0, 1, 2].map(|c| p[c] + g[c] * eps);
+            let (tb, bb) = onb(n);
+            let key = texel_key(opts.seed, texel);
+            let mut open = 0u32;
+            for smp in 0..opts.samples {
+                let mut d = cosine_dir(sobol2(smp, key), n, tb, bb);
+                let dg = dot(d, g);
+                if dg < 0.0 {
+                    d = [0, 1, 2].map(|c| d[c] - 2.0 * dg * g[c]);
+                }
+                if !bvh.intersect_any(o, d, 0.0, opts.distance) {
+                    open += 1;
+                }
+            }
+            out[0] = open as f32 / opts.samples as f32;
+            true
+        });
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&img.data), bits(&data));
+        assert!(data.iter().any(|&x| x > 0.0 && x < 1.0));
     }
 
     /// Where an AO bake's time goes (bench-like terrain, 1024², 64 samples):
