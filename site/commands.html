@@ -778,7 +778,8 @@ every chart, face-level segmentation) and is slower.</li>
 every method (default true).</li>
 <li><code>use_pins</code> (since 0.5.0): keep pinned UVs (<code>uv_pin</code>) exactly where they are (default
 true). A chart with two or more pinned UVs is flattened around them
-(conformal, then isometric refinement with the pins held); a chart with
+(conformal, then isometric refinement with the pins held), whole: it is
+not split where it folds, the pins decide its shape; a chart with
 one is fitted to its previous UVs (rotation and scale) and moved onto the
 pin. Pinned charts stay where they are; the other charts are packed into
 the unit square as usual (they can overlap pinned charts: pin, then

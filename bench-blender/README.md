@@ -412,34 +412,44 @@ rows is the every-card ss4 reference row (0.933 / 0.908).
 MAE in the probe tables used each texture's own pixel mask (since replaced
 by the shared mask); compare MAE only within a table.
 
-**Claim** (paired re-time on commit 836d36a, a single boat xlarge VM, not
-yet the 3-VM median; Blender `-t 4` and ours `--threads 4` on the same VM,
-4 rounds alternating which side runs first, each round 1 warm-up + 3
-repeats, medians of the 4 round medians. Every timed row started only once
-the 1-minute load was at or below 1 (0.86 to 1.00 at row start); the
-1-minute load logged at the end of each bake row was 1.90 to 2.83, from
-Blender's own 4 threads. Across the 4 rounds this row's ratio ranged from
-1292x to 1627x, with Blender's round medians from 79 s to 137 s):
+**Claim** (median of 3 boat xlarge VMs: the paired re-time on commit
+836d36a (VM1) and two more on 4a3b543 (VM2, VM3). Between the two commits the hair-card
+code (`hair_cards/`, which uses no `bake/` or `uv/` code), the benchmark
+harness crates and `blender_bench.py` are identical; the other changes
+(`bake/` lightmap, curvature and sampling, `uv/`, a command schema text,
+docs, fuzz seeds, `compare.py` board printing and the lightmap rows of
+`cases.json`) are outside the hair bake's path. On each VM Blender `-t 4` and ours `--threads 4` ran on that VM, 4
+rounds alternating which side runs first, each round 1 warm-up + 3
+repeats; a VM's figure is the median of its 4 round medians. Every timed
+row started only once the 1-minute load was at or below 1 (0.85 to 1.00 at
+row start); the 1-minute load logged at the end of each bake row was 1.90
+to 3.46, from Blender's own 4 threads):
 
-- Speed: ours 68.6 ms, Blender 103,085 ms (careful row): 1503x. Shown
-  separately here and out of the board's means: the row is marked
-  `"board": "coverage_caveat"`, since its coverage accuracy is worse than
-  Blender's.
-- Memory (the op's own peak): ours 25 MB, Blender 8,912 MB.
+- Speed (careful row): 1526x, the median of the three VMs' ratios 1503x,
+  1526x and 1664x; on the median VM (VM2) ours 67.8 ms, Blender 103,448 ms. Across all 12
+  rounds the ratio ranged from 1292x to 1925x, with Blender's round
+  medians from 67 s to 137 s. Shown separately here and out of the board's
+  means: the row is marked `"board": "coverage_caveat"`, since its coverage
+  accuracy is worse than Blender's.
+- Memory (the op's own peak): ours 25 MB, Blender 8,909 to 8,917 MB in
+  every round on all three VMs.
 - Quality: silhouette no worse on this input (ours IoU 0.941 / 0.940 /
   0.940 at cutoffs 1/255 / 0.3 / 0.5, Blender 0.925 / 0.908 / 0.884), which
   is no more than plain opaque cards reach here (the opaque control scores
   0.941 too). Coverage accuracy is not claimed: our MAE is 0.204, Blender's
   0.148; the controls score 0.208 (opaque) and 0.136 (flat 50 % alpha).
 - Beside it: Blender baking only the cards' own strands (members only):
-  in the functional gate on the same commit and VM (one cold bake each,
+  in the functional gate on 836d36a, same VM for both (one cold bake each,
   untimed, started at load 1.7 to 2.0), 52,181 ms against 144,583 ms for
   the careful setup; a lower IoU (0.900 / 0.856 / 0.800), coverage MAE
   0.112 (shared mask), and a different output.
 
-Reference rows in the same re-time (no claim): every card active at 4x,
-ours 76.2 ms vs Blender 114,517 ms; at 1x, 83.0 ms vs 26,404 ms. Quality
-figures above are from the functional gate on the same commit. The axis
+Reference rows in the same re-times (no claim; ours vs Blender ms on VM1 /
+VM2 / VM3): every card active at 4x, median ratio 1502x (VM1): 76.2 vs
+114,517 (1502x) / 68.7 vs 107,025 (1559x) / 57.5 vs 75,226 (1308x); at 1x,
+median ratio 318x (VM1): 83.0 vs 26,404 (318x) / 64.4 vs 22,425 (348x) /
+63.6 vs 19,077 (300x).
+Quality figures above are from the functional gate on 836d36a. The axis
 check measured a median card-to-strand distance of 0.0008 (0.0213 with the
 swap undone); the culled-strands check found 0 of 524,288 texels different.
 
