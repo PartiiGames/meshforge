@@ -14,7 +14,8 @@ use crate::strands::Surface;
 /// Checked `bake` options.
 struct BakePlan {
     opts: bake::BakeOptions,
-    cutoff: f32,
+    /// `None`: alpha-blended (coverage alpha).
+    cutoff: Option<f32>,
 }
 
 fn bake_plan(b: &HairCardsBake) -> Result<BakePlan, CommandError> {
@@ -43,6 +44,21 @@ fn bake_plan(b: &HairCardsBake) -> Result<BakePlan, CommandError> {
     if !(cutoff.is_finite() && (0.0..=1.0).contains(&cutoff)) {
         return Err(CommandError::invalid("bake.alpha_cutoff", format!("must be 0..=1, got {cutoff}")));
     }
+    let cutoff = match b.alpha.unwrap_or(HairCardsAlpha::Union) {
+        HairCardsAlpha::Union => Some(cutoff),
+        HairCardsAlpha::Coverage => {
+            if b.alpha_cutoff.is_some() {
+                return Err(CommandError::invalid_with(
+                    "bake.alpha_cutoff",
+                    "applies to `alpha` `union` only (`coverage` makes a blended material)",
+                    "not set",
+                    "drop alpha_cutoff, or use \"alpha\": \"union\"",
+                ));
+            }
+            opts.alpha = bake::CardAlpha::Coverage;
+            None
+        }
+    };
     Ok(BakePlan { opts, cutoff })
 }
 
@@ -290,8 +306,8 @@ impl Session {
                 roughness: 0.6,
                 base_color_texture: Some(slot(&image_names[0])),
                 anisotropy_texture: Some(slot(&image_names[1])),
-                alpha_mode: Some(AlphaModeArg::Mask),
-                alpha_cutoff: Some(plan.cutoff),
+                alpha_mode: Some(if plan.cutoff.is_some() { AlphaModeArg::Mask } else { AlphaModeArg::Blend }),
+                alpha_cutoff: plan.cutoff,
                 double_sided: true,
                 ..Default::default()
             });
