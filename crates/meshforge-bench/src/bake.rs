@@ -383,3 +383,28 @@ pub fn run_lightmap(m: &mut Mesh, p: &Value, input: &Value) -> Result<BakeImage,
     let mut r = bake_lightmaps(&[obj], &lights, &opts).map_err(|e| e.to_string())?;
     r.pop().flatten().ok_or_else(|| "no lightmap".to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use meshforge::bake::{MASK_BAKED, MASK_EMPTY};
+
+    #[test]
+    fn image_extra_mean_is_channel_0_of_baked_texels() {
+        // 2 x 2 RGB: three baked texels (channel 0 = 1, 2, 3) and one empty
+        // texel whose channel 0 is large; channels 1 and 2 differ from 0.
+        let img = BakeImage {
+            width: 2,
+            height: 2,
+            channels: 3,
+            data: vec![1.0, 10.0, 20.0, 2.0, 30.0, 40.0, 3.0, 50.0, 60.0, 100.0, 70.0, 80.0],
+            mask: vec![MASK_BAKED, MASK_BAKED, MASK_BAKED, MASK_EMPTY],
+        };
+        let e = image_extra(&img, &json!({ "size": 2 }));
+        assert_eq!(e["baked_texels"], json!(3));
+        assert_eq!(e["mean_ao"].as_f64(), Some(2.0));
+        // One channel: the plain mean of the baked texels.
+        let grey = BakeImage { channels: 1, data: vec![1.0, 2.0, 3.0, 100.0], ..img };
+        assert_eq!(image_extra(&grey, &json!({ "size": 2 }))["mean_ao"].as_f64(), Some(2.0));
+    }
+}

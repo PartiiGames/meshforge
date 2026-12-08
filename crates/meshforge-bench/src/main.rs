@@ -127,6 +127,9 @@ struct Input {
     offsets: Vec<u32>,
     /// `param_set` inputs: artist UVs, seams and pins (put on the mesh).
     uv_extras: Option<uvparity::UvExtras>,
+    /// `scene` inputs: per input corner, the lightmap UV (v down), put on
+    /// the mesh as `uv1`.
+    uv1: Option<Vec<[f32; 2]>>,
 }
 
 impl Input {
@@ -136,6 +139,7 @@ impl Input {
             corners: Vec::new(),
             offsets: vec![0],
             uv_extras: None,
+            uv1: None,
         }
     }
     fn p(&mut self, x: f64, y: f64, z: f64) {
@@ -153,6 +157,17 @@ impl Input {
                 return Err("param_set: the input did not build cleanly".into());
             }
             uvparity::apply(&mut m, &rep.corner_origin, x)?;
+        }
+        if let Some(uv) = &self.uv1 {
+            use meshforge::attr::{uv_name, AttrData, AttrDomain};
+            let layer: Vec<[f32; 2]> = (0..m.halfedge_slots())
+                .map(|h| match rep.corner_origin.get(h) {
+                    Some(&c) if c != u32::MAX => uv[c as usize],
+                    _ => [0.0; 2],
+                })
+                .collect();
+            m.set_attr(AttrDomain::Corner, &uv_name(1), AttrData::Vec2(layer))
+                .map_err(|_| "scene: uv1 layer length")?;
         }
         Ok(m)
     }
@@ -419,6 +434,74 @@ fn gen_obj_file(path: &str) -> Result<Input, String> {
     Ok(g)
 }
 
+/// Where `bench-blender/fetch_scene.py` + `scene_export.py` put the scene
+/// OBJs (`$MESHFORGE_SCENE_DIR`, else `<repo>/.cache/scenes`).
+fn scene_dir(root: &std::path::Path) -> std::path::PathBuf {
+    match std::env::var_os("MESHFORGE_SCENE_DIR") {
+        Some(d) if !d.is_empty() => d.into(),
+        _ => root.join(".cache").join("scenes"),
+    }
+}
+
+/// A scene from `bench-blender/scenes.json`: the OBJ `scene_export.py`
+/// wrote (checked against the manifest's sha256): positions, polygons and,
+/// per corner, the lightmap UV (`vt`, stored as `1 - v` like Blender's
+/// result files).
+fn gen_scene(name: &str) -> Result<Input, String> {
+    let root = REPO_ROOT.get().cloned().unwrap_or_default();
+    let man_path = root.join("bench-blender").join("scenes.json");
+    let man_text = std::fs::read_to_string(&man_path).map_err(|e| format!("{}: {e}", man_path.display()))?;
+    let man: Value = serde_json::from_str(&man_text).map_err(|e| format!("{}: {e}", man_path.display()))?;
+    let want = man["scenes"][name]["obj_sha256"]
+        .as_str()
+        .ok_or_else(|| format!("scenes.json: no scene {name}"))?;
+    let path = scene_dir(&root).join(format!("{name}.obj"));
+    let data = std::fs::read(&path).map_err(|e| format!("{}: {e} (run bench-blender/fetch_scene.py)", path.display()))?;
+    if meshforge_bench::sha256::hex(&data) != want {
+        return Err(format!("{}: sha256 mismatch (run bench-blender/fetch_scene.py)", path.display()));
+    }
+    let text = std::str::from_utf8(&data).map_err(|e| e.to_string())?;
+    let num = |w: Option<&str>| -> Result<f64, String> { w.ok_or("short line")?.parse::<f64>().map_err(|e| e.to_string()) };
+    let idx = |w: &str| -> Result<usize, String> {
+        let i: usize = w.parse().map_err(|e: std::num::ParseIntError| e.to_string())?;
+        i.checked_sub(1).ok_or_else(|| "OBJ index 0".to_string())
+    };
+    let mut g = Input::new();
+    let mut vts: Vec<[f32; 2]> = Vec::new();
+    let mut uv: Vec<[f32; 2]> = Vec::new();
+    let mut face: Vec<u32> = Vec::new();
+    for line in text.lines() {
+        let mut it = line.split_whitespace();
+        match it.next() {
+            Some("v") => {
+                let (x, y, z) = (num(it.next())?, num(it.next())?, num(it.next())?);
+                g.p(x, y, z);
+            }
+            Some("vt") => {
+                let (u, v) = (num(it.next())? as f32, num(it.next())? as f32);
+                vts.push([u, 1.0 - v]);
+            }
+            Some("f") => {
+                face.clear();
+                for w in it {
+                    let mut s = w.split('/');
+                    let vi = idx(s.next().unwrap_or(""))?;
+                    let ti = idx(s.next().unwrap_or(""))?;
+                    if vi >= g.pos.len() {
+                        return Err(format!("{name}: vertex index out of range"));
+                    }
+                    face.push(vi as u32);
+                    uv.push(*vts.get(ti).ok_or_else(|| format!("{name}: vt index out of range"))?);
+                }
+                g.face(&face);
+            }
+            _ => {}
+        }
+    }
+    g.uv1 = Some(uv);
+    Ok(g)
+}
+
 fn gen_input(input: &Value) -> Result<Input, String> {
     let gen = input
         .get("generator")
@@ -432,6 +515,7 @@ fn gen_input(input: &Value) -> Result<Input, String> {
                 .and_then(Value::as_str)
                 .ok_or("input param path missing")?,
         ),
+        "scene" => gen_scene(p.get("name").and_then(Value::as_str).ok_or("input param name missing")?),
         "grid" => Ok(gen_grid(u(&p, "n")?, f(&p, "size", 2.0), center(&p))),
         "terrain" => {
             let mut g = gen_grid(u(&p, "n")?, f(&p, "size", 2.0), [0.0; 3]);

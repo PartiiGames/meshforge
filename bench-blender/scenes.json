@@ -1,0 +1,21 @@
+{
+ "description": "Scenes for the scene bake rows (bench-blender/cases-scene.json). Never committed: bench-blender/fetch_scene.py downloads each zip, checks its sha256 and extracts it into the cache directory; bench-blender/scene_export.py (headless Blender, untimed) joins the scene's render-visible meshes into one OBJ with one lightmap UV layer, which both benchmark sides read and check against obj_sha256. CC0 or CC-BY only; credit CC-BY authors in any published result.",
+ "scenes": {
+  "classroom": {
+   "zip_url": "https://download.blender.org/demo/test/classroom.zip",
+   "zip_bytes": 70279690,
+   "zip_sha256": "0f0ecc58d45f12b2f4272a53e2d8e69135518e16e956b118f10c20d8dcfdf5e6",
+   "blend": "classroom/classroom.blend",
+   "blender_scene": "_mainScene",
+   "licence": "CC0-1.0",
+   "author": "Christophe Seux",
+   "source_page": "https://www.blender.org/download/demo-files/",
+   "licence_note": "The Blender demo-files page lists 'Classroom, By Christophe Seux. (CC0, 72 MB) Updated for Blender 2.8x' and links this zip (checked 2026-12-08 via the Wayback Machine copy of 2025-12-30; the live page refuses scripted requests). The zip's ReadMe.txt names the author and states no other licence.",
+   "export": "every render-visible mesh instance of _mainScene, world space, glass materials dropped; Smart UV Project (66 degrees, island margin 0.001) then Pack Islands (bounding boxes, rotation, margin 0.001) for the lightmap UV: about 39 % of the square covered",
+   "export_blender": "5.0.1",
+   "obj_sha256": "1409f3d603186f7d2237e1e3377a1685df3931ecfab3f05668eca90e2c8ea444",
+   "polygons": 306619,
+   "tris": 602800
+  }
+ }
+}

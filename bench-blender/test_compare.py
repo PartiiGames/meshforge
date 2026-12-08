@@ -172,6 +172,39 @@ class BoardFallback(unittest.TestCase):
         self.assertNotIn("no Blender equivalent", out.getvalue())
 
 
+class SceneCases(unittest.TestCase):
+    def test_scene_rows_never_reach_the_mean_or_the_tally(self):
+        # Every row of cases-scene.json is no_claim: even judged, faster and
+        # with the board kind only in the cases file, none may count.
+        here = os.path.dirname(os.path.abspath(__file__))
+        cp = os.path.join(here, "cases-scene.json")
+        with open(cp) as fh:
+            scene = [c["name"] for c in json.load(fh)["cases"]]
+        self.assertGreaterEqual(len(scene), 6)
+        meta = compare.load_case_meta([cp])
+        for n in scene:
+            self.assertEqual(meta[n].get("board"), "no_claim", n)
+        with tempfile.TemporaryDirectory() as d:
+            ocp = os.path.join(d, "other.json")
+            with open(ocp, "w") as fh:
+                json.dump({"cases": [{"name": "plain"}]}, fh)
+            names = scene + ["plain"]
+            res = lambda ms: {"schema": "meshforge-bench-results/1", "cases": [
+                {"name": n, "status": "ok", "median_ms": ms} for n in names]}
+            docs = {"blender.json": res(300.0), "meshforge.json": res(100.0),
+                    "quality.json": {"schema": "meshforge-bench-quality/1", "cases": [
+                        {"name": n, "status": "ok", "verdict": "within tolerance"} for n in names]}}
+            for f, doc in docs.items():
+                with open(os.path.join(d, f), "w") as fh:
+                    json.dump(doc, fh)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                compare.main([d, "--cases", cp, "--cases", ocp])
+        text = out.getvalue()
+        self.assertIn("Geometric-mean speed-up over 1 cases: **3.00x**", text)
+        self.assertEqual(text.count("(3.00x, no claim:"), len(scene))
+
+
 class DenoisedCases(unittest.TestCase):
     def test_every_denoised_case_has_a_denoised_board_kind(self):
         here = os.path.dirname(os.path.abspath(__file__))

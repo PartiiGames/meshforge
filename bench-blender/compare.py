@@ -46,6 +46,11 @@ same run; otherwise it says "no claim". `"board": "no_claim"` (with an optional
 meshforge result without a board kind takes the one in cases.json /
 cases-bake.json (or --cases files). "(repeated edits)" rows follow the same
 bracket rules and are never counted.
+A case whose `quality` has `clamp` (the scene lightmap rows) is judged by
+bench-quality on min(value, clamp) (PSNR/SSIM of channel 0 on interior
+texels, peak 1); its `metrics.full_range` adds, unclamped on the same texels,
+the relative mean error per channel and the share of texels where one side
+is 0 and the other is not (README "Scene lightmap quality metric").
 A case marked `"board": "reference"` is a weaker setting of another row's
 Blender side, kept for comparison only (hair_cards_bake_50k and
 hair_cards_bake_50k_ss4: Blender bakes every card sharing an atlas cell in
