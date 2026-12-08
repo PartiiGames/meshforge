@@ -32,6 +32,23 @@ pub(super) fn patch_size(faces: usize) -> usize {
     }
 }
 
+/// Number of regions the patch-level growth and Lloyd rounds run in, in
+/// parallel, for a mesh of `faces` live faces: 1 (the whole mesh at once)
+/// below [`REGION_MIN_FACES`], then the largest power of two up to
+/// `faces / 8192`, at most 8. Depends only on the mesh, never on the
+/// thread count.
+pub(super) fn region_count(faces: usize) -> usize {
+    if faces < REGION_MIN_FACES {
+        1
+    } else {
+        let r = (faces / 8192).clamp(2, 8);
+        1 << (usize::BITS - 1 - r.leading_zeros())
+    }
+}
+
+/// Meshes from this many faces segment in regions ([`region_count`]).
+pub(super) const REGION_MIN_FACES: usize = 16_384;
+
 /// Meshes from this many faces segment on patches (standard quality).
 ///
 /// History: patches started at 4096 faces, with a fixed 5-degree patch
@@ -123,6 +140,127 @@ impl Patches {
         self.stats.len()
     }
 
+    /// Splits the patches into `r` (a power of two) regions by recursive
+    /// coordinate bisection of the patch centroids: each part is cut across
+    /// the widest axis of its centroids' box, at the median by face count.
+    /// Ties break on patch id, so the regions depend only on the mesh.
+    /// Each region's patch ids come out increasing.
+    pub(super) fn regions(&self, r: usize) -> Vec<Vec<u32>> {
+        let mut parts: Vec<Vec<u32>> = vec![(0..self.len() as u32).collect()];
+        while parts.len() < r {
+            let mut next = Vec::with_capacity(2 * parts.len());
+            for p in parts {
+                if p.len() < 2 {
+                    next.push(p);
+                    continue;
+                }
+                let (a, b) = self.bisect(p);
+                next.push(a);
+                next.push(b);
+            }
+            parts = next;
+        }
+        for p in &mut parts {
+            p.sort_unstable();
+        }
+        parts.retain(|p| !p.is_empty());
+        parts
+    }
+
+    fn bisect(&self, mut ids: Vec<u32>) -> (Vec<u32>, Vec<u32>) {
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for &p in &ids {
+            let c = self.centroid[p as usize];
+            for k in 0..3 {
+                lo[k] = lo[k].min(c[k]);
+                hi[k] = hi[k].max(c[k]);
+            }
+        }
+        let mut ax = 0;
+        for k in 1..3 {
+            if hi[k] - lo[k] > hi[ax] - lo[ax] {
+                ax = k;
+            }
+        }
+        let cent = &self.centroid;
+        ids.sort_unstable_by(|&a, &b| {
+            cent[a as usize][ax]
+                .total_cmp(&cent[b as usize][ax])
+                .then(a.cmp(&b))
+        });
+        let nf = |p: u32| self.start[p as usize + 1] - self.start[p as usize];
+        let total: u64 = ids.iter().map(|&p| nf(p) as u64).sum();
+        let mut acc = 0u64;
+        let mut cut = ids.len() - 1;
+        for (i, &p) in ids.iter().enumerate() {
+            acc += nf(p) as u64;
+            if 2 * acc >= total {
+                cut = (i + 1).clamp(1, ids.len() - 1);
+                break;
+            }
+        }
+        let b = ids.split_off(cut);
+        (ids, b)
+    }
+
+    /// The patch graph of the patches `ids` (increasing) alone, renumbered
+    /// `0..ids.len()` in that order; neighbours outside become `NOLABEL`
+    /// (like a cut, with their shared lengths and sides kept).
+    pub(super) fn subset(&self, ids: &[u32]) -> Patches {
+        let np = ids.len();
+        let mut loc = vec![NOLABEL; self.len()];
+        for (i, &p) in ids.iter().enumerate() {
+            loc[p as usize] = i as u32;
+        }
+        let mut of = vec![NOLABEL; self.of.len()];
+        let mut start = Vec::with_capacity(np + 1);
+        start.push(0u32);
+        let mut faces = Vec::new();
+        let mut adj_start = Vec::with_capacity(np + 1);
+        adj_start.push(0u32);
+        let mut adj = Vec::new();
+        let mut bv_start = Vec::with_capacity(np + 1);
+        bv_start.push(0u32);
+        let mut bv = Vec::new();
+        for (i, &p) in ids.iter().enumerate() {
+            let p = p as usize;
+            for &f in self.faces_of(p) {
+                of[f as usize] = i as u32;
+                faces.push(f);
+            }
+            start.push(faces.len() as u32);
+            adj.extend(self.nbrs(p).iter().map(|&(q, l, s)| {
+                let q = if q == NOLABEL {
+                    NOLABEL
+                } else {
+                    loc[q as usize]
+                };
+                (q, l, s)
+            }));
+            adj_start.push(adj.len() as u32);
+            bv.extend_from_slice(self.bverts(p));
+            bv_start.push(bv.len() as u32);
+        }
+        let pick = |v: &[f64]| ids.iter().map(|&p| v[p as usize]).collect::<Vec<f64>>();
+        Patches {
+            of,
+            start,
+            faces,
+            stats: ids.iter().map(|&p| self.stats[p as usize]).collect(),
+            centroid: ids.iter().map(|&p| self.centroid[p as usize]).collect(),
+            perim: pick(&self.perim),
+            outside: ids.iter().map(|&p| self.outside[p as usize]).collect(),
+            adj_start,
+            adj,
+            inner_defect: pick(&self.inner_defect),
+            bv_start,
+            bv,
+            safe: ids.iter().map(|&p| self.safe[p as usize]).collect(),
+            nrm: ids.iter().map(|&p| self.nrm[p as usize]).collect(),
+            spread: pick(&self.spread),
+        }
+    }
+
     /// Adds to `map` the border length between every pair of charts
     /// `(a, b)`, `a < b`, given face labels in which every patch lies in
     /// one chart.
@@ -141,6 +279,10 @@ impl Patches {
                 }
             }
         }
+    }
+
+    pub(super) fn faces_of_pub(&self, p: usize) -> &[u32] {
+        self.faces_of(p)
     }
 
     fn faces_of(&self, p: usize) -> &[u32] {
@@ -516,7 +658,10 @@ impl Seg<'_, '_> {
     pub(super) fn lloyd_patches(&mut self, pt: &Patches, plab: &mut [u32], last: bool) {
         let lim = self.lim;
         let np = pt.len();
-        let total: f64 = self.stats.iter().map(|s| s.a).sum();
+        let total: f64 = match &self.region {
+            Some(r) => r.total_area,
+            None => self.stats.iter().map(|s| s.a).sum(),
+        };
         // Hop distance (in patches) to the chart border.
         let mut depth = vec![u32::MAX; np];
         let mut q = std::collections::VecDeque::new();
@@ -625,14 +770,20 @@ impl Seg<'_, '_> {
         self.charts = vec![Vec::new(); nc];
         self.stats = vec![Stats::default(); nc];
         self.curvs = vec![0.0; nc];
-        for f in self.ctx.mesh.faces() {
-            let l = self.label[f.index()];
+        let region = self.region.take();
+        let add = |s: &mut Self, f: FaceId| {
+            let l = s.label[f.index()];
             if l != NOLABEL {
-                self.charts[l as usize].push(f);
-                let (n, a) = (self.g.normal[f.index()], self.area(f.index()));
-                self.stats[l as usize].add(n, a);
+                s.charts[l as usize].push(f);
+                let (n, a) = (s.g.normal[f.index()], s.area(f.index()));
+                s.stats[l as usize].add(n, a);
             }
+        };
+        match &region {
+            Some(r) => r.faces.iter().for_each(|&f| add(self, FaceId::new(f))),
+            None => self.ctx.mesh.faces().for_each(|f| add(self, f)),
         }
+        self.region = region;
         if last {
             self.recompute_curvature();
         }
