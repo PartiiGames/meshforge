@@ -145,6 +145,20 @@ fn main() {
                 let mut top: Vec<(f32, u32, f32, f32)> = l.cards.iter().map(|c| (c.max_width * c.length, c.strands, c.max_width, c.length)).collect();
                 top.sort_by(|a, b| b.0.total_cmp(&a.0));
                 top.truncate(3);
+                // The largest card's members: root, tip and length.
+                if let Some((ci, _)) = l.cards.iter().enumerate().max_by(|a, b| (a.1.max_width * a.1.length).total_cmp(&(b.1.max_width * b.1.length))) {
+                    let mut m: Vec<String> = Vec::new();
+                    for (si, &c) in l.strand_card.iter().enumerate() {
+                        if c as usize == ci && m.len() < 12 {
+                            let (a, b) = (s.offsets[si] as usize, s.offsets[si + 1] as usize);
+                            let pts = &s.positions[a..b];
+                            let len: f32 = pts.windows(2).map(|w| ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2) + (w[1][2] - w[0][2]).powi(2)).sqrt()).sum();
+                            m.push(format!("root {:.3?} tip {:.3?} len {len:.3}", pts[0], pts[pts.len() - 1]));
+                        }
+                    }
+                    let c = &l.cards[ci];
+                    eprintln!("WORST {} lod{li} card {ci} strands {} len {:.4} width {:.4}: {}", inp.name, c.strands, c.length, c.max_width, m.join(" | "));
+                }
                 eprintln!(
                     "CARDS {} lod{li} tris {} width p50 {:.5} p90 {:.5} p99 {:.5} max {:.5} area {:.4} top(area,strands,width,len) {:?}",
                     inp.name, l.triangle_count(), at(0.5), at(0.9), at(0.99), at(1.0), area, top
