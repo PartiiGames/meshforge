@@ -429,6 +429,12 @@ pub fn run(a: &LookArgs) -> CliResult<Out> {
         return Err(CliError::usage(format!("--size {} x --ss {} is out of range", a.size, a.ss)).hint("keep size x ss between 1 and 8192"));
     }
     let (lts, ambient) = lights();
+    // DIAG ONLY (hair-look-diag3): light subset, ambient scale, shadows off.
+    let m: u32 = std::env::var("MF_SCENE_L").ok().and_then(|v| v.parse().ok()).unwrap_or(7);
+    let nosh = std::env::var("MF_NOSHADOW").is_ok();
+    let lts: Vec<_> = lts.into_iter().enumerate().filter(|(i, _)| m & (1 << i) != 0).map(|(_, mut l)| { if nosh { l.shadow = false; } l }).collect();
+    let ka: f32 = std::env::var("MF_SCENE_AMB").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
+    let ambient = ambient.map(|x| x * ka);
     let mut rows = Vec::new();
     let mut text = String::new();
     for name in &a.grooms {
