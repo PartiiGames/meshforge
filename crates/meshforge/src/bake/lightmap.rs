@@ -228,8 +228,20 @@ impl Scene<'_> {
 
 /// Most lights one lightmap bake takes: the bake point traces one shadow
 /// ray per light (each bounce vertex one, to a light picked by its
-/// unshadowed contribution).
+/// unshadowed contribution, when there are more than
+/// [`ALL_LIGHTS_AT_BOUNCES_MAX`]).
 pub const MAX_LIGHTS: usize = 64;
+
+/// With at most this many lights, bounce vertices trace every light, as
+/// the bake point does (output bit-identical to the bake before light
+/// sampling); with more, one light picked by its unshadowed contribution.
+/// Measured (boat xlarge, 4 threads, against Blender's 16384-path
+/// references): with 2 lights (room 1k) picking one saved no time and
+/// lost 0.2-0.3 dB at equal paths; with 8 (classroom 1k) it halved the
+/// time per path for 0.04-0.4 dB. The bounce ray and the shadow rays cost
+/// about the same, so with 2 lights a vertex saves one ray of four
+/// (closest hit + 2 shadows) and the added variance eats it.
+pub const ALL_LIGHTS_AT_BOUNCES_MAX: usize = 2;
 
 /// Bytes per texel a finished lightmap keeps while [`bake_lightmaps`]
 /// holds every image until the end: 3 floats and the mask.
@@ -335,7 +347,8 @@ fn run(objects: &[LightmapObject], lights: &[Light], opts: &LightmapBakeOptions,
 }
 
 /// [`run`], with every light traced at bounce vertices too when
-/// `one_light` is false (the estimator before light sampling; tests).
+/// `one_light` is false (the estimator before light sampling; tests) or
+/// the bake has at most [`ALL_LIGHTS_AT_BOUNCES_MAX`] lights.
 fn run_mode(
     objects: &[LightmapObject],
     lights: &[Light],
@@ -360,7 +373,7 @@ fn run_mode(
         let d = sub(b.max, b.min);
         dot(d, d).sqrt()
     });
-    let scene = Scene { bvh: Bvh::new(&pos, &tris), owner, objects, lights, eps: (diag * 2e-5).max(1e-6), one_light };
+    let scene = Scene { bvh: Bvh::new(&pos, &tris), owner, objects, lights, eps: (diag * 2e-5).max(1e-6), one_light: one_light && lights.len() > ALL_LIGHTS_AT_BOUNCES_MAX };
     drop((pos, tris));
     let inv_pi = core::f32::consts::FRAC_1_PI;
     for (oi, o) in objects.iter().enumerate() {
@@ -695,4 +708,39 @@ mod light_sampling_tests {
         assert_eq!(a, bake(&objs, &lights, true, 7, 16));
         assert_ne!(a, bake(&objs, &lights, false, 7, 16));
     }
+
+    /// With [`ALL_LIGHTS_AT_BOUNCES_MAX`] lights or fewer, the bake is the
+    /// estimator before light sampling, bit for bit: the public entry
+    /// equals the every-light mode, and a pinned hash of the 2-light bake
+    /// (computed at 1eb7fa5, before light sampling) still matches.
+    #[test]
+    fn few_lights_keep_every_light_bit_identical() {
+        let (floor, ceil, block) = (q([0.0; 3], 4.0, false), q([0.0, 0.0, 3.0], 4.0, true), q([0.6, 0.3, 1.4], 1.6, true));
+        fn o(s: &BakeSurface, bake: bool) -> LightmapObject<'_> {
+            LightmapObject { surface: s, albedo: vec![[0.8, 0.7, 0.6]; 2], emission: vec![[0.0; 3]; 2], bake, width: 16, height: 16 }
+        }
+        let objs = [o(&floor, true), o(&ceil, true), o(&block, false)];
+        let two = [Light::Point { position: [0.3, 0.2, 2.5], intensity: [24.0, 20.0, 16.0] }, Light::Sun { direction: [0.2, 0.7, -0.6], irradiance: [3.0; 3] }];
+        assert_eq!(ALL_LIGHTS_AT_BOUNCES_MAX, 2);
+        let opts = LightmapBakeOptions { samples: 16, bounces: 3, seed: 3, margin: 0, denoise: 0 };
+        let public: Vec<BakeImage> = bake_lightmaps(&objs, &two, &opts).unwrap().into_iter().flatten().collect();
+        assert_eq!(public, bake(&objs, &two, false, 3, 16));
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for img in &public {
+            for v in &img.data {
+                for b in v.to_bits().to_le_bytes() {
+                    h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
+                }
+            }
+        }
+        assert_eq!(h, PINNED_TWO_LIGHT_HASH, "{h:#018x}");
+        // One more light: bounce vertices sample one light.
+        let three = [two[0], two[1], Light::Point { position: [-1.5, 1.2, 2.0], intensity: [2.0; 3] }];
+        let public3: Vec<BakeImage> = bake_lightmaps(&objs, &three, &opts).unwrap().into_iter().flatten().collect();
+        assert_ne!(public3, bake(&objs, &three, false, 3, 16));
+    }
+
+    /// FNV-1a of the f32 bits of `few_lights_keep_every_light_bit_identical`'s
+    /// 2-light bake at 1eb7fa5 (before light sampling).
+    const PINNED_TWO_LIGHT_HASH: u64 = 0x2860_9239_2830_e5a6;
 }
