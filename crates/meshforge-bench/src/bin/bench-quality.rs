@@ -3423,8 +3423,9 @@ mod tests {
     fn listed_ref_sums_reads_the_committed_file() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let sums = listed_ref_sums(&root).unwrap();
-        assert_eq!(sums.len(), 4, "{sums:?}");
+        assert_eq!(sums.len(), 8, "{sums:?}");
         assert!(sums.contains_key("blender/bake_lightmap_room_1k_ref16k.f32"));
+        assert!(sums.contains_key("meshforge/bake_lightmap_classroom_1k_ref16k.f32"));
         // Outside the repo: an error naming the file, not an empty map.
         let e = listed_ref_sums(Path::new("/nonexistent-root")).unwrap_err();
         assert!(e.contains("/nonexistent-root/bench-blender/refs/SHA256SUMS"), "{e}");
