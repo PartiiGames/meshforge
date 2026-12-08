@@ -601,17 +601,28 @@ impl<'c, 'a> Seg<'c, 'a> {
         // Hop distance to the chart border, multi-source BFS.
         let mut depth = vec![u32::MAX; nf];
         let mut q = std::collections::VecDeque::new();
+        // Border faces (a side not shared with a face of the same chart),
+        // flagged in parallel, queued in chart order as before.
+        let fidx: Vec<u32> = (0..nf as u32).collect();
+        let border: Vec<bool> = super::par_map(&fidx, |&fi| {
+            let fi = fi as usize;
+            let l = self.label[fi];
+            let f = FaceId::new(fi as u32);
+            if l == NOLABEL || !self.ctx.mesh.is_face_alive(f) {
+                return false;
+            }
+            let deg = self.ctx.mesh.face_degree(f);
+            let inner = self
+                .nbrs(fi)
+                .iter()
+                .filter(|(o, _)| self.label[*o as usize] == l)
+                .count();
+            inner < deg
+        });
         for c in &self.charts {
             for &f in c {
                 let fi = f.index();
-                let l = self.label[fi];
-                let deg = self.ctx.mesh.face_degree(f);
-                let inner = self
-                    .nbrs(fi)
-                    .iter()
-                    .filter(|(o, _)| self.label[*o as usize] == l)
-                    .count();
-                if inner < deg {
+                if border[fi] {
                     depth[fi] = 0;
                     q.push_back(fi);
                 }
@@ -694,43 +705,50 @@ impl<'c, 'a> Seg<'c, 'a> {
         // Rebuild the chart lists, stats and curvature.
         let nc = proxies.len();
         self.charts = vec![Vec::new(); nc];
-        self.stats = vec![Stats::default(); nc];
         self.curvs = vec![0.0; nc];
         for f in self.ctx.mesh.faces() {
             let l = self.label[f.index()];
             if l != NOLABEL {
                 self.charts[l as usize].push(f);
-                let (n, a) = (self.g.normal[f.index()], self.area(f.index()));
-                self.stats[l as usize].add(n, a);
             }
         }
+        // Each chart's stats from its faces in face order (in parallel over
+        // charts; the same additions in the same order as one pass).
+        self.stats = super::par_map(&self.charts, |faces| {
+            let mut st = Stats::default();
+            for f in faces {
+                st.add(self.g.normal[f.index()], self.area(f.index()));
+            }
+            st
+        });
         self.recompute_curvature();
     }
 
     fn recompute_curvature(&mut self) {
         let m = self.ctx.mesh;
         self.curvs.iter_mut().for_each(|k| *k = 0.0);
-        for v in m.vertices() {
-            if self.on_cut[v.index()] {
-                continue;
+        // The chart each vertex is interior to (NOLABEL: none), in
+        // parallel; then summed in vertex order, as one sequential pass.
+        let vidx: Vec<u32> = (0..m.vertex_slots() as u32).collect();
+        let inside: Vec<u32> = super::par_map(&vidx, |&vi| {
+            let v = vi as usize;
+            if !m.is_vertex_alive(crate::VertId::new(vi)) || self.on_cut[v] {
+                return NOLABEL;
             }
-            let mut l = None;
-            let mut same = true;
-            for &f in self.vert_faces(v.index()) {
-                let lf = self.label[f as usize];
-                match l {
-                    None => l = Some(lf),
-                    Some(x) if x != lf => {
-                        same = false;
-                        break;
-                    }
-                    _ => {}
-                }
+            let vf = self.vert_faces(v);
+            let Some(&f0) = vf.first() else {
+                return NOLABEL;
+            };
+            let l = self.label[f0 as usize];
+            if vf.iter().all(|&f| self.label[f as usize] == l) {
+                l
+            } else {
+                NOLABEL
             }
-            if let (true, Some(l)) = (same, l) {
-                if l != NOLABEL {
-                    self.curvs[l as usize] += self.g.defect[v.index()].abs();
-                }
+        });
+        for (v, &l) in inside.iter().enumerate() {
+            if l != NOLABEL {
+                self.curvs[l as usize] += self.g.defect[v].abs();
             }
         }
     }
@@ -1025,9 +1043,12 @@ fn par_csr<T: Send + Sync + Copy>(
 /// smallest chart). The order is kept in one integer, `ord`.
 #[derive(Clone, Copy)]
 struct Item {
-    /// `(total-order bits of key, face, chart)`, compared as one integer:
-    /// the same order as `f64::total_cmp` on the key, then face, then chart.
-    ord: u128,
+    /// Total-order bits of the key (the same order as `f64::total_cmp`).
+    key: u64,
+    /// `face << 32 | chart`. `(key, fc)` compares as the former single
+    /// 128-bit `(key, face, chart)` did; two 64-bit words keep the item at
+    /// 24 bytes instead of 32 (16-byte alignment), so the heap moves less.
+    fc: u64,
     dist: f64,
 }
 impl Item {
@@ -1037,22 +1058,23 @@ impl Item {
         // Monotone map of f64::total_cmp order onto u64.
         let k = if b >> 63 == 1 { !b } else { b | (1 << 63) };
         Item {
-            ord: (k as u128) << 64 | (face as u128) << 32 | chart as u128,
+            key: k,
+            fc: (face as u64) << 32 | chart as u64,
             dist,
         }
     }
     #[inline]
     fn face(&self) -> u32 {
-        (self.ord >> 32) as u32
+        (self.fc >> 32) as u32
     }
     #[inline]
     fn chart(&self) -> u32 {
-        self.ord as u32
+        self.fc as u32
     }
 }
 impl PartialEq for Item {
     fn eq(&self, o: &Self) -> bool {
-        self.ord == o.ord
+        (self.key, self.fc) == (o.key, o.fc)
     }
 }
 impl Eq for Item {}
@@ -1063,7 +1085,7 @@ impl PartialOrd for Item {
 }
 impl Ord for Item {
     fn cmp(&self, o: &Self) -> std::cmp::Ordering {
-        o.ord.cmp(&self.ord)
+        (o.key, o.fc).cmp(&(self.key, self.fc))
     }
 }
 
