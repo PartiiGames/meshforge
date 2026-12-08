@@ -299,9 +299,10 @@ struct Linear<'a> {
     keys: &'a [u64],
 }
 
-/// Ranges at least this large build their children in parallel.
-#[cfg(feature = "rayon")]
-const LINEAR_PAR_MIN: usize = 1 << 14;
+/// Ranges at least this large are split at the top of the tree; smaller
+/// ones are built as separate jobs (in parallel with rayon), then appended
+/// in order, so the tree is the same for any thread count.
+const LINEAR_JOB_MIN: usize = 1 << 14;
 
 impl Linear<'_> {
     fn tri(&self, k: usize) -> u32 {
@@ -329,6 +330,116 @@ impl Linear<'_> {
         lo.clamp(s + 1, e - 1)
     }
 
+    /// Two levels of splits of `s..e` (more than four triangles): up to four
+    /// child ranges.
+    fn quarter(&self, s: usize, e: usize) -> Vec<(usize, usize)> {
+        let m = self.split(s, e);
+        let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(4);
+        for (a, b) in [(s, m), (m, e)] {
+            if b - a > 4 {
+                let mm = self.split(a, b);
+                ranges.push((a, mm));
+                ranges.push((mm, b));
+            } else {
+                ranges.push((a, b));
+            }
+        }
+        ranges
+    }
+
+    /// The top of the tree, down to ranges smaller than
+    /// [`LINEAR_JOB_MIN`]: their nodes go into `out` (pre-order), each
+    /// smaller range becomes a job `(start, end)` in `jobs`, and its slot is
+    /// recorded in `slots` (node, child) to be filled once the job is built.
+    /// Returns the node's index.
+    fn build_top(&self, s: usize, e: usize, out: &mut Bvh4, jobs: &mut Vec<(usize, usize)>, slots: &mut Vec<(usize, usize)>) -> u32 {
+        let at = out.nodes.len();
+        out.nodes.push(Node4 { bmin: [[0.0; 4]; 3], bmax: [[0.0; 4]; 3], child: [NONE; 4] });
+        for (k, (a, b)) in self.quarter(s, e).into_iter().enumerate() {
+            if b - a >= LINEAR_JOB_MIN {
+                let c = self.build_top(a, b, out, jobs, slots);
+                out.nodes[at].child[k] = c;
+            } else {
+                jobs.push((a, b));
+                slots.push((at, k));
+            }
+        }
+        at as u32
+    }
+
+    /// Builds the whole tree: the top serially, the jobs (in parallel with
+    /// rayon) each into a tree of its own, appended once in job order, then
+    /// the top's boxes from their children, deepest first.
+    fn build_jobs(&self, out: &mut Bvh4) {
+        let (mut jobs, mut slots) = (Vec::new(), Vec::new());
+        self.build_top(0, self.keys.len(), out, &mut jobs, &mut slots);
+        let top = out.nodes.len();
+        let one = |&(a, b): &(usize, usize)| {
+            let mut sub = Bvh4::default();
+            let r = self.build(a, b, &mut sub);
+            (sub, r)
+        };
+        #[cfg(feature = "rayon")]
+        let parts: Vec<(Bvh4, Built)> = {
+            use rayon::prelude::*;
+            jobs.par_iter().map(one).collect()
+        };
+        #[cfg(not(feature = "rayon"))]
+        let parts: Vec<(Bvh4, Built)> = jobs.iter().map(one).collect();
+        let total_nodes = top + parts.iter().map(|(p, _)| p.nodes.len()).sum::<usize>();
+        let total_packets: usize = parts.iter().map(|(p, _)| p.packets.len()).sum();
+        out.nodes.reserve_exact(total_nodes - top);
+        out.packets.reserve_exact(total_packets);
+        for ((sub, (code, mn, mx)), &(at, k)) in parts.into_iter().zip(&slots) {
+            let (no, po) = (out.nodes.len() as u32, out.packets.len() as u32);
+            let fix = |c: u32| -> u32 {
+                if c == NONE {
+                    c
+                } else if c & LEAF != 0 {
+                    LEAF | ((c & !LEAF) + po)
+                } else {
+                    c + no
+                }
+            };
+            out.nodes.extend(sub.nodes.into_iter().map(|mut nd| {
+                nd.child = nd.child.map(fix);
+                nd
+            }));
+            out.packets.extend(sub.packets);
+            let slot = &mut out.nodes[at];
+            slot.child[k] = fix(code);
+            for a in 0..3 {
+                slot.bmin[a][k] = mn[a];
+                slot.bmax[a][k] = mx[a];
+            }
+        }
+        // Top nodes come before their top children (pre-order): fill boxes
+        // from the last one back.
+        for at in (0..top).rev() {
+            for k in 0..4 {
+                let c = out.nodes[at].child[k];
+                if c == NONE || c & LEAF != 0 || c as usize >= top {
+                    continue;
+                }
+                let ch = out.nodes[c as usize];
+                let (mut mn, mut mx) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+                for j in 0..4 {
+                    if ch.child[j] == NONE {
+                        continue;
+                    }
+                    for a in 0..3 {
+                        mn[a] = mn[a].min(ch.bmin[a][j]);
+                        mx[a] = mx[a].max(ch.bmax[a][j]);
+                    }
+                }
+                for a in 0..3 {
+                    out.nodes[at].bmin[a][k] = mn[a];
+                    out.nodes[at].bmax[a][k] = mx[a];
+                }
+            }
+        }
+    }
+
     /// Builds `s..e` into `out` (pre-order: a node's index is taken before
     /// its children's); returns its child code and bounds.
     fn build(&self, s: usize, e: usize, out: &mut Bvh4) -> Built {
@@ -352,56 +463,12 @@ impl Linear<'_> {
             out.packets.push(p);
             return (LEAF | (out.packets.len() - 1) as u32, mn, mx);
         }
-        // Two levels of splits: up to four children.
-        let m = self.split(s, e);
-        let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(4);
-        for (a, b) in [(s, m), (m, e)] {
-            if b - a > 4 {
-                let mm = self.split(a, b);
-                ranges.push((a, mm));
-                ranges.push((mm, b));
-            } else {
-                ranges.push((a, b));
-            }
-        }
+        let ranges = self.quarter(s, e);
         let at = out.nodes.len();
         out.nodes.push(Node4 { bmin: [[0.0; 4]; 3], bmax: [[0.0; 4]; 3], child: [NONE; 4] });
         let mut kids: Vec<Built> = Vec::with_capacity(4);
-        #[cfg(feature = "rayon")]
-        if e - s >= LINEAR_PAR_MIN {
-            use rayon::prelude::*;
-            // Each child into its own trees, then appended in order.
-            let parts: Vec<(Bvh4, Built)> = ranges
-                .par_iter()
-                .map(|&(a, b)| {
-                    let mut sub = Bvh4::default();
-                    let r = self.build(a, b, &mut sub);
-                    (sub, r)
-                })
-                .collect();
-            for (sub, (code, mn, mx)) in parts {
-                let (no, po) = (out.nodes.len() as u32, out.packets.len() as u32);
-                let fix = |c: u32| -> u32 {
-                    if c == NONE {
-                        c
-                    } else if c & LEAF != 0 {
-                        LEAF | ((c & !LEAF) + po)
-                    } else {
-                        c + no
-                    }
-                };
-                out.nodes.extend(sub.nodes.into_iter().map(|mut nd| {
-                    nd.child = nd.child.map(fix);
-                    nd
-                }));
-                out.packets.extend(sub.packets);
-                kids.push((fix(code), mn, mx));
-            }
-        }
-        if kids.is_empty() {
-            for &(a, b) in &ranges {
-                kids.push(self.build(a, b, out));
-            }
+        for &(a, b) in &ranges {
+            kids.push(self.build(a, b, out));
         }
         let (mut mn, mut mx) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
         let mut node = Node4 { bmin: [[0.0; 4]; 3], bmax: [[0.0; 4]; 3], child: [NONE; 4] };
@@ -513,6 +580,10 @@ impl Bvh4 {
         keys.shrink_to_fit();
         let ctx = Linear { positions, tris, keys: &keys };
         let mut out = Bvh4::default();
+        if keys.len() >= LINEAR_JOB_MIN {
+            ctx.build_jobs(&mut out);
+            return out;
+        }
         let (code, bmin, bmax) = ctx.build(0, keys.len(), &mut out);
         if code & LEAF != 0 {
             // A single leaf: wrap it in one node.
