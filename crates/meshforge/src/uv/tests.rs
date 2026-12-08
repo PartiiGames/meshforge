@@ -968,6 +968,16 @@ fn supernodal_vs_simplicial_timing() {
         .num_threads(4)
         .build()
         .unwrap();
+    // The flag is process-wide (rayon pool threads must see it), so this
+    // ignored test runs alone (`--test-threads=1`); the guard clears it even
+    // if a case panics.
+    struct ResetAuto;
+    impl Drop for ResetAuto {
+        fn drop(&mut self) {
+            super::solve::AUTO_SUPERNODAL.store(false, Ordering::Relaxed);
+        }
+    }
+    let _reset = ResetAuto;
     for (name, make, opts) in &cases {
         let mut ms = [Vec::new(), Vec::new()];
         let mut sn = [0usize; 2];
@@ -985,7 +995,6 @@ fn supernodal_vs_simplicial_timing() {
                 sn[auto as usize] = super::solve::SUPERNODAL_USED.load(Ordering::Relaxed);
             }
         }
-        super::solve::AUTO_SUPERNODAL.store(false, Ordering::Relaxed);
         let med = |v: &mut Vec<f64>| {
             v.sort_by(f64::total_cmp);
             v[v.len() / 2]

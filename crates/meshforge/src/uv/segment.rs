@@ -1284,10 +1284,10 @@ mod region_tests {
         }
     }
 
-    /// The region floods see only their own faces; an over-limit vertex on a
-    /// region border must still never end up inside one chart (the global
-    /// flood refuses that), with 1 (the whole mesh), 2, 4 and 8 regions:
-    /// low cones, apex defect 0.37 and 0.9 rad (limit 0.35), on the border.
+    /// Chart invariants on low cones (apex defect 0.37 and 0.9 rad, limit
+    /// 0.35) with 1 (the whole mesh), 2, 4 and 8 regions. This passes with or
+    /// without the border repair in `lloyd_patches_split`; the case that
+    /// guards the repair is `low_vertex_limit_holds_across_regions`.
     #[test]
     fn over_limit_vertex_stays_on_a_chart_border_across_regions() {
         for h in [0.36f32, 0.6] {
