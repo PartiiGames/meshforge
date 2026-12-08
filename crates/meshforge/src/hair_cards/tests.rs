@@ -207,6 +207,44 @@ fn card_stays_on_strands_when_long_members_are_skipped() {
     assert!(lod.cards[0].length > 0.09, "length {}", lod.cards[0].length);
 }
 
+/// The tree grown alongside preparing the strands (big inputs, threads)
+/// is the same as the plain path's: identical cards at every level, with
+/// and without a skipped strand.
+#[test]
+fn overlapped_tree_matches_plain() {
+    let (mut c, n) = synth::clumped_ball(30_000, 8, 300);
+    let run = |c: &crate::strands::Curves, plain: bool| {
+        super::build::FORCE_PLAIN.with(|f| f.set(plain));
+        let h = cards_from_strands(sref(c, &n), &CardOptions::default()).unwrap();
+        super::build::FORCE_PLAIN.with(|f| f.set(false));
+        h
+    };
+    let same = |a: &HairCards, b: &HairCards| {
+        assert_eq!(a.report.cards, b.report.cards);
+        for (x, y) in a.lods.iter().zip(&b.lods) {
+            assert_eq!(x.positions, y.positions);
+            assert_eq!(x.uvs, y.uvs);
+            assert_eq!(x.triangles, y.triangles);
+            assert_eq!(x.strand_card, y.strand_card);
+        }
+    };
+    let early = run(&c, false);
+    // Only with threads (the `rayon` feature) is the tree grown alongside.
+    assert_eq!(super::build::USED_EARLY.with(|f| f.get()), cfg!(feature = "rayon"));
+    same(&early, &run(&c, true));
+    assert!(!super::build::USED_EARLY.with(|f| f.get()));
+    // A degenerate strand (all points equal) is skipped: the stride
+    // shifts, so the overlapped tree is dropped and the plain path runs.
+    let k = 12_345;
+    let (a, b) = (c.offsets[k] as usize, c.offsets[k + 1] as usize);
+    let p0 = c.positions[a];
+    c.positions[a..b].iter_mut().for_each(|p| *p = p0);
+    let h = run(&c, false);
+    assert_eq!(h.report.skipped, 1);
+    assert!(!super::build::USED_EARLY.with(|f| f.get()));
+    same(&h, &run(&c, true));
+}
+
 #[test]
 fn coverage_improves_with_cards() {
     let (c, n) = groom(3000);

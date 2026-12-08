@@ -169,6 +169,30 @@ fn lod_counts(n: usize, o: &CardOptions) -> Vec<u32> {
     vec![c0, (c0 / 3).max(1), (c0 / 9).max(1)]
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests: skip the overlapped tree (the plain path's output to compare).
+    pub(super) static FORCE_PLAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Tests: whether the last call used the overlapped tree.
+    pub(super) static USED_EARLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Strands the tree is grown on for `n` strands and `k0` finest cards:
+/// at least 8192, 4 per finest card, an eighth of all.
+fn tree_sample_size(n: usize, k0: u32) -> usize {
+    n.min(8192.max(4 * k0 as usize).max(n / 8))
+}
+
+/// The tree's strands: an even stride of `ns` of the `n` strands (all of
+/// them when `ns >= n`), ascending.
+fn tree_sample(n: usize, ns: usize) -> Vec<u32> {
+    if ns >= n {
+        (0..n as u32).collect()
+    } else {
+        (0..ns).map(|i| (i * n / ns) as u32).collect()
+    }
+}
+
 fn pick<T: Copy>(v: &[T], lod: usize) -> T {
     v[lod.min(v.len() - 1)]
 }
@@ -782,15 +806,82 @@ pub fn cards_from_strands(
             normal,
         })
     };
+    // The tree is grown on an even stride of the strands (below). When no
+    // strand is skipped, that stride is known before the strands are
+    // prepared: it is prepared first, and the tree grows on it while the
+    // other strands are prepared alongside (the tree alone leaves most
+    // threads idle). The tree is the same one; if any strand turns out
+    // skipped or bad, it is dropped and everything runs the plain way.
+    #[allow(unused_mut)]
+    let mut early_tree: Option<cluster::Tree> = None;
     #[cfg(feature = "rayon")]
     let slots: Vec<Option<Prepared>> = {
         use rayon::prelude::*;
-        feats
-            .par_iter_mut()
-            .enumerate()
-            .with_min_len(256)
-            .map(prep_one)
-            .collect()
+        let plain = |feats: &mut Vec<cluster::Row>| -> Vec<Option<Prepared>> {
+            feats
+                .par_iter_mut()
+                .enumerate()
+                .with_min_len(256)
+                .map(prep_one)
+                .collect()
+        };
+        let k0 = lod_counts(n, opts)[0];
+        let ns = tree_sample_size(n, k0);
+        #[cfg(test)]
+        let ns = if FORCE_PLAIN.with(|f| f.get()) { n } else { ns };
+        if ns < n {
+            let sample = tree_sample(n, ns);
+            let mut slots: Vec<Option<Prepared>> = vec![None; n];
+            // The stride first.
+            {
+                let mut picked: Vec<(usize, &mut Option<Prepared>, &mut cluster::Row)> = Vec::with_capacity(ns);
+                let mut want = sample.iter().peekable();
+                for (i, (sl, row)) in slots.iter_mut().zip(feats.iter_mut()).enumerate() {
+                    if want.peek().is_some_and(|&&j| j as usize == i) {
+                        want.next();
+                        picked.push((i, sl, row));
+                    }
+                }
+                picked.into_par_iter().with_min_len(256).for_each(|(i, sl, row)| *sl = prep_one((i, row)));
+            }
+            let no_bad = || first_bad.load(std::sync::atomic::Ordering::Relaxed) == usize::MAX;
+            if sample.iter().all(|&i| slots[i as usize].is_some()) && no_bad() {
+                // The tree on a compact copy of the stride's rows (rows in
+                // stride order, so members sort the same), while the rest
+                // are prepared.
+                let compact: Vec<cluster::Row> = sample.iter().map(|&i| feats[i as usize]).collect();
+                let (mut tree, ()) = rayon::join(
+                    || cluster::build((0..ns as u32).collect(), &compact, k0),
+                    || {
+                        let mut want = sample.iter().peekable();
+                        let mut rest: Vec<(usize, &mut Option<Prepared>, &mut cluster::Row)> = Vec::with_capacity(n - ns);
+                        for (i, (sl, row)) in slots.iter_mut().zip(feats.iter_mut()).enumerate() {
+                            if want.peek().is_some_and(|&&j| j as usize == i) {
+                                want.next();
+                            } else {
+                                rest.push((i, sl, row));
+                            }
+                        }
+                        rest.into_par_iter().with_min_len(256).for_each(|(i, sl, row)| *sl = prep_one((i, row)));
+                    },
+                );
+                if slots.iter().all(Option::is_some) && no_bad() {
+                    for node in &mut tree.nodes {
+                        for m in &mut node.members {
+                            *m = sample[*m as usize];
+                        }
+                    }
+                    early_tree = Some(tree);
+                }
+            }
+            if early_tree.is_some() {
+                slots
+            } else {
+                plain(&mut feats)
+            }
+        } else {
+            plain(&mut feats)
+        }
     };
     #[cfg(not(feature = "rayon"))]
     let slots: Vec<Option<Prepared>> = feats.iter_mut().enumerate().map(prep_one).collect();
@@ -862,13 +953,12 @@ pub fn cards_from_strands(
     // least 8192, 4 per finest card, an eighth of all), then every other
     // strand walks down its split planes.
     let np = prep.len();
-    let ns = np.min(8192.max(4 * counts[0] as usize).max(np / 8));
-    let sample: Vec<u32> = if ns >= np {
-        (0..np as u32).collect()
-    } else {
-        (0..ns).map(|i| (i * np / ns) as u32).collect()
+    #[cfg(test)]
+    USED_EARLY.with(|f| f.set(early_tree.is_some()));
+    let tree = match early_tree {
+        Some(t) => t,
+        None => cluster::build(tree_sample(np, tree_sample_size(np, counts[0])), &feats, counts[0]),
     };
-    let tree = cluster::build(sample, &feats, counts[0]);
     clock.lap("tree", &mut timings);
     let leaf = cluster::leaves_of(&tree, &feats);
     drop(feats);
