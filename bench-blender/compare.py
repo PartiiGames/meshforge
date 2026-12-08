@@ -53,8 +53,10 @@ carries a speed claim made separately in the README ("Hair-card bake") with a
 stated caveat: the silhouette is no worse but coverage accuracy is worse than
 Blender's. It is bracketed with that note and left out of the geometric mean
 and the 2x tally.
-Every row with a board kind is likewise left out of the memory mean: its
-memory ratio is printed in brackets.
+The memory table follows the speed table: a memory ratio reaches the memory
+geometric mean only when the row's speed counts (judged "match" / "within
+tolerance", no board kind, output counts match, a time on both sides); every
+other ratio is printed in brackets with the same reason.
 A second table gives peak memory per op from the untimed memory pass of the
 same run (README "Peak memory"): the op's own extra resident memory (peak RSS
 during the op minus RSS just before it), Blender/ours ratio (above 1 means
@@ -92,6 +94,13 @@ def denoise_note(qc):
     return bias, agree
 
 
+def ref_mismatches(qc):
+    """Paths of the converged references whose sha256 differs from
+    bench-blender/refs/SHA256SUMS (bench-quality's metrics.reference_check)."""
+    rc = (((qc or {}).get("metrics") or {}).get("reference_check")) or {}
+    return [v.get("path", "?") for v in rc.values() if isinstance(v, dict) and v.get("matches") is False]
+
+
 def speed_cell(bt, mt, mc, qc, cm):
     """The speed-up cell of one row and how it counts: (text, kind), kind one of
     'counted' (in the geometric mean and tally), 'withheld' (no quality result),
@@ -120,6 +129,8 @@ def speed_cell(bt, mt, mc, qc, cm):
         bias, agree = denoise_note(qc)
         if board == "denoised_no_claim":
             why = "the converged references disagree"
+        elif ref_mismatches(qc):
+            why = "ref sha differs from refs/SHA256SUMS"
         elif agree is None:
             why = "references not compared in this run"
         elif agree < REFS_AGREE_MIN_DB:
@@ -139,7 +150,8 @@ def speed_cell(bt, mt, mc, qc, cm):
 
 
 def load_case_meta(paths=None):
-    """name -> {board, board_note} from cases files (missing files are skipped)."""
+    """name -> {board, board_note, denoise} from cases files (missing files are
+    skipped); denoise is ours' effective setting (meshforge_params over op_params)."""
     here = os.path.dirname(os.path.abspath(__file__))
     paths = paths or [os.path.join(here, "cases.json"), os.path.join(here, "cases-bake.json")]
     meta = {}
@@ -150,29 +162,44 @@ def load_case_meta(paths=None):
             doc = json.load(f)
         for c in (doc.get("cases", []) if isinstance(doc, dict) else doc):
             mk = {k: c[k] for k in ("board", "board_note") if k in c}
-            if "board" not in mk and is_denoised(c):
-                # A denoised case is never a plain row: it needs the matched-PSNR rules.
-                mk["board"] = "denoised_matched_psnr"
+            d = case_denoise(c)
+            if d is not None:
+                mk["denoise"] = d
             meta.setdefault(c.get("name"), mk)
     return meta
 
 
-def is_denoised(case):
-    """True when either side's params ask for a denoise pass (denoise > 0)."""
+def case_denoise(case):
+    """Ours' denoise setting of a cases-file entry: meshforge_params' value if
+    it has one, else op_params' (None when neither sets it)."""
     for k in ("meshforge_params", "op_params"):
-        v = (case.get(k) or {}).get("denoise")
-        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
-            return True
-    return False
+        p = case.get(k) or {}
+        if "denoise" in p:
+            return p["denoise"]
+    return None
+
+
+def denoised(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0
+
+
+def is_denoised(case):
+    """True when ours runs this cases-file entry with a denoise pass (denoise > 0)."""
+    return denoised(case_denoise(case))
 
 
 def fill_board_kinds(mcases, meta):
-    """Board kinds from the cases files where a meshforge result lacks them
-    (results from a harness that did not copy them)."""
+    """Board kinds (and the denoise setting) from the cases files where a
+    meshforge result lacks them (results from a harness that did not copy
+    them). A result's own `denoise` field wins over the cases files'. A
+    denoised row without a board kind gets `denoised_matched_psnr`: it is
+    never a plain row."""
     for n, mc in mcases.items():
         for k, v in (meta.get(n) or {}).items():
             if k not in mc:
                 mc[k] = v
+        if "board" not in mc and denoised(mc.get("denoise")):
+            mc["board"] = "denoised_matched_psnr"
 
 
 def load(path):
@@ -239,7 +266,14 @@ def mem_of(c):
     return m.get("op_peak_extra_kib"), m.get("peak_kib"), m.get("method")
 
 
-def print_memory(names, bcases, mcases):
+MEM_KIND_NOTE = {"withheld": "withheld", "differs": "quality differs", "not judged": "not judged",
+                 "mismatch": "output differs", "none": "no time"}
+
+
+def print_memory(names, bcases, mcases, kinds):
+    """Memory table. A ratio reaches the geometric mean only when the row's
+    speed cell counts (kinds[name] == 'counted'); every other row is bracketed
+    with the same reason as its speed cell."""
     rows = []
     for n in names:
         mo, mp, mm = mem_of(mcases.get(n))
@@ -256,8 +290,11 @@ def print_memory(names, bcases, mcases):
         # Under 1 MiB the page-granular numbers are noise: no ratio.
         if mo is not None and bo is not None and max(mo, bo) >= 1024 and mo > 0 and bo > 0:
             r = bo / mo
-            if (mcases.get(n) or {}).get("board") is not None:
-                rs = "(%.2fx, %s)" % (r, mcases[n]["board"])  # same rule as the speed table: out of the mean
+            kind = kinds.get(n, "none")
+            if kind == "board":
+                rs = "(%.2fx, %s)" % (r, (mcases.get(n) or {}).get("board"))  # same rule as the speed table: out of the mean
+            elif kind != "counted":
+                rs = "(%.2fx, %s)" % (r, MEM_KIND_NOTE.get(kind, kind))
             else:
                 ratios.append(r)
                 rs = "**%.2fx**" % r if r >= 2.0 else "%.2fx" % r
@@ -273,7 +310,7 @@ def print_memory(names, bcases, mcases):
     if ratios:
         geo = math.exp(sum(math.log(r) for r in ratios) / len(ratios))
         print("Geometric-mean memory ratio (Blender/ours) over %d cases with at least 1 MB on one side, neither side 0 "
-              "and no board kind: **%.2fx**; "
+              "and a counted speed row (judged, no board kind): **%.2fx**; "
               "%d of %d use less memory in meshforge." % (len(ratios), geo, sum(r > 1.0 for r in ratios), len(ratios)))
     print("MB = MiB. 'ours MB' / 'Blender MB': peak RSS during the op minus RSS just before it (the op's own memory, "
           "transients included); 'peak MB': the process's absolute peak during the op. Method: %s." % (
@@ -330,6 +367,7 @@ def main(argv=None):
     print("| case | ours ms | Blender ms | speed-up | counts match | quality checked | quality numbers | verdict | node | threads |")
     print("|---|---:|---:|---:|:---:|---|---|---|---|---:|")
     speedups = []
+    kinds = {}
     mismatches = 0
     withheld = []
     quality_blocked = []
@@ -351,6 +389,7 @@ def main(argv=None):
         if cm is False:
             mismatches += 1
         sp, kind = speed_cell(bt, mt, mc, qc, cm)
+        kinds[n] = kind
         if kind == "withheld":
             withheld.append(n)
         elif kind == "counted":
@@ -399,10 +438,13 @@ def main(argv=None):
                 verdicts[qc.get("verdict")] = verdicts.get(qc.get("verdict"), 0) + 1
         print("Quality verdicts (ours vs Blender, same run): %s." % ", ".join(
             "%d %s" % (c, v) for v, c in sorted(verdicts.items())))
-    print_memory(names, bcases, mcases)
+    print_memory(names, bcases, mcases, kinds)
     st = b.get("startup_ms")
     if st:
         print("Blender start-up (not included above): median %.0f ms." % st["median_ms"])
+    for n in names:
+        for path in ref_mismatches(qcases.get(n)):
+            notes.append("%s: ref sha differs from refs/SHA256SUMS (%s); rebuild or check bench-blender/refs/README.md" % (n, path))
     for note in notes:
         print("WARNING: " + note)
     return 1 if withheld or qdoc is None else 0

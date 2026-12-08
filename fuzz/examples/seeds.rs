@@ -160,25 +160,6 @@ fn main() {
     }
     println!("text: {k} seeds");
 
-    // Past crash inputs seed the corpus of their target.
-    let mut r = 0;
-    for t in fs::read_dir("regressions").into_iter().flatten().flatten() {
-        if !t.path().is_dir() {
-            continue; // e.g. a README beside the target folders
-        }
-        let target = t.file_name();
-        let out = format!("corpus/{}", target.to_string_lossy());
-        fs::create_dir_all(&out).unwrap();
-        for f in fs::read_dir(t.path()).unwrap().flatten() {
-            if !f.path().is_file() {
-                continue;
-            }
-            fs::copy(f.path(), format!("{out}/{}", f.file_name().to_string_lossy())).unwrap();
-            r += 1;
-        }
-    }
-    println!("regressions: {r} seeds");
-
     // uv_unwrap: one twisted pentagon (polygon-soup path, Auto charts,
     // near-default options) that reaches the single-face fallback
     // (`flatten_single_face`); meshforge's
@@ -196,4 +177,59 @@ fn main() {
     v.extend_from_slice(&[0, 0, 0, 0, 2, 12, 0, 1, 2, 0, 6, 0]);
     fs::write(format!("{dir}/single-face-fallback"), v).unwrap();
     println!("uv_unwrap: 1 seed");
+
+    // Past crash inputs seed the corpus of their target.
+    match copy_regressions("regressions", "corpus") {
+        Ok(r) => println!("regressions: {r} seeds"),
+        Err(e) => {
+            eprintln!("seeds: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Dotfiles and README files are notes, not inputs.
+fn is_note(name: &str) -> bool {
+    name.starts_with('.') || name.starts_with("README")
+}
+
+/// Copies `regressions/<target>/<file>` to `corpus/<target>/<file>`.
+/// Anything else (a stray file at the top, a nested folder, a broken
+/// symlink) is an error, not silently dropped.
+fn copy_regressions(src: &str, dst: &str) -> Result<usize, String> {
+    let rd = match fs::read_dir(src) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(format!("{src}: {e}")),
+    };
+    let mut r = 0;
+    for t in rd {
+        let t = t.map_err(|e| format!("{src}: {e}"))?;
+        let name = t.file_name().to_string_lossy().into_owned();
+        if is_note(&name) {
+            continue;
+        }
+        let path = t.path();
+        let md = fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if !md.is_dir() {
+            return Err(format!("{}: expected a folder per fuzz target", path.display()));
+        }
+        let out = format!("{dst}/{name}");
+        fs::create_dir_all(&out).map_err(|e| format!("{out}: {e}"))?;
+        for f in fs::read_dir(&path).map_err(|e| format!("{}: {e}", path.display()))? {
+            let f = f.map_err(|e| format!("{}: {e}", path.display()))?;
+            let fname = f.file_name().to_string_lossy().into_owned();
+            if is_note(&fname) {
+                continue;
+            }
+            let fp = f.path();
+            let md = fs::metadata(&fp).map_err(|e| format!("{}: {e} (broken symlink?)", fp.display()))?;
+            if !md.is_file() {
+                return Err(format!("{}: expected a file (nested folders are not read)", fp.display()));
+            }
+            fs::copy(&fp, format!("{out}/{fname}")).map_err(|e| format!("{}: {e}", fp.display()))?;
+            r += 1;
+        }
+    }
+    Ok(r)
 }

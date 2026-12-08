@@ -1439,6 +1439,10 @@ fn run_case(
         if let Some(b) = case.get("board_note") {
             res["board_note"] = b.clone();
         }
+        // Ours' effective denoise setting: compare.py brackets a denoised row by it.
+        if let Some(d) = op_params(case).get("denoise") {
+            res["denoise"] = d.clone();
+        }
         if let Some(tol) = case.get("count_tolerance") {
             res["count_tolerance"] = tol.clone();
         }
@@ -1541,9 +1545,11 @@ fn main() -> ExitCode {
     };
     let all: Vec<Value> = doc["cases"].as_array().cloned().unwrap_or_default();
     let planned = |c: &Value| c["status"].as_str() == Some("planned");
+    // "reference" cases (converged references) run only when named with --case.
+    let reference = |c: &Value| c["status"].as_str() == Some("reference");
     let mut selected: Vec<&Value> = Vec::new();
     if args.case.is_empty() {
-        selected.extend(all.iter().filter(|c| !planned(c)));
+        selected.extend(all.iter().filter(|c| !planned(c) && !reference(c)));
     } else {
         for name in &args.case {
             match all.iter().find(|c| c["name"].as_str() == Some(name)) {

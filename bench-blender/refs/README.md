@@ -1,0 +1,42 @@
+# Converged bake references (not in the repo)
+
+The lightmap rows (`bake_lightmap_room_1k*` in `cases.json` and `cases-bake.json`) are judged against 16384-path references. The files are about 13 MB each, so they are not committed. This folder holds their SHA-256 sums (`SHA256SUMS`, of the raw `.f32` files) and the command that rebuilds them.
+
+| file | case | side | paths | seed |
+|---|---|---|---|---|
+| `blender/bake_lightmap_room_1k_ref16k.f32` | `bake_lightmap_room_1k_ref16k` | Blender 5.0.1 (Cycles, CPU) | 16384 | 1 |
+| `meshforge/bake_lightmap_room_1k_ref16k.f32` | `bake_lightmap_room_1k_ref16k` | meshforge | 16384 | 1 |
+| `blender/bake_lightmap_room_1k_ref16k_s2.f32` | `bake_lightmap_room_1k_ref16k_s2` | Blender 5.0.1 | 16384 | 2 |
+| `meshforge/bake_lightmap_room_1k_ref16k_s2.f32` | `bake_lightmap_room_1k_ref16k_s2` | meshforge | 16384 | 2 |
+
+Only the seed-1 pair is read when judging (`quality.reference_case`). The seed-2 pair measures how well the references agree with themselves.
+
+The hashed files were built at meshforge `8427cacab8d7a52257ac6ef9fb7a7bf029e23c9e` with Blender 5.0.1 (linux-x64 official tarball, as `run_farm.sh --fetch-only` downloads it). The machine was a 16-thread x86-64 VM, and each case took about 1.5 h for both sides.
+
+## Rebuild
+
+From the repo root, at a commit whose `cases-bake.json` has these cases:
+
+```sh
+cargo build --release -p meshforge-bench --bins
+export KEEP_MESHES=1 BENCH_CASES=bench-blender/cases-bake.json
+for c in bake_lightmap_room_1k_ref16k bake_lightmap_room_1k_ref16k_s2; do
+  bench-blender/run_farm.sh --threads "$(nproc)" --case "$c" --out-dir "out/$c"
+done
+mkdir -p refs/blender refs/meshforge
+for s in blender meshforge; do cp out/*/meshes/$s/bake_lightmap_room_1k_ref16k*.f32 refs/$s/; done
+(cd refs && sha256sum -c ../bench-blender/refs/SHA256SUMS)
+export MESHFORGE_BENCH_REFS=$PWD/refs   # bench-quality reads refs/<side>/<case>.f32
+```
+
+These are reference cases (`"status": "reference"`), so they run only when named with `--case`. A full sweep never rebuilds them.
+
+## If the sums differ
+
+meshforge's bakes are deterministic at any thread count, so ours should match bit for bit at the same commit. A later sampler change would change them; in that case rebuild them and update the sums. Cycles' output can differ by CPU or Blender build.
+
+When a sum differs, check instead that the rebuilt references still agree. Run `bench-quality` on a lightmap row and look for "refs agree" of 30 dB or more. The board needs at least 30 dB before a denoised row may claim matched PSNR; the hashed pair agrees at 33.98 dB.
+
+## If the references are missing
+
+`bench-quality` looks for a reference in the run's `meshes/<side>/` first, then in `$MESHFORGE_BENCH_REFS/<side>/`. If neither has it, the row is "unjudged (no reference)", and the notes name the missing file and point here. There is no fallback to the old 4096-path references (`bake_lightmap_room_1k_ref`).

@@ -15,6 +15,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import compare  # noqa: E402
+import cases_select  # noqa: E402
 
 
 def q(verdict, agree=None, mean=(1.0, 1.0)):
@@ -99,8 +100,10 @@ class GeometricMean(unittest.TestCase):
             ("typo", 900.0, 100.0, "within tolerance", "refrence"),
             ("caveat", 900.0, 100.0, "within tolerance", "coverage_caveat"),
         ]
-        # Memory (KiB, ours / Blender): only the two unmarked rows reach the memory mean.
-        mem = {"judged_a": (2048, 8192), "judged_b": (2048, 2048), "caveat": (25600, 9128960)}
+        # Memory (KiB, ours / Blender): only the two counted rows reach the memory
+        # mean; unjudged, differs and board rows are bracketed with their reason.
+        mem = {"judged_a": (2048, 8192), "judged_b": (2048, 2048), "caveat": (25600, 9128960),
+               "differs": (2048, 61440), "unjudged": (2048, 30720), "no_claim": (2048, 20480)}
         with tempfile.TemporaryDirectory() as d:
             res = lambda side: {"schema": "meshforge-bench-results/1", "node": "n", "threads": 4, "cases": [
                 dict({"name": n, "status": "ok", "median_ms": bt if side == "b" else mt},
@@ -122,9 +125,15 @@ class GeometricMean(unittest.TestCase):
         self.assertIn("3 case(s) have a quality verdict other than", text)
         self.assertIn("(9.00x, unknown board kind", text)
         self.assertIn("(9.00x, speed claim shown separately", text)
-        # memory: geometric mean of 4x and 1x; the caveat row bracketed.
-        self.assertIn("no board kind: **2.00x**", text)
+        # memory: geometric mean of 4x and 1x only; every other row bracketed.
+        mline = [l for l in text.splitlines() if l.startswith("Geometric-mean memory ratio")]
+        self.assertEqual(len(mline), 1)
+        self.assertIn("over 2 cases", mline[0])
+        self.assertIn("**2.00x**; 1 of 2 use less memory", mline[0])
         self.assertIn("(356.60x, coverage_caveat)", text)
+        self.assertIn("| (30.00x, quality differs) |", text)
+        self.assertIn("| (15.00x, not judged) |", text)
+        self.assertIn("| (10.00x, no_claim) |", text)
 
 
 class BoardFallback(unittest.TestCase):
@@ -184,14 +193,26 @@ class DenoisedCases(unittest.TestCase):
                                      {"name": "dn_op", "op_params": {"denoise": 2}},
                                      {"name": "dn_set", "board": "no_claim", "meshforge_params": {"denoise": 3}}]}, fh)
             meta = compare.load_case_meta([cp])
-        self.assertEqual(meta["dn"]["board"], "denoised_matched_psnr")
-        self.assertNotIn("board", meta["dn0"])
-        self.assertEqual(meta["dn_op"]["board"], "denoised_matched_psnr")
-        self.assertEqual(meta["dn_set"]["board"], "no_claim")
+        res = {n: {"status": "ok"} for n in ("dn", "dn0", "dn_op", "dn_set")}
+        compare.fill_board_kinds(res, meta)
+        self.assertEqual(res["dn"]["board"], "denoised_matched_psnr")
+        self.assertNotIn("board", res["dn0"])
+        self.assertEqual(res["dn_op"]["board"], "denoised_matched_psnr")
+        self.assertEqual(res["dn_set"]["board"], "no_claim")
         # Such a row stays out of the mean even with a claiming verdict.
-        mc = {"status": "ok"}
-        compare.fill_board_kinds({"dn": mc}, meta)
-        self.assertEqual(compare.speed_cell(300.0, 100.0, mc, q("within tolerance", agree=35.0), True)[1], "board")
+        self.assertEqual(compare.speed_cell(300.0, 100.0, res["dn"], q("within tolerance", agree=35.0), True)[1], "board")
+
+    def test_a_results_own_denoise_field_decides(self):
+        meta = {"dn": {"denoise": 3}, "plain": {"denoise": 0}, "nometa": {}}
+        res = {"dn": {"status": "ok", "denoise": 0},       # result says not denoised: plain row
+               "plain": {"status": "ok", "denoise": 2},    # result says denoised: bracketed
+               "nometa": {"status": "ok", "denoise": 1},   # not in any cases file
+               "explicit": {"status": "ok", "denoise": 3, "board": "denoised_no_claim"}}
+        compare.fill_board_kinds(res, meta)
+        self.assertNotIn("board", res["dn"])
+        self.assertEqual(res["plain"]["board"], "denoised_matched_psnr")
+        self.assertEqual(res["nometa"]["board"], "denoised_matched_psnr")
+        self.assertEqual(res["explicit"]["board"], "denoised_no_claim")
 
 
 class RepeatedEdits(unittest.TestCase):
@@ -225,6 +246,51 @@ class RepeatedEdits(unittest.TestCase):
             row, geo = self.run_rows(verdict, board=board)
             self.assertIn(cell, row)
             self.assertEqual(geo, [], (verdict, board))
+
+
+class FullRunSelection(unittest.TestCase):
+    def test_reference_and_planned_cases_are_skipped(self):
+        spec = {"cases": [{"name": "a"}, {"name": "b", "status": "active"}, {"name": "p", "status": "planned"},
+                          {"name": "r", "status": "reference"}]}
+        self.assertEqual([c["name"] for c in cases_select.full_run_cases(spec)], ["a", "b"])
+
+    def test_the_16k_lightmap_references_are_reference_only(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "cases-bake.json")) as fh:
+            spec = json.load(fh)
+        names = {c["name"] for c in cases_select.full_run_cases(spec)}
+        for n in ("bake_lightmap_room_1k_ref16k", "bake_lightmap_room_1k_ref16k_s2", "bake_lightmap_room_1k_ref"):
+            self.assertNotIn(n, names)
+        self.assertIn("bake_lightmap_room_1k_s8", names)
+
+
+class RefShaMismatch(unittest.TestCase):
+    def qc(self, matches):
+        c = q("within tolerance", agree=34.0)
+        c["metrics"]["reference_check"] = {"blender": {"path": "/r/blender/x.f32", "matches": matches},
+                                           "meshforge": {"path": "/r/meshforge/x.f32", "matches": True}}
+        return c
+
+    def test_a_mismatched_ref_blocks_the_denoised_claim(self):
+        ok = compare.speed_cell(300.0, 100.0, {"status": "ok", "board": "denoised_matched_psnr"}, self.qc(True), True)[0]
+        self.assertIn("matched PSNR", ok)
+        bad = compare.speed_cell(300.0, 100.0, {"status": "ok", "board": "denoised_matched_psnr"}, self.qc(False), True)[0]
+        self.assertIn("no claim: ref sha differs from refs/SHA256SUMS", bad)
+        self.assertEqual(compare.ref_mismatches(self.qc(False)), ["/r/blender/x.f32"])
+        self.assertEqual(compare.ref_mismatches(self.qc(None)), [])
+
+    def test_the_board_warns(self):
+        with tempfile.TemporaryDirectory() as d:
+            docs = {"blender.json": {"schema": "meshforge-bench-results/1", "cases": [{"name": "lm", "status": "ok", "median_ms": 300.0}]},
+                    "meshforge.json": {"schema": "meshforge-bench-results/1", "cases": [{"name": "lm", "status": "ok", "median_ms": 100.0}]},
+                    "quality.json": {"schema": "meshforge-bench-quality/1", "cases": [dict(self.qc(False), name="lm")]}}
+            for f, doc in docs.items():
+                with open(os.path.join(d, f), "w") as fh:
+                    json.dump(doc, fh)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                compare.main([d, "--cases", os.path.join(d, "none.json")])
+        self.assertIn("WARNING: lm: ref sha differs from refs/SHA256SUMS (/r/blender/x.f32)", out.getvalue())
 
 
 if __name__ == "__main__":
