@@ -866,7 +866,10 @@ fn flatten(scene: &Scene) -> Flat {
 /// Optical depth standing for an opaque blocker.
 const OPAQUE_O: f32 = 60.0;
 
-const LAYERS: [f32; NL] = [0.002, 0.006, 0.014, 0.03, 0.06, 0.12, 0.25, 1.0e3];
+const LAYERS0: [f32; NL] = [0.002, 0.006, 0.014, 0.03, 0.06, 0.12, 0.25, 1.0e3];
+// DIAG ONLY: MF_FINE=1 -> finer first layers.
+const LAYERS1: [f32; NL] = [0.0005, 0.001, 0.002, 0.004, 0.008, 0.016, 0.06, 1.0e3];
+static LAYERS: std::sync::LazyLock<[f32; NL]> = std::sync::LazyLock::new(|| if std::env::var("MF_FINE").is_ok() { LAYERS1 } else { LAYERS0 });
 const NL: usize = 8;
 
 /// An opaque surface facing a dome map's direction, at one texel.
