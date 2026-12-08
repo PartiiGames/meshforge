@@ -35,7 +35,8 @@ board kind is treated as `denoised_matched_psnr`, so it never counts as a plain 
 Only rows whose quality verdict is "match" or "within tolerance" count in the
 geometric mean and the tally. A row judged against a converged reference whose
 sha differs from bench-blender/refs/SHA256SUMS, or judged when that file could
-not be read, makes no claim (bracketed, with a WARNING), raw rows included.
+not be read, or read from $MESHFORGE_BENCH_REFS without a listed sum, makes
+no claim (bracketed, with a WARNING), raw rows included.
 Any other verdict brackets the speed: "differs"
 or "worse than Blender" as "quality differs", unjudged or reported verdicts as
 "not judged: <verdict>". A denoised row claims matched PSNR only with a
@@ -108,7 +109,21 @@ def ref_problem(qc):
         return "refs/SHA256SUMS not readable, references not verified"
     if ref_mismatches(qc):
         return "ref sha differs from refs/SHA256SUMS"
+    if ref_unlisted(qc):
+        return "ref from $MESHFORGE_BENCH_REFS not listed in refs/SHA256SUMS"
     return None
+
+
+def ref_unlisted(qc):
+    """Paths of converged references read from $MESHFORGE_BENCH_REFS (not
+    made in this run) that bench-blender/refs/SHA256SUMS does not list:
+    nothing vouches for them. Same-run references from the run folder are
+    fine unlisted."""
+    rc = (((qc or {}).get("metrics") or {}).get("reference_check")) or {}
+    if (rc.get("sums") or {}).get("status") == "missing":
+        return []
+    return [v.get("path", "?") for k, v in rc.items()
+            if k != "sums" and isinstance(v, dict) and v.get("source") == "env" and v.get("listed_sha256") is None]
 
 
 def ref_mismatches(qc):
@@ -392,6 +407,7 @@ def main(argv=None):
     mismatches = 0
     withheld = []
     quality_blocked = []
+    unverified = []
     extra_rows = []
     for n in names:
         bc, mc = bcases.get(n), mcases.get(n)
@@ -417,6 +433,8 @@ def main(argv=None):
             speedups.append(bt / mt)
         elif kind in ("differs", "not judged"):
             quality_blocked.append(n)
+        elif kind == "unverified ref":
+            unverified.append(n)
         cms = {True: "yes", False: "**no**", None: "–"}[cm]
         threads = (bc or mc).get("threads", b.get("threads"))
         times = (fmt_ms(mt), fmt_ms(bt)) if q_ok else ("withheld", "withheld")
@@ -448,6 +466,10 @@ def main(argv=None):
         print("%d case(s) have a quality verdict other than %s (differs, unjudged or reported), so their speed is "
               "bracketed and left out of the mean: %s." % (
                   len(quality_blocked), " / ".join(CLAIM_VERDICTS), ", ".join(quality_blocked)))
+    if unverified:
+        print("%d case(s) were judged against a converged reference that refs/SHA256SUMS does not vouch for "
+              "(sha differs, not listed, or the file unreadable), so their speed is bracketed and left out of the mean: %s." % (
+                  len(unverified), ", ".join(unverified)))
     if withheld:
         print("No quality result for %d case(s), so their speed is withheld and left out of the mean: %s." % (
             len(withheld), ", ".join(withheld)))
@@ -466,6 +488,8 @@ def main(argv=None):
     for n in names:
         for path in ref_mismatches(qcases.get(n)):
             notes.append("%s: ref sha differs from refs/SHA256SUMS (%s), so the row makes no claim; commit the rebuilt references' sums (bench-blender/refs/README.md)" % (n, path))
+        for path in ref_unlisted(qcases.get(n)):
+            notes.append("%s: reference %s comes from $MESHFORGE_BENCH_REFS and is not listed in refs/SHA256SUMS, so the row makes no claim; list its sum (bench-blender/refs/README.md)" % (n, path))
         if (((((qcases.get(n) or {}).get("metrics") or {}).get("reference_check") or {}).get("sums")) or {}).get("status") == "missing":
             notes.append("%s: refs/SHA256SUMS was not readable when judged, so the row makes no claim" % n)
     for note in notes:

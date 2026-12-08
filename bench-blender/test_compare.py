@@ -295,6 +295,20 @@ class RefShaMismatch(unittest.TestCase):
         # A row with no reference check at all (most ops) is not affected.
         self.assertIsNone(compare.ref_problem(q("match")))
 
+    def test_an_unlisted_env_ref_blocks_the_claim(self):
+        c = self.qc(None)
+        c["metrics"]["reference_check"]["blender"].update(source="env", listed_sha256=None)
+        c["metrics"]["reference_check"]["sums"] = {"status": "ok"}
+        for mc in ({"status": "ok"}, {"status": "ok", "board": "denoised_matched_psnr"}):
+            text, kind = compare.speed_cell(300.0, 100.0, mc, c, True)
+            self.assertEqual(kind, "unverified ref")
+            self.assertIn("not listed in refs/SHA256SUMS", text)
+        self.assertEqual(compare.ref_unlisted(c), ["/r/blender/x.f32"])
+        # A same-run reference from the run folder may be unlisted.
+        c["metrics"]["reference_check"]["blender"]["source"] = "run"
+        self.assertEqual(compare.ref_unlisted(c), [])
+        self.assertEqual(compare.speed_cell(300.0, 100.0, {"status": "ok"}, c, True)[1], "counted")
+
     def test_the_board_warns(self):
         with tempfile.TemporaryDirectory() as d:
             mem = lambda k: {"status": "ok", "method": "t", "peak_kib": 1, "op_peak_extra_kib": k}
@@ -310,6 +324,8 @@ class RefShaMismatch(unittest.TestCase):
         self.assertIn("WARNING: lm: ref sha differs from refs/SHA256SUMS (/r/blender/x.f32)", out.getvalue())
         self.assertIn("| (4.00x, no claim: reference not verified) |", out.getvalue())
         self.assertNotIn("Geometric-mean", out.getvalue())
+        self.assertIn("1 case(s) were judged against a converged reference that refs/SHA256SUMS does not vouch for", out.getvalue())
+        self.assertIn("left out of the mean: lm.", out.getvalue())
 
 
 if __name__ == "__main__":

@@ -33,7 +33,7 @@ These are reference cases (`"status": "reference"`), so they run only when named
 
 ## If the sums differ
 
-`bench-quality` hashes every reference it reads and compares the hash with this file. Every row judged against a reference whose sha differs makes **no claim**, raw rows included. compare.py prints the row as "(x, no claim: ref sha differs from refs/SHA256SUMS)" and adds a WARNING line. The same happens when `SHA256SUMS` cannot be read (for example with `--cases` outside the repo), because then nothing is verified.
+`bench-quality` hashes every reference it reads and compares the hash with this file. Every row judged against a reference whose sha differs makes **no claim**, raw rows included. compare.py prints the row as "(x, no claim: ref sha differs from refs/SHA256SUMS)" and adds a WARNING line. The same happens when `SHA256SUMS` cannot be read (for example with `--cases` outside the repo), because then nothing is verified. A reference read from `$MESHFORGE_BENCH_REFS` that this file does not list blocks the claim the same way ("no claim: ref from $MESHFORGE_BENCH_REFS not listed in refs/SHA256SUMS"); a reference made in the same run (the run's `meshes/<side>/`) may be unlisted. The board's footer names every row held out for an unverified reference.
 
 meshforge's bakes are deterministic at any thread count, so ours should match bit for bit at the same commit. Cycles' output can differ by CPU or Blender build, and a later sampler change would change ours.
 
