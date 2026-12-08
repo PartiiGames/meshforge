@@ -215,10 +215,10 @@ pub fn measure(mesh: &Mesh, layer: &str) -> Option<UvMetrics> {
 }
 
 fn angle3(a: V3, b: V3) -> f64 {
-    len3(cross3(a, b)).atan2(dot3(a, b))
+    libm::atan2(len3(cross3(a, b)), dot3(a, b))
 }
 fn angle2(a: V2, b: V2) -> f64 {
-    cross2(a, b).abs().atan2(dot2(a, b))
+    libm::atan2(cross2(a, b).abs(), dot2(a, b))
 }
 
 pub(crate) fn uf_find(p: &mut [u32], mut x: u32) -> u32 {

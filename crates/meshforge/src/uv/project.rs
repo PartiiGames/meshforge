@@ -234,7 +234,7 @@ pub(crate) fn project_charts(
     let m = ctx.mesh;
     let nf = m.face_slots();
     let half = (0.5 * angle_limit_deg).to_radians();
-    let cos_half = half.cos();
+    let cos_half = libm::cos(half);
     let live = m.num_faces().max(1) as f64;
     let mean_area = nm.area.iter().sum::<f64>() / live;
     // Histogram samples are triangles, so non-planar faces are covered too;
@@ -317,7 +317,7 @@ pub(crate) fn project_charts(
     }
     // Merge small fragments into the neighbour sharing the longest border,
     // if every fragment face stays within the slack cone of its direction.
-    let cos_merge = (half * 1.25).min(80f64.to_radians()).cos();
+    let cos_merge = libm::cos((half * 1.25).min(80f64.to_radians()));
     let total_faces = m.num_faces();
     let small = (total_faces / 2000).clamp(2, 16);
     let mut parent: Vec<u32> = (0..comps.len() as u32).collect();
@@ -605,6 +605,7 @@ pub(crate) fn single_face(cm: &ChartMesh, normal: V3) -> Option<Vec<V2>> {
         &ParamOpts {
             arap_iterations: 0,
             arap_above: None,
+            slim_above: None,
         },
     )
     .ok()

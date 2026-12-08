@@ -114,17 +114,23 @@ fn rasterize(s: &Surface, w: usize, h: usize) -> (Vec<Point3>, Vec<Vec3>, Vec<bo
 /// Fills invalid texels from valid 8-neighbours, `passes` times (each pass
 /// reads the previous pass only, so the result is order independent).
 fn dilate(fields: &mut [f32], valid: &mut [bool], w: usize, h: usize, nf: usize, passes: u32) {
+    // Scratch reused across texels and passes: the texels filled this pass
+    // and their averaged values, `nf` per texel.
+    let mut prev = vec![false; valid.len()];
+    let mut idx: Vec<usize> = Vec::new();
+    let mut vals: Vec<f32> = Vec::new();
     for _ in 0..passes {
-        let prev = valid.to_vec();
-        let mut any = false;
-        let mut add: Vec<(usize, Vec<f32>)> = Vec::new();
+        prev.copy_from_slice(valid);
+        idx.clear();
+        vals.clear();
         for y in 0..h {
             for x in 0..w {
                 let i = y * w + x;
                 if prev[i] {
                     continue;
                 }
-                let mut acc = vec![0.0f32; nf];
+                let start = vals.len();
+                vals.resize(start + nf, 0.0);
                 let mut n = 0u32;
                 for dy in -1i64..=1 {
                     for dx in -1i64..=1 {
@@ -135,25 +141,26 @@ fn dilate(fields: &mut [f32], valid: &mut [bool], w: usize, h: usize, nf: usize,
                         let j = yy as usize * w + xx as usize;
                         if prev[j] {
                             for k in 0..nf {
-                                acc[k] += fields[j * nf + k];
+                                vals[start + k] += fields[j * nf + k];
                             }
                             n += 1;
                         }
                     }
                 }
                 if n > 0 {
-                    acc.iter_mut().for_each(|a| *a /= n as f32);
-                    add.push((i, acc));
+                    vals[start..].iter_mut().for_each(|a| *a /= n as f32);
+                    idx.push(i);
+                } else {
+                    vals.truncate(start);
                 }
             }
         }
-        for (i, v) in add {
-            fields[i * nf..(i + 1) * nf].copy_from_slice(&v);
-            valid[i] = true;
-            any = true;
-        }
-        if !any {
+        if idx.is_empty() {
             break;
+        }
+        for (k, &i) in idx.iter().enumerate() {
+            fields[i * nf..(i + 1) * nf].copy_from_slice(&vals[k * nf..(k + 1) * nf]);
+            valid[i] = true;
         }
     }
 }

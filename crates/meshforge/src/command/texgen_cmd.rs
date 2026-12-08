@@ -12,11 +12,22 @@ use serde::Serialize;
 /// Largest side `generate_texture` makes (the library allows 8192).
 #[cfg_attr(not(feature = "texgen"), allow(dead_code))]
 pub const MAX_GENERATE_SIZE: u32 = 4096;
-/// Most texel x layer evaluations one call may do (about 10 s of work on
-/// one core): keeps an agent from asking for a 4096^2 recipe of 1000
-/// layers.
+/// Most work one call may do, in [`crate::texture::Cost`] units (8 per
+/// texel-layer evaluation, 1 per AO tap, blur tap, rasterizer test or
+/// dilation read): 2^30 layer evaluations, about 10 s on one core. Keeps
+/// an agent from asking for a 4096^2 recipe of 1000 layers or 2048 AO taps
+/// per texel.
 #[cfg_attr(not(feature = "texgen"), allow(dead_code))]
-pub const MAX_TEXEL_LAYERS: u64 = 1 << 30;
+pub const MAX_TEXGEN_WORK: u64 = 8 << 30;
+/// Most working memory one call may use (the float maps and PNG buffers,
+/// estimated before anything is allocated): 512 MB on 32-bit targets
+/// (wasm32, where running out traps and ends the session), 2 GB elsewhere.
+#[cfg_attr(not(feature = "texgen"), allow(dead_code))]
+pub const MAX_TEXGEN_MEMORY: u64 = if cfg!(target_pointer_width = "32") {
+    512 << 20
+} else {
+    2 << 30
+};
 
 /// One image `generate_texture` made.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -61,7 +72,9 @@ mod imp {
     };
     use super::super::types::*;
     use super::super::{Saved, Session};
-    use super::{GeneratedImage, TextureInfo, MAX_GENERATE_SIZE, MAX_TEXEL_LAYERS};
+    use super::{
+        GeneratedImage, TextureInfo, MAX_GENERATE_SIZE, MAX_TEXGEN_MEMORY, MAX_TEXGEN_WORK,
+    };
     use crate::io::gltf;
     use crate::texture::{self, png, Recipe};
 
@@ -97,13 +110,16 @@ mod imp {
         )
     }
 
-    /// Texel x layer work of a recipe (for the work cap).
-    fn work(r: &Recipe) -> u64 {
-        let (w, h) = r.dims();
-        let layers: u64 = r.fields.iter().map(|f| f.layers.len() as u64).sum::<u64>()
-            + r.base_color.len() as u64
-            + 4;
-        (w as u64) * (h as u64) * layers.max(1)
+    fn png_err(e: crate::io::png_encode::PngEncodeError) -> CommandError {
+        CommandError::invalid("size", format!("PNG encoding failed: {}", e.0))
+    }
+
+    /// Triplanar input: the object's mesh as a triangle soup with uv0.
+    struct Soup {
+        positions: Vec<crate::math::Point3>,
+        normals: Vec<crate::math::Vec3>,
+        uvs: Vec<[f32; 2]>,
+        indices: Vec<u32>,
     }
 
     impl Session {
@@ -154,17 +170,6 @@ mod imp {
                 "1024 or 2048 suits most game assets; tile the texture with the slot's uv scale",
             ));
             }
-            if work(&r) > MAX_TEXEL_LAYERS {
-                return Err(CommandError::invalid_with(
-                    "size",
-                    format!(
-                        "{w} x {h} texels x {} layers is too much work for one call",
-                        work(&r) / (w as u64 * h as u64)
-                    ),
-                    format!("texels x layers at most {MAX_TEXEL_LAYERS}"),
-                    "lower size or use fewer layers",
-                ));
-            }
             let name = a
                 .name
                 .or_else(|| a.preset.clone())
@@ -210,9 +215,31 @@ mod imp {
                     "a triplanar bake follows the object's UVs; use scale (world units per tile) instead",
                 ));
             }
-            let t0 = std::time::Instant::now();
-            let mut coverage = None;
-            let maps = if tri {
+            // The material step's arguments, checked before anything is
+            // made or stored (a failure after the images are stored would
+            // leave them behind).
+            if let Some(o) = &a.object {
+                let idx = self.require(o)?;
+                match (&a.faces, a.target) {
+                    (Some(_), Some(_)) => {
+                        return Err(CommandError::invalid(
+                            "target",
+                            "give faces or target, not both",
+                        ))
+                    }
+                    (Some(f), None) => {
+                        self.resolve_faces(idx, Some(f.clone()))?;
+                    }
+                    (None, Some(Target::Selection)) => {
+                        self.resolve_faces(idx, None)?;
+                    }
+                    (None, _) => {}
+                }
+                if a.material.as_deref().is_some_and(|m| m.trim().is_empty()) {
+                    return Err(CommandError::invalid("material", "must not be empty"));
+                }
+            }
+            let soup = if tri {
                 let Some(o) = &a.object else {
                     return Err(CommandError::invalid_with(
                         "object",
@@ -237,36 +264,72 @@ mod imp {
                 let flat = crate::mesh::flatten::flatten(mesh, &[uv]);
                 let uvl = uv.as_vec2().expect("checked");
                 let vn = mesh.vertex_normals();
-                let positions: Vec<_> = flat
-                    .vert_src
-                    .iter()
-                    .map(|&v| mesh.pos[v as usize])
-                    .collect();
-                let normals: Vec<_> = flat.vert_src.iter().map(|&v| vn[v as usize]).collect();
-                let uvs: Vec<[f32; 2]> = flat
-                    .corner_src
-                    .iter()
-                    .map(|&c| {
-                        if c == u32::MAX {
-                            [0.0, 0.0]
-                        } else {
-                            uvl[c as usize]
-                        }
-                    })
-                    .collect();
-                let indices: Vec<u32> = flat.tris.iter().flatten().copied().collect();
-                let opts = texture::SurfaceOptions {
-                    scale: a.scale.unwrap_or(1.0),
-                    sharpness: a.sharpness.unwrap_or(4.0),
-                    margin: 8,
-                };
-                let surf = texture::Surface {
-                    positions: &positions,
-                    normals: &normals,
-                    uvs: &uvs,
-                    indices: &indices,
-                };
-                let t = texture::generate_triplanar(&r, &surf, &opts).map_err(|e| {
+                Some(Soup {
+                    positions: flat
+                        .vert_src
+                        .iter()
+                        .map(|&v| mesh.pos[v as usize])
+                        .collect(),
+                    normals: flat.vert_src.iter().map(|&v| vn[v as usize]).collect(),
+                    uvs: flat
+                        .corner_src
+                        .iter()
+                        .map(|&c| {
+                            if c == u32::MAX {
+                                [0.0, 0.0]
+                            } else {
+                                uvl[c as usize]
+                            }
+                        })
+                        .collect(),
+                    indices: flat.tris.iter().flatten().copied().collect(),
+                })
+            } else {
+                None
+            };
+            let opts = texture::SurfaceOptions {
+                scale: a.scale.unwrap_or(1.0),
+                sharpness: a.sharpness.unwrap_or(4.0),
+                margin: 8,
+            };
+            let surf = soup.as_ref().map(|s| texture::Surface {
+                positions: &s.positions,
+                normals: &s.normals,
+                uvs: &s.uvs,
+                indices: &s.indices,
+            });
+            // Memory and work, estimated before anything is allocated.
+            let cost = texture::cost(&r, surf.as_ref().map(|s| (s, &opts))).map_err(tex_err)?;
+            if cost.bytes > MAX_TEXGEN_MEMORY {
+                return Err(CommandError::invalid_with(
+                    "size",
+                    format!(
+                        "{w} x {h} with this recipe needs about {} MB of memory, above the {} MB limit",
+                        cost.bytes >> 20,
+                        MAX_TEXGEN_MEMORY >> 20
+                    ),
+                    format!("working memory <= {} MB", MAX_TEXGEN_MEMORY >> 20),
+                    "lower size (tile the texture with uv_scale), or use fewer fields",
+                ));
+            }
+            if cost.work > MAX_TEXGEN_WORK {
+                return Err(CommandError::invalid_with(
+                    "size",
+                    format!(
+                        "{w} x {h} with this recipe is too much work for one call ({} units)",
+                        cost.work
+                    ),
+                    format!(
+                        "at most {MAX_TEXGEN_WORK} units: 8 per texel and layer, 1 per AO tap (directions x steps), wear blur tap or triplanar raster test"
+                    ),
+                    "lower size, use fewer layers, or fewer ao directions/steps",
+                ));
+            }
+            let seamless = !tri && r.seamless().map_err(tex_err)?;
+            let t0 = std::time::Instant::now();
+            let mut coverage = None;
+            let maps = if let Some(surf) = &surf {
+                let t = texture::generate_triplanar(&r, surf, &opts).map_err(|e| {
                     let f = if e.0.starts_with("scale") {
                         "scale"
                     } else if e.0.starts_with("sharpness") {
@@ -283,11 +346,14 @@ mod imp {
             } else {
                 texture::generate(&r).map_err(tex_err)?
             };
-            let mut pngs = vec![("base_color", png::encode8(&maps.base_color, true))];
+            let mut pngs = vec![(
+                "base_color",
+                png::encode8(&maps.base_color, true).map_err(png_err)?,
+            )];
             if let Some(n) = &maps.normal {
-                pngs.push(("normal", png::encode_normal(n)));
+                pngs.push(("normal", png::encode_normal(n).map_err(png_err)?));
             }
-            pngs.push(("orm", png::encode_orm(&maps)));
+            pngs.push(("orm", png::encode_orm(&maps).map_err(png_err)?));
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
 
             // Image limits, checked before anything is stored.
@@ -331,6 +397,14 @@ mod imp {
                 ));
             }
             let mut warnings = Vec::new();
+            if r.tileable && !tri && !seamless {
+                warnings.push(
+                    "tileable was asked for, but the recipe uses wave rings or a gradient, which do not repeat across the tile edges: the maps are not seamless".to_string(),
+                );
+            }
+            // What the images were, to put back if the material step fails.
+            let images_before = self.images.len();
+            let mut overwritten: Vec<(usize, SessionImage)> = Vec::new();
             let mut images = Vec::new();
             for (((map, bytes), n), rep) in pngs.into_iter().zip(names).zip(replaced) {
                 let len = bytes.len();
@@ -350,7 +424,7 @@ mod imp {
                         warnings.push(format!(
                             "replaced image '{n}'; materials using it now show the new one"
                         ));
-                        self.images[i] = img;
+                        overwritten.push((i, std::mem::replace(&mut self.images[i], img)));
                     }
                     None => self.images.push(img),
                 }
@@ -364,7 +438,7 @@ mod imp {
                 width: w,
                 height: h,
                 seed: r.seed,
-                tileable: r.tileable && !tri,
+                tileable: seamless,
                 projection: if tri { "triplanar" } else { "tile" }.into(),
                 uv_coverage: coverage,
                 images,
@@ -398,13 +472,9 @@ mod imp {
                     find("normal").map(|n| slot(&n, None)),
                     maps.ao.as_ref().map(|_| slot(&orm, None)),
                     None,
+                    None,
                 ],
-                clear: Vec::new(),
-                emissive: None,
-                emissive_strength: None,
-                alpha_mode: None,
-                alpha_cutoff: None,
-                double_sided: None,
+                ..Default::default()
             };
             let idx = self.require(&object)?;
             let has_uv = self.objects[idx]
@@ -417,7 +487,7 @@ mod imp {
                 ));
             }
             // Factors 1: the maps carry the values.
-            let mut res = self.set_material(
+            let res = self.set_material(
                 tx,
                 op,
                 object,
@@ -428,7 +498,18 @@ mod imp {
                 a.target,
                 a.faces,
                 extras,
-            )?;
+            );
+            let mut res = match res {
+                Ok(r) => r,
+                Err(e) => {
+                    // Leave the images as they were.
+                    self.images.truncate(images_before);
+                    for (i, old) in overwritten {
+                        self.images[i] = old;
+                    }
+                    return Err(e);
+                }
+            };
             res.texture = Some(info);
             res.warnings.extend(warnings);
             Ok(res)

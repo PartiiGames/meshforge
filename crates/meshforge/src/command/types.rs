@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+pub use super::bake_cmd::{BakeInfo, BakeNormalsArg, CurvatureModeArg, LightArg, LightmapInfo, NormalSpaceArg};
 pub use super::texture_cmd::{
     AlphaModeArg, FilterArg, GradientArg, GradientKind, ImageInfo, MinFilterArg, TextureMap,
     TextureSlot, WrapArg,
@@ -428,6 +429,169 @@ pub enum Command {
         /// `high` (least stretch, fewest seams; slower).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         quality: Option<UvQualityLevel>,
+        /// Cut at the object's marked seams (`mark_seam`). Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        use_marked_seams: Option<bool>,
+        /// Keep pinned UVs (`uv_pin`) in place. Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        use_pins: Option<bool>,
+    },
+    /// Marks (or clears) UV seams on edges. `uv_unwrap` cuts at marked
+    /// seams in every method; they are kept in the session, follow their
+    /// edges through edits that keep edge ids, and round-trip through glTF.
+    MarkSeam {
+        /// Object name.
+        object: String,
+        /// Edges, each named by its two vertex ids.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edges: Option<Vec<[u32; 2]>>,
+        /// Edges by rule, e.g. `{"edges":"border","of":{"tag":"top"}}`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        select: Option<EdgeSelect>,
+        /// Mark the edges where this UV layer's islands meet (Blender's
+        /// Seams from Islands).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_uv: Option<String>,
+        /// Clear instead of mark (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clear: Option<bool>,
+    },
+    /// Pins (or unpins) UV corners: `uv_unwrap` keeps pinned UVs where they
+    /// are and `uv_relax` does not move them.
+    UvPin {
+        /// Object name.
+        object: String,
+        /// UV layer (default `uv0`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        /// Vertices whose corners to pin (default: the selection).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertices: Option<Vec<u32>>,
+        /// Every corner of the object.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        all: Option<bool>,
+        /// Unpin instead of pin (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clear: Option<bool>,
+    },
+    /// Stitches UV islands together along seam edges: both sides get the
+    /// same UVs (Blender's Stitch).
+    UvStitch {
+        /// Object name.
+        object: String,
+        /// UV layer (default `uv0`; must exist).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        /// Edges, each named by its two vertex ids.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edges: Option<Vec<[u32; 2]>>,
+        /// Edges by rule (an edge selector).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        select: Option<EdgeSelect>,
+        /// Move islands rigidly onto each other first (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        snap_islands: Option<bool>,
+        /// Clear the marked seams of stitched edges (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clear_seams: Option<bool>,
+    },
+    /// Aligns UVs: rotates islands to the axes, or straightens UV points
+    /// onto a line (Blender's Align Rotation / Align).
+    UvAlign {
+        /// Object name.
+        object: String,
+        /// UV layer (default `uv0`; must exist).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        /// `rotate` (default) or `straighten`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<UvAlignMode>,
+        /// Straighten: `auto` (default), `u` or `v`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        axis: Option<UvAlignAxis>,
+        /// Only the selected faces' islands (rotate) or UV points
+        /// (straighten). Default false (rotate) / true when faces are
+        /// selected (straighten).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected_only: Option<bool>,
+    },
+    /// Measures, equalises or sets texel density (UV size per surface
+    /// size) of UV islands, on one object or several together.
+    UvTexel {
+        /// Object name (or `objects`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        object: Option<String>,
+        /// Several objects: one density across all of them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        objects: Option<Vec<String>>,
+        /// UV layer (default `uv0`; must exist).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        /// `measure` (default), `equalize` or `set`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<UvTexelMode>,
+        /// `set`: texels per metre at `resolution`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        density: Option<f64>,
+        /// Texture size in texels the densities are given for (default 1024).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resolution: Option<u32>,
+    },
+    /// Packs the UV islands over UDIM tiles (each island inside one tile).
+    UvUdim {
+        /// Object name.
+        object: String,
+        /// UV layer (default `uv0`; must exist).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        /// Tiles to spread over (1 ..= 100, default 4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tiles: Option<u32>,
+        /// `balance` (default) or `keep` (each island's current tile).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        assign: Option<UvUdimAssign>,
+        /// Gap between islands and to the tile border, tile units (default 0.005).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        margin: Option<f32>,
+    },
+    /// Writes lightmap UVs into a second layer (default `uv1`): charts that
+    /// never overlap, with a padding in texels at a lightmap resolution
+    /// (Blender's Lightmap Pack). Other UV layers are not touched.
+    UvLightmap {
+        /// Object name.
+        object: String,
+        /// Layer to write (default `uv1`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        /// Lightmap resolution in texels, 16 ..= 16384 (default 1024).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resolution: Option<u32>,
+        /// Gap between charts and to the border, texels (default 2, max 64).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        padding: Option<f32>,
+        /// `auto` (default: low-stretch charts), `faces` (one chart per
+        /// face) or `seams` (the marked seams).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        islands: Option<LightmapIslandsArg>,
+        /// `standard` (default) or `high`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quality: Option<UvQualityLevel>,
+    },
+    /// Relaxes existing UVs towards the 3D shape (less stretch), island by
+    /// island, keeping pins, island size and place (Blender's Minimize
+    /// Stretch).
+    UvRelax {
+        /// Object name.
+        object: String,
+        /// UV layer (default `uv0`; must exist).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        /// Most iterations per island (1 ..= 1000, default 20).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        iterations: Option<u32>,
+        /// Only the selected faces' UVs move (default false: all).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected_only: Option<bool>,
     },
     /// Changes the object's selection. Not recorded in undo history.
     Select {
@@ -588,6 +752,15 @@ pub enum Command {
         /// Emissive map (sRGB; multiplied by `emissive`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         emissive_texture: Option<Box<TextureSlot>>,
+        /// Anisotropy direction map (`KHR_materials_anisotropy`; hair flow).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anisotropy_texture: Option<Box<TextureSlot>>,
+        /// Anisotropy strength 0..=1 (default 1 with a map, else 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anisotropy_strength: Option<f32>,
+        /// Rotation of the anisotropy direction, radians (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anisotropy_rotation: Option<f32>,
         /// Texture maps to remove from the material.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         clear_textures: Option<Vec<TextureMap>>,
@@ -683,6 +856,235 @@ pub enum Command {
         /// 0..=64 (default 4).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sharpness: Option<f32>,
+    },
+    /// Bakes ambient occlusion of an object into a session image (PNG) over
+    /// one of its UV sets, for a material's occlusion map. Not an undo step;
+    /// the object does not change.
+    BakeAo {
+        /// Object to bake.
+        object: String,
+        /// Image name to store (default `<object>_ao`); an existing image of
+        /// that name is replaced.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image: Option<String>,
+        /// Square size in texels (default 1024).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<u32>,
+        /// Width in texels (default `size`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<u32>,
+        /// Height in texels (default `size`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<u32>,
+        /// Rays per texel (default 64).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        samples: Option<u32>,
+        /// Occlusion distance in scene units (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        distance: Option<f32>,
+        /// Edge-aware denoise passes, 0..=8 (default 0: off).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        denoise: Option<u32>,
+        /// Sampling seed (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u64>,
+        /// Edge padding in texels (default 16).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        margin: Option<u32>,
+        /// UV set to bake into, 0..=7 (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uv: Option<u32>,
+        /// Shading normals: `mesh` (default), `smooth` or `flat`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        normals: Option<BakeNormalsArg>,
+        /// Objects that cast occlusion besides the object itself (default:
+        /// every other object; `[]` for the object alone).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        occluders: Option<Vec<String>>,
+        /// PNG bits per channel, 8 (default) or 16.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bit_depth: Option<u8>,
+        /// Bake the meshes with their modifier stacks evaluated (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        apply_modifiers: Option<bool>,
+    },
+    /// Bakes a normal map (and optionally a height map) from detailed
+    /// source objects onto an object's UV set: the high-to-low bake. Not an
+    /// undo step; the objects do not change.
+    BakeNormal {
+        /// Object to bake into (the low-detail one, with UVs).
+        object: String,
+        /// Detailed objects to take the normals from.
+        source: Vec<String>,
+        /// Image name to store (default `<object>_normal`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image: Option<String>,
+        /// Square size in texels (default 1024).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<u32>,
+        /// Width in texels (default `size`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<u32>,
+        /// Height in texels (default `size`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<u32>,
+        /// `tangent` (default, glTF's normal map) or `object`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space: Option<NormalSpaceArg>,
+        /// Cage extrusion: rays start this far outside the object (default
+        /// 1% of its bounding-box diagonal).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        extrusion: Option<f32>,
+        /// Longest ray from the cage; 0 = unlimited (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_distance: Option<f32>,
+        /// Samples per texel over its footprint (default 1, the centre).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        samples: Option<u32>,
+        /// Jitter seed (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u64>,
+        /// Edge padding in texels (default 16).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        margin: Option<u32>,
+        /// UV set to bake into, 0..=7 (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uv: Option<u32>,
+        /// The object's shading normals: `mesh` (default), `smooth`, `flat`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        normals: Option<BakeNormalsArg>,
+        /// Also store a height map (16-bit) under this name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height_image: Option<String>,
+        /// Height mapped to 0 and 1 in the height map (default: the largest found).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height_range: Option<f32>,
+        /// PNG bits per channel, 8 (default) or 16.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bit_depth: Option<u8>,
+        /// Bake the meshes with their modifier stacks evaluated (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        apply_modifiers: Option<bool>,
+    },
+    /// Bakes a curvature map (mean curvature: convex light, concave dark)
+    /// into an object's UV set. Not an undo step.
+    BakeCurvature {
+        /// Object to bake.
+        object: String,
+        /// Image name to store (default `<object>_curvature`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image: Option<String>,
+        /// Square size in texels (default 1024).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<u32>,
+        /// Width in texels (default `size`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<u32>,
+        /// Height in texels (default `size`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<u32>,
+        /// `signed` (default), `convexity` or `cavity`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<CurvatureModeArg>,
+        /// Curvature (1 / scene units) to texel scale; 0 = automatic (default).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale: Option<f32>,
+        /// Edge padding in texels (default 16).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        margin: Option<u32>,
+        /// UV set to bake into, 0..=7 (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uv: Option<u32>,
+        /// PNG bits per channel, 8 (default) or 16.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bit_depth: Option<u8>,
+        /// Bake the mesh with its modifier stack evaluated (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        apply_modifiers: Option<bool>,
+    },
+    /// Bakes a thickness map (rays into the object: 1 = at least
+    /// `distance` thick, towards 0 = thin) into its UV set. Not an undo step.
+    BakeThickness {
+        /// Object to bake.
+        object: String,
+        /// Image name to store (default `<object>_thickness`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image: Option<String>,
+        /// Square size in texels (default 1024).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<u32>,
+        /// Width in texels (default `size`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<u32>,
+        /// Height in texels (default `size`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<u32>,
+        /// Rays per texel (default 64).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        samples: Option<u32>,
+        /// Thickness that reads as 1 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        distance: Option<f32>,
+        /// Sampling seed (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u64>,
+        /// Shading normals: `mesh` (default), `smooth` or `flat`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        normals: Option<BakeNormalsArg>,
+        /// Edge padding in texels (default 16).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        margin: Option<u32>,
+        /// UV set to bake into, 0..=7 (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uv: Option<u32>,
+        /// PNG bits per channel, 8 (default) or 16.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bit_depth: Option<u8>,
+        /// Bake the mesh with its modifier stack evaluated (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        apply_modifiers: Option<bool>,
+    },
+    /// Bakes lightmaps: the scene's diffuse lighting (direct + indirect,
+    /// irradiance / π, without albedo) into each object's lightmap UV set
+    /// (uv1 from `uv_lightmap`). Not an undo step.
+    BakeLightmap {
+        /// Objects to bake (default all); every object takes part in the lighting.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        objects: Option<Vec<String>>,
+        /// Lights (suns and point lights); emissive materials light too.
+        #[serde(default)]
+        lights: Vec<LightArg>,
+        /// Lightmap size in texels, square, per object (default 512).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<u32>,
+        /// Samples per texel (default 64): points over the texel, each with
+        /// direct light and one indirect path.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        samples: Option<u32>,
+        /// Diffuse bounces (default 3; 0 = direct only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bounces: Option<u32>,
+        /// Edge-aware denoise passes, 0..=8 (default 0: off).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        denoise: Option<u32>,
+        /// Sampling seed (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u64>,
+        /// Edge padding in texels (default 4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        margin: Option<u32>,
+        /// Lightmap UV set (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uv: Option<u32>,
+        /// Scale applied before writing the PNG (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exposure: Option<f32>,
+        /// PNG bits per channel, 16 (default) or 8.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bit_depth: Option<u8>,
+        /// Use the meshes with their modifier stacks evaluated (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        apply_modifiers: Option<bool>,
     },
     /// Paints vertex colours (linear RGBA per face corner, exported as glTF
     /// `COLOR_0`): a solid colour or a gradient, on every face, the
@@ -1032,6 +1434,108 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         caps: Option<bool>,
     },
+    /// Builds a whole game prop from a few parameters (chair, table,
+    /// stool, barrel, crate, house, fence, lamp post, staircase, bridge,
+    /// potion bottle, sword, axe, shield, tree, rock). Closed parts on
+    /// y = 0, UVs,
+    /// materials, and a face tag per part (`seat`, `legs`, `roof`, ...)
+    /// for follow-up edits.
+    Asset {
+        /// What to build.
+        kind: AssetKindArg,
+        /// Object name. Default: the kind, made unique.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Overall size `[x, y, z]` in metres (default per kind).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<[f32; 3]>,
+        /// Where the base centre goes (default origin).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        center: Option<[f32; 3]>,
+        /// Turn about +Y in degrees (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rotate_deg: Option<f32>,
+        /// Steps around round parts (default 32).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        segments: Option<u32>,
+        /// Chair: seat top above the ground (default half the height).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seat_height: Option<f32>,
+        /// Chair: backrest (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        back: Option<bool>,
+        /// Chair: armrests (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        arms: Option<bool>,
+        /// Table, stool, shield: outline; tree: round (leafy) or cone
+        /// (pine).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shape: Option<ShapeArg>,
+        /// Table: rails under a rect top (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        apron: Option<bool>,
+        /// Barrel: hoops 0..=8 (default 4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hoops: Option<u32>,
+        /// Barrel: middle radius / end radius - 1, 0..=0.5 (default 0.15).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bulge: Option<f32>,
+        /// Crate: diagonal braces (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        braces: Option<bool>,
+        /// House: floors 1..=4 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        floors: Option<u32>,
+        /// House: roof style (default gable).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        roof: Option<RoofArg>,
+        /// House: front door (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        door: Option<bool>,
+        /// House: windows per floor, front and back, 0..=8 (default 2).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        windows: Option<u32>,
+        /// House: chimney (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chimney: Option<bool>,
+        /// Fence: panels, 1..=32 (default 3).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        panels: Option<u32>,
+        /// Fence: pickets per panel, 0..=16 (default 4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pickets: Option<u32>,
+        /// Potion bottle: liquid level, 0 or 0.05..=1 (default 0.7).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill: Option<f32>,
+        /// Axe: two blades (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        double: Option<bool>,
+        /// Stool: legs, 3..=6 (default 3).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        legs: Option<u32>,
+        /// Stool: rungs (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rungs: Option<bool>,
+        /// Staircase: steps, 2..=64 (default about 18 cm each).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        steps: Option<u32>,
+        /// Staircase, bridge: handrails (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rails: Option<bool>,
+        /// Bridge: deck rise to the middle, 0..=0.8 of its height
+        /// (default 0.4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        arch: Option<f32>,
+        /// Tree: leaf clusters or cones, 1..=8 (default 4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        crowns: Option<u32>,
+        /// Rock: stones, 1..=6 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pieces: Option<u32>,
+        /// Tree, rock: variation (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u32>,
+    },
     /// Adds 3D text: the string extruded along Z into closed solids (one
     /// object, or one per glyph), faces tagged `front` / `back` / `side`.
     CreateText {
@@ -1300,6 +1804,665 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reset: Option<bool>,
     },
+    /// Adds a hair object: guide strands grown straight along the normal
+    /// of a mesh `object` (Blender's Generate Hair Curves). Roots are
+    /// attached to the surface's triangles.
+    HairGenerate {
+        /// The surface mesh.
+        object: String,
+        /// New object name (default `hair`, made unique).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Exact strand count (default 1000 when `density` is not given).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count: Option<u32>,
+        /// Strands per square unit of surface (instead of `count`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        density: Option<f32>,
+        /// Random seed (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u32>,
+        /// Strand length (default 0.1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        length: Option<f32>,
+        /// Random shortening, 0..=1 (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        length_random: Option<f32>,
+        /// Points per strand, 2..=1024 (default 8).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        points: Option<u32>,
+        /// Length map: a vertex group of the surface (vertex float layer or
+        /// bone weights) scaling each strand's length at its root.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        length_group: Option<String>,
+        /// Grow only from these faces of the surface.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Grow only from faces carrying this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+        /// Grow only from the surface's selected faces (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<bool>,
+        /// Density weight per vertex: a vertex float layer of this name, or
+        /// a bone of the surface's skeleton (its skin weights), like a
+        /// Blender vertex group.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertex_group: Option<String>,
+        /// Density map: an image sampled at each root's UV; a root is kept
+        /// with probability equal to the value (seeded, before
+        /// `min_distance`), so `count` is the number before the map.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        density_texture: Option<TextureMaskArg>,
+        /// Length map: an image sampled at each root's UV scaling the
+        /// strand's length (with `length_group`, both apply).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        length_texture: Option<TextureMaskArg>,
+        /// Minimum distance between roots (default 0: none); closer roots
+        /// are dropped, so fewer than `count` may remain.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_distance: Option<f32>,
+        /// Strand radius at the root, written to glTF as `_RADIUS`
+        /// (default 0.0005).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f32>,
+        /// Strand radius at the tip (default 0: a taper to a point).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tip_radius: Option<f32>,
+    },
+    /// Adds a hair object of child strands interpolated from a guide hair
+    /// object (Blender's Interpolate Hair Curves), rooted on the guides'
+    /// surface.
+    HairInterpolate {
+        /// The guide hair object.
+        object: String,
+        /// New object name (default `<object>_children`, made unique).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Exact child count (default 10 per guide when `density` is not
+        /// given).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count: Option<u32>,
+        /// Children per square unit of surface (instead of `count`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        density: Option<f32>,
+        /// Random seed (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u32>,
+        /// Guides blended per child, 1..=31 (default 4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guides: Option<u32>,
+        /// Points per child (default: the guides').
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        points: Option<u32>,
+        /// Turn guide shapes to the surface normal at each child (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        follow_normal: Option<bool>,
+        /// Use only guides on the child's own mesh island (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part_by_islands: Option<bool>,
+        /// Grow only from these faces of the surface.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Grow only from faces carrying this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+        /// Grow only from the surface's selected faces (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<bool>,
+        /// Density weight per vertex: a vertex float layer of this name, or
+        /// a bone of the surface's skeleton (its skin weights), like a
+        /// Blender vertex group.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertex_group: Option<String>,
+        /// Density map: an image sampled at each root's UV; a root is kept
+        /// with probability equal to the value (seeded, before
+        /// `min_distance`), so `count` is the number before the map.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        density_texture: Option<TextureMaskArg>,
+        /// Minimum distance between roots (default 0: none); closer roots
+        /// are dropped, so fewer than `count` may remain.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_distance: Option<f32>,
+        /// Strand radius at the root, written to glTF as `_RADIUS`
+        /// (default 0.0005).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f32>,
+        /// Strand radius at the tip (default 0: a taper to a point).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tip_radius: Option<f32>,
+    },
+    /// Cuts or grows the strands of a hair object to a length (Blender's Trim Hair Curves); shape kept up to the cut.
+    HairTrim {
+        /// The hair object.
+        object: String,
+        /// New length (replace).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        length: Option<f32>,
+        /// Scale lengths by this (when no length; default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        factor: Option<f32>,
+        /// Random shortening 0..=1 (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        random: Option<f32>,
+        /// Seed (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u32>,
+        /// Only strands rooted on these faces of the surface.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Only strands rooted on faces with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+        /// Only strands rooted on the surface's selected faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<bool>,
+        /// Strength per strand from a vertex group of the surface (a vertex
+        /// float layer or a bone's skin weights) at the root.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertex_group: Option<String>,
+        /// Strength per strand from an image sampled at the root's UV
+        /// (multiplies the other masks).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<TextureMaskArg>,
+    },
+    /// Smooths the strands of a hair object (Blender's Smooth Hair Curves).
+    HairSmooth {
+        /// The hair object.
+        object: String,
+        /// Blend 0..=1 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        amount: Option<f32>,
+        /// Passes (default 10).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        iterations: Option<u32>,
+        /// Step per pass 0..=1 (default 0.5).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        weight: Option<f32>,
+        /// Keep tips in place (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lock_tips: Option<bool>,
+        /// Keep segment lengths (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preserve_length: Option<bool>,
+        /// Only strands rooted on these faces of the surface.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Only strands rooted on faces with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+        /// Only strands rooted on the surface's selected faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<bool>,
+        /// Strength per strand from a vertex group of the surface (a vertex
+        /// float layer or a bone's skin weights) at the root.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertex_group: Option<String>,
+        /// Strength per strand from an image sampled at the root's UV
+        /// (multiplies the other masks).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<TextureMaskArg>,
+    },
+    /// Straightens the strands of a hair object (Blender's Straighten Hair Curves).
+    HairStraighten {
+        /// The hair object.
+        object: String,
+        /// -1..=1 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        amount: Option<f32>,
+        /// Shape profile -1..=1 (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shape: Option<f32>,
+        /// Keep segment lengths (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preserve_length: Option<bool>,
+        /// `root` (default, as Blender) or `line`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<StraightenArg>,
+        /// Only strands rooted on these faces of the surface.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Only strands rooted on faces with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+        /// Only strands rooted on the surface's selected faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<bool>,
+        /// Strength per strand from a vertex group of the surface (a vertex
+        /// float layer or a bone's skin weights) at the root.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertex_group: Option<String>,
+        /// Strength per strand from an image sampled at the root's UV
+        /// (multiplies the other masks).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<TextureMaskArg>,
+    },
+    /// Pulls strands together onto clump centres (Blender's Clump Hair Curves): children onto their guides.
+    HairClump {
+        /// The hair object.
+        object: String,
+        /// Hair object whose strands are the centres (default: the guides the children came from).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guides: Option<String>,
+        /// Instead of guides: pick centres among the strands themselves, one
+        /// per this distance (Blender's guide distance).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guide_distance: Option<f32>,
+        /// Pull at the tip 0..=1 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        factor: Option<f32>,
+        /// Profile -5..=5 (default 0.5).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shape: Option<f32>,
+        /// Spread kept at the tips (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tip_spread: Option<f32>,
+        /// Seed (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u32>,
+        /// Keep segment lengths (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preserve_length: Option<bool>,
+        /// Only strands rooted on these faces of the surface.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Only strands rooted on faces with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+        /// Only strands rooted on the surface's selected faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<bool>,
+        /// Strength per strand from a vertex group of the surface (a vertex
+        /// float layer or a bone's skin weights) at the root.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertex_group: Option<String>,
+        /// Strength per strand from an image sampled at the root's UV
+        /// (multiplies the other masks).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<TextureMaskArg>,
+    },
+    /// Random offsets growing toward the tips (Blender's Frizz Hair Curves).
+    HairFrizz {
+        /// The hair object.
+        object: String,
+        /// Offset at the tip (default 0.01).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        distance: Option<f32>,
+        /// Profile -5..=5 (default 0.5).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shape: Option<f32>,
+        /// Wandering strands (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cumulative: Option<bool>,
+        /// Seed (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u32>,
+        /// Keep segment lengths (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preserve_length: Option<bool>,
+        /// Only strands rooted on these faces of the surface.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Only strands rooted on faces with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+        /// Only strands rooted on the surface's selected faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<bool>,
+        /// Strength per strand from a vertex group of the surface (a vertex
+        /// float layer or a bone's skin weights) at the root.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertex_group: Option<String>,
+        /// Strength per strand from an image sampled at the root's UV
+        /// (multiplies the other masks).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<TextureMaskArg>,
+    },
+    /// Coils strands into helices (Blender's Curl Hair Curves).
+    HairCurl {
+        /// The hair object.
+        object: String,
+        /// Helix radius (default 0.01).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f32>,
+        /// Blender's Frequency: 3 x frequency turns per unit length (default 10).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frequency: Option<f32>,
+        /// Arc fraction where the curl reaches full radius 0..=1 (default 0.1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<f32>,
+        /// Strength 0..=1 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        factor: Option<f32>,
+        /// Radius multiplier at the root end (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        factor_start: Option<f32>,
+        /// Radius multiplier at the tip end (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        factor_end: Option<f32>,
+        /// Points inserted per segment first (default 1, at most 64); a
+        /// strand of m points gets (m - 1) x (subdivision + 1) + 1, at most
+        /// 1024.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subdivision: Option<u32>,
+        /// Guides at least this far apart; strands take their guide's curl
+        /// (default: every strand curls around its own line).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guide_distance: Option<f32>,
+        /// Random phase per guide, fraction of a turn 0..=1 (default 0.25).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        random_offset: Option<f32>,
+        /// Seed (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u32>,
+        /// Only strands rooted on these faces of the surface.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Only strands rooted on faces with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+        /// Only strands rooted on the surface's selected faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<bool>,
+        /// Strength per strand from a vertex group of the surface (a vertex
+        /// float layer or a bone's skin weights) at the root.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertex_group: Option<String>,
+        /// Strength per strand from an image sampled at the root's UV
+        /// (multiplies the other masks).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<TextureMaskArg>,
+    },
+    /// Combs strands along a direction or a direction field (Blender's comb brush, headless); lengths kept.
+    HairComb {
+        /// The hair object.
+        object: String,
+        /// Direction for all strands (default [0,-1,0]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        direction: Option<[f32; 3]>,
+        /// Instead of direction: a vertex vector layer of the surface, sampled at each root.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        field: Option<String>,
+        /// Instead of direction: a flow map, an image in the surface's UV
+        /// layout (red along +u, green up the image, 0.5 = none).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        direction_texture: Option<FlowTextureArg>,
+        /// 0..=1 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        amount: Option<f32>,
+        /// Lift off the surface 0..=1 (default 0.2).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lift: Option<f32>,
+        /// Profile -5..=5 (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shape: Option<f32>,
+        /// Only strands rooted on these faces of the surface.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Only strands rooted on faces with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+        /// Only strands rooted on the surface's selected faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<bool>,
+        /// Strength per strand from a vertex group of the surface (a vertex
+        /// float layer or a bone's skin weights) at the root.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertex_group: Option<String>,
+        /// Strength per strand from an image sampled at the root's UV
+        /// (multiplies the other masks).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<TextureMaskArg>,
+    },
+    /// Sets per-strand width and colour attributes of a hair object (width taper, melanin, redness, colour), with optional seeded variation.
+    HairSetAttributes {
+        /// The hair object.
+        object: String,
+        /// Root radius.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f32>,
+        /// Tip radius.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tip_radius: Option<f32>,
+        /// Eumelanin 0..=1.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        melanin: Option<f32>,
+        /// Pheomelanin share 0..=1.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        melanin_redness: Option<f32>,
+        /// Linear RGB override 0..=1.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<[f32; 3]>,
+        /// Remove the colour override (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clear_color: Option<bool>,
+        /// Random +- spread of melanin per strand (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        melanin_variation: Option<f32>,
+        /// Random +- spread of redness per strand (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        redness_variation: Option<f32>,
+        /// Seed (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u32>,
+        /// Only strands rooted on these faces of the surface.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Only strands rooted on faces with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+        /// Only strands rooted on the surface's selected faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<bool>,
+        /// Strength per strand from a vertex group of the surface (a vertex
+        /// float layer or a bone's skin weights) at the root.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertex_group: Option<String>,
+        /// Strength per strand from an image sampled at the root's UV
+        /// (multiplies the other masks).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<TextureMaskArg>,
+    },
+    /// A brush stroke on a hair object (Blender's curves sculpt brushes,
+    /// headless): a polyline of surface points with a radius and falloff;
+    /// each strand's strength comes from its root's distance to the line.
+    HairStroke {
+        /// The hair object.
+        object: String,
+        /// `comb`, `snake_hook`, `grow_shrink`, `cut`, `pinch`, `puff`,
+        /// `smooth`, `slide`, `delete`, `add`, `density` or `select`.
+        brush: HairBrushArg,
+        /// The stroke as positions `[[x, y, z], ...]` (1+; one point is a dab).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        points: Option<Vec<[f32; 3]>>,
+        /// Instead of points: surface points `[{"face": f, "weights": [..]}]`,
+        /// weights per face corner (sum 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        surface_points: Option<Vec<SurfacePointArg>>,
+        /// Brush radius.
+        radius: f32,
+        /// `smooth` (default), `linear` or `constant`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        falloff: Option<FalloffArg>,
+        /// Strength 0..=1 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        strength: Option<f32>,
+        /// comb: lift off the surface 0..=1 (default 0.2).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lift: Option<f32>,
+        /// grow_shrink: length factor at full strength (default 1.5).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        factor: Option<f32>,
+        /// cut: length left; add: length of new strands when there is nothing
+        /// to copy (default 0.05).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        length: Option<f32>,
+        /// add: strands to add (default 100).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count: Option<u32>,
+        /// add: points per new strand when there is nothing to copy (default 8).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        strand_points: Option<u32>,
+        /// smooth: passes (default 5).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        iterations: Option<u32>,
+        /// density: target roots per unit area.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        density: Option<f32>,
+        /// Seed (add, density; default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u32>,
+        /// select: the surface's vertex group to paint (a vertex float
+        /// layer; created at 0 when missing).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        paint_group: Option<String>,
+        /// select: the weight painted toward, 0..=1 (default 1; 0
+        /// deselects).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<f32>,
+        /// Only strands rooted on these faces of the surface.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Only strands rooted on faces with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+        /// Only strands rooted on the surface's selected faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<bool>,
+        /// Strength per strand from a vertex group of the surface at the
+        /// root (e.g. one painted with `select`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertex_group: Option<String>,
+        /// Strength per strand from an image sampled at the root's UV
+        /// (multiplies the other masks).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<TextureMaskArg>,
+    },
+    /// Builds game hair cards from a hair object: its strands are clustered
+    /// into card strips (one mesh object per level of detail,
+    /// `<name>_lod0` finest), with atlas UVs (`uv0`, root at the top of
+    /// each atlas cell), outward normals and tangents (strand direction =
+    /// bitangent, for anisotropic hair shading).
+    HairCards {
+        /// The hair object.
+        object: String,
+        /// Base name of the new objects (default `<object>_cards`, made
+        /// unique); level `k` is `<name>_lod<k>`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Cards per level, finest first, each at most the previous
+        /// (default: three levels, strands / 25 capped at 2000, then a third
+        /// and a ninth of that).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cards: Option<Vec<u32>>,
+        /// Most segments per card, per level; the last value repeats
+        /// (default `[10, 6, 4]`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_segments: Option<Vec<u32>>,
+        /// Atlas grid `[columns, rows]` of texture cells (default `[8, 2]`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        atlas_grid: Option<[u32; 2]>,
+        /// Narrowest card (default 0.002).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_width: Option<f32>,
+        /// Widest card (default 0: no limit).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_width: Option<f32>,
+        /// Bake card textures from the strands and give the levels one
+        /// textured material (absent: no textures).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bake: Option<HairCardsBake>,
+    },
+    /// Fur on a mesh as shells and fins (real-time fur for short dense
+    /// hair): one object `<name>` holding every shell layer (one material
+    /// per layer, alpha-tested at its own cutoff, sharing one tiling fur
+    /// texture) and `<name>_fins` (quads standing on the edges, a side-view
+    /// fin texture).
+    HairFur {
+        /// The mesh to cover.
+        object: String,
+        /// Name of the shells object (default `<object>_fur`, made unique);
+        /// the fins are `<name>_fins`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Shell layers 1..=64 (default 16).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layers: Option<u32>,
+        /// Fur length (default 0.02).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        length: Option<f32>,
+        /// Droop at the tips along -Y, a fraction of the length 0..=1
+        /// (default 0.3).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gravity: Option<f32>,
+        /// Texture repeats per unit of `uv0`, or per scene unit without
+        /// UVs (default 4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uv_scale: Option<f32>,
+        /// Make the fins object (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fins: Option<bool>,
+        /// Fins only on edges whose faces meet at more than this angle,
+        /// degrees 0..=180 (default 0: every edge).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fin_min_angle_deg: Option<f32>,
+        /// The generated fur textures.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<HairFurTexture>,
+    },
+}
+
+/// `hair_fur` texture options.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HairFurTexture {
+    /// Shell texture side in pixels 16..=2048 (default 256); the fin
+    /// texture is `size x size/2`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u32>,
+    /// Fraction of shell texels holding a hair 0..=1 (default 0.5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub density: Option<f32>,
+    /// Random shortening of hairs 0..=1 (default 0.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length_random: Option<f32>,
+    /// Linear RGB colour 0..=1 (default `[0.35, 0.25, 0.15]`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f32; 3]>,
+    /// Seed (default 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
+}
+
+/// `hair_cards` `bake` options.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HairCardsBake {
+    /// Atlas size in pixels `[width, height]` (default `[1024, 512]`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[u32; 2]>,
+    /// Per-strand brightness variation 0..=1 (default 0.15).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_variation: Option<f32>,
+    /// Seed of the per-strand variation and ids (default 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
+    /// The material's alpha cutoff (default 0.3; `union` alpha only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha_cutoff: Option<f32>,
+    /// How the alpha map combines the cards of a cell (default `union`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha: Option<HairCardsAlpha>,
+}
+
+/// `hair_cards` `bake.alpha`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HairCardsAlpha {
+    /// Union of the cell's cards' strands; material alpha-tested (mask).
+    Union,
+    /// Mean coverage of one card; material alpha-blended (blend).
+    Coverage,
 }
 
 /// `place` contact rule.
@@ -1866,6 +3029,14 @@ pub const ALL_OPS: &[&str] = &[
     "apply_modifier",
     "set_modifiers",
     "uv_unwrap",
+    "mark_seam",
+    "uv_pin",
+    "uv_texel",
+    "uv_udim",
+    "uv_lightmap",
+    "uv_stitch",
+    "uv_align",
+    "uv_relax",
     "select",
     "query",
     "import_gltf",
@@ -1894,10 +3065,16 @@ pub const ALL_OPS: &[&str] = &[
     "pipe",
     "revolve",
     "loft",
+    "asset",
     "create_text",
     "load_font",
     "load_image",
     "generate_texture",
+    "bake_ao",
+    "bake_normal",
+    "bake_curvature",
+    "bake_thickness",
+    "bake_lightmap",
     "paint_vertex_colors",
     "create_skeleton",
     "auto_weights",
@@ -1909,6 +3086,19 @@ pub const ALL_OPS: &[&str] = &[
     "align",
     "check_contacts",
     "pose",
+    "hair_generate",
+    "hair_interpolate",
+    "hair_trim",
+    "hair_smooth",
+    "hair_straighten",
+    "hair_clump",
+    "hair_frizz",
+    "hair_curl",
+    "hair_comb",
+    "hair_set_attributes",
+    "hair_stroke",
+    "hair_cards",
+    "hair_fur",
 ];
 
 impl Command {
@@ -1936,6 +3126,14 @@ impl Command {
             Command::ApplyModifier { .. } => "apply_modifier",
             Command::SetModifiers { .. } => "set_modifiers",
             Command::UvUnwrap { .. } => "uv_unwrap",
+            Command::MarkSeam { .. } => "mark_seam",
+            Command::UvPin { .. } => "uv_pin",
+            Command::UvRelax { .. } => "uv_relax",
+            Command::UvLightmap { .. } => "uv_lightmap",
+            Command::UvStitch { .. } => "uv_stitch",
+            Command::UvAlign { .. } => "uv_align",
+            Command::UvTexel { .. } => "uv_texel",
+            Command::UvUdim { .. } => "uv_udim",
             Command::Select { .. } => "select",
             Command::Query { .. } => "query",
             Command::ImportGltf { .. } => "import_gltf",
@@ -1964,9 +3162,15 @@ impl Command {
             Command::Pipe { .. } => "pipe",
             Command::Revolve { .. } => "revolve",
             Command::Loft { .. } => "loft",
+            Command::Asset { .. } => "asset",
             Command::CreateText { .. } => "create_text",
             Command::LoadFont { .. } => "load_font",
             Command::LoadImage { .. } => "load_image",
+            Command::BakeAo { .. } => "bake_ao",
+            Command::BakeNormal { .. } => "bake_normal",
+            Command::BakeCurvature { .. } => "bake_curvature",
+            Command::BakeThickness { .. } => "bake_thickness",
+            Command::BakeLightmap { .. } => "bake_lightmap",
             Command::PaintVertexColors { .. } => "paint_vertex_colors",
             Command::GenerateTexture { .. } => "generate_texture",
             Command::CreateSkeleton { .. } => "create_skeleton",
@@ -1979,6 +3183,19 @@ impl Command {
             Command::Align { .. } => "align",
             Command::CheckContacts { .. } => "check_contacts",
             Command::Pose { .. } => "pose",
+            Command::HairGenerate { .. } => "hair_generate",
+            Command::HairInterpolate { .. } => "hair_interpolate",
+            Command::HairTrim { .. } => "hair_trim",
+            Command::HairSmooth { .. } => "hair_smooth",
+            Command::HairStraighten { .. } => "hair_straighten",
+            Command::HairClump { .. } => "hair_clump",
+            Command::HairFrizz { .. } => "hair_frizz",
+            Command::HairCurl { .. } => "hair_curl",
+            Command::HairComb { .. } => "hair_comb",
+            Command::HairSetAttributes { .. } => "hair_set_attributes",
+            Command::HairStroke { .. } => "hair_stroke",
+            Command::HairCards { .. } => "hair_cards",
+            Command::HairFur { .. } => "hair_fur",
         }
     }
 }
@@ -2025,6 +3242,95 @@ pub enum UvFlatten {
     Conformal,
 }
 
+/// `uv_udim` assignment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UvUdimAssign {
+    /// Spread over `tiles`, balancing area.
+    Balance,
+    /// Keep each island's current tile.
+    Keep,
+}
+
+/// One UDIM tile in a `uv_udim` result.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct UdimTileInfo {
+    /// UDIM number (1001, 1002, ...).
+    pub tile: u32,
+    /// Islands in it.
+    pub islands: usize,
+    /// UV area / tile area.
+    pub efficiency: f64,
+}
+
+/// `uv_texel` mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UvTexelMode {
+    /// Report only.
+    Measure,
+    /// Every island gets the mean density (Blender's Average Islands Scale).
+    Equalize,
+    /// Every island gets `density`.
+    Set,
+}
+
+/// `uv_texel` result: densities in texels per metre at `resolution`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct TexelInfo {
+    /// Layer measured.
+    pub layer: String,
+    /// Texture size the densities are for.
+    pub resolution: u32,
+    /// Islands (over all objects).
+    pub islands: usize,
+    /// Area-weighted mean density, texels per metre.
+    pub mean: f64,
+    /// Smallest island density.
+    pub min: f64,
+    /// Largest island density.
+    pub max: f64,
+    /// Coefficient of variation of the islands' densities (0 = even).
+    pub cv: f64,
+    /// `equalize` / `set`: `cv` before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cv_before: Option<f64>,
+}
+
+/// `uv_align` mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UvAlignMode {
+    /// Rotate islands so their edges follow the axes.
+    Rotate,
+    /// Put UV points on one line.
+    Straighten,
+}
+
+/// `uv_align` straighten axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UvAlignAxis {
+    /// The axis the points spread least along.
+    Auto,
+    /// Same u.
+    U,
+    /// Same v.
+    V,
+}
+
+/// `uv_lightmap` chart source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LightmapIslandsArg {
+    /// Automatic low-stretch charts.
+    Auto,
+    /// One chart per face.
+    Faces,
+    /// The marked seams.
+    Seams,
+}
+
 /// `uv_unwrap` speed/quality preset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -2067,6 +3373,48 @@ pub struct UvInfo {
     pub max_stretch: f64,
     /// Mean corner angle error, degrees.
     pub angle_distortion_deg: f64,
+    /// `uv_unwrap`: charts held by pinned UVs (left in place, not packed).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub pinned_charts: usize,
+    /// `uv_relax`: islands relaxed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relaxed_islands: Option<usize>,
+    /// `uv_relax`: `l2_stretch` before relaxing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub l2_stretch_before: Option<f64>,
+    /// `uv_stitch`: edges stitched and islands moved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stitched_edges: Option<usize>,
+    /// `uv_stitch`: islands moved rigidly; `uv_align`: islands rotated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moved_islands: Option<usize>,
+    /// `uv_align`: face corners moved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moved_corners: Option<usize>,
+    /// `uv_lightmap`: padding kept between charts, texels at `resolution`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub padding_px: Option<f64>,
+}
+
+/// `query` `seams`: marked seams and pins of one object.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct SeamsInfo {
+    /// Marked seam edges.
+    pub count: usize,
+    /// Seam edges as vertex id pairs, in edge order (at most `limit`).
+    pub edges: Vec<[u32; 2]>,
+    /// Pinned corners per UV layer that has pins.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub pinned: std::collections::BTreeMap<String, usize>,
+}
+
+/// What `mark_seam` / `uv_pin` changed.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct MarkInfo {
+    /// Edges (seams) or corners (pins) whose flag changed.
+    pub changed: usize,
+    /// Marked seam edges / pinned corners of the object afterwards.
+    pub total: usize,
 }
 
 /// Primitive shapes (Y-up; the grid lies in XY facing +Z).
@@ -2139,6 +3487,70 @@ pub struct NoiseArg {
     /// Amplitude multiplier per octave (default 0.5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gain: Option<f32>,
+}
+
+/// `asset` kinds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssetKindArg {
+    /// Dining chair.
+    Chair,
+    /// Dining table.
+    Table,
+    /// Wooden barrel with hoops.
+    Barrel,
+    /// Wooden crate.
+    Crate,
+    /// House.
+    House,
+    /// Fence.
+    Fence,
+    /// Street lamp.
+    LampPost,
+    /// Potion bottle.
+    PotionBottle,
+    /// Sword.
+    Sword,
+    /// Axe.
+    Axe,
+    /// Shield.
+    Shield,
+    /// Stool.
+    Stool,
+    /// Staircase.
+    Staircase,
+    /// Footbridge.
+    Bridge,
+    /// Seeded tree.
+    Tree,
+    /// Seeded rock.
+    Rock,
+}
+
+/// `asset` outline of a table top, stool seat or shield.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShapeArg {
+    /// Rectangular.
+    Rect,
+    /// Round (oval when the two sizes differ).
+    Round,
+    /// Shield: flat top, pointed bottom.
+    Heater,
+    /// Tree: a pine.
+    Cone,
+}
+
+/// `asset` house roof style.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoofArg {
+    /// Two slopes, gable ends.
+    Gable,
+    /// Four slopes.
+    Hip,
+    /// Flat slab.
+    Flat,
 }
 
 /// A coordinate axis.
@@ -2647,6 +4059,9 @@ pub enum NameList {
 pub struct SceneRow {
     /// Object name.
     pub name: String,
+    /// Hair objects: strand count (their mesh counts are empty).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strands: Option<usize>,
     /// `bbox`: `[min, max]`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bbox: Option<[[f32; 3]; 2]>,
@@ -2668,6 +4083,10 @@ pub struct SceneRow {
     /// `validate`: passes validation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub valid: Option<bool>,
+    /// `tags`: each face tag present on the object and its face count
+    /// (an object without tags gets an empty map).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags: Option<std::collections::BTreeMap<String, usize>>,
 }
 
 /// Items a `query` can report.
@@ -2702,6 +4121,8 @@ pub enum QueryItem {
     /// Only `closed`: whether the mesh has no boundary loops (of what
     /// export writes).
     Closed,
+    /// Marked UV seams (`mark_seam`) and pinned UV corners (`uv_pin`).
+    Seams,
 }
 
 // ---------------------------------------------------------------------------
@@ -2914,6 +4335,199 @@ pub struct Stats {
     /// `export_glb`: file size.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub glb_bytes: Option<usize>,
+    /// `export_glb` with hair objects: line segments written (each hair
+    /// object is a `LINES` primitive).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_segments: Option<usize>,
+}
+
+/// `hair_straighten` mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StraightenArg {
+    /// Toward the root, then lengths restored (Blender's Straighten Hair Curves).
+    Root,
+    /// Toward the root-to-tip line.
+    Line,
+}
+
+/// `hair_stroke` brush.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HairBrushArg {
+    /// Lay strands along the stroke.
+    Comb,
+    /// Drag strand points along the stroke path.
+    SnakeHook,
+    /// Slide strands along the surface by the stroke's displacement.
+    Slide,
+    /// Paint a vertex group on the surface (selection paint).
+    Select,
+    /// Lengthen (factor > 1) or shorten.
+    GrowShrink,
+    /// Cut to a length.
+    Cut,
+    /// Pull tips toward the stroke line.
+    Pinch,
+    /// Raise toward the surface normal.
+    Puff,
+    /// Smooth.
+    Smooth,
+    /// Remove strands.
+    Delete,
+    /// Add strands.
+    Add,
+    /// Thin or fill toward a density.
+    Density,
+}
+
+/// `hair_stroke` falloff.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FalloffArg {
+    /// Smoothstep.
+    Smooth,
+    /// Linear.
+    Linear,
+    /// Constant.
+    Constant,
+}
+
+/// Image channel a texture map reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelArg {
+    /// Red.
+    R,
+    /// Green.
+    G,
+    /// Blue.
+    B,
+    /// Alpha.
+    A,
+    /// Rec. 709 luma (grey images: the grey value).
+    Luma,
+}
+
+/// A texture groom map: an image (from `load_image`) sampled at each
+/// strand root through a UV layer of the hair's surface.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TextureMaskArg {
+    /// Image name (PNG, from `load_image` or an import); required.
+    #[serde(default)]
+    pub image: String,
+    /// Channel read (default luma).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<ChannelArg>,
+    /// UV set of the surface, 0..=7 (default 0: `uv0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uv: Option<u32>,
+    /// Use 1 - value (default false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invert: Option<bool>,
+}
+
+/// A flow (direction) map: an image (from `load_image`) in the surface's
+/// UV layout; red is the flow along +u, green up the image (-v), each as
+/// `0.5 + 0.5 x component`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlowTextureArg {
+    /// Image name (PNG, from `load_image` or an import); required.
+    #[serde(default)]
+    pub image: String,
+    /// UV set of the surface, 0..=7 (default 0: `uv0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uv: Option<u32>,
+}
+
+/// A point on a mesh face: weights per face corner.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SurfacePointArg {
+    /// Face id.
+    pub face: u32,
+    /// One weight per face corner (in the face's corner order), sum 1.
+    pub weights: Vec<f32>,
+}
+
+/// `hair_stroke` result: what the stroke changed.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct StrokeInfo {
+    /// Strands inside the brush.
+    pub touched: usize,
+    /// Strands added.
+    pub added: usize,
+    /// Strands removed.
+    pub removed: usize,
+}
+
+/// A hair object's summary (`hair` in results).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct HairInfo {
+    /// `guides` (from `hair_generate`) or `children` (from `hair_interpolate`).
+    pub kind: String,
+    /// Strands.
+    pub strands: usize,
+    /// Points of all strands.
+    pub points: usize,
+    /// Points per strand when every strand has the same count.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub points_per_strand: Option<u32>,
+    /// The mesh the roots are attached to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub surface: Option<String>,
+    /// Children: the guide hair object they were made from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guides: Option<String>,
+    /// Strand length `[min, mean, max]`.
+    pub length: [f32; 3],
+    /// Root and tip radius (of the first strand; `width` per strand in
+    /// the data model).
+    pub radius: [f32; 2],
+    /// Whether melanin or colour attributes are set.
+    pub colored: bool,
+}
+
+/// `hair_cards` result: one entry per level of detail.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct HairCardsInfo {
+    /// Strands used.
+    pub strands: u32,
+    /// Strands skipped (fewer than 2 points or zero length).
+    pub skipped: u32,
+    /// The level objects, finest first.
+    pub objects: Vec<String>,
+    /// Cards per level.
+    pub cards: Vec<u32>,
+    /// Triangles per level.
+    pub triangles: Vec<u32>,
+    /// Atlas grid `[columns, rows]` the UVs use.
+    pub atlas_grid: [u32; 2],
+    /// With `bake`: the material every level uses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+    /// With `bake`: the baked images (colour + alpha, flow, data).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
+}
+
+/// `hair_fur` result.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct HairFurInfo {
+    /// The objects made: shells, then fins (when made).
+    pub objects: Vec<String>,
+    /// Shell layers.
+    pub layers: u32,
+    /// Alpha cutoff of each layer, innermost first.
+    pub cutoffs: Vec<f32>,
+    /// Triangles: shells (all layers), fins.
+    pub triangles: [u32; 2],
+    /// Materials: one per layer, then the fins'.
+    pub materials: Vec<String>,
+    /// Images: the shell texture, then the fin texture.
+    pub images: Vec<String>,
 }
 
 /// Session limits.
@@ -2958,6 +4572,15 @@ pub struct MaterialInfo {
     /// Emissive map.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emissive_texture: Option<TextureSlot>,
+    /// Anisotropy direction map (`KHR_materials_anisotropy`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anisotropy_texture: Option<TextureSlot>,
+    /// Anisotropy strength (absent: 1 with a map, else 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anisotropy_strength: Option<f32>,
+    /// Anisotropy rotation, radians (absent: 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anisotropy_rotation: Option<f32>,
     /// Linear emissive colour (absent = black).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emissive: Option<[f32; 3]>,
@@ -2990,6 +4613,9 @@ pub struct ObjectSummary {
     pub skeleton: Option<String>,
     /// Selected element count.
     pub selected: usize,
+    /// Hair objects: strand count.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strands: Option<usize>,
 }
 
 /// One skeleton in an `objects` listing.
@@ -3057,6 +4683,9 @@ pub struct QueryOutput {
     /// Face tags present on the object, with how many faces carry each.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tags: Option<std::collections::BTreeMap<String, usize>>,
+    /// Marked UV seams and pins (`"include":["seams"]`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seams: Option<SeamsInfo>,
     /// `volume` / `area`: enclosed volume, of what export writes, only when
     /// `closed`. Signed: negative when the faces point inwards. Shells are
     /// summed, so overlapping shells count their shared space twice.
@@ -3187,9 +4816,21 @@ pub struct CommandResult {
     /// `query` output.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub query: Option<QueryOutput>,
-    /// `uv_unwrap` output.
+    /// `uv_unwrap` / `uv_relax` output.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uv: Option<UvInfo>,
+    /// `uv_udim`: the tiles used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub udim: Option<Vec<UdimTileInfo>>,
+    /// `uv_texel`: texel density.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub texel: Option<TexelInfo>,
+    /// `mark_seam`: seams changed and marked afterwards.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seams: Option<MarkInfo>,
+    /// `uv_pin`: corners changed and pinned afterwards.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pins: Option<MarkInfo>,
     /// `bevel` of edges: how many edges the target matched and were
     /// bevelled (so a selector that caught more than meant shows).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3246,6 +4887,12 @@ pub struct CommandResult {
     /// `load_image`: the image loaded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<ImageInfo>,
+    /// `bake_lightmap`: the lightmaps stored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lightmap: Option<LightmapInfo>,
+    /// `bake_ao`: what was baked (the image is in `image`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bake: Option<BakeInfo>,
     /// `paint_vertex_colors`: face corners painted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub painted_corners: Option<usize>,
@@ -3296,6 +4943,18 @@ pub struct CommandResult {
     /// Whether a built shape is closed (watertight).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub closed: Option<bool>,
+    /// `hair_*` and `query` of a hair object: what the hair object holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hair: Option<HairInfo>,
+    /// `hair_stroke`: strands touched, added and removed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stroke: Option<StrokeInfo>,
+    /// `hair_cards`: the levels made.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hair_cards: Option<HairCardsInfo>,
+    /// `hair_fur`: the shells and fins made.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hair_fur: Option<HairFurInfo>,
     /// Non-fatal notes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
@@ -3399,7 +5058,9 @@ pub enum CommandError {
         /// The session limit (`set_limits` changes it).
         limit: u64,
         /// Which limit was hit: `"object"` for the per-object `max_faces`,
-        /// `"total"` for the session-wide `max_total_faces`.
+        /// `"total"` for the session-wide `max_total_faces`; `"weights"`,
+        /// and for hair `"hair_points"` / `"hair_points_total"` (then
+        /// `estimated_faces` counts strand points).
         #[serde(skip_serializing_if = "Option::is_none")]
         limit_kind: Option<String>,
         /// The argument that drives the count, if one does.
@@ -3490,8 +5151,20 @@ pub enum CommandError {
 pub const FEATURE_GATED_OPS: &[(&str, &str)] = &[
     ("boolean", "boolean"),
     ("uv_unwrap", "uv"),
+    ("uv_pin", "uv"),
+    ("uv_relax", "uv"),
+    ("uv_lightmap", "uv"),
+    ("uv_stitch", "uv"),
+    ("uv_align", "uv"),
+    ("uv_texel", "uv"),
+    ("uv_udim", "uv"),
     ("decimate", "decimate"),
     ("load_font", "ttf"),
+    ("bake_ao", "bake"),
+    ("bake_normal", "bake"),
+    ("bake_curvature", "bake"),
+    ("bake_thickness", "bake"),
+    ("bake_lightmap", "bake"),
     ("auto_weights", "weights"),
     ("transfer_weights", "weights"),
     ("generate_texture", "texgen"),
@@ -3501,8 +5174,20 @@ pub const FEATURE_GATED_OPS: &[(&str, &str)] = &[
 const FEATURE_GATED_ON: &[bool] = &[
     cfg!(feature = "boolean"),
     cfg!(feature = "uv"),
+    cfg!(feature = "uv"),
+    cfg!(feature = "uv"),
+    cfg!(feature = "uv"),
+    cfg!(feature = "uv"),
+    cfg!(feature = "uv"),
+    cfg!(feature = "uv"),
+    cfg!(feature = "uv"),
     cfg!(feature = "decimate"),
     cfg!(feature = "ttf"),
+    cfg!(feature = "bake"),
+    cfg!(feature = "bake"),
+    cfg!(feature = "bake"),
+    cfg!(feature = "bake"),
+    cfg!(feature = "bake"),
     cfg!(feature = "weights"),
     cfg!(feature = "weights"),
     cfg!(feature = "texgen"),
@@ -3682,6 +5367,14 @@ impl fmt::Display for CommandError {
                 Some("weights") => write!(
                     f,
                     "{op} would solve about {estimated_faces} vertex-joint weights (vertices x deforming joints), over the limit of {limit}; nothing was changed; {hint}"
+                ),
+                Some("hair_points") => write!(
+                    f,
+                    "{op} would make about {estimated_faces} strand points in one hair object, over the limit of {limit}; nothing was allocated or changed; {hint}"
+                ),
+                Some("hair_points_total") => write!(
+                    f,
+                    "{op} would bring the session to about {estimated_faces} strand points in all hair objects, over the session limit of {limit}; nothing was allocated or changed; {hint}"
                 ),
                 Some("total") => write!(
                     f,

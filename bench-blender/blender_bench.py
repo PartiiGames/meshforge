@@ -203,15 +203,228 @@ def gen_obj_file(path):
     return np.asarray(pos, dtype=float), np.asarray(sizes), np.asarray(corners)
 
 
+def param_dir():
+    """Where bench-blender/fetch_param_subset.py put the parameterization
+    benchmark subset (the same rule as meshforge-bench)."""
+    return os.environ.get("MESHFORGE_PARAM_DIR") or os.path.join(REPO_ROOT, ".cache", "param-subset")
+
+
+_PARAM_SETS = {}
+
+
+def load_param_set(manifest, pins=None, udim_tiles=None, **_):
+    """The UV benchmark subset (bench-blender/param_subset.json) as one mesh:
+    every listed OBJ in manifest order, vertices offset so the parts stay
+    separate shells. Also returns, per corner, the artist UV (OBJ `vt`, v up),
+    the artist seams (interior edges whose two faces use different `vt`
+    indices at either end, as sorted vertex pairs) and, with
+    pins="seam_vertices", the vertices on a seam or an open boundary.
+    meshforge-bench builds the same (README "UV parity inputs")."""
+    key = (manifest, pins, udim_tiles)
+    if key in _PARAM_SETS:
+        return _PARAM_SETS[key]
+    man = json.load(open(os.path.join(REPO_ROOT, manifest)))
+    pos, sizes, corners, tex, tid, cscale = [], [], [], [], [], []
+    for f in man["files"]:
+        path = os.path.join(param_dir(), os.path.basename(f["member"]))
+        data = open(path, "rb").read()
+        if hashlib.sha256(data).hexdigest() != f["sha256"]:
+            raise RuntimeError("%s: sha256 mismatch (run bench-blender/fetch_param_subset.py)" % path)
+        vbase = len(pos)
+        cbase, fbase = len(corners), len(sizes)
+        vts = []
+        for line in data.decode("utf-8").splitlines():
+            t = line.split()
+            if not t:
+                continue
+            if t[0] == "v":
+                pos.append([float(x) for x in t[1:4]])
+            elif t[0] == "vt":
+                vts.append((float(t[1]), float(t[2])))
+            elif t[0] == "f":
+                ws = [w.split("/") for w in t[1:]]
+                sizes.append(len(ws))
+                for w in ws:
+                    corners.append(vbase + int(w[0]) - 1)
+                    tex.append(vts[int(w[1]) - 1])
+                    # vt index in its file (edges never join two files).
+                    tid.append(int(w[1]))
+        # Artist UV scales differ wildly between parts (unit square or
+        # hundreds of units): each part's UVs are scaled by the power of two
+        # nearest to sqrt(3D area / UV area) (fan triangles), exact in
+        # float32, so all parts have about one texel density.
+        a3 = auv = 0.0
+        c = cbase
+        for sz in sizes[fbase:]:
+            for k in range(1, sz - 1):
+                p0, p1, p2 = (pos[corners[c]], pos[corners[c + k]], pos[corners[c + k + 1]])
+                e1 = [p1[i] - p0[i] for i in range(3)]
+                e2 = [p2[i] - p0[i] for i in range(3)]
+                cr = (e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2],
+                      e1[0] * e2[1] - e1[1] * e2[0])
+                a3 += 0.5 * math.sqrt(cr[0] ** 2 + cr[1] ** 2 + cr[2] ** 2)
+                t0, t1, t2 = tex[c], tex[c + k], tex[c + k + 1]
+                auv += 0.5 * abs((t1[0] - t0[0]) * (t2[1] - t0[1]) - (t2[0] - t0[0]) * (t1[1] - t0[1]))
+            c += sz
+        e = int(round(0.5 * math.log2(a3 / auv))) if a3 > 0.0 and auv > 0.0 else 0
+        cscale.extend([2.0 ** e] * (len(corners) - cbase))
+    # Directed edge -> its two corners.
+    first = 0
+    directed = {}
+    for sz in sizes:
+        for k in range(sz):
+            a, b = corners[first + k], corners[first + (k + 1) % sz]
+            directed[(a, b)] = (first + k, first + (k + 1) % sz)
+        first += sz
+    seams, boundary = set(), set()
+    for (a, b), (ca, cb) in directed.items():
+        r = directed.get((b, a))
+        if r is None:
+            boundary.add((min(a, b), max(a, b)))
+            continue
+        if a > b:
+            continue
+        # A seam: the faces on the two sides use different vt entries at
+        # either end.
+        if tid[ca] != tid[r[1]] or tid[cb] != tid[r[0]]:
+            seams.add((a, b))
+    seams = sorted(seams)
+    pinv = []
+    if pins == "seam_vertices":
+        pinv = sorted({v for e in seams for v in e} | {v for e in boundary for v in e})
+    elif pins is not None:
+        raise ValueError("unknown pins rule %r" % pins)
+    uv = np.asarray(tex, dtype=np.float32) * np.asarray(cscale, dtype=np.float32)[:, None]
+    if udim_tiles:
+        # Islands (faces joined across interior non-seam edges), numbered by
+        # their first face; island k is shrunk by a power of two until its
+        # bounding box is at most 0.9 tiles across, and moved so the box's
+        # centre is the centre of tile k % udim_tiles (one float64
+        # expression per corner rounded to float32, as meshforge-bench).
+        nf = len(sizes)
+        face_of = np.repeat(np.arange(nf), sizes)
+        parent = list(range(nf))
+
+        def find(x):
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+        seamset = set(seams)
+        for (a, b), (ca, _cb) in directed.items():
+            r = directed.get((b, a))
+            if r is None or a > b or (a, b) in seamset:
+                continue
+            x, y = find(int(face_of[ca])), find(int(face_of[r[0]]))
+            if x != y:
+                parent[max(x, y)] = min(x, y)
+        roots = [find(f) for f in range(nf)]
+        order = {r: k for k, r in enumerate(sorted(set(roots)))}
+        island = np.asarray([order[roots[int(f)]] for f in face_of])
+        for k in range(len(order)):
+            sel = island == k
+            p = uv[sel].astype(np.float64)
+            lo, hi = p.min(axis=0), p.max(axis=0)
+            c = 0.5 * (lo + hi)
+            ext = max(hi[0] - lo[0], hi[1] - lo[1])
+            s = 1.0
+            while ext * s > 0.9:
+                s *= 0.5
+            t = np.asarray([(k % int(udim_tiles)) + 0.5, 0.5])
+            uv[sel] = ((p - c) * s + t).astype(np.float32)
+    out = (np.asarray(pos, dtype=float), np.asarray(sizes), np.asarray(corners),
+           {"uv": uv, "seams": seams, "pin_vertices": pinv})
+    _PARAM_SETS[key] = out
+    return out
+
+
+def gen_param_set(manifest, pins=None, udim_tiles=None, **_):
+    pos, sizes, corners, _extras = load_param_set(manifest, pins, udim_tiles)
+    return pos, sizes, corners
+
+
+def room_rects(n):
+    """The `room` generator's rectangles (origin, a, b, na, nb); quad normal
+    = a x b (into the room for the shell, out of the box). 4 x 4 x 3, -y open."""
+    n = int(n)
+    m = max(1, n // 4)
+    return [
+        ((-2.0, -2.0, 0.0), (4.0, 0.0, 0.0), (0.0, 4.0, 0.0), n, n),
+        ((-2.0, -2.0, 3.0), (0.0, 4.0, 0.0), (4.0, 0.0, 0.0), n, n),
+        ((-2.0, 2.0, 0.0), (4.0, 0.0, 0.0), (0.0, 0.0, 3.0), n, n),
+        ((-2.0, -2.0, 0.0), (0.0, 4.0, 0.0), (0.0, 0.0, 3.0), n, n),
+        ((2.0, -2.0, 0.0), (0.0, 0.0, 3.0), (0.0, 4.0, 0.0), n, n),
+        ((0.1, -0.1, 1.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), m, m),
+        ((0.1, -0.1, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0), m, m),
+        ((1.1, 0.9, 0.0), (-1.0, 0.0, 0.0), (0.0, 0.0, 1.0), m, m),
+        ((0.1, 0.9, 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, 1.0), m, m),
+        ((1.1, -0.1, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), m, m),
+    ]
+
+
+def gen_terrain(n, size=2.0, amp=0.3, detail=0.0):
+    """grid n x n of side `size` (gen_grid's vertex order), z = terrain height:
+    smooth hills of amplitude `amp` plus fine ripples of amplitude `detail`."""
+    pos, sizes, corners = gen_grid(n, size)
+    x, y = pos[:, 0], pos[:, 1]
+    pos[:, 2] = amp * (np.sin(3.0 * x + 0.5) * np.cos(2.5 * y)
+                       + 0.5 * np.sin(7.0 * x) * np.sin(6.0 * y + 1.0)
+                       + 0.25 * np.cos(11.0 * x - 9.0 * y))
+    if detail:
+        pos[:, 2] += detail * (np.sin(40.0 * x) * np.sin(37.0 * y) + 0.5 * np.sin(90.0 * x + 60.0 * y))
+    return pos, sizes, corners
+
+
+def gen_torus_grid(n, m, major_radius=1.0, minor_radius=0.3):
+    """(n+1) x (m+1) vertex grid wrapped onto a torus around z, seams open
+    (duplicate vertices); vertex j*(n+1)+i at u = 2 pi i/n, v = 2 pi j/m."""
+    n, m = int(n), int(m)
+    i = np.tile(np.arange(n + 1), m + 1)
+    j = np.repeat(np.arange(m + 1), n + 1)
+    u = 2.0 * np.pi * i / n
+    v = 2.0 * np.pi * j / m
+    rr = major_radius + minor_radius * np.cos(v)
+    pos = np.stack([rr * np.cos(u), rr * np.sin(u), minor_radius * np.sin(v)], axis=1)
+    ii = np.tile(np.arange(n), m)
+    jj = np.repeat(np.arange(m), n)
+    v00 = jj * (n + 1) + ii
+    corners = np.stack([v00, v00 + 1, v00 + 1 + (n + 1), v00 + (n + 1)], axis=1).ravel()
+    return pos, np.full(n * m, 4), corners
+
+
+def gen_room(n, pad=0.1):
+    """Room shell + box as quads (per rectangle: vertex j*(na+1)+i along a
+    then b; quads [v, v+1, v+1+w, v+w])."""
+    pos, corners = [], []
+    for o, a, b, na, nb in room_rects(n):
+        base = len(pos)
+        for j in range(nb + 1):
+            for i in range(na + 1):
+                s_, t_ = i / na, j / nb
+                pos.append([o[k] + a[k] * s_ + b[k] * t_ for k in range(3)])
+        w = na + 1
+        for j in range(nb):
+            for i in range(na):
+                v = base + j * w + i
+                corners += [v, v + 1, v + 1 + w, v + w]
+    return np.array(pos), np.full(len(corners) // 4, 4), np.array(corners)
+
+
 GENERATORS = {
+    "param_set": gen_param_set,
     "obj_file": gen_obj_file,
     "grid": gen_grid,
     "grid_split": gen_grid_split,
+    "terrain": gen_terrain,
+    "torus_grid": gen_torus_grid,
+    "room": gen_room,
     "cube": gen_cube,
     "uv_sphere": gen_uv_sphere,
     "uv_sphere_pair": gen_boolean_a,
     "sphere_cylinder_grid": gen_boolean_a,
     "none": lambda: gen_none(),
+    # Hair: the strands are built by the op (HairRibbons), untimed.
+    "strands_ball": lambda **k: gen_none(),
     "cylinder": lambda **k: gen_cylinder_input(**k),
     "stl_file": lambda **k: gen_stl_file(**k),
     "pbr_glb": lambda **k: gen_pbr_glb(**k),
@@ -680,6 +893,159 @@ class UvAngleBased(UvSmartProject):
                                                  margin_method="FRACTION", margin=self.margin))
 
 
+def apply_param_extras(me, case):
+    """UV layer (artist UVs), marked seams and, when the input names a pins
+    rule, pinned UVs on the base mesh of a param_set case (untimed)."""
+    p = case["input"]["params"]
+    _pos, _sizes, corners, x = load_param_set(p["manifest"], p.get("pins"), p.get("udim_tiles"))
+    layer = me.uv_layers.new(name="UVMap")
+    me.uv_layers.active = layer
+    # Loops are in polygon order (build_mesh), so loop i is corner i.
+    layer.data.foreach_set("uv", x["uv"].ravel())
+    ev = np.empty(len(me.edges) * 2, dtype=np.int32)
+    me.edges.foreach_get("vertices", ev)
+    index = {}
+    for i in range(len(me.edges)):
+        a, b = int(ev[2 * i]), int(ev[2 * i + 1])
+        index[(min(a, b), max(a, b))] = i
+    seam = np.zeros(len(me.edges), dtype=bool)
+    for e in x["seams"]:
+        seam[index[e]] = True
+    me.edges.foreach_set("use_seam", seam)
+    if x["pin_vertices"]:
+        pinned = np.zeros(int(corners.max()) + 1, dtype=bool)
+        pinned[np.asarray(x["pin_vertices"])] = True
+        # The pin layer exists only once something is pinned (a boolean
+        # corner attribute named ".pn.<layer>").
+        if len(layer.pin) == 0:
+            me.attributes.new(".pn." + layer.name, "BOOLEAN", "CORNER")
+        layer.pin.foreach_set("value", pinned[np.asarray(corners)])
+    me.update()
+
+
+class UvSeamsUnwrap(UvSmartProject):
+    """uv_seams_unwrap / uv_pin_reunwrap: Unwrap with the artist seams marked
+    (and pins set, for uv_pin_reunwrap), timed alone in edit mode with every
+    face selected. op_params.method: conformal or minimum_stretch."""
+
+    def __init__(self, base, case):
+        super().__init__(base, case)
+        apply_param_extras(base, case)
+        op = case["op_params"]
+        self.method = {"conformal": "CONFORMAL", "minimum_stretch": "MINIMUM_STRETCH",
+                       "angle_based": "ANGLE_BASED"}[op.get("method", "conformal")]
+        self.iterations = int(op.get("iterations", 10))
+        self.impl = ("bpy.ops.uv.unwrap(method='%s'%s, fill_holes, margin_method FRACTION) in edit mode, "
+                     "artist seams marked%s" % (self.method,
+                                                ", iterations %d" % self.iterations
+                                                if self.method == "MINIMUM_STRETCH" else "",
+                                                ", seam/boundary vertices pinned"
+                                                if case["input"]["params"].get("pins") else ""))
+
+    def run(self):
+        bpy.ops.uv.unwrap(**self._filtered(bpy.ops.uv.unwrap, method=self.method, fill_holes=True,
+                                           correct_aspect=True, margin_method="FRACTION",
+                                           margin=self.margin, iterations=self.iterations))
+
+
+class UvMinimizeStretch(UvSmartProject):
+    """uv_relax: Minimize Stretch on the artist UVs (every face and UV
+    selected), timed alone in edit mode."""
+
+    def __init__(self, base, case):
+        super().__init__(base, case)
+        apply_param_extras(base, case)
+        self.iterations = int(case["op_params"].get("iterations", 20))
+        self.impl = ("bpy.ops.uv.minimize_stretch(iterations=%d, blend 0, fill_holes) in edit mode, "
+                     "all UVs selected" % self.iterations)
+
+    def prepare(self, i):
+        super().prepare(i)
+        bpy.ops.uv.select_all(action="SELECT")
+
+    def run(self):
+        bpy.ops.uv.minimize_stretch(**self._filtered(bpy.ops.uv.minimize_stretch, fill_holes=True,
+                                                     blend=0.0, iterations=self.iterations))
+
+
+class UvLightmapPack(UvSmartProject):
+    """uv_lightmap_pack: Lightmap Pack on every face (into a new, empty UV
+    layer; the param_set's artist UVs are not added), timed alone in edit
+    mode. op_params.blender_margin_div: Blender's own margin setting."""
+
+    def __init__(self, base, case):
+        super().__init__(base, case)
+        layer = base.uv_layers.new(name="Lightmap")
+        base.uv_layers.active = layer
+        op = case["op_params"]
+        self.margin_div = float(op.get("blender_margin_div", 0.1))
+        self.box_div = int(op.get("blender_box_div", 12))
+        self.impl = ("bpy.ops.uv.lightmap_pack(PREF_CONTEXT='ALL_FACES', PREF_PACK_IN_ONE, "
+                     "PREF_BOX_DIV=%d, PREF_MARGIN_DIV=%g) in edit mode" % (self.box_div, self.margin_div))
+
+    def run(self):
+        bpy.ops.uv.lightmap_pack(**self._filtered(
+            bpy.ops.uv.lightmap_pack, PREF_CONTEXT="ALL_FACES", PREF_PACK_IN_ONE=True,
+            PREF_NEW_UVLAYER=False, PREF_BOX_DIV=self.box_div, PREF_MARGIN_DIV=self.margin_div))
+
+
+class UvAlignRotation(UvSmartProject):
+    """uv_align_rotation: Align Rotation (method AUTO) of every island of
+    the artist UVs, timed alone in edit mode with every face and UV
+    selected."""
+
+    def __init__(self, base, case):
+        super().__init__(base, case)
+        apply_param_extras(base, case)
+        self.impl = "bpy.ops.uv.align_rotation(method='AUTO') in edit mode, all UVs selected"
+
+    def prepare(self, i):
+        super().prepare(i)
+        bpy.ops.uv.select_all(action="SELECT")
+
+    def run(self):
+        bpy.ops.uv.align_rotation(**self._filtered(bpy.ops.uv.align_rotation, method="AUTO"))
+
+
+class UvAverageIslandsScale(UvSmartProject):
+    """uv_texel_equalise: Average Islands Scale on the artist UVs, timed
+    alone in edit mode with every face and UV selected."""
+
+    def __init__(self, base, case):
+        super().__init__(base, case)
+        apply_param_extras(base, case)
+        self.impl = "bpy.ops.uv.average_islands_scale() in edit mode, all UVs selected"
+
+    def prepare(self, i):
+        super().prepare(i)
+        bpy.ops.uv.select_all(action="SELECT")
+
+    def run(self):
+        bpy.ops.uv.average_islands_scale()
+
+
+class UvPackUdim(UvSmartProject):
+    """uv_udim_pack: Pack Islands into the closest UDIM tile (islands
+    pre-placed over op_params.tiles tiles), timed alone in edit mode with
+    every face and UV selected."""
+
+    def __init__(self, base, case):
+        super().__init__(base, case)
+        apply_param_extras(base, case)
+        self.margin = float(case["op_params"].get("margin", 0.005))
+        self.impl = ("bpy.ops.uv.pack_islands(udim_source='CLOSEST_UDIM', rotate, scale, "
+                     "margin_method FRACTION, margin %g) in edit mode" % self.margin)
+
+    def prepare(self, i):
+        super().prepare(i)
+        bpy.ops.uv.select_all(action="SELECT")
+
+    def run(self):
+        bpy.ops.uv.pack_islands(**self._filtered(
+            bpy.ops.uv.pack_islands, udim_source="CLOSEST_UDIM", rotate=True, scale=True,
+            margin_method="FRACTION", margin=self.margin))
+
+
 class BooleanModifier(ModifierApply):
     """Boolean modifier against a second object, applied (timed). Output is
     checked by closedness and volume, not counts (see README)."""
@@ -831,6 +1197,38 @@ def stl_bytes(pos, sizes, corners):
 def gen_none():
     """Shape builders have no input mesh: their input is op_params."""
     return np.zeros((0, 3)), np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64)
+
+
+def strands_ball(strands, points, clumps):
+    """The strands_ball groom (README "Hair"; mirror of
+    meshforge::hair_cards::synth::clumped_ball). Returns positions [n*p, 3]."""
+    n, pn, c = int(strands), max(2, int(points)), max(1, int(clumps))
+    R = 0.1
+
+    def fib(m):
+        i = np.arange(m, dtype=float)
+        y = 1.0 - 1.2 * (i + 0.5) / m
+        r = np.sqrt(np.maximum(1.0 - y * y, 0.0))
+        phi = 2.399963229728653 * i
+        return np.stack([r * np.cos(phi), y, r * np.sin(phi)], axis=1)
+
+    d = fib(n)
+    gd = fib(c)
+    g = np.empty(n, dtype=np.int64)
+    for a in range(0, n, 4096):  # nearest guide, lowest index on ties
+        e = ((d[a:a + 4096, None, :] - gd[None, :, :]) ** 2).sum(axis=2)
+        g[a:a + 4096] = np.argmin(e, axis=1)
+    dg = gd[g]
+    i = np.arange(n, dtype=float)
+    L = 0.25 * (0.8 + 0.2 * np.modf(0.6180339887 * i)[0])
+    side = np.stack([-d[:, 2], np.zeros(n), d[:, 0]], axis=1)
+    t = np.arange(pn, dtype=float) / (pn - 1)
+    T = t[None, :, None]
+    shape = R * dg[:, None, :] + L[:, None, None] * (0.35 * T * dg[:, None, :])
+    shape[:, :, 1] += L[:, None] * (-0.8 * t[None, :] ** 2)
+    w = 0.004 * np.sin(12.0 * t[None, :] + g[:, None].astype(float))
+    pos = shape + (R * d - R * dg)[:, None, :] * (1.0 - 0.75 * T) + w[:, :, None] * side[:, None, :]
+    return pos.reshape(-1, 3).astype(np.float32)
 
 
 def gen_stl_file(mesh):
@@ -1472,6 +1870,921 @@ def glb_summary(path):
     return {"glb_vertices": verts, "glb_triangles": indices // 3}
 
 
+# --------------------------------------------------------------------------
+# Hair (hair_generate, hair_interpolate): Blender's bundled hair node groups
+# (Essentials asset file procedural_hair_node_assets.blend) used as black
+# boxes: appended by name and wired into a small wrapper node tree through
+# their public interface sockets. Their node trees are never opened.
+# Timed: evaluating the hair object (depsgraph) and reading every point
+# position (geometry nodes evaluate lazily, so reading forces the work).
+# --------------------------------------------------------------------------
+
+HAIR_ASSETS = "datafiles/assets/nodes/procedural_hair_node_assets.blend"
+
+
+def hair_group(name):
+    if name not in bpy.data.node_groups:
+        ver = "%d.%d" % bpy.app.version[:2]
+        path = os.path.join(os.path.dirname(bpy.app.binary_path), ver, HAIR_ASSETS)
+        with bpy.data.libraries.load(path) as (src, dst):
+            if name not in src.node_groups:
+                raise ValueError("%s: no node group %r" % (path, name))
+            dst.node_groups = [name]
+    return bpy.data.node_groups[name]
+
+
+def group_input(node, name, prefix=None):
+    for sock in node.inputs:
+        if sock.name == name and (prefix is None or sock.bl_idname.startswith(prefix)):
+            return sock
+    raise KeyError("%s has no input %r" % (node.name, name))
+
+
+def hair_object_tree(name, build):
+    """A hair curves object with a geometry nodes modifier whose tree
+    `build(tree)` fills; it returns the socket that becomes the output."""
+    ob = bpy.data.objects.new(name, bpy.data.hair_curves.new(name))
+    bpy.context.scene.collection.objects.link(ob)
+    tree = bpy.data.node_groups.new(name + "_bench", "GeometryNodeTree")
+    tree.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    tree.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    tree.nodes.new("NodeGroupInput")
+    out = tree.nodes.new("NodeGroupOutput")
+    tree.links.new(build(tree), out.inputs[0])
+    mod = ob.modifiers.new("hair", "NODES")
+    mod.node_group = tree
+    return ob
+
+
+def group_node(tree, group_name):
+    g = tree.nodes.new("GeometryNodeGroup")
+    g.node_tree = hair_group(group_name)
+    return g
+
+
+def hair_object(name, group_name, wire):
+    """A hair curves object whose geometry nodes modifier runs `group_name`;
+    `wire(tree, group_node)` sets its inputs and returns the output socket."""
+    return hair_object_tree(name, lambda tree: wire(tree, group_node(tree, group_name)))
+
+
+def apply_hair_modifier(ob):
+    for o in bpy.context.scene.objects:
+        o.select_set(False)
+    ob.select_set(True)
+    bpy.context.view_layer.objects.active = ob
+    bpy.ops.object.modifier_apply(modifier="hair")
+
+
+def static_positions(ob):
+    cv = ob.data
+    pos = np.empty(len(cv.points) * 3, dtype=np.float32)
+    cv.attributes["position"].data.foreach_get("vector", pos)
+    return curve_offsets(cv), pos
+
+
+def remove_hair_object(ob):
+    tree = ob.modifiers[0].node_group if ob.modifiers else None
+    data = ob.data
+    bpy.data.objects.remove(ob, do_unlink=True)
+    if data is not None and data.users == 0:
+        bpy.data.hair_curves.remove(data)
+    if tree is not None and tree.users == 0:
+        bpy.data.node_groups.remove(tree)
+
+
+def evaluated_curves(ob):
+    """Evaluates `ob` and reads every point position (the forced work)."""
+    ob.update_tag()
+    dg = bpy.context.evaluated_depsgraph_get()
+    cv = ob.evaluated_get(dg).data
+    pos = np.empty(len(cv.points) * 3, dtype=np.float32)
+    cv.attributes["position"].data.foreach_get("vector", pos)
+    return cv, pos
+
+
+def curve_offsets(cv):
+    off = np.empty(len(cv.curves) + 1, dtype=np.int32)
+    cv.curve_offset_data.foreach_get("value", off)
+    return off
+
+
+def write_curvefile(path, offsets, pos):
+    """.mfhc: crates/meshforge-bench/src/curvefile.rs."""
+    n = len(offsets) - 1
+    with open(path, "wb") as f:
+        f.write(b"MFHC" + struct.pack("<III", 1, n, len(pos) // 3))
+        f.write(np.asarray(offsets, dtype="<u4").tobytes())
+        f.write(np.asarray(pos, dtype="<f4").tobytes())
+
+
+def curve_counts(cv):
+    pts, n = len(cv.points), len(cv.curves)
+    return {"verts": pts, "edges": pts - n, "faces": n}
+
+
+def density_map_weight(kind, co):
+    """Painted density maps of the hair cases (meshforge-bench/src/hair.rs
+    computes the same weights): `half_y` = clamp(0.5 + 0.5 y, 0, 1)."""
+    if kind == "half_y":
+        return min(max(0.5 + 0.5 * co[1], 0.0), 1.0)
+    raise ValueError("unknown density_map %r" % kind)
+
+
+U_WAVE = [0.0, 0.25, 0.5, 1.0, 1.0, 0.5, 0.25, 0.0]
+
+
+def u_wave_setup(me):
+    """The `u_wave` density texture of the hair cases (meshforge-bench/src/hair.rs
+    builds the same): an 8 x 1 grey float image, Non-Color, and a UV layer
+    whose every corner has u = atan2(z, x) / 2 pi + 0.5 of its vertex (v = 0.5;
+    the image is constant along v, so Blender's v-up UVs read the same)."""
+    img = bpy.data.images.new("u_wave", len(U_WAVE), 1, alpha=False, float_buffer=True)
+    img.colorspace_settings.name = "Non-Color"
+    px = []
+    for x in U_WAVE:
+        px += [x, x, x, 1.0]
+    img.pixels.foreach_set(px)
+    layer = me.uv_layers.new(name="UVMap")
+    co = np.empty(len(me.vertices) * 3, dtype=np.float64)
+    me.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3)
+    u = (np.arctan2(co[:, 2], co[:, 0]) / (2.0 * np.pi) + 0.5).astype(np.float32)
+    lv = np.empty(len(me.loops), dtype=np.int32)
+    me.loops.foreach_get("vertex_index", lv)
+    uv = np.empty((len(me.loops), 2), dtype=np.float32)
+    uv[:, 0] = u[lv]
+    uv[:, 1] = 0.5
+    layer.data.foreach_set("uv", uv.ravel())
+    return img
+
+
+class HairGenerate:
+    impl = ("Generate Hair Curves node group (Essentials assets) on a hair curves object, "
+            "evaluated + every point position read")
+
+    def __init__(self, base, case):
+        p = case["op_params"]
+        self.p = p
+        self.surface = new_object("surface", base)
+        self.area = sum(f.area for f in base.polygons)
+        if p.get("density_map"):
+            # A painted density map: a vertex group on the surface (untimed),
+            # read by a Named Attribute node into Density Mask.
+            vg = self.surface.vertex_groups.new(name="density_map")
+            for v in base.vertices:
+                vg.add([v.index], density_map_weight(p["density_map"], v.co), "REPLACE")
+        self.image = None
+        if p.get("density_texture"):
+            # A texture density map (untimed setup): the image and a UV layer
+            # on the surface, read by Image Texture into Density Mask.
+            if p["density_texture"] != "u_wave":
+                raise ValueError("unknown density_texture %r" % p["density_texture"])
+            self.image = u_wave_setup(self.surface.data)
+
+    def _wire(self, count):
+        def wire(tree, g):
+            group_input(g, "Surface", "NodeSocketObject").default_value = self.surface
+            group_input(g, "Density").default_value = count / self.area
+            group_input(g, "Hair Length").default_value = float(self.p.get("length", 0.1))
+            group_input(g, "Control Points").default_value = int(self.p.get("points", 8))
+            group_input(g, "Viewport Amount").default_value = 1.0
+            group_input(g, "Seed").default_value = int(self.p.get("seed", 1))
+            if self.p.get("density_map"):
+                na = tree.nodes.new("GeometryNodeInputNamedAttribute")
+                na.data_type = "FLOAT"
+                na.inputs["Name"].default_value = "density_map"
+                tree.links.new(na.outputs["Attribute"], group_input(g, "Density Mask"))
+            if self.image is not None:
+                na = tree.nodes.new("GeometryNodeInputNamedAttribute")
+                na.data_type = "FLOAT_VECTOR"
+                na.inputs["Name"].default_value = "UVMap"
+                tex = tree.nodes.new("GeometryNodeImageTexture")
+                tex.interpolation = "Linear"
+                tex.extension = "REPEAT"
+                tex.inputs["Image"].default_value = self.image
+                tree.links.new(na.outputs["Attribute"], tex.inputs["Vector"])
+                tree.links.new(tex.outputs["Color"], group_input(g, "Density Mask"))
+            return g.outputs["Curves"]
+        return wire
+
+    def prepare(self, i):
+        self.obj = hair_object("hair", "Generate Hair Curves", self._wire(float(self.p["count"])))
+
+    def run(self):
+        self.cv, self.pos = evaluated_curves(self.obj)
+
+    def dump(self, path):
+        write_curvefile(path[:-len(".mfbq")] + ".mfhc", curve_offsets(self.cv), self.pos)
+
+    def finish(self):
+        c = curve_counts(self.cv)
+        self.cv = self.pos = None
+        remove_hair_object(self.obj)
+        return c, {}
+
+    def close(self):
+        remove_object(self.surface)
+
+
+class HairInterpolate(HairGenerate):
+    impl = ("Interpolate Hair Curves node group (Essentials assets) from applied Generate Hair "
+            "Curves guides, evaluated + every point position read")
+
+    def __init__(self, base, case):
+        super().__init__(base, case)
+        # Guides: generated once, applied (static input, untimed).
+        self.guides = hair_object("guides", "Generate Hair Curves",
+                                  self._wire(float(self.p["guides_count"])))
+        apply_hair_modifier(self.guides)
+        self.guides_count = len(self.guides.data.curves)
+
+    def prepare(self, i):
+        p = self.p
+
+        def wire(tree, g):
+            info = tree.nodes.new("GeometryNodeObjectInfo")
+            info.inputs["Object"].default_value = self.guides
+            tree.links.new(info.outputs["Geometry"], group_input(g, "Geometry"))
+            group_input(g, "Surface", "NodeSocketObject").default_value = self.surface
+            group_input(g, "Density").default_value = float(p["count"]) / self.area
+            group_input(g, "Interpolation Guides").default_value = int(p.get("guides", 4))
+            group_input(g, "Follow Surface Normal").default_value = bool(p.get("follow_normal", True))
+            group_input(g, "Part by Mesh Islands").default_value = bool(p.get("part_by_islands", True))
+            group_input(g, "Viewport Amount").default_value = 1.0
+            group_input(g, "Seed").default_value = int(p.get("seed", 1)) + 1
+            return g.outputs["Geometry"]
+        self.obj = hair_object("children", "Interpolate Hair Curves", wire)
+
+    def dump(self, path):
+        super().dump(path)
+        write_curvefile(path[:-len(".mfbq")] + ".guides.mfhc", *static_positions(self.guides))
+
+    def finish(self):
+        c, _ = super().finish()
+        return c, {"guides": self.guides_count}
+
+    def close(self):
+        remove_hair_object(self.guides)
+        super().close()
+class HairRibbons:
+    """hair_cards: Blender has no strand-to-card clustering, so the closest
+    built-in path is one flat ribbon per strand: a Curves (hair) object of
+    the strands_ball strands with a geometry-nodes modifier Curve to Mesh +
+    Curve Line profile (width = the strand's root diameter, no caps).
+    Timed: depsgraph evaluation + reading the evaluated mesh. Building
+    the curves datablock and the node group is untimed (Object.evaluated_geometry
+    gives the mesh; Curves objects have no new_from_object path). Note the different
+    output: one ribbon per strand vs clustered cards (README "Hair")."""
+    impl = ("hair curves + GN Curve to Mesh (Curve Line profile, ribbon per "
+            "strand) evaluated, mesh read from Object.evaluated_geometry()")
+
+    def __init__(self, base, case):
+        ip = case["input"]["params"]
+        self.points = max(2, int(ip["points"]))
+        self.pos = strands_ball(ip["strands"], ip["points"], ip["clumps"])
+        self.n = len(self.pos) // self.points
+        w = float(case["op_params"].get("ribbon_width", 0.00008))
+        ng = bpy.data.node_groups.new("ribbons", "GeometryNodeTree")
+        ng.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+        ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+        gi = ng.nodes.new("NodeGroupInput")
+        go = ng.nodes.new("NodeGroupOutput")
+        c2m = ng.nodes.new("GeometryNodeCurveToMesh")
+        line = ng.nodes.new("GeometryNodeCurvePrimitiveLine")
+        line.inputs["Start"].default_value = (-w / 2, 0.0, 0.0)
+        line.inputs["End"].default_value = (w / 2, 0.0, 0.0)
+        ng.links.new(gi.outputs[0], c2m.inputs["Curve"])
+        ng.links.new(line.outputs[0], c2m.inputs["Profile Curve"])
+        ng.links.new(c2m.outputs[0], go.inputs[0])
+        self.ng = ng
+
+    def prepare(self, i):
+        cv = bpy.data.hair_curves.new("strands")
+        cv.add_curves([self.points] * self.n)
+        cv.position_data.foreach_set("vector", self.pos.ravel())
+        # Polylines through the points (hair curves default to Catmull-Rom,
+        # which would evaluate 12 points per segment).
+        cv.set_types(type="POLY")
+        self.obj = new_object("strands", cv)
+        mod = self.obj.modifiers.new("ribbons", "NODES")
+        mod.node_group = self.ng
+        self.out = None
+
+    def run(self):
+        dg = bpy.context.evaluated_depsgraph_get()
+        dg.update()
+        # A Curves object has no mesh data to convert: read the evaluated
+        # geometry set's mesh (the modifier's output) instead.
+        self.geo = self.obj.evaluated_get(dg).evaluated_geometry()
+        self.out = self.geo.mesh
+        _ = len(self.out.polygons)
+
+    def dump(self, path):
+        write_meshfile(path, self.out)
+
+    def finish(self):
+        c = mesh_counts(self.out)
+        extra = {"strands": self.n, "points_per_strand": self.points,
+                 "triangles": 2 * len(self.out.polygons)}
+        cv = self.obj.data
+        bpy.data.objects.remove(self.obj, do_unlink=True)
+        bpy.data.hair_curves.remove(cv)
+        self.out = self.geo = None
+        return c, extra
+
+
+def strand_tubes(pos, points, sides, r0, r1):
+    """Closed-ring tubes (`sides`-gon cross sections, radius r0 at the root
+    to r1 at the tip, no caps) around each polyline of `pos` ([n*points, 3]),
+    as (positions, face sizes, corners) for build_mesh. Cycles bakes only
+    from meshes, so strands are given to it as tubes."""
+    n = len(pos) // points
+    P = pos.reshape(n, points, 3).astype(np.float64)
+    t = np.zeros_like(P)
+    t[:, 1:-1] = P[:, 2:] - P[:, :-2]
+    t[:, 0] = P[:, 1] - P[:, 0]
+    t[:, -1] = P[:, -1] - P[:, -2]
+    t /= np.maximum(np.linalg.norm(t, axis=2, keepdims=True), 1e-30)
+    a = np.where(np.abs(t[:, :, :1]) < 0.9, np.array([1.0, 0.0, 0.0]), np.array([0.0, 1.0, 0.0]))
+    u = np.cross(t, a)
+    u /= np.maximum(np.linalg.norm(u, axis=2, keepdims=True), 1e-30)
+    v = np.cross(t, u)
+    f = np.arange(points, dtype=np.float64) / (points - 1)
+    r = (r0 + (r1 - r0) * f)[None, :, None, None]
+    ang = 2.0 * np.pi * np.arange(sides) / sides
+    ring = np.cos(ang)[None, None, :, None] * u[:, :, None, :] + np.sin(ang)[None, None, :, None] * v[:, :, None, :]
+    verts = (P[:, :, None, :] + r * ring).reshape(-1, 3)
+    # Quads between ring k and k+1 of each strand.
+    s_, k_, j_ = np.meshgrid(np.arange(n), np.arange(points - 1), np.arange(sides), indexing="ij")
+    base = (s_ * points + k_) * sides
+    j1 = (j_ + 1) % sides
+    quads = np.stack([base + j_, base + j1, base + sides + j1, base + sides + j_], axis=-1).reshape(-1, 4)
+    return verts.astype(np.float32), np.full(len(quads), 4, dtype=np.int32), quads.ravel().astype(np.int32)
+
+
+def near_strands(P, me, mw, reach):
+    """Indices of the strands (P: [n, points, 3], Blender space) with a
+    segment whose box comes within `reach` of a triangle's box of mesh `me`
+    (object matrix `mw`): conservative, every strand a bake ray from those
+    triangles could hit is kept. Untimed."""
+    me.calc_loop_triangles()
+    nt = len(me.loop_triangles)
+    tri = np.zeros(nt * 3, dtype=np.int64)
+    me.loop_triangles.foreach_get("vertices", tri)
+    co = np.zeros(len(me.vertices) * 3, dtype=np.float64)
+    me.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3) @ mw[:3, :3].T + mw[:3, 3]
+    t = co[tri.reshape(-1, 3)]
+    tmin, tmax = t.min(axis=1) - reach, t.max(axis=1) + reach
+    a, b = P[:, :-1, :], P[:, 1:, :]
+    smin = np.minimum(a, b).reshape(-1, 3)
+    smax = np.maximum(a, b).reshape(-1, 3)
+    hit = np.zeros(len(smin), dtype=bool)
+    for i in range(0, nt, 32):
+        lo, hi = tmin[i:i + 32], tmax[i:i + 32]
+        m = np.all(smin[:, None, :] <= hi[None, :, :], axis=2) & np.all(smax[:, None, :] >= lo[None, :, :], axis=2)
+        hit |= m.any(axis=1)
+    return np.nonzero(hit.reshape(P.shape[0], P.shape[1] - 1).any(axis=1))[0]
+
+
+class HairCardsBake:
+    """hair_cards_bake: the strands baked onto hair cards. Blender's path is
+    a Cycles bake, selected to active: the strands (strands_ball, as closed
+    `tube_sides`-gon tubes with the strands' tapering radius: Cycles bakes
+    only from meshes) selected, our finest card level (the input GLB that
+    `meshforge-bench --write-inputs` writes, imported untimed) active, an
+    EMIT bake of white emission into one image texture (`size`, margin 0,
+    cage_extrusion `extrusion`, max_ray_distance `max_ray_distance`, one
+    sample). The red channel is the coverage map. Cycles bakes one ray per
+    texel centre (more samples change nothing), so the 1x map is 0 or 1 per
+    texel; `supersample` s bakes an s-times wider and taller image instead
+    and box-averages each s x s block (untimed) into fractional coverage
+    at `size`. With `blender_cards_per_cell` k the input GLB holds only the
+    k cards per atlas cell our bake uses (most strands first): the active
+    object a careful user would bake, instead of every card sharing the
+    cell (each overwriting the last). Timed: the bake operator (scene sync,
+    BVH build and the bake)."""
+    impl = ("bpy.ops.object.bake(type='EMIT', use_selected_to_active=True) of strand tubes "
+            "onto the card mesh (imported GLB), Cycles CPU, one sample")
+    channels = 1
+
+    def __init__(self, base, case):
+        d = os.environ.get("MESHFORGE_BENCH_INPUTS")
+        if not d:
+            raise RuntimeError("MESHFORGE_BENCH_INPUTS is not set: run meshforge-bench --write-inputs DIR first")
+        path = os.path.join(d, case["name"] + ".glb")
+        if not os.path.exists(path):
+            raise RuntimeError("%s not found (meshforge-bench --write-inputs)" % path)
+        self.sha = sha256_file(path)
+        p = case["op_params"]
+        size = p.get("size", [1024, 512])
+        self.w, self.h = int(size[0]), int(size[1])
+        self.ss = max(1, int(p.get("supersample", 1)))
+        self.extrusion = float(p.get("extrusion", 0.02))
+        self.max_dist = float(p.get("max_ray_distance", 0.04))
+        # None: every card (each cell baked from all the cards sharing it);
+        # k: the input GLB holds only the k cards per cell our bake uses.
+        self.per_cell = p.get("blender_cards_per_cell")
+        sc = bpy.context.scene
+        sc.render.engine = "CYCLES"
+        sc.cycles.device = "CPU"
+        sc.cycles.samples = 1
+        sc.cycles.use_adaptive_sampling = False
+        sc.cycles.use_denoising = False
+        t = blender_argv_threads()
+        if t:
+            sc.render.threads_mode = "FIXED"
+            sc.render.threads = t
+        before = set(bpy.data.objects)
+        iprops = bpy.ops.import_scene.gltf.get_rna_type().properties.keys()
+        bpy.ops.import_scene.gltf(**{k: v for k, v in {"filepath": path}.items() if k in iprops})
+        cards = [o for o in bpy.data.objects if o not in before and o.type == "MESH"]
+        if len(cards) != 1:
+            raise RuntimeError("cards GLB import made %d mesh objects" % len(cards))
+        self.cards = cards[0]
+        me = self.cards.data
+        if not me.uv_layers:
+            raise RuntimeError("cards GLB has no UVs")
+        self.img = bpy.data.images.new("hair_bake", self.w * self.ss, self.h * self.ss, alpha=False,
+                                       float_buffer=True, is_data=True)
+        self.img.colorspace_settings.name = "Non-Color"
+        mat = bpy.data.materials.new("hair_bake")
+        mat.use_nodes = True
+        node = mat.node_tree.nodes.new("ShaderNodeTexImage")
+        node.image = self.img
+        mat.node_tree.nodes.active = node
+        me.materials.clear()
+        me.materials.append(mat)
+        ip = case["input"]["params"]
+        pts = max(2, int(ip["points"]))
+        pos = strands_ball(ip["strands"], ip["points"], ip["clumps"])
+        # strands_ball is glTF space (Y up); the glTF importer turns the
+        # cards into Blender space (Z up): (x, y, z) -> (x, -z, y). Put the
+        # strands in the same space.
+        pos = np.stack([pos[:, 0], -pos[:, 2], pos[:, 1]], axis=1).astype(np.float32)
+        cv = np.zeros(len(me.vertices) * 3, dtype=np.float64)
+        me.vertices.foreach_get("co", cv)
+        cv = cv.reshape(-1, 3)
+        mw = np.array(self.cards.matrix_world, dtype=np.float64)
+        cv = cv @ mw[:3, :3].T + mw[:3, 3]
+        self.card_bbox = [cv.min(axis=0).tolist(), cv.max(axis=0).tolist()]
+        self.strand_bbox = [pos.min(axis=0).tolist(), pos.max(axis=0).tolist()]
+        # Untimed axis check: the cards must sit on their strands. The median
+        # distance from a card vertex (up to 4,096 sampled evenly) to the
+        # nearest strand point must be under a quarter of the cage
+        # (extrusion) and under a quarter of the same distance with the
+        # Y-up/Z-up swap undone. (A box overlap test passed with the swap
+        # wrong, and a simulation of the old bug gave 0.0132, under the cage.)
+        from mathutils.kdtree import KDTree
+        kd = KDTree(len(pos))
+        for i, q in enumerate(pos.astype(np.float64)):
+            kd.insert(q, i)
+        kd.balance()
+        step = max(1, len(cv) // 4096)
+        samp = cv[::step]
+        d_now = float(np.median([kd.find(q)[2] for q in samp]))
+        swapped = np.stack([samp[:, 0], -samp[:, 2], samp[:, 1]], axis=1)
+        d_swap = float(np.median([kd.find(q)[2] for q in swapped]))
+        self.axis_check = {"median_card_to_strand": d_now, "median_with_swap_undone": d_swap, "cage": self.extrusion}
+        if not (d_now < 0.25 * self.extrusion and d_now < 0.25 * d_swap):
+            raise RuntimeError("axis check failed: median card-to-strand distance %.4g, needs < 0.25 x cage %.4g and < 0.25 x %.4g (swap undone)"
+                               % (d_now, self.extrusion, d_swap))
+        # Which strands become tubes: "all" (default), "members" (the kept
+        # cards' own strands: <case>.strands from --write-inputs, u32 LE) or
+        # "near" (strands with a segment within `blender_cull_reach`, default
+        # extrusion + max_ray_distance, of a card triangle's box: the only
+        # ones a bake ray can reach).
+        mode = p.get("blender_strands", "all")
+        n_all = len(pos) // pts
+        P = pos.reshape(n_all, pts, 3)
+        if mode == "members":
+            sp = os.path.join(d, case["name"] + ".strands")
+            keep = np.fromfile(sp, dtype="<u4").astype(np.int64)
+        elif mode == "near":
+            reach = float(p.get("blender_cull_reach", self.extrusion + self.max_dist))
+            keep = near_strands(P, me, mw, reach + float(p.get("radius_root", 0.00004)))
+        elif mode == "all":
+            keep = np.arange(n_all)
+        else:
+            raise RuntimeError("blender_strands: unknown mode %r" % mode)
+        if keep.size == 0:
+            raise RuntimeError("blender_strands %s keeps no strands" % mode)
+        self.strands_mode, self.strands_used = mode, int(keep.size)
+        pos = P[keep].reshape(-1, 3)
+        r0, r1 = float(p.get("radius_root", 0.00004)), float(p.get("radius_tip", 0.00001))
+        tv, ts, tc = strand_tubes(pos, pts, int(p.get("tube_sides", 6)), r0, r1)
+        tm = build_mesh("strand_tubes", tv, ts, tc)
+        em = bpy.data.materials.new("strand_emit")
+        em.use_nodes = True
+        nt = em.node_tree
+        out = next(x for x in nt.nodes if x.type == "OUTPUT_MATERIAL")
+        e = nt.nodes.new("ShaderNodeEmission")
+        e.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
+        e.inputs["Strength"].default_value = 1.0
+        nt.links.new(e.outputs["Emission"], out.inputs["Surface"])
+        tm.materials.append(em)
+        self.tubes = bpy.data.objects.new("strand_tubes", tm)
+        sc.collection.objects.link(self.tubes)
+        self.tube_faces = len(tm.polygons)
+        self.cold_ms = None
+
+    def prepare(self, i):
+        for o in bpy.context.scene.objects:
+            o.select_set(o is self.cards or o is self.tubes)
+        bpy.context.view_layer.objects.active = self.cards
+
+    def run(self):
+        t = time.perf_counter()
+        bpy.ops.object.bake(type="EMIT", target="IMAGE_TEXTURES", margin=0, use_clear=True,
+                            use_selected_to_active=True, cage_extrusion=self.extrusion,
+                            max_ray_distance=self.max_dist)
+        if self.cold_ms is None:
+            self.cold_ms = (time.perf_counter() - t) * 1000.0
+
+    def coverage(self):
+        s, w, h = self.ss, self.w, self.h
+        px = np.zeros(w * s * h * s * 4, dtype=np.float32)
+        self.img.pixels.foreach_get(px)
+        # Blender's row 0 is the bottom; flip to top-down rows (glTF v).
+        r = px.reshape(h * s, w * s, 4)[::-1, :, 0]
+        # Supersampled: the mean of each s x s block (untimed).
+        return r.reshape(h, s, w, s).mean(axis=(1, 3)).astype(np.float32)
+
+    def dump(self, path):
+        a = self.coverage()
+        with open(path[:-len(".mfbq")] + ".f32", "wb") as f:
+            f.write(np.array([self.w, self.h, 1], dtype="<u4").tobytes())
+            f.write(a.astype("<f4").tobytes())
+            f.write(np.zeros(self.w * self.h, dtype=np.uint8).tobytes())
+
+    def finish(self):
+        a = self.coverage()
+        # The output is a coverage map: counts are its texels (as faces) on
+        # both sides, not the card mesh (the careful rows bake onto a subset).
+        return {"verts": 0, "edges": 0, "faces": self.w * self.h}, {
+            "active_card_counts": mesh_counts(self.cards.data),
+            "cold_ms": self.cold_ms, "width": self.w, "height": self.h, "supersample": self.ss,
+            "baked_size": [self.w * self.ss, self.h * self.ss], "input_sha256": self.sha,
+            "tube_faces": self.tube_faces, "covered_texels": int((a > 0).sum()),
+            "mean_alpha": float(a.mean()),
+            "cards_per_cell": self.per_cell, "strands_mode": self.strands_mode,
+            "strands_used": self.strands_used, "card_bbox": self.card_bbox, "strand_bbox": self.strand_bbox, "axis_check": self.axis_check,
+        }
+
+
+# Grooming steps -> (node group, input sockets). Blender's Generate Hair
+# Curves has no length randomness, so groom inputs are equal-length strands.
+def groom_step(tree, src, st):
+    op = st["op"]
+    if op == "trim":
+        g = group_node(tree, "Trim Hair Curves")
+        group_input(g, "Replace Length").default_value = True
+        group_input(g, "Length").default_value = float(st["length"])
+    elif op == "smooth":
+        g = group_node(tree, "Smooth Hair Curves")
+        group_input(g, "Iterations").default_value = int(st.get("iterations", 10))
+        group_input(g, "Weight").default_value = float(st.get("weight", 0.5))
+        group_input(g, "Amount").default_value = 1.0
+        group_input(g, "Preserve Length").default_value = True
+    elif op == "straighten":
+        g = group_node(tree, "Straighten Hair Curves")
+        group_input(g, "Amount").default_value = float(st.get("amount", 1.0))
+        group_input(g, "Preserve Length").default_value = True
+    elif op == "clump":
+        g = group_node(tree, "Clump Hair Curves")
+        group_input(g, "Guide Distance").default_value = float(st.get("guide_distance", 0.1))
+        group_input(g, "Existing Guide Map").default_value = False
+        group_input(g, "Factor").default_value = float(st.get("factor", 1.0))
+        group_input(g, "Shape").default_value = 0.5
+        group_input(g, "Preserve Length").default_value = False
+    elif op == "frizz":
+        g = group_node(tree, "Frizz Hair Curves")
+        group_input(g, "Distance").default_value = float(st.get("distance", 0.01))
+        group_input(g, "Shape").default_value = 0.5
+        group_input(g, "Cumulative Offset").default_value = True
+        group_input(g, "Seed").default_value = 7
+    else:
+        raise ValueError("hair_groom: unknown step %r" % op)
+    tree.links.new(src, group_input(g, "Geometry"))
+    return g.outputs["Geometry"]
+
+
+class HairGroom(HairGenerate):
+    impl = "bundled hair node groups (Trim / Smooth / Straighten / Clump / Frizz) in sequence, evaluated + every point position read"
+
+    def __init__(self, base, case):
+        p = case["op_params"]
+        self.p = p
+        self.steps = p["steps"]
+        self.impl = "%s (Essentials hair node groups), evaluated + every point position read" % " + ".join(
+            {"trim": "Trim", "smooth": "Smooth", "straighten": "Straighten", "clump": "Clump",
+             "frizz": "Frizz"}[s["op"]] + " Hair Curves" for s in self.steps)
+        self.surface = new_object("surface", base)
+        self.area = sum(f.area for f in base.polygons)
+        inp = p["input"]
+        frz = float(inp.get("frizz", 0.0))
+
+        def build(tree):
+            g = group_node(tree, "Generate Hair Curves")
+            group_input(g, "Surface", "NodeSocketObject").default_value = self.surface
+            group_input(g, "Density").default_value = float(inp["count"]) / self.area
+            group_input(g, "Hair Length").default_value = float(inp.get("length", 0.1))
+            group_input(g, "Control Points").default_value = int(inp.get("points", 8))
+            group_input(g, "Viewport Amount").default_value = 1.0
+            group_input(g, "Seed").default_value = int(p.get("seed", 1))
+            out = g.outputs["Curves"]
+            if frz > 0:
+                out = groom_step(tree, out, {"op": "frizz", "distance": frz})
+            return out
+        self.input = hair_object_tree("groom_input", build)
+        apply_hair_modifier(self.input)
+
+    def prepare(self, i):
+        def build(tree):
+            info = tree.nodes.new("GeometryNodeObjectInfo")
+            info.inputs["Object"].default_value = self.input
+            out = info.outputs["Geometry"]
+            for st in self.steps:
+                out = groom_step(tree, out, st)
+            return out
+        self.obj = hair_object_tree("groomed", build)
+
+    def dump(self, path):
+        super().dump(path)
+        write_curvefile(path[:-len(".mfbq")] + ".input.mfhc", *static_positions(self.input))
+
+    def close(self):
+        remove_hair_object(self.input)
+        super().close()
+class BakeAO:
+    """bake_ao: Cycles AO bake (CPU, fixed samples, no adaptive sampling, no
+    denoising, fixed seed) of the input with planar UVs and smooth shading
+    into a float Non-Color image, margin EXTEND. The timed call is
+    bpy.ops.object.bake(type='AO'); the first call (Cycles kernel load,
+    scene sync) is also reported as extra.cold_ms."""
+    impl = "bpy.ops.object.bake(type='AO', target='IMAGE_TEXTURES', margin_type='EXTEND'), Cycles CPU"
+    channels = 1
+
+    def __init__(self, base, case):
+        p = case["op_params"]
+        self.case = case
+        self.size = int(p.get("size", 1024))
+        self.samples = int(p.get("samples", 64))
+        self.margin = int(p.get("margin", 16))
+        sc = bpy.context.scene
+        sc.render.engine = "CYCLES"
+        sc.cycles.device = "CPU"
+        sc.cycles.samples = self.samples
+        sc.cycles.use_adaptive_sampling = False
+        sc.cycles.use_denoising = False
+        sc.cycles.seed = int(p.get("seed", 0))
+        t = blender_argv_threads()
+        if t:
+            sc.render.threads_mode = "FIXED"
+            sc.render.threads = t
+        if sc.world is None:
+            sc.world = bpy.data.worlds.new("World")
+        sc.world.light_settings.distance = float(p.get("distance", 1.0))
+        sc.render.bake.margin = self.margin
+        sc.render.bake.margin_type = "EXTEND"
+        ip = case["input"]["params"]
+        me = base.copy()
+        uv = me.uv_layers.new(name="UVMap")
+        vi = np.zeros(len(me.loops), dtype=np.int32)
+        me.loops.foreach_get("vertex_index", vi)
+        if case["input"]["generator"] == "room":
+            # Tile per quad in a G x G grid, inset by pad (meshforge's uv1 has 1 - v).
+            nq = len(me.polygons)
+            g = int(np.ceil(np.sqrt(nq)))
+            pad = float(ip.get("pad", 0.1))
+            k = np.repeat(np.arange(nq), 4)
+            c = np.tile(np.arange(4), nq)
+            st = np.array([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])[c]
+            u = ((k % g) + pad + (1 - 2 * pad) * st[:, 0]) / g
+            v = ((k // g) + pad + (1 - 2 * pad) * st[:, 1]) / g
+            uvs = np.stack([u, 1.0 - v], axis=1)
+        elif case["input"]["generator"] == "torus_grid":
+            # Grid indices: (i/n, j/m) (meshforge's uv0 has 1 - v).
+            n, m = int(ip["n"]), int(ip["m"])
+            uvs = np.stack([(vi % (n + 1)) / n, (vi // (n + 1)) / m], axis=1)
+        else:
+            size_m = float(ip.get("size", 2.0))
+            co = np.zeros(len(me.vertices) * 3, dtype=np.float32)
+            me.vertices.foreach_get("co", co)
+            co = co.reshape(-1, 3)[vi]
+            # Blender's v is up: v = (y + s/2) / s (meshforge's uv0 has 1 - v).
+            uvs = np.stack([(co[:, 0] + size_m / 2) / size_m, (co[:, 1] + size_m / 2) / size_m], axis=1)
+        uv.data.foreach_set("uv", uvs.astype(np.float32).ravel())
+        me.polygons.foreach_set("use_smooth", np.ones(len(me.polygons), dtype=bool))
+        me.update()
+        self.img = bpy.data.images.new("bake", self.size, self.size, alpha=False, float_buffer=True, is_data=True)
+        self.img.colorspace_settings.name = "Non-Color"
+        mat = bpy.data.materials.new("bake")
+        mat.use_nodes = True
+        node = mat.node_tree.nodes.new("ShaderNodeTexImage")
+        node.image = self.img
+        node.select = True
+        mat.node_tree.nodes.active = node
+        self.setup_material(mat, case)
+        me.materials.append(mat)
+        self.extra_objects = self.make_extra_objects(case)
+        self.obj = new_object("bake", me)
+        self.cold_ms = None
+
+    def make_extra_objects(self, case):
+        return []
+
+    def setup_material(self, mat, case):
+        pass
+
+    def prepare(self, i):
+        for o in bpy.context.scene.objects:
+            o.select_set(o is self.obj or o in self.extra_objects)
+        bpy.context.view_layer.objects.active = self.obj
+
+    def bake(self):
+        bpy.ops.object.bake(type="AO", target="IMAGE_TEXTURES", margin=self.margin,
+                            margin_type="EXTEND", use_clear=True, use_selected_to_active=False)
+
+    def run(self):
+        t = time.perf_counter()
+        self.bake()
+        if self.cold_ms is None:
+            self.cold_ms = (time.perf_counter() - t) * 1000.0
+
+    def pixels(self):
+        px = np.zeros(self.size * self.size * 4, dtype=np.float32)
+        self.img.pixels.foreach_get(px)
+        # Blender's row 0 is the bottom; flip to meshforge's top-down rows.
+        px = px.reshape(self.size, self.size, 4)[::-1, :, :self.channels]
+        return px.copy()
+
+    def dump(self, path):
+        a = self.pixels()
+        with open(path[:-len(".mfbq")] + ".f32", "wb") as f:
+            f.write(np.array([self.size, self.size, self.channels], dtype="<u4").tobytes())
+            f.write(a.astype("<f4").tobytes())
+            f.write(np.zeros(self.size * self.size, dtype=np.uint8).tobytes())
+
+    def finish(self):
+        a = self.pixels()
+        return mesh_counts(self.obj.data), {
+            "cold_ms": self.cold_ms, "width": self.size, "height": self.size,
+            "samples": self.samples, "margin": self.margin, "mean_all": float(a.mean()),
+        }
+
+
+class BakeNormal(BakeAO):
+    """bake_normal: Cycles NORMAL bake, selected to active: the high terrain
+    (op_params.high, smooth shaded, built untimed) selected, the low input
+    active, cage_extrusion = extrusion, max_ray_distance = max_distance,
+    normal_space TANGENT or OBJECT (+X +Y +Z swizzle)."""
+    impl = ("bpy.ops.object.bake(type='NORMAL', use_selected_to_active=True, cage_extrusion, "
+            "max_ray_distance, margin_type='EXTEND'), Cycles CPU")
+    channels = 3
+
+    def make_extra_objects(self, case):
+        p = case["op_params"]
+        h = p["high"]
+        size_m = float(case["input"]["params"].get("size", 2.0))
+        pos, sizes, corners = gen_terrain(int(h["n"]), size_m, float(h.get("amp", 0.3)), float(h.get("detail", 0.0)))
+        me = build_mesh("high", pos, sizes, corners)
+        me.polygons.foreach_set("use_smooth", np.ones(len(me.polygons), dtype=bool))
+        me.update()
+        hi = bpy.data.objects.new("high", me)
+        bpy.context.scene.collection.objects.link(hi)
+        self.space = "OBJECT" if p.get("space") == "object" else "TANGENT"
+        self.extrusion = float(p.get("extrusion", 0.05))
+        self.max_distance = float(p.get("max_distance", 0.0))
+        return [hi]
+
+    def bake(self):
+        bpy.ops.object.bake(type="NORMAL", target="IMAGE_TEXTURES", margin=self.margin,
+                            margin_type="EXTEND", use_clear=True, use_selected_to_active=True,
+                            cage_extrusion=self.extrusion, max_ray_distance=self.max_distance,
+                            normal_space=self.space, normal_r="POS_X", normal_g="POS_Y", normal_b="POS_Z")
+
+
+class BakeEmitOf(BakeAO):
+    """Base for maps Blender bakes as EMIT of a shader value."""
+    impl = "bpy.ops.object.bake(type='EMIT') of a shader value, Cycles CPU"
+
+    def __init__(self, base, case):
+        super().__init__(base, case)
+        # One Cycles sample: Pointiness needs no sampling, and the AO node
+        # traces its own `samples` rays.
+        bpy.context.scene.cycles.samples = 1
+
+    def value_socket(self, nt, case):
+        raise NotImplementedError
+
+    def setup_material(self, mat, case):
+        nt = mat.node_tree
+        out = next(n for n in nt.nodes if n.type == "OUTPUT_MATERIAL")
+        em = nt.nodes.new("ShaderNodeEmission")
+        nt.links.new(self.value_socket(nt, case), em.inputs["Color"])
+        nt.links.new(em.outputs["Emission"], out.inputs["Surface"])
+
+    def bake(self):
+        bpy.ops.object.bake(type="EMIT", target="IMAGE_TEXTURES", margin=self.margin,
+                            margin_type="EXTEND", use_clear=True, use_selected_to_active=False)
+
+
+class BakePointiness(BakeEmitOf):
+    """bake_curvature: EMIT bake of the Geometry node's Pointiness (Blender's
+    per-vertex curvature approximation; there is no curvature bake type)."""
+    impl = "bpy.ops.object.bake(type='EMIT') of Geometry.Pointiness, Cycles CPU"
+
+    def value_socket(self, nt, case):
+        return nt.nodes.new("ShaderNodeNewGeometry").outputs["Pointiness"]
+
+
+class BakeAOInside(BakeEmitOf):
+    """bake_thickness: EMIT bake of an Ambient Occlusion node with Inside and
+    Only Local on (samples and distance from op_params), Blender's closest
+    built-in to a thickness map."""
+    impl = "bpy.ops.object.bake(type='EMIT') of AmbientOcclusion(inside, only_local), Cycles CPU"
+
+    def value_socket(self, nt, case):
+        p = case["op_params"]
+        ao = nt.nodes.new("ShaderNodeAmbientOcclusion")
+        ao.inside = True
+        ao.only_local = True
+        ao.samples = int(p.get("samples", 16))
+        ao.inputs["Distance"].default_value = float(p.get("distance", 1.0))
+        return ao.outputs["AO"]
+
+
+class BakeLightmap(BakeAO):
+    """bake_lightmap: Cycles DIFFUSE bake, Direct + Indirect, Color off
+    (irradiance / pi), of the room: Diffuse BSDF of albedo op_params.albedo,
+    flat shading, black world, no sample clamping, sun (angle 0) and point lights (radius 0)
+    from op_params.lights, diffuse bounces = max bounces = op_params.bounces
+    (other bounce types 0), samples per texel = op_params.samples."""
+    impl = "bpy.ops.object.bake(type='DIFFUSE', pass_filter={'DIRECT','INDIRECT'}), Cycles CPU"
+    channels = 3
+
+    def setup_material(self, mat, case):
+        p = case["op_params"]
+        nt = mat.node_tree
+        out = next(n for n in nt.nodes if n.type == "OUTPUT_MATERIAL")
+        for n in list(nt.nodes):
+            if n.type == "BSDF_PRINCIPLED":
+                nt.nodes.remove(n)
+        d = nt.nodes.new("ShaderNodeBsdfDiffuse")
+        a = float(p.get("albedo", 0.8))
+        d.inputs["Color"].default_value = (a, a, a, 1.0)
+        d.inputs["Roughness"].default_value = 0.0
+        nt.links.new(d.outputs["BSDF"], out.inputs["Surface"])
+
+    def make_extra_objects(self, case):
+        import mathutils
+        p = case["op_params"]
+        sc = bpy.context.scene
+        b = int(p.get("bounces", 3))
+        sc.cycles.max_bounces = b
+        sc.cycles.diffuse_bounces = b
+        sc.cycles.glossy_bounces = 0
+        sc.cycles.transmission_bounces = 0
+        sc.cycles.volume_bounces = 0
+        sc.cycles.transparent_max_bounces = 0
+        sc.cycles.caustics_reflective = False
+        sc.cycles.caustics_refractive = False
+        # Cycles clamps indirect samples at 10 by default (a biased firefly
+        # filter); meshforge does not clamp, so compare unclamped.
+        sc.cycles.sample_clamp_direct = 0.0
+        sc.cycles.sample_clamp_indirect = 0.0
+        w = sc.world
+        w.use_nodes = True
+        bg = next((n for n in w.node_tree.nodes if n.type == "BACKGROUND"), None)
+        if bg is not None:
+            bg.inputs["Strength"].default_value = 0.0
+        objs = []
+        for i, l in enumerate(p.get("lights", [])):
+            if l["type"] == "sun":
+                ld = bpy.data.lights.new("sun%d" % i, "SUN")
+                ld.energy = float(l.get("strength", 1.0))
+                ld.angle = 0.0
+                ob = bpy.data.objects.new("sun%d" % i, ld)
+                d = mathutils.Vector(l["direction"]).normalized()
+                ob.rotation_euler = d.to_track_quat("-Z", "Y").to_euler()
+            else:
+                ld = bpy.data.lights.new("point%d" % i, "POINT")
+                ld.energy = float(l.get("power", 100.0))
+                ld.shadow_soft_size = 0.0
+                ob = bpy.data.objects.new("point%d" % i, ld)
+                ob.location = l["position"]
+            sc.collection.objects.link(ob)
+            objs.append(ob)
+        return []
+
+    def bake(self):
+        bpy.ops.object.bake(type="DIFFUSE", pass_filter={"DIRECT", "INDIRECT"}, target="IMAGE_TEXTURES",
+                            margin=self.margin, margin_type="EXTEND", use_clear=True,
+                            use_selected_to_active=False)
+
+
 OPS = {
     "extrude_faces": {"default": ExtrudeFacesEditMode, "bmesh": ExtrudeFaces},
     "subdivide_cc": {"default": SubdivideCC},
@@ -1482,6 +2795,13 @@ OPS = {
     "gltf_export": {"default": GltfExport},
     "uv_unwrap_pack": {"default": UvSmartProject, "angle_based": UvAngleBased},
     "uv_project_pack": {"default": UvSmartProject},
+    "uv_seams_unwrap": {"default": UvSeamsUnwrap},
+    "uv_pin_reunwrap": {"default": UvSeamsUnwrap},
+    "uv_relax": {"default": UvMinimizeStretch},
+    "uv_lightmap_pack": {"default": UvLightmapPack},
+    "uv_align_rotation": {"default": UvAlignRotation},
+    "uv_texel_equalise": {"default": UvAverageIslandsScale},
+    "uv_udim_pack": {"default": UvPackUdim},
     "boolean": {"default": BooleanModifier, "exact": BooleanModifier, "fast": BooleanFast,
                 "manifold": BooleanManifold},
     "decimate": {"default": Decimate},
@@ -1493,7 +2813,18 @@ OPS = {
     "array": {"default": ArrayMod},
     "stl_export": {"default": StlExport},
     "stl_import": {"default": StlImport},
+    "hair_generate": {"default": HairGenerate},
+    "hair_interpolate": {"default": HairInterpolate},
+    "hair_groom": {"default": HairGroom},
+    "hair_cards": {"default": HairRibbons},
+    "hair_cards_bake": {"default": HairCardsBake},
+    "hair_fur": {"default": HairGenerate},
     "gltf_roundtrip": {"default": GltfRoundtrip},
+    "bake_ao": {"default": BakeAO},
+    "bake_normal": {"default": BakeNormal},
+    "bake_curvature": {"default": BakePointiness},
+    "bake_thickness": {"default": BakeAOInside},
+    "bake_lightmap": {"default": BakeLightmap},
 }
 
 # Procedural texture rows (bench-blender/tex_bake.py).
@@ -1814,7 +3145,10 @@ def main():
 
     with open(args.cases) as f:
         spec = json.load(f)
-    active = [c for c in spec["cases"] if c.get("status", "active") != "planned"]
+    # "reference" cases (converged references, hours of Cycles) run only when named with --case.
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from cases_select import full_run_cases
+    active = full_run_cases(spec)
 
     if args.list:
         for c in active:
@@ -1870,7 +3204,9 @@ def main():
             print("MEM " + json.dumps(m))
             continue
         try:
-            res = run_case(case, threads, repeat, warmup, args.impl, args.mesh_out)
+            # Optional per-case caps (expensive rows such as converged bake references).
+            res = run_case(case, threads, min(repeat, case.get("max_repeat", repeat)),
+                           min(warmup, case.get("max_warmup", warmup)), args.impl, args.mesh_out)
         except Exception as e:
             import traceback
             traceback.print_exc()

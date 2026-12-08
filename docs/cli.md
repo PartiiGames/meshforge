@@ -14,7 +14,7 @@ single-threaded, without the experimental subcommands).
 ## Quickstart
 
 ```sh
-meshforge ops --text                             # every op name; then: meshforge ops OP [OP...] [--sig]
+meshforge ops --text                             # every op name; then: meshforge ops OP [OP...] (short; --long: in full)
 meshforge apply -e '{"op":"create_primitive","kind":"cube","name":"crate"}' -o crate.glb
 meshforge preview crate.glb -o crate.png         # look at it
 meshforge info crate.glb                         # counts, bbox, skins, attributes (JSON; --text for humans)
@@ -130,8 +130,9 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|
   such as `query`, a `select` count), with its `index`, and `"applied"`
   counting the commands that ran; a single command keeps its one short
   line (`result`); then a final `"objects"` summary of every object
-  changed (`tris`, `shells`, `boundary_loops`, `bbox`; unchanged objects
-  are left out), floats rounded (5 significant digits, 7 in a `query`,
+  changed (`tris`, `shells`, `bbox`, and `boundary_loops` only when an
+  object is open; unchanged objects are left out; an empty `results` list
+  is left out too), floats rounded (5 significant digits, 7 in a `query`,
   boxes outwards), see "Brief replies" in `docs/command-api.md`. Payloads stay: `query` (lists capped
   at 32 entries, with a marker), `export_glb`'s `glb_path`, `undo`'s
   `reverted`. A brief reply leaves out the undo depth and the `--session`
@@ -165,7 +166,7 @@ meshforge apply --in part.stl -o part.glb         # STL in (welded), glTF out
 Reply (abridged):
 
 ```json
-{"ok":true,"results":[],"applied":2,"objects":[{"name":"crate","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}],"glb_path":"out/crate.glb","glb_bytes":1716,"triangles":12,"vertices":24,"bbox":{"min":[-0.5,-0.5,-0.5],"max":[0.5,0.5,0.5],"center":[0,0,0],"size":[1,1,1]}}
+{"ok":true,"applied":2,"objects":[{"name":"crate","tris":12,"shells":1,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}],"glb_path":"out/crate.glb","glb_bytes":1716,"triangles":12,"vertices":24,"bbox":{"min":[-0.5,-0.5,-0.5],"max":[0.5,0.5,0.5],"center":[0,0,0],"size":[1,1,1]}}
 ```
 
 ### Session files (`.mfs`)
@@ -207,6 +208,12 @@ meshforge preview <file.mfs|file.glb|file.obj> -o OUT.png [--views front,side,to
                   [--style debug|beauty] [--per-object] [--object NAME]... [--no-labels]
                   [--commands JSON] [--pose JSON] [--skeleton] [--weights JOINT]
 ```
+
+**Hair.** Hair objects (`hair_generate`, `hair_interpolate`) are drawn as
+strands with the CPU strand renderer (fibre shading from each strand's
+melanin or colour and width, shadows), in the tile's framing, hidden
+behind the meshes and shadowed by them, in both styles. A session with
+only hair objects renders too.
 
 **Two styles.** `--style debug` (the default) is for checking a model, and
 is what agents should look at while building: back faces hatched, a depth
@@ -336,8 +343,9 @@ examples come from `docs/command-api.md`.
 
 ```sh
 meshforge ops               # index: every op name, grouped (about 0.9 KB; JSON {"ops":{group:[names]},"aliases":{...},"usage":...})
-meshforge ops extrude       # one op in full (JSON; "select" adds the selector schema, modifier ops the modifier types)
+meshforge ops revolve       # one op, short (about 0.7 KB): summary, fields with types and defaults, an example
 meshforge ops transform boolean revolve   # several ops: signatures, one line of fields, types and defaults per op, then an example
+meshforge ops extrude --long              # one op in full (JSON; "select" adds the selector schema, modifier ops the modifier types)
 meshforge ops transform boolean --long    # several ops in full: {"commands":[...]}, in the order asked
 meshforge ops extrude --sig               # one op as a signature
 meshforge ops --sig         # every op as a signature (about 11 KB)
@@ -351,11 +359,16 @@ meshforge ops --format gbnf                 # GBNF grammar (llama.cpp) for const
 A signature reads `op: field: type, field?: type = default, ...`: `?`
 marks an optional field, an enum lists its values in place of the type
 (`mode: union|difference|intersection`), and `select` / bevel-style ops add
-one line with the selector's keys. For an agent: the index once (or the
-common ops in SKILL.md), then `meshforge ops A B` for the ops it needs in
-one call (signatures; `--long` for full entries);
-`meshforge ops OP` when a field's meaning or range matters. Op aliases
-(`lathe`, `tube`) resolve to their op.
+one line with the selector's keys. One op named gets the short form: its
+summary, signature, the defaults that depend on another field
+(create_primitive's `radius` and `segments` per `kind`) and an example,
+`{"signatures":[{"op","summary","sig","defaults"?,"example"}],"more":...}`,
+a few hundred bytes (`ops revolve`: about 0.75 KB, was 5.5 KB in full).
+For an agent: the index once (or the common ops in SKILL.md), then
+`meshforge ops A B` for the ops it needs in one call (signatures) or
+`meshforge ops OP` for one; `--long` when a field's exact meaning, range
+or the errors matter. Op aliases (`lathe`,
+`tube`) resolve to their op.
 
 `--format json-schema` and `--format gbnf` are generated
 (`meshforge::command::schema_export`) from the same tables as `--all`'s
@@ -560,6 +573,12 @@ default; `cargo install meshforge-cli --no-default-features` leaves them out).
 `meshforge <command> --help` still documents each; see
 [face-corner-target.md](face-corner-target.md) and
 [hair-coverage.md](hair-coverage.md).
+
+`hair-look` (the CPU strand renderer on five seeded test grooms, with an
+export for Blender) and `hair-ops` (grooming steps on `MFH1`/`MFHC` curve
+files) drive the hair score in `bench-hair-look/`, which compares meshforge
+hair against Blender Cycles and Blender's hair node groups (method in
+`bench-blender/README.md`, "Hair score"). Same status: hidden, experimental.
 
 ## Notes
 

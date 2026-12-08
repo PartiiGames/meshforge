@@ -363,6 +363,225 @@
       "expect": { "verts": 130562, "edges": 391680, "faces": 261120 }
     },
     {
+      "name": "uv_seams_conformal",
+      "status": "active",
+      "phase": "parity-uv",
+      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json" } },
+      "op": "uv_seams_unwrap",
+      "op_params": { "method": "conformal", "margin": 0.001 },
+      "quality": { "gate": "no worse than Blender's Unwrap (Conformal) at the same artist seams: L2 and max stretch, flips, overlap, pack efficiency" },
+      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
+    },
+    {
+      "name": "uv_seams_min_stretch",
+      "status": "active",
+      "phase": "parity-uv",
+      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json" } },
+      "op": "uv_seams_unwrap",
+      "op_params": { "method": "minimum_stretch", "iterations": 10, "margin": 0.001 },
+      "quality": { "gate": "no worse than Blender's Unwrap (Minimum Stretch) at the same artist seams: L2 and max stretch, flips, overlap, pack efficiency" },
+      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
+    },
+    {
+      "name": "uv_pin_reunwrap",
+      "status": "active",
+      "phase": "parity-uv",
+      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json", "pins": "seam_vertices" } },
+      "op": "uv_pin_reunwrap",
+      "op_params": { "method": "conformal", "margin": 0.001 },
+      "quality": { "gate": "pinned UVs (every seam and boundary vertex) held at least as exactly as Blender's Unwrap holds them; stretch, flips, overlap no worse" },
+      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
+    },
+    {
+      "name": "uv_relax",
+      "status": "active",
+      "phase": "parity-uv",
+      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json" } },
+      "op": "uv_relax",
+      "op_params": { "iterations": 20 },
+      "quality": { "gate": "after relaxing the artist UVs: L2 and max stretch and overlap no worse than Blender's Minimize Stretch (20 iterations); no flipped triangles added to the input's (mirrored artist pieces stay mirrored)" },
+      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
+    },
+    {
+      "name": "uv_texel_equalise",
+      "status": "active",
+      "phase": "parity-uv",
+      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json" } },
+      "op": "uv_texel_equalise",
+      "op_params": {},
+      "quality": { "gate": "texel-density spread (area-weighted CV of the islands' sqrt(UV area / 3D area)) no worse than Blender's Average Islands Scale; stretch no worse, no flips added to the artist UVs" },
+      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
+    },
+    {
+      "name": "uv_udim_pack",
+      "status": "active",
+      "board": "reference",
+      "phase": "parity-uv",
+      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json", "udim_tiles": 4 } },
+      "op": "uv_udim_pack",
+      "op_params": { "margin": 0.005 },
+      "quality": { "gate": "exactly the input's 4 tiles, no face spans two tiles; stretch and flips no worse than the input (one scale across tiles keeps relative island sizes); mean per-tile efficiency, flips and overlap reported next to Blender's Pack Islands (closest UDIM), which headless packs into one tile (reference row, not in the speed claim)" },
+      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
+    },
+    {
+      "name": "uv_lightmap_pack_faces",
+      "status": "active",
+      "phase": "parity-uv",
+      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json" } },
+      "op": "uv_lightmap_pack",
+      "op_params": { "islands": "faces", "resolution": 1024, "padding": 2, "blender_margin_div": 0.1, "blender_box_div": 12 },
+      "quality": { "gate": "like for like with Blender's per-face Lightmap Pack: no overlap; pack efficiency, smallest chart gap (texels at 1024²), stretch and flips no worse" },
+      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
+    },
+    {
+      "name": "uv_lightmap_pack",
+      "status": "active",
+      "phase": "parity-uv",
+      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json" } },
+      "op": "uv_lightmap_pack",
+      "op_params": { "islands": "auto", "resolution": 1024, "padding": 2, "blender_margin_div": 0.1, "blender_box_div": 12 },
+      "quality": { "gate": "no overlap; pack efficiency, smallest chart gap (texels at 1024²), stretch and flips no worse than Blender's Lightmap Pack (all faces)" },
+      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
+    },
+    {
+      "name": "uv_align_rotation",
+      "status": "active",
+      "phase": "parity-uv",
+      "input": { "generator": "param_set", "params": { "manifest": "bench-blender/param_subset.json" } },
+      "op": "uv_align_rotation",
+      "op_params": {},
+      "quality": { "gate": "islands at least as axis-aligned as Blender's Align Rotation (length-weighted |sin 2θ| of UV edges); stretch and flips unchanged from the artist UVs" },
+      "expect": { "verts": 27998, "edges": 83900, "faces": 55863 }
+    },
+    {
+      "name": "fur_generate_100k",
+      "status": "active",
+      "phase": "parity-hair",
+      "input": { "generator": "uv_sphere", "params": { "segments": 128, "rings": 64, "radius": 1.0 } },
+      "op": "hair_generate",
+      "op_params": { "count": 100000, "length": 0.1, "length_random": 0.0, "points": 8, "seed": 1 },
+      "count_tolerance": { "verts": 0.02, "edges": 0.02, "faces": 0.02 },
+      "quality": { "note": "Blender: Generate Hair Curves node group (bundled Essentials asset), Random distribution, Density = count / surface area, Viewport Amount 1; its count is random around the target" }
+    },
+    {
+      "name": "fur_generate_painted_100k",
+      "status": "active",
+      "phase": "parity-hair",
+      "input": { "generator": "uv_sphere", "params": { "segments": 128, "rings": 64, "radius": 1.0 } },
+      "op": "hair_generate",
+      "op_params": { "count": 100000, "length": 0.1, "length_random": 0.0, "points": 8, "seed": 1, "density_map": "half_y" },
+      "count_tolerance": { "verts": 0.02, "edges": 0.02, "faces": 0.02 },
+      "quality": { "note": "painted density map: weight 0.5 + 0.5 y per vertex (about 50,000 strands, 75% on the upper half); Blender: a vertex group on the surface read by a Named Attribute node into Generate Hair Curves' Density Mask (Density = 100,000 / area); ours: hair_generate's vertex_group path (density over the weighted area)" }
+    },
+    {
+      "name": "fur_generate_texture_100k",
+      "status": "active",
+      "phase": "parity-hair",
+      "input": { "generator": "uv_sphere", "params": { "segments": 128, "rings": 64, "radius": 1.0 } },
+      "op": "hair_generate",
+      "op_params": { "count": 100000, "length": 0.1, "length_random": 0.0, "points": 8, "seed": 1, "density_texture": "u_wave" },
+      "count_tolerance": { "verts": 0.02, "edges": 0.02, "faces": 0.02 },
+      "quality": { "note": "texture density map: an 8 x 1 grey image (0, .25, .5, 1, 1, .5, .25, 0), bilinear, repeating, through a UV layer u = atan2(z, x) / 2 pi + 0.5 per corner (about 43,750 strands); Blender: Image Texture (Non-Color float image) on the UVMap attribute into Generate Hair Curves' Density Mask (Density = 100,000 / area); ours: density_texture (RootTexture built and sampled inside the timed region, each root kept with probability = value); fidelity: mean map value at the roots vs integral of map^2 / map, leaving out roots within 1.5 segments of the UV seam (corner UVs jump from 1 to 0 there)" }
+    },
+    {
+      "name": "hair_interpolate_1m",
+      "status": "active",
+      "phase": "parity-hair",
+      "input": { "generator": "uv_sphere", "params": { "segments": 128, "rings": 64, "radius": 1.0 } },
+      "op": "hair_interpolate",
+      "op_params": { "guides_count": 2000, "count": 1000000, "length": 0.1, "points": 8, "guides": 4, "follow_normal": false, "part_by_islands": true, "seed": 1 },
+      "count_tolerance": { "verts": 0.02, "edges": 0.02, "faces": 0.02 },
+      "quality": { "note": "guides (untimed input): each side's own 2000 generated strands; Blender: Interpolate Hair Curves node group, Density = count / area, Interpolation Guides 4, Follow Surface Normal off on both sides (with it on, Blender 5.0.1's children on this sphere point into the surface: tips at radius 0.9, measured), Part by Mesh Islands on, Viewport Amount 1" }
+    },
+    {
+      "name": "hair_trim_200k",
+      "status": "active",
+      "phase": "parity-hair",
+      "input": { "generator": "uv_sphere", "params": { "segments": 128, "rings": 64, "radius": 1.0 } },
+      "op": "hair_groom",
+      "op_params": { "input": { "count": 200000, "length": 0.1, "points": 16 }, "steps": [{ "op": "trim", "length": 0.06 }], "seed": 1 },
+      "count_tolerance": { "verts": 0.02, "edges": 0.02, "faces": 0.02 },
+      "quality": { "note": "input (untimed): each side's own 200k generated strands, 16 points, length 0.1; Blender: Trim Hair Curves, Replace Length on, Length 0.06" }
+    },
+    {
+      "name": "hair_smooth_straighten_200k",
+      "status": "active",
+      "phase": "parity-hair",
+      "input": { "generator": "uv_sphere", "params": { "segments": 128, "rings": 64, "radius": 1.0 } },
+      "op": "hair_groom",
+      "op_params": { "input": { "count": 200000, "length": 0.1, "points": 16, "frizz": 0.01 }, "steps": [{ "op": "smooth", "iterations": 10, "weight": 0.5 }, { "op": "straighten", "amount": 0.5 }], "seed": 1 },
+      "count_tolerance": { "verts": 0.02, "edges": 0.02, "faces": 0.02 },
+      "quality": { "note": "input (untimed): 200k generated strands, 16 points, frizzed 0.01 (each side its own frizz); Blender: Smooth Hair Curves (Iterations 10, Weight 0.5, Amount 1, Preserve Length) then Straighten Hair Curves (Amount 0.5, Preserve Length)" }
+    },
+    {
+      "name": "hair_clump_frizz_200k",
+      "status": "active",
+      "phase": "parity-hair",
+      "input": { "generator": "uv_sphere", "params": { "segments": 128, "rings": 64, "radius": 1.0 } },
+      "op": "hair_groom",
+      "op_params": { "input": { "count": 200000, "length": 0.1, "points": 16 }, "steps": [{ "op": "clump", "guide_distance": 0.1, "factor": 1.0 }, { "op": "frizz", "distance": 0.01 }], "seed": 1 },
+      "count_tolerance": { "verts": 0.02, "edges": 0.02, "faces": 0.02 },
+      "quality": { "note": "input (untimed): 200k generated strands, 16 points; Blender: Clump Hair Curves (Guide Distance 0.1, Existing Guide Map off, Factor 1, Shape 0.5) then Frizz Hair Curves (Distance 0.01, Shape 0.5, Cumulative); profiles differ by design: clump strength is reported, judged on renders" }
+    },
+    {
+      "name": "hair_cards_50k",
+      "status": "active",
+      "board": "no_blender_equivalent",
+      "phase": "parity",
+      "input": { "generator": "strands_ball", "params": { "strands": 50000, "points": 16, "clumps": 800 } },
+      "op": "hair_cards",
+      "op_params": { "ribbon_width": 0.00008, "silhouette_res": 512 },
+      "quality": { "metric": "cards: triangles per level and silhouette IoU/coverage of each level vs the strands (4 orthographic views, 512 px); Blender: one ribbon per strand (different output type, README Hair)" }
+    },
+    {
+      "name": "hair_cards_bake_50k",
+      "status": "active",
+      "board": "reference",
+      "phase": "parity",
+      "input": { "generator": "strands_ball", "params": { "strands": 50000, "points": 16, "clumps": 800 } },
+      "op": "hair_cards_bake",
+      "op_params": { "size": [1024, 512], "extrusion": 0.02, "max_ray_distance": 0.04, "tube_sides": 6,
+                     "radius_root": 0.00004, "radius_tip": 0.00001, "silhouette_res": 512 },
+      "max_repeat": 3,
+      "quality": { "metric": "the finest card level (input GLB from --write-inputs, both sides) textured with each side's coverage map: silhouette IoU/coverage vs the strands at alpha cutoffs 1/255 and 0.5; ours no worse than Blender's - 0.005 (README Hair)", "note": "reference row, no speed claim: Blender at 1x, one ray per texel centre (no anti-aliasing), every card that shares an atlas cell baked into it in turn (each overwriting the last), not a careful-user setup" }
+    },
+    {
+      "name": "hair_cards_bake_50k_ss4",
+      "status": "active",
+      "board": "reference",
+      "phase": "parity",
+      "input": { "generator": "strands_ball", "params": { "strands": 50000, "points": 16, "clumps": 800 } },
+      "op": "hair_cards_bake",
+      "op_params": { "size": [1024, 512], "supersample": 4, "extrusion": 0.02, "max_ray_distance": 0.04, "tube_sides": 6,
+                     "radius_root": 0.00004, "radius_tip": 0.00001, "silhouette_res": 512 },
+      "max_repeat": 3,
+      "quality": { "metric": "as hair_cards_bake_50k, with Blender baking 4096 x 2048 (16 rays per output texel) box-averaged untimed to 1024 x 512: fractional coverage like ours (README Hair)", "note": "reference row, no speed claim: every card that shares an atlas cell (about 125 per cell) is baked into it in turn, each overwriting the last: not a careful-user setup. Blender's highest silhouette IoU of the bake rows (README Hair-card bake)" }
+    },
+    {
+      "name": "hair_cards_bake_50k_careful",
+      "status": "active",
+      "board": "coverage_caveat",
+      "phase": "parity",
+      "input": { "generator": "strands_ball", "params": { "strands": 50000, "points": 16, "clumps": 800 } },
+      "op": "hair_cards_bake",
+      "op_params": { "size": [1024, 512], "supersample": 4, "blender_cards_per_cell": 6, "blender_strands": "all", "extrusion": 0.02, "max_ray_distance": 0.04, "tube_sides": 6,
+                     "radius_root": 0.00004, "radius_tip": 0.00001, "silhouette_res": 512 },
+      "max_repeat": 3,
+      "quality": { "metric": "as hair_cards_bake_50k; Blender's active object is the cards our bake uses, up to 6 per atlas cell (most strands first; input GLB from --write-inputs), joined; every strand as a tube selected (culling to the strands a ray can reach keeps all 50,000 for these cards); baked at 4096 x 2048 and box-averaged untimed to 1024 x 512 (README Hair-card bake)", "note": "careful-user row, carries the speed claim, shown separately and out of the board means (coverage accuracy worse than Blender's). Quality: against this row's own Blender output, silhouette IoU only (no worse on this input; opaque cards score about the same, see the controls); coverage accuracy (opacity MAE) reported, not judged, beside opaque and flat-grey controls. Blender's members-only setup (only the cards' own strands as tubes) is faster and more accurate on coverage but a different output: README Hair-card bake" }
+    },
+    {
+      "name": "hair_fur_ball",
+      "status": "active",
+      "board": "no_blender_equivalent",
+      "phase": "parity",
+      "input": { "generator": "uv_sphere", "params": { "segments": 64, "rings": 32, "radius": 0.1 } },
+      "op": "hair_fur",
+      "op_params": { "count": 20000, "length": 0.02, "length_random": 0.0, "points": 4, "seed": 1,
+                     "layers": 16, "gravity": 0.0, "uv_scale": 8.0, "texture_size": 256, "texture_density": 0.5,
+                     "strand_radius": 0.0001, "silhouette_res": 512 },
+      "quality": { "metric": "quality only: our shells + fins (alpha-tested, hair_fur's geometry and textures) vs the strands Blender's Generate Hair Curves grows with the same count and length: silhouette IoU/coverage, 4 ortho views (README Hair); Blender's timing is strand generation, a different output" }
+    },
+    {
       "name": "pbr_gltf_roundtrip",
       "status": "active",
       "phase": "parity-tex",
@@ -370,6 +589,193 @@
       "op": "gltf_roundtrip",
       "op_params": { "format": "glb", "materials": "all", "images": "embedded" },
       "quality": { "note": "textured GLB (2 materials, all 5 PBR maps, KHR_texture_transform, alpha mask, vertex colours, five 1024x1024 PNGs) written by meshforge-bench --write-inputs; both sides import it and export a GLB" }
+    },
+    {
+      "name": "bake_ao_terrain_1k",
+      "status": "active",
+      "phase": "parity",
+      "input": { "generator": "terrain", "params": { "n": 256, "size": 2.0, "amp": 0.3 } },
+      "op": "bake_ao",
+      "op_params": { "size": 1024, "samples": 64, "distance": 0.5, "margin": 16, "seed": 0 },
+      "max_repeat": 3,
+      "quality": { "reference_case": "bake_ao_terrain_1k_ref", "tol_psnr_db": 0.0 },
+      "expect": { "verts": 66049, "edges": 131584, "faces": 65536 }
+    },
+    {
+      "name": "bake_ao_terrain_1k_denoised",
+      "status": "active",
+      "phase": "parity",
+      "board": "denoised_matched_psnr",
+      "input": { "generator": "terrain", "params": { "n": 256, "size": 2.0, "amp": 0.3 } },
+      "op": "bake_ao",
+      "op_params": { "size": 1024, "samples": 64, "distance": 0.5, "margin": 16, "seed": 0 },
+      "meshforge_params": { "samples": 8, "denoise": 3 },
+      "max_repeat": 3,
+      "quality": { "reference_case": "bake_ao_terrain_1k_ref", "tol_psnr_db": 0.0 },
+      "expect": { "verts": 66049, "edges": 131584, "faces": 65536 }
+    },
+    {
+      "name": "bake_ao_terrain_2k",
+      "status": "active",
+      "phase": "parity",
+      "input": { "generator": "terrain", "params": { "n": 512, "size": 2.0, "amp": 0.3 } },
+      "op": "bake_ao",
+      "op_params": { "size": 2048, "samples": 64, "distance": 0.5, "margin": 16, "seed": 0 },
+      "max_repeat": 3,
+      "expect": { "verts": 263169, "edges": 525312, "faces": 262144 }
+    },
+    {
+      "name": "bake_normal_terrain_1k",
+      "status": "active",
+      "phase": "parity",
+      "input": { "generator": "terrain", "params": { "n": 64, "size": 2.0, "amp": 0.3 } },
+      "op": "bake_normal",
+      "op_params": { "size": 1024, "space": "tangent", "extrusion": 0.05, "max_distance": 0.1, "samples": 1, "margin": 16,
+                     "high": { "n": 1024, "amp": 0.3, "detail": 0.02 } },
+      "max_repeat": 3,
+      "quality": { "tol_mean_deg": 1.0, "tol_p95_deg": 3.0 },
+      "expect": { "verts": 4225, "edges": 8320, "faces": 4096 }
+    },
+    {
+      "name": "bake_normal_terrain_1k_object",
+      "status": "active",
+      "phase": "parity",
+      "input": { "generator": "terrain", "params": { "n": 64, "size": 2.0, "amp": 0.3 } },
+      "op": "bake_normal",
+      "op_params": { "size": 1024, "space": "object", "extrusion": 0.05, "max_distance": 0.1, "samples": 1, "margin": 16,
+                     "high": { "n": 1024, "amp": 0.3, "detail": 0.02 } },
+      "max_repeat": 3,
+      "quality": { "tol_mean_deg": 1.0, "tol_p95_deg": 3.0, "analytic_terrain": true },
+      "expect": { "verts": 4225, "edges": 8320, "faces": 4096 }
+    },
+    {
+      "name": "bake_curvature_torus_1k",
+      "status": "active",
+      "phase": "parity",
+      "input": { "generator": "torus_grid", "params": { "n": 512, "m": 128, "major_radius": 1.0, "minor_radius": 0.3 } },
+      "op": "bake_curvature",
+      "op_params": { "size": 1024, "scale": 0.25, "margin": 16 },
+      "max_repeat": 3,
+      "quality": { "analytic_torus_curvature": true },
+      "expect": { "verts": 66177, "edges": 131712, "faces": 65536 }
+    },
+    {
+      "name": "bake_thickness_torus_1k",
+      "status": "active",
+      "board": "no_blender_equivalent",
+      "phase": "parity",
+      "input": { "generator": "torus_grid", "params": { "n": 512, "m": 128, "major_radius": 1.0, "minor_radius": 0.3 } },
+      "op": "bake_thickness",
+      "op_params": { "size": 1024, "samples": 16, "distance": 0.6, "margin": 16, "seed": 0 },
+      "max_repeat": 3,
+      "quality": { "note": "Blender has no thickness bake; its closest is an AO node with Inside + Only Local baked as EMIT, a different measure (fraction of inward rays blocked within distance, not mean distance): correlation reported, not judged" },
+      "expect": { "verts": 66177, "edges": 131712, "faces": 65536 }
+    },
+    {
+      "name": "bake_lightmap_room_1k",
+      "status": "active",
+      "phase": "parity",
+      "input": {
+        "generator": "room",
+        "params": {
+          "n": 16,
+          "pad": 0.1
+        }
+      },
+      "op": "bake_lightmap",
+      "op_params": {
+        "size": 1024,
+        "samples": 64,
+        "bounces": 3,
+        "margin": 4,
+        "seed": 0,
+        "albedo": 0.8,
+        "lights": [
+          {
+            "type": "sun",
+            "direction": [
+              0.2,
+              0.7,
+              -0.6
+            ],
+            "strength": 3.0
+          },
+          {
+            "type": "point",
+            "position": [
+              -0.5,
+              0.3,
+              2.5
+            ],
+            "power": 300.0
+          }
+        ]
+      },
+      "max_repeat": 3,
+      "quality": {
+        "reference_case": "bake_lightmap_room_1k_ref16k",
+        "tol_psnr_db": 0.0,
+        "note": "channel 0 of the RGB lightmap (grey scene, white lights); PSNR with peak 1 on irradiance / pi"
+      },
+      "expect": {
+        "verts": 1570,
+        "edges": 2920,
+        "faces": 1360
+      }
+    },
+    {
+      "name": "bake_lightmap_room_1k_denoised",
+      "status": "active",
+      "board": "denoised_matched_psnr",
+      "phase": "parity",
+      "input": {
+        "generator": "room",
+        "params": {
+          "n": 16,
+          "pad": 0.1
+        }
+      },
+      "op": "bake_lightmap",
+      "op_params": {
+        "size": 1024,
+        "samples": 64,
+        "bounces": 3,
+        "margin": 4,
+        "seed": 0,
+        "albedo": 0.8,
+        "lights": [
+          {
+            "type": "sun",
+            "direction": [
+              0.2,
+              0.7,
+              -0.6
+            ],
+            "strength": 3.0
+          },
+          {
+            "type": "point",
+            "position": [
+              -0.5,
+              0.3,
+              2.5
+            ],
+            "power": 300.0
+          }
+        ]
+      },
+      "max_repeat": 3,
+      "meshforge_params": { "samples": 16, "denoise": 3 },
+      "quality": {
+        "reference_case": "bake_lightmap_room_1k_ref16k",
+        "tol_psnr_db": 0.0,
+        "note": "channel 0 of the RGB lightmap (grey scene, white lights); PSNR with peak 1 on irradiance / pi. compare.py claims matched PSNR only when the run's two converged references agree by 30 dB or more; the 16384-path references agree 33.98 dB (README Lightmaps)"
+      },
+      "expect": {
+        "verts": 1570,
+        "edges": 2920,
+        "faces": 1360
+      }
     },
     {
       "name": "auto_weights",

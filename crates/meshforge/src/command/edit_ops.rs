@@ -51,6 +51,12 @@ pub(crate) struct OpOutcome {
     pub uv: Option<super::types::UvInfo>,
     /// `bevel` of edges: edges bevelled.
     pub edges: Option<usize>,
+    /// `mark_seam` result.
+    pub seams: Option<super::types::MarkInfo>,
+    /// `uv_pin` result.
+    pub pins: Option<super::types::MarkInfo>,
+    /// `uv_udim` result.
+    pub udim: Option<Vec<super::types::UdimTileInfo>>,
 }
 
 pub(crate) type OpResult = Result<OpOutcome, CommandError>;
@@ -316,6 +322,8 @@ pub(crate) fn uv_unwrap(
             l2_stretch: m.l2_stretch,
             max_stretch: m.max_stretch,
             angle_distortion_deg: m.angle_distortion_deg,
+            pinned_charts: r.pinned_charts,
+            ..Default::default()
         }),
         ..Default::default()
     })

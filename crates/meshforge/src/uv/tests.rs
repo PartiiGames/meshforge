@@ -181,7 +181,7 @@ fn margin_is_respected_between_charts() {
 
 /// The smallest UV distance between two charts, and between a chart and
 /// the border of the unit square.
-fn chart_gaps(m: &Mesh, layer: &str) -> (f64, f64) {
+pub(super) fn chart_gaps(m: &Mesh, layer: &str) -> (f64, f64) {
     // Per-chart UV bounding boxes can overlap for concave charts, so check
     // vertex-to-triangle distances between different charts instead.
     let uv = m
@@ -622,5 +622,388 @@ fn few_charts_wide_margins_pack_without_panicking() {
                 }
             }
         }
+    }
+}
+
+/// A twisted pentagon (one face, a fuzz grid point set) that no flattening
+/// keeps fold-free: the single-face fallback lays it out with a warning,
+/// finite and inside the unit square. The uv_unwrap fuzz seed
+/// `single-face-fallback` decodes to this face and these options.
+#[test]
+fn single_face_fallback_warns_and_stays_finite() {
+    let g = |t: u8| -1.0 + 2.0 * t as f32 / 16.0;
+    let pos: Vec<[f32; 3]> = [[13, 12, 14], [5, 8, 12], [5, 4, 0], [12, 14, 9], [1, 7, 10]]
+        .iter()
+        .map(|p| p.map(g))
+        .collect();
+    let mut m = Mesh::from_polygons(&pos, &[vec![0, 1, 2, 3, 4]]).unwrap();
+    let o = UnwrapOptions {
+        max_deviation_deg: 90.0 * 2.0 / 16.0,
+        margin: 0.2 / 16.0,
+        angle_limit_deg: 180.0 * 6.0 / 16.0,
+        ..Default::default()
+    };
+    let r = unwrap(&mut m, &o).unwrap();
+    assert!(
+        r.warnings
+            .iter()
+            .any(|w| w.contains("could not be flattened")),
+        "fallback not reached: {:?}",
+        r.warnings
+    );
+    let uv = m
+        .attr(AttrDomain::Corner, &o.layer)
+        .and_then(|a| a.as_vec2())
+        .unwrap();
+    for f in m.faces() {
+        for h in m.face_halfedges(f) {
+            assert!(uv[h.index()]
+                .iter()
+                .all(|x| x.is_finite() && (-1e-4..=1.0 + 1e-4).contains(x)));
+        }
+    }
+}
+
+/// A pathologically unbalanced bisection (each split peels one face off a
+/// 20,000-face piece): the nested solve switches to the worklist after
+/// `MAX_NESTED_SPLITS` levels, so it finishes on a 1 MiB stack (wasm's main
+/// stack), with the same pieces, splits and order as the worklist alone and
+/// as fully nested recursion on a shallow case.
+#[test]
+fn unbalanced_bisection_is_depth_guarded_and_order_stable() {
+    fn peel(faces: Vec<FaceId>) -> Step {
+        if faces.len() == 1 {
+            Step::Leaf(Pieces {
+                warnings: vec![faces[0].raw().to_string()],
+                ..Default::default()
+            })
+        } else {
+            Step::Split(vec![faces[..1].to_vec(), faces[1..].to_vec()])
+        }
+    }
+    let ids = |n: u32| (0..n).map(FaceId::new).collect::<Vec<_>>();
+    let key = |t: &Pieces| (t.made.clone(), t.splits, t.warnings.clone());
+    let deep = std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(move || {
+            let n = 20_000u32;
+            let all = ids(n);
+            let ps = vec![all[..1].to_vec(), all[1..].to_vec()];
+            let t = solve_pieces(ps.clone(), 0, MAX_NESTED_SPLITS, &peel);
+            let flat = solve_pieces_flat(ps, &peel);
+            assert_eq!(t.splits, n as usize - 1);
+            let order: Vec<String> = (0..n).map(|i| i.to_string()).collect();
+            assert_eq!(t.warnings, order, "leaves out of piece order");
+            assert_eq!(key(&t), key(&flat), "guarded differs from the worklist");
+        })
+        .unwrap();
+    deep.join().unwrap();
+    // Shallow (no guard reached): nested == worklist == guard at every level.
+    let all = ids(40);
+    let ps = vec![all[..1].to_vec(), all[1..].to_vec()];
+    let nested = solve_pieces(ps.clone(), 0, usize::MAX, &peel);
+    for limit in [0, 1, 7] {
+        assert_eq!(
+            key(&solve_pieces(ps.clone(), 0, limit, &peel)),
+            key(&nested)
+        );
+    }
+    assert_eq!(key(&solve_pieces_flat(ps, &peel)), key(&nested));
+}
+
+/// A unit grid of `n` x `n` quads with hashed heights (`amp`; at 0.12 one
+/// chart whose free LSCM folds, so it bisects deeply).
+fn crumpled_grid(n: u32, amp: f32) -> Mesh {
+    let mut pos = Vec::new();
+    for j in 0..=n {
+        for i in 0..=n {
+            let mut h = (i as u64).wrapping_mul(0x9e3779b97f4a7c15)
+                ^ (j as u64).wrapping_mul(0xc2b2ae3d27d4eb4f);
+            h ^= h >> 29;
+            h = h.wrapping_mul(0xbf58476d1ce4e5b9);
+            h ^= h >> 32;
+            let z = (h % 1024) as f32 / 1024.0 * amp;
+            pos.push([i as f32 / n as f32, j as f32 / n as f32, z]);
+        }
+    }
+    let w = n + 1;
+    let faces: Vec<[u32; 4]> = (0..n)
+        .flat_map(|j| (0..n).map(move |i| j * w + i))
+        .map(|a| [a, a + 1, a + w + 1, a + w])
+        .collect();
+    Mesh::from_polygons(&pos, &faces).unwrap()
+}
+
+/// Writes planar UVs (x, 1 - y: stored v points down) into `layer` and
+/// pins every boundary corner; returns those corners and their stored bits.
+fn pin_boundary_planar(
+    m: &mut Mesh,
+    layer: &str,
+) -> (Vec<crate::handles::HalfEdgeId>, Vec<[u32; 2]>) {
+    // Planar UVs (x, 1 - y: stored v points down), boundary corners pinned.
+    let uv: Vec<[f32; 2]> = (0..m.halfedge_slots())
+        .map(|h| {
+            let h = crate::handles::HalfEdgeId::new(h as u32);
+            if m.is_halfedge_alive(h) && m.face(h).is_some() {
+                let p = m.position(m.from_vertex(h));
+                [p[0], 1.0 - p[1]]
+            } else {
+                [0.0, 0.0]
+            }
+        })
+        .collect();
+    m.set_attr(AttrDomain::Corner, layer, crate::attr::AttrData::Vec2(uv))
+        .unwrap();
+    let boundary: Vec<_> = m
+        .faces()
+        .flat_map(|f| m.face_halfedges(f))
+        .filter(|&h| m.is_boundary_vertex(m.from_vertex(h)))
+        .collect();
+    set_pins(m, layer, &boundary, true);
+    let held: Vec<[u32; 2]> = {
+        let a = m
+            .attr(AttrDomain::Corner, layer)
+            .and_then(|a| a.as_vec2())
+            .unwrap();
+        boundary
+            .iter()
+            .map(|h| a[h.index()].map(f32::to_bits))
+            .collect()
+    };
+    (boundary, held)
+}
+
+/// When the pinned solve fails, the chart keeps its free LSCM layout fitted
+/// to the pins (even where that layout folds), with a warning: never
+/// collapsed wedges. Flat grid (free LSCM clean) and crumpled grid (free
+/// LSCM folds).
+#[test]
+fn failed_pinned_solve_falls_back_to_the_free_layout_with_a_warning() {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            pinned::FAIL_PINNED_FACES.store(usize::MAX, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    let _reset = Reset;
+    // 29 x 29 = 841 faces: no other test has a pinned chart of that size.
+    pinned::FAIL_PINNED_FACES.store(841, std::sync::atomic::Ordering::Relaxed);
+    for amp in [0.0, 0.12] {
+        let mut m = crumpled_grid(29, amp);
+        let o = UnwrapOptions {
+            charts: ChartMode::Seams,
+            flatten: Flatten::Conformal,
+            ..Default::default()
+        };
+        let (boundary, held) = pin_boundary_planar(&mut m, &o.layer);
+        let r = unwrap(&mut m, &o).unwrap();
+        assert!(
+            r.warnings.iter().any(|w| w.contains("pinned solve failed")),
+            "amp {amp}: {:?}",
+            r.warnings
+        );
+        assert_eq!(r.pinned_charts, 1);
+        let a = m
+            .attr(AttrDomain::Corner, &o.layer)
+            .and_then(|a| a.as_vec2())
+            .unwrap();
+        for (h, v) in boundary.iter().zip(&held) {
+            assert_eq!(a[h.index()].map(f32::to_bits), *v);
+        }
+        let mut seen = std::collections::HashSet::new();
+        for f in m.faces() {
+            for h in m.face_halfedges(f) {
+                let p = a[h.index()];
+                assert!(p.iter().all(|x| x.is_finite()));
+                seen.insert(p.map(f32::to_bits));
+            }
+        }
+        // 30 x 30 vertices: every one keeps its own UV (no collapse).
+        assert_eq!(seen.len(), 900, "amp {amp}: collapsed wedges");
+    }
+}
+
+/// A chart pinned along its whole boundary skips the free flattening: one
+/// chart, held by its pins, never bisected (its free LSCM folds and would
+/// split it), every pinned corner kept bit for bit.
+#[test]
+fn pinned_chart_is_solved_whole_without_free_retries() {
+    let mut m = crumpled_grid(30, 0.12);
+    let o = UnwrapOptions {
+        charts: ChartMode::Seams,
+        flatten: Flatten::Conformal,
+        ..Default::default()
+    };
+    let mut free = m.clone();
+    let r = unwrap(&mut free, &o).unwrap();
+    assert!(r.splits > 0, "the free unwrap should fold and split");
+    let (boundary, held) = pin_boundary_planar(&mut m, &o.layer);
+    let r = unwrap(&mut m, &o).unwrap();
+    assert_eq!((r.charts, r.pinned_charts, r.splits), (1, 1, 0), "{r:?}");
+    let a = m
+        .attr(AttrDomain::Corner, &o.layer)
+        .and_then(|a| a.as_vec2())
+        .unwrap();
+    for (h, v) in boundary.iter().zip(&held) {
+        assert_eq!(a[h.index()].map(f32::to_bits), *v);
+    }
+}
+
+/// The guard keeps real layouts: a crumpled grid chart that bisects deeply,
+/// solved with every level on the worklist (limit 0) and with a few nested
+/// levels, equals the fully nested solve bit for bit.
+#[test]
+fn worklist_and_nested_bisection_agree_on_a_real_chart() {
+    let m = crumpled_grid(30, 0.12);
+    let ctx = chart::Ctx::new(&m);
+    let popts = ParamOpts {
+        arap_iterations: 12,
+        arap_above: None,
+        slim_above: None,
+    };
+    let all: Vec<FaceId> = m.faces().collect();
+    let cm = ctx.build_piece(all.clone()).without_topology();
+    assert!(
+        param::parameterize(&cm, &popts).is_err(),
+        "needs a bisection"
+    );
+    let ps = ctx.bisect_pieces(&all).unwrap();
+    let step = |f: Vec<FaceId>| piece_step(&ctx, f, &popts);
+    type Key = (
+        Vec<Vec<FaceId>>,
+        usize,
+        Vec<Vec<FaceId>>,
+        Vec<Vec<[u64; 2]>>,
+        Vec<String>,
+    );
+    let key = |t: Pieces| -> Key {
+        (
+            t.made,
+            t.splits,
+            t.deferred,
+            t.done
+                .iter()
+                .map(|(_, uv)| uv.iter().map(|p| p.map(f64::to_bits)).collect())
+                .collect(),
+            t.warnings,
+        )
+    };
+    let nested = key(solve_pieces(ps.clone(), 0, usize::MAX, &step));
+    assert!(nested.1 >= 4, "only {} splits", nested.1);
+    for limit in [0, 1, 2] {
+        assert_eq!(
+            key(solve_pieces(ps.clone(), 0, limit, &step)),
+            nested,
+            "limit {limit}"
+        );
+    }
+}
+
+/// Lightmap faces mode lays each face flat in its own plane: a twisted
+/// (non-planar) face folds there, and the report counts the flipped
+/// triangles `measure` finds (found by the uv_unwrap fuzz target from the
+/// single-face-fallback seed).
+#[test]
+fn lightmap_faces_reports_folded_faces() {
+    let g = |t: u8| -1.0 + 2.0 * t as f32 / 16.0;
+    let pos: Vec<[f32; 3]> = [[13, 12, 14], [5, 8, 12], [5, 4, 0], [12, 14, 9], [1, 7, 10]]
+        .iter()
+        .map(|p| p.map(g))
+        .collect();
+    let mut m = Mesh::from_polygons(&pos, &[vec![0, 1, 2, 3, 4]]).unwrap();
+    let r = lightmap_pack(
+        &mut m,
+        &LightmapOptions {
+            layer: "uv2".into(),
+            islands: LightmapIslands::Faces,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let q = measure(&m, "uv2").unwrap();
+    assert!(q.flipped >= 1, "the twisted face should fold");
+    assert_eq!(q.flipped, r.unwrap.flipped, "measured vs reported flips");
+    assert!(r.unwrap.warnings.iter().any(|w| w.contains("flipped")));
+}
+
+/// Timing only (`--ignored --nocapture`, release, `rayon`): what forcing
+/// faer's simplicial Cholesky costs against its AUTO choice (supernodal for
+/// the largest charts) on large charts. Prints `SUPERTIME` lines: median of
+/// 5 whole unwraps per mode at 4 threads, and how many factors AUTO made
+/// supernodal.
+#[test]
+#[ignore]
+#[cfg(feature = "rayon")]
+fn supernodal_vs_simplicial_timing() {
+    use std::sync::atomic::Ordering;
+    // A 316 x 316 quad grid bent into a shallow dome: one 99,856-face chart.
+    let dome = || {
+        let mut m = Mesh::grid(316, 316, 2.0, 2.0);
+        let vs: Vec<_> = m.vertices().collect();
+        for v in vs {
+            let p = m.position(v);
+            m.set_position(v, [p[0], p[1], 0.3 * (p[0] * p[0] + p[1] * p[1])]);
+        }
+        m
+    };
+    let seams = UnwrapOptions {
+        charts: ChartMode::Seams,
+        ..Default::default()
+    };
+    type Case = (&'static str, Box<dyn Fn() -> Mesh>, UnwrapOptions);
+    let cases: Vec<Case> = vec![
+        ("dome_316x316_seams", Box::new(dome), seams),
+        (
+            "uv_sphere_512x256_auto",
+            Box::new(|| Mesh::uv_sphere(1.0, 512, 256)),
+            UnwrapOptions::default(),
+        ),
+        (
+            "uv_sphere_256x128_auto",
+            Box::new(|| Mesh::uv_sphere(1.0, 256, 128)),
+            UnwrapOptions::default(),
+        ),
+    ];
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    // The flag is process-wide (rayon pool threads must see it), so this
+    // ignored test runs alone (`--test-threads=1`); the guard clears it even
+    // if a case panics.
+    struct ResetAuto;
+    impl Drop for ResetAuto {
+        fn drop(&mut self) {
+            super::solve::AUTO_SUPERNODAL.store(false, Ordering::Relaxed);
+        }
+    }
+    let _reset = ResetAuto;
+    for (name, make, opts) in &cases {
+        let mut ms = [Vec::new(), Vec::new()];
+        let mut sn = [0usize; 2];
+        for rep in 0..6 {
+            for auto in [false, true] {
+                let mut m = make();
+                super::solve::AUTO_SUPERNODAL.store(auto, Ordering::Relaxed);
+                super::solve::SUPERNODAL_USED.store(0, Ordering::Relaxed);
+                let t = std::time::Instant::now();
+                pool.install(|| unwrap(&mut m, opts).unwrap());
+                let el = t.elapsed().as_secs_f64() * 1e3;
+                if rep > 0 {
+                    ms[auto as usize].push(el);
+                }
+                sn[auto as usize] = super::solve::SUPERNODAL_USED.load(Ordering::Relaxed);
+            }
+        }
+        let med = |v: &mut Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v[v.len() / 2]
+        };
+        let (s, a) = (med(&mut ms[0]), med(&mut ms[1]));
+        println!(
+            "SUPERTIME {name} simplicial_ms {s:.1} auto_ms {a:.1} ratio {:.3} auto_supernodal_factors {}",
+            s / a,
+            sn[1]
+        );
     }
 }

@@ -399,6 +399,22 @@ pub(crate) enum Compiled {
     Constant(f32),
 }
 
+impl Compiled {
+    /// Whether the pattern repeats across the tile edges when compiled
+    /// tileable (wave rings and gradients do not).
+    pub(crate) fn periodic(&self) -> bool {
+        match self {
+            Compiled::Wave {
+                kind: WaveKind::Rings,
+                ..
+            }
+            | Compiled::Gradient { .. } => false,
+            Compiled::Wave { warp, .. } => warp.as_ref().is_none_or(|w| w.periodic()),
+            _ => true,
+        }
+    }
+}
+
 fn finite(what: &str, x: f32, lo: f32, hi: f32) -> Result<f32, TexError> {
     if x.is_finite() && x >= lo && x <= hi {
         Ok(x)

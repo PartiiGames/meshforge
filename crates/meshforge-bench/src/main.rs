@@ -34,7 +34,11 @@ use std::time::Instant;
 #[path = "../../meshforge-cli/src/alloc.rs"]
 mod alloc;
 
+mod hair;
+mod hair_cards;
+mod bake;
 mod shapes;
+mod uvparity;
 
 const SCHEMA: &str = "meshforge-bench-results/1";
 
@@ -121,6 +125,8 @@ struct Input {
     pos: Vec<Point3>,
     corners: Vec<u32>,
     offsets: Vec<u32>,
+    /// `param_set` inputs: artist UVs, seams and pins (put on the mesh).
+    uv_extras: Option<uvparity::UvExtras>,
 }
 
 impl Input {
@@ -129,6 +135,7 @@ impl Input {
             pos: Vec::new(),
             corners: Vec::new(),
             offsets: vec![0],
+            uv_extras: None,
         }
     }
     fn p(&mut self, x: f64, y: f64, z: f64) {
@@ -139,9 +146,15 @@ impl Input {
         self.offsets.push(self.corners.len() as u32);
     }
     fn mesh(&self) -> Result<Mesh, String> {
-        Mesh::from_flat_polygons(&self.pos, &self.corners, &self.offsets)
-            .map(|(m, _)| m)
-            .map_err(|e| e.to_string())
+        let (mut m, rep) = Mesh::from_flat_polygons(&self.pos, &self.corners, &self.offsets)
+            .map_err(|e| e.to_string())?;
+        if let Some(x) = &self.uv_extras {
+            if !rep.is_clean() {
+                return Err("param_set: the input did not build cleanly".into());
+            }
+            uvparity::apply(&mut m, &rep.corner_origin, x)?;
+        }
+        Ok(m)
     }
 }
 
@@ -413,12 +426,46 @@ fn gen_input(input: &Value) -> Result<Input, String> {
         .ok_or("input.generator missing")?;
     let p = input.get("params").cloned().unwrap_or(json!({}));
     match gen {
+        "param_set" => uvparity::param_set(&p, &REPO_ROOT.get().cloned().unwrap_or_default()),
         "obj_file" => gen_obj_file(
             p.get("path")
                 .and_then(Value::as_str)
                 .ok_or("input param path missing")?,
         ),
         "grid" => Ok(gen_grid(u(&p, "n")?, f(&p, "size", 2.0), center(&p))),
+        "terrain" => {
+            let mut g = gen_grid(u(&p, "n")?, f(&p, "size", 2.0), [0.0; 3]);
+            let (amp, detail) = (f(&p, "amp", 0.3), f(&p, "detail", 0.0));
+            // Recompute from the f64 grid coordinates, as blender_bench.py does.
+            let (n, size) = (u(&p, "n")? as f64, f(&p, "size", 2.0));
+            let w = n as usize + 1;
+            for (k, q) in g.pos.iter_mut().enumerate() {
+                let (i, j) = ((k % w) as f64, (k / w) as f64);
+                let (x, y) = (-size / 2.0 + size * i / n, -size / 2.0 + size * j / n);
+                q[2] = bake::terrain_z(x, y, amp, detail) as f32;
+            }
+            Ok(g)
+        }
+        "room" => {
+            let (pos, quads) = bake::room_polygons(u(&p, "n")?);
+            let mut g = Input::new();
+            g.pos = pos;
+            for q in &quads {
+                g.face(q);
+            }
+            Ok(g)
+        }
+        "torus_grid" => {
+            // Built by the bake module (same vertex order); returned as polygons.
+            let m = bake::torus_grid(u(&p, "n")?, u(&p, "m")?, f(&p, "major_radius", 1.0), f(&p, "minor_radius", 0.3))?;
+            let mut g = Input::new();
+            g.pos = m.positions().to_vec();
+            for fc in m.faces() {
+                let c: Vec<u32> = m.face_vertices(fc).map(|v| v.index() as u32).collect();
+                g.face(&c);
+            }
+            Ok(g)
+        }
         "grid_split" => Ok(gen_grid_split(u(&p, "n")?, f(&p, "size", 2.0), center(&p))),
         "cube" => gen_cube(u(&p, "n").unwrap_or(1), f(&p, "size", 2.0)),
         "uv_sphere" => Ok(gen_uv_sphere(
@@ -428,6 +475,8 @@ fn gen_input(input: &Value) -> Result<Input, String> {
         )),
         // Shape builders: no input mesh (their input is op_params).
         "none" => Ok(Input::new()),
+        // Hair: strands are built by the op's runner (hair.rs), untimed.
+        "strands_ball" => Ok(Input::new()),
         "cylinder" => {
             let mut g = Input::new();
             gen_cylinder(
@@ -643,10 +692,31 @@ fn mem_child(args: &Args, name: &str) -> Value {
     }
 }
 
+/// The case's `op_params`, with `meshforge_params` (ours only, e.g. a
+/// denoised row at fewer samples against Blender's default) merged over them.
+fn op_params(case: &Value) -> Value {
+    let mut p = case.get("op_params").cloned().unwrap_or(json!({}));
+    if let (Some(o), Some(m)) = (p.as_object_mut(), case.get("meshforge_params").and_then(Value::as_object)) {
+        for (k, v) in m {
+            o.insert(k.clone(), v.clone());
+        }
+    }
+    p
+}
+
 fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
     let op = case.get("op").and_then(Value::as_str).ok_or("op missing")?;
-    let p = case.get("op_params").cloned().unwrap_or(json!({}));
+    let p = op_params(case);
     if let Some(r) = shapes::prepare(op, &p, input) {
+        return r;
+    }
+    if let Some(r) = uvparity::prepare(op, &p) {
+        return r;
+    }
+    if let Some(r) = hair::prepare(op, &p) {
+        return r;
+    }
+    if let Some(r) = hair_cards::prepare(op, &p, input) {
         return r;
     }
     if op == "gltf_roundtrip" {
@@ -656,6 +726,66 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
         return texgen::prepare(&p);
     }
     match op {
+        "bake_ao" => {
+            let (p2, inp) = (p.clone(), input.clone());
+            Ok((
+                "meshforge::bake::bake_ao (UV raster at texel centres, cosine-weighted any-hit rays on the crate BVH, scrambled Sobol per texel, extend margin; smooth normals; includes BVH build)".into(),
+                Box::new(move |mut m| {
+                    let (t, r) = timed(|| bake::run_bake(&mut m, &p2, &inp));
+                    let img = r?;
+                    let extra = bake::image_extra(&img, &p2);
+                    Ok((t, m, extra))
+                }),
+            ))
+        }
+        "bake_lightmap" => {
+            let (p2, inp) = (p.clone(), input.clone());
+            Ok((
+                "meshforge::bake::bake_lightmaps (next-event estimation to sun + point lights, cosine-weighted diffuse paths, fixed bounces, irradiance / pi without albedo; BVH build included)".into(),
+                Box::new(move |mut m| {
+                    let (t, r) = timed(|| bake::run_lightmap(&mut m, &p2, &inp));
+                    let img = r?;
+                    Ok((t, m, bake::image_extra(&img, &p2)))
+                }),
+            ))
+        }
+        "bake_curvature" => {
+            let (p2, inp) = (p.clone(), input.clone());
+            Ok((
+                "meshforge::bake::vertex_mean_curvature (cotangent Laplacian, mixed areas) + bake_vertex_curvature (signed, interpolated, extend margin)".into(),
+                Box::new(move |mut m| {
+                    let (t, r) = timed(|| bake::run_curvature(&mut m, &p2, &inp));
+                    let (img, scale) = r?;
+                    let mut extra = bake::image_extra(&img, &p2);
+                    extra["scale"] = json!(scale);
+                    Ok((t, m, extra))
+                }),
+            ))
+        }
+        "bake_thickness" => {
+            let (p2, inp) = (p.clone(), input.clone());
+            Ok((
+                "meshforge::bake::bake_thickness (cosine-weighted rays into the surface, mean capped hit distance; BVH build included)".into(),
+                Box::new(move |mut m| {
+                    let (t, r) = timed(|| bake::run_thickness(&mut m, &p2, &inp));
+                    let img = r?;
+                    Ok((t, m, bake::image_extra(&img, &p2)))
+                }),
+            ))
+        }
+        "bake_normal" => {
+            let (p2, inp) = (p.clone(), input.clone());
+            // The high surface is built once, untimed (Blender's is a separate object too).
+            let high = bake::normal_high(&p, input)?;
+            Ok((
+                "meshforge::bake::bake_normal (cage rays along -n, closest hit on the high BVH, high's interpolated normal, MikkTSpace frame inverted per texel, extend margin; includes low surface, tangents and BVH build)".into(),
+                Box::new(move |mut m| {
+                    let (t, r) = timed(|| bake::run_normal(&mut m, &p2, &inp, &high));
+                    let r = r?;
+                    Ok((t, m, bake::normal_extra(&r, &p2)))
+                }),
+            ))
+        }
         "extrude_faces" => {
             let fs = p.get("face_set").ok_or("face_set missing")?;
             if fs.get("rule").and_then(Value::as_str) != Some("block") {
@@ -1065,13 +1195,44 @@ fn dump_case(
         case["input"]["generator"].as_str(),
         Some("obj_file") | Some("none")
     ) {
-        MeshFile::from_mesh(base, None, None)
+        // param_set inputs carry their artist UVs (the relax and pin cases
+        // start from them).
+        let uvs = base
+            .attr(meshforge::attr::AttrDomain::Corner, meshforge::attr::UV0)
+            .map(|_| meshforge::attr::UV0);
+        MeshFile::from_mesh(base, None, uvs)
             .write(&dir.join(format!("{name}.input.mfbq")))
             .map_err(io)?;
     }
+    if op == "uv_pin_reunwrap" {
+        // The pinned corners, for bench-quality: (face, corner in face).
+        let pin = base
+            .attr(
+                meshforge::attr::AttrDomain::Corner,
+                &meshforge::uv::pin_layer(meshforge::attr::UV0),
+            )
+            .and_then(|a| a.as_i32())
+            .ok_or("uv_pin_reunwrap: no pins on the input")?;
+        let mut pinned = Vec::new();
+        for (fi, f) in base.faces().enumerate() {
+            for (k, h) in base.face_halfedges(f).enumerate() {
+                if pin[h.index()] != 0 {
+                    pinned.push([fi, k]);
+                }
+            }
+        }
+        std::fs::write(
+            dir.join(format!("{name}.pins.json")),
+            serde_json::to_string(&json!({ "corners": pinned })).map_err(|e| e.to_string())?,
+        )
+        .map_err(io)?;
+    }
     let file = match op {
         "vertex_normals" => MeshFile::from_mesh(out, Some(&vertex_normals(out)), None),
-        "uv_unwrap_pack" | "uv_project_pack" => {
+        "uv_lightmap_pack" => MeshFile::from_mesh(out, None, Some("uv1")).without_positions(),
+        "uv_unwrap_pack" | "uv_project_pack" | "uv_seams_unwrap" | "uv_pin_reunwrap"
+        | "uv_relax" | "uv_align_rotation" | "uv_texel_equalise"
+        | "uv_udim_pack" => {
             MeshFile::from_mesh(out, None, Some(meshforge::attr::UV0)).without_positions()
         }
         _ => MeshFile::from_mesh(out, None, None),
@@ -1084,6 +1245,12 @@ fn dump_case(
             return Err("gltf_export: re-export differs in size from the timed export".into());
         }
         std::fs::write(dir.join(format!("{name}.glb")), bytes).map_err(io)?;
+    }
+    if hair::OPS.contains(&op) {
+        hair::dump(dir, name, op)?;
+    }
+    if op == "hair_cards_bake" {
+        hair_cards::dump(dir, name)?;
     }
     if op == "gltf_roundtrip" {
         // The input file and the last repeat's output file.
@@ -1100,6 +1267,41 @@ fn dump_case(
             return Err("stl_export: re-export differs in size from the timed export".into());
         }
         std::fs::write(dir.join(format!("{name}.stl")), bytes).map_err(io)?;
+    }
+    if op == "bake_ao" {
+        // Deterministic: the untimed re-bake equals the timed one.
+        let mut m = base.clone();
+        let p = op_params(case);
+        let img = bake::run_bake(&mut m, &p, &case["input"])?;
+        if img.baked_texels() as u64 != extra["baked_texels"].as_u64().unwrap_or(0) {
+            return Err("bake_ao: re-bake differs from the timed bake".into());
+        }
+        std::fs::write(dir.join(format!("{name}.png")), img.to_png(16).map_err(|e| e.to_string())?).map_err(io)?;
+        bake::write_raw(&dir.join(format!("{name}.f32")), &img).map_err(io)?;
+    }
+    if op == "bake_curvature" || op == "bake_thickness" || op == "bake_lightmap" {
+        let mut m = base.clone();
+        let p = op_params(case);
+        let img = if op == "bake_curvature" {
+            bake::run_curvature(&mut m, &p, &case["input"])?.0
+        } else if op == "bake_lightmap" {
+            bake::run_lightmap(&mut m, &p, &case["input"])?
+        } else {
+            bake::run_thickness(&mut m, &p, &case["input"])?
+        };
+        std::fs::write(dir.join(format!("{name}.png")), img.to_png(16).map_err(|e| e.to_string())?).map_err(io)?;
+        bake::write_raw(&dir.join(format!("{name}.f32")), &img).map_err(io)?;
+    }
+    if op == "bake_normal" {
+        let mut m = base.clone();
+        let p = op_params(case);
+        let high = bake::normal_high(&p, &case["input"])?;
+        let r = bake::run_normal(&mut m, &p, &case["input"], &high)?;
+        if r.misses as u64 != extra["misses"].as_u64().unwrap_or(u64::MAX) {
+            return Err("bake_normal: re-bake differs from the timed bake".into());
+        }
+        std::fs::write(dir.join(format!("{name}.png")), r.normal.to_png(16).map_err(|e| e.to_string())?).map_err(io)?;
+        bake::write_raw(&dir.join(format!("{name}.f32")), &r.normal).map_err(io)?;
     }
     // Reference surface (0.3.0 cases with quality.reference), untimed.
     if let Some(r) = shapes::reference(case, base)? {
@@ -1216,7 +1418,10 @@ fn run_case(
         if let Some(dir) = mesh_out {
             dump_case(dir, case, &base, &out, &extra)?;
         }
-        let oc = counts(&out);
+        let oc = extra
+            .get("output_counts")
+            .cloned()
+            .unwrap_or_else(|| counts(&out));
         if let Some(e) = case.get("expect") {
             res["expect_match"] = json!(["verts", "edges", "faces"]
                 .iter()
@@ -1236,6 +1441,16 @@ fn run_case(
             res["expect_match"] = json!(closed_ok && vol_ok);
         }
         res["output_counts"] = oc;
+        if let Some(b) = case.get("board") {
+            res["board"] = b.clone();
+        }
+        if let Some(b) = case.get("board_note") {
+            res["board_note"] = b.clone();
+        }
+        // Ours' effective denoise setting: compare.py brackets a denoised row by it.
+        if let Some(d) = op_params(case).get("denoise") {
+            res["denoise"] = d.clone();
+        }
         if let Some(tol) = case.get("count_tolerance") {
             res["count_tolerance"] = tol.clone();
         }
@@ -1338,9 +1553,11 @@ fn main() -> ExitCode {
     };
     let all: Vec<Value> = doc["cases"].as_array().cloned().unwrap_or_default();
     let planned = |c: &Value| c["status"].as_str() == Some("planned");
+    // "reference" cases (converged references) run only when named with --case.
+    let reference = |c: &Value| c["status"].as_str() == Some("reference");
     let mut selected: Vec<&Value> = Vec::new();
     if args.case.is_empty() {
-        selected.extend(all.iter().filter(|c| !planned(c)));
+        selected.extend(all.iter().filter(|c| !planned(c) && !reference(c)));
     } else {
         for name in &args.case {
             match all.iter().find(|c| c["name"].as_str() == Some(name)) {
@@ -1378,12 +1595,34 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         for c in &selected {
-            if c["input"]["generator"].as_str() != Some("pbr_glb") {
-                continue;
+            if c["op"].as_str() == Some("hair_cards_bake") {
+                let name = c["name"].as_str().unwrap_or("?");
+                match hair_cards::input_strands(c) {
+                    Ok(None) => {}
+                    Ok(Some(b)) => {
+                        let path = std::path::Path::new(dir).join(format!("{name}.strands"));
+                        if let Err(e) = std::fs::write(&path, &b) {
+                            eprintln!("{}: {e}", path.display());
+                            return ExitCode::from(2);
+                        }
+                        println!("INPUT {name}.strands {} strands", b.len() / 4);
+                    }
+                    Err(e) => {
+                        eprintln!("{name}: {e}");
+                        return ExitCode::from(2);
+                    }
+                }
             }
+            let made = if c["op"].as_str() == Some("hair_cards_bake") {
+                hair_cards::input_glb(c)
+            } else if c["input"]["generator"].as_str() == Some("pbr_glb") {
+                meshforge_bench::pbr::pbr_glb(&c["input"]["params"])
+            } else {
+                continue;
+            };
             let name = c["name"].as_str().unwrap_or("?");
             let path = std::path::Path::new(dir).join(format!("{name}.glb"));
-            match meshforge_bench::pbr::pbr_glb(&c["input"]["params"]) {
+            match made {
                 Ok(b) => {
                     if let Err(e) = std::fs::write(&path, &b) {
                         eprintln!("{}: {e}", path.display());
@@ -1418,11 +1657,13 @@ fn main() -> ExitCode {
     for c in selected {
         let r = pool.install(|| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // Optional per-case caps (expensive rows such as converged bake references).
+                let cap = |k: &str, v: usize| c[k].as_u64().map_or(v, |m| v.min(m as usize));
                 run_case(
                     c,
                     args.threads,
-                    warmup,
-                    repeat,
+                    cap("max_warmup", warmup),
+                    cap("max_repeat", repeat),
                     args.mesh_out.as_deref().map(std::path::Path::new),
                 )
             }))

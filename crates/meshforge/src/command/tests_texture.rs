@@ -449,3 +449,38 @@ fn texture_rotation_round_trips_bit_exactly() {
     );
     assert_eq!(e["field"], "base_color_texture.rotation");
 }
+
+#[test]
+fn anisotropy_map_round_trip() {
+    let mut s = textured_session();
+    let e = err(
+        &mut s,
+        json!({"op":"set_material","object":"crate","name":"wood","anisotropy_strength":2}),
+    );
+    assert_eq!(e["field"], "anisotropy_strength");
+    let r = ok(
+        &mut s,
+        json!({"op":"set_material","object":"crate","name":"wood","anisotropy_texture":{"image":"wood"},"anisotropy_strength":0.5,"anisotropy_rotation":0.25}),
+    );
+    assert_eq!(r["material"]["anisotropy_texture"]["image"], "wood", "{r}");
+    let glb = glb_of(&ok(&mut s, json!({"op":"export_glb"})));
+    let set = gltf::read_material_set(&glb, None).unwrap();
+    let m = &set.materials[0];
+    assert!(m.anisotropy_texture.is_some());
+    assert_eq!(m.anisotropy_strength, 0.5);
+    assert_eq!(m.anisotropy_rotation, 0.25);
+    // Imported, it stays a map of the session material.
+    let mut t = Session::new();
+    ok(&mut t, json!({"op":"import_gltf","data":base64::encode(&glb),"name":"c"}));
+    let mi = &t.materials()[0];
+    assert!(mi.anisotropy_texture.is_some(), "{mi:?}");
+    assert_eq!(mi.anisotropy_strength, Some(0.5));
+    let r = ok(
+        &mut s,
+        json!({"op":"set_material","object":"crate","name":"wood","clear_textures":["anisotropy"],"anisotropy_strength":0}),
+    );
+    assert!(r["material"].get("anisotropy_texture").is_none(), "{r}");
+    let glb = glb_of(&ok(&mut s, json!({"op":"export_glb"})));
+    let set = gltf::read_material_set(&glb, None).unwrap();
+    assert!(set.materials[0].anisotropy_texture.is_none());
+}

@@ -443,6 +443,18 @@ impl Mesh {
         if let Some(w) = &mut self.weights {
             *w = w.gather(&vsrc);
         }
+        if !self.seams.is_empty() {
+            let seams: Vec<bool> = hsrc
+                .iter()
+                .step_by(2)
+                .map(|&h| self.seam_raw(h as usize / 2))
+                .collect();
+            self.seams = if seams.iter().any(|&b| b) {
+                seams
+            } else {
+                Vec::new()
+            };
+        }
         self.he = he;
         self.v_he = v_he;
         self.pos = pos;

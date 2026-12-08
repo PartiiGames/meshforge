@@ -179,6 +179,16 @@ pub fn check_session(s: &Session, what: &str) {
             s.max_faces()
         );
         total += evf;
+        if let Some(h) = &o.hair {
+            h.curves
+                .validate()
+                .unwrap_or_else(|e| panic!("{what}: hair object {}: {e}", o.name));
+            assert!(
+                h.curves.num_points() as u64 <= meshforge::strands::MAX_POINTS,
+                "{what}: hair object {} over the point cap",
+                o.name
+            );
+        }
     }
     assert!(
         total <= s.max_total_faces(),
@@ -187,8 +197,8 @@ pub fn check_session(s: &Session, what: &str) {
     );
 }
 
-/// Comparable state of a session: per object name, mesh and modifier stack
-/// (selection excluded: it is not part of every undo step).
+/// Comparable state of a session: per object name, mesh, modifier stack and
+/// hair strands (selection excluded: it is not part of every undo step).
 pub fn snapshot(s: &Session) -> Vec<(String, Mesh, String)> {
     s.objects()
         .iter()
@@ -196,7 +206,11 @@ pub fn snapshot(s: &Session) -> Vec<(String, Mesh, String)> {
             (
                 o.name.clone(),
                 o.mesh.clone(),
-                format!("{:?}", o.modifiers.entries()),
+                format!(
+                    "{:?} {:?}",
+                    o.modifiers.entries(),
+                    o.hair.as_ref().map(|h| &h.curves)
+                ),
             )
         })
         .collect()

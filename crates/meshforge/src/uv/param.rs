@@ -46,10 +46,28 @@ pub(crate) struct ParamOpts {
     /// Run ARAP only on charts whose LSCM result has a normalised `L∞`
     /// stretch above this; `None`: always (when `arap_iterations > 0`).
     pub arap_above: Option<f64>,
+    /// Refine with SLIM (`slim.rs`) after ARAP when the chart's normalised
+    /// `L∞` stretch is still above this; `None`: never.
+    pub slim_above: Option<f64>,
 }
 
-/// Flattens a disk chart. UVs per wedge, counter-clockwise = front.
-pub(crate) fn parameterize(cm: &ChartMesh, o: &ParamOpts) -> Result<Vec<V2>, ParamFail> {
+/// The LSCM solve and what the refinements reuse.
+struct Lscm {
+    frames: Vec<Option<[V2; 3]>>,
+    chol: Chol,
+    slots: Vec<[u32; 6]>,
+    vars: Vars,
+    uv: Vec<V2>,
+}
+
+enum Stage {
+    /// No solve needed (no triangle with area, or one triangle).
+    Done(Vec<V2>),
+    Lscm(Box<Lscm>),
+}
+
+/// LSCM of a disk chart, before any check.
+fn lscm_stage(cm: &ChartMesh) -> Result<Stage, ParamFail> {
     let frames: Vec<Option<[V2; 3]>> = cm
         .tris
         .iter()
@@ -58,7 +76,7 @@ pub(crate) fn parameterize(cm: &ChartMesh, o: &ParamOpts) -> Result<Vec<V2>, Par
     let n = cm.pos.len();
     let good = frames.iter().filter(|f| f.is_some()).count();
     if good == 0 {
-        return Ok(project_flat(&cm.pos));
+        return Ok(Stage::Done(project_flat(&cm.pos)));
     }
     if cm.tris.len() == 1 {
         let f = frames[0].expect("good == 1");
@@ -66,7 +84,7 @@ pub(crate) fn parameterize(cm: &ChartMesh, o: &ParamOpts) -> Result<Vec<V2>, Par
         for k in 0..3 {
             uv[cm.tris[0][k] as usize] = f[k];
         }
-        return Ok(uv);
+        return Ok(Stage::Done(uv));
     }
     // One pattern for both solves: the wedge adjacency, wedge `pa` removed
     // (it is pinned at the origin in both), analysed once.
@@ -86,7 +104,39 @@ pub(crate) fn parameterize(cm: &ChartMesh, o: &ParamOpts) -> Result<Vec<V2>, Par
     // LSCM first; its factor is freed before the ARAP system is factored
     // (one factor resident per chart), and a chart LSCM rejects never
     // builds the ARAP system.
-    let mut uv = lscm(cm, &frames, &chol, &slots, vars, pb)?;
+    let uv = lscm(cm, &frames, &chol, &slots, vars, pb)?;
+    Ok(Stage::Lscm(Box::new(Lscm {
+        frames,
+        chol,
+        slots,
+        vars,
+        uv,
+    })))
+}
+
+/// The chart's LSCM layout even when it folds (no flip or overlap check);
+/// a planar projection if the solve itself fails. For fallbacks that fit
+/// it to pins.
+pub(crate) fn lscm_unchecked(cm: &ChartMesh) -> Vec<V2> {
+    match lscm_stage(cm) {
+        Ok(Stage::Done(uv)) => uv,
+        Ok(Stage::Lscm(l)) => l.uv,
+        Err(_) => project_flat(&cm.pos),
+    }
+}
+
+/// Flattens a disk chart. UVs per wedge, counter-clockwise = front.
+pub(crate) fn parameterize(cm: &ChartMesh, o: &ParamOpts) -> Result<Vec<V2>, ParamFail> {
+    let Lscm {
+        frames,
+        chol,
+        slots,
+        vars,
+        mut uv,
+    } = match lscm_stage(cm)? {
+        Stage::Done(uv) => return Ok(uv),
+        Stage::Lscm(l) => *l,
+    };
     if count_flips(cm, &frames, &uv) > 0 {
         return Err(ParamFail::Flipped);
     }
@@ -99,6 +149,15 @@ pub(crate) fn parameterize(cm: &ChartMesh, o: &ParamOpts) -> Result<Vec<V2>, Par
         // (Without ARAP the LSCM result was checked above.)
         if count_flips(cm, &frames, &uv) > 0 {
             return Err(ParamFail::Flipped);
+        }
+        if o.slim_above
+            .is_some_and(|b| chart_linf(cm, &frames, &uv) > b)
+        {
+            let mut refined = uv.clone();
+            super::slim::refine(cm, &frames, vars.pin, &mut refined, super::slim::ITERATIONS);
+            if count_flips(cm, &frames, &refined) == 0 {
+                uv = refined;
+            }
         }
     }
     if boundary_self_intersects(cm, &uv) {
@@ -289,7 +348,7 @@ fn max_step(cm: &ChartMesh, frames: &[Option<[V2; 3]>], uv: &[V2], d: &[V2]) -> 
     tmax
 }
 
-fn smallest_positive_root(a: f64, b: f64, c: f64) -> Option<f64> {
+pub(super) fn smallest_positive_root(a: f64, b: f64, c: f64) -> Option<f64> {
     let scale = a.abs().max(b.abs()).max(c.abs());
     if scale == 0.0 {
         return None;
@@ -619,10 +678,10 @@ fn arap(
 /// large first step. Against the former 1e-5 (which never stopped early),
 /// on the `uv_quality` inputs L2 stretch moved by at most 1e-4 and max
 /// stretch by at most 0.01, for 2-4x fewer iterations on large charts.
-const ARAP_STOP: f64 = 1e-3;
+pub(super) const ARAP_STOP: f64 = 1e-3;
 
 /// Cotangent weights per triangle side opposite corner k: cot(angle_k) / 2.
-fn cot_weights(frames: &[Option<[V2; 3]>]) -> Vec<[f64; 3]> {
+pub(super) fn cot_weights(frames: &[Option<[V2; 3]>]) -> Vec<[f64; 3]> {
     frames
         .iter()
         .map(|f| {
@@ -640,7 +699,7 @@ fn cot_weights(frames: &[Option<[V2; 3]>]) -> Vec<[f64; 3]> {
         .collect()
 }
 
-fn uv_diameter(uv: &[V2]) -> f64 {
+pub(super) fn uv_diameter(uv: &[V2]) -> f64 {
     let mut lo = [f64::INFINITY; 2];
     let mut hi = [f64::NEG_INFINITY; 2];
     for p in uv {
@@ -656,7 +715,7 @@ fn uv_diameter(uv: &[V2]) -> f64 {
 /// the rotation part of `S = Σ w du dxᵀ` is `[a -b; b a] / |(a, b)|` with
 /// `a = S00 + S11`, `b = S10 - S01`); calls `add(wedge, w·R·dx)` /
 /// `add(wedge, -w·R·dx)` for both ends of every side.
-fn local_step(
+pub(super) fn local_step(
     cm: &ChartMesh,
     frames: &[Option<[V2; 3]>],
     wts: &[[f64; 3]],

@@ -197,23 +197,41 @@ fn patch_path_layouts_are_pinned_and_thread_independent() {
     // with the angle between neighbouring faces (3 x 2.8 = 8.4 degrees on
     // this torus, was 5); the cube-sphere and the 256 x 128 sphere keep 5
     // degrees and 16-face patches, so their layouts are unchanged.
-    let cases: [Case; 3] = [
+    // cube_sphere74, sphere256x128 and torus256x128 (32,768+ faces)
+    // re-pinned on parity-uv-6: from 16,384 faces the Lloyd floods run per
+    // region (4 regions here; each chart seeded in every region it covers),
+    // so the charts differ.
+    // cube_sphere52 (16,224 faces, one region) pins the layout just below
+    // the threshold; cube_sphere105 (66,150 faces) the 8-region split.
+    let cases: [Case; 5] = [
+        (
+            "cube_sphere52",
+            || cube_sphere(52),
+            0x36ebb0fade019711,
+            true,
+        ),
+        (
+            "cube_sphere105",
+            || cube_sphere(105),
+            0xb48145589adfab4d,
+            true,
+        ),
         (
             "cube_sphere74",
             || cube_sphere(74),
-            0x56760e676ce2865d,
+            0xd4e9357f5484ed64,
             true,
         ),
         (
             "sphere256x128",
             || Mesh::uv_sphere(1.0, 256, 128),
-            0x895370dad77f0e85,
+            0x23b25ba5fe30eaa2,
             false,
         ),
         (
             "torus256x128",
             || Mesh::torus(0.5, 0.15, 256, 128),
-            0xd1295d651eb18aea,
+            0x746f5960bafd2296,
             false,
         ),
     ];
@@ -275,5 +293,205 @@ fn high_quality_layouts_equal_the_previous_default() {
     }
     if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         assert!(bad.is_empty(), "high-quality UVs moved from main: {bad:?}");
+    }
+}
+
+/// Seam mode (standard quality), pinned: a cube-sphere slit along half a
+/// great circle (one strongly stretched disk: SLIM refines it after ARAP)
+/// and the same cube-sphere cut at every edge (216 one-face charts: the
+/// fast raster packer for 128 or more seam charts). The seams path uses no
+/// platform trigonometry (SLIM's SVD and the packer's rectangle rotation
+/// are sqrt-only), and the cube-sphere input is bit-identical everywhere,
+/// so the hashes are checked on every target, wasm32 included.
+#[test]
+fn seam_mode_layouts_are_pinned() {
+    use meshforge::uv::Flatten;
+    let slit = || {
+        let mut m = cube_sphere(8);
+        let es: Vec<_> = m
+            .edges()
+            .filter(|&e| {
+                let (a, b) = m.edge_vertices(e);
+                let (p, q) = (m.position(a), m.position(b));
+                p[0] == 0.0 && q[0] == 0.0 && p[2] >= 0.0 && q[2] >= 0.0
+            })
+            .collect();
+        assert!(!es.is_empty());
+        for e in es {
+            m.set_seam(e, true);
+        }
+        m
+    };
+    let all = || {
+        let mut m = cube_sphere(6);
+        let es: Vec<_> = m.edges().collect();
+        for e in es {
+            m.set_seam(e, true);
+        }
+        m
+    };
+    let cases: [(&str, Mesh, Flatten, u64); 3] = [
+        (
+            "slit_isometric",
+            slit(),
+            Flatten::Isometric,
+            0x2322de3ecc9b4cb1,
+        ),
+        (
+            "slit_conformal",
+            slit(),
+            Flatten::Conformal,
+            0xe147a0daa3b9e342,
+        ),
+        ("all_edges", all(), Flatten::Isometric, 0xb1e9ca3a8a5adb12),
+    ];
+    let mut bad = Vec::new();
+    for (name, mut m, flatten, want) in cases {
+        let r = unwrap(
+            &mut m,
+            &UnwrapOptions {
+                charts: ChartMode::Seams,
+                flatten,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(r.flipped, 0, "{name}");
+        let got = uv_hash(&m);
+        println!("SEAMHASH (\"{name}\", {got:#018x}) charts {}", r.charts);
+        if got != want {
+            bad.push((name, got, want));
+        }
+    }
+    assert!(bad.is_empty(), "seam layouts moved: {bad:?}");
+    // SLIM ran on the slit: its worst stretch is below ARAP's alone
+    // (quality high: ARAP on every chart, no SLIM).
+    let worst = |quality| {
+        let mut m = slit();
+        unwrap(
+            &mut m,
+            &UnwrapOptions {
+                charts: ChartMode::Seams,
+                quality,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        meshforge::uv::measure(&m, "uv0").unwrap().max_stretch
+    };
+    let (std_max, high_max) = (worst(UvQuality::Standard), worst(UvQuality::High));
+    assert!(std_max < high_max, "SLIM {std_max} vs ARAP {high_max}");
+}
+
+/// A crumpled `n x n` grid: heights from an integer hash, so the input is
+/// bit-identical on every target. One seam chart that folds: the unwrap
+/// bisects it many times (deep bisection of a single chart).
+fn crumpled(n: u32, amp: f32) -> Mesh {
+    let mut pos = Vec::new();
+    for j in 0..=n {
+        for i in 0..=n {
+            let mut h = (i as u64).wrapping_mul(0x9e3779b97f4a7c15)
+                ^ (j as u64).wrapping_mul(0xc2b2ae3d27d4eb4f);
+            h ^= h >> 29;
+            h = h.wrapping_mul(0xbf58476d1ce4e5b9);
+            h ^= h >> 32;
+            let z = (h % 1024) as f32 / 1024.0 * amp;
+            pos.push([i as f32 / n as f32, j as f32 / n as f32, z]);
+        }
+    }
+    let w = n + 1;
+    let mut faces = Vec::new();
+    for j in 0..n {
+        for i in 0..n {
+            let a = j * w + i;
+            faces.push([a, a + 1, a + w + 1, a + w]);
+        }
+    }
+    Mesh::from_polygons(&pos, &faces).unwrap()
+}
+
+/// Deep bisection of one chart: the pieces of each bisection are flattened
+/// in parallel and joined in piece order, so the layout is pinned and the
+/// same in pools of 1, 2, 4 and 8 threads.
+#[test]
+fn deep_bisection_layout_is_pinned_and_thread_independent() {
+    let want = 0x51174fa4ccfe1a6bu64;
+    let run = || {
+        let mut m = crumpled(40, 0.12);
+        let r = unwrap(
+            &mut m,
+            &UnwrapOptions {
+                charts: ChartMode::Seams,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        (uv_hash(&m), r.splits, r.charts)
+    };
+    let (got, splits, charts) = run();
+    println!("UVHASH deep (\"crumpled40\", {got:#018x}) splits {splits} charts {charts}");
+    assert!(splits >= 20, "the case must bisect deeply: {splits} splits");
+    #[cfg(feature = "rayon")]
+    for threads in [1usize, 2, 4, 8] {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        assert_eq!(pool.install(run).0, got, "{threads} threads differ");
+    }
+    assert_eq!(got, want, "deep-bisection UVs moved: {got:#018x}");
+}
+
+/// Timing of single-chart deep bisection (the UV gate runs it with
+/// `--ignored` and logs the lines): median of 5 at 1, 4 and 8 threads.
+/// With the pieces of each bisection in parallel, more threads must not be
+/// slower than one: a loose check (4 or 8 threads at most 1.5x the
+/// one-thread median) that catches a serial regression, skipped on a box
+/// with fewer than 4 CPUs.
+#[cfg(feature = "rayon")]
+#[test]
+#[ignore]
+fn deep_bisection_timing() {
+    let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
+    if cpus < 4 {
+        println!("DEEPTIME thread check skipped: {cpus} CPUs");
+    }
+    for (name, n) in [("crumpled50", 50u32), ("crumpled100", 100)] {
+        let base = crumpled(n, 0.12);
+        let mut one = 0.0;
+        for threads in [1usize, 4, 8] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            let mut ms: Vec<f64> = (0..5)
+                .map(|_| {
+                    let mut m = base.clone();
+                    let t = std::time::Instant::now();
+                    pool.install(|| {
+                        unwrap(
+                            &mut m,
+                            &UnwrapOptions {
+                                charts: ChartMode::Seams,
+                                ..Default::default()
+                            },
+                        )
+                    })
+                    .unwrap();
+                    t.elapsed().as_secs_f64() * 1e3
+                })
+                .collect();
+            ms.sort_by(f64::total_cmp);
+            println!("DEEPTIME {name} threads {threads} median_ms {:.1}", ms[2]);
+            if threads == 1 {
+                one = ms[2];
+            } else if cpus >= 4 {
+                assert!(
+                    ms[2] <= 1.5 * one,
+                    "{name}: {threads} threads {:.1} ms vs 1 thread {one:.1} ms",
+                    ms[2]
+                );
+            }
+        }
     }
 }

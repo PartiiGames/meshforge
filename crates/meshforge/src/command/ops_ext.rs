@@ -224,13 +224,13 @@ fn finite(field: &str, x: f32) -> Result<f32, CommandError> {
 }
 
 impl Session {
-    fn materials_snapshot(&self, tx: &mut Vec<Saved>) {
+    pub(super) fn materials_snapshot(&self, tx: &mut Vec<Saved>) {
         tx.push(Saved::Materials(self.materials.clone()));
     }
 
     /// Index of a material equal to `m` (by name and values), or a new one
     /// (renamed `name.1`, ... if the name is taken by a different material).
-    fn intern_material(&mut self, m: MaterialInfo) -> usize {
+    pub(super) fn intern_material(&mut self, m: MaterialInfo) -> usize {
         let same = |x: &MaterialInfo| {
             MaterialInfo {
                 name: m.name.clone(),
@@ -385,8 +385,22 @@ impl Session {
         let mut skel_map: Vec<(String, usize)> = Vec::new();
         let mut bbox: Option<crate::Aabb> = None;
         let idxs_for_clip = idxs.clone();
+        let mut lines = Vec::new();
         for i in idxs {
             let o = &self.objects[i];
+            if let Some(h) = &o.hair {
+                if let Some(b) = h.curves.bounding_box() {
+                    bbox = Some(match bbox {
+                        None => b,
+                        Some(a) => crate::Aabb {
+                            min: std::array::from_fn(|k| a.min[k].min(b.min[k])),
+                            max: std::array::from_fn(|k| a.max[k].max(b.max[k])),
+                        },
+                    });
+                }
+                lines.push(h.line_set(&o.name));
+                continue;
+            }
             let sk = match &o.skeleton {
                 Some(sn) => match skel_map.iter().find(|(n, _)| n == sn) {
                     Some((_, k)) => Some(*k),
@@ -450,12 +464,19 @@ impl Session {
             materials,
             images,
             pose_clip: clip,
+            lines,
             ..Default::default()
         };
         let (glb, st) =
             gltf::export_glb_with_stats(&scene, &opts).map_err(|e| CommandError::Export {
                 reason: e.to_string(),
             })?;
+        if st.fallback_tangents > 0 {
+            warnings.push(format!(
+                "{} vertex tangent(s) were parallel to their normal (or missing): written as an arbitrary direction across the normal; re-run the op that made them after editing normals",
+                st.fallback_tangents
+            ));
+        }
         if st.nonuniform_pose_joints > 0 {
             warnings.push(format!(
                 "{} posed joint(s) have a non-uniformly scaled bind: glTF applies the clip's rotation after that scale, so viewers show the pose only approximately (preview is exact)",
@@ -473,6 +494,7 @@ impl Session {
                 faces: None,
                 bbox: bbox.map(bbox_info),
                 glb_bytes: Some(glb.len()),
+                line_segments: (st.line_segments > 0).then_some(st.line_segments),
                 ..Default::default()
             }),
             warnings,

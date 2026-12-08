@@ -1,0 +1,11 @@
+{
+  "note": "Hair score geometry cases: the same input curves (a hair-look groom) through meshforge hair-ops and Blender's bundled hair node groups. Deterministic steps (trim, smooth, straighten) compare point by point; seeded steps (frizz, curl, clump) compare by distribution.",
+  "cases": [
+    {"name": "trim_long", "groom": "long", "steps": [{"op": "trim", "length": 0.2}]},
+    {"name": "smooth_curly", "groom": "curly", "steps": [{"op": "smooth", "iterations": 10, "weight": 0.5}]},
+    {"name": "straighten_curly", "groom": "curly", "steps": [{"op": "straighten", "amount": 0.5}]},
+    {"name": "frizz_long", "compare": "distribution", "groom": "long", "steps": [{"op": "frizz", "distance": 0.005}]},
+    {"name": "curl_long", "compare": "distribution", "groom": "long", "steps": [{"op": "curl", "radius": 0.008, "frequency": 10, "start": 0.1}]},
+    {"name": "clump_long", "compare": "distribution", "groom": "long", "steps": [{"op": "clump", "guide_distance": 0.02, "factor": 1.0}]}
+  ]
+}

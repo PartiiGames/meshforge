@@ -8,7 +8,8 @@
 //! - [`presets`]: wood, stone, brick, metal, fabric, grass, dirt, rust, ...
 //! - [`generate`]: evaluates a recipe into [`PbrTextures`] (multithreaded
 //!   with the `rayon` feature; the texels do not depend on the thread count).
-//! - [`png`]: PNG encoding for export.
+//! - [`cost`]: peak memory and work of a call, before it runs.
+//! - [`png`]: PNG output of the maps (over `io::png_encode`).
 //!
 //! ```
 //! use meshforge::texture::{generate, presets};
@@ -18,6 +19,8 @@
 //! assert_eq!(t.base_color.data.len(), 64 * 64 * 3);
 //! ```
 
+mod cost;
+pub use cost::{cost, Cost, LAYER_WORK};
 pub mod maps;
 pub mod noise;
 mod patterns;

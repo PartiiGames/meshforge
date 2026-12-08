@@ -225,3 +225,129 @@ fn argument_errors() {
     assert_eq!(e["field"], "size", "{e}");
     assert!(s.images.is_empty(), "nothing stored on errors");
 }
+
+#[cfg(feature = "texgen")]
+#[test]
+fn memory_and_work_are_refused_before_allocating() {
+    let mut s = Session::new();
+    // 32 fields at 4096^2: about 2.4 GB of float maps, refused up front
+    // (the call returns at once instead of allocating).
+    let fields: Vec<Value> = (0..32)
+        .map(|i| json!({"name":format!("f{i}"),"layers":[{"pattern":{"type":"checker"}}]}))
+        .collect();
+    let e = err(
+        &mut s,
+        json!({"op":"generate_texture","recipe":{"size":4096,"fields":fields}}),
+    );
+    assert_eq!(e["field"], "size", "{e}");
+    assert!(e["message"].as_str().unwrap().contains("memory"), "{e}");
+    // AO 32 directions x 64 steps at 4096: 2048 taps per texel.
+    let ao = json!({"op":"generate_texture","recipe":{"size":4096,
+        "fields":[{"name":"h","layers":[{"pattern":{"type":"checker"}}]}],
+        "height":{"field":"h"},"ao":{"directions":32,"steps":64}}});
+    let e = err(&mut s, ao);
+    assert_eq!(e["field"], "size", "{e}");
+    assert!(e["message"].as_str().unwrap().contains("work"), "{e}");
+    // The same AO at 256 is fine.
+    ok(
+        &mut s,
+        json!({"op":"generate_texture","recipe":{"size":256,
+            "fields":[{"name":"h","layers":[{"pattern":{"type":"checker"}}]}],
+            "height":{"field":"h"},"ao":{"directions":32,"steps":64}}}),
+    );
+    assert!(s.images.len() == 3 || s.images.len() == 2);
+}
+
+#[cfg(feature = "texgen")]
+#[test]
+fn every_preset_fits_the_caps() {
+    use crate::texture::{cost, presets};
+    for p in presets::NAMES {
+        let mut r = presets::get(p).unwrap();
+        r.size = 2048;
+        let c = cost(&r, None).unwrap();
+        let mut r4 = r.clone();
+        r4.size = 4096;
+        // 4096 fits on 64-bit targets (wasm32 refuses it: 512 MB).
+        if cfg!(target_pointer_width = "64") {
+            let c4 = cost(&r4, None).unwrap();
+            assert!(
+                c4.bytes <= super::texgen_cmd::MAX_TEXGEN_MEMORY,
+                "{p}: {c4:?}"
+            );
+            assert!(c4.work <= super::texgen_cmd::MAX_TEXGEN_WORK, "{p}: {c4:?}");
+        }
+        assert!(
+            c.bytes <= super::texgen_cmd::MAX_TEXGEN_MEMORY,
+            "{p}: {c:?}"
+        );
+        assert!(c.work <= super::texgen_cmd::MAX_TEXGEN_WORK, "{p}: {c:?}");
+    }
+}
+
+#[cfg(feature = "texgen")]
+#[test]
+fn bad_faces_store_no_images() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"crate"}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"generate_texture","preset":"wood","size":16,"seed":1}),
+    );
+    let before: Vec<_> = s
+        .images
+        .iter()
+        .map(|i| (i.name.clone(), i.image.data.clone()))
+        .collect();
+    // Same name, other seed, bad faces: refused, the earlier images stay.
+    let e = err(
+        &mut s,
+        json!({"op":"generate_texture","preset":"wood","size":16,"seed":2,"object":"crate","faces":[999999]}),
+    );
+    assert_eq!(e["code"], "face_not_found", "{e}");
+    let after: Vec<_> = s
+        .images
+        .iter()
+        .map(|i| (i.name.clone(), i.image.data.clone()))
+        .collect();
+    assert_eq!(before, after);
+    let e = err(
+        &mut s,
+        json!({"op":"generate_texture","preset":"stone","size":16,"object":"crate","faces":[0],"target":"object"}),
+    );
+    assert_eq!(e["field"], "target", "{e}");
+    assert_eq!(s.images.len(), before.len());
+}
+
+#[cfg(feature = "texgen")]
+#[test]
+fn rings_and_gradients_are_not_reported_seamless() {
+    let mut s = Session::new();
+    for pat in [
+        json!({"type":"wave","kind":"rings"}),
+        json!({"type":"gradient"}),
+    ] {
+        let r = ok(
+            &mut s,
+            json!({"op":"generate_texture","name":"g","recipe":{"size":16,"tileable":true,
+                "fields":[{"name":"a","layers":[{"pattern":pat}]}]}}),
+        );
+        assert_eq!(r["texture"]["tileable"], false, "{r}");
+        assert!(
+            r["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w.as_str().unwrap().contains("not seamless")),
+            "{r}"
+        );
+    }
+    let r = ok(
+        &mut s,
+        json!({"op":"generate_texture","preset":"wood","size":16}),
+    );
+    assert_eq!(r["texture"]["tileable"], true);
+}

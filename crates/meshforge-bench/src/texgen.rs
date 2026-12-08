@@ -111,19 +111,20 @@ pub fn dump(dir: &std::path::Path, name: &str, p: &Value) -> Result<(), String> 
     let r = recipe(p)?;
     let t = generate(&r).map_err(|e| e.to_string())?;
     let io = |e: std::io::Error| format!("{}: {e}", dir.display());
+    let pe = |e: meshforge::io::png_encode::PngEncodeError| e.0;
     let w = |k: &str, m: &Texture| write_texf(&dir.join(format!("{name}.{k}.texf")), m).map_err(io);
     w("base_color", &t.base_color)?;
     w("roughness", &t.roughness)?;
     std::fs::write(
         dir.join(format!("{name}.base_color.png")),
-        png::encode8(&t.base_color, true),
+        png::encode8(&t.base_color, true).map_err(pe)?,
     )
     .map_err(io)?;
     if let Some(n) = &t.normal {
         w("normal", n)?;
         std::fs::write(
             dir.join(format!("{name}.normal.png")),
-            png::encode_normal(n),
+            png::encode_normal(n).map_err(pe)?,
         )
         .map_err(io)?;
     }
@@ -134,7 +135,11 @@ pub fn dump(dir: &std::path::Path, name: &str, p: &Value) -> Result<(), String> 
         || t.metallic.data.iter().any(|&x| x != 0.0)
         || t.roughness.data.iter().any(|&x| x != 0.5)
     {
-        std::fs::write(dir.join(format!("{name}.orm.png")), png::encode_orm(&t)).map_err(io)?;
+        std::fs::write(
+            dir.join(format!("{name}.orm.png")),
+            png::encode_orm(&t).map_err(pe)?,
+        )
+        .map_err(io)?;
     }
     Ok(())
 }
