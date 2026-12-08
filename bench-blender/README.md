@@ -468,7 +468,9 @@ coverage (`silhouette::compare_opacity`, one shared pixel mask), beside
 the opaque-card and flat 50 % controls. `target/release/hair-alpha-eval
 [--alpha union|coverage] ball <groom.bin>...` on one boat xlarge VM per
 run: the main table from the gate on commit 44a324f, the held-out table
-from the run on commit c2bb4c6 (the same bake code).
+from the gate on commit 38459c4 (the same bake code; the card fix below
+changed only the held-out short row: before it, IoU 0.786 and union MAE
+0.302).
 
 - `union` (default): the coverage of all the cell's cards' strands
   together. It keeps an alpha-tested (MASK) card's silhouette, but every
@@ -494,12 +496,12 @@ Held-out, half density:
 
 | input | strands | union IoU | union MAE (bias) | coverage IoU | coverage MAE (bias) | opaque IoU / MAE | flat MAE |
 |---|---:|---|---|---|---|---|---:|
-| short | 20,630 | 0.786 / 0.787 / 0.786 | 0.302 (+0.289) | 0.786 / 0.764 / 0.530 | 0.129 (+0.058) | 0.785 / 0.336 | 0.205 |
+| short | 20,630 | 0.942 / 0.940 / 0.938 | 0.240 (+0.224) | 0.942 / 0.879 / 0.591 | 0.132 (+0.039) | 0.943 / 0.256 | 0.180 |
 | long | 20,630 | 0.942 / 0.942 / 0.942 | 0.149 (+0.135) | 0.942 / 0.934 / 0.842 | 0.108 (+0.073) | 0.942 / 0.157 | 0.131 |
 | curly | 12,317 | 0.917 / 0.917 / 0.917 | 0.146 (+0.079) | 0.917 / 0.914 / 0.893 | 0.130 (+0.043) | 0.917 / 0.147 | 0.128 |
 | ponytail | 18,053 | 0.917 / 0.913 / 0.907 | 0.116 (+0.081) | 0.917 / 0.717 / 0.243 | 0.088 (-0.013) | 0.917 / 0.137 | 0.117 |
 | fur | 35,000 | 0.762 / 0.737 / 0.710 | 0.529 (+0.489) | 0.761 / 0.396 / 0.069 | 0.186 (+0.097) | 0.782 / 0.613 | 0.398 |
-| mean of 5 | | | 0.248 | | 0.128 | 0.278 | 0.196 |
+| mean of 5 | | | 0.236 | | 0.129 | 0.262 | 0.191 |
 
 `coverage` lowers the MAE on every input, held-out ones included, and is
 below the flat 50 % control on 10 of the 11 inputs (not on held-out
@@ -515,8 +517,45 @@ and its MAE is not claimed either. Also tried, parameter-free, and not
 kept: a strand counted once per texel across its segments (no change),
 the geometric mean of the cards' transmittances and the most covered card
 (each between the two, with lower IoU than `union` at 0.3 / 0.5). Fur and
-the half-density short groom lose silhouette with opaque cards too: their
-cards miss coverage (a card-shape issue, not alpha).
+the half-density short groom lost silhouette with opaque cards too. For
+short that was a card bug, fixed (below); fur's cards still miss coverage.
+
+Card geometry, opaque cards, every level (`hair-alpha-eval --geom`, same
+inputs, gate on commit 38459c4). Coverage is the share of strand pixels
+the cards cover, precision the share of card pixels on strands:
+
+| input | strands | cards | IoU lod0 / 1 / 2 | coverage lod0 / 1 / 2 | precision lod0 / 1 / 2 |
+|---|---:|---|---|---|---|
+| ball | 50,000 | 2000 / 666 / 222 | 0.941 / 0.910 / 0.890 | 0.959 / 0.965 / 0.964 | 0.981 / 0.941 / 0.921 |
+| short | 41,270 | 1651 / 550 / 183 | 0.958 / 0.949 / 0.913 | 0.985 / 0.971 / 0.930 | 0.972 / 0.976 / 0.981 |
+| long | 41,270 | 1651 / 550 / 183 | 0.942 / 0.924 / 0.896 | 0.984 / 0.969 / 0.940 | 0.956 / 0.952 / 0.951 |
+| curly | 24,619 | 985 / 328 / 109 | 0.925 / 0.870 / 0.799 | 0.937 / 0.874 / 0.804 | 0.987 / 0.995 / 0.992 |
+| ponytail | 36,117 | 1445 / 481 / 160 | 0.923 / 0.866 / 0.808 | 0.970 / 0.942 / 0.897 | 0.950 / 0.915 / 0.891 |
+| fur | 70,000 | 2000 / 666 / 222 | 0.854 / 0.707 / 0.510 | 0.869 / 0.718 / 0.517 | 0.980 / 0.979 / 0.974 |
+| short, half | 20,630 | 826 / 275 / 91 | 0.943 / 0.921 / 0.880 | 0.977 / 0.957 / 0.900 | 0.965 / 0.960 / 0.975 |
+| long, half | 20,630 | 826 / 275 / 91 | 0.942 / 0.910 / 0.876 | 0.981 / 0.966 / 0.922 | 0.959 / 0.940 / 0.947 |
+| curly, half | 12,317 | 493 / 164 / 54 | 0.917 / 0.857 / 0.773 | 0.928 / 0.863 / 0.775 | 0.987 / 0.991 / 0.997 |
+| ponytail, half | 18,053 | 723 / 241 / 80 | 0.917 / 0.861 / 0.796 | 0.964 / 0.939 / 0.875 | 0.950 / 0.912 / 0.898 |
+| fur, half | 35,000 | 1400 / 466 / 155 | 0.782 / 0.627 / 0.467 | 0.817 / 0.648 / 0.481 | 0.948 / 0.950 / 0.942 |
+| mean of 11, lod0 | | | 0.913 | 0.943 | 0.967 |
+
+The fix: a card took its length from all its strands but its shape from
+an even stride of at most 32 (48 on coarser levels); when the longest
+strands were the skipped ones, its last rows had no strands and ran to
+the origin, across the model (a 1.71 long card on 0.05 hair). A card is
+now no longer than the longest strand it samples. Against main
+(44bb62f0), three cells changed: half-density short lod0 IoU 0.785 to
+0.943 (precision 0.826 to 0.965), curly lod2 0.640 to 0.799, and
+half-density fur lod2 0.474 to 0.467 (its broken card had happened to lie
+over fur; precision 0.920 to 0.942). Every other cell is the same.
+
+Fur still misses coverage, most on coarse levels (lod2 0.52): its
+strands are short and unclumped, so a flat card per patch of 35 strands
+covers them poorly, and the card count is capped at 2000. In a run
+before this fix (commit aad1a3d), more cards helped the other grooms (one
+card per 12 strands instead of 25: half-density fur lod0 IoU 0.782 to
+0.824, curly 0.925 to 0.940) but left full fur at the cap; that is
+a triangle-budget choice, not made here.
 
 ### Fur shells and fins (`hair_fur_ball`, quality only)
 
@@ -1292,8 +1331,8 @@ Input generator **room** `(n, pad)`: ten rectangles (floor, ceiling, three walls
 
 Lightmaps: both sides store irradiance / π without albedo (Blender's Diffuse bake with Color off). Lights in Blender units: sun angle 0, point radius 0 (meshforge: intensity = power / 4π, as Cycles). Blender's sample clamping is off (`sample_clamp_direct = sample_clamp_indirect = 0`; Cycles clamps indirect samples at 10 by default, a biased firefly filter that meshforge does not apply). meshforge's bounces = Cycles' diffuse and max bounces. Quality: channel 0 PSNR/SSIM against Blender's 16384-path bake (`bake_lightmap_room_1k_ref16k` in `cases-bake.json`), "within tolerance" when ours is no further from it than Blender's own bake at the row's sample count.
 
-Denoised rows (`bake_ao_terrain_1k_denoised`, `bake_lightmap_room_1k_denoised`): ours runs with `meshforge_params` (fewer samples plus `denoise` 3) against Blender's default bake. They are bracketed and left out of the geometric mean; the board prints the denoise's mean bias beside each (ours' mean over Blender's inside the mask: within 0.1% for AO at 4-32 samples and for the lightmap at 4 / 8 / 16 / 32 samples since the energy correction, which moved the lightmap from -4.3% / -2.3% / -1.1% / -0.5% and AO at 8 samples from +0.3%). A denoised row claims "matched PSNR" only when its verdict is "within tolerance" or "match" and the run compared both converged references and found them within 30 dB; otherwise it says "no claim".
+Denoised rows (`bake_ao_terrain_1k_denoised`, `bake_lightmap_room_1k_denoised`): ours runs with `meshforge_params` (fewer samples plus `denoise` 3) against Blender's default bake. They are bracketed and left out of the geometric mean; the board prints the denoise's mean bias beside each (ours' mean over Blender's inside the mask: within 0.1% for AO at 4-32 samples (was +1.0% / +0.3% / +0.1% / +0.1%) and for the lightmap at 4 / 8 / 16 / 32 samples (was -4.3% / -2.3% / -1.1% / -0.5%), since the denoise's energy correction; that correction is local and capped at 2x, so sparse bright fireflies on near-black still lose most of their energy). A denoised row claims "matched PSNR" only when its verdict is "within tolerance" or "match" and the run compared both converged references and found them within 30 dB; otherwise it says "no claim".
 
-Lightmap references: our 4096-path lightmap agrees with a second seed of itself 29.7 dB (PSNR, peak 1), Blender's with itself 27.9 dB, and ours with Blender's 28.5 dB, with equal means (3.1301 vs 3.1295). Before the sampler fix (each bounce now samples its own Sobol dimension pair) ours agreed with itself only 10.6 dB and with Blender 13.6 dB, and both lightmap rows were "no claim". At 16384 paths per side (`bake_lightmap_room_1k_ref16k` and `_s2`, boat xlarge, 16 threads) ours agrees with Blender's 33.98 dB (seed 2: 33.96 dB; ours seed 1 vs Blender seed 2: 33.96 dB), ours with itself 35.68 dB, Blender's with itself 33.98 dB, means 3.13007 vs 3.13023; the rows are judged against these (the 30 dB rule, PSNR at peak 1, is unchanged). Against them both lightmap rows are within tolerance: raw (64 paths) 13.51 vs 11.94 dB, denoised (16 paths + denoise 3) 21.71 vs 11.94 dB (ours / Blender's 64-path bake), so the denoised row claims matched PSNR with a mean bias of -1.1%. Sweep against the same references (ours / Blender, dB): raw 8, 16, 32, 64 paths 2.87/1.60, 6.18/5.07, 9.76/8.49, 13.51/11.94; denoised 4, 8, 16, 32 paths 14.96/-1.76, 18.65/1.60, 21.71/5.07, 23.91/8.49 (Blender at the same sample count, no denoise). Since the denoise's energy correction (0e40e89, boat xlarge) the denoised sweep is 18.36, 21.10, 23.54, 25.81 dB (ours; Blender's unchanged) with the mean within 0.1% of Blender's at every count, so the denoised row (16 paths) reads 23.54 vs 5.07 dB at the same samples and 23.54 vs 11.94 dB against Blender's 64-path bake. Reference cases have `"status": "reference"`: they run only when named with `--case` (about 1.5 h per 16384-path case on both sides at 16 threads), never in a full sweep; `bench-quality` reads a reference from the run's `meshes/<side>/` or, if absent, from `$MESHFORGE_BENCH_REFS/<side>/<case>.f32`; when neither has it the row is unjudged and the notes name the missing file (no fallback to the 4096-path references). The 16384-path files are not in the repo: their SHA-256 sums and the rebuild command are in [refs/README.md](refs/README.md). AO, thickness and normal bakes integrate 2D domains and were not affected.
+Lightmap references: our 4096-path lightmap agrees with a second seed of itself 29.7 dB (PSNR, peak 1), Blender's with itself 27.9 dB, and ours with Blender's 28.5 dB, with equal means (3.1301 vs 3.1295). Before the sampler fix (each bounce now samples its own Sobol dimension pair) ours agreed with itself only 10.6 dB and with Blender 13.6 dB, and both lightmap rows were "no claim". At 16384 paths per side (`bake_lightmap_room_1k_ref16k` and `_s2`, boat xlarge, 16 threads) ours agrees with Blender's 33.98 dB (seed 2: 33.96 dB; ours seed 1 vs Blender seed 2: 33.96 dB), ours with itself 35.68 dB, Blender's with itself 33.98 dB, means 3.13007 vs 3.13023; the rows are judged against these (the 30 dB rule, PSNR at peak 1, is unchanged). Against them both lightmap rows are within tolerance: raw (64 paths) 13.51 vs 11.94 dB, denoised (16 paths + denoise 3) 23.54 vs 11.94 dB (ours / Blender's 64-path bake; was 21.71 before the denoise's energy correction), so the denoised row claims matched PSNR with a mean bias within 0.1% (was -1.1%). Sweep against the same references (ours / Blender, dB; 0aead47, boat xlarge): raw 8, 16, 32, 64 paths 2.87/1.60, 6.18/5.07, 9.76/8.49, 13.51/11.94; denoised 4, 8, 16, 32 paths 18.36/-1.76, 21.10/1.60, 23.54/5.07, 25.81/8.49 (Blender at the same sample count, no denoise; ours was 14.96, 18.65, 21.71, 23.91 before the correction), with the mean within 0.1% of Blender's at every count. Reference cases have `"status": "reference"`: they run only when named with `--case` (about 1.5 h per 16384-path case on both sides at 16 threads), never in a full sweep; `bench-quality` reads a reference from the run's `meshes/<side>/` or, if absent, from `$MESHFORGE_BENCH_REFS/<side>/<case>.f32`; when neither has it the row is unjudged and the notes name the missing file (no fallback to the 4096-path references). The 16384-path files are not in the repo: their SHA-256 sums and the rebuild command are in [refs/README.md](refs/README.md). AO, thickness and normal bakes integrate 2D domains and were not affected.
 
 Which rows count: `compare.py` puts a row in the geometric mean and the 2x tally only when its quality verdict is "match" or "within tolerance" (and the output counts match and no board kind brackets it). "differs" / "worse than Blender" rows are bracketed as "quality differs"; unjudged and reported verdicts as "not judged: <verdict>"; an unknown board kind as such. The memory geometric mean uses the same rule: only rows whose speed counts. Tests: `python3 -m unittest discover -s bench-blender -p 'test_*.py'`.
