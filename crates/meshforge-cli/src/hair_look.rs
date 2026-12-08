@@ -146,7 +146,15 @@ fn human(style: Style, strands: u32) -> (meshforge::hair::synth::SynthGroom, Vec
 pub fn build(name: &str, scale_n: f32) -> CliResult<Groom> {
     let sn = |n: f32| ((n * scale_n) as u32).max(50);
     let mut b = Builder::new();
-    let (meshes, target, frame, melanin, mat) = match name {
+    // `<groom>@m<melanin>r<redness>`: the same groom with another hair
+    // colour (held-out colour checks of the renderer against Cycles).
+    let (base, colour) = match name.split_once('@') {
+        Some((g, c)) => (g, Some(parse_colour(c).ok_or_else(|| {
+            CliError::usage(format!("bad hair colour '{c}' in groom '{name}'")).hint("write <groom>@m<melanin>r<redness>, both 0..1, e.g. long@m0.55r0.9")
+        })?)),
+        None => (name, None),
+    };
+    let (meshes, target, frame, melanin, mat) = match base {
         "short" => {
             let (g, meshes) = human(Style::Short, sn(40000.0));
             for s in &g.guides.strands {
@@ -282,6 +290,7 @@ pub fn build(name: &str, scale_n: f32) -> CliResult<Groom> {
             return Err(CliError::usage(format!("unknown groom '{other}'")).hint(format!("grooms: {}", GROOMS.join(", "))));
         }
     };
+    let melanin = colour.unwrap_or(melanin);
     let sigma0 = sigma_a_from_melanin_amount(melanin[0], melanin[1]);
     let n = b.strands();
     // Per-strand colour variation, the same on both renderers.
@@ -322,6 +331,13 @@ fn creature() -> (Vec<(String, TriSurface, [f32; 3])>, Point3) {
     }
     parts.push(("tail".into(), place(Mesh::uv_sphere(1.0, 24, 12), [0.12, 0.03, 0.03], [-0.31, y + 0.06, 0.0]), FUR_BODY));
     (parts, [0.0, 0.26, 0.0])
+}
+
+/// Parses `m<melanin>r<redness>` (both in 0..1).
+fn parse_colour(c: &str) -> Option<[f32; 2]> {
+    let (m, r) = c.strip_prefix('m')?.split_once('r')?;
+    let (m, r): (f32, f32) = (m.parse().ok()?, r.parse().ok()?);
+    ((0.0..=1.0).contains(&m) && (0.0..=1.0).contains(&r)).then_some([m, r])
 }
 
 /// Lights and world shared by both renderers.
@@ -508,5 +524,18 @@ mod tests {
         };
         let (rgb, _) = hs::render(&cams[0], &scene, &Options { ss: 1, shadow_res: 64, dome_res: 16, ..Default::default() });
         assert_eq!(rgb.len(), 24 * 24 * 3);
+    }
+
+    #[test]
+    fn groom_colour_variants_change_only_the_absorption() {
+        let a = build("long", 0.01).unwrap();
+        let b = build("long@m0.55r0.9", 0.01).unwrap();
+        assert_eq!(a.positions, b.positions);
+        assert_eq!(b.melanin, [0.55, 0.9]);
+        assert_eq!(b.material.sigma_a, sigma_a_from_melanin_amount(0.55, 0.9));
+        assert_ne!(a.sigma, b.sigma);
+        for bad in ["long@", "long@m2r0", "long@x0.5r0.5", "long@m0.5", "nope@m0.5r0.5"] {
+            assert!(build(bad, 0.01).is_err(), "{bad}");
+        }
     }
 }

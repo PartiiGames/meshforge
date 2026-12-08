@@ -304,7 +304,7 @@ stability of the file's hair_{k}_{i} chains (verlet, gravity, head/shoulder coll
     // Experimental (hidden from --help; see docs/cli.md "Experimental commands").
     #[cfg(feature = "experimental")]
     /// Hair look harness: build the test grooms, render turntables with the strand renderer, export for Blender.
-    #[command(hide = true, after_help = "Examples:\n  meshforge hair-look --out-dir out/look\n  meshforge hair-look --grooms short,fur --size 256 --strands-scale 0.25 --no-export\n\nGrooms: short, long, curly, ponytail, fur. Writes <out-dir>/<groom>/mf_v<k>.png, scene.json, groom.bin, *.obj\nand <out-dir>/mf_run.json. bench-hair-look/ renders the same grooms in Blender and builds the council sheets.")]
+    #[command(hide = true, after_help = "Examples:\n  meshforge hair-look --out-dir out/look\n  meshforge hair-look --grooms short,fur --size 256 --strands-scale 0.25 --no-export\n\nGrooms: short, long, curly, ponytail, fur; <groom>@m<melanin>r<redness> renders one with another hair colour (e.g. long@m0.55r0.9). Writes <out-dir>/<groom>/mf_v<k>.png, scene.json, groom.bin, *.obj\nand <out-dir>/mf_run.json. bench-hair-look/ renders the same grooms in Blender and builds the council sheets.")]
     HairLook {
         /// Output directory.
         #[arg(long, default_value = "hair-look")]
