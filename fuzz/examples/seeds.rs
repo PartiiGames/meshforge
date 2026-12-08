@@ -76,10 +76,10 @@ fn main() {
     // generate_texture: a preset, a recipe, a triplanar bake and a bad
     // recipe, fuzz-sized (size <= 64, as command_batch requires).
     for t in [
-        r#"[{"op":"create_primitive","kind":"cube","name":"c"},{"op":"generate_texture","preset":"stone","size":32,"seed":3,"object":"c","uv_scale":[2,2]},{"op":"export_glb"}]"#,
-        r#"[{"op":"generate_texture","name":"cells","size":32,"recipe":{"seed":7,"tileable":true,"fields":[{"name":"n","layers":[{"pattern":{"type":"noise","scale":4,"detail":3}},{"pattern":{"type":"voronoi","scale":5,"metric":"manhattan"},"blend":"overlay","opacity":0.5}]},{"name":"w","layers":[{"pattern":{"type":"wave","kind":"rings","scale":3}}]}],"base_color":[{"field":"n","ramp":[{"pos":0,"color":"#202020"},{"pos":1,"color":"#e0c080"}]}],"roughness":{"field":"w"},"height":{"field":"n","depth":0.01},"normal":{},"ao":{"radius":0.05,"directions":4,"steps":4},"wear":{"amount":0.3}}}]"#,
-        r#"[{"op":"create_primitive","kind":"cube","name":"c"},{"op":"uv_unwrap","object":"c"},{"op":"generate_texture","preset":"brick","size":32,"object":"c","projection":"triplanar","scale":0.5,"sharpness":8}]"#,
-        r#"[{"op":"generate_texture","size":16,"recipe":{"fields":[{"name":"a","layers":[{"pattern":{"type":"field","name":"a"}}]}],"height":{"field":"missing"},"ao":{"directions":99}}}]"#,
+        r##"[{"op":"create_primitive","kind":"cube","name":"c"},{"op":"generate_texture","preset":"stone","size":32,"seed":3,"object":"c","uv_scale":[2,2]},{"op":"export_glb"}]"##,
+        r##"[{"op":"generate_texture","name":"cells","size":32,"recipe":{"seed":7,"tileable":true,"fields":[{"name":"n","layers":[{"pattern":{"type":"noise","scale":4,"detail":3}},{"pattern":{"type":"voronoi","scale":5,"metric":"manhattan"},"blend":"overlay","opacity":0.5}]},{"name":"w","layers":[{"pattern":{"type":"wave","kind":"rings","scale":3}}]}],"base_color":[{"field":"n","ramp":[{"pos":0,"color":"#202020"},{"pos":1,"color":"#e0c080"}]}],"roughness":{"field":"w"},"height":{"field":"n","depth":0.01},"normal":{},"ao":{"radius":0.05,"directions":4,"steps":4},"wear":{"amount":0.3}}}]"##,
+        r##"[{"op":"create_primitive","kind":"cube","name":"c"},{"op":"uv_unwrap","object":"c"},{"op":"generate_texture","preset":"brick","size":32,"object":"c","projection":"triplanar","scale":0.5,"sharpness":8}]"##,
+        r##"[{"op":"generate_texture","size":16,"recipe":{"fields":[{"name":"a","layers":[{"pattern":{"type":"field","name":"a"}}]}],"height":{"field":"missing"},"ao":{"directions":99}}}]"##,
     ] {
         walk(&serde_json::from_str::<Value>(t).unwrap(), &mut words);
         write(t);
