@@ -13,6 +13,20 @@
 //! - value: the difference in value against the local noise level (a 3x3
 //!   spatial standard deviation, as in SVGF), so real detail survives.
 //!
+//! The value weight drops outliers, and in a path-traced map the outliers
+//! are mostly bright (rare paths that found a light), so the filtered map
+//! comes out darker than its input on average. Energy correction undoes
+//! that: the same à-trous passes with the geometry weights only (a linear
+//! filter, so it keeps the mean) blur the input and the result, per
+//! channel, and each channel of each texel is scaled by the ratio of its
+//! two blurs. That restores the local mean at the filter's reach (2^passes
+//! texels) while keeping the edge-aware detail, without moving energy
+//! between channels. Limits: the ratio is clamped to 0.5-2, and a result
+//! blur below 1e-6 is left alone, so where the local mean needs more than
+//! 2x (sparse bright fireflies on a near-black background) part of the
+//! loss stays, up to ~96% of a firefly's energy on black. The result stays
+//! within the input's range per channel.
+//!
 //! Only baked texels are read and written. The result is a pure function of
 //! the input: rows are filtered in parallel, but every texel sums its taps
 //! in a fixed order, so it is identical for any thread count.
@@ -134,6 +148,17 @@ pub(crate) fn denoise(
     #[cfg(not(feature = "rayon"))]
     let sigma: Vec<f32> = (0..n).map(sigma_of).collect();
     let sigma_v = 4.0f32;
+    // Input range per channel, for the energy correction (which reads the
+    // input from `data`, untouched until the end).
+    let mut range = [(f32::INFINITY, f32::NEG_INFINITY); 4];
+    for i in (0..n).filter(|&i| baked(i)) {
+        for (c, r) in range.iter_mut().enumerate().take(channels.min(4)) {
+            let v = data[i * channels + c];
+            if v.is_finite() {
+                *r = (r.0.min(v), r.1.max(v));
+            }
+        }
+    }
     let mut src = data.to_vec();
     let filter_row = |src: &[f32], y: usize, step: usize, out: &mut [f32]| {
         for x in 0..w {
@@ -202,6 +227,87 @@ pub(crate) fn denoise(
         }
         src = dst;
     }
+    drop(sigma);
+    // Energy correction, per channel: a geometry-only (linear) blur of the
+    // input and of the result over the same passes, then each channel is
+    // scaled by the ratio of its two blurs (clamped to 0.5-2), so what the
+    // value weight rejected comes back locally, at the filter's reach,
+    // without moving energy between channels (no hue shift).
+    let ch = channels.min(4);
+    let k = 2 * ch;
+    let mut pair: Vec<f32> = vec![0.0; n * k];
+    for i in (0..n).filter(|&i| baked(i)) {
+        for c in 0..ch {
+            pair[i * k + c] = data[i * channels + c];
+            pair[i * k + ch + c] = src[i * channels + c];
+        }
+    }
+    let blur_row = |pair: &[f32], y: usize, step: usize, out: &mut [f32]| {
+        for x in 0..w {
+            let i = y * w + x;
+            if !baked(i) {
+                continue;
+            }
+            let mut acc = [0f64; 8];
+            let mut wsum = 0f64;
+            for (ky, hy) in B3.iter().enumerate() {
+                let ny = y as i64 + (ky as i64 - 2) * step as i64;
+                if ny < 0 || ny >= h as i64 {
+                    continue;
+                }
+                for (kx, hx) in B3.iter().enumerate() {
+                    let nx = x as i64 + (kx as i64 - 2) * step as i64;
+                    if nx < 0 || nx >= w as i64 {
+                        continue;
+                    }
+                    let j = ny as usize * w + nx as usize;
+                    if !baked(j) {
+                        continue;
+                    }
+                    let off = ((kx as f32 - 2.0).powi(2) + (ky as f32 - 2.0).powi(2)).sqrt() * step as f32;
+                    let g = if j == i { 1.0 } else { geo(i, j, off.max(1.0)) };
+                    if g == 0.0 {
+                        continue;
+                    }
+                    let wt = (hx * hy * g) as f64;
+                    for (a, &v) in acc.iter_mut().zip(&pair[j * k..(j + 1) * k]) {
+                        *a += wt * v as f64;
+                    }
+                    wsum += wt;
+                }
+            }
+            if wsum > 0.0 {
+                for (o, a) in out[x * k..(x + 1) * k].iter_mut().zip(&acc) {
+                    *o = (a / wsum) as f32;
+                }
+            }
+        }
+    };
+    for p in 0..passes.min(8) {
+        let step = 1usize << p;
+        let mut dst = pair.clone();
+        #[cfg(feature = "rayon")]
+        {
+            use rayon::prelude::*;
+            dst.par_chunks_mut(w * k).enumerate().for_each(|(y, out)| blur_row(&pair, y, step, out));
+        }
+        #[cfg(not(feature = "rayon"))]
+        for (y, out) in dst.chunks_mut(w * k).enumerate() {
+            blur_row(&pair, y, step, out);
+        }
+        pair = dst;
+    }
+    for i in (0..n).filter(|&i| baked(i)) {
+        for (c, &(lo, hi)) in range.iter().enumerate().take(ch) {
+            let (a, b) = (pair[i * k + c], pair[i * k + ch + c]);
+            // A ratio from a near-black or non-finite blur would only add noise.
+            let r = if b > 1e-6 && a.is_finite() && a >= 0.0 { (a / b).clamp(0.5, 2.0) } else { 1.0 };
+            let v = &mut src[i * channels + c];
+            if v.is_finite() && lo <= hi {
+                *v = (*v * r).clamp(lo, hi);
+            }
+        }
+    }
     data.copy_from_slice(&src);
 }
 
@@ -236,6 +342,105 @@ mod tests {
         for y in 0..h {
             assert!(d[y * w + w / 2 - 1] < 0.35 && d[y * w + w / 2] > 0.65);
         }
+    }
+
+    /// Path-traced style noise: mostly dim samples with rare bright ones.
+    /// The value weight drops the bright ones; the energy correction must
+    /// bring the mean back.
+    #[test]
+    fn keeps_the_mean_of_firefly_noise() {
+        let (w, h) = (96usize, 64usize);
+        let (pos, nrm) = plane(w, h);
+        let src: Vec<f32> = (0..w * h).map(|i| if noise(i) > 0.4 { 3.0 } else { 0.3 }).collect();
+        let mask = vec![MASK_BAKED; w * h];
+        let mean = |d: &[f32]| d.iter().map(|&v| v as f64).sum::<f64>() / d.len() as f64;
+        let mut d = src.clone();
+        denoise(&mut d, 1, &mask, w as u32, h as u32, &pos, &nrm, 3);
+        let bias = mean(&d) / mean(&src) - 1.0;
+        assert!(bias.abs() < 0.01, "mean bias {:.2}%", bias * 100.0);
+        // Still a denoise: the spread drops.
+        let var = |d: &[f32]| {
+            let m = mean(d);
+            d.iter().map(|&v| (v as f64 - m).powi(2)).sum::<f64>() / d.len() as f64
+        };
+        assert!(var(&d) < 0.5 * var(&src), "{} vs {}", var(&d), var(&src));
+    }
+
+    /// Two islands, one with fireflies and one clean: the correction is
+    /// local, so each keeps its own mean (a global rescale would move
+    /// energy from one to the other).
+    #[test]
+    fn keeps_the_mean_of_each_island() {
+        let (w, h) = (128usize, 64usize);
+        let (mut pos, mut nrm) = plane(w, h);
+        for i in 0..w * h {
+            if i % w >= w / 2 {
+                pos[i][2] = 100.0;
+                nrm[i] = [1.0, 0.0, 0.0];
+            }
+        }
+        let src: Vec<f32> = (0..w * h).map(|i| if i % w < w / 2 && noise(i) > 0.4 { 3.0 } else { 0.3 }).collect();
+        let mask = vec![MASK_BAKED; w * h];
+        let mut d = src.clone();
+        denoise(&mut d, 1, &mask, w as u32, h as u32, &pos, &nrm, 3);
+        // Inner texels of each half (8 texels in from every edge).
+        let inner = |d: &[f32], x0: usize| {
+            let (mut s, mut k) = (0f64, 0usize);
+            for y in 8..h - 8 {
+                for x in x0 + 8..x0 + w / 2 - 8 {
+                    s += d[y * w + x] as f64;
+                    k += 1;
+                }
+            }
+            s / k as f64
+        };
+        for x0 in [0, w / 2] {
+            let bias = inner(&d, x0) / inner(&src, x0) - 1.0;
+            assert!(bias.abs() < 0.01, "half at x {x0}: mean bias {:.2}%", bias * 100.0);
+        }
+    }
+
+    /// Coloured fireflies: the correction is per channel, so no channel
+    /// takes energy from another (no hue shift). A channel that needs more
+    /// than the 2x cap keeps part of its loss.
+    #[test]
+    fn keeps_each_channel_mean_of_coloured_fireflies() {
+        let (w, h) = (96usize, 64usize);
+        let (pos, nrm) = plane(w, h);
+        let mask = vec![MASK_BAKED; w * h];
+        let run = |bg: [f32; 3], ff: [f32; 3]| {
+            let src: Vec<f32> = (0..w * h).flat_map(|i| if noise(i) > 0.4 { ff } else { bg }).collect();
+            let mut d = src.clone();
+            denoise(&mut d, 3, &mask, w as u32, h as u32, &pos, &nrm, 3);
+            let mean = |d: &[f32], c: usize| d.iter().skip(c).step_by(3).map(|&v| v as f64).sum::<f64>() / (w * h) as f64;
+            [0, 1, 2].map(|c| mean(&d, c) / mean(&src, c) - 1.0)
+        };
+        // Every channel within the cap (local ratio up to ~1.5x): all kept.
+        let b = run([0.2, 0.3, 0.3], [1.0, 0.8, 0.2]);
+        assert!(b.iter().all(|x| x.abs() < 0.01), "biases {b:?}");
+        // Red fireflies 30x the background: red would need ~3.9x, so the 2x
+        // cap leaves it short; green and blue are untouched by red's loss
+        // (a luma ratio pushed green +19%).
+        let b = run([0.1, 0.3, 0.3], [3.0, 1.0, 0.2]);
+        assert!(b[1].abs() < 0.01 && b[2].abs() < 0.01, "biases {b:?}");
+        assert!((-0.45..-0.2).contains(&b[0]), "red bias {b:?}");
+    }
+
+    /// The documented limit: sparse bright fireflies on black need far more
+    /// than the 2x cap (or have a result blur of ~0), so most of their
+    /// energy is still lost. Kept as a test so the docs' figure stays true.
+    #[test]
+    fn sparse_fireflies_on_black_are_the_documented_limit() {
+        let (w, h) = (96usize, 64usize);
+        let (pos, nrm) = plane(w, h);
+        let src: Vec<f32> = (0..w * h).map(|i| if noise(i) > 0.48 { 3.0 } else { 0.0 }).collect();
+        let mask = vec![MASK_BAKED; w * h];
+        let mut d = src.clone();
+        denoise(&mut d, 1, &mask, w as u32, h as u32, &pos, &nrm, 3);
+        let sum = |d: &[f32]| d.iter().map(|&v| v as f64).sum::<f64>();
+        let bias = sum(&d) / sum(&src) - 1.0;
+        eprintln!("sparse fireflies on black: mean bias {:.1}%", bias * 100.0);
+        assert!((-0.99..-0.5).contains(&bias), "mean bias {:.1}%", bias * 100.0);
     }
 
     #[test]

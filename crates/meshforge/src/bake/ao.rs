@@ -36,9 +36,11 @@ pub struct AoOptions {
     /// Edge-aware denoise passes (default 0: off). Each pass doubles the
     /// filter's reach (up to [`MAX_DENOISE_PASSES`]); creases, contact
     /// edges and UV islands are kept apart. Deterministic. Brings a
-    /// low-sample bake closer to a converged one; not exactly
-    /// energy-preserving (the mean shifts slightly: +0.3% at 8 samples on
-    /// the bench terrain).
+    /// low-sample bake closer to a converged one. It then restores the
+    /// brightness the filter dropped, per channel, locally (within its
+    /// reach of 2^passes texels) and by at most 2x: on the bench terrain
+    /// the mean stays within 0.1%, but sparse bright fireflies on a
+    /// near-black background still lose most of their energy (up to ~96%).
     pub denoise: u32,
 }
 
