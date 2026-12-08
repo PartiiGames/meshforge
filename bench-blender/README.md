@@ -468,7 +468,7 @@ coverage (`silhouette::compare_opacity`, one shared pixel mask), beside
 the opaque-card and flat 50 % controls. `target/release/hair-alpha-eval
 [--alpha union|coverage] ball <groom.bin>...` on one boat xlarge VM per
 run: the main table from the gate on commit 44a324f, the held-out table
-from the gate on commit 38459c4 (the same bake code; the card fix below
+from the gate on commit 16813e2 (the same bake code; the card fix below
 changed only the held-out short row: before it, IoU 0.786 and union MAE
 0.302).
 
@@ -521,7 +521,7 @@ the half-density short groom lost silhouette with opaque cards too. For
 short that was a card bug, fixed (below); fur's cards still miss coverage.
 
 Card geometry, opaque cards, every level (`hair-alpha-eval --geom`, same
-inputs, gate on commit 38459c4). Coverage is the share of strand pixels
+inputs, gate on commit 16813e2). Coverage is the share of strand pixels
 the cards cover, precision the share of card pixels on strands:
 
 | input | strands | cards | IoU lod0 / 1 / 2 | coverage lod0 / 1 / 2 | precision lod0 / 1 / 2 |
@@ -529,25 +529,32 @@ the cards cover, precision the share of card pixels on strands:
 | ball | 50,000 | 2000 / 666 / 222 | 0.941 / 0.910 / 0.890 | 0.959 / 0.965 / 0.964 | 0.981 / 0.941 / 0.921 |
 | short | 41,270 | 1651 / 550 / 183 | 0.958 / 0.949 / 0.913 | 0.985 / 0.971 / 0.930 | 0.972 / 0.976 / 0.981 |
 | long | 41,270 | 1651 / 550 / 183 | 0.942 / 0.924 / 0.896 | 0.984 / 0.969 / 0.940 | 0.956 / 0.952 / 0.951 |
-| curly | 24,619 | 985 / 328 / 109 | 0.925 / 0.870 / 0.799 | 0.937 / 0.874 / 0.804 | 0.987 / 0.995 / 0.992 |
+| curly | 24,619 | 985 / 328 / 109 | 0.925 / 0.870 / 0.800 | 0.937 / 0.874 / 0.805 | 0.987 / 0.995 / 0.992 |
 | ponytail | 36,117 | 1445 / 481 / 160 | 0.923 / 0.866 / 0.808 | 0.970 / 0.942 / 0.897 | 0.950 / 0.915 / 0.891 |
 | fur | 70,000 | 2000 / 666 / 222 | 0.854 / 0.707 / 0.510 | 0.869 / 0.718 / 0.517 | 0.980 / 0.979 / 0.974 |
 | short, half | 20,630 | 826 / 275 / 91 | 0.943 / 0.921 / 0.880 | 0.977 / 0.957 / 0.900 | 0.965 / 0.960 / 0.975 |
 | long, half | 20,630 | 826 / 275 / 91 | 0.942 / 0.910 / 0.876 | 0.981 / 0.966 / 0.922 | 0.959 / 0.940 / 0.947 |
 | curly, half | 12,317 | 493 / 164 / 54 | 0.917 / 0.857 / 0.773 | 0.928 / 0.863 / 0.775 | 0.987 / 0.991 / 0.997 |
 | ponytail, half | 18,053 | 723 / 241 / 80 | 0.917 / 0.861 / 0.796 | 0.964 / 0.939 / 0.875 | 0.950 / 0.912 / 0.898 |
-| fur, half | 35,000 | 1400 / 466 / 155 | 0.782 / 0.627 / 0.467 | 0.817 / 0.648 / 0.481 | 0.948 / 0.950 / 0.942 |
+| fur, half | 35,000 | 1400 / 466 / 155 | 0.782 / 0.627 / 0.468 | 0.817 / 0.648 / 0.482 | 0.948 / 0.950 / 0.942 |
 | mean of 11, lod0 | | | 0.913 | 0.943 | 0.967 |
 
 The fix: a card took its length from all its strands but its shape from
 an even stride of at most 32 (48 on coarser levels); when the longest
 strands were the skipped ones, its last rows had no strands and ran to
 the origin, across the model (a 1.71 long card on 0.05 hair). A card is
-now no longer than the longest strand it samples. Against main
-(44bb62f0), three cells changed: half-density short lod0 IoU 0.785 to
-0.943 (precision 0.826 to 0.965), curly lod2 0.640 to 0.799, and
-half-density fur lod2 0.474 to 0.467 (its broken card had happened to lie
-over fur; precision 0.920 to 0.942). Every other cell is the same.
+now no longer than the longest strand it samples, and when the stride
+skips every strand that reaches the card's length, the strand that sets
+it is sampled too, so the card keeps that length. Against main
+(44bb62f0), three rows changed (IoU, coverage and precision): half-density
+short lod0 IoU 0.785 to 0.943 (coverage 0.941 to 0.977, precision 0.826 to
+0.965), curly lod2 IoU 0.640 to 0.800 (coverage 0.790 to 0.805, precision
+0.771 to 0.992), and half-density fur lod2 IoU 0.474 to 0.468 (coverage
+0.495 to 0.482, precision 0.920 to 0.942). The fur dip is mostly the
+broken card gone (it had happened to lie over fur); cards shortened by the
+first version of the fix (lengths capped at the sampled strands', commit
+38459c4) were part of it too, and sampling the length-setting strand won
+back 0.001 of IoU and coverage there. Every other cell is the same.
 
 Fur still misses coverage, most on coarse levels (lod2 0.52): its
 strands are short and unclumped, so a flat card per patch of 35 strands
@@ -563,7 +570,7 @@ Cards against `hair_fur` on the fur groom: the same strands and views,
 `hair_fur` command's defaults: 16 layers, length 0.02, gravity 0.3,
 textures 256 px at density 0.5, built on the groom's own meshes, 10,416
 triangles; each layer alpha-tested at its cutoff, fins at 0.3), one boat
-run on commit 2188291:
+gate on commit 16813e2:
 
 | groom | geometry | triangles | IoU | coverage | precision |
 |---|---|---:|---:|---:|---:|
@@ -573,7 +580,7 @@ run on commit 2188291:
 | fur | cards 5,834, lod0 baked alpha at 0.3 | 85,980 | 0.878 | 0.888 | 0.986 |
 | fur | hair_fur shells | 166,656 | 0.943 | 0.992 | 0.950 |
 | fur | hair_fur shells + fins | 197,904 | 0.943 | 0.994 | 0.948 |
-| fur, half | cards, default, lod0 / lod1 / lod2 (opaque) | 22,130 / 4,372 / 1,042 | 0.782 / 0.627 / 0.467 | 0.817 / 0.648 / 0.481 | 0.948 / 0.950 / 0.942 |
+| fur, half | cards, default, lod0 / lod1 / lod2 (opaque) | 22,130 / 4,372 / 1,044 | 0.782 / 0.627 / 0.468 | 0.817 / 0.648 / 0.482 | 0.948 / 0.950 / 0.942 |
 | fur, half | cards, default, lod0 baked alpha at 0.3 | 22,130 | 0.737 | 0.765 | 0.952 |
 | fur, half | cards 2,917 / 972 / 324 (opaque) | 45,116 / 8,638 / 2,042 | 0.859 / 0.751 / 0.586 | 0.905 / 0.785 / 0.606 | 0.944 / 0.946 / 0.947 |
 | fur, half | cards 2,917, lod0 baked alpha at 0.3 | 45,116 | 0.804 | 0.839 | 0.951 |
