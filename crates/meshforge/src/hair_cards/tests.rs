@@ -352,7 +352,7 @@ fn bake_union_alpha_hash() {
     }
     assert_eq!(got, UNION_ALPHA_HASH, "union alpha 0x{got:016x}");
 }
-const UNION_ALPHA_HASH: u64 = 0;
+const UNION_ALPHA_HASH: u64 = 0xd3ec_0cfd_fc02_6536;
 
 /// The coverage alpha map, pinned.
 #[test]
@@ -366,7 +366,7 @@ fn bake_coverage_alpha_hash() {
     if std::env::var("MESHFORGE_PRINT_HASHES").is_ok() {
         eprintln!("coverage alpha 0x{got:016x}");
     }
-    assert_eq!(got, 0, "coverage alpha 0x{got:016x}");
+    assert_eq!(got, 0xdbf9_ea29_b169_eb3e, "coverage alpha 0x{got:016x}");
 }
 
 /// Coverage alpha on several grooms: never above union at any texel (one

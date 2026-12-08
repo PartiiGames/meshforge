@@ -453,6 +453,66 @@ Quality figures above are from the functional gate on 836d36a. The axis
 check measured a median card-to-strand distance of 0.0008 (0.0213 with the
 swap undone); the culled-strands check found 0 of 524,288 texels different.
 
+### Hair-card alpha (`hair-alpha-eval`, quality only, no Blender side)
+
+How a cell's alpha map combines the cards baked into it
+(`bake::CardAlpha`, command `bake.alpha`), measured on several grooms at
+once with no per-groom setting: the hair_cards_50k ball and the five
+hair-look grooms (`meshforge hair-look` writes `<groom>/groom.bin`), plus
+the same five at half density as a held-out set (`--strands-scale 0.5`,
+not used to pick anything). Per input: default cards, the default bake
+(1024 x 512, 6 cards per cell), silhouette IoU of the finest level
+textured with the bake at alpha cutoffs 1/255 / 0.3 / 0.5, and coverage
+MAE (bias) of the alpha-blended cards against the strands' fractional
+coverage (`silhouette::compare_opacity`, one shared pixel mask), beside
+the opaque-card and flat 50 % controls. `target/release/hair-alpha-eval
+[--alpha union|coverage] ball <groom.bin>...` on one boat xlarge VM (run
+on commit 58c5875 with the code of this change; logs in the hair-alpha
+slice's review notes).
+
+- `union` (default): the coverage of all the cell's cards' strands
+  together. It keeps an alpha-tested (MASK) card's silhouette, but every
+  card shows the strands of up to 6 cards, so it overstates opacity
+  (mean bias +0.18 on the ball, about as far off as fully opaque cards).
+- `coverage` (opt-in): the mean over those cards of each card's own
+  coverage, the expected opacity of one card. Accurate for alpha-blended
+  (BLEND) or dithered materials; alpha-tested at 0.3 or 0.5, its
+  fractional values fall under the cutoff and the silhouette shrinks
+  (ponytail and fur most). The command makes the material `blend` with it.
+
+| input | strands | union IoU | union MAE (bias) | coverage IoU | coverage MAE (bias) | opaque IoU / MAE | flat MAE |
+|---|---:|---|---|---|---|---|---:|
+| ball | 50,000 | 0.941 / 0.940 / 0.940 | 0.204 (+0.183) | 0.941 / 0.924 / 0.847 | 0.131 (+0.085) | 0.941 / 0.208 | 0.136 |
+| short | 41,270 | 0.958 / 0.957 / 0.956 | 0.134 (+0.124) | 0.958 / 0.937 / 0.849 | 0.085 (+0.037) | 0.958 / 0.144 | 0.102 |
+| long | 41,270 | 0.942 / 0.943 / 0.943 | 0.113 (+0.099) | 0.942 / 0.944 / 0.911 | 0.080 (+0.054) | 0.942 / 0.120 | 0.099 |
+| curly | 24,619 | 0.925 / 0.925 / 0.925 | 0.101 (+0.034) | 0.925 / 0.922 / 0.900 | 0.089 (+0.004) | 0.925 / 0.102 | 0.093 |
+| ponytail | 36,117 | 0.927 / 0.929 / 0.928 | 0.079 (+0.047) | 0.927 / 0.847 / 0.431 | 0.065 (-0.011) | 0.923 / 0.099 | 0.085 |
+| fur | 70,000 | 0.844 / 0.831 / 0.815 | 0.470 (+0.426) | 0.844 / 0.509 / 0.097 | 0.172 (+0.043) | 0.854 / 0.520 | 0.329 |
+| mean of 6 | | | 0.183 | | 0.104 | 0.199 | 0.140 |
+
+Held-out, half density:
+
+| input | strands | union IoU | union MAE (bias) | coverage IoU | coverage MAE (bias) | opaque IoU / MAE | flat MAE |
+|---|---:|---|---|---|---|---|---:|
+| short | 20,630 | 0.786 / 0.787 / 0.786 | 0.302 (+0.289) | 0.786 / 0.764 / 0.530 | 0.129 (+0.058) | 0.785 / 0.336 | 0.205 |
+| long | 20,630 | 0.942 / 0.942 / 0.942 | 0.149 (+0.135) | 0.942 / 0.934 / 0.842 | 0.108 (+0.073) | 0.942 / 0.157 | 0.131 |
+| curly | 12,317 | 0.917 / 0.917 / 0.917 | 0.146 (+0.079) | 0.917 / 0.914 / 0.893 | 0.130 (+0.043) | 0.917 / 0.147 | 0.128 |
+| ponytail | 18,053 | 0.917 / 0.913 / 0.907 | 0.116 (+0.081) | 0.917 / 0.717 / 0.243 | 0.088 (-0.013) | 0.917 / 0.137 | 0.117 |
+| fur | 35,000 | 0.762 / 0.737 / 0.710 | 0.529 (+0.489) | 0.761 / 0.396 / 0.069 | 0.186 (+0.097) | 0.782 / 0.613 | 0.398 |
+| mean of 5 | | | 0.248 | | 0.128 | 0.278 | 0.196 |
+
+`coverage` lowers the MAE on every input, held-out ones included, and
+below the flat 50 % control on every input; at cutoff 1/255 the IoU is
+the same as `union`'s. Against Blender only the ball has a Blender bake:
+there `coverage`'s MAE 0.131 is below the careful Blender bake's 0.148 (a
+claim for blended cards only; alpha-tested, `union` is the setting to
+use, and its MAE is not claimed). Also tried, parameter-free, and not
+kept: a strand counted once per texel across its segments (no change),
+the geometric mean of the cards' transmittances and the most covered card
+(each between the two, with lower IoU than `union` at 0.3 / 0.5). Fur and
+the half-density short groom lose silhouette with opaque cards too: their
+cards miss coverage (a card-shape issue, not alpha).
+
 ### Fur shells and fins (`hair_fur_ball`, quality only)
 
 Blender has no shell-and-fin fur: its fur is real strands. The row grows

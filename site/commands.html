@@ -2406,7 +2406,15 @@ map, <code>alpha_mode</code> <code>mask</code> at <code>alpha_cutoff</code> (def
 roughness 0.6, the flow as its anisotropy map. Keys: <code>size</code> (atlas pixels,
 default <code>[1024, 512]</code>, each side 16..4096, at most 8 Mi pixels, and at
 least 16 pixels per <code>atlas_grid</code> cell),
-<code>color_variation</code> (default 0.15), <code>seed</code>, <code>alpha_cutoff</code>. <code>undo</code> removes
+<code>color_variation</code> (default 0.15), <code>seed</code>, <code>alpha_cutoff</code>, <code>alpha</code>.
+<code>alpha</code> says how a cell's alpha combines its cards: <code>union</code> (default) is
+the coverage of all their strands together, which keeps an alpha-tested
+card's silhouette but overstates its opacity (on the bench grooms mean
+coverage error 0.183, bias +0.18 too opaque); <code>coverage</code> is one card's
+mean coverage (error 0.104 on the same grooms), accurate for blending, and
+makes the material <code>alpha_mode</code> <code>blend</code> with no cutoff (<code>alpha_cutoff</code> is
+refused with it). Alpha-tested at 0.3 or 0.5, <code>coverage</code> cards lose part
+of their silhouette (bench-blender/README.md "Hair-card alpha"). <code>undo</code> removes
 the objects and the material; the images stay loaded, like <code>load_image</code>'s.</p>
 <pre><code>{"op":"hair_cards","object":"hair","cards":[600,200,60],"bake":{"size":[1024,512]}}</code></pre>
 <p>Result: <code>"hair_cards":{"strands":20000,"skipped":0,"objects":["hair_cards_lod0","hair_cards_lod1","hair_cards_lod2"],"cards":[600,200,60],"triangles":[7212,1504,352],"atlas_grid":[8,2],"material":"hair_cards","images":["hair_cards_color","hair_cards_flow","hair_cards_data"]}</code>.</p>
@@ -2414,7 +2422,8 @@ the objects and the material; the images stay loaded, like <code>load_image</cod
 max_segments x 2 (an upper bound). Errors: <code>invalid_argument</code> for a mesh
 as <code>object</code>, an empty or increasing <code>cards</code> list, more than 8 levels,
 <code>max_segments</code> outside 1..64, <code>atlas_grid</code> outside 1..4096, a negative
-width, a <code>bake.size</code> or <code>bake.alpha_cutoff</code> out of range; <code>op_failed</code> when
+width, a <code>bake.size</code> or <code>bake.alpha_cutoff</code> out of range, <code>bake.alpha_cutoff</code>
+with <code>bake.alpha</code> <code>coverage</code>; <code>op_failed</code> when
 the baked images would exceed the session's image limits.</p>
 <h3 id="hair_fur">hair_fur</h3>
 <p>Fur on any mesh as shells and fins, the real-time technique for short,
