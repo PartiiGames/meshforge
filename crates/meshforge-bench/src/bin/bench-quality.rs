@@ -2736,9 +2736,14 @@ fn bake_case(case: &Value, bdir: &Path, mdir: &Path, root: &Path) -> Result<Valu
     let mean = |a: &[f32]| {
         a.iter().zip(&mask).filter(|(_, &k)| k).map(|(&v, _)| v as f64).sum::<f64>() / texels.max(1) as f64
     };
+    // Chart-border texels: ours baked, outside the interior mask (left out
+    // of PSNR; the rasterisers' coverage rules differ there).
+    let border: Vec<bool> = (0..w * h).map(|i| m.mask[i] == MASK_BAKED && !mask[i]).collect();
+    let border_n = border.iter().filter(|&&b| b).count();
     // Full range, every channel (clamped rows only): the relative error of
     // the mean per channel and the share of texels where one side is 0 and
-    // the other is not.
+    // the other is not, on interior texels; and the relative error of the
+    // channel-0 mean on border texels.
     let full = |a: &Raw, r: &Raw| -> Value {
         let c = a.c;
         let mut sa = vec![0f64; c];
@@ -2753,7 +2758,17 @@ fn bake_case(case: &Value, bdir: &Path, mdir: &Path, root: &Path) -> Result<Valu
             zero += (za != zr) as usize;
         }
         let rel: Vec<f64> = (0..c).map(|k| r6(if sr[k] > 0.0 { sa[k] / sr[k] - 1.0 } else { f64::NAN })).collect();
-        json!({ "rel_mean_error": rel, "zero_mismatch": r6(zero as f64 / texels.max(1) as f64) })
+        let (mut ba, mut br) = (0f64, 0f64);
+        for (i, _) in border.iter().enumerate().filter(|(_, &b)| b) {
+            ba += a.data[i * c] as f64;
+            br += r.data[i * c] as f64;
+        }
+        json!({
+            "rel_mean_error": rel,
+            "zero_mismatch": r6(zero as f64 / texels.max(1) as f64),
+            "border_texels": border_n,
+            "border_mean_error": r6(if br > 0.0 { ba / br - 1.0 } else { f64::NAN }),
+        })
     };
     let mut metrics = json!({
         "texels": texels,
@@ -2782,12 +2797,13 @@ fn bake_case(case: &Value, bdir: &Path, mdir: &Path, root: &Path) -> Result<Valu
     if let Some(c) = clamp {
         let f = &metrics["full_range"]["meshforge_vs_blender"];
         summary += &format!(
-            " (clamped at {c}); full range: mean error {} per channel, one side 0 on {:.2}% of texels",
+            " (clamped at {c}); full range: mean error {} per channel, one side 0 on {:.2}% of texels; border texels mean error {:+.1}%",
             f["rel_mean_error"]
                 .as_array()
                 .map(|v| v.iter().map(|x| format!("{:+.1}%", 100.0 * x.as_f64().unwrap_or(f64::NAN))).collect::<Vec<_>>().join("/"))
                 .unwrap_or_default(),
-            100.0 * f["zero_mismatch"].as_f64().unwrap_or(f64::NAN)
+            100.0 * f["zero_mismatch"].as_f64().unwrap_or(f64::NAN),
+            100.0 * f["border_mean_error"].as_f64().unwrap_or(f64::NAN)
         );
     }
     if let Some(rc) = case["quality"]["reference_case"].as_str() {
@@ -3348,7 +3364,8 @@ mod tests {
         // everywhere, the hot texel at 200 and the black one lit.
         let hot = |x, y| (x, y) == (3, 3);
         let dark = |x, y| (x, y) == (4, 4);
-        put_raw(&bd.join("c.f32"), 8, 8, |x, y| if hot(x, y) { 400.0 } else if dark(x, y) { 0.0 } else { 0.5 });
+        let corner = |x, y| (x, y) == (0, 0);
+        put_raw(&bd.join("c.f32"), 8, 8, |x, y| if hot(x, y) { 400.0 } else if dark(x, y) { 0.0 } else if corner(x, y) { 2.5 } else { 0.5 });
         put_raw(&md.join("c.f32"), 8, 8, |x, y| if hot(x, y) { 200.0 } else { 0.5 });
         let case = json!({ "name": "c", "op": "bake_lightmap", "quality": { "clamp": 1.0 } });
         let r = bake_case(&case, &bd, &md, &t).unwrap();
@@ -3365,7 +3382,11 @@ mod tests {
             assert!((v.as_f64().unwrap() - want).abs() < 1e-5, "{m}");
         }
         assert!((m["full_range"]["meshforge_vs_blender"]["zero_mismatch"].as_f64().unwrap() - 1.0 / 36.0).abs() < 1e-5);
-        assert!(r["summary"].as_str().unwrap().contains("one side 0 on 2.78% of texels"), "{}", r["summary"]);
+        // The 28 border texels (outer ring): ours 0.5, Blender 0.5 but
+        // (0, 0) at 2.5, so ours is 14 / 16 - 1 = -12.5 % there.
+        assert_eq!(m["full_range"]["meshforge_vs_blender"]["border_texels"], json!(28));
+        assert!((m["full_range"]["meshforge_vs_blender"]["border_mean_error"].as_f64().unwrap() + 0.125).abs() < 1e-5, "{m}");
+        assert!(r["summary"].as_str().unwrap().contains("one side 0 on 2.78% of texels; border texels mean error -12.5%"), "{}", r["summary"]);
         // Without clamp: no full_range block, and the hot texel dominates.
         let plain = bake_case(&json!({ "name": "c", "op": "bake_lightmap" }), &bd, &md, &t).unwrap();
         assert!(plain["metrics"]["full_range"].is_null());

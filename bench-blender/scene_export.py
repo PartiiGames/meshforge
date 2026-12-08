@@ -95,7 +95,10 @@ def main():
     ob = bpy.data.objects.new("scene", me)
     nsc = bpy.data.scenes.new("export")
     nsc.collection.objects.link(ob)
-    bpy.context.window_manager.windows[0].scene = nsc if bpy.context.window_manager.windows else None
+    # Headless runs usually have no window; with one, show the export scene.
+    windows = bpy.context.window_manager.windows
+    if len(windows) > 0:
+        windows[0].scene = nsc
     with bpy.context.temp_override(scene=nsc, view_layer=nsc.view_layers[0], active_object=ob,
                                    object=ob, selected_objects=[ob], selected_editable_objects=[ob]):
         ob.select_set(True)
