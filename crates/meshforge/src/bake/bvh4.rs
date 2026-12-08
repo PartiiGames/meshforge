@@ -369,9 +369,13 @@ impl Linear<'_> {
     /// rayon) each into a tree of its own, appended once in job order, then
     /// the top's boxes from their children, deepest first.
     fn build_jobs(&self, out: &mut Bvh4) {
+        let __ph = std::env::var_os("MF_PHASES").is_some();
+        let mut __t = std::time::Instant::now();
+        let mut __lap = |name: &str| { if __ph { eprintln!("PHASE     job.{name} {:.2} ms", __t.elapsed().as_secs_f64() * 1e3); } __t = std::time::Instant::now(); };
         let (mut jobs, mut slots) = (Vec::new(), Vec::new());
         self.build_top(0, self.keys.len(), out, &mut jobs, &mut slots);
         let top = out.nodes.len();
+        __lap(&format!("top({} jobs)", jobs.len()));
         let one = |&(a, b): &(usize, usize)| {
             let mut sub = Bvh4::default();
             let r = self.build(a, b, &mut sub);
@@ -384,6 +388,7 @@ impl Linear<'_> {
         };
         #[cfg(not(feature = "rayon"))]
         let parts: Vec<(Bvh4, Built)> = jobs.iter().map(one).collect();
+        __lap("subbuilds");
         let total_nodes = top + parts.iter().map(|(p, _)| p.nodes.len()).sum::<usize>();
         let total_packets: usize = parts.iter().map(|(p, _)| p.packets.len()).sum();
         out.nodes.reserve_exact(total_nodes - top);
@@ -411,6 +416,7 @@ impl Linear<'_> {
                 slot.bmax[a][k] = mx[a];
             }
         }
+        __lap(&format!("merge({} nodes, {} packets)", out.nodes.len(), out.packets.len()));
         // Top nodes come before their top children (pre-order): fill boxes
         // from the last one back.
         for at in (0..top).rev() {
@@ -524,6 +530,9 @@ impl Bvh4 {
     /// bakes whose cost is the build (normal maps from a dense source).
     /// The tree depends only on the input, not on the thread count.
     pub fn new_linear(positions: &[Point3], tris: &[[u32; 3]]) -> Bvh4 {
+        let __ph = std::env::var_os("MF_PHASES").is_some();
+        let mut __t = std::time::Instant::now();
+        let mut __lap = |name: &str| { if __ph { eprintln!("PHASE   lin.{name} {:.2} ms", __t.elapsed().as_secs_f64() * 1e3); } __t = std::time::Instant::now(); };
         let n = positions.len();
         let valid: Vec<u32> = (0..tris.len() as u32)
             .filter(|&i| tris[i as usize].iter().all(|&v| (v as usize) < n))
@@ -536,6 +545,7 @@ impl Bvh4 {
             let (a, b, c) = (positions[t[0] as usize], positions[t[1] as usize], positions[t[2] as usize]);
             [(a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0, (a[2] + b[2] + c[2]) / 3.0]
         };
+        __lap("valid");
         let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
         for &i in &valid {
             let c = cen(i);
@@ -544,6 +554,7 @@ impl Bvh4 {
                 hi[a] = hi[a].max(c[a]);
             }
         }
+        __lap("bounds");
         let scale: [f32; 3] = std::array::from_fn(|a| {
             let e = hi[a] - lo[a];
             if e > 0.0 && e.is_finite() { 1023.0 / e } else { 0.0 }
@@ -575,11 +586,14 @@ impl Bvh4 {
             k.sort_unstable();
             k
         };
+        __lap("keys+sort");
         keys.shrink_to_fit();
+        __lap("shrink");
         let ctx = Linear { positions, tris, keys: &keys };
         let mut out = Bvh4::default();
         if keys.len() >= LINEAR_JOB_MIN {
             ctx.build_jobs(&mut out);
+            __lap("jobs");
             return out;
         }
         let (code, bmin, bmax) = ctx.build(0, keys.len(), &mut out);
