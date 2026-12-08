@@ -2047,7 +2047,7 @@ impl BandCtx<'_> {
             let env = self.dome_maps.iter().zip(self.dome_anti).fold([0.0f32; 3], |acc, (m, &a)| {
                 add(acc, m.env(&self.dome_maps[a], add(p, scale(m.dir, self.amb_bias)), bias, self.scene.ambient))
             });
-            let env = scale(env, inv_d);
+            let env = scale(env, if std::env::var("MF_NOENV").is_ok() { 0.0 } else { inv_d });
             // Environment light: the white surface reflection (A_0) plus
             // a multiply-scattered colour term (light that went through
             // several fibres before leaving towards the camera).
