@@ -369,7 +369,15 @@ struct Slab {
     fwd: [[f32; 3]; SLAB_BINS],
     back: [[f32; 3]; SLAB_BINS],
     ang: [[f32; 4]; SLAB_BINS],
+    /// Per depth bin and arrival azimuth bin (angle about the fibre between
+    /// where the scattered light comes from and where the light is, folded
+    /// to 0..pi): density per channel, and the longitudinal angle's mean and
+    /// variance.
+    az: [[[f32; 3]; SLAB_AZ]; SLAB_BINS],
+    azth: [[[f32; 2]; SLAB_AZ]; SLAB_BINS],
 }
+
+const SLAB_AZ: usize = 4;
 
 impl Slab {
     /// Forward and backward scattered density at depth `n` (linear between
@@ -383,6 +391,23 @@ impl Slab {
         let (i, t) = (x as usize, x.fract());
         let l = |a: &[[f32; 3]; SLAB_BINS]| [0, 1, 2].map(|c| lerp(a[i][c], a[i + 1][c], t));
         (l(&self.fwd), l(&self.back), [0, 1, 2, 3].map(|k| lerp(self.ang[i][k], self.ang[i + 1][k], t)))
+    }
+
+    /// Azimuth-resolved density at depth `n`: per azimuth bin, density per
+    /// channel and the longitudinal (mean, variance).
+    fn at_az(&self, n: f32) -> [([f32; 3], [f32; 2]); SLAB_AZ] {
+        let x = n.max(0.0) / SLAB_DEPTH * SLAB_BINS as f32 - 0.5;
+        if x >= (SLAB_BINS - 1) as f32 {
+            return [([0.0; 3], [0.0; 2]); SLAB_AZ];
+        }
+        let x = x.max(0.0);
+        let (i, t) = (x as usize, x.fract());
+        std::array::from_fn(|k| {
+            (
+                [0, 1, 2].map(|c| lerp(self.az[i][k][c], self.az[i + 1][k][c], t)),
+                [0, 1].map(|j| lerp(self.azth[i][k][j], self.azth[i + 1][k][j], t)),
+            )
+        })
     }
 }
 
@@ -429,7 +454,7 @@ impl Fibre {
             model: m.model,
             albedo_ms: [0.0; 3],
             kappa: 1.0,
-            slab: Slab { fwd: [[0.0; 3]; SLAB_BINS], back: [[0.0; 3]; SLAB_BINS], ang: [[0.0; 4]; SLAB_BINS] },
+            slab: Slab { fwd: [[0.0; 3]; SLAB_BINS], back: [[0.0; 3]; SLAB_BINS], ang: [[0.0; 4]; SLAB_BINS], az: [[[0.0; 3]; SLAB_AZ]; SLAB_BINS], azth: [[[0.0; 2]; SLAB_AZ]; SLAB_BINS] },
         };
         // Mean transmission lobes over h at normal incidence.
         let mut acc = [0.0f32; 3];
@@ -519,6 +544,8 @@ impl Fibre {
             // Per bin: weight, sum and sum of squares of the angle, for
             // the forward and the backward part.
             let mut mom = [[0.0f32; 6]; SLAB_BINS];
+            let mut az = [[[0.0f32; 3]; SLAB_AZ]; SLAB_BINS];
+            let mut azm = [[[0.0f32; 3]; SLAB_AZ]; SLAB_BINS];
             for k in 0..SLAB_BATCH {
                 let id = b * SLAB_BATCH + k;
                 let mut rnd = 0u32;
@@ -555,6 +582,20 @@ impl Fibre {
                         mom[bin][o] += m;
                         mom[bin][o + 1] += m * th;
                         mom[bin][o + 2] += m * th * th;
+                        // Arrival azimuth: the light is at -z (where the
+                        // photons came from); this photon arrives from -w.
+                        let (ay, az_) = (-w[1], -w[2]);
+                        let r2 = (ay * ay + az_ * az_).sqrt();
+                        if r2 > 1e-6 {
+                            let phi = (-az_ / r2).clamp(-1.0, 1.0).acos();
+                            let kb = ((phi / PI * SLAB_AZ as f32) as usize).min(SLAB_AZ - 1);
+                            for c in 0..3 {
+                                az[bin][kb][c] += wt[c];
+                            }
+                            azm[bin][kb][0] += m;
+                            azm[bin][kb][1] += m * th;
+                            azm[bin][kb][2] += m * th * th;
+                        }
                     }
                     let h = 2.0 * r() - 1.0;
                     let rr = [r(), r(), r(), r()];
@@ -574,19 +615,34 @@ impl Fibre {
                     }
                 }
             }
-            (fwd, back, mom)
+            (fwd, back, mom, az, azm)
         });
         let norm = SLAB_BINS as f32 / SLAB_DEPTH / SLAB_PHOTONS as f32;
-        let mut out = Slab { fwd: [[0.0; 3]; SLAB_BINS], back: [[0.0; 3]; SLAB_BINS], ang: [[0.0; 4]; SLAB_BINS] };
+        let mut out = Slab { fwd: [[0.0; 3]; SLAB_BINS], back: [[0.0; 3]; SLAB_BINS], ang: [[0.0; 4]; SLAB_BINS], az: [[[0.0; 3]; SLAB_AZ]; SLAB_BINS], azth: [[[0.0; 2]; SLAB_AZ]; SLAB_BINS] };
         let mut mom = [[0.0f32; 6]; SLAB_BINS];
-        for (f, b, mo) in &parts {
+        let mut azm = [[[0.0f32; 3]; SLAB_AZ]; SLAB_BINS];
+        for (f, b, mo, a, am) in &parts {
             for i in 0..SLAB_BINS {
+                for k in 0..SLAB_AZ {
+                    for c in 0..3 {
+                        out.az[i][k][c] += a[i][k][c] * norm;
+                        azm[i][k][c] += am[i][k][c];
+                    }
+                }
                 for c in 0..3 {
                     out.fwd[i][c] += f[i][c] * norm;
                     out.back[i][c] += b[i][c] * norm;
                 }
                 for k in 0..6 {
                     mom[i][k] += mo[i][k];
+                }
+            }
+        }
+        for (o, m) in out.azth.iter_mut().zip(&azm) {
+            for (o, m) in o.iter_mut().zip(m) {
+                if m[0] > 0.0 {
+                    let mean = m[1] / m[0];
+                    *o = [mean, (m[2] / m[0] - mean * mean).max(0.0)];
                 }
             }
         }
@@ -2042,7 +2098,42 @@ impl BandCtx<'_> {
                 let dir = fs.map(|x| x * inv_n);
                 c = add(c, scale(mul3(dir, l.rgb), t));
             }
-            if self.ms > 0.0 {
+            static AZ: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            if self.ms > 0.0 && *AZ.get_or_init(|| std::env::var("MF_AZ").is_ok()) {
+                // DIAG (hair-look-diag6): scattered light evaluated with the
+                // full fibre BSDF at the directions it arrives from (azimuth
+                // bins from the walk, longitudinal mean +- spread), instead
+                // of azimuth-diffused lobes.
+                let pd = sub(*d, scale(u, sin_ti));
+                let lp = length(pd);
+                if lp > 1e-5 {
+                    let dp = scale(pd, 1.0 / lp);
+                    let bp = cross(u, dp);
+                    let mut sc = [0.0f32; 3];
+                    for (k, (wk, th)) in fib.slab.at_az(n).iter().enumerate() {
+                        if wk.iter().all(|&x| x <= 1e-5) {
+                            continue;
+                        }
+                        let phi = (k as f32 + 0.5) / SLAB_AZ as f32 * PI;
+                        // Every lobe keeps the light's travel along the fibre
+                        // (theta_r = -theta_i away from the fibre), so the
+                        // scattered light arrives at the light's own
+                        // longitudinal angle, shifted and spread as walked.
+                        let base = th_i;
+                        let sd = th[1].sqrt();
+                        for (sgn, dt) in [(1.0f32, sd), (-1.0, -sd)] {
+                            let t = base + th[0] + dt;
+                            let (st, ct) = t.sin_cos();
+                            let dk = add(scale(u, st), scale(add(scale(dp, phi.cos()), scale(bp, sgn * phi.sin())), ct));
+                            let f = fib.eval_views(views, sigma, u, dk);
+                            for c in 0..3 {
+                                sc[c] += 0.5 * wk[c] * f[c] * inv_n;
+                            }
+                        }
+                    }
+                    c = add(c, mul3(scale(sc, self.ms), l.rgb));
+                }
+            } else if self.ms > 0.0 {
                 // Light scattered inside the hair before it reaches this
                 // fibre (see [`Slab`]): the part still travelling inwards
                 // arrives from the light's side, the part coming back out
