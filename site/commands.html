@@ -1761,9 +1761,15 @@ gives the same bytes on every machine and thread count. <code>denoise</code>
 result: it smooths sampling noise but keeps creases, contact edges and
 UV islands apart, so 2-4 passes bring a low <code>samples</code> bake much closer to
 a converged one (judged by PSNR against a converged reference, not
-identical); it is deterministic too. It is not exactly energy-preserving:
-on the bench terrain it raises the mean occlusion value by about 0.3% at
-8 samples. Like
+identical); it is deterministic too. After filtering it restores the
+brightness the filter dropped: each channel is rescaled by a
+geometry-only blur of the input over the result, so the correction is
+local (within the filter's reach, 2^passes texels), per channel (no hue
+shift) and at most 2x (also clamped to the input's range). On the bench
+terrain the mean stays within 0.1% at 4-32 samples. Limit: where the
+local mean needs more than 2x, such as sparse bright fireflies on a
+near-black background, the map still loses part of that energy (up to
+~96% of a firefly on black); use more <code>samples</code> there. Like
 <code>load_image</code>, a bake is not an undo step and does not change the object.</p>
 <pre><code>{"op":"bake_ao","object":"box","size":256,"samples":16,"distance":0.5}</code></pre>
 <pre><code>[{"op":"bake_ao","object":"box","image":"box_ao","size":256,"samples":16,"occluders":["plank"]},{"op":"set_material","object":"box","name":"box_ao_mat","occlusion_texture":{"image":"box_ao"}}]</code></pre>
@@ -1775,9 +1781,13 @@ on the bench terrain it raises the mean occlusion value by about 0.3% at
 width x height x samples over 2^34; (<code>margin</code>) over 1024; (<code>bit_depth</code>)
 not 8 or 16; (<code>image</code>) empty, or over the session's image limits; (<code>size</code>)
 when the bake's working memory would pass 2 GB (512 MB in 32-bit wasm)
-or its PNG could pass the 64 MB image limit (both checked before
-baking: bake smaller, or at 8 bits). Builds without the <code>bake</code> cargo
-feature answer <code>unsupported_op</code>.</p>
+or its pixels would pass 128 MB, twice the 64 MB image limit (both
+checked before baking), or when the encoded PNG passes 64 MB (checked
+after encoding; baked maps usually compress well, so an 8192² 8-bit AO
+map fits): bake smaller, or at 8 bits. The 2x allowance assumes the <code>png</code>
+cargo feature (deflate); builds without it write uncompressed PNGs, so
+their pre-check refuses pixels over 64 MB (1x). Builds without the <code>bake</code>
+cargo feature answer <code>unsupported_op</code>.</p>
 <h3 id="bake_normal">bake_normal</h3>
 <p>The high-to-low bake: a normal map of detailed <code>source</code> objects (a
 sculpt, a dense scan, a boolean-heavy model) on <code>object</code>'s UV set <code>uv</code>, so
@@ -1792,7 +1802,9 @@ smooth edges. A texel whose rays miss keeps the object's own normal and is
 counted in <code>misses</code> (a warning when over 10%). <code>height_image</code> also stores a
 16-bit height map: 0.5 on the object's surface, <code>0.5 ± h / (2 ·
 height_range)</code> for source surfaces <code>h</code> outside / inside it (<code>height_range</code>
-default: the largest height found, reported). Use the normal map as
+default: the largest height found, reported); both maps are encoded and
+checked against the image limits before either is stored, so a refusal
+stores neither. Use the normal map as
 <code>set_material</code>'s <code>normal_texture</code>. Like <code>bake_ao</code>: <code>image</code> default
 <code>&lt;object&gt;_normal</code>, <code>size</code> / <code>width</code> / <code>height</code>, <code>margin</code>, <code>normals</code>,
 <code>bit_depth</code>, <code>apply_modifiers</code>; not an undo step.</p>
@@ -1845,11 +1857,11 @@ texels per side per object, <code>margin</code> (default 4). PNGs clip above 1:
 <code>exposure</code> scales before writing, and the result's <code>max_value</code> reports
 the brightest texel. The same <code>seed</code> gives the same images on every machine.
 <code>denoise</code> (0..=8 passes, default 0 = off) runs the same edge-aware filter
-as <code>bake_ao</code>'s over each lightmap. It loses some energy where it rejects
-bright outliers (fireflies near lights): on the bench room the mean
-lightmap value drops by about 4.3%, 2.3%, 1.1% and 0.5% at 4, 8, 16 and 32
-samples, so use more samples (16 or more) where absolute brightness
-matters. <code>lights</code> takes at most 64 lights.</p>
+as <code>bake_ao</code>'s over each lightmap, with the same correction (local, per
+channel, at most 2x; the same sparse-firefly limit): on the bench room
+the mean lightmap value stays within 0.1% at 4, 8, 16 and 32 samples
+(before the correction it dropped by 4.3%, 2.3%, 1.1% and 0.5%, where
+the filter rejected fireflies near lights). <code>lights</code> takes at most 64 lights.</p>
 <pre><code>[{"op":"uv_lightmap","object":"box"},{"op":"bake_lightmap","objects":["box"],"lights":[{"type":"sun","direction":[0.3,0.5,-1],"strength":3},{"type":"point","position":[0,0,3],"power":200}],"size":64,"samples":8,"bounces":2}]</code></pre>
 <p>Result: <code>{"op":"bake_lightmap","image":{"name":"box_lightmap",...},"lightmap":{"images":["box_lightmap"],"objects":["box"],"size":64,"samples":8,"bounces":2,"scene_triangles":2400,"max_value":1.12},...}</code></p>
 <p>Errors: <code>unknown_object</code>; <code>invalid_argument</code> (field <code>uv</code>) when a baked
