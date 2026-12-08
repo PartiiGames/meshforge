@@ -373,9 +373,9 @@ fn kn(name: &str, d: f32) -> f32 {
 }
 #[allow(non_snake_case)]
 fn forward_scattered(n: f32, a_f: f32) -> f32 {
-    let DS_DF = kn("MF_DF", DS_DF);
+    let df = kn("MF_DF", DS_DF);
     let n = n.max(0.0) + kn("MF_N0", 0.0);
-    DS_DF * ((-n * (1.0 - a_f)).exp() - (-n).exp()).max(0.0)
+    df * ((-n * (1.0 - a_f)).exp() - (-n).exp()).max(0.0)
 }
 
 fn gauss1(x: f32, var: f32) -> f32 {
