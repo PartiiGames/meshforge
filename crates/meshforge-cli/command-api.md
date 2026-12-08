@@ -2177,11 +2177,15 @@ gives the same bytes on every machine and thread count. `denoise`
 result: it smooths sampling noise but keeps creases, contact edges and
 UV islands apart, so 2-4 passes bring a low `samples` bake much closer to
 a converged one (judged by PSNR against a converged reference, not
-identical); it is deterministic too. It keeps the map's mean: after
-filtering, each texel is rescaled by a geometry-only blur of the input
-over the result (clamped to 0.5-2 and to the input's range), so rejected
-outliers no longer shift it; on the bench terrain the mean stays within
-0.1% at 4-32 samples. Like
+identical); it is deterministic too. After filtering it restores the
+brightness the filter dropped: each channel is rescaled by a
+geometry-only blur of the input over the result, so the correction is
+local (within the filter's reach, 2^passes texels), per channel (no hue
+shift) and at most 2x (also clamped to the input's range). On the bench
+terrain the mean stays within 0.1% at 4-32 samples. Limit: where the
+local mean needs more than 2x, such as sparse bright fireflies on a
+near-black background, the map still loses part of that energy (up to
+~96% of a firefly on black); use more `samples` there. Like
 `load_image`, a bake is not an undo step and does not change the object.
 
 ```json
@@ -2292,10 +2296,11 @@ texels per side per object, `margin` (default 4). PNGs clip above 1:
 `exposure` scales before writing, and the result's `max_value` reports
 the brightest texel. The same `seed` gives the same images on every machine.
 `denoise` (0..=8 passes, default 0 = off) runs the same edge-aware filter
-as `bake_ao`'s over each lightmap, mean-preserving the same way: on the
-bench room the mean lightmap value stays within 0.1% at 4, 8, 16 and 32
-samples (before the correction it dropped by 4.3%, 2.3%, 1.1% and 0.5%,
-where the filter rejected fireflies near lights). `lights` takes at most 64 lights.
+as `bake_ao`'s over each lightmap, with the same correction (local, per
+channel, at most 2x; the same sparse-firefly limit): on the bench room
+the mean lightmap value stays within 0.1% at 4, 8, 16 and 32 samples
+(before the correction it dropped by 4.3%, 2.3%, 1.1% and 0.5%, where
+the filter rejected fireflies near lights). `lights` takes at most 64 lights.
 
 ```json
 [{"op":"uv_lightmap","object":"box"},{"op":"bake_lightmap","objects":["box"],"lights":[{"type":"sun","direction":[0.3,0.5,-1],"strength":3},{"type":"point","position":[0,0,3],"power":200}],"size":64,"samples":8,"bounces":2}]
