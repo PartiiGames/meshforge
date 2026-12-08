@@ -43,7 +43,8 @@
 //! default cards reach silhouette IoU 0.854 with 30,426 triangles, shells
 //! and fins at the `hair_fur` defaults 0.943 with 197,904; explicit
 //! [`CardOptions::cards`] (one card per 12 strands) give 0.934 with 85,980
-//! (bench-blender/README.md "Hair-card alpha").
+//! (bench-blender/README.md "Hair-card alpha"). Silhouette only: shells use
+//! a tiling texture, not the groom's strands.
 //!
 //! Output depends only on the input and options, never on the thread
 //! count. Units are scene units (metres for glTF), Y up.

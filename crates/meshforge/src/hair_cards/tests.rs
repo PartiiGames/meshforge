@@ -196,7 +196,7 @@ fn card_stays_on_strands_when_long_members_are_skipped() {
     let h = cards_from_strands(s, &o).unwrap();
     let lod = &h.lods[0];
     assert_eq!(lod.cards.len(), 1);
-    assert!(lod.cards[0].length <= 0.105, "length {}", lod.cards[0].length);
+    assert!(lod.cards[0].length <= 0.101, "length {}", lod.cards[0].length);
     for p in &lod.positions {
         assert!(p[1] > 0.99 && p[1] < 1.11, "vertex off the strands: {p:?}");
     }

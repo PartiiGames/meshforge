@@ -2287,7 +2287,7 @@ declare module "meshforge" {
         invert?: boolean;
       };
   }
-  /** Builds game hair cards from a hair object: the strands are clustered into card strips that follow each clump, at several levels of detail (one mesh object per level, <name>_lod0 finest; coarser levels are merges of finer cards). Each card has atlas UVs (uv0: one cell of atlas_grid per texture variant, root at the top of the cell, tip at the bottom), normals facing away from the surface and tangents along +u (the strand runs along the bitangent, for anisotropic hair shading). Render double-sided with an alpha texture. Suits hair that clumps; for short fur that does not clump, use hair_fur (shells and fins cover it better). Returns hair_cards (objects, cards and triangles per level).
+  /** Builds game hair cards from a hair object: the strands are clustered into card strips that follow each clump, at several levels of detail (one mesh object per level, <name>_lod0 finest; coarser levels are merges of finer cards). Each card has atlas UVs (uv0: one cell of atlas_grid per texture variant, root at the top of the cell, tip at the bottom), normals facing away from the surface and tangents along +u (the strand runs along the bitangent, for anisotropic hair shading). Render double-sided with an alpha texture. Suits hair that clumps; for short fur that does not clump, use hair_fur (shells and fins cover its silhouette better; they use a tiling texture, not the groom's strands). Returns hair_cards (objects, cards and triangles per level).
    *  @example {"bake":{"size":[1024,512]},"cards":[600,200,60],"object":"hair","op":"hair_cards"} */
   export interface HairCardsCommand {
     op: "hair_cards";
