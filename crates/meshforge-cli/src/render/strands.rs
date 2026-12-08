@@ -365,8 +365,16 @@ const DS_DB: f32 = 0.45;
 /// crossings: N = 0 is the unscattered light the shadow map already
 /// counts as direct, so only light that went through at least one fibre
 /// (and carries its colour a_f) is counted here.
+// DIAG ONLY (hair-look-diag2): env knobs.
+fn kn(name: &str, d: f32) -> f32 {
+    static K: std::sync::OnceLock<Vec<(String, f32)>> = std::sync::OnceLock::new();
+    let k = K.get_or_init(|| std::env::vars().filter(|(a, _)| a.starts_with("MF_")).filter_map(|(a, b)| b.parse().ok().map(|v| (a, v))).collect());
+    k.iter().find(|(a, _)| a == name).map_or(d, |x| x.1)
+}
+#[allow(non_snake_case)]
 fn forward_scattered(n: f32, a_f: f32) -> f32 {
-    let n = n.max(0.0);
+    let DS_DF = kn("MF_DF", DS_DF);
+    let n = n.max(0.0) + kn("MF_N0", 0.0);
     DS_DF * ((-n * (1.0 - a_f)).exp() - (-n).exp()).max(0.0)
 }
 
@@ -1632,7 +1640,7 @@ fn render_prepared(pr: &Prepared, cam: &Camera) -> (Vec<u8>, Stats) {
         tile: (tw, th, ntx),
         ms: opts.multiple_scattering,
         texel_world: 2.0 * half / (opts.shadow_res.max(32) / 2) as f32,
-        hair_bias: 0.0005,
+        hair_bias: kn("MF_HB", 0.0005),
         amb_bias: 0.002,
     };
     let run = |bi: usize| -> Vec<[f32; 4]> { ctx.tile(bi, &seg_bins[bi], &tri_bins[bi], &card_bins[bi]) };
@@ -1919,7 +1927,7 @@ impl BandCtx<'_> {
             if t > 1e-4 {
                 let fs = fib.eval_views(views, sigma, u, *d);
                 let fb = f_back(0.0);
-                let dir = [0, 1, 2].map(|c| fs[c] * inv_n + DS_DB * fb[c]);
+                let dir = [0, 1, 2].map(|c| fs[c] * inv_n + kn("MF_DB", DS_DB) * fb[c]);
                 c = add(c, scale(mul3(dir, l.rgb), t));
             }
             if self.ms > 0.0 {
@@ -1940,7 +1948,7 @@ impl BandCtx<'_> {
                         }
                     }
                     let fb = f_back(sf2);
-                    let sc = [0, 1, 2].map(|c| self.ms * w[c] * (fss[c] + PI * DS_DB * fb[c]));
+                    let sc = [0, 1, 2].map(|c| self.ms * w[c] * (fss[c] + PI * kn("MF_DB", DS_DB) * fb[c]));
                     c = add(c, mul3(sc, l.rgb));
                 }
             }
@@ -1950,12 +1958,12 @@ impl BandCtx<'_> {
             let env = self.dome_maps.iter().zip(self.dome_anti).fold([0.0f32; 3], |acc, (m, &a)| {
                 add(acc, m.env(&self.dome_maps[a], add(p, scale(m.dir, self.amb_bias)), bias, self.scene.ambient))
             });
-            let env = scale(env, inv_d);
+            let env = scale(env, inv_d * kn("MF_ENV", 1.0));
             // Environment light: the white surface reflection (A_0) plus
             // a multiply-scattered colour term (light that went through
             // several fibres before leaving towards the camera).
             // Gains fitted to Cycles world-only renders (hair score).
-            let (ka, pa, kr) = (0.9f32, 2.2f32, 0.9f32);
+            let (ka, pa, kr) = (kn("MF_KA", 0.9), kn("MF_PA", 2.2), kn("MF_KR", 0.9));
             let mut a0 = 0.0f32;
             for &h in hs {
                 a0 += fib.albedo_r(u, wo, h);
