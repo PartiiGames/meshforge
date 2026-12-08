@@ -782,7 +782,9 @@ fn flatten_charts(
         ChartMode::Auto => {
             let g = segment::face_geometry(ctx);
             let tol = libm::sin((opts.max_deviation_deg as f64).to_radians());
-            segment::auto_charts(ctx, &g, tol, opts.quality == UvQuality::Standard)
+            let zz = std::env::var("ZZ_HIGHSEG").unwrap_or_default();
+            let std_q = opts.quality == UvQuality::Standard;
+            segment::auto_charts(ctx, &g, tol, std_q || zz == "b", !std_q && zz == "d")
         }
         _ => segment::seam_charts(ctx),
     };

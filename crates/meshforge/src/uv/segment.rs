@@ -19,6 +19,8 @@
 
 use super::chart::{Ctx, HeapItem};
 
+#[path = "segment_face_split.rs"]
+mod face_split;
 #[path = "segment_patch.rs"]
 mod patch;
 use super::geom::*;
@@ -207,8 +209,9 @@ pub(crate) fn auto_charts(
     g: &FaceGeom,
     tol: f64,
     patches: bool,
+    face_split: bool,
 ) -> Vec<Vec<FaceId>> {
-    auto_charts_in(ctx, g, tol, patches, None)
+    auto_charts_lim(ctx, g, limits(tol), patches, face_split, None)
 }
 
 fn limits(tol: f64) -> Limits {
@@ -222,6 +225,7 @@ fn limits(tol: f64) -> Limits {
 }
 
 /// [`auto_charts`]; `regions` overrides [`patch::region_count`] (tests).
+#[cfg(test)]
 fn auto_charts_in(
     ctx: &mut Ctx,
     g: &FaceGeom,
@@ -229,7 +233,7 @@ fn auto_charts_in(
     patches: bool,
     regions: Option<usize>,
 ) -> Vec<Vec<FaceId>> {
-    auto_charts_lim(ctx, g, limits(tol), patches, regions)
+    auto_charts_lim(ctx, g, limits(tol), patches, false, regions)
 }
 
 /// [`auto_charts_in`] with the limits given (tests stress the vertex limit).
@@ -238,6 +242,7 @@ fn auto_charts_lim(
     g: &FaceGeom,
     lim: Limits,
     patches: bool,
+    face_split: bool,
     regions: Option<usize>,
 ) -> Vec<Vec<FaceId>> {
     let charts = {
@@ -297,10 +302,25 @@ fn auto_charts_lim(
             seg.merge(Some(&pt));
             seg.smooth(true);
         } else {
-            seg.grow_greedy(&order);
-            for _ in 0..4 {
-                seg.lloyd();
+            let nr = if face_split {
+                regions.unwrap_or_else(|| patch::region_count(ctx.mesh.num_faces()))
+            } else {
+                1
+            };
+            if nr > 1 {
+                let region_of = seg.face_regions(nr);
+                let risky = seg.risky_vertices(&region_of);
                 seg.grow_greedy(&order);
+                for _ in 0..4 {
+                    seg.lloyd_split(&region_of, nr, &risky);
+                    seg.grow_greedy(&order);
+                }
+            } else {
+                seg.grow_greedy(&order);
+                for _ in 0..4 {
+                    seg.lloyd();
+                    seg.grow_greedy(&order);
+                }
             }
             seg.merge(None);
             seg.smooth(false);
@@ -592,13 +612,10 @@ impl<'c, 'a> Seg<'c, 'a> {
         }
     }
 
-    /// One Lloyd iteration: reseed every chart at its most interior face and
-    /// regrow all charts at once against their current proxies.
-    fn lloyd(&mut self) {
-        let lim = self.lim;
+    /// Hop distance of every face to its chart's border (multi-source BFS
+    /// from the border faces, queued in chart order).
+    fn lloyd_depth(&self) -> Vec<u32> {
         let nf = self.label.len();
-        let total: f64 = self.stats.iter().map(|s| s.a).sum();
-        // Hop distance to the chart border, multi-source BFS.
         let mut depth = vec![u32::MAX; nf];
         let mut q = std::collections::VecDeque::new();
         // Border faces (a side not shared with a face of the same chart),
@@ -637,6 +654,15 @@ impl<'c, 'a> Seg<'c, 'a> {
                 }
             }
         }
+        depth
+    }
+
+    /// One Lloyd iteration: reseed every chart at its most interior face and
+    /// regrow all charts at once against their current proxies.
+    fn lloyd(&mut self) {
+        let lim = self.lim;
+        let total: f64 = self.stats.iter().map(|s| s.a).sum();
+        let depth = self.lloyd_depth();
         struct Proxy {
             fit: (f64, V3, f64),
             mn: V3,
@@ -1261,7 +1287,7 @@ mod region_tests {
         let mut ctx = Ctx::new(mesh);
         let g = face_geometry(&ctx);
         assert!(mesh.num_faces() >= 2048, "{name}: patch path");
-        let charts = auto_charts_lim(&mut ctx, &g, lim, true, Some(regions));
+        let charts = auto_charts_lim(&mut ctx, &g, lim, true, false, Some(regions));
         let t = Tables::new(&ctx, &g, lim);
         let seg = Seg::new(&ctx, &g, lim, &t);
         for f in mesh.faces() {
