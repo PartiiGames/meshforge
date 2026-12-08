@@ -249,16 +249,8 @@ pub(crate) fn bake_bands<F>(surface: &BakeSurface, w: u32, h: u32, channels: usi
 where
     F: Fn(u64, u32, [f32; 2], &mut [f32]) -> bool + Sync,
 {
-    let bins = raster::Bins::new(&surface.uvs, &surface.tris, w, h, BAND);
-    let band = |b: usize| -> (Vec<f32>, Vec<u8>) {
-        let (y0, rows) = bins.band_rows(b);
-        let len = (rows * w) as usize;
-        let mut tri = vec![raster::EMPTY; len];
-        let mut bary = vec![[0.0f32; 2]; len];
-        bins.raster_band(b, &surface.uvs, &surface.tris, &mut tri, &mut bary);
-        let mut val = vec![0.0f32; len * channels];
-        let mut mask = vec![MASK_EMPTY; len];
-        for i in 0..len {
+    bake_bands_batch(surface, w, h, channels, |y0, tri, bary, val, mask| {
+        for i in 0..tri.len() {
             if tri[i] == raster::EMPTY {
                 continue;
             }
@@ -269,6 +261,28 @@ where
                 val[i * channels..(i + 1) * channels].fill(0.0);
             }
         }
+    })
+}
+
+/// [`bake_bands`] with the whole band at once: `f(y0, tri, bary, val,
+/// mask)` gets the band's first row, its texels' triangles
+/// ([`raster::EMPTY`] where none) and barycentrics, and fills `val`
+/// (`channels` per texel, zeroed) and `mask` ([`MASK_EMPTY`] until set),
+/// so a bake can trace a band's rays in packets.
+pub(crate) fn bake_bands_batch<F>(surface: &BakeSurface, w: u32, h: u32, channels: usize, f: F) -> (Vec<f32>, Vec<u8>)
+where
+    F: Fn(u32, &[u32], &[[f32; 2]], &mut [f32], &mut [u8]) + Sync,
+{
+    let bins = raster::Bins::new(&surface.uvs, &surface.tris, w, h, BAND);
+    let band = |b: usize| -> (Vec<f32>, Vec<u8>) {
+        let (y0, rows) = bins.band_rows(b);
+        let len = (rows * w) as usize;
+        let mut tri = vec![raster::EMPTY; len];
+        let mut bary = vec![[0.0f32; 2]; len];
+        bins.raster_band(b, &surface.uvs, &surface.tris, &mut tri, &mut bary);
+        let mut val = vec![0.0f32; len * channels];
+        let mut mask = vec![MASK_EMPTY; len];
+        f(y0, &tri, &bary, &mut val, &mut mask);
         (val, mask)
     };
     let nb = bins.num_bands();

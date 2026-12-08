@@ -23,8 +23,10 @@
 use super::raster::bary_grad;
 use super::sample::{sobol2, texel_key};
 use super::tangent::corner_tangents;
-use super::{bake_bands, check_memory, is_unit, check_size, BYTES_PER_TEXEL_NORMAL, dilate, BakeError, BakeImage, BakeSurface, MAX_BAKE_MARGIN};
+use super::bvh4::{RayPacket, PACKET};
+use super::{bake_bands_batch, check_memory, is_unit, check_size, BYTES_PER_TEXEL_NORMAL, dilate, BakeError, BakeImage, BakeSurface, MAX_BAKE_MARGIN};
 use crate::math::{cross, dot, normalize, Point3, Vec3};
+use crate::weights::bvh::RayHit;
 
 /// Space a normal map is written in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -149,86 +151,129 @@ pub fn bake_normal(low: &BakeSurface, high: &[&BakeSurface], opts: &NormalOption
     let (w, h) = (opts.width, opts.height);
     // Channels: normal xyz (encoded), height; misses counted on the side.
     let miss_count = std::sync::atomic::AtomicUsize::new(0);
-    let (data, mask) = bake_bands(low, w, h, 4, |texel, t, [c1, c2], out| {
-        let tv = low.tris[t as usize];
-        let grad = if opts.samples > 1 { bary_grad(&low.uvs, tv, w, h) } else { None };
-        let key = texel_key(opts.seed, texel);
-        let mut acc = [0.0f32; 3];
-        let mut height = 0.0f32;
-        let mut hits = 0u32;
-        let mut frame: Option<(Vec3, Vec3, Vec3)> = None;
-        let mut n_low_c = [0.0f32; 3];
-        for s in 0..opts.samples {
-            // Sample 0 at the centre; others jittered, kept inside the triangle.
-            let (mut w1, mut w2) = (c1, c2);
-            if s > 0 {
-                if let Some(g) = grad {
-                    let [jx, jy] = sobol2(s, key);
-                    let (dx, dy) = (jx - 0.5, jy - 0.5);
-                    let (a, b) = (c1 + g[0][0] * dx + g[0][1] * dy, c2 + g[1][0] * dx + g[1][1] * dy);
-                    if a >= 0.0 && b >= 0.0 && a + b <= 1.0 {
-                        (w1, w2) = (a, b);
+    // Per band: every texel's cage rays first, then traced in packets of
+    // neighbouring rays (the same answers as one at a time), then each
+    // texel's samples summed in order.
+    let (data, mask) = bake_bands_batch(low, w, h, 4, |y0, tris_b, bary_b, val, mask| {
+        struct Texel {
+            n_low_c: Vec3,
+            frame: Option<(Vec3, Vec3, Vec3)>,
+            first: usize,
+            count: usize,
+        }
+        let mut texels: Vec<(usize, Texel)> = Vec::new();
+        let mut rays: Vec<(Point3, Vec3)> = Vec::new();
+        // Traces the pending rays in packets, then finishes their texels.
+        let flush = |texels: &mut Vec<(usize, Texel)>, rays: &mut Vec<(Point3, Vec3)>, val: &mut [f32], mask: &mut [u8]| {
+            let mut hits_all: Vec<Option<RayHit>> = vec![None; rays.len()];
+            let mut pk = RayPacket::default();
+            for (chunk, out) in rays.chunks(PACKET).zip(hits_all.chunks_mut(PACKET)) {
+                pk.clear();
+                for &(o, d) in chunk {
+                    pk.push(o, d, t_max);
+                }
+                bvh.intersect_closest_packet(&pk, out);
+            }
+            for (i, tx) in texels.drain(..) {
+                let mut acc = [0.0f32; 3];
+                let mut height = 0.0f32;
+                let mut hits = 0u32;
+                for hit in hits_all[tx.first..tx.first + tx.count].iter().flatten() {
+                    let hv = tris[hit.tri as usize].map(|k| nrm[k as usize]);
+                    let [b0, b1, b2] = hit.bary;
+                    let hn = normalize([0, 1, 2].map(|c| b0 * hv[0][c] + b1 * hv[1][c] + b2 * hv[2][c]));
+                    if dot(hn, hn) > 0.5 {
+                        for c in 0..3 {
+                            acc[c] += hn[c];
+                        }
+                        height += opts.extrusion - hit.t;
+                        hits += 1;
                     }
                 }
+                let n_low_c = tx.n_low_c;
+                if !is_unit(n_low_c) {
+                    continue;
+                }
+                let world = if hits > 0 { normalize(acc) } else { n_low_c };
+                let world = if dot(world, world) > 0.5 { world } else { n_low_c };
+                let enc = match (opts.space, tx.frame) {
+                    (NormalSpace::Object, _) => world,
+                    (NormalSpace::Tangent, Some((tu, b, nu))) => {
+                        if hits == 0 {
+                            [0.0, 0.0, 1.0]
+                        } else {
+                            solve3(tu, b, nu, world).map(normalize).filter(|x| dot(*x, *x) > 0.5).unwrap_or([0.0, 0.0, 1.0])
+                        }
+                    }
+                    (NormalSpace::Tangent, None) => [0.0, 0.0, 1.0],
+                };
+                let out = &mut val[i * 4..i * 4 + 4];
+                for c in 0..3 {
+                    out[c] = (enc[c] * 0.5 + 0.5).clamp(0.0, 1.0);
+                }
+                out[3] = if hits > 0 { height / hits as f32 } else { 0.0 };
+                if hits == 0 {
+                    miss_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                mask[i] = super::MASK_BAKED;
             }
-            let w0 = 1.0 - w1 - w2;
-            let v = tv.map(|k| low.positions[k as usize]);
-            let p = [0, 1, 2].map(|c| w0 * v[0][c] + w1 * v[1][c] + w2 * v[2][c]);
-            let nv = tv.map(|k| low.normals[k as usize]);
-            let nu = [0, 1, 2].map(|c| w0 * nv[0][c] + w1 * nv[1][c] + w2 * nv[2][c]);
-            let n = normalize(nu);
-            if !is_unit(n) {
+            texels.clear();
+            rays.clear();
+        };
+        for (i, (&t, &[c1, c2])) in tris_b.iter().zip(bary_b).enumerate() {
+            if t == super::raster::EMPTY {
                 continue;
             }
-            if s == 0 {
-                n_low_c = n;
-                if opts.space == NormalSpace::Tangent {
-                    let tc = [0, 1, 2].map(|k| tangents[t as usize * 3 + k]);
-                    let tu = [0, 1, 2].map(|c| w0 * tc[0][c] + w1 * tc[1][c] + w2 * tc[2][c]);
-                    let sign = if tc[0][3] < 0.0 { -1.0 } else { 1.0 };
-                    let b = cross(nu, tu).map(|x| x * sign);
-                    frame = Some((tu, b, nu));
-                }
-            }
-            let o = [0, 1, 2].map(|c| p[c] + n[c] * opts.extrusion);
-            let d = n.map(|x| -x);
-            if let Some(hit) = bvh.intersect_closest(o, d, 0.0, t_max) {
-                let hv = tris[hit.tri as usize].map(|k| nrm[k as usize]);
-                let [b0, b1, b2] = hit.bary;
-                let hn = normalize([0, 1, 2].map(|c| b0 * hv[0][c] + b1 * hv[1][c] + b2 * hv[2][c]));
-                if dot(hn, hn) > 0.5 {
-                    for c in 0..3 {
-                        acc[c] += hn[c];
+            let texel = y0 as u64 * w as u64 + i as u64;
+            let tv = low.tris[t as usize];
+            let grad = if opts.samples > 1 { bary_grad(&low.uvs, tv, w, h) } else { None };
+            let key = texel_key(opts.seed, texel);
+            let mut frame: Option<(Vec3, Vec3, Vec3)> = None;
+            let mut n_low_c = [0.0f32; 3];
+            let first = rays.len();
+            for s in 0..opts.samples {
+                // Sample 0 at the centre; others jittered, kept inside the triangle.
+                let (mut w1, mut w2) = (c1, c2);
+                if s > 0 {
+                    if let Some(g) = grad {
+                        let [jx, jy] = sobol2(s, key);
+                        let (dx, dy) = (jx - 0.5, jy - 0.5);
+                        let (a, b) = (c1 + g[0][0] * dx + g[0][1] * dy, c2 + g[1][0] * dx + g[1][1] * dy);
+                        if a >= 0.0 && b >= 0.0 && a + b <= 1.0 {
+                            (w1, w2) = (a, b);
+                        }
                     }
-                    height += opts.extrusion - hit.t;
-                    hits += 1;
                 }
+                let w0 = 1.0 - w1 - w2;
+                let v = tv.map(|k| low.positions[k as usize]);
+                let p = [0, 1, 2].map(|c| w0 * v[0][c] + w1 * v[1][c] + w2 * v[2][c]);
+                let nv = tv.map(|k| low.normals[k as usize]);
+                let nu = [0, 1, 2].map(|c| w0 * nv[0][c] + w1 * nv[1][c] + w2 * nv[2][c]);
+                let n = normalize(nu);
+                if !is_unit(n) {
+                    continue;
+                }
+                if s == 0 {
+                    n_low_c = n;
+                    if opts.space == NormalSpace::Tangent {
+                        let tc = [0, 1, 2].map(|k| tangents[t as usize * 3 + k]);
+                        let tu = [0, 1, 2].map(|c| w0 * tc[0][c] + w1 * tc[1][c] + w2 * tc[2][c]);
+                        let sign = if tc[0][3] < 0.0 { -1.0 } else { 1.0 };
+                        let b = cross(nu, tu).map(|x| x * sign);
+                        frame = Some((tu, b, nu));
+                    }
+                }
+                let o = [0, 1, 2].map(|c| p[c] + n[c] * opts.extrusion);
+                rays.push((o, n.map(|x| -x)));
+            }
+            let count = rays.len() - first;
+            texels.push((i, Texel { n_low_c, frame, first, count }));
+            // Bounded memory: a few thousand rays at a time.
+            if rays.len() >= 16 * PACKET {
+                flush(&mut texels, &mut rays, val, mask);
             }
         }
-        if !is_unit(n_low_c) {
-            return false;
-        }
-        let world = if hits > 0 { normalize(acc) } else { n_low_c };
-        let world = if dot(world, world) > 0.5 { world } else { n_low_c };
-        let enc = match (opts.space, frame) {
-            (NormalSpace::Object, _) => world,
-            (NormalSpace::Tangent, Some((tu, b, nu))) => {
-                if hits == 0 {
-                    [0.0, 0.0, 1.0]
-                } else {
-                    solve3(tu, b, nu, world).map(normalize).filter(|x| dot(*x, *x) > 0.5).unwrap_or([0.0, 0.0, 1.0])
-                }
-            }
-            (NormalSpace::Tangent, None) => [0.0, 0.0, 1.0],
-        };
-        for c in 0..3 {
-            out[c] = (enc[c] * 0.5 + 0.5).clamp(0.0, 1.0);
-        }
-        out[3] = if hits > 0 { height / hits as f32 } else { 0.0 };
-        if hits == 0 {
-            miss_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
-        true
+        flush(&mut texels, &mut rays, val, mask);
     });
     let misses = miss_count.into_inner();
     let n = (w * h) as usize;

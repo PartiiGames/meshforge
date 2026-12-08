@@ -218,6 +218,81 @@ impl Fan {
     }
 }
 
+/// Rays per [`Bvh4::intersect_closest_packet`] call.
+pub const PACKET: usize = 64;
+
+/// Up to [`PACKET`] rays with their own origins, directions and far
+/// limits (`t` in `(0, t_max)`), structure-of-arrays.
+#[derive(Clone)]
+pub struct RayPacket {
+    o: [[f32; PACKET]; 3],
+    d: [[f32; PACKET]; 3],
+    inv: [[f32; PACKET]; 3],
+    t_max: [f32; PACKET],
+    len: usize,
+}
+
+impl Default for RayPacket {
+    fn default() -> Self {
+        RayPacket { o: [[0.0; PACKET]; 3], d: [[0.0; PACKET]; 3], inv: [[1.0; PACKET]; 3], t_max: [0.0; PACKET], len: 0 }
+    }
+}
+
+impl RayPacket {
+    /// Empties the packet.
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    /// Number of rays.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// True when the packet holds no ray.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Adds a ray; false (and nothing added) when full.
+    pub fn push(&mut self, o: Point3, d: Vec3, t_max: f32) -> bool {
+        if self.len == PACKET {
+            return false;
+        }
+        let r = self.len;
+        for a in 0..3 {
+            self.o[a][r] = o[a];
+            self.d[a][r] = d[a];
+            self.inv[a][r] = safe_inv(d[a]);
+        }
+        self.t_max[r] = t_max;
+        self.len += 1;
+        true
+    }
+
+    /// Slab test of the rays in `m` against child `k` of `node`, each up to
+    /// its own current far limit (inclusive, as [`Bvh4::boxes`]).
+    #[inline]
+    fn boxes(&self, node: &Node4, k: usize, t_far: &[f32; PACKET], m: u64) -> u64 {
+        let mut bits = 0u64;
+        let mut rest = m;
+        while rest != 0 {
+            let r = rest.trailing_zeros() as usize;
+            rest &= rest - 1;
+            let (mut tn, mut tf) = (0.0f32, t_far[r]);
+            for a in 0..3 {
+                let t1 = (node.bmin[a][k] - self.o[a][r]) * self.inv[a][r];
+                let t2 = (node.bmax[a][k] - self.o[a][r]) * self.inv[a][r];
+                let (l, h) = if t1 < t2 { (t1, t2) } else { (t2, t1) };
+                tn = if l > tn { l } else { tn };
+                tf = if h < tf { h } else { tf };
+            }
+            bits |= ((tn <= tf) as u64) << r;
+        }
+        bits
+    }
+}
+
 /// Traversal stack: a fixed array, spilling to the heap past its size, so
 /// a deep tree (degenerate input) never drops a node.
 struct Stack<T: Copy, const N: usize> {
@@ -272,6 +347,21 @@ fn safe_inv(x: f32) -> f32 {
         r
     } else {
         1e30f32.copysign(x)
+    }
+}
+
+/// The next `f32` above `x` (`f32::next_up`, which needs Rust 1.86; the
+/// crate's minimum is 1.85). Infinity and NaN stay.
+#[inline]
+fn next_up(x: f32) -> f32 {
+    if x.is_nan() || x == f32::INFINITY {
+        x
+    } else if x == 0.0 {
+        f32::from_bits(1)
+    } else if x > 0.0 {
+        f32::from_bits(x.to_bits() + 1)
+    } else {
+        f32::from_bits(x.to_bits() - 1)
     }
 }
 
@@ -808,7 +898,7 @@ impl Bvh4 {
         let mut stack = Stack::<(u32, f32), 128>::new((0, 0.0));
         stack.push((0, t_min));
         while let Some((ni, tn)) = stack.pop() {
-            if tn >= t_far {
+            if tn > t_far {
                 continue;
             }
             let n = &self.nodes[ni as usize];
@@ -823,9 +913,12 @@ impl Bvh4 {
                 let c = n.child[k];
                 if c & LEAF != 0 {
                     let p = &self.packets[(c & !LEAF) as usize];
-                    let (t, u, w) = Self::tris(p, o, d, t_min, t_far);
+                    // Up to and including the best so far: equal distances
+                    // go to the lower triangle index, whatever the order.
+                    let bound = if best.is_some() { next_up(t_far) } else { t_max };
+                    let (t, u, w) = Self::tris(p, o, d, t_min, bound);
                     for j in 0..4 {
-                        if t[j] < t_far {
+                        if t[j] < t_far || (t[j] == t_far && best.is_some_and(|b| p.id[j] < b.tri)) {
                             t_far = t[j];
                             best = Some(RayHit { t: t[j], tri: p.id[j], bary: [1.0 - u[j] - w[j], u[j], w[j]] });
                         }
@@ -837,12 +930,89 @@ impl Bvh4 {
             }
             sort_far_first(&mut order[..m]);
             for &(t, c) in &order[..m] {
-                if t < t_far {
+                if t <= t_far {
                     stack.push((c, t));
                 }
             }
         }
         best
+    }
+
+    /// Closest hits of a [`RayPacket`] (rays with their own origins, such
+    /// as neighbouring texels' cage rays): `out[r]` is ray `r`'s nearest hit
+    /// with `t` in `(0, t_max_r)`, exactly [`Bvh4::intersect_closest`]'s
+    /// answer (the same slab and Möller–Trumbore arithmetic, and equal
+    /// distances go to the lower triangle index in both). The rays walk the
+    /// tree together, each node carrying the mask of rays still inside it.
+    pub fn intersect_closest_packet(&self, p: &RayPacket, out: &mut [Option<RayHit>]) {
+        let n = p.len.min(PACKET);
+        for o in out.iter_mut().take(n) {
+            *o = None;
+        }
+        if self.nodes.is_empty() || n == 0 {
+            return;
+        }
+        let all = if n == PACKET { u64::MAX } else { (1u64 << n) - 1 };
+        let mut t_far = p.t_max;
+        let mut best: [Option<RayHit>; PACKET] = [None; PACKET];
+        // Children are visited near to far along the packet's mean ray.
+        let (mut om, mut dm) = ([0.0f32; 3], [0.0f32; 3]);
+        for a in 0..3 {
+            for r in 0..n {
+                om[a] += p.o[a][r];
+                dm[a] += p.d[a][r];
+            }
+        }
+        let mut stack = Stack::<(u32, u64), 128>::new((0, 0));
+        stack.push((0, all));
+        while let Some((ni, m)) = stack.pop() {
+            let node = &self.nodes[ni as usize];
+            let mut order = [(0.0f32, NONE, 0u64); 4];
+            let mut cnt = 0;
+            for k in 0..4 {
+                let c = node.child[k];
+                if c == NONE {
+                    continue;
+                }
+                let inside = p.boxes(node, k, &t_far, m);
+                if inside == 0 {
+                    continue;
+                }
+                if c & LEAF != 0 {
+                    let pk = &self.packets[(c & !LEAF) as usize];
+                    let mut rest = inside;
+                    while rest != 0 {
+                        let r = rest.trailing_zeros() as usize;
+                        rest &= rest - 1;
+                        let o = [p.o[0][r], p.o[1][r], p.o[2][r]];
+                        let d = [p.d[0][r], p.d[1][r], p.d[2][r]];
+                        let bound = if best[r].is_some() { next_up(t_far[r]) } else { p.t_max[r] };
+                        let (t, u, w) = Self::tris(pk, o, d, 0.0, bound);
+                        for j in 0..4 {
+                            if t[j] < t_far[r] || (t[j] == t_far[r] && best[r].is_some_and(|b| pk.id[j] < b.tri)) {
+                                t_far[r] = t[j];
+                                best[r] = Some(RayHit { t: t[j], tri: pk.id[j], bary: [1.0 - u[j] - w[j], u[j], w[j]] });
+                            }
+                        }
+                    }
+                } else {
+                    let key: f32 = (0..3).map(|a| ((node.bmin[a][k] + node.bmax[a][k]) * 0.5 * n as f32 - om[a]) * dm[a]).sum();
+                    order[cnt] = (key, c, inside);
+                    cnt += 1;
+                }
+            }
+            for i in 1..cnt {
+                let mut j = i;
+                while j > 0 && order[j - 1].0 < order[j].0 {
+                    order.swap(j - 1, j);
+                    j -= 1;
+                }
+            }
+            for &(_, c, inside) in &order[..cnt] {
+                stack.push((c, inside));
+            }
+        }
+        out[..n].copy_from_slice(&best[..n]);
     }
 }
 
@@ -953,6 +1123,80 @@ mod tests {
             assert!(f.push([0.0, 0.0, 1.0]));
         }
         assert!(!f.push([0.0, 0.0, 1.0]));
+    }
+
+    /// Packets answer bit-for-bit like one ray at a time (distance,
+    /// triangle and barycentrics), on both trees, for full and partial
+    /// packets of rays with their own origins and limits.
+    #[test]
+    fn packets_answer_like_single_rays() {
+        let mut s = 9u64;
+        let (mut pos, mut tris) = (Vec::new(), Vec::new());
+        for i in 0..1200u32 {
+            let c = [rng(&mut s) * 3.0, rng(&mut s) * 3.0, rng(&mut s) * 3.0];
+            for _ in 0..3 {
+                pos.push([c[0] + rng(&mut s) * 0.5, c[1] + rng(&mut s) * 0.5, c[2] + rng(&mut s) * 0.5]);
+            }
+            tris.push([3 * i, 3 * i + 1, 3 * i + 2]);
+        }
+        let n = 48u32;
+        let base = pos.len() as u32;
+        for y in 0..=n {
+            for x in 0..=n {
+                let (fx, fy) = (x as f32 / n as f32 * 4.0 - 2.0, y as f32 / n as f32 * 4.0 - 2.0);
+                pos.push([fx, fy, -4.0 + 0.3 * (fx * 3.0).sin() * (fy * 2.0).cos()]);
+            }
+        }
+        for y in 0..n {
+            for x in 0..n {
+                let i = base + y * (n + 1) + x;
+                tris.push([i, i + 1, i + n + 2]);
+                tris.push([i, i + n + 2, i + n + 1]);
+            }
+        }
+        // A duplicate of one field triangle under a higher index: equal
+        // distances must go to the lower index.
+        let dup = tris[1200 + 100];
+        tris.push(dup);
+        let key = |h: Option<RayHit>| h.map(|h| (h.t.to_bits(), h.tri, h.bary.map(f32::to_bits)));
+        for b4 in [Bvh4::new(&pos, &tris), Bvh4::new_linear(&pos, &tris)] {
+            let mut pk = RayPacket::default();
+            let mut out = vec![None; PACKET];
+            let mut hits = 0;
+            for q in 0..200 {
+                let len = [64usize, 1, 23, 64][q % 4];
+                pk.clear();
+                let mut rays = Vec::new();
+                let (cx, cy) = (rng(&mut s) * 1.8, rng(&mut s) * 1.8);
+                for r in 0..len {
+                    // Cage-like rays (down onto the field from a small patch)
+                    // or random ones.
+                    let (o, d) = if q % 2 == 0 {
+                        ([cx + 0.01 * (r % 8) as f32, cy + 0.01 * (r / 8) as f32, -3.5], [0.02 * rng(&mut s), 0.02 * rng(&mut s), -1.0])
+                    } else {
+                        ([rng(&mut s) * 3.0, rng(&mut s) * 3.0, rng(&mut s) * 3.0], [rng(&mut s), rng(&mut s), rng(&mut s)])
+                    };
+                    let tm = if r % 3 == 0 { f32::INFINITY } else { 1.2 };
+                    assert!(pk.push(o, d, tm));
+                    rays.push((o, d, tm));
+                }
+                b4.intersect_closest_packet(&pk, &mut out);
+                for (r, &(o, d, tm)) in rays.iter().enumerate() {
+                    let one = b4.intersect_closest(o, d, 0.0, tm);
+                    assert_eq!(key(out[r]), key(one), "query {q} ray {r}");
+                    hits += one.is_some() as usize;
+                }
+            }
+            assert!(hits > 3000, "{hits}");
+            // The duplicate pair: straight down through the copied triangle's centroid.
+            let c = [0, 1, 2].map(|a| (pos[dup[0] as usize][a] + pos[dup[1] as usize][a] + pos[dup[2] as usize][a]) / 3.0);
+            let h = b4.intersect_closest([c[0], c[1], c[2] + 0.01], [0.0, 0.0, -1.0], 0.0, f32::INFINITY).unwrap();
+            assert_eq!(h.tri, 1300);
+            pk.clear();
+            pk.push([c[0], c[1], c[2] + 0.01], [0.0, 0.0, -1.0], f32::INFINITY);
+            b4.intersect_closest_packet(&pk, &mut out);
+            assert_eq!(out[0].unwrap().tri, 1300);
+        }
     }
 
     #[test]
