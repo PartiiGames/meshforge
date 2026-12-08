@@ -32,6 +32,16 @@ pub(super) fn patch_size(faces: usize) -> usize {
     }
 }
 
+/// Lloyd seeds `(proxy, patch, region)`.
+type Seeds = Vec<(u32, u32, u32)>;
+
+/// A Lloyd proxy: the chart's plane fit, unit mean normal and radius.
+pub(super) struct Proxy {
+    fit: (f64, V3, f64),
+    mn: V3,
+    radius: f64,
+}
+
 /// Number of regions the patch-level growth and Lloyd rounds run in, in
 /// parallel, for a mesh of `faces` live faces: 1 (the whole mesh at once)
 /// below [`REGION_MIN_FACES`], then the largest power of two up to
@@ -281,11 +291,7 @@ impl Patches {
         }
     }
 
-    pub(super) fn faces_of_pub(&self, p: usize) -> &[u32] {
-        self.faces_of(p)
-    }
-
-    fn faces_of(&self, p: usize) -> &[u32] {
+    pub(super) fn faces_of(&self, p: usize) -> &[u32] {
         &self.faces[self.start[p] as usize..self.start[p + 1] as usize]
     }
 
@@ -656,12 +662,115 @@ impl Seg<'_, '_> {
     /// [`Seg::lloyd`] over patches. The charts' interior curvature is only
     /// needed after the last round (by the merge), so `last` recomputes it.
     pub(super) fn lloyd_patches(&mut self, pt: &Patches, plab: &mut [u32], last: bool) {
-        let lim = self.lim;
+        let (proxies, seeds, _) = self.lloyd_proxies(pt, plab, None);
+        plab.iter_mut().for_each(|l| *l = NOLABEL);
+        self.label.iter_mut().for_each(|l| *l = NOLABEL);
+        let seeds: Vec<(u32, u32)> = seeds.into_iter().map(|(c, p, _)| (c, p)).collect();
+        let mut dist = vec![0.0; pt.len()];
+        self.lloyd_flood(pt, plab, &proxies, &seeds, &mut dist);
+        self.lloyd_rebuild(proxies.len(), last);
+    }
+
+    /// [`Seg::lloyd_patches`] with the flood split by region: every chart
+    /// gets a seed in each region it covers (its deepest patch there) and
+    /// the regions flood in parallel, each on its own patches only
+    /// (`subs[r]`: the region's patch ids and their [`Patches::subset`]),
+    /// with the same proxies and chart ids everywhere. The depths, seeds,
+    /// proxies and the rebuild stay global, so the chart count is the one
+    /// growth found and a chart may span regions.
+    pub(super) fn lloyd_patches_split(
+        &mut self,
+        pt: &Patches,
+        plab: &mut [u32],
+        last: bool,
+        subs: &[(Vec<u32>, Patches)],
+        region_of: &[u32],
+    ) {
+        let (proxies, seeds, depth) = self.lloyd_proxies(pt, plab, Some((region_of, subs.len())));
+        let (ctx, g, lim, t) = (self.ctx, self.g, self.lim, self.t);
+        let mut per: Vec<Vec<(u32, u32)>> = vec![Vec::new(); subs.len()];
+        for &(c, p, r) in &seeds {
+            per[r as usize].push((c, p));
+        }
+        let jobs: Vec<usize> = (0..subs.len()).collect();
+        let outs = crate::uv::par_map_each(&jobs, |&r| {
+            let (ids, sub) = &subs[r];
+            let mut loc = std::collections::HashMap::with_capacity(ids.len());
+            for (i, &p) in ids.iter().enumerate() {
+                loc.insert(p, i as u32);
+            }
+            let seeds: Vec<(u32, u32)> = per[r].iter().map(|&(c, p)| (c, loc[&p])).collect();
+            let mut rs = Seg::new(ctx, g, lim, t);
+            let mut lp = vec![NOLABEL; sub.len()];
+            let mut dist = vec![0.0; sub.len()];
+            rs.lloyd_flood(sub, &mut lp, &proxies, &seeds, &mut dist);
+            (lp, dist)
+        });
+        let mut dist = vec![0.0; pt.len()];
+        self.label.iter_mut().for_each(|l| *l = NOLABEL);
+        for ((ids, _), (lp, ld)) in subs.iter().zip(outs) {
+            for (i, &p) in ids.iter().enumerate() {
+                plab[p as usize] = lp[i];
+                dist[p as usize] = ld[i];
+                if lp[i] != NOLABEL {
+                    for &f in pt.faces_of(p as usize) {
+                        self.label[f as usize] = lp[i];
+                    }
+                }
+            }
+        }
+        // Keep each chart's piece that holds its main seed (the deepest
+        // patch over all regions): a chart flooded from seeds in two
+        // regions may come out in pieces; the others are refilled below.
+        let mut main_seed: Vec<Option<(u32, u32)>> = vec![None; proxies.len()];
+        for &(c, p, _) in &seeds {
+            let d = depth[p as usize];
+            let b = &mut main_seed[c as usize];
+            if b.is_none_or(|(bd, bp)| d > bd || (d == bd && p < bp)) {
+                *b = Some((d, p));
+            }
+        }
+        let mut keep = vec![false; pt.len()];
+        let mut stack = Vec::new();
+        for (c, ms) in main_seed.iter().enumerate() {
+            let Some((_, p0)) = *ms else { continue };
+            if plab[p0 as usize] != c as u32 {
+                continue;
+            }
+            keep[p0 as usize] = true;
+            stack.push(p0 as usize);
+            while let Some(p) = stack.pop() {
+                for &(o, _, _) in pt.nbrs(p) {
+                    if o != NOLABEL && !keep[o as usize] && plab[o as usize] == c as u32 {
+                        keep[o as usize] = true;
+                        stack.push(o as usize);
+                    }
+                }
+            }
+        }
+        for p in 0..pt.len() {
+            if plab[p] != NOLABEL && !keep[p] {
+                plab[p] = NOLABEL;
+                for &f in pt.faces_of(p) {
+                    self.label[f as usize] = NOLABEL;
+                }
+            }
+        }
+        self.lloyd_continue(pt, plab, &proxies, &mut dist);
+        self.lloyd_rebuild(proxies.len(), last);
+    }
+
+    /// Lloyd proxies (one per chart big enough, in chart order) and their
+    /// seeds `(proxy, patch, region)`: the deepest patch of the chart (of
+    /// each region it covers, with `regions`), smallest id on ties.
+    fn lloyd_proxies(
+        &self,
+        pt: &Patches,
+        plab: &[u32],
+        regions: Option<(&[u32], usize)>,
+    ) -> (Vec<Proxy>, Seeds, Vec<u32>) {
         let np = pt.len();
-        let total: f64 = match &self.region {
-            Some(r) => r.total_area,
-            None => self.stats.iter().map(|s| s.a).sum(),
-        };
+        let total: f64 = self.stats.iter().map(|s| s.a).sum();
         // Hop distance (in patches) to the chart border.
         let mut depth = vec![u32::MAX; np];
         let mut q = std::collections::VecDeque::new();
@@ -690,46 +799,134 @@ impl Seg<'_, '_> {
                 }
             }
         }
-        struct Proxy {
-            fit: (f64, V3, f64),
-            mn: V3,
-            radius: f64,
-            seed: usize,
-        }
-        // Seeds: the deepest patch of each chart (smallest id on ties).
+        // Seeds: the deepest patch of each chart (per region; smallest id
+        // on ties).
         let nc = self.charts.len();
-        let mut best: Vec<Option<usize>> = vec![None; nc];
+        let nr = regions.map_or(1, |r| r.1);
+        let mut best: Vec<Option<usize>> = vec![None; nc * nr];
         for p in 0..np {
             let l = plab[p];
             if l == NOLABEL {
                 continue;
             }
-            let b = &mut best[l as usize];
+            let r = regions.map_or(0, |(of, _)| of[p] as usize);
+            let b = &mut best[l as usize * nr + r];
             if b.is_none_or(|x| depth[p] > depth[x]) {
                 *b = Some(p);
             }
         }
         let mut proxies: Vec<Proxy> = Vec::new();
+        let mut seeds = Vec::new();
         for (c, faces) in self.charts.iter().enumerate() {
             let st = &self.stats[c];
             if faces.is_empty() || (faces.len() <= 2 || st.a < 2e-4 * total) {
                 continue;
             }
-            let Some(seed) = best[c] else { continue };
+            let own = &best[c * nr..(c + 1) * nr];
+            if own.iter().all(|b| b.is_none()) {
+                continue;
+            }
+            let id = proxies.len() as u32;
+            for (r, b) in own.iter().enumerate() {
+                if let Some(p) = b {
+                    seeds.push((id, *p as u32, r as u32));
+                }
+            }
             proxies.push(Proxy {
                 fit: st.fit(),
                 mn: norm3(st.m),
                 radius: (st.a / std::f64::consts::PI).sqrt().max(1e-12),
-                seed,
             });
         }
-        plab.iter_mut().for_each(|l| *l = NOLABEL);
-        self.label.iter_mut().for_each(|l| *l = NOLABEL);
-        let bw = 1.0;
+        (proxies, seeds, depth)
+    }
+
+    /// The Lloyd flood: every patch goes to the cheapest proxy that fits it,
+    /// grown from the `seeds` `(proxy, patch)` (exempt from the fit test).
+    /// Labels patches (`plab`) and faces; `plab` starts all `NOLABEL`.
+    /// `dist[p]`: the flood distance at which `p` was labelled.
+    fn lloyd_flood(
+        &mut self,
+        pt: &Patches,
+        plab: &mut [u32],
+        proxies: &[Proxy],
+        seeds: &[(u32, u32)],
+        dist: &mut [f64],
+    ) {
+        let mut seed_of = vec![NOLABEL; pt.len()];
         let mut heap: BinaryHeap<Item> = BinaryHeap::new();
-        for (c, p) in proxies.iter().enumerate() {
-            heap.push(Item::new(0.0, p.seed as u32, c as u32, 0.0));
+        for &(c, p) in seeds {
+            seed_of[p as usize] = c;
+            heap.push(Item::new(0.0, p, c, 0.0));
         }
+        self.lloyd_run(pt, plab, proxies, &seed_of, heap, dist);
+    }
+
+    /// Continues a split flood over the whole patch graph: from every
+    /// labelled patch into its unlabelled neighbours (in patch order), as
+    /// the flood would have.
+    fn lloyd_continue(
+        &mut self,
+        pt: &Patches,
+        plab: &mut [u32],
+        proxies: &[Proxy],
+        dist: &mut [f64],
+    ) {
+        let mut heap: BinaryHeap<Item> = BinaryHeap::new();
+        for p in 0..pt.len() {
+            if plab[p] != NOLABEL {
+                self.lloyd_push(pt, plab, proxies, plab[p], p, dist[p], &mut heap);
+            }
+        }
+        let none = vec![NOLABEL; pt.len()];
+        self.lloyd_run(pt, plab, proxies, &none, heap, dist);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lloyd_push(
+        &self,
+        pt: &Patches,
+        plab: &[u32],
+        proxies: &[Proxy],
+        chart: u32,
+        p: usize,
+        dp: f64,
+        heap: &mut BinaryHeap<Item>,
+    ) {
+        let lim = self.lim;
+        let bw = 1.0;
+        let px = &proxies[chart as usize];
+        for &(o, _, _) in pt.nbrs(p) {
+            if o == NOLABEL {
+                continue;
+            }
+            let o = o as usize;
+            if plab[o] != NOLABEL {
+                continue;
+            }
+            let d = dp + len3(sub3(pt.centroid[o], pt.centroid[p]));
+            let shared: f64 = pt
+                .nbrs(o)
+                .iter()
+                .filter(|x| x.0 != NOLABEL && plab[x.0 as usize] == chart)
+                .map(|x| x.1)
+                .sum();
+            let key = d / px.radius
+                + self.patch_dev(pt, o, &px.fit) / lim.tol.max(1e-6)
+                + bw * (1.0 - 2.0 * shared / pt.perim[o]);
+            heap.push(Item::new(key, o as u32, chart, d));
+        }
+    }
+
+    fn lloyd_run(
+        &mut self,
+        pt: &Patches,
+        plab: &mut [u32],
+        proxies: &[Proxy],
+        seed_of: &[u32],
+        mut heap: BinaryHeap<Item>,
+        dist: &mut [f64],
+    ) {
         while let Some(it) = heap.pop() {
             let p = it.face() as usize;
             if plab[p] != NOLABEL {
@@ -737,53 +934,33 @@ impl Seg<'_, '_> {
             }
             let chart = it.chart();
             let px = &proxies[chart as usize];
-            if p != px.seed
+            if seed_of[p] != chart
                 && (!self.patch_faces_fit(pt, p, &px.fit, px.mn)
                     || (!pt.safe[p] && self.patch_gain(pt, p, chart).is_none()))
             {
                 continue;
             }
             self.set_patch_label(pt, p, chart, plab);
-            for &(o, _, _) in pt.nbrs(p) {
-                if o == NOLABEL {
-                    continue;
-                }
-                let o = o as usize;
-                if plab[o] != NOLABEL {
-                    continue;
-                }
-                let d = it.dist + len3(sub3(pt.centroid[o], pt.centroid[p]));
-                let shared: f64 = pt
-                    .nbrs(o)
-                    .iter()
-                    .filter(|x| x.0 != NOLABEL && plab[x.0 as usize] == chart)
-                    .map(|x| x.1)
-                    .sum();
-                let key = d / px.radius
-                    + self.patch_dev(pt, o, &px.fit) / lim.tol.max(1e-6)
-                    + bw * (1.0 - 2.0 * shared / pt.perim[o]);
-                heap.push(Item::new(key, o as u32, chart, d));
-            }
+            dist[p] = it.dist;
+            self.lloyd_push(pt, plab, proxies, chart, p, it.dist, &mut heap);
         }
+    }
+
+    /// Rebuilds the chart lists, stats (and with `last` the curvature) of
+    /// `nc` charts from the face labels.
+    fn lloyd_rebuild(&mut self, nc: usize, last: bool) {
         // Rebuild the chart lists, stats and curvature (face order).
-        let nc = proxies.len();
         self.charts = vec![Vec::new(); nc];
         self.stats = vec![Stats::default(); nc];
         self.curvs = vec![0.0; nc];
-        let region = self.region.take();
-        let add = |s: &mut Self, f: FaceId| {
-            let l = s.label[f.index()];
+        for f in self.ctx.mesh.faces() {
+            let l = self.label[f.index()];
             if l != NOLABEL {
-                s.charts[l as usize].push(f);
-                let (n, a) = (s.g.normal[f.index()], s.area(f.index()));
-                s.stats[l as usize].add(n, a);
+                self.charts[l as usize].push(f);
+                let (n, a) = (self.g.normal[f.index()], self.area(f.index()));
+                self.stats[l as usize].add(n, a);
             }
-        };
-        match &region {
-            Some(r) => r.faces.iter().for_each(|&f| add(self, FaceId::new(f))),
-            None => self.ctx.mesh.faces().for_each(|f| add(self, f)),
         }
-        self.region = region;
         if last {
             self.recompute_curvature();
         }

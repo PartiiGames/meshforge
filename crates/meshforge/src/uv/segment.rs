@@ -175,15 +175,6 @@ struct Tables {
     safe: Vec<bool>,
 }
 
-/// The part of the mesh one segmentation state covers (region-split
-/// segmentation, `segment_patch.rs`): its faces and vertices in increasing
-/// slot order, and the whole mesh's area.
-struct Region {
-    faces: Vec<u32>,
-    verts: Vec<u32>,
-    total_area: f64,
-}
-
 /// Segmentation state.
 struct Seg<'c, 'a> {
     ctx: &'c Ctx<'a>,
@@ -194,8 +185,6 @@ struct Seg<'c, 'a> {
     charts: Vec<Vec<FaceId>>,
     stats: Vec<Stats>,
     curvs: Vec<f64>,
-    /// `None`: the whole mesh.
-    region: Option<Region>,
 }
 
 impl std::ops::Deref for Seg<'_, '_> {
@@ -255,7 +244,22 @@ fn auto_charts_in(
             let pt = patch::Patches::build(&seg, &order, k);
             let nr = regions.unwrap_or_else(|| patch::region_count(ctx.mesh.num_faces()));
             if nr > 1 {
-                seg.grow_in_regions(&t, &pt, nr);
+                // Large mesh: the Lloyd floods run per region in parallel.
+                let regions = pt.regions(nr);
+                let mut region_of = vec![0u32; pt.len()];
+                for (r, ids) in regions.iter().enumerate() {
+                    for &p in ids {
+                        region_of[p as usize] = r as u32;
+                    }
+                }
+                let subs: Vec<(Vec<u32>, patch::Patches)> =
+                    super::par_map_each(&regions, |ids| (ids.clone(), pt.subset(ids)));
+                let mut plab = vec![NOLABEL; pt.len()];
+                seg.grow_greedy_patches(&pt, &mut plab);
+                for round in 0..4 {
+                    seg.lloyd_patches_split(&pt, &mut plab, round == 3, &subs, &region_of);
+                    seg.grow_greedy_patches(&pt, &mut plab);
+                }
             } else {
                 let mut plab = vec![NOLABEL; pt.len()];
                 seg.grow_greedy_patches(&pt, &mut plab);
@@ -298,7 +302,6 @@ impl<'c, 'a> Seg<'c, 'a> {
             charts: Vec::new(),
             stats: Vec::new(),
             curvs: Vec::new(),
-            region: None,
         }
     }
 }
@@ -681,87 +684,27 @@ impl<'c, 'a> Seg<'c, 'a> {
     fn recompute_curvature(&mut self) {
         let m = self.ctx.mesh;
         self.curvs.iter_mut().for_each(|k| *k = 0.0);
-        let region = self.region.take();
-        match &region {
-            Some(r) => r.verts.iter().for_each(|&v| self.add_curvature(v as usize)),
-            None => m.vertices().for_each(|v| self.add_curvature(v.index())),
-        }
-        self.region = region;
-    }
-
-    /// Region-split growth (large meshes): the patches are split into `nr`
-    /// regions ([`patch::Patches::regions`]); each region runs the greedy
-    /// growth and the four Lloyd rounds on its own patches alone (in
-    /// parallel, one state each), and the charts are concatenated in region
-    /// order. The merge that follows joins charts across region borders.
-    fn grow_in_regions(&mut self, t: &'c Tables, pt: &patch::Patches, nr: usize) {
-        let (ctx, g, lim) = (self.ctx, self.g, self.lim);
-        let regions = pt.regions(nr);
-        let total_area: f64 = ctx.mesh.faces().map(|f| self.area(f.index())).sum();
-        let outs = super::par_map_each(&regions, |ids| {
-            let sub = pt.subset(ids);
-            let mut rs = Seg::new(ctx, g, lim, t);
-            let mut faces: Vec<u32> = ids
-                .iter()
-                .flat_map(|&p| pt.faces_of_pub(p as usize))
-                .copied()
-                .collect();
-            faces.sort_unstable();
-            let mut verts: Vec<u32> = faces
-                .iter()
-                .flat_map(|&f| rs.face_verts(f as usize))
-                .copied()
-                .collect();
-            verts.sort_unstable();
-            verts.dedup();
-            rs.region = Some(Region {
-                faces,
-                verts,
-                total_area,
-            });
-            let mut plab = vec![NOLABEL; sub.len()];
-            rs.grow_greedy_patches(&sub, &mut plab);
-            for round in 0..4 {
-                rs.lloyd_patches(&sub, &mut plab, round == 3);
-                rs.grow_greedy_patches(&sub, &mut plab);
+        for v in m.vertices() {
+            if self.on_cut[v.index()] {
+                continue;
             }
-            (rs.charts, rs.stats, rs.curvs)
-        });
-        for (charts, stats, curvs) in outs {
-            let off = self.charts.len() as u32;
-            for (c, faces) in charts.iter().enumerate() {
-                for f in faces {
-                    self.label[f.index()] = off + c as u32;
+            let mut l = None;
+            let mut same = true;
+            for &f in self.vert_faces(v.index()) {
+                let lf = self.label[f as usize];
+                match l {
+                    None => l = Some(lf),
+                    Some(x) if x != lf => {
+                        same = false;
+                        break;
+                    }
+                    _ => {}
                 }
             }
-            self.charts.extend(charts);
-            self.stats.extend(stats);
-            self.curvs.extend(curvs);
-        }
-    }
-
-    /// Adds vertex `v`'s |angle defect| to its chart's curvature if all its
-    /// faces are in that chart (and it is not on a cut).
-    fn add_curvature(&mut self, v: usize) {
-        if self.on_cut[v] {
-            return;
-        }
-        let mut l = None;
-        let mut same = true;
-        for &f in self.vert_faces(v) {
-            let lf = self.label[f as usize];
-            match l {
-                None => l = Some(lf),
-                Some(x) if x != lf => {
-                    same = false;
-                    break;
+            if let (true, Some(l)) = (same, l) {
+                if l != NOLABEL {
+                    self.curvs[l as usize] += self.g.defect[v.index()].abs();
                 }
-                _ => {}
-            }
-        }
-        if let (true, Some(l)) = (same, l) {
-            if l != NOLABEL {
-                self.curvs[l as usize] += self.g.defect[v].abs();
             }
         }
     }
@@ -1161,7 +1104,7 @@ mod region_tests {
             let pt = patch::Patches::build(&seg, &seg.seed_order(), k);
             for (r, ids) in pt.regions(nr).iter().enumerate() {
                 for &p in ids {
-                    for &f in pt.faces_of_pub(p as usize) {
+                    for &f in pt.faces_of(p as usize) {
                         region[f as usize] = r as u32;
                     }
                 }
