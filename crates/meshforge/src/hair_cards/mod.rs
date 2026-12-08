@@ -37,6 +37,15 @@
 //! [`silhouette`] measures how well cards cover the strands they replace
 //! (silhouette IoU over orthographic views), for the parity benchmark.
 //!
+//! Cards suit hair that clumps (scalp hair, manes, tails). Short fur that
+//! does not clump is better served by [`fur`] (shells and fins): on the
+//! bench's fur groom (70,000 strands 0.014-0.026 long on a creature) the
+//! default cards reach silhouette IoU 0.854 with 30,426 triangles, shells
+//! and fins at the `hair_fur` defaults 0.943 with 197,904; explicit
+//! [`CardOptions::cards`] (one card per 12 strands) give 0.934 with 85,980
+//! (bench-blender/README.md "Hair-card alpha"). Silhouette only: shells use
+//! a tiling texture, not the groom's strands.
+//!
 //! Output depends only on the input and options, never on the thread
 //! count. Units are scene units (metres for glTF), Y up.
 

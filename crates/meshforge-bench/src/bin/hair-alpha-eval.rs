@@ -6,13 +6,20 @@
 //! fractional coverage) beside the opaque-card and flat 50 % controls.
 //!
 //!   hair-alpha-eval [--res N] [--alpha union|coverage] [--geom]
-//!                   [--min-width W] [--length-pct P] [--cards-per N] INPUT...
+//!                   [--min-width W] [--length-pct P] [--cards-per N]
+//!                   [--fur [--cards C0,C1,..]] INPUT...
 //!
 //! `--geom`: card geometry instead (opaque cards, every level): IoU,
 //! coverage (strand pixels the cards cover) and precision (card pixels
 //! that are strand pixels). `--min-width`, `--length-pct`: those
 //! `CardOptions`; `--cards-per N`: N strands per finest card (default 25,
 //! the automatic count; levels a third and a ninth of it).
+//!
+//! `--fur`: cards against `hair_fur` on the same strands: every card
+//! level opaque and the finest alpha-tested with the default bake (0.3),
+//! then shells and shells + fins at the `hair_fur` command's defaults on
+//! the groom's meshes (`scene.json` beside `groom.bin`), each with its
+//! triangle count. `--cards`: also an explicit card count per level.
 //!
 //! INPUT: an `MFH1` groom (`meshforge hair-look` writes `<groom>/groom.bin`)
 //! or `ball` (the hair_cards_50k strands). Prints one Markdown row and one
@@ -25,6 +32,9 @@ use serde_json::json;
 
 struct Input {
     name: String,
+    /// The groom file's folder (hair-look writes `scene.json` and the
+    /// meshes' OBJs beside `groom.bin`).
+    dir: Option<std::path::PathBuf>,
     offsets: Vec<u32>,
     positions: Vec<Point3>,
     radius: Vec<[f32; 2]>,
@@ -75,13 +85,16 @@ fn read_mfh1(path: &str) -> Result<Input, String> {
         .and_then(|p| p.file_name())
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.to_string());
-    Ok(Input { name, offsets, positions, radius, normals: Vec::new() })
+    let dir = std::path::Path::new(path).parent().map(|p| p.to_path_buf());
+    Ok(Input { name, dir, offsets, positions, radius, normals: Vec::new() })
 }
 
 fn main() {
     let mut res = 512u32;
     let mut alpha = CardAlpha::Union;
     let mut geom = false;
+    let mut fur_mode = false;
+    let mut explicit: Vec<u32> = Vec::new();
     let mut copts = CardOptions::default();
     let mut per: Option<f32> = None;
     let num = |v: Option<String>, what: &str| -> f32 { v.and_then(|x| x.parse().ok()).unwrap_or_else(|| fail(&format!("{what} needs a number"))) };
@@ -98,18 +111,26 @@ fn main() {
                 }
             }
             "--geom" => geom = true,
+            "--fur" => fur_mode = true,
+            "--cards" => {
+                explicit = it.next().map(|v| v.split(',').map(|x| x.parse().unwrap_or_else(|_| fail("--cards needs counts like 6000,2000,666"))).collect()).unwrap_or_else(|| fail("--cards needs counts"))
+            }
             "--min-width" => copts.min_width = num(it.next(), "--min-width"),
             "--length-pct" => copts.length_percentile = num(it.next(), "--length-pct"),
             "--cards-per" => per = Some(num(it.next(), "--cards-per")),
             "ball" => {
                 let (c, n) = synth::clumped_ball(50_000, 16, 800);
-                inputs.push(Input { name: "ball".into(), offsets: c.offsets, positions: c.positions, radius: c.width, normals: n });
+                inputs.push(Input { name: "ball".into(), dir: None, offsets: c.offsets, positions: c.positions, radius: c.width, normals: n });
             }
             p => inputs.push(read_mfh1(p).unwrap_or_else(|e| fail(&e))),
         }
     }
     if inputs.is_empty() {
         fail("usage: hair-alpha-eval [--res N] [--alpha union|coverage] INPUT...");
+    }
+    if fur_mode {
+        fur_table(&inputs, res, &explicit);
+        return;
     }
     if geom {
         println!("| input | strands | cards | IoU lod0 / 1 / 2 | coverage lod0 / 1 / 2 | precision lod0 / 1 / 2 |");
@@ -204,6 +225,72 @@ fn main() {
         "| mean of {} | | | | {:.3} | {:.3} | {:.3} |",
         inputs.len(), sum_mae / n, sum_op / n, sum_flat / n
     );
+}
+
+/// Silhouette rows for one input: cards (every level, opaque, and the
+/// finest level alpha-tested with the default bake at 0.3), then hair_fur
+/// shells and fins at the command's defaults on the groom's own meshes
+/// (from `scene.json`), with triangle counts.
+fn fur_table(inputs: &[Input], res: u32, explicit: &[u32]) {
+    use meshforge::hair_cards::fur::{self, FurOptions};
+    println!("| input | geometry | triangles | IoU | coverage | precision |");
+    println!("|---|---|---:|---:|---:|---:|");
+    let prec = |i: f32, c: f32| if i > 0.0 { c / (c / i - 1.0 + c) } else { 0.0 };
+    for inp in inputs {
+        let s = StrandsRef { offsets: &inp.offsets, positions: &inp.positions, radius: &inp.radius, root_normals: &inp.normals };
+        let row = |what: &str, tris: usize, q: &silhouette::Silhouette| {
+            println!("| {} | {what} | {tris} | {:.3} | {:.3} | {:.3} |", inp.name, q.mean_iou, q.mean_coverage, prec(q.mean_iou, q.mean_coverage));
+        };
+        let mut sets: Vec<(String, CardOptions)> = vec![("cards (default)".into(), CardOptions::default())];
+        if !explicit.is_empty() {
+            let c = explicit.iter().map(|c| c.to_string()).collect::<Vec<_>>().join("/");
+            sets.push((format!("cards {c}"), CardOptions { cards: explicit.to_vec(), ..Default::default() }));
+        }
+        for (label, o) in &sets {
+            let h = cards_from_strands(s, o).unwrap_or_else(|e| fail(&format!("{}: {e}", inp.name)));
+            for (li, l) in h.lods.iter().enumerate() {
+                row(&format!("{label} lod{li}, opaque"), l.triangle_count(), &silhouette::compare(&s, l, res));
+            }
+            let tex = bake::bake(s, &[], &h, o.atlas_grid, &BakeOptions::default());
+            row(&format!("{label} lod0, baked alpha at 0.3"), h.lods[0].triangle_count(), &silhouette::compare_textured(&s, &h.lods[0], &tex, 0.3, res));
+        }
+        let Some(dir) = &inp.dir else { continue };
+        let Ok(sc) = std::fs::read(dir.join("scene.json")) else { continue };
+        let sc: serde_json::Value = serde_json::from_slice(&sc).unwrap_or_else(|e| fail(&format!("{}: scene.json: {e}", inp.name)));
+        let o = FurOptions::default();
+        // The hair_fur command's default textures (size 256, density 0.5,
+        // length_random 0.3, seed 0; fins 256 x 128 with 128 hairs).
+        let alpha = |t: Vec<[u8; 4]>| t.iter().map(|p| p[3]).collect::<Vec<u8>>();
+        let shell_a = alpha(fur::shell_texture(256, 0.5, 0.3, [0.35, 0.25, 0.15], 0));
+        let fin_a = alpha(fur::fin_texture(256, 128, 128, [0.35, 0.25, 0.15], 0));
+        let mut parts = Vec::new();
+        for m in sc["meshes"].as_array().into_iter().flatten() {
+            let f = dir.join(m["obj"].as_str().unwrap_or_else(|| fail("scene.json: mesh without obj")));
+            let bytes = std::fs::read(&f).unwrap_or_else(|e| fail(&format!("{}: {e}", f.display())));
+            let mesh = meshforge::io::obj::import_obj(&bytes).unwrap_or_else(|e| fail(&format!("{}: {e:?}", f.display())));
+            let sh = fur::shells(&mesh, &o).unwrap_or_else(|e| fail(&e.to_string()));
+            let fi = fur::fins(&mesh, &o).unwrap_or_else(|e| fail(&e.to_string()));
+            parts.push((sh, fi));
+        }
+        if parts.is_empty() {
+            continue;
+        }
+        let mut layers: Vec<silhouette::AlphaLayer> = Vec::new();
+        let mut shell_tris = 0usize;
+        for (sh, _) in &parts {
+            shell_tris += sh.triangles.len() * sh.positions.len();
+            for k in 0..sh.positions.len() {
+                layers.push(silhouette::AlphaLayer { positions: &sh.positions[k], triangles: &sh.triangles, uvs: &sh.uvs, alpha: &shell_a, width: 256, height: 256, cutoff: sh.cutoffs[k], repeat: true });
+            }
+        }
+        row(&format!("hair_fur shells ({} layers)", o.layers), shell_tris, &silhouette::compare_layers(&s, &layers, res));
+        let mut fin_tris = 0usize;
+        for (_, fi) in &parts {
+            fin_tris += fi.triangles.len();
+            layers.push(silhouette::AlphaLayer { positions: &fi.positions, triangles: &fi.triangles, uvs: &fi.uvs, alpha: &fin_a, width: 256, height: 128, cutoff: 0.3, repeat: true });
+        }
+        row(&format!("hair_fur shells + fins ({} layers)", o.layers), shell_tris + fin_tris, &silhouette::compare_layers(&s, &layers, res));
+    }
 }
 
 fn fail(msg: &str) -> ! {

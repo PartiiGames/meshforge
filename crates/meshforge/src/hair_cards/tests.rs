@@ -172,7 +172,8 @@ fn explicit_counts_and_estimated_normals() {
 
 /// A card with more members than it samples for its shape, whose longest
 /// members are the ones skipped: the card must stay on its strands (it
-/// used to run its last rows to the origin).
+/// used to run its last rows to the origin) and keep its length (the
+/// first fix capped it at the sampled strands', 0.05).
 #[test]
 fn card_stays_on_strands_when_long_members_are_skipped() {
     // 40 straight strands up from y = 1; one card samples 32 of them (an
@@ -195,10 +196,15 @@ fn card_stays_on_strands_when_long_members_are_skipped() {
     let h = cards_from_strands(s, &o).unwrap();
     let lod = &h.lods[0];
     assert_eq!(lod.cards.len(), 1);
-    assert!(lod.cards[0].length <= 0.1 + 1e-4, "length {}", lod.cards[0].length);
+    assert!(lod.cards[0].length <= 0.101, "length {}", lod.cards[0].length);
     for p in &lod.positions {
         assert!(p[1] > 0.99 && p[1] < 1.11, "vertex off the strands: {p:?}");
     }
+    // ... and keeps its intended length (the 90 % length, 0.1): the
+    // unsampled long strands still reach the card's tip.
+    let top = lod.positions.iter().map(|p| p[1]).fold(f32::MIN, f32::max);
+    assert!(top > 1.09, "card stops at y {top}");
+    assert!(lod.cards[0].length > 0.09, "length {}", lod.cards[0].length);
 }
 
 #[test]
