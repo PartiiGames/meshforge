@@ -1731,7 +1731,7 @@ fn render_prepared(pr: &Prepared, cam: &Camera) -> (Vec<u8>, Stats) {
         tile: (tw, th, ntx),
         ms: opts.multiple_scattering,
         texel_world: 2.0 * half / (opts.shadow_res.max(32) / 2) as f32,
-        hair_bias: 0.0005,
+        card_bias: 0.0005,
         amb_bias: 0.002,
     };
     let run = |bi: usize| -> Vec<[f32; 4]> { ctx.tile(bi, &seg_bins[bi], &tri_bins[bi], &card_bins[bi]) };
@@ -1829,10 +1829,9 @@ struct BandCtx<'a> {
     tile: (usize, usize, usize),
     ms: f32,
     texel_world: f32,
-    /// Hair shadow lookups start this far towards the light, so a fibre is
-    /// not shadowed by itself (0.5 mm: more lets light through the outer
-    /// layers that Cycles' direct-light-only renders show shadowed).
-    hair_bias: f32,
+    /// Card shadow lookups start this far towards the light, so a card is
+    /// not shadowed by itself (hair strands use their own radius).
+    card_bias: f32,
     /// The same for the ambient dome lookups (the dome maps are coarser).
     amb_bias: f32,
 }
@@ -1950,7 +1949,8 @@ impl BandCtx<'_> {
         let sigma = self.flat.sigma[self.flat.strand[s] as usize];
         let p = lerp3(self.flat.pos[s], self.flat.pos[s + 1], f.a);
         let u = normalize(lerp3(self.flat.tangent[s], self.flat.tangent[s + 1], f.a));
-        self.shade_fibre(&self.fibres[g], sigma, p, u, &FIBRE_HS)
+        let r = lerp(self.flat.radius[s], self.flat.radius[s + 1], f.a);
+        self.shade_fibre(&self.fibres[g], sigma, p, u, &FIBRE_HS, r)
     }
 
     fn shade_hair(&self, f: &Frag, x: usize, y: usize) -> [f32; 3] {
@@ -1968,11 +1968,17 @@ impl BandCtx<'_> {
         // A strand narrower than the sample covers its whole width: average
         // over the fibre instead of one offset, so thin strands do not glint.
         let hs: &[f32] = if f.alpha < 0.99 { &FIBRE_HS } else { std::slice::from_ref(&f.b) };
-        self.shade_fibre(fib, sigma, p, u, hs)
+        let r = lerp(self.flat.radius[s], self.flat.radius[s + 1], f.a);
+        self.shade_fibre(fib, sigma, p, u, hs, r)
     }
 
     /// Fibre shading at `p` with tangent `u`, averaged over offsets `hs`.
-    fn shade_fibre(&self, fib: &Fibre, sigma: [f32; 3], p: Point3, u: Vec3, hs: &[f32]) -> [f32; 3] {
+    /// Shadow lookups start `light_bias` towards each light: a strand's
+    /// own radius (the side of its fibre facing the light, where a ray
+    /// tracer's shadow ray starts), so every other fibre in front of it
+    /// shadows it.
+    #[allow(clippy::too_many_arguments)]
+    fn shade_fibre(&self, fib: &Fibre, sigma: [f32; 3], p: Point3, u: Vec3, hs: &[f32], light_bias: f32) -> [f32; 3] {
         let wo = normalize(sub(self.pj.eye, p));
         let inv_n = 1.0 / hs.len() as f32;
         let mut c = [0.0f32; 3];
@@ -1995,7 +2001,7 @@ impl BandCtx<'_> {
             }
         }
         for (li, (l, d)) in self.lights.iter().enumerate() {
-            let (t, n) = self.maps[li].as_ref().map_or((1.0, 0.0), |m| m.lookup(add(p, scale(m.dir, self.hair_bias)), bias));
+            let (t, n) = self.maps[li].as_ref().map_or((1.0, 0.0), |m| m.lookup(add(p, scale(m.dir, light_bias)), bias));
             // Dual scattering (Zinke et al. 2008): direct light reaches the
             // fibre with transmittance t; light scattered forward through
             // n fibres on the way is added from the slab table below.
@@ -2077,7 +2083,7 @@ impl BandCtx<'_> {
             normalize(e1)
         };
         // A card texel stands for many strands: average over the fibre.
-        self.shade_fibre(&self.card_fibres[ci], cs.material.sigma_a, p, u, &FIBRE_HS)
+        self.shade_fibre(&self.card_fibres[ci], cs.material.sigma_a, p, u, &FIBRE_HS, self.card_bias)
     }
 
     fn shade_mesh(&self, f: &Frag) -> [f32; 3] {
