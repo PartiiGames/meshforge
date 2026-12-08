@@ -9,7 +9,9 @@
 //! each with direct light from every light by a shadow ray (next-event
 //! estimation) and a cosine-weighted path of up to `bounces` diffuse
 //! bounces; at each path vertex the hit surface
-//! adds its emission and its albedo times the direct light there, and the
+//! adds its emission and its albedo times the direct light there, from one
+//! light picked with probability proportional to its unshadowed irradiance
+//! there and divided by that probability (one shadow ray; unbiased), and the
 //! path continues with throughput times albedo (Kajiya 1986; Pharr, Jakob
 //! and Humphreys, "Physically Based Rendering", ch. 13–14). Light units
 //! follow Cycles: a sun of strength `S` gives irradiance `S` on a surface
@@ -93,6 +95,9 @@ struct Scene<'a> {
     objects: &'a [LightmapObject<'a>],
     lights: &'a [Light],
     eps: f32,
+    /// Bounce vertices sample one light ([`Scene::direct_one`]); false
+    /// traces every light there too (tests compare the two).
+    one_light: bool,
 }
 
 impl Scene<'_> {
@@ -128,51 +133,102 @@ impl Scene<'_> {
         Some((p, n, g))
     }
 
-    /// Direct irradiance (RGB) at `p` with normal `n`, geometric `g`.
+    /// Light `l`'s unshadowed irradiance (RGB) at a point with normal `n`
+    /// and geometric normal `g`, seen from the shadow-ray origin `o`, and
+    /// its shadow ray (direction, t_max); `None` when the light is behind
+    /// the surface.
+    fn unshadowed(l: &Light, o: Point3, n: Vec3, g: Vec3) -> Option<([f32; 3], Vec3, f32)> {
+        match *l {
+            Light::Sun { direction, irradiance } => {
+                let d = normalize(direction).map(|x| -x);
+                let c = dot(n, d);
+                if c <= 0.0 || dot(g, d) <= 0.0 {
+                    return None;
+                }
+                Some((irradiance.map(|x| x * c), d, f32::INFINITY))
+            }
+            Light::Point { position, intensity } => {
+                let d = sub(position, o);
+                let r2 = dot(d, d);
+                if !r2.is_finite() || r2 <= 0.0 {
+                    return None;
+                }
+                let r = r2.sqrt();
+                let dn = d.map(|x| x / r);
+                let c = dot(n, dn);
+                if c <= 0.0 || dot(g, dn) <= 0.0 {
+                    return None;
+                }
+                // Segment test to the light (t in units of d).
+                Some((intensity.map(|x| x * c / r2), d, 1.0 - 1e-4))
+            }
+        }
+    }
+
+    /// Direct irradiance (RGB) at `p` with normal `n`, geometric `g`: one
+    /// shadow ray to every light (used at the bake point).
     fn direct(&self, p: Point3, n: Vec3, g: Vec3) -> [f32; 3] {
         let o = [0, 1, 2].map(|c| p[c] + g[c] * self.eps);
         let mut e = [0.0f32; 3];
         for l in self.lights {
-            match *l {
-                Light::Sun { direction, irradiance } => {
-                    let d = normalize(direction).map(|x| -x);
-                    let c = dot(n, d);
-                    if c <= 0.0 || dot(g, d) <= 0.0 {
-                        continue;
-                    }
-                    if !self.bvh.intersect_any(o, d, 0.0, f32::INFINITY) {
-                        for k in 0..3 {
-                            e[k] += irradiance[k] * c;
-                        }
-                    }
-                }
-                Light::Point { position, intensity } => {
-                    let d = sub(position, o);
-                    let r2 = dot(d, d);
-                    if !r2.is_finite() || r2 <= 0.0 {
-                        continue;
-                    }
-                    let r = r2.sqrt();
-                    let dn = d.map(|x| x / r);
-                    let c = dot(n, dn);
-                    if c <= 0.0 || dot(g, dn) <= 0.0 {
-                        continue;
-                    }
-                    // Segment test to the light (t in units of d).
-                    if !self.bvh.intersect_any(o, d, 0.0, 1.0 - 1e-4) {
-                        for k in 0..3 {
-                            e[k] += intensity[k] * c / r2;
-                        }
+            if let Some((c, d, t)) = Self::unshadowed(l, o, n, g) {
+                if !self.bvh.intersect_any(o, d, 0.0, t) {
+                    for k in 0..3 {
+                        e[k] += c[k];
                     }
                 }
             }
         }
         e
     }
+
+    /// Direct irradiance at a bounce vertex from ONE light: light `i` is
+    /// picked with probability `p_i = w_i / W` using `u` in [0, 1), where
+    /// `w_i` is the sum of its unshadowed RGB irradiance there (power x
+    /// cos / r², or a sun's irradiance x cos) and `W` the sum over the
+    /// lights; one shadow ray is traced and the light's irradiance is
+    /// divided by `p_i`. Unbiased: every light that can light the point
+    /// has `w_i > 0`, so the expectation over `u` is [`Self::direct`]; with
+    /// no light shadowed the result equals it (up to rounding) for any `u`.
+    fn direct_one(&self, p: Point3, n: Vec3, g: Vec3, u: f32) -> [f32; 3] {
+        let o = [0, 1, 2].map(|c| p[c] + g[c] * self.eps);
+        let mut cand = [([0.0f32; 3], [0.0f32; 3], 0.0f32, 0.0f32); MAX_LIGHTS];
+        let (mut m, mut total) = (0usize, 0.0f32);
+        for l in self.lights {
+            if let Some((c, d, t)) = Self::unshadowed(l, o, n, g) {
+                let w = c[0] + c[1] + c[2];
+                if w > 0.0 && w.is_finite() {
+                    cand[m] = (c, d, t, w);
+                    m += 1;
+                    total += w;
+                }
+            }
+        }
+        if m == 0 || !(total > 0.0 && total.is_finite()) {
+            return [0.0; 3];
+        }
+        let target = u * total;
+        let mut acc = 0.0f32;
+        let mut pick = m - 1;
+        for (i, c) in cand[..m].iter().enumerate() {
+            acc += c.3;
+            if target < acc {
+                pick = i;
+                break;
+            }
+        }
+        let (c, d, t, w) = cand[pick];
+        if self.bvh.intersect_any(o, d, 0.0, t) {
+            return [0.0; 3];
+        }
+        let s = total / w;
+        c.map(|x| x * s)
+    }
 }
 
-/// Most lights one lightmap bake takes: every path vertex traces one
-/// shadow ray per light.
+/// Most lights one lightmap bake takes: the bake point traces one shadow
+/// ray per light (each bounce vertex one, to a light picked by its
+/// unshadowed contribution).
 pub const MAX_LIGHTS: usize = 64;
 
 /// Bytes per texel a finished lightmap keeps while [`bake_lightmaps`]
@@ -274,7 +330,19 @@ fn validate(objects: &[LightmapObject], lights: &[Light], opts: &LightmapBakeOpt
 }
 
 /// Bakes after [`validate`]: one object at a time, each image handed to `each`.
-fn run(objects: &[LightmapObject], lights: &[Light], opts: &LightmapBakeOptions, mut each: impl FnMut(usize, BakeImage) -> bool) -> Result<(), BakeError> {
+fn run(objects: &[LightmapObject], lights: &[Light], opts: &LightmapBakeOptions, each: impl FnMut(usize, BakeImage) -> bool) -> Result<(), BakeError> {
+    run_mode(objects, lights, opts, true, each)
+}
+
+/// [`run`], with every light traced at bounce vertices too when
+/// `one_light` is false (the estimator before light sampling; tests).
+fn run_mode(
+    objects: &[LightmapObject],
+    lights: &[Light],
+    opts: &LightmapBakeOptions,
+    one_light: bool,
+    mut each: impl FnMut(usize, BakeImage) -> bool,
+) -> Result<(), BakeError> {
     let den = opts.denoise > 0;
     let mut pos = Vec::new();
     let mut tris = Vec::new();
@@ -292,7 +360,7 @@ fn run(objects: &[LightmapObject], lights: &[Light], opts: &LightmapBakeOptions,
         let d = sub(b.max, b.min);
         dot(d, d).sqrt()
     });
-    let scene = Scene { bvh: Bvh::new(&pos, &tris), owner, objects, lights, eps: (diag * 2e-5).max(1e-6) };
+    let scene = Scene { bvh: Bvh::new(&pos, &tris), owner, objects, lights, eps: (diag * 2e-5).max(1e-6), one_light };
     drop((pos, tris));
     let inv_pi = core::f32::consts::FRAC_1_PI;
     for (oi, o) in objects.iter().enumerate() {
@@ -341,7 +409,14 @@ fn run(objects: &[LightmapObject], lights: &[Light], opts: &LightmapBakeOptions,
                     };
                     let obj = &objects[ho as usize];
                     let (alb, em) = (obj.albedo[ht as usize], obj.emission[ht as usize]);
-                    let dir = scene.direct(hp, hn, hg);
+                    // One light per bounce vertex (every light at the bake point),
+                    // its pick seeded per bounce like the direction.
+                    let dir = if scene.one_light {
+                        let ul = sobol2_pair(s, mix64(kb ^ 0xD1B5_4A32_D192_ED03))[0];
+                        scene.direct_one(hp, hn, hg, ul)
+                    } else {
+                        scene.direct(hp, hn, hg)
+                    };
                     for k in 0..3 {
                         acc[k] += (thr[k] * (em[k] + alb[k] * dir[k] * inv_pi)) as f64;
                         thr[k] *= alb[k];
@@ -552,5 +627,72 @@ mod sun_shadow_tests {
         let sun = Light::Sun { direction: [1.0, 0.0, -1.0], irradiance: [1.0; 3] };
         let r = bake_lightmaps(&[o(&floor, true), o(&roof, false)], &[sun], &LightmapBakeOptions { bounces: 0, margin: 0, ..Default::default() }).unwrap();
         assert!(r[0].as_ref().unwrap().data.iter().all(|&v| v == 0.0), "{:?}", r[0].as_ref().unwrap().data);
+    }
+}
+
+#[cfg(test)]
+mod light_sampling_tests {
+    use super::*;
+
+    fn q(c: [f32; 3], s: f32, flip: bool) -> BakeSurface {
+        let h = s / 2.0;
+        let n = if flip { -1.0 } else { 1.0 };
+        BakeSurface {
+            positions: vec![[c[0] - h, c[1] - h, c[2]], [c[0] + h, c[1] - h, c[2]], [c[0] + h, c[1] + h, c[2]], [c[0] - h, c[1] + h, c[2]]],
+            normals: vec![[0.0, 0.0, n]; 4],
+            uvs: vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+            tris: if flip { vec![[0, 2, 1], [0, 3, 2]] } else { vec![[0, 1, 2], [0, 2, 3]] },
+        }
+    }
+
+    fn bake(objs: &[LightmapObject], lights: &[Light], one_light: bool, seed: u64, samples: u32) -> Vec<BakeImage> {
+        let o = LightmapBakeOptions { samples, bounces: 3, seed, margin: 0, denoise: 0 };
+        validate(objs, lights, &o).unwrap();
+        let mut out = Vec::new();
+        run_mode(objs, lights, &o, one_light, |_, img| {
+            out.push(img);
+            true
+        })
+        .unwrap();
+        out
+    }
+
+    /// The one-light estimator at bounce vertices is unbiased: averaged
+    /// over 32 seeds x 64 samples its image mean matches the all-lights
+    /// estimator's within 0.5 % per baked object, in a box with lights of
+    /// very different strength, a sun, and a blocker that shadows part of
+    /// the room (so the picked light is often occluded). With the same seed
+    /// both estimators follow the same paths, so the difference is only the
+    /// light pick. It is also deterministic per seed.
+    #[test]
+    fn one_light_mean_matches_all_lights() {
+        let (floor, ceil, block) = (q([0.0; 3], 4.0, false), q([0.0, 0.0, 3.0], 4.0, true), q([0.6, 0.3, 1.4], 1.6, true));
+        fn o(s: &BakeSurface, bake: bool, a: f32) -> LightmapObject<'_> {
+            LightmapObject { surface: s, albedo: vec![[a, a * 0.9, a * 0.7]; 2], emission: vec![[0.0; 3]; 2], bake, width: 16, height: 16 }
+        }
+        let objs = [o(&floor, true, 0.8), o(&ceil, true, 0.8), o(&block, false, 0.6)];
+        let lights = [
+            Light::Point { position: [0.3, 0.2, 2.5], intensity: [24.0, 20.0, 16.0] },
+            Light::Point { position: [-1.5, 1.2, 2.0], intensity: [2.0; 3] },
+            Light::Point { position: [1.4, -1.1, 0.6], intensity: [6.0, 1.0, 1.0] },
+            Light::Sun { direction: [0.2, 0.7, -0.6], irradiance: [3.0; 3] },
+        ];
+        let (seeds, spp) = (32u64, 64u32);
+        let mut sums = [[0f64; 2]; 2];
+        for seed in 1..=seeds {
+            for (m, one) in [true, false].into_iter().enumerate() {
+                for (k, img) in bake(&objs, &lights, one, seed, spp).iter().enumerate() {
+                    sums[k][m] += img.data.iter().map(|&x| x as f64).sum::<f64>();
+                }
+            }
+        }
+        for (k, [one, all]) in sums.iter().enumerate() {
+            let rel = one / all - 1.0;
+            println!("one_light_mean_matches_all_lights: object {k} relative mean difference {:+.4}%", 100.0 * rel);
+            assert!(rel.abs() < 0.005, "object {k}: one-light {one} vs all-lights {all} ({:+.4}%)", 100.0 * rel);
+        }
+        let a = bake(&objs, &lights, true, 7, 16);
+        assert_eq!(a, bake(&objs, &lights, true, 7, 16));
+        assert_ne!(a, bake(&objs, &lights, false, 7, 16));
     }
 }
