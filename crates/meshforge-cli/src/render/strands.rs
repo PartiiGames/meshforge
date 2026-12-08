@@ -38,7 +38,7 @@
 //! from a per-material table. The table comes from a seeded random walk
 //! through a slab of fibres that scatter with the fibre model above, so it
 //! carries every order of scattering and the fibre's own colour per
-//! channel; the scattered light is spread longitudinally by n beta_f^2.
+//! channel, and the mean and spread of its direction at each depth.
 //!
 //! Thin strands: a strand narrower than one sub-sample is drawn one
 //! sub-sample wide with its true coverage as alpha; each sample keeps its
@@ -324,9 +324,6 @@ struct Fibre {
     albedo_ms: [f32; 3],
     /// Shadow opacity per unit coverage.
     kappa: f32,
-    /// Average longitudinal variances of forward and backward scattering.
-    beta_f2: f32,
-    beta_b2: f32,
     /// Scattered light against depth (see [`Slab`]).
     slab: Slab,
 }
@@ -362,25 +359,30 @@ const SLAB_BATCH: u32 = 256;
 /// Density of already-scattered light reaching fibres at each depth, per
 /// unit depth and unit incident flux (unscattered light reaches them with
 /// density e^-n), split by the direction it travels: on into the hair
-/// (forward) or back out towards the light (backward).
+/// (forward) or back out towards the light (backward); and where that
+/// light comes from: the mean and variance of its longitudinal angle
+/// (radians, about the fibre's normal plane), measured from the incident
+/// light's for the forward part and from its mirror image for the
+/// backward part (`ang` = mean_f, var_f, mean_b, var_b).
 #[derive(Clone, Copy, Debug)]
 struct Slab {
     fwd: [[f32; 3]; SLAB_BINS],
     back: [[f32; 3]; SLAB_BINS],
+    ang: [[f32; 4]; SLAB_BINS],
 }
 
 impl Slab {
     /// Forward and backward scattered density at depth `n` (linear between
     /// bin centres, zero beyond the table: behind a mesh n is huge).
-    fn at(&self, n: f32) -> ([f32; 3], [f32; 3]) {
+    fn at(&self, n: f32) -> ([f32; 3], [f32; 3], [f32; 4]) {
         let x = n.max(0.0) / SLAB_DEPTH * SLAB_BINS as f32 - 0.5;
         if x >= (SLAB_BINS - 1) as f32 {
-            return ([0.0; 3], [0.0; 3]);
+            return ([0.0; 3], [0.0; 3], [0.0; 4]);
         }
         let x = x.max(0.0);
         let (i, t) = (x as usize, x.fract());
         let l = |a: &[[f32; 3]; SLAB_BINS]| [0, 1, 2].map(|c| lerp(a[i][c], a[i + 1][c], t));
-        (l(&self.fwd), l(&self.back))
+        (l(&self.fwd), l(&self.back), [0, 1, 2, 3].map(|k| lerp(self.ang[i][k], self.ang[i + 1][k], t)))
     }
 }
 
@@ -427,9 +429,7 @@ impl Fibre {
             model: m.model,
             albedo_ms: [0.0; 3],
             kappa: 1.0,
-            beta_f2: 0.0,
-            beta_b2: 0.0,
-            slab: Slab { fwd: [[0.0; 3]; SLAB_BINS], back: [[0.0; 3]; SLAB_BINS] },
+            slab: Slab { fwd: [[0.0; 3]; SLAB_BINS], back: [[0.0; 3]; SLAB_BINS], ang: [[0.0; 4]; SLAB_BINS] },
         };
         // Mean transmission lobes over h at normal incidence.
         let mut acc = [0.0f32; 3];
@@ -445,7 +445,6 @@ impl Fibre {
         // Opacity per unit projected fibre coverage (calibrated against
         // Cycles on the hair-look grooms).
         f.kappa = 1.0;
-        f.precompute_dual(m.sigma_a);
         f.slab = f.slab_walk(m.sigma_a);
         f
     }
@@ -517,6 +516,9 @@ impl Fibre {
         let parts = par_map(&batches, |&b| {
             let mut fwd = [[0.0f32; 3]; SLAB_BINS];
             let mut back = [[0.0f32; 3]; SLAB_BINS];
+            // Per bin: weight, sum and sum of squares of the angle, for
+            // the forward and the backward part.
+            let mut mom = [[0.0f32; 6]; SLAB_BINS];
             for k in 0..SLAB_BATCH {
                 let id = b * SLAB_BATCH + k;
                 let mut rnd = 0u32;
@@ -540,6 +542,16 @@ impl Fibre {
                         for c in 0..3 {
                             tgt[c] += wt[c];
                         }
+                        // The light arrives from -w; incident light (from
+                        // -z) has angle 0. Backward light is measured from
+                        // the incident light's mirror image, which also
+                        // lies at angle 0 here.
+                        let th = (-w[0]).clamp(-1.0, 1.0).asin();
+                        let m = (wt[0] + wt[1] + wt[2]) / 3.0;
+                        let o = if w[2] > 0.0 { 0 } else { 3 };
+                        mom[bin][o] += m;
+                        mom[bin][o + 1] += m * th;
+                        mom[bin][o + 2] += m * th * th;
                     }
                     let h = 2.0 * r() - 1.0;
                     let rr = [r(), r(), r(), r()];
@@ -559,35 +571,32 @@ impl Fibre {
                     }
                 }
             }
-            (fwd, back)
+            (fwd, back, mom)
         });
         let norm = SLAB_BINS as f32 / SLAB_DEPTH / SLAB_PHOTONS as f32;
-        let mut out = Slab { fwd: [[0.0; 3]; SLAB_BINS], back: [[0.0; 3]; SLAB_BINS] };
-        for (f, b) in &parts {
+        let mut out = Slab { fwd: [[0.0; 3]; SLAB_BINS], back: [[0.0; 3]; SLAB_BINS], ang: [[0.0; 4]; SLAB_BINS] };
+        let mut mom = [[0.0f32; 6]; SLAB_BINS];
+        for (f, b, mo) in &parts {
             for i in 0..SLAB_BINS {
                 for c in 0..3 {
                     out.fwd[i][c] += f[i][c] * norm;
                     out.back[i][c] += b[i][c] * norm;
                 }
+                for k in 0..6 {
+                    mom[i][k] += mo[i][k];
+                }
+            }
+        }
+        for (a, m) in out.ang.iter_mut().zip(&mom) {
+            for (j, o) in [0usize, 3].into_iter().enumerate() {
+                if m[o] > 0.0 {
+                    let mean = m[o + 1] / m[o];
+                    a[2 * j] = mean;
+                    a[2 * j + 1] = (m[o + 2] / m[o] - mean * mean).max(0.0);
+                }
             }
         }
         out
-    }
-
-    /// Average longitudinal variances of forward and backward scattering
-    /// (the scattered light's spread, Zinke et al. 2008).
-    fn precompute_dual(&mut self, sigma: [f32; 3]) {
-        // Forward scattering is mostly TT; backward is R and TRT weighted
-        // by their energy at normal incidence.
-        self.beta_f2 = self.v[1];
-        let mut er = 0.0;
-        let mut et = 0.0;
-        for &h in &FIBRE_HS {
-            let ap = self.ap(sigma, 0.0, 1.0, h);
-            er += ap[0][1];
-            et += ap[2][1];
-        }
-        self.beta_b2 = (er * self.v[0] + et * self.v[2]) / (er + et).max(1e-6);
     }
 
     /// Attenuation A_0..A_3 (A_3: residual p >= 3).
@@ -2019,19 +2028,21 @@ impl BandCtx<'_> {
                 // fibre (see [`Slab`]): the part still travelling inwards
                 // arrives from the light's side, the part coming back out
                 // from the opposite side; both spread longitudinally.
-                let (sf, sb) = fib.slab.at(n);
+                let (sf, sb, ang) = fib.slab.at(n);
                 if sf.iter().chain(&sb).any(|&x| x > 1e-4) {
                     // Wide lobes: Marschner's Gaussian in theta_i + theta_o
                     // over cos^2 theta_d stands in for d'Eon's M_p (a tenth
                     // of the cost, within ~15 % at these widths); the
-                    // azimuth is fully diffused.
+                    // azimuth is fully diffused. The scattered light comes
+                    // from the light's angle (forward part) or its mirror
+                    // image (backward part), shifted and spread as the
+                    // walk found at this depth.
                     let g0 = cos_ti / (cos_td * cos_td);
-                    let sf2 = n * fib.beta_f2;
                     let mut ff = [0.0f32; 3];
                     let mut fb = [0.0f32; 3];
                     for (v, a) in fib.v.iter().zip(&ap_avg) {
-                        let mf = gauss1(th_i + th_o, v + sf2) * g0;
-                        let mb = gauss1(th_o - th_i, v + sf2 + fib.beta_b2) * g0;
+                        let mf = gauss1(th_i + ang[0] + th_o, v + ang[1]) * g0;
+                        let mb = gauss1(-th_i + ang[2] + th_o, v + ang[3]) * g0;
                         for c in 0..3 {
                             ff[c] += mf * a[c] / (2.0 * PI);
                             fb[c] += mb * a[c] / (2.0 * PI);
@@ -2210,7 +2221,7 @@ mod tests {
         assert_eq!(a.slab.back, b.slab.back);
         // Nothing has scattered before the first fibre, nothing beyond the
         // table (behind a mesh the optical depth is huge).
-        assert_eq!(a.slab.at(1.0e3), ([0.0; 3], [0.0; 3]));
+        assert_eq!(a.slab.at(1.0e3), ([0.0; 3], [0.0; 3], [0.0; 4]));
         // Scattered light per unit depth never exceeds the light that came
         // in (unit flux), and the total scattered light reaching fibres is
         // finite and below what a lossless fibre would pass on.
@@ -2220,9 +2231,13 @@ mod tests {
             assert!(tot > 0.0 && tot.is_finite(), "{c} {tot}");
         }
         // Brown hair absorbs blue most: its scattered light is red.
-        let (f, bk) = a.slab.at(1.0);
+        let (f, bk, ang) = a.slab.at(1.0);
         assert!(f[0] > f[1] && f[1] > f[2], "{f:?}");
         assert!(bk[0] > bk[2], "{bk:?}");
+        // The scattered light spreads: its angle varies, at most like a
+        // uniform sphere's (variance below (pi/2)^2).
+        assert!(ang[1] > 0.0 && ang[1] < 2.5 && ang[3] > 0.0 && ang[3] < 2.5, "{ang:?}");
+        assert_eq!(a.slab.ang, b.slab.ang);
         // Lighter hair scatters more light deeper in.
         let light = Fibre::new(&HairMaterial { sigma_a: sigma_a_from_melanin_amount(0.3, 0.3), ..Default::default() });
         assert!(light.slab.at(3.0).0[2] > a.slab.at(3.0).0[2]);
