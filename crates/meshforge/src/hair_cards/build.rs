@@ -850,21 +850,30 @@ pub fn cards_from_strands(
                 // stride order, so members sort the same), while the rest
                 // are prepared.
                 let compact: Vec<cluster::Row> = sample.iter().map(|&i| feats[i as usize]).collect();
-                let (mut tree, ()) = rayon::join(
-                    || cluster::build((0..ns as u32).collect(), &compact, k0),
-                    || {
-                        let mut want = sample.iter().peekable();
-                        let mut rest: Vec<(usize, &mut Option<Prepared>, &mut cluster::Row)> = Vec::with_capacity(n - ns);
-                        for (i, (sl, row)) in slots.iter_mut().zip(feats.iter_mut()).enumerate() {
-                            if want.peek().is_some_and(|&&j| j as usize == i) {
-                                want.next();
-                            } else {
-                                rest.push((i, sl, row));
-                            }
+                let grow = || cluster::build((0..ns as u32).collect(), &compact, k0);
+                let rest = |slots: &mut [Option<Prepared>], feats: &mut [cluster::Row]| {
+                    let mut want = sample.iter().peekable();
+                    let mut rest: Vec<(usize, &mut Option<Prepared>, &mut cluster::Row)> = Vec::with_capacity(n - ns);
+                    for (i, (sl, row)) in slots.iter_mut().zip(feats.iter_mut()).enumerate() {
+                        if want.peek().is_some_and(|&&j| j as usize == i) {
+                            want.next();
+                        } else {
+                            rest.push((i, sl, row));
                         }
-                        rest.into_par_iter().with_min_len(256).for_each(|(i, sl, row)| *sl = prep_one((i, row)));
-                    },
-                );
+                    }
+                    rest.into_par_iter().with_min_len(256).for_each(|(i, sl, row)| *sl = prep_one((i, row)));
+                };
+                // The tree's own loop runs on a thread outside the pool, so
+                // it never stops to take preparing work (its parallel
+                // batches still run in the pool); wasm has no such thread.
+                #[cfg(not(target_family = "wasm"))]
+                let mut tree = std::thread::scope(|sc| {
+                    let h = sc.spawn(grow);
+                    rest(&mut slots, &mut feats);
+                    h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
+                });
+                #[cfg(target_family = "wasm")]
+                let (mut tree, ()) = rayon::join(grow, || rest(&mut slots, &mut feats));
                 if slots.iter().all(Option::is_some) && no_bad() {
                     for node in &mut tree.nodes {
                         for m in &mut node.members {
