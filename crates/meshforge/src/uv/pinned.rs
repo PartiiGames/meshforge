@@ -63,6 +63,11 @@ fn pattern(cm: &ChartMesh, of: &[u32], n: usize) -> Result<Chol, ParamFail> {
 /// sure at least two distinct targets exist (otherwise the system is
 /// singular up to the regularisation). Returns every wedge's UV.
 /// Tests: charts with exactly this many faces fail the pinned solve.
+/// Process-wide (not thread-local: the pinned solves run on rayon's pool
+/// threads), so every test that runs at the same time sees it: only a test
+/// that owns a chart size no other test uses may set it (see
+/// `failed_pinned_solve_falls_back_to_the_free_layout_with_a_warning`, 841
+/// faces), and it must reset it on exit.
 #[cfg(test)]
 pub(crate) static FAIL_PINNED_FACES: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(usize::MAX);

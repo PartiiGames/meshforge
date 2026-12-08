@@ -197,23 +197,41 @@ fn patch_path_layouts_are_pinned_and_thread_independent() {
     // with the angle between neighbouring faces (3 x 2.8 = 8.4 degrees on
     // this torus, was 5); the cube-sphere and the 256 x 128 sphere keep 5
     // degrees and 16-face patches, so their layouts are unchanged.
-    let cases: [Case; 3] = [
+    // cube_sphere74, sphere256x128 and torus256x128 (32,768+ faces)
+    // re-pinned on parity-uv-6: from 16,384 faces the Lloyd floods run per
+    // region (4 regions here; each chart seeded in every region it covers),
+    // so the charts differ.
+    // cube_sphere52 (16,224 faces, one region) pins the layout just below
+    // the threshold; cube_sphere105 (66,150 faces) the 8-region split.
+    let cases: [Case; 5] = [
+        (
+            "cube_sphere52",
+            || cube_sphere(52),
+            0x36ebb0fade019711,
+            true,
+        ),
+        (
+            "cube_sphere105",
+            || cube_sphere(105),
+            0xb48145589adfab4d,
+            true,
+        ),
         (
             "cube_sphere74",
             || cube_sphere(74),
-            0x56760e676ce2865d,
+            0xd4e9357f5484ed64,
             true,
         ),
         (
             "sphere256x128",
             || Mesh::uv_sphere(1.0, 256, 128),
-            0x895370dad77f0e85,
+            0x23b25ba5fe30eaa2,
             false,
         ),
         (
             "torus256x128",
             || Mesh::torus(0.5, 0.15, 256, 128),
-            0xd1295d651eb18aea,
+            0x746f5960bafd2296,
             false,
         ),
     ];

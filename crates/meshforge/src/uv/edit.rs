@@ -564,7 +564,7 @@ pub fn align(
                 // Principal 4th root of the mean direction: (cos θ, sin θ),
                 // θ in (-45, 45] degrees.
                 let (c, s) = unit_sqrt(unit_sqrt((c4 / len, s4 / len)));
-                let theta = s.atan2(c);
+                let theta = libm::atan2(s, c);
                 let (cx, cy) = (cx / n, cy / n);
                 // Rotate by -θ.
                 let s = -s;
