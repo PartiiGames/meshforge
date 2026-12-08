@@ -158,7 +158,6 @@ pub fn bake_ao(
         let mut s = 0;
         while s < opts.samples {
             fan.clear();
-            fan.set_hemisphere(g);
             while s < opts.samples && fan.len() < FAN {
                 let mut d = cosine_dir(sobol2(s, key), n, tb, bb);
                 let dg = dot(d, g);
@@ -274,7 +273,7 @@ mod tests {
         }
     }
 
-    /// The fan traversal (with its whole-fan culls) gives the same image,
+    /// The fan traversal gives the same image,
     /// bit for bit, as tracing each sample alone.
     #[test]
     fn fans_bake_the_same_bits_as_single_rays() {

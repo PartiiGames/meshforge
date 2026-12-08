@@ -73,16 +73,11 @@ pub struct Fan {
     d: [[f32; FAN]; 3],
     inv: [[f32; FAN]; 3],
     len: usize,
-    /// Longest direction's squared length.
-    len2_max: f32,
-    /// A plane normal every direction has a non-negative dot product
-    /// with ([`Fan::set_hemisphere`]), if all of them do.
-    g: Option<Vec3>,
 }
 
 impl Default for Fan {
     fn default() -> Self {
-        Fan { d: [[0.0; FAN]; 3], inv: [[1.0; FAN]; 3], len: 0, len2_max: 0.0, g: None }
+        Fan { d: [[0.0; FAN]; 3], inv: [[1.0; FAN]; 3], len: 0 }
     }
 }
 
@@ -90,20 +85,6 @@ impl Fan {
     /// Empties the fan.
     pub fn clear(&mut self) {
         self.len = 0;
-        self.len2_max = 0.0;
-        self.g = None;
-    }
-
-    /// Declares that every direction pushed after this call points into
-    /// the half-space `dot(d, g) >= 0` (an AO texel's hemisphere), so boxes
-    /// wholly behind the plane through the origin are skipped for all rays
-    /// at once. A direction that does not drops the hint (answers stay
-    /// exact either way). Call on an empty fan.
-    pub fn set_hemisphere(&mut self, g: Vec3) {
-        let l = (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt();
-        if self.len == 0 && l.is_finite() && l > 0.0 {
-            self.g = Some(g.map(|x| x / l));
-        }
     }
 
     /// Number of rays.
@@ -124,13 +105,6 @@ impl Fan {
         for a in 0..3 {
             self.d[a][self.len] = d[a];
             self.inv[a][self.len] = safe_inv(d[a]);
-        }
-        let l2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-        self.len2_max = if l2.is_finite() && self.len2_max.is_finite() { self.len2_max.max(l2) } else { f32::INFINITY };
-        if let Some(g) = self.g {
-            if !(d[0] * g[0] + d[1] * g[1] + d[2] * g[2] >= 0.0) {
-                self.g = None;
-            }
         }
         self.len += 1;
         true
@@ -790,10 +764,6 @@ impl Bvh4 {
             return 0;
         }
         let all = if n == FAN { u64::MAX } else { (1u64 << n) - 1 };
-        // Whole-fan culls, with margins far above rounding so a box that
-        // could hold a hit is never skipped: beyond the longest ray's reach,
-        // or wholly behind the hemisphere's plane.
-        let reach = if t_max.is_finite() && fan.len2_max.is_finite() { t_max * fan.len2_max.sqrt() * (1.0 + 1e-4) } else { f32::INFINITY };
         let mut hit = 0u64;
         let mut stack = Stack::<(u32, u64), 128>::new((0, 0));
         stack.push((0, all));
@@ -810,22 +780,6 @@ impl Bvh4 {
                 }
                 let lo = [0, 1, 2].map(|a| node.bmin[a][k] - o[a]);
                 let hi = [0, 1, 2].map(|a| node.bmax[a][k] - o[a]);
-                let size = (0..3).fold(0.0f32, |s, a| s.max(lo[a].abs()).max(hi[a].abs()));
-                let slack = 1e-4 * size;
-                if reach < f32::INFINITY {
-                    let gap = [0, 1, 2].map(|a| if lo[a] > 0.0 { lo[a] } else if hi[a] < 0.0 { -hi[a] } else { 0.0 });
-                    let gd = (gap[0] * gap[0] + gap[1] * gap[1] + gap[2] * gap[2]).sqrt();
-                    if gd > reach + slack {
-                        continue;
-                    }
-                }
-                if let Some(g) = fan.g {
-                    // The box's farthest reach along g.
-                    let up: f32 = (0..3).map(|a| (lo[a] * g[a]).max(hi[a] * g[a])).sum();
-                    if up < -slack {
-                        continue;
-                    }
-                }
                 let inside = if m.count_ones() >= DENSE_MIN { fan.boxes_dense(lo, hi, t_min, t_max) & m } else { fan.boxes_sparse(lo, hi, t_min, t_max, m) };
                 let inside = inside & !hit;
                 if inside == 0 {
@@ -975,10 +929,6 @@ mod tests {
                 };
                 let len = [64usize, 1, 17, 63][q % 4];
                 fan.clear();
-                if q % 5 != 0 {
-                    // Every direction below has d[2] >= 0.
-                    fan.set_hemisphere([0.0, 0.0, 1.0]);
-                }
                 let mut dirs = Vec::new();
                 for r in 0..len {
                     let mut d = [rng(&mut s), rng(&mut s), rng(&mut s).abs()];
