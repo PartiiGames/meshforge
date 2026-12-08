@@ -291,6 +291,11 @@ impl Patches {
         }
     }
 
+    /// The patch of face slot `f`.
+    pub(super) fn patch_of(&self, f: u32) -> usize {
+        self.of[f as usize] as usize
+    }
+
     pub(super) fn faces_of(&self, p: usize) -> &[u32] {
         &self.faces[self.start[p] as usize..self.start[p + 1] as usize]
     }
@@ -685,6 +690,7 @@ impl Seg<'_, '_> {
         last: bool,
         subs: &[(Vec<u32>, Patches)],
         region_of: &[u32],
+        risky: &[u32],
     ) {
         let (proxies, seeds, depth) = self.lloyd_proxies(pt, plab, Some((region_of, subs.len())));
         let (ctx, g, lim, t) = (self.ctx, self.g, self.lim, self.t);
@@ -695,11 +701,11 @@ impl Seg<'_, '_> {
         let jobs: Vec<usize> = (0..subs.len()).collect();
         let outs = crate::uv::par_map_each(&jobs, |&r| {
             let (ids, sub) = &subs[r];
-            let mut loc = std::collections::HashMap::with_capacity(ids.len());
-            for (i, &p) in ids.iter().enumerate() {
-                loc.insert(p, i as u32);
-            }
-            let seeds: Vec<(u32, u32)> = per[r].iter().map(|&(c, p)| (c, loc[&p])).collect();
+            // Seeds in the region's local patch numbering (`ids` is sorted).
+            let seeds: Vec<(u32, u32)> = per[r]
+                .iter()
+                .map(|&(c, p)| (c, ids.binary_search(&p).expect("seed in its region") as u32))
+                .collect();
             let mut rs = Seg::new(ctx, g, lim, t);
             let mut lp = vec![NOLABEL; sub.len()];
             let mut dist = vec![0.0; sub.len()];
@@ -719,6 +725,33 @@ impl Seg<'_, '_> {
                 }
             }
         }
+        // Each region checked the vertex limits with the other regions
+        // unlabelled, so an over-limit vertex on a region border may have
+        // all its faces in one chart now (a patch the global flood would
+        // refuse, `patch_gain` None). Reopen each such vertex: unlabel its
+        // patches outside the lowest region around it. The continuation
+        // below decides them with the global labels.
+        for &v in risky {
+            let vf = self.vert_faces(v as usize).to_vec();
+            let c = self.label[vf[0] as usize];
+            if c == NOLABEL || vf.iter().any(|&f| self.label[f as usize] != c) {
+                continue;
+            }
+            let r0 = vf
+                .iter()
+                .map(|&f| region_of[pt.of[f as usize] as usize])
+                .min()
+                .unwrap_or(0);
+            for &f in &vf {
+                let p = pt.of[f as usize] as usize;
+                if region_of[p] != r0 && plab[p] != NOLABEL {
+                    plab[p] = NOLABEL;
+                    for &g in pt.faces_of(p) {
+                        self.label[g as usize] = NOLABEL;
+                    }
+                }
+            }
+        }
         // Keep each chart's piece that holds its main seed (the deepest
         // patch over all regions): a chart flooded from seeds in two
         // regions may come out in pieces; the others are refilled below.
@@ -734,6 +767,10 @@ impl Seg<'_, '_> {
         let mut stack = Vec::new();
         for (c, ms) in main_seed.iter().enumerate() {
             let Some((_, p0)) = *ms else { continue };
+            // Taken by another chart (as in the global flood): chart `c`
+            // keeps no patch here; its pieces are refilled by the others or
+            // the growth, and its empty face list is dropped with the rest
+            // (`auto_charts` keeps non-empty charts only).
             if plab[p0 as usize] != c as u32 {
                 continue;
             }

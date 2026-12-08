@@ -925,3 +925,76 @@ fn lightmap_faces_reports_folded_faces() {
     assert_eq!(q.flipped, r.unwrap.flipped, "measured vs reported flips");
     assert!(r.unwrap.warnings.iter().any(|w| w.contains("flipped")));
 }
+
+/// Timing only (`--ignored --nocapture`, release, `rayon`): what forcing
+/// faer's simplicial Cholesky costs against its AUTO choice (supernodal for
+/// the largest charts) on large charts. Prints `SUPERTIME` lines: median of
+/// 5 whole unwraps per mode at 4 threads, and how many factors AUTO made
+/// supernodal.
+#[test]
+#[ignore]
+#[cfg(feature = "rayon")]
+fn supernodal_vs_simplicial_timing() {
+    use std::sync::atomic::Ordering;
+    // A 316 x 316 quad grid bent into a shallow dome: one 99,856-face chart.
+    let dome = || {
+        let mut m = Mesh::grid(316, 316, 2.0, 2.0);
+        let vs: Vec<_> = m.vertices().collect();
+        for v in vs {
+            let p = m.position(v);
+            m.set_position(v, [p[0], p[1], 0.3 * (p[0] * p[0] + p[1] * p[1])]);
+        }
+        m
+    };
+    let seams = UnwrapOptions {
+        charts: ChartMode::Seams,
+        ..Default::default()
+    };
+    type Case = (&'static str, Box<dyn Fn() -> Mesh>, UnwrapOptions);
+    let cases: Vec<Case> = vec![
+        ("dome_316x316_seams", Box::new(dome), seams),
+        (
+            "uv_sphere_512x256_auto",
+            Box::new(|| Mesh::uv_sphere(1.0, 512, 256)),
+            UnwrapOptions::default(),
+        ),
+        (
+            "uv_sphere_256x128_auto",
+            Box::new(|| Mesh::uv_sphere(1.0, 256, 128)),
+            UnwrapOptions::default(),
+        ),
+    ];
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    for (name, make, opts) in &cases {
+        let mut ms = [Vec::new(), Vec::new()];
+        let mut sn = [0usize; 2];
+        for rep in 0..6 {
+            for auto in [false, true] {
+                let mut m = make();
+                super::solve::AUTO_SUPERNODAL.store(auto, Ordering::Relaxed);
+                super::solve::SUPERNODAL_USED.store(0, Ordering::Relaxed);
+                let t = std::time::Instant::now();
+                pool.install(|| unwrap(&mut m, opts).unwrap());
+                let el = t.elapsed().as_secs_f64() * 1e3;
+                if rep > 0 {
+                    ms[auto as usize].push(el);
+                }
+                sn[auto as usize] = super::solve::SUPERNODAL_USED.load(Ordering::Relaxed);
+            }
+        }
+        super::solve::AUTO_SUPERNODAL.store(false, Ordering::Relaxed);
+        let med = |v: &mut Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v[v.len() / 2]
+        };
+        let (s, a) = (med(&mut ms[0]), med(&mut ms[1]));
+        println!(
+            "SUPERTIME {name} simplicial_ms {s:.1} auto_ms {a:.1} ratio {:.3} auto_supernodal_factors {}",
+            s / a,
+            sn[1]
+        );
+    }
+}

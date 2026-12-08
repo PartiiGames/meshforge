@@ -29,6 +29,28 @@ use faer::{Conj, Par, Side, Spec};
 /// whole dense factorization.
 const DENSE_MAX: usize = 32;
 
+/// Tests only: let faer choose the supernodal path (its AUTO threshold), to
+/// time what forcing the simplicial path costs.
+#[cfg(test)]
+pub(crate) static AUTO_SUPERNODAL: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+/// Tests only: symbolic factors that took the supernodal path.
+#[cfg(test)]
+pub(crate) static SUPERNODAL_USED: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Always the simplicial factor: faer's supernodal path uses dense kernels
+/// chosen by CPU features (AVX-512 / AVX2+FMA / scalar), so its last bits
+/// differ between x86 and wasm32, and its AUTO threshold picks it for the
+/// largest charts.
+fn threshold() -> SupernodalThreshold {
+    #[cfg(test)]
+    if AUTO_SUPERNODAL.load(std::sync::atomic::Ordering::Relaxed) {
+        return SupernodalThreshold::AUTO;
+    }
+    SupernodalThreshold::FORCE_SIMPLICIAL
+}
+
 /// The symbolic Cholesky factor of a symmetric pattern (full pattern, CSC,
 /// sorted rows, diagonal present in every column); `None` for a dense
 /// system (at most [`DENSE_MAX`] unknowns).
@@ -180,15 +202,15 @@ impl Chol {
             Side::Lower,
             SymmetricOrdering::Amd,
             CholeskySymbolicParams {
-                // Always simplicial: faer's supernodal path uses dense
-                // kernels chosen by CPU features (AVX-512 / AVX2+FMA /
-                // scalar), so its last bits differ between x86 and wasm32;
-                // AUTO picks it for the largest charts.
-                supernodal_flop_ratio_threshold: SupernodalThreshold::FORCE_SIMPLICIAL,
+                supernodal_flop_ratio_threshold: threshold(),
                 ..Default::default()
             },
         )
         .ok()?;
+        #[cfg(test)]
+        if let faer::sparse::linalg::cholesky::SymbolicCholeskyRaw::Supernodal(_) = sym.raw() {
+            SUPERNODAL_USED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         Some(Chol {
             n,
             col_ptr: out_ptr,
