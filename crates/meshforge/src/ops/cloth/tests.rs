@@ -370,7 +370,7 @@ fn cusick_debug() {
             stretch_iterations: iters,
             damping: v.get(4).copied().unwrap_or(d.damping),
             bend: v.get(5).copied().unwrap_or(d.bend),
-            attachments: v.get(6).map_or(true, |&a| a > 0.0),
+            attachments: v.get(6).is_none_or(|&a| a > 0.0),
             shear: v.get(7).copied().unwrap_or(d.shear),
             ..d
         };
