@@ -121,6 +121,8 @@ def ref_mismatches(qc):
 def speed_cell(bt, mt, mc, qc, cm):
     """The speed-up cell of one row and how it counts: (text, kind), kind one of
     'counted' (in the geometric mean and tally), 'withheld' (no quality result),
+    'unverified ref' (judged against a reference that does not match
+    bench-blender/refs/SHA256SUMS, or with that file unreadable),
     'differs' / 'not judged' (verdict not in CLAIM_VERDICTS), 'board' (a board
     kind keeps it out), 'mismatch' (output counts differ) or 'none' (no time)."""
     if not (bt and mt):
@@ -134,7 +136,7 @@ def speed_cell(bt, mt, mc, qc, cm):
     rp = ref_problem(qc)
     if rp:
         # Policy: nothing judged against an unverified reference claims, raw rows included.
-        return "(%.2fx, no claim: %s)" % (s, rp), "board"
+        return "(%.2fx, no claim: %s)" % (s, rp), "unverified ref"
     if board is not None and board not in BOARD_KINDS:
         return "(%.2fx, unknown board kind %r)" % (s, board), "board"
     if board == "no_blender_equivalent":
@@ -285,7 +287,7 @@ def mem_of(c):
     return m.get("op_peak_extra_kib"), m.get("peak_kib"), m.get("method")
 
 
-MEM_KIND_NOTE = {"withheld": "withheld", "differs": "quality differs", "not judged": "not judged",
+MEM_KIND_NOTE = {"unverified ref": "no claim: reference not verified", "withheld": "withheld", "differs": "quality differs", "not judged": "not judged",
                  "mismatch": "output differs", "none": "no time"}
 
 

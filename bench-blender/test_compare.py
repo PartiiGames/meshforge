@@ -281,7 +281,7 @@ class RefShaMismatch(unittest.TestCase):
 
     def test_a_mismatched_ref_blocks_raw_rows_too(self):
         text, kind = compare.speed_cell(300.0, 100.0, {"status": "ok"}, self.qc(False), True)
-        self.assertEqual(kind, "board")
+        self.assertEqual(kind, "unverified ref")
         self.assertIn("(3.00x, no claim: ref sha differs from refs/SHA256SUMS)", text)
         self.assertEqual(compare.speed_cell(300.0, 100.0, {"status": "ok"}, self.qc(True), True)[1], "counted")
 
@@ -290,15 +290,16 @@ class RefShaMismatch(unittest.TestCase):
         c["metrics"]["reference_check"]["sums"] = {"status": "missing", "error": "x: not found"}
         for mc in ({"status": "ok"}, {"status": "ok", "board": "denoised_matched_psnr"}):
             text, kind = compare.speed_cell(300.0, 100.0, mc, c, True)
-            self.assertEqual(kind, "board")
+            self.assertEqual(kind, "unverified ref")
             self.assertIn("no claim: refs/SHA256SUMS not readable", text)
         # A row with no reference check at all (most ops) is not affected.
         self.assertIsNone(compare.ref_problem(q("match")))
 
     def test_the_board_warns(self):
         with tempfile.TemporaryDirectory() as d:
-            docs = {"blender.json": {"schema": "meshforge-bench-results/1", "cases": [{"name": "lm", "status": "ok", "median_ms": 300.0}]},
-                    "meshforge.json": {"schema": "meshforge-bench-results/1", "cases": [{"name": "lm", "status": "ok", "median_ms": 100.0}]},
+            mem = lambda k: {"status": "ok", "method": "t", "peak_kib": 1, "op_peak_extra_kib": k}
+            docs = {"blender.json": {"schema": "meshforge-bench-results/1", "cases": [{"name": "lm", "status": "ok", "median_ms": 300.0, "mem": mem(8192)}]},
+                    "meshforge.json": {"schema": "meshforge-bench-results/1", "cases": [{"name": "lm", "status": "ok", "median_ms": 100.0, "mem": mem(2048)}]},
                     "quality.json": {"schema": "meshforge-bench-quality/1", "cases": [dict(self.qc(False), name="lm")]}}
             for f, doc in docs.items():
                 with open(os.path.join(d, f), "w") as fh:
@@ -307,6 +308,8 @@ class RefShaMismatch(unittest.TestCase):
             with contextlib.redirect_stdout(out):
                 compare.main([d, "--cases", os.path.join(d, "none.json")])
         self.assertIn("WARNING: lm: ref sha differs from refs/SHA256SUMS (/r/blender/x.f32)", out.getvalue())
+        self.assertIn("| (4.00x, no claim: reference not verified) |", out.getvalue())
+        self.assertNotIn("Geometric-mean", out.getvalue())
 
 
 if __name__ == "__main__":
