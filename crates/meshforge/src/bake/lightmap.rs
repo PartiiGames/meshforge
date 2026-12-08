@@ -814,10 +814,13 @@ mod direct_one_tests {
         with_scene(&lights, |sc| {
             let (p, n) = ([0.1, 0.2, 0.0], [0.0, 0.0, 1.0]);
             let all = sc.direct(p, n, n);
-            for i in 0..64 {
-                let e = sc.direct_one(p, n, n, i as f32 / 64.0);
+            // The sun (last light, ~0.09 % of the weight here: [0.9991, 1))
+            // is reached only by the values just below 1.
+            let us = (0..64).map(|i| i as f32 / 64.0).chain([0.9995, 1.0 - f32::EPSILON / 2.0]);
+            for u in us {
+                let e = sc.direct_one(p, n, n, u);
                 for k in 0..3 {
-                    assert!((e[k] / all[k] - 1.0).abs() < 1e-5, "u {}: {e:?} vs {all:?}", i as f32 / 64.0);
+                    assert!((e[k] / all[k] - 1.0).abs() < 1e-5, "u {u}: {e:?} vs {all:?}");
                 }
             }
         });
