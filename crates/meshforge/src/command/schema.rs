@@ -368,7 +368,8 @@ const HAIR_BAKE_FIELDS: &[Field] = &[
     Field::opt("size", "int[2]", "Atlas size in pixels [width, height], each 16..=4096, at most 8 Mi pixels.").def("[1024, 512]"),
     Field::opt("color_variation", "number", "Per-strand brightness variation (0.15: +-15 %).").def("0.15").range(0.0, 1.0),
     Field::opt("seed", "int", "Seed of the per-strand variation and ids.").def("0"),
-    Field::opt("alpha_cutoff", "number", "Alpha below this is cut out (the material's alpha_cutoff).").def("0.3").range(0.0, 1.0),
+    Field::opt("alpha_cutoff", "number", "Alpha below this is cut out (the material's alpha_cutoff; union alpha only).").def("0.3").range(0.0, 1.0),
+    Field::opt("alpha", "string", "union: the cell's cards' strands together, material mask at alpha_cutoff (keeps the silhouette, overstates opacity); coverage: one card's mean coverage, material blend.").def("union").enums(&["union", "coverage"]),
 ];
 
 const HAIR_FUR_TEXTURE_FIELDS: &[Field] = &[

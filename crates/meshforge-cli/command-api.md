@@ -3013,7 +3013,15 @@ map, `alpha_mode` `mask` at `alpha_cutoff` (default 0.3), double sided,
 roughness 0.6, the flow as its anisotropy map. Keys: `size` (atlas pixels,
 default `[1024, 512]`, each side 16..4096, at most 8 Mi pixels, and at
 least 16 pixels per `atlas_grid` cell),
-`color_variation` (default 0.15), `seed`, `alpha_cutoff`. `undo` removes
+`color_variation` (default 0.15), `seed`, `alpha_cutoff`, `alpha`.
+`alpha` says how a cell's alpha combines its cards: `union` (default) is
+the coverage of all their strands together, which keeps an alpha-tested
+card's silhouette but overstates its opacity (on the bench grooms mean
+coverage error 0.183, bias +0.18 too opaque); `coverage` is one card's
+mean coverage (error 0.104 on the same grooms), accurate for blending, and
+makes the material `alpha_mode` `blend` with no cutoff (`alpha_cutoff` is
+refused with it). Alpha-tested at 0.3 or 0.5, `coverage` cards lose part
+of their silhouette (bench-blender/README.md "Hair-card alpha"). `undo` removes
 the objects and the material; the images stay loaded, like `load_image`'s.
 
 ```json
@@ -3026,7 +3034,8 @@ Budget: the face prediction is the sum over levels of cards x
 max_segments x 2 (an upper bound). Errors: `invalid_argument` for a mesh
 as `object`, an empty or increasing `cards` list, more than 8 levels,
 `max_segments` outside 1..64, `atlas_grid` outside 1..4096, a negative
-width, a `bake.size` or `bake.alpha_cutoff` out of range; `op_failed` when
+width, a `bake.size` or `bake.alpha_cutoff` out of range, `bake.alpha_cutoff`
+with `bake.alpha` `coverage`; `op_failed` when
 the baked images would exceed the session's image limits.
 
 ### hair_fur

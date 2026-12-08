@@ -1,6 +1,7 @@
 //! `hair_cards` through the command API (fur on a ball: no characters).
 
 use super::*;
+use super::texture_cmd::AlphaModeArg;
 use serde_json::Value;
 
 fn run(s: &mut Session, cmd: Value) -> Value {
@@ -245,6 +246,33 @@ fn baked_textures_go_into_gltf() {
     let an = gm.anisotropy_texture.expect("anisotropy map read back");
     assert_eq!(set.images[an.image].name, "hair_cards_flow");
     assert_eq!(gm.anisotropy_strength, 1.0);
+}
+
+#[test]
+fn coverage_alpha_makes_a_blended_material() {
+    let mut s = furry();
+    let e = err(
+        &mut s,
+        json!({"op":"hair_cards","object":"hair","bake":{"alpha":"coverage","alpha_cutoff":0.3}}),
+    );
+    assert_eq!(e["field"], "bake.alpha_cutoff", "{e}");
+    let e = err(&mut s, json!({"op":"hair_cards","object":"hair","bake":{"alpha":"mean"}}));
+    assert!(e.to_string().contains("alpha"), "{e}");
+    assert!(s.materials().is_empty(), "a failed bake changes nothing");
+    ok(&mut s, json!({"op":"hair_cards","object":"hair","bake":{"size":[256,128],"alpha":"coverage"}}));
+    let m = &s.materials()[0];
+    assert_eq!(m.alpha_mode, Some(AlphaModeArg::Blend));
+    assert_eq!(m.alpha_cutoff, None);
+    let r = ok(&mut s, json!({"op":"export_glb","objects":["hair_cards_lod0"]}));
+    let glb = crate::io::base64::decode(r["glb_base64"].as_str().unwrap()).unwrap();
+    let jlen = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let doc: Value = serde_json::from_slice(&glb[20..20 + jlen]).unwrap();
+    assert_eq!(doc["materials"][0]["alphaMode"], "BLEND");
+    // The default stays alpha-tested.
+    let mut s = furry();
+    ok(&mut s, json!({"op":"hair_cards","object":"hair","bake":{"size":[256,128],"alpha":"union"}}));
+    assert_eq!(s.materials()[0].alpha_mode, Some(AlphaModeArg::Mask));
+    assert_eq!(s.materials()[0].alpha_cutoff, Some(0.3));
 }
 
 /// Largest |n . t| over the exported TANGENT / NORMAL of the first mesh
