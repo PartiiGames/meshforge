@@ -2998,6 +2998,18 @@ shaders use for the highlight. Edits that recompute normals drop the
 tangents (and the transform modifier turns them with the mesh).
 Render the cards double-sided with an alpha texture.
 
+Cards suit hair that clumps (scalp hair, manes, tails): on the bench's
+clumped grooms the finest level covers 94-99 % of the strands' silhouette
+(IoU 0.92-0.96). Short fur that does not clump is what `hair_fur` (shells
+and fins) is for: on the hair-look fur groom (70,000 strands, 0.014-0.026
+long, on a creature) the default cards reach IoU 0.854 with 30,426
+triangles (0.510 at `lod2`) and shells + fins at the `hair_fur` defaults
+0.943 with 197,904 (16 layers over the 10,416-triangle body); at half the
+strands, 0.782 against 0.899. More cards help at a proportional triangle
+cost: `cards` sets the count per call (5,834 cards on that groom, one per
+12 strands: IoU 0.934 with 85,980 triangles) and the default stays
+strands / 25 capped at 2000 (bench-blender/README.md "Hair-card alpha").
+
 `bake` (an object; `{}` uses the defaults) bakes that texture from the
 strands: each atlas cell from the strands of up to 6 of its cards, seen
 through each card's own frame. It adds three PNG images, `<name>_color`

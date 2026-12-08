@@ -555,7 +555,41 @@ covers them poorly, and the card count is capped at 2000. In a run
 before this fix (commit aad1a3d), more cards helped the other grooms (one
 card per 12 strands instead of 25: half-density fur lod0 IoU 0.782 to
 0.824, curly 0.925 to 0.940) but left full fur at the cap; that is
-a triangle-budget choice, not made here.
+a triangle-budget choice, not made here:
+the default stays, and `cards` sets the count per call.
+
+Cards against `hair_fur` on the fur groom: the same strands and views,
+`hair-alpha-eval --fur [--cards C0,C1,C2]` (shells and fins at the
+`hair_fur` command's defaults: 16 layers, length 0.02, gravity 0.3,
+textures 256 px at density 0.5, built on the groom's own meshes, 10,416
+triangles; each layer alpha-tested at its cutoff, fins at 0.3), one boat
+run on commit 2188291:
+
+| groom | geometry | triangles | IoU | coverage | precision |
+|---|---|---:|---:|---:|---:|
+| fur | cards, default, lod0 / lod1 / lod2 (opaque) | 30,426 / 6,026 / 1,482 | 0.854 / 0.707 / 0.510 | 0.869 / 0.718 / 0.517 | 0.980 / 0.979 / 0.974 |
+| fur | cards, default, lod0 baked alpha at 0.3 | 30,426 | 0.831 | 0.843 | 0.982 |
+| fur | cards 5,834 / 1,945 / 648 (one per 12 strands, opaque) | 85,980 / 16,150 / 3,814 | 0.934 / 0.860 / 0.727 | 0.952 / 0.875 / 0.738 | 0.980 / 0.981 / 0.980 |
+| fur | cards 5,834, lod0 baked alpha at 0.3 | 85,980 | 0.878 | 0.888 | 0.986 |
+| fur | hair_fur shells | 166,656 | 0.943 | 0.992 | 0.950 |
+| fur | hair_fur shells + fins | 197,904 | 0.943 | 0.994 | 0.948 |
+| fur, half | cards, default, lod0 / lod1 / lod2 (opaque) | 22,130 / 4,372 / 1,042 | 0.782 / 0.627 / 0.467 | 0.817 / 0.648 / 0.481 | 0.948 / 0.950 / 0.942 |
+| fur, half | cards, default, lod0 baked alpha at 0.3 | 22,130 | 0.737 | 0.765 | 0.952 |
+| fur, half | cards 2,917 / 972 / 324 (opaque) | 45,116 / 8,638 / 2,042 | 0.859 / 0.751 / 0.586 | 0.905 / 0.785 / 0.606 | 0.944 / 0.946 / 0.947 |
+| fur, half | cards 2,917, lod0 baked alpha at 0.3 | 45,116 | 0.804 | 0.839 | 0.951 |
+| fur, half | hair_fur shells | 166,656 | 0.900 | 0.993 | 0.905 |
+| fur, half | hair_fur shells + fins | 197,904 | 0.899 | 0.995 | 0.903 |
+
+Shells cover almost every strand pixel (0.99) and lose a little
+precision where the shell outline runs past sparse fur; cards miss strand
+pixels between patches, more on coarse levels. Shells cost triangles in
+proportion to the base mesh and the layer count (here 16 x 10,416; a
+lower-poly body or fewer layers costs less), cards in proportion to the
+card count. The silhouette is all this measures: shells show statistical
+fur from a tiling texture, not these strands, and fins add almost nothing
+here (they matter edge-on, at higher resolution than 512 px). For short
+fur that does not clump, `hair_fur` is the recommendation; cards are for
+hair that clumps (the other grooms above, lod0 IoU 0.92-0.96).
 
 ### Fur shells and fins (`hair_fur_ball`, quality only)
 
