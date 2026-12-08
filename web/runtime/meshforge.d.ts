@@ -2313,8 +2313,10 @@ declare module "meshforge" {
         color_variation?: number;
         /** Seed of the per-strand variation and ids. Default 0. */
         seed?: number;
-        /** Alpha below this is cut out (the material's alpha_cutoff). Default 0.3. Range >= 0, <= 1. */
+        /** Alpha below this is cut out (the material's alpha_cutoff; union alpha only). Default 0.3. Range >= 0, <= 1. */
         alpha_cutoff?: number;
+        /** union: the cell's cards' strands together, material mask at alpha_cutoff (keeps the silhouette, overstates opacity); coverage: one card's mean coverage, material blend. Default "union". */
+        alpha?: "union" | "coverage";
       };
   }
   /** Fur on a mesh as shells and fins, the real-time technique for short dense hair (animals, plush, moss). Makes <name>: every shell layer (copies of the surface pushed out along smooth normals, drooping with gravity) in one mesh, layer k on its own material <name>_layer<k> that alpha-tests one tiling fur texture (alpha = hair height) at cutoff (k + 0.5) / layers, so hairs taper; and <name>_fins: one quad per edge standing along the normal with a side-view hair texture (double sided), so silhouettes read as fur. UVs: the mesh's uv0 times uv_scale, else a box projection. Images <name>_shell and <name>_fin. Returns hair_fur (objects, layers, cutoffs, triangles, materials, images).

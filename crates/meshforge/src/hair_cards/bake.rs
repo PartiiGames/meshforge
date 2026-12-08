@@ -6,7 +6,14 @@
 //! into its `(u, v)` space (`u` across the card, `v` root to tip along the
 //! rows) and drawn as anti-aliased lines as thick as the strands:
 //!
-//! * **alpha**: coverage, `1 - prod(1 - c_i)` over the strands at a pixel;
+//! * **alpha**: coverage. [`CardAlpha::Union`] (default): `1 - prod(1 -
+//!   c_i)` over the strands of every card baked into the cell, which keeps
+//!   an alpha-tested (MASK) card's silhouette but overstates its opacity
+//!   (each card shows the strands of up to `cards_per_cell` cards).
+//!   [`CardAlpha::Coverage`]: the mean over those cards of each card's own
+//!   coverage, the expected opacity of one card, for alpha-blended (BLEND)
+//!   or dithered materials (accurate fractional coverage falls under an
+//!   alpha-test cutoff, so alpha-tested cards lose silhouette with it);
 //! * **depth**: height above the card plane (along its normal) of the
 //!   frontmost strand, `0.5` on the plane, scaled per cell so the cell's
 //!   highest point is 1 and its lowest 0;
@@ -42,6 +49,21 @@ pub struct BakeOptions {
     /// Cards whose strands are baked into each cell (the cell's cards with
     /// the most strands), each through its own card frame.
     pub cards_per_cell: u32,
+    /// How the alpha map combines those cards (see the module docs).
+    pub alpha: CardAlpha,
+}
+
+/// How a cell's alpha combines the cards baked into it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CardAlpha {
+    /// Union of all their strands: keeps the silhouette of alpha-tested
+    /// (MASK) cards, overstates opacity. The default.
+    #[default]
+    Union,
+    /// Mean of each card's own coverage: the expected opacity of one card,
+    /// for alpha-blended (BLEND) or dithered materials. Never above
+    /// `Union` at any texel; equal to it with one card per cell.
+    Coverage,
 }
 
 impl Default for BakeOptions {
@@ -52,6 +74,7 @@ impl Default for BakeOptions {
             color_variation: 0.15,
             seed: 0,
             cards_per_cell: 6,
+            alpha: CardAlpha::Union,
         }
     }
 }
@@ -287,8 +310,19 @@ fn bake_cell(
         colw: vec![0.0; np],
     };
     let mut dmax = 0.0f32;
+    let coverage = o.alpha == CardAlpha::Coverage;
+    // Coverage: each card's own transmittance, and the sum of the cards'
+    // coverages.
+    let (mut tcard, mut csum) = if coverage {
+        (vec![1.0f32; np], vec![0.0f32; np])
+    } else {
+        (Vec::new(), Vec::new())
+    };
     for &(card, members) in cards {
         let fr = frame_of(lod, card);
+        if coverage {
+            tcard.iter_mut().for_each(|t| *t = 1.0);
+        }
         for &si in members {
             let i = si as usize;
             let pts = &s.positions[s.offsets[i] as usize..s.offsets[i + 1] as usize];
@@ -362,7 +396,11 @@ fn bake_cell(
                             continue;
                         }
                         let k = y as usize * cw + x as usize;
-                        m.alpha[k] *= 1.0 - cov;
+                        if coverage {
+                            tcard[k] *= 1.0 - cov;
+                        } else {
+                            m.alpha[k] *= 1.0 - cov;
+                        }
                         let d = d0 + (d1 - d0) * f;
                         m.col[k] = [
                             m.col[k][0] + col[0] * cov,
@@ -380,6 +418,17 @@ fn bake_cell(
                     }
                 }
             }
+        }
+        if coverage {
+            for (c, t) in csum.iter_mut().zip(&tcard) {
+                *c += 1.0 - t;
+            }
+        }
+    }
+    if coverage && !cards.is_empty() {
+        let inv = 1.0 / cards.len() as f32;
+        for (a, c) in m.alpha.iter_mut().zip(&csum) {
+            *a = 1.0 - c * inv;
         }
     }
     (m, dmax)

@@ -2389,9 +2389,22 @@ pub struct HairCardsBake {
     /// Seed of the per-strand variation and ids (default 0).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u32>,
-    /// The material's alpha cutoff (default 0.3).
+    /// The material's alpha cutoff (default 0.3; `union` alpha only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alpha_cutoff: Option<f32>,
+    /// How the alpha map combines the cards of a cell (default `union`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha: Option<HairCardsAlpha>,
+}
+
+/// `hair_cards` `bake.alpha`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HairCardsAlpha {
+    /// Union of the cell's cards' strands; material alpha-tested (mask).
+    Union,
+    /// Mean coverage of one card; material alpha-blended (blend).
+    Coverage,
 }
 
 /// `place` contact rule.

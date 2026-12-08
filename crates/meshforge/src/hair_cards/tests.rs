@@ -334,6 +334,70 @@ fn random_inputs_stay_finite() {
     }
 }
 
+fn fnv_alpha(a: &[u8]) -> u64 {
+    a.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
+}
+
+/// The default (union) alpha map, pinned: unchanged by the coverage mode.
+#[test]
+fn bake_union_alpha_hash() {
+    let (c, n) = groom(3000);
+    let s = sref(&c, &n);
+    let o = CardOptions::default();
+    let h = cards_from_strands(s, &o).unwrap();
+    let t = bake::bake(s, &[], &h, o.atlas_grid, &bake::BakeOptions { size: [256, 128], ..Default::default() });
+    let got = fnv_alpha(&t.alpha);
+    if std::env::var("MESHFORGE_PRINT_HASHES").is_ok() {
+        eprintln!("union alpha 0x{got:016x}");
+    }
+    assert_eq!(got, UNION_ALPHA_HASH, "union alpha 0x{got:016x}");
+}
+const UNION_ALPHA_HASH: u64 = 0xd3ec_0cfd_fc02_6536;
+
+/// The coverage alpha map, pinned.
+#[test]
+fn bake_coverage_alpha_hash() {
+    let (c, n) = groom(3000);
+    let s = sref(&c, &n);
+    let o = CardOptions::default();
+    let h = cards_from_strands(s, &o).unwrap();
+    let bo = bake::BakeOptions { size: [256, 128], alpha: bake::CardAlpha::Coverage, ..Default::default() };
+    let got = fnv_alpha(&bake::bake(s, &[], &h, o.atlas_grid, &bo).alpha);
+    if std::env::var("MESHFORGE_PRINT_HASHES").is_ok() {
+        eprintln!("coverage alpha 0x{got:016x}");
+    }
+    assert_eq!(got, 0xdbf9_ea29_b169_eb3e, "coverage alpha 0x{got:016x}");
+}
+
+/// Coverage alpha on several grooms: never above union at any texel (one
+/// 8-bit step of rounding), lower on average, equal with one card per
+/// cell; the other maps are the same.
+#[test]
+fn coverage_alpha_properties() {
+    for (n, pts, clumps) in [(1500, 12, 40), (3000, 12, 60), (2000, 8, 200), (800, 20, 10)] {
+        let (c, nrm) = synth::clumped_ball(n, pts, clumps);
+        let s = sref(&c, &nrm);
+        let o = CardOptions::default();
+        let h = cards_from_strands(s, &o).unwrap();
+        let bake_with = |alpha, k| {
+            let bo = bake::BakeOptions { size: [256, 128], cards_per_cell: k, alpha, ..Default::default() };
+            bake::bake(s, &[], &h, o.atlas_grid, &bo)
+        };
+        let (u, m) = (bake_with(bake::CardAlpha::Union, 6), bake_with(bake::CardAlpha::Coverage, 6));
+        let over = u.alpha.iter().zip(&m.alpha).filter(|(a, b)| **b > a.saturating_add(1)).count();
+        assert_eq!(over, 0, "groom {n}: {over} texels above union");
+        let sum = |t: &bake::CardTextures| t.alpha.iter().map(|&a| a as u64).sum::<u64>();
+        assert!(sum(&m) < sum(&u), "groom {n}: coverage {} vs union {}", sum(&m), sum(&u));
+        assert_eq!(u.cell_cards, m.cell_cards);
+        assert_eq!((&u.depth, &u.root_tip, &u.id, &u.flow), (&m.depth, &m.root_tip, &m.id, &m.flow), "groom {n}");
+        let both = (0..u.alpha.len()).filter(|&i| u.alpha[i] > 0 && m.alpha[i] > 0);
+        assert!(both.clone().all(|i| u.color[i] == m.color[i]), "groom {n}: colour differs where both cover");
+        let (u1, m1) = (bake_with(bake::CardAlpha::Union, 1), bake_with(bake::CardAlpha::Coverage, 1));
+        let far = u1.alpha.iter().zip(&m1.alpha).filter(|(a, b)| a.abs_diff(**b) > 1).count();
+        assert_eq!(far, 0, "groom {n}: one card per cell differs at {far} texels");
+    }
+}
+
 #[test]
 fn bake_maps() {
     let (c, n) = groom(3000);
