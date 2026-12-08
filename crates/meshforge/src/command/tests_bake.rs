@@ -223,15 +223,59 @@ fn bakes_refuse_memory_and_png_size_before_baking() {
 
 #[test]
 fn png_pre_check_lets_8k_maps_through() {
-    // Up to twice the image limit in pixels passes the pre-check; the
+    // With the png feature, up to twice the image limit in pixels passes the
+    // pre-check; without it (stored blocks, no compression) only 1x. The
     // encoded PNG's real size is checked when it is stored.
-    use super::bake_cmd::check_png_size;
+    use super::bake_cmd::{check_png_size, PNG_PRECHECK_FACTOR};
     assert!(check_png_size("size", 8192, 8192, 1, 8).is_ok()); // 64 MB of pixels
-    assert!(check_png_size("size", 4096, 4096, 3, 16).is_ok()); // 96 MB
+    assert!(check_png_size("size", 8192, 8200, 1, 8).is_ok() == (PNG_PRECHECK_FACTOR == 2)); // just over 64 MB
+    assert!(check_png_size("size", 4096, 4096, 3, 16).is_ok() == (PNG_PRECHECK_FACTOR == 2)); // 96 MB
     assert!(check_png_size("size", 8192, 4096, 1, 16).is_ok()); // 64 MB
-    assert!(check_png_size("size", 8192, 8192, 1, 16).is_ok()); // exactly 128 MB
+    assert!(check_png_size("size", 8192, 8192, 1, 16).is_ok() == (PNG_PRECHECK_FACTOR == 2)); // exactly 128 MB
     assert!(check_png_size("size", 8192, 8256, 1, 16).is_err()); // 129 MB
     assert!(check_png_size("size", 8192, 8192, 3, 8).is_err()); // 192 MB
+    #[cfg(feature = "png")]
+    assert_eq!(PNG_PRECHECK_FACTOR, 2);
+    #[cfg(not(feature = "png"))]
+    assert_eq!(PNG_PRECHECK_FACTOR, 1);
+}
+
+#[test]
+fn storing_a_png_over_the_image_limit_is_refused() {
+    // The store-time check on the encoded size: a 65 MB PNG is refused and
+    // nothing is stored; 64 MB exactly is accepted.
+    use super::texture_cmd::MAX_IMAGE_BYTES;
+    let mut s = Session::new();
+    let e = s.store_generated_image("big", vec![0u8; 65 << 20], 8192, 8192).unwrap_err();
+    let v = serde_json::to_value(&e).unwrap();
+    assert_eq!(v["field"], "size", "{v}");
+    assert!(e.to_string().contains("65 MB"), "{e}");
+    assert!(s.images.is_empty());
+    s.store_generated_image("ok", vec![0u8; MAX_IMAGE_BYTES], 8192, 8192).unwrap();
+    assert_eq!(s.images.len(), 1);
+}
+
+#[test]
+fn normal_and_height_maps_are_stored_together_or_not_at_all() {
+    // Fill the session to one image short of the count limit: the normal map
+    // would fit, the height map would not, so neither is stored.
+    use super::texture_cmd::MAX_IMAGES;
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"create_primitive","kind":"grid","name":"low","nx":4,"ny":4,"size_x":2,"size_y":2}));
+    ok(&mut s, json!({"op":"create_primitive","kind":"grid","name":"high","nx":16,"ny":16,"size_x":4,"size_y":4}));
+    for i in 0..MAX_IMAGES - 1 {
+        s.store_generated_image(&format!("fill{i}"), vec![0u8; 8], 1, 1).unwrap();
+    }
+    let e = err(&mut s, json!({"op":"bake_normal","object":"low","source":["high"],"size":8,"extrusion":1,
+        "image":"low_n","height_image":"low_h"}));
+    assert_eq!(e["field"], "image", "{e}");
+    assert_eq!(s.images.len(), MAX_IMAGES - 1);
+    assert!(s.image_index("low_n").is_none() && s.image_index("low_h").is_none());
+    // Replacing a loaded image keeps the count, so the pair fits once one name is reused.
+    let r = ok(&mut s, json!({"op":"bake_normal","object":"low","source":["high"],"size":8,"extrusion":1,
+        "image":"fill0","height_image":"low_h"}));
+    assert_eq!(r["bake"]["height_image"], "low_h");
+    assert_eq!(s.images.len(), MAX_IMAGES);
 }
 
 #[cfg(feature = "rayon")]

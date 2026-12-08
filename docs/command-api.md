@@ -2202,8 +2202,10 @@ when the bake's working memory would pass 2 GB (512 MB in 32-bit wasm)
 or its pixels would pass 128 MB, twice the 64 MB image limit (both
 checked before baking), or when the encoded PNG passes 64 MB (checked
 after encoding; baked maps usually compress well, so an 8192² 8-bit AO
-map fits): bake smaller, or at 8 bits. Builds without the `bake` cargo
-feature answer `unsupported_op`.
+map fits): bake smaller, or at 8 bits. The 2x allowance assumes the `png`
+cargo feature (deflate); builds without it write uncompressed PNGs, so
+their pre-check refuses pixels over 64 MB (1x). Builds without the `bake`
+cargo feature answer `unsupported_op`.
 
 ### bake_normal
 
@@ -2220,7 +2222,9 @@ smooth edges. A texel whose rays miss keeps the object's own normal and is
 counted in `misses` (a warning when over 10%). `height_image` also stores a
 16-bit height map: 0.5 on the object's surface, `0.5 ± h / (2 ·
 height_range)` for source surfaces `h` outside / inside it (`height_range`
-default: the largest height found, reported). Use the normal map as
+default: the largest height found, reported); both maps are encoded and
+checked against the image limits before either is stored, so a refusal
+stores neither. Use the normal map as
 `set_material`'s `normal_texture`. Like `bake_ao`: `image` default
 `<object>_normal`, `size` / `width` / `height`, `margin`, `normals`,
 `bit_depth`, `apply_modifiers`; not an undo step.

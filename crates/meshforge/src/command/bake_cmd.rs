@@ -508,8 +508,10 @@ impl Session {
                 r.misses
             ));
         }
-        let (info, w2) = self.store_generated_image(&ck.name, png_of(&r.normal, ck.depth)?, ck.width, ck.height)?;
-        warnings.extend(w2);
+        // Encode both maps and check both against the image limits before
+        // storing either, so a refused height map leaves no half-stored bake.
+        let normal_png = png_of(&r.normal, ck.depth)?;
+        let mut height_png = None;
         let (mut height_image, mut height_range) = (None, None);
         if let Some(hn) = &a.height_image {
             let hmax = r
@@ -522,10 +524,20 @@ impl Session {
             for v in &mut img.data {
                 *v = 0.5 + *v / (2.0 * range);
             }
-            let (_, w3) = self.store_generated_image(hn, png_of(&img, 16)?, ck.width, ck.height)?;
-            warnings.extend(w3);
-            height_image = Some(hn.clone());
+            height_png = Some((hn.clone(), png_of(&img, 16)?));
             height_range = Some(range);
+        }
+        let mut list = vec![(ck.name.as_str(), normal_png.len())];
+        if let Some((hn, png)) = &height_png {
+            list.push((hn.as_str(), png.len()));
+        }
+        self.check_generated_images(&list)?;
+        let (info, w2) = self.store_generated_image(&ck.name, normal_png, ck.width, ck.height)?;
+        warnings.extend(w2);
+        if let Some((hn, png)) = height_png {
+            let (_, w3) = self.store_generated_image(&hn, png, ck.width, ck.height)?;
+            warnings.extend(w3);
+            height_image = Some(hn);
         }
         Ok(CommandResult {
             op: "bake_normal".into(),
@@ -912,44 +924,69 @@ impl Session {
         })
     }
 
+    /// Checks that storing these generated PNGs (name, encoded bytes), in
+    /// order, stays within the per-image, image-count and total limits,
+    /// without storing anything. A later entry with an earlier entry's name
+    /// replaces it.
+    fn check_generated_images(&self, list: &[(&str, usize)]) -> Result<(), CommandError> {
+        use super::texture_cmd::{MAX_IMAGES, MAX_IMAGE_BYTES, MAX_TOTAL_IMAGE_BYTES};
+        let mut total = self.total_image_bytes();
+        let mut count = self.images.len();
+        let mut added: Vec<(&str, usize)> = Vec::new();
+        for &(name, bytes) in list {
+            if bytes > MAX_IMAGE_BYTES {
+                return Err(CommandError::invalid_with(
+                    "size",
+                    format!("the PNG would be {} MB", bytes >> 20),
+                    format!("an image of at most {} MB", MAX_IMAGE_BYTES >> 20),
+                    "bake a smaller size, or bit_depth 8",
+                ));
+            }
+            let old = if let Some(k) = added.iter().position(|(n, _)| *n == name) {
+                let o = added[k].1;
+                added[k].1 = bytes;
+                Some(o)
+            } else {
+                added.push((name, bytes));
+                self.image_index(name).map(|i| self.images[i].bytes())
+            };
+            if old.is_none() && count >= MAX_IMAGES {
+                return Err(CommandError::invalid_with(
+                    "image",
+                    format!("{MAX_IMAGES} images are loaded already"),
+                    "the name of a loaded image, to replace it",
+                    "reuse a name to replace that image",
+                ));
+            }
+            if old.is_none() {
+                count += 1;
+            }
+            total = total - old.unwrap_or(0) + bytes;
+            if total > MAX_TOTAL_IMAGE_BYTES {
+                return Err(CommandError::invalid_with(
+                    "image",
+                    format!("the session would hold more than {} MB of images", MAX_TOTAL_IMAGE_BYTES >> 20),
+                    format!("at most {} MB of images in all", MAX_TOTAL_IMAGE_BYTES >> 20),
+                    "replace an earlier bake by reusing its name",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Adds (or replaces, by name) a generated PNG in the session images,
     /// within the image limits.
-    fn store_generated_image(
+    pub(super) fn store_generated_image(
         &mut self,
         name: &str,
         png: Vec<u8>,
         width: u32,
         height: u32,
     ) -> Result<(ImageInfo, Vec<String>), CommandError> {
-        use super::texture_cmd::{MAX_IMAGES, MAX_IMAGE_BYTES, MAX_TOTAL_IMAGE_BYTES};
+        self.check_generated_images(&[(name, png.len())])?;
         let mut warnings = Vec::new();
         let bytes = png.len();
-        if bytes > MAX_IMAGE_BYTES {
-            return Err(CommandError::invalid_with(
-                "size",
-                format!("the PNG would be {} MB", bytes >> 20),
-                format!("an image of at most {} MB", MAX_IMAGE_BYTES >> 20),
-                "bake a smaller size, or bit_depth 8",
-            ));
-        }
         let replace = self.image_index(name);
-        let old = replace.map_or(0, |i| self.images[i].bytes());
-        if replace.is_none() && self.images.len() >= MAX_IMAGES {
-            return Err(CommandError::invalid_with(
-                "image",
-                format!("{MAX_IMAGES} images are loaded already"),
-                "the name of a loaded image, to replace it",
-                "reuse a name to replace that image",
-            ));
-        }
-        if self.total_image_bytes() - old + bytes > MAX_TOTAL_IMAGE_BYTES {
-            return Err(CommandError::invalid_with(
-                "image",
-                format!("the session would hold more than {} MB of images", MAX_TOTAL_IMAGE_BYTES >> 20),
-                format!("at most {} MB of images in all", MAX_TOTAL_IMAGE_BYTES >> 20),
-                "replace an earlier bake by reusing its name",
-            ));
-        }
         let img = SessionImage {
             name: name.to_string(),
             image: crate::io::gltf::Image {
@@ -983,25 +1020,37 @@ impl Session {
     }
 }
 
+/// How many times the per-image limit a bake's raw pixel data may reach
+/// before it is refused unbaked. With the `png` feature the encoder
+/// compresses, and baked maps usually compress well, so twice the limit is
+/// allowed and the encoded size is checked when stored. Without it the
+/// encoder writes stored (uncompressed) blocks, a little larger than the
+/// pixels, so only 1x can fit.
+#[cfg(feature = "bake")]
+pub(super) const PNG_PRECHECK_FACTOR: u64 = if cfg!(feature = "png") { 2 } else { 1 };
+
 /// Refuses a bake whose PNG could exceed the session's per-image limit.
 #[cfg(feature = "bake")]
 pub(super) fn check_png_size(field: &str, width: u32, height: u32, channels: usize, depth: u8) -> Result<(), CommandError> {
     use super::texture_cmd::MAX_IMAGE_BYTES;
-    // Before baking, refuse only what cannot fit: pixel data above twice the
-    // image limit would need better than 2:1 compression. Anything smaller is
-    // baked and encoded, and the encoded PNG's real size is checked against
-    // the limit when it is stored (baked maps often compress well, so an
-    // 8192² 8-bit AO map, 64 MB of pixels, usually fits).
+    // Before baking, refuse only what cannot fit: pixel data above
+    // PNG_PRECHECK_FACTOR times the image limit would need better
+    // compression than that. Anything smaller is baked and encoded, and the
+    // encoded PNG's real size is checked against the limit when it is stored
+    // (baked maps often compress well, so an 8192² 8-bit AO map, 64 MB of
+    // pixels, usually fits).
     let raw = width as u64 * height as u64 * channels as u64 * (depth as u64 / 8);
-    if raw > 2 * MAX_IMAGE_BYTES as u64 {
+    let cap = PNG_PRECHECK_FACTOR * MAX_IMAGE_BYTES as u64;
+    if raw > cap {
+        let times = if PNG_PRECHECK_FACTOR == 1 { "more than the".to_string() } else { format!("more than {PNG_PRECHECK_FACTOR} times the") };
         return Err(CommandError::invalid_with(
             field,
             format!(
-                "a {width} x {height} PNG of {channels} channel(s) at {depth} bits holds {} MB of pixels, more than twice the {} MB image limit",
+                "a {width} x {height} PNG of {channels} channel(s) at {depth} bits holds {} MB of pixels, {times} {} MB image limit",
                 raw >> 20,
                 MAX_IMAGE_BYTES >> 20
             ),
-            format!("at most {} MB of pixels (the encoded PNG at most {} MB)", (2 * MAX_IMAGE_BYTES) >> 20, MAX_IMAGE_BYTES >> 20),
+            format!("at most {} MB of pixels (the encoded PNG at most {} MB)", cap >> 20, MAX_IMAGE_BYTES >> 20),
             "bake a smaller size, or bit_depth 8",
         ));
     }
