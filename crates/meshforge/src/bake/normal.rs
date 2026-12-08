@@ -115,6 +115,10 @@ pub fn bake_normal(low: &BakeSurface, high: &[&BakeSurface], opts: &NormalOption
     if !(1..=256).contains(&opts.samples) {
         return Err(BakeError::Invalid("samples", format!("must be in 1..=256, got {}", opts.samples)));
     }
+    let __t0 = std::time::Instant::now();
+    let __ph = std::env::var_os("MF_PHASES").is_some();
+    let __lap = |name: &str, t: &mut std::time::Instant| { if __ph { eprintln!("PHASE {name} {:.2} ms", t.elapsed().as_secs_f64() * 1e3); } *t = std::time::Instant::now(); };
+    let mut __t = __t0;
     if opts.margin > MAX_BAKE_MARGIN {
         return Err(BakeError::Invalid("margin", format!("must be in 0..={MAX_BAKE_MARGIN}, got {}", opts.margin)));
     }
@@ -140,11 +144,14 @@ pub fn bake_normal(low: &BakeSurface, high: &[&BakeSurface], opts: &NormalOption
     // bake_normal_terrain_1k, 2M-triangle source, 4 threads: 295 ms vs
     // 405 ms on the binned-SAH tree; its rays are slower, its build far
     // quicker).
+    __lap("validate+source", &mut __t);
     let bvh = super::bvh4::Bvh4::new_linear(&pos, &tris);
+    __lap("bvh", &mut __t);
     let tangents = match opts.space {
         NormalSpace::Tangent => corner_tangents(low),
         NormalSpace::Object => Vec::new(),
     };
+    __lap("tangents", &mut __t);
     let t_max = if opts.max_distance > 0.0 { opts.max_distance } else { f32::INFINITY };
     let (w, h) = (opts.width, opts.height);
     // Channels: normal xyz (encoded), height; misses counted on the side.
@@ -230,6 +237,7 @@ pub fn bake_normal(low: &BakeSurface, high: &[&BakeSurface], opts: &NormalOption
         }
         true
     });
+    __lap("bands(rays)", &mut __t);
     let misses = miss_count.into_inner();
     let n = (w * h) as usize;
     let mut ndata = Vec::with_capacity(n * 3);
@@ -239,10 +247,15 @@ pub fn bake_normal(low: &BakeSurface, high: &[&BakeSurface], opts: &NormalOption
         hdata.push(px[3]);
     }
     drop(data);
+    __lap("split", &mut __t);
     let mut nmask = mask.clone();
     let mut hmask = mask;
     dilate(&mut ndata, &mut nmask, w, h, 3, opts.margin);
     dilate(&mut hdata, &mut hmask, w, h, 1, opts.margin);
+    __lap("dilate", &mut __t);
+    drop(bvh);
+    __lap("drop-bvh", &mut __t);
+    if __ph { eprintln!("PHASE total {:.2} ms", __t0.elapsed().as_secs_f64() * 1e3); }
     Ok(NormalBake {
         normal: BakeImage { width: w, height: h, channels: 3, data: ndata, mask: nmask },
         height: BakeImage { width: w, height: h, channels: 1, data: hdata, mask: hmask },
