@@ -985,18 +985,23 @@ impl Session {
 
 /// Refuses a bake whose PNG could exceed the session's per-image limit.
 #[cfg(feature = "bake")]
-fn check_png_size(field: &str, width: u32, height: u32, channels: usize, depth: u8) -> Result<(), CommandError> {
+pub(super) fn check_png_size(field: &str, width: u32, height: u32, channels: usize, depth: u8) -> Result<(), CommandError> {
     use super::texture_cmd::MAX_IMAGE_BYTES;
-    let worst = crate::bake::png_worst_case_bytes(width, height, channels, depth);
-    if worst > MAX_IMAGE_BYTES as u64 {
+    // Before baking, refuse only what cannot fit: pixel data above twice the
+    // image limit would need better than 2:1 compression. Anything smaller is
+    // baked and encoded, and the encoded PNG's real size is checked against
+    // the limit when it is stored (baked maps often compress well, so an
+    // 8192² 8-bit AO map, 64 MB of pixels, usually fits).
+    let raw = width as u64 * height as u64 * channels as u64 * (depth as u64 / 8);
+    if raw > 2 * MAX_IMAGE_BYTES as u64 {
         return Err(CommandError::invalid_with(
             field,
             format!(
-                "a {width} x {height} PNG of {channels} channel(s) at {depth} bits can reach {} MB, above the {} MB image limit",
-                worst >> 20,
+                "a {width} x {height} PNG of {channels} channel(s) at {depth} bits holds {} MB of pixels, more than twice the {} MB image limit",
+                raw >> 20,
                 MAX_IMAGE_BYTES >> 20
             ),
-            format!("an image of at most {} MB", MAX_IMAGE_BYTES >> 20),
+            format!("at most {} MB of pixels (the encoded PNG at most {} MB)", (2 * MAX_IMAGE_BYTES) >> 20, MAX_IMAGE_BYTES >> 20),
             "bake a smaller size, or bit_depth 8",
         ));
     }

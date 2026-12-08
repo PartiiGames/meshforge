@@ -2199,8 +2199,10 @@ Warns when no texel centre falls in a UV triangle (empty image). Errors:
 width x height x samples over 2^34; (`margin`) over 1024; (`bit_depth`)
 not 8 or 16; (`image`) empty, or over the session's image limits; (`size`)
 when the bake's working memory would pass 2 GB (512 MB in 32-bit wasm)
-or its PNG could pass the 64 MB image limit (both checked before
-baking: bake smaller, or at 8 bits). Builds without the `bake` cargo
+or its pixels would pass 128 MB, twice the 64 MB image limit (both
+checked before baking), or when the encoded PNG passes 64 MB (checked
+after encoding; baked maps usually compress well, so an 8192² 8-bit AO
+map fits): bake smaller, or at 8 bits. Builds without the `bake` cargo
 feature answer `unsupported_op`.
 
 ### bake_normal
