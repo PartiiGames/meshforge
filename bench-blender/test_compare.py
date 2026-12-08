@@ -279,6 +279,22 @@ class RefShaMismatch(unittest.TestCase):
         self.assertEqual(compare.ref_mismatches(self.qc(False)), ["/r/blender/x.f32"])
         self.assertEqual(compare.ref_mismatches(self.qc(None)), [])
 
+    def test_a_mismatched_ref_blocks_raw_rows_too(self):
+        text, kind = compare.speed_cell(300.0, 100.0, {"status": "ok"}, self.qc(False), True)
+        self.assertEqual(kind, "board")
+        self.assertIn("(3.00x, no claim: ref sha differs from refs/SHA256SUMS)", text)
+        self.assertEqual(compare.speed_cell(300.0, 100.0, {"status": "ok"}, self.qc(True), True)[1], "counted")
+
+    def test_unreadable_sums_block_every_claim(self):
+        c = self.qc(None)
+        c["metrics"]["reference_check"]["sums"] = {"status": "missing", "error": "x: not found"}
+        for mc in ({"status": "ok"}, {"status": "ok", "board": "denoised_matched_psnr"}):
+            text, kind = compare.speed_cell(300.0, 100.0, mc, c, True)
+            self.assertEqual(kind, "board")
+            self.assertIn("no claim: refs/SHA256SUMS not readable", text)
+        # A row with no reference check at all (most ops) is not affected.
+        self.assertIsNone(compare.ref_problem(q("match")))
+
     def test_the_board_warns(self):
         with tempfile.TemporaryDirectory() as d:
             docs = {"blender.json": {"schema": "meshforge-bench-results/1", "cases": [{"name": "lm", "status": "ok", "median_ms": 300.0}]},

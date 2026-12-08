@@ -33,9 +33,11 @@ These are reference cases (`"status": "reference"`), so they run only when named
 
 ## If the sums differ
 
-meshforge's bakes are deterministic at any thread count, so ours should match bit for bit at the same commit. A later sampler change would change them; in that case rebuild them and update the sums. Cycles' output can differ by CPU or Blender build.
+`bench-quality` hashes every reference it reads and compares the hash with this file. Every row judged against a reference whose sha differs makes **no claim**, raw rows included. compare.py prints the row as "(x, no claim: ref sha differs from refs/SHA256SUMS)" and adds a WARNING line. The same happens when `SHA256SUMS` cannot be read (for example with `--cases` outside the repo), because then nothing is verified.
 
-When a sum differs, check instead that the rebuilt references still agree. Run `bench-quality` on a lightmap row and look for "refs agree" of 30 dB or more. The board needs at least 30 dB before a denoised row may claim matched PSNR; the hashed pair agrees at 33.98 dB.
+meshforge's bakes are deterministic at any thread count, so ours should match bit for bit at the same commit. Cycles' output can differ by CPU or Blender build, and a later sampler change would change ours.
+
+Rebuilt references are fine once their new sums are committed here. Before committing, check that the rebuilt pair still agrees at 30 dB or more ("refs agree" in `bench-quality`'s summary).
 
 ## If the references are missing
 
