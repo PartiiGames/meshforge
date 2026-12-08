@@ -1,0 +1,19 @@
+{
+  "size": 1024, "seed": 1, "tileable": true,
+  "fields": [
+    {"name": "blades", "layers": [{"pattern": {"type": "noise", "scale": [96, 24], "detail": 3, "fractal": "ridged", "roughness": 0.6}}]},
+    {"name": "clumps", "layers": [{"pattern": {"type": "voronoi", "scale": 12, "feature": "f1"}, "invert": true}]},
+    {"name": "patches", "layers": [{"pattern": {"type": "noise", "scale": 3, "detail": 4}}]},
+    {"name": "h", "layers": [
+      {"pattern": {"type": "field", "name": "blades"}},
+      {"pattern": {"type": "field", "name": "clumps"}, "blend": "multiply", "opacity": 0.6}
+    ]}
+  ],
+  "base_color": [
+    {"field": "h", "ramp": [{"pos": 0.0, "color": "#1d2e0f"}, {"pos": 0.5, "color": "#3f6b1f"}, {"pos": 1.0, "color": "#7da040"}]},
+    {"field": "patches", "ramp": [{"pos": 0.4, "color": "#ffffff"}, {"pos": 0.75, "color": "#c9b46a"}], "blend": "multiply", "opacity": 0.5}
+  ],
+  "roughness": {"field": "h", "ramp": [[0, 0.95], [1, 0.7]]},
+  "height": {"field": "h", "depth": 0.01},
+  "normal": {}, "ao": {"radius": 0.01}
+}

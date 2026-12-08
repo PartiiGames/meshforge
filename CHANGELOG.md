@@ -114,6 +114,51 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Added
 
+- **Triplanar texture bakes.** `generate_texture` `projection`
+  `triplanar` (with `scale`, world units per tile, and `sharpness`) bakes
+  the recipe onto the object's own `uv0` layout from its surface: no
+  seams or stretching across UV islands, 8-texel margin fill; result adds
+  `projection` and `uv_coverage`. Library: `texture::generate_triplanar`
+  (`Surface`, `SurfaceOptions`, `SurfaceTextures`).
+
+- **`generate_texture`** command: procedural PBR textures from a
+  `preset` or a `recipe` (`size` up to 4096, `seed`, `tileable`), stored
+  as session images `<name>_base_color`, `<name>_normal`, `<name>_orm`
+  (occlusion-roughness-metallic, one image for both glTF slots) like
+  `load_image` images; with `object` it also creates the material with
+  those maps (factors 1, optional `uv_scale`) and assigns it like
+  `set_material`. Result `texture` `{width, height, seed, tileable,
+  images, ms}`. Builds without `texgen` answer `unsupported_op`; the full
+  wasm build has it.
+
+- **Procedural textures (library, feature `texgen`, on by default).**
+  `texture::generate(&Recipe)` makes seeded, deterministic, seamless PBR
+  maps: base colour, roughness, metallic, height, normal (glTF
+  convention), ambient occlusion (horizon search on the height) and an
+  edge-wear mask (height convexity), multithreaded with `rayon` (texels do
+  not depend on the thread count). A recipe is JSON: named scalar fields
+  made of pattern layers (`noise`: Perlin or simplex with fBm /
+  multifractal / hybrid / ridged / hetero-terrain sums and domain warp;
+  `voronoi`: F1, F2, F2-F1, edge distance, cell value with Euclidean,
+  Manhattan, Chebyshev or Minkowski distance; `wave` bands/rings with
+  sine/saw/triangle profiles and noise distortion; `gradient`; `brick`;
+  `checker`; earlier fields; constants), each with levels, power, ramp and
+  invert, blended with mix/add/subtract/multiply/screen/overlay/soft
+  light/difference/darken/lighten, opacity and a field mask; colour ramps
+  in linear light from sRGB stops. `tileable` (default) rounds cell counts
+  so every lattice wraps. Ten presets (`texture::presets`: wood, stone,
+  brick, metal, fabric, grass, dirt, rust, tiles, marble);
+  `texture::png` packs the maps for `io::png_encode` (8-bit sRGB /
+  linear, 16-bit height, glTF occlusion-roughness-metallic pack);
+  `texture::maps` has the height-derived maps and a seam metric;
+  `texture::cost` estimates a call's peak memory and work before it runs
+  (`generate_texture` refuses past 2 GB, 512 MB on wasm32, or 8 x 2^30
+  work units, counting AO taps, wear blur and triplanar rasterizing). No
+  new dependency (`texgen` turns on `png`). wasm: the full (default)
+  build grows by 237,728 B raw / 66,954 B gzipped (4,784,631 vs
+  4,546,903 B; 1,499,631 vs 1,432,677 B gz) against main c9886fb. Bench rows
+  `tex_*` (bench-blender `TexBake`: the same recipe as a Cycles node tree,
+  baked; `tex_quality.py` compares the images).
 - UV seams, pins and relax (parity track `parity-uv`, slice 1):
   `mark_seam` (mark or clear seams by edge ids, an edge selector, the
   selection's border, or from a UV layer's islands), `uv_pin` (pin or unpin

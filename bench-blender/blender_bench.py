@@ -2881,6 +2881,12 @@ OPS = {
     "bake_lightmap": {"default": BakeLightmap},
 }
 
+# Procedural texture rows (bench-blender/tex_bake.py).
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import tex_bake  # noqa: E402
+
+OPS["texture"] = {"default": tex_bake.TexBake}
+
 
 # --------------------------------------------------------------------------
 # Driver

@@ -122,6 +122,7 @@ main{overflow-wrap:break-word}
 <li class="l3"><a href="#create_text">create_text</a></li>
 <li class="l3"><a href="#load_font">load_font</a></li>
 <li class="l3"><a href="#load_image">load_image</a></li>
+<li class="l3"><a href="#generate_texture">generate_texture</a></li>
 <li class="l3"><a href="#bake_ao">bake_ao</a></li>
 <li class="l3"><a href="#bake_normal">bake_normal</a></li>
 <li class="l3"><a href="#bake_curvature-bake_thickness">bake_curvature / bake_thickness</a></li>
@@ -248,6 +249,7 @@ transform, a mirroring negative scale.</li>
 <tr><td><code>image</code></td><td><code>load_image</code> and the <code>bake_*</code> ops: <code>{name, mime, width, height, bytes, uri?, loaded}</code></td></tr>
 <tr><td><code>bake</code></td><td><code>bake_*</code>: <code>{map, width, height, samples, baked_texels, margin_texels, coverage, occluder_triangles}</code> plus <code>mean</code> (AO, thickness), <code>misses</code>, <code>height_image</code>, <code>height_range</code> (normal) or <code>scale</code> (curvature)</td></tr>
 <tr><td><code>lightmap</code></td><td><code>bake_lightmap</code>: <code>{images, objects, size, samples, bounces, scene_triangles, max_value}</code></td></tr>
+<tr><td><code>texture</code></td><td><code>generate_texture</code>: <code>{width, height, seed, tileable, projection, uv_coverage?, images: [{name, map, bytes}], ms}</code></td></tr>
 <tr><td><code>painted_corners</code></td><td><code>paint_vertex_colors</code>: face corners painted</td></tr>
 <tr><td><code>modifiers</code></td><td>modifier commands: the stack, per-stage reports, evaluated counts</td></tr>
 <tr><td><code>query</code>, <code>glb_base64</code>, <code>glb_bytes</code></td><td>output of <code>query</code> / <code>export_glb</code></td></tr>
@@ -1742,6 +1744,95 @@ JPEG, WebP or KTX2, or over the size limits; (field <code>path</code>) when <cod
 reaches the library instead of the CLI; (field <code>uri</code>) for an empty or
 <code>data:</code> URI or one without an image extension; (field <code>name</code>) for a 257th
 image.</p>
+<h3 id="generate_texture">generate_texture</h3>
+<p>Procedural PBR textures, made in the session: seeded and deterministic
+(same recipe and seed, same texels on every machine and thread count),
+seamless by default, multithreaded. Give a <code>preset</code> (<code>wood</code>, <code>stone</code>,
+<code>brick</code>, <code>metal</code>, <code>fabric</code>, <code>grass</code>, <code>dirt</code>, <code>rust</code>, <code>tiles</code>, <code>marble</code>)
+or a <code>recipe</code> (below), optionally <code>size</code> (1..=4096 texels, presets 1024),
+<code>seed</code> and <code>tileable</code>. The maps are stored as PNG images like
+<code>load_image</code> images (no undo step; at most 256 images, 512 MB in all):
+<code>&lt;name&gt;_base_color</code> (sRGB), <code>&lt;name&gt;_normal</code> (when the recipe has a
+<code>normal</code> map; glTF convention) and <code>&lt;name&gt;_orm</code> (R ambient occlusion, G
+roughness, B metallic: one image for glTF's occlusion and
+metallic-roughness maps). <code>name</code> defaults to the preset name (else
+<code>texture</code>); generating the same name again replaces those images. The
+material step's arguments (<code>object</code>, <code>target</code>, <code>faces</code>, <code>material</code>) are
+checked before anything is made; if the material step still fails, the
+images are put back as they were. The result's <code>tileable</code> is true only
+when the maps really tile: a <code>tileable</code> recipe that uses wave <code>rings</code> or a
+<code>gradient</code> (which do not repeat) reports false with a warning.</p>
+<p>With <code>object</code>, it also creates or updates the material <code>material</code>
+(default: <code>name</code>) with those maps and factors 1, and assigns it like
+<code>set_material</code> (<code>target</code>, <code>faces</code>; <code>uv_scale</code> <code>[4,4]</code> repeats the tile 4
+times across the UVs). The object needs UVs (<code>uv0</code>: primitives have them,
+else run <code>uv_unwrap</code>); without them the result warns.</p>
+<p><code>projection</code> <code>triplanar</code> (needs <code>object</code> with <code>uv0</code>) bakes the maps onto
+the object's own UV layout instead of making a tile: each texel takes the
+surface point under it, the pattern is evaluated on the three axis planes
+through that point (<code>scale</code> world units per tile, default 1) and blended
+by the surface normal (<code>sharpness</code>, default 4), so it runs across UV seams
+without a break and does not stretch with the UVs; texels outside the
+islands are filled 8 texels out. The normal, AO and wear maps come from
+the baked height in UV space (relative to the UV axes). The result adds
+<code>projection</code> and <code>uv_coverage</code> (share of texels inside the islands).</p>
+<pre><code>{"op":"generate_texture","name":"rock_skin","preset":"stone","size":256,"object":"box","projection":"triplanar","scale":0.5}</code></pre>
+<pre><code>{"op":"generate_texture","preset":"wood","size":256,"seed":3,"object":"box","uv_scale":[2,2]}</code></pre>
+<pre><code>{"op":"generate_texture","name":"tiles","preset":"tiles","size":128}</code></pre>
+<p>A <strong>recipe</strong> is a list of named scalar <code>fields</code> (each a stack of
+<code>layers</code>, bottom first; a field may use earlier fields), then outputs that
+read the fields:</p>
+<pre><code>{"op":"generate_texture","name":"rock","recipe":{"size":256,"seed":7,"fields":[{"name":"cells","layers":[{"pattern":{"type":"voronoi","scale":6,"feature":"edge"},"levels":[0,0.12]}]},{"name":"grit","layers":[{"pattern":{"type":"noise","scale":24,"detail":6}}]},{"name":"h","layers":[{"pattern":{"type":"field","name":"cells"},"power":0.5},{"pattern":{"type":"field","name":"grit"},"blend":"overlay","opacity":0.3}]}],"base_color":[{"field":"grit","ramp":[{"pos":0,"color":"#5d5850"},{"pos":1,"color":"#b0a99c"}]}],"roughness":{"field":"grit","ramp":[[0,0.95],[1,0.75]]},"height":{"field":"h","depth":0.015},"normal":{},"ao":{"radius":0.02}}}</code></pre>
+<p>Patterns (<code>{"type": ..., ...}</code>; every value about 0..1; <code>scale</code> is cells
+across the tile, a number or <code>[x, y]</code>, rounded to whole cells when
+tileable; <code>seed</code> adds to the recipe seed):</p>
+<ul>
+<li><code>noise</code>: <code>scale</code> (4), <code>basis</code> <code>perlin</code> | <code>simplex</code>, <code>fractal</code> <code>fbm</code> |
+<code>multifractal</code> | <code>hybrid</code> | <code>ridged</code> | <code>hetero</code>, <code>detail</code> (octaves
+1..=16, fractional, 4), <code>roughness</code> (0.5), <code>lacunarity</code> (2), <code>offset</code>
+(1), <code>gain</code> (2), <code>distortion</code> (domain warp, 0).</li>
+<li><code>voronoi</code>: <code>scale</code> (5), <code>randomness</code> (1), <code>metric</code> <code>euclidean</code> |
+<code>manhattan</code> | <code>chebyshev</code> | <code>minkowski</code> (<code>exponent</code> 0.5), <code>feature</code>
+<code>f1</code> | <code>f2</code> | <code>f2_f1</code> | <code>edge</code> (distance to the cell border) | <code>cell</code> (a
+random value per cell).</li>
+<li><code>wave</code>: <code>kind</code> <code>bands</code> | <code>rings</code>, <code>direction</code> <code>x</code> | <code>y</code> | <code>diagonal</code>,
+<code>profile</code> <code>sine</code> | <code>saw</code> | <code>triangle</code>, <code>scale</code> (waves across, 5),
+<code>phase</code>, <code>distortion</code> (in waves), <code>detail</code>, <code>detail_scale</code>,
+<code>detail_roughness</code>.</li>
+<li><code>gradient</code>: <code>kind</code> <code>linear</code> | <code>quadratic</code> | <code>easing</code> | <code>diagonal</code> |
+<code>spherical</code> | <code>quadratic_sphere</code> | <code>radial</code>, <code>direction</code>.</li>
+<li><code>brick</code>: <code>columns</code> (4), <code>rows</code> (8), <code>mortar</code> (fraction of the row
+height, 0.06), <code>mortar_smooth</code>, <code>offset</code> (0.5), <code>offset_frequency</code> (2),
+<code>output</code> <code>mask</code> (1 on bricks) | <code>mortar</code> | <code>value</code> (random per brick).</li>
+<li><code>checker</code>: <code>scale</code> (8); 1 on even squares.</li>
+<li><code>field</code> (<code>name</code>: an earlier field), <code>constant</code> (<code>value</code>).</li>
+</ul>
+<p>Each layer may remap its pattern (<code>levels</code> <code>[lo, hi]</code> to 0..1 clamped,
+then <code>power</code>, then scalar <code>ramp</code> <code>[[pos, value], ...]</code>, then <code>invert</code>)
+and blends onto the layers below with <code>blend</code> <code>mix</code> (default) | <code>add</code> |
+<code>subtract</code> | <code>multiply</code> | <code>screen</code> | <code>overlay</code> | <code>soft_light</code> |
+<code>difference</code> | <code>darken</code> | <code>lighten</code>, <code>opacity</code> (1) and <code>mask</code> (an earlier
+field scaling the opacity per texel).</p>
+<p>Outputs: <code>base_color</code> is a stack of <code>{field, ramp: [{pos, color}]}</code> or
+<code>{color}</code> layers (colours <code>"#rrggbb"</code> or sRGB <code>[r,g,b]</code>; ramps blend in
+linear light) with <code>blend</code>, <code>opacity</code>, <code>mask</code>; <code>roughness</code> and <code>metallic</code>
+are <code>{value}</code> or <code>{field, ramp?}</code> (defaults 0.5 and 0); <code>height</code>
+<code>{field, depth}</code> (depth: relief of height 0..1 as a fraction of the tile
+width, 0.02) drives <code>normal</code> <code>{strength?}</code>, <code>ao</code> <code>{radius?, strength?,
+directions?, steps?}</code> (horizon search on the height) and <code>wear</code>
+<code>{amount?, radius?, color?, roughness?, metallic?, mask?}</code> (edge wear on
+convex parts of the height).</p>
+<p>Result: <code>{"op":"generate_texture","texture":{"width":1024,"height":1024,"seed":3,"tileable":true,"projection":"tile","images":[{"name":"wood_base_color","map":"base_color","bytes":912345},{"name":"wood_normal","map":"normal","bytes":1204567},{"name":"wood_orm","map":"orm","bytes":402345}],"ms":180.5},"material":{...},"assigned_faces":6,...}</code></p>
+<p>Errors: <code>invalid_argument</code> (field <code>preset</code>) for a missing or unknown
+preset; (field <code>recipe</code>) for a bad recipe (the reason names the bad key or
+value); (field <code>size</code>) for a side over 4096, more working memory than 2 GB
+(512 MB on wasm32: 2048 fits every preset, 4096 does not), more work than
+8 x 2^30 units (8 per texel and layer, 1 per AO tap, i.e. <code>directions</code> x
+<code>steps</code> per texel, per wear-blur tap and per triplanar raster test and
+margin read; both estimated before anything is allocated), or images over
+the session's limits; <code>face_not_found</code> for a bad face id in <code>faces</code>; (field <code>object</code>) for
+<code>material</code>, <code>uv_scale</code>, <code>target</code> or <code>faces</code> without <code>object</code>, <code>projection</code> <code>triplanar</code> without <code>object</code> or on an object without <code>uv0</code>; (field <code>scale</code>) for <code>scale</code>/<code>sharpness</code> without triplanar; (field <code>uv_scale</code>) with triplanar. Builds
+without the <code>texgen</code> cargo feature answer <code>unsupported_op</code>.</p>
 <h3 id="bake_ao">bake_ao</h3>
 <p>Bakes ambient occlusion of <code>object</code> into a session image (PNG, grey: 1 =
 open, 0 = occluded) over its UV set <code>uv</code> (default 0, so run <code>uv_unwrap</code>

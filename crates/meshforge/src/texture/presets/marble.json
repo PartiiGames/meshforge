@@ -1,0 +1,14 @@
+{
+  "size": 1024, "seed": 1, "tileable": true,
+  "fields": [
+    {"name": "veins", "layers": [{"pattern": {"type": "wave", "direction": "diagonal", "profile": "sine", "scale": 2, "distortion": 1.2, "detail": 5, "detail_scale": 1.5, "detail_roughness": 0.55}, "power": 10}]},
+    {"name": "cloud", "layers": [{"pattern": {"type": "noise", "scale": 5, "detail": 6, "roughness": 0.55}}]}
+  ],
+  "base_color": [
+    {"field": "cloud", "ramp": [{"pos": 0.3, "color": "#d8d6d0"}, {"pos": 0.7, "color": "#f4f2ee"}]},
+    {"field": "veins", "ramp": [{"pos": 0.0, "color": "#ffffff"}, {"pos": 1.0, "color": "#6c6a68"}], "blend": "multiply"}
+  ],
+  "roughness": {"value": 0.18},
+  "height": {"field": "veins", "depth": 0.001},
+  "normal": {}
+}

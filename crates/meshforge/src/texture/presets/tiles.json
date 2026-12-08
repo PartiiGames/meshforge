@@ -1,0 +1,16 @@
+{
+  "size": 1024, "seed": 1, "tileable": true,
+  "fields": [
+    {"name": "mask", "layers": [{"pattern": {"type": "brick", "columns": 6, "rows": 6, "offset": 0.0, "mortar": 0.08, "mortar_smooth": 0.7}}]},
+    {"name": "val", "layers": [{"pattern": {"type": "brick", "columns": 6, "rows": 6, "offset": 0.0, "mortar": 0.0, "output": "value"}}]},
+    {"name": "glaze", "layers": [{"pattern": {"type": "noise", "scale": 8, "detail": 3, "basis": "simplex"}}]},
+    {"name": "grout", "layers": [{"pattern": {"type": "field", "name": "mask"}, "invert": true}]}
+  ],
+  "base_color": [
+    {"field": "val", "ramp": [{"pos": 0.0, "color": "#d9d4c7"}, {"pos": 1.0, "color": "#f2eee4"}]},
+    {"color": "#7d776d", "mask": "grout"}
+  ],
+  "roughness": {"field": "mask", "ramp": [[0, 0.9], [1, 0.15]]},
+  "height": {"field": "mask", "depth": 0.006},
+  "normal": {}, "ao": {"radius": 0.01}
+}

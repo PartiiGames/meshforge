@@ -1,0 +1,26 @@
+{
+  "size": 1024, "seed": 1, "tileable": true,
+  "fields": [
+    {"name": "edge", "layers": [{"pattern": {"type": "voronoi", "scale": 6, "feature": "edge", "randomness": 0.9}, "levels": [0.0, 0.12]}]},
+    {"name": "crack", "layers": [{"pattern": {"type": "voronoi", "scale": 6, "feature": "edge", "randomness": 0.9}, "levels": [0.0, 0.035], "invert": true}]},
+    {"name": "cell", "layers": [{"pattern": {"type": "voronoi", "scale": 6, "feature": "cell", "randomness": 0.9}}]},
+    {"name": "grit", "layers": [{"pattern": {"type": "noise", "scale": 24, "detail": 6, "roughness": 0.6}}]},
+    {"name": "bumps", "layers": [{"pattern": {"type": "noise", "scale": 6, "detail": 5, "fractal": "ridged", "roughness": 0.5}}]},
+    {"name": "h", "layers": [
+      {"pattern": {"type": "field", "name": "edge"}, "power": 0.5},
+      {"pattern": {"type": "field", "name": "bumps"}, "blend": "multiply", "opacity": 0.25},
+      {"pattern": {"type": "field", "name": "grit"}, "blend": "overlay", "opacity": 0.3}
+    ]},
+    {"name": "tone", "layers": [
+      {"pattern": {"type": "field", "name": "cell"}},
+      {"pattern": {"type": "field", "name": "grit"}, "blend": "overlay", "opacity": 0.8}
+    ]}
+  ],
+  "base_color": [
+    {"field": "tone", "ramp": [{"pos": 0.0, "color": "#5d5850"}, {"pos": 0.5, "color": "#8a857b"}, {"pos": 1.0, "color": "#b0a99c"}]},
+    {"color": "#46423b", "mask": "crack", "opacity": 0.85}
+  ],
+  "roughness": {"field": "grit", "ramp": [[0, 0.95], [1, 0.75]]},
+  "height": {"field": "h", "depth": 0.015},
+  "normal": {}, "ao": {"radius": 0.02}
+}

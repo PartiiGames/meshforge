@@ -1,0 +1,27 @@
+{
+  "size": 1024, "seed": 1, "tileable": true,
+  "fields": [
+    {"name": "planks", "layers": [{"pattern": {"type": "brick", "columns": 2, "rows": 6, "mortar": 0.035, "mortar_smooth": 0.6, "offset": 0.5}}]},
+    {"name": "plank_tone", "layers": [{"pattern": {"type": "brick", "columns": 2, "rows": 6, "mortar": 0.0, "offset": 0.5, "output": "value"}}]},
+    {"name": "grain", "layers": [
+      {"pattern": {"type": "wave", "direction": "y", "profile": "saw", "scale": 30, "distortion": 0.9, "detail": 3, "detail_scale": 0.1}},
+      {"pattern": {"type": "noise", "scale": [3, 40], "detail": 4, "roughness": 0.6}, "blend": "overlay", "opacity": 0.7}
+    ]},
+    {"name": "tone", "layers": [
+      {"pattern": {"type": "field", "name": "grain"}, "levels": [0.1, 1.0]},
+      {"pattern": {"type": "field", "name": "plank_tone"}, "blend": "soft_light", "opacity": 0.8}
+    ]},
+    {"name": "gap", "layers": [{"pattern": {"type": "field", "name": "planks"}, "invert": true}]},
+    {"name": "h", "layers": [
+      {"pattern": {"type": "field", "name": "planks"}},
+      {"pattern": {"type": "field", "name": "grain"}, "blend": "subtract", "opacity": 0.08}
+    ]}
+  ],
+  "base_color": [{"field": "tone", "ramp": [
+    {"pos": 0.0, "color": "#4a2c16"}, {"pos": 0.55, "color": "#8a5a32"}, {"pos": 1.0, "color": "#b98552"}]},
+    {"color": "#2a180b", "mask": "gap", "opacity": 0.9}],
+  "roughness": {"field": "grain", "ramp": [[0, 0.72], [1, 0.52]]},
+  "metallic": {"value": 0},
+  "height": {"field": "h", "depth": 0.006},
+  "normal": {}, "ao": {"radius": 0.01}
+}

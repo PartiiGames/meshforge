@@ -1,0 +1,26 @@
+{
+  "size": 1024, "seed": 1, "tileable": true,
+  "fields": [
+    {"name": "mask", "layers": [{"pattern": {"type": "brick", "columns": 4, "rows": 12, "mortar": 0.12, "mortar_smooth": 0.5}}]},
+    {"name": "val", "layers": [{"pattern": {"type": "brick", "columns": 4, "rows": 12, "mortar": 0.0, "output": "value"}}]},
+    {"name": "grit", "layers": [{"pattern": {"type": "noise", "scale": 32, "detail": 5, "roughness": 0.6}}]},
+    {"name": "chips", "layers": [{"pattern": {"type": "noise", "scale": 10, "detail": 4}, "levels": [0.3, 0.45]}]},
+    {"name": "h", "layers": [
+      {"pattern": {"type": "field", "name": "mask"}},
+      {"pattern": {"type": "field", "name": "chips"}, "blend": "multiply", "opacity": 0.35},
+      {"pattern": {"type": "field", "name": "grit"}, "blend": "overlay", "opacity": 0.25}
+    ]},
+    {"name": "tone", "layers": [
+      {"pattern": {"type": "field", "name": "val"}},
+      {"pattern": {"type": "field", "name": "grit"}, "blend": "overlay", "opacity": 0.6}
+    ]},
+    {"name": "mortar", "layers": [{"pattern": {"type": "field", "name": "mask"}, "invert": true}]}
+  ],
+  "base_color": [
+    {"field": "tone", "ramp": [{"pos": 0.0, "color": "#6e2a1c"}, {"pos": 0.5, "color": "#9a4630"}, {"pos": 1.0, "color": "#b5654a"}]},
+    {"field": "grit", "ramp": [{"pos": 0.0, "color": "#8e8a82"}, {"pos": 1.0, "color": "#bdb8ad"}], "mask": "mortar"}
+  ],
+  "roughness": {"field": "grit", "ramp": [[0, 0.95], [1, 0.8]]},
+  "height": {"field": "h", "depth": 0.012},
+  "normal": {}, "ao": {"radius": 0.015}
+}

@@ -666,6 +666,40 @@ both keep everything; `within tolerance` when ours keeps everything and
 is no worse than Blender on every count (e.g. Blender re-encodes images);
 `differs` when ours keeps less.
 
+## Procedural textures (`tex_*` rows, op `texture`)
+
+Input: a recipe (crates/meshforge/src/texture, JSON), inline in
+`op_params.recipe` or a built-in `op_params.preset`, with `size`.
+meshforge times `texture::generate` (every map the recipe asks for, into
+float buffers; PNG encoding not timed). Blender (`tex_bake.py`, `TexBake`)
+builds the same recipe as a Cycles node tree on a unit plane (Mapping node
+so both sides use the same tile coordinates; Noise, Voronoi, Wave,
+Gradient, Brick, Checker textures; Map Range, Math, Color Ramp and Mix
+nodes for levels, power, ramps and blend modes) and times
+`bpy.ops.object.bake` per map in `op_params.blender_maps`: EMIT for base
+colour and roughness, NORMAL (tangent) through a Bump node for the normal
+map; Cycles CPU, 1 sample, no denoise, margin 0. Both sides record the first
+(cold) call as `extra.cold_ms`; the median is warm. meshforge's preset rows
+also compute AO and wear, which have no flat-plane node equivalent, so our
+side does more work than Blender's there.
+
+Quality (`tex_quality.py`, numpy; bench_lib.sh runs it with Blender's
+Python after bench-quality): rows with `compare: exact` (checker, linear
+gradient, sine bands: the definitions match after a scale fit, see
+`WAVE_*` in tex_bake.py) must reach PSNR >= 30 dB; `compare: stats` rows
+(noise, Voronoi, brick, presets: different hash functions, so only the
+statistics can agree) report mean, std, histogram EMD, the radial power
+spectrum centroid (feature size) and, for normals, tilt statistics. Every
+map also reports the seam ratio (wrap-seam difference over the
+neighbouring differences: about 1 = seamless; Blender's procedural
+textures are not periodic, ours are with `tileable`).
+
+Reading the times: on the 1k single-pattern rows (checker, gradient,
+wave, brick) Blender's ~90 ms is mostly the bake's own overhead (scene
+sync, BVH, image setup), not pattern evaluation, so their 20-30x ratios
+measure call overhead, not how fast the patterns are. The noise, Voronoi
+and preset rows (4-7x) are the ones that compare pattern work.
+
 ## Hair score (`bench-hair-look/`): measured against Blender on the same grooms
 
 The primary hair benchmark is numeric. A blind council of judges (`bench-hair-look/sheets.py`, `judge_brief.md`) is an optional second opinion only. Every hair track (strands and grooming, cards, look) is measured by the same two parts. Both use the same input on both sides and Blender 5.0.1 as a black box (public Python API, bundled node groups through their sockets, Cycles renders).

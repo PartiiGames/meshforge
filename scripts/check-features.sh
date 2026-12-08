@@ -33,13 +33,15 @@ COMBOS=(
   "bake|bake"
   "command-bake|command,bake"
   "png|png"
+  "texgen|texgen"
+  "texgen-rayon|texgen,rayon"
   "hair-gltf|gltf,hair"
   "weights-set|gltf,weights"
   "command-lite|command,weights"
   "weights-lod|gltf,weights,decimate"
-  "default|gltf,command,weights,uv,boolean,bevel,modifiers,decimate,ttf,bake,png"
-  "default+rayon|gltf,command,weights,uv,boolean,bevel,modifiers,decimate,ttf,bake,png,rayon"
-  "all|gltf,command,weights,uv,boolean,bevel,modifiers,decimate,ttf,bake,png,face,hair,rayon"
+  "default|gltf,command,weights,uv,boolean,bevel,modifiers,decimate,ttf,bake,png,texgen"
+  "default+rayon|gltf,command,weights,uv,boolean,bevel,modifiers,decimate,ttf,bake,png,texgen,rayon"
+  "all|gltf,command,weights,uv,boolean,bevel,modifiers,decimate,ttf,bake,png,texgen,face,hair,rayon"
 )
 
 PASSED=()

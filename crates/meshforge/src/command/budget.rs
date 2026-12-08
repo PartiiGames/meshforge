@@ -678,6 +678,8 @@ impl Session {
             Command::LoadFont { .. } => None,
             // Images and vertex colours never add faces.
             Command::LoadImage { .. } | Command::PaintVertexColors { .. } => None,
+            // Images only (a material at most): no faces.
+            Command::GenerateTexture { .. } => None,
             // A bake writes images, never faces; its work is bounded by
             // MAX_BAKE_RAYS (bake_cmd.rs).
             Command::BakeAo { .. }
