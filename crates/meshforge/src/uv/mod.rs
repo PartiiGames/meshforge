@@ -795,7 +795,13 @@ fn flatten_charts(
             0
         },
         // Standard quality: ARAP only where the conformal map stretches.
-        arap_above: (opts.quality == UvQuality::Standard).then_some(ARAP_ABOVE),
+        arap_above: if opts.quality == UvQuality::Standard {
+            Some(ARAP_ABOVE)
+        } else {
+            std::env::var("ZZ_ARAP_ABOVE")
+                .ok()
+                .and_then(|v| v.parse().ok())
+        },
         // Seam charts (an artist's seams, often long and spiky): ARAP leaves
         // the tips strongly compressed; SLIM spreads it out (the
         // `uv_seams_min_stretch` row's worst triangle).
@@ -1166,7 +1172,9 @@ fn finish(
         // 40.1%).
         // Few charts keep the thorough search.
         pack::PackEffort::FastRaster
-    } else if opts.quality == UvQuality::Standard {
+    } else if opts.quality == UvQuality::Standard
+        || std::env::var("ZZ_HIGHPACK").is_ok_and(|v| v == "thorough")
+    {
         pack::PackEffort::Thorough
     } else {
         // High: the packing search as before the quality presets.
