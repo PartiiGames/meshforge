@@ -755,8 +755,10 @@ impl Session {
         }
         // Every check that needs no mesh runs before any mesh is built.
         check_png_size("size", size, size, 3, depth)?;
-        // Per sample: bounces + 1 path vertices, each with one shadow ray
-        // per light plus the ray that continues the path.
+        // Per sample: bounces + 1 path vertices, each counted with one
+        // shadow ray per light plus the ray that continues the path (an
+        // upper bound kept as the limit: bounce vertices trace one shadow
+        // ray, to one sampled light).
         let rays = (size as u64 * size as u64)
             .saturating_mul(samples as u64)
             .saturating_mul(bounces as u64 + 1)

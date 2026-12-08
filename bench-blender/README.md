@@ -1416,4 +1416,20 @@ Scene lightmap quality metric: channel 0 on interior texels (the `bench-quality`
 
 Known rule difference, not changed: at UV chart borders ours bakes a texel that a triangle covers only partly (its samples fall in the covered part), while Blender bakes texel centres only and fills such texels from the margin. On the classroom's fragmented atlas these border texels (30 % of the baked ones) read 10-15 % brighter on our side; the interior-texel mask leaves them out of PSNR and SSIM, and `metrics.full_range.border_mean_error` (channel 0, unclamped, on baked texels outside the interior mask) reports their mean error so the excess stays visible.
 
+Light sampling at bounce vertices (9a6b74b): each bounce vertex traces one shadow ray, to one light picked with probability proportional to its unshadowed irradiance there and divided by that probability (unbiased; the bake point still traces every light). Matched-quality sweep, one boat xlarge VM, 4 threads, single-VM numbers (not a board claim), median of 3 runs, PSNR against Blender's 16384-path reference (classroom: the clamped metric above; room: the room rows' metric). Before = every light at every vertex (1eb7fa5), same VM, same run:
+
+| case | paths | ours before ms / PSNR | ours now ms / PSNR | Blender ms / PSNR |
+|---|---|---|---|---|
+| classroom 1k | 4 | 3115 / 15.33 | 1640 / 14.91 | 1732 / 14.73 |
+| classroom 1k | 8 | 5735 / 16.32 | 2871 / 16.01 | 3356 / 14.75 |
+| classroom 1k | 16 | 10972 / 17.49 | 5424 / 17.26 | 5736 / 15.48 |
+| classroom 1k | 32 | 21211 / 18.47 | 11090 / 18.32 | 10432 / 16.77 |
+| classroom 1k | 64 | 45847 / 18.81 | 20945 / 18.72 | 21301 / 18.06 |
+| classroom 1k | 128 | 86694 / 18.92 | 37918 / 18.88 | 41968 / 18.85 |
+| room 1k | 32 | 7403 / 9.76 | 7399 / 9.55 | 15873 / 8.49 |
+| room 1k | 128 | 27042 / 16.84 | 27960 / 16.57 | 63676 / 15.29 |
+| room 1k | 256 | 56645 / 20.11 | 57447 / 19.83 | 127052 / 18.53 |
+
+On the classroom (8 lights) a path costs about half as much and loses 0.04-0.4 dB at equal paths. On the room (2 lights) the time does not change and PSNR drops 0.2-0.3 dB at equal paths. Both sides flatten near 19 dB on the classroom. That floor is not a handful of fireflies: at 128 paths the worst 0.1 % of interior texels carry 6.4 % of the clamped squared error on both sides (leaving them out would raise PSNR by 0.3 dB), and the worst 1 % carry 46 % (ours) / 42 % (Blender). Those texels read about 1.3-1.6 where the reference reads about 0.1, on both sides. A likely cause, not yet shown: bounce vertices that land next to a point light inside its lamp housing, where the 1 / r² falloff has no bound. Nothing is clamped.
+
 Which rows count: `compare.py` puts a row in the geometric mean and the 2x tally only when its quality verdict is "match" or "within tolerance" (and the output counts match and no board kind brackets it). "differs" / "worse than Blender" rows are bracketed as "quality differs"; unjudged and reported verdicts as "not judged: <verdict>"; an unknown board kind as such. The memory geometric mean uses the same rule: only rows whose speed counts. Tests: `python3 -m unittest discover -s bench-blender -p 'test_*.py'`.
