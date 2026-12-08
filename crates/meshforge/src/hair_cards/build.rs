@@ -413,7 +413,6 @@ fn gather_strands(
     let nsum = members.iter().fold([0.0f32; 3], |a, p| add(a, p.normal));
     let stat = if lod == 0 { STAT_MEMBERS } else { STAT_MEMBERS_COARSE };
     let cap = members.len().min(stat);
-    g.reset(ns, cap, lcard, nsum, members.len() as u32, 0.05);
     let member = |i: usize| {
         if members.len() <= stat {
             &members[i]
@@ -421,6 +420,23 @@ fn gather_strands(
             &members[i * members.len() / stat]
         }
     };
+    // Only the stat members are sampled. When none of them reaches the
+    // card's length, the member that sets it (the shortest at or past the
+    // length percentile) is sampled too, so the card keeps its length;
+    // the length is still capped at the longest sampled line, so no sample
+    // is ever empty (an empty one centred at the origin before).
+    let lstat = (0..cap).map(|i| member(i).length).fold(0.0f32, f32::max);
+    let extra = if lstat < lcard {
+        members
+            .iter()
+            .filter(|p| p.length >= lcard)
+            .min_by(|a, b| a.length.total_cmp(&b.length))
+    } else {
+        None
+    };
+    let lines = cap + usize::from(extra.is_some());
+    let lcard = lcard.min(extra.map_or(lstat, |p| p.length.max(lstat)));
+    g.reset(ns, lines, lcard, nsum, members.len() as u32, 0.05);
     // Members are scattered through the input: load a word of each first
     // (independent loads, so the cache misses overlap instead of each
     // stalling its own walk).
@@ -430,8 +446,7 @@ fn gather_strands(
         touch += pts[0][0] + pts[pts.len() / 2][0] + pts[pts.len() - 1][0];
     }
     std::hint::black_box(touch);
-    for i in 0..cap {
-        let p = member(i);
+    for p in (0..cap).map(member).chain(extra) {
         g.add_line(p.points(s), p.length, p.radius, 1.0);
     }
 }
@@ -454,18 +469,23 @@ fn build_strip(g: &Gathered, o: &CardOptions, lod: usize) -> Strip {
             [0.0, 1.0, 0.0]
         }
     };
-    let cl: Vec<Point3> = at
-        .iter()
-        .map(|v| {
-            let mut c = [0.0f32; 3];
-            let mut wsum = 0.0f32;
-            for a in v.iter() {
-                c = add(c, scale(a.p, a.w));
-                wsum += a.w;
-            }
-            scale(c, 1.0 / if wsum > 0.0 { wsum } else { 1.0 })
-        })
-        .collect();
+    // Weighted centres; a sample with no points (never expected: the card
+    // is no longer than its longest stat member) keeps the previous one.
+    let mut cl: Vec<Point3> = Vec::with_capacity(ns);
+    for v in &at {
+        let mut c = [0.0f32; 3];
+        let mut wsum = 0.0f32;
+        for a in v.iter() {
+            c = add(c, scale(a.p, a.w));
+            wsum += a.w;
+        }
+        let c = if wsum > 0.0 {
+            scale(c, 1.0 / wsum)
+        } else {
+            cl.last().copied().unwrap_or(c)
+        };
+        cl.push(c);
+    }
     // Tangents.
     let tang: Vec<Vec3> = (0..ns)
         .map(|k| {

@@ -543,7 +543,7 @@
       "op_params": { "size": [1024, 512], "extrusion": 0.02, "max_ray_distance": 0.04, "tube_sides": 6,
                      "radius_root": 0.00004, "radius_tip": 0.00001, "silhouette_res": 512 },
       "max_repeat": 3,
-      "quality": { "metric": "the finest card level (input GLB from --write-inputs, both sides) textured with each side's coverage map: silhouette IoU/coverage vs the strands at alpha cutoffs 1/255 and 0.5; ours no worse than Blender's - 0.005 (README Hair)", "note": "reference row, no claim: Blender at 1x, one ray per texel centre (no anti-aliasing), so thin strands are mostly missed; Blender also bakes every card that shares an atlas cell into it in turn (each overwrites the last). Both bake rows are reference until a careful-user row lands" }
+      "quality": { "metric": "the finest card level (input GLB from --write-inputs, both sides) textured with each side's coverage map: silhouette IoU/coverage vs the strands at alpha cutoffs 1/255 and 0.5; ours no worse than Blender's - 0.005 (README Hair)", "note": "reference row, no speed claim: Blender at 1x, one ray per texel centre (no anti-aliasing), every card that shares an atlas cell baked into it in turn (each overwriting the last), not a careful-user setup" }
     },
     {
       "name": "hair_cards_bake_50k_ss4",
@@ -555,7 +555,19 @@
       "op_params": { "size": [1024, 512], "supersample": 4, "extrusion": 0.02, "max_ray_distance": 0.04, "tube_sides": 6,
                      "radius_root": 0.00004, "radius_tip": 0.00001, "silhouette_res": 512 },
       "max_repeat": 3,
-      "quality": { "metric": "as hair_cards_bake_50k, with Blender baking 4096 x 2048 (16 rays per output texel) box-averaged untimed to 1024 x 512: fractional coverage like ours (README Hair)", "note": "reference row, no claim: not a careful-user setup; every card that shares an atlas cell (about 125 per cell) is baked into it in turn, each overwriting the last (about 125x the rays needed, and it likely caps Blender's IoU). Both bake rows are reference until a careful-user row lands" }
+      "quality": { "metric": "as hair_cards_bake_50k, with Blender baking 4096 x 2048 (16 rays per output texel) box-averaged untimed to 1024 x 512: fractional coverage like ours (README Hair)", "note": "reference row, no speed claim: every card that shares an atlas cell (about 125 per cell) is baked into it in turn, each overwriting the last: not a careful-user setup. Blender's highest silhouette IoU of the bake rows (README Hair-card bake)" }
+    },
+    {
+      "name": "hair_cards_bake_50k_careful",
+      "status": "active",
+      "board": "coverage_caveat",
+      "phase": "parity",
+      "input": { "generator": "strands_ball", "params": { "strands": 50000, "points": 16, "clumps": 800 } },
+      "op": "hair_cards_bake",
+      "op_params": { "size": [1024, 512], "supersample": 4, "blender_cards_per_cell": 6, "blender_strands": "all", "extrusion": 0.02, "max_ray_distance": 0.04, "tube_sides": 6,
+                     "radius_root": 0.00004, "radius_tip": 0.00001, "silhouette_res": 512 },
+      "max_repeat": 3,
+      "quality": { "metric": "as hair_cards_bake_50k; Blender's active object is the cards our bake uses, up to 6 per atlas cell (most strands first; input GLB from --write-inputs), joined; every strand as a tube selected (culling to the strands a ray can reach keeps all 50,000 for these cards); baked at 4096 x 2048 and box-averaged untimed to 1024 x 512 (README Hair-card bake)", "note": "careful-user row, carries the speed claim, shown separately and out of the board means (coverage accuracy worse than Blender's). Quality: against this row's own Blender output, silhouette IoU only (no worse on this input; opaque cards score about the same, see the controls); coverage accuracy (opacity MAE) reported, not judged, beside opaque and flat-grey controls. Blender's members-only setup (only the cards' own strands as tubes) is faster and more accurate on coverage but a different output: README Hair-card bake" }
     },
     {
       "name": "hair_fur_ball",
@@ -701,7 +713,7 @@
       },
       "max_repeat": 3,
       "quality": {
-        "reference_case": "bake_lightmap_room_1k_ref",
+        "reference_case": "bake_lightmap_room_1k_ref16k",
         "tol_psnr_db": 0.0,
         "note": "channel 0 of the RGB lightmap (grey scene, white lights); PSNR with peak 1 on irradiance / pi"
       },
@@ -755,9 +767,9 @@
       "max_repeat": 3,
       "meshforge_params": { "samples": 16, "denoise": 3 },
       "quality": {
-        "reference_case": "bake_lightmap_room_1k_ref",
+        "reference_case": "bake_lightmap_room_1k_ref16k",
         "tol_psnr_db": 0.0,
-        "note": "channel 0 of the RGB lightmap (grey scene, white lights); PSNR with peak 1 on irradiance / pi. compare.py claims matched PSNR only when the run's two converged references agree by 30 dB or more; after the sampler fix they agree 28.5 dB (ours 29.7 dB seed-to-seed, Blender 27.9 dB), so the row stays no claim"
+        "note": "channel 0 of the RGB lightmap (grey scene, white lights); PSNR with peak 1 on irradiance / pi. compare.py claims matched PSNR only when the run's two converged references agree by 30 dB or more; the 16384-path references agree 33.98 dB (README Lightmaps)"
       },
       "expect": {
         "verts": 1570,

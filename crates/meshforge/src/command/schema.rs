@@ -368,7 +368,8 @@ const HAIR_BAKE_FIELDS: &[Field] = &[
     Field::opt("size", "int[2]", "Atlas size in pixels [width, height], each 16..=4096, at most 8 Mi pixels.").def("[1024, 512]"),
     Field::opt("color_variation", "number", "Per-strand brightness variation (0.15: +-15 %).").def("0.15").range(0.0, 1.0),
     Field::opt("seed", "int", "Seed of the per-strand variation and ids.").def("0"),
-    Field::opt("alpha_cutoff", "number", "Alpha below this is cut out (the material's alpha_cutoff).").def("0.3").range(0.0, 1.0),
+    Field::opt("alpha_cutoff", "number", "Alpha below this is cut out (the material's alpha_cutoff; union alpha only).").def("0.3").range(0.0, 1.0),
+    Field::opt("alpha", "string", "union: the cell's cards' strands together, material mask at alpha_cutoff (keeps the silhouette, overstates opacity); coverage: one card's mean coverage, material blend.").def("\"union\"").enums(&["union", "coverage"]),
 ];
 
 const HAIR_FUR_TEXTURE_FIELDS: &[Field] = &[
@@ -1222,7 +1223,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("height", "int", "Image height (overrides size).").range(1.0, 16384.0),
             Field::opt("samples", "int", "Rays per texel; width x height x samples at most 2^34.").def("64").range(1.0, 65536.0),
             Field::opt("distance", "number", "Occlusion distance in scene units: farther hits do not darken.").def("1"),
-            Field::opt("denoise", "int", "Edge-aware denoise passes (0 = off): smooths sampling noise but keeps creases, contact edges and UV islands apart; deterministic. 2-4 bring a low-sample bake closer to a converged one; the mean shifts slightly (about +0.3% at 8 samples).").def("0").range(0.0, 8.0),
+            Field::opt("denoise", "int", "Edge-aware denoise passes (0 = off): smooths sampling noise but keeps creases, contact edges and UV islands apart; deterministic. 2-4 bring a low-sample bake closer to a converged one. Restores the brightness the filter drops, per channel, locally (within its reach of 2^passes texels) and by at most 2x, so sparse bright fireflies on a near-black background still lose most of their energy (up to ~96%); on the bench the mean stays within 0.1%.").def("0").range(0.0, 8.0),
             Field::opt("seed", "int", "Sampling seed; the same seed gives the same image.").def("0"),
             Field::opt("margin", "int", "Edge padding in texels around UV islands (so mipmaps do not bleed).").def("16").range(0.0, 1024.0),
             Field::opt("uv", "int", "UV set to bake into (0 = uv0).").def("0").range(0.0, 7.0),
@@ -1305,7 +1306,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("size", "int", "Lightmap size per object, texels (square).").def("512").range(1.0, 16384.0),
             Field::opt("samples", "int", "Samples per texel: points over the texel, each with direct light and one indirect path.").def("64").range(1.0, 65536.0),
             Field::opt("bounces", "int", "Diffuse bounces; 0 = direct light only.").def("3").range(0.0, 16.0),
-            Field::opt("denoise", "int", "Edge-aware denoise passes (0 = off): smooths sampling noise but keeps creases and UV islands apart; deterministic. Loses some brightness where it rejects outliers (about -1.1% of the mean at 16 samples, more at fewer).").def("0").range(0.0, 8.0),
+            Field::opt("denoise", "int", "Edge-aware denoise passes (0 = off): smooths sampling noise but keeps creases and UV islands apart; deterministic. Restores the brightness the filter drops, per channel, locally (within its reach of 2^passes texels) and by at most 2x, so sparse bright fireflies on a near-black background still lose most of their energy (up to ~96%); on the bench room the mean stays within 0.1% at 4-32 samples.").def("0").range(0.0, 8.0),
             Field::opt("seed", "int", "Sampling seed; the same seed gives the same images.").def("0"),
             Field::opt("margin", "int", "Edge padding in texels around UV islands.").def("4").range(0.0, 1024.0),
             Field::opt("uv", "int", "Lightmap UV set (1 = uv1, what uv_lightmap writes).").def("1").range(0.0, 7.0),
@@ -1708,7 +1709,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "hair_cards",
-        summary: "Builds game hair cards from a hair object: the strands are clustered into card strips that follow each clump, at several levels of detail (one mesh object per level, <name>_lod0 finest; coarser levels are merges of finer cards). Each card has atlas UVs (uv0: one cell of atlas_grid per texture variant, root at the top of the cell, tip at the bottom), normals facing away from the surface and tangents along +u (the strand runs along the bitangent, for anisotropic hair shading). Render double-sided with an alpha texture. Returns hair_cards (objects, cards and triangles per level).",
+        summary: "Builds game hair cards from a hair object: the strands are clustered into card strips that follow each clump, at several levels of detail (one mesh object per level, <name>_lod0 finest; coarser levels are merges of finer cards). Each card has atlas UVs (uv0: one cell of atlas_grid per texture variant, root at the top of the cell, tip at the bottom), normals facing away from the surface and tangents along +u (the strand runs along the bitangent, for anisotropic hair shading). Render double-sided with an alpha texture. Suits hair that clumps; for short fur that does not clump, use hair_fur (shells and fins cover its silhouette better; they use a tiling texture, not the groom's strands). Returns hair_cards (objects, cards and triangles per level).",
         fields: &[
             Field::req("object", "string", "The hair object (from hair_generate or hair_interpolate)."),
             Field::opt("name", "string", "Base name of the new objects; level k is <name>_lod<k>. Default: <object>_cards (made unique)."),

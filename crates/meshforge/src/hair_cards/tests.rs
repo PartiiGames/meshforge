@@ -170,6 +170,43 @@ fn explicit_counts_and_estimated_normals() {
     assert_eq!(h.report.cards, vec![1000]);
 }
 
+/// A card with more members than it samples for its shape, whose longest
+/// members are the ones skipped: the card must stay on its strands (it
+/// used to run its last rows to the origin) and keep its length (the
+/// first fix capped it at the sampled strands', 0.05).
+#[test]
+fn card_stays_on_strands_when_long_members_are_skipped() {
+    // 40 straight strands up from y = 1; one card samples 32 of them (an
+    // even stride), skipping 4, 9, ..., 39. Those 8 are twice as long, so
+    // the 90 % length is longer than every sampled strand.
+    let n = 40;
+    let (mut offsets, mut positions, mut radius) = (vec![0u32], Vec::new(), Vec::new());
+    for i in 0..n {
+        let len = if i % 5 == 4 { 0.1 } else { 0.05 };
+        let (x, z) = ((i % 8) as f32 * 0.001, (i / 8) as f32 * 0.001);
+        for k in 0..5 {
+            positions.push([x, 1.0 + len * k as f32 / 4.0, z]);
+        }
+        radius.push([1e-4, 5e-5]);
+        offsets.push(positions.len() as u32);
+    }
+    let normals = vec![[0.0, 1.0, 0.0]; n];
+    let s = StrandsRef { offsets: &offsets, positions: &positions, radius: &radius, root_normals: &normals };
+    let o = CardOptions { cards: vec![1], ..Default::default() };
+    let h = cards_from_strands(s, &o).unwrap();
+    let lod = &h.lods[0];
+    assert_eq!(lod.cards.len(), 1);
+    assert!(lod.cards[0].length <= 0.101, "length {}", lod.cards[0].length);
+    for p in &lod.positions {
+        assert!(p[1] > 0.99 && p[1] < 1.11, "vertex off the strands: {p:?}");
+    }
+    // ... and keeps its intended length (the 90 % length, 0.1): the
+    // unsampled long strands still reach the card's tip.
+    let top = lod.positions.iter().map(|p| p[1]).fold(f32::MIN, f32::max);
+    assert!(top > 1.09, "card stops at y {top}");
+    assert!(lod.cards[0].length > 0.09, "length {}", lod.cards[0].length);
+}
+
 #[test]
 fn coverage_improves_with_cards() {
     let (c, n) = groom(3000);
@@ -334,6 +371,70 @@ fn random_inputs_stay_finite() {
     }
 }
 
+fn fnv_alpha(a: &[u8]) -> u64 {
+    a.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
+}
+
+/// The default (union) alpha map, pinned: unchanged by the coverage mode.
+#[test]
+fn bake_union_alpha_hash() {
+    let (c, n) = groom(3000);
+    let s = sref(&c, &n);
+    let o = CardOptions::default();
+    let h = cards_from_strands(s, &o).unwrap();
+    let t = bake::bake(s, &[], &h, o.atlas_grid, &bake::BakeOptions { size: [256, 128], ..Default::default() });
+    let got = fnv_alpha(&t.alpha);
+    if std::env::var("MESHFORGE_PRINT_HASHES").is_ok() {
+        eprintln!("union alpha 0x{got:016x}");
+    }
+    assert_eq!(got, UNION_ALPHA_HASH, "union alpha 0x{got:016x}");
+}
+const UNION_ALPHA_HASH: u64 = 0xd3ec_0cfd_fc02_6536;
+
+/// The coverage alpha map, pinned.
+#[test]
+fn bake_coverage_alpha_hash() {
+    let (c, n) = groom(3000);
+    let s = sref(&c, &n);
+    let o = CardOptions::default();
+    let h = cards_from_strands(s, &o).unwrap();
+    let bo = bake::BakeOptions { size: [256, 128], alpha: bake::CardAlpha::Coverage, ..Default::default() };
+    let got = fnv_alpha(&bake::bake(s, &[], &h, o.atlas_grid, &bo).alpha);
+    if std::env::var("MESHFORGE_PRINT_HASHES").is_ok() {
+        eprintln!("coverage alpha 0x{got:016x}");
+    }
+    assert_eq!(got, 0xdbf9_ea29_b169_eb3e, "coverage alpha 0x{got:016x}");
+}
+
+/// Coverage alpha on several grooms: never above union at any texel (one
+/// 8-bit step of rounding), lower on average, equal with one card per
+/// cell; the other maps are the same.
+#[test]
+fn coverage_alpha_properties() {
+    for (n, pts, clumps) in [(1500, 12, 40), (3000, 12, 60), (2000, 8, 200), (800, 20, 10)] {
+        let (c, nrm) = synth::clumped_ball(n, pts, clumps);
+        let s = sref(&c, &nrm);
+        let o = CardOptions::default();
+        let h = cards_from_strands(s, &o).unwrap();
+        let bake_with = |alpha, k| {
+            let bo = bake::BakeOptions { size: [256, 128], cards_per_cell: k, alpha, ..Default::default() };
+            bake::bake(s, &[], &h, o.atlas_grid, &bo)
+        };
+        let (u, m) = (bake_with(bake::CardAlpha::Union, 6), bake_with(bake::CardAlpha::Coverage, 6));
+        let over = u.alpha.iter().zip(&m.alpha).filter(|(a, b)| **b > a.saturating_add(1)).count();
+        assert_eq!(over, 0, "groom {n}: {over} texels above union");
+        let sum = |t: &bake::CardTextures| t.alpha.iter().map(|&a| a as u64).sum::<u64>();
+        assert!(sum(&m) < sum(&u), "groom {n}: coverage {} vs union {}", sum(&m), sum(&u));
+        assert_eq!(u.cell_cards, m.cell_cards);
+        assert_eq!((&u.depth, &u.root_tip, &u.id, &u.flow), (&m.depth, &m.root_tip, &m.id, &m.flow), "groom {n}");
+        let both = (0..u.alpha.len()).filter(|&i| u.alpha[i] > 0 && m.alpha[i] > 0);
+        assert!(both.clone().all(|i| u.color[i] == m.color[i]), "groom {n}: colour differs where both cover");
+        let (u1, m1) = (bake_with(bake::CardAlpha::Union, 1), bake_with(bake::CardAlpha::Coverage, 1));
+        let far = u1.alpha.iter().zip(&m1.alpha).filter(|(a, b)| a.abs_diff(**b) > 1).count();
+        assert_eq!(far, 0, "groom {n}: one card per cell differs at {far} texels");
+    }
+}
+
 #[test]
 fn bake_maps() {
     let (c, n) = groom(3000);
@@ -435,6 +536,23 @@ fn bake_maps() {
     let sil = silhouette::compare_textured(&s, &h.lods[0], &t, 1.0 / 255.0, 256);
     eprintln!("textured silhouette {sil:?}");
     assert!(sil.mean_coverage > 0.5, "{sil:?}");
+    // Coverage accuracy: the baked alpha tracks the strands' fractional
+    // coverage better than opaque cards, which overshoot (bias > 0).
+    let op = silhouette::compare_opacity(&s, &h.lods[0], Some(&t), 128);
+    let opaque = silhouette::compare_opacity(&s, &h.lods[0], None, 128);
+    eprintln!("opacity {op:?} opaque {opaque:?}");
+    assert_eq!(op.mae.len(), silhouette::VIEWS.len());
+    assert!(op.mae.iter().chain(&opaque.mae).all(|e| (0.0..=1.0).contains(e)));
+    assert!(opaque.mean_bias > 0.0, "{opaque:?}");
+    assert!(op.mean_bias <= opaque.mean_bias, "{op:?} vs {opaque:?}");
+    let none = bake::CardTextures {
+        width: t.width,
+        height: t.height,
+        alpha: vec![0; t.alpha.len()],
+        ..Default::default()
+    };
+    let empty = silhouette::compare_opacity(&s, &h.lods[0], Some(&none), 128);
+    assert!(empty.mean_bias < 0.0, "{empty:?}");
     // PNGs.
     for (img, ch) in [
         (t.base_color_rgba().concat(), crate::io::png_encode::PngColor::Rgba),

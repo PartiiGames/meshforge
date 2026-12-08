@@ -839,7 +839,8 @@ not change.
   every method (default true).
 * `use_pins` (since 0.5.0): keep pinned UVs (`uv_pin`) exactly where they are (default
   true). A chart with two or more pinned UVs is flattened around them
-  (conformal, then isometric refinement with the pins held); a chart with
+  (conformal, then isometric refinement with the pins held), whole: it is
+  not split where it folds, the pins decide its shape; a chart with
   one is fitted to its previous UVs (rotation and scale) and moved onto the
   pin. Pinned charts stay where they are; the other charts are packed into
   the unit square as usual (they can overlap pinned charts: pin, then
@@ -2176,9 +2177,15 @@ gives the same bytes on every machine and thread count. `denoise`
 result: it smooths sampling noise but keeps creases, contact edges and
 UV islands apart, so 2-4 passes bring a low `samples` bake much closer to
 a converged one (judged by PSNR against a converged reference, not
-identical); it is deterministic too. It is not exactly energy-preserving:
-on the bench terrain it raises the mean occlusion value by about 0.3% at
-8 samples. Like
+identical); it is deterministic too. After filtering it restores the
+brightness the filter dropped: each channel is rescaled by a
+geometry-only blur of the input over the result, so the correction is
+local (within the filter's reach, 2^passes texels), per channel (no hue
+shift) and at most 2x (also clamped to the input's range). On the bench
+terrain the mean stays within 0.1% at 4-32 samples. Limit: where the
+local mean needs more than 2x, such as sparse bright fireflies on a
+near-black background, the map still loses part of that energy (up to
+~96% of a firefly on black); use more `samples` there. Like
 `load_image`, a bake is not an undo step and does not change the object.
 
 ```json
@@ -2198,9 +2205,20 @@ Warns when no texel centre falls in a UV triangle (empty image). Errors:
 width x height x samples over 2^34; (`margin`) over 1024; (`bit_depth`)
 not 8 or 16; (`image`) empty, or over the session's image limits; (`size`)
 when the bake's working memory would pass 2 GB (512 MB in 32-bit wasm)
-or its PNG could pass the 64 MB image limit (both checked before
-baking: bake smaller, or at 8 bits). Builds without the `bake` cargo
-feature answer `unsupported_op`.
+or its pixels would pass 128 MB, twice the 64 MB image limit (both
+checked before baking), or when the encoded PNG passes 64 MB (checked
+after encoding; baked maps usually compress well, so an 8192² 8-bit AO
+map fits): bake smaller, or at 8 bits. The 2x allowance assumes the `png`
+cargo feature (deflate); builds without it write uncompressed PNGs, so
+their pre-check refuses pixels over 64 MB (1x). `denoise` raises the
+working memory per texel, and the largest square bake is
+sqrt(limit / bytes per texel): denoised AO (16 + 112 bytes) is about
+2048² in 32-bit wasm and 4096² on 64-bit targets (with the denoise's
+earlier 64 bytes, before its energy correction: 2590² and 5181²); a
+denoised lightmap (40 + 112 bytes) tops out at about 1879² per object in
+32-bit wasm (was 2272²), less when other objects are baked in the same
+call. Builds without the `bake` cargo feature answer
+`unsupported_op`.
 
 ### bake_normal
 
@@ -2217,7 +2235,9 @@ smooth edges. A texel whose rays miss keeps the object's own normal and is
 counted in `misses` (a warning when over 10%). `height_image` also stores a
 16-bit height map: 0.5 on the object's surface, `0.5 ± h / (2 ·
 height_range)` for source surfaces `h` outside / inside it (`height_range`
-default: the largest height found, reported). Use the normal map as
+default: the largest height found, reported); both maps are encoded and
+checked against the image limits before either is stored, so a refusal
+stores neither. Use the normal map as
 `set_material`'s `normal_texture`. Like `bake_ao`: `image` default
 `<object>_normal`, `size` / `width` / `height`, `margin`, `normals`,
 `bit_depth`, `apply_modifiers`; not an undo step.
@@ -2289,11 +2309,11 @@ texels per side per object, `margin` (default 4). PNGs clip above 1:
 `exposure` scales before writing, and the result's `max_value` reports
 the brightest texel. The same `seed` gives the same images on every machine.
 `denoise` (0..=8 passes, default 0 = off) runs the same edge-aware filter
-as `bake_ao`'s over each lightmap. It loses some energy where it rejects
-bright outliers (fireflies near lights): on the bench room the mean
-lightmap value drops by about 4.3%, 2.3%, 1.1% and 0.5% at 4, 8, 16 and 32
-samples, so use more samples (16 or more) where absolute brightness
-matters. `lights` takes at most 64 lights.
+as `bake_ao`'s over each lightmap, with the same correction (local, per
+channel, at most 2x; the same sparse-firefly limit): on the bench room
+the mean lightmap value stays within 0.1% at 4, 8, 16 and 32 samples
+(before the correction it dropped by 4.3%, 2.3%, 1.1% and 0.5%, where
+the filter rejected fireflies near lights). `lights` takes at most 64 lights.
 
 ```json
 [{"op":"uv_lightmap","object":"box"},{"op":"bake_lightmap","objects":["box"],"lights":[{"type":"sun","direction":[0.3,0.5,-1],"strength":3},{"type":"point","position":[0,0,3],"power":200}],"size":64,"samples":8,"bounces":2}]
@@ -2997,6 +3017,20 @@ shaders use for the highlight. Edits that recompute normals drop the
 tangents (and the transform modifier turns them with the mesh).
 Render the cards double-sided with an alpha texture.
 
+Cards suit hair that clumps (scalp hair, manes, tails): on the bench's
+clumped grooms the finest level covers 93-99 % of the strands' silhouette
+(IoU 0.92-0.96). Short fur that does not clump is what `hair_fur` (shells
+and fins) is for: on the hair-look fur groom (70,000 strands, 0.014-0.026
+long, on a creature) the default cards reach IoU 0.854 with 30,426
+triangles (0.510 at `lod2`) and shells + fins at the `hair_fur` defaults
+0.943 with 197,904 (16 layers over the 10,416-triangle body); at half the
+strands, 0.782 against 0.899 (silhouette only: shells use a tiling
+texture, not the groom's strands, so they come out the same at either
+density). More cards help at a proportional triangle
+cost: `cards` sets the count per call (5,834 cards on that groom, one per
+12 strands: IoU 0.934 with 85,980 triangles) and the default stays
+strands / 25 capped at 2000 (bench-blender/README.md "Hair-card alpha").
+
 `bake` (an object; `{}` uses the defaults) bakes that texture from the
 strands: each atlas cell from the strands of up to 6 of its cards, seen
 through each card's own frame. It adds three PNG images, `<name>_color`
@@ -3012,7 +3046,15 @@ map, `alpha_mode` `mask` at `alpha_cutoff` (default 0.3), double sided,
 roughness 0.6, the flow as its anisotropy map. Keys: `size` (atlas pixels,
 default `[1024, 512]`, each side 16..4096, at most 8 Mi pixels, and at
 least 16 pixels per `atlas_grid` cell),
-`color_variation` (default 0.15), `seed`, `alpha_cutoff`. `undo` removes
+`color_variation` (default 0.15), `seed`, `alpha_cutoff`, `alpha`.
+`alpha` says how a cell's alpha combines its cards: `union` (default) is
+the coverage of all their strands together, which keeps an alpha-tested
+card's silhouette but overstates its opacity (on the bench grooms mean
+coverage error 0.183, bias +0.18 too opaque); `coverage` is one card's
+mean coverage (error 0.104 on the same grooms), accurate for blending, and
+makes the material `alpha_mode` `blend` with no cutoff (`alpha_cutoff` is
+refused with it). Alpha-tested at 0.3 or 0.5, `coverage` cards lose part
+of their silhouette (bench-blender/README.md "Hair-card alpha"). `undo` removes
 the objects and the material; the images stay loaded, like `load_image`'s.
 
 ```json
@@ -3025,7 +3067,8 @@ Budget: the face prediction is the sum over levels of cards x
 max_segments x 2 (an upper bound). Errors: `invalid_argument` for a mesh
 as `object`, an empty or increasing `cards` list, more than 8 levels,
 `max_segments` outside 1..64, `atlas_grid` outside 1..4096, a negative
-width, a `bake.size` or `bake.alpha_cutoff` out of range; `op_failed` when
+width, a `bake.size` or `bake.alpha_cutoff` out of range, `bake.alpha_cutoff`
+with `bake.alpha` `coverage`; `op_failed` when
 the baked images would exceed the session's image limits.
 
 ### hair_fur

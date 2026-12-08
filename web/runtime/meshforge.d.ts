@@ -1471,7 +1471,7 @@ declare module "meshforge" {
     samples?: number;
     /** Occlusion distance in scene units: farther hits do not darken. Default 1. */
     distance?: number;
-    /** Edge-aware denoise passes (0 = off): smooths sampling noise but keeps creases, contact edges and UV islands apart; deterministic. 2-4 bring a low-sample bake closer to a converged one; the mean shifts slightly (about +0.3% at 8 samples). Default 0. Range >= 0, <= 8. */
+    /** Edge-aware denoise passes (0 = off): smooths sampling noise but keeps creases, contact edges and UV islands apart; deterministic. 2-4 bring a low-sample bake closer to a converged one. Restores the brightness the filter drops, per channel, locally (within its reach of 2^passes texels) and by at most 2x, so sparse bright fireflies on a near-black background still lose most of their energy (up to ~96%); on the bench the mean stays within 0.1%. Default 0. Range >= 0, <= 8. */
     denoise?: number;
     /** Sampling seed; the same seed gives the same image. Default 0. */
     seed?: number;
@@ -1601,7 +1601,7 @@ declare module "meshforge" {
     samples?: number;
     /** Diffuse bounces; 0 = direct light only. Default 3. Range >= 0, <= 16. */
     bounces?: number;
-    /** Edge-aware denoise passes (0 = off): smooths sampling noise but keeps creases and UV islands apart; deterministic. Loses some brightness where it rejects outliers (about -1.1% of the mean at 16 samples, more at fewer). Default 0. Range >= 0, <= 8. */
+    /** Edge-aware denoise passes (0 = off): smooths sampling noise but keeps creases and UV islands apart; deterministic. Restores the brightness the filter drops, per channel, locally (within its reach of 2^passes texels) and by at most 2x, so sparse bright fireflies on a near-black background still lose most of their energy (up to ~96%); on the bench room the mean stays within 0.1% at 4-32 samples. Default 0. Range >= 0, <= 8. */
     denoise?: number;
     /** Sampling seed; the same seed gives the same images. Default 0. */
     seed?: number;
@@ -2287,7 +2287,7 @@ declare module "meshforge" {
         invert?: boolean;
       };
   }
-  /** Builds game hair cards from a hair object: the strands are clustered into card strips that follow each clump, at several levels of detail (one mesh object per level, <name>_lod0 finest; coarser levels are merges of finer cards). Each card has atlas UVs (uv0: one cell of atlas_grid per texture variant, root at the top of the cell, tip at the bottom), normals facing away from the surface and tangents along +u (the strand runs along the bitangent, for anisotropic hair shading). Render double-sided with an alpha texture. Returns hair_cards (objects, cards and triangles per level).
+  /** Builds game hair cards from a hair object: the strands are clustered into card strips that follow each clump, at several levels of detail (one mesh object per level, <name>_lod0 finest; coarser levels are merges of finer cards). Each card has atlas UVs (uv0: one cell of atlas_grid per texture variant, root at the top of the cell, tip at the bottom), normals facing away from the surface and tangents along +u (the strand runs along the bitangent, for anisotropic hair shading). Render double-sided with an alpha texture. Suits hair that clumps; for short fur that does not clump, use hair_fur (shells and fins cover its silhouette better; they use a tiling texture, not the groom's strands). Returns hair_cards (objects, cards and triangles per level).
    *  @example {"bake":{"size":[1024,512]},"cards":[600,200,60],"object":"hair","op":"hair_cards"} */
   export interface HairCardsCommand {
     op: "hair_cards";
@@ -2313,8 +2313,10 @@ declare module "meshforge" {
         color_variation?: number;
         /** Seed of the per-strand variation and ids. Default 0. */
         seed?: number;
-        /** Alpha below this is cut out (the material's alpha_cutoff). Default 0.3. Range >= 0, <= 1. */
+        /** Alpha below this is cut out (the material's alpha_cutoff; union alpha only). Default 0.3. Range >= 0, <= 1. */
         alpha_cutoff?: number;
+        /** union: the cell's cards' strands together, material mask at alpha_cutoff (keeps the silhouette, overstates opacity); coverage: one card's mean coverage, material blend. Default "union". */
+        alpha?: "union" | "coverage";
       };
   }
   /** Fur on a mesh as shells and fins, the real-time technique for short dense hair (animals, plush, moss). Makes <name>: every shell layer (copies of the surface pushed out along smooth normals, drooping with gravity) in one mesh, layer k on its own material <name>_layer<k> that alpha-tests one tiling fur texture (alpha = hair height) at cutoff (k + 0.5) / layers, so hairs taper; and <name>_fins: one quad per edge standing along the normal with a side-view hair texture (double sided), so silhouettes read as fur. UVs: the mesh's uv0 times uv_scale, else a box projection. Images <name>_shell and <name>_fin. Returns hair_fur (objects, layers, cutoffs, triangles, materials, images).

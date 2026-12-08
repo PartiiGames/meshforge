@@ -97,7 +97,7 @@ The table has: case, ours ms, Blender ms, speed-up (Blender / ours, bold at 2x o
 
 ## The cases
 
-M1 cases are `"status": "active"`. Later phases are listed as `"status": "planned"`; both runners skip them.
+M1 cases are `"status": "active"`. Later phases are listed as `"status": "planned"`; both runners skip them. Converged references (hours of path tracing) are `"status": "reference"`: they run only when named with `--case`.
 
 | case | input | op | Blender API timed |
 |---|---|---|---|
@@ -302,47 +302,301 @@ The row also reports, untimed, our texture bake (`bake_ms`, 1024 x 512)
 and the silhouette of the finest level with the baked alpha applied
 (`textured_lod0`, at cutoff 1/255 and 0.5).
 
-### Hair-card bake (`hair_cards_bake_50k`)
+### Hair-card bake (`hair_cards_bake_50k_careful`, `hair_cards_bake_50k_ss4`, `hair_cards_bake_50k`)
 
 The same `strands_ball` strands baked onto the same cards. The cards are
 our finest level (default options), written once per run by
 `meshforge-bench --write-inputs` as `<case>.glb` (positions, normals, atlas
-`uv0`; both sides record its sha256) and imported by Blender untimed.
+`uv0`; both sides record its sha256) and imported by Blender untimed. The
+glTF importer turns the cards from Y-up to Z-up, so Blender builds the
+strands in the same space. An untimed check stops the run unless the
+median distance from a card vertex to the nearest strand point is under
+a quarter of the cage (0.02) and under a quarter of the same distance with
+the swap undone (measured: 0.0008 against 0.0213). (Before the fix
+every card sat rotated 90 degrees away from its strands, and all earlier
+Blender numbers on these rows were wrong.)
+
 Blender's path for "strands to a card texture" is a Cycles bake, selected
-to active: Cycles bakes only from meshes (a hair Curves object as the
-selected source is refused: "not a mesh"), so the strands are given as
-closed hexagonal tubes with the strands' tapering radius
-(`radius_root` 0.00004 to `radius_tip` 0.00001; `tube_sides` 6), built
-untimed; the cards are active, with one image texture (`size` 1024 x 512,
-float, non-colour) and the tubes emit white: an EMIT bake with
-`cage_extrusion` = `extrusion` (0.02), `max_ray_distance` 0.04, margin 0,
-one sample (a probe found more samples change nothing: Cycles bakes one
-ray per texel centre, so its coverage is 0 or 1 per texel). That 1x bake
-misses most strands (they are 0.02 to 0.08 mm wide, a texel is about
-0.1 mm on a card). The row `hair_cards_bake_50k_ss4` gives Blender
-anti-aliasing: it bakes a 4x wider and taller image (4096 x 2048, 16 rays
-per output texel) and box-averages each 4 x 4 block into fractional
-coverage at 1024 x 512 (the averaging is untimed). Both rows are timed,
-but **both are reference rows with no claim** (`"board": "reference"`:
-bracketed, out of the geometric mean): neither is a careful-user setup.
-The atlas cells are shared by many cards (about 125 per cell), and the
-selected-to-active bake writes each cell from every card that uses it in
-turn, each overwriting the last: about 125x the rays needed, and it likely
-also caps Blender's IoU (0.72 to 0.77 at 4x). A careful-user row (one card,
-or the same up to 6 cards we use, per cell; the smallest supersample that
-keeps IoU; the tightest cage) will carry the speed claim and the quality
-verdict when it lands.
+to active. Cycles bakes only from meshes (a hair Curves object as the
+selected source is refused: "not a mesh"), so the strands are closed
+hexagonal tubes with the strands' tapering radius (`radius_root` 0.00004
+to `radius_tip` 0.00001; `tube_sides` 6), built untimed. The cards are
+active, with one image texture (`size` 1024 x 512, float, non-colour), and
+the tubes emit white: an EMIT bake with `cage_extrusion` = `extrusion`
+(0.02), `max_ray_distance` 0.04, margin 0, one sample. Cycles bakes one ray
+per texel centre, so a 1x map is 0 or 1 per texel; `supersample` s bakes an
+s-times wider and taller image and box-averages each s x s block untimed.
 Timed: the bake operator (scene sync, BVH build, bake). Ours, timed:
 `hair_cards::bake::bake` of the finest level (colour, flow, depth,
-root-tip, id and alpha maps from up to 6 cards per atlas cell; the cards
-are built before the clock). Quality: the cards textured with each side's
-coverage (our alpha, Blender's red channel) against the strands,
-silhouette IoU and coverage over 4 orthographic views at 512 px, at alpha
-cutoffs 1/255 and 0.5; verdict "within tolerance" when ours is no lower
-than Blender's minus 0.005 at both (reported per row; no claim yet). The
-atlas cells are shared by many cards (cells by width-to-length class);
-these rows bake each cell in Blender from every card that uses it, ours
-from the 6 with the most strands.
+root-tip, id and alpha maps from the member strands of up to 6 cards per
+atlas cell, mapped into card space; alpha is the union of those strands'
+coverage; the cards are built before the clock).
+The output is a coverage map, so both sides report its texels as the
+output counts (the claim row bakes onto a subset of the cards).
+
+Three rows:
+
+- `hair_cards_bake_50k_careful` (**speed claim**, shown separately, out
+  of the board means: `"board": "coverage_caveat"`): what a careful user
+  bakes. The active object is the cards our bake uses, up to 6 per atlas
+  cell, joined (`blender_cards_per_cell` 6: `--write-inputs` writes only
+  those cards), every strand selected, 4x supersampled.
+- `hair_cards_bake_50k_ss4` and `hair_cards_bake_50k` (`"board":
+  "reference"`: bracketed, out of the geometric mean, no speed claim):
+  every card is active, so each atlas cell (shared by about 125 cards) is
+  baked from every card that uses it in turn, each overwriting the last;
+  at 4x and at 1x.
+
+Quality, per row against **that row's own Blender output**: the cards
+textured with each side's coverage (our alpha, Blender's red channel)
+against the strands, 4 orthographic views at 512 px.
+Judged: silhouette IoU at alpha cutoffs 1/255, 0.3 (the `hair_cards`
+material's cutoff) and 0.5, ours no lower than Blender's minus 0.005 at
+each: "no worse on silhouette IoU". That is all the verdict says, and only
+for this input: opaque cards score about the same IoU (0.941).
+
+Reported, not judged: coverage accuracy, per pixel the cards'
+alpha-blended opacity against the strands' fractional coverage (their area
+per pixel), mean absolute error (MAE) and bias, over one pixel mask for
+every texture (pixels the strands or the card geometry touch). Each row
+also reports two controls: the cards fully opaque, and a flat 50 % alpha.
+A flat grey alpha scores well on this MAE, so it cannot rank bakes yet;
+a bake would only win on coverage if it beat both controls. On it our
+union alpha is about as far off as opaque cards, and Blender's bakes are
+closer. (A per-card power-mean alpha that beat Blender on this input was
+tried and dropped: it did not hold on other grooms; see the handoff.)
+
+
+The settings come from a probe on one boat VM (xlarge, 16 vCPU AMD EPYC,
+Blender `-t 4`, ours `--threads 4`, one cold bake per setting: no warm-up,
+one repeat; not a timing run, the paired gate's times are below it).
+Ours at the time (union of 6 cards): 44 to 84 ms, IoU 0.941 / 0.940, MAE
+0.204; opaque cards IoU 0.941, MAE 0.208. Blender ms, IoU at 1/255 / 0.5,
+MAE:
+
+| Blender active cards | ss1 | ss2 | ss3 | ss4 |
+|---|---|---|---|---|
+| every card | 28,875; 0.895 / 0.895; 0.160 | 34,995; 0.927 / 0.915; 0.159 | 53,710; 0.931 / 0.902; 0.158 | 78,590; 0.933 / 0.908; 0.158 |
+| 1 per cell | 20,410; 0.880 / 0.880; 0.157 | 34,006; 0.917 / 0.900; 0.155 | 60,211; 0.922 / 0.888; 0.155 | 85,106; 0.923 / 0.894; 0.155 |
+| 2 per cell | 19,616; 0.887 / 0.887; 0.160 | 31,630; 0.922 / 0.907; 0.159 | 52,727; 0.927 / 0.895; 0.159 | 85,966; 0.929 / 0.901; 0.159 |
+| 6 per cell (ours) | 29,683; 0.873 / 0.873; 0.151 | 41,176; 0.916 / 0.895; 0.149 | 45,463; 0.923 / 0.878; 0.148 | 65,761; 0.925 / 0.884; 0.148 |
+
+At 6 cards per cell, ss4 (one cold bake each):
+
+| variant | ms | IoU | MAE |
+|---|---|---|---|
+| 4 tube sides | 46,274 | 0.924 / 0.879 | 0.146 |
+| 3 tube sides | 36,023 | 0.923 / 0.873 | 0.141 |
+| cage 0.015 / ray 0.03 | 60,616 | 0.922 / 0.879 | 0.144 |
+| cage 0.01 / ray 0.02 | 58,211 | 0.921 / 0.872 | 0.139 |
+| cage 0.005 / ray 0.01 | 55,218 | 0.917 / 0.854 | 0.128 |
+| only the cards' own strands (3,818) | 18,090 | 0.900 / 0.800 | 0.113 |
+| strands within reach (culled untimed) | 62,662 | 0.925 / 0.884 | 0.148 |
+
+Choices: 6 cards per cell, the cards ours uses, the fastest careful
+setup at ss4 in this probe and the one with the lowest MAE (so the speed
+claim is against Blender's quickest careful bake); 2 per cell has a higher
+IoU (0.929 / 0.901) but took 86 s. Then, each the cheapest
+setting within 0.005 IoU (both cutoffs) of the best tested: ss4 (ss3
+drops 0.007 at cutoff 0.5, ss2 0.008 at 1/255); 6 tube sides (4 drops
+0.006 at cutoff 0.5); cage 0.02 / ray 0.04 (0.015 / 0.03 is at the limit,
+0.005 below, and was not faster). Every strand stays selected: culling to the strands a ray can
+reach (within max(extrusion, ray distance - extrusion) = 0.02 of a card
+triangle's box) keeps all 50,000 for these cards (at 1 card per cell it
+keeps 36,939, with the same IoU and MAE; the gate checks those two maps
+texel for texel). Baking only the cards' own strands is
+faster and has the lowest MAE but a lower IoU (0.900 / 0.800): it is not
+the same output, so it is not the claim setup. Blender's best IoU of all
+rows is the every-card ss4 reference row (0.933 / 0.908).
+
+MAE in the probe tables used each texture's own pixel mask (since replaced
+by the shared mask); compare MAE only within a table.
+
+**Claim** (median of 3 boat xlarge VMs: the paired re-time on commit
+836d36a (VM1) and two more on 4a3b543 (VM2, VM3). Between the two commits the hair-card
+code (`hair_cards/`, which uses no `bake/` or `uv/` code), the benchmark
+harness crates and `blender_bench.py` are identical; the other changes
+(`bake/` lightmap, curvature and sampling, `uv/`, a command schema text,
+docs, fuzz seeds, `compare.py` board printing and the lightmap rows of
+`cases.json`) are outside the hair bake's path. On each VM Blender `-t 4` and ours `--threads 4` ran on that VM, 4
+rounds alternating which side runs first, each round 1 warm-up + 3
+repeats; a VM's figure is the median of its 4 round medians. Every timed
+row started only once the 1-minute load was at or below 1 (0.85 to 1.00 at
+row start); the 1-minute load logged at the end of each bake row was 1.90
+to 3.46, from Blender's own 4 threads):
+
+- Speed (careful row): 1526x, the median of the three VMs' ratios 1503x,
+  1526x and 1664x; on the median VM (VM2) ours 67.8 ms, Blender 103,448 ms. Across all 12
+  rounds the ratio ranged from 1292x to 1925x, with Blender's round
+  medians from 67 s to 137 s. Shown separately here and out of the board's
+  means: the row is marked `"board": "coverage_caveat"`, since its coverage
+  accuracy is worse than Blender's.
+- Memory (the op's own peak): ours 25 MB, Blender 8,909 to 8,917 MB in
+  every round on all three VMs.
+- Quality: silhouette no worse on this input (ours IoU 0.941 / 0.940 /
+  0.940 at cutoffs 1/255 / 0.3 / 0.5, Blender 0.925 / 0.908 / 0.884), which
+  is no more than plain opaque cards reach here (the opaque control scores
+  0.941 too). Coverage accuracy is not claimed: our MAE is 0.204, Blender's
+  0.148; the controls score 0.208 (opaque) and 0.136 (flat 50 % alpha).
+- Beside it: Blender baking only the cards' own strands (members only):
+  in the functional gate on 836d36a, same VM for both (one cold bake each,
+  untimed, started at load 1.7 to 2.0), 52,181 ms against 144,583 ms for
+  the careful setup; a lower IoU (0.900 / 0.856 / 0.800), coverage MAE
+  0.112 (shared mask), and a different output.
+
+Reference rows in the same re-times (no claim; ours vs Blender ms on VM1 /
+VM2 / VM3): every card active at 4x, median ratio 1502x (VM1): 76.2 vs
+114,517 (1502x) / 68.7 vs 107,025 (1559x) / 57.5 vs 75,226 (1308x); at 1x,
+median ratio 318x (VM1): 83.0 vs 26,404 (318x) / 64.4 vs 22,425 (348x) /
+63.6 vs 19,077 (300x).
+Quality figures above are from the functional gate on 836d36a. The axis
+check measured a median card-to-strand distance of 0.0008 (0.0213 with the
+swap undone); the culled-strands check found 0 of 524,288 texels different.
+
+### Hair-card alpha (`hair-alpha-eval`, quality only, no Blender side)
+
+How a cell's alpha map combines the cards baked into it
+(`bake::CardAlpha`, command `bake.alpha`), measured on several grooms at
+once with no per-groom setting: the hair_cards_50k ball and the five
+hair-look grooms (`meshforge hair-look` writes `<groom>/groom.bin`), plus
+the same five at half density as a held-out set (`--strands-scale 0.5`,
+not used to pick anything). Per input: default cards, the default bake
+(1024 x 512, 6 cards per cell), silhouette IoU of the finest level
+textured with the bake at alpha cutoffs 1/255 / 0.3 / 0.5, and coverage
+MAE (bias) of the alpha-blended cards against the strands' fractional
+coverage (`silhouette::compare_opacity`, one shared pixel mask), beside
+the opaque-card and flat 50 % controls. `target/release/hair-alpha-eval
+[--alpha union|coverage] ball <groom.bin>...` on one boat xlarge VM per
+run: the main table from the gate on commit 44a324f, the held-out table
+from the gate on commit 16813e2 (the same bake code; the card fix below
+changed only the held-out short row: before it, IoU 0.786 and union MAE
+0.302).
+
+- `union` (default): the coverage of all the cell's cards' strands
+  together. It keeps an alpha-tested (MASK) card's silhouette, but every
+  card shows the strands of up to 6 cards, so it overstates opacity
+  (mean bias +0.18 on the ball, about as far off as fully opaque cards).
+- `coverage` (opt-in): the mean over those cards of each card's own
+  coverage, the expected opacity of one card. Accurate for alpha-blended
+  (BLEND) or dithered materials; alpha-tested at 0.3 or 0.5, its
+  fractional values fall under the cutoff and the silhouette shrinks
+  (ponytail and fur most). The command makes the material `blend` with it.
+
+| input | strands | union IoU | union MAE (bias) | coverage IoU | coverage MAE (bias) | opaque IoU / MAE | flat MAE |
+|---|---:|---|---|---|---|---|---:|
+| ball | 50,000 | 0.941 / 0.940 / 0.940 | 0.204 (+0.183) | 0.941 / 0.924 / 0.847 | 0.131 (+0.085) | 0.941 / 0.208 | 0.136 |
+| short | 41,270 | 0.958 / 0.957 / 0.956 | 0.134 (+0.124) | 0.958 / 0.937 / 0.849 | 0.085 (+0.037) | 0.958 / 0.144 | 0.102 |
+| long | 41,270 | 0.942 / 0.943 / 0.943 | 0.113 (+0.099) | 0.942 / 0.944 / 0.911 | 0.080 (+0.054) | 0.942 / 0.120 | 0.099 |
+| curly | 24,619 | 0.925 / 0.925 / 0.925 | 0.101 (+0.034) | 0.925 / 0.922 / 0.900 | 0.089 (+0.004) | 0.925 / 0.102 | 0.093 |
+| ponytail | 36,117 | 0.927 / 0.929 / 0.928 | 0.079 (+0.047) | 0.927 / 0.847 / 0.431 | 0.065 (-0.011) | 0.923 / 0.099 | 0.085 |
+| fur | 70,000 | 0.844 / 0.831 / 0.815 | 0.470 (+0.426) | 0.844 / 0.509 / 0.097 | 0.172 (+0.043) | 0.854 / 0.520 | 0.329 |
+| mean of 6 | | | 0.183 | | 0.104 | 0.199 | 0.140 |
+
+Held-out, half density:
+
+| input | strands | union IoU | union MAE (bias) | coverage IoU | coverage MAE (bias) | opaque IoU / MAE | flat MAE |
+|---|---:|---|---|---|---|---|---:|
+| short | 20,630 | 0.942 / 0.940 / 0.938 | 0.240 (+0.224) | 0.942 / 0.879 / 0.591 | 0.132 (+0.039) | 0.943 / 0.256 | 0.180 |
+| long | 20,630 | 0.942 / 0.942 / 0.942 | 0.149 (+0.135) | 0.942 / 0.934 / 0.842 | 0.108 (+0.073) | 0.942 / 0.157 | 0.131 |
+| curly | 12,317 | 0.917 / 0.917 / 0.917 | 0.146 (+0.079) | 0.917 / 0.914 / 0.893 | 0.130 (+0.043) | 0.917 / 0.147 | 0.128 |
+| ponytail | 18,053 | 0.917 / 0.913 / 0.907 | 0.116 (+0.081) | 0.917 / 0.717 / 0.243 | 0.088 (-0.013) | 0.917 / 0.137 | 0.117 |
+| fur | 35,000 | 0.762 / 0.737 / 0.710 | 0.529 (+0.489) | 0.761 / 0.396 / 0.069 | 0.186 (+0.097) | 0.782 / 0.613 | 0.398 |
+| mean of 5 | | | 0.236 | | 0.129 | 0.262 | 0.191 |
+
+`coverage` lowers the MAE on every input, held-out ones included, and is
+below the flat 50 % control on 10 of the 11 inputs (not on held-out
+curly: 0.130 vs 0.128); at cutoff 1/255 the IoU is the same as `union`'s
+on 10 of 11 (held-out fur 0.761 vs 0.762). Against Blender only the ball
+has a Blender bake, two of them (README "Hair-card bake"): the careful
+row, which bakes the strands of all a cell's cards together as `union`
+does, MAE 0.148; and the members-only bake (each card's own strands),
+MAE 0.112, which is the like-for-like comparison for `coverage`. Ours,
+0.131, is worse than the members-only bake: no claim against Blender is
+made for coverage accuracy. Alpha-tested, `union` is the setting to use,
+and its MAE is not claimed either. Also tried, parameter-free, and not
+kept: a strand counted once per texel across its segments (no change),
+the geometric mean of the cards' transmittances and the most covered card
+(each between the two, with lower IoU than `union` at 0.3 / 0.5). Fur and
+the half-density short groom lost silhouette with opaque cards too. For
+short that was a card bug, fixed (below); fur's cards still miss coverage.
+
+Card geometry, opaque cards, every level (`hair-alpha-eval --geom`, same
+inputs, gate on commit 16813e2). Coverage is the share of strand pixels
+the cards cover, precision the share of card pixels on strands:
+
+| input | strands | cards | IoU lod0 / 1 / 2 | coverage lod0 / 1 / 2 | precision lod0 / 1 / 2 |
+|---|---:|---|---|---|---|
+| ball | 50,000 | 2000 / 666 / 222 | 0.941 / 0.910 / 0.890 | 0.959 / 0.965 / 0.964 | 0.981 / 0.941 / 0.921 |
+| short | 41,270 | 1651 / 550 / 183 | 0.958 / 0.949 / 0.913 | 0.985 / 0.971 / 0.930 | 0.972 / 0.976 / 0.981 |
+| long | 41,270 | 1651 / 550 / 183 | 0.942 / 0.924 / 0.896 | 0.984 / 0.969 / 0.940 | 0.956 / 0.952 / 0.951 |
+| curly | 24,619 | 985 / 328 / 109 | 0.925 / 0.870 / 0.800 | 0.937 / 0.874 / 0.805 | 0.987 / 0.995 / 0.992 |
+| ponytail | 36,117 | 1445 / 481 / 160 | 0.923 / 0.866 / 0.808 | 0.970 / 0.942 / 0.897 | 0.950 / 0.915 / 0.891 |
+| fur | 70,000 | 2000 / 666 / 222 | 0.854 / 0.707 / 0.510 | 0.869 / 0.718 / 0.517 | 0.980 / 0.979 / 0.974 |
+| short, half | 20,630 | 826 / 275 / 91 | 0.943 / 0.921 / 0.880 | 0.977 / 0.957 / 0.900 | 0.965 / 0.960 / 0.975 |
+| long, half | 20,630 | 826 / 275 / 91 | 0.942 / 0.910 / 0.876 | 0.981 / 0.966 / 0.922 | 0.959 / 0.940 / 0.947 |
+| curly, half | 12,317 | 493 / 164 / 54 | 0.917 / 0.857 / 0.773 | 0.928 / 0.863 / 0.775 | 0.987 / 0.991 / 0.997 |
+| ponytail, half | 18,053 | 723 / 241 / 80 | 0.917 / 0.861 / 0.796 | 0.964 / 0.939 / 0.875 | 0.950 / 0.912 / 0.898 |
+| fur, half | 35,000 | 1400 / 466 / 155 | 0.782 / 0.627 / 0.468 | 0.817 / 0.648 / 0.482 | 0.948 / 0.950 / 0.942 |
+| mean of 11, lod0 | | | 0.913 | 0.943 | 0.967 |
+
+The fix: a card took its length from all its strands but its shape from
+an even stride of at most 32 (48 on coarser levels); when the longest
+strands were the skipped ones, its last rows had no strands and ran to
+the origin, across the model (a 1.71 long card on 0.05 hair). A card is
+now no longer than the longest strand it samples, and when the stride
+skips every strand that reaches the card's length, the strand that sets
+it is sampled too, so the card keeps that length. Against main
+(44bb62f0), three rows changed (IoU, coverage and precision): half-density
+short lod0 IoU 0.785 to 0.943 (coverage 0.941 to 0.977, precision 0.826 to
+0.965), curly lod2 IoU 0.640 to 0.800 (coverage 0.790 to 0.805, precision
+0.771 to 0.992), and half-density fur lod2 IoU 0.474 to 0.468 (coverage
+0.495 to 0.482, precision 0.920 to 0.942). The fur dip is mostly the
+broken card gone (it had happened to lie over fur); cards shortened by the
+first version of the fix (lengths capped at the sampled strands', commit
+38459c4) were part of it too, and sampling the length-setting strand won
+back 0.001 of IoU and coverage there. Every other cell is the same.
+
+Fur still misses coverage, most on coarse levels (lod2 0.52): its
+strands are short and unclumped, so a flat card per patch of 35 strands
+covers them poorly, and the card count is capped at 2000. In a run
+before this fix (commit aad1a3d), more cards helped the other grooms (one
+card per 12 strands instead of 25: half-density fur lod0 IoU 0.782 to
+0.824, curly 0.925 to 0.940) but left full fur at the cap; that is
+a triangle-budget choice, not made here:
+the default stays, and `cards` sets the count per call.
+
+Cards against `hair_fur` on the fur groom: the same strands and views,
+`hair-alpha-eval --fur [--cards C0,C1,C2]` (shells and fins at the
+`hair_fur` command's defaults: 16 layers, length 0.02, gravity 0.3,
+textures 256 px at density 0.5, built on the groom's own meshes, 10,416
+triangles; each layer alpha-tested at its cutoff, fins at 0.3), one boat
+gate on commit 16813e2:
+
+| groom | geometry | triangles | IoU | coverage | precision |
+|---|---|---:|---:|---:|---:|
+| fur | cards, default, lod0 / lod1 / lod2 (opaque) | 30,426 / 6,026 / 1,482 | 0.854 / 0.707 / 0.510 | 0.869 / 0.718 / 0.517 | 0.980 / 0.979 / 0.974 |
+| fur | cards, default, lod0 baked alpha at 0.3 | 30,426 | 0.831 | 0.843 | 0.982 |
+| fur | cards 5,834 / 1,945 / 648 (one per 12 strands, opaque) | 85,980 / 16,150 / 3,814 | 0.934 / 0.860 / 0.727 | 0.952 / 0.875 / 0.738 | 0.980 / 0.981 / 0.980 |
+| fur | cards 5,834, lod0 baked alpha at 0.3 | 85,980 | 0.878 | 0.888 | 0.986 |
+| fur | hair_fur shells | 166,656 | 0.943 | 0.992 | 0.950 |
+| fur | hair_fur shells + fins | 197,904 | 0.943 | 0.994 | 0.948 |
+| fur, half | cards, default, lod0 / lod1 / lod2 (opaque) | 22,130 / 4,372 / 1,044 | 0.782 / 0.627 / 0.468 | 0.817 / 0.648 / 0.482 | 0.948 / 0.950 / 0.942 |
+| fur, half | cards, default, lod0 baked alpha at 0.3 | 22,130 | 0.737 | 0.765 | 0.952 |
+| fur, half | cards 2,917 / 972 / 324 (opaque) | 45,116 / 8,638 / 2,042 | 0.859 / 0.751 / 0.586 | 0.905 / 0.785 / 0.606 | 0.944 / 0.946 / 0.947 |
+| fur, half | cards 2,917, lod0 baked alpha at 0.3 | 45,116 | 0.804 | 0.839 | 0.951 |
+| fur, half | hair_fur shells | 166,656 | 0.900 | 0.993 | 0.905 |
+| fur, half | hair_fur shells + fins | 197,904 | 0.899 | 0.995 | 0.903 |
+
+Shells cover almost every strand pixel (0.99) and lose a little
+precision where the shell outline runs past sparse fur; cards miss strand
+pixels between patches, more on coarse levels. Shells cost triangles in
+proportion to the base mesh and the layer count (here 16 x 10,416; a
+lower-poly body or fewer layers costs less), cards in proportion to the
+card count. The silhouette is all this measures: shells show statistical
+fur from a tiling texture, not these strands, and fins add almost nothing to
+this measure. For short
+fur that does not clump, `hair_fur` is the recommendation; cards are for
+hair that clumps (the other grooms above, lod0 IoU 0.92-0.96).
 
 ### Fur shells and fins (`hair_fur_ball`, quality only)
 
@@ -867,7 +1121,7 @@ target/release/meshforge-bench --cases bench-blender/cases.json --threads T \
 
 It must:
 
-- **CLI**: accept exactly these flags. `--case` is repeatable; with no `--case`, run every case whose `status` is not `"planned"`. `--repeat` / `--warmup` default to `cases.json` `defaults`. An unknown case name: exit 2 with a message. A `planned` case given by name: print `SKIP <name> (planned)` and leave it out. Overwrite `--out` (it is not merged).
+- **CLI**: accept exactly these flags. `--case` is repeatable; with no `--case`, run every case whose `status` is neither `"planned"` nor `"reference"`. `--repeat` / `--warmup` default to `cases.json` `defaults`. An unknown case name: exit 2 with a message. A `planned` case given by name: print `SKIP <name> (planned)` and leave it out. Overwrite `--out` (it is not merged).
 - **Threads**: run the op on at most T threads (for example a rayon pool built with `num_threads(T)`) and record T in `threads` at the top level and in every case.
 - **Inputs**: build each input with the generators above, from `input.generator` and `input.params`, outside the timed region.
 - **Timing**: for each case run `warmup + repeat` iterations; each starts from a fresh copy of the input (copy untimed); time only the op with a monotonic clock (`std::time::Instant`); keep the `repeat` timed values in `times_ms`, in milliseconds as f64, and report `min_ms`, `median_ms` (mean of the middle two for an even count), `mean_ms`, `stdev_ms` (sample standard deviation, 0 for one value).
@@ -1118,10 +1372,10 @@ Curvature and thickness: Blender has neither bake type. Its closest are Pointine
 
 Input generator **room** `(n, pad)`: ten rectangles (floor, ceiling, three walls of a 4 x 4 x 3 room open on its -y side, each n x n quads; five faces of a 1 m box, n/4 x n/4), each with its own vertices (`j(na+1) + i` along edge a then b, quads `[v, v+1, v+1+w, v+w]`, normal a x b). Lightmap UVs are identical on both sides: quad k gets tile (k mod G, k div G) of a G x G grid (G = ceil(sqrt(quads))), inset by `pad` of a tile (meshforge `uv1` v-down, Blender v-up), so the bake rows compare the bakes alone (`uv_lightmap_pack` is parity-uv's row).
 
-Lightmaps: both sides store irradiance / π without albedo (Blender's Diffuse bake with Color off). Lights in Blender units: sun angle 0, point radius 0 (meshforge: intensity = power / 4π, as Cycles). Blender's sample clamping is off (`sample_clamp_direct = sample_clamp_indirect = 0`; Cycles clamps indirect samples at 10 by default, a biased firefly filter that meshforge does not apply). meshforge's bounces = Cycles' diffuse and max bounces. Quality: channel 0 PSNR/SSIM against Blender's 4096-path bake (`bake_lightmap_room_1k_ref` in `cases-bake.json`), "within tolerance" when ours is no further from it than Blender's own 64-path bake.
+Lightmaps: both sides store irradiance / π without albedo (Blender's Diffuse bake with Color off). Lights in Blender units: sun angle 0, point radius 0 (meshforge: intensity = power / 4π, as Cycles). Blender's sample clamping is off (`sample_clamp_direct = sample_clamp_indirect = 0`; Cycles clamps indirect samples at 10 by default, a biased firefly filter that meshforge does not apply). meshforge's bounces = Cycles' diffuse and max bounces. Quality: channel 0 PSNR/SSIM against Blender's 16384-path bake (`bake_lightmap_room_1k_ref16k` in `cases-bake.json`), "within tolerance" when ours is no further from it than Blender's own bake at the row's sample count.
 
-Denoised rows (`bake_ao_terrain_1k_denoised`, `bake_lightmap_room_1k_denoised`): ours runs with `meshforge_params` (fewer samples plus `denoise` 3) against Blender's default bake. They are bracketed and left out of the geometric mean; the board prints the denoise's mean bias beside each (ours' mean over Blender's inside the mask: about +0.3% for AO at 8 samples; -4.3% / -2.3% / -1.1% / -0.5% for the lightmap at 4 / 8 / 16 / 32 samples). A denoised row claims "matched PSNR" only when its verdict is "within tolerance" or "match" and the run compared both converged references and found them within 30 dB; otherwise it says "no claim".
+Denoised rows (`bake_ao_terrain_1k_denoised`, `bake_lightmap_room_1k_denoised`): ours runs with `meshforge_params` (fewer samples plus `denoise` 3) against Blender's default bake. They are bracketed and left out of the geometric mean; the board prints the denoise's mean bias beside each (ours' mean over Blender's inside the mask: within 0.1% for AO at 4-32 samples (was +1.0% / +0.3% / +0.1% / +0.1%) and for the lightmap at 4 / 8 / 16 / 32 samples (was -4.3% / -2.3% / -1.1% / -0.5%), since the denoise's energy correction; that correction is local and capped at 2x, so sparse bright fireflies on near-black still lose most of their energy). A denoised row claims "matched PSNR" only when its verdict is "within tolerance" or "match" and the run compared both converged references and found them within 30 dB; otherwise it says "no claim".
 
-Lightmap references: our 4096-path lightmap agrees with a second seed of itself 29.7 dB (PSNR, peak 1), Blender's with itself 27.9 dB, and ours with Blender's 28.5 dB, with equal means (3.1301 vs 3.1295). Before the sampler fix (each bounce now samples its own Sobol dimension pair) ours agreed with itself only 10.6 dB and with Blender 13.6 dB, and both lightmap rows were "no claim". The raw row is judged again (within tolerance); the denoised row's references agree 28.5 dB, under the board's 30 dB, so it stays "no claim" until longer references (or a scale-aware peak; values average about 3.1) settle it. AO, thickness and normal bakes integrate 2D domains and were not affected.
+Lightmap references: our 4096-path lightmap agrees with a second seed of itself 29.7 dB (PSNR, peak 1), Blender's with itself 27.9 dB, and ours with Blender's 28.5 dB, with equal means (3.1301 vs 3.1295). Before the sampler fix (each bounce now samples its own Sobol dimension pair) ours agreed with itself only 10.6 dB and with Blender 13.6 dB, and both lightmap rows were "no claim". At 16384 paths per side (`bake_lightmap_room_1k_ref16k` and `_s2`, boat xlarge, 16 threads) ours agrees with Blender's 33.98 dB (seed 2: 33.96 dB; ours seed 1 vs Blender seed 2: 33.96 dB), ours with itself 35.68 dB, Blender's with itself 33.98 dB, means 3.13007 vs 3.13023; the rows are judged against these (the 30 dB rule, PSNR at peak 1, is unchanged). Against them both lightmap rows are within tolerance: raw (64 paths) 13.51 vs 11.94 dB, denoised (16 paths + denoise 3) 23.54 vs 11.94 dB (ours / Blender's 64-path bake; was 21.71 before the denoise's energy correction), so the denoised row claims matched PSNR with a mean bias within 0.1% (was -1.1%). Sweep against the same references (ours / Blender, dB; 0aead47, boat xlarge): raw 8, 16, 32, 64 paths 2.87/1.60, 6.18/5.07, 9.76/8.49, 13.51/11.94; denoised 4, 8, 16, 32 paths 18.36/-1.76, 21.10/1.60, 23.54/5.07, 25.81/8.49 (Blender at the same sample count, no denoise; ours was 14.96, 18.65, 21.71, 23.91 before the correction), with the mean within 0.1% of Blender's at every count. Reference cases have `"status": "reference"`: they run only when named with `--case` (about 1.5 h per 16384-path case on both sides at 16 threads), never in a full sweep; `bench-quality` reads a reference from the run's `meshes/<side>/` or, if absent, from `$MESHFORGE_BENCH_REFS/<side>/<case>.f32`; when neither has it the row is unjudged and the notes name the missing file (no fallback to the 4096-path references). The 16384-path files are not in the repo: their SHA-256 sums and the rebuild command are in [refs/README.md](refs/README.md). AO, thickness and normal bakes integrate 2D domains and were not affected.
 
-Which rows count: `compare.py` puts a row in the geometric mean and the 2x tally only when its quality verdict is "match" or "within tolerance" (and the output counts match and no board kind brackets it). "differs" / "worse than Blender" rows are bracketed as "quality differs"; unjudged and reported verdicts as "not judged: <verdict>"; an unknown board kind as such. Tests: `python3 -m unittest discover -s bench-blender -p 'test_*.py'`.
+Which rows count: `compare.py` puts a row in the geometric mean and the 2x tally only when its quality verdict is "match" or "within tolerance" (and the output counts match and no board kind brackets it). "differs" / "worse than Blender" rows are bracketed as "quality differs"; unjudged and reported verdicts as "not judged: <verdict>"; an unknown board kind as such. The memory geometric mean uses the same rule: only rows whose speed counts. Tests: `python3 -m unittest discover -s bench-blender -p 'test_*.py'`.

@@ -1570,7 +1570,7 @@ fn checked_for(op: &str) -> &'static str {
         "bake_curvature" => "Pearson correlation of each side's map with the torus's analytic mean curvature inside the UV coverage",
         "bake_thickness" => "Pearson correlation of ours with Blender's AO-inside map (different measures; reported)",
         "bake_normal" => "angle between ours and Blender's normals inside the UV coverage (mean, p95, max); object space: both vs the analytic terrain normal",
-        "bake_lightmap" => "PSNR/SSIM of channel 0 inside the UV coverage: ours vs Blender, and both vs a converged 4096-path reference",
+        "bake_lightmap" => "PSNR/SSIM of channel 0 inside the UV coverage: ours vs Blender, and both vs a converged 16384-path reference",
         "bake_ao" => "PSNR/SSIM inside the UV coverage (margin excluded): ours vs Blender, and both vs a converged high-sample reference",
         "boolean" => "Hausdorff, normals, closed/manifold, volume",
         "revolve" | "loft" | "sweep_pipe" | "helix_tube" | "text" | "array" | "stl_import" => {
@@ -1592,7 +1592,7 @@ fn checked_for(op: &str) -> &'static str {
             "our alpha-tested shells + fins vs Blender's generated strands of the same length: silhouette IoU and coverage (4 ortho views)"
         }
         "hair_cards_bake" => {
-            "the finest card level textured with each side's baked alpha: silhouette IoU and coverage vs the strands (4 ortho views) at alpha cutoffs 1/255 and 0.5"
+            "the finest card level textured with each side's baked alpha: silhouette IoU and coverage vs the strands (4 ortho views) at alpha cutoffs 1/255, 0.3 (the hair_cards material's cutoff) and 0.5, beside opaque and flat-grey cards (controls); coverage accuracy (alpha-blended opacity vs the strands' fractional coverage per pixel: mean absolute error, bias) reported, not judged"
         }
         "hair_interpolate" => {
             "children of both: root distance to the surface, density evenness, child-to-guide deviation (own guides), lengths"
@@ -1602,6 +1602,62 @@ fn checked_for(op: &str) -> &'static str {
         }
         _ => "Hausdorff, normals, closed/boundary, volume (closed)",
     }
+}
+
+/// Where a bake reference `<rc>.f32` of one side is read from: this run's
+/// meshes (`"run"`), else the cached references in `<refs>/<side>/`
+/// (`"env"`, `$MESHFORGE_BENCH_REFS`; converged references are "reference"
+/// cases, built once with `--case`, never in a sweep). Missing: the run path.
+fn ref_file_in(side_dir: &Path, side: &str, rc: &str, refs: Option<&Path>) -> (PathBuf, &'static str) {
+    let here = side_dir.join(format!("{rc}.f32"));
+    if here.exists() {
+        return (here, "run");
+    }
+    match refs {
+        Some(d) => (d.join(side).join(format!("{rc}.f32")), "env"),
+        None => (here, "run"),
+    }
+}
+
+fn ref_file(side_dir: &Path, side: &str, rc: &str) -> (PathBuf, &'static str) {
+    let env = std::env::var_os("MESHFORGE_BENCH_REFS");
+    ref_file_in(side_dir, side, rc, env.as_deref().map(Path::new))
+}
+
+/// Note for a reference that is in neither place: names the file, never falls back.
+fn missing_ref_note(rc: &str, path: &Path, refs_set: bool) -> String {
+    format!(
+        "reference {rc} not found (looked at {}{}): not judged; rebuild: bench-blender/refs/README.md",
+        path.display(),
+        if refs_set { "" } else { "; MESHFORGE_BENCH_REFS not set" }
+    )
+}
+
+/// `<side>/<file>` -> sha256 from bench-blender/refs/SHA256SUMS, or an
+/// error naming the file when it cannot be read (then nothing is verified).
+fn listed_ref_sums(root: &Path) -> Result<std::collections::HashMap<String, String>, String> {
+    let p = root.join("bench-blender/refs/SHA256SUMS");
+    let text = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+    Ok(text
+        .lines()
+        .filter_map(|l| {
+            let mut it = l.split_whitespace();
+            let sha = it.next()?.to_string();
+            Some((it.next()?.to_string(), sha))
+        })
+        .collect())
+}
+
+/// sha256 of a reference file, where it came from, and whether it matches
+/// the committed sum (`matches` is null when the file is not listed).
+fn ref_check(path: &Path, source: &str, side: &str, rc: &str, sums: &std::collections::HashMap<String, String>) -> Value {
+    let sha = std::fs::read(path).map(|b| meshforge_bench::sha256::hex(&b)).ok();
+    let listed = sums.get(&format!("{side}/{rc}.f32")).cloned();
+    let matches = match (&sha, &listed) {
+        (Some(a), Some(b)) => json!(a == b),
+        _ => Value::Null,
+    };
+    json!({ "path": path.display().to_string(), "source": source, "sha256": sha, "listed_sha256": listed, "matches": matches })
 }
 
 fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, String> {
@@ -1635,7 +1691,7 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
         }));
     }
     if op == "bake_ao" || op == "bake_lightmap" {
-        return bake_case(case, &bdir, &mdir);
+        return bake_case(case, &bdir, &mdir, root);
     }
     if op == "bake_normal" {
         return normal_case(case, &bdir, &mdir);
@@ -2537,7 +2593,7 @@ fn main() -> ExitCode {
         .into_iter()
         .flatten()
         .filter(|c| c["status"].as_str() != Some("planned"))
-        .filter(|c| a.case.is_empty() || a.case.iter().any(|n| c["name"].as_str() == Some(n)))
+        .filter(|c| if a.case.is_empty() { c["status"].as_str() != Some("reference") } else { a.case.iter().any(|n| c["name"].as_str() == Some(n)) })
         .collect();
     let mut out = Vec::new();
     let mut failed = false;
@@ -2618,7 +2674,7 @@ fn load_raw(p: &Path) -> Result<Raw, String> {
     Ok(Raw { w, h, c, data, mask: b[12 + n * c * 4..].to_vec() })
 }
 
-fn bake_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value, String> {
+fn bake_case(case: &Value, bdir: &Path, mdir: &Path, root: &Path) -> Result<Value, String> {
     use meshforge::bake::{psnr_masked, ssim_masked, MASK_BAKED};
     let name = case["name"].as_str().unwrap_or("?");
     let op = case["op"].as_str().unwrap_or("?");
@@ -2678,33 +2734,100 @@ fn bake_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value, String> {
         100.0 * (mean(&m.data) / mean(&b.data) - 1.0)
     );
     if let Some(rc) = case["quality"]["reference_case"].as_str() {
-        let rb = bdir.join(format!("{rc}.f32"));
-        let rm = mdir.join(format!("{rc}.f32"));
-        if rb.exists() {
-            let r = ch0(load_raw(&rb)?);
-            let pb = pair(&b.data, &r.data);
-            let pm = pair(&m.data, &r.data);
-            let (qb, qm) = (
-                pb["psnr_db"].as_f64().unwrap_or(f64::NAN),
-                pm["psnr_db"].as_f64().unwrap_or(f64::NAN),
-            );
-            let tol_db = case["quality"]["tol_psnr_db"].as_f64().unwrap_or(0.0);
-            metrics["vs_blender_reference"] = json!({ "case": rc, "meshforge": pm, "blender": pb });
-            summary += &format!(" · vs Blender's converged ref: PSNR {qm:.2} / {qb:.2} dB (ours / Blender)");
-            if rm.exists() {
-                let r2 = ch0(load_raw(&rm)?);
-                metrics["vs_meshforge_reference"] = json!({ "case": rc,
-                    "meshforge": pair(&m.data, &r2.data), "blender": pair(&b.data, &r2.data),
-                    "references_agree": pair(&r2.data, &r.data) });
-                summary += &format!(
-                    "; refs agree {:.2} dB",
-                    metrics["vs_meshforge_reference"]["references_agree"]["psnr_db"].as_f64().unwrap_or(f64::NAN)
-                );
+        let (rb, sb) = ref_file(bdir, "blender", rc);
+        let (rm, sm) = ref_file(mdir, "meshforge", rc);
+        let refs_set = std::env::var_os("MESHFORGE_BENCH_REFS").is_some();
+        // A reference that is there but unusable leaves the row unjudged.
+        let load_ref = |p: &Path| -> Result<Raw, String> {
+            let r = ch0(load_raw(p).map_err(|e| format!("reference unreadable: {e}"))?);
+            if (r.w, r.h) != (w, h) {
+                return Err(format!("reference size mismatch: {} ({}x{}, row {w}x{h})", p.display(), r.w, r.h));
             }
-            verdict = if qm >= qb - tol_db { "within tolerance" } else { "differs" }.to_string();
-            notes.push(format!("judged by PSNR against Blender's converged bake ({rc}); tolerance {tol_db} dB"));
+            Ok(r)
+        };
+        if rb.exists() {
+            let (sums, sums_status) = match listed_ref_sums(root) {
+                Ok(m) => (m, json!({ "status": "ok" })),
+                Err(e) => {
+                    // Never a check that quietly does nothing: no sums file, no claim.
+                    notes.push(format!(
+                        "refs/SHA256SUMS not readable ({e}): references not verified, no claim against them"
+                    ));
+                    (Default::default(), json!({ "status": "missing", "error": e }))
+                }
+            };
+            let mut check = json!({ "blender": ref_check(&rb, sb, "blender", rc, &sums) });
+            if rm.exists() {
+                check["meshforge"] = ref_check(&rm, sm, "meshforge", rc, &sums);
+                if sb != sm {
+                    notes.push(format!(
+                        "references come from different places: Blender's from {sb} ({}), ours from {sm} ({})",
+                        rb.display(),
+                        rm.display()
+                    ));
+                }
+            }
+            for side in ["blender", "meshforge"] {
+                if check[side]["matches"] == json!(false) {
+                    notes.push(format!(
+                        "ref sha differs from refs/SHA256SUMS: {} (no claim against it until its sum is committed)",
+                        check[side]["path"].as_str().unwrap_or("?")
+                    ));
+                } else if check[side].is_object() && check[side]["listed_sha256"].is_null() && sums_status["status"] == "ok" {
+                    notes.push(format!(
+                        "reference {} is not listed in refs/SHA256SUMS (not verified)",
+                        check[side]["path"].as_str().unwrap_or("?")
+                    ));
+                }
+            }
+            check["sums"] = sums_status;
+            metrics["reference_check"] = check;
+            match load_ref(&rb) {
+                Err(e) => notes.push(format!("{e}: not judged")),
+                Ok(r) => {
+                    let pb = pair(&b.data, &r.data);
+                    let pm = pair(&m.data, &r.data);
+                    let (qb, qm) = (
+                        pb["psnr_db"].as_f64().unwrap_or(f64::NAN),
+                        pm["psnr_db"].as_f64().unwrap_or(f64::NAN),
+                    );
+                    let tol_db = case["quality"]["tol_psnr_db"].as_f64().unwrap_or(0.0);
+                    metrics["vs_blender_reference"] = json!({ "case": rc, "meshforge": pm, "blender": pb });
+                    summary += &format!(" · vs Blender's converged ref: PSNR {qm:.2} / {qb:.2} dB (ours / Blender)");
+                    if !rm.exists() {
+                        notes.push(format!(
+                            "our reference {rc} not found (looked at {}): references not compared, so a denoised row cannot claim; rebuild: bench-blender/refs/README.md",
+                            rm.display()
+                        ));
+                    } else {
+                        match load_ref(&rm) {
+                            Err(e) => notes.push(format!("{e}: references not compared, so a denoised row cannot claim")),
+                            Ok(r2) => {
+                                metrics["vs_meshforge_reference"] = json!({ "case": rc,
+                                    "meshforge": pair(&m.data, &r2.data), "blender": pair(&b.data, &r2.data),
+                                    "references_agree": pair(&r2.data, &r.data) });
+                                summary += &format!(
+                                    "; refs agree {:.2} dB",
+                                    metrics["vs_meshforge_reference"]["references_agree"]["psnr_db"].as_f64().unwrap_or(f64::NAN)
+                                );
+                            }
+                        }
+                    }
+                    verdict = if qm.is_nan() || qb.is_nan() {
+                        "unjudged (no reference)"
+                    } else if qm >= qb - tol_db {
+                        "within tolerance"
+                    } else {
+                        "differs"
+                    }
+                    .to_string();
+                    notes.push(format!("judged by PSNR against Blender's converged bake ({rc}); tolerance {tol_db} dB"));
+                }
+            }
         } else {
-            notes.push(format!("reference {rc} not found: not judged"));
+            // Never a silent fallback to another reference: say which file is missing.
+            notes.push(missing_ref_note(rc, &rb, refs_set));
+            eprintln!("bench-quality: {name}: reference {rc} not found at {}: row unjudged", rb.display());
         }
     }
     Ok(json!({
@@ -2976,7 +3099,7 @@ fn hair_cards_bake_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value,
     };
     let h = cards_from_strands(s, &CardOptions::default()).map_err(|e| e.to_string())?;
     let res = case["op_params"]["silhouette_res"].as_u64().unwrap_or(512) as u32;
-    let cuts = [1.0f32 / 255.0, 0.5];
+    let cuts = [1.0f32 / 255.0, 0.3, 0.5];
     let mut sides = serde_json::Map::new();
     let mut parts = Vec::new();
     let mut ious: Vec<Vec<f32>> = Vec::new();
@@ -3005,23 +3128,62 @@ fn hair_cards_bake_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value,
             iv.push(q.mean_iou);
             per.push(json!({ "cutoff": c, "iou": r6(q.mean_iou as f64), "coverage": r6(q.mean_coverage as f64) }));
         }
-        parts.push(format!("{side}: IoU {:.3} / {:.3} (cutoff 1/255 / 0.5)", iv[0], iv[1]));
+        let op = silhouette::compare_opacity(&s, &h.lods[0], Some(&tex), res);
+        parts.push(format!(
+            "{side}: IoU {:.3} / {:.3} / {:.3} (cutoff 1/255 / 0.3 / 0.5), opacity MAE {:.3} (bias {:+.3}, reported)",
+            iv[0], iv[1], iv[2], op.mean_mae, op.mean_bias
+        ));
         ious.push(iv);
-        sides.insert(side.into(), json!({ "size": [r.w, r.h], "covered_texels": r6(covered), "mean_alpha": r6(mean), "textured_lod0": per }));
+        sides.insert(side.into(), json!({ "size": [r.w, r.h], "covered_texels": r6(covered), "mean_alpha": r6(mean), "textured_lod0": per,
+                                          "opacity": { "mae": r6(op.mean_mae as f64), "bias": r6(op.mean_bias as f64), "mae_per_view": op.mae.iter().map(|&v| r6(v as f64)).collect::<Vec<_>>() } }));
     }
+    // Controls: the same cards fully opaque, and with a flat 50 % grey
+    // alpha (what the coverage measure gives without any bake).
+    let ctl = silhouette::compare(&s, &h.lods[0], res);
+    let cop = silhouette::compare_opacity(&s, &h.lods[0], None, res);
+    let (gw, gh) = (64u32, 32u32);
+    let grey = CardTextures {
+        width: gw,
+        height: gh,
+        alpha: vec![128; (gw * gh) as usize],
+        ..Default::default()
+    };
+    let gop = silhouette::compare_opacity(&s, &h.lods[0], Some(&grey), res);
+    let giou: Vec<f32> = cuts.iter().map(|&c| silhouette::compare_textured(&s, &h.lods[0], &grey, c, res).mean_iou).collect();
+    parts.push(format!(
+        "controls: opaque cards IoU {:.3}, MAE {:.3} (bias {:+.3}); flat 50 % alpha IoU {:.3} / {:.3} / {:.3}, MAE {:.3} (bias {:+.3})",
+        ctl.mean_iou, cop.mean_mae, cop.mean_bias, giou[0], giou[1], giou[2], gop.mean_mae, gop.mean_bias
+    ));
+    sides.insert("opaque_control".into(), json!({ "iou": r6(ctl.mean_iou as f64), "coverage": r6(ctl.mean_coverage as f64),
+                                                   "opacity": { "mae": r6(cop.mean_mae as f64), "bias": r6(cop.mean_bias as f64) } }));
+    sides.insert("flat_grey_control".into(), json!({ "iou": giou.iter().map(|&v| r6(v as f64)).collect::<Vec<_>>(),
+                                                      "opacity": { "mae": r6(gop.mean_mae as f64), "bias": r6(gop.mean_bias as f64) } }));
+    // Judged: silhouette IoU only (ours no lower than Blender's - 0.005 at
+    // every cutoff). Coverage MAE is reported, not judged: a flat grey
+    // alpha scores well on it, so it cannot rank bakes yet.
     let ok = ious[0].iter().zip(&ious[1]).all(|(m, b)| *m >= b - 0.005);
+    let verdict = if ok { "no worse on silhouette IoU" } else { "differs: worse on silhouette IoU" };
     Ok(json!({
         "name": name, "op": "hair_cards_bake", "status": "ok",
         "checked": checked_for("hair_cards_bake"),
         "summary": parts.join(" · "),
-        "verdict": if ok { "within tolerance" } else { "worse than Blender" },
+        "verdict": verdict,
         "notes": [
             "the same finest-level cards (shared atlas cells) textured with each side's coverage map; Blender: Cycles EMIT bake of the strands, selected to active".to_string(),
+            "verdict against this row's own Blender output on silhouette IoU only (opaque cards score about as high, see the controls); coverage accuracy (opacity MAE vs the strands' fractional coverage, one pixel mask for every texture) is reported, not judged: a flat 50 % alpha scores well on it".to_string(),
             match case["op_params"]["supersample"].as_u64().unwrap_or(1) {
                 1 => "Blender at 1x: one ray per texel centre (binary coverage, no anti-aliasing)".to_string(),
                 s => format!("Blender supersampled {s}x per side ({} rays per texel, box-averaged)", s * s),
             },
-            "reference row, no claim: Blender bakes every card that shares an atlas cell into it in turn (not a careful-user setup)".to_string(),
+            match case["op_params"]["blender_cards_per_cell"].as_u64() {
+                None => "reference row, no speed claim: Blender bakes every card that shares an atlas cell into it in turn (not a careful-user setup)".to_string(),
+                Some(k) => format!("careful-user row (speed claim): Blender's active object is {k} card(s) per atlas cell, the ones our bake uses (README Hair-card bake)"),
+            },
+            match case["op_params"]["blender_strands"].as_str().unwrap_or("all") {
+                "near" => "Blender's tubes: the strands within reach of the active cards (culled untimed)".to_string(),
+                "members" => "Blender's tubes: only the active cards' own strands".to_string(),
+                _ => "Blender's tubes: every strand".to_string(),
+            },
         ],
         "metrics": Value::Object(sides),
     }))
@@ -3085,6 +3247,63 @@ fn hair_cards_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ref_file_prefers_the_run_then_the_refs_dir() {
+        let t = std::env::temp_dir().join(format!("bq-ref-{}", std::process::id()));
+        let run = t.join("run/meshes/blender");
+        let refs = t.join("refs");
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::create_dir_all(refs.join("blender")).unwrap();
+        // Missing everywhere: the run path, source "run".
+        assert_eq!(ref_file_in(&run, "blender", "r", None), (run.join("r.f32"), "run"));
+        assert_eq!(ref_file_in(&run, "blender", "r", Some(&refs)), (refs.join("blender/r.f32"), "env"));
+        // In the refs dir only.
+        std::fs::write(refs.join("blender/r.f32"), b"x").unwrap();
+        assert_eq!(ref_file_in(&run, "blender", "r", Some(&refs)), (refs.join("blender/r.f32"), "env"));
+        // In the run too: the run wins.
+        std::fs::write(run.join("r.f32"), b"x").unwrap();
+        assert_eq!(ref_file_in(&run, "blender", "r", Some(&refs)), (run.join("r.f32"), "run"));
+        assert_eq!(ref_file_in(&run, "blender", "r", None), (run.join("r.f32"), "run"));
+        std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn missing_ref_note_names_the_file_and_never_falls_back() {
+        let n = missing_ref_note("bake_lightmap_room_1k_ref16k", Path::new("/x/blender/bake_lightmap_room_1k_ref16k.f32"), false);
+        assert!(n.contains("/x/blender/bake_lightmap_room_1k_ref16k.f32"), "{n}");
+        assert!(n.contains("not judged") && n.contains("MESHFORGE_BENCH_REFS not set") && n.contains("refs/README.md"), "{n}");
+        assert!(!missing_ref_note("r", Path::new("/y"), true).contains("not set"));
+    }
+
+    #[test]
+    fn ref_check_flags_a_sha_that_differs_from_the_sums() {
+        let t = std::env::temp_dir().join(format!("bq-sum-{}", std::process::id()));
+        std::fs::create_dir_all(&t).unwrap();
+        let f = t.join("r.f32");
+        std::fs::write(&f, b"abc").unwrap();
+        let good = meshforge_bench::sha256::hex(b"abc");
+        let mut sums = std::collections::HashMap::new();
+        sums.insert("blender/r.f32".to_string(), good.clone());
+        assert_eq!(ref_check(&f, "env", "blender", "r", &sums)["matches"], json!(true));
+        sums.insert("blender/r.f32".to_string(), "00".repeat(32));
+        let c = ref_check(&f, "env", "blender", "r", &sums);
+        assert_eq!(c["matches"], json!(false));
+        assert_eq!(c["sha256"], json!(good));
+        assert_eq!(ref_check(&f, "run", "meshforge", "r", &sums)["matches"], Value::Null);
+        std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn listed_ref_sums_reads_the_committed_file() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let sums = listed_ref_sums(&root).unwrap();
+        assert_eq!(sums.len(), 4, "{sums:?}");
+        assert!(sums.contains_key("blender/bake_lightmap_room_1k_ref16k.f32"));
+        // Outside the repo: an error naming the file, not an empty map.
+        let e = listed_ref_sums(Path::new("/nonexistent-root")).unwrap_err();
+        assert!(e.contains("/nonexistent-root/bench-blender/refs/SHA256SUMS"), "{e}");
+    }
 
     /// Two unit-ish quads sharing no edge: overlapping in UV they count,
     /// side by side they do not; one quad folded onto itself does not.

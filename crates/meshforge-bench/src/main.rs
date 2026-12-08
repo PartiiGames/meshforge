@@ -1439,6 +1439,10 @@ fn run_case(
         if let Some(b) = case.get("board_note") {
             res["board_note"] = b.clone();
         }
+        // Ours' effective denoise setting: compare.py brackets a denoised row by it.
+        if let Some(d) = op_params(case).get("denoise") {
+            res["denoise"] = d.clone();
+        }
         if let Some(tol) = case.get("count_tolerance") {
             res["count_tolerance"] = tol.clone();
         }
@@ -1541,9 +1545,11 @@ fn main() -> ExitCode {
     };
     let all: Vec<Value> = doc["cases"].as_array().cloned().unwrap_or_default();
     let planned = |c: &Value| c["status"].as_str() == Some("planned");
+    // "reference" cases (converged references) run only when named with --case.
+    let reference = |c: &Value| c["status"].as_str() == Some("reference");
     let mut selected: Vec<&Value> = Vec::new();
     if args.case.is_empty() {
-        selected.extend(all.iter().filter(|c| !planned(c)));
+        selected.extend(all.iter().filter(|c| !planned(c) && !reference(c)));
     } else {
         for name in &args.case {
             match all.iter().find(|c| c["name"].as_str() == Some(name)) {
@@ -1581,6 +1587,24 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         for c in &selected {
+            if c["op"].as_str() == Some("hair_cards_bake") {
+                let name = c["name"].as_str().unwrap_or("?");
+                match hair_cards::input_strands(c) {
+                    Ok(None) => {}
+                    Ok(Some(b)) => {
+                        let path = std::path::Path::new(dir).join(format!("{name}.strands"));
+                        if let Err(e) = std::fs::write(&path, &b) {
+                            eprintln!("{}: {e}", path.display());
+                            return ExitCode::from(2);
+                        }
+                        println!("INPUT {name}.strands {} strands", b.len() / 4);
+                    }
+                    Err(e) => {
+                        eprintln!("{name}: {e}");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
             let made = if c["op"].as_str() == Some("hair_cards_bake") {
                 hair_cards::input_glb(c)
             } else if c["input"]["generator"].as_str() == Some("pbr_glb") {
