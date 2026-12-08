@@ -7,6 +7,210 @@
  },
  "cases": [
   {
+   "name": "bake_lightmap_classroom_1k_s4",
+   "status": "active",
+   "phase": "parity",
+   "input": {
+    "generator": "scene",
+    "params": {
+     "name": "classroom"
+    }
+   },
+   "op": "bake_lightmap",
+   "op_params": {
+    "size": 1024,
+    "samples": 4,
+    "bounces": 3,
+    "margin": 4,
+    "seed": 0,
+    "albedo": 0.8,
+    "lights": [
+     {
+      "type": "sun",
+      "direction": [
+       -0.874,
+       0.0825,
+       -0.479
+      ],
+      "strength": 3.0
+     },
+     {
+      "type": "point",
+      "position": [
+       -3.7724,
+       2.197,
+       2.8151
+      ],
+      "power": 60.0
+     },
+     {
+      "type": "point",
+      "position": [
+       1.9932,
+       -2.7301,
+       2.3142
+      ],
+      "power": 100.0
+     },
+     {
+      "type": "point",
+      "position": [
+       1.9932,
+       -0.6675,
+       2.3142
+      ],
+      "power": 100.0
+     },
+     {
+      "type": "point",
+      "position": [
+       1.9932,
+       1.4136,
+       2.3142
+      ],
+      "power": 100.0
+     },
+     {
+      "type": "point",
+      "position": [
+       -0.5977,
+       -2.7301,
+       2.3142
+      ],
+      "power": 100.0
+     },
+     {
+      "type": "point",
+      "position": [
+       -0.5977,
+       -0.6675,
+       2.3142
+      ],
+      "power": 100.0
+     },
+     {
+      "type": "point",
+      "position": [
+       -0.5977,
+       1.4136,
+       2.3142
+      ],
+      "power": 100.0
+     }
+    ]
+   },
+   "max_repeat": 3,
+   "note": "Blender's Classroom demo scene (CC0, Christophe Seux; bench-blender/scenes.json): 602,800 triangles, one grey diffuse object, lightmap UV from scene_export.py. Light rig: the scene's sun direction, corridor point light and six ceiling lamp positions (area lights and emissive lamps left out; strengths ours).",
+   "quality": {
+    "reference_case": "bake_lightmap_classroom_1k_ref",
+    "clamp": 1.0,
+    "tol_psnr_db": 0.0,
+    "note": "channel 0 of the RGB lightmap on interior texels; PSNR with peak 1 on min(irradiance / pi, 1) (the point lights sit inside lamp housings: a few texels reach 300-650); full-range metrics reported beside it"
+   }
+  },
+  {
+   "name": "bake_lightmap_classroom_1k_s8",
+   "status": "active",
+   "phase": "parity",
+   "input": {
+    "generator": "scene",
+    "params": {
+     "name": "classroom"
+    }
+   },
+   "op": "bake_lightmap",
+   "op_params": {
+    "size": 1024,
+    "samples": 8,
+    "bounces": 3,
+    "margin": 4,
+    "seed": 0,
+    "albedo": 0.8,
+    "lights": [
+     {
+      "type": "sun",
+      "direction": [
+       -0.874,
+       0.0825,
+       -0.479
+      ],
+      "strength": 3.0
+     },
+     {
+      "type": "point",
+      "position": [
+       -3.7724,
+       2.197,
+       2.8151
+      ],
+      "power": 60.0
+     },
+     {
+      "type": "point",
+      "position": [
+       1.9932,
+       -2.7301,
+       2.3142
+      ],
+      "power": 100.0
+     },
+     {
+      "type": "point",
+      "position": [
+       1.9932,
+       -0.6675,
+       2.3142
+      ],
+      "power": 100.0
+     },
+     {
+      "type": "point",
+      "position": [
+       1.9932,
+       1.4136,
+       2.3142
+      ],
+      "power": 100.0
+     },
+     {
+      "type": "point",
+      "position": [
+       -0.5977,
+       -2.7301,
+       2.3142
+      ],
+      "power": 100.0
+     },
+     {
+      "type": "point",
+      "position": [
+       -0.5977,
+       -0.6675,
+       2.3142
+      ],
+      "power": 100.0
+     },
+     {
+      "type": "point",
+      "position": [
+       -0.5977,
+       1.4136,
+       2.3142
+      ],
+      "power": 100.0
+     }
+    ]
+   },
+   "max_repeat": 3,
+   "note": "Blender's Classroom demo scene (CC0, Christophe Seux; bench-blender/scenes.json): 602,800 triangles, one grey diffuse object, lightmap UV from scene_export.py. Light rig: the scene's sun direction, corridor point light and six ceiling lamp positions (area lights and emissive lamps left out; strengths ours).",
+   "quality": {
+    "reference_case": "bake_lightmap_classroom_1k_ref",
+    "clamp": 1.0,
+    "tol_psnr_db": 0.0,
+    "note": "channel 0 of the RGB lightmap on interior texels; PSNR with peak 1 on min(irradiance / pi, 1) (the point lights sit inside lamp housings: a few texels reach 300-650); full-range metrics reported beside it"
+   }
+  },
+  {
    "name": "bake_lightmap_classroom_1k_s16",
    "status": "active",
    "phase": "parity",
@@ -20,6 +224,312 @@
    "op_params": {
     "size": 1024,
     "samples": 16,
+    "bounces": 3,
+    "margin": 4,
+    "seed": 0,
+    "albedo": 0.8,
+    "lights": [
+     {
+      "type": "sun",
+      "direction": [
+       -0.874,
+       0.0825,
+       -0.479
+      ],
+      "strength": 3.0
+     },
+     {
+      "type": "point",
+      "position": [
+       -3.7724,
+       2.197,
+       2.8151
+      ],
+      "power": 60.0
+     },
+     {
+      "type": "point",
+      "position": [
+       1.9932,
+       -2.7301,
+       2.3142
+      ],
+      "power": 100.0
+     },
+     {
+      "type": "point",
+      "position": [
+       1.9932,
+       -0.6675,
+       2.3142
+      ],
+      "power": 100.0
+     },
+     {
+      "type": "point",
+      "position": [
+       1.9932,
+       1.4136,
+       2.3142
+      ],
+      "power": 100.0
+     },
+     {
+      "type": "point",
+      "position": [
+       -0.5977,
+       -2.7301,
+       2.3142
+      ],
+      "power": 100.0
+     },
+     {
+      "type": "point",
+      "position": [
+       -0.5977,
+       -0.6675,
+       2.3142
+      ],
+      "power": 100.0
+     },
+     {
+      "type": "point",
+      "position": [
+       -0.5977,
+       1.4136,
+       2.3142
+      ],
+      "power": 100.0
+     }
+    ]
+   },
+   "max_repeat": 3,
+   "note": "Blender's Classroom demo scene (CC0, Christophe Seux; bench-blender/scenes.json): 602,800 triangles, one grey diffuse object, lightmap UV from scene_export.py. Light rig: the scene's sun direction, corridor point light and six ceiling lamp positions (area lights and emissive lamps left out; strengths ours).",
+   "quality": {
+    "reference_case": "bake_lightmap_classroom_1k_ref",
+    "clamp": 1.0,
+    "tol_psnr_db": 0.0,
+    "note": "channel 0 of the RGB lightmap on interior texels; PSNR with peak 1 on min(irradiance / pi, 1) (the point lights sit inside lamp housings: a few texels reach 300-650); full-range metrics reported beside it"
+   }
+  },
+  {
+   "name": "bake_lightmap_classroom_1k_s32",
+   "status": "active",
+   "phase": "parity",
+   "input": {
+    "generator": "scene",
+    "params": {
+     "name": "classroom"
+    }
+   },
+   "op": "bake_lightmap",
+   "op_params": {
+    "size": 1024,
+    "samples": 32,
+    "bounces": 3,
+    "margin": 4,
+    "seed": 0,
+    "albedo": 0.8,
+    "lights": [
+     {
+      "type": "sun",
+      "direction": [
+       -0.874,
+       0.0825,
+       -0.479
+      ],
+      "strength": 3.0
+     },
+     {
+      "type": "point",
+      "position": [
+       -3.7724,
+       2.197,
+       2.8151
+      ],
+      "power": 60.0
+     },
+     {
+      "type": "point",
+      "position": [
+       1.9932,
+       -2.7301,
+       2.3142
+      ],
+      "power": 100.0
+     },
+     {
+      "type": "point",
+      "position": [
+       1.9932,
+       -0.6675,
+       2.3142
+      ],
+      "power": 100.0
+     },
+     {
+      "type": "point",
+      "position": [
+       1.9932,
+       1.4136,
+       2.3142
+      ],
+      "power": 100.0
+     },
+     {
+      "type": "point",
+      "position": [
+       -0.5977,
+       -2.7301,
+       2.3142
+      ],
+      "power": 100.0
+     },
+     {
+      "type": "point",
+      "position": [
+       -0.5977,
+       -0.6675,
+       2.3142
+      ],
+      "power": 100.0
+     },
+     {
+      "type": "point",
+      "position": [
+       -0.5977,
+       1.4136,
+       2.3142
+      ],
+      "power": 100.0
+     }
+    ]
+   },
+   "max_repeat": 3,
+   "note": "Blender's Classroom demo scene (CC0, Christophe Seux; bench-blender/scenes.json): 602,800 triangles, one grey diffuse object, lightmap UV from scene_export.py. Light rig: the scene's sun direction, corridor point light and six ceiling lamp positions (area lights and emissive lamps left out; strengths ours).",
+   "quality": {
+    "reference_case": "bake_lightmap_classroom_1k_ref",
+    "clamp": 1.0,
+    "tol_psnr_db": 0.0,
+    "note": "channel 0 of the RGB lightmap on interior texels; PSNR with peak 1 on min(irradiance / pi, 1) (the point lights sit inside lamp housings: a few texels reach 300-650); full-range metrics reported beside it"
+   }
+  },
+  {
+   "name": "bake_lightmap_classroom_1k_s64",
+   "status": "active",
+   "phase": "parity",
+   "input": {
+    "generator": "scene",
+    "params": {
+     "name": "classroom"
+    }
+   },
+   "op": "bake_lightmap",
+   "op_params": {
+    "size": 1024,
+    "samples": 64,
+    "bounces": 3,
+    "margin": 4,
+    "seed": 0,
+    "albedo": 0.8,
+    "lights": [
+     {
+      "type": "sun",
+      "direction": [
+       -0.874,
+       0.0825,
+       -0.479
+      ],
+      "strength": 3.0
+     },
+     {
+      "type": "point",
+      "position": [
+       -3.7724,
+       2.197,
+       2.8151
+      ],
+      "power": 60.0
+     },
+     {
+      "type": "point",
+      "position": [
+       1.9932,
+       -2.7301,
+       2.3142
+      ],
+      "power": 100.0
+     },
+     {
+      "type": "point",
+      "position": [
+       1.9932,
+       -0.6675,
+       2.3142
+      ],
+      "power": 100.0
+     },
+     {
+      "type": "point",
+      "position": [
+       1.9932,
+       1.4136,
+       2.3142
+      ],
+      "power": 100.0
+     },
+     {
+      "type": "point",
+      "position": [
+       -0.5977,
+       -2.7301,
+       2.3142
+      ],
+      "power": 100.0
+     },
+     {
+      "type": "point",
+      "position": [
+       -0.5977,
+       -0.6675,
+       2.3142
+      ],
+      "power": 100.0
+     },
+     {
+      "type": "point",
+      "position": [
+       -0.5977,
+       1.4136,
+       2.3142
+      ],
+      "power": 100.0
+     }
+    ]
+   },
+   "max_repeat": 3,
+   "note": "Blender's Classroom demo scene (CC0, Christophe Seux; bench-blender/scenes.json): 602,800 triangles, one grey diffuse object, lightmap UV from scene_export.py. Light rig: the scene's sun direction, corridor point light and six ceiling lamp positions (area lights and emissive lamps left out; strengths ours).",
+   "quality": {
+    "reference_case": "bake_lightmap_classroom_1k_ref",
+    "clamp": 1.0,
+    "tol_psnr_db": 0.0,
+    "note": "channel 0 of the RGB lightmap on interior texels; PSNR with peak 1 on min(irradiance / pi, 1) (the point lights sit inside lamp housings: a few texels reach 300-650); full-range metrics reported beside it"
+   }
+  },
+  {
+   "name": "bake_lightmap_classroom_1k_s128",
+   "status": "active",
+   "phase": "parity",
+   "input": {
+    "generator": "scene",
+    "params": {
+     "name": "classroom"
+    }
+   },
+   "op": "bake_lightmap",
+   "op_params": {
+    "size": 1024,
+    "samples": 128,
     "bounces": 3,
     "margin": 4,
     "seed": 0,
