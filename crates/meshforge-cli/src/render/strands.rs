@@ -2009,6 +2009,22 @@ impl BandCtx<'_> {
                 }
             }
         }
+        // DIAG ONLY (hair-look-diag6): MF_AOV=1 returns the key light's
+        // optical depth n / 64 (R), the hair's total depth along the same
+        // light ray / 64 (G) and 1 where an opaque mesh is behind (B).
+        static AOV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *AOV.get_or_init(|| std::env::var("MF_AOV").is_ok()) {
+            if let Some(m) = self.maps.first().and_then(|m| m.as_ref()) {
+                let (_, n) = m.lookup(add(p, scale(m.dir, light_bias)), bias);
+                let (u, v) = m.uv(p);
+                let (x, y) = ((u.max(0.0) as usize).min(m.res - 1), (v.max(0.0) as usize).min(m.res - 1));
+                let k = y * m.res + x;
+                let tot = m.texel_hair(k, 1e9);
+                let backed = if m.zop[k].is_finite() { 1.0 } else { 0.0 };
+                return [n / 64.0, tot / 64.0, backed];
+            }
+            return [0.0; 3];
+        }
         for (li, (l, d)) in self.lights.iter().enumerate() {
             let (t, n) = self.maps[li].as_ref().map_or((1.0, 0.0), |m| m.lookup(add(p, scale(m.dir, light_bias)), bias));
             // Dual scattering (Zinke et al. 2008): direct light reaches the
