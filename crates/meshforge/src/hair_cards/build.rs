@@ -45,12 +45,19 @@ struct Prepared {
     length: f32,
     radius: [f32; 2],
     normal: Vec3,
+    /// The strand's points in the leaf-ordered copy (set once the strands
+    /// are in leaf order; empty before).
+    span: [u32; 2],
 }
 
 impl Prepared {
     fn points<'a>(&self, s: &StrandsRef<'a>) -> &'a [Point3] {
         let i = self.index as usize;
         &s.positions[s.offsets[i] as usize..s.offsets[i + 1] as usize]
+    }
+    /// The strand's points in the leaf-ordered copy.
+    fn ordered<'a>(&self, pts: &'a [Point3]) -> &'a [Point3] {
+        &pts[self.span[0] as usize..self.span[1] as usize]
     }
 }
 
@@ -399,7 +406,7 @@ impl Gathered {
 /// them, an even stride of big clumps).
 fn gather_strands(
     g: &mut Gathered,
-    s: &StrandsRef,
+    pts: &[Point3],
     members: &[Prepared],
     o: &CardOptions,
     lod: usize,
@@ -437,17 +444,9 @@ fn gather_strands(
     let lines = cap + usize::from(extra.is_some());
     let lcard = lcard.min(extra.map_or(lstat, |p| p.length.max(lstat)));
     g.reset(ns, lines, lcard, nsum, members.len() as u32, 0.05);
-    // Members are scattered through the input: load a word of each first
-    // (independent loads, so the cache misses overlap instead of each
-    // stalling its own walk).
-    let mut touch = 0.0f32;
-    for i in 0..cap {
-        let pts = member(i).points(s);
-        touch += pts[0][0] + pts[pts.len() / 2][0] + pts[pts.len() - 1][0];
-    }
-    std::hint::black_box(touch);
+    // The members' points are one contiguous run of the leaf-ordered copy.
     for p in (0..cap).map(member).chain(extra) {
-        g.add_line(p.points(s), p.length, p.radius, 1.0);
+        g.add_line(p.ordered(pts), p.length, p.radius, 1.0);
     }
 }
 
@@ -780,6 +779,7 @@ pub fn cards_from_strands(
             length: len,
             radius: strands.radius_of(i),
             normal,
+            span: [0, 0],
         })
     };
     #[cfg(feature = "rayon")]
@@ -881,8 +881,45 @@ pub fn cards_from_strands(
     // Strands in leaf order: every card is one contiguous range of them.
     let (order, range) = tree.order_by_leaves(&leaf);
     drop(leaf);
-    let prep: Vec<Prepared> = order.iter().map(|&i| prep[i as usize]).collect();
+    let mut prep: Vec<Prepared> = order.iter().map(|&i| prep[i as usize]).collect();
     drop(order);
+    // Every strand's points copied once into leaf order, so a card reads
+    // one contiguous run instead of strands scattered through the input
+    // (each strand is read by up to one card per level).
+    let mut total = 0u32;
+    for p in prep.iter_mut() {
+        let i = p.index as usize;
+        let c = strands.offsets[i + 1] - strands.offsets[i];
+        p.span = [total, total + c];
+        total += c;
+    }
+    let mut lpts: Vec<Point3> = vec![[0.0; 3]; total as usize];
+    {
+        const BLOCK: usize = 1024;
+        let mut rest: &mut [Point3] = &mut lpts;
+        let mut parts: Vec<(&[Prepared], &mut [Point3])> = Vec::with_capacity(prep.len().div_ceil(BLOCK));
+        for blk in prep.chunks(BLOCK) {
+            let len = (blk[blk.len() - 1].span[1] - blk[0].span[0]) as usize;
+            let (head, tail) = std::mem::take(&mut rest).split_at_mut(len);
+            parts.push((blk, head));
+            rest = tail;
+        }
+        let fill = |(blk, out): (&[Prepared], &mut [Point3])| {
+            let base = blk[0].span[0] as usize;
+            for p in blk {
+                out[p.span[0] as usize - base..p.span[1] as usize - base]
+                    .copy_from_slice(p.points(&strands));
+            }
+        };
+        #[cfg(feature = "rayon")]
+        {
+            use rayon::prelude::*;
+            parts.into_par_iter().for_each(fill);
+        }
+        #[cfg(not(feature = "rayon"))]
+        parts.into_iter().for_each(fill);
+    }
+    clock.lap("order", &mut timings);
     let card_range = |lod: usize, k: usize| {
         let [a, b] = range[cuts[lod][k] as usize];
         &prep[a as usize..b as usize]
@@ -893,7 +930,7 @@ pub fn cards_from_strands(
         .flat_map(|(lod, c)| (0..c.len() as u32).map(move |k| (lod, k)))
         .collect();
     let build = |g: &mut Gathered, &(lod, k): &(usize, u32)| {
-        gather_strands(g, &strands, card_range(lod, k as usize), opts, lod);
+        gather_strands(g, &lpts, card_range(lod, k as usize), opts, lod);
         build_strip(g, opts, lod)
     };
     // Every level's strips in one parallel pass (levels are independent).
@@ -920,6 +957,7 @@ pub fn cards_from_strands(
         .map(|c| all_strips.by_ref().take(c.len()).collect())
         .collect();
     clock.lap("strips", &mut timings);
+    drop(lpts);
     // Levels are assembled in parallel (each is independent).
     let assemble = |(lod, strips): (usize, Vec<Strip>)| -> CardLod {
         // Atlas cells by width-to-length class.
