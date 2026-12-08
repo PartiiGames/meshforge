@@ -272,4 +272,94 @@ mod tests {
             assert!(bake_ao(&q, &[], &o).is_err());
         }
     }
+
+    /// Where an AO bake's time goes (bench-like terrain, 1024², 64 samples):
+    /// `cargo test --release -p meshforge --lib bake::ao::tests::perf -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn perf_split() {
+        use crate::bake::sample::{cosine_dir, onb, sobol2, texel_key};
+        let n = 256u32;
+        let w = n + 1;
+        let z = |x: f32, y: f32| 0.3 * (3.0 * x).sin() * (2.5 * y).cos() + 0.05 * (17.0 * x).sin() * (13.0 * y).cos();
+        let mut positions = Vec::new();
+        let mut uvs = Vec::new();
+        for j in 0..w {
+            for i in 0..w {
+                let (x, y) = (i as f32 / n as f32 * 2.0 - 1.0, j as f32 / n as f32 * 2.0 - 1.0);
+                positions.push([x, y, z(x, y)]);
+                uvs.push([i as f32 / n as f32, j as f32 / n as f32]);
+            }
+        }
+        let mut tris = Vec::new();
+        for j in 0..n {
+            for i in 0..n {
+                let v = j * w + i;
+                tris.push([v, v + 1, v + 1 + w]);
+                tris.push([v, v + 1 + w, v + w]);
+            }
+        }
+        let mesh_n: Vec<crate::math::Vec3> = positions
+            .iter()
+            .map(|p| {
+                let e = 1e-3;
+                let (dx, dy) = ((z(p[0] + e, p[1]) - z(p[0] - e, p[1])) / (2.0 * e), (z(p[0], p[1] + e) - z(p[0], p[1] - e)) / (2.0 * e));
+                normalize([-dx, -dy, 1.0])
+            })
+            .collect();
+        let surf = BakeSurface { positions: positions.clone(), normals: mesh_n.clone(), uvs, tris: tris.clone() };
+        let bvh = Bvh::new(&positions, &tris);
+        let texels = 100_000usize;
+        let pick = |t: usize| (t * 7919) % positions.len();
+        let t0 = std::time::Instant::now();
+        let mut acc = 0.0f32;
+        for t in 0..texels {
+            let nn = mesh_n[pick(t)];
+            let (tb, bb) = onb(nn);
+            let key = texel_key(0, t as u64);
+            for s in 0..64 {
+                acc += cosine_dir(sobol2(s, key), nn, tb, bb)[2];
+            }
+        }
+        let td = t0.elapsed();
+        let mut fan = Fan::default();
+        let t0 = std::time::Instant::now();
+        let mut hf = 0u32;
+        for t in 0..texels {
+            let (p, nn) = (positions[pick(t)], mesh_n[pick(t)]);
+            let o = [p[0] + nn[0] * 4e-5, p[1] + nn[1] * 4e-5, p[2] + nn[2] * 4e-5];
+            let (tb, bb) = onb(nn);
+            let key = texel_key(0, t as u64);
+            fan.clear();
+            for s in 0..64 {
+                fan.push(cosine_dir(sobol2(s, key), nn, tb, bb));
+            }
+            hf += bvh.intersect_any_fan(o, &fan, 0.0, 0.5).count_ones();
+        }
+        let tf = t0.elapsed();
+        let t0 = std::time::Instant::now();
+        let mut hs = 0u32;
+        for t in 0..texels {
+            let (p, nn) = (positions[pick(t)], mesh_n[pick(t)]);
+            let o = [p[0] + nn[0] * 4e-5, p[1] + nn[1] * 4e-5, p[2] + nn[2] * 4e-5];
+            let (tb, bb) = onb(nn);
+            let key = texel_key(0, t as u64);
+            for s in 0..64 {
+                hs += bvh.intersect_any(o, cosine_dir(sobol2(s, key), nn, tb, bb), 0.0, 0.5) as u32;
+            }
+        }
+        let ts = t0.elapsed();
+        eprintln!("1 thread, {texels} texels x 64: directions {td:?} ({acc:.0}); fans {tf:?} ({hf} hits); single rays {ts:?} ({hs} hits)");
+        let whole = || {
+            for _ in 0..2 {
+                let t0 = std::time::Instant::now();
+                let img = bake_ao(&surf, &[], &AoOptions { width: 1024, height: 1024, samples: 64, distance: 0.5, margin: 16, ..Default::default() }).unwrap();
+                eprintln!("whole bake 1024² x 64: {:?} (mean {:.4})", t0.elapsed(), img.data.iter().sum::<f32>() / img.data.len() as f32);
+            }
+        };
+        #[cfg(feature = "rayon")]
+        rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap().install(whole);
+        #[cfg(not(feature = "rayon"))]
+        whole();
+    }
 }
