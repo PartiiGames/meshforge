@@ -1633,16 +1633,19 @@ fn missing_ref_note(rc: &str, path: &Path, refs_set: bool) -> String {
     )
 }
 
-/// `<side>/<file>` -> sha256 from bench-blender/refs/SHA256SUMS (empty if absent).
-fn listed_ref_sums(root: &Path) -> std::collections::HashMap<String, String> {
-    std::fs::read_to_string(root.join("bench-blender/refs/SHA256SUMS"))
-        .unwrap_or_default()
+/// `<side>/<file>` -> sha256 from bench-blender/refs/SHA256SUMS, or an
+/// error naming the file when it cannot be read (then nothing is verified).
+fn listed_ref_sums(root: &Path) -> Result<std::collections::HashMap<String, String>, String> {
+    let p = root.join("bench-blender/refs/SHA256SUMS");
+    let text = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+    Ok(text
         .lines()
         .filter_map(|l| {
             let mut it = l.split_whitespace();
-            Some((it.nth(1)?.to_string(), l.split_whitespace().next()?.to_string()))
+            let sha = it.next()?.to_string();
+            Some((it.next()?.to_string(), sha))
         })
-        .collect()
+        .collect())
 }
 
 /// sha256 of a reference file, where it came from, and whether it matches
@@ -2743,7 +2746,16 @@ fn bake_case(case: &Value, bdir: &Path, mdir: &Path, root: &Path) -> Result<Valu
             Ok(r)
         };
         if rb.exists() {
-            let sums = listed_ref_sums(root);
+            let (sums, sums_status) = match listed_ref_sums(root) {
+                Ok(m) => (m, json!({ "status": "ok" })),
+                Err(e) => {
+                    // Never a check that quietly does nothing: no sums file, no claim.
+                    notes.push(format!(
+                        "refs/SHA256SUMS not readable ({e}): references not verified, no claim against them"
+                    ));
+                    (Default::default(), json!({ "status": "missing", "error": e }))
+                }
+            };
             let mut check = json!({ "blender": ref_check(&rb, sb, "blender", rc, &sums) });
             if rm.exists() {
                 check["meshforge"] = ref_check(&rm, sm, "meshforge", rc, &sums);
@@ -2757,9 +2769,18 @@ fn bake_case(case: &Value, bdir: &Path, mdir: &Path, root: &Path) -> Result<Valu
             }
             for side in ["blender", "meshforge"] {
                 if check[side]["matches"] == json!(false) {
-                    notes.push(format!("ref sha differs from refs/SHA256SUMS: {}", check[side]["path"].as_str().unwrap_or("?")));
+                    notes.push(format!(
+                        "ref sha differs from refs/SHA256SUMS: {} (no claim against it until its sum is committed)",
+                        check[side]["path"].as_str().unwrap_or("?")
+                    ));
+                } else if check[side].is_object() && check[side]["listed_sha256"].is_null() && sums_status["status"] == "ok" {
+                    notes.push(format!(
+                        "reference {} is not listed in refs/SHA256SUMS (not verified)",
+                        check[side]["path"].as_str().unwrap_or("?")
+                    ));
                 }
             }
+            check["sums"] = sums_status;
             metrics["reference_check"] = check;
             match load_ref(&rb) {
                 Err(e) => notes.push(format!("{e}: not judged")),
@@ -3276,9 +3297,12 @@ mod tests {
     #[test]
     fn listed_ref_sums_reads_the_committed_file() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let sums = listed_ref_sums(&root);
+        let sums = listed_ref_sums(&root).unwrap();
         assert_eq!(sums.len(), 4, "{sums:?}");
         assert!(sums.contains_key("blender/bake_lightmap_room_1k_ref16k.f32"));
+        // Outside the repo: an error naming the file, not an empty map.
+        let e = listed_ref_sums(Path::new("/nonexistent-root")).unwrap_err();
+        assert!(e.contains("/nonexistent-root/bench-blender/refs/SHA256SUMS"), "{e}");
     }
 
     /// Two unit-ish quads sharing no edge: overlapping in UV they count,

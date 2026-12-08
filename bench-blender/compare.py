@@ -33,7 +33,10 @@ than REFS_AGREE_MIN_DB, or the case is marked
 cases files whose params ask for a denoise pass (denoise > 0) and that has no
 board kind is treated as `denoised_matched_psnr`, so it never counts as a plain row.
 Only rows whose quality verdict is "match" or "within tolerance" count in the
-geometric mean and the tally. Any other verdict brackets the speed: "differs"
+geometric mean and the tally. A row judged against a converged reference whose
+sha differs from bench-blender/refs/SHA256SUMS, or judged when that file could
+not be read, makes no claim (bracketed, with a WARNING), raw rows included.
+Any other verdict brackets the speed: "differs"
 or "worse than Blender" as "quality differs", unjudged or reported verdicts as
 "not judged: <verdict>". A denoised row claims matched PSNR only with a
 claiming verdict and references that agree by REFS_AGREE_MIN_DB or more in the
@@ -94,6 +97,20 @@ def denoise_note(qc):
     return bias, agree
 
 
+def ref_problem(qc):
+    """Why no row may claim against this row's converged references, or None:
+    a reference sha that differs from bench-blender/refs/SHA256SUMS, or a
+    sums file bench-quality could not read (nothing verified)."""
+    rc = (((qc or {}).get("metrics") or {}).get("reference_check")) or {}
+    if not rc:
+        return None
+    if (rc.get("sums") or {}).get("status") == "missing":
+        return "refs/SHA256SUMS not readable, references not verified"
+    if ref_mismatches(qc):
+        return "ref sha differs from refs/SHA256SUMS"
+    return None
+
+
 def ref_mismatches(qc):
     """Paths of the converged references whose sha256 differs from
     bench-blender/refs/SHA256SUMS (bench-quality's metrics.reference_check)."""
@@ -104,6 +121,8 @@ def ref_mismatches(qc):
 def speed_cell(bt, mt, mc, qc, cm):
     """The speed-up cell of one row and how it counts: (text, kind), kind one of
     'counted' (in the geometric mean and tally), 'withheld' (no quality result),
+    'unverified ref' (judged against a reference that does not match
+    bench-blender/refs/SHA256SUMS, or with that file unreadable),
     'differs' / 'not judged' (verdict not in CLAIM_VERDICTS), 'board' (a board
     kind keeps it out), 'mismatch' (output counts differ) or 'none' (no time)."""
     if not (bt and mt):
@@ -114,6 +133,10 @@ def speed_cell(bt, mt, mc, qc, cm):
     s = bt / mt
     verdict = str(qc.get("verdict", ""))
     board = (mc or {}).get("board")
+    rp = ref_problem(qc)
+    if rp:
+        # Policy: nothing judged against an unverified reference claims, raw rows included.
+        return "(%.2fx, no claim: %s)" % (s, rp), "unverified ref"
     if board is not None and board not in BOARD_KINDS:
         return "(%.2fx, unknown board kind %r)" % (s, board), "board"
     if board == "no_blender_equivalent":
@@ -129,8 +152,6 @@ def speed_cell(bt, mt, mc, qc, cm):
         bias, agree = denoise_note(qc)
         if board == "denoised_no_claim":
             why = "the converged references disagree"
-        elif ref_mismatches(qc):
-            why = "ref sha differs from refs/SHA256SUMS"
         elif agree is None:
             why = "references not compared in this run"
         elif agree < REFS_AGREE_MIN_DB:
@@ -266,7 +287,7 @@ def mem_of(c):
     return m.get("op_peak_extra_kib"), m.get("peak_kib"), m.get("method")
 
 
-MEM_KIND_NOTE = {"withheld": "withheld", "differs": "quality differs", "not judged": "not judged",
+MEM_KIND_NOTE = {"unverified ref": "no claim: reference not verified", "withheld": "withheld", "differs": "quality differs", "not judged": "not judged",
                  "mismatch": "output differs", "none": "no time"}
 
 
@@ -444,7 +465,9 @@ def main(argv=None):
         print("Blender start-up (not included above): median %.0f ms." % st["median_ms"])
     for n in names:
         for path in ref_mismatches(qcases.get(n)):
-            notes.append("%s: ref sha differs from refs/SHA256SUMS (%s); rebuild or check bench-blender/refs/README.md" % (n, path))
+            notes.append("%s: ref sha differs from refs/SHA256SUMS (%s), so the row makes no claim; commit the rebuilt references' sums (bench-blender/refs/README.md)" % (n, path))
+        if (((((qcases.get(n) or {}).get("metrics") or {}).get("reference_check") or {}).get("sums")) or {}).get("status") == "missing":
+            notes.append("%s: refs/SHA256SUMS was not readable when judged, so the row makes no claim" % n)
     for note in notes:
         print("WARNING: " + note)
     return 1 if withheld or qdoc is None else 0
