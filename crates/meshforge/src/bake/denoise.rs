@@ -13,6 +13,15 @@
 //! - value: the difference in value against the local noise level (a 3x3
 //!   spatial standard deviation, as in SVGF), so real detail survives.
 //!
+//! The value weight drops outliers, and in a path-traced map the outliers
+//! are mostly bright (rare paths that found a light), so the filtered map
+//! comes out darker than its input on average. Energy correction undoes
+//! that: the same à-trous passes with the geometry weights only (a linear
+//! filter, so it keeps the mean) blur the input's and the result's luma,
+//! and each texel is scaled by the ratio of the two blurs. That restores
+//! the local mean at the filter's reach while keeping the edge-aware
+//! detail. The result stays within the input's range per channel.
+//!
 //! Only baked texels are read and written. The result is a pure function of
 //! the input: rows are filtered in parallel, but every texel sums its taps
 //! in a fixed order, so it is identical for any thread count.
@@ -134,6 +143,17 @@ pub(crate) fn denoise(
     #[cfg(not(feature = "rayon"))]
     let sigma: Vec<f32> = (0..n).map(sigma_of).collect();
     let sigma_v = 4.0f32;
+    // Input luma and range per channel, for the energy correction.
+    let orig_luma: Vec<f32> = (0..n).map(|i| if baked(i) { luma(data, i) } else { 0.0 }).collect();
+    let mut range = [(f32::INFINITY, f32::NEG_INFINITY); 4];
+    for i in (0..n).filter(|&i| baked(i)) {
+        for (c, r) in range.iter_mut().enumerate().take(channels.min(4)) {
+            let v = data[i * channels + c];
+            if v.is_finite() {
+                *r = (r.0.min(v), r.1.max(v));
+            }
+        }
+    }
     let mut src = data.to_vec();
     let filter_row = |src: &[f32], y: usize, step: usize, out: &mut [f32]| {
         for x in 0..w {
@@ -202,6 +222,73 @@ pub(crate) fn denoise(
         }
         src = dst;
     }
+    // Energy correction: geometry-only (linear) blur of the input's and the
+    // result's luma over the same passes, then scale by their ratio.
+    let mut pair: Vec<[f32; 2]> = (0..n).map(|i| [orig_luma[i], if baked(i) { luma(&src, i) } else { 0.0 }]).collect();
+    drop(orig_luma);
+    let blur_row = |pair: &[[f32; 2]], y: usize, step: usize, out: &mut [[f32; 2]]| {
+        for x in 0..w {
+            let i = y * w + x;
+            if !baked(i) {
+                continue;
+            }
+            let mut acc = [0f64; 2];
+            let mut wsum = 0f64;
+            for (ky, hy) in B3.iter().enumerate() {
+                let ny = y as i64 + (ky as i64 - 2) * step as i64;
+                if ny < 0 || ny >= h as i64 {
+                    continue;
+                }
+                for (kx, hx) in B3.iter().enumerate() {
+                    let nx = x as i64 + (kx as i64 - 2) * step as i64;
+                    if nx < 0 || nx >= w as i64 {
+                        continue;
+                    }
+                    let j = ny as usize * w + nx as usize;
+                    if !baked(j) {
+                        continue;
+                    }
+                    let off = ((kx as f32 - 2.0).powi(2) + (ky as f32 - 2.0).powi(2)).sqrt() * step as f32;
+                    let g = if j == i { 1.0 } else { geo(i, j, off.max(1.0)) };
+                    if g == 0.0 {
+                        continue;
+                    }
+                    let wt = (hx * hy * g) as f64;
+                    acc[0] += wt * pair[j][0] as f64;
+                    acc[1] += wt * pair[j][1] as f64;
+                    wsum += wt;
+                }
+            }
+            if wsum > 0.0 {
+                out[x] = [(acc[0] / wsum) as f32, (acc[1] / wsum) as f32];
+            }
+        }
+    };
+    for p in 0..passes.min(8) {
+        let step = 1usize << p;
+        let mut dst = pair.clone();
+        #[cfg(feature = "rayon")]
+        {
+            use rayon::prelude::*;
+            dst.par_chunks_mut(w).enumerate().for_each(|(y, out)| blur_row(&pair, y, step, out));
+        }
+        #[cfg(not(feature = "rayon"))]
+        for (y, out) in dst.chunks_mut(w).enumerate() {
+            blur_row(&pair, y, step, out);
+        }
+        pair = dst;
+    }
+    for i in (0..n).filter(|&i| baked(i)) {
+        let [a, b] = pair[i];
+        // A ratio from a near-black or non-finite blur would only add noise.
+        let r = if b > 1e-6 && a.is_finite() && a >= 0.0 { (a / b).clamp(0.5, 2.0) } else { 1.0 };
+        for (c, &(lo, hi)) in range.iter().enumerate().take(channels.min(4)) {
+            let v = &mut src[i * channels + c];
+            if v.is_finite() && lo <= hi {
+                *v = (*v * r).clamp(lo, hi);
+            }
+        }
+    }
     data.copy_from_slice(&src);
 }
 
@@ -236,6 +323,28 @@ mod tests {
         for y in 0..h {
             assert!(d[y * w + w / 2 - 1] < 0.35 && d[y * w + w / 2] > 0.65);
         }
+    }
+
+    /// Path-traced style noise: mostly dim samples with rare bright ones.
+    /// The value weight drops the bright ones; the energy correction must
+    /// bring the mean back.
+    #[test]
+    fn keeps_the_mean_of_firefly_noise() {
+        let (w, h) = (96usize, 64usize);
+        let (pos, nrm) = plane(w, h);
+        let src: Vec<f32> = (0..w * h).map(|i| if noise(i) > 0.4 { 3.0 } else { 0.3 }).collect();
+        let mask = vec![MASK_BAKED; w * h];
+        let mean = |d: &[f32]| d.iter().map(|&v| v as f64).sum::<f64>() / d.len() as f64;
+        let mut d = src.clone();
+        denoise(&mut d, 1, &mask, w as u32, h as u32, &pos, &nrm, 3);
+        let bias = mean(&d) / mean(&src) - 1.0;
+        assert!(bias.abs() < 0.01, "mean bias {:.2}%", bias * 100.0);
+        // Still a denoise: the spread drops.
+        let var = |d: &[f32]| {
+            let m = mean(d);
+            d.iter().map(|&v| (v as f64 - m).powi(2)).sum::<f64>() / d.len() as f64
+        };
+        assert!(var(&d) < 0.5 * var(&src), "{} vs {}", var(&d), var(&src));
     }
 
     #[test]

@@ -304,9 +304,12 @@ pub const BYTES_PER_TEXEL_1CH: u64 = 16;
 pub const BYTES_PER_TEXEL_NORMAL: u64 = 64;
 
 /// Extra bytes per texel the edge-aware denoise holds: the guide position
-/// and normal while baking and as separate buffers (48), the noise level
-/// and the filter's two value buffers (12).
-pub const BYTES_PER_TEXEL_DENOISE: u64 = 64;
+/// and normal while baking and as separate buffers (48), then at most 32
+/// more: the noise level (4) and either the input luma (4) with the
+/// filter's two value buffers (2 x 4 per channel, up to 3 channels), or the
+/// filtered values (4 per channel) with the energy correction's two luma
+/// pair buffers (16).
+pub const BYTES_PER_TEXEL_DENOISE: u64 = 80;
 
 /// Bytes per texel a lightmap holds at its peak (objects bake one at a
 /// time): 3 floats, the mask, the margin's scratch and the PNG's raw rows.
