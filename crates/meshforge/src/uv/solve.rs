@@ -180,7 +180,11 @@ impl Chol {
             Side::Lower,
             SymmetricOrdering::Amd,
             CholeskySymbolicParams {
-                supernodal_flop_ratio_threshold: SupernodalThreshold::AUTO,
+                // Always simplicial: faer's supernodal path uses dense
+                // kernels chosen by CPU features (AVX-512 / AVX2+FMA /
+                // scalar), so its last bits differ between x86 and wasm32;
+                // AUTO picks it for the largest charts.
+                supernodal_flop_ratio_threshold: SupernodalThreshold::FORCE_SIMPLICIAL,
                 ..Default::default()
             },
         )

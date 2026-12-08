@@ -213,7 +213,7 @@ fn patch_path_layouts_are_pinned_and_thread_independent() {
         (
             "cube_sphere105",
             || cube_sphere(105),
-            0xe360d24821fa9bd1,
+            0xb48145589adfab4d,
             true,
         ),
         (

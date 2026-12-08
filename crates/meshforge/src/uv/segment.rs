@@ -115,12 +115,12 @@ pub(crate) fn face_geometry(ctx: &Ctx) -> FaceGeom {
             let p = v3(m.position(v));
             let a = sub3(v3(m.position(m.to_vertex(h))), p);
             let b = sub3(v3(m.position(m.from_vertex(m.prev(h)))), p);
-            sum += len3(cross3(a, b)).atan2(dot3(a, b));
+            sum += libm::atan2(len3(cross3(a, b)), dot3(a, b));
         }
         2.0 * std::f64::consts::PI - sum
     });
     let mut sharp = vec![false; nv];
-    let cos30 = 60f64.to_radians().cos();
+    let cos30 = libm::cos(60f64.to_radians());
     for e in m.edges() {
         let h = e.halfedge(0);
         if let (Some(f), Some(g)) = (m.face(h), m.face(h.twin())) {
@@ -215,7 +215,7 @@ fn limits(tol: f64) -> Limits {
     Limits {
         tol,
         face_tol: 2.5 * tol,
-        cone_cos: 75f64.to_radians().cos(),
+        cone_cos: libm::cos(75f64.to_radians()),
         vertex_defect: 0.35,
         chart_curvature: 2.0,
     }
@@ -1084,7 +1084,7 @@ mod region_tests {
     /// split, the region-border edges, and how many of them the split
     /// turns into extra chart seams (with the charts they touch).
     fn border_stats(name: &str, mesh: &Mesh) -> String {
-        let tol = 12f64.to_radians().sin();
+        let tol = libm::sin(12f64.to_radians());
         let nf = mesh.num_faces();
         let nr = patch::region_count(nf);
         let run = |r: Option<usize>| {
