@@ -170,6 +170,37 @@ fn explicit_counts_and_estimated_normals() {
     assert_eq!(h.report.cards, vec![1000]);
 }
 
+/// A card with more members than it samples for its shape, whose longest
+/// members are the ones skipped: the card must stay on its strands (it
+/// used to run its last rows to the origin).
+#[test]
+fn card_stays_on_strands_when_long_members_are_skipped() {
+    // 40 straight strands up from y = 1; one card samples 32 of them (an
+    // even stride), skipping 4, 9, ..., 39. Those 8 are twice as long, so
+    // the 90 % length is longer than every sampled strand.
+    let n = 40;
+    let (mut offsets, mut positions, mut radius) = (vec![0u32], Vec::new(), Vec::new());
+    for i in 0..n {
+        let len = if i % 5 == 4 { 0.1 } else { 0.05 };
+        let (x, z) = ((i % 8) as f32 * 0.001, (i / 8) as f32 * 0.001);
+        for k in 0..5 {
+            positions.push([x, 1.0 + len * k as f32 / 4.0, z]);
+        }
+        radius.push([1e-4, 5e-5]);
+        offsets.push(positions.len() as u32);
+    }
+    let normals = vec![[0.0, 1.0, 0.0]; n];
+    let s = StrandsRef { offsets: &offsets, positions: &positions, radius: &radius, root_normals: &normals };
+    let o = CardOptions { cards: vec![1], ..Default::default() };
+    let h = cards_from_strands(s, &o).unwrap();
+    let lod = &h.lods[0];
+    assert_eq!(lod.cards.len(), 1);
+    assert!(lod.cards[0].length <= 0.1 + 1e-4, "length {}", lod.cards[0].length);
+    for p in &lod.positions {
+        assert!(p[1] > 0.99 && p[1] < 1.11, "vertex off the strands: {p:?}");
+    }
+}
+
 #[test]
 fn coverage_improves_with_cards() {
     let (c, n) = groom(3000);
