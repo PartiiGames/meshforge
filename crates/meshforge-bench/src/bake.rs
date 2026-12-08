@@ -239,12 +239,14 @@ pub fn run_bake(m: &mut Mesh, p: &Value, input: &Value) -> Result<BakeImage, Str
 pub fn image_extra(img: &BakeImage, p: &Value) -> Value {
     let o = ao_options(p);
     let baked = img.baked_texels();
+    // Channel 0 of the baked texels (one mask byte per texel, `channels`
+    // values per texel).
     let mean = img
         .data
-        .iter()
+        .chunks(img.channels.max(1))
         .zip(&img.mask)
         .filter(|(_, &m)| m == meshforge::bake::MASK_BAKED)
-        .map(|(&v, _)| v as f64)
+        .map(|(v, _)| v[0] as f64)
         .sum::<f64>()
         / baked.max(1) as f64;
     json!({
