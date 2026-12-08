@@ -586,8 +586,8 @@ pixels between patches, more on coarse levels. Shells cost triangles in
 proportion to the base mesh and the layer count (here 16 x 10,416; a
 lower-poly body or fewer layers costs less), cards in proportion to the
 card count. The silhouette is all this measures: shells show statistical
-fur from a tiling texture, not these strands, and fins add almost nothing
-here (they matter edge-on, at higher resolution than 512 px). For short
+fur from a tiling texture, not these strands, and fins add almost nothing to
+this measure. For short
 fur that does not clump, `hair_fur` is the recommendation; cards are for
 hair that clumps (the other grooms above, lod0 IoU 0.92-0.96).
 
