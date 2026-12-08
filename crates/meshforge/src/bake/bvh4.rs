@@ -184,8 +184,7 @@ impl Fan {
                     let t = tq * inv;
                     ok[r] = (det != 0.0)
                         & det.is_finite()
-                        & (u >= -TOL)
-                        & (u <= 1.0 + TOL)
+                        & (-TOL..=1.0 + TOL).contains(&u)
                         & (w >= -TOL)
                         & (u + w <= 1.0 + TOL)
                         & (t > t_min)
