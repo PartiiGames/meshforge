@@ -15,7 +15,7 @@ use super::sample::{cosine_dir, onb, sobol2, texel_key};
 use super::{bake_bands, check_memory, is_unit, check_size, BYTES_PER_TEXEL_1CH, BYTES_PER_TEXEL_DENOISE, dilate, BakeError, BakeImage, BakeSurface};
 use super::{MAX_BAKE_MARGIN, MAX_BAKE_SAMPLES};
 use crate::math::{cross, dot, normalize, sub, Point3};
-use super::bvh4::Bvh4 as Bvh;
+use super::bvh4::{Bvh4 as Bvh, Fan, FAN};
 
 /// Ambient occlusion bake settings.
 #[derive(Clone, Debug, PartialEq)]
@@ -151,16 +151,24 @@ pub fn bake_ao(
         let o = [0, 1, 2].map(|c| p[c] + g[c] * eps);
         let (tb, bb) = onb(n);
         let key = texel_key(opts.seed, texel);
+        // The texel's rays share their origin: trace them as fans of up to
+        // 64 (same answers as one ray at a time).
         let mut open = 0u32;
-        for s in 0..opts.samples {
-            let mut d = cosine_dir(sobol2(s, key), n, tb, bb);
-            let dg = dot(d, g);
-            if dg < 0.0 {
-                d = [0, 1, 2].map(|c| d[c] - 2.0 * dg * g[c]);
+        let mut fan = Fan::default();
+        let mut s = 0;
+        while s < opts.samples {
+            fan.clear();
+            while s < opts.samples && fan.len() < FAN {
+                let mut d = cosine_dir(sobol2(s, key), n, tb, bb);
+                let dg = dot(d, g);
+                if dg < 0.0 {
+                    d = [0, 1, 2].map(|c| d[c] - 2.0 * dg * g[c]);
+                }
+                fan.push(d);
+                s += 1;
             }
-            if !bvh.intersect_any(o, d, 0.0, opts.distance) {
-                open += 1;
-            }
+            let hit = bvh.intersect_any_fan(o, &fan, 0.0, opts.distance);
+            open += fan.len() as u32 - hit.count_ones();
         }
         out[0] = open as f32 / opts.samples as f32;
         if den {

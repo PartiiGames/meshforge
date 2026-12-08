@@ -45,6 +45,141 @@ pub struct Bvh4 {
     packets: Vec<Packet>,
 }
 
+/// Rays per [`Bvh4::intersect_any_fan`] call.
+pub const FAN: usize = 64;
+
+/// Up to [`FAN`] ray directions sharing one origin, structure-of-arrays,
+/// with their safe inverses.
+#[derive(Clone)]
+pub struct Fan {
+    d: [[f32; FAN]; 3],
+    inv: [[f32; FAN]; 3],
+    len: usize,
+}
+
+impl Default for Fan {
+    fn default() -> Self {
+        Fan { d: [[0.0; FAN]; 3], inv: [[1.0; FAN]; 3], len: 0 }
+    }
+}
+
+impl Fan {
+    /// Empties the fan.
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    /// Number of rays.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// True when the fan holds no ray.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Adds a direction; false (and nothing added) when full.
+    pub fn push(&mut self, d: Vec3) -> bool {
+        if self.len == FAN {
+            return false;
+        }
+        for a in 0..3 {
+            self.d[a][self.len] = d[a];
+            self.inv[a][self.len] = safe_inv(d[a]);
+        }
+        self.len += 1;
+        true
+    }
+
+    /// Slab test of every lane against one box, given `box - origin`
+    /// (`lo`, `hi`): the mask of lanes whose ray enters it within
+    /// `[t_min, t_max]` (lanes past `len` hold harmless filler).
+    #[inline]
+    fn boxes_dense(&self, lo: [f32; 3], hi: [f32; 3], t_min: f32, t_max: f32) -> u64 {
+        let mut tn = [t_min; FAN];
+        let mut tf = [t_max; FAN];
+        for a in 0..3 {
+            for r in 0..FAN {
+                let t1 = lo[a] * self.inv[a][r];
+                let t2 = hi[a] * self.inv[a][r];
+                let (l, h) = if t1 < t2 { (t1, t2) } else { (t2, t1) };
+                tn[r] = if l > tn[r] { l } else { tn[r] };
+                tf[r] = if h < tf[r] { h } else { tf[r] };
+            }
+        }
+        let mut bits = 0u64;
+        for (g, (n, f)) in tn.chunks_exact(8).zip(tf.chunks_exact(8)).enumerate() {
+            let mut b = 0u64;
+            for j in 0..8 {
+                b |= ((n[j] <= f[j]) as u64) << j;
+            }
+            bits |= b << (8 * g);
+        }
+        bits
+    }
+
+    /// [`Fan::boxes_dense`] for the lanes in `m` only, one at a time.
+    #[inline]
+    fn boxes_sparse(&self, lo: [f32; 3], hi: [f32; 3], t_min: f32, t_max: f32, m: u64) -> u64 {
+        let mut bits = 0u64;
+        let mut rest = m;
+        while rest != 0 {
+            let r = rest.trailing_zeros() as usize;
+            rest &= rest - 1;
+            let (mut tn, mut tf) = (t_min, t_max);
+            for a in 0..3 {
+                let t1 = lo[a] * self.inv[a][r];
+                let t2 = hi[a] * self.inv[a][r];
+                let (l, h) = if t1 < t2 { (t1, t2) } else { (t2, t1) };
+                tn = if l > tn { l } else { tn };
+                tf = if h < tf { h } else { tf };
+            }
+            bits |= ((tn <= tf) as u64) << r;
+        }
+        bits
+    }
+
+    /// Möller–Trumbore of the lanes in `m` against a packet's triangles:
+    /// the mask of lanes that hit one ([`Bvh4::tris`]' arithmetic, with
+    /// the origin-only terms computed once per triangle).
+    #[inline]
+    fn tris(&self, p: &Packet, o: Point3, t_min: f32, t_max: f32, m: u64) -> u64 {
+        let mut bits = 0u64;
+        for k in 0..4 {
+            if p.id[k] == NONE {
+                continue;
+            }
+            let e1 = [p.e1[0][k], p.e1[1][k], p.e1[2][k]];
+            let e2 = [p.e2[0][k], p.e2[1][k], p.e2[2][k]];
+            let tv = [o[0] - p.v0[0][k], o[1] - p.v0[1][k], o[2] - p.v0[2][k]];
+            let qv = [tv[1] * e1[2] - tv[2] * e1[1], tv[2] * e1[0] - tv[0] * e1[2], tv[0] * e1[1] - tv[1] * e1[0]];
+            let tq = e2[0] * qv[0] + e2[1] * qv[1] + e2[2] * qv[2];
+            let mut rest = m & !bits;
+            while rest != 0 {
+                let r = rest.trailing_zeros() as usize;
+                rest &= rest - 1;
+                let d = [self.d[0][r], self.d[1][r], self.d[2][r]];
+                let pv = [d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0]];
+                let det = e1[0] * pv[0] + e1[1] * pv[1] + e1[2] * pv[2];
+                let inv = 1.0 / det;
+                let u = (tv[0] * pv[0] + tv[1] * pv[1] + tv[2] * pv[2]) * inv;
+                let w = (d[0] * qv[0] + d[1] * qv[1] + d[2] * qv[2]) * inv;
+                let t = tq * inv;
+                let ok = (det != 0.0)
+                    & det.is_finite()
+                    & (-TOL..=1.0 + TOL).contains(&u)
+                    & (w >= -TOL)
+                    & (u + w <= 1.0 + TOL)
+                    & (t > t_min)
+                    & (t < t_max);
+                bits |= (ok as u64) << r;
+            }
+        }
+        bits
+    }
+}
+
 /// Traversal stack: a fixed array, spilling to the heap past its size, so
 /// a deep tree (degenerate input) never drops a node.
 struct Stack<T: Copy, const N: usize> {
@@ -504,6 +639,55 @@ impl Bvh4 {
         false
     }
 
+    /// Any-hit for a fan of up to [`FAN`] rays sharing one origin (an AO
+    /// texel's samples): bit `r` of the result is set when ray `r` hits a
+    /// triangle for some `t` in `(t_min, t_max)`. The rays traverse the tree
+    /// together, each node carrying the mask of rays still inside it, so a
+    /// node's boxes are loaded once for all of them, and the parts of each
+    /// test that depend only on the origin (`box - o`; per triangle `o - v0`
+    /// and its cross product with `e1`) are computed once. Every ray's
+    /// answer is bit-for-bit [`Bvh4::intersect_any`]'s: the same slab and
+    /// Möller–Trumbore arithmetic in the same order.
+    pub fn intersect_any_fan(&self, o: Point3, fan: &Fan, t_min: f32, t_max: f32) -> u64 {
+        let n = fan.len.min(FAN);
+        if self.nodes.is_empty() || n == 0 {
+            return 0;
+        }
+        let all = if n == FAN { u64::MAX } else { (1u64 << n) - 1 };
+        let mut hit = 0u64;
+        let mut stack = Stack::<(u32, u64), 128>::new((0, 0));
+        stack.push((0, all));
+        while let Some((ni, m)) = stack.pop() {
+            let m = m & !hit;
+            if m == 0 {
+                continue;
+            }
+            let node = &self.nodes[ni as usize];
+            for k in 0..4 {
+                let c = node.child[k];
+                if c == NONE {
+                    continue;
+                }
+                let lo = [0, 1, 2].map(|a| node.bmin[a][k] - o[a]);
+                let hi = [0, 1, 2].map(|a| node.bmax[a][k] - o[a]);
+                let inside = if m.count_ones() >= 16 { fan.boxes_dense(lo, hi, t_min, t_max) & m } else { fan.boxes_sparse(lo, hi, t_min, t_max, m) };
+                let inside = inside & !hit;
+                if inside == 0 {
+                    continue;
+                }
+                if c & LEAF != 0 {
+                    hit |= fan.tris(&self.packets[(c & !LEAF) as usize], o, t_min, t_max, inside);
+                    if hit == all {
+                        return hit;
+                    }
+                } else {
+                    stack.push((c, inside));
+                }
+            }
+        }
+        hit
+    }
+
     /// The nearest hit with `t` in `(t_min, t_max)` (barycentrics as [`Bvh::intersect_closest`]).
     pub fn intersect_closest(&self, o: Point3, d: Vec3, t_min: f32, t_max: f32) -> Option<RayHit> {
         if self.nodes.is_empty() {
@@ -591,6 +775,75 @@ mod tests {
             hits += x.is_some() as usize;
         }
         assert!(hits > 500, "{hits}");
+    }
+
+    /// A fan answers bit-for-bit like one ray at a time, on a random soup
+    /// and on a dense heightfield (rays from just above the surface), for
+    /// full and partial fans.
+    #[test]
+    fn fans_answer_like_single_rays() {
+        let mut s = 5u64;
+        let mut pos = Vec::new();
+        let mut tris = Vec::new();
+        for i in 0..1500u32 {
+            let c = [rng(&mut s) * 3.0, rng(&mut s) * 3.0, rng(&mut s) * 3.0];
+            for _ in 0..3 {
+                pos.push([c[0] + rng(&mut s) * 0.5, c[1] + rng(&mut s) * 0.5, c[2] + rng(&mut s) * 0.5]);
+            }
+            tris.push([3 * i, 3 * i + 1, 3 * i + 2]);
+        }
+        let n = 40u32;
+        let base = pos.len() as u32;
+        for y in 0..=n {
+            for x in 0..=n {
+                let (fx, fy) = (x as f32 / n as f32 * 4.0 - 2.0, y as f32 / n as f32 * 4.0 - 2.0);
+                pos.push([fx, fy, -4.0 + 0.3 * (fx * 3.0).sin() * (fy * 2.0).cos()]);
+            }
+        }
+        for y in 0..n {
+            for x in 0..n {
+                let i = base + y * (n + 1) + x;
+                tris.push([i, i + 1, i + n + 2]);
+                tris.push([i, i + n + 2, i + n + 1]);
+            }
+        }
+        for b4 in [Bvh4::new(&pos, &tris), Bvh4::new_linear(&pos, &tris)] {
+            let mut fan = Fan::default();
+            let mut hits = 0;
+            for q in 0..300 {
+                let o = if q % 2 == 0 {
+                    [rng(&mut s) * 3.0, rng(&mut s) * 3.0, rng(&mut s) * 3.0]
+                } else {
+                    let (fx, fy) = (rng(&mut s) * 1.9, rng(&mut s) * 1.9);
+                    [fx, fy, -4.0 + 0.3 * (fx * 3.0).sin() * (fy * 2.0).cos() + 1e-4]
+                };
+                let len = [64usize, 1, 17, 63][q % 4];
+                fan.clear();
+                let mut dirs = Vec::new();
+                for r in 0..len {
+                    let mut d = [rng(&mut s), rng(&mut s), rng(&mut s).abs()];
+                    if r % 9 == 0 {
+                        d[0] = 0.0;
+                    }
+                    assert!(fan.push(d));
+                    dirs.push(d);
+                }
+                let tm = if q % 3 == 0 { f32::INFINITY } else { 0.7 };
+                let got = b4.intersect_any_fan(o, &fan, 0.0, tm);
+                for (r, &d) in dirs.iter().enumerate() {
+                    let one = b4.intersect_any(o, d, 0.0, tm);
+                    assert_eq!(got >> r & 1 == 1, one, "query {q} ray {r}");
+                    hits += one as usize;
+                }
+                assert_eq!(got.checked_shr(len as u32).unwrap_or(0), 0);
+            }
+            assert!(hits > 1000, "{hits}");
+        }
+        let mut f = Fan::default();
+        for _ in 0..FAN {
+            assert!(f.push([0.0, 0.0, 1.0]));
+        }
+        assert!(!f.push([0.0, 0.0, 1.0]));
     }
 
     #[test]
