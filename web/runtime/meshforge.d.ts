@@ -1453,6 +1453,39 @@ declare module "meshforge" {
     /** External image URI (.png, .jpg, .webp, .ktx2) written into the glTF as is; nothing is embedded. */
     uri?: string;
   }
+  /** Generates procedural PBR textures, seeded, deterministic and seamless, from a preset (wood, stone, brick, metal, fabric, grass, dirt, rust, tiles, marble) or a recipe (named fields of noise / voronoi / wave / gradient / brick / checker layers with blend modes, colour ramps, height -> normal / ambient occlusion / edge wear). Stores PNG images <name>_base_color, <name>_normal (when the recipe has a normal map) and <name>_orm (R occlusion, G roughness, B metallic) like load_image (no undo step; reusing a name replaces them). With object, also creates or updates a material using them (factors 1) and assigns it like set_material; the object needs UVs (uv0). With projection triplanar the maps are baked onto the object's uv0 layout instead (pattern placed by the surface: scale world units per tile). Returns texture {width, height, seed, tileable, projection, uv_coverage?, images [{name, map, bytes}], ms} (+ material and assigned_faces with object).
+   *  @example {"object":"box","op":"generate_texture","preset":"wood","seed":3,"size":1024,"uv_scale":[2,2]} */
+  export interface GenerateTextureCommand {
+    op: "generate_texture";
+    /** Image name prefix (1..=64 bytes). Default: the preset name, or texture. */
+    name?: string;
+    /** Built-in recipe: wood, stone, brick, metal, fabric, grass, dirt, rust, tiles or marble. Give preset or recipe. */
+    preset?: string;
+    /** A recipe: {size?, seed?, tileable?, fields: [{name, layers: [{pattern: {type, ...}, levels?, power?, ramp?, invert?, blend?, opacity?, mask?}]}], base_color?: [{field + ramp, or color; blend?, opacity?, mask?}], roughness?, metallic?: {value} or {field, ramp?}, height?: {field, depth?}, normal?: {strength?}, ao?: {radius?, strength?, directions?, steps?}, wear?: {amount?, radius?, color?, roughness?, metallic?, mask?}}. Pattern types: noise, voronoi, wave, gradient, brick, checker, field, constant (see docs/command-api.md). */
+    recipe?: Record<string, unknown>;
+    /** Texture side in texels. Default: the recipe's (presets: 1024). Range >= 1, <= 4096. */
+    size?: number;
+    /** Seed; same seed, same texels. Default: the recipe's. Range >= 0, <= 4294967295. */
+    seed?: number;
+    /** Seamless tiling. Default: the recipe's (presets: true). */
+    tileable?: boolean;
+    /** Object to give a material using the textures. */
+    object?: string;
+    /** Material name (needs object). Default: name. */
+    material?: string;
+    /** UV scale of the texture slots: [4,4] repeats the tile 4 times across the UVs (needs object). */
+    uv_scale?: [number, number];
+    /** object (every face) or selection (needs object). Default "object". */
+    target?: "selection" | "object";
+    /** Assign to these faces only (needs object). */
+    faces?: number[];
+    /** tile: a seamless tile repeated over the UVs; triplanar: baked onto the object's own uv0 layout from its surface (no seams or stretching across UV islands; needs object). Default "tile". */
+    projection?: "tile" | "triplanar";
+    /** Triplanar: world units per tile of the pattern. Default 1. Range >= 0.000001, <= 1000000. */
+    scale?: number;
+    /** Triplanar: blend sharpness between the three axis projections. Default 4. Range >= 0, <= 64. */
+    sharpness?: number;
+  }
   /** Bakes ambient occlusion of an object into a session image (PNG, 1 = open, 0 = occluded) over one of its UV sets: cosine-weighted rays from every texel, blocked by the object and the occluders within distance; deterministic for a seed. Use the image as set_material's occlusion map. Not an undo step; the object does not change. Returns image {name, mime, width, height, bytes, loaded} and bake {map, width, height, samples, baked_texels, margin_texels, coverage, mean, occluder_triangles}.
    *  @example {"distance":0.5,"object":"crate","op":"bake_ao","samples":64,"size":1024} */
   export interface BakeAoCommand {
@@ -2416,6 +2449,7 @@ declare module "meshforge" {
     | CreateTextCommand
     | LoadFontCommand
     | LoadImageCommand
+    | GenerateTextureCommand
     | BakeAoCommand
     | BakeNormalCommand
     | BakeCurvatureCommand

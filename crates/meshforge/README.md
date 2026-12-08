@@ -76,6 +76,7 @@ meshforge = { version = "0.2", default-features = false, features = ["gltf", "we
 | `decimate` | on | quadric edge-collapse simplification (`ops::decimate`) | |
 | `bevel` | on | `ops::bevel_edges`, `ops::bevel_vertices` | |
 | `modifiers` | on | `modifiers::array`, `modifiers::solidify`, the modifier stack | `bevel` |
+| `texgen` | on | procedural PBR textures (`texture`: noise / Voronoi / wave / gradient / brick / checker recipes, presets, height to normal / AO / wear, PNG encoding; the `generate_texture` command) | serde, serde_json, miniz_oxide |
 | `face` | off | **experimental**: face refinement for stylised heads, mouth detection, open-mouth corner metrics; with `gltf`, the raw primitive round trip | (none) |
 | `hair` | off | **experimental**: hair cards from guide strands (`hair::cards_from_guides`: clump ribbons, tier budgets, shell clamp, head push-out, coverage fill, head + `hair_{k}_{i}` chain weights), card metrics (coverage gaps, stray cards, intersections, overdraw, verlet physics stability), synthetic grooms, guide/scalp JSON | serde_json |
 | `rayon` | off | multithreaded kernels; everything works without it, including in wasm | rayon |
@@ -86,7 +87,7 @@ Always built, whatever the features: `Mesh`, `Scene`, `Skeleton`,
 `subdivide_catmull_clark`, normals, `displace`, `join_meshes`,
 `corner_normals`).
 
-With `command` on and `uv`, `boolean` or `decimate` off, those commands
+With `command` on and `uv`, `boolean`, `decimate` or `texgen` off, those commands
 still parse but answer `{"code":"unsupported_op","op":..,"feature":..,"hint":..}`,
 and `command::schema::ops_schema()` lists them under `unavailable_ops`
 instead of `ops`.

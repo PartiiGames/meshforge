@@ -56,6 +56,7 @@ function tsType(f, indent) {
     case 'modifier': return 'Modifier';
     case 'modifier[]': return 'Modifier[]';
     case 'modifier keys': return 'ModifierKeys';
+    case 'recipe': return 'Record<string, unknown>';
     case 'selector': return 'Selector';
     case 'edge_selector': return 'EdgeSelector';
     case 'object': return objType(f.fields ?? [], indent);

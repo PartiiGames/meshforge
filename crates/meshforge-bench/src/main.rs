@@ -22,6 +22,7 @@ use meshforge::ops::{
 };
 use meshforge::{FaceId, Mesh, Point3, Scene};
 use meshforge_bench::meshfile::MeshFile;
+mod texgen;
 use serde_json::{json, Value};
 use std::hint::black_box;
 use std::process::ExitCode;
@@ -721,6 +722,9 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
     if op == "gltf_roundtrip" {
         return gltf_roundtrip(case);
     }
+    if op == "texture" {
+        return texgen::prepare(&p);
+    }
     match op {
         "bake_ao" => {
             let (p2, inp) = (p.clone(), input.clone());
@@ -1183,6 +1187,10 @@ fn dump_case(
     let op = case["op"].as_str().unwrap_or("?");
     let io = |e: std::io::Error| format!("{}: {e}", dir.display());
     std::fs::create_dir_all(dir).map_err(io)?;
+    if op == "texture" {
+        let _ = (base, out, extra);
+        return texgen::dump(dir, name, case.get("op_params").unwrap_or(&json!({})));
+    }
     if !matches!(
         case["input"]["generator"].as_str(),
         Some("obj_file") | Some("none")

@@ -40,10 +40,16 @@ fn small_bake(m: &serde_json::Map<String, Value>) -> bool {
         && at_most("samples", 16, m.get("op").and_then(Value::as_str) != Some("bake_curvature"))
 }
 
+/// A `generate_texture` small enough for a fuzz iteration: `size` given
+/// and at most 64 (it overrides the recipe's own size).
+fn small_texture(m: &serde_json::Map<String, Value>) -> bool {
+    m.get("size").and_then(Value::as_u64).is_some_and(|x| x <= 64)
+}
+
 /// Commands that would raise the budget (or touch files) are dropped, as are
 /// hair commands asking for more than a fuzz-sized count (hair has its own
 /// point cap, 32 Mi, too big to fill quickly), bakes too big for one
-/// iteration and `hair_fur` without a `texture.size` of at most 128.
+/// iteration, `generate_texture` without a `size` of at most 64 and `hair_fur` without a `texture.size` of at most 128.
 fn allowed(v: &Value) -> bool {
     match v {
         Value::Object(m) => {
@@ -61,6 +67,7 @@ fn allowed(v: &Value) -> bool {
                 && hair_ok
                 && fur_ok
                 && (!op.starts_with("bake_") || small_bake(m))
+                && (op != "generate_texture" || small_texture(m))
                 && !m.contains_key("path")
                 && m.values().all(allowed)
         }

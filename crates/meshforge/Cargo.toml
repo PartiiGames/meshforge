@@ -5,7 +5,7 @@ readme = "README.md"
 keywords = ["mesh", "3d", "modeling", "skinning", "gltf"]
 categories = ["graphics", "game-development", "wasm", "rendering::data-formats"]
 documentation = "https://docs.rs/meshforge"
-include = ["src/**/*.rs", "Cargo.toml", "README.md", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
+include = ["src/**/*.rs", "src/texture/presets/*.json", "Cargo.toml", "README.md", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -19,7 +19,7 @@ rust-version.workspace = true
 # Skeleton, TriMesh, primitives, OBJ import and the light edit ops: extrude,
 # inset, loop cut, merge, mirror, subdivide, normals, displace, join) is always
 # built. See README.md "Cargo features".
-default = ["gltf", "command", "weights", "uv", "boolean", "bevel", "modifiers", "decimate", "ttf", "bake", "png"]
+default = ["gltf", "command", "weights", "uv", "boolean", "bevel", "modifiers", "decimate", "ttf", "bake", "png", "texgen"]
 ## glTF 2.0 import/export (.glb and .gltf with embedded base64 buffers).
 gltf = ["dep:serde_json"]
 ## Agent command API (`command::Session`, JSON in / JSON out). Needs `gltf`
@@ -66,6 +66,11 @@ png = ["dep:miniz_oxide"]
 ## PSNR/SSIM. Uses the crate's BVH and bevy_mikktspace (Zlib AND (MIT OR
 ## Apache-2.0), no dependencies) for tangents.
 bake = ["dep:bevy_mikktspace"]
+## Procedural textures (`texture`: Perlin/simplex/Worley/Musgrave noise,
+## wave, gradient, brick and checker patterns, JSON recipes and presets,
+## height -> normal/AO/edge wear). PNG output goes through `io::png_encode`
+## (feature `png`).
+texgen = ["dep:serde", "dep:serde_json", "png"]
 ## Multithreaded kernels (vertex normals, ...). Off by default; wasm builds without it.
 rayon = ["dep:rayon", "faer?/rayon"]
 
@@ -144,6 +149,10 @@ required-features = ["bevel"]
 [[test]]
 name = "budget_alloc"
 required-features = ["command"]
+
+[[test]]
+name = "texgen_alloc"
+required-features = ["command", "texgen"]
 
 [[test]]
 name = "decimate_props"
