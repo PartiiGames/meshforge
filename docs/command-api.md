@@ -2215,7 +2215,7 @@ working memory per texel (AO 16 + 112 bytes), so the largest denoised AO
 is about 2048² in 32-bit wasm (about 2590² before the denoise's
 per-channel energy correction) and 4096² on 64-bit targets; a denoised
 lightmap (40 + 112 bytes per texel) tops out at about 1879² per object in
-32-bit wasm (was about 2271²), less when other objects are baked in the
+32-bit wasm (was about 2272²), less when other objects are baked in the
 same call. Builds without the `bake` cargo feature answer
 `unsupported_op`.
 
