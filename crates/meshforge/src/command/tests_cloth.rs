@@ -202,3 +202,33 @@ fn docs_table_cloth_example() {
     assert_eq!(c["at_rest"], true, "{c}");
     assert!(c["p95_strain"].as_f64().unwrap() < 0.05, "{c}");
 }
+
+#[test]
+fn collider_names_count_once_and_are_capped() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"box","size":0.5}),
+    );
+    table_cloth(&mut s, 8, 0.4);
+    let r = ok(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"cloth","colliders":["box","box","box"],"frames":2,"until_rest":false}),
+    );
+    assert_eq!(r["cloth"]["colliders"], json!(["box"]), "{r}");
+    for k in 0..=cloth_cmd::MAX_CLOTH_COLLIDERS {
+        ok(
+            &mut s,
+            json!({"op":"create_primitive","kind":"cube","name":format!("c{k}"),"size":0.1,"center":[3.0 + k as f32,0,0]}),
+        );
+    }
+    let names: Vec<String> = (0..=cloth_cmd::MAX_CLOTH_COLLIDERS)
+        .map(|k| format!("c{k}"))
+        .collect();
+    let e = err(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"cloth","colliders":names,"frames":2}),
+    );
+    assert_eq!(e["code"], "invalid_argument", "{e}");
+    assert_eq!(e["field"], "colliders", "{e}");
+}

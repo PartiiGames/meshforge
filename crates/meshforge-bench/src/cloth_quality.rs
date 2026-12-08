@@ -140,6 +140,9 @@ struct Side {
     self_x: usize,
     p95: f64,
     dc: Option<f64>,
+    /// Hausdorff distance to its own converged run (fraction of the
+    /// bounding diagonal), when there is one.
+    vs_ref: Option<f64>,
 }
 
 fn side(
@@ -236,6 +239,7 @@ fn side(
             json["cusick"]["reference"] = json!({ "drape_coefficient": dr, "nodes": nr });
         }
     }
+    let mut vs_ref = None;
     if let Some(r) = reference {
         let q = compare(
             &mesh_of(r)?,
@@ -245,6 +249,7 @@ fn side(
                 ..Default::default()
             },
         );
+        vs_ref = Some(q.hausdorff as f64);
         json["vs_own_converged"] = json!({
             "hausdorff_pct": q.hausdorff as f64 * 100.0,
             "mean_pct": q.mean as f64 * 100.0,
@@ -258,6 +263,7 @@ fn side(
         self_x: si.count,
         p95,
         dc,
+        vs_ref,
     })
 }
 
@@ -360,11 +366,28 @@ pub fn cloth_case(
         "different solvers: each judged on its own (penetrations, self-intersections, strain, pins); the shapes are compared but not judged"
             .into(),
     );
-    let verdict = if worse.is_empty() {
+    // A run that ends far from its own converged run (more than the
+    // shape itself: Hausdorff over 100 % of the diagonal) did not settle
+    // into the case's drape (fell through or slid off): the row is invalid
+    // until its setup is fixed, whichever side it is.
+    let invalid: Vec<String> = [("ours", &sm), ("Blender's", &sb)]
+        .iter()
+        .filter(|(_, s)| s.vs_ref.is_some_and(|h| h > 1.0))
+        .map(|(who, s)| {
+            format!(
+                "{who} run is {:.0}% (Hausdorff) from its own converged run: it did not drape",
+                s.vs_ref.unwrap_or(0.0) * 100.0
+            )
+        })
+        .collect();
+    let verdict = if !invalid.is_empty() {
+        "invalid"
+    } else if worse.is_empty() {
         "no worse"
     } else {
         "worse"
     };
+    notes.extend(invalid);
     notes.extend(worse);
     let dc = match (sm.dc, sb.dc) {
         (Some(a), Some(b)) => format!(" · DC {a:.3} / {b:.3}"),

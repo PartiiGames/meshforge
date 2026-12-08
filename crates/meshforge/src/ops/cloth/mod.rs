@@ -153,12 +153,6 @@ impl ClothOptions {
     /// Checks every option's range.
     pub fn validate(&self) -> Result<(), ClothError> {
         let bad = |k: &'static str, why: String| Err(ClothError::BadOption(k, why));
-        let pos = |k: &'static str, x: f32, max: f32| -> Result<(), ClothError> {
-            if !(x.is_finite() && x > 0.0 && x <= max) {
-                return bad(k, format!("must be in (0, {max}], got {x}"));
-            }
-            Ok(())
-        };
         let nonneg = |k: &'static str, x: f32, max: f32| -> Result<(), ClothError> {
             if !(x.is_finite() && (0.0..=max).contains(&x)) {
                 return bad(k, format!("must be in [0, {max}], got {x}"));
@@ -171,14 +165,24 @@ impl ClothOptions {
                 "each component must be finite, |g| <= 10000".into(),
             );
         }
-        pos("density", self.density, 1e4)?;
+        if !(self.density >= 1e-6 && self.density <= 1e4) {
+            return bad(
+                "density",
+                format!("must be in [1e-6, 10000], got {}", self.density),
+            );
+        }
         nonneg("stretch", self.stretch, 1e12)?;
         nonneg("shear", self.shear, 1e12)?;
         nonneg("bend", self.bend, 1e6)?;
         nonneg("damping", self.damping, 1e4)?;
         nonneg("thickness", self.thickness, 1e3)?;
         nonneg("friction", self.friction, 100.0)?;
-        pos("fps", self.fps, 1e4)?;
+        if !(self.fps >= 1e-3 && self.fps <= 1e4) {
+            return bad(
+                "fps",
+                format!("must be in [0.001, 10000], got {}", self.fps),
+            );
+        }
         if self.substeps == 0 || self.substeps > MAX_SUBSTEPS {
             return bad(
                 "substeps",
@@ -204,6 +208,10 @@ struct Stretch {
     /// `1 / (w_i + w_j + α / h²)` with the compliance `α` (1/stiffness):
     /// constant for a simulation, so worked out once.
     inv_denom: f32,
+    /// `α / h²`: the XPBD compliance term, with the impulse accumulated
+    /// over the substep's iterations, so the stiffness does not grow with
+    /// the iteration count.
+    at: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -245,6 +253,10 @@ struct Attach {
 struct Colored<T> {
     items: Vec<T>,
     ranges: Vec<(usize, usize)>,
+    /// Start of the overflow range (items past [`MAX_COLORS`] colours,
+    /// which may share vertices): always solved one by one.
+    #[cfg_attr(not(feature = "rayon"), allow(dead_code))]
+    serial_from: usize,
 }
 
 fn color<T: Copy>(items: Vec<T>, verts: impl Fn(&T) -> [u32; 4], n: usize) -> Colored<T> {
@@ -274,6 +286,7 @@ fn color<T: Copy>(items: Vec<T>, verts: impl Fn(&T) -> [u32; 4], n: usize) -> Co
         .filter(|&c| count[c] > 0)
         .map(|c| (start[c], start[c + 1]))
         .collect();
+    let serial_from = start[MAX_COLORS];
     let mut fill = start;
     let mut out: Vec<Option<T>> = vec![None; items.len()];
     for (k, it) in items.into_iter().enumerate() {
@@ -284,6 +297,7 @@ fn color<T: Copy>(items: Vec<T>, verts: impl Fn(&T) -> [u32; 4], n: usize) -> Co
     Colored {
         items: out.into_iter().flatten().collect(),
         ranges,
+        serial_from,
     }
 }
 
@@ -334,6 +348,9 @@ pub struct ClothSim {
     stretch: Vec<Stretch>,
     /// Stretch blocks by colour (see [`stretch_blocks`]).
     blocks: Vec<Vec<Block>>,
+    /// Impulse each stretch constraint has applied in this substep (XPBD's
+    /// λ), so the stiffness does not grow with the iteration count.
+    lam: Vec<f32>,
     /// Direction of the next stretch sweep.
     sweep_back: bool,
     bend: Colored<Bend>,
@@ -426,11 +443,32 @@ impl ClothSim {
         let alive: Vec<bool> = (0..n)
             .map(|i| mesh.is_vertex_alive(crate::VertId::new(i as u32)))
             .collect();
+        // A vertex whose faces all have zero area still gets a mass (the
+        // smallest one in the cloth), so it moves instead of acting as a
+        // pin. Vertices in no face are not cloth and stay where they are.
+        let mut in_face = vec![false; n];
+        for t in &tris {
+            for &v in t {
+                in_face[v as usize] = true;
+            }
+        }
+        let min_mass = area_v
+            .iter()
+            .map(|a| a * opts.density)
+            .filter(|&m| m > 0.0 && m.is_finite())
+            .fold(f32::INFINITY, f32::min);
+        let min_mass = if min_mass.is_finite() {
+            min_mass
+        } else {
+            opts.density
+        };
         let w: Vec<f32> = (0..n)
             .map(|i| {
                 let m = area_v[i] * opts.density;
-                if !alive[i] || is_pin[i] || m <= 0.0 {
+                if !alive[i] || is_pin[i] || !in_face[i] {
                     0.0
+                } else if !(m > 0.0 && m.is_finite()) {
+                    1.0 / min_mass
                 } else {
                     1.0 / m
                 }
@@ -456,6 +494,7 @@ impl ClothSim {
             j: b,
             rest: l,
             inv_denom: 1.0 / (w[a as usize] + w[b as usize] + alpha * inv_h2),
+            at: alpha * inv_h2,
         };
         for e in mesh.edges() {
             let (a, b) = mesh.edge_vertices(e);
@@ -633,6 +672,7 @@ impl ClothSim {
             free,
             pinned: pinned_v,
             blocks: stretch_blocks(&stretch, n),
+            lam: vec![0.0; stretch.len()],
             stretch,
             sweep_back: false,
             bend,
@@ -682,7 +722,7 @@ impl ClothSim {
         self.x.len() * (12 * 4 + 4)
             + self.free.len() * 4
             + self.pinned.len() * 4
-            + self.stretch.len() * std::mem::size_of::<Stretch>()
+            + self.stretch.len() * (std::mem::size_of::<Stretch>() + 4)
             + self.bend.items.len() * std::mem::size_of::<Bend>()
             + self.iso.items.len() * std::mem::size_of::<Iso>()
             + self.attach.len() * std::mem::size_of::<Attach>()
@@ -762,11 +802,13 @@ impl ClothSim {
         // carries a correction along a whole row of the cloth (a coloured
         // pass moves it one edge), so a draped sheet does not sag under
         // its own weight. Sequential, so thread-count independent.
+        self.lam.fill(0.0);
         for _ in 0..self.opts.stretch_iterations {
             sweep_stretch(
                 &mut self.x,
                 &self.w,
                 &self.stretch,
+                &mut self.lam,
                 &self.blocks,
                 self.sweep_back,
             );
@@ -913,6 +955,14 @@ impl ClothSim {
         mesh.positions_mut()[..n].copy_from_slice(&self.x[..n]);
     }
 
+    /// Free vertices that are no longer where they started.
+    pub fn moved_vertices(&self) -> usize {
+        self.free
+            .iter()
+            .filter(|&&i| self.x[i as usize] != self.pin_pos[i as usize])
+            .count()
+    }
+
     /// Strain, speeds, rest and (with `colliders`) penetrations right now.
     pub fn report(&self, colliders: &[&ClothCollider]) -> ClothReport {
         let mut strain: Vec<f32> = self
@@ -934,7 +984,13 @@ impl ClothSim {
             let p = self.x[i as usize];
             let mut inside = 0.0f32;
             for c in colliders {
-                if let Some(h) = c.query(p, self.opts.thickness.max(1e-4) * 4.0) {
+                // Any depth inside a closed collider; near an open one.
+                let reach = if c.is_closed() {
+                    f32::INFINITY
+                } else {
+                    self.opts.thickness.max(1e-4) * 4.0
+                };
+                if let Some(h) = c.query(p, reach) {
                     if h.signed_distance < 0.0 {
                         inside = inside.max(-h.signed_distance);
                     }
@@ -990,7 +1046,8 @@ fn dihedral(x: &[Point3], v: [u32; 4]) -> Option<(f32, [Vec3; 4])> {
     let a = scale(n1, 1.0 / l1.sqrt());
     let b = scale(n2, 1.0 / l2.sqrt());
     let theta = libm::atan2f(dot(cross(a, b), e) / el, dot(a, b));
-    // Bridson et al.'s u_k are -∂θ/∂x_k for this sign convention.
+    // With this sign of θ, ∂θ/∂x_k = -u_k for Bridson et al.'s u_k, so the
+    // vectors returned (their u_k negated) are g_k = +∂θ/∂x_k.
     let u1 = scale(q1, -el);
     let u2 = scale(q2, -el);
     let u3 = scale(
@@ -1098,23 +1155,35 @@ fn stretch_blocks(items: &[Stretch], n: usize) -> Vec<Vec<Block>> {
 }
 
 /// One Gauss-Seidel sweep over a block, on its own slice of the positions
-/// (`xs[0]` is vertex `off`).
-fn sweep_block(xs: &mut [Point3], off: usize, w: &[f32], items: &[Stretch], back: bool) {
-    let mut one = |k: &Stretch| {
+/// (`xs[0]` is vertex `off`). `lam` holds each constraint's impulse so far
+/// in this substep (XPBD's λ).
+fn sweep_block(
+    xs: &mut [Point3],
+    off: usize,
+    w: &[f32],
+    items: &[Stretch],
+    lam: &mut [f32],
+    back: bool,
+) {
+    let mut one = |(k, lam): (&Stretch, &mut f32)| {
         let (i, j) = (k.i as usize - off, k.j as usize - off);
         let d = sub(xs[j], xs[i]);
         let l = length(d);
         if l <= 1e-12 {
             return;
         }
-        let n = scale(d, -(l - k.rest) * k.inv_denom / l);
+        // XPBD: Δλ = (-C - α̃ λ) / (w_i + w_j + α̃); positive pushes the
+        // ends apart.
+        let dl = (-(l - k.rest) - k.at * *lam) * k.inv_denom;
+        *lam += dl;
+        let n = scale(d, dl / l);
         xs[i] = sub(xs[i], scale(n, w[k.i as usize]));
         xs[j] = add(xs[j], scale(n, w[k.j as usize]));
     };
     if back {
-        items.iter().rev().for_each(&mut one);
+        items.iter().zip(lam.iter_mut()).rev().for_each(&mut one);
     } else {
-        items.iter().for_each(&mut one);
+        items.iter().zip(lam.iter_mut()).for_each(&mut one);
     }
 }
 
@@ -1126,6 +1195,7 @@ fn sweep_stretch(
     x: &mut [Point3],
     w: &[f32],
     items: &[Stretch],
+    lam: &mut [f32],
     blocks: &[Vec<Block>],
     back: bool,
 ) {
@@ -1135,13 +1205,28 @@ fn sweep_stretch(
         blocks.iter().collect()
     };
     for colour in order {
-        let mut jobs: Vec<(&mut [Point3], &Block)> = Vec::with_capacity(colour.len());
+        // Impulse slices, in constraint order (blocks of a colour hold
+        // disjoint constraint ranges).
+        let mut by_start: Vec<usize> = (0..colour.len()).collect();
+        by_start.sort_unstable_by_key(|&k| colour[k].start);
+        let mut lams: Vec<Option<&mut [f32]>> = (0..colour.len()).map(|_| None).collect();
+        let mut rest_l: &mut [f32] = &mut *lam;
+        let mut base = 0usize;
+        for k in by_start {
+            let b = &colour[k];
+            let (_, r) = std::mem::take(&mut rest_l).split_at_mut(b.start - base);
+            let (mine, r) = r.split_at_mut(b.end - b.start);
+            lams[k] = Some(mine);
+            rest_l = r;
+            base = b.end;
+        }
+        let mut jobs: Vec<(&mut [Point3], &mut [f32], &Block)> = Vec::with_capacity(colour.len());
         let mut rest: &mut [Point3] = &mut *x;
         let mut base = 0usize;
-        for b in colour {
+        for (b, l) in colour.iter().zip(lams) {
             let (_, r) = std::mem::take(&mut rest).split_at_mut(b.lo - base);
             let (mine, r) = r.split_at_mut(b.hi - b.lo);
-            jobs.push((mine, b));
+            jobs.push((mine, l.unwrap_or_default(), b));
             rest = r;
             base = b.hi;
         }
@@ -1149,11 +1234,11 @@ fn sweep_stretch(
         {
             use rayon::prelude::*;
             jobs.into_par_iter()
-                .for_each(|(xs, b)| sweep_block(xs, b.lo, w, &items[b.start..b.end], back));
+                .for_each(|(xs, l, b)| sweep_block(xs, b.lo, w, &items[b.start..b.end], l, back));
         }
         #[cfg(not(feature = "rayon"))]
-        for (xs, b) in jobs {
-            sweep_block(xs, b.lo, w, &items[b.start..b.end], back);
+        for (xs, l, b) in jobs {
+            sweep_block(xs, b.lo, w, &items[b.start..b.end], l, back);
         }
     }
 }
@@ -1169,7 +1254,7 @@ fn solve_bend(
     for &(s, e) in &c.ranges {
         let items = &c.items[s..e];
         #[cfg(feature = "rayon")]
-        if items.len() >= PAR_COLOR {
+        if items.len() >= PAR_COLOR && s < c.serial_from {
             if scratch.len() < items.len() {
                 scratch.resize(items.len(), None);
             }
@@ -1216,7 +1301,7 @@ fn solve_iso(x: &mut [Point3], w: &[f32], c: &Colored<Iso>, scratch: &mut Vec<Ve
     for &(s, e) in &c.ranges {
         let items = &c.items[s..e];
         #[cfg(feature = "rayon")]
-        if items.len() >= PAR_COLOR {
+        if items.len() >= PAR_COLOR && s < c.serial_from {
             if scratch.len() < items.len() {
                 scratch.resize(items.len(), [0.0; 3]);
             }

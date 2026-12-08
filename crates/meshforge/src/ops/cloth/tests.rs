@@ -172,6 +172,65 @@ fn rejects_bad_options_and_pins() {
         ClothSim::new(&Mesh::new(), &[], &ClothOptions::default()).err(),
         Some(ClothError::NoFaces)
     );
+    // Tiny density or fps would make inf/NaN masses or steps.
+    for (k, o) in [
+        (
+            "density",
+            ClothOptions {
+                density: 1e-30,
+                ..Default::default()
+            },
+        ),
+        (
+            "fps",
+            ClothOptions {
+                fps: 1e-30,
+                ..Default::default()
+            },
+        ),
+    ] {
+        assert!(
+            matches!(ClothSim::new(&m, &[], &o), Err(ClothError::BadOption(b, _)) if b == k),
+            "{k}"
+        );
+    }
+}
+
+#[test]
+fn zero_area_vertex_moves_instead_of_pinning() {
+    // A sheet plus a degenerate (zero-area) triangle hanging off a corner
+    // at a new vertex: that vertex gets the smallest mass and falls.
+    let base = sheet(2, 1.0, 0.0);
+    let mut p: Vec<Point3> = base.positions().to_vec();
+    let mut f: Vec<Vec<u32>> = base
+        .faces()
+        .map(|fc| base.face_vertices(fc).map(|v| v.raw()).collect())
+        .collect();
+    p.push([2.0, 0.0, -0.5]); // collinear with corners 0..2 along x
+    let new = (p.len() - 1) as u32;
+    f.push(vec![0, 2, new]);
+    let m = Mesh::from_polygons(&p, &f).unwrap();
+    let mut sim = ClothSim::new(&m, &[], &ClothOptions::default()).unwrap();
+    sim.run(6, false, &[]).unwrap();
+    assert!(sim.positions()[new as usize][1] < -0.01, "{:?}", sim.positions()[new as usize]);
+    // No pins: every live vertex moved.
+    assert_eq!(sim.moved_vertices(), sim.positions().len());
+}
+
+#[test]
+fn deep_penetration_is_reported() {
+    // A vertex far inside a closed box (beyond 4 x thickness) still counts.
+    let mut boxm = Mesh::cube(1.0);
+    for q in boxm.positions_mut() {
+        q[1] -= 0.5;
+    }
+    let col = ClothCollider::new(&boxm).unwrap();
+    assert!(col.is_closed());
+    let m = sheet(2, 0.2, -0.3);
+    let sim = ClothSim::new(&m, &[], &ClothOptions::default()).unwrap();
+    let r = sim.report(&[&col]);
+    assert_eq!(r.penetrations, 9, "{r:?}");
+    assert!(r.max_penetration > 0.15, "{r:?}");
 }
 
 #[test]
@@ -276,6 +335,7 @@ fn disc(rings: u32, s: u32, r: f32, y: f32) -> Mesh {
 #[test]
 #[ignore]
 fn cusick_debug() {
+    // CUSICK_CFG="substeps,iterations,jitter,frames;..." (Y up here).
     let ped = {
         let mut c = Mesh::cylinder(0.09, 0.1, 128, true);
         for q in c.positions_mut() {
@@ -284,7 +344,15 @@ fn cusick_debug() {
         c
     };
     let col = ClothCollider::new(&ped).unwrap();
-    for jitter in [0.0f32, 1e-4, 1e-3] {
+    let cols: Vec<&ClothCollider> = if std::env::var_os("CUSICK_NOCOL").is_some() {
+        vec![]
+    } else {
+        vec![&col]
+    };
+    let cfg = std::env::var("CUSICK_CFG").unwrap_or("32,2,0,96".into());
+    for run in cfg.split(';') {
+        let v: Vec<f32> = run.split(',').map(|x| x.trim().parse().unwrap()).collect();
+        let (substeps, iters, jitter, frames) = (v[0] as u32, v[1] as u32, v[2], v[3] as u32);
         let mut m = disc(50, 200, 0.15, 0.006);
         for (k, q) in m.positions_mut().iter_mut().enumerate() {
             let h = (k as u32).wrapping_mul(2654435761) >> 8;
@@ -296,26 +364,89 @@ fn cusick_debug() {
                 q[0] * q[0] + q[2] * q[2] <= 0.09 * 0.09 * 1.000001
             })
             .collect();
-        let mut s = ClothSim::new(&m, &pins, &ClothOptions::default()).unwrap();
-        for f in 0..96 {
-            s.step_frame(&[&col]).unwrap();
-            if f % 24 == 23 {
-                let r = s.report(&[&col]);
-                // Shadow radius proxy: mean horizontal radius of the rim.
-                let rim: f32 = (0..200)
+        let d = ClothOptions::default();
+        let o = ClothOptions {
+            substeps,
+            stretch_iterations: iters,
+            damping: v.get(4).copied().unwrap_or(d.damping),
+            bend: v.get(5).copied().unwrap_or(d.bend),
+            attachments: v.get(6).map_or(true, |&a| a > 0.0),
+            shear: v.get(7).copied().unwrap_or(d.shear),
+            ..d
+        };
+        let mut s = ClothSim::new(&m, &pins, &o).unwrap();
+        let t0 = std::time::Instant::now();
+        let mut prev_x: Vec<Point3> = s.positions().to_vec();
+        for f in 0..frames {
+            s.step_frame(&cols).unwrap();
+            // Mean azimuthal and radial speed of the free vertices (m/s).
+            let (mut tang, mut rad, mut cnt) = (0.0f32, 0.0f32, 0usize);
+            for (i, (a, b)) in prev_x.iter().zip(s.positions()).enumerate() {
+                if pins.binary_search(&(i as u32)).is_ok() {
+                    continue;
+                }
+                let rr = (b[0] * b[0] + b[2] * b[2]).sqrt();
+                if rr < 1e-6 {
+                    continue;
+                }
+                let (ex, ez) = (b[0] / rr, b[2] / rr);
+                let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
+                tang += (ex * dz - ez * dx) * o.fps;
+                rad += (ex * dx + ez * dz) * o.fps;
+                cnt += 1;
+            }
+            prev_x = s.positions().to_vec();
+            let tang = tang / cnt.max(1) as f32;
+            let rad = rad / cnt.max(1) as f32;
+            if f % 24 == 23 || f + 1 == frames {
+                let r = s.report(&cols);
+                let x = s.positions();
+                let mut ten: Vec<f32> = Vec::new();
+                let mut com: Vec<f32> = Vec::new();
+                for &(a, b, l) in &s.edges {
+                    let e = length(sub(x[b as usize], x[a as usize])) / l - 1.0;
+                    if e >= 0.0 {
+                        ten.push(e)
+                    } else {
+                        com.push(-e)
+                    }
+                }
+                let p95 = |v: &mut Vec<f32>| {
+                    v.sort_by(f32::total_cmp);
+                    if v.is_empty() {
+                        0.0
+                    } else {
+                        v[((v.len() - 1) as f32 * 0.95) as usize]
+                    }
+                };
+                let n_t = ten.len();
+                let n_c = com.len();
+                let rim: Vec<f32> = (0..200)
                     .map(|j| {
-                        let q = s.positions()[(1 + 49 * 200 + j) as usize];
+                        let q = x[(1 + 49 * 200 + j) as usize];
                         (q[0] * q[0] + q[2] * q[2]).sqrt()
                     })
-                    .sum::<f32>()
-                    / 200.0;
+                    .collect();
+                let mean_r2 = rim.iter().map(|r| r * r).sum::<f32>() / 200.0;
+                let dc = (mean_r2 - 0.0081) / (0.0225 - 0.0081);
+                // nodes: local maxima of the 9-point smoothed rim radius
+                let sm: Vec<f32> = (0..200)
+                    .map(|j| (0..9).map(|k| rim[(j + 200 + k - 4) % 200]).sum::<f32>() / 9.0)
+                    .collect();
+                let mean = sm.iter().sum::<f32>() / 200.0;
+                let nodes = (0..200)
+                    .filter(|&j| {
+                        sm[j] > mean
+                            && (1..=6).all(|k| {
+                                sm[j] >= sm[(j + k) % 200] && sm[j] > sm[(j + 200 - k) % 200]
+                            })
+                    })
+                    .count();
                 println!(
-                    "jit {jitter} f{} max {:.3} p95 {:.4} rms {:.4} rim r {:.4}",
-                    f + 1,
-                    r.max_strain,
-                    r.p95_strain,
-                    r.rms_speed,
-                    rim
+                    "sub {substeps} it {iters} jit {jitter} shear {} f{} max {:.3} ten p95 {:.4} ({n_t}) comp p95 {:.4} ({n_c}) rms {:.4} dc~ {:.3} nodes {nodes} amp {:.4} t {:.1}s tang {tang:.4} rad {rad:.4}",
+                    o.shear, f + 1, r.max_strain, p95(&mut ten), p95(&mut com), r.rms_speed, dc,
+                    sm.iter().cloned().fold(0.0, f32::max) - sm.iter().cloned().fold(1.0, f32::min),
+                    t0.elapsed().as_secs_f32()
                 );
             }
         }

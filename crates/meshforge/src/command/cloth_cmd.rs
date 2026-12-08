@@ -8,9 +8,13 @@ use crate::ops::cloth::{
 };
 use crate::MAX_COORDINATE;
 
-/// Most work one `cloth_simulate` call may do: free vertices x substeps x
-/// frames (about a minute on one core).
-pub const MAX_CLOTH_WORK: u64 = 1 << 32;
+/// Most work one `cloth_simulate` call may do, in vertex-substeps:
+/// vertices x (1 + colliders) x substeps x frames, plus the colliders'
+/// triangles. At about 120 ns per vertex-substep this is about 30 s on one
+/// core (the benchmark's 20k-vertex table cloth, 72 frames, uses 46M).
+pub const MAX_CLOTH_WORK: u64 = 1 << 28;
+/// Most colliders one call may list.
+pub const MAX_CLOTH_COLLIDERS: usize = 16;
 /// Default frames (5 s at 24 fps).
 pub const DEF_CLOTH_FRAMES: u32 = 120;
 
@@ -96,6 +100,7 @@ impl Session {
     pub(super) fn check_cloth_work(&self, cmd: &Command) -> Result<(), CommandError> {
         let Command::ClothSimulate {
             object,
+            colliders,
             frames,
             substeps,
             ..
@@ -108,7 +113,17 @@ impl Session {
             .map_or(0, |o| o.mesh.num_vertices() as u64);
         let frames = frames.unwrap_or(DEF_CLOTH_FRAMES) as u64;
         let substeps = substeps.unwrap_or(ClothOptions::default().substeps) as u64;
-        let work = verts.saturating_mul(frames).saturating_mul(substeps);
+        let names = dedup_names(colliders.as_deref().unwrap_or_default());
+        let tris: u64 = names
+            .iter()
+            .filter_map(|n| self.object(n))
+            .map(|o| o.mesh.num_faces() as u64 * 2)
+            .sum();
+        let work = verts
+            .saturating_mul(1 + names.len() as u64)
+            .saturating_mul(frames)
+            .saturating_mul(substeps)
+            .saturating_add(tris);
         if work <= MAX_CLOTH_WORK {
             return Ok(());
         }
@@ -119,7 +134,7 @@ impl Session {
             limit_kind: Some("cloth".into()),
             field: Some("frames".into()),
             hint: format!(
-                "{verts} vertices x {frames} frames x {substeps} substeps is too much work for one call; simulate fewer frames per call (the cloth keeps its shape between calls), lower substeps, or decimate the cloth"
+                "{verts} vertices x {} collider(s) x {frames} frames x {substeps} substeps is too much work for one call; simulate fewer frames per call (the cloth keeps its shape between calls), lower substeps, or decimate the cloth or the colliders", names.len()
             ),
         })
     }
@@ -142,7 +157,15 @@ impl Session {
             ));
         }
         let until_rest = a.until_rest.unwrap_or(true);
-        let names = a.colliders.clone().unwrap_or_default();
+        let names = dedup_names(a.colliders.as_deref().unwrap_or_default());
+        if names.len() > MAX_CLOTH_COLLIDERS {
+            return Err(CommandError::invalid_with(
+                "colliders",
+                format!("{} colliders listed", names.len()),
+                format!("at most {MAX_CLOTH_COLLIDERS}"),
+                "join small colliders into one object first",
+            ));
+        }
         let mut colliders = Vec::with_capacity(names.len());
         for n in &names {
             let ci = self.require(n)?;
@@ -226,7 +249,7 @@ impl Session {
             ));
         }
         let mut res = self.base_result(op, idx);
-        res.moved_vertices = Some(sim.positions().len() - rep.pinned);
+        res.moved_vertices = Some(sim.moved_vertices());
         res.changed_objects = vec![a.object.clone()];
         res.cloth = Some(ClothInfo {
             material: a.material.unwrap_or(ClothMaterial::Cotton).as_str().into(),
@@ -245,4 +268,15 @@ impl Session {
         res.warnings = warnings;
         Ok(res)
     }
+}
+
+/// Collider names in first-seen order, each once.
+fn dedup_names(names: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(names.len());
+    for n in names {
+        if !out.contains(n) {
+            out.push(n.clone());
+        }
+    }
+    out
 }

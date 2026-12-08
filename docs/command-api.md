@@ -2089,9 +2089,17 @@ its nearest pin, so a hanging sheet does not stretch under its own weight.
 Colliders are other objects' evaluated meshes (modifiers applied); the
 cloth keeps `thickness` (default 0.005) from them, with Coulomb `friction`
 (default 0.5). A collider should be closed (a body, a ball, a table) or
-face the cloth (a floor). The result is the same on every machine and
-thread count, native or wasm. Self-collision (cloth folding onto itself) is
-not handled yet.
+face the cloth (a floor). Bending is resolved once per substep, so a
+stiff fabric on a fine mesh drapes softer with few substeps than with
+many (on the 10k-vertex Cusick disc, cotton's drape coefficient is about
+0.33 at the default 32 substeps and 0.8 at 128): raise `substeps` when the
+drape's exact shape matters more than speed. Weld duplicate vertices first
+(`merge_by_distance`): the cloth tears along unwelded seams. Collision is
+checked at each substep, not continuously: a fast vertex can pass through
+a thin collider between substeps (with `substeps` 1, cloth at 0.4 m/s
+crosses a 1 cm plate), so keep the default substeps for thin colliders.
+The result is the same on every machine and thread count, native or wasm.
+Self-collision (cloth folding onto itself) is not handled yet.
 
 A table cloth: a 1.6 m sheet over a round table.
 
@@ -2123,11 +2131,13 @@ and no pins: it only falls), still moving at the last frame (run it
 again, or raise `frames` or `damping`), vertices left inside a collider
 (raise `substeps` or `thickness`), edges stretched over 25 %.
 Errors: `invalid_argument` with a hint: field `object` (no faces),
-`colliders` (the cloth itself, or no faces), `frames` (0 or over 100000),
+`colliders` (the cloth itself, no faces, or more than 16; a name listed
+twice counts once), `frames` (0 or over 100000),
 `substeps` (0 or over 256), `density`, `stretch`, `shear`, `bend`,
 `damping`, `thickness`, `friction`, `fps`, `gravity` (out of range);
 `unknown_object` for a collider that does not exist; `budget_exceeded`
-(`limit_kind` `cloth`) when vertices x frames x substeps is over 2^32
+(`limit_kind` `cloth`) when vertices x (1 + colliders) x frames x
+substeps (plus the colliders' triangles) is over 2^28
 (simulate fewer frames per call: the cloth keeps its shape between calls);
 `op_failed` if the simulation blows up (nothing changed).
 
