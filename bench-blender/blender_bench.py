@@ -203,6 +203,53 @@ def gen_obj_file(path):
     return np.asarray(pos, dtype=float), np.asarray(sizes), np.asarray(corners)
 
 
+def scene_dir():
+    """Where bench-blender/fetch_scene.py + scene_export.py put the scene
+    OBJs (the same rule as meshforge-bench)."""
+    return os.environ.get("MESHFORGE_SCENE_DIR") or os.path.join(REPO_ROOT, ".cache", "scenes")
+
+
+_SCENES = {}
+
+
+def load_scene(name):
+    """A scene OBJ from bench-blender/scenes.json (written untimed by
+    scene_export.py, sha256-checked against the manifest): positions,
+    polygons and, per corner, the lightmap UV (`vt`, v up)."""
+    if name in _SCENES:
+        return _SCENES[name]
+    man = json.load(open(os.path.join(REPO_ROOT, "bench-blender", "scenes.json")))
+    want = man["scenes"][name]["obj_sha256"]
+    path = os.path.join(scene_dir(), name + ".obj")
+    data = open(path, "rb").read()
+    if hashlib.sha256(data).hexdigest() != want:
+        raise RuntimeError("%s: sha256 mismatch (run bench-blender/fetch_scene.py)" % path)
+    pos, vts, sizes, corners, tex = [], [], [], [], []
+    for line in data.decode("utf-8").splitlines():
+        t = line.split()
+        if not t:
+            continue
+        if t[0] == "v":
+            pos.append([float(x) for x in t[1:4]])
+        elif t[0] == "vt":
+            vts.append((float(t[1]), float(t[2])))
+        elif t[0] == "f":
+            sizes.append(len(t) - 1)
+            for w in t[1:]:
+                a, b = w.split("/")[:2]
+                corners.append(int(a) - 1)
+                tex.append(int(b) - 1)
+    uv = np.asarray(vts, dtype=np.float32)[np.asarray(tex)]
+    r = (np.asarray(pos, dtype=float), np.asarray(sizes), np.asarray(corners), uv)
+    _SCENES[name] = r
+    return r
+
+
+def gen_scene(name):
+    pos, sizes, corners, _uv = load_scene(name)
+    return pos, sizes, corners
+
+
 def param_dir():
     """Where bench-blender/fetch_param_subset.py put the parameterization
     benchmark subset (the same rule as meshforge-bench)."""
@@ -413,6 +460,7 @@ def gen_room(n, pad=0.1):
 GENERATORS = {
     "param_set": gen_param_set,
     "obj_file": gen_obj_file,
+    "scene": gen_scene,
     "grid": gen_grid,
     "grid_split": gen_grid_split,
     "terrain": gen_terrain,
@@ -2564,6 +2612,9 @@ class BakeAO:
             u = ((k % g) + pad + (1 - 2 * pad) * st[:, 0]) / g
             v = ((k // g) + pad + (1 - 2 * pad) * st[:, 1]) / g
             uvs = np.stack([u, 1.0 - v], axis=1)
+        elif case["input"]["generator"] == "scene":
+            # The scene's lightmap UV from scene_export.py (v up; meshforge's uv1 has 1 - v).
+            uvs = load_scene(ip["name"])[3]
         elif case["input"]["generator"] == "torus_grid":
             # Grid indices: (i/n, j/m) (meshforge's uv0 has 1 - v).
             n, m = int(ip["n"]), int(ip["m"])
@@ -2576,7 +2627,10 @@ class BakeAO:
             # Blender's v is up: v = (y + s/2) / s (meshforge's uv0 has 1 - v).
             uvs = np.stack([(co[:, 0] + size_m / 2) / size_m, (co[:, 1] + size_m / 2) / size_m], axis=1)
         uv.data.foreach_set("uv", uvs.astype(np.float32).ravel())
-        me.polygons.foreach_set("use_smooth", np.ones(len(me.polygons), dtype=bool))
+        # Smooth shading, except scenes: their OBJ shares vertices across
+        # hard edges, and meshforge bakes them with face normals.
+        smooth = case["input"]["generator"] != "scene"
+        me.polygons.foreach_set("use_smooth", np.full(len(me.polygons), smooth, dtype=bool))
         me.update()
         self.img = bpy.data.images.new("bake", self.size, self.size, alpha=False, float_buffer=True, is_data=True)
         self.img.colorspace_settings.name = "Non-Color"
