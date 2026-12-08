@@ -420,11 +420,23 @@ fn gather_strands(
             &members[i * members.len() / stat]
         }
     };
-    // Only the stat members are sampled: a card longer than all of them
-    // would have samples with no points (and a centre at the origin).
+    // Only the stat members are sampled. When none of them reaches the
+    // card's length, the member that sets it (the shortest at or past the
+    // length percentile) is sampled too, so the card keeps its length;
+    // the length is still capped at the longest sampled line, so no sample
+    // is ever empty (an empty one centred at the origin before).
     let lstat = (0..cap).map(|i| member(i).length).fold(0.0f32, f32::max);
-    let lcard = lcard.min(lstat);
-    g.reset(ns, cap, lcard, nsum, members.len() as u32, 0.05);
+    let extra = if lstat < lcard {
+        members
+            .iter()
+            .filter(|p| p.length >= lcard)
+            .min_by(|a, b| a.length.total_cmp(&b.length))
+    } else {
+        None
+    };
+    let lines = cap + usize::from(extra.is_some());
+    let lcard = lcard.min(extra.map_or(lstat, |p| p.length.max(lstat)));
+    g.reset(ns, lines, lcard, nsum, members.len() as u32, 0.05);
     // Members are scattered through the input: load a word of each first
     // (independent loads, so the cache misses overlap instead of each
     // stalling its own walk).
@@ -434,8 +446,7 @@ fn gather_strands(
         touch += pts[0][0] + pts[pts.len() / 2][0] + pts[pts.len() - 1][0];
     }
     std::hint::black_box(touch);
-    for i in 0..cap {
-        let p = member(i);
+    for p in (0..cap).map(member).chain(extra) {
         g.add_line(p.points(s), p.length, p.radius, 1.0);
     }
 }
