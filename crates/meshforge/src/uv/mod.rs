@@ -719,7 +719,7 @@ fn project_and_split(
     // Faces tilted further than this from their chart's direction are
     // peeled off into their own charts (bounds the worst stretch).
     let cap = (0.5 * opts.angle_limit_deg as f64 * 1.35).min(85.0);
-    let cos_cap = cap.to_radians().cos();
+    let cos_cap = libm::cos(cap.to_radians());
     let mut pending: Vec<(Vec<FaceId>, V3)> = charts;
     let mut done: Vec<(ChartMesh, Vec<V2>)> = Vec::with_capacity(pending.len());
     while !pending.is_empty() {
@@ -781,7 +781,7 @@ fn flatten_charts(
     let charts = match opts.charts {
         ChartMode::Auto => {
             let g = segment::face_geometry(ctx);
-            let tol = (opts.max_deviation_deg as f64).to_radians().sin();
+            let tol = libm::sin((opts.max_deviation_deg as f64).to_radians());
             segment::auto_charts(ctx, &g, tol, opts.quality == UvQuality::Standard)
         }
         _ => segment::seam_charts(ctx),

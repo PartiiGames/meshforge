@@ -12,10 +12,10 @@
 //! Kronin 1998; Landis 2002).
 
 use super::sample::{cosine_dir, onb, sobol2, texel_key};
-use super::{bake_bands, check_memory, is_unit, check_size, BYTES_PER_TEXEL_1CH, BYTES_PER_TEXEL_DENOISE, dilate, BakeError, BakeImage, BakeSurface};
+use super::{bake_bands_batch, check_memory, is_unit, check_size, BYTES_PER_TEXEL_1CH, BYTES_PER_TEXEL_DENOISE, dilate, BakeError, BakeImage, BakeSurface};
 use super::{MAX_BAKE_MARGIN, MAX_BAKE_SAMPLES};
-use crate::math::{cross, dot, normalize, sub, Point3};
-use super::bvh4::Bvh4 as Bvh;
+use crate::math::{cross, dot, normalize, sub, Point3, Vec3};
+use super::bvh4::{Bvh4 as Bvh, Fan, FAN};
 
 /// Ambient occlusion bake settings.
 #[derive(Clone, Debug, PartialEq)]
@@ -127,47 +127,27 @@ pub fn bake_ao(
     // With denoise on, each texel also keeps its position and normal
     // (channels 1..7) to guide the filter.
     let ch = if den { 7 } else { 1 };
-    let (mut data, mut mask) = bake_bands(surface, w, h, ch, |texel, t, [w1, w2], out| {
-        let tv = surface.tris[t as usize];
-        let w0 = 1.0 - w1 - w2;
-        let v = tv.map(|k| surface.positions[k as usize]);
-        let p = [0, 1, 2].map(|c| w0 * v[0][c] + w1 * v[1][c] + w2 * v[2][c]);
-        let nv = tv.map(|k| surface.normals[k as usize]);
-        let mut g = normalize(cross(sub(v[1], v[0]), sub(v[2], v[0])));
-        let mut n = normalize([0, 1, 2].map(|c| w0 * nv[0][c] + w1 * nv[1][c] + w2 * nv[2][c]));
-        if !is_unit(n) {
-            n = g;
-        }
-        if !is_unit(g) {
-            g = n;
-        }
-        if !is_unit(n) {
-            // Degenerate triangle without normals: nothing to bake.
-            return false;
-        }
-        if dot(g, n) < 0.0 {
-            g = g.map(|x| -x);
-        }
-        let o = [0, 1, 2].map(|c| p[c] + g[c] * eps);
-        let (tb, bb) = onb(n);
-        let key = texel_key(opts.seed, texel);
-        let mut open = 0u32;
-        for s in 0..opts.samples {
-            let mut d = cosine_dir(sobol2(s, key), n, tb, bb);
-            let dg = dot(d, g);
-            if dg < 0.0 {
-                d = [0, 1, 2].map(|c| d[c] - 2.0 * dg * g[c]);
+    let (mut data, mut mask) = bake_bands_batch(surface, w, h, ch, |y0, tris_b, bary_b, val, mask| {
+        // One fan per band, refilled per texel: `clear` keeps the old lanes'
+        // values, but the traversal only reads lanes below `len` (its masks).
+        let mut fan = Fan::default();
+        for (i, (&t, &[w1, w2])) in tris_b.iter().zip(bary_b).enumerate() {
+            if t == super::raster::EMPTY {
+                continue;
             }
-            if !bvh.intersect_any(o, d, 0.0, opts.distance) {
-                open += 1;
+            let Some(tx) = texel_frame(surface, t, w1, w2, eps) else {
+                // Degenerate triangle without normals: nothing to bake.
+                continue;
+            };
+            let key = texel_key(opts.seed, y0 as u64 * w as u64 + i as u64);
+            let out = &mut val[i * ch..(i + 1) * ch];
+            out[0] = open_fraction(&bvh, &tx, key, opts.samples, opts.distance, &mut fan);
+            if den {
+                out[1..4].copy_from_slice(&tx.p);
+                out[4..7].copy_from_slice(&tx.n);
             }
+            mask[i] = super::MASK_BAKED;
         }
-        out[0] = open as f32 / opts.samples as f32;
-        if den {
-            out[1..4].copy_from_slice(&p);
-            out[4..7].copy_from_slice(&n);
-        }
-        true
     });
     if den {
         let g = |k: usize| -> Vec<[f32; 3]> { data.chunks_exact(7).map(|c| [c[k], c[k + 1], c[k + 2]]).collect() };
@@ -183,6 +163,74 @@ pub fn bake_ao(
         data,
         mask,
     })
+}
+
+/// Where a texel's AO rays start: the surface point `p`, the origin `o`
+/// (`p` nudged `eps` along the face normal), the shading normal `n` and the
+/// face normal `g` on `n`'s side.
+struct TexelFrame {
+    p: Point3,
+    o: Point3,
+    n: Vec3,
+    g: Vec3,
+}
+
+/// The ray frame of the texel at barycentrics `(w1, w2)` of triangle `t`;
+/// None for a degenerate triangle without normals.
+fn texel_frame(surface: &BakeSurface, t: u32, w1: f32, w2: f32, eps: f32) -> Option<TexelFrame> {
+    let tv = surface.tris[t as usize];
+    let w0 = 1.0 - w1 - w2;
+    let v = tv.map(|k| surface.positions[k as usize]);
+    let p = [0, 1, 2].map(|c| w0 * v[0][c] + w1 * v[1][c] + w2 * v[2][c]);
+    let nv = tv.map(|k| surface.normals[k as usize]);
+    let mut g = normalize(cross(sub(v[1], v[0]), sub(v[2], v[0])));
+    let mut n = normalize([0, 1, 2].map(|c| w0 * nv[0][c] + w1 * nv[1][c] + w2 * nv[2][c]));
+    if !is_unit(n) {
+        n = g;
+    }
+    if !is_unit(g) {
+        g = n;
+    }
+    if !is_unit(n) {
+        return None;
+    }
+    if dot(g, n) < 0.0 {
+        g = g.map(|x| -x);
+    }
+    let o = [0, 1, 2].map(|c| p[c] + g[c] * eps);
+    Some(TexelFrame { p, o, n, g })
+}
+
+/// Sample `s` of a texel: cosine-weighted around `n`, mirrored into the
+/// face's side when it points below it.
+#[inline]
+fn sample_dir(tx: &TexelFrame, tb: Vec3, bb: Vec3, s: u32, key: u64) -> Vec3 {
+    let d = cosine_dir(sobol2(s, key), tx.n, tb, bb);
+    let dg = dot(d, tx.g);
+    if dg < 0.0 {
+        [0, 1, 2].map(|c| d[c] - 2.0 * dg * tx.g[c])
+    } else {
+        d
+    }
+}
+
+/// Fraction of the texel's `samples` rays that reach `distance` unblocked,
+/// traced as fans of up to [`FAN`] sharing the origin (the same answers as
+/// one ray at a time).
+fn open_fraction(bvh: &Bvh, tx: &TexelFrame, key: u64, samples: u32, distance: f32, fan: &mut Fan) -> f32 {
+    let (tb, bb) = onb(tx.n);
+    let mut open = 0u32;
+    let mut s = 0;
+    while s < samples {
+        fan.clear();
+        while s < samples && fan.len() < FAN {
+            fan.push(sample_dir(tx, tb, bb, s, key));
+            s += 1;
+        }
+        let hit = bvh.intersect_any_fan(tx.o, fan, 0.0, distance);
+        open += fan.len() as u32 - hit.count_ones();
+    }
+    open as f32 / samples as f32
 }
 
 #[cfg(test)]
@@ -263,5 +311,121 @@ mod tests {
         ] {
             assert!(bake_ao(&q, &[], &o).is_err());
         }
+    }
+
+    /// The fan traversal gives the same image,
+    /// bit for bit, as tracing each sample alone.
+    #[test]
+    fn fans_bake_the_same_bits_as_single_rays() {
+        let m = crate::Mesh::torus(1.0, 0.4, 48, 24);
+        let s = BakeSurface::from_mesh(&m, crate::attr::UV0, None).unwrap();
+        let opts = AoOptions { width: 96, height: 96, samples: 80, distance: 0.6, margin: 0, ..Default::default() };
+        let img = bake_ao(&s, &[], &opts).unwrap();
+        let bvh = Bvh::new(&s.positions, &s.tris);
+        let bb = crate::math::Aabb::from_points(s.positions.iter().copied()).unwrap();
+        let d = sub(bb.max, bb.min);
+        let eps = (dot(d, d).sqrt() * 2e-5).max(1e-6);
+        // The same texels and frames, one ray at a time.
+        let (data, _) = super::super::bake_bands(&s, 96, 96, 1, |texel, t, [w1, w2], out| {
+            let Some(tx) = texel_frame(&s, t, w1, w2, eps) else { return false };
+            let (tb, bb) = onb(tx.n);
+            let key = texel_key(opts.seed, texel);
+            let open = (0..opts.samples).filter(|&k| !bvh.intersect_any(tx.o, sample_dir(&tx, tb, bb, k, key), 0.0, opts.distance)).count();
+            out[0] = open as f32 / opts.samples as f32;
+            true
+        });
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&img.data), bits(&data));
+        assert!(data.iter().any(|&x| x > 0.0 && x < 1.0));
+    }
+
+    /// Where an AO bake's time goes (bench-like terrain, 1024², 64 samples):
+    /// `cargo test --release -p meshforge --lib bake::ao::tests::perf -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn perf_split() {
+        use crate::bake::sample::{cosine_dir, onb, sobol2, texel_key};
+        let n = 256u32;
+        let w = n + 1;
+        let z = |x: f32, y: f32| 0.3 * (3.0 * x).sin() * (2.5 * y).cos() + 0.05 * (17.0 * x).sin() * (13.0 * y).cos();
+        let mut positions = Vec::new();
+        let mut uvs = Vec::new();
+        for j in 0..w {
+            for i in 0..w {
+                let (x, y) = (i as f32 / n as f32 * 2.0 - 1.0, j as f32 / n as f32 * 2.0 - 1.0);
+                positions.push([x, y, z(x, y)]);
+                uvs.push([i as f32 / n as f32, j as f32 / n as f32]);
+            }
+        }
+        let mut tris = Vec::new();
+        for j in 0..n {
+            for i in 0..n {
+                let v = j * w + i;
+                tris.push([v, v + 1, v + 1 + w]);
+                tris.push([v, v + 1 + w, v + w]);
+            }
+        }
+        let mesh_n: Vec<crate::math::Vec3> = positions
+            .iter()
+            .map(|p| {
+                let e = 1e-3;
+                let (dx, dy) = ((z(p[0] + e, p[1]) - z(p[0] - e, p[1])) / (2.0 * e), (z(p[0], p[1] + e) - z(p[0], p[1] - e)) / (2.0 * e));
+                normalize([-dx, -dy, 1.0])
+            })
+            .collect();
+        let surf = BakeSurface { positions: positions.clone(), normals: mesh_n.clone(), uvs, tris: tris.clone() };
+        let bvh = Bvh::new(&positions, &tris);
+        let texels = 100_000usize;
+        let pick = |t: usize| (t * 7919) % positions.len();
+        let t0 = std::time::Instant::now();
+        let mut acc = 0.0f32;
+        for t in 0..texels {
+            let nn = mesh_n[pick(t)];
+            let (tb, bb) = onb(nn);
+            let key = texel_key(0, t as u64);
+            for s in 0..64 {
+                acc += cosine_dir(sobol2(s, key), nn, tb, bb)[2];
+            }
+        }
+        let td = t0.elapsed();
+        let mut fan = Fan::default();
+        let t0 = std::time::Instant::now();
+        let mut hf = 0u32;
+        for t in 0..texels {
+            let (p, nn) = (positions[pick(t)], mesh_n[pick(t)]);
+            let o = [p[0] + nn[0] * 4e-5, p[1] + nn[1] * 4e-5, p[2] + nn[2] * 4e-5];
+            let (tb, bb) = onb(nn);
+            let key = texel_key(0, t as u64);
+            fan.clear();
+            for s in 0..64 {
+                fan.push(cosine_dir(sobol2(s, key), nn, tb, bb));
+            }
+            hf += bvh.intersect_any_fan(o, &fan, 0.0, 0.5).count_ones();
+        }
+        let tf = t0.elapsed();
+        let t0 = std::time::Instant::now();
+        let mut hs = 0u32;
+        for t in 0..texels {
+            let (p, nn) = (positions[pick(t)], mesh_n[pick(t)]);
+            let o = [p[0] + nn[0] * 4e-5, p[1] + nn[1] * 4e-5, p[2] + nn[2] * 4e-5];
+            let (tb, bb) = onb(nn);
+            let key = texel_key(0, t as u64);
+            for s in 0..64 {
+                hs += bvh.intersect_any(o, cosine_dir(sobol2(s, key), nn, tb, bb), 0.0, 0.5) as u32;
+            }
+        }
+        let ts = t0.elapsed();
+        eprintln!("1 thread, {texels} texels x 64: directions {td:?} ({acc:.0}); fans {tf:?} ({hf} hits); single rays {ts:?} ({hs} hits)");
+        let whole = || {
+            for _ in 0..2 {
+                let t0 = std::time::Instant::now();
+                let img = bake_ao(&surf, &[], &AoOptions { width: 1024, height: 1024, samples: 64, distance: 0.5, margin: 16, ..Default::default() }).unwrap();
+                eprintln!("whole bake 1024² x 64: {:?} (mean {:.4})", t0.elapsed(), img.data.iter().sum::<f32>() / img.data.len() as f32);
+            }
+        };
+        #[cfg(feature = "rayon")]
+        rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap().install(whole);
+        #[cfg(not(feature = "rayon"))]
+        whole();
     }
 }

@@ -45,6 +45,178 @@ pub struct Bvh4 {
     packets: Vec<Packet>,
 }
 
+/// Rays per [`Bvh4::intersect_any_fan`] call.
+pub(crate) const FAN: usize = 64;
+
+/// Live lanes from which a box or triangle test runs over every lane at
+/// once instead of lane by lane.
+const DENSE_MIN: u32 = 12;
+
+/// Packs one flag per lane into a mask (bit `r` = lane `r`).
+#[inline]
+fn pack(ok: &[bool; FAN]) -> u64 {
+    let mut bits = 0u64;
+    for (g, c) in ok.chunks_exact(8).enumerate() {
+        let mut b = 0u64;
+        for (j, &x) in c.iter().enumerate() {
+            b |= (x as u64) << j;
+        }
+        bits |= b << (8 * g);
+    }
+    bits
+}
+
+/// Up to [`FAN`] ray directions sharing one origin, structure-of-arrays,
+/// with their safe inverses.
+#[derive(Clone)]
+pub(crate) struct Fan {
+    d: [[f32; FAN]; 3],
+    inv: [[f32; FAN]; 3],
+    len: usize,
+}
+
+impl Default for Fan {
+    fn default() -> Self {
+        Fan { d: [[0.0; FAN]; 3], inv: [[1.0; FAN]; 3], len: 0 }
+    }
+}
+
+impl Fan {
+    /// Empties the fan. The old lanes keep their values; nothing reads a
+    /// lane at or past `len` (the traversal masks them out).
+    pub(crate) fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    /// Number of rays.
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Adds a direction; false (and nothing added) when full. A zero, NaN
+    /// or infinite component is allowed: it gets the same safe inverse as a
+    /// single ray's, so the lane's answer is [`Bvh4::intersect_any`]'s
+    /// (a NaN direction never hits).
+    pub(crate) fn push(&mut self, d: Vec3) -> bool {
+        if self.len == FAN {
+            return false;
+        }
+        for a in 0..3 {
+            self.d[a][self.len] = d[a];
+            self.inv[a][self.len] = safe_inv(d[a]);
+        }
+        self.len += 1;
+        true
+    }
+
+    /// Slab test of every lane against one box, given `box - origin`
+    /// (`lo`, `hi`): the mask of lanes whose ray enters it within
+    /// `[t_min, t_max]` (lanes past `len` hold harmless filler).
+    #[inline]
+    fn boxes_dense(&self, lo: [f32; 3], hi: [f32; 3], t_min: f32, t_max: f32) -> u64 {
+        let mut tn = [t_min; FAN];
+        let mut tf = [t_max; FAN];
+        for a in 0..3 {
+            for r in 0..FAN {
+                let t1 = lo[a] * self.inv[a][r];
+                let t2 = hi[a] * self.inv[a][r];
+                let (l, h) = if t1 < t2 { (t1, t2) } else { (t2, t1) };
+                tn[r] = if l > tn[r] { l } else { tn[r] };
+                tf[r] = if h < tf[r] { h } else { tf[r] };
+            }
+        }
+        let mut ok = [false; FAN];
+        for r in 0..FAN {
+            ok[r] = tn[r] <= tf[r];
+        }
+        pack(&ok)
+    }
+
+    /// [`Fan::boxes_dense`] for the lanes in `m` only, one at a time.
+    #[inline]
+    fn boxes_sparse(&self, lo: [f32; 3], hi: [f32; 3], t_min: f32, t_max: f32, m: u64) -> u64 {
+        let mut bits = 0u64;
+        let mut rest = m;
+        while rest != 0 {
+            let r = rest.trailing_zeros() as usize;
+            rest &= rest - 1;
+            let (mut tn, mut tf) = (t_min, t_max);
+            for a in 0..3 {
+                let t1 = lo[a] * self.inv[a][r];
+                let t2 = hi[a] * self.inv[a][r];
+                let (l, h) = if t1 < t2 { (t1, t2) } else { (t2, t1) };
+                tn = if l > tn { l } else { tn };
+                tf = if h < tf { h } else { tf };
+            }
+            bits |= ((tn <= tf) as u64) << r;
+        }
+        bits
+    }
+
+    /// Möller–Trumbore of the lanes in `m` against a packet's triangles:
+    /// the mask of lanes that hit one ([`Bvh4::tris`]' arithmetic, with
+    /// the origin-only terms computed once per triangle).
+    #[inline]
+    fn tris(&self, p: &Packet, o: Point3, t_min: f32, t_max: f32, m: u64) -> u64 {
+        let mut bits = 0u64;
+        for k in 0..4 {
+            if p.id[k] == NONE {
+                continue;
+            }
+            let e1 = [p.e1[0][k], p.e1[1][k], p.e1[2][k]];
+            let e2 = [p.e2[0][k], p.e2[1][k], p.e2[2][k]];
+            let tv = [o[0] - p.v0[0][k], o[1] - p.v0[1][k], o[2] - p.v0[2][k]];
+            let qv = [tv[1] * e1[2] - tv[2] * e1[1], tv[2] * e1[0] - tv[0] * e1[2], tv[0] * e1[1] - tv[1] * e1[0]];
+            let tq = e2[0] * qv[0] + e2[1] * qv[1] + e2[2] * qv[2];
+            let live = m & !bits;
+            if live.count_ones() >= DENSE_MIN {
+                // Every lane at once (the compiler vectorises the loop),
+                // then keep the live ones.
+                let mut ok = [false; FAN];
+                for r in 0..FAN {
+                    let d = [self.d[0][r], self.d[1][r], self.d[2][r]];
+                    let pv = [d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0]];
+                    let det = e1[0] * pv[0] + e1[1] * pv[1] + e1[2] * pv[2];
+                    let inv = 1.0 / det;
+                    let u = (tv[0] * pv[0] + tv[1] * pv[1] + tv[2] * pv[2]) * inv;
+                    let w = (d[0] * qv[0] + d[1] * qv[1] + d[2] * qv[2]) * inv;
+                    let t = tq * inv;
+                    ok[r] = (det != 0.0)
+                        & det.is_finite()
+                        & (-TOL..=1.0 + TOL).contains(&u)
+                        & (w >= -TOL)
+                        & (u + w <= 1.0 + TOL)
+                        & (t > t_min)
+                        & (t < t_max);
+                }
+                bits |= pack(&ok) & live;
+                continue;
+            }
+            let mut rest = live;
+            while rest != 0 {
+                let r = rest.trailing_zeros() as usize;
+                rest &= rest - 1;
+                let d = [self.d[0][r], self.d[1][r], self.d[2][r]];
+                let pv = [d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0]];
+                let det = e1[0] * pv[0] + e1[1] * pv[1] + e1[2] * pv[2];
+                let inv = 1.0 / det;
+                let u = (tv[0] * pv[0] + tv[1] * pv[1] + tv[2] * pv[2]) * inv;
+                let w = (d[0] * qv[0] + d[1] * qv[1] + d[2] * qv[2]) * inv;
+                let t = tq * inv;
+                let ok = (det != 0.0)
+                    & det.is_finite()
+                    & (-TOL..=1.0 + TOL).contains(&u)
+                    & (w >= -TOL)
+                    & (u + w <= 1.0 + TOL)
+                    & (t > t_min)
+                    & (t < t_max);
+                bits |= (ok as u64) << r;
+            }
+        }
+        bits
+    }
+}
+
 /// Traversal stack: a fixed array, spilling to the heap past its size, so
 /// a deep tree (degenerate input) never drops a node.
 struct Stack<T: Copy, const N: usize> {
@@ -125,9 +297,10 @@ struct Linear<'a> {
     keys: &'a [u64],
 }
 
-/// Ranges at least this large build their children in parallel.
-#[cfg(feature = "rayon")]
-const LINEAR_PAR_MIN: usize = 1 << 14;
+/// Ranges at least this large are split at the top of the tree; smaller
+/// ones are built as separate jobs (in parallel with rayon), then appended
+/// in order, so the tree is the same for any thread count.
+const LINEAR_JOB_MIN: usize = 1 << 14;
 
 impl Linear<'_> {
     fn tri(&self, k: usize) -> u32 {
@@ -155,6 +328,116 @@ impl Linear<'_> {
         lo.clamp(s + 1, e - 1)
     }
 
+    /// Two levels of splits of `s..e` (more than four triangles): up to four
+    /// child ranges.
+    fn quarter(&self, s: usize, e: usize) -> Vec<(usize, usize)> {
+        let m = self.split(s, e);
+        let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(4);
+        for (a, b) in [(s, m), (m, e)] {
+            if b - a > 4 {
+                let mm = self.split(a, b);
+                ranges.push((a, mm));
+                ranges.push((mm, b));
+            } else {
+                ranges.push((a, b));
+            }
+        }
+        ranges
+    }
+
+    /// The top of the tree, down to ranges smaller than
+    /// [`LINEAR_JOB_MIN`]: their nodes go into `out` (pre-order), each
+    /// smaller range becomes a job `(start, end)` in `jobs`, and its slot is
+    /// recorded in `slots` (node, child) to be filled once the job is built.
+    /// Returns the node's index.
+    fn build_top(&self, s: usize, e: usize, out: &mut Bvh4, jobs: &mut Vec<(usize, usize)>, slots: &mut Vec<(usize, usize)>) -> u32 {
+        let at = out.nodes.len();
+        out.nodes.push(Node4 { bmin: [[0.0; 4]; 3], bmax: [[0.0; 4]; 3], child: [NONE; 4] });
+        for (k, (a, b)) in self.quarter(s, e).into_iter().enumerate() {
+            if b - a >= LINEAR_JOB_MIN {
+                let c = self.build_top(a, b, out, jobs, slots);
+                out.nodes[at].child[k] = c;
+            } else {
+                jobs.push((a, b));
+                slots.push((at, k));
+            }
+        }
+        at as u32
+    }
+
+    /// Builds the whole tree: the top serially, the jobs (in parallel with
+    /// rayon) each into a tree of its own, appended once in job order, then
+    /// the top's boxes from their children, deepest first.
+    fn build_jobs(&self, out: &mut Bvh4) {
+        let (mut jobs, mut slots) = (Vec::new(), Vec::new());
+        self.build_top(0, self.keys.len(), out, &mut jobs, &mut slots);
+        let top = out.nodes.len();
+        let one = |&(a, b): &(usize, usize)| {
+            let mut sub = Bvh4::default();
+            let r = self.build(a, b, &mut sub);
+            (sub, r)
+        };
+        #[cfg(feature = "rayon")]
+        let parts: Vec<(Bvh4, Built)> = {
+            use rayon::prelude::*;
+            jobs.par_iter().map(one).collect()
+        };
+        #[cfg(not(feature = "rayon"))]
+        let parts: Vec<(Bvh4, Built)> = jobs.iter().map(one).collect();
+        let total_nodes = top + parts.iter().map(|(p, _)| p.nodes.len()).sum::<usize>();
+        let total_packets: usize = parts.iter().map(|(p, _)| p.packets.len()).sum();
+        out.nodes.reserve_exact(total_nodes - top);
+        out.packets.reserve_exact(total_packets);
+        for ((sub, (code, mn, mx)), &(at, k)) in parts.into_iter().zip(&slots) {
+            let (no, po) = (out.nodes.len() as u32, out.packets.len() as u32);
+            let fix = |c: u32| -> u32 {
+                if c == NONE {
+                    c
+                } else if c & LEAF != 0 {
+                    LEAF | ((c & !LEAF) + po)
+                } else {
+                    c + no
+                }
+            };
+            out.nodes.extend(sub.nodes.into_iter().map(|mut nd| {
+                nd.child = nd.child.map(fix);
+                nd
+            }));
+            out.packets.extend(sub.packets);
+            let slot = &mut out.nodes[at];
+            slot.child[k] = fix(code);
+            for a in 0..3 {
+                slot.bmin[a][k] = mn[a];
+                slot.bmax[a][k] = mx[a];
+            }
+        }
+        // Top nodes come before their top children (pre-order): fill boxes
+        // from the last one back.
+        for at in (0..top).rev() {
+            for k in 0..4 {
+                let c = out.nodes[at].child[k];
+                if c == NONE || c & LEAF != 0 || c as usize >= top {
+                    continue;
+                }
+                let ch = out.nodes[c as usize];
+                let (mut mn, mut mx) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+                for j in 0..4 {
+                    if ch.child[j] == NONE {
+                        continue;
+                    }
+                    for a in 0..3 {
+                        mn[a] = mn[a].min(ch.bmin[a][j]);
+                        mx[a] = mx[a].max(ch.bmax[a][j]);
+                    }
+                }
+                for a in 0..3 {
+                    out.nodes[at].bmin[a][k] = mn[a];
+                    out.nodes[at].bmax[a][k] = mx[a];
+                }
+            }
+        }
+    }
+
     /// Builds `s..e` into `out` (pre-order: a node's index is taken before
     /// its children's); returns its child code and bounds.
     fn build(&self, s: usize, e: usize, out: &mut Bvh4) -> Built {
@@ -178,56 +461,12 @@ impl Linear<'_> {
             out.packets.push(p);
             return (LEAF | (out.packets.len() - 1) as u32, mn, mx);
         }
-        // Two levels of splits: up to four children.
-        let m = self.split(s, e);
-        let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(4);
-        for (a, b) in [(s, m), (m, e)] {
-            if b - a > 4 {
-                let mm = self.split(a, b);
-                ranges.push((a, mm));
-                ranges.push((mm, b));
-            } else {
-                ranges.push((a, b));
-            }
-        }
+        let ranges = self.quarter(s, e);
         let at = out.nodes.len();
         out.nodes.push(Node4 { bmin: [[0.0; 4]; 3], bmax: [[0.0; 4]; 3], child: [NONE; 4] });
         let mut kids: Vec<Built> = Vec::with_capacity(4);
-        #[cfg(feature = "rayon")]
-        if e - s >= LINEAR_PAR_MIN {
-            use rayon::prelude::*;
-            // Each child into its own trees, then appended in order.
-            let parts: Vec<(Bvh4, Built)> = ranges
-                .par_iter()
-                .map(|&(a, b)| {
-                    let mut sub = Bvh4::default();
-                    let r = self.build(a, b, &mut sub);
-                    (sub, r)
-                })
-                .collect();
-            for (sub, (code, mn, mx)) in parts {
-                let (no, po) = (out.nodes.len() as u32, out.packets.len() as u32);
-                let fix = |c: u32| -> u32 {
-                    if c == NONE {
-                        c
-                    } else if c & LEAF != 0 {
-                        LEAF | ((c & !LEAF) + po)
-                    } else {
-                        c + no
-                    }
-                };
-                out.nodes.extend(sub.nodes.into_iter().map(|mut nd| {
-                    nd.child = nd.child.map(fix);
-                    nd
-                }));
-                out.packets.extend(sub.packets);
-                kids.push((fix(code), mn, mx));
-            }
-        }
-        if kids.is_empty() {
-            for &(a, b) in &ranges {
-                kids.push(self.build(a, b, out));
-            }
+        for &(a, b) in &ranges {
+            kids.push(self.build(a, b, out));
         }
         let (mut mn, mut mx) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
         let mut node = Node4 { bmin: [[0.0; 4]; 3], bmax: [[0.0; 4]; 3], child: [NONE; 4] };
@@ -339,6 +578,10 @@ impl Bvh4 {
         keys.shrink_to_fit();
         let ctx = Linear { positions, tris, keys: &keys };
         let mut out = Bvh4::default();
+        if keys.len() >= LINEAR_JOB_MIN {
+            ctx.build_jobs(&mut out);
+            return out;
+        }
         let (code, bmin, bmax) = ctx.build(0, keys.len(), &mut out);
         if code & LEAF != 0 {
             // A single leaf: wrap it in one node.
@@ -504,6 +747,55 @@ impl Bvh4 {
         false
     }
 
+    /// Any-hit for a fan of up to [`FAN`] rays sharing one origin (an AO
+    /// texel's samples): bit `r` of the result is set when ray `r` hits a
+    /// triangle for some `t` in `(t_min, t_max)`. The rays traverse the tree
+    /// together, each node carrying the mask of rays still inside it, so a
+    /// node's boxes are loaded once for all of them, and the parts of each
+    /// test that depend only on the origin (`box - o`; per triangle `o - v0`
+    /// and its cross product with `e1`) are computed once. Every ray's
+    /// answer is bit-for-bit [`Bvh4::intersect_any`]'s: the same slab and
+    /// Möller–Trumbore arithmetic in the same order.
+    pub(crate) fn intersect_any_fan(&self, o: Point3, fan: &Fan, t_min: f32, t_max: f32) -> u64 {
+        let n = fan.len.min(FAN);
+        if self.nodes.is_empty() || n == 0 {
+            return 0;
+        }
+        let all = if n == FAN { u64::MAX } else { (1u64 << n) - 1 };
+        let mut hit = 0u64;
+        let mut stack = Stack::<(u32, u64), 128>::new((0, 0));
+        stack.push((0, all));
+        while let Some((ni, m)) = stack.pop() {
+            let m = m & !hit;
+            if m == 0 {
+                continue;
+            }
+            let node = &self.nodes[ni as usize];
+            for k in 0..4 {
+                let c = node.child[k];
+                if c == NONE {
+                    continue;
+                }
+                let lo = [0, 1, 2].map(|a| node.bmin[a][k] - o[a]);
+                let hi = [0, 1, 2].map(|a| node.bmax[a][k] - o[a]);
+                let inside = if m.count_ones() >= DENSE_MIN { fan.boxes_dense(lo, hi, t_min, t_max) & m } else { fan.boxes_sparse(lo, hi, t_min, t_max, m) };
+                let inside = inside & !hit;
+                if inside == 0 {
+                    continue;
+                }
+                if c & LEAF != 0 {
+                    hit |= fan.tris(&self.packets[(c & !LEAF) as usize], o, t_min, t_max, inside);
+                    if hit == all {
+                        return hit;
+                    }
+                } else {
+                    stack.push((c, inside));
+                }
+            }
+        }
+        hit
+    }
+
     /// The nearest hit with `t` in `(t_min, t_max)` (barycentrics as [`Bvh::intersect_closest`]).
     pub fn intersect_closest(&self, o: Point3, d: Vec3, t_min: f32, t_max: f32) -> Option<RayHit> {
         if self.nodes.is_empty() {
@@ -591,6 +883,153 @@ mod tests {
             hits += x.is_some() as usize;
         }
         assert!(hits > 500, "{hits}");
+    }
+
+    /// A fan answers bit-for-bit like one ray at a time, on a random soup
+    /// and on a dense heightfield (rays from just above the surface), for
+    /// full and partial fans.
+    #[test]
+    fn fans_answer_like_single_rays() {
+        let mut s = 5u64;
+        let mut pos = Vec::new();
+        let mut tris = Vec::new();
+        for i in 0..1500u32 {
+            let c = [rng(&mut s) * 3.0, rng(&mut s) * 3.0, rng(&mut s) * 3.0];
+            for _ in 0..3 {
+                pos.push([c[0] + rng(&mut s) * 0.5, c[1] + rng(&mut s) * 0.5, c[2] + rng(&mut s) * 0.5]);
+            }
+            tris.push([3 * i, 3 * i + 1, 3 * i + 2]);
+        }
+        let n = 40u32;
+        let base = pos.len() as u32;
+        for y in 0..=n {
+            for x in 0..=n {
+                let (fx, fy) = (x as f32 / n as f32 * 4.0 - 2.0, y as f32 / n as f32 * 4.0 - 2.0);
+                pos.push([fx, fy, -4.0 + 0.3 * (fx * 3.0).sin() * (fy * 2.0).cos()]);
+            }
+        }
+        for y in 0..n {
+            for x in 0..n {
+                let i = base + y * (n + 1) + x;
+                tris.push([i, i + 1, i + n + 2]);
+                tris.push([i, i + n + 2, i + n + 1]);
+            }
+        }
+        for b4 in [Bvh4::new(&pos, &tris), Bvh4::new_linear(&pos, &tris)] {
+            let mut fan = Fan::default();
+            let mut hits = 0;
+            for q in 0..300 {
+                let o = if q % 2 == 0 {
+                    [rng(&mut s) * 3.0, rng(&mut s) * 3.0, rng(&mut s) * 3.0]
+                } else {
+                    let (fx, fy) = (rng(&mut s) * 1.9, rng(&mut s) * 1.9);
+                    [fx, fy, -4.0 + 0.3 * (fx * 3.0).sin() * (fy * 2.0).cos() + 1e-4]
+                };
+                let len = [64usize, 1, 17, 63][q % 4];
+                fan.clear();
+                let mut dirs = Vec::new();
+                for r in 0..len {
+                    let mut d = [rng(&mut s), rng(&mut s), rng(&mut s).abs()];
+                    if r % 9 == 0 {
+                        d[0] = 0.0;
+                    }
+                    assert!(fan.push(d));
+                    dirs.push(d);
+                }
+                let tm = if q % 3 == 0 { f32::INFINITY } else { 0.7 };
+                let got = b4.intersect_any_fan(o, &fan, 0.0, tm);
+                for (r, &d) in dirs.iter().enumerate() {
+                    let one = b4.intersect_any(o, d, 0.0, tm);
+                    assert_eq!(got >> r & 1 == 1, one, "query {q} ray {r}");
+                    hits += one as usize;
+                }
+                assert_eq!(got.checked_shr(len as u32).unwrap_or(0), 0);
+            }
+            assert!(hits > 1000, "{hits}");
+        }
+        let mut f = Fan::default();
+        for _ in 0..FAN {
+            assert!(f.push([0.0, 0.0, 1.0]));
+        }
+        assert!(!f.push([0.0, 0.0, 1.0]));
+    }
+
+    /// Past LINEAR_JOB_MIN triangles (so the linear build runs its parallel
+    /// jobs): the linear and SAH trees agree on any-hit and on the closest
+    /// distance bit for bit, and fans of awkward sizes and lanes (NaN,
+    /// infinite, zero and subnormal direction components; non-zero, NaN and
+    /// empty `t` ranges) answer like single rays on both trees. Degenerate
+    /// triangles (a point, a segment) are in the scene.
+    #[test]
+    fn big_trees_and_awkward_fans_agree() {
+        let mut s = 21u64;
+        let n = 96u32;
+        let mut pos = Vec::new();
+        for y in 0..=n {
+            for x in 0..=n {
+                let (fx, fy) = (x as f32 / n as f32 * 4.0 - 2.0, y as f32 / n as f32 * 4.0 - 2.0);
+                pos.push([fx, fy, 0.4 * (fx * 2.0).sin() * (fy * 1.5).cos()]);
+            }
+        }
+        let mut tris = Vec::new();
+        for y in 0..n {
+            for x in 0..n {
+                let i = y * (n + 1) + x;
+                tris.push([i, i + 1, i + n + 2]);
+                tris.push([i, i + n + 2, i + n + 1]);
+            }
+        }
+        for i in 0..400u32 {
+            let c = [rng(&mut s) * 2.0, rng(&mut s) * 2.0, rng(&mut s) + 0.8];
+            let b = pos.len() as u32;
+            for _ in 0..3 {
+                pos.push([c[0] + rng(&mut s) * 0.2, c[1] + rng(&mut s) * 0.2, c[2] + rng(&mut s) * 0.2]);
+            }
+            tris.push(match i % 4 {
+                0 => [b, b, b],         // a point
+                1 => [b, b + 1, b + 1], // a segment
+                _ => [b, b + 1, b + 2],
+            });
+        }
+        assert!(tris.len() >= LINEAR_JOB_MIN);
+        let (sah, lin) = (Bvh4::new(&pos, &tris), Bvh4::new_linear(&pos, &tris));
+        let mut hits = 0;
+        for k in 0..4000 {
+            let o = [rng(&mut s) * 2.0, rng(&mut s) * 2.0, rng(&mut s) * 1.5];
+            let d = [rng(&mut s), rng(&mut s), rng(&mut s)];
+            let tm = if k % 2 == 0 { 0.8 } else { f32::INFINITY };
+            assert_eq!(sah.intersect_any(o, d, 0.0, tm), lin.intersect_any(o, d, 0.0, tm));
+            let (a, b) = (sah.intersect_closest(o, d, 0.0, tm), lin.intersect_closest(o, d, 0.0, tm));
+            assert_eq!(a.map(|h| h.t.to_bits()), b.map(|h| h.t.to_bits()));
+            hits += a.is_some() as usize;
+        }
+        assert!(hits > 800, "{hits}");
+        let odd = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.0, 1e-40, -1e-40];
+        let ranges = [(0.0, 0.6), (0.3, f32::INFINITY), (f32::NAN, 1.0), (0.0, f32::NAN), (1.0, 0.5), (0.0, 0.0)];
+        let mut fan = Fan::default();
+        for (q, &len) in [1usize, 11, 12, 13, 63, 64].iter().cycle().take(120).enumerate() {
+            let o = [rng(&mut s) * 1.9, rng(&mut s) * 1.9, 0.5 + rng(&mut s).abs()];
+            fan.clear();
+            let mut dirs = Vec::new();
+            for r in 0..len {
+                let mut d = [rng(&mut s), rng(&mut s), -rng(&mut s).abs()];
+                if r % 5 == 1 {
+                    d[(r / 5) % 3] = odd[(q + r) % odd.len()];
+                }
+                assert!(fan.push(d));
+                dirs.push(d);
+            }
+            let (t0, t1) = ranges[q % ranges.len()];
+            for b4 in [&sah, &lin] {
+                let got = b4.intersect_any_fan(o, &fan, t0, t1);
+                for (r, &d) in dirs.iter().enumerate() {
+                    assert_eq!(got >> r & 1 == 1, b4.intersect_any(o, d, t0, t1), "query {q} ray {r} dir {d:?} range {t0}..{t1}");
+                }
+                if len < 64 {
+                    assert_eq!(got >> len, 0);
+                }
+            }
+        }
     }
 
     #[test]

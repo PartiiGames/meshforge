@@ -118,9 +118,9 @@ pub(crate) fn sym3_min_eigen(m: [[f64; 3]; 3]) -> (f64, V3) {
             - b(0, 1) * (b(1, 0) * b(2, 2) - b(1, 2) * b(2, 0))
             + b(0, 2) * (b(1, 0) * b(2, 1) - b(1, 1) * b(2, 0));
         let r = (det / 2.0).clamp(-1.0, 1.0);
-        let phi = r.acos() / 3.0;
+        let phi = libm::acos(r) / 3.0;
         // Eigenvalues q + 2p cos(phi + 2πk/3); the smallest is k = 1.
-        q + 2.0 * p * (phi + 2.0 * std::f64::consts::PI / 3.0).cos()
+        q + 2.0 * p * libm::cos(phi + 2.0 * std::f64::consts::PI / 3.0)
     };
     let r0 = [a00 - lam, a01, a02];
     let r1 = [a01, a11 - lam, a12];

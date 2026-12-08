@@ -51,7 +51,6 @@ pub(crate) struct ParamOpts {
     pub slim_above: Option<f64>,
 }
 
-/// Flattens a disk chart. UVs per wedge, counter-clockwise = front.
 /// The LSCM solve and what the refinements reuse.
 struct Lscm {
     frames: Vec<Option<[V2; 3]>>,
@@ -126,6 +125,7 @@ pub(crate) fn lscm_unchecked(cm: &ChartMesh) -> Vec<V2> {
     }
 }
 
+/// Flattens a disk chart. UVs per wedge, counter-clockwise = front.
 pub(crate) fn parameterize(cm: &ChartMesh, o: &ParamOpts) -> Result<Vec<V2>, ParamFail> {
     let Lscm {
         frames,
