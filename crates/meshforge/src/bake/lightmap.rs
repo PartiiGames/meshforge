@@ -9,9 +9,11 @@
 //! each with direct light from every light by a shadow ray (next-event
 //! estimation) and a cosine-weighted path of up to `bounces` diffuse
 //! bounces; at each path vertex the hit surface
-//! adds its emission and its albedo times the direct light there, from one
-//! light picked with probability proportional to its unshadowed irradiance
-//! there and divided by that probability (one shadow ray; unbiased), and the
+//! adds its emission and its albedo times the direct light there: from every
+//! light when the bake has at most [`ALL_LIGHTS_AT_BOUNCES_MAX`] lights,
+//! otherwise from one light picked with probability proportional to its
+//! unshadowed irradiance there and divided by that probability (one shadow
+//! ray; unbiased), and the
 //! path continues with throughput times albedo (Kajiya 1986; Pharr, Jakob
 //! and Humphreys, "Physically Based Rendering", ch. 13–14). Light units
 //! follow Cycles: a sun of strength `S` gives irradiance `S` on a surface
@@ -188,41 +190,55 @@ impl Scene<'_> {
     /// cos / r², or a sun's irradiance x cos) and `W` the sum over the
     /// lights; one shadow ray is traced and the light's irradiance is
     /// divided by `p_i`. Unbiased: every light that can light the point
-    /// has `w_i > 0`, so the expectation over `u` is [`Self::direct`]; with
-    /// no light shadowed the result equals it (up to rounding) for any `u`.
+    /// has `w_i > 0`, so the expectation over `u` is [`Self::direct`].
+    ///
+    /// Two passes over the lights in f64 (the same order, so the running
+    /// sum ends exactly at `W`): the first sums `W`, the second finds the
+    /// interval `[a_{i-1}, a_i)` of the cumulative sums that holds `u W`
+    /// and divides by that interval's real width, `(a_i - a_{i-1}) / W`, so
+    /// the scale matches the pick under rounding. A light whose
+    /// contribution is not finite (an f32 overflow very close to a point
+    /// light) is left out, where [`Self::direct`] would add it. A light
+    /// picked with `w_i < W` x f32::EPSILON gives 0 instead of a huge
+    /// scale (no inf or NaN; what it drops is below f32 rounding of `W`).
     fn direct_one(&self, p: Point3, n: Vec3, g: Vec3, u: f32) -> [f32; 3] {
         let o = [0, 1, 2].map(|c| p[c] + g[c] * self.eps);
-        let mut cand = [([0.0f32; 3], [0.0f32; 3], 0.0f32, 0.0f32); MAX_LIGHTS];
-        let (mut m, mut total) = (0usize, 0.0f32);
+        let weight = |c: &[f32; 3]| -> Option<f64> {
+            let w = c[0] as f64 + c[1] as f64 + c[2] as f64;
+            (c.iter().all(|x| x.is_finite()) && w > 0.0).then_some(w)
+        };
+        let mut total = 0f64;
         for l in self.lights {
-            if let Some((c, d, t)) = Self::unshadowed(l, o, n, g) {
-                let w = c[0] + c[1] + c[2];
-                if w > 0.0 && w.is_finite() {
-                    cand[m] = (c, d, t, w);
-                    m += 1;
-                    total += w;
-                }
+            if let Some(w) = Self::unshadowed(l, o, n, g).and_then(|(c, _, _)| weight(&c)) {
+                total += w;
             }
         }
-        if m == 0 || !(total > 0.0 && total.is_finite()) {
+        if !(total > 0.0 && total.is_finite()) {
             return [0.0; 3];
         }
-        let target = u * total;
-        let mut acc = 0.0f32;
-        let mut pick = m - 1;
-        for (i, c) in cand[..m].iter().enumerate() {
-            acc += c.3;
+        let target = u as f64 * total;
+        let mut acc = 0f64;
+        let mut pick = None;
+        for l in self.lights {
+            let Some((c, d, t)) = Self::unshadowed(l, o, n, g) else { continue };
+            let Some(w) = weight(&c) else { continue };
+            let lo = acc;
+            acc += w;
+            // The last light with weight takes any rounding remainder.
+            pick = Some((c, d, t, w, acc - lo));
             if target < acc {
-                pick = i;
                 break;
             }
         }
-        let (c, d, t, w) = cand[pick];
+        let Some((c, d, t, w, width)) = pick else { return [0.0; 3] };
+        if w < total * f32::EPSILON as f64 || width <= 0.0 {
+            return [0.0; 3];
+        }
         if self.bvh.intersect_any(o, d, 0.0, t) {
             return [0.0; 3];
         }
-        let s = total / w;
-        c.map(|x| x * s)
+        let s = total / width;
+        c.map(|x| (x as f64 * s) as f32)
     }
 }
 
@@ -743,4 +759,67 @@ mod light_sampling_tests {
     /// FNV-1a of the f32 bits of `few_lights_keep_every_light_bit_identical`'s
     /// 2-light bake at 1eb7fa5 (before light sampling).
     const PINNED_TWO_LIGHT_HASH: u64 = 0x2860_9239_2830_e5a6;
+}
+
+#[cfg(test)]
+mod direct_one_tests {
+    use super::*;
+
+    fn floor() -> BakeSurface {
+        BakeSurface {
+            positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]],
+            normals: vec![[0.0, 0.0, 1.0]; 4],
+            uvs: vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+            tris: vec![[0, 1, 2], [0, 2, 3]],
+        }
+    }
+
+    fn with_scene(lights: &[Light], f: impl FnOnce(&Scene)) {
+        let s = floor();
+        let objs = [LightmapObject { surface: &s, albedo: vec![[0.5; 3]; 2], emission: vec![[0.0; 3]; 2], bake: true, width: 4, height: 4 }];
+        let scene = Scene { bvh: Bvh::new(&s.positions, &s.tris), owner: vec![(0, 0), (0, 1)], objects: &objs, lights, eps: 1e-5, one_light: true };
+        f(&scene);
+    }
+
+    /// A light whose weight is subnormal, picked at u = 0 (it comes first),
+    /// gives a finite result (before: total / w = inf, then 0 x inf = NaN).
+    #[test]
+    fn tiny_weight_pick_is_finite() {
+        let lights = [
+            Light::Point { position: [0.0, 0.0, 1.0], intensity: [1e-42, 0.0, 0.0] },
+            Light::Point { position: [0.3, 0.0, 1.0], intensity: [5.0; 3] },
+            Light::Sun { direction: [0.0, 0.0, -1.0], irradiance: [2.0; 3] },
+        ];
+        with_scene(&lights, |sc| {
+            let (p, n) = ([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+            for u in [0.0, 1e-30, 0.5, 0.999_999_9] {
+                let e = sc.direct_one(p, n, n, u);
+                assert!(e.iter().all(|x| x.is_finite() && *x >= 0.0), "u {u}: {e:?}");
+            }
+            assert_eq!(sc.direct_one(p, n, n, 0.0), [0.0; 3]);
+        });
+    }
+
+    /// With no shadowing and grey lights (so each light's RGB is
+    /// proportional to its weight), every pick returns the all-lights
+    /// irradiance up to f32 rounding: the scale is the picked interval's
+    /// real width.
+    #[test]
+    fn unshadowed_pick_equals_all_lights() {
+        let lights = [
+            Light::Point { position: [0.0, 0.0, 1.0], intensity: [2.0; 3] },
+            Light::Point { position: [0.5, -0.2, 2.0], intensity: [40.0; 3] },
+            Light::Sun { direction: [0.2, 0.1, -1.0], irradiance: [0.01; 3] },
+        ];
+        with_scene(&lights, |sc| {
+            let (p, n) = ([0.1, 0.2, 0.0], [0.0, 0.0, 1.0]);
+            let all = sc.direct(p, n, n);
+            for i in 0..64 {
+                let e = sc.direct_one(p, n, n, i as f32 / 64.0);
+                for k in 0..3 {
+                    assert!((e[k] / all[k] - 1.0).abs() < 1e-5, "u {}: {e:?} vs {all:?}", i as f32 / 64.0);
+                }
+            }
+        });
+    }
 }
