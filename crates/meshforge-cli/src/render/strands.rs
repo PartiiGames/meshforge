@@ -355,15 +355,20 @@ impl std::hash::Hasher for IdHash {
 /// Table size of the dual-scattering attenuations (normal incidence: the
 /// grazing entries over-brighten hanging hair against Cycles).
 const DS_N: usize = 1;
-/// Dual scattering density factors (Zinke et al. use 0.7; fitted to
-/// Cycles on the hair-score grooms).
-const DS_DF: f32 = 0.2;
+/// Dual scattering density factors d_f and d_b (Zinke et al. 2008 use
+/// 0.7 for both). d_f is applied once, to the forward-scattered light.
+const DS_DF: f32 = 0.7;
 const DS_DB: f32 = 0.45;
-/// Gain of the repeated forward scattering in the multiple-scattering
-/// colour: the scattered light is boosted by 1 / (1 - DS_GEO a_f) per
-/// channel (a geometric series of further fibre crossings), so dark hair
-/// keeps the saturated brown Cycles' path tracing gives it.
-const DS_GEO: f32 = 0.6;
+
+/// Zinke's forward-scattered transmittance T_f = d_f a_f^N for a point
+/// behind `n` expected fibre crossings, as the Poisson mean over N >= 1
+/// crossings: N = 0 is the unscattered light the shadow map already
+/// counts as direct, so only light that went through at least one fibre
+/// (and carries its colour a_f) is counted here.
+fn forward_scattered(n: f32, a_f: f32) -> f32 {
+    let n = n.max(0.0);
+    DS_DF * ((-n * (1.0 - a_f)).exp() - (-n).exp()).max(0.0)
+}
 
 fn gauss1(x: f32, var: f32) -> f32 {
     let v = var.max(1e-4);
@@ -1918,12 +1923,10 @@ impl BandCtx<'_> {
                 c = add(c, scale(mul3(dir, l.rgb), t));
             }
             if self.ms > 0.0 {
-                // Light scattered on its way in: a fibre crossed keeps a_f
-                // of it, so after n expected crossings (Poisson) about
-                // exp(-n (1 - a_f)) arrives, the surface layer included
-                // (lit by its neighbours as much as by the light).
+                // Light scattered on its way in (Zinke's global term): a
+                // fibre crossed passes a_f of it on, spread by beta_f^2.
                 let sf2 = n * fib.beta_f2;
-                let w = af.map(|a| DS_DF * (-n * (1.0 - a)).exp() / (1.0 - DS_GEO * a).max(0.05));
+                let w = af.map(|a| forward_scattered(n, a));
                 if w.iter().any(|&x| x > 2e-3) {
                     // Wide lobes: Marschner's Gaussian in theta_i + theta_o
                     // over cos^2 theta_d stands in for d'Eon's M_p (a tenth
@@ -1937,7 +1940,7 @@ impl BandCtx<'_> {
                         }
                     }
                     let fb = f_back(sf2);
-                    let sc = [0, 1, 2].map(|c| self.ms * w[c] * DS_DF * (fss[c] + PI * DS_DB * fb[c]));
+                    let sc = [0, 1, 2].map(|c| self.ms * w[c] * (fss[c] + PI * DS_DB * fb[c]));
                     c = add(c, mul3(sc, l.rgb));
                 }
             }
@@ -2099,6 +2102,27 @@ mod tests {
         let s = sigma_a_from_color([0.6, 0.4, 0.2], 0.3);
         assert!(s[0] < s[1] && s[1] < s[2], "{s:?}");
         assert!(sigma_a_from_color([1.0; 3], 0.3).iter().all(|&x| x < 1e-6));
+    }
+
+    #[test]
+    fn forward_scattering_uses_d_f_once_and_only_scattered_light() {
+        // Zinke et al. 2008: d_f = 0.7, applied once.
+        assert_eq!(DS_DF, 0.7);
+        // Nothing crossed: nothing scattered (that light is direct).
+        assert_eq!(forward_scattered(0.0, 0.8), 0.0);
+        // A lossless fibre passes every crossed photon on: d_f (1 - e^-n).
+        for n in [0.5f32, 1.0, 3.0] {
+            assert!((forward_scattered(n, 1.0) - DS_DF * (1.0 - (-n).exp())).abs() < 1e-6);
+        }
+        // Few crossings: ~ d_f n a_f e^-n, i.e. linear in a_f (the
+        // scattered light carries one fibre's colour, not white).
+        let (n, lo, hi) = (0.05f32, 0.1f32, 0.4f32);
+        let r = forward_scattered(n, hi) / forward_scattered(n, lo);
+        assert!((r - hi / lo).abs() < 0.1, "{r}");
+        // More absorbing fibres pass less on, at every depth.
+        for n in [0.2f32, 1.0, 4.0] {
+            assert!(forward_scattered(n, 0.6) > forward_scattered(n, 0.3));
+        }
     }
 
     #[test]
