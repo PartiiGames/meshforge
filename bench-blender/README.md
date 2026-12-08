@@ -466,9 +466,9 @@ textured with the bake at alpha cutoffs 1/255 / 0.3 / 0.5, and coverage
 MAE (bias) of the alpha-blended cards against the strands' fractional
 coverage (`silhouette::compare_opacity`, one shared pixel mask), beside
 the opaque-card and flat 50 % controls. `target/release/hair-alpha-eval
-[--alpha union|coverage] ball <groom.bin>...` on one boat xlarge VM (run
-on commit 58c5875 with the code of this change; logs in the hair-alpha
-slice's review notes).
+[--alpha union|coverage] ball <groom.bin>...` on one boat xlarge VM per
+run: the main table from the gate on commit 44a324f, the held-out table
+from the run on commit c2bb4c6 (the same bake code).
 
 - `union` (default): the coverage of all the cell's cards' strands
   together. It keeps an alpha-tested (MASK) card's silhouette, but every
@@ -501,12 +501,17 @@ Held-out, half density:
 | fur | 35,000 | 0.762 / 0.737 / 0.710 | 0.529 (+0.489) | 0.761 / 0.396 / 0.069 | 0.186 (+0.097) | 0.782 / 0.613 | 0.398 |
 | mean of 5 | | | 0.248 | | 0.128 | 0.278 | 0.196 |
 
-`coverage` lowers the MAE on every input, held-out ones included, and
-below the flat 50 % control on every input; at cutoff 1/255 the IoU is
-the same as `union`'s. Against Blender only the ball has a Blender bake:
-there `coverage`'s MAE 0.131 is below the careful Blender bake's 0.148 (a
-claim for blended cards only; alpha-tested, `union` is the setting to
-use, and its MAE is not claimed). Also tried, parameter-free, and not
+`coverage` lowers the MAE on every input, held-out ones included, and is
+below the flat 50 % control on 10 of the 11 inputs (not on held-out
+curly: 0.130 vs 0.128); at cutoff 1/255 the IoU is the same as `union`'s
+on 10 of 11 (held-out fur 0.761 vs 0.762). Against Blender only the ball
+has a Blender bake, two of them (README "Hair-card bake"): the careful
+row, which bakes the strands of all a cell's cards together as `union`
+does, MAE 0.148; and the members-only bake (each card's own strands),
+MAE 0.112, which is the like-for-like comparison for `coverage`. Ours,
+0.131, is worse than the members-only bake: no claim against Blender is
+made for coverage accuracy. Alpha-tested, `union` is the setting to use,
+and its MAE is not claimed either. Also tried, parameter-free, and not
 kept: a strand counted once per texel across its segments (no change),
 the geometric mean of the cards' transmittances and the most covered card
 (each between the two, with lower IoU than `union` at 0.3 / 0.5). Fur and

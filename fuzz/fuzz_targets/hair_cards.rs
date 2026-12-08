@@ -2,7 +2,9 @@
 //! panic: it returns an error or cards with finite positions, normals,
 //! tangents and UVs, every strand on one card per level, coarse levels
 //! that merge whole fine cards, the same twice (determinism); the bake of
-//! the finest level and its silhouette run too.
+//! the finest level (union or coverage alpha, from one byte) and its
+//! silhouette run too, and a coverage alpha map is never above the union
+//! one (one 8-bit step of rounding).
 #![no_main]
 
 mod common;
@@ -123,17 +125,29 @@ fuzz_target!(|data: &[u8]| {
         h.lods,
         "deterministic"
     );
+    let coverage = b.bool();
     if let Some(l0) = h.lods.first() {
-        let t = bake::bake(
-            s,
-            &[],
-            &h,
-            o.atlas_grid,
-            &bake::BakeOptions {
-                size: [64, 32],
-                ..Default::default()
-            },
-        );
+        let bake_with = |alpha| {
+            bake::bake(
+                s,
+                &[],
+                &h,
+                o.atlas_grid,
+                &bake::BakeOptions {
+                    size: [64, 32],
+                    alpha,
+                    ..Default::default()
+                },
+            )
+        };
+        let t = bake_with(if coverage { bake::CardAlpha::Coverage } else { bake::CardAlpha::Union });
         let _ = silhouette::compare_textured(&s, l0, &t, 0.5, 32);
+        if coverage {
+            let u = bake_with(bake::CardAlpha::Union);
+            assert!(
+                t.alpha.iter().zip(&u.alpha).all(|(c, u)| *c <= u.saturating_add(1)),
+                "coverage alpha above union"
+            );
+        }
     }
 });
