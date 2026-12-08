@@ -48,6 +48,24 @@ pub struct Bvh4 {
 /// Rays per [`Bvh4::intersect_any_fan`] call.
 pub const FAN: usize = 64;
 
+/// Live lanes from which a box or triangle test runs over every lane at
+/// once instead of lane by lane.
+const DENSE_MIN: u32 = 12;
+
+/// Packs one flag per lane into a mask (bit `r` = lane `r`).
+#[inline]
+fn pack(ok: &[bool; FAN]) -> u64 {
+    let mut bits = 0u64;
+    for (g, c) in ok.chunks_exact(8).enumerate() {
+        let mut b = 0u64;
+        for (j, &x) in c.iter().enumerate() {
+            b |= (x as u64) << j;
+        }
+        bits |= b << (8 * g);
+    }
+    bits
+}
+
 /// Up to [`FAN`] ray directions sharing one origin, structure-of-arrays,
 /// with their safe inverses.
 #[derive(Clone)]
@@ -108,15 +126,11 @@ impl Fan {
                 tf[r] = if h < tf[r] { h } else { tf[r] };
             }
         }
-        let mut bits = 0u64;
-        for (g, (n, f)) in tn.chunks_exact(8).zip(tf.chunks_exact(8)).enumerate() {
-            let mut b = 0u64;
-            for j in 0..8 {
-                b |= ((n[j] <= f[j]) as u64) << j;
-            }
-            bits |= b << (8 * g);
+        let mut ok = [false; FAN];
+        for r in 0..FAN {
+            ok[r] = tn[r] <= tf[r];
         }
-        bits
+        pack(&ok)
     }
 
     /// [`Fan::boxes_dense`] for the lanes in `m` only, one at a time.
@@ -155,7 +169,32 @@ impl Fan {
             let tv = [o[0] - p.v0[0][k], o[1] - p.v0[1][k], o[2] - p.v0[2][k]];
             let qv = [tv[1] * e1[2] - tv[2] * e1[1], tv[2] * e1[0] - tv[0] * e1[2], tv[0] * e1[1] - tv[1] * e1[0]];
             let tq = e2[0] * qv[0] + e2[1] * qv[1] + e2[2] * qv[2];
-            let mut rest = m & !bits;
+            let live = m & !bits;
+            if live.count_ones() >= DENSE_MIN {
+                // Every lane at once (the compiler vectorises the loop),
+                // then keep the live ones.
+                let mut ok = [false; FAN];
+                for r in 0..FAN {
+                    let d = [self.d[0][r], self.d[1][r], self.d[2][r]];
+                    let pv = [d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0]];
+                    let det = e1[0] * pv[0] + e1[1] * pv[1] + e1[2] * pv[2];
+                    let inv = 1.0 / det;
+                    let u = (tv[0] * pv[0] + tv[1] * pv[1] + tv[2] * pv[2]) * inv;
+                    let w = (d[0] * qv[0] + d[1] * qv[1] + d[2] * qv[2]) * inv;
+                    let t = tq * inv;
+                    ok[r] = (det != 0.0)
+                        & det.is_finite()
+                        & (u >= -TOL)
+                        & (u <= 1.0 + TOL)
+                        & (w >= -TOL)
+                        & (u + w <= 1.0 + TOL)
+                        & (t > t_min)
+                        & (t < t_max);
+                }
+                bits |= pack(&ok) & live;
+                continue;
+            }
+            let mut rest = live;
             while rest != 0 {
                 let r = rest.trailing_zeros() as usize;
                 rest &= rest - 1;
@@ -670,7 +709,7 @@ impl Bvh4 {
                 }
                 let lo = [0, 1, 2].map(|a| node.bmin[a][k] - o[a]);
                 let hi = [0, 1, 2].map(|a| node.bmax[a][k] - o[a]);
-                let inside = if m.count_ones() >= 16 { fan.boxes_dense(lo, hi, t_min, t_max) & m } else { fan.boxes_sparse(lo, hi, t_min, t_max, m) };
+                let inside = if m.count_ones() >= DENSE_MIN { fan.boxes_dense(lo, hi, t_min, t_max) & m } else { fan.boxes_sparse(lo, hi, t_min, t_max, m) };
                 let inside = inside & !hit;
                 if inside == 0 {
                     continue;
