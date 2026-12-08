@@ -145,3 +145,10 @@ path = "fuzz_targets/png.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "sparse_chol"
+path = "fuzz_targets/sparse_chol.rs"
+test = false
+doc = false
+bench = false

@@ -44,6 +44,7 @@ mod relax;
 mod segment;
 mod slim;
 mod solve;
+mod sparse;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -56,6 +57,8 @@ pub use lightmap::{lightmap_pack, LightmapIslands, LightmapOptions, LightmapRepo
 pub use metrics::{measure, UvMetrics};
 pub use pack::PackRotation;
 pub use relax::{relax, RelaxOptions, RelaxReport};
+#[doc(hidden)]
+pub use solve::{fuzz_sparse_solve_c64, fuzz_sparse_solve_f64};
 pub use texel::{set_texel_density, texel_density, texel_density_all, IslandDensity, TexelStats};
 pub use udim::{pack_udim, udim_number, UdimAssign, UdimOptions, UdimReport};
 
