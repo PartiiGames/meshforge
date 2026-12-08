@@ -1471,7 +1471,7 @@ declare module "meshforge" {
     samples?: number;
     /** Occlusion distance in scene units: farther hits do not darken. Default 1. */
     distance?: number;
-    /** Edge-aware denoise passes (0 = off): smooths sampling noise but keeps creases, contact edges and UV islands apart; deterministic. 2-4 bring a low-sample bake closer to a converged one; the mean shifts slightly (about +0.3% at 8 samples). Default 0. Range >= 0, <= 8. */
+    /** Edge-aware denoise passes (0 = off): smooths sampling noise but keeps creases, contact edges and UV islands apart; deterministic. 2-4 bring a low-sample bake closer to a converged one; keeps the mean (within 0.1% on the bench). Default 0. Range >= 0, <= 8. */
     denoise?: number;
     /** Sampling seed; the same seed gives the same image. Default 0. */
     seed?: number;
@@ -1601,7 +1601,7 @@ declare module "meshforge" {
     samples?: number;
     /** Diffuse bounces; 0 = direct light only. Default 3. Range >= 0, <= 16. */
     bounces?: number;
-    /** Edge-aware denoise passes (0 = off): smooths sampling noise but keeps creases and UV islands apart; deterministic. Loses some brightness where it rejects outliers (about -1.1% of the mean at 16 samples, more at fewer). Default 0. Range >= 0, <= 8. */
+    /** Edge-aware denoise passes (0 = off): smooths sampling noise but keeps creases and UV islands apart; deterministic. Keeps the mean (within 0.1% on the bench room at 4-32 samples). Default 0. Range >= 0, <= 8. */
     denoise?: number;
     /** Sampling seed; the same seed gives the same images. Default 0. */
     seed?: number;
