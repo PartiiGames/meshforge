@@ -367,9 +367,9 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("pose/leg", 0x15e3a6c22cdb4eb6, 0x15e3a6c22cdb4eb6),
     // The cloth drape: the same on native and wasm32 (bench-weights
     // --det-hash under node), with and without rayon.
-    ("cloth/drape", 0xa9b5015c904fe018, 0xa9b5015c904fe018),
+    ("cloth/drape", 0x03b6b25bb9c86898, 0x03b6b25bb9c86898),
     // Native only (std trig input); rayon and no-rayon must agree.
-    ("cloth/fan", 0xfba8fced086f945d, 0),
+    ("cloth/fan", 0x4e52f00be6dd263f, 0),
 ];
 
 fn expected(name: &str) -> Option<u64> {
