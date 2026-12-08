@@ -46,7 +46,7 @@ pub struct Bvh4 {
 }
 
 /// Rays per [`Bvh4::intersect_any_fan`] call.
-pub const FAN: usize = 64;
+pub(crate) const FAN: usize = 64;
 
 /// Live lanes from which a box or triangle test runs over every lane at
 /// once instead of lane by lane.
@@ -69,7 +69,7 @@ fn pack(ok: &[bool; FAN]) -> u64 {
 /// Up to [`FAN`] ray directions sharing one origin, structure-of-arrays,
 /// with their safe inverses.
 #[derive(Clone)]
-pub struct Fan {
+pub(crate) struct Fan {
     d: [[f32; FAN]; 3],
     inv: [[f32; FAN]; 3],
     len: usize,
@@ -82,23 +82,22 @@ impl Default for Fan {
 }
 
 impl Fan {
-    /// Empties the fan.
-    pub fn clear(&mut self) {
+    /// Empties the fan. The old lanes keep their values; nothing reads a
+    /// lane at or past `len` (the traversal masks them out).
+    pub(crate) fn clear(&mut self) {
         self.len = 0;
     }
 
     /// Number of rays.
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.len
     }
 
-    /// True when the fan holds no ray.
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    /// Adds a direction; false (and nothing added) when full.
-    pub fn push(&mut self, d: Vec3) -> bool {
+    /// Adds a direction; false (and nothing added) when full. A zero, NaN
+    /// or infinite component is allowed: it gets the same safe inverse as a
+    /// single ray's, so the lane's answer is [`Bvh4::intersect_any`]'s
+    /// (a NaN direction never hits).
+    pub(crate) fn push(&mut self, d: Vec3) -> bool {
         if self.len == FAN {
             return false;
         }
@@ -757,7 +756,7 @@ impl Bvh4 {
     /// and its cross product with `e1`) are computed once. Every ray's
     /// answer is bit-for-bit [`Bvh4::intersect_any`]'s: the same slab and
     /// Möller–Trumbore arithmetic in the same order.
-    pub fn intersect_any_fan(&self, o: Point3, fan: &Fan, t_min: f32, t_max: f32) -> u64 {
+    pub(crate) fn intersect_any_fan(&self, o: Point3, fan: &Fan, t_min: f32, t_max: f32) -> u64 {
         let n = fan.len.min(FAN);
         if self.nodes.is_empty() || n == 0 {
             return 0;
@@ -953,6 +952,84 @@ mod tests {
             assert!(f.push([0.0, 0.0, 1.0]));
         }
         assert!(!f.push([0.0, 0.0, 1.0]));
+    }
+
+    /// Past LINEAR_JOB_MIN triangles (so the linear build runs its parallel
+    /// jobs): the linear and SAH trees agree on any-hit and on the closest
+    /// distance bit for bit, and fans of awkward sizes and lanes (NaN,
+    /// infinite, zero and subnormal direction components; non-zero, NaN and
+    /// empty `t` ranges) answer like single rays on both trees. Degenerate
+    /// triangles (a point, a segment) are in the scene.
+    #[test]
+    fn big_trees_and_awkward_fans_agree() {
+        let mut s = 21u64;
+        let n = 96u32;
+        let mut pos = Vec::new();
+        for y in 0..=n {
+            for x in 0..=n {
+                let (fx, fy) = (x as f32 / n as f32 * 4.0 - 2.0, y as f32 / n as f32 * 4.0 - 2.0);
+                pos.push([fx, fy, 0.4 * (fx * 2.0).sin() * (fy * 1.5).cos()]);
+            }
+        }
+        let mut tris = Vec::new();
+        for y in 0..n {
+            for x in 0..n {
+                let i = y * (n + 1) + x;
+                tris.push([i, i + 1, i + n + 2]);
+                tris.push([i, i + n + 2, i + n + 1]);
+            }
+        }
+        for i in 0..400u32 {
+            let c = [rng(&mut s) * 2.0, rng(&mut s) * 2.0, rng(&mut s) + 0.8];
+            let b = pos.len() as u32;
+            for _ in 0..3 {
+                pos.push([c[0] + rng(&mut s) * 0.2, c[1] + rng(&mut s) * 0.2, c[2] + rng(&mut s) * 0.2]);
+            }
+            tris.push(match i % 4 {
+                0 => [b, b, b],         // a point
+                1 => [b, b + 1, b + 1], // a segment
+                _ => [b, b + 1, b + 2],
+            });
+        }
+        assert!(tris.len() >= LINEAR_JOB_MIN);
+        let (sah, lin) = (Bvh4::new(&pos, &tris), Bvh4::new_linear(&pos, &tris));
+        let mut hits = 0;
+        for k in 0..4000 {
+            let o = [rng(&mut s) * 2.0, rng(&mut s) * 2.0, rng(&mut s) * 1.5];
+            let d = [rng(&mut s), rng(&mut s), rng(&mut s)];
+            let tm = if k % 2 == 0 { 0.8 } else { f32::INFINITY };
+            assert_eq!(sah.intersect_any(o, d, 0.0, tm), lin.intersect_any(o, d, 0.0, tm));
+            let (a, b) = (sah.intersect_closest(o, d, 0.0, tm), lin.intersect_closest(o, d, 0.0, tm));
+            assert_eq!(a.map(|h| h.t.to_bits()), b.map(|h| h.t.to_bits()));
+            hits += a.is_some() as usize;
+        }
+        assert!(hits > 800, "{hits}");
+        let odd = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.0, 1e-40, -1e-40];
+        let ranges = [(0.0, 0.6), (0.3, f32::INFINITY), (f32::NAN, 1.0), (0.0, f32::NAN), (1.0, 0.5), (0.0, 0.0)];
+        let mut fan = Fan::default();
+        for (q, &len) in [1usize, 11, 12, 13, 63, 64].iter().cycle().take(120).enumerate() {
+            let o = [rng(&mut s) * 1.9, rng(&mut s) * 1.9, 0.5 + rng(&mut s).abs()];
+            fan.clear();
+            let mut dirs = Vec::new();
+            for r in 0..len {
+                let mut d = [rng(&mut s), rng(&mut s), -rng(&mut s).abs()];
+                if r % 5 == 1 {
+                    d[(r / 5) % 3] = odd[(q + r) % odd.len()];
+                }
+                assert!(fan.push(d));
+                dirs.push(d);
+            }
+            let (t0, t1) = ranges[q % ranges.len()];
+            for b4 in [&sah, &lin] {
+                let got = b4.intersect_any_fan(o, &fan, t0, t1);
+                for (r, &d) in dirs.iter().enumerate() {
+                    assert_eq!(got >> r & 1 == 1, b4.intersect_any(o, d, t0, t1), "query {q} ray {r} dir {d:?} range {t0}..{t1}");
+                }
+                if len < 64 {
+                    assert_eq!(got >> len, 0);
+                }
+            }
+        }
     }
 
     #[test]
