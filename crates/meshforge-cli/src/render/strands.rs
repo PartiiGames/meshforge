@@ -529,7 +529,10 @@ impl Fibre {
                 let mut w = [0.0f32, 0.0, 1.0];
                 let mut z = 0.0f32;
                 let mut wt = [1.0f32; 3];
-                for step in 0..64 {
+                // DIAG ONLY (hair-look-diag6): MF_ORDER=k keeps only light
+                // scattered at most k times before it reaches the fibre.
+                let max_step: usize = std::env::var("MF_ORDER").ok().and_then(|v| v.parse().ok()).unwrap_or(63);
+                for step in 0..=max_step.min(63) {
                     let cos_t = safe_sqrt(1.0 - w[0] * w[0]).max(1e-3);
                     let s = -(1.0 - r()).max(1e-7).ln();
                     z += w[2] * s / cos_t;
