@@ -1,6 +1,6 @@
 # Converged bake references (not in the repo)
 
-The lightmap rows (`bake_lightmap_room_1k*` in `cases.json` and `cases-bake.json`) are judged against 16384-path references. The files are about 13 MB each, so they are not committed. This folder holds their SHA-256 sums (`SHA256SUMS`, of the raw `.f32` files) and the command that rebuilds them.
+The lightmap rows (`bake_lightmap_room_1k*` in `cases.json` and `cases-bake.json`, `bake_lightmap_classroom_1k_s*` in `cases-scene.json`) are judged against 16384-path references. The files are about 13 MB each, so they are not committed. This folder holds their SHA-256 sums (`SHA256SUMS`, of the raw `.f32` files) and the command that rebuilds them.
 
 | file | case | side | paths | seed |
 |---|---|---|---|---|
@@ -8,10 +8,16 @@ The lightmap rows (`bake_lightmap_room_1k*` in `cases.json` and `cases-bake.json
 | `meshforge/bake_lightmap_room_1k_ref16k.f32` | `bake_lightmap_room_1k_ref16k` | meshforge | 16384 | 1 |
 | `blender/bake_lightmap_room_1k_ref16k_s2.f32` | `bake_lightmap_room_1k_ref16k_s2` | Blender 5.0.1 | 16384 | 2 |
 | `meshforge/bake_lightmap_room_1k_ref16k_s2.f32` | `bake_lightmap_room_1k_ref16k_s2` | meshforge | 16384 | 2 |
+| `blender/bake_lightmap_classroom_1k_ref16k.f32` | `bake_lightmap_classroom_1k_ref16k` (`cases-scene.json`) | Blender 5.0.1 | 16384 | 1 |
+| `meshforge/bake_lightmap_classroom_1k_ref16k.f32` | `bake_lightmap_classroom_1k_ref16k` | meshforge | 16384 | 1 |
+| `blender/bake_lightmap_classroom_1k_ref16k_s2.f32` | `bake_lightmap_classroom_1k_ref16k_s2` | Blender 5.0.1 | 16384 | 2 |
+| `meshforge/bake_lightmap_classroom_1k_ref16k_s2.f32` | `bake_lightmap_classroom_1k_ref16k_s2` | meshforge | 16384 | 2 |
 
 Only the seed-1 pair is read when judging (`quality.reference_case`). The seed-2 pair measures how well the references agree with themselves.
 
-The hashed files were built at meshforge `8427cacab8d7a52257ac6ef9fb7a7bf029e23c9e` with Blender 5.0.1 (linux-x64 official tarball, as `run_farm.sh --fetch-only` downloads it). The machine was a 16-thread x86-64 VM, and each case took about 1.5 h for both sides.
+The classroom files (scene and export pinned in `bench-blender/scenes.json`) were built at meshforge `27d25d6fd856cb771b269e3ab3056190df8b3bc7`, one 16-thread VM per seed, without the memory pass (`MESHFORGE_BENCH_MEM=0`): about 1.3 h (seed 1) to 2.8 h (seed 2) per seed for both sides. Under the scene metric (PSNR of min(value, 1) on interior texels) ours and Blender's agree 31.35 dB (cross-seed 31.34 / 31.35 dB), ours with itself 35.30 dB, Blender's with itself 30.15 dB; means within 0.08 %. Rebuild them like the room's below, with `BENCH_CASES=bench-blender/cases-scene.json` and the classroom case names.
+
+The room files were built at meshforge `8427cacab8d7a52257ac6ef9fb7a7bf029e23c9e` with Blender 5.0.1 (linux-x64 official tarball, as `run_farm.sh --fetch-only` downloads it). The machine was a 16-thread x86-64 VM, and each case took about 1.5 h for both sides.
 
 ## Rebuild
 

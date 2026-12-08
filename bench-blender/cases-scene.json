@@ -102,7 +102,7 @@
    "max_repeat": 3,
    "note": "Blender's Classroom demo scene (CC0, Christophe Seux; bench-blender/scenes.json): 602,800 triangles, one grey diffuse object, lightmap UV from scene_export.py. Light rig: the scene's sun direction, corridor point light and six ceiling lamp positions (area lights and emissive lamps left out; strengths ours).",
    "quality": {
-    "reference_case": "bake_lightmap_classroom_1k_ref",
+    "reference_case": "bake_lightmap_classroom_1k_ref16k",
     "clamp": 1.0,
     "tol_psnr_db": 0.0,
     "note": "channel 0 of the RGB lightmap on interior texels; PSNR with peak 1 on min(irradiance / pi, 1) (the point lights sit inside lamp housings: a few texels reach 300-650); full-range metrics reported beside it"
@@ -204,7 +204,7 @@
    "max_repeat": 3,
    "note": "Blender's Classroom demo scene (CC0, Christophe Seux; bench-blender/scenes.json): 602,800 triangles, one grey diffuse object, lightmap UV from scene_export.py. Light rig: the scene's sun direction, corridor point light and six ceiling lamp positions (area lights and emissive lamps left out; strengths ours).",
    "quality": {
-    "reference_case": "bake_lightmap_classroom_1k_ref",
+    "reference_case": "bake_lightmap_classroom_1k_ref16k",
     "clamp": 1.0,
     "tol_psnr_db": 0.0,
     "note": "channel 0 of the RGB lightmap on interior texels; PSNR with peak 1 on min(irradiance / pi, 1) (the point lights sit inside lamp housings: a few texels reach 300-650); full-range metrics reported beside it"
@@ -306,7 +306,7 @@
    "max_repeat": 3,
    "note": "Blender's Classroom demo scene (CC0, Christophe Seux; bench-blender/scenes.json): 602,800 triangles, one grey diffuse object, lightmap UV from scene_export.py. Light rig: the scene's sun direction, corridor point light and six ceiling lamp positions (area lights and emissive lamps left out; strengths ours).",
    "quality": {
-    "reference_case": "bake_lightmap_classroom_1k_ref",
+    "reference_case": "bake_lightmap_classroom_1k_ref16k",
     "clamp": 1.0,
     "tol_psnr_db": 0.0,
     "note": "channel 0 of the RGB lightmap on interior texels; PSNR with peak 1 on min(irradiance / pi, 1) (the point lights sit inside lamp housings: a few texels reach 300-650); full-range metrics reported beside it"
@@ -408,7 +408,7 @@
    "max_repeat": 3,
    "note": "Blender's Classroom demo scene (CC0, Christophe Seux; bench-blender/scenes.json): 602,800 triangles, one grey diffuse object, lightmap UV from scene_export.py. Light rig: the scene's sun direction, corridor point light and six ceiling lamp positions (area lights and emissive lamps left out; strengths ours).",
    "quality": {
-    "reference_case": "bake_lightmap_classroom_1k_ref",
+    "reference_case": "bake_lightmap_classroom_1k_ref16k",
     "clamp": 1.0,
     "tol_psnr_db": 0.0,
     "note": "channel 0 of the RGB lightmap on interior texels; PSNR with peak 1 on min(irradiance / pi, 1) (the point lights sit inside lamp housings: a few texels reach 300-650); full-range metrics reported beside it"
@@ -510,7 +510,7 @@
    "max_repeat": 3,
    "note": "Blender's Classroom demo scene (CC0, Christophe Seux; bench-blender/scenes.json): 602,800 triangles, one grey diffuse object, lightmap UV from scene_export.py. Light rig: the scene's sun direction, corridor point light and six ceiling lamp positions (area lights and emissive lamps left out; strengths ours).",
    "quality": {
-    "reference_case": "bake_lightmap_classroom_1k_ref",
+    "reference_case": "bake_lightmap_classroom_1k_ref16k",
     "clamp": 1.0,
     "tol_psnr_db": 0.0,
     "note": "channel 0 of the RGB lightmap on interior texels; PSNR with peak 1 on min(irradiance / pi, 1) (the point lights sit inside lamp housings: a few texels reach 300-650); full-range metrics reported beside it"
@@ -612,7 +612,7 @@
    "max_repeat": 3,
    "note": "Blender's Classroom demo scene (CC0, Christophe Seux; bench-blender/scenes.json): 602,800 triangles, one grey diffuse object, lightmap UV from scene_export.py. Light rig: the scene's sun direction, corridor point light and six ceiling lamp positions (area lights and emissive lamps left out; strengths ours).",
    "quality": {
-    "reference_case": "bake_lightmap_classroom_1k_ref",
+    "reference_case": "bake_lightmap_classroom_1k_ref16k",
     "clamp": 1.0,
     "tol_psnr_db": 0.0,
     "note": "channel 0 of the RGB lightmap on interior texels; PSNR with peak 1 on min(irradiance / pi, 1) (the point lights sit inside lamp housings: a few texels reach 300-650); full-range metrics reported beside it"
