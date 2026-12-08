@@ -326,7 +326,13 @@ struct Fibre {
     kappa: f32,
     /// Scattered light against depth (see [`Slab`]).
     slab: Slab,
+    /// Per lobe (R, TT, TRT): the azimuthal scattering N_p averaged over
+    /// the fibre's offsets (weighted by A_p at normal incidence), against
+    /// |phi_i - phi_o| in 0..pi; integrates to 1 over the circle.
+    naz: [[f32; NAZ]; 3],
 }
+
+const NAZ: usize = 64;
 
 /// Hasher for the per-tile shading cache (keys are already well spread).
 #[derive(Default)]
@@ -455,6 +461,7 @@ impl Fibre {
             albedo_ms: [0.0; 3],
             kappa: 1.0,
             slab: Slab { fwd: [[0.0; 3]; SLAB_BINS], back: [[0.0; 3]; SLAB_BINS], ang: [[0.0; 4]; SLAB_BINS], az: [[[0.0; 3]; SLAB_AZ]; SLAB_BINS], azth: [[[0.0; 2]; SLAB_AZ]; SLAB_BINS] },
+            naz: [[0.0; NAZ]; 3],
         };
         // Mean transmission lobes over h at normal incidence.
         let mut acc = [0.0f32; 3];
@@ -471,6 +478,7 @@ impl Fibre {
         // Cycles on the hair-look grooms).
         f.kappa = 1.0;
         f.slab = f.slab_walk(m.sigma_a);
+        f.naz = f.azimuth_table(m.sigma_a);
         f
     }
 
@@ -535,6 +543,55 @@ impl Fibre {
     /// (hashed random numbers per photon, batches summed in order), so the
     /// table does not depend on the thread count. No fitted constants: the
     /// slab's only scale is the fibre crossing, the deep maps' unit.
+    /// See [`Fibre::naz`].
+    fn azimuth_table(&self, sigma: [f32; 3]) -> [[f32; NAZ]; 3] {
+        const NHS: usize = 64;
+        let mut t = [[0.0f32; NAZ]; 3];
+        for i in 0..NHS {
+            let h = -1.0 + 2.0 * (i as f32 + 0.5) / NHS as f32;
+            let ap = self.ap(sigma, 0.0, 1.0, h);
+            let gamma_o = h.asin();
+            let gamma_t = (h / self.eta).clamp(-1.0, 1.0).asin();
+            for p in 0..3 {
+                let a = (ap[p][0] + ap[p][1] + ap[p][2]) / 3.0;
+                let big_phi = 2.0 * p as f32 * gamma_t - 2.0 * gamma_o + p as f32 * PI;
+                for (j, o) in t[p].iter_mut().enumerate() {
+                    let x = (j as f32 + 0.5) / NAZ as f32 * PI;
+                    for sx in [x, -x] {
+                        let mut d = sx - big_phi;
+                        while d > PI {
+                            d -= 2.0 * PI;
+                        }
+                        while d < -PI {
+                            d += 2.0 * PI;
+                        }
+                        *o += 0.5 * a * logistic(d, self.s) * self.trim_norm;
+                    }
+                }
+            }
+        }
+        for row in &mut t {
+            let sum: f32 = row.iter().sum::<f32>() * 2.0 * PI / NAZ as f32;
+            if sum > 0.0 {
+                row.iter_mut().for_each(|x| *x /= sum);
+            } else {
+                row.iter_mut().for_each(|x| *x = 1.0 / (2.0 * PI));
+            }
+        }
+        t
+    }
+
+    /// [`Fibre::naz`] at azimuth difference `d` (any angle).
+    fn naz_at(&self, p: usize, d: f32) -> f32 {
+        let mut d = d.abs() % (2.0 * PI);
+        if d > PI {
+            d = 2.0 * PI - d;
+        }
+        let x = (d / PI * NAZ as f32 - 0.5).clamp(0.0, (NAZ - 1) as f32);
+        let (i, t) = (x as usize, x.fract());
+        lerp(self.naz[p][i], self.naz[p][(i + 1).min(NAZ - 1)], t)
+    }
+
     fn slab_walk(&self, sigma: [f32; 3]) -> Slab {
         let u = [1.0f32, 0.0, 0.0];
         let batches: Vec<u32> = (0..SLAB_PHOTONS / SLAB_BATCH).collect();
@@ -2100,39 +2157,43 @@ impl BandCtx<'_> {
             }
             static AZ: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
             if self.ms > 0.0 && *AZ.get_or_init(|| std::env::var("MF_AZ").is_ok()) {
-                // DIAG (hair-look-diag6): scattered light evaluated with the
-                // full fibre BSDF at the directions it arrives from (azimuth
-                // bins from the walk, longitudinal mean +- spread), instead
-                // of azimuth-diffused lobes.
-                let pd = sub(*d, scale(u, sin_ti));
-                let lp = length(pd);
-                if lp > 1e-5 {
-                    let dp = scale(pd, 1.0 / lp);
-                    let bp = cross(u, dp);
-                    let mut sc = [0.0f32; 3];
-                    for (k, (wk, th)) in fib.slab.at_az(n).iter().enumerate() {
-                        if wk.iter().all(|&x| x <= 1e-5) {
-                            continue;
-                        }
-                        let phi = (k as f32 + 0.5) / SLAB_AZ as f32 * PI;
-                        // Every lobe keeps the light's travel along the fibre
-                        // (theta_r = -theta_i away from the fibre), so the
-                        // scattered light arrives at the light's own
-                        // longitudinal angle, shifted and spread as walked.
-                        let base = th_i;
-                        let sd = th[1].sqrt();
-                        for (sgn, dt) in [(1.0f32, sd), (-1.0, -sd)] {
-                            let t = base + th[0] + dt;
-                            let (st, ct) = t.sin_cos();
-                            let dk = add(scale(u, st), scale(add(scale(dp, phi.cos()), scale(bp, sgn * phi.sin())), ct));
-                            let f = fib.eval_views(views, sigma, u, dk);
-                            for c in 0..3 {
-                                sc[c] += 0.5 * wk[c] * f[c] * inv_n;
+                // DIAG (hair-look-diag6): scattered light arrives from the
+                // azimuth bins the walk recorded (angle about the fibre from
+                // the light's side), at the light's own longitudinal angle
+                // (every lobe keeps the travel along the fibre) shifted and
+                // spread as walked. Response per lobe: longitudinal Gaussian
+                // widened by that spread, times the fibre's offset-averaged
+                // azimuthal N_p averaged over the bin, times A_p.
+                let v0 = &views[0];
+                let phi_d = dot(*d, v0.z).atan2(dot(*d, v0.y));
+                let g0 = cos_ti / (cos_td * cos_td);
+                let mut sc = [0.0f32; 3];
+                for (k, (wk, th)) in fib.slab.at_az(n).iter().enumerate() {
+                    if wk.iter().all(|&x| x <= 1e-6) {
+                        continue;
+                    }
+                    let mut resp = [0.0f32; 3];
+                    for p in 0..4 {
+                        let g = gauss1(th_i + th[0] + th_o, fib.v[p] + th[1]) * g0;
+                        let nb = if p < 3 {
+                            let mut acc = 0.0;
+                            for sub_ in 0..4 {
+                                let ph = (k as f32 + (sub_ as f32 + 0.5) / 4.0) / SLAB_AZ as f32 * PI;
+                                acc += fib.naz_at(p, phi_d + ph) + fib.naz_at(p, phi_d - ph);
                             }
+                            acc / 8.0
+                        } else {
+                            1.0 / (2.0 * PI)
+                        };
+                        for c in 0..3 {
+                            resp[c] += g * nb * ap_avg[p][c];
                         }
                     }
-                    c = add(c, mul3(scale(sc, self.ms), l.rgb));
+                    for c in 0..3 {
+                        sc[c] += wk[c] * resp[c];
+                    }
                 }
+                c = add(c, mul3(scale(sc, self.ms), l.rgb));
             } else if self.ms > 0.0 {
                 // Light scattered inside the hair before it reaches this
                 // fibre (see [`Slab`]): the part still travelling inwards
