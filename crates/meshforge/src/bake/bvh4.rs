@@ -773,11 +773,6 @@ impl Bvh4 {
                 continue;
             }
             let node = &self.nodes[ni as usize];
-            // Interior children are pushed far to near (by the origin's
-            // squared distance to each box), so the nearest, where
-            // occluders are likeliest, is visited next.
-            let mut order = [(f32::INFINITY, NONE, 0u64); 4];
-            let mut cnt = 0;
             for k in 0..4 {
                 let c = node.child[k];
                 if c == NONE {
@@ -796,21 +791,8 @@ impl Bvh4 {
                         return hit;
                     }
                 } else {
-                    let gap = [0, 1, 2].map(|a| if lo[a] > 0.0 { lo[a] } else if hi[a] < 0.0 { -hi[a] } else { 0.0 });
-                    order[cnt] = (gap[0] * gap[0] + gap[1] * gap[1] + gap[2] * gap[2], c, inside);
-                    cnt += 1;
+                    stack.push((c, inside));
                 }
-            }
-            // Far to near (insertion sort of at most four).
-            for i in 1..cnt {
-                let mut j = i;
-                while j > 0 && order[j - 1].0 < order[j].0 {
-                    order.swap(j - 1, j);
-                    j -= 1;
-                }
-            }
-            for &(_, c, inside) in &order[..cnt] {
-                stack.push((c, inside));
             }
         }
         hit
