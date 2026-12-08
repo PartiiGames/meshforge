@@ -154,7 +154,9 @@ For game code written against rc.1, the short upgrade guide is
   `texture::cost` estimates a call's peak memory and work before it runs
   (`generate_texture` refuses past 2 GB, 512 MB on wasm32, or 8 x 2^30
   work units, counting AO taps, wear blur and triplanar rasterizing). No
-  new dependency (`texgen` turns on `png`). Bench rows
+  new dependency (`texgen` turns on `png`). wasm: the full (default)
+  build grows by 237,728 B raw / 66,954 B gzipped (4,784,631 vs
+  4,546,903 B; 1,499,631 vs 1,432,677 B gz) against main c9886fb. Bench rows
   `tex_*` (bench-blender `TexBake`: the same recipe as a Cycles node tree,
   baked; `tex_quality.py` compares the images).
 - UV seams, pins and relax (parity track `parity-uv`, slice 1):

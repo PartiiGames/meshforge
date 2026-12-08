@@ -247,7 +247,11 @@ fn memory_and_work_are_refused_before_allocating() {
         "height":{"field":"h"},"ao":{"directions":32,"steps":64}}});
     let e = err(&mut s, ao);
     assert_eq!(e["field"], "size", "{e}");
-    assert!(e["message"].as_str().unwrap().contains("work"), "{e}");
+    // On 64-bit the work cap refuses it; on wasm32 the memory cap (512 MB)
+    // fires first.
+    if cfg!(target_pointer_width = "64") {
+        assert!(e["message"].as_str().unwrap().contains("work"), "{e}");
+    }
     // The same AO at 256 is fine.
     ok(
         &mut s,

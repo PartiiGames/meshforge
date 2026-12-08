@@ -65,24 +65,31 @@ pub fn cost(
     let nf1 = nf.max(1);
     let has_h = c.height_field.is_some();
 
-    // Memory: the field buffer and every float map are alive together in
-    // `finish`; PNG encoding then holds one 8-bit copy plus its output.
-    let mut per_texel = nf1 * 4 // fields
-        + 3 * 4 // base colour
+    // Memory, in two phases (the larger is the peak):
+    // - maps: the field buffer and every float map alive together in
+    //   `finish` (plus triplanar's raster buffers, below);
+    // - PNG: the float maps (the fields are gone), every PNG made so far
+    //   at its worst-case (incompressible) size, and one encode in flight
+    //   (8-bit pixels, filtered rows + deflate output, the output copy).
+    //   Storing each PNG as a session image copies it once more, which
+    //   the in-flight encode's room covers.
+    let mut maps_texel = 3 * 4 // base colour
         + 2 * 4; // roughness, metallic
+    let mut pngs = 2u64; // base colour, ORM
     if has_h {
-        per_texel += 4; // height
+        maps_texel += 4; // height
         if c.normal.is_some() {
-            per_texel += 3 * 4;
+            maps_texel += 3 * 4;
+            pngs += 1;
         }
         if c.ao.is_some() {
-            per_texel += 4;
+            maps_texel += 4;
         }
         if c.wear.is_some() {
-            per_texel += 3 * 4; // mask + blur's two buffers
+            maps_texel += 3 * 4; // mask + blur's two buffers
         }
     }
-    per_texel += 3 * 3; // largest PNG: RGB bytes, filtered rows, output bound
+    let mut fields_texel = nf1 * 4;
     let layers: u64 =
         c.fields.iter().map(|f| f.len() as u64).sum::<u64>() + c.color.len() as u64 + 4;
     let mut work = wh.saturating_mul(layers.max(1)).saturating_mul(LAYER_WORK);
@@ -102,13 +109,20 @@ pub fn cost(
         let lw = wh.saturating_mul(layers.max(1)).saturating_mul(LAYER_WORK);
         work = work.saturating_add(lw.saturating_mul(2));
         work = work.saturating_add(raster_texels(s, w, h));
-        work = work.saturating_add(wh.saturating_mul(9).saturating_mul(o.margin as u64));
+        // Dilation: 9 neighbours x every field, per pass.
+        work = work.saturating_add(wh.saturating_mul(9 * nf1).saturating_mul(o.margin as u64));
         // Rasterized position + normal, valid flags (two copies), and the
-        // dilation's scratch (one field vector + index per texel).
-        per_texel += 12 + 12 + 2 + (nf1 * 4 + 8);
+        // dilation's scratch (one field vector + index per texel, reserved
+        // once).
+        fields_texel += 12 + 12 + 2 + (nf1 * 4 + 8);
     }
+    let rgb_worst = crate::io::png_encode::worst_case_bytes(c.width, c.height, 3, 8);
+    let maps_phase = wh.saturating_mul(fields_texel + maps_texel);
+    let png_phase = wh
+        .saturating_mul(maps_texel + 3) // float maps + the 8-bit pixels
+        .saturating_add(rgb_worst.saturating_mul(pngs + 2)); // PNGs + in flight
     Ok(Cost {
-        bytes: wh.saturating_mul(per_texel),
+        bytes: maps_phase.max(png_phase),
         work,
     })
 }

@@ -117,8 +117,12 @@ fn dilate(fields: &mut [f32], valid: &mut [bool], w: usize, h: usize, nf: usize,
     // Scratch reused across texels and passes: the texels filled this pass
     // and their averaged values, `nf` per texel.
     let mut prev = vec![false; valid.len()];
-    let mut idx: Vec<usize> = Vec::new();
-    let mut vals: Vec<f32> = Vec::new();
+    // A pass fills at most the texels still invalid, so reserving for
+    // those once means the buffers never grow (no old + new copy while a
+    // Vec doubles; `cost` counts exactly this much).
+    let invalid = valid.iter().filter(|v| !**v).count();
+    let mut idx: Vec<usize> = Vec::with_capacity(invalid);
+    let mut vals: Vec<f32> = Vec::with_capacity(invalid * nf);
     for _ in 0..passes {
         prev.copy_from_slice(valid);
         idx.clear();

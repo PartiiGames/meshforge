@@ -151,6 +151,10 @@ name = "budget_alloc"
 required-features = ["command"]
 
 [[test]]
+name = "texgen_alloc"
+required-features = ["command", "texgen"]
+
+[[test]]
 name = "decimate_props"
 required-features = ["decimate"]
 
