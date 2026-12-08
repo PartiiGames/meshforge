@@ -2648,6 +2648,7 @@ fn meshforge_bench_sha(b: &[u8]) -> String {
 // ---------------------------------------------------------------------------
 
 /// A `.f32` bake dump: `w, h, channels` (u32 LE), floats, then a u8 mask.
+#[derive(Clone)]
 struct Raw {
     w: usize,
     h: usize,
@@ -2694,10 +2695,21 @@ fn bake_case(case: &Value, bdir: &Path, mdir: &Path, root: &Path) -> Result<Valu
         let data = r.data.chunks(r.c).map(|p| p[0]).collect();
         Raw { w: r.w, h: r.h, c: 1, data, mask: r.mask }
     };
-    let (b, m) = (ch0(load_raw(&bp)?), ch0(load_raw(&mp)?));
-    if (b.w, b.h) != (m.w, m.h) {
+    let (bfull, mfull) = (load_raw(&bp)?, load_raw(&mp)?);
+    if (bfull.w, bfull.h, bfull.c) != (mfull.w, mfull.h, mfull.c) {
         return Err(format!("{name}: image sizes differ"));
     }
+    // `quality.clamp` (scene lightmaps): PSNR and SSIM on min(value, clamp),
+    // so a few very bright texels (point lights inside lamp housings) do not
+    // decide the score; the full-range metrics below keep them.
+    let clamp = case["quality"]["clamp"].as_f64().map(|x| x as f32);
+    let clamped = |r: Raw| -> Raw {
+        match clamp {
+            Some(c) => Raw { data: r.data.iter().map(|&v| v.min(c)).collect(), ..r },
+            None => r,
+        }
+    };
+    let (b, m) = (clamped(ch0(bfull.clone())), clamped(ch0(mfull.clone())));
     // Our coverage (texel centres inside UV triangles), shrunk by one texel
     // so texels on a UV border, where the two rasterisers may disagree, are
     // left out.
@@ -2716,6 +2728,25 @@ fn bake_case(case: &Value, bdir: &Path, mdir: &Path, root: &Path) -> Result<Valu
     let mean = |a: &[f32]| {
         a.iter().zip(&mask).filter(|(_, &k)| k).map(|(&v, _)| v as f64).sum::<f64>() / texels.max(1) as f64
     };
+    // Full range, every channel (clamped rows only): the relative error of
+    // the mean per channel and the share of texels where one side is 0 and
+    // the other is not.
+    let full = |a: &Raw, r: &Raw| -> Value {
+        let c = a.c;
+        let mut sa = vec![0f64; c];
+        let mut sr = vec![0f64; c];
+        let mut zero = 0usize;
+        for (i, _) in mask.iter().enumerate().filter(|(_, &k)| k) {
+            for k in 0..c {
+                sa[k] += a.data[i * c + k] as f64;
+                sr[k] += r.data[i * c + k] as f64;
+            }
+            let (za, zr) = (a.data[i * c] <= 0.0, r.data[i * c] <= 0.0);
+            zero += (za != zr) as usize;
+        }
+        let rel: Vec<f64> = (0..c).map(|k| r6(if sr[k] > 0.0 { sa[k] / sr[k] - 1.0 } else { f64::NAN })).collect();
+        json!({ "rel_mean_error": rel, "zero_mismatch": r6(zero as f64 / texels.max(1) as f64) })
+    };
     let mut metrics = json!({
         "texels": texels,
         "mean": { "meshforge": r6(mean(&m.data)), "blender": r6(mean(&b.data)) },
@@ -2724,6 +2755,13 @@ fn bake_case(case: &Value, bdir: &Path, mdir: &Path, root: &Path) -> Result<Valu
     let mut notes = vec![
         "mask: texels whose centre and 4 neighbours lie in a UV triangle (margin and UV borders excluded)".to_string(),
     ];
+    if let Some(c) = clamp {
+        metrics["clamp"] = json!(c);
+        metrics["full_range"] = json!({ "meshforge_vs_blender": full(&mfull, &bfull) });
+        notes.push(format!(
+            "PSNR/SSIM on min(value, {c}); full_range: relative mean error per channel and the share of texels where one side is 0 and the other is not, unclamped"
+        ));
+    }
     let mut verdict = "unjudged (no reference)".to_string();
     let mut summary = format!(
         "ours vs Blender PSNR {:.2} dB, SSIM {:.4}; mean {:.4} / {:.4} (ours {:+.1}%)",
@@ -2733,13 +2771,24 @@ fn bake_case(case: &Value, bdir: &Path, mdir: &Path, root: &Path) -> Result<Valu
         mean(&b.data),
         100.0 * (mean(&m.data) / mean(&b.data) - 1.0)
     );
+    if let Some(c) = clamp {
+        let f = &metrics["full_range"]["meshforge_vs_blender"];
+        summary += &format!(
+            " (clamped at {c}); full range: mean error {} per channel, one side 0 on {:.2}% of texels",
+            f["rel_mean_error"]
+                .as_array()
+                .map(|v| v.iter().map(|x| format!("{:+.1}%", 100.0 * x.as_f64().unwrap_or(f64::NAN))).collect::<Vec<_>>().join("/"))
+                .unwrap_or_default(),
+            100.0 * f["zero_mismatch"].as_f64().unwrap_or(f64::NAN)
+        );
+    }
     if let Some(rc) = case["quality"]["reference_case"].as_str() {
         let (rb, sb) = ref_file(bdir, "blender", rc);
         let (rm, sm) = ref_file(mdir, "meshforge", rc);
         let refs_set = std::env::var_os("MESHFORGE_BENCH_REFS").is_some();
         // A reference that is there but unusable leaves the row unjudged.
         let load_ref = |p: &Path| -> Result<Raw, String> {
-            let r = ch0(load_raw(p).map_err(|e| format!("reference unreadable: {e}"))?);
+            let r = clamped(ch0(load_raw(p).map_err(|e| format!("reference unreadable: {e}"))?));
             if (r.w, r.h) != (w, h) {
                 return Err(format!("reference size mismatch: {} ({}x{}, row {w}x{h})", p.display(), r.w, r.h));
             }
@@ -2793,6 +2842,14 @@ fn bake_case(case: &Value, bdir: &Path, mdir: &Path, root: &Path) -> Result<Valu
                     );
                     let tol_db = case["quality"]["tol_psnr_db"].as_f64().unwrap_or(0.0);
                     metrics["vs_blender_reference"] = json!({ "case": rc, "meshforge": pm, "blender": pb });
+                    if clamp.is_some() {
+                        if let Ok(rf) = load_raw(&rb) {
+                            if (rf.w, rf.h, rf.c) == (mfull.w, mfull.h, mfull.c) {
+                                metrics["full_range"]["vs_blender_reference"] =
+                                    json!({ "meshforge": full(&mfull, &rf), "blender": full(&bfull, &rf) });
+                            }
+                        }
+                    }
                     summary += &format!(" · vs Blender's converged ref: PSNR {qm:.2} / {qb:.2} dB (ours / Blender)");
                     if !rm.exists() {
                         notes.push(format!(
@@ -2803,6 +2860,13 @@ fn bake_case(case: &Value, bdir: &Path, mdir: &Path, root: &Path) -> Result<Valu
                         match load_ref(&rm) {
                             Err(e) => notes.push(format!("{e}: references not compared, so a denoised row cannot claim")),
                             Ok(r2) => {
+                                if clamp.is_some() {
+                                    if let (Ok(a), Ok(r)) = (load_raw(&rm), load_raw(&rb)) {
+                                        if (a.w, a.h, a.c) == (r.w, r.h, r.c) {
+                                            metrics["full_range"]["references_agree"] = full(&a, &r);
+                                        }
+                                    }
+                                }
                                 metrics["vs_meshforge_reference"] = json!({ "case": rc,
                                     "meshforge": pair(&m.data, &r2.data), "blender": pair(&b.data, &r2.data),
                                     "references_agree": pair(&r2.data, &r.data) });
@@ -3247,6 +3311,59 @@ fn hair_cards_case(case: &Value, bdir: &Path, mdir: &Path) -> Result<Value, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `.f32` dump: `w x h`, 3 channels all equal to `f(x, y)`, every texel baked.
+    fn put_raw(p: &Path, w: usize, h: usize, f: impl Fn(usize, usize) -> f32) {
+        let mut b = Vec::new();
+        for v in [w as u32, h as u32, 3] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        for y in 0..h {
+            for x in 0..w {
+                for _ in 0..3 {
+                    b.extend_from_slice(&f(x, y).to_le_bytes());
+                }
+            }
+        }
+        b.extend(std::iter::repeat_n(meshforge::bake::MASK_BAKED, w * h));
+        std::fs::write(p, b).unwrap();
+    }
+
+    #[test]
+    fn clamped_rows_keep_hot_texels_and_zeros_in_full_range() {
+        let t = std::env::temp_dir().join(format!("bq-clamp-{}", std::process::id()));
+        let (bd, md) = (t.join("blender"), t.join("meshforge"));
+        std::fs::create_dir_all(&bd).unwrap();
+        std::fs::create_dir_all(&md).unwrap();
+        // 8 x 8: interior texels are the inner 6 x 6 (36). Blender: 0.5
+        // everywhere, one hot texel of 400 and one black texel. Ours: 0.5
+        // everywhere, the hot texel at 200 and the black one lit.
+        let hot = |x, y| (x, y) == (3, 3);
+        let dark = |x, y| (x, y) == (4, 4);
+        put_raw(&bd.join("c.f32"), 8, 8, |x, y| if hot(x, y) { 400.0 } else if dark(x, y) { 0.0 } else { 0.5 });
+        put_raw(&md.join("c.f32"), 8, 8, |x, y| if hot(x, y) { 200.0 } else { 0.5 });
+        let case = json!({ "name": "c", "op": "bake_lightmap", "quality": { "clamp": 1.0 } });
+        let r = bake_case(&case, &bd, &md, &t).unwrap();
+        let m = &r["metrics"];
+        assert_eq!(m["texels"], json!(36));
+        // Clamped: the hot texel reads 1 on both sides; only the dark texel differs (0.5).
+        let want = 10.0 * (36.0f64 / 0.25).log10();
+        assert!((m["meshforge_vs_blender"]["psnr_db"].as_f64().unwrap() - want).abs() < 1e-3, "{m}");
+        // Full range keeps both: ours' mean (200 + 35 x 0.5) over Blender's (400 + 34 x 0.5).
+        let rel = m["full_range"]["meshforge_vs_blender"]["rel_mean_error"].as_array().unwrap().clone();
+        assert_eq!(rel.len(), 3);
+        let want = (200.0 + 35.0 * 0.5) / (400.0 + 34.0 * 0.5) - 1.0;
+        for v in rel {
+            assert!((v.as_f64().unwrap() - want).abs() < 1e-5, "{m}");
+        }
+        assert!((m["full_range"]["meshforge_vs_blender"]["zero_mismatch"].as_f64().unwrap() - 1.0 / 36.0).abs() < 1e-5);
+        assert!(r["summary"].as_str().unwrap().contains("one side 0 on 2.78% of texels"), "{}", r["summary"]);
+        // Without clamp: no full_range block, and the hot texel dominates.
+        let plain = bake_case(&json!({ "name": "c", "op": "bake_lightmap" }), &bd, &md, &t).unwrap();
+        assert!(plain["metrics"]["full_range"].is_null());
+        assert!(plain["metrics"]["meshforge_vs_blender"]["psnr_db"].as_f64().unwrap() < 0.0);
+        std::fs::remove_dir_all(&t).ok();
+    }
 
     #[test]
     fn ref_file_prefers_the_run_then_the_refs_dir() {
