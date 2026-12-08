@@ -5,7 +5,14 @@
 //! (`silhouette::compare_opacity`: MAE and bias against the strands'
 //! fractional coverage) beside the opaque-card and flat 50 % controls.
 //!
-//!   hair-alpha-eval [--res N] [--alpha union|coverage] INPUT...
+//!   hair-alpha-eval [--res N] [--alpha union|coverage] [--geom]
+//!                   [--min-width W] [--length-pct P] [--cards-per N] INPUT...
+//!
+//! `--geom`: card geometry instead (opaque cards, every level): IoU,
+//! coverage (strand pixels the cards cover) and precision (card pixels
+//! that are strand pixels). `--min-width`, `--length-pct`: those
+//! `CardOptions`; `--cards-per N`: N strands per finest card (default 25,
+//! the automatic count; levels a third and a ninth of it).
 //!
 //! INPUT: an `MFH1` groom (`meshforge hair-look` writes `<groom>/groom.bin`)
 //! or `ball` (the hair_cards_50k strands). Prints one Markdown row and one
@@ -74,6 +81,10 @@ fn read_mfh1(path: &str) -> Result<Input, String> {
 fn main() {
     let mut res = 512u32;
     let mut alpha = CardAlpha::Union;
+    let mut geom = false;
+    let mut copts = CardOptions::default();
+    let mut per: Option<f32> = None;
+    let num = |v: Option<String>, what: &str| -> f32 { v.and_then(|x| x.parse().ok()).unwrap_or_else(|| fail(&format!("{what} needs a number"))) };
     let mut inputs = Vec::new();
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -86,6 +97,10 @@ fn main() {
                     _ => fail("--alpha needs union or coverage"),
                 }
             }
+            "--geom" => geom = true,
+            "--min-width" => copts.min_width = num(it.next(), "--min-width"),
+            "--length-pct" => copts.length_percentile = num(it.next(), "--length-pct"),
+            "--cards-per" => per = Some(num(it.next(), "--cards-per")),
             "ball" => {
                 let (c, n) = synth::clumped_ball(50_000, 16, 800);
                 inputs.push(Input { name: "ball".into(), offsets: c.offsets, positions: c.positions, radius: c.width, normals: n });
@@ -95,6 +110,38 @@ fn main() {
     }
     if inputs.is_empty() {
         fail("usage: hair-alpha-eval [--res N] [--alpha union|coverage] INPUT...");
+    }
+    if geom {
+        println!("| input | strands | cards | IoU lod0 / 1 / 2 | coverage lod0 / 1 / 2 | precision lod0 / 1 / 2 |");
+        println!("|---|---:|---|---|---|---|");
+        let mut sums = [0.0f64; 3];
+        for inp in &inputs {
+            let s = StrandsRef { offsets: &inp.offsets, positions: &inp.positions, radius: &inp.radius, root_normals: &inp.normals };
+            let mut o = copts.clone();
+            if let Some(p) = per {
+                let c0 = ((s.len() as f32 / p).ceil() as u32).clamp(1, 2000);
+                o.cards = vec![c0, (c0 / 3).max(1), (c0 / 9).max(1)];
+            }
+            let h = cards_from_strands(s, &o).unwrap_or_else(|e| fail(&format!("{}: {e}", inp.name)));
+            let q: Vec<silhouette::Silhouette> = h.lods.iter().map(|l| silhouette::compare(&s, l, res)).collect();
+            // precision = I / C from IoU = I / U and coverage = I / S.
+            let prec = |x: &silhouette::Silhouette| {
+                let (i, c) = (x.mean_iou, x.mean_coverage);
+                if i > 0.0 { c / (c / i - 1.0 + c) } else { 0.0 }
+            };
+            let f = |v: Vec<f32>| v.iter().map(|x| format!("{x:.3}")).collect::<Vec<_>>().join(" / ");
+            println!(
+                "| {} | {} | {} | {} | {} | {} |",
+                inp.name, s.len(), h.report.cards.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(" / "),
+                f(q.iter().map(|x| x.mean_iou).collect()), f(q.iter().map(|x| x.mean_coverage).collect()), f(q.iter().map(prec).collect())
+            );
+            sums[0] += q[0].mean_iou as f64;
+            sums[1] += q[0].mean_coverage as f64;
+            sums[2] += prec(&q[0]) as f64;
+        }
+        let n = inputs.len() as f64;
+        println!("| mean of {} lod0 | | | {:.3} | {:.3} | {:.3} |", inputs.len(), sums[0] / n, sums[1] / n, sums[2] / n);
+        return;
     }
     let cuts = [1.0 / 255.0, 0.3, 0.5];
     println!("| input | strands | IoU ours 1/255 / 0.3 / 0.5 | IoU opaque | MAE ours (bias) | MAE opaque | MAE flat |");
