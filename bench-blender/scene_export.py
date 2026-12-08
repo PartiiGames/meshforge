@@ -9,7 +9,7 @@ Writes one OBJ for both benchmark sides: every render-visible mesh instance
 of the scene (modifiers and instancing evaluated, world space) joined into
 one mesh, polygons whose material is glass left out (the bakes are opaque,
 so lamp covers and window panes would block every light), and one lightmap
-UV layer (`vt`) from Smart UV Project + pack, made once here so both sides
+UV layer (`vt`) from Smart UV Project, repacked, made once here so both sides
 bake the same chart layout. Positions and UVs are written as float32 values
 (%.9g). Nothing is timed; the OBJ is never committed. Prints
 `SCENE_EXPORT <path> tris=<n> sha256=<hex>`.
@@ -32,7 +32,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--scene", required=True)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--margin", type=float, default=0.002)
+    ap.add_argument("--margin", type=float, default=0.001)
     a = ap.parse_args(argv)
 
     sc = bpy.data.scenes[a.scene]
@@ -104,6 +104,11 @@ def main():
         bpy.ops.mesh.select_all(action="SELECT")
         bpy.ops.uv.smart_project(angle_limit=math.radians(66.0), island_margin=a.margin,
                                  area_weight=0.0, correct_aspect=True, scale_to_bounds=False)
+        # Smart UV Project's own layout covers under 10 % of the square on
+        # this many islands; repack (bounding boxes, rotation): about 39 %.
+        bpy.ops.uv.select_all(action="SELECT")
+        bpy.ops.uv.pack_islands(udim_source="CLOSEST_UDIM", rotate=True, margin_method="FRACTION",
+                                margin=a.margin, shape_method="AABB")
         bpy.ops.object.mode_set(mode="OBJECT")
     uv = np.empty(len(me.loops) * 2, dtype=np.float32)
     me.uv_layers.active.data.foreach_get("uv", uv)

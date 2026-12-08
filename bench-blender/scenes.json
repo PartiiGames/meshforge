@@ -11,9 +11,9 @@
    "author": "Christophe Seux",
    "source_page": "https://www.blender.org/download/demo-files/",
    "licence_note": "The Blender demo-files page lists 'Classroom, By Christophe Seux. (CC0, 72 MB) Updated for Blender 2.8x' and links this zip (checked 2026-12-08 via the Wayback Machine copy of 2025-12-30; the live page refuses scripted requests). The zip's ReadMe.txt names the author and states no other licence.",
-   "export": "every render-visible mesh instance of _mainScene, world space, glass materials dropped; Smart UV Project (66 degrees, island margin 0.002) for the lightmap UV",
+   "export": "every render-visible mesh instance of _mainScene, world space, glass materials dropped; Smart UV Project (66 degrees, island margin 0.001) then Pack Islands (bounding boxes, rotation, margin 0.001) for the lightmap UV: about 39 % of the square covered",
    "export_blender": "5.0.1",
-   "obj_sha256": "101f6ae84ecc21bcfe07184f4b61e62c58ecbdea8d88c9915339c9804c2b4202",
+   "obj_sha256": "1409f3d603186f7d2237e1e3377a1685df3931ecfab3f05668eca90e2c8ea444",
    "polygons": 306619,
    "tris": 602800
   }

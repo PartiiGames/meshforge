@@ -1,5 +1,10 @@
 {
+ "schema": "meshforge-bench-cases/1",
  "description": "Scene bake rows (not on the board yet): bake_lightmap on Blender's Classroom demo scene, prepared untimed by bench-blender/fetch_scene.py. Run with BENCH_CASES=bench-blender/cases-scene.json.",
+ "defaults": {
+  "warmup": 1,
+  "repeat": 3
+ },
  "cases": [
   {
    "name": "bake_lightmap_classroom_1k_s16",
