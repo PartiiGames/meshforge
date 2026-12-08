@@ -672,6 +672,8 @@ The primary hair benchmark is numeric. A blind council of judges (`bench-hair-lo
 
 **Inputs.** `meshforge hair-look` builds five seeded test grooms on our own synthetic head with clothed shoulders: `short`, `long` (straight), `curly`, `ponytail`, and `fur` (70k strands on a four-legged creature built from primitives). No external data, no hlab data. Each groom is written as `groom.bin` (`MFH1`: offsets, positions, per-point radius, per-strand absorption), plus OBJ meshes and `scene.json` (camera, lights, world, fibre material).
 
+**Held-out colours.** `<groom>@m<melanin>r<redness>` builds the same groom with another hair colour. Renderer changes are checked on two colours no constant was chosen on, `long@m0.55r0.9` (auburn) and `curly@m0.5r0.4` (mid brown), as well as the five grooms: `bash bench-hair-look/run.sh --grooms short,long,curly,ponytail,fur,long@m0.55r0.9,curly@m0.5r0.4`.
+
 ### A. Geometry (`geom.sh`, `hair_metrics.py geom`)
 
 Each case in `bench-hair-look/geom_cases.json` sends the **same input curves** (a hair-look groom) through `meshforge hair-ops` (`meshforge::strands::groom`) and through Blender's bundled Trim / Smooth / Straighten / Frizz / Curl / Clump Hair Curves groups (`blender_hair_ops.py`: Object Info of the loaded curves, then the chain; evaluated and every point read; first and warm timings). Both results are written as `MFHC`. Metrics, ours against Blender's, distances normalised by the bounding-box diagonal of both results:
