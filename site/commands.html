@@ -115,6 +115,7 @@ main{overflow-wrap:break-word}
 <li class="l3"><a href="#shrinkwrap-snap_to_surface-check_poke_through">shrinkwrap / snap_to_surface / check_poke_through</a></li>
 <li class="l3"><a href="#place-align-check_contacts">place / align / check_contacts</a></li>
 <li class="l3"><a href="#pose">pose</a></li>
+<li class="l3"><a href="#cloth_simulate">cloth_simulate</a></li>
 <li class="l2"><a href="#batches">Batches</a></li>
 <li class="l2"><a href="#error-codes">Error codes</a></li>
 </ul></details>
@@ -215,7 +216,7 @@ transform, a mirroring negative scale.</li>
 <tr><td><code>deleted_faces</code>, <code>deleted_vertices</code></td><td>ids deleted by this command</td></tr>
 <tr><td><code>ids_truncated</code></td><td>an id list above was cut at 50 entries; <code>id_counts</code> gives each cut list's full length (e.g. <code>{"new_faces":80}</code>)</td></tr>
 <tr><td><code>id_counts</code></td><td>with <code>ids_truncated</code>: the full length of each list that was cut</td></tr>
-<tr><td><code>moved_vertices</code></td><td><code>transform</code>, <code>displace</code>, <code>shrinkwrap</code>, <code>snap_to_surface</code>, <code>place</code>, <code>align</code>: how many vertices moved</td></tr>
+<tr><td><code>moved_vertices</code></td><td><code>transform</code>, <code>displace</code>, <code>shrinkwrap</code>, <code>snap_to_surface</code>, <code>place</code>, <code>align</code>, <code>cloth_simulate</code>: how many vertices moved</td></tr>
 <tr><td><code>counts</code></td><td><code>{vertices, edges, faces}</code> of <code>object</code> afterwards</td></tr>
 <tr><td><code>selection</code></td><td><code>{domain, count, ids}</code> of <code>object</code> afterwards; over 50 ids, <code>ids</code> holds the first 50 and <code>"truncated":true</code> (<code>count</code> stays exact)</td></tr>
 <tr><td><code>stats</code></td><td><code>{tris, vertices, faces, bbox}</code> of <code>object</code> afterwards, all of what export writes: the evaluated stack when <code>object</code> has modifiers, and then <code>cage_tris</code>, <code>cage_vertices</code>, <code>cage_faces</code> and <code>cage_bbox</code> describe its own mesh (the cage, which edits and selectors act on; <code>counts</code> above are the cage's too); for <code>export_glb</code> <code>{tris, vertices, bbox, glb_bytes}</code> of the file (vertices after splitting at seams and hard edges)</td></tr>
@@ -231,6 +232,7 @@ transform, a mirroring negative scale.</li>
 <tr><td><code>history</code></td><td><code>{undo, redo}</code>: steps available</td></tr>
 <tr><td><code>new_tags</code></td><td>face tags <code>object</code> has now that it did not have before (<code>extrude</code>: <code>["extrude_wall","extruded"]</code>; a new user tag). <code>create_primitive</code> does not list its positional tags (see "Tags")</td></tr>
 <tr><td><code>fit</code></td><td><code>shrinkwrap</code>: <code>{target, moved, max_displacement, flipped, flipped_faces, missed}</code></td></tr>
+<tr><td><code>cloth</code></td><td><code>cloth_simulate</code>: <code>{material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, pinned, penetrations, max_penetration, colliders}</code></td></tr>
 <tr><td><code>snap</code></td><td><code>snap_to_surface</code>: <code>{target, point, normal, translate, rotation_deg}</code></td></tr>
 <tr><td><code>poke_through</code></td><td><code>check_poke_through</code>: <code>{against, clean, vertices, inside, max_depth, samples, crossings, crossing_points}</code></td></tr>
 <tr><td><code>placement</code></td><td><code>place</code>, <code>align</code>: <code>{on, moved}</code>; <code>place</code> adds <code>gap_closed</code>, <code>sink</code>, <code>contact_points</code>, <code>embed_max</code>, <code>missed</code>, <code>rotation_deg</code></td></tr>
@@ -1662,6 +1664,67 @@ Errors: <code>invalid_argument</code> with a hint: field <code>object</code> (no
 (both given, no such skeleton, or nothing bound to it), <code>rotations</code> (a joint the skeleton does not have:
 the hint lists the joints and the nearest names; no joints given; a
 non-finite angle), <code>reset</code> (with rotations or merge).</p>
+<h3 id="cloth_simulate">cloth_simulate</h3>
+<p><code>cloth_simulate</code> (since 0.5.0) simulates <code>object</code> as cloth falling under gravity onto static
+<code>colliders</code>, with the <code>pin</code> vertices held in place, and keeps the settled
+shape: vertices move, topology and ids stay, undo restores the old shape.
+It runs <code>frames</code> frames (default 120: 5 s at 24 fps) or, with <code>until_rest</code>
+(the default), stops once the cloth is at rest (the root-mean-square speed
+of its free vertices below 0.01 m/s for three frames in a row). Calling it
+again continues from the shape it left.</p>
+<p>The solver is extended position-based dynamics (XPBD, with many small
+substeps): every edge resists stretching, every quad's two diagonals
+resist shear, every pair of triangles sharing an edge resists bending. The
+stiffness is physical, so a finer mesh of the same cloth hangs the same
+way. Units are metres, kilograms and seconds, Y is up: <code>material</code> picks a
+fabric (<code>cotton</code> default, <code>silk</code>, <code>denim</code>, <code>leather</code>, <code>jersey</code>) and
+<code>density</code> (kg/m²), <code>stretch</code>, <code>shear</code> (N/m) and <code>bend</code> (N·m) override it.
+Each free vertex also stays within its rest distance (along the cloth) of
+its nearest pin, so a hanging sheet does not stretch under its own weight.
+Colliders are other objects' evaluated meshes (modifiers applied); the
+cloth keeps <code>thickness</code> (default 0.005) from them, with Coulomb <code>friction</code>
+(default 0.5). A collider should be closed (a body, a ball, a table) or
+face the cloth (a floor). Bending is resolved once per substep, so a
+stiff fabric on a fine mesh drapes softer with few substeps than with
+many (on the 10k-vertex Cusick disc, cotton's drape coefficient is about
+0.33 at the default 32 substeps and 0.8 at 128): raise <code>substeps</code> when the
+drape's exact shape matters more than speed. Weld duplicate vertices first
+(<code>merge_by_distance</code>): the cloth tears along unwelded seams. Collision is
+checked at each substep, not continuously: a fast vertex can pass through
+a thin collider between substeps (with <code>substeps</code> 1, cloth at 0.4 m/s
+crosses a 1 cm plate), so keep the default substeps for thin colliders.
+The result is the same on every machine and thread count, native or wasm.
+Self-collision (cloth folding onto itself) is not handled yet.</p>
+<p>A table cloth: a 1.6 m sheet over a round table.</p>
+<pre><code>[
+  {"op":"create_primitive","kind":"cylinder","name":"table","radius":0.5,"height":0.8,"segments":64,"center":[0,0.4,0]},
+  {"op":"create_primitive","kind":"grid","name":"cloth","nx":120,"ny":120,"size_x":1.6,"size_y":1.6},
+  {"op":"transform","object":"cloth","target":"object","rotate_deg":[-90,0,0],"translate":[0,0.81,0]},
+  {"op":"cloth_simulate","object":"cloth","colliders":["table"],"frames":240}
+]</code></pre>
+<p>Result: <code>"cloth":{"material":"cotton","frames":90,"seconds":3.75,"at_rest":true,"rest_frame":88,"rms_speed":0.0083,"max_strain":0.25,"p95_strain":0.02,"pinned":0,"penetrations":0,"colliders":["table"]}</code>:
+<code>max_strain</code> / <code>p95_strain</code> are how far edges stretched past their rest
+length (0.01 = 1 %), <code>penetrations</code> the cloth vertices left inside a
+collider (0 when clean, with the deepest as <code>max_penetration</code>).</p>
+<p>A curtain pinned along its top edge (the grid stands in the xy plane):</p>
+<pre><code>[
+  {"op":"create_primitive","kind":"grid","name":"curtain","nx":40,"ny":40,"size_x":1,"size_y":1,"center":[0,1.5,0]},
+  {"op":"cloth_simulate","object":"curtain","material":"denim","pin":{"in_box":{"min":[-1,1.95,-1],"max":[1,3,1]},"domain":"vertices"}}
+]</code></pre>
+<p>Warnings: <code>pin</code> matched nothing, nothing holds the cloth (no colliders
+and no pins: it only falls), still moving at the last frame (run it
+again, or raise <code>frames</code> or <code>damping</code>), vertices left inside a collider
+(raise <code>substeps</code> or <code>thickness</code>), edges stretched over 25 %.
+Errors: <code>invalid_argument</code> with a hint: field <code>object</code> (no faces),
+<code>colliders</code> (the cloth itself, no faces, or more than 16; a name listed
+twice counts once), <code>frames</code> (0 or over 100000),
+<code>substeps</code> (0 or over 256), <code>density</code>, <code>stretch</code>, <code>shear</code>, <code>bend</code>,
+<code>damping</code>, <code>thickness</code>, <code>friction</code>, <code>fps</code>, <code>gravity</code> (out of range);
+<code>unknown_object</code> for a collider that does not exist; <code>budget_exceeded</code>
+(<code>limit_kind</code> <code>cloth</code>) when vertices x (1 + colliders) x frames x
+substeps (plus the colliders' triangles) is over 2^28
+(simulate fewer frames per call: the cloth keeps its shape between calls);
+<code>op_failed</code> if the simulation blows up (nothing changed).</p>
 <h2 id="batches">Batches</h2>
 <pre><code>[
   {"op":"create_primitive","kind":"cube","name":"a"},
