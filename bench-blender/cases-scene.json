@@ -106,6 +106,10 @@
     "clamp": 1.0,
     "tol_psnr_db": 0.0,
     "note": "channel 0 of the RGB lightmap on interior texels; PSNR with peak 1 on min(irradiance / pi, 1) (the point lights sit inside lamp housings: a few texels reach 300-650); full-range metrics reported beside it"
+   },
+   "count_tolerance": {
+    "verts": 0.002,
+    "edges": 0.002
    }
   },
   {
@@ -208,6 +212,10 @@
     "clamp": 1.0,
     "tol_psnr_db": 0.0,
     "note": "channel 0 of the RGB lightmap on interior texels; PSNR with peak 1 on min(irradiance / pi, 1) (the point lights sit inside lamp housings: a few texels reach 300-650); full-range metrics reported beside it"
+   },
+   "count_tolerance": {
+    "verts": 0.002,
+    "edges": 0.002
    }
   },
   {
@@ -310,6 +318,10 @@
     "clamp": 1.0,
     "tol_psnr_db": 0.0,
     "note": "channel 0 of the RGB lightmap on interior texels; PSNR with peak 1 on min(irradiance / pi, 1) (the point lights sit inside lamp housings: a few texels reach 300-650); full-range metrics reported beside it"
+   },
+   "count_tolerance": {
+    "verts": 0.002,
+    "edges": 0.002
    }
   },
   {
@@ -412,6 +424,10 @@
     "clamp": 1.0,
     "tol_psnr_db": 0.0,
     "note": "channel 0 of the RGB lightmap on interior texels; PSNR with peak 1 on min(irradiance / pi, 1) (the point lights sit inside lamp housings: a few texels reach 300-650); full-range metrics reported beside it"
+   },
+   "count_tolerance": {
+    "verts": 0.002,
+    "edges": 0.002
    }
   },
   {
@@ -514,6 +530,10 @@
     "clamp": 1.0,
     "tol_psnr_db": 0.0,
     "note": "channel 0 of the RGB lightmap on interior texels; PSNR with peak 1 on min(irradiance / pi, 1) (the point lights sit inside lamp housings: a few texels reach 300-650); full-range metrics reported beside it"
+   },
+   "count_tolerance": {
+    "verts": 0.002,
+    "edges": 0.002
    }
   },
   {
@@ -616,6 +636,10 @@
     "clamp": 1.0,
     "tol_psnr_db": 0.0,
     "note": "channel 0 of the RGB lightmap on interior texels; PSNR with peak 1 on min(irradiance / pi, 1) (the point lights sit inside lamp housings: a few texels reach 300-650); full-range metrics reported beside it"
+   },
+   "count_tolerance": {
+    "verts": 0.002,
+    "edges": 0.002
    }
   },
   {
@@ -712,7 +736,11 @@
     ]
    },
    "max_repeat": 3,
-   "note": "Blender's Classroom demo scene (CC0, Christophe Seux; bench-blender/scenes.json): 602,800 triangles, one grey diffuse object, lightmap UV from scene_export.py. Light rig: the scene's sun direction, corridor point light and six ceiling lamp positions (area lights and emissive lamps left out; strengths ours)."
+   "note": "Blender's Classroom demo scene (CC0, Christophe Seux; bench-blender/scenes.json): 602,800 triangles, one grey diffuse object, lightmap UV from scene_export.py. Light rig: the scene's sun direction, corridor point light and six ceiling lamp positions (area lights and emissive lamps left out; strengths ours).",
+   "count_tolerance": {
+    "verts": 0.002,
+    "edges": 0.002
+   }
   },
   {
    "name": "bake_lightmap_classroom_1k_ref",
@@ -809,7 +837,11 @@
    },
    "max_repeat": 1,
    "note": "Converged reference (4096 paths per texel, seed 1), both sides; untimed for any claim. Not committed: bench-blender/refs/ policy.",
-   "max_warmup": 0
+   "max_warmup": 0,
+   "count_tolerance": {
+    "verts": 0.002,
+    "edges": 0.002
+   }
   },
   {
    "name": "bake_lightmap_classroom_1k_ref_s2",
@@ -906,7 +938,11 @@
    },
    "max_repeat": 1,
    "note": "Converged reference (4096 paths per texel, seed 2), both sides; untimed for any claim. Not committed: bench-blender/refs/ policy.",
-   "max_warmup": 0
+   "max_warmup": 0,
+   "count_tolerance": {
+    "verts": 0.002,
+    "edges": 0.002
+   }
   },
   {
    "name": "bake_lightmap_classroom_1k_ref16k",
@@ -1003,7 +1039,11 @@
    },
    "max_repeat": 1,
    "note": "Converged reference (16384 paths per texel, seed 1), both sides; untimed for any claim. Not committed: bench-blender/refs/ policy.",
-   "max_warmup": 0
+   "max_warmup": 0,
+   "count_tolerance": {
+    "verts": 0.002,
+    "edges": 0.002
+   }
   },
   {
    "name": "bake_lightmap_classroom_1k_ref16k_s2",
@@ -1100,7 +1140,11 @@
    },
    "max_repeat": 1,
    "note": "Converged reference (16384 paths per texel, seed 2), both sides; untimed for any claim. Not committed: bench-blender/refs/ policy.",
-   "max_warmup": 0
+   "max_warmup": 0,
+   "count_tolerance": {
+    "verts": 0.002,
+    "edges": 0.002
+   }
   },
   {
    "name": "bake_lightmap_classroom_diag_sun_b0",
@@ -1134,7 +1178,11 @@
    },
    "max_repeat": 1,
    "note": "Diagnostic (not timed for any claim): checks that both sides agree on lights, falloff and bounces on the classroom.",
-   "max_warmup": 0
+   "max_warmup": 0,
+   "count_tolerance": {
+    "verts": 0.002,
+    "edges": 0.002
+   }
   },
   {
    "name": "bake_lightmap_classroom_diag_pts_b0",
@@ -1222,7 +1270,11 @@
    },
    "max_repeat": 1,
    "note": "Diagnostic (not timed for any claim): checks that both sides agree on lights, falloff and bounces on the classroom.",
-   "max_warmup": 0
+   "max_warmup": 0,
+   "count_tolerance": {
+    "verts": 0.002,
+    "edges": 0.002
+   }
   },
   {
    "name": "bake_lightmap_classroom_diag_all_b1",
@@ -1319,7 +1371,11 @@
    },
    "max_repeat": 1,
    "note": "Diagnostic (not timed for any claim): checks that both sides agree on lights, falloff and bounces on the classroom.",
-   "max_warmup": 0
+   "max_warmup": 0,
+   "count_tolerance": {
+    "verts": 0.002,
+    "edges": 0.002
+   }
   },
   {
    "name": "bake_lightmap_classroom_diag_all_b3",
@@ -1416,7 +1472,11 @@
    },
    "max_repeat": 1,
    "note": "Diagnostic (not timed for any claim): checks that both sides agree on lights, falloff and bounces on the classroom.",
-   "max_warmup": 0
+   "max_warmup": 0,
+   "count_tolerance": {
+    "verts": 0.002,
+    "edges": 0.002
+   }
   }
  ]
 }
