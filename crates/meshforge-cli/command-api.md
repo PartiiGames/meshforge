@@ -2212,7 +2212,7 @@ map fits): bake smaller, or at 8 bits. The 2x allowance assumes the `png`
 cargo feature (deflate); builds without it write uncompressed PNGs, so
 their pre-check refuses pixels over 64 MB (1x). `denoise` raises the
 working memory per texel (AO 16 + 112 bytes), so the largest denoised AO
-is about 2048² in 32-bit wasm (about 2580² before the denoise's
+is about 2048² in 32-bit wasm (about 2590² before the denoise's
 per-channel energy correction) and 4096² on 64-bit targets; a denoised
 lightmap (40 + 112 bytes per texel) tops out at about 1879² per object in
 32-bit wasm (was about 2271²), less when other objects are baked in the
