@@ -70,6 +70,17 @@ pub fn bake_ao(
     occluders: &[(&[Point3], &[[u32; 3]])],
     opts: &AoOptions,
 ) -> Result<BakeImage, BakeError> {
+    bake_ao_with(surface, occluders, opts, true)
+}
+
+/// [`bake_ao`]; `dispatch` false forces the baseline-compiled band loop
+/// (tests compare it with the dispatched one bit for bit).
+fn bake_ao_with(
+    surface: &BakeSurface,
+    occluders: &[(&[Point3], &[[u32; 3]])],
+    opts: &AoOptions,
+    dispatch: bool,
+) -> Result<BakeImage, BakeError> {
     check_size(opts.width, opts.height)?;
     let den = opts.denoise > 0;
     check_memory(opts.width, opts.height, BYTES_PER_TEXEL_1CH + if den { BYTES_PER_TEXEL_DENOISE } else { 0 })?;
@@ -127,28 +138,24 @@ pub fn bake_ao(
     // With denoise on, each texel also keeps its position and normal
     // (channels 1..7) to guide the filter.
     let ch = if den { 7 } else { 1 };
-    let (mut data, mut mask) = bake_bands_batch(surface, w, h, ch, |y0, tris_b, bary_b, val, mask| {
-        // One fan per band, refilled per texel: `clear` keeps the old lanes'
-        // values, but the traversal only reads lanes below `len` (its masks).
-        let mut fan = Fan::default();
-        for (i, (&t, &[w1, w2])) in tris_b.iter().zip(bary_b).enumerate() {
-            if t == super::raster::EMPTY {
-                continue;
+    let band = AoBand {
+        surface,
+        bvh: &bvh,
+        eps,
+        seed: opts.seed,
+        samples: opts.samples,
+        distance: opts.distance,
+        w,
+        ch,
+    };
+    let (mut data, mut mask) =
+        bake_bands_batch(surface, w, h, ch, |y0, tris_b, bary_b, val, mask| {
+            if dispatch {
+                ao_band_dispatch(&band, y0, tris_b, bary_b, val, mask);
+            } else {
+                ao_band(&band, y0, tris_b, bary_b, val, mask);
             }
-            let Some(tx) = texel_frame(surface, t, w1, w2, eps) else {
-                // Degenerate triangle without normals: nothing to bake.
-                continue;
-            };
-            let key = texel_key(opts.seed, y0 as u64 * w as u64 + i as u64);
-            let out = &mut val[i * ch..(i + 1) * ch];
-            out[0] = open_fraction(&bvh, &tx, key, opts.samples, opts.distance, &mut fan);
-            if den {
-                out[1..4].copy_from_slice(&tx.p);
-                out[4..7].copy_from_slice(&tx.n);
-            }
-            mask[i] = super::MASK_BAKED;
-        }
-    });
+        });
     if den {
         let g = |k: usize| -> Vec<[f32; 3]> { data.chunks_exact(7).map(|c| [c[k], c[k + 1], c[k + 2]]).collect() };
         let (gp, gn) = (g(1), g(4));
@@ -165,6 +172,71 @@ pub fn bake_ao(
     })
 }
 
+/// What every band of one AO bake shares.
+struct AoBand<'a> {
+    surface: &'a BakeSurface,
+    bvh: &'a Bvh,
+    eps: f32,
+    seed: u64,
+    samples: u32,
+    distance: f32,
+    w: u32,
+    /// Channels per texel: 1, or 7 with the denoise guides.
+    ch: usize,
+}
+
+/// [`ao_band`] compiled twice, for baseline x86-64 and for AVX2, with the
+/// copy picked by a run-time CPU check (multiversion; one plain copy on
+/// other targets). AVX2 only widens the vectorised lane loops: no FMA is
+/// enabled, and Rust never contracts `a * b + c`, so both copies give the
+/// same bits.
+#[multiversion::multiversion(targets("x86_64+avx+avx2"))]
+fn ao_band_dispatch(
+    c: &AoBand,
+    y0: u32,
+    tris_b: &[u32],
+    bary_b: &[[f32; 2]],
+    val: &mut [f32],
+    mask: &mut [u8],
+) {
+    ao_band(c, y0, tris_b, bary_b, val, mask);
+}
+
+/// One band of texels: AO in channel 0, and with denoise on the position
+/// and normal guides in channels 1..7. Always inlined, so the whole ray
+/// traversal is compiled into each [`ao_band_dispatch`] copy.
+#[inline(always)]
+fn ao_band(
+    c: &AoBand,
+    y0: u32,
+    tris_b: &[u32],
+    bary_b: &[[f32; 2]],
+    val: &mut [f32],
+    mask: &mut [u8],
+) {
+    let ch = c.ch;
+    // One fan per band, refilled per texel: `clear` keeps the old lanes'
+    // values, but the traversal only reads lanes below `len` (its masks).
+    let mut fan = Fan::default();
+    for (i, (&t, &[w1, w2])) in tris_b.iter().zip(bary_b).enumerate() {
+        if t == super::raster::EMPTY {
+            continue;
+        }
+        let Some(tx) = texel_frame(c.surface, t, w1, w2, c.eps) else {
+            // Degenerate triangle without normals: nothing to bake.
+            continue;
+        };
+        let key = texel_key(c.seed, y0 as u64 * c.w as u64 + i as u64);
+        let out = &mut val[i * ch..(i + 1) * ch];
+        out[0] = open_fraction(c.bvh, &tx, key, c.samples, c.distance, &mut fan);
+        if ch == 7 {
+            out[1..4].copy_from_slice(&tx.p);
+            out[4..7].copy_from_slice(&tx.n);
+        }
+        mask[i] = super::MASK_BAKED;
+    }
+}
+
 /// Where a texel's AO rays start: the surface point `p`, the origin `o`
 /// (`p` nudged `eps` along the face normal), the shading normal `n` and the
 /// face normal `g` on `n`'s side.
@@ -177,6 +249,7 @@ struct TexelFrame {
 
 /// The ray frame of the texel at barycentrics `(w1, w2)` of triangle `t`;
 /// None for a degenerate triangle without normals.
+#[inline(always)]
 fn texel_frame(surface: &BakeSurface, t: u32, w1: f32, w2: f32, eps: f32) -> Option<TexelFrame> {
     let tv = surface.tris[t as usize];
     let w0 = 1.0 - w1 - w2;
@@ -203,7 +276,7 @@ fn texel_frame(surface: &BakeSurface, t: u32, w1: f32, w2: f32, eps: f32) -> Opt
 
 /// Sample `s` of a texel: cosine-weighted around `n`, mirrored into the
 /// face's side when it points below it.
-#[inline]
+#[inline(always)]
 fn sample_dir(tx: &TexelFrame, tb: Vec3, bb: Vec3, s: u32, key: u64) -> Vec3 {
     let d = cosine_dir(sobol2(s, key), tx.n, tb, bb);
     let dg = dot(d, tx.g);
@@ -217,6 +290,7 @@ fn sample_dir(tx: &TexelFrame, tb: Vec3, bb: Vec3, s: u32, key: u64) -> Vec3 {
 /// Fraction of the texel's `samples` rays that reach `distance` unblocked,
 /// traced as fans of up to [`FAN`] sharing the origin (the same answers as
 /// one ray at a time).
+#[inline(always)]
 fn open_fraction(bvh: &Bvh, tx: &TexelFrame, key: u64, samples: u32, distance: f32, fan: &mut Fan) -> f32 {
     let (tb, bb) = onb(tx.n);
     let mut open = 0u32;
@@ -337,6 +411,100 @@ mod tests {
         let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
         assert_eq!(bits(&img.data), bits(&data));
         assert!(data.iter().any(|&x| x > 0.0 && x < 1.0));
+    }
+
+    /// FNV-1a over an AO bake's value bits and mask.
+    fn ao_hash(img: &BakeImage) -> u64 {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for b in img
+            .data
+            .iter()
+            .flat_map(|x| x.to_bits().to_le_bytes())
+            .chain(img.mask.iter().copied())
+        {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        h
+    }
+
+    /// A small hilly terrain (bench-like) with UVs over the unit square.
+    fn hills(n: u32) -> BakeSurface {
+        let mut m = crate::Mesh::grid(n, n, 2.0, 2.0);
+        for v in m.positions_mut() {
+            // libm, not std: the same bits on every platform, so the pin
+            // below holds on native and wasm32.
+            let (x, y) = (v[0], v[1]);
+            v[2] = 0.3 * libm::sinf(3.0 * x) * libm::cosf(2.5 * y)
+                + 0.05 * libm::sinf(17.0 * x) * libm::cosf(13.0 * y);
+        }
+        BakeSurface::from_mesh(&m, crate::attr::UV0, None).unwrap()
+    }
+
+    /// The run-time dispatched band loop (AVX2 where the CPU has it) and
+    /// the baseline-compiled one give the same bits, with and without the
+    /// denoise guides.
+    #[test]
+    fn dispatched_and_baseline_bands_agree() {
+        #[cfg(target_arch = "x86_64")]
+        eprintln!(
+            "AO_DISPATCH avx2 detected: {}",
+            std::arch::is_x86_feature_detected!("avx2")
+        );
+        let torus = BakeSurface::from_mesh(
+            &crate::Mesh::torus(1.0, 0.4, 48, 24),
+            crate::attr::UV0,
+            None,
+        )
+        .unwrap();
+        let cases = [
+            (
+                torus,
+                AoOptions {
+                    width: 96,
+                    height: 96,
+                    samples: 80,
+                    distance: 0.6,
+                    margin: 2,
+                    ..Default::default()
+                },
+            ),
+            (
+                hills(48),
+                AoOptions {
+                    width: 128,
+                    height: 128,
+                    samples: 64,
+                    distance: 0.5,
+                    margin: 4,
+                    seed: 7,
+                    denoise: 2,
+                },
+            ),
+        ];
+        for (s, opts) in &cases {
+            let a = bake_ao_with(s, &[], opts, true).unwrap();
+            let b = bake_ao_with(s, &[], opts, false).unwrap();
+            assert_eq!(ao_hash(&a), ao_hash(&b));
+            assert!(a.data.iter().any(|&x| x > 0.0 && x < 1.0));
+        }
+    }
+
+    /// AO bits are pinned, so every build (baseline or AVX2 dispatch,
+    /// native or wasm32) must give this exact image.
+    #[test]
+    fn ao_bits_are_pinned() {
+        let opts = AoOptions {
+            width: 128,
+            height: 128,
+            samples: 64,
+            distance: 0.5,
+            margin: 4,
+            seed: 3,
+            ..Default::default()
+        };
+        let img = bake_ao(&hills(48), &[], &opts).unwrap();
+        assert_eq!(ao_hash(&img), 0xbe68_32f0_798f_06e5, "{:#x}", ao_hash(&img));
     }
 
     /// Where an AO bake's time goes (bench-like terrain, 1024², 64 samples):
