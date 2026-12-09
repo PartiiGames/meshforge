@@ -524,6 +524,9 @@ fn hang_debug() {
             damping: v[2],
             bend: v.get(4).copied().unwrap_or(d.bend),
             attachments: v.get(5).is_none_or(|&a| a > 0.0),
+            stretch: v.get(6).copied().unwrap_or(d.stretch),
+            shear: v.get(7).copied().unwrap_or(d.shear),
+            attachment_slack: v.get(8).copied().unwrap_or(d.attachment_slack),
             ..d
         };
         let n = 100u32;
@@ -560,11 +563,87 @@ fn hang_debug() {
                 }
                 let r = s.report(&[]);
                 let low = x[(n * w + n / 2) as usize];
+                println!("{run} t {:.0}s top-edge sag {:.4} (of width 1)", (f + 1) as f32 / 24.0, top_sag(&x[..w as usize]));
                 println!(
                     "{run} t {:.0}s rms {:.4} asym {:.4} max_strain {:.3} p95 {:.4} bottom-mid {:?}",
                     (f + 1) as f32 / 24.0, r.rms_speed, asym, r.max_strain, r.p95_strain, low
                 );
             }
+        }
+    }
+}
+
+/// Largest distance of a row of points from the line through its ends.
+fn top_sag(row: &[Point3]) -> f32 {
+    let (a, b) = (row[0], row[row.len() - 1]);
+    let u = sub(b, a);
+    let l = length(u);
+    row.iter()
+        .map(|&p| {
+            let r = sub(p, a);
+            let t = (r[0] * u[0] + r[1] * u[1] + r[2] * u[2]) / (l * l);
+            length([r[0] - t * u[0], r[1] - t * u[1], r[2] - t * u[2]])
+        })
+        .fold(0.0, f32::max)
+}
+
+/// Membrane tests mirroring bench-blender/membrane.py (no attachments):
+/// MEMB_CFG="kind,h,a,b,stretch,shear[,substeps,iters]" (kind 0 tensile:
+/// a W x b L strip hanging from its top row; 1 shear: an a L x b H panel
+/// cantilevered in its own plane from its left column). Prints the strain
+/// or the end drop and the effective modulus over the weight (m).
+#[test]
+#[ignore]
+fn membrane_debug() {
+    let cfg = std::env::var("MEMB_CFG").unwrap_or("0,0.01,0.04,0.3,5000,500".into());
+    for run in cfg.split(';') {
+        let v: Vec<f32> = run.split(',').map(|x| x.trim().parse().unwrap()).collect();
+        let (h, a, b) = (v[1], v[2], v[3]);
+        let (na, nb) = ((a / h).round() as u32, (b / h).round() as u32);
+        let w = na + 1;
+        let mut p = Vec::new();
+        for j in 0..=nb {
+            for i in 0..=na {
+                p.push([i as f32 * h, -(j as f32) * h, 0.0]);
+            }
+        }
+        let mut f = Vec::new();
+        for j in 0..nb {
+            for i in 0..na {
+                let q = j * w + i;
+                f.push([q, q + w, q + w + 1, q + 1]);
+            }
+        }
+        let m = Mesh::from_polygons(&p, &f).unwrap();
+        let pins: Vec<u32> = if v[0] == 0.0 { (0..w).collect() } else { (0..=nb).map(|j| j * w).collect() };
+        let d = ClothOptions::default();
+        let o = ClothOptions {
+            stretch: v[4],
+            shear: v[5],
+            substeps: v.get(6).map_or(32, |&s| s as u32),
+            stretch_iterations: v.get(7).map_or(8, |&s| s as u32),
+            attachments: false,
+            ..d
+        };
+        let mut s = ClothSim::new(&m, &pins, &o).unwrap();
+        s.run(480, false, &[]).unwrap();
+        let x = s.positions();
+        let rg = o.density * 9.81;
+        if v[0] == 0.0 {
+            let c = na / 2;
+            let mut sum = 0.0;
+            for j in 0..nb {
+                sum += length(sub(x[((j + 1) * w + c) as usize], x[(j * w + c) as usize]));
+            }
+            let mean = sum / (nb as f32 * h) - 1.0;
+            println!("MEMB tensile {run} mean_strain {mean:.5} k_eff/rho_g {:.2} m (k_eff {:.2} N/m)", b / (2.0 * mean), rg * b / (2.0 * mean));
+        } else {
+            let mut drop = 0.0;
+            for j in 0..=nb {
+                drop += -(x[(j * w + na) as usize][1] + j as f32 * h);
+            }
+            drop /= (nb + 1) as f32;
+            println!("MEMB shear {run} drop {drop:.5} G_eff/rho_g {:.3} m (G_eff {:.3} N/m)", a * a / (2.0 * drop), rg * a * a / (2.0 * drop));
         }
     }
 }
@@ -589,4 +668,45 @@ fn equally_near_pins_both_attach() {
         }
     }
     assert!(asym < 2e-3, "mirror asymmetry {asym}");
+}
+
+/// A zero-area collider triangle is never the one a point is judged
+/// against: a point inside a ball stays inside even when a degenerate
+/// triangle sits right next to it.
+#[test]
+fn zero_area_collider_triangles_are_skipped() {
+    let ball = Mesh::uv_sphere(0.3, 24, 12);
+    let mut pos: Vec<Point3> = ball.positions().to_vec();
+    let mut tris = ball.to_triangles();
+    let o = pos.len() as u32;
+    pos.extend([[0.0, 0.05, 0.0], [0.01, 0.05, 0.0], [0.02, 0.05, 0.0]]);
+    tris.push([o, o + 1, o + 2]);
+    let c = ClothCollider::from_triangles(pos, tris).unwrap();
+    let h = c.query([0.01, 0.051, 0.0], 1.0).unwrap();
+    assert!(h.signed_distance < -0.2, "{h:?}");
+    // Only degenerate triangles: no collider.
+    assert!(ClothCollider::from_triangles(vec![[0.0; 3]; 3], vec![[0, 1, 2]]).is_none());
+}
+
+/// A sheet hung from its two top corners sags between them: the
+/// attachments' slack lets the top edge stretch (with none it stays
+/// nearly straight).
+#[test]
+fn two_pin_sheet_sags_between_the_pins() {
+    let n = 40u32;
+    let m = sheet(n, 1.0, 1.0);
+    let run = |slack: f32| {
+        // A limp fabric (Blender's default bending on this sheet).
+        let o = ClothOptions {
+            attachment_slack: slack,
+            bend: 1e-7,
+            ..Default::default()
+        };
+        let mut s = ClothSim::new(&m, &[0, n], &o).unwrap();
+        s.run(96, false, &[]).unwrap();
+        top_sag(&s.positions()[..(n + 1) as usize])
+    };
+    let (none, slack) = (run(0.0), run(0.1));
+    // Measured: 6.2 % of the span with the default slack, 2.4 % without.
+    assert!(slack > 0.04 && slack > 2.0 * none, "sag {slack} with slack, {none} without");
 }

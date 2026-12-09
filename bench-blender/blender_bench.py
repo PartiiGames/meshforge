@@ -2006,6 +2006,11 @@ class Cloth:
         self.rest_eps = float(p.get("rest_speed", 0.01))
         self.converged = bool(case.get("quality", {}).get("converged"))
         b = p.get("blender", {})
+        # Blender's stiffness stays at its defaults (our side is calibrated
+        # against them; README "Cloth bending" and "Cloth membrane").
+        for k in ("tension_stiffness", "compression_stiffness", "shear_stiffness", "bending_stiffness"):
+            if k in b:
+                raise ValueError("blender.%s: not supported (rows are calibrated at Blender's defaults)" % k)
         self.quality = int(b.get("quality", 5))
         self.collision_quality = int(b.get("collision_quality", 2))
         self.colliders = []

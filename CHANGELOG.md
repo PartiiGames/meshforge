@@ -141,7 +141,19 @@ For game code written against rc.1, the short upgrade guide is
   stiffness s, edge length h, vertex mass m), sets ours (B = ρ·g·c³). The
   Cusick row also judges compression, node count (within 4) and fold depth
   (at least half of Blender's). Pins equally near a vertex both attach; 8
-  stretch sweeps per substep by default.
+  stretch sweeps per substep by default. Long-range attachments allow 10 %
+  past the rest distance (`attachment_slack`): at 0 they made the cloth
+  inextensible away from its pins, so a sheet hung from two corners could
+  not sag between them. The rows also run Blender's shear, measured
+  black-box with an in-plane shear panel and matched by our own solver on
+  the same test (`shear = 4.3·ρ·S_B·h/m`), and the hang row judges the sag
+  of its top edge (within 3 points of Blender's); the sphere and table
+  cloth rows judge their shape (Hausdorff at most 12 %). `cloth_simulate`
+  warns when a vertex moves more than half the `thickness` in one
+  substep, skips constraints too soft to matter (instead of a NaN), skips
+  zero-area collider triangles, counts the colliders' evaluated triangles,
+  and refuses calls whose estimated heap is over 1 GiB (`limit_kind`
+  `cloth_memory`).
 
 - **Triplanar texture bakes.** `generate_texture` `projection`
   `triplanar` (with `scale`, world units per tile, and `sharpness`) bakes

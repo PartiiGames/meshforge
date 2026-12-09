@@ -350,6 +350,10 @@ pub fn cloth_case(
             MeshFile::read(&p)
                 .map(Some)
                 .map_err(|e| format!("{}: {e}", p.display()))
+        } else if case["quality"]["converged"].as_bool() == Some(true) {
+            // The case asks for a converged run: without it the "did not
+            // drape" check would be skipped silently.
+            Err(format!("{}: missing (quality.converged is set)", p.display()))
         } else {
             Ok(None)
         }
@@ -357,6 +361,15 @@ pub fn cloth_case(
     let (rb, rm) = (read_ref(&bdir)?, read_ref(&mdir)?);
     let sb = side(b, input, &colliders, &pins, case, rb.as_ref(), samples)?;
     let sm = side(m, input, &colliders, &pins, case, rm.as_ref(), samples)?;
+    // Sag of a run of vertices between two pins (the hang's top edge):
+    // the largest distance from the line through its ends, over the span.
+    let sag_q = &case["quality"]["sag"];
+    let sag = |f: &MeshFile| -> Option<f64> {
+        let (a, z) = (sag_q["from"].as_u64()? as usize, sag_q["to"].as_u64()? as usize);
+        let row = f.pos.get(a..=z)?;
+        Some(row_sag(row))
+    };
+    let (sag_m, sag_b) = (sag(m), sag(b));
     let shape = compare(
         &mesh_of(b)?,
         &mesh_of(m)?,
@@ -418,18 +431,31 @@ pub fn cloth_case(
     // Speed at the last frame (each side's own record): a cloth still
     // moving clearly faster than Blender's at the end is worse, whatever
     // its shape (the rest speed is the floor: both below it are at rest).
+    // The case's own record, looked up by name (a run holds several).
     let last_speed = |who: &str| -> Option<f64> {
         let j: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(format!("{who}.json"))).ok()?).ok()?;
-        j["cases"][0]["extra"]["rms_speed"].as_array()?.last()?.as_f64()
+        let c = j["cases"].as_array()?.iter().find(|c| c["name"].as_str() == Some(name))?;
+        c["extra"]["rms_speed"].as_array()?.last()?.as_f64()
     };
     let rest = case["op_params"]["rest_speed"].as_f64().unwrap_or(0.01);
     let (vm, vb) = (last_speed("meshforge"), last_speed("blender"));
-    if let (Some(vm), Some(vb)) = (vm, vb) {
-        if vm > (2.0 * vb).max(rest) {
-            worse.push(format!(
-                "still moving at the last frame: rms {vm:.4} m/s vs Blender's {vb:.4}"
-            ));
+    match (vm, vb) {
+        (Some(vm), Some(vb)) => {
+            if vm > (2.0 * vb).max(rest) {
+                worse.push(format!(
+                    "still moving at the last frame: rms {vm:.4} m/s vs Blender's {vb:.4}"
+                ));
+            }
         }
+        // Never skipped: a side without its speed record cannot be judged.
+        (vm, vb) => worse.push(format!(
+            "no last-frame speed record for {} (end speed not judged)",
+            match (vm, vb) {
+                (None, None) => "either side",
+                (None, _) => "ours",
+                _ => "Blender",
+            }
+        )),
     }
     // Shape checks a case opts into: Hausdorff to Blender's result, and
     // the Cusick drape coefficient's difference.
@@ -448,6 +474,21 @@ pub fn cloth_case(
     ) {
         if (a - b).abs() > max {
             worse.push(format!("drape coefficient {a:.3} vs Blender's {b:.3} (more than {max} apart)"));
+        }
+    }
+    if !sag_q.is_null() {
+        match (sag_m, sag_b, sag_q["max_diff"].as_f64()) {
+            (Some(a), Some(b), Some(max)) => {
+                if (a - b).abs() > max {
+                    worse.push(format!(
+                        "sag {:.1}% vs Blender's {:.1}% of the span (more than {:.1} points apart)",
+                        a * 100.0,
+                        b * 100.0,
+                        max * 100.0
+                    ));
+                }
+            }
+            _ => return Err("quality.sag: needs from, to (vertex ids in range) and max_diff".into()),
         }
     }
     if sb.pins_moved > 0 {
@@ -494,8 +535,12 @@ pub fn cloth_case(
         (Some(a), Some(b)) => format!(" · end speed {a:.3} / {b:.3} m/s"),
         _ => String::new(),
     };
+    let sag_s = match (sag_m, sag_b) {
+        (Some(a), Some(b)) => format!(" · sag {:.1}% / {:.1}%", a * 100.0, b * 100.0),
+        _ => String::new(),
+    };
     let summary = format!(
-        "pen {} / {} · self-x {} / {} · p95 strain {:.2}% / {:.2}% · compression {:.2}% / {:.2}%{dc}{speed} · shape vs Blender H {:.2}% mean {:.2}% (ours / Blender)",
+        "pen {} / {} · self-x {} / {} · p95 strain {:.2}% / {:.2}% · compression {:.2}% / {:.2}%{dc}{speed}{sag_s} · shape vs Blender H {:.2}% mean {:.2}% (ours / Blender)",
         sm.penetrations,
         sb.penetrations,
         sm.self_x,
@@ -511,10 +556,43 @@ pub fn cloth_case(
         "meshforge": sm.json,
         "blender": sb.json,
         "last_frame_rms_speed": { "meshforge": vm, "blender": vb },
+        "sag_of_span": { "meshforge": sag_m, "blender": sag_b },
         "shape_vs_blender": {
             "hausdorff_pct": shape.hausdorff as f64 * 100.0,
             "mean_pct": shape.mean as f64 * 100.0,
         },
     });
     Ok((metrics, summary, verdict.to_string(), notes))
+}
+
+/// Largest distance of `row`'s points from the line through its first and
+/// last point, over that distance (0 for a straight row).
+pub fn row_sag(row: &[[f32; 3]]) -> f64 {
+    let p = |q: &[f32; 3]| q.map(f64::from);
+    let (a, b) = (p(&row[0]), p(&row[row.len() - 1]));
+    let u: Vec<f64> = (0..3).map(|k| b[k] - a[k]).collect();
+    let l2: f64 = u.iter().map(|x| x * x).sum();
+    if l2 <= 0.0 {
+        return 0.0;
+    }
+    let d = row
+        .iter()
+        .map(|q| {
+            let q = p(q);
+            let r: Vec<f64> = (0..3).map(|k| q[k] - a[k]).collect();
+            let t = (0..3).map(|k| r[k] * u[k]).sum::<f64>() / l2;
+            (0..3).map(|k| (r[k] - t * u[k]).powi(2)).sum::<f64>().sqrt()
+        })
+        .fold(0.0, f64::max);
+    d / l2.sqrt()
+}
+
+#[cfg(test)]
+mod sag_tests {
+    #[test]
+    fn row_sag_of_a_v() {
+        let row = [[0.0, 0.0, 0.0], [1.0, 0.0, -0.25], [2.0, 0.0, 0.0]];
+        assert!((super::row_sag(&row) - 0.125).abs() < 1e-12);
+        assert_eq!(super::row_sag(&[[0.0; 3], [1.0, 0.0, 0.0]]), 0.0);
+    }
 }

@@ -84,7 +84,7 @@ impl ClothCollider {
                 t.swap(1, 2);
             }
         }
-        let face_n: Vec<Vec3> = tris
+        let mut face_n: Vec<Vec3> = tris
             .iter()
             .map(|t| {
                 let [a, b, c] = t.map(|i| pos[i as usize]);
@@ -115,6 +115,22 @@ impl ClothCollider {
             }
         }
         let closed = edges.values().all(|e| e.1 == 2);
+        // Zero-area triangles have no normal: they count for closedness and
+        // add nothing to the edge and vertex normals, but no point is ever
+        // judged against them (that would always say "outside").
+        if face_n.contains(&[0.0; 3]) {
+            let (t2, n2): (Vec<[u32; 3]>, Vec<Vec3>) = tris
+                .iter()
+                .zip(&face_n)
+                .filter(|(_, n)| **n != [0.0; 3])
+                .map(|(t, n)| (*t, *n))
+                .unzip();
+            if t2.is_empty() {
+                return None;
+            }
+            tris = t2;
+            face_n = n2;
+        }
         let edge_n: Vec<[Vec3; 3]> = tris
             .iter()
             .enumerate()

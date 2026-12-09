@@ -60,10 +60,30 @@ pub fn colliders(p: &Value) -> Result<Vec<Mesh>, String> {
     list.iter().map(|c| gen_input(c)?.mesh()).collect()
 }
 
+/// Blender cloth stiffness keys a case may not set (see [`options`]).
+pub const BLENDER_STIFFNESS_KEYS: [&str; 4] = [
+    "tension_stiffness",
+    "compression_stiffness",
+    "shear_stiffness",
+    "bending_stiffness",
+];
+/// Blender's default cloth bending stiffness.
+const BLENDER_BENDING: f64 = 0.5;
+
 /// Our solver's options for a case: the shared physical setup, plus our
 /// own `meshforge` block (substeps, stiffness).
 pub fn options(p: &Value) -> Result<ClothOptions, String> {
     let mut o = ClothOptions::default();
+    // Blender's own stiffness stays at its defaults: our bending, stretch
+    // and shear are calibrated against those (README "Cloth bending",
+    // "Cloth membrane"), and blender_bench.py does not set them either.
+    for k in BLENDER_STIFFNESS_KEYS {
+        if p.get("blender").and_then(|b| b.get(k)).is_some() {
+            return Err(format!(
+                "blender.{k}: not supported (the cloth rows are calibrated at Blender's default stiffness)"
+            ));
+        }
+    }
     if let Some(g) = p.get("gravity").and_then(Value::as_array) {
         if g.len() != 3 {
             return Err("gravity: expected [x, y, z]".into());
@@ -87,21 +107,37 @@ pub fn options(p: &Value) -> Result<ClothOptions, String> {
     Ok(o)
 }
 
-/// Blender's bending in the case, as our bending stiffness (N·m): the
-/// same bending length for both. Measured black-box with a Peirce
-/// cantilever (bench-blender/README.md, "Cloth bending"): Blender's cloth
-/// with bending stiffness `s` (default 0.5), edge length `h` and vertex
-/// mass `m` has a bending length `c` with `c³ ≈ 0.022·s·h³/m` (m, kg;
-/// within about 20% over h 5 mm to 2 cm and m 3e-5 to 3e-3 kg). A cloth of
-/// mass per area `ρ` has that bending length with `B = ρ·|g|·c³`. `h` is
-/// the mesh's mean edge length. `None` when the case has no
-/// `blender.vertex_mass` or sets `meshforge.bend` itself.
-pub fn blender_bend(p: &Value, mesh: &Mesh, opts: &ClothOptions) -> Option<f32> {
-    let m = p.get("blender")?.get("vertex_mass")?.as_f64()?;
-    if p.get("meshforge").and_then(|b| b.get("bend")).is_some() || m <= 0.0 {
-        return None;
-    }
-    let s = f(&p["blender"], "bending_stiffness", 0.5);
+/// Blender's default cloth in the case, in our units: bending and shear
+/// stiffness (N·m, N/m) set on `opts`, each unless the case's `meshforge`
+/// block sets it. Nothing when the case has no
+/// `blender.vertex_mass`. All three were measured black-box on Blender
+/// 5.0.1 at its default stiffness (bench-blender/README.md, "Cloth
+/// bending" and "Cloth membrane"), with `h` the mesh's mean edge length,
+/// `m` Blender's vertex mass and `ρ` our mass per area:
+///
+/// - bending (Peirce cantilever, `cantilever.py`): bending length
+///   `c³ ≈ 0.022·s·h³/m` at bending stiffness `s` = 0.5 (within about 20%
+///   over h 5 mm to 2 cm, m 3e-5 to 3e-3 kg); the same `c` for us is
+///   `B = ρ·|g|·c³`.
+/// - stretch (`membrane.py tensile`, a strip hanging from its top row):
+///   Blender's strip strains 0.253 % (1 cm edges); ours at the default
+///   `stretch` 5000 strains 0.235 % (`membrane_debug`), so stretch stays at
+///   the default. (A softer `stretch` meant to match Blender's stiffness
+///   over weight, `k = ρ·T_B·h/m` with `T_B` ≈ 18,200 N, would not: our
+///   effective stiffness is linear in `stretch` only below about 100 N/m
+///   and is capped by the solver's iterations above it.)
+/// - shear (`membrane.py shear`, a panel cantilevered in its own plane):
+///   `S_B` ≈ 1,610 N (default shear 5), `G = ρ·S_B·h/m`; our effective shear
+///   modulus is `shear / 4.3`, so `shear = 4.3·G`.
+pub fn blender_material(p: &Value, mesh: &Mesh, opts: &mut ClothOptions) {
+    let Some(m) = p
+        .get("blender")
+        .and_then(|b| b.get("vertex_mass"))
+        .and_then(Value::as_f64)
+        .filter(|&m| m > 0.0)
+    else {
+        return;
+    };
     let (mut sum, mut n) = (0.0f64, 0usize);
     for e in mesh.edges() {
         let (a, b) = mesh.edge_vertices(e);
@@ -110,13 +146,25 @@ pub fn blender_bend(p: &Value, mesh: &Mesh, opts: &ClothOptions) -> Option<f32> 
         n += 1;
     }
     if n == 0 {
-        return None;
+        return;
     }
     let h = sum / n as f64;
-    let c3 = 0.022 * s * h.powi(3) / m;
+    let rho = opts.density as f64;
     let g = opts.gravity.iter().map(|&x| (x as f64).powi(2)).sum::<f64>().sqrt();
-    Some((opts.density as f64 * g * c3) as f32)
+    let ours = |k: &str| p.get("meshforge").and_then(|b| b.get(k)).is_some();
+    if !ours("bend") {
+        opts.bend = (rho * g * 0.022 * BLENDER_BENDING * h.powi(3) / m) as f32;
+    }
+    if !ours("shear") {
+        opts.shear = (rho * BLENDER_SHEAR_N * h / m * OUR_SHEAR_PER_G) as f32;
+    }
 }
+
+/// Blender's in-plane shear force per unit shear at its default shear (5),
+/// measured with `membrane.py shear`.
+const BLENDER_SHEAR_N: f64 = 1_610.0;
+/// Our `shear` per unit effective shear modulus (`membrane_debug`).
+const OUR_SHEAR_PER_G: f64 = 4.3;
 
 /// Root-mean-square speed (m/s) of the vertices not in `pinned` between two
 /// frames `1/fps` apart.
@@ -172,9 +220,7 @@ pub fn prepare(op: &str, p: &Value, _input: &Value) -> Option<Result<(String, Ru
         let runner: Runner = Box::new(move |mut m: Mesh| {
             let pins = pins(&p, m.positions())?;
             let mut opts = opts.clone();
-            if let Some(b) = blender_bend(&p, &m, &opts) {
-                opts.bend = b;
-            }
+            blender_material(&p, &m, &mut opts);
             let mut frame_ms = Vec::with_capacity(frames);
             let mut speeds = Vec::with_capacity(frames);
             let mut setup_ms = 0.0;
@@ -222,6 +268,8 @@ pub fn prepare(op: &str, p: &Value, _input: &Value) -> Option<Result<(String, Ru
                 "ms_to_rest": rest.map(|r| setup_ms + frame_ms[..r].iter().sum::<f64>()),
                 "substeps": opts.substeps,
                 "bend": opts.bend,
+                "stretch": opts.stretch,
+                "shear": opts.shear,
                 "constraints": { "stretch_shear": ns, "bend": nb, "attach": na, "colours": nc },
                 "self_report": {
                     "max_strain": rep.max_strain,
@@ -245,9 +293,7 @@ pub fn converged(case: &Value, input: &Mesh) -> Result<Option<Mesh>, String> {
     }
     let p = &case["op_params"];
     let mut opts = options(p)?;
-    if let Some(b) = blender_bend(p, input, &opts) {
-        opts.bend = b;
-    }
+    blender_material(p, input, &mut opts);
     opts.substeps = (opts.substeps * 4).min(meshforge::ops::cloth::MAX_SUBSTEPS);
     let pins = pins(p, input.positions())?;
     let meshes = colliders(p)?;

@@ -22,8 +22,10 @@
 //! Pinned vertices stay where they are. Each free vertex also gets a
 //! long-range attachment to its nearest pin (Kim, Chentanez, Müller, "Long
 //! Range Attachments", SCA 2012): it may not get further from the pin than
-//! its rest distance along the cloth, which keeps a hanging sheet from
-//! stretching under its own weight however many vertices it has.
+//! its rest distance along the cloth plus a slack (10 % by default), which
+//! keeps a hanging sheet from stretching away under its own weight however
+//! many vertices it has, while it still stretches where it must (the top
+//! edge of a sheet hung from two corners, sagging between them).
 //!
 //! Collisions are against static [`ClothCollider`]s: after the constraint
 //! pass, a point closer than `thickness` to a collider is pushed out along
@@ -90,6 +92,11 @@ pub struct ClothOptions {
     pub stretch_iterations: u32,
     /// Long-range attachments to the nearest pin (default on).
     pub attachments: bool,
+    /// How far past its rest distance from the pin an attachment lets a
+    /// vertex go (0.1 = 10 %, the default). Attachments stop runaway
+    /// stretch; at 0 they make the cloth inextensible away from its pins,
+    /// so a sheet hung from two corners cannot sag between them.
+    pub attachment_slack: f32,
     /// The cloth counts as at rest once the root-mean-square speed of its
     /// free vertices stays below this (m/s) for three frames in a row.
     /// Default 0.01.
@@ -111,6 +118,7 @@ impl Default for ClothOptions {
             substeps: 32,
             stretch_iterations: 8,
             attachments: true,
+            attachment_slack: 0.1,
             rest_speed: 0.01,
         }
     }
@@ -197,6 +205,7 @@ impl ClothOptions {
             );
         }
         nonneg("rest_speed", self.rest_speed, 1e3)?;
+        nonneg("attachment_slack", self.attachment_slack, 10.0)?;
         Ok(())
     }
 }
@@ -317,6 +326,10 @@ pub struct ClothReport {
     pub rms_speed: f32,
     /// Fastest free vertex at the last frame (m/s).
     pub max_speed: f32,
+    /// Largest distance a vertex moved in one substep over the whole run
+    /// (from the fastest speed seen at a frame's end). Beyond half the
+    /// collider `thickness` a vertex may pass through a thin collider.
+    pub max_substep_move: f32,
     /// Largest stretch of a mesh edge against its rest length (0.01 = 1 %).
     pub max_strain: f32,
     /// 95th percentile of the edges' stretch.
@@ -364,6 +377,8 @@ pub struct ClothSim {
     rest_frame: Option<u32>,
     rms_speed: f32,
     max_speed: f32,
+    /// Fastest speed seen at any frame's end (m/s).
+    peak_speed: f32,
     scratch: Scratch,
     /// Contact planes, refreshed every [`PLANE_REFRESH`] substeps: for
     /// free vertex `k` and collider `c`, entry `k * colliders + c` is the
@@ -504,14 +519,16 @@ impl ClothSim {
             edges.push((a, b, l));
             let area = edge_area.get(&key(a, b)).copied().unwrap_or(0.0);
             let alpha = compliance(l, area, opts.stretch);
-            if l > 0.0 && alpha.is_finite() && (w[a as usize] > 0.0 || w[b as usize] > 0.0) {
+            // Too soft to matter (alpha / h² overflows): no constraint,
+            // rather than a NaN impulse.
+            if l > 0.0 && (alpha * inv_h2).is_finite() && (w[a as usize] > 0.0 || w[b as usize] > 0.0) {
                 stretch.push(stretch_of(a, b, l, alpha));
             }
         }
         for &(a, b, area) in &shear {
             let l = length(sub(x[b as usize], x[a as usize]));
             let alpha = compliance(l, area, opts.shear);
-            if l > 0.0 && alpha.is_finite() && (w[a as usize] > 0.0 || w[b as usize] > 0.0) {
+            if l > 0.0 && (alpha * inv_h2).is_finite() && (w[a as usize] > 0.0 || w[b as usize] > 0.0) {
                 stretch.push(stretch_of(a, b, l, alpha));
             }
         }
@@ -563,6 +580,11 @@ impl ClothSim {
                     continue;
                 }
                 let k = 6.0 * opts.bend * el * el / (a1 + a2);
+                // Too soft to matter (compliance / h² overflows): skipped,
+                // like a zero bend, rather than a NaN correction.
+                if !(k > 0.0 && (inv_h2 / k).is_finite()) {
+                    continue;
+                }
                 let Some((theta, _)) = dihedral(&x, v) else {
                     continue;
                 };
@@ -689,7 +711,7 @@ impl ClothSim {
                         attach.push(Attach {
                             v: i as u32,
                             pin: p,
-                            dist: dist[i],
+                            dist: dist[i] * (1.0 + opts.attachment_slack),
                         });
                     }
                 }
@@ -720,6 +742,7 @@ impl ClothSim {
             rest_frame: None,
             rms_speed: 0.0,
             max_speed: 0.0,
+            peak_speed: 0.0,
             scratch: Scratch::default(),
             planes: Vec::new(),
             plane_from: Vec::new(),
@@ -793,6 +816,7 @@ impl ClothSim {
             (sum / self.free.len() as f64).sqrt() as f32
         };
         self.max_speed = max.sqrt();
+        self.peak_speed = self.peak_speed.max(self.max_speed);
         if self.rms_speed < self.opts.rest_speed {
             self.slow_frames += 1;
             if self.slow_frames >= 3 && self.rest_frame.is_none() {
@@ -1048,6 +1072,7 @@ impl ClothSim {
             rest_frame: self.rest_frame,
             rms_speed: self.rms_speed,
             max_speed: self.max_speed,
+            max_substep_move: self.peak_speed / (self.opts.fps * self.opts.substeps as f32),
             max_strain,
             p95_strain,
             penetrations,

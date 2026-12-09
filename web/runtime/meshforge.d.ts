@@ -1860,23 +1860,23 @@ declare module "meshforge" {
     until_rest?: boolean;
     /** Fabric preset for density and stiffness; the fields below override it. Default "cotton". */
     material?: "cotton" | "silk" | "denim" | "leather" | "jersey";
-    /** Mass per area (kg/m²); cotton 0.15. Range >= 0. */
+    /** Mass per area (kg/m²); cotton 0.15. Range >= 0.000001, <= 10000. */
     density?: number;
-    /** Stretch stiffness (N/m); cotton 5000. Range >= 0. */
+    /** Stretch stiffness (N/m); cotton 5000. Range >= 0, <= 1000000000000. */
     stretch?: number;
-    /** Shear stiffness of quad diagonals (N/m); cotton 500. Range >= 0. */
+    /** Shear stiffness of quad diagonals (N/m); cotton 500. Range >= 0, <= 1000000000000. */
     shear?: number;
-    /** Bending stiffness (N·m); cotton 1e-5, denim 1e-4. Range >= 0. */
+    /** Bending stiffness (N·m); cotton 1e-5, denim 1e-4. Range >= 0, <= 1000000. */
     bend?: number;
-    /** Velocity damping (1/s). Default 1. Range >= 0. */
+    /** Velocity damping (1/s). Default 1. Range >= 0, <= 10000. */
     damping?: number;
-    /** Distance kept from colliders. Default 0.005. Range >= 0. */
+    /** Distance kept from colliders. Default 0.005. Range >= 0, <= 1000. */
     thickness?: number;
-    /** Friction coefficient against colliders. Default 0.5. Range >= 0. */
+    /** Friction coefficient against colliders. Default 0.5. Range >= 0, <= 100. */
     friction?: number;
     /** Gravity (m/s²). Default [0,-9.81,0]. */
     gravity?: Vec3;
-    /** Frames per second. Default 24. */
+    /** Frames per second. Default 24. Range >= 0.001, <= 10000. */
     fps?: number;
     /** Solver substeps per frame (more: stiffer and slower). Default 32. Range >= 1, <= 256. */
     substeps?: number;

@@ -3773,6 +3773,8 @@ non-finite angle), `reset` (with rotations or merge).
 `cloth_simulate` (since 0.5.0) simulates `object` as cloth falling under gravity onto static
 `colliders`, with the `pin` vertices held in place, and keeps the settled
 shape: vertices move, topology and ids stay, undo restores the old shape.
+The cloth is the object's base mesh (its modifier stack is not applied to
+it and stays as it is); colliders are used evaluated.
 It runs `frames` frames (default 120: 5 s at 24 fps) or, with `until_rest`
 (the default), stops once the cloth is at rest (the root-mean-square speed
 of its free vertices below 0.01 m/s for three frames in a row). Calling it
@@ -3785,9 +3787,10 @@ stiffness is physical, so a finer mesh of the same cloth hangs the same
 way. Units are metres, kilograms and seconds, Y is up: `material` picks a
 fabric (`cotton` default, `silk`, `denim`, `leather`, `jersey`) and
 `density` (kg/m²), `stretch`, `shear` (N/m) and `bend` (N·m) override it.
-Each free vertex also stays within its rest distance (along the cloth) of
-its nearest pin (of both, when two are equally near), so a hanging sheet
-does not stretch under its own weight.
+Each free vertex also stays within 110 % of its rest distance (along the
+cloth) from its nearest pin (of both, when two are equally near), so a
+hanging sheet does not stretch away under its own weight, yet a sheet hung
+from two corners still sags between them.
 Colliders are other objects' evaluated meshes (modifiers applied); the
 cloth keeps `thickness` (default 0.005) from them, with Coulomb `friction`
 (default 0.5). A collider should be closed (a body, a ball, a table) or
@@ -3832,7 +3835,9 @@ A curtain pinned along its top edge (the grid stands in the xy plane):
 Warnings: `pin` matched nothing, nothing holds the cloth (no colliders
 and no pins: it only falls), still moving at the last frame (run it
 again, or raise `frames` or `damping`), vertices left inside a collider
-(raise `substeps` or `thickness`), edges stretched over 25 %.
+(raise `substeps` or `thickness`), a vertex that moved more than half
+the `thickness` in one substep (it may pass through a thin collider:
+raise `substeps` or `thickness`), edges stretched over 25 %.
 Errors: `invalid_argument` with a hint: field `object` (no faces),
 `colliders` (the cloth itself, no faces, or more than 16; a name listed
 twice counts once), `frames` (0 or over 100000),
@@ -3840,8 +3845,11 @@ twice counts once), `frames` (0 or over 100000),
 `damping`, `thickness`, `friction`, `fps`, `gravity` (out of range);
 `unknown_object` for a collider that does not exist; `budget_exceeded`
 (`limit_kind` `cloth`) when vertices x (1 + colliders) x frames x
-substeps (plus the colliders' triangles) is over 2^28
-(simulate fewer frames per call: the cloth keeps its shape between calls);
+substeps (plus the colliders' evaluated triangles) is over 2^28
+(simulate fewer frames per call: the cloth keeps its shape between calls),
+or (`limit_kind` `cloth_memory`, field `colliders`) when the estimated
+heap (512 bytes per cloth vertex, 28 more per vertex and collider, 128
+per collider triangle) is over 1 GiB;
 `op_failed` if the simulation blows up (nothing changed).
 
 ### hair_generate / hair_interpolate

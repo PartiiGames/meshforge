@@ -13,6 +13,18 @@ use crate::MAX_COORDINATE;
 /// triangles. At about 120 ns per vertex-substep this is about 30 s on one
 /// core (the benchmark's 20k-vertex table cloth, 72 frames, uses 46M).
 pub const MAX_CLOTH_WORK: u64 = 1 << 28;
+/// Most heap one `cloth_simulate` call may hold, estimated before it runs
+/// as [`CLOTH_BYTES_PER_VERTEX`] per cloth vertex, a contact plane
+/// ([`CLOTH_PLANE_BYTES`]) per vertex and collider, and
+/// [`CLOTH_BYTES_PER_COLLIDER_TRI`] per collider triangle.
+pub const MAX_CLOTH_BYTES: u64 = 1 << 30;
+/// Constraints, positions, velocities and scratch of one cloth vertex
+/// (about 400 bytes on a quad grid; `ClothSim::memory_bytes` measures it).
+pub const CLOTH_BYTES_PER_VERTEX: u64 = 512;
+/// One cached contact plane: an optional point and direction.
+pub const CLOTH_PLANE_BYTES: u64 = 28;
+/// One collider triangle with its normals and BVH share.
+pub const CLOTH_BYTES_PER_COLLIDER_TRI: u64 = 128;
 /// Most colliders one call may list.
 pub const MAX_CLOTH_COLLIDERS: usize = 16;
 /// Default frames (5 s at 24 fps).
@@ -114,16 +126,40 @@ impl Session {
         let frames = frames.unwrap_or(DEF_CLOTH_FRAMES) as u64;
         let substeps = substeps.unwrap_or(ClothOptions::default().substeps) as u64;
         let names = dedup_names(colliders.as_deref().unwrap_or_default());
+        // The colliders as simulated: evaluated (modifiers applied), every
+        // face fanned into triangles.
         let tris: u64 = names
             .iter()
             .filter_map(|n| self.object(n))
-            .map(|o| o.mesh.num_faces() as u64 * 2)
+            .map(|o| {
+                let m = o.evaluated();
+                m.faces()
+                    .map(|f| m.face_vertices(f).count().saturating_sub(2) as u64)
+                    .sum::<u64>()
+            })
             .sum();
         let work = verts
             .saturating_mul(1 + names.len() as u64)
             .saturating_mul(frames)
             .saturating_mul(substeps)
             .saturating_add(tris);
+        let bytes = verts
+            .saturating_mul(CLOTH_BYTES_PER_VERTEX + CLOTH_PLANE_BYTES * names.len() as u64)
+            .saturating_add(tris.saturating_mul(CLOTH_BYTES_PER_COLLIDER_TRI));
+        if bytes > MAX_CLOTH_BYTES {
+            return Err(CommandError::BudgetExceeded {
+                op: cmd.op_name().into(),
+                estimated_faces: bytes,
+                limit: MAX_CLOTH_BYTES,
+                limit_kind: Some("cloth_memory".into()),
+                field: Some("colliders".into()),
+                hint: format!(
+                    "{verts} cloth vertices with {} collider(s) of {tris} triangles need about {} MiB; decimate the cloth or the colliders, or list fewer colliders",
+                    names.len(),
+                    bytes >> 20
+                ),
+            });
+        }
         if work <= MAX_CLOTH_WORK {
             return Ok(());
         }
@@ -240,6 +276,12 @@ impl Session {
             warnings.push(format!(
                 "cloth_simulate: {} cloth vertices ended inside a collider (deepest {:.4}); raise substeps or thickness",
                 rep.penetrations, rep.max_penetration
+            ));
+        }
+        if !refs.is_empty() && rep.max_substep_move > 0.5 * opts.thickness {
+            warnings.push(format!(
+                "cloth_simulate: a vertex moved {:.4} in one substep, more than half the thickness ({:.4}): it may pass through a thin collider; raise substeps or thickness",
+                rep.max_substep_move, opts.thickness
             ));
         }
         if rep.max_strain > 0.25 {
