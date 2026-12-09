@@ -432,8 +432,11 @@ mod tests {
     fn hills(n: u32) -> BakeSurface {
         let mut m = crate::Mesh::grid(n, n, 2.0, 2.0);
         for v in m.positions_mut() {
-            v[2] = 0.3 * (3.0 * v[0]).sin() * (2.5 * v[1]).cos()
-                + 0.05 * (17.0 * v[0]).sin() * (13.0 * v[1]).cos();
+            // libm, not std: the same bits on every platform, so the pin
+            // below holds on native and wasm32.
+            let (x, y) = (v[0], v[1]);
+            v[2] = 0.3 * libm::sinf(3.0 * x) * libm::cosf(2.5 * y)
+                + 0.05 * libm::sinf(17.0 * x) * libm::cosf(13.0 * y);
         }
         BakeSurface::from_mesh(&m, crate::attr::UV0, None).unwrap()
     }

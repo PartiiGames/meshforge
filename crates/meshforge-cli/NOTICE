@@ -30,8 +30,9 @@ Runtime dependencies of crates/meshforge (all pure Rust, no C/C++):
   sin/cos/atan2 for ops/sweep and the weights code, so native and wasm32 give the same bits]
 - multiversion 0.8 (MIT OR Apache-2.0), https://github.com/calebzulawski/multiversion  [feature
   "bake", default; pinned below 0.9, which needs Rust 1.86]: run-time CPU dispatch for the AO
-  ray loop (baseline x86-64 or AVX2; one plain copy on other targets). Its unsafe code stays in
-  the crate; meshforge keeps #![forbid(unsafe_code)]
+  ray loop (baseline x86-64 or AVX2; one plain copy on other targets). The multiversion macro
+  generates unsafe code for the CPU dispatch, expanded into bake/ao.rs; meshforge's handwritten
+  source has none and keeps #![forbid(unsafe_code)]
   - multiversion-macros (MIT OR Apache-2.0), a compile-time proc macro using proc-macro2,
     quote, syn (see above); target-features (MIT OR Apache-2.0)
 - bevy_mikktspace 1.0 (Zlib AND (MIT OR Apache-2.0)), https://github.com/bevyengine/bevy_mikktspace
