@@ -561,8 +561,8 @@ fn hang_debug() {
                 let r = s.report(&[]);
                 let low = x[(n * w + n / 2) as usize];
                 println!(
-                    "{run} t {:.0}s rms {:.4} asym {:.4} max_strain {:.3} bottom-mid {:?}",
-                    (f + 1) as f32 / 24.0, r.rms_speed, asym, r.max_strain, low
+                    "{run} t {:.0}s rms {:.4} asym {:.4} max_strain {:.3} p95 {:.4} bottom-mid {:?}",
+                    (f + 1) as f32 / 24.0, r.rms_speed, asym, r.max_strain, r.p95_strain, low
                 );
             }
         }

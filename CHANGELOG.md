@@ -69,7 +69,10 @@ For game code written against rc.1, the short upgrade guide is
   (Hausdorff at most 10%) and the Cusick row on its drape coefficient
   (within 0.05 of Blender's). The rows run Blender's bending: its bending
   length, measured with a Peirce cantilever (c³ ≈ 0.022·s·h³/m for bending
-  stiffness s, edge length h, vertex mass m), sets ours (B = ρ·g·c³).
+  stiffness s, edge length h, vertex mass m), sets ours (B = ρ·g·c³). The
+  Cusick row also judges compression, node count (within 4) and fold depth
+  (at least half of Blender's). Pins equally near a vertex both attach; 8
+  stretch sweeps per substep by default.
 
 - `io::stl::export_stl_to(meshes, z_up, writer)` streams a binary STL to any
   `Write` (the CLI writes `.stl` this way); `stl_triangles` /

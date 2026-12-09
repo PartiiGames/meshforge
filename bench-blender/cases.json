@@ -401,7 +401,7 @@
       "op_params": { "frames": 240, "pins": { "radius_xy": 0.09 }, "colliders": [{ "generator": "cylinder", "params": { "segments": 128, "radius": 0.09, "height": 0.1, "center": [0.0, 0.0, -0.05] } }],
                      "fps": 24.0, "gravity": [0.0, 0.0, -9.81], "density": 0.15, "thickness": 0.005, "rest_speed": 0.01,
                      "blender": { "quality": 5, "collision_quality": 2, "vertex_mass": 0.3 } },
-      "quality": { "converged": true, "cusick": { "sample_radius": 0.15, "pedestal_radius": 0.09, "max_dc_diff": 0.05 } },
+      "quality": { "converged": true, "cusick": { "sample_radius": 0.15, "pedestal_radius": 0.09, "max_dc_diff": 0.05, "max_node_diff": 4, "min_fold_depth_ratio": 0.5 } },
       "expect": { "verts": 10001, "edges": 20000, "faces": 10000 }
     },
     {

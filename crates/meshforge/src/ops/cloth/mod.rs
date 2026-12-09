@@ -84,8 +84,9 @@ pub struct ClothOptions {
     /// Substeps per frame. Default 32.
     pub substeps: u32,
     /// Stretch and shear sweeps per substep, alternating direction (default
-    /// 4). With 2, the benchmark's 1 m hanging sheet stretched 3.9 % (p95)
-    /// against Blender's 2.7 %; with 4, 2.5 %.
+    /// 8). The benchmark's 1 m sheet hanging at rest from two corners
+    /// stretches 2.5 % (p95) with 4, 1.9 % with 6 and 1.5 % with 8, against
+    /// Blender's 1.9 %.
     pub stretch_iterations: u32,
     /// Long-range attachments to the nearest pin (default on).
     pub attachments: bool,
@@ -108,7 +109,7 @@ impl Default for ClothOptions {
             friction: 0.5,
             fps: 24.0,
             substeps: 32,
-            stretch_iterations: 4,
+            stretch_iterations: 8,
             attachments: true,
             rest_speed: 0.01,
         }

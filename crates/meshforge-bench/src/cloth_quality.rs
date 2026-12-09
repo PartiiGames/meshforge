@@ -32,7 +32,7 @@ fn mesh_of(f: &MeshFile) -> Result<Mesh, String> {
 
 /// Drape coefficient and node count of a Cusick test (ISO 9073-9): the
 /// cloth's shadow on the xy plane, rasterised at 0.5 mm.
-pub fn cusick(pos: &[Point3], f: &MeshFile, sample_r: f64, pedestal_r: f64) -> (f64, usize, f64) {
+pub fn cusick(pos: &[Point3], f: &MeshFile, sample_r: f64, pedestal_r: f64) -> (f64, usize, f64, f64) {
     let px = 0.0005f64;
     let half = (sample_r * 1.1 / px).ceil() as i64;
     let n = (2 * half + 1) as usize;
@@ -129,7 +129,17 @@ pub fn cusick(pos: &[Point3], f: &MeshFile, sample_r: f64, pedestal_r: f64) -> (
             nodes += 1;
         }
     }
-    (dc, nodes, shadow)
+    // Fold depth: the outline's deepest fold, each degree's smoothed
+    // radius against the lowest within 20° (a smooth rim: ~0).
+    let depth = (0..360)
+        .map(|i| {
+            let lo = (1..=20)
+                .flat_map(|k| [sm[(i + k) % 360], sm[(i + 360 - k) % 360]])
+                .fold(sm[i], f64::min);
+            sm[i] - lo
+        })
+        .fold(0.0, f64::max);
+    (dc, nodes, shadow, depth)
 }
 
 struct Side {
@@ -139,7 +149,12 @@ struct Side {
     penetrations: usize,
     self_x: usize,
     p95: f64,
+    /// p95 of compression (`max(0, 1 - l/l0)` over the edges).
+    comp95: f64,
     dc: Option<f64>,
+    /// Cusick nodes and fold depth (m).
+    nodes: Option<usize>,
+    fold: Option<f64>,
     /// Hausdorff distance to its own converged run (fraction of the
     /// bounding diagonal), when there is one.
     vs_ref: Option<f64>,
@@ -217,26 +232,41 @@ fn side(
     };
     let p95 = pct(0.95);
     let mean = strain.iter().sum::<f64>() / strain.len().max(1) as f64;
+    let mut comp: Vec<f64> = edges
+        .iter()
+        .filter_map(|&(a, b)| {
+            let l0 = len(&input.pos, a, b);
+            (l0 > 0.0).then(|| (1.0 - len(&f.pos, a, b) / l0).max(0.0))
+        })
+        .collect();
+    comp.sort_unstable_by(f64::total_cmp);
+    let comp95 = comp
+        .get(((comp.len().max(1) - 1) as f64 * 0.95).round() as usize)
+        .copied()
+        .unwrap_or(0.0);
     let mut json = json!({
         "stable": stable,
         "pins_moved": pins_moved,
         "penetrations": pen,
         "max_penetration": depth,
         "self_intersections": si.count,
-        "strain": { "max": strain.last().copied().unwrap_or(0.0), "p95": p95, "mean": mean },
+        "strain": { "max": strain.last().copied().unwrap_or(0.0), "p95": p95, "mean": mean, "compression_p95": comp95 },
     });
     let mut dc = None;
+    let (mut nodes_o, mut fold_o) = (None, None);
     if let Some(c) = case["quality"].get("cusick") {
         let (sr, pr) = (
             c["sample_radius"].as_f64().unwrap_or(0.15),
             c["pedestal_radius"].as_f64().unwrap_or(0.09),
         );
-        let (d, nodes, shadow) = cusick(&f.pos, f, sr, pr);
+        let (d, nodes, shadow, fold) = cusick(&f.pos, f, sr, pr);
         dc = Some(d);
-        json["cusick"] = json!({ "drape_coefficient": d, "nodes": nodes, "shadow_m2": shadow });
+        nodes_o = Some(nodes);
+        fold_o = Some(fold);
+        json["cusick"] = json!({ "drape_coefficient": d, "nodes": nodes, "shadow_m2": shadow, "fold_depth_m": fold });
         if let Some(r) = reference {
-            let (dr, nr, _) = cusick(&r.pos, r, sr, pr);
-            json["cusick"]["reference"] = json!({ "drape_coefficient": dr, "nodes": nr });
+            let (dr, nr, _, fr) = cusick(&r.pos, r, sr, pr);
+            json["cusick"]["reference"] = json!({ "drape_coefficient": dr, "nodes": nr, "fold_depth_m": fr });
         }
     }
     let mut vs_ref = None;
@@ -262,7 +292,10 @@ fn side(
         penetrations: pen,
         self_x: si.count,
         p95,
+        comp95,
         dc,
+        nodes: nodes_o,
+        fold: fold_o,
         vs_ref,
     })
 }
@@ -352,6 +385,29 @@ pub fn cloth_case(
             sm.self_x, sb.self_x
         ));
     }
+    if sm.comp95 > sb.comp95.max(0.01) {
+        worse.push(format!(
+            "p95 compression {:.2}% vs Blender's {:.2}% (a rim that compresses instead of folding)",
+            sm.comp95 * 100.0,
+            sb.comp95 * 100.0
+        ));
+    }
+    if let Some(c) = case["quality"].get("cusick") {
+        if let (Some(max), Some(a), Some(b)) = (c["max_node_diff"].as_u64(), sm.nodes, sb.nodes) {
+            if (a as i64 - b as i64).unsigned_abs() > max {
+                worse.push(format!("{a} nodes vs Blender's {b} (more than {max} apart)"));
+            }
+        }
+        if let (Some(min), Some(a), Some(b)) = (c["min_fold_depth_ratio"].as_f64(), sm.fold, sb.fold) {
+            if a < min * b {
+                worse.push(format!(
+                    "fold depth {:.1} mm vs Blender's {:.1} mm (under {min} of it)",
+                    a * 1000.0,
+                    b * 1000.0
+                ));
+            }
+        }
+    }
     if sm.p95 > sb.p95.max(0.01) {
         worse.push(format!(
             "p95 strain {:.2}% vs Blender's {:.2}%",
@@ -425,7 +481,13 @@ pub fn cloth_case(
     notes.extend(invalid);
     notes.extend(worse);
     let dc = match (sm.dc, sb.dc) {
-        (Some(a), Some(b)) => format!(" · DC {a:.3} / {b:.3}"),
+        (Some(a), Some(b)) => format!(
+            " · DC {a:.3} / {b:.3} · nodes {} / {} · fold {:.1} / {:.1} mm",
+            sm.nodes.unwrap_or(0),
+            sb.nodes.unwrap_or(0),
+            sm.fold.unwrap_or(0.0) * 1000.0,
+            sb.fold.unwrap_or(0.0) * 1000.0
+        ),
         _ => String::new(),
     };
     let speed = match (vm, vb) {
@@ -433,13 +495,15 @@ pub fn cloth_case(
         _ => String::new(),
     };
     let summary = format!(
-        "pen {} / {} · self-x {} / {} · p95 strain {:.2}% / {:.2}%{dc}{speed} · shape vs Blender H {:.2}% mean {:.2}% (ours / Blender)",
+        "pen {} / {} · self-x {} / {} · p95 strain {:.2}% / {:.2}% · compression {:.2}% / {:.2}%{dc}{speed} · shape vs Blender H {:.2}% mean {:.2}% (ours / Blender)",
         sm.penetrations,
         sb.penetrations,
         sm.self_x,
         sb.self_x,
         sm.p95 * 100.0,
         sb.p95 * 100.0,
+        sm.comp95 * 100.0,
+        sb.comp95 * 100.0,
         shape.hausdorff * 100.0,
         shape.mean * 100.0,
     );
