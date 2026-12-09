@@ -329,8 +329,13 @@ impl Linear<'_> {
     }
 
     /// Two levels of splits of `s..e` (more than four triangles): up to four
-    /// child ranges.
+    /// child ranges. At most 16 triangles are cut into runs of 4 in Morton
+    /// order instead, so leaves are full (bit splits left them ~70 % full:
+    /// more packets and boxes per ray).
     fn quarter(&self, s: usize, e: usize) -> Vec<(usize, usize)> {
+        if e - s <= 16 {
+            return (s..e).step_by(4).map(|a| (a, (a + 4).min(e))).collect();
+        }
         let m = self.split(s, e);
         let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(4);
         for (a, b) in [(s, m), (m, e)] {
