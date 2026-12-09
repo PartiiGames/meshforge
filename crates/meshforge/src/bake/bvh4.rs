@@ -565,7 +565,9 @@ impl Bvh4 {
     /// one sort, then ranges split at their highest differing Morton bit,
     /// two levels per 4-wide node (codes on the bounding cube, so a thin
     /// axis is not split as often as a wide one; ranges of at most 16
-    /// triangles cut into full leaves of 4). Several times faster to build than the
+    /// triangles cut into full leaves of 4; only the normal bake uses it:
+    /// AO, thickness, curvature and lightmaps build the SAH tree with
+    /// [`Bvh4::new`]). Several times faster to build than the
     /// SAH tree, with somewhat slower traversal for incoherent rays: for
     /// bakes whose cost is the build (normal maps from a dense source).
     /// The tree depends only on the input, not on the thread count.
@@ -1473,8 +1475,9 @@ mod linear_probe {
 
     /// Probe (ignored): the linear tree against the SAH tree on a
     /// 2M-triangle terrain with 1M short down rays (the normal bake's
-    /// shape) and on a long thin 2M-triangle tube (10 x 0.4 x 0.4) with 1M
-    /// short rays towards its axis. `cargo test --release --features rayon
+    /// shape), on a long thin 2M-triangle tube (10 x 0.4 x 0.4) with 1M
+    /// short rays towards its axis, and on a 20 x 20 plane under a 0.2 x 0.2
+    /// patch of 2M triangles with 1M short down rays onto the patch. `cargo test --release --features rayon
     /// -p meshforge --lib linear_probe -- --ignored --nocapture`.
     #[test]
     #[ignore]
@@ -1551,5 +1554,24 @@ mod linear_probe {
         let a = time("tube linear", || Bvh4::new_linear(&pos, &tris), &rays, 0.15);
         let b = time("tube sah", || Bvh4::new(&pos, &tris), &rays, 0.15);
         compare("tube sah vs linear", &b, &a);
+        // A large plane (20 x 20, two triangles) under a small dense
+        // terrain patch (0.2 x 0.2, 2M triangles): the bounding cube is set
+        // by the plane, so the patch gets few Morton cells per axis.
+        let (mut pos, mut tris) = grid(n, n, &|i, j| {
+            let (x, y) = (i as f32 / n as f32 * 0.2 - 0.1, j as f32 / n as f32 * 0.2 - 0.1);
+            [x, y, 0.05 + 0.1 * z(10.0 * x, 10.0 * y)]
+        });
+        let b0 = pos.len() as u32;
+        pos.extend([[-10.0, -10.0, 0.0], [10.0, -10.0, 0.0], [10.0, 10.0, 0.0], [-10.0, 10.0, 0.0]]);
+        tris.extend([[b0, b0 + 1, b0 + 2], [b0, b0 + 2, b0 + 3]]);
+        let rays: Vec<(Point3, Vec3)> = (0..m * m)
+            .map(|k| {
+                let (x, y) = ((k % m) as f32 / m as f32 * 0.19 - 0.095, (k / m) as f32 / m as f32 * 0.19 - 0.095);
+                ([x, y, 0.05 + 0.1 * 0.3 * (60.0 * x).sin() * (50.0 * y).cos() + 0.01], [0.0, 0.0, -1.0])
+            })
+            .collect();
+        let a = time("plane+patch linear", || Bvh4::new_linear(&pos, &tris), &rays, 0.1);
+        let b = time("plane+patch sah", || Bvh4::new(&pos, &tris), &rays, 0.1);
+        compare("plane+patch sah vs linear", &b, &a);
     }
 }
