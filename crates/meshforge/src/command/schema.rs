@@ -214,12 +214,17 @@ pub const TYPES: &[(&str, &str)] = &[
     ("number[2]", "[x, z] array of 2 numbers"),
     ("number[3]", "[x, y, z] array of 3 numbers"),
     ("int[]", "array of non-negative integer ids"),
+    ("number[]", "array of numbers"),
     ("int[2]", "array of 2 non-negative integer ids"),
     ("string[]", "array of strings"),
     ("string | string[]", "a string, or an array of strings"),
     ("int[2][]", "array of edges, each [a, b] vertex ids"),
     ("number[2][]", "array of [x, y] points"),
     ("number[3][]", "array of [x, y, z] points"),
+    (
+        "surface_point[]",
+        "array of points on mesh faces {face: int, weights: [number, ...] one per face corner, summing to 1}",
+    ),
     ("number | number[2]", "a number, or a [start, end] array of 2 numbers"),
     (
         "section[]",
@@ -228,6 +233,10 @@ pub const TYPES: &[(&str, &str)] = &[
     (
         "joint[]",
         "array of skeleton joints {name: string, parent?: string, head: [x,y,z], tail?: [x,y,z]}, parents first",
+    ),
+    (
+        "light[]",
+        "array of lights: {\"type\":\"sun\", direction: [x,y,z], strength?: W/m², color?: [r,g,b]} or {\"type\":\"point\", position: [x,y,z], power?: W, color?: [r,g,b]}",
     ),
     (
         "joint rotations",
@@ -243,6 +252,10 @@ pub const TYPES: &[(&str, &str)] = &[
         "some keys of a modifier object (its type's fields and \"enabled\"), e.g. {\"count\":5}",
     ),
     (
+        "recipe",
+        "a procedural texture recipe object {fields, base_color, roughness, metallic, height, normal, ao, wear, size, seed, tileable}; see generate_texture",
+    ),
+    (
         "number | number[3]",
         "a number (uniform) or an [x, y, z] array",
     ),
@@ -253,6 +266,10 @@ pub const TYPES: &[(&str, &str)] = &[
     (
         "number[3|4]",
         "array of 3 or 4 numbers ([r,g,b] or [r,g,b,a])",
+    ),
+    (
+        "number[3|4][]",
+        "array of colours, each [r,g,b] or [r,g,b,a]",
     ),
     (
         "object",
@@ -298,6 +315,23 @@ pub const LOFT_SECTION_FIELDS: &[Field] = &[
     ),
 ];
 
+/// Fields of one `bake_lightmap` light (`"light[]"`): `type` sun takes
+/// direction / strength / color, point takes position / power / color.
+pub const LIGHT_FIELDS: &[Field] = &[
+    Field::req("type", "string", "sun or point.").enums(&["sun", "point"]),
+    Field::opt("direction", "number[3]", "sun: the direction the light travels."),
+    Field::opt("strength", "number", "sun: irradiance in W/m² facing it (default 1)."),
+    Field::opt("position", "number[3]", "point: position."),
+    Field::opt("power", "number", "point: power in watts (default 100)."),
+    Field::opt("color", "number[3]", "Linear RGB colour (default white)."),
+];
+
+/// The keys of one surface point (the `surface_point[]` type).
+pub const SURFACE_POINT_FIELDS: &[Field] = &[
+    Field::req("face", "int", "Face id."),
+    Field::req("weights", "number[]", "One weight per face corner, in the face's corner order, summing to 1 (3 for a triangle, 4 for a quad)."),
+];
+
 /// The keys of one skeleton joint (the `joint[]` type), in the order the
 /// GBNF grammar writes them.
 pub const JOINT_FIELDS: &[Field] = &[
@@ -333,6 +367,49 @@ const FACES_SEL: Field = Field::opt(
 const STEPS: Field = Field::opt("steps", "int", "How many steps.")
     .def("1")
     .at_least(1.0);
+
+const HAIR_BAKE_FIELDS: &[Field] = &[
+    Field::opt("size", "int[2]", "Atlas size in pixels [width, height], each 16..=4096, at most 8 Mi pixels.").def("[1024, 512]"),
+    Field::opt("color_variation", "number", "Per-strand brightness variation (0.15: +-15 %).").def("0.15").range(0.0, 1.0),
+    Field::opt("seed", "int", "Seed of the per-strand variation and ids.").def("0"),
+    Field::opt("alpha_cutoff", "number", "Alpha below this is cut out (the material's alpha_cutoff; union alpha only).").def("0.3").range(0.0, 1.0),
+    Field::opt("alpha", "string", "union: the cell's cards' strands together, material mask at alpha_cutoff (keeps the silhouette, overstates opacity); coverage: one card's mean coverage, material blend.").def("\"union\"").enums(&["union", "coverage"]),
+];
+
+const HAIR_FUR_TEXTURE_FIELDS: &[Field] = &[
+    Field::opt("size", "int", "Shell texture side in pixels (the fin texture is size x size/2).").def("256").range(16.0, 2048.0),
+    Field::opt("density", "number", "Fraction of shell texels holding a hair.").def("0.5").range(0.0, 1.0),
+    Field::opt("length_random", "number", "Random shortening of hairs (0: all full length).").def("0.3").range(0.0, 1.0),
+    Field::opt("color", "number[3]", "Linear RGB, each 0..=1.").def("[0.35, 0.25, 0.15]").range(0.0, 1.0),
+    Field::opt("seed", "int", "Seed of the hair placement and variation.").def("0"),
+];
+
+const TEXTURE_SLOT_FIELDS: &[Field] = &[
+    Field::opt("image", "string", "Image name from load_image or an import (required)."),
+    Field::opt("uv", "int", "UV set: 0 = uv0.").def("0").range(0.0, 7.0),
+    Field::opt("offset", "number[2]", "UV offset, applied last (KHR_texture_transform)."),
+    Field::opt("scale", "number[2]", "UV scale, applied first: [4,4] tiles the image 4 times."),
+    Field::opt("rotation_deg", "number", "UV rotation, degrees counter-clockwise, applied after scale.").range(-360.0, 360.0),
+    Field::opt("rotation", "number", "UV rotation in radians (glTF's unit) instead of rotation_deg; imported textures report this, exactly as in the file.").range(-7.0, 7.0),
+    Field::opt("transform_uv", "int", "UV set the transform reads instead of uv (rarely needed).").range(0.0, 7.0),
+    Field::opt("wrap_u", "string", "Wrap along U.").def("\"repeat\"").enums(&["repeat", "clamp", "mirror"]),
+    Field::opt("wrap_v", "string", "Wrap along V.").def("\"repeat\"").enums(&["repeat", "clamp", "mirror"]),
+    Field::opt("filter", "string", "Magnification filter (default: the viewer's choice); nearest for pixel art.").enums(&["nearest", "linear"]),
+    Field::opt("min_filter", "string", "Minification filter (default: the viewer's choice).").enums(&["nearest", "linear", "nearest_mipmap_nearest", "linear_mipmap_nearest", "nearest_mipmap_linear", "linear_mipmap_linear"]),
+    Field::opt("strength", "number", "normal_texture: bump scale (-100..=100); occlusion_texture: strength (0..=1). Not allowed on other maps.").def("1"),
+];
+
+const TEXTURE_MASK_FIELDS: &[Field] = &[
+    Field::opt("image", "string", "PNG image name from load_image, painted in the surface's UV layout (required)."),
+    Field::opt("channel", "string", "Value read: a colour channel or the luma.").def("\"luma\"").enums(&["r", "g", "b", "a", "luma"]),
+    Field::opt("uv", "int", "UV set of the surface: 0 = uv0.").def("0").range(0.0, 7.0),
+    Field::opt("invert", "bool", "Use 1 - value.").def("false"),
+];
+
+const FLOW_TEXTURE_FIELDS: &[Field] = &[
+    Field::opt("image", "string", "PNG flow map name from load_image, painted in the surface's UV layout (required)."),
+    Field::opt("uv", "int", "UV set of the surface: 0 = uv0.").def("0").range(0.0, 7.0),
+];
 
 /// Every op, in [`ALL_OPS`] order.
 pub const OPS: &[OpSpec] = &[
@@ -602,11 +679,115 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("max_deviation_deg", "number", "auto: allowed RMS normal deviation from a chart's developable proxy; smaller gives more, flatter charts.").def("12").above_up_to(0.0, 90.0),
             Field::opt("angle_limit_deg", "number", "project: largest angle between face normals in one chart (each face within about half of it of its projection direction); smaller gives more charts and less stretch.").def("66").above_up_to(0.0, 180.0),
             Field::opt("area_weight", "number", "project: 0 = every face counts the same when choosing projection directions, 1 = weighted by face area.").def("0").range(0.0, 1.0),
+            Field::opt("use_marked_seams", "bool", "Cut at the object's marked seams (mark_seam).").def("true"),
+            Field::opt("use_pins", "bool", "Keep pinned UVs (uv_pin) in place; pinned charts are not packed.").def("true"),
             Field::opt("quality", "string", "auto/seams: standard (fast; no worse than Blender's Smart UV Project on stretch and packing on the benchmark inputs, one known packing exception) or high (least stretch and fewest seams: no cuts at sharp edges, ARAP on every chart; slower).")
                 .def("\"standard\"")
                 .enums(&["standard", "high"]),
         ],
         example: r#"{"op":"uv_unwrap","object":"box","method":"auto","margin":0.01}"#,
+    },
+    OpSpec {
+        op: "mark_seam",
+        summary: "Marks (or clears) UV seams on edges; uv_unwrap cuts at marked seams in every method (method seams: only there). Seams stay with the object (session, undo, glTF export/import) and follow their edges through edits that keep edge ids; an op that rebuilds edges warns if it dropped any. With no edges/select/from_uv: the border of the selected faces, or the edges between selected vertices. The result's seams reports changed and total.",
+        fields: &[
+            OBJECT,
+            Field::opt("edges", "int[2][]", "Edges, each as two vertex ids."),
+            Field::opt("select", "edge_selector", "Edges by rule, e.g. {\"edges\":\"border\",\"of\":{\"tag\":\"top\"}} or {\"sharper_than_deg\":60}; see \"edge_selector\"."),
+            Field::opt("from_uv", "string", "Mark the edges where this UV layer's islands meet (seams from islands), e.g. \"uv0\" of an imported model."),
+            Field::opt("clear", "bool", "Clear the seams instead of marking them.").def("false"),
+        ],
+        example: r#"{"op":"mark_seam","object":"box","select":{"edges":"border","of":{"tag":"top"}}}"#,
+    },
+    OpSpec {
+        op: "uv_pin",
+        summary: "Pins (or unpins) UV corners of a layer: uv_unwrap keeps pinned UVs exactly where they are (a chart with two or more pins is flattened around them, one with a single pin is moved onto it; pinned charts are not packed) and uv_relax does not move them. With no vertices/all: the corners of the selected faces, or of the selected vertices. The result's pins reports changed and total.",
+        fields: &[
+            OBJECT,
+            Field::opt("layer", "string", "UV layer (it must exist to pin).").def("\"uv0\""),
+            Field::opt("vertices", "int[]", "Pin every corner at these vertices."),
+            Field::opt("all", "bool", "Every corner of the object (with clear: unpin everything).").def("false"),
+            Field::opt("clear", "bool", "Unpin instead of pin.").def("false"),
+        ],
+        example: r#"{"op":"uv_pin","object":"box","vertices":[0,1,2,3]}"#,
+    },
+    OpSpec {
+        op: "uv_texel",
+        summary: "Texel density of UV islands (UV size per surface size, in texels per metre at a texture resolution): measure (default) reports mean, min, max and spread (cv); equalize gives every island the mean density (Blender's Average Islands Scale); set gives every island a target density. With objects, one density across all of them. Islands scale about their centres without repacking; islands holding a pinned UV are left as they are (warned). The result's texel has the numbers after.",
+        fields: &[
+            Field::opt("object", "string", "Object name (or objects)."),
+            Field::opt("objects", "string[]", "Several objects: one density across all of them."),
+            Field::opt("layer", "string", "UV layer (must exist).").def("\"uv0\""),
+            Field::opt("mode", "string", "measure, equalize or set.").def("\"measure\"").enums(&["measure", "equalize", "set"]),
+            Field::opt("density", "number", "set: texels per metre at resolution (e.g. 512 at 1024: half a texture per metre)."),
+            Field::opt("resolution", "int", "Texture size in texels the densities are given for.").def("1024").range(16.0, 16384.0),
+        ],
+        example: r#"{"op":"uv_texel","objects":["box","plank"],"mode":"equalize"}"#,
+    },
+    OpSpec {
+        op: "uv_udim",
+        summary: "Packs the UV islands over UDIM tiles, each island inside one tile (tile 1001 + k covers u in [k % 10, k % 10 + 1], v in [k / 10, k / 10 + 1], v up): balance spreads them over tiles by area, keep packs each island inside the tile it is in now (Blender's Pack Islands, closest UDIM). Islands keep their relative sizes, one scale for every tile (uv_texel equalize first evens density out); rotation and a margin per tile; pinned UVs move too (warned). The result's udim lists each tile: {tile, islands, efficiency}.",
+        fields: &[
+            OBJECT,
+            Field::opt("layer", "string", "UV layer (must exist).").def("\"uv0\""),
+            Field::opt("tiles", "int", "balance: tiles to fill (1001, 1002, ... ten per row).").def("4").range(1.0, 100.0),
+            Field::opt("assign", "string", "balance or keep.").def("\"balance\"").enums(&["balance", "keep"]),
+            Field::opt("margin", "number", "Gap between islands and to the tile border, in tile units.").def("0.005").range(0.0, 0.2),
+        ],
+        example: r#"{"op":"uv_udim","object":"box","tiles":2}"#,
+    },
+    OpSpec {
+        op: "uv_lightmap",
+        summary: "Writes lightmap UVs into a second UV layer (default uv1): charts that never overlap, packed into the unit square with a padding in texels at a lightmap resolution (Blender's Lightmap Pack). uv0 and other layers stay. The result's uv reports charts, stretch, pack efficiency and padding_px (the padding kept; a warning if less than asked).",
+        fields: &[
+            OBJECT,
+            Field::opt("layer", "string", "Layer to write (not uv0, the texture UVs).").def("\"uv1\""),
+            Field::opt("resolution", "int", "Lightmap resolution in texels (square).").def("1024").range(16.0, 16384.0),
+            Field::opt("padding", "number", "Gap between charts and to the border, in texels at resolution.").def("2").range(0.0, 64.0),
+            Field::opt("islands", "string", "auto: low-stretch charts (fewest seams); faces: one chart per face (Blender's Lightmap Pack); seams: the marked seams.")
+                .def("\"auto\"")
+                .enums(&["auto", "faces", "seams"]),
+            Field::opt("quality", "string", "standard or high (as uv_unwrap).")
+                .def("\"standard\"")
+                .enums(&["standard", "high"]),
+        ],
+        example: r#"{"op":"uv_lightmap","object":"box","resolution":512,"padding":4}"#,
+    },
+    OpSpec {
+        op: "uv_stitch",
+        summary: "Stitches UV islands together along seam edges: both sides of each edge get the same UVs, after the smaller island of each pair is moved rigidly (rotation + translation) onto the other (Blender's Stitch). Pinned UVs never move. With no edges/select: the border of the selected faces, or the edges between selected vertices. The result's uv has the metrics after, stitched_edges and moved_islands.",
+        fields: &[
+            OBJECT,
+            Field::opt("layer", "string", "UV layer (must exist).").def("\"uv0\""),
+            Field::opt("edges", "int[2][]", "Edges, each as two vertex ids."),
+            Field::opt("select", "edge_selector", "Edges by rule, e.g. {\"edges\":\"between\",\"a\":{\"tag\":\"top\"},\"b\":{\"tag\":\"side\"}}; see \"edge_selector\"."),
+            Field::opt("snap_islands", "bool", "Move islands rigidly onto each other before merging the points (false: only merge the points, the islands stretch near the seam).").def("true"),
+            Field::opt("clear_seams", "bool", "Clear the marked seams of the stitched edges.").def("true"),
+        ],
+        example: r#"{"op":"uv_stitch","object":"box","select":{"edges":"border","of":{"tag":"top"}}}"#,
+    },
+    OpSpec {
+        op: "uv_align",
+        summary: "Aligns UVs: rotate (default) turns each island so its edges follow the u and v axes, keeping its centre (Blender's Align Rotation); straighten puts the selected UV points on one line, the same u or v (Blender's Align). Pinned UVs never move: rotate skips islands holding a pin, straighten runs the line through the pinned points. The result's uv has the metrics after, moved_islands and moved_corners.",
+        fields: &[
+            OBJECT,
+            Field::opt("layer", "string", "UV layer (must exist).").def("\"uv0\""),
+            Field::opt("mode", "string", "rotate or straighten.").def("\"rotate\"").enums(&["rotate", "straighten"]),
+            Field::opt("axis", "string", "straighten: u (same u), v (same v) or auto (the axis the points spread least along).").def("\"auto\"").enums(&["auto", "u", "v"]),
+            Field::opt("selected_only", "bool", "Only the selected faces' islands (rotate) or UV points (straighten). Default false for rotate, true for straighten."),
+        ],
+        example: r#"{"op":"uv_align","object":"box","mode":"rotate"}"#,
+    },
+    OpSpec {
+        op: "uv_relax",
+        summary: "Relaxes existing UVs towards the 3D shape (as-rigid-as-possible), island by island: less stretch, never new flipped triangles; pins stay, islands keep their size and place (Blender's Minimize Stretch). The result's uv has the metrics after and l2_stretch_before.",
+        fields: &[
+            OBJECT,
+            Field::opt("layer", "string", "UV layer to relax (must exist).").def("\"uv0\""),
+            Field::opt("iterations", "int", "Most iterations per island; an island stops early once nothing moves.").def("20").range(1.0, 1000.0),
+            Field::opt("selected_only", "bool", "Only the selected faces' UVs move (with a vertex selection: faces whose vertices are all selected).").def("false"),
+        ],
+        example: r#"{"op":"uv_relax","object":"box","iterations":30}"#,
     },
     OpSpec {
         op: "select",
@@ -625,9 +806,9 @@ pub const OPS: &[OpSpec] = &[
         summary: "Reads information without changing anything. Without object (or with objects), a scene table: one row per object with what include asks for (default bbox and closed).",
         fields: &[
             Field::opt("object", "string", "Object name: that object's detail. Default: none (a scene table)."),
-            Field::opt("objects", "string | string[]", "Scene table: \"*\" (every object, the default without object) or object names. One row per object {name, bbox [min,max], tris and shells (counts), volume, area, closed, valid (validate)}: include takes bbox, counts, volume, area, closed, validate (default [\"bbox\",\"closed\"])."),
-            Field::opt("include", "string[]", "What to report. Default [\"counts\",\"bbox\",\"selection\"] for one object, [\"bbox\",\"closed\"] for a scene table; [\"objects\"] (no object) lists objects and skeletons. tags maps each face tag present to its face count; faces lists each face's tags. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes. closed alone adds only closed; valid is validate.")
-                .enums(&["counts", "bbox", "selection", "faces", "vertices", "validate", "valid", "objects", "modifiers", "tags", "volume", "area", "closed"]),
+            Field::opt("objects", "string | string[]", "Scene table: \"*\" (every object, the default without object) or object names. One row per object {name, bbox [min,max], tris and shells (counts), volume, area, closed, valid (validate), tags {tag: faces}}: include takes bbox, counts, volume, area, closed, validate, tags (default [\"bbox\",\"closed\"]). [\"counts\",\"tags\"] checks every asset's parts in one call."),
+            Field::opt("include", "string[]", "What to report. Default [\"counts\",\"bbox\",\"selection\"] for one object, [\"bbox\",\"closed\"] for a scene table; [\"objects\"] (no object) lists objects and skeletons. tags maps each face tag present to its face count; faces lists each face's tags. seams: {count, edges (vertex id pairs), pinned (pinned corners per UV layer)}. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes. closed alone adds only closed; valid is validate.")
+                .enums(&["counts", "bbox", "selection", "faces", "vertices", "validate", "valid", "objects", "modifiers", "tags", "volume", "area", "closed", "seams"]),
             Field::opt("faces", "int[]", "Faces for the faces detail. Default: the face selection, else all."),
             Field::opt("vertices", "int[]", "Vertices for the vertices detail. Default: the selection's vertices, else all."),
             Field::opt("limit", "int", "Most faces / vertices listed.").def("256"),
@@ -722,7 +903,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "set_material",
-        summary: "Creates or updates a named PBR material and assigns it to every face of the object, its face selection, or given faces.",
+        summary: "Creates or updates a named PBR material (factors, texture maps from load_image, emissive, alpha mode) and assigns it to every face of the object, its face selection, or given faces. Values not given keep their current value. Returns material and assigned_faces.",
         fields: &[
             OBJECT,
             Field::opt("name", "string", "Material name; an existing one is reused and updated by the values given. Default: the object name."),
@@ -733,6 +914,22 @@ pub const OPS: &[OpSpec] = &[
                 .def("\"object\"")
                 .enums(&["selection", "object"]),
             Field::opt("faces", "int[]", "Assign to these faces only."),
+            Field::opt("base_color_texture", "object", "Base colour map {image, uv?, offset?, scale?, rotation_deg?, wrap_u?, wrap_v?, filter?, min_filter?} (sRGB; multiplied by color).").children(TEXTURE_SLOT_FIELDS),
+            Field::opt("metallic_roughness_texture", "object", "Metallic-roughness map (roughness in G, metallic in B; multiplied by the factors). Same keys as base_color_texture.").children(TEXTURE_SLOT_FIELDS),
+            Field::opt("normal_texture", "object", "Tangent-space normal map (glTF/MikkTSpace convention); strength is the bump scale. Same keys as base_color_texture.").children(TEXTURE_SLOT_FIELDS),
+            Field::opt("occlusion_texture", "object", "Ambient occlusion map (R channel); strength 0..=1. Same keys as base_color_texture.").children(TEXTURE_SLOT_FIELDS),
+            Field::opt("emissive_texture", "object", "Emissive map (sRGB; multiplied by emissive). Same keys as base_color_texture.").children(TEXTURE_SLOT_FIELDS),
+            Field::opt("anisotropy_texture", "object", "Anisotropy direction map (KHR_materials_anisotropy: R, G the direction in the tangent frame from -1..1 as 0..1, B strength; hair flow). Same keys as base_color_texture.").children(TEXTURE_SLOT_FIELDS),
+            Field::opt("anisotropy_strength", "number", "Anisotropy strength (KHR_materials_anisotropy). Default 1 with an anisotropy_texture, else 0.").range(0.0, 1.0),
+            Field::opt("anisotropy_rotation", "number", "Rotation of the anisotropy direction from the tangent, radians.").def("0").range(-1e3, 1e3),
+            Field::opt("clear_textures", "string[]", "Texture maps to remove from the material.")
+                .enums(&["base_color", "metallic_roughness", "normal", "occlusion", "emissive", "anisotropy"]),
+            Field::opt("emissive", "number[3]", "Linear emissive colour [r,g,b], each 0..=1 (new materials: black).").range(0.0, 1.0),
+            Field::opt("emissive_strength", "number", "Multiplies emissive (KHR_materials_emissive_strength).").def("1").range(0.0, 1e6),
+            Field::opt("alpha_mode", "string", "opaque, mask (cut out where alpha < alpha_cutoff: leaves, fences) or blend. Default: blend when the colour's alpha is below 1, else opaque.")
+                .enums(&["opaque", "mask", "blend"]),
+            Field::opt("alpha_cutoff", "number", "Alpha below this is cut out with alpha_mode mask.").def("0.5").range(0.0, 1.0),
+            Field::opt("double_sided", "bool", "Render both sides of each face (leaves, cloth, cards).").def("false"),
         ],
         example: r#"{"op":"set_material","object":"crate","name":"wood","color":[0.55,0.38,0.2],"metallic":0,"roughness":0.8}"#,
     },
@@ -940,6 +1137,44 @@ pub const OPS: &[OpSpec] = &[
         example: r#"{"op":"loft","name":"blade","sections":[{"points":[[-0.04,0],[0,-0.008],[0.04,0],[0,0.008]],"y":0},{"y":0.7,"scale":0.8},{"y":0.85,"scale":0.05}]}"#,
     },
     OpSpec {
+        op: "asset",
+        summary: "A whole prop in one call: closed parts on y = 0 filling size, metre UVs; tree, rock vary with seed. Facing: fence along x, bridge spans x, staircase rises to -z, sword/axe head up, shield faces +z. Part tags (new_tags; {\"tag\":\"legs\"}): chair seat/legs/backrest/arms, table tabletop/legs/apron, stool seat/legs/rungs, barrel body/lid/hoops, crate body/frame/braces, house walls/roof/door/windows/chimney, fence posts/rails/pickets, lamp_post base/pole/lamp/lamp_cap, staircase treads/stringers/posts/handrails, bridge planks/beams/posts/handrails, potion_bottle bottle/liquid/cork, sword blade/guard/grip/pommel, axe handle/head, shield board/boss/rim, tree trunk/branches/leaves, rock rocks.",
+        fields: &[
+            Field::req("kind", "string", "What to build.").enums(&["chair", "table", "stool", "barrel", "crate", "house", "fence", "lamp_post", "staircase", "bridge", "potion_bottle", "sword", "axe", "shield", "tree", "rock"]),
+            Field::opt("name", "string", "Object name. Default: the kind, made unique."),
+            Field::opt("size", "number[3]", "Overall [x, y, z] in metres, each 0.01..10000; largest / smallest at most 1000. Defaults: chair [0.45,0.9,0.5], table [1.6,0.75,0.9], stool [0.36,0.45,0.36], barrel [0.6,0.9,0.6], crate [0.6,0.6,0.6], house [6,h,5], fence [3,1,0.08], lamp_post [0.5,3,0.5], staircase [1,3,3.6], bridge [4,1.6,1.4], potion_bottle [0.1,0.18,0.1], sword [0.24,1,0.05], axe [0.3,0.75,0.05], shield [0.6,0.6,0.08], tree [2,4,2], rock [1,0.6,0.8]."),
+            Field::opt("center", "number[3]", "Where the base centre goes.").def("[0,0,0]"),
+            Field::opt("rotate_deg", "number", "Turn about +Y, degrees.").def("0"),
+            Field::opt("segments", "int", "barrel, table, stool, lamp_post, potion_bottle, sword, shield: steps around round parts (other kinds have none and reject it).").def("32").range(6.0, 128.0),
+            Field::opt("seat_height", "number", "chair: seat top above the ground, 0.15..0.85 of the height. Default: half the height."),
+            Field::opt("back", "bool", "chair: backrest; false makes a stool whose height is the seat.").def("true"),
+            Field::opt("arms", "bool", "chair: armrests (needs back).").def("false"),
+            Field::opt("shape", "string", "table, stool, shield, tree: outline (round is oval when the sizes differ; heater: a pointed shield; cone: a pine). Defaults: table rect, stool round, shield round, tree round.").enums(&["rect", "round", "heater", "cone"]),
+            Field::opt("apron", "bool", "table: rails under a rect top.").def("true"),
+            Field::opt("hoops", "int", "barrel: metal hoops.").def("4").range(0.0, 8.0),
+            Field::opt("bulge", "number", "barrel: middle radius / end radius - 1.").def("0.15").range(0.0, 0.5),
+            Field::opt("braces", "bool", "crate: diagonal braces on the sides.").def("true"),
+            Field::opt("floors", "int", "house: storeys (windows per floor).").def("1").range(1.0, 4.0),
+            Field::opt("roof", "string", "house: roof style.").def("\"gable\"").enums(&["gable", "hip", "flat"]),
+            Field::opt("door", "bool", "house: front (+Z) door.").def("true"),
+            Field::opt("windows", "int", "house: windows per floor on the front and on the back.").def("2").range(0.0, 8.0),
+            Field::opt("chimney", "bool", "house: chimney.").def("true"),
+            Field::opt("panels", "int", "fence: panels between posts.").def("3").range(1.0, 32.0),
+            Field::opt("pickets", "int", "fence: upright boards per panel (0: rails only).").def("4").range(0.0, 16.0),
+            Field::opt("fill", "number", "potion_bottle: liquid level as a share of the body: 0 (empty) or 0.05..1.").def("0.7").range(0.0, 1.0),
+            Field::opt("double", "bool", "axe: a blade on both sides.").def("false"),
+            Field::opt("legs", "int", "stool: legs.").def("3").range(3.0, 6.0),
+            Field::opt("rungs", "bool", "stool: rungs between the legs.").def("true"),
+            Field::opt("steps", "int", "staircase: steps. Default: about 18 cm each.").range(2.0, 64.0),
+            Field::opt("rails", "bool", "staircase, bridge: handrails on both sides (part of the height: staircase 0.9 m, at most 30%; bridge 0.9 m, at most 45%).").def("true"),
+            Field::opt("arch", "number", "bridge: the deck's rise to the middle as a share of its height (0: flat).").def("0.4").range(0.0, 0.8),
+            Field::opt("crowns", "int", "tree: leaf clusters (round, each but the top one on a branch) or stacked cones (cone).").def("4").range(1.0, 8.0),
+            Field::opt("pieces", "int", "rock: stones (1: a boulder; more: a pile).").def("1").range(1.0, 6.0),
+            Field::opt("seed", "int", "tree, rock: picks the variation; the same seed always builds the same mesh.").def("0").range(0.0, 4294967295.0),
+        ],
+        example: r#"{"op":"asset","kind":"house","size":[6,5.5,5],"windows":2}"#,
+    },
+    OpSpec {
         op: "create_text",
         summary: "Adds 3D text: the string extruded along Z into closed, manifold solids (front faces +Z, reading along +X, Y up), in the built-in blocky font (A-Z a-z 0-9 . , ! ? - + = : ; ' \" / ( ) _) or a font from load_font, with an optional round or chamfered bevel. Faces are tagged front, back, side and bevel (select with {\"tag\":\"front\"}). Returns text {glyphs, lines, width, height, drawn (only when it differs from the text without spaces), missing, font, bevel, bevel_reduced}; with per_glyph the object names are in created_objects only.",
         fields: &[
@@ -969,6 +1204,169 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("path", "string", "Font file path: the meshforge CLI reads it and sends data; the library and wasm refuse it (a server must never read a client's path)."),
         ],
         example: r#"{"op":"load_font","name":"sign","path":"fonts/MyFont.ttf"}"#,
+    },
+    OpSpec {
+        op: "load_image",
+        summary: "Loads a texture image (PNG, JPEG, WebP or KTX2; the bytes are kept as they are, never re-encoded) for set_material's texture maps, or names an external image URI that export_glb refers to. Images stay in the session (no undo step); at most 256 images, 64 MB each, 512 MB in all. Returns image {name, mime, width, height, bytes, uri?, loaded}.",
+        fields: &[
+            Field::opt("name", "string", "Name the texture maps use; loading the same name again replaces that image. Default: image, made unique.").def("\"image\""),
+            Field::opt("data", "base64", "The image file's bytes. Required unless path or uri is given."),
+            Field::opt("path", "string", "Image file path: the meshforge CLI reads it and sends data; the library and wasm refuse it."),
+            Field::opt("uri", "string", "External image URI (.png, .jpg, .webp, .ktx2) written into the glTF as is; nothing is embedded."),
+        ],
+        example: r#"{"op":"load_image","name":"wood","path":"textures/wood.png"}"#,
+    },
+    OpSpec {
+        op: "generate_texture",
+        summary: "Generates procedural PBR textures, seeded, deterministic and seamless, from a preset (wood, stone, brick, metal, fabric, grass, dirt, rust, tiles, marble) or a recipe (named fields of noise / voronoi / wave / gradient / brick / checker layers with blend modes, colour ramps, height -> normal / ambient occlusion / edge wear). Stores PNG images <name>_base_color, <name>_normal (when the recipe has a normal map) and <name>_orm (R occlusion, G roughness, B metallic) like load_image (no undo step; reusing a name replaces them). With object, also creates or updates a material using them (factors 1) and assigns it like set_material; the object needs UVs (uv0). With projection triplanar the maps are baked onto the object's uv0 layout instead (pattern placed by the surface: scale world units per tile). Returns texture {width, height, seed, tileable, projection, uv_coverage?, images [{name, map, bytes}], ms} (+ material and assigned_faces with object).",
+        fields: &[
+            Field::opt("name", "string", "Image name prefix (1..=64 bytes). Default: the preset name, or texture."),
+            Field::opt("preset", "string", "Built-in recipe: wood, stone, brick, metal, fabric, grass, dirt, rust, tiles or marble. Give preset or recipe."),
+            Field::opt("recipe", "recipe", "A recipe: {size?, seed?, tileable?, fields: [{name, layers: [{pattern: {type, ...}, levels?, power?, ramp?, invert?, blend?, opacity?, mask?}]}], base_color?: [{field + ramp, or color; blend?, opacity?, mask?}], roughness?, metallic?: {value} or {field, ramp?}, height?: {field, depth?}, normal?: {strength?}, ao?: {radius?, strength?, directions?, steps?}, wear?: {amount?, radius?, color?, roughness?, metallic?, mask?}}. Pattern types: noise, voronoi, wave, gradient, brick, checker, field, constant (see docs/command-api.md)."),
+            Field::opt("size", "int", "Texture side in texels. Default: the recipe's (presets: 1024).").range(1.0, 4096.0),
+            Field::opt("seed", "int", "Seed; same seed, same texels. Default: the recipe's.").range(0.0, 4294967295.0),
+            Field::opt("tileable", "bool", "Seamless tiling. Default: the recipe's (presets: true)."),
+            Field::opt("object", "string", "Object to give a material using the textures."),
+            Field::opt("material", "string", "Material name (needs object). Default: name."),
+            Field::opt("uv_scale", "number[2]", "UV scale of the texture slots: [4,4] repeats the tile 4 times across the UVs (needs object)."),
+            Field::opt("target", "string", "object (every face) or selection (needs object).")
+                .def("\"object\"")
+                .enums(&["selection", "object"]),
+            Field::opt("faces", "int[]", "Assign to these faces only (needs object)."),
+            Field::opt("projection", "string", "tile: a seamless tile repeated over the UVs; triplanar: baked onto the object's own uv0 layout from its surface (no seams or stretching across UV islands; needs object).")
+                .def("\"tile\"")
+                .enums(&["tile", "triplanar"]),
+            Field::opt("scale", "number", "Triplanar: world units per tile of the pattern. Default 1.").range(1e-6, 1e6),
+            Field::opt("sharpness", "number", "Triplanar: blend sharpness between the three axis projections. Default 4.").range(0.0, 64.0),
+        ],
+        example: r#"{"op":"generate_texture","preset":"wood","size":1024,"seed":3,"object":"box","uv_scale":[2,2]}"#,
+    },
+    OpSpec {
+        op: "bake_ao",
+        summary: "Bakes ambient occlusion of an object into a session image (PNG, 1 = open, 0 = occluded) over one of its UV sets: cosine-weighted rays from every texel, blocked by the object and the occluders within distance; deterministic for a seed. Use the image as set_material's occlusion map. Not an undo step; the object does not change. Returns image {name, mime, width, height, bytes, loaded} and bake {map, width, height, samples, baked_texels, margin_texels, coverage, mean, occluder_triangles}.",
+        fields: &[
+            OBJECT,
+            Field::opt("image", "string", "Image name to store; an image of that name is replaced. Default: <object>_ao."),
+            Field::opt("size", "int", "Square image size in texels.").def("1024").range(1.0, 16384.0),
+            Field::opt("width", "int", "Image width (overrides size).").range(1.0, 16384.0),
+            Field::opt("height", "int", "Image height (overrides size).").range(1.0, 16384.0),
+            Field::opt("samples", "int", "Rays per texel; width x height x samples at most 2^34.").def("64").range(1.0, 65536.0),
+            Field::opt("distance", "number", "Occlusion distance in scene units: farther hits do not darken.").def("1"),
+            Field::opt("denoise", "int", "Edge-aware denoise passes (0 = off): smooths sampling noise but keeps creases, contact edges and UV islands apart; deterministic. 2-4 bring a low-sample bake closer to a converged one. Restores the brightness the filter drops, per channel, locally (within its reach of 2^passes texels) and by at most 2x, so sparse bright fireflies on a near-black background still lose most of their energy (up to ~96%); on the bench the mean stays within 0.1%.").def("0").range(0.0, 8.0),
+            Field::opt("seed", "int", "Sampling seed; the same seed gives the same image.").def("0"),
+            Field::opt("margin", "int", "Edge padding in texels around UV islands (so mipmaps do not bleed).").def("16").range(0.0, 1024.0),
+            Field::opt("uv", "int", "UV set to bake into (0 = uv0).").def("0").range(0.0, 7.0),
+            Field::opt("normals", "string", "Shading normals: mesh (the object's own, as export shows it), smooth or flat.").def("\"mesh\"").enums(&["mesh", "smooth", "flat"]),
+            Field::opt("occluders", "string[]", "Objects casting occlusion besides the object. Default: every other object; [] for the object alone."),
+            Field::opt("bit_depth", "int", "PNG bits per channel: 8 or 16 (other values are refused).").def("8").range(8.0, 16.0),
+            Field::opt("apply_modifiers", "bool", "Bake the meshes with their modifier stacks evaluated.").def("true"),
+        ],
+        example: r#"{"op":"bake_ao","object":"crate","size":1024,"samples":64,"distance":0.5}"#,
+    },
+    OpSpec {
+        op: "bake_normal",
+        summary: "Bakes a normal map from detailed source objects onto an object's UV set (the high-to-low bake): from each texel a ray starts extrusion outside the object and runs inward along its normal; the first source surface hit gives the normal stored (MikkTSpace tangent space as glTF reads it, green up; or object space). Optionally also a 16-bit height map (signed distance to the source, 0.5 = on the surface). Use the image as set_material's normal_texture. Not an undo step; the objects do not change. Returns image {...} and bake {map, width, height, samples, baked_texels, margin_texels, coverage, occluder_triangles, misses, height_image?, height_range?}.",
+        fields: &[
+            OBJECT,
+            Field::req("source", "string[]", "Detailed objects to take the normals from (not the object itself)."),
+            Field::opt("image", "string", "Image name to store; an image of that name is replaced. Default: <object>_normal."),
+            Field::opt("size", "int", "Square image size in texels.").def("1024").range(1.0, 16384.0),
+            Field::opt("width", "int", "Image width (overrides size).").range(1.0, 16384.0),
+            Field::opt("height", "int", "Image height (overrides size).").range(1.0, 16384.0),
+            Field::opt("space", "string", "tangent (glTF normal map) or object.").def("\"tangent\"").enums(&["tangent", "object"]),
+            Field::opt("extrusion", "number", "Cage extrusion in scene units: rays start this far outside the object. Default: 1% of its bounding-box diagonal."),
+            Field::opt("max_distance", "number", "Longest ray from the cage, scene units; 0 = unlimited.").def("0"),
+            Field::opt("samples", "int", "Samples per texel spread over its footprint (anti-aliasing); 1 = the texel centre.").def("1").range(1.0, 256.0),
+            Field::opt("seed", "int", "Jitter seed.").def("0"),
+            Field::opt("margin", "int", "Edge padding in texels around UV islands.").def("16").range(0.0, 1024.0),
+            Field::opt("uv", "int", "UV set to bake into (0 = uv0).").def("0").range(0.0, 7.0),
+            Field::opt("normals", "string", "The object's shading normals: mesh, smooth or flat.").def("\"mesh\"").enums(&["mesh", "smooth", "flat"]),
+            Field::opt("height_image", "string", "Also store a 16-bit height map under this name."),
+            Field::opt("height_range", "number", "Height (scene units) that maps to 0 and 1 in the height map. Default: the largest height found."),
+            Field::opt("bit_depth", "int", "Normal map PNG bits per channel: 8 or 16 (other values are refused).").def("8").range(8.0, 16.0),
+            Field::opt("apply_modifiers", "bool", "Bake the meshes with their modifier stacks evaluated.").def("true"),
+        ],
+        example: r#"{"op":"bake_normal","object":"rock_low","source":["rock_high"],"size":2048,"extrusion":0.05}"#,
+    },
+    OpSpec {
+        op: "bake_curvature",
+        summary: "Bakes a curvature map into an object's UV set: the mesh's mean curvature per vertex (cotangent Laplacian), interpolated. signed: 0.5 = flat, lighter = convex (edges, bumps), darker = concave (crevices), like Blender's Pointiness; convexity / cavity keep one side (black elsewhere). Good for edge wear and dirt masks. Not an undo step. Returns image {...} and bake {map, width, height, samples, baked_texels, margin_texels, coverage, occluder_triangles, scale}.",
+        fields: &[
+            OBJECT,
+            Field::opt("image", "string", "Image name to store; an image of that name is replaced. Default: <object>_curvature."),
+            Field::opt("size", "int", "Square image size in texels.").def("1024").range(1.0, 16384.0),
+            Field::opt("width", "int", "Image width (overrides size).").range(1.0, 16384.0),
+            Field::opt("height", "int", "Image height (overrides size).").range(1.0, 16384.0),
+            Field::opt("mode", "string", "signed, convexity or cavity.").def("\"signed\"").enums(&["signed", "convexity", "cavity"]),
+            Field::opt("scale", "number", "Texel value per unit of curvature (1 / scene units); 0 = automatic (the 99th percentile maps to the full range; the result reports it).").def("0"),
+            Field::opt("margin", "int", "Edge padding in texels around UV islands.").def("16").range(0.0, 1024.0),
+            Field::opt("uv", "int", "UV set to bake into (0 = uv0).").def("0").range(0.0, 7.0),
+            Field::opt("bit_depth", "int", "PNG bits per channel: 8 or 16 (other values are refused).").def("8").range(8.0, 16.0),
+            Field::opt("apply_modifiers", "bool", "Bake the mesh with its modifier stack evaluated.").def("true"),
+        ],
+        example: r#"{"op":"bake_curvature","object":"crate","size":1024,"mode":"convexity"}"#,
+    },
+    OpSpec {
+        op: "bake_thickness",
+        summary: "Bakes a thickness map into an object's UV set: from each texel, cosine-weighted rays go into the object and the mean distance to the far side (capped at distance) over distance is stored: 1 = at least distance thick, towards 0 = thin (ears, leaves, cloth edges). For subsurface or translucency masks. Not an undo step. Returns image {...} and bake {map, width, height, samples, baked_texels, margin_texels, coverage, mean, occluder_triangles}.",
+        fields: &[
+            OBJECT,
+            Field::opt("image", "string", "Image name to store; an image of that name is replaced. Default: <object>_thickness."),
+            Field::opt("size", "int", "Square image size in texels.").def("1024").range(1.0, 16384.0),
+            Field::opt("width", "int", "Image width (overrides size).").range(1.0, 16384.0),
+            Field::opt("height", "int", "Image height (overrides size).").range(1.0, 16384.0),
+            Field::opt("samples", "int", "Rays per texel; width x height x samples at most 2^34.").def("64").range(1.0, 65536.0),
+            Field::opt("distance", "number", "Thickness (scene units) that reads as 1.").def("1"),
+            Field::opt("seed", "int", "Sampling seed; the same seed gives the same image.").def("0"),
+            Field::opt("normals", "string", "Shading normals: mesh, smooth or flat.").def("\"mesh\"").enums(&["mesh", "smooth", "flat"]),
+            Field::opt("margin", "int", "Edge padding in texels around UV islands.").def("16").range(0.0, 1024.0),
+            Field::opt("uv", "int", "UV set to bake into (0 = uv0).").def("0").range(0.0, 7.0),
+            Field::opt("bit_depth", "int", "PNG bits per channel: 8 or 16 (other values are refused).").def("8").range(8.0, 16.0),
+            Field::opt("apply_modifiers", "bool", "Bake the mesh with its modifier stack evaluated.").def("true"),
+        ],
+        example: r#"{"op":"bake_thickness","object":"leaf","size":512,"samples":32,"distance":0.05}"#,
+    },
+    OpSpec {
+        op: "bake_lightmap",
+        summary: "Bakes lightmaps for a scene: the diffuse lighting (direct + indirect bounces) every object receives, as irradiance / π in linear RGB without the surface's own colour (multiply by the base colour at render time; Blender's Diffuse bake with Color off), into each baked object's lightmap UV set (uv1 from uv_lightmap). Every object casts shadows and bounces light in its material colour (0.8 grey without one); emissive materials light too. Images <object>_lightmap (16-bit PNG by default). Not an undo step. Returns lightmap {images, objects, size, samples, bounces, scene_triangles, max_value}.",
+        fields: &[
+            Field::opt("objects", "string[]", "Objects to bake. Default: all (each needs the UV set)."),
+            Field::opt("lights", "light[]", "Suns {type:sun, direction, strength (W/m², default 1), color} and point lights {type:point, position, power (W, default 100), color}; Blender's units. At most 64."),
+            Field::opt("size", "int", "Lightmap size per object, texels (square).").def("512").range(1.0, 16384.0),
+            Field::opt("samples", "int", "Samples per texel: points over the texel, each with direct light and one indirect path.").def("64").range(1.0, 65536.0),
+            Field::opt("bounces", "int", "Diffuse bounces; 0 = direct light only.").def("3").range(0.0, 16.0),
+            Field::opt("denoise", "int", "Edge-aware denoise passes (0 = off): smooths sampling noise but keeps creases and UV islands apart; deterministic. Restores the brightness the filter drops, per channel, locally (within its reach of 2^passes texels) and by at most 2x, so sparse bright fireflies on a near-black background still lose most of their energy (up to ~96%); on the bench room the mean stays within 0.1% at 4-32 samples.").def("0").range(0.0, 8.0),
+            Field::opt("seed", "int", "Sampling seed; the same seed gives the same images.").def("0"),
+            Field::opt("margin", "int", "Edge padding in texels around UV islands.").def("4").range(0.0, 1024.0),
+            Field::opt("uv", "int", "Lightmap UV set (1 = uv1, what uv_lightmap writes).").def("1").range(0.0, 7.0),
+            Field::opt("exposure", "number", "Scale applied before writing the PNG (values above 1 clip; the result's max_value tells the brightest texel).").def("1"),
+            Field::opt("bit_depth", "int", "PNG bits per channel: 16 or 8 (other values are refused).").def("16").range(8.0, 16.0),
+            Field::opt("apply_modifiers", "bool", "Use the meshes with their modifier stacks evaluated.").def("true"),
+        ],
+        example: r#"{"op":"bake_lightmap","lights":[{"type":"sun","direction":[0.3,0.5,-1],"strength":3}],"size":512,"samples":64,"bounces":3}"#,
+    },
+    OpSpec {
+        op: "paint_vertex_colors",
+        summary: "Paints vertex colours (linear RGBA per face corner; exported as glTF COLOR_0): a solid color or a gradient, on every face, the selection (faces or vertices), given faces, or the corners around given vertices. remove clears them. Returns painted_corners.",
+        fields: &[
+            OBJECT,
+            Field::opt("color", "number[3|4]", "Linear [r,g,b] or [r,g,b,a], each 0..=1.").range(0.0, 1.0),
+            Field::opt("gradient", "object", "A gradient instead of color: {colors: 2..16 colours, kind?: linear (from -> to) or radial (center, radius)}.").children(&[
+                Field::opt("colors", "number[3|4][]", "Colour stops, spread evenly (2 to 16; required).").range(0.0, 1.0),
+                Field::opt("kind", "string", "linear or radial.").def("\"linear\"").enums(&["linear", "radial"]),
+                Field::opt("from", "number[3]", "linear: where the first colour sits."),
+                Field::opt("to", "number[3]", "linear: where the last colour sits."),
+                Field::opt("center", "number[3]", "radial: the centre (first colour)."),
+                Field::opt("radius", "number", "radial: distance of the last colour.").positive(),
+            ]),
+            Field::opt("target", "string", "object (every face) or selection (the faces or vertices selected).")
+                .def("\"object\"")
+                .enums(&["selection", "object"]),
+            Field::opt("faces", "int[]", "Paint these faces only."),
+            Field::opt("vertices", "int[]", "Paint the corners around these vertices only."),
+            Field::opt("remove", "bool", "Remove the object's vertex colours instead.").def("false"),
+        ],
+        example: r#"{"op":"paint_vertex_colors","object":"leaves","gradient":{"colors":[[0.25,0.15,0.05],[0.2,0.6,0.15]],"from":[0,0,0],"to":[0,3,0]}}"#,
     },
     OpSpec {
         op: "create_skeleton",
@@ -1130,6 +1528,269 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("substeps", "int", "Solver substeps per frame (more: stiffer and slower).").def("32").range(1.0, 256.0),
         ],
         example: r#"{"op":"cloth_simulate","object":"cloth","colliders":["table"],"material":"cotton","frames":96}"#,
+    },
+    OpSpec {
+        op: "hair_generate",
+        summary: "Adds a hair object: guide strands grown straight along the smooth normal of a mesh (Blender's Generate Hair Curves). Roots are attached to the surface's triangles and spread evenly (stratified, seeded). Returns hair {kind, strands, points, points_per_strand, surface, length [min, mean, max], radius, colored}. Hair objects take hair_* ops, query, export_glb (LINES primitive with _RADIUS), rename_object and delete_object; mesh ops refuse them.",
+        fields: &[
+            Field::req("object", "string", "The surface mesh."),
+            Field::opt("name", "string", "New object name. Default: hair, made unique."),
+            Field::opt("count", "int", "Exact strand count (before min_distance). Default 1000 when density is not given.").range(0.0, 4294967295.0),
+            Field::opt("density", "number", "Strands per square unit of (masked) surface, instead of count.").positive(),
+            Field::opt("seed", "int", "Random seed.").def("0").range(0.0, 4294967295.0),
+            Field::opt("length", "number", "Strand length.").def("0.1").positive(),
+            Field::opt("length_random", "number", "Random shortening: lengths fall in [length x (1 - length_random), length].").def("0").range(0.0, 1.0),
+            Field::opt("points", "int", "Points per strand, root to tip.").def("8").range(2.0, 1024.0),
+            Field::opt("length_group", "string", "Length map: a vertex group of the surface (vertex float layer or bone weights, 0..1) scaling each strand's length at its root (long fur on the back, short on the face)."),
+            Field::opt("faces", "int[]", "Grow only from these faces of the surface."),
+            Field::opt("tag", "string", "Grow only from faces carrying this tag (top, side, cap, ... or a user tag)."),
+            Field::opt("selected", "bool", "Grow only from the surface's selected faces.").def("false"),
+            Field::opt("vertex_group", "string", "Density weight per vertex (0..1): a vertex float layer of this name, or a bone of the surface's skeleton (its skin weights), like a Blender vertex group."),
+            Field::opt("density_texture", "object", "Density map {image, channel?, uv?, invert?}: an image sampled at each root's UV; a root is kept with probability equal to the value (seeded, before min_distance), so count is the number before the map.").children(TEXTURE_MASK_FIELDS),
+            Field::opt("length_texture", "object", "Length map {image, channel?, uv?, invert?}: an image sampled at each root's UV (0..1) scaling the strand's length (with length_group, both apply).").children(TEXTURE_MASK_FIELDS),
+            Field::opt("min_distance", "number", "Minimum distance between roots (Poisson-disk style); closer roots are dropped, so fewer than count may remain. 0: off.").def("0").range(0.0, 1e9),
+            Field::opt("radius", "number", "Strand radius at the root (width; written to glTF as _RADIUS).").def("0.0005").range(0.0, 1e9),
+            Field::opt("tip_radius", "number", "Strand radius at the tip (linear taper along the strand).").def("0").range(0.0, 1e9),
+        ],
+        example: r#"{"op":"hair_generate","object":"head","name":"guides","count":300,"length":0.15,"points":8}"#,
+    },
+    OpSpec {
+        op: "hair_interpolate",
+        summary: "Adds a hair object of child strands interpolated from a guide hair object (Blender's Interpolate Hair Curves), rooted on the guides' surface: each child blends the shapes of its nearest guides (weights fall to zero smoothly, so shapes change continuously), turned to the surface normal at its root. Width and melanin blend from the guides. Returns hair like hair_generate (kind children, guides).",
+        fields: &[
+            Field::req("object", "string", "The guide hair object (from hair_generate)."),
+            Field::opt("name", "string", "New object name. Default: <object>_children, made unique."),
+            Field::opt("count", "int", "Exact child count. Default: 10 per guide when density is not given.").range(0.0, 4294967295.0),
+            Field::opt("density", "number", "Children per square unit of (masked) surface, instead of count.").positive(),
+            Field::opt("seed", "int", "Random seed.").def("0").range(0.0, 4294967295.0),
+            Field::opt("guides", "int", "Guides blended per child (1 copies the nearest guide).").def("4").range(1.0, 31.0),
+            Field::opt("points", "int", "Points per child. Default: the guides' (resampled by arc length when they differ).").range(2.0, 1024.0),
+            Field::opt("follow_normal", "bool", "Turn each guide's shape from the normal at its root to the normal at the child's root.").def("true"),
+            Field::opt("part_by_islands", "bool", "Blend only guides on the child's own mesh island (when the surface has several and guides exist there).").def("true"),
+            Field::opt("faces", "int[]", "Grow only from these faces of the surface."),
+            Field::opt("tag", "string", "Grow only from faces carrying this tag (top, side, cap, ... or a user tag)."),
+            Field::opt("selected", "bool", "Grow only from the surface's selected faces.").def("false"),
+            Field::opt("vertex_group", "string", "Density weight per vertex (0..1): a vertex float layer of this name, or a bone of the surface's skeleton (its skin weights), like a Blender vertex group."),
+            Field::opt("density_texture", "object", "Density map {image, channel?, uv?, invert?}: an image sampled at each root's UV; a root is kept with probability equal to the value (seeded, before min_distance), so count is the number before the map.").children(TEXTURE_MASK_FIELDS),
+            Field::opt("min_distance", "number", "Minimum distance between roots (Poisson-disk style); closer roots are dropped, so fewer than count may remain. 0: off.").def("0").range(0.0, 1e9),
+            Field::opt("radius", "number", "Root radius of every child. Default: blended from the guides.").range(0.0, 1e9),
+            Field::opt("tip_radius", "number", "Tip radius of every child. Default: blended from the guides.").range(0.0, 1e9),
+        ],
+        example: r#"{"op":"hair_interpolate","object":"guides","name":"hair","count":20000,"guides":4}"#,
+    },
+    OpSpec {
+        op: "hair_trim",
+        summary: "Cuts or grows every strand of a hair object to a length (Blender's Trim Hair Curves): the shape is kept up to the cut, points are respaced along the strand, a longer target extends the tip; roots never move. Returns hair (the new lengths).",
+        fields: &[
+            Field::req("object", "string", "The hair object."),
+            Field::opt("length", "number", "New length for every strand (replace).").positive(),
+            Field::opt("factor", "number", "Scale each strand's length instead (0.5 halves).").def("1").positive(),
+            Field::opt("random", "number", "Random shortening per strand: target x (1 - random x r).").def("0").range(0.0, 1.0),
+            Field::opt("seed", "int", "Seed of random.").def("0").range(0.0, 4294967295.0),
+            Field::opt("faces", "int[]", "Only strands rooted on these faces of the surface."),
+            Field::opt("tag", "string", "Only strands rooted on faces with this tag."),
+            Field::opt("selected", "bool", "Only strands rooted on the surface's selected faces.").def("false"),
+            Field::opt("vertex_group", "string", "Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root."),
+            Field::opt("texture", "object", "Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks).").children(TEXTURE_MASK_FIELDS),
+        ],
+        example: r#"{"op":"hair_trim","object":"hair","length":0.05,"random":0.3}"#,
+    },
+    OpSpec {
+        op: "hair_smooth",
+        summary: "Smooths the strands of a hair object (Blender's Smooth Hair Curves): Laplacian passes on the points after the root, then segment lengths restored (preserve_length).",
+        fields: &[
+            Field::req("object", "string", "The hair object."),
+            Field::opt("amount", "number", "Blend of the smoothed shape.").def("1").range(0.0, 1.0),
+            Field::opt("iterations", "int", "Passes.").def("10").range(0.0, 1000.0),
+            Field::opt("weight", "number", "Step per pass toward the neighbours' midpoint.").def("0.5").range(0.0, 1.0),
+            Field::opt("lock_tips", "bool", "Keep the tips in place.").def("false"),
+            Field::opt("preserve_length", "bool", "Restore every segment's length afterwards.").def("true"),
+            Field::opt("faces", "int[]", "Only strands rooted on these faces of the surface."),
+            Field::opt("tag", "string", "Only strands rooted on faces with this tag."),
+            Field::opt("selected", "bool", "Only strands rooted on the surface's selected faces.").def("false"),
+            Field::opt("vertex_group", "string", "Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root."),
+            Field::opt("texture", "object", "Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks).").children(TEXTURE_MASK_FIELDS),
+        ],
+        example: r#"{"op":"hair_smooth","object":"hair","iterations":20}"#,
+    },
+    OpSpec {
+        op: "hair_straighten",
+        summary: "Straightens strands (Blender's Straighten Hair Curves, matched as measured on 5.0.1): mode root pulls every point toward the root by amount x the shape profile, then restores segment lengths, so with shape 0 nothing changes and a shape straightens the tip part; mode line pulls toward the root-to-tip line.",
+        fields: &[
+            Field::req("object", "string", "The hair object."),
+            Field::opt("amount", "number", "Blend; negative values push away.").def("1").range(-1.0, 1.0),
+            Field::opt("shape", "number", "Shape profile as in Blender's hair node groups: 0 even, 0.5 growing linearly from the root, 1 only at the tip; negative values reverse it.").def("0").range(-1.0, 1.0),
+            Field::opt("preserve_length", "bool", "Restore every segment's length afterwards.").def("true"),
+            Field::opt("mode", "string", "root: as Blender; line: toward the straight root-to-tip line.").def("\"root\"").enums(&["root", "line"]),
+            Field::opt("faces", "int[]", "Only strands rooted on these faces of the surface."),
+            Field::opt("tag", "string", "Only strands rooted on faces with this tag."),
+            Field::opt("selected", "bool", "Only strands rooted on the surface's selected faces.").def("false"),
+            Field::opt("vertex_group", "string", "Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root."),
+            Field::opt("texture", "object", "Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks).").children(TEXTURE_MASK_FIELDS),
+        ],
+        example: r#"{"op":"hair_straighten","object":"hair","amount":0.5,"shape":0.5}"#,
+    },
+    OpSpec {
+        op: "hair_clump",
+        summary: "Pulls strands together onto clump centres (Blender's Clump Hair Curves): children onto the guides they came from, onto another hair object's strands (guides), or onto centres picked among the strands one per guide_distance. Roots never move; the pull grows toward the tip.",
+        fields: &[
+            Field::req("object", "string", "The hair object."),
+            Field::opt("guides", "string", "Hair object whose strands are the centres. Default: the guides the children came from."),
+            Field::opt("guide_distance", "number", "Instead: pick centres among the strands themselves, one per occupied cube of this side (seeded).").positive(),
+            Field::opt("factor", "number", "Pull at the tip.").def("1").range(0.0, 1.0),
+            Field::opt("shape", "number", "Shape profile as in Blender's hair node groups: 0 even, 0.5 growing linearly from the root, 1 only at the tip; negative values reverse it.").def("0.5").range(-1.0, 1.0),
+            Field::opt("tip_spread", "number", "Spread kept at the tips (seeded per strand).").def("0").range(0.0, 1e9),
+            Field::opt("seed", "int", "Seed of tip_spread and of centre picking.").def("0").range(0.0, 4294967295.0),
+            Field::opt("preserve_length", "bool", "Restore every segment's length afterwards.").def("false"),
+            Field::opt("faces", "int[]", "Only strands rooted on these faces of the surface."),
+            Field::opt("tag", "string", "Only strands rooted on faces with this tag."),
+            Field::opt("selected", "bool", "Only strands rooted on the surface's selected faces.").def("false"),
+            Field::opt("vertex_group", "string", "Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root."),
+            Field::opt("texture", "object", "Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks).").children(TEXTURE_MASK_FIELDS),
+        ],
+        example: r#"{"op":"hair_clump","object":"hair","factor":0.8,"tip_spread":0.002}"#,
+    },
+    OpSpec {
+        op: "hair_frizz",
+        summary: "Random offsets along the strands (Blender's Frizz Hair Curves, matched to its measured statistics), seeded; cumulative makes wandering strands (offsets add up point by point, so strands with more points wander further, as in Blender).",
+        fields: &[
+            Field::req("object", "string", "The hair object."),
+            Field::opt("distance", "number", "Size of the random offsets.").def("0.01").range(0.0, 1e9),
+            Field::opt("shape", "number", "Shape profile as in Blender's hair node groups: 0 even, 0.5 growing linearly from the root, 1 only at the tip; negative values reverse it.").def("0.5").range(-1.0, 1.0),
+            Field::opt("cumulative", "bool", "Accumulate offsets along the strand.").def("true"),
+            Field::opt("seed", "int", "Seed.").def("0").range(0.0, 4294967295.0),
+            Field::opt("preserve_length", "bool", "Restore every segment's length afterwards.").def("false"),
+            Field::opt("faces", "int[]", "Only strands rooted on these faces of the surface."),
+            Field::opt("tag", "string", "Only strands rooted on faces with this tag."),
+            Field::opt("selected", "bool", "Only strands rooted on the surface's selected faces.").def("false"),
+            Field::opt("vertex_group", "string", "Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root."),
+            Field::opt("texture", "object", "Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks).").children(TEXTURE_MASK_FIELDS),
+        ],
+        example: r#"{"op":"hair_frizz","object":"hair","distance":0.004,"seed":2}"#,
+    },
+    OpSpec {
+        op: "hair_curl",
+        summary: "Coils strands into helices (Blender's Curl Hair Curves, matched as measured on 5.0.1): strands are subdivided, then each coils around its own line, or with guide_distance around its guide's line (strands of a guide share its coil), the radius ramping up over start, each strand with a seeded phase.",
+        fields: &[
+            Field::req("object", "string", "The hair object."),
+            Field::opt("radius", "number", "Helix radius.").def("0.01").range(0.0, 1e9),
+            Field::opt("frequency", "number", "Blender's Frequency: 3 x frequency turns per unit of strand length.").def("10").range(-1e6, 1e6),
+            Field::opt("start", "number", "Arc fraction where the coil reaches its full radius.").def("0.1").range(0.0, 1.0),
+            Field::opt("factor", "number", "Strength.").def("1").range(0.0, 1.0),
+            Field::opt("factor_start", "number", "Radius multiplier at the root end.").def("1").range(-1000.0, 1000.0),
+            Field::opt("factor_end", "number", "Radius multiplier at the tip end.").def("1").range(-1000.0, 1000.0),
+            Field::opt("subdivision", "int", "Points inserted in every segment first; a strand of m points gets (m - 1) x (subdivision + 1) + 1, at most 1024.").def("1").range(0.0, 64.0),
+            Field::opt("guide_distance", "number", "Guides at least this far apart; every strand coils around its guide's line. Default: each strand its own guide.").positive(),
+            Field::opt("random_offset", "number", "Random phase per strand, fraction of a turn.").def("0.25").range(0.0, 1.0),
+            Field::opt("seed", "int", "Seed.").def("0").range(0.0, 4294967295.0),
+            Field::opt("faces", "int[]", "Only strands rooted on these faces of the surface."),
+            Field::opt("tag", "string", "Only strands rooted on faces with this tag."),
+            Field::opt("selected", "bool", "Only strands rooted on the surface's selected faces.").def("false"),
+            Field::opt("vertex_group", "string", "Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root."),
+            Field::opt("texture", "object", "Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks).").children(TEXTURE_MASK_FIELDS),
+        ],
+        example: r#"{"op":"hair_curl","object":"hair","radius":0.006,"frequency":10,"subdivision":1}"#,
+    },
+    OpSpec {
+        op: "hair_comb",
+        summary: "Combs strands along a direction (or a direction field: a vertex vector layer of the surface, sampled at each root), the headless counterpart of Blender's comb brush. The direction is laid onto the surface plane at the root plus lift x the normal; every segment length is kept.",
+        fields: &[
+            Field::req("object", "string", "The hair object."),
+            Field::opt("direction", "number[3]", "Direction for every strand.").def("[0,-1,0]"),
+            Field::opt("field", "string", "Instead of direction: a vertex Vec3 layer of the surface (a flow map)."),
+            Field::opt("direction_texture", "object", "Instead of direction: a flow map {image, uv?}, an image in the surface's UV layout: red is the flow along +u (right in the image), green up the image, each 0.5 + 0.5 x component; (0.5, 0.5) leaves a strand alone.").children(FLOW_TEXTURE_FIELDS),
+            Field::opt("amount", "number", "How far each segment turns to the combed direction.").def("1").range(0.0, 1.0),
+            Field::opt("lift", "number", "Lift off the surface.").def("0.2").range(0.0, 1.0),
+            Field::opt("shape", "number", "Shape profile as in Blender's hair node groups: 0 even, 0.5 growing linearly from the root, 1 only at the tip; negative values reverse it.").def("0").range(-1.0, 1.0),
+            Field::opt("faces", "int[]", "Only strands rooted on these faces of the surface."),
+            Field::opt("tag", "string", "Only strands rooted on faces with this tag."),
+            Field::opt("selected", "bool", "Only strands rooted on the surface's selected faces.").def("false"),
+            Field::opt("vertex_group", "string", "Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root."),
+            Field::opt("texture", "object", "Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks).").children(TEXTURE_MASK_FIELDS),
+        ],
+        example: r#"{"op":"hair_comb","object":"hair","direction":[0,-1,0.3],"amount":0.8}"#,
+    },
+    OpSpec {
+        op: "hair_set_attributes",
+        summary: "Sets per-strand attributes of a hair object (a mask blends: a strand of strength w moves w of the way, so a vertex group is a painted map): width taper (radius at root and tip), melanin and melanin_redness (Principled Hair style, 0..1) with seeded per-strand variation, or a linear RGB colour override. Exported as _RADIUS, _MELANIN, _MELANIN_REDNESS and COLOR_0.",
+        fields: &[
+            Field::req("object", "string", "The hair object."),
+            Field::opt("radius", "number", "Root radius.").range(0.0, 1e9),
+            Field::opt("tip_radius", "number", "Tip radius.").range(0.0, 1e9),
+            Field::opt("melanin", "number", "Eumelanin: 0 white/blond .. 1 black.").range(0.0, 1.0),
+            Field::opt("melanin_redness", "number", "Pheomelanin share: red tint.").range(0.0, 1.0),
+            Field::opt("color", "number[3]", "Linear RGB override (0..1 each)."),
+            Field::opt("clear_color", "bool", "Remove the colour override.").def("false"),
+            Field::opt("melanin_variation", "number", "Random +- spread of melanin per strand.").def("0").range(0.0, 1.0),
+            Field::opt("redness_variation", "number", "Random +- spread of redness per strand.").def("0").range(0.0, 1.0),
+            Field::opt("seed", "int", "Seed of the variation.").def("0").range(0.0, 4294967295.0),
+            Field::opt("faces", "int[]", "Only strands rooted on these faces of the surface."),
+            Field::opt("tag", "string", "Only strands rooted on faces with this tag."),
+            Field::opt("selected", "bool", "Only strands rooted on the surface's selected faces.").def("false"),
+            Field::opt("vertex_group", "string", "Strength per strand from a vertex group of the surface (vertex float layer or bone skin weights) at the root."),
+            Field::opt("texture", "object", "Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (a painted map; multiplies the other masks).").children(TEXTURE_MASK_FIELDS),
+        ],
+        example: r#"{"op":"hair_set_attributes","object":"hair","radius":0.0006,"tip_radius":0.0001,"melanin":0.7,"melanin_variation":0.1}"#,
+    },
+    OpSpec {
+        op: "hair_stroke",
+        summary: "One brush stroke on a hair object (Blender's curves sculpt brushes, headless): a polyline on the surface with a radius and falloff; each strand's strength comes from its root's distance to it. Brushes: comb, snake_hook, grow_shrink, cut, pinch, puff, smooth, slide, delete, add, density, select. Deterministic; one undo step. Returns hair and stroke {touched, added, removed}.",
+        fields: &[
+            Field::req("object", "string", "The hair object."),
+            Field::req("brush", "string", "The brush: comb (lay along the stroke), snake_hook (drag strand points along the path), slide (move roots along the surface by the stroke's last minus first point), grow_shrink (scale lengths by factor), cut (to length), pinch (tips toward the line), puff (raise toward the normal), smooth, delete, add (count new strands shaped from their neighbours), density (thin or fill toward a density), select (paint the surface vertex group paint_group toward value; other brushes and hair ops then take it as vertex_group, like Blender's selection).").enums(&["comb", "snake_hook", "grow_shrink", "cut", "pinch", "puff", "smooth", "slide", "delete", "add", "density", "select"]),
+            Field::opt("points", "number[3][]", "The stroke line [[x,y,z],...] on or near the surface (1+ points; one is a dab; at most 4096)."),
+            Field::opt("surface_points", "surface_point[]", "Instead of points: [{face, weights}] points on the surface mesh (weights per face corner)."),
+            Field::req("radius", "number", "Brush radius around the line.").positive(),
+            Field::opt("falloff", "string", "Strength from the line out to the radius.").def("\"smooth\"").enums(&["smooth", "linear", "constant"]),
+            Field::opt("strength", "number", "Overall strength.").def("1").range(0.0, 1.0),
+            Field::opt("lift", "number", "comb: lift off the surface.").def("0.2").range(0.0, 1.0),
+            Field::opt("factor", "number", "grow_shrink: length factor at full strength (2 doubles, 0.5 halves).").def("1.5").range(0.0, 1000.0),
+            Field::opt("length", "number", "cut: length left (required); add: length of new strands when the object has none to copy.").range(0.0, 1e9),
+            Field::opt("count", "int", "add: strands to add.").def("100").range(0.0, 4294967295.0),
+            Field::opt("strand_points", "int", "add: points per new strand when there is nothing to copy.").def("8").range(2.0, 1024.0),
+            Field::opt("iterations", "int", "smooth: passes at full strength.").def("5").range(0.0, 1000.0),
+            Field::opt("density", "number", "density: target roots per unit area (required).").positive(),
+            Field::opt("seed", "int", "add, density: seed.").def("0").range(0.0, 4294967295.0),
+            Field::opt("paint_group", "string", "select: the surface's vertex group to paint (vertex float layer; created at 0 when missing; required)."),
+            Field::opt("value", "number", "select: the weight painted toward (0 deselects).").def("1").range(0.0, 1.0),
+            Field::opt("faces", "int[]", "Only strands rooted on these faces of the surface (not select)."),
+            Field::opt("tag", "string", "Only strands rooted on faces with this tag (not select)."),
+            Field::opt("selected", "bool", "Only strands rooted on the surface's selected faces (not select).").def("false"),
+            Field::opt("vertex_group", "string", "Strength per strand from a vertex group of the surface at the root, e.g. one painted with select (not select)."),
+            Field::opt("texture", "object", "Strength per strand from an image {image, channel?, uv?, invert?} sampled at the root's UV (multiplies the other masks; add and density grow new strands with probability = value) (not select).").children(TEXTURE_MASK_FIELDS),
+        ],
+        example: r#"{"op":"hair_stroke","object":"hair","brush":"comb","points":[[0,0.1,0.05],[0,0,0.1]],"radius":0.04}"#,
+    },
+    OpSpec {
+        op: "hair_cards",
+        summary: "Builds game hair cards from a hair object: the strands are clustered into card strips that follow each clump, at several levels of detail (one mesh object per level, <name>_lod0 finest; coarser levels are merges of finer cards). Each card has atlas UVs (uv0: one cell of atlas_grid per texture variant, root at the top of the cell, tip at the bottom), normals facing away from the surface and tangents along +u (the strand runs along the bitangent, for anisotropic hair shading). Render double-sided with an alpha texture. Suits hair that clumps; for short fur that does not clump, use hair_fur (shells and fins cover its silhouette better; they use a tiling texture, not the groom's strands). Returns hair_cards (objects, cards and triangles per level).",
+        fields: &[
+            Field::req("object", "string", "The hair object (from hair_generate or hair_interpolate)."),
+            Field::opt("name", "string", "Base name of the new objects; level k is <name>_lod<k>. Default: <object>_cards (made unique)."),
+            Field::opt("cards", "int[]", "Cards per level, finest first, each at most the previous (1..=8 levels, each 1..=1048576). Default: three levels, strands/25 capped at 2000, then a third and a ninth."),
+            Field::opt("max_segments", "int[]", "Most segments per card per level (1..=64); the last value repeats. Straight clumps use fewer.").def("[10, 6, 4]"),
+            Field::opt("atlas_grid", "int[2]", "Atlas cells [columns, rows] (1..=4096 each); cards pick a cell by width-to-length class.").def("[8, 2]"),
+            Field::opt("min_width", "number", "Narrowest card.").def("0.002").range(0.0, 1e9),
+            Field::opt("max_width", "number", "Widest card; 0: no limit.").def("0").range(0.0, 1e9),
+            Field::opt("bake", "object", "Bake card textures from the strands into the atlas and give every level one material <name>: base colour + alpha (alpha_mode mask), strand flow as a KHR_materials_anisotropy map, double sided. Images <name>_color, <name>_flow, <name>_data (R depth, G root-tip, B strand id, A alpha; session only). {} bakes with the defaults.").children(HAIR_BAKE_FIELDS),
+        ],
+        example: r#"{"op":"hair_cards","object":"hair","cards":[600,200,60],"bake":{"size":[1024,512]}}"#,
+    },
+    OpSpec {
+        op: "hair_fur",
+        summary: "Fur on a mesh as shells and fins, the real-time technique for short dense hair (animals, plush, moss). Makes <name>: every shell layer (copies of the surface pushed out along smooth normals, drooping with gravity) in one mesh, layer k on its own material <name>_layer<k> that alpha-tests one tiling fur texture (alpha = hair height) at cutoff (k + 0.5) / layers, so hairs taper; and <name>_fins: one quad per edge standing along the normal with a side-view hair texture (double sided), so silhouettes read as fur. UVs: the mesh's uv0 times uv_scale, else a box projection. Images <name>_shell and <name>_fin. Returns hair_fur (objects, layers, cutoffs, triangles, materials, images).",
+        fields: &[
+            Field::req("object", "string", "The mesh to cover (its own faces; modifiers are not applied)."),
+            Field::opt("name", "string", "Name of the shells object; fins are <name>_fins. Default: <object>_fur (made unique)."),
+            Field::opt("layers", "int", "Shell layers.").def("16").range(1.0, 64.0),
+            Field::opt("length", "number", "Fur length (> 0).").def("0.02").above_up_to(0.0, 1e9),
+            Field::opt("gravity", "number", "Droop at the tips along -Y, a fraction of the length.").def("0.3").range(0.0, 1.0),
+            Field::opt("uv_scale", "number", "Texture repeats per unit of uv0 (or per scene unit without UVs; > 0).").def("4").above_up_to(0.0, 1e9),
+            Field::opt("fins", "bool", "Make the fins object.").def("true"),
+            Field::opt("fin_min_angle_deg", "number", "Fins only on edges whose faces meet at more than this angle (0: every edge).").def("0").range(0.0, 180.0),
+            Field::opt("texture", "object", "The generated fur textures.").children(HAIR_FUR_TEXTURE_FIELDS),
+        ],
+        example: r#"{"op":"hair_fur","object":"ball","layers":16,"length":0.03,"texture":{"size":128,"color":[0.4,0.28,0.16]}}"#,
     },
 ];
 
@@ -1745,11 +2406,12 @@ fn nested<'a>(
             }
             // Loft sections and skeleton joints: `sections[2].offset`, the
             // form loft's own errors use.
-            Some(Value::Array(a)) if matches!(f.ty, "section[]" | "joint[]") => {
-                let el = if f.ty == "section[]" {
-                    LOFT_SECTION_FIELDS
-                } else {
-                    JOINT_FIELDS
+            Some(Value::Array(a)) if matches!(f.ty, "section[]" | "joint[]" | "surface_point[]" | "light[]") => {
+                let el = match f.ty {
+                    "section[]" => LOFT_SECTION_FIELDS,
+                    "joint[]" => JOINT_FIELDS,
+                    "light[]" => LIGHT_FIELDS,
+                    _ => SURFACE_POINT_FIELDS,
                 };
                 for (i, v) in a.iter().enumerate() {
                     if let Value::Object(o) = v {
@@ -1869,7 +2531,9 @@ fn value_has_type(ty: &str, v: &Value) -> bool {
         "bool" => v.is_boolean(),
         "number[2]" => arr(v, Some(2), &num),
         "number[3]" => arr(v, Some(3), &num),
+        "number[]" => arr(v, None, &num),
         "number[3|4]" => arr(v, None, &num),
+        "number[3|4][]" => arr(v, None, &|x: &Value| arr(x, None, &num)),
         "int[]" => arr(v, None, &int),
         "int[2]" => arr(v, Some(2), &int),
         "string[]" => arr(v, None, &|x: &Value| x.is_string()),
@@ -1878,13 +2542,15 @@ fn value_has_type(ty: &str, v: &Value) -> bool {
         "number[2][]" => arr(v, None, &|x: &Value| arr(x, Some(2), &num)),
         "number[3][]" => arr(v, None, &|x: &Value| arr(x, Some(3), &num)),
         "number | number[2]" => num(v) || arr(v, Some(2), &num),
-        "section[]" | "joint[]" => arr(v, None, &|x: &Value| x.is_object()),
+        "section[]" | "joint[]" | "surface_point[]" | "light[]" => arr(v, None, &|x: &Value| x.is_object()),
         "joint rotations" => v
             .as_object()
             .is_some_and(|m| m.values().all(|x| arr(x, Some(3), &num))),
         "number | number[3]" => num(v) || arr(v, Some(3), &num),
         "string | number[3]" => v.is_string() || arr(v, Some(3), &num),
-        "object" | "modifier" | "selector" | "edge_selector" | "modifier keys" => v.is_object(),
+        "object" | "modifier" | "selector" | "edge_selector" | "modifier keys" | "recipe" => {
+            v.is_object()
+        }
         "modifier[]" => arr(v, None, &|x: &Value| x.is_object()),
         _ => true,
     }
@@ -2034,6 +2700,7 @@ mod tests {
             "bool" => json!(true),
             "number[2]" => json!([0.0, 0.0]),
             "number[3]" => json!([0.0, 1.0, 0.0]),
+            "number[]" => json!([0.5, 0.5]),
             "int[]" => json!([0]),
             "int[2]" => json!([0, 1]),
             "string[]" => json!(["x"]),
@@ -2041,19 +2708,23 @@ mod tests {
             "int[2][]" => json!([[0, 1]]),
             "number[2][]" => json!([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
             "number[3][]" => json!([[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+            "surface_point[]" => json!([{"face": 0, "weights": [0.2, 0.3, 0.5]}]),
             "number | number[2]" => json!([1.0, 0.5]),
             "section[]" => json!([{"points": [[0, 0], [1, 0], [0, 1]]}, {"y": 1}]),
             "joint[]" => {
                 json!([{"name": "a", "head": [0, 0, 0]}, {"name": "b", "parent": "a", "head": [0, 1, 0], "tail": [0, 2, 0]}])
             }
+            "light[]" => json!([{"type": "sun", "direction": [0.0, 0.0, -1.0], "strength": 2.0}, {"type": "point", "position": [0.0, 0.0, 2.0]}]),
             "modifier" => json!({"type": "subdivide"}),
             "modifier[]" => json!([{"type": "subdivide"}]),
             "number | number[3]" => json!(2.0),
             "string | number[3]" => json!([0.0, 0.0, 0.0]),
             "base64" => json!("AA=="),
             "number[3|4]" => json!([0.5, 0.5, 0.5]),
+            "number[3|4][]" => json!([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0, 1.0]]),
             "object" => json!({}),
             "modifier keys" => json!({"enabled": true}),
+            "recipe" => json!({"size": 8}),
             "joint rotations" => json!({"a": [0.0, 0.0, 30.0]}),
             "selector" => json!({"all": true}),
             "edge_selector" => json!({"edges": "boundary"}),
@@ -2140,7 +2811,10 @@ mod tests {
                         let mut v = json!({});
                         v[c.name] = match c.default {
                             Some(d) => serde_json::from_str(d).unwrap(),
-                            None => sample(c.ty),
+                            None => c
+                                .enum_values
+                                .first()
+                                .map_or_else(|| sample(c.ty), |e| json!(e)),
                         };
                         parse(&with(&min, f.name, v))
                             .unwrap_or_else(|e| panic!("{op}.{}.{}: {e}", f.name, c.name));

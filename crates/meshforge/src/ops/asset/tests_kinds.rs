@@ -1,0 +1,623 @@
+//! Tests for every kind's fit, parts and scorer checks, and a sweep of
+//! sizes and parameters over the kinds added after the first five.
+
+use super::tests::{bbox, check};
+use super::*;
+use crate::math::Point3;
+
+/// Whether the asset's x extent may fall short of the size (a polygon
+/// round part inscribed in it), and the same for its height.
+fn round_parts(kind: AssetKind, p: &AssetParams) -> (bool, bool) {
+    let shape = p.shape;
+    let round_x = match kind {
+        AssetKind::Barrel | AssetKind::LampPost | AssetKind::PotionBottle => true,
+        AssetKind::Stool => shape != Some(AssetShape::Rect),
+        AssetKind::Table => shape == Some(AssetShape::Round),
+        AssetKind::Shield => shape.unwrap_or(AssetShape::Round) == AssetShape::Round,
+        _ => false,
+    };
+    let round_y =
+        kind == AssetKind::Shield && shape.unwrap_or(AssetShape::Round) == AssetShape::Round;
+    (round_x, round_y)
+}
+
+/// Stands on `center`'s height, fills the size (round parts inside it),
+/// base centred on `center` (no turn).
+fn fits(kind: AssetKind, p: &AssetParams, o: &AssetOutput) {
+    let s = p.size.unwrap_or(kind.default_size());
+    let (lo, hi) = bbox(&o.mesh);
+    let c = p.center;
+    let tol = 1e-4 * s[0].max(s[1]).max(s[2]).max(1.0) + 1e-4 * c[0].abs().max(c[2].abs());
+    let tag = format!("{kind:?} {p:?}");
+    assert!((lo[1] - c[1]).abs() <= tol, "{tag}: grounded {lo:?}");
+    let size = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+    let (rx, ry) = round_parts(kind, p);
+    // An odd step count reaches +z but not -z.
+    let rz = rx && p.segments.unwrap_or(DEF_SEGMENTS) % 2 == 1;
+    let ok = |got: f32, want: f32, inside: bool| {
+        if inside {
+            got <= want + tol && got > 0.5 * want
+        } else {
+            (got - want).abs() <= tol
+        }
+    };
+    assert!(ok(size[0], s[0], rx), "{tag}: x {size:?} vs {s:?}");
+    if !s[1].is_nan() {
+        assert!(ok(size[1], s[1], ry), "{tag}: y {size:?} vs {s:?}");
+    }
+    assert!(ok(size[2], s[2], rz), "{tag}: z {size:?} vs {s:?}");
+    if !rx {
+        assert!(
+            (lo[0] + hi[0] - 2.0 * c[0]).abs() <= 2.0 * tol,
+            "{tag}: centred x"
+        );
+    }
+    if !rz {
+        assert!(
+            (lo[2] + hi[2] - 2.0 * c[2]).abs() <= 2.0 * tol,
+            "{tag}: centred z"
+        );
+    }
+}
+
+fn no_zero_area_faces(o: &AssetOutput, tag: &str) {
+    let m = &o.mesh;
+    for f in m.faces() {
+        let v: Vec<Point3> = m.face_vertices(f).map(|x| m.position(x)).collect();
+        assert!(build::newell_f64(&v) > 0.0, "{tag}: zero-area face");
+    }
+}
+
+fn tris(o: &AssetOutput) -> usize {
+    o.mesh
+        .faces()
+        .map(|f| o.mesh.face_vertices(f).count() - 2)
+        .sum()
+}
+
+#[test]
+fn new_kinds_parts_and_tags() {
+    let d = AssetParams::default();
+    let names = |k: AssetKind| {
+        let o = asset(k, &d).unwrap();
+        (o.shells, o.tags.clone())
+    };
+    use AssetKind::*;
+    assert_eq!(names(Fence), (22, vec!["posts", "rails", "pickets"]));
+    assert_eq!(names(LampPost), (4, vec!["base", "pole", "lamp", "lamp_cap"]));
+    assert_eq!(names(PotionBottle), (3, vec!["bottle", "liquid", "cork"]));
+    assert_eq!(names(Sword), (4, vec!["pommel", "grip", "guard", "blade"]));
+    assert_eq!(names(Axe), (2, vec!["handle", "head"]));
+    assert_eq!(names(Shield), (3, vec!["board", "rim", "boss"]));
+    assert_eq!(names(Stool), (7, vec!["seat", "legs", "rungs"]));
+    assert_eq!(
+        names(Staircase),
+        (20, vec!["treads", "stringers", "posts", "handrails"])
+    );
+    assert_eq!(
+        names(Bridge),
+        (31, vec!["planks", "beams", "posts", "handrails"])
+    );
+    assert_eq!(names(Tree), (8, vec!["trunk", "branches", "leaves"]));
+    assert_eq!(names(Rock), (1, vec!["rocks"]));
+    let with = |k: AssetKind, p: AssetParams| asset(k, &p).unwrap().shells;
+    assert_eq!(
+        with(
+            Fence,
+            AssetParams {
+                panels: Some(1),
+                pickets: Some(0),
+                ..d.clone()
+            }
+        ),
+        4
+    );
+    assert_eq!(
+        with(
+            PotionBottle,
+            AssetParams {
+                fill: Some(0.0),
+                ..d.clone()
+            }
+        ),
+        2
+    );
+    for (shape, n) in [(AssetShape::Heater, 2), (AssetShape::Rect, 2)] {
+        assert_eq!(
+            with(
+                Shield,
+                AssetParams {
+                    shape: Some(shape),
+                    ..d.clone()
+                }
+            ),
+            n
+        );
+    }
+    assert_eq!(
+        with(
+            Stool,
+            AssetParams {
+                legs: Some(4),
+                rungs: Some(false),
+                ..d.clone()
+            }
+        ),
+        5
+    );
+    assert_eq!(
+        with(
+            Staircase,
+            AssetParams {
+                steps: Some(5),
+                rails: Some(false),
+                ..d.clone()
+            }
+        ),
+        7
+    );
+    // No rails: the corner legs only (4), planks and beams.
+    assert_eq!(
+        with(
+            Bridge,
+            AssetParams {
+                rails: Some(false),
+                ..d.clone()
+            }
+        ),
+        17 + 4 + 4
+    );
+}
+
+/// Rules in the agent benchmark's form (bench/agent tasks): closed,
+/// outward parts; at least `parts` of them; at most `max_tris`; lowest
+/// point at 0 (±0.005 m); height and the larger / smaller horizontal size
+/// in ranges. The default of every kind meets the rules a prompt for it
+/// would set.
+#[test]
+fn defaults_pass_scorer_rules() {
+    use AssetKind::*;
+    type Range = (f32, f32);
+    let rules: [(AssetKind, usize, usize, Range, Range, Range); 16] = [
+        (Chair, 5, 5000, (0.8, 1.1), (0.38, 0.65), (0.38, 0.65)),
+        (Table, 5, 5000, (0.65, 0.85), (1.2, 2.0), (0.7, 1.1)),
+        (Barrel, 3, 6000, (0.75, 1.05), (0.5, 0.75), (0.5, 0.75)),
+        (Crate, 5, 5000, (0.4, 1.0), (0.4, 1.0), (0.4, 1.0)),
+        (House, 5, 5000, (3.0, 8.0), (4.0, 10.0), (3.0, 8.0)),
+        (Fence, 10, 5000, (0.8, 1.3), (2.0, 4.0), (0.04, 0.2)),
+        (LampPost, 3, 6000, (2.5, 4.0), (0.3, 0.8), (0.3, 0.8)),
+        (
+            PotionBottle,
+            3,
+            6000,
+            (0.1, 0.3),
+            (0.06, 0.15),
+            (0.06, 0.15),
+        ),
+        (Sword, 3, 5000, (0.8, 1.3), (0.15, 0.35), (0.02, 0.1)),
+        (Axe, 2, 5000, (0.5, 1.0), (0.2, 0.45), (0.02, 0.1)),
+        (Shield, 2, 6000, (0.5, 0.9), (0.5, 0.9), (0.04, 0.15)),
+        (Stool, 4, 5000, (0.35, 0.8), (0.25, 0.5), (0.25, 0.5)),
+        (Staircase, 5, 5000, (2.0, 4.0), (2.0, 5.0), (0.6, 1.5)),
+        (Bridge, 8, 5000, (1.0, 2.5), (3.0, 8.0), (1.0, 2.5)),
+        (Tree, 3, 5000, (3.0, 6.0), (1.5, 3.0), (1.5, 3.0)),
+        (Rock, 1, 2000, (0.3, 1.0), (0.6, 1.4), (0.5, 1.2)),
+    ];
+    for (k, parts, max_tris, height, larger, smaller) in rules {
+        let o = asset(k, &AssetParams::default()).unwrap();
+        check(&o);
+        let (lo, hi) = bbox(&o.mesh);
+        let (a, c) = (hi[0] - lo[0], hi[2] - lo[2]);
+        let inr = |v: f32, r: Range| v >= r.0 && v <= r.1;
+        assert!(o.shells >= parts, "{k:?}: {} parts", o.shells);
+        assert!(tris(&o) <= max_tris, "{k:?}: {} tris", tris(&o));
+        assert!(lo[1].abs() <= 0.005, "{k:?}: ground {}", lo[1]);
+        assert!(
+            inr(hi[1] - lo[1], height),
+            "{k:?}: height {}",
+            hi[1] - lo[1]
+        );
+        assert!(inr(a.max(c), larger), "{k:?}: larger {}", a.max(c));
+        assert!(inr(a.min(c), smaller), "{k:?}: smaller {}", a.min(c));
+    }
+}
+
+#[test]
+fn every_kind_fits_its_default_size() {
+    for kind in AssetKind::ALL {
+        let p = AssetParams::default();
+        let o = asset(kind, &p).unwrap();
+        fits(kind, &p, &o);
+    }
+}
+
+/// Sizes from 1 cm to 10 km and every aspect up to 1000, each with the
+/// kinds' parameter extremes, at the origin and (default and 10 km sizes)
+/// far from it: closed, outward, no shared vertices between parts, no
+/// zero-area faces, and it fits.
+#[test]
+fn sweep_sizes_and_parameters() {
+    use AssetKind::*;
+    let d = AssetParams::default();
+    let v = |f: &dyn Fn(&mut AssetParams)| {
+        let mut p = d.clone();
+        f(&mut p);
+        p
+    };
+    let variants: Vec<(AssetKind, Vec<AssetParams>)> = vec![
+        (
+            Fence,
+            vec![
+                d.clone(),
+                v(&|p| p.panels = Some(1)),
+                v(&|p| {
+                    p.panels = Some(32);
+                    p.pickets = Some(16)
+                }),
+                v(&|p| p.pickets = Some(0)),
+            ],
+        ),
+        (
+            LampPost,
+            vec![
+                d.clone(),
+                v(&|p| p.segments = Some(6)),
+                v(&|p| p.segments = Some(7)),
+            ],
+        ),
+        (
+            PotionBottle,
+            vec![
+                d.clone(),
+                v(&|p| p.fill = Some(0.0)),
+                v(&|p| p.fill = Some(0.05)),
+                v(&|p| {
+                    p.fill = Some(1.0);
+                    p.segments = Some(6)
+                }),
+            ],
+        ),
+        (Sword, vec![d.clone(), v(&|p| p.segments = Some(6))]),
+        (Axe, vec![d.clone(), v(&|p| p.double = Some(true))]),
+        (
+            Shield,
+            vec![
+                d.clone(),
+                v(&|p| p.segments = Some(7)),
+                v(&|p| p.shape = Some(AssetShape::Heater)),
+                v(&|p| p.shape = Some(AssetShape::Rect)),
+            ],
+        ),
+        (
+            Stool,
+            vec![
+                d.clone(),
+                v(&|p| p.legs = Some(4)),
+                v(&|p| {
+                    p.legs = Some(6);
+                    p.segments = Some(6)
+                }),
+                v(&|p| {
+                    p.legs = Some(4);
+                    p.shape = Some(AssetShape::Rect)
+                }),
+                v(&|p| {
+                    p.legs = Some(5);
+                    p.shape = Some(AssetShape::Rect);
+                    p.rungs = Some(false)
+                }),
+            ],
+        ),
+        (
+            Staircase,
+            vec![
+                d.clone(),
+                v(&|p| p.steps = Some(2)),
+                v(&|p| p.steps = Some(64)),
+                v(&|p| {
+                    p.steps = Some(3);
+                    p.rails = Some(false)
+                }),
+            ],
+        ),
+        (
+            Bridge,
+            vec![
+                d.clone(),
+                v(&|p| p.arch = Some(0.0)),
+                v(&|p| p.arch = Some(0.8)),
+                v(&|p| {
+                    p.arch = Some(0.0);
+                    p.rails = Some(false)
+                }),
+                v(&|p| {
+                    p.arch = Some(0.8);
+                    p.rails = Some(false)
+                }),
+            ],
+        ),
+    ];
+    let sizes: [Option<[f32; 3]>; 9] = [
+        None,
+        Some([0.01, 0.01, 0.01]),
+        Some([10_000.0, 10_000.0, 10_000.0]),
+        Some([10.0, 0.01, 0.01]),
+        Some([0.01, 10.0, 0.01]),
+        Some([0.01, 0.01, 10.0]),
+        Some([10.0, 10.0, 0.01]),
+        Some([10.0, 0.01, 10.0]),
+        Some([0.01, 10.0, 10.0]),
+    ];
+    let mut failed = Vec::new();
+    for (k, ps) in &variants {
+        for p in ps {
+            for (si, size) in sizes.iter().enumerate() {
+                // Far from the origin only where f32 can still tell the
+                // parts' small offsets apart (1 cm parts 5 km out cannot).
+                let far = size.is_none() || si == 2;
+                let centers: &[[f32; 3]] = if far {
+                    &[[0.0; 3], [5000.0, 0.0, -4000.0]]
+                } else {
+                    &[[0.0; 3]]
+                };
+                for &center in centers {
+                    let p = AssetParams {
+                        size: *size,
+                        center,
+                        ..p.clone()
+                    };
+                    let tag = format!("{k:?} size#{si} {p:?}");
+                    let r = std::panic::catch_unwind(|| {
+                        let o = match asset(*k, &p) {
+                            Ok(o) => o,
+                            // Too many fence parts for the length is an
+                            // error that names the count.
+                            Err(e) if ["panels", "pickets"].contains(&e.field.as_str()) => {
+                                assert!(!e.hint.is_empty());
+                                return;
+                            }
+                            Err(e) => panic!("{tag}: {e}"),
+                        };
+                        check(&o);
+                        no_zero_area_faces(&o, &tag);
+                        fits(*k, &p, &o);
+                    });
+                    if let Err(e) = r {
+                        let msg = e
+                            .downcast_ref::<String>()
+                            .cloned()
+                            .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+                            .unwrap_or_default();
+                        failed.push(format!("{tag}: {msg}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{} failed:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}
+
+#[test]
+fn new_kinds_are_deterministic_and_turn() {
+    for kind in AssetKind::ALL {
+        let p = AssetParams {
+            rotate_deg: 90.0,
+            center: [1.0, 2.0, 3.0],
+            ..AssetParams::default()
+        };
+        let a = asset(kind, &p).unwrap();
+        let b = asset(kind, &p).unwrap();
+        let pa: Vec<_> = a.mesh.vertices().map(|v| a.mesh.position(v)).collect();
+        let pb: Vec<_> = b.mesh.vertices().map(|v| b.mesh.position(v)).collect();
+        assert_eq!(pa, pb, "{kind:?}");
+        check(&a);
+        let (lo, _) = bbox(&a.mesh);
+        assert!((lo[1] - 2.0).abs() < 1e-4, "{kind:?}");
+    }
+}
+
+#[test]
+fn new_kind_errors_name_the_field() {
+    use AssetKind::*;
+    let d = AssetParams::default();
+    let e = |k, f: &dyn Fn(&mut AssetParams)| {
+        let mut p = d.clone();
+        f(&mut p);
+        asset(k, &p).unwrap_err().field
+    };
+    assert_eq!(e(Fence, &|p| p.panels = Some(0)), "panels");
+    assert_eq!(e(Fence, &|p| p.panels = Some(33)), "panels");
+    assert_eq!(e(Fence, &|p| p.pickets = Some(17)), "pickets");
+    assert_eq!(e(Fence, &|p| p.segments = Some(8)), "segments");
+    assert_eq!(e(PotionBottle, &|p| p.fill = Some(0.01)), "fill");
+    assert_eq!(e(PotionBottle, &|p| p.fill = Some(1.5)), "fill");
+    assert_eq!(e(PotionBottle, &|p| p.fill = Some(f32::NAN)), "fill");
+    assert_eq!(e(Axe, &|p| p.segments = Some(8)), "segments");
+    assert_eq!(e(Sword, &|p| p.double = Some(true)), "double");
+    assert_eq!(e(Stool, &|p| p.legs = Some(2)), "legs");
+    assert_eq!(e(Stool, &|p| p.legs = Some(7)), "legs");
+    assert_eq!(e(Stool, &|p| p.shape = Some(AssetShape::Heater)), "shape");
+    assert_eq!(e(Table, &|p| p.shape = Some(AssetShape::Heater)), "shape");
+    assert_eq!(e(Chair, &|p| p.legs = Some(4)), "legs");
+    assert_eq!(e(Staircase, &|p| p.steps = Some(1)), "steps");
+    assert_eq!(e(Staircase, &|p| p.steps = Some(65)), "steps");
+    assert_eq!(e(Staircase, &|p| p.arch = Some(0.2)), "arch");
+    assert_eq!(e(Bridge, &|p| p.arch = Some(0.9)), "arch");
+    assert_eq!(e(Bridge, &|p| p.arch = Some(-0.1)), "arch");
+    assert_eq!(e(Bridge, &|p| p.steps = Some(4)), "steps");
+    assert_eq!(e(Shield, &|p| p.fill = Some(0.5)), "fill");
+}
+
+#[test]
+fn new_kinds_stay_small() {
+    let big = [
+        (
+            AssetKind::Fence,
+            AssetParams {
+                panels: Some(32),
+                pickets: Some(16),
+                ..AssetParams::default()
+            },
+        ),
+        (
+            AssetKind::Staircase,
+            AssetParams {
+                steps: Some(64),
+                ..AssetParams::default()
+            },
+        ),
+        (
+            AssetKind::Bridge,
+            AssetParams {
+                size: Some([200.0, 2.0, 2.0]),
+                ..AssetParams::default()
+            },
+        ),
+        (
+            AssetKind::PotionBottle,
+            AssetParams {
+                segments: Some(128),
+                ..AssetParams::default()
+            },
+        ),
+    ];
+    for (k, p) in big {
+        let f = predict_asset_faces(k, &p).unwrap();
+        assert!(f < 6000, "{k:?}: {f}");
+    }
+}
+
+#[test]
+fn tree_and_rock_parts_follow_their_fields() {
+    use AssetKind::*;
+    let d = AssetParams::default();
+    let o = |k, f: &dyn Fn(&mut AssetParams)| {
+        let mut p = d.clone();
+        f(&mut p);
+        asset(k, &p).unwrap()
+    };
+    let pine = o(Tree, &|p| p.shape = Some(AssetShape::Cone));
+    assert_eq!(
+        (pine.shells, pine.tags.clone()),
+        (5, vec!["trunk", "leaves"])
+    );
+    let one = o(Tree, &|p| p.crowns = Some(1));
+    assert_eq!((one.shells, one.tags.clone()), (2, vec!["trunk", "leaves"]));
+    assert_eq!(o(Tree, &|p| p.crowns = Some(8)).shells, 16);
+    assert_eq!(o(Rock, &|p| p.pieces = Some(5)).shells, 5);
+    // The seed changes the shape, not the parts or the size.
+    let a = o(Tree, &|p| p.seed = Some(1));
+    let b = o(Tree, &|p| p.seed = Some(2));
+    assert_eq!(a.shells, b.shells);
+    assert_ne!(
+        a.mesh
+            .vertices()
+            .map(|v| a.mesh.position(v))
+            .collect::<Vec<_>>(),
+        b.mesh
+            .vertices()
+            .map(|v| b.mesh.position(v))
+            .collect::<Vec<_>>()
+    );
+    let e = |k, f: &dyn Fn(&mut AssetParams)| {
+        let mut p = d.clone();
+        f(&mut p);
+        asset(k, &p).unwrap_err().field
+    };
+    assert_eq!(e(Tree, &|p| p.crowns = Some(0)), "crowns");
+    assert_eq!(e(Tree, &|p| p.crowns = Some(9)), "crowns");
+    assert_eq!(e(Tree, &|p| p.shape = Some(AssetShape::Rect)), "shape");
+    assert_eq!(e(Rock, &|p| p.pieces = Some(7)), "pieces");
+    assert_eq!(e(Rock, &|p| p.crowns = Some(2)), "crowns");
+    assert_eq!(e(Shield, &|p| p.shape = Some(AssetShape::Cone)), "shape");
+    assert_eq!(e(Table, &|p| p.seed = Some(3)), "seed");
+}
+
+/// 64 seeds of every tree and rock variant at several sizes: closed,
+/// outward, no shared vertices, no zero-area faces, fills the size. Rock
+/// faces all face away from their stone's centre (a lifted bottom never
+/// folds one over).
+#[test]
+fn seeds_sweep_tree_and_rock() {
+    use AssetKind::*;
+    let mut failed = Vec::new();
+    // Kind, shape, crowns, pieces.
+    type Variant = (AssetKind, Option<AssetShape>, Option<u32>, Option<u32>);
+    let variants: [Variant; 6] = [
+        (Tree, None, None, None),
+        (Tree, None, Some(8), None),
+        (Tree, Some(AssetShape::Cone), Some(1), None),
+        (Tree, Some(AssetShape::Cone), Some(8), None),
+        (Rock, None, None, Some(1)),
+        (Rock, None, None, Some(6)),
+    ];
+    let sizes = [
+        None,
+        Some([0.01, 0.01, 0.01]),
+        Some([10_000.0, 5_000.0, 20.0]),
+        Some([0.5, 10.0, 0.5]),
+    ];
+    for (k, shape, crowns, pieces) in variants {
+        for seed in 0..64u32 {
+            for (si, size) in sizes.iter().enumerate() {
+                let p = AssetParams {
+                    shape,
+                    crowns,
+                    pieces,
+                    seed: Some(seed),
+                    size: *size,
+                    ..AssetParams::default()
+                };
+                let tag = format!("{k:?} {shape:?} {crowns:?} {pieces:?} seed {seed} size#{si}");
+                let r = std::panic::catch_unwind(|| {
+                    let o = asset(k, &p).unwrap();
+                    check(&o);
+                    no_zero_area_faces(&o, &tag);
+                    fits(k, &p, &o);
+                    if k == Rock {
+                        let m = &o.mesh;
+                        for s in m.shells() {
+                            let n =
+                                s.iter().map(|&f| m.face_vertices(f).count()).sum::<usize>() as f64;
+                            let mut c = [0.0f64; 3];
+                            for &f in &s {
+                                for v in m.face_vertices(f) {
+                                    let q = m.position(v);
+                                    for i in 0..3 {
+                                        c[i] += q[i] as f64 / n;
+                                    }
+                                }
+                            }
+                            for &f in &s {
+                                let q = m.face_centroid(f);
+                                let nn = m.face_normal(f);
+                                let dot: f64 =
+                                    (0..3).map(|i| (q[i] as f64 - c[i]) * nn[i] as f64).sum();
+                                assert!(dot > 0.0, "{tag}: face {f:?} folds inward");
+                            }
+                        }
+                    }
+                });
+                if let Err(e) = r {
+                    let msg = e
+                        .downcast_ref::<String>()
+                        .cloned()
+                        .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+                        .unwrap_or_default();
+                    failed.push(format!("{tag}: {msg}"));
+                }
+            }
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{} failed:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}

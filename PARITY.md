@@ -17,16 +17,23 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 |---|---|---|
 | UVs | Automatic unwrap (LSCM/ARAP charts) + packing, vs Smart UV Project | works |
 | UVs | Planar / project unwrap | works |
-| UVs | Hand-marked seams, pins, stitch, align, relax | planned |
-| UVs | Lightmap pack, texel density, UDIM tiles | planned |
-| Textures | Basic materials (colour, metallic, roughness) in glTF | partial |
-| Textures | PBR texture maps (base colour, normal, roughness, metallic, AO) in glTF | planned |
-| Textures | Vertex colours | planned |
-| Textures | Baking: ambient occlusion, normal (high to low), curvature, lightmaps | planned |
+| UVs | Hand-marked seams (mark/clear, seams from islands, kept in sessions and glTF), pins, relax (Minimize Stretch) | works |
+| UVs | Stitch, align / straighten islands | works |
+| UVs | Lightmap pack (second UV layer, no overlap, padding in texels) | works |
+| UVs | Texel density: measure, equalise, set (across objects) | works |
+| UVs | UDIM tile layout (balance or keep tiles) | works |
+| Textures | Materials in glTF: PBR factors, emissive (+ strength), alpha mask/blend, double-sided; import and export | works |
+| Textures | PBR texture maps (base colour, metallic-roughness, normal, occlusion, emissive, anisotropy via KHR_materials_anisotropy), texture transform, samplers; images embedded or external, round trip keeps image bytes | works |
+| Textures | Vertex colours: paint by faces/vertices/selection, linear and radial gradients, glTF COLOR_0 | works |
+| Textures | Baking: ambient occlusion (`bake_ao`), normal + height high to low (`bake_normal`), curvature (`bake_curvature`), thickness (`bake_thickness`), lightmaps (`bake_lightmap`, sun/point/emissive, bounces) | works (classroom-scale scene row pending) |
+| Textures | Procedural textures: noise, Voronoi, wave, gradient, brick, checker; layered recipes; presets; height to normal / AO / edge wear; seamless | partial (library + `generate_texture`, tile or triplanar onto mesh UVs; mesh-curvature wear planned) |
 | Hair | Hair cards | experimental |
-| Hair | Hair strands (curves) on any mesh, guide + interpolated children | planned |
-| Hair | Grooming: comb, cut, clump, frizz, curl, length | planned |
-| Hair | Cards from strands; fur on any mesh; glTF export | planned |
+| Hair | Hair strands (curves) on any mesh, guide + interpolated children (`hair_generate`, `hair_interpolate`; masks by faces, tags, selection, vertex groups; width taper, melanin/colour per strand) | works |
+| Hair | Strands in glTF (`LINES` primitive with radius and colour attributes) | works |
+| Hair | Strands drawn in `meshforge preview` (CPU strand renderer: Chiang fibre model, deep opacity shadows, scored against Cycles in bench-hair-look) | works |
+| Hair | Grooming: trim/grow, smooth, straighten, clump, frizz, curl, comb (direction or flow field), width and melanin per strand (`hair_trim` ... `hair_set_attributes`) | works |
+| Hair | Painted groom maps (density, length, width, melanin, comb flow from vertex groups; density, length, strength and comb flow from image textures in the surface's UVs) and brush strokes (`hair_stroke`: add, delete, density, comb, snake hook, grow/shrink, cut, pinch, puff, smooth, slide, selection paint; masks on every brush) | works |
+| Hair | Cards from strands; fur on any mesh | partial: `hair_cards` command (clustered LODs, atlas UVs, tangents, glTF; `bake`: colour + alpha and flow textures and a material in the glTF); `hair_fur` command: fur shells (per-layer alpha-tested materials on one tiling texture) and fins on any mesh, textures generated, exported to glTF |
 | Cloth | Garment fitting, poke-through removal | experimental |
 | Cloth | Cloth simulation: drape, pinning, collision with static meshes (`cloth_simulate`, XPBD; hanging, sphere, Cusick and table-cloth rows on the board) | partial |
 | Cloth | Self-collision, garment drape on a character, animated colliders | planned |
@@ -48,6 +55,7 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Decimate | quadric edge collapse, keeps UV seams and skin weights | works |
 | Retopology | quad remesh for scans and AI meshes | missing |
 | Sculpt | brushes, multires | missing |
+| Procedural | parametric props in one call: chair, table, stool, barrel, crate, house, fence, lamp post, staircase, bridge, potion bottle, sword, axe, shield, seeded tree and rock (no Blender built-in) | works |
 | Procedural | scatter points on surfaces, instancing, linked duplicates | missing |
 | Rigging | skeletons, automatic skin weights, weight transfer, posing | works |
 | Rigging | constraints (IK, copy/track/limit), weight editing tools, shape keys | missing |

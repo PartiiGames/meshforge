@@ -5,7 +5,7 @@ readme = "README.md"
 keywords = ["mesh", "3d", "modeling", "skinning", "gltf"]
 categories = ["graphics", "game-development", "wasm", "rendering::data-formats"]
 documentation = "https://docs.rs/meshforge"
-include = ["src/**/*.rs", "Cargo.toml", "README.md", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
+include = ["src/**/*.rs", "src/texture/presets/*.json", "Cargo.toml", "README.md", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -19,7 +19,7 @@ rust-version.workspace = true
 # Skeleton, TriMesh, primitives, OBJ import and the light edit ops: extrude,
 # inset, loop cut, merge, mirror, subdivide, normals, displace, join) is always
 # built. See README.md "Cargo features".
-default = ["gltf", "command", "weights", "uv", "boolean", "bevel", "modifiers", "decimate", "ttf"]
+default = ["gltf", "command", "weights", "uv", "boolean", "bevel", "modifiers", "decimate", "ttf", "bake", "png", "texgen"]
 ## glTF 2.0 import/export (.glb and .gltf with embedded base64 buffers).
 gltf = ["dep:serde_json"]
 ## Agent command API (`command::Session`, JSON in / JSON out). Needs `gltf`
@@ -55,6 +55,22 @@ hair = ["dep:serde_json"]
 ## API's `load_font`). Pulls in ttf-parser (MIT OR Apache-2.0). Without it
 ## `create_text` still works with the built-in font.
 ttf = ["dep:ttf-parser"]
+## PNG textures: zlib for `io::png` decoding (texture maps that drive
+## geometry: hair groom maps) and deflate compression for `io::png_encode`
+## (baked hair-card textures and `bake` maps; without the feature the encoder
+## writes stored, uncompressed blocks). Pulls in miniz_oxide (MIT OR Zlib OR Apache-2.0).
+png = ["dep:miniz_oxide"]
+## Texture baking (`bake`) into a UV layout: ambient occlusion, normal and
+## height maps from a detailed source (MikkTSpace tangent or object space),
+## curvature and thickness; edge padding, a PNG encoder and masked
+## PSNR/SSIM. Uses the crate's BVH and bevy_mikktspace (Zlib AND (MIT OR
+## Apache-2.0), no dependencies) for tangents.
+bake = ["dep:bevy_mikktspace", "dep:multiversion"]
+## Procedural textures (`texture`: Perlin/simplex/Worley/Musgrave noise,
+## wave, gradient, brick and checker patterns, JSON recipes and presets,
+## height -> normal/AO/edge wear). PNG output goes through `io::png_encode`
+## (feature `png`).
+texgen = ["dep:serde", "dep:serde_json", "png"]
 ## Multithreaded kernels (vertex normals, ...). Off by default; wasm builds without it.
 rayon = ["dep:rayon", "faer?/rayon"]
 
@@ -62,6 +78,8 @@ rayon = ["dep:rayon", "faer?/rayon"]
 serde_json = { version = "1", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 rayon = { version = "1", optional = true }
+# zlib inflate (io::png) and deflate (io::png_encode); MIT OR Zlib OR Apache-2.0.
+miniz_oxide = { version = "0.8", optional = true }
 # TrueType / OpenType outlines for 3D text (MIT OR Apache-2.0); no default
 # features: std only, no layout or variation tables.
 ttf-parser = { version = "0.25", default-features = false, features = ["std"], optional = true }
@@ -70,12 +88,19 @@ ttf-parser = { version = "0.25", default-features = false, features = ["std"], o
 # platform libm, whose last bits differ between native and wasm32
 # (determinism, §13).
 libm = "0.2"
+# MikkTSpace tangents for tangent-space normal bakes (Zlib AND (MIT OR
+# Apache-2.0)), the convention glTF and Blender use.
+bevy_mikktspace = { version = "1", default-features = false, features = ["std"], optional = true }
+# Run-time CPU dispatch for the AO ray loop (MIT OR Apache-2.0): compiles it
+# for baseline x86-64 and AVX2 and picks one at run time, so release builds
+# stay baseline. Pinned below 0.9, which needs Rust 1.86 (our MSRV is 1.85).
+multiversion = { version = ">=0.8.1, <0.9", optional = true }
 faer = { version = "0.24.4", default-features = false, features = ["std", "sparse-linalg"], optional = true }
 
 [dev-dependencies]
 # No fork/timeout features: rusty-fork pulls in wait-timeout, which does not
 # build for wasm32-wasip1 (the lib tests run there for the determinism check).
-proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
+proptest = { version = ">=1, <1.12", default-features = false, features = ["std", "bit-set"] }
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 
 
@@ -128,6 +153,10 @@ required-features = ["bevel"]
 [[test]]
 name = "budget_alloc"
 required-features = ["command"]
+
+[[test]]
+name = "texgen_alloc"
+required-features = ["command", "texgen"]
 
 [[test]]
 name = "decimate_props"

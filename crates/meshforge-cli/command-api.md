@@ -101,12 +101,20 @@ through JSON commands. The same contract works natively
 | `stats` | `{tris, vertices, faces, bbox}` of `object` afterwards, all of what export writes: the evaluated stack when `object` has modifiers, and then `cage_tris`, `cage_vertices`, `cage_faces` and `cage_bbox` describe its own mesh (the cage, which edits and selectors act on; `counts` above are the cage's too); for `export_glb` `{tris, vertices, bbox, glb_bytes}` of the file (vertices after splitting at seams and hard edges) |
 | `path` | `export_glb`: the `path` you passed (the CLI writes the file there) |
 | `limits` | `set_limits`: `{max_faces, max_total_faces, total_faces}` |
-| `material`, `assigned_faces` | `set_material`: `{name, index, color, metallic, roughness}` and how many faces got it |
+| `material`, `assigned_faces` | `set_material`: `{name, index, color, metallic, roughness}` plus any texture maps, `emissive`, `alpha_mode`, ... it has, and how many faces got it |
 | `text` | `create_text`: `{glyphs, lines, width, height, drawn, missing, font, bevel, bevel_reduced}` |
 | `font` | `load_font`: `{name, family, glyphs, units_per_em, cap_height_em, bytes, loaded}` |
+| `image` | `load_image` and the `bake_*` ops: `{name, mime, width, height, bytes, uri?, loaded}` |
+| `bake` | `bake_*`: `{map, width, height, samples, baked_texels, margin_texels, coverage, occluder_triangles}` plus `mean` (AO, thickness), `misses`, `height_image`, `height_range` (normal) or `scale` (curvature) |
+| `lightmap` | `bake_lightmap`: `{images, objects, size, samples, bounces, scene_triangles, max_value}` |
+| `texture` | `generate_texture`: `{width, height, seed, tileable, projection, uv_coverage?, images: [{name, map, bytes}], ms}` |
+| `painted_corners` | `paint_vertex_colors`: face corners painted |
 | `modifiers` | modifier commands: the stack, per-stage reports, evaluated counts |
 | `query`, `glb_base64`, `glb_bytes` | output of `query` / `export_glb` |
-| `uv` | `uv_unwrap`: charts, seams and quality numbers |
+| `uv` | `uv_unwrap`, `uv_relax`, `uv_lightmap`, `uv_stitch`, `uv_align`: charts, seams and quality numbers |
+| `udim` | `uv_udim`: `[{tile, islands, efficiency}]` per tile used |
+| `texel` | `uv_texel`: `{layer, resolution, islands, mean, min, max, cv, cv_before}` |
+| `seams`, `pins` | `mark_seam` / `uv_pin`: `{changed, total}`: edges (corners) whose flag changed, and how many the object has now |
 | `reverted`, `reapplied` | `undo`: labels of the steps reverted; `redo`: labels of the steps re-applied |
 | `history` | `{undo, redo}`: steps available |
 | `new_tags` | face tags `object` has now that it did not have before (`extrude`: `["extrude_wall","extruded"]`; a new user tag). `create_primitive` does not list its positional tags (see "Tags") |
@@ -158,19 +166,26 @@ opting out; the Rust and JS `Session` APIs stay full by default). Then:
 * the reply ends with **one summary per object** the command or batch
   changed, as it is afterwards: `"objects":[{"name","tris","shells",
   "boundary_loops","bbox":[min,max]}]` (of what export writes, so with
-  modifiers evaluated), or `{"name","deleted":true}`. An object whose mesh
+  modifiers evaluated; the CLI lists `boundary_loops` only when it is
+  above 0, that is for an open object: absent = closed), or `{"name","deleted":true}`. An object whose mesh
   and modifiers did not change (a `query`, a `select`, a `tag`) is left
   out; one made and deleted in the same call is listed as deleted only
   when a command gave it its `"name"`; with nothing changed there is no
   `objects`. Then `redo` when there are steps to redo. The undo depth is
   not in brief replies (full results carry `history`);
 * **floats are rounded**: 5 significant digits on a line (`0.96282`), 7 in
-  a `query` payload; a box (`bbox`, or `min` / `max`) is rounded outwards
-  (min down, max up) to the digits of its own extent, so a 1.2 m part at
+  a `query` payload; a box (`bbox`, `cage_bbox`, `bind_bbox`, or `min` /
+  `max`) is rounded outwards (min down, max up) to 5 digits of its own
+  extent, in a `query` payload too (so a query box reads like the
+  `objects` summary's, without `f32` noise such as `0.8999998`; a query
+  box's `center` and `size` get the same decimal places): a 1.2 m part at
   x = 12345 reads `12345.0727..12346.2671`; a value is written as an
   integer only when it is whole; a component of a named vector
   (`position`, `normal`, `centroid`, `center`, `size`, `min`, `max`,
   `bbox`, `points`) under 1e-6 reads `0`. Full results keep every digit.
+  Because a brief box keeps 5 digits of its own size, a gap or overlap
+  smaller than that (a 2 m part's 0.1 mm contact) does not show in it:
+  measure contacts with `check_contacts`, or ask `"reply":"full"` / `--full`.
 
 Id lists, counts and selections are left out: chain with selections (an
 edit selects its result) or `query` when you need them. A **failed
@@ -206,7 +221,7 @@ Brief replies stay small however long the batch:
 {"op":"create_primitive","kind":"cube","name":"probe","reply":"brief"}
 ```
 
-Reply: `{"ok":true,"result":{"op":"create_primitive","object":"probe","ok":true,"new":["probe"]},"objects":[{"name":"probe","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}`
+Reply (library `Session`): `{"ok":true,"result":{"op":"create_primitive","object":"probe","ok":true,"new":["probe"]},"objects":[{"name":"probe","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}`
 
 A batch (a single command keeps its line):
 
@@ -218,12 +233,27 @@ A batch (a single command keeps its line):
 ]
 ```
 
-Reply (the CLI's default): `{"ok":true,"results":[{"op":"select","object":"step_demo","ok":true,"selected":{"faces":1},"index":1}],"applied":3,"objects":[{"name":"step_demo","tris":20,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,1,0.5]]}]}`
+Reply (the CLI's default): `{"ok":true,"results":[{"op":"select","object":"step_demo","ok":true,"selected":{"faces":1},"index":1}],"applied":3,"objects":[{"name":"step_demo","tris":20,"shells":1,"bbox":[[-0.5,-0.5,-0.5],[0.5,1,0.5]]}]}`
+
+The CLI's brief reply is leaner than the library's: it leaves out an
+empty `results` list, and an object summary lists `boundary_loops` only
+for an open object (absent = closed). The library's brief reply above
+would also carry `"boundary_loops":0`. When the call ran a scene-wide
+`query` (`"objects":"*"` or a list of names), the CLI does not describe
+an object twice: its summary entry drops each field the object's
+`query.scene` row already gives with the same value (`bbox`, `tris`,
+`shells`), an entry left with only its name is dropped, and `objects` is
+left out when no entry remains. So a batch that ends with
+`{"op":"query","objects":"*","include":["counts","bbox","closed"]}` replies
+with the table alone; a field that changed after the query stays in the
+summary. `--full` keeps everything.
 
 A 10-command chair batch (seat, bevel, four legs, back, join) replies in
-4,663 bytes in full and 330 bytes brief (about 1,170 vs 80 tokens,
-estimated as bytes / 4): every line only echoed its command, so the reply
-is `applied`, an empty `results` and the summary.
+4,663 bytes in full and 330 bytes brief in the library (about 1,170 vs
+80 tokens, estimated as bytes / 4): every line only echoed its command,
+so the library's brief reply is `applied`, an empty `results` and the
+summary; the CLI's reply leaves out the empty `results` and the closed
+objects' `boundary_loops` too, so it is only `applied` and the summary.
 
 ## Commands
 
@@ -785,6 +815,9 @@ not change.
   charts (0.075 for 152 charts); a margin it cannot keep is lowered, and a
   warning gives the margin used, which is a margin that works.
 * `flatten`: `isometric` (default: least stretch) or `conformal` (least angle distortion).
+  With `method: "seams"`, isometric charts that still stretch strongly after
+  ARAP get a symmetric-Dirichlet (SLIM) refinement, which evens out their
+  worst triangles (since 0.5.0).
 * `rotate`: `arbitrary` (default), `ninety` or `none`.
 * `max_deviation_deg`: auto-chart tolerance (default 12; smaller gives more, flatter charts).
 * `angle_limit_deg`: project charts: the largest angle between the normals
@@ -804,6 +837,16 @@ not change.
   gives the least stretch and fewest seams (no sharp-edge cuts, ARAP on
   every chart, face-level segmentation) and is slower.
 * `layer`: the corner layer to write (`uv0`, `uv1`, ...).
+* `use_marked_seams` (since 0.5.0): cut at the object's marked seams (`mark_seam`), in
+  every method (default true).
+* `use_pins` (since 0.5.0): keep pinned UVs (`uv_pin`) exactly where they are (default
+  true). A chart with two or more pinned UVs is flattened around them
+  (conformal, then isometric refinement with the pins held), whole: it is
+  not split where it folds, the pins decide its shape; a chart with
+  one is fitted to its previous UVs (rotation and scale) and moved onto the
+  pin. Pinned charts stay where they are; the other charts are packed into
+  the unit square as usual (they can overlap pinned charts: pin, then
+  re-unwrap the region you are fixing, or unpin to pack everything).
 
 ```json
 {"op":"uv_unwrap","object":"box","method":"auto","margin":0.01}
@@ -821,7 +864,222 @@ with `keep_seams`), except for the UVs a primitive was created with:
 `create_primitive`'s `uv0` (kept through edits, `duplicate`, and `join` /
 `boolean` of primitives) is replaced quietly. Imported UVs and an earlier
 `uv_unwrap` still warn. It also warns when `method: "seams"` gave a single chart. The face
-count does not change, so `max_faces` never blocks it.
+count does not change, so `max_faces` never blocks it. With pins, `uv`
+also has `pinned_charts` (charts held by pins, not packed).
+
+### mark_seam
+
+(since 0.5.0) Marks UV seams on edges, or clears them with `"clear":true`.
+`uv_unwrap` cuts at marked seams in every method; `method: "seams"` cuts
+only there (plus boundaries, and charts that are not disks are still cut).
+Seams belong to the object: they are kept in the session and undo history,
+written to glTF (as `mesh.extras.meshforge_seams`, pairs of vertex indices;
+other tools ignore it) and read back on import, and they follow their edges
+through edits that keep edge ids (`extrude`, `inset`, `transform`, `loop_cut`
+gives both halves of a cut edge the seam, `subdivide` both child edges,
+`mirror` gives the mirrored edges the seam, `join` keeps every part's). An
+op that rebuilds edges (`boolean`, `decimate`, `bevel`, ...) warns when it
+dropped seams, an op that kept an edge but lost its flag says so, and an op
+that removes seam edges with their geometry (`delete_faces`) notes how many
+went; mark them again where needed. `export_glb` writes the seams of the
+mesh it exports: through a modifier stack that rebuilds edges (`bevel`,
+`decimate`) the evaluated mesh has none, so the file carries no seams for
+that object (apply or remove the modifier first, or export the cage).
+
+Give one of:
+
+* `edges`: edges, each as two vertex ids (`[[0,1],[1,2]]`).
+* `select`: an edge selector (see "Tags"): `{"edges":"border","of":{"tag":"top"}}`
+  (a cylinder's top rim), `{"sharper_than_deg":60}`, `{"edges":"vertical"}`.
+* `from_uv`: a UV layer name: marks the edges where that layer's islands
+  meet (seams from islands; for an imported model, or after `uv_unwrap`).
+* none: the border of the selected faces, or the edges between selected
+  vertices.
+
+```json
+{"op":"mark_seam","object":"box","select":{"edges":"border","of":{"tag":"top"}}}
+```
+
+```json
+{"op":"mark_seam","object":"box","select":{"all":true},"clear":true}
+```
+
+Result: `seams` = `{changed, total}`. A warning says when nothing matched or
+nothing changed. `query` with `"include":["seams"]` lists them.
+
+### uv_pin
+
+(since 0.5.0) Pins UV corners of a layer (default `uv0`), or unpins them
+with `"clear":true`. `uv_unwrap` keeps pinned UVs exactly where they are
+(see `use_pins`) and `uv_relax` does not move them: a pinned corner keeps its
+stored value bit for bit. Pinned corners of one UV point that hold different
+values (an old seam that is no longer a seam) each keep their own value, so
+the chart is torn there, and `uv_unwrap` warns: mark a seam along it. Pins are stored as the
+corner layer `<layer>_pin` (removed once nothing is pinned); edit the pinned
+UVs by hand, then re-unwrap to fit the rest of their charts around them.
+
+* `vertices`: pin every corner at these vertices.
+* `all`: every corner (with `clear`: unpin everything).
+* neither: the corners of the selected faces, or at the selected vertices.
+* `layer`: the UV layer; it must exist to pin.
+
+```json
+{"op":"uv_pin","object":"box","vertices":[0,1,2,3]}
+```
+
+Result: `pins` = `{changed, total}` (corners).
+
+### uv_stitch
+
+(since 0.5.0) Stitches UV islands together along seam edges: both sides of each edge get
+the same UVs (Blender's Stitch). By default the smaller island of each pair
+is first moved rigidly (rotation and translation) so the edges line up, then
+the points are merged at their midpoint; `"snap_islands": false` only merges
+the points (the islands stretch near the seam). The stitched edges' marked
+seams are cleared (`"clear_seams": false` keeps them). Edges on a boundary,
+already continuous, or joining two mirrored islands are skipped. Where
+three or more islands meet at a stitched vertex, all their points there
+become one. Pinned UVs (`uv_pin`) never move: an island holding a pin is
+never the one moved, and a stitched point with pinned corners takes their
+value (pinned corners with different UVs leave that point open, with a
+warning).
+
+* `edges` (vertex id pairs) or `select` (an edge selector); neither: the
+  border of the selected faces, or the edges between selected vertices.
+* `layer`: the UV layer (default `uv0`; must exist).
+
+```json
+{"op":"uv_stitch","object":"box","select":{"edges":"border","of":{"tag":"top"}}}
+```
+
+Result: `uv` (metrics after) with `stitched_edges` and `moved_islands`, and
+`seams` `{changed, total}` (the marked seams cleared).
+
+### uv_align
+
+(since 0.5.0) Aligns UVs. `mode: "rotate"` (default) turns each island so its edges
+follow the u and v axes (length-weighted, modulo 90 degrees), keeping its
+centre (Blender's Align Rotation). `mode: "straighten"` puts the selected
+UV points on one line: the same u (`axis: "u"`), the same v (`"v"`), or
+whichever spread is smaller (`"auto"`, default) (Blender's Align); corners
+of other faces holding the same UV points move with them, so no seam opens.
+Pinned UVs (`uv_pin`) never move: rotate leaves islands holding a pin as
+they are, and straighten runs the line through the pinned points (both with
+a warning).
+
+* `selected_only`: rotate only the islands of the selected faces (default
+  false); straighten acts on the selection (default true; an error if
+  nothing is selected).
+
+```json
+{"op":"uv_align","object":"box","mode":"rotate"}
+```
+
+Result: `uv` (metrics after) with `moved_islands` and `moved_corners`.
+
+### uv_texel
+
+(since 0.5.0) Texel density: how much UV space each island gets per unit of surface,
+reported in texels per metre at a texture `resolution` (default 1024).
+
+* `mode`: `measure` (default; changes nothing) reports the islands' area-weighted
+  `mean`, `min`, `max` and `cv` (spread: standard deviation / mean, 0 when
+  every island has the same density); `equalize` gives every island the mean
+  density (Blender's Average Islands Scale); `set` gives every island
+  `density` texels per metre.
+* `object`, or `objects` for one density across several objects (a prop's
+  parts textured at the same scale).
+* `layer`: the UV layer (default `uv0`; must exist).
+
+Islands holding a pinned UV (`uv_pin`) keep their density (with a warning);
+NaN or infinite UVs are an error, and so is a density that would move UVs
+beyond ±1e9. Islands scale about their own centres and are not repacked: run `uv_unwrap`
+(or `uv_lightmap`) afterwards if they must not overlap or must fit the unit
+square (a warning says so).
+
+```json
+{"op":"uv_texel","objects":["box","plank"],"mode":"equalize"}
+```
+
+Result: `texel` = `{layer, resolution, islands, mean, min, max, cv,
+cv_before}` (after; `cv_before` for equalize / set).
+
+### uv_udim
+
+(since 0.5.0) Packs the islands of a UV layer over UDIM tiles, each island inside one
+tile. Tile `1001 + k` covers `u` in `[k % 10, k % 10 + 1]` and `v` in
+`[k / 10, k / 10 + 1]` (v up, the UDIM convention; glTF stores v down, so
+the stored v of row `r` is in `[-r, 1 - r]`). Islands keep their shape and
+their relative sizes, and get rotation and a margin inside their tile.
+Every island in every tile is scaled by the same factor (each tile is
+packed, then all are brought to the smallest tile's scale: the fullest tile
+is filled, the others keep some room), so islands that shared one texel
+density still do; run `uv_texel` with `equalize` first to even it out (as
+Blender's Average Islands Scale before Pack Islands). Pinned UVs are not kept: every island is packed (with a warning).
+NaN or infinite UVs are an error.
+
+* `assign`: `balance` (default) spreads the islands over `tiles` tiles
+  (default 4), balancing their area; `keep` packs each island inside the
+  tile its centre is in now (Blender's Pack Islands with closest UDIM).
+* `margin`: gap between islands and to the tile border, tile units
+  (default 0.005, max 0.2).
+* `layer`: the UV layer (default `uv0`; must exist).
+
+```json
+{"op":"uv_udim","object":"box","tiles":2}
+```
+
+Result: `udim` = `[{tile, islands, efficiency}, ...]` (the tiles used) and
+`uv` (metrics after; UVs outside the unit square are expected).
+
+### uv_lightmap
+
+(since 0.5.0) Writes lightmap UVs into a second UV layer (default `uv1`): charts that
+never overlap, packed into the unit square with a padding in texels at a
+lightmap resolution, so a baker writes each texel once and filtering does
+not bleed between charts (Blender's Lightmap Pack). `uv0` and other layers
+are not touched. glTF export writes `uv1` as `TEXCOORD_1`.
+
+* `layer`: the layer to write (default `uv1`; `uv0` is refused: it holds the
+  texture UVs, which `uv_unwrap` writes).
+* `resolution`: the lightmap size in texels, 16 ..= 16384 (default 1024).
+* `padding`: gap between charts and to the border, texels at `resolution`
+  (default 2, max 64).
+* `islands`: `auto` (default: automatic low-stretch charts, fewest seams),
+  `faces` (one chart per face, like Blender's Lightmap Pack: each face
+  laid flat and packed by its bounding rectangle; no stretch, many seams) or `seams` (the marked seams).
+* `quality`: `standard` (default) or `high`, as `uv_unwrap`.
+
+```json
+{"op":"uv_lightmap","object":"box","resolution":512,"padding":4}
+```
+
+Result: `uv` as for `uv_unwrap` plus `padding_px`, the padding kept. When
+that many charts cannot keep the padding it is narrowed and a warning says
+so (raise `resolution`, or use `islands: "auto"` for fewer charts).
+
+### uv_relax
+
+(since 0.5.0) Relaxes existing UVs towards the 3D shape, island by island (as-rigid-as-possible
+iterations with an inversion-free line search; Blender's Minimize Stretch):
+less stretch and angle distortion, never a new flipped triangle. Pinned
+corners stay; each island keeps its size, and an island without pins keeps
+its centre. Islands are the layer's own (faces joined where the UVs agree);
+seams and packing do not change.
+
+* `layer`: the UV layer (default `uv0`; must exist).
+* `iterations`: most iterations per island (default 20, 1 ..= 1000); an
+  island stops early once nothing moves.
+* `selected_only`: only the selected faces' UVs move (with a vertex
+  selection: faces whose vertices are all selected); default false.
+
+```json
+{"op":"uv_relax","object":"box","iterations":30}
+```
+
+Result: `uv` as for `uv_unwrap` (after relaxing) plus `relaxed_islands`
+and `l2_stretch_before`. Islands may grow into a neighbour's margin when a
+squeezed island relaxes; re-pack with `uv_unwrap` if they must not touch.
 
 ### query
 
@@ -860,7 +1118,9 @@ loops; all of what export writes, in bind pose (the posed values are
 under `bbox`'s `pose`); `volume` is left out of an open mesh,
 and the shells of one object are summed, so overlapping shells count their
 shared space twice), `closed` (only `closed`), `valid` (the same as
-`validate`). `faces` entries
+`validate`), `seams` (since 0.5.0; marked UV seams: `{count, edges, pinned}` with the seam
+edges as vertex id pairs and the pinned UV corners per layer that has
+pins). `faces` entries
 also list each face's `tags`. Default: `["counts","bbox","selection"]`, or `["objects"]` when
 no `object` is given. `faces` / `vertices` details cover the given ids, else
 the selection, else everything, up to `limit` (256).
@@ -873,9 +1133,11 @@ the selection, else everything, up to `limit` (256).
 names), `query` returns one row per object in `query.scene`: `name` and
 what `include` asks for, of what export writes: `bbox` as `[min, max]`,
 `counts` as `tris` and `shells`, `volume` (when closed), `area`, `closed`,
-`validate` as `valid`. The default is `["bbox","closed"]`; `selection`,
-`faces`, `vertices`, `modifiers` and `tags` need one object. One call
-checks a whole build. A brief reply rounds the rows like any query and
+`validate` as `valid`, `tags` as each face tag on the object and its face
+count (`{}` when it has none). The default is `["bbox","closed"]`;
+`selection`, `faces`, `vertices` and `modifiers` need one object. One call
+checks a whole build: `["counts","tags"]` lists every asset's parts
+(`shells`) and part tags. A brief reply rounds the rows like any query and
 keeps the first 32 (then `brief_truncated`). Skeletons have no rows (a
 session holding only skeletons gets an empty `scene`): `["objects"]`
 without an object lists the objects and skeletons (counts, selection
@@ -891,6 +1153,12 @@ size).
 
 Result for a 2 m cube and an open grid:
 `"query":{"scene":[{"name":"box","volume":8,"area":24,"closed":true},{"name":"sheet","area":1,"closed":false}]}`.
+
+```json
+{"op":"query","objects":"*","include":["counts","tags"]}
+```
+
+Result for a default chair and table: `"query":{"scene":[{"name":"chair","tris":72,"shells":6,"tags":{"backrest":6,"legs":24,"seat":6}},{"name":"table","tris":108,"shells":9,"tags":{"apron":24,"legs":24,"tabletop":6}}]}`.
 
 ```json
 {"op":"query","object":"chest","include":["modifiers"]}
@@ -918,6 +1186,23 @@ skin a skeleton. `name` names a single object, or prefixes several
 Result: `created_objects`, and `counts` for a single object; `warnings` list
 repairs (non-manifold edges cut, vertices split).
 
+Materials come in as session materials with their factors, texture maps
+(base colour, metallic-roughness, normal, occlusion, emissive, with UV set,
+`KHR_texture_transform` and sampler), emissive colour and strength, alpha
+mode and texture-free extensions (others are dropped with a warning). The
+images they use are loaded into the session as the file's own bytes
+(named after the glTF image; an image already loaded with the same bytes
+is reused), so exporting again writes the same texture bytes. Vertex
+colours (`COLOR_0`) come in as the `color0` layer.
+
+An image that cannot be read (a broken data URI or buffer view) costs only
+the texture maps using it: they are dropped with a warning, and the rest
+of the materials come in. A texture that names both a core image and a
+WebP / KTX2 one (`EXT_texture_webp`, `KHR_texture_basisu`) keeps the core
+image, the file's own fallback, so a re-export writes only that; WebP- or
+KTX2-only textures are kept as they are. AVIF-only textures
+(`EXT_texture_avif`) are dropped with a warning.
+
 ### import_obj
 
 Imports Wavefront OBJ text given as base64, as one object (default name
@@ -944,7 +1229,11 @@ hard edges stay hard in any engine. `path` is echoed back in the result:
 the core never touches the filesystem, the CLI writes the file there.
 Faces with a material (`set_material`) export as one glTF primitive per
 material, with PBR `baseColorFactor`, `metallicFactor` and
-`roughnessFactor`.
+`roughnessFactor`, plus its texture maps: the images they use are
+embedded in the GLB as the bytes that were loaded (external `uri` images
+stay references), with samplers and `KHR_texture_transform`; WebP and KTX2
+images are written through `EXT_texture_webp` / `KHR_texture_basisu`
+(listed as required). Vertex colours export as `COLOR_0`.
 
 ```json
 {"op":"export_glb","objects":["box"],"normals":"flat","path":"out/box.glb"}
@@ -965,6 +1254,9 @@ warning, and the clip uses the first one's (example under `pose`). A
 posed joint whose bind is scaled unevenly gets a warning: glTF applies the
 clip's rotation after that scale, so viewers show the pose only
 approximately.
+
+Hair objects export as `LINES` primitives (see `hair_generate`); the
+result's `stats.line_segments` counts their segments.
 
 Result: `{"op":"export_glb","glb_base64":"Z2xURgIAAAA...","glb_bytes":1684,"path":"out/box.glb","stats":{"tris":12,"vertices":24,"bbox":{...},"glb_bytes":1684},...}`
 
@@ -1134,6 +1426,85 @@ every edit, `duplicate` and `join`.
 ```json
 {"op":"set_material","object":"crate","name":"panel","color":[0.4,0.27,0.14],"target":"selection"}
 ```
+
+**Texture maps.** `base_color_texture`, `metallic_roughness_texture`
+(roughness in G, metallic in B), `normal_texture` (tangent space, the
+glTF / MikkTSpace convention), `occlusion_texture` (R) and
+`emissive_texture` each take `{image, uv?, offset?, scale?, rotation_deg?,
+rotation?, transform_uv?, wrap_u?, wrap_v?, filter?, min_filter?, strength?}`:
+`image` names a `load_image` (or imported) image; `uv` picks the UV set
+(0 = `uv0`); `scale` then `rotation_deg` then `offset` transform the UVs
+(`KHR_texture_transform`: `"scale":[4,4]` tiles 4 times; `rotation` is the
+same angle in radians, glTF's unit, and is what imported textures report,
+exactly as in the file); `wrap_u` /
+`wrap_v` are `repeat` (default), `clamp` or `mirror`; `filter` `nearest`
+suits pixel art; `strength` is the normal map's bump scale or the
+occlusion strength (other maps refuse it). Colour maps multiply the
+factors, so a textured material usually keeps `color` white.
+`anisotropy_texture` (`KHR_materials_anisotropy`: R, G the direction in
+the tangent frame mapped from -1..1 to 0..1, B the strength; brushed metal,
+hair flow) takes the same keys, with `anisotropy_strength` (0..1; default
+1 with a map, else 0) and `anisotropy_rotation` (radians from the tangent).
+`clear_textures` removes maps (`["normal"]`). `emissive` `[r,g,b]` and
+`emissive_strength` make it glow; `alpha_mode` `mask` with `alpha_cutoff`
+cuts out leaves and fences, `blend` blends; `double_sided` draws both
+sides. Values you leave out keep their current value.
+
+Images come from `load_image` (bytes, or an external `uri` as here):
+
+```json
+[{"op":"load_image","name":"wood_albedo","uri":"textures/wood_albedo.png"},{"op":"load_image","name":"wood_normal","uri":"textures/wood_normal.png"},{"op":"load_image","name":"wood_orm","uri":"textures/wood_orm.png"}]
+```
+
+```json
+{"op":"set_material","object":"crate","name":"wood","color":[1,1,1],"base_color_texture":{"image":"wood_albedo"},"normal_texture":{"image":"wood_normal","strength":0.8},"metallic_roughness_texture":{"image":"wood_orm"},"occlusion_texture":{"image":"wood_orm"}}
+```
+
+```json
+{"op":"set_material","object":"crate","name":"tiles","base_color_texture":{"image":"wood_albedo","scale":[8,8],"rotation_deg":90},"roughness":0.6,"target":"selection"}
+```
+
+```json
+{"op":"set_material","object":"crate","name":"grille","base_color_texture":{"image":"wood_albedo"},"alpha_mode":"mask","alpha_cutoff":0.4,"double_sided":true,"faces":[0]}
+```
+
+Errors: `invalid_argument` (field e.g. `normal_texture.image`) for an image
+that is not loaded (the expected value lists the loaded names), a `uv`
+above 7, a `strength` on a map that has none, or a map both set and
+cleared.
+
+### paint_vertex_colors
+
+Paints vertex colours: linear RGBA per face corner, kept in the `color0`
+layer and exported as glTF `COLOR_0` (engines multiply it with the base
+colour, or use it for masks and tinting). `color` paints one colour;
+`gradient` spreads 2 to 16 `colors` evenly along a line (`from` -> `to`,
+`kind` `linear`, the default) or out from a `center` to a `radius`
+(`kind` `radial`), clamped past the ends. By default every face is
+painted; `faces` paints those faces' corners (sharp borders: neighbours
+keep their colours), `vertices` the corners around those vertices, and
+`"target":"selection"` the selected faces or vertices. Unpainted corners
+are white. `"remove":true` deletes the colours. Colours stay on their
+corners through every edit, modifiers, `duplicate` and `join`.
+
+```json
+{"op":"paint_vertex_colors","object":"leaves","gradient":{"colors":[[0.25,0.15,0.05],[0.2,0.6,0.15]],"from":[0,0,0],"to":[0,3,0]}}
+```
+
+```json
+{"op":"paint_vertex_colors","object":"crate","faces":[4],"color":[0.9,0.1,0.1]}
+```
+
+```json
+{"op":"paint_vertex_colors","object":"box","gradient":{"kind":"radial","colors":[[1,1,1],[0.3,0.3,0.3]],"center":[0,0.5,0],"radius":1.2}}
+```
+
+Result: `painted_corners`, plus the usual `counts` / `stats`.
+
+Errors: `invalid_argument` for a missing colour (field `color`), both
+`color` and `gradient`, a gradient with fewer than 2 or more than 16
+colours, a linear gradient without `from`/`to` (or with `from` equal to
+`to`), or a radial one without `center`/`radius`.
 
 ### duplicate
 
@@ -1518,6 +1889,101 @@ points, a repeated point, or no area (`sections[k].points`); a scale of 0
 the wrong shape is a `parse` error naming it (`sections[2].offset`: offset
 takes 3 numbers `[x, y, z]`, not `[x, z]`); its hint shows a correct section.
 
+### asset
+
+Builds a whole game prop in one call from a few parameters: `chair`,
+`table`, `stool`, `barrel`, `crate`, `house`, `fence`, `lamp_post`,
+`staircase`, `bridge`, `potion_bottle`, `sword`, `axe`, `shield`, `tree`
+or `rock`. The asset fills `size` (`[x, y, z]` in metres; round parts fit inside it),
+stands on y = 0 with its base centre at `center` (default origin), and is
+turned by `rotate_deg` about +Y. It is one object made of separate closed
+parts (never welded; parts touch or overlap, and no two share a vertex),
+with UVs in metres (box projection on flat parts, cylindrical on round
+ones: one UV unit is one metre, for tiling textures) and materials. Each
+part's faces carry a tag, listed in `new_tags`, so a follow-up edit
+selects a part with `{"tag":"legs"}`. An existing session material of the
+same name is reused as it is: `set_material` `wood` once and every later
+asset uses it. Kind-specific fields on another kind are errors (`field`
+names the field; the message lists what the kind takes). Deterministic;
+the face count is checked against the budget first. To check every part
+of a scene in one call: `{"op":"query","objects":"*","include":["counts","tags"]}`.
+
+| kind | default size | fields | tags (materials) |
+|---|---|---|---|
+| `chair` | [0.45, 0.9, 0.5] | `seat_height` (half the height; 0.15..0.85 of it), `back` (true; false: a stool, height = seat), `arms` (false; needs back) | `seat`, `legs` (rear legs run up as back posts), `backrest`, `arms` (wood) |
+| `table` | [1.6, 0.75, 0.9] | `shape` rect / round (oval when x != z), `apron` (true; rect only), `segments` (32) | `tabletop`, `legs`, `apron` (wood) |
+| `stool` | [0.36, 0.45, 0.36] | `shape` round / rect (round), `legs` 3..=6 (3), `rungs` (true), `segments` (32) | `seat`, `legs`, `rungs` (wood) |
+| `barrel` | [0.6, 0.9, 0.6] | `hoops` 0..=8 (4), `bulge` 0..=0.5 (0.15: middle radius / end radius - 1), `segments` (32) | `body`, `lid` (the top cap, also `body`), `hoops` (wood, metal) |
+| `crate` | [0.6, 0.6, 0.6] | `braces` (true) | `body`, `frame`, `braces` (wood, wood_dark) |
+| `house` | [6, h, 5]: without `size` the height h follows `floors` and the roof; a given `size` needs all three | `floors` 1..=4 (1), `roof` gable / hip / flat (gable), `door` (true, on +Z), `windows` 0..=8 per floor on the front and on the back (2), `chimney` (true) | `walls`, `roof`, `door`, `windows`, `chimney` (wall, roof, wood, glass, stone) |
+| `fence` | [3, 1, 0.08], along x | `panels` 1..=32 (3), `pickets` 0..=16 per panel (4; 0: rails only) | `posts`, `rails` (two per panel), `pickets` (wood) |
+| `lamp_post` | [0.5, 3, 0.5] | `segments` (32) | `base`, `pole`, `lamp`, `lamp_cap` (metal, lamp_light: emissive) |
+| `staircase` | [1, 3, 3.6], rising towards -Z | `steps` 2..=64 (about 18 cm each), `rails` (true) | `treads`, `stringers`, `posts`, `handrails` (wood, wood_dark) |
+| `bridge` | [4, 1.6, 1.4], spanning x | `rails` (true), `arch` 0..=0.8 (0.4; 0: flat) | `planks`, `beams`, `posts` (corner legs, and rail posts), `handrails` (wood, wood_dark) |
+| `potion_bottle` | [0.1, 0.18, 0.1] | `fill` 0 or 0.05..=1 (0.7; 0: empty), `segments` (32) | `bottle`, `liquid`, `cork` (bottle_glass: alpha 0.35, potion: emissive, cork) |
+| `sword` | [0.24, 1, 0.05]: guard width, length, thickness | `segments` (32) | `blade`, `guard`, `grip`, `pommel` (metal, leather) |
+| `axe` | [0.3, 0.75, 0.05]: head width, length, thickness | `double` (false: butt at -X, edge at +X) | `handle`, `head` (wood, metal) |
+| `shield` | [0.6, 0.6, 0.08], facing +Z | `shape` round / heater / rect (round; round is oval when x != y), `segments` (32) | `board`, `boss`, `rim` (round only) (wood, metal) |
+| `tree` | [2, 4, 2] | `shape` round / cone (round: leafy; cone: pine), `crowns` 1..=8 (4: leaf clusters, or cones), `seed` (0) | `trunk`, `branches` (round, one per side crown), `leaves` (bark, leaves) |
+| `rock` | [1, 0.6, 0.8] | `pieces` 1..=6 (1: a boulder; more: a pile), `seed` (0) | `rocks` (stone) |
+
+House: without `size`'s height it is 2.7 m per floor plus the roof (and
+chimney); with it, the roof takes 15-50% of the height below the chimney
+top and the floors share the walls. Windows too wide for their wall are
+narrowed (a warning says so); if they cannot fit, `windows` is the error.
+
+Sword and axe stand on their pommel / handle end with the head up; lay
+one down with `transform` (`"rotate_deg":[0,0,90]`). With `rails` the
+staircase's and the bridge's heights include the handrails (staircase 0.9
+m, at most 30% of the height; bridge 0.9 m, at most 45%). A bridge stands
+on its four corner legs; its deck rises by `arch` of its height to the
+middle.
+
+Tree and rock are low-poly (8-sided trunk, faceted crowns and stones) and
+vary with `seed`: the same seed always builds the same mesh on a given
+platform (like every round part, they use `f32` sine and cosine, which
+may differ in the last bit between platforms), a different one another
+shape with the same parts, filling the same size. Scatter a
+forest by giving each tree its own `seed` and `center`.
+
+```json
+{"op":"asset","kind":"chair","seat_height":0.45}
+```
+
+```json
+{"op":"asset","kind":"house","size":[6,5.5,5],"roof":"hip","windows":2,"center":[4,0,0]}
+```
+
+```json
+{"op":"asset","kind":"fence","size":[6,1.1,0.1],"panels":4,"pickets":6}
+```
+
+```json
+{"op":"asset","kind":"shield","shape":"heater","size":[0.5,0.7,0.08]}
+```
+
+```json
+{"op":"asset","kind":"tree","shape":"cone","seed":7,"center":[3,0,-2]}
+```
+
+Result: `new_tags` lists the part tags in build order (`["seat","legs","backrest"]`;
+none is a built-in tag name, so `mirror` and edits leave them alone). A
+brief reply keeps the line (with `new_tags`, which the next edit selects
+by) and the object summary, whose `shells` counts the parts.
+
+Errors (`invalid_argument`, `field` names it): a field the kind does not
+take; a size component outside 0.01..10000 (`size[1]`); a largest size
+more than 1000 times the smallest (`size`); a `center` component that is
+not finite or beyond half the coordinate limit (`center[0]`); a
+`rotate_deg` that is not finite or beyond ±36000; a seat height outside
+0.15..0.85 of the height, or any `seat_height` with `back` false (the
+seat is then the top: set `size`'s y); `arms` without `back`; `apron` on a
+round table; a `shape` the kind does not have (heater on a table, cone
+on a shield, ...); `hoops`, `bulge`,
+`floors`, `windows`, `segments`, `panels`, `pickets`, `fill`, `legs`,
+`steps`, `arch`, `crowns` or `pieces` out of range; windows that do not fit the wall; more
+fence panels or pickets than the length can hold (`panels`, `pickets`).
+
 ### create_text
 
 Adds 3D text for signs, shop fronts, labels and titles: the string,
@@ -1659,6 +2125,319 @@ convert it);
 `name`) for an empty name or `builtin`, or a ninth font; (field `data`)
 for data over 32 MB. Builds without the `ttf` cargo
 feature answer `unsupported_op`.
+
+### load_image
+
+Loads a texture image for `set_material`'s texture maps: PNG, JPEG, WebP
+or KTX2 bytes (base64 `data`; the meshforge CLI also takes `"path"`). The
+bytes are kept exactly as given, never decoded or re-encoded, and
+`export_glb` embeds them in the GLB. `uri` instead names an external image
+(`.png`, `.jpg`, `.webp`, `.ktx2`) that the glTF refers to; nothing is
+embedded and the file must sit next to the exported `.glb`. `name`
+defaults to `image` (made unique); loading a name again replaces that
+image (with a warning; materials using it show the new one). Images stay
+in the session and are not undo steps; at most 256 images, 64 MB each,
+512 MB in all.
+
+```json
+{"op":"load_image","name":"wood_albedo","path":"textures/wood_albedo.png"}
+```
+
+```json
+{"op":"load_image","name":"wood_normal","data":"iVBORw0KGgoAAAANSUhEUgAA..."}
+```
+
+```json
+{"op":"load_image","name":"sky","uri":"textures/sky.jpg"}
+```
+
+Result: `{"op":"load_image","image":{"name":"wood_albedo","mime":"image/png","width":1024,"height":1024,"bytes":812345,"loaded":["wood_albedo"]},...}`
+
+Errors: `invalid_argument` (field `data`) for bytes that are not PNG,
+JPEG, WebP or KTX2, or over the size limits; (field `path`) when `path`
+reaches the library instead of the CLI; (field `uri`) for an empty or
+`data:` URI or one without an image extension; (field `name`) for a 257th
+image.
+
+### generate_texture
+
+Procedural PBR textures, made in the session: seeded and deterministic
+(same recipe and seed, same texels on every machine and thread count),
+seamless by default, multithreaded. Give a `preset` (`wood`, `stone`,
+`brick`, `metal`, `fabric`, `grass`, `dirt`, `rust`, `tiles`, `marble`)
+or a `recipe` (below), optionally `size` (1..=4096 texels, presets 1024),
+`seed` and `tileable`. The maps are stored as PNG images like
+`load_image` images (no undo step; at most 256 images, 512 MB in all):
+`<name>_base_color` (sRGB), `<name>_normal` (when the recipe has a
+`normal` map; glTF convention) and `<name>_orm` (R ambient occlusion, G
+roughness, B metallic: one image for glTF's occlusion and
+metallic-roughness maps). `name` defaults to the preset name (else
+`texture`); generating the same name again replaces those images. The
+material step's arguments (`object`, `target`, `faces`, `material`) are
+checked before anything is made; if the material step still fails, the
+images are put back as they were. The result's `tileable` is true only
+when the maps really tile: a `tileable` recipe that uses wave `rings` or a
+`gradient` (which do not repeat) reports false with a warning.
+
+With `object`, it also creates or updates the material `material`
+(default: `name`) with those maps and factors 1, and assigns it like
+`set_material` (`target`, `faces`; `uv_scale` `[4,4]` repeats the tile 4
+times across the UVs). The object needs UVs (`uv0`: primitives have them,
+else run `uv_unwrap`); without them the result warns.
+
+`projection` `triplanar` (needs `object` with `uv0`) bakes the maps onto
+the object's own UV layout instead of making a tile: each texel takes the
+surface point under it, the pattern is evaluated on the three axis planes
+through that point (`scale` world units per tile, default 1) and blended
+by the surface normal (`sharpness`, default 4), so it runs across UV seams
+without a break and does not stretch with the UVs; texels outside the
+islands are filled 8 texels out. The normal, AO and wear maps come from
+the baked height in UV space (relative to the UV axes). The result adds
+`projection` and `uv_coverage` (share of texels inside the islands).
+
+```json
+{"op":"generate_texture","name":"rock_skin","preset":"stone","size":256,"object":"box","projection":"triplanar","scale":0.5}
+```
+
+```json
+{"op":"generate_texture","preset":"wood","size":256,"seed":3,"object":"box","uv_scale":[2,2]}
+```
+
+```json
+{"op":"generate_texture","name":"tiles","preset":"tiles","size":128}
+```
+
+A **recipe** is a list of named scalar `fields` (each a stack of
+`layers`, bottom first; a field may use earlier fields), then outputs that
+read the fields:
+
+```json
+{"op":"generate_texture","name":"rock","recipe":{"size":256,"seed":7,"fields":[{"name":"cells","layers":[{"pattern":{"type":"voronoi","scale":6,"feature":"edge"},"levels":[0,0.12]}]},{"name":"grit","layers":[{"pattern":{"type":"noise","scale":24,"detail":6}}]},{"name":"h","layers":[{"pattern":{"type":"field","name":"cells"},"power":0.5},{"pattern":{"type":"field","name":"grit"},"blend":"overlay","opacity":0.3}]}],"base_color":[{"field":"grit","ramp":[{"pos":0,"color":"#5d5850"},{"pos":1,"color":"#b0a99c"}]}],"roughness":{"field":"grit","ramp":[[0,0.95],[1,0.75]]},"height":{"field":"h","depth":0.015},"normal":{},"ao":{"radius":0.02}}}
+```
+
+Patterns (`{"type": ..., ...}`; every value about 0..1; `scale` is cells
+across the tile, a number or `[x, y]`, rounded to whole cells when
+tileable; `seed` adds to the recipe seed):
+
+* `noise`: `scale` (4), `basis` `perlin` | `simplex`, `fractal` `fbm` |
+  `multifractal` | `hybrid` | `ridged` | `hetero`, `detail` (octaves
+  1..=16, fractional, 4), `roughness` (0.5), `lacunarity` (2), `offset`
+  (1), `gain` (2), `distortion` (domain warp, 0).
+* `voronoi`: `scale` (5), `randomness` (1), `metric` `euclidean` |
+  `manhattan` | `chebyshev` | `minkowski` (`exponent` 0.5), `feature`
+  `f1` | `f2` | `f2_f1` | `edge` (distance to the cell border) | `cell` (a
+  random value per cell).
+* `wave`: `kind` `bands` | `rings`, `direction` `x` | `y` | `diagonal`,
+  `profile` `sine` | `saw` | `triangle`, `scale` (waves across, 5),
+  `phase`, `distortion` (in waves), `detail`, `detail_scale`,
+  `detail_roughness`.
+* `gradient`: `kind` `linear` | `quadratic` | `easing` | `diagonal` |
+  `spherical` | `quadratic_sphere` | `radial`, `direction`.
+* `brick`: `columns` (4), `rows` (8), `mortar` (fraction of the row
+  height, 0.06), `mortar_smooth`, `offset` (0.5), `offset_frequency` (2),
+  `output` `mask` (1 on bricks) | `mortar` | `value` (random per brick).
+* `checker`: `scale` (8); 1 on even squares.
+* `field` (`name`: an earlier field), `constant` (`value`).
+
+Each layer may remap its pattern (`levels` `[lo, hi]` to 0..1 clamped,
+then `power`, then scalar `ramp` `[[pos, value], ...]`, then `invert`)
+and blends onto the layers below with `blend` `mix` (default) | `add` |
+`subtract` | `multiply` | `screen` | `overlay` | `soft_light` |
+`difference` | `darken` | `lighten`, `opacity` (1) and `mask` (an earlier
+field scaling the opacity per texel).
+
+Outputs: `base_color` is a stack of `{field, ramp: [{pos, color}]}` or
+`{color}` layers (colours `"#rrggbb"` or sRGB `[r,g,b]`; ramps blend in
+linear light) with `blend`, `opacity`, `mask`; `roughness` and `metallic`
+are `{value}` or `{field, ramp?}` (defaults 0.5 and 0); `height`
+`{field, depth}` (depth: relief of height 0..1 as a fraction of the tile
+width, 0.02) drives `normal` `{strength?}`, `ao` `{radius?, strength?,
+directions?, steps?}` (horizon search on the height) and `wear`
+`{amount?, radius?, color?, roughness?, metallic?, mask?}` (edge wear on
+convex parts of the height).
+
+Result: `{"op":"generate_texture","texture":{"width":1024,"height":1024,"seed":3,"tileable":true,"projection":"tile","images":[{"name":"wood_base_color","map":"base_color","bytes":912345},{"name":"wood_normal","map":"normal","bytes":1204567},{"name":"wood_orm","map":"orm","bytes":402345}],"ms":180.5},"material":{...},"assigned_faces":6,...}`
+
+Errors: `invalid_argument` (field `preset`) for a missing or unknown
+preset; (field `recipe`) for a bad recipe (the reason names the bad key or
+value); (field `size`) for a side over 4096, more working memory than 2 GB
+(512 MB on wasm32: 2048 fits every preset, 4096 does not), more work than
+8 x 2^30 units (8 per texel and layer, 1 per AO tap, i.e. `directions` x
+`steps` per texel, per wear-blur tap and per triplanar raster test and
+margin read; both estimated before anything is allocated), or images over
+the session's limits; `face_not_found` for a bad face id in `faces`; (field `object`) for
+`material`, `uv_scale`, `target` or `faces` without `object`, `projection` `triplanar` without `object` or on an object without `uv0`; (field `scale`) for `scale`/`sharpness` without triplanar; (field `uv_scale`) with triplanar. Builds
+without the `texgen` cargo feature answer `unsupported_op`.
+
+### bake_ao
+
+Bakes ambient occlusion of `object` into a session image (PNG, grey: 1 =
+open, 0 = occluded) over its UV set `uv` (default 0, so run `uv_unwrap`
+first if the object has no UVs). From every texel whose centre lies in a
+UV triangle, `samples` rays (default 64) leave the surface cosine-weighted
+around its normal; a ray hitting the object or an occluder within
+`distance` (scene units, default 1) darkens the texel. `occluders`
+defaults to every other object (`[]`: the object alone). `normals`: `mesh`
+(default: the object's own, as export shows it), `smooth` or `flat`.
+`margin` (default 16) pads the UV islands outward so mipmaps do not bleed.
+The image is stored as `image` (default `<object>_ao`; an image of that
+name is replaced) for `set_material`'s `occlusion_texture`, and
+`export_glb` embeds it. `size` (default 1024) or `width`/`height` set the
+resolution, `bit_depth` 8 (default) or 16 the PNG depth. The same `seed`
+gives the same bytes on every machine and thread count. `denoise`
+(0..=8 passes, default 0 = off) runs an edge-aware filter over the
+result: it smooths sampling noise but keeps creases, contact edges and
+UV islands apart, so 2-4 passes bring a low `samples` bake much closer to
+a converged one (judged by PSNR against a converged reference, not
+identical); it is deterministic too. After filtering it restores the
+brightness the filter dropped: each channel is rescaled by a
+geometry-only blur of the input over the result, so the correction is
+local (within the filter's reach, 2^passes texels), per channel (no hue
+shift) and at most 2x (also clamped to the input's range). On the bench
+terrain the mean stays within 0.1% at 4-32 samples. Limit: where the
+local mean needs more than 2x, such as sparse bright fireflies on a
+near-black background, the map still loses part of that energy (up to
+~96% of a firefly on black); use more `samples` there. Like
+`load_image`, a bake is not an undo step and does not change the object.
+
+```json
+{"op":"bake_ao","object":"box","size":256,"samples":16,"distance":0.5}
+```
+
+```json
+[{"op":"bake_ao","object":"box","image":"box_ao","size":256,"samples":16,"occluders":["plank"]},{"op":"set_material","object":"box","name":"box_ao_mat","occlusion_texture":{"image":"box_ao"}}]
+```
+
+Result: `{"op":"bake_ao","image":{"name":"box_ao","mime":"image/png","width":256,"height":256,"bytes":31842,"loaded":["box_ao"]},"bake":{"map":"ao","width":256,"height":256,"samples":16,"baked_texels":38000,"margin_texels":9100,"coverage":0.58,"mean":0.83,"occluder_triangles":24},...}`
+
+Warns when no texel centre falls in a UV triangle (empty image). Errors:
+`unknown_object` (the object or an occluder); `invalid_argument` (field
+`uv`) when the object has no such UV set; (`distance`) not > 0; (`size`,
+`width`, `height`) outside 1..=16384; (`samples`) outside 1..=65536 or
+width x height x samples over 2^34; (`margin`) over 1024; (`bit_depth`)
+not 8 or 16; (`image`) empty, or over the session's image limits; (`size`)
+when the bake's working memory would pass 2 GB (512 MB in 32-bit wasm)
+or its pixels would pass 128 MB, twice the 64 MB image limit (both
+checked before baking), or when the encoded PNG passes 64 MB (checked
+after encoding; baked maps usually compress well, so an 8192² 8-bit AO
+map fits): bake smaller, or at 8 bits. The 2x allowance assumes the `png`
+cargo feature (deflate); builds without it write uncompressed PNGs, so
+their pre-check refuses pixels over 64 MB (1x). `denoise` raises the
+working memory per texel, and the largest square bake is
+sqrt(limit / bytes per texel): denoised AO (16 + 112 bytes) is about
+2048² in 32-bit wasm and 4096² on 64-bit targets (with the denoise's
+earlier 64 bytes, before its energy correction: 2590² and 5181²); a
+denoised lightmap (40 + 112 bytes) tops out at about 1879² per object in
+32-bit wasm (was 2272²), less when other objects are baked in the same
+call. Builds without the `bake` cargo feature answer
+`unsupported_op`.
+
+### bake_normal
+
+The high-to-low bake: a normal map of detailed `source` objects (a
+sculpt, a dense scan, a boolean-heavy model) on `object`'s UV set `uv`, so
+a light model looks detailed. From every texel a ray starts `extrusion`
+outside the object (default 1% of its bounding-box diagonal: raise it until
+the source fits inside that cage) and runs inward along the object's
+normal; the first source surface it hits within `max_distance` (0 =
+unlimited) gives the normal stored. `space`: `tangent` (default:
+MikkTSpace as glTF, Blender and game engines read it, green up) or
+`object`. `samples` (default 1) spreads that many rays over each texel to
+smooth edges. A texel whose rays miss keeps the object's own normal and is
+counted in `misses` (a warning when over 10%). `height_image` also stores a
+16-bit height map: 0.5 on the object's surface, `0.5 ± h / (2 ·
+height_range)` for source surfaces `h` outside / inside it (`height_range`
+default: the largest height found, reported); both maps are encoded and
+checked against the image limits before either is stored, so a refusal
+stores neither. Use the normal map as
+`set_material`'s `normal_texture`. Like `bake_ao`: `image` default
+`<object>_normal`, `size` / `width` / `height`, `margin`, `normals`,
+`bit_depth`, `apply_modifiers`; not an undo step.
+
+```json
+{"op":"bake_normal","object":"box","source":["plank"],"size":256,"extrusion":0.1,"height_image":"box_height"}
+```
+
+Result: `{"op":"bake_normal","image":{"name":"box_normal","mime":"image/png","width":256,"height":256,...},"bake":{"map":"normal","width":256,"height":256,"samples":1,"baked_texels":38000,"margin_texels":9100,"coverage":0.58,"occluder_triangles":12,"misses":30000,"height_image":"box_height","height_range":0.4},...}`
+
+Errors: `unknown_object` (the object or a source); `invalid_argument`
+(field `source`) empty or naming the object itself; (`extrusion`,
+`max_distance`) negative; (`samples`) outside 1..=256; (`height_image`)
+empty or the normal map's own name; (`height_range`) not > 0; and the
+`bake_ao` errors for `uv`, `size`, `margin`, `bit_depth`, `image`.
+
+### bake_curvature / bake_thickness
+
+Mask maps for texturing (edge wear, dirt, subsurface), baked into
+`object`'s UV set `uv` like `bake_ao` (same `image` default
+`<object>_curvature` / `<object>_thickness`, `size` / `width` /
+`height`, `margin`, `bit_depth`, `apply_modifiers`; not undo steps).
+
+`bake_curvature` stores the mesh's mean curvature, computed per vertex
+(cotangent Laplacian on the welded mesh) and interpolated: `mode`
+`signed` (default) maps it to `0.5 + H · scale` (0.5 flat, lighter
+convex, darker concave, like Blender's Pointiness), `convexity` keeps
+the convex side and `cavity` the concave side (black elsewhere). `scale`
+0 (default) picks one so the 99th percentile fills the range; the result
+reports the scale used. Curvature follows the mesh's own resolution: bake
+from a well-tessellated mesh.
+
+`bake_thickness` sends `samples` (default 64) cosine-weighted rays into
+the object from every texel and stores the mean distance to the far side,
+capped at `distance` (default 1), over `distance`: 1 = at least that thick
+(or open), towards 0 = thin. `seed`, `normals` as in `bake_ao`.
+
+```json
+{"op":"bake_curvature","object":"box","size":256,"mode":"convexity"}
+```
+
+```json
+{"op":"bake_thickness","object":"box","size":256,"samples":16,"distance":0.5}
+```
+
+Result: `{"op":"bake_curvature","image":{"name":"box_curvature",...},"bake":{"map":"curvature","width":256,"height":256,"samples":1,"baked_texels":38000,"margin_texels":9100,"coverage":0.58,"occluder_triangles":12,"scale":0.21},...}`
+
+Errors: `invalid_argument` (field `scale`) negative; (`distance`) not
+> 0; and the `bake_ao` errors for `uv`, `size`, `samples`, `margin`,
+`bit_depth`, `image`.
+
+### bake_lightmap
+
+Bakes lightmaps for a whole scene: the diffuse light each surface
+receives, direct from the `lights` plus `bounces` (default 3) indirect
+bounces off every other surface, into each object's lightmap UV set `uv`
+(default 1: run `uv_lightmap` first). Stored as `<object>_lightmap`
+images (16-bit PNG by default), one per baked object (`objects`, default
+all; every object still casts shadows and bounces light). The value is
+irradiance / π in linear RGB without the surface's own colour (as
+Blender's Diffuse bake with Color off): multiply by the base colour when
+shading. Surfaces bounce light in their material's base colour (0.8 grey
+without a material); emissive materials (`emissive` × `emissive_strength`)
+are lights too. Lights use Blender's units: `{"type":"sun","direction":
+[x,y,z],"strength":3}` (irradiance in W/m² facing it, `direction` is where
+the light travels) and `{"type":"point","position":[x,y,z],"power":100}`
+(watts). `samples` (default 64) points per texel (spread over its area, each with direct light and one indirect path), `size` (default 512)
+texels per side per object, `margin` (default 4). PNGs clip above 1:
+`exposure` scales before writing, and the result's `max_value` reports
+the brightest texel. The same `seed` gives the same images on every machine.
+`denoise` (0..=8 passes, default 0 = off) runs the same edge-aware filter
+as `bake_ao`'s over each lightmap, with the same correction (local, per
+channel, at most 2x; the same sparse-firefly limit): on the bench room
+the mean lightmap value stays within 0.1% at 4, 8, 16 and 32 samples
+(before the correction it dropped by 4.3%, 2.3%, 1.1% and 0.5%, where
+the filter rejected fireflies near lights). `lights` takes at most 64 lights.
+
+```json
+[{"op":"uv_lightmap","object":"box"},{"op":"bake_lightmap","objects":["box"],"lights":[{"type":"sun","direction":[0.3,0.5,-1],"strength":3},{"type":"point","position":[0,0,3],"power":200}],"size":64,"samples":8,"bounces":2}]
+```
+
+Result: `{"op":"bake_lightmap","image":{"name":"box_lightmap",...},"lightmap":{"images":["box_lightmap"],"objects":["box"],"size":64,"samples":8,"bounces":2,"scene_triangles":2400,"max_value":1.12},...}`
+
+Errors: `unknown_object`; `invalid_argument` (field `uv`) when a baked
+object has no such UV set; (`lights[i]`) a sun without a direction, a
+negative strength or power, a non-finite position or colour; (`size`,
+`samples`, `bounces`, `denoise`, `margin`, `exposure`, `bit_depth`) out of range,
+or size² × samples × bounces × objects over 2^34.
 
 ### create_skeleton / auto_weights / transfer_weights
 
@@ -2142,6 +2921,445 @@ twice counts once), `frames` (0 or over 100000),
 substeps (plus the colliders' triangles) is over 2^28
 (simulate fewer frames per call: the cloth keeps its shape between calls);
 `op_failed` if the simulation blows up (nothing changed).
+
+### hair_generate / hair_interpolate
+
+Hair and fur as strands (curves) rooted on any mesh, like a Blender hair
+curves object. A **hair object** holds strands, not faces: it takes
+`hair_*` ops, `query`, `export_glb`, `rename_object`, `delete_object`,
+checkpoints and undo; mesh ops (and naming it as another op's operand)
+answer `invalid_argument` with a hint.
+
+`hair_generate` grows straight **guide** strands along the smooth normal
+of a mesh (Blender's Generate Hair Curves). Give `count` (exact, default
+1000) or `density` (strands per square unit of surface), a `seed`,
+`length` (default 0.1), `length_random` (0..1: lengths fall in
+`[length x (1 - length_random), length]`) and `points` per strand
+(2..1024, default 8). Roots are spread evenly: each triangle gets its
+area's share of the count rounded up or down, and roots inside a
+triangle follow a low-discrepancy sequence, so there are no random
+clumps or bald patches. Restrict where hair grows with `faces`, `tag`,
+`"selected":true` (the surface's face selection) and `vertex_group` (a
+vertex float layer, or a bone of the surface's skeleton: its skin
+weights scale the density, like a Blender vertex group); `min_distance`
+drops roots closer than that to an earlier one (Poisson-disk style).
+`radius` / `tip_radius` set each strand's width (default 0.0005 tapering
+to 0). Painted image maps: `density_texture` keeps each root with the
+probability the map gives at its UV and `length_texture` scales lengths
+(see "Texture groom maps" below).
+
+```json
+{"op":"create_primitive","kind":"uv_sphere","name":"head","radius":0.1,"segments":32,"rings":16}
+```
+
+```json
+{"op":"hair_generate","object":"head","name":"guides","count":300,"length":0.15,"points":8}
+```
+
+```json
+{"op":"hair_generate","object":"head","name":"fuzz","density":40000,"length":0.02,"length_random":0.4,"points":4,"seed":7}
+```
+
+Result: `"hair":{"kind":"guides","strands":300,"points":2400,"points_per_strand":8,"surface":"head","length":[0.15,0.15,0.15],"radius":[0.0005,0.0],"colored":false}`
+plus `stats.bbox` of the strands.
+
+`hair_interpolate` adds a hair object of **child** strands from a guide
+hair object (Blender's Interpolate Hair Curves), rooted on the guides'
+surface with the same mask fields (and `density_texture`). Each child blends the shapes of its
+`guides` nearest guides (default 4; 1 copies the nearest guide) with
+weights that fall to zero smoothly as a guide leaves the neighbour set,
+so child shapes change continuously across the surface; a child on a
+guide's root copies that guide. `follow_normal` (default true) turns
+each guide's shape to the surface normal at the child's root;
+`part_by_islands` (default true) blends only guides on the child's own
+mesh island (two ears, separate eyebrows). `points` resamples (default:
+the guides'). Children blend width and melanin from their guides (and
+take `color` from the nearest one); `radius` / `tip_radius` override
+the width. Default `count`: 10 per guide.
+
+```json
+{"op":"hair_interpolate","object":"guides","name":"hair","count":20000,"guides":4}
+```
+
+Result: `"hair":{"kind":"children","strands":20000,...,"guides":"guides"}`.
+
+Export: `export_glb` writes each hair object as a node whose mesh has
+one `LINES` primitive (mode 1): `POSITION`, an index pair per segment,
+per-point `_RADIUS` (glTF allows application attributes starting with
+`_`; viewers ignore them), and when set `_MELANIN`, `_MELANIN_REDNESS`
+and `COLOR_0`. The node's `extras.meshforge_curves` holds `curves`,
+`points`, `points_per_curve`, `kind` and `surface`. three.js's
+GLTFLoader shows it as `LineSegments`. `export_stl` skips hair. A hair
+object made by these ops is replayed with the session like any other.
+
+Budget: hair counts points, not faces: at most 33,554,432 points per hair
+object and 67,108,864 for the session, checked from the arguments before
+anything is allocated (`budget_exceeded` with `limit_kind` `hair_points`
+or `hair_points_total`, and `estimated_faces` counting points).
+
+Errors: `invalid_argument` for a hair object as the surface (or a mesh
+as the guides), a mask that leaves no faces with area (field `faces`), an
+unknown `vertex_group` (the reason lists the float layers), count and
+density both given, `points`, `length`, `length_random`, `guides`,
+`min_distance` or a radius out of range; `object_exists` for a taken
+`name`; `empty_selection` for `selected` without a face selection.
+
+### Grooming: hair_trim / hair_smooth / hair_straighten / hair_clump / hair_frizz / hair_curl / hair_comb / hair_set_attributes
+
+Each grooms one hair object in place (one undo step), the headless
+counterparts of Blender's hair node groups (Trim, Smooth, Straighten,
+Clump, Frizz, Curl) and its comb brush. Roots never move, and point
+counts never change except in `hair_curl`, which subdivides first
+(`subdivision`, default 1: each strand of m points gets (m - 1) x
+(subdivision + 1) + 1, at most 1024). Every op takes the mask fields `faces`, `tag`, `selected`,
+`vertex_group` and `texture` (an image map, see "Texture groom maps")
+on the hair's surface: each strand gets the strength
+of its root (a vertex group's or map's weight blends, e.g. "longer fur
+on the back only"). Ops with `preserve_length` restore every segment's length
+afterwards, so they change shape, not length. Random parts are seeded:
+the same command gives the same strands. Results carry the `hair`
+summary.
+
+Note: grooming guides after `hair_interpolate` does not change the
+children (there is no live link): groom guides first, then interpolate,
+or groom the children.
+
+`hair_trim` sets lengths: `length` (replace) or `factor` (scale), with
+`random` shortening (0..1). The shape is kept up to the cut and a longer
+target extends the tip; the new length is exact.
+
+```json
+{"op":"hair_trim","object":"hair","length":0.05,"random":0.3}
+```
+
+`hair_smooth` (`iterations`, `weight`, `amount`, `lock_tips`) relaxes
+kinks. `hair_straighten` matches Blender's Straighten Hair Curves as
+measured on 5.0.1: every point moves toward the root by `amount` times
+the `shape` profile, then segment lengths are restored, so with shape 0
+nothing changes and a shape straightens the tip part harder; `"mode":
+"line"` pulls toward the straight root-to-tip line instead. `shape`
+everywhere follows Blender's hair node groups: 0 acts evenly, 0.5 grows
+linearly from the root, 1 only at the tip, negative values reverse it.
+
+```json
+{"op":"hair_smooth","object":"hair","iterations":20}
+```
+
+```json
+{"op":"hair_straighten","object":"hair","amount":0.5,"shape":0.5}
+```
+
+`hair_clump` pulls strands onto clump centres, more toward the tip
+(`factor`, `shape`; `tip_spread` keeps tips apart): children onto the
+guides they came from (the default), onto another hair object's strands
+(`guides`), or onto centres picked among the strands themselves: one
+per occupied cube of side `guide_distance` (seeded).
+
+```json
+{"op":"hair_clump","object":"hair","factor":0.8,"tip_spread":0.002}
+```
+
+`hair_frizz` (`distance`, `shape`, `cumulative`, `seed`) adds random
+offsets matched to the statistics of Blender's Frizz Hair Curves
+(cumulative offsets add up point by point, so, as in Blender, strands
+with more points wander further). `hair_curl` matches Blender's Curl
+Hair Curves as measured: strands are subdivided (`subdivision`, default
+1), then each coils around its own line, or with `guide_distance` around
+its guide's line (strands sharing a guide share its coil, sampled at
+their own arc length), with `radius`, `frequency` (Blender's: 3 x
+frequency turns per unit length), the radius ramping up over `start`,
+`factor`, `factor_start` / `factor_end`, and a seeded phase per strand
+(`random_offset`).
+
+```json
+{"op":"hair_frizz","object":"hair","distance":0.004,"seed":2}
+```
+
+```json
+{"op":"hair_curl","object":"hair","radius":0.006,"frequency":10,"subdivision":1}
+```
+
+`hair_comb` lays strands along `direction` (default down, `[0,-1,0]`),
+or along a direction field: `field` names a vertex vector layer of the
+surface, sampled at each root (a flow map). The direction is laid onto
+the surface plane at the root, plus `lift` (default 0.2) times the
+normal so hair does not lie inside the surface; `amount` and `shape`
+set how far segments turn. Lengths never change. `direction_texture`
+combs along a flow map painted in the surface's UV layout instead (see
+"Texture groom maps").
+
+```json
+{"op":"hair_comb","object":"hair","direction":[0,-1,0.3],"amount":0.8}
+```
+
+`hair_set_attributes` sets per-strand attributes (with a mask, a strand
+of strength w moves w of the way to the new value, so a `vertex_group`
+works as a painted width or colour map): `radius` / `tip_radius`
+(the width taper), `melanin` (0 blond/white to 1 black) and
+`melanin_redness` (red tint), each with a seeded per-strand variation
+(`melanin_variation`, `redness_variation`), or a linear RGB `color`
+override (`clear_color` removes it). `export_glb` writes them as
+`_RADIUS`, `_MELANIN`, `_MELANIN_REDNESS` and `COLOR_0`; children made
+afterwards by `hair_interpolate` blend them from their guides.
+
+```json
+{"op":"hair_set_attributes","object":"hair","radius":0.0006,"tip_radius":0.0001,"melanin":0.7,"melanin_variation":0.1}
+```
+
+Errors: `invalid_argument` for a mesh as `object`, a value out of its
+range (the field and range are named), `length` with `factor`, `guides`
+with `guide_distance`, `direction` with `field`, `color` with
+`clear_color`, an unknown `field` or `vertex_group`, clumping without
+centres (field `guides`), a mask on hair whose surface was deleted.
+
+### hair_stroke: brushes and painted maps
+
+Drawing hair on a surface, for fur and animals, the way Blender's curves
+sculpt brushes do it, but as data: `hair_stroke` takes a polyline of
+points on (or near) the surface, given as `points` (positions) or
+`surface_points` (`{"face": f, "weights": [...]}`, one weight per face
+corner), a `radius` and a `falloff` (`smooth`, `linear`, `constant`), and
+a `strength`. Each strand's strength is the falloff of its root's
+distance to the line; the comb direction is the line's direction. The
+mask fields `faces`, `tag`, `selected`, `vertex_group` and `texture` limit any brush
+but `select` to the strands rooted there (a vertex group scales the
+strength), like Blender's curve selection; `add` and `density` also grow
+new strands only there. One stroke is one undo step
+and is deterministic.
+
+| `brush` | does | fields |
+|---|---|---|
+| `comb` | lays strands along the stroke (lengths kept) | `lift` |
+| `snake_hook` | drags strand points along the stroke path: points within `radius` of the moving brush follow it, lengths kept, roots fixed (2+ points) | |
+| `grow_shrink` | scales lengths by `factor` at full strength | `factor` (1.5) |
+| `cut` | cuts strands under the brush to `length` | `length` |
+| `pinch` | pulls tips toward the line (lengths kept) | |
+| `puff` | raises strands toward the surface normal (lengths kept) | |
+| `smooth` | smooths strands | `iterations` (5) |
+| `slide` | slides strands along the surface by the stroke's last point minus its first (each by its root's strength); roots snap to the surface, strands keep their shape and turn with the normal | |
+| `delete` | removes strands under the brush | |
+| `add` | adds `count` strands under the brush, shaped from their nearest strands (or straight, `length` and `strand_points`, on empty hair) | `count`, `seed` |
+| `density` | thins strands closer than the target spacing, then fills sparse spots, toward `density` roots per unit area | `density`, `seed` |
+| `select` | selection paint: paints the surface's vertex group `paint_group` (created at 0) toward `value` by the stroke's strength at each vertex; pass it as `vertex_group` to other brushes and hair ops; `stroke.touched` counts painted vertices | `paint_group`, `value` (1; 0 deselects) |
+
+```json
+{"op":"hair_stroke","object":"hair","brush":"comb","points":[[0,0.1,0.05],[0,0,0.1]],"radius":0.04}
+```
+
+```json
+{"op":"hair_stroke","object":"hair","brush":"add","points":[[0.05,0.05,0.05]],"radius":0.03,"count":200,"seed":1}
+```
+
+```json
+{"op":"hair_stroke","object":"hair","brush":"select","paint_group":"mane","points":[[0,0.5,0],[0,0.4,-0.3]],"radius":0.1}
+```
+
+```json
+{"op":"hair_stroke","object":"hair","brush":"comb","vertex_group":"mane","points":[[0,0.5,0],[0,0.3,-0.3]],"radius":0.3}
+```
+
+Result: `"stroke":{"touched":512,"added":0,"removed":0}` plus the `hair`
+summary; a stroke that touches nothing warns.
+
+Painted maps drive the groom without strokes: every hair op takes
+`vertex_group` (a vertex float layer, or a bone's skin weights) as a
+per-strand strength at the roots, and `hair_generate` takes
+`vertex_group` as a density map and `length_group` as a length map, so
+"long fur on the back, short on the face" is a vertex group: grow with
+`length_group`, trim with `vertex_group`, set width or melanin with
+`hair_set_attributes` and a `vertex_group`, comb along a `field`.
+Image maps painted in the surface's UV layout do the same through
+`texture`, `density_texture` and `length_texture` (below).
+
+Errors: `invalid_argument` for points and surface_points together (or
+neither), a surface point whose weights do not match its face's corners,
+`cut` without `length`, `density` without `density`, `select` without
+`paint_group` (or with a mask, naming a layer that is not a vertex
+float layer, or naming a bone of the surface's skeleton, whose skin
+weights the layer would hide), `snake_hook` or `slide` with a one-point stroke, a value out
+of range; `budget_exceeded` (`hair_points`) when `add` or `density` would
+pass the hair point cap.
+### hair_cards
+
+Game hair cards from a hair object: the strands are clustered into card
+strips that follow each clump (its centreline out to the 90th length
+percentile, its spread across), at several levels of detail. Each level
+is a new mesh object `<name>_lod<k>` (`lod0` finest; default name
+`<object>_cards`); a coarser level's cards are merges of finer ones, so
+each card of `lod1` covers exactly the strands of the `lod0` cards it
+replaces. `cards` gives the count per level, finest first (default: three
+levels, strands / 25 capped at 2000, then a third and a ninth);
+`max_segments` caps the rows per card per level (default `[10, 6, 4]`;
+rows go where the clump bends, so straight clumps use fewer).
+
+Every card is a strip of quads with `uv0` in one cell of an
+`atlas_grid` (default `[8, 2]` columns x rows): `u` across the card,
+`v` from the root at the top of the cell to the tip at its bottom; cards
+pick a cell by their width-to-length class, so similar cards share a
+texture. Normals face away from the surface (the hair object's surface
+mesh, when it still exists); the mesh also carries a `tangent` corner
+layer (exported as glTF `TANGENT`) along `+u`, with the bitangent sign in
+the glTF / MikkTSpace convention (bitangent toward decreasing `v`), so the
+bitangent runs along the strand, tip to root: the axis anisotropic hair
+shaders use for the highlight. Edits that recompute normals drop the
+tangents (and the transform modifier turns them with the mesh).
+Render the cards double-sided with an alpha texture.
+
+Cards suit hair that clumps (scalp hair, manes, tails): on the bench's
+clumped grooms the finest level covers 93-99 % of the strands' silhouette
+(IoU 0.92-0.96). Short fur that does not clump is what `hair_fur` (shells
+and fins) is for: on the hair-look fur groom (70,000 strands, 0.014-0.026
+long, on a creature) the default cards reach IoU 0.854 with 30,426
+triangles (0.510 at `lod2`) and shells + fins at the `hair_fur` defaults
+0.943 with 197,904 (16 layers over the 10,416-triangle body); at half the
+strands, 0.782 against 0.899 (silhouette only: shells use a tiling
+texture, not the groom's strands, so they come out the same at either
+density). More cards help at a proportional triangle
+cost: `cards` sets the count per call (5,834 cards on that groom, one per
+12 strands: IoU 0.934 with 85,980 triangles) and the default stays
+strands / 25 capped at 2000 (bench-blender/README.md "Hair-card alpha").
+
+`bake` (an object; `{}` uses the defaults) bakes that texture from the
+strands: each atlas cell from the strands of up to 6 of its cards, seen
+through each card's own frame. It adds three PNG images, `<name>_color`
+(base colour with per-strand variation, alpha = coverage),
+`<name>_flow` (the strand direction in the card's tangent frame, measured
+in the card's own width and length, as a `KHR_materials_anisotropy` map:
+red along the tangent, green along the bitangent; a cell shared by several
+levels holds the finest level's directions) and `<name>_data` (R depth above the card,
+G root-to-tip, B a per-strand id, A coverage: for custom shaders; it stays
+in the session and is not exported, since glTF has no slot for it), and
+one material `<name>` on every level: white base colour times the colour
+map, `alpha_mode` `mask` at `alpha_cutoff` (default 0.3), double sided,
+roughness 0.6, the flow as its anisotropy map. Keys: `size` (atlas pixels,
+default `[1024, 512]`, each side 16..4096, at most 8 Mi pixels, and at
+least 16 pixels per `atlas_grid` cell),
+`color_variation` (default 0.15), `seed`, `alpha_cutoff`, `alpha`.
+`alpha` says how a cell's alpha combines its cards: `union` (default) is
+the coverage of all their strands together, which keeps an alpha-tested
+card's silhouette but overstates its opacity (on the bench grooms mean
+coverage error 0.183, bias +0.18 too opaque); `coverage` is one card's
+mean coverage (error 0.104 on the same grooms), accurate for blending, and
+makes the material `alpha_mode` `blend` with no cutoff (`alpha_cutoff` is
+refused with it). Alpha-tested at 0.3 or 0.5, `coverage` cards lose part
+of their silhouette (bench-blender/README.md "Hair-card alpha"). `undo` removes
+the objects and the material; the images stay loaded, like `load_image`'s.
+
+```json
+{"op":"hair_cards","object":"hair","cards":[600,200,60],"bake":{"size":[1024,512]}}
+```
+
+Result: `"hair_cards":{"strands":20000,"skipped":0,"objects":["hair_cards_lod0","hair_cards_lod1","hair_cards_lod2"],"cards":[600,200,60],"triangles":[7212,1504,352],"atlas_grid":[8,2],"material":"hair_cards","images":["hair_cards_color","hair_cards_flow","hair_cards_data"]}`.
+
+Budget: the face prediction is the sum over levels of cards x
+max_segments x 2 (an upper bound). Errors: `invalid_argument` for a mesh
+as `object`, an empty or increasing `cards` list, more than 8 levels,
+`max_segments` outside 1..64, `atlas_grid` outside 1..4096, a negative
+width, a `bake.size` or `bake.alpha_cutoff` out of range, `bake.alpha_cutoff`
+with `bake.alpha` `coverage`; `op_failed` when
+the baked images would exceed the session's image limits.
+
+### hair_fur
+
+Fur on any mesh as shells and fins, the real-time technique for short,
+dense hair (animals, plush, moss, velvet). Two new objects:
+
+- `<name>` (default `<object>_fur`, made unique): `layers` (default 16,
+  1..64) copies of the surface, layer `k` pushed out along the smooth
+  vertex normals to `length * (k + 1) / layers` (default length 0.02) and
+  drooping by `gravity * length * f^2` along -Y at height fraction `f`
+  (default gravity 0.3). All layers sample one tiling **shell texture**
+  whose alpha is each hair's height (0 between hairs); layer `k` has its
+  own material `<name>_layer<k>` with `alpha_mode` `mask` at cutoff
+  `(k + 0.5) / layers`, so a hair shows up to its own height and the fur
+  thins towards the tips. Single sided, roughness 0.8.
+- `<name>_fins` (unless `fins` is false): one quad per edge of the
+  triangulated surface, standing along the edge's normal, `length` tall,
+  with a side-view **fin texture** (`<name>_fins` material, mask at 0.3,
+  double sided), so the silhouette reads as fur where shells are seen
+  edge-on. `fin_min_angle_deg` keeps only edges whose faces meet at more
+  than that angle (border edges always count).
+
+UVs: the mesh's `uv0` times `uv_scale` (default 4; the textures repeat),
+else a box projection of the positions times `uv_scale`; fins run `u` along
+the edge and `v` from root (0) to tip (1). The source is the object's own
+mesh (its modifiers are not applied). `texture` sets the generated images
+`<name>_shell` (`size` x `size`, default 256, 16..2048) and `<name>_fin`
+(`size` x `size/2`): `density` (fraction of shell texels holding a hair,
+default 0.5), `length_random` (default 0.3), `color` (linear RGB, default
+`[0.35, 0.25, 0.15]`), `seed`. `undo` removes the objects and materials;
+the images stay loaded, like `load_image`'s.
+
+```json
+[{"op":"create_primitive","kind":"uv_sphere","name":"ball"},
+ {"op":"hair_fur","object":"ball","layers":16,"length":0.03,"texture":{"size":128,"color":[0.4,0.28,0.16]}}]
+```
+
+Result of `hair_fur`: `"hair_fur":{"objects":["ball_fur","ball_fur_fins"],"layers":16,"cutoffs":[0.03125,0.09375,...,0.96875],"triangles":[3584,672],"materials":["ball_fur_layer0",...,"ball_fur_layer15","ball_fur_fins"],"images":["ball_fur_shell","ball_fur_fin"]}`.
+
+Budget: the face prediction is layers x the triangulated faces plus two
+per edge of the triangulation (an upper bound). Errors: `invalid_argument`
+for a hair object as `object`, `layers` outside 1..64, a `length` or
+`uv_scale` that is not positive, `gravity` outside 0..1,
+`fin_min_angle_deg` outside 0..180, a `texture` key out of range;
+`op_failed` for a mesh without faces or with non-finite positions, faces
+that can't be turned into fur geometry (repeated or degenerate triangles:
+no objects are made), or when the textures would exceed the session's
+image limits.
+
+### Texture groom maps
+
+A groom map is an image painted in the hair surface's UV layout, like a
+texture on the density, length or selection input of Blender's hair node
+groups. Load it with `load_image` (PNG: grey, RGB, palette, with or
+without alpha, 1 to 16 bits; not interlaced; at most 4096 x 4096
+texels), then pass `{"image": name, "channel": "r"|"g"|"b"|"a"|"luma",
+"uv": 0..7, "invert": bool}` (defaults: luma, uv 0, false; a grey
+image answers r, g and b with its grey value, an image without alpha
+answers a with 1). Each
+strand root reads the map at its UV (the face corners' UVs of its
+triangle blended by the root's barycentric weights), bilinear and
+repeating outside 0..1, as stored (no sRGB conversion: a painted 0.5
+is 0.5).
+
+| field | on | effect |
+|---|---|---|
+| `density_texture` | `hair_generate`, `hair_interpolate` | each sampled root is kept with probability = value (seeded per root, before `min_distance`), so `count` / `density` give the number before the map (a half-white map keeps about half) |
+| `length_texture` | `hair_generate` | scales each strand's length by the value (0 gives a short stub); with `length_group`, both apply |
+| `texture` | every grooming op and `hair_stroke` (not `select`) | strength per strand, multiplying the other masks; `add` and `density` grow new strands with probability = value |
+| `direction_texture` | `hair_comb` (instead of `direction` / `field`; takes `image` and `uv` only) | a flow map: red is the flow along +u (right in the image), green up the image (-v), each stored as 0.5 + 0.5 x component (the usual flow-map encoding); the direction is turned onto the surface with the root triangle's UV axes (each normalised, so stretched UVs do not bend it). (0.5, 0.5), 8-bit 127 or 128, leaves a strand alone |
+
+Load a map from a file (`"path"`, read by the CLI) or inline as base64
+PNG `data`; here a 2 x 1 grey map (dark left, white right) and a 1 x 1
+flow map pointing right:
+
+```json
+{"op":"load_image","name":"fur_density","data":"iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAAAAADRSSBWAAAAC0lEQVR42mNw+A8AAYIBQDpIoLQAAAAASUVORK5CYII="}
+```
+
+```json
+{"op":"load_image","name":"fur_flow","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP439AAAASBAgC7qZxcAAAAAElFTkSuQmCC"}
+```
+
+```json
+{"op":"hair_generate","object":"head","name":"fur","count":3000,"length":0.03,"density_texture":{"image":"fur_density"},"length_texture":{"image":"fur_density","channel":"r"}}
+```
+
+```json
+{"op":"hair_clump","object":"fur","guide_distance":0.02,"factor":0.7,"texture":{"image":"fur_density","invert":true}}
+```
+
+```json
+{"op":"hair_comb","object":"fur","direction_texture":{"image":"fur_flow"},"amount":0.8}
+```
+
+Errors: `invalid_argument` with field `<field>.image` for a missing or
+unknown image, an external URI, a non-PNG image, a map over 4096 x 4096
+texels or a corrupt PNG, and `<field>.uv` for a UV set out of range or
+missing on the surface (unwrap it first). The size limit is read from
+the PNG's own header (IHDR, which must be its first chunk; `load_image`
+refuses a PNG where it is not) before any image data is inflated.
+Without the `png` feature the maps answer `unsupported_op`.
 
 ## Batches
 

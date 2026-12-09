@@ -489,6 +489,12 @@ fn repeat_tiles(m: &Mesh, n0: &Mesh, xf: &[Rigid]) -> Option<Mesh> {
         cattrs: rep(&n0.cattrs, None),
         fattrs: rep(&n0.fattrs, None),
         weights,
+        seams: if n0.seams.is_empty() {
+            Vec::new()
+        } else {
+            let ne = nh / 2;
+            (0..ne * t).map(|k| n0.seam_raw(k % ne)).collect()
+        },
     })
 }
 
@@ -614,6 +620,18 @@ fn rotate_normals(nm: &mut Mesh, xf: &[Rigid], nv: usize, live_faces: usize, nf:
             }
         }
     }
+    // Tangents turn with the copies like the normals (w kept: the array
+    // copies are not mirrored).
+    if let Some(AttrData::Vec4(d)) = nm.attr_mut(AttrDomain::Corner, crate::attr::TANGENT) {
+        for (h, x) in d.iter_mut().enumerate() {
+            let k = corner_copy.get(h).copied().unwrap_or(0);
+            if k > 0 && k < xf.len() {
+                let v = crate::math::normalize(xf[k].vector([x[0], x[1], x[2]]));
+                *x = [v[0], v[1], v[2], x[3]];
+            }
+        }
+    }
+    nm.remove_attr(AttrDomain::Vertex, crate::attr::TANGENT);
 }
 
 #[cfg(test)]

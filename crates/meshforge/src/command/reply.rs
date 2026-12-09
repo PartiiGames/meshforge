@@ -5,7 +5,7 @@
 //! * Each command's result shrinks to one short line:
 //!   `{"op","object","ok":true}` plus `new` / `deleted` object names,
 //!   `warnings`, `renumbered`, `closed`, `new_tags` (when non-empty), and the payload a command exists for
-//!   (`query`, `uv`, `edges` (bevel), `limits`, `checkpoints`, `skeleton`, `skin` without its
+//!   (`query`, `uv`, `seams`, `pins`, `edges` (bevel), `limits`, `checkpoints`, `skeleton`, `skin` without its
 //!   `detail`, `fit`, `cloth`, `snap`, `poke_through`, `placement`, `contacts` without its `pairs`,
 //!   `pose`, export fields, `reverted` / `reapplied`).
 //! * In a batch, lines that only echo the request ([`is_echo`]: a clean
@@ -66,6 +66,10 @@ pub(super) fn truncated_marker(n: usize) -> Value {
 const PAYLOAD: &[&str] = &[
     "query",
     "uv",
+    "seams",
+    "pins",
+    "texel",
+    "udim",
     "edges",
     "limits",
     "checkpoints",
@@ -99,8 +103,14 @@ const PAYLOAD: &[&str] = &[
 /// keeps every digit).
 pub const BRIEF_SIG_DIGITS: usize = 5;
 /// Significant digits in a brief `query` payload (positions, volumes, ...):
-/// about what an `f32` holds.
+/// about what an `f32` holds. Boxes (`bbox`, `cage_bbox`, `bind_bbox`) in
+/// it are rounded like the `objects` summary's, to [`BRIEF_SIG_DIGITS`] of
+/// their largest extent, so `f32` noise (`0.8999998`) does not show and a
+/// query box reads the same as the summary's.
 pub const BRIEF_QUERY_DIGITS: usize = 7;
+/// Keys whose value is a box (`[min, max]` or `{min, max, center, size}`):
+/// rounded to [`BRIEF_SIG_DIGITS`] in a brief `query` payload.
+const BOX_KEYS: &[&str] = &["bbox", "cage_bbox", "bind_bbox"];
 /// In a brief reply, a component of a named vector (`position`, `normal`,
 /// `centroid`, `center`, `size`, `min`, `max`, `bbox`, `points`) smaller
 /// than this reads 0.
@@ -153,21 +163,13 @@ fn round_box(lo: &Value, hi: &Value, digits: usize) -> Option<(Value, Value)> {
         a.iter().map(Value::as_f64).collect()
     };
     let (lo, hi) = (get(lo)?, get(hi)?);
-    let extent = lo
-        .iter()
-        .zip(&hi)
-        .map(|(a, b)| (b - a).abs())
-        .fold(0.0, f64::max);
-    let mag = lo.iter().chain(&hi).map(|x| x.abs()).fold(0.0, f64::max);
-    // Decimal places: `digits` of the extent (of the magnitude for a flat
-    // or empty box), at most 9.
-    let base = if extent > 0.0 { extent } else { mag };
-    let dec = if base > 0.0 {
-        (digits as i32 - 1 - base.log10().floor() as i32).clamp(0, 9)
-    } else {
-        0
-    };
+    let dec = box_decimals(&lo, &hi, digits);
     let q = 10f64.powi(-dec);
+    // `f32` noise scales with the box's largest coordinate (0.25 computed
+    // as 2.3 - 2.05 reads 0.24999976): a few ulps of that, at most 5% of
+    // the rounding step, is read as noise.
+    let mag = lo.iter().chain(&hi).map(|x| x.abs()).fold(0.0, f64::max);
+    let noise = (mag * 1e-6).min(q * 0.05);
     let side = |v: &[f64], up: bool| -> Value {
         Value::Array(
             v.iter()
@@ -175,7 +177,7 @@ fn round_box(lo: &Value, hi: &Value, digits: usize) -> Option<(Value, Value)> {
                     if x.abs() < BRIEF_VEC_EPS {
                         return json!(0);
                     }
-                    let tol = x.abs() * 2e-7;
+                    let tol = noise.max(x.abs() * 2e-7);
                     let r = if up {
                         ((x - tol) / q).ceil() * q
                     } else {
@@ -196,16 +198,89 @@ fn round_box(lo: &Value, hi: &Value, digits: usize) -> Option<(Value, Value)> {
     Some((side(&lo, false), side(&hi, true)))
 }
 
+/// Decimal places of a box rounded to `digits` significant digits of its
+/// largest extent (of its largest coordinate for a flat or empty box), at
+/// most 9.
+fn box_decimals(lo: &[f64], hi: &[f64], digits: usize) -> i32 {
+    let extent = lo
+        .iter()
+        .zip(hi)
+        .map(|(a, b)| (b - a).abs())
+        .fold(0.0, f64::max);
+    let mag = lo.iter().chain(hi).map(|x| x.abs()).fold(0.0, f64::max);
+    let base = if extent > 0.0 { extent } else { mag };
+    if base > 0.0 {
+        (digits as i32 - 1 - base.log10().floor() as i32).clamp(0, 9)
+    } else {
+        0
+    }
+}
+
+/// A query box `{min, max, center, size}` under a [`BOX_KEYS`] key:
+/// corners by [`round_box`], `center` and `size` to the same decimal
+/// places (so a small box far from the origin keeps its centre). False
+/// when it has no number-triple corners.
+fn round_box_object(m: &mut Map<String, Value>, digits: usize) -> bool {
+    let get = |v: Option<&Value>| -> Option<Vec<f64>> {
+        let a = v?.as_array()?;
+        (a.len() == 3).then_some(())?;
+        a.iter().map(Value::as_f64).collect()
+    };
+    let (Some(lo), Some(hi)) = (get(m.get("min")), get(m.get("max"))) else {
+        return false;
+    };
+    let Some((rlo, rhi)) = round_box(&m["min"], &m["max"], digits) else {
+        return false;
+    };
+    let dec = box_decimals(&lo, &hi, digits);
+    m.insert("min".into(), rlo);
+    m.insert("max".into(), rhi);
+    for k in ["center", "size"] {
+        if let Some(Value::Array(a)) = m.get_mut(k) {
+            for x in a.iter_mut() {
+                if let Some(f) = x.as_f64() {
+                    *x = if f.abs() < BRIEF_VEC_EPS {
+                        json!(0)
+                    } else {
+                        let r: f64 = format!("{f:.*}", dec as usize).parse().unwrap_or(f);
+                        if r == 0.0 {
+                            json!(0)
+                        } else if r.fract() == 0.0 && r.abs() < 1e15 {
+                            json!(r as i64)
+                        } else {
+                            json!(r)
+                        }
+                    };
+                }
+            }
+        }
+    }
+    // Anything else in it (none today) at the box digits.
+    for (k, x) in m.iter_mut() {
+        if !matches!(k.as_str(), "min" | "max" | "center" | "size") {
+            round_in(x, digits, digits, true);
+        }
+    }
+    true
+}
+
 /// Rounds every float in `v` to `digits` significant digits; a 3-number
 /// array under a [`VEC_KEYS`] key has components under [`BRIEF_VEC_EPS`]
 /// read 0, and a box (`min` / `max`, or a `bbox` `[min, max]` pair) is
 /// rounded outwards by [`round_box`]. Integers (ids, counts) are left
 /// alone.
 pub(super) fn round_floats(v: &mut Value, digits: usize) {
-    round_in(v, digits, false);
+    round_in(v, digits, digits, false);
 }
 
-fn round_in(v: &mut Value, digits: usize, vector: bool) {
+/// [`round_floats`] for a brief `query` payload: `digits` for every float
+/// but the boxes under [`BOX_KEYS`], which get [`BRIEF_SIG_DIGITS`] (as in
+/// the `objects` summary).
+fn round_query(v: &mut Value, digits: usize) {
+    round_in(v, digits, BRIEF_SIG_DIGITS, false);
+}
+
+fn round_in(v: &mut Value, digits: usize, box_digits: usize, vector: bool) {
     match v {
         Value::Number(n) if n.is_f64() => {
             *v = sig(n.as_f64().unwrap_or(0.0), digits);
@@ -216,7 +291,7 @@ fn round_in(v: &mut Value, digits: usize, vector: bool) {
                 if vec3 && x.as_f64().is_some_and(|f| f.abs() < BRIEF_VEC_EPS) {
                     *x = json!(0);
                 } else {
-                    round_in(x, digits, vector);
+                    round_in(x, digits, box_digits, vector);
                 }
             }
         }
@@ -232,18 +307,29 @@ fn round_in(v: &mut Value, digits: usize, vector: bool) {
             }
             for (k, x) in m.iter_mut() {
                 let vector = vector || VEC_KEYS.contains(&k.as_str());
+                let is_box = BOX_KEYS.contains(&k.as_str());
                 match (k.as_str(), x) {
                     ("min" | "max", _) if boxed => {}
-                    // A summary box: [[min], [max]].
-                    ("bbox" | "cage_bbox", Value::Array(a))
-                        if a.len() == 2 && a.iter().all(Value::is_array) =>
+                    // A summary or scene-row box: [[min], [max]].
+                    (_, Value::Array(a))
+                        if is_box && a.len() == 2 && a.iter().all(Value::is_array) =>
                     {
-                        if let Some((lo, hi)) = round_box(&a[0], &a[1], digits) {
+                        if let Some((lo, hi)) = round_box(&a[0], &a[1], box_digits) {
                             a[0] = lo;
                             a[1] = hi;
                         }
                     }
-                    (_, x) => round_in(x, digits, vector),
+                    // A query box: {min, max, center, size}.
+                    (_, x) if is_box => {
+                        let done = match x {
+                            Value::Object(b) => round_box_object(b, box_digits),
+                            _ => false,
+                        };
+                        if !done {
+                            round_in(x, box_digits, box_digits, true);
+                        }
+                    }
+                    (_, x) => round_in(x, digits, box_digits, vector),
                 }
             }
         }
@@ -331,7 +417,7 @@ pub(super) fn brief_line(r: &CommandResult) -> Value {
     let mut out = Value::Object(out);
     round_floats(&mut out, BRIEF_SIG_DIGITS);
     if let Some(mut q) = query {
-        round_floats(&mut q, BRIEF_QUERY_DIGITS);
+        round_query(&mut q, BRIEF_QUERY_DIGITS);
         out["query"] = q;
     }
     out
@@ -443,7 +529,7 @@ const ECHO_KEYS: &[&str] = &[
 
 /// A brief line that says nothing the request and the `objects` summary do
 /// not: no warnings, no payload; not a `select` (its count is
-/// the news), an open shape (`closed` false) or a material that reached no
+/// the news) or an `asset` (its part tags are), an open shape (`closed` false) or a material that reached no
 /// face. `cut` names the changed objects the summary had no room for (it
 /// keeps the last [`BRIEF_MAX_OBJECTS`]): a line that made or removed one
 /// of them is news.
@@ -461,6 +547,8 @@ pub(super) fn is_echo(line: &Value, cut: &[String]) -> bool {
         && listed("new")
         && listed("deleted")
         && m.get("op") != Some(&json!("select"))
+        // An asset's part tags are what the next edit selects by.
+        && m.get("op") != Some(&json!("asset"))
         && m.get("closed") != Some(&json!(false))
         && m.get("assigned_faces") != Some(&json!(0))
 }

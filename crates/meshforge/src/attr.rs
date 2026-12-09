@@ -26,6 +26,9 @@ pub const UV0: &str = "uv0";
 pub const COLOR0: &str = "color0";
 /// Conventional face layer holding a material/primitive index (`I32`, -1 = none).
 pub const MATERIAL: &str = "material";
+/// Conventional layer name for tangents (corner or vertex domain, `Vec4`:
+/// `xyz` along `+u`, `w` the bitangent sign), exported as glTF `TANGENT`.
+pub const TANGENT: &str = "tangent";
 
 /// Name of UV set `n` (`uv0`, `uv1`, ...).
 pub fn uv_name(n: usize) -> String {

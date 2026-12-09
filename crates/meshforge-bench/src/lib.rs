@@ -1,5 +1,9 @@
 //! Shared code of the bench-blender tools: the result-mesh file both sides
-//! write (`meshfile`), read by `bench-quality`, and the cases.json hash.
+//! write (`meshfile`), the result-curves file of hair cases (`curvefile`),
+//! read by `bench-quality`, and the cases.json hash.
 
 pub mod meshfile;
 pub mod sha256;
+pub mod curvefile;
+pub mod pbr;
+pub mod fur;

@@ -23,6 +23,10 @@ mod hair_cov;
 #[cfg(feature = "experimental")]
 mod hair_cov_cli;
 #[cfg(feature = "experimental")]
+mod hair_look;
+#[cfg(feature = "experimental")]
+mod hair_ops;
+#[cfg(feature = "experimental")]
 mod hair_render;
 mod hints;
 mod inspect;
@@ -48,7 +52,7 @@ pub struct Out {
 
 const TOP_HELP: &str = "\
 Examples:
-  meshforge ops                                       list every JSON command (--sig: fields; --all: everything)
+  meshforge ops                                       list every JSON command (ops OP: its fields, short; --all: everything)
   meshforge apply crate.json -o out/crate.glb         run a batch, write the GLB
   meshforge apply crate.json --dry-run                validate + counts/bbox, write nothing
   cat steps.json | meshforge apply - --session crate.mfs
@@ -100,7 +104,7 @@ Commands come from FILE, '-' (stdin) and/or -e '<json>' (repeatable). Objects lo
 are named after the file stem (or NAME with --in NAME=path). A command that needs \"object\" and
 omits it gets --object, or the session's only object. --session FILE.mfs keeps quads, names,
 ids, selections and undo history between calls (a GLB round trip triangulates).
-'meshforge ops' lists every command; 'meshforge ops OP --sig' its fields."
+'meshforge ops' lists every command; 'meshforge ops OP' its fields (short; --long: in full)."
     )]
     Apply {
         /// Commands: a .json file, or '-' for stdin.
@@ -150,8 +154,9 @@ ids, selections and undo history between calls (a GLB round trip triangulates).
         #[arg(long)]
         keep_base64: bool,
         /// Brief replies (the default, kept for compatibility): a short line per command
-        /// with news plus a final per-object summary (tris, shells, boundary_loops,
-        /// bbox); errors stay full.
+        /// with news (an empty results list is left out) plus a final per-object
+        /// summary (tris, shells, bbox; boundary_loops only for open objects, absent =
+        /// closed); errors stay full.
         #[arg(long, conflicts_with = "full")]
         brief: bool,
         /// Full replies (every command's counts, selection, stats, ids, history, and the
@@ -282,6 +287,52 @@ stability of the file's hair_{k}_{i} chains (verlet, gravity, head/shoulder coll
         /// Head sphere segments.
         #[arg(long, default_value_t = 64)]
         head_segments: u32,
+    },
+    // Experimental (hidden from --help; see docs/cli.md "Experimental commands").
+    #[cfg(feature = "experimental")]
+    /// Run grooming steps on a curve file (hair score geometry comparison vs Blender).
+    #[command(hide = true, after_help = "Examples:\n  meshforge hair-ops long/groom.bin steps.json -o long.mf.mfhc\n\nInput MFH1 (hair-look) or MFHC; output MFHC. Steps: trim, smooth, straighten, frizz, curl, clump\n(see bench-hair-look/geom_cases.json).")]
+    HairOps {
+        /// Input curves (MFH1 or MFHC).
+        input: String,
+        /// Steps JSON (a list, or an object with \"steps\").
+        steps: String,
+        /// Output MFHC file.
+        #[arg(short, long)]
+        out: String,
+    },
+    // Experimental (hidden from --help; see docs/cli.md "Experimental commands").
+    #[cfg(feature = "experimental")]
+    /// Hair look harness: build the test grooms, render turntables with the strand renderer, export for Blender.
+    #[command(hide = true, after_help = "Examples:\n  meshforge hair-look --out-dir out/look\n  meshforge hair-look --grooms short,fur --size 256 --strands-scale 0.25 --no-export\n\nGrooms: short, long, curly, ponytail, fur. Writes <out-dir>/<groom>/mf_v<k>.png, scene.json, groom.bin, *.obj\nand <out-dir>/mf_run.json. bench-hair-look/ renders the same grooms in Blender and builds the council sheets.")]
+    HairLook {
+        /// Output directory.
+        #[arg(long, default_value = "hair-look")]
+        out_dir: String,
+        /// Grooms (comma list).
+        #[arg(long, default_value = "short,long,curly,ponytail,fur")]
+        grooms: String,
+        /// Image size in pixels (square).
+        #[arg(long, default_value_t = 512)]
+        size: usize,
+        /// Turntable azimuths in degrees (comma list).
+        #[arg(long, default_value = "25,115,205,295")]
+        azimuths: String,
+        /// Strand count multiplier.
+        #[arg(long, default_value_t = 1.0)]
+        strands_scale: f32,
+        /// Shading model: physical or kajiya-kay.
+        #[arg(long, default_value = "physical")]
+        model: String,
+        /// Sub-samples per pixel side.
+        #[arg(long, default_value_t = 3)]
+        ss: usize,
+        /// Skip writing groom.bin, OBJ and scene.json.
+        #[arg(long)]
+        no_export: bool,
+        /// Multiple-scattering strength (calibration).
+        #[arg(long, default_value_t = 1.0)]
+        ms: f32,
     },
     // Experimental (hidden from --help; see docs/cli.md "Experimental commands").
     #[cfg(feature = "experimental")]
@@ -418,6 +469,7 @@ drawn evaluated, as exported; --cage draws their own meshes (and their selection
 key + fill + hemisphere light, 2x2 anti-aliasing, no depth cue, see-through materials (alpha < 1)
 blended over what is behind them; the reply still counts back faces (not those of see-through
 faces: debug draws them opaque, hatched and counted).
+Hair objects (hair_generate, hair_interpolate) are drawn as shaded strands, hidden and shadowed by the meshes.
 Rigs: posed objects (the 'pose' op) are drawn in their pose; --pose '{\"knee\":[60,0,0]}' poses every
 skinned object for this preview only (Euler degrees about X, then Y, then Z, in the joint's frame).
 --skeleton draws the joints (dots) and bones (lines) over the mesh, in the pose; skeletons no
@@ -499,17 +551,18 @@ drawn object is bound to (create_skeleton before auto_weights) are drawn in bind
     /// The JSON command API: an index of every op, or the ops you name. Alias: commands.
     #[command(
         visible_alias = "commands",
-        after_help = "Examples:\n  meshforge ops                          index: every op name, grouped (JSON; --text for plain text)\n  meshforge ops boolean                  one op in full: typed fields, defaults, ranges, examples\n  meshforge ops transform array          several ops: one line of fields, types and defaults each, plus an example\n  meshforge ops transform array --long   several ops in full\n  meshforge ops --sig                    every op as a signature\n  meshforge ops --all                    everything: every op, selector, modifier types, error codes\n  meshforge ops --format json-schema     JSON Schema of a command (or batch)\n  meshforge ops --format gbnf            GBNF grammar for constrained decoding"
+        after_help = "Examples:\n  meshforge ops                          index: every op name, grouped (JSON; --text for plain text)\n  meshforge ops boolean                  one op, short: summary, fields with types and defaults, an example\n  meshforge ops boolean --long           one op in full: every field's doc, ranges, errors, reply\n  meshforge ops transform array          several ops: one line of fields, types and defaults each, plus an example\n  meshforge ops transform array --long   several ops in full\n  meshforge ops --sig                    every op as a signature\n  meshforge ops --all                    everything: every op, selector, modifier types, error codes\n  meshforge ops --format json-schema     JSON Schema of a command (or batch)\n  meshforge ops --format gbnf            GBNF grammar for constrained decoding"
     )]
     Ops {
         /// Ops to show (any number). None: an index of every op name. One op:
-        /// its full entry; several: their signatures (--long for full entries).
+        /// short (summary, fields with types and defaults, an example);
+        /// several: one line of fields each; --long for full entries.
         op: Vec<String>,
         /// Signatures only: per op, its fields with types and defaults on one
-        /// line, then an example. The default for several ops.
+        /// line, then an example (no summary). Alone: every op.
         #[arg(long, visible_alias = "signature")]
         sig: bool,
-        /// Several ops: full entries (docs of every field) instead of signatures.
+        /// Full entries: every field's doc, the prose, errors and the reply.
         #[arg(long, conflicts_with_all = ["sig", "all"])]
         long: bool,
         /// The whole API (the full listing; with --format json, the machine-readable schema).
@@ -805,6 +858,35 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             hair::synth(&style, &out_dir, strands, per_clump, head_segments)
         }
         #[cfg(feature = "experimental")]
+        Cmd::HairOps { input, steps, out } => hair_ops::run(&input, &steps, &out),
+        #[cfg(feature = "experimental")]
+        Cmd::HairLook { out_dir, grooms, size, azimuths, strands_scale, model, ss, no_export, ms } => {
+            let azimuths = azimuths
+                .split(',')
+                .filter(|x| !x.trim().is_empty())
+                .map(|x| x.trim().parse::<f32>().map_err(|_| CliError::usage(format!("bad azimuth '{x}'"))))
+                .collect::<CliResult<Vec<f32>>>()?;
+            let model = match model.as_str() {
+                "physical" => render::strands::HairModel::Physical,
+                "kajiya-kay" | "kk" => render::strands::HairModel::KajiyaKay,
+                o => return Err(CliError::usage(format!("unknown model '{o}'")).hint("physical or kajiya-kay")),
+            };
+            if !(16..=4096).contains(&size) || azimuths.is_empty() || !(strands_scale > 0.0 && strands_scale <= 8.0) {
+                return Err(CliError::usage("size 16..4096, at least one azimuth, strands-scale in (0, 8]"));
+            }
+            hair_look::run(&hair_look::LookArgs {
+                out_dir,
+                grooms: grooms.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect(),
+                size,
+                azimuths,
+                strands_scale,
+                model,
+                ss,
+                export: !no_export,
+                ms: ms.clamp(0.0, 8.0),
+            })
+        }
+        #[cfg(feature = "experimental")]
         Cmd::HairBench { out_dir, repeat, strands, res } => hair::bench(&out_dir, repeat, strands, res),
         #[cfg(feature = "experimental")]
         Cmd::HairCoverage { dir, tiers, cards, out, debug_dir } => hair_cov_cli::coverage(&hair_cov_cli::CovArgs {
@@ -889,7 +971,16 @@ fn dispatch(cmd: Cmd) -> CliResult<Out> {
             all,
             format,
         } => match format.as_str() {
-            "json" => commands::commands(&op, sig || (op.len() > 1 && !long), all),
+            "json" => {
+                let detail = if long {
+                    commands::Detail::Long
+                } else if sig {
+                    commands::Detail::Sig
+                } else {
+                    commands::Detail::Short
+                };
+                commands::commands(&op, detail, all)
+            }
             f => commands::export(f, &op),
         },
     }

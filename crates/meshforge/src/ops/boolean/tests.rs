@@ -559,11 +559,12 @@ proptest! {
         let a = transformed(make(&fix(&sa)), la.0, 1.0, la.1);
         let b = transformed(make(&fix(&sb)), lb.0, 1.0, lb.1);
         // Rotations by multiples of 90 degrees carry ~1e-7 of float noise,
-        // so faces are coplanar only up to noise. About one case in a
-        // thousand keeps zero-length edges whose collapse would pinch the
-        // surface (e.g. three coincident vertices joined in a loop where
-        // two cubes touch along an edge); the clean-up leaves those rather
-        // than break manifoldness, so here they are bounded, not zero.
+        // so faces are coplanar only up to noise. Short edges whose collapse
+        // would pinch a loop of three edges are cut as necks (see
+        // `cleanup`), but just under one case in a thousand (16 in 20000,
+        // down from 45 before necks were cut) still keeps a zero-length edge
+        // or zero-area face in a configuration the clean-up cannot fix
+        // without breaking manifoldness, so here they are bounded, not zero.
         all_three_with(&a, &b, 1e-4, "lattice", false);
     }
 
@@ -596,4 +597,32 @@ proptest! {
             }
         }
     }
+}
+
+#[test]
+fn random_transforms_regression_cube_sphere_neck() {
+    // Shrunk from `random_transforms` on a boat gate. A cube corner barely
+    // pierces a sphere: the intersection curve is a needle (five points
+    // within 5e-6 of each other, one 1e-3 away), so in the union the two
+    // solids are joined through a loop narrower than the clean-up
+    // tolerance. Collapsing its last short edge would pinch the loop, so
+    // the union kept a zero-length edge; the clean-up now cuts the neck and
+    // the union is two closed shells that touch.
+    let a = transformed(
+        make(&Shape::Cube(1.8374326)),
+        [2.0399454, -0.22888105, -3.0856757],
+        0.80156666,
+        [0.097533084, 0.6900773, 0.8238072],
+    );
+    let b = transformed(
+        make(&Shape::Sphere(7, 4)),
+        [0.985513, -2.8070266, -0.68555695],
+        1.4273511,
+        [-0.6497969, -0.14503232, -0.6411476],
+    );
+    all_three(&a, &b, 1e-4, "cube/sphere neck");
+    let u = run(&a, &b, BooleanOp::Union);
+    assert_eq!(u.shells().len(), 2);
+    assert_eq!(u.euler_characteristic(), 4);
+    assert_no_self_intersections(&u, 1000, "cube/sphere neck union");
 }

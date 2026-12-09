@@ -210,6 +210,9 @@ pub(crate) fn split_edge(m: &mut Mesh, h: u32, t: Scalar) -> u32 {
     // On a valid mesh hn != t1 and tp != h (no wire edges).
     let g = m.new_edge(mv, b);
     let gt = g ^ 1;
+    if m.seam_raw(h as usize / 2) {
+        m.set_seam_raw(g as usize / 2, true);
+    }
     m.he[g as usize].face = m.he[h as usize].face;
     m.he[gt as usize].face = m.he[t1 as usize].face;
     m.he[t1 as usize].from = mv;

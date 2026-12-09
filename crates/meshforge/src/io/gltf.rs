@@ -17,21 +17,33 @@
 //! identical skin data are welded (UV/normal seams become corner attributes),
 //! then the standard builder policy repairs non-manifold parts. Unskinned
 //! meshes are baked into world space; skinned meshes stay in bind space as
-//! the glTF spec prescribes. Morph targets, materials, textures and
-//! animations are not imported.
+//! the glTF spec prescribes. Morph targets and animations are not imported.
+//!
+//! **Materials and textures**: [`read_material_set`] reads the file's PBR
+//! materials (factors, the five texture maps with samplers and
+//! `KHR_texture_transform`, alpha mode, emissive strength) and their images
+//! as the file's own bytes; [`ExportOptions::images`] writes them back, so
+//! a round trip keeps texture bytes identical.
 
 use super::{base64, meshopt};
 use crate::attr::{self, AttrData, AttrDomain};
-use crate::hash::FxHashMap;
+use crate::hash::{FxHashMap, FxHashSet};
 use crate::math::{
     mat4_from_trs, mat4_inverse, mat4_mul, mat4_transform_point, mat4_transform_vector, normalize,
-    Mat4, MAT4_IDENTITY,
+    Mat4, Point3, MAT4_IDENTITY,
 };
 use crate::mesh::{flatten::flatten, BuildError, Mesh};
 use crate::scene::{Object, Scene};
 use crate::skin::{Influence, Skeleton, SkinWeights, MAX_INFLUENCES};
 use serde_json::{json, Map, Value};
 use std::fmt;
+
+mod tex;
+use tex::TexWriter;
+pub use tex::{
+    AlphaMode, Image, Sampler, TextureRef, TextureTransform, FILTER_LINEAR, FILTER_NEAREST,
+    WRAP_CLAMP, WRAP_MIRROR, WRAP_REPEAT,
+};
 
 /// glTF import/export failure.
 #[derive(Clone, Debug, PartialEq)]
@@ -85,6 +97,13 @@ pub struct ExportOptions {
     pub materials: Vec<Material>,
     /// A pose to write as a one-key animation clip (default none).
     pub pose_clip: Option<PoseClip>,
+    /// Polyline sets (hair strands, curves) written after the scene's
+    /// objects, each as one node with a `LINES` (mode 1) primitive.
+    pub lines: Vec<LineSet>,
+    /// Texture images, indexed by the materials' [`TextureRef::image`].
+    /// Embedded ones go into the binary buffer (GLB) or the embedded buffer
+    /// (`.gltf`); only images a written material uses are exported.
+    pub images: Vec<Image>,
 }
 
 impl Default for ExportOptions {
@@ -94,8 +113,41 @@ impl Default for ExportOptions {
             normals: ExportNormals::Keep,
             materials: Vec::new(),
             pose_clip: None,
+            lines: Vec::new(),
+            images: Vec::new(),
         }
     }
+}
+
+/// Polylines exported as one glTF mesh with a `LINES` primitive (mode 1):
+/// `POSITION`, an index pair per segment, and when given, a per-point
+/// radius as the application attribute `_RADIUS` (glTF allows attributes
+/// starting with `_`; viewers ignore it). The node's
+/// `extras.meshforge_curves` holds `{"curves": N, "points": P, ...extras}`
+/// (the command layer adds `points_per_curve` when every strand has the
+/// same count). Strands are recovered from the indices: a strand is a run
+/// of segments each starting at the previous one's end index; a new strand
+/// starts where that chain breaks.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LineSet {
+    /// Node and mesh name.
+    pub name: String,
+    /// Every point, polyline after polyline.
+    pub positions: Vec<Point3>,
+    /// Polyline `i` is `positions[offsets[i] .. offsets[i + 1]]` (one more
+    /// entry than polylines, starting at 0).
+    pub offsets: Vec<u32>,
+    /// Radius per point (empty: none written).
+    pub radius: Vec<f32>,
+    /// More per-point float attributes, written as given (names should
+    /// start with `_`, e.g. `_MELANIN`); each one value per point.
+    pub point_attrs: Vec<(String, Vec<f32>)>,
+    /// Linear RGB per point, written as `COLOR_0` (empty: none).
+    pub colors: Vec<[f32; 3]>,
+    /// Material index into [`ExportOptions::materials`] (`None`: none).
+    pub material: Option<usize>,
+    /// Extra keys merged into `extras.meshforge_curves`.
+    pub extras: serde_json::Map<String, Value>,
 }
 
 /// A static pose exported as a glTF animation with one keyframe (time 0)
@@ -206,18 +258,51 @@ pub enum ExportNormals {
     Auto(f32),
 }
 
-/// A PBR metallic-roughness material.
+/// A PBR metallic-roughness material, with optional texture maps.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Material {
     /// Material name.
     pub name: String,
     /// Linear RGBA base colour (glTF `baseColorFactor`). Alpha < 1 exports
-    /// with `alphaMode` `BLEND`.
+    /// with `alphaMode` `BLEND` unless [`Material::alpha_mode`] says otherwise.
     pub base_color: [f32; 4],
     /// `metallicFactor`, 0..=1.
     pub metallic: f32,
     /// `roughnessFactor`, 0..=1.
     pub roughness: f32,
+    /// `baseColorTexture` (sRGB colour; multiplied by `base_color`).
+    pub base_color_texture: Option<TextureRef>,
+    /// `metallicRoughnessTexture` (roughness in G, metallic in B).
+    pub metallic_roughness_texture: Option<TextureRef>,
+    /// `normalTexture` (tangent space; [`TextureRef::scale`] is its `scale`).
+    pub normal_texture: Option<TextureRef>,
+    /// `occlusionTexture` (R channel; [`TextureRef::scale`] is its `strength`).
+    pub occlusion_texture: Option<TextureRef>,
+    /// `emissiveTexture` (sRGB; multiplied by `emissive`).
+    pub emissive_texture: Option<TextureRef>,
+    /// `KHR_materials_anisotropy` direction map (red, green: direction in
+    /// the tangent frame, mapped from -1..1 to 0..1; blue: strength). Hair
+    /// cards use it for the strand flow.
+    pub anisotropy_texture: Option<TextureRef>,
+    /// `KHR_materials_anisotropy` strength, 0..=1 (written when above 0 or
+    /// with a map).
+    pub anisotropy_strength: f32,
+    /// `KHR_materials_anisotropy` rotation of the direction, radians
+    /// (counter-clockwise from the tangent).
+    pub anisotropy_rotation: f32,
+    /// Linear `emissiveFactor`.
+    pub emissive: [f32; 3],
+    /// `KHR_materials_emissive_strength` (1 = not written).
+    pub emissive_strength: f32,
+    /// `alphaMode`; `None`: `BLEND` if the base alpha is below 1, else opaque.
+    pub alpha_mode: Option<AlphaMode>,
+    /// `alphaCutoff` for [`AlphaMode::Mask`] (default 0.5).
+    pub alpha_cutoff: f32,
+    /// `doubleSided`.
+    pub double_sided: bool,
+    /// Other material extensions copied verbatim (only ones without
+    /// texture references; import drops the rest and says so).
+    pub extensions: Map<String, Value>,
 }
 
 impl Default for Material {
@@ -227,11 +312,45 @@ impl Default for Material {
             base_color: [1.0; 4],
             metallic: 1.0,
             roughness: 1.0,
+            base_color_texture: None,
+            metallic_roughness_texture: None,
+            normal_texture: None,
+            occlusion_texture: None,
+            emissive_texture: None,
+            anisotropy_texture: None,
+            anisotropy_strength: 0.0,
+            anisotropy_rotation: 0.0,
+            emissive: [0.0; 3],
+            emissive_strength: 1.0,
+            alpha_mode: None,
+            alpha_cutoff: 0.5,
+            double_sided: false,
+            extensions: Map::new(),
         }
     }
 }
 
-fn material_json(m: &Material) -> Value {
+impl Material {
+    /// The texture slots, in a fixed order: base colour, metallic-roughness,
+    /// normal, occlusion, emissive, anisotropy.
+    pub fn textures(&self) -> [Option<&TextureRef>; 6] {
+        [
+            self.base_color_texture.as_ref(),
+            self.metallic_roughness_texture.as_ref(),
+            self.normal_texture.as_ref(),
+            self.occlusion_texture.as_ref(),
+            self.emissive_texture.as_ref(),
+            self.anisotropy_texture.as_ref(),
+        ]
+    }
+}
+
+fn material_json(
+    m: &Material,
+    tw: &mut TexWriter,
+    images: &[Image],
+    bin: &mut dyn FnMut(&[u8]) -> usize,
+) -> Result<Value, GltfError> {
     let mut v = json!({
         "name": m.name,
         "pbrMetallicRoughness": {
@@ -240,11 +359,60 @@ fn material_json(m: &Material) -> Value {
             "roughnessFactor": m.roughness,
         }
     });
-    if m.base_color[3] < 1.0 {
-        v["alphaMode"] = json!("BLEND");
+    if let Some(t) = &m.base_color_texture {
+        v["pbrMetallicRoughness"]["baseColorTexture"] = tw.info(t, None, images, bin)?;
     }
-    v
+    if let Some(t) = &m.metallic_roughness_texture {
+        v["pbrMetallicRoughness"]["metallicRoughnessTexture"] = tw.info(t, None, images, bin)?;
+    }
+    if let Some(t) = &m.normal_texture {
+        v["normalTexture"] = tw.info(t, Some("scale"), images, bin)?;
+    }
+    if let Some(t) = &m.occlusion_texture {
+        v["occlusionTexture"] = tw.info(t, Some("strength"), images, bin)?;
+    }
+    if let Some(t) = &m.emissive_texture {
+        v["emissiveTexture"] = tw.info(t, None, images, bin)?;
+    }
+    if m.emissive != [0.0; 3] {
+        v["emissiveFactor"] = json!(m.emissive.to_vec());
+    }
+    match m.alpha_mode {
+        None if m.base_color[3] < 1.0 => v["alphaMode"] = json!("BLEND"),
+        None | Some(AlphaMode::Opaque) => {}
+        Some(a) => v["alphaMode"] = a.json(),
+    }
+    if m.alpha_mode == Some(AlphaMode::Mask) && m.alpha_cutoff != 0.5 {
+        v["alphaCutoff"] = json!(m.alpha_cutoff);
+    }
+    if m.double_sided {
+        v["doubleSided"] = json!(true);
+    }
+    let mut ext = m.extensions.clone();
+    if m.anisotropy_strength > 0.0 || m.anisotropy_texture.is_some() {
+        let mut a = json!({ "anisotropyStrength": m.anisotropy_strength });
+        if m.anisotropy_rotation != 0.0 {
+            a["anisotropyRotation"] = json!(m.anisotropy_rotation);
+        }
+        if let Some(t) = &m.anisotropy_texture {
+            a["anisotropyTexture"] = tw.info(t, None, images, bin)?;
+        }
+        ext.insert(ANISOTROPY.into(), a);
+    }
+    if m.emissive_strength != 1.0 {
+        ext.insert(
+            EMISSIVE_STRENGTH.into(),
+            json!({ "emissiveStrength": m.emissive_strength }),
+        );
+    }
+    if !ext.is_empty() {
+        v["extensions"] = Value::Object(ext);
+    }
+    Ok(v)
 }
+
+const EMISSIVE_STRENGTH: &str = "KHR_materials_emissive_strength";
+const ANISOTROPY: &str = "KHR_materials_anisotropy";
 
 /// Size of what was exported.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -257,6 +425,13 @@ pub struct ExportStats {
     /// applies TRS as `T * R * S`, so their animated rotation is only
     /// approximately the pose.
     pub nonuniform_pose_joints: usize,
+    /// Line segments written ([`ExportOptions::lines`]).
+    pub line_segments: usize,
+    /// Line points written.
+    pub line_points: usize,
+    /// Vertices whose stored tangent was (nearly) parallel to the written
+    /// normal, or missing: written as an arbitrary unit vector across it.
+    pub fallback_tangents: usize,
 }
 
 /// Exports a scene as binary glTF (`.glb`).
@@ -550,8 +725,25 @@ fn build_document(
                     | Src::Vertex(AttrData::Vec4(_) | AttrData::Vec3(_))
             )
         });
+        // Tangents (`xyz` along +u, `w` = ±1) only with normals and UVs, as
+        // glTF requires, and only when every one is a unit vector with w ±1
+        // (an edit that added corners without tangents leaves zeros: the
+        // layer is then left out rather than written wrong).
+        let unit = |t: &[f32; 4]| {
+            let l = t[0] * t[0] + t[1] * t[1] + t[2] * t[2];
+            (0.98..=1.02).contains(&l) && t[3].abs() == 1.0
+        };
+        let tangent = find_layer(m, attr::TANGENT)
+            .filter(|s| match s {
+                Src::Corner(AttrData::Vec4(t)) => {
+                    m.faces().flat_map(|f| m.face_halfedges(f)).all(|h| t.get(h.index()).is_some_and(unit))
+                }
+                Src::Vertex(AttrData::Vec4(t)) => m.vertices().all(|v| t.get(v.index()).is_some_and(unit)),
+                _ => false,
+            })
+            .filter(|_| normal.is_some() && !uvs.is_empty());
         let mut corner_layers: Vec<&AttrData> = Vec::new();
-        for s in normal.iter().chain(uvs.iter()).chain(color.iter()) {
+        for s in normal.iter().chain(uvs.iter()).chain(color.iter()).chain(tangent.iter()) {
             if let Src::Corner(a) = s {
                 corner_layers.push(a);
             }
@@ -607,6 +799,34 @@ fn build_document(
             json!(bin.floats(&normals, "VEC3", Some(ARRAY_BUFFER), false)),
         );
 
+        // Tangents are made orthogonal to the normals actually written
+        // (Gram-Schmidt: t - n (n.t), normalised), so a merge, recomputed or
+        // flat/auto normals can't leave a skewed TANGENT; one already
+        // orthogonal is written as stored. A tangent (nearly) parallel to
+        // its normal has no usable direction: that corner gets any unit
+        // vector across the normal and is counted
+        // ([`ExportStats::fallback_tangents`]).
+        let tangent_vals: Option<Vec<[f32; 4]>> = tangent.as_ref().map(|s| {
+            let (Src::Corner(a) | Src::Vertex(a)) = s;
+            let v = a.as_vec4().expect("filtered");
+            (0..nout)
+                .map(|o| {
+                    let c = pick(s, o);
+                    let n = normals[o];
+                    let t = if c == u32::MAX as usize { None } else { orthogonal_tangent(v[c], n) };
+                    t.unwrap_or_else(|| {
+                        stats.fallback_tangents += 1;
+                        any_perpendicular(n)
+                    })
+                })
+                .collect()
+        });
+        if let Some(vals) = &tangent_vals {
+            attrs.insert(
+                "TANGENT".into(),
+                json!(bin.floats(vals, "VEC4", Some(ARRAY_BUFFER), false)),
+            );
+        }
         for (n, s) in uvs.iter().enumerate() {
             let (Src::Corner(a) | Src::Vertex(a)) = s;
             let v = a.as_vec2().expect("filtered");
@@ -735,11 +955,79 @@ fn build_document(
             }
             prims.push(prim);
         }
-        meshes.push(json!({ "name": obj.name, "primitives": prims }));
+        let mut mesh_json = json!({ "name": obj.name, "primitives": prims });
+        let seams = seam_pairs(m, &flat.vert_src, &flat.tris);
+        if !seams.is_empty() {
+            mesh_json["extras"] = json!({ SEAMS_EXTRA: seams });
+        }
+        meshes.push(mesh_json);
         let mut node = json!({ "name": obj.name, "mesh": meshes.len() - 1 });
         if weights.is_some() {
             node["skin"] = json!(skin.expect("weights imply skin"));
         }
+        nodes.push(node);
+        scene_nodes.push(nodes.len() - 1);
+    }
+
+    for ls in &opts.lines {
+        let n = ls.offsets.len().saturating_sub(1);
+        let np = ls.positions.len();
+        if ls.offsets.first().copied().unwrap_or(0) != 0
+            || ls.offsets.windows(2).any(|w| w[1] < w[0])
+            || ls.offsets.last().copied().unwrap_or(0) as usize != np
+        {
+            return Err(GltfError::Invalid(format!("line set {}: bad offsets", ls.name)));
+        }
+        if (!ls.radius.is_empty() && ls.radius.len() != np)
+            || (!ls.colors.is_empty() && ls.colors.len() != np)
+            || ls.point_attrs.iter().any(|(_, v)| v.len() != np)
+        {
+            return Err(GltfError::Invalid(format!("line set {}: per-point attribute count", ls.name)));
+        }
+        let mut idx: Vec<u32> = Vec::with_capacity(np.saturating_sub(n) * 2);
+        for w in ls.offsets.windows(2) {
+            for k in w[0]..w[1].saturating_sub(1) {
+                idx.push(k);
+                idx.push(k + 1);
+            }
+        }
+        let mut node = json!({ "name": ls.name });
+        if np > 0 && !idx.is_empty() {
+            let pos = bin.floats(&ls.positions, "VEC3", Some(ARRAY_BUFFER), true);
+            let mut attrs = serde_json::Map::new();
+            attrs.insert("POSITION".into(), json!(pos));
+            if !ls.radius.is_empty() {
+                let r: Vec<[f32; 1]> = ls.radius.iter().map(|&x| [x]).collect();
+                let acc = bin.floats(&r, "SCALAR", Some(ARRAY_BUFFER), false);
+                attrs.insert("_RADIUS".into(), json!(acc));
+            }
+            for (name, vals) in &ls.point_attrs {
+                let r: Vec<[f32; 1]> = vals.iter().map(|&x| [x]).collect();
+                let acc = bin.floats(&r, "SCALAR", Some(ARRAY_BUFFER), false);
+                attrs.insert(name.clone(), json!(acc));
+            }
+            if !ls.colors.is_empty() {
+                let acc = bin.floats(&ls.colors, "VEC3", Some(ARRAY_BUFFER), false);
+                attrs.insert("COLOR_0".into(), json!(acc));
+            }
+            let acc = bin.indices(&idx, np.saturating_sub(1) as u32);
+            let mut prim = json!({ "attributes": Value::Object(attrs), "indices": acc, "mode": 1 });
+            if let Some(m) = ls.material {
+                prim["material"] = json!(m);
+                max_material = max_material.max(m as i32 + 1);
+            }
+            meshes.push(json!({ "name": ls.name, "primitives": [prim] }));
+            node["mesh"] = json!(meshes.len() - 1);
+        }
+        let mut ex = serde_json::Map::new();
+        ex.insert("curves".into(), json!(n));
+        ex.insert("points".into(), json!(np));
+        for (k, v) in &ls.extras {
+            ex.insert(k.clone(), v.clone());
+        }
+        node["extras"] = json!({ "meshforge_curves": Value::Object(ex) });
+        stats.line_segments += idx.len() / 2;
+        stats.line_points += np;
         nodes.push(node);
         scene_nodes.push(nodes.len() - 1);
     }
@@ -770,18 +1058,109 @@ fn build_document(
     }
     if max_material > 0 {
         // Indices without a material in the options get a placeholder so they stay valid.
-        doc["materials"] = json!((0..max_material)
-            .map(|k| match opts.materials.get(k as usize) {
-                Some(m) => material_json(m),
+        let mut tw = TexWriter::new(opts.images.len());
+        let mut put = |b: &[u8]| bin.view(b, None);
+        let mut mats = Vec::with_capacity(max_material as usize);
+        for k in 0..max_material {
+            mats.push(match opts.materials.get(k as usize) {
+                Some(m) => material_json(m, &mut tw, &opts.images, &mut put)?,
                 None => json!({ "name": format!("material{k}") }),
-            })
-            .collect::<Vec<_>>());
+            });
+        }
+        let mut used: Vec<&str> = tw.used.clone();
+        let required: Vec<&str> = tw.required.clone();
+        for m in opts.materials.iter().take(max_material as usize) {
+            if m.emissive_strength != 1.0 && !used.contains(&EMISSIVE_STRENGTH) {
+                used.push(EMISSIVE_STRENGTH);
+            }
+            if (m.anisotropy_strength > 0.0 || m.anisotropy_texture.is_some())
+                && !used.contains(&ANISOTROPY)
+            {
+                used.push(ANISOTROPY);
+            }
+            for k in m.extensions.keys() {
+                if !used.contains(&k.as_str()) {
+                    used.push(k);
+                }
+            }
+        }
+        doc["materials"] = json!(mats);
+        tw.finish(&mut doc, &opts.images);
+        if !used.is_empty() {
+            used.sort_unstable();
+            doc["extensionsUsed"] = json!(used);
+        }
+        if !required.is_empty() {
+            let mut r = required;
+            r.sort_unstable();
+            doc["extensionsRequired"] = json!(r);
+        }
     }
     if !bin.accessors.is_empty() {
         doc["accessors"] = json!(bin.accessors);
         doc["bufferViews"] = json!(bin.views);
     }
     Ok((doc, bin.data, stats))
+}
+
+/// glTF has no UV seams: meshforge writes an object's marked seams as
+/// `mesh.extras.meshforge_seams`, a flat list of glTF vertex index pairs
+/// (`[a0, b0, a1, b1, ...]`, indices into the primitives' shared vertex
+/// accessors), and reads them back on import. Other tools ignore it.
+pub const SEAMS_EXTRA: &str = "meshforge_seams";
+
+/// One exported vertex pair per marked seam edge (each pair is an edge of
+/// some exported triangle), in triangle order.
+fn seam_pairs(m: &Mesh, vert_src: &[u32], tris: &[[u32; 3]]) -> Vec<u32> {
+    if !m.has_seams() {
+        return Vec::new();
+    }
+    let mut want: FxHashSet<(u32, u32)> = m
+        .seam_edges()
+        .into_iter()
+        .map(|e| {
+            let (a, b) = m.edge_vertices(e);
+            (a.raw().min(b.raw()), a.raw().max(b.raw()))
+        })
+        .collect();
+    let mut out = Vec::with_capacity(2 * want.len());
+    for t in tris {
+        for k in 0..3 {
+            let (oa, ob) = (t[k], t[(k + 1) % 3]);
+            let (a, b) = (vert_src[oa as usize], vert_src[ob as usize]);
+            if want.remove(&(a.min(b), a.max(b))) {
+                out.extend([oa, ob]);
+            }
+        }
+    }
+    out
+}
+
+/// `t` made orthogonal to the unit normal `n` (Gram-Schmidt) and
+/// normalised, `w` snapped to ±1; `None` when `t` is (nearly) parallel to
+/// `n` or not finite.
+fn orthogonal_tangent(t: [f32; 4], n: [f32; 3]) -> Option<[f32; 4]> {
+    let d = t[0] * n[0] + t[1] * n[1] + t[2] * n[2];
+    let w = if t[3] < 0.0 { -1.0 } else { 1.0 };
+    let l2 = t[0] * t[0] + t[1] * t[1] + t[2] * t[2];
+    if d.abs() < 1e-6 && (l2 - 1.0).abs() < 1e-6 {
+        // Already a unit vector across the normal: written as stored.
+        return Some([t[0], t[1], t[2], w]);
+    }
+    let r = [t[0] - n[0] * d, t[1] - n[1] * d, t[2] - n[2] * d];
+    let l = (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]).sqrt();
+    if !(l.is_finite() && l > 1e-2) {
+        return None;
+    }
+    Some([r[0] / l, r[1] / l, r[2] / l, w])
+}
+
+/// A unit tangent perpendicular to the unit normal `n`, `w` = 1 (for
+/// corners without a usable tangent).
+fn any_perpendicular(n: [f32; 3]) -> [f32; 4] {
+    let a = if n[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let t = orthogonal_tangent([a[0], a[1], a[2], 1.0], n);
+    t.unwrap_or([1.0, 0.0, 0.0, 1.0])
 }
 
 fn fix_normal(n: [f32; 3]) -> [f32; 3] {
@@ -903,14 +1282,113 @@ pub fn estimate_triangles(bytes: &[u8]) -> Result<u64, GltfError> {
         .fold(0u64, u64::saturating_add))
 }
 
-/// Reads the file's materials (name, base colour factor, metallic and
-/// roughness factors), in glTF order, so material indices on imported faces
-/// (the face `material` layer) can be resolved. Textures are ignored.
+/// Reads the file's materials (factors, texture references, alpha mode,
+/// emissive, texture-free extensions), in glTF order, so material indices
+/// on imported faces (the face `material` layer) can be resolved. Texture
+/// references index the file's images (see [`read_material_set`]).
 pub fn read_materials(bytes: &[u8]) -> Result<Vec<Material>, GltfError> {
     let (json_bytes, _) = split_container(bytes)?;
     let doc: Value =
         serde_json::from_slice(json_bytes).map_err(|e| GltfError::Json(e.to_string()))?;
-    Ok(arr(&doc, "materials")
+    Ok(parse_materials(&doc, &mut Vec::new()))
+}
+
+/// A file's materials with the images their textures use.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MaterialSet {
+    /// Materials in glTF order; [`TextureRef::image`] indexes `images`.
+    pub materials: Vec<Material>,
+    /// The file's images in glTF order (embedded bytes kept as they are;
+    /// external URIs the resolver could not read stay URIs). An image that
+    /// could not be read is a placeholder with neither data nor URI, and no
+    /// material refers to it.
+    pub images: Vec<Image>,
+    /// What was dropped (unsupported material extensions, unreadable
+    /// textures).
+    pub warnings: Vec<String>,
+}
+
+/// Reads materials and images. `resolver` provides external buffer and
+/// image URIs (without it, external images stay URIs and images in
+/// external buffers are an error).
+pub fn read_material_set(
+    bytes: &[u8],
+    resolver: Option<Resolver<'_>>,
+) -> Result<MaterialSet, GltfError> {
+    let (json_bytes, glb_bin) = split_container(bytes)?;
+    let doc: Value =
+        serde_json::from_slice(json_bytes).map_err(|e| GltfError::Json(e.to_string()))?;
+    let mut warnings = Vec::new();
+    let materials = parse_materials(&doc, &mut warnings);
+    let images_json = arr(&doc, "images");
+    // One unreadable image (or buffer) costs only the textures that use it:
+    // it becomes an unusable placeholder (no data, no URI) and the maps
+    // referring to it are dropped below, with a warning.
+    let mut images: Vec<Option<Image>> = Vec::with_capacity(images_json.len());
+    if !images_json.is_empty() {
+        match Ctx::new(&doc, glb_bin, resolver) {
+            Ok(ctx) => {
+                let view = |i: usize| ctx.view_bytes(i).map(<[u8]>::to_vec);
+                for (i, img) in images_json.iter().enumerate() {
+                    match tex::read_image(i, img, &view, resolver) {
+                        Ok(im) => images.push(Some(im)),
+                        Err(e) => {
+                            warnings.push(format!(
+                                "image {i} not read ({e}); its textures were dropped"
+                            ));
+                            images.push(None);
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                warnings.push(format!("images not read ({e}); every texture was dropped"));
+                images.resize(images_json.len(), None);
+            }
+        }
+    }
+    let usable: Vec<bool> = images.iter().map(Option::is_some).collect();
+    let images: Vec<Image> = images
+        .into_iter()
+        .enumerate()
+        .map(|(i, im)| {
+            im.unwrap_or_else(|| Image {
+                name: format!("image{i}"),
+                mime_type: String::new(),
+                data: None,
+                uri: None,
+            })
+        })
+        .collect();
+    // Texture references to images that do not exist or were not read are dropped.
+    let mut materials = materials;
+    for m in &mut materials {
+        for slot in [
+            &mut m.base_color_texture,
+            &mut m.metallic_roughness_texture,
+            &mut m.normal_texture,
+            &mut m.occlusion_texture,
+            &mut m.emissive_texture,
+            &mut m.anisotropy_texture,
+        ] {
+            if slot.is_some_and(|t| !usable.get(t.image).copied().unwrap_or(false)) {
+                warnings.push(format!(
+                    "material '{}': a texture refers to a missing or unreadable image; dropped",
+                    m.name
+                ));
+                *slot = None;
+            }
+        }
+    }
+    Ok(MaterialSet {
+        materials,
+        images,
+        warnings,
+    })
+}
+
+fn parse_materials(doc: &Value, warnings: &mut Vec<String>) -> Vec<Material> {
+    arr(doc, "materials")
         .iter()
         .enumerate()
         .map(|(i, m)| {
@@ -929,17 +1407,96 @@ pub fn read_materials(bytes: &[u8]) -> Result<Vec<Material>, GltfError> {
                     base_color[k] = x.as_f64().unwrap_or(1.0) as f32;
                 }
             }
+            let mut emissive = [0.0f32; 3];
+            if let Some(c) = m.get("emissiveFactor").and_then(Value::as_array) {
+                for (k, x) in c.iter().take(3).enumerate() {
+                    emissive[k] = x.as_f64().unwrap_or(0.0) as f32;
+                }
+            }
+            let name = m
+                .get("name")
+                .and_then(Value::as_str)
+                .map_or_else(|| format!("material{i}"), str::to_string);
+            let mut dropped = 0usize;
+            let mut tex = |v: Option<&Value>, key: Option<&str>| {
+                let r = v.and_then(|v| tex::read_info(doc, v, key));
+                if v.is_some() && r.is_none() {
+                    dropped += 1;
+                }
+                r
+            };
+            let base_color_texture = tex(pbr.and_then(|p| p.get("baseColorTexture")), None);
+            let metallic_roughness_texture =
+                tex(pbr.and_then(|p| p.get("metallicRoughnessTexture")), None);
+            let normal_texture = tex(m.get("normalTexture"), Some("scale"));
+            let occlusion_texture = tex(m.get("occlusionTexture"), Some("strength"));
+            let emissive_texture = tex(m.get("emissiveTexture"), None);
+            let mut extensions = Map::new();
+            let mut emissive_strength = 1.0;
+            let (mut anisotropy_texture, mut anisotropy_strength, mut anisotropy_rotation) =
+                (None, 0.0f32, 0.0f32);
+            if let Some(ext) = m.get("extensions").and_then(Value::as_object) {
+                for (k, v) in ext {
+                    if k == ANISOTROPY {
+                        let num = |key: &str| {
+                            v.get(key)
+                                .and_then(Value::as_f64)
+                                .map(|x| x as f32)
+                                .filter(|x| x.is_finite())
+                        };
+                        anisotropy_strength = num("anisotropyStrength").unwrap_or(0.0).clamp(0.0, 1.0);
+                        anisotropy_rotation = num("anisotropyRotation").unwrap_or(0.0);
+                        anisotropy_texture = tex(v.get("anisotropyTexture"), None);
+                    } else if k == EMISSIVE_STRENGTH {
+                        emissive_strength = v
+                            .get("emissiveStrength")
+                            .and_then(Value::as_f64)
+                            .map_or(1.0, |x| x as f32);
+                    } else if tex::has_texture_ref(v) {
+                        warnings.push(format!(
+                            "material '{name}': extension {k} uses textures and is not kept"
+                        ));
+                    } else {
+                        extensions.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+            if dropped > 0 {
+                warnings.push(format!(
+                    "material '{name}': {dropped} texture map(s) dropped (bad texture index, or an image only an unsupported extension gives, e.g. EXT_texture_avif)"
+                ));
+            }
             Material {
-                name: m
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .map_or_else(|| format!("material{i}"), str::to_string),
                 base_color,
                 metallic: f("metallicFactor", 1.0),
                 roughness: f("roughnessFactor", 1.0),
+                base_color_texture,
+                metallic_roughness_texture,
+                normal_texture,
+                occlusion_texture,
+                emissive_texture,
+                anisotropy_texture,
+                anisotropy_strength,
+                anisotropy_rotation,
+                emissive,
+                emissive_strength,
+                alpha_mode: m
+                    .get("alphaMode")
+                    .and_then(Value::as_str)
+                    .and_then(AlphaMode::parse),
+                alpha_cutoff: m
+                    .get("alphaCutoff")
+                    .and_then(Value::as_f64)
+                    .map_or(0.5, |x| x as f32),
+                double_sided: m
+                    .get("doubleSided")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                extensions,
+                name,
             }
         })
-        .collect())
+        .collect()
 }
 
 fn split_container(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>), GltfError> {
@@ -1014,6 +1571,8 @@ struct Gather {
     tri_material: Vec<i32>,
     any_material: bool,
     prims: usize,
+    /// Vertices of the first primitive (the range seam pairs index).
+    first_prim_vertices: usize,
 }
 
 impl<'a> Ctx<'a> {
@@ -1148,6 +1707,25 @@ impl<'a> Ctx<'a> {
         };
         let _ = cell.set(data);
         Ok(cell.get().expect("just set"))
+    }
+
+    /// A plain bufferView's bytes without a copy (images); compressed
+    /// views go through [`Ctx::view`].
+    fn view_bytes(&self, i: usize) -> Result<&[u8], GltfError> {
+        let v = arr(self.doc, "bufferViews")
+            .get(i)
+            .ok_or_else(|| GltfError::Invalid(format!("bufferView {i} does not exist")))?;
+        if v.get("extensions").is_some() {
+            return self.view(i);
+        }
+        let buf = self.buffer(
+            get_usize(v, "buffer").ok_or_else(|| GltfError::Invalid("bufferView.buffer".into()))?,
+        )?;
+        let off = get_usize(v, "byteOffset").unwrap_or(0);
+        let len = get_usize(v, "byteLength")
+            .ok_or_else(|| GltfError::Invalid("bufferView.byteLength".into()))?;
+        buf.get(off..off.saturating_add(len))
+            .ok_or_else(|| GltfError::Invalid(format!("bufferView {i} outside its buffer")))
     }
 
     /// Reads an accessor as f32 components (normalised integers mapped to
@@ -1483,6 +2061,9 @@ impl<'a> Ctx<'a> {
             }
             let base = g.pos.len();
             let n = pos.len() / 3;
+            if g.prims == 0 {
+                g.first_prim_vertices = n;
+            }
             g.pos
                 .extend(pos.chunks_exact(3).map(|c| [c[0], c[1], c[2]]));
             // NORMAL
@@ -1686,6 +2267,41 @@ impl<'a> Ctx<'a> {
             m.set_attr(AttrDomain::Face, attr::MATERIAL, AttrData::I32(layer))
                 .expect("len");
         }
+        // Marked seams (see `SEAMS_EXTRA`): glTF vertex pairs of the first
+        // primitive's vertex range, matched to mesh edges through the weld.
+        let seam_idx: Vec<u32> = mesh
+            .get("extras")
+            .and_then(|x| x.get(SEAMS_EXTRA))
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_u64())
+                    .map(|v| v.min(u32::MAX as u64) as u32)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !seam_idx.is_empty() {
+            let n0 = g.first_prim_vertices;
+            let pairs: FxHashSet<(u32, u32)> = seam_idx
+                .chunks_exact(2)
+                .filter(|p| (p[0] as usize) < n0 && (p[1] as usize) < n0 && p[0] != p[1])
+                .map(|p| {
+                    let (a, b) = (uniq_of[p[0] as usize], uniq_of[p[1] as usize]);
+                    (a.min(b), a.max(b))
+                })
+                .collect();
+            let edges: Vec<crate::handles::EdgeId> = m
+                .edges()
+                .filter(|&e| {
+                    let (a, b) = m.edge_vertices(e);
+                    let (a, b) = (rep.vertex_origin[a.index()], rep.vertex_origin[b.index()]);
+                    pairs.contains(&(a.min(b), a.max(b)))
+                })
+                .collect();
+            for e in edges {
+                m.set_seam(e, true);
+            }
+        }
         if let Some(sk) = &g.skin {
             let mut w = SkinWeights::new(0);
             for &o in &rep.vertex_origin {
@@ -1726,7 +2342,6 @@ fn det3(m: &Mat4) -> f32 {
     m[0] * (m[5] * m[10] - m[9] * m[6]) - m[4] * (m[1] * m[10] - m[9] * m[2])
         + m[8] * (m[1] * m[6] - m[5] * m[2])
 }
-
 
 // =====================================================================
 // Raw primitives (vertex order kept)
@@ -1811,12 +2426,19 @@ pub fn read_primitive(bytes: &[u8], mesh: usize, prim: usize) -> Result<RawPrimi
         None => (0..nv as u32).collect(),
     };
     let mut targets = Vec::new();
-    for t in p.get("targets").and_then(Value::as_array).into_iter().flatten() {
+    for t in p
+        .get("targets")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         let mut chans = Vec::new();
         for (name, ai) in t.as_object().into_iter().flatten() {
             let (v, nc) = ctx.read_f32(ai.as_u64().unwrap_or(u64::MAX) as usize)?;
             if nc != 3 {
-                return Err(GltfError::Unsupported(format!("morph channel {name} with {nc} components")));
+                return Err(GltfError::Unsupported(format!(
+                    "morph channel {name} with {nc} components"
+                )));
             }
             let dense: Vec<[f32; 3]> = v.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
             chans.push(RawTargetChannel {
@@ -1851,8 +2473,14 @@ pub fn write_primitive(
     let glb_bin = glb_bin.ok_or(GltfError::Glb("not a .glb with a BIN chunk"))?;
     let mut doc: Value =
         serde_json::from_slice(json_bytes).map_err(|e| GltfError::Json(e.to_string()))?;
-    if arr(&doc, "buffers").first().and_then(|b| b.get("uri")).is_some() {
-        return Err(GltfError::Unsupported("buffer 0 is not the GLB BIN chunk".into()));
+    if arr(&doc, "buffers")
+        .first()
+        .and_then(|b| b.get("uri"))
+        .is_some()
+    {
+        return Err(GltfError::Unsupported(
+            "buffer 0 is not the GLB BIN chunk".into(),
+        ));
     }
     let old_prim = doc
         .pointer(&format!("/meshes/{mesh}/primitives/{prim}"))
@@ -1864,18 +2492,19 @@ pub fn write_primitive(
     let mut accs: Vec<Value> = Vec::new();
     let nviews0 = arr(&doc, "bufferViews").len();
     let naccs0 = arr(&doc, "accessors").len();
-    let push_view = |bin: &mut Vec<u8>, data: &[u8], target: Option<u32>, views: &mut Vec<Value>| -> usize {
-        while bin.len() % 4 != 0 {
-            bin.push(0);
-        }
-        let mut v = json!({"buffer": 0, "byteOffset": bin.len(), "byteLength": data.len()});
-        if let Some(t) = target {
-            v["target"] = json!(t);
-        }
-        bin.extend_from_slice(data);
-        views.push(v);
-        nviews0 + views.len() - 1
-    };
+    let push_view =
+        |bin: &mut Vec<u8>, data: &[u8], target: Option<u32>, views: &mut Vec<Value>| -> usize {
+            while bin.len() % 4 != 0 {
+                bin.push(0);
+            }
+            let mut v = json!({"buffer": 0, "byteOffset": bin.len(), "byteLength": data.len()});
+            if let Some(t) = target {
+                v["target"] = json!(t);
+            }
+            bin.extend_from_slice(data);
+            views.push(v);
+            nviews0 + views.len() - 1
+        };
     let ty = |nc: usize| match nc {
         1 => "SCALAR",
         2 => "VEC2",
@@ -1885,7 +2514,10 @@ pub fn write_primitive(
     let mut attr_map = Map::new();
     for (name, nc, vals) in &new.attributes {
         if vals.len() != nv * nc {
-            return Err(GltfError::Invalid(format!("attribute {name}: {} values for {nv} vertices", vals.len())));
+            return Err(GltfError::Invalid(format!(
+                "attribute {name}: {} values for {nv} vertices",
+                vals.len()
+            )));
         }
         let old_ct = old_prim
             .pointer(&format!("/attributes/{name}"))
@@ -1895,12 +2527,18 @@ pub fn write_primitive(
             .unwrap_or(5126);
         let mut acc = json!({"count": nv, "type": ty(*nc)});
         let data: Vec<u8> = if name.starts_with("JOINTS_") {
-            let ct = if old_ct == 5121 && vals.iter().all(|&x| x <= 255.0) { 5121 } else { 5123 };
+            let ct = if old_ct == 5121 && vals.iter().all(|&x| x <= 255.0) {
+                5121
+            } else {
+                5123
+            };
             acc["componentType"] = json!(ct);
             if ct == 5121 {
                 vals.iter().map(|&x| x as u8).collect()
             } else {
-                vals.iter().flat_map(|&x| (x as u16).to_le_bytes()).collect()
+                vals.iter()
+                    .flat_map(|&x| (x as u16).to_le_bytes())
+                    .collect()
             }
         } else {
             acc["componentType"] = json!(5126);
@@ -1952,7 +2590,12 @@ pub fn write_primitive(
                     return Err(GltfError::Invalid("morph index out of range".into()));
                 }
                 let iv: Vec<u8> = d.indices.iter().flat_map(|x| x.to_le_bytes()).collect();
-                let vv: Vec<u8> = d.values.iter().flatten().flat_map(|x| x.to_le_bytes()).collect();
+                let vv: Vec<u8> = d
+                    .values
+                    .iter()
+                    .flatten()
+                    .flat_map(|x| x.to_le_bytes())
+                    .collect();
                 let ib = push_view(&mut bin, &iv, None, &mut views);
                 let vb = push_view(&mut bin, &vv, None, &mut views);
                 acc["sparse"] = json!({
@@ -1970,9 +2613,19 @@ pub fn write_primitive(
         bin.push(0);
     }
     {
-        let root = doc.as_object_mut().ok_or_else(|| GltfError::Invalid("root".into()))?;
-        root.entry("bufferViews").or_insert_with(|| json!([])).as_array_mut().unwrap().extend(views);
-        root.entry("accessors").or_insert_with(|| json!([])).as_array_mut().unwrap().extend(accs);
+        let root = doc
+            .as_object_mut()
+            .ok_or_else(|| GltfError::Invalid("root".into()))?;
+        root.entry("bufferViews")
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .unwrap()
+            .extend(views);
+        root.entry("accessors")
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .unwrap()
+            .extend(accs);
     }
     doc["buffers"][0]["byteLength"] = json!(bin.len());
     let p = doc
@@ -2016,6 +2669,54 @@ mod tests {
     use super::*;
     use crate::math::mat4_from_trs;
     use crate::{AttrKind, Mesh};
+
+    #[test]
+    fn tangent_gram_schmidt() {
+        let t = orthogonal_tangent([1.0, 0.0, 0.5, -0.3], [0.0, 0.0, 1.0]).unwrap();
+        assert_eq!(t, [1.0, 0.0, 0.0, -1.0]);
+        // Already orthogonal: written as stored (bit for bit).
+        let u = [0.6, 0.8, 0.0, 1.0];
+        assert_eq!(orthogonal_tangent(u, [0.0, 0.0, 1.0]), Some(u));
+        assert_eq!(orthogonal_tangent([0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0]), None);
+        assert_eq!(orthogonal_tangent([f32::NAN, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0]), None);
+        for n in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0], [0.6, 0.8, 0.0]] {
+            let t = any_perpendicular(n);
+            let d = t[0] * n[0] + t[1] * n[1] + t[2] * n[2];
+            let l = t[0] * t[0] + t[1] * t[1] + t[2] * t[2];
+            assert!(d.abs() < 1e-6 && (l - 1.0).abs() < 1e-5, "{n:?} {t:?}");
+        }
+    }
+
+    #[test]
+    fn parallel_tangents_fall_back_per_corner() {
+        use crate::attr::{AttrDomain, NORMAL, TANGENT, UV0};
+        let mut m = Mesh::cylinder(0.2, 2.0, 8, true);
+        let hs = m.halfedge_slots();
+        let mut n = vec![[0.0f32, 0.0, 1.0]; hs];
+        for f in m.faces() {
+            let fn_ = m.face_normal(f);
+            for h in m.face_halfedges(f) {
+                n[h.index()] = fn_;
+            }
+        }
+        m.add_attr(AttrDomain::Corner, UV0, AttrKind::Vec2);
+        if let AttrData::Vec3(v) = m.add_attr(AttrDomain::Corner, NORMAL, AttrKind::Vec3) {
+            v.copy_from_slice(&n);
+        }
+        // Every tangent along its own normal: each corner falls back, the
+        // layer is still written.
+        if let AttrData::Vec4(t) = m.add_attr(AttrDomain::Corner, TANGENT, AttrKind::Vec4) {
+            for (t, n) in t.iter_mut().zip(&n) {
+                *t = [n[0], n[1], n[2], 1.0];
+            }
+        }
+        assert_eq!(n.len(), hs);
+        let (glb, st) = export_glb_with_stats(&Scene::from_mesh("c", m), &ExportOptions::default()).unwrap();
+        assert!(st.fallback_tangents > 0, "{st:?}");
+        let jlen = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + jlen]).unwrap();
+        assert!(doc["meshes"][0]["primitives"][0]["attributes"]["TANGENT"].is_u64());
+    }
 
     fn skinned_scene() -> Scene {
         let mut mesh = Mesh::cylinder(0.2, 2.0, 8, true);
@@ -2169,12 +2870,14 @@ mod tests {
                             base_color: [0.5, 0.3, 0.1, 1.0],
                             metallic: 0.0,
                             roughness: 0.8,
+                            ..Default::default()
                         },
                         Material {
                             name: "glass".into(),
                             base_color: [0.8, 0.9, 1.0, 0.4],
                             metallic: 0.0,
                             roughness: 0.1,
+                            ..Default::default()
                         },
                     ],
                     ..Default::default()

@@ -1,0 +1,18 @@
+{
+  "size": 1024, "seed": 1, "tileable": true,
+  "fields": [
+    {"name": "warp", "layers": [{"pattern": {"type": "wave", "direction": "x", "scale": 96}}]},
+    {"name": "weft", "layers": [{"pattern": {"type": "wave", "direction": "y", "scale": 96}}]},
+    {"name": "sel", "layers": [{"pattern": {"type": "checker", "scale": 96}}]},
+    {"name": "fuzz", "layers": [{"pattern": {"type": "noise", "scale": 64, "detail": 4, "roughness": 0.7}}]},
+    {"name": "weave", "layers": [
+      {"pattern": {"type": "field", "name": "warp"}},
+      {"pattern": {"type": "field", "name": "weft"}, "mask": "sel"},
+      {"pattern": {"type": "field", "name": "fuzz"}, "blend": "overlay", "opacity": 0.35}
+    ]}
+  ],
+  "base_color": [{"field": "weave", "ramp": [{"pos": 0.0, "color": "#1f3554"}, {"pos": 1.0, "color": "#3f6496"}]}],
+  "roughness": {"value": 0.9},
+  "height": {"field": "weave", "depth": 0.003},
+  "normal": {}, "ao": {"radius": 0.006, "strength": 0.8}
+}

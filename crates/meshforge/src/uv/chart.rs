@@ -135,6 +135,34 @@ impl<'a> Ctx<'a> {
     /// entry `u32::MAX` on entry and on return), so charts can be built in
     /// parallel.
     pub fn build_with(&self, corner_idx: &mut [u32], faces: Vec<FaceId>) -> ChartMesh {
+        self.build_joined(corner_idx, faces, |h| self.joined(h))
+    }
+
+    /// [`Ctx::build_scratch`] for a piece of a chart that is not labelled
+    /// yet: two faces are joined across an uncut edge when both are in
+    /// `faces` (the same chart as labelling the piece would make it).
+    pub fn build_piece(&self, faces: Vec<FaceId>) -> ChartMesh {
+        let n = self.mesh.halfedge_slots();
+        let taken = self.pool.lock().unwrap_or_else(|e| e.into_inner()).pop();
+        let mut s = taken.unwrap_or_else(|| vec![u32::MAX; n]);
+        let set: std::collections::HashSet<u32> = faces.iter().map(|f| f.raw()).collect();
+        let m = self.mesh;
+        let cm = self.build_joined(&mut s, faces, |h| {
+            !self.cut[h.edge().index()]
+                && m.face(h).is_some_and(|f| set.contains(&f.raw()))
+                && m.face(h.twin()).is_some_and(|g| set.contains(&g.raw()))
+        });
+        self.pool.lock().unwrap_or_else(|e| e.into_inner()).push(s);
+        cm
+    }
+
+    /// [`Ctx::build_with`] with the given "corners joined across `h`" test.
+    fn build_joined(
+        &self,
+        corner_idx: &mut [u32],
+        faces: Vec<FaceId>,
+        joined: impl Fn(HalfEdgeId) -> bool,
+    ) -> ChartMesh {
         let m = self.mesh;
         let mut corners: Vec<(u32, u32)> = Vec::new();
         for &f in &faces {
@@ -147,7 +175,7 @@ impl<'a> Ctx<'a> {
         for &f in &faces {
             for h in m.face_halfedges(f) {
                 let t = h.twin();
-                if t.raw() < h.raw() || !self.joined(h) {
+                if t.raw() < h.raw() || !joined(h) {
                     continue;
                 }
                 let ci = |x: HalfEdgeId| corner_idx[x.index()];
@@ -190,7 +218,7 @@ impl<'a> Ctx<'a> {
         let mut nonmanifold = false;
         for &f in &faces {
             for h in m.face_halfedges(f) {
-                if self.joined(h) {
+                if joined(h) {
                     continue;
                 }
                 let (a, b) = (wedge(corner_idx, h), wedge(corner_idx, m.next(h)));
@@ -297,6 +325,23 @@ impl<'a> Ctx<'a> {
     /// Returns the connected pieces (each with a fresh label), or `None` if
     /// the chart has a single face.
     pub fn bisect(&mut self, faces: &[FaceId]) -> Option<Vec<Vec<FaceId>>> {
+        let pieces = self.bisect_pieces(faces)?;
+        self.label_pieces(&pieces);
+        Some(pieces)
+    }
+
+    /// Gives each piece a fresh label.
+    pub fn label_pieces(&mut self, pieces: &[Vec<FaceId>]) {
+        for p in pieces {
+            let l = self.fresh_label();
+            for f in p {
+                self.label[f.index()] = l;
+            }
+        }
+    }
+
+    /// [`Ctx::bisect`] without labelling the pieces.
+    pub fn bisect_pieces(&self, faces: &[FaceId]) -> Option<Vec<Vec<FaceId>>> {
         if faces.len() < 2 {
             return None;
         }
@@ -371,12 +416,6 @@ impl<'a> Ctx<'a> {
                 }
             }
             pieces.push(piece);
-        }
-        for p in &pieces {
-            let l = self.fresh_label();
-            for f in p {
-                self.label[f.index()] = l;
-            }
         }
         Some(pieces)
     }

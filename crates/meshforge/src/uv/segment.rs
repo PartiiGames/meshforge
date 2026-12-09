@@ -115,12 +115,12 @@ pub(crate) fn face_geometry(ctx: &Ctx) -> FaceGeom {
             let p = v3(m.position(v));
             let a = sub3(v3(m.position(m.to_vertex(h))), p);
             let b = sub3(v3(m.position(m.from_vertex(m.prev(h)))), p);
-            sum += len3(cross3(a, b)).atan2(dot3(a, b));
+            sum += libm::atan2(len3(cross3(a, b)), dot3(a, b));
         }
         2.0 * std::f64::consts::PI - sum
     });
     let mut sharp = vec![false; nv];
-    let cos30 = 60f64.to_radians().cos();
+    let cos30 = libm::cos(60f64.to_radians());
     for e in m.edges() {
         let h = e.halfedge(0);
         if let (Some(f), Some(g)) = (m.face(h), m.face(h.twin())) {
@@ -154,21 +154,15 @@ struct Limits {
     chart_curvature: f64,
 }
 
-/// Segmentation state.
-struct Seg<'c, 'a> {
-    ctx: &'c Ctx<'a>,
-    g: &'c FaceGeom,
-    lim: Limits,
+/// Per-face tables of the segmentation (read-only once built), shared by
+/// the segmentation states of all regions.
+struct Tables {
     /// Non-cut face adjacency (CSR): neighbour face and shared edge length.
     adj_start: Vec<u32>,
     adj: Vec<(u32, f64)>,
     perim: Vec<f64>,
     centroid: Vec<V3>,
     on_cut: Vec<bool>,
-    label: Vec<u32>,
-    charts: Vec<Vec<FaceId>>,
-    stats: Vec<Stats>,
-    curvs: Vec<f64>,
     /// Face slot -> vertex slots, in `face_vertices` order (CSR).
     fv_start: Vec<u32>,
     fv: Vec<u32>,
@@ -179,6 +173,25 @@ struct Seg<'c, 'a> {
     /// has an angle defect over its limit, so [`Seg::interior_gain`] is never
     /// `None` for it (whatever the labels).
     safe: Vec<bool>,
+}
+
+/// Segmentation state.
+struct Seg<'c, 'a> {
+    ctx: &'c Ctx<'a>,
+    g: &'c FaceGeom,
+    lim: Limits,
+    t: &'c Tables,
+    label: Vec<u32>,
+    charts: Vec<Vec<FaceId>>,
+    stats: Vec<Stats>,
+    curvs: Vec<f64>,
+}
+
+impl std::ops::Deref for Seg<'_, '_> {
+    type Target = Tables;
+    fn deref(&self) -> &Tables {
+        self.t
+    }
 }
 
 const NOLABEL: u32 = u32::MAX;
@@ -195,15 +208,41 @@ pub(crate) fn auto_charts(
     tol: f64,
     patches: bool,
 ) -> Vec<Vec<FaceId>> {
-    let lim = Limits {
+    auto_charts_in(ctx, g, tol, patches, None)
+}
+
+fn limits(tol: f64) -> Limits {
+    Limits {
         tol,
         face_tol: 2.5 * tol,
-        cone_cos: 75f64.to_radians().cos(),
+        cone_cos: libm::cos(75f64.to_radians()),
         vertex_defect: 0.35,
         chart_curvature: 2.0,
-    };
+    }
+}
+
+/// [`auto_charts`]; `regions` overrides [`patch::region_count`] (tests).
+fn auto_charts_in(
+    ctx: &mut Ctx,
+    g: &FaceGeom,
+    tol: f64,
+    patches: bool,
+    regions: Option<usize>,
+) -> Vec<Vec<FaceId>> {
+    auto_charts_lim(ctx, g, limits(tol), patches, regions)
+}
+
+/// [`auto_charts_in`] with the limits given (tests stress the vertex limit).
+fn auto_charts_lim(
+    ctx: &mut Ctx,
+    g: &FaceGeom,
+    lim: Limits,
+    patches: bool,
+    regions: Option<usize>,
+) -> Vec<Vec<FaceId>> {
     let charts = {
-        let mut seg = Seg::new(ctx, g, lim);
+        let t = Tables::new(ctx, g, lim);
+        let mut seg = Seg::new(ctx, g, lim, &t);
         let order = seg.seed_order();
         let k = if patches {
             patch::patch_size(ctx.mesh.num_faces())
@@ -213,11 +252,47 @@ pub(crate) fn auto_charts(
         if k > 1 {
             // Large mesh: growth and Lloyd on patches of about k faces.
             let pt = patch::Patches::build(&seg, &order, k);
-            let mut plab = vec![NOLABEL; pt.len()];
-            seg.grow_greedy_patches(&pt, &mut plab);
-            for round in 0..4 {
-                seg.lloyd_patches(&pt, &mut plab, round == 3);
+            let nr = regions.unwrap_or_else(|| patch::region_count(ctx.mesh.num_faces()));
+            if nr > 1 {
+                // Large mesh: the Lloyd floods run per region in parallel.
+                let regions = pt.regions(nr);
+                let mut region_of = vec![0u32; pt.len()];
+                for (r, ids) in regions.iter().enumerate() {
+                    for &p in ids {
+                        region_of[p as usize] = r as u32;
+                    }
+                }
+                let subs: Vec<(Vec<u32>, patch::Patches)> =
+                    super::par_map_each(&regions, |ids| (ids.clone(), pt.subset(ids)));
+                // Over-limit vertices with faces in two or more regions: the
+                // region floods cannot see all of their faces.
+                let risky: Vec<u32> = ctx
+                    .mesh
+                    .vertices()
+                    .map(|v| v.index())
+                    .filter(|&v| {
+                        let vf = seg.vert_faces(v);
+                        !vf.is_empty()
+                            && seg.g.defect[v].abs() > seg.vlimit(v)
+                            && vf.iter().any(|&f| {
+                                region_of[pt.patch_of(f)] != region_of[pt.patch_of(vf[0])]
+                            })
+                    })
+                    .map(|v| v as u32)
+                    .collect();
+                let mut plab = vec![NOLABEL; pt.len()];
                 seg.grow_greedy_patches(&pt, &mut plab);
+                for round in 0..4 {
+                    seg.lloyd_patches_split(&pt, &mut plab, round == 3, &subs, &region_of, &risky);
+                    seg.grow_greedy_patches(&pt, &mut plab);
+                }
+            } else {
+                let mut plab = vec![NOLABEL; pt.len()];
+                seg.grow_greedy_patches(&pt, &mut plab);
+                for round in 0..4 {
+                    seg.lloyd_patches(&pt, &mut plab, round == 3);
+                    seg.grow_greedy_patches(&pt, &mut plab);
+                }
             }
             seg.merge(Some(&pt));
             seg.smooth(true);
@@ -243,7 +318,22 @@ pub(crate) fn auto_charts(
 }
 
 impl<'c, 'a> Seg<'c, 'a> {
-    fn new(ctx: &'c Ctx<'a>, g: &'c FaceGeom, lim: Limits) -> Self {
+    fn new(ctx: &'c Ctx<'a>, g: &'c FaceGeom, lim: Limits, t: &'c Tables) -> Self {
+        Seg {
+            ctx,
+            g,
+            lim,
+            t,
+            label: vec![NOLABEL; ctx.mesh.face_slots()],
+            charts: Vec::new(),
+            stats: Vec::new(),
+            curvs: Vec::new(),
+        }
+    }
+}
+
+impl Tables {
+    fn new(ctx: &Ctx<'_>, g: &FaceGeom, lim: Limits) -> Self {
         let m = ctx.mesh;
         let nf = m.face_slots();
         let pos = |v: crate::VertId| v3(m.position(v));
@@ -317,19 +407,12 @@ impl<'c, 'a> Seg<'c, 'a> {
                     on_cut[v] || g.defect[v].abs() <= vlimit(v)
                 })
         });
-        Seg {
-            ctx,
-            g,
-            lim,
+        Tables {
             adj_start,
             adj,
             perim,
             centroid,
             on_cut,
-            label: vec![NOLABEL; nf],
-            charts: Vec::new(),
-            stats: Vec::new(),
-            curvs: Vec::new(),
             fv_start,
             fv,
             vf_start,
@@ -337,7 +420,9 @@ impl<'c, 'a> Seg<'c, 'a> {
             safe,
         }
     }
+}
 
+impl<'c, 'a> Seg<'c, 'a> {
     #[inline]
     fn face_verts(&self, f: usize) -> &[u32] {
         &self.fv[self.fv_start[f] as usize..self.fv_start[f + 1] as usize]
@@ -1014,4 +1099,264 @@ pub(crate) fn seam_charts(ctx: &mut Ctx) -> Vec<Vec<FaceId>> {
         charts.push(comp);
     }
     charts
+}
+
+#[cfg(test)]
+mod region_tests {
+    use super::*;
+    use crate::mesh::Mesh;
+
+    /// Region-split diagnostics for `mesh`: charts with and without the
+    /// split, the region-border edges, and how many of them the split
+    /// turns into extra chart seams (with the charts they touch).
+    fn border_stats(name: &str, mesh: &Mesh) -> String {
+        let tol = libm::sin(12f64.to_radians());
+        let nf = mesh.num_faces();
+        let nr = patch::region_count(nf);
+        let run = |r: Option<usize>| {
+            let mut ctx = Ctx::new(mesh);
+            let g = face_geometry(&ctx);
+            auto_charts_in(&mut ctx, &g, tol, true, r);
+            ctx.label.clone()
+        };
+        let (with, without) = (run(None), run(Some(1)));
+        let ctx = Ctx::new(mesh);
+        let g = face_geometry(&ctx);
+        let t = Tables::new(&ctx, &g, limits(tol));
+        let seg = Seg::new(&ctx, &g, limits(tol), &t);
+        let k = patch::patch_size(nf);
+        let mut region = vec![u32::MAX; mesh.face_slots()];
+        if k > 1 && nr > 1 {
+            let pt = patch::Patches::build(&seg, &seg.seed_order(), k);
+            for (r, ids) in pt.regions(nr).iter().enumerate() {
+                for &p in ids {
+                    for &f in pt.faces_of(p as usize) {
+                        region[f as usize] = r as u32;
+                    }
+                }
+            }
+        }
+        let (mut border, mut cut_with, mut cut_without, mut extra) = (0, 0, 0, 0);
+        let mut touched = std::collections::BTreeSet::new();
+        for f in mesh.faces() {
+            let f = f.index();
+            for &(x, _) in seg.nbrs(f) {
+                let x = x as usize;
+                if x <= f || region[f] == region[x] {
+                    continue;
+                }
+                border += 1;
+                let cw = with[f] != with[x];
+                let co = without[f] != without[x];
+                cut_with += cw as usize;
+                cut_without += co as usize;
+                if cw && !co {
+                    extra += 1;
+                    touched.insert(with[f]);
+                    touched.insert(with[x]);
+                }
+            }
+        }
+        let count = |l: &[u32]| {
+            let mut v: Vec<u32> = l.iter().copied().filter(|&x| x != u32::MAX).collect();
+            v.sort_unstable();
+            v.dedup();
+            v.len()
+        };
+        format!(
+            "REGIONS {name} faces {nf} regions {nr} charts_split {} charts_whole {} \
+             border_edges {border} cut_split {cut_with} cut_whole {cut_without} \
+             extra_seam_edges {extra} charts_cut_by_border {}",
+            count(&with),
+            count(&without),
+            touched.len()
+        )
+    }
+
+    /// A cone of `segs` x `rings` quads (plus the apex fan) and radius 1
+    /// at `(x, 0, 0)`, open at the base: its apex is over the vertex limit
+    /// when the cone is low (defect 2 pi (1 - sin a)).
+    fn cone_parts(
+        x: f32,
+        height: f32,
+        segs: u32,
+        rings: u32,
+        pos: &mut Vec<[f32; 3]>,
+        faces: &mut Vec<Vec<u32>>,
+    ) {
+        let apex = pos.len() as u32;
+        pos.push([x, height, 0.0]);
+        let first = pos.len() as u32;
+        for r in 1..=rings {
+            let t = r as f32 / rings as f32;
+            for s in 0..segs {
+                let a = s as f32 / segs as f32 * std::f32::consts::TAU;
+                pos.push([x + t * libm::cosf(a), height * (1.0 - t), t * libm::sinf(a)]);
+            }
+        }
+        let at = |r: u32, s: u32| first + (r - 1) * segs + s % segs;
+        for s in 0..segs {
+            faces.push(vec![apex, at(1, s + 1), at(1, s)]);
+        }
+        for r in 1..rings {
+            for s in 0..segs {
+                faces.push(vec![at(r, s), at(r, s + 1), at(r + 1, s + 1), at(r + 1, s)]);
+            }
+        }
+    }
+
+    fn mesh_of(pos: &[[f32; 3]], faces: &[Vec<u32>]) -> Mesh {
+        let f: Vec<&[u32]> = faces.iter().map(|f| f.as_slice()).collect();
+        Mesh::from_polygons(pos, &f).unwrap()
+    }
+
+    /// Low cones (apex defect about 0.9 rad, over the 0.35 limit), wider
+    /// than high, so the bisection cuts through the apex.
+    fn cone(height: f32, segs: u32, rings: u32) -> Mesh {
+        let (mut pos, mut faces) = (Vec::new(), Vec::new());
+        cone_parts(0.0, height, segs, rings, &mut pos, &mut faces);
+        mesh_of(&pos, &faces)
+    }
+
+    /// Three disjoint low cones in a row (one mesh, three components).
+    fn three_cones(segs: u32, rings: u32) -> Mesh {
+        let (mut pos, mut faces) = (Vec::new(), Vec::new());
+        for i in 0..3 {
+            cone_parts(3.0 * i as f32, 0.6, segs, rings, &mut pos, &mut faces);
+        }
+        mesh_of(&pos, &faces)
+    }
+
+    /// Runs the automatic charts with `regions` forced and checks: every
+    /// live face labelled, every chart edge-connected, and no vertex over
+    /// its defect limit (off the cuts) with all its faces in one chart.
+    fn check_invariants(name: &str, mesh: &Mesh, regions: usize) {
+        check_invariants_lim(name, mesh, regions, limits(libm::sin(12f64.to_radians())))
+    }
+
+    /// [`check_invariants`] with the limits given.
+    fn check_invariants_lim(name: &str, mesh: &Mesh, regions: usize, lim: Limits) {
+        let mut ctx = Ctx::new(mesh);
+        let g = face_geometry(&ctx);
+        assert!(mesh.num_faces() >= 2048, "{name}: patch path");
+        let charts = auto_charts_lim(&mut ctx, &g, lim, true, Some(regions));
+        let t = Tables::new(&ctx, &g, lim);
+        let seg = Seg::new(&ctx, &g, lim, &t);
+        for f in mesh.faces() {
+            assert_ne!(
+                ctx.label[f.index()],
+                u32::MAX,
+                "{name} r{regions}: face {} unlabelled",
+                f.index()
+            );
+        }
+        for (i, c) in charts.iter().enumerate() {
+            assert!(!c.is_empty(), "{name} r{regions}: chart {i} empty");
+            let l = ctx.label[c[0].index()];
+            let mut seen = std::collections::HashSet::from([c[0].index()]);
+            let mut stack = vec![c[0].index()];
+            while let Some(f) = stack.pop() {
+                for &(o, _) in seg.nbrs(f) {
+                    let o = o as usize;
+                    if ctx.label[o] == l && seen.insert(o) {
+                        stack.push(o);
+                    }
+                }
+            }
+            assert_eq!(
+                seen.len(),
+                c.len(),
+                "{name} r{regions}: chart {i} not connected"
+            );
+        }
+        for v in mesh.vertices() {
+            let v = v.index();
+            let vf = seg.vert_faces(v);
+            if vf.is_empty() || seg.on_cut[v] || g.defect[v].abs() <= seg.vlimit(v) {
+                continue;
+            }
+            let l = ctx.label[vf[0] as usize];
+            assert!(
+                vf.iter().any(|&f| ctx.label[f as usize] != l),
+                "{name} r{regions}: over-limit vertex {v} (defect {:.3}) inside chart {l}",
+                g.defect[v]
+            );
+        }
+    }
+
+    /// Chart invariants on low cones (apex defect 0.37 and 0.9 rad, limit
+    /// 0.35) with 1 (the whole mesh), 2, 4 and 8 regions. This passes with or
+    /// without the border repair in `lloyd_patches_split`; the case that
+    /// guards the repair is `low_vertex_limit_holds_across_regions`.
+    #[test]
+    fn over_limit_vertex_stays_on_a_chart_border_across_regions() {
+        for h in [0.36f32, 0.6] {
+            let m = cone(h, 64, 40);
+            for r in [1, 2, 4, 8] {
+                check_invariants(&format!("cone h{h}"), &m, r);
+            }
+        }
+    }
+
+    /// The same with a vertex limit low enough that many vertices of a
+    /// smooth mesh are over it (sphere 64x32: defects about 0.006 rad), so
+    /// region borders cross many of them. Without the border repair in
+    /// `lloyd_patches_split` this failed with 2, 4 and 8 regions (e.g.
+    /// "torus r2: over-limit vertex 518 (defect 0.007) inside chart 106"),
+    /// never with one.
+    #[test]
+    fn low_vertex_limit_holds_across_regions() {
+        let mut lim = limits(libm::sin(12f64.to_radians()));
+        for vd in [0.004, 0.006, 0.008] {
+            lim.vertex_defect = vd;
+            for (name, m) in [
+                ("sphere", Mesh::uv_sphere(1.0, 64, 32)),
+                ("torus", Mesh::torus(0.5, 0.15, 64, 32)),
+            ] {
+                for r in [1, 2, 4, 8] {
+                    check_invariants_lim(&format!("{name} vd{vd}"), &m, r, lim);
+                }
+            }
+        }
+    }
+
+    /// Faces labelled, charts connected, vertex limits kept, with forced
+    /// regions on small meshes, a multi-component one included.
+    #[test]
+    fn forced_regions_keep_the_chart_invariants() {
+        let cases: Vec<(&str, Mesh)> = vec![
+            ("three_cones", three_cones(32, 24)),
+            ("sphere", Mesh::uv_sphere(1.0, 64, 32)),
+            ("torus", Mesh::torus(0.5, 0.15, 64, 32)),
+        ];
+        for (name, m) in &cases {
+            for r in [1, 2, 4, 8] {
+                check_invariants(name, m, r);
+            }
+        }
+    }
+
+    #[test]
+    fn small_meshes_take_one_region() {
+        assert_eq!(patch::region_count(16_383), 1);
+        assert_eq!(patch::region_count(16_384), 2);
+        assert_eq!(patch::region_count(32_768), 4);
+        assert_eq!(patch::region_count(65_536), 8);
+        assert_eq!(patch::region_count(10_000_000), 8);
+    }
+
+    /// Prints [`border_stats`] for the 256x128 sphere and every OBJ in
+    /// `MESHFORGE_REGION_OBJS` (colon-separated).
+    #[test]
+    #[ignore]
+    fn region_border_report() {
+        let m = Mesh::uv_sphere(1.0, 256, 128);
+        println!("{}", border_stats("uv_sphere_256x128", &m));
+        if let Ok(list) = std::env::var("MESHFORGE_REGION_OBJS") {
+            for p in list.split(':').filter(|p| !p.is_empty()) {
+                let m = crate::io::obj::import_obj(&std::fs::read(p).unwrap()).unwrap();
+                println!("{}", border_stats(p, &m));
+            }
+        }
+    }
 }

@@ -61,8 +61,13 @@ pub(crate) enum PackEffort {
     /// width sweep ([`UvQuality::Standard`](super::UvQuality::Standard)).
     Thorough,
     /// Two strategies, up to three width refinements, a coarser x step and
-    /// fewer texels per chart.
+    /// fewer texels per chart; from [`BOX_MIN_CHARTS`] charts on, bounding
+    /// rectangles instead of rasters (project mode).
     Fast,
+    /// [`PackEffort::Fast`] without the rectangle fallback: always the
+    /// raster layout (seam charts at the standard quality: many irregular
+    /// charts nest into each other's gaps, which rectangles lose).
+    FastRaster,
 }
 
 pub(crate) struct PackOutput {
@@ -100,7 +105,7 @@ struct Orient {
 /// (an organic mesh in project mode) the raster layout dominated the whole
 /// unwrap (about 80 % of 20 ms on the CC0 body) while rectangles lose little:
 /// the charts are small and convex enough that their rectangles fill well.
-const BOX_MIN_CHARTS: usize = 128;
+pub(crate) const BOX_MIN_CHARTS: usize = 128;
 
 /// Largest raster side of one chart, in texels.
 const MAX_RASTER: f64 = 4096.0;
@@ -117,6 +122,15 @@ const MARGIN_ATTEMPTS: usize = 3;
 /// coarser scale instead: when the margin is that wide, chart detail finer
 /// than 1/128 of it barely changes the layout.
 const MAX_MARGIN_TEXELS: f64 = 128.0;
+/// Widths (as factors of the first width) the fast efforts also try with
+/// the first strategy, in the first round of layouts (see `search`). On the
+/// `uv_seams_*` rows (814 charts, 600 texels per chart) this packed 56.2% /
+/// 56.6% against 55.4% / 54.2% with the refinement chain, in one round
+/// instead of three.
+const FAST_WIDTHS: [f64; 2] = [0.975, 1.025];
+/// [`FAST_WIDTHS`] only up to this margin in texels (the `uv_seams_*` and
+/// `uv_lightmap_pack` rows: 1 to 3 texels).
+const FAST_WIDTHS_MAX_MARGIN_TEXELS: f64 = 8.0;
 
 /// Up to this many charts, [`Grid`] adds placement orders (each chart
 /// moved to the front and to the back of the first order).
@@ -174,8 +188,10 @@ pub(crate) fn pack(
             p[1] *= s;
         }
         if rotation == PackRotation::Arbitrary {
-            let ang = min_area_rect_angle(&c.uv);
-            let (sn, cs) = (-ang).sin_cos();
+            // Rotate by minus the rectangle's angle (no platform trig, so
+            // the layout is bit-identical on every target).
+            let [cs, sn] = min_area_rect_dir(&c.uv);
+            let sn = -sn;
             for p in &mut c.uv {
                 *p = [cs * p[0] - sn * p[1], sn * p[0] + cs * p[1]];
             }
@@ -281,10 +297,14 @@ pub(crate) fn pack(
     };
     // Fixed texel density: about `target` texels of chart area in total.
     // (Fast: fewer texels per chart; costs well under 1 % of efficiency on
-    // many-chart inputs and cuts the layout time.)
+    // many-chart inputs and cuts the layout time. FastRaster, many seam or
+    // lightmap charts: fewer still, a third less layout time; `uv_seams_*`
+    // pack 54.1% / 54.2% instead of 56.2% / 56.6% (Blender 52.5% / 39.8%),
+    // `uv_lightmap_pack` 50.6% instead of 46.3% (Blender 40.1%).)
     let per_chart = match effort {
         PackEffort::Full | PackEffort::Thorough => 1500.0,
         PackEffort::Fast => 600.0,
+        PackEffort::FastRaster => 300.0,
     };
     // (Thorough, the standard quality: a smaller floor; few-chart layouts
     // are cheap at 150k texels and pack as well on the uv_quality inputs.)
@@ -368,7 +388,7 @@ fn search(
     // Width refinements and the coarse x step (footprint / stride_div).
     let (refinements, stride_div) = match effort {
         PackEffort::Full | PackEffort::Thorough => (6, 8),
-        PackEffort::Fast => {
+        PackEffort::Fast | PackEffort::FastRaster => {
             strategies.retain(|&(oi, sc)| oi < 2 && sc == Scoring::Growth);
             (3, 4)
         }
@@ -423,15 +443,40 @@ fn search(
     let m0 = margin_texels(w0, 1.05);
     let ors = orient_all(&g, m0);
     let ors_m = m0;
-    let first: Vec<(Layout, bool)> =
-        super::par_map(&strategies, |&(oi, sc)| run(&g, &ors, w0, m0, oi, sc));
-    let mut work: u64 = grid_work + first.iter().map(|(l, _)| l.work).sum::<u64>();
+    // FastRaster at an ordinary margin: the first strategy also at widths
+    // around the first (FAST_WIDTHS), in the same parallel round; a layout
+    // there that keeps the margin ends the search without a refinement
+    // chain (one round of layouts instead of a chain of them; the widths
+    // are fixed, so the result does not depend on the thread count). Fast
+    // (project charts) keeps the chain: it packs those tighter. Wide
+    // margins and the degraded last attempt also keep the chain alone, so
+    // their work stays that of one ordinary search.
+    let fast =
+        effort == PackEffort::FastRaster && !degrade && m0 as f64 <= FAST_WIDTHS_MAX_MARGIN_TEXELS;
+    let mut jobs: Vec<(f64, (usize, Scoring))> = strategies.iter().map(|&st| (1.0, st)).collect();
+    if fast {
+        jobs.extend(FAST_WIDTHS.iter().map(|&f| (f, strategies[0])));
+    }
+    let first: Vec<(Layout, bool, usize)> = super::par_map_each(&jobs, |&(f, (oi, sc))| {
+        if f == 1.0 {
+            let (l, ok) = run(&g, &ors, w0, m0, oi, sc);
+            return (l, ok, m0);
+        }
+        let w = w0 * f;
+        let m = margin_texels(w, 1.05);
+        let own = (m != m0).then(|| orient_all(&g, m));
+        let (l, ok) = run(&g, own.as_deref().unwrap_or(&ors), w, m, oi, sc);
+        (l, ok, m)
+    });
+    let mut work: u64 = grid_work + first.iter().map(|(l, _, _)| l.work).sum::<u64>();
     // (strategy, side, height, ok) of every strategy at w0, best first.
     let mut at_w0: Vec<((usize, Scoring), usize, usize, bool)> = Vec::new();
-    for (&st, (l, ok)) in strategies.iter().zip(first) {
-        at_w0.push((st, l.side, l.height, ok));
+    for (&(f, st), (l, ok, m)) in jobs.iter().zip(first) {
+        if f == 1.0 {
+            at_w0.push((st, l.side, l.height, ok));
+        }
         if ok && best.as_ref().is_none_or(|b| l.side as f64 / g.k < b.0) {
-            best = Some((l.side as f64 / g.k, l, g.k, m0));
+            best = Some((l.side as f64 / g.k, l, g.k, m));
             best_st = Some(st);
         }
     }
@@ -514,7 +559,11 @@ fn search(
         }
         (best, work, own.map_or(base.k, |x| x.k))
     };
-    let chains = super::par_map_each(&cand, chain);
+    let chains = if fast && best.is_some() {
+        Vec::new()
+    } else {
+        super::par_map_each(&cand, chain)
+    };
     // The raster scale after the best strategy's own refinement: the
     // degraded fallback below uses that raster (as before the extra
     // strategies existed).
@@ -1084,17 +1133,21 @@ fn layout(
     }
 }
 
-/// Angle of the minimum-area bounding rectangle's first side.
-fn min_area_rect_angle(pts: &[V2]) -> f64 {
+/// Direction `(cos, sin)` of the minimum-area bounding rectangle's first
+/// side (`(1, 0)` for fewer than two distinct points).
+fn min_area_rect_dir(pts: &[V2]) -> V2 {
     let hull = convex_hull(pts);
     if hull.len() < 3 {
         if hull.len() == 2 {
             let d = sub2(hull[1], hull[0]);
-            return d[1].atan2(d[0]);
+            let l = (d[0] * d[0] + d[1] * d[1]).sqrt();
+            if l > 0.0 {
+                return [d[0] / l, d[1] / l];
+            }
         }
-        return 0.0;
+        return [1.0, 0.0];
     }
-    let mut best = (f64::INFINITY, 0.0);
+    let mut best = (f64::INFINITY, [1.0, 0.0]);
     for i in 0..hull.len() {
         let d = sub2(hull[(i + 1) % hull.len()], hull[i]);
         let l = (d[0] * d[0] + d[1] * d[1]).sqrt();
@@ -1119,7 +1172,7 @@ fn min_area_rect_angle(pts: &[V2]) -> f64 {
         }
         let area = (a1 - a0) * (b1 - b0);
         if area < best.0 - 1e-12 * area.abs() {
-            best = (area, ex[1].atan2(ex[0]));
+            best = (area, ex);
         }
     }
     best.1
@@ -1174,7 +1227,8 @@ mod tests {
             .iter()
             .map(|p| [c * p[0] - s * p[1], s * p[0] + c * p[1]])
             .collect();
-        let got = min_area_rect_angle(&r);
+        let d = min_area_rect_dir(&r);
+        let got = d[1].atan2(d[0]);
         let diff = ((got - a) / std::f64::consts::FRAC_PI_2).rem_euclid(1.0);
         assert!(!(1e-9..=1.0 - 1e-9).contains(&diff), "{got}");
     }
@@ -1294,7 +1348,11 @@ mod tests {
         // (Fast packs rectangles from BOX_MIN_CHARTS charts on, so it gets
         // fewer charts to test its raster layout.)
         let mut bad = Vec::new();
-        for (n, effort) in [(152, PackEffort::Full), (100, PackEffort::Fast)] {
+        for (n, effort) in [
+            (152, PackEffort::Full),
+            (100, PackEffort::Fast),
+            (100, PackEffort::FastRaster),
+        ] {
             let normal = work(n, 0.005, effort);
             for margin in [0.02, 0.05, 0.07, 0.1, 0.15, 0.2] {
                 let w = work(n, margin, effort);

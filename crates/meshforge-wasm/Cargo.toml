@@ -21,7 +21,7 @@ crate-type = ["cdylib", "rlib"]
 # `weights-lod` adds decimate_glb. scripts/build-wasm.sh builds them.
 [features]
 default = ["full"]
-full = ["command", "weights", "uv", "boolean", "bevel", "modifiers", "decimate", "ttf"]
+full = ["command", "weights", "uv", "boolean", "bevel", "modifiers", "decimate", "ttf", "bake", "png", "texgen"]
 weights-only = ["weights"]
 ## weights-only plus `decimate_glb` (LOD tiers).
 weights-lod = ["weights", "decimate"]
@@ -32,11 +32,16 @@ weights = ["meshforge/weights", "meshforge/gltf", "dep:serde_json"]
 ## `decimate_glb` (glb in, decimated glb out).
 decimate = ["meshforge/decimate", "meshforge/gltf", "dep:serde_json"]
 gltf = ["meshforge/gltf"]
+## Procedural textures (`generate_texture`).
+texgen = ["meshforge/texgen"]
 uv = ["meshforge/uv"]
 boolean = ["meshforge/boolean"]
 bevel = ["meshforge/bevel"]
 modifiers = ["meshforge/modifiers"]
 ttf = ["meshforge/ttf"]
+bake = ["meshforge/bake"]
+## PNG textures: hair groom maps (decode) and compressed baked card textures (encode).
+png = ["meshforge/png"]
 
 [dependencies]
 meshforge = { path = "../meshforge", version = "=0.4.0", default-features = false }

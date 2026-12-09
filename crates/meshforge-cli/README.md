@@ -7,7 +7,7 @@ cargo install meshforge-cli
 meshforge apply -e '[{"op":"create_primitive","kind":"cube","name":"crate"},{"op":"bevel","object":"crate","select":{"sharper_than_deg":30},"width":0.05,"segments":3}]' -o crate.glb
 meshforge preview crate.glb -o crate.png      # front, side, top and iso views in one PNG
 meshforge info crate.glb --text
-meshforge ops --text                          # every op name; add OP names and --sig for their fields
+meshforge ops --text                          # every op name; add OP names for their fields (short; --long: in full)
 ```
 
 Subcommands: `apply` (run JSON commands; `--session file.mfs` keeps state between calls), `preview` (CPU-rendered PNG contact sheet), `info`, `validate`, `ops`, `weights` (automatic skin weights), `transfer` (weight transfer). `apply`, `info`, `validate` and `ops` print one JSON object on stdout; exit codes are 0 ok, 1 command error, 2 usage error.

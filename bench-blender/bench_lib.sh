@@ -82,7 +82,7 @@ parse_bench_args() {
 # end unless KEEP_MESHES=1.
 run_suite() {
   local blender="$1"
-  local cases_json="$BENCH_DIR/cases.json"
+  local cases_json="${BENCH_CASES:-$BENCH_DIR/cases.json}"
   local order="${BENCH_ORDER:-blender-first}"
   case "$order" in blender-first|meshforge-first) ;; *) die "BENCH_ORDER must be blender-first or meshforge-first, not $order" ;; esac
   local node; node="$(hostname -s 2>/dev/null || hostname)"
@@ -106,6 +106,34 @@ run_suite() {
     done < <("$blender" "${bargs[@]}" --cases "$cases_json" --list 2>/dev/null)
   fi
   ((${#case_list[@]})) || die "no cases to run"
+
+  # param_set inputs (UV parity cases): fetch the parameterization benchmark
+  # subset once (range requests, sha256-checked; never committed).
+  if python3 -I - "$cases_json" "${case_list[@]}" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+want = set(sys.argv[2:])
+sys.exit(0 if any(c["name"] in want and c["input"].get("generator") == "param_set" for c in d["cases"]) else 1)
+PY
+  then
+    python3 -I "$BENCH_DIR/fetch_param_subset.py" || die "could not fetch the parameterization subset"
+  fi
+
+  # scene inputs (scene bake rows): fetch each scene once and write its OBJ
+  # with headless Blender, untimed (sha256-checked; never committed).
+  local scenes
+  scenes="$(python3 -I - "$cases_json" "${case_list[@]}" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+want = set(sys.argv[2:])
+print(" ".join(sorted({c["input"]["params"]["name"] for c in d["cases"]
+                       if c["name"] in want and c["input"].get("generator") == "scene"})))
+PY
+)" || die "could not read $cases_json"
+  if [[ -n "$scenes" ]]; then
+    # shellcheck disable=SC2086  # scene names are words
+    python3 -I "$BENCH_DIR/fetch_scene.py" --blender "$blender" $scenes || die "could not prepare scenes: $scenes"
+  fi
 
   log "measuring Blender start-up time (3 runs)"
   local startup; startup="$(measure_startup "$blender" 3)"
@@ -149,6 +177,14 @@ run_suite() {
       log "skip ours: $mb not found (build it with: cargo build --release -p meshforge-bench)"
     fi
   }
+  # Input files some cases read (gltf_roundtrip): written once, untimed, by
+  # meshforge-bench, then read by both sides (each records the sha256).
+  export MESHFORGE_BENCH_INPUTS="$OUT_DIR/inputs"
+  if [[ -x "$mb" ]]; then
+    local wargs=(--cases "$cases_json" --write-inputs "$MESHFORGE_BENCH_INPUTS")
+    for c in "${case_list[@]}"; do wargs+=(--case "$c"); done
+    "$mb" "${wargs[@]}" >&2 || { log "meshforge-bench --write-inputs failed"; rc=1; }
+  fi
   echo "$order" > "$OUT_DIR/order.txt"
   case "$order" in
     blender-first) _bench_blender_side; _bench_ours_side ;;
@@ -166,6 +202,16 @@ run_suite() {
   else
     log "skip quality: $bq not found (cargo build --release -p meshforge-bench)"
   fi
+  # Procedural texture rows: image metrics (numpy, run with Blender's Python).
+  local tc=() c2
+  for c2 in "${case_list[@]}"; do [[ "$c2" == tex_* ]] && tc+=(--case "$c2"); done
+  if ((${#tc[@]})) && [[ -d "$meshes" ]]; then
+    log "running tex_quality.py"
+    "$blender" -b --factory-startup --python "$BENCH_DIR/tex_quality.py" -- --cases "$cases_json" \
+      --ours "$meshes/meshforge" --blender "$meshes/blender" --out "$OUT_DIR/tex_quality.json" "${tc[@]}" \
+      2>&1 | grep -E '^(QUALITY|tex_quality|Traceback|  File|[A-Za-z]*Error)' | tee "$OUT_DIR/logs/tex_quality.log" >&2
+    grep -q "tex_quality: FAILED\|Traceback" "$OUT_DIR/logs/tex_quality.log" && { log "tex_quality reported errors"; rc=1; }
+  fi
   local bc
   for bc in bevel bevel_s1 bevel_s2 bevel_s5; do
     if [[ -f "$meshes/blender/$bc.mfbq" && -f "$meshes/meshforge/$bc.mfbq" ]]; then
@@ -180,6 +226,6 @@ run_suite() {
     python3 "$BENCH_DIR/compare.py" "$OUT_DIR" | tee "$OUT_DIR/scorecard.md" \
       || log "score-card: some speed rows withheld (no quality result)"
   fi
-  [[ "${KEEP_MESHES:-0}" == 1 ]] || rm -rf "$meshes"
+  [[ "${KEEP_MESHES:-0}" == 1 ]] || rm -rf "$meshes" "$MESHFORGE_BENCH_INPUTS"
   return "$rc"
 }

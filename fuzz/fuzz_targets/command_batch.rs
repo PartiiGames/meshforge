@@ -26,12 +26,50 @@ fn session() -> Session {
     })
 }
 
-/// Commands that would raise the budget (or touch files) are dropped.
+/// A `bake_*` command small enough for a fuzz iteration: size, width and
+/// height at most 64 (size given), samples at most 16 (given if the op
+/// takes samples: every bake but `bake_curvature`).
+fn small_bake(m: &serde_json::Map<String, Value>) -> bool {
+    let at_most = |k: &str, max: u64, required: bool| match m.get(k) {
+        None => !required,
+        Some(v) => v.as_u64().is_some_and(|x| x <= max),
+    };
+    at_most("size", 64, true)
+        && at_most("width", 64, false)
+        && at_most("height", 64, false)
+        && at_most("samples", 16, m.get("op").and_then(Value::as_str) != Some("bake_curvature"))
+}
+
+/// A `generate_texture` small enough for a fuzz iteration: `size` given
+/// and at most 64 (it overrides the recipe's own size).
+fn small_texture(m: &serde_json::Map<String, Value>) -> bool {
+    m.get("size").and_then(Value::as_u64).is_some_and(|x| x <= 64)
+}
+
+/// Commands that would raise the budget (or touch files) are dropped, as are
+/// hair commands asking for more than a fuzz-sized count (hair has its own
+/// point cap, 32 Mi, too big to fill quickly), bakes too big for one
+/// iteration, `generate_texture` without a `size` of at most 64 and `hair_fur` without a `texture.size` of at most 128.
 fn allowed(v: &Value) -> bool {
     match v {
         Value::Object(m) => {
             let op = m.get("op").and_then(Value::as_str).unwrap_or("");
-            op != "set_limits" && !m.contains_key("path") && m.values().all(allowed)
+            let num = |k: &str| m.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+            let hair_ok = !op.starts_with("hair_")
+                || (num("count") <= 20_000.0 && num("density") <= 20_000.0 && num("points") <= 64.0);
+            // hair_fur: a fuzz-sized fur texture.
+            let fur_ok = op != "hair_fur"
+                || m
+                    .get("texture")
+                    .and_then(|t| t.get("size"))
+                    .is_some_and(|v| v.as_u64().is_some_and(|x| x <= 128));
+            op != "set_limits"
+                && hair_ok
+                && fur_ok
+                && (!op.starts_with("bake_") || small_bake(m))
+                && (op != "generate_texture" || small_texture(m))
+                && !m.contains_key("path")
+                && m.values().all(allowed)
         }
         Value::Array(a) => a.iter().all(allowed),
         _ => true,
