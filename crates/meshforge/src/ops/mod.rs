@@ -65,6 +65,7 @@ mod mirror;
 mod normals;
 pub mod revolve;
 mod self_intersect;
+mod smooth;
 pub mod shape_tags;
 mod subdivide;
 pub mod sweep;
@@ -118,5 +119,8 @@ pub use revolve::{
 };
 pub use self_intersect::{self_intersections, SelfIntersections};
 pub use shape_tags::{shape_tag_bits, TagRange, TAG_BITS};
+pub use smooth::{
+    shrink_fatten, signed_volume, smooth_vertices, SmoothOptions, SmoothResult, MAX_SMOOTH_REPEAT,
+};
 pub use subdivide::{subdivide_catmull_clark, SubdivideResult};
 pub use sweep::{sweep, SweepError, SweepOptions, SweepResult, TightTurns};

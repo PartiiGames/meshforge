@@ -1271,6 +1271,50 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         angle_deg: Option<f32>,
     },
+    /// Smooths vertices towards their neighbours (Blender's Smooth
+    /// Vertices; `preserve_volume` keeps the volume like Laplacian Smooth).
+    Smooth {
+        /// Object name.
+        object: String,
+        /// Vertex ids; default: the selection's vertices, else all.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertices: Option<Vec<u32>>,
+        /// Smooth the vertices of these faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// How far each pass moves towards the neighbour mean, 0..=1 (default 0.5).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        factor: Option<f32>,
+        /// Passes, 1..=1000 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repeat: Option<u32>,
+        /// Axes that may change, e.g. `"xy"` (default `"xyz"`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        axes: Option<String>,
+        /// Keep the mesh's volume (default false).
+        #[serde(default)]
+        preserve_volume: bool,
+        /// Keep open-boundary vertices in place (default false).
+        #[serde(default)]
+        pin_boundary: bool,
+    },
+    /// Moves vertices along their normals (Blender's Shrink/Fatten).
+    ShrinkFatten {
+        /// Object name.
+        object: String,
+        /// Distance; negative moves inwards.
+        distance: f32,
+        /// Vertex ids; default: the selection's vertices, else all.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertices: Option<Vec<u32>>,
+        /// Move the vertices of these faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Keep moved faces `distance` from the originals at corners
+        /// (Offset Even; default false).
+        #[serde(default)]
+        even: bool,
+    },
 }
 
 /// How `fill` closes a loop.
@@ -1894,6 +1938,8 @@ pub const ALL_OPS: &[&str] = &[
     "grid_fill",
     "dissolve",
     "limited_dissolve",
+    "smooth",
+    "shrink_fatten",
 ];
 
 impl Command {
@@ -1968,6 +2014,8 @@ impl Command {
             Command::GridFill { .. } => "grid_fill",
             Command::Dissolve { .. } => "dissolve",
             Command::LimitedDissolve { .. } => "limited_dissolve",
+            Command::Smooth { .. } => "smooth",
+            Command::ShrinkFatten { .. } => "shrink_fatten",
         }
     }
 }

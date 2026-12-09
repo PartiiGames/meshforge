@@ -473,6 +473,46 @@
       "expect": { "verts": 8, "edges": 12, "faces": 6 }
     },
     {
+      "name": "smooth_noisy_sphere",
+      "status": "active",
+      "phase": "parity-edit",
+      "input": { "generator": "uv_sphere_noisy", "params": { "segments": 512, "rings": 256, "radius": 1.0, "noise": 0.02, "seed": 1 } },
+      "op": "smooth",
+      "op_params": { "factor": 0.5, "repeat": 10 },
+      "quality": { "note": "same umbrella smoothing as Blender's Smooth Vertices: the same positions to f32 rounding" },
+      "expect": { "verts": 130562, "edges": 261632, "faces": 131072 }
+    },
+    {
+      "name": "smooth_volume_noisy_sphere",
+      "status": "active",
+      "phase": "parity-edit",
+      "input": { "generator": "uv_sphere_noisy", "params": { "segments": 256, "rings": 128, "radius": 1.0, "noise": 0.02, "seed": 2 } },
+      "op": "smooth_volume",
+      "op_params": { "factor": 0.5, "repeat": 5, "blender_repeat": 1, "blender_lambda": 1.0 },
+      "quality": { "note": "ours: smooth with preserve_volume (5 passes); Blender: Laplacian Smooth with preserve volume at its defaults (1 pass, lambda 1), its best of the settings tried locally (5 passes lambda 1: mean distance 1.98e-2; 3 passes lambda 0.5: 5.06e-3; defaults: 2.37e-3)" },
+      "expect": { "verts": 32514, "edges": 65280, "faces": 32768 }
+    },
+    {
+      "name": "shrink_fatten_sphere",
+      "status": "active",
+      "phase": "parity-edit",
+      "input": { "generator": "uv_sphere_noisy", "params": { "segments": 512, "rings": 256, "radius": 1.0, "noise": 0.02, "seed": 3 } },
+      "op": "shrink_fatten",
+      "op_params": { "distance": 0.05 },
+      "quality": { "note": "both move along angle-weighted vertex normals" },
+      "expect": { "verts": 130562, "edges": 261632, "faces": 131072 }
+    },
+    {
+      "name": "shrink_fatten_even_sphere",
+      "status": "active",
+      "phase": "parity-edit",
+      "input": { "generator": "uv_sphere_noisy", "params": { "segments": 512, "rings": 256, "radius": 1.0, "noise": 0.02, "seed": 3 } },
+      "op": "shrink_fatten",
+      "op_params": { "distance": 0.05, "even": true },
+      "quality": { "note": "Offset Even: ours scales by the corner-angle-weighted mean of 1/cos(vertex normal, face normal), measured to match Blender's" },
+      "expect": { "verts": 130562, "edges": 261632, "faces": 131072 }
+    },
+    {
       "name": "auto_weights",
       "status": "planned",
       "phase": "M5",

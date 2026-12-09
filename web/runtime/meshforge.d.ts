@@ -1317,6 +1317,42 @@ declare module "meshforge" {
     /** Faces meeting at less than this merge; vertices within it of a straight line go. Default 5. Range >= 0, <= 180. */
     angle_deg?: number;
   }
+  /** Smooths vertices (Blender's Smooth Vertices): each pass moves every chosen vertex factor of the way to the mean of its edge neighbours, all at once. preserve_volume scales the moved vertices about their centroid after each pass so the volume stays the same (no shrinking, like Laplacian Smooth's option); pin_boundary keeps open edges in place. Default vertices: the selection's, else all.
+   *  @example {"factor":0.5,"object":"rock","op":"smooth","preserve_volume":true,"repeat":5} */
+  export interface SmoothCommand {
+    op: "smooth";
+    /** Object name. */
+    object: string;
+    /** Vertex ids. Give vertices or faces. */
+    vertices?: number[];
+    /** Smooth the vertices of these faces. */
+    faces?: number[];
+    /** Share of the way to the neighbour mean per pass. Default 0.5. Range >= 0, <= 1. */
+    factor?: number;
+    /** Passes. Default 1. Range >= 1, <= 1000. */
+    repeat?: number;
+    /** Axes that may change, e.g. "xy". Default "xyz". */
+    axes?: string;
+    /** Keep the volume. Default false. */
+    preserve_volume?: boolean;
+    /** Keep open-boundary vertices in place. Default false. */
+    pin_boundary?: boolean;
+  }
+  /** Moves vertices along their normals by distance (Blender's Shrink/Fatten; negative shrinks). even keeps the moved faces distance away from the old ones at corners (Offset Even). Default vertices: the selection's, else all.
+   *  @example {"distance":0.02,"even":true,"object":"rock","op":"shrink_fatten"} */
+  export interface ShrinkFattenCommand {
+    op: "shrink_fatten";
+    /** Object name. */
+    object: string;
+    /** Distance along the normals; negative moves inwards. */
+    distance: number;
+    /** Vertex ids. Give vertices or faces. */
+    vertices?: number[];
+    /** Move the vertices of these faces. */
+    faces?: number[];
+    /** Offset Even: scale the move at corners so faces stay distance apart. Default false. */
+    even?: boolean;
+  }
   /** Any command (the "op" field picks the variant). */
   export type Command =
     | CreatePrimitiveCommand
@@ -1386,7 +1422,9 @@ declare module "meshforge" {
     | FillCommand
     | GridFillCommand
     | DissolveCommand
-    | LimitedDissolveCommand;
+    | LimitedDissolveCommand
+    | SmoothCommand
+    | ShrinkFattenCommand;
   /** Every op name. */
   export type OpName = Command['op'];
   /** Catmull-Clark subdivision. */

@@ -84,6 +84,15 @@ For game code written against rc.1, the short upgrade guide is
   merge faces flat to within an angle and drop straight two-edge vertices.
   Bench rows `dissolve_faces_grid`, `dissolve_edges_grid`,
   `dissolve_verts_grid`, `limited_dissolve_cube`.
+- **`smooth`** (command, `ops::smooth_vertices`): Blender's Smooth Vertices
+  (factor, repeat, axes; the same positions as Blender's on the same
+  input), plus `preserve_volume` (the moved vertices are rescaled after
+  every pass so the volume stays exact) and `pin_boundary`.
+  **`shrink_fatten`** (command, `ops::shrink_fatten`): move vertices along
+  their normals, with Offset Even (`even`). Bench rows
+  `smooth_noisy_sphere`, `smooth_volume_noisy_sphere`,
+  `shrink_fatten_sphere`, `shrink_fatten_even_sphere` (input generator
+  `uv_sphere_noisy`).
 - `io::stl::export_stl_to(meshes, z_up, writer)` streams a binary STL to any
   `Write` (the CLI writes `.stl` this way); `stl_triangles` /
   `stl_triangles_checked` count the records first; `import_stl_owned(Vec<u8>)`

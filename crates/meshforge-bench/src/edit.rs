@@ -6,7 +6,8 @@
 use crate::{gen_uv_sphere, timed, u, Input, Runner};
 use meshforge::ops::{
     bisect, bridge_loops, dissolve_edges, dissolve_faces, dissolve_verts, fill_holes, grid_fill,
-    knife_project, limited_dissolve, BisectOptions, BridgeOptions, KnifeOptions,
+    knife_project, limited_dissolve, shrink_fatten, smooth_vertices, BisectOptions, BridgeOptions,
+    KnifeOptions, SmoothOptions,
 };
 use meshforge::Point3;
 use meshforge::{EdgeId, FaceId, VertId};
@@ -24,7 +25,27 @@ pub const OPS: &[&str] = &[
     "dissolve_edges",
     "dissolve_verts",
     "limited_dissolve",
+    "smooth",
+    "smooth_volume",
+    "shrink_fatten",
 ];
+
+/// `uv_sphere_noisy {segments, rings, radius, noise, seed}`: `uv_sphere`
+/// with vertex `i` (its f32 position) scaled by `1 + noise (2 u - 1)`, `u`
+/// = `((i * 2654435761 + seed * 97) mod 2^32) / 2^32` (`gen_uv_sphere_noisy`
+/// in `bench-blender/edit_bench.py`).
+pub fn gen_uv_sphere_noisy(p: &Value) -> Result<Input, String> {
+    let (s, r) = (u(p, "segments")?, u(p, "rings")?);
+    let mut g = gen_uv_sphere(s, r, crate::f(p, "radius", 1.0));
+    let noise = crate::f(p, "noise", 0.02);
+    let seed = p.get("seed").and_then(Value::as_u64).unwrap_or(0);
+    for (i, q) in g.pos.iter_mut().enumerate() {
+        let h = ((i as u64) * 2654435761 + seed * 97) % (1u64 << 32);
+        let d = 1.0 + noise * (2.0 * h as f64 / 4294967296.0 - 1.0);
+        *q = q.map(|x| (x as f64 * d) as f32);
+    }
+    Ok(g)
+}
 
 /// `uv_sphere_cut {segments, rings, radius, drop_rows}`: `uv_sphere` with
 /// whole face rows dropped (row 0 the north fan, row k the quads between
@@ -310,6 +331,49 @@ fn prepare_inner(op: &str, p: &Value, input: &Value) -> Result<(String, Runner),
                 Box::new(move |mut m| {
                     let (t, r) = timed(|| limited_dissolve(&mut m, a));
                     Ok((t, m, json!({ "faces": r.faces.len() })))
+                }),
+            ))
+        }
+        "smooth" | "smooth_volume" => {
+            let opts = SmoothOptions {
+                factor: p.get("factor").and_then(Value::as_f64).unwrap_or(0.5) as f32,
+                repeat: p.get("repeat").and_then(Value::as_u64).unwrap_or(1) as u32,
+                preserve_volume: op == "smooth_volume",
+                ..Default::default()
+            };
+            Ok((
+                format!(
+                    "meshforge::ops::smooth_vertices{}",
+                    if opts.preserve_volume {
+                        " (preserve_volume)"
+                    } else {
+                        ""
+                    }
+                ),
+                Box::new(move |mut m| {
+                    let (t, r) = timed(|| smooth_vertices(&mut m, None, &opts));
+                    Ok((
+                        t,
+                        m,
+                        json!({ "moved": r.moved, "volume_unkept": r.volume_unkept }),
+                    ))
+                }),
+            ))
+        }
+        "shrink_fatten" => {
+            let d = p
+                .get("distance")
+                .and_then(Value::as_f64)
+                .ok_or("distance missing")? as f32;
+            let even = b("even");
+            Ok((
+                format!(
+                    "meshforge::ops::shrink_fatten{}",
+                    if even { " (even)" } else { "" }
+                ),
+                Box::new(move |mut m| {
+                    let (t, n) = timed(|| shrink_fatten(&mut m, None, d, even));
+                    Ok((t, m, json!({ "moved": n })))
                 }),
             ))
         }

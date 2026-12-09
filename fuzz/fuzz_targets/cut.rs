@@ -1,4 +1,4 @@
-//! Chains of bisect and knife on small primitives (open and closed, moved
+//! Chains of bisect, knife, fill, bridge, smooth and shrink/fatten on small primitives (open and closed, moved
 //! and scaled), with arbitrary planes, thresholds and polylines. Checks
 //! after every op: the mesh validates and is NaN-free; a closed mesh cut
 //! without clearing stays closed with the same volume; clearing one side
@@ -12,9 +12,10 @@ use common::{any_primitive, check_mesh, is_closed, transform, volume, Bytes};
 use libfuzzer_sys::fuzz_target;
 use meshforge::ops::{
     bisect, bridge_loops, fill_holes, grid_fill, knife_project, predict_bisect_faces,
-    predict_bridge_faces, predict_knife_faces, BisectOptions, BridgeOptions, KnifeOptions,
+    predict_bridge_faces, predict_knife_faces, shrink_fatten, signed_volume, smooth_vertices,
+    BisectOptions, BridgeOptions, KnifeOptions, SmoothOptions,
 };
-use meshforge::FaceId;
+use meshforge::{FaceId, VertId};
 
 const MAX_FACES: usize = 20_000;
 
@@ -59,7 +60,56 @@ fuzz_target!(|data: &[u8]| {
                 c[2] + s * b.finite_in(-0.7, 0.7),
             ]
         };
-        if b.u8() % 3 == 0 {
+        if b.u8() % 5 == 0 {
+            // Smooth or shrink/fatten a subset: positions only.
+            let nv = m.vertex_slots();
+            let sel: Option<Vec<VertId>> = if b.bool() {
+                None
+            } else {
+                Some(
+                    common::subset(&mut b, nv)
+                        .into_iter()
+                        .map(|i| VertId::new(i as u32))
+                        .collect(),
+                )
+            };
+            let (nf, ne) = (m.num_faces(), m.num_edges());
+            let what;
+            if b.bool() {
+                let o = SmoothOptions {
+                    factor: b.finite_in(0.0, 1.0),
+                    repeat: 1 + b.below(8) as u32,
+                    axes: [b.bool(), b.bool(), b.bool()],
+                    preserve_volume: b.bool(),
+                    pin_boundary: b.bool(),
+                };
+                what = format!("step {step} smooth {o:?}");
+                let r = smooth_vertices(&mut m, sel.as_deref(), &o);
+                if o.preserve_volume
+                    && r.volume_unkept == 0
+                    && vol.abs() > 1e-6 * (s as f64).powi(3)
+                {
+                    let v = signed_volume(&m);
+                    assert!(
+                        (v - r.volume_before).abs()
+                            <= 1e-3 * r.volume_before.abs() + 1e-4 * (s as f64).powi(3),
+                        "{what}: volume {} -> {v}",
+                        r.volume_before
+                    );
+                }
+            } else {
+                let d = s * b.finite_in(-0.5, 0.5);
+                let even = b.bool();
+                what = format!("step {step} shrink_fatten {d} {even}");
+                shrink_fatten(&mut m, sel.as_deref(), d, even);
+            }
+            check_mesh(&m, &what);
+            assert_eq!(
+                (m.num_faces(), m.num_edges()),
+                (nf, ne),
+                "{what}: topology changed"
+            );
+        } else if b.u8() % 3 == 0 {
             // Open holes, then fill / grid fill / bridge them.
             let faces: Vec<FaceId> = m.faces().collect();
             for i in common::subset(&mut b, faces.len()).into_iter().take(8) {

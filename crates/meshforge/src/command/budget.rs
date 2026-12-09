@@ -694,6 +694,8 @@ impl Session {
             }
             // Dissolving only merges faces.
             Command::Dissolve { .. } | Command::LimitedDissolve { .. } => None,
+            // Moving vertices only.
+            Command::Smooth { .. } | Command::ShrinkFatten { .. } => None,
             Command::Bridge {
                 object,
                 loops,

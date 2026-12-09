@@ -415,6 +415,7 @@ fn gen_input(input: &Value) -> Result<Input, String> {
             f(&p, "radius", 1.0),
         )),
         "uv_sphere_cut" => edit::gen_uv_sphere_cut(&p),
+        "uv_sphere_noisy" => edit::gen_uv_sphere_noisy(&p),
         // Shape builders: no input mesh (their input is op_params).
         "none" => Ok(Input::new()),
         "cylinder" => {

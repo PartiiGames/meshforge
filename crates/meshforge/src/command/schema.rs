@@ -1186,6 +1186,33 @@ pub const OPS: &[OpSpec] = &[
         ],
         example: r#"{"op":"limited_dissolve","object":"rock","angle_deg":5}"#,
     },
+    OpSpec {
+        op: "smooth",
+        summary: "Smooths vertices (Blender's Smooth Vertices): each pass moves every chosen vertex factor of the way to the mean of its edge neighbours, all at once. preserve_volume scales the moved vertices about their centroid after each pass so the volume stays the same (no shrinking, like Laplacian Smooth's option); pin_boundary keeps open edges in place. Default vertices: the selection's, else all.",
+        fields: &[
+            OBJECT,
+            Field::opt("vertices", "int[]", "Vertex ids. Give vertices or faces."),
+            Field::opt("faces", "int[]", "Smooth the vertices of these faces."),
+            Field::opt("factor", "number", "Share of the way to the neighbour mean per pass.").def("0.5").range(0.0, 1.0),
+            Field::opt("repeat", "int", "Passes.").def("1").range(1.0, 1000.0),
+            Field::opt("axes", "string", "Axes that may change, e.g. \"xy\".").def("\"xyz\""),
+            Field::opt("preserve_volume", "bool", "Keep the volume.").def("false"),
+            Field::opt("pin_boundary", "bool", "Keep open-boundary vertices in place.").def("false"),
+        ],
+        example: r#"{"op":"smooth","object":"rock","factor":0.5,"repeat":5,"preserve_volume":true}"#,
+    },
+    OpSpec {
+        op: "shrink_fatten",
+        summary: "Moves vertices along their normals by distance (Blender's Shrink/Fatten; negative shrinks). even keeps the moved faces distance away from the old ones at corners (Offset Even). Default vertices: the selection's, else all.",
+        fields: &[
+            OBJECT,
+            Field::req("distance", "number", "Distance along the normals; negative moves inwards."),
+            Field::opt("vertices", "int[]", "Vertex ids. Give vertices or faces."),
+            Field::opt("faces", "int[]", "Move the vertices of these faces."),
+            Field::opt("even", "bool", "Offset Even: scale the move at corners so faces stay distance apart.").def("false"),
+        ],
+        example: r#"{"op":"shrink_fatten","object":"rock","distance":0.02,"even":true}"#,
+    },
 ];
 
 /// One key of the `select` selector.

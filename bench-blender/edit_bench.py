@@ -40,6 +40,20 @@ def gen_uv_sphere_cut(segments, rings, radius=1.0, drop_rows=()):
 bb.GENERATORS["uv_sphere_cut"] = gen_uv_sphere_cut
 
 
+def gen_uv_sphere_noisy(segments, rings, radius=1.0, noise=0.02, seed=0):
+    """uv_sphere with vertex i (its f32 position) scaled by
+    1 + noise * (2u - 1), u = ((i * 2654435761 + seed * 97) mod 2^32) / 2^32."""
+    pos, sizes, corners = bb.gen_uv_sphere(segments, rings, radius)
+    i = np.arange(len(pos), dtype=np.uint64)
+    h = (i * np.uint64(2654435761) + np.uint64(int(seed) * 97)) % np.uint64(1 << 32)
+    d = 1.0 + float(noise) * (2.0 * h.astype(np.float64) / 4294967296.0 - 1.0)
+    p32 = pos.astype(np.float32).astype(np.float64)
+    return (p32 * d[:, None]).astype(np.float32).astype(np.float64), sizes, corners
+
+
+bb.GENERATORS["uv_sphere_noisy"] = gen_uv_sphere_noisy
+
+
 def _select_boundary():
     bpy.ops.mesh.select_all(action="DESELECT")
     bpy.ops.mesh.select_mode(type="EDGE")
@@ -256,6 +270,33 @@ class LimitedDissolve(_EditModeOp):
                                       use_dissolve_boundaries=False, delimit={"NORMAL"})
 
 
+class Smooth(_EditModeOp):
+    impl = "bpy.ops.mesh.vertices_smooth (all selected; factor, repeat)"
+
+    def run(self):
+        bpy.ops.mesh.vertices_smooth(factor=float(self.p.get("factor", 0.5)), repeat=int(self.p.get("repeat", 1)))
+
+
+class SmoothVolume(_EditModeOp):
+    """Blender's volume-keeping smoother is Laplacian Smooth (preserve
+    volume); ours is smooth with preserve_volume. Different algorithms:
+    judged by distance to the true sphere and volume, not by matching."""
+
+    impl = "bpy.ops.mesh.vertices_smooth_laplacian (all selected; repeat, lambda_factor, preserve_volume)"
+
+    def run(self):
+        bpy.ops.mesh.vertices_smooth_laplacian(repeat=int(self.p.get("blender_repeat", 1)),
+                                               lambda_factor=float(self.p.get("blender_lambda", 1.0)),
+                                               preserve_volume=True)
+
+
+class ShrinkFatten(_EditModeOp):
+    impl = "bpy.ops.transform.shrink_fatten (all selected; value, use_even_offset)"
+
+    def run(self):
+        bpy.ops.transform.shrink_fatten(value=float(self.p["distance"]), use_even_offset=bool(self.p.get("even", False)))
+
+
 OPS = {
     "bisect": {"default": Bisect},
     "knife_line": {"default": KnifeLine},
@@ -267,4 +308,7 @@ OPS = {
     "dissolve_edges": {"default": DissolveEdges},
     "dissolve_verts": {"default": DissolveVerts},
     "limited_dissolve": {"default": LimitedDissolve},
+    "smooth": {"default": Smooth},
+    "smooth_volume": {"default": SmoothVolume},
+    "shrink_fatten": {"default": ShrinkFatten},
 }

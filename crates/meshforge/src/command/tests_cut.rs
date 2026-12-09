@@ -265,3 +265,77 @@ fn dissolve_and_limited_dissolve_through_commands() {
     ok(&mut s, json!({"op":"undo","steps":2}));
     assert_eq!(query(&mut s, "g")["counts"]["faces"], 13);
 }
+
+#[test]
+fn smooth_and_shrink_fatten_through_commands() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"uv_sphere","name":"p","segments":32,"rings":16}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"displace","object":"p","noise":{"amplitude":0.05,"frequency":6,"seed":3}}),
+    );
+    let v0 = query(&mut s, "p")["volume"].as_f64().unwrap();
+    let r = ok(
+        &mut s,
+        full(json!({"op":"smooth","object":"p","repeat":10,"preserve_volume":true})),
+    );
+    assert_eq!(r["moved_vertices"], 482, "{r}");
+    assert!(r["warnings"].as_array().is_none_or(|w| w.is_empty()), "{r}");
+    let v1 = query(&mut s, "p")["volume"].as_f64().unwrap();
+    // query splits bent quads one way; smooth keeps the split-independent
+    // volume, so the two agree only to the bend of these very noisy quads.
+    assert!(((v1 - v0) / v0).abs() < 1e-2, "{v0} {v1}");
+    ok(&mut s, json!({"op":"smooth","object":"p","repeat":10}));
+    let v2 = query(&mut s, "p")["volume"].as_f64().unwrap();
+    assert!(v2 < 0.99 * v0 && v2 < v1, "{v0} {v1} {v2}");
+    // Errors.
+    for (c, f) in [
+        (json!({"op":"smooth","object":"p","factor":2}), "factor"),
+        (json!({"op":"smooth","object":"p","repeat":0}), "repeat"),
+        (json!({"op":"smooth","object":"p","axes":"xw"}), "axes"),
+        (
+            json!({"op":"smooth","object":"p","vertices":[]}),
+            "vertices",
+        ),
+        (
+            json!({"op":"smooth","object":"p","vertices":[0],"faces":[0]}),
+            "faces",
+        ),
+        (
+            json!({"op":"shrink_fatten","object":"p","distance":1e10}),
+            "distance",
+        ),
+        (
+            json!({"op":"shrink_fatten","object":"p","distance":1e9,"even":true}),
+            "distance",
+        ),
+    ] {
+        let e = err(&mut s, c.clone());
+        assert_eq!(e["field"], f, "{c} {e}");
+    }
+    // Shrink/fatten a face's vertices only; undo puts them back.
+    let before = query(&mut s, "p")["volume"].as_f64().unwrap();
+    let r = ok(
+        &mut s,
+        full(json!({"op":"shrink_fatten","object":"p","distance":0.1})),
+    );
+    assert_eq!(r["moved_vertices"], 482);
+    assert!(query(&mut s, "p")["volume"].as_f64().unwrap() > before * 1.2);
+    ok(&mut s, json!({"op":"undo"}));
+    assert_eq!(query(&mut s, "p")["volume"].as_f64().unwrap(), before);
+    let r = ok(
+        &mut s,
+        full(json!({"op":"shrink_fatten","object":"p","faces":[0],"distance":-0.01,"even":true})),
+    );
+    assert_eq!(r["moved_vertices"], 3);
+    // The selection is the default.
+    ok(
+        &mut s,
+        json!({"op":"select","object":"p","select":{"faces":[100]}}),
+    );
+    let r = ok(&mut s, full(json!({"op":"smooth","object":"p","axes":"z"})));
+    assert_eq!(r["moved_vertices"], 4);
+}

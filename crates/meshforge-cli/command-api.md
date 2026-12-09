@@ -2240,6 +2240,47 @@ faces.
 
 Errors: `invalid_argument` for an `angle_deg` outside 0..=180.
 
+### smooth
+
+Smooths vertices like Blender's Smooth Vertices: each pass moves every
+chosen vertex `factor` (0..=1, default 0.5) of the way to the mean of its
+edge neighbours, all vertices at once, `repeat` times (1..=1000, default
+1). Open-boundary vertices smooth along with the rest unless
+`pin_boundary` is true. `axes` (default `"xyz"`) limits which coordinates
+change. `preserve_volume` scales the moved vertices about their centroid
+after every pass so the mesh's volume stays what it was: noise goes,
+the shape does not shrink. Vertices: `vertices`, or the vertices of
+`faces`, else the selection's, else all. The result's `moved_vertices`
+counts the vertices that moved.
+
+```json
+[
+  {"op":"create_primitive","kind":"uv_sphere","name":"pebble","segments":32,"rings":16},
+  {"op":"displace","object":"pebble","noise":{"amplitude":0.05,"frequency":6,"seed":3}},
+  {"op":"smooth","object":"pebble","factor":0.5,"repeat":5,"preserve_volume":true}
+]
+```
+
+Errors: `invalid_argument` for a `factor` outside 0..=1, a `repeat`
+outside 1..=1000, `axes` with letters other than x, y, z, both
+`vertices` and `faces`, or an empty list.
+
+### shrink_fatten
+
+Moves vertices `distance` along their normals (angle-weighted vertex
+normals of the mesh before the move; negative moves inwards), like
+Blender's Shrink/Fatten. `even` (Offset Even) scales the move at corners
+so the moved faces stay `distance` from the old ones. Vertices as for
+`smooth`.
+
+```json
+{"op":"shrink_fatten","object":"pebble","distance":0.02,"even":true}
+```
+
+Errors: `invalid_argument` for a `distance` beyond ±1e9 or a move that
+would take a vertex past ±1e9, both `vertices` and `faces`, or an empty
+list.
+
 ## Batches
 
 ```json

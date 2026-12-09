@@ -866,8 +866,80 @@ fn checked_for(op: &str) -> &'static str {
         "stl_export" => {
             "both .stl read back: triangles, positions, winding and facet normals vs input; welded closedness; size"
         }
+        "smooth_volume" => {
+            "distance of the vertices from the true sphere (mean, max) and volume change vs input (faces fanned from their centres)"
+        }
         _ => "Hausdorff, normals, closed/boundary, volume (closed)",
     }
+}
+
+/// `smooth_volume`: two different volume-keeping smoothers (ours, and
+/// Blender's Laplacian Smooth) on a noisy sphere, judged against the
+/// sphere the noise was added to: mean and max distance of the vertices
+/// from it, and volume change against the input.
+fn smooth_volume_case(
+    case: &Value,
+    inp: &MeshFile,
+    b: &MeshFile,
+    m: &MeshFile,
+) -> Result<(Value, String, String, Vec<String>), String> {
+    let r = case["input"]["params"]["radius"].as_f64().unwrap_or(1.0);
+    // Each face fanned from its centre: for a bent quad the mean of its two
+    // diagonal splits, so neither tool's split is favoured.
+    let centre_volume = |f: &MeshFile| -> f64 {
+        let p = |i: u32| f.pos[i as usize].map(|x| x as f64);
+        let mut v = 0.0;
+        for face in f.faces() {
+            let n = face.len() as f64;
+            let mut c = [0.0f64; 3];
+            for &i in face {
+                let q = p(i);
+                for k in 0..3 {
+                    c[k] += q[k] / n;
+                }
+            }
+            for (j, &i) in face.iter().enumerate() {
+                let (a, b) = (p(i), p(face[(j + 1) % face.len()]));
+                v += c[0] * (a[1] * b[2] - a[2] * b[1]) - c[1] * (a[0] * b[2] - a[2] * b[0])
+                    + c[2] * (a[0] * b[1] - a[1] * b[0]);
+            }
+        }
+        v / 6.0
+    };
+    let v0 = centre_volume(inp);
+    let stat = |f: &MeshFile| {
+        let (mut sum, mut max) = (0.0f64, 0.0f64);
+        for p in &f.pos {
+            let d = ((p[0] as f64).powi(2) + (p[1] as f64).powi(2) + (p[2] as f64).powi(2)).sqrt();
+            let e = (d - r).abs();
+            sum += e;
+            max = max.max(e);
+        }
+        let vol = centre_volume(f);
+        (sum / f.pos.len().max(1) as f64, max, (vol / v0 - 1.0).abs())
+    };
+    let (ib, ix, _) = stat(inp);
+    let (bm, bx, bv) = stat(b);
+    let (mm, mx, mv) = stat(m);
+    let metrics = json!({
+        "input": { "mean_dist": ib, "max_dist": ix },
+        "blender": { "mean_dist": bm, "max_dist": bx, "volume_change": bv },
+        "meshforge": { "mean_dist": mm, "max_dist": mx, "volume_change": mv },
+    });
+    let summary = format!(
+        "distance from the true sphere mean {mm:.2e} / {bm:.2e}, max {mx:.2e} / {bx:.2e} (ours / Blender; input {ib:.2e} / {ix:.2e}) · volume change {mv:.1e} / {bv:.1e}"
+    );
+    let mut notes = vec![
+        "different smoothers (Blender: Laplacian Smooth): judged by distance from the true sphere and volume, not by matching Blender".to_string(),
+    ];
+    let v = if mm <= bm && mx <= bx && mv <= bv + 1e-4 {
+        notes.push("closer to the true sphere than Blender's, volume kept as well".into());
+        "within tolerance"
+    } else {
+        notes.push("further from the true sphere than Blender's, or volume drifts more".into());
+        "differs"
+    };
+    Ok((metrics, summary, v.to_string(), notes))
 }
 
 fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, String> {
@@ -942,6 +1014,7 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
             };
             (metrics, summary, v.to_string(), notes)
         }
+        "smooth_volume" => smooth_volume_case(case, &input(case, &mdir, root)?, &b, &m)?,
         "stl_export" => stl_case(
             name,
             &bdir,
