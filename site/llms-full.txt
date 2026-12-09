@@ -3004,15 +3004,17 @@ way. Units are metres, kilograms and seconds, Y is up: `material` picks a
 fabric (`cotton` default, `silk`, `denim`, `leather`, `jersey`) and
 `density` (kg/m²), `stretch`, `shear` (N/m) and `bend` (N·m) override it.
 Each free vertex also stays within its rest distance (along the cloth) of
-its nearest pin, so a hanging sheet does not stretch under its own weight.
+its nearest pin (of both, when two are equally near), so a hanging sheet
+does not stretch under its own weight.
 Colliders are other objects' evaluated meshes (modifiers applied); the
 cloth keeps `thickness` (default 0.005) from them, with Coulomb `friction`
 (default 0.5). A collider should be closed (a body, a ball, a table) or
 face the cloth (a floor). Bending is resolved once per substep, so a
 stiff fabric on a fine mesh drapes softer with few substeps than with
 many (on the 10k-vertex Cusick disc, cotton's drape coefficient is about
-0.33 at the default 32 substeps and 0.8 at 128): raise `substeps` when the
-drape's exact shape matters more than speed. Weld duplicate vertices first
+0.33 at the default 32 substeps and 0.8 at 128; a limp fabric such as
+`bend` 1e-9 converges at the default: 0.09 and 0.11): raise `substeps` when
+a stiff drape's exact shape matters more than speed. Weld duplicate vertices first
 (`merge_by_distance`): the cloth tears along unwelded seams. Collision is
 checked at each substep, not continuously: a fast vertex can pass through
 a thin collider between substeps (with `substeps` 1, cloth at 0.4 m/s
