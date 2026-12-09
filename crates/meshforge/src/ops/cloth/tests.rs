@@ -533,6 +533,7 @@ fn hang_debug() {
         let w = n + 1;
         let m = sheet(n, 1.0, 1.0);
         let mut s = ClothSim::new(&m, &[0, n], &o).unwrap();
+        let t0 = std::time::Instant::now();
         let mut prev: Vec<Point3> = s.positions().to_vec();
         for f in 0..v[3] as u32 {
             s.step_frame(&[]).unwrap();
@@ -550,6 +551,20 @@ fn hang_debug() {
                 println!("fastest {rows:?} rms rows 0-10 {:.4} 10-50 {:.4} 50-101 {:.4}", band(0, 10), band(10, 50), band(50, 101));
             }
             prev = s.positions().to_vec();
+            if f + 1 == v[3] as u32 {
+                println!("{run} sim {:.2}s", t0.elapsed().as_secs_f32());
+                // HANG_DUMP=<prefix>: final positions as raw little-endian f32.
+                if let Some(d) = std::env::var_os("HANG_DUMP") {
+                    let mut b = Vec::new();
+                    for q in s.positions() {
+                        for c in q {
+                            b.extend_from_slice(&c.to_le_bytes());
+                        }
+                    }
+                    let path = format!("{}-{}.f32", d.to_string_lossy(), run.replace(',', "_"));
+                    std::fs::write(path, b).unwrap();
+                }
+            }
             if f % 24 == 23 || (f + 1).is_power_of_two() {
                 let x = s.positions();
                 let mut asym = 0.0f32;
