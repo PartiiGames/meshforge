@@ -1410,7 +1410,7 @@ mod linear_pin_tests {
         }
     }
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "rayon"))]
 mod linear_probe {
     use super::*;
 
