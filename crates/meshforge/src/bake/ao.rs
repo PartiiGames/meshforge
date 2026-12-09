@@ -223,8 +223,6 @@ fn open_fraction(bvh: &Bvh, tx: &TexelFrame, key: u64, samples: u32, distance: f
     let mut s = 0;
     while s < samples {
         fan.clear();
-        // Every sample is mirrored into the face's side (`sample_dir`).
-        fan.set_half(tx.g);
         while s < samples && fan.len() < FAN {
             fan.push(sample_dir(tx, tb, bb, s, key));
             s += 1;

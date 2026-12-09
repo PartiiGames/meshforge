@@ -73,78 +73,11 @@ pub(crate) struct Fan {
     d: [[f32; FAN]; 3],
     inv: [[f32; FAN]; 3],
     len: usize,
-    /// Largest squared direction length over the lanes (NaN if any is).
-    max_len2: f32,
-    /// Optional half-space normal (see [`Fan::set_half`]); zero = none.
-    half: Vec3,
-    /// Smallest `dot(d, half)` over the lanes (NaN if any is).
-    min_dh: f32,
 }
 
 impl Default for Fan {
     fn default() -> Self {
-        Fan { d: [[0.0; FAN]; 3], inv: [[1.0; FAN]; 3], len: 0, max_len2: 0.0, half: [0.0; 3], min_dh: f32::INFINITY }
-    }
-}
-
-/// Relative slack of the [`Reach`] culls: far above the rounding of the
-/// box offsets and of the triangle test (its `TOL`), so a culled box never
-/// holds a hit the lane tests would find.
-const CULL_SLACK: f32 = 1e-4;
-
-/// Scalar culls of one fan query: a box the fan cannot reach is skipped
-/// before the per-lane tests. A box is out of reach when it is farther from
-/// the origin than the longest ray, or (with [`Fan::set_half`]) wholly on
-/// the far side of the half-space every ray stays in. Both are
-/// conservative, so answers are unchanged.
-struct Reach {
-    /// Squared reach (`INFINITY` = no distance cull).
-    r2: f32,
-    /// Half-space normal and the floor below which a box is culled
-    /// (`NEG_INFINITY` = no half-space cull).
-    h: Vec3,
-    floor: f32,
-}
-
-impl Reach {
-    fn new(fan: &Fan, o: Point3, t_min: f32, t_max: f32) -> Reach {
-        let mut r = Reach { r2: f32::INFINITY, h: [0.0; 3], floor: f32::NEG_INFINITY };
-        // Every lane point is o + t d with t in (t_min, t_max).
-        let reach = t_min.abs().max(t_max.abs()) * fan.max_len2.sqrt();
-        if !reach.is_finite() {
-            return r;
-        }
-        let scale = reach + o.iter().fold(0.0f32, |m, c| m.max(c.abs()));
-        if !scale.is_finite() {
-            return r;
-        }
-        let far = reach + CULL_SLACK * scale;
-        r.r2 = far * far;
-        // dot(x - o, h) = t dot(d, h) >= min(0, min_dh) t_max when t >= 0.
-        let hn = fan.half.iter().fold(0.0f32, |m, c| m.max(c.abs()));
-        if t_min >= 0.0 && hn > 0.0 && hn.is_finite() && fan.min_dh.is_finite() {
-            let low = fan.min_dh.min(0.0) * t_max;
-            r.h = fan.half;
-            r.floor = low - CULL_SLACK * scale * hn * 3.0;
-        }
-        r
-    }
-
-    /// True when no lane can hit anything in the box `lo..hi` (box minus
-    /// origin).
-    #[inline]
-    fn culls(&self, lo: [f32; 3], hi: [f32; 3]) -> bool {
-        // Slack for the box's own size (its offsets round relative to it).
-        let size = (0..3).fold(0.0f32, |m, a| m + lo[a].abs() + hi[a].abs());
-        let mut d2 = 0.0f32;
-        let mut top = 0.0f32;
-        for a in 0..3 {
-            let d = if lo[a] > 0.0 { lo[a] } else if hi[a] < 0.0 { -hi[a] } else { 0.0 };
-            d2 += d * d;
-            top += (lo[a] * self.h[a]).max(hi[a] * self.h[a]);
-        }
-        let d = d2.sqrt() - CULL_SLACK * size;
-        (d > 0.0 && d * d > self.r2) || top + CULL_SLACK * size * 3.0 * (self.h[0].abs() + self.h[1].abs() + self.h[2].abs()) < self.floor
+        Fan { d: [[0.0; FAN]; 3], inv: [[1.0; FAN]; 3], len: 0 }
     }
 }
 
@@ -153,20 +86,6 @@ impl Fan {
     /// lane at or past `len` (the traversal masks them out).
     pub(crate) fn clear(&mut self) {
         self.len = 0;
-        self.max_len2 = 0.0;
-        self.half = [0.0; 3];
-        self.min_dh = f32::INFINITY;
-    }
-
-    /// Declares a half-space normal `h`, for an empty fan: the traversal
-    /// skips boxes wholly behind the plane through the origin, given every
-    /// lane's `dot(d, h)` (tracked as lanes are pushed; a lane pointing
-    /// behind only loosens the cull). Only an optimisation: answers do not
-    /// change.
-    pub(crate) fn set_half(&mut self, h: Vec3) {
-        debug_assert_eq!(self.len, 0, "set_half before push");
-        self.half = h;
-        self.min_dh = f32::INFINITY;
     }
 
     /// Number of rays.
@@ -185,15 +104,6 @@ impl Fan {
         for a in 0..3 {
             self.d[a][self.len] = d[a];
             self.inv[a][self.len] = safe_inv(d[a]);
-        }
-        // NaN-sticky max and min: a NaN lane turns the culls off.
-        let l2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-        if !(l2 <= self.max_len2) {
-            self.max_len2 = l2;
-        }
-        let dh = d[0] * self.half[0] + d[1] * self.half[1] + d[2] * self.half[2];
-        if !(dh >= self.min_dh) {
-            self.min_dh = dh;
         }
         self.len += 1;
         true
@@ -937,7 +847,6 @@ impl Bvh4 {
         }
         let all = if n == FAN { u64::MAX } else { (1u64 << n) - 1 };
         let mut hit = 0u64;
-        let reach = Reach::new(fan, o, t_min, t_max);
         let mut stack = Stack::<(u32, u64), 128>::new((0, 0));
         stack.push((0, all));
         while let Some((ni, m)) = stack.pop() {
@@ -953,9 +862,6 @@ impl Bvh4 {
                 }
                 let lo = [0, 1, 2].map(|a| node.bmin[a][k] - o[a]);
                 let hi = [0, 1, 2].map(|a| node.bmax[a][k] - o[a]);
-                if reach.culls(lo, hi) {
-                    continue;
-                }
                 let inside = if m.count_ones() >= DENSE_MIN { fan.boxes_dense(lo, hi, t_min, t_max) & m } else { fan.boxes_sparse(lo, hi, t_min, t_max, m) };
                 let inside = inside & !hit;
                 if inside == 0 {
@@ -1105,13 +1011,6 @@ mod tests {
                 };
                 let len = [64usize, 1, 17, 63][q % 4];
                 fan.clear();
-                // Half-space culls: an honest normal (every lane has
-                // dz >= 0), a random one (lanes on both sides) or none.
-                match q % 5 {
-                    1 | 2 => fan.set_half([0.0, 0.0, 1.0]),
-                    3 => fan.set_half([rng(&mut s), rng(&mut s), rng(&mut s)]),
-                    _ => {}
-                }
                 let mut dirs = Vec::new();
                 for r in 0..len {
                     let mut d = [rng(&mut s), rng(&mut s), rng(&mut s).abs()];
