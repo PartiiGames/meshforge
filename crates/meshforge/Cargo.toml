@@ -65,7 +65,7 @@ png = ["dep:miniz_oxide"]
 ## curvature and thickness; edge padding, a PNG encoder and masked
 ## PSNR/SSIM. Uses the crate's BVH and bevy_mikktspace (Zlib AND (MIT OR
 ## Apache-2.0), no dependencies) for tangents.
-bake = ["dep:bevy_mikktspace"]
+bake = ["dep:bevy_mikktspace", "dep:multiversion"]
 ## Procedural textures (`texture`: Perlin/simplex/Worley/Musgrave noise,
 ## wave, gradient, brick and checker patterns, JSON recipes and presets,
 ## height -> normal/AO/edge wear). PNG output goes through `io::png_encode`
@@ -91,6 +91,10 @@ libm = "0.2"
 # MikkTSpace tangents for tangent-space normal bakes (Zlib AND (MIT OR
 # Apache-2.0)), the convention glTF and Blender use.
 bevy_mikktspace = { version = "1", default-features = false, features = ["std"], optional = true }
+# Run-time CPU dispatch for the AO ray loop (MIT OR Apache-2.0): compiles it
+# for baseline x86-64 and AVX2 and picks one at run time, so release builds
+# stay baseline. Pinned below 0.9, which needs Rust 1.86 (our MSRV is 1.85).
+multiversion = { version = ">=0.8.1, <0.9", optional = true }
 faer = { version = "0.24.4", default-features = false, features = ["std", "sparse-linalg"], optional = true }
 
 [dev-dependencies]

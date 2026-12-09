@@ -55,7 +55,7 @@ const DENSE_MIN: u32 = 12;
 /// Packs one 0/1 byte per lane into a mask (bit `r` = lane `r`): eight
 /// lanes at a time, one multiply moves byte `j`'s low bit to bit `56 + j`
 /// (the partial products never collide or carry into the top byte).
-#[inline]
+#[inline(always)]
 fn pack(ok: &[u8; FAN]) -> u64 {
     let mut bits = 0u64;
     for (g, c) in ok.chunks_exact(8).enumerate() {
@@ -96,6 +96,7 @@ impl Fan {
     /// or infinite component is allowed: it gets the same safe inverse as a
     /// single ray's, so the lane's answer is [`Bvh4::intersect_any`]'s
     /// (a NaN direction never hits).
+    #[inline(always)]
     pub(crate) fn push(&mut self, d: Vec3) -> bool {
         if self.len == FAN {
             return false;
@@ -111,7 +112,7 @@ impl Fan {
     /// Slab test of every lane against one box, given `box - origin`
     /// (`lo`, `hi`): the mask of lanes whose ray enters it within
     /// `[t_min, t_max]` (lanes past `len` hold harmless filler).
-    #[inline]
+    #[inline(always)]
     fn boxes_dense(&self, lo: [f32; 3], hi: [f32; 3], t_min: f32, t_max: f32) -> u64 {
         let mut tn = [t_min; FAN];
         let mut tf = [t_max; FAN];
@@ -132,7 +133,7 @@ impl Fan {
     }
 
     /// [`Fan::boxes_dense`] for the lanes in `m` only, one at a time.
-    #[inline]
+    #[inline(always)]
     fn boxes_sparse(&self, lo: [f32; 3], hi: [f32; 3], t_min: f32, t_max: f32, m: u64) -> u64 {
         let mut bits = 0u64;
         let mut rest = m;
@@ -155,7 +156,7 @@ impl Fan {
     /// Möller–Trumbore of the lanes in `m` against a packet's triangles:
     /// the mask of lanes that hit one ([`Bvh4::tris`]' arithmetic, with
     /// the origin-only terms computed once per triangle).
-    #[inline]
+    #[inline(always)]
     fn tris(&self, p: &Packet, o: Point3, t_min: f32, t_max: f32, m: u64) -> u64 {
         let mut bits = 0u64;
         for k in 0..4 {
@@ -839,6 +840,7 @@ impl Bvh4 {
     /// and its cross product with `e1`) are computed once. Every ray's
     /// answer is bit-for-bit [`Bvh4::intersect_any`]'s: the same slab and
     /// Möller–Trumbore arithmetic in the same order.
+    #[inline(always)]
     pub(crate) fn intersect_any_fan(&self, o: Point3, fan: &Fan, t_min: f32, t_max: f32) -> u64 {
         let n = fan.len.min(FAN);
         if self.nodes.is_empty() || n == 0 {
@@ -949,6 +951,16 @@ mod tests {
                 want |= (*b as u64) << r;
             }
             assert_eq!(pack(&ok), want);
+        }
+        // Every 8-lane pattern in every group.
+        for p in 0..256u64 {
+            for g in 0..FAN / 8 {
+                let mut ok = [0u8; FAN];
+                for j in 0..8 {
+                    ok[8 * g + j] = (p >> j & 1) as u8;
+                }
+                assert_eq!(pack(&ok), p << (8 * g), "pattern {p:#x} group {g}");
+            }
         }
         assert_eq!(pack(&[1; FAN]), u64::MAX);
         assert_eq!(pack(&[0; FAN]), 0);
