@@ -1136,6 +1136,117 @@ impl Bvh8 {
     }
 }
 
+#[cfg(test)]
+mod bvh8_tests {
+    use super::tests::rng;
+    use super::*;
+
+    /// A bumpy grid of `2 n²` triangles (libm, so the same bits on every
+    /// platform) plus `extra` random loose triangles.
+    fn scene(n: u32, extra: u32, s: &mut u64) -> (Vec<Point3>, Vec<[u32; 3]>) {
+        let (mut pos, mut tris) = (Vec::new(), Vec::new());
+        for y in 0..=n {
+            for x in 0..=n {
+                let (fx, fy) = (x as f32 / n as f32 * 4.0 - 2.0, y as f32 / n as f32 * 4.0 - 2.0);
+                pos.push([fx, fy, 0.4 * libm::sinf(fx * 2.0) * libm::cosf(fy * 1.5) + 0.01 * libm::sinf(fx * 37.0)]);
+            }
+        }
+        for y in 0..n {
+            for x in 0..n {
+                let i = y * (n + 1) + x;
+                tris.push([i, i + 1, i + n + 2]);
+                tris.push([i, i + n + 2, i + n + 1]);
+            }
+        }
+        for _ in 0..extra {
+            let c = [rng(s) * 2.0, rng(s) * 2.0, rng(s)];
+            let at = pos.len() as u32;
+            for _ in 0..3 {
+                pos.push([c[0] + rng(s) * 0.2, c[1] + rng(s) * 0.2, c[2] + rng(s) * 0.2]);
+            }
+            tris.push([at, at + 1, at + 2]);
+        }
+        (pos, tris)
+    }
+
+    fn hash8(b: &Bvh8) -> u64 {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        let mut eat = |x: u32| {
+            for byte in x.to_le_bytes() {
+                h = (h ^ byte as u64).wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        for n in &b.nodes {
+            for a in 0..3 {
+                for k in 0..8 {
+                    eat(n.bmin[a][k].to_bits());
+                    eat(n.bmax[a][k].to_bits());
+                }
+            }
+            n.child.iter().for_each(|&c| eat(c));
+        }
+        for p in &b.packets {
+            for a in 0..3 {
+                for k in 0..4 {
+                    eat(p.v0[a][k].to_bits());
+                    eat(p.e1[a][k].to_bits());
+                    eat(p.e2[a][k].to_bits());
+                }
+            }
+            p.id.iter().for_each(|&i| eat(i));
+        }
+        h
+    }
+
+    /// The 8-wide tree answers every ray exactly as the 4-wide one (same
+    /// leaves, same triangle test): closest-hit `t`, triangle and
+    /// barycentric bits, and any-hit; on a big scene, tiny ones (a single
+    /// leaf, one triangle) and an empty one; with finite, infinite and
+    /// empty `t` ranges and axis-parallel directions.
+    #[test]
+    fn bvh8_answers_like_bvh4() {
+        let mut s = 5u64;
+        let (big_p, big_t) = scene(60, 300, &mut s);
+        let (small_p, small_t) = scene(1, 1, &mut s);
+        let one: (Vec<Point3>, Vec<[u32; 3]>) = (vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], vec![[0, 1, 2]]);
+        let empty: (Vec<Point3>, Vec<[u32; 3]>) = (vec![], vec![]);
+        let key = |h: Option<RayHit>| h.map(|h| (h.t.to_bits(), h.tri, h.bary.map(f32::to_bits)));
+        let mut hits = 0;
+        for (pos, tris) in [(&big_p, &big_t), (&small_p, &small_t), (&one.0, &one.1), (&empty.0, &empty.1)] {
+            let b = Bvh::new(pos, tris);
+            let (b4, b8) = (Bvh4::from_binary(&b), Bvh8::from_binary(&b));
+            for q in 0..4000 {
+                let o = [rng(&mut s) * 2.5, rng(&mut s) * 2.5, rng(&mut s) * 1.5];
+                let mut d = [rng(&mut s), rng(&mut s), rng(&mut s)];
+                if q % 7 == 0 {
+                    d[q % 3] = 0.0;
+                }
+                let (t0, t1) = match q % 4 {
+                    0 => (0.0, f32::INFINITY),
+                    1 => (0.0, 0.7),
+                    2 => (0.3, 2.0),
+                    _ => (1.0, 0.5),
+                };
+                let c4 = b4.intersect_closest(o, d, t0, t1);
+                hits += c4.is_some() as u32;
+                assert_eq!(key(c4), key(b8.intersect_closest(o, d, t0, t1)), "closest, query {q}");
+                assert_eq!(b4.intersect_any(o, d, t0, t1), b8.intersect_any(o, d, t0, t1), "any, query {q}");
+            }
+        }
+        assert!(hits > 800, "{hits}");
+    }
+
+    /// The 8-wide tree's layout is pinned (same on every platform).
+    #[test]
+    fn bvh8_is_pinned() {
+        let mut s = 11u64;
+        let (pos, tris) = scene(120, 500, &mut s);
+        let b = Bvh8::new(&pos, &tris);
+        let got = (b.nodes.len(), b.packets.len(), hash8(&b));
+        assert_eq!(got, (2435, 7888, 0x3d4c_14dd_b219_b3f5), "{got:#x?}");
+    }
+}
+
 #[cfg(all(test, feature = "rayon"))]
 mod bvh8_probe {
     use super::tests::rng;
