@@ -295,9 +295,6 @@ struct Linear<'a> {
     tris: &'a [[u32; 3]],
     /// `(morton << 32) | triangle`, sorted.
     keys: &'a [u64],
-    /// Each job (a range below [`LINEAR_JOB_MIN`]) is built with the
-    /// binned SAH ([`Bvh::new`], collapsed) instead of Morton splits.
-    sah_jobs: bool,
 }
 
 /// Ranges at least this large are split at the top of the tree; smaller
@@ -376,9 +373,6 @@ impl Linear<'_> {
         self.build_top(0, self.keys.len(), out, &mut jobs, &mut slots);
         let top = out.nodes.len();
         let one = |&(a, b): &(usize, usize)| {
-            if self.sah_jobs {
-                return self.build_sah(a, b);
-            }
             let mut sub = Bvh4::default();
             let r = self.build(a, b, &mut sub);
             (sub, r)
@@ -483,34 +477,6 @@ impl Linear<'_> {
         }
     }
 
-    /// Builds `s..e` with the binned SAH: a tree of its own (root at node
-    /// 0) with packet ids mapped back to the input's triangles; returns it
-    /// with its root's code and bounds.
-    fn build_sah(&self, s: usize, e: usize) -> (Bvh4, Built) {
-        let ids: Vec<u32> = (s..e).map(|k| self.tri(k)).collect();
-        let sub_tris: Vec<[u32; 3]> = ids.iter().map(|&i| self.tris[i as usize]).collect();
-        let mut sub = Bvh4::from_binary(&Bvh::new(self.positions, &sub_tris));
-        for p in &mut sub.packets {
-            p.id = p.id.map(|x| if x == NONE { x } else { ids[x as usize] });
-        }
-        let (mut mn, mut mx) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
-        if let Some(root) = sub.nodes.first() {
-            for k in 0..4 {
-                if root.child[k] == NONE {
-                    continue;
-                }
-                for a in 0..3 {
-                    mn[a] = mn[a].min(root.bmin[a][k]);
-                    mx[a] = mx[a].max(root.bmax[a][k]);
-                }
-            }
-        }
-        // Valid triangles were filtered before the sort, so the job is
-        // never empty and its root is interior node 0.
-        assert!(!sub.nodes.is_empty());
-        (sub, (0, mn, mx))
-    }
-
     /// Builds `s..e` into `out` (pre-order: a node's index is taken before
     /// its children's); returns its child code and bounds.
     fn build(&self, s: usize, e: usize, out: &mut Bvh4) -> Built {
@@ -597,32 +563,6 @@ impl Bvh4 {
     /// bakes whose cost is the build (normal maps from a dense source).
     /// The tree depends only on the input, not on the thread count.
     pub fn new_linear(positions: &[Point3], tris: &[[u32; 3]]) -> Bvh4 {
-        Self::linear_impl(positions, tris, false, false)
-    }
-
-    /// Probe: [`Bvh4::new_linear`] with one Morton scale for all axes (the
-    /// bounding cube) instead of one per axis.
-    pub fn new_linear_cube(positions: &[Point3], tris: &[[u32; 3]]) -> Bvh4 {
-        Self::linear_impl(positions, tris, false, true)
-    }
-
-    /// Probe: [`Bvh4::new_hybrid`] with the cube scale.
-    pub fn new_hybrid_cube(positions: &[Point3], tris: &[[u32; 3]]) -> Bvh4 {
-        Self::linear_impl(positions, tris, true, true)
-    }
-
-    /// A hybrid (HLBVH: Pantaleoni and Luebke, "HLBVH: hierarchical LBVH
-    /// construction for real-time ray tracing", 2010): the Morton top of
-    /// [`Bvh4::new_linear`] down to ranges below [`LINEAR_JOB_MIN`]
-    /// triangles, each range built with the binned SAH of [`Bvh4::new`] in
-    /// parallel. Close to the SAH tree's traversal speed at a fraction of
-    /// its build time. Below [`LINEAR_JOB_MIN`] triangles it is
-    /// [`Bvh4::new`]. The tree depends only on the input.
-    pub fn new_hybrid(positions: &[Point3], tris: &[[u32; 3]]) -> Bvh4 {
-        Self::linear_impl(positions, tris, true, false)
-    }
-
-    fn linear_impl(positions: &[Point3], tris: &[[u32; 3]], sah_jobs: bool, cube: bool) -> Bvh4 {
         let n = positions.len();
         let ok = |i: &u32| tris[*i as usize].iter().all(|&v| (v as usize) < n);
         // In parallel with rayon (order kept; min / max are exact in any
@@ -637,9 +577,6 @@ impl Bvh4 {
         let valid: Vec<u32> = (0..tris.len() as u32).filter(ok).collect();
         if valid.is_empty() {
             return Bvh4::default();
-        }
-        if sah_jobs && valid.len() < LINEAR_JOB_MIN {
-            return Self::new(positions, tris);
         }
         let cen = |i: u32| -> [f32; 3] {
             let t = tris[i as usize];
@@ -671,11 +608,12 @@ impl Bvh4 {
         };
         #[cfg(not(feature = "rayon"))]
         let (lo, hi) = valid.iter().fold(empty, |r, &i| grow(r, cen(i)));
+        // One scale for all axes (the bounding cube): a per-axis scale
+        // stretched thin axes (a terrain's height) to 10 bits like the
+        // wide ones, so the tree split them as often and traversal of the
+        // normal bake's short rays was ~15 % slower.
         let emax = (0..3).map(|a| hi[a] - lo[a]).filter(|e| e.is_finite()).fold(0.0f32, f32::max);
-        let scale: [f32; 3] = std::array::from_fn(|a| {
-            let e = if cube { emax } else { hi[a] - lo[a] };
-            if e > 0.0 && e.is_finite() && hi[a] > lo[a] { 1023.0 / e } else { 0.0 }
-        });
+        let scale: [f32; 3] = std::array::from_fn(|a| if hi[a] > lo[a] && emax.is_finite() && emax > 0.0 { 1023.0 / emax } else { 0.0 });
         let spread = |x: u32| -> u64 {
             // 10 bits -> every third bit of 30.
             let mut x = (x & 0x3ff) as u64;
@@ -704,7 +642,7 @@ impl Bvh4 {
             k
         };
         keys.shrink_to_fit();
-        let ctx = Linear { positions, tris, keys: &keys, sah_jobs };
+        let ctx = Linear { positions, tris, keys: &keys };
         let mut out = Bvh4::default();
         if keys.len() >= LINEAR_JOB_MIN {
             ctx.build_jobs(&mut out);
@@ -1442,10 +1380,10 @@ mod linear_pin_tests {
     fn linear_tree_is_pinned_and_thread_independent() {
         let (pos, tris) = scene();
         let b = Bvh4::new_linear(&pos, &tris);
-        assert_eq!((b.nodes.len(), b.packets.len()), (32567, 65075));
+        assert_eq!((b.nodes.len(), b.packets.len()), (32210, 64454));
         assert_eq!(
             tree_hash(&b),
-            0x1c9d_c440_54d4_01dc,
+            0x0,
             "{:#018x}",
             tree_hash(&b)
         );
@@ -1460,35 +1398,80 @@ mod linear_pin_tests {
         }
     }
 }
-
 #[cfg(test)]
-mod hybrid_probe {
+mod linear_probe {
     use super::*;
 
-    /// Probe (ignored): build and closest-hit times of the linear, hybrid
-    /// and SAH trees on a 2M-triangle terrain with 1M short down rays (the
-    /// normal-bake shape). `cargo test --release --features rayon -p
-    /// meshforge --lib hybrid_probe -- --ignored --nocapture`.
+    /// Times the build and 1M closest-hit queries of a tree on 4 threads
+    /// (and 250k on one); returns the hits (t bits, triangle).
+    fn time(name: &str, b: impl Fn() -> Bvh4 + Sync, rays: &[(Point3, Vec3)], t_max: f32) -> Vec<Option<(u32, u32)>> {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+        let mut out = Vec::new();
+        for _ in 0..2 {
+            let t0 = std::time::Instant::now();
+            let bvh = pool.install(&b);
+            let tb = t0.elapsed();
+            let t0 = std::time::Instant::now();
+            out = pool.install(|| {
+                use rayon::prelude::*;
+                rays.par_iter().map(|&(o, d)| bvh.intersect_closest(o, d, 0.0, t_max).map(|h| (h.t.to_bits(), h.tri))).collect()
+            });
+            let tr = t0.elapsed();
+            let t0 = std::time::Instant::now();
+            let n1 = rays.len() / 4;
+            std::hint::black_box(rays[..n1].iter().filter(|&&(o, d)| bvh.intersect_closest(o, d, 0.0, t_max).is_some()).count());
+            let t1 = t0.elapsed();
+            println!(
+                "PROBE {name}: build {tb:?} (4 thr), {} rays {tr:?} (4 thr), {n1} rays {t1:?} (1 thr), nodes {} packets {}, hits {}",
+                rays.len(),
+                bvh.nodes.len(),
+                bvh.packets.len(),
+                out.iter().filter(|h| h.is_some()).count()
+            );
+        }
+        out
+    }
+
+    fn compare(name: &str, a: &[Option<(u32, u32)>], b: &[Option<(u32, u32)>]) {
+        let (dt, dtri) = a.iter().zip(b).fold((0, 0), |(x, y), (p, q)| match (p, q) {
+            (Some(p), Some(q)) => (x + (p.0 != q.0) as u32, y + (p.1 != q.1) as u32),
+            (None, None) => (x, y),
+            _ => (x + 1, y + 1),
+        });
+        println!("PROBE {name}: t differs {dt}, tri differs {dtri}");
+    }
+
+    /// Probe (ignored): the linear tree against the SAH tree on a
+    /// 2M-triangle terrain with 1M short down rays (the normal bake's
+    /// shape) and on a long thin 2M-triangle tube (10 x 0.4 x 0.4) with 1M
+    /// short rays towards its axis. `cargo test --release --features rayon
+    /// -p meshforge --lib linear_probe -- --ignored --nocapture`.
     #[test]
     #[ignore]
-    fn hybrid_vs_linear_vs_sah() {
+    fn linear_vs_sah() {
         let n = 1024u32;
         let z = |x: f32, y: f32| 0.3 * (6.0 * x).sin() * (5.0 * y).cos() + 0.02 * (80.0 * x).sin() * (74.0 * y).sin();
-        let mut pos = Vec::new();
-        for j in 0..=n {
-            for i in 0..=n {
-                let (x, y) = (i as f32 / n as f32 * 2.0 - 1.0, j as f32 / n as f32 * 2.0 - 1.0);
-                pos.push([x, y, z(x, y)]);
+        let grid = |w: u32, h: u32, f: &dyn Fn(u32, u32) -> Point3| {
+            let mut pos = Vec::new();
+            for j in 0..=h {
+                for i in 0..=w {
+                    pos.push(f(i, j));
+                }
             }
-        }
-        let mut tris = Vec::new();
-        for j in 0..n {
-            for i in 0..n {
-                let v = j * (n + 1) + i;
-                tris.push([v, v + 1, v + n + 2]);
-                tris.push([v, v + n + 2, v + n + 1]);
+            let mut tris = Vec::new();
+            for j in 0..h {
+                for i in 0..w {
+                    let v = j * (w + 1) + i;
+                    tris.push([v, v + 1, v + w + 2]);
+                    tris.push([v, v + w + 2, v + w + 1]);
+                }
             }
-        }
+            (pos, tris)
+        };
+        let (pos, tris) = grid(n, n, &|i, j| {
+            let (x, y) = (i as f32 / n as f32 * 2.0 - 1.0, j as f32 / n as f32 * 2.0 - 1.0);
+            [x, y, z(x, y)]
+        });
         let m = 1000u32;
         let rays: Vec<(Point3, Vec3)> = (0..m * m)
             .map(|k| {
@@ -1499,41 +1482,25 @@ mod hybrid_probe {
                 ([x, y, zs + 0.05], d.map(|c| c / l))
             })
             .collect();
-        let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
-        let mut res: Vec<(&str, Vec<Option<(u32, u32)>>)> = Vec::new();
-        for (name, f) in [
-            ("linear", Bvh4::new_linear as fn(&[Point3], &[[u32; 3]]) -> Bvh4),
-            ("linear_cube", Bvh4::new_linear_cube),
-            ("hybrid", Bvh4::new_hybrid),
-            ("hybrid_cube", Bvh4::new_hybrid_cube),
-            ("sah", Bvh4::new),
-        ] {
-            for _ in 0..2 {
-                let t0 = std::time::Instant::now();
-                let b = pool.install(|| f(&pos, &tris));
-                let tb = t0.elapsed();
-                let t0 = std::time::Instant::now();
-                let hits: Vec<Option<(u32, u32)>> = pool.install(|| {
-                    use rayon::prelude::*;
-                    rays.par_iter().map(|&(o, d)| b.intersect_closest(o, d, 0.0, 0.15).map(|h| (h.t.to_bits(), h.tri))).collect()
-                });
-                let tr = t0.elapsed();
-                let t0 = std::time::Instant::now();
-                std::hint::black_box(pool.install(|| rays[..250_000].iter().map(|&(o, d)| b.intersect_closest(o, d, 0.0, 0.15).is_some() as u32).sum::<u32>()));
-                let t1 = t0.elapsed();
-                println!("PROBE {name}: build {tb:?} (4 thr), 1M rays {tr:?} (4 thr), 250k rays {t1:?} (1 thr), nodes {} packets {}, hits {}", b.nodes.len(), b.packets.len(), hits.iter().filter(|h| h.is_some()).count());
-                if res.iter().all(|r| r.0 != name) {
-                    res.push((name, hits));
-                }
-            }
-        }
-        for r in &res[1..] {
-            let (dt, dtri) = r.1.iter().zip(&res[0].1).fold((0, 0), |(a, b), (x, y)| match (x, y) {
-                (Some(x), Some(y)) => (a + (x.0 != y.0) as u32, b + (x.1 != y.1) as u32),
-                (None, None) => (a, b),
-                _ => (a + 1, b + 1),
-            });
-            println!("PROBE {} vs linear: t differs {dt}, tri differs {dtri}", r.0);
-        }
+        let a = time("terrain linear", || Bvh4::new_linear(&pos, &tris), &rays, 0.15);
+        let b = time("terrain sah", || Bvh4::new(&pos, &tris), &rays, 0.15);
+        compare("terrain sah vs linear", &b, &a);
+        // Tube: 4096 along x (length 10), 256 around (radius 0.2 + ripple).
+        let (u, v) = (4096u32, 256u32);
+        let (pos, tris) = grid(u, v, &|i, j| {
+            let (x, th) = (i as f32 / u as f32 * 10.0 - 5.0, j as f32 / v as f32 * std::f32::consts::TAU);
+            let r = 0.2 + 0.01 * (40.0 * x).sin() * (7.0 * th).cos();
+            [x, r * th.cos(), r * th.sin()]
+        });
+        let rays: Vec<(Point3, Vec3)> = (0..m * m)
+            .map(|k| {
+                let (x, th) = ((k % m) as f32 / m as f32 * 9.8 - 4.9, (k / m) as f32 / m as f32 * std::f32::consts::TAU);
+                let r = 0.25;
+                ([x, r * th.cos(), r * th.sin()], [0.0, -th.cos(), -th.sin()])
+            })
+            .collect();
+        let a = time("tube linear", || Bvh4::new_linear(&pos, &tris), &rays, 0.15);
+        let b = time("tube sah", || Bvh4::new(&pos, &tris), &rays, 0.15);
+        compare("tube sah vs linear", &b, &a);
     }
 }
