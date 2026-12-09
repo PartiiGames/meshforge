@@ -563,7 +563,9 @@ impl Bvh4 {
     /// BVH: Lauterbach et al., "Fast BVH construction on GPUs", 2009;
     /// Karras, "Maximizing parallelism in the construction of BVHs", 2012):
     /// one sort, then ranges split at their highest differing Morton bit,
-    /// two levels per 4-wide node. Several times faster to build than the
+    /// two levels per 4-wide node (codes on the bounding cube, so a thin
+    /// axis is not split as often as a wide one; ranges of at most 16
+    /// triangles cut into full leaves of 4). Several times faster to build than the
     /// SAH tree, with somewhat slower traversal for incoherent rays: for
     /// bakes whose cost is the build (normal maps from a dense source).
     /// The tree depends only on the input, not on the thread count.
@@ -617,8 +619,17 @@ impl Bvh4 {
         // stretched thin axes (a terrain's height) to 10 bits like the
         // wide ones, so the tree split them as often and traversal of the
         // normal bake's short rays was ~15 % slower.
-        let emax = (0..3).map(|a| hi[a] - lo[a]).filter(|e| e.is_finite()).fold(0.0f32, f32::max);
-        let scale: [f32; 3] = std::array::from_fn(|a| if hi[a] > lo[a] && emax.is_finite() && emax > 0.0 { 1023.0 / emax } else { 0.0 });
+        let emax = (0..3)
+            .map(|a| hi[a] - lo[a])
+            .filter(|e| e.is_finite())
+            .fold(0.0f32, f32::max);
+        let scale: [f32; 3] = std::array::from_fn(|a| {
+            if hi[a] > lo[a] && emax.is_finite() && emax > 0.0 {
+                1023.0 / emax
+            } else {
+                0.0
+            }
+        });
         let spread = |x: u32| -> u64 {
             // 10 bits -> every third bit of 30.
             let mut x = (x & 0x3ff) as u64;
@@ -1377,21 +1388,17 @@ mod linear_pin_tests {
         (pos, tris)
     }
 
-    /// The linear build's tree, bit for bit, is the one the serial merge
-    /// built before the merge and the bounds ran in parallel (hash taken at
-    /// main 2014e68, same at 1 and 4 threads), and does not depend on the
-    /// thread count.
+    /// The linear build's tree, bit for bit (Morton codes on the bounding
+    /// cube, full leaves; the per-axis tree of main 18ba321 hashed
+    /// 0x1c9dc44054d401dc with 32567 nodes, 65075 packets, the hash that
+    /// main's parallel merge was pinned to and that a 2014e68 checkout
+    /// reproduces), and does not depend on the thread count.
     #[test]
     fn linear_tree_is_pinned_and_thread_independent() {
         let (pos, tris) = scene();
         let b = Bvh4::new_linear(&pos, &tris);
-        assert_eq!((b.nodes.len(), b.packets.len()), (32210, 64454));
-        assert_eq!(
-            tree_hash(&b),
-            0x0,
-            "{:#018x}",
-            tree_hash(&b)
-        );
+        let got = (b.nodes.len(), b.packets.len(), tree_hash(&b));
+        assert_eq!(got, (26835, 55142, 0x6771_5180_9f97_a384), "{got:#x?}");
         #[cfg(feature = "rayon")]
         for th in [1, 3, 8] {
             let pool = rayon::ThreadPoolBuilder::new()
@@ -1409,8 +1416,16 @@ mod linear_probe {
 
     /// Times the build and 1M closest-hit queries of a tree on 4 threads
     /// (and 250k on one); returns the hits (t bits, triangle).
-    fn time(name: &str, b: impl Fn() -> Bvh4 + Sync, rays: &[(Point3, Vec3)], t_max: f32) -> Vec<Option<(u32, u32)>> {
-        let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+    fn time(
+        name: &str,
+        b: impl Fn() -> Bvh4 + Sync,
+        rays: &[(Point3, Vec3)],
+        t_max: f32,
+    ) -> Vec<Option<(u32, u32)>> {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
         let mut out = Vec::new();
         for _ in 0..2 {
             let t0 = std::time::Instant::now();
@@ -1419,12 +1434,22 @@ mod linear_probe {
             let t0 = std::time::Instant::now();
             out = pool.install(|| {
                 use rayon::prelude::*;
-                rays.par_iter().map(|&(o, d)| bvh.intersect_closest(o, d, 0.0, t_max).map(|h| (h.t.to_bits(), h.tri))).collect()
+                rays.par_iter()
+                    .map(|&(o, d)| {
+                        bvh.intersect_closest(o, d, 0.0, t_max)
+                            .map(|h| (h.t.to_bits(), h.tri))
+                    })
+                    .collect()
             });
             let tr = t0.elapsed();
             let t0 = std::time::Instant::now();
             let n1 = rays.len() / 4;
-            std::hint::black_box(rays[..n1].iter().filter(|&&(o, d)| bvh.intersect_closest(o, d, 0.0, t_max).is_some()).count());
+            std::hint::black_box(
+                rays[..n1]
+                    .iter()
+                    .filter(|&&(o, d)| bvh.intersect_closest(o, d, 0.0, t_max).is_some())
+                    .count(),
+            );
             let t1 = t0.elapsed();
             println!(
                 "PROBE {name}: build {tb:?} (4 thr), {} rays {tr:?} (4 thr), {n1} rays {t1:?} (1 thr), nodes {} packets {}, hits {}",
@@ -1455,7 +1480,9 @@ mod linear_probe {
     #[ignore]
     fn linear_vs_sah() {
         let n = 1024u32;
-        let z = |x: f32, y: f32| 0.3 * (6.0 * x).sin() * (5.0 * y).cos() + 0.02 * (80.0 * x).sin() * (74.0 * y).sin();
+        let z = |x: f32, y: f32| {
+            0.3 * (6.0 * x).sin() * (5.0 * y).cos() + 0.02 * (80.0 * x).sin() * (74.0 * y).sin()
+        };
         let grid = |w: u32, h: u32, f: &dyn Fn(u32, u32) -> Point3| {
             let mut pos = Vec::new();
             for j in 0..=h {
@@ -1474,32 +1501,49 @@ mod linear_probe {
             (pos, tris)
         };
         let (pos, tris) = grid(n, n, &|i, j| {
-            let (x, y) = (i as f32 / n as f32 * 2.0 - 1.0, j as f32 / n as f32 * 2.0 - 1.0);
+            let (x, y) = (
+                i as f32 / n as f32 * 2.0 - 1.0,
+                j as f32 / n as f32 * 2.0 - 1.0,
+            );
             [x, y, z(x, y)]
         });
         let m = 1000u32;
         let rays: Vec<(Point3, Vec3)> = (0..m * m)
             .map(|k| {
-                let (x, y) = ((k % m) as f32 / m as f32 * 1.9 - 0.95, (k / m) as f32 / m as f32 * 1.9 - 0.95);
+                let (x, y) = (
+                    (k % m) as f32 / m as f32 * 1.9 - 0.95,
+                    (k / m) as f32 / m as f32 * 1.9 - 0.95,
+                );
                 let zs = 0.3 * (6.0 * x).sin() * (5.0 * y).cos();
                 let d = [0.05 * (3.0 * x).cos(), 0.04 * (2.0 * y).sin(), -1.0];
                 let l = (d[0] * d[0] + d[1] * d[1] + 1.0f32).sqrt();
                 ([x, y, zs + 0.05], d.map(|c| c / l))
             })
             .collect();
-        let a = time("terrain linear", || Bvh4::new_linear(&pos, &tris), &rays, 0.15);
+        let a = time(
+            "terrain linear",
+            || Bvh4::new_linear(&pos, &tris),
+            &rays,
+            0.15,
+        );
         let b = time("terrain sah", || Bvh4::new(&pos, &tris), &rays, 0.15);
         compare("terrain sah vs linear", &b, &a);
         // Tube: 4096 along x (length 10), 256 around (radius 0.2 + ripple).
         let (u, v) = (4096u32, 256u32);
         let (pos, tris) = grid(u, v, &|i, j| {
-            let (x, th) = (i as f32 / u as f32 * 10.0 - 5.0, j as f32 / v as f32 * std::f32::consts::TAU);
+            let (x, th) = (
+                i as f32 / u as f32 * 10.0 - 5.0,
+                j as f32 / v as f32 * std::f32::consts::TAU,
+            );
             let r = 0.2 + 0.01 * (40.0 * x).sin() * (7.0 * th).cos();
             [x, r * th.cos(), r * th.sin()]
         });
         let rays: Vec<(Point3, Vec3)> = (0..m * m)
             .map(|k| {
-                let (x, th) = ((k % m) as f32 / m as f32 * 9.8 - 4.9, (k / m) as f32 / m as f32 * std::f32::consts::TAU);
+                let (x, th) = (
+                    (k % m) as f32 / m as f32 * 9.8 - 4.9,
+                    (k / m) as f32 / m as f32 * std::f32::consts::TAU,
+                );
                 let r = 0.25;
                 ([x, r * th.cos(), r * th.sin()], [0.0, -th.cos(), -th.sin()])
             })
