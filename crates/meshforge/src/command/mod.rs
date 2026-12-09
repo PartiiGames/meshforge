@@ -24,7 +24,7 @@ mod budget;
 mod checkpoints;
 mod contact_geo;
 mod edit_ops;
-mod cloth_cmd;
+pub(crate) mod cloth_cmd;
 mod fit_cmd;
 mod hair_cards_cmd;
 mod hair_fur_cmd;

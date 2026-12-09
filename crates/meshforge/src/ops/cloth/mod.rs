@@ -776,16 +776,27 @@ impl ClothSim {
         )
     }
 
-    /// Heap bytes held by the simulation.
+    /// Heap bytes held by the simulation (constraints, blocks, contact
+    /// planes and scratch included).
     pub fn memory_bytes(&self) -> usize {
         self.x.len() * (12 * 4 + 4)
             + self.free.len() * 4
             + self.pinned.len() * 4
-            + self.stretch.len() * (std::mem::size_of::<Stretch>() + 4)
+            // stretch constraints and their impulses (lam)
+            + self.stretch.len() * std::mem::size_of::<Stretch>()
+            + self.lam.capacity() * 4
             + self.bend.items.len() * std::mem::size_of::<Bend>()
             + self.iso.items.len() * std::mem::size_of::<Iso>()
             + self.attach.len() * std::mem::size_of::<Attach>()
             + self.edges.len() * 12
+            + self.blocks.iter().map(|b| b.capacity()).sum::<usize>() * std::mem::size_of::<Block>()
+            + (self.bend.ranges.capacity() + self.iso.ranges.capacity()) * 16
+            + self.planes.capacity() * std::mem::size_of::<Option<(Point3, Vec3)>>()
+            + self.plane_from.capacity() * 12
+            + self.plane_reach.capacity() * 4
+            + self.scratch.bend.capacity() * std::mem::size_of::<Option<(f32, [Vec3; 4])>>()
+            + self.scratch.iso.capacity() * 12
+            + self.scratch.collide.capacity() * std::mem::size_of::<(Point3, Vec3, f32)>()
     }
 
     /// Simulates one frame against `colliders`.

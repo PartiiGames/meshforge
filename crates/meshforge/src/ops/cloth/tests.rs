@@ -710,3 +710,25 @@ fn two_pin_sheet_sags_between_the_pins() {
     // Measured: 6.2 % of the span with the default slack, 2.4 % without.
     assert!(slack > 0.04 && slack > 2.0 * none, "sag {slack} with slack, {none} without");
 }
+
+/// `memory_bytes` counts the contact planes and scratch, and stays within
+/// the per-vertex estimate `cloth_simulate` checks before it runs
+/// (`CLOTH_BYTES_PER_VERTEX` + `CLOTH_PLANE_BYTES` per collider).
+#[test]
+fn memory_bytes_counts_planes_and_fits_the_estimate() {
+    use crate::command::cloth_cmd::{CLOTH_BYTES_PER_VERTEX, CLOTH_PLANE_BYTES};
+    let ball = Mesh::uv_sphere(0.3, 24, 12);
+    let col = ClothCollider::new(&ball).unwrap();
+    let m = sheet(40, 1.2, 0.4);
+    let mut sim = ClothSim::new(&m, &[], &ClothOptions::default()).unwrap();
+    let before = sim.memory_bytes();
+    sim.step_frame(&[&col]).unwrap();
+    let after = sim.memory_bytes();
+    let n = m.num_vertices();
+    assert!(after >= before + n * 28, "{before} -> {after}");
+    assert!(
+        (after as u64) <= n as u64 * (CLOTH_BYTES_PER_VERTEX + CLOTH_PLANE_BYTES),
+        "{} bytes per vertex",
+        after / n
+    );
+}
