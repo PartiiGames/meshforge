@@ -384,28 +384,67 @@ impl Linear<'_> {
         };
         #[cfg(not(feature = "rayon"))]
         let parts: Vec<(Bvh4, Built)> = jobs.iter().map(one).collect();
-        let total_nodes = top + parts.iter().map(|(p, _)| p.nodes.len()).sum::<usize>();
-        let total_packets: usize = parts.iter().map(|(p, _)| p.packets.len()).sum();
-        out.nodes.reserve_exact(total_nodes - top);
-        out.packets.reserve_exact(total_packets);
-        for ((sub, (code, mn, mx)), &(at, k)) in parts.into_iter().zip(&slots) {
-            let (no, po) = (out.nodes.len() as u32, out.packets.len() as u32);
-            let fix = |c: u32| -> u32 {
-                if c == NONE {
-                    c
-                } else if c & LEAF != 0 {
-                    LEAF | ((c & !LEAF) + po)
-                } else {
-                    c + no
-                }
-            };
-            out.nodes.extend(sub.nodes.into_iter().map(|mut nd| {
-                nd.child = nd.child.map(fix);
-                nd
-            }));
-            out.packets.extend(sub.packets);
+        // Job `j`'s nodes go after the top's and every earlier job's, its
+        // packets after the earlier jobs', with child
+        // codes shifted by those offsets.
+        let (mut node_off, mut pack_off) = (
+            Vec::with_capacity(parts.len() + 1),
+            Vec::with_capacity(parts.len() + 1),
+        );
+        // The top holds interior nodes only.
+        debug_assert!(out.packets.is_empty());
+        let (mut no, mut po) = (top, 0);
+        for (sub, _) in &parts {
+            node_off.push(no);
+            pack_off.push(po);
+            no += sub.nodes.len();
+            po += sub.packets.len();
+        }
+        node_off.push(no);
+        pack_off.push(po);
+        let fix = |c: u32, j: usize| -> u32 {
+            if c == NONE {
+                c
+            } else if c & LEAF != 0 {
+                LEAF | ((c & !LEAF) + pack_off[j] as u32)
+            } else {
+                c + node_off[j] as u32
+            }
+        };
+        // Built in place, in parallel with rayon (each element written once;
+        // a serial append copied ~160 MB for a 2M-triangle source).
+        let job_of = |off: &[usize], i: usize| off.partition_point(|&o| o <= i) - 1;
+        let node_at = |i: usize| -> Node4 {
+            if i < top {
+                return out.nodes[i];
+            }
+            let j = job_of(&node_off, i);
+            let mut nd = parts[j].0.nodes[i - node_off[j]];
+            nd.child = nd.child.map(|c| fix(c, j));
+            nd
+        };
+        let packet_at = |i: usize| -> Packet {
+            let j = job_of(&pack_off, i);
+            parts[j].0.packets[i - pack_off[j]]
+        };
+        #[cfg(feature = "rayon")]
+        let (nodes, packets): (Vec<Node4>, Vec<Packet>) = {
+            use rayon::prelude::*;
+            rayon::join(
+                || (0..no).into_par_iter().map(node_at).collect(),
+                || (0..po).into_par_iter().map(packet_at).collect(),
+            )
+        };
+        #[cfg(not(feature = "rayon"))]
+        let (nodes, packets): (Vec<Node4>, Vec<Packet>) = (
+            (0..no).map(node_at).collect(),
+            (0..po).map(packet_at).collect(),
+        );
+        out.nodes = nodes;
+        out.packets = packets;
+        for (j, ((_, (code, mn, mx)), &(at, k))) in parts.iter().zip(&slots).enumerate() {
             let slot = &mut out.nodes[at];
-            slot.child[k] = fix(code);
+            slot.child[k] = fix(*code, j);
             for a in 0..3 {
                 slot.bmin[a][k] = mn[a];
                 slot.bmax[a][k] = mx[a];
@@ -525,9 +564,17 @@ impl Bvh4 {
     /// The tree depends only on the input, not on the thread count.
     pub fn new_linear(positions: &[Point3], tris: &[[u32; 3]]) -> Bvh4 {
         let n = positions.len();
-        let valid: Vec<u32> = (0..tris.len() as u32)
-            .filter(|&i| tris[i as usize].iter().all(|&v| (v as usize) < n))
-            .collect();
+        let ok = |i: &u32| tris[*i as usize].iter().all(|&v| (v as usize) < n);
+        // In parallel with rayon (order kept; min / max are exact in any
+        // order, so the keys and the tree do not depend on the thread count;
+        // a -0.0 / 0.0 tie may pick either zero, which quantises the same).
+        #[cfg(feature = "rayon")]
+        let valid: Vec<u32> = {
+            use rayon::prelude::*;
+            (0..tris.len() as u32).into_par_iter().filter(ok).collect()
+        };
+        #[cfg(not(feature = "rayon"))]
+        let valid: Vec<u32> = (0..tris.len() as u32).filter(ok).collect();
         if valid.is_empty() {
             return Bvh4::default();
         }
@@ -536,14 +583,31 @@ impl Bvh4 {
             let (a, b, c) = (positions[t[0] as usize], positions[t[1] as usize], positions[t[2] as usize]);
             [(a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0, (a[2] + b[2] + c[2]) / 3.0]
         };
-        let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
-        for &i in &valid {
-            let c = cen(i);
+        type Range3 = ([f32; 3], [f32; 3]);
+        let empty: Range3 = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+        let grow = |(mut lo, mut hi): Range3, c: [f32; 3]| -> Range3 {
             for a in 0..3 {
                 lo[a] = lo[a].min(c[a]);
                 hi[a] = hi[a].max(c[a]);
             }
-        }
+            (lo, hi)
+        };
+        #[cfg(feature = "rayon")]
+        let (lo, hi) = {
+            use rayon::prelude::*;
+            let join = |a: Range3, b: Range3| -> Range3 {
+                (
+                    std::array::from_fn(|k| a.0[k].min(b.0[k])),
+                    std::array::from_fn(|k| a.1[k].max(b.1[k])),
+                )
+            };
+            valid
+                .par_iter()
+                .fold(|| empty, |r, &i| grow(r, cen(i)))
+                .reduce(|| empty, join)
+        };
+        #[cfg(not(feature = "rayon"))]
+        let (lo, hi) = valid.iter().fold(empty, |r, &i| grow(r, cen(i)));
         let scale: [f32; 3] = std::array::from_fn(|a| {
             let e = hi[a] - lo[a];
             if e > 0.0 && e.is_finite() { 1023.0 / e } else { 0.0 }
@@ -1234,6 +1298,101 @@ mod perf {
             let t0 = std::time::Instant::now();
             let h: usize = rays.iter().map(|&(o, d)| if any { b4.intersect_any(o, d, 0.0, 0.5) } else { b.intersect_any(o, d, 0.0, 0.5) } as usize).sum();
             eprintln!("terrain AO {name}: {:.2} Mrays/s, hits {h}", rays.len() as f64 / t0.elapsed().as_secs_f64() / 1e6);
+        }
+    }
+}
+
+#[cfg(test)]
+mod linear_pin_tests {
+    use super::*;
+
+    /// FNV-1a over every node and packet, bit for bit.
+    pub(super) fn tree_hash(b: &Bvh4) -> u64 {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        let mut eat = |x: u32| {
+            for byte in x.to_le_bytes() {
+                h = (h ^ byte as u64).wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        for n in &b.nodes {
+            for a in 0..3 {
+                for k in 0..4 {
+                    eat(n.bmin[a][k].to_bits());
+                    eat(n.bmax[a][k].to_bits());
+                }
+            }
+            n.child.iter().for_each(|&c| eat(c));
+        }
+        for p in &b.packets {
+            for a in 0..3 {
+                for k in 0..4 {
+                    eat(p.v0[a][k].to_bits());
+                    eat(p.e1[a][k].to_bits());
+                    eat(p.e2[a][k].to_bits());
+                }
+            }
+            p.id.iter().for_each(|&c| eat(c));
+        }
+        eat(b.nodes.len() as u32);
+        eat(b.packets.len() as u32);
+        h
+    }
+
+    /// A bumpy 300 x 300 grid (180,000 triangles, so many parallel jobs)
+    /// plus degenerate and out-of-range triangles.
+    pub(super) fn scene() -> (Vec<Point3>, Vec<[u32; 3]>) {
+        let n = 300u32;
+        let mut pos = Vec::new();
+        for y in 0..=n {
+            for x in 0..=n {
+                let (fx, fy) = (
+                    x as f32 / n as f32 * 4.0 - 2.0,
+                    y as f32 / n as f32 * 4.0 - 2.0,
+                );
+                pos.push([
+                    fx,
+                    fy,
+                    0.4 * (fx * 2.0).sin() * (fy * 1.5).cos() + 0.01 * (fx * 37.0).sin(),
+                ]);
+            }
+        }
+        let mut tris = Vec::new();
+        for y in 0..n {
+            for x in 0..n {
+                let i = y * (n + 1) + x;
+                tris.push([i, i + 1, i + n + 2]);
+                tris.push([i, i + n + 2, i + n + 1]);
+            }
+        }
+        tris.push([0, 0, 0]);
+        tris.push([1, 2, 2]);
+        tris.push([0, 1, u32::MAX]);
+        (pos, tris)
+    }
+
+    /// The linear build's tree, bit for bit, is the one the serial merge
+    /// built before the merge and the bounds ran in parallel (hash taken at
+    /// main 2014e68, same at 1 and 4 threads), and does not depend on the
+    /// thread count.
+    #[test]
+    fn linear_tree_is_pinned_and_thread_independent() {
+        let (pos, tris) = scene();
+        let b = Bvh4::new_linear(&pos, &tris);
+        assert_eq!((b.nodes.len(), b.packets.len()), (32567, 65075));
+        assert_eq!(
+            tree_hash(&b),
+            0x1c9d_c440_54d4_01dc,
+            "{:#018x}",
+            tree_hash(&b)
+        );
+        #[cfg(feature = "rayon")]
+        for th in [1, 3, 8] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(th)
+                .build()
+                .unwrap();
+            let bt = pool.install(|| Bvh4::new_linear(&pos, &tris));
+            assert_eq!(tree_hash(&bt), tree_hash(&b), "{th} threads");
         }
     }
 }
