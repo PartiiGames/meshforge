@@ -597,7 +597,18 @@ impl Bvh4 {
     /// bakes whose cost is the build (normal maps from a dense source).
     /// The tree depends only on the input, not on the thread count.
     pub fn new_linear(positions: &[Point3], tris: &[[u32; 3]]) -> Bvh4 {
-        Self::linear_impl(positions, tris, false)
+        Self::linear_impl(positions, tris, false, false)
+    }
+
+    /// Probe: [`Bvh4::new_linear`] with one Morton scale for all axes (the
+    /// bounding cube) instead of one per axis.
+    pub fn new_linear_cube(positions: &[Point3], tris: &[[u32; 3]]) -> Bvh4 {
+        Self::linear_impl(positions, tris, false, true)
+    }
+
+    /// Probe: [`Bvh4::new_hybrid`] with the cube scale.
+    pub fn new_hybrid_cube(positions: &[Point3], tris: &[[u32; 3]]) -> Bvh4 {
+        Self::linear_impl(positions, tris, true, true)
     }
 
     /// A hybrid (HLBVH: Pantaleoni and Luebke, "HLBVH: hierarchical LBVH
@@ -608,10 +619,10 @@ impl Bvh4 {
     /// its build time. Below [`LINEAR_JOB_MIN`] triangles it is
     /// [`Bvh4::new`]. The tree depends only on the input.
     pub fn new_hybrid(positions: &[Point3], tris: &[[u32; 3]]) -> Bvh4 {
-        Self::linear_impl(positions, tris, true)
+        Self::linear_impl(positions, tris, true, false)
     }
 
-    fn linear_impl(positions: &[Point3], tris: &[[u32; 3]], sah_jobs: bool) -> Bvh4 {
+    fn linear_impl(positions: &[Point3], tris: &[[u32; 3]], sah_jobs: bool, cube: bool) -> Bvh4 {
         let n = positions.len();
         let ok = |i: &u32| tris[*i as usize].iter().all(|&v| (v as usize) < n);
         // In parallel with rayon (order kept; min / max are exact in any
@@ -660,9 +671,10 @@ impl Bvh4 {
         };
         #[cfg(not(feature = "rayon"))]
         let (lo, hi) = valid.iter().fold(empty, |r, &i| grow(r, cen(i)));
+        let emax = (0..3).map(|a| hi[a] - lo[a]).filter(|e| e.is_finite()).fold(0.0f32, f32::max);
         let scale: [f32; 3] = std::array::from_fn(|a| {
-            let e = hi[a] - lo[a];
-            if e > 0.0 && e.is_finite() { 1023.0 / e } else { 0.0 }
+            let e = if cube { emax } else { hi[a] - lo[a] };
+            if e > 0.0 && e.is_finite() && hi[a] > lo[a] { 1023.0 / e } else { 0.0 }
         });
         let spread = |x: u32| -> u64 {
             // 10 bits -> every third bit of 30.
@@ -1489,7 +1501,13 @@ mod hybrid_probe {
             .collect();
         let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
         let mut res: Vec<(&str, Vec<Option<(u32, u32)>>)> = Vec::new();
-        for (name, f) in [("linear", Bvh4::new_linear as fn(&[Point3], &[[u32; 3]]) -> Bvh4), ("hybrid", Bvh4::new_hybrid), ("sah", Bvh4::new)] {
+        for (name, f) in [
+            ("linear", Bvh4::new_linear as fn(&[Point3], &[[u32; 3]]) -> Bvh4),
+            ("linear_cube", Bvh4::new_linear_cube),
+            ("hybrid", Bvh4::new_hybrid),
+            ("hybrid_cube", Bvh4::new_hybrid_cube),
+            ("sah", Bvh4::new),
+        ] {
             for _ in 0..2 {
                 let t0 = std::time::Instant::now();
                 let b = pool.install(|| f(&pos, &tris));
