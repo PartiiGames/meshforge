@@ -29,7 +29,7 @@ use super::raster::bary_grad;
 use super::sample::{cosine_dir, footprint_bary, mix64, onb, sobol2_pair, texel_key};
 use super::{bake_bands, check_memory, check_size, BYTES_PER_TEXEL_LIGHTMAP, dilate, is_unit, BakeError, BakeImage, BakeSurface, MAX_BAKE_MARGIN, MAX_BAKE_SAMPLES};
 use crate::math::{cross, dot, normalize, sub, Point3, Vec3};
-use super::bvh4::Bvh4 as Bvh;
+use super::bvh4::Bvh8 as Bvh;
 
 /// A light.
 #[derive(Clone, Copy, Debug, PartialEq)]
