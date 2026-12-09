@@ -52,16 +52,15 @@ pub(crate) const FAN: usize = 64;
 /// once instead of lane by lane.
 const DENSE_MIN: u32 = 12;
 
-/// Packs one flag per lane into a mask (bit `r` = lane `r`).
+/// Packs one 0/1 byte per lane into a mask (bit `r` = lane `r`): eight
+/// lanes at a time, one multiply moves byte `j`'s low bit to bit `56 + j`
+/// (the partial products never collide or carry into the top byte).
 #[inline]
-fn pack(ok: &[bool; FAN]) -> u64 {
+fn pack(ok: &[u8; FAN]) -> u64 {
     let mut bits = 0u64;
     for (g, c) in ok.chunks_exact(8).enumerate() {
-        let mut b = 0u64;
-        for (j, &x) in c.iter().enumerate() {
-            b |= (x as u64) << j;
-        }
-        bits |= b << (8 * g);
+        let x = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+        bits |= (x.wrapping_mul(0x0102_0408_1020_4080) >> 56) << (8 * g);
     }
     bits
 }
@@ -125,9 +124,9 @@ impl Fan {
                 tf[r] = if h < tf[r] { h } else { tf[r] };
             }
         }
-        let mut ok = [false; FAN];
+        let mut ok = [0u8; FAN];
         for r in 0..FAN {
-            ok[r] = tn[r] <= tf[r];
+            ok[r] = (tn[r] <= tf[r]) as u8;
         }
         pack(&ok)
     }
@@ -172,7 +171,7 @@ impl Fan {
             if live.count_ones() >= DENSE_MIN {
                 // Every lane at once (the compiler vectorises the loop),
                 // then keep the live ones.
-                let mut ok = [false; FAN];
+                let mut ok = [0u8; FAN];
                 for r in 0..FAN {
                     let d = [self.d[0][r], self.d[1][r], self.d[2][r]];
                     let pv = [d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0]];
@@ -181,13 +180,13 @@ impl Fan {
                     let u = (tv[0] * pv[0] + tv[1] * pv[1] + tv[2] * pv[2]) * inv;
                     let w = (d[0] * qv[0] + d[1] * qv[1] + d[2] * qv[2]) * inv;
                     let t = tq * inv;
-                    ok[r] = (det != 0.0)
+                    ok[r] = ((det != 0.0)
                         & det.is_finite()
                         & (-TOL..=1.0 + TOL).contains(&u)
                         & (w >= -TOL)
                         & (u + w <= 1.0 + TOL)
                         & (t > t_min)
-                        & (t < t_max);
+                        & (t < t_max)) as u8;
                 }
                 bits |= pack(&ok) & live;
                 continue;
@@ -937,6 +936,22 @@ mod tests {
     pub(super) fn rng(seed: &mut u64) -> f32 {
         *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         ((*seed >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0
+    }
+
+    #[test]
+    fn pack_matches_lane_by_lane() {
+        let mut s = 3u64;
+        for _ in 0..2000 {
+            let mut ok = [0u8; FAN];
+            let mut want = 0u64;
+            for (r, b) in ok.iter_mut().enumerate() {
+                *b = (rng(&mut s) > 0.0) as u8;
+                want |= (*b as u64) << r;
+            }
+            assert_eq!(pack(&ok), want);
+        }
+        assert_eq!(pack(&[1; FAN]), u64::MAX);
+        assert_eq!(pack(&[0; FAN]), 0);
     }
 
     #[test]
