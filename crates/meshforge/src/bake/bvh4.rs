@@ -387,7 +387,10 @@ impl Linear<'_> {
         // Job `j`'s nodes go after the top's and every earlier job's, its
         // packets after the earlier jobs', with child
         // codes shifted by those offsets.
-        let (mut node_off, mut pack_off) = (Vec::with_capacity(parts.len() + 1), Vec::with_capacity(parts.len() + 1));
+        let (mut node_off, mut pack_off) = (
+            Vec::with_capacity(parts.len() + 1),
+            Vec::with_capacity(parts.len() + 1),
+        );
         // The top holds interior nodes only.
         debug_assert!(out.packets.is_empty());
         let (mut no, mut po) = (top, 0);
@@ -427,10 +430,16 @@ impl Linear<'_> {
         #[cfg(feature = "rayon")]
         let (nodes, packets): (Vec<Node4>, Vec<Packet>) = {
             use rayon::prelude::*;
-            rayon::join(|| (0..no).into_par_iter().map(node_at).collect(), || (0..po).into_par_iter().map(packet_at).collect())
+            rayon::join(
+                || (0..no).into_par_iter().map(node_at).collect(),
+                || (0..po).into_par_iter().map(packet_at).collect(),
+            )
         };
         #[cfg(not(feature = "rayon"))]
-        let (nodes, packets): (Vec<Node4>, Vec<Packet>) = ((0..no).map(node_at).collect(), (0..po).map(packet_at).collect());
+        let (nodes, packets): (Vec<Node4>, Vec<Packet>) = (
+            (0..no).map(node_at).collect(),
+            (0..po).map(packet_at).collect(),
+        );
         out.nodes = nodes;
         out.packets = packets;
         for (j, ((_, (code, mn, mx)), &(at, k))) in parts.iter().zip(&slots).enumerate() {
@@ -586,8 +595,16 @@ impl Bvh4 {
         #[cfg(feature = "rayon")]
         let (lo, hi) = {
             use rayon::prelude::*;
-            let join = |a: Range3, b: Range3| -> Range3 { (std::array::from_fn(|k| a.0[k].min(b.0[k])), std::array::from_fn(|k| a.1[k].max(b.1[k]))) };
-            valid.par_iter().fold(|| empty, |r, &i| grow(r, cen(i))).reduce(|| empty, join)
+            let join = |a: Range3, b: Range3| -> Range3 {
+                (
+                    std::array::from_fn(|k| a.0[k].min(b.0[k])),
+                    std::array::from_fn(|k| a.1[k].max(b.1[k])),
+                )
+            };
+            valid
+                .par_iter()
+                .fold(|| empty, |r, &i| grow(r, cen(i)))
+                .reduce(|| empty, join)
         };
         #[cfg(not(feature = "rayon"))]
         let (lo, hi) = valid.iter().fold(empty, |r, &i| grow(r, cen(i)));
@@ -1328,8 +1345,15 @@ mod linear_pin_tests {
         let mut pos = Vec::new();
         for y in 0..=n {
             for x in 0..=n {
-                let (fx, fy) = (x as f32 / n as f32 * 4.0 - 2.0, y as f32 / n as f32 * 4.0 - 2.0);
-                pos.push([fx, fy, 0.4 * (fx * 2.0).sin() * (fy * 1.5).cos() + 0.01 * (fx * 37.0).sin()]);
+                let (fx, fy) = (
+                    x as f32 / n as f32 * 4.0 - 2.0,
+                    y as f32 / n as f32 * 4.0 - 2.0,
+                );
+                pos.push([
+                    fx,
+                    fy,
+                    0.4 * (fx * 2.0).sin() * (fy * 1.5).cos() + 0.01 * (fx * 37.0).sin(),
+                ]);
             }
         }
         let mut tris = Vec::new();
@@ -1355,10 +1379,18 @@ mod linear_pin_tests {
         let (pos, tris) = scene();
         let b = Bvh4::new_linear(&pos, &tris);
         assert_eq!((b.nodes.len(), b.packets.len()), (32567, 65075));
-        assert_eq!(tree_hash(&b), 0x1c9d_c440_54d4_01dc, "{:#018x}", tree_hash(&b));
+        assert_eq!(
+            tree_hash(&b),
+            0x1c9d_c440_54d4_01dc,
+            "{:#018x}",
+            tree_hash(&b)
+        );
         #[cfg(feature = "rayon")]
         for th in [1, 3, 8] {
-            let pool = rayon::ThreadPoolBuilder::new().num_threads(th).build().unwrap();
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(th)
+                .build()
+                .unwrap();
             let bt = pool.install(|| Bvh4::new_linear(&pos, &tris));
             assert_eq!(tree_hash(&bt), tree_hash(&b), "{th} threads");
         }

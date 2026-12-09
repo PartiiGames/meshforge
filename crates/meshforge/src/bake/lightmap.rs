@@ -816,11 +816,16 @@ mod direct_one_tests {
             let all = sc.direct(p, n, n);
             // The sun (last light, ~0.09 % of the weight here: [0.9991, 1))
             // is reached only by the values just below 1.
-            let us = (0..64).map(|i| i as f32 / 64.0).chain([0.9995, 1.0 - f32::EPSILON / 2.0]);
+            let us = (0..64)
+                .map(|i| i as f32 / 64.0)
+                .chain([0.9995, 1.0 - f32::EPSILON / 2.0]);
             for u in us {
                 let e = sc.direct_one(p, n, n, u);
                 for k in 0..3 {
-                    assert!((e[k] / all[k] - 1.0).abs() < 1e-5, "u {u}: {e:?} vs {all:?}");
+                    assert!(
+                        (e[k] / all[k] - 1.0).abs() < 1e-5,
+                        "u {u}: {e:?} vs {all:?}"
+                    );
                 }
             }
         });
