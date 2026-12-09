@@ -855,12 +855,6 @@ impl Bvh4 {
                 continue;
             }
             let node = &self.nodes[ni as usize];
-            // Interior children are pushed far to near (by the distance from
-            // the shared origin to their box), so the nearest is opened
-            // first: occluders near the origin end lanes early. Any-hit
-            // answers do not depend on the order.
-            let mut kids = [(0.0f32, NONE, 0u64); 4];
-            let mut nk = 0;
             for k in 0..4 {
                 let c = node.child[k];
                 if c == NONE {
@@ -879,25 +873,8 @@ impl Bvh4 {
                         return hit;
                     }
                 } else {
-                    let d2 = (0..3).map(|a| {
-                        let d = if lo[a] > 0.0 { lo[a] } else if hi[a] < 0.0 { -hi[a] } else { 0.0 };
-                        d * d
-                    });
-                    kids[nk] = (d2.sum(), c, inside);
-                    nk += 1;
+                    stack.push((c, inside));
                 }
-            }
-            let kids = &mut kids[..nk];
-            // Far first (pushed first, popped last); at most 4: insertion sort.
-            for i in 1..kids.len() {
-                let mut j = i;
-                while j > 0 && kids[j - 1].0 < kids[j].0 {
-                    kids.swap(j - 1, j);
-                    j -= 1;
-                }
-            }
-            for &(_, c, inside) in kids.iter() {
-                stack.push((c, inside));
             }
         }
         hit
