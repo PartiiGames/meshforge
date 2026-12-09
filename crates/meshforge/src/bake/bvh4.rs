@@ -930,6 +930,345 @@ impl Bvh4 {
     }
 }
 
+/// An 8-wide node: one ray tests all eight child boxes at once (two
+/// 4-wide steps on baseline x86-64, one with AVX2).
+#[derive(Clone, Copy, Debug)]
+struct Node8 {
+    bmin: [[f32; 8]; 3],
+    bmax: [[f32; 8]; 3],
+    /// As [`Node4::child`].
+    child: [u32; 8],
+}
+
+/// An 8-wide BVH: the same SAH binary tree and the same 4-triangle leaf
+/// packets as [`Bvh4::new`], collapsed three levels per node instead of
+/// two, so single rays visit fewer nodes.
+#[derive(Clone, Debug, Default)]
+pub struct Bvh8 {
+    nodes: Vec<Node8>,
+    packets: Vec<Packet>,
+}
+
+impl Bvh8 {
+    /// Builds over the triangles `tris` of `positions` (as [`Bvh4::new`]).
+    pub fn new(positions: &[Point3], tris: &[[u32; 3]]) -> Bvh8 {
+        Self::from_binary(&Bvh::new(positions, tris))
+    }
+
+    /// Collapses a binary BVH.
+    pub fn from_binary(b: &Bvh) -> Bvh8 {
+        let mut out = Bvh8::default();
+        if b.num_nodes() == 0 {
+            return out;
+        }
+        let (verts, ids) = b.leaf_triangles();
+        let (mn, mx, first, count) = b.node(0);
+        if count > 0 {
+            let mut n = Node8 { bmin: [[0.0; 8]; 3], bmax: [[0.0; 8]; 3], child: [NONE; 8] };
+            for a in 0..3 {
+                n.bmin[a][0] = mn[a];
+                n.bmax[a][0] = mx[a];
+            }
+            n.child[0] = LEAF | out.leaf(verts, ids, first, count);
+            out.nodes.push(n);
+            return out;
+        }
+        out.collapse(b, 0, verts, ids);
+        out
+    }
+
+    fn leaf(&mut self, verts: &[[Point3; 3]], ids: &[u32], first: u32, count: u32) -> u32 {
+        let mut p = Packet { v0: [[0.0; 4]; 3], e1: [[0.0; 4]; 3], e2: [[0.0; 4]; 3], id: [NONE; 4] };
+        for k in 0..count as usize {
+            let v = verts[first as usize + k];
+            for a in 0..3 {
+                p.v0[a][k] = v[0][a];
+                p.e1[a][k] = v[1][a] - v[0][a];
+                p.e2[a][k] = v[2][a] - v[0][a];
+            }
+            p.id[k] = ids[first as usize + k];
+        }
+        self.packets.push(p);
+        (self.packets.len() - 1) as u32
+    }
+
+    /// Makes an 8-wide node for interior binary node `bi` (opening the
+    /// largest interior child until there are eight); returns its index.
+    fn collapse(&mut self, b: &Bvh, bi: u32, verts: &[[Point3; 3]], ids: &[u32]) -> u32 {
+        let (_, _, first, _) = b.node(bi as usize);
+        let mut kids: Vec<u32> = vec![first, first + 1];
+        while kids.len() < 8 {
+            let best = kids
+                .iter()
+                .enumerate()
+                .filter(|(_, &c)| b.node(c as usize).3 == 0)
+                .max_by(|(_, &x), (_, &y)| {
+                    let (ax, bx, _, _) = b.node(x as usize);
+                    let (ay, by, _, _) = b.node(y as usize);
+                    half_area(ax, bx).total_cmp(&half_area(ay, by))
+                })
+                .map(|(i, _)| i);
+            let Some(i) = best else { break };
+            let c = kids.remove(i);
+            let (_, _, f, _) = b.node(c as usize);
+            kids.insert(i, f + 1);
+            kids.insert(i, f);
+        }
+        let at = self.nodes.len();
+        self.nodes.push(Node8 { bmin: [[0.0; 8]; 3], bmax: [[0.0; 8]; 3], child: [NONE; 8] });
+        let mut node = self.nodes[at];
+        for (k, &c) in kids.iter().enumerate() {
+            let (mn, mx, f, count) = b.node(c as usize);
+            for a in 0..3 {
+                node.bmin[a][k] = mn[a];
+                node.bmax[a][k] = mx[a];
+            }
+            node.child[k] = if count > 0 { LEAF | self.leaf(verts, ids, f, count) } else { self.collapse(b, c, verts, ids) };
+        }
+        self.nodes[at] = node;
+        at as u32
+    }
+
+    /// Entry distances into the node's eight boxes (as [`Bvh4::boxes`]).
+    #[inline(always)]
+    fn boxes(n: &Node8, o: Point3, inv: Vec3, t_min: f32, t_max: f32) -> [f32; 8] {
+        let mut tn = [t_min; 8];
+        let mut tf = [t_max; 8];
+        for a in 0..3 {
+            for k in 0..8 {
+                let t1 = (n.bmin[a][k] - o[a]) * inv[a];
+                let t2 = (n.bmax[a][k] - o[a]) * inv[a];
+                let (lo, hi) = if t1 < t2 { (t1, t2) } else { (t2, t1) };
+                tn[k] = if lo > tn[k] { lo } else { tn[k] };
+                tf[k] = if hi < tf[k] { hi } else { tf[k] };
+            }
+        }
+        let mut out = [f32::INFINITY; 8];
+        for k in 0..8 {
+            out[k] = if (tn[k] <= tf[k]) & (n.child[k] != NONE) { tn[k] } else { f32::INFINITY };
+        }
+        out
+    }
+
+    /// As [`Bvh4::intersect_any`].
+    #[inline(always)]
+    pub fn intersect_any(&self, o: Point3, d: Vec3, t_min: f32, t_max: f32) -> bool {
+        if self.nodes.is_empty() {
+            return false;
+        }
+        let inv = d.map(safe_inv);
+        let mut stack = Stack::<u32, 128>::new(0);
+        stack.push(0);
+        while let Some(ni) = stack.pop() {
+            let n = &self.nodes[ni as usize];
+            let hit = Self::boxes(n, o, inv, t_min, t_max);
+            let mut order = [(f32::INFINITY, NONE); 8];
+            let mut m = 0;
+            for k in 0..8 {
+                if hit[k] == f32::INFINITY {
+                    continue;
+                }
+                let c = n.child[k];
+                if c & LEAF != 0 {
+                    let (t, _, _) = Bvh4::tris(&self.packets[(c & !LEAF) as usize], o, d, t_min, t_max);
+                    if (t[0] < f32::INFINITY) | (t[1] < f32::INFINITY) | (t[2] < f32::INFINITY) | (t[3] < f32::INFINITY) {
+                        return true;
+                    }
+                } else {
+                    order[m] = (hit[k], c);
+                    m += 1;
+                }
+            }
+            sort_far_first(&mut order[..m]);
+            for &(_, c) in &order[..m] {
+                stack.push(c);
+            }
+        }
+        false
+    }
+
+    /// As [`Bvh4::intersect_closest`].
+    #[inline(always)]
+    pub fn intersect_closest(&self, o: Point3, d: Vec3, t_min: f32, t_max: f32) -> Option<RayHit> {
+        if self.nodes.is_empty() {
+            return None;
+        }
+        let inv = d.map(safe_inv);
+        let mut best: Option<RayHit> = None;
+        let mut t_far = t_max;
+        let mut stack = Stack::<(u32, f32), 128>::new((0, 0.0));
+        stack.push((0, t_min));
+        while let Some((ni, tn)) = stack.pop() {
+            if tn >= t_far {
+                continue;
+            }
+            let n = &self.nodes[ni as usize];
+            let hit = Self::boxes(n, o, inv, t_min, t_far);
+            let mut order = [(f32::INFINITY, NONE); 8];
+            let mut m = 0;
+            for k in 0..8 {
+                if hit[k] == f32::INFINITY {
+                    continue;
+                }
+                let c = n.child[k];
+                if c & LEAF != 0 {
+                    let p = &self.packets[(c & !LEAF) as usize];
+                    let (t, u, w) = Bvh4::tris(p, o, d, t_min, t_far);
+                    for j in 0..4 {
+                        if t[j] < t_far {
+                            t_far = t[j];
+                            best = Some(RayHit { t: t[j], tri: p.id[j], bary: [1.0 - u[j] - w[j], u[j], w[j]] });
+                        }
+                    }
+                } else {
+                    order[m] = (hit[k], c);
+                    m += 1;
+                }
+            }
+            sort_far_first(&mut order[..m]);
+            for &(t, c) in &order[..m] {
+                if t < t_far {
+                    stack.push((c, t));
+                }
+            }
+        }
+        best
+    }
+}
+
+#[cfg(all(test, feature = "rayon"))]
+mod bvh8_probe {
+    use super::tests::rng;
+    use super::*;
+    use rayon::prelude::*;
+
+    fn pool() -> rayon::ThreadPool {
+        rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap()
+    }
+
+    /// Times closest and any queries on both trees; reports and compares.
+    fn run(name: &str, pos: &[Point3], tris: &[[u32; 3]], rays: &[(Point3, Vec3, f32)]) {
+        let b = Bvh::new(pos, tris);
+        let (b4, b8) = (Bvh4::from_binary(&b), Bvh8::from_binary(&b));
+        let pool = pool();
+        let key = |h: Option<RayHit>| h.map(|h| (h.t.to_bits(), h.tri, h.bary.map(f32::to_bits)));
+        for round in 0..3 {
+            let t0 = std::time::Instant::now();
+            let c4: Vec<_> = pool.install(|| rays.par_iter().map(|&(o, d, t)| key(b4.intersect_closest(o, d, 0.0, t))).collect());
+            let tc4 = t0.elapsed();
+            let t0 = std::time::Instant::now();
+            let c8: Vec<_> = pool.install(|| rays.par_iter().map(|&(o, d, t)| key(b8.intersect_closest(o, d, 0.0, t))).collect());
+            let tc8 = t0.elapsed();
+            let t0 = std::time::Instant::now();
+            let a4: Vec<bool> = pool.install(|| rays.par_iter().map(|&(o, d, t)| b4.intersect_any(o, d, 0.0, t)).collect());
+            let ta4 = t0.elapsed();
+            let t0 = std::time::Instant::now();
+            let a8: Vec<bool> = pool.install(|| rays.par_iter().map(|&(o, d, t)| b8.intersect_any(o, d, 0.0, t)).collect());
+            let ta8 = t0.elapsed();
+            let cd = c4.iter().zip(&c8).filter(|(x, y)| x != y).count();
+            let ad = a4.iter().zip(&a8).filter(|(x, y)| x != y).count();
+            println!(
+                "PROBE8 {name} r{round}: {} rays; closest bvh4 {tc4:?} bvh8 {tc8:?} ({:.2}x); any bvh4 {ta4:?} bvh8 {ta8:?} ({:.2}x); nodes {} vs {}; closest differ {cd}, any differ {ad}",
+                rays.len(),
+                tc4.as_secs_f64() / tc8.as_secs_f64(),
+                ta4.as_secs_f64() / ta8.as_secs_f64(),
+                b4.nodes.len(),
+                b8.nodes.len()
+            );
+        }
+    }
+
+    /// Grid quads of a rectangle `c + u*i/n + v*j/n` (two triangles each).
+    fn quads(pos: &mut Vec<Point3>, tris: &mut Vec<[u32; 3]>, c: Point3, u: Vec3, v: Vec3, n: u32) {
+        let base = pos.len() as u32;
+        for j in 0..=n {
+            for i in 0..=n {
+                let (fi, fj) = (i as f32 / n as f32, j as f32 / n as f32);
+                pos.push([0, 1, 2].map(|a| c[a] + u[a] * fi + v[a] * fj));
+            }
+        }
+        for j in 0..n {
+            for i in 0..n {
+                let q = base + j * (n + 1) + i;
+                tris.push([q, q + 1, q + n + 2]);
+                tris.push([q, q + n + 2, q + n + 1]);
+            }
+        }
+    }
+
+    /// Probe (ignored): 4-wide vs 8-wide single-ray traversal on a room
+    /// (lightmap-like incoherent bounce and shadow rays) and a terrain
+    /// (normal-bake-like rays).
+    /// `cargo test --release --features rayon -p meshforge --lib bvh8_probe -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bvh4_vs_bvh8() {
+        let mut s = 99u64;
+        // Room: 6 walls (n = 16) and 40 boxes inside.
+        let (mut pos, mut tris) = (Vec::new(), Vec::new());
+        let (z, o) = ([0.0f32; 3], [2.0f32, 2.0, 2.0]);
+        for (c, u, v) in [
+            (z, [2.0, 0.0, 0.0], [0.0, 2.0, 0.0]),
+            (z, [0.0, 2.0, 0.0], [0.0, 0.0, 2.0]),
+            (z, [0.0, 0.0, 2.0], [2.0, 0.0, 0.0]),
+            (o, [-2.0, 0.0, 0.0], [0.0, -2.0, 0.0]),
+            (o, [0.0, -2.0, 0.0], [0.0, 0.0, -2.0]),
+            (o, [0.0, 0.0, -2.0], [-2.0, 0.0, 0.0]),
+        ] {
+            quads(&mut pos, &mut tris, c, u, v, 16);
+        }
+        for _ in 0..40 {
+            let c = [1.0 + rng(&mut s) * 0.8, 1.0 + rng(&mut s) * 0.8, 0.0];
+            let h = 0.1 + rng(&mut s).abs() * 0.5;
+            let w = 0.05 + rng(&mut s).abs() * 0.15;
+            for (cc, u, v) in [
+                ([c[0] - w, c[1] - w, 0.0], [2.0 * w, 0.0, 0.0], [0.0, 0.0, h]),
+                ([c[0] - w, c[1] + w, 0.0], [2.0 * w, 0.0, 0.0], [0.0, 0.0, h]),
+                ([c[0] - w, c[1] - w, 0.0], [0.0, 2.0 * w, 0.0], [0.0, 0.0, h]),
+                ([c[0] + w, c[1] - w, 0.0], [0.0, 2.0 * w, 0.0], [0.0, 0.0, h]),
+                ([c[0] - w, c[1] - w, h], [2.0 * w, 0.0, 0.0], [0.0, 2.0 * w, 0.0]),
+            ] {
+                quads(&mut pos, &mut tris, cc, u, v, 4);
+            }
+        }
+        let rays: Vec<(Point3, Vec3, f32)> = (0..2_000_000)
+            .map(|i| {
+                let o = [1.0 + rng(&mut s) * 0.99, 1.0 + rng(&mut s) * 0.99, 1.0 + rng(&mut s) * 0.99];
+                let d = [rng(&mut s), rng(&mut s), rng(&mut s)];
+                // Half bounce rays (to infinity), half shadow rays (finite).
+                let t = if i % 2 == 0 { f32::INFINITY } else { 0.2 + rng(&mut s).abs() * 2.0 };
+                (o, d, t)
+            })
+            .collect();
+        println!("PROBE8 room: {} triangles", tris.len());
+        run("room", &pos, &tris, &rays);
+        // Terrain: 2M triangles, rays down from just above (normal-bake-like).
+        let n = 1000u32;
+        let zf = |x: f32, y: f32| 0.3 * libm::sinf(3.0 * x) * libm::cosf(2.5 * y) + 0.05 * libm::sinf(17.0 * x) * libm::cosf(13.0 * y);
+        let (mut pos, mut tris) = (Vec::new(), Vec::new());
+        for j in 0..=n {
+            for i in 0..=n {
+                let (x, y) = (i as f32 / n as f32 * 2.0 - 1.0, j as f32 / n as f32 * 2.0 - 1.0);
+                pos.push([x, y, zf(x, y)]);
+            }
+        }
+        for j in 0..n {
+            for i in 0..n {
+                let q = j * (n + 1) + i;
+                tris.push([q, q + 1, q + n + 2]);
+                tris.push([q, q + n + 2, q + n + 1]);
+            }
+        }
+        let rays: Vec<(Point3, Vec3, f32)> = (0..1_000_000)
+            .map(|_| {
+                let (x, y) = (rng(&mut s) * 0.99, rng(&mut s) * 0.99);
+                ([x, y, zf(x, y) + 0.05], [rng(&mut s) * 0.2, rng(&mut s) * 0.2, -1.0], 0.15)
+            })
+            .collect();
+        run("terrain", &pos, &tris, &rays);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
