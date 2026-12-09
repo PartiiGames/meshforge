@@ -64,7 +64,12 @@ For game code written against rc.1, the short upgrade guide is
   handled yet. New bench rows against Blender 5.0.1's cloth modifier:
   `cloth_hang_2pin_10k`, `cloth_drape_sphere_40k`, `cloth_cusick_10k`
   (ISO 9073-9 drape coefficient and nodes), `cloth_tablecloth_20k`, judged
-  per side on penetrations, self-intersections, edge strain and pins.
+  per side on penetrations, self-intersections, edge strain, pins and speed
+  at the last frame; the hang row also on its shape against Blender's
+  (Hausdorff at most 10%) and the Cusick row on its drape coefficient
+  (within 0.05 of Blender's). The rows run Blender's bending: its bending
+  length, measured with a Peirce cantilever (c³ ≈ 0.022·s·h³/m for bending
+  stiffness s, edge length h, vertex mass m), sets ours (B = ρ·g·c³).
 
 - `io::stl::export_stl_to(meshes, z_up, writer)` streams a binary STL to any
   `Write` (the CLI writes `.stl` this way); `stl_triangles` /

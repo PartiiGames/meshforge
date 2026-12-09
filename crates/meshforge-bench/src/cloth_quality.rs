@@ -359,11 +359,46 @@ pub fn cloth_case(
             sb.p95 * 100.0
         ));
     }
+    // Speed at the last frame (each side's own record): a cloth still
+    // moving clearly faster than Blender's at the end is worse, whatever
+    // its shape (the rest speed is the floor: both below it are at rest).
+    let last_speed = |who: &str| -> Option<f64> {
+        let j: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(format!("{who}.json"))).ok()?).ok()?;
+        j["cases"][0]["extra"]["rms_speed"].as_array()?.last()?.as_f64()
+    };
+    let rest = case["op_params"]["rest_speed"].as_f64().unwrap_or(0.01);
+    let (vm, vb) = (last_speed("meshforge"), last_speed("blender"));
+    if let (Some(vm), Some(vb)) = (vm, vb) {
+        if vm > (2.0 * vb).max(rest) {
+            worse.push(format!(
+                "still moving at the last frame: rms {vm:.4} m/s vs Blender's {vb:.4}"
+            ));
+        }
+    }
+    // Shape checks a case opts into: Hausdorff to Blender's result, and
+    // the Cusick drape coefficient's difference.
+    if let Some(max) = case["quality"]["max_shape_vs_blender_pct"].as_f64() {
+        if shape.hausdorff as f64 * 100.0 > max {
+            worse.push(format!(
+                "shape vs Blender: Hausdorff {:.1}% > {max}% of the diagonal",
+                shape.hausdorff * 100.0
+            ));
+        }
+    }
+    if let (Some(max), Some(a), Some(b)) = (
+        case["quality"]["cusick"]["max_dc_diff"].as_f64(),
+        sm.dc,
+        sb.dc,
+    ) {
+        if (a - b).abs() > max {
+            worse.push(format!("drape coefficient {a:.3} vs Blender's {b:.3} (more than {max} apart)"));
+        }
+    }
     if sb.pins_moved > 0 {
         notes.push(format!("{} of Blender's pins moved", sb.pins_moved));
     }
     notes.push(
-        "different solvers: each judged on its own (penetrations, self-intersections, strain, pins); the shapes are compared but not judged"
+        "different solvers: each judged on its own (penetrations, self-intersections, strain, pins, speed at the last frame); the shapes are judged only where the case sets a limit"
             .into(),
     );
     // A run that ends far from its own converged run (more than the
@@ -393,8 +428,12 @@ pub fn cloth_case(
         (Some(a), Some(b)) => format!(" · DC {a:.3} / {b:.3}"),
         _ => String::new(),
     };
+    let speed = match (vm, vb) {
+        (Some(a), Some(b)) => format!(" · end speed {a:.3} / {b:.3} m/s"),
+        _ => String::new(),
+    };
     let summary = format!(
-        "pen {} / {} · self-x {} / {} · p95 strain {:.2}% / {:.2}%{dc} · shape vs Blender H {:.2}% mean {:.2}% (ours / Blender)",
+        "pen {} / {} · self-x {} / {} · p95 strain {:.2}% / {:.2}%{dc}{speed} · shape vs Blender H {:.2}% mean {:.2}% (ours / Blender)",
         sm.penetrations,
         sb.penetrations,
         sm.self_x,
@@ -407,6 +446,7 @@ pub fn cloth_case(
     let metrics = json!({
         "meshforge": sm.json,
         "blender": sb.json,
+        "last_frame_rms_speed": { "meshforge": vm, "blender": vb },
         "shape_vs_blender": {
             "hausdorff_pct": shape.hausdorff as f64 * 100.0,
             "mean_pct": shape.mean as f64 * 100.0,

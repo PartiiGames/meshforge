@@ -507,3 +507,86 @@ fn thread_count_does_not_change_the_result() {
     };
     assert_eq!(run(1), run(4));
 }
+
+/// Hang diagnostics: the benchmark's 1 m sheet pinned at two corners.
+/// `HANG_CFG="substeps,iters,damping,frames[,bend,attach]"`. Prints the free
+/// vertices' rms speed and the mirror asymmetry (x -> -x) every second.
+#[test]
+#[ignore]
+fn hang_debug() {
+    let cfg = std::env::var("HANG_CFG").unwrap_or("32,4,1,240".into());
+    for run in cfg.split(';') {
+        let v: Vec<f32> = run.split(',').map(|x| x.trim().parse().unwrap()).collect();
+        let d = ClothOptions::default();
+        let o = ClothOptions {
+            substeps: v[0] as u32,
+            stretch_iterations: v[1] as u32,
+            damping: v[2],
+            bend: v.get(4).copied().unwrap_or(d.bend),
+            attachments: v.get(5).is_none_or(|&a| a > 0.0),
+            ..d
+        };
+        let n = 100u32;
+        let w = n + 1;
+        let m = sheet(n, 1.0, 1.0);
+        let mut s = ClothSim::new(&m, &[0, n], &o).unwrap();
+        let mut prev: Vec<Point3> = s.positions().to_vec();
+        for f in 0..v[3] as u32 {
+            s.step_frame(&[]).unwrap();
+            if f + 1 == v[3] as u32 {
+                let x = s.positions();
+                let mut sp: Vec<(f32, u32)> = (0..x.len())
+                    .map(|i| (length(sub(x[i], prev[i])) * o.fps, i as u32))
+                    .collect();
+                sp.sort_by(|a, b| b.0.total_cmp(&a.0));
+                let rows: Vec<String> = sp[..8].iter().map(|&(v, i)| format!("({},{}) {v:.3}", i % w, i / w)).collect();
+                let band = |lo: u32, hi: u32| {
+                    let it: Vec<f32> = sp.iter().filter(|p| p.1 / w >= lo && p.1 / w < hi).map(|p| p.0).collect();
+                    (it.iter().map(|v| v * v).sum::<f32>() / it.len() as f32).sqrt()
+                };
+                println!("fastest {rows:?} rms rows 0-10 {:.4} 10-50 {:.4} 50-101 {:.4}", band(0, 10), band(10, 50), band(50, 101));
+            }
+            prev = s.positions().to_vec();
+            if f % 24 == 23 || (f + 1).is_power_of_two() {
+                let x = s.positions();
+                let mut asym = 0.0f32;
+                for j in 0..w {
+                    for i in 0..w {
+                        let a = x[(j * w + i) as usize];
+                        let b = x[(j * w + n - i) as usize];
+                        let e = ((a[0] + b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+                        asym = asym.max(e);
+                    }
+                }
+                let r = s.report(&[]);
+                let low = x[(n * w + n / 2) as usize];
+                println!(
+                    "{run} t {:.0}s rms {:.4} asym {:.4} max_strain {:.3} bottom-mid {:?}",
+                    (f + 1) as f32 / 24.0, r.rms_speed, asym, r.max_strain, low
+                );
+            }
+        }
+    }
+}
+
+/// A vertex as near one pin as another is attached to both, so a sheet
+/// hung from two mirrored corners is not pulled towards the lower id.
+#[test]
+fn equally_near_pins_both_attach() {
+    let m = sheet(10, 1.0, 1.0);
+    let s = ClothSim::new(&m, &[0, 10], &ClothOptions::default()).unwrap();
+    // 119 free vertices, plus a second attachment for the 11 of the
+    // middle column (x = 0).
+    assert_eq!(s.constraint_counts().2, 119 + 11);
+    let mut s = s;
+    s.run(4, false, &[]).unwrap();
+    let x = s.positions();
+    let mut asym = 0.0f32;
+    for j in 0..11 {
+        for i in 0..11 {
+            let (a, b) = (x[j * 11 + i], x[j * 11 + 10 - i]);
+            asym = asym.max((a[0] + b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs());
+        }
+    }
+    assert!(asym < 2e-3, "mirror asymmetry {asym}");
+}

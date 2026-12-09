@@ -87,6 +87,37 @@ pub fn options(p: &Value) -> Result<ClothOptions, String> {
     Ok(o)
 }
 
+/// Blender's bending in the case, as our bending stiffness (N·m): the
+/// same bending length for both. Measured black-box with a Peirce
+/// cantilever (bench-blender/README.md, "Cloth bending"): Blender's cloth
+/// with bending stiffness `s` (default 0.5), edge length `h` and vertex
+/// mass `m` has a bending length `c` with `c³ ≈ 0.022·s·h³/m` (m, kg;
+/// within about 20% over h 5 mm to 2 cm and m 3e-5 to 3e-3 kg). A cloth of
+/// mass per area `ρ` has that bending length with `B = ρ·|g|·c³`. `h` is
+/// the mesh's mean edge length. `None` when the case has no
+/// `blender.vertex_mass` or sets `meshforge.bend` itself.
+pub fn blender_bend(p: &Value, mesh: &Mesh, opts: &ClothOptions) -> Option<f32> {
+    let m = p.get("blender")?.get("vertex_mass")?.as_f64()?;
+    if p.get("meshforge").and_then(|b| b.get("bend")).is_some() || m <= 0.0 {
+        return None;
+    }
+    let s = f(&p["blender"], "bending_stiffness", 0.5);
+    let (mut sum, mut n) = (0.0f64, 0usize);
+    for e in mesh.edges() {
+        let (a, b) = mesh.edge_vertices(e);
+        let (a, b) = (mesh.position(a), mesh.position(b));
+        sum += (0..3).map(|k| ((b[k] - a[k]) as f64).powi(2)).sum::<f64>().sqrt();
+        n += 1;
+    }
+    if n == 0 {
+        return None;
+    }
+    let h = sum / n as f64;
+    let c3 = 0.022 * s * h.powi(3) / m;
+    let g = opts.gravity.iter().map(|&x| (x as f64).powi(2)).sum::<f64>().sqrt();
+    Some((opts.density as f64 * g * c3) as f32)
+}
+
 /// Root-mean-square speed (m/s) of the vertices not in `pinned` between two
 /// frames `1/fps` apart.
 pub fn rms_speed(a: &[Point3], b: &[Point3], pinned: &[bool], fps: f64) -> f64 {
@@ -140,6 +171,10 @@ pub fn prepare(op: &str, p: &Value, _input: &Value) -> Option<Result<(String, Ru
         );
         let runner: Runner = Box::new(move |mut m: Mesh| {
             let pins = pins(&p, m.positions())?;
+            let mut opts = opts.clone();
+            if let Some(b) = blender_bend(&p, &m, &opts) {
+                opts.bend = b;
+            }
             let mut frame_ms = Vec::with_capacity(frames);
             let mut speeds = Vec::with_capacity(frames);
             let mut setup_ms = 0.0;
@@ -186,6 +221,7 @@ pub fn prepare(op: &str, p: &Value, _input: &Value) -> Option<Result<(String, Ru
                 "rest_frame": rest,
                 "ms_to_rest": rest.map(|r| setup_ms + frame_ms[..r].iter().sum::<f64>()),
                 "substeps": opts.substeps,
+                "bend": opts.bend,
                 "constraints": { "stretch_shear": ns, "bend": nb, "attach": na, "colours": nc },
                 "self_report": {
                     "max_strain": rep.max_strain,
@@ -209,6 +245,9 @@ pub fn converged(case: &Value, input: &Mesh) -> Result<Option<Mesh>, String> {
     }
     let p = &case["op_params"];
     let mut opts = options(p)?;
+    if let Some(b) = blender_bend(p, input, &opts) {
+        opts.bend = b;
+    }
     opts.substeps = (opts.substeps * 4).min(meshforge::ops::cloth::MAX_SUBSTEPS);
     let pins = pins(p, input.positions())?;
     let meshes = colliders(p)?;

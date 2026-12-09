@@ -604,12 +604,22 @@ impl ClothSim {
             }
         }
 
-        // Long-range attachments: rest distance along the mesh edges from
-        // the nearest pin (Dijkstra, ties to the lower vertex id).
+        // Long-range attachments: rest distance from the nearest pin along
+        // the mesh edges and the quad diagonals (on a grid, edges alone give
+        // the Manhattan distance, up to 41% loose on a diagonal; with the
+        // diagonals it is within 8%). Pins at the same distance (relative
+        // 1e-4) are ties, and a vertex is attached to both: taking the lower
+        // id would pull a symmetric sheet's middle towards one pin.
         let mut attach = Vec::new();
         if opts.attachments && !pinned_v.is_empty() {
+            let mut links: Vec<(u32, u32, f32)> = edges.clone();
+            links.extend(
+                shear
+                    .iter()
+                    .map(|&(a, b, _)| (a, b, length(sub(x[b as usize], x[a as usize])))),
+            );
             let mut adj_start = vec![0u32; n + 1];
-            for &(a, b, _) in &edges {
+            for &(a, b, _) in &links {
                 adj_start[a as usize + 1] += 1;
                 adj_start[b as usize + 1] += 1;
             }
@@ -618,44 +628,69 @@ impl ClothSim {
             }
             let mut adj = vec![(0u32, 0f32); adj_start[n] as usize];
             let mut fill = adj_start.clone();
-            for &(a, b, l) in &edges {
+            for &(a, b, l) in &links {
                 adj[fill[a as usize] as usize] = (b, l);
                 fill[a as usize] += 1;
                 adj[fill[b as usize] as usize] = (a, l);
                 fill[b as usize] += 1;
             }
+            const TIE: f32 = 1e-4;
             let mut dist = vec![f32::INFINITY; n];
-            let mut src = vec![u32::MAX; n];
+            let mut src = vec![[u32::MAX; 2]; n];
+            let mut done = vec![false; n];
             let mut heap = BinaryHeap::new();
             for &p in &pinned_v {
                 dist[p as usize] = 0.0;
-                src[p as usize] = p;
+                src[p as usize] = [p, u32::MAX];
                 heap.push(HeapItem(0.0, p));
             }
             while let Some(HeapItem(d, u)) = heap.pop() {
-                if d > dist[u as usize] {
+                let ui = u as usize;
+                if done[ui] || d > dist[ui] {
                     continue;
                 }
-                for &(nb, l) in
-                    &adj[adj_start[u as usize] as usize..adj_start[u as usize + 1] as usize]
-                {
+                done[ui] = true;
+                let su = src[ui];
+                for &(nb, l) in &adj[adj_start[ui] as usize..adj_start[ui + 1] as usize] {
+                    let b = nb as usize;
+                    if done[b] {
+                        continue;
+                    }
                     let nd = d + l;
-                    let better = nd < dist[nb as usize]
-                        || (nd == dist[nb as usize] && src[u as usize] < src[nb as usize]);
-                    if better {
-                        dist[nb as usize] = nd;
-                        src[nb as usize] = src[u as usize];
+                    if nd < dist[b] * (1.0 - TIE) {
+                        dist[b] = nd;
+                        src[b] = su;
                         heap.push(HeapItem(nd, nb));
+                    } else if nd <= dist[b] * (1.0 + TIE) {
+                        // A tie: keep the two lowest pin ids of both sets.
+                        let mut all = [src[b][0], src[b][1], su[0], su[1]];
+                        all.sort_unstable();
+                        let mut k = 0;
+                        let mut out = [u32::MAX; 2];
+                        for v in all {
+                            if v != u32::MAX && (k == 0 || out[k - 1] != v) && k < 2 {
+                                out[k] = v;
+                                k += 1;
+                            }
+                        }
+                        src[b] = out;
+                        if nd < dist[b] {
+                            dist[b] = nd;
+                            heap.push(HeapItem(nd, nb));
+                        }
                     }
                 }
             }
             for &i in &free {
-                if dist[i as usize].is_finite() {
-                    attach.push(Attach {
-                        v: i,
-                        pin: src[i as usize],
-                        dist: dist[i as usize],
-                    });
+                let i = i as usize;
+                if dist[i].is_finite() {
+                    for &p in src[i].iter().filter(|&&p| p != u32::MAX) {
+                        attach.push(Attach {
+                            v: i as u32,
+                            pin: p,
+                            dist: dist[i],
+                        });
+                    }
                 }
             }
         }
