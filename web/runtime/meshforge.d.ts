@@ -1844,7 +1844,7 @@ declare module "meshforge" {
     /** Back to the bind pose (alone, without rotations). Default false. */
     reset?: boolean;
   }
-  /** Simulates object as cloth (XPBD: stretch, shear and bending in physical units) falling under gravity onto static colliders, with pin vertices held in place, for frames frames or until it comes to rest, and keeps the settled shape (vertices move, topology stays; undo restores). Deterministic. Units: metres, kg, seconds; Y is up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, pinned, penetrations, max_penetration, colliders}. Self-collision is not handled yet.
+  /** Simulates object as cloth (XPBD: stretch, shear and bending in physical units) falling under gravity onto static colliders, with pin vertices held in place, for frames frames or until it comes to rest, and keeps the settled shape (vertices move, topology stays; undo restores). Deterministic. Units: metres, kg, seconds; Y is up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, pinned, penetrations, max_penetration, colliders}.
    *  @example {"colliders":["table"],"frames":96,"object":"cloth","op":"cloth_simulate","preset":"cotton"} */
   export interface ClothSimulateCommand {
     op: "cloth_simulate";
@@ -1876,6 +1876,8 @@ declare module "meshforge" {
     thickness?: number;
     /** Friction coefficient against colliders. Default 0.5. Range >= 0, <= 100. */
     friction?: number;
+    /** Keep the cloth from passing through itself (folds and layers); false is faster. Default true. */
+    self_collision?: boolean;
     /** Gravity (m/s²). Default [0,-9.81,0]. */
     gravity?: Vec3;
     /** Frames per second. Default 24. Range >= 0.001, <= 10000. */

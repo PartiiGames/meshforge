@@ -18,9 +18,18 @@ pub const MAX_CLOTH_WORK: u64 = 1 << 28;
 /// ([`CLOTH_PLANE_BYTES`]) per vertex and collider, and
 /// [`CLOTH_BYTES_PER_COLLIDER_TRI`] per collider triangle.
 pub const MAX_CLOTH_BYTES: u64 = 1 << 30;
-/// Constraints, positions, velocities and scratch of one cloth vertex
-/// (about 400 bytes on a quad grid; `ClothSim::memory_bytes` measures it).
-pub const CLOTH_BYTES_PER_VERTEX: u64 = 512;
+/// Constraints, positions, velocities and scratch of one cloth vertex:
+/// `ClothSim::new` peaks at 621 to 639 bytes per vertex on 80x80 quad and
+/// triangle sheets and keeps about 420, measured with a counting allocator
+/// (tests/cloth_sim_alloc.rs).
+pub const CLOTH_BYTES_PER_VERTEX: u64 = 768;
+/// Self-collision's share per cloth vertex (with `self_collision`, the
+/// default): the vertices within four links of each, positions at the last
+/// list build, the candidate lists and the build's scratch. With it the
+/// same sheets, draped 24 frames over a ball, peak at 1518 to 1594 bytes
+/// per vertex (tests/cloth_sim_alloc.rs). Meshes whose vertices join many
+/// edges need more (a 64x32 UV sphere's poles: about 3.2 KB per vertex).
+pub const CLOTH_SELF_BYTES_PER_VERTEX: u64 = 1280;
 /// One cached contact plane: an optional point and direction.
 pub const CLOTH_PLANE_BYTES: u64 = 28;
 /// One collider triangle at its build-time peak, measured with a counting
@@ -51,6 +60,7 @@ pub(super) struct ClothArgs {
     pub damping: Option<f32>,
     pub thickness: Option<f32>,
     pub friction: Option<f32>,
+    pub self_collision: Option<bool>,
     pub gravity: Option<[f32; 3]>,
     pub fps: Option<f32>,
     pub substeps: Option<u32>,
@@ -113,6 +123,9 @@ impl Session {
         if let Some(x) = a.friction {
             o.friction = x;
         }
+        if let Some(x) = a.self_collision {
+            o.self_collision = x;
+        }
         if let Some(g) = a.gravity {
             o.gravity = g;
         }
@@ -142,6 +155,7 @@ impl Session {
             colliders,
             frames,
             substeps,
+            self_collision,
             ..
         } = cmd
         else {
@@ -170,7 +184,8 @@ impl Session {
             .saturating_mul(frames)
             .saturating_mul(substeps)
             .saturating_add(tris);
-        cloth_memory_check(cmd.op_name(), verts, names.len() as u64, tris, MAX_CLOTH_BYTES)?;
+        let self_collision = self_collision.unwrap_or(ClothOptions::default().self_collision);
+        cloth_memory_check(cmd.op_name(), verts, names.len() as u64, tris, self_collision, MAX_CLOTH_BYTES)?;
         if work <= MAX_CLOTH_WORK {
             return Ok(());
         }
@@ -333,12 +348,21 @@ pub(super) fn memory_field(cloth_bytes: u64, collider_bytes: u64) -> &'static st
 }
 
 /// The memory estimate of a `cloth_simulate` call against `limit` bytes:
-/// [`CLOTH_BYTES_PER_VERTEX`] per cloth vertex plus [`CLOTH_PLANE_BYTES`]
-/// per vertex and collider, and [`CLOTH_BYTES_PER_COLLIDER_TRI`] per
-/// collider triangle. Over the limit it is refused with `limit_kind`
+/// [`CLOTH_BYTES_PER_VERTEX`] per cloth vertex (plus
+/// [`CLOTH_SELF_BYTES_PER_VERTEX`] with `self_collision`) and
+/// [`CLOTH_PLANE_BYTES`] per vertex and collider, and
+/// [`CLOTH_BYTES_PER_COLLIDER_TRI`] per collider triangle. Over the limit it is refused with `limit_kind`
 /// "cloth_memory" and `field` naming the larger share ([`memory_field`]).
-pub(super) fn cloth_memory_check(op: &str, verts: u64, colliders: u64, tris: u64, limit: u64) -> Result<(), CommandError> {
-    let cloth_bytes = verts.saturating_mul(CLOTH_BYTES_PER_VERTEX + CLOTH_PLANE_BYTES * colliders);
+pub(super) fn cloth_memory_check(
+    op: &str,
+    verts: u64,
+    colliders: u64,
+    tris: u64,
+    self_collision: bool,
+    limit: u64,
+) -> Result<(), CommandError> {
+    let per_vertex = CLOTH_BYTES_PER_VERTEX + if self_collision { CLOTH_SELF_BYTES_PER_VERTEX } else { 0 };
+    let cloth_bytes = verts.saturating_mul(per_vertex + CLOTH_PLANE_BYTES * colliders);
     let collider_bytes = tris.saturating_mul(CLOTH_BYTES_PER_COLLIDER_TRI);
     let bytes = cloth_bytes.saturating_add(collider_bytes);
     if bytes <= limit {

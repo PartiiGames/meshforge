@@ -142,6 +142,30 @@ fn cloth_drape_hash() -> u64 {
     h
 }
 
+/// A tall 9x61 strip dropped on end onto a floor with a slight sideways
+/// pull, so it buckles and piles onto itself (`cloth_simulate` with
+/// `self_collision`, trig-free inputs): FNV-1a 64 over its positions as f32
+/// bits. With `self_collision` false the result differs (the contacts act).
+#[cfg(feature = "command")]
+fn cloth_self_hash_with(self_collision: bool) -> u64 {
+    let batch = format!(
+        r#"[{{"op":"create_primitive","kind":"grid","name":"strip","nx":8,"ny":60,"size_x":0.2,"size_y":1.5,"center":[0,0.76,0]}},{{"op":"create_primitive","kind":"cube","name":"floor","size":[2,0.2,2],"center":[0,-0.1,0]}},{{"op":"cloth_simulate","object":"strip","colliders":["floor"],"frames":36,"until_rest":false,"gravity":[0,-9.81,0.5],"self_collision":{self_collision}}}]"#
+    );
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(&batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for x in s.preview_buffers("strip", false).unwrap().positions {
+        fnv(&mut h, &x.to_bits().to_le_bytes());
+    }
+    h
+}
+
+#[cfg(feature = "command")]
+fn cloth_self_hash() -> u64 {
+    cloth_self_hash_with(true)
+}
+
 /// A 1500-segment cone dropped as cloth: thousands of bending hinges share
 /// the apex and the cap's fan vertex, past the colouring's 128 colours, so
 /// the overflow range (solved one by one) is exercised. Built with std
@@ -159,6 +183,8 @@ fn cloth_fan_hash() -> u64 {
     h
 }
 
+// The pushes are cfg-gated per feature, so `vec![...]` does not fit.
+#[allow(clippy::vec_init_then_push)]
 fn cases() -> Vec<Case> {
     let mut v = Vec::new();
 
@@ -172,6 +198,11 @@ fn cases() -> Vec<Case> {
     v.push(Case {
         name: "cloth/drape".to_string(),
         run: Box::new(cloth_drape_hash),
+    });
+    #[cfg(feature = "command")]
+    v.push(Case {
+        name: "cloth/self".to_string(),
+        run: Box::new(cloth_self_hash),
     });
     #[cfg(feature = "command")]
     v.push(Case {
@@ -376,6 +407,9 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("cloth/drape", 0x3817ac53b91c0053, 0x3817ac53b91c0053),
     // Native only (std trig input); rayon and no-rayon must agree.
     ("cloth/fan", 0x108633af723cbca9, 0),
+    // A strip piling onto itself (self-collision contacts): wasm32 not
+    // measured yet.
+    ("cloth/self", 0x92f5be799a134b64, 0),
 ];
 
 fn expected(name: &str) -> Option<u64> {
@@ -458,4 +492,12 @@ fn phone_identical_under_both_profiles() {
     let d = auto_weights_with(&mesh, &b.skel, &AutoWeightsOptions::hlab()).unwrap();
     let c = auto_weights_with(&mesh, &b.skel, &AutoWeightsOptions::for_correctives_runtime()).unwrap();
     assert_eq!(hash_out(&d), hash_out(&c), "phone hands must not change under the correctives profile");
+}
+
+/// The self-collision case really has contacts: without them the strip
+/// ends elsewhere.
+#[cfg(feature = "command")]
+#[test]
+fn cloth_self_case_has_contacts() {
+    assert_ne!(cloth_self_hash_with(true), cloth_self_hash_with(false));
 }

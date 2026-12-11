@@ -729,10 +729,58 @@ fn two_pin_sheet_sags_between_the_pins() {
 /// `memory_bytes` counts the contact planes and scratch, and stays within
 /// the per-vertex estimate `cloth_simulate` checks before it runs
 /// (`CLOTH_BYTES_PER_VERTEX` + `CLOTH_PLANE_BYTES` per collider).
+/// Two `n` x `n` sheets in one mesh: a 0.6 m one at `y0` and a 0.4 m one
+/// above it at `y1`.
+fn two_layers(n: u32, y0: f32, y1: f32) -> Mesh {
+    let (a, b) = (sheet(n, 0.6, y0), sheet(n, 0.4, y1));
+    let mut p: Vec<Point3> = a.positions().to_vec();
+    p.extend_from_slice(b.positions());
+    let w = n + 1;
+    let mut f = Vec::new();
+    for off in [0, w * w] {
+        for j in 0..n {
+            for i in 0..n {
+                let q = off + j * w + i;
+                f.push([q, q + w, q + w + 1, q + 1]);
+            }
+        }
+    }
+    Mesh::from_polygons(&p, &f).unwrap()
+}
+
+#[test]
+fn layers_stay_apart_with_self_collision() {
+    // Both sheets fall onto a floor; the upper one lands on the lower.
+    let floor = ClothCollider::new(&sheet(4, 4.0, 0.0)).unwrap();
+    let n = 20;
+    let m = two_layers(n, 0.05, 0.1);
+    let lower = ((n + 1) * (n + 1)) as usize;
+    let run = |self_collision: bool| {
+        let opts = ClothOptions { self_collision, ..Default::default() };
+        let mut sim = ClothSim::new(&m, &[], &opts).unwrap();
+        sim.run(36, false, &[&floor]).unwrap();
+        let p = sim.positions();
+        let top_low = p[lower..].iter().map(|q| q[1]).fold(f32::INFINITY, f32::min);
+        let bottom_high = p[..lower].iter().map(|q| q[1]).fold(f32::NEG_INFINITY, f32::max);
+        let mut out = m.clone();
+        sim.write_back(&mut out);
+        let crossings = crate::ops::self_intersections(&out, usize::MAX).count;
+        (top_low, bottom_high, crossings)
+    };
+    let (top, bottom, crossings) = run(true);
+    // radius = min(thickness 0.005, 0.4 x 0.02 m edge) = 0.005.
+    assert!(top > bottom + 0.004, "upper sheet's lowest {top} vs lower sheet's highest {bottom}");
+    assert_eq!(crossings, 0);
+    // Without it the upper sheet falls through to the floor.
+    let (top, bottom, _) = run(false);
+    assert!(top <= bottom + 0.001, "upper {top}, lower {bottom}");
+}
+
 #[test]
 fn memory_bytes_counts_planes_and_fits_the_estimate() {
     use crate::command::cloth_cmd::{
         CLOTH_BYTES_PER_COLLIDER_TRI, CLOTH_BYTES_PER_VERTEX, CLOTH_PLANE_BYTES,
+        CLOTH_SELF_BYTES_PER_VERTEX,
     };
     let ball = Mesh::uv_sphere(0.3, 24, 12);
     let col = ClothCollider::new(&ball).unwrap();
@@ -748,7 +796,7 @@ fn memory_bytes_counts_planes_and_fits_the_estimate() {
     let n = m.num_vertices();
     assert!(after >= before + n * 28, "{before} -> {after}");
     assert!(
-        (after as u64) <= n as u64 * (CLOTH_BYTES_PER_VERTEX + CLOTH_PLANE_BYTES),
+        (after as u64) <= n as u64 * (CLOTH_BYTES_PER_VERTEX + CLOTH_SELF_BYTES_PER_VERTEX + CLOTH_PLANE_BYTES),
         "{} bytes per vertex",
         after / n
     );
@@ -757,7 +805,7 @@ fn memory_bytes_counts_planes_and_fits_the_estimate() {
 #[test]
 #[ignore]
 fn sphere_debug() {
-    // SPHERE_CFG="n,size,radius,frames,damping,shear[,friction,bend,iterations,substeps];..." (Y up):
+    // SPHERE_CFG="n,size,radius,frames,damping,shear[,friction,bend,iterations,substeps,self_collision];..." (Y up):
     // the bench's sphere drape (density 0.15, thickness 5 mm, Blender's
     // bending) at any scale; prints the RMS speed of the free vertices on and
     // off the sphere every 24 frames.
@@ -778,6 +826,7 @@ fn sphere_debug() {
             friction: v.get(6).copied().unwrap_or(d.friction),
             stretch_iterations: v.get(8).map_or(d.stretch_iterations, |&x| x as u32),
             substeps: v.get(9).map_or(d.substeps, |&x| x as u32),
+            self_collision: v.get(10).is_none_or(|&x| x > 0.0),
             ..d
         };
         let mut s = ClothSim::new(&m, &[], &o).unwrap();
@@ -849,7 +898,8 @@ fn sphere_debug() {
             }
             prev = s.positions().to_vec();
         }
-        println!("{run}: {:.2}s{line}", t0.elapsed().as_secs_f32());
+        let (b, c) = s.selfc.as_ref().map_or((0, 0), |c| (c.builds, c.contacts));
+        println!("{run}: {:.2}s self-collision builds {b} contacts at the end {c}{line}", t0.elapsed().as_secs_f32());
     }
 }
 

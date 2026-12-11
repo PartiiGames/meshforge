@@ -35,8 +35,8 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Hair | Painted groom maps (density, length, width, melanin, comb flow from vertex groups; density, length, strength and comb flow from image textures in the surface's UVs) and brush strokes (`hair_stroke`: add, delete, density, comb, snake hook, grow/shrink, cut, pinch, puff, smooth, slide, selection paint; masks on every brush) | works |
 | Hair | Cards from strands; fur on any mesh | partial: `hair_cards` command (clustered LODs, atlas UVs, tangents, glTF; `bake`: colour + alpha and flow textures and a material in the glTF); `hair_fur` command: fur shells (per-layer alpha-tested materials on one tiling texture) and fins on any mesh, textures generated, exported to glTF |
 | Cloth | Garment fitting, poke-through removal | experimental |
-| Cloth | Cloth simulation: drape, pinning, collision with static meshes (`cloth_simulate`, XPBD; hanging, sphere, Cusick and table-cloth rows on the board) | partial |
-| Cloth | Self-collision, garment drape on a character, animated colliders | planned |
+| Cloth | Cloth simulation: drape, pinning, collision with static meshes, self-collision (`cloth_simulate`, XPBD; hanging, sphere, Cusick and table-cloth rows on the board) | partial |
+| Cloth | Garment drape on a character, animated colliders | planned |
 
 ## Everything else
 

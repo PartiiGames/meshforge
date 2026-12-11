@@ -142,6 +142,9 @@ pub fn options(p: &Value) -> Result<ClothOptions, String> {
     o.bend = f(&m, "bend", o.bend as f64) as f32;
     o.damping = f(&m, "damping", o.damping as f64) as f32;
     o.friction = f(&m, "friction", o.friction as f64) as f32;
+    if let Some(b) = m.get("self_collision") {
+        o.self_collision = b.as_bool().ok_or("meshforge.self_collision: expected true or false")?;
+    }
     o.validate().map_err(|e| e.to_string())?;
     Ok(o)
 }

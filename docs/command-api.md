@@ -2897,7 +2897,13 @@ checked at each substep, not continuously: a fast vertex can pass through
 a thin collider between substeps (with `substeps` 1, cloth at 0.4 m/s
 crosses a 1 cm plate), so keep the default substeps for thin colliders.
 The result is the same on every machine and thread count, native or wasm.
-Self-collision (cloth folding onto itself) is not handled yet.
+With `self_collision` (default true) the cloth does not pass through
+itself: every vertex stays `min(thickness, 0.4 x mean edge)` from the
+cloth's triangles that are not within four links of it, with `friction`
+against them, so folds and stacked layers stay apart. A fold tighter
+than about four edges is left to the bending constraints. It costs time
+where the cloth moves unevenly (about +20 % on the benchmark's 20k-vertex
+table cloth) and about 1.3 KB more per cloth vertex; `false` skips it.
 
 A table cloth: a 1.6 m sheet over a round table.
 
@@ -2940,8 +2946,9 @@ twice counts once), `frames` (0 or over 100000),
 substeps (plus the colliders' evaluated triangles) is over 2^28
 (simulate fewer frames per call: the cloth keeps its shape between calls),
 or (`limit_kind` `cloth_memory`; field `object` or `colliders`, whichever
-needs more) when the estimated heap (512 bytes per cloth vertex, 28 more
-per vertex and collider, 448 per collider triangle) is over 1 GiB;
+needs more) when the estimated heap (768 bytes per cloth vertex, 1280
+more with `self_collision`, 28 more per vertex and collider, 448 per
+collider triangle) is over 1 GiB;
 `op_failed` if the simulation blows up (nothing changed).
 
 ### hair_generate / hair_interpolate

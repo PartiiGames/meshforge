@@ -13,6 +13,7 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- **Cloth self-collision** (`cloth_simulate` `self_collision`, default true; `ClothOptions::self_collision`): every free vertex stays `min(thickness, 0.4 x mean edge)` from the cloth's triangles that are not within four stretch or shear links of it, on the side it is on, with Coulomb `friction` (vertex-triangle PBD contacts after the constraint pass). Candidates come from a hashed grid of triangle centroids, cell by cell, and are kept in a list rebuilt only once the vertices' motions since the last build spread by more than two mean edges; same result on any thread count (new pinned hash `cloth/self`, a strip piling onto itself). Excluding only two links made the contacts crumple sharp creases (table cloth: 191 crossing face pairs; four links: 10). Memory estimate: 768 bytes per cloth vertex (was 512, which was below `ClothSim::new`'s measured 621-639 peak on 80x80 sheets) plus 1280 with self-collision (measured peak 1518-1594 on the same sheets draped over a ball; a 64x32 UV sphere's 64-edge poles take about 3.2 KB per vertex), tests/cloth_sim_alloc.rs. Bench rows, our side only, local (Blender's af293b5 meshes; self-collision on vs off): `cloth_drape_sphere_40k` now comes to rest (rest frame 168, end speed 0.006 m/s vs Blender's 0.007; off: never at rest, 0.035) and stays "worse" on p95 strain (3.75% vs Blender's 3.27%; off 3.31%); `cloth_tablecloth_20k` "no worse" (self-intersecting pairs 10, off 0, Blender 578); `cloth_cusick_10k` and `cloth_hang_2pin_10k` unchanged. Bench case param `meshforge.self_collision`. Speed: BOAT_NUMBERS.
 - `cloth_simulate` takes `preset` (`cotton`, `silk`, `denim`, `leather`, `rubber`, `wool`; `jersey` stays hand-picked): Blender's cloth presets of those names (wool: between Blender's Cotton and Denim), measured on Blender 5.0.1 as a black box (cantilever bending, hanging-strip stretch, in-plane shear, free-fall damping) and matched in our units on 1 cm meshes at the default 32 substeps (known gaps: cotton, wool and leather stretch up to 0.17 percentage points more, leather shears 1.3x more). A preset now also sets `damping`. Explicit `density`, `stretch`, `shear`, `bend`, `damping` override it. `material` is kept as the older name of `preset` (both at once is refused). The presets are public as `meshforge::ops::cloth::presets` (`FabricPreset`, `fabric_preset`, `FABRIC_PRESETS`). Calibration tables: bench-blender/README.md "Cloth presets".
 - BEHAVIOUR CHANGE (`cloth_simulate`): the named presets have new, calibrated values, much limper than the old hand-picked ones (cotton `bend` 1.22e-8 N·m instead of 1e-5), and set `damping` (0.08 to 1.6 /s) instead of leaving it at 1. With no preset the solver defaults apply as before (density 0.15, stretch 5000, shear 500, bend 1e-5, damping 1, the old cotton), but the result's `material` reads `default` instead of `cotton`. To keep the old look, omit `preset` (old cotton) or pass the old values explicitly (`density`, `stretch`, `shear`, `bend`; `damping` 1): silk 0.06, 2000, 200, 1e-6; denim 0.4, 20000, 2000, 1e-4; leather 0.8, 50000, 5000, 1e-3; jersey is unchanged.
 - API CHANGE (Rust, `meshforge::command::ClothMaterial`): `params()` (density, stretch, shear, bend) is replaced by `preset()`, which returns a `FabricPreset` (adds `damping` and `name`). New variants `Rubber` and `Wool`; the enum is now `#[non_exhaustive]`, so matches outside the crate need a wildcard arm.
@@ -132,8 +133,7 @@ For game code written against rc.1, the short upgrade guide is
   thread count, native or wasm (hashed on both, with and without rayon).
   Bounded per call (vertices x (1 + colliders) x frames x substeps, at most
   16 colliders; `budget_exceeded` with `limit_kind` `cloth`). Penetration
-  reports count any depth inside a closed collider. Self-collision is not
-  handled yet. New bench rows against Blender 5.0.1's cloth modifier:
+  reports count any depth inside a closed collider. New bench rows against Blender 5.0.1's cloth modifier:
   `cloth_hang_2pin_10k`, `cloth_drape_sphere_40k`, `cloth_cusick_10k`
   (ISO 9073-9 drape coefficient and nodes), `cloth_tablecloth_20k`, judged
   per side on penetrations, self-intersections, edge strain, pins and speed
@@ -160,7 +160,9 @@ For game code written against rc.1, the short upgrade guide is
   triangle, measured at the collider's build peak). In the bench, a cloth
   result that is not finite no longer stops the quality step: Blender's
   makes the row "invalid", ours alone "worse"; a converged run that is not
-  finite makes it "invalid".
+  finite makes it "worse" when it is ours and "invalid" when it is
+  Blender's (a dump whose vertex count, faces or corners differ from the
+  input's is an error before either).
 
 - **Triplanar texture bakes.** `generate_texture` `projection`
   `triplanar` (with `scale`, world units per tile, and `sharpness`) bakes

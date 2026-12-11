@@ -1,4 +1,5 @@
-//! `ops::cloth` on arbitrary meshes and options: building and stepping a
+//! `ops::cloth` on arbitrary meshes and options (self-collision on and
+//! off): building and stepping a
 //! `ClothSim` must never panic; it either refuses (bad options, no faces)
 //! or runs, and then pins stay exactly in place, positions stay finite (or
 //! the run reports `Unstable`), the frame count is right and two runs give
@@ -51,6 +52,7 @@ fuzz_target!(|data: &[u8]| {
         o.thickness = [0.0, 0.005, 0.05, 1.0][(b >> 5) as usize & 3];
         o.friction = (c & 3) as f32 * 0.5;
         o.attachments = c & 4 == 0;
+        o.self_collision = c & 8 == 0;
         o
     };
     let pins: Vec<u32> = cloth

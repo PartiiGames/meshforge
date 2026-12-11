@@ -160,6 +160,9 @@ name = "cloth_collider_alloc"
 required-features = ["weights"]
 
 [[test]]
+name = "cloth_sim_alloc"
+
+[[test]]
 name = "texgen_alloc"
 required-features = ["command", "texgen"]
 
