@@ -4,7 +4,9 @@
 # thickness), then smooth shading with hard edges above 30 degrees (the
 # "Smooth by Angle" modifier that Object > Shade Auto Smooth adds), evaluated
 # into a new mesh and its corner normals read. Timed per repeat on a fresh
-# object (warm-up first), median reported.
+# object (warm-up first), median reported. The modifiers are added switched
+# off (the shading operator evaluates the depsgraph) and switched on inside
+# the timed part, so every timed evaluation runs the whole stack.
 #   blender -b --factory-startup -t 4 --python cloth_look.py -- \
 #     --in raw.mfbq [--out look.mfbq] [--normals-out look.cn] \
 #     [--thickness 0.003] [--offset 0] [--levels 1] [--repeat 5]
@@ -68,11 +70,17 @@ def add_look(ob, a):
     # Shade Auto Smooth: smooth shading + the "Smooth by Angle" modifier last.
     try:
         bpy.ops.object.shade_auto_smooth(use_auto_smooth=True, angle=math.radians(30.0))
-        return "smooth_by_angle_30"
+        shading = "smooth_by_angle_30"
     except Exception as e:  # noqa: BLE001
         print("WARN shade_auto_smooth failed:", e)
         bpy.ops.object.shade_smooth()
-        return "smooth"
+        shading = "smooth"
+    # Operators evaluate the depsgraph: switch the stack off here and on
+    # inside the timed part, so the timed evaluation runs every modifier.
+    for m in ob.modifiers:
+        m.show_viewport = False
+    bpy.context.evaluated_depsgraph_get().update()
+    return shading
 
 
 def main():
@@ -94,6 +102,8 @@ def main():
         ob = build(pos, sizes, corners)
         shading = add_look(ob, a)
         t = time.perf_counter()
+        for m in ob.modifiers:
+            m.show_viewport = True
         dg = bpy.context.evaluated_depsgraph_get()
         dg.update()
         me = bpy.data.meshes.new_from_object(ob.evaluated_get(dg))

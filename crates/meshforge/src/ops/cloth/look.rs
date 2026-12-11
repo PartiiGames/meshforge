@@ -6,8 +6,10 @@
 //!    borders are kept as creases, so the hem stays where the cloth was),
 //! 2. thickness ([`solidify`] with rim quads along every border, so the
 //!    sheet is a closed slab with a visible edge),
-//! 3. shading normals ([`corner_normals`]): smooth across the folds, hard
-//!    where faces meet at more than `normal_angle_deg` (the rims).
+//! 3. shading normals ([`LookNormals`]): by default smooth across the whole
+//!    cloth (each shell takes the subdivided surface's vertex normals, the
+//!    inner one reversed) and flat on the rims; or hard wherever faces meet
+//!    at more than an angle ([`corner_normals`], like `export_glb`'s `auto`).
 //!
 //! The order is subdivide, then solidify: the shell offset is taken from the
 //! smooth surface and the rims stay square. The same pipeline as a modifier
@@ -38,9 +40,23 @@ pub struct ClothLook {
     pub offset: f32,
     /// Catmull-Clark levels before the thickness, `0..=MAX_LOOK_LEVELS`.
     pub subdivide: u32,
-    /// Shading normals: smooth where faces meet at up to this many degrees,
-    /// hard above (`None`: no normal layer is written).
-    pub normal_angle_deg: Option<f32>,
+    /// Shading normals written as a corner `normal` layer.
+    pub normals: LookNormals,
+}
+
+/// The shading normals of a cloth look.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LookNormals {
+    /// No normal layer (an exporter computes its own).
+    None,
+    /// Smooth across the cloth, flat on the rims (default): every shell
+    /// corner takes its vertex's normal on the subdivided surface (reversed
+    /// on the inner shell), every rim corner its rim face's normal. Folds
+    /// stay smooth however sharp they are.
+    SmoothShells,
+    /// Hard where faces meet at more than this many degrees, smooth
+    /// elsewhere ([`corner_normals`] `Auto`; `export_glb`'s `auto` at 30).
+    Auto(f32),
 }
 
 impl Default for ClothLook {
@@ -49,7 +65,7 @@ impl Default for ClothLook {
             thickness: 0.003,
             offset: 0.0,
             subdivide: 1,
-            normal_angle_deg: Some(30.0),
+            normals: LookNormals::SmoothShells,
         }
     }
 }
@@ -108,10 +124,10 @@ impl ClothLook {
                 format!("must be in 0..={MAX_LOOK_LEVELS}, got {}", self.subdivide),
             ));
         }
-        if let Some(a) = self.normal_angle_deg {
+        if let LookNormals::Auto(a) = self.normals {
             if !(a.is_finite() && (0.0..=180.0).contains(&a)) {
                 return Err(LookError::BadOption(
-                    "normal_angle_deg",
+                    "normals",
                     format!("must be in 0..=180, got {a}"),
                 ));
             }
@@ -136,8 +152,8 @@ impl ClothLook {
 
     /// The pipeline as modifier stack entries (subdivide, then solidify):
     /// the same ops, evaluated non-destructively. Shading normals are not a
-    /// modifier; `export_glb`'s default `auto` normals (30°) match the
-    /// default `normal_angle_deg`.
+    /// modifier; `export_glb`'s default `auto` normals (30°) shade the
+    /// stack's result like [`LookNormals::Auto`]`(30.0)`.
     pub fn modifiers(&self) -> Vec<ModifierKind> {
         let mut out = Vec::with_capacity(2);
         if self.subdivide > 0 {
@@ -174,9 +190,15 @@ fn apply_in_place(m: &mut Mesh, look: &ClothLook) -> Result<(), LookError> {
         m.remove_attr(d, NORMAL);
         m.remove_attr(d, TANGENT);
     }
+    if m.has_garbage() {
+        m.compact();
+    }
     if look.subdivide > 0 {
         subdivide_catmull_clark(m, look.subdivide);
     }
+    // The surface's vertex normals (the ones solidify offsets along).
+    let smooth = (look.normals == LookNormals::SmoothShells).then(|| m.vertex_normals());
+    let (nv, nf) = (m.vertex_slots(), m.face_slots());
     if look.thickness > 0.0 {
         let o = SolidifyOptions {
             thickness: look.thickness,
@@ -186,13 +208,57 @@ fn apply_in_place(m: &mut Mesh, look: &ClothLook) -> Result<(), LookError> {
         };
         solidify(m, &o).map_err(|e| LookError::Internal(e.to_string()))?;
     }
-    if let Some(a) = look.normal_angle_deg {
-        let n = corner_normals(m, NormalMode::Auto { angle_deg: a });
-        m.add_attr(AttrDomain::Corner, NORMAL, AttrKind::Vec3);
-        m.set_attr(AttrDomain::Corner, NORMAL, AttrData::Vec3(n))
-            .map_err(|_| LookError::Internal("normal layer size".into()))?;
-    }
+    let n = match (look.normals, smooth) {
+        (LookNormals::None, _) => return Ok(()),
+        (LookNormals::Auto(a), _) => corner_normals(m, NormalMode::Auto { angle_deg: a }),
+        (LookNormals::SmoothShells, Some(vn)) => smooth_shell_normals(m, &vn, nv, nf),
+        (LookNormals::SmoothShells, None) => unreachable!("computed above"),
+    };
+    m.add_attr(AttrDomain::Corner, NORMAL, AttrKind::Vec3);
+    m.set_attr(AttrDomain::Corner, NORMAL, AttrData::Vec3(n))
+        .map_err(|_| LookError::Internal("normal layer size".into()))?;
     Ok(())
+}
+
+/// Corner normals of a solidified surface (or the surface itself when
+/// nothing was added): `vn` are the surface's vertex normals, `nv` / `nf` its
+/// vertex and face slots before solidify (no tombstones). Solidify keeps the
+/// input faces (outer shell) first, then one inner face per input face, then
+/// the rims; an inner vertex is the twin of the `k`-th used input vertex.
+fn smooth_shell_normals(
+    m: &Mesh,
+    vn: &[crate::math::Vec3],
+    nv: usize,
+    nf: usize,
+) -> Vec<crate::math::Vec3> {
+    let mut src = Vec::with_capacity(m.vertex_slots().saturating_sub(nv));
+    for v in 0..nv {
+        if m.vertex_faces(crate::VertId(v as u32)).next().is_some() {
+            src.push(v);
+        }
+    }
+    let inner_end = 2 * nf;
+    let mut out = vec![[0.0f32; 3]; m.halfedge_slots()];
+    for f in m.faces() {
+        let fi = f.index();
+        if fi >= inner_end {
+            let n = m.face_normal(f);
+            for h in m.face_halfedges(f) {
+                out[h.index()] = n;
+            }
+            continue;
+        }
+        for h in m.face_halfedges(f) {
+            let v = m.from_vertex(h).index();
+            out[h.index()] = if v < nv {
+                vn[v]
+            } else {
+                let n = vn[src[v - nv]];
+                [-n[0], -n[1], -n[2]]
+            };
+        }
+    }
+    out
 }
 
 /// The look of each frame of an animated cloth: `frames[k]` are the
@@ -384,6 +450,45 @@ mod tests {
         }
         // Rim quads (4 corners each) are flat-shaded.
         assert!(hard >= 4 * 2 * nb, "{hard}");
+        // Shells are smooth: all corners of a vertex agree, and each inner
+        // vertex has its outer twin's normal reversed.
+        let mut at = vec![None::<[f32; 3]>; out.vertex_slots()];
+        for f in out.faces().filter(|f| f.index() < 2 * 4 * 144) {
+            for h in out.face_halfedges(f) {
+                let v = out.from_vertex(h).index();
+                let c = n[h.index()];
+                match at[v] {
+                    None => at[v] = Some(c),
+                    Some(p) => assert!(crate::math::dot(p, c) > 0.99999, "vertex {v}"),
+                }
+            }
+        }
+        let nsub = out.vertex_slots() / 2;
+        for v in 0..nsub {
+            let (a, b) = (at[v].unwrap(), at[v + nsub].unwrap());
+            assert!(crate::math::dot(a, b) < -0.99999, "twin {v}");
+        }
+        // Auto(30) agrees on this gentle sheet except at the rims.
+        let auto = apply_look(
+            &m,
+            &ClothLook {
+                normals: LookNormals::Auto(30.0),
+                ..look
+            },
+        )
+        .unwrap();
+        let na = auto
+            .attr(AttrDomain::Corner, NORMAL)
+            .and_then(|a| a.as_vec3())
+            .unwrap();
+        for f in out.faces().filter(|f| f.index() < 2 * 4 * 144) {
+            for h in out.face_halfedges(f) {
+                assert!(
+                    crate::math::dot(n[h.index()], na[h.index()]) > 0.99,
+                    "corner {h:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -392,7 +497,7 @@ mod tests {
         let none = ClothLook {
             thickness: 0.0,
             subdivide: 0,
-            normal_angle_deg: None,
+            normals: LookNormals::None,
             ..Default::default()
         };
         let out = apply_look(&m, &none).unwrap();
@@ -417,7 +522,7 @@ mod tests {
                 ..Default::default()
             },
             ClothLook {
-                normal_angle_deg: Some(200.0),
+                normals: LookNormals::Auto(200.0),
                 ..Default::default()
             },
         ] {

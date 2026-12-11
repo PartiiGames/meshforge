@@ -77,6 +77,33 @@ fn main() {
     let mut sorted = times.clone();
     sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let median = sorted[sorted.len() / 2];
+    // Stage split of one more run (subdivide, solidify, normals), for profiling.
+    let stages = {
+        use meshforge::modifiers::{solidify, SolidifyOptions};
+        use meshforge::ops::subdivide_catmull_clark;
+        let t = Instant::now();
+        let mut s = raw.clone();
+        let t_clone = t.elapsed().as_secs_f64() * 1000.0;
+        let t = Instant::now();
+        if look.subdivide > 0 {
+            subdivide_catmull_clark(&mut s, look.subdivide);
+        }
+        let t_sub = t.elapsed().as_secs_f64() * 1000.0;
+        let t = Instant::now();
+        if look.thickness > 0.0 {
+            let o = SolidifyOptions {
+                thickness: look.thickness,
+                offset: look.offset,
+                even_thickness: false,
+                fill_rim: true,
+            };
+            solidify(&mut s, &o).expect("solidify");
+        }
+        let t_sol = t.elapsed().as_secs_f64() * 1000.0;
+        // Normals: the rest of the median run.
+        let rest = median - t_clone - t_sub - t_sol;
+        format!("{{\"clone\":{t_clone:.3},\"subdivide\":{t_sub:.3},\"solidify\":{t_sol:.3},\"normals_and_rest\":{rest:.3}}}")
+    };
     if let Some(p) = &out {
         MeshFile::from_mesh(&m, None, None).write(p).expect("write");
     }
@@ -95,14 +122,29 @@ fn main() {
         }
         std::fs::write(p, b).expect("write normals");
     }
-    let (sx_before, sx_after) = if selfx {
-        let (a, b) = (sx(&raw), sx(&m));
-        (format!("[{},{}]", a.0, a.1), format!("[{},{}]", b.0, b.1))
+    // Self-intersections (crossing face pairs, of them within one shell):
+    // the raw drape, the subdivided drape without thickness (crossings
+    // scale with the face count) and the whole look.
+    let (sx_before, sx_sub, sx_after) = if selfx {
+        let sub = apply_look(
+            &raw,
+            &ClothLook {
+                thickness: 0.0,
+                ..look
+            },
+        )
+        .expect("look");
+        let (a, s, b) = (sx(&raw), sx(&sub), sx(&m));
+        (
+            format!("[{},{}]", a.0, a.1),
+            format!("[{},{}]", s.0, s.1),
+            format!("[{},{}]", b.0, b.1),
+        )
     } else {
-        ("null".into(), "null".into())
+        ("null".into(), "null".into(), "null".into())
     };
     println!(
-        "{{\"in\":{:?},\"threads\":{threads},\"thickness\":{},\"offset\":{},\"subdivide\":{},\"faces_in\":{},\"faces_out\":{},\"verts_out\":{},\"median_ms\":{median:.3},\"times_ms\":{:?},\"self_x_before\":{sx_before},\"self_x_after\":{sx_after}}}",
+        "{{\"in\":{:?},\"threads\":{threads},\"thickness\":{},\"offset\":{},\"subdivide\":{},\"faces_in\":{},\"faces_out\":{},\"verts_out\":{},\"median_ms\":{median:.3},\"times_ms\":{:?},\"stages_ms\":{stages},\"self_x_before\":{sx_before},\"self_x_subdivided\":{sx_sub},\"self_x_after\":{sx_after}}}",
         input.display().to_string(),
         look.thickness,
         look.offset,
