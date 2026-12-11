@@ -359,7 +359,7 @@ fn look_adds_subdivide_and_solidify_once_and_undo_restores() {
     assert!(ev.boundary_loops().is_empty());
     assert_eq!(ev.num_faces(), 2 * 4 * 144 + 2 * 48);
     // The default 3 mm centred wall stays inside the 5 mm collision gap.
-    assert!(r["warnings"].as_array().map_or(true, |w| w.iter().all(|x| !x.as_str().unwrap().contains("look"))), "{r}");
+    assert!(!r["warnings"].to_string().contains("look"), "{r}");
     // Again with another look: replaced, not stacked.
     let r = ok(
         &mut s,

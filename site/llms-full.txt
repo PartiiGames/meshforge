@@ -3854,7 +3854,12 @@ every frame, so the frames can be glTF morph targets: `look_frames_glb`,
 feature `face`).
 
 ```json
-{"op":"cloth_simulate","object":"cloth","colliders":["table"],"look":{"thickness":0.003,"subdivide":1}}
+[
+  {"op":"create_primitive","kind":"uv_sphere","name":"stool","radius":0.25,"segments":32,"rings":16},
+  {"op":"create_primitive","kind":"grid","name":"napkin","nx":20,"ny":20,"size_x":0.8,"size_y":0.8},
+  {"op":"transform","object":"napkin","target":"object","rotate_deg":[-90,0,0],"translate":[0,0.3,0]},
+  {"op":"cloth_simulate","object":"napkin","colliders":["stool"],"frames":48,"look":{"thickness":0.003,"subdivide":1}}
+]
 ```
 
 A table cloth: a 1.6 m sheet over a round table.
