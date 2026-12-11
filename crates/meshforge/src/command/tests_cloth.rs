@@ -52,7 +52,8 @@ fn drapes_over_a_ball_and_rests_without_passing_through() {
     assert_eq!(c["penetrations"], 0, "{r}");
     assert_eq!(c["at_rest"], true, "{r}");
     assert!(c["frames"].as_u64().unwrap() < 400, "{r}");
-    assert_eq!(c["material"], "cotton");
+    // No preset: the solver defaults.
+    assert_eq!(c["material"], "default");
     assert_eq!(r["changed_objects"], json!(["cloth"]));
     // The middle rests on the ball's top; the corners hang below it.
     let p = positions(&s, "cloth");
