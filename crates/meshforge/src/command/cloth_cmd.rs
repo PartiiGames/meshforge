@@ -23,12 +23,13 @@ pub const MAX_CLOTH_BYTES: u64 = 1 << 30;
 pub const CLOTH_BYTES_PER_VERTEX: u64 = 512;
 /// One cached contact plane: an optional point and direction.
 pub const CLOTH_PLANE_BYTES: u64 = 28;
-/// One collider triangle at its build-time peak: the triangle list and the
-/// `to_triangles` copy (24), face and edge pseudo-normals (48), the edge
-/// map (about 1.5 entries of 24 bytes plus hashing slack, 48), the BVH
-/// share (about 64), the vertex positions, normals and index map (about
-/// 16), and headroom for the evaluated mesh the collider is built from.
-pub const CLOTH_BYTES_PER_COLLIDER_TRI: u64 = 320;
+/// One collider triangle at its build-time peak, measured with a counting
+/// allocator (tests/cloth_collider_alloc.rs): `ClothCollider::new` peaks at
+/// 334 to 338 bytes per fanned triangle (the edge map is still alive while
+/// the BVH is built) and keeps 138; the evaluated mesh it is built from (a
+/// copy when the object has no modifiers) holds 45 to 59 beside it. About
+/// 400 in all, with headroom.
+pub const CLOTH_BYTES_PER_COLLIDER_TRI: u64 = 448;
 /// Most colliders one call may list.
 pub const MAX_CLOTH_COLLIDERS: usize = 16;
 /// Default frames (5 s at 24 fps).
@@ -147,24 +148,7 @@ impl Session {
             .saturating_mul(frames)
             .saturating_mul(substeps)
             .saturating_add(tris);
-        let cloth_bytes =
-            verts.saturating_mul(CLOTH_BYTES_PER_VERTEX + CLOTH_PLANE_BYTES * names.len() as u64);
-        let collider_bytes = tris.saturating_mul(CLOTH_BYTES_PER_COLLIDER_TRI);
-        let bytes = cloth_bytes.saturating_add(collider_bytes);
-        if bytes > MAX_CLOTH_BYTES {
-            return Err(CommandError::BudgetExceeded {
-                op: cmd.op_name().into(),
-                estimated_faces: bytes,
-                limit: MAX_CLOTH_BYTES,
-                limit_kind: Some("cloth_memory".into()),
-                field: Some(memory_field(cloth_bytes, collider_bytes).into()),
-                hint: format!(
-                    "{verts} cloth vertices with {} collider(s) of {tris} triangles need about {} MiB; decimate the cloth or the colliders, or list fewer colliders",
-                    names.len(),
-                    bytes >> 20
-                ),
-            });
-        }
+        cloth_memory_check(cmd.op_name(), verts, names.len() as u64, tris, MAX_CLOTH_BYTES)?;
         if work <= MAX_CLOTH_WORK {
             return Ok(());
         }
@@ -324,6 +308,31 @@ pub(super) fn memory_field(cloth_bytes: u64, collider_bytes: u64) -> &'static st
     } else {
         "colliders"
     }
+}
+
+/// The memory estimate of a `cloth_simulate` call against `limit` bytes:
+/// [`CLOTH_BYTES_PER_VERTEX`] per cloth vertex plus [`CLOTH_PLANE_BYTES`]
+/// per vertex and collider, and [`CLOTH_BYTES_PER_COLLIDER_TRI`] per
+/// collider triangle. Over the limit it is refused with `limit_kind`
+/// "cloth_memory" and `field` naming the larger share ([`memory_field`]).
+pub(super) fn cloth_memory_check(op: &str, verts: u64, colliders: u64, tris: u64, limit: u64) -> Result<(), CommandError> {
+    let cloth_bytes = verts.saturating_mul(CLOTH_BYTES_PER_VERTEX + CLOTH_PLANE_BYTES * colliders);
+    let collider_bytes = tris.saturating_mul(CLOTH_BYTES_PER_COLLIDER_TRI);
+    let bytes = cloth_bytes.saturating_add(collider_bytes);
+    if bytes <= limit {
+        return Ok(());
+    }
+    Err(CommandError::BudgetExceeded {
+        op: op.into(),
+        estimated_faces: bytes,
+        limit,
+        limit_kind: Some("cloth_memory".into()),
+        field: Some(memory_field(cloth_bytes, collider_bytes).into()),
+        hint: format!(
+            "{verts} cloth vertices with {colliders} collider(s) of {tris} triangles need about {} MiB; decimate the cloth or the colliders, or list fewer colliders",
+            bytes >> 20
+        ),
+    })
 }
 
 /// Collider names in first-seen order, each once.

@@ -153,7 +153,11 @@ For game code written against rc.1, the short upgrade guide is
   substep, skips constraints too soft to matter (instead of a NaN), skips
   zero-area collider triangles, counts the colliders' evaluated triangles,
   and refuses calls whose estimated heap is over 1 GiB (`limit_kind`
-  `cloth_memory`).
+  `cloth_memory`, `field` naming the larger share; 448 bytes per collider
+  triangle, measured at the collider's build peak). In the bench, a cloth
+  result that is not finite no longer stops the quality step: Blender's
+  makes the row "invalid", ours alone "worse"; a converged run that is not
+  finite makes it "invalid".
 
 - **Triplanar texture bakes.** `generate_texture` `projection`
   `triplanar` (with `scale`, world units per tile, and `sharpness`) bakes

@@ -753,3 +753,59 @@ fn memory_bytes_counts_planes_and_fits_the_estimate() {
         after / n
     );
 }
+
+#[test]
+#[ignore]
+fn sphere_debug() {
+    // SPHERE_CFG="n,size,radius,frames,damping,shear[,friction];..." (Y up):
+    // the bench's sphere drape (density 0.15, thickness 5 mm, Blender's
+    // bending) at any scale; prints the RMS speed of the free vertices on and
+    // off the sphere every 24 frames.
+    let cfg = std::env::var("SPHERE_CFG").unwrap_or("100,1,0.25,240,1,34.6".into());
+    for run in cfg.split(';') {
+        let v: Vec<f32> = run.split(',').map(|x| x.trim().parse().unwrap()).collect();
+        let (n, size, r, frames) = (v[0] as u32, v[1], v[2], v[3] as u32);
+        let ball = Mesh::uv_sphere(r, 64, 32);
+        let col = ClothCollider::new(&ball).unwrap();
+        let m = sheet(n, size, r + 0.1);
+        let d = ClothOptions::default();
+        let o = ClothOptions {
+            density: 0.15,
+            thickness: 0.005,
+            bend: 5.3955e-8,
+            damping: v[4],
+            shear: v[5],
+            friction: v.get(6).copied().unwrap_or(d.friction),
+            ..d
+        };
+        let mut s = ClothSim::new(&m, &[], &o).unwrap();
+        let t0 = std::time::Instant::now();
+        let mut prev: Vec<Point3> = s.positions().to_vec();
+        let mut line = String::new();
+        for f in 0..frames {
+            s.step_frame(&[&col]).unwrap();
+            if f % 24 == 23 || f + 1 == frames {
+                let (mut on, mut non, mut off, mut noff) = (0.0f32, 0usize, 0.0f32, 0usize);
+                for (a, b) in prev.iter().zip(s.positions()) {
+                    let sp = length(sub(*b, *a)) * o.fps;
+                    if length(*b) < r + 0.02 {
+                        on += sp * sp;
+                        non += 1;
+                    } else {
+                        off += sp * sp;
+                        noff += 1;
+                    }
+                }
+                let all = ((on + off) / (non + noff) as f32).sqrt();
+                line += &format!(
+                    " f{} {all:.4} (on {:.4}/{non} off {:.4}/{noff})",
+                    f + 1,
+                    (on / non.max(1) as f32).sqrt(),
+                    (off / noff.max(1) as f32).sqrt()
+                );
+            }
+            prev = s.positions().to_vec();
+        }
+        println!("{run}: {:.2}s{line}", t0.elapsed().as_secs_f32());
+    }
+}
