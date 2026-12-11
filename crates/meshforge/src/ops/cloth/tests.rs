@@ -852,3 +852,109 @@ fn sphere_debug() {
         println!("{run}: {:.2}s{line}", t0.elapsed().as_secs_f32());
     }
 }
+
+/// Incline test mirroring bench-blender/friction.py: a 10 cm patch (1 cm
+/// edges) on a flat collider tilted by theta about x (gravity -Z), with the
+/// bench rows' material (density 0.15, thickness 5 mm, Blender's bending
+/// and shear at vertex mass 0.3 kg: `cloth::blender_material` in
+/// meshforge-bench). FRICTION_CFG="mu,mu,...;theta,theta,...[;frames[;damping]]"
+/// (theta -1: free fall, no collider); with FRICTION_OUT=path, appends a
+/// JSON line per run with the centroid's travel down the slope at every
+/// frame (bench-blender/friction_fit.py reads both sides).
+#[test]
+#[ignore]
+fn friction_debug() {
+    use std::io::Write;
+    let cfg = std::env::var("FRICTION_CFG").unwrap_or("0.5;0,5,10,30".into());
+    let parts: Vec<&str> = cfg.split(';').collect();
+    let num = |s: &str| -> Vec<f32> { s.split(',').map(|x| x.trim().parse().unwrap()).collect() };
+    let mus = num(parts[0]);
+    let thetas = num(parts[1]);
+    let frames: u32 = parts.get(2).map_or(96, |s| s.trim().parse().unwrap());
+    let d = ClothOptions::default();
+    let damping = parts.get(3).map_or(d.damping, |s| s.trim().parse().unwrap());
+    let mut out = std::env::var("FRICTION_OUT").ok().map(|p| {
+        std::fs::OpenOptions::new().create(true).append(true).open(p).unwrap()
+    });
+    let (side, h) = (0.1f32, 0.01f32);
+    let (rho, vmass, g) = (0.15f64, 0.3f64, 9.81f64);
+    let bend = (rho * g * 0.022 * 0.5 * (h as f64).powi(3) / vmass) as f32;
+    let shear = (rho * 1_610.0 * h as f64 / vmass * 4.3) as f32;
+    for &mu in &mus {
+        for &theta in &thetas {
+            let free_fall = theta < 0.0;
+            let th = theta.max(0.0).to_radians();
+            let (c, s) = (th.cos(), th.sin());
+            let (u, v, nrm) = ([1.0f32, 0.0, 0.0], [0.0, c, s], [0.0, -s, c]);
+            let at = |a: f32, b: f32, o: f32| add(add(scale(u, a), scale(v, b)), scale(nrm, o));
+            let l = 12.0f32;
+            let mut pp = Vec::new();
+            for j in 0..=40 {
+                for i in 0..2 {
+                    pp.push(at((i as f32 - 0.5) * 2.0, 1.0 - 2.0 * l * j as f32 / 40.0, 0.0));
+                }
+            }
+            let pf: Vec<[u32; 4]> = (0..40).map(|j| [j * 2, (j + 1) * 2, (j + 1) * 2 + 1, j * 2 + 1]).collect();
+            let plane = Mesh::from_polygons(&pp, &pf).unwrap();
+            let col = ClothCollider::new(&plane).unwrap();
+            let n = (side / h).round() as u32;
+            let mut cp = Vec::new();
+            for j in 0..=n {
+                for i in 0..=n {
+                    // Centred on the origin, as in friction.py (f32 positions
+                    // 11 m out round away small speed changes).
+                    cp.push(at(-side / 2.0 + i as f32 * h, -side / 2.0 + j as f32 * h, 0.006));
+                }
+            }
+            let w = n + 1;
+            let cf: Vec<[u32; 4]> = (0..n)
+                .flat_map(|j| (0..n).map(move |i| [j * w + i, j * w + i + 1, (j + 1) * w + i + 1, (j + 1) * w + i]))
+                .collect();
+            let m = Mesh::from_polygons(&cp, &cf).unwrap();
+            let o = ClothOptions {
+                gravity: [0.0, 0.0, -9.81],
+                density: rho as f32,
+                thickness: 0.005,
+                bend,
+                shear,
+                friction: mu,
+                damping,
+                ..d.clone()
+            };
+            let mut sim = ClothSim::new(&m, &[], &o).unwrap();
+            let cols: Vec<&ClothCollider> = if free_fall { vec![] } else { vec![&col] };
+            let travel = |x: &[Point3]| -> (f64, f64) {
+                let k = x.len() as f64;
+                let cen = x.iter().fold([0.0f64; 3], |a, q| [a[0] + q[0] as f64, a[1] + q[1] as f64, a[2] + q[2] as f64]);
+                let cen = [cen[0] / k, cen[1] / k, cen[2] / k];
+                let along = if free_fall { -cen[2] } else { -(cen[1] * v[1] as f64 + cen[2] * v[2] as f64) };
+                (along, cen[1] * nrm[1] as f64 + cen[2] * nrm[2] as f64)
+            };
+            let s0 = travel(sim.positions()).0;
+            let mut sv = vec![0.0f64];
+            let mut gap = 0.0;
+            for _ in 0..frames {
+                sim.step_frame(&cols).unwrap();
+                let (a, gp) = travel(sim.positions());
+                sv.push(a - s0);
+                gap = gp;
+            }
+            let f = frames as usize;
+            println!(
+                "FRIC mu {mu} theta {theta:.2} travel {:.5} v_early {:.5} v_late {:.5} gap {gap:.5}",
+                sv[f],
+                (sv[24] - sv[12]) * 2.0,
+                sv[f] - sv[f - 24]
+            );
+            if let Some(o) = out.as_mut() {
+                let s: Vec<String> = sv.iter().map(|x| format!("{x:.6}")).collect();
+                writeln!(
+                    o,
+                    "{{\"side\": \"meshforge\", \"mu\": {mu}, \"damping\": {damping}, \"theta\": {theta}, \"fps\": 24.0, \"s\": [{}], \"gap\": {gap}}}",
+                    s.join(", ")
+                )
+                .unwrap();
+            }
+        }
+    }
+}

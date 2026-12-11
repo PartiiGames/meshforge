@@ -344,6 +344,45 @@ The calibration, ours against Blender (ours: the test `ops::cloth::presets::test
 
 Tolerances: cantilever tip angle within 3° (worst: rubber 1.3°), tensile strain within 15 % (worst judged: silk 1.7 %), shear drop within 10 % (worst judged: denim 2.1 %), fall damping within 2 %. Not met: the three strain floors (Cotton +21 %, Wool +11 %, Leather 4.2x; 0.04, 0.03 and 0.17 percentage points, under 0.6 mm on the 30 cm strip) and Leather's shear (1.33x). Raising `substeps` stiffens the membrane past them (at 64 substeps Cotton's floor is about 0.07 %), but the presets are calibrated at 32 and get stiffer than Blender with more. Jersey stays hand-picked: Blender has no such preset. The bench rows still run Blender's factory-default cloth, not a preset; no per-preset bench rows yet.
 
+**Cloth friction: Blender's collider friction as our Coulomb coefficient.** Measured black-box with an incline test (`bench-blender/friction.py`; ours: the debug test `friction_debug`, same geometry; `friction_fit.py` reads both): a 10 x 10 cm patch (1 cm edges, the rows' material: Blender quality 5, vertex mass 0.3 kg, collision distance 5 mm, collider outer thickness 1 mm; ours density 0.15 with `blender_material`'s bending and shear) starts at the origin on a plane tilted by θ, 96 frames, and the speed of its centroid down the slope over the last second is recorded. Blender 5.0.1, luzz, one thread. What we found:
+
+- Blender's friction is the **collider's** `collision.cloth_friction` (default 5); the cloth's own `collision_settings.friction` changes nothing here (0, 5 and 80 give identical results, bit for bit).
+- Below a breakaway angle Blender's patch creeps at a steady speed (0.5 to 0.7 mm/s per degree at collision quality 2, 0.1 at 5, whatever the friction); ours creeps too, `|g|·sin θ` per substep's duration (0.22 mm/s per degree at 32 substeps). Above it the patch accelerates. Breakaway is where the speed over the last second passes 1 cm/s (the rows' rest speed; bisection to 0.16°).
+- The breakaway angle behaves like Coulomb friction, `tan θ = k·friction`, linear up to friction 40 and independent of the edge length (5 mm and 1 cm give the same angle); it rises with the collision quality and a little at lower vertex mass (0.15 kg: about 18 % higher):
+
+| collider friction | collision quality | breakaway θ | tan θ |
+|---|---|---|---|
+| 2 | 2 | 0.70° | 0.012 |
+| 5 (default) | 2 | 1.49° | 0.026 |
+| 10 | 2 | 3.05° | 0.053 |
+| 20 | 2 | 5.86° | 0.103 |
+| 40 | 2 | 12.9° | 0.229 |
+| 80 | 2 | 15.4° | 0.275 |
+| 20 | 1 | 5.24° | 0.092 |
+| 20 | 3 | 9.14° | 0.161 |
+| 5 (default) | 5 | 2.58° | 0.045 |
+| 20 | 5 | 10.2° | 0.181 |
+
+- Above breakaway it slides like our Coulomb friction with `μ = tan θ_breakaway`: against each solver's own frictionless slide, the speed ratios agree within about 0.1 from 3° to 45° at the defaults (Blender friction 5, quality 2 against our 0.026: 0.51, 0.63, 0.79, 0.81, 0.91, 0.89, 0.93, 0.95 at 4, 5, 7.5, 10, 15, 20, 30, 45°, ours 0.61, 0.69, 0.80, 0.85, 0.90, 0.92, 0.96, 0.98; quality 5 against 0.045: 0.33, 0.46, 0.65, 0.72, 0.82, 0.86, 0.91, 0.95, ours 0.35, 0.48, 0.67, 0.74, 0.83, 0.87, 0.92, 0.96), and up to friction 20 within about 0.1 to 20°. Higher frictions (40, 80) slow Blender's fast slides more than Coulomb does (friction 80 at 45°: 0.30 against our 0.61 at `μ` 0.39), which no single coefficient of ours reproduces; the rows do not use them.
+- Not friction: Blender's frictionless slide (and free fall) is slower than ours: free fall 6.6 m/s over the fourth second against our 9.2, and the frictionless slide 0.6 times ours from 3° up (0.52 at 2°, less nearer flat). With air damping 0 Blender's patch falls at 0.576·|g| (5.65 m/s² at quality 2, 5 and 20, any vertex mass), and its air damping acts per vertex mass (air damping 1: 6.6 m/s over the fourth second at 0.3 kg, 3.5 at 0.15 kg). Not contact; the ratios above divide it out, and it is the next thing to match (below).
+- Placing the patch 11 m from the origin (a first version of the test) gave both solvers speed plateaus and false sticking: single-precision positions there round away the per-step speed change. The test now starts at the origin.
+
+The rows therefore run `friction = k(quality)·5` (`cloth::blender_friction`; `extra.friction` records it), `k` 0.0046, 0.0052, 0.0080 and 0.0090 per unit at collision qualities 1, 2, 3 and 5 (interpolated between): 0.026 on the Cusick and table cloth rows, 0.045 on the sphere row (our default was 0.5). The hang row has no collider.
+
+Effect on the four rows (local, luzz, quality only: ours at this branch against Blender's af293b5 meshes, `bench-quality`; ours with the old friction 0.5 reproduces the af293b5 boat numbers exactly):
+
+| row | friction | verdict | end speed ours / Blender | shape H (mean) vs Blender | other |
+|---|---|---|---|---|---|
+| sphere | 0.5 | worse | 0.035 / 0.007 m/s | 7.12 % (0.40 %) | self-x 3901 |
+| sphere | 0.045 | worse | 0.048 / 0.007 | 5.93 % (0.38 %) | self-x 3531 |
+| table cloth | 0.5 | no worse | 0.011 / 0.010 | 3.94 % (0.38 %) | |
+| table cloth | 0.026 | **worse** (end speed) | 0.029 / 0.010 | 3.83 % (0.38 %) | |
+| Cusick | 0.5 | worse (folds) | 0.000 / 0.002 | 2.74 % (0.26 %) | DC 0.079, rest frame 18 |
+| Cusick | 0.026 | worse (folds) | 0.000 / 0.002 | 3.00 % (0.28 %) | DC 0.078, rest frame 21 |
+| hang | either | worse (strain) | 0.015 / 0.018 | 3.55 % (0.65 %) | no collider: identical |
+
+The calibrated friction brings both drapes closer to Blender's shape, and the table cloth row turns worse on its end speed (still moving at frame 72). The sphere's late motion is not at the contact: in `sphere_debug` (the same sheet, 240 frames) 97 % of the last frame's motion is more than 1 cm off the sphere, in the hanging corners, moving the same way frame after frame (cos 0.93 to 0.99), at both frictions (RMS at frame 240: 0.013 m/s at 0.045, 0.030 at 0.5; it swings between 0.017 and 0.030 over the last 100 frames, so one frame's speed is noisy). Friction cannot settle it; Blender's slower, more damped fall (0.576·|g|, air drag per vertex mass) is what settles its corners, and matching that is the next calibration.
+
 **Judged shapes and end speed.** Every cloth row also compares the RMS speed at the last frame: ours is worse when it is more than twice Blender's and above `rest_speed`. A case may set `quality.max_shape_vs_blender_pct` (Hausdorff between the two results, % of the diagonal; the hang row: 10, since it runs to rest) and `quality.cusick.max_dc_diff` (the Cusick row: 0.05). Every cloth row also judges compression (p95 of `max(0, 1 - l/l0)` over the edges, no higher than Blender's or 1 %), and the Cusick row the folds themselves: `max_node_diff` (4: at most 4 nodes from Blender's count) and `min_fold_depth_ratio` (0.5: the deepest fold of the outline, a smoothed radius against the lowest within 20°, at least half of Blender's), so a rim that compresses smoothly instead of folding cannot pass on its drape coefficient alone. Measured on the a7729c3 meshes: ours 0 nodes and 2.1 mm against Blender's 11 and 4.5 mm (worse); ours at 4x substeps 15 nodes and 5.0 mm. Locally (`cusick_debug`, rim amplitude) the folds form at every setting (about 2.5 mm one second in) and flatten while the cloth settles below 128 substeps; more stretch sweeps (32), softer compression (to 1 %), damping 0 or no attachments do not keep them. That is still open.
 
 **Rows at af293b5** (boat, default size: 4 vCPU AMD EPYC, `--threads 4` on both sides, Blender 5.0.1; 2 rounds, order alternated; 1-minute load at each row's start 0.86 to 1.00; the quality metrics are identical in both rounds). Speed is Blender's median over ours; memory is the op's peak extra, the median of the two rounds (ours / Blender; per round, sphere Blender 434 / 416 MiB). Speeds in brackets do not count toward the speed claim: their row is "worse".
