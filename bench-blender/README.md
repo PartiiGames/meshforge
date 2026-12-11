@@ -462,6 +462,32 @@ The sphere row changed with Blender's shear: before it (6e4960d, cotton's shear)
 
 **Blender's sphere drape needs `collision_quality` 5.** At its default 2 (the first gate, 178c99d), Blender's 1 cm cloth passed through the sphere: measured locally (Blender 5.0.1, `-b -t 2`, the same sheet and sphere), 4590 vertices were inside the sphere at frame 16 and 7122 at frame 24, then the sheet fell free (RMS speed 5.8 m/s and rising at frame 72, 448 % Hausdorff from its own 4x-steps run; its 0.07 % strain was a falling sheet's). With `collision_quality` 5 no vertex entered the sphere and the sheet settled (RMS 0.07 m/s at frame 72). On a 5 cm grid (n = 40) quality 2 was enough, so the tunnelling comes with the finer mesh. The other cloth rows pass their checks at 2 and keep it.
 
+### Cloth look (thickness, subdivision, normals after the simulation)
+
+`cloth_look.py` is Blender's equivalent of `ops::cloth::apply_look` (the
+`cloth-look` bench bin): Subdivision Surface (Catmull-Clark, level 1, not the
+limit surface), Solidify (0.003 m, offset 0, rim fill, no even thickness)
+and Shade Auto Smooth (Smooth by Angle, 30°), evaluated into a new mesh and
+its corner normals read. The modifiers are switched on inside the timed part
+(the shading operator evaluates the depsgraph, which would otherwise leave
+only a copy to time). Both sides take the same input: our raw drape of each
+cloth row (parity-cloth af293b5 meshes).
+
+One boat default VM (4 vCPU AMD EPYC, 4 threads both sides, 3 rounds of 7
+repeats in alternating order, 1-minute load 0.85-0.98 at each row's start),
+meshforge 7bb22ac, median of the rounds' medians, ms:
+
+| row | out faces | meshforge | Blender | Blender / ours |
+|---|---|---|---|---|
+| hang 10k | 80,800 | 28.4 | 33.9 | 1.2x |
+| Cusick 10k | 80,000 | 49.5 | 26.3 | 0.53x |
+| table cloth 20k | 157,920 | 68.8 | 58.6 | 0.85x |
+| sphere drape 40k | 321,600 | 142.6 | 111.4 | 0.78x |
+
+The VM was noisy (ours on the Cusick row 23-74 ms across rounds). Solidify
+is most of our time (34-112 ms of it, against 2-6 ms for the subdivision):
+the pipeline is not faster than Blender's until solidify is.
+
 ## Hair (parity wave): generate and interpolate strands
 
 Two cases (`"phase": "parity-hair"`) time strands on a surface: the input is the UV sphere generator (128 x 64, r 1, 16,384 faces); the output is curves, so `output_counts` are curve counts (`verts` = points, `edges` = segments, `faces` = strands) and `count_tolerance` is 2% (Blender's root count is random around the target).
