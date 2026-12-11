@@ -165,16 +165,33 @@ pub fn blender_material(p: &Value, mesh: &Mesh, opts: &mut ClothOptions) {
 
 /// Blender's collider cloth friction (`collision.cloth_friction`) at its
 /// default, 5, as our Coulomb coefficient. Measured black-box with the
-/// incline test (`bench-blender/friction.py`, README "Cloth friction"): a
-/// 10 cm patch on a tilted plane breaks away at `tan θ = 0.026` with
-/// collision quality 2 and `0.045` with 5 (vertex mass 0.3 kg; the edge
-/// length does not change it), and above that slides like our Coulomb
-/// friction at the same `tan θ` (speed against each solver's frictionless
-/// slide within about 0.1 from 4 to 45 degrees). The cloth's own
-/// `collision_settings.friction` changes nothing there. Other collision
-/// qualities interpolate the measured ones (1: 0.0046 per unit of friction,
-/// 2: 0.0052, 3: 0.0080, 5: 0.0090; measured at friction 5 and 20).
+/// incline test (`bench-blender/friction.py`, README "Cloth friction") at
+/// Blender vertex mass 0.3 kg, the rows' (at 0.15 kg the breakaway angle is
+/// about 18 % steeper; other masses were not measured, and a case with
+/// another `blender.vertex_mass` gets a warning): a 10 cm patch on a tilted
+/// plane breaks away at `tan θ = 0.026` with collision quality 2 and
+/// `0.045` with 5 (the edge length does not change it), and above that
+/// slides like our Coulomb friction at the same `tan θ` (speed against each
+/// solver's frictionless slide at the same quality within about 0.1 from 3
+/// to 45 degrees). The cloth's own `collision_settings.friction` changes
+/// nothing there. Other collision qualities interpolate the measured ones,
+/// per unit of friction: 1: 0.0046 and 3: 0.0080 (measured at friction 20
+/// only), 2: 0.0052 and 5: 0.0090 (measured at friction 5 and 20).
 pub fn blender_friction(p: &Value) -> f64 {
+    if let Some(m) = p
+        .get("blender")
+        .and_then(|b| b.get("vertex_mass"))
+        .and_then(Value::as_f64)
+    {
+        if (m - CALIBRATED_VERTEX_MASS).abs() > 1e-9 {
+            static WARN: std::sync::Once = std::sync::Once::new();
+            WARN.call_once(|| {
+                eprintln!(
+                    "warning: cloth friction is calibrated at Blender vertex mass {CALIBRATED_VERTEX_MASS} kg, this case has {m}"
+                )
+            });
+        }
+    }
     let cq = p
         .get("blender")
         .and_then(|b| b.get("collision_quality"))
@@ -195,6 +212,8 @@ pub fn blender_friction(p: &Value) -> f64 {
 
 /// Blender's default collider cloth friction (the rows do not set it).
 const BLENDER_COLLIDER_FRICTION: f64 = 5.0;
+/// The Blender vertex mass [`blender_friction`] was measured at.
+const CALIBRATED_VERTEX_MASS: f64 = 0.3;
 
 /// Blender's in-plane shear force per unit shear at its default shear (5),
 /// measured with `membrane.py shear`.

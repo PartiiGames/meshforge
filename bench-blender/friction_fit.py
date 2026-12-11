@@ -3,9 +3,9 @@
 # Reads the JSON lines of bench-blender/friction.py (Blender) and of the
 # debug test `friction_debug` (meshforge, FRICTION_OUT) and prints, per
 # side and friction setting, the speed over the last second at each angle,
-# the same normalised by that side's frictionless slide, and the breakaway
-# angle (first angle sliding faster than 1 cm/s, linearly interpolated in
-# speed between the grid angles). README "Cloth friction" has the result.
+# the same normalised by that side's frictionless slide at the same
+# collision quality, and the breakaway angle (first angle sliding faster
+# than 1 cm/s, linearly interpolated in speed between the grid angles). README "Cloth friction" has the result.
 #   python3 friction_fit.py blender.jsonl... meshforge.jsonl...
 import json, math, sys
 
@@ -31,11 +31,12 @@ for side in ("blender", "meshforge"):
     if not keys:
         continue
     angles = sorted({a for k in keys for a in table[k] if a >= 0})
-    base = next((table[k] for k in keys if k[1] == 0), None)
     print("%s: speed over the last second (m/s) / the same over the frictionless slide" % side)
     print("%-10s %s  breakaway" % ("setting", " ".join("%8g" % a for a in angles)))
     for k in keys:
         t = table[k]
+        # The frictionless slide of the same side and collision quality.
+        base = table.get((side, 0.0, k[2]))
         cells = []
         for a in angles:
             if a not in t:

@@ -902,7 +902,8 @@ fn friction_debug() {
             for j in 0..=n {
                 for i in 0..=n {
                     // Centred on the origin, as in friction.py (f32 positions
-                    // 11 m out round away small speed changes).
+                    // 11 m out round away the small speed changes of a slow
+                    // slide near breakaway).
                     cp.push(at(-side / 2.0 + i as f32 * h, -side / 2.0 + j as f32 * h, 0.006));
                 }
             }
