@@ -14,8 +14,10 @@
 # speed over frames 12..24 and over the last 24 frames, its mean gap to the
 # plane) and, with out=path, a JSON line with the travel at every frame.
 # Without angles=..., per friction: the steepest angle where the patch
-# stays put (speed over the last 24 frames below 1 cm/s, the bench's rest speed; a 5-degree scan,
-# then bisection to 0.3 degree) and slide runs 2, 5, 10, 20 degrees above.
+# stays put (speed over the last 24 frames below 1 cm/s, the bench's rest
+# speed; a 5-degree scan, then bisection until the bracket is at most 0.3
+# degree, which ends at 0.16 degree) and slide runs 2, 5, 10, 20 degrees
+# above.
 # theta=-1 (in angles) is free fall with no collider (Blender's air drag).
 #   blender -b --factory-startup --python friction.py -- \
 #       colfr(comma) [clfr=default] [cq=2] [frames=96] [m=0.3] [a=0.1] [h=0.01] \
@@ -37,8 +39,9 @@ side = float(kw.get("a", 0.1))
 h = float(kw.get("h", 0.01))
 fixed_angles = [float(x) for x in kw["angles"].split(",")] if "angles" in kw else None
 out = open(kw["out"], "a") if "out" in kw else None
-# Below its breakaway angle Blender's patch creeps at a steady speed (about
-# 0.45 mm/s per degree, whatever the friction), so "stays put" means below
+# Below its breakaway angle Blender's patch creeps at a steady speed (0.5 to
+# 0.7 mm/s per degree at collision quality 2, about 0.1 at 5, whatever the
+# friction), so "stays put" means below
 # the bench's rest speed: 1 cm/s over the last second.
 STILL = 0.01  # m/s
 FPS = 24.0
@@ -72,7 +75,8 @@ def run(colfr, theta_deg):
     n = int(round(side / h))
     # The patch starts centred on the origin: single-precision positions
     # far from it (measured: 11 m) round away the small per-step speed
-    # changes, and both solvers then show speed plateaus and false sticking.
+    # changes of a slow slide near breakaway, and both solvers then show
+    # speed plateaus and false sticking.
     v0 = -side / 2
     off = 0.006
     cv = [tuple((-side / 2 + i * h) * U + (v0 + j * h) * V + off * N) for j in range(n + 1) for i in range(n + 1)]

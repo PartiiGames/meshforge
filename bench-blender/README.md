@@ -327,9 +327,9 @@ The hang row judges the sag (`quality.sag`: the largest distance of vertices 0..
 | 5 (default) | 5 | 2.58° | 0.045 |
 | 20 | 5 | 10.2° | 0.181 |
 
-- Above breakaway it slides like our Coulomb friction with `μ = tan θ_breakaway`: against each solver's own frictionless slide, the speed ratios agree within about 0.1 from 3° to 45° at the defaults (Blender friction 5, quality 2 against our 0.026: 0.51, 0.63, 0.79, 0.81, 0.91, 0.89, 0.93, 0.95 at 4, 5, 7.5, 10, 15, 20, 30, 45°, ours 0.61, 0.69, 0.80, 0.85, 0.90, 0.92, 0.96, 0.98; quality 5 against 0.045: 0.33, 0.46, 0.65, 0.72, 0.82, 0.86, 0.91, 0.95, ours 0.35, 0.48, 0.67, 0.74, 0.83, 0.87, 0.92, 0.96), and up to friction 20 within about 0.1 to 20°. Higher frictions (40, 80) slow Blender's fast slides more than Coulomb does (friction 80 at 45°: 0.30 against our 0.61 at `μ` 0.39), which no single coefficient of ours reproduces; the rows do not use them.
+- Above breakaway it slides like our Coulomb friction with `μ = tan θ_breakaway` (`friction_fit.py` on the quality 2 and 5 runs and ours, each normalised by its own side's frictionless slide at the same collision quality): against each solver's own frictionless slide, the speed ratios agree within about 0.1 from 3° to 45° at the defaults (Blender friction 5, quality 2 against our 0.026: 0.51, 0.63, 0.79, 0.81, 0.91, 0.89, 0.93, 0.95 at 4, 5, 7.5, 10, 15, 20, 30, 45°, ours 0.61, 0.69, 0.80, 0.85, 0.90, 0.92, 0.96, 0.98; quality 5 against 0.045: 0.33, 0.46, 0.65, 0.72, 0.82, 0.86, 0.91, 0.95, ours 0.35, 0.48, 0.67, 0.74, 0.83, 0.87, 0.92, 0.96), and up to friction 20 within about 0.1 to 20°. Higher frictions (40, 80) slow Blender's fast slides more than Coulomb does (friction 80 at 45°: 0.30 against our 0.61 at `μ` 0.39), which no single coefficient of ours reproduces; the rows do not use them.
 - Not friction: Blender's frictionless slide (and free fall) is slower than ours: free fall 6.6 m/s over the fourth second against our 9.2, and the frictionless slide 0.6 times ours from 3° up (0.52 at 2°, less nearer flat). With air damping 0 Blender's patch falls at 0.576·|g| (5.65 m/s² at quality 2, 5 and 20, any vertex mass), and its air damping acts per vertex mass (air damping 1: 6.6 m/s over the fourth second at 0.3 kg, 3.5 at 0.15 kg). Not contact; the ratios above divide it out, and it is the next thing to match (below).
-- Placing the patch 11 m from the origin (a first version of the test) gave both solvers speed plateaus and false sticking: single-precision positions there round away the per-step speed change. The test now starts at the origin.
+- Placing the patch 11 m from the origin (a first version of the test) gave both solvers speed plateaus and false sticking at slow speeds, near breakaway: single-precision positions there round away the small per-step speed change. The test now starts at the origin.
 
 The rows therefore run `friction = k(quality)·5` (`cloth::blender_friction`; `extra.friction` records it), `k` 0.0046, 0.0052, 0.0080 and 0.0090 per unit at collision qualities 1, 2, 3 and 5 (interpolated between): 0.026 on the Cusick and table cloth rows, 0.045 on the sphere row (our default was 0.5). The hang row has no collider.
 
@@ -341,8 +341,8 @@ Effect on the four rows (local, luzz, quality only: ours at this branch against 
 | sphere | 0.045 | worse | 0.048 / 0.007 | 5.93 % (0.38 %) | self-x 3531 |
 | table cloth | 0.5 | no worse | 0.011 / 0.010 | 3.94 % (0.38 %) | |
 | table cloth | 0.026 | **worse** (end speed) | 0.029 / 0.010 | 3.83 % (0.38 %) | |
-| Cusick | 0.5 | worse (folds) | 0.000 / 0.002 | 2.74 % (0.26 %) | DC 0.079, rest frame 18 |
-| Cusick | 0.026 | worse (folds) | 0.000 / 0.002 | 3.00 % (0.28 %) | DC 0.078, rest frame 21 |
+| Cusick | 0.5 | worse (folds) | 0.000 / 0.002 | 2.74 % (0.26 %) | DC 0.079, rest frame 18, self-x 9 |
+| Cusick | 0.026 | worse (folds) | 0.000 / 0.002 | 3.00 % (0.28 %) | DC 0.078, rest frame 21, self-x 2 |
 | hang | either | worse (strain) | 0.015 / 0.018 | 3.55 % (0.65 %) | no collider: identical |
 
 The calibrated friction brings both drapes closer to Blender's shape, and the table cloth row turns worse on its end speed (still moving at frame 72). The sphere's late motion is not at the contact: in `sphere_debug` (the same sheet, 240 frames) 97 % of the last frame's motion is more than 1 cm off the sphere, in the hanging corners, moving the same way frame after frame (cos 0.93 to 0.99), at both frictions (RMS at frame 240: 0.013 m/s at 0.045, 0.030 at 0.5; it swings between 0.017 and 0.030 over the last 100 frames, so one frame's speed is noisy). Friction cannot settle it; Blender's slower, more damped fall (0.576·|g|, air drag per vertex mass) is what settles its corners, and matching that is the next calibration.
@@ -355,8 +355,10 @@ The calibrated friction brings both drapes closer to Blender's shape, and the ta
 |---|---|---|---|---|---|---|
 | `cloth_hang_2pin_10k` | 11,857 / 12,202 | 39,795 / 35,051 | [3.36x / 2.87x] | 6 / 94 | worse | sag 12.4 % / 13.1 % (passes); p95 strain 3.05 % / 1.88 %; self-x 0 / 0; end speed 0.015 / 0.018 m/s |
 | `cloth_cusick_10k` | 14,939 / 14,045 | 47,719 / 46,469 | [3.19x / 3.31x] | 4 / 99 | worse | nodes 0 / 11; DC 0.079 / 0.103; fold 2.4 / 4.5 mm; self-x 9 / 0; p95 strain 1.36 % / 0.84 % |
-| `cloth_tablecloth_20k` | 9,392 / 8,406 | 23,908 / 21,312 | 2.55x / 2.54x | 10 / 87 | no worse | p95 strain 0.92 % / 2.36 %; self-x 0 / 578 |
+| `cloth_tablecloth_20k` | 9,392 / 8,406 | 23,908 / 21,312 | [2.55x / 2.54x] | 10 / 87 | worse since fb6fa40 (was no worse) | p95 strain 0.92 % / 2.36 %; self-x 0 / 578 |
 | `cloth_drape_sphere_40k` | 48,681 / 48,449 | 252,430 / 253,167 | [5.19x / 5.23x] | 20 / 425 | worse | still moving at the last frame: 0.035 / 0.007 m/s; p95 strain 3.31 % / 3.27 %; self-x 3901 / 10632; shape vs Blender H 7.1 % |
+
+With the calibrated friction (fb6fa40, "Cloth friction" above) the table cloth row reads "worse": it is still moving at frame 72 (end speed 0.029 / 0.010 m/s, local), so its speed is bracketed here until the next rows run. The other three verdicts are unchanged.
 
 The sphere row changed with Blender's shear: before it (6e4960d, cotton's shear) our sheet came to rest at frame 140 with p95 strain 2.27 % and read "no worse"; with the calibrated `shear` 34.6 it is still moving at frame 240 and its strain is a little above Blender's. The hang now sags like Blender's (the top-edge close-up on the sheet) and fails only on strain. Our 4x-substeps hang run keeps a nearly straight top edge (5.3 % Hausdorff from our 32-substep result): more substeps stiffen the attachments even with the slack. Next: the sphere's settling, then the Cusick folds and the hang strain.
 
