@@ -108,11 +108,12 @@ pub fn options(p: &Value) -> Result<ClothOptions, String> {
 }
 
 /// Blender's default cloth in the case, in our units: bending and shear
-/// stiffness (N·m, N/m) and collider friction ([`blender_friction`]) set on
-/// `opts`, each unless the case's `meshforge` block sets it. Nothing when
-/// the case has no `blender.vertex_mass`. All were measured black-box on Blender
-/// 5.0.1 at its default stiffness (bench-blender/README.md, "Cloth
-/// bending" and "Cloth membrane"), with `h` the mesh's mean edge length,
+/// stiffness (N·m, N/m), collider friction ([`blender_friction`]) and air
+/// damping ([`BLENDER_AIR_DRAG`]) set on `opts`, each unless the case's
+/// `meshforge` block sets it. Nothing when the case has no
+/// `blender.vertex_mass`. All were measured black-box on Blender 5.0.1
+/// at its default stiffness (bench-blender/README.md, "Cloth bending",
+/// "Cloth membrane", "Cloth friction", "Cloth air drag"), with `h` the mesh's mean edge length,
 /// `m` Blender's vertex mass and `ρ` our mass per area:
 ///
 /// - bending (Peirce cantilever, `cantilever.py`): bending length
@@ -161,7 +162,22 @@ pub fn blender_material(p: &Value, mesh: &Mesh, opts: &mut ClothOptions) {
     if !ours("friction") {
         opts.friction = blender_friction(p) as f32;
     }
+    if !ours("damping") {
+        opts.damping = (BLENDER_AIR_DRAG * BLENDER_AIR_DAMPING / m) as f32;
+    }
 }
+
+/// Blender's cloth air damping as a velocity decay rate (1/s):
+/// `c = 0.239·air_damping / vertex mass`, measured black-box with free
+/// falls (`bench-blender/airdrag.py`, README "Cloth air drag"): linear in
+/// the speed (the fit dv/dt = A - c·v leaves under 1 % residual), the same
+/// for a flat and an edge-on patch, and independent of the edge length,
+/// the patch size and the quality steps, over air damping 0.5 to 5 and
+/// vertex mass 0.15 to 1.2 kg. Our `damping` is that rate exactly. Blender's
+/// gravity response (0.576·|g| in free fall) is not copied.
+const BLENDER_AIR_DRAG: f64 = 0.239;
+/// Blender's default cloth air damping (the rows do not set it).
+const BLENDER_AIR_DAMPING: f64 = 1.0;
 
 /// Blender's collider cloth friction (`collision.cloth_friction`) at its
 /// default, 5, as our Coulomb coefficient. Measured black-box with the
@@ -326,6 +342,7 @@ pub fn prepare(op: &str, p: &Value, _input: &Value) -> Option<Result<(String, Ru
                 "stretch": opts.stretch,
                 "shear": opts.shear,
                 "friction": opts.friction,
+                "damping": opts.damping,
                 "constraints": { "stretch_shear": ns, "bend": nb, "attach": na, "colours": nc },
                 "self_report": {
                     "max_strain": rep.max_strain,

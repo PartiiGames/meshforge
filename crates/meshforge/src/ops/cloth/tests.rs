@@ -959,3 +959,59 @@ fn friction_debug() {
         }
     }
 }
+
+/// Free fall mirroring bench-blender/airdrag.py: the 10 cm patch of
+/// `friction_debug` (1 cm edges, the rows' material), no collider, gravity
+/// -Z. AIRDRAG_CFG="damping,damping,...[;frames]"; with AIRDRAG_OUT=path,
+/// appends a JSON line per run with the centroid's drop at every frame
+/// (bench-blender/airdrag_fit.py fits both sides).
+#[test]
+#[ignore]
+fn airdrag_debug() {
+    use std::io::Write;
+    let cfg = std::env::var("AIRDRAG_CFG").unwrap_or("1;96".into());
+    let parts: Vec<&str> = cfg.split(';').collect();
+    let dampings: Vec<f32> = parts[0].split(',').map(|x| x.trim().parse().unwrap()).collect();
+    let frames: u32 = parts.get(1).map_or(96, |s| s.trim().parse().unwrap());
+    let mut out = std::env::var("AIRDRAG_OUT")
+        .ok()
+        .map(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).unwrap());
+    let (side, h) = (0.1f32, 0.01f32);
+    let n = (side / h).round() as u32;
+    let w = n + 1;
+    let mut cp = Vec::new();
+    for j in 0..=n {
+        for i in 0..=n {
+            cp.push([-side / 2.0 + i as f32 * h, -side / 2.0 + j as f32 * h, 0.0]);
+        }
+    }
+    let cf: Vec<[u32; 4]> = (0..n)
+        .flat_map(|j| (0..n).map(move |i| [j * w + i, j * w + i + 1, (j + 1) * w + i + 1, (j + 1) * w + i]))
+        .collect();
+    let m = Mesh::from_polygons(&cp, &cf).unwrap();
+    let (rho, vmass, g) = (0.15f64, 0.3f64, 9.81f64);
+    for &damping in &dampings {
+        let o = ClothOptions {
+            gravity: [0.0, 0.0, -9.81],
+            density: rho as f32,
+            bend: (rho * g * 0.022 * 0.5 * (h as f64).powi(3) / vmass) as f32,
+            shear: (rho * 1_610.0 * h as f64 / vmass * 4.3) as f32,
+            damping,
+            ..ClothOptions::default()
+        };
+        let mut sim = ClothSim::new(&m, &[], &o).unwrap();
+        let drop = |x: &[Point3]| -> f64 { -x.iter().map(|q| q[2] as f64).sum::<f64>() / x.len() as f64 };
+        let s0 = drop(sim.positions());
+        let mut sv = vec![0.0f64];
+        for _ in 0..frames {
+            sim.step_frame(&[]).unwrap();
+            sv.push(drop(sim.positions()) - s0);
+        }
+        let f = frames as usize;
+        println!("DRAG damping {damping} speed over last second {:.4}", sv[f] - sv[f - 24]);
+        if let Some(o) = out.as_mut() {
+            let s: Vec<String> = sv.iter().map(|x| format!("{x:.6}")).collect();
+            writeln!(o, "{{\"side\": \"meshforge\", \"damping\": {damping}, \"fps\": 24.0, \"s\": [{}]}}", s.join(", ")).unwrap();
+        }
+    }
+}
