@@ -48,6 +48,14 @@ pub(crate) struct Out<'m> {
     /// [`Out::finish`] then builds one tile and repeats it.
     #[cfg(feature = "modifiers")]
     pub(crate) tiles: usize,
+    /// The soup's edge pairing when the caller knows it (solidify): the
+    /// builder checks it and then skips its own pairing.
+    #[cfg(feature = "modifiers")]
+    pub(crate) partner: Option<Vec<u32>>,
+    /// With `partner`: the caller promises the soup is a closed manifold
+    /// (see [`Mesh::from_closed_paired`]).
+    #[cfg(feature = "modifiers")]
+    pub(crate) closed: bool,
 }
 
 impl<'m> Out<'m> {
@@ -70,6 +78,10 @@ impl<'m> Out<'m> {
             removed: vec![false; nv],
             #[cfg(feature = "modifiers")]
             tiles: 1,
+            #[cfg(feature = "modifiers")]
+            partner: None,
+            #[cfg(feature = "modifiers")]
+            closed: false,
         }
     }
 
@@ -194,8 +206,15 @@ impl<'m> Out<'m> {
     pub(crate) fn finish(self, harden: bool, nf: usize) -> Result<(Mesh, Vec<u32>), String> {
         let m = self.m;
         #[cfg(feature = "modifiers")]
-        let built =
-            Mesh::from_flat_polygons_tiled(self.pos, &self.corners, &self.offsets, self.tiles);
+        let built = match &self.partner {
+            Some(p) if self.tiles == 1 && self.closed && !p.contains(&NONE) => Ok(
+                Mesh::from_closed_paired(self.pos, &self.corners, &self.offsets, p),
+            ),
+            Some(p) if self.tiles == 1 => {
+                Mesh::from_flat_polygons_paired(self.pos, &self.corners, &self.offsets, p)
+            }
+            _ => Mesh::from_flat_polygons_tiled(self.pos, &self.corners, &self.offsets, self.tiles),
+        };
         #[cfg(not(feature = "modifiers"))]
         let built = Mesh::from_flat_polygons(&self.pos, &self.corners, &self.offsets);
         let (mut nm, rep) = built.map_err(|e| e.to_string())?;
@@ -322,7 +341,11 @@ enum Src<'a> {
     },
 }
 
-fn map_layers<'a>(src: &AttrLayers, n: usize, get: impl Fn(usize) -> Src<'a>) -> AttrLayers {
+fn map_layers<'a>(
+    src: &AttrLayers,
+    n: usize,
+    get: impl Fn(usize) -> Src<'a> + Sync + Send,
+) -> AttrLayers {
     AttrLayers {
         layers: src
             .layers
@@ -353,12 +376,23 @@ fn mix<T: Lin>(v: &[T], s: &Src<'_>) -> T {
     }
 }
 
-fn map_layer<'a>(d: &AttrData, n: usize, get: &impl Fn(usize) -> Src<'a>) -> AttrData {
+/// Each output element `i` of `d` from `get(i)` (in parallel; every element
+/// is independent, so the result does not depend on the thread count).
+fn map_layer<'a>(
+    d: &AttrData,
+    n: usize,
+    get: &(impl Fn(usize) -> Src<'a> + Sync + Send),
+) -> AttrData {
+    fn lin<'a, T: Lin>(v: &[T], n: usize, get: &(impl Fn(usize) -> Src<'a> + Sync)) -> Vec<T> {
+        let mut o = vec![T::default(); n];
+        super::super::util::fill(&mut o, |i| mix(v, &get(i)));
+        o
+    }
     match d {
-        AttrData::F32(v) => AttrData::F32((0..n).map(|i| mix(v, &get(i))).collect()),
-        AttrData::Vec2(v) => AttrData::Vec2((0..n).map(|i| mix(v, &get(i))).collect()),
-        AttrData::Vec3(v) => AttrData::Vec3((0..n).map(|i| mix(v, &get(i))).collect()),
-        AttrData::Vec4(v) => AttrData::Vec4((0..n).map(|i| mix(v, &get(i))).collect()),
+        AttrData::F32(v) => AttrData::F32(lin(v, n, get)),
+        AttrData::Vec2(v) => AttrData::Vec2(lin(v, n, get)),
+        AttrData::Vec3(v) => AttrData::Vec3(lin(v, n, get)),
+        AttrData::Vec4(v) => AttrData::Vec4(lin(v, n, get)),
         AttrData::I32(v) => AttrData::I32(
             (0..n)
                 .map(|i| match get(i) {

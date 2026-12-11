@@ -11,6 +11,7 @@ pub use array::{
     array, predict_array_faces, ArrayError, ArrayMode, ArrayOptions, ArrayResult, MAX_ARRAY_COUNT,
     NO_GRID,
 };
+pub(crate) use solidify::solidify_with;
 pub use solidify::{
     predict_solidify_faces, solidify, SolidifyError, SolidifyOptions, SolidifyResult,
 };

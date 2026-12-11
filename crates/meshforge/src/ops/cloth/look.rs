@@ -23,7 +23,7 @@
 use crate::attr::{AttrData, AttrDomain, AttrKind, NORMAL, TANGENT};
 use crate::math::Point3;
 use crate::mesh::Mesh;
-use crate::modifiers::{predict_solidify_faces, solidify, ModifierKind, SolidifyOptions};
+use crate::modifiers::{predict_solidify_faces, solidify_with, ModifierKind, SolidifyOptions};
 use crate::ops::{corner_normals, subdivide_catmull_clark, NormalMode};
 use crate::MAX_COORDINATE;
 
@@ -196,18 +196,26 @@ fn apply_in_place(m: &mut Mesh, look: &ClothLook) -> Result<(), LookError> {
     if look.subdivide > 0 {
         subdivide_catmull_clark(m, look.subdivide);
     }
-    // The surface's vertex normals (the ones solidify offsets along).
-    let smooth = (look.normals == LookNormals::SmoothShells).then(|| m.vertex_normals());
+    // The surface's vertex normals: solidify offsets along them and the
+    // smooth shells are shaded with them, so they are computed once.
+    let need = look.normals == LookNormals::SmoothShells || look.thickness > 0.0;
+    let vn = need.then(|| m.vertex_normals());
     let (nv, nf) = (m.vertex_slots(), m.face_slots());
-    if look.thickness > 0.0 {
+    let smooth = if look.thickness > 0.0 {
         let o = SolidifyOptions {
             thickness: look.thickness,
             offset: look.offset,
             even_thickness: false,
             fill_rim: true,
         };
-        solidify(m, &o).map_err(|e| LookError::Internal(e.to_string()))?;
-    }
+        let keep = (look.normals == LookNormals::SmoothShells)
+            .then(|| vn.clone())
+            .flatten();
+        solidify_with(m, &o, vn).map_err(|e| LookError::Internal(e.to_string()))?;
+        keep
+    } else {
+        vn.filter(|_| look.normals == LookNormals::SmoothShells)
+    };
     let n = match (look.normals, smooth) {
         (LookNormals::None, _) => return Ok(()),
         (LookNormals::Auto(a), _) => corner_normals(m, NormalMode::Auto { angle_deg: a }),
@@ -231,33 +239,33 @@ fn smooth_shell_normals(
     nv: usize,
     nf: usize,
 ) -> Vec<crate::math::Vec3> {
-    let mut src = Vec::with_capacity(m.vertex_slots().saturating_sub(nv));
-    for v in 0..nv {
-        if m.vertex_faces(crate::VertId(v as u32)).next().is_some() {
-            src.push(v);
+    // Inner twin `nv + k` belongs to the k-th used surface vertex.
+    let mut used = vec![false; nv];
+    for x in &m.he {
+        if x.face != crate::mesh::NONE && (x.from as usize) < nv {
+            used[x.from as usize] = true;
         }
     }
-    let inner_end = 2 * nf;
+    let src: Vec<usize> = (0..nv).filter(|&v| used[v]).collect();
+    drop(used);
+    let inner_end = 2 * nf as u32;
     let mut out = vec![[0.0f32; 3]; m.halfedge_slots()];
-    for f in m.faces() {
-        let fi = f.index();
-        if fi >= inner_end {
-            let n = m.face_normal(f);
-            for h in m.face_halfedges(f) {
-                out[h.index()] = n;
-            }
-            continue;
-        }
-        for h in m.face_halfedges(f) {
-            let v = m.from_vertex(h).index();
-            out[h.index()] = if v < nv {
+    crate::ops::util::fill(&mut out, |h| {
+        let x = &m.he[h];
+        if x.face == crate::mesh::NONE || x.from >= crate::mesh::DEAD {
+            [0.0; 3]
+        } else if x.face >= inner_end {
+            m.face_normal(crate::FaceId(x.face))
+        } else {
+            let v = x.from as usize;
+            if v < nv {
                 vn[v]
             } else {
                 let n = vn[src[v - nv]];
                 [-n[0], -n[1], -n[2]]
-            };
+            }
         }
-    }
+    });
     out
 }
 

@@ -10,7 +10,7 @@
 //! at corners. Layers and skin weights are copied to the twins.
 
 use crate::math::{add, dot, scale, Vec3};
-use crate::mesh::Mesh;
+use crate::mesh::{Mesh, DEAD, NONE};
 use crate::ops::bevel::assemble::Out;
 use crate::{FaceId, Remap, VertId};
 
@@ -87,6 +87,31 @@ pub fn predict_solidify_faces(faces: usize, boundary_edges: usize, fill_rim: boo
 /// Solidifies `mesh`. Input faces keep their ids (the outer shell); the inner
 /// shell and rim are appended.
 pub fn solidify(mesh: &mut Mesh, opts: &SolidifyOptions) -> Result<SolidifyResult, SolidifyError> {
+    solidify_with(mesh, opts, None)
+}
+
+/// [`solidify`] with the input's vertex normals already computed
+/// (`Mesh::vertex_normals` of `mesh` as given, which must have no
+/// tombstones): the cloth look computes them once for its shading too. The
+/// result is the same, bit for bit.
+pub(crate) fn solidify_with(
+    mesh: &mut Mesh,
+    opts: &SolidifyOptions,
+    normals: Option<Vec<crate::math::Vec3>>,
+) -> Result<SolidifyResult, SolidifyError> {
+    solidify_impl(mesh, opts, normals, true)
+}
+
+/// [`solidify_with`]; `pair` hands the builder the edge pairing of the
+/// result, which solidify knows from the input's half-edges (see
+/// [`soup_partners`]), instead of having it sort every edge. Off only in
+/// the tests that check both give the same mesh.
+fn solidify_impl(
+    mesh: &mut Mesh,
+    opts: &SolidifyOptions,
+    normals: Option<Vec<crate::math::Vec3>>,
+    pair: bool,
+) -> Result<SolidifyResult, SolidifyError> {
     let t = opts.thickness;
     if !(t.is_finite() && t >= 0.0) {
         return Err(SolidifyError::BadThickness(t));
@@ -104,8 +129,16 @@ pub fn solidify(mesh: &mut Mesh, opts: &SolidifyOptions) -> Result<SolidifyResul
     let m: &Mesh = mesh;
     let nv = m.vertex_slots();
     let nf = m.face_slots();
-    let normals = m.vertex_normals();
-    let fnorm = m.face_normals();
+    let normals = match normals {
+        Some(n) if res.remap.is_none() && n.len() == nv => n,
+        _ => m.vertex_normals(),
+    };
+    // Face normals are only needed for even thickness.
+    let fnorm = if opts.even_thickness {
+        m.face_normals()
+    } else {
+        Vec::new()
+    };
     // Per-vertex offset length factor for even thickness.
     let factor = |v: usize| -> f32 {
         if !opts.even_thickness {
@@ -127,11 +160,14 @@ pub fn solidify(mesh: &mut Mesh, opts: &SolidifyOptions) -> Result<SolidifyResul
     let inner_shift = t * (opts.offset - 1.0) * 0.5;
     let shift = |v: usize, s: f32| -> Vec3 { scale(normals[v], s * factor(v)) };
     let mut out = Out::new(m);
-    let used: Vec<bool> = (0..nv)
-        .map(|v| {
-            m.is_vertex_alive(VertId(v as u32)) && m.vertex_faces(VertId(v as u32)).next().is_some()
-        })
-        .collect();
+    // A vertex is used if some face has a corner at it (the mesh is compact
+    // here, so every half-edge slot is live).
+    let mut used = vec![false; nv];
+    for x in &m.he {
+        if x.face != NONE {
+            used[x.from as usize] = true;
+        }
+    }
     if outer_shift != 0.0 {
         for v in 0..nv {
             if used[v] {
@@ -148,25 +184,50 @@ pub fn solidify(mesh: &mut Mesh, opts: &SolidifyOptions) -> Result<SolidifyResul
     let faces: Vec<FaceId> = m.faces().collect();
     let mut verts = Vec::new();
     let mut src = Vec::new();
+    // Soup corner of each half-edge slot in the outer and the inner shell
+    // (the inner corner whose source is that half-edge), and the first
+    // corner of each rim by its face half-edge.
+    let nh = m.halfedge_slots();
+    let mut co = vec![NONE; if pair { nh } else { 0 }];
+    let mut ci = vec![NONE; if pair { nh } else { 0 }];
+    let mut corner = 0u32;
+    // Every face has distinct vertices (the closed build needs that).
+    let mut distinct = true;
     for &f in &faces {
         verts.clear();
         src.clear();
         for h in m.face_halfedges(f) {
             verts.push(m.from_vertex(h).0);
             src.push(h.0);
+            if pair {
+                co[h.index()] = corner;
+                corner += 1;
+            }
         }
+        distinct &= (1..verts.len()).all(|i| !verts[..i].contains(&verts[i]));
         out.push_face_copy(&verts, &src, f.0);
     }
     for &f in &faces {
         verts.clear();
         src.clear();
-        let hs: Vec<_> = m.face_halfedges(f).collect();
-        for h in hs.iter().rev() {
-            verts.push(twin[m.from_vertex(*h).index()]);
+        // The face's half-edges backwards, starting from the last.
+        let h0 = m.prev(crate::HalfEdgeId(m.f_he[f.index()]));
+        let mut h = h0;
+        loop {
+            verts.push(twin[m.from_vertex(h).index()]);
             src.push(h.0);
+            if pair {
+                ci[h.index()] = corner;
+                corner += 1;
+            }
+            h = m.prev(h);
+            if h == h0 {
+                break;
+            }
         }
         out.push_face_copy(&verts, &src, f.0);
     }
+    let mut rim_of: Vec<(u32, u32)> = Vec::new();
     let mut rims = 0usize;
     if opts.fill_rim {
         for loop_ in m.boundary_loops() {
@@ -187,10 +248,23 @@ pub fn solidify(mesh: &mut Mesh, opts: &SolidifyOptions) -> Result<SolidifyResul
                     &[hn.0, hi.0, hi.0, hn.0],
                     fsrc.0,
                 );
+                if pair {
+                    rim_of.push((hi.0, corner));
+                    corner += 4;
+                }
                 rims += 1;
             }
         }
     }
+    if pair {
+        out.partner = soup_partners(m, &co, &ci, &rim_of, corner as usize);
+        // With every corner paired the soup is a closed manifold: one fan
+        // per vertex and no repeated edge (checked in `soup_partners`),
+        // faces with distinct vertices (checked above).
+        out.closed = distinct;
+    }
+    #[cfg(test)]
+    PAIRED.with(|p| p.set(out.partner.is_some()));
     let (nm, _) = out.finish(false, nf).map_err(SolidifyError::Internal)?;
     let live = faces.len();
     res.shell_faces = (nf..nf + live).map(|f| FaceId(f as u32)).collect();
@@ -200,6 +274,133 @@ pub fn solidify(mesh: &mut Mesh, opts: &SolidifyOptions) -> Result<SolidifyResul
     res.shell_vertices = (nv..nm.vertex_slots()).map(|v| VertId(v as u32)).collect();
     *mesh = nm;
     Ok(res)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whether the last solidify on this thread handed the builder a pairing.
+    static PAIRED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The edge pairing of solidify's soup (partner corner per corner, `NONE`
+/// for a border), or `None` when it is not a plain one where the builder's
+/// own pairing could differ: a vertex on the border more than once (its rim
+/// edges would be used four times). Outer corner of `h` (`co[h]`) pairs
+/// with its twin's outer corner, or with its rim's first edge (b -> a); the
+/// inner corner with source `h` (`ci[h]`, edge `h'` reversed with
+/// `h' = prev(h)`) pairs with the inner corner of `next(twin(h'))`, or with
+/// the rim's third edge (a' -> b'); a rim's second edge (a -> a') pairs with
+/// the fourth (b' -> b) of the rim whose `b` is this `a`.
+fn soup_partners(
+    m: &Mesh,
+    co: &[u32],
+    ci: &[u32],
+    rim_of: &[(u32, u32)],
+    nc: usize,
+) -> Option<Vec<u32>> {
+    let he = &m.he;
+    let face = |h: u32| he[h as usize].face != NONE;
+    // Two edges between the same two vertices would put a soup edge in use
+    // three or four times, and a vertex with more than one fan would need
+    // splitting: leave those meshes to the builder. Each vertex's fan walk
+    // must cover all its outgoing half-edges, with distinct targets.
+    let nv = m.vertex_slots();
+    let mut deg = vec![0u32; nv];
+    for x in he.iter() {
+        if x.from < DEAD {
+            deg[x.from as usize] += 1;
+        }
+    }
+    let mut bad = vec![false; nv];
+    crate::ops::util::fill(&mut bad, |v| {
+        let h0 = m.v_he[v];
+        if h0 >= DEAD {
+            return deg[v] != 0;
+        }
+        let d = deg[v] as usize;
+        let mut small = [0u32; 16];
+        let mut big: Vec<u32> = Vec::new();
+        let (mut k, mut h) = (0usize, h0);
+        loop {
+            let t = he[(h ^ 1) as usize].from;
+            if d <= small.len() {
+                if k == d || small[..k].contains(&t) {
+                    return true;
+                }
+                small[k] = t;
+            } else {
+                if k == d {
+                    return true;
+                }
+                big.push(t);
+            }
+            k += 1;
+            h = he[(h ^ 1) as usize].next;
+            if h == h0 {
+                break;
+            }
+        }
+        if k != d {
+            return true;
+        }
+        big.sort_unstable();
+        big.windows(2).any(|w| w[0] == w[1])
+    });
+    if bad.contains(&true) {
+        return None;
+    }
+    drop(bad);
+    drop(deg);
+    let mut rim_by_hi = vec![NONE; he.len()];
+    let mut rim_by_b = vec![NONE; m.vertex_slots()];
+    let mut seen_a = vec![false; m.vertex_slots()];
+    for &(hi, r) in rim_of {
+        rim_by_hi[hi as usize] = r;
+        let a = he[hi as usize].from as usize;
+        let b = he[(hi ^ 1) as usize].from as usize;
+        if rim_by_b[b] != NONE || seen_a[a] {
+            return None;
+        }
+        rim_by_b[b] = r;
+        seen_a[a] = true;
+    }
+    let mut p = vec![NONE; nc];
+    for h in 0..he.len() as u32 {
+        let c = co[h as usize];
+        if c != NONE {
+            let t = h ^ 1;
+            p[c as usize] = if face(t) {
+                co[t as usize]
+            } else {
+                rim_by_hi[h as usize]
+            };
+        }
+        let c = ci[h as usize];
+        if c != NONE {
+            let g = he[h as usize].prev;
+            let t = g ^ 1;
+            p[c as usize] = if face(t) {
+                ci[he[t as usize].next as usize]
+            } else {
+                match rim_by_hi[g as usize] {
+                    NONE => NONE,
+                    r => r + 2,
+                }
+            };
+        }
+    }
+    for &(hi, r) in rim_of {
+        let a = he[hi as usize].from as usize;
+        p[r as usize] = co[hi as usize];
+        p[r as usize + 2] = ci[he[hi as usize].next as usize];
+        let rb = rim_by_b[a];
+        if rb == NONE {
+            return None;
+        }
+        p[r as usize + 1] = rb + 3;
+        p[rb as usize + 3] = r + 1;
+    }
+    Some(p)
 }
 
 #[cfg(test)]
@@ -290,5 +491,130 @@ mod tests {
         )
         .unwrap();
         assert_eq!(m, before);
+    }
+
+    /// The pairing solidify hands the builder gives the same mesh as the
+    /// builder's own, bit for bit, on every kind of input; inputs it cannot
+    /// pair (a vertex on the border twice, two edges between the same two
+    /// vertices) fall back to the builder, and so do faces it cleans.
+    #[test]
+    fn known_pairing_gives_the_same_mesh() {
+        use crate::attr::{AttrData, AttrDomain, AttrKind};
+        let check = |name: &str, m: &Mesh, o: &SolidifyOptions| -> bool {
+            let (mut a, mut b) = (m.clone(), m.clone());
+            let ra = solidify_impl(&mut a, o, None, true).unwrap();
+            let paired = PAIRED.with(|p| p.get());
+            let rb = solidify_impl(&mut b, o, None, false).unwrap();
+            assert_eq!(ra, rb, "{name}");
+            assert_eq!(a, b, "{name} {o:?}");
+            a.validate().unwrap();
+            paired
+        };
+        let opts = [
+            SolidifyOptions::default(),
+            SolidifyOptions {
+                thickness: 0.05,
+                offset: 0.0,
+                even_thickness: true,
+                fill_rim: true,
+            },
+            SolidifyOptions {
+                thickness: 0.05,
+                offset: 1.0,
+                even_thickness: false,
+                fill_rim: false,
+            },
+        ];
+        // A wavy grid with a vertex layer (UVs come with the grid).
+        let mut g = Mesh::grid(9, 7, 2.0, 1.5);
+        for p in g.positions_mut() {
+            p[2] = 0.1 * (p[0] * 3.0).sin() * p[1];
+        }
+        let nv = g.vertex_slots();
+        g.add_attr(AttrDomain::Vertex, "w", AttrKind::F32);
+        g.set_attr(
+            AttrDomain::Vertex,
+            "w",
+            AttrData::F32((0..nv).map(|i| i as f32).collect()),
+        )
+        .unwrap();
+        // The same grid cut into triangles.
+        let tris: Vec<[u32; 3]> = g
+            .triangulate()
+            .iter()
+            .map(|t| t.map(|h| g.from_vertex(h).0))
+            .collect();
+        let tri = Mesh::from_polygons(g.positions(), &tris).unwrap();
+        // A grid with a hole and tombstones (solidify compacts first).
+        let mut holed = Mesh::grid(6, 6, 1.0, 1.0);
+        for f in [14u32, 15, 20] {
+            holed.delete_face(FaceId(f), true).unwrap();
+        }
+        // A 2 x 2 grid without two diagonal quads: the centre vertex is on
+        // the border twice (the builder would split it; edits keep it).
+        let mut bow = Mesh::grid(2, 2, 1.0, 1.0);
+        for f in [0u32, 3] {
+            bow.delete_face(FaceId(f), true).unwrap();
+        }
+        // A nine-sided face (the builder's cleaning path).
+        let ring: Vec<[f32; 3]> = (0..9)
+            .map(|i| {
+                let a = i as f32 * std::f32::consts::TAU / 9.0;
+                [a.cos(), a.sin(), 0.0]
+            })
+            .collect();
+        let ngon = Mesh::from_polygons(&ring, &[(0..9u32).collect::<Vec<_>>()]).unwrap();
+        let cases: Vec<(&str, Mesh, bool)> = vec![
+            ("grid", g, true),
+            ("tri", tri, true),
+            ("cube", Mesh::cube(1.0), true),
+            ("sphere", Mesh::uv_sphere(1.0, 16, 8), true),
+            ("holed", holed, true),
+            ("bow", bow, false),
+            ("ngon", ngon, true),
+        ];
+        for (name, m, want) in &cases {
+            for (k, o) in opts.iter().enumerate() {
+                let paired = check(name, m, o);
+                // Without rims every border edge is simply unpaired.
+                let want = *want || !o.fill_rim;
+                assert_eq!(paired, want, "{name} options {k}");
+            }
+        }
+        // Random holes in a grid and a sphere (bow ties, islands, single
+        // faces): both builds agree whichever path each one takes.
+        let mut seed = 0x9e37_79b9u32;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        let (mut fast, mut slow) = (0, 0);
+        for round in 0..40 {
+            let mut m = if round % 2 == 0 {
+                Mesh::grid(7, 6, 1.0, 1.0)
+            } else {
+                Mesh::uv_sphere(1.0, 10, 6)
+            };
+            let nf = m.face_slots() as u32;
+            for _ in 0..(rnd() % (nf / 2)) {
+                let f = FaceId(rnd() % nf);
+                if m.is_face_alive(f) {
+                    m.delete_face(f, rnd() % 2 == 0).unwrap();
+                }
+            }
+            if m.num_faces() == 0 {
+                continue;
+            }
+            for o in &opts {
+                if check("random", &m, o) {
+                    fast += 1;
+                } else {
+                    slow += 1;
+                }
+            }
+        }
+        assert!(fast > 20 && slow > 5, "both paths covered: {fast} {slow}");
     }
 }

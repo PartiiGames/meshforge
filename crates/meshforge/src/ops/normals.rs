@@ -48,7 +48,25 @@ pub fn face_normals(mesh: &Mesh) -> Vec<Vec3> {
 /// Angle-weighted vertex normals by vertex slot (zero for isolated/deleted).
 pub fn vertex_normals(mesh: &Mesh) -> Vec<Vec3> {
     let nch = mesh.f_he.len().div_ceil(CHUNK_FACES).max(1);
+    let nv = mesh.v_he.len();
+    // When most faces reach across more vertices than a chunk owns (a
+    // subdivided mesh: each face has an old vertex, edge points and a face
+    // point from three separate ranges), nearly every corner would take the
+    // stray path; gathering each vertex's one-ring is cheaper there. A few
+    // far faces (a torus's wrap-around row) stay on the chunked kernel.
+    if nch > 1 && face_spans(mesh, nv / nch).1 > 0.25 {
+        return vertex_normals_gather(mesh);
+    }
     vertex_normals_chunked(mesh, nch, None)
+}
+
+/// Vertex normals by a gather over each one-ring with the face normals
+/// computed once: the same sums as [`ring_normal`], bit for bit.
+fn vertex_normals_gather(mesh: &Mesh) -> Vec<Vec3> {
+    let fnorm = face_normals(mesh);
+    let mut out = vec![[0.0f32; 3]; mesh.v_he.len()];
+    fill(&mut out, |v| ring_normal_with(mesh, &fnorm, v as u32));
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -216,9 +234,17 @@ fn split_ranges<'a>(out: &'a mut [Vec3], b: &[usize]) -> Vec<(usize, &'a mut [Ve
 /// sample of faces (how far a face reaches past a chunk's range), clamped to
 /// [256, `max`] (`max` at least 256).
 fn window_len(mesh: &Mesh, max: usize) -> usize {
+    let (span, _) = face_spans(mesh, usize::MAX);
+    (span + span / 4 + 16).clamp(256, max.max(256))
+}
+
+/// Over a sample of up to 4096 faces: the largest vertex-index span of a
+/// face, and the share of sampled faces whose span is over `far`.
+fn face_spans(mesh: &Mesh, far: usize) -> (usize, f32) {
     let he = &mesh.he;
     let step = (mesh.f_he.len() / 4096).max(1);
     let mut span = 0usize;
+    let (mut n, mut nfar) = (0usize, 0usize);
     for &h0 in mesh.f_he.iter().step_by(step) {
         if h0 == DEAD {
             continue;
@@ -234,9 +260,12 @@ fn window_len(mesh: &Mesh, max: usize) -> usize {
                 break;
             }
         }
-        span = span.max((mx - mn) as usize);
+        let s = (mx - mn) as usize;
+        span = span.max(s);
+        n += 1;
+        nfar += usize::from(s > far);
     }
-    (span + span / 4 + 16).clamp(256, max.max(256))
+    (span, nfar as f32 / n.max(1) as f32)
 }
 
 #[inline(always)]
@@ -544,6 +573,34 @@ fn ngon_weights(pos: &[Vec3], c: &[u32], mut f: impl FnMut(u32, Vec3)) {
 /// Angle-weighted normal of vertex `v` from a walk around its one-ring,
 /// with the face normals and corner angles of the block kernels.
 fn ring_normal(mesh: &Mesh, v: u32) -> Vec3 {
+    ring_sum(mesh, v, |f| {
+        let he = &mesh.he;
+        let p = |h: u32| mesh.pos[he[h as usize].from as usize];
+        let s0 = mesh.f_he[f as usize];
+        let s1 = he[s0 as usize].next;
+        let s2 = he[s1 as usize].next;
+        let s3 = he[s2 as usize].next;
+        let n = if s3 == s0 {
+            cross(sub(p(s1), p(s0)), sub(p(s2), p(s0)))
+        } else if he[s3 as usize].next == s0 {
+            cross(sub(p(s2), p(s0)), sub(p(s3), p(s1)))
+        } else {
+            mesh.face_newell(crate::FaceId(f))
+        };
+        normalize(n)
+    })
+}
+
+/// [`ring_normal`] with the unit face normals given ([`face_normals`]
+/// computes them with the same formulas).
+fn ring_normal_with(mesh: &Mesh, fnorm: &[Vec3], v: u32) -> Vec3 {
+    ring_sum(mesh, v, |f| fnorm[f as usize])
+}
+
+/// The angle-weighted sum around `v`'s one-ring, normalised, with the unit
+/// normal of face `f` from `face_n(f)`.
+#[inline(always)]
+fn ring_sum(mesh: &Mesh, v: u32, face_n: impl Fn(u32) -> Vec3) -> Vec3 {
     let he = &mesh.he;
     let pos = &mesh.pos;
     let h0 = mesh.v_he[v as usize];
@@ -556,18 +613,7 @@ fn ring_normal(mesh: &Mesh, v: u32) -> Vec3 {
     loop {
         let x = he[h as usize];
         if x.face != NONE {
-            let s0 = mesh.f_he[x.face as usize];
-            let s1 = he[s0 as usize].next;
-            let s2 = he[s1 as usize].next;
-            let s3 = he[s2 as usize].next;
-            let n = if s3 == s0 {
-                cross(sub(p(s1), p(s0)), sub(p(s2), p(s0)))
-            } else if he[s3 as usize].next == s0 {
-                cross(sub(p(s2), p(s0)), sub(p(s3), p(s1)))
-            } else {
-                mesh.face_newell(crate::FaceId(x.face))
-            };
-            let n = normalize(n);
+            let n = face_n(x.face);
             let pv = pos[v as usize];
             let a = sub(p(h ^ 1), pv);
             let b = sub(p(x.prev), pv);
@@ -1344,6 +1390,53 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// A mesh whose faces span far more vertices than a chunk owns takes the
+    /// gather path, within the same error bound, equal to the one-ring
+    /// recompute bit for bit, and close to the chunked kernel.
+    #[test]
+    fn scattered_vertex_order_gathers() {
+        let g = Mesh::grid(120, 90, 3.0, 2.0);
+        let nv = g.vertex_slots();
+        // A fixed scramble of the vertex numbers (odd multiplier mod nv).
+        let perm: Vec<u32> = (0..nv).map(|i| ((i * 7919 + 13) % nv) as u32).collect();
+        let mut pos = vec![[0.0f32; 3]; nv];
+        for (v, p) in g.positions().iter().enumerate() {
+            let (x, y) = (p[0], p[1]);
+            pos[perm[v] as usize] = [x, y, 0.2 * (x * 2.0).sin() * (y * 1.5).cos()];
+        }
+        let faces: Vec<Vec<u32>> = g
+            .faces()
+            .map(|f| g.face_vertices(f).map(|v| perm[v.index()]).collect())
+            .collect();
+        let m = Mesh::from_polygons(&pos, &faces).unwrap();
+        let nch = m.f_he.len().div_ceil(CHUNK_FACES);
+        assert!(
+            nch > 1 && face_spans(&m, nv / nch).1 > 0.25,
+            "takes the gather path"
+        );
+        let n = vertex_normals(&m);
+        let (e, _) = max_err(&m, &n);
+        assert!(e < 2e-6, "{e}");
+        for v in 0..nv as u32 {
+            assert_eq!(n[v as usize], ring_normal(&m, v));
+        }
+        let c = vertex_normals_chunked(&m, nch, None);
+        let worst = (0..nv)
+            .map(|v| 1.0 - dot(n[v], c[v]))
+            .fold(0.0f32, f32::max);
+        assert!(worst < 1e-6, "{worst}");
+        // Ordered meshes, even with a wrap-around row, stay chunked.
+        for m in [
+            Mesh::grid(200, 100, 1.0, 1.0),
+            Mesh::uv_sphere(1.0, 256, 128),
+            Mesh::torus(1.0, 0.3, 256, 64),
+        ] {
+            let nch = m.f_he.len().div_ceil(CHUNK_FACES);
+            assert!(nch > 1);
+            assert!(face_spans(&m, m.v_he.len() / nch).1 < 0.05);
         }
     }
 

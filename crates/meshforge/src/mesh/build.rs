@@ -183,6 +183,123 @@ impl Mesh {
             .map(|(m, r)| (m, r.expect("report requested")))
     }
 
+    /// Same result as [`Mesh::from_flat_polygons`] from owned positions, with
+    /// the edge pairing given (`partner[c]`: the corner using corner `c`'s
+    /// edge the other way, or `NONE`), as the builder would find it for a
+    /// soup whose every edge is used once, or twice in opposite directions
+    /// (the caller's promise: no edge is used three times or more). The
+    /// pairing is checked to be symmetric and on opposite edges; if it is
+    /// not, or the soup needs cleaning, the builder pairs the edges itself.
+    #[cfg(feature = "modifiers")]
+    pub(crate) fn from_flat_polygons_paired(
+        positions: Vec<Point3>,
+        corners: &[u32],
+        offsets: &[u32],
+        partner: &[u32],
+    ) -> Result<(Mesh, BuildReport), BuildError> {
+        build_counted_with(
+            Cow::Owned(positions),
+            corners,
+            offsets,
+            true,
+            None,
+            Some(partner),
+        )
+        .map(|(m, r, _)| (m, r.expect("report requested")))
+    }
+
+    /// Same result as [`Mesh::from_flat_polygons`] for a soup that is already
+    /// a closed manifold, with its edge pairing given: the caller promises
+    /// that every face has 3 or more distinct vertices, that `partner` is
+    /// symmetric with each pair on one edge in opposite directions, and
+    /// that each vertex's corners form one fan (a closed 2-manifold with no
+    /// repeated edge, as solidify with rims makes from a valid mesh). Then
+    /// the builder would neither clean, cut nor split anything, and the
+    /// half-edges can be numbered directly. Every corner must be paired.
+    #[cfg(feature = "modifiers")]
+    pub(crate) fn from_closed_paired(
+        positions: Vec<Point3>,
+        corners: &[u32],
+        offsets: &[u32],
+        partner: &[u32],
+    ) -> (Mesh, BuildReport) {
+        let nc = corners.len();
+        let nf = offsets.len() - 1;
+        assert!(partner.len() == nc && nc < (DEAD / 4) as usize);
+        debug_assert!(!partner.contains(&NONE));
+        debug_assert!(pairing_holds(partner, corners, &{
+            let mut cto = vec![0u32; nc];
+            for f in 0..nf {
+                let (s, e) = (offsets[f] as usize, offsets[f + 1] as usize);
+                cto[s..e - 1].copy_from_slice(&corners[s + 1..e]);
+                cto[e - 1] = corners[s];
+            }
+            cto
+        }));
+        // Half-edge numbering as the builder's: edges in order of their
+        // first corner, the first corner's half-edge even.
+        let mut c2h: Vec<u32> = vec![NONE; nc];
+        let mut ne = 0u32;
+        for c in 0..nc {
+            if c2h[c] == NONE {
+                c2h[c] = 2 * ne;
+                c2h[partner[c] as usize] = 2 * ne + 1;
+                ne += 1;
+            }
+        }
+        let nh = 2 * ne as usize;
+        let mut he = vec![
+            HalfEdge {
+                from: NONE,
+                next: NONE,
+                prev: NONE,
+                face: NONE,
+            };
+            nh
+        ];
+        let mut corner_origin = vec![NONE; nh];
+        let mut f_he = Vec::with_capacity(nf);
+        for f in 0..nf {
+            let (s, e) = (offsets[f] as usize, offsets[f + 1] as usize);
+            debug_assert!(e - s >= 3);
+            f_he.push(c2h[s]);
+            for c in s..e {
+                let cn = if c + 1 == e { s } else { c + 1 };
+                let cp = if c == s { e - 1 } else { c - 1 };
+                let h = c2h[c] as usize;
+                he[h] = HalfEdge {
+                    from: corners[c],
+                    next: c2h[cn],
+                    prev: c2h[cp],
+                    face: f as u32,
+                };
+                corner_origin[h] = c as u32;
+            }
+        }
+        // Each vertex's first corner (every fan is one closed fan).
+        let nv = positions.len();
+        let mut v_he = vec![NONE; nv];
+        for c in (0..nc).rev() {
+            v_he[corners[c] as usize] = c2h[c];
+        }
+        let report = BuildReport {
+            vertex_origin: (0..nv as u32).collect(),
+            face_origin: (0..nf as u32).collect(),
+            corner_origin,
+            dropped_faces: Vec::new(),
+            split_vertices: 0,
+            nonmanifold_edges: 0,
+        };
+        let mesh = Mesh {
+            v_he,
+            pos: positions,
+            he,
+            f_he,
+            ..Mesh::default()
+        };
+        (mesh, report)
+    }
+
     /// Same result as [`Mesh::from_flat_polygons`], faster when the soup is
     /// `tiles` disjoint copies of its first tile: tile `k` has the positions
     /// `k * nv ..`, faces `k * nf ..` and corners equal to tile 0's plus
@@ -388,6 +505,19 @@ pub(crate) fn build_counted(
     want_report: bool,
     groups: Option<&[u32]>,
 ) -> Result<(Mesh, Option<BuildReport>, BuildCounts), BuildError> {
+    build_counted_with(positions, corners, offsets, want_report, groups, None)
+}
+
+/// [`build_counted`] with an optional known edge pairing (see
+/// [`Mesh::from_flat_polygons_paired`]).
+fn build_counted_with(
+    positions: Cow<'_, [Point3]>,
+    corners: &[u32],
+    offsets: &[u32],
+    want_report: bool,
+    groups: Option<&[u32]>,
+    known: Option<&[u32]>,
+) -> Result<(Mesh, Option<BuildReport>, BuildCounts), BuildError> {
     let np = positions.len();
     if np >= (DEAD / 4) as usize || corners.len() >= (DEAD / 4) as usize {
         return Err(BuildError::TooLarge);
@@ -517,21 +647,27 @@ pub(crate) fn build_counted(
     }
 
     // --- 3: edge pairing (bucket by min endpoint, sort bucket by max) ----
-    let mut cnt: Vec<u32> = vec![0; nv0 + 1];
-    for c in 0..nc {
-        cnt[fv[c].min(cto[c]) as usize + 1] += 1;
-    }
-    for i in 0..nv0 {
-        cnt[i + 1] += cnt[i];
-    }
-    let mut partner: Vec<u32> = vec![NONE; nc];
-    let nonmanifold_edges = match groups {
-        None => pair_edges_fast(fv, &cto, &cnt, &mut partner),
-        Some(g) => pair_edges(fv, &cto, &cnt, &mut partner, |run, p| {
-            pair_by_group(run, g, &forig, foff, fv, p)
-        }),
+    let given = known.filter(|p| groups.is_none() && clean && pairing_holds(p, fv, &cto));
+    let mut partner: Vec<u32>;
+    let nonmanifold_edges = if let Some(p) = given {
+        partner = p.to_vec();
+        0
+    } else {
+        let mut cnt: Vec<u32> = vec![0; nv0 + 1];
+        for c in 0..nc {
+            cnt[fv[c].min(cto[c]) as usize + 1] += 1;
+        }
+        for i in 0..nv0 {
+            cnt[i + 1] += cnt[i];
+        }
+        partner = vec![NONE; nc];
+        match groups {
+            None => pair_edges_fast(fv, &cto, &cnt, &mut partner),
+            Some(g) => pair_edges(fv, &cto, &cnt, &mut partner, |run, p| {
+                pair_by_group(run, g, &forig, foff, fv, p)
+            }),
+        }
     };
-    drop(cnt);
 
     // Assign edges in corner order: each paired corner couple shares one
     // edge; each unpaired corner gets an edge with a boundary twin.
@@ -828,6 +964,19 @@ pub(crate) fn build_counted(
         ..Mesh::default()
     };
     Ok((mesh, report, counts))
+}
+
+/// True if `p` is a consistent pairing: symmetric, each pair on one edge in
+/// opposite directions. That it is the pairing [`pair_edges_fast`] would
+/// find (no edge used a third time) is the caller's promise.
+fn pairing_holds(p: &[u32], fv: &[u32], cto: &[u32]) -> bool {
+    p.len() == fv.len()
+        && p.iter().enumerate().all(|(c, &q)| {
+            q == NONE || {
+                let q = q as usize;
+                q < p.len() && p[q] as usize == c && fv[q] == cto[c] && cto[q] == fv[c]
+            }
+        })
 }
 
 /// [`pair_edges`] without face groups, where the order of an edge's uses
