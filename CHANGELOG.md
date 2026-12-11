@@ -119,6 +119,42 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Added
 
+- **Cloth simulation** (`cloth_simulate`; `meshforge::ops::cloth`): a mesh
+  simulated as cloth with extended position-based dynamics (small substeps):
+  stretch, shear and bending in physical units (N/m, N·m) with fabric
+  presets (`cotton`, `silk`, `denim`, `leather`, `jersey`), gravity,
+  damping, pins (any selector) with long-range attachments, and collision
+  with static meshes (BVH, pseudo-normal signed distance, friction). Runs a
+  number of frames or until the cloth comes to rest; the same result on any
+  thread count, native or wasm (hashed on both, with and without rayon).
+  Bounded per call (vertices x (1 + colliders) x frames x substeps, at most
+  16 colliders; `budget_exceeded` with `limit_kind` `cloth`). Penetration
+  reports count any depth inside a closed collider. Self-collision is not
+  handled yet. New bench rows against Blender 5.0.1's cloth modifier:
+  `cloth_hang_2pin_10k`, `cloth_drape_sphere_40k`, `cloth_cusick_10k`
+  (ISO 9073-9 drape coefficient and nodes), `cloth_tablecloth_20k`, judged
+  per side on penetrations, self-intersections, edge strain, pins and speed
+  at the last frame; the hang row also on its shape against Blender's
+  (Hausdorff at most 10%) and the Cusick row on its drape coefficient
+  (within 0.05 of Blender's). The rows run Blender's bending: its bending
+  length, measured with a Peirce cantilever (c³ ≈ 0.022·s·h³/m for bending
+  stiffness s, edge length h, vertex mass m), sets ours (B = ρ·g·c³). The
+  Cusick row also judges compression, node count (within 4) and fold depth
+  (at least half of Blender's). Pins equally near a vertex both attach; 8
+  stretch sweeps per substep by default. Long-range attachments allow 10 %
+  past the rest distance (`attachment_slack`): at 0 they made the cloth
+  inextensible away from its pins, so a sheet hung from two corners could
+  not sag between them. The rows also run Blender's shear, measured
+  black-box with an in-plane shear panel and matched by our own solver on
+  the same test (`shear = 4.3·ρ·S_B·h/m`), and the hang row judges the sag
+  of its top edge (within 3 points of Blender's); the sphere and table
+  cloth rows judge their shape (Hausdorff at most 12 %). `cloth_simulate`
+  warns when a vertex moves more than half the `thickness` in one
+  substep, skips constraints too soft to matter (instead of a NaN), skips
+  zero-area collider triangles, counts the colliders' evaluated triangles,
+  and refuses calls whose estimated heap is over 1 GiB (`limit_kind`
+  `cloth_memory`).
+
 - **Triplanar texture bakes.** `generate_texture` `projection`
   `triplanar` (with `scale`, world units per tile, and `sharpness`) bakes
   the recipe onto the object's own `uv0` layout from its surface: no

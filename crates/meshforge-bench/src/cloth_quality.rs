@@ -1,0 +1,604 @@
+//! Quality of the `cloth` cases (bench-quality): each tool's final cloth
+//! judged on its own, then the two side by side.
+//!
+//! Per side: stable (every position finite), pins exact (pinned vertices
+//! where they started), penetrations (cloth vertices behind a collider's
+//! surface by signed distance: count and deepest), self-intersecting
+//! triangle pairs (`ops::self_intersections`), edge strain against the
+//! input's rest lengths (max, p95, mean of |l/l0 - 1|), and for the Cusick
+//! case the drape coefficient and node count. With `quality.converged`
+//! each tool also dumped a run at 4x its own steps (`<case>.reference.mfbq`
+//! in its folder): its result against that (Hausdorff and mean distance,
+//! drape coefficient) says how converged it is.
+//!
+//! Verdict: "no worse" when ours is stable, pins exact, has no more
+//! penetrations or self-intersections than Blender's, and its p95 strain is
+//! no worse than Blender's (or under 1 %); otherwise "worse", with the
+//! reasons. The shapes of the two drapes are reported (Hausdorff / mean in %
+//! of Blender's bounding-box diagonal) but not judged: two solvers with
+//! different stiffness models settle into different folds.
+
+use meshforge::ops::decimate::quality::{compare, QualityOptions};
+use meshforge::ops::fit::FitTarget;
+use meshforge::ops::self_intersections;
+use meshforge::{Mesh, Point3};
+use meshforge_bench::meshfile::MeshFile;
+use serde_json::{json, Value};
+use std::path::Path;
+
+fn mesh_of(f: &MeshFile) -> Result<Mesh, String> {
+    f.to_mesh(&f.pos)
+}
+
+/// Drape coefficient and node count of a Cusick test (ISO 9073-9): the
+/// cloth's shadow on the xy plane, rasterised at 0.5 mm.
+pub fn cusick(pos: &[Point3], f: &MeshFile, sample_r: f64, pedestal_r: f64) -> (f64, usize, f64, f64) {
+    let px = 0.0005f64;
+    let half = (sample_r * 1.1 / px).ceil() as i64;
+    let n = (2 * half + 1) as usize;
+    let mut cov = vec![false; n * n];
+    let to = |x: f64| x / px + half as f64;
+    for face in f.faces() {
+        for k in 1..face.len() - 1 {
+            let t = [face[0], face[k], face[k + 1]].map(|i| {
+                let p = pos[i as usize];
+                (to(p[0] as f64), to(p[1] as f64))
+            });
+            let (x0, x1) = (
+                t.iter()
+                    .map(|p| p.0)
+                    .fold(f64::INFINITY, f64::min)
+                    .floor()
+                    .max(0.0) as usize,
+                t.iter()
+                    .map(|p| p.0)
+                    .fold(f64::NEG_INFINITY, f64::max)
+                    .ceil()
+                    .min((n - 1) as f64) as usize,
+            );
+            let (y0, y1) = (
+                t.iter()
+                    .map(|p| p.1)
+                    .fold(f64::INFINITY, f64::min)
+                    .floor()
+                    .max(0.0) as usize,
+                t.iter()
+                    .map(|p| p.1)
+                    .fold(f64::NEG_INFINITY, f64::max)
+                    .ceil()
+                    .min((n - 1) as f64) as usize,
+            );
+            let e = |a: (f64, f64), b: (f64, f64), x: f64, y: f64| {
+                (b.0 - a.0) * (y - a.1) - (b.1 - a.1) * (x - a.0)
+            };
+            let area = e(t[0], t[1], t[2].0, t[2].1);
+            if area == 0.0 {
+                continue;
+            }
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let (cx, cy) = (x as f64 + 0.5, y as f64 + 0.5);
+                    let w = [
+                        e(t[1], t[2], cx, cy),
+                        e(t[2], t[0], cx, cy),
+                        e(t[0], t[1], cx, cy),
+                    ];
+                    if w.iter().all(|&v| v * area >= 0.0) {
+                        cov[y * n + x] = true;
+                    }
+                }
+            }
+        }
+    }
+    let shadow = cov.iter().filter(|&&c| c).count() as f64 * px * px;
+    let pi = std::f64::consts::PI;
+    let (a_s, a_p) = (pi * sample_r * sample_r, pi * pedestal_r * pedestal_r);
+    let dc = (shadow - a_p) / (a_s - a_p);
+    // Outline radius every degree; nodes = local maxima of the smoothed
+    // outline that stand at least 3 mm above the lowest point within 20°.
+    let rays: Vec<f64> = (0..360)
+        .map(|d| {
+            let a = (d as f64).to_radians();
+            let mut last = 0.0;
+            let mut r = 0.0;
+            while r < sample_r * 1.1 {
+                let x = to(r * a.cos()) as i64;
+                let y = to(r * a.sin()) as i64;
+                if x >= 0
+                    && y >= 0
+                    && (x as usize) < n
+                    && (y as usize) < n
+                    && cov[y as usize * n + x as usize]
+                {
+                    last = r;
+                }
+                r += px * 0.5;
+            }
+            last
+        })
+        .collect();
+    let sm: Vec<f64> = (0..360)
+        .map(|i| (0..5).map(|k| rays[(i + 358 + k) % 360]).sum::<f64>() / 5.0)
+        .collect();
+    let mut nodes = 0;
+    for i in 0..360 {
+        let win = |w: usize| (1..=w).flat_map(move |k| [(i + k) % 360, (i + 360 - k) % 360]);
+        let is_max = win(10).all(|j| sm[i] > sm[j] || (sm[i] == sm[j] && i < j));
+        let low = win(20).map(|j| sm[j]).fold(f64::INFINITY, f64::min);
+        if is_max && sm[i] - low >= 0.003 {
+            nodes += 1;
+        }
+    }
+    // Fold depth: the outline's deepest fold, each degree's smoothed
+    // radius against the lowest within 20° (a smooth rim: ~0).
+    let depth = (0..360)
+        .map(|i| {
+            let lo = (1..=20)
+                .flat_map(|k| [sm[(i + k) % 360], sm[(i + 360 - k) % 360]])
+                .fold(sm[i], f64::min);
+            sm[i] - lo
+        })
+        .fold(0.0, f64::max);
+    (dc, nodes, shadow, depth)
+}
+
+struct Side {
+    json: Value,
+    stable: bool,
+    pins_moved: usize,
+    penetrations: usize,
+    self_x: usize,
+    p95: f64,
+    /// p95 of compression (`max(0, 1 - l/l0)` over the edges).
+    comp95: f64,
+    dc: Option<f64>,
+    /// Cusick nodes and fold depth (m).
+    nodes: Option<usize>,
+    fold: Option<f64>,
+    /// Hausdorff distance to its own converged run (fraction of the
+    /// bounding diagonal), when there is one.
+    vs_ref: Option<f64>,
+}
+
+fn side(
+    f: &MeshFile,
+    input: &MeshFile,
+    colliders: &[FitTarget],
+    pins: &[u32],
+    case: &Value,
+    reference: Option<&MeshFile>,
+    samples: usize,
+) -> Result<Side, String> {
+    let stable = f.pos.iter().flatten().all(|c| c.is_finite());
+    if f.pos.len() != input.pos.len() || f.sizes != input.sizes || f.corners != input.corners {
+        return Err("result topology differs from the input".into());
+    }
+    let pins_moved = pins
+        .iter()
+        .filter(|&&p| f.pos.get(p as usize) != input.pos.get(p as usize))
+        .count();
+    let mut pen = 0usize;
+    let mut depth = 0f64;
+    if stable {
+        for p in &f.pos {
+            let mut d = 0f64;
+            for c in colliders {
+                if let Some((s, _)) = c.signed_distance(*p) {
+                    if s < 0.0 {
+                        d = d.max(-s as f64);
+                    }
+                }
+            }
+            if d > 0.0 {
+                pen += 1;
+                depth = depth.max(d);
+            }
+        }
+    }
+    let m = mesh_of(f)?;
+    let si = self_intersections(&m, usize::MAX);
+    // Strain on the input's polygon edges.
+    let mut edges: Vec<(u32, u32)> = f
+        .faces()
+        .flat_map(|fc| {
+            (0..fc.len()).map(move |k| {
+                let (a, b) = (fc[k], fc[(k + 1) % fc.len()]);
+                (a.min(b), a.max(b))
+            })
+        })
+        .collect();
+    edges.sort_unstable();
+    edges.dedup();
+    let len = |p: &[Point3], a: u32, b: u32| {
+        let (x, y) = (p[a as usize], p[b as usize]);
+        (0..3)
+            .map(|k| ((x[k] - y[k]) as f64).powi(2))
+            .sum::<f64>()
+            .sqrt()
+    };
+    let mut strain: Vec<f64> = edges
+        .iter()
+        .filter_map(|&(a, b)| {
+            let l0 = len(&input.pos, a, b);
+            (l0 > 0.0).then(|| (len(&f.pos, a, b) / l0 - 1.0).abs())
+        })
+        .collect();
+    strain.sort_unstable_by(f64::total_cmp);
+    let pct = |q: f64| {
+        strain
+            .get(((strain.len().max(1) - 1) as f64 * q).round() as usize)
+            .copied()
+            .unwrap_or(0.0)
+    };
+    let p95 = pct(0.95);
+    let mean = strain.iter().sum::<f64>() / strain.len().max(1) as f64;
+    let mut comp: Vec<f64> = edges
+        .iter()
+        .filter_map(|&(a, b)| {
+            let l0 = len(&input.pos, a, b);
+            (l0 > 0.0).then(|| (1.0 - len(&f.pos, a, b) / l0).max(0.0))
+        })
+        .collect();
+    comp.sort_unstable_by(f64::total_cmp);
+    let comp95 = comp
+        .get(((comp.len().max(1) - 1) as f64 * 0.95).round() as usize)
+        .copied()
+        .unwrap_or(0.0);
+    let mut json = json!({
+        "stable": stable,
+        "pins_moved": pins_moved,
+        "penetrations": pen,
+        "max_penetration": depth,
+        "self_intersections": si.count,
+        "strain": { "max": strain.last().copied().unwrap_or(0.0), "p95": p95, "mean": mean, "compression_p95": comp95 },
+    });
+    let mut dc = None;
+    let (mut nodes_o, mut fold_o) = (None, None);
+    if let Some(c) = case["quality"].get("cusick") {
+        let (sr, pr) = (
+            c["sample_radius"].as_f64().unwrap_or(0.15),
+            c["pedestal_radius"].as_f64().unwrap_or(0.09),
+        );
+        let (d, nodes, shadow, fold) = cusick(&f.pos, f, sr, pr);
+        dc = Some(d);
+        nodes_o = Some(nodes);
+        fold_o = Some(fold);
+        json["cusick"] = json!({ "drape_coefficient": d, "nodes": nodes, "shadow_m2": shadow, "fold_depth_m": fold });
+        if let Some(r) = reference {
+            let (dr, nr, _, fr) = cusick(&r.pos, r, sr, pr);
+            json["cusick"]["reference"] = json!({ "drape_coefficient": dr, "nodes": nr, "fold_depth_m": fr });
+        }
+    }
+    let mut vs_ref = None;
+    if let Some(r) = reference {
+        let q = compare(
+            &mesh_of(r)?,
+            &m,
+            &QualityOptions {
+                samples,
+                ..Default::default()
+            },
+        );
+        vs_ref = Some(q.hausdorff as f64);
+        json["vs_own_converged"] = json!({
+            "hausdorff_pct": q.hausdorff as f64 * 100.0,
+            "mean_pct": q.mean as f64 * 100.0,
+        });
+    }
+    Ok(Side {
+        json,
+        stable,
+        pins_moved,
+        penetrations: pen,
+        self_x: si.count,
+        p95,
+        comp95,
+        dc,
+        nodes: nodes_o,
+        fold: fold_o,
+        vs_ref,
+    })
+}
+
+/// The cloth case: (metrics, summary, verdict, notes).
+pub fn cloth_case(
+    case: &Value,
+    dir: &Path,
+    input: &MeshFile,
+    b: &MeshFile,
+    m: &MeshFile,
+    samples: usize,
+) -> Result<(Value, String, String, Vec<String>), String> {
+    let name = case["name"].as_str().unwrap_or("?");
+    let mdir = dir.join("meshes/meshforge");
+    let bdir = dir.join("meshes/blender");
+    let mut colliders = Vec::new();
+    for k in 0.. {
+        let p = mdir.join(format!("{name}.collider{k}.mfbq"));
+        if !p.exists() {
+            break;
+        }
+        let f = MeshFile::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        colliders.push(FitTarget::new(&mesh_of(&f)?).ok_or("collider has no faces")?);
+    }
+    let want = case["op_params"]["colliders"]
+        .as_array()
+        .map_or(0, |a| a.len());
+    if colliders.len() != want {
+        return Err(format!(
+            "{want} colliders in the case, {} dumped",
+            colliders.len()
+        ));
+    }
+    let pins: Vec<u32> = match &case["op_params"]["pins"] {
+        Value::Array(a) => a.iter().filter_map(|v| v.as_u64().map(|x| x as u32)).collect(),
+        Value::Object(o) => {
+            let r = o.get("radius_xy").and_then(Value::as_f64).unwrap_or(0.0);
+            let r2 = r * r * (1.0 + 1e-6);
+            (0..input.pos.len() as u32)
+                .filter(|&i| {
+                    let q = input.pos[i as usize];
+                    (q[0] as f64).powi(2) + (q[1] as f64).powi(2) <= r2
+                })
+                .collect()
+        }
+        _ => Vec::new(),
+    };
+    let read_ref = |d: &Path| -> Result<Option<MeshFile>, String> {
+        let p = d.join(format!("{name}.reference.mfbq"));
+        if p.exists() {
+            MeshFile::read(&p)
+                .map(Some)
+                .map_err(|e| format!("{}: {e}", p.display()))
+        } else if case["quality"]["converged"].as_bool() == Some(true) {
+            // The case asks for a converged run: without it the "did not
+            // drape" check would be skipped silently.
+            Err(format!("{}: missing (quality.converged is set)", p.display()))
+        } else {
+            Ok(None)
+        }
+    };
+    let (rb, rm) = (read_ref(&bdir)?, read_ref(&mdir)?);
+    let sb = side(b, input, &colliders, &pins, case, rb.as_ref(), samples)?;
+    let sm = side(m, input, &colliders, &pins, case, rm.as_ref(), samples)?;
+    // Sag of a run of vertices between two pins (the hang's top edge):
+    // the largest distance from the line through its ends, over the span.
+    let sag_q = &case["quality"]["sag"];
+    let sag = |f: &MeshFile| -> Option<f64> {
+        let (a, z) = (sag_q["from"].as_u64()? as usize, sag_q["to"].as_u64()? as usize);
+        let row = f.pos.get(a..=z)?;
+        Some(row_sag(row))
+    };
+    let (sag_m, sag_b) = (sag(m), sag(b));
+    let shape = compare(
+        &mesh_of(b)?,
+        &mesh_of(m)?,
+        &QualityOptions {
+            samples,
+            ..Default::default()
+        },
+    );
+    let mut notes = Vec::new();
+    let mut worse = Vec::new();
+    if !sm.stable {
+        worse.push("ours is not stable".to_string());
+    }
+    if sm.pins_moved > 0 {
+        worse.push(format!("{} of our pins moved", sm.pins_moved));
+    }
+    if sm.penetrations > sb.penetrations {
+        worse.push(format!(
+            "penetrations {} vs Blender's {}",
+            sm.penetrations, sb.penetrations
+        ));
+    }
+    if sm.self_x > sb.self_x {
+        worse.push(format!(
+            "self-intersecting pairs {} vs Blender's {}",
+            sm.self_x, sb.self_x
+        ));
+    }
+    if sm.comp95 > sb.comp95.max(0.01) {
+        worse.push(format!(
+            "p95 compression {:.2}% vs Blender's {:.2}% (a rim that compresses instead of folding)",
+            sm.comp95 * 100.0,
+            sb.comp95 * 100.0
+        ));
+    }
+    if let Some(c) = case["quality"].get("cusick") {
+        if let (Some(max), Some(a), Some(b)) = (c["max_node_diff"].as_u64(), sm.nodes, sb.nodes) {
+            if (a as i64 - b as i64).unsigned_abs() > max {
+                worse.push(format!("{a} nodes vs Blender's {b} (more than {max} apart)"));
+            }
+        }
+        if let (Some(min), Some(a), Some(b)) = (c["min_fold_depth_ratio"].as_f64(), sm.fold, sb.fold) {
+            if a < min * b {
+                worse.push(format!(
+                    "fold depth {:.1} mm vs Blender's {:.1} mm (under {min} of it)",
+                    a * 1000.0,
+                    b * 1000.0
+                ));
+            }
+        }
+    }
+    if sm.p95 > sb.p95.max(0.01) {
+        worse.push(format!(
+            "p95 strain {:.2}% vs Blender's {:.2}%",
+            sm.p95 * 100.0,
+            sb.p95 * 100.0
+        ));
+    }
+    // Speed at the last frame (each side's own record): a cloth still
+    // moving clearly faster than Blender's at the end is worse, whatever
+    // its shape (the rest speed is the floor: both below it are at rest).
+    // The case's own record, looked up by name (a run holds several).
+    let last_speed = |who: &str| -> Option<f64> {
+        let j: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(format!("{who}.json"))).ok()?).ok()?;
+        let c = j["cases"].as_array()?.iter().find(|c| c["name"].as_str() == Some(name))?;
+        c["extra"]["rms_speed"].as_array()?.last()?.as_f64()
+    };
+    let rest = case["op_params"]["rest_speed"].as_f64().unwrap_or(0.01);
+    let (vm, vb) = (last_speed("meshforge"), last_speed("blender"));
+    match (vm, vb) {
+        (Some(vm), Some(vb)) => {
+            if vm > (2.0 * vb).max(rest) {
+                worse.push(format!(
+                    "still moving at the last frame: rms {vm:.4} m/s vs Blender's {vb:.4}"
+                ));
+            }
+        }
+        // Never skipped: a side without its speed record cannot be judged.
+        (vm, vb) => worse.push(format!(
+            "no last-frame speed record for {} (end speed not judged)",
+            match (vm, vb) {
+                (None, None) => "either side",
+                (None, _) => "ours",
+                _ => "Blender",
+            }
+        )),
+    }
+    // Shape checks a case opts into: Hausdorff to Blender's result, and
+    // the Cusick drape coefficient's difference.
+    if let Some(max) = case["quality"]["max_shape_vs_blender_pct"].as_f64() {
+        if shape.hausdorff as f64 * 100.0 > max {
+            worse.push(format!(
+                "shape vs Blender: Hausdorff {:.1}% > {max}% of the diagonal",
+                shape.hausdorff * 100.0
+            ));
+        }
+    }
+    if let (Some(max), Some(a), Some(b)) = (
+        case["quality"]["cusick"]["max_dc_diff"].as_f64(),
+        sm.dc,
+        sb.dc,
+    ) {
+        if (a - b).abs() > max {
+            worse.push(format!("drape coefficient {a:.3} vs Blender's {b:.3} (more than {max} apart)"));
+        }
+    }
+    if !sag_q.is_null() {
+        match (sag_m, sag_b, sag_q["max_diff"].as_f64()) {
+            (Some(a), Some(b), Some(max)) => {
+                if (a - b).abs() > max {
+                    worse.push(format!(
+                        "sag {:.1}% vs Blender's {:.1}% of the span (more than {:.1} points apart)",
+                        a * 100.0,
+                        b * 100.0,
+                        max * 100.0
+                    ));
+                }
+            }
+            _ => return Err("quality.sag: needs from, to (vertex ids in range) and max_diff".into()),
+        }
+    }
+    if sb.pins_moved > 0 {
+        notes.push(format!("{} of Blender's pins moved", sb.pins_moved));
+    }
+    notes.push(
+        "different solvers: each judged on its own (penetrations, self-intersections, strain, pins, speed at the last frame); the shapes are judged only where the case sets a limit"
+            .into(),
+    );
+    // A run that ends far from its own converged run (more than the
+    // shape itself: Hausdorff over 100 % of the diagonal) did not settle
+    // into the case's drape (fell through or slid off): the row is invalid
+    // until its setup is fixed, whichever side it is.
+    let invalid: Vec<String> = [("ours", &sm), ("Blender's", &sb)]
+        .iter()
+        .filter(|(_, s)| s.vs_ref.is_some_and(|h| h > 1.0))
+        .map(|(who, s)| {
+            format!(
+                "{who} run is {:.0}% (Hausdorff) from its own converged run: it did not drape",
+                s.vs_ref.unwrap_or(0.0) * 100.0
+            )
+        })
+        .collect();
+    // Ours not finite is "worse" (above); Blender's not finite leaves
+    // nothing to compare against.
+    let mut invalid = invalid;
+    if !sb.stable {
+        invalid.push("Blender's result is not finite: nothing to compare against".into());
+    }
+    let verdict = if !invalid.is_empty() {
+        "invalid"
+    } else if worse.is_empty() {
+        "no worse"
+    } else {
+        "worse"
+    };
+    notes.extend(invalid);
+    notes.extend(worse);
+    let dc = match (sm.dc, sb.dc) {
+        (Some(a), Some(b)) => format!(
+            " · DC {a:.3} / {b:.3} · nodes {} / {} · fold {:.1} / {:.1} mm",
+            sm.nodes.unwrap_or(0),
+            sb.nodes.unwrap_or(0),
+            sm.fold.unwrap_or(0.0) * 1000.0,
+            sb.fold.unwrap_or(0.0) * 1000.0
+        ),
+        _ => String::new(),
+    };
+    let speed = match (vm, vb) {
+        (Some(a), Some(b)) => format!(" · end speed {a:.3} / {b:.3} m/s"),
+        _ => String::new(),
+    };
+    let sag_s = match (sag_m, sag_b) {
+        (Some(a), Some(b)) => format!(" · sag {:.1}% / {:.1}%", a * 100.0, b * 100.0),
+        _ => String::new(),
+    };
+    let summary = format!(
+        "pen {} / {} · self-x {} / {} · p95 strain {:.2}% / {:.2}% · compression {:.2}% / {:.2}%{dc}{speed}{sag_s} · shape vs Blender H {:.2}% mean {:.2}% (ours / Blender)",
+        sm.penetrations,
+        sb.penetrations,
+        sm.self_x,
+        sb.self_x,
+        sm.p95 * 100.0,
+        sb.p95 * 100.0,
+        sm.comp95 * 100.0,
+        sb.comp95 * 100.0,
+        shape.hausdorff * 100.0,
+        shape.mean * 100.0,
+    );
+    let metrics = json!({
+        "meshforge": sm.json,
+        "blender": sb.json,
+        "last_frame_rms_speed": { "meshforge": vm, "blender": vb },
+        "sag_of_span": { "meshforge": sag_m, "blender": sag_b },
+        "shape_vs_blender": {
+            "hausdorff_pct": shape.hausdorff as f64 * 100.0,
+            "mean_pct": shape.mean as f64 * 100.0,
+        },
+    });
+    Ok((metrics, summary, verdict.to_string(), notes))
+}
+
+/// Largest distance of `row`'s points from the line through its first and
+/// last point, over that distance (0 for a straight row).
+pub fn row_sag(row: &[[f32; 3]]) -> f64 {
+    let p = |q: &[f32; 3]| q.map(f64::from);
+    let (a, b) = (p(&row[0]), p(&row[row.len() - 1]));
+    let u: Vec<f64> = (0..3).map(|k| b[k] - a[k]).collect();
+    let l2: f64 = u.iter().map(|x| x * x).sum();
+    if l2 <= 0.0 {
+        return 0.0;
+    }
+    let d = row
+        .iter()
+        .map(|q| {
+            let q = p(q);
+            let r: Vec<f64> = (0..3).map(|k| q[k] - a[k]).collect();
+            let t = (0..3).map(|k| r[k] * u[k]).sum::<f64>() / l2;
+            (0..3).map(|k| (r[k] - t * u[k]).powi(2)).sum::<f64>().sqrt()
+        })
+        .fold(0.0, f64::max);
+    d / l2.sqrt()
+}
+
+#[cfg(test)]
+mod sag_tests {
+    #[test]
+    fn row_sag_of_a_v() {
+        let row = [[0.0, 0.0, 0.0], [1.0, 0.0, -0.25], [2.0, 0.0, 0.0]];
+        assert!((super::row_sag(&row) - 0.125).abs() < 1e-12);
+        assert_eq!(super::row_sag(&[[0.0; 3], [1.0, 0.0, 0.0]]), 0.0);
+    }
+}

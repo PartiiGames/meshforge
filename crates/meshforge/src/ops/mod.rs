@@ -25,6 +25,7 @@
 //! | [`loft`] | builds a new mesh skinning 2D cross-sections, faces tagged |
 //! | [`fit::shrinkwrap`] | moves vertices onto another surface (topology kept) |
 //! | [`fit::poke_through`] | read-only: where a garment and a body pass through each other |
+//! | [`cloth::ClothSim`] | moves vertices only: cloth simulation (XPBD) against static colliders |
 //!
 //! Ops never panic on any mesh that passes [`Mesh::validate`](crate::Mesh::validate),
 //! including the non-manifold-repaired output of the builders, and leave a
@@ -35,6 +36,13 @@ pub mod asset;
 pub(crate) mod bevel;
 #[cfg(feature = "boolean")]
 pub mod boolean;
+#[cfg(any(
+    feature = "weights",
+    feature = "command",
+    feature = "boolean",
+    feature = "decimate"
+))]
+pub mod cloth;
 mod corner_normals;
 #[cfg(feature = "decimate")]
 pub mod decimate;

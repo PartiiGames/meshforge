@@ -155,6 +155,31 @@ def gen_cylinder(segments, radius, height, center=(0.0, 0.0, 0.0)):
     return pos, sizes, corners
 
 
+def gen_disc(rings, segments, radius=1.0, center=(0.0, 0.0, 0.0)):
+    # Cloth cases: a disc in the xy plane facing +z. Vertex 0 at the centre,
+    # then ring k = 1..rings at radius*k/rings, vertex j at angle 2*pi*j/s;
+    # a fan [0, r1_j, r1_j+1], then quads [rk_j, rk+1_j, rk+1_j+1, rk_j+1].
+    R, s = int(rings), int(segments)
+    cx, cy, cz = center
+    k = np.arange(1, R + 1)
+    phi = 2.0 * np.pi * np.arange(s) / s
+    K, P = np.meshgrid(radius * k / R, phi, indexing="ij")
+    ring = np.stack([cx + K * np.cos(P), cy + K * np.sin(P), np.full(K.shape, cz)], axis=-1).reshape(-1, 3)
+    pos = np.vstack([[cx, cy, cz], ring])
+
+    def v(kk, jj):
+        return 1 + (kk - 1) * s + (jj % s)
+
+    jj = np.arange(s)
+    fan = np.stack([np.zeros(s, dtype=np.int64), v(1, jj), v(1, jj + 1)], axis=1)
+    kk = np.repeat(np.arange(1, R), s)
+    j2 = np.tile(jj, R - 1)
+    quads = np.stack([v(kk, j2), v(kk + 1, j2), v(kk + 1, j2 + 1), v(kk, j2 + 1)], axis=1)
+    sizes = np.concatenate([np.full(s, 3), np.full(len(quads), 4)])
+    corners = np.concatenate([fan.ravel(), quads.ravel()])
+    return pos, sizes, corners
+
+
 def gen_boolean_a(segments, rings, radius=1.0, **_):
     # Boolean cases: the first operand is a UV sphere.
     return gen_uv_sphere(segments, rings, radius)
@@ -463,6 +488,7 @@ GENERATORS = {
     "scene": gen_scene,
     "grid": gen_grid,
     "grid_split": gen_grid_split,
+    "disc": gen_disc,
     "terrain": gen_terrain,
     "torus_grid": gen_torus_grid,
     "room": gen_room,
@@ -1918,6 +1944,212 @@ def glb_summary(path):
     return {"glb_vertices": verts, "glb_triangles": indices // 3}
 
 
+
+# --------------------------------------------------------------------------
+# Cloth (README "Cloth"): the case input is the cloth, op_params.colliders
+# the static colliders (inputs in the same form), op_params.pins the pinned
+# vertex ids. Matched with meshforge: sizes, mass per area (Blender's vertex
+# mass = density * area / vertex count), gravity (scene gravity), frame rate
+# and simulated frames (speed multiplier 1), collision distance (the cloth's
+# distance_min; colliders' outer thickness at its minimum), pins (a vertex
+# group with weight 1). Not matched: solver knobs (Blender's default
+# stiffness, its quality steps and collision quality from op_params.blender).
+# Timed: frames 2..frames+1 after frame 1 (the rest state) was evaluated
+# untimed in prepare, each frame's evaluated positions read in the timed
+# loop (meshforge's side reads its positions every frame too).
+# --------------------------------------------------------------------------
+
+def _mesh_area(me):
+    a = np.empty(len(me.polygons), dtype=np.float64)
+    me.polygons.foreach_get("area", a)
+    return float(a.sum())
+
+
+def _rms_speed(a, b, free, fps):
+    d = (b - a)[free]
+    return float(np.sqrt((d * d).sum(axis=1).mean()) * fps) if len(d) else 0.0
+
+
+def _rest_frame(speeds, eps, run=3):
+    n = 0
+    for i, sp in enumerate(speeds):
+        if sp < eps:
+            n += 1
+            if n == run:
+                return i + 2 - run
+        else:
+            n = 0
+    return None
+
+
+class Cloth:
+    def __init__(self, base, case):
+        p = case["op_params"]
+        self.base = base
+        self.p = p
+        self.frames = int(p.get("frames", 48))
+        self.fps = float(p.get("fps", 24.0))
+        pins = p.get("pins", [])
+        if isinstance(pins, dict):
+            # {"radius_xy": r}: every vertex with x^2 + y^2 <= r^2 (the
+            # Cusick test's clamped centre).
+            co = np.empty(len(base.vertices) * 3, dtype=np.float32)
+            base.vertices.foreach_get("co", co)
+            co = co.reshape(-1, 3).astype(np.float64)
+            r2 = float(pins["radius_xy"]) ** 2 * (1.0 + 1e-6)
+            self.pins = [int(i) for i in np.nonzero(co[:, 0] ** 2 + co[:, 1] ** 2 <= r2)[0]]
+        else:
+            self.pins = [int(v) for v in pins]
+        self.density = float(p.get("density", 0.15))
+        self.thickness = float(p.get("thickness", 0.005))
+        self.gravity = tuple(p.get("gravity", [0.0, 0.0, -9.81]))
+        self.rest_eps = float(p.get("rest_speed", 0.01))
+        self.converged = bool(case.get("quality", {}).get("converged"))
+        b = p.get("blender", {})
+        # Blender's stiffness stays at its defaults (our side is calibrated
+        # against them; README "Cloth bending" and "Cloth membrane").
+        for k in ("tension_stiffness", "compression_stiffness", "shear_stiffness", "bending_stiffness"):
+            if k in b:
+                raise ValueError("blender.%s: not supported (rows are calibrated at Blender's defaults)" % k)
+        self.quality = int(b.get("quality", 5))
+        self.collision_quality = int(b.get("collision_quality", 2))
+        self.colliders = []
+        for c in p.get("colliders", []):
+            pos, sizes, corners = GENERATORS[c["generator"]](**c.get("params", {}))
+            self.colliders.append(build_mesh(case["name"] + "_collider", pos, sizes, corners))
+        n = len(base.vertices)
+        self.free = np.ones(n, dtype=bool)
+        self.free[self.pins] = False
+        # Blender's stiffness and damping act per vertex, not per area, so
+        # the true mass per area (density * area / n, tiny on a fine mesh)
+        # leaves its default cloth so over-damped that it barely moves
+        # (measured: rms 0.002 m/s instead of falling). Its dynamics depend
+        # only on force/mass, so the case uses its own default cloth vertex
+        # mass (blender.vertex_mass, 0.3 kg); gravity-driven motion does not
+        # depend on mass otherwise. The physical density is still recorded.
+        self.true_vmass = self.density * _mesh_area(base) / n
+        self.vmass = float(b.get("vertex_mass", self.true_vmass))
+        self.impl = ("Cloth modifier (quality %d, collision quality %d, vertex mass %.3g kg) + Collision "
+                     "modifier on %d collider(s), scene.frame_set per frame" % (
+                         self.quality, self.collision_quality, self.vmass, len(self.colliders)))
+
+    def prepare(self, i):
+        self._setup(self.quality)
+
+    def _setup(self, quality):
+        scene = bpy.context.scene
+        scene.render.fps = int(round(self.fps))
+        scene.render.fps_base = 1.0
+        scene.use_gravity = True
+        scene.gravity = self.gravity
+        scene.frame_start = 1
+        scene.frame_end = self.frames + 1
+        self.col_objs = []
+        for k, me in enumerate(self.colliders):
+            o = new_object("collider%d" % k, me.copy())
+            o.modifiers.new("Collision", "COLLISION")
+            o.collision.thickness_outer = 0.001
+            self.col_objs.append(o)
+        self.obj = new_object("cloth", self.base.copy())
+        if self.pins:
+            vg = self.obj.vertex_groups.new(name="pin")
+            vg.add(self.pins, 1.0, "REPLACE")
+        mod = self.obj.modifiers.new("Cloth", "CLOTH")
+        st = mod.settings
+        st.quality = quality
+        st.mass = self.vmass
+        st.time_scale = 1.0
+        if self.pins:
+            st.vertex_group_mass = "pin"
+        cs = mod.collision_settings
+        cs.use_collision = bool(self.colliders)
+        cs.collision_quality = self.collision_quality
+        cs.distance_min = self.thickness
+        cs.use_self_collision = False
+        mod.point_cache.frame_start = 1
+        mod.point_cache.frame_end = self.frames + 1
+        self.mod = mod
+        scene.frame_set(1)
+        self.last = self._positions()
+
+    def _eval_write(self, path=None):
+        # The modifier stack's result (to_mesh), not the object's own data.
+        dg = bpy.context.evaluated_depsgraph_get()
+        ob = self.obj.evaluated_get(dg)
+        me = ob.to_mesh()
+        try:
+            if path:
+                write_meshfile(path, me)
+            co = np.empty(len(me.vertices) * 3, dtype=np.float32)
+            me.vertices.foreach_get("co", co)
+            return co.reshape(-1, 3).astype(np.float64), mesh_counts(me)
+        finally:
+            ob.to_mesh_clear()
+
+    def _positions(self):
+        return self._eval_write()[0]
+
+    def run(self):
+        scene = bpy.context.scene
+        self.frame_ms, self.speeds = [], []
+        last = self.last
+        for f in range(2, self.frames + 2):
+            t = time.perf_counter()
+            scene.frame_set(f)
+            self.frame_ms.append((time.perf_counter() - t) * 1000.0)
+            cur = self._positions()
+            self.speeds.append(_rms_speed(last, cur, self.free, self.fps))
+            last = cur
+        self.final = last
+
+    def dump(self, path):
+        self._eval_write(path)
+        if self.converged:
+            # Untimed: the same case at 4x the quality steps; bench-quality
+            # measures the timed result against it.
+            keep = (self.obj, self.col_objs, self.last)
+            self._setup(self.quality * 4)
+            for f in range(2, self.frames + 2):
+                bpy.context.scene.frame_set(f)
+            self._eval_write(path[:-len(".mfbq")] + ".reference.mfbq")
+            remove_object(self.obj)
+            for o in self.col_objs:
+                remove_object(o)
+            self.obj, self.col_objs, self.last = keep
+            bpy.context.scene.frame_set(self.frames + 1)
+
+    def finish(self):
+        c = self._eval_write()[1]
+        start = self.last
+        pins_moved = int(np.count_nonzero(np.any(self.final[~self.free] != start[~self.free], axis=1)))
+        rest = _rest_frame(self.speeds, self.rest_eps)
+        secs = self.frames / self.fps
+        total = sum(self.frame_ms)
+        extra = {
+            "frames": self.frames,
+            "sim_seconds": secs,
+            "ms_per_sim_s": total / secs,
+            "frame_ms": self.frame_ms,
+            "rms_speed": self.speeds,
+            "rest_frame": rest,
+            "ms_to_rest": sum(self.frame_ms[:rest]) if rest else None,
+            "quality_steps": self.quality,
+            "collision_quality": self.collision_quality,
+            "vertex_mass": self.vmass,
+            "true_vertex_mass": self.true_vmass,
+            "pins_moved": pins_moved,
+        }
+        remove_object(self.obj)
+        for o in self.col_objs:
+            remove_object(o)
+        return c, extra
+
+    def close(self):
+        for me in self.colliders:
+            if me.users == 0:
+                bpy.data.meshes.remove(me)
+
+
 # --------------------------------------------------------------------------
 # Hair (hair_generate, hair_interpolate): Blender's bundled hair node groups
 # (Essentials asset file procedural_hair_node_assets.blend) used as black
@@ -2867,6 +3099,7 @@ OPS = {
     "array": {"default": ArrayMod},
     "stl_export": {"default": StlExport},
     "stl_import": {"default": StlImport},
+    "cloth": {"default": Cloth},
     "hair_generate": {"default": HairGenerate},
     "hair_interpolate": {"default": HairInterpolate},
     "hair_groom": {"default": HairGroom},
@@ -3257,10 +3490,14 @@ def main():
                 m = {"status": "error", "error": repr(e)}
             print("MEM " + json.dumps(m))
             continue
+        # A case may set its own warmup/repeat (long cloth cases); the
+        # command line still wins.
+        c_repeat = args.repeat if args.repeat is not None else case.get("repeat", repeat)
+        c_warmup = args.warmup if args.warmup is not None else case.get("warmup", warmup)
         try:
             # Optional per-case caps (expensive rows such as converged bake references).
-            res = run_case(case, threads, min(repeat, case.get("max_repeat", repeat)),
-                           min(warmup, case.get("max_warmup", warmup)), args.impl, args.mesh_out)
+            res = run_case(case, threads, min(c_repeat, case.get("max_repeat", c_repeat)),
+                           min(c_warmup, case.get("max_warmup", c_warmup)), args.impl, args.mesh_out)
         except Exception as e:
             import traceback
             traceback.print_exc()

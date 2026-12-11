@@ -1804,6 +1804,63 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reset: Option<bool>,
     },
+    /// Simulates the object as cloth (XPBD) falling under gravity onto
+    /// static colliders, with `pin` vertices held in place, for `frames`
+    /// frames or until it comes to rest; keeps the settled shape (vertices
+    /// move, topology stays). Units: metres, kilograms, seconds.
+    ClothSimulate {
+        /// The cloth (a sheet, a garment).
+        object: String,
+        /// Objects the cloth collides with (static: a body, a table, a
+        /// sphere). Their evaluated meshes (modifiers applied) are used.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        colliders: Option<Vec<String>>,
+        /// Vertices held in place (faces pick their vertices), e.g.
+        /// `{"tag":"top"}` or `{"vertices":[0,40]}`; default none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pin: Option<Selector>,
+        /// Frames to simulate (default 120 = 5 s at 24 fps): the most when
+        /// `until_rest`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frames: Option<u32>,
+        /// Stop as soon as the cloth is at rest (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until_rest: Option<bool>,
+        /// Fabric preset for density and stiffness (default `cotton`); the
+        /// fields below override it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        material: Option<ClothMaterial>,
+        /// Mass per area (kg/m²).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        density: Option<f32>,
+        /// Stretch stiffness (N/m).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stretch: Option<f32>,
+        /// Shear stiffness (N/m).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shear: Option<f32>,
+        /// Bending stiffness (N·m).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bend: Option<f32>,
+        /// Velocity damping (1/s, default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        damping: Option<f32>,
+        /// Distance kept from colliders (m, default 0.005).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thickness: Option<f32>,
+        /// Friction coefficient against colliders (default 0.5).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        friction: Option<f32>,
+        /// Gravity (m/s², default `[0, -9.81, 0]`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gravity: Option<[f32; 3]>,
+        /// Frames per second (default 24).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fps: Option<f32>,
+        /// Solver substeps per frame (default 32; more = stiffer, slower).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        substeps: Option<u32>,
+    },
     /// Adds a hair object: guide strands grown straight along the normal
     /// of a mesh `object` (Blender's Generate Hair Curves). Roots are
     /// attached to the surface's triangles.
@@ -2410,6 +2467,79 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         texture: Option<HairFurTexture>,
     },
+}
+
+/// `cloth_simulate` fabric preset: density (kg/m²), stretch and shear
+/// stiffness (N/m), bending stiffness (N·m).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClothMaterial {
+    /// Cotton shirting: 0.15, 5000, 500, 1e-5.
+    Cotton,
+    /// Silk: 0.06, 2000, 200, 1e-6 (light, flowing).
+    Silk,
+    /// Denim: 0.4, 20000, 2000, 1e-4 (heavy, stiff).
+    Denim,
+    /// Leather: 0.8, 50000, 5000, 1e-3.
+    Leather,
+    /// Jersey knit: 0.2, 300, 100, 5e-6 (stretchy).
+    Jersey,
+}
+
+impl ClothMaterial {
+    /// `(density, stretch, shear, bend)`.
+    pub fn params(self) -> (f32, f32, f32, f32) {
+        match self {
+            ClothMaterial::Cotton => (0.15, 5000.0, 500.0, 1e-5),
+            ClothMaterial::Silk => (0.06, 2000.0, 200.0, 1e-6),
+            ClothMaterial::Denim => (0.4, 20000.0, 2000.0, 1e-4),
+            ClothMaterial::Leather => (0.8, 50000.0, 5000.0, 1e-3),
+            ClothMaterial::Jersey => (0.2, 300.0, 100.0, 5e-6),
+        }
+    }
+
+    /// The preset's name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ClothMaterial::Cotton => "cotton",
+            ClothMaterial::Silk => "silk",
+            ClothMaterial::Denim => "denim",
+            ClothMaterial::Leather => "leather",
+            ClothMaterial::Jersey => "jersey",
+        }
+    }
+}
+
+/// `cloth_simulate` result.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ClothInfo {
+    /// The fabric preset used.
+    pub material: String,
+    /// Frames simulated.
+    pub frames: u32,
+    /// Simulated time (s).
+    pub seconds: f32,
+    /// True if the cloth came to rest (and, with `until_rest`, stopped).
+    pub at_rest: bool,
+    /// The frame it came to rest at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rest_frame: Option<u32>,
+    /// Root-mean-square speed of the free vertices at the end (m/s).
+    pub rms_speed: f32,
+    /// Largest stretch of an edge against its rest length (0.01 = 1 %).
+    pub max_strain: f32,
+    /// 95th percentile of the edges' stretch.
+    pub p95_strain: f32,
+    /// Pinned vertices.
+    pub pinned: usize,
+    /// Cloth vertices left inside a collider (0 when clean).
+    pub penetrations: usize,
+    /// Deepest of them (m).
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub max_penetration: f32,
+    /// The colliders.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub colliders: Vec<String>,
 }
 
 /// `hair_fur` texture options.
@@ -3086,6 +3216,7 @@ pub const ALL_OPS: &[&str] = &[
     "align",
     "check_contacts",
     "pose",
+    "cloth_simulate",
     "hair_generate",
     "hair_interpolate",
     "hair_trim",
@@ -3183,6 +3314,7 @@ impl Command {
             Command::Align { .. } => "align",
             Command::CheckContacts { .. } => "check_contacts",
             Command::Pose { .. } => "pose",
+            Command::ClothSimulate { .. } => "cloth_simulate",
             Command::HairGenerate { .. } => "hair_generate",
             Command::HairInterpolate { .. } => "hair_interpolate",
             Command::HairTrim { .. } => "hair_trim",
@@ -4908,6 +5040,9 @@ pub struct CommandResult {
     /// `shrinkwrap`: what moved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fit: Option<FitInfo>,
+    /// `cloth_simulate`: how the simulation went.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cloth: Option<ClothInfo>,
     /// `snap_to_surface`: where the part went.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snap: Option<SnapInfo>,

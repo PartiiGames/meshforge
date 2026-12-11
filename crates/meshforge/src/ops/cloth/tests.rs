@@ -1,0 +1,755 @@
+use super::*;
+use crate::Mesh;
+
+/// Horizontal `size` x `size` sheet at height `y`, `n` x `n` quads, rows
+/// along +Z, normals up (+Y).
+fn sheet(n: u32, size: f32, y: f32) -> Mesh {
+    let w = n + 1;
+    let mut p = Vec::new();
+    for j in 0..=n {
+        for i in 0..=n {
+            p.push([
+                -0.5 * size + size * i as f32 / n as f32,
+                y,
+                -0.5 * size + size * j as f32 / n as f32,
+            ]);
+        }
+    }
+    let mut f = Vec::new();
+    for j in 0..n {
+        for i in 0..n {
+            let a = j * w + i;
+            f.push([a, a + w, a + w + 1, a + 1]);
+        }
+    }
+    Mesh::from_polygons(&p, &f).unwrap()
+}
+
+fn hash(p: &[Point3]) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    for q in p {
+        for c in q {
+            h ^= c.to_bits() as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    }
+    h
+}
+
+#[test]
+fn dihedral_gradient_matches_finite_differences() {
+    let mut x: Vec<Point3> = vec![
+        [0.1, 0.3, -0.7],
+        [0.9, -0.2, 0.4],
+        [-0.3, 0.05, 0.1],
+        [0.6, 0.4, 0.2],
+    ];
+    let v = [0, 1, 2, 3];
+    let (_, g) = dihedral(&x, v).unwrap();
+    for k in 0..4 {
+        for c in 0..3 {
+            let eps = 1e-3f32;
+            let o = x[k][c];
+            x[k][c] = o + eps;
+            let (tp, _) = dihedral(&x, v).unwrap();
+            x[k][c] = o - eps;
+            let (tm, _) = dihedral(&x, v).unwrap();
+            x[k][c] = o;
+            let fd = (tp - tm) / (2.0 * eps);
+            assert!(
+                (fd - g[k][c]).abs() < 2e-3 * (1.0 + fd.abs()),
+                "vertex {k} axis {c}: fd {fd} analytic {}",
+                g[k][c]
+            );
+        }
+    }
+}
+
+#[test]
+fn hanging_sheet_keeps_pins_and_barely_stretches() {
+    let m = sheet(24, 1.0, 1.0);
+    let n = 25u32;
+    let pins = [0, n - 1];
+    let mut sim = ClothSim::new(&m, &pins, &ClothOptions::default()).unwrap();
+    sim.run(48, false, &[]).unwrap();
+    let r = sim.report(&[]);
+    assert_eq!(r.pins_moved, 0);
+    assert_eq!(r.pinned, 2);
+    assert!(r.max_strain < 0.10, "max strain {}", r.max_strain);
+    assert!(r.p95_strain < 0.03, "p95 strain {}", r.p95_strain);
+    // It fell: the free far edge hangs well below the pins.
+    let low = sim
+        .positions()
+        .iter()
+        .map(|p| p[1])
+        .fold(f32::INFINITY, f32::min);
+    assert!(low < 0.3, "lowest point {low}");
+}
+
+#[test]
+fn same_result_every_run() {
+    let m = sheet(16, 1.0, 1.0);
+    let a = {
+        let mut s = ClothSim::new(&m, &[0, 16], &ClothOptions::default()).unwrap();
+        s.run(20, false, &[]).unwrap();
+        hash(s.positions())
+    };
+    let b = {
+        let mut s = ClothSim::new(&m, &[0, 16], &ClothOptions::default()).unwrap();
+        s.run(20, false, &[]).unwrap();
+        hash(s.positions())
+    };
+    assert_eq!(a, b);
+}
+
+#[test]
+fn sheet_drapes_over_sphere_without_passing_through() {
+    let ball = Mesh::uv_sphere(0.3, 48, 24);
+    let col = ClothCollider::new(&ball).unwrap();
+    assert!(col.is_closed());
+    let m = sheet(40, 1.2, 0.4);
+    let opts = ClothOptions::default();
+    let mut sim = ClothSim::new(&m, &[], &opts).unwrap();
+    sim.run(72, false, &[&col]).unwrap();
+    let r = sim.report(&[&col]);
+    assert_eq!(r.penetrations, 0, "max depth {}", r.max_penetration);
+    // The centre rests on top of the ball, the corners hang below its equator.
+    let c = sim.positions()[(20 * 41 + 20) as usize];
+    assert!((c[1] - 0.3).abs() < 0.03, "centre at {c:?}");
+    let corner = sim.positions()[0];
+    assert!(corner[1] < 0.0, "corner at {corner:?}");
+    assert!(r.max_strain < 0.2, "max strain {}", r.max_strain);
+}
+
+#[test]
+fn free_fall_without_constraints_violations() {
+    // No gravity, no motion: a flat sheet stays exactly where it is.
+    let m = sheet(8, 1.0, 0.0);
+    let opts = ClothOptions {
+        gravity: [0.0; 3],
+        ..Default::default()
+    };
+    let mut sim = ClothSim::new(&m, &[], &opts).unwrap();
+    sim.run(10, false, &[]).unwrap();
+    for (a, b) in sim.positions().iter().zip(m.positions()) {
+        assert_eq!(a, b);
+    }
+    assert_eq!(sim.rest_frame(), Some(1));
+}
+
+#[test]
+fn comes_to_rest_and_stops_early() {
+    let ball = Mesh::uv_sphere(0.3, 32, 16);
+    let col = ClothCollider::new(&ball).unwrap();
+    let m = sheet(20, 1.0, 0.35);
+    let mut sim = ClothSim::new(&m, &[], &ClothOptions::default()).unwrap();
+    let ran = sim.run(2000, true, &[&col]).unwrap();
+    assert!(ran < 2000, "never came to rest");
+    assert!(sim.rest_frame().is_some());
+}
+
+#[test]
+fn rejects_bad_options_and_pins() {
+    let m = sheet(2, 1.0, 0.0);
+    let bad = ClothOptions {
+        substeps: 0,
+        ..Default::default()
+    };
+    assert!(matches!(
+        ClothSim::new(&m, &[], &bad),
+        Err(ClothError::BadOption("substeps", _))
+    ));
+    let bad = ClothOptions {
+        density: f32::NAN,
+        ..Default::default()
+    };
+    assert!(ClothSim::new(&m, &[], &bad).is_err());
+    assert_eq!(
+        ClothSim::new(&m, &[99], &ClothOptions::default()).err(),
+        Some(ClothError::BadPin(99))
+    );
+    assert_eq!(
+        ClothSim::new(&Mesh::new(), &[], &ClothOptions::default()).err(),
+        Some(ClothError::NoFaces)
+    );
+    // Tiny density or fps would make inf/NaN masses or steps.
+    for (k, o) in [
+        (
+            "density",
+            ClothOptions {
+                density: 1e-30,
+                ..Default::default()
+            },
+        ),
+        (
+            "fps",
+            ClothOptions {
+                fps: 1e-30,
+                ..Default::default()
+            },
+        ),
+    ] {
+        assert!(
+            matches!(ClothSim::new(&m, &[], &o), Err(ClothError::BadOption(b, _)) if b == k),
+            "{k}"
+        );
+    }
+}
+
+#[test]
+fn zero_area_vertex_moves_instead_of_pinning() {
+    // A sheet plus a degenerate (zero-area) triangle hanging off a corner
+    // at a new vertex: that vertex gets the smallest mass and falls.
+    let base = sheet(2, 1.0, 0.0);
+    let mut p: Vec<Point3> = base.positions().to_vec();
+    let mut f: Vec<Vec<u32>> = base
+        .faces()
+        .map(|fc| base.face_vertices(fc).map(|v| v.raw()).collect())
+        .collect();
+    p.push([2.0, 0.0, -0.5]); // collinear with corners 0..2 along x
+    let new = (p.len() - 1) as u32;
+    f.push(vec![0, 2, new]);
+    let m = Mesh::from_polygons(&p, &f).unwrap();
+    let mut sim = ClothSim::new(&m, &[], &ClothOptions::default()).unwrap();
+    sim.run(6, false, &[]).unwrap();
+    assert!(sim.positions()[new as usize][1] < -0.01, "{:?}", sim.positions()[new as usize]);
+    // No pins: every live vertex moved.
+    assert_eq!(sim.moved_vertices(), sim.positions().len());
+}
+
+#[test]
+fn deep_penetration_is_reported() {
+    // A vertex far inside a closed box (beyond 4 x thickness) still counts.
+    let mut boxm = Mesh::cube(1.0);
+    for q in boxm.positions_mut() {
+        q[1] -= 0.5;
+    }
+    let col = ClothCollider::new(&boxm).unwrap();
+    assert!(col.is_closed());
+    let m = sheet(2, 0.2, -0.3);
+    let sim = ClothSim::new(&m, &[], &ClothOptions::default()).unwrap();
+    let r = sim.report(&[&col]);
+    assert_eq!(r.penetrations, 9, "{r:?}");
+    assert!(r.max_penetration > 0.15, "{r:?}");
+}
+
+#[test]
+fn resolution_barely_changes_the_drape() {
+    // Physical stiffness: a coarse and a fine sheet hang to nearly the same
+    // depth (the far corners, pinned at the near ones).
+    let depth = |n: u32| {
+        let m = sheet(n, 1.0, 1.0);
+        let mut s = ClothSim::new(&m, &[0, n], &ClothOptions::default()).unwrap();
+        s.run(72, false, &[]).unwrap();
+        s.positions()
+            .iter()
+            .map(|p| p[1])
+            .fold(f32::INFINITY, f32::min)
+    };
+    let (a, b) = (depth(16), depth(32));
+    assert!((a - b).abs() < 0.05, "coarse {a} fine {b}");
+}
+
+#[test]
+fn flat_hinges_use_isometric_bending_with_the_dihedral_scale() {
+    // Two triangles in a plane share edge 2-3; fold one by a small angle.
+    let p = vec![
+        [0.3f32, 0.0, 0.9],
+        [0.6, 0.0, -0.8],
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.1],
+    ];
+    let m = Mesh::from_polygons(&p, &[[2u32, 0, 3], [3, 1, 2]]).unwrap();
+    let sim = ClothSim::new(&m, &[], &ClothOptions::default()).unwrap();
+    assert_eq!(sim.iso.items.len(), 1);
+    assert_eq!(sim.bend.items.len(), 0);
+    let k = sim.iso.items[0];
+    let at = |x: &[Point3]| {
+        let mut v = [0.0f32; 3];
+        for m in 0..4 {
+            v = add(v, scale(x[k.v[m] as usize], k.c[m]));
+        }
+        length(v)
+    };
+    assert!(at(&p) < 1e-6);
+    // Rotate vertex 1 about the edge by 0.02 rad: |K| = |e| θ.
+    let (e0, e1) = (p[2], p[3]);
+    let ax = scale(sub(e1, e0), 1.0 / length(sub(e1, e0)));
+    let t = 0.02f32;
+    let v = sub(p[1], e0);
+    let r = add(
+        add(scale(v, t.cos()), scale(cross(ax, v), t.sin())),
+        scale(ax, dot(ax, v) * (1.0 - t.cos())),
+    );
+    let mut q = p.clone();
+    q[1] = add(e0, r);
+    let want = length(sub(e1, e0)) * t;
+    assert!((at(&q) - want).abs() < 0.01 * want, "{} vs {want}", at(&q));
+}
+
+#[test]
+#[ignore]
+fn strain_sweep() {
+    let m = sheet(100, 1.0, 1.0);
+    for (sub, it) in [(32, 2), (32, 4), (32, 8), (24, 8), (48, 2), (64, 4)] {
+        let opts = ClothOptions {
+            substeps: sub,
+            stretch_iterations: it,
+            ..Default::default()
+        };
+        let mut s = ClothSim::new(&m, &[0, 100], &opts).unwrap();
+        let t = std::time::Instant::now();
+        s.run(48, false, &[]).unwrap();
+        let r = s.report(&[]);
+        println!(
+            "sub {sub} it {it}: {:?} ms, max {:.4} p95 {:.4}",
+            t.elapsed().as_millis(),
+            r.max_strain,
+            r.p95_strain
+        );
+    }
+}
+
+fn disc(rings: u32, s: u32, r: f32, y: f32) -> Mesh {
+    let mut p = vec![[0.0, y, 0.0]];
+    for k in 1..=rings {
+        let rr = r * k as f32 / rings as f32;
+        for j in 0..s {
+            let a = std::f32::consts::TAU * j as f32 / s as f32;
+            p.push([rr * a.cos(), y, -rr * a.sin()]);
+        }
+    }
+    let v = |k: u32, j: u32| 1 + (k - 1) * s + (j % s);
+    let mut f: Vec<Vec<u32>> = Vec::new();
+    for j in 0..s {
+        f.push(vec![0, v(1, j), v(1, j + 1)]);
+    }
+    for k in 1..rings {
+        for j in 0..s {
+            f.push(vec![v(k, j), v(k + 1, j), v(k + 1, j + 1), v(k, j + 1)]);
+        }
+    }
+    Mesh::from_polygons(&p, &f).unwrap()
+}
+
+#[test]
+#[ignore]
+fn cusick_debug() {
+    // CUSICK_CFG="substeps,iterations,jitter,frames;..." (Y up here).
+    let ped = {
+        let mut c = Mesh::cylinder(0.09, 0.1, 128, true);
+        for q in c.positions_mut() {
+            q[1] -= 0.05;
+        }
+        c
+    };
+    let col = ClothCollider::new(&ped).unwrap();
+    let cols: Vec<&ClothCollider> = if std::env::var_os("CUSICK_NOCOL").is_some() {
+        vec![]
+    } else {
+        vec![&col]
+    };
+    let cfg = std::env::var("CUSICK_CFG").unwrap_or("32,2,0,96".into());
+    for run in cfg.split(';') {
+        let v: Vec<f32> = run.split(',').map(|x| x.trim().parse().unwrap()).collect();
+        let (substeps, iters, jitter, frames) = (v[0] as u32, v[1] as u32, v[2], v[3] as u32);
+        let mut m = disc(50, 200, 0.15, 0.006);
+        for (k, q) in m.positions_mut().iter_mut().enumerate() {
+            let h = (k as u32).wrapping_mul(2654435761) >> 8;
+            q[1] += jitter * ((h % 1000) as f32 / 1000.0 - 0.5);
+        }
+        let pins: Vec<u32> = (0..m.positions().len() as u32)
+            .filter(|&i| {
+                let q = m.positions()[i as usize];
+                q[0] * q[0] + q[2] * q[2] <= 0.09 * 0.09 * 1.000001
+            })
+            .collect();
+        let d = ClothOptions::default();
+        let o = ClothOptions {
+            substeps,
+            stretch_iterations: iters,
+            damping: v.get(4).copied().unwrap_or(d.damping),
+            bend: v.get(5).copied().unwrap_or(d.bend),
+            attachments: v.get(6).is_none_or(|&a| a > 0.0),
+            shear: v.get(7).copied().unwrap_or(d.shear),
+            ..d
+        };
+        let mut s = ClothSim::new(&m, &pins, &o).unwrap();
+        let t0 = std::time::Instant::now();
+        let mut prev_x: Vec<Point3> = s.positions().to_vec();
+        for f in 0..frames {
+            s.step_frame(&cols).unwrap();
+            // Mean azimuthal and radial speed of the free vertices (m/s).
+            let (mut tang, mut rad, mut cnt) = (0.0f32, 0.0f32, 0usize);
+            for (i, (a, b)) in prev_x.iter().zip(s.positions()).enumerate() {
+                if pins.binary_search(&(i as u32)).is_ok() {
+                    continue;
+                }
+                let rr = (b[0] * b[0] + b[2] * b[2]).sqrt();
+                if rr < 1e-6 {
+                    continue;
+                }
+                let (ex, ez) = (b[0] / rr, b[2] / rr);
+                let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
+                tang += (ex * dz - ez * dx) * o.fps;
+                rad += (ex * dx + ez * dz) * o.fps;
+                cnt += 1;
+            }
+            prev_x = s.positions().to_vec();
+            let tang = tang / cnt.max(1) as f32;
+            let rad = rad / cnt.max(1) as f32;
+            if f % 24 == 23 || f + 1 == frames {
+                let r = s.report(&cols);
+                let x = s.positions();
+                let mut ten: Vec<f32> = Vec::new();
+                let mut com: Vec<f32> = Vec::new();
+                for &(a, b, l) in &s.edges {
+                    let e = length(sub(x[b as usize], x[a as usize])) / l - 1.0;
+                    if e >= 0.0 {
+                        ten.push(e)
+                    } else {
+                        com.push(-e)
+                    }
+                }
+                let p95 = |v: &mut Vec<f32>| {
+                    v.sort_by(f32::total_cmp);
+                    if v.is_empty() {
+                        0.0
+                    } else {
+                        v[((v.len() - 1) as f32 * 0.95) as usize]
+                    }
+                };
+                let n_t = ten.len();
+                let n_c = com.len();
+                let rim: Vec<f32> = (0..200)
+                    .map(|j| {
+                        let q = x[(1 + 49 * 200 + j) as usize];
+                        (q[0] * q[0] + q[2] * q[2]).sqrt()
+                    })
+                    .collect();
+                let mean_r2 = rim.iter().map(|r| r * r).sum::<f32>() / 200.0;
+                let dc = (mean_r2 - 0.0081) / (0.0225 - 0.0081);
+                // nodes: local maxima of the 9-point smoothed rim radius
+                let sm: Vec<f32> = (0..200)
+                    .map(|j| (0..9).map(|k| rim[(j + 200 + k - 4) % 200]).sum::<f32>() / 9.0)
+                    .collect();
+                let mean = sm.iter().sum::<f32>() / 200.0;
+                let nodes = (0..200)
+                    .filter(|&j| {
+                        sm[j] > mean
+                            && (1..=6).all(|k| {
+                                sm[j] >= sm[(j + k) % 200] && sm[j] > sm[(j + 200 - k) % 200]
+                            })
+                    })
+                    .count();
+                println!(
+                    "sub {substeps} it {iters} jit {jitter} shear {} f{} max {:.3} ten p95 {:.4} ({n_t}) comp p95 {:.4} ({n_c}) rms {:.4} dc~ {:.3} nodes {nodes} amp {:.4} t {:.1}s tang {tang:.4} rad {rad:.4}",
+                    o.shear, f + 1, r.max_strain, p95(&mut ten), p95(&mut com), r.rms_speed, dc,
+                    sm.iter().cloned().fold(0.0, f32::max) - sm.iter().cloned().fold(1.0, f32::min),
+                    t0.elapsed().as_secs_f32()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn cusick_worst_edges() {
+    let ped = {
+        let mut c = Mesh::cylinder(0.09, 0.1, 128, true);
+        for q in c.positions_mut() {
+            q[1] -= 0.05;
+        }
+        c
+    };
+    let col = ClothCollider::new(&ped).unwrap();
+    println!("closed {}", col.is_closed());
+    let m = disc(50, 200, 0.15, 0.006);
+    let mut s = ClothSim::new(&m, &[], &ClothOptions::default()).unwrap();
+    for f in 0..3 {
+        s.step_frame(&[&col]).unwrap();
+        let x = s.positions();
+        let mut e: Vec<(f32, u32, u32)> = s
+            .edges
+            .iter()
+            .map(|&(a, b, l)| (length(sub(x[b as usize], x[a as usize])) / l, a, b))
+            .collect();
+        e.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for &(r, a, b) in e.iter().take(4) {
+            println!(
+                "f{} ratio {r:.2} {a} {:?} {b} {:?}",
+                f + 1,
+                x[a as usize],
+                x[b as usize]
+            );
+        }
+    }
+}
+
+/// Same bits on 1 and 4 threads (stretch blocks, colours, collision).
+#[cfg(feature = "rayon")]
+#[test]
+fn thread_count_does_not_change_the_result() {
+    let ball = Mesh::uv_sphere(0.3, 48, 24);
+    let col = ClothCollider::new(&ball).unwrap();
+    let m = sheet(120, 1.2, 0.4);
+    let run = |threads: usize| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            let mut s = ClothSim::new(&m, &[0, 120], &ClothOptions::default()).unwrap();
+            s.run(6, false, &[&col]).unwrap();
+            hash(s.positions())
+        })
+    };
+    assert_eq!(run(1), run(4));
+}
+
+/// Hang diagnostics: the benchmark's 1 m sheet pinned at two corners.
+/// `HANG_CFG="substeps,iters,damping,frames[,bend,attach]"`. Prints the free
+/// vertices' rms speed and the mirror asymmetry (x -> -x) every second.
+#[test]
+#[ignore]
+fn hang_debug() {
+    let cfg = std::env::var("HANG_CFG").unwrap_or("32,4,1,240".into());
+    for run in cfg.split(';') {
+        let v: Vec<f32> = run.split(',').map(|x| x.trim().parse().unwrap()).collect();
+        let d = ClothOptions::default();
+        let o = ClothOptions {
+            substeps: v[0] as u32,
+            stretch_iterations: v[1] as u32,
+            damping: v[2],
+            bend: v.get(4).copied().unwrap_or(d.bend),
+            attachments: v.get(5).is_none_or(|&a| a > 0.0),
+            stretch: v.get(6).copied().unwrap_or(d.stretch),
+            shear: v.get(7).copied().unwrap_or(d.shear),
+            attachment_slack: v.get(8).copied().unwrap_or(d.attachment_slack),
+            ..d
+        };
+        let n = 100u32;
+        let w = n + 1;
+        let m = sheet(n, 1.0, 1.0);
+        let mut s = ClothSim::new(&m, &[0, n], &o).unwrap();
+        let t0 = std::time::Instant::now();
+        let mut prev: Vec<Point3> = s.positions().to_vec();
+        for f in 0..v[3] as u32 {
+            s.step_frame(&[]).unwrap();
+            if f + 1 == v[3] as u32 {
+                let x = s.positions();
+                let mut sp: Vec<(f32, u32)> = (0..x.len())
+                    .map(|i| (length(sub(x[i], prev[i])) * o.fps, i as u32))
+                    .collect();
+                sp.sort_by(|a, b| b.0.total_cmp(&a.0));
+                let rows: Vec<String> = sp[..8].iter().map(|&(v, i)| format!("({},{}) {v:.3}", i % w, i / w)).collect();
+                let band = |lo: u32, hi: u32| {
+                    let it: Vec<f32> = sp.iter().filter(|p| p.1 / w >= lo && p.1 / w < hi).map(|p| p.0).collect();
+                    (it.iter().map(|v| v * v).sum::<f32>() / it.len() as f32).sqrt()
+                };
+                println!("fastest {rows:?} rms rows 0-10 {:.4} 10-50 {:.4} 50-101 {:.4}", band(0, 10), band(10, 50), band(50, 101));
+            }
+            prev = s.positions().to_vec();
+            if f + 1 == v[3] as u32 {
+                println!("{run} sim {:.2}s", t0.elapsed().as_secs_f32());
+                // HANG_DUMP=<prefix>: final positions as raw little-endian f32.
+                if let Some(d) = std::env::var_os("HANG_DUMP") {
+                    let mut b = Vec::new();
+                    for q in s.positions() {
+                        for c in q {
+                            b.extend_from_slice(&c.to_le_bytes());
+                        }
+                    }
+                    let path = format!("{}-{}.f32", d.to_string_lossy(), run.replace(',', "_"));
+                    std::fs::write(path, b).unwrap();
+                }
+            }
+            if f % 24 == 23 || (f + 1).is_power_of_two() {
+                let x = s.positions();
+                let mut asym = 0.0f32;
+                for j in 0..w {
+                    for i in 0..w {
+                        let a = x[(j * w + i) as usize];
+                        let b = x[(j * w + n - i) as usize];
+                        let e = ((a[0] + b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+                        asym = asym.max(e);
+                    }
+                }
+                let r = s.report(&[]);
+                let low = x[(n * w + n / 2) as usize];
+                println!("{run} t {:.0}s top-edge sag {:.4} (of width 1)", (f + 1) as f32 / 24.0, top_sag(&x[..w as usize]));
+                println!(
+                    "{run} t {:.0}s rms {:.4} asym {:.4} max_strain {:.3} p95 {:.4} bottom-mid {:?}",
+                    (f + 1) as f32 / 24.0, r.rms_speed, asym, r.max_strain, r.p95_strain, low
+                );
+            }
+        }
+    }
+}
+
+/// Largest distance of a row of points from the line through its ends.
+fn top_sag(row: &[Point3]) -> f32 {
+    let (a, b) = (row[0], row[row.len() - 1]);
+    let u = sub(b, a);
+    let l = length(u);
+    row.iter()
+        .map(|&p| {
+            let r = sub(p, a);
+            let t = (r[0] * u[0] + r[1] * u[1] + r[2] * u[2]) / (l * l);
+            length([r[0] - t * u[0], r[1] - t * u[1], r[2] - t * u[2]])
+        })
+        .fold(0.0, f32::max)
+}
+
+/// Membrane tests mirroring bench-blender/membrane.py (no attachments):
+/// MEMB_CFG="kind,h,a,b,stretch,shear[,substeps,iters]" (kind 0 tensile:
+/// a W x b L strip hanging from its top row; 1 shear: an a L x b H panel
+/// cantilevered in its own plane from its left column). Prints the strain
+/// or the end drop and the effective modulus over the weight (m).
+#[test]
+#[ignore]
+fn membrane_debug() {
+    let cfg = std::env::var("MEMB_CFG").unwrap_or("0,0.01,0.04,0.3,5000,500".into());
+    for run in cfg.split(';') {
+        let v: Vec<f32> = run.split(',').map(|x| x.trim().parse().unwrap()).collect();
+        let (h, a, b) = (v[1], v[2], v[3]);
+        let (na, nb) = ((a / h).round() as u32, (b / h).round() as u32);
+        let w = na + 1;
+        let mut p = Vec::new();
+        for j in 0..=nb {
+            for i in 0..=na {
+                p.push([i as f32 * h, -(j as f32) * h, 0.0]);
+            }
+        }
+        let mut f = Vec::new();
+        for j in 0..nb {
+            for i in 0..na {
+                let q = j * w + i;
+                f.push([q, q + w, q + w + 1, q + 1]);
+            }
+        }
+        let m = Mesh::from_polygons(&p, &f).unwrap();
+        let pins: Vec<u32> = if v[0] == 0.0 { (0..w).collect() } else { (0..=nb).map(|j| j * w).collect() };
+        let d = ClothOptions::default();
+        let o = ClothOptions {
+            stretch: v[4],
+            shear: v[5],
+            substeps: v.get(6).map_or(32, |&s| s as u32),
+            stretch_iterations: v.get(7).map_or(8, |&s| s as u32),
+            attachments: false,
+            ..d
+        };
+        let mut s = ClothSim::new(&m, &pins, &o).unwrap();
+        s.run(480, false, &[]).unwrap();
+        let x = s.positions();
+        let rg = o.density * 9.81;
+        if v[0] == 0.0 {
+            let c = na / 2;
+            let mut sum = 0.0;
+            for j in 0..nb {
+                sum += length(sub(x[((j + 1) * w + c) as usize], x[(j * w + c) as usize]));
+            }
+            let mean = sum / (nb as f32 * h) - 1.0;
+            println!("MEMB tensile {run} mean_strain {mean:.5} k_eff/rho_g {:.2} m (k_eff {:.2} N/m)", b / (2.0 * mean), rg * b / (2.0 * mean));
+        } else {
+            let mut drop = 0.0;
+            for j in 0..=nb {
+                drop += -(x[(j * w + na) as usize][1] + j as f32 * h);
+            }
+            drop /= (nb + 1) as f32;
+            println!("MEMB shear {run} drop {drop:.5} G_eff/rho_g {:.3} m (G_eff {:.3} N/m)", a * a / (2.0 * drop), rg * a * a / (2.0 * drop));
+        }
+    }
+}
+
+/// A vertex as near one pin as another is attached to both, so a sheet
+/// hung from two mirrored corners is not pulled towards the lower id.
+#[test]
+fn equally_near_pins_both_attach() {
+    let m = sheet(10, 1.0, 1.0);
+    let s = ClothSim::new(&m, &[0, 10], &ClothOptions::default()).unwrap();
+    // 119 free vertices, plus a second attachment for the 11 of the
+    // middle column (x = 0).
+    assert_eq!(s.constraint_counts().2, 119 + 11);
+    let mut s = s;
+    s.run(4, false, &[]).unwrap();
+    let x = s.positions();
+    let mut asym = 0.0f32;
+    for j in 0..11 {
+        for i in 0..11 {
+            let (a, b) = (x[j * 11 + i], x[j * 11 + 10 - i]);
+            asym = asym.max((a[0] + b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs());
+        }
+    }
+    assert!(asym < 2e-3, "mirror asymmetry {asym}");
+}
+
+/// A zero-area collider triangle is never the one a point is judged
+/// against: a point inside a ball stays inside even when a degenerate
+/// triangle sits right next to it.
+#[test]
+fn zero_area_collider_triangles_are_skipped() {
+    let ball = Mesh::uv_sphere(0.3, 24, 12);
+    let mut pos: Vec<Point3> = ball.positions().to_vec();
+    let mut tris = ball.to_triangles();
+    let o = pos.len() as u32;
+    pos.extend([[0.0, 0.05, 0.0], [0.01, 0.05, 0.0], [0.02, 0.05, 0.0]]);
+    tris.push([o, o + 1, o + 2]);
+    let c = ClothCollider::from_triangles(pos, tris).unwrap();
+    let h = c.query([0.01, 0.051, 0.0], 1.0).unwrap();
+    assert!(h.signed_distance < -0.2, "{h:?}");
+    // Only degenerate triangles: no collider.
+    assert!(ClothCollider::from_triangles(vec![[0.0; 3]; 3], vec![[0, 1, 2]]).is_none());
+}
+
+/// A sheet hung from its two top corners sags between them: the
+/// attachments' slack lets the top edge stretch (with none it stays
+/// nearly straight).
+#[test]
+fn two_pin_sheet_sags_between_the_pins() {
+    let n = 40u32;
+    let m = sheet(n, 1.0, 1.0);
+    let run = |slack: f32| {
+        // A limp fabric (Blender's default bending on this sheet).
+        let o = ClothOptions {
+            attachment_slack: slack,
+            bend: 1e-7,
+            ..Default::default()
+        };
+        let mut s = ClothSim::new(&m, &[0, n], &o).unwrap();
+        s.run(96, false, &[]).unwrap();
+        top_sag(&s.positions()[..(n + 1) as usize])
+    };
+    let (none, slack) = (run(0.0), run(0.1));
+    // Measured: 6.2 % of the span with the default slack, 2.4 % without.
+    assert!(slack > 0.04 && slack > 2.0 * none, "sag {slack} with slack, {none} without");
+}
+
+/// `memory_bytes` counts the contact planes and scratch, and stays within
+/// the per-vertex estimate `cloth_simulate` checks before it runs
+/// (`CLOTH_BYTES_PER_VERTEX` + `CLOTH_PLANE_BYTES` per collider).
+#[test]
+fn memory_bytes_counts_planes_and_fits_the_estimate() {
+    use crate::command::cloth_cmd::{
+        CLOTH_BYTES_PER_COLLIDER_TRI, CLOTH_BYTES_PER_VERTEX, CLOTH_PLANE_BYTES,
+    };
+    let ball = Mesh::uv_sphere(0.3, 24, 12);
+    let col = ClothCollider::new(&ball).unwrap();
+    let m = sheet(40, 1.2, 0.4);
+    // The collider's kept heap is well inside its per-triangle estimate
+    // (which also covers the build-time peak).
+    let tris = col.num_triangles() as u64;
+    assert!(col.memory_bytes() as u64 * 2 <= tris * CLOTH_BYTES_PER_COLLIDER_TRI, "{} bytes per triangle", col.memory_bytes() as u64 / tris);
+    let mut sim = ClothSim::new(&m, &[], &ClothOptions::default()).unwrap();
+    let before = sim.memory_bytes();
+    sim.step_frame(&[&col]).unwrap();
+    let after = sim.memory_bytes();
+    let n = m.num_vertices();
+    assert!(after >= before + n * 28, "{before} -> {after}");
+    assert!(
+        (after as u64) <= n as u64 * (CLOTH_BYTES_PER_VERTEX + CLOTH_PLANE_BYTES),
+        "{} bytes per vertex",
+        after / n
+    );
+}

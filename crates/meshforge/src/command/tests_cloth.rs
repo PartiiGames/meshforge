@@ -1,0 +1,242 @@
+//! `cloth_simulate` through the command API.
+
+use super::*;
+use serde_json::Value;
+
+fn run(s: &mut Session, cmd: Value) -> Value {
+    serde_json::from_str(&s.apply_json(&cmd.to_string())).unwrap()
+}
+
+fn ok(s: &mut Session, cmd: Value) -> Value {
+    let out = run(s, cmd.clone());
+    assert_eq!(out["ok"], true, "command {cmd} failed: {out}");
+    out["result"].clone()
+}
+
+fn err(s: &mut Session, cmd: Value) -> Value {
+    let out = run(s, cmd.clone());
+    assert_eq!(out["ok"], false, "command {cmd} should fail: {out}");
+    out["error"].clone()
+}
+
+fn positions(s: &Session, name: &str) -> Vec<[f32; 3]> {
+    let o = s.objects.iter().find(|o| o.name == name).unwrap();
+    o.mesh.positions().to_vec()
+}
+
+/// A horizontal 1 m cloth (`n` x `n` quads) at height `y`.
+fn table_cloth(s: &mut Session, n: u32, y: f32) {
+    ok(
+        s,
+        json!({"op":"create_primitive","kind":"grid","name":"cloth","nx":n,"ny":n,"size_x":1.0,"size_y":1.0}),
+    );
+    ok(
+        s,
+        json!({"op":"transform","object":"cloth","target":"object","rotate_deg":[-90,0,0],"translate":[0,y,0]}),
+    );
+}
+
+#[test]
+fn drapes_over_a_ball_and_rests_without_passing_through() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"uv_sphere","name":"ball","radius":0.25,"segments":48,"rings":24}),
+    );
+    table_cloth(&mut s, 30, 0.35);
+    let r = ok(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"cloth","colliders":["ball"],"frames":400}),
+    );
+    let c = &r["cloth"];
+    assert_eq!(c["penetrations"], 0, "{r}");
+    assert_eq!(c["at_rest"], true, "{r}");
+    assert!(c["frames"].as_u64().unwrap() < 400, "{r}");
+    assert_eq!(c["material"], "cotton");
+    assert_eq!(r["changed_objects"], json!(["cloth"]));
+    // The middle rests on the ball's top; the corners hang below it.
+    let p = positions(&s, "cloth");
+    let mid = p[(15 * 31 + 15) as usize];
+    assert!((mid[1] - 0.25).abs() < 0.03, "middle at {mid:?}");
+    assert!(p[0][1] < 0.15, "corner at {:?}", p[0]);
+    // Undo puts the flat cloth back.
+    ok(&mut s, json!({"op":"undo"}));
+    assert!(positions(&s, "cloth")
+        .iter()
+        .all(|q| (q[1] - 0.35).abs() < 1e-5));
+}
+
+#[test]
+fn pinned_curtain_keeps_its_top_edge() {
+    // The grid stands in the xy plane: pin its top row, it hangs.
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"grid","name":"curtain","nx":20,"ny":20,"size_x":1.0,"size_y":1.0}),
+    );
+    // Push it sideways so it swings, then let it settle.
+    ok(
+        &mut s,
+        json!({"op":"transform","object":"curtain","target":"object","rotate_deg":[-30,0,0]}),
+    );
+    let before = positions(&s, "curtain");
+    let top: Vec<usize> = (0..before.len()).filter(|&i| before[i][1] > 0.4).collect();
+    assert_eq!(top.len(), 21);
+    let r = ok(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"curtain","material":"denim","frames":48,"until_rest":false,
+               "pin":{"in_box":{"min":[-1,0.4,-1],"max":[1,1,1]},"domain":"vertices"}}),
+    );
+    assert_eq!(r["cloth"]["pinned"], 21, "{r}");
+    assert_eq!(r["cloth"]["frames"], 48);
+    let after = positions(&s, "curtain");
+    for &i in &top {
+        assert_eq!(after[i], before[i]);
+    }
+    // It swung towards hanging straight down: the bottom edge is under the top.
+    let bottom = after[10];
+    assert!(bottom[2].abs() < 0.2, "bottom at {bottom:?}");
+    assert!(r["cloth"]["max_strain"].as_f64().unwrap() < 0.1, "{r}");
+}
+
+#[test]
+fn same_settings_same_shape() {
+    let shape = || {
+        let mut s = Session::new();
+        ok(
+            &mut s,
+            json!({"op":"create_primitive","kind":"uv_sphere","name":"ball","radius":0.25}),
+        );
+        table_cloth(&mut s, 16, 0.3);
+        ok(
+            &mut s,
+            json!({"op":"cloth_simulate","object":"cloth","colliders":["ball"],"frames":30,"material":"silk"}),
+        );
+        positions(&s, "cloth")
+    };
+    let (a, b) = (shape(), shape());
+    assert!(a.iter().zip(&b).all(|(x, y)| x == y));
+}
+
+#[test]
+fn bad_arguments_are_explained() {
+    let mut s = Session::new();
+    table_cloth(&mut s, 4, 0.5);
+    let e = err(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"cloth","colliders":["cloth"]}),
+    );
+    assert_eq!(e["field"], "colliders");
+    let e = err(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"cloth","colliders":["nope"]}),
+    );
+    assert_eq!(e["code"], "unknown_object");
+    let e = err(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"cloth","frames":0}),
+    );
+    assert_eq!(e["field"], "frames");
+    let e = err(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"cloth","substeps":0}),
+    );
+    assert_eq!(e["field"], "substeps");
+    let e = err(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"cloth","density":-1}),
+    );
+    assert_eq!(e["field"], "density");
+    let e = err(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"cloth","material":"tweed"}),
+    );
+    assert_eq!(e["code"], "parse", "{e}");
+    // Nothing changed.
+    assert!(positions(&s, "cloth")
+        .iter()
+        .all(|q| (q[1] - 0.5).abs() < 1e-5));
+    // 4225 vertices x 100000 frames x 256 substeps is over the work cap.
+    let mut s = Session::new();
+    table_cloth(&mut s, 64, 0.5);
+    let e = err(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"cloth","frames":100000,"substeps":256}),
+    );
+    assert_eq!(e["code"], "budget_exceeded", "{e}");
+    assert_eq!(e["limit_kind"], "cloth", "{e}");
+    assert_eq!(e["limit"], cloth_cmd::MAX_CLOTH_WORK);
+}
+
+#[test]
+fn brief_reply_keeps_the_cloth_payload() {
+    let mut s = Session::new();
+    table_cloth(&mut s, 4, 0.5);
+    let out = run(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"cloth","frames":2,"until_rest":false,"reply":"brief"}),
+    );
+    assert_eq!(out["ok"], true, "{out}");
+    let line = &out["result"];
+    assert_eq!(line["cloth"]["frames"], 2, "{out}");
+}
+
+/// The table-cloth example of docs/command-api.md: it settles on the table
+/// without passing through it (prints the result the docs quote).
+#[test]
+fn docs_table_cloth_example() {
+    let mut s = Session::new();
+    let out: Value = serde_json::from_str(&s.apply_json(
+        r#"[
+  {"op":"create_primitive","kind":"cylinder","name":"table","radius":0.5,"height":0.8,"segments":64,"center":[0,0.4,0]},
+  {"op":"create_primitive","kind":"grid","name":"cloth","nx":120,"ny":120,"size_x":1.6,"size_y":1.6},
+  {"op":"transform","object":"cloth","target":"object","rotate_deg":[-90,0,0],"translate":[0,0.81,0]},
+  {"op":"cloth_simulate","object":"cloth","colliders":["table"],"frames":240}
+]"#,
+    ))
+    .unwrap();
+    assert_eq!(out["ok"], true, "{out}");
+    let c = &out["results"][3]["cloth"];
+    println!("{c}");
+    assert_eq!(c["penetrations"], 0, "{c}");
+    assert_eq!(c["at_rest"], true, "{c}");
+    assert!(c["p95_strain"].as_f64().unwrap() < 0.05, "{c}");
+}
+
+#[test]
+fn collider_names_count_once_and_are_capped() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"box","size":0.5}),
+    );
+    table_cloth(&mut s, 8, 0.4);
+    let r = ok(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"cloth","colliders":["box","box","box"],"frames":2,"until_rest":false}),
+    );
+    assert_eq!(r["cloth"]["colliders"], json!(["box"]), "{r}");
+    for k in 0..=cloth_cmd::MAX_CLOTH_COLLIDERS {
+        ok(
+            &mut s,
+            json!({"op":"create_primitive","kind":"cube","name":format!("c{k}"),"size":0.1,"center":[3.0 + k as f32,0,0]}),
+        );
+    }
+    let names: Vec<String> = (0..=cloth_cmd::MAX_CLOTH_COLLIDERS)
+        .map(|k| format!("c{k}"))
+        .collect();
+    let e = err(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"cloth","colliders":names,"frames":2}),
+    );
+    assert_eq!(e["code"], "invalid_argument", "{e}");
+    assert_eq!(e["field"], "colliders", "{e}");
+}
+
+/// A `cloth_memory` refusal names the cloth when the cloth needs more, the
+/// colliders when they do.
+#[test]
+fn cloth_memory_names_the_larger_share() {
+    assert_eq!(super::cloth_cmd::memory_field(2 << 30, 1 << 20), "object");
+    assert_eq!(super::cloth_cmd::memory_field(1 << 20, 2 << 30), "colliders");
+}

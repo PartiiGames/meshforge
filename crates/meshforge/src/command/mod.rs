@@ -24,6 +24,7 @@ mod budget;
 mod checkpoints;
 mod contact_geo;
 mod edit_ops;
+pub(crate) mod cloth_cmd;
 mod fit_cmd;
 mod hair_cards_cmd;
 mod hair_fur_cmd;
@@ -49,6 +50,8 @@ mod tests;
 mod tests_asset;
 #[cfg(test)]
 mod tests_checkpoints;
+#[cfg(test)]
+mod tests_cloth;
 #[cfg(test)]
 mod tests_fit;
 #[cfg(test)]
@@ -3751,6 +3754,45 @@ impl Session {
                 clearance,
                 limit,
             } => self.check_poke_through(op, object, against, clearance, limit),
+            Command::ClothSimulate {
+                object,
+                colliders,
+                pin,
+                frames,
+                until_rest,
+                material,
+                density,
+                stretch,
+                shear,
+                bend,
+                damping,
+                thickness,
+                friction,
+                gravity,
+                fps,
+                substeps,
+            } => self.cloth_simulate(
+                tx,
+                op,
+                cloth_cmd::ClothArgs {
+                    object,
+                    colliders,
+                    pin,
+                    frames,
+                    until_rest,
+                    material,
+                    density,
+                    stretch,
+                    shear,
+                    bend,
+                    damping,
+                    thickness,
+                    friction,
+                    gravity,
+                    fps,
+                    substeps,
+                },
+            ),
             Command::Place {
                 object,
                 on,
@@ -4298,6 +4340,7 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Shrinkwrap { object, .. }
         | Command::SnapToSurface { object, .. }
         | Command::CheckPokeThrough { object, .. }
+        | Command::ClothSimulate { object, .. }
         | Command::Place { object, .. }
         | Command::Align { object, .. } => Some(object),
         Command::Pose {

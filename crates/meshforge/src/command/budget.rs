@@ -700,6 +700,9 @@ impl Session {
             Command::Place { .. } | Command::Align { .. } | Command::CheckContacts { .. } => None,
             // A pose moves vertices only (in the preview, never the mesh).
             Command::Pose { .. } => None,
+            // Cloth moves vertices only; its work is bounded by
+            // `check_cloth_work` (cloth_cmd.rs) instead.
+            Command::ClothSimulate { .. } => None,
             // Hair objects carry strands, not faces: their point count is
             // checked by `check_hair_points` (from the same arguments).
             Command::HairGenerate { .. } | Command::HairInterpolate { .. } => None,
@@ -942,6 +945,7 @@ impl Session {
     /// Runs the budget check for `cmd` (before dispatch).
     pub(crate) fn check_budget(&self, cmd: &Command) -> Result<(), CommandError> {
         self.check_weights_work(cmd)?;
+        self.check_cloth_work(cmd)?;
         self.check_hair_points(cmd)?;
         if matches!(cmd, Command::CreateText { .. }) {
             return match self.text_prediction(cmd)? {

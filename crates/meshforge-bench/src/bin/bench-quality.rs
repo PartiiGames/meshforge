@@ -41,6 +41,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
+#[path = "../cloth_quality.rs"]
+mod cloth_quality;
+
 const SCHEMA: &str = "meshforge-bench-quality/1";
 
 struct Args {
@@ -1573,6 +1576,7 @@ fn checked_for(op: &str) -> &'static str {
         "bake_lightmap" => "PSNR/SSIM of channel 0 inside the UV coverage: ours vs Blender, and both vs a converged 16384-path reference",
         "bake_ao" => "PSNR/SSIM inside the UV coverage (margin excluded): ours vs Blender, and both vs a converged high-sample reference",
         "boolean" => "Hausdorff, normals, closed/manifold, volume",
+        "cloth" => "each side: stable, pins, penetrations, self-intersections, edge strain (+ Cusick DC/nodes); shapes compared",
         "revolve" | "loft" | "sweep_pipe" | "helix_tube" | "text" | "array" | "stl_import" => {
             "ours vs Blender, and each vs a reference surface: Hausdorff, normals, closed/manifold, volume"
         }
@@ -1801,6 +1805,7 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
             };
             (metrics, summary, v.to_string(), notes)
         }
+        "cloth" => cloth_quality::cloth_case(case, dir, &input(case, &mdir, root)?, &b, &m, samples)?,
         "gltf_roundtrip" => roundtrip_case(dir, name, &bdir, &mdir, samples)?,
         "stl_export" => stl_case(
             name,
