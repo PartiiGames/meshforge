@@ -512,6 +512,12 @@ pub fn cloth_case(
             )
         })
         .collect();
+    // Ours not finite is "worse" (above); Blender's not finite leaves
+    // nothing to compare against.
+    let mut invalid = invalid;
+    if !sb.stable {
+        invalid.push("Blender's result is not finite: nothing to compare against".into());
+    }
     let verdict = if !invalid.is_empty() {
         "invalid"
     } else if worse.is_empty() {

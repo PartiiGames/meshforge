@@ -731,10 +731,16 @@ fn two_pin_sheet_sags_between_the_pins() {
 /// (`CLOTH_BYTES_PER_VERTEX` + `CLOTH_PLANE_BYTES` per collider).
 #[test]
 fn memory_bytes_counts_planes_and_fits_the_estimate() {
-    use crate::command::cloth_cmd::{CLOTH_BYTES_PER_VERTEX, CLOTH_PLANE_BYTES};
+    use crate::command::cloth_cmd::{
+        CLOTH_BYTES_PER_COLLIDER_TRI, CLOTH_BYTES_PER_VERTEX, CLOTH_PLANE_BYTES,
+    };
     let ball = Mesh::uv_sphere(0.3, 24, 12);
     let col = ClothCollider::new(&ball).unwrap();
     let m = sheet(40, 1.2, 0.4);
+    // The collider's kept heap is well inside its per-triangle estimate
+    // (which also covers the build-time peak).
+    let tris = col.num_triangles() as u64;
+    assert!(col.memory_bytes() as u64 * 2 <= tris * CLOTH_BYTES_PER_COLLIDER_TRI, "{} bytes per triangle", col.memory_bytes() as u64 / tris);
     let mut sim = ClothSim::new(&m, &[], &ClothOptions::default()).unwrap();
     let before = sim.memory_bytes();
     sim.step_frame(&[&col]).unwrap();

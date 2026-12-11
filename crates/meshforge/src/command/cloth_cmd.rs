@@ -23,8 +23,12 @@ pub const MAX_CLOTH_BYTES: u64 = 1 << 30;
 pub const CLOTH_BYTES_PER_VERTEX: u64 = 512;
 /// One cached contact plane: an optional point and direction.
 pub const CLOTH_PLANE_BYTES: u64 = 28;
-/// One collider triangle with its normals and BVH share.
-pub const CLOTH_BYTES_PER_COLLIDER_TRI: u64 = 128;
+/// One collider triangle at its build-time peak: the triangle list and the
+/// `to_triangles` copy (24), face and edge pseudo-normals (48), the edge
+/// map (about 1.5 entries of 24 bytes plus hashing slack, 48), the BVH
+/// share (about 64), the vertex positions, normals and index map (about
+/// 16), and headroom for the evaluated mesh the collider is built from.
+pub const CLOTH_BYTES_PER_COLLIDER_TRI: u64 = 320;
 /// Most colliders one call may list.
 pub const MAX_CLOTH_COLLIDERS: usize = 16;
 /// Default frames (5 s at 24 fps).
@@ -143,16 +147,17 @@ impl Session {
             .saturating_mul(frames)
             .saturating_mul(substeps)
             .saturating_add(tris);
-        let bytes = verts
-            .saturating_mul(CLOTH_BYTES_PER_VERTEX + CLOTH_PLANE_BYTES * names.len() as u64)
-            .saturating_add(tris.saturating_mul(CLOTH_BYTES_PER_COLLIDER_TRI));
+        let cloth_bytes =
+            verts.saturating_mul(CLOTH_BYTES_PER_VERTEX + CLOTH_PLANE_BYTES * names.len() as u64);
+        let collider_bytes = tris.saturating_mul(CLOTH_BYTES_PER_COLLIDER_TRI);
+        let bytes = cloth_bytes.saturating_add(collider_bytes);
         if bytes > MAX_CLOTH_BYTES {
             return Err(CommandError::BudgetExceeded {
                 op: cmd.op_name().into(),
                 estimated_faces: bytes,
                 limit: MAX_CLOTH_BYTES,
                 limit_kind: Some("cloth_memory".into()),
-                field: Some("colliders".into()),
+                field: Some(memory_field(cloth_bytes, collider_bytes).into()),
                 hint: format!(
                     "{verts} cloth vertices with {} collider(s) of {tris} triangles need about {} MiB; decimate the cloth or the colliders, or list fewer colliders",
                     names.len(),
@@ -309,6 +314,15 @@ impl Session {
         });
         res.warnings = warnings;
         Ok(res)
+    }
+}
+
+/// The field a `cloth_memory` refusal names: the larger share is the cause.
+pub(super) fn memory_field(cloth_bytes: u64, collider_bytes: u64) -> &'static str {
+    if cloth_bytes >= collider_bytes {
+        "object"
+    } else {
+        "colliders"
     }
 }
 

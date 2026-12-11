@@ -121,18 +121,23 @@ fn pose_leg_hash() -> u64 {
     h
 }
 
-/// A 25x25 grid dropped onto a box (`cloth_simulate`, trig-free inputs):
+/// A 25x25 grid dropped onto a box and another hung from two corners
+/// (`cloth_simulate`, trig-free inputs):
 /// FNV-1a 64 over the cloth's positions as f32 bits. The solver uses libm
 /// and IEEE operations only, so native, wasm32, rayon and no-rayon agree.
 #[cfg(feature = "command")]
 fn cloth_drape_hash() -> u64 {
-    let batch = r#"[{"op":"create_primitive","kind":"grid","name":"cloth","nx":24,"ny":24,"size_x":1,"size_y":1,"center":[0,0,0.35]},{"op":"create_primitive","kind":"cube","name":"box","size":[0.5,0.5,0.5],"center":[0,0,0]},{"op":"cloth_simulate","object":"cloth","colliders":["box"],"frames":24,"until_rest":false,"gravity":[0,0,-9.81]}]"#;
+    let batch = r#"[{"op":"create_primitive","kind":"grid","name":"cloth","nx":24,"ny":24,"size_x":1,"size_y":1,"center":[0,0,0.35]},{"op":"create_primitive","kind":"cube","name":"box","size":[0.5,0.5,0.5],"center":[0,0,0]},{"op":"cloth_simulate","object":"cloth","colliders":["box"],"frames":24,"until_rest":false,"gravity":[0,0,-9.81]},{"op":"create_primitive","kind":"grid","name":"hung","nx":24,"ny":24,"size_x":1,"size_y":1,"center":[2,0,1]},{"op":"cloth_simulate","object":"hung","pin":{"vertices":[0,24]},"frames":24,"until_rest":false,"gravity":[0,0,-9.81]}]"#;
     let mut s = meshforge::command::Session::new();
     let out = s.apply_json(batch);
     assert!(out.starts_with(r#"{"ok":true"#), "{out}");
     let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for x in s.preview_buffers("cloth", false).unwrap().positions {
-        fnv(&mut h, &x.to_bits().to_le_bytes());
+    // The drape, then a sheet hung from two corners (pins, long-range
+    // attachments and their slack).
+    for name in ["cloth", "hung"] {
+        for x in s.preview_buffers(name, false).unwrap().positions {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
     }
     h
 }
@@ -365,9 +370,10 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // The posed leg: measured equal on native and wasm32 (bench-weights
     // --det-hash under node, and web/test/wasm-session.test.mjs).
     ("pose/leg", 0x15e3a6c22cdb4eb6, 0x15e3a6c22cdb4eb6),
-    // The cloth drape: the same on native and wasm32 (bench-weights
-    // --det-hash under node), with and without rayon.
-    ("cloth/drape", 0x74930cc7900b337c, 0x74930cc7900b337c),
+    // The cloth drape and a sheet hung from two pins: the same on native
+    // and wasm32 (bench-weights --det-hash under node), with and without
+    // rayon.
+    ("cloth/drape", 0x3817ac53b91c0053, 0x3817ac53b91c0053),
     // Native only (std trig input); rayon and no-rayon must agree.
     ("cloth/fan", 0x108633af723cbca9, 0),
 ];

@@ -232,3 +232,11 @@ fn collider_names_count_once_and_are_capped() {
     assert_eq!(e["code"], "invalid_argument", "{e}");
     assert_eq!(e["field"], "colliders", "{e}");
 }
+
+/// A `cloth_memory` refusal names the cloth when the cloth needs more, the
+/// colliders when they do.
+#[test]
+fn cloth_memory_names_the_larger_share() {
+    assert_eq!(super::cloth_cmd::memory_field(2 << 30, 1 << 20), "object");
+    assert_eq!(super::cloth_cmd::memory_field(1 << 20, 2 << 30), "colliders");
+}
