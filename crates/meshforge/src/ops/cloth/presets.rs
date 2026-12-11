@@ -24,8 +24,9 @@
 //!   hanging-strip strain at the default 32 substeps (both stiffen with
 //!   more substeps). At the defaults our strain on the 30 cm test strip
 //!   stops falling once `stretch` passes about 20000: 0.259 % for cotton,
-//!   0.263 % for wool, 0.226 % for leather (lower because its stiff shear
-//!   diagonals also carry the load). Their Blender strains are lower still
+//!   0.263 % for wool, 0.226 % for leather (its floor is lower: 0.231 %
+//!   even at `shear` 766, 0.226 % at its 5000). Their Blender strains are
+//!   lower still
 //!   (0.215 %, 0.236 %, 0.054 %), so they stay at that floor.
 //! - `damping`: Blender's free-fall speed decays at `0.24·air/m` per second
 //!   (air damping 1 in every preset), which is ours exactly.
