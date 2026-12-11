@@ -42,6 +42,7 @@ pub(super) struct ClothArgs {
     pub pin: Option<Selector>,
     pub frames: Option<u32>,
     pub until_rest: Option<bool>,
+    pub preset: Option<ClothMaterial>,
     pub material: Option<ClothMaterial>,
     pub density: Option<f32>,
     pub stretch: Option<f32>,
@@ -71,17 +72,38 @@ fn opt_err(e: ClothError) -> CommandError {
 }
 
 impl Session {
+    /// The fabric preset of the arguments (`preset`, or its older name
+    /// `material`; not both).
+    fn cloth_preset(a: &ClothArgs) -> Result<Option<ClothMaterial>, CommandError> {
+        match (a.preset, a.material) {
+            (Some(_), Some(_)) => Err(CommandError::invalid_with(
+                "material",
+                "is the older name of preset; both were given",
+                "preset alone",
+                "",
+            )),
+            (p, m) => Ok(p.or(m)),
+        }
+    }
+
     /// Options from the arguments (preset, then overrides), checked.
-    fn cloth_options(a: &ClothArgs) -> Result<ClothOptions, CommandError> {
-        let mat = a.material.unwrap_or(ClothMaterial::Cotton);
-        let (density, stretch, shear, bend) = mat.params();
-        let mut o = ClothOptions {
-            density: a.density.unwrap_or(density),
-            stretch: a.stretch.unwrap_or(stretch),
-            shear: a.shear.unwrap_or(shear),
-            bend: a.bend.unwrap_or(bend),
-            ..Default::default()
-        };
+    pub(super) fn cloth_options(a: &ClothArgs) -> Result<ClothOptions, CommandError> {
+        let mut o = ClothOptions::default();
+        if let Some(p) = Self::cloth_preset(a)? {
+            p.preset().apply(&mut o);
+        }
+        if let Some(x) = a.density {
+            o.density = x;
+        }
+        if let Some(x) = a.stretch {
+            o.stretch = x;
+        }
+        if let Some(x) = a.shear {
+            o.shear = x;
+        }
+        if let Some(x) = a.bend {
+            o.bend = x;
+        }
         if let Some(x) = a.damping {
             o.damping = x;
         }
@@ -283,7 +305,7 @@ impl Session {
         res.moved_vertices = Some(sim.moved_vertices());
         res.changed_objects = vec![a.object.clone()];
         res.cloth = Some(ClothInfo {
-            material: a.material.unwrap_or(ClothMaterial::Cotton).as_str().into(),
+            material: Self::cloth_preset(&a)?.map_or("default", |p| p.as_str()).into(),
             frames: rep.frames,
             seconds: rep.seconds,
             at_rest: rep.rest_frame.is_some(),

@@ -1513,21 +1513,22 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("pin", "selector", "Vertices held in place (faces pick their vertices), e.g. {\"tag\":\"top\"} or {\"vertices\":[0,40]}; default none."),
             Field::opt("frames", "int", "Frames to simulate; with until_rest the most.").def("120").range(1.0, 100000.0),
             Field::opt("until_rest", "bool", "Stop once the cloth is at rest (rms speed below 0.01 m/s for 3 frames).").def("true"),
-            Field::opt("material", "string", "Fabric preset for density and stiffness; the fields below override it.")
-                .def("\"cotton\"")
-                .enums(&["cotton", "silk", "denim", "leather", "jersey"]),
-            Field::opt("density", "number", "Mass per area (kg/m²); cotton 0.15.").range(1e-6, 1e4),
-            Field::opt("stretch", "number", "Stretch stiffness (N/m); cotton 5000.").range(0.0, 1e12),
-            Field::opt("shear", "number", "Shear stiffness of quad diagonals (N/m); cotton 500.").range(0.0, 1e12),
-            Field::opt("bend", "number", "Bending stiffness (N·m); cotton 1e-5, denim 1e-4.").range(0.0, 1e6),
-            Field::opt("damping", "number", "Velocity damping (1/s).").def("1").range(0.0, 1e4),
+            Field::opt("preset", "string", "Fabric preset: Blender's cloth preset of that name (wool: between Blender's Cotton and Denim), measured and matched in our units at the default 32 substeps (gaps: cotton, wool and leather stretch more, leather shears more; bench-blender/README.md \"Cloth presets\"); sets density, stretch, shear, bend and damping, and the fields below override it. Without one the solver's defaults apply (jersey: hand-picked, not calibrated).")
+                .enums(&["cotton", "silk", "denim", "leather", "rubber", "wool", "jersey"]),
+            Field::opt("material", "string", "The older name of preset (give one of the two).")
+                .enums(&["cotton", "silk", "denim", "leather", "rubber", "wool", "jersey"]),
+            Field::opt("density", "number", "Mass per area (kg/m²); default 0.15.").range(1e-6, 1e4),
+            Field::opt("stretch", "number", "Stretch stiffness (N/m); default 5000.").range(0.0, 1e12),
+            Field::opt("shear", "number", "Shear stiffness of quad diagonals (N/m); default 500.").range(0.0, 1e12),
+            Field::opt("bend", "number", "Bending stiffness (N·m); default 1e-5.").range(0.0, 1e6),
+            Field::opt("damping", "number", "Velocity damping (1/s); default 1.").range(0.0, 1e4),
             Field::opt("thickness", "number", "Distance kept from colliders.").def("0.005").range(0.0, 1e3),
             Field::opt("friction", "number", "Friction coefficient against colliders.").def("0.5").range(0.0, 100.0),
             Field::opt("gravity", "number[3]", "Gravity (m/s²).").def("[0,-9.81,0]"),
             Field::opt("fps", "number", "Frames per second.").def("24").range(1e-3, 1e4),
             Field::opt("substeps", "int", "Solver substeps per frame (more: stiffer and slower).").def("32").range(1.0, 256.0),
         ],
-        example: r#"{"op":"cloth_simulate","object":"cloth","colliders":["table"],"material":"cotton","frames":96}"#,
+        example: r#"{"op":"cloth_simulate","object":"cloth","colliders":["table"],"preset":"cotton","frames":96}"#,
     },
     OpSpec {
         op: "hair_generate",

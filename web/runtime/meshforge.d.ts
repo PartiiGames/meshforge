@@ -1845,7 +1845,7 @@ declare module "meshforge" {
     reset?: boolean;
   }
   /** Simulates object as cloth (XPBD: stretch, shear and bending in physical units) falling under gravity onto static colliders, with pin vertices held in place, for frames frames or until it comes to rest, and keeps the settled shape (vertices move, topology stays; undo restores). Deterministic. Units: metres, kg, seconds; Y is up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, pinned, penetrations, max_penetration, colliders}. Self-collision is not handled yet.
-   *  @example {"colliders":["table"],"frames":96,"material":"cotton","object":"cloth","op":"cloth_simulate"} */
+   *  @example {"colliders":["table"],"frames":96,"object":"cloth","op":"cloth_simulate","preset":"cotton"} */
   export interface ClothSimulateCommand {
     op: "cloth_simulate";
     /** The cloth: a sheet (create_primitive grid) or a garment; quads or triangles. */
@@ -1858,17 +1858,19 @@ declare module "meshforge" {
     frames?: number;
     /** Stop once the cloth is at rest (rms speed below 0.01 m/s for 3 frames). Default true. */
     until_rest?: boolean;
-    /** Fabric preset for density and stiffness; the fields below override it. Default "cotton". */
-    material?: "cotton" | "silk" | "denim" | "leather" | "jersey";
-    /** Mass per area (kg/m²); cotton 0.15. Range >= 0.000001, <= 10000. */
+    /** Fabric preset: Blender's cloth preset of that name (wool: between Blender's Cotton and Denim), measured and matched in our units at the default 32 substeps (gaps: cotton, wool and leather stretch more, leather shears more; bench-blender/README.md "Cloth presets"); sets density, stretch, shear, bend and damping, and the fields below override it. Without one the solver's defaults apply (jersey: hand-picked, not calibrated). */
+    preset?: "cotton" | "silk" | "denim" | "leather" | "rubber" | "wool" | "jersey";
+    /** The older name of preset (give one of the two). */
+    material?: "cotton" | "silk" | "denim" | "leather" | "rubber" | "wool" | "jersey";
+    /** Mass per area (kg/m²); default 0.15. Range >= 0.000001, <= 10000. */
     density?: number;
-    /** Stretch stiffness (N/m); cotton 5000. Range >= 0, <= 1000000000000. */
+    /** Stretch stiffness (N/m); default 5000. Range >= 0, <= 1000000000000. */
     stretch?: number;
-    /** Shear stiffness of quad diagonals (N/m); cotton 500. Range >= 0, <= 1000000000000. */
+    /** Shear stiffness of quad diagonals (N/m); default 500. Range >= 0, <= 1000000000000. */
     shear?: number;
-    /** Bending stiffness (N·m); cotton 1e-5, denim 1e-4. Range >= 0, <= 1000000. */
+    /** Bending stiffness (N·m); default 1e-5. Range >= 0, <= 1000000. */
     bend?: number;
-    /** Velocity damping (1/s). Default 1. Range >= 0, <= 10000. */
+    /** Velocity damping (1/s); default 1. Range >= 0, <= 10000. */
     damping?: number;
     /** Distance kept from colliders. Default 0.005. Range >= 0, <= 1000. */
     thickness?: number;
