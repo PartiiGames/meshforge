@@ -240,3 +240,26 @@ fn cloth_memory_names_the_larger_share() {
     assert_eq!(super::cloth_cmd::memory_field(2 << 30, 1 << 20), "object");
     assert_eq!(super::cloth_cmd::memory_field(1 << 20, 2 << 30), "colliders");
 }
+
+#[test]
+fn check_cloth_work_refusal_names_the_larger_share() {
+    use super::cloth_cmd::{cloth_memory_check, CLOTH_BYTES_PER_COLLIDER_TRI, CLOTH_BYTES_PER_VERTEX, CLOTH_PLANE_BYTES};
+    let field = |verts: u64, colliders: u64, tris: u64, limit: u64| match cloth_memory_check("cloth_simulate", verts, colliders, tris, limit) {
+        Ok(()) => None,
+        Err(CommandError::BudgetExceeded { limit_kind, field, estimated_faces, .. }) => {
+            assert_eq!(limit_kind.as_deref(), Some("cloth_memory"));
+            assert_eq!(
+                estimated_faces,
+                verts * (CLOTH_BYTES_PER_VERTEX + CLOTH_PLANE_BYTES * colliders) + tris * CLOTH_BYTES_PER_COLLIDER_TRI
+            );
+            field
+        }
+        Err(e) => panic!("{e:?}"),
+    };
+    // Under the limit: no refusal.
+    assert_eq!(field(100, 1, 100, 1 << 20), None);
+    // A big cloth on a small collider names the cloth object ...
+    assert_eq!(field(10_000, 1, 10, 1 << 20).as_deref(), Some("object"));
+    // ... a small cloth on a big collider names the colliders.
+    assert_eq!(field(10, 1, 10_000, 1 << 20).as_deref(), Some("colliders"));
+}

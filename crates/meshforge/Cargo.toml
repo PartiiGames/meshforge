@@ -155,6 +155,9 @@ name = "budget_alloc"
 required-features = ["command"]
 
 [[test]]
+name = "cloth_collider_alloc"
+
+[[test]]
 name = "texgen_alloc"
 required-features = ["command", "texgen"]
 

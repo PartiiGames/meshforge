@@ -753,3 +753,102 @@ fn memory_bytes_counts_planes_and_fits_the_estimate() {
         after / n
     );
 }
+
+#[test]
+#[ignore]
+fn sphere_debug() {
+    // SPHERE_CFG="n,size,radius,frames,damping,shear[,friction,bend,iterations,substeps];..." (Y up):
+    // the bench's sphere drape (density 0.15, thickness 5 mm, Blender's
+    // bending) at any scale; prints the RMS speed of the free vertices on and
+    // off the sphere every 24 frames.
+    let cfg = std::env::var("SPHERE_CFG").unwrap_or("100,1,0.25,240,1,34.6".into());
+    for run in cfg.split(';') {
+        let v: Vec<f32> = run.split(',').map(|x| x.trim().parse().unwrap()).collect();
+        let (n, size, r, frames) = (v[0] as u32, v[1], v[2], v[3] as u32);
+        let ball = Mesh::uv_sphere(r, 64, 32);
+        let col = ClothCollider::new(&ball).unwrap();
+        let m = sheet(n, size, r + 0.1);
+        let d = ClothOptions::default();
+        let o = ClothOptions {
+            density: 0.15,
+            thickness: 0.005,
+            bend: v.get(7).copied().unwrap_or(5.3955e-8),
+            damping: v[4],
+            shear: v[5],
+            friction: v.get(6).copied().unwrap_or(d.friction),
+            stretch_iterations: v.get(8).map_or(d.stretch_iterations, |&x| x as u32),
+            substeps: v.get(9).map_or(d.substeps, |&x| x as u32),
+            ..d
+        };
+        let mut s = ClothSim::new(&m, &[], &o).unwrap();
+        let t0 = std::time::Instant::now();
+        let mut prev: Vec<Point3> = s.positions().to_vec();
+        let mut line = String::new();
+        let mut last_d: Vec<Vec3> = Vec::new();
+        for f in 0..frames {
+            s.step_frame(&[&col]).unwrap();
+            if f % 24 == 23 || f + 1 == frames {
+                let (mut on, mut non, mut off, mut noff) = (0.0f32, 0usize, 0.0f32, 0usize);
+                for (a, b) in prev.iter().zip(s.positions()) {
+                    let sp = length(sub(*b, *a)) * o.fps;
+                    if length(*b) < r + 0.02 {
+                        on += sp * sp;
+                        non += 1;
+                    } else {
+                        off += sp * sp;
+                        noff += 1;
+                    }
+                }
+                let all = ((on + off) / (non + noff) as f32).sqrt();
+                let nx = s.positions().len() as f32;
+                let c = s.positions().iter().fold([0.0f32; 3], |a, q| add(a, *q));
+                line += &format!(
+                    " f{} {all:.4} (on {:.4}/{non} off {:.4}/{noff}) centroid y {:.4} xz ({:.4},{:.4})",
+                    f + 1,
+                    (on / non.max(1) as f32).sqrt(),
+                    (off / noff.max(1) as f32).sqrt(),
+                    c[1] / nx,
+                    c[0] / nx,
+                    c[2] / nx
+                );
+            }
+            if f + 2 == frames {
+                last_d = s.positions().iter().zip(&prev).map(|(b, a)| sub(*b, *a)).collect();
+            }
+            if f + 1 == frames {
+                // Where the last frame's motion is, and whether it reverses
+                // (jitter: successive displacements opposed) or keeps going
+                // (sliding).
+                let x = s.positions();
+                let d: Vec<Vec3> = x.iter().zip(&prev).map(|(b, a)| sub(*b, *a)).collect();
+                let mut idx: Vec<usize> = (0..x.len()).collect();
+                idx.sort_by(|&a, &b| length(d[b]).total_cmp(&length(d[a])));
+                let tot: f32 = d.iter().map(|v| dot(*v, *v)).sum();
+                let gap = |i: usize| length(x[i]) - r;
+                let contact: f32 = (0..x.len()).filter(|&i| gap(i) < 2.0 * o.thickness).map(|i| dot(d[i], d[i])).sum();
+                let top = &idx[..x.len() / 100];
+                let cosw: f32 = top
+                    .iter()
+                    .map(|&i| dot(d[i], last_d[i]) / (length(d[i]) * length(last_d[i])).max(1e-12))
+                    .sum::<f32>()
+                    / top.len() as f32;
+                println!(
+                    "  last frame: {:.0}% of the motion within 2 thickness of the sphere; fastest 1%: mean cos(d_f, d_f-1) {cosw:.2}",
+                    100.0 * contact / tot.max(1e-20)
+                );
+                for &i in &idx[..10] {
+                    let c = dot(d[i], last_d[i]) / (length(d[i]) * length(last_d[i])).max(1e-12);
+                    println!(
+                        "    v{i} speed {:.3} gap {:.4} y {:.3} rxz {:.3} cos {c:.2}",
+                        length(d[i]) * o.fps,
+                        gap(i),
+                        x[i][1],
+                        (x[i][0] * x[i][0] + x[i][2] * x[i][2]).sqrt()
+                    );
+                }
+            }
+            prev = s.positions().to_vec();
+        }
+        println!("{run}: {:.2}s{line}", t0.elapsed().as_secs_f32());
+    }
+}

@@ -264,26 +264,32 @@ fn side(
         nodes_o = Some(nodes);
         fold_o = Some(fold);
         json["cusick"] = json!({ "drape_coefficient": d, "nodes": nodes, "shadow_m2": shadow, "fold_depth_m": fold });
-        if let Some(r) = reference {
+        if let Some(r) = reference.filter(|r| r.pos.iter().flatten().all(|c| c.is_finite())) {
             let (dr, nr, _, fr) = cusick(&r.pos, r, sr, pr);
             json["cusick"]["reference"] = json!({ "drape_coefficient": dr, "nodes": nr, "fold_depth_m": fr });
         }
     }
     let mut vs_ref = None;
     if let Some(r) = reference {
-        let q = compare(
-            &mesh_of(r)?,
-            &m,
-            &QualityOptions {
-                samples,
-                ..Default::default()
-            },
-        );
-        vs_ref = Some(q.hausdorff as f64);
-        json["vs_own_converged"] = json!({
-            "hausdorff_pct": q.hausdorff as f64 * 100.0,
-            "mean_pct": q.mean as f64 * 100.0,
-        });
+        if r.pos.iter().flatten().all(|c| c.is_finite()) {
+            let q = compare(
+                &mesh_of(r)?,
+                &m,
+                &QualityOptions {
+                    samples,
+                    ..Default::default()
+                },
+            );
+            vs_ref = Some(q.hausdorff as f64);
+            json["vs_own_converged"] = json!({
+                "hausdorff_pct": q.hausdorff as f64 * 100.0,
+                "mean_pct": q.mean as f64 * 100.0,
+            });
+        } else {
+            // The converged run blew up: no distance, so the row is invalid.
+            vs_ref = Some(f64::NAN);
+            json["vs_own_converged"] = json!({ "hausdorff_pct": null, "finite": false });
+        }
     }
     Ok(Side {
         json,
@@ -300,6 +306,32 @@ fn side(
     })
 }
 
+/// Why a row says nothing (verdict "invalid"): a side ends more than the
+/// shape itself (Hausdorff over 100 % of the diagonal) from its own
+/// converged run, or that distance is not finite (it did not drape: fell
+/// through or slid off, or blew up), whichever side it is; or Blender's
+/// result is not finite (ours not finite is "worse": nothing to compare
+/// against otherwise).
+fn invalid_reasons(sm: &Side, sb: &Side) -> Vec<String> {
+    let mut out: Vec<String> = [("ours", sm), ("Blender's", sb)]
+        .iter()
+        .filter_map(|(who, s)| match s.vs_ref {
+            Some(h) if !h.is_finite() => Some(format!(
+                "{who} run's distance from its own converged run is not finite: it did not drape"
+            )),
+            Some(h) if h > 1.0 => Some(format!(
+                "{who} run is {:.0}% (Hausdorff) from its own converged run: it did not drape",
+                h * 100.0
+            )),
+            _ => None,
+        })
+        .collect();
+    if !sb.stable {
+        out.push("Blender's result is not finite: nothing to compare against".into());
+    }
+    out
+}
+
 /// The cloth case: (metrics, summary, verdict, notes).
 pub fn cloth_case(
     case: &Value,
@@ -310,6 +342,24 @@ pub fn cloth_case(
     samples: usize,
 ) -> Result<(Value, String, String, Vec<String>), String> {
     let name = case["name"].as_str().unwrap_or("?");
+    // A result that is not finite cannot be measured (no mesh, no strain):
+    // Blender's leaves nothing to compare against (invalid), ours alone is
+    // worse.
+    let finite = |f: &MeshFile| f.pos.iter().flatten().all(|c| c.is_finite());
+    let (fm, fb) = (finite(m), finite(b));
+    if !fm || !fb {
+        let mut notes = Vec::new();
+        if !fb {
+            notes.push("Blender's result is not finite: nothing to compare against".to_string());
+        }
+        if !fm {
+            notes.push("our result is not finite".to_string());
+        }
+        let verdict = if fb { "worse" } else { "invalid" };
+        let metrics = json!({ "meshforge": { "stable": fm }, "blender": { "stable": fb } });
+        let summary = format!("stable {fm} / {fb} (ours / Blender)");
+        return Ok((metrics, summary, verdict.to_string(), notes));
+    }
     let mdir = dir.join("meshes/meshforge");
     let bdir = dir.join("meshes/blender");
     let mut colliders = Vec::new();
@@ -502,22 +552,7 @@ pub fn cloth_case(
     // shape itself: Hausdorff over 100 % of the diagonal) did not settle
     // into the case's drape (fell through or slid off): the row is invalid
     // until its setup is fixed, whichever side it is.
-    let invalid: Vec<String> = [("ours", &sm), ("Blender's", &sb)]
-        .iter()
-        .filter(|(_, s)| s.vs_ref.is_some_and(|h| h > 1.0))
-        .map(|(who, s)| {
-            format!(
-                "{who} run is {:.0}% (Hausdorff) from its own converged run: it did not drape",
-                s.vs_ref.unwrap_or(0.0) * 100.0
-            )
-        })
-        .collect();
-    // Ours not finite is "worse" (above); Blender's not finite leaves
-    // nothing to compare against.
-    let mut invalid = invalid;
-    if !sb.stable {
-        invalid.push("Blender's result is not finite: nothing to compare against".into());
-    }
+    let invalid = invalid_reasons(&sm, &sb);
     let verdict = if !invalid.is_empty() {
         "invalid"
     } else if worse.is_empty() {
@@ -600,5 +635,81 @@ mod sag_tests {
         let row = [[0.0, 0.0, 0.0], [1.0, 0.0, -0.25], [2.0, 0.0, 0.0]];
         assert!((super::row_sag(&row) - 0.125).abs() < 1e-12);
         assert_eq!(super::row_sag(&[[0.0; 3], [1.0, 0.0, 0.0]]), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod verdict_tests {
+    use super::*;
+
+    /// A 2 x 2-quad sheet at height `z`, 1 m wide.
+    fn sheet(z: f32) -> MeshFile {
+        let pos: Vec<Point3> = (0..9).map(|i| [(i % 3) as f32 * 0.5, (i / 3) as f32 * 0.5, z]).collect();
+        let mut corners = Vec::new();
+        for j in 0..2u32 {
+            for i in 0..2u32 {
+                let a = j * 3 + i;
+                corners.extend([a, a + 1, a + 4, a + 3]);
+            }
+        }
+        MeshFile {
+            pos,
+            sizes: vec![4; 4],
+            corners,
+            normals: None,
+            uvs: None,
+            no_positions: false,
+        }
+    }
+
+    fn side_with(vs_ref: Option<f64>, stable: bool) -> Side {
+        Side {
+            json: Value::Null,
+            stable,
+            pins_moved: 0,
+            penetrations: 0,
+            self_x: 0,
+            p95: 0.0,
+            comp95: 0.0,
+            dc: None,
+            nodes: None,
+            fold: None,
+            vs_ref,
+        }
+    }
+
+    #[test]
+    fn nan_blender_mesh_is_invalid() {
+        let dir = std::env::temp_dir().join(format!("mf-cloth-q-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let case = json!({ "name": "nan_sheet", "op": "cloth", "op_params": {} });
+        let input = sheet(1.0);
+        let ours = sheet(0.9);
+        let mut blender = sheet(0.9);
+        blender.pos[4] = [f32::NAN, 0.5, 0.9];
+        let (_, _, verdict, notes) = cloth_case(&case, &dir, &input, &blender, &ours, 1000).unwrap();
+        assert_eq!(verdict, "invalid", "{notes:?}");
+        assert!(notes.iter().any(|n| n.contains("Blender's result is not finite")), "{notes:?}");
+        // Ours not finite against a finite Blender result: worse.
+        let mut nan_ours = sheet(0.9);
+        nan_ours.pos[4] = [0.5, f32::INFINITY, 0.9];
+        let (_, _, verdict, notes) = cloth_case(&case, &dir, &input, &sheet(0.9), &nan_ours, 1000).unwrap();
+        assert_eq!(verdict, "worse", "{notes:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn non_finite_distance_to_the_converged_run_is_invalid() {
+        let ok = side_with(Some(0.05), true);
+        assert!(invalid_reasons(&ok, &ok).is_empty());
+        for h in [f64::NAN, f64::INFINITY] {
+            let r = invalid_reasons(&side_with(Some(h), true), &ok);
+            assert_eq!(r.len(), 1, "{r:?}");
+            assert!(r[0].starts_with("ours run's distance") && r[0].contains("not finite"), "{r:?}");
+            let r = invalid_reasons(&ok, &side_with(Some(h), true));
+            assert!(r[0].starts_with("Blender's run's distance"), "{r:?}");
+        }
+        assert!(invalid_reasons(&side_with(Some(1.5), true), &ok)[0].contains("150%"));
+        assert_eq!(invalid_reasons(&ok, &side_with(None, false)).len(), 1);
     }
 }

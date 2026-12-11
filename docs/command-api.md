@@ -2927,7 +2927,7 @@ substeps (plus the colliders' evaluated triangles) is over 2^28
 (simulate fewer frames per call: the cloth keeps its shape between calls),
 or (`limit_kind` `cloth_memory`; field `object` or `colliders`, whichever
 needs more) when the estimated heap (512 bytes per cloth vertex, 28 more
-per vertex and collider, 320 per collider triangle) is over 1 GiB;
+per vertex and collider, 448 per collider triangle) is over 1 GiB;
 `op_failed` if the simulation blows up (nothing changed).
 
 ### hair_generate / hair_interpolate
