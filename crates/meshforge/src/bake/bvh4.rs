@@ -274,6 +274,50 @@ fn safe_inv(x: f32) -> f32 {
     }
 }
 
+/// Bits of a 30-bit Morton code that [`sort_keys`] buckets by (its top 10).
+const KEY_BUCKET_SHIFT: u32 = 32 + 20;
+
+/// Sorts `(morton << 32) | index` keys (codes below 2^30, indices unique)
+/// ascending: one counting pass into 1024 buckets by the code's top 10
+/// bits, then each bucket sorted on its own (in parallel with rayon).
+/// Keys are unique, so this is exactly the order of a plain sort, for any
+/// thread count.
+fn sort_keys(k: Vec<u64>) -> Vec<u64> {
+    const B: usize = 1 << (64 - KEY_BUCKET_SHIFT);
+    let mut start = vec![0usize; B + 1];
+    for &x in &k {
+        start[(x >> KEY_BUCKET_SHIFT) as usize + 1] += 1;
+    }
+    for b in 0..B {
+        start[b + 1] += start[b];
+    }
+    let mut out = vec![0u64; k.len()];
+    let mut at = start.clone();
+    for &x in &k {
+        let b = (x >> KEY_BUCKET_SHIFT) as usize;
+        out[at[b]] = x;
+        at[b] += 1;
+    }
+    drop(k);
+    let mut buckets = Vec::with_capacity(B);
+    let mut rest = &mut out[..];
+    for b in 0..B {
+        let (head, tail) = core::mem::take(&mut rest).split_at_mut(start[b + 1] - start[b]);
+        if head.len() > 1 {
+            buckets.push(head);
+        }
+        rest = tail;
+    }
+    #[cfg(feature = "rayon")]
+    {
+        use rayon::prelude::*;
+        buckets.par_iter_mut().for_each(|b| b.sort_unstable());
+    }
+    #[cfg(not(feature = "rayon"))]
+    buckets.iter_mut().for_each(|b| b.sort_unstable());
+    out
+}
+
 /// Sorts up to four `(distance, child)` far to near (insertion sort).
 #[inline]
 fn sort_far_first(v: &mut [(f32, u32)]) {
@@ -288,6 +332,31 @@ fn sort_far_first(v: &mut [(f32, u32)]) {
 
 /// A built child: its code and bounds.
 type Built = (u32, [f32; 3], [f32; 3]);
+
+const EMPTY_NODE: Node4 = Node4 {
+    bmin: [[0.0; 4]; 3],
+    bmax: [[0.0; 4]; 3],
+    child: [NONE; 4],
+};
+const EMPTY_PACKET: Packet = Packet {
+    v0: [[0.0; 4]; 3],
+    e1: [[0.0; 4]; 3],
+    e2: [[0.0; 4]; 3],
+    id: [NONE; 4],
+};
+
+/// Where [`Linear::build`] writes a subtree: its own stretch of the final
+/// node and packet arrays (sized by [`Linear::count`]), filled in the
+/// order pushes to a fresh tree would fill them, with child codes already
+/// offset by the stretch's place in the whole tree.
+struct Sink<'s> {
+    nodes: &'s mut [Node4],
+    packets: &'s mut [Packet],
+    node_base: usize,
+    packet_base: usize,
+    n_at: usize,
+    p_at: usize,
+}
 
 /// Builder state of [`Bvh4::new_linear`].
 struct Linear<'a> {
@@ -370,86 +439,66 @@ impl Linear<'_> {
         at as u32
     }
 
-    /// Builds the whole tree: the top serially, the jobs (in parallel with
-    /// rayon) each into a tree of its own, appended once in job order, then
-    /// the top's boxes from their children, deepest first.
+    /// Builds the whole tree: the top serially, then each job (in parallel
+    /// with rayon) straight into its own stretch of the final arrays, sized
+    /// by a counting pass (job `j`'s nodes after the top's and every
+    /// earlier job's, its packets after the earlier jobs'), then the top's
+    /// boxes from their children, deepest first. The same tree as building
+    /// the jobs one after another into one array.
     fn build_jobs(&self, out: &mut Bvh4) {
         let (mut jobs, mut slots) = (Vec::new(), Vec::new());
         self.build_top(0, self.keys.len(), out, &mut jobs, &mut slots);
         let top = out.nodes.len();
-        let one = |&(a, b): &(usize, usize)| {
-            let mut sub = Bvh4::default();
-            let r = self.build(a, b, &mut sub);
-            (sub, r)
-        };
-        #[cfg(feature = "rayon")]
-        let parts: Vec<(Bvh4, Built)> = {
-            use rayon::prelude::*;
-            jobs.par_iter().map(one).collect()
-        };
-        #[cfg(not(feature = "rayon"))]
-        let parts: Vec<(Bvh4, Built)> = jobs.iter().map(one).collect();
-        // Job `j`'s nodes go after the top's and every earlier job's, its
-        // packets after the earlier jobs', with child
-        // codes shifted by those offsets.
-        let (mut node_off, mut pack_off) = (
-            Vec::with_capacity(parts.len() + 1),
-            Vec::with_capacity(parts.len() + 1),
-        );
         // The top holds interior nodes only.
         assert!(out.packets.is_empty());
-        let (mut no, mut po) = (top, 0);
-        for (sub, _) in &parts {
-            node_off.push(no);
-            pack_off.push(po);
-            no += sub.nodes.len();
-            po += sub.packets.len();
-        }
-        node_off.push(no);
-        pack_off.push(po);
-        let fix = |c: u32, j: usize| -> u32 {
-            if c == NONE {
-                c
-            } else if c & LEAF != 0 {
-                LEAF | ((c & !LEAF) + pack_off[j] as u32)
-            } else {
-                c + node_off[j] as u32
-            }
-        };
-        // Built in place, in parallel with rayon (each element written once;
-        // a serial append copied ~160 MB for a 2M-triangle source).
-        let job_of = |off: &[usize], i: usize| off.partition_point(|&o| o <= i) - 1;
-        let node_at = |i: usize| -> Node4 {
-            if i < top {
-                return out.nodes[i];
-            }
-            let j = job_of(&node_off, i);
-            let mut nd = parts[j].0.nodes[i - node_off[j]];
-            nd.child = nd.child.map(|c| fix(c, j));
-            nd
-        };
-        let packet_at = |i: usize| -> Packet {
-            let j = job_of(&pack_off, i);
-            parts[j].0.packets[i - pack_off[j]]
-        };
         #[cfg(feature = "rayon")]
-        let (nodes, packets): (Vec<Node4>, Vec<Packet>) = {
+        let counts: Vec<(usize, usize)> = {
             use rayon::prelude::*;
-            rayon::join(
-                || (0..no).into_par_iter().map(node_at).collect(),
-                || (0..po).into_par_iter().map(packet_at).collect(),
-            )
+            jobs.par_iter().map(|&(a, b)| self.count(a, b)).collect()
         };
         #[cfg(not(feature = "rayon"))]
-        let (nodes, packets): (Vec<Node4>, Vec<Packet>) = (
-            (0..no).map(node_at).collect(),
-            (0..po).map(packet_at).collect(),
-        );
-        out.nodes = nodes;
-        out.packets = packets;
-        for (j, ((_, (code, mn, mx)), &(at, k))) in parts.iter().zip(&slots).enumerate() {
+        let counts: Vec<(usize, usize)> = jobs.iter().map(|&(a, b)| self.count(a, b)).collect();
+        let (nn, np) = counts
+            .iter()
+            .fold((top, 0), |(n, p), &(cn, cp)| (n + cn, p + cp));
+        out.nodes.resize(nn, EMPTY_NODE);
+        out.packets.resize(np, EMPTY_PACKET);
+        let mut sinks = Vec::with_capacity(jobs.len());
+        {
+            let (mut nodes, mut packets) = (&mut out.nodes[top..], &mut out.packets[..]);
+            let (mut nb, mut pb) = (top, 0);
+            for &(cn, cp) in &counts {
+                let (nj, nrest) = core::mem::take(&mut nodes).split_at_mut(cn);
+                let (pj, prest) = core::mem::take(&mut packets).split_at_mut(cp);
+                sinks.push(Sink {
+                    nodes: nj,
+                    packets: pj,
+                    node_base: nb,
+                    packet_base: pb,
+                    n_at: 0,
+                    p_at: 0,
+                });
+                (nodes, packets) = (nrest, prest);
+                nb += cn;
+                pb += cp;
+            }
+        }
+        let one = |(sink, &(a, b)): (&mut Sink, &(usize, usize))| -> Built {
+            let r = self.build(a, b, sink);
+            debug_assert!(sink.n_at == sink.nodes.len() && sink.p_at == sink.packets.len());
+            r
+        };
+        #[cfg(feature = "rayon")]
+        let parts: Vec<Built> = {
+            use rayon::prelude::*;
+            sinks.par_iter_mut().zip(jobs.par_iter()).map(one).collect()
+        };
+        #[cfg(not(feature = "rayon"))]
+        let parts: Vec<Built> = sinks.iter_mut().zip(jobs.iter()).map(one).collect();
+        drop(sinks);
+        for (&(code, mn, mx), &(at, k)) in parts.iter().zip(&slots) {
             let slot = &mut out.nodes[at];
-            slot.child[k] = fix(*code, j);
+            slot.child[k] = code;
             for a in 0..3 {
                 slot.bmin[a][k] = mn[a];
                 slot.bmax[a][k] = mx[a];
@@ -482,11 +531,24 @@ impl Linear<'_> {
         }
     }
 
+    /// Nodes and packets [`Self::build`] makes for `s..e`.
+    fn count(&self, s: usize, e: usize) -> (usize, usize) {
+        if e - s <= 4 {
+            return (0, 1);
+        }
+        self.quarter(s, e)
+            .into_iter()
+            .fold((1, 0), |(n, p), (a, b)| {
+                let (cn, cp) = self.count(a, b);
+                (n + cn, p + cp)
+            })
+    }
+
     /// Builds `s..e` into `out` (pre-order: a node's index is taken before
     /// its children's); returns its child code and bounds.
-    fn build(&self, s: usize, e: usize, out: &mut Bvh4) -> Built {
+    fn build(&self, s: usize, e: usize, out: &mut Sink) -> Built {
         if e - s <= 4 {
-            let mut p = Packet { v0: [[0.0; 4]; 3], e1: [[0.0; 4]; 3], e2: [[0.0; 4]; 3], id: [NONE; 4] };
+            let mut p = EMPTY_PACKET;
             let (mut mn, mut mx) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
             for (k, idx) in (s..e).enumerate() {
                 let i = self.tri(idx);
@@ -502,12 +564,13 @@ impl Linear<'_> {
                 }
                 p.id[k] = i;
             }
-            out.packets.push(p);
-            return (LEAF | (out.packets.len() - 1) as u32, mn, mx);
+            out.packets[out.p_at] = p;
+            out.p_at += 1;
+            return (LEAF | (out.packet_base + out.p_at - 1) as u32, mn, mx);
         }
         let ranges = self.quarter(s, e);
-        let at = out.nodes.len();
-        out.nodes.push(Node4 { bmin: [[0.0; 4]; 3], bmax: [[0.0; 4]; 3], child: [NONE; 4] });
+        let at = out.n_at;
+        out.n_at += 1;
         let mut kids: Vec<Built> = Vec::with_capacity(4);
         for &(a, b) in &ranges {
             kids.push(self.build(a, b, out));
@@ -524,7 +587,7 @@ impl Linear<'_> {
             }
         }
         out.nodes[at] = node;
-        (at as u32, mn, mx)
+        ((out.node_base + at) as u32, mn, mx)
     }
 }
 
@@ -647,26 +710,35 @@ impl Bvh4 {
             (code << 32) | i as u64
         };
         #[cfg(feature = "rayon")]
-        let mut keys: Vec<u64> = {
+        let keys: Vec<u64> = {
             use rayon::prelude::*;
-            let mut k: Vec<u64> = valid.par_iter().map(|&i| key(i)).collect();
-            k.par_sort_unstable();
-            k
+            sort_keys(valid.par_iter().map(|&i| key(i)).collect())
         };
         #[cfg(not(feature = "rayon"))]
-        let mut keys: Vec<u64> = {
-            let mut k: Vec<u64> = valid.iter().map(|&i| key(i)).collect();
-            k.sort_unstable();
-            k
+        let keys: Vec<u64> = { sort_keys(valid.iter().map(|&i| key(i)).collect()) };
+        let ctx = Linear {
+            positions,
+            tris,
+            keys: &keys,
         };
-        keys.shrink_to_fit();
         let ctx = Linear { positions, tris, keys: &keys };
         let mut out = Bvh4::default();
         if keys.len() >= LINEAR_JOB_MIN {
             ctx.build_jobs(&mut out);
             return out;
         }
-        let (code, bmin, bmax) = ctx.build(0, keys.len(), &mut out);
+        let (nn, np) = ctx.count(0, keys.len());
+        out.nodes = vec![EMPTY_NODE; nn];
+        out.packets = vec![EMPTY_PACKET; np];
+        let mut sink = Sink {
+            nodes: &mut out.nodes,
+            packets: &mut out.packets,
+            node_base: 0,
+            packet_base: 0,
+            n_at: 0,
+            p_at: 0,
+        };
+        let (code, bmin, bmax) = ctx.build(0, keys.len(), &mut sink);
         if code & LEAF != 0 {
             // A single leaf: wrap it in one node.
             let mut node = Node4 { bmin: [[0.0; 4]; 3], bmax: [[0.0; 4]; 3], child: [NONE; 4] };
@@ -1206,6 +1278,40 @@ mod tests {
         let one = pool(1).install(run);
         let many = pool(8).install(run);
         assert!(one == many, "trees differ between 1 and 8 threads");
+    }
+
+    #[test]
+    fn key_sort_is_a_plain_sort() {
+        let mut s = 9u64;
+        for (n, spread) in [
+            (0usize, 30u32),
+            (1, 30),
+            (5000, 30),
+            (70_000, 30),
+            (70_000, 21),
+            (70_000, 3),
+            (70_000, 0),
+        ] {
+            let k: Vec<u64> = (0..n as u64)
+                .map(|i| {
+                    let c = if spread == 0 {
+                        0
+                    } else {
+                        ((rng(&mut s) + 1.0) * 1e9) as u64 % (1u64 << spread)
+                    };
+                    // Codes in the top bits too, as the build makes them.
+                    let c = if spread < 30 {
+                        c << (30 - spread) | c
+                    } else {
+                        c
+                    } & ((1 << 30) - 1);
+                    c << 32 | i
+                })
+                .collect();
+            let mut want = k.clone();
+            want.sort_unstable();
+            assert_eq!(sort_keys(k), want, "{n} keys, {spread} bits");
+        }
     }
 
     #[test]
