@@ -156,6 +156,8 @@ required-features = ["command"]
 
 [[test]]
 name = "cloth_collider_alloc"
+# ops::cloth exists with any of weights/command/boolean/decimate; weights is the lightest.
+required-features = ["weights"]
 
 [[test]]
 name = "texgen_alloc"
