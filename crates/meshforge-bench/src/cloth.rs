@@ -113,8 +113,9 @@ pub fn options(p: &Value) -> Result<ClothOptions, String> {
 /// `meshforge` block sets it. Nothing when the case has no
 /// `blender.vertex_mass`. All were measured black-box on Blender 5.0.1
 /// at its default stiffness (bench-blender/README.md, "Cloth bending",
-/// "Cloth membrane", "Cloth friction", "Cloth air drag"), with `h` the mesh's mean edge length,
-/// `m` Blender's vertex mass and `ρ` our mass per area:
+/// "Cloth membrane", "Cloth friction", "Cloth air drag"), with `h` the
+/// mesh's mean edge length, `m` Blender's vertex mass and `ρ` our mass per
+/// area:
 ///
 /// - bending (Peirce cantilever, `cantilever.py`): bending length
 ///   `c³ ≈ 0.022·s·h³/m` at bending stiffness `s` = 0.5 (within about 20%
@@ -170,11 +171,13 @@ pub fn blender_material(p: &Value, mesh: &Mesh, opts: &mut ClothOptions) {
 /// Blender's cloth air damping as a velocity decay rate (1/s):
 /// `c = 0.239·air_damping / vertex mass`, measured black-box with free
 /// falls (`bench-blender/airdrag.py`, README "Cloth air drag"): linear in
-/// the speed (the fit dv/dt = A - c·v leaves under 1 % residual), the same
-/// for a flat and an edge-on patch, and independent of the edge length,
-/// the patch size and the quality steps, over air damping 0.5 to 5 and
-/// vertex mass 0.15 to 1.2 kg. Our `damping` is that rate exactly. Blender's
-/// gravity response (0.576·|g| in free fall) is not copied.
+/// the speed (the fit dv/dt = A - c·v leaves under 1 % residual at 0.3 kg
+/// and heavier; up to about 10 % at 0.15 kg), the same for a flat and an
+/// edge-on patch, and independent of the edge length and the patch size,
+/// over air damping 0.5 to 5 and vertex mass 0.15 to 1.2 kg (quality 2
+/// within 4 % of quality 5; at 0.075 kg it falls 7.5 to 20 % short). Our
+/// `damping` is that rate exactly. Blender's gravity response (0.576·|g|
+/// in free fall) is not copied.
 const BLENDER_AIR_DRAG: f64 = 0.239;
 /// Blender's default cloth air damping (the rows do not set it).
 const BLENDER_AIR_DAMPING: f64 = 1.0;
@@ -381,4 +384,38 @@ pub fn converged(case: &Value, input: &Mesh) -> Result<Option<Mesh>, String> {
     let mut m = input.clone();
     sim.write_back(&mut m);
     Ok(Some(m))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quad() -> Mesh {
+        let p = [[0.0, 0.0, 0.0], [0.01, 0.0, 0.0], [0.01, 0.01, 0.0], [0.0, 0.01, 0.0]];
+        Mesh::from_polygons(&p, &[[0u32, 1, 2, 3]]).unwrap()
+    }
+
+    /// The rows' Blender default cloth (air damping 1, vertex mass 0.3 kg)
+    /// becomes our `damping` 0.239 / 0.3; a case's own `meshforge.damping`
+    /// wins.
+    #[test]
+    fn blender_material_sets_calibrated_damping_unless_overridden() {
+        let m = quad();
+        let p = json!({"blender": {"vertex_mass": 0.3}});
+        let mut o = options(&p).unwrap();
+        blender_material(&p, &m, &mut o);
+        assert!((o.damping - 0.797).abs() < 1e-3, "damping {}", o.damping);
+        assert!((o.friction - 0.026).abs() < 1e-6, "friction {}", o.friction);
+
+        let p = json!({"blender": {"vertex_mass": 0.3}, "meshforge": {"damping": 2.5}});
+        let mut o = options(&p).unwrap();
+        blender_material(&p, &m, &mut o);
+        assert_eq!(o.damping, 2.5);
+
+        // No Blender vertex mass: nothing is calibrated, our default stays.
+        let p = json!({});
+        let mut o = options(&p).unwrap();
+        blender_material(&p, &m, &mut o);
+        assert_eq!(o.damping, ClothOptions::default().damping);
+    }
 }

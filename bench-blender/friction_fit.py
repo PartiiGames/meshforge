@@ -14,7 +14,12 @@ rows = [json.loads(l) for f in sys.argv[1:] for l in open(f)]
 
 
 def key(r):
-    return ("blender", r["colfr"], r.get("cq", 2)) if r["side"] == "blender" else ("meshforge", r["mu"], 0)
+    # (side, friction, collision quality, vertex mass): runs at another
+    # mass are their own rows, normalised by the frictionless slide at the
+    # same quality and mass.
+    if r["side"] == "blender":
+        return ("blender", r["colfr"], r.get("cq", 2), r.get("m", 0.3))
+    return ("meshforge", r["mu"], 0, 0)
 
 
 def v_last(r):
@@ -32,11 +37,11 @@ for side in ("blender", "meshforge"):
         continue
     angles = sorted({a for k in keys for a in table[k] if a >= 0})
     print("%s: speed over the last second (m/s) / the same over the frictionless slide" % side)
-    print("%-10s %s  breakaway" % ("setting", " ".join("%8g" % a for a in angles)))
+    print("%-20s %s  breakaway" % ("setting", " ".join("%8g" % a for a in angles)))
     for k in keys:
         t = table[k]
         # The frictionless slide of the same side and collision quality.
-        base = table.get((side, 0.0, k[2]))
+        base = table.get((side, 0.0, k[2], k[3]))
         cells = []
         for a in angles:
             if a not in t:
@@ -57,8 +62,8 @@ for side in ("blender", "meshforge"):
                         brk = pa + (a - pa) * (STILL - pv) / (t[a] - pv)
                     break
                 prev = (a, t[a])
-        label = ("colfr %g cq %d" % (k[1], k[2])) if side == "blender" else ("mu %g" % k[1])
-        print("%-14s %s  %s" % (label, " ".join(cells),
+        label = ("colfr %g cq %d m %g" % (k[1], k[2], k[3])) if side == "blender" else ("mu %g" % k[1])
+        print("%-20s %s  %s" % (label, " ".join(cells),
                                 "-" if brk is None else "%.2f deg (tan %.4f)" % (brk, math.tan(math.radians(brk)))))
     if -1 in table[keys[0]]:
         print("free fall (no collider), speed over the last second: %.3f m/s" % table[keys[0]][-1])
