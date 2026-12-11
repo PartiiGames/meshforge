@@ -3,8 +3,10 @@
 
 use super::types::*;
 use super::{has_normals, select, strip_normals, Saved, Session};
+use crate::modifiers::{ModifierEntry, ModifierKind};
 use crate::ops::cloth::{
-    ClothCollider, ClothError, ClothOptions, ClothSim, MAX_FRAMES, MAX_SUBSTEPS, SELF_RING_CAP,
+    ClothCollider, ClothError, ClothLook, ClothOptions, ClothSim, LookError, MAX_FRAMES, MAX_SUBSTEPS,
+    SELF_RING_CAP,
 };
 use crate::MAX_COORDINATE;
 
@@ -70,6 +72,46 @@ pub(super) struct ClothArgs {
     pub gravity: Option<[f32; 3]>,
     pub fps: Option<f32>,
     pub substeps: Option<u32>,
+    pub look: Option<ClothLookArg>,
+}
+
+/// The look from the arguments (defaults filled in), checked.
+pub(super) fn cloth_look(a: &ClothLookArg) -> Result<ClothLook, CommandError> {
+    let d = ClothLook::default();
+    let l = ClothLook {
+        thickness: a.thickness.unwrap_or(d.thickness),
+        offset: a.offset.unwrap_or(d.offset),
+        subdivide: a.subdivide.unwrap_or(d.subdivide),
+        ..d
+    };
+    l.validate().map_err(|e| match e {
+        LookError::BadOption(k, why) => CommandError::invalid_with(
+            &format!("look.{k}"),
+            why,
+            match k {
+                "thickness" => "metres, e.g. 0.003 for cotton".to_string(),
+                "offset" => "-1..=1; 0 centres the wall on the cloth".to_string(),
+                _ => "0..=3 levels".to_string(),
+            },
+            "",
+        ),
+        e => CommandError::invalid("look", e.to_string()),
+    })?;
+    Ok(l)
+}
+
+/// `stack` with its trailing `subdivide` and `solidify` entries replaced by
+/// `look`'s (so calling `cloth_simulate` again with a look does not stack
+/// a second one).
+pub(super) fn look_stack(stack: &[ModifierEntry], look: &ClothLook) -> Vec<ModifierEntry> {
+    let mut st = stack.to_vec();
+    while st.last().is_some_and(|e| {
+        matches!(e.kind, ModifierKind::Subdivide { .. } | ModifierKind::Solidify { .. })
+    }) {
+        st.pop();
+    }
+    st.extend(look.modifiers().into_iter().map(ModifierEntry::new));
+    st
 }
 
 fn opt_err(e: ClothError) -> CommandError {
@@ -219,6 +261,7 @@ impl Session {
     ) -> Result<CommandResult, CommandError> {
         let idx = self.require(&a.object)?;
         let opts = Self::cloth_options(&a)?;
+        let look = a.look.as_ref().map(cloth_look).transpose()?;
         let frames = a.frames.unwrap_or(DEF_CLOTH_FRAMES);
         if frames == 0 || frames > MAX_FRAMES {
             return Err(CommandError::invalid_with(
@@ -294,7 +337,7 @@ impl Session {
                 reason: format!("{e}; nothing was changed"),
             })?;
         let rep = sim.report(&refs);
-        if has_normals(&self.objects[idx].mesh) {
+        if look.is_some() || has_normals(&self.objects[idx].mesh) {
             self.save_object(tx, &a.object);
         } else {
             self.save_positions(tx, idx);
@@ -302,6 +345,20 @@ impl Session {
         let mesh = &mut self.obj_mut(idx).mesh;
         sim.write_back(mesh);
         strip_normals(mesh);
+        if let Some(l) = &look {
+            let st = &mut self.obj_mut(idx).modifiers;
+            let entries = look_stack(st.entries(), l);
+            *st.entries_mut() = entries;
+            // How far the wall reaches past the simulated surface towards
+            // a collider (either side: a garment may face either way).
+            let reach = l.thickness * (1.0 + l.offset.abs()) * 0.5;
+            if !refs.is_empty() && reach > opts.thickness {
+                warnings.push(format!(
+                    "cloth_simulate: the look's wall reaches {reach:.4} from the cloth, more than the collision thickness ({:.4}): it may show inside the colliders; lower look.thickness or raise thickness",
+                    opts.thickness
+                ));
+            }
+        }
         if rep.rest_frame.is_none() && until_rest {
             warnings.push(format!(
                 "cloth_simulate: still moving after {} frames (rms speed {:.3} m/s); run it again to continue, or raise frames or damping",

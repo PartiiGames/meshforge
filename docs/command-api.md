@@ -2915,6 +2915,26 @@ benchmark's 20k-vertex table cloth, 2.3x on its 40k-vertex sphere drape),
 counts as one more collider in the work budget, and takes about 1.3 KB
 more per cloth vertex; `false` skips it.
 
+`look` (since 0.5.0) gives the cloth its rendered and exported look without
+changing the simulation, which always runs on the thin base mesh: it puts
+a `subdivide` (Catmull-Clark, `subdivide` levels, default 1, at most 3) and
+then a `solidify` (`thickness`, default 0.003 m, with rim quads along every
+border; `offset` 0, the default, centres the wall on the cloth) at the end
+of the object's modifier stack, replacing any trailing `subdivide` and
+`solidify` entries, so calling `cloth_simulate` again with a look does not
+stack a second one (`{"thickness":0,"subdivide":0}` removes it). `export_glb`
+evaluates the stack; its default `auto` normals shade the folds smooth and
+the rims hard. A wall reaching further from the cloth than the collision
+`thickness` (`thickness` x (1 + |`offset`|) / 2) is warned about: it may show
+inside the colliders. The library's `ops::cloth::apply_look` and
+`look_frames` build the same mesh per frame (the topology is the same in
+every frame, so the frames can be glTF morph targets: `look_frames_glb`,
+feature `face`).
+
+```json
+{"op":"cloth_simulate","object":"cloth","colliders":["table"],"look":{"thickness":0.003,"subdivide":1}}
+```
+
 A table cloth: a 1.6 m sheet over a round table.
 
 ```json

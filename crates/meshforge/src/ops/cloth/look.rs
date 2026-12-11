@@ -1,0 +1,541 @@
+//! The look of a simulated cloth: what it gets after the simulation, for
+//! rendering and export. The simulation itself is untouched (it runs on the
+//! thin surface); this only builds the output mesh from its result:
+//!
+//! 1. optional Catmull-Clark subdivision ([`subdivide_catmull_clark`]; open
+//!    borders are kept as creases, so the hem stays where the cloth was),
+//! 2. thickness ([`solidify`] with rim quads along every border, so the
+//!    sheet is a closed slab with a visible edge),
+//! 3. shading normals ([`corner_normals`]): smooth across the folds, hard
+//!    where faces meet at more than `normal_angle_deg` (the rims).
+//!
+//! The order is subdivide, then solidify: the shell offset is taken from the
+//! smooth surface and the rims stay square. The same pipeline as a modifier
+//! stack is [`ClothLook::modifiers`] (what `cloth_simulate`'s `look` adds).
+//!
+//! **Frames.** The output topology depends only on the input topology, so
+//! every frame of an animation ([`look_frames`]) has the same vertices and
+//! faces in the same order: they can be written as glTF morph targets
+//! ([`look_frames_glb`], feature `face`) or as one mesh per frame.
+
+use crate::attr::{AttrData, AttrDomain, AttrKind, NORMAL, TANGENT};
+use crate::math::Point3;
+use crate::mesh::Mesh;
+use crate::modifiers::{predict_solidify_faces, solidify, ModifierKind, SolidifyOptions};
+use crate::ops::{corner_normals, subdivide_catmull_clark, NormalMode};
+use crate::MAX_COORDINATE;
+
+/// Most subdivision levels of a cloth look (each one multiplies the faces by 4).
+pub const MAX_LOOK_LEVELS: u32 = 3;
+
+/// The output pipeline of a simulated cloth; see the module docs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClothLook {
+    /// Wall thickness in metres (0: a single surface, no rims).
+    pub thickness: f32,
+    /// Shell placement in `[-1, 1]`: 0 (default) is centred on the simulated
+    /// surface, -1 grows against the face normals, 1 along them.
+    pub offset: f32,
+    /// Catmull-Clark levels before the thickness, `0..=MAX_LOOK_LEVELS`.
+    pub subdivide: u32,
+    /// Shading normals: smooth where faces meet at up to this many degrees,
+    /// hard above (`None`: no normal layer is written).
+    pub normal_angle_deg: Option<f32>,
+}
+
+impl Default for ClothLook {
+    fn default() -> Self {
+        ClothLook {
+            thickness: 0.003,
+            offset: 0.0,
+            subdivide: 1,
+            normal_angle_deg: Some(30.0),
+        }
+    }
+}
+
+/// Why a cloth look was refused.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LookError {
+    /// An option is out of range: (field, why).
+    BadOption(&'static str, String),
+    /// A frame's position count is not the mesh's vertex slot count.
+    FrameSize {
+        /// Frame index.
+        frame: usize,
+        /// Positions given.
+        got: usize,
+        /// Vertex slots of the mesh.
+        want: usize,
+    },
+    /// The thickness step failed (a bug; nothing changed).
+    Internal(String),
+}
+
+impl std::fmt::Display for LookError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LookError::BadOption(k, why) => write!(f, "cloth look {k} {why}"),
+            LookError::FrameSize { frame, got, want } => write!(
+                f,
+                "cloth look frame {frame} has {got} positions, the mesh has {want} vertex slots"
+            ),
+            LookError::Internal(e) => write!(f, "cloth look failed: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for LookError {}
+
+impl ClothLook {
+    /// Checks the options.
+    pub fn validate(&self) -> Result<(), LookError> {
+        if !(self.thickness.is_finite() && (0.0..=MAX_COORDINATE).contains(&self.thickness)) {
+            return Err(LookError::BadOption(
+                "thickness",
+                format!("must be in 0..={MAX_COORDINATE}, got {}", self.thickness),
+            ));
+        }
+        if !(self.offset.is_finite() && (-1.0..=1.0).contains(&self.offset)) {
+            return Err(LookError::BadOption(
+                "offset",
+                format!("must be in -1..=1, got {}", self.offset),
+            ));
+        }
+        if self.subdivide > MAX_LOOK_LEVELS {
+            return Err(LookError::BadOption(
+                "subdivide",
+                format!("must be in 0..={MAX_LOOK_LEVELS}, got {}", self.subdivide),
+            ));
+        }
+        if let Some(a) = self.normal_angle_deg {
+            if !(a.is_finite() && (0.0..=180.0).contains(&a)) {
+                return Err(LookError::BadOption(
+                    "normal_angle_deg",
+                    format!("must be in 0..=180, got {a}"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Faces of the output for an input with `faces` faces, `corners` face
+    /// corners and `boundary_edges` border edges.
+    pub fn predict_faces(&self, faces: usize, corners: usize, boundary_edges: usize) -> usize {
+        let (mut f, mut b) = (faces, boundary_edges);
+        if self.subdivide > 0 {
+            let k = 1usize << (2 * (self.subdivide - 1));
+            f = corners.saturating_mul(k);
+            b = b.saturating_mul(1 << self.subdivide);
+        }
+        if self.thickness > 0.0 {
+            f = predict_solidify_faces(f, b, true);
+        }
+        f
+    }
+
+    /// The pipeline as modifier stack entries (subdivide, then solidify):
+    /// the same ops, evaluated non-destructively. Shading normals are not a
+    /// modifier; `export_glb`'s default `auto` normals (30°) match the
+    /// default `normal_angle_deg`.
+    pub fn modifiers(&self) -> Vec<ModifierKind> {
+        let mut out = Vec::with_capacity(2);
+        if self.subdivide > 0 {
+            out.push(ModifierKind::Subdivide {
+                levels: self.subdivide,
+            });
+        }
+        if self.thickness > 0.0 {
+            out.push(ModifierKind::Solidify {
+                thickness: self.thickness,
+                offset: self.offset,
+                even_thickness: false,
+                fill_rim: true,
+            });
+        }
+        out
+    }
+}
+
+/// The look of `mesh` (a simulated cloth): subdivided, given thickness and
+/// shading normals (a corner `normal` layer), as a new mesh. See the module
+/// docs.
+pub fn apply_look(mesh: &Mesh, look: &ClothLook) -> Result<Mesh, LookError> {
+    look.validate()?;
+    let mut m = mesh.clone();
+    apply_in_place(&mut m, look)?;
+    Ok(m)
+}
+
+fn apply_in_place(m: &mut Mesh, look: &ClothLook) -> Result<(), LookError> {
+    // Normals and tangents of the thin surface would be carried (and be
+    // wrong) on the slab.
+    for d in [AttrDomain::Corner, AttrDomain::Vertex] {
+        m.remove_attr(d, NORMAL);
+        m.remove_attr(d, TANGENT);
+    }
+    if look.subdivide > 0 {
+        subdivide_catmull_clark(m, look.subdivide);
+    }
+    if look.thickness > 0.0 {
+        let o = SolidifyOptions {
+            thickness: look.thickness,
+            offset: look.offset,
+            even_thickness: false,
+            fill_rim: true,
+        };
+        solidify(m, &o).map_err(|e| LookError::Internal(e.to_string()))?;
+    }
+    if let Some(a) = look.normal_angle_deg {
+        let n = corner_normals(m, NormalMode::Auto { angle_deg: a });
+        m.add_attr(AttrDomain::Corner, NORMAL, AttrKind::Vec3);
+        m.set_attr(AttrDomain::Corner, NORMAL, AttrData::Vec3(n))
+            .map_err(|_| LookError::Internal("normal layer size".into()))?;
+    }
+    Ok(())
+}
+
+/// The look of each frame of an animated cloth: `frames[k]` are the
+/// positions of frame `k` by vertex slot of `base` (as
+/// [`ClothSim::positions`](super::ClothSim::positions) gives them). Every
+/// output mesh has the same topology, in the same order.
+pub fn look_frames(
+    base: &Mesh,
+    frames: &[&[Point3]],
+    look: &ClothLook,
+) -> Result<Vec<Mesh>, LookError> {
+    look.validate()?;
+    let want = base.vertex_slots();
+    let mut out = Vec::with_capacity(frames.len());
+    for (k, p) in frames.iter().enumerate() {
+        if p.len() != want {
+            return Err(LookError::FrameSize {
+                frame: k,
+                got: p.len(),
+                want,
+            });
+        }
+        let mut m = base.clone();
+        m.positions_mut().copy_from_slice(p);
+        apply_in_place(&mut m, look)?;
+        out.push(m);
+    }
+    Ok(out)
+}
+
+/// Writes the frames of [`look_frames`] as one binary glTF: frame 0 is the
+/// mesh, every later frame a morph target (position and normal deltas).
+/// Every frame is cut into triangles the way frame 0 is, with smooth vertex
+/// normals, so the file's vertices are the same in every frame; `uv0` is
+/// kept. Target `k - 1` is frame `k`; a player steps the weights (no
+/// animation clip is written: the exporter has no morph-weight channel yet).
+#[cfg(all(feature = "gltf", feature = "face"))]
+pub fn look_frames_glb(name: &str, frames: &[Mesh]) -> Result<Vec<u8>, crate::io::gltf::GltfError> {
+    use crate::attr::UV0;
+    use crate::io::gltf::{
+        export_glb_with, read_primitive, write_primitive, ExportNormals, ExportOptions, GltfError,
+        RawTargetChannel,
+    };
+    use crate::scene::Scene;
+    let Some(first) = frames.first() else {
+        return Err(GltfError::Invalid("no frames".into()));
+    };
+    let tri = first.triangulate();
+    let tris: Vec<[u32; 3]> = tri
+        .iter()
+        .map(|t| t.map(|h| first.from_vertex(h).0))
+        .collect();
+    let uv_of = |m: &Mesh| {
+        m.attr(AttrDomain::Corner, UV0)
+            .and_then(|a| a.as_vec2())
+            .map(|u| u.to_vec())
+    };
+    // One frame as a triangle mesh with frame 0's cut and vertex normals.
+    let tri_mesh = |m: &Mesh| -> Result<Mesh, GltfError> {
+        if m.vertex_slots() != first.vertex_slots() || m.he.len() != first.he.len() {
+            return Err(GltfError::Invalid(
+                "frames differ in topology; build them with look_frames".into(),
+            ));
+        }
+        let mut t = Mesh::from_polygons(m.positions(), &tris)
+            .map_err(|e| GltfError::Invalid(format!("frame triangles: {e:?}")))?;
+        if let Some(uv) = uv_of(m) {
+            let mut out = vec![[0.0f32; 2]; t.he.len()];
+            for (k, src) in tri.iter().enumerate() {
+                for h in t.face_halfedges(crate::FaceId(k as u32)) {
+                    let v = t.from_vertex(h);
+                    if let Some(s) = src.iter().find(|s| m.from_vertex(**s) == v) {
+                        out[h.index()] = uv[s.index()];
+                    }
+                }
+            }
+            t.add_attr(AttrDomain::Corner, UV0, AttrKind::Vec2);
+            t.set_attr(AttrDomain::Corner, UV0, AttrData::Vec2(out))
+                .map_err(|_| GltfError::Invalid("uv layer size".into()))?;
+        }
+        let n = t.vertex_normals();
+        t.add_attr(AttrDomain::Vertex, NORMAL, AttrKind::Vec3);
+        t.set_attr(AttrDomain::Vertex, NORMAL, AttrData::Vec3(n))
+            .map_err(|_| GltfError::Invalid("normal layer size".into()))?;
+        Ok(t)
+    };
+    let opts = ExportOptions {
+        normals: ExportNormals::Keep,
+        ..Default::default()
+    };
+    let glb_of = |m: &Mesh| export_glb_with(&Scene::from_mesh(name, tri_mesh(m)?), &opts);
+    let bytes0 = glb_of(first)?;
+    let mut raw0 = read_primitive(&bytes0, 0, 0)?;
+    let dense = |raw: &crate::io::gltf::RawPrimitive, a: &str| -> Vec<[f32; 3]> {
+        raw.attribute(a)
+            .unwrap_or_default()
+            .chunks_exact(3)
+            .map(|c| [c[0], c[1], c[2]])
+            .collect()
+    };
+    let delta = |a: &[[f32; 3]], b: &[[f32; 3]]| -> Vec<[f32; 3]> {
+        a.iter()
+            .zip(b)
+            .map(|(x, y)| [x[0] - y[0], x[1] - y[1], x[2] - y[2]])
+            .collect()
+    };
+    let (p0, n0) = (dense(&raw0, "POSITION"), dense(&raw0, "NORMAL"));
+    for m in &frames[1..] {
+        let raw = read_primitive(&glb_of(m)?, 0, 0)?;
+        if raw.indices != raw0.indices || raw.vertex_count() != raw0.vertex_count() {
+            return Err(GltfError::Invalid(
+                "frames differ in topology; build them with look_frames".into(),
+            ));
+        }
+        let mut chans = vec![RawTargetChannel {
+            name: "POSITION".into(),
+            deltas: crate::face::SparseDeltas::from_dense(&delta(&dense(&raw, "POSITION"), &p0)),
+        }];
+        if !n0.is_empty() {
+            chans.push(RawTargetChannel {
+                name: "NORMAL".into(),
+                deltas: crate::face::SparseDeltas::from_dense(&delta(&dense(&raw, "NORMAL"), &n0)),
+            });
+        }
+        chans.sort_by(|a, b| a.name.cmp(&b.name));
+        raw0.targets.push(chans);
+    }
+    write_primitive(&bytes0, 0, 0, &raw0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::self_intersections;
+
+    fn wavy_grid() -> Mesh {
+        let mut m = Mesh::grid(12, 12, 1.0, 1.0);
+        for p in m.positions_mut() {
+            p[2] = 0.05 * (p[0] * 9.0).sin();
+        }
+        m
+    }
+
+    #[test]
+    fn slab_is_closed_with_rims_and_predicted() {
+        let m = wavy_grid();
+        let look = ClothLook::default();
+        let nb = m.boundary_loops()[0].len();
+        let corners: usize = m.faces().map(|f| m.face_vertices(f).count()).sum();
+        let out = apply_look(&m, &look).unwrap();
+        out.validate().unwrap();
+        assert!(out.boundary_loops().is_empty(), "rims close the slab");
+        assert_eq!(
+            out.num_faces(),
+            look.predict_faces(m.num_faces(), corners, nb)
+        );
+        assert_eq!(out.num_faces(), 2 * 4 * 144 + 2 * nb);
+        // The thickness is centred: the slab spans +-thickness/2 about the
+        // surface (without subdivision, which rounds the crests a little).
+        let flat = apply_look(
+            &m,
+            &ClothLook {
+                subdivide: 0,
+                ..look
+            },
+        )
+        .unwrap();
+        let bb = flat.bounding_box().unwrap();
+        let bb0 = m.bounding_box().unwrap();
+        assert!(
+            (bb.max[2] - bb0.max[2] - 0.0015).abs() < 1e-4,
+            "{bb:?} {bb0:?}"
+        );
+        // Normals: smooth on the shells, hard at the rims.
+        let n = out
+            .attr(AttrDomain::Corner, NORMAL)
+            .and_then(|a| a.as_vec3())
+            .unwrap();
+        let mut hard = 0;
+        for f in out.faces() {
+            let fnrm = out.face_normal(f);
+            for h in out.face_halfedges(f) {
+                let c = n[h.index()];
+                assert!((crate::math::length(c) - 1.0).abs() < 1e-4);
+                if crate::math::dot(c, fnrm) > 0.9999 {
+                    hard += 1;
+                }
+            }
+        }
+        // Rim quads (4 corners each) are flat-shaded.
+        assert!(hard >= 4 * 2 * nb, "{hard}");
+    }
+
+    #[test]
+    fn options_pass_through_and_refuse() {
+        let m = wavy_grid();
+        let none = ClothLook {
+            thickness: 0.0,
+            subdivide: 0,
+            normal_angle_deg: None,
+            ..Default::default()
+        };
+        let out = apply_look(&m, &none).unwrap();
+        assert_eq!(out.num_faces(), m.num_faces());
+        assert_eq!(out.positions(), m.positions());
+        assert!(none.modifiers().is_empty());
+        for bad in [
+            ClothLook {
+                thickness: -1.0,
+                ..Default::default()
+            },
+            ClothLook {
+                thickness: f32::NAN,
+                ..Default::default()
+            },
+            ClothLook {
+                offset: 2.0,
+                ..Default::default()
+            },
+            ClothLook {
+                subdivide: 4,
+                ..Default::default()
+            },
+            ClothLook {
+                normal_angle_deg: Some(200.0),
+                ..Default::default()
+            },
+        ] {
+            assert!(
+                matches!(apply_look(&m, &bad), Err(LookError::BadOption(..))),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn modifier_stack_gives_the_same_geometry() {
+        use crate::modifiers::{ModifierEntry, ModifierStack};
+        let m = wavy_grid();
+        let look = ClothLook::default();
+        let st = ModifierStack::from_entries(
+            look.modifiers()
+                .into_iter()
+                .map(ModifierEntry::new)
+                .collect(),
+        );
+        let ev = st.evaluate(&m);
+        let ours = apply_look(&m, &look).unwrap();
+        assert_eq!(ev.mesh.num_faces(), ours.num_faces());
+        assert_eq!(ev.mesh.positions(), ours.positions());
+    }
+
+    #[test]
+    fn frames_share_topology() {
+        let m = wavy_grid();
+        let mut p1 = m.positions().to_vec();
+        for p in &mut p1 {
+            p[2] -= 0.1 * p[0] * p[0];
+        }
+        let fr: [&[Point3]; 2] = [m.positions(), &p1];
+        let out = look_frames(&m, &fr, &ClothLook::default()).unwrap();
+        assert_eq!(out.len(), 2);
+        let topo = |x: &Mesh| -> Vec<Vec<u32>> {
+            x.faces()
+                .map(|f| x.face_vertices(f).map(|v| v.0).collect())
+                .collect()
+        };
+        assert_eq!(topo(&out[0]), topo(&out[1]));
+        assert_ne!(out[0].positions(), out[1].positions());
+        assert_eq!(out[0], apply_look(&m, &ClothLook::default()).unwrap());
+        let short = [&p1[..3]];
+        assert!(matches!(
+            look_frames(&m, &short, &ClothLook::default()),
+            Err(LookError::FrameSize {
+                frame: 0,
+                got: 3,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn thickness_adds_no_self_intersections_on_a_fold() {
+        // A sheet folded over itself with a 1 cm gap: a 3 mm slab stays clear.
+        let mut m = Mesh::grid(20, 4, 2.0, 0.4);
+        for p in m.positions_mut() {
+            let x = p[0];
+            if x > 0.0 {
+                let a = x / 0.005;
+                let r = 0.005;
+                if a < std::f32::consts::PI {
+                    *p = [r * a.sin(), p[1], r - r * a.cos()];
+                } else {
+                    *p = [-(x - r * std::f32::consts::PI), p[1], 2.0 * r];
+                }
+            }
+        }
+        let before = self_intersections(&m, usize::MAX).count;
+        let out = apply_look(
+            &m,
+            &ClothLook {
+                subdivide: 0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let after = self_intersections(&out, usize::MAX).count;
+        assert_eq!((before, after), (0, 0));
+    }
+
+    #[cfg(all(feature = "gltf", feature = "face"))]
+    #[test]
+    fn frames_export_as_morph_targets() {
+        use crate::io::gltf::read_primitive;
+        let m = wavy_grid();
+        let mut p1 = m.positions().to_vec();
+        for p in &mut p1 {
+            p[2] += 0.2;
+        }
+        // Frame 2 bends and shears the sheet, so its own cut into triangles
+        // would differ from frame 0's.
+        let mut p2 = m.positions().to_vec();
+        for p in &mut p2 {
+            p[2] -= 0.3 * p[0] * p[0];
+            p[0] += 0.4 * p[1];
+        }
+        let fr: [&[Point3]; 3] = [m.positions(), &p1, &p2];
+        let meshes = look_frames(&m, &fr, &ClothLook::default()).unwrap();
+        let glb = look_frames_glb("cloth", &meshes).unwrap();
+        let raw = read_primitive(&glb, 0, 0).unwrap();
+        assert_eq!(raw.targets.len(), 2);
+        assert!(raw.attribute("TEXCOORD_0").is_some());
+        let tri = meshes[0].triangulate().len();
+        assert_eq!(raw.indices.len(), 3 * tri);
+        let pos = raw.targets[0]
+            .iter()
+            .find(|c| c.name == "POSITION")
+            .unwrap();
+        assert_eq!(pos.deltas.indices.len(), raw.vertex_count());
+        assert!(pos
+            .deltas
+            .values
+            .iter()
+            .all(|d| (d[2] - 0.2).abs() < 1e-5 && d[0].abs() < 1e-6));
+    }
+}

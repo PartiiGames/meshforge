@@ -700,6 +700,18 @@ impl Session {
             Command::Place { .. } | Command::Align { .. } | Command::CheckContacts { .. } => None,
             // A pose moves vertices only (in the preview, never the mesh).
             Command::Pose { .. } => None,
+            // A look adds subdivide and solidify modifiers: predicted like
+            // `add_modifier`.
+            Command::ClothSimulate {
+                object,
+                look: Some(l),
+                ..
+            } => {
+                let o = self.object(object)?;
+                let look = super::cloth_cmd::cloth_look(l).ok()?;
+                let st = super::cloth_cmd::look_stack(o.modifiers.entries(), &look);
+                Some(stack_prediction(&o.mesh, &st))
+            }
             // Cloth moves vertices only; its work is bounded by
             // `check_cloth_work` (cloth_cmd.rs) instead.
             Command::ClothSimulate { .. } => None,

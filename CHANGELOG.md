@@ -123,6 +123,7 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Added
 
+- **Cloth look** (`cloth_simulate` `look`; `meshforge::ops::cloth::{ClothLook, apply_look, look_frames}`, `look_frames_glb` with feature `face`): a simulated cloth rendered and exported with thickness (solidify with rim quads), Catmull-Clark subdivision and smooth shading with hard rims, built from the existing subdivide, solidify and corner-normal ops after the simulation (which is unchanged). In the command API it is a subdivide and a solidify modifier at the end of the stack. Per frame the output topology is fixed, so animated cloth exports as glTF morph targets (one per frame; no weight clip yet).
 - **Cloth simulation** (`cloth_simulate`; `meshforge::ops::cloth`): a mesh
   simulated as cloth with extended position-based dynamics (small substeps):
   stretch, shear and bending in physical units (N/m, N·m) with fabric
