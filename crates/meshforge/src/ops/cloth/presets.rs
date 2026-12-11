@@ -22,9 +22,11 @@
 //!   `bend` under Peirce's formula), then matched to within 3° of tip angle.
 //! - `shear`, `stretch`: matched to Blender's in-plane shear drop and
 //!   hanging-strip strain at the default 32 substeps (both stiffen with
-//!   more substeps). Our strain on the 30 cm test strip cannot go below
-//!   about 0.26 % at the defaults, so cotton, wool and leather (Blender
-//!   0.21 %, 0.24 %, 0.054 %) sit there, at `stretch` 20000.
+//!   more substeps). At the defaults our strain on the 30 cm test strip
+//!   stops falling once `stretch` passes about 20000: 0.259 % for cotton,
+//!   0.263 % for wool, 0.226 % for leather (lower because its stiff shear
+//!   diagonals also carry the load). Their Blender strains are lower still
+//!   (0.215 %, 0.236 %, 0.054 %), so they stay at that floor.
 //! - `damping`: Blender's free-fall speed decays at `0.24·air/m` per second
 //!   (air damping 1 in every preset), which is ours exactly.
 
@@ -132,7 +134,6 @@ pub const WOOL: FabricPreset = FabricPreset {
     bend: 6.66e-08,
     damping: 0.439,
 };
-
 
 /// Every calibrated preset.
 pub const FABRIC_PRESETS: [FabricPreset; 6] = [COTTON, SILK, DENIM, LEATHER, RUBBER, WOOL];

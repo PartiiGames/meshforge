@@ -2868,8 +2868,12 @@ cloth presets of those names and `wool` a fabric between Blender's Cotton
 and Denim, each measured on Blender (a bending cantilever, a hanging strip,
 an in-plane shear panel and a free fall) and matched in our units, so a
 preset drapes like Blender's on a mesh of 1 cm edges (Blender's own cloth
-gets stiffer as its mesh gets coarser; ours does not); `jersey` is
-hand-picked, not calibrated. A preset sets `density` (kg/m²), `stretch`,
+gets stiffer as its mesh gets coarser; ours does not). The match holds at
+the default 32 substeps (more substeps stiffen stretch and shear), with
+known gaps: cotton, wool and leather stretch more than Blender's (by at
+most 0.17 percentage points of strain) and leather shears more (1.3x); the tables are in
+bench-blender/README.md, "Cloth presets". `jersey` is hand-picked, not
+calibrated. A preset sets `density` (kg/m²), `stretch`,
 `shear` (N/m), `bend` (N·m) and `damping` (1/s); any of those given
 explicitly overrides it. Without a preset the solver's defaults apply
 (density 0.15, stretch 5000, shear 500, bend 1e-5, damping 1) and the

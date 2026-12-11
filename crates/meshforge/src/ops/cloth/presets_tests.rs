@@ -256,10 +256,14 @@ const TOL_CANTILEVER_DEG: f32 = 3.0;
 const TOL_STRAIN: f32 = 0.15;
 const TOL_DROP: f32 = 0.10;
 const TOL_RATE: f32 = 0.02;
-/// Our tensile strain floor on the 30 cm strip at the default 32
-/// substeps and 8 stretch sweeps (any `stretch` from 20000 up): the
-/// presets whose Blender strain is below it (cotton, wool, leather) sit at
-/// it instead of within [`TOL_STRAIN`].
+/// The presets whose Blender strain is below what our 30 cm strip reaches
+/// at the default 32 substeps and 8 stretch sweeps (any `stretch` from
+/// 20000 up): they are held to that floor, [`STRAIN_FLOOR`], instead of
+/// [`TOL_STRAIN`] (README "Cloth presets"). Every other preset, denim
+/// included, gets the 15 % check.
+const AT_STRAIN_FLOOR: [&str; 3] = ["cotton", "wool", "leather"];
+/// The highest of those floors (wool 0.263 %, cotton 0.259 %, leather
+/// 0.226 %), with headroom.
 const STRAIN_FLOOR: f32 = 0.0027;
 /// Leather's in-plane shear at the default substeps is capped the same
 /// way: its drop stays at about 1.33x Blender's (0.142 mm vs 0.107 mm).
@@ -293,7 +297,7 @@ fn presets_match_blender() {
             }
         }
         let strain = tensile(&o);
-        if r.strain < STRAIN_FLOOR {
+        if AT_STRAIN_FLOOR.contains(&r.name) {
             assert!(strain <= STRAIN_FLOOR, "{}: strain {strain} above the floor", r.name);
         } else {
             assert!(rel(strain, r.strain) <= TOL_STRAIN, "{}: strain {strain} vs {}", r.name, r.strain);

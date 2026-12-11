@@ -1858,7 +1858,7 @@ declare module "meshforge" {
     frames?: number;
     /** Stop once the cloth is at rest (rms speed below 0.01 m/s for 3 frames). Default true. */
     until_rest?: boolean;
-    /** Fabric preset: Blender's cloth preset of that name (wool: between Blender's Cotton and Denim), measured and matched in our units; sets density, stretch, shear, bend and damping, and the fields below override it. Without one the solver's defaults apply (jersey: hand-picked, not calibrated). */
+    /** Fabric preset: Blender's cloth preset of that name (wool: between Blender's Cotton and Denim), measured and matched in our units at the default 32 substeps (gaps: cotton, wool and leather stretch more, leather shears more; bench-blender/README.md "Cloth presets"); sets density, stretch, shear, bend and damping, and the fields below override it. Without one the solver's defaults apply (jersey: hand-picked, not calibrated). */
     preset?: "cotton" | "silk" | "denim" | "leather" | "rubber" | "wool" | "jersey";
     /** The older name of preset (give one of the two). */
     material?: "cotton" | "silk" | "denim" | "leather" | "rubber" | "wool" | "jersey";

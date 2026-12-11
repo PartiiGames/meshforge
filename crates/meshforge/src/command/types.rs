@@ -2482,6 +2482,7 @@ pub enum Command {
 /// ([`crate::ops::cloth::presets`]); jersey is not calibrated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ClothMaterial {
     /// Blender's Cotton.
     Cotton,
