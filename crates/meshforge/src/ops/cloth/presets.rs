@@ -1,0 +1,147 @@
+//! Fabric presets for [`ClothOptions`]: Blender's cloth presets (Cotton,
+//! Silk, Denim, Leather, Rubber) and a wool between Cotton and Denim, each
+//! the measured equivalent of the Blender material in our units.
+//!
+//! Blender was used only as a black box (public Python API, Blender 5.0.1):
+//! `bench-blender/cloth_presets.py` applies each preset and reads its
+//! settings back, `cantilever.py` measures its bending, `membrane.py` its
+//! stretch, shear and air damping. The calibration and the tables proving
+//! it are in bench-blender/README.md, "Cloth presets".
+//!
+//! Blender's stiffness and damping act per vertex: its cloth's shape and
+//! motion depend on stiffness over vertex mass, at its mesh's edge length.
+//! The presets are therefore stated at a reference edge length of 1 cm,
+//! and our mass per area is Blender's vertex mass x 0.5 kg/m² per kg (the
+//! conversion the benchmark already uses: Blender's default 0.3 kg vertex
+//! against our cotton's 0.15 kg/m²), so heavier Blender presets are heavier
+//! here too. Stiffness over weight is then Blender's:
+//!
+//! - `bend`: from Blender's cantilever (bending length `c`) at light test
+//!   masses, `B = ρ·|g|·c³` divided by our strip's measured bending factor
+//!   (about 4.2: our quad strip bends that much stiffer than its nominal
+//!   `bend` under Peirce's formula), then matched to within 3° of tip angle.
+//! - `shear`, `stretch`: matched to Blender's in-plane shear drop and
+//!   hanging-strip strain at the default 32 substeps (both stiffen with
+//!   more substeps). Our strain on the 30 cm test strip cannot go below
+//!   about 0.26 % at the defaults, so cotton, wool and leather (Blender
+//!   0.21 %, 0.24 %, 0.054 %) sit there, at `stretch` 20000.
+//! - `damping`: Blender's free-fall speed decays at `0.24·air/m` per second
+//!   (air damping 1 in every preset), which is ours exactly.
+
+use super::ClothOptions;
+
+/// A fabric: mass per area and stiffness in the units of [`ClothOptions`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FabricPreset {
+    /// The preset's name (`cotton`, ...).
+    pub name: &'static str,
+    /// Mass per area (kg/m²).
+    pub density: f32,
+    /// Membrane stretch stiffness (N/m).
+    pub stretch: f32,
+    /// Shear stiffness (N/m).
+    pub shear: f32,
+    /// Bending stiffness (N·m).
+    pub bend: f32,
+    /// Velocity damping (1/s).
+    pub damping: f32,
+}
+
+impl FabricPreset {
+    /// Sets density, stretch, shear, bend and damping on `o`.
+    pub fn apply(&self, o: &mut ClothOptions) {
+        o.density = self.density;
+        o.stretch = self.stretch;
+        o.shear = self.shear;
+        o.bend = self.bend;
+        o.damping = self.damping;
+    }
+
+    /// [`ClothOptions::default`] with this fabric.
+    pub fn options(&self) -> ClothOptions {
+        let mut o = ClothOptions::default();
+        self.apply(&mut o);
+        o
+    }
+}
+
+/// Blender's Cotton (mass 0.3, tension 15, shear 15, bending 0.5, quality 5).
+pub const COTTON: FabricPreset = FabricPreset {
+    name: "cotton",
+    density: 0.15,
+    stretch: 20000.0,
+    shear: 86.9,
+    bend: 1.22e-08,
+    damping: 0.804,
+};
+
+/// Blender's Silk (mass 0.15, tension 5, shear 5, bending 0.05, no spring
+/// damping). Its bending is from the bending law of the other presets
+/// (Blender's silk strip never comes to rest in the cantilever).
+pub const SILK: FabricPreset = FabricPreset {
+    name: "silk",
+    density: 0.075,
+    stretch: 170.0,
+    shear: 27.5,
+    bend: 1.22e-09,
+    damping: 1.604,
+};
+
+/// Blender's Denim (mass 1, tension 40, shear 40, bending 10, quality 12).
+pub const DENIM: FabricPreset = FabricPreset {
+    name: "denim",
+    density: 0.5,
+    stretch: 20000.0,
+    shear: 223.5,
+    bend: 3.09e-07,
+    damping: 0.262,
+};
+
+/// Blender's Leather (mass 0.4, tension 80, shear 80, bending 150, quality
+/// 15). Stiffer in stretch and shear than the default 32 substeps resolve:
+/// at them it stretches and shears more than Blender's (README).
+pub const LEATHER: FabricPreset = FabricPreset {
+    name: "leather",
+    density: 0.2,
+    stretch: 20000.0,
+    shear: 5000.0,
+    bend: 4.73e-06,
+    damping: 0.602,
+};
+
+/// Blender's Rubber (mass 3, tension 15, shear 15, bending 25, quality 7).
+pub const RUBBER: FabricPreset = FabricPreset {
+    name: "rubber",
+    density: 1.5,
+    stretch: 177.0,
+    shear: 78.8,
+    bend: 7.43e-07,
+    damping: 0.082,
+};
+
+/// Wool: Blender has no wool preset; this is the Blender material with
+/// each setting the geometric mean of Cotton's and Denim's (mass 0.55,
+/// tension 25, shear 25, bending 2.2, spring damping 11, quality 8;
+/// `bench-blender/cloth_presets.py`), a medium fabric between the two, not
+/// a measured wool cloth.
+pub const WOOL: FabricPreset = FabricPreset {
+    name: "wool",
+    density: 0.275,
+    stretch: 20000.0,
+    shear: 143.8,
+    bend: 6.66e-08,
+    damping: 0.439,
+};
+
+
+/// Every calibrated preset.
+pub const FABRIC_PRESETS: [FabricPreset; 6] = [COTTON, SILK, DENIM, LEATHER, RUBBER, WOOL];
+
+/// The calibrated preset called `name`, if any.
+pub fn fabric_preset(name: &str) -> Option<FabricPreset> {
+    FABRIC_PRESETS.iter().copied().find(|p| p.name == name)
+}
+
+#[cfg(test)]
+#[path = "presets_tests.rs"]
+mod tests;

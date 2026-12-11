@@ -2862,9 +2862,19 @@ The solver is extended position-based dynamics (XPBD, with many small
 substeps): every edge resists stretching, every quad's two diagonals
 resist shear, every pair of triangles sharing an edge resists bending. The
 stiffness is physical, so a finer mesh of the same cloth hangs the same
-way. Units are metres, kilograms and seconds, Y is up: `material` picks a
-fabric (`cotton` default, `silk`, `denim`, `leather`, `jersey`) and
-`density` (kg/m²), `stretch`, `shear` (N/m) and `bend` (N·m) override it.
+way. Units are metres, kilograms and seconds, Y is up. `preset` picks a
+fabric: `cotton`, `silk`, `denim`, `leather` and `rubber` are Blender's
+cloth presets of those names and `wool` a fabric between Blender's Cotton
+and Denim, each measured on Blender (a bending cantilever, a hanging strip,
+an in-plane shear panel and a free fall) and matched in our units, so a
+preset drapes like Blender's on a mesh of 1 cm edges (Blender's own cloth
+gets stiffer as its mesh gets coarser; ours does not); `jersey` is
+hand-picked, not calibrated. A preset sets `density` (kg/m²), `stretch`,
+`shear` (N/m), `bend` (N·m) and `damping` (1/s); any of those given
+explicitly overrides it. Without a preset the solver's defaults apply
+(density 0.15, stretch 5000, shear 500, bend 1e-5, damping 1) and the
+result's `material` is `default`. `material` is the older name of
+`preset` (give one of the two).
 Each free vertex also stays within 110 % of its rest distance (along the
 cloth) from its nearest pin (of both, when two are equally near), so a
 hanging sheet does not stretch away under its own weight, yet a sheet hung
@@ -2896,7 +2906,7 @@ A table cloth: a 1.6 m sheet over a round table.
 ]
 ```
 
-Result: `"cloth":{"material":"cotton","frames":90,"seconds":3.75,"at_rest":true,"rest_frame":88,"rms_speed":0.0083,"max_strain":0.25,"p95_strain":0.02,"pinned":0,"penetrations":0,"colliders":["table"]}`:
+Result: `"cloth":{"material":"default","frames":90,"seconds":3.75,"at_rest":true,"rest_frame":88,"rms_speed":0.0083,"max_strain":0.25,"p95_strain":0.02,"pinned":0,"penetrations":0,"colliders":["table"]}`:
 `max_strain` / `p95_strain` are how far edges stretched past their rest
 length (0.01 = 1 %), `penetrations` the cloth vertices left inside a
 collider (0 when clean, with the deepest as `max_penetration`).
@@ -2906,7 +2916,7 @@ A curtain pinned along its top edge (the grid stands in the xy plane):
 ```json
 [
   {"op":"create_primitive","kind":"grid","name":"curtain","nx":40,"ny":40,"size_x":1,"size_y":1,"center":[0,1.5,0]},
-  {"op":"cloth_simulate","object":"curtain","material":"denim","pin":{"in_box":{"min":[-1,1.95,-1],"max":[1,3,1]},"domain":"vertices"}}
+  {"op":"cloth_simulate","object":"curtain","preset":"denim","pin":{"in_box":{"min":[-1,1.95,-1],"max":[1,3,1]},"domain":"vertices"}}
 ]
 ```
 

@@ -2307,9 +2307,19 @@ again continues from the shape it left.</p>
 substeps): every edge resists stretching, every quad's two diagonals
 resist shear, every pair of triangles sharing an edge resists bending. The
 stiffness is physical, so a finer mesh of the same cloth hangs the same
-way. Units are metres, kilograms and seconds, Y is up: <code>material</code> picks a
-fabric (<code>cotton</code> default, <code>silk</code>, <code>denim</code>, <code>leather</code>, <code>jersey</code>) and
-<code>density</code> (kg/m²), <code>stretch</code>, <code>shear</code> (N/m) and <code>bend</code> (N·m) override it.
+way. Units are metres, kilograms and seconds, Y is up. <code>preset</code> picks a
+fabric: <code>cotton</code>, <code>silk</code>, <code>denim</code>, <code>leather</code> and <code>rubber</code> are Blender's
+cloth presets of those names and <code>wool</code> a fabric between Blender's Cotton
+and Denim, each measured on Blender (a bending cantilever, a hanging strip,
+an in-plane shear panel and a free fall) and matched in our units, so a
+preset drapes like Blender's on a mesh of 1 cm edges (Blender's own cloth
+gets stiffer as its mesh gets coarser; ours does not); <code>jersey</code> is
+hand-picked, not calibrated. A preset sets <code>density</code> (kg/m²), <code>stretch</code>,
+<code>shear</code> (N/m), <code>bend</code> (N·m) and <code>damping</code> (1/s); any of those given
+explicitly overrides it. Without a preset the solver's defaults apply
+(density 0.15, stretch 5000, shear 500, bend 1e-5, damping 1) and the
+result's <code>material</code> is <code>default</code>. <code>material</code> is the older name of
+<code>preset</code> (give one of the two).
 Each free vertex also stays within 110 % of its rest distance (along the
 cloth) from its nearest pin (of both, when two are equally near), so a
 hanging sheet does not stretch away under its own weight, yet a sheet hung
@@ -2336,14 +2346,14 @@ Self-collision (cloth folding onto itself) is not handled yet.</p>
   {"op":"transform","object":"cloth","target":"object","rotate_deg":[-90,0,0],"translate":[0,0.81,0]},
   {"op":"cloth_simulate","object":"cloth","colliders":["table"],"frames":240}
 ]</code></pre>
-<p>Result: <code>"cloth":{"material":"cotton","frames":90,"seconds":3.75,"at_rest":true,"rest_frame":88,"rms_speed":0.0083,"max_strain":0.25,"p95_strain":0.02,"pinned":0,"penetrations":0,"colliders":["table"]}</code>:
+<p>Result: <code>"cloth":{"material":"default","frames":90,"seconds":3.75,"at_rest":true,"rest_frame":88,"rms_speed":0.0083,"max_strain":0.25,"p95_strain":0.02,"pinned":0,"penetrations":0,"colliders":["table"]}</code>:
 <code>max_strain</code> / <code>p95_strain</code> are how far edges stretched past their rest
 length (0.01 = 1 %), <code>penetrations</code> the cloth vertices left inside a
 collider (0 when clean, with the deepest as <code>max_penetration</code>).</p>
 <p>A curtain pinned along its top edge (the grid stands in the xy plane):</p>
 <pre><code>[
   {"op":"create_primitive","kind":"grid","name":"curtain","nx":40,"ny":40,"size_x":1,"size_y":1,"center":[0,1.5,0]},
-  {"op":"cloth_simulate","object":"curtain","material":"denim","pin":{"in_box":{"min":[-1,1.95,-1],"max":[1,3,1]},"domain":"vertices"}}
+  {"op":"cloth_simulate","object":"curtain","preset":"denim","pin":{"in_box":{"min":[-1,1.95,-1],"max":[1,3,1]},"domain":"vertices"}}
 ]</code></pre>
 <p>Warnings: <code>pin</code> matched nothing, nothing holds the cloth (no colliders
 and no pins: it only falls), still moving at the last frame (run it

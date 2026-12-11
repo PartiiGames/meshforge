@@ -1826,8 +1826,13 @@ pub enum Command {
         /// Stop as soon as the cloth is at rest (default true).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         until_rest: Option<bool>,
-        /// Fabric preset for density and stiffness (default `cotton`); the
-        /// fields below override it.
+        /// Fabric preset (`cotton`, `silk`, `denim`, `leather`, `rubber`,
+        /// `wool`; Blender's presets measured and matched): sets density,
+        /// stretch, shear, bend and damping; the fields below override it.
+        /// Without one the solver's defaults apply.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preset: Option<ClothMaterial>,
+        /// The older name of `preset` (give one of the two).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         material: Option<ClothMaterial>,
         /// Mass per area (kg/m²).
@@ -1842,7 +1847,7 @@ pub enum Command {
         /// Bending stiffness (N·m).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bend: Option<f32>,
-        /// Velocity damping (1/s, default 1).
+        /// Velocity damping (1/s, default 1 or the preset's).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         damping: Option<f32>,
         /// Distance kept from colliders (m, default 0.005).
@@ -2469,51 +2474,67 @@ pub enum Command {
     },
 }
 
-/// `cloth_simulate` fabric preset: density (kg/m²), stretch and shear
-/// stiffness (N/m), bending stiffness (N·m).
+/// `cloth_simulate` fabric preset: density (kg/m²), stretch, shear (N/m),
+/// bending stiffness (N·m) and damping (1/s). Cotton, silk, denim,
+/// leather and rubber are Blender's cloth presets of those names and wool a
+/// fabric between Blender's Cotton and Denim, each measured on Blender
+/// (black box) and matched in our units
+/// ([`crate::ops::cloth::presets`]); jersey is not calibrated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClothMaterial {
-    /// Cotton shirting: 0.15, 5000, 500, 1e-5.
+    /// Blender's Cotton.
     Cotton,
-    /// Silk: 0.06, 2000, 200, 1e-6 (light, flowing).
+    /// Blender's Silk (light, limp).
     Silk,
-    /// Denim: 0.4, 20000, 2000, 1e-4 (heavy, stiff).
+    /// Blender's Denim (heavy).
     Denim,
-    /// Leather: 0.8, 50000, 5000, 1e-3.
+    /// Blender's Leather (stiff).
     Leather,
-    /// Jersey knit: 0.2, 300, 100, 5e-6 (stretchy).
+    /// Blender's Rubber (heavy, stretchy).
+    Rubber,
+    /// Between Blender's Cotton and Denim.
+    Wool,
+    /// Jersey knit: 0.2, 300, 100, 5e-6, damping 1 (stretchy; hand-picked,
+    /// not calibrated: Blender has no such preset).
     Jersey,
 }
 
+/// The jersey preset (not calibrated).
+const JERSEY: crate::ops::cloth::FabricPreset = crate::ops::cloth::FabricPreset {
+    name: "jersey",
+    density: 0.2,
+    stretch: 300.0,
+    shear: 100.0,
+    bend: 5e-6,
+    damping: 1.0,
+};
+
 impl ClothMaterial {
-    /// `(density, stretch, shear, bend)`.
-    pub fn params(self) -> (f32, f32, f32, f32) {
+    /// The preset's density, stiffness and damping.
+    pub fn preset(self) -> crate::ops::cloth::FabricPreset {
+        use crate::ops::cloth::presets::*;
         match self {
-            ClothMaterial::Cotton => (0.15, 5000.0, 500.0, 1e-5),
-            ClothMaterial::Silk => (0.06, 2000.0, 200.0, 1e-6),
-            ClothMaterial::Denim => (0.4, 20000.0, 2000.0, 1e-4),
-            ClothMaterial::Leather => (0.8, 50000.0, 5000.0, 1e-3),
-            ClothMaterial::Jersey => (0.2, 300.0, 100.0, 5e-6),
+            ClothMaterial::Cotton => COTTON,
+            ClothMaterial::Silk => SILK,
+            ClothMaterial::Denim => DENIM,
+            ClothMaterial::Leather => LEATHER,
+            ClothMaterial::Rubber => RUBBER,
+            ClothMaterial::Wool => WOOL,
+            ClothMaterial::Jersey => JERSEY,
         }
     }
 
     /// The preset's name.
     pub fn as_str(self) -> &'static str {
-        match self {
-            ClothMaterial::Cotton => "cotton",
-            ClothMaterial::Silk => "silk",
-            ClothMaterial::Denim => "denim",
-            ClothMaterial::Leather => "leather",
-            ClothMaterial::Jersey => "jersey",
-        }
+        self.preset().name
     }
 }
 
 /// `cloth_simulate` result.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ClothInfo {
-    /// The fabric preset used.
+    /// The fabric preset used (`default`: none, the solver's defaults).
     pub material: String,
     /// Frames simulated.
     pub frames: u32,

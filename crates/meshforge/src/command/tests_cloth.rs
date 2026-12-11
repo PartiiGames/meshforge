@@ -263,3 +263,61 @@ fn check_cloth_work_refusal_names_the_larger_share() {
     // ... a small cloth on a big collider names the colliders.
     assert_eq!(field(10, 1, 10_000, 1 << 20).as_deref(), Some("colliders"));
 }
+
+/// `preset` sets density, stiffness and damping; explicit fields override
+/// it; `material` is its older name; no preset keeps the solver defaults.
+#[test]
+fn preset_fills_the_fabric_and_fields_override_it() {
+    use crate::ops::cloth::presets::DENIM;
+    let args = |v: Value| -> super::cloth_cmd::ClothArgs {
+        let Command::ClothSimulate { preset, material, density, stretch, shear, bend, damping, .. } =
+            serde_json::from_value::<Command>(v).unwrap()
+        else {
+            unreachable!()
+        };
+        super::cloth_cmd::ClothArgs {
+            object: "cloth".into(),
+            colliders: None,
+            pin: None,
+            frames: None,
+            until_rest: None,
+            preset,
+            material,
+            density,
+            stretch,
+            shear,
+            bend,
+            damping,
+            thickness: None,
+            friction: None,
+            gravity: None,
+            fps: None,
+            substeps: None,
+        }
+    };
+    let opts = |v: Value| Session::cloth_options(&args(v));
+    let o = opts(json!({"op":"cloth_simulate","object":"cloth","preset":"denim"})).unwrap();
+    assert_eq!(
+        (o.density, o.stretch, o.shear, o.bend, o.damping),
+        (DENIM.density, DENIM.stretch, DENIM.shear, DENIM.bend, DENIM.damping)
+    );
+    let o = opts(json!({"op":"cloth_simulate","object":"cloth","material":"denim","bend":2e-6,"damping":3})).unwrap();
+    assert_eq!((o.density, o.shear, o.bend, o.damping), (DENIM.density, DENIM.shear, 2e-6, 3.0));
+    let d = crate::ops::cloth::ClothOptions::default();
+    let o = opts(json!({"op":"cloth_simulate","object":"cloth"})).unwrap();
+    assert_eq!((o.density, o.stretch, o.shear, o.bend, o.damping), (d.density, d.stretch, d.shear, d.bend, d.damping));
+    // Every preset name parses and is valid.
+    for p in ["cotton", "silk", "denim", "leather", "rubber", "wool", "jersey"] {
+        let o = opts(json!({"op":"cloth_simulate","object":"cloth","preset":p})).unwrap();
+        assert!(o.validate().is_ok(), "{p}");
+    }
+    // Both names at once is refused.
+    let mut s = Session::new();
+    table_cloth(&mut s, 4, 0.5);
+    let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","preset":"silk","material":"silk","frames":2}));
+    assert_eq!(e["field"], "material", "{e}");
+    let r = ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","preset":"wool","frames":2,"until_rest":false}));
+    assert_eq!(r["cloth"]["material"], "wool", "{r}");
+    let r = ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","frames":2,"until_rest":false}));
+    assert_eq!(r["cloth"]["material"], "default", "{r}");
+}

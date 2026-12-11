@@ -40,8 +40,10 @@
 //! angles through `libm`).
 
 mod collide;
+pub mod presets;
 
 pub use collide::{ClothCollider, ColliderHit};
+pub use presets::{fabric_preset, FabricPreset, FABRIC_PRESETS};
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
