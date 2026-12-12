@@ -81,7 +81,10 @@ const BLENDER_BENDING: f64 = 0.5;
 /// "Cloth bending at the bench's own scale"). Two effects in one: our quad
 /// strip bends about 3.9x stiffer than its nominal `bend`, and Blender's
 /// bending length does not scale with `h` as `c³ ∝ h³` (at 2.7 mm it is
-/// 0.37 of that, at 1 cm 1.41). Measured at Blender vertex mass 0.3 kg
+/// 0.37 of that, at 1 cm 1.41). The 1.143 cm point is the least sure: our
+/// strip's own factor there was 3.06 at frame 7680 (3.00 at 3840), still
+/// creeping, and was never re-run at 10x or 100x the bench's ratio, where
+/// the other two edge lengths gave 3.7 to 4.3. Measured at Blender vertex mass 0.3 kg
 /// only (other masses warn once). Between 2.7 mm and 1 cm the value is
 /// interpolated, not measured (Blender's ratio to the formula is not
 /// monotonic there). F was measured at reduced gravity and is applied at
