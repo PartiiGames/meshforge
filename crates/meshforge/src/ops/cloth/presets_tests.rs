@@ -312,3 +312,68 @@ fn presets_match_blender() {
         assert!(rel(rate, r.rate) <= TOL_RATE, "{}: fall rate {rate} vs {}", r.name, r.rate);
     }
 }
+
+/// The benchmark's bending at its own operating point (`cloth::blender_bend`
+/// in meshforge-bench: `bend = ρ·|g|·0.022·s·h³/m`, Blender's default
+/// bending 0.5 at its 0.3 kg vertex mass, our density 0.15) on the
+/// cantilever strip of edge `h`, with gravity lowered so the strip bends
+/// measurably: `g' = 9.81·(c_bench / c)³` for a nominal bending length `c`.
+/// Gravity does not change the stiffness per substep, so this is the
+/// bench's stiffness-to-mass ratio at its substeps.
+/// `BF_CFG="h,l,c,substeps;..."`, `BF_FRAMES`, `BF_DIVIDE` (bend divided
+/// by it), `BF_STIFF`; prints the tip angle every 960 frames.
+#[test]
+#[ignore]
+fn bench_bend_factor_debug() {
+    let cfg = std::env::var("BF_CFG").unwrap_or("0.01,0.1,0.045,32".into());
+    let frames: u32 = std::env::var("BF_FRAMES").map_or(3840, |f| f.parse().unwrap());
+    let factor: f32 = std::env::var("BF_DIVIDE").map_or(1.0, |f| f.parse().unwrap());
+    // BF_STIFF r: r times the bench's bend over density (and r times the
+    // gravity, so the same nominal c): r = 1 is the bench, where gravity
+    // moves a vertex about 7e-9 m per substep, about one float step of its
+    // position; r = 10 or 100 checks the result is not float-limited.
+    let r: f32 = std::env::var("BF_STIFF").map_or(1.0, |f| f.parse().unwrap());
+    for run in cfg.split(';') {
+        let v: Vec<f32> = run.split(',').map(|x| x.trim().parse().unwrap()).collect();
+        let (h, l, c, substeps) = (v[0], v[1], v[2], v[3] as u32);
+        let (rho, s, m) = (0.15f32, 0.5f32, 0.3f32);
+        let bend = r * rho * 9.81 * 0.022 * s * h.powi(3) / m / factor;
+        let c_bench3 = 0.022 * s * h.powi(3) / m;
+        let g = r * 9.81 * c_bench3 / c.powi(3);
+        let nx = ((l + 0.02) / h).round() as u32;
+        let ny = ((0.04 / h).round() as u32).max(2);
+        let x0 = -0.02f32;
+        let mesh = grid(nx, ny, |i, j| [x0 + i as f32 * h, 0.0, -0.02 + j as f32 * h]);
+        let w = nx + 1;
+        let pins: Vec<u32> = (0..mesh.num_vertices() as u32)
+            .filter(|&k| x0 + (k % w) as f32 * h <= 1e-6)
+            .collect();
+        let o = ClothOptions {
+            density: rho,
+            bend,
+            substeps,
+            gravity: [0.0, -g, 0.0],
+            ..ClothOptions::default()
+        };
+        let mut sim = ClothSim::new(&mesh, &pins, &o).unwrap();
+        let lo = x0 + nx as f32 * h;
+        for k in 1..=frames / 960 {
+            sim.run(960, false, &[]).unwrap();
+            let x = sim.positions();
+            let (mut tx, mut ty) = (0.0f32, 0.0f32);
+            for j in 0..=ny {
+                let p = x[(j * w + nx) as usize];
+                tx += p[0];
+                ty += p[1];
+            }
+            let th = (-ty).atan2(tx);
+            let cm = lo * ((th / 2.0).cos() / (8.0 * th.tan())).powf(1.0 / 3.0);
+            println!(
+                "BF h {h} l {lo:.4} c_nom {c} stiff {r} g {g:.3e} bend {bend:.3e} substeps {substeps} divide {factor} frame {} theta {:.2} c_meas {cm:.5} factor {:.3}",
+                k * 960,
+                th.to_degrees(),
+                (cm / c).powi(3)
+            );
+        }
+    }
+}
