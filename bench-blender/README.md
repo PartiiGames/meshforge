@@ -1766,3 +1766,82 @@ constraints, 32 substeps x 8 iterations a frame), about 3 % bending,
 not show. Refit of the collider tree (65,024-triangle sphere, same VM):
 refit plus normals 4.94 ms against a rebuild of 44.75 ms (9.1x) on 4
 threads, 5.75 against 47.77 ms on 1.
+
+Since cloth-sweep-blocks (next section) the ball and the skirt run on the
+small-cloth sweep: ours takes 0.60-0.64x Blender's time on the ball and
+0.62-0.66x on the skirt (rows there).
+
+## Stretch blocks: small cloths sweep short blocks, interleaved
+
+The stretch sweep (85 % of the ball scene's time) is Gauss-Seidel over
+blocks of consecutive constraints, coloured so the blocks of one colour
+share no vertex; blocks of a colour run in parallel. With blocks of 2048
+constraints a small cloth has one to three blocks per colour, so the sweep
+is a few long serial chains. Below 12,288 stretch constraints (about a
+55 x 55 grid) a cloth now uses blocks of 256 and sweeps the blocks of a
+colour round-robin on one thread, one constraint of each in turn: each
+block's own order is kept, so the result equals sweeping them one by one
+(the same partition swept either way gives the same bits), and the
+independent chains overlap in the CPU. Larger cloths are unchanged, bit
+for bit. The smaller blocks change the order of the Gauss-Seidel sweep,
+so small cloths' output changes (re-pinned `cloth/drape`, `cloth/self`,
+`cloth/moving`; `cloth/fan` is unchanged: all its constraints meet at the
+apex, so every block is its own colour and the order is the same).
+
+Where the line sits (exploration on one default boat VM, 4 threads,
+hang-like grids, 2 corner pins, 120 frames, median of 3, two rounds in
+opposite orders; logs `bench-runs/cloth-sweep-blocks/explore2.log` in the
+workspace): blocks of 256 interleaved against 2048 in parallel.
+
+| grid | stretch constraints | 2048, parallel (ms) | 256, interleaved (ms) |
+|---|---|---|---|
+| 30 x 30 | 3,660 | 1,635 / 1,848 | 1,325 / 1,385 |
+| 40 x 40 | 6,480 | 2,814 / 3,324 | 2,272 / 2,435 |
+| 50 x 50 | 10,100 | 4,272 / 5,294 | 3,757 / 3,694 |
+| 60 x 60 | 14,520 | 5,775 / 6,460 | 5,557 / 5,573 |
+| 70 x 70 | 19,740 | 7,233 / 8,236 | 7,918 / 8,112 |
+| 85 x 85 | 29,070 | 8,387 / 9,726 | 12,896 / 13,027 |
+
+Blocks of 512 were no better than 256 (`explore.log`, `explore2.log`), and
+interleaving blocks of 2048 on the board rows changed nothing measurable,
+so large cloths keep their parallel path.
+
+The proof: one default boat VM (4 vCPU AMD EPYC), main 78424c85 (before)
+against 258a888b (after), both built on the VM, 4 threads. The 1-minute
+load was at or below 1 before every run and is logged at each run's end
+(`bench-runs/cloth-sweep-blocks/proof.log`). The cloth-moving scenes ran
+2 rounds in opposite orders, with Blender 5.0.1 at collision quality 2
+and 5 each round. The board rows ran ours before and after (the cases'
+warmup 1 and 3 repeats, median; memory pass off) and Blender once, as the
+board does, then `bench-quality` judged both of ours against that one
+Blender run.
+
+| scene | before (ms) | after (ms) | Blender cq2 / cq5 (ms) | after vs Blender | quality before → after |
+|---|---|---|---|---|---|
+| ball_curtain | 350 / 359 | 176 / 177 | 277, 291 / 290, 285 | 0.60-0.64x Blender's time | inside 0 → 0, behind 0 → 0, pin drift 0 → 0, self-x (most / last) 44 / 1 → 49 / 0 (Blender 3 / 0 and 0 / 0) |
+| skirt_turn | 311 / 314 | 246 / 249 | 399, 379 / 395, 390 | 0.62-0.66x | all 0 → all 0 |
+
+Board rows: our output is bit-identical before and after on all four
+(`cmp` of the result meshes), so every verdict and metric is unchanged:
+hang, Cusick, table cloth and sphere drape stay "worse" for the reasons
+in "Rows at c99de59". Times, before / after (in-run order), and the
+ratio to Blender's single run on the same VM:
+
+| row | before (ms) | after (ms) | order | Blender (ms) | before / after vs Blender |
+|---|---|---|---|---|---|
+| cloth_hang_2pin_10k | 13,113 | 14,366 | before first | 47,822 | 3.65x / 3.33x |
+| cloth_cusick_10k | 13,848 | 13,513 | after first | 58,673 | 4.24x / 4.34x |
+| cloth_tablecloth_20k | 9,369 | 9,921 | before first | 39,999 | 4.27x / 4.03x |
+| cloth_drape_sphere_40k | 113,416 | 114,050 | after first | 745,395 | 6.57x / 6.54x |
+
+The rows take the same code path before and after (above the line). The
+hang and the table cloth read slower after, but after ran second there;
+on Cusick, where before ran second, before read slower. A second VM ran
+both rows in ABBA order, twice (before/after alternating, 4 runs each;
+`order.log`): medians of the runs' medians, hang 11,546 before against
+11,218 after, table cloth 18,506 against 14,553; that VM was noisy (the
+table cloth's repeats spread from 8.3 to 30.8 s), so the order check shows
+no slowdown and no gain. Ball self-crossings: with self-collision off on
+both sides, the most crossings at a frame end go from 44 to 49 and the
+last frame's from 1 to 0 (the ball pushes the curtain into folds; Blender
+cq2 3 / 0).

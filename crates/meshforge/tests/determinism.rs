@@ -426,16 +426,16 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // The cloth drape and a sheet hung from two pins: the same on native
     // and wasm32 (bench-weights --det-hash under node), with and without
     // rayon.
-    ("cloth/drape", 0x3817ac53b91c0053, 0x3817ac53b91c0053),
+    ("cloth/drape", 0x94705e9ee144aad3, 0x94705e9ee144aad3),
     // Native only (std trig input); rayon and no-rayon must agree.
     ("cloth/fan", 0x108633af723cbca9, 0),
     // A strip piling onto itself (self-collision contacts): the same on
     // native and wasm32 (bench-weights --det-hash under node, boat run at
     // fe275a7), with and without rayon.
-    ("cloth/self", 0x92f5be799a134b64, 0x92f5be799a134b64),
+    ("cloth/self", 0xe981d3333fe753d7, 0xe981d3333fe753d7),
     // A cape pinned to a turning, moving box: same on native and wasm32
     // (bench-weights --det-hash under node), with and without rayon.
-    ("cloth/moving", 0xb9d4f15f6020d0d5, 0xb9d4f15f6020d0d5),
+    ("cloth/moving", 0x4dc65d3ecb5bb98a, 0x4dc65d3ecb5bb98a),
 ];
 
 fn expected(name: &str) -> Option<u64> {
