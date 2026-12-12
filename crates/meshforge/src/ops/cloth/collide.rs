@@ -452,13 +452,6 @@ impl ClothCollider {
         self.closed
     }
 
-    /// The triangles (after zero-area ones are dropped and a closed
-    /// inside-out surface is turned around).
-    #[cfg(test)]
-    pub(crate) fn triangles(&self) -> &[[u32; 3]] {
-        &self.tris
-    }
-
     /// Number of triangles.
     pub fn num_triangles(&self) -> usize {
         self.tris.len()
@@ -484,8 +477,10 @@ impl ClothCollider {
         self.motion.as_ref().map_or(true, |m| m.still)
     }
 
-    /// Triangles (into [`Self::points`]), as the BVH numbers them.
-    pub(super) fn triangles(&self) -> &[[u32; 3]] {
+    /// The triangles (into [`Self::points`], as the BVH numbers them;
+    /// after zero-area ones are dropped and a closed inside-out surface is
+    /// turned around).
+    pub(crate) fn triangles(&self) -> &[[u32; 3]] {
         &self.tris
     }
 

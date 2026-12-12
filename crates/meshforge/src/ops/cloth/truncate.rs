@@ -65,6 +65,8 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
+use std::borrow::Borrow;
+
 use super::collide::ClothCollider;
 use crate::math::{add, cross, dot, length, scale, sub, Point3, Vec3};
 use crate::weights::bvh::Bvh;
@@ -337,16 +339,23 @@ impl Truncate {
 
     /// Cuts each vertex's motion `prev -> x` so nothing crosses (see the
     /// module notes). `free`: the vertices that move.
-    pub(super) fn apply(
+    ///
+    /// Only colliders still this frame are guarded (static ones, and moving
+    /// ones holding still): a collider moving within the frame is left to
+    /// the solver's own collision.
+    pub(super) fn apply<C: Borrow<ClothCollider>>(
         &mut self,
         x: &mut [Point3],
         prev: &[Point3],
         free: &[u32],
-        colliders: &[&ClothCollider],
+        colliders: &[C],
     ) {
         if free.is_empty() || self.tris.is_empty() {
             return;
         }
+        let colliders: Vec<&ClothCollider> =
+            colliders.iter().map(|c| c.borrow()).filter(|c| c.is_still()).collect();
+        let colliders = &colliders[..];
         let mut tick = Tick::now();
         self.stats.substeps += 1;
         // Motion this substep: the box of the displacements, its centre

@@ -1066,6 +1066,9 @@ impl ClothSim {
         }
         let s = self.opts.substeps;
         let h = 1.0 / (self.opts.fps * s as f32);
+        if let Some(t) = &mut self.trunc {
+            t.colliders_changed();
+        }
         let mut um = 0.0f32;
         // Plane window length (substeps): each collider moves at most an
         // eighth of its size per window (its thickness, at least twice the
