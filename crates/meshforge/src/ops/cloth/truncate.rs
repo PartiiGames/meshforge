@@ -215,12 +215,20 @@ pub(super) struct Truncate {
     /// (empty: none yet), radius, pairs.
     anchor: Vec<Point3>,
     r_self: f32,
+    /// Radius the last cloth-cloth list was found at (0: none yet). The
+    /// next starts at most twice that: a radius the cap halved once is not
+    /// searched again every list (it may still double back, list by list).
+    r_self_fit: f32,
+    /// BVH of the cloth's triangles, refit for each list.
+    self_bvh: Option<Bvh>,
     vt: Vec<(u32, u32)>,
     ee: Vec<(u32, u32)>,
     self_lapsed: bool,
     /// Cloth-collider lists: as above, one per collider.
     c_anchor: Vec<Point3>,
     r_col: f32,
+    /// As `r_self_fit`, for the cloth-collider lists.
+    r_col_fit: f32,
     cols: Vec<ColPairs>,
     col_lapsed: bool,
     /// Set when the colliders may have changed (each frame).
@@ -301,11 +309,14 @@ impl Truncate {
             col_base: (2.0 * thickness).max(BASE_EDGES * edge),
             anchor: Vec::new(),
             r_self: 0.0,
+            r_self_fit: 0.0,
+            self_bvh: None,
             vt: Vec::new(),
             ee: Vec::new(),
             self_lapsed: false,
             c_anchor: Vec::new(),
             r_col: 0.0,
+            r_col_fit: 0.0,
             cols: Vec::new(),
             col_lapsed: false,
             col_stale: true,
@@ -330,6 +341,7 @@ impl Truncate {
                 .map(|c| c.vt.capacity() * 8 + c.tv.capacity() * 12 + c.ee.capacity() * 16)
                 .sum::<usize>()
             + self.frac.0.capacity() * 4
+            + self.self_bvh.as_ref().map_or(0, |b| b.memory_bytes())
     }
 
     /// The colliders may differ from here on (a new frame).
@@ -385,7 +397,10 @@ impl Truncate {
         let rho_s = GAMMA * self.r_self * 0.5;
         self.stats.time_bound += tick.lap();
         if self.anchor.is_empty() || shift.1 > 0.25 * rho_s * rho_s || self.self_lapsed && shift.1 > 0.0 {
-            let r = (4.0 * HEADROOM * drel2.sqrt() / GAMMA).clamp(BASE_EDGES * self.edge, MAX_EDGES * self.edge);
+            let mut r = (4.0 * HEADROOM * drel2.sqrt() / GAMMA).clamp(BASE_EDGES * self.edge, MAX_EDGES * self.edge);
+            if self.r_self_fit > 0.0 {
+                r = r.min(2.0 * self.r_self_fit);
+            }
             self.find_self(prev, r);
         }
         self.stats.time_self_lists += tick.lap();
@@ -414,8 +429,11 @@ impl Truncate {
             self.c_anchor = Vec::new();
             self.col_stale = false;
         } else if self.col_stale || self.c_anchor.is_empty() || col_far || self.cols.len() != colliders.len() {
-            let r = (2.0 * HEADROOM * dmax2.sqrt() / GAMMA)
+            let mut r = (2.0 * HEADROOM * dmax2.sqrt() / GAMMA)
                 .clamp(self.col_base, MAX_EDGES * self.edge.max(self.col_base));
+            if self.r_col_fit > 0.0 {
+                r = r.min(2.0 * self.r_col_fit);
+            }
             self.find_colliders(prev, colliders, r);
             self.col_stale = false;
         }
@@ -545,7 +563,13 @@ impl Truncate {
         let cap = SELF_PAIRS_PER_VERTEX * self.live.len().max(1);
         let floor = BASE_EDGES * self.edge / (1u32 << MAX_HALVINGS) as f32;
         let mut tick = Tick::now();
-        let bvh = Bvh::new(prev, &self.tris);
+        let bvh = match self.self_bvh.take() {
+            Some(mut b) => {
+                b.refit(prev, &self.tris);
+                b
+            }
+            None => Bvh::new(prev, &self.tris),
+        };
         self.stats.time_self_bvh += tick.lap();
         loop {
             self.stats.self_searches += 1;
@@ -569,6 +593,8 @@ impl Truncate {
             }
         }
         self.r_self = r;
+        self.r_self_fit = if self.self_lapsed { 0.0 } else { r };
+        self.self_bvh = Some(bvh);
         self.stats.self_radius = r;
         self.stats.self_pairs = (self.vt.len(), self.ee.len());
     }
@@ -715,6 +741,7 @@ impl Truncate {
             }
         }
         self.r_col = r;
+        self.r_col_fit = if self.col_lapsed { 0.0 } else { r };
         let mut s = (0, 0, 0);
         for c in &self.cols {
             s.0 += c.vt.len();
