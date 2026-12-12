@@ -2906,9 +2906,10 @@ not within four links of it, with `friction` against them (where a few
 long edges or long slivers would stretch the mean edge, a shorter one is
 used). Where the cloth has already passed through itself it lets go of
 those parts instead of holding the crossing, so the cloth's own forces
-can pull them back. It does not yet keep folds apart reliably: on the
-benchmark's sphere drape it leaves 1,269 crossing face pairs against
-3,776 without it, but on its table cloth 72 against 51. A fold tighter
+can pull them back. It does not keep folds apart completely: on the
+benchmark's table cloth it leaves 37 crossing face pairs at the end
+against 51 without it, and on its sphere drape 1,566 against 3,776
+(Blender's self-collision: 0 and 648). A fold tighter
 than about four edges is left to the bending constraints. The exclusion
 counts links, not distance, and there is no edge-edge test: a strap or
 tube less than about eight edges around does not collide with itself,
@@ -2919,8 +2920,9 @@ does not collide with itself) and narrower further out (beyond the
 direct neighbours, a vertex's rings stop at 128 vertices). It costs time
 where the cloth moves unevenly (with against without, same machine: 1.08
 to 1.22x on the benchmark's hang and about 1x on its Cusick disc, measured
-before it let go of crossings; 1.39x on its 20k-vertex table cloth and
-2.85x on its 40k-vertex sphere drape, one run each on a shared machine),
+before it let go of crossings; about 1.3x on its 20k-vertex table cloth
+and 2.8x on its 40k-vertex sphere drape, indicative: one run each on a
+shared machine at load 6 to 9),
 counts as one more collider in the work budget, and takes about 1.8 KB
 more per cloth vertex.
 
