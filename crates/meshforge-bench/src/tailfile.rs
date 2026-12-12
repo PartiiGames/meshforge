@@ -31,7 +31,11 @@ pub fn read(path: &std::path::Path) -> Result<Vec<Vec<Point3>>, String> {
     }
     let u = |k: usize| u32::from_le_bytes(b[k..k + 4].try_into().unwrap()) as usize;
     let (nf, nv) = (u(4), u(8));
-    if b.len() != 12 + nf * nv * 12 {
+    if nf == 0 || nv == 0 {
+        return Err(format!("{}: no frames or no vertices", path.display()));
+    }
+    let size = nf.checked_mul(nv).and_then(|x| x.checked_mul(12)).and_then(|x| x.checked_add(12));
+    if size != Some(b.len()) {
         return Err(bad());
     }
     let fl = |k: usize| f32::from_le_bytes(b[k..k + 4].try_into().unwrap());
@@ -61,7 +65,13 @@ mod tests {
         assert_eq!(read(&p).unwrap(), frames);
         std::fs::write(&p, b"MFXT\x01\0\0\0\x02\0\0\0").unwrap();
         assert!(read(&p).is_err());
+        // No frames, no vertices, and counts whose size overflows.
+        std::fs::write(&p, b"MFXT\0\0\0\0\x02\0\0\0").unwrap();
+        assert!(read(&p).is_err());
+        std::fs::write(&p, b"MFXT\x01\0\0\0\0\0\0\0").unwrap();
+        assert!(read(&p).is_err());
+        std::fs::write(&p, b"MFXT\xff\xff\xff\xff\xff\xff\xff\xff").unwrap();
+        assert!(read(&p).is_err());
         std::fs::remove_dir_all(&dir).ok();
     }
-
 }

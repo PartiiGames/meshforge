@@ -2029,6 +2029,10 @@ class Cloth:
         p = case["op_params"]
         self.base = base
         self.p = p
+        # Set by run_case on the repeat it dumps only (never in mem_pass):
+        # the kept frames would count in the measured memory.
+        self.keep_tail = False
+        self.tail = []
         self.frames = int(p.get("frames", 48))
         self.fps = float(p.get("fps", 24.0))
         pins = p.get("pins", [])
@@ -2164,14 +2168,15 @@ class Cloth:
             self.frame_ms.append((time.perf_counter() - t) * 1000.0)
             cur = self._positions()
             self.speeds.append(_rms_speed(last, cur, self.free, self.fps))
-            if f >= self.frames + 2 - CLOTH_TAIL_FRAMES:
+            if self.keep_tail and f >= self.frames + 2 - CLOTH_TAIL_FRAMES:
                 self.tail.append(cur.astype(np.float32))
             last = cur
         self.final = last
 
     def dump(self, path):
         self._eval_write(path)
-        write_tail(path[:-len(".mfbq")] + ".tail.f32", self.tail)
+        if self.tail:
+            write_tail(path[:-len(".mfbq")] + ".tail.f32", self.tail)
         if self.converged:
             # Untimed: the same case at 4x the quality steps; bench-quality
             # measures the timed result against it.
@@ -3280,6 +3285,8 @@ JEMALLOC_RESET = "dirty_decay_ms:0,muzzy_decay_ms:0"
 def mem_pass(op, i):
     if not os.path.exists("/proc/self/status"):
         return {"status": "unsupported", "method": "none (no /proc)"}
+    if hasattr(op, "keep_tail"):
+        op.keep_tail = False
     op.prepare(i)
     gc.collect()
     trimmed = _malloc_trim()
@@ -3332,6 +3339,9 @@ def run_case(case, threads, repeat, warmup, impl_name, mesh_out=None):
     out_counts, extra = None, {}
     for i in range(warmup + repeat):
         op.prepare(i)
+        if hasattr(op, "keep_tail"):
+            # Only the repeat whose result is dumped keeps its last frames.
+            op.keep_tail = bool(mesh_out) and i == warmup + repeat - 1
         gc.collect()
         gc.disable()
         t = time.perf_counter()
