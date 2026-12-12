@@ -828,7 +828,8 @@ fn self_collision_does_not_depend_on_thread_history() {
     let floor = ClothCollider::new(&sheet(4, 4.0, 0.0)).unwrap();
     let n = 20;
     let run = |m: &Mesh| {
-        let mut sim = ClothSim::new(m, &[], &ClothOptions::default()).unwrap();
+        let opts = ClothOptions { self_collision: true, ..Default::default() };
+        let mut sim = ClothSim::new(m, &[], &opts).unwrap();
         sim.run(36, false, &[&floor]).unwrap();
         sim.positions().to_vec()
     };
@@ -868,7 +869,8 @@ fn memory_bytes_counts_planes_and_fits_the_estimate() {
     // (which also covers the build-time peak).
     let tris = col.num_triangles() as u64;
     assert!(col.memory_bytes() as u64 * 2 <= tris * CLOTH_BYTES_PER_COLLIDER_TRI, "{} bytes per triangle", col.memory_bytes() as u64 / tris);
-    let mut sim = ClothSim::new(&m, &[], &ClothOptions::default()).unwrap();
+    let opts = ClothOptions { self_collision: true, ..Default::default() };
+    let mut sim = ClothSim::new(&m, &[], &opts).unwrap();
     let before = sim.memory_bytes();
     sim.step_frame(&[&col]).unwrap();
     let after = sim.memory_bytes();

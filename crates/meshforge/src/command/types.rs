@@ -1856,9 +1856,8 @@ pub enum Command {
         /// Friction coefficient against colliders (default 0.5).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         friction: Option<f32>,
-        /// Keep the cloth from passing through itself (default true; up to
-        /// about 2.4x the time where the cloth moves unevenly; `false`
-        /// turns it off).
+        /// Self-collision (default false, opt-in; up to about 2.4x the
+        /// time where the cloth moves unevenly).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         self_collision: Option<bool>,
         /// Gravity (m/s², default `[0, -9.81, 0]`).

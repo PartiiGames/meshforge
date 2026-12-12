@@ -172,10 +172,10 @@ session_rss() {
   scripts/session-rss.sh --bin "$TD/release/meshforge" --runs 3
 }
 
-# The commit under test: git's HEAD, or (from a `git archive` source, which
-# has no .git) the sha in MESHFORGE_SHA.
-HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || true)
-echo "release-check at ${HEAD_SHA:-${MESHFORGE_SHA:-unknown (no git; set MESHFORGE_SHA)}}"
+# The commit under test: MESHFORGE_SHA when set (a `git archive` source has
+# no .git), else git's HEAD.
+HEAD_SHA=${MESHFORGE_SHA:-$(git rev-parse HEAD 2>/dev/null || true)}
+echo "release-check at ${HEAD_SHA:-unknown (no git; set MESHFORGE_SHA)}"
 step no-hlab no_hlab_in_git
 step test cargo test --workspace --release --locked --no-fail-fast
 step cloth-no-rayon cloth_thread_history
@@ -200,7 +200,7 @@ step licenses node scripts/licenses.mjs
 step session-rss session_rss
 
 echo
-echo "release-check $VER at ${HEAD_SHA:-${MESHFORGE_SHA:-unknown}}:"
+echo "release-check $VER at ${HEAD_SHA:-unknown}:"
 for r in "${RESULTS[@]}"; do echo "  $r"; done
 # A step can exit 0 and still print a failure; look for one in every log.
 if grep -l -E 'FAILED|panicked at|^error(\[E[0-9]+\])?:|test result: FAILED' "$LOG"/*.log 2>/dev/null | grep -v -E 'publish-dry-run-single'; then

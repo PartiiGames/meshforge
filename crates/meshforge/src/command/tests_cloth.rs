@@ -192,7 +192,7 @@ fn docs_table_cloth_example() {
   {"op":"create_primitive","kind":"cylinder","name":"table","radius":0.5,"height":0.8,"segments":64,"center":[0,0.4,0]},
   {"op":"create_primitive","kind":"grid","name":"cloth","nx":120,"ny":120,"size_x":1.6,"size_y":1.6},
   {"op":"transform","object":"cloth","target":"object","rotate_deg":[-90,0,0],"translate":[0,0.81,0]},
-  {"op":"cloth_simulate","object":"cloth","colliders":["table"],"frames":180}
+  {"op":"cloth_simulate","object":"cloth","colliders":["table"],"frames":240}
 ]"#,
     ))
     .unwrap();
