@@ -40,14 +40,18 @@
 //!   more than `margin`, so every contact closer than `radius` is in the
 //!   list. A sheet falling as a whole is never rebuilt. A pair found
 //!   again at a rebuild keeps the side it had (a crossing since is not
-//!   taken as its new side); a new pair closer than `radius` gets no side
-//!   (it may have crossed) and is not enforced until it is found farther.
+//!   taken as its new side); a new pair takes the side it is on.
 //! - **Crossings.** Every [`ANALYZE_EVERY`] substeps the cloth's edges that
 //!   pass through its triangles are found, and the cloth is cut along them
 //!   (the global intersection analysis of Baraff, Witkin and Kass,
 //!   "Untangling Cloth", SIGGRAPH 2003): every piece but the largest of
 //!   its connected piece has gone through, and pairs touching those pieces
-//!   are not enforced, so the cloth's own forces can pull it back. Holding
+//!   are not enforced, so the cloth's own forces can pull it back (the
+//!   analysis runs before the first build, so a cloth that starts crossed
+//!   does not record its crossings as sides; once a region is gone, its
+//!   pairs take their sides again from the positions at the last build).
+//!   Which part went through is told only by size: where a closed curve
+//!   encloses most of a piece, the rest is released instead. Holding
 //!   their recorded sides held the crossings in place; pushing them back
 //!   through, even by a tenth of `radius` per substep, crossed more.
 //! - **Resolve.** After the constraint pass, a vertex closer than `radius`
@@ -127,9 +131,8 @@ pub(super) struct SelfCollision {
     built_at: Vec<Point3>,
     /// Candidates of free vertex `k` (index into `free`):
     /// `cand[cand_start[k]..cand_start[k + 1]]`, (triangle, side): the side
-    /// to keep the vertex on, ±1; 0 when not known (not enforced: closer
-    /// than `radius` when found, or in a crossed region, see
-    /// [`SelfCollision::analyze`]).
+    /// to keep the vertex on, ±1; 0 while the pair is in a crossed region
+    /// (not enforced, see [`SelfCollision::analyze`]).
     cand_start: Vec<u32>,
     cand: Vec<(u32, f32)>,
     /// The cloth's edges (each once, lower slot first).
@@ -143,6 +146,8 @@ pub(super) struct SelfCollision {
     edge: f32,
     /// Substeps solved so far.
     substeps: u32,
+    /// Whether the last analysis released any pair (side 0).
+    released: bool,
     /// Builds so far.
     pub(super) builds: u32,
     /// Contacts resolved in the last substep.
@@ -263,6 +268,7 @@ impl SelfCollision {
             region: vec![0; n],
             edge,
             substeps: 0,
+            released: false,
             builds: 0,
             contacts: 0,
             pierced: 0,
@@ -582,9 +588,7 @@ impl SelfCollision {
                             }
                             if let Some((dist, side)) = point_tri(p, tv.map(|v| x[v as usize])) {
                                 if dist < find2 {
-                                    // Closer than the contact distance it
-                                    // may have crossed: no side yet.
-                                    out.push((t, if dist < this.radius { 0.0 } else { side }));
+                                    out.push((t, side));
                                 }
                             }
                         }
@@ -641,8 +645,9 @@ impl SelfCollision {
         }
         // Sides: a pair already in the old list keeps its side (a crossing
         // since then is not taken as the new side); a new pair takes the
-        // side it is on now, but none when it is in a crossed region or
-        // closer than `radius` (it may have crossed).
+        // side it is on now, but none in a crossed region (the analysis
+        // runs before the first build, so a cloth that starts crossed, or
+        // a resumed simulation, does not record its crossings as sides).
         let same = old_start.len() == free.len() + 1;
         for (k, &i) in free.iter().enumerate() {
             let olds = if same {
@@ -686,10 +691,10 @@ impl SelfCollision {
             self.contacts = 0;
             return;
         }
-        self.refresh(x, free);
         if self.substeps % ANALYZE_EVERY == 0 {
             self.analyze(x, free);
         }
+        self.refresh(x, free);
         self.substeps = self.substeps.wrapping_add(1);
         let r = self.radius;
         let cap = self.radius + self.margin;
@@ -787,7 +792,10 @@ impl SelfCollision {
     /// cloth along them splits off the regions those curves enclose, and
     /// every piece but the largest of its connected piece is a region that
     /// went through. A pair with its vertex or a triangle corner there gets
-    /// side 0 (not enforced); other pairs keep their sides.
+    /// side 0 (not enforced); other pairs keep their sides. Where a closed
+    /// intersection curve encloses most of a piece, the enclosed part is
+    /// the largest and the rest is released instead: the analysis tells
+    /// which part went through only by size.
     fn analyze(&mut self, x: &[Point3], free: &[u32]) {
         let hit = self.pierced_edges(x);
         let pierced = hit.iter().filter(|&&h| h).count() as u32;
@@ -830,19 +838,30 @@ impl SelfCollision {
         }
         // A pair in a region is no longer enforced: its recorded side is
         // the one it crossed from, and holding it there would hold the
-        // crossing in place. It takes a side again when it is found anew
-        // outside the region.
-        if self.crossed == 0 {
+        // crossing in place. A pair released earlier whose region is gone
+        // takes its side again from the positions at the last build.
+        if (self.crossed == 0 && !self.released) || self.cand_start.len() != free.len() + 1 {
+            // Nothing to release or restore, or no list yet (the first
+            // build reads the regions itself).
             return;
         }
+        let mut released = false;
         for (k, &i) in free.iter().enumerate() {
             for j in self.cand_start[k] as usize..self.cand_start[k + 1] as usize {
-                let tv = self.tris[self.cand[j].0 as usize];
-                if self.in_region(i, tv) {
+                let t = self.cand[j].0;
+                let tv = self.tris[t as usize];
+                if self.crossed > 0 && self.in_region(i, tv) {
                     self.cand[j].1 = 0.0;
+                    released = true;
+                } else if self.cand[j].1 == 0.0 {
+                    let b = &self.built_at;
+                    if let Some((_, side)) = point_tri(b[i as usize], tv.map(|v| b[v as usize])) {
+                        self.cand[j].1 = side;
+                    }
                 }
             }
         }
+        self.released = released;
     }
 
     /// For each edge (as in `edges`): whether it passes through a cloth
@@ -879,17 +898,25 @@ impl SelfCollision {
             let (a, b) = (cell(lo), cell(hi));
             (0..3).all(|d| (b[d] as i64 - a[d] as i64) < MAX_CROSS_SPAN).then_some((a, b))
         };
-        let mut tb: Vec<(u32, u32)> = Vec::with_capacity(2 * self.tris.len());
         // Each binned triangle's cell box: an edge tests a triangle only in
         // the first cell their boxes share (once, and never a triangle in
         // the bucket by a hash collision: one whose box misses the edge's
-        // cannot meet it).
+        // cannot meet it). Unbinned: an empty box.
         let mut tbox: Vec<([i32; 3], [i32; 3])> = vec![([0; 3], [-1; 3]); self.tris.len()];
+        let mut entries = 0usize;
         for (t, tv) in self.tris.iter().enumerate() {
-            let Some((a, b)) = boxed(&tv.map(|v| x[v as usize])) else {
+            if let Some((a, b)) = boxed(&tv.map(|v| x[v as usize])) {
+                tbox[t] = (a, b);
+                entries += (0..3).map(|d| (b[d] - a[d] + 1) as usize).product::<usize>();
+            }
+        }
+        // Sized exactly: at most MAX_CROSS_SPAN^3 entries per triangle
+        // however far the cloth stretches.
+        let mut tb: Vec<(u32, u32)> = Vec::with_capacity(entries);
+        for (t, &(a, b)) in tbox.iter().enumerate() {
+            if b[0] < a[0] {
                 continue;
-            };
-            tbox[t] = (a, b);
+            }
             let first = tb.len();
             for cx in a[0]..=b[0] {
                 for cy in a[1]..=b[1] {
@@ -1173,4 +1200,58 @@ mod tests {
             assert_eq!(x[v as usize], prev[v as usize], "dented vertex {v} was pushed");
         }
     }
+
+    /// Two separate 10 x 10 sheets of 2 cm quads, the upper `gap` above the
+    /// lower (pinned); the upper is driven down 1 mm per substep for 40
+    /// substeps. Returns the height its centre ends at.
+    fn pressed_layers(gap: f32) -> f32 {
+        let (nq, h) = (10u32, 0.02f32);
+        let w = nq + 1;
+        let mut x = Vec::new();
+        for layer in 0..2u32 {
+            for v in 0..=nq {
+                for u in 0..=nq {
+                    x.push([u as f32 * h + 0.003, layer as f32 * gap, v as f32 * h + 0.007 * layer as f32]);
+                }
+            }
+        }
+        let (mut tris, mut links) = (Vec::new(), Vec::new());
+        for layer in 0..2u32 {
+            let o = layer * w * w;
+            for v in 0..nq {
+                for u in 0..nq {
+                    let a = o + v * w + u;
+                    let (b, c, d) = (a + 1, a + w + 1, a + w);
+                    tris.push([a, b, c]);
+                    tris.push([a, c, d]);
+                    links.extend_from_slice(&[(a, b), (a, d), (a, c), (b, d)]);
+                }
+            }
+        }
+        let n = x.len();
+        let mut sc = SelfCollision::new(n, tris, &links, 0.006, 0.02).unwrap();
+        assert_eq!(sc.radius, 0.006);
+        let free: Vec<u32> = ((w * w)..n as u32).collect();
+        let wts: Vec<f32> = (0..n).map(|i| if i < (w * w) as usize { 0.0 } else { 1.0 }).collect();
+        for _ in 0..40 {
+            let prev = x.clone();
+            for &i in &free {
+                x[i as usize][1] -= 0.001;
+            }
+            sc.solve(&mut x, &prev, &wts, &free, 0.0);
+        }
+        x[(w * w + 5 * w + 5) as usize][1]
+    }
+
+    #[test]
+    fn layers_closer_than_radius_at_the_first_build_hold() {
+        // A cloth that starts (or resumes) with layers closer than the
+        // contact distance keeps them on the sides they are on: a pair
+        // found that close is enforced from the first build.
+        let far = pressed_layers(0.007);
+        let near = pressed_layers(0.005);
+        assert!(far > 0.0, "upper layer started 7 mm above ends at {far}");
+        assert!(near > 0.0, "upper layer started 5 mm above (inside the radius) ends at {near}");
+    }
+
 }

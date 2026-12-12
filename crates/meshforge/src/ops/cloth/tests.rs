@@ -808,6 +808,28 @@ fn layers_stay_apart_with_self_collision() {
     assert!(top <= bottom + 0.001, "upper {top}, lower {bottom}");
 }
 
+#[test]
+fn resumed_self_collision_keeps_resting_layers_apart() {
+    // Each `cloth_simulate` call builds a new simulation from the mesh: the
+    // upper sheet resting on the lower one (closer than the contact
+    // distance) must stay on top across calls.
+    let floor = ClothCollider::new(&sheet(4, 4.0, 0.0)).unwrap();
+    let n = 20;
+    let mut m = two_layers(n, 0.05, 0.1);
+    let lower = ((n + 1) * (n + 1)) as usize;
+    let opts = ClothOptions { self_collision: true, ..Default::default() };
+    for call in 0..3 {
+        let mut sim = ClothSim::new(&m, &[], &opts).unwrap();
+        sim.run(24, false, &[&floor]).unwrap();
+        sim.write_back(&mut m);
+        let p = m.positions();
+        let top_low = p[lower..].iter().map(|q| q[1]).fold(f32::INFINITY, f32::min);
+        let bottom_high = p[..lower].iter().map(|q| q[1]).fold(f32::NEG_INFINITY, f32::max);
+        assert!(top_low > bottom_high + 0.003, "call {call}: upper sheet's lowest {top_low} vs lower's highest {bottom_high}");
+        assert_eq!(crate::ops::self_intersections(&m, usize::MAX).count, 0, "call {call}");
+    }
+}
+
 /// A capped cone as cloth, no gravity, 6 frames: (largest move from the
 /// start, seconds).
 fn cone_probe(self_collision: bool) -> (f32, f64) {
