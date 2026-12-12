@@ -1202,7 +1202,7 @@ fn truncate_keeps_a_dropped_folding_strip_from_crossing() {
     assert_eq!((crossings, pen), (0, 0), "{stats:?}");
     assert!(stats.truncated > 0 && stats.lapsed == 0, "{stats:?}");
     // With self-collision as well.
-    let both = ClothOptions { truncate: true, ..Default::default() };
+    let both = ClothOptions { self_collision: true, truncate: true, ..Default::default() };
     let (crossings, pen, stats, _) = drop_strip(&both, 24);
     assert_eq!((crossings, pen), (0, 0), "{stats:?}");
 }
