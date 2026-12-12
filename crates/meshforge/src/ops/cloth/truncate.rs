@@ -204,6 +204,10 @@ pub(super) struct Truncate {
     /// (empty: none yet), radius, pairs.
     anchor: Vec<Point3>,
     r_self: f32,
+    /// Per vertex slot: how far it may stray from its anchor plus the
+    /// shared drift (half `GAMMA` times its gap to the nearest unlisted
+    /// primitive, at least `GAMMA * r_self / 2`).
+    b_self: Vec<f32>,
     vt: Vec<(u32, u32)>,
     ee: Vec<(u32, u32)>,
     self_lapsed: bool,
@@ -290,6 +294,7 @@ impl Truncate {
             col_base: (2.0 * thickness).max(BASE_EDGES * edge),
             anchor: Vec::new(),
             r_self: 0.0,
+            b_self: Vec::new(),
             vt: Vec::new(),
             ee: Vec::new(),
             self_lapsed: false,
@@ -312,6 +317,7 @@ impl Truncate {
             + self.tri_edges.capacity() * 12
             + (self.vert_first.capacity() + self.edge_first.capacity() + self.live.capacity()) * 4
             + (self.anchor.capacity() + self.c_anchor.capacity()) * 12
+            + self.b_self.capacity() * 4
             + (self.vt.capacity() + self.ee.capacity()) * 8
             + self
                 .cols
@@ -362,17 +368,15 @@ impl Truncate {
             drel2 = drel2.max(dot(d, d));
         }
         // Cloth-cloth list: still good while every vertex at `prev` is
-        // within rho / 2 of its anchor plus the shared drift.
+        // within half its bound of its anchor plus the shared drift.
         let shift = self.drift(prev);
-        let rho_s = GAMMA * self.r_self * 0.5;
         self.stats.time_bound += tick.lap();
-        if self.anchor.is_empty() || shift.1 > 0.25 * rho_s * rho_s || self.self_lapsed && shift.1 > 0.0 {
+        if self.anchor.is_empty() || shift.1 > 0.25 || self.self_lapsed && shift.1 > 0.0 {
             let r = (4.0 * HEADROOM * drel2.sqrt() / GAMMA).clamp(BASE_EDGES * self.edge, MAX_EDGES * self.edge);
             self.find_self(prev, r);
         }
         self.stats.time_self_lists += tick.lap();
         let shift = self.drift(prev).0;
-        let rho_s = GAMMA * self.r_self * 0.5;
         // Cloth-collider lists: still good while every vertex is within
         // rho / 2 of its anchor.
         let rho_c = GAMMA * self.r_col;
@@ -464,7 +468,7 @@ impl Truncate {
         }
         self.stats.time_pairs += tick.lap();
         // The bounds, then the cut.
-        let (anchor, c_anchor) = (&self.anchor, &self.c_anchor);
+        let (anchor, c_anchor, b_self) = (&self.anchor, &self.c_anchor, &self.b_self);
         let (self_on, col_on) = (!self.self_lapsed, !self.col_lapsed && !c_anchor.is_empty());
         let (mut truncated, mut limited) = (0u64, 0u64);
         for &i in free {
@@ -473,7 +477,7 @@ impl Truncate {
             let mut f = f32::from_bits(frac[iu].load(Ordering::Relaxed));
             let mut fb = 1.0f32;
             if self_on {
-                fb = fb.min(ball(sub(sub(prev[iu], anchor[iu]), shift), d, rho_s));
+                fb = fb.min(ball(sub(sub(prev[iu], anchor[iu]), shift), d, b_self[iu]));
             }
             if col_on {
                 fb = fb.min(ball(sub(prev[iu], c_anchor[iu]), d, rho_c));
@@ -494,7 +498,8 @@ impl Truncate {
 
     /// The motion every live vertex shares since the cloth-cloth list was
     /// found (centre of the box of `prev - anchor`) and the largest squared
-    /// distance of a vertex from its anchor plus that.
+    /// distance of a vertex from its anchor plus that, over its bound
+    /// squared.
     fn drift(&self, prev: &[Point3]) -> (Vec3, f32) {
         if self.anchor.is_empty() {
             return ([0.0; 3], f32::INFINITY);
@@ -511,7 +516,8 @@ impl Truncate {
         let mut m = 0.0f32;
         for &i in &self.live {
             let d = sub(sub(prev[i as usize], self.anchor[i as usize]), c);
-            m = m.max(dot(d, d));
+            let b = self.b_self[i as usize];
+            m = m.max(dot(d, d) / (b * b));
         }
         (c, m)
     }
@@ -527,8 +533,12 @@ impl Truncate {
         let cap = SELF_PAIRS_PER_VERTEX * self.live.len().max(1);
         let floor = BASE_EDGES * self.edge / (1u32 << MAX_HALVINGS) as f32;
         let bvh = Bvh::new(prev, &self.tris);
+        let n = self.anchor.len();
+        let gap: Vec<AtomicU32> = (0..n).map(|_| AtomicU32::new(0)).collect();
         loop {
-            match self.self_pairs(prev, &bvh, r, cap) {
+            let reach = 2.0 * r;
+            gap.iter().for_each(|g| g.store(reach.to_bits(), Ordering::Relaxed));
+            match self.self_pairs(prev, &bvh, r, reach, &gap, cap) {
                 Some((vt, ee)) => {
                     self.vt = vt;
                     self.ee = ee;
@@ -544,6 +554,9 @@ impl Truncate {
             }
         }
         self.r_self = r;
+        self.b_self.clear();
+        self.b_self
+            .extend(gap.iter().map(|g| 0.5 * GAMMA * f32::from_bits(g.load(Ordering::Relaxed)).max(r)));
         self.stats.self_radius = r;
         self.stats.self_pairs = (self.vt.len(), self.ee.len());
     }
@@ -556,9 +569,25 @@ impl Truncate {
         vs.iter().all(|v| fv.contains(v))
     }
 
-    /// The pairs closer than `r`, or `None` past `cap`.
+    /// The pairs closer than `r`, or `None` past `cap`. A pair from `r` up
+    /// to `reach` is not listed; it lowers `gap` of each of its vertices
+    /// (as `f32` bits) to its distance instead.
     #[allow(clippy::type_complexity)]
-    fn self_pairs(&self, x: &[Point3], bvh: &Bvh, r: f32, cap: usize) -> Option<(Vec<(u32, u32)>, Vec<(u32, u32)>)> {
+    fn self_pairs(
+        &self,
+        x: &[Point3],
+        bvh: &Bvh,
+        r: f32,
+        reach: f32,
+        gap: &[AtomicU32],
+        cap: usize,
+    ) -> Option<(Vec<(u32, u32)>, Vec<(u32, u32)>)> {
+        let near = |vs: &[u32], d2: f32| {
+            let g = d2.sqrt().to_bits();
+            for &v in vs {
+                gap[v as usize].fetch_min(g, Ordering::Relaxed);
+            }
+        };
         let count = AtomicUsize::new(0);
         let over = AtomicBool::new(false);
         let (tris, edges, te) = (&self.tris, &self.edges, &self.tri_edges);
@@ -572,7 +601,7 @@ impl Truncate {
                 }
                 let tv = tris[t];
                 let q = tv.map(|v| x[v as usize]);
-                let (bl, bh) = tri_box(q, r);
+                let (bl, bh) = tri_box(q, reach);
                 if !bl.iter().chain(&bh).all(|c| c.is_finite()) {
                     continue;
                 }
@@ -588,9 +617,13 @@ impl Truncate {
                         if vf[v as usize] == t32
                             && !uv.contains(&v)
                             && !self.in_face(self.tri_face[u as usize], &[v])
-                            && dist2_point_tri(x[v as usize], qu) < r * r
                         {
-                            vt.push((v, u));
+                            let d2 = dist2_point_tri(x[v as usize], qu);
+                            if d2 < r * r {
+                                vt.push((v, u));
+                            } else if d2 < reach * reach {
+                                near(&[v, uv[0], uv[1], uv[2]], d2);
+                            }
                         }
                     }
                     for &a in &te[t] {
@@ -614,8 +647,11 @@ impl Truncate {
                             }
                             let pa = ea.map(|v| x[v as usize]);
                             let pb = eb.map(|v| x[v as usize]);
-                            if dist2_seg_seg(pa[0], pa[1], pb[0], pb[1]) < r * r {
+                            let d2 = dist2_seg_seg(pa[0], pa[1], pb[0], pb[1]);
+                            if d2 < r * r {
                                 ee.push((a, b));
+                            } else if d2 < reach * reach {
+                                near(&[ea[0], ea[1], eb[0], eb[1]], d2);
                             }
                         }
                     }
