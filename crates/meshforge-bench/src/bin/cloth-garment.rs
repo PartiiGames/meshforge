@@ -31,12 +31,15 @@
 use meshforge::math::{length, sub, Point3};
 use meshforge::ops::cloth::{ClothCollider, ClothOptions, ClothSim};
 use meshforge::Mesh;
-use meshforge_bench::garment::{dog_coat, measure_frames, peak_rss_mib, trot, Dog};
+use meshforge_bench::garment::{dog_coat, measure_frames, peak_rss_mib, skirt_for, trot, Dog, HlabBody};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-const SCENES: [&str; 1] = ["dog_coat"];
+const SCENES: [&str; 2] = ["dog_coat", "hlab_skirt"];
+/// Body parts of an hlab character kept as the collider: the skin and its
+/// base-layer clothes (never unclothed).
+const HLAB_PARTS: [&str; 2] = ["skin", "clothes"];
 const SETTLE: u32 = 36;
 const POSE: u32 = 36;
 
@@ -50,6 +53,9 @@ struct Scene {
     /// Collider vertices at frames 0..=frames.
     col: Vec<Vec<Point3>>,
     pins: Vec<u32>,
+    /// Per collider triangle: part of an open layer (an hlab character's
+    /// clothes over its skin); empty if none.
+    shell: Vec<bool>,
     p: Value,
 }
 
@@ -71,8 +77,46 @@ fn read_frames(path: &Path, n: usize) -> Option<Vec<Vec<Point3>>> {
     Some(fl.chunks_exact(n * 3).map(|f| f.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect()).collect())
 }
 
-fn make_scene(dir: &Path, name: &str) {
+fn make_scene(dir: &Path, name: &str, hlab: Option<&Path>) {
     let (scene, col_frames) = match name {
+        "hlab_skirt" => {
+            // An hlab character (read from `--hlab <glb>`, never committed)
+            // in its base layer, and a skirt cut here. Y up, facing +Z.
+            let glb = std::fs::read(hlab.expect("hlab_skirt needs --hlab <glb>")).unwrap();
+            let body = HlabBody::load(&glb, &HLAB_PARTS).unwrap();
+            let waist = body.joint("mixamorig:Hips").unwrap()[1] + 0.05;
+            let knee = body.joint("mixamorig:LeftLeg").unwrap()[1];
+            let (cv, cf, pins) = skirt_for(&body.verts, &body.trunk_and_legs(), waist, knee, 0.012, 64, 24);
+            let frames = SETTLE + POSE;
+            // A stride: the thighs swing up to 25° forward and back (local
+            // X turns a thigh forward), in opposite phase.
+            let col: Vec<Vec<Point3>> = (0..=frames)
+                .map(|f| {
+                    if f <= SETTLE {
+                        body.verts.clone()
+                    } else {
+                        let a = 25.0 * (2.0 * std::f32::consts::PI * (f - SETTLE) as f32 / POSE as f32).sin();
+                        body.pose(&[("mixamorig:LeftUpLeg", [1.0, 0.0, 0.0], a), ("mixamorig:RightUpLeg", [1.0, 0.0, 0.0], -a)])
+                    }
+                })
+                .collect();
+            (
+                json!({
+                    "name": name,
+                    "frames": frames,
+                    "fps": 24.0,
+                    "gravity": [0.0, -9.81, 0.0],
+                    "density": 0.15,
+                    "thickness": 0.005,
+                    "blender": {"quality": 5, "vertex_mass": 0.3, "collider_thickness_outer": 0.001},
+                    "cloth": {"verts": cv, "faces": cf},
+                    "pins": pins,
+                    "collider": {"faces": body.tris, "verts": col[0].len(), "parts": HLAB_PARTS, "shell": body.part.iter().map(|&k| k == 1).collect::<Vec<_>>()},
+                    "note": "hlab data: never commit this scene. collider.bin: the collider's vertices at frames 0..=frames (float32 LE)",
+                }),
+                col,
+            )
+        }
         "dog_coat" => {
             let dog = Dog::new();
             let (cv, cf, pins) = dog_coat(0.19, 0.58, 64, 32);
@@ -134,6 +178,7 @@ fn load(dir: &Path, name: &str) -> Scene {
         col_f: faces(&p["collider"]["faces"]).into_iter().map(|f| [f[0], f[1], f[2]]).collect(),
         col,
         pins: p["pins"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u32).collect(),
+        shell: p["collider"]["shell"].as_array().map_or(Vec::new(), |a| a.iter().map(|x| x.as_bool().unwrap()).collect()),
         p,
     }
 }
@@ -218,13 +263,38 @@ fn main() {
         std::process::exit(2);
     }
     match args[1].as_str() {
+        "probe-hlab" => {
+            use meshforge_bench::garment::{is_closed, HlabBody};
+            let glb = std::fs::read(&args[2]).unwrap();
+            let b = HlabBody::load(&glb, &["skin", "clothes"]).unwrap();
+            let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+            for p in &b.verts { for k in 0..3 { lo[k] = lo[k].min(p[k]); hi[k] = hi[k].max(p[k]); } }
+            println!("verts {} tris {} (skin {}, clothes {}) bbox {lo:?} {hi:?}", b.verts.len(), b.tris.len(), b.part.iter().filter(|&&k| k == 0).count(), b.part.iter().filter(|&&k| k == 1).count());
+            let skin: Vec<[u32; 3]> = b.tris.iter().zip(&b.part).filter(|q| *q.1 == 0).map(|q| *q.0).collect();
+            println!("skin closed {} all closed {}", is_closed(&skin), is_closed(&b.tris));
+            for n in ["mixamorig:Hips", "mixamorig:Spine", "mixamorig:LeftUpLeg", "mixamorig:LeftLeg", "mixamorig:LeftFoot", "mixamorig:RightUpLeg"] {
+                println!("{n} {:?}", b.joint(n));
+            }
+            for ax in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] {
+                let p = b.pose(&[("mixamorig:LeftUpLeg", ax, 30.0)]);
+                // The lowest vertex on the left side (foot) moves where?
+                let foot = (0..b.verts.len()).filter(|&i| b.verts[i][0] > 0.0).min_by(|&i, &j| b.verts[i][1].total_cmp(&b.verts[j][1])).unwrap();
+                println!("LeftUpLeg {ax:?} 30deg: foot {:?} -> {:?}", b.verts[foot], p[foot]);
+            }
+            println!("bones {}", b.skel.bones.iter().map(|x| x.name.as_str()).collect::<Vec<_>>().join(" "));
+        }
         "scenes" => {
+            // hlab_skirt only with --hlab <glb> (hlab data stays out of the repo).
+            let hlab = opt("--hlab").map(PathBuf::from);
             for name in scenes {
-                make_scene(&dir, name);
+                if name == "hlab_skirt" && hlab.is_none() {
+                    continue;
+                }
+                make_scene(&dir, name, hlab.as_deref());
             }
         }
         "run" => {
-            for name in scenes {
+            for name in scenes.into_iter().filter(|n| dir.join(n).join("scene.json").exists()) {
                 run_ours(&dir, &load(&dir, name));
             }
         }
@@ -233,18 +303,22 @@ fn main() {
             let mut out = Vec::new();
             println!("| scene | side | inside, most (winding / signed dist.) | inside, last | deepest (mm), most / last | max strain %, most / last | self-x, most / last | time (ms) | peak RSS (MiB) |");
             println!("|---|---|---|---|---|---|---|---|---|");
-            for name in scenes {
+            for name in scenes.into_iter().filter(|n| dir.join(n).join("scene.json").exists()) {
                 let s = load(&dir, name);
                 // The posed collider itself: crossing face pairs (a body
                 // that folds into itself makes inside ambiguous there).
                 let col_faces: Vec<Vec<u32>> = s.col_f.iter().map(|t| t.to_vec()).collect();
-                let mut cm = Mesh::from_polygons(&s.col[0], &col_faces).unwrap();
-                let col_x: Vec<usize> = s.col.iter().map(|p| {
-                    cm.positions_mut().copy_from_slice(p);
-                    meshforge::ops::self_intersections(&cm, 1 << 20).count
-                }).collect();
-                let worst = col_x.iter().enumerate().max_by_key(|q| *q.1).map(|q| (q.0, *q.1)).unwrap();
-                eprintln!("{name}: collider self-crossings: most {} (frame {}), frame 0: {}", worst.1, worst.0, col_x[0]);
+                match Mesh::from_polygons(&s.col[0], &col_faces) {
+                    Ok(mut cm) => {
+                        let col_x: Vec<usize> = s.col.iter().map(|p| {
+                            cm.positions_mut().copy_from_slice(p);
+                            meshforge::ops::self_intersections(&cm, 1 << 20).count
+                        }).collect();
+                        let worst = col_x.iter().enumerate().max_by_key(|q| *q.1).map(|q| (q.0, *q.1)).unwrap();
+                        eprintln!("{name}: collider self-crossings: most {} (frame {}), frame 0: {}", worst.1, worst.0, col_x[0]);
+                    }
+                    Err(e) => eprintln!("{name}: collider is not one mesh ({e:?}); no self-crossing count"),
+                }
                 let mut sides: Vec<String> = std::fs::read_dir(dir.join(name))
                     .unwrap()
                     .filter_map(|e| e.ok())
@@ -271,7 +345,7 @@ fn main() {
                         ok = false;
                         continue;
                     }
-                    let m = measure_frames(&s.cloth_v, &s.cloth_f, &frames, &s.col_f, &s.col, 3);
+                    let m = measure_frames(&s.cloth_v, &s.cloth_f, &frames, &s.col_f, &s.shell, &s.col, 3);
                     let last = m.last().unwrap();
                     let most = |f: &dyn Fn(&meshforge_bench::garment::GarmentFrame) -> f64| m.iter().map(f).fold(f64::NEG_INFINITY, f64::max);
                     let ins = most(&|g| g.inside as f64);
@@ -279,7 +353,12 @@ fn main() {
                     let depth = most(&|g| g.depth as f64);
                     let strain = most(&|g| g.max_strain as f64);
                     let sx = m.iter().filter_map(|g| g.self_x).max().unwrap_or(0);
-                    let sd_txt = ins_sd.map_or("-".into(), |v| v.to_string());
+                    let ins_layer = m.iter().filter_map(|g| g.inside_layer).max();
+                    let sd_txt = match (ins_sd, ins_layer) {
+                        (Some(v), _) => v.to_string(),
+                        (None, Some(l)) => format!("through clothes {l}"),
+                        _ => "-".into(),
+                    };
                     let ms = res["frames_ms"].as_f64().unwrap_or(f64::NAN);
                     let rss = res["peak_rss_mib"].as_f64().unwrap_or(f64::NAN);
                     println!(
@@ -294,7 +373,7 @@ fn main() {
                     );
                     out.push(json!({
                         "scene": name, "side": side,
-                        "inside_most": ins, "inside_sd_most": ins_sd, "inside_last": last.inside, "inside_sd_last": last.inside_sd,
+                        "inside_most": ins, "inside_sd_most": ins_sd, "inside_layer_most": ins_layer, "inside_last": last.inside, "inside_sd_last": last.inside_sd,
                         "depth_most_m": depth, "depth_last_m": last.depth,
                         "max_strain_most": strain, "max_strain_last": last.max_strain,
                         "self_x_most": sx, "self_x_last": last.self_x,

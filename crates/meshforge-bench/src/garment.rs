@@ -225,6 +225,185 @@ pub fn dog_coat(r: f32, z: f32, seg: u32, rings: u32) -> (Vec<Point3>, Vec<Vec<u
     (out, faces, pins)
 }
 
+// ------------------------------------------------------------ hlab body
+
+/// A clothed body from an hlab GLB (never committed: the file is read at
+/// run time): its skin and its base-layer clothes as one triangle soup
+/// (the clothes are open shells over the skin), with its skeleton and
+/// skin weights for posing. Hair and other parts are left out.
+pub struct HlabBody {
+    pub verts: Vec<Point3>,
+    pub tris: Vec<[u32; 3]>,
+    /// Material name of each triangle's source part ("skin" or "clothes").
+    pub part: Vec<u8>,
+    pub skel: meshforge::Skeleton,
+    /// Per vertex: (bone, weight) influences.
+    pub weights: Vec<Vec<(u16, f32)>>,
+}
+
+impl HlabBody {
+    /// Reads the first skinned object of `glb`, keeping the faces of the
+    /// materials named in `parts`.
+    pub fn load(glb: &[u8], parts: &[&str]) -> Result<HlabBody, String> {
+        use meshforge::attr::MATERIAL;
+        use meshforge::AttrDomain;
+        let scene = meshforge::io::gltf::import(glb).map_err(|e| format!("{e:?}"))?;
+        let mats = meshforge::io::gltf::read_materials(glb).map_err(|e| format!("{e:?}"))?;
+        let obj = scene.objects.iter().find(|o| o.skeleton.is_some()).ok_or("no skinned object")?;
+        let skel = scene.skeletons[obj.skeleton.unwrap()].clone();
+        let m = &obj.mesh;
+        let fmat = m.attr(AttrDomain::Face, MATERIAL).and_then(|a| a.as_i32()).ok_or("no material layer")?;
+        let w = m.skin_weights().ok_or("no skin weights")?;
+        let keep: Vec<Option<u8>> = mats.iter().map(|mt| parts.iter().position(|p| *p == mt.name).map(|k| k as u8)).collect();
+        let mut map = vec![u32::MAX; m.positions().len()];
+        let (mut verts, mut tris, mut part, mut weights) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for t in m.triangulate() {
+            let f = m.face(t[0]).ok_or("triangle without a face")?;
+            let mi = fmat[f.raw() as usize];
+            let Some(k) = (mi >= 0).then(|| keep.get(mi as usize).copied().flatten()).flatten() else {
+                continue;
+            };
+            let tri = t.map(|h| {
+                let v = m.from_vertex(h).raw() as usize;
+                if map[v] == u32::MAX {
+                    map[v] = verts.len() as u32;
+                    verts.push(m.positions()[v]);
+                    weights.push(w.get(v).iter().map(|i| (i.bone, i.weight)).collect());
+                }
+                map[v]
+            });
+            tris.push(tri);
+            part.push(k);
+        }
+        if tris.is_empty() {
+            return Err(format!("no faces of {parts:?} (materials {:?})", mats.iter().map(|m| &m.name).collect::<Vec<_>>()));
+        }
+        Ok(HlabBody { verts, tris, part, skel, weights })
+    }
+
+    /// The body posed: each named bone turned by `deg` degrees about `axis`
+    /// (in its bind frame), linear blend skinning.
+    pub fn pose(&self, turns: &[(&str, Point3, f32)]) -> Vec<Point3> {
+        let mut local = vec![None; self.skel.len()];
+        for &(name, axis, deg) in turns {
+            if let Some(j) = self.skel.find(name) {
+                let a = normalize(axis);
+                let (s, c) = (deg.to_radians() * 0.5).sin_cos();
+                local[j as usize] = Some(meshforge::math::mat4_from_trs([0.0; 3], [a[0] * s, a[1] * s, a[2] * s, c], [1.0; 3]));
+            }
+        }
+        let skin = self.skel.skin_matrices(&local);
+        self.verts
+            .iter()
+            .zip(&self.weights)
+            .map(|(&p, inf)| {
+                let (mut acc, mut tot) = ([0.0f32; 3], 0.0f32);
+                for &(b, wt) in inf {
+                    if let Some(mm) = skin.get(b as usize) {
+                        acc = add(acc, scale(meshforge::math::mat4_transform_point(mm, p), wt));
+                        tot += wt;
+                    }
+                }
+                if tot > 0.0 {
+                    scale(acc, 1.0 / tot)
+                } else {
+                    p
+                }
+            })
+            .collect()
+    }
+
+    /// The triangles none of whose corners is carried mostly by an arm,
+    /// hand or shoulder bone (the trunk and legs: what a skirt is cut
+    /// around).
+    pub fn trunk_and_legs(&self) -> Vec<[u32; 3]> {
+        let arm: Vec<bool> = self
+            .weights
+            .iter()
+            .map(|w| {
+                w.iter().max_by(|x, y| x.1.total_cmp(&y.1)).is_some_and(|&(j, _)| {
+                    let n = &self.skel.bones[j as usize].name;
+                    n.contains("Arm") || n.contains("Hand") || n.contains("Shoulder")
+                })
+            })
+            .collect();
+        self.tris.iter().copied().filter(|t| t.iter().all(|&v| !arm[v as usize])).collect()
+    }
+
+    /// A bone's head in the bind pose (model space).
+    pub fn joint(&self, name: &str) -> Option<Point3> {
+        let j = self.skel.find(name)? as usize;
+        let b = &self.skel.bones[j].bind;
+        Some([b[12], b[13], b[14]])
+    }
+}
+
+/// A skirt cut to a body (Y up, the body facing +Z): `seg` vertices around,
+/// `rings` + 1 rings from the waist at height `top` down to `bottom`. Each
+/// ring sits `gap` outside the body's widest reach in its direction at that
+/// height or anywhere above it (so it starts off the body everywhere and
+/// widens downwards, an A-line), around the body's axis at the waist.
+/// Returns vertices, quads and the waist ring (to pin).
+pub fn skirt_for(verts: &[Point3], tris: &[[u32; 3]], top: f32, bottom: f32, gap: f32, seg: u32, rings: u32) -> (Vec<Point3>, Vec<Vec<u32>>, Vec<u32>) {
+    // The surface, sampled (a large triangle reaches further out between
+    // its corners than they do at a given height).
+    let mut body: Vec<Point3> = Vec::with_capacity(tris.len() * 45);
+    for t in tris {
+        let [a, b, c] = t.map(|i| verts[i as usize]);
+        for i in 0..=8 {
+            for j in 0..=8 - i {
+                let (u, v) = (i as f32 / 8.0, j as f32 / 8.0);
+                body.push(add(a, add(scale(sub(b, a), u), scale(sub(c, a), v))));
+            }
+        }
+    }
+    let body = &body[..];
+    // The axis: the centre of the body's slab at the waist.
+    let slab: Vec<&Point3> = body.iter().filter(|p| (p[1] - top).abs() < 0.03).collect();
+    let n = slab.len().max(1) as f32;
+    let cx = slab.iter().map(|p| p[0]).sum::<f32>() / n;
+    let cz = slab.iter().map(|p| p[2]).sum::<f32>() / n;
+    let tau = 2.0 * std::f32::consts::PI;
+    // Widest reach of the body per direction, per ring (from the top down).
+    let reach_at = |y0: f32, y1: f32| -> Vec<f32> {
+        let mut r = vec![0.0f32; seg as usize];
+        for p in body.iter().filter(|p| p[1] >= y0 && p[1] <= y1) {
+            let (dx, dz) = (p[0] - cx, p[2] - cz);
+            let a = dx.atan2(dz).rem_euclid(tau);
+            let d = (dx * dx + dz * dz).sqrt();
+            // Spread to the neighbouring directions too (a sector of 3 steps).
+            let k = (a / tau * seg as f32).round() as i64;
+            for o in -1..=1 {
+                let i = (k + o).rem_euclid(seg as i64) as usize;
+                r[i] = r[i].max(d);
+            }
+        }
+        r
+    };
+    let mut v = Vec::new();
+    let mut run = vec![0.0f32; seg as usize];
+    for j in 0..=rings {
+        let y = top + (bottom - top) * j as f32 / rings as f32;
+        let r = reach_at(y - 0.02, y + 0.02);
+        for i in 0..seg as usize {
+            run[i] = run[i].max(r[i]);
+        }
+        for (i, &rr) in run.iter().enumerate() {
+            let a = tau * i as f32 / seg as f32;
+            let rad = rr + gap;
+            v.push([cx + rad * a.sin(), y, cz + rad * a.cos()]);
+        }
+    }
+    let id = |j: u32, i: u32| j * seg + (i % seg);
+    let mut f = Vec::new();
+    for j in 0..rings {
+        for i in 0..seg {
+            f.push(vec![id(j, i), id(j + 1, i), id(j + 1, i + 1), id(j, i + 1)]);
+        }
+    }
+    (v, f, (0..seg).collect())
+}
+
 // ------------------------------------------------------ winding number
 
 struct WNode {
@@ -374,6 +553,10 @@ pub struct GarmentFrame {
     /// Inside by signed distance to the closest surface point (the
     /// solver's test), only on a closed collider.
     pub inside_sd: Option<usize>,
+    /// With shells (open layers over the body, such as a character's base
+    /// clothes): garment vertices behind the shell surface nearest to them
+    /// (through the layer), counted in `inside` too.
+    pub inside_layer: Option<usize>,
     /// Largest edge stretch over the rest length (0.01 = 1 %).
     pub max_strain: f32,
     /// Crossing face pairs of the garment, on the frames measured.
@@ -382,17 +565,41 @@ pub struct GarmentFrame {
 
 /// Measures every frame: `frames[f]` the garment's vertices and
 /// `collider[f]` the collider's (triangles `col_tris`, the same every
-/// frame). Self-crossings on every `self_x_every`-th frame and the last.
+/// frame). `shell[t]` marks triangles of open layers over the body (empty:
+/// none): inside is then the winding number of the other (solid)
+/// triangles, or behind the nearest surface where that is a shell
+/// triangle. Self-crossings on every `self_x_every`-th frame and the last.
 pub fn measure_frames(
     cloth_rest: &[Point3],
     cloth_faces: &[Vec<u32>],
     frames: &[Vec<Point3>],
     col_tris: &[[u32; 3]],
+    shell: &[bool],
     collider: &[Vec<Point3>],
     self_x_every: usize,
 ) -> Vec<GarmentFrame> {
     assert_eq!(frames.len(), collider.len(), "one collider pose per frame");
-    let closed = is_closed(col_tris);
+    assert!(shell.is_empty() || shell.len() == col_tris.len(), "one shell flag per triangle");
+    let layers = shell.iter().any(|&s| s);
+    let solid: Vec<[u32; 3]> = col_tris.iter().enumerate().filter(|(t, _)| !shell.get(*t).copied().unwrap_or(false)).map(|(_, t)| *t).collect();
+    let closed = !layers && is_closed(col_tris);
+    // Edges with one triangle (a shell's rims: a hem, a cuff, a collar).
+    // Past a rim a point is behind the rim triangle's plane without having
+    // gone through the layer, so a closest point on a rim does not count.
+    let mut edge_count: HashMap<(u32, u32), u32> = HashMap::new();
+    for t in col_tris {
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            *edge_count.entry((a.min(b), a.max(b))).or_default() += 1;
+        }
+    }
+    let on_rim = |t: [u32; 3], bary: [f32; 3]| -> bool {
+        (0..3).any(|k| {
+            // bary[k] ~ 0: on the edge opposite corner k.
+            let (a, b) = (t[(k + 1) % 3], t[(k + 2) % 3]);
+            bary[k] <= 1e-4 && edge_count.get(&(a.min(b), a.max(b))) == Some(&1)
+        })
+    };
     let mut edges: Vec<(u32, u32)> = cloth_faces
         .iter()
         .flat_map(|f| (0..f.len()).map(move |k| (f[k].min(f[(k + 1) % f.len()]), f[k].max(f[(k + 1) % f.len()]))))
@@ -407,16 +614,28 @@ pub fn measure_frames(
         .zip(collider)
         .enumerate()
         .map(|(f, (x, cp))| {
-            let wt = WindingTree::new(cp, col_tris);
+            let wt = WindingTree::new(cp, &solid);
+            let bvh_solid = Bvh::new(cp, &solid);
             let bvh = Bvh::new(cp, col_tris);
-            let sd = closed.then(|| ClothCollider::from_triangles(cp.clone(), col_tris.to_vec()).expect("collider"));
-            let per: Vec<(bool, f32, bool)> = x
+            let sd = (closed || layers).then(|| ClothCollider::from_triangles(cp.clone(), col_tris.to_vec()).expect("collider"));
+            // (inside the solid, depth, inside by signed distance, behind a layer)
+            let per: Vec<(bool, f32, bool, bool)> = x
                 .par_iter()
                 .map(|&p| {
-                    let ins = wt.winding(p).abs() > 0.5;
-                    let depth = if ins { bvh.closest_point(p, f32::INFINITY).map_or(0.0, |h| h.dist2.sqrt()) } else { 0.0 };
-                    let ins_sd = sd.as_ref().is_some_and(|c| c.query(p, f32::INFINITY).is_some_and(|h| h.signed_distance < 0.0));
-                    (ins, depth, ins_sd)
+                    let ins = !solid.is_empty() && wt.winding(p).abs() > 0.5;
+                    let mut depth = if ins { bvh_solid.closest_point(p, f32::INFINITY).map_or(0.0, |h| h.dist2.sqrt()) } else { 0.0 };
+                    let hit = sd.as_ref().and_then(|c| c.query(p, f32::INFINITY));
+                    let ins_sd = closed && hit.is_some_and(|h| h.signed_distance < 0.0);
+                    let mut behind = false;
+                    if layers && !ins {
+                        if let (Some(h), Some(t)) = (hit, bvh.closest_point(p, f32::INFINITY)) {
+                            if shell[t.tri as usize] && h.signed_distance < 0.0 && !on_rim(col_tris[t.tri as usize], t.bary) {
+                                behind = true;
+                                depth = -h.signed_distance;
+                            }
+                        }
+                    }
+                    (ins, depth, ins_sd, behind)
                 })
                 .collect();
             let max_strain = edges
@@ -429,9 +648,10 @@ pub fn measure_frames(
                 self_intersections(&cloth, 1 << 20).count
             });
             GarmentFrame {
-                inside: per.iter().filter(|q| q.0).count(),
+                inside: per.iter().filter(|q| q.0 || q.3).count(),
                 depth: per.iter().map(|q| q.1).fold(0.0, f32::max),
                 inside_sd: closed.then(|| per.iter().filter(|q| q.2).count()),
+                inside_layer: layers.then(|| per.iter().filter(|q| q.3).count()),
                 max_strain,
                 self_x,
             }
@@ -503,7 +723,7 @@ mod tests {
         let w = WindingTree::new(&d.verts, &tris);
         assert!(w.winding([0.0, 0.0, 0.55]) > 0.9);
         let x = vec![vec![[0.0, 0.0, 0.55], [0.0, 0.0, 0.9]]];
-        let f = measure_frames(&x[0], &[vec![0, 1, 1]], &x, &tris, &[d.verts.clone()], 1);
+        let f = measure_frames(&x[0], &[vec![0, 1, 1]], &x, &tris, &[], &[d.verts.clone()], 1);
         assert_eq!(f[0].inside, 1);
         assert!(f[0].inside_sd.is_none());
     }
@@ -518,7 +738,7 @@ mod tests {
         }
         // No coat vertex starts inside the dog.
         let d = Dog::new();
-        let fr = measure_frames(&v, &f, &[v.clone()], &d.tris, &[d.verts.clone()], 1);
+        let fr = measure_frames(&v, &f, &[v.clone()], &d.tris, &[], &[d.verts.clone()], 1);
         assert_eq!(fr[0].inside, 0);
         assert_eq!(fr[0].inside_sd, Some(0));
     }

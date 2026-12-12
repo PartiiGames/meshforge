@@ -31,7 +31,7 @@ import numpy as np
 args = sys.argv[sys.argv.index("--") + 1:]
 root, side, cq = args[0], args[1], int(args[2])
 only = args[3] if len(args) > 3 else None
-SCENES = [only] if only else ["dog_coat"]
+SCENES = [only] if only else [n for n in ("dog_coat", "hlab_skirt") if os.path.exists(os.path.join(root, n, "scene.json"))]
 
 
 def peak_rss_mib():
