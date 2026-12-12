@@ -493,8 +493,9 @@ rims), timed in the same rounds:
 `corner_normals` now tests each edge's angle once, walks and sums each fan
 once and normalises each half-edge direction once (same bits as before: the four
 Auto(30) outputs hash the same, and a test compares it bit for bit with
-the old union-find version on 11 meshes, two of them 3,000-segment
-poles, and 7 modes). The run before it
+the union-find version (still used single-threaded and in wasm) on 12
+meshes, among them two 3,000-segment poles and a pinched vertex, and 7
+modes). The run before it
 (c73e510, another default VM, noisier) had Auto(30) at 14.6 / 23.5 / 50.5
 / 84.4 ms against Blender's 22.4 / 20.4 / 52.9 / 123.8 (1.53x, 0.87x,
 1.05x, 1.47x); absolute times differ between VMs, so compare ratios within
