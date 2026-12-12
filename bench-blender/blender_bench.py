@@ -2040,7 +2040,8 @@ class Cloth:
                 raise ValueError("blender.%s: not supported (rows are calibrated at Blender's defaults)" % k)
         self.quality = int(b.get("quality", 5))
         self.collision_quality = int(b.get("collision_quality", 2))
-        # Self-collision on, like ours (on by default), at our settings:
+        # Self-collision on, like ours in the bench rows (the library has it
+        # off by default), at our settings:
         # its distance is our contact radius (min(thickness, 0.4 x contact
         # edge), the formula of meshforge's ops/cloth/selfcol.rs, computed
         # here from the same mesh), and its friction is 5, the collider

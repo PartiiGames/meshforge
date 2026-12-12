@@ -1,6 +1,8 @@
-//! Cloth self-collision: every free vertex is kept at least `radius` from
-//! the cloth's triangles that are not around it, on the side it is on, so
-//! folds and layers cannot pass through each other.
+//! Cloth self-collision (opt-in): every free vertex is kept at least
+//! `radius` from the cloth's triangles that are not around it, on the side
+//! it is on. It aims to keep folds and layers apart; it does not yet on the
+//! bench's table cloth and sphere drape, which cross more with it than
+//! without (bench-blender/README.md, "Rows at c99de59").
 //!
 //! - **Pairs.** A vertex is never tested against a triangle that holds one
 //!   of the vertices within [`RINGS`] stretch or shear links of it, so the
