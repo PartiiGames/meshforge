@@ -566,3 +566,102 @@ fn refit_cost() {
         rebuild / refit
     );
 }
+
+/// A V-shaped crease along X (two 0.4 m faces meeting at the origin, each
+/// `beta` from the horizontal, normals into the V), as a moving collider's
+/// vertex positions.
+fn crease_pose(beta: f32) -> Vec<Point3> {
+    let (s, c) = beta.sin_cos();
+    vec![
+        [-0.2, 0.0, 0.0],
+        [0.2, 0.0, 0.0],
+        [0.2, 0.2 * c, 0.2 * s],
+        [-0.2, 0.2 * c, 0.2 * s],
+        [0.2, -0.2 * c, 0.2 * s],
+        [-0.2, -0.2 * c, 0.2 * s],
+    ]
+}
+
+/// Signed distances of `p` from the crease's two face planes.
+fn crease_sd(p: Point3, beta: f32) -> (f32, f32) {
+    let (s, c) = beta.sin_cos();
+    (dot(p, [0.0, -s, c]), dot(p, [0.0, s, c]))
+}
+
+/// A short strip dropped into a crease that then closes from 60° to 40°
+/// (the faces from 60° to 70° off the horizontal) over 12 frames and holds:
+/// with one contact plane the strip was pushed off one face into the other
+/// (it alternates as the closest); with the crease's second plane it
+/// settles between them, out of both, and comes to rest.
+#[test]
+fn closing_crease_holds_cloth_between_its_faces() {
+    let faces = vec![vec![0u32, 1, 2, 3], vec![1, 0, 5, 4]];
+    let base = crease_pose(60f32.to_radians());
+    let body = Mesh::from_polygons(&base, &faces).unwrap();
+    let mut col = vec![ClothCollider::new_moving(&body).unwrap()];
+    // A 10 cm strip, 4 quads along X, 1 cm wide, 3 cm above the apex.
+    let mut p = Vec::new();
+    for j in 0..2 {
+        for i in 0..=4 {
+            p.push([-0.05 + 0.025 * i as f32, -0.005 + 0.01 * j as f32, 0.03]);
+        }
+    }
+    let f: Vec<[u32; 4]> = (0..4).map(|i| [i, i + 1, i + 6, i + 5]).collect();
+    let cloth = Mesh::from_polygons(&p, &f).unwrap();
+    let opts = ClothOptions {
+        gravity: [0.0, 0.0, -9.81],
+        ..ClothOptions::default()
+    };
+    let th = opts.thickness;
+    let mut sim = ClothSim::new(&cloth, &[], &opts).unwrap();
+    let mut prev = sim.positions().to_vec();
+    let mut speeds = Vec::new();
+    for fr in 1..=60u32 {
+        let beta = (60.0 + 10.0 * (fr.saturating_sub(12).min(12) as f32 / 12.0)).to_radians();
+        let pose = (fr > 12 && fr <= 24).then(|| crease_pose(beta));
+        sim.step_frame_moving(&mut col, &[pose.as_deref()]).unwrap();
+        let x = sim.positions();
+        for q in x {
+            let (a, b) = crease_sd(*q, beta);
+            // Never into either face (well within the contact distance).
+            assert!(a > 0.2 * th && b > 0.2 * th, "frame {fr}: {q:?} is {a} / {b} from the faces");
+        }
+        let v = x.iter().zip(&prev).map(|(a, b)| length(sub(*a, *b)) * opts.fps).fold(0.0f32, f32::max);
+        speeds.push(v);
+        prev = x.to_vec();
+    }
+    // While the crease closes the strip rides up the face it rests on
+    // (friction), then slides down into the V once it stops (frames 25 to
+    // 27, up to 0.15 m/s) and rests. Settled, not chattering: from frame
+    // 31 on (about 1000 substeps) slow and not speeding up.
+    let tail = &speeds[30..];
+    assert!(tail.iter().all(|&v| v < 1e-3), "speeds after settling {tail:?}");
+    assert!(speeds[59] <= speeds[30].max(1e-5), "speed grows: {} at frame 31, {} at 60", speeds[30], speeds[59]);
+    // At the bottom of the V, the contact distance from both faces.
+    let beta = 70f32.to_radians();
+    let low = sim.positions().iter().map(|q| crease_sd(*q, beta)).fold(f32::INFINITY, |m, (a, b)| m.min(a.max(b)));
+    assert!(low < 1.2 * th, "nothing reached the bottom: {low}");
+}
+
+#[test]
+fn crease_push_meets_both_planes_within_its_cap() {
+    let mut s = 3u64;
+    let mut rnd = || {
+        s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (s >> 40) as f32 / (1u64 << 24) as f32
+    };
+    for _ in 0..10_000 {
+        let (d1, d2) = (0.01 * rnd() - 0.004, 0.01 * rnd() - 0.004);
+        let c = 2.0 * rnd() - 1.0;
+        let (a, b) = crease_push(d1, d2, c);
+        assert!(a >= 0.0 && b >= 0.0);
+        // The push's length: at most 4x the deeper shortfall.
+        let len = (a * a + b * b + 2.0 * a * b * c).max(0.0).sqrt();
+        let cap = 4.0 * d1.max(d2).max(0.0);
+        assert!(len <= cap + 1e-7, "push {len} over the cap {cap} (d {d1} {d2}, c {c}: {a} {b})");
+        if 1.0 - c * c >= CREASE_DET_MIN {
+            // Both met: the push along each normal covers its shortfall.
+            assert!(a + c * b >= d1 - 1e-6 && c * a + b >= d2 - 1e-6, "d {d1} {d2} c {c}: {a} {b}");
+        }
+    }
+}

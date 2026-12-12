@@ -403,6 +403,18 @@ impl Bvh {
     /// The closest surface point to `p` within `sqrt(max_dist2)` (pass
     /// `f32::INFINITY` for no limit). Ties go to the lower leaf order.
     pub fn closest_point(&self, p: Point3, max_dist2: f32) -> Option<PointHit> {
+        self.closest_point_where(p, max_dist2, |_| true)
+    }
+
+    /// Like [`Bvh::closest_point`], over only the triangles `keep` accepts
+    /// (by input triangle index).
+    #[inline(always)]
+    pub(crate) fn closest_point_where(
+        &self,
+        p: Point3,
+        max_dist2: f32,
+        keep: impl Fn(u32) -> bool,
+    ) -> Option<PointHit> {
         if self.nodes.is_empty() {
             return None;
         }
@@ -421,6 +433,9 @@ impl Bvh {
             if node.count > 0 {
                 let s = node.first as usize;
                 for i in s..s + node.count as usize {
+                    if !keep(self.tri_id[i]) {
+                        continue;
+                    }
                     let (q, bary) = closest_on_tri(p, &self.verts[i]);
                     let dq = sub(q, p);
                     let d2 = dot(dq, dq);
