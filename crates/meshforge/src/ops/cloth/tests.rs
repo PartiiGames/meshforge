@@ -726,6 +726,131 @@ fn two_pin_sheet_sags_between_the_pins() {
     assert!(slack > 0.04 && slack > 2.0 * none, "sag {slack} with slack, {none} without");
 }
 
+/// Two `n` x `n` sheets in one mesh: a 0.6 m one at `y0` and a 0.4 m one
+/// above it at `y1`.
+fn two_layers(n: u32, y0: f32, y1: f32) -> Mesh {
+    let (a, b) = (sheet(n, 0.6, y0), sheet(n, 0.4, y1));
+    let mut p: Vec<Point3> = a.positions().to_vec();
+    p.extend_from_slice(b.positions());
+    let w = n + 1;
+    let mut f = Vec::new();
+    for off in [0, w * w] {
+        for j in 0..n {
+            for i in 0..n {
+                let q = off + j * w + i;
+                f.push([q, q + w, q + w + 1, q + 1]);
+            }
+        }
+    }
+    Mesh::from_polygons(&p, &f).unwrap()
+}
+
+#[test]
+fn layers_stay_apart_with_self_collision() {
+    // Both sheets fall onto a floor; the upper one lands on the lower.
+    let floor = ClothCollider::new(&sheet(4, 4.0, 0.0)).unwrap();
+    let n = 20;
+    let m = two_layers(n, 0.05, 0.1);
+    let lower = ((n + 1) * (n + 1)) as usize;
+    let run = |self_collision: bool| {
+        let opts = ClothOptions { self_collision, ..Default::default() };
+        let mut sim = ClothSim::new(&m, &[], &opts).unwrap();
+        sim.run(36, false, &[&floor]).unwrap();
+        let p = sim.positions();
+        let top_low = p[lower..].iter().map(|q| q[1]).fold(f32::INFINITY, f32::min);
+        let bottom_high = p[..lower].iter().map(|q| q[1]).fold(f32::NEG_INFINITY, f32::max);
+        let mut out = m.clone();
+        sim.write_back(&mut out);
+        let crossings = crate::ops::self_intersections(&out, usize::MAX).count;
+        (top_low, bottom_high, crossings)
+    };
+    let (top, bottom, crossings) = run(true);
+    // radius = min(thickness 0.005, 0.4 x 0.02 m edge) = 0.005.
+    assert!(top > bottom + 0.004, "upper sheet's lowest {top} vs lower sheet's highest {bottom}");
+    assert_eq!(crossings, 0);
+    // Without it the upper sheet falls through to the floor.
+    let (top, bottom, _) = run(false);
+    assert!(top <= bottom + 0.001, "upper {top}, lower {bottom}");
+}
+
+/// A capped cone as cloth, no gravity, 6 frames: (largest move from the
+/// start, seconds).
+fn cone_probe(self_collision: bool) -> (f32, f64) {
+    let m = Mesh::cone(0.3, 0.4, 2000, true);
+    let opts = ClothOptions { self_collision, gravity: [0.0; 3], ..Default::default() };
+    let t = std::time::Instant::now();
+    let mut sim = ClothSim::new(&m, &[], &opts).unwrap();
+    for _ in 0..6 {
+        sim.step_frame(&[]).unwrap();
+    }
+    let moved = sim
+        .positions()
+        .iter()
+        .zip(m.positions())
+        .map(|(p, q)| length(sub(*p, *q)))
+        .fold(0.0f32, f32::max);
+    (moved, t.elapsed().as_secs_f64())
+}
+
+#[test]
+fn cone_stays_put_with_self_collision() {
+    // The apex links to all 2000 base vertices and the base is one fan of
+    // slivers: every triangle touching a vertex's direct neighbours is
+    // excluded, so nothing pushes the apex through the base, and the
+    // contact scale follows the vertex spacing, not the long sides.
+    let (off, t_off) = cone_probe(false);
+    let (on, t_on) = cone_probe(true);
+    eprintln!("cone: moved {on:.4} m in {t_on:.2} s with self-collision, {off:.4} m in {t_off:.2} s without");
+    assert!(on < 0.1, "moved {on} m with self-collision ({off} without)");
+    assert!(t_on < 4.0 * t_off + 1.0, "{t_on:.2} s with self-collision, {t_off:.2} s without");
+}
+
+/// The two layers with every lower-layer vertex linked to the one above it
+/// (ladder quads along each row): another cloth with the same slots,
+/// whose rings cross the layers.
+fn two_layers_linked(n: u32) -> Mesh {
+    let m = two_layers(n, 0.05, 0.1);
+    let w = n + 1;
+    let mut f: Vec<[u32; 4]> = Vec::new();
+    for j in 0..w {
+        for i in 0..n {
+            let q = j * w + i;
+            f.push([q, q + 1, q + 1 + w * w, q + w * w]);
+        }
+    }
+    Mesh::from_polygons(m.positions(), &f).unwrap()
+}
+
+#[test]
+fn self_collision_does_not_depend_on_thread_history() {
+    // The candidate search keeps per-thread scratch: a cloth simulated
+    // after another one on the same thread must come out the same.
+    let floor = ClothCollider::new(&sheet(4, 4.0, 0.0)).unwrap();
+    let n = 20;
+    let run = |m: &Mesh| {
+        let mut sim = ClothSim::new(m, &[], &ClothOptions::default()).unwrap();
+        sim.run(36, false, &[&floor]).unwrap();
+        sim.positions().to_vec()
+    };
+    let m = two_layers(n, 0.05, 0.1);
+    // With rayon the search runs on the pool's workers: a one-thread pool
+    // makes both cloths run on the same worker.
+    #[cfg(feature = "rayon")]
+    let on_one_thread = |f: &(dyn Fn() -> Vec<Point3> + Sync)| {
+        rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap().install(f)
+    };
+    #[cfg(not(feature = "rayon"))]
+    let on_one_thread = |f: &(dyn Fn() -> Vec<Point3> + Sync)| {
+        std::thread::scope(|s| s.spawn(f).join().unwrap())
+    };
+    let fresh = on_one_thread(&|| run(&m));
+    let after = on_one_thread(&|| {
+        run(&two_layers_linked(n));
+        run(&m)
+    });
+    assert!(fresh == after, "the result depends on what ran before on the thread");
+}
+
 /// `memory_bytes` counts the contact planes and scratch, and stays within
 /// the per-vertex estimate `cloth_simulate` checks before it runs
 /// (`CLOTH_BYTES_PER_VERTEX` + `CLOTH_PLANE_BYTES` per collider).
@@ -733,6 +858,7 @@ fn two_pin_sheet_sags_between_the_pins() {
 fn memory_bytes_counts_planes_and_fits_the_estimate() {
     use crate::command::cloth_cmd::{
         CLOTH_BYTES_PER_COLLIDER_TRI, CLOTH_BYTES_PER_VERTEX, CLOTH_PLANE_BYTES,
+        CLOTH_SELF_BYTES_PER_VERTEX,
     };
     let ball = Mesh::uv_sphere(0.3, 24, 12);
     let col = ClothCollider::new(&ball).unwrap();
@@ -748,7 +874,7 @@ fn memory_bytes_counts_planes_and_fits_the_estimate() {
     let n = m.num_vertices();
     assert!(after >= before + n * 28, "{before} -> {after}");
     assert!(
-        (after as u64) <= n as u64 * (CLOTH_BYTES_PER_VERTEX + CLOTH_PLANE_BYTES),
+        (after as u64) <= n as u64 * (CLOTH_BYTES_PER_VERTEX + CLOTH_SELF_BYTES_PER_VERTEX + CLOTH_PLANE_BYTES),
         "{} bytes per vertex",
         after / n
     );
@@ -757,7 +883,7 @@ fn memory_bytes_counts_planes_and_fits_the_estimate() {
 #[test]
 #[ignore]
 fn sphere_debug() {
-    // SPHERE_CFG="n,size,radius,frames,damping,shear[,friction,bend,iterations,substeps];..." (Y up):
+    // SPHERE_CFG="n,size,radius,frames,damping,shear[,friction,bend,iterations,substeps,self_collision];..." (Y up):
     // the bench's sphere drape (density 0.15, thickness 5 mm, Blender's
     // bending) at any scale; prints the RMS speed of the free vertices on and
     // off the sphere every 24 frames.
@@ -778,6 +904,7 @@ fn sphere_debug() {
             friction: v.get(6).copied().unwrap_or(d.friction),
             stretch_iterations: v.get(8).map_or(d.stretch_iterations, |&x| x as u32),
             substeps: v.get(9).map_or(d.substeps, |&x| x as u32),
+            self_collision: v.get(10).is_none_or(|&x| x > 0.0),
             ..d
         };
         let mut s = ClothSim::new(&m, &[], &o).unwrap();
@@ -849,7 +976,8 @@ fn sphere_debug() {
             }
             prev = s.positions().to_vec();
         }
-        println!("{run}: {:.2}s{line}", t0.elapsed().as_secs_f32());
+        let (b, c) = s.selfc.as_ref().map_or((0, 0), |c| (c.builds, c.contacts));
+        println!("{run}: {:.2}s self-collision builds {b} contacts at the end {c}{line}", t0.elapsed().as_secs_f32());
     }
 }
 

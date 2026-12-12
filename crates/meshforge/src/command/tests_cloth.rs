@@ -192,7 +192,7 @@ fn docs_table_cloth_example() {
   {"op":"create_primitive","kind":"cylinder","name":"table","radius":0.5,"height":0.8,"segments":64,"center":[0,0.4,0]},
   {"op":"create_primitive","kind":"grid","name":"cloth","nx":120,"ny":120,"size_x":1.6,"size_y":1.6},
   {"op":"transform","object":"cloth","target":"object","rotate_deg":[-90,0,0],"translate":[0,0.81,0]},
-  {"op":"cloth_simulate","object":"cloth","colliders":["table"],"frames":240}
+  {"op":"cloth_simulate","object":"cloth","colliders":["table"],"frames":180}
 ]"#,
     ))
     .unwrap();
@@ -244,14 +244,14 @@ fn cloth_memory_names_the_larger_share() {
 
 #[test]
 fn check_cloth_work_refusal_names_the_larger_share() {
-    use super::cloth_cmd::{cloth_memory_check, CLOTH_BYTES_PER_COLLIDER_TRI, CLOTH_BYTES_PER_VERTEX, CLOTH_PLANE_BYTES};
-    let field = |verts: u64, colliders: u64, tris: u64, limit: u64| match cloth_memory_check("cloth_simulate", verts, colliders, tris, limit) {
+    use super::cloth_cmd::{cloth_memory_check, CLOTH_BYTES_PER_COLLIDER_TRI, CLOTH_BYTES_PER_VERTEX, CLOTH_PLANE_BYTES, CLOTH_SELF_BYTES_PER_VERTEX};
+    let field = |verts: u64, colliders: u64, tris: u64, limit: u64| match cloth_memory_check("cloth_simulate", verts, colliders, tris, true, limit) {
         Ok(()) => None,
         Err(CommandError::BudgetExceeded { limit_kind, field, estimated_faces, .. }) => {
             assert_eq!(limit_kind.as_deref(), Some("cloth_memory"));
             assert_eq!(
                 estimated_faces,
-                verts * (CLOTH_BYTES_PER_VERTEX + CLOTH_PLANE_BYTES * colliders) + tris * CLOTH_BYTES_PER_COLLIDER_TRI
+                verts * (CLOTH_BYTES_PER_VERTEX + CLOTH_SELF_BYTES_PER_VERTEX + CLOTH_PLANE_BYTES * colliders) + tris * CLOTH_BYTES_PER_COLLIDER_TRI
             );
             field
         }
@@ -263,6 +263,10 @@ fn check_cloth_work_refusal_names_the_larger_share() {
     assert_eq!(field(10_000, 1, 10, 1 << 20).as_deref(), Some("object"));
     // ... a small cloth on a big collider names the colliders.
     assert_eq!(field(10, 1, 10_000, 1 << 20).as_deref(), Some("colliders"));
+    // Self-collision's share counts only when it is on.
+    let n = (1 << 20) / (CLOTH_BYTES_PER_VERTEX + CLOTH_SELF_BYTES_PER_VERTEX);
+    assert!(cloth_memory_check("cloth_simulate", n + 1, 0, 0, true, 1 << 20).is_err());
+    assert!(cloth_memory_check("cloth_simulate", n + 1, 0, 0, false, 1 << 20).is_ok());
 }
 
 /// `preset` sets density, stiffness and damping; explicit fields override
@@ -291,6 +295,7 @@ fn preset_fills_the_fabric_and_fields_override_it() {
             damping,
             thickness: None,
             friction: None,
+            self_collision: None,
             gravity: None,
             fps: None,
             substeps: None,

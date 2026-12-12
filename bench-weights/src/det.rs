@@ -156,10 +156,33 @@ fn cloth_drape_hash() -> u64 {
     h
 }
 
+/// A tall 9x61 strip dropped on end onto a floor with a slight sideways
+/// pull, so it buckles and piles onto itself (`cloth_simulate` with
+/// `self_collision`, trig-free inputs): FNV-1a 64 over its positions as f32
+/// bits. With `self_collision` false the result differs (the contacts act).
+fn cloth_self_hash_with(self_collision: bool) -> u64 {
+    let batch = format!(
+        r#"[{{"op":"create_primitive","kind":"grid","name":"strip","nx":8,"ny":60,"size_x":0.2,"size_y":1.5,"center":[0,0.76,0]}},{{"op":"create_primitive","kind":"cube","name":"floor","size":[2,0.2,2],"center":[0,-0.1,0]}},{{"op":"cloth_simulate","object":"strip","colliders":["floor"],"frames":36,"until_rest":false,"gravity":[0,-9.81,0.5],"self_collision":{self_collision}}}]"#
+    );
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(&batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for x in s.preview_buffers("strip", false).unwrap().positions {
+        fnv(&mut h, &x.to_bits().to_le_bytes());
+    }
+    h
+}
+
+fn cloth_self_hash() -> u64 {
+    cloth_self_hash_with(true)
+}
+
 pub fn run() {
     // Synthetic, so it runs without testdata/cc0.
     println!("    (\"pose/leg\", 0x{:016x}),", pose_leg_hash());
     println!("    (\"cloth/drape\", 0x{:016x}),", cloth_drape_hash());
+    println!("    (\"cloth/self\", 0x{:016x}),", cloth_self_hash());
     let Some(d) = dir() else {
         println!("SKIP: testdata/cc0 not found");
         return;

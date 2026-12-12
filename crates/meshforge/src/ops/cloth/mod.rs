@@ -41,9 +41,13 @@
 
 mod collide;
 pub mod presets;
+mod selfcol;
 
 pub use collide::{ClothCollider, ColliderHit};
 pub use presets::{fabric_preset, FabricPreset, FABRIC_PRESETS};
+/// Most vertices self-collision excludes around one vertex beyond its
+/// direct neighbours (the deeper rings).
+pub const SELF_RING_CAP: usize = selfcol::RING_CAP;
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
@@ -103,6 +107,10 @@ pub struct ClothOptions {
     /// free vertices stays below this (m/s) for three frames in a row.
     /// Default 0.01.
     pub rest_speed: f32,
+    /// Keep the cloth from passing through itself (default on): every
+    /// vertex stays `min(thickness, 0.4 x mean edge)` from the triangles
+    /// not within four links of it, with `friction` against them.
+    pub self_collision: bool,
 }
 
 impl Default for ClothOptions {
@@ -122,6 +130,7 @@ impl Default for ClothOptions {
             attachments: true,
             attachment_slack: 0.1,
             rest_speed: 0.01,
+            self_collision: true,
         }
     }
 }
@@ -390,6 +399,8 @@ pub struct ClothSim {
     planes: Vec<Option<(Point3, Vec3)>>,
     plane_from: Vec<Point3>,
     plane_reach: Vec<f32>,
+    /// Self-collision, when on (see `selfcol`).
+    selfc: Option<selfcol::SelfCollision>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -722,6 +733,37 @@ impl ClothSim {
 
         let bend = color(bend, |b| b.v, n);
         let iso = color(iso, |b| b.v, n);
+        let selfc = if opts.self_collision {
+            let mut lens: Vec<f32> = edges.iter().map(|e| e.2).filter(|&l| l > 0.0).collect();
+            let mean_edge = lens.iter().sum::<f32>() / lens.len().max(1) as f32;
+            let median = |v: &mut Vec<f32>| {
+                if v.is_empty() {
+                    0.0
+                } else {
+                    let q = v.len() / 2;
+                    *v.select_nth_unstable_by(q, f32::total_cmp).1
+                }
+            };
+            let median_edge = median(&mut lens);
+            let mut areas: Vec<f32> = tris
+                .iter()
+                .map(|t| {
+                    let (a, b, c) = (x[t[0] as usize], x[t[1] as usize], x[t[2] as usize]);
+                    0.5 * length(cross(sub(b, a), sub(c, a)))
+                })
+                .collect();
+            let median_area = median(&mut areas);
+            drop(areas);
+            let edge = selfcol::contact_edge(mean_edge, median_edge, median_area);
+            let links: Vec<(u32, u32)> = edges
+                .iter()
+                .map(|&(a, b, _)| (a, b))
+                .chain(shear.iter().map(|&(a, b, _)| (a, b)))
+                .collect();
+            selfcol::SelfCollision::new(n, tris, &links, opts.thickness, edge)
+        } else {
+            None
+        };
         Ok(ClothSim {
             opts: opts.clone(),
             prev: x.clone(),
@@ -749,6 +791,7 @@ impl ClothSim {
             planes: Vec::new(),
             plane_from: Vec::new(),
             plane_reach: Vec::new(),
+            selfc,
         })
     }
 
@@ -778,6 +821,12 @@ impl ClothSim {
         )
     }
 
+    /// The self-collision contact distance (m), or `None` without
+    /// self-collision.
+    pub fn self_collision_radius(&self) -> Option<f32> {
+        self.selfc.as_ref().map(|c| c.radius)
+    }
+
     /// Heap bytes held by the simulation (constraints, blocks, contact
     /// planes and scratch included).
     pub fn memory_bytes(&self) -> usize {
@@ -799,6 +848,7 @@ impl ClothSim {
             + self.scratch.bend.capacity() * std::mem::size_of::<Option<(f32, [Vec3; 4])>>()
             + self.scratch.iso.capacity() * 12
             + self.scratch.collide.capacity() * std::mem::size_of::<(Point3, Vec3, f32)>()
+            + self.selfc.as_ref().map_or(0, |c| c.memory_bytes())
     }
 
     /// Simulates one frame against `colliders`.
@@ -903,6 +953,9 @@ impl ClothSim {
                 let l = l2.sqrt();
                 self.x[a.v as usize] = add(p, scale(d, a.dist / l));
             }
+        }
+        if let Some(sc) = &mut self.selfc {
+            sc.solve(&mut self.x, &self.prev, &self.w, &self.free, self.opts.friction);
         }
         let inv_h = 1.0 / h;
         if colliders.is_empty() {

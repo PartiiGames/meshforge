@@ -142,6 +142,9 @@ pub fn options(p: &Value) -> Result<ClothOptions, String> {
     o.bend = f(&m, "bend", o.bend as f64) as f32;
     o.damping = f(&m, "damping", o.damping as f64) as f32;
     o.friction = f(&m, "friction", o.friction as f64) as f32;
+    if let Some(b) = m.get("self_collision") {
+        o.self_collision = b.as_bool().ok_or("meshforge.self_collision: expected true or false")?;
+    }
     o.validate().map_err(|e| e.to_string())?;
     Ok(o)
 }
@@ -395,6 +398,8 @@ pub fn prepare(op: &str, p: &Value, _input: &Value) -> Option<Result<(String, Ru
                 "shear": opts.shear,
                 "friction": opts.friction,
                 "damping": opts.damping,
+                "self_collision": opts.self_collision,
+                "self_radius": sim.self_collision_radius(),
                 "constraints": { "stretch_shear": ns, "bend": nb, "attach": na, "colours": nc },
                 "self_report": {
                     "max_strain": rep.max_strain,

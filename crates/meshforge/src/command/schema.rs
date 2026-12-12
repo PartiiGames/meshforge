@@ -1506,7 +1506,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "cloth_simulate",
-        summary: "Simulates object as cloth (XPBD: stretch, shear and bending in physical units) falling under gravity onto static colliders, with pin vertices held in place, for frames frames or until it comes to rest, and keeps the settled shape (vertices move, topology stays; undo restores). Deterministic. Units: metres, kg, seconds; Y is up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, pinned, penetrations, max_penetration, colliders}. Self-collision is not handled yet.",
+        summary: "Simulates object as cloth (XPBD: stretch, shear and bending in physical units) falling under gravity onto static colliders, with pin vertices held in place, for frames frames or until it comes to rest, and keeps the settled shape (vertices move, topology stays; undo restores). Deterministic. Units: metres, kg, seconds; Y is up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, pinned, penetrations, max_penetration, colliders}.",
         fields: &[
             Field::req("object", "string", "The cloth: a sheet (create_primitive grid) or a garment; quads or triangles."),
             Field::opt("colliders", "string[]", "Objects the cloth collides with (static; closed meshes or surfaces facing the cloth); their evaluated meshes are used."),
@@ -1524,6 +1524,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("damping", "number", "Velocity damping (1/s); default 1.").range(0.0, 1e4),
             Field::opt("thickness", "number", "Distance kept from colliders.").def("0.005").range(0.0, 1e3),
             Field::opt("friction", "number", "Friction coefficient against colliders.").def("0.5").range(0.0, 100.0),
+            Field::opt("self_collision", "bool", "Keep the cloth from passing through itself (folds and layers); false is faster.").def("true"),
             Field::opt("gravity", "number[3]", "Gravity (m/s²).").def("[0,-9.81,0]"),
             Field::opt("fps", "number", "Frames per second.").def("24").range(1e-3, 1e4),
             Field::opt("substeps", "int", "Solver substeps per frame (more: stiffer and slower).").def("32").range(1.0, 256.0),
