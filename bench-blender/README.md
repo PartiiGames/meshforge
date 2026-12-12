@@ -1703,53 +1703,66 @@ Which rows count: `compare.py` puts a row in the geometric mean and the 2x tally
 
 `cloth-moving scenes <dir>` writes two Z-up scenes; `cloth-moving run <dir>`
 runs ours and `blender -b --python bench-blender/cloth_moving.py -- <dir>
-blender_cqN N` runs Blender 5.0.1's cloth (default material: quality 5,
-the scene's vertex mass, collision quality N, self-collision off on both
-sides) with the collider as a keyframed object with a Collision modifier
-and, when the cloth is pinned to it, the cloth parented to it. Ours uses
-the calibrated Blender-default material. `cloth-moving measure <dir>`
-reads each side's frames and writes the table.
+blender_cqN N` runs Blender 5.0.1's cloth with the collider as a keyframed
+object with a Collision modifier and, when the cloth is pinned to it, the
+cloth parented to it. `cloth-moving measure <dir>` reads each side's
+frames and writes the table.
 
-- `ball_curtain`: a 0.6 m curtain pinned at its top edge; a 10 cm ball
-  waits 12 frames, then moves into it at 4 m/s (17 cm a frame) until its
-  centre is 5 cm past the curtain's plane.
+Each side's settings:
+
+- Blender: default cloth material, quality 5 (5 steps a frame), the
+  scene's vertex mass, collision quality N (2 or 5), cloth collision
+  distance 5 mm (the scene's thickness), the Collision modifier's
+  `thickness_outer` 0.001, self-collision off.
+- Ours: the calibrated Blender-default material, 32 substeps a frame (8
+  stretch iterations each), thickness 5 mm, self-collision off (our
+  default).
+
+Scenes:
+
+- `ball_curtain`: a 0.8 m curtain (30 x 30 quads) pinned at its top
+  edge; a ball of radius 10 cm waits 12 frames, then moves into it at
+  4 m/s (17 cm a frame) until its centre is 5 cm past the curtain's
+  plane.
 - `skirt_turn`: a tube skirt pinned at its waistband to a cylinder that
   turns 180°/s and moves 0.6 m/s, 54 frames.
 
-Columns: vertices inside the collider at a frame end (most over the run);
-vertices behind the ball, in its shadow and more than two thicknesses off
-its surface (cloth it passed through); self-crossings (edges through
-triangles, most / last frame); pin drift (pinned vertices off their bound
-surface point); time for the whole run. Path crossings (vertex paths that
-cross the surface within a frame) is a diagnostic only: cloth sliding
-round the ball also counts.
+Columns: vertices inside the collider at a frame end (most over the run)
+and the deepest of them; vertices behind the ball, in its shadow and more
+than two thicknesses off its surface (cloth it passed through);
+self-crossings (edges through triangles, most / last frame); pin drift
+(pinned vertices off their bound surface point); time for the whole run.
+Path crossings (vertex paths that cross the surface within a frame) is a
+diagnostic only: cloth sliding round the ball also counts.
 
 Boat default VM bx_ajycmf6a (4 vCPU AMD EPYC), sha a1dfaec8 (on main
-1e1292be), 4 threads both sides, self-collision off on both sides (our
-default; the Blender script turns it off), 2 rounds in alternating order;
-every row identical in both rounds except time (round 1 / round 2). The
+1e1292be), 4 threads both sides, 2 rounds in alternating order; every
+row identical in both rounds except time (round 1 / round 2). The
 1-minute load read 0.96-0.97 before every run and 1.18 at the end (this
 VM's load average barely moved during the run). This VM ran both sides
-about 1.7x slower than the one at f427301d; compare within the table.
+about 1.7x slower than an earlier one; compare within the table. Later
+commits on the branch leave both scenes' output bit-identical (checked
+with `cmp` on our frames), so these rows stand.
 
-| scene | side | most inside | behind (most / last) | self-x (most / last) | pin drift | time (ms) |
-|---|---|---|---|---|---|---|
-| ball_curtain | Blender, collision quality 2 | 10 | 0 / 0 | 3 / 0 | 0 | 399 / 414 |
-| ball_curtain | Blender, collision quality 5 | 9 | 0 / 0 | 0 / 0 | 0 | 449 / 435 |
-| ball_curtain | ours | 0 | 0 / 0 | 44 / 1 | 0 | 416 / 445 |
-| skirt_turn | Blender, collision quality 2 | 0 | - | 0 / 0 | 0 | 634 / 576 |
-| skirt_turn | Blender, collision quality 5 | 0 | - | 0 / 0 | 0 | 647 / 626 |
-| skirt_turn | ours | 0 | - | 0 / 0 | 0 | 389 / 431 |
+| scene | side | most inside | deepest inside (mm) | behind (most / last) | self-x (most / last) | pin drift | time (ms) |
+|---|---|---|---|---|---|---|---|
+| ball_curtain | Blender, collision quality 2 | 10 | 46.3 | 0 / 0 | 3 / 0 | 0 | 399 / 414 |
+| ball_curtain | Blender, collision quality 5 | 9 | 46.3 | 0 / 0 | 0 / 0 | 0 | 449 / 435 |
+| ball_curtain | ours | 0 | 0 | 0 / 0 | 44 / 1 | 0 | 416 / 445 |
+| skirt_turn | Blender, collision quality 2 | 0 | 0 | - | 0 / 0 | 0 | 634 / 576 |
+| skirt_turn | Blender, collision quality 5 | 0 | 0 | - | 0 / 0 | 0 | 647 / 626 |
+| skirt_turn | ours | 0 | 0 | - | 0 / 0 | 0 | 389 / 431 |
 
-Reading: on the fast ball ours keeps every vertex out of the collider,
-Blender leaves 9-10 inside; ours takes 0.93-0.96x Blender's time at
-collision quality 2 (0.98-1.08x at 5). Ours shows up to 44 self-crossings
-while the ball pushes the curtain into folds (1 at the end) with
-self-collision off. On the skirt both are clean and ours is 1.3-1.6x
-faster. Profile of the ball scene (perf, 1 thread, luzz): 85 % of our
-time is the stretch sweep (serial Gauss-Seidel over 3,630 constraints,
-32 substeps x 8 iterations a frame), about 3 % bending, 1.8 % contact,
-1 % contact-plane queries; posing, refits and normals do not show. Refit
-of the collider tree (65,024-triangle sphere, same VM): refit plus
-normals 4.94 ms against a rebuild of 44.75 ms (9.1x) on 4 threads, 5.75
-against 47.77 ms on 1.
+Reading: on the fast ball ours keeps every vertex out of the collider;
+Blender leaves 9-10 inside, up to 46 mm deep. Ours is SLOWER there:
+1.04-1.08x Blender's time at collision quality 2, and 0.93-1.02x at
+quality 5 (one round faster, one slower). Ours shows up to 44
+self-crossings while the ball pushes the curtain into folds (1 at the
+end) with self-collision off. On the skirt both are clean and ours is
+faster: 1.3-1.7x. Profile of the ball scene (perf, 1 thread, luzz): 85 %
+of our time is the stretch sweep (serial Gauss-Seidel over 3,630
+constraints, 32 substeps x 8 iterations a frame), about 3 % bending,
+1.8 % contact, 1 % contact-plane queries; posing, refits and normals do
+not show. Refit of the collider tree (65,024-triangle sphere, same VM):
+refit plus normals 4.94 ms against a rebuild of 44.75 ms (9.1x) on 4
+threads, 5.75 against 47.77 ms on 1.

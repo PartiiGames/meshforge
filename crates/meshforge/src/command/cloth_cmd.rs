@@ -577,7 +577,7 @@ impl Session {
         }
         if sim.fast_collider_frames() > 0 {
             warnings.push(format!(
-                "cloth_simulate: in {} frames a collider moved more than half its size in one substep, so cloth may have passed through it; raise substeps",
+                "cloth_simulate: in {} frames a collider moved more than an eighth of its thickness (its extent across its thinnest axis, at least twice the cloth's thickness) in one substep, so cloth may have passed through it; raise substeps",
                 sim.fast_collider_frames()
             ));
         }
@@ -698,12 +698,16 @@ impl Session {
                 (self.display_of(o), None)
             };
             // Turned about the pivot and moved, every vertex stays within
-            // MAX_COORDINATE (skinning keeps the skinned shape's extent).
+            // MAX_COORDINATE. Skinning turns parts about joints inside the
+            // shape, which can carry a vertex up to about twice the shape's
+            // reach from the pivot (an arm swung to the other side), so a
+            // skinned collider is bounded with twice its reach.
             let reach = base
                 .positions()
                 .iter()
                 .map(|p| length(sub(*p, pivot)))
-                .fold(0.0f32, f32::max);
+                .fold(0.0f32, f32::max)
+                * if skel.is_some() { 2.0 } else { 1.0 };
             let far = pivot.iter().fold(0.0f32, |a, c| a.max(c.abs())) + reach;
             if let Some(k) = m.keys.iter().find(|k| {
                 far + k.translate.map_or(0.0, |t| t.iter().fold(0.0f32, |a, c| a.max(c.abs()))) > MAX_COORDINATE

@@ -59,10 +59,14 @@ struct Motion {
     vel: Vec<Vec3>,
     /// Fastest vertex this frame (m/s).
     max_speed: f32,
-    /// Half the smallest extent of the target pose's bounding box: how far
-    /// the collider may move in one plane window (see
+    /// Half its thickness at the target pose (see
     /// [`ClothCollider::half_size`]).
     half_size: f32,
+    /// Where `pos` is in the current motion (0 = `from`, 1 = `to`).
+    now: f32,
+    /// `pos`, `from` and `to` are equal and `vel` is zero: holding and
+    /// moving in time change nothing (O(1)).
+    still: bool,
     /// The triangle across each triangle's edge opposite corner `k`, if
     /// that edge has exactly two triangles (`u32::MAX` otherwise: its
     /// pseudo-normal is then the face normal once the collider moves).
@@ -265,10 +269,12 @@ impl ClothCollider {
         self.motion.as_ref().map_or(0.0, |m| m.max_speed)
     }
 
-    /// Half the smallest extent of the moving collider's bounding box at
-    /// its target pose (0 when static): the simulation keeps the collider's
-    /// travel per contact window under half of this. A rough size: a thin
-    /// part of a large collider (an arm of a body) is thinner than this.
+    /// Half the moving collider's thickness at its target pose (0 when
+    /// static): its extent along its thinnest principal axis (the axis of
+    /// least spread of its vertices), so it does not depend on how the
+    /// collider is turned. The simulation keeps the collider's travel per
+    /// contact window under a quarter of this. A whole-collider measure: a thin
+    /// part of a large collider (a hand on a body) is thinner than this.
     pub fn half_size(&self) -> f32 {
         self.motion.as_ref().map_or(0.0, |m| m.half_size)
     }
@@ -298,13 +304,22 @@ impl ClothCollider {
             max2 = max2.max(dot(*v, *v));
         }
         m.max_speed = max2.sqrt();
-        m.half_size = half_extent(&m.to);
+        m.half_size = 0.5 * thickness(&m.to);
+        m.now = 0.0;
+        // Zero speed: `to` equals `from`, which is `pos`.
+        m.still = m.max_speed == 0.0;
         true
     }
 
-    /// Holds a moving collider still for a frame (velocity zero).
+    /// Holds a moving collider still for a frame (velocity zero). O(1)
+    /// when it is already still.
     pub fn hold(&mut self) {
         if let Some(m) = self.motion.as_deref_mut() {
+            if m.still {
+                return;
+            }
+            m.still = true;
+            m.now = 0.0;
             m.from.copy_from_slice(&m.pos);
             m.to.copy_from_slice(&m.pos);
             m.vel.fill([0.0; 3]);
@@ -318,9 +333,11 @@ impl ClothCollider {
         let Some(m) = self.motion.as_deref_mut() else {
             return;
         };
-        if (m.max_speed == 0.0 && m.pos == m.to) || (t <= 0.0 && m.pos == m.from) {
+        // Already there (`lerp` gives `to` for any t >= 1).
+        if m.still || t == m.now || (t >= 1.0 && m.now >= 1.0) {
             return;
         }
+        m.now = t;
         {
             let (from, to) = (&m.from, &m.to);
             crate::ops::util::fill(&mut m.pos, |i| lerp(from[i], to[i], t));
@@ -501,17 +518,84 @@ impl ClothCollider {
     }
 }
 
-/// Half the smallest extent of the bounding box of `p`.
-fn half_extent(p: &[Point3]) -> f32 {
-    let mut lo = [f32::INFINITY; 3];
-    let mut hi = [f32::NEG_INFINITY; 3];
+/// Thickness of the point set `p`: its extent along the eigenvector of
+/// the smallest eigenvalue of its covariance (its thinnest principal
+/// axis), so the same for any rotation of `p`. 0 for a flat set.
+pub(crate) fn thickness(p: &[Point3]) -> f32 {
+    if p.is_empty() {
+        return 0.0;
+    }
+    let n = p.len() as f64;
+    let mut mean = [0.0f64; 3];
     for q in p {
         for k in 0..3 {
-            lo[k] = lo[k].min(q[k]);
-            hi[k] = hi[k].max(q[k]);
+            mean[k] += q[k] as f64;
         }
     }
-    (0..3).map(|k| hi[k] - lo[k]).fold(f32::INFINITY, f32::min).max(0.0) * 0.5
+    mean = mean.map(|c| c / n);
+    let mut a = [[0.0f64; 3]; 3];
+    for q in p {
+        let d = [0, 1, 2].map(|k| q[k] as f64 - mean[k]);
+        for i in 0..3 {
+            for j in 0..3 {
+                a[i][j] += d[i] * d[j];
+            }
+        }
+    }
+    let axis = sym3_min_axis(a);
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for q in p {
+        let t = (0..3).map(|k| (q[k] as f64 - mean[k]) * axis[k]).sum::<f64>();
+        lo = lo.min(t);
+        hi = hi.max(t);
+    }
+    (hi - lo).max(0.0) as f32
+}
+
+/// Unit eigenvector of the smallest eigenvalue of the symmetric 3x3 `a`
+/// (cyclic Jacobi rotations; deterministic, `sqrt` only).
+fn sym3_min_axis(mut a: [[f64; 3]; 3]) -> [f64; 3] {
+    let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    for _ in 0..32 {
+        let mut done = true;
+        for (p, q) in [(0, 1), (0, 2), (1, 2)] {
+            let scale = a[p][p].abs() + a[q][q].abs();
+            if a[p][q].abs() <= 1e-15 * scale || a[p][q] == 0.0 {
+                continue;
+            }
+            done = false;
+            let theta = (a[q][q] - a[p][p]) / (2.0 * a[p][q]);
+            let sign = if theta >= 0.0 { 1.0 } else { -1.0 };
+            let t = sign / (theta.abs() + (theta * theta + 1.0).sqrt());
+            let c = 1.0 / (t * t + 1.0).sqrt();
+            let s = t * c;
+            for k in 0..3 {
+                let (x, y) = (a[k][p], a[k][q]);
+                a[k][p] = c * x - s * y;
+                a[k][q] = s * x + c * y;
+            }
+            for k in 0..3 {
+                let (x, y) = (a[p][k], a[q][k]);
+                a[p][k] = c * x - s * y;
+                a[q][k] = s * x + c * y;
+            }
+            for row in &mut v {
+                let (x, y) = (row[p], row[q]);
+                row[p] = c * x - s * y;
+                row[q] = s * x + c * y;
+            }
+        }
+        if done {
+            break;
+        }
+    }
+    let mut k = 0;
+    for j in 1..3 {
+        if a[j][j] < a[k][k] {
+            k = j;
+        }
+    }
+    [v[0][k], v[1][k], v[2][k]]
 }
 
 impl Motion {
@@ -547,6 +631,8 @@ impl Motion {
             vel: vec![[0.0; 3]; n],
             max_speed: 0.0,
             half_size: 0.0,
+            now: 0.0,
+            still: true,
             nbr,
             slots,
         }

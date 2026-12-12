@@ -197,3 +197,27 @@ fn motion_warnings() {
     assert_eq!(out["ok"], true, "{out}");
     assert!(out.to_string().contains("passed through"), "{out}");
 }
+
+/// Warnings on bound pins: far off the surface (more than 4x thickness)
+/// and on sliver triangles.
+#[test]
+fn pin_binding_warnings() {
+    // The skirt's waistband is 1 cm off the body: far for a 1 mm cloth.
+    let mut s = Session::new();
+    skirt_scene(&mut s);
+    let mut c = skirt_cmd();
+    c["thickness"] = json!(0.001);
+    c["frames"] = json!(1);
+    let out = run(&mut s, c);
+    assert_eq!(out["ok"], true, "{out}");
+    assert!(out.to_string().contains("from the surface of 'body' (more than 4x thickness)"), "{out}");
+    assert!(!out.to_string().contains("sliver"), "{out}");
+    // A pin over a sliver triangle (its third corner 1 mm off its 1 m edge).
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"import_obj","name":"col","data":"diAwIDAgMAp2IDEgMCAwCnYgMCAwIDEKdiAyIDAgMAp2IDMgMCAwCnYgMi41IDAgMC4wMDEKZiAxIDIgMwpmIDQgNSA2Cg=="}));
+    ok(&mut s, json!({"op":"import_obj","name":"cloth","data":"diAwLjIgMC4wMDIgMC4yCnYgMi41IDAuMDAyIDAuMDAwNQp2IDAuNCAwLjAwMiAwLjIKZiAxIDIgMwo="}));
+    let out = run(&mut s, json!({"op":"cloth_simulate","object":"cloth","colliders":["col"],
+        "pin":{"in_box":{"min":[-10,-10,-10],"max":[10,10,10]},"domain":"vertices"},"pin_to":"col","frames":1,"until_rest":false}));
+    assert_eq!(out["ok"], true, "{out}");
+    assert!(out.to_string().contains("1 pins are bound to sliver triangles of 'col'"), "{out}");
+}

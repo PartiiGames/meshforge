@@ -26,7 +26,7 @@
 //!
 //! Measured on every side with the same code:
 //! - inside: the most cloth vertices inside the collider at a frame's end
-//!   (cloth caught in it);
+//!   (cloth caught in it), and the deepest of them (mm);
 //! - behind (the ball): the most cloth vertices in the ball's shadow behind
 //!   it and off its surface (in its own frame: behind its centre along its
 //!   motion, within its radius of the axis, more than two thicknesses from
@@ -304,6 +304,8 @@ struct Metrics {
     behind_last: usize,
     tunnel: usize,
     inside_max: usize,
+    /// Deepest a cloth vertex was inside the collider at a frame end (m).
+    depth_max: f32,
     self_x_max: usize,
     self_x_last: usize,
     pin_drift: f32,
@@ -322,9 +324,11 @@ fn measure(dir: &Path, s: &Scene, side: &str) -> Option<Metrics> {
     let tris: Vec<[u32; 3]> = s.col_f.iter().flat_map(|f| (1..f.len() - 1).map(move |k| [f[0], f[k], f[k + 1]])).collect();
     let bvh = Bvh::new(&s.col_v, &tris);
     let rest = ClothCollider::from_triangles(s.col_v.clone(), tris.clone()).unwrap();
-    let inside = |p: Point3| rest.query(p, f32::INFINITY).is_some_and(|h| h.signed_distance < 0.0);
+    let depth = |p: Point3| rest.query(p, f32::INFINITY).map_or(0.0, |h| (-h.signed_distance).max(0.0));
+    let inside = |p: Point3| depth(p) > 0.0;
     let mut tunnel = 0;
     let mut inside_max = 0;
+    let mut depth_max = 0.0f32;
     let (mut behind_max, mut behind_last) = (0, 0);
     for f in 1..frames.len() {
         let mut ins = 0;
@@ -335,8 +339,9 @@ fn measure(dir: &Path, s: &Scene, side: &str) -> Option<Metrics> {
             }
             let a = rz_inv(pa, &s.motion[f - 1]);
             let b = rz_inv(pb, &s.motion[f]);
-            let end_in = inside(b);
-            ins += end_in as usize;
+            let d = depth(b);
+            depth_max = depth_max.max(d);
+            ins += (d > 0.0) as usize;
             if !inside(a) && bvh.intersect_any(a, sub(b, a), 0.0, 1.0) {
                 tunnel += 1;
             }
@@ -395,6 +400,7 @@ fn measure(dir: &Path, s: &Scene, side: &str) -> Option<Metrics> {
         behind_last,
         tunnel,
         inside_max,
+        depth_max,
         self_x_max,
         self_x_last,
         pin_drift,
@@ -431,8 +437,8 @@ fn main() {
         "measure" => {
             let mut ok = true;
             let mut out = Vec::new();
-            println!("| scene | side | most inside at a frame end | behind the ball (most / last) | self-x (most / last) | pin drift (mm) | time (ms) | path crossings (diag.) |");
-            println!("|---|---|---|---|---|---|---|---|");
+            println!("| scene | side | most inside at a frame end | deepest inside (mm) | behind the ball (most / last) | self-x (most / last) | pin drift (mm) | time (ms) | path crossings (diag.) |");
+            println!("|---|---|---|---|---|---|---|---|---|");
             for name in SCENES {
                 let s = load(&dir, name);
                 let mut sides: Vec<String> = std::fs::read_dir(dir.join(name))
@@ -451,10 +457,10 @@ fn main() {
                         Some(m) => {
                             let behind = if s.shadow.is_some() { format!("{} / {}", m.behind_max, m.behind_last) } else { "-".into() };
                             println!(
-                                "| {name} | {side} | {} | {behind} | {} / {} | {:.3} | {:.1} | {} |",
-                                m.inside_max, m.self_x_max, m.self_x_last, m.pin_drift * 1e3, m.ms, m.tunnel
+                                "| {name} | {side} | {} | {:.2} | {behind} | {} / {} | {:.3} | {:.1} | {} |",
+                                m.inside_max, m.depth_max * 1e3, m.self_x_max, m.self_x_last, m.pin_drift * 1e3, m.ms, m.tunnel
                             );
-                            out.push(json!({"scene": name, "side": side, "crossings": m.tunnel, "inside_max": m.inside_max,
+                            out.push(json!({"scene": name, "side": side, "crossings": m.tunnel, "inside_max": m.inside_max, "depth_max_m": m.depth_max,
                                 "behind_max": m.behind_max, "behind_last": m.behind_last,
                                 "self_x_max": m.self_x_max, "self_x_last": m.self_x_last, "pin_drift_m": m.pin_drift, "ms": m.ms}));
                         }

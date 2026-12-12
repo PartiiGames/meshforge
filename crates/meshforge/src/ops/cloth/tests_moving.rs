@@ -196,21 +196,157 @@ fn ball_probe(r: f32, substeps: u32) -> (usize, usize, u32) {
 }
 
 /// Fewer substeps (a window covers more of the ball's travel) and small
-/// balls: contact holds while the ball moves at most half its radius per
-/// substep, and frames where it moves more are flagged.
+/// balls: contact holds while the ball moves at most an eighth of its
+/// thickness per substep, and frames where it moves more are flagged.
 #[test]
 fn fast_and_small_balls_do_not_pass_through() {
-    for (r, substeps) in [(0.1, 4), (0.1, 8), (0.1, 16), (0.02, 16), (0.02, 24), (0.02, 32), (0.01, 32), (0.01, 64)] {
+    for (r, substeps) in [(0.1, 4), (0.1, 8), (0.1, 16), (0.02, 16), (0.02, 32), (0.02, 64), (0.01, 32), (0.01, 128)] {
         let (inside, passed, fast) = ball_probe(r, substeps);
         eprintln!("ball r {r} substeps {substeps}: inside {inside}, passed {passed}, fast frames {fast}");
-        // Safe while the ball moves at most half its radius per substep.
+        // Safe while the ball moves at most an eighth of its thickness (a
+        // quarter of its radius) per substep.
         let per = 4.0 / (24.0 * substeps as f32);
-        if per <= 0.5 * r {
+        if per <= 0.25 * r {
             assert_eq!((inside, passed, fast), (0, 0, 0), "ball r {r}, {substeps} substeps");
         } else {
             assert!(fast > 0, "ball r {r}, {substeps} substeps: too fast but not flagged");
         }
     }
+}
+
+/// A 0.3 x 0.3 x 0.01 m plate, turned `deg` degrees about Y (its normal
+/// then leans towards +X), driven along +Z into the hanging curtain like
+/// the ball (centre at y 0.6, z from -0.3 to 0.05 at 4 m/s): the most cloth
+/// vertices inside it, the cloth vertices that went through it (net
+/// crossings of its mid-plane from the front to the back within its
+/// outline, along each vertex's path in the plate's frame; cloth that
+/// wraps round an edge crosses outside the outline and is not counted),
+/// and the frames flagged as too fast.
+fn plate_probe(deg: f32, substeps: u32) -> (usize, usize, u32) {
+    let (sn, cs) = deg.to_radians().sin_cos();
+    let mut plate = Mesh::cube(1.0);
+    for p in plate.positions_mut() {
+        let q = [p[0] * 0.3, p[1] * 0.3, p[2] * 0.01];
+        *p = [q[0] * cs + q[2] * sn, q[1], -q[0] * sn + q[2] * cs];
+    }
+    let (ex, n) = ([cs, 0.0, -sn], [sn, 0.0, cs]);
+    let mut col = vec![ClothCollider::new_moving(&plate).unwrap()];
+    let base = col[0].positions().unwrap().to_vec();
+    let m = curtain(30, 0.8, 1.0, 0.0);
+    let pins: Vec<u32> = (0..=30).collect();
+    let opts = ClothOptions { substeps, ..ClothOptions::default() };
+    let mut sim = ClothSim::new(&m, &pins, &opts).unwrap();
+    assert!(col[0].begin_motion(&translated(&base, [0.0, 0.6, ball_z(0)]), 1.0));
+    col[0].set_time(1.0);
+    // Positions in the plate's frame (it only translates).
+    let local = |sim: &ClothSim, c: Point3| -> Vec<Point3> {
+        sim.x.iter().map(|&p| {
+            let d = sub(p, c);
+            [dot(d, ex), d[1], dot(d, n)]
+        }).collect()
+    };
+    let mut prev = local(&sim, [0.0, 0.6, ball_z(0)]);
+    let mut net = vec![0i32; sim.x.len()];
+    let (mut worst, mut through) = (0, 0);
+    for f in 1..=30 {
+        let c = [0.0, 0.6, ball_z(f)];
+        sim.step_frame_moving(&mut col, &[Some(&translated(&base, c))]).unwrap();
+        worst = worst.max(inside(&sim, &col[0]));
+        let now = local(&sim, c);
+        for (k, (a, b)) in prev.iter().zip(&now).enumerate() {
+            if (a[2] > 0.0) != (b[2] > 0.0) {
+                let t = a[2] / (a[2] - b[2]);
+                let (u, v) = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
+                if u.abs() < 0.15 && v.abs() < 0.15 {
+                    net[k] += if a[2] > 0.0 { 1 } else { -1 };
+                }
+            }
+        }
+        prev = now;
+        through = through.max(net.iter().filter(|&&x| x > 0).count());
+    }
+    (worst, through, sim.fast_collider_frames())
+}
+
+/// A thin plate turned 45 degrees: its bounding box is 22 cm deep but it is
+/// 1 cm thick, and the thickness (not the box) sets the safe speed. Too
+/// fast for 1 cm at 8 to 128 substeps (flagged); at 256 it is held.
+#[test]
+fn turned_thin_plate_is_flagged_or_held() {
+    // Lined up with the axes, at the default substeps (flagged too: 1 cm
+    // is thin for 4 m/s), and turned.
+    eprintln!("plate 0 deg, 32 substeps: {:?}", plate_probe(0.0, 32));
+    for substeps in [8, 16, 32, 128, 256] {
+        let (inside, through, fast) = plate_probe(45.0, substeps);
+        eprintln!("plate 45 deg, {substeps} substeps: inside {inside}, through {through}, fast frames {fast}");
+        let per = 4.0 / (24.0 * substeps as f32);
+        if per <= 0.01 / 8.0 {
+            assert_eq!((inside, through, fast), (0, 0, 0), "{substeps} substeps");
+        } else {
+            assert!(fast > 0, "{substeps} substeps: too fast for a 1 cm plate but not flagged");
+        }
+    }
+}
+
+/// Thickness is the extent across the thinnest principal axis: the same
+/// for a turned plate as for an aligned one, and a sphere's diameter.
+#[test]
+fn thickness_does_not_depend_on_turning() {
+
+    let mut plate = Mesh::cube(1.0);
+    for p in plate.positions_mut() {
+        *p = [p[0] * 0.3, p[1] * 0.3, p[2] * 0.01];
+    }
+    let flat = super::collide::thickness(plate.positions());
+    let turned: Vec<Point3> = plate
+        .positions()
+        .iter()
+        .map(|p| {
+            let (s, c) = 0.7f32.sin_cos();
+            let q = [p[0] * c + p[2] * s, p[1], -p[0] * s + p[2] * c];
+            let (s, c) = 0.4f32.sin_cos();
+            [q[0], q[1] * c - q[2] * s, q[1] * s + q[2] * c]
+        })
+        .collect();
+    let t = super::collide::thickness(&turned);
+    assert!((flat - 0.01).abs() < 1e-5 && (t - 0.01).abs() < 1e-4, "{flat} {t}");
+    let ball = super::collide::thickness(Mesh::uv_sphere(0.1, 32, 16).positions());
+    assert!(ball > 0.19 && ball <= 0.2001, "{ball}");
+}
+
+/// A flat floor (thickness 0) counts as twice the cloth's thickness: moving
+/// it 1 mm a frame is not flagged.
+#[test]
+fn slow_flat_floor_is_not_flagged() {
+    let floor = Mesh::grid(8, 8, 2.0, 2.0);
+    let mut col = vec![ClothCollider::new_moving(&floor).unwrap()];
+    let base = col[0].positions().unwrap().to_vec();
+    let m = curtain(10, 0.4, 0.5, 0.2);
+    let mut sim = ClothSim::new(&m, &[], &ClothOptions::default()).unwrap();
+    for f in 1..=10 {
+        let pose = translated(&base, [0.0, 0.0, 0.001 * f as f32]);
+        sim.step_frame_moving(&mut col, &[Some(&pose)]).unwrap();
+    }
+    assert_eq!(sim.fast_collider_frames(), 0);
+}
+
+/// Bound pins report their largest offset from the surface and those on
+/// sliver triangles.
+#[test]
+fn pin_binding_report_counts_offsets_and_slivers() {
+    // Two triangles: a good one and a sliver (its third corner nearly on
+    // its long edge).
+    let pos = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [2.0, 0.0, 0.0], [3.0, 0.0, 0.0], [2.5, 0.001, 0.0]];
+    let c = ClothCollider::from_triangles_moving(pos, vec![[0, 1, 2], [3, 4, 5]]).unwrap();
+    let m = curtain(2, 0.2, 0.0, 0.0);
+    let mut sim = ClothSim::new(&m, &[0, 1, 2], &ClothOptions::default()).unwrap();
+    // Put the pins: 0 over the good triangle 0.05 up, 1 over the sliver.
+    sim.x[0] = [0.2, 0.2, 0.05];
+    sim.x[1] = [2.5, 0.0005, 0.01];
+    assert_eq!(sim.bind_pins(&c, 0, &[1, 0, 0]), Ok(2), "duplicates count once");
+    let (off, slivers) = sim.pin_binding_report();
+    assert!((off - 0.05).abs() < 1e-6, "{off}");
+    assert_eq!(slivers, 1);
 }
 
 /// The same ball given to the solver as a static collider rebuilt at each

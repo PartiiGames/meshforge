@@ -3884,16 +3884,25 @@ next pose: its contact surface moves with it and friction acts on the
 cloth's speed relative to the surface, so the cloth is carried along and
 pushed ahead. A moving collider's normals and BVH are refitted at the
 start of every contact window (same tree, new boxes; no rebuild): 4
-substeps, fewer when the collider would move more than a quarter of its
-size (the smallest side of its bounding box) in that time. Limit: contact
-holds while a collider moves at most a quarter of its size in one substep
-(a ball of radius 10 cm driven into a hanging sheet at 4 m/s, 17 cm a
-frame, leaves no cloth vertex inside or behind it at 4 substeps and more;
-one of radius 2 cm at 24 and more). Faster, or thinner, and cloth may pass through: the reply warns
-with the number of such frames; raise `substeps`. The size is the whole
-collider's, so a thin part of a large body (a hand) is held less well
-than the warning assumes. Contact is per cloth vertex: a collider
-smaller than the cloth's edges can slip between vertices. `pin_to` names a collider the `pin` vertices are bound to: each
+substeps, fewer when the collider would move more than an eighth of its
+thickness in that time. Its thickness is its extent across its thinnest
+axis (the direction its vertices spread least, so turning it does not
+change it), at least twice the cloth's `thickness` (a flat collider,
+such as a floor, counts as that thick). Limit: contact holds while a
+collider moves at most an eighth of its thickness in one substep (in the
+tests, driven into a hanging sheet at 4 m/s, 17 cm a frame: a ball of
+radius 10 cm leaves no cloth vertex inside or behind it from 8 substeps,
+one of radius 2 cm from 64, a 1 cm plate turned 45 degrees at 256).
+Faster, or thinner, and cloth may pass through: the reply warns with the
+number of such frames; raise `substeps`. The thickness is the whole
+collider's, so a thin part of a large body (a hand, a sheet-thin cape on
+a mannequin) is held less well than the warning assumes. Contact is per
+cloth vertex: a collider smaller than the cloth's edges can slip between
+vertices. Within a frame every collider vertex moves in a straight line
+from its pose at one frame to the next, so a large turn in one frame cuts
+across the arc (a 90-degree turn in one frame moves the far side along
+the chord, inside the circle it should sweep): key turns of a few
+degrees per frame (more frames, or keys closer together). `pin_to` names a collider the `pin` vertices are bound to: each
 keeps its closest surface point at frame 0 (barycentric) and its offset
 from it in that triangle's frame, and follows the surface exactly, like a
 waistband or a collar (`pins_bound`, and `pin_drift`: how far a bound pin

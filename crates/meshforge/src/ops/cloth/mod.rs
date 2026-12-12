@@ -65,6 +65,7 @@ pub use look::{apply_look, look_frames, ClothLook, LookError, LookNormals, MAX_L
 pub const SELF_RING_CAP: usize = selfcol::RING_CAP;
 use collide::SurfaceBinding;
 
+use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
@@ -965,9 +966,12 @@ impl ClothSim {
         if index > u32::MAX as usize {
             return Err(ClothError::BadOption("colliders", format!("collider index {index} is out of range")));
         }
+        let mut verts = verts.to_vec();
+        verts.sort_unstable();
+        verts.dedup();
         let mut new = Vec::with_capacity(verts.len());
         let (mut max_off, mut slivers) = (0.0f32, 0u32);
-        for &v in verts {
+        for &v in &verts {
             if v as usize >= self.w.len() || self.pinned.binary_search(&v).is_err() {
                 return Err(ClothError::BadPin(v));
             }
@@ -979,7 +983,7 @@ impl ClothSim {
         let m = self.motion.get_or_insert_with(Default::default);
         m.bind_max_offset = m.bind_max_offset.max(max_off);
         m.bind_slivers += slivers;
-        m.binds.retain(|(v, _, _)| !verts.contains(v));
+        m.binds.retain(|(v, _, _)| verts.binary_search(v).is_err());
         m.binds.extend(new);
         m.binds.sort_unstable_by_key(|b| b.0);
         Ok(verts.len())
@@ -1010,9 +1014,11 @@ impl ClothSim {
         let s = self.opts.substeps;
         let h = 1.0 / (self.opts.fps * s as f32);
         let mut um = 0.0f32;
-        // Plane window length (substeps): each collider moves at most half
-        // its half size per window, so contact is never taken against a
-        // surface that has jumped past the cloth.
+        // Plane window length (substeps): each collider moves at most an
+        // eighth of its size per window (its thickness, at least twice the
+        // cloth's: a flat collider counts as that thick), so contact is
+        // never taken against a surface that has jumped past the cloth.
+        let th = self.opts.thickness;
         let mut win = PLANE_REFRESH;
         let mut fast = false;
         for (ci, c) in colliders.iter_mut().enumerate() {
@@ -1027,12 +1033,12 @@ impl ClothSim {
                 }
                 None => c.hold(),
             }
-            let (u, half) = (c.max_speed(), c.half_size());
+            let (u, half) = (c.max_speed(), c.half_size().max(th));
             um = um.max(u);
             if u > 0.0 {
                 let per = u * h;
-                win = win.min(((0.5 * half / per) as u32).max(1));
-                fast |= per > 0.5 * half;
+                win = win.min(((0.25 * half / per) as u32).max(1));
+                fast |= per > 0.25 * half;
             }
         }
         let m = self.motion.get_or_insert_with(Default::default);
@@ -1049,21 +1055,20 @@ impl ClothSim {
             for c in colliders.iter_mut() {
                 c.set_time(t0);
             }
-            let refs: Vec<&ClothCollider> = colliders.iter().collect();
-            self.refresh_planes(&refs, h);
+            self.refresh_planes(&*colliders, h);
             let end = (start + win).min(s);
             while step < end {
                 let t = (step + 1) as f32 / s as f32;
                 if let Some(m) = self.motion.as_deref_mut() {
                     m.shift = (step + 1 - start) as f32 * h;
                     for (v, ci, b) in &m.binds {
-                        if let Some(p) = refs[*ci as usize].bound_point(b, t) {
+                        if let Some(p) = colliders[*ci as usize].bound_point(b, t) {
                             self.x[*v as usize] = p;
                             self.pin_pos[*v as usize] = p;
                         }
                     }
                 }
-                self.substep(h, &refs);
+                self.substep(h, &*colliders);
                 step += 1;
             }
         }
@@ -1077,10 +1082,11 @@ impl ClothSim {
         self.end_frame()
     }
 
-    /// Frames so far in which a collider moved more than half its half
-    /// size ([`ClothCollider::half_size`]: a quarter of its smallest side)
-    /// in one substep. Contact is only safe below that: in such frames cloth may pass through a fast or thin
-    /// collider (more substeps help).
+    /// Frames so far in which a collider moved more than an eighth of its
+    /// size in one substep (its thickness, [`ClothCollider::half_size`] x
+    /// 2, at least twice the cloth's thickness). Contact is only safe below
+    /// that: in such frames cloth may pass through a fast or thin collider
+    /// (more substeps help).
     pub fn fast_collider_frames(&self) -> u32 {
         self.motion.as_deref().map_or(0, |m| m.fast_frames)
     }
@@ -1107,7 +1113,7 @@ impl ClothSim {
             .fold(0.0, f32::max)
     }
 
-    fn substep(&mut self, h: f32, colliders: &[&ClothCollider]) {
+    fn substep<C: Borrow<ClothCollider> + Sync>(&mut self, h: f32, colliders: &[C]) {
         let g = self.opts.gravity;
         let damp = libm::expf(-self.opts.damping * h);
         for &i in &self.free {
@@ -1204,7 +1210,7 @@ impl ClothSim {
     /// Finds, per free vertex and collider, the closest surface point
     /// within reach of the next [`PLANE_REFRESH`] substeps: `reach =
     /// 2·thickness + 2·|v|·t + |g|·t²` with `t` their duration.
-    fn refresh_planes(&mut self, colliders: &[&ClothCollider], h: f32) {
+    fn refresh_planes<C: Borrow<ClothCollider> + Sync>(&mut self, colliders: &[C], h: f32) {
         let t = h * PLANE_REFRESH as f32;
         let th = self.opts.thickness;
         let g = length(self.opts.gravity);
@@ -1228,6 +1234,7 @@ impl ClothSim {
             crate::ops::util::fill(&mut m.planes, |e| {
                 let (k, c) = (e / nc, e % nc);
                 colliders[c]
+                    .borrow()
                     .query(x[free[k] as usize], reach[k])
                     .map(|h| (h.point, h.normal, h.velocity))
             });
@@ -1243,6 +1250,7 @@ impl ClothSim {
         crate::ops::util::fill(&mut self.planes, |e| {
             let (k, c) = (e / nc, e % nc);
             colliders[c]
+                .borrow()
                 .query(x[free[k] as usize], reach[k])
                 .map(|h| (h.point, h.normal))
         });
@@ -1253,7 +1261,7 @@ impl ClothSim {
     /// Pushes points closer than `thickness` to a collider out along the
     /// surface's pseudo-normal and records each contact (normal, depth) for
     /// friction in the velocity update.
-    fn collide(&mut self, colliders: &[&ClothCollider]) {
+    fn collide<C: Borrow<ClothCollider> + Sync>(&mut self, colliders: &[C]) {
         let th = self.opts.thickness;
         let ClothSim {
             x,
@@ -1286,7 +1294,7 @@ impl ClothSim {
             let mut depth_sum = 0.0f32;
             let mut u_sum = [0.0f32; 3];
             let fresh = length(sub(p, plane_from[k])) + th <= plane_reach[k];
-            for (ci, c) in colliders.iter().enumerate() {
+            for (ci, c) in colliders.iter().map(Borrow::borrow).enumerate() {
                 // Within reach: the contact plane found at the last refresh
                 // (no plane: nothing within reach). Otherwise a full query.
                 let e = k * colliders.len() + ci;
@@ -1474,9 +1482,10 @@ struct SimMotion {
     /// Seconds from the colliders' current pose (the start of the plane
     /// window) to the end of the substep being solved (>= 0).
     shift: f32,
-    /// Frames in which a collider moved more than half its half size
-    /// ([`ClothCollider::half_size`]) in one substep: contact could not
-    /// keep up, so cloth may pass through ([`ClothSim::fast_collider_frames`]).
+    /// Frames in which a collider moved more than an eighth of its size
+    /// (thickness, [`ClothCollider::half_size`] x 2, at least twice the
+    /// cloth's thickness) in one substep: contact could not keep up, so
+    /// cloth may pass through ([`ClothSim::fast_collider_frames`]).
     fast_frames: u32,
     /// Largest distance of a bound pin from its surface point at binding.
     bind_max_offset: f32,
