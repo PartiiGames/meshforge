@@ -375,6 +375,15 @@ pub fn prepare(op: &str, p: &Value, _input: &Value) -> Option<Result<(String, Ru
                     sim.step_frame(&refs).map_err(|e| e.to_string())?;
                     frame_ms.push(tf.elapsed().as_secs_f64() * 1000.0);
                     let cur = sim.positions();
+                    if let Some(every) = std::env::var("MF_SELFX_EVERY").ok().and_then(|v| v.parse::<usize>().ok()) {
+                        let fr = frame_ms.len();
+                        if fr % every == 0 || fr == frames {
+                            let mut mm = m.clone();
+                            mm.positions_mut().copy_from_slice(cur);
+                            let si = meshforge::ops::self_intersections(&mm, usize::MAX);
+                            eprintln!("SELFX frame {fr} selfx {} debug {:?} ms {:.0}", si.count, sim.self_debug(), frame_ms.iter().sum::<f64>());
+                        }
+                    }
                     speeds.push(rms_speed(&last, cur, &pinned, opts.fps as f64));
                     last.copy_from_slice(cur);
                 }

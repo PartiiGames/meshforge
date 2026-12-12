@@ -832,6 +832,11 @@ impl ClothSim {
 
     /// The self-collision contact distance (m), or `None` without
     /// self-collision.
+    /// Scratch debug: (builds, contacts, pierced edges, crossed vertices).
+    pub fn self_debug(&self) -> Option<(u32, u32, u32, u32)> {
+        self.selfc.as_ref().map(|c| (c.builds, c.contacts, c.pierced, c.crossed))
+    }
+
     pub fn self_collision_radius(&self) -> Option<f32> {
         self.selfc.as_ref().map(|c| c.radius)
     }
