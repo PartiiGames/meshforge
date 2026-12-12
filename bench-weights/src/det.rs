@@ -190,6 +190,51 @@ fn cloth_moving_hash() -> u64 {
     h
 }
 
+/// A short strip dropped into a V crease that then closes (the crease of
+/// two quads: the faces' outer edges move linearly from 60° to 70° off the
+/// horizontal over 12 frames; trig-free inputs) and holds, through
+/// `ClothSim::step_frame_moving`: the second contact plane, the crease
+/// push and its cap. Native, wasm32, rayon and no-rayon agree.
+fn cloth_crease_hash() -> u64 {
+    use meshforge::ops::cloth::{ClothCollider, ClothOptions, ClothSim};
+    // cos/sin of 60° and 70°, as literals.
+    let pose = |t: f32| -> Vec<Point3> {
+        let (c, s) = (0.5 + (0.342_020_14 - 0.5) * t, 0.866_025_4 + (0.939_692_6 - 0.866_025_4) * t);
+        vec![
+            [-0.2, 0.0, 0.0],
+            [0.2, 0.0, 0.0],
+            [0.2, 0.2 * c, 0.2 * s],
+            [-0.2, 0.2 * c, 0.2 * s],
+            [0.2, -0.2 * c, 0.2 * s],
+            [-0.2, -0.2 * c, 0.2 * s],
+        ]
+    };
+    let body = meshforge::Mesh::from_polygons(&pose(0.0), &[vec![0u32, 1, 2, 3], vec![1, 0, 5, 4]]).unwrap();
+    let mut col = vec![ClothCollider::new_moving(&body).unwrap()];
+    let mut p = Vec::new();
+    for j in 0..2 {
+        for i in 0..=4 {
+            p.push([-0.05 + 0.025 * i as f32, -0.005 + 0.01 * j as f32, 0.03]);
+        }
+    }
+    let f: Vec<[u32; 4]> = (0..4).map(|i| [i, i + 1, i + 6, i + 5]).collect();
+    let cloth = meshforge::Mesh::from_polygons(&p, &f).unwrap();
+    let mut opts = ClothOptions::default();
+    opts.gravity = [0.0, 0.0, -9.81];
+    let mut sim = ClothSim::new(&cloth, &[], &opts).unwrap();
+    for fr in 1..=36u32 {
+        let pose = (fr > 12 && fr <= 24).then(|| pose((fr - 12) as f32 / 12.0));
+        sim.step_frame_moving(&mut col, &[pose.as_deref()]).unwrap();
+    }
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for x in sim.positions() {
+        for v in x {
+            fnv(&mut h, &v.to_bits().to_le_bytes());
+        }
+    }
+    h
+}
+
 fn cloth_self_hash() -> u64 {
     cloth_self_hash_with(true)
 }
@@ -200,6 +245,7 @@ pub fn run() {
     println!("    (\"cloth/drape\", 0x{:016x}),", cloth_drape_hash());
     println!("    (\"cloth/self\", 0x{:016x}),", cloth_self_hash());
     println!("    (\"cloth/moving\", 0x{:016x}),", cloth_moving_hash());
+    println!("    (\"cloth/crease\", 0x{:016x}),", cloth_crease_hash());
     let Some(d) = dir() else {
         println!("SKIP: testdata/cc0 not found");
         return;

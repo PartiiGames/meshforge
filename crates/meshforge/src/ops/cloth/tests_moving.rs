@@ -650,18 +650,47 @@ fn crease_push_meets_both_planes_within_its_cap() {
         s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         (s >> 40) as f32 / (1u64 << 24) as f32
     };
-    for _ in 0..10_000 {
+    let th = 0.005;
+    let (mut joint, mut narrow, mut capped) = (0, 0, 0);
+    for _ in 0..100_000 {
         let (d1, d2) = (0.01 * rnd() - 0.004, 0.01 * rnd() - 0.004);
-        let c = 2.0 * rnd() - 1.0;
-        let (a, b) = crease_push(d1, d2, c);
-        assert!(a >= 0.0 && b >= 0.0);
-        // The push's length: at most 4x the deeper shortfall.
+        // The second plane's normal faces away from the first by more than
+        // 60° (SECOND_PLANE_COS): c over [-1, 0.5).
+        let c = -1.0 + 1.5 * rnd();
+        let (a, b) = crease_push(d1, d2, c, th);
         let len = (a * a + b * b + 2.0 * a * b * c).max(0.0).sqrt();
-        let cap = 4.0 * d1.max(d2).max(0.0);
-        assert!(len <= cap + 1e-7, "push {len} over the cap {cap} (d {d1} {d2}, c {c}: {a} {b})");
+        let cap = d1.max(d2) + th;
+        assert!(len <= cap * (1.0 + 1e-5), "push {len} over the cap {cap} (d {d1} {d2}, c {c}: {a} {b})");
+        // Shortfalls after the push.
+        let (r1, r2) = (d1 - a - c * b, d2 - c * a - b);
+        let single = d1.max(d2) <= 0.0 || d2 - c * d1.max(0.0) <= 0.0 || d1 - c * d2.max(0.0) <= 0.0;
+        if single {
+            // One plane, exactly its own shortfall (or nothing).
+            assert!(b == 0.0 && a == d1.max(0.0) || a == 0.0 && b == d2.max(0.0), "d {d1} {d2} c {c}: {a} {b}");
+            assert!(r1 <= 1e-7 && r2 <= 1e-7, "single push leaves a shortfall: d {d1} {d2} c {c}");
+            continue;
+        }
+        if len >= cap * (1.0 - 1e-5) {
+            capped += 1;
+            continue;
+        }
         if 1.0 - c * c >= CREASE_DET_MIN {
-            // Both met: the push along each normal covers its shortfall.
-            assert!(a + c * b >= d1 - 1e-6 && c * a + b >= d2 - 1e-6, "d {d1} {d2} c {c}: {a} {b}");
+            joint += 1;
+            assert!(a >= 0.0 && b >= 0.0);
+            // Both met, and minimal: a plane pushed along is met exactly.
+            assert!(r1 <= 1e-6 && r2 <= 1e-6, "d {d1} {d2} c {c}: {a} {b}");
+            assert!(a == 0.0 || r1.abs() <= 1e-6, "plane 1 over-pushed: d {d1} {d2} c {c}: {a} {b} ({r1})");
+            assert!(b == 0.0 || r2.abs() <= 1e-6, "plane 2 over-pushed: d {d1} {d2} c {c}: {a} {b} ({r2})");
+        } else {
+            narrow += 1;
+            // Equal shortfalls, and the larger never above the old rule's
+            // (half of each shortfall along its own normal).
+            let (oa, ob) = (0.5 * d1.max(0.0), 0.5 * d2.max(0.0));
+            let old = (d1 - oa - c * ob).max(d2 - c * oa - ob);
+            assert!((r1 - r2).abs() <= 1e-6, "narrow not centred: d {d1} {d2} c {c}: {r1} {r2}");
+            assert!(r1.max(r2) <= old + 1e-6, "narrow worse than the old rule: d {d1} {d2} c {c}: {} vs {old}", r1.max(r2));
         }
     }
+    // Every branch is exercised.
+    assert!(joint > 1000 && narrow > 1000 && capped > 1000, "joint {joint} narrow {narrow} capped {capped}");
 }

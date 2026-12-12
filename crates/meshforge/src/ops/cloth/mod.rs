@@ -1384,16 +1384,24 @@ impl ClothSim {
                 }
                 .map(|(d, n, u)| (if moving { d - shift * dot(u, n) } else { d }, n, u));
                 if let Some((sd2, n2, u2)) = sd2 {
-                    let (a, b) = crease_push(th - signed_distance, th - sd2, dot(normal, n2));
-                    if a + b <= 0.0 {
+                    let (a, b) = crease_push(th - signed_distance, th - sd2, dot(normal, n2), th);
+                    if a == 0.0 && b == 0.0 {
                         continue;
                     }
                     let push = add(scale(normal, a), scale(n2, b));
                     p = add(p, push);
                     n_sum = add(n_sum, push);
-                    depth_sum += a + b;
+                    // Friction's budget: both pushes (a point pinched in a
+                    // crease is held by both faces), even where they nearly
+                    // cancel. `n_sum` (the net push) then is short and sets
+                    // the plane friction acts in: in a symmetric pinch it
+                    // points up the crease's opening, so sliding along the
+                    // crease and across it is braked. Its length never
+                    // matters (it is normalised), only its direction.
+                    let (wa, wb) = (a.abs(), b.abs());
+                    depth_sum += wa + wb;
                     if moving {
-                        u_sum = add(u_sum, add(scale(u, a), scale(u2, b)));
+                        u_sum = add(u_sum, add(scale(u, wa), scale(u2, wb)));
                     }
                     continue;
                 }
@@ -1547,20 +1555,25 @@ const PAR_COLOR: usize = 1024;
 
 /// Below this `1 - c²` (`c` the cosine between a crease's two contact
 /// normals: faces closer than 30° to facing each other) the two contacts
-/// are not solved jointly (the push to meet both grows as `1/sqrt`) but
-/// shared: see [`crease_push`].
+/// are not solved jointly (the push to meet both grows as `1/sqrt(1 + c)`)
+/// but centred: see [`crease_push`].
 const CREASE_DET_MIN: f32 = 0.25;
 
-/// Pushes `(a, b)` (>= 0) along two contact normals with cosine `c` that
-/// leave a point at least the contact distance from both planes, given
-/// how far short it is of each (`d1`, `d2`; > 0 is too close): one plane
-/// alone where that meets the other too, otherwise both exactly. Where
-/// the planes nearly face each other (a slot narrower than twice the
-/// contact distance, see [`CREASE_DET_MIN`]) both cannot be met; each gets
-/// half its shortfall, so the point settles in the middle. The point moves
-/// at most `sqrt(2 / (1 + c))` <= 3.9x the deeper shortfall (meeting both
-/// in the narrowest crease solved jointly, 30° between the faces).
-fn crease_push(d1: f32, d2: f32, c: f32) -> (f32, f32) {
+/// Pushes `(a, b)` along two contact normals with cosine `c` for a point
+/// `d1`, `d2` short of the contact distance `th` from each plane (> 0: too
+/// close). One plane alone where that leaves the point clear of the other
+/// (the push is that shortfall exactly), otherwise both met exactly (`a`,
+/// `b` >= 0). Where the faces nearly face each other (`1 - c²` under
+/// [`CREASE_DET_MIN`]) meeting both would throw the point far up the
+/// crease, so instead it moves to equal shortfalls along `n1 - n2` and both
+/// drop by the bisector part of sharing the shortfalls (`(a + b) / 4` along
+/// `n1 + n2`): its larger shortfall is never above the old half-and-half
+/// rule's, and at `c = -1` (parallel faces) it is that rule. One of the
+/// pair may then be negative. Every push is at most `max(d1, d2) + th`
+/// long (scaled down if longer; later substeps carry on), so no substep
+/// throws a point far in a sharp crease and the switch at `CREASE_DET_MIN`
+/// stays small.
+fn crease_push(d1: f32, d2: f32, c: f32, th: f32) -> (f32, f32) {
     if d1 <= 0.0 && d2 <= 0.0 {
         return (0.0, 0.0);
     }
@@ -1573,10 +1586,20 @@ fn crease_push(d1: f32, d2: f32, c: f32) -> (f32, f32) {
         return (0.0, b);
     }
     let det = 1.0 - c * c;
-    if det >= CREASE_DET_MIN {
+    let (x, y) = if det >= CREASE_DET_MIN {
         (((d1 - c * d2) / det).max(0.0), ((d2 - c * d1) / det).max(0.0))
     } else {
-        (0.5 * a, 0.5 * b)
+        let m = 0.25 * (a + b);
+        let t = (d1 - d2) / (2.0 * (1.0 - c));
+        (m + t, m - t)
+    };
+    let len = (x * x + y * y + 2.0 * x * y * c).max(0.0).sqrt();
+    let cap = d1.max(d2) + th;
+    if len > cap {
+        let k = cap / len;
+        (x * k, y * k)
+    } else {
+        (x, y)
     }
 }
 
