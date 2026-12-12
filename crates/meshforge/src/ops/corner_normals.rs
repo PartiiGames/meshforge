@@ -59,75 +59,101 @@ pub fn corner_normals(mesh: &Mesh, mode: NormalMode) -> Vec<Vec3> {
         NormalMode::Auto { angle_deg } => angle_deg.clamp(0.0, 180.0).to_radians().cos(),
         _ => -2.0,
     };
-    // Whether the edge of half-edge `h` joins its two faces' fans.
-    let smooth = |h: u32| -> bool {
-        match (face_of(h as usize), face_of((h ^ 1) as usize)) {
+    // Whether each edge joins its two faces' fans, decided once per edge
+    // (the fan walks below read it many times).
+    let mut joins = vec![false; nh / 2];
+    fill(&mut joins, |e| {
+        match (face_of(2 * e), face_of(2 * e + 1)) {
             // Within a tolerance so coplanar faces always join.
             (Some(f1), Some(f2)) => dot(fnorm[f1], fnorm[f2]) + 1e-6 >= cos_thr,
             _ => false,
         }
-    };
+    });
+    let smooth = |h: u32| -> bool { joins[(h >> 1) as usize] };
+    // Unit direction of every half-edge, once: a corner's two edge
+    // directions are its own half-edge's and the reverse of its previous
+    // one's (negating is exact, so the angles are the same bits as
+    // normalising both edges at every corner).
+    let mut dir = vec![[0.0f32; 3]; nh];
+    fill(&mut dir, |h| {
+        let x = he[h];
+        if x.from == DEAD || face_of(h).is_none() {
+            return [0.0; 3];
+        }
+        normalize(sub(mesh.pos[he[h ^ 1].from as usize], mesh.pos[x.from as usize]))
+    });
     // Each corner's angle-weighted face normal.
     let mut w = vec![[0.0f32; 3]; nh];
     fill(&mut w, |h| {
         let Some(f) = face_of(h) else {
             return [0.0; 3];
         };
-        let x = he[h];
-        let p = mesh.pos[x.from as usize];
-        let a = normalize(sub(mesh.pos[he[h ^ 1].from as usize], p));
-        let b = normalize(sub(mesh.pos[he[x.prev as usize].from as usize], p));
+        let a = dir[h];
+        let e = dir[he[h].prev as usize];
+        let b = [-e[0], -e[1], -e[2]];
         let ang = dot(a, b).clamp(-1.0, 1.0).acos();
         scale(fnorm[f], ang)
+    });
+    // The fan of corner `h`: forwards across its outgoing edge
+    // (c -> next(twin c)), backwards across its incoming edge
+    // (c -> twin(prev c)), each while the edge is smooth; `visit` sees
+    // every member once.
+    let walk = |h0: u32, visit: &mut dyn FnMut(u32)| {
+        visit(h0);
+        let mut c = h0;
+        while smooth(c) {
+            c = he[(c ^ 1) as usize].next;
+            if c == h0 {
+                return;
+            }
+            visit(c);
+        }
+        let mut c = h0;
+        loop {
+            let p = he[c as usize].prev;
+            if !smooth(p) {
+                return;
+            }
+            c = p ^ 1;
+            if c == h0 {
+                return;
+            }
+            visit(c);
+        }
+    };
+    // Each fan's normal is computed once, by its lowest corner (the
+    // leader): the members' weights summed in half-edge order.
+    let mut leader = vec![NONE; nh];
+    fill(&mut leader, |h| {
+        if face_of(h).is_none() {
+            return NONE;
+        }
+        let mut lo = h as u32;
+        walk(h as u32, &mut |c| lo = lo.min(c));
+        lo
     });
     fill(&mut out, |h| {
         let Some(f) = face_of(h) else {
             return [0.0; 3];
         };
-        // The fan: forwards across this corner's outgoing edge
-        // (c -> next(twin c)), backwards across its incoming edge
-        // (c -> twin(prev c)), each while the edge is smooth.
-        let mut small = [0u32; 32];
-        let mut big: Vec<u32> = Vec::new();
+        if leader[h] != h as u32 {
+            return [0.0; 3];
+        }
+        let mut members: Vec<u32> = Vec::new();
+        let mut small = [0u32; 16];
         let mut k = 0usize;
-        let mut push = |c: u32| {
+        walk(h as u32, &mut |c| {
             if k < small.len() {
                 small[k] = c;
             } else {
-                if big.is_empty() {
-                    big.extend_from_slice(&small);
+                if members.is_empty() {
+                    members.extend_from_slice(&small);
                 }
-                big.push(c);
+                members.push(c);
             }
             k += 1;
-        };
-        let h0 = h as u32;
-        push(h0);
-        let mut c = h0;
-        let mut closed = false;
-        while smooth(c) {
-            c = he[(c ^ 1) as usize].next;
-            if c == h0 {
-                closed = true;
-                break;
-            }
-            push(c);
-        }
-        if !closed {
-            let mut c = h0;
-            loop {
-                let p = he[c as usize].prev;
-                if !smooth(p) {
-                    break;
-                }
-                c = p ^ 1;
-                if c == h0 {
-                    break;
-                }
-                push(c);
-            }
-        }
-        let members: &mut [u32] = if k <= small.len() { &mut small[..k] } else { &mut big[..] };
+        });
+        let members: &mut [u32] = if k <= small.len() { &mut small[..k] } else { &mut members[..] };
         members.sort_unstable();
         let mut acc = [0.0f32; 3];
         for &m in members.iter() {
@@ -139,6 +165,32 @@ pub fn corner_normals(mesh: &Mesh, mode: NormalMode) -> Vec<Vec3> {
         } else {
             n
         }
+    });
+    // The fan's other corners copy their leader's normal (a zero fan sum
+    // falls back to each corner's own face normal).
+    let lead = out.clone();
+    fill(&mut out, |h| {
+        let l = leader[h];
+        if l == NONE {
+            return [0.0; 3];
+        }
+        let n = lead[l as usize];
+        let f = he[h].face as usize;
+        let lf = he[l as usize].face as usize;
+        if n == fnorm[lf] && f != lf {
+            // The leader fell back to its face normal: recompute the sum's
+            // normalisation for this corner's own fallback.
+            let mut acc = [0.0f32; 3];
+            let mut ms: Vec<u32> = Vec::new();
+            walk(l, &mut |c| ms.push(c));
+            ms.sort_unstable();
+            for &m in &ms {
+                acc = add(acc, w[m as usize]);
+            }
+            let n = normalize(acc);
+            return if n == [0.0; 3] { fnorm[f] } else { n };
+        }
+        n
     });
     out
 }
