@@ -127,7 +127,7 @@ pub struct ClothOptions {
     /// Self-collision (default off, opt-in): every vertex stays
     /// `min(thickness, 0.4 x mean edge)` from the triangles not within four
     /// links of it, with `friction` against them; where the cloth has
-    /// already passed through itself it lets go. Up to about 2.8x the time
+    /// already passed through itself it lets go. Up to about 3x the time
     /// where the cloth moves unevenly. On the benchmark's table cloth and
     /// sphere drape it leaves fewer crossing face pairs than without it,
     /// but more than Blender's self-collision (bench-blender/README.md,

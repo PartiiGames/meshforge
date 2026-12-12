@@ -3,7 +3,7 @@
 //! it is on. It keeps layers apart, and where the cloth has already passed
 //! through itself it lets go instead of holding the crossing. On the
 //! bench's table cloth and sphere drape it leaves fewer crossing face
-//! pairs than without self-collision (33 and 1,492 against 52 and 3,913,
+//! pairs than without self-collision (40 and 1,802 against 52 and 3,913,
 //! each the mean over the last 24 frames), but more than Blender's
 //! (bench-blender/README.md, "Self-collision after selfcol-skip").
 //!

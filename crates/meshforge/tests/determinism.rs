@@ -431,8 +431,8 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("cloth/fan", 0x108633af723cbca9, 0),
     // A strip piling onto itself (self-collision contacts): the same on
     // native and wasm32 (bench-weights --det-hash under node, farm job
-    // b07ccbaa at selfcol-skip f739e32), with and without rayon.
-    ("cloth/self", 0xa584506587701153, 0xa584506587701153),
+    // eb963204 at selfcol-skip cd0a1d8), with and without rayon.
+    ("cloth/self", 0xc4686902d58b458b, 0xc4686902d58b458b),
     // A cape pinned to a turning, moving box: same on native and wasm32
     // (bench-weights --det-hash under node), with and without rayon.
     ("cloth/moving", 0x4dc65d3ecb5bb98a, 0x4dc65d3ecb5bb98a),
