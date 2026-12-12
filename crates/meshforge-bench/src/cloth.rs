@@ -81,7 +81,12 @@ const BLENDER_BENDING: f64 = 0.5;
 /// "Cloth bending at the bench's own scale"). Two effects in one: our quad
 /// strip bends about 3.9x stiffer than its nominal `bend`, and Blender's
 /// bending length does not scale with `h` as `c³ ∝ h³` (at 2.7 mm it is
-/// 0.37 of that, at 1 cm 1.41).
+/// 0.37 of that, at 1 cm 1.41). Measured at Blender vertex mass 0.3 kg
+/// only (other masses warn once). Between 2.7 mm and 1 cm the value is
+/// interpolated, not measured (Blender's ratio to the formula is not
+/// monotonic there). F was measured at reduced gravity and is applied at
+/// full gravity: that transfer is assumed, and the only evidence for it is
+/// the bench shapes getting closer on three of four rows.
 const BEND_CORRECTION: [(f64, f64); 3] = [(0.0027, 10.4), (0.01, 2.73), (0.01143, 2.71)];
 
 /// [`BEND_CORRECTION`] at edge length `h`: log-log interpolated between the
@@ -188,6 +193,14 @@ pub fn blender_material(p: &Value, mesh: &Mesh, opts: &mut ClothOptions) {
     let g = opts.gravity.iter().map(|&x| (x as f64).powi(2)).sum::<f64>().sqrt();
     let ours = |k: &str| p.get("meshforge").and_then(|b| b.get(k)).is_some();
     if !ours("bend") {
+        if (m - CALIBRATED_VERTEX_MASS).abs() > 1e-9 {
+            static WARN: std::sync::Once = std::sync::Once::new();
+            WARN.call_once(|| {
+                eprintln!(
+                    "warning: cloth bend correction is measured at Blender vertex mass {CALIBRATED_VERTEX_MASS} kg, this case has {m}"
+                )
+            });
+        }
         opts.bend = (rho * g * 0.022 * BLENDER_BENDING * h.powi(3) / m / bend_correction(h)) as f32;
     }
     if !ours("shear") {

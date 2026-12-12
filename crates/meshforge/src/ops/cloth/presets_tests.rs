@@ -313,8 +313,8 @@ fn presets_match_blender() {
     }
 }
 
-/// The benchmark's bending at its own operating point (`cloth::blender_bend`
-/// in meshforge-bench: `bend = ρ·|g|·0.022·s·h³/m`, Blender's default
+/// The benchmark's bending at its own operating point (`cloth::blender_material`
+/// in meshforge-bench, before its `bend_correction`: `bend = ρ·|g|·0.022·s·h³/m`, Blender's default
 /// bending 0.5 at its 0.3 kg vertex mass, our density 0.15) on the
 /// cantilever strip of edge `h`, with gravity lowered so the strip bends
 /// measurably: `g' = 9.81·(c_bench / c)³` for a nominal bending length `c`.
