@@ -1095,11 +1095,13 @@ fn point_tri(p: Point3, q: [Point3; 3]) -> Option<(f32, f32)> {
 mod tests {
     use super::*;
 
+    type Strip = (Vec<Point3>, Vec<[u32; 3]>, Vec<(u32, u32)>, Vec<u32>);
+
     /// A 30 x 10 strip of 2 cm quads folded in half: the first half flat at
     /// y = 0, the second half back over it at y = 0.04, with a 3 x 3 patch
     /// of the upper half pushed down through the lower one (y = -0.015).
     /// Returns (positions, triangles, links, the pushed-through vertices).
-    fn folded_strip_with_a_dent() -> (Vec<Point3>, Vec<[u32; 3]>, Vec<(u32, u32)>, Vec<u32>) {
+    fn folded_strip_with_a_dent() -> Strip {
         let (nu, nv, h) = (30u32, 10u32, 0.02f32);
         let w = nu + 1;
         let mut x = Vec::new();

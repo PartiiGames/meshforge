@@ -39,10 +39,10 @@ pub const CLOTH_BYTES_PER_VERTEX: u64 = 768;
 /// build, the candidate lists (the old one is kept while the new one is
 /// found, so pairs found again keep their sides), the cloth's edges and
 /// the crossing analysis's scratch. With it the same sheets, draped 24
-/// frames over a ball, peak at 1327 to 1429 bytes per vertex in all, a
-/// 64x32 UV sphere crushed on the ball at 2330 (the candidates grow with
-/// the contact), a 6000-gon at 927, a capped 4000-segment cone at 1442 and
-/// a 1 cm sheet with a 1 km strap triangle at 926
+/// frames over a ball, peak at 1317 to 1377 bytes per vertex in all, a
+/// 64x32 UV sphere crushed on the ball at 2329 (the candidates grow with
+/// the contact), a 6000-gon at 939, a capped 4000-segment cone at 1112 and
+/// a 1 cm sheet with a 1 km strap triangle at 972
 /// (tests/cloth_sim_alloc.rs).
 pub const CLOTH_SELF_BYTES_PER_VERTEX: u64 = 1792;
 /// One cached contact plane: an optional point and direction.
