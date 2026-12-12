@@ -3819,23 +3819,26 @@ checked at each substep, not continuously: a fast vertex can pass through
 a thin collider between substeps (with `substeps` 1, cloth at 0.4 m/s
 crosses a 1 cm plate), so keep the default substeps for thin colliders.
 The result is the same on every machine and thread count, native or wasm.
-With `self_collision` (default true) the cloth does not pass through
-itself: every vertex stays `min(thickness, 0.4 x mean edge)` from the
-cloth's triangles that are not within four links of it, with `friction`
-against them, so folds and stacked layers stay apart (where a few long
-edges or long slivers would stretch the mean edge, a shorter one is
-used). A fold tighter than about four edges is left to the bending
-constraints. The exclusion counts links, not distance, and there is no
-edge-edge test: a strap or tube less than about eight edges around does
-not collide with itself, and a narrow strip dropped on its end can keep
-crossing itself and not come to rest. Around a vertex joined to many
-edges (an n-gon's centre, a cone's apex, a pole) the exclusion is wider
-where its edges reach (a fan does not collide with itself) and narrower
-further out (beyond the direct neighbours, a vertex's rings stop at 128
-vertices). It costs time where the cloth moves unevenly (+6 to 9 % on the
-benchmark's 20k-vertex table cloth, 2.3x on its 40k-vertex sphere drape),
-counts as one more collider in the work budget, and takes about 1.3 KB
-more per cloth vertex; `false` skips it.
+`self_collision` (default false, opt-in) keeps every vertex
+`min(thickness, 0.4 x mean edge)` from the cloth's triangles that are
+not within four links of it, with `friction` against them (where a few
+long edges or long slivers would stretch the mean edge, a shorter one is
+used). It does not yet keep folds apart reliably: on the benchmark's
+table cloth and sphere drape it leaves more crossing face pairs than
+without it (109 against 51, and 7,176 against 3,776). A fold tighter
+than about four edges is left to the bending constraints. The exclusion
+counts links, not distance, and there is no edge-edge test: a strap or
+tube less than about eight edges around does not collide with itself,
+and a narrow strip dropped on its end can keep crossing itself and not
+come to rest. Around a vertex joined to many edges (an n-gon's centre, a
+cone's apex, a pole) the exclusion is wider where its edges reach (a fan
+does not collide with itself) and narrower further out (beyond the
+direct neighbours, a vertex's rings stop at 128 vertices). It costs time
+where the cloth moves unevenly (with against without, same machine: 1.08
+to 1.22x on the benchmark's hang, about 1x on its Cusick disc, 1.06 to
+1.09x on its 20k-vertex table cloth, 2.34 to 2.39x on its 40k-vertex
+sphere drape), counts as one more collider in the work budget, and takes
+about 1.3 KB more per cloth vertex.
 
 `look` (since 0.5.0) gives the cloth its rendered and exported look without
 changing the simulation, which always runs on the thin base mesh: it puts
@@ -3870,11 +3873,11 @@ A table cloth: a 1.6 m sheet over a round table.
   {"op":"create_primitive","kind":"cylinder","name":"table","radius":0.5,"height":0.8,"segments":64,"center":[0,0.4,0]},
   {"op":"create_primitive","kind":"grid","name":"cloth","nx":120,"ny":120,"size_x":1.6,"size_y":1.6},
   {"op":"transform","object":"cloth","target":"object","rotate_deg":[-90,0,0],"translate":[0,0.81,0]},
-  {"op":"cloth_simulate","object":"cloth","colliders":["table"],"frames":180}
+  {"op":"cloth_simulate","object":"cloth","colliders":["table"],"frames":240}
 ]
 ```
 
-Result: `"cloth":{"material":"default","frames":90,"seconds":3.75,"at_rest":true,"rest_frame":88,"rms_speed":0.0083,"max_strain":0.25,"p95_strain":0.02,"pinned":0,"penetrations":0,"colliders":["table"]}`:
+Result: `"cloth":{"material":"default","frames":104,"seconds":4.33,"at_rest":true,"rest_frame":102,"rms_speed":0.0077,"max_strain":0.25,"p95_strain":0.0086,"pinned":0,"penetrations":0,"colliders":["table"]}`:
 `max_strain` / `p95_strain` are how far edges stretched past their rest
 length (0.01 = 1 %), `penetrations` the cloth vertices left inside a
 collider (0 when clean, with the deepest as `max_penetration`).

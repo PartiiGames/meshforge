@@ -229,7 +229,9 @@ impl Session {
             .sum();
         let self_collision = self_collision.unwrap_or(ClothOptions::default().self_collision);
         // Self-collision costs about one more collider per substep, and its
-        // rings (at most SELF_RING_CAP per vertex) are walked once.
+        // rings are walked once: each vertex's direct links (linear in the
+        // mesh, like the per-vertex terms) and at most SELF_RING_CAP more,
+        // charged as SELF_RING_CAP per vertex.
         let sc = self_collision as u64;
         let work = verts
             .saturating_mul(1 + names.len() as u64 + sc)

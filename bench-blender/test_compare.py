@@ -361,5 +361,43 @@ class RefShaMismatch(unittest.TestCase):
         self.assertIn("left out of the mean: lm.", out.getvalue())
 
 
+class ClothSelfDistance(unittest.TestCase):
+    @staticmethod
+    def sides(bd, md, b_on=True):
+        bc = {"extra": {"self_collision": b_on, "self_collision_settings": {"self_distance_min": bd}}}
+        mc = {"extra": {"self_radius": md}}
+        return bc, mc
+
+    def test_within_one_percent_matches(self):
+        self.assertIsNone(compare.self_distance_mismatch(*self.sides(0.004000000189989805, 0.003999372012913227)))
+        # Rows with no self-collision on either side are not checked.
+        self.assertIsNone(compare.self_distance_mismatch({"extra": {}}, {"extra": {}}))
+
+    def test_a_mismatch_is_named(self):
+        self.assertIn("more than 1 %", compare.self_distance_mismatch(*self.sides(0.015, 0.004)))
+        self.assertIn("on in Blender and off in ours", compare.self_distance_mismatch(*self.sides(0.004, None)))
+        self.assertIn("off in Blender and on in ours", compare.self_distance_mismatch(*self.sides(0.004, 0.004, b_on=False)))
+
+    def test_the_board_fails_on_a_mismatch(self):
+        def run(bd):
+            with tempfile.TemporaryDirectory() as d:
+                bc, mc = self.sides(bd, 0.004)
+                docs = {"blender.json": {"schema": "meshforge-bench-results/1", "cases": [dict(bc, name="cl", status="ok", median_ms=300.0)]},
+                        "meshforge.json": {"schema": "meshforge-bench-results/1", "cases": [dict(mc, name="cl", status="ok", median_ms=100.0)]},
+                        "quality.json": {"schema": "meshforge-bench-quality/1", "cases": [dict(q("match"), name="cl")]}}
+                for f, doc in docs.items():
+                    with open(os.path.join(d, f), "w") as fh:
+                        json.dump(doc, fh)
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    rc = compare.main([d, "--cases", os.path.join(d, "none.json")])
+                return rc, out.getvalue()
+        rc, text = run(0.004)
+        self.assertEqual(rc, 0, text)
+        rc, text = run(0.015)
+        self.assertEqual(rc, 1)
+        self.assertIn("WARNING: cl: Blender's self distance 0.015 m differs from ours 0.004 m", text)
+
+
 if __name__ == "__main__":
     unittest.main()

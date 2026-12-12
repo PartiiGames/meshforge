@@ -10,7 +10,10 @@ Every speed row comes with its quality result from the same run
 (quality.json, written by bench-quality from both sides' result meshes):
 what was checked, the numbers and a verdict (match / within tolerance /
 differs). A case without a quality result gets no speed number: its row says
-"withheld", it is left out of the mean, and the exit code is 1.
+"withheld", it is left out of the mean, and the exit code is 1. A cloth row
+whose two sides do not run self-collision alike (on in one and off in the
+other, or Blender's self distance more than 1 % from ours) also makes the
+exit code 1.
 
 Speed-up = Blender time / meshforge time (above 1 means meshforge is faster).
 A case whose meshforge result has `extra.repeated_edits` (vertex_normals: the
@@ -136,6 +139,27 @@ def ref_mismatches(qc):
     bench-blender/refs/SHA256SUMS (bench-quality's metrics.reference_check)."""
     rc = (((qc or {}).get("metrics") or {}).get("reference_check")) or {}
     return [v.get("path", "?") for v in rc.values() if isinstance(v, dict) and v.get("matches") is False]
+
+
+def self_distance_mismatch(bc, mc):
+    """Cloth rows: why Blender's self-collision does not match ours (its
+    `self_collision_settings.self_distance_min` against our
+    `extra.self_radius`, within 1 %), or None when it matches or the row has
+    no self-collision on either side."""
+    be, me = ((bc or {}).get("extra") or {}), ((mc or {}).get("extra") or {})
+    b_on, m_on = bool(be.get("self_collision")), me.get("self_radius") is not None
+    if not b_on and not m_on:
+        return None
+    if b_on != m_on:
+        return "self-collision is %s in Blender and %s in ours" % (
+            "on" if b_on else "off", "on" if m_on else "off")
+    bd = (be.get("self_collision_settings") or {}).get("self_distance_min")
+    md = me.get("self_radius")
+    if not isinstance(bd, (int, float)) or not isinstance(md, (int, float)) or md <= 0:
+        return "self distance not recorded (Blender %r, ours %r)" % (bd, md)
+    if abs(bd - md) > 0.01 * md:
+        return "Blender's self distance %.6g m differs from ours %.6g m by more than 1 %%" % (bd, md)
+    return None
 
 
 def speed_cell(bt, mt, mc, qc, cm):
@@ -497,9 +521,15 @@ def main(argv=None):
             notes.append("%s: reference %s comes from $MESHFORGE_BENCH_REFS and is not listed in refs/SHA256SUMS, so the row makes no claim; list its sum (bench-blender/refs/README.md)" % (n, path))
         if (((((qcases.get(n) or {}).get("metrics") or {}).get("reference_check") or {}).get("sums")) or {}).get("status") == "missing":
             notes.append("%s: refs/SHA256SUMS was not readable when judged, so the row makes no claim" % n)
+    self_bad = []
+    for n in names:
+        why = self_distance_mismatch(bcases.get(n), mcases.get(n))
+        if why:
+            self_bad.append(n)
+            notes.append("%s: %s, so the two cloths are not like for like" % (n, why))
     for note in notes:
         print("WARNING: " + note)
-    return 1 if withheld or qdoc is None else 0
+    return 1 if withheld or qdoc is None or self_bad else 0
 
 
 if __name__ == "__main__":

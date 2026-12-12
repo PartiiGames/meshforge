@@ -142,6 +142,10 @@ pub fn options(p: &Value) -> Result<ClothOptions, String> {
     o.bend = f(&m, "bend", o.bend as f64) as f32;
     o.damping = f(&m, "damping", o.damping as f64) as f32;
     o.friction = f(&m, "friction", o.friction as f64) as f32;
+    // The cloth rows run self-collision on both sides by default (Blender's
+    // `blender.self_collision` defaults to true too), whatever the library's
+    // default: the board compares the two self-collisions.
+    o.self_collision = true;
     if let Some(b) = m.get("self_collision") {
         o.self_collision = b.as_bool().ok_or("meshforge.self_collision: expected true or false")?;
     }

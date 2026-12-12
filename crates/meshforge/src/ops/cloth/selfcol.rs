@@ -1,6 +1,8 @@
-//! Cloth self-collision: every free vertex is kept at least `radius` from
-//! the cloth's triangles that are not around it, on the side it is on, so
-//! folds and layers cannot pass through each other.
+//! Cloth self-collision (opt-in): every free vertex is kept at least
+//! `radius` from the cloth's triangles that are not around it, on the side
+//! it is on. It aims to keep folds and layers apart; it does not yet on the
+//! bench's table cloth and sphere drape, which cross more with it than
+//! without (bench-blender/README.md, "Rows at c99de59").
 //!
 //! - **Pairs.** A vertex is never tested against a triangle that holds one
 //!   of the vertices within [`RINGS`] stretch or shear links of it, so the
@@ -41,9 +43,9 @@
 //!   constraint, Müller, Heidelberger, Hennix, Ratcliff, "Position Based
 //!   Dynamics", 2007), with Coulomb friction on the vertex's motion
 //!   relative to the triangle that substep. A push is at most
-//!   `radius + margin`, and a vertex that was already further than that on
-//!   the other side when the substep began is not a contact (it did not
-//!   cross now), so it is never thrown across.
+//!   `radius + margin`, and a vertex more than that past the plane is
+//!   never thrown across: if it was already there when the substep began,
+//!   it is not a contact.
 //!   Outside the triangle's prism the recorded side follows the vertex,
 //!   which may go round the edge.
 //!

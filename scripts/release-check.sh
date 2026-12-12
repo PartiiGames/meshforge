@@ -152,6 +152,17 @@ no_hlab_in_git() {
   echo "testdata/hlab is ignored; no hlab or Human Generator files are tracked"
 }
 
+# Self-collision's per-thread scratch without rayon: the workspace tests
+# above build meshforge with rayon on (bench, lab and cli enable it, and
+# features merge across the workspace), so its single-threaded path runs
+# only here. Fails if the test is not found (0 passed).
+cloth_thread_history() {
+  local out
+  out=$(cargo test --release --locked -p meshforge --lib -- --exact ops::cloth::tests::self_collision_does_not_depend_on_thread_history 2>&1)
+  echo "$out"
+  grep -qE 'test result: ok\. [1-9][0-9]* passed' <<<"$out"
+}
+
 # Long-session memory of the shipped native CLI (its allocator setting on):
 # end RSS of a 61-op session against the budget in scripts/session-rss.sh.
 # Linux only (it reads /proc); skipped elsewhere.
@@ -161,8 +172,13 @@ session_rss() {
   scripts/session-rss.sh --bin "$TD/release/meshforge" --runs 3
 }
 
+# The commit under test: MESHFORGE_SHA when set (a `git archive` source has
+# no .git), else git's HEAD.
+HEAD_SHA=${MESHFORGE_SHA:-$(git rev-parse HEAD 2>/dev/null || true)}
+echo "release-check at ${HEAD_SHA:-unknown (no git; set MESHFORGE_SHA)}"
 step no-hlab no_hlab_in_git
 step test cargo test --workspace --release --locked --no-fail-fast
+step cloth-no-rayon cloth_thread_history
 step clippy cargo clippy --workspace --all-targets --locked -- -D warnings
 step clippy-cli-lean cargo clippy -p meshforge-cli --all-targets --no-default-features --locked -- -D warnings
 step features scripts/check-features.sh
@@ -184,7 +200,7 @@ step licenses node scripts/licenses.mjs
 step session-rss session_rss
 
 echo
-echo "release-check $VER at $(git rev-parse --short HEAD):"
+echo "release-check $VER at ${HEAD_SHA:-unknown}:"
 for r in "${RESULTS[@]}"; do echo "  $r"; done
 # A step can exit 0 and still print a failure; look for one in every log.
 if grep -l -E 'FAILED|panicked at|^error(\[E[0-9]+\])?:|test result: FAILED' "$LOG"/*.log 2>/dev/null | grep -v -E 'publish-dry-run-single'; then
