@@ -230,7 +230,7 @@ impl SelfCollision {
 
     /// Rebuilds the candidate list once the vertices' motions since the
     /// last build spread by more than `margin` (see the module notes).
-    fn refresh(&mut self, x: &[Point3], free: &[u32]) {
+    fn refresh(&mut self, x: &[Point3], prev: &[Point3], free: &[u32]) {
         if !self.built_at.is_empty() {
             // Every vertex (pinned corners too) since the last build: a
             // pair can have closed by at most the spread of these motions.
@@ -258,10 +258,10 @@ impl SelfCollision {
                 return;
             }
         }
-        self.build(x, free);
+        self.build(x, prev, free);
     }
 
-    fn build(&mut self, x: &[Point3], free: &[u32]) {
+    fn build(&mut self, x: &[Point3], prev: &[Point3], free: &[u32]) {
         self.builds += 1;
         self.built_at.clear();
         self.built_at.extend_from_slice(x);
@@ -521,8 +521,15 @@ impl SelfCollision {
                             if tv.iter().any(|&v| mark[v as usize] == tag) {
                                 continue;
                             }
-                            if let Some((dist, side)) = point_tri(p, tv.map(|v| x[v as usize])) {
+                            if let Some((dist, side_x)) = point_tri(p, tv.map(|v| x[v as usize])) {
                                 if dist < find2 {
+                                    let side = if side_prev() {
+                                        let q = tv.map(|v| prev[v as usize]);
+                                        let nn = cross(sub(q[1], q[0]), sub(q[2], q[0]));
+                                        if dot(sub(prev[i as usize], q[0]), nn) >= 0.0 { 1.0 } else { -1.0 }
+                                    } else {
+                                        side_x
+                                    };
                                     out.push((t, side));
                                 }
                             }
@@ -594,7 +601,7 @@ impl SelfCollision {
             self.contacts = 0;
             return;
         }
-        self.refresh(x, free);
+        self.refresh(x, prev, free);
         let r = self.radius;
         let cap = self.radius + self.margin;
         let mut contacts = 0u32;
@@ -746,4 +753,9 @@ fn point_tri(p: Point3, q: [Point3; 3]) -> Option<(f32, f32)> {
         best
     };
     Some((length(sub(p, c)), side))
+}
+
+fn side_prev() -> bool {
+    static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *F.get_or_init(|| std::env::var_os("MF_SIDE_PREV").is_some())
 }

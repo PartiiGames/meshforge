@@ -1144,3 +1144,94 @@ fn airdrag_debug() {
         }
     }
 }
+
+#[test]
+#[ignore]
+fn selfx_debug() {
+    // SELFX="case,n,frames,self" (case 0 table: cylinder r 0.5 h 0.8 under a
+    // 1.6 m sheet at 0.81; case 1 sphere: r 0.5 under a 2 m sheet at 0.6),
+    // MF_SIDE_PREV=1 for sides from prev. Prints crossing pairs, builds,
+    // contacts and self memory every 6 frames.
+    let cfg = std::env::var("SELFX").unwrap_or("0,70,72,1".into());
+    let v: Vec<f32> = cfg.split(',').map(|x| x.trim().parse().unwrap()).collect();
+    let (case, n, frames, sc) = (v[0] as u32, v[1] as u32, v[2] as u32, v[3] > 0.0);
+    let (col_mesh, size, y) = if case == 0 {
+        let mut c = Mesh::cylinder(0.5, 0.8, 64, true);
+        for q in c.positions_mut() {
+            q[1] += 0.4;
+        }
+        (c, 1.6, 0.81)
+    } else {
+        (Mesh::uv_sphere(0.5, 64, 32), 2.0, 0.6)
+    };
+    let bb = col_mesh.bounding_box().unwrap();
+    println!("collider y {:.3}..{:.3}", bb.min[1], bb.max[1]);
+    let col = ClothCollider::new(&col_mesh).unwrap();
+    let m = sheet(n, size, y);
+    let o = ClothOptions { density: 0.15, thickness: 0.005, bend: 2.97e-8, damping: 0.797, shear: 34.6, friction: 0.026, self_collision: sc, ..Default::default() };
+    let mut s = ClothSim::new(&m, &[], &o).unwrap();
+    let w = n + 1;
+    let mut f = Vec::new();
+    for j in 0..n {
+        for i in 0..n {
+            let a = j * w + i;
+            f.push([a, a + w, a + w + 1, a + 1]);
+        }
+    }
+    // Stretch and shear links of the grid (edges and quad diagonals), for
+    // the link distance between two crossing faces' corners.
+    let nv = (w * w) as usize;
+    let mut adj: Vec<Vec<u32>> = vec![Vec::new(); nv];
+    for q in &f {
+        for a in 0..4 {
+            for b in 0..4 {
+                if a != b {
+                    adj[q[a] as usize].push(q[b]);
+                }
+            }
+        }
+    }
+    let hops = |fa: u32, fb: u32| -> u32 {
+        let mut d = vec![u32::MAX; nv];
+        let mut queue = std::collections::VecDeque::new();
+        for &v in &f[fa as usize] {
+            d[v as usize] = 0;
+            queue.push_back(v);
+        }
+        let target: Vec<u32> = f[fb as usize].to_vec();
+        while let Some(v) = queue.pop_front() {
+            if target.contains(&v) {
+                return d[v as usize];
+            }
+            if d[v as usize] >= 12 {
+                continue;
+            }
+            for &u in &adj[v as usize] {
+                if d[u as usize] == u32::MAX {
+                    d[u as usize] = d[v as usize] + 1;
+                    queue.push_back(u);
+                }
+            }
+        }
+        u32::MAX
+    };
+    let t0 = std::time::Instant::now();
+    for fr in 0..frames {
+        s.step_frame(&[&col]).unwrap();
+        if fr % 6 == 5 || fr + 1 == frames {
+            let mm = Mesh::from_polygons(s.positions(), &f).unwrap();
+            let x = crate::ops::self_intersect::self_intersections(&mm, 1 << 22);
+            let h: Vec<String> = x.pairs.iter().map(|p| {
+                let k = hops(p[0], p[1]);
+                if k == u32::MAX { ">12".to_string() } else { k.to_string() }
+            }).collect();
+            println!("      sample link hops between crossing faces: [{}]", h.join(" "));
+            let (b, c, mem) = s.selfc.as_ref().map_or((0, 0, 0), |q| (q.builds, q.contacts, q.memory_bytes()));
+            println!("f{:>3} selfx {:>6} builds {:>6} contacts {:>8} selfmem {:>6} KB  {:.1} s", fr + 1, x.count, b, c, mem / 1024, t0.elapsed().as_secs_f32());
+            if t0.elapsed().as_secs() > 300 || mem > 1 << 30 {
+                println!("STOP: too slow or too big");
+                break;
+            }
+        }
+    }
+}
