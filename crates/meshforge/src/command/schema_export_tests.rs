@@ -553,6 +553,24 @@ fn canon_value(f: &Field, ty: &str, v: &Value) -> String {
                 .collect::<Vec<_>>()
                 .join(",")
         ),
+        "collider_motion[]" => format!(
+            "[{}]",
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|x| canon_fields(crate::command::schema::COLLIDER_MOTION_FIELDS, x, &[]))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        "motion_key[]" => format!(
+            "[{}]",
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|x| canon_fields(crate::command::schema::MOTION_KEY_FIELDS, x, &[]))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
         "light[]" => format!(
             "[{}]",
             v.as_array()

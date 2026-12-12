@@ -1,0 +1,420 @@
+//! Moving and deforming colliders, and pins bound to them.
+
+use super::*;
+use crate::Mesh;
+
+fn hash(p: &[Point3]) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    for q in p {
+        for c in q {
+            h ^= c.to_bits() as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    }
+    h
+}
+
+/// Vertical `size` x `size` sheet in the XY plane at `z`, top edge at
+/// `top`, `n` x `n` quads; row 0 is the top.
+fn curtain(n: u32, size: f32, top: f32, z: f32) -> Mesh {
+    let w = n + 1;
+    let mut p = Vec::new();
+    for j in 0..=n {
+        for i in 0..=n {
+            p.push([
+                -0.5 * size + size * i as f32 / n as f32,
+                top - size * j as f32 / n as f32,
+                z,
+            ]);
+        }
+    }
+    let mut f = Vec::new();
+    for j in 0..n {
+        for i in 0..n {
+            let a = j * w + i;
+            f.push([a, a + 1, a + w + 1, a + w]);
+        }
+    }
+    Mesh::from_polygons(&p, &f).unwrap()
+}
+
+/// Open tube of `radius` around Y from `top` down `len`: `seg` around,
+/// `rings` quad rows; ring 0 (vertices `0..seg`) is the top.
+pub(super) fn tube(radius: f32, top: f32, len: f32, seg: u32, rings: u32) -> Mesh {
+    let mut p = Vec::new();
+    for j in 0..=rings {
+        let y = top - len * j as f32 / rings as f32;
+        for s in 0..seg {
+            let t = 2.0 * std::f32::consts::PI * s as f32 / seg as f32;
+            p.push([radius * libm::sinf(t), y, radius * libm::cosf(t)]);
+        }
+    }
+    let mut f = Vec::new();
+    for j in 0..rings {
+        for s in 0..seg {
+            let a = j * seg + s;
+            let b = j * seg + (s + 1) % seg;
+            f.push([a, a + seg, b + seg, b]);
+        }
+    }
+    Mesh::from_polygons(&p, &f).unwrap()
+}
+
+fn translated(base: &[Point3], d: Vec3) -> Vec<Point3> {
+    base.iter().map(|&p| add(p, d)).collect()
+}
+
+/// `base` turned by `a` radians about +Y, then moved by `d`.
+fn turned(base: &[Point3], a: f32, d: Vec3) -> Vec<Point3> {
+    let (s, c) = (libm::sinf(a), libm::cosf(a));
+    base.iter()
+        .map(|p| [c * p[0] + s * p[2] + d[0], p[1] + d[1], -s * p[0] + c * p[2] + d[2]])
+        .collect()
+}
+
+/// Cloth vertices inside the closed collider `c` (any depth).
+fn inside(sim: &ClothSim, c: &ClothCollider) -> usize {
+    sim.free
+        .iter()
+        .filter(|&&i| {
+            c.query(sim.x[i as usize], f32::INFINITY)
+                .is_some_and(|h| h.signed_distance < 0.0)
+        })
+        .count()
+}
+
+#[test]
+fn refit_keeps_queries_exact() {
+    let ball = Mesh::uv_sphere(0.3, 24, 12);
+    let mut c = ClothCollider::new_moving(&ball).unwrap();
+    let base = c.positions().unwrap().to_vec();
+    let to = turned(&base, 0.7, [0.4, -0.1, 0.2]);
+    assert!(c.begin_motion(&to, 0.5));
+    c.set_time(1.0);
+    assert_eq!(c.positions().unwrap(), &to[..]);
+    // The refitted tree answers like one built for the new pose.
+    let fresh = ClothCollider::from_triangles(to.clone(), c.triangles().to_vec()).unwrap();
+    for k in 0..200 {
+        let t = k as f32 * 0.37;
+        let p = [0.4 + 0.5 * libm::sinf(t), -0.1 + 0.5 * libm::cosf(1.3 * t), 0.2 + 0.4 * libm::sinf(0.7 * t)];
+        let a = c.query(p, f32::INFINITY).unwrap();
+        let b = fresh.query(p, f32::INFINITY).unwrap();
+        assert!((a.signed_distance - b.signed_distance).abs() < 1e-5, "{a:?} vs {b:?}");
+        assert!(dot(a.normal, b.normal) > 0.999);
+        // Rigid motion: the surface velocity is the displacement over dt.
+        assert!(length(a.velocity) > 0.0);
+    }
+    // A static collider reports no velocity.
+    let s = ClothCollider::new(&ball).unwrap();
+    assert_eq!(s.query([0.0, 0.5, 0.0], 1.0).unwrap().velocity, [0.0; 3]);
+}
+
+/// The ball's centre z at frame `f`: 0.3 m behind the curtain for 12
+/// frames, then 4 m/s (17 cm a frame, more than its 10 cm radius) until it
+/// is 5 cm past the curtain's plane, where it stops. (Pushed much further,
+/// the pinned curtain, which may stretch only 10 % past its rest distance
+/// from the pins, has to let the ball through.)
+fn ball_z(f: u32) -> f32 {
+    if f < 12 {
+        -0.3
+    } else {
+        (-0.3 + 4.0 * (f - 11) as f32 / 24.0).min(0.05)
+    }
+}
+
+/// Cloth vertices in the ball's shadow (behind its centre along +z, within
+/// its radius of the axis) and off its surface: cloth it passed through.
+fn behind(sim: &ClothSim, centre: Point3, r: f32) -> usize {
+    sim.free
+        .iter()
+        .filter(|&&i| {
+            let d = sub(sim.x[i as usize], centre);
+            d[2] < 0.0 && d[0] * d[0] + d[1] * d[1] < r * r && length(d) > r + 2.0 * sim.opts.thickness
+        })
+        .count()
+}
+
+/// A ball moving at 4 m/s through a hanging curtain pushes it ahead
+/// without any cloth vertex ever ending up inside the ball.
+#[test]
+fn moving_sphere_pushes_hanging_sheet_without_tunnelling() {
+    let ball = Mesh::uv_sphere(0.1, 32, 16);
+    let mut col = vec![ClothCollider::new_moving(&ball).unwrap()];
+    let base = col[0].positions().unwrap().to_vec();
+    let n = 30u32;
+    let m = curtain(n, 0.8, 1.0, 0.0);
+    let pins: Vec<u32> = (0..=n).collect();
+    let mut sim = ClothSim::new(&m, &pins, &ClothOptions::default()).unwrap();
+    assert!(col[0].begin_motion(&translated(&base, [0.0, 0.6, ball_z(0)]), 1.0));
+    col[0].set_time(1.0);
+    let (mut worst, mut passed) = (0, 0);
+    for f in 1..=30 {
+        let pose = translated(&base, [0.0, 0.6, ball_z(f)]);
+        sim.step_frame_moving(&mut col, &[Some(&pose)]).unwrap();
+        worst = worst.max(inside(&sim, &col[0]));
+        passed = passed.max(behind(&sim, [0.0, 0.6, ball_z(f)], 0.1));
+    }
+    assert_eq!(worst, 0, "cloth vertices inside the moving ball");
+    assert_eq!(passed, 0, "cloth vertices the ball passed through");
+    // The ball (now at z = 0.05, its front at 0.15) carried the curtain
+    // ahead of it: the cloth on its axis is on its front.
+    let front = sim
+        .positions()
+        .iter()
+        .min_by(|a, b| {
+            let d = |p: &Point3| p[0] * p[0] + (p[1] - 0.6) * (p[1] - 0.6);
+            d(a).total_cmp(&d(b))
+        })
+        .copied()
+        .unwrap();
+    assert!(front[2] > 0.14, "curtain on the ball's axis is at {front:?}");
+    assert_eq!(sim.report(&[&col[0]]).pins_moved, 0);
+}
+
+/// The ball scene with a ball of radius `r` and `substeps`: the most cloth
+/// vertices inside the ball and behind it (passed through) over the run,
+/// and the frames flagged as too fast for contact.
+fn ball_probe(r: f32, substeps: u32) -> (usize, usize, u32) {
+    let ball = Mesh::uv_sphere(r, 32, 16);
+    let mut col = vec![ClothCollider::new_moving(&ball).unwrap()];
+    let base = col[0].positions().unwrap().to_vec();
+    let n = 30u32;
+    let m = curtain(n, 0.8, 1.0, 0.0);
+    let pins: Vec<u32> = (0..=n).collect();
+    let opts = ClothOptions { substeps, ..ClothOptions::default() };
+    let mut sim = ClothSim::new(&m, &pins, &opts).unwrap();
+    assert!(col[0].begin_motion(&translated(&base, [0.0, 0.6, ball_z(0)]), 1.0));
+    col[0].set_time(1.0);
+    let (mut worst, mut passed) = (0, 0);
+    for f in 1..=30 {
+        let pose = translated(&base, [0.0, 0.6, ball_z(f)]);
+        sim.step_frame_moving(&mut col, &[Some(&pose)]).unwrap();
+        worst = worst.max(inside(&sim, &col[0]));
+        passed = passed.max(behind(&sim, [0.0, 0.6, ball_z(f)], r));
+    }
+    (worst, passed, sim.fast_collider_frames())
+}
+
+/// Fewer substeps (a window covers more of the ball's travel) and small
+/// balls: contact holds while the ball moves at most half its radius per
+/// substep, and frames where it moves more are flagged.
+#[test]
+fn fast_and_small_balls_do_not_pass_through() {
+    for (r, substeps) in [(0.1, 4), (0.1, 8), (0.1, 16), (0.02, 16), (0.02, 24), (0.02, 32), (0.01, 32), (0.01, 64)] {
+        let (inside, passed, fast) = ball_probe(r, substeps);
+        eprintln!("ball r {r} substeps {substeps}: inside {inside}, passed {passed}, fast frames {fast}");
+        // Safe while the ball moves at most half its radius per substep.
+        let per = 4.0 / (24.0 * substeps as f32);
+        if per <= 0.5 * r {
+            assert_eq!((inside, passed, fast), (0, 0, 0), "ball r {r}, {substeps} substeps");
+        } else {
+            assert!(fast > 0, "ball r {r}, {substeps} substeps: too fast but not flagged");
+        }
+    }
+}
+
+/// The same ball given to the solver as a static collider rebuilt at each
+/// frame's pose (the way to fake motion without this feature) leaves cloth
+/// inside it: the test above is not easy.
+#[test]
+fn teleported_static_ball_tunnels() {
+    let ball = Mesh::uv_sphere(0.1, 32, 16);
+    let base: Vec<Point3> = ball.positions().to_vec();
+    let n = 30u32;
+    let m = curtain(n, 0.8, 1.0, 0.0);
+    let pins: Vec<u32> = (0..=n).collect();
+    let mut sim = ClothSim::new(&m, &pins, &ClothOptions::default()).unwrap();
+    let (mut worst, mut passed) = (0, 0);
+    for f in 1..=30 {
+        let mut b = ball.clone();
+        b.positions_mut().copy_from_slice(&translated(&base, [0.0, 0.6, ball_z(f)]));
+        let c = ClothCollider::new(&b).unwrap();
+        sim.step_frame(&[&c]).unwrap();
+        worst = worst.max(inside(&sim, &c));
+        passed = passed.max(behind(&sim, [0.0, 0.6, ball_z(f)], 0.1));
+    }
+    eprintln!("teleported ball: at most {worst} vertices inside, {passed} passed through");
+    assert!(worst + passed > 0, "a ball jumping 17 cm a frame should catch or pass cloth");
+}
+
+struct Skirt {
+    sim: ClothSim,
+    col: Vec<ClothCollider>,
+    base: Vec<Point3>,
+    seg: u32,
+}
+
+/// A tube skirt pinned at the top of a capped cylinder ("hips"), its top
+/// ring bound to the cylinder.
+fn skirt() -> Skirt {
+    let body = Mesh::cylinder(0.15, 0.8, 32, true);
+    let col = vec![ClothCollider::new_moving(&body).unwrap()];
+    let base = col[0].positions().unwrap().to_vec();
+    let seg = 32;
+    let m = tube(0.16, 0.3, 0.4, seg, 16);
+    let pins: Vec<u32> = (0..seg).collect();
+    let mut sim = ClothSim::new(&m, &pins, &ClothOptions::default()).unwrap();
+    assert_eq!(sim.bind_pins(&col[0], 0, &pins).unwrap(), seg as usize);
+    Skirt { sim, col, base, seg }
+}
+
+/// The cylinder's pose at frame `f`: turning at 180°/s about Y and moving
+/// along X at 0.6 m/s, after a 6-frame hold.
+fn skirt_pose(base: &[Point3], f: u32) -> Vec<Point3> {
+    let t = f.saturating_sub(6) as f32 / 24.0;
+    turned(base, std::f32::consts::PI * t, [0.6 * t, 0.0, 0.0])
+}
+
+#[test]
+fn skirt_stays_on_a_turning_moving_body() {
+    let Skirt { mut sim, mut col, base, seg } = skirt();
+    let mut worst_inside = 0;
+    let mut worst_drift = 0.0f32;
+    for f in 1..=54 {
+        let pose = skirt_pose(&base, f);
+        sim.step_frame_moving(&mut col, &[Some(&pose)]).unwrap();
+        worst_inside = worst_inside.max(inside(&sim, &col[0]));
+        worst_drift = worst_drift.max(sim.pin_drift(&[&col[0]]));
+    }
+    // 2 s of turning: the body went 180° x 2 = one full turn and 1.2 m.
+    let x = sim.positions();
+    let centre = skirt_pose(&base, 54).iter().fold([0.0f32; 3], |a, p| add(a, scale(*p, 1.0 / base.len() as f32)));
+    assert_eq!(worst_inside, 0, "skirt vertices inside the body");
+    assert!(worst_drift < 1e-5, "bound pins drifted {worst_drift}");
+    // The pinned ring sits 0.16 from the axis, as at the start.
+    for &v in &x[..seg as usize] {
+        let r = ((v[0] - centre[0]).powi(2) + (v[2] - centre[2]).powi(2)).sqrt();
+        assert!((r - 0.16).abs() < 1e-3, "waistband at radius {r}");
+    }
+    // The hem came along: every vertex within 0.35 m of the axis.
+    let far = x
+        .iter()
+        .map(|v| ((v[0] - centre[0]).powi(2) + (v[2] - centre[2]).powi(2)).sqrt())
+        .fold(0.0f32, f32::max);
+    assert!(far < 0.35, "a skirt vertex is {far} from the body axis");
+    let r = sim.report(&[&col[0]]);
+    assert!(r.max_strain < 0.25, "max strain {}", r.max_strain);
+}
+
+#[test]
+fn moving_collider_run_is_deterministic() {
+    let run = || {
+        let Skirt { mut sim, mut col, base, .. } = skirt();
+        for f in 1..=24 {
+            let pose = skirt_pose(&base, f);
+            sim.step_frame_moving(&mut col, &[Some(&pose)]).unwrap();
+        }
+        hash(sim.positions())
+    };
+    let a = run();
+    assert_eq!(a, run());
+    #[cfg(feature = "rayon")]
+    for threads in [1, 4] {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+        assert_eq!(pool.install(run), a, "{threads} threads");
+    }
+    // Pinned value: native and wasm32 give the same bits (f32 + libm).
+    eprintln!("moving-collider skirt hash {a:#018x}");
+}
+
+#[test]
+fn held_moving_collider_matches_a_static_one() {
+    // A moving collider that never moves gives the static result exactly.
+    let ball = Mesh::uv_sphere(0.3, 24, 12);
+    let m = curtain(12, 0.6, 0.5, 0.0);
+    let mut flat = m.clone();
+    for p in flat.positions_mut() {
+        *p = [p[0], 0.4, p[1] - 0.2];
+    }
+    let s = ClothCollider::new(&ball).unwrap();
+    let mut a = ClothSim::new(&flat, &[], &ClothOptions::default()).unwrap();
+    a.run(10, false, &[&s]).unwrap();
+    let mut mv = vec![ClothCollider::new_moving(&ball).unwrap()];
+    let mut b = ClothSim::new(&flat, &[], &ClothOptions::default()).unwrap();
+    for _ in 0..10 {
+        b.step_frame_moving(&mut mv, &[None]).unwrap();
+    }
+    assert_eq!(hash(a.positions()), hash(b.positions()));
+}
+
+#[test]
+fn bad_poses_and_bindings_are_refused() {
+    let ball = Mesh::uv_sphere(0.3, 12, 6);
+    let mut s = vec![ClothCollider::new(&ball).unwrap()];
+    let m = curtain(4, 0.5, 1.0, 0.0);
+    let mut sim = ClothSim::new(&m, &[0], &ClothOptions::default()).unwrap();
+    // Static colliders cannot take a pose or carry pins.
+    let pose = ball.positions().to_vec();
+    assert!(matches!(
+        sim.step_frame_moving(&mut s, &[Some(&pose)]),
+        Err(ClothError::BadOption("colliders", _))
+    ));
+    assert!(sim.bind_pins(&s[0], 0, &[0]).is_err());
+    let mut mv = vec![ClothCollider::new_moving(&ball).unwrap()];
+    // Wrong length, non-finite.
+    assert!(sim.step_frame_moving(&mut mv, &[Some(&pose[..3])]).is_err());
+    let mut nan = pose.clone();
+    nan[0][1] = f32::NAN;
+    assert!(sim.step_frame_moving(&mut mv, &[Some(&nan)]).is_err());
+    // Only pinned vertices bind.
+    assert_eq!(sim.bind_pins(&mv[0], 0, &[1]), Err(ClothError::BadPin(1)));
+    assert_eq!(sim.bind_pins(&mv[0], 0, &[0]), Ok(1));
+    // A pin bound to collider 1 with only one collider given is refused,
+    // not a panic.
+    let mut sim2 = ClothSim::new(&m, &[0], &ClothOptions::default()).unwrap();
+    sim2.bind_pins(&mv[0], 1, &[0]).unwrap();
+    assert!(matches!(
+        sim2.step_frame_moving(&mut mv, &[None]),
+        Err(ClothError::BadOption("colliders", _))
+    ));
+    // A binding whose triangle the collider does not have gives no point.
+    let b = SurfaceBinding { tri: u32::MAX, bary: [1.0, 0.0, 0.0], offset: [0.0; 3] };
+    assert_eq!(mv[0].bound_point(&b, 0.5), None);
+}
+
+/// A moving collider keeps its pose state beside the static parts: about
+/// 40 bytes per triangle on a closed body, so the command's 448-byte
+/// estimate per collider triangle (the static build peak) still holds.
+#[test]
+fn moving_collider_memory_fits_the_estimate() {
+    let body = Mesh::uv_sphere(0.3, 128, 64);
+    let s = ClothCollider::new(&body).unwrap();
+    let m = ClothCollider::new_moving(&body).unwrap();
+    let t = m.num_triangles();
+    let extra = (m.memory_bytes() - s.memory_bytes()) as f64 / t as f64;
+    let kept = m.memory_bytes() as f64 / t as f64;
+    eprintln!("{t} tris: moving state {extra:.1} B/tri, collider keeps {kept:.1} B/tri");
+    assert!(extra < 48.0, "{extra}");
+    assert!(kept < 448.0 - 60.0, "{kept}");
+}
+
+/// Cost of moving a collider: refit + normals vs a full rebuild, on a
+/// 64k-triangle body. `cargo test --release -p meshforge refit_cost -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn refit_cost() {
+    let body = Mesh::uv_sphere(0.3, 256, 128);
+    let mut c = ClothCollider::new_moving(&body).unwrap();
+    let base = c.positions().unwrap().to_vec();
+    let n = 50;
+    let t0 = std::time::Instant::now();
+    for k in 0..n {
+        let to = turned(&base, 0.01 * k as f32, [0.001 * k as f32, 0.0, 0.0]);
+        c.begin_motion(&to, 1.0 / 24.0);
+        c.set_time(1.0);
+    }
+    let refit = t0.elapsed().as_secs_f64() / n as f64;
+    let t0 = std::time::Instant::now();
+    for k in 0..n {
+        let to = turned(&base, 0.01 * k as f32, [0.001 * k as f32, 0.0, 0.0]);
+        std::hint::black_box(ClothCollider::from_triangles(to, c.triangles().to_vec()));
+    }
+    let rebuild = t0.elapsed().as_secs_f64() / n as f64;
+    eprintln!(
+        "{} tris: refit+normals {:.3} ms, rebuild {:.3} ms ({:.1}x)",
+        c.num_triangles(),
+        refit * 1e3,
+        rebuild * 1e3,
+        rebuild / refit
+    );
+}

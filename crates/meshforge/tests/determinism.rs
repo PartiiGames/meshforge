@@ -161,6 +161,23 @@ fn cloth_self_hash_with(self_collision: bool) -> u64 {
     h
 }
 
+/// A cape pinned to a box that turns and moves (`cloth_simulate` with
+/// `collider_motion` and `pin_to`; trig-free inputs, the keys' rotations
+/// through libm): moving-collider contact, plane velocities and surface-
+/// bound pins. Native, wasm32, rayon and no-rayon agree.
+#[cfg(feature = "command")]
+fn cloth_moving_hash() -> u64 {
+    let batch = r#"[{"op":"create_primitive","kind":"cube","name":"box","size":[0.5,0.5,0.5],"center":[0,0,0]},{"op":"create_primitive","kind":"grid","name":"cape","nx":16,"ny":16,"size_x":0.6,"size_y":0.6,"center":[0,-0.05,0.26]},{"op":"cloth_simulate","object":"cape","colliders":["box"],"pin":{"in_box":{"min":[-1,0.2,-1],"max":[1,1,1]},"domain":"vertices"},"pin_to":"box","collider_motion":[{"object":"box","keys":[{"frame":0},{"frame":4},{"frame":16,"rotate":[0,-60,10],"translate":[0.3,0.1,0]}]}],"frames":20,"until_rest":false}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for x in s.preview_buffers("cape", false).unwrap().positions {
+        fnv(&mut h, &x.to_bits().to_le_bytes());
+    }
+    h
+}
+
 #[cfg(feature = "command")]
 fn cloth_self_hash() -> u64 {
     cloth_self_hash_with(true)
@@ -208,6 +225,11 @@ fn cases() -> Vec<Case> {
     v.push(Case {
         name: "cloth/fan".to_string(),
         run: Box::new(cloth_fan_hash),
+    });
+    #[cfg(feature = "command")]
+    v.push(Case {
+        name: "cloth/moving".to_string(),
+        run: Box::new(cloth_moving_hash),
     });
 
     // Synthetic: a two-bone bent arm, a three-bone twist limb, a sphere on
@@ -411,6 +433,9 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // native and wasm32 (bench-weights --det-hash under node, boat run at
     // fe275a7), with and without rayon.
     ("cloth/self", 0x92f5be799a134b64, 0x92f5be799a134b64),
+    // A cape pinned to a turning, moving box: same on native and wasm32
+    // (bench-weights --det-hash under node), with and without rayon.
+    ("cloth/moving", 0xb9d4f15f6020d0d5, 0xb9d4f15f6020d0d5),
 ];
 
 fn expected(name: &str) -> Option<u64> {

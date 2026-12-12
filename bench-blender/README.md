@@ -1698,3 +1698,52 @@ Light sampling at bounce vertices (9a6b74b; bakes with 3 or more lights): each b
 On the classroom (8 lights) a path costs about half as much and loses 0.04-0.4 dB at equal paths. On the room (2 lights) the time did not change and PSNR dropped 0.2-0.3 dB at equal paths (the "now" room rows above), so bakes with at most `ALL_LIGHTS_AT_BOUNCES_MAX` = 2 lights keep every light at bounce vertices and match the "before" rows bit for bit. Both sides flatten near 19 dB on the classroom. That floor is not a handful of fireflies: at 128 paths the worst 0.1 % of interior texels carry 6.4 % of the clamped squared error on both sides (leaving them out would raise PSNR by 0.3 dB), and the worst 1 % carry 46 % (ours) / 42 % (Blender). Those texels read about 1.3-1.6 where the reference reads about 0.1, on both sides. A likely cause, not yet shown: bounce vertices that land next to a point light inside its lamp housing, where the 1 / r² falloff has no bound. Nothing is clamped.
 
 Which rows count: `compare.py` puts a row in the geometric mean and the 2x tally only when its quality verdict is "match" or "within tolerance" (and the output counts match and no board kind brackets it). "differs" / "worse than Blender" rows are bracketed as "quality differs"; unjudged and reported verdicts as "not judged: <verdict>"; an unknown board kind as such. The memory geometric mean uses the same rule: only rows whose speed counts. Tests: `python3 -m unittest discover -s bench-blender -p 'test_*.py'`.
+
+## Cloth on moving colliders (`cloth-moving`)
+
+`cloth-moving scenes <dir>` writes two Z-up scenes; `cloth-moving run <dir>`
+runs ours and `blender -b --python bench-blender/cloth_moving.py -- <dir>
+blender_cqN N` runs Blender 5.0.1's cloth (default material: quality 5,
+the scene's vertex mass, collision quality N, self-collision off on both
+sides) with the collider as a keyframed object with a Collision modifier
+and, when the cloth is pinned to it, the cloth parented to it. Ours uses
+the calibrated Blender-default material. `cloth-moving measure <dir>`
+reads each side's frames and writes the table.
+
+- `ball_curtain`: a 0.6 m curtain pinned at its top edge; a 10 cm ball
+  waits 12 frames, then moves into it at 4 m/s (17 cm a frame) until its
+  centre is 5 cm past the curtain's plane.
+- `skirt_turn`: a tube skirt pinned at its waistband to a cylinder that
+  turns 180°/s and moves 0.6 m/s, 54 frames.
+
+Columns: vertices inside the collider at a frame end (most over the run);
+vertices behind the ball, in its shadow and more than two thicknesses off
+its surface (cloth it passed through); self-crossings (edges through
+triangles, most / last frame); pin drift (pinned vertices off their bound
+surface point); time for the whole run. Path crossings (vertex paths that
+cross the surface within a frame) is a diagnostic only: cloth sliding
+round the ball also counts.
+
+Boat default VM (4 vCPU AMD EPYC), sha f427301d, 4 threads both sides,
+2 rounds in alternating order, identical rows in both rounds except time
+(times are round 1 / round 2). The 1-minute load read 0.87-0.88 before
+every run and 1.09 at the end (the VM's load average barely moved during
+the run).
+
+| scene | side | most inside | behind (most / last) | self-x (most / last) | pin drift | time (ms) |
+|---|---|---|---|---|---|---|
+| ball_curtain | Blender, collision quality 2 | 10 | 0 / 0 | 3 / 0 | 0 | 227 / 226 |
+| ball_curtain | Blender, collision quality 5 | 9 | 0 / 0 | 0 / 0 | 0 | 242 / 243 |
+| ball_curtain | ours | 0 | 0 / 0 | 66 / 0 | 0 | 291 / 290 |
+| skirt_turn | Blender, collision quality 2 | 0 | - | 0 / 0 | 0 | 311 / 307 |
+| skirt_turn | Blender, collision quality 5 | 0 | - | 0 / 0 | 0 | 315 / 315 |
+| skirt_turn | ours | 0 | - | 0 / 0 | 0 | 262 / 252 |
+
+Reading: on the fast ball ours keeps every vertex out of the collider,
+Blender leaves 9-10 inside; ours is 1.2-1.3x slower there. Ours shows up
+to 66 self-crossings while the ball pushes the curtain into folds (0 at
+the end): self-collision is off on both sides here (it lands separately).
+On the skirt both are clean and ours is 1.2x faster. Refit of the
+collider tree (65,024-triangle sphere, same VM): refit plus normals
+2.68 ms against a rebuild of 18.63 ms (7.0x) on 4 threads, 3.56 against
+24.21 ms on 1.

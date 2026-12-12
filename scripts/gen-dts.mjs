@@ -45,6 +45,7 @@ function tsType(f, indent) {
     case 'section[]': return 'Array<{ points?: Array<[number, number]>; y?: number; offset?: Vec3; scale?: number | [number, number]; rotate_deg?: number | Vec3 }>';
     case 'joint[]': return 'Array<{ name: string; parent?: string; head: Vec3; tail?: Vec3 }>';
     case 'joint rotations': return 'Record<string, Vec3>';
+    case 'collider_motion[]': return 'Array<{ object: string; keys: Array<{ frame: number; rotations?: Record<string, Vec3>; rotate?: Vec3; translate?: Vec3 }>; pivot?: Vec3 }>';
     case 'number[]': return 'number[]';
     case 'surface_point[]': return 'Array<{ face: number; weights: number[] }>';
     case 'light[]': return 'Array<{ type: "sun"; direction: Vec3; strength?: number; color?: Vec3 } | { type: "point"; position: Vec3; power?: number; color?: Vec3 }>';
@@ -259,7 +260,7 @@ const API = `declare module "meshforge" {
     /** shrinkwrap: what moved (flipped: faces turned over; missed: project-mode vertices whose normal line missed). */
     fit?: { target: string; moved: number; max_displacement: number; flipped: number; flipped_faces?: number[]; missed?: number; degenerate?: number; self_intersections?: number };
     /** cloth_simulate: how the simulation went (strain: stretch past rest length, 0.01 = 1 %; penetrations: cloth vertices left inside a collider). */
-    cloth?: { material: string; frames: number; seconds: number; at_rest: boolean; rest_frame?: number; rms_speed: number; max_strain: number; p95_strain: number; pinned: number; penetrations: number; max_penetration?: number; colliders?: string[] };
+    cloth?: { material: string; frames: number; seconds: number; at_rest: boolean; rest_frame?: number; rms_speed: number; max_strain: number; p95_strain: number; pinned: number; penetrations: number; max_penetration?: number; colliders?: string[]; moving?: string[]; pins_bound?: number; pin_drift?: number };
     /** snap_to_surface: where the anchor landed, the surface normal there, the move and the turn. */
     snap?: { target: string; point: Vec3; normal: Vec3; translate: Vec3; rotation_deg: number };
     /** check_poke_through: garment vertices inside the body (deepest samples) and crossing triangle pairs. */

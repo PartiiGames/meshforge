@@ -174,6 +174,22 @@ fn cloth_self_hash_with(self_collision: bool) -> u64 {
     h
 }
 
+/// A cape pinned to a box that turns and moves (`cloth_simulate` with
+/// `collider_motion` and `pin_to`; trig-free inputs, the keys' rotations
+/// through libm): moving-collider contact, plane velocities and surface-
+/// bound pins. Native, wasm32, rayon and no-rayon agree.
+fn cloth_moving_hash() -> u64 {
+    let batch = r#"[{"op":"create_primitive","kind":"cube","name":"box","size":[0.5,0.5,0.5],"center":[0,0,0]},{"op":"create_primitive","kind":"grid","name":"cape","nx":16,"ny":16,"size_x":0.6,"size_y":0.6,"center":[0,-0.05,0.26]},{"op":"cloth_simulate","object":"cape","colliders":["box"],"pin":{"in_box":{"min":[-1,0.2,-1],"max":[1,1,1]},"domain":"vertices"},"pin_to":"box","collider_motion":[{"object":"box","keys":[{"frame":0},{"frame":4},{"frame":16,"rotate":[0,-60,10],"translate":[0.3,0.1,0]}]}],"frames":20,"until_rest":false}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for x in s.preview_buffers("cape", false).unwrap().positions {
+        fnv(&mut h, &x.to_bits().to_le_bytes());
+    }
+    h
+}
+
 fn cloth_self_hash() -> u64 {
     cloth_self_hash_with(true)
 }
@@ -183,6 +199,7 @@ pub fn run() {
     println!("    (\"pose/leg\", 0x{:016x}),", pose_leg_hash());
     println!("    (\"cloth/drape\", 0x{:016x}),", cloth_drape_hash());
     println!("    (\"cloth/self\", 0x{:016x}),", cloth_self_hash());
+    println!("    (\"cloth/moving\", 0x{:016x}),", cloth_moving_hash());
     let Some(d) = dir() else {
         println!("SKIP: testdata/cc0 not found");
         return;
