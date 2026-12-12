@@ -63,7 +63,7 @@
 // `!(x > 0.0)` also rejects NaN, on purpose.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use super::collide::ClothCollider;
 use crate::math::{add, cross, dot, length, scale, sub, Point3, Vec3};
@@ -124,6 +124,15 @@ pub struct TruncateStats {
     pub time_pairs: f64,
     /// Wall time (s) spent on the motion statistics and the bound.
     pub time_bound: f64,
+    /// Of `time_self_lists`, building the cloth's triangle BVH.
+    pub time_self_bvh: f64,
+    /// Cloth-cloth searches (a list found after `k` halvings counts
+    /// `k + 1`).
+    pub self_searches: u64,
+    /// Triangle pairs whose boxes overlapped in those searches.
+    pub self_candidates: u64,
+    /// Exact distance tests (vertex-triangle and edge-edge) in them.
+    pub self_tests: u64,
 }
 
 /// A wall-clock start (none on wasm32-unknown-unknown, where
@@ -526,9 +535,16 @@ impl Truncate {
         self.ee = Vec::new();
         let cap = SELF_PAIRS_PER_VERTEX * self.live.len().max(1);
         let floor = BASE_EDGES * self.edge / (1u32 << MAX_HALVINGS) as f32;
+        let mut tick = Tick::now();
         let bvh = Bvh::new(prev, &self.tris);
+        self.stats.time_self_bvh += tick.lap();
         loop {
-            match self.self_pairs(prev, &bvh, r, cap) {
+            self.stats.self_searches += 1;
+            let counts = (AtomicU64::new(0), AtomicU64::new(0));
+            let found = self.self_pairs(prev, &bvh, r, cap, &counts);
+            self.stats.self_candidates += counts.0.into_inner();
+            self.stats.self_tests += counts.1.into_inner();
+            match found {
                 Some((vt, ee)) => {
                     self.vt = vt;
                     self.ee = ee;
@@ -558,7 +574,14 @@ impl Truncate {
 
     /// The pairs closer than `r`, or `None` past `cap`.
     #[allow(clippy::type_complexity)]
-    fn self_pairs(&self, x: &[Point3], bvh: &Bvh, r: f32, cap: usize) -> Option<(Vec<(u32, u32)>, Vec<(u32, u32)>)> {
+    fn self_pairs(
+        &self,
+        x: &[Point3],
+        bvh: &Bvh,
+        r: f32,
+        cap: usize,
+        counts: &(AtomicU64, AtomicU64),
+    ) -> Option<(Vec<(u32, u32)>, Vec<(u32, u32)>)> {
         let count = AtomicUsize::new(0);
         let over = AtomicBool::new(false);
         let (tris, edges, te) = (&self.tris, &self.edges, &self.tri_edges);
@@ -566,6 +589,7 @@ impl Truncate {
         let per = collect_chunks(tris.len(), |t0, t1| {
             let mut vt: Vec<(u32, u32)> = Vec::new();
             let mut ee: Vec<(u32, u32)> = Vec::new();
+            let (mut cand, mut tests) = (0u64, 0u64);
             for t in t0..t1 {
                 if over.load(Ordering::Relaxed) {
                     break;
@@ -582,13 +606,17 @@ impl Truncate {
                     if u == t32 {
                         return;
                     }
+                    cand += 1;
                     let uv = tris[u as usize];
                     let qu = uv.map(|v| x[v as usize]);
                     for &v in &tv {
                         if vf[v as usize] == t32
                             && !uv.contains(&v)
                             && !self.in_face(self.tri_face[u as usize], &[v])
-                            && dist2_point_tri(x[v as usize], qu) < r * r
+                            && {
+                                tests += 1;
+                                dist2_point_tri(x[v as usize], qu) < r * r
+                            }
                         {
                             vt.push((v, u));
                         }
@@ -614,6 +642,7 @@ impl Truncate {
                             }
                             let pa = ea.map(|v| x[v as usize]);
                             let pb = eb.map(|v| x[v as usize]);
+                            tests += 1;
                             if dist2_seg_seg(pa[0], pa[1], pb[0], pb[1]) < r * r {
                                 ee.push((a, b));
                             }
@@ -625,6 +654,8 @@ impl Truncate {
                     over.store(true, Ordering::Relaxed);
                 }
             }
+            counts.0.fetch_add(cand, Ordering::Relaxed);
+            counts.1.fetch_add(tests, Ordering::Relaxed);
             (vt, ee)
         });
         if over.load(Ordering::Relaxed) {
