@@ -41,9 +41,9 @@
 //!   constraint, Müller, Heidelberger, Hennix, Ratcliff, "Position Based
 //!   Dynamics", 2007), with Coulomb friction on the vertex's motion
 //!   relative to the triangle that substep. A push is at most
-//!   `radius + margin`, and a vertex that was already more than that past
-//!   the plane when the substep began is not a contact (it did not cross
-//!   now): a vertex more than that past the plane is never thrown across.
+//!   `radius + margin`, and a vertex more than that past the plane is
+//!   never thrown across: if it was already there when the substep began,
+//!   it is not a contact.
 //!   Outside the triangle's prism the recorded side follows the vertex,
 //!   which may go round the edge.
 //!
