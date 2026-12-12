@@ -1845,3 +1845,46 @@ no slowdown and no gain. Ball self-crossings: with self-collision off on
 both sides, the most crossings at a frame end go from 44 to 49 and the
 last frame's from 1 to 0 (the ball pushes the curtain into folds; Blender
 cq2 3 / 0).
+
+**Presets and a small sheet, before and after.** The calibration test
+`presets_match_blender` still passes after the change (farm 82a8bfc8 on
+luzz at fed8ab96, main 78424c85 run beside it with the same test file).
+The tensile strips (4 x 30 cm, 1 cm edges) give the same strain before
+and after for every preset (cotton 0.2592 %, silk 0.3272 %, denim 0.2676 %,
+leather 0.2262 %, rubber 2.1052 %, wool 0.2626 %; Blender 0.2145 /
+0.3216 / 0.2681 / 0.0537 / 2.1190 / 0.2359 %), and so do the cantilevers
+and the fall damping. The in-plane shear drops move a little: cotton
+0.4294 to 0.4312 mm (Blender 0.4270), silk 0.6352 to 0.6354 (0.6406),
+denim 0.5226 to 0.5263 (0.5338), wool 0.4662 to 0.4675 (0.4697), rubber
+4.3299 to 4.3293 (4.2926), leather 0.1424 to 0.1488 (0.1067; held to at
+most 0.15 mm, now 0.8 % under it). A 1 m sheet of 30 x 30 quads pinned at
+two corners (`small_sheet_sag_debug`) sags 1.845 % before and 1.829 %
+after.
+
+**Scattered vertex order.** Where the vertex order is scattered, every
+256-block overlaps every earlier one, so each gets a colour of its own and
+the sweep is serial: it gains nothing, and paid per-colour bookkeeping
+for about 40 colours instead of 5. Cloth-moving's skirt with its vertex
+indices shuffled (seeded; faces and pins remapped), and a 64 x 40 skirt
+(10,240 stretch constraints, just under the line), ordered and shuffled,
+3 rounds in alternating order, one default boat VM each, `run` times (ms):
+
+| skirt | before | after, as merged (c61a46b4) | before (second VM) | after, with the fallback (fed8ab96) |
+|---|---|---|---|---|
+| 32 x 16 ordered | 324 / 326 / 321 | 291 / 274 / 232 | 516 / 507 / 519 | 444 / 418 / 415 |
+| 32 x 16 shuffled | 314 / 336 / 295 | 371 / 311 / 314 | 499 / 499 / 535 | 522 / 521 / 501 |
+| 64 x 40 ordered | 1827 / 1622 / 1594 | 1079 / 1056 / 1045 | 2678 / 2738 / 2681 | 2064 / 1962 / 2038 |
+| 64 x 40 shuffled | 1483 / 1504 / 1598 | 1580 / 1591 / 1653 | 2576 / 2559 / 2540 | 2535 / 2537 / 2542 |
+
+(The second VM ran everything about 1.6x slower; compare within a VM.)
+The shuffled 64 x 40 skirt was 6 % slower as merged. A cloth whose
+256-blocks all need a colour of their own now sweeps the 2048-blocks:
+those all overlap too, so the order, and the bits, are the same (the
+shuffled skirts' results equal main's, md5 of the frames), and the
+shuffled 64 x 40 skirt is level with main (median 2,537 ms after against 2,559 before).
+The shuffled 32 x 16 skirt runs main's code path; its medians, 499 before
+and 521 after, cross between rounds (535 against 501 in the third), so
+that gap is in the run-to-run spread. A colour with one block is swept
+directly. A partly scattered order (some colours with two or more
+blocks) keeps the 256-blocks and was not measured. Logs:
+`bench-runs/sweep-shuffle/` in the workspace.
