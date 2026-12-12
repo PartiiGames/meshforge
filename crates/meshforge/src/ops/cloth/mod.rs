@@ -1344,6 +1344,8 @@ impl ClothSim {
                 // (no plane: nothing within reach). Otherwise a full query.
                 let e = k * colliders.len() + ci;
                 let radius = if moving { th + moved + shift * um + 1e-6 } else { th + moved + 1e-6 };
+                // (signed distance at the substep's end, normal, surface
+                // velocity, signed distance at the pose)
                 let sd = if moving {
                     if fresh {
                         planes[e].map(|(q, n)| (dot(sub(p, q), n), n, plane_vel[e]))
@@ -1351,21 +1353,33 @@ impl ClothSim {
                         c.query(p, radius)
                             .map(|h| (h.signed_distance, h.normal, h.velocity))
                     }
-                    .map(|(d, n, u)| (d - shift * dot(u, n), n, u))
+                    .map(|(d, n, u)| (d - shift * dot(u, n), n, u, d))
                 } else if fresh {
-                    planes[e].map(|(q, n)| (dot(sub(p, q), n), n, [0.0; 3]))
+                    planes[e].map(|(q, n)| (dot(sub(p, q), n), n, [0.0; 3], 0.0))
                 } else {
                     c.query(p, radius)
-                        .map(|h| (h.signed_distance, h.normal, [0.0; 3]))
+                        .map(|h| (h.signed_distance, h.normal, [0.0; 3], h.signed_distance))
                 };
-                let Some((signed_distance, normal, u)) = sd else {
+                let Some((signed_distance, normal, u, pose_sd)) = sd else {
                     continue;
                 };
                 // A second plane (a concave crease): both pushes at once.
                 let sd2 = if fresh {
                     planes2[e].map(|(q, n)| (dot(sub(p, q), n), n, if moving { plane_vel2[e] } else { [0.0; 3] }))
+                } else if pose_sd - shift * um >= th + 1e-6 {
+                    // The second point is no closer than the first (it is
+                    // the closest of fewer faces) and its plane comes at
+                    // most `shift·um` nearer, so it is out of contact too
+                    // and the push would be none: skip the query.
+                    None
                 } else {
-                    c.query_second(p, radius, normal)
+                    // A second plane only acts if the point is short of it
+                    // after the first push `max(d1, 0)` (`crease_push`: the
+                    // first push brings the point at most its own length
+                    // nearer), so nothing further than `th + max(d1, 0)`
+                    // (plus the surface's own motion) can change the push.
+                    let r2 = th + (th - signed_distance).max(0.0) + shift * um + 1e-6;
+                    c.query_second(p, r2.min(radius), normal)
                         .map(|h| (h.signed_distance, h.normal, if moving { h.velocity } else { [0.0; 3] }))
                 }
                 .map(|(d, n, u)| (if moving { d - shift * dot(u, n) } else { d }, n, u));
