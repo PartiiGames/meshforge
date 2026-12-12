@@ -299,6 +299,7 @@ fn preset_fills_the_fabric_and_fields_override_it() {
             gravity: None,
             fps: None,
             substeps: None,
+            look: None,
         }
     };
     let opts = |v: Value| Session::cloth_options(&args(v));
