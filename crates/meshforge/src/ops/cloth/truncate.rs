@@ -141,7 +141,14 @@ struct ColPairs {
 #[derive(Clone, Debug)]
 pub(super) struct Truncate {
     tris: Vec<[u32; 3]>,
+    /// The mesh face each triangle comes from, and each face's vertices:
+    /// `face_verts[face_start[f]..face_start[f + 1]]`.
+    tri_face: Vec<u32>,
+    face_start: Vec<u32>,
+    face_verts: Vec<u32>,
     edges: Vec<[u32; 2]>,
+    /// The faces of each edge (at most two kept; `u32::MAX`: none).
+    edge_faces: Vec<[u32; 2]>,
     tri_edges: Vec<[u32; 3]>,
     /// First triangle of each vertex slot (`u32::MAX`: in none).
     vert_first: Vec<u32>,
@@ -175,7 +182,17 @@ pub(super) struct Truncate {
 impl Truncate {
     /// `edge`: the contact edge (as self-collision's); `thickness`: the
     /// collider distance.
-    pub(super) fn new(n: usize, tris: Vec<[u32; 3]>, edge: f32, thickness: f32) -> Truncate {
+    /// `tri_face`: each triangle's face; face `f`'s vertex loop is
+    /// `face_verts[face_start[f]..face_start[f + 1]]`.
+    pub(super) fn new(
+        n: usize,
+        tris: Vec<[u32; 3]>,
+        tri_face: Vec<u32>,
+        face_start: Vec<u32>,
+        face_verts: Vec<u32>,
+        edge: f32,
+        thickness: f32,
+    ) -> Truncate {
         let mut vert_first = vec![u32::MAX; n];
         for (t, tv) in tris.iter().enumerate() {
             for &v in tv {
@@ -195,20 +212,34 @@ impl Truncate {
         all.sort_unstable();
         let mut edges: Vec<[u32; 2]> = Vec::new();
         let mut edge_first: Vec<u32> = Vec::new();
+        let mut edge_faces: Vec<[u32; 2]> = Vec::new();
         let mut tri_edges = vec![[0u32; 3]; tris.len()];
         for (j, &(a, b, t, k)) in all.iter().enumerate() {
             if j == 0 || (all[j - 1].0, all[j - 1].1) != (a, b) {
                 edges.push([a, b]);
                 edge_first.push(t);
+                edge_faces.push([u32::MAX; 2]);
             }
-            tri_edges[t as usize][k as usize] = edges.len() as u32 - 1;
+            let e = edges.len() - 1;
+            tri_edges[t as usize][k as usize] = e as u32;
+            let f = tri_face[t as usize];
+            let ef = &mut edge_faces[e];
+            if ef[0] == u32::MAX {
+                ef[0] = f;
+            } else if ef[0] != f && ef[1] == u32::MAX {
+                ef[1] = f;
+            }
         }
         drop(all);
         let live: Vec<u32> = (0..n as u32).filter(|&i| vert_first[i as usize] != u32::MAX).collect();
         let edge = if edge > 0.0 && edge.is_finite() { edge } else { 1e-3 };
         Truncate {
             tris,
+            tri_face,
+            face_start,
+            face_verts,
             edges,
+            edge_faces,
             tri_edges,
             vert_first,
             edge_first,
@@ -232,7 +263,9 @@ impl Truncate {
 
     pub(super) fn memory_bytes(&self) -> usize {
         self.tris.capacity() * 12
+            + (self.tri_face.capacity() + self.face_start.capacity() + self.face_verts.capacity()) * 4
             + self.edges.capacity() * 8
+            + self.edge_faces.capacity() * 8
             + self.tri_edges.capacity() * 12
             + (self.vert_first.capacity() + self.edge_first.capacity() + self.live.capacity()) * 4
             + (self.anchor.capacity() + self.c_anchor.capacity()) * 12
@@ -448,6 +481,14 @@ impl Truncate {
         self.stats.self_pairs = (self.vt.len(), self.ee.len());
     }
 
+    /// True if every vertex of `vs` is a corner of face `f`: a pair within
+    /// one face is the face's own bending (a quad's two diagonals, a corner
+    /// against the triangle of the other three), never a contact.
+    fn in_face(&self, f: u32, vs: &[u32]) -> bool {
+        let fv = &self.face_verts[self.face_start[f as usize] as usize..self.face_start[f as usize + 1] as usize];
+        vs.iter().all(|v| fv.contains(v))
+    }
+
     /// The pairs closer than `r`, or `None` past `cap`.
     #[allow(clippy::type_complexity)]
     fn self_pairs(&self, x: &[Point3], bvh: &Bvh, r: f32, cap: usize) -> Option<(Vec<(u32, u32)>, Vec<(u32, u32)>)> {
@@ -477,7 +518,11 @@ impl Truncate {
                     let uv = tris[u as usize];
                     let qu = uv.map(|v| x[v as usize]);
                     for &v in &tv {
-                        if vf[v as usize] == t32 && !uv.contains(&v) && dist2_point_tri(x[v as usize], qu) < r * r {
+                        if vf[v as usize] == t32
+                            && !uv.contains(&v)
+                            && !self.in_face(self.tri_face[u as usize], &[v])
+                            && dist2_point_tri(x[v as usize], qu) < r * r
+                        {
                             vt.push((v, u));
                         }
                     }
@@ -492,6 +537,12 @@ impl Truncate {
                             }
                             let eb = edges[b as usize];
                             if eb.contains(&ea[0]) || eb.contains(&ea[1]) {
+                                continue;
+                            }
+                            if self.edge_faces[a as usize]
+                                .iter()
+                                .any(|&f| f != u32::MAX && self.in_face(f, &eb))
+                            {
                                 continue;
                             }
                             let pa = ea.map(|v| x[v as usize]);

@@ -479,17 +479,25 @@ impl ClothSim {
         // exported, measured and drawn along either diagonal), other faces
         // fanned like `tris`.
         let mut trunc_tris: Vec<[u32; 3]> = Vec::new();
+        let mut trunc_face: Vec<u32> = Vec::new();
+        let mut trunc_fstart: Vec<u32> = vec![0];
+        let mut trunc_fverts: Vec<u32> = Vec::new();
         for f in mesh.faces() {
             loop_v.clear();
             loop_v.extend(mesh.face_vertices(f).map(|v| v.raw()));
             let d = loop_v.len();
             if opts.truncate {
+                let fi = trunc_fstart.len() as u32 - 1;
+                trunc_fverts.extend_from_slice(&loop_v);
+                trunc_fstart.push(trunc_fverts.len() as u32);
+                let before = trunc_tris.len();
                 if d == 4 {
                     let q = [loop_v[0], loop_v[1], loop_v[2], loop_v[3]];
                     trunc_tris.extend([[q[0], q[1], q[2]], [q[0], q[2], q[3]], [q[1], q[2], q[3]], [q[1], q[3], q[0]]]);
                 } else {
                     trunc_tris.extend((1..d - 1).map(|k| [loop_v[0], loop_v[k], loop_v[k + 1]]));
                 }
+                trunc_face.resize(trunc_tris.len().max(before), fi);
             }
             let mut fa = 0.0f32;
             for k in 1..d - 1 {
@@ -806,7 +814,7 @@ impl ClothSim {
             0.0
         };
         let trunc = if opts.truncate {
-            Some(truncate::Truncate::new(n, trunc_tris, edge, opts.thickness))
+            Some(truncate::Truncate::new(n, trunc_tris, trunc_face, trunc_fstart, trunc_fverts, edge, opts.thickness))
         } else {
             None
         };
