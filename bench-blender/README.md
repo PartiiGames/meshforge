@@ -1742,7 +1742,7 @@ row identical in both rounds except time (round 1 / round 2). The
 VM's load average barely moved during the run). This VM ran both sides
 about 1.7x slower than an earlier one; compare within the table. Later
 commits on the branch leave both scenes' output bit-identical (checked
-with `cmp` on our frames, run on luzz at 416d8dd6; the deepest-inside column is `cloth-moving measure` re-run on the boat run's frames), so these rows stand.
+with `cmp` on our frames, run on luzz at 61e80b5c (416d8dd6 before the rebase) and re-checked at 765bce82; the deepest-inside column is `cloth-moving measure` re-run on the boat run's frames), so these rows stand.
 
 | scene | side | most inside | deepest inside (mm) | behind (most / last) | self-x (most / last) | pin drift | time (ms) |
 |---|---|---|---|---|---|---|---|
