@@ -235,6 +235,14 @@ pub const TYPES: &[(&str, &str)] = &[
         "array of skeleton joints {name: string, parent?: string, head: [x,y,z], tail?: [x,y,z]}, parents first",
     ),
     (
+        "collider_motion[]",
+        "array of moving colliders {object: string, keys: motion_key[], pivot?: [x,y,z]}",
+    ),
+    (
+        "motion_key[]",
+        "array of keyframes {frame: int, rotations?: joint rotations (degrees), rotate?: [rx,ry,rz] degrees, translate?: [x,y,z]}, frames increasing",
+    ),
+    (
         "light[]",
         "array of lights: {\"type\":\"sun\", direction: [x,y,z], strength?: W/m², color?: [r,g,b]} or {\"type\":\"point\", position: [x,y,z], power?: W, color?: [r,g,b]}",
     ),
@@ -324,6 +332,23 @@ pub const LIGHT_FIELDS: &[Field] = &[
     Field::opt("position", "number[3]", "point: position."),
     Field::opt("power", "number", "point: power in watts (default 100)."),
     Field::opt("color", "number[3]", "Linear RGB colour (default white)."),
+];
+
+/// The keys of one moving collider of `cloth_simulate` (the
+/// `collider_motion[]` type).
+pub const COLLIDER_MOTION_FIELDS: &[Field] = &[
+    Field::req("object", "string", "The collider (listed in colliders)."),
+    Field::req("keys", "motion_key[]", "Keyframes with increasing frames; held before the first and after the last."),
+    Field::opt("pivot", "number[3]", "Centre of the keys' rotate (default the origin)."),
+];
+
+/// The keys of one keyframe of a moving collider (the `motion_key[]`
+/// type); between keys every number is interpolated linearly.
+pub const MOTION_KEY_FIELDS: &[Field] = &[
+    Field::req("frame", "int", "Frame of the simulation (0 = its start)."),
+    Field::opt("rotations", "joint rotations", "Skeleton pose of a skinned collider: joint -> [rx, ry, rz] degrees, as in pose; joints not named are in bind pose at this key."),
+    Field::opt("rotate", "number[3]", "Rigid turn after the pose: Euler degrees about X, then Y, then Z, around pivot."),
+    Field::opt("translate", "number[3]", "Rigid move after the turn."),
 ];
 
 /// The keys of one surface point (the `surface_point[]` type).
@@ -1506,10 +1531,10 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "cloth_simulate",
-        summary: "Simulates object as cloth (XPBD: stretch, shear and bending in physical units) falling under gravity onto static colliders, with pin vertices held in place, for frames frames or until it comes to rest, and keeps the settled shape (vertices move, topology stays; undo restores). Deterministic. Units: metres, kg, seconds; Y is up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, pinned, penetrations, max_penetration, colliders}.",
+        summary: "Simulates object as cloth (XPBD: stretch, shear and bending in physical units) falling under gravity onto colliders, static or moving (collider_motion: a skeleton pose and/or rigid turn and move keyed per frame), with pin vertices held in place or bound to a moving collider (pin_to), for frames frames or until it comes to rest, and keeps the final shape (vertices move, topology stays; undo restores). Deterministic. Units: metres, kg, seconds; Y is up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, pinned, penetrations, max_penetration, colliders, moving, pins_bound, pin_drift}.",
         fields: &[
             Field::req("object", "string", "The cloth: a sheet (create_primitive grid) or a garment; quads or triangles."),
-            Field::opt("colliders", "string[]", "Objects the cloth collides with (static; closed meshes or surfaces facing the cloth); their evaluated meshes are used."),
+            Field::opt("colliders", "string[]", "Objects the cloth collides with (closed meshes or surfaces facing the cloth); their meshes as shown are used (modifiers applied, posed if posed)."),
             Field::opt("pin", "selector", "Vertices held in place (faces pick their vertices), e.g. {\"tag\":\"top\"} or {\"vertices\":[0,40]}; default none."),
             Field::opt("frames", "int", "Frames to simulate; with until_rest the most.").def("120").range(1.0, 100000.0),
             Field::opt("until_rest", "bool", "Stop once the cloth is at rest (rms speed below 0.01 m/s for 3 frames).").def("true"),
@@ -1533,6 +1558,8 @@ pub const OPS: &[OpSpec] = &[
                 Field::opt("offset", "number", "Wall placement: 0 centred on the cloth, -1 against its normals, 1 along them.").def("0").range(-1.0, 1.0),
                 Field::opt("subdivide", "int", "Catmull-Clark levels before the thickness.").def("1").range(0.0, 3.0),
             ]),
+            Field::opt("collider_motion", "collider_motion[]", "Colliders that move while the cloth simulates: per listed collider, keys [{frame, rotations?: joint -> [rx,ry,rz] degrees (skinned colliders, as in pose), rotate?: [rx,ry,rz] degrees about pivot, translate?: [x,y,z]}] with increasing frames (0 = the start), interpolated linearly; pivot defaults to the origin. The collider objects are not changed."),
+            Field::opt("pin_to", "string", "A collider (in colliders) the pin vertices are bound to: each keeps its closest surface point at frame 0 and its offset from it as the collider moves (a waistband, a collar)."),
         ],
         example: r#"{"op":"cloth_simulate","object":"cloth","colliders":["table"],"preset":"cotton","frames":96,"look":{"thickness":0.003,"subdivide":1}}"#,
     },
@@ -2413,11 +2440,18 @@ fn nested<'a>(
             }
             // Loft sections and skeleton joints: `sections[2].offset`, the
             // form loft's own errors use.
-            Some(Value::Array(a)) if matches!(f.ty, "section[]" | "joint[]" | "surface_point[]" | "light[]") => {
+            Some(Value::Array(a))
+                if matches!(
+                    f.ty,
+                    "section[]" | "joint[]" | "surface_point[]" | "light[]" | "collider_motion[]" | "motion_key[]"
+                ) =>
+            {
                 let el = match f.ty {
                     "section[]" => LOFT_SECTION_FIELDS,
                     "joint[]" => JOINT_FIELDS,
                     "light[]" => LIGHT_FIELDS,
+                    "collider_motion[]" => COLLIDER_MOTION_FIELDS,
+                    "motion_key[]" => MOTION_KEY_FIELDS,
                     _ => SURFACE_POINT_FIELDS,
                 };
                 for (i, v) in a.iter().enumerate() {
@@ -2549,7 +2583,9 @@ fn value_has_type(ty: &str, v: &Value) -> bool {
         "number[2][]" => arr(v, None, &|x: &Value| arr(x, Some(2), &num)),
         "number[3][]" => arr(v, None, &|x: &Value| arr(x, Some(3), &num)),
         "number | number[2]" => num(v) || arr(v, Some(2), &num),
-        "section[]" | "joint[]" | "surface_point[]" | "light[]" => arr(v, None, &|x: &Value| x.is_object()),
+        "section[]" | "joint[]" | "surface_point[]" | "light[]" | "collider_motion[]" | "motion_key[]" => {
+            arr(v, None, &|x: &Value| x.is_object())
+        }
         "joint rotations" => v
             .as_object()
             .is_some_and(|m| m.values().all(|x| arr(x, Some(3), &num))),
@@ -2722,6 +2758,8 @@ mod tests {
                 json!([{"name": "a", "head": [0, 0, 0]}, {"name": "b", "parent": "a", "head": [0, 1, 0], "tail": [0, 2, 0]}])
             }
             "light[]" => json!([{"type": "sun", "direction": [0.0, 0.0, -1.0], "strength": 2.0}, {"type": "point", "position": [0.0, 0.0, 2.0]}]),
+            "collider_motion[]" => json!([{"object": "x", "keys": [{"frame": 0}, {"frame": 4, "rotate": [0.0, 10.0, 0.0], "translate": [0.1, 0.0, 0.0]}]}]),
+            "motion_key[]" => json!([{"frame": 0}, {"frame": 4, "rotate": [0.0, 10.0, 0.0]}]),
             "modifier" => json!({"type": "subdivide"}),
             "modifier[]" => json!([{"type": "subdivide"}]),
             "number | number[3]" => json!(2.0),

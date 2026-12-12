@@ -1874,6 +1874,18 @@ pub enum Command {
         /// (replacing trailing ones). The simulation is unchanged.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         look: Option<ClothLookArg>,
+        /// Colliders that move while the cloth simulates (a walking body):
+        /// keyframes of a skeleton pose and/or a rigid turn and move per
+        /// collider, interpolated linearly to every frame. The collider
+        /// objects themselves are not changed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        collider_motion: Option<Vec<ColliderMotion>>,
+        /// A collider (in `colliders`) the `pin` vertices are bound to: each
+        /// pinned vertex keeps its place on that surface (its closest
+        /// point at frame 0 and its offset from it) as the collider moves,
+        /// like a waistband or a collar. Default: pins stay where they are.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pin_to: Option<String>,
     },
     /// Adds a hair object: guide strands grown straight along the normal
     /// of a mesh `object` (Blender's Generate Hair Curves). Roots are
@@ -2587,6 +2599,52 @@ pub struct ClothInfo {
     /// The colliders.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub colliders: Vec<String>,
+    /// The colliders that moved (`collider_motion`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moving: Vec<String>,
+    /// Pins bound to `pin_to`'s surface.
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub pins_bound: usize,
+    /// Largest distance of a bound pin from its place on the surface at
+    /// the end (m; 0 unless a bound triangle collapsed).
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub pin_drift: f32,
+}
+
+/// `cloth_simulate` `collider_motion`: how one collider moves.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ColliderMotion {
+    /// The collider (listed in `colliders`).
+    pub object: String,
+    /// Keyframes, at least one; frames in increasing order. Before the
+    /// first key the collider holds it, after the last it holds the last.
+    pub keys: Vec<MotionKey>,
+    /// Centre of the keys' `rotate` (default the origin).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pivot: Option<[f32; 3]>,
+}
+
+/// One keyframe of a [`ColliderMotion`]. Between keys every number is
+/// interpolated linearly.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MotionKey {
+    /// Frame of the simulation (0 = its start).
+    pub frame: u32,
+    /// Skeleton pose (skinned colliders): joint name -> `[rx, ry, rz]`
+    /// degrees, as in `pose`; joints not named are in bind pose at this
+    /// key. Without `rotations` in any key the collider keeps the shape it
+    /// shows now (its stored pose, if any).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotations: Option<std::collections::BTreeMap<String, [f32; 3]>>,
+    /// Rigid turn after the pose: Euler degrees about X, then Y, then Z,
+    /// around `pivot`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotate: Option<[f32; 3]>,
+    /// Rigid move after the turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translate: Option<[f32; 3]>,
 }
 
 /// `hair_fur` texture options.
@@ -3137,6 +3195,10 @@ pub struct TextInfo {
 
 fn is_zero_f32(x: &f32) -> bool {
     *x == 0.0
+}
+
+fn is_zero_usize(x: &usize) -> bool {
+    *x == 0
 }
 
 /// One `loft` cross-section.

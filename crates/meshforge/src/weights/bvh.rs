@@ -233,6 +233,35 @@ impl Bvh {
         (&self.verts, &self.tri_id)
     }
 
+    /// Moves the triangles to new `positions` (the same triangle list
+    /// `tris` the tree was built from, every index in range) and refits the
+    /// boxes bottom up, keeping the tree's shape: O(n), no allocation. For
+    /// meshes that deform a little each frame (a skinned body) this is much
+    /// cheaper than a rebuild; queries stay exact, only slower if the
+    /// deformation is large. Children always come after their parent in
+    /// `nodes`, so one reverse pass sees every child before its parent.
+    pub fn refit(&mut self, positions: &[Point3], tris: &[[u32; 3]]) {
+        let (verts, ids) = (&mut self.verts, &self.tri_id);
+        crate::ops::util::fill(verts, |i| tris[ids[i] as usize].map(|v| positions[v as usize]));
+        for ni in (0..self.nodes.len()).rev() {
+            let n = self.nodes[ni];
+            let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+            if n.count > 0 {
+                for t in &self.verts[n.first as usize..(n.first + n.count) as usize] {
+                    for p in t {
+                        grow(&mut lo, &mut hi, p, p);
+                    }
+                }
+            } else {
+                let (l, r) = (self.nodes[n.first as usize], self.nodes[n.first as usize + 1]);
+                grow(&mut lo, &mut hi, &l.min, &l.max);
+                grow(&mut lo, &mut hi, &r.min, &r.max);
+            }
+            self.nodes[ni].min = lo;
+            self.nodes[ni].max = hi;
+        }
+    }
+
     /// Heap bytes held.
     pub fn memory_bytes(&self) -> usize {
         self.nodes.len() * std::mem::size_of::<Node>()

@@ -33,6 +33,15 @@
 //! motion of that substep (Macklin, Müller, Chentanez, Kim, "Unified
 //! Particle Physics for Real-Time Applications", SIGGRAPH 2014).
 //!
+//! **Moving colliders** ([`ClothSim::step_frame_moving`]): a collider can
+//! take a new pose every frame (a skinned body walking); within the frame
+//! it moves linearly, its contact planes move with it and friction acts on
+//! the cloth's speed *relative* to the surface, so the cloth is carried
+//! along instead of left behind or passed through. Pinned vertices can be
+//! bound to a moving collider's surface ([`ClothSim::bind_pins`]: a
+//! waistband or a collar), at their barycentric point and offset in the
+//! triangle's frame at binding, and follow it exactly every substep.
+//!
 //! **Determinism.** Constraints are coloured once (greedy, in index order)
 //! so no two constraints of one colour share a vertex, and solved colour by
 //! colour in a fixed order; collision is per vertex. The result is the same
@@ -54,7 +63,9 @@ pub use look::{apply_look, look_frames, ClothLook, LookError, LookNormals, MAX_L
 /// Most vertices self-collision excludes around one vertex beyond its
 /// direct neighbours (the deeper rings).
 pub const SELF_RING_CAP: usize = selfcol::RING_CAP;
+use collide::SurfaceBinding;
 
+use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
@@ -373,6 +384,8 @@ pub struct ClothSim {
     x: Vec<Point3>,
     prev: Vec<Point3>,
     pin_pos: Vec<Point3>,
+    /// Moving colliders and surface-bound pins (`None` until used).
+    motion: Option<Box<SimMotion>>,
     v: Vec<Vec3>,
     /// Inverse mass; 0 for pinned and dead slots.
     w: Vec<f32>,
@@ -777,6 +790,7 @@ impl ClothSim {
             opts: opts.clone(),
             prev: x.clone(),
             pin_pos: x.clone(),
+            motion: None,
             v: vec![[0.0; 3]; n],
             x,
             w,
@@ -807,6 +821,11 @@ impl ClothSim {
     /// Current positions, by vertex slot.
     pub fn positions(&self) -> &[Point3] {
         &self.x
+    }
+
+    /// True if vertex `v` is pinned (held, or carried by a collider).
+    pub fn is_pinned(&self, v: u32) -> bool {
+        self.pinned.binary_search(&v).is_ok()
     }
 
     /// Frames simulated so far.
@@ -856,8 +875,9 @@ impl ClothSim {
             + self.plane_reach.capacity() * 4
             + self.scratch.bend.capacity() * std::mem::size_of::<Option<(f32, [Vec3; 4])>>()
             + self.scratch.iso.capacity() * 12
-            + self.scratch.collide.capacity() * std::mem::size_of::<(Point3, Vec3, f32)>()
+            + self.scratch.collide.capacity() * std::mem::size_of::<(Point3, Vec3, f32, Vec3)>()
             + self.selfc.as_ref().map_or(0, |c| c.memory_bytes())
+            + self.motion.as_ref().map_or(0, |m| m.memory_bytes())
     }
 
     /// Simulates one frame against `colliders`.
@@ -869,6 +889,11 @@ impl ClothSim {
             }
             self.substep(h, colliders);
         }
+        self.end_frame()
+    }
+
+    /// Counts the frame, checks stability and updates speeds and rest.
+    fn end_frame(&mut self) -> Result<(), ClothError> {
         self.frame += 1;
         // Speeds and stability.
         let mut sum = 0.0f64;
@@ -919,7 +944,176 @@ impl ClothSim {
         Ok(self.frame - start)
     }
 
-    fn substep(&mut self, h: f32, colliders: &[&ClothCollider]) {
+    /// Binds pinned vertices `verts` to the surface of `collider` (a
+    /// collider built with [`ClothCollider::new_moving`], at index `index`
+    /// of the list later given to [`ClothSim::step_frame_moving`]): each is
+    /// fixed to its closest surface point now, as barycentric coordinates
+    /// plus its offset in that triangle's frame, and from then on follows
+    /// the collider exactly. A vertex bound again moves to the new binding.
+    /// Returns the number bound.
+    pub fn bind_pins(
+        &mut self,
+        collider: &ClothCollider,
+        index: usize,
+        verts: &[u32],
+    ) -> Result<usize, ClothError> {
+        if !collider.can_move() {
+            return Err(ClothError::BadOption(
+                "colliders",
+                "pins can only be bound to a collider built with ClothCollider::new_moving".into(),
+            ));
+        }
+        if index > u32::MAX as usize {
+            return Err(ClothError::BadOption("colliders", format!("collider index {index} is out of range")));
+        }
+        let mut verts = verts.to_vec();
+        verts.sort_unstable();
+        verts.dedup();
+        let mut new = Vec::with_capacity(verts.len());
+        let (mut max_off, mut slivers) = (0.0f32, 0u32);
+        for &v in &verts {
+            if v as usize >= self.w.len() || self.pinned.binary_search(&v).is_err() {
+                return Err(ClothError::BadPin(v));
+            }
+            let b = collider.bind(self.x[v as usize]).ok_or(ClothError::BadPin(v))?;
+            max_off = max_off.max(length(b.offset));
+            slivers += (collider.shape_quality(b.tri) < SLIVER_QUALITY) as u32;
+            new.push((v, index as u32, b));
+        }
+        let m = self.motion.get_or_insert_with(Default::default);
+        m.bind_max_offset = m.bind_max_offset.max(max_off);
+        m.bind_slivers += slivers;
+        m.binds.retain(|(v, _, _)| verts.binary_search(v).is_err());
+        m.binds.extend(new);
+        m.binds.sort_unstable_by_key(|b| b.0);
+        Ok(verts.len())
+    }
+
+    /// Simulates one frame while the colliders move: `poses[c]` is collider
+    /// `c`'s pose at the end of the frame (one position per collider
+    /// vertex, see [`ClothCollider::begin_motion`]), `None` to hold it
+    /// still. Within the frame each collider goes linearly to its pose; its
+    /// BVH is refitted (not rebuilt) every few substeps, contact follows the
+    /// surface's velocity and bound pins follow the surface. Static
+    /// colliders can be in the list too (with `None`).
+    pub fn step_frame_moving(
+        &mut self,
+        colliders: &mut [ClothCollider],
+        poses: &[Option<&[Point3]>],
+    ) -> Result<(), ClothError> {
+        let fdt = 1.0 / self.opts.fps;
+        if let Some(m) = self.motion.as_deref() {
+            // Bound pins name a collider by index: it must be in this call.
+            if let Some((v, ci, _)) = m.binds.iter().find(|(_, ci, _)| *ci as usize >= colliders.len()) {
+                return Err(ClothError::BadOption(
+                    "colliders",
+                    format!("pin {v} is bound to collider {ci}, but only {} were given", colliders.len()),
+                ));
+            }
+        }
+        let s = self.opts.substeps;
+        let h = 1.0 / (self.opts.fps * s as f32);
+        let mut um = 0.0f32;
+        // Plane window length (substeps): each collider moves at most an
+        // eighth of its size per window (its thickness, at least twice the
+        // cloth's: a flat collider counts as that thick), so contact is
+        // never taken against a surface that has jumped past the cloth.
+        let th = self.opts.thickness;
+        let mut win = PLANE_REFRESH;
+        let mut fast = false;
+        for (ci, c) in colliders.iter_mut().enumerate() {
+            match poses.get(ci).copied().flatten() {
+                Some(p) => {
+                    if !c.begin_motion(p, fdt) {
+                        return Err(ClothError::BadOption(
+                            "colliders",
+                            format!("collider {ci} cannot take this pose (not built to move, wrong vertex count or non-finite)"),
+                        ));
+                    }
+                }
+                None => c.hold(),
+            }
+            let (u, half) = (c.max_speed(), c.half_size().max(th));
+            um = um.max(u);
+            if u > 0.0 {
+                let per = u * h;
+                win = win.min(((0.25 * half / per) as u32).max(1));
+                fast |= per > 0.25 * half;
+            }
+        }
+        let m = self.motion.get_or_insert_with(Default::default);
+        m.active = true;
+        m.max_speed = um;
+        m.fast_frames += fast as u32;
+        // [moving colliders] Each plane window starts with the colliders at
+        // their pose at that moment; the planes then move with the surface
+        // velocity through the window (`shift`).
+        let mut step = 0;
+        while step < s {
+            let start = step;
+            let t0 = start as f32 / s as f32;
+            for c in colliders.iter_mut() {
+                c.set_time(t0);
+            }
+            self.refresh_planes(&*colliders, h);
+            let end = (start + win).min(s);
+            while step < end {
+                let t = (step + 1) as f32 / s as f32;
+                if let Some(m) = self.motion.as_deref_mut() {
+                    m.shift = (step + 1 - start) as f32 * h;
+                    for (v, ci, b) in &m.binds {
+                        if let Some(p) = colliders[*ci as usize].bound_point(b, t) {
+                            self.x[*v as usize] = p;
+                            self.pin_pos[*v as usize] = p;
+                        }
+                    }
+                }
+                self.substep(h, &*colliders);
+                step += 1;
+            }
+        }
+        for c in colliders.iter_mut() {
+            c.set_time(1.0);
+        }
+        if let Some(m) = self.motion.as_deref_mut() {
+            m.active = false;
+            m.shift = 0.0;
+        }
+        self.end_frame()
+    }
+
+    /// Frames so far in which a collider moved more than an eighth of its
+    /// size in one substep (its thickness, [`ClothCollider::half_size`] x
+    /// 2, at least twice the cloth's thickness). Contact is only safe below
+    /// that: in such frames cloth may pass through a fast or thin collider
+    /// (more substeps help).
+    pub fn fast_collider_frames(&self) -> u32 {
+        self.motion.as_deref().map_or(0, |m| m.fast_frames)
+    }
+
+    /// How well the bound pins sit: the largest distance of a pin from its
+    /// surface point at binding, and how many pins are bound to sliver
+    /// triangles (their frame turns sharply as the surface deforms).
+    pub fn pin_binding_report(&self) -> (f32, u32) {
+        self.motion.as_deref().map_or((0.0, 0), |m| (m.bind_max_offset, m.bind_slivers))
+    }
+
+    /// Largest distance of a surface-bound pin from where its binding puts
+    /// it on `colliders` now (0 unless a bound triangle degenerated).
+    pub fn pin_drift(&self, colliders: &[&ClothCollider]) -> f32 {
+        let Some(m) = self.motion.as_deref() else {
+            return 0.0;
+        };
+        m.binds
+            .iter()
+            .filter_map(|(v, ci, b)| {
+                let p = colliders.get(*ci as usize)?.bound_point(b, 1.0)?;
+                Some(length(sub(self.x[*v as usize], p)))
+            })
+            .fold(0.0, f32::max)
+    }
+
+    fn substep<C: Borrow<ClothCollider> + Sync>(&mut self, h: f32, colliders: &[C]) {
         let g = self.opts.gravity;
         let damp = libm::expf(-self.opts.damping * h);
         for &i in &self.free {
@@ -982,11 +1176,24 @@ impl ClothSim {
         // constraint corrections (doing so at the positions keeps a cloth
         // resting on a support from ever satisfying its stretch constraints).
         let mu = self.opts.friction;
+        // [moving colliders] Friction acts on the speed relative to the
+        // surface, so a moving body carries the cloth it touches.
+        let moving = self.motion.as_ref().is_some_and(|m| m.active);
         for (k, &i) in self.free.iter().enumerate() {
             let i = i as usize;
             let mut v = scale(sub(self.x[i], self.prev[i]), inv_h);
-            let (_, nsum, depth) = self.scratch.collide[k];
-            if depth > 0.0 {
+            let (_, nsum, depth, usum) = self.scratch.collide[k];
+            if moving && depth > 0.0 {
+                let u = scale(usum, 1.0 / depth);
+                let n = scale(nsum, 1.0 / length(nsum).max(1e-30));
+                let r = sub(v, u);
+                let vt = sub(r, scale(n, dot(r, n)));
+                let lt = length(vt);
+                if lt > 0.0 {
+                    let f = (mu * depth * inv_h / lt).min(1.0);
+                    v = sub(v, scale(vt, f));
+                }
+            } else if depth > 0.0 {
                 let n = scale(nsum, 1.0 / length(nsum).max(1e-30));
                 let vn = dot(v, n);
                 let vt = sub(v, scale(n, vn));
@@ -1003,21 +1210,47 @@ impl ClothSim {
     /// Finds, per free vertex and collider, the closest surface point
     /// within reach of the next [`PLANE_REFRESH`] substeps: `reach =
     /// 2·thickness + 2·|v|·t + |g|·t²` with `t` their duration.
-    fn refresh_planes(&mut self, colliders: &[&ClothCollider], h: f32) {
+    fn refresh_planes<C: Borrow<ClothCollider> + Sync>(&mut self, colliders: &[C], h: f32) {
         let t = h * PLANE_REFRESH as f32;
         let th = self.opts.thickness;
         let g = length(self.opts.gravity);
         let nc = colliders.len();
         let (x, v, free) = (&self.x, &self.v, &self.free);
         self.plane_reach.resize(free.len(), 0.0);
+        // [moving colliders] The surface may come up to `2·u·t` closer.
+        let um = self.motion.as_ref().filter(|m| m.active).map_or(0.0, |m| m.max_speed);
         crate::ops::util::fill(&mut self.plane_reach, |k| {
-            2.0 * th + 2.0 * length(v[free[k] as usize]) * t + g * t * t
+            let r = 2.0 * th + 2.0 * length(v[free[k] as usize]) * t + g * t * t;
+            if um > 0.0 {
+                r + 2.0 * um * t
+            } else {
+                r
+            }
         });
         let reach = &self.plane_reach;
         self.planes.resize(free.len() * nc, None);
+        if let Some(m) = self.motion.as_deref_mut().filter(|m| m.active) {
+            m.planes.resize(free.len() * nc, None);
+            crate::ops::util::fill(&mut m.planes, |e| {
+                let (k, c) = (e / nc, e % nc);
+                colliders[c]
+                    .borrow()
+                    .query(x[free[k] as usize], reach[k])
+                    .map(|h| (h.point, h.normal, h.velocity))
+            });
+            m.plane_vel.resize(m.planes.len(), [0.0; 3]);
+            for ((p, u), q) in self.planes.iter_mut().zip(&mut m.plane_vel).zip(&m.planes) {
+                *p = q.map(|q| (q.0, q.1));
+                *u = q.map_or([0.0; 3], |q| q.2);
+            }
+            self.plane_from.clear();
+            self.plane_from.extend(free.iter().map(|&i| x[i as usize]));
+            return;
+        }
         crate::ops::util::fill(&mut self.planes, |e| {
             let (k, c) = (e / nc, e % nc);
             colliders[c]
+                .borrow()
                 .query(x[free[k] as usize], reach[k])
                 .map(|h| (h.point, h.normal))
         });
@@ -1028,7 +1261,7 @@ impl ClothSim {
     /// Pushes points closer than `thickness` to a collider out along the
     /// surface's pseudo-normal and records each contact (normal, depth) for
     /// friction in the velocity update.
-    fn collide(&mut self, colliders: &[&ClothCollider]) {
+    fn collide<C: Borrow<ClothCollider> + Sync>(&mut self, colliders: &[C]) {
         let th = self.opts.thickness;
         let ClothSim {
             x,
@@ -1038,11 +1271,20 @@ impl ClothSim {
             planes,
             plane_from,
             plane_reach,
+            motion,
             ..
         } = self;
         let (planes, plane_from, plane_reach) = (&*planes, &*plane_from, &*plane_reach);
+        // [moving colliders] This substep ends `shift` (>= 0) seconds after
+        // the colliders' pose; a contact plane moves with its surface's
+        // velocity, so it is `shift·(u·n)` further along `n`.
+        let (shift, plane_vel, um) = match motion.as_deref().filter(|m| m.active) {
+            Some(m) => (m.shift, m.plane_vel.as_slice(), m.max_speed),
+            None => (0.0, &[][..], 0.0),
+        };
+        let moving = !plane_vel.is_empty();
         let out = &mut scratch.collide;
-        out.resize(free.len(), ([0.0; 3], [0.0; 3], 0.0));
+        out.resize(free.len(), ([0.0; 3], [0.0; 3], 0.0, [0.0; 3]));
         let (xr, prev, free) = (&*x, &*prev, &*free);
         crate::ops::util::fill(out, |k| {
             let i = free[k] as usize;
@@ -1050,23 +1292,34 @@ impl ClothSim {
             let moved = length(sub(p, prev[i]));
             let mut n_sum = [0.0f32; 3];
             let mut depth_sum = 0.0f32;
+            let mut u_sum = [0.0f32; 3];
             let fresh = length(sub(p, plane_from[k])) + th <= plane_reach[k];
-            for (ci, c) in colliders.iter().enumerate() {
+            for (ci, c) in colliders.iter().map(Borrow::borrow).enumerate() {
                 // Within reach: the contact plane found at the last refresh
                 // (no plane: nothing within reach). Otherwise a full query.
-                let sd = if fresh {
-                    planes[k * colliders.len() + ci].map(|(q, n)| (dot(sub(p, q), n), n))
+                let e = k * colliders.len() + ci;
+                let sd = if moving {
+                    if fresh {
+                        planes[e].map(|(q, n)| (dot(sub(p, q), n), n, plane_vel[e]))
+                    } else {
+                        c.query(p, th + moved + shift * um + 1e-6)
+                            .map(|h| (h.signed_distance, h.normal, h.velocity))
+                    }
+                    .map(|(d, n, u)| (d - shift * dot(u, n), n, u))
+                } else if fresh {
+                    planes[e].map(|(q, n)| (dot(sub(p, q), n), n, [0.0; 3]))
                 } else {
                     c.query(p, th + moved + 1e-6)
-                        .map(|h| (h.signed_distance, h.normal))
+                        .map(|h| (h.signed_distance, h.normal, [0.0; 3]))
                 };
-                let Some((signed_distance, normal)) = sd else {
+                let Some((signed_distance, normal, u)) = sd else {
                     continue;
                 };
                 let hit = ColliderHit {
                     signed_distance,
                     point: p,
                     normal,
+                    velocity: u,
                 };
                 let depth = th - hit.signed_distance;
                 if depth <= 0.0 {
@@ -1075,8 +1328,11 @@ impl ClothSim {
                 p = add(p, scale(hit.normal, depth));
                 n_sum = add(n_sum, scale(hit.normal, depth));
                 depth_sum += depth;
+                if moving {
+                    u_sum = add(u_sum, scale(u, depth));
+                }
             }
-            (p, n_sum, depth_sum)
+            (p, n_sum, depth_sum, u_sum)
         });
         for (k, &i) in free.iter().enumerate() {
             x[i as usize] = out[k].0;
@@ -1210,13 +1466,54 @@ const PAR_COLOR: usize = 1024;
 /// Substeps between contact-plane refreshes.
 const PLANE_REFRESH: u32 = 4;
 
+/// Shape quality (twice the area over the longest edge squared) below
+/// which a bound pin's triangle counts as a sliver.
+const SLIVER_QUALITY: f32 = 0.02;
+
+/// [moving colliders] State of a simulation with moving colliders.
+#[derive(Clone, Debug, Default)]
+struct SimMotion {
+    /// Pins bound to a collider surface: vertex, collider index, binding.
+    binds: Vec<(u32, u32, SurfaceBinding)>,
+    /// True while [`ClothSim::step_frame_moving`] steps a frame.
+    active: bool,
+    /// Fastest collider vertex this frame (m/s).
+    max_speed: f32,
+    /// Seconds from the colliders' current pose (the start of the plane
+    /// window) to the end of the substep being solved (>= 0).
+    shift: f32,
+    /// Frames in which a collider moved more than an eighth of its size
+    /// (thickness, [`ClothCollider::half_size`] x 2, at least twice the
+    /// cloth's thickness) in one substep: contact could not keep up, so
+    /// cloth may pass through ([`ClothSim::fast_collider_frames`]).
+    fast_frames: u32,
+    /// Largest distance of a bound pin from its surface point at binding.
+    bind_max_offset: f32,
+    /// Bound pins on sliver triangles (shape quality below
+    /// [`SLIVER_QUALITY`]): their frame turns a lot with small moves.
+    bind_slivers: u32,
+    /// Contact planes with their surface velocity, at the last refresh.
+    planes: Vec<Option<(Point3, Vec3, Vec3)>>,
+    /// The velocity part of `planes`, beside [`ClothSim::planes`].
+    plane_vel: Vec<Vec3>,
+}
+
+impl SimMotion {
+    fn memory_bytes(&self) -> usize {
+        self.binds.capacity() * std::mem::size_of::<(u32, u32, SurfaceBinding)>()
+            + self.planes.capacity() * std::mem::size_of::<Option<(Point3, Vec3, Vec3)>>()
+            + self.plane_vel.capacity() * 12
+    }
+}
+
 /// Scratch space for the parallel colour passes.
 #[derive(Clone, Debug, Default)]
 struct Scratch {
     bend: Vec<Option<(f32, [Vec3; 4])>>,
     iso: Vec<Vec3>,
-    /// Per free vertex: new position, depth-weighted contact normal, depth.
-    collide: Vec<(Point3, Vec3, f32)>,
+    /// Per free vertex: new position, depth-weighted contact normal, depth,
+    /// depth-weighted surface velocity (moving colliders).
+    collide: Vec<(Point3, Vec3, f32, Vec3)>,
 }
 
 /// The correction of one bending constraint: `x_m += g_m w_m dl`.
@@ -1457,3 +1754,5 @@ fn solve_iso(x: &mut [Point3], w: &[f32], c: &Colored<Iso>, scratch: &mut Vec<Ve
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_moving;

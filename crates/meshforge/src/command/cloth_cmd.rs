@@ -1,14 +1,20 @@
-//! `cloth_simulate`: an object simulated as cloth against static colliders
-//! (`meshforge::ops::cloth`).
+//! `cloth_simulate`: an object simulated as cloth against colliders
+//! (`meshforge::ops::cloth`), static or moving (`collider_motion`: skeleton
+//! poses and rigid moves keyed per frame), with pins that can be bound to a
+//! moving collider's surface (`pin_to`).
 
 use super::types::*;
 use super::{has_normals, select, strip_normals, Saved, Session};
 use crate::modifiers::{ModifierEntry, ModifierKind};
+use crate::math::{add, length, mat4_transform_point, sub, Point3};
 use crate::ops::cloth::{
     ClothCollider, ClothError, ClothLook, ClothOptions, ClothSim, LookError, MAX_FRAMES, MAX_SUBSTEPS,
     SELF_RING_CAP,
 };
-use crate::MAX_COORDINATE;
+use crate::skin::{euler_xyz_degrees, skin_positions};
+use crate::{Mesh, Skeleton, MAX_COORDINATE};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// Most work one `cloth_simulate` call may do, in vertex-substeps:
 /// vertices x (1 + colliders, + 1 with `self_collision`) x substeps x
@@ -51,6 +57,8 @@ pub const CLOTH_BYTES_PER_COLLIDER_TRI: u64 = 448;
 pub const MAX_CLOTH_COLLIDERS: usize = 16;
 /// Default frames (5 s at 24 fps).
 pub const DEF_CLOTH_FRAMES: u32 = 120;
+/// Most keys one collider's motion may have.
+pub const MAX_MOTION_KEYS: usize = 4096;
 
 /// The arguments of a `cloth_simulate` command, in one place.
 pub(super) struct ClothArgs {
@@ -73,7 +81,96 @@ pub(super) struct ClothArgs {
     pub fps: Option<f32>,
     pub substeps: Option<u32>,
     pub look: Option<ClothLookArg>,
+    pub collider_motion: Option<Vec<ColliderMotion>>,
+    pub pin_to: Option<String>,
 }
+
+/// A driver's pose at one frame: joint rotations (skinned colliders), the
+/// rigid turn about its pivot and the translation, all in degrees / metres.
+type KeyAt = (Option<BTreeMap<String, [f32; 3]>>, [f32; 3], [f32; 3]);
+
+/// One moving collider of a call: its keys and the mesh they pose.
+struct Driver {
+    /// Index in the colliders list.
+    ci: usize,
+    keys: Vec<MotionKey>,
+    pivot: Point3,
+    /// The mesh posed: the evaluated bind mesh when keys carry skeleton
+    /// rotations (with its skeleton), else the mesh the collider shows now.
+    base: Arc<Mesh>,
+    skel: Option<Skeleton>,
+}
+
+impl Driver {
+    /// Skeleton rotations, turn and move at frame `f`, keys interpolated
+    /// linearly (joints a key does not name are at 0 there).
+    fn at(&self, f: u32) -> KeyAt {
+        let k = &self.keys;
+        let j = k.partition_point(|key| key.frame <= f);
+        let (a, b, t) = if j == 0 {
+            (&k[0], &k[0], 0.0)
+        } else if j == k.len() {
+            (&k[j - 1], &k[j - 1], 0.0)
+        } else {
+            let (a, b) = (&k[j - 1], &k[j]);
+            (a, b, (f - a.frame) as f32 / (b.frame - a.frame) as f32)
+        };
+        let mix = |x: [f32; 3], y: [f32; 3]| -> [f32; 3] {
+            if t == 0.0 {
+                x
+            } else {
+                [0, 1, 2].map(|i| x[i] + (y[i] - x[i]) * t)
+            }
+        };
+        let z = [0.0; 3];
+        let rot = self.skel.as_ref().map(|_| {
+            let empty = BTreeMap::new();
+            let (ra, rb) = (a.rotations.as_ref().unwrap_or(&empty), b.rotations.as_ref().unwrap_or(&empty));
+            ra.keys()
+                .chain(rb.keys())
+                .map(|n| {
+                    let x = ra.get(n).copied().unwrap_or(z);
+                    let y = rb.get(n).copied().unwrap_or(z);
+                    (n.clone(), mix(x, y))
+                })
+                .collect()
+        });
+        (
+            rot,
+            mix(a.rotate.unwrap_or(z), b.rotate.unwrap_or(z)),
+            mix(a.translate.unwrap_or(z), b.translate.unwrap_or(z)),
+        )
+    }
+
+    /// The collider's vertex positions at frame `f`, by mesh slot.
+    fn slot_positions(&self, f: u32) -> Vec<Point3> {
+        let (rot, turn, mv) = self.at(f);
+        let mut pos = self.base.positions().to_vec();
+        if let (Some(rot), Some(skel), Some(w)) = (rot, &self.skel, self.base.skin_weights()) {
+            let pose = super::pose_cmd::ObjectPose { rotations: rot };
+            let skin = skel.skin_matrices(&pose.local_rotations(skel));
+            skin_positions(&mut pos, w, &skin);
+        }
+        if turn != [0.0; 3] {
+            let r = euler_xyz_degrees(turn);
+            for p in &mut pos {
+                *p = add(mat4_transform_point(&r, sub(*p, self.pivot)), self.pivot);
+            }
+        }
+        if mv != [0.0; 3] {
+            for p in &mut pos {
+                *p = add(*p, mv);
+            }
+        }
+        pos
+    }
+
+    /// The last key's frame.
+    fn last_frame(&self) -> u32 {
+        self.keys.last().map_or(0, |k| k.frame)
+    }
+}
+
 
 /// The look from the arguments (defaults filled in), checked.
 pub(super) fn cloth_look(a: &ClothLookArg) -> Result<ClothLook, CommandError> {
@@ -204,6 +301,7 @@ impl Session {
             frames,
             substeps,
             self_collision,
+            collider_motion,
             ..
         } = cmd
         else {
@@ -215,17 +313,31 @@ impl Session {
         let frames = frames.unwrap_or(DEF_CLOTH_FRAMES) as u64;
         let substeps = substeps.unwrap_or(ClothOptions::default().substeps) as u64;
         let names = dedup_names(colliders.as_deref().unwrap_or_default());
-        // The colliders as simulated: evaluated (modifiers applied), every
+        // The colliders as simulated: as shown (modifiers applied; a pose moves
+        // vertices, not faces), every
         // face fanned into triangles.
-        let tris: u64 = names
-            .iter()
-            .filter_map(|n| self.object(n))
-            .map(|o| {
+        let tri_count = |n: &String| -> u64 {
+            self.object(n).map_or(0, |o| {
                 let m = o.evaluated();
                 m.faces()
                     .map(|f| m.face_vertices(f).count().saturating_sub(2) as u64)
                     .sum::<u64>()
             })
+        };
+        let tris: u64 = names.iter().map(tri_count).sum();
+        // A moving collider is posed every frame and refitted (normals and
+        // BVH boxes) at the start of each contact window: every 4 substeps,
+        // down to every substep when it is fast for its size, so it is
+        // charged its triangles once per substep (the most). Its memory fits CLOTH_BYTES_PER_COLLIDER_TRI (the
+        // pose state keeps about 40 bytes per triangle beside the 138 a
+        // static collider keeps, far below the build peak the estimate
+        // covers; `moving_collider_memory_fits_the_estimate`).
+        let moving_tris: u64 = collider_motion
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter(|m| names.contains(&m.object))
+            .map(|m| tri_count(&m.object))
             .sum();
         let self_collision = self_collision.unwrap_or(ClothOptions::default().self_collision);
         // Self-collision costs about one more collider per substep, and its
@@ -238,7 +350,8 @@ impl Session {
             .saturating_mul(frames)
             .saturating_mul(substeps)
             .saturating_add(tris)
-            .saturating_add(verts.saturating_mul(sc * SELF_RING_CAP as u64));
+            .saturating_add(verts.saturating_mul(sc * SELF_RING_CAP as u64))
+            .saturating_add(moving_tris.saturating_mul(frames).saturating_mul(substeps));
         cloth_memory_check(cmd.op_name(), verts, names.len() as u64, tris, self_collision, MAX_CLOTH_BYTES)?;
         if work <= MAX_CLOTH_WORK {
             return Ok(());
@@ -283,8 +396,28 @@ impl Session {
                 "join small colliders into one object first",
             ));
         }
+        let drivers = self.motion_drivers(&names, a.collider_motion.as_deref().unwrap_or_default())?;
+        let pin_to = match &a.pin_to {
+            Some(n) => Some(names.iter().position(|c| c == n).ok_or_else(|| {
+                CommandError::invalid_with(
+                    "pin_to",
+                    format!("'{n}' is not in colliders"),
+                    "one of the colliders",
+                    "list the body in colliders too",
+                )
+            })?),
+            None => None,
+        };
+        if pin_to.is_some() && a.pin.is_none() {
+            return Err(CommandError::invalid_with(
+                "pin_to",
+                "has no pin vertices to bind",
+                "pin_to with pin",
+                "e.g. \"pin\":{\"tag\":\"waistband\"},\"pin_to\":\"body\"",
+            ));
+        }
         let mut colliders = Vec::with_capacity(names.len());
-        for n in &names {
+        for (k, n) in names.iter().enumerate() {
             let ci = self.require(n)?;
             if ci == idx {
                 return Err(CommandError::invalid_with(
@@ -294,8 +427,23 @@ impl Session {
                     "self-collision is not part of cloth_simulate yet; list only the bodies the cloth falls onto",
                 ));
             }
-            let m = self.objects[ci].evaluated();
-            colliders.push(ClothCollider::new(&m).ok_or_else(|| {
+            // The collider as it shows (posed, if it has a pose); a moving
+            // one at its frame-0 pose.
+            let driver = drivers.iter().find(|d| d.ci == k);
+            let m = match driver {
+                Some(d) => {
+                    let mut m = (*d.base).clone();
+                    m.positions_mut().copy_from_slice(&d.slot_positions(0));
+                    Arc::new(m)
+                }
+                None => self.display_of(&self.objects[ci]),
+            };
+            let c = if driver.is_some() || pin_to == Some(k) {
+                ClothCollider::new_moving(&m)
+            } else {
+                ClothCollider::new(&m)
+            };
+            colliders.push(c.ok_or_else(|| {
                 CommandError::invalid_with(
                     "colliders",
                     format!("'{n}' has no faces"),
@@ -332,13 +480,61 @@ impl Session {
             ),
             e => opt_err(e),
         })?;
+        let failed = |e: ClothError| CommandError::OpFailed {
+            op: op.into(),
+            reason: format!("{e}; nothing was changed"),
+        };
+        // A driver whose frame-0 keys do not give the pose the object shows:
+        // the simulation starts with the collider at its frame-0 key, so the
+        // cloth (and any pin binding) meets it there, not where it shows.
+        for d in &drivers {
+            let shown = self.display_of(&self.objects[self.require(&names[d.ci])?]);
+            let key0 = d.slot_positions(0);
+            let gap = if shown.positions().len() == key0.len() {
+                shown
+                    .positions()
+                    .iter()
+                    .zip(&key0)
+                    .map(|(a, b)| length(sub(*a, *b)))
+                    .fold(0.0f32, f32::max)
+            } else {
+                f32::INFINITY
+            };
+            if gap > 1e-4 {
+                warnings.push(format!(
+                    "cloth_simulate: the keys of '{}' at frame 0 differ from its pose now by up to {gap:.4}; the simulation starts with it at its frame-0 key, so the cloth may start inside it; key frame 0 as it is shown (its pose, or no rotate/translate)",
+                    names[d.ci]
+                ));
+            }
+        }
+        let mut pins_bound = 0;
+        if let Some(k) = pin_to {
+            let bindable: Vec<u32> = pins.iter().copied().filter(|&p| sim.is_pinned(p)).collect();
+            pins_bound = sim.bind_pins(&colliders[k], k, &bindable).map_err(failed)?;
+        }
+        if drivers.is_empty() && pin_to.is_none() {
+            let refs: Vec<&ClothCollider> = colliders.iter().collect();
+            sim.run(frames, until_rest, &refs).map_err(failed)?;
+        } else {
+            // Moving colliders: pose each one at the end of every frame.
+            let settle_from = drivers.iter().map(Driver::last_frame).max().unwrap_or(0);
+            let mut poses: Vec<Option<Vec<Point3>>> = vec![None; colliders.len()];
+            for f in 1..=frames.min(MAX_FRAMES) {
+                for d in &drivers {
+                    let slot_pos = d.slot_positions(f);
+                    let slots = colliders[d.ci].mesh_slots().unwrap_or_default();
+                    poses[d.ci] = Some(slots.iter().map(|&s| slot_pos[s as usize]).collect());
+                }
+                let refs: Vec<Option<&[Point3]>> = poses.iter().map(|p| p.as_deref()).collect();
+                sim.step_frame_moving(&mut colliders, &refs).map_err(failed)?;
+                if until_rest && f >= settle_from && sim.rest_frame().is_some() {
+                    break;
+                }
+            }
+        }
         let refs: Vec<&ClothCollider> = colliders.iter().collect();
-        sim.run(frames, until_rest, &refs)
-            .map_err(|e| CommandError::OpFailed {
-                op: op.into(),
-                reason: format!("{e}; nothing was changed"),
-            })?;
         let rep = sim.report(&refs);
+        let pin_drift = sim.pin_drift(&refs);
         if look.is_some() || has_normals(&self.objects[idx].mesh) {
             self.save_object(tx, &a.object);
         } else {
@@ -379,6 +575,25 @@ impl Session {
                 rep.max_substep_move, opts.thickness
             ));
         }
+        if sim.fast_collider_frames() > 0 {
+            warnings.push(format!(
+                "cloth_simulate: in {} frames a collider moved more than an eighth of its thickness (its extent across its thinnest axis, at least twice the cloth's thickness) in one substep, so cloth may have passed through it; raise substeps",
+                sim.fast_collider_frames()
+            ));
+        }
+        let (bind_off, slivers) = sim.pin_binding_report();
+        if pins_bound > 0 && bind_off > 4.0 * opts.thickness {
+            warnings.push(format!(
+                "cloth_simulate: a bound pin is {bind_off:.4} from the surface of '{}' (more than 4x thickness); it follows the surface rigidly at that distance",
+                names[pin_to.unwrap_or(0)]
+            ));
+        }
+        if slivers > 0 {
+            warnings.push(format!(
+                "cloth_simulate: {slivers} pins are bound to sliver triangles of '{}', which turn sharply as the surface bends; remesh or smooth the collider there",
+                names[pin_to.unwrap_or(0)]
+            ));
+        }
         if rep.max_strain > 0.25 {
             warnings.push(format!(
                 "cloth_simulate: some edges stretched {:.0}%; raise substeps or stretch, or pin fewer vertices",
@@ -400,10 +615,122 @@ impl Session {
             pinned: rep.pinned,
             penetrations: rep.penetrations,
             max_penetration: rep.max_penetration,
+            moving: drivers.iter().map(|d| names[d.ci].clone()).collect(),
             colliders: names,
+            pins_bound,
+            pin_drift,
         });
         res.warnings = warnings;
         Ok(res)
+    }
+}
+
+impl Session {
+    /// Checks `collider_motion` against the colliders `names` and prepares
+    /// one [`Driver`] per moving collider.
+    fn motion_drivers(&self, names: &[String], motion: &[ColliderMotion]) -> Result<Vec<Driver>, CommandError> {
+        let bad = |why: String, hint: &str| {
+            CommandError::invalid_with("collider_motion", why, "keys per listed collider", hint)
+        };
+        let mut out: Vec<Driver> = Vec::with_capacity(motion.len());
+        for m in motion {
+            let Some(ci) = names.iter().position(|n| *n == m.object) else {
+                return Err(bad(
+                    format!("'{}' is not in colliders", m.object),
+                    "list the moving body in colliders too",
+                ));
+            };
+            if out.iter().any(|d| d.ci == ci) {
+                return Err(bad(format!("'{}' has two motions", m.object), "one entry per collider"));
+            }
+            if m.keys.is_empty() || m.keys.len() > MAX_MOTION_KEYS {
+                return Err(bad(
+                    format!("'{}' has {} keys", m.object, m.keys.len()),
+                    "1 to 4096 keys, e.g. [{\"frame\":0},{\"frame\":24,\"rotate\":[0,90,0]}]",
+                ));
+            }
+            if m.keys.windows(2).any(|w| w[1].frame <= w[0].frame) {
+                return Err(bad(
+                    format!("'{}': key frames must increase", m.object),
+                    "sort the keys by frame, each frame once",
+                ));
+            }
+            let finite = |v: &[f32; 3], lim: f32| v.iter().all(|x| x.is_finite() && x.abs() <= lim);
+            let pivot = m.pivot.unwrap_or([0.0; 3]);
+            let mut skinned = false;
+            for k in &m.keys {
+                let rot_ok = k.rotations.iter().flatten().all(|(_, r)| finite(r, 1e5));
+                if !(rot_ok
+                    && k.rotate.as_ref().is_none_or(|r| finite(r, 1e5))
+                    && k.translate.as_ref().is_none_or(|t| finite(t, MAX_COORDINATE))
+                    && finite(&pivot, MAX_COORDINATE))
+                {
+                    return Err(bad(
+                        format!("'{}': key at frame {} has a non-finite or huge number", m.object, k.frame),
+                        "degrees for rotations and rotate, metres for translate",
+                    ));
+                }
+                skinned |= k.rotations.is_some();
+            }
+            let o = &self.objects[self.require(&m.object)?];
+            let (base, skel) = if skinned {
+                let skel = o
+                    .skeleton
+                    .as_deref()
+                    .and_then(|s| self.skeleton(s))
+                    .filter(|_| o.evaluated().skin_weights().is_some())
+                    .ok_or_else(|| {
+                        bad(
+                            format!("'{}' has rotations keyed but is not skinned", m.object),
+                            "weight it to a skeleton first (auto_weights), or key rotate/translate only",
+                        )
+                    })?;
+                for k in &m.keys {
+                    if let Some(n) = k.rotations.iter().flatten().map(|(n, _)| n).find(|n| skel.find(n).is_none()) {
+                        return Err(bad(
+                            format!("'{}' has no joint '{n}' (key at frame {})", m.object, k.frame),
+                            "joint names as in pose",
+                        ));
+                    }
+                }
+                (o.evaluated(), Some(skel.clone()))
+            } else {
+                (self.display_of(o), None)
+            };
+            // Turned about the pivot and moved, a rigid collider stays
+            // within MAX_COORDINATE. Skinning turns parts about joints
+            // inside the shape, which can carry a vertex further (about 3x
+            // the reach with a joint inside a limb), so for a skinned
+            // collider this is a heuristic screen at three times its reach,
+            // not a bound; non-finite poses are still refused frame by
+            // frame (begin_motion).
+            let reach = base
+                .positions()
+                .iter()
+                .map(|p| length(sub(*p, pivot)))
+                .fold(0.0f32, f32::max)
+                * if skel.is_some() { 3.0 } else { 1.0 };
+            let far = pivot.iter().fold(0.0f32, |a, c| a.max(c.abs())) + reach;
+            if let Some(k) = m.keys.iter().find(|k| {
+                far + k.translate.map_or(0.0, |t| t.iter().fold(0.0f32, |a, c| a.max(c.abs()))) > MAX_COORDINATE
+            }) {
+                return Err(bad(
+                    format!(
+                        "'{}' would reach past {MAX_COORDINATE} at frame {} (pivot plus its size plus translate)",
+                        m.object, k.frame
+                    ),
+                    "smaller translate, or a pivot nearer the object",
+                ));
+            }
+            out.push(Driver {
+                ci,
+                keys: m.keys.clone(),
+                pivot,
+                base,
+                skel,
+            });
+        }
+        Ok(out)
     }
 }
 

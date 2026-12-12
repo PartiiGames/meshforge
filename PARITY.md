@@ -36,7 +36,8 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Hair | Cards from strands; fur on any mesh | partial: `hair_cards` command (clustered LODs, atlas UVs, tangents, glTF; `bake`: colour + alpha and flow textures and a material in the glTF); `hair_fur` command: fur shells (per-layer alpha-tested materials on one tiling texture) and fins on any mesh, textures generated, exported to glTF |
 | Cloth | Garment fitting, poke-through removal | experimental |
 | Cloth | Cloth simulation: drape, pinning, collision with static meshes, self-collision (`cloth_simulate`, XPBD; hanging, sphere, Cusick and table-cloth rows on the board) | partial |
-| Cloth | Garment drape on a character, animated colliders | planned |
+| Cloth | Animated and deforming colliders (skinned or keyed), pins bound to a moving surface | partial: per-frame poses, linear within a frame; no per-frame cache output from the command |
+| Cloth | Garment drape on a character | planned |
 
 ## Everything else
 

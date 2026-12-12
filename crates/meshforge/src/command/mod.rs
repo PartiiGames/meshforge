@@ -53,6 +53,8 @@ mod tests_checkpoints;
 #[cfg(test)]
 mod tests_cloth;
 #[cfg(test)]
+mod tests_cloth_moving;
+#[cfg(test)]
 mod tests_fit;
 #[cfg(test)]
 mod tests_hair;
@@ -3774,6 +3776,8 @@ impl Session {
                 fps,
                 substeps,
                 look,
+                collider_motion,
+                pin_to,
             } => self.cloth_simulate(
                 tx,
                 op,
@@ -3797,6 +3801,8 @@ impl Session {
                     fps,
                     substeps,
                     look,
+                    collider_motion,
+                    pin_to,
                 },
             ),
             Command::Place {

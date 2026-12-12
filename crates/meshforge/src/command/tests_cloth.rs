@@ -300,6 +300,8 @@ fn preset_fills_the_fabric_and_fields_override_it() {
             fps: None,
             substeps: None,
             look: None,
+            collider_motion: None,
+            pin_to: None,
         }
     };
     let opts = |v: Value| Session::cloth_options(&args(v));

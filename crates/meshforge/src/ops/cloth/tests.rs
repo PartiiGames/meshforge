@@ -857,6 +857,7 @@ fn self_collision_does_not_depend_on_thread_history() {
 /// (`CLOTH_BYTES_PER_VERTEX` + `CLOTH_PLANE_BYTES` per collider).
 #[cfg(feature = "command")]
 #[test]
+#[cfg(feature = "command")] // the estimate lives in command::cloth_cmd
 fn memory_bytes_counts_planes_and_fits_the_estimate() {
     use crate::command::cloth_cmd::{
         CLOTH_BYTES_PER_COLLIDER_TRI, CLOTH_BYTES_PER_VERTEX, CLOTH_PLANE_BYTES,

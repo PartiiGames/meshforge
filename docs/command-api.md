@@ -119,7 +119,7 @@ through JSON commands. The same contract works natively
 | `history` | `{undo, redo}`: steps available |
 | `new_tags` | face tags `object` has now that it did not have before (`extrude`: `["extrude_wall","extruded"]`; a new user tag). `create_primitive` does not list its positional tags (see "Tags") |
 | `fit` | `shrinkwrap`: `{target, moved, max_displacement, flipped, flipped_faces, missed}` |
-| `cloth` | `cloth_simulate`: `{material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, pinned, penetrations, max_penetration, colliders}` |
+| `cloth` | `cloth_simulate`: `{material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, pinned, penetrations, max_penetration, colliders, moving, pins_bound, pin_drift}` |
 | `snap` | `snap_to_surface`: `{target, point, normal, translate, rotation_deg}` |
 | `poke_through` | `check_poke_through`: `{against, clean, vertices, inside, max_depth, samples, crossings, crossing_points}` |
 | `placement` | `place`, `align`: `{on, moved}`; `place` adds `gap_closed`, `sink`, `contact_points`, `embed_max`, `missed`, `rotation_deg` |
@@ -2848,11 +2848,13 @@ non-finite angle), `reset` (with rotations or merge).
 
 ### cloth_simulate
 
-`cloth_simulate` (since 0.5.0) simulates `object` as cloth falling under gravity onto static
-`colliders`, with the `pin` vertices held in place, and keeps the settled
-shape: vertices move, topology and ids stay, undo restores the old shape.
-The cloth is the object's base mesh (its modifier stack is not applied to
-it and stays as it is); colliders are used evaluated.
+`cloth_simulate` (since 0.5.0) simulates `object` as cloth falling under gravity onto
+`colliders`, static or moving (`collider_motion`), with the `pin` vertices
+held in place or carried by a moving collider (`pin_to`), and keeps the
+final shape: vertices move, topology and ids stay, undo restores the old
+shape. The cloth is the object's base mesh (its modifier stack is not
+applied to it and stays as it is); colliders are used as they show:
+evaluated, and posed if they have a `pose`.
 It runs `frames` frames (default 120: 5 s at 24 fps) or, with `until_rest`
 (the default), stops once the cloth is at rest (the root-mean-square speed
 of its free vertices below 0.01 m/s for three frames in a row). Calling it
@@ -2883,7 +2885,8 @@ Each free vertex also stays within 110 % of its rest distance (along the
 cloth) from its nearest pin (of both, when two are equally near), so a
 hanging sheet does not stretch away under its own weight, yet a sheet hung
 from two corners still sags between them.
-Colliders are other objects' evaluated meshes (modifiers applied); the
+Colliders are other objects' meshes as shown (modifiers applied, posed if
+posed); the
 cloth keeps `thickness` (default 0.005) from them, with Coulomb `friction`
 (default 0.5). A collider should be closed (a body, a ball, a table) or
 face the cloth (a floor). Bending is resolved once per substep, so a
@@ -2944,6 +2947,64 @@ feature `face`).
 ]
 ```
 
+**Moving colliders.** `collider_motion` moves listed colliders while the
+cloth simulates, for garments on an animated body: per collider, `keys`
+`[{frame, rotations?, rotate?, translate?}]` with increasing frames (0 is
+the start of the call). `rotations` is a skeleton pose as in `pose`
+(joint -> `[rx, ry, rz]` degrees; the collider must be skinned; joints a
+key does not name are in bind pose at that key), `rotate` a rigid turn
+(Euler degrees about X, then Y, then Z, around `pivot`, default the
+origin) and `translate` a rigid move, applied in that order. Every number
+is interpolated linearly between keys; the collider holds its first key
+before it and its last key after it, and `until_rest` only stops the call
+after the last key. Within a frame each collider moves linearly to its
+next pose: its contact surface moves with it and friction acts on the
+cloth's speed relative to the surface, so the cloth is carried along and
+pushed ahead. A moving collider's normals and BVH are refitted at the
+start of every contact window (same tree, new boxes; no rebuild): 4
+substeps, fewer when the collider would move more than an eighth of its
+thickness in that time. Its thickness is its extent across its thinnest
+axis (the direction its vertices spread least, so turning it does not
+change it), at least twice the cloth's `thickness` (a flat collider,
+such as a floor, counts as that thick). Limit: contact holds while a
+collider moves at most an eighth of its thickness in one substep (in the
+tests, driven into a hanging sheet at 4 m/s, 17 cm a frame: a ball of
+radius 10 cm leaves no cloth vertex inside or behind it from 8 substeps,
+one of radius 2 cm from 64, a 1 cm plate turned 0 to 60 degrees from
+136, the first count inside the limit).
+Faster, or thinner, and cloth may pass through: the reply warns with the
+number of such frames; raise `substeps`. The thickness is the whole
+collider's, so a thin part of a large body (a hand, a sheet-thin cape on
+a mannequin) is held less well than the warning assumes. Contact is per
+cloth vertex: a collider smaller than the cloth's edges can slip between
+vertices. Within a frame every collider vertex moves in a straight line
+from its pose at one frame to the next, so a large turn in one frame cuts
+across the arc (a 90-degree turn in one frame moves the far side along
+the chord, inside the circle it should sweep): key turns of a few
+degrees per frame (more frames, or keys closer together). `pin_to` names a collider the `pin` vertices are bound to: each
+keeps its closest surface point at frame 0 (barycentric) and its offset
+from it in that triangle's frame, and follows the surface exactly, like a
+waistband or a collar (`pins_bound`, and `pin_drift`: how far a bound pin
+is from its place at the end, 0 unless its triangle collapsed). The reply
+warns when a pin sits more than 4x `thickness` off the surface, when pins
+are bound to sliver triangles, and when a driver's keys at frame 0 do not
+give the pose the collider shows (the simulation starts it at the frame-0 key, so the cloth may start inside it). The
+collider objects themselves are not changed: `pose` the body to its last
+key to see the cloth on it. `moving` lists the colliders that moved.
+
+A skirt on a turning, walking body: a tube pinned at its top ring to a
+cylinder that turns half a turn and moves 0.6 m in a second.
+
+```json
+[
+  {"op":"create_primitive","kind":"cylinder","name":"body","radius":0.15,"height":0.8,"segments":32},
+  {"op":"create_primitive","kind":"cylinder","name":"skirt","radius":0.16,"height":0.4,"segments":32,"capped":false,"center":[0,0.1,0]},
+  {"op":"loop_cut","object":"skirt","select":{"edges":"vertical"},"cuts":15},
+  {"op":"cloth_simulate","object":"skirt","colliders":["body"],"pin":{"in_box":{"min":[-1,0.29,-1],"max":[1,1,1]},"domain":"vertices"},"pin_to":"body",
+   "collider_motion":[{"object":"body","keys":[{"frame":0},{"frame":24,"rotate":[0,180,0],"translate":[0.6,0,0]}]}],"frames":36,"until_rest":false}
+]
+```
+
 A table cloth: a 1.6 m sheet over a round table.
 
 ```json
@@ -2977,13 +3038,18 @@ the `thickness` in one substep (it may pass through a thin collider:
 raise `substeps` or `thickness`), edges stretched over 25 %.
 Errors: `invalid_argument` with a hint: field `object` (no faces),
 `colliders` (the cloth itself, no faces, or more than 16; a name listed
-twice counts once), `frames` (0 or over 100000),
+twice counts once), `collider_motion` (a collider not listed or listed
+twice, no keys or over 4096, frames not increasing, a non-finite or huge
+number, `rotations` on a collider that is not skinned or naming a joint
+its skeleton does not have), `pin_to` (not a listed collider, or no
+`pin`), `frames` (0 or over 100000),
 `substeps` (0 or over 256), `density`, `stretch`, `shear`, `bend`,
 `damping`, `thickness`, `friction`, `fps`, `gravity` (out of range);
 `unknown_object` for a collider that does not exist; `budget_exceeded`
 (`limit_kind` `cloth`) when vertices x (1 + colliders, + 1 with
-`self_collision`) x frames x substeps (plus the colliders' evaluated
-triangles, and 128 per vertex with `self_collision`) is over 2^28
+`self_collision`) x frames x substeps (plus the colliders' triangles,
+128 per vertex with `self_collision`, and each moving collider's
+triangles x frames x substeps for its refits) is over 2^28
 (simulate fewer frames per call: the cloth keeps its shape between calls),
 or (`limit_kind` `cloth_memory`; field `object` or `colliders`, whichever
 needs more) when the estimated heap (768 bytes per cloth vertex, 1280
