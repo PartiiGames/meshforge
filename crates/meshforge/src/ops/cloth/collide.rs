@@ -29,6 +29,18 @@ use crate::math::{add, cross, dot, length, normalize, scale, sub, Point3, Vec3};
 use crate::mesh::Mesh;
 use crate::weights::bvh::Bvh;
 
+/// A point in contact keeps a second contact plane, per collider, on the
+/// closest surface that faces away from its first one by more than 60°
+/// (normals' dot product below 0.5): in a concave crease (a leg against a
+/// belly, an arm against a side) the closest point alternates between the
+/// two faces, and one plane pushes the cloth off one face and into the
+/// other. 0.5 leaves out the neighbours on a smoothly curved surface (on a
+/// sphere or cylinder of radius `R` they are at least `R` away, out of
+/// contact reach unless `R` is about a thickness) while keeping any crease
+/// sharper than 120°; on a convex edge the second point is on the edge
+/// itself with the first plane's normal, so it is dropped.
+pub(crate) const SECOND_PLANE_COS: f32 = 0.5;
+
 /// Barycentric coordinates at or below this count as zero (the point lies
 /// on an edge or a vertex of the triangle).
 const BARY_EPS: f32 = 1e-5;
@@ -518,6 +530,21 @@ impl ClothCollider {
     pub fn query(&self, p: Point3, radius: f32) -> Option<ColliderHit> {
         let h = self.bvh.closest_point(p, radius * radius)?;
         Some(self.hit(p, h.dist2, h.tri, h.point, h.bary))
+    }
+
+    /// The second contact of a point whose closest contact leaves the
+    /// surface along `n` (see [`SECOND_PLANE_COS`]): the closest point
+    /// within `radius` on a triangle that faces away from `n`, if the
+    /// direction leaving the surface there also does and the point is in
+    /// front of it (never the far side of a thin part: the back of a plate
+    /// faces away too, but the point is behind it). `None` otherwise.
+    pub(crate) fn query_second(&self, p: Point3, radius: f32, n: Vec3) -> Option<ColliderHit> {
+        let fnorm = &self.face_n;
+        let h = self
+            .bvh
+            .closest_point_where(p, radius * radius, |t| dot(fnorm[t as usize], n) < SECOND_PLANE_COS)?;
+        let hit = self.hit(p, h.dist2, h.tri, h.point, h.bary);
+        (dot(hit.normal, n) < SECOND_PLANE_COS && hit.signed_distance >= 0.0).then_some(hit)
     }
 }
 
