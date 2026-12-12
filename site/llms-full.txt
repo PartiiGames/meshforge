@@ -3832,10 +3832,11 @@ crossing itself and not come to rest. Around a vertex joined to many
 edges (an n-gon's centre, a cone's apex, a pole) the exclusion is wider
 where its edges reach (a fan does not collide with itself) and narrower
 further out (beyond the direct neighbours, a vertex's rings stop at 128
-vertices). It costs time where the cloth moves unevenly (+6 to 9 % on the
-benchmark's 20k-vertex table cloth, 2.3x on its 40k-vertex sphere drape),
-counts as one more collider in the work budget, and takes about 1.3 KB
-more per cloth vertex; `false` skips it.
+vertices). It is on by default and costs time where the cloth moves
+unevenly (+6 to 9 % on the benchmark's 20k-vertex table cloth, about 2.4x
+on its 40k-vertex sphere drape), counts as one more collider in the work
+budget, and takes about 1.3 KB more per cloth vertex;
+`"self_collision": false` turns it off (the solver as before it existed).
 
 `look` (since 0.5.0) gives the cloth its rendered and exported look without
 changing the simulation, which always runs on the thin base mesh: it puts

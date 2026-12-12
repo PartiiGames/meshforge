@@ -115,7 +115,8 @@ pub struct ClothOptions {
     pub rest_speed: f32,
     /// Keep the cloth from passing through itself (default on): every
     /// vertex stays `min(thickness, 0.4 x mean edge)` from the triangles
-    /// not within four links of it, with `friction` against them.
+    /// not within four links of it, with `friction` against them. Up to
+    /// about 2.4x the time where the cloth moves unevenly; `false` skips it.
     pub self_collision: bool,
 }
 

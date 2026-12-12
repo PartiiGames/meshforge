@@ -55,6 +55,7 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Changed (output)
 
+- `cloth_simulate` self-collision is ON by default (`self_collision`, default true; see "Cloth self-collision" above): OUTPUT CHANGE for every existing `cloth_simulate` call, whose cloth now keeps its folds and layers apart. It costs time where the cloth moves unevenly: on the benchmark's 40k-vertex sphere drape 116 s against about 48.6 s without it (about 2.4x), +6 to 9 % on the 20k-vertex table cloth (same-VM pairs at fe275a7), and it counts as one more collider in the work budget (a call near the budget limit may now get `budget_exceeded`: simulate fewer frames per call), plus about 1.3 KB more memory per cloth vertex. To get the old output and speed back, pass `"self_collision": false`.
 - Vertex normals (`Mesh::vertex_normals`, `ops::vertex_normals`): when most faces reach across more vertices than a chunk of the kernel owns (subdivided meshes), each vertex's one-ring is gathered instead (OUTPUT CHANGE in the last bits on such meshes; ordered meshes such as grids, UV spheres and tori are unchanged). Against an f64 reference on the subdivided cloth drapes the error is the same as before (Cusick 99.99th percentile 2.0e-4 vs 2.3e-4 degrees; sphere drape 96 vs 98 vertices over 0.01 degrees, all at near-cancelling folds).
 - **`meshforge ops OP` is short by default** (fewer agent tokens per
   lookup): one op prints its summary, its signature (fields, types,

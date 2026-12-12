@@ -1876,7 +1876,7 @@ declare module "meshforge" {
     thickness?: number;
     /** Friction coefficient against colliders. Default 0.5. Range >= 0, <= 100. */
     friction?: number;
-    /** Keep the cloth from passing through itself (folds and layers); false is faster. Default true. */
+    /** Keep the cloth from passing through itself (folds and layers). On by default: up to about 2.4x the time where the cloth moves unevenly, one more collider in the work budget; false turns it off. Default true. */
     self_collision?: boolean;
     /** Gravity (m/s²). Default [0,-9.81,0]. */
     gravity?: Vec3;

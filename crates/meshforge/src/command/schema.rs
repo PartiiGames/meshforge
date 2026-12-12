@@ -1524,7 +1524,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("damping", "number", "Velocity damping (1/s); default 1.").range(0.0, 1e4),
             Field::opt("thickness", "number", "Distance kept from colliders.").def("0.005").range(0.0, 1e3),
             Field::opt("friction", "number", "Friction coefficient against colliders.").def("0.5").range(0.0, 100.0),
-            Field::opt("self_collision", "bool", "Keep the cloth from passing through itself (folds and layers); false is faster.").def("true"),
+            Field::opt("self_collision", "bool", "Keep the cloth from passing through itself (folds and layers). On by default: up to about 2.4x the time where the cloth moves unevenly, one more collider in the work budget; false turns it off.").def("true"),
             Field::opt("gravity", "number[3]", "Gravity (m/s²).").def("[0,-9.81,0]"),
             Field::opt("fps", "number", "Frames per second.").def("24").range(1e-3, 1e4),
             Field::opt("substeps", "int", "Solver substeps per frame (more: stiffer and slower).").def("32").range(1.0, 256.0),
