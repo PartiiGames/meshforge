@@ -34,6 +34,167 @@ pub enum NormalMode {
     },
 }
 
+/// Unit normal per corner, indexed by half-edge slot (`halfedge_slots()`
+/// entries; boundary and deleted half-edges get zero).
+///
+/// Fans are merged across smooth edges and each fan's angle-weighted face
+/// normals are summed in half-edge order. With `rayon` and more than one
+/// thread, each fan is instead found by one walk around its vertex and the
+/// fans run in parallel; both give the same bits. Linear in the number of
+/// corners, also at high-valence poles.
+pub fn corner_normals(mesh: &Mesh, mode: NormalMode) -> Vec<Vec3> {
+    #[cfg(feature = "rayon")]
+    if rayon::current_num_threads() > 1 {
+        return corner_normals_fans(mesh, mode);
+    }
+    corner_normals_serial(mesh, mode)
+}
+
+/// The parallel version: one walk per fan (see [`corner_normals`]).
+#[cfg(any(feature = "rayon", test))]
+fn corner_normals_fans(mesh: &Mesh, mode: NormalMode) -> Vec<Vec3> {
+    use crate::ops::util::{collect, fill};
+    use core::sync::atomic::{AtomicU32, Ordering};
+    let nh = mesh.he.len();
+    let fnorm = mesh.face_normals();
+    let mut out = vec![[0.0f32; 3]; nh];
+    let he = &mesh.he;
+    let face_of = |h: usize| -> Option<usize> {
+        let x = he[h];
+        (x.from != DEAD && x.face != NONE).then_some(x.face as usize)
+    };
+    if let NormalMode::Flat = mode {
+        fill(&mut out, |h| face_of(h).map_or([0.0; 3], |f| fnorm[f]));
+        return out;
+    }
+    let cos_thr = match mode {
+        NormalMode::Auto { angle_deg } => angle_deg.clamp(0.0, 180.0).to_radians().cos(),
+        _ => -2.0,
+    };
+    // Whether each edge joins its two faces' fans, decided once per edge
+    // (the fan walks below read it many times).
+    let mut joins = vec![false; nh / 2];
+    fill(&mut joins, |e| {
+        match (face_of(2 * e), face_of(2 * e + 1)) {
+            // Within a tolerance so coplanar faces always join.
+            (Some(f1), Some(f2)) => dot(fnorm[f1], fnorm[f2]) + 1e-6 >= cos_thr,
+            _ => false,
+        }
+    });
+    let smooth = |h: u32| -> bool { joins[(h >> 1) as usize] };
+    // Unit direction of every half-edge, once: a corner's two edge
+    // directions are its own half-edge's and the reverse of its previous
+    // one's (negating is exact, so the angles are the same bits as
+    // normalising both edges at every corner).
+    let mut dir = vec![[0.0f32; 3]; nh];
+    fill(&mut dir, |h| {
+        let x = he[h];
+        if x.from == DEAD || face_of(h).is_none() {
+            return [0.0; 3];
+        }
+        normalize(sub(mesh.pos[he[h ^ 1].from as usize], mesh.pos[x.from as usize]))
+    });
+    // Each corner's angle-weighted face normal (only called on face
+    // corners).
+    let w = |h: usize| -> Vec3 {
+        let a = dir[h];
+        let e = dir[he[h].prev as usize];
+        let b = [-e[0], -e[1], -e[2]];
+        let ang = dot(a, b).clamp(-1.0, 1.0).acos();
+        scale(fnorm[he[h].face as usize], ang)
+    };
+    // Every fan is walked once, forwards (c -> next(twin c)) across smooth
+    // edges, from one corner: a chain's start (its incoming edge is hard or
+    // open) or, for a closed ring, the vertex's stored half-edge. The walker
+    // tags the members with the fan's id (that corner) and sums their
+    // weights in half-edge order, which is the order of the whole-mesh
+    // union-find sum, so the bits are the same.
+    let fan_id: Vec<AtomicU32> = collect(nh, |_| AtomicU32::new(NONE));
+    let fan = |h0: u32, tag: bool| -> Vec3 {
+        let mut members: Vec<u32> = Vec::new();
+        let mut small = [0u32; 16];
+        let mut k = 0usize;
+        let mut c = h0;
+        loop {
+            if tag {
+                fan_id[c as usize].store(h0, Ordering::Relaxed);
+            }
+            if k < small.len() {
+                small[k] = c;
+            } else {
+                if members.is_empty() {
+                    members.extend_from_slice(&small);
+                }
+                members.push(c);
+            }
+            k += 1;
+            if !smooth(c) {
+                break;
+            }
+            c = he[(c ^ 1) as usize].next;
+            if c == h0 {
+                break;
+            }
+        }
+        let members: &mut [u32] = if k <= small.len() {
+            &mut small[..k]
+        } else {
+            &mut members[..]
+        };
+        members.sort_unstable();
+        let mut acc = [0.0f32; 3];
+        for &m in members.iter() {
+            acc = add(acc, w(m as usize));
+        }
+        normalize(acc)
+    };
+    // Chains first, in parallel (fans are disjoint, so the tags never
+    // clash): the fan's normal is stored at its start corner.
+    let mut fan_n = vec![[0.0f32; 3]; nh];
+    fill(&mut fan_n, |h| {
+        if face_of(h).is_none() || smooth(he[h].prev) {
+            return [0.0; 3];
+        }
+        fan(h as u32, true)
+    });
+    // Closed rings: every corner a chain did not reach is on one. Walk the
+    // ring through each vertex's stored half-edge.
+    let rings: Vec<Option<(u32, Vec3)>> = collect(mesh.v_he.len(), |v| {
+        let h = mesh.v_he[v];
+        if h == NONE || h == DEAD || (h as usize) >= nh || he[h as usize].from as usize != v {
+            return None;
+        }
+        if face_of(h as usize).is_none() || fan_id[h as usize].load(Ordering::Relaxed) != NONE {
+            return None;
+        }
+        Some((h, fan(h, true)))
+    });
+    for (h, n) in rings.into_iter().flatten() {
+        fan_n[h as usize] = n;
+    }
+    // A zero sum falls back to each corner's own face normal. A ring that no
+    // vertex's stored half-edge reaches (only a pinched, non-manifold vertex)
+    // is summed per corner without tagging (the tags are read in parallel):
+    // the same members, the same order.
+    fill(&mut out, |h| {
+        let Some(f) = face_of(h) else {
+            return [0.0; 3];
+        };
+        let id = fan_id[h].load(Ordering::Relaxed);
+        let n = if id == NONE {
+            fan(h as u32, false)
+        } else {
+            fan_n[id as usize]
+        };
+        if n == [0.0; 3] {
+            fnorm[f]
+        } else {
+            n
+        }
+    });
+    out
+}
+
 fn find(parent: &mut [u32], mut x: u32) -> u32 {
     while parent[x as usize] != x {
         let p = parent[parent[x as usize] as usize];
@@ -50,9 +211,9 @@ fn union(parent: &mut [u32], a: u32, b: u32) {
     }
 }
 
-/// Unit normal per corner, indexed by half-edge slot (`halfedge_slots()`
-/// entries; boundary and deleted half-edges get zero).
-pub fn corner_normals(mesh: &Mesh, mode: NormalMode) -> Vec<Vec3> {
+/// The serial version: union-find over smooth edges, sums in half-edge
+/// order (also the reference the parallel fans must match).
+fn corner_normals_serial(mesh: &Mesh, mode: NormalMode) -> Vec<Vec3> {
     let nh = mesh.he.len();
     let fnorm = mesh.face_normals();
     let mut out = vec![[0.0f32; 3]; nh];
@@ -111,6 +272,135 @@ pub fn corner_normals(mesh: &Mesh, mode: NormalMode) -> Vec<Vec3> {
 mod tests {
     use super::*;
     use crate::FaceId;
+
+    /// Fans are found once each, so a high-valence pole costs about what the
+    /// serial union-find costs (walking every corner's fan made a k-corner
+    /// pole O(k^2): 32,000 segments took 6.6 s in a release build). The
+    /// parallel version runs on one thread here, alternating with the serial
+    /// one, so machine load hits both alike.
+    #[test]
+    fn pole_is_linear() {
+        use std::time::{Duration, Instant};
+        let time = |f: &(dyn Fn() -> Vec<Vec3> + Sync)| {
+            let s = Instant::now();
+            std::hint::black_box(f());
+            s.elapsed()
+        };
+        let one = |f: &(dyn Fn() -> Vec<Vec3> + Sync)| -> Duration {
+            #[cfg(feature = "rayon")]
+            {
+                let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+                pool.install(|| time(f))
+            }
+            #[cfg(not(feature = "rayon"))]
+            {
+                time(f)
+            }
+        };
+        // A pole of 20,000 corners, and a flat 400x400 grid (whose fans must not be walked twice).
+        for m in [Mesh::uv_sphere(1.0, 20_000, 3), Mesh::grid(400, 400, 1.0, 1.0)] {
+            for mode in [NormalMode::Smooth, NormalMode::Auto { angle_deg: 30.0 }] {
+                let (mut new, mut old) = (Duration::MAX, Duration::MAX);
+                for _ in 0..5 {
+                    new = new.min(one(&|| corner_normals_fans(&m, mode)));
+                    old = old.min(time(&|| corner_normals_serial(&m, mode)));
+                }
+                eprintln!("{} faces {mode:?}: fans {new:?}, serial {old:?}", m.num_faces());
+                assert!(new < old * 4 + Duration::from_millis(50), "{mode:?}: {new:?} vs serial {old:?}");
+            }
+        }
+    }
+
+    /// The parallel fans (and the public entry) give the serial union-find
+    /// result bit for bit: closed meshes, open borders, hard creases at
+    /// several angles, a bow tie, two cubes pinched at one corner (two closed
+    /// rings at a vertex), tombstones, n-gons, 3,000-segment poles and a
+    /// subdivided, solidified, folded sheet.
+    #[test]
+    fn fans_match_union_find_bit_for_bit() {
+        let mut meshes = vec![
+            Mesh::cube(1.0),
+            Mesh::uv_sphere(1.0, 24, 12),
+            Mesh::cylinder(1.0, 2.0, 16, true),
+            Mesh::torus(1.0, 0.3, 24, 12),
+            // High-valence poles: one 3,000-corner fan each.
+            Mesh::uv_sphere(1.0, 3000, 3),
+            Mesh::cylinder(1.0, 2.0, 3000, true),
+        ];
+        let mut g = Mesh::grid(12, 9, 2.0, 1.5);
+        for p in g.positions_mut() {
+            p[2] = 0.4 * (p[0] * 5.0).sin() * (p[1] * 3.0).cos();
+        }
+        meshes.push(g.clone());
+        let mut holed = g.clone();
+        for f in [5u32, 6, 30, 31, 44] {
+            holed.delete_face(FaceId(f), false).unwrap();
+        }
+        meshes.push(holed);
+        let mut bow = Mesh::grid(2, 2, 1.0, 1.0);
+        for f in [0u32, 3] {
+            bow.delete_face(FaceId(f), true).unwrap();
+        }
+        meshes.push(bow);
+        // Two cubes sharing only vertex 0: two closed rings there, and the
+        // vertex's stored half-edge reaches only one of them. The builder
+        // would split such a vertex, so the second cube's corner is welded
+        // onto it by hand.
+        let quads: [[u32; 4]; 6] = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]];
+        let corner = |i: u32| [(i & 1) as f32, ((i >> 1) & 1) as f32, ((i >> 2) & 1) as f32];
+        let mut pos: Vec<[f32; 3]> = (0..8).map(corner).collect();
+        pos.extend((0..8).map(|i| corner(i).map(|x| x - 1.0)));
+        let mut faces: Vec<Vec<u32>> = quads.iter().map(|q| q.to_vec()).collect();
+        faces.extend(quads.iter().map(|q| q.iter().map(|&i| 8 + i).collect::<Vec<_>>()));
+        let mut pinched = Mesh::from_polygons(&pos, &faces).unwrap();
+        assert_eq!(pinched.pos[15], pinched.pos[0]);
+        let mut welded = 0;
+        for x in pinched.he.iter_mut() {
+            if x.from == 15 {
+                x.from = 0;
+                welded += 1;
+            }
+        }
+        assert_eq!(welded, 3);
+        pinched.v_he[15] = DEAD;
+        meshes.push(pinched);
+        let ring: Vec<[f32; 3]> = (0..9)
+            .map(|i| {
+                let a = i as f32 * std::f32::consts::TAU / 9.0;
+                [a.cos(), a.sin(), 0.1 * (3.0 * a).sin()]
+            })
+            .collect();
+        meshes.push(Mesh::from_polygons(&ring, &[(0..9u32).collect::<Vec<_>>()]).unwrap());
+        #[cfg(feature = "modifiers")]
+        {
+            let mut sheet = g.clone();
+            crate::ops::subdivide_catmull_clark(&mut sheet, 1);
+            let o = crate::modifiers::SolidifyOptions {
+                thickness: 0.01,
+                offset: 0.0,
+                even_thickness: false,
+                fill_rim: true,
+            };
+            crate::modifiers::solidify(&mut sheet, &o).unwrap();
+            meshes.push(sheet);
+        }
+        for m in &meshes {
+            for mode in [
+                NormalMode::Flat,
+                NormalMode::Smooth,
+                NormalMode::Auto { angle_deg: 0.0 },
+                NormalMode::Auto { angle_deg: 10.0 },
+                NormalMode::Auto { angle_deg: 30.0 },
+                NormalMode::Auto { angle_deg: 89.0 },
+                NormalMode::Auto { angle_deg: 180.0 },
+            ] {
+                let b = corner_normals_serial(m, mode);
+                let same = |a: &[Vec3]| a.iter().zip(&b).all(|(x, y)| x.map(f32::to_bits) == y.map(f32::to_bits));
+                assert!(same(&corner_normals_fans(m, mode)), "fans {mode:?}");
+                assert!(same(&corner_normals(m, mode)), "public {mode:?}");
+            }
+        }
+    }
 
     fn distinct(m: &Mesh, n: &[Vec3]) -> usize {
         let mut keys: Vec<(u32, [u32; 3])> = Vec::new();

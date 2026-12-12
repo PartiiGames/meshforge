@@ -462,6 +462,55 @@ The sphere row changed with Blender's shear: before it (6e4960d, cotton's shear)
 
 **Blender's sphere drape needs `collision_quality` 5.** At its default 2 (the first gate, 178c99d), Blender's 1 cm cloth passed through the sphere: measured locally (Blender 5.0.1, `-b -t 2`, the same sheet and sphere), 4590 vertices were inside the sphere at frame 16 and 7122 at frame 24, then the sheet fell free (RMS speed 5.8 m/s and rising at frame 72, 448 % Hausdorff from its own 4x-steps run; its 0.07 % strain was a falling sheet's). With `collision_quality` 5 no vertex entered the sphere and the sheet settled (RMS 0.07 m/s at frame 72). On a 5 cm grid (n = 40) quality 2 was enough, so the tunnelling comes with the finer mesh. The other cloth rows pass their checks at 2 and keep it.
 
+### Cloth look (thickness, subdivision, normals after the simulation)
+
+`cloth_look.py` is Blender's equivalent of `ops::cloth::apply_look` (the
+`cloth-look` bench bin): Subdivision Surface (Catmull-Clark, level 1, not the
+limit surface), Solidify (0.003 m, offset 0, rim fill, no even thickness)
+and Shade Auto Smooth (Smooth by Angle, 30°), evaluated into a new mesh and
+its corner normals read. The modifiers are switched on inside the timed part
+(the shading operator evaluates the depsgraph, which would otherwise leave
+only a copy to time). Both sides take the same input: our raw drape of each
+cloth row (parity-cloth af293b5 meshes).
+
+Like for like (Blender's Smooth by Angle 30° against our `Auto(30)`
+normals, which is what `cloth_simulate` with a look plus `export_glb`'s
+default normals does): one boat default VM (4 vCPU AMD EPYC, 4 threads
+both sides, 3 rounds of 7 repeats in alternating order, 1-minute load
+0.69 at the start, at most 0.95 at each row's start, at most 1.27 at a
+row's end (round 1 table cloth, Blender side), 0.94 at the end),
+meshforge 0304669, median of the rounds' medians, ms. "Smooth shells" is
+our default library look (`LookNormals::SmoothShells`: no angle test, flat
+rims), timed in the same rounds:
+
+| row | out faces | meshforge Auto(30) | meshforge smooth shells | Blender | Blender / ours Auto(30) | Blender / ours smooth shells |
+|---|---|---|---|---|---|---|
+| hang 10k | 80,800 | 11.5 | 6.5 | 14.4 | 1.26x | 2.21x |
+| Cusick 10k | 80,000 | 11.1 | 6.9 | 14.9 | 1.34x | 2.15x |
+| table cloth 20k | 157,920 | 23.5 | 14.4 | 31.3 | 1.34x | 2.18x |
+| sphere drape 40k | 321,600 | 47.1 | 37.7 | 60.4 | 1.28x | 1.60x |
+
+`corner_normals` now tests each edge's angle once, walks and sums each fan
+once and normalises each half-edge direction once (same bits as before: the four
+Auto(30) outputs hash the same, and a test compares it bit for bit with
+the union-find version (still used single-threaded and in wasm) on 12
+meshes, among them two 3,000-segment poles and a pinched vertex, and 7
+modes). The run before it
+(c73e510, another default VM, noisier) had Auto(30) at 14.6 / 23.5 / 50.5
+/ 84.4 ms against Blender's 22.4 / 20.4 / 52.9 / 123.8 (1.53x, 0.87x,
+1.05x, 1.47x); absolute times differ between VMs, so compare ratios within
+one run.
+An earlier run at 4cfa984 (smooth shells only, another VM) gave 21.6 /
+20.5 / 37.2 / 80.1 ms against Blender's 33.1 / 28.2 / 64.7 / 121.8.
+
+Before the solidify speed-up (7bb22ac, another default VM, noisier: ours on
+the Cusick row 23-74 ms across rounds) the rows were 28.4 / 49.5 / 68.8 /
+142.6 ms against Blender's 33.9 / 26.3 / 58.6 / 111.4 (1.2x, 0.53x, 0.85x,
+0.78x). Solidify was most of our time; it now hands the builder its edge
+pairing (closed results are numbered directly), the look computes the
+vertex normals once, and vertex normals of subdivided meshes gather each
+one-ring.
+
 ## Hair (parity wave): generate and interpolate strands
 
 Two cases (`"phase": "parity-hair"`) time strands on a surface: the input is the UV sphere generator (128 x 64, r 1, 16,384 faces); the output is curves, so `output_counts` are curve counts (`verts` = points, `edges` = segments, `faces` = strands) and `count_tolerance` is 2% (Blender's root count is random around the target).

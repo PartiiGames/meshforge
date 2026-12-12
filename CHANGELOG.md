@@ -55,6 +55,7 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Changed (output)
 
+- Vertex normals (`Mesh::vertex_normals`, `ops::vertex_normals`): when most faces reach across more vertices than a chunk of the kernel owns (subdivided meshes), each vertex's one-ring is gathered instead (OUTPUT CHANGE in the last bits on such meshes; ordered meshes such as grids, UV spheres and tori are unchanged). Against an f64 reference on the subdivided cloth drapes the error is the same as before (Cusick 99.99th percentile 2.0e-4 vs 2.3e-4 degrees; sphere drape 96 vs 98 vertices over 0.01 degrees, all at near-cancelling folds).
 - **`meshforge ops OP` is short by default** (fewer agent tokens per
   lookup): one op prints its summary, its signature (fields, types,
   defaults), the defaults that depend on another field (create_primitive's
@@ -123,6 +124,7 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Added
 
+- **Cloth look** (`cloth_simulate` `look`; `meshforge::ops::cloth::{ClothLook, apply_look, look_frames}`, `look_frames_glb` with feature `face`): a simulated cloth rendered and exported with thickness (solidify with rim quads), Catmull-Clark subdivision and smooth shading with hard rims, built from the existing subdivide, solidify and corner-normal ops after the simulation (which is unchanged). In the command API it is a subdivide and a solidify modifier at the end of the stack. Per frame the output topology is fixed, so animated cloth exports as glTF morph targets (one per frame; no weight clip yet). Default normals are smooth across the cloth and flat on the rims (`LookNormals::SmoothShells`; `Auto(angle)` as in `export_glb`). Against Blender's Subsurf + Solidify + Smooth by Angle 30° (one boat default VM, 4 threads, 3 alternating rounds, meshforge 0304669), like for like with our `Auto(30)` normals (the command path plus `export_glb`): hang 1.26x, Cusick 1.34x, table 1.34x, sphere 1.28x; with the default library normals (`SmoothShells`, no angle test) 1.60x-2.21x. Table in bench-blender/README.md "Cloth look".
 - **Cloth simulation** (`cloth_simulate`; `meshforge::ops::cloth`): a mesh
   simulated as cloth with extended position-based dynamics (small substeps):
   stretch, shear and bending in physical units (N/m, N·m) with fabric
@@ -649,6 +651,8 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Performance
 
+- Faster `corner_normals` with `rayon` on more than one thread (`Smooth`, `Auto`; also `export_glb`'s default `auto` normals), same output bits: each edge's smooth/hard test is made once, each fan is walked once (from a chain's start, where the incoming edge is hard or open, or a closed ring's vertex) and its weights summed in half-edge order, and each half-edge direction is normalised once (a corner's second edge is the exact reverse of its previous one), fans in parallel. Linear in the corners, also at high-valence poles. Single-threaded and wasm builds (no `rayon`, or one thread) keep the old whole-mesh union-find, its speed and its memory. Tests: the parallel version bit for bit against the union-find on closed, open, creased, bow-tie, pinched (two closed rings at one vertex), n-gon, solidified and 3,000-segment pole meshes at seven angles; a timing guard (one thread, alternating) on a 20,000-segment pole and a 400x400 grid.
+- Solidify faster with the same output: it hands the builder its edge pairing and, when every edge is paired (rims on, or a closed input), numbers the half-edges directly; inputs the builder would cut or split take the old path. Same mesh bit for bit (test on fixed and random meshes; the four cloth look outputs hash the same before and after this part). On the cloth look meshes, the solidify step ran 2.1x-2.8x faster (local, shared box, alternating rounds); rows in bench-blender/README.md "Cloth look".
 - `extrude_faces` touches less memory: it grows the mesh arrays at most once
   per call, by the larger of what it adds and 1/8 of their length (amortised,
   so repeated small extrudes on one mesh rarely reallocate), instead of
@@ -700,6 +704,7 @@ For game code written against rc.1, the short upgrade guide is
 
 ### Fixed
 
+- `io::gltf::write_primitive`: a morph target that moves every vertex no longer claims 0 inside its POSITION accessor's min/max (glTF validators reported ACCESSOR_MIN_MISMATCH / MAX_MISMATCH); 0 is included only when the sparse list leaves some vertex out.
 - Benchmark `hair_cards_bake` rows (Blender side): the strand tubes were
   built Y-up while the glTF importer turns the cards Z-up, so every card sat
   rotated 90 degrees about X away from its strands; Blender's numbers on

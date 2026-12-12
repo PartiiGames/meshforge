@@ -3773,6 +3773,7 @@ impl Session {
                 gravity,
                 fps,
                 substeps,
+                look,
             } => self.cloth_simulate(
                 tx,
                 op,
@@ -3795,6 +3796,7 @@ impl Session {
                     gravity,
                     fps,
                     substeps,
+                    look,
                 },
             ),
             Command::Place {

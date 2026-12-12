@@ -1845,7 +1845,7 @@ declare module "meshforge" {
     reset?: boolean;
   }
   /** Simulates object as cloth (XPBD: stretch, shear and bending in physical units) falling under gravity onto static colliders, with pin vertices held in place, for frames frames or until it comes to rest, and keeps the settled shape (vertices move, topology stays; undo restores). Deterministic. Units: metres, kg, seconds; Y is up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, pinned, penetrations, max_penetration, colliders}.
-   *  @example {"colliders":["table"],"frames":96,"object":"cloth","op":"cloth_simulate","preset":"cotton"} */
+   *  @example {"colliders":["table"],"frames":96,"look":{"subdivide":1,"thickness":0.003},"object":"cloth","op":"cloth_simulate","preset":"cotton"} */
   export interface ClothSimulateCommand {
     op: "cloth_simulate";
     /** The cloth: a sheet (create_primitive grid) or a garment; quads or triangles. */
@@ -1884,6 +1884,15 @@ declare module "meshforge" {
     fps?: number;
     /** Solver substeps per frame (more: stiffer and slower). Default 32. Range >= 1, <= 256. */
     substeps?: number;
+    /** How the cloth renders and exports ({} for all defaults): subdivide then solidify modifiers at the end of the stack, replacing trailing subdivide/solidify entries; the simulation itself is unchanged. export_glb's auto normals shade folds smooth where neighbouring faces meet at under 30 degrees, sharper creases and the rims hard. */
+    look?: {
+        /** Wall thickness (m); 0 = none. Default 0.003. Range >= 0, <= 1000000000. */
+        thickness?: number;
+        /** Wall placement: 0 centred on the cloth, -1 against its normals, 1 along them. Default 0. Range >= -1, <= 1. */
+        offset?: number;
+        /** Catmull-Clark levels before the thickness. Default 1. Range >= 0, <= 3. */
+        subdivide?: number;
+      };
   }
   /** Adds a hair object: guide strands grown straight along the smooth normal of a mesh (Blender's Generate Hair Curves). Roots are attached to the surface's triangles and spread evenly (stratified, seeded). Returns hair {kind, strands, points, points_per_strand, surface, length [min, mean, max], radius, colored}. Hair objects take hair_* ops, query, export_glb (LINES primitive with _RADIUS), rename_object and delete_object; mesh ops refuse them.
    *  @example {"count":300,"length":0.15,"name":"guides","object":"head","op":"hair_generate","points":8} */

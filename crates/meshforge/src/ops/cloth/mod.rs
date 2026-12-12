@@ -41,10 +41,16 @@
 
 mod collide;
 pub mod presets;
+#[cfg(feature = "modifiers")]
+mod look;
 mod selfcol;
 
 pub use collide::{ClothCollider, ColliderHit};
 pub use presets::{fabric_preset, FabricPreset, FABRIC_PRESETS};
+#[cfg(all(feature = "modifiers", feature = "gltf", feature = "face"))]
+pub use look::look_frames_glb;
+#[cfg(feature = "modifiers")]
+pub use look::{apply_look, look_frames, ClothLook, LookError, LookNormals, MAX_LOOK_LEVELS};
 /// Most vertices self-collision excludes around one vertex beyond its
 /// direct neighbours (the deeper rings).
 pub const SELF_RING_CAP: usize = selfcol::RING_CAP;

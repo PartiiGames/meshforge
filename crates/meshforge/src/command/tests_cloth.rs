@@ -299,6 +299,7 @@ fn preset_fills_the_fabric_and_fields_override_it() {
             gravity: None,
             fps: None,
             substeps: None,
+            look: None,
         }
     };
     let opts = |v: Value| Session::cloth_options(&args(v));
@@ -326,4 +327,85 @@ fn preset_fills_the_fabric_and_fields_override_it() {
     assert_eq!(r["cloth"]["material"], "wool", "{r}");
     let r = ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","frames":2,"until_rest":false}));
     assert_eq!(r["cloth"]["material"], "default", "{r}");
+}
+
+fn stack_types(s: &Session, name: &str) -> Vec<String> {
+    let o = s.objects.iter().find(|o| o.name == name).unwrap();
+    o.modifiers
+        .entries()
+        .iter()
+        .map(|e| serde_json::to_value(&e.kind).unwrap()["type"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn look_adds_subdivide_and_solidify_once_and_undo_restores() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"uv_sphere","name":"ball","radius":0.25,"segments":32,"rings":16}),
+    );
+    table_cloth(&mut s, 12, 0.35);
+    ok(&mut s, json!({"op":"add_modifier","object":"cloth","modifier":{"type":"transform"}}));
+    let r = ok(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"cloth","colliders":["ball"],"frames":30,"look":{}}),
+    );
+    assert_eq!(r["cloth"]["penetrations"], 0, "{r}");
+    assert_eq!(stack_types(&s, "cloth"), ["transform", "subdivide", "solidify"]);
+    // The base mesh stays the thin sheet; the evaluated one is a closed slab.
+    let o = s.objects.iter().find(|o| o.name == "cloth").unwrap();
+    assert_eq!(o.mesh.num_faces(), 144);
+    let ev = o.evaluated();
+    assert!(ev.boundary_loops().is_empty());
+    assert_eq!(ev.num_faces(), 2 * 4 * 144 + 2 * 48);
+    // The default 3 mm centred wall stays inside the 5 mm collision gap.
+    assert!(!r["warnings"].to_string().contains("look"), "{r}");
+    // Again with another look: replaced, not stacked.
+    let r = ok(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"cloth","colliders":["ball"],"frames":5,"look":{"thickness":0.02,"subdivide":2}}),
+    );
+    assert_eq!(stack_types(&s, "cloth"), ["transform", "subdivide", "solidify"]);
+    let w = r["warnings"].to_string();
+    assert!(w.contains("look's wall reaches 0.0100"), "{w}");
+    // Undo brings back the previous look; zero removes it.
+    ok(&mut s, json!({"op":"undo"}));
+    let o = s.objects.iter().find(|o| o.name == "cloth").unwrap();
+    assert_eq!(serde_json::to_value(&o.modifiers.entries()[1].kind).unwrap()["levels"], 1);
+    ok(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"cloth","frames":1,"look":{"thickness":0,"subdivide":0}}),
+    );
+    assert_eq!(stack_types(&s, "cloth"), ["transform"]);
+    // Export evaluates the stack: the GLB has the slab's triangles.
+    let r = ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","frames":1,"look":{"subdivide":0}}));
+    assert!(r["warnings"].as_array().is_some());
+    let g = ok(&mut s, json!({"op":"export_glb","objects":["cloth"]}));
+    let bytes = crate::io::base64::decode(g["glb_base64"].as_str().unwrap()).unwrap();
+    let sc = crate::io::gltf::import(&bytes).unwrap();
+    assert_eq!(sc.objects[0].mesh.num_faces(), 2 * (2 * 144 + 4 * 12));
+}
+
+#[test]
+fn look_bad_options_and_budget() {
+    let mut s = Session::new();
+    table_cloth(&mut s, 8, 0.35);
+    for (look, field) in [
+        (json!({"offset":2}), "look.offset"),
+        (json!({"thickness":-1}), "look.thickness"),
+        (json!({"subdivide":4}), "look.subdivide"),
+    ] {
+        let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","frames":1,"look":look}));
+        assert_eq!(e["field"], field, "{e}");
+    }
+    let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","frames":1,"look":{"color":1}}));
+    assert_eq!(e["code"], "parse", "{e}");
+    // Refused before it runs: nothing moved, no modifier added.
+    assert!(positions(&s, "cloth").iter().all(|q| (q[1] - 0.35).abs() < 1e-6));
+    assert!(stack_types(&s, "cloth").is_empty());
+    ok(&mut s, json!({"op":"set_limits","max_faces":1000}));
+    let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","frames":1,"look":{"subdivide":2}}));
+    assert_eq!((e["code"].as_str(), e["field"].as_str()), (Some("budget_exceeded"), Some("modifier")), "{e}");
+    ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","frames":1,"look":{"subdivide":1}}));
 }

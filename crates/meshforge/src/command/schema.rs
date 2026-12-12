@@ -1528,8 +1528,13 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("gravity", "number[3]", "Gravity (m/s²).").def("[0,-9.81,0]"),
             Field::opt("fps", "number", "Frames per second.").def("24").range(1e-3, 1e4),
             Field::opt("substeps", "int", "Solver substeps per frame (more: stiffer and slower).").def("32").range(1.0, 256.0),
+            Field::opt("look", "object", "How the cloth renders and exports ({} for all defaults): subdivide then solidify modifiers at the end of the stack, replacing trailing subdivide/solidify entries; the simulation itself is unchanged. export_glb's auto normals shade folds smooth where neighbouring faces meet at under 30 degrees, sharper creases and the rims hard.").children(&[
+                Field::opt("thickness", "number", "Wall thickness (m); 0 = none.").def("0.003").range(0.0, 1e9),
+                Field::opt("offset", "number", "Wall placement: 0 centred on the cloth, -1 against its normals, 1 along them.").def("0").range(-1.0, 1.0),
+                Field::opt("subdivide", "int", "Catmull-Clark levels before the thickness.").def("1").range(0.0, 3.0),
+            ]),
         ],
-        example: r#"{"op":"cloth_simulate","object":"cloth","colliders":["table"],"preset":"cotton","frames":96}"#,
+        example: r#"{"op":"cloth_simulate","object":"cloth","colliders":["table"],"preset":"cotton","frames":96,"look":{"thickness":0.003,"subdivide":1}}"#,
     },
     OpSpec {
         op: "hair_generate",

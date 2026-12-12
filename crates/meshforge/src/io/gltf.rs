@@ -2573,8 +2573,13 @@ pub fn write_primitive(
         for ch in t {
             let d = &ch.deltas;
             let mut acc = json!({"componentType": 5126, "count": nv, "type": "VEC3"});
-            let mut lo = [0f32; 3];
-            let mut hi = [0f32; 3];
+            // Vertices the sparse list leaves out keep a zero delta, so the
+            // bounds include 0 only when some vertex is left out.
+            let (mut lo, mut hi) = if d.indices.len() < nv || d.values.is_empty() {
+                ([0f32; 3], [0f32; 3])
+            } else {
+                ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3])
+            };
             for v in &d.values {
                 for k in 0..3 {
                     lo[k] = lo[k].min(v[k]);

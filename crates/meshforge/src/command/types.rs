@@ -1868,6 +1868,11 @@ pub enum Command {
         /// Solver substeps per frame (default 32; more = stiffer, slower).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         substeps: Option<u32>,
+        /// The cloth's look after the simulation: subdivision and thickness
+        /// as `subdivide` and `solidify` modifiers at the end of the stack
+        /// (replacing trailing ones). The simulation is unchanged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        look: Option<ClothLookArg>,
     },
     /// Adds a hair object: guide strands grown straight along the normal
     /// of a mesh `object` (Blender's Generate Hair Curves). Roots are
@@ -2533,6 +2538,22 @@ impl ClothMaterial {
     pub fn as_str(self) -> &'static str {
         self.preset().name
     }
+}
+
+/// `cloth_simulate` `look`: how the simulated cloth is rendered and
+/// exported (`meshforge::ops::cloth::ClothLook`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClothLookArg {
+    /// Wall thickness in metres (default 0.003; 0 = no thickness).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thickness: Option<f32>,
+    /// Shell placement in [-1, 1] (default 0: centred on the cloth).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<f32>,
+    /// Catmull-Clark levels before the thickness, 0..=3 (default 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subdivide: Option<u32>,
 }
 
 /// `cloth_simulate` result.

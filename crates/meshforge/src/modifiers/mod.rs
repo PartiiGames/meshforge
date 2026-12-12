@@ -11,6 +11,14 @@ pub use array::{
     array, predict_array_faces, ArrayError, ArrayMode, ArrayOptions, ArrayResult, MAX_ARRAY_COUNT,
     NO_GRID,
 };
+// The cloth look (ops::cloth) passes its normals in.
+#[cfg(any(
+    feature = "weights",
+    feature = "command",
+    feature = "boolean",
+    feature = "decimate"
+))]
+pub(crate) use solidify::{solidify_with, SHELL_SOURCE};
 pub use solidify::{
     predict_solidify_faces, solidify, SolidifyError, SolidifyOptions, SolidifyResult,
 };
