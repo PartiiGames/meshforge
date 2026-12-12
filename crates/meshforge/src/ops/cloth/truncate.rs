@@ -163,15 +163,18 @@ impl Clone for Fracs {
     }
 }
 
-/// Collider pairs of one collider.
+/// Collider pairs of one collider. Each keeps a collider triangle its
+/// collider primitive lies in (the first found), whose plane is the pair's
+/// first axis.
 #[derive(Clone, Debug, Default)]
 struct ColPairs {
     /// Cloth vertex, collider triangle.
     vt: Vec<(u32, u32)>,
-    /// Collider vertex, cloth triangle.
-    tv: Vec<(u32, u32)>,
-    /// Cloth edge, collider edge (its two vertices, ascending).
-    ee: Vec<(u32, u32, u32)>,
+    /// Collider vertex, cloth triangle, collider triangle.
+    tv: Vec<(u32, u32, u32)>,
+    /// Cloth edge, collider edge (its two vertices, ascending), collider
+    /// triangle.
+    ee: Vec<(u32, u32, u32, u32)>,
 }
 
 /// Truncation state of one cloth.
@@ -211,6 +214,8 @@ pub(super) struct Truncate {
     col_lapsed: bool,
     /// Set when the colliders may have changed (each frame).
     col_stale: bool,
+    /// Fingerprint of the colliders the lists were found against.
+    col_print: u64,
     /// Per vertex slot: the fraction of its motion kept, as `f32` bits.
     frac: Fracs,
     pub(super) stats: TruncateStats,
@@ -293,6 +298,7 @@ impl Truncate {
             cols: Vec::new(),
             col_lapsed: false,
             col_stale: true,
+            col_print: 0,
             frac: Fracs((0..n).map(|_| AtomicU32::new(1.0f32.to_bits())).collect()),
             stats: TruncateStats::default(),
         }
@@ -310,7 +316,7 @@ impl Truncate {
             + self
                 .cols
                 .iter()
-                .map(|c| (c.vt.capacity() + c.tv.capacity()) * 8 + c.ee.capacity() * 12)
+                .map(|c| c.vt.capacity() * 8 + c.tv.capacity() * 12 + c.ee.capacity() * 16)
                 .sum::<usize>()
             + self.frac.0.capacity() * 4
     }
@@ -377,6 +383,14 @@ impl Truncate {
                 dot(d, d) > lim
             })
         };
+        if self.col_stale && !colliders.is_empty() {
+            // A new frame: the lists stand if no collider moved.
+            let print = fingerprint(colliders);
+            if print == self.col_print && self.cols.len() == colliders.len() {
+                self.col_stale = false;
+            }
+            self.col_print = print;
+        }
         if colliders.is_empty() {
             self.cols.clear();
             self.c_anchor = Vec::new();
@@ -410,11 +424,14 @@ impl Truncate {
         if !self.self_lapsed {
             par_each(&self.vt, |&(v, t)| {
                 let tv = tris[t as usize];
-                pair(&[pt(v)], &[pt(tv[0]), pt(tv[1]), pt(tv[2])], Kind::Vt, &cut);
+                let q = [pt(tv[0]), pt(tv[1]), pt(tv[2])];
+                pair(&[pt(v)], &q, Kind::Vt, tri_normal(q[0].p, q[1].p, q[2].p), &cut);
             });
             par_each(&self.ee, |&(a, b)| {
                 let (ea, eb) = (edges[a as usize], edges[b as usize]);
-                pair(&[pt(ea[0]), pt(ea[1])], &[pt(eb[0]), pt(eb[1])], Kind::Ee, &cut);
+                let (a, b) = ([pt(ea[0]), pt(ea[1])], [pt(eb[0]), pt(eb[1])]);
+                let hint = cross(sub(a[1].p, a[0].p), sub(b[1].p, b[0].p));
+                pair(&a, &b, Kind::Ee, hint, &cut);
             });
         }
         if !self.col_lapsed {
@@ -425,17 +442,23 @@ impl Truncate {
                     d: [0.0; 3],
                     id: u32::MAX,
                 };
+                // A static collider's primitives lie in the plane of the
+                // collider triangle that listed them: the first axis.
+                let plane = |u: u32| {
+                    let q = ctri[u as usize];
+                    tri_normal(cpos[q[0] as usize], cpos[q[1] as usize], cpos[q[2] as usize])
+                };
                 par_each(&cp.vt, |&(v, u)| {
                     let q = ctri[u as usize];
-                    pair(&[pt(v)], &[st(q[0]), st(q[1]), st(q[2])], Kind::Vt, &cut);
+                    pair(&[pt(v)], &[st(q[0]), st(q[1]), st(q[2])], Kind::Vt, plane(u), &cut);
                 });
-                par_each(&cp.tv, |&(q, t)| {
+                par_each(&cp.tv, |&(q, t, u)| {
                     let tv = tris[t as usize];
-                    pair(&[st(q)], &[pt(tv[0]), pt(tv[1]), pt(tv[2])], Kind::Vt, &cut);
+                    pair(&[st(q)], &[pt(tv[0]), pt(tv[1]), pt(tv[2])], Kind::Vt, plane(u), &cut);
                 });
-                par_each(&cp.ee, |&(a, q0, q1)| {
+                par_each(&cp.ee, |&(a, q0, q1, u)| {
                     let ea = edges[a as usize];
-                    pair(&[pt(ea[0]), pt(ea[1])], &[st(q0), st(q1)], Kind::Ee, &cut);
+                    pair(&[pt(ea[0]), pt(ea[1])], &[st(q0), st(q1)], Kind::Ee, plane(u), &cut);
                 });
             }
         }
@@ -697,7 +720,7 @@ impl Truncate {
                     }
                     for &w in &uv {
                         if dist2_point_tri(cpos[w as usize], q) < r * r {
-                            out.tv.push((w, t32));
+                            out.tv.push((w, t32, u));
                         }
                     }
                     for &a in &te[t] {
@@ -711,7 +734,7 @@ impl Truncate {
                             if dist2_seg_seg(x[ea[0] as usize], x[ea[1] as usize], cpos[w0 as usize], cpos[w1 as usize])
                                 < r * r
                             {
-                                out.ee.push((a, w0, w1));
+                                out.ee.push((a, w0, w1, u));
                             }
                         }
                     }
@@ -721,11 +744,9 @@ impl Truncate {
                     over.store(true, Ordering::Relaxed);
                 }
             }
-            // Collider vertices and edges are shared by several triangles.
-            out.tv.sort_unstable();
-            out.tv.dedup();
-            out.ee.sort_unstable();
-            out.ee.dedup();
+            // Collider vertices and edges are shared by several triangles:
+            // one pair each, with the lowest collider triangle.
+            dedup_col(&mut out);
             out
         });
         let mut all = ColPairs::default();
@@ -735,10 +756,7 @@ impl Truncate {
             all.ee.extend_from_slice(&p.ee);
         }
         // Across chunks too.
-        all.tv.sort_unstable();
-        all.tv.dedup();
-        all.ee.sort_unstable();
-        all.ee.dedup();
+        dedup_col(&mut all);
         all.vt.shrink_to_fit();
         all.tv.shrink_to_fit();
         all.ee.shrink_to_fit();
@@ -765,8 +783,14 @@ enum Kind {
 
 /// Cuts the motions of one pair so neither crosses the plane dividing them
 /// (see the module notes). `pos` goes to the plane's positive side.
+///
+/// `hint` (zero: none) is a cheap first axis (a face normal, the edges'
+/// cross product, a static collider's face plane): when the plane it gives
+/// needs no cut, the pair is done. That plane is as good a certificate as
+/// any (every vertex stays on its side, so the two hulls never meet); only
+/// when it would cut is the widest-gap plane looked for.
 #[inline]
-fn pair(pos: &[Pt], neg: &[Pt], kind: Kind, cut: &impl Fn(u32, f32)) {
+fn pair(pos: &[Pt], neg: &[Pt], kind: Kind, hint: Vec3, cut: &impl Fn(u32, f32)) {
     // Swept boxes apart (with a little room): no contact this substep.
     let (al, ah) = swept_box(pos);
     let (bl, bh) = swept_box(neg);
@@ -785,13 +809,26 @@ fn pair(pos: &[Pt], neg: &[Pt], kind: Kind, cut: &impl Fn(u32, f32)) {
     }
     let pp: [Point3; 3] = std::array::from_fn(|k| pos[k.min(pos.len() - 1)].p);
     let np: [Point3; 3] = std::array::from_fn(|k| neg[k.min(neg.len() - 1)].p);
+    if let Some(sep) = certify(hint, &pp[..pos.len()], &np[..neg.len()]) {
+        if sep.3 >= 2.0 * eps && !cuts(pos, neg, sep, eps, &|_, _| {}) {
+            return;
+        }
+    }
     let sep = match kind {
         Kind::Vt => vt_separator(pp[0], [np[0], np[1], np[2]], eps),
         Kind::Ee => ee_separator([pp[0], pp[1]], [np[0], np[1]], eps),
     };
-    let Some((n, o, neg_max, gap)) = sep else {
+    let Some(sep) = sep else {
         return;
     };
+    cuts(pos, neg, sep, eps, cut);
+}
+
+/// Cuts each vertex of the pair at the plane through the gap of `sep`
+/// (divided by how fast each side comes at it). True if any vertex is cut.
+#[inline]
+fn cuts(pos: &[Pt], neg: &[Pt], sep: (Vec3, Point3, f32, f32), eps: f32, cut: &impl Fn(u32, f32)) -> bool {
+    let (n, o, neg_max, gap) = sep;
     // Divide the gap by how fast each side comes at it.
     let pos_app = pos.iter().map(|q| -dot(n, q.d)).fold(0.0f32, f32::max);
     let neg_app = neg.iter().map(|q| dot(n, q.d)).fold(0.0f32, f32::max);
@@ -805,18 +842,24 @@ fn pair(pos: &[Pt], neg: &[Pt], kind: Kind, cut: &impl Fn(u32, f32)) {
         ratio = ratio.clamp(lo, 1.0 - lo);
     }
     let plane = neg_max + ratio * gap;
+    let mut any = false;
     for q in pos {
         if q.id != u32::MAX {
             let s0 = dot(n, sub(q.p, o)) - plane - eps;
-            cut(q.id, plane_t(s0, s0 + dot(n, q.d)));
+            let t = plane_t(s0, s0 + dot(n, q.d));
+            any |= t < 1.0;
+            cut(q.id, t);
         }
     }
     for q in neg {
         if q.id != u32::MAX {
             let s0 = plane - dot(n, sub(q.p, o)) - eps;
-            cut(q.id, plane_t(s0, s0 - dot(n, q.d)));
+            let t = plane_t(s0, s0 - dot(n, q.d));
+            any |= t < 1.0;
+            cut(q.id, t);
         }
     }
+    any
 }
 
 /// Share of a motion that keeps a signed distance `s0 -> s1` (to the
@@ -854,6 +897,42 @@ fn ball(o: Vec3, d: Vec3, rho: f32) -> f32 {
     // The positive root, without cancellation.
     let root = if b >= 0.0 { -2.0 * c / (b + disc) } else { (-b + disc) / (2.0 * a) };
     root.clamp(0.0, 1.0)
+}
+
+/// FNV-1a over the colliders' vertex positions and triangles.
+fn fingerprint(colliders: &[&ClothCollider]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |w: u32| {
+        for b in w.to_le_bytes() {
+            h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    for c in colliders {
+        eat(c.points().len() as u32);
+        for p in c.points() {
+            p.iter().for_each(|v| eat(v.to_bits()));
+        }
+        eat(c.triangles().len() as u32);
+        for t in c.triangles() {
+            t.iter().for_each(|&v| eat(v));
+        }
+    }
+    h
+}
+
+/// One pair per collider vertex or edge and cloth primitive, the one with
+/// the lowest collider triangle (the same for any chunking).
+fn dedup_col(c: &mut ColPairs) {
+    c.tv.sort_unstable();
+    c.tv.dedup_by_key(|p| (p.0, p.1));
+    c.ee.sort_unstable();
+    c.ee.dedup_by_key(|p| (p.0, p.1, p.2));
+}
+
+/// The (unnormalised) normal of a triangle.
+#[inline]
+fn tri_normal(a: Point3, b: Point3, c: Point3) -> Vec3 {
+    cross(sub(b, a), sub(c, a))
 }
 
 fn swept_box(q: &[Pt]) -> ([f32; 3], [f32; 3]) {
@@ -1148,7 +1227,7 @@ mod tests {
         };
         let v = Pt { p: [0.2, 0.2, 0.1], d: [0.0, 0.0, -0.3], id: 0 };
         let st = |p: Point3| Pt { p, d: [0.0; 3], id: u32::MAX };
-        pair(&[v], &[st(t[0]), st(t[1]), st(t[2])], Kind::Vt, &cut);
+        pair(&[v], &[st(t[0]), st(t[1]), st(t[2])], Kind::Vt, [0.0; 3], &cut);
         let f = f32::from_bits(f.load(Ordering::Relaxed));
         let z = 0.1 - 0.3 * f;
         assert!(z > 0.0 && f < 1.0, "f {f} z {z}");
