@@ -1133,7 +1133,8 @@ impl ClothSim {
         // correction along the block's whole chain of constraints (a
         // coloured pass would move it one edge), so a draped sheet does
         // not sag under its own weight. Blocks are 2048 constraints, or
-        // 256 on a small cloth (under `SMALL_STRETCH`), where one forward
+        // 256 on a small cloth (under `SMALL_STRETCH`, unless its order is
+        // scattered; see `stretch_blocks`), where one forward
         // sweep carries a correction only about two blocks (about 512
         // constraints) rather than across the cloth; the alternating
         // sweeps of each substep carry it on. Thread-count independent.

@@ -1867,9 +1867,12 @@ the sweep is serial: it gains nothing, and paid per-colour bookkeeping
 for about 40 colours instead of 5. Cloth-moving's skirt with its vertex
 indices shuffled (seeded; faces and pins remapped), and a 64 x 40 skirt
 (10,240 stretch constraints, just under the line), ordered and shuffled,
-3 rounds in alternating order, one default boat VM each, `run` times (ms):
+3 rounds in alternating order, one default boat VM each, `run` times (ms).
+"Before" is the 2048-block code (78424c85), not current main; c61a46b4
+is the 256-blocks without the fallback (the code first merged as
+cloth-sweep-blocks, plus the shared update):
 
-| skirt | before | after, as merged (c61a46b4) | before (second VM) | after, with the fallback (fed8ab96) |
+| skirt | 2048-block code (78424c85) | 256-blocks, no fallback (c61a46b4) | 78424c85 (second VM) | 256-blocks with the fallback (fed8ab96) |
 |---|---|---|---|---|
 | 32 x 16 ordered | 324 / 326 / 321 | 291 / 274 / 232 | 516 / 507 / 519 | 444 / 418 / 415 |
 | 32 x 16 shuffled | 314 / 336 / 295 | 371 / 311 / 314 | 499 / 499 / 535 | 522 / 521 / 501 |
@@ -1877,12 +1880,13 @@ indices shuffled (seeded; faces and pins remapped), and a 64 x 40 skirt
 | 64 x 40 shuffled | 1483 / 1504 / 1598 | 1580 / 1591 / 1653 | 2576 / 2559 / 2540 | 2535 / 2537 / 2542 |
 
 (The second VM ran everything about 1.6x slower; compare within a VM.)
-The shuffled 64 x 40 skirt was 6 % slower as merged. A cloth whose
-256-blocks all need a colour of their own now sweeps the 2048-blocks:
-those all overlap too, so the order, and the bits, are the same (the
-shuffled skirts' results equal main's, md5 of the frames), and the
-shuffled 64 x 40 skirt is level with main (median 2,537 ms after against 2,559 before).
-The shuffled 32 x 16 skirt runs main's code path; its medians, 499 before
+The shuffled 64 x 40 skirt was 6 % slower on the 256-blocks without the
+fallback. A cloth whose 256-blocks all need a colour of their own now
+sweeps the 2048-blocks: those all overlap too, so the order, and the
+bits, are the same (the shuffled skirts' results equal those of the
+2048-block code (78424c85), md5 of the frames), and the shuffled 64 x 40
+skirt is level with the 2048-block code (median 2,537 ms against 2,559).
+The shuffled 32 x 16 skirt runs the 2048-block code's path; its medians, 499 before
 and 521 after, cross between rounds (535 against 501 in the third), so
 that gap is in the run-to-run spread. A colour with one block is swept
 directly. A partly scattered order (some colours with two or more
