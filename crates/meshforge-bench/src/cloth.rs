@@ -417,6 +417,13 @@ pub fn prepare(op: &str, p: &Value, _input: &Value) -> Option<Result<(String, Ru
                     "speed_limited": t.speed_limited,
                     "lapsed": t.lapsed,
                     "self_query_radius": t.self_radius,
+                    "substeps": t.substeps,
+                    "time_s": {
+                        "self_lists": t.time_self_lists,
+                        "collider_lists": t.time_collider_lists,
+                        "pairs": t.time_pairs,
+                        "bound": t.time_bound,
+                    },
                 })),
                 "constraints": { "stretch_shear": ns, "bend": nb, "attach": na, "colours": nc },
                 "self_report": {

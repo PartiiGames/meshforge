@@ -113,6 +113,43 @@ pub struct TruncateStats {
     pub lapsed: u32,
     /// Query radius of the current cloth-cloth list (m).
     pub self_radius: f32,
+    /// Substeps truncated.
+    pub substeps: u64,
+    /// Wall time (s) spent finding the cloth-cloth lists (0 where the
+    /// platform has no clock: wasm32-unknown-unknown; so for the others).
+    pub time_self_lists: f64,
+    /// Wall time (s) spent finding the cloth-collider lists.
+    pub time_collider_lists: f64,
+    /// Wall time (s) spent cutting by the listed pairs.
+    pub time_pairs: f64,
+    /// Wall time (s) spent on the motion statistics and the bound.
+    pub time_bound: f64,
+}
+
+/// A wall-clock start (none on wasm32-unknown-unknown, where
+/// `Instant::now` panics).
+#[derive(Clone, Copy)]
+struct Tick(#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))] std::time::Instant);
+
+impl Tick {
+    #[inline]
+    fn now() -> Tick {
+        Tick(
+            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+            std::time::Instant::now(),
+        )
+    }
+    /// Seconds since `self`; restarts it.
+    #[inline]
+    fn lap(&mut self) -> f64 {
+        let n = Tick::now();
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        let s = n.0.duration_since(self.0).as_secs_f64();
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        let s = 0.0;
+        *self = n;
+        s
+    }
 }
 
 /// Per-vertex fractions (`f32` bits; atomics so pairs may cut them in
@@ -295,6 +332,8 @@ impl Truncate {
         if free.is_empty() || self.tris.is_empty() {
             return;
         }
+        let mut tick = Tick::now();
+        self.stats.substeps += 1;
         // Motion this substep: the box of the displacements, its centre
         // (shared motion) and the largest motion away from it and overall.
         let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
@@ -320,10 +359,12 @@ impl Truncate {
         // within rho / 2 of its anchor plus the shared drift.
         let shift = self.drift(prev);
         let rho_s = GAMMA * self.r_self * 0.5;
+        self.stats.time_bound += tick.lap();
         if self.anchor.is_empty() || shift.1 > 0.25 * rho_s * rho_s || self.self_lapsed && shift.1 > 0.0 {
             let r = (4.0 * HEADROOM * drel2.sqrt() / GAMMA).clamp(BASE_EDGES * self.edge, MAX_EDGES * self.edge);
             self.find_self(prev, r);
         }
+        self.stats.time_self_lists += tick.lap();
         let shift = self.drift(prev).0;
         let rho_s = GAMMA * self.r_self * 0.5;
         // Cloth-collider lists: still good while every vertex is within
@@ -346,6 +387,7 @@ impl Truncate {
             self.find_colliders(prev, colliders, r);
             self.col_stale = false;
         }
+        self.stats.time_collider_lists += tick.lap();
         let rho_c = GAMMA * self.r_col;
         let one = 1.0f32.to_bits();
         for &i in free {
@@ -397,6 +439,7 @@ impl Truncate {
                 });
             }
         }
+        self.stats.time_pairs += tick.lap();
         // The bounds, then the cut.
         let (anchor, c_anchor) = (&self.anchor, &self.c_anchor);
         let (self_on, col_on) = (!self.self_lapsed, !self.col_lapsed && !c_anchor.is_empty());
@@ -423,6 +466,7 @@ impl Truncate {
         }
         self.stats.truncated += truncated;
         self.stats.speed_limited += limited;
+        self.stats.time_bound += tick.lap();
     }
 
     /// The motion every live vertex shares since the cloth-cloth list was
