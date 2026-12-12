@@ -697,17 +697,19 @@ impl Session {
             } else {
                 (self.display_of(o), None)
             };
-            // Turned about the pivot and moved, every vertex stays within
-            // MAX_COORDINATE. Skinning turns parts about joints inside the
-            // shape, which can carry a vertex up to about twice the shape's
-            // reach from the pivot (an arm swung to the other side), so a
-            // skinned collider is bounded with twice its reach.
+            // Turned about the pivot and moved, a rigid collider stays
+            // within MAX_COORDINATE. Skinning turns parts about joints
+            // inside the shape, which can carry a vertex further (about 3x
+            // the reach with a joint inside a limb), so for a skinned
+            // collider this is a heuristic screen at three times its reach,
+            // not a bound; non-finite poses are still refused frame by
+            // frame (begin_motion).
             let reach = base
                 .positions()
                 .iter()
                 .map(|p| length(sub(*p, pivot)))
                 .fold(0.0f32, f32::max)
-                * if skel.is_some() { 2.0 } else { 1.0 };
+                * if skel.is_some() { 3.0 } else { 1.0 };
             let far = pivot.iter().fold(0.0f32, |a, c| a.max(c.abs())) + reach;
             if let Some(k) = m.keys.iter().find(|k| {
                 far + k.translate.map_or(0.0, |t| t.iter().fold(0.0f32, |a, c| a.max(c.abs()))) > MAX_COORDINATE

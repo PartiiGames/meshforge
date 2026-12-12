@@ -222,7 +222,21 @@ fn fast_and_small_balls_do_not_pass_through() {
 /// outline, along each vertex's path in the plate's frame; cloth that
 /// wraps round an edge crosses outside the outline and is not counted),
 /// and the frames flagged as too fast.
+/// A 30 x 30 x 1 cm plate turned `deg` about Y, driven into the curtain at
+/// 4 m/s: (most vertices inside it at a sample, vertices that went through
+/// it, fast frames). Through: net front-to-back crossings of the plate's
+/// mid-plane inside its outline, along each vertex's path sampled 8 times
+/// a frame (frames 8 times shorter, `substeps / 8` each: the same substep
+/// length). Sampled once a frame, a vertex that wraps round the rim within
+/// a frame (from outside the outline to behind the plate) draws a chord
+/// through the outline's edge and counts as through when it is not.
 fn plate_probe(deg: f32, substeps: u32) -> (usize, usize, u32) {
+    let k = 8;
+    assert_eq!(substeps % k, 0);
+    let z_at = |s: u32| -> f32 {
+        let (f, r) = (s / k, (s % k) as f32 / k as f32);
+        ball_z(f) + (ball_z(f + 1) - ball_z(f)) * r
+    };
     let (sn, cs) = deg.to_radians().sin_cos();
     let mut plate = Mesh::cube(1.0);
     for p in plate.positions_mut() {
@@ -234,7 +248,7 @@ fn plate_probe(deg: f32, substeps: u32) -> (usize, usize, u32) {
     let base = col[0].positions().unwrap().to_vec();
     let m = curtain(30, 0.8, 1.0, 0.0);
     let pins: Vec<u32> = (0..=30).collect();
-    let opts = ClothOptions { substeps, ..ClothOptions::default() };
+    let opts = ClothOptions { substeps: substeps / k, fps: 24.0 * k as f32, ..ClothOptions::default() };
     let mut sim = ClothSim::new(&m, &pins, &opts).unwrap();
     assert!(col[0].begin_motion(&translated(&base, [0.0, 0.6, ball_z(0)]), 1.0));
     col[0].set_time(1.0);
@@ -248,8 +262,8 @@ fn plate_probe(deg: f32, substeps: u32) -> (usize, usize, u32) {
     let mut prev = local(&sim, [0.0, 0.6, ball_z(0)]);
     let mut net = vec![0i32; sim.x.len()];
     let (mut worst, mut through) = (0, 0);
-    for f in 1..=30 {
-        let c = [0.0, 0.6, ball_z(f)];
+    for f in 1..=30 * k {
+        let c = [0.0, 0.6, z_at(f)];
         sim.step_frame_moving(&mut col, &[Some(&translated(&base, c))]).unwrap();
         worst = worst.max(inside(&sim, &col[0]));
         let now = local(&sim, c);
@@ -269,21 +283,24 @@ fn plate_probe(deg: f32, substeps: u32) -> (usize, usize, u32) {
 }
 
 /// A thin plate turned 45 degrees: its bounding box is 22 cm deep but it is
-/// 1 cm thick, and the thickness (not the box) sets the safe speed. Too
-/// fast for 1 cm at 8 to 128 substeps (flagged); at 256 it is held.
+/// 1 cm thick, and the thickness (not the box) sets the safe speed: at 4
+/// m/s an eighth of 1 cm a substep is 133.3 substeps a frame. Just under
+/// (128) and further under it is flagged; just over (136) and at 256 it is
+/// held at 0, 30, 45 and 60 degrees. (Measured with the path sampled 8
+/// times a frame, no case lets cloth through, flagged or not: the eighth
+/// is margin.)
 #[test]
 fn turned_thin_plate_is_flagged_or_held() {
-    // Lined up with the axes, at the default substeps (flagged too: 1 cm
-    // is thin for 4 m/s), and turned.
-    eprintln!("plate 0 deg, 32 substeps: {:?}", plate_probe(0.0, 32));
-    for substeps in [8, 16, 32, 128, 256] {
-        let (inside, through, fast) = plate_probe(45.0, substeps);
-        eprintln!("plate 45 deg, {substeps} substeps: inside {inside}, through {through}, fast frames {fast}");
+    let mut cases: Vec<(f32, u32)> = [8, 32, 128, 136, 256].iter().map(|&s| (45.0, s)).collect();
+    cases.extend([(0.0, 136), (30.0, 136), (60.0, 136)]);
+    for (deg, substeps) in cases {
+        let (inside, through, fast) = plate_probe(deg, substeps);
+        eprintln!("plate {deg} deg, {substeps} substeps: inside {inside}, through {through}, fast frames {fast}");
         let per = 4.0 / (24.0 * substeps as f32);
         if per <= 0.01 / 8.0 {
-            assert_eq!((inside, through, fast), (0, 0, 0), "{substeps} substeps");
+            assert_eq!((inside, through, fast), (0, 0, 0), "{deg} deg, {substeps} substeps");
         } else {
-            assert!(fast > 0, "{substeps} substeps: too fast for a 1 cm plate but not flagged");
+            assert!(fast > 0, "{deg} deg, {substeps} substeps: too fast for a 1 cm plate but not flagged");
         }
     }
 }
@@ -554,3 +571,4 @@ fn refit_cost() {
         rebuild / refit
     );
 }
+

@@ -304,10 +304,13 @@ impl ClothCollider {
             max2 = max2.max(dot(*v, *v));
         }
         m.max_speed = max2.sqrt();
-        m.half_size = 0.5 * thickness(&m.to);
         m.now = 0.0;
-        // Zero speed: `to` equals `from`, which is `pos`.
-        m.still = m.max_speed == 0.0;
+        // Still: `to` equals `from` (which is `pos`), so nothing moves and
+        // the thickness (only used to pace motion) is not needed.
+        m.still = m.from == m.to;
+        if !m.still {
+            m.half_size = 0.5 * thickness(&m.to);
+        }
         true
     }
 

@@ -2970,7 +2970,8 @@ such as a floor, counts as that thick). Limit: contact holds while a
 collider moves at most an eighth of its thickness in one substep (in the
 tests, driven into a hanging sheet at 4 m/s, 17 cm a frame: a ball of
 radius 10 cm leaves no cloth vertex inside or behind it from 8 substeps,
-one of radius 2 cm from 64, a 1 cm plate turned 45 degrees at 256).
+one of radius 2 cm from 64, a 1 cm plate turned 0 to 60 degrees from
+136, the first count inside the limit).
 Faster, or thinner, and cloth may pass through: the reply warns with the
 number of such frames; raise `substeps`. The thickness is the whole
 collider's, so a thin part of a large body (a hand, a sheet-thin cape on
