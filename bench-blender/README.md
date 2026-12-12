@@ -474,19 +474,24 @@ only a copy to time). Both sides take the same input: our raw drape of each
 cloth row (parity-cloth af293b5 meshes).
 
 One boat default VM (4 vCPU AMD EPYC, 4 threads both sides, 3 rounds of 7
-repeats in alternating order, 1-minute load 0.85-0.98 at each row's start),
-meshforge 7bb22ac, median of the rounds' medians, ms:
+repeats in alternating order, 1-minute load 0.87-0.99 at each row's start,
+0.90 at the end of the timing), meshforge 4cfa984 (solidify speed-up),
+median of the rounds' medians, ms:
 
 | row | out faces | meshforge | Blender | Blender / ours |
 |---|---|---|---|---|
-| hang 10k | 80,800 | 28.4 | 33.9 | 1.2x |
-| Cusick 10k | 80,000 | 49.5 | 26.3 | 0.53x |
-| table cloth 20k | 157,920 | 68.8 | 58.6 | 0.85x |
-| sphere drape 40k | 321,600 | 142.6 | 111.4 | 0.78x |
+| hang 10k | 80,800 | 21.6 | 33.1 | 1.53x |
+| Cusick 10k | 80,000 | 20.5 | 28.2 | 1.37x |
+| table cloth 20k | 157,920 | 37.2 | 64.7 | 1.74x |
+| sphere drape 40k | 321,600 | 80.1 | 121.8 | 1.52x |
 
-The VM was noisy (ours on the Cusick row 23-74 ms across rounds). Solidify
-is most of our time (34-112 ms of it, against 2-6 ms for the subdivision):
-the pipeline is not faster than Blender's until solidify is.
+Before the solidify speed-up (7bb22ac, another default VM, noisier: ours on
+the Cusick row 23-74 ms across rounds) the rows were 28.4 / 49.5 / 68.8 /
+142.6 ms against Blender's 33.9 / 26.3 / 58.6 / 111.4 (1.2x, 0.53x, 0.85x,
+0.78x). Solidify was most of our time; it now hands the builder its edge
+pairing (closed results are numbered directly), the look computes the
+vertex normals once, and vertex normals of subdivided meshes gather each
+one-ring.
 
 ## Hair (parity wave): generate and interpolate strands
 
