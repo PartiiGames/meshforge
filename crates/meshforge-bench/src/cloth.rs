@@ -444,9 +444,70 @@ pub fn converged(case: &Value, input: &Mesh) -> Result<Option<Mesh>, String> {
     Ok(Some(m))
 }
 
+/// Frames at the end of a run whose crossing pairs bench-quality averages
+/// (`<case>.tail.f32`, both sides): one frame's count jumps by 2x from
+/// frame to frame while folds slide.
+pub const TAIL_FRAMES: usize = 24;
+
+/// The positions of the timed run's last [`TAIL_FRAMES`] frames, from an
+/// untimed re-run (the solver is deterministic, so it is the same run).
+pub fn tail(case: &Value, input: &Mesh) -> Result<Vec<Vec<Point3>>, String> {
+    let p = &case["op_params"];
+    let mut opts = options(p)?;
+    blender_material(p, input, &mut opts);
+    let pins = pins(p, input.positions())?;
+    let meshes = colliders(p)?;
+    let cs: Vec<ClothCollider> = meshes
+        .iter()
+        .map(|c| ClothCollider::new(c).ok_or("collider has no faces"))
+        .collect::<Result<_, _>>()?;
+    let refs: Vec<&ClothCollider> = cs.iter().collect();
+    let mut sim = ClothSim::new(input, &pins, &opts).map_err(|e| e.to_string())?;
+    let frames = f(p, "frames", 48.0) as usize;
+    let mut out = Vec::new();
+    for fr in 0..frames {
+        sim.step_frame(&refs).map_err(|e| e.to_string())?;
+        if fr + TAIL_FRAMES >= frames {
+            out.push(sim.positions().to_vec());
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tail re-run is the timed run: its last frame is the timed
+    /// result (a small drape, 30 frames).
+    #[test]
+    fn tail_matches_the_run() {
+        // A 6 x 6-quad sheet hung from two corners, 30 frames.
+        let mut pos = Vec::new();
+        for j in 0..7 {
+            for i in 0..7 {
+                pos.push([i as f32 * 0.05, j as f32 * 0.05, 1.0]);
+            }
+        }
+        let mut faces = Vec::new();
+        for j in 0..6u32 {
+            for i in 0..6u32 {
+                let a = j * 7 + i;
+                faces.push([a, a + 1, a + 8, a + 7]);
+            }
+        }
+        let m = Mesh::from_polygons(&pos, &faces).unwrap();
+        let case = json!({"op_params": {"frames": 30, "pins": [0, 6]}});
+        let t = tail(&case, &m).unwrap();
+        assert_eq!(t.len(), TAIL_FRAMES);
+        let p = &case["op_params"];
+        let mut opts = options(p).unwrap();
+        blender_material(p, &m, &mut opts);
+        let mut sim = ClothSim::new(&m, &[0, 6], &opts).unwrap();
+        sim.run(30, false, &[]).unwrap();
+        assert_eq!(t.last().unwrap(), &sim.positions().to_vec());
+        assert_ne!(t[0], t[TAIL_FRAMES - 1], "the frames move");
+    }
 
     fn quad() -> Mesh {
         let p = [[0.0, 0.0, 0.0], [0.01, 0.0, 0.0], [0.01, 0.01, 0.0], [0.0, 0.01, 0.0]];

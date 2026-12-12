@@ -1401,6 +1401,13 @@ fn dump_case(
                 .write(&dir.join(format!("{name}.reference.mfbq")))
                 .map_err(io)?;
         }
+        // The last frames, for bench-quality's mean crossing count (an
+        // untimed re-run: it must end where the timed run did).
+        let t = cloth::tail(case, base)?;
+        if t.last().map(|l| l.as_slice()) != Some(out.positions()) {
+            return Err("cloth: the tail re-run differs from the timed run".into());
+        }
+        meshforge_bench::tailfile::write(&dir.join(format!("{name}.tail.f32")), &t).map_err(io)?;
     }
     if op == "bake_ao" {
         // Deterministic: the untimed re-bake equals the timed one.

@@ -1959,6 +1959,21 @@ def glb_summary(path):
 # loop (meshforge's side reads its positions every frame too).
 # --------------------------------------------------------------------------
 
+# Frames at the end of a cloth run whose crossing pairs bench-quality
+# averages (meshforge-bench's cloth::TAIL_FRAMES).
+CLOTH_TAIL_FRAMES = 24
+
+
+def write_tail(path, frames):
+    """`<case>.tail.f32` (meshforge-bench's tailfile): MFXT, frame and
+    vertex counts (u32 LE), then each frame's positions as f32 LE."""
+    nv = len(frames[0]) if frames else 0
+    with open(path, "wb") as f:
+        f.write(b"MFXT" + struct.pack("<2I", len(frames), nv))
+        for fr in frames:
+            f.write(np.ascontiguousarray(fr, dtype="<f4").tobytes())
+
+
 def _self_radius(me, thickness):
     """meshforge's self-collision contact radius for mesh `me` (ops/cloth/
     selfcol.rs, contact_edge): min(thickness, 0.4 x e), e = the mean edge,
@@ -2139,6 +2154,9 @@ class Cloth:
     def run(self):
         scene = bpy.context.scene
         self.frame_ms, self.speeds = [], []
+        # The last CLOTH_TAIL_FRAMES frames' positions (read untimed, like
+        # the speeds), for bench-quality's mean crossing count.
+        self.tail = []
         last = self.last
         for f in range(2, self.frames + 2):
             t = time.perf_counter()
@@ -2146,11 +2164,14 @@ class Cloth:
             self.frame_ms.append((time.perf_counter() - t) * 1000.0)
             cur = self._positions()
             self.speeds.append(_rms_speed(last, cur, self.free, self.fps))
+            if f >= self.frames + 2 - CLOTH_TAIL_FRAMES:
+                self.tail.append(cur.astype(np.float32))
             last = cur
         self.final = last
 
     def dump(self, path):
         self._eval_write(path)
+        write_tail(path[:-len(".mfbq")] + ".tail.f32", self.tail)
         if self.converged:
             # Untimed: the same case at 4x the quality steps; bench-quality
             # measures the timed result against it.
