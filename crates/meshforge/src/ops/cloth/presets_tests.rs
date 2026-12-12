@@ -287,6 +287,7 @@ fn presets_match_blender() {
         );
         if let Some(cant) = r.cant {
             let ours = our_cantilevers(&o, cant);
+            eprintln!("{}: cantilevers {ours:?} vs Blender {cant:?}", r.name);
             for (k, &(_, theta)) in cant.iter().enumerate() {
                 assert!(
                     (ours[k] - theta).abs() <= TOL_CANTILEVER_DEG,
@@ -297,18 +298,21 @@ fn presets_match_blender() {
             }
         }
         let strain = tensile(&o);
+        eprintln!("{}: tensile strain {:.4} % (Blender {:.4} %)", r.name, strain * 100.0, r.strain * 100.0);
         if AT_STRAIN_FLOOR.contains(&r.name) {
             assert!(strain <= STRAIN_FLOOR, "{}: strain {strain} above the floor", r.name);
         } else {
             assert!(rel(strain, r.strain) <= TOL_STRAIN, "{}: strain {strain} vs {}", r.name, r.strain);
         }
         let drop = shear_drop(&o);
+        eprintln!("{}: shear drop {:.4} mm (Blender {:.4} mm)", r.name, drop * 1e3, r.drop * 1e3);
         if r.name == "leather" {
             assert!(drop <= LEATHER_DROP_MAX, "leather: drop {drop}");
         } else {
             assert!(rel(drop, r.drop) <= TOL_DROP, "{}: drop {drop} vs {}", r.name, r.drop);
         }
         let rate = fall_rate(&o);
+        eprintln!("{}: fall damping {rate:.4} /s (Blender {:.4} /s)", r.name, r.rate);
         assert!(rel(rate, r.rate) <= TOL_RATE, "{}: fall rate {rate} vs {}", r.name, r.rate);
     }
 }
@@ -376,4 +380,26 @@ fn bench_bend_factor_debug() {
             );
         }
     }
+}
+
+/// A small sheet's sag (a figure for solver-order changes, not a check):
+/// 1 m, 30 x 30 quads (3,660 stretch constraints, the small-cloth sweep),
+/// horizontal, pinned at the two ends of one edge, default material, run
+/// to rest (RMS 0.01 m/s) or 240 frames; prints the middle of the pinned
+/// edge's drop as a percentage of the pins' distance.
+/// `cargo test --release -p meshforge --lib small_sheet_sag_debug -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn small_sheet_sag_debug() {
+    let n = 30u32;
+    let m = grid(n, n, |i, j| [-0.5 + i as f32 / n as f32, -0.5 + j as f32 / n as f32, 1.0]);
+    let o = ClothOptions {
+        gravity: [0.0, 0.0, -9.81],
+        ..ClothOptions::default()
+    };
+    let x = settle(&m, &[0, n], &o, 240, 0.01);
+    let mid = x[(n / 2) as usize];
+    let sag = (x[0][2] - mid[2]) / length(sub(x[n as usize], x[0]));
+    eprintln!("small sheet sag {:.3} % (middle of the pinned edge at z {:.5})", sag * 100.0, mid[2]);
+    assert!(sag.is_finite());
 }
