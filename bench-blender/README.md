@@ -1724,26 +1724,32 @@ surface point); time for the whole run. Path crossings (vertex paths that
 cross the surface within a frame) is a diagnostic only: cloth sliding
 round the ball also counts.
 
-Boat default VM (4 vCPU AMD EPYC), sha f427301d, 4 threads both sides,
-2 rounds in alternating order, identical rows in both rounds except time
-(times are round 1 / round 2). The 1-minute load read 0.87-0.88 before
-every run and 1.09 at the end (the VM's load average barely moved during
-the run).
+Boat default VM bx_ajycmf6a (4 vCPU AMD EPYC), sha a1dfaec8 (on main
+1e1292be), 4 threads both sides, self-collision off on both sides (our
+default; the Blender script turns it off), 2 rounds in alternating order;
+every row identical in both rounds except time (round 1 / round 2). The
+1-minute load read 0.96-0.97 before every run and 1.18 at the end (this
+VM's load average barely moved during the run). This VM ran both sides
+about 1.7x slower than the one at f427301d; compare within the table.
 
 | scene | side | most inside | behind (most / last) | self-x (most / last) | pin drift | time (ms) |
 |---|---|---|---|---|---|---|
-| ball_curtain | Blender, collision quality 2 | 10 | 0 / 0 | 3 / 0 | 0 | 227 / 226 |
-| ball_curtain | Blender, collision quality 5 | 9 | 0 / 0 | 0 / 0 | 0 | 242 / 243 |
-| ball_curtain | ours | 0 | 0 / 0 | 66 / 0 | 0 | 291 / 290 |
-| skirt_turn | Blender, collision quality 2 | 0 | - | 0 / 0 | 0 | 311 / 307 |
-| skirt_turn | Blender, collision quality 5 | 0 | - | 0 / 0 | 0 | 315 / 315 |
-| skirt_turn | ours | 0 | - | 0 / 0 | 0 | 262 / 252 |
+| ball_curtain | Blender, collision quality 2 | 10 | 0 / 0 | 3 / 0 | 0 | 399 / 414 |
+| ball_curtain | Blender, collision quality 5 | 9 | 0 / 0 | 0 / 0 | 0 | 449 / 435 |
+| ball_curtain | ours | 0 | 0 / 0 | 44 / 1 | 0 | 416 / 445 |
+| skirt_turn | Blender, collision quality 2 | 0 | - | 0 / 0 | 0 | 634 / 576 |
+| skirt_turn | Blender, collision quality 5 | 0 | - | 0 / 0 | 0 | 647 / 626 |
+| skirt_turn | ours | 0 | - | 0 / 0 | 0 | 389 / 431 |
 
 Reading: on the fast ball ours keeps every vertex out of the collider,
-Blender leaves 9-10 inside; ours is 1.2-1.3x slower there. Ours shows up
-to 66 self-crossings while the ball pushes the curtain into folds (0 at
-the end): self-collision is off on both sides here (it lands separately).
-On the skirt both are clean and ours is 1.2x faster. Refit of the
-collider tree (65,024-triangle sphere, same VM): refit plus normals
-2.68 ms against a rebuild of 18.63 ms (7.0x) on 4 threads, 3.56 against
-24.21 ms on 1.
+Blender leaves 9-10 inside; ours takes 0.93-0.96x Blender's time at
+collision quality 2 (0.98-1.08x at 5). Ours shows up to 44 self-crossings
+while the ball pushes the curtain into folds (1 at the end) with
+self-collision off. On the skirt both are clean and ours is 1.3-1.6x
+faster. Profile of the ball scene (perf, 1 thread, luzz): 85 % of our
+time is the stretch sweep (serial Gauss-Seidel over 3,630 constraints,
+32 substeps x 8 iterations a frame), about 3 % bending, 1.8 % contact,
+1 % contact-plane queries; posing, refits and normals do not show. Refit
+of the collider tree (65,024-triangle sphere, same VM): refit plus
+normals 4.94 ms against a rebuild of 44.75 ms (9.1x) on 4 threads, 5.75
+against 47.77 ms on 1.
