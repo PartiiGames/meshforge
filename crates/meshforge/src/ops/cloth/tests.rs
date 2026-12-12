@@ -726,9 +726,6 @@ fn two_pin_sheet_sags_between_the_pins() {
     assert!(slack > 0.04 && slack > 2.0 * none, "sag {slack} with slack, {none} without");
 }
 
-/// `memory_bytes` counts the contact planes and scratch, and stays within
-/// the per-vertex estimate `cloth_simulate` checks before it runs
-/// (`CLOTH_BYTES_PER_VERTEX` + `CLOTH_PLANE_BYTES` per collider).
 /// Two `n` x `n` sheets in one mesh: a 0.6 m one at `y0` and a 0.4 m one
 /// above it at `y1`.
 fn two_layers(n: u32, y0: f32, y1: f32) -> Mesh {
@@ -776,6 +773,38 @@ fn layers_stay_apart_with_self_collision() {
     assert!(top <= bottom + 0.001, "upper {top}, lower {bottom}");
 }
 
+/// A capped cone as cloth, no gravity, 6 frames: (largest move from the
+/// start, seconds).
+fn cone_probe(self_collision: bool) -> (f32, f64) {
+    let m = Mesh::cone(0.3, 0.4, 2000, true);
+    let opts = ClothOptions { self_collision, gravity: [0.0; 3], ..Default::default() };
+    let t = std::time::Instant::now();
+    let mut sim = ClothSim::new(&m, &[], &opts).unwrap();
+    for _ in 0..6 {
+        sim.step_frame(&[]).unwrap();
+    }
+    let moved = sim
+        .positions()
+        .iter()
+        .zip(m.positions())
+        .map(|(p, q)| length(sub(*p, *q)))
+        .fold(0.0f32, f32::max);
+    (moved, t.elapsed().as_secs_f64())
+}
+
+#[test]
+fn cone_stays_put_with_self_collision() {
+    // The apex links to all 2000 base vertices and the base is one fan of
+    // slivers: every triangle touching a vertex's direct neighbours is
+    // excluded, so nothing pushes the apex through the base, and the
+    // contact scale follows the vertex spacing, not the long sides.
+    let (off, t_off) = cone_probe(false);
+    let (on, t_on) = cone_probe(true);
+    eprintln!("cone: moved {on:.4} m in {t_on:.2} s with self-collision, {off:.4} m in {t_off:.2} s without");
+    assert!(on < 0.1, "moved {on} m with self-collision ({off} without)");
+    assert!(t_on < 4.0 * t_off + 1.0, "{t_on:.2} s with self-collision, {t_off:.2} s without");
+}
+
 /// The two layers with every lower-layer vertex linked to the one above it
 /// (ladder quads along each row): another cloth with the same slots,
 /// whose rings cross the layers.
@@ -804,18 +833,27 @@ fn self_collision_does_not_depend_on_thread_history() {
         sim.positions().to_vec()
     };
     let m = two_layers(n, 0.05, 0.1);
-    let fresh = std::thread::scope(|s| s.spawn(|| run(&m)).join().unwrap());
-    let after = std::thread::scope(|s| {
-        s.spawn(|| {
-            run(&two_layers_linked(n));
-            run(&m)
-        })
-        .join()
-        .unwrap()
+    // With rayon the search runs on the pool's workers: a one-thread pool
+    // makes both cloths run on the same worker.
+    #[cfg(feature = "rayon")]
+    let on_one_thread = |f: &(dyn Fn() -> Vec<Point3> + Sync)| {
+        rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap().install(f)
+    };
+    #[cfg(not(feature = "rayon"))]
+    let on_one_thread = |f: &(dyn Fn() -> Vec<Point3> + Sync)| {
+        std::thread::scope(|s| s.spawn(f).join().unwrap())
+    };
+    let fresh = on_one_thread(&|| run(&m));
+    let after = on_one_thread(&|| {
+        run(&two_layers_linked(n));
+        run(&m)
     });
     assert!(fresh == after, "the result depends on what ran before on the thread");
 }
 
+/// `memory_bytes` counts the contact planes and scratch, and stays within
+/// the per-vertex estimate `cloth_simulate` checks before it runs
+/// (`CLOTH_BYTES_PER_VERTEX` + `CLOTH_PLANE_BYTES` per collider).
 #[test]
 fn memory_bytes_counts_planes_and_fits_the_estimate() {
     use crate::command::cloth_cmd::{

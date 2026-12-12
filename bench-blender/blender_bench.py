@@ -1959,6 +1959,33 @@ def glb_summary(path):
 # loop (meshforge's side reads its positions every frame too).
 # --------------------------------------------------------------------------
 
+def _self_radius(me, thickness):
+    """meshforge's self-collision contact radius for mesh `me` (ops/cloth/
+    selfcol.rs, contact_edge): min(thickness, 0.4 x e), e = the mean edge,
+    at most 1.5 median edges and 1.5 x sqrt(2 x median triangle area)
+    (faces fanned from their first corner; medians take the upper middle)."""
+    co = np.empty(len(me.vertices) * 3, dtype=np.float64)
+    me.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3)
+    ev = np.empty(len(me.edges) * 2, dtype=np.int64)
+    me.edges.foreach_get("vertices", ev)
+    ev = ev.reshape(-1, 2)
+    lens = np.linalg.norm(co[ev[:, 1]] - co[ev[:, 0]], axis=1)
+    lens = lens[lens > 0]
+    if len(lens) == 0:
+        return 0.0
+    def upper_median(a):
+        return float(np.partition(a, len(a) // 2)[len(a) // 2]) if len(a) else 0.0
+    areas = []
+    for poly in me.polygons:
+        vs = list(poly.vertices)
+        for k in range(1, len(vs) - 1):
+            a, b, c = co[vs[0]], co[vs[k]], co[vs[k + 1]]
+            areas.append(0.5 * np.linalg.norm(np.cross(b - a, c - a)))
+    e = min(float(lens.mean()), 1.5 * upper_median(lens), 1.5 * math.sqrt(2.0 * max(upper_median(np.array(areas)), 0.0)))
+    return min(thickness, 0.4 * e)
+
+
 def _mesh_area(me):
     a = np.empty(len(me.polygons), dtype=np.float64)
     me.polygons.foreach_get("area", a)
@@ -2013,9 +2040,16 @@ class Cloth:
                 raise ValueError("blender.%s: not supported (rows are calibrated at Blender's defaults)" % k)
         self.quality = int(b.get("quality", 5))
         self.collision_quality = int(b.get("collision_quality", 2))
-        # Self-collision on, at Blender's own defaults (distance, friction,
-        # impulse clamp), like ours (on by default): like with like.
+        # Self-collision on, like ours (on by default), at our settings:
+        # its distance is our contact radius (min(thickness, 0.4 x contact
+        # edge), the formula of meshforge's ops/cloth/selfcol.rs, computed
+        # here from the same mesh), and its friction is 5, the collider
+        # friction our rows' Coulomb friction is calibrated from (README
+        # "Cloth friction"; self-contacts themselves were not measured).
+        # Its impulse clamp stays at its default (off).
         self.self_collision = bool(b.get("self_collision", True))
+        self.self_distance = float(b.get("self_distance_min", _self_radius(base, self.thickness)))
+        self.self_friction = float(b.get("self_friction", 5.0))
         self.self_settings = {}
         self.colliders = []
         for c in p.get("colliders", []):
@@ -2071,6 +2105,8 @@ class Cloth:
         cs.collision_quality = self.collision_quality
         cs.distance_min = self.thickness
         cs.use_self_collision = self.self_collision
+        cs.self_distance_min = self.self_distance
+        cs.self_friction = self.self_friction
         # Blender's self-collision settings as it reports them (not set here).
         self.self_settings = {
             k: getattr(cs, k) for k in sorted(pr.identifier for pr in cs.bl_rna.properties)

@@ -2345,11 +2345,16 @@ The result is the same on every machine and thread count, native or wasm.
 With <code>self_collision</code> (default true) the cloth does not pass through
 itself: every vertex stays <code>min(thickness, 0.4 x mean edge)</code> from the
 cloth's triangles that are not within four links of it, with <code>friction</code>
-against them, so folds and stacked layers stay apart. A fold tighter
-than about four edges is left to the bending constraints. The exclusion
-counts links, not distance, and there is no edge-edge test: a strap or
-tube less than about eight edges around does not collide with itself, nor
-does the area around an n-gon or a pole (a vertex's rings stop at 128
+against them, so folds and stacked layers stay apart (where a few long
+edges or long slivers would stretch the mean edge, a shorter one is
+used). A fold tighter than about four edges is left to the bending
+constraints. The exclusion counts links, not distance, and there is no
+edge-edge test: a strap or tube less than about eight edges around does
+not collide with itself, and a narrow strip dropped on its end can keep
+crossing itself and not come to rest. Around a vertex joined to many
+edges (an n-gon's centre, a cone's apex, a pole) the exclusion is wider
+where its edges reach (a fan does not collide with itself) and narrower
+further out (beyond the direct neighbours, a vertex's rings stop at 128
 vertices). It costs time where the cloth moves unevenly (+6 to 9 % on the
 benchmark's 20k-vertex table cloth, 2.3x on its 40k-vertex sphere drape),
 counts as one more collider in the work budget, and takes about 1.3 KB

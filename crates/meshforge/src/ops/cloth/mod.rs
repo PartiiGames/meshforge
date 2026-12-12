@@ -45,7 +45,8 @@ mod selfcol;
 
 pub use collide::{ClothCollider, ColliderHit};
 pub use presets::{fabric_preset, FabricPreset, FABRIC_PRESETS};
-/// Most vertices self-collision excludes around one vertex (its rings).
+/// Most vertices self-collision excludes around one vertex beyond its
+/// direct neighbours (the deeper rings).
 pub const SELF_RING_CAP: usize = selfcol::RING_CAP;
 
 use std::cmp::Ordering;
@@ -735,19 +736,31 @@ impl ClothSim {
         let selfc = if opts.self_collision {
             let mut lens: Vec<f32> = edges.iter().map(|e| e.2).filter(|&l| l > 0.0).collect();
             let mean_edge = lens.iter().sum::<f32>() / lens.len().max(1) as f32;
-            // The median: a few very long edges do not move it.
-            let median_edge = if lens.is_empty() {
-                0.0
-            } else {
-                let q = lens.len() / 2;
-                *lens.select_nth_unstable_by(q, f32::total_cmp).1
+            let median = |v: &mut Vec<f32>| {
+                if v.is_empty() {
+                    0.0
+                } else {
+                    let q = v.len() / 2;
+                    *v.select_nth_unstable_by(q, f32::total_cmp).1
+                }
             };
+            let median_edge = median(&mut lens);
+            let mut areas: Vec<f32> = tris
+                .iter()
+                .map(|t| {
+                    let (a, b, c) = (x[t[0] as usize], x[t[1] as usize], x[t[2] as usize]);
+                    0.5 * length(cross(sub(b, a), sub(c, a)))
+                })
+                .collect();
+            let median_area = median(&mut areas);
+            drop(areas);
+            let edge = selfcol::contact_edge(mean_edge, median_edge, median_area);
             let links: Vec<(u32, u32)> = edges
                 .iter()
                 .map(|&(a, b, _)| (a, b))
                 .chain(shear.iter().map(|&(a, b, _)| (a, b)))
                 .collect();
-            selfcol::SelfCollision::new(n, tris, &links, opts.thickness, mean_edge, median_edge)
+            selfcol::SelfCollision::new(n, tris, &links, opts.thickness, edge)
         } else {
             None
         };
@@ -806,6 +819,12 @@ impl ClothSim {
             self.attach.len(),
             self.bend.ranges.len() + self.iso.ranges.len(),
         )
+    }
+
+    /// The self-collision contact distance (m), or `None` without
+    /// self-collision.
+    pub fn self_collision_radius(&self) -> Option<f32> {
+        self.selfc.as_ref().map(|c| c.radius)
     }
 
     /// Heap bytes held by the simulation (constraints, blocks, contact

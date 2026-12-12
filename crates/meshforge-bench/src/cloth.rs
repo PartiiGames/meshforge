@@ -398,6 +398,8 @@ pub fn prepare(op: &str, p: &Value, _input: &Value) -> Option<Result<(String, Ru
                 "shear": opts.shear,
                 "friction": opts.friction,
                 "damping": opts.damping,
+                "self_collision": opts.self_collision,
+                "self_radius": sim.self_collision_radius(),
                 "constraints": { "stretch_shear": ns, "bend": nb, "attach": na, "colours": nc },
                 "self_report": {
                     "max_strain": rep.max_strain,

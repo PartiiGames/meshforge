@@ -11,8 +11,9 @@ use crate::MAX_COORDINATE;
 /// Most work one `cloth_simulate` call may do, in vertex-substeps:
 /// vertices x (1 + colliders, + 1 with `self_collision`) x substeps x
 /// frames, plus the colliders' triangles and, with `self_collision`,
-/// [`crate::ops::cloth::SELF_RING_CAP`] per vertex for its rings. At about 120 ns per vertex-substep this is about 30 s on one
-/// core (the benchmark's 20k-vertex table cloth, 72 frames, uses 46M).
+/// [`crate::ops::cloth::SELF_RING_CAP`] per vertex for its rings. At about
+/// 120 ns per vertex-substep this is about 30 s on one core (the
+/// benchmark's 20k-vertex table cloth, 72 frames, uses 46M).
 pub const MAX_CLOTH_WORK: u64 = 1 << 28;
 /// Most heap one `cloth_simulate` call may hold, estimated before it runs
 /// as [`CLOTH_BYTES_PER_VERTEX`] per cloth vertex, a contact plane
@@ -25,13 +26,14 @@ pub const MAX_CLOTH_BYTES: u64 = 1 << 30;
 /// (tests/cloth_sim_alloc.rs).
 pub const CLOTH_BYTES_PER_VERTEX: u64 = 768;
 /// Self-collision's share per cloth vertex (with `self_collision`, the
-/// default): the vertices within four links of each (at most
-/// [`crate::ops::cloth::SELF_RING_CAP`]), positions at the last list
-/// build, the candidate lists and the build's scratch. With it the same
+/// default): the vertices within four links of each (its direct
+/// neighbours and at most [`crate::ops::cloth::SELF_RING_CAP`] more),
+/// positions at the last list build, the candidate lists and the build's
+/// scratch. With it the same
 /// sheets, draped 24 frames over a ball, peak at 1114 to 1144 bytes per
-/// vertex in all, a 64x32 UV sphere crushed on the ball at 1779 (the
-/// candidates grow with the contact), a 6000-gon at 859, a capped
-/// 4000-segment cone at 1005 and a 1 cm sheet with a 1 km strap triangle
+/// vertex in all, a 64x32 UV sphere crushed on the ball at 1777 (the
+/// candidates grow with the contact), a 6000-gon at 875, a capped
+/// 4000-segment cone at 1023 and a 1 cm sheet with a 1 km strap triangle
 /// at 836 (tests/cloth_sim_alloc.rs).
 pub const CLOTH_SELF_BYTES_PER_VERTEX: u64 = 1280;
 /// One cached contact plane: an optional point and direction.

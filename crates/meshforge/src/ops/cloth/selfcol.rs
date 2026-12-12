@@ -7,17 +7,27 @@
 //!   cloth's own shape is never a contact. A fold tighter than about that
 //!   many edges is left to the bending constraints (closer exclusions made
 //!   the contacts crumple sharp creases: on the benchmark's table cloth,
-//!   two rings left 191 crossing face pairs, four 11). The exclusion is by
-//!   links, not by distance, and there is no edge-edge test: a strap or
-//!   tube less than about eight edges around, and the area around an n-gon
-//!   or a pole (whose rings are cut at [`RING_CAP`] vertices), do not
-//!   collide with themselves.
+//!   two rings left 191 crossing face pairs, four 11).
+//! - **Limits.** The exclusion counts links, not distance, and there is no
+//!   edge-edge test. A strap or tube less than about eight edges around
+//!   does not collide with itself, and a narrow strip dropped on its end
+//!   can keep crossing itself and not come to rest. Around a high-valence
+//!   vertex (an n-gon's fan centre, a cone's apex, a pole) the exclusion is
+//!   wider than four edges where its links reach (a vertex next to the hub
+//!   excludes every triangle touching the hub: a fan does not collide with
+//!   itself) and narrower further out: every direct neighbour is always
+//!   excluded, but the deeper rings stop at [`RING_CAP`] more vertices, so
+//!   triangles two to four links away there may be contacts.
+//! - **Scale.** `radius` is `min(thickness, 0.4 x e)` and `margin` is
+//!   `2 x e`, with `e` the contact edge ([`contact_edge`]): the mean rest
+//!   edge on an even mesh, cut down where a few long edges or slivers
+//!   would make it span many vertices.
 //! - **Candidates** are found on a hashed grid of triangle centroids, cell
 //!   by cell (each cell's vertices against the triangles gathered from the
 //!   cells around it; triangles much larger than the cells sit on coarser
 //!   levels of the grid, see [`LEVELS`]), and kept in a list (a Verlet
-//!   list): every pair
-//!   closer than `radius + margin`, with the side of the triangle's plane
+//!   list): every pair closer than `radius + margin`, with the side of the
+//!   triangle's plane
 //!   the vertex is on. The list is rebuilt only once the motions of the
 //!   vertices since the last build spread by more than `margin` (the box
 //!   around them has a diagonal over `margin`, and some motion is more than
@@ -30,8 +40,12 @@
 //!   weighted by inverse mass and barycentric weight (a PBD contact
 //!   constraint, Müller, Heidelberger, Hennix, Ratcliff, "Position Based
 //!   Dynamics", 2007), with Coulomb friction on the vertex's motion
-//!   relative to the triangle that substep. Outside the triangle's prism
-//!   the recorded side follows the vertex, which may go round the edge.
+//!   relative to the triangle that substep. A push is at most
+//!   `radius + margin`, and a vertex that was already further than that on
+//!   the other side when the substep began is not a contact (it did not
+//!   cross now), so it is never thrown across.
+//!   Outside the triangle's prism the recorded side follows the vertex,
+//!   which may go round the edge.
 //!
 //! **Determinism.** Candidates are found cell by cell (in parallel with the
 //! `rayon` feature), then sorted by vertex and triangle; contacts are
@@ -45,9 +59,11 @@ use crate::math::{add, cross, dot, length, scale, sub, Point3};
 
 /// Links out from a vertex whose triangles it is never tested against.
 pub(super) const RINGS: u32 = 4;
-/// Most vertices one vertex's rings may hold (a 4-ring on a quad grid holds
-/// 80). The walk stops there, so high-valence vertices (an n-gon's fan
-/// centre, a cone's apex, a UV sphere's poles) cost at most this much each.
+/// Most vertices beyond its direct neighbours one vertex's rings may hold (a
+/// 4-ring on a quad grid holds 80 in all). Every direct neighbour is always
+/// in; the deeper walk stops here, so the lists stay linear in the links
+/// around high-valence vertices (an n-gon's fan centre, a cone's apex, a UV
+/// sphere's poles).
 pub(super) const RING_CAP: usize = 128;
 /// Grid levels: level `L` has cells `4^L` times the base cell, and each
 /// triangle is binned at the lowest level where it spans at most three
@@ -57,18 +73,27 @@ const LEVELS: u32 = 16;
 /// Cell coordinates are clamped to +-this (no overflow for far or
 /// non-finite positions).
 const CELL_CLAMP: f32 = (1u32 << 28) as f32;
-/// Contact distance, at most this many mean rest edges (and at most the
-/// cloth's `thickness`).
+/// Contact distance, at most this many contact edges ([`contact_edge`];
+/// and at most the cloth's `thickness`).
 pub(super) const RADIUS_EDGES: f32 = 0.4;
-/// Extra distance candidates are found at, in mean rest edges (fewer
-/// rebuilds, longer lists: 2 was fastest on the benchmark's cloths). The
-/// mean is taken as at most [`MEDIAN_CAP`] median edges, so a few very long
-/// edges cannot make every pair a candidate.
+/// Extra distance candidates are found at, in contact edges (fewer
+/// rebuilds, longer lists: 2 was fastest on the benchmark's cloths).
 pub(super) const MARGIN_EDGES: f32 = 2.0;
-/// Most median rest edges the mean may count as for the margin (so the
-/// margin stays inside the [`RINGS`] exclusion and a flat sheet's own
-/// triangles are never candidates).
+/// The contact edge is the mean rest edge, but at most this many median
+/// rest edges and this many vertex spacings ([`contact_edge`]).
 pub(super) const MEDIAN_CAP: f32 = 1.5;
+
+/// The length the contact distance and the search margin scale with: the
+/// mean rest edge, but at most [`MEDIAN_CAP`] median edges and
+/// [`MEDIAN_CAP`] vertex spacings `sqrt(2 x median rest triangle area)`. On
+/// an even mesh it is the mean edge; a few very long edges, or long slivers
+/// (a fan, a cone's sides), cannot make it span many vertices, which would
+/// make most nearby triangles candidates.
+pub(super) fn contact_edge(mean_edge: f32, median_edge: f32, median_area: f32) -> f32 {
+    mean_edge
+        .min(MEDIAN_CAP * median_edge)
+        .min(MEDIAN_CAP * libm::sqrtf(2.0 * median_area.max(0.0)))
+}
 
 /// Self-collision state of one cloth.
 #[derive(Clone, Debug)]
@@ -95,17 +120,16 @@ pub(super) struct SelfCollision {
 }
 
 impl SelfCollision {
-    /// `links`: the stretch and shear pairs; `mean_edge` and
-    /// `median_edge`: the mean and median rest edge.
+    /// `links`: the stretch and shear pairs; `edge`: the contact edge
+    /// ([`contact_edge`]).
     pub(super) fn new(
         n: usize,
         tris: Vec<[u32; 3]>,
         links: &[(u32, u32)],
         thickness: f32,
-        mean_edge: f32,
-        median_edge: f32,
+        edge: f32,
     ) -> Option<SelfCollision> {
-        let radius = thickness.min(RADIUS_EDGES * mean_edge);
+        let radius = thickness.min(RADIUS_EDGES * edge);
         if !(radius > 0.0 && radius.is_finite()) || tris.is_empty() {
             return None;
         }
@@ -134,15 +158,17 @@ impl SelfCollision {
         let mut frontier: Vec<u32> = Vec::new();
         let mut next: Vec<u32> = Vec::new();
         // `tag` tells this walk's stamps from earlier ones.
-        // The walk stops at RING_CAP vertices (in walk order), so its cost
-        // and the lists stay bounded at high valence.
+        // Every direct neighbour is in; past them the walk stops after
+        // RING_CAP more vertices (in walk order), so its cost and the lists
+        // stay linear in the links at high valence.
         let mut found: Vec<u32> = Vec::with_capacity(RING_CAP);
         let mut walk = |i: usize, tag: u64, found: &mut Vec<u32>| {
             found.clear();
             stamp[i] = tag;
             frontier.clear();
             frontier.push(i as u32);
-            for _ in 0..RINGS {
+            let mut cap = usize::MAX;
+            for ring in 0..RINGS {
                 next.clear();
                 for &v in &frontier {
                     for &u in
@@ -152,11 +178,14 @@ impl SelfCollision {
                             stamp[u as usize] = tag;
                             next.push(u);
                             found.push(u);
-                            if found.len() == RING_CAP {
+                            if found.len() >= cap {
                                 return;
                             }
                         }
                     }
+                }
+                if ring == 0 {
+                    cap = found.len() + RING_CAP;
                 }
                 std::mem::swap(&mut frontier, &mut next);
             }
@@ -167,7 +196,8 @@ impl SelfCollision {
             walk(i, i as u64, &mut found);
             ring_start.push(ring_start[i] + found.len() as u32);
         }
-        // At most RING_CAP per vertex (counted before allocating).
+        // Its links plus at most RING_CAP per vertex (counted before
+        // allocating).
         let mut ring: Vec<u32> = Vec::with_capacity(ring_start[n] as usize);
         for i in 0..n {
             walk(i, (n + i) as u64, &mut found);
@@ -178,7 +208,7 @@ impl SelfCollision {
             ring_start,
             ring,
             radius,
-            margin: MARGIN_EDGES * mean_edge.min(MEDIAN_CAP * median_edge),
+            margin: MARGIN_EDGES * edge,
             built_at: Vec::new(),
             cand_start: Vec::new(),
             cand: Vec::new(),
@@ -601,8 +631,19 @@ impl SelfCollision {
                 if !(denom > 0.0) {
                     continue;
                 }
+                // A vertex already more than `radius + margin` on the other
+                // side at the substep's start did not cross now (a stale
+                // side): not a contact, so it is never thrown across.
+                let mut pt = [0.0f32; 3];
+                for m in 0..3 {
+                    pt = add(pt, scale(prev[tv[m] as usize], b[m]));
+                }
+                if dot(sub(prev[iu], pt), n) < -cap {
+                    continue;
+                }
                 contacts += 1;
-                let dl = (r - d).min(cap) / denom;
+                let push = (r - d).min(cap);
+                let dl = push / denom;
                 x[iu] = add(x[iu], scale(n, w[iu] * dl));
                 for m in 0..3 {
                     let v = tv[m] as usize;
@@ -622,7 +663,7 @@ impl SelfCollision {
                     let tang = sub(rel, scale(n, dot(rel, n)));
                     let lt = length(tang);
                     if lt > 0.0 {
-                        let f = (friction * (r - d).min(cap) / lt).min(1.0) / denom;
+                        let f = (friction * push / lt).min(1.0) / denom;
                         x[iu] = sub(x[iu], scale(tang, f * w[iu]));
                         for m in 0..3 {
                             let v = tv[m] as usize;
