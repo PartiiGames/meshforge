@@ -776,6 +776,46 @@ fn layers_stay_apart_with_self_collision() {
     assert!(top <= bottom + 0.001, "upper {top}, lower {bottom}");
 }
 
+/// The two layers with every lower-layer vertex linked to the one above it
+/// (ladder quads along each row): another cloth with the same slots,
+/// whose rings cross the layers.
+fn two_layers_linked(n: u32) -> Mesh {
+    let m = two_layers(n, 0.05, 0.1);
+    let w = n + 1;
+    let mut f: Vec<[u32; 4]> = Vec::new();
+    for j in 0..w {
+        for i in 0..n {
+            let q = j * w + i;
+            f.push([q, q + 1, q + 1 + w * w, q + w * w]);
+        }
+    }
+    Mesh::from_polygons(m.positions(), &f).unwrap()
+}
+
+#[test]
+fn self_collision_does_not_depend_on_thread_history() {
+    // The candidate search keeps per-thread scratch: a cloth simulated
+    // after another one on the same thread must come out the same.
+    let floor = ClothCollider::new(&sheet(4, 4.0, 0.0)).unwrap();
+    let n = 20;
+    let run = |m: &Mesh| {
+        let mut sim = ClothSim::new(m, &[], &ClothOptions::default()).unwrap();
+        sim.run(36, false, &[&floor]).unwrap();
+        sim.positions().to_vec()
+    };
+    let m = two_layers(n, 0.05, 0.1);
+    let fresh = std::thread::scope(|s| s.spawn(|| run(&m)).join().unwrap());
+    let after = std::thread::scope(|s| {
+        s.spawn(|| {
+            run(&two_layers_linked(n));
+            run(&m)
+        })
+        .join()
+        .unwrap()
+    });
+    assert!(fresh == after, "the result depends on what ran before on the thread");
+}
+
 #[test]
 fn memory_bytes_counts_planes_and_fits_the_estimate() {
     use crate::command::cloth_cmd::{

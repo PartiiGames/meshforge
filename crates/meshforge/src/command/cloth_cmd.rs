@@ -4,13 +4,14 @@
 use super::types::*;
 use super::{has_normals, select, strip_normals, Saved, Session};
 use crate::ops::cloth::{
-    ClothCollider, ClothError, ClothOptions, ClothSim, MAX_FRAMES, MAX_SUBSTEPS,
+    ClothCollider, ClothError, ClothOptions, ClothSim, MAX_FRAMES, MAX_SUBSTEPS, SELF_RING_CAP,
 };
 use crate::MAX_COORDINATE;
 
 /// Most work one `cloth_simulate` call may do, in vertex-substeps:
-/// vertices x (1 + colliders) x substeps x frames, plus the colliders'
-/// triangles. At about 120 ns per vertex-substep this is about 30 s on one
+/// vertices x (1 + colliders, + 1 with `self_collision`) x substeps x
+/// frames, plus the colliders' triangles and, with `self_collision`,
+/// [`crate::ops::cloth::SELF_RING_CAP`] per vertex for its rings. At about 120 ns per vertex-substep this is about 30 s on one
 /// core (the benchmark's 20k-vertex table cloth, 72 frames, uses 46M).
 pub const MAX_CLOTH_WORK: u64 = 1 << 28;
 /// Most heap one `cloth_simulate` call may hold, estimated before it runs
@@ -24,11 +25,14 @@ pub const MAX_CLOTH_BYTES: u64 = 1 << 30;
 /// (tests/cloth_sim_alloc.rs).
 pub const CLOTH_BYTES_PER_VERTEX: u64 = 768;
 /// Self-collision's share per cloth vertex (with `self_collision`, the
-/// default): the vertices within four links of each, positions at the last
-/// list build, the candidate lists and the build's scratch. With it the
-/// same sheets, draped 24 frames over a ball, peak at 1518 to 1594 bytes
-/// per vertex (tests/cloth_sim_alloc.rs). Meshes whose vertices join many
-/// edges need more (a 64x32 UV sphere's poles: about 3.2 KB per vertex).
+/// default): the vertices within four links of each (at most
+/// [`crate::ops::cloth::SELF_RING_CAP`]), positions at the last list
+/// build, the candidate lists and the build's scratch. With it the same
+/// sheets, draped 24 frames over a ball, peak at 1114 to 1144 bytes per
+/// vertex in all, a 64x32 UV sphere crushed on the ball at 1779 (the
+/// candidates grow with the contact), a 6000-gon at 859, a capped
+/// 4000-segment cone at 1005 and a 1 cm sheet with a 1 km strap triangle
+/// at 836 (tests/cloth_sim_alloc.rs).
 pub const CLOTH_SELF_BYTES_PER_VERTEX: u64 = 1280;
 /// One cached contact plane: an optional point and direction.
 pub const CLOTH_PLANE_BYTES: u64 = 28;
@@ -179,12 +183,16 @@ impl Session {
                     .sum::<u64>()
             })
             .sum();
+        let self_collision = self_collision.unwrap_or(ClothOptions::default().self_collision);
+        // Self-collision costs about one more collider per substep, and its
+        // rings (at most SELF_RING_CAP per vertex) are walked once.
+        let sc = self_collision as u64;
         let work = verts
-            .saturating_mul(1 + names.len() as u64)
+            .saturating_mul(1 + names.len() as u64 + sc)
             .saturating_mul(frames)
             .saturating_mul(substeps)
-            .saturating_add(tris);
-        let self_collision = self_collision.unwrap_or(ClothOptions::default().self_collision);
+            .saturating_add(tris)
+            .saturating_add(verts.saturating_mul(sc * SELF_RING_CAP as u64));
         cloth_memory_check(cmd.op_name(), verts, names.len() as u64, tris, self_collision, MAX_CLOTH_BYTES)?;
         if work <= MAX_CLOTH_WORK {
             return Ok(());

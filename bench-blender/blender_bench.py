@@ -2013,6 +2013,10 @@ class Cloth:
                 raise ValueError("blender.%s: not supported (rows are calibrated at Blender's defaults)" % k)
         self.quality = int(b.get("quality", 5))
         self.collision_quality = int(b.get("collision_quality", 2))
+        # Self-collision on, at Blender's own defaults (distance, friction,
+        # impulse clamp), like ours (on by default): like with like.
+        self.self_collision = bool(b.get("self_collision", True))
+        self.self_settings = {}
         self.colliders = []
         for c in p.get("colliders", []):
             pos, sizes, corners = GENERATORS[c["generator"]](**c.get("params", {}))
@@ -2029,9 +2033,10 @@ class Cloth:
         # depend on mass otherwise. The physical density is still recorded.
         self.true_vmass = self.density * _mesh_area(base) / n
         self.vmass = float(b.get("vertex_mass", self.true_vmass))
-        self.impl = ("Cloth modifier (quality %d, collision quality %d, vertex mass %.3g kg) + Collision "
-                     "modifier on %d collider(s), scene.frame_set per frame" % (
-                         self.quality, self.collision_quality, self.vmass, len(self.colliders)))
+        self.impl = ("Cloth modifier (quality %d, collision quality %d, self-collision %s, vertex mass %.3g kg) "
+                     "+ Collision modifier on %d collider(s), scene.frame_set per frame" % (
+                         self.quality, self.collision_quality, "on" if self.self_collision else "off",
+                         self.vmass, len(self.colliders)))
 
     def prepare(self, i):
         self._setup(self.quality)
@@ -2065,7 +2070,12 @@ class Cloth:
         cs.use_collision = bool(self.colliders)
         cs.collision_quality = self.collision_quality
         cs.distance_min = self.thickness
-        cs.use_self_collision = False
+        cs.use_self_collision = self.self_collision
+        # Blender's self-collision settings as it reports them (not set here).
+        self.self_settings = {
+            k: getattr(cs, k) for k in sorted(pr.identifier for pr in cs.bl_rna.properties)
+            if k.startswith("self_") and isinstance(getattr(cs, k), (bool, int, float, str))
+        }
         mod.point_cache.frame_start = 1
         mod.point_cache.frame_end = self.frames + 1
         self.mod = mod
@@ -2135,6 +2145,8 @@ class Cloth:
             "ms_to_rest": sum(self.frame_ms[:rest]) if rest else None,
             "quality_steps": self.quality,
             "collision_quality": self.collision_quality,
+            "self_collision": self.self_collision,
+            "self_collision_settings": self.self_settings,
             "vertex_mass": self.vmass,
             "true_vertex_mass": self.true_vmass,
             "pins_moved": pins_moved,

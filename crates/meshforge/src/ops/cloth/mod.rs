@@ -45,6 +45,8 @@ mod selfcol;
 
 pub use collide::{ClothCollider, ColliderHit};
 pub use presets::{fabric_preset, FabricPreset, FABRIC_PRESETS};
+/// Most vertices self-collision excludes around one vertex (its rings).
+pub const SELF_RING_CAP: usize = selfcol::RING_CAP;
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
@@ -731,14 +733,21 @@ impl ClothSim {
         let bend = color(bend, |b| b.v, n);
         let iso = color(iso, |b| b.v, n);
         let selfc = if opts.self_collision {
-            let lens: Vec<f32> = edges.iter().map(|e| e.2).filter(|&l| l > 0.0).collect();
+            let mut lens: Vec<f32> = edges.iter().map(|e| e.2).filter(|&l| l > 0.0).collect();
             let mean_edge = lens.iter().sum::<f32>() / lens.len().max(1) as f32;
+            // The median: a few very long edges do not move it.
+            let median_edge = if lens.is_empty() {
+                0.0
+            } else {
+                let q = lens.len() / 2;
+                *lens.select_nth_unstable_by(q, f32::total_cmp).1
+            };
             let links: Vec<(u32, u32)> = edges
                 .iter()
                 .map(|&(a, b, _)| (a, b))
                 .chain(shear.iter().map(|&(a, b, _)| (a, b)))
                 .collect();
-            selfcol::SelfCollision::new(n, tris, &links, opts.thickness, mean_edge)
+            selfcol::SelfCollision::new(n, tris, &links, opts.thickness, mean_edge, median_edge)
         } else {
             None
         };

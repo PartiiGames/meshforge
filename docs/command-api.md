@@ -2901,9 +2901,14 @@ With `self_collision` (default true) the cloth does not pass through
 itself: every vertex stays `min(thickness, 0.4 x mean edge)` from the
 cloth's triangles that are not within four links of it, with `friction`
 against them, so folds and stacked layers stay apart. A fold tighter
-than about four edges is left to the bending constraints. It costs time
-where the cloth moves unevenly (about +20 % on the benchmark's 20k-vertex
-table cloth) and about 1.3 KB more per cloth vertex; `false` skips it.
+than about four edges is left to the bending constraints. The exclusion
+counts links, not distance, and there is no edge-edge test: a strap or
+tube less than about eight edges around does not collide with itself, nor
+does the area around an n-gon or a pole (a vertex's rings stop at 128
+vertices). It costs time where the cloth moves unevenly (+6 to 9 % on the
+benchmark's 20k-vertex table cloth, 2.3x on its 40k-vertex sphere drape),
+counts as one more collider in the work budget, and takes about 1.3 KB
+more per cloth vertex; `false` skips it.
 
 A table cloth: a 1.6 m sheet over a round table.
 
@@ -2912,7 +2917,7 @@ A table cloth: a 1.6 m sheet over a round table.
   {"op":"create_primitive","kind":"cylinder","name":"table","radius":0.5,"height":0.8,"segments":64,"center":[0,0.4,0]},
   {"op":"create_primitive","kind":"grid","name":"cloth","nx":120,"ny":120,"size_x":1.6,"size_y":1.6},
   {"op":"transform","object":"cloth","target":"object","rotate_deg":[-90,0,0],"translate":[0,0.81,0]},
-  {"op":"cloth_simulate","object":"cloth","colliders":["table"],"frames":240}
+  {"op":"cloth_simulate","object":"cloth","colliders":["table"],"frames":180}
 ]
 ```
 
@@ -2942,8 +2947,9 @@ twice counts once), `frames` (0 or over 100000),
 `substeps` (0 or over 256), `density`, `stretch`, `shear`, `bend`,
 `damping`, `thickness`, `friction`, `fps`, `gravity` (out of range);
 `unknown_object` for a collider that does not exist; `budget_exceeded`
-(`limit_kind` `cloth`) when vertices x (1 + colliders) x frames x
-substeps (plus the colliders' evaluated triangles) is over 2^28
+(`limit_kind` `cloth`) when vertices x (1 + colliders, + 1 with
+`self_collision`) x frames x substeps (plus the colliders' evaluated
+triangles, and 128 per vertex with `self_collision`) is over 2^28
 (simulate fewer frames per call: the cloth keeps its shape between calls),
 or (`limit_kind` `cloth_memory`; field `object` or `colliders`, whichever
 needs more) when the estimated heap (768 bytes per cloth vertex, 1280

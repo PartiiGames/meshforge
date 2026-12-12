@@ -89,29 +89,52 @@ fn peak_per_vertex(m: &Mesh, col: &ClothCollider, self_collision: bool) -> f64 {
     peak as f64 / m.num_vertices() as f64
 }
 
+/// A flat `n`-gon of radius `r` at height `y` (one face).
+fn ngon(n: u32, r: f32, y: f32) -> Mesh {
+    let p: Vec<Point3> = (0..n)
+        .map(|i| {
+            let t = std::f32::consts::TAU * i as f32 / n as f32;
+            [r * t.cos(), y, r * t.sin()]
+        })
+        .collect();
+    Mesh::from_polygons(&p, &[(0..n).collect::<Vec<u32>>()]).unwrap()
+}
+
+/// A 1 cm sheet with one long thin triangle (a strap) beside it.
+fn sheet_with_strap(len: f32) -> Mesh {
+    let s = sheet(40, 0.4, 0.4, false);
+    let mut p: Vec<Point3> = s.positions().to_vec();
+    let mut f: Vec<Vec<u32>> = s.faces().map(|f| s.face_vertices(f).map(|v| v.raw()).collect()).collect();
+    let k = p.len() as u32;
+    p.extend([[0.25, 0.4, 0.0], [0.25 + len, 0.45, 0.005], [0.25 + len, 0.45, -0.005]]);
+    f.push(vec![k, k + 1, k + 2]);
+    Mesh::from_polygons(&p, &f).unwrap()
+}
+
 #[test]
 fn cloth_peak_fits_the_estimate() {
     let ball = ClothCollider::new(&Mesh::uv_sphere(0.3, 48, 24)).unwrap();
-    // (name, mesh, how many times the estimate its self-collision peak may
-    // take: a UV sphere's poles join 64 edges, so the vertices near them
-    // have far more neighbours within four links than on a sheet).
-    let cases: [(&str, Mesh, f64); 3] = [
-        ("quad sheet 80x80", sheet(80, 1.2, 0.4, false), 1.0),
-        ("triangle sheet 80x80", sheet(80, 1.2, 0.4, true), 1.0),
-        (
-            "uv sphere 64x32 as cloth",
-            {
-                let mut m = Mesh::uv_sphere(0.35, 64, 32);
-                for q in m.positions_mut() {
-                    q[1] += 0.8;
-                }
-                m
-            },
-            2.0,
-        ),
+    let mut sphere = Mesh::uv_sphere(0.35, 64, 32);
+    for q in sphere.positions_mut() {
+        q[1] += 0.8;
+    }
+    let mut cone = Mesh::cone(0.3, 0.3, 4000, true);
+    for q in cone.positions_mut() {
+        q[1] += 0.8;
+    }
+    // High-valence vertices (poles, a fan's centre, an apex) and oversized
+    // triangles must stay within the estimate too.
+    let cases: [(&str, Mesh); 7] = [
+        ("quad sheet 80x80", sheet(80, 1.2, 0.4, false)),
+        ("triangle sheet 80x80", sheet(80, 1.2, 0.4, true)),
+        ("uv sphere 64x32 as cloth", sphere),
+        ("6000-gon", ngon(6000, 0.3, 0.8)),
+        ("cone 4000 segments, capped", cone),
+        ("1 cm sheet and a 10 m strap", sheet_with_strap(10.0)),
+        ("1 cm sheet and a 1 km strap", sheet_with_strap(1000.0)),
     ];
     let mut fails = Vec::new();
-    for (name, m, slack) in &cases {
+    for (name, m) in &cases {
         let off = peak_per_vertex(m, &ball, false);
         let on = peak_per_vertex(m, &ball, true);
         eprintln!(
@@ -121,7 +144,7 @@ fn cloth_peak_fits_the_estimate() {
         if off > PER_VERTEX as f64 {
             fails.push(format!("{name}: {off:.0} > {PER_VERTEX} bytes per vertex"));
         }
-        let lim = slack * (PER_VERTEX + SELF_PER_VERTEX) as f64;
+        let lim = (PER_VERTEX + SELF_PER_VERTEX) as f64;
         if on > lim {
             fails.push(format!(
                 "{name}: {on:.0} > {lim:.0} bytes per vertex with self-collision"

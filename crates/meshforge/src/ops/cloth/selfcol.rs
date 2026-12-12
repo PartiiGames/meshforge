@@ -7,10 +7,16 @@
 //!   cloth's own shape is never a contact. A fold tighter than about that
 //!   many edges is left to the bending constraints (closer exclusions made
 //!   the contacts crumple sharp creases: on the benchmark's table cloth,
-//!   two rings left 191 crossing face pairs, four 11).
+//!   two rings left 191 crossing face pairs, four 11). The exclusion is by
+//!   links, not by distance, and there is no edge-edge test: a strap or
+//!   tube less than about eight edges around, and the area around an n-gon
+//!   or a pole (whose rings are cut at [`RING_CAP`] vertices), do not
+//!   collide with themselves.
 //! - **Candidates** are found on a hashed grid of triangle centroids, cell
 //!   by cell (each cell's vertices against the triangles gathered from the
-//!   27 cells around it), and kept in a list (a Verlet list): every pair
+//!   cells around it; triangles much larger than the cells sit on coarser
+//!   levels of the grid, see [`LEVELS`]), and kept in a list (a Verlet
+//!   list): every pair
 //!   closer than `radius + margin`, with the side of the triangle's plane
 //!   the vertex is on. The list is rebuilt only once the motions of the
 //!   vertices since the last build spread by more than `margin` (the box
@@ -39,12 +45,30 @@ use crate::math::{add, cross, dot, length, scale, sub, Point3};
 
 /// Links out from a vertex whose triangles it is never tested against.
 pub(super) const RINGS: u32 = 4;
+/// Most vertices one vertex's rings may hold (a 4-ring on a quad grid holds
+/// 80). The walk stops there, so high-valence vertices (an n-gon's fan
+/// centre, a cone's apex, a UV sphere's poles) cost at most this much each.
+pub(super) const RING_CAP: usize = 128;
+/// Grid levels: level `L` has cells `4^L` times the base cell, and each
+/// triangle is binned at the lowest level where it spans at most three
+/// cells per axis, so a triangle costs at most 27 grid entries however
+/// large it is.
+const LEVELS: u32 = 16;
+/// Cell coordinates are clamped to +-this (no overflow for far or
+/// non-finite positions).
+const CELL_CLAMP: f32 = (1u32 << 28) as f32;
 /// Contact distance, at most this many mean rest edges (and at most the
 /// cloth's `thickness`).
 pub(super) const RADIUS_EDGES: f32 = 0.4;
 /// Extra distance candidates are found at, in mean rest edges (fewer
-/// rebuilds, longer lists: 2 was fastest on the benchmark's cloths).
+/// rebuilds, longer lists: 2 was fastest on the benchmark's cloths). The
+/// mean is taken as at most [`MEDIAN_CAP`] median edges, so a few very long
+/// edges cannot make every pair a candidate.
 pub(super) const MARGIN_EDGES: f32 = 2.0;
+/// Most median rest edges the mean may count as for the margin (so the
+/// margin stays inside the [`RINGS`] exclusion and a flat sheet's own
+/// triangles are never candidates).
+pub(super) const MEDIAN_CAP: f32 = 1.5;
 
 /// Self-collision state of one cloth.
 #[derive(Clone, Debug)]
@@ -71,13 +95,15 @@ pub(super) struct SelfCollision {
 }
 
 impl SelfCollision {
-    /// `links`: the stretch and shear pairs; `mean_edge`: mean rest edge.
+    /// `links`: the stretch and shear pairs; `mean_edge` and
+    /// `median_edge`: the mean and median rest edge.
     pub(super) fn new(
         n: usize,
         tris: Vec<[u32; 3]>,
         links: &[(u32, u32)],
         thickness: f32,
         mean_edge: f32,
+        median_edge: f32,
     ) -> Option<SelfCollision> {
         let radius = thickness.min(RADIUS_EDGES * mean_edge);
         if !(radius > 0.0 && radius.is_finite()) || tris.is_empty() {
@@ -108,7 +134,11 @@ impl SelfCollision {
         let mut frontier: Vec<u32> = Vec::new();
         let mut next: Vec<u32> = Vec::new();
         // `tag` tells this walk's stamps from earlier ones.
-        let mut walk = |i: usize, tag: u64, out: &mut dyn FnMut(u32)| {
+        // The walk stops at RING_CAP vertices (in walk order), so its cost
+        // and the lists stay bounded at high valence.
+        let mut found: Vec<u32> = Vec::with_capacity(RING_CAP);
+        let mut walk = |i: usize, tag: u64, found: &mut Vec<u32>| {
+            found.clear();
             stamp[i] = tag;
             frontier.clear();
             frontier.push(i as u32);
@@ -121,7 +151,10 @@ impl SelfCollision {
                         if stamp[u as usize] != tag {
                             stamp[u as usize] = tag;
                             next.push(u);
-                            out(u);
+                            found.push(u);
+                            if found.len() == RING_CAP {
+                                return;
+                            }
                         }
                     }
                 }
@@ -131,20 +164,21 @@ impl SelfCollision {
         let mut ring_start = Vec::with_capacity(n + 1);
         ring_start.push(0u32);
         for i in 0..n {
-            let mut c = 0u32;
-            walk(i, i as u64, &mut |_| c += 1);
-            ring_start.push(ring_start[i] + c);
+            walk(i, i as u64, &mut found);
+            ring_start.push(ring_start[i] + found.len() as u32);
         }
+        // At most RING_CAP per vertex (counted before allocating).
         let mut ring: Vec<u32> = Vec::with_capacity(ring_start[n] as usize);
         for i in 0..n {
-            walk(i, (n + i) as u64, &mut |u| ring.push(u));
+            walk(i, (n + i) as u64, &mut found);
+            ring.extend_from_slice(&found);
         }
         Some(SelfCollision {
             tris,
             ring_start,
             ring,
             radius,
-            margin: MARGIN_EDGES * mean_edge,
+            margin: MARGIN_EDGES * mean_edge.min(MEDIAN_CAP * median_edge),
             built_at: Vec::new(),
             cand_start: Vec::new(),
             cand: Vec::new(),
@@ -167,7 +201,7 @@ impl SelfCollision {
     /// Rebuilds the candidate list once the vertices' motions since the
     /// last build spread by more than `margin` (see the module notes).
     fn refresh(&mut self, x: &[Point3], free: &[u32]) {
-        if !self.built_at.is_empty() && !free.is_empty() {
+        if !self.built_at.is_empty() {
             // Every vertex (pinned corners too) since the last build: a
             // pair can have closed by at most the spread of these motions.
             let disp = |i: usize| sub(x[i], self.built_at[i]);
@@ -222,38 +256,65 @@ impl SelfCollision {
         let find = self.radius + self.margin;
         let cell = find + reach;
         self.cand_start.clear();
-        self.cand.clear();
+        // The old list goes before the new one is found (lower peak).
+        self.cand = Vec::new();
         if !(cell > 0.0 && cell.is_finite()) {
             self.cand_start.resize(free.len() + 1, 0);
             return;
         }
-        let inv = 1.0 / cell;
-        let cell_of = |p: Point3| p.map(|c| libm::floorf(c * inv) as i32);
-        // Triangles by hashed cell (counting sort into buckets; a bucket may
-        // hold several cells, told apart by the distance test).
+        // Level L has cells of size `cell * 4^L`. A vertex within `find` of
+        // a triangle is within `find + rad` of its centroid, so binning the
+        // triangle in every level-L cell its centroid's ball of radius
+        // `extra = rad + find - size` touches (only the centroid's cell when
+        // that is not positive) puts it within one cell of the vertex's.
+        // Each triangle goes to the lowest level where `extra <= size`
+        // (at most 3 cells per axis); at level 0 that is every triangle up
+        // to `find + 2 * reach`.
+        let size_of = |l: u32| cell * (1u64 << (2 * l)) as f32;
+        let cell_of = |p: Point3, l: u32| {
+            let inv = 1.0 / size_of(l);
+            p.map(|c| libm::floorf(c * inv).clamp(-CELL_CLAMP, CELL_CLAMP) as i32)
+        };
+        // Triangles by hashed (level, cell) (counting sort into buckets; a
+        // bucket may hold several cells, told apart by the distance test).
         let nb = tris.len().next_power_of_two();
         let mask = nb as u32 - 1;
-        let bucket = |c: [i32; 3]| {
+        let bucket = |c: [i32; 3], l: u32| {
             ((c[0] as u32).wrapping_mul(73_856_093)
                 ^ (c[1] as u32).wrapping_mul(19_349_663)
-                ^ (c[2] as u32).wrapping_mul(83_492_791))
+                ^ (c[2] as u32).wrapping_mul(83_492_791)
+                ^ l.wrapping_mul(2_654_435_761))
                 & mask
         };
         let mut tb: Vec<(u32, u32)> = Vec::with_capacity(tris.len());
         let mut bs: Vec<u32> = Vec::new();
+        // Levels holding any triangle (bit L).
+        let mut used = 0u32;
         for t in 0..tris.len() {
-            if rad[t] <= reach {
-                tb.push((bucket(cell_of(cen[t])), t as u32));
+            let r = rad[t];
+            if !r.is_finite() || !cen[t].iter().all(|c| c.is_finite()) {
+                // A non-finite triangle has no contacts.
                 continue;
             }
-            let extra = rad[t] - reach;
-            let lo = cell_of(sub(cen[t], [extra; 3]));
-            let hi = cell_of(add(cen[t], [extra; 3]));
+            let mut l = 0;
+            while l + 1 < LEVELS && r + find > 2.0 * size_of(l) {
+                l += 1;
+            }
+            used |= 1 << l;
+            let extra = r + find - size_of(l);
+            if !(extra > 0.0) {
+                tb.push((bucket(cell_of(cen[t], l), l), t as u32));
+                continue;
+            }
+            let lo = cell_of(sub(cen[t], [extra; 3]), l);
+            let hi = cell_of(add(cen[t], [extra; 3]), l);
             bs.clear();
-            for cx in lo[0]..=hi[0] {
-                for cy in lo[1]..=hi[1] {
-                    for cz in lo[2]..=hi[2] {
-                        bs.push(bucket([cx, cy, cz]));
+            // At most 3 cells per axis below the top level; the top level
+            // (beyond any f32 scene) is cut to 3 as well.
+            for cx in lo[0]..=hi[0].min(lo[0].saturating_add(2)) {
+                for cy in lo[1]..=hi[1].min(lo[1].saturating_add(2)) {
+                    for cz in lo[2]..=hi[2].min(lo[2].saturating_add(2)) {
+                        bs.push(bucket([cx, cy, cz], l));
                     }
                 }
             }
@@ -289,8 +350,8 @@ impl SelfCollision {
             .iter()
             .enumerate()
             .map(|(k, &i)| {
-                let c = cell_of(x[i as usize]);
-                (bucket(c), c, k as u32)
+                let c = cell_of(x[i as usize], 0);
+                (bucket(c, 0), c, k as u32)
             })
             .collect();
         vs.sort_unstable();
@@ -307,8 +368,12 @@ impl SelfCollision {
         let find2 = find;
         // One group: its vertices against the triangles of the 27 cells
         // around theirs. Returns (free index, triangle, side).
-        let run = |&(g0, g1): &(u32, u32)| -> Vec<(u32, u32, f32)> {
+        // One group's result: (free index, count) per vertex with any
+        // candidates, and the candidates (triangle, side) in that order.
+        type Found = (Vec<(u32, u32)>, Vec<(u32, f32)>);
+        let run = |&(g0, g1): &(u32, u32)| -> Found {
             let c0 = vs[g0 as usize].1;
+            let group = &vs[g0 as usize..g1 as usize];
             let lo = [
                 c0[0] as f32 * cell,
                 c0[1] as f32 * cell,
@@ -324,6 +389,7 @@ impl SelfCollision {
                     bz,
                     br,
                     hit,
+                    seen,
                 } = &mut *st;
                 if mark.len() < n {
                     mark.resize(n, 0);
@@ -333,40 +399,60 @@ impl SelfCollision {
                 by.clear();
                 bz.clear();
                 br.clear();
-                let mut seen = [u32::MAX; 27];
-                let mut ns = 0;
-                for dx in -1..=1 {
-                    for dy in -1..=1 {
-                        for dz in -1..=1 {
-                            let b = bucket([c0[0] + dx, c0[1] + dy, c0[2] + dz]);
-                            if seen[..ns].contains(&b) {
-                                continue;
+                // The buckets of the cells around the group's, on every
+                // level in use (each bucket once). On level 0 the group is
+                // one cell; above it, the cells its vertices fall in.
+                seen.clear();
+                for l in 0..LEVELS {
+                    if used & (1 << l) == 0 {
+                        continue;
+                    }
+                    let (mut a, mut z) = (c0, c0);
+                    if l > 0 {
+                        a = [i32::MAX; 3];
+                        z = [i32::MIN; 3];
+                        for &(_, _, k) in group {
+                            let c = cell_of(x[free[k as usize] as usize], l);
+                            for d in 0..3 {
+                                a[d] = a[d].min(c[d]);
+                                z[d] = z[d].max(c[d]);
                             }
-                            seen[ns] = b;
-                            ns += 1;
-                            for j in start[b as usize] as usize..start[b as usize + 1] as usize {
-                                // Keep entries that can reach the group's
-                                // cell at all.
-                                let lim = find2 + er[j];
-                                let p = [ex[j], ey[j], ez[j]];
-                                let mut d2 = 0.0;
-                                for a in 0..3 {
-                                    let o = (lo[a] - p[a]).max(p[a] - lo[a] - cell).max(0.0);
-                                    d2 += o * o;
-                                }
-                                if d2 > lim * lim {
-                                    continue;
-                                }
-                                ids.push(order[j]);
-                                bx.push(p[0]);
-                                by.push(p[1]);
-                                bz.push(p[2]);
-                                br.push(lim * lim);
+                        }
+                    }
+                    // Clamped coordinates: +-1 cannot overflow.
+                    for cx in a[0] - 1..=z[0] + 1 {
+                        for cy in a[1] - 1..=z[1] + 1 {
+                            for cz in a[2] - 1..=z[2] + 1 {
+                                seen.push(bucket([cx, cy, cz], l));
                             }
                         }
                     }
                 }
-                let mut out = Vec::new();
+                seen.sort_unstable();
+                seen.dedup();
+                for &b in seen.iter() {
+                    for j in start[b as usize] as usize..start[b as usize + 1] as usize {
+                        // Keep entries that can reach the group's cell at
+                        // all.
+                        let lim = find2 + er[j];
+                        let p = [ex[j], ey[j], ez[j]];
+                        let mut d2 = 0.0;
+                        for a in 0..3 {
+                            let o = (lo[a] - p[a]).max(p[a] - lo[a] - cell).max(0.0);
+                            d2 += o * o;
+                        }
+                        if d2 > lim * lim {
+                            continue;
+                        }
+                        ids.push(order[j]);
+                        bx.push(p[0]);
+                        by.push(p[1]);
+                        bz.push(p[2]);
+                        br.push(lim * lim);
+                    }
+                }
+                let mut out: Vec<(u32, f32)> = Vec::new();
+                let mut counts: Vec<(u32, u32)> = Vec::new();
                 let m = bx.len();
                 // Padded to whole 8-byte words for the scan below.
                 hit.clear();
@@ -407,50 +493,59 @@ impl SelfCollision {
                             }
                             if let Some((dist, side)) = point_tri(p, tv.map(|v| x[v as usize])) {
                                 if dist < find2 {
-                                    out.push((k, t, side));
+                                    out.push((t, side));
                                 }
                             }
                         }
                     }
-                    out[first..].sort_unstable_by_key(|a| a.1);
+                    // Clear the marks (the scratch outlives this build).
+                    mark[i as usize] = 0;
+                    for &v in this.rings(i) {
+                        mark[v as usize] = 0;
+                    }
+                    out[first..].sort_unstable_by_key(|a| a.0);
                     let mut w = first;
                     for r in first..out.len() {
-                        if r == first || out[r].1 != out[w - 1].1 {
+                        if r == first || out[r].0 != out[w - 1].0 {
                             out[w] = out[r];
                             w += 1;
                         }
                     }
                     out.truncate(w);
+                    if w > first {
+                        counts.push((k, (w - first) as u32));
+                    }
                 }
-                out
+                out.shrink_to_fit();
+                (counts, out)
             })
         };
         #[cfg(feature = "rayon")]
-        let per: Vec<Vec<(u32, u32, f32)>> = {
+        let per: Vec<Found> = {
             use rayon::prelude::*;
             groups.par_iter().with_min_len(64).map(run).collect()
         };
         #[cfg(not(feature = "rayon"))]
-        let per: Vec<Vec<(u32, u32, f32)>> = groups.iter().map(run).collect();
+        let per: Vec<Found> = groups.iter().map(run).collect();
         // Candidates by free index: each vertex is in one group, its
         // candidates there already sorted by triangle.
         self.cand_start.resize(free.len() + 1, 0);
-        for g in &per {
-            for &(k, _, _) in g {
-                self.cand_start[k as usize + 1] += 1;
+        for (counts, _) in &per {
+            for &(k, c) in counts {
+                self.cand_start[k as usize + 1] = c;
             }
         }
         for k in 0..free.len() {
             self.cand_start[k + 1] += self.cand_start[k];
         }
         let total = self.cand_start[free.len()] as usize;
-        self.cand.resize(total, (0, 0.0));
-        self.cand.shrink_to(total.max(self.cand.capacity() / 2));
-        let mut at: Vec<u32> = self.cand_start[..free.len()].to_vec();
-        for g in per {
-            for (k, t, side) in g {
-                self.cand[at[k as usize] as usize] = (t, side);
-                at[k as usize] += 1;
+        self.cand = vec![(0, 0.0); total];
+        for (counts, found) in per {
+            let mut r = 0;
+            for (k, c) in counts {
+                let (at, c) = (self.cand_start[k as usize] as usize, c as usize);
+                self.cand[at..at + c].copy_from_slice(&found[r..r + c]);
+                r += c;
             }
         }
     }
@@ -465,6 +560,10 @@ impl SelfCollision {
         free: &[u32],
         friction: f32,
     ) {
+        if free.is_empty() {
+            self.contacts = 0;
+            return;
+        }
         self.refresh(x, free);
         let r = self.radius;
         let cap = self.radius + self.margin;
@@ -540,8 +639,9 @@ impl SelfCollision {
 /// Per-thread scratch for the candidate search.
 #[derive(Default)]
 struct Scratch {
-    /// Ring marks by vertex slot (a tag is a vertex id + 1, so stale tags
-    /// from earlier vertices never match the current one).
+    /// Ring marks by vertex slot: `i + 1` on vertex `i` and its rings while
+    /// `i`'s candidates are found, zero otherwise (cleared after each
+    /// vertex, so no mark outlives it into another cloth on this thread).
     mark: Vec<u32>,
     /// Gathered entries of one cell group: triangle, centroid, squared reach.
     ids: Vec<u32>,
@@ -550,6 +650,8 @@ struct Scratch {
     bz: Vec<f32>,
     br: Vec<f32>,
     hit: Vec<u8>,
+    /// Buckets gathered for one cell group.
+    seen: Vec<u32>,
 }
 
 std::thread_local! {
