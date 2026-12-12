@@ -8,3 +8,4 @@ pub mod sha256;
 pub mod curvefile;
 pub mod pbr;
 pub mod fur;
+pub mod garment;
