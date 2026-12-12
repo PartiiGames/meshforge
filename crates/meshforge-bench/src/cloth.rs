@@ -108,12 +108,14 @@ pub fn options(p: &Value) -> Result<ClothOptions, String> {
 }
 
 /// Blender's default cloth in the case, in our units: bending and shear
-/// stiffness (N·m, N/m) set on `opts`, each unless the case's `meshforge`
-/// block sets it. Nothing when the case has no
-/// `blender.vertex_mass`. All three were measured black-box on Blender
-/// 5.0.1 at its default stiffness (bench-blender/README.md, "Cloth
-/// bending" and "Cloth membrane"), with `h` the mesh's mean edge length,
-/// `m` Blender's vertex mass and `ρ` our mass per area:
+/// stiffness (N·m, N/m), collider friction ([`blender_friction`]) and air
+/// damping ([`BLENDER_AIR_DRAG`]) set on `opts`, each unless the case's
+/// `meshforge` block sets it. Nothing when the case has no
+/// `blender.vertex_mass`. All were measured black-box on Blender 5.0.1
+/// at its default stiffness (bench-blender/README.md, "Cloth bending",
+/// "Cloth membrane", "Cloth friction", "Cloth air drag"), with `h` the
+/// mesh's mean edge length, `m` Blender's vertex mass and `ρ` our mass per
+/// area:
 ///
 /// - bending (Peirce cantilever, `cantilever.py`): bending length
 ///   `c³ ≈ 0.022·s·h³/m` at bending stiffness `s` = 0.5 (within about 20%
@@ -158,7 +160,79 @@ pub fn blender_material(p: &Value, mesh: &Mesh, opts: &mut ClothOptions) {
     if !ours("shear") {
         opts.shear = (rho * BLENDER_SHEAR_N * h / m * OUR_SHEAR_PER_G) as f32;
     }
+    if !ours("friction") {
+        opts.friction = blender_friction(p) as f32;
+    }
+    if !ours("damping") {
+        opts.damping = (BLENDER_AIR_DRAG * BLENDER_AIR_DAMPING / m) as f32;
+    }
 }
+
+/// Blender's cloth air damping as a velocity decay rate (1/s):
+/// `c = 0.239·air_damping / vertex mass`, measured black-box with free
+/// falls (`bench-blender/airdrag.py`, README "Cloth air drag"): linear in
+/// the speed (the fit dv/dt = A - c·v leaves under 1 % residual at 0.3 kg
+/// and heavier; up to about 10 % at 0.15 kg), the same for a flat and an
+/// edge-on patch, and independent of the edge length and the patch size,
+/// over air damping 0.5 to 5 and vertex mass 0.15 to 1.2 kg (quality 2
+/// within 4 % of quality 5; at 0.075 kg it falls 7.5 to 20 % short). Our
+/// `damping` is that rate exactly. Blender's gravity response (0.576·|g|
+/// in free fall) is not copied.
+const BLENDER_AIR_DRAG: f64 = 0.239;
+/// Blender's default cloth air damping (the rows do not set it).
+const BLENDER_AIR_DAMPING: f64 = 1.0;
+
+/// Blender's collider cloth friction (`collision.cloth_friction`) at its
+/// default, 5, as our Coulomb coefficient. Measured black-box with the
+/// incline test (`bench-blender/friction.py`, README "Cloth friction") at
+/// Blender vertex mass 0.3 kg, the rows' (at 0.15 kg the breakaway angle is
+/// about 18 % steeper; other masses were not measured, and a case with
+/// another `blender.vertex_mass` gets a warning): a 10 cm patch on a tilted
+/// plane breaks away at `tan θ = 0.026` with collision quality 2 and
+/// `0.045` with 5 (the edge length does not change it), and above that
+/// slides like our Coulomb friction at the same `tan θ` (speed against each
+/// solver's frictionless slide at the same quality within about 0.1 from 3
+/// to 45 degrees). The cloth's own `collision_settings.friction` changes
+/// nothing there. Other collision qualities interpolate the measured ones,
+/// per unit of friction: 1: 0.0046 and 3: 0.0080 (measured at friction 20
+/// only), 2: 0.0052 and 5: 0.0090 (measured at friction 5 and 20).
+pub fn blender_friction(p: &Value) -> f64 {
+    if let Some(m) = p
+        .get("blender")
+        .and_then(|b| b.get("vertex_mass"))
+        .and_then(Value::as_f64)
+    {
+        if (m - CALIBRATED_VERTEX_MASS).abs() > 1e-9 {
+            static WARN: std::sync::Once = std::sync::Once::new();
+            WARN.call_once(|| {
+                eprintln!(
+                    "warning: cloth friction is calibrated at Blender vertex mass {CALIBRATED_VERTEX_MASS} kg, this case has {m}"
+                )
+            });
+        }
+    }
+    let cq = p
+        .get("blender")
+        .and_then(|b| b.get("collision_quality"))
+        .and_then(Value::as_f64)
+        .unwrap_or(2.0);
+    const PER_UNIT: [(f64, f64); 4] = [(1.0, 0.0046), (2.0, 0.0052), (3.0, 0.0080), (5.0, 0.0090)];
+    let k = if cq <= PER_UNIT[0].0 {
+        PER_UNIT[0].1
+    } else if cq >= PER_UNIT[3].0 {
+        PER_UNIT[3].1
+    } else {
+        let i = PER_UNIT.iter().position(|&(q, _)| q >= cq).unwrap();
+        let ((q0, k0), (q1, k1)) = (PER_UNIT[i - 1], PER_UNIT[i]);
+        k0 + (k1 - k0) * (cq - q0) / (q1 - q0)
+    };
+    k * BLENDER_COLLIDER_FRICTION
+}
+
+/// Blender's default collider cloth friction (the rows do not set it).
+const BLENDER_COLLIDER_FRICTION: f64 = 5.0;
+/// The Blender vertex mass [`blender_friction`] was measured at.
+const CALIBRATED_VERTEX_MASS: f64 = 0.3;
 
 /// Blender's in-plane shear force per unit shear at its default shear (5),
 /// measured with `membrane.py shear`.
@@ -270,6 +344,8 @@ pub fn prepare(op: &str, p: &Value, _input: &Value) -> Option<Result<(String, Ru
                 "bend": opts.bend,
                 "stretch": opts.stretch,
                 "shear": opts.shear,
+                "friction": opts.friction,
+                "damping": opts.damping,
                 "constraints": { "stretch_shear": ns, "bend": nb, "attach": na, "colours": nc },
                 "self_report": {
                     "max_strain": rep.max_strain,
@@ -308,4 +384,38 @@ pub fn converged(case: &Value, input: &Mesh) -> Result<Option<Mesh>, String> {
     let mut m = input.clone();
     sim.write_back(&mut m);
     Ok(Some(m))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quad() -> Mesh {
+        let p = [[0.0, 0.0, 0.0], [0.01, 0.0, 0.0], [0.01, 0.01, 0.0], [0.0, 0.01, 0.0]];
+        Mesh::from_polygons(&p, &[[0u32, 1, 2, 3]]).unwrap()
+    }
+
+    /// The rows' Blender default cloth (air damping 1, vertex mass 0.3 kg)
+    /// becomes our `damping` 0.239 / 0.3; a case's own `meshforge.damping`
+    /// wins.
+    #[test]
+    fn blender_material_sets_calibrated_damping_unless_overridden() {
+        let m = quad();
+        let p = json!({"blender": {"vertex_mass": 0.3}});
+        let mut o = options(&p).unwrap();
+        blender_material(&p, &m, &mut o);
+        assert!((o.damping - 0.797).abs() < 1e-3, "damping {}", o.damping);
+        assert!((o.friction - 0.026).abs() < 1e-6, "friction {}", o.friction);
+
+        let p = json!({"blender": {"vertex_mass": 0.3}, "meshforge": {"damping": 2.5}});
+        let mut o = options(&p).unwrap();
+        blender_material(&p, &m, &mut o);
+        assert_eq!(o.damping, 2.5);
+
+        // No Blender vertex mass: nothing is calibrated, our default stays.
+        let p = json!({});
+        let mut o = options(&p).unwrap();
+        blender_material(&p, &m, &mut o);
+        assert_eq!(o.damping, ClothOptions::default().damping);
+    }
 }
