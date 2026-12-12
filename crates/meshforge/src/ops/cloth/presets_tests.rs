@@ -266,7 +266,7 @@ const AT_STRAIN_FLOOR: [&str; 3] = ["cotton", "wool", "leather"];
 /// 0.226 %), with headroom.
 const STRAIN_FLOOR: f32 = 0.0027;
 /// Leather's in-plane shear at the default substeps is capped the same
-/// way: its drop stays at about 1.33x Blender's (0.142 mm vs 0.107 mm).
+/// way: its drop stays at about 1.39x Blender's (0.1488 mm vs 0.1067 mm).
 const LEATHER_DROP_MAX: f32 = 0.00015;
 
 /// Every preset against Blender's measurements, within the stated
