@@ -148,8 +148,15 @@ fn cloth_drape_hash() -> u64 {
 /// bits. With `self_collision` false the result differs (the contacts act).
 #[cfg(feature = "command")]
 fn cloth_self_hash_with(self_collision: bool) -> u64 {
+    cloth_strip_hash(self_collision, false)
+}
+
+/// The strip of [`cloth_self_hash_with`] with `self_collision` and
+/// `truncate` set.
+#[cfg(feature = "command")]
+fn cloth_strip_hash(self_collision: bool, truncate: bool) -> u64 {
     let batch = format!(
-        r#"[{{"op":"create_primitive","kind":"grid","name":"strip","nx":8,"ny":60,"size_x":0.2,"size_y":1.5,"center":[0,0.76,0]}},{{"op":"create_primitive","kind":"cube","name":"floor","size":[2,0.2,2],"center":[0,-0.1,0]}},{{"op":"cloth_simulate","object":"strip","colliders":["floor"],"frames":36,"until_rest":false,"gravity":[0,-9.81,0.5],"self_collision":{self_collision}}}]"#
+        r#"[{{"op":"create_primitive","kind":"grid","name":"strip","nx":8,"ny":60,"size_x":0.2,"size_y":1.5,"center":[0,0.76,0]}},{{"op":"create_primitive","kind":"cube","name":"floor","size":[2,0.2,2],"center":[0,-0.1,0]}},{{"op":"cloth_simulate","object":"strip","colliders":["floor"],"frames":36,"until_rest":false,"gravity":[0,-9.81,0.5],"self_collision":{self_collision},"truncate":{truncate}}}]"#
     );
     let mut s = meshforge::command::Session::new();
     let out = s.apply_json(&batch);
@@ -181,6 +188,13 @@ fn cloth_moving_hash() -> u64 {
 #[cfg(feature = "command")]
 fn cloth_self_hash() -> u64 {
     cloth_self_hash_with(true)
+}
+
+/// The same strip with `truncate` (and self-collision): the truncation's
+/// per-vertex minimum is taken in parallel, so threads must not change it.
+#[cfg(feature = "command")]
+fn cloth_truncate_hash() -> u64 {
+    cloth_strip_hash(true, true)
 }
 
 /// A 1500-segment cone dropped as cloth: thousands of bending hinges share
@@ -220,6 +234,11 @@ fn cases() -> Vec<Case> {
     v.push(Case {
         name: "cloth/self".to_string(),
         run: Box::new(cloth_self_hash),
+    });
+    #[cfg(feature = "command")]
+    v.push(Case {
+        name: "cloth/truncate".to_string(),
+        run: Box::new(cloth_truncate_hash),
     });
     #[cfg(feature = "command")]
     v.push(Case {

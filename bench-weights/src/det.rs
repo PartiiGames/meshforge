@@ -161,8 +161,14 @@ fn cloth_drape_hash() -> u64 {
 /// `self_collision`, trig-free inputs): FNV-1a 64 over its positions as f32
 /// bits. With `self_collision` false the result differs (the contacts act).
 fn cloth_self_hash_with(self_collision: bool) -> u64 {
+    cloth_strip_hash(self_collision, false)
+}
+
+/// The strip with `self_collision` and `truncate` set (tests/determinism.rs
+/// `cloth/truncate` is `(true, true)`).
+fn cloth_strip_hash(self_collision: bool, truncate: bool) -> u64 {
     let batch = format!(
-        r#"[{{"op":"create_primitive","kind":"grid","name":"strip","nx":8,"ny":60,"size_x":0.2,"size_y":1.5,"center":[0,0.76,0]}},{{"op":"create_primitive","kind":"cube","name":"floor","size":[2,0.2,2],"center":[0,-0.1,0]}},{{"op":"cloth_simulate","object":"strip","colliders":["floor"],"frames":36,"until_rest":false,"gravity":[0,-9.81,0.5],"self_collision":{self_collision}}}]"#
+        r#"[{{"op":"create_primitive","kind":"grid","name":"strip","nx":8,"ny":60,"size_x":0.2,"size_y":1.5,"center":[0,0.76,0]}},{{"op":"create_primitive","kind":"cube","name":"floor","size":[2,0.2,2],"center":[0,-0.1,0]}},{{"op":"cloth_simulate","object":"strip","colliders":["floor"],"frames":36,"until_rest":false,"gravity":[0,-9.81,0.5],"self_collision":{self_collision},"truncate":{truncate}}}]"#
     );
     let mut s = meshforge::command::Session::new();
     let out = s.apply_json(&batch);
@@ -200,6 +206,7 @@ pub fn run() {
     println!("    (\"cloth/drape\", 0x{:016x}),", cloth_drape_hash());
     println!("    (\"cloth/self\", 0x{:016x}),", cloth_self_hash());
     println!("    (\"cloth/moving\", 0x{:016x}),", cloth_moving_hash());
+    println!("    (\"cloth/truncate\", 0x{:016x}),", cloth_strip_hash(true, true));
     let Some(d) = dir() else {
         println!("SKIP: testdata/cc0 not found");
         return;
