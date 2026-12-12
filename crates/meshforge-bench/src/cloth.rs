@@ -70,6 +70,45 @@ pub const BLENDER_STIFFNESS_KEYS: [&str; 4] = [
 /// Blender's default cloth bending stiffness.
 const BLENDER_BENDING: f64 = 0.5;
 
+/// Measured correction of the Peirce bending `ρ·|g|·0.022·s·h³/m` for the
+/// bench's own cloth (Blender's default bending 0.5 at its 0.3 kg vertex
+/// mass, our density 0.15 at the default 32 substeps), by mean edge length
+/// `h` (m): the nominal `bend` is divided by it. Measured with the same
+/// cantilever on both sides at each bench row's edge length (strip of
+/// edge `h`, overhang 10 edges, gravity lowered to 0.00395 so the strip
+/// bends 20° to 70° while the stiffness per substep stays the bench's):
+/// `F = (c_ours / c_Blender)³` at the nominal `bend` (bench-blender/README.md,
+/// "Cloth bending at the bench's own scale"). Two effects in one: our quad
+/// strip bends about 3.9x stiffer than its nominal `bend`, and Blender's
+/// bending length does not scale with `h` as `c³ ∝ h³` (at 2.7 mm it is
+/// 0.37 of that, at 1 cm 1.41). The 1.143 cm point is the least sure: our
+/// strip's own factor there was 3.06 at frame 7680 (3.00 at 3840), still
+/// creeping, and was never re-run at 10x or 100x the bench's ratio, where
+/// the other two edge lengths gave 3.7 to 4.3. Measured at Blender vertex mass 0.3 kg
+/// only (other masses warn once). Between 2.7 mm and 1 cm the value is
+/// interpolated, not measured (Blender's ratio to the formula is not
+/// monotonic there). F was measured at reduced gravity and is applied at
+/// full gravity: that transfer is assumed, and the only evidence for it is
+/// the bench shapes getting closer on three of four rows.
+const BEND_CORRECTION: [(f64, f64); 3] = [(0.0027, 10.4), (0.01, 2.73), (0.01143, 2.71)];
+
+/// [`BEND_CORRECTION`] at edge length `h`: log-log interpolated between the
+/// measured edge lengths, the nearest one's value outside them.
+pub fn bend_correction(h: f64) -> f64 {
+    let t = &BEND_CORRECTION;
+    if h <= t[0].0 {
+        return t[0].1;
+    }
+    for w in t.windows(2) {
+        let ((h0, f0), (h1, f1)) = (w[0], w[1]);
+        if h <= h1 {
+            let a = (h / h0).ln() / (h1 / h0).ln();
+            return (f0.ln() + a * (f1.ln() - f0.ln())).exp();
+        }
+    }
+    t[t.len() - 1].1
+}
+
 /// Our solver's options for a case: the shared physical setup, plus our
 /// own `meshforge` block (substeps, stiffness).
 pub fn options(p: &Value) -> Result<ClothOptions, String> {
@@ -119,8 +158,10 @@ pub fn options(p: &Value) -> Result<ClothOptions, String> {
 ///
 /// - bending (Peirce cantilever, `cantilever.py`): bending length
 ///   `c³ ≈ 0.022·s·h³/m` at bending stiffness `s` = 0.5 (within about 20%
-///   over h 5 mm to 2 cm, m 3e-5 to 3e-3 kg); the same `c` for us is
-///   `B = ρ·|g|·c³`.
+///   over h 5 mm to 2 cm, m 3e-5 to 3e-3 kg); the same `c` for us would be
+///   `B = ρ·|g|·c³`, divided by [`bend_correction`] (measured: at the
+///   bench's own edge lengths and substeps our strip with that `B` bends
+///   2.7x to 10x stiffer than Blender's).
 /// - stretch (`membrane.py tensile`, a strip hanging from its top row):
 ///   Blender's strip strains 0.253 % (1 cm edges); ours at the default
 ///   `stretch` 5000 strains 0.235 % (`membrane_debug`), so stretch stays at
@@ -155,7 +196,15 @@ pub fn blender_material(p: &Value, mesh: &Mesh, opts: &mut ClothOptions) {
     let g = opts.gravity.iter().map(|&x| (x as f64).powi(2)).sum::<f64>().sqrt();
     let ours = |k: &str| p.get("meshforge").and_then(|b| b.get(k)).is_some();
     if !ours("bend") {
-        opts.bend = (rho * g * 0.022 * BLENDER_BENDING * h.powi(3) / m) as f32;
+        if (m - CALIBRATED_VERTEX_MASS).abs() > 1e-9 {
+            static WARN: std::sync::Once = std::sync::Once::new();
+            WARN.call_once(|| {
+                eprintln!(
+                    "warning: cloth bend correction is measured at Blender vertex mass {CALIBRATED_VERTEX_MASS} kg, this case has {m}"
+                )
+            });
+        }
+        opts.bend = (rho * g * 0.022 * BLENDER_BENDING * h.powi(3) / m / bend_correction(h)) as f32;
     }
     if !ours("shear") {
         opts.shear = (rho * BLENDER_SHEAR_N * h / m * OUR_SHEAR_PER_G) as f32;
@@ -417,5 +466,21 @@ mod tests {
         let mut o = options(&p).unwrap();
         blender_material(&p, &m, &mut o);
         assert_eq!(o.damping, ClothOptions::default().damping);
+    }
+}
+
+#[cfg(test)]
+mod bend_tests {
+    use super::*;
+
+    #[test]
+    fn bend_correction_hits_the_measured_points_and_clamps() {
+        for (h, f) in BEND_CORRECTION {
+            assert!((bend_correction(h) - f).abs() < 1e-9);
+        }
+        assert_eq!(bend_correction(0.001), BEND_CORRECTION[0].1);
+        assert_eq!(bend_correction(0.05), BEND_CORRECTION[2].1);
+        let mid = bend_correction(0.005);
+        assert!(mid < 10.4 && mid > 2.73, "{mid}");
     }
 }
