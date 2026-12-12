@@ -216,16 +216,27 @@ impl Mesh {
     /// repeated edge, as solidify with rims makes from a valid mesh). Then
     /// the builder would neither clean, cut nor split anything, and the
     /// half-edges can be numbered directly. Every corner must be paired.
+    /// Too many positions or corners and non-finite positions give the
+    /// builder's errors.
     #[cfg(feature = "modifiers")]
     pub(crate) fn from_closed_paired(
         positions: Vec<Point3>,
         corners: &[u32],
         offsets: &[u32],
         partner: &[u32],
-    ) -> (Mesh, BuildReport) {
+    ) -> Result<(Mesh, BuildReport), BuildError> {
         let nc = corners.len();
         let nf = offsets.len() - 1;
-        assert!(partner.len() == nc && nc < (DEAD / 4) as usize);
+        if positions.len() >= (DEAD / 4) as usize || nc >= (DEAD / 4) as usize {
+            return Err(BuildError::TooLarge);
+        }
+        if let Some(i) = positions
+            .iter()
+            .position(|p| !(p[0].is_finite() && p[1].is_finite() && p[2].is_finite()))
+        {
+            return Err(BuildError::NonFinitePosition { vertex: i });
+        }
+        assert_eq!(partner.len(), nc);
         debug_assert!(!partner.contains(&NONE));
         debug_assert!(pairing_holds(partner, corners, &{
             let mut cto = vec![0u32; nc];
@@ -297,7 +308,7 @@ impl Mesh {
             f_he,
             ..Mesh::default()
         };
-        (mesh, report)
+        Ok((mesh, report))
     }
 
     /// Same result as [`Mesh::from_flat_polygons`], faster when the soup is

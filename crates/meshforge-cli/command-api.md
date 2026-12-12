@@ -2923,8 +2923,9 @@ border; `offset` 0, the default, centres the wall on the cloth) at the end
 of the object's modifier stack, replacing any trailing `subdivide` and
 `solidify` entries, so calling `cloth_simulate` again with a look does not
 stack a second one (`{"thickness":0,"subdivide":0}` removes it). `export_glb`
-evaluates the stack; its default `auto` normals shade the folds smooth and
-the rims hard. A wall reaching further from the cloth than the collision
+evaluates the stack; its default `auto` normals shade folds smooth where
+neighbouring faces meet at under 30 degrees, and sharper creases and the
+rims hard. A wall reaching further from the cloth than the collision
 `thickness` (`thickness` x (1 + |`offset`|) / 2) is warned about: it may show
 inside the colliders. The library's `ops::cloth::apply_look` and
 `look_frames` build the same mesh per frame (the topology is the same in

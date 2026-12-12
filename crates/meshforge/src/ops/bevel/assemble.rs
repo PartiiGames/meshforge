@@ -204,12 +204,22 @@ impl<'m> Out<'m> {
     /// Builds the mesh and fills every layer. Returns the new mesh and the
     /// output face count of the original faces (`nf`): faces `>= nf` are new.
     pub(crate) fn finish(self, harden: bool, nf: usize) -> Result<(Mesh, Vec<u32>), String> {
+        self.finish_with_vertex_origin(harden, nf).map(|(m, f, _)| (m, f))
+    }
+
+    /// [`Out::finish`], also returning each output vertex's soup vertex
+    /// (the builder's `vertex_origin`: split copies share their origin).
+    pub(crate) fn finish_with_vertex_origin(
+        self,
+        harden: bool,
+        nf: usize,
+    ) -> Result<(Mesh, Vec<u32>, Vec<u32>), String> {
         let m = self.m;
         #[cfg(feature = "modifiers")]
         let built = match &self.partner {
-            Some(p) if self.tiles == 1 && self.closed && !p.contains(&NONE) => Ok(
-                Mesh::from_closed_paired(self.pos, &self.corners, &self.offsets, p),
-            ),
+            Some(p) if self.tiles == 1 && self.closed && !p.contains(&NONE) => {
+                Mesh::from_closed_paired(self.pos, &self.corners, &self.offsets, p)
+            }
             Some(p) if self.tiles == 1 => {
                 Mesh::from_flat_polygons_paired(self.pos, &self.corners, &self.offsets, p)
             }
@@ -292,7 +302,7 @@ impl<'m> Out<'m> {
         if harden {
             harden_normals(&mut nm, &origin, nf);
         }
-        Ok((nm, origin))
+        Ok((nm, origin, rep.vertex_origin))
     }
 }
 

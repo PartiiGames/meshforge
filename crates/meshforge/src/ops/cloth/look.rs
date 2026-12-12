@@ -23,7 +23,9 @@
 use crate::attr::{AttrData, AttrDomain, AttrKind, NORMAL, TANGENT};
 use crate::math::Point3;
 use crate::mesh::Mesh;
-use crate::modifiers::{predict_solidify_faces, solidify_with, ModifierKind, SolidifyOptions};
+use crate::modifiers::{
+    predict_solidify_faces, solidify_with, ModifierKind, SolidifyOptions, SHELL_SOURCE,
+};
 use crate::ops::{corner_normals, subdivide_catmull_clark, NormalMode};
 use crate::MAX_COORDINATE;
 
@@ -200,7 +202,8 @@ fn apply_in_place(m: &mut Mesh, look: &ClothLook) -> Result<(), LookError> {
     // smooth shells are shaded with them, so they are computed once.
     let need = look.normals == LookNormals::SmoothShells || look.thickness > 0.0;
     let vn = need.then(|| m.vertex_normals());
-    let (nv, nf) = (m.vertex_slots(), m.face_slots());
+    let nf = m.face_slots();
+    let mut source: Vec<u32> = Vec::new();
     let smooth = if look.thickness > 0.0 {
         let o = SolidifyOptions {
             thickness: look.thickness,
@@ -211,7 +214,8 @@ fn apply_in_place(m: &mut Mesh, look: &ClothLook) -> Result<(), LookError> {
         let keep = (look.normals == LookNormals::SmoothShells)
             .then(|| vn.clone())
             .flatten();
-        solidify_with(m, &o, vn).map_err(|e| LookError::Internal(e.to_string()))?;
+        solidify_with(m, &o, vn, Some(&mut source))
+            .map_err(|e| LookError::Internal(e.to_string()))?;
         keep
     } else {
         vn.filter(|_| look.normals == LookNormals::SmoothShells)
@@ -219,7 +223,7 @@ fn apply_in_place(m: &mut Mesh, look: &ClothLook) -> Result<(), LookError> {
     let n = match (look.normals, smooth) {
         (LookNormals::None, _) => return Ok(()),
         (LookNormals::Auto(a), _) => corner_normals(m, NormalMode::Auto { angle_deg: a }),
-        (LookNormals::SmoothShells, Some(vn)) => smooth_shell_normals(m, &vn, nv, nf),
+        (LookNormals::SmoothShells, Some(vn)) => smooth_shell_normals(m, &vn, &source, nf),
         (LookNormals::SmoothShells, None) => unreachable!("computed above"),
     };
     m.add_attr(AttrDomain::Corner, NORMAL, AttrKind::Vec3);
@@ -229,25 +233,19 @@ fn apply_in_place(m: &mut Mesh, look: &ClothLook) -> Result<(), LookError> {
 }
 
 /// Corner normals of a solidified surface (or the surface itself when
-/// nothing was added): `vn` are the surface's vertex normals, `nv` / `nf` its
-/// vertex and face slots before solidify (no tombstones). Solidify keeps the
-/// input faces (outer shell) first, then one inner face per input face, then
-/// the rims; an inner vertex is the twin of the `k`-th used input vertex.
+/// nothing was added, `source` empty): `vn` are the surface's vertex
+/// normals and `nf` its face slots before solidify (no tombstones).
+/// Solidify keeps the input faces (outer shell) first, then one inner face
+/// per input face, then the rims; `source` maps each output vertex to its
+/// surface vertex ([`SHELL_SOURCE`] set on the inner shell), which also
+/// covers vertices the builder split. Shell corners take their surface
+/// vertex's normal (reversed inside); rim corners their face's normal.
 fn smooth_shell_normals(
     m: &Mesh,
     vn: &[crate::math::Vec3],
-    nv: usize,
+    source: &[u32],
     nf: usize,
 ) -> Vec<crate::math::Vec3> {
-    // Inner twin `nv + k` belongs to the k-th used surface vertex.
-    let mut used = vec![false; nv];
-    for x in &m.he {
-        if x.face != crate::mesh::NONE && (x.from as usize) < nv {
-            used[x.from as usize] = true;
-        }
-    }
-    let src: Vec<usize> = (0..nv).filter(|&v| used[v]).collect();
-    drop(used);
     let inner_end = 2 * nf as u32;
     let mut out = vec![[0.0f32; 3]; m.halfedge_slots()];
     crate::ops::util::fill(&mut out, |h| {
@@ -257,12 +255,13 @@ fn smooth_shell_normals(
         } else if x.face >= inner_end {
             m.face_normal(crate::FaceId(x.face))
         } else {
-            let v = x.from as usize;
-            if v < nv {
-                vn[v]
-            } else {
-                let n = vn[src[v - nv]];
-                [-n[0], -n[1], -n[2]]
+            match source.get(x.from as usize) {
+                None => vn[x.from as usize],
+                Some(&s) if s & SHELL_SOURCE == 0 => vn[s as usize],
+                Some(&s) => {
+                    let n = vn[(s & !SHELL_SOURCE) as usize];
+                    [-n[0], -n[1], -n[2]]
+                }
             }
         }
     });
@@ -408,6 +407,44 @@ mod tests {
             p[2] = 0.05 * (p[0] * 9.0).sin();
         }
         m
+    }
+
+    /// A vertex on the border twice (two quads meeting at a corner): the
+    /// builder splits it in the solidified mesh, and the shell normals follow
+    /// each copy back to its surface vertex (it panicked before).
+    #[test]
+    fn bow_tie_vertex_keeps_its_shell_normals() {
+        let mut m = Mesh::grid(2, 2, 1.0, 1.0);
+        for f in [0u32, 3] {
+            m.delete_face(crate::FaceId(f), true).unwrap();
+        }
+        for look in [
+            ClothLook::default(),
+            ClothLook {
+                subdivide: 0,
+                ..ClothLook::default()
+            },
+        ] {
+            let out = apply_look(&m, &look).unwrap();
+            out.validate().unwrap();
+            let Some(AttrData::Vec3(n)) = out.attr(AttrDomain::Corner, NORMAL) else {
+                panic!("corner normals");
+            };
+            // The bow tie is flat (z = 0): outer shell corners face +z or -z
+            // all alike, inner ones the other way, rims sideways.
+            let mut up = Vec::new();
+            for f in out.faces() {
+                for h in out.face_halfedges(f) {
+                    up.push(n[h.index()][2]);
+                }
+            }
+            // Shell corners are unit +-z, rim corners have z = 0.
+            assert!(up.iter().all(|&z| (z.abs() - 1.0).abs() < 1e-5 || z.abs() < 1e-5));
+            let ups = up.iter().filter(|&&z| z > 0.5).count();
+            let downs = up.iter().filter(|&&z| z < -0.5).count();
+            assert_eq!(ups, downs, "outer and inner shells mirror each other");
+            assert!(ups > 0);
+        }
     }
 
     #[test]
@@ -650,5 +687,38 @@ mod tests {
             .values
             .iter()
             .all(|d| (d[2] - 0.2).abs() < 1e-5 && d[0].abs() < 1e-6));
+        // Every vertex moves up 0.2 in frame 1, so the target's accessor
+        // bounds are the deltas' own (no zero delta is implied): z in
+        // [0.2, 0.2], not [0, 0.2] (glTF validators flag that).
+        let jl = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + jl]).unwrap();
+        let acc = |t: usize| {
+            let a = doc["meshes"][0]["primitives"][0]["targets"][t]["POSITION"]
+                .as_u64()
+                .unwrap() as usize;
+            let b = |k: &str| -> Vec<f64> {
+                doc["accessors"][a][k]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|x| x.as_f64().unwrap())
+                    .collect()
+            };
+            (b("min"), b("max"))
+        };
+        let (lo, hi) = acc(0);
+        assert!((lo[2] - 0.2).abs() < 1e-5 && (hi[2] - 0.2).abs() < 1e-5, "{lo:?} {hi:?}");
+        // Frame 2 leaves the x = 0 column's z alone but moves every vertex
+        // with y != 0 sideways; its bounds hold every delta.
+        let (lo2, hi2) = acc(1);
+        let d2 = &raw.targets[1].iter().find(|c| c.name == "POSITION").unwrap().deltas;
+        for v in &d2.values {
+            for k in 0..3 {
+                assert!(lo2[k] <= v[k] as f64 + 1e-6 && v[k] as f64 <= hi2[k] + 1e-6);
+            }
+        }
+        if d2.indices.len() < raw.vertex_count() {
+            assert!((0..3).all(|k| lo2[k] <= 0.0 && hi2[k] >= 0.0), "a zero delta is implied");
+        }
     }
 }

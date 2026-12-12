@@ -854,6 +854,7 @@ fn self_collision_does_not_depend_on_thread_history() {
 /// `memory_bytes` counts the contact planes and scratch, and stays within
 /// the per-vertex estimate `cloth_simulate` checks before it runs
 /// (`CLOTH_BYTES_PER_VERTEX` + `CLOTH_PLANE_BYTES` per collider).
+#[cfg(feature = "command")]
 #[test]
 fn memory_bytes_counts_planes_and_fits_the_estimate() {
     use crate::command::cloth_cmd::{

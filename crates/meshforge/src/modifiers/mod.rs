@@ -18,7 +18,7 @@ pub use array::{
     feature = "boolean",
     feature = "decimate"
 ))]
-pub(crate) use solidify::solidify_with;
+pub(crate) use solidify::{solidify_with, SHELL_SOURCE};
 pub use solidify::{
     predict_solidify_faces, solidify, SolidifyError, SolidifyOptions, SolidifyResult,
 };

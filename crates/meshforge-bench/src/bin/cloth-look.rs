@@ -4,14 +4,18 @@
 //!
 //!   cloth-look --in raw.mfbq [--out look.mfbq] [--normals-out look.cn]
 //!              [--thickness 0.003] [--offset 0] [--subdivide 1]
+//!              [--normals smooth|auto[:ANGLE]]
 //!              [--threads 4] [--repeat 5] [--self-x] [--count-only]
 //!
+//! `--normals smooth` (default) is `LookNormals::SmoothShells`; `auto` is
+//! `LookNormals::Auto(30)` (or the angle given), the same angle test as
+//! Blender's Smooth by Angle and what the command path's export does.
 //! `--normals-out` writes the corner normals as raw little-endian f32
 //! triples in face-corner order (the `.mfbq` corner order). Prints one JSON
 //! line. `--count-only` skips the pipeline and only counts the input's
 //! self-intersections (for meshes made elsewhere).
 use meshforge::attr::{AttrDomain, NORMAL};
-use meshforge::ops::cloth::{apply_look, ClothLook};
+use meshforge::ops::cloth::{apply_look, ClothLook, LookNormals};
 use meshforge::ops::self_intersections;
 use meshforge_bench::meshfile::MeshFile;
 use std::path::PathBuf;
@@ -36,6 +40,16 @@ fn main() {
             "--thickness" => look.thickness = v().parse().expect("t"),
             "--offset" => look.offset = v().parse().expect("o"),
             "--subdivide" => look.subdivide = v().parse().expect("n"),
+            "--normals" => {
+                look.normals = match v().as_str() {
+                    "smooth" => LookNormals::SmoothShells,
+                    "auto" => LookNormals::Auto(30.0),
+                    x => match x.strip_prefix("auto:") {
+                        Some(a) => LookNormals::Auto(a.parse().expect("angle")),
+                        None => panic!("--normals smooth|auto[:ANGLE], got {x}"),
+                    },
+                }
+            }
             "--threads" => threads = v().parse().expect("n"),
             "--repeat" => repeat = v().parse().expect("n"),
             "--self-x" => selfx = true,
@@ -144,8 +158,9 @@ fn main() {
         ("null".into(), "null".into(), "null".into())
     };
     println!(
-        "{{\"in\":{:?},\"threads\":{threads},\"thickness\":{},\"offset\":{},\"subdivide\":{},\"faces_in\":{},\"faces_out\":{},\"verts_out\":{},\"median_ms\":{median:.3},\"times_ms\":{:?},\"stages_ms\":{stages},\"self_x_before\":{sx_before},\"self_x_subdivided\":{sx_sub},\"self_x_after\":{sx_after}}}",
+        "{{\"in\":{:?},\"threads\":{threads},\"normals\":\"{:?}\",\"thickness\":{},\"offset\":{},\"subdivide\":{},\"faces_in\":{},\"faces_out\":{},\"verts_out\":{},\"median_ms\":{median:.3},\"times_ms\":{:?},\"stages_ms\":{stages},\"self_x_before\":{sx_before},\"self_x_subdivided\":{sx_sub},\"self_x_after\":{sx_after}}}",
         input.display().to_string(),
+        look.normals,
         look.thickness,
         look.offset,
         look.subdivide,

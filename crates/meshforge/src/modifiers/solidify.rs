@@ -87,19 +87,26 @@ pub fn predict_solidify_faces(faces: usize, boundary_edges: usize, fill_rim: boo
 /// Solidifies `mesh`. Input faces keep their ids (the outer shell); the inner
 /// shell and rim are appended.
 pub fn solidify(mesh: &mut Mesh, opts: &SolidifyOptions) -> Result<SolidifyResult, SolidifyError> {
-    solidify_with(mesh, opts, None)
+    solidify_with(mesh, opts, None, None)
 }
+
+/// Marks an inner-shell vertex in [`solidify_with`]'s source map.
+pub(crate) const SHELL_SOURCE: u32 = 1 << 31;
 
 /// [`solidify`] with the input's vertex normals already computed
 /// (`Mesh::vertex_normals` of `mesh` as given, which must have no
 /// tombstones): the cloth look computes them once for its shading too. The
-/// result is the same, bit for bit.
+/// result is the same, bit for bit. If `source` is given it receives, per
+/// output vertex, its input vertex (after any compaction), with
+/// [`SHELL_SOURCE`] set on the inner shell; vertices the builder split (a
+/// vertex on the border twice) map to the same input vertex.
 pub(crate) fn solidify_with(
     mesh: &mut Mesh,
     opts: &SolidifyOptions,
     normals: Option<Vec<crate::math::Vec3>>,
+    source: Option<&mut Vec<u32>>,
 ) -> Result<SolidifyResult, SolidifyError> {
-    solidify_impl(mesh, opts, normals, true)
+    solidify_impl(mesh, opts, normals, true, source)
 }
 
 /// [`solidify_with`]; `pair` hands the builder the edge pairing of the
@@ -111,6 +118,7 @@ fn solidify_impl(
     opts: &SolidifyOptions,
     normals: Option<Vec<crate::math::Vec3>>,
     pair: bool,
+    source: Option<&mut Vec<u32>>,
 ) -> Result<SolidifyResult, SolidifyError> {
     let t = opts.thickness;
     if !(t.is_finite() && t >= 0.0) {
@@ -265,7 +273,22 @@ fn solidify_impl(
     }
     #[cfg(test)]
     PAIRED.with(|p| p.set(out.partner.is_some()));
-    let (nm, _) = out.finish(false, nf).map_err(SolidifyError::Internal)?;
+    let (nm, _, vorig) = out
+        .finish_with_vertex_origin(false, nf)
+        .map_err(SolidifyError::Internal)?;
+    if let Some(src) = source {
+        // Soup vertex `nv + k` is the twin of the k-th used input vertex.
+        let used_v: Vec<u32> = (0..nv as u32).filter(|&v| twin[v as usize] != u32::MAX).collect();
+        src.clear();
+        src.extend(vorig.iter().map(|&o| {
+            let o = o as usize;
+            if o < nv {
+                o as u32
+            } else {
+                used_v[o - nv] | SHELL_SOURCE
+            }
+        }));
+    }
     let live = faces.len();
     res.shell_faces = (nf..nf + live).map(|f| FaceId(f as u32)).collect();
     res.rim_faces = (nf + live..nf + live + rims)
@@ -502,9 +525,9 @@ mod tests {
         use crate::attr::{AttrData, AttrDomain, AttrKind};
         let check = |name: &str, m: &Mesh, o: &SolidifyOptions| -> bool {
             let (mut a, mut b) = (m.clone(), m.clone());
-            let ra = solidify_impl(&mut a, o, None, true).unwrap();
+            let ra = solidify_impl(&mut a, o, None, true, None).unwrap();
             let paired = PAIRED.with(|p| p.get());
-            let rb = solidify_impl(&mut b, o, None, false).unwrap();
+            let rb = solidify_impl(&mut b, o, None, false, None).unwrap();
             assert_eq!(ra, rb, "{name}");
             assert_eq!(a, b, "{name} {o:?}");
             a.validate().unwrap();
