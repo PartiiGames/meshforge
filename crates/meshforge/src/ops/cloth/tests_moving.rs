@@ -214,14 +214,6 @@ fn fast_and_small_balls_do_not_pass_through() {
     }
 }
 
-/// A 0.3 x 0.3 x 0.01 m plate, turned `deg` degrees about Y (its normal
-/// then leans towards +X), driven along +Z into the hanging curtain like
-/// the ball (centre at y 0.6, z from -0.3 to 0.05 at 4 m/s): the most cloth
-/// vertices inside it, the cloth vertices that went through it (net
-/// crossings of its mid-plane from the front to the back within its
-/// outline, along each vertex's path in the plate's frame; cloth that
-/// wraps round an edge crosses outside the outline and is not counted),
-/// and the frames flagged as too fast.
 /// A 30 x 30 x 1 cm plate turned `deg` about Y, driven into the curtain at
 /// 4 m/s: (most vertices inside it at a sample, vertices that went through
 /// it, fast frames). Through: net front-to-back crossings of the plate's
@@ -286,9 +278,10 @@ fn plate_probe(deg: f32, substeps: u32) -> (usize, usize, u32) {
 /// 1 cm thick, and the thickness (not the box) sets the safe speed: at 4
 /// m/s an eighth of 1 cm a substep is 133.3 substeps a frame. Just under
 /// (128) and further under it is flagged; just over (136) and at 256 it is
-/// held at 0, 30, 45 and 60 degrees. (Measured with the path sampled 8
-/// times a frame, no case lets cloth through, flagged or not: the eighth
-/// is margin.)
+/// held at 0, 30, 45 and 60 degrees. Cloth goes through only in flagged
+/// cases (at 45 degrees: 8 and 16 substeps); 32 and 128 are flagged and
+/// hold, so the eighth leaves margin. 8 substeps must let cloth through,
+/// or the probe is broken.
 #[test]
 fn turned_thin_plate_is_flagged_or_held() {
     let mut cases: Vec<(f32, u32)> = [8, 32, 128, 136, 256].iter().map(|&s| (45.0, s)).collect();
@@ -297,6 +290,9 @@ fn turned_thin_plate_is_flagged_or_held() {
         let (inside, through, fast) = plate_probe(deg, substeps);
         eprintln!("plate {deg} deg, {substeps} substeps: inside {inside}, through {through}, fast frames {fast}");
         let per = 4.0 / (24.0 * substeps as f32);
+        if substeps == 8 {
+            assert!(through > 0, "{deg} deg, 8 substeps: no cloth through, the probe sees nothing");
+        }
         if per <= 0.01 / 8.0 {
             assert_eq!((inside, through, fast), (0, 0, 0), "{deg} deg, {substeps} substeps");
         } else {
@@ -309,7 +305,6 @@ fn turned_thin_plate_is_flagged_or_held() {
 /// for a turned plate as for an aligned one, and a sphere's diameter.
 #[test]
 fn thickness_does_not_depend_on_turning() {
-
     let mut plate = Mesh::cube(1.0);
     for p in plate.positions_mut() {
         *p = [p[0] * 0.3, p[1] * 0.3, p[2] * 0.01];
@@ -571,4 +566,3 @@ fn refit_cost() {
         rebuild / refit
     );
 }
-
