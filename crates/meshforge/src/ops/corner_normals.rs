@@ -41,7 +41,10 @@ pub enum NormalMode {
 /// normals are summed in half-edge order. With `rayon` and more than one
 /// thread, each fan is instead found by one walk around its vertex and the
 /// fans run in parallel; both give the same bits. Linear in the number of
-/// corners, also at high-valence poles.
+/// corners, also at high-valence poles, with one exception on the parallel
+/// path: at a pinched (non-manifold) vertex, a closed ring its stored
+/// half-edge does not reach is summed once per corner, O(k²) for a ring of
+/// k corners.
 pub fn corner_normals(mesh: &Mesh, mode: NormalMode) -> Vec<Vec3> {
     #[cfg(feature = "rayon")]
     if rayon::current_num_threads() > 1 {
@@ -363,6 +366,18 @@ mod tests {
         }
         assert_eq!(welded, 3);
         pinched.v_he[15] = DEAD;
+        // The fallback really runs: vertex 0 has 6 face corners, and the
+        // ring through its stored half-edge (every edge smooth) holds 3.
+        let around0 = pinched.he.iter().filter(|x| x.from == 0 && x.face != NONE).count();
+        let (h0, mut c, mut ring) = (pinched.v_he[0], pinched.v_he[0], 0);
+        loop {
+            ring += 1;
+            c = pinched.he[(c ^ 1) as usize].next;
+            if c == h0 {
+                break;
+            }
+        }
+        assert_eq!((around0, ring), (6, 3));
         meshes.push(pinched);
         let ring: Vec<[f32; 3]> = (0..9)
             .map(|i| {
@@ -397,7 +412,17 @@ mod tests {
                 let b = corner_normals_serial(m, mode);
                 let same = |a: &[Vec3]| a.iter().zip(&b).all(|(x, y)| x.map(f32::to_bits) == y.map(f32::to_bits));
                 assert!(same(&corner_normals_fans(m, mode)), "fans {mode:?}");
-                assert!(same(&corner_normals(m, mode)), "public {mode:?}");
+                // The public entry on two threads, so it takes the parallel
+                // path whatever the machine's thread count.
+                #[cfg(feature = "rayon")]
+                let public = rayon::ThreadPoolBuilder::new()
+                    .num_threads(2)
+                    .build()
+                    .unwrap()
+                    .install(|| corner_normals(m, mode));
+                #[cfg(not(feature = "rayon"))]
+                let public = corner_normals(m, mode);
+                assert!(same(&public), "public {mode:?}");
             }
         }
     }
