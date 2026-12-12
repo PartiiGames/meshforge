@@ -407,9 +407,10 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("cloth/drape", 0x3817ac53b91c0053, 0x3817ac53b91c0053),
     // Native only (std trig input); rayon and no-rayon must agree.
     ("cloth/fan", 0x108633af723cbca9, 0),
-    // A strip piling onto itself (self-collision contacts): wasm32 not
-    // measured yet.
-    ("cloth/self", 0x92f5be799a134b64, 0),
+    // A strip piling onto itself (self-collision contacts): the same on
+    // native and wasm32 (bench-weights --det-hash under node, boat run at
+    // fe275a7), with and without rayon.
+    ("cloth/self", 0x92f5be799a134b64, 0x92f5be799a134b64),
 ];
 
 fn expected(name: &str) -> Option<u64> {
