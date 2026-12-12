@@ -1147,3 +1147,64 @@ fn airdrag_debug() {
         }
     }
 }
+
+/// `sheet(n, ..)` with its vertex order shuffled (seeded Fisher-Yates;
+/// faces remapped). Returns the mesh and each old index's new index.
+fn shuffled_sheet(n: u32, seed: u64) -> (Mesh, Vec<u32>) {
+    let w = n + 1;
+    let count = (w * w) as usize;
+    let mut order: Vec<u32> = (0..count as u32).collect();
+    let mut s = seed;
+    for i in (1..count).rev() {
+        s = s
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        order.swap(i, (s >> 33) as usize % (i + 1));
+    }
+    // order[new] = old
+    let mut to_new = vec![0u32; count];
+    for (new, &old) in order.iter().enumerate() {
+        to_new[old as usize] = new as u32;
+    }
+    let old = |j: u32, i: u32| [-0.5 + i as f32 / n as f32, 1.0, -0.5 + j as f32 / n as f32];
+    let p: Vec<Point3> = order.iter().map(|&o| old(o / w, o % w)).collect();
+    let mut f = Vec::new();
+    for j in 0..n {
+        for i in 0..n {
+            let a = j * w + i;
+            f.push([a, a + w, a + w + 1, a + 1].map(|v| to_new[v as usize]));
+        }
+    }
+    (Mesh::from_polygons(&p, &f).unwrap(), to_new)
+}
+
+#[test]
+fn scattered_small_cloth_uses_long_blocks_with_the_same_bits() {
+    let n = 30u32;
+    // Ordered: small enough for the short blocks, and they interleave.
+    let m = sheet(n, 1.0, 1.0);
+    let sim = ClothSim::new(&m, &[0, n], &ClothOptions::default()).unwrap();
+    assert!(sim.stretch.len() < SMALL_STRETCH && sim.stretch.len() > 4 * SMALL_BLOCK);
+    assert!(
+        sim.small_blocks,
+        "ordered grid should keep the short blocks"
+    );
+
+    // Shuffled: every short block alone in its colour, so the long ones.
+    let (m, to_new) = shuffled_sheet(n, 12288);
+    let pins = [to_new[0], to_new[n as usize]];
+    let mut long = ClothSim::new(&m, &pins, &ClothOptions::default()).unwrap();
+    assert!(!long.small_blocks, "shuffled grid should fall back");
+    let short = colour_blocks(&long.stretch, long.x.len(), SMALL_BLOCK);
+    let nshort: usize = short.iter().map(Vec::len).sum();
+    assert_eq!(nshort, short.len(), "every short block has its own colour");
+    assert!(nshort > 1);
+
+    // The same cloth forced through the short blocks: same bits.
+    let mut forced = long.clone();
+    forced.blocks = short;
+    forced.small_blocks = true;
+    long.run(20, false, &[]).unwrap();
+    forced.run(20, false, &[]).unwrap();
+    assert_eq!(hash(long.positions()), hash(forced.positions()));
+}
