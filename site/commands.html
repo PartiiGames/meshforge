@@ -2342,7 +2342,23 @@ checked at each substep, not continuously: a fast vertex can pass through
 a thin collider between substeps (with <code>substeps</code> 1, cloth at 0.4 m/s
 crosses a 1 cm plate), so keep the default substeps for thin colliders.
 The result is the same on every machine and thread count, native or wasm.
-Self-collision (cloth folding onto itself) is not handled yet.</p>
+With <code>self_collision</code> (default true) the cloth does not pass through
+itself: every vertex stays <code>min(thickness, 0.4 x mean edge)</code> from the
+cloth's triangles that are not within four links of it, with <code>friction</code>
+against them, so folds and stacked layers stay apart (where a few long
+edges or long slivers would stretch the mean edge, a shorter one is
+used). A fold tighter than about four edges is left to the bending
+constraints. The exclusion counts links, not distance, and there is no
+edge-edge test: a strap or tube less than about eight edges around does
+not collide with itself, and a narrow strip dropped on its end can keep
+crossing itself and not come to rest. Around a vertex joined to many
+edges (an n-gon's centre, a cone's apex, a pole) the exclusion is wider
+where its edges reach (a fan does not collide with itself) and narrower
+further out (beyond the direct neighbours, a vertex's rings stop at 128
+vertices). It costs time where the cloth moves unevenly (+6 to 9 % on the
+benchmark's 20k-vertex table cloth, 2.3x on its 40k-vertex sphere drape),
+counts as one more collider in the work budget, and takes about 1.3 KB
+more per cloth vertex; <code>false</code> skips it.</p>
 <p><code>look</code> (since 0.5.0) gives the cloth its rendered and exported look without
 changing the simulation, which always runs on the thin base mesh: it puts
 a <code>subdivide</code> (Catmull-Clark, <code>subdivide</code> levels, default 1, at most 3) and
@@ -2370,7 +2386,7 @@ feature <code>face</code>).</p>
   {"op":"create_primitive","kind":"cylinder","name":"table","radius":0.5,"height":0.8,"segments":64,"center":[0,0.4,0]},
   {"op":"create_primitive","kind":"grid","name":"cloth","nx":120,"ny":120,"size_x":1.6,"size_y":1.6},
   {"op":"transform","object":"cloth","target":"object","rotate_deg":[-90,0,0],"translate":[0,0.81,0]},
-  {"op":"cloth_simulate","object":"cloth","colliders":["table"],"frames":240}
+  {"op":"cloth_simulate","object":"cloth","colliders":["table"],"frames":180}
 ]</code></pre>
 <p>Result: <code>"cloth":{"material":"default","frames":90,"seconds":3.75,"at_rest":true,"rest_frame":88,"rms_speed":0.0083,"max_strain":0.25,"p95_strain":0.02,"pinned":0,"penetrations":0,"colliders":["table"]}</code>:
 <code>max_strain</code> / <code>p95_strain</code> are how far edges stretched past their rest
@@ -2393,12 +2409,14 @@ twice counts once), <code>frames</code> (0 or over 100000),
 <code>substeps</code> (0 or over 256), <code>density</code>, <code>stretch</code>, <code>shear</code>, <code>bend</code>,
 <code>damping</code>, <code>thickness</code>, <code>friction</code>, <code>fps</code>, <code>gravity</code> (out of range);
 <code>unknown_object</code> for a collider that does not exist; <code>budget_exceeded</code>
-(<code>limit_kind</code> <code>cloth</code>) when vertices x (1 + colliders) x frames x
-substeps (plus the colliders' evaluated triangles) is over 2^28
+(<code>limit_kind</code> <code>cloth</code>) when vertices x (1 + colliders, + 1 with
+<code>self_collision</code>) x frames x substeps (plus the colliders' evaluated
+triangles, and 128 per vertex with <code>self_collision</code>) is over 2^28
 (simulate fewer frames per call: the cloth keeps its shape between calls),
 or (<code>limit_kind</code> <code>cloth_memory</code>; field <code>object</code> or <code>colliders</code>, whichever
-needs more) when the estimated heap (512 bytes per cloth vertex, 28 more
-per vertex and collider, 448 per collider triangle) is over 1 GiB;
+needs more) when the estimated heap (768 bytes per cloth vertex, 1280
+more with <code>self_collision</code>, 28 more per vertex and collider, 448 per
+collider triangle) is over 1 GiB;
 <code>op_failed</code> if the simulation blows up (nothing changed).</p>
 <h3 id="hair_generate-hair_interpolate">hair_generate / hair_interpolate</h3>
 <p>Hair and fur as strands (curves) rooted on any mesh, like a Blender hair
