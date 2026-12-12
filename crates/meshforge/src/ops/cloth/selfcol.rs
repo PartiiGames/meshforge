@@ -256,6 +256,10 @@ impl SelfCollision {
         })
     }
 
+    pub(super) fn cand_len(&self) -> usize {
+        self.cand.len()
+    }
+
     pub(super) fn memory_bytes(&self) -> usize {
         self.tris.capacity() * 12
             + (self.ring_start.capacity()
@@ -680,6 +684,9 @@ impl SelfCollision {
         self.substeps = self.substeps.wrapping_add(1);
         let r = self.radius;
         let cap = self.radius + self.margin;
+        // Scratch: MF_STALE=r skips a pair whose vertex was already more
+        // than `radius` behind at the substep's start (default `cap`).
+        let stale = if std::env::var_os("MF_STALE").is_some() { r } else { cap };
         let mut contacts = 0u32;
         for (k, &i) in free.iter().enumerate() {
             let iu = i as usize;
@@ -727,7 +734,7 @@ impl SelfCollision {
                 for m in 0..3 {
                     pt = add(pt, scale(prev[tv[m] as usize], b[m]));
                 }
-                if !untangling && dot(sub(prev[iu], pt), n) < -cap {
+                if !untangling && dot(sub(prev[iu], pt), n) < -stale {
                     continue;
                 }
                 contacts += 1;

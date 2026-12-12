@@ -377,11 +377,24 @@ pub fn prepare(op: &str, p: &Value, _input: &Value) -> Option<Result<(String, Ru
                     let cur = sim.positions();
                     if let Some(every) = std::env::var("MF_SELFX_EVERY").ok().and_then(|v| v.parse::<usize>().ok()) {
                         let fr = frame_ms.len();
+                        let rss_kib: u64 = std::fs::read_to_string("/proc/self/status")
+                            .ok()
+                            .and_then(|s| s.lines().find(|l| l.starts_with("VmRSS:")).and_then(|l| l.split_whitespace().nth(1)?.parse().ok()))
+                            .unwrap_or(0);
+                        let dbg = sim.self_debug();
+                        let ms = frame_ms.iter().sum::<f64>();
                         if fr % every == 0 || fr == frames {
                             let mut mm = m.clone();
                             mm.positions_mut().copy_from_slice(cur);
                             let si = meshforge::ops::self_intersections(&mm, usize::MAX);
-                            eprintln!("SELFX frame {fr} selfx {} debug {:?} ms {:.0}", si.count, sim.self_debug(), frame_ms.iter().sum::<f64>());
+                            eprintln!("SELFX frame {fr} selfx {} (builds, contacts, pierced, crossed, cands) {:?} rss {} MiB ms {:.0}", si.count, dbg, rss_kib / 1024, ms);
+                        } else {
+                            eprintln!("STAT frame {fr} {:?} rss {} MiB ms {:.0}", dbg, rss_kib / 1024, ms);
+                        }
+                        if let Some((_, c, _, _, l)) = dbg {
+                            if c > 5_000_000 || l > 200_000_000 || rss_kib > 6 << 20 {
+                                return Err(format!("ABORT frame {fr}: contacts {c}, candidates {l}, rss {} MiB", rss_kib / 1024));
+                            }
                         }
                     }
                     speeds.push(rms_speed(&last, cur, &pinned, opts.fps as f64));
