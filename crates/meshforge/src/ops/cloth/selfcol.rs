@@ -112,13 +112,31 @@ pub(super) struct SelfCollision {
     /// Positions at the last build (by vertex slot); empty before the first.
     built_at: Vec<Point3>,
     /// Candidates of free vertex `k` (index into `free`):
-    /// `cand[cand_start[k]..cand_start[k + 1]]`, (triangle, side ±1).
+    /// `cand[cand_start[k]..cand_start[k + 1]]`, (triangle, side): the side
+    /// to keep the vertex on, ±1; ±2 while the pair is being untangled
+    /// (it crossed; see [`SelfCollision::analyze`]); 0 when not known yet
+    /// (not enforced, found again at the next build).
     cand_start: Vec<u32>,
     cand: Vec<(u32, f32)>,
+    /// The cloth's edges (each once, lower slot first).
+    edges: Vec<[u32; 2]>,
+    /// Connected piece of the cloth each vertex slot is in.
+    shell: Vec<u32>,
+    /// Per vertex slot: 1 inside a region that has passed through the
+    /// cloth (found by [`SelfCollision::analyze`]).
+    region: Vec<u8>,
+    /// The contact edge (m): the crossing search's cell size scales with it.
+    edge: f32,
+    /// Substeps solved so far.
+    substeps: u32,
     /// Builds so far.
     pub(super) builds: u32,
     /// Contacts resolved in the last substep.
     pub(super) contacts: u32,
+    /// Cloth edges through a cloth triangle, and vertices in crossed
+    /// regions, at the last analysis.
+    pub(super) pierced: u32,
+    pub(super) crossed: u32,
 }
 
 impl SelfCollision {
@@ -205,6 +223,18 @@ impl SelfCollision {
             walk(i, (n + i) as u64, &mut found);
             ring.extend_from_slice(&found);
         }
+        let mut edges: Vec<[u32; 2]> = tris
+            .iter()
+            .flat_map(|t| [[t[0], t[1]], [t[1], t[2]], [t[2], t[0]]])
+            .map(|[a, b]| [a.min(b), a.max(b)])
+            .collect();
+        edges.sort_unstable();
+        edges.dedup();
+        let mut uf = UnionFind::new(n);
+        for &[a, b] in &edges {
+            uf.union(a, b);
+        }
+        let shell: Vec<u32> = (0..n as u32).map(|v| uf.find(v)).collect();
         Some(SelfCollision {
             tris,
             ring_start,
@@ -214,16 +244,29 @@ impl SelfCollision {
             built_at: Vec::new(),
             cand_start: Vec::new(),
             cand: Vec::new(),
+            edges,
+            shell,
+            region: vec![0; n],
+            edge,
+            substeps: 0,
             builds: 0,
             contacts: 0,
+            pierced: 0,
+            crossed: 0,
         })
     }
 
     pub(super) fn memory_bytes(&self) -> usize {
         self.tris.capacity() * 12
-            + (self.ring_start.capacity() + self.ring.capacity() + self.cand_start.capacity()) * 4
+            + (self.ring_start.capacity()
+                + self.ring.capacity()
+                + self.cand_start.capacity()
+                + self.shell.capacity())
+                * 4
             + self.built_at.capacity() * 12
             + self.cand.capacity() * 8
+            + self.edges.capacity() * 8
+            + self.region.capacity()
     }
 
     fn rings(&self, i: u32) -> &[u32] {
@@ -287,9 +330,9 @@ impl SelfCollision {
         drop(rs);
         let find = self.radius + self.margin;
         let cell = find + reach;
-        self.cand_start.clear();
-        // The old list goes before the new one is found (lower peak).
-        self.cand = Vec::new();
+        // The old list: a pair found again keeps its side.
+        let old_start = std::mem::take(&mut self.cand_start);
+        let old = std::mem::take(&mut self.cand);
         if !(cell > 0.0 && cell.is_finite()) {
             self.cand_start.resize(free.len() + 1, 0);
             return;
@@ -525,7 +568,9 @@ impl SelfCollision {
                             }
                             if let Some((dist, side)) = point_tri(p, tv.map(|v| x[v as usize])) {
                                 if dist < find2 {
-                                    out.push((t, side));
+                                    // Closer than the contact distance it
+                                    // may have crossed: no side yet.
+                                    out.push((t, if dist < this.radius { 0.0 } else { side }));
                                 }
                             }
                         }
@@ -580,6 +625,38 @@ impl SelfCollision {
                 r += c;
             }
         }
+        // Sides: a pair already in the old list keeps its side (a crossing
+        // since then is not taken as the new side); a new pair takes the
+        // side it is on now, flipped inside a crossed region (it went
+        // through), and none yet when it is closer than `radius` (it may
+        // have crossed).
+        let same = old_start.len() == free.len() + 1;
+        for (k, &i) in free.iter().enumerate() {
+            let olds = if same {
+                &old[old_start[k] as usize..old_start[k + 1] as usize]
+            } else {
+                &[][..]
+            };
+            for j in self.cand_start[k] as usize..self.cand_start[k + 1] as usize {
+                let t = self.cand[j].0;
+                if let Ok(o) = olds.binary_search_by_key(&t, |o| o.0) {
+                    if olds[o].1 != 0.0 {
+                        self.cand[j].1 = olds[o].1;
+                        continue;
+                    }
+                }
+                let tv = self.tris[t as usize];
+                if self.crossed > 0 && self.in_region(i, tv) {
+                    self.cand[j].1 = untangle_side(x[i as usize], tv.map(|v| x[v as usize]));
+                }
+            }
+        }
+    }
+
+    /// Whether a pair is in a crossed region: its vertex, or a corner of
+    /// its triangle.
+    fn in_region(&self, i: u32, tv: [u32; 3]) -> bool {
+        self.region[i as usize] != 0 || tv.iter().any(|&v| self.region[v as usize] != 0)
     }
 
     /// Keeps every free vertex `radius` from its candidate triangles (see
@@ -597,13 +674,23 @@ impl SelfCollision {
             return;
         }
         self.refresh(x, free);
+        if untangle_mode() > 0 && self.substeps % ANALYZE_EVERY == 0 {
+            self.analyze(x, free);
+        }
+        self.substeps = self.substeps.wrapping_add(1);
         let r = self.radius;
         let cap = self.radius + self.margin;
         let mut contacts = 0u32;
         for (k, &i) in free.iter().enumerate() {
             let iu = i as usize;
             for c in &mut self.cand[self.cand_start[k] as usize..self.cand_start[k + 1] as usize] {
-                let (t, side) = *c;
+                let (t, recorded) = *c;
+                if recorded == 0.0 {
+                    continue;
+                }
+                let side = if recorded > 0.0 { 1.0 } else { -1.0 };
+                // Untangling: the vertex is pulled back through, gently.
+                let untangling = recorded.abs() > 1.5;
                 let tv = self.tris[t as usize];
                 let q = tv.map(|v| x[v as usize]);
                 let n = cross(sub(q[1], q[0]), sub(q[2], q[0]));
@@ -621,7 +708,7 @@ impl SelfCollision {
                     // Outside the triangle's prism the vertex may pass its
                     // plane (around an edge) without crossing it: follow it.
                     if d < 0.0 {
-                        c.1 = -side;
+                        c.1 = -recorded;
                     }
                     continue;
                 }
@@ -640,11 +727,11 @@ impl SelfCollision {
                 for m in 0..3 {
                     pt = add(pt, scale(prev[tv[m] as usize], b[m]));
                 }
-                if dot(sub(prev[iu], pt), n) < -cap {
+                if !untangling && dot(sub(prev[iu], pt), n) < -cap {
                     continue;
                 }
                 contacts += 1;
-                let push = (r - d).min(cap);
+                let push = (r - d).min(if untangling { r } else { cap });
                 let dl = push / denom;
                 x[iu] = add(x[iu], scale(n, w[iu] * dl));
                 for m in 0..3 {
@@ -654,7 +741,7 @@ impl SelfCollision {
                 // Coulomb friction on the motion of the vertex relative to
                 // the triangle this substep: tangential slip shrinks by up
                 // to `friction` times the normal correction.
-                if friction > 0.0 {
+                if friction > 0.0 && !untangling {
                     let mv = sub(x[iu], prev[iu]);
                     let mut mt = [0.0f32; 3];
                     for m in 0..3 {
@@ -676,6 +763,258 @@ impl SelfCollision {
             }
         }
         self.contacts = contacts;
+    }
+}
+
+impl SelfCollision {
+    /// Finds where the cloth has passed through itself and marks those
+    /// candidate pairs for untangling (after Baraff, Witkin and Kass,
+    /// "Untangling Cloth", SIGGRAPH 2003: global intersection analysis).
+    /// The cloth's edges that pass through one of its triangles are where
+    /// the two layers' intersection curves cross the mesh: cutting the
+    /// cloth along them splits off the regions those curves enclose, and
+    /// every piece but the largest of its connected piece is a region that
+    /// went through. A pair with its vertex or a triangle corner there is
+    /// held on the other side from where it is (side ±2) until the region
+    /// is gone; other pairs keep their sides.
+    fn analyze(&mut self, x: &[Point3], free: &[u32]) {
+        let hit = self.pierced_edges(x);
+        let pierced = hit.iter().filter(|&&h| h).count() as u32;
+        self.pierced = pierced;
+        let n = x.len();
+        if pierced == 0 {
+            if self.crossed > 0 {
+                self.region.iter_mut().for_each(|r| *r = 0);
+                self.crossed = 0;
+            }
+        } else {
+            let mut uf = UnionFind::new(n);
+            for (e, &[a, b]) in self.edges.iter().enumerate() {
+                if !hit[e] {
+                    uf.union(a, b);
+                }
+            }
+            let comp: Vec<u32> = (0..n as u32).map(|v| uf.find(v)).collect();
+            let mut size = vec![0u32; n];
+            for &c in &comp {
+                size[c as usize] += 1;
+            }
+            // The largest piece of each connected piece (lowest root on a
+            // tie) is not a crossed region.
+            let mut best: Vec<u32> = vec![u32::MAX; n];
+            for v in 0..n {
+                let (sh, c) = (self.shell[v] as usize, comp[v]);
+                let b = best[sh];
+                if b == u32::MAX || size[c as usize] > size[b as usize] || (size[c as usize] == size[b as usize] && c < b) {
+                    best[sh] = c;
+                }
+            }
+            let mut crossed = 0;
+            for v in 0..n {
+                let inside = comp[v] != best[self.shell[v] as usize];
+                self.region[v] = inside as u8;
+                crossed += inside as u32;
+            }
+            self.crossed = crossed;
+        }
+        // Sides: untangle the pairs in a region (a pair already untangling
+        // keeps its target), settle the others.
+        for (k, &i) in free.iter().enumerate() {
+            for j in self.cand_start[k] as usize..self.cand_start[k + 1] as usize {
+                let (t, side) = self.cand[j];
+                let tv = self.tris[t as usize];
+                if self.crossed > 0 && self.in_region(i, tv) {
+                    if side.abs() < 1.5 {
+                        self.cand[j].1 = untangle_side(x[i as usize], tv.map(|v| x[v as usize]));
+                    }
+                } else if side.abs() > 1.5 {
+                    self.cand[j].1 = 0.5 * side;
+                }
+            }
+        }
+    }
+
+    /// For each edge (as in `edges`): whether it passes through a cloth
+    /// triangle it does not touch. Triangles are binned by bounding box on
+    /// a hashed grid of cells two contact edges wide; each edge tests the
+    /// triangles in the cells its own box touches.
+    fn pierced_edges(&self, x: &[Point3]) -> Vec<bool> {
+        let h = 2.0 * self.edge;
+        if !(h > 0.0 && h.is_finite()) {
+            return vec![false; self.edges.len()];
+        }
+        let inv = 1.0 / h;
+        let cell = |p: Point3| p.map(|c| libm::floorf(c * inv).clamp(-CELL_CLAMP, CELL_CLAMP) as i32);
+        let nb = (2 * self.tris.len()).next_power_of_two();
+        let mask = nb as u32 - 1;
+        let bucket = |c: [i32; 3]| {
+            ((c[0] as u32).wrapping_mul(73_856_093)
+                ^ (c[1] as u32).wrapping_mul(19_349_663)
+                ^ (c[2] as u32).wrapping_mul(83_492_791))
+                & mask
+        };
+        let boxed = |ps: &[Point3]| -> Option<([i32; 3], [i32; 3])> {
+            let mut lo = [f32::INFINITY; 3];
+            let mut hi = [f32::NEG_INFINITY; 3];
+            for p in ps {
+                for a in 0..3 {
+                    lo[a] = lo[a].min(p[a]);
+                    hi[a] = hi[a].max(p[a]);
+                }
+            }
+            if !lo.iter().chain(&hi).all(|c| c.is_finite()) {
+                return None;
+            }
+            let (a, b) = (cell(lo), cell(hi));
+            let cells = (0..3).map(|d| (b[d] as i64 - a[d] as i64 + 1) as u64).product::<u64>();
+            (cells <= MAX_CROSS_CELLS).then_some((a, b))
+        };
+        let mut tb: Vec<(u32, u32)> = Vec::with_capacity(2 * self.tris.len());
+        for (t, tv) in self.tris.iter().enumerate() {
+            let Some((a, b)) = boxed(&tv.map(|v| x[v as usize])) else {
+                continue;
+            };
+            let first = tb.len();
+            for cx in a[0]..=b[0] {
+                for cy in a[1]..=b[1] {
+                    for cz in a[2]..=b[2] {
+                        tb.push((bucket([cx, cy, cz]), t as u32));
+                    }
+                }
+            }
+            tb[first..].sort_unstable();
+            let mut w = first;
+            for r in first..tb.len() {
+                if r == first || tb[r] != tb[w - 1] {
+                    tb[w] = tb[r];
+                    w += 1;
+                }
+            }
+            tb.truncate(w);
+        }
+        let mut start = vec![0u32; nb + 1];
+        for &(b, _) in &tb {
+            start[b as usize + 1] += 1;
+        }
+        for k in 0..nb {
+            start[k + 1] += start[k];
+        }
+        let mut slot = start.clone();
+        let mut order = vec![0u32; tb.len()];
+        for &(b, t) in &tb {
+            order[slot[b as usize] as usize] = t;
+            slot[b as usize] += 1;
+        }
+        drop((tb, slot));
+        let tris = &self.tris;
+        let test = |&[ea, eb]: &[u32; 2]| -> bool {
+            let (pa, pb) = (x[ea as usize], x[eb as usize]);
+            let Some((a, b)) = boxed(&[pa, pb]) else {
+                return false;
+            };
+            let mut ts: Vec<u32> = Vec::new();
+            for cx in a[0]..=b[0] {
+                for cy in a[1]..=b[1] {
+                    for cz in a[2]..=b[2] {
+                        let k = bucket([cx, cy, cz]) as usize;
+                        ts.extend_from_slice(&order[start[k] as usize..start[k + 1] as usize]);
+                    }
+                }
+            }
+            ts.sort_unstable();
+            ts.dedup();
+            ts.iter().any(|&t| {
+                let tv = tris[t as usize];
+                !tv.contains(&ea) && !tv.contains(&eb) && segment_hits_triangle(pa, pb, tv.map(|v| x[v as usize]))
+            })
+        };
+        #[cfg(feature = "rayon")]
+        {
+            use rayon::prelude::*;
+            self.edges.par_iter().with_min_len(1024).map(test).collect()
+        }
+        #[cfg(not(feature = "rayon"))]
+        {
+            self.edges.iter().map(test).collect()
+        }
+    }
+}
+
+/// Substeps between crossing analyses ([`SelfCollision::analyze`]).
+const ANALYZE_EVERY: u32 = 16;
+/// Most grid cells an edge's or a triangle's box may span in the crossing
+/// search (a longer one is not tested: a cloth stretched that far is
+/// broken anyway).
+const MAX_CROSS_CELLS: u64 = 64;
+
+/// The side to hold a vertex on while its pair is untangled: the other one
+/// from where it is now, marked ±2.
+fn untangle_side(p: Point3, q: [Point3; 3]) -> f32 {
+    if untangle_mode() == 1 {
+        return 0.0;
+    }
+    let n = cross(sub(q[1], q[0]), sub(q[2], q[0]));
+    if dot(sub(p, q[0]), n) >= 0.0 {
+        -2.0
+    } else {
+        2.0
+    }
+}
+
+/// Scratch switch while the untangling is measured: 0 off, 1 crossed
+/// pairs not enforced, 2 untangled (MF_UNTANGLE; default 2).
+fn untangle_mode() -> u8 {
+    static M: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *M.get_or_init(|| {
+        std::env::var("MF_UNTANGLE").ok().and_then(|v| v.parse().ok()).unwrap_or(2)
+    })
+}
+
+/// Whether segment `a`-`b` passes through the inside of triangle `q`
+/// (signed volumes in f64; touching does not count).
+fn segment_hits_triangle(a: Point3, b: Point3, q: [Point3; 3]) -> bool {
+    let d = |p: Point3| [p[0] as f64, p[1] as f64, p[2] as f64];
+    let vol = |p: [f64; 3], r: [f64; 3], s: [f64; 3], t: [f64; 3]| {
+        let (u, v, w) = (
+            [r[0] - p[0], r[1] - p[1], r[2] - p[2]],
+            [s[0] - p[0], s[1] - p[1], s[2] - p[2]],
+            [t[0] - p[0], t[1] - p[1], t[2] - p[2]],
+        );
+        u[0] * (v[1] * w[2] - v[2] * w[1]) - u[1] * (v[0] * w[2] - v[2] * w[0]) + u[2] * (v[0] * w[1] - v[1] * w[0])
+    };
+    let (a, b, q) = (d(a), d(b), q.map(d));
+    let (va, vb) = (vol(q[0], q[1], q[2], a), vol(q[0], q[1], q[2], b));
+    if !(va * vb < 0.0) {
+        return false;
+    }
+    let e = [vol(a, b, q[0], q[1]), vol(a, b, q[1], q[2]), vol(a, b, q[2], q[0])];
+    e.iter().all(|&v| v > 0.0) || e.iter().all(|&v| v < 0.0)
+}
+
+/// Union-find over vertex slots (path halving; the lower root wins, so a
+/// set's root is its lowest slot whatever the order of the unions).
+struct UnionFind {
+    parent: Vec<u32>,
+}
+
+impl UnionFind {
+    fn new(n: usize) -> UnionFind {
+        UnionFind { parent: (0..n as u32).collect() }
+    }
+    fn find(&mut self, mut v: u32) -> u32 {
+        while self.parent[v as usize] != v {
+            let g = self.parent[self.parent[v as usize] as usize];
+            self.parent[v as usize] = g;
+            v = g;
+        }
+        v
+    }
+    fn union(&mut self, a: u32, b: u32) {
+        let (ra, rb) = (self.find(a), self.find(b));
+        if ra != rb {
+            let (lo, hi) = (ra.min(rb), ra.max(rb));
+            self.parent[hi as usize] = lo;
+        }
     }
 }
 
