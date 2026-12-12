@@ -49,7 +49,7 @@
 //!   are not enforced, so the cloth's own forces can pull it back (the
 //!   analysis runs before the first build, so a cloth that starts crossed
 //!   does not record its crossings as sides; once a region is gone, its
-//!   pairs take their sides again from the positions at the last build).
+//!   pairs take their sides again from where they are then).
 //!   Which part went through is told only by size: where a closed curve
 //!   encloses most of a piece, the rest is released instead. Holding
 //!   their recorded sides held the crossings in place; pushing them back
@@ -666,6 +666,7 @@ impl SelfCollision {
                 let tv = self.tris[t as usize];
                 if self.crossed > 0 && self.in_region(i, tv) {
                     self.cand[j].1 = 0.0;
+                    self.released = true;
                 }
             }
         }
@@ -839,7 +840,8 @@ impl SelfCollision {
         // A pair in a region is no longer enforced: its recorded side is
         // the one it crossed from, and holding it there would hold the
         // crossing in place. A pair released earlier whose region is gone
-        // takes its side again from the positions at the last build.
+        // takes its side again from where it is now (just found free of
+        // crossings; the positions at the last build may be crossed).
         if (self.crossed == 0 && !self.released) || self.cand_start.len() != free.len() + 1 {
             // Nothing to release or restore, or no list yet (the first
             // build reads the regions itself).
@@ -854,8 +856,9 @@ impl SelfCollision {
                     self.cand[j].1 = 0.0;
                     released = true;
                 } else if self.cand[j].1 == 0.0 {
-                    let b = &self.built_at;
-                    if let Some((_, side)) = point_tri(b[i as usize], tv.map(|v| b[v as usize])) {
+                    // None (a degenerate triangle): the pair stays off,
+                    // and takes a side at the next build.
+                    if let Some((_, side)) = point_tri(x[i as usize], tv.map(|v| x[v as usize])) {
                         self.cand[j].1 = side;
                     }
                 }
@@ -1126,9 +1129,9 @@ mod tests {
 
     /// A 30 x 10 strip of 2 cm quads folded in half: the first half flat at
     /// y = 0, the second half back over it at y = 0.04, with a 3 x 3 patch
-    /// of the upper half pushed down through the lower one (y = -0.015).
+    /// of the upper half pushed down through the lower one (to y = `dent`).
     /// Returns (positions, triangles, links, the pushed-through vertices).
-    fn folded_strip_with_a_dent() -> Strip {
+    fn folded_strip_with_a_dent(dent_y: f32) -> Strip {
         let (nu, nv, h) = (30u32, 10u32, 0.02f32);
         let w = nu + 1;
         let mut x = Vec::new();
@@ -1146,7 +1149,7 @@ mod tests {
                 if dented {
                     dent.push(v * w + u);
                 }
-                x.push([px, if dented { -0.015 } else { py }, pz]);
+                x.push([px, if dented { dent_y } else { py }, pz]);
             }
         }
         let (mut tris, mut links) = (Vec::new(), Vec::new());
@@ -1170,7 +1173,7 @@ mod tests {
 
     #[test]
     fn a_crossed_region_is_not_enforced() {
-        let (mut x, tris, links, dent) = folded_strip_with_a_dent();
+        let (mut x, tris, links, dent) = folded_strip_with_a_dent(-0.015);
         let n = x.len();
         let mut sc = SelfCollision::new(n, tris, &links, 0.01, 0.02).unwrap();
         let free: Vec<u32> = (0..n as u32).collect();
@@ -1199,6 +1202,45 @@ mod tests {
         for &v in &dent {
             assert_eq!(x[v as usize], prev[v as usize], "dented vertex {v} was pushed");
         }
+    }
+
+    #[test]
+    fn released_pairs_are_enforced_again_once_the_cloth_untangles() {
+        // Starts crossed (a shallow dent through the lower half), then the
+        // dent is lifted back above the lower half, less than the search
+        // margin, so the list is not rebuilt: the next analysis must
+        // enforce the dent's pairs again, on the side they are on now.
+        let (mut x, tris, links, dent) = folded_strip_with_a_dent(-0.005);
+        let n = x.len();
+        let mut sc = SelfCollision::new(n, tris, &links, 0.01, 0.02).unwrap();
+        let free: Vec<u32> = (0..n as u32).collect();
+        let w = vec![1.0f32; n];
+        let prev = x.clone();
+        sc.solve(&mut x, &prev, &w, &free, 0.0);
+        assert!(sc.crossed > 0, "crossed {}", sc.crossed);
+        let builds = sc.builds;
+        for &v in &dent {
+            x[v as usize][1] = 0.02;
+        }
+        for _ in 0..ANALYZE_EVERY {
+            let prev = x.clone();
+            sc.solve(&mut x, &prev, &w, &free, 0.0);
+        }
+        assert_eq!(sc.builds, builds, "the list was rebuilt");
+        assert_eq!(sc.crossed, 0);
+        let mut dent_pairs = 0;
+        for (k, &i) in free.iter().enumerate() {
+            if !dent.contains(&i) {
+                continue;
+            }
+            for &(t, side) in &sc.cand[sc.cand_start[k] as usize..sc.cand_start[k + 1] as usize] {
+                let tv = sc.tris[t as usize];
+                let (_, now) = point_tri(x[i as usize], tv.map(|v| x[v as usize])).unwrap();
+                assert_eq!(side, now, "dent vertex {i}, triangle {t}: side {side}, on {now}");
+                dent_pairs += 1;
+            }
+        }
+        assert!(dent_pairs > 0);
     }
 
     /// Two separate 10 x 10 sheets of 2 cm quads, the upper `gap` above the
