@@ -39,6 +39,8 @@ static A: Counting = Counting;
 /// (command/cloth_cmd.rs is crate-private).
 const PER_VERTEX: usize = 768;
 const SELF_PER_VERTEX: usize = 1280;
+/// `CLOTH_TRUNCATE_BYTES_PER_VERTEX`.
+const TRUNCATE_PER_VERTEX: usize = 2048;
 
 /// Horizontal `n` x `n` sheet of side `size` at height `y`; quads, or
 /// triangles (each quad split along a diagonal, alternating).
@@ -76,8 +78,13 @@ fn sheet(n: u32, size: f32, y: f32, tris: bool) -> Mesh {
 /// Peak extra heap of building `m`'s simulation and running it 24 frames
 /// onto `col`, per vertex.
 fn peak_per_vertex(m: &Mesh, col: &ClothCollider, self_collision: bool) -> f64 {
+    peak_with(m, col, self_collision, false)
+}
+
+fn peak_with(m: &Mesh, col: &ClothCollider, self_collision: bool, truncate: bool) -> f64 {
     let mut opts = ClothOptions::default();
     opts.self_collision = self_collision;
+    opts.truncate = truncate;
     let base = CUR.load(Ordering::Relaxed);
     PEAK.store(base, Ordering::Relaxed);
     let mut sim = ClothSim::new(m, &[], &opts).unwrap();
@@ -149,6 +156,18 @@ fn cloth_peak_fits_the_estimate() {
             fails.push(format!(
                 "{name}: {on:.0} > {lim:.0} bytes per vertex with self-collision"
             ));
+        }
+        // Truncation on top, alone and with self-collision.
+        let tr = peak_with(m, &ball, false, true);
+        let both = peak_with(m, &ball, true, true);
+        eprintln!("{name}: with truncate {tr:.0} B/vertex, with both {both:.0}");
+        let lim = (PER_VERTEX + TRUNCATE_PER_VERTEX) as f64;
+        if tr > lim {
+            fails.push(format!("{name}: {tr:.0} > {lim:.0} bytes per vertex with truncate"));
+        }
+        let lim = (PER_VERTEX + SELF_PER_VERTEX + TRUNCATE_PER_VERTEX) as f64;
+        if both > lim {
+            fails.push(format!("{name}: {both:.0} > {lim:.0} bytes per vertex with both"));
         }
     }
     assert!(fails.is_empty(), "{fails:?}");

@@ -1147,3 +1147,93 @@ fn airdrag_debug() {
         }
     }
 }
+
+/// A tall strip standing on end (`nx` x `ny` quads, `w` x `h` m, in the
+/// XY plane, its foot 1 cm above the floor): dropped with a slight pull
+/// along Z it buckles and folds onto itself.
+fn strip(nx: u32, ny: u32, w: f32, h: f32) -> Mesh {
+    let mut p = Vec::new();
+    for j in 0..=ny {
+        for i in 0..=nx {
+            p.push([-0.5 * w + w * i as f32 / nx as f32, 0.01 + h * j as f32 / ny as f32, 0.0]);
+        }
+    }
+    let r = nx + 1;
+    let mut f = Vec::new();
+    for j in 0..ny {
+        for i in 0..nx {
+            let a = j * r + i;
+            f.push([a, a + 1, a + r + 1, a + r]);
+        }
+    }
+    Mesh::from_polygons(&p, &f).unwrap()
+}
+
+/// The strip dropped on a floor for `frames` frames: the most crossing
+/// face pairs at any frame's end, collider penetrations at the end, the
+/// truncation stats and the positions.
+fn drop_strip(opts: &ClothOptions, frames: u32) -> (usize, usize, Option<TruncateStats>, Vec<Point3>) {
+    let floor = ClothCollider::new(&sheet(4, 4.0, 0.0)).unwrap();
+    let m = strip(6, 40, 0.15, 1.0);
+    let opts = ClothOptions { gravity: [0.0, -9.81, 0.5], ..opts.clone() };
+    let mut sim = ClothSim::new(&m, &[], &opts).unwrap();
+    let mut out = m.clone();
+    let mut worst = 0;
+    for _ in 0..frames {
+        sim.step_frame(&[&floor]).unwrap();
+        sim.write_back(&mut out);
+        worst = worst.max(crate::ops::self_intersections(&out, usize::MAX).count);
+    }
+    let rep = sim.report(&[&floor]);
+    (worst, rep.penetrations, sim.truncate_stats(), sim.positions().to_vec())
+}
+
+#[test]
+fn truncate_keeps_a_dropped_folding_strip_from_crossing() {
+    // Without self-collision the folds pass through each other.
+    let off = ClothOptions { self_collision: false, ..Default::default() };
+    let (crossings, _, stats, _) = drop_strip(&off, 24);
+    assert!(stats.is_none());
+    assert!(crossings > 0, "the test needs a crossing to stop");
+    // Truncation alone: no crossing at any frame, nothing in the floor.
+    let on = ClothOptions { self_collision: false, truncate: true, ..Default::default() };
+    let (crossings, pen, stats, _) = drop_strip(&on, 24);
+    let stats = stats.unwrap();
+    assert_eq!((crossings, pen), (0, 0), "{stats:?}");
+    assert!(stats.truncated > 0 && stats.lapsed == 0, "{stats:?}");
+    // With self-collision as well.
+    let both = ClothOptions { truncate: true, ..Default::default() };
+    let (crossings, pen, stats, _) = drop_strip(&both, 24);
+    assert_eq!((crossings, pen), (0, 0), "{stats:?}");
+}
+
+#[test]
+fn truncate_off_changes_nothing() {
+    let a = drop_strip(&ClothOptions::default(), 3).3;
+    let b = drop_strip(&ClothOptions { truncate: false, ..Default::default() }, 3).3;
+    assert_eq!(hash(&a), hash(&b));
+}
+
+#[test]
+fn truncate_same_for_any_thread_count() {
+    let on = ClothOptions { self_collision: false, truncate: true, ..Default::default() };
+    let base = hash(&drop_strip(&on, 10).3);
+    #[cfg(feature = "rayon")]
+    for t in [1, 2, 4, 8] {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(t).build().unwrap();
+        let h = pool.install(|| hash(&drop_strip(&on, 10).3));
+        assert_eq!(h, base, "{t} threads");
+    }
+    assert_eq!(hash(&drop_strip(&on, 10).3), base);
+}
+
+#[test]
+#[ignore]
+fn probe_strip() {
+    for &(sc, tr) in &[(false, false), (true, false), (false, true), (true, true)] {
+        let opts = ClothOptions { self_collision: sc, truncate: tr, ..Default::default() };
+        let t = std::time::Instant::now();
+        let (worst, pen, st, _) = drop_strip(&opts, 36);
+        eprintln!("strip sc {sc} tr {tr}: worst {worst} pen {pen} {:.3}s {st:?}", t.elapsed().as_secs_f64());
+    }
+}

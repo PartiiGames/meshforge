@@ -1860,6 +1860,10 @@ pub enum Command {
         /// time where the cloth moves unevenly).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         self_collision: Option<bool>,
+        /// Never let the cloth pass through itself or a collider: each
+        /// substep's motion is cut short of every crossing (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        truncate: Option<bool>,
         /// Gravity (m/s², default `[0, -9.81, 0]`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         gravity: Option<[f32; 3]>,

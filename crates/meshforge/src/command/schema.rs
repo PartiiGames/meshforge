@@ -1550,6 +1550,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("thickness", "number", "Distance kept from colliders.").def("0.005").range(0.0, 1e3),
             Field::opt("friction", "number", "Friction coefficient against colliders.").def("0.5").range(0.0, 100.0),
             Field::opt("self_collision", "bool", "Self-collision (opt-in): keep vertices off the cloth's own triangles. Up to about 2.4x the time where the cloth moves unevenly and one more collider in the work budget; on the benchmark's table cloth and sphere drape it leaves more crossing face pairs than without it.").def("false"),
+            Field::opt("truncate", "bool", "Never pass through itself or a collider: each substep's motion is cut short of every crossing (slower).").def("false"),
             Field::opt("gravity", "number[3]", "Gravity (m/s²).").def("[0,-9.81,0]"),
             Field::opt("fps", "number", "Frames per second.").def("24").range(1e-3, 1e4),
             Field::opt("substeps", "int", "Solver substeps per frame (more: stiffer and slower).").def("32").range(1.0, 256.0),

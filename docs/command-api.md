@@ -2921,6 +2921,19 @@ to 1.22x on the benchmark's hang, about 1x on its Cusick disc, 1.06 to
 sphere drape), counts as one more collider in the work budget, and takes
 about 1.3 KB more per cloth vertex.
 
+With `truncate` (default false) the cloth never passes through itself or
+a collider: after each substep every vertex's motion is cut short of the
+plane dividing it from each nearby triangle and edge (vertex-triangle and
+edge-edge, cloth against cloth and against colliders; a quad is kept apart
+along both its diagonals), and bounded so pairs too far apart to be listed
+cannot meet ("Divide and Truncate", Chen, Hsu, Ayman, Macklin 2026). It
+keeps a clean cloth clean; it does not untangle one that already crosses,
+and an n-gon bent out of its plane may still be drawn crossing. On its own
+it only stops motion (a resting fold sticks rather than slides); with
+`self_collision` the contacts keep the gap and truncation is the backstop.
+TRUNCATE_COST counts as two more colliders in the work budget and takes
+up to 2 KB more per cloth vertex.
+
 `look` (since 0.5.0) gives the cloth its rendered and exported look without
 changing the simulation, which always runs on the thin base mesh: it puts
 a `subdivide` (Catmull-Clark, `subdivide` levels, default 1, at most 3) and
@@ -3047,13 +3060,13 @@ its skeleton does not have), `pin_to` (not a listed collider, or no
 `damping`, `thickness`, `friction`, `fps`, `gravity` (out of range);
 `unknown_object` for a collider that does not exist; `budget_exceeded`
 (`limit_kind` `cloth`) when vertices x (1 + colliders, + 1 with
-`self_collision`) x frames x substeps (plus the colliders' triangles,
+`self_collision`, + 2 with `truncate`) x frames x substeps (plus the colliders' triangles,
 128 per vertex with `self_collision`, and each moving collider's
 triangles x frames x substeps for its refits) is over 2^28
 (simulate fewer frames per call: the cloth keeps its shape between calls),
 or (`limit_kind` `cloth_memory`; field `object` or `colliders`, whichever
 needs more) when the estimated heap (768 bytes per cloth vertex, 1280
-more with `self_collision`, 28 more per vertex and collider, 448 per
+more with `self_collision`, 2048 more with `truncate`, 28 more per vertex and collider, 448 per
 collider triangle) is over 1 GiB;
 `op_failed` if the simulation blows up (nothing changed).
 

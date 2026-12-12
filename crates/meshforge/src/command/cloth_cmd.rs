@@ -17,7 +17,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// Most work one `cloth_simulate` call may do, in vertex-substeps:
-/// vertices x (1 + colliders, + 1 with `self_collision`) x substeps x
+/// vertices x (1 + colliders, + 1 with `self_collision`, + 2 with
+/// `truncate`) x substeps x
 /// frames, plus the colliders' triangles and, with `self_collision`,
 /// [`crate::ops::cloth::SELF_RING_CAP`] per vertex for its rings. At about
 /// 120 ns per vertex-substep this is about 30 s on one core (the
@@ -44,6 +45,14 @@ pub const CLOTH_BYTES_PER_VERTEX: u64 = 768;
 /// 4000-segment cone at 1023 and a 1 cm sheet with a 1 km strap triangle
 /// at 836 (tests/cloth_sim_alloc.rs).
 pub const CLOTH_SELF_BYTES_PER_VERTEX: u64 = 1280;
+/// Penetration-free truncation's share per cloth vertex (with `truncate`):
+/// the triangle edges and their first triangles, the anchors of the two
+/// pair lists, the per-vertex fractions, the pair lists (at most
+/// [`crate::ops::cloth::SELF_PAIRS_PER_VERTEX`] cloth-cloth and
+/// [`crate::ops::cloth::COLLIDER_PAIRS_PER_VERTEX`] cloth-collider pairs per
+/// vertex) while a new list is found beside the old, and the cloth BVH
+/// built for each list (tests/cloth_sim_alloc.rs).
+pub const CLOTH_TRUNCATE_BYTES_PER_VERTEX: u64 = 2048;
 /// One cached contact plane: an optional point and direction.
 pub const CLOTH_PLANE_BYTES: u64 = 28;
 /// One collider triangle at its build-time peak, measured with a counting
@@ -77,6 +86,7 @@ pub(super) struct ClothArgs {
     pub thickness: Option<f32>,
     pub friction: Option<f32>,
     pub self_collision: Option<bool>,
+    pub truncate: Option<bool>,
     pub gravity: Option<[f32; 3]>,
     pub fps: Option<f32>,
     pub substeps: Option<u32>,
@@ -271,6 +281,9 @@ impl Session {
         if let Some(x) = a.self_collision {
             o.self_collision = x;
         }
+        if let Some(x) = a.truncate {
+            o.truncate = x;
+        }
         if let Some(g) = a.gravity {
             o.gravity = g;
         }
@@ -302,6 +315,7 @@ impl Session {
             substeps,
             self_collision,
             collider_motion,
+            truncate,
             ..
         } = cmd
         else {
@@ -345,14 +359,18 @@ impl Session {
         // mesh, like the per-vertex terms) and at most SELF_RING_CAP more,
         // charged as SELF_RING_CAP per vertex.
         let sc = self_collision as u64;
+        // Truncation costs about two more colliders per substep (its pairs
+        // and bounds, and the lists found again as the cloth moves).
+        let truncate = truncate.unwrap_or(ClothOptions::default().truncate);
+        let tr = 2 * truncate as u64;
         let work = verts
-            .saturating_mul(1 + names.len() as u64 + sc)
+            .saturating_mul(1 + names.len() as u64 + sc + tr)
             .saturating_mul(frames)
             .saturating_mul(substeps)
             .saturating_add(tris)
             .saturating_add(verts.saturating_mul(sc * SELF_RING_CAP as u64))
             .saturating_add(moving_tris.saturating_mul(frames).saturating_mul(substeps));
-        cloth_memory_check(cmd.op_name(), verts, names.len() as u64, tris, self_collision, MAX_CLOTH_BYTES)?;
+        cloth_memory_check(cmd.op_name(), verts, names.len() as u64, tris, self_collision, truncate, MAX_CLOTH_BYTES)?;
         if work <= MAX_CLOTH_WORK {
             return Ok(());
         }
@@ -745,7 +763,8 @@ pub(super) fn memory_field(cloth_bytes: u64, collider_bytes: u64) -> &'static st
 
 /// The memory estimate of a `cloth_simulate` call against `limit` bytes:
 /// [`CLOTH_BYTES_PER_VERTEX`] per cloth vertex (plus
-/// [`CLOTH_SELF_BYTES_PER_VERTEX`] with `self_collision`) and
+/// [`CLOTH_SELF_BYTES_PER_VERTEX`] with `self_collision` and
+/// [`CLOTH_TRUNCATE_BYTES_PER_VERTEX`] with `truncate`) and
 /// [`CLOTH_PLANE_BYTES`] per vertex and collider, and
 /// [`CLOTH_BYTES_PER_COLLIDER_TRI`] per collider triangle. Over the limit it is refused with `limit_kind`
 /// "cloth_memory" and `field` naming the larger share ([`memory_field`]).
@@ -755,9 +774,12 @@ pub(super) fn cloth_memory_check(
     colliders: u64,
     tris: u64,
     self_collision: bool,
+    truncate: bool,
     limit: u64,
 ) -> Result<(), CommandError> {
-    let per_vertex = CLOTH_BYTES_PER_VERTEX + if self_collision { CLOTH_SELF_BYTES_PER_VERTEX } else { 0 };
+    let per_vertex = CLOTH_BYTES_PER_VERTEX
+        + if self_collision { CLOTH_SELF_BYTES_PER_VERTEX } else { 0 }
+        + if truncate { CLOTH_TRUNCATE_BYTES_PER_VERTEX } else { 0 };
     let cloth_bytes = verts.saturating_mul(per_vertex + CLOTH_PLANE_BYTES * colliders);
     let collider_bytes = tris.saturating_mul(CLOTH_BYTES_PER_COLLIDER_TRI);
     let bytes = cloth_bytes.saturating_add(collider_bytes);

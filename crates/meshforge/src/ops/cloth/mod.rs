@@ -53,9 +53,11 @@ pub mod presets;
 #[cfg(feature = "modifiers")]
 mod look;
 mod selfcol;
+mod truncate;
 
 pub use collide::{ClothCollider, ColliderHit};
 pub use presets::{fabric_preset, FabricPreset, FABRIC_PRESETS};
+pub use truncate::{TruncateStats, COLLIDER_PAIRS_PER_VERTEX, SELF_PAIRS_PER_VERTEX};
 #[cfg(all(feature = "modifiers", feature = "gltf", feature = "face"))]
 pub use look::look_frames_glb;
 #[cfg(feature = "modifiers")]
@@ -131,6 +133,13 @@ pub struct ClothOptions {
     /// and sphere drape it leaves more crossing face pairs than without it
     /// (bench-blender/README.md, "Rows at c99de59").
     pub self_collision: bool,
+    /// Never let the cloth pass through itself or a collider (default
+    /// off): after each substep every vertex's motion is cut short of the
+    /// plane dividing it from each nearby triangle and edge, and bounded
+    /// so pairs too far apart to be listed cannot meet ("Divide and
+    /// Truncate", Chen, Hsu, Ayman, Macklin 2026). It keeps a clean state
+    /// clean; it does not untangle one that already crosses.
+    pub truncate: bool,
 }
 
 impl Default for ClothOptions {
@@ -151,6 +160,7 @@ impl Default for ClothOptions {
             attachment_slack: 0.1,
             rest_speed: 0.01,
             self_collision: false,
+            truncate: false,
         }
     }
 }
@@ -423,6 +433,8 @@ pub struct ClothSim {
     plane_reach: Vec<f32>,
     /// Self-collision, when on (see `selfcol`).
     selfc: Option<selfcol::SelfCollision>,
+    /// Penetration-free truncation, when on (see `truncate`).
+    trunc: Option<truncate::Truncate>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -463,10 +475,22 @@ impl ClothSim {
         let mut shear: Vec<(u32, u32, f32)> = Vec::new();
         let key = |a: u32, b: u32| (a.min(b), a.max(b));
         let mut loop_v: Vec<u32> = Vec::new();
+        // Truncation's triangles: a quad's two splits both (a bent quad is
+        // exported, measured and drawn along either diagonal), other faces
+        // fanned like `tris`.
+        let mut trunc_tris: Vec<[u32; 3]> = Vec::new();
         for f in mesh.faces() {
             loop_v.clear();
             loop_v.extend(mesh.face_vertices(f).map(|v| v.raw()));
             let d = loop_v.len();
+            if opts.truncate {
+                if d == 4 {
+                    let q = [loop_v[0], loop_v[1], loop_v[2], loop_v[3]];
+                    trunc_tris.extend([[q[0], q[1], q[2]], [q[0], q[2], q[3]], [q[1], q[2], q[3]], [q[1], q[3], q[0]]]);
+                } else {
+                    trunc_tris.extend((1..d - 1).map(|k| [loop_v[0], loop_v[k], loop_v[k + 1]]));
+                }
+            }
             let mut fa = 0.0f32;
             for k in 1..d - 1 {
                 let t = [loop_v[0], loop_v[k], loop_v[k + 1]];
@@ -755,7 +779,8 @@ impl ClothSim {
 
         let bend = color(bend, |b| b.v, n);
         let iso = color(iso, |b| b.v, n);
-        let selfc = if opts.self_collision {
+        let need_edge = opts.self_collision || opts.truncate;
+        let edge = if need_edge {
             let mut lens: Vec<f32> = edges.iter().map(|e| e.2).filter(|&l| l > 0.0).collect();
             let mean_edge = lens.iter().sum::<f32>() / lens.len().max(1) as f32;
             let median = |v: &mut Vec<f32>| {
@@ -776,7 +801,16 @@ impl ClothSim {
                 .collect();
             let median_area = median(&mut areas);
             drop(areas);
-            let edge = selfcol::contact_edge(mean_edge, median_edge, median_area);
+            selfcol::contact_edge(mean_edge, median_edge, median_area)
+        } else {
+            0.0
+        };
+        let trunc = if opts.truncate {
+            Some(truncate::Truncate::new(n, trunc_tris, edge, opts.thickness))
+        } else {
+            None
+        };
+        let selfc = if opts.self_collision {
             let links: Vec<(u32, u32)> = edges
                 .iter()
                 .map(|&(a, b, _)| (a, b))
@@ -815,6 +849,7 @@ impl ClothSim {
             plane_from: Vec::new(),
             plane_reach: Vec::new(),
             selfc,
+            trunc,
         })
     }
 
@@ -878,11 +913,21 @@ impl ClothSim {
             + self.scratch.collide.capacity() * std::mem::size_of::<(Point3, Vec3, f32, Vec3)>()
             + self.selfc.as_ref().map_or(0, |c| c.memory_bytes())
             + self.motion.as_ref().map_or(0, |m| m.memory_bytes())
+            + self.trunc.as_ref().map_or(0, |c| c.memory_bytes())
+    }
+
+    /// What the penetration-free truncation did so far, or `None` without
+    /// `truncate`.
+    pub fn truncate_stats(&self) -> Option<TruncateStats> {
+        self.trunc.as_ref().map(|t| t.stats)
     }
 
     /// Simulates one frame against `colliders`.
     pub fn step_frame(&mut self, colliders: &[&ClothCollider]) -> Result<(), ClothError> {
         let h = 1.0 / (self.opts.fps * self.opts.substeps as f32);
+        if let Some(t) = &mut self.trunc {
+            t.colliders_changed();
+        }
         for step in 0..self.opts.substeps {
             if !colliders.is_empty() && step % PLANE_REFRESH == 0 {
                 self.refresh_planes(colliders, h);
@@ -1162,6 +1207,9 @@ impl ClothSim {
         }
         let inv_h = 1.0 / h;
         if colliders.is_empty() {
+            if let Some(t) = &mut self.trunc {
+                t.apply(&mut self.x, &self.prev, &self.free, colliders);
+            }
             for &i in &self.free {
                 let i = i as usize;
                 self.v[i] = scale(sub(self.x[i], self.prev[i]), inv_h);
@@ -1169,6 +1217,9 @@ impl ClothSim {
             return;
         }
         self.collide(colliders);
+        if let Some(t) = &mut self.trunc {
+            t.apply(&mut self.x, &self.prev, &self.free, colliders);
+        }
         // Coulomb friction on the velocity: a contact pushed out by `depth`
         // this substep took a normal impulse of `depth / h` (per unit mass),
         // so its tangential speed drops by up to `friction * depth / h`.

@@ -38,6 +38,8 @@ const BARY_EPS: f32 = 1e-5;
 #[derive(Clone, Debug)]
 pub struct ClothCollider {
     bvh: Bvh,
+    /// Vertex positions (`tris` index them).
+    pos: Vec<Point3>,
     tris: Vec<[u32; 3]>,
     face_n: Vec<Vec3>,
     /// Pseudo-normal of each triangle's edge opposite corner `k`.
@@ -237,6 +239,7 @@ impl ClothCollider {
         let bvh = Bvh::new(&pos, &tris);
         Some(ClothCollider {
             bvh,
+            pos,
             tris,
             face_n,
             edge_n,
@@ -466,7 +469,28 @@ impl ClothCollider {
         self.bvh.memory_bytes()
             + self.tris.len() * (12 + 12 + 36)
             + self.vert_n.len() * 12
+            + self.pos.capacity() * 12
             + self.motion.as_ref().map_or(0, |m| m.pos.len() * (4 * 12 + 4) + m.nbr.len() * 12)
+    }
+
+    /// Vertex positions now (where the BVH is).
+    pub(super) fn points(&self) -> &[Point3] {
+        self.motion.as_ref().map_or(&self.pos, |m| &m.pos)
+    }
+
+    /// True unless the collider moves this frame (a static collider, or a
+    /// moving one holding still).
+    pub(super) fn is_still(&self) -> bool {
+        self.motion.as_ref().map_or(true, |m| m.still)
+    }
+
+    /// Triangles (into [`Self::points`]), as the BVH numbers them.
+    pub(super) fn triangles(&self) -> &[[u32; 3]] {
+        &self.tris
+    }
+
+    pub(super) fn bvh(&self) -> &Bvh {
+        &self.bvh
     }
 
     fn pseudo_normal(&self, tri: u32, bary: [f32; 3]) -> Vec3 {

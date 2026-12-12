@@ -1878,6 +1878,8 @@ declare module "meshforge" {
     friction?: number;
     /** Self-collision (opt-in): keep vertices off the cloth's own triangles. Up to about 2.4x the time where the cloth moves unevenly and one more collider in the work budget; on the benchmark's table cloth and sphere drape it leaves more crossing face pairs than without it. Default false. */
     self_collision?: boolean;
+    /** Never pass through itself or a collider: each substep's motion is cut short of every crossing (slower). Default false. */
+    truncate?: boolean;
     /** Gravity (m/s²). Default [0,-9.81,0]. */
     gravity?: Vec3;
     /** Frames per second. Default 24. Range >= 0.001, <= 10000. */

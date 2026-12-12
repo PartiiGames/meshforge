@@ -172,6 +172,18 @@ Algorithms implemented from published papers and references (no code copied):
   classifying vertices by their boundary/seam edges and letting seam and border vertices collapse
   only along their line follows its publicly documented simplifier design. No meshoptimizer code
   was read, copied or linked (it is C++).
+- Cloth truncation (crates/meshforge/src/ops/cloth/truncate.rs): the planar truncation of
+  A. H. Chen, J. Hsu, Y. Ayman, M. Macklin, "Divide and Truncate: A Penetration and Inversion
+  Free Framework for Coupled Multi-Physics System", SIGGRAPH 2026, as applied after every solver
+  iteration in J. Zhou, Y. Zhou, Z. Cao, M. Macklin, A. H. Chen, "NeDO" (2026), with the
+  conservative per-vertex bound of A. H. Chen et al., "Vertex Block Descent", SIGGRAPH 2024, and
+  "Offset Geometric Contact", SIGGRAPH 2025. Written in our own code from the papers; NeDO's
+  Apache-2.0 implementation (https://github.com/zhojyu/nedo, nedo/collision/dat.py and
+  separators.py, adapted there from Newton, https://github.com/newton-physics/newton, Apache-2.0,
+  Copyright 2025-2026 The Newton Developers) was read for understanding: the candidate
+  separating axes, the 5 % least share of the gap, the 0.85 ratio and the bound of gamma x r / 2
+  around the last detection follow it. Closest points after C. Ericson, "Real-Time Collision
+  Detection", 2004, 5.1.5 and 5.1.9.
 
 Test data:
 - testdata/cc0/makehuman: base mesh and helper geometry from MakeHuman

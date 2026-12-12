@@ -149,6 +149,9 @@ pub fn options(p: &Value) -> Result<ClothOptions, String> {
     if let Some(b) = m.get("self_collision") {
         o.self_collision = b.as_bool().ok_or("meshforge.self_collision: expected true or false")?;
     }
+    if let Some(b) = m.get("truncate") {
+        o.truncate = b.as_bool().ok_or("meshforge.truncate: expected true or false")?;
+    }
     o.validate().map_err(|e| e.to_string())?;
     Ok(o)
 }
@@ -404,6 +407,17 @@ pub fn prepare(op: &str, p: &Value, _input: &Value) -> Option<Result<(String, Ru
                 "damping": opts.damping,
                 "self_collision": opts.self_collision,
                 "self_radius": sim.self_collision_radius(),
+                "truncate": opts.truncate,
+                "truncate_stats": sim.truncate_stats().map(|t| json!({
+                    "self_lists": t.self_lists,
+                    "collider_lists": t.collider_lists,
+                    "self_pairs": [t.self_pairs.0, t.self_pairs.1],
+                    "collider_pairs": [t.collider_pairs.0, t.collider_pairs.1, t.collider_pairs.2],
+                    "truncated": t.truncated,
+                    "speed_limited": t.speed_limited,
+                    "lapsed": t.lapsed,
+                    "self_query_radius": t.self_radius,
+                })),
                 "constraints": { "stretch_shear": ns, "bend": nb, "attach": na, "colours": nc },
                 "self_report": {
                     "max_strain": rep.max_strain,
