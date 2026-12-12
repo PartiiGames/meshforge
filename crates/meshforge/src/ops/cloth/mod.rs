@@ -395,6 +395,8 @@ pub struct ClothSim {
     stretch: Vec<Stretch>,
     /// Stretch blocks by colour (see [`stretch_blocks`]).
     blocks: Vec<Vec<Block>>,
+    /// The blocks are the small-cloth ones, swept interleaved.
+    small_blocks: bool,
     /// Impulse each stretch constraint has applied in this substep (XPBD's
     /// λ), so the stiffness does not grow with the iteration count.
     lam: Vec<f32>,
@@ -786,6 +788,7 @@ impl ClothSim {
         } else {
             None
         };
+        let (blocks, small_blocks) = stretch_blocks(&stretch, n);
         Ok(ClothSim {
             opts: opts.clone(),
             prev: x.clone(),
@@ -796,7 +799,8 @@ impl ClothSim {
             w,
             free,
             pinned: pinned_v,
-            blocks: stretch_blocks(&stretch, n),
+            blocks,
+            small_blocks,
             lam: vec![0.0; stretch.len()],
             stretch,
             sweep_back: false,
@@ -1141,6 +1145,7 @@ impl ClothSim {
                 &self.stretch,
                 &mut self.lam,
                 &self.blocks,
+                self.small_blocks,
                 self.sweep_back,
             );
             self.sweep_back = !self.sweep_back;
@@ -1580,9 +1585,30 @@ const SMALL_BLOCK: usize = 256;
 /// the blocks so the vertex ranges of one colour do not overlap (greedy, in
 /// order; usually two colours on a grid). Blocks of a colour can then be
 /// swept at the same time, each over its own slice of the positions.
-fn stretch_blocks(items: &[Stretch], n: usize) -> Vec<Vec<Block>> {
+fn stretch_blocks(items: &[Stretch], n: usize) -> (Vec<Vec<Block>>, bool) {
+    if items.len() < SMALL_STRETCH {
+        let c = colour_blocks(items, n, SMALL_BLOCK);
+        // Interleaving needs a colour with two or more blocks. Where the
+        // vertex order is scattered (a shuffled or imported garment, or
+        // a fan whose constraints all meet at one vertex), every short
+        // block overlaps every earlier one and gets a colour of its own:
+        // the sweep is then serial in mesh order, and so is the one over
+        // long blocks (unions of short blocks that all overlap), which
+        // does it with less bookkeeping per colour. Same order, so the
+        // same bits; measured 6 % slower on the short blocks for a
+        // shuffled 64 x 40 skirt (bench-blender/README.md, "Stretch
+        // blocks"). Partly scattered orders keep the short blocks.
+        let blocks: usize = c.iter().map(Vec::len).sum();
+        if blocks > c.len() {
+            return (c, true);
+        }
+    }
+    (colour_blocks(items, n, BLOCK), false)
+}
+
+/// Cuts `items` into blocks of `bs` and colours them greedily, in order.
+fn colour_blocks(items: &[Stretch], n: usize, bs: usize) -> Vec<Vec<Block>> {
     let mut colours: Vec<Vec<Block>> = Vec::new();
-    let bs = if items.len() < SMALL_STRETCH { SMALL_BLOCK } else { BLOCK };
     for start in (0..items.len()).step_by(bs) {
         let end = (start + bs).min(items.len());
         let (lo, hi) = items[start..end].iter().fold((n, 0), |(lo, hi), k| {
@@ -1677,6 +1703,7 @@ fn sweep_stretch(
     items: &[Stretch],
     lam: &mut [f32],
     blocks: &[Vec<Block>],
+    small: bool,
     back: bool,
 ) {
     let order: Vec<&Vec<Block>> = if back {
@@ -1710,10 +1737,14 @@ fn sweep_stretch(
             rest = r;
             base = b.hi;
         }
-        if items.len() < SMALL_STRETCH {
+        if small {
             // A small cloth: its many small blocks, round-robin on this
             // thread (same result as one by one; see `sweep_interleaved`).
-            sweep_interleaved(&mut jobs, w, items, back);
+            if let [(xs, l, b)] = jobs.as_mut_slice() {
+                sweep_block(xs, b.lo, w, &items[b.start..b.end], l, back);
+            } else {
+                sweep_interleaved(&mut jobs, w, items, back);
+            }
             continue;
         }
         #[cfg(feature = "rayon")]
