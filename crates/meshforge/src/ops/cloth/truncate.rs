@@ -215,9 +215,10 @@ pub(super) struct Truncate {
     /// (empty: none yet), radius, pairs.
     anchor: Vec<Point3>,
     r_self: f32,
-    /// Radius the last cloth-cloth list was found at (0: none yet). The
-    /// next starts at most twice that: a radius the cap halved once is not
-    /// searched again every list (it may still double back, list by list).
+    /// Largest radius the next cloth-cloth list starts at (0: any): the
+    /// last list's radius, doubled if that list used under a quarter of
+    /// the cap. A radius the cap halved is not searched again every list;
+    /// it grows back, list by list, while the lists stay small.
     r_self_fit: f32,
     /// BVH of the cloth's triangles, refit for each list.
     self_bvh: Option<Bvh>,
@@ -399,7 +400,7 @@ impl Truncate {
         if self.anchor.is_empty() || shift.1 > 0.25 * rho_s * rho_s || self.self_lapsed && shift.1 > 0.0 {
             let mut r = (4.0 * HEADROOM * drel2.sqrt() / GAMMA).clamp(BASE_EDGES * self.edge, MAX_EDGES * self.edge);
             if self.r_self_fit > 0.0 {
-                r = r.min(2.0 * self.r_self_fit);
+                r = r.min(self.r_self_fit);
             }
             self.find_self(prev, r);
         }
@@ -432,7 +433,7 @@ impl Truncate {
             let mut r = (2.0 * HEADROOM * dmax2.sqrt() / GAMMA)
                 .clamp(self.col_base, MAX_EDGES * self.edge.max(self.col_base));
             if self.r_col_fit > 0.0 {
-                r = r.min(2.0 * self.r_col_fit);
+                r = r.min(self.r_col_fit);
             }
             self.find_colliders(prev, colliders, r);
             self.col_stale = false;
@@ -593,7 +594,8 @@ impl Truncate {
             }
         }
         self.r_self = r;
-        self.r_self_fit = if self.self_lapsed { 0.0 } else { r };
+        let roomy = 4 * (self.vt.len() + self.ee.len()) < cap;
+        self.r_self_fit = if self.self_lapsed { 0.0 } else if roomy { 2.0 * r } else { r };
         self.self_bvh = Some(bvh);
         self.stats.self_radius = r;
         self.stats.self_pairs = (self.vt.len(), self.ee.len());
@@ -637,23 +639,28 @@ impl Truncate {
                 }
                 let t32 = t as u32;
                 let before = vt.len() + ee.len();
+                // Each unordered triangle pair once, from its lower index
+                // (box overlap is symmetric): the vertices and edges each
+                // triangle owns against the other's.
                 bvh.for_each_box_overlap(bl, bh, |u| {
-                    if u == t32 {
+                    if u <= t32 {
                         return;
                     }
                     cand += 1;
                     let uv = tris[u as usize];
                     let qu = uv.map(|v| x[v as usize]);
-                    for &v in &tv {
-                        if vf[v as usize] == t32
-                            && !uv.contains(&v)
-                            && !self.in_face(self.tri_face[u as usize], &[v])
-                            && {
-                                tests += 1;
-                                dist2_point_tri(x[v as usize], qu) < r * r
+                    for (own, me, other, q_other, o) in [(t32, tv, uv, qu, u), (u, uv, tv, q, t32)] {
+                        for &v in &me {
+                            if vf[v as usize] == own
+                                && !other.contains(&v)
+                                && !self.in_face(self.tri_face[o as usize], &[v])
+                                && {
+                                    tests += 1;
+                                    dist2_point_tri(x[v as usize], q_other) < r * r
+                                }
+                            {
+                                vt.push((v, o));
                             }
-                        {
-                            vt.push((v, u));
                         }
                     }
                     for &a in &te[t] {
@@ -662,7 +669,7 @@ impl Truncate {
                         }
                         let ea = edges[a as usize];
                         for &b in &te[u as usize] {
-                            if ef[b as usize] != u || a >= b {
+                            if ef[b as usize] != u {
                                 continue;
                             }
                             let eb = edges[b as usize];
@@ -679,7 +686,7 @@ impl Truncate {
                             let pb = eb.map(|v| x[v as usize]);
                             tests += 1;
                             if dist2_seg_seg(pa[0], pa[1], pb[0], pb[1]) < r * r {
-                                ee.push((a, b));
+                                ee.push((a.min(b), a.max(b)));
                             }
                         }
                     }
@@ -741,7 +748,9 @@ impl Truncate {
             }
         }
         self.r_col = r;
-        self.r_col_fit = if self.col_lapsed { 0.0 } else { r };
+        let listed: usize = self.cols.iter().map(|c| c.vt.len() + c.tv.len() + c.ee.len()).sum();
+        let roomy = 4 * listed < cap;
+        self.r_col_fit = if self.col_lapsed { 0.0 } else if roomy { 2.0 * r } else { r };
         let mut s = (0, 0, 0);
         for c in &self.cols {
             s.0 += c.vt.len();
