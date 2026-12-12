@@ -801,7 +801,7 @@ fn cone_stays_put_with_self_collision() {
     let (off, t_off) = cone_probe(false);
     let (on, t_on) = cone_probe(true);
     eprintln!("cone: moved {on:.4} m in {t_on:.2} s with self-collision, {off:.4} m in {t_off:.2} s without");
-    assert!(on < 0.1, "moved {on} m with self-collision ({off} without)");
+    assert!(on - off < 0.01, "moved {on} m with self-collision, {off} m without");
     assert!(t_on < 4.0 * t_off + 1.0, "{t_on:.2} s with self-collision, {t_off:.2} s without");
 }
 

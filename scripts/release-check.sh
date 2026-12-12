@@ -161,8 +161,12 @@ session_rss() {
   scripts/session-rss.sh --bin "$TD/release/meshforge" --runs 3
 }
 
+echo "release-check at $(git rev-parse HEAD)"
 step no-hlab no_hlab_in_git
 step test cargo test --workspace --release --locked --no-fail-fast
+# Self-collision's per-thread scratch under rayon (the workspace tests run
+# without the feature).
+step cloth-rayon cargo test --release --locked -p meshforge --features rayon --lib cloth::tests::self_collision_does_not_depend
 step clippy cargo clippy --workspace --all-targets --locked -- -D warnings
 step clippy-cli-lean cargo clippy -p meshforge-cli --all-targets --no-default-features --locked -- -D warnings
 step features scripts/check-features.sh
