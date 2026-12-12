@@ -477,7 +477,8 @@ Like for like (Blender's Smooth by Angle 30° against our `Auto(30)`
 normals, which is what `cloth_simulate` with a look plus `export_glb`'s
 default normals does): one boat default VM (4 vCPU AMD EPYC, 4 threads
 both sides, 3 rounds of 7 repeats in alternating order, 1-minute load
-0.69 at the start, at most 0.95 at each row's start, 0.94 at the end),
+0.69 at the start, at most 0.95 at each row's start, at most 1.27 at a
+row's end (round 1 table cloth, Blender side), 0.94 at the end),
 meshforge 0304669, median of the rounds' medians, ms. "Smooth shells" is
 our default library look (`LookNormals::SmoothShells`: no angle test, flat
 rims), timed in the same rounds:
@@ -489,10 +490,11 @@ rims), timed in the same rounds:
 | table cloth 20k | 157,920 | 23.5 | 14.4 | 31.3 | 1.34x | 2.18x |
 | sphere drape 40k | 321,600 | 47.1 | 37.7 | 60.4 | 1.28x | 1.60x |
 
-`corner_normals` now tests each edge's angle once, sums each fan once and
-normalises each half-edge direction once (same bits as before: the four
+`corner_normals` now tests each edge's angle once, walks and sums each fan
+once and normalises each half-edge direction once (same bits as before: the four
 Auto(30) outputs hash the same, and a test compares it bit for bit with
-the old union-find version on 9 meshes and 7 modes). The run before it
+the old union-find version on 11 meshes, two of them 3,000-segment
+poles, and 7 modes). The run before it
 (c73e510, another default VM, noisier) had Auto(30) at 14.6 / 23.5 / 50.5
 / 84.4 ms against Blender's 22.4 / 20.4 / 52.9 / 123.8 (1.53x, 0.87x,
 1.05x, 1.47x); absolute times differ between VMs, so compare ratios within
