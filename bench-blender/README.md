@@ -1901,3 +1901,90 @@ that gap is in the run-to-run spread. A colour with one block is swept
 directly. A partly scattered order (some colours with two or more
 blocks) keeps the 256-blocks and was not measured. Logs:
 `bench-runs/sweep-shuffle/` in the workspace.
+
+## Garments on bodies (`cloth-garment`)
+
+`cloth-garment scenes <dir>` writes each scene (`scene.json` and
+`collider.bin`, the body's vertices at every frame); `cloth-garment run
+<dir>` runs ours and `blender -b --python bench-blender/cloth_garment.py --
+<dir> blender_cqN N` runs Blender 5.0.1's cloth; `cloth-garment measure
+<dir>` measures every side with the same code and writes the table.
+
+The body deforms (a pose change), so neither side gets it as an object
+transform. Ours steps `ClothSim::step_frame_moving` with each frame's pose;
+Blender gets one absolute shape key per posed frame, keyed 1 at its frame
+and 0 at the frames either side (linear), so its surface goes linearly
+from pose to pose within a frame, as ours does. Blender's side checks its
+evaluated body against the scene's poses on every frame (largest
+difference 0 m on the runs below) and fails otherwise.
+
+Each side's settings:
+
+- Blender: default cloth material, quality 5 (5 steps a frame), the
+  scene's vertex mass (0.3 kg), collision quality N (2 or 5), cloth
+  collision distance 5 mm (`distance_min`, our thickness), the body's
+  Collision modifier `thickness_outer` 0.001 (the smallest Blender
+  allows; our collider has no thickness of its own, only the cloth's 5 mm,
+  so this is as close as Blender's setting gets to ours; both values are
+  in each side's `result.json` `impl`), self-collision off.
+- Ours: the calibrated Blender-default material, 32 substeps a frame,
+  thickness 5 mm, self-collision off (our default).
+
+Scenes:
+
+- `dog_coat`: a procedural dog (`meshforge_bench::garment::Dog`: capsules
+  for the torso, four legs, neck and head joined by meshforge's boolean
+  union into one closed surface, 3,648 vertices) and a tube coat (64 x 32
+  quads, radius 19 cm, 1,833 free vertices) with a hole round each leg,
+  pinned by the top quarter of its front ring at the neck. It starts 4 cm
+  off the dog's back, falls and settles for 36 frames, then the dog trots
+  on the spot for 36 frames (legs swing up to 25° about their joints, one
+  stride; the torso and neck stay still, so the pins stay where they are on
+  both sides). All procedural; no third-party asset.
+
+Columns (`meshforge_bench::garment::measure_frames`, every frame):
+
+- inside: garment vertices inside the body by generalised winding number
+  (Jacobson et al. 2013, summed over a tree with far clusters as dipoles,
+  Barill et al. 2018; above 0.5), so it also works on an open body; on a
+  closed body the signed-distance count (the solver's own test) is given
+  next to it and the two agree on every frame below. Most at a frame end
+  and at the last frame; deepest is the distance to the surface;
+- max strain: the largest edge stretch over its rest length (most and
+  last frame);
+- self-x: crossing face pairs of the garment (every 3rd frame and the last);
+- time: the frames' wall time; peak RSS: the process's resident set high
+  water mark at the end (VmHWM, both sides; each side's `result.json` also
+  has it just before the first simulated frame, `rss_before_mib`, which for
+  Blender is mostly its own start-up).
+
+A row is "no worse" only if ours has no more garment vertices inside the
+body (most and last) than Blender's.
+
+Boat default VM bx_97b79a8d (4 vCPU AMD EPYC; log
+`bench-runs/cloth-garments/boat-a51e95bf.log` in the workspace), sha
+a51e95bf (the crease contact, cloth-deform-contact 033c9780, included), 4
+threads both sides, 2 rounds in alternating order (ours, cq2, cq5; then
+cq5, cq2, ours). The 1-minute load read 0.85-0.96 before every run and
+0.87 at the end. Every column but time is identical in both rounds; time
+is round 1 / round 2.
+
+| scene | side | inside, most (winding / signed dist.) | inside, last frame | deepest (mm) | max strain %, most / last | self-x, most / last | time (ms) | peak RSS (MiB) |
+|---|---|---|---|---|---|---|---|---|
+| dog_coat | Blender, collision quality 2 | 0 / 0 | 0 / 0 | 0 | 39.36 / 21.42 | 97 / 24 | 4,029 / 3,141 | 337.0 / 332.6 |
+| dog_coat | Blender, collision quality 5 | 0 / 0 | 0 / 0 | 0 | 40.17 / 28.00 | 102 / 31 | 5,091 / 4,407 | 327.3 / 329.6 |
+| dog_coat | ours | 0 / 0 | 0 / 0 | 0 | 14.18 / 5.47 | 7 / 0 | 1,504 / 1,222 | 9.2 / 9.2 |
+
+Reading: no worse (no coat vertex inside the dog on any frame, on either
+side). Ours is 2.6-2.7x faster than Blender at collision quality 2 (3.4-3.6x
+at 5) and holds 36x less memory; its coat stretches less (max edge strain
+14 % against Blender's 39-40 %) and crosses itself less (7 face pairs at
+most, 0 at the end, against 97-102 and 24-31). The posed dog itself has
+at most 2 crossing face pairs (frame 63, where a leg's skinned seam folds),
+the same surface on both sides.
+
+Before the crease contact (cloth-deform-contact), ours left one coat
+vertex 3.5 mm inside the dog for one frame (frame 42, where the front leg
+meets the belly while the leg swings back): one contact plane per vertex
+pushed it off one face of the crease and into the other. CHANGELOG has
+the change and its cost.
