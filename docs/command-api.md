@@ -2904,9 +2904,11 @@ The result is the same on every machine and thread count, native or wasm.
 `min(thickness, 0.4 x mean edge)` from the cloth's triangles that are
 not within four links of it, with `friction` against them (where a few
 long edges or long slivers would stretch the mean edge, a shorter one is
-used). It does not yet keep folds apart reliably: on the benchmark's
-table cloth and sphere drape it leaves more crossing face pairs than
-without it (109 against 51, and 7,176 against 3,776). A fold tighter
+used). Where the cloth has already passed through itself it lets go of
+those parts instead of holding the crossing, so the cloth's own forces
+can pull them back. It does not yet keep folds apart reliably: on the
+benchmark's sphere drape it leaves 1,269 crossing face pairs against
+3,776 without it, but on its table cloth 72 against 51. A fold tighter
 than about four edges is left to the bending constraints. The exclusion
 counts links, not distance, and there is no edge-edge test: a strap or
 tube less than about eight edges around does not collide with itself,
@@ -2916,10 +2918,11 @@ cone's apex, a pole) the exclusion is wider where its edges reach (a fan
 does not collide with itself) and narrower further out (beyond the
 direct neighbours, a vertex's rings stop at 128 vertices). It costs time
 where the cloth moves unevenly (with against without, same machine: 1.08
-to 1.22x on the benchmark's hang, about 1x on its Cusick disc, 1.06 to
-1.09x on its 20k-vertex table cloth, 2.34 to 2.39x on its 40k-vertex
-sphere drape), counts as one more collider in the work budget, and takes
-about 1.3 KB more per cloth vertex.
+to 1.22x on the benchmark's hang and about 1x on its Cusick disc, measured
+before it let go of crossings; 1.39x on its 20k-vertex table cloth and
+2.85x on its 40k-vertex sphere drape, one run each on a shared machine),
+counts as one more collider in the work budget, and takes about 1.8 KB
+more per cloth vertex.
 
 `look` (since 0.5.0) gives the cloth its rendered and exported look without
 changing the simulation, which always runs on the thin base mesh: it puts
@@ -3052,7 +3055,7 @@ its skeleton does not have), `pin_to` (not a listed collider, or no
 triangles x frames x substeps for its refits) is over 2^28
 (simulate fewer frames per call: the cloth keeps its shape between calls),
 or (`limit_kind` `cloth_memory`; field `object` or `colliders`, whichever
-needs more) when the estimated heap (768 bytes per cloth vertex, 1280
+needs more) when the estimated heap (768 bytes per cloth vertex, 1792
 more with `self_collision`, 28 more per vertex and collider, 448 per
 collider triangle) is over 1 GiB;
 `op_failed` if the simulation blows up (nothing changed).

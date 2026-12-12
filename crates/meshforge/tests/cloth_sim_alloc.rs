@@ -38,7 +38,7 @@ static A: Counting = Counting;
 /// `CLOTH_BYTES_PER_VERTEX` and `CLOTH_SELF_BYTES_PER_VERTEX`
 /// (command/cloth_cmd.rs is crate-private).
 const PER_VERTEX: usize = 768;
-const SELF_PER_VERTEX: usize = 1280;
+const SELF_PER_VERTEX: usize = 1792;
 
 /// Horizontal `n` x `n` sheet of side `size` at height `y`; quads, or
 /// triangles (each quad split along a diagonal, alternating).

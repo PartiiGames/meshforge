@@ -126,10 +126,12 @@ pub struct ClothOptions {
     pub rest_speed: f32,
     /// Self-collision (default off, opt-in): every vertex stays
     /// `min(thickness, 0.4 x mean edge)` from the triangles not within four
-    /// links of it, with `friction` against them. Up to about 2.4x the time
-    /// where the cloth moves unevenly, and on the benchmark's table cloth
-    /// and sphere drape it leaves more crossing face pairs than without it
-    /// (bench-blender/README.md, "Rows at c99de59").
+    /// links of it, with `friction` against them; where the cloth has
+    /// already passed through itself it lets go. Up to about 2.9x the time
+    /// where the cloth moves unevenly. On the benchmark's sphere drape it
+    /// leaves about a third of the crossing face pairs it has without it;
+    /// on the table cloth still more than without (bench-blender/README.md,
+    /// "Self-collision after selfcol-skip").
     pub self_collision: bool,
 }
 

@@ -33,17 +33,18 @@ pub const MAX_CLOTH_BYTES: u64 = 1 << 30;
 /// triangle sheets and keeps about 420, measured with a counting allocator
 /// (tests/cloth_sim_alloc.rs).
 pub const CLOTH_BYTES_PER_VERTEX: u64 = 768;
-/// Self-collision's share per cloth vertex (with `self_collision`, the
-/// default): the vertices within four links of each (its direct
-/// neighbours and at most [`crate::ops::cloth::SELF_RING_CAP`] more),
-/// positions at the last list build, the candidate lists and the build's
-/// scratch. With it the same
-/// sheets, draped 24 frames over a ball, peak at 1114 to 1144 bytes per
-/// vertex in all, a 64x32 UV sphere crushed on the ball at 1777 (the
-/// candidates grow with the contact), a 6000-gon at 875, a capped
-/// 4000-segment cone at 1023 and a 1 cm sheet with a 1 km strap triangle
-/// at 836 (tests/cloth_sim_alloc.rs).
-pub const CLOTH_SELF_BYTES_PER_VERTEX: u64 = 1280;
+/// Self-collision's share per cloth vertex (with `self_collision`): the
+/// vertices within four links of each (its direct neighbours and at most
+/// [`crate::ops::cloth::SELF_RING_CAP`] more), positions at the last list
+/// build, the candidate lists (the old one is kept while the new one is
+/// found, so pairs found again keep their sides), the cloth's edges and
+/// the crossing analysis's scratch. With it the same sheets, draped 24
+/// frames over a ball, peak at 1327 to 1429 bytes per vertex in all, a
+/// 64x32 UV sphere crushed on the ball at 2330 (the candidates grow with
+/// the contact), a 6000-gon at 927, a capped 4000-segment cone at 1442 and
+/// a 1 cm sheet with a 1 km strap triangle at 926
+/// (tests/cloth_sim_alloc.rs).
+pub const CLOTH_SELF_BYTES_PER_VERTEX: u64 = 1792;
 /// One cached contact plane: an optional point and direction.
 pub const CLOTH_PLANE_BYTES: u64 = 28;
 /// One collider triangle at its build-time peak, measured with a counting

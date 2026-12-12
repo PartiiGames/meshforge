@@ -121,6 +121,41 @@ fn sheet_drapes_over_sphere_without_passing_through() {
     assert!(r.max_strain < 0.2, "max strain {}", r.max_strain);
 }
 
+/// A small sphere drape with self-collision: the folds round the ball
+/// cross and are released (crossed regions are not enforced), and nothing
+/// is flung (the loop-1 blow-ups came from enforcing them).
+#[test]
+fn sphere_drape_with_self_collision_does_not_blow_up() {
+    let ball = Mesh::uv_sphere(0.3, 32, 16);
+    let col = ClothCollider::new(&ball).unwrap();
+    let m = sheet(30, 1.2, 0.4);
+    let run = |self_collision: bool| {
+        let opts = ClothOptions { self_collision, ..Default::default() };
+        let mut sim = ClothSim::new(&m, &[], &opts).unwrap();
+        let mut most_contacts = 0;
+        for _ in 0..120 {
+            sim.step_frame(&[&col]).unwrap();
+            most_contacts = most_contacts.max(sim.selfc.as_ref().map_or(0, |c| c.contacts));
+        }
+        let r = sim.report(&[&col]);
+        let far = sim.positions().iter().map(|p| length(*p)).fold(0.0f32, f32::max);
+        let mut out = m.clone();
+        sim.write_back(&mut out);
+        let crossings = crate::ops::self_intersections(&out, usize::MAX).count;
+        (far, r.max_strain, r.penetrations, most_contacts, crossings)
+    };
+    let (far, strain, pen, contacts, crossings) = run(true);
+    let (_, strain_off, _, _, crossings_off) = run(false);
+    eprintln!(
+        "sphere n=30: on: farthest {far:.3} m, max strain {strain:.3}, most contacts {contacts}, crossings {crossings}; off: strain {strain_off:.3}, crossings {crossings_off}"
+    );
+    // The sheet's corner is 0.85 m from the centre at the start.
+    assert!(far.is_finite() && far < 1.0, "a vertex is {far} m from the ball's centre");
+    assert!(strain < 0.3, "max strain {strain}");
+    assert_eq!(pen, 0);
+    assert!(contacts < m.positions().len() as u32, "{contacts} contacts in a substep");
+}
+
 #[test]
 fn free_fall_without_constraints_violations() {
     // No gravity, no motion: a flat sheet stays exactly where it is.
