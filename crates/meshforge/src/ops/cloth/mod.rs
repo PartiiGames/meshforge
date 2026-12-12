@@ -1558,14 +1558,28 @@ struct Block {
 /// Stretch constraints per block.
 const BLOCK: usize = 2048;
 
+/// Below this many stretch constraints a cloth is cut into blocks of
+/// [`SMALL_BLOCK`] instead, swept round-robin on one thread: on a small
+/// cloth the 2048-blocks give one to three blocks per colour, so the sweep
+/// is a few serial chains; many short chains interleaved keep the CPU
+/// busy. Measured on 4 threads (bench-blender/README.md, "Stretch
+/// blocks"): faster up to about 15,000 constraints (a 60 x 60 grid), slower
+/// from about 20,000 (70 x 70), so the line sits below that with margin
+/// (a 55 x 55 grid). Output changes with the block size.
+const SMALL_STRETCH: usize = 12288;
+
+/// Stretch constraints per block below [`SMALL_STRETCH`].
+const SMALL_BLOCK: usize = 256;
+
 /// Splits the stretch constraints (in mesh order) into blocks and colours
 /// the blocks so the vertex ranges of one colour do not overlap (greedy, in
 /// order; usually two colours on a grid). Blocks of a colour can then be
 /// swept at the same time, each over its own slice of the positions.
 fn stretch_blocks(items: &[Stretch], n: usize) -> Vec<Vec<Block>> {
     let mut colours: Vec<Vec<Block>> = Vec::new();
-    for start in (0..items.len()).step_by(BLOCK) {
-        let end = (start + BLOCK).min(items.len());
+    let bs = if items.len() < SMALL_STRETCH { SMALL_BLOCK } else { BLOCK };
+    for start in (0..items.len()).step_by(bs) {
+        let end = (start + bs).min(items.len());
         let (lo, hi) = items[start..end].iter().fold((n, 0), |(lo, hi), k| {
             (
                 lo.min(k.i.min(k.j) as usize),
@@ -1620,10 +1634,46 @@ fn sweep_block(
     }
 }
 
+/// One stretch job: a block's slice of the positions, its impulses and
+/// the block.
+type SweepJob<'a> = (&'a mut [Point3], &'a mut [f32], &'a Block);
+
+/// Sweeps vertex-disjoint blocks round-robin, one constraint of each in
+/// turn: each block's chain in its own order, so the result is the same
+/// as sweeping them one by one ([`sweep_block`]), with the chains
+/// overlapping in the CPU.
+fn sweep_interleaved(jobs: &mut [SweepJob], w: &[f32], items: &[Stretch], back: bool) {
+    let n = jobs.iter().map(|j| j.2.end - j.2.start).max().unwrap_or(0);
+    for t in 0..n {
+        for (xs, lam, b) in jobs.iter_mut() {
+            let len = b.end - b.start;
+            if t >= len {
+                continue;
+            }
+            let q = if back { len - 1 - t } else { t };
+            let k = &items[b.start + q];
+            let off = b.lo;
+            let (i, j) = (k.i as usize - off, k.j as usize - off);
+            let d = sub(xs[j], xs[i]);
+            let l = length(d);
+            if l <= 1e-12 {
+                continue;
+            }
+            let lm = &mut lam[q];
+            let dl = (-(l - k.rest) - k.at * *lm) * k.inv_denom;
+            *lm += dl;
+            let nn = scale(d, dl / l);
+            xs[i] = sub(xs[i], scale(nn, w[k.i as usize]));
+            xs[j] = add(xs[j], scale(nn, w[k.j as usize]));
+        }
+    }
+}
+
 /// A stretch sweep: colour by colour (reversed when `back`), the blocks
-/// of a colour in parallel, each swept in mesh order (or reversed). No two
-/// blocks of a colour share a vertex, so the result does not depend on the
-/// thread count.
+/// of a colour in parallel (on a small cloth, interleaved on this thread),
+/// each swept in mesh order (or reversed). No two blocks of a colour share
+/// a vertex, so the result does not depend on the thread count or on the
+/// interleaving.
 fn sweep_stretch(
     x: &mut [Point3],
     w: &[f32],
@@ -1653,7 +1703,7 @@ fn sweep_stretch(
             rest_l = r;
             base = b.end;
         }
-        let mut jobs: Vec<(&mut [Point3], &mut [f32], &Block)> = Vec::with_capacity(colour.len());
+        let mut jobs: Vec<SweepJob> = Vec::with_capacity(colour.len());
         let mut rest: &mut [Point3] = &mut *x;
         let mut base = 0usize;
         for (b, l) in colour.iter().zip(lams) {
@@ -1662,6 +1712,12 @@ fn sweep_stretch(
             jobs.push((mine, l.unwrap_or_default(), b));
             rest = r;
             base = b.hi;
+        }
+        if items.len() < SMALL_STRETCH {
+            // A small cloth: its many small blocks, round-robin on this
+            // thread (same result as one by one; see `sweep_interleaved`).
+            sweep_interleaved(&mut jobs, w, items, back);
+            continue;
         }
         #[cfg(feature = "rayon")]
         {
