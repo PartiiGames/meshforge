@@ -430,9 +430,9 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // Native only (std trig input); rayon and no-rayon must agree.
     ("cloth/fan", 0x108633af723cbca9, 0),
     // A strip piling onto itself (self-collision contacts): the same on
-    // native and wasm32 (bench-weights --det-hash under node, boat run at
-    // fe275a7), with and without rayon.
-    ("cloth/self", 0xe981d3333fe753d7, 0xe981d3333fe753d7),
+    // native and wasm32 (bench-weights --det-hash under node, farm job
+    // eb963204 at selfcol-skip cd0a1d8), with and without rayon.
+    ("cloth/self", 0xc4686902d58b458b, 0xc4686902d58b458b),
     // A cape pinned to a turning, moving box: same on native and wasm32
     // (bench-weights --det-hash under node), with and without rayon.
     ("cloth/moving", 0x4dc65d3ecb5bb98a, 0x4dc65d3ecb5bb98a),
