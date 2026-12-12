@@ -1124,10 +1124,15 @@ impl ClothSim {
             self.x[i] = add(self.x[i], scale(v, h));
         }
         let inv_h2 = 1.0 / (h * h);
-        // Stretch is swept in mesh order, alternating direction: a sweep
-        // carries a correction along a whole row of the cloth (a coloured
-        // pass moves it one edge), so a draped sheet does not sag under
-        // its own weight. Sequential, so thread-count independent.
+        // Stretch is swept in mesh order, alternating direction, block by
+        // block (`stretch_blocks`): within a block a sweep carries a
+        // correction along the block's whole chain of constraints (a
+        // coloured pass would move it one edge), so a draped sheet does
+        // not sag under its own weight. Blocks are 2048 constraints, or
+        // 256 on a small cloth (under `SMALL_STRETCH`), where one forward
+        // sweep carries a correction only about two blocks (about 512
+        // constraints) rather than across the cloth; the alternating
+        // sweeps of each substep carry it on. Thread-count independent.
         self.lam.fill(0.0);
         for _ in 0..self.opts.stretch_iterations {
             sweep_stretch(
@@ -1612,26 +1617,31 @@ fn sweep_block(
     lam: &mut [f32],
     back: bool,
 ) {
-    let mut one = |(k, lam): (&Stretch, &mut f32)| {
-        let (i, j) = (k.i as usize - off, k.j as usize - off);
-        let d = sub(xs[j], xs[i]);
-        let l = length(d);
-        if l <= 1e-12 {
-            return;
-        }
-        // XPBD: Δλ = (-C - α̃ λ) / (w_i + w_j + α̃); positive pushes the
-        // ends apart.
-        let dl = (-(l - k.rest) - k.at * *lam) * k.inv_denom;
-        *lam += dl;
-        let n = scale(d, dl / l);
-        xs[i] = sub(xs[i], scale(n, w[k.i as usize]));
-        xs[j] = add(xs[j], scale(n, w[k.j as usize]));
-    };
+    let mut one = |(k, lam): (&Stretch, &mut f32)| stretch_one(xs, off, w, k, lam);
     if back {
         items.iter().zip(lam.iter_mut()).rev().for_each(&mut one);
     } else {
         items.iter().zip(lam.iter_mut()).for_each(&mut one);
     }
+}
+
+/// One XPBD stretch update of constraint `k` on a block's slice of the
+/// positions (`xs[0]` is vertex `off`); `lam` is its impulse so far.
+#[inline(always)]
+fn stretch_one(xs: &mut [Point3], off: usize, w: &[f32], k: &Stretch, lam: &mut f32) {
+    let (i, j) = (k.i as usize - off, k.j as usize - off);
+    let d = sub(xs[j], xs[i]);
+    let l = length(d);
+    if l <= 1e-12 {
+        return;
+    }
+    // XPBD: Δλ = (-C - α̃ λ) / (w_i + w_j + α̃); positive pushes the
+    // ends apart.
+    let dl = (-(l - k.rest) - k.at * *lam) * k.inv_denom;
+    *lam += dl;
+    let n = scale(d, dl / l);
+    xs[i] = sub(xs[i], scale(n, w[k.i as usize]));
+    xs[j] = add(xs[j], scale(n, w[k.j as usize]));
 }
 
 /// One stretch job: a block's slice of the positions, its impulses and
@@ -1651,20 +1661,7 @@ fn sweep_interleaved(jobs: &mut [SweepJob], w: &[f32], items: &[Stretch], back: 
                 continue;
             }
             let q = if back { len - 1 - t } else { t };
-            let k = &items[b.start + q];
-            let off = b.lo;
-            let (i, j) = (k.i as usize - off, k.j as usize - off);
-            let d = sub(xs[j], xs[i]);
-            let l = length(d);
-            if l <= 1e-12 {
-                continue;
-            }
-            let lm = &mut lam[q];
-            let dl = (-(l - k.rest) - k.at * *lm) * k.inv_denom;
-            *lm += dl;
-            let nn = scale(d, dl / l);
-            xs[i] = sub(xs[i], scale(nn, w[k.i as usize]));
-            xs[j] = add(xs[j], scale(nn, w[k.j as usize]));
+            stretch_one(xs, b.lo, w, &items[b.start + q], &mut lam[q]);
         }
     }
 }
