@@ -837,6 +837,12 @@ impl ClothSim {
         self.selfc.as_ref().map(|c| (c.builds, c.contacts, c.pierced, c.crossed, c.cand_len()))
     }
 
+    /// Scratch: (ms in analyze, bounded-untangle pushes) so far, process-wide.
+    pub fn self_profile() -> (f64, u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        (selfcol::ANALYZE_NS.load(Relaxed) as f64 / 1e6, selfcol::WALKED.load(Relaxed))
+    }
+
     pub fn self_collision_radius(&self) -> Option<f32> {
         self.selfc.as_ref().map(|c| c.radius)
     }

@@ -125,6 +125,8 @@ pub(super) struct SelfCollision {
     /// Per vertex slot: 1 inside a region that has passed through the
     /// cloth (found by [`SelfCollision::analyze`]).
     region: Vec<u8>,
+    /// Scratch: free-vertex positions at the start of the substep (clamp).
+    x0: Vec<Point3>,
     /// The contact edge (m): the crossing search's cell size scales with it.
     edge: f32,
     /// Substeps solved so far.
@@ -247,6 +249,7 @@ impl SelfCollision {
             edges,
             shell,
             region: vec![0; n],
+            x0: Vec::new(),
             edge,
             substeps: 0,
             builds: 0,
@@ -651,7 +654,11 @@ impl SelfCollision {
                 }
                 let tv = self.tris[t as usize];
                 if self.crossed > 0 && self.in_region(i, tv) {
-                    self.cand[j].1 = untangle_side(x[i as usize], tv.map(|v| x[v as usize]));
+                    self.cand[j].1 = if untangle_mode() == 3 {
+                        0.0
+                    } else {
+                        untangle_side(x[i as usize], tv.map(|v| x[v as usize]))
+                    };
                 }
             }
         }
@@ -679,20 +686,28 @@ impl SelfCollision {
         }
         self.refresh(x, free);
         if untangle_mode() > 0 && self.substeps % ANALYZE_EVERY == 0 {
+            let t0 = std::time::Instant::now();
             self.analyze(x, free);
+            ANALYZE_NS.fetch_add(t0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        }
+        let bounded = untangle_mode() == 3;
+        if bounded {
+            self.x0.clear();
+            self.x0.extend(free.iter().map(|&i| x[i as usize]));
         }
         self.substeps = self.substeps.wrapping_add(1);
         let r = self.radius;
         let cap = self.radius + self.margin;
         // Scratch: MF_STALE=r skips a pair whose vertex was already more
         // than `radius` behind at the substep's start (default `cap`).
-        let stale = if std::env::var_os("MF_STALE").is_some() { r } else { cap };
+        let stale = if bounded || std::env::var_os("MF_STALE").is_some() { r } else { cap };
+        let mut walked = 0u32;
         let mut contacts = 0u32;
         for (k, &i) in free.iter().enumerate() {
             let iu = i as usize;
             for c in &mut self.cand[self.cand_start[k] as usize..self.cand_start[k + 1] as usize] {
                 let (t, recorded) = *c;
-                if recorded == 0.0 {
+                if recorded == 0.0 || recorded.abs() > 2.5 {
                     continue;
                 }
                 let side = if recorded > 0.0 { 1.0 } else { -1.0 };
@@ -711,6 +726,17 @@ impl SelfCollision {
                 let Some(b) = bary(p, q) else {
                     continue;
                 };
+                if bounded && untangling {
+                    // Walk the region vertex back toward its pre-crossing
+                    // side, at most a tenth of `radius` per substep; the
+                    // triangle (outside the region) is not moved.
+                    if b.iter().all(|&c| c >= 0.0) && d < r && w[iu] > 0.0 {
+                        let push = (r - d).min(0.1 * r);
+                        x[iu] = add(x[iu], scale(n, push));
+                        walked += 1;
+                    }
+                    continue;
+                }
                 if b.iter().any(|&c| c < 0.0) {
                     // Outside the triangle's prism the vertex may pass its
                     // plane (around an edge) without crossing it: follow it.
@@ -769,9 +795,27 @@ impl SelfCollision {
                 }
             }
         }
+        if bounded && std::env::var_os("MF_NOCLAMP").is_none() {
+            // Velocity clamp: self-collision moves a vertex at most
+            // `radius` per substep, so no pile of contacts can fling it.
+            for (k, &i) in free.iter().enumerate() {
+                let iu = i as usize;
+                let dv = sub(x[iu], self.x0[k]);
+                let l = length(dv);
+                if l > r {
+                    x[iu] = add(self.x0[k], scale(dv, r / l));
+                }
+            }
+        }
+        WALKED.fetch_add(walked as u64, std::sync::atomic::Ordering::Relaxed);
         self.contacts = contacts;
     }
 }
+
+/// Scratch profile: total time in [`SelfCollision::analyze`] (ns) and
+/// bounded-untangle pushes so far.
+pub(super) static ANALYZE_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(super) static WALKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl SelfCollision {
     /// Finds where the cloth has passed through itself and marks those
@@ -830,7 +874,20 @@ impl SelfCollision {
             for j in self.cand_start[k] as usize..self.cand_start[k + 1] as usize {
                 let (t, side) = self.cand[j];
                 let tv = self.tris[t as usize];
-                if self.crossed > 0 && self.in_region(i, tv) {
+                if untangle_mode() == 3 {
+                    // Bounded untangle: a region vertex against a triangle
+                    // outside the region keeps its pre-crossing side and is
+                    // walked back (±2); other pairs touching the region are
+                    // suspended with their side kept (±3); out of the
+                    // region a pair returns to ±1.
+                    let unit = if side > 0.0 { 1.0 } else if side < 0.0 { -1.0 } else { 0.0 };
+                    self.cand[j].1 = if self.crossed > 0 && self.in_region(i, tv) {
+                        let tri_out = tv.iter().all(|&v| self.region[v as usize] == 0);
+                        if self.region[i as usize] != 0 && tri_out { 2.0 * unit } else { 3.0 * unit }
+                    } else {
+                        unit
+                    };
+                } else if self.crossed > 0 && self.in_region(i, tv) {
                     if side.abs() < 1.5 {
                         self.cand[j].1 = untangle_side(x[i as usize], tv.map(|v| x[v as usize]));
                     }
