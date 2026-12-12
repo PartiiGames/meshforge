@@ -10,7 +10,9 @@
 //! case the drape coefficient and node count. With `quality.converged`
 //! each tool also dumped a run at 4x its own steps (`<case>.reference.mfbq`
 //! in its folder): its result against that (Hausdorff and mean distance,
-//! drape coefficient) says how converged it is.
+//! drape coefficient) says how converged it is. Each side's last frames
+//! (`<case>.tail.f32`, when written) give the mean crossing pairs over
+//! them, reported next to the end frame's count (not judged).
 //!
 //! Verdict: "no worse" when ours has its pins exact, has no more
 //! penetrations or self-intersections than Blender's, and its p95 strain is
@@ -423,6 +425,9 @@ pub fn cloth_case(
     let (rb, rm) = (read_ref(&bdir)?, read_ref(&mdir)?);
     let sb = side(b, input, &colliders, &pins, case, rb.as_ref(), samples)?;
     let sm = side(m, input, &colliders, &pins, case, rm.as_ref(), samples)?;
+    // Crossing pairs over each side's last frames (`<case>.tail.f32`):
+    // the end frame's count alone jumps by 2x while folds slide.
+    let (tb, tm) = (tail_crossings(&bdir, name, b)?, tail_crossings(&mdir, name, m)?);
     // Sag of a run of vertices between two pins (the hang's top edge):
     // the largest distance from the line through its ends, over the span.
     let sag_q = &case["quality"]["sag"];
@@ -592,8 +597,12 @@ pub fn cloth_case(
         (Some(a), Some(b)) => format!(" · sag {:.1}% / {:.1}%", a * 100.0, b * 100.0),
         _ => String::new(),
     };
+    let tail_s = match (&tm, &tb) {
+        (Some(a), Some(b)) => format!(" (last {}: mean {:.1} / {:.1})", a.frames, a.mean, b.mean),
+        _ => String::new(),
+    };
     let summary = format!(
-        "pen {} / {} · self-x {} / {} · p95 strain {:.2}% / {:.2}% · compression {:.2}% / {:.2}%{dc}{speed}{sag_s} · shape vs Blender H {:.2}% mean {:.2}% (ours / Blender)",
+        "pen {} / {} · self-x {} / {}{tail_s} · p95 strain {:.2}% / {:.2}% · compression {:.2}% / {:.2}%{dc}{speed}{sag_s} · shape vs Blender H {:.2}% mean {:.2}% (ours / Blender)",
         sm.penetrations,
         sb.penetrations,
         sm.self_x,
@@ -609,6 +618,7 @@ pub fn cloth_case(
         "meshforge": sm.json,
         "blender": sb.json,
         "last_frame_rms_speed": { "meshforge": vm, "blender": vb },
+        "self_intersections_tail": { "meshforge": tm.as_ref().map(Tail::json), "blender": tb.as_ref().map(Tail::json) },
         "sag_of_span": { "meshforge": sag_m, "blender": sag_b },
         "shape_vs_blender": {
             "hausdorff_pct": shape.hausdorff as f64 * 100.0,
@@ -616,6 +626,46 @@ pub fn cloth_case(
         },
     });
     Ok((metrics, summary, verdict.to_string(), notes))
+}
+
+/// Crossing face pairs over the last frames of a run.
+struct Tail {
+    frames: usize,
+    mean: f64,
+    min: usize,
+    max: usize,
+}
+
+impl Tail {
+    fn json(&self) -> Value {
+        json!({"frames": self.frames, "mean": self.mean, "min": self.min, "max": self.max})
+    }
+}
+
+/// The crossing pairs (`ops::self_intersections`) of each frame in
+/// `<name>.tail.f32` in `d`, on `f`'s faces; `None` without the file.
+fn tail_crossings(d: &Path, name: &str, f: &MeshFile) -> Result<Option<Tail>, String> {
+    let p = d.join(format!("{name}.tail.f32"));
+    if !p.exists() {
+        return Ok(None);
+    }
+    let frames = meshforge_bench::tailfile::read(&p)?;
+    if frames.is_empty() {
+        return Err(format!("{}: no frames", p.display()));
+    }
+    let mut counts = Vec::with_capacity(frames.len());
+    for fr in &frames {
+        if fr.len() != f.pos.len() {
+            return Err(format!("{}: {} vertices, the result has {}", p.display(), fr.len(), f.pos.len()));
+        }
+        counts.push(self_intersections(&f.to_mesh(fr)?, usize::MAX).count);
+    }
+    Ok(Some(Tail {
+        frames: counts.len(),
+        mean: counts.iter().sum::<usize>() as f64 / counts.len() as f64,
+        min: *counts.iter().min().unwrap(),
+        max: *counts.iter().max().unwrap(),
+    }))
 }
 
 /// Largest distance of `row`'s points from the line through its first and

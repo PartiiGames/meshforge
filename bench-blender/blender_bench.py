@@ -1959,6 +1959,21 @@ def glb_summary(path):
 # loop (meshforge's side reads its positions every frame too).
 # --------------------------------------------------------------------------
 
+# Frames at the end of a cloth run whose crossing pairs bench-quality
+# averages (meshforge-bench's cloth::TAIL_FRAMES).
+CLOTH_TAIL_FRAMES = 24
+
+
+def write_tail(path, frames):
+    """`<case>.tail.f32` (meshforge-bench's tailfile): MFXT, frame and
+    vertex counts (u32 LE), then each frame's positions as f32 LE."""
+    nv = len(frames[0]) if frames else 0
+    with open(path, "wb") as f:
+        f.write(b"MFXT" + struct.pack("<2I", len(frames), nv))
+        for fr in frames:
+            f.write(np.ascontiguousarray(fr, dtype="<f4").tobytes())
+
+
 def _self_radius(me, thickness):
     """meshforge's self-collision contact radius for mesh `me` (ops/cloth/
     selfcol.rs, contact_edge): min(thickness, 0.4 x e), e = the mean edge,
@@ -2014,6 +2029,10 @@ class Cloth:
         p = case["op_params"]
         self.base = base
         self.p = p
+        # Set by run_case on the repeat it dumps only (never in mem_pass):
+        # the kept frames would count in the measured memory.
+        self.keep_tail = False
+        self.tail = []
         self.frames = int(p.get("frames", 48))
         self.fps = float(p.get("fps", 24.0))
         pins = p.get("pins", [])
@@ -2139,6 +2158,9 @@ class Cloth:
     def run(self):
         scene = bpy.context.scene
         self.frame_ms, self.speeds = [], []
+        # The last CLOTH_TAIL_FRAMES frames' positions (read untimed, like
+        # the speeds), for bench-quality's mean crossing count.
+        self.tail = []
         last = self.last
         for f in range(2, self.frames + 2):
             t = time.perf_counter()
@@ -2146,11 +2168,15 @@ class Cloth:
             self.frame_ms.append((time.perf_counter() - t) * 1000.0)
             cur = self._positions()
             self.speeds.append(_rms_speed(last, cur, self.free, self.fps))
+            if self.keep_tail and f >= self.frames + 2 - CLOTH_TAIL_FRAMES:
+                self.tail.append(cur.astype(np.float32))
             last = cur
         self.final = last
 
     def dump(self, path):
         self._eval_write(path)
+        if self.tail:
+            write_tail(path[:-len(".mfbq")] + ".tail.f32", self.tail)
         if self.converged:
             # Untimed: the same case at 4x the quality steps; bench-quality
             # measures the timed result against it.
@@ -3259,6 +3285,8 @@ JEMALLOC_RESET = "dirty_decay_ms:0,muzzy_decay_ms:0"
 def mem_pass(op, i):
     if not os.path.exists("/proc/self/status"):
         return {"status": "unsupported", "method": "none (no /proc)"}
+    if hasattr(op, "keep_tail"):
+        op.keep_tail = False
     op.prepare(i)
     gc.collect()
     trimmed = _malloc_trim()
@@ -3311,6 +3339,9 @@ def run_case(case, threads, repeat, warmup, impl_name, mesh_out=None):
     out_counts, extra = None, {}
     for i in range(warmup + repeat):
         op.prepare(i)
+        if hasattr(op, "keep_tail"):
+            # Only the repeat whose result is dumped keeps its last frames.
+            op.keep_tail = bool(mesh_out) and i == warmup + repeat - 1
         gc.collect()
         gc.disable()
         t = time.perf_counter()

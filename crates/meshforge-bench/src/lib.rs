@@ -3,6 +3,7 @@
 //! read by `bench-quality`, and the cases.json hash.
 
 pub mod meshfile;
+pub mod tailfile;
 pub mod sha256;
 pub mod curvefile;
 pub mod pbr;
