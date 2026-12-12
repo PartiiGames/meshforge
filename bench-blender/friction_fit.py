@@ -36,8 +36,9 @@ for side in ("blender", "meshforge"):
     if not keys:
         continue
     angles = sorted({a for k in keys for a in table[k] if a >= 0})
-    print("%s: speed over the last second (m/s) / the same over the frictionless slide" % side)
-    print("%-20s %s  breakaway" % ("setting", " ".join("%8g" % a for a in angles)))
+    print("%s: speed over the last second (m/s), 4 decimals; over the frictionless slide of the same "
+          "quality and mass, 3 decimals; rows marked raw have speeds only" % side)
+    print("%-25s %s  breakaway" % ("setting", " ".join("%8g" % a for a in angles)))
     for k in keys:
         t = table[k]
         # The frictionless slide of the same side and collision quality.
@@ -63,7 +64,11 @@ for side in ("blender", "meshforge"):
                     break
                 prev = (a, t[a])
         label = ("colfr %g cq %d m %g" % (k[1], k[2], k[3])) if side == "blender" else ("mu %g" % k[1])
-        print("%-20s %s  %s" % (label, " ".join(cells),
+        if base is None or k[1] == 0:
+            # No frictionless run at this quality and mass (or this is it):
+            # every cell is a speed in m/s, not a ratio.
+            label += " raw"
+        print("%-25s %s  %s" % (label, " ".join(cells),
                                 "-" if brk is None else "%.2f deg (tan %.4f)" % (brk, math.tan(math.radians(brk)))))
     if -1 in table[keys[0]]:
         print("free fall (no collider), speed over the last second: %.3f m/s" % table[keys[0]][-1])
