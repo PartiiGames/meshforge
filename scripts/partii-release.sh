@@ -10,10 +10,13 @@
 # Contents:
 #   meshforge.js               the API (full build): import meshforge from "meshforge"
 #   meshforge-weights.js       the same API over the weights-only build
-#   meshforge-core.js          shared wrapper code (imported by both; RELEASE stamped with <ver>)
+#   meshforge-cloth.js         the cloth API over the cloth-only build (import ... from "meshforge-cloth")
+#   meshforge-core.js          shared wrapper code (imported by all three; RELEASE stamped with <ver>)
+#   meshforge-cloth-core.js    the streaming cloth wrapper (imported by meshforge-core.js)
 #   meshforge-worker.js        module worker (meshforge.worker())
 #   meshforge_glue.js, meshforge_bg.wasm                  wasm-bindgen glue + wasm (full)
 #   meshforge-weights_glue.js, meshforge-weights_bg.wasm  same (weights-only)
+#   meshforge-cloth_glue.js, meshforge-cloth_bg.wasm      same (cloth-only)
 #   meshforge.d.ts             declare module "meshforge" / "meshforge-weights"
 #   LICENSE-MIT, LICENSE-APACHE, NOTICE
 #   partii-runtime.md          the runtime guide for Lindii (docs/partii-runtime.md)
@@ -43,13 +46,14 @@ fi
 if [ -z "${SKIP_BUILD:-}" ]; then
   scripts/build-wasm.sh full
   scripts/build-wasm.sh weights
+  scripts/build-wasm.sh cloth
 fi
 node scripts/gen-dts.mjs --check
 
 rm -rf "$OUT"
 mkdir -p "$OUT"
-cp web/runtime/meshforge.js web/runtime/meshforge-weights.js \
-  web/runtime/meshforge-worker.js web/runtime/meshforge.d.ts "$OUT/"
+cp web/runtime/meshforge.js web/runtime/meshforge-weights.js web/runtime/meshforge-cloth.js \
+  web/runtime/meshforge-cloth-core.js web/runtime/meshforge-worker.js web/runtime/meshforge.d.ts "$OUT/"
 # The release version, so init() and meshforge.version report it.
 sed "s/^const RELEASE = null;\$/const RELEASE = '$VER';/" web/runtime/meshforge-core.js > "$OUT/meshforge-core.js"
 grep -q "^const RELEASE = '$VER';\$" "$OUT/meshforge-core.js" || { echo "could not stamp RELEASE in meshforge-core.js" >&2; exit 1; }
@@ -59,6 +63,8 @@ sed 's/meshforge_wasm_bg\.wasm/meshforge_bg.wasm/' web/pkg/meshforge_wasm.js > "
 cp web/pkg/meshforge_wasm_bg.wasm "$OUT/meshforge_bg.wasm"
 sed 's/meshforge_weights_bg\.wasm/meshforge-weights_bg.wasm/' web/pkg-weights/meshforge_weights.js > "$OUT/meshforge-weights_glue.js"
 cp web/pkg-weights/meshforge_weights_bg.wasm "$OUT/meshforge-weights_bg.wasm"
+sed 's/meshforge_cloth_bg\.wasm/meshforge-cloth_bg.wasm/' web/pkg-cloth/meshforge_cloth.js > "$OUT/meshforge-cloth_glue.js"
+cp web/pkg-cloth/meshforge_cloth_bg.wasm "$OUT/meshforge-cloth_bg.wasm"
 cp LICENSE-MIT LICENSE-APACHE NOTICE docs/partii-runtime.md "$OUT/"
 # The preview page, pointed at the release's glue (same wasm, no second copy).
 cp web/index.html web/core.js "$OUT/"
@@ -92,7 +98,7 @@ const pin = {
   git_dirty: dirty === 'dirty',
   license: 'MIT OR Apache-2.0',
   entry: 'meshforge.js',
-  entries: { meshforge: 'meshforge.js', 'meshforge-weights': 'meshforge-weights.js' },
+  entries: { meshforge: 'meshforge.js', 'meshforge-weights': 'meshforge-weights.js', 'meshforge-cloth': 'meshforge-cloth.js' },
   types: 'meshforge.d.ts',
   docs: 'partii-runtime.md',
   files,

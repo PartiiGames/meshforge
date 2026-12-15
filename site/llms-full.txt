@@ -5094,6 +5094,85 @@ frame at most, only for objects in `changed_objects`; reuse the mesh with
 `toThree(THREE, data, { mesh })`; keep budgets low; `s.free()` sessions you
 are done with.
 
+## Cloth: a garment on a moving body
+
+`meshforge.cloth()` (since 0.6.0) simulates a garment frame by frame for a
+live preview: give it the garment mesh, the colliders it rests on (a
+mannequin or a body, closed triangle meshes) and pins (vertices held in
+place, or bound to a collider's surface, like a collar on a mannequin).
+Then, each frame, move the colliders and `step()`. `positions` and
+`normals` are `Float32Array` views (x, y, z per vertex, in the garment's
+vertex order) straight into the solver's memory, valid until the next
+step: copy them into your `BufferGeometry` (`attr.array.set(...)`, one
+memcpy) and set `needsUpdate`. `meshforge-cloth.js` is the same API in a
+small cloth-only build (no sessions). Units are metres, kilograms and
+seconds; Y is up.
+
+```js
+import meshforge from "meshforge";
+
+await meshforge.init();
+// A 30 cm square of cloth (11 x 11 vertices, 100 quads), 2 cm above a 20 cm box.
+const n = 11;
+const positions = [];
+const indices = [];
+for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) positions.push(-0.15 + 0.03 * i, 0.12, -0.15 + 0.03 * j);
+for (let j = 0; j + 1 < n; j++) for (let i = 0; i + 1 < n; i++) indices.push(j * n + i, (j + 1) * n + i, (j + 1) * n + i + 1, j * n + i + 1);
+const corner = (k) => [k & 1 ? 0.1 : -0.1, k & 2 ? 0.1 : -0.1, k & 4 ? 0.1 : -0.1];
+const sides = [[0, 4, 6, 2], [1, 3, 7, 5], [0, 1, 5, 4], [2, 6, 7, 3], [0, 2, 3, 1], [4, 5, 7, 6]];
+const box = { positions: [0, 1, 2, 3, 4, 5, 6, 7].flatMap(corner), indices: sides.flatMap(([a, b, c, d]) => [a, b, c, a, c, d]) };
+
+const cloth = await meshforge.cloth({
+  mesh: { positions, indices, faceSizes: new Array(100).fill(4) },
+  colliders: [box],
+  pins: [{ vertices: [60], collider: 0 }], // the centre rides on the box
+  preset: "cotton",
+  substeps: 8,
+  fps: 30,
+});
+console.log(cloth.backend, cloth.vertexCount, cloth.indices.length); // "cpu" 121 600
+for (let f = 1; f <= 30; f++) {
+  // The box turns about Y: its pose at the end of this frame, a column-major
+  // 4x4 (THREE.Matrix4.elements works as is).
+  const a = 0.03 * f;
+  cloth.setColliderTransform(0, [Math.cos(a), 0, -Math.sin(a), 0, 0, 1, 0, 0, Math.sin(a), 0, Math.cos(a), 0, 0, 0, 0, 1]);
+  await cloth.step(1);
+  // In a game: geometry.attributes.position.array.set(cloth.positions), the
+  // same for normals, then needsUpdate = true on both.
+}
+const report = cloth.report();
+console.log(cloth.frame, cloth.positions.length, report.penetrations, report.pins_bound); // 30 363 0 1
+cloth.free();
+```
+
+Options: `preset` (`cotton`, `silk`, `denim`, `leather`, `rubber`, `wool`,
+`jersey`; `meshforge.clothPresets()` lists their numbers), or `density`,
+`stretch`, `shear`, `bend`, `damping` over it; `substeps` (default 32) and
+`fps` (default 24): the cost of a frame grows with `substeps` x vertices;
+`thickness` (0.005 m), `friction` (0.5), `gravity`, `selfCollision`
+(off). Colliders are triangles (no `faceSizes`). `setColliderTransform`
+takes an affine matrix (last row 0, 0, 0, 1); `setColliderPose(i,
+positions)` takes a deformed body instead. `step(k)` runs k frames (at
+most 100000) with the colliders moving linearly to their new pose
+(`step(k, (frame, cloth) => ...)` reads each one); a `step()` called while
+another is running waits for it, and a pose set after a `step()` call
+applies after that step (in call order). The garment's seams must be welded
+(shared vertices), and its faces must form a clean surface: a mesh the
+builder would repair (split vertices, drop degenerate faces, or cut an
+edge between faces wound against each other) is refused
+(`invalid_argument`).
+Indices must be whole numbers (`1.5` or `NaN` is refused, not rounded).
+
+`backend`: `"auto"` (the default) picks the best solver available, `"cpu"`
+the wasm solver, `"gpu"` a GPU solver once one is in the build (until then
+it throws `backend_unavailable`); `cloth.backend` says which one runs,
+and `cloth.fallback` (also in `report()`) lists the backends `"auto"`
+passed over and why. `step()` returns a promise so a GPU backend fits the
+same calls.
+
+Speed and the demo page (a T-shirt on a turning dress form, presets,
+substeps, ms per step): web/cloth.html and web/cloth/README.md.
+
 ## Characters: the weights-only build
 
 For skinning only, import `meshforge-weights.js` (a third of the

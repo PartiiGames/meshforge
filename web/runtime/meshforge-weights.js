@@ -16,5 +16,5 @@ const api = createApi(glue, {
 });
 
 export default api;
-export const { init, session, autoWeights, transferWeights, decimate, schema, worker, createWorker, version } = api;
+export const { init, session, cloth, registerClothBackend, clothBackends, clothPresets, autoWeights, transferWeights, decimate, schema, worker, createWorker, version } = api;
 export { toThree, MeshforgeError };

@@ -51,3 +51,13 @@ inherits = "release-wasm"
 
 [profile.release-wasm-lod]
 inherits = "release-wasm"
+
+# The cloth-only wasm is built for speed (the solver runs every frame):
+# opt-level 3, not "z" (scripts/build-wasm.sh cloth; sizes and timings of
+# both in web/cloth/README.md).
+[profile.release-wasm-cloth]
+inherits = "release-wasm"
+opt-level = 3
+
+[profile.release-wasm-cloth-mt]
+inherits = "release-wasm-cloth"

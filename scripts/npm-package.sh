@@ -41,8 +41,9 @@ fi
 
 rm -rf "$OUT"
 mkdir -p "$OUT/bin"
-for f in meshforge.js meshforge-weights.js meshforge-core.js meshforge-worker.js \
+for f in meshforge.js meshforge-weights.js meshforge-cloth.js meshforge-core.js meshforge-cloth-core.js meshforge-worker.js \
   meshforge_glue.js meshforge_bg.wasm meshforge-weights_glue.js meshforge-weights_bg.wasm \
+  meshforge-cloth_glue.js meshforge-cloth_bg.wasm \
   meshforge.d.ts LICENSE-MIT LICENSE-APACHE NOTICE; do
   cp "$REL/$f" "$OUT/$f"
 done
@@ -90,7 +91,7 @@ const j = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))[0
 for (const f of j.files) console.log(String(f.size).padStart(10), f.path);
 console.log(`package ${j.size} bytes packed, ${j.unpackedSize} unpacked, ${j.entryCount} files`);
 ' dist/npm/pack-dry-run.json
-for f in meshforge-cli.wasm meshforge_bg.wasm meshforge-weights_bg.wasm; do
+for f in meshforge-cli.wasm meshforge_bg.wasm meshforge-weights_bg.wasm meshforge-cloth_bg.wasm; do
   printf '%-28s raw %10s  gzip-9 %10s\n' "$f" "$(wc -c < "$OUT/$f" | tr -d ' ')" "$(gzip -9 -c "$OUT/$f" | wc -c | tr -d ' ')"
 done
 echo "crate version $CRATE, npm version $VER"
