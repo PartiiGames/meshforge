@@ -284,10 +284,10 @@ fn shape_run(m: &Mesh, levels: u32, stiffness: f32, still: bool) -> (f64, usize,
 /// The densest packing we could build (`MAX_CLUSTERS_PER_VERTEX` is 32;
 /// the greedy centres, over 0.6 r apart, put a vertex in at most 26
 /// clusters in every case measured: stacks, a solid cube of vertices and
-/// random clouds; `ops::cloth::shape` tests the cap itself with a smaller
-/// one). The level's memory is linear in its memberships (its arrays are
-/// sized exactly), so the shape share measured here, scaled from its mean
-/// memberships up to 32, must still fit one level's charge.
+/// random clouds). The level's kept arrays are exactly 36 bytes per
+/// membership, 80 per cluster and 28 per vertex (`ops::cloth::shape` tests
+/// that, and the cap, with `Level::memory_bytes`): 1,260 bytes per vertex
+/// at the cap, under one level's charge. Here: the whole call's peak.
 #[test]
 fn densest_shape_matching_fits_the_estimate() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -302,17 +302,11 @@ fn densest_shape_matching_fits_the_estimate() {
     for levels in [1u32, 3, 4] {
         let (peak, capped, per_vertex, _) = shape_run(&m, levels, 1e5, false);
         let lim = (PER_VERTEX + STIFF_PER_VERTEX + levels as usize * SHAPE_PER_VERTEX_LEVEL) as f64;
-        // The shape share per level, all of it counted as memberships, at 32.
-        let share = (peak - no_shape) / levels as f64;
-        let at_cap = share * 32.0 * levels as f64 / per_vertex as f64;
         eprintln!(
-            "stack 30 x 30x30, {levels} level(s): peak {peak:.0} B/vertex (estimate {lim:.0}; {no_shape:.0} without shape), {per_vertex:.1} clusters per vertex over the levels, {capped} memberships capped; shape share {share:.0} B per level, {at_cap:.0} scaled to 32 memberships (charge {SHAPE_PER_VERTEX_LEVEL})"
+            "stack 30 x 30x30, {levels} level(s): peak {peak:.0} B/vertex (estimate {lim:.0}; {no_shape:.0} without shape), {per_vertex:.1} clusters per vertex over the levels, {capped} memberships capped"
         );
         if peak > lim {
             fails.push(format!("{levels} levels: {peak:.0} > {lim:.0}"));
-        }
-        if at_cap > SHAPE_PER_VERTEX_LEVEL as f64 {
-            fails.push(format!("{levels} levels: {at_cap:.0} per level at the cap > {SHAPE_PER_VERTEX_LEVEL}"));
         }
     }
     // Time per shape-matching level against a base pass (the work charge

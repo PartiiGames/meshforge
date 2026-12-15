@@ -64,16 +64,17 @@ pub const CLOTH_STIFF_BYTES_PER_VERTEX: u64 = 128;
 /// cap of 32 cluster memberships per vertex (`MAX_CLUSTERS_PER_VERTEX`) it
 /// keeps 36 bytes per membership (member, rest offset, mass share, goal,
 /// slot), at most one 80-byte cluster and 28 bytes of solver state: 1,260
-/// bytes; the build's scratch (the grid, the slot lists) is freed before
-/// the solver state is made, and stays below that. The greedy centres put
-/// a vertex in at most 26 clusters in every case measured (stacked sheets,
-/// a solid block of vertices, random clouds), so the cap is a bound, not a
-/// common case. Measured peaks in all (base, stiff and shape state, 2
-/// iterations; tests/cloth_sim_alloc.rs): an 80x80 sheet 875 / 1,439 /
-/// 1,575 bytes per vertex with 1 / 3 / 4 levels against 2,432 / 5,504 /
-/// 7,040 estimated; 30 stacked 30x30 sheets half an edge apart (14.7
-/// clusters per vertex) 1,039 / 1,722 / 1,786, whose shape share scaled to
-/// 32 memberships is 916 to 1,129 bytes per level.
+/// bytes (`Level::memory_bytes`, tested exactly), about 1,265 at the peak
+/// with the build's per-vertex counts; the rest of its scratch (the grid,
+/// the slot lists) is freed before the solver state is made and stays
+/// below that. The greedy centres put a vertex in at most 26 clusters in
+/// every case measured (stacked sheets, a solid block of vertices, random
+/// clouds); more needs a near-optimal centre packing, and the cap bounds
+/// it regardless. Measured peaks of a whole call (base, stiff and shape
+/// state, 2 iterations; tests/cloth_sim_alloc.rs): an 80x80 sheet 875 /
+/// 1,439 / 1,575 bytes per vertex with 1 / 3 / 4 levels against 2,432 /
+/// 5,504 / 7,040 estimated; 30 stacked 30x30 sheets half an edge apart
+/// (14.7 clusters per vertex) 1,039 / 1,722 / 1,786.
 pub const CLOTH_SHAPE_BYTES_PER_VERTEX_LEVEL: u64 = 1536;
 /// Most colliders one call may list.
 pub const MAX_CLOTH_COLLIDERS: usize = 16;

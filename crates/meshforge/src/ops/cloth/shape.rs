@@ -30,10 +30,12 @@ use crate::math::{add, cross, dot, length, scale, sub, Point3, Vec3};
 const PIN_WEIGHT: f32 = 1e3;
 
 /// Most clusters of one level a vertex belongs to; later clusters leave
-/// it out. On a surface that is flat at the cluster's scale a vertex is in
-/// at most about 19 (cluster centres are over `0.6 r` apart), so only a
-/// cloth crumpled or folded tighter than a cluster at rest reaches this. It
-/// bounds a level's memory and time per vertex (the command's budget,
+/// it out. Cluster centres are over `0.6 r` apart, so a flat surface puts a
+/// vertex in about 8 and the densest cases measured (stacked sheets, a
+/// solid block of vertices, random clouds) in at most 26; more than 32
+/// needs centres packed near-optimally around a vertex (an adversarial
+/// vertex order can put 36 within `r`). Whatever the input, it bounds a
+/// level's memory and time per vertex (the command's budget,
 /// `CLOTH_SHAPE_BYTES_PER_VERTEX_LEVEL` in `command::cloth_cmd`).
 pub(crate) const MAX_CLUSTERS_PER_VERTEX: usize = 32;
 
@@ -87,6 +89,7 @@ impl Level {
         h: f32,
         cap: usize,
     ) -> Option<Level> {
+        debug_assert!(cap <= u8::MAX as usize, "memberships are counted in a u8");
         let n = x.len();
         let pick: Vec<u32> = (0..n as u32)
             .filter(|&v| stiff[v as usize] > 0.0 && mass[v as usize] > 0.0)
@@ -566,6 +569,8 @@ mod tests {
         let full = Level::new(&x, &m, &w, &s, 0.04, 1e-3, MAX_CLUSTERS_PER_VERTEX).unwrap();
         assert_eq!(full.capped, 0);
         assert_exact(&full);
+        let (nc, nm, nv) = (full.start.len() - 1, full.members.len(), full.verts.len());
+        assert_eq!(full.memory_bytes(), 36 * nm + 80 * nc + 28 * nv + 8);
         let most = most_per_vertex(&full);
         assert!(most > 8, "{most}");
         for cap in [4, 8] {
@@ -573,9 +578,13 @@ mod tests {
             assert!(l.capped > 0, "cap {cap}");
             assert!(most_per_vertex(&l) <= cap, "cap {cap}");
             assert_exact(&l);
-            // Kept per vertex: 36 bytes per membership (member, rest
-            // offset, mass share, goal, slot), 80 per cluster (at most one
-            // per vertex), 28 of solver state.
+            // Kept: exactly 36 bytes per membership (member, rest offset,
+            // mass share, goal, slot), 80 per cluster (at most one per
+            // vertex) and 28 of solver state per free vertex (+ 8 for the
+            // two offset arrays' ends): at the cap of 32, at most 1,260
+            // bytes per vertex.
+            let (nc, nm, nv) = (l.start.len() - 1, l.members.len(), l.verts.len());
+            assert_eq!(l.memory_bytes(), 36 * nm + 80 * nc + 28 * nv + 8, "cap {cap}");
             let per_vertex = l.memory_bytes() as f64 / n as f64;
             let bound = (36 * cap + 80 + 28) as f64;
             assert!(per_vertex <= bound, "cap {cap}: {per_vertex} > {bound}");

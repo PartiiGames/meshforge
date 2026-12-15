@@ -289,6 +289,11 @@ fn sweep(a: &[String]) {
                     }
                     assert!(set(&mut o, None, &mut shape, key, v), "unknown key {key}");
                 }
+                // An invalid combination (chebyshev_rho with fewer than 3
+                // iterations, say) is a FAILED row, not a panic.
+                if let Err(e) = o.validate() {
+                    return format!("- | - | - | - | -  FAILED {e}");
+                }
                 let r = run_hat(&o, shape, if frames == 0 { 72 } else { frames }, false, 0.03, bind);
                 let s = hat_shape(&r.hat, &r.mesh, &r.frames[0], r.frames.last().unwrap());
                 format!(
@@ -314,6 +319,9 @@ fn sweep(a: &[String]) {
                 let mut shape = 0.0;
                 for &(key, v) in &setting {
                     assert!(set(&mut o, Some(&mut c), &mut shape, key, v), "unknown key {key}");
+                }
+                if let Err(e) = o.validate() {
+                    return format!("- | - | - | - | -  FAILED {e}");
                 }
                 c.opts = o;
                 let r = cap_scene::run_cap(&c);
@@ -380,6 +388,10 @@ fn main() {
             x => panic!("unknown option {x}"),
         }
         k += 2;
+    }
+    if let Err(e) = o.validate() {
+        eprintln!("cloth-hat: {e}");
+        std::process::exit(2);
     }
     let r = run_hat(&o, shape, frames, moving, drop, bind);
     let s = hat_shape(&r.hat, &r.mesh, &r.frames[0], r.frames.last().unwrap());

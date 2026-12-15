@@ -726,6 +726,14 @@ impl ClothSim {
             vs.iter().map(|&v| sc[v as usize]).sum::<f32>() / vs.len() as f32
         };
         let x: Vec<Point3> = mesh.positions().to_vec();
+        // A non-finite rest position has no shape to keep and no length to
+        // hold (and would key every such vertex to one cluster cell).
+        if let Some(v) = mesh.vertices().find(|v| !x[v.raw() as usize].iter().all(|c| c.is_finite())) {
+            return Err(ClothError::BadOption(
+                "mesh",
+                format!("vertex {} has a non-finite rest position", v.raw()),
+            ));
+        }
         let mut is_pin = vec![false; n];
         for &p in pinned {
             if p as usize >= n || !mesh.is_vertex_alive(crate::VertId::new(p)) {

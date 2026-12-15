@@ -100,6 +100,10 @@ fn main() {
     if let Some(p) = &preset {
         meshforge::ops::cloth::fabric_preset(p).unwrap_or_else(|| panic!("no preset {p}")).apply(&mut r.opts);
     }
+    if let Err(e) = r.opts.validate() {
+        eprintln!("cloth_cap: {e}");
+        std::process::exit(2);
+    }
     let res = run_cap(&r);
     let o = &r.opts;
     let fm = &res.frame_ms;

@@ -283,19 +283,23 @@ fn shape_matching_survives_collinear_clusters() {
 }
 
 #[test]
-fn shape_matching_with_a_nan_position_does_not_panic() {
+fn non_finite_rest_positions_are_refused() {
+    // Each such vertex used to key to one cluster cell and become its own
+    // centre (quadratic with an explicit shape_radius); none has a shape.
     let (m, pins) = cantilever();
-    let mut p = m.positions().to_vec();
-    p[30] = [f32::NAN, 0.0, 0.0];
-    let f: Vec<Vec<u32>> = m.faces().map(|f| m.face_vertices(f).map(|v| v.raw()).collect()).collect();
-    let Ok(bad) = Mesh::from_polygons(&p, &f) else {
-        return; // refused at the mesh: nothing reaches the solver
-    };
-    let n = bad.vertex_slots();
-    let o = stiff(ClothOptions { shape_stiffness: vec![1e5; n], ..Default::default() });
-    // Refused, or run without a panic.
-    if let Ok(mut s) = ClothSim::new(&bad, &pins, &o) {
-        let _ = s.run(4, false, &[]);
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let mut mesh = m.clone();
+        mesh.positions_mut()[30] = [bad, 0.0, 0.0];
+        let n = mesh.vertex_slots();
+        for o in [
+            ClothOptions::default(),
+            stiff(ClothOptions { shape_stiffness: vec![1e5; n], shape_radius: 0.01, ..Default::default() }),
+        ] {
+            match ClothSim::new(&mesh, &pins, &o) {
+                Err(ClothError::BadOption("mesh", why)) => assert!(why.contains("vertex 30"), "{why}"),
+                other => panic!("{bad}: {:?}", other.map(|_| ())),
+            }
+        }
     }
 }
 
