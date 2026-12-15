@@ -188,7 +188,9 @@ impl GpuCloth {
     /// Copies `sim` to the GPU with its colliders (the same list, in the
     /// same order, every frame). `mode` `None` picks by size.
     /// [`GpuError::Unsupported`] for a case the GPU path does not cover
-    /// (self-collision, more than 128 colours of a kind): run it on the CPU.
+    /// (self-collision; the stiff-cloth options: shape matching,
+    /// `solver_iterations` above 1, `chebyshev_rho`, `bend_links`; more
+    /// than 128 colours of a kind): run it on the CPU.
     pub async fn new(
         dev: Arc<GpuDevice>,
         sim: &ClothSim,
@@ -198,6 +200,11 @@ impl GpuCloth {
         let sim = sim.clone();
         if sim.selfc.is_some() {
             return Err(GpuError::Unsupported("self-collision runs on the CPU only".into()));
+        }
+        if sim.stiff.is_some() {
+            return Err(GpuError::Unsupported(
+                "shape matching, solver_iterations, chebyshev_rho and bend_links run on the CPU only".into(),
+            ));
         }
         if let Some(c) = colliders.iter().find(|c| c.gpu_bvh_depth() > MAX_BVH_DEPTH) {
             return Err(GpuError::Unsupported(format!(

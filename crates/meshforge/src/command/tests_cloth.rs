@@ -245,7 +245,7 @@ fn cloth_memory_names_the_larger_share() {
 #[test]
 fn check_cloth_work_refusal_names_the_larger_share() {
     use super::cloth_cmd::{cloth_memory_check, CLOTH_BYTES_PER_COLLIDER_TRI, CLOTH_BYTES_PER_VERTEX, CLOTH_PLANE_BYTES, CLOTH_SELF_BYTES_PER_VERTEX};
-    let field = |verts: u64, colliders: u64, tris: u64, limit: u64| match cloth_memory_check("cloth_simulate", verts, colliders, tris, true, limit) {
+    let field = |verts: u64, colliders: u64, tris: u64, limit: u64| match cloth_memory_check("cloth_simulate", verts, colliders, tris, true, (false, 0), limit) {
         Ok(()) => None,
         Err(CommandError::BudgetExceeded { limit_kind, field, estimated_faces, .. }) => {
             assert_eq!(limit_kind.as_deref(), Some("cloth_memory"));
@@ -265,8 +265,8 @@ fn check_cloth_work_refusal_names_the_larger_share() {
     assert_eq!(field(10, 1, 10_000, 1 << 20).as_deref(), Some("colliders"));
     // Self-collision's share counts only when it is on.
     let n = (1 << 20) / (CLOTH_BYTES_PER_VERTEX + CLOTH_SELF_BYTES_PER_VERTEX);
-    assert!(cloth_memory_check("cloth_simulate", n + 1, 0, 0, true, 1 << 20).is_err());
-    assert!(cloth_memory_check("cloth_simulate", n + 1, 0, 0, false, 1 << 20).is_ok());
+    assert!(cloth_memory_check("cloth_simulate", n + 1, 0, 0, true, (false, 0), 1 << 20).is_err());
+    assert!(cloth_memory_check("cloth_simulate", n + 1, 0, 0, false, (false, 0), 1 << 20).is_ok());
 }
 
 /// `preset` sets density, stiffness and damping; explicit fields override
@@ -303,6 +303,10 @@ fn preset_fills_the_fabric_and_fields_override_it() {
             collider_motion: None,
             pin_to: None,
             regions: None,
+            solver_iterations: None,
+            shape_stiffness: None,
+            shape_radius: None,
+            shape_levels: None,
             #[cfg(feature = "gpu")]
             backend: None,
         }
@@ -319,7 +323,7 @@ fn preset_fills_the_fabric_and_fields_override_it() {
     let o = opts(json!({"op":"cloth_simulate","object":"cloth"})).unwrap();
     assert_eq!((o.density, o.stretch, o.shear, o.bend, o.damping), (d.density, d.stretch, d.shear, d.bend, d.damping));
     // Every preset name parses and is valid.
-    for p in ["cotton", "silk", "denim", "leather", "rubber", "wool", "jersey"] {
+    for p in ["cotton", "silk", "denim", "leather", "rubber", "wool", "jersey", "twill", "twill_structured", "felt"] {
         let o = opts(json!({"op":"cloth_simulate","object":"cloth","preset":p})).unwrap();
         assert!(o.validate().is_ok(), "{p}");
     }
@@ -555,6 +559,108 @@ fn regions_stiffen_tagged_faces_and_check_their_scales() {
     assert!(e.to_string().contains(&cap), "{e}");
 }
 
+#[test]
+fn shape_matching_holds_a_strip_and_stiff_presets_turn_it_on() {
+    // The clamped strip of the regions test, 8 substeps: shape matching
+    // (whole cloth, or a region; or a stiff preset) holds it nearly level.
+    let tip = |extra: Value| {
+        let mut s = Session::new();
+        ok(&mut s, json!({"op":"create_primitive","kind":"grid","name":"strip","nx":20,"ny":4,"size_x":0.1,"size_y":0.02}));
+        ok(&mut s, json!({"op":"transform","object":"strip","target":"object","rotate_deg":[-90,0,0]}));
+        ok(&mut s, json!({"op":"select","object":"strip","select":{"in_box":{"min":[-1,-1,-1],"max":[0.0,1,1]}}}));
+        ok(&mut s, json!({"op":"tag","object":"strip","name":"root"}));
+        let mut c = json!({"op":"cloth_simulate","object":"strip","bend":1e-6,"frames":48,"until_rest":false,"substeps":8,
+            "pin":{"in_box":{"min":[-1,-1,-1],"max":[-0.044,1,1]},"domain":"vertices"}});
+        for (k, v) in extra.as_object().unwrap() {
+            c[k] = v.clone();
+        }
+        ok(&mut s, c);
+        positions(&s, "strip").iter().map(|p| p[1]).fold(f32::INFINITY, f32::min)
+    };
+    let plain = tip(json!({}));
+    let held = tip(json!({"shape_stiffness":1e6}));
+    let felt = tip(json!({"preset":"felt"}));
+    let off = tip(json!({"preset":"felt","shape_stiffness":0}));
+    let root = tip(json!({"regions":[{"select":{"tag":"root"},"shape_stiffness":1e6}]}));
+    let iters = tip(json!({"solver_iterations":4}));
+    assert!(plain < -0.08, "plain {plain}");
+    assert!(held > -0.005, "held {held}");
+    assert!(felt > -0.01, "felt {felt}");
+    assert!(off < felt - 0.01, "felt without shape matching {off} vs {felt}");
+    assert!(root > plain + 0.01 && root < held, "root {root}");
+    assert!(iters > plain, "iterations {iters} vs {plain}");
+    let mut s = Session::new();
+    table_cloth(&mut s, 4, 0.5);
+    for (k, v) in [("shape_stiffness", json!(-1)), ("solver_iterations", json!(0)), ("shape_levels", json!(9))] {
+        let mut c = json!({"op":"cloth_simulate","object":"cloth","frames":2});
+        c[k] = v;
+        let e = err(&mut s, c);
+        assert_eq!(e["field"], k, "{e}");
+    }
+    let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","frames":2,"regions":[{"select":{"tag":"x"},"shape_stiffness":-1}]}));
+    assert!(e.to_string().contains("shape_stiffness"), "{e}");
+}
+
+#[test]
+fn work_and_memory_budgets_count_iterations_and_shape_matching() {
+    let mut s = Session::new();
+    table_cloth(&mut s, 99, 0.5); // 10,000 vertices
+    let kind = |s: &Session, v: &Value| match s.check_cloth_work(&serde_json::from_value::<Command>(v.clone()).unwrap()) {
+        Ok(()) => "ok".to_string(),
+        Err(CommandError::BudgetExceeded { limit_kind, .. }) => limit_kind.unwrap_or_default(),
+        Err(e) => format!("{e}"),
+    };
+    let base = json!({"op":"cloth_simulate","object":"cloth","frames":200,"substeps":32});
+    // 10k x 200 x 32 = 64M vertex-substeps: within the work budget; each
+    // solver iteration is another pass, so 8 of them are refused.
+    assert_eq!(kind(&s, &base), "ok");
+    let mut it = base.clone();
+    it["solver_iterations"] = json!(2);
+    assert_eq!(kind(&s, &it), "ok");
+    it["solver_iterations"] = json!(8);
+    assert_eq!(kind(&s, &it), "cloth");
+    // Each shape-matching level is one more pass: 4 levels (5x) of 64M is
+    // over, whether asked for directly, by a stiff preset or by a region.
+    let mut sh = base.clone();
+    sh["shape_stiffness"] = json!(1e5);
+    sh["shape_levels"] = json!(4);
+    assert_eq!(kind(&s, &sh), "cloth");
+    let mut pr = base.clone();
+    pr["preset"] = json!("felt");
+    pr["shape_levels"] = json!(4);
+    assert_eq!(kind(&s, &pr), "cloth");
+    // ... and a stiff preset with shape matching turned off is not charged.
+    pr["shape_stiffness"] = json!(0);
+    assert_eq!(kind(&s, &pr), "ok");
+    let mut rg = base.clone();
+    rg["shape_levels"] = json!(4);
+    rg["regions"] = json!([{"select":{"tag":"x"},"shape_stiffness":1e4}]);
+    assert_eq!(kind(&s, &rg), "cloth");
+
+    // Memory: 300k vertices fit without shape matching (768 B each) and
+    // not with four levels (up to 1.5 KiB per vertex per level).
+    use super::cloth_cmd::{cloth_memory_check, MAX_CLOTH_BYTES};
+    assert!(cloth_memory_check("cloth_simulate", 300_000, 0, 0, false, (false, 0), MAX_CLOTH_BYTES).is_ok());
+    assert!(cloth_memory_check("cloth_simulate", 300_000, 0, 0, false, (true, 0), MAX_CLOTH_BYTES).is_ok());
+    match cloth_memory_check("cloth_simulate", 300_000, 0, 0, false, (true, 4), MAX_CLOTH_BYTES) {
+        Err(CommandError::BudgetExceeded { limit_kind, .. }) => assert_eq!(limit_kind.as_deref(), Some("cloth_memory")),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn shape_matching_warnings() {
+    let mut s = Session::new();
+    table_cloth(&mut s, 4, 0.5);
+    // Radius or levels without any shape stiffness.
+    let r = ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","frames":1,"shape_levels":2}));
+    assert!(r["warnings"].to_string().contains("do nothing with shape matching off"), "{r}");
+    // Every vertex pinned: no cluster has a free vertex to move, none forms.
+    let r = ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","frames":1,"shape_stiffness":1e5,
+        "pin":{"in_box":{"min":[-9,-9,-9],"max":[9,9,9]},"domain":"vertices"}}));
+    assert!(r["warnings"].to_string().contains("no cluster formed"), "{r}");
+}
+
 /// Region stiffness on the GPU: the scales are baked into each
 /// constraint's compliance, which the GPU uploads, so a stiffened region
 /// hangs higher there as on the CPU, and close to the CPU's result.
@@ -587,4 +693,46 @@ fn regions_stiffen_on_the_gpu_like_the_cpu() {
     eprintln!("tip y: gpu plain {plain_gpu}, gpu stiff {stiff_gpu}, cpu stiff {stiff_cpu}");
     assert!(stiff_gpu > plain_gpu + 0.003, "gpu: stiff tip {stiff_gpu}, plain {plain_gpu}");
     assert!((stiff_gpu - stiff_cpu).abs() < 0.25 * (stiff_gpu - plain_gpu), "gpu {stiff_gpu} vs cpu {stiff_cpu}");
+}
+
+/// The stiff-cloth options have no GPU path: with `backend: "gpu"` the call
+/// runs on the CPU with a warning, the same bits as `backend: "cpu"`.
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+#[test]
+fn stiff_cloth_options_run_on_the_cpu_with_a_gpu_backend() {
+    let _one = SHARED_GPU.lock().unwrap_or_else(|p| p.into_inner());
+    if let Err(e) = crate::gpu::shared_device() {
+        assert!(std::env::var_os("MESHFORGE_REQUIRE_GPU").is_none(), "MESHFORGE_REQUIRE_GPU is set but there is no GPU: {e}");
+        eprintln!("skipped: {e}");
+        return;
+    }
+    let run = |extra: Value, backend: &str| {
+        let mut s = Session::new();
+        ok(&mut s, json!({"op":"create_primitive","kind":"uv_sphere","name":"ball","radius":0.25,"segments":32,"rings":16}));
+        table_cloth(&mut s, 12, 0.32);
+        ok(&mut s, json!({"op":"select","object":"cloth","select":{"in_box":{"min":[-9,-9,-9],"max":[9,9,9]}}}));
+        ok(&mut s, json!({"op":"tag","object":"cloth","name":"all"}));
+        let mut cmd = json!({"op":"cloth_simulate","object":"cloth","colliders":["ball"],"frames":4,"until_rest":false,"substeps":8,"backend":backend});
+        for (k, v) in extra.as_object().unwrap() {
+            cmd[k] = v.clone();
+        }
+        let r = ok(&mut s, cmd);
+        (r, positions(&s, "cloth"))
+    };
+    for extra in [
+        json!({"shape_stiffness":1e5}),
+        json!({"preset":"felt"}),
+        json!({"regions":[{"select":{"tag":"all"},"shape_stiffness":1e5}]}),
+        json!({"solver_iterations":2}),
+    ] {
+        let (r, got) = run(extra.clone(), "gpu");
+        assert_eq!(r["cloth"]["backend"], "cpu (no gpu path)", "{extra}: {r}");
+        assert!(r["warnings"].to_string().contains("run on the CPU only"), "{extra}: {r}");
+        let (rc, want) = run(extra.clone(), "cpu");
+        assert_eq!(rc["cloth"]["backend"], "cpu", "{extra}: {rc}");
+        assert_eq!(got, want, "{extra}: the fallback differs from a CPU run");
+    }
+    // Without them the same scene takes the GPU.
+    let (r, _) = run(json!({}), "gpu");
+    assert_eq!(r["cloth"]["backend"], "gpu", "{r}");
 }

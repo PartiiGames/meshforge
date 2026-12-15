@@ -3014,13 +3014,45 @@ not loosen or stiffen the long-range attachments to pins (`attachments`,
 At most 64 regions. A cap's buckram-backed front panels:
 `"regions":[{"select":{"tag":"front_panels"},"bend_scale":300,"stretch_scale":50}],"substeps":128`.
 Multipliers of 1 give the same result as no `regions`, bit for bit. A
-region that matches nothing, or sets neither multiplier, is warned about. Stiff, modelled shapes (a
-hat's brim, a structured crown) keep their shape only with more
-substeps: a felt hat (bend 1e-3, 5k vertices) dropped on a head form
-droops 46 mm at its brim edge at the default 32 substeps, 27 at 64, 10 at
-128 and 5 at 256, and at 32 its band stretches 11 % and slides over the
-head (the stretch and contact passes do not converge around a ring in
-32 substeps); use 128 to 256 for hats and caps.
+region that matches nothing, or sets neither multiplier, is warned about.
+
+**Stiff shapes (hats, caps).** Bending alone cannot hold a modelled shell
+(a hat's brim, a cap's crown) at real-time substep counts: past about
+bend 1e-4 the per-substep bending constraints are already rigid
+(compliance / h² is far below the constraint's stiffness), so more
+bending changes nothing and the droop is set by how few Gauss-Seidel
+passes reach across the shell (a felt hat droops 46 mm at 32 substeps,
+5 mm at 256). `shape_stiffness` (1/s², 0 = off) adds shape matching
+(Müller et al. 2005, overlapping clusters as in Rivers and James 2007):
+clusters of three sizes (`shape_radius`, default 4 mean edges, then 3x
+and 9x, `shape_levels` 3) each find the rotation that best fits their
+modelled shape (Müller et al. 2016's rotation extraction) and pull every
+vertex toward the mean of its clusters' goals as one more XPBD
+constraint; vertices in contact weigh more in a cluster's centre so a
+cap rests on the head instead of sliding. Measured at 8 substeps, a
+10 cm strip clamped at one end (bend 1e-3) drops 2.2 mm at
+`shape_stiffness` 1e5 and 1.6 mm at 1e7, against 98 mm without; the sag
+does not keep falling as the stiffness grows (the stretch and bending
+passes set it). `regions[].shape_stiffness` sets it per part;
+`shape_radius` below one mean edge is raised to it. The presets `twill` (3e4), `twill_structured` and `felt` (1e5)
+turn it on. With it, 8 substeps hold the shape: a 2.2k-vertex cap
+(`examples/cloth_cap.rs`, preset twill, 8 substeps, `stretch_iterations`
+2) has its front within 2 mm of the modelled shape, strain under 5 %
+and no ripples in its back panels (0 curvature sign changes, against
+about 290-360 at 32 substeps without it). `solver_iterations` (default 1)
+repeats the constraint pass, with a contact pass, within each substep.
+A stiff hat without pins on a round head form is balanced like a ball on
+a ball: pin its band and bind it to the head (`pin`, `pin_to`) as an app
+keeps a hat on.
+
+Ripple measure (`meshforge::ops::cloth::shape_metrics`): per region,
+each vertex's offset from 8 rounds of umbrella smoothing of the surface,
+along its normal, less that offset smoothed the same way, now minus at
+rest (`smooth_residual`, mm: a smooth sag or a rigid move scores 0, a
+ripple about its height); and the curvature sign changes along lines of
+vertices, counting a change only past 2 /m on each side
+(`curvature_sign_changes`). The bench's `cloth-hat sweep` prints both
+with droop, strain and ms per frame.
 
 A skirt on a turning, walking body: a tube pinned at its top ring to a
 cylinder that turns half a turn and moves 0.6 m in a second.

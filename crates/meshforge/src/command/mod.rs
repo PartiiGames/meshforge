@@ -3779,6 +3779,10 @@ impl Session {
                 collider_motion,
                 pin_to,
                 regions,
+                solver_iterations,
+                shape_stiffness,
+                shape_radius,
+                shape_levels,
                 #[cfg(feature = "gpu")]
                 backend,
             } => self.cloth_simulate(
@@ -3807,6 +3811,10 @@ impl Session {
                     collider_motion,
                     pin_to,
                     regions,
+                    solver_iterations,
+                    shape_stiffness,
+                    shape_radius,
+                    shape_levels,
                     #[cfg(feature = "gpu")]
                     backend,
                 },

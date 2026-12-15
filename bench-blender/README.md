@@ -2001,3 +2001,143 @@ Known issues: a thin collider within contact reach of free cloth (the bill
 at the band) throws nearby vertices near its edges by 1 to 2 cm, so the
 cap's collision bill starts 12 mm out from the band; `penetrations` counts
 vertices "inside" a thin closed collider that are not.
+(Re-checked at 88ee643, see "Shape matching" below: neither reproduces in
+the current scene.)
+
+### Shape matching: stiff shapes at 8 substeps (`shape_stiffness`)
+
+**Why more substeps were needed.** Past about bend 1e-4 the per-substep
+bending constraint is already rigid (at 32 substeps, bend 1e-3 gives
+α / h² ≈ 1e8 against w |∇θ|² ≈ 1e10), so the droop is set by how few
+Gauss-Seidel passes reach across the shell, not by the bend value (bend
+1e-2 and 1e-3 droop alike in the table above). Before this change bending
+ran one pass per substep with no multipliers carried over; a hat with no
+pins also has no long-range attachments, and it rests on the head form by
+a wedge contact that only the few vertices touching the head can push.
+
+**What helps.** `ClothOptions::shape_stiffness` (1/s², per vertex; command
+`shape_stiffness`, `regions[].shape_stiffness`, presets `twill`,
+`twill_structured`, `felt`): shape matching (Müller, Heidelberger,
+Teschner, Gross 2005) over overlapping clusters (Rivers and James 2007) at
+three sizes (`shape_radius`, default 4 mean edges, then 3x and 9x),
+coarsest first; each cluster's rotation by Müller, Bender, Chentanez and
+Macklin 2016; every vertex gets one XPBD pull toward the mean of its
+clusters' goals. Vertices in contact weigh 100x in a cluster's centre (as
+in Müller et al. 2014's mass scaling), so a crown rests on the head rather
+than sliding. Tried and not kept as the answer: more iterations per
+substep (`solver_iterations`), Chebyshev acceleration (Wang 2015,
+`chebyshev_rho`) and bend links (flexion springs, Choi and Ko 2002,
+`bend_links`): see the rows below.
+
+**Ripple measures** (`meshforge::ops::cloth::shape_metrics`), on the
+back panels (the two panels around the back, azimuth beyond 120°):
+*ripple mm* is the largest |residual now - residual at rest|, a vertex's
+residual being its offset from 8 rounds of umbrella smoothing of the
+surface, along its normal, less that offset smoothed the same way (a
+smooth sag or a rigid move scores 0); *sign changes* counts curvature sign
+changes along lines of vertices (meridians every fourth column and ring
+arcs), a change counting only past 2 /m on each side. *Front droop*: the
+largest drop of the front panels below their modelled shape, in the
+head's frame. *vs 256*: the worst frame's mean distance to the 256-substep
+run of the same scene.
+
+Boat.dev default VM (sandbox bx_kab7rkvw, 4 vCPU AMD EPYC, rustc 1.97.1,
+node 24.22.1), commit 88ee643a, run.sh in the workspace's
+bench-runs/stiff-fast-88ee643. Each timed run waited for the 1-minute load
+to fall to 1 (abort above): the 58 runs started at load1 0.88 to 0.97 and
+ended at 0.91 to 1.34. Native, one thread (`cloth_cap` without rayon,
+release), 2,161 cloth vertices (res 18), 72 frames (36 still, 36 of the
+head turn); ms per frame, median (mean). Old soft twill (bend 1e-7, shear
+90) unless "shape"; "shape" is preset `twill` (0.25 kg/m², stretch 20000,
+shear 150, bend 2e-5) at 8 substeps, `stretch_iterations` 2, shape 3e4
+(structured: front panels bend x20, stretch x3, shape 1e5).
+
+| cap | method | ms/frame | max strain | back ripple mm / sign changes | front droop | vs 256 |
+|---|---|---|---|---|---|---|
+| six, structured | 256 substeps | 296.1 (293.4) | 0.8 % | 4.75 / 199 | 8.4 mm | - |
+| | 32 substeps | 44.7 (43.4) | 24 % | 3.99 / 286 | 17.9 mm | 15.6 mm |
+| | 8 substeps | 13.3 (16.0) | 152 % | 0.14 / 411 | 22.6 mm | 23.9 mm |
+| | 8, 4 iterations | 21.3 (24.6) | 47 % | 0.17 / 507 | 25.3 mm | 31.0 mm |
+| | 8, 4 iterations, Chebyshev 0.8 | 20.9 (22.5) | 37 % | 0.19 / 408 | 24.3 mm | 27.4 mm |
+| | 8, bend links 1e4 | 14.3 (15.8) | 57 % | 0.20 / 521 | 24.4 mm | 28.1 mm |
+| | **shape** | **10.1 (12.6)** | **4.2 %** | **0.25 / 0** | **1.6 mm** | **4.0 mm** |
+| | shape, stretch_iterations 4 | 12.3 (14.9) | 4.2 % | 0.25 / 0 | 1.6 mm | 4.0 mm |
+| | shape, 2 iterations | 18.6 (21.5) | 3.2 % | 0.13 / 0 | 1.1 mm | 4.1 mm |
+| six, soft | 256 substeps | 311.8 (310.5) | 1.2 % | 4.75 / 235 | 21.5 mm | - |
+| | 32 substeps | 45.6 (45.4) | 33 % | 3.30 / 355 | 21.6 mm | 18.1 mm |
+| | 8 substeps | 12.8 (14.6) | 63 % | 0.17 / 469 | 22.3 mm | 23.8 mm |
+| | **shape** | **11.0 (11.8)** | **4.4 %** | **0.25 / 0** | **1.7 mm** | **7.5 mm** |
+| five, structured | 256 substeps | 231.5 (231.1) | 0.6 % | 5.02 / 210 | 11.0 mm | - |
+| | 32 substeps | 38.2 (38.9) | 21 % | 3.97 / 294 | 18.9 mm | 14.5 mm |
+| | 8 substeps | 11.7 (14.1) | 134 % | 0.15 / 456 | 24.5 mm | 23.9 mm |
+| | **shape** | **8.4 (10.7)** | **4.3 %** | **0.23 / 2** | **1.5 mm** | **4.4 mm** |
+
+(Ripple mm reads low on the crumpled 8-substep rows: they have collapsed
+into folds larger than the smoothing; their sign changes show it.)
+
+- **The 256-substep reference ripples too**: 199 to 235 sign changes in
+  its back panels and 4.75 to 5.02 mm ripple. It is converged for the
+  soft twill, and soft twill ripples; it is not the shape a cap should
+  hold. Shape matching ends about 4 mm (worst frame's mean) from it and
+  closer to the modelled shape than it is.
+- **Five-panel fold** (one wide front panel folded at its centre, rest
+  dihedral 18.4°): its largest change from rest is 0.34° with shape, 1.8°
+  at 256 substeps, 10.2° at 32 and 32° at 8.
+- **Soft and structured caps look alike with shape matching**: the
+  cluster pull holds each cap in its modelled shape, so the soft crown
+  does not slouch more than the structured one (front droop 1.7 against
+  1.6 mm). Lowering `shape_stiffness` does not make a clean slouch: on
+  the unstructured caps at 8 substeps, ripples and strain come back
+  before the droop grows (six-panel: 2.5e4 still 0 sign changes, 5.0 %,
+  1.9 mm; 1e4 37 sign changes, 8.6 %, 3.8 mm; 5e3 103, 27 %, 14 mm; a
+  local sweep, so no times). A slouchier cap is a modelling choice: model
+  the crown slouched (or lower), and shape matching holds that shape.
+- Memory: peak RSS 13.7 MB with shape (11.8 MB without); wasm linear
+  memory at exit 8.1 MB (6.1 MB without).
+
+wasm32-wasip1 (simd128, node 24.22.1, one thread), the same caps and
+arguments, second boat.dev default VM (sandbox bx_abjque2q, 4 vCPU AMD
+EPYC, rustc 1.97.1), commit 8df0a3a1 (88ee643a plus this README); the 24
+timed runs started at load1 0.93 to 0.99 and ended at 0.93 to 1.31. ms per
+frame, median (mean); strain and sign changes as natively.
+
+| method | six, structured | six, soft | five, structured |
+|---|---|---|---|
+| 32 substeps | 53.6 (52.0) | 53.1 (53.4) | 46.6 (47.6) |
+| 8 substeps | 16.9 (20.2) | 15.1 (19.0) | 15.8 (19.9) |
+| 8, 4 iterations | 20.2 (23.6) | 20.9 (23.0) | 21.5 (24.4) |
+| 8, 4 iterations, Chebyshev 0.8 | 19.5 (23.1) | 19.7 (23.1) | 19.8 (22.9) |
+| 8, bend links 1e4 | 14.8 (18.1) | 16.6 (20.2) | 14.3 (17.2) |
+| **shape** | **10.7 (13.8)** | **12.2 (15.5)** | **10.0 (12.4)** |
+| shape, stretch_iterations 4 | 11.7 (14.7) | 13.5 (17.3) | 11.1 (13.8) |
+| shape, 2 iterations | 17.2 (20.1) | 18.0 (21.9) | 14.1 (17.2) |
+
+Felt hat (5.2k vertices, density 0.45, stretch 30000, shear 11000, bend
+3e-3; explicit values: the `felt` preset now uses shear 11500, not
+re-run), one thread, same VM and runs:
+
+| run | ms/frame (72 frames) | droop mm | max strain | brim / crown sign changes |
+|---|---|---|---|---|
+| 32 substeps | 105.9 | 46.6 | 42 % | 756 / 748 |
+| 256 substeps (48 frames, rests at 30) | 654.1 | 3.6 | 0.27 % | 0 / 0 |
+| 32 substeps, band bound to the head | 96.2 | 38.5 | 7.0 % | 760 / 1624 |
+| 8 substeps, shape 1e5 | 23.9 | 0.0 | 0.06 % | 0 / 0 |
+| 8 substeps, shape 1e5, band bound | 24.6 | 0.1 | 0.23 % | 0 / 0 |
+| same, head turning | 24.3 | 0.1 | 0.23 % | 0 / 0 |
+
+Without pins the shape-matched hat holds its shape but is balanced on the
+round head form like a ball on a ball: it starts to slide off after
+about a second (its droop is still 0; the row's end speed is 6.4 m/s).
+Bind the band to the head (`pin` + `pin_to`, `cloth-hat --bind-band`) as
+an app keeps a hat on.
+
+**Bill fling and bill penetrations, re-checked.** At this commit, over
+bill gaps 0 to 12 mm, 72 and 240 frames, 32 and 128 substeps and res 18
+and 28: `pen_bill` is 0 in every run, and the bill's inside test agrees
+with the exact winding number at all 48,000 probe points around it,
+static and moving (test
+`closed_thin_slab_inside_test_matches_the_winding_number`). The largest
+frame-to-frame move (15 to 19 mm, whatever the gap) is a back-crown
+vertex about 13 cm from the bill while the soft crown settles; cloth
+within 12 mm of the bill moves at most 5.1 mm a frame, the head's own
+motion (5.8 mm); with shape matching the largest move is 4.3 to 4.8 mm.

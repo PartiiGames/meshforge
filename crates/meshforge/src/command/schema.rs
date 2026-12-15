@@ -352,6 +352,7 @@ pub const CLOTH_REGION_FIELDS: &[Field] = &[
     Field::req("select", "selector", "The region's vertices (faces pick their vertices), e.g. {\"tag\":\"front\"}."),
     Field::opt("bend_scale", "number", "Multiplier of bend on the region.").def("1").range(0.0, 1e6),
     Field::opt("stretch_scale", "number", "Multiplier of stretch and shear on the region.").def("1").range(0.0, 1e6),
+    Field::opt("shape_stiffness", "number", "Shape-matching stiffness on the region (1/s²; 0 = none), replacing the cloth's shape_stiffness there.").range(0.0, 1e9),
 ];
 
 /// The keys of one keyframe of a moving collider (the `motion_key[]`
@@ -1550,10 +1551,10 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("pin", "selector", "Vertices held in place (faces pick their vertices), e.g. {\"tag\":\"top\"} or {\"vertices\":[0,40]}; default none."),
             Field::opt("frames", "int", "Frames to simulate; with until_rest the most.").def("120").range(1.0, 100000.0),
             Field::opt("until_rest", "bool", "Stop once the cloth is at rest (rms speed below 0.01 m/s for 3 frames).").def("true"),
-            Field::opt("preset", "string", "Fabric preset: Blender's cloth preset of that name (wool: between Blender's Cotton and Denim), measured and matched in our units at the default 32 substeps (gaps: cotton, wool and leather stretch more, leather shears more; bench-blender/README.md \"Cloth presets\"); sets density, stretch, shear, bend and damping, and the fields below override it. Without one the solver's defaults apply (jersey: hand-picked, not calibrated).")
-                .enums(&["cotton", "silk", "denim", "leather", "rubber", "wool", "jersey"]),
+            Field::opt("preset", "string", "Fabric preset: Blender's cloth preset of that name (wool: between Blender's Cotton and Denim), measured and matched in our units at the default 32 substeps (gaps: cotton, wool and leather stretch more, leather shears more; bench-blender/README.md \"Cloth presets\"); sets density, stretch, shear, bend and damping, and the fields below override it. Without one the solver's defaults apply (jersey: hand-picked, not calibrated). twill, twill_structured and felt are stiff fabrics for hats and caps from published fabric data (not Blender), and also set shape_stiffness.")
+                .enums(&["cotton", "silk", "denim", "leather", "rubber", "wool", "jersey", "twill", "twill_structured", "felt"]),
             Field::opt("material", "string", "The older name of preset (give one of the two).")
-                .enums(&["cotton", "silk", "denim", "leather", "rubber", "wool", "jersey"]),
+                .enums(&["cotton", "silk", "denim", "leather", "rubber", "wool", "jersey", "twill", "twill_structured", "felt"]),
             Field::opt("density", "number", "Mass per area (kg/m²); default 0.15.").range(1e-6, 1e4),
             Field::opt("stretch", "number", "Stretch stiffness (N/m); default 5000.").range(0.0, 1e12),
             Field::opt("shear", "number", "Shear stiffness of quad diagonals (N/m); default 500.").range(0.0, 1e12),
@@ -1572,7 +1573,11 @@ pub const OPS: &[OpSpec] = &[
             ]),
             Field::opt("collider_motion", "collider_motion[]", "Colliders that move while the cloth simulates: per listed collider, keys [{frame, rotations?: joint -> [rx,ry,rz] degrees (skinned colliders, as in pose), rotate?: [rx,ry,rz] degrees about pivot, translate?: [x,y,z]}] with increasing frames (0 = the start), interpolated linearly; pivot defaults to the origin. The collider objects are not changed."),
             Field::opt("pin_to", "string", "A collider (in colliders) the pin vertices are bound to: each keeps its closest surface point at frame 0 and its offset from it as the collider moves (a waistband, a collar)."),
-            Field::opt("regions", "cloth_region[]", "Parts of the cloth with their own stiffness (a cap's interfaced front panels): [{select, bend_scale?, stretch_scale?}], multipliers (0..=1e6, default 1) of bend and of stretch and shear on the selected vertices; a constraint takes the mean of its vertices' multipliers, later regions win where they overlap, per multiplier; at most 64; attachments to pins are not scaled."),
+            Field::opt("regions", "cloth_region[]", "Parts of the cloth with their own stiffness (a cap's interfaced front panels): [{select, bend_scale?, stretch_scale?, shape_stiffness?}], multipliers (0..=1e6, default 1) of bend and of stretch and shear on the selected vertices; a constraint takes the mean of its vertices' multipliers, later regions win where they overlap, per multiplier; at most 64; attachments to pins are not scaled. shape_stiffness sets the region's shape matching."),
+            Field::opt("solver_iterations", "int", "Constraint iterations per substep, each with a contact pass; stiff cloth: more iterations at fewer substeps.").def("1").range(1.0, 64.0),
+            Field::opt("shape_stiffness", "number", "Shape matching (1/s², 0 = off): overlapping clusters pull the cloth towards their best rigid fit of its modelled shape, so a hat's brim or a cap's crown holds its shape with few substeps. Measured at 8 substeps: a 2.2k-vertex cap's back panels show no ripples from 3e4 up (37 curvature sign changes at 1e4); a 10 cm strip clamped at one end drops 2.2 mm at 1e5 and 1.6 mm at 1e7 (98 mm without). twill, twill_structured and felt set it.").range(0.0, 1e9),
+            Field::opt("shape_radius", "number", "Radius of the smallest shape-matching clusters (m); default 4 mean edges, at least one mean edge (a smaller value is raised to it).").range(0.0, 1e3),
+            Field::opt("shape_levels", "int", "Shape-matching cluster sizes, each 3x the last, solved coarsest first.").def("3").range(1.0, 4.0),
         ],
         example: r#"{"op":"cloth_simulate","object":"cloth","colliders":["table"],"preset":"cotton","frames":96,"look":{"thickness":0.003,"subdivide":1}}"#,
     },

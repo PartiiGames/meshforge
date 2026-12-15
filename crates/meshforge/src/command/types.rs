@@ -1892,6 +1892,23 @@ pub enum Command {
         /// they overlap.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         regions: Option<Vec<ClothRegion>>,
+        /// Constraint iterations per substep (default 1; stiff cloth:
+        /// more iterations at fewer substeps).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        solver_iterations: Option<u32>,
+        /// Shape-matching stiffness of the whole cloth (1/s²; default 0,
+        /// off; the stiff presets set it): the cloth holds its modelled
+        /// shape (a hat's brim, a cap's crown) with few substeps (8 in the
+        /// measured caps).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shape_stiffness: Option<f32>,
+        /// Radius of the smallest shape-matching clusters (m; default 4
+        /// mean edges).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shape_radius: Option<f32>,
+        /// Shape-matching cluster sizes, each 3x the last (default 3).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shape_levels: Option<u32>,
         /// Where it runs (builds with the `gpu` feature): `cpu` (default,
         /// deterministic), `gpu` (any adapter, software ones included) or
         /// `auto` (the GPU only on real hardware and a big enough cloth).
@@ -2534,6 +2551,13 @@ pub enum ClothMaterial {
     /// Jersey knit: 0.2, 300, 100, 5e-6, damping 1 (stretchy; hand-picked,
     /// not calibrated: Blender has no such preset).
     Jersey,
+    /// Cotton twill of a cap crown (from published fabric data, not
+    /// Blender; with shape matching).
+    Twill,
+    /// Twill fused to an interfacing (a structured cap's front panels).
+    TwillStructured,
+    /// Stiffened wool hat felt.
+    Felt,
 }
 
 /// The jersey preset (not calibrated).
@@ -2558,12 +2582,21 @@ impl ClothMaterial {
             ClothMaterial::Rubber => RUBBER,
             ClothMaterial::Wool => WOOL,
             ClothMaterial::Jersey => JERSEY,
+            ClothMaterial::Twill => TWILL,
+            ClothMaterial::TwillStructured => TWILL_STRUCTURED,
+            ClothMaterial::Felt => FELT,
         }
     }
 
     /// The preset's name.
     pub fn as_str(self) -> &'static str {
         self.preset().name
+    }
+
+    /// The shape-matching stiffness the preset sets (1/s²; the stiff
+    /// fabrics), if any.
+    pub fn shape_stiffness(self) -> Option<f32> {
+        crate::ops::cloth::presets::shape_stiffness_of(self.preset().name)
     }
 }
 
@@ -2669,6 +2702,10 @@ pub struct ClothRegion {
     /// Multiplier of `stretch` and `shear` on the region (default 1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stretch_scale: Option<f32>,
+    /// Shape-matching stiffness of the region (1/s²; 0 = none), replacing
+    /// the cloth's `shape_stiffness` there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape_stiffness: Option<f32>,
 }
 
 /// `cloth_simulate` `collider_motion`: how one collider moves.

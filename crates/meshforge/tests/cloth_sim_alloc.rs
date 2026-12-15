@@ -35,6 +35,10 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static A: Counting = Counting;
 
+/// The tests share the counting allocator: they take this lock so one
+/// test's allocations never land in another's peak.
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// `CLOTH_BYTES_PER_VERTEX` and `CLOTH_SELF_BYTES_PER_VERTEX`
 /// (command/cloth_cmd.rs is crate-private).
 const PER_VERTEX: usize = 768;
@@ -113,6 +117,7 @@ fn sheet_with_strap(len: f32) -> Mesh {
 
 #[test]
 fn cloth_peak_fits_the_estimate() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let ball = ClothCollider::new(&Mesh::uv_sphere(0.3, 48, 24)).unwrap();
     let mut sphere = Mesh::uv_sphere(0.35, 64, 32);
     for q in sphere.positions_mut() {
@@ -150,6 +155,175 @@ fn cloth_peak_fits_the_estimate() {
                 "{name}: {on:.0} > {lim:.0} bytes per vertex with self-collision"
             ));
         }
+    }
+    assert!(fails.is_empty(), "{fails:?}");
+}
+
+/// `CLOTH_STIFF_BYTES_PER_VERTEX` and `CLOTH_SHAPE_BYTES_PER_VERTEX_LEVEL`.
+const STIFF_PER_VERTEX: usize = 128;
+const SHAPE_PER_VERTEX_LEVEL: usize = 1536;
+
+/// An `n` x `n` sheet folded like an accordion every `fold` columns, the
+/// layers one edge apart: at rest it packs vertices in 3D, much tighter
+/// than a cluster (the worst case for shape matching's memberships).
+fn accordion(n: u32, fold: u32, e: f32) -> Mesh {
+    let w = n + 1;
+    let mut p: Vec<Point3> = Vec::new();
+    for j in 0..=n {
+        for i in 0..=n {
+            let (k, r) = (i / fold, i % fold);
+            let x = if k % 2 == 0 { r } else { fold - 1 - r };
+            p.push([x as f32 * e, j as f32 * e, k as f32 * e]);
+        }
+    }
+    let mut f: Vec<Vec<u32>> = Vec::new();
+    for j in 0..n {
+        for i in 0..n {
+            let a = j * w + i;
+            f.push(vec![a, a + 1, a + w + 1, a + w]);
+        }
+    }
+    Mesh::from_polygons(&p, &f).unwrap()
+}
+
+#[test]
+fn shape_matching_peak_fits_the_estimate() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let ball = ClothCollider::new(&Mesh::uv_sphere(0.3, 48, 24)).unwrap();
+    let cases: [(&str, Mesh, f32); 3] = [
+        ("quad sheet 80x80", sheet(80, 1.2, 0.4, false), 0.0),
+        ("accordion 80x80, folds of 8", accordion(80, 8, 0.01), 0.0),
+        ("accordion 80x80, folds of 8, radius 8 edges", accordion(80, 8, 0.01), 0.08),
+    ];
+    let mut fails = Vec::new();
+    for (name, m, radius) in &cases {
+        for levels in [1u32, 3, 4] {
+            let n = m.vertex_slots();
+            let mut opts = ClothOptions::default();
+            opts.shape_stiffness = vec![1e5; n];
+            opts.shape_levels = levels;
+            opts.shape_radius = *radius;
+            opts.solver_iterations = 2;
+            opts.substeps = 8;
+            let base = CUR.load(Ordering::Relaxed);
+            PEAK.store(base, Ordering::Relaxed);
+            let mut sim = ClothSim::new(m, &[0], &opts).unwrap();
+            for _ in 0..4 {
+                sim.step_frame(&[&ball]).unwrap();
+            }
+            let peak = (PEAK.load(Ordering::Relaxed) - base) as f64 / m.num_vertices() as f64;
+            let capped = sim.shape_capped();
+            drop(sim);
+            let lim = (PER_VERTEX + STIFF_PER_VERTEX + levels as usize * SHAPE_PER_VERTEX_LEVEL) as f64;
+            eprintln!("{name}, {levels} level(s): peak {peak:.0} B/vertex (estimate {lim:.0}), {capped} memberships capped");
+            if peak > lim {
+                fails.push(format!("{name}, {levels} levels: {peak:.0} > {lim:.0}"));
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{fails:?}");
+}
+
+/// `layers` copies of an `n` x `n` quad sheet of edge `e`, stacked `gap`
+/// apart in one mesh: with a gap well under the cluster radius, every
+/// vertex sits in far more clusters than on a flat sheet.
+fn stack(layers: u32, n: u32, e: f32, gap: f32) -> Mesh {
+    let w = n + 1;
+    let mut p: Vec<Point3> = Vec::new();
+    let mut f: Vec<Vec<u32>> = Vec::new();
+    for l in 0..layers {
+        let o = l * w * w;
+        for j in 0..=n {
+            for i in 0..=n {
+                p.push([i as f32 * e, l as f32 * gap, j as f32 * e]);
+            }
+        }
+        for j in 0..n {
+            for i in 0..n {
+                let a = o + j * w + i;
+                f.push(vec![a, a + 1, a + w + 1, a + w]);
+            }
+        }
+    }
+    Mesh::from_polygons(&p, &f).unwrap()
+}
+
+/// Peak heap per vertex, memberships capped, mean clusters per vertex
+/// (over levels), and the median ms per frame of 3 runs of 4 frames
+/// (`still`: without gravity, so every frame does the same work).
+fn shape_run(m: &Mesh, levels: u32, stiffness: f32, still: bool) -> (f64, usize, f32, f64) {
+    let n = m.vertex_slots();
+    let mut opts = ClothOptions::default();
+    if still {
+        opts.gravity = [0.0; 3];
+    }
+    opts.shape_stiffness = vec![stiffness; n];
+    opts.shape_levels = levels;
+    opts.solver_iterations = 2;
+    opts.substeps = 8;
+    let base = CUR.load(Ordering::Relaxed);
+    PEAK.store(base, Ordering::Relaxed);
+    let mut sim = ClothSim::new(m, &[0], &opts).unwrap();
+    let mut ms = Vec::new();
+    for _ in 0..if still { 3 } else { 1 } {
+        let t = std::time::Instant::now();
+        for _ in 0..4 {
+            sim.step_frame(&[]).unwrap();
+        }
+        ms.push(t.elapsed().as_secs_f64() * 1e3 / 4.0);
+    }
+    ms.sort_by(f64::total_cmp);
+    let ms = ms[ms.len() / 2];
+    let peak = (PEAK.load(Ordering::Relaxed) - base) as f64 / m.num_vertices() as f64;
+    let capped = sim.shape_capped();
+    let per_vertex = sim.shape_clusters().1;
+    drop(sim);
+    (peak, capped, per_vertex, ms)
+}
+
+/// The densest packing we could build (`MAX_CLUSTERS_PER_VERTEX` is 32;
+/// the greedy centres, over 0.6 r apart, put a vertex in at most 26
+/// clusters in every case measured: stacks, a solid cube of vertices and
+/// random clouds). The level's kept arrays are exactly 36 bytes per
+/// membership, 80 per cluster and 28 per vertex (`ops::cloth::shape` tests
+/// that, and the cap, with `Level::memory_bytes`): 1,260 bytes per vertex
+/// at the cap, under one level's charge. Here: the whole call's peak.
+#[test]
+fn densest_shape_matching_fits_the_estimate() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    // 30 layers of a 30x30 sheet half an edge apart, default radius (4
+    // edges): every vertex reaches a full ball of others.
+    let e = 0.02;
+    let m = stack(30, 30, e, 0.5 * e);
+    // A flat sheet of about the same vertex count, for the time per level.
+    let flat = sheet(169, 169.0 * e, 0.0, false);
+    let mut fails = Vec::new();
+    let (no_shape, _, _, _) = shape_run(&m, 1, 0.0, false);
+    for levels in [1u32, 3, 4] {
+        let (peak, capped, per_vertex, _) = shape_run(&m, levels, 1e5, false);
+        let lim = (PER_VERTEX + STIFF_PER_VERTEX + levels as usize * SHAPE_PER_VERTEX_LEVEL) as f64;
+        eprintln!(
+            "stack 30 x 30x30, {levels} level(s): peak {peak:.0} B/vertex (estimate {lim:.0}; {no_shape:.0} without shape), {per_vertex:.1} clusters per vertex over the levels, {capped} memberships capped"
+        );
+        if peak > lim {
+            fails.push(format!("{levels} levels: {peak:.0} > {lim:.0}"));
+        }
+    }
+    // Time per shape-matching level against a base pass (the work charge
+    // counts each level as one more pass), the cloth held still so every
+    // frame does the same work. Printed only (a debug build's times say
+    // little; run in release on a quiet machine for the figures).
+    for (name, mesh) in [("stack", &m), ("flat sheet 169x169", &flat)] {
+        let (_, _, _, base) = shape_run(mesh, 1, 0.0, true);
+        let (_, _, c1, one) = shape_run(mesh, 1, 1e5, true);
+        let (_, _, _, three) = shape_run(mesh, 3, 1e5, true);
+        let per_level = (three - one) / 2.0;
+        eprintln!(
+            "{name} ({} vertices): no shape {base:.1} ms/frame, 1 level {one:.1} ({c1:.1} clusters per vertex), 3 levels {three:.1}; one level {:.2} base passes, {:.2} scaled to 32 clusters per vertex",
+            mesh.num_vertices(),
+            per_level / base,
+            per_level / base * 32.0 / c1 as f64
+        );
     }
     assert!(fails.is_empty(), "{fails:?}");
 }

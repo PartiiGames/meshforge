@@ -99,6 +99,13 @@ pass with atomics. It is the next slice; `GpuCloth::new` refuses a cloth
 with `self_collision` on (`GpuError::Unsupported`), and the command API
 runs it on the CPU (`cpu (no gpu path)`).
 
+**Stiff cloth.** Shape matching (`shape_stiffness`, a `twill` or `felt`
+preset, a region's `shape_stiffness`), `solver_iterations` above 1,
+`chebyshev_rho` and `bend_links` have no GPU kernels yet: `GpuCloth::new`
+refuses them (`GpuError::Unsupported`) and `cloth_simulate` runs the call
+on the CPU with a warning (`cpu (no gpu path)`), the same bits as
+`backend: "cpu"`.
+
 **Determinism.** The CPU is bit for bit the same on any thread count and
 on wasm32. The GPU is not the same bits as the CPU: stretch is coloured
 (different order), GPUs fuse multiply-adds and their `atan2`/`sqrt` differ
