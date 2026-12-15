@@ -107,6 +107,31 @@ and its turn and nod (`pose`, `poseMatrix`), and the options (`capOptions`:
 `structured`, `soft`, or `plain` with shape matching off). The demo is
 `web/cap.html`; `web/test/cloth-cap-bench.mjs` times it in node.
 
+### Stiff cloth timing (the cap, node, one thread)
+
+`node web/test/cloth-cap-bench.mjs`: the six-panel cap at res 18 (2,161
+vertices, 258 shape clusters, 39 band vertices bound to the bill), 72
+frames at 24 fps (36 still, then the head turn), twill, 8 substeps,
+`stretchIterations` 2; each frame is both collider transforms and
+`step(1)`. One default boat VM (4 vCPU AMD EPYC, node 24), sandbox
+bx_u3wn7j6m, commit b6118aec (the engine as in this release); the
+1-minute load was 0.85 to 0.92 at the start of every run and 0.85 to 1.01
+at the end. ms per frame: median of 72 frames, the middle of 3 runs (the
+3 runs' range).
+
+| build | structured | soft |
+|---|---|---|
+| web, shipped (pkg-cloth, wasm-opt -O3, no SIMD) | 14.4 (12.8 to 15.5); mean 15.0 to 19.0 | 12.9 (11.9 to 14.0); mean 14.9 to 18.0 |
+| web, same with simd128 (not shipped) | 13.4 (12.1 to 13.7) | 12.8 (12.2 to 13.0) |
+| wasm32-wasip1, simd128 (`cloth_cap`) | 10.6 (10.5 to 11.4) | 11.5 (9.9 to 13.3) |
+| native, one thread (`cloth_cap`) | 9.1 (7.7 to 10.3) | 8.0 (7.2 to 9.2) |
+
+The median frame fits a 60 Hz budget (16.7 ms) on one thread; the mean
+does not always (the turn's frames cost more than the still ones: up to
+19 ms mean in one run). Same strain as natively (max 4.2 % structured,
+4.4 % soft), no penetrations, 3.0 MB engine memory. At res 24 (3,880
+vertices, one run) the shipped build takes 22.1 ms median, 26.8 mean.
+
 ## Threads
 
 `scripts/build-wasm.sh cloth-threads` builds the cloth with rayon on Web
