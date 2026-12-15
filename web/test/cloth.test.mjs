@@ -236,6 +236,8 @@ test('a dead engine: the next step rejects with why (not pose_refused), and so d
   await assert.rejects(s2, (e) => e instanceof MeshforgeError && e.code === 'op_failed' && e.message.includes(why));
   assert.throws(() => c.setColliderTransform(0, formMatrix(2 / 30)), (e) => e.code === 'op_failed' && e.message.includes(why));
   await assert.rejects(c.step(1), (e) => e.code === 'op_failed' && e.message.includes(why));
+  // Dead before the work budget: an over-budget call still gets why, not "step fewer frames".
+  await assert.rejects(c.step(100000), (e) => e.code === 'op_failed' && e.message.includes(why));
   assert.equal(c.frame, 1);
   c.free();
 });
@@ -391,6 +393,11 @@ test('queued poses: checked at the call, one slot per collider, a refused one re
   c.setColliderPose(0, farPose);
   await c6;
   await assert.rejects(c.step(0), (e) => e instanceof MeshforgeError && e.code === 'invalid_argument' && e.error.field === 'frames');
+  // So does a call past the work budget (with or without onFrame): it is
+  // refused before the pose refusal is used up.
+  await assert.rejects(c.step(100000), (e) => e instanceof MeshforgeError && e.code === 'invalid_argument' && e.error.field === 'frames' && /fewer frames/.test(e.message));
+  await assert.rejects(c.step(100000, () => {}), (e) => e instanceof MeshforgeError && e.code === 'invalid_argument' && e.error.field === 'frames' && /fewer frames/.test(e.message));
+  assert.equal(c.frame, 6);
   await assert.rejects(c.step(1), refused('pose', 0, /pose too far/));
   assert.equal((await c.step(1)).frame, 7);
   // A stored refusal, then a direct refusal for the same collider: thrown at

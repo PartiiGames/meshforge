@@ -526,10 +526,6 @@ impl ClothEngine {
         Ok(())
     }
 
-    /// Simulates `frames` frames (at `fps`, `substeps` each). Colliders
-    /// with a pose set go linearly from where they are to it over the
-    /// frames; the others hold still. Then the positions and normals hold
-    /// the last frame. Returns the frames run.
     /// Refuses (field `frames`) a step of `frames` frames past the work
     /// budget, without running anything: for a caller that steps one frame
     /// at a time (`step(k, onFrame)` in the runtime) to check the whole
@@ -539,6 +535,10 @@ impl ClothEngine {
         self.check_work(frames)
     }
 
+    /// Simulates `frames` frames (at `fps`, `substeps` each). Colliders
+    /// with a pose set go linearly from where they are to it over the
+    /// frames; the others hold still. Then the positions and normals hold
+    /// the last frame. Returns the frames run.
     pub fn step(&mut self, frames: u32) -> Result<u32, JsError> {
         self.advance(frames, frames)
     }

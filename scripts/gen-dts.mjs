@@ -612,9 +612,10 @@ const API = `declare module "meshforge" {
      * work budget (vertices x colliders and shape levels x substeps x
      * solverIterations x frames, about 2.7e8) is refused, with or without
      * onFrame and before any frame runs, with invalid_argument, field
-     * "frames": step fewer frames per call. If the backend can no longer
-     * step (report().dead), this and setColliderTransform throw op_failed
-     * with why; poses queued before that are dropped, not pose_refused.
+     * "frames": step fewer frames per call. It too keeps a queued pose
+     * refusal for the next step(). If the backend can no longer step
+     * (report().dead), this and setColliderTransform throw op_failed with
+     * why; poses queued before that are dropped, not pose_refused.
      */
     step(frames?: number, onFrame?: (frame: number, cloth: Cloth) => void): Promise<ClothStepInfo>;
     report(): ClothReport;
