@@ -245,7 +245,7 @@ fn cloth_memory_names_the_larger_share() {
 #[test]
 fn check_cloth_work_refusal_names_the_larger_share() {
     use super::cloth_cmd::{cloth_memory_check, CLOTH_BYTES_PER_COLLIDER_TRI, CLOTH_BYTES_PER_VERTEX, CLOTH_PLANE_BYTES, CLOTH_SELF_BYTES_PER_VERTEX};
-    let field = |verts: u64, colliders: u64, tris: u64, limit: u64| match cloth_memory_check("cloth_simulate", verts, colliders, tris, true, limit) {
+    let field = |verts: u64, colliders: u64, tris: u64, limit: u64| match cloth_memory_check("cloth_simulate", verts, colliders, tris, true, (false, 0), limit) {
         Ok(()) => None,
         Err(CommandError::BudgetExceeded { limit_kind, field, estimated_faces, .. }) => {
             assert_eq!(limit_kind.as_deref(), Some("cloth_memory"));
@@ -265,8 +265,8 @@ fn check_cloth_work_refusal_names_the_larger_share() {
     assert_eq!(field(10, 1, 10_000, 1 << 20).as_deref(), Some("colliders"));
     // Self-collision's share counts only when it is on.
     let n = (1 << 20) / (CLOTH_BYTES_PER_VERTEX + CLOTH_SELF_BYTES_PER_VERTEX);
-    assert!(cloth_memory_check("cloth_simulate", n + 1, 0, 0, true, 1 << 20).is_err());
-    assert!(cloth_memory_check("cloth_simulate", n + 1, 0, 0, false, 1 << 20).is_ok());
+    assert!(cloth_memory_check("cloth_simulate", n + 1, 0, 0, true, (false, 0), 1 << 20).is_err());
+    assert!(cloth_memory_check("cloth_simulate", n + 1, 0, 0, false, (false, 0), 1 << 20).is_ok());
 }
 
 /// `preset` sets density, stiffness and damping; explicit fields override
@@ -497,4 +497,64 @@ fn shape_matching_holds_a_strip_and_stiff_presets_turn_it_on() {
     }
     let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","frames":2,"regions":[{"select":{"tag":"x"},"shape_stiffness":-1}]}));
     assert!(e.to_string().contains("shape_stiffness"), "{e}");
+}
+
+#[test]
+fn work_and_memory_budgets_count_iterations_and_shape_matching() {
+    let mut s = Session::new();
+    table_cloth(&mut s, 99, 0.5); // 10,000 vertices
+    let kind = |s: &Session, v: &Value| match s.check_cloth_work(&serde_json::from_value::<Command>(v.clone()).unwrap()) {
+        Ok(()) => "ok".to_string(),
+        Err(CommandError::BudgetExceeded { limit_kind, .. }) => limit_kind.unwrap_or_default(),
+        Err(e) => format!("{e}"),
+    };
+    let base = json!({"op":"cloth_simulate","object":"cloth","frames":200,"substeps":32});
+    // 10k x 200 x 32 = 64M vertex-substeps: within the work budget; each
+    // solver iteration is another pass, so 8 of them are refused.
+    assert_eq!(kind(&s, &base), "ok");
+    let mut it = base.clone();
+    it["solver_iterations"] = json!(2);
+    assert_eq!(kind(&s, &it), "ok");
+    it["solver_iterations"] = json!(8);
+    assert_eq!(kind(&s, &it), "cloth");
+    // Each shape-matching level is one more pass: 4 levels (5x) of 64M is
+    // over, whether asked for directly, by a stiff preset or by a region.
+    let mut sh = base.clone();
+    sh["shape_stiffness"] = json!(1e5);
+    sh["shape_levels"] = json!(4);
+    assert_eq!(kind(&s, &sh), "cloth");
+    let mut pr = base.clone();
+    pr["preset"] = json!("felt");
+    pr["shape_levels"] = json!(4);
+    assert_eq!(kind(&s, &pr), "cloth");
+    // ... and a stiff preset with shape matching turned off is not charged.
+    pr["shape_stiffness"] = json!(0);
+    assert_eq!(kind(&s, &pr), "ok");
+    let mut rg = base.clone();
+    rg["shape_levels"] = json!(4);
+    rg["regions"] = json!([{"select":{"tag":"x"},"shape_stiffness":1e4}]);
+    assert_eq!(kind(&s, &rg), "cloth");
+
+    // Memory: 300k vertices fit without shape matching (768 B each) and
+    // not with four levels (up to 1.5 KiB per vertex per level).
+    use super::cloth_cmd::{cloth_memory_check, MAX_CLOTH_BYTES};
+    assert!(cloth_memory_check("cloth_simulate", 300_000, 0, 0, false, (false, 0), MAX_CLOTH_BYTES).is_ok());
+    assert!(cloth_memory_check("cloth_simulate", 300_000, 0, 0, false, (true, 0), MAX_CLOTH_BYTES).is_ok());
+    match cloth_memory_check("cloth_simulate", 300_000, 0, 0, false, (true, 4), MAX_CLOTH_BYTES) {
+        Err(CommandError::BudgetExceeded { limit_kind, .. }) => assert_eq!(limit_kind.as_deref(), Some("cloth_memory")),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn shape_matching_warnings() {
+    let mut s = Session::new();
+    table_cloth(&mut s, 4, 0.5);
+    // Radius or levels without any shape stiffness.
+    let r = ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","frames":1,"shape_levels":2}));
+    assert!(r["warnings"].to_string().contains("do nothing without shape_stiffness"), "{r}");
+    // Every vertex pinned: no cluster has a free vertex to move, none forms.
+    let r = ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","frames":1,"shape_stiffness":1e5,
+        "pin":{"in_box":{"min":[-9,-9,-9],"max":[9,9,9]},"domain":"vertices"}}));
+    assert!(r["warnings"].to_string().contains("no cluster formed"), "{r}");
 }

@@ -2105,9 +2105,9 @@ declare module "meshforge" {
     regions?: Array<{ select: Selector; bend_scale?: number; stretch_scale?: number; shape_stiffness?: number }>;
     /** Constraint iterations per substep, each with a contact pass; stiff cloth: more iterations at fewer substeps. Default 1. Range >= 1, <= 64. */
     solver_iterations?: number;
-    /** Shape matching (1/s², 0 = off): overlapping clusters pull the cloth towards their best rigid fit of its modelled shape, so a hat's brim or a cap's crown holds its shape and does not ripple at any substep count (8 substeps are enough); a cantilevered stiff part sags about 9.81 / shape_stiffness m. 1e4 firm, 1e5 a structured shell. twill, twill_structured and felt set it. Range >= 0, <= 1000000000. */
+    /** Shape matching (1/s², 0 = off): overlapping clusters pull the cloth towards their best rigid fit of its modelled shape, so a hat's brim or a cap's crown holds its shape with few substeps. Measured at 8 substeps: a 2.2k-vertex cap's back panels show no ripples from 3e4 up (37 curvature sign changes at 1e4); a 10 cm strip clamped at one end drops 2.2 mm at 1e5 and 1.6 mm at 1e7 (98 mm without). twill, twill_structured and felt set it. Range >= 0, <= 1000000000. */
     shape_stiffness?: number;
-    /** Radius of the smallest shape-matching clusters (m); default 4 mean edges. Range >= 0, <= 1000. */
+    /** Radius of the smallest shape-matching clusters (m); default 4 mean edges, at least one mean edge (a smaller value is raised to it). Range >= 0, <= 1000. */
     shape_radius?: number;
     /** Shape-matching cluster sizes, each 3x the last, solved coarsest first. Default 3. Range >= 1, <= 4. */
     shape_levels?: number;

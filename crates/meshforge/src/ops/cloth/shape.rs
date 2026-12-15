@@ -14,9 +14,10 @@
 //! pulled towards the mean of its clusters' goal positions as an XPBD
 //! zero-length constraint of stiffness `s·m` (per unit mass `s`, 1/s²),
 //! with its multiplier kept over the substep's iterations. So a region
-//! holds its modelled shape at any substep count (one cluster spans many
-//! rings: no Gauss-Seidel chain to converge along), while its stiffness is
-//! physical: a cantilevered stiff region sags `|g| / s` under gravity.
+//! holds its modelled shape with few substeps (one cluster spans many
+//! rings: no Gauss-Seidel chain to converge along); measured at 8
+//! substeps, a 10 cm strip clamped at one end drops 2.2 mm at `s` = 1e5
+//! and 1.6 mm at 1e7 (98 mm without; tests_stiff.rs).
 //!
 //! Deterministic: clusters are solved independently from the same
 //! positions, vertices then take their clusters' goals in a fixed order.
@@ -27,6 +28,14 @@ use crate::math::{add, cross, dot, length, scale, sub, Point3, Vec3};
 
 /// Weight of a pinned vertex in a cluster's fit, over its mass.
 const PIN_WEIGHT: f32 = 1e3;
+
+/// Most clusters of one level a vertex belongs to; later clusters leave
+/// it out. On a surface that is flat at the cluster's scale a vertex is in
+/// at most about 19 (cluster centres are over `0.6 r` apart), so only a
+/// cloth crumpled or folded tighter than a cluster at rest reaches this. It
+/// bounds a level's memory and time per vertex (the command's budget,
+/// `SHAPE_BYTES_PER_VERTEX_LEVEL`).
+pub(crate) const MAX_CLUSTERS_PER_VERTEX: usize = 32;
 
 /// Clusters over the stiff vertices and their solver state.
 #[derive(Clone, Debug)]
@@ -55,6 +64,8 @@ pub(crate) struct Level {
     /// Scratch: each cluster's centroid, rotation matrix (columns) and
     /// rest centroid (offset from the unweighted one; 0 without boosts).
     fit: Vec<(Point3, [Vec3; 3], Point3)>,
+    /// Vertices left out of a cluster by [`MAX_CLUSTERS_PER_VERTEX`].
+    capped: usize,
 }
 
 impl Level {
@@ -77,12 +88,14 @@ impl Level {
         if pick.is_empty() || !(radius > 0.0 && radius.is_finite()) {
             return None;
         }
-        let cell = radius;
-        let key = |p: Point3| -> (i32, i32, i32) {
-            let f = |c: f32| (c / cell).floor().clamp(-1e6, 1e6) as i32;
+        // Cells of the radius, keyed without clamping (i64 of f64: a radius
+        // of one mean edge keeps the key well inside its range).
+        let cell = radius as f64;
+        let key = |p: Point3| -> (i64, i64, i64) {
+            let f = |c: f32| (c as f64 / cell).floor() as i64;
             (f(p[0]), f(p[1]), f(p[2]))
         };
-        let mut grid: HashMap<(i32, i32, i32), Vec<u32>> = HashMap::new();
+        let mut grid: HashMap<(i64, i64, i64), Vec<u32>> = HashMap::new();
         for &v in &pick {
             grid.entry(key(x[v as usize])).or_default().push(v);
         }
@@ -124,8 +137,13 @@ impl Level {
         let mut members = Vec::new();
         let mut rest_off = Vec::new();
         let mut mshare = Vec::new();
+        let mut count = vec![0u8; n];
+        let mut capped = 0;
         for &c in &centres {
             near(x[c as usize], radius, &mut buf);
+            let before = buf.len();
+            buf.retain(|&v| (count[v as usize] as usize) < MAX_CLUSTERS_PER_VERTEX);
+            capped += before - buf.len();
             if buf.len() < 3 {
                 continue;
             }
@@ -142,6 +160,7 @@ impl Level {
                 members.push(v);
                 rest_off.push(sub(x[v as usize], cen));
                 mshare.push(fw(v) / tot);
+                count[v as usize] += 1;
             }
             start.push(members.len() as u32);
         }
@@ -175,6 +194,10 @@ impl Level {
             at.push(a);
             inv_denom.push(1.0 / (w[vi] + a));
         }
+        if verts.is_empty() {
+            // No free stiff vertex: nothing for the clusters to move.
+            return None;
+        }
         let nc = start.len() - 1;
         let nm = members.len();
         let nv = verts.len();
@@ -192,6 +215,7 @@ impl Level {
             lam: vec![[0.0; 3]; nv],
             goal: vec![[0.0; 3]; nm],
             fit: vec![([0.0; 3], [[0.0; 3]; 3], [0.0; 3]); nc],
+            capped,
         })
     }
 
@@ -243,7 +267,14 @@ impl Level {
                         c0 = add(c0, scale(rest_off[k], wt(k) / tot));
                     }
                 }
-                // A = Σ m (x - c) (q - q0)ᵀ, by columns.
+                // A = Σ m (x - c) (q - q0)ᵀ, by columns. The centroids use
+                // the contact-boosted weights, so vertices on a collider
+                // anchor the cluster's position (mass scaling); A uses the
+                // true masses, so the whole cluster, not its contacting
+                // edge, sets its turn. (Boosted weights in A too gave the
+                // same results on the hat on the head form, in a local
+                // run; the true masses keep a contact from dominating the
+                // turn of a cluster it barely touches.)
                 let mut a = [[0.0f32; 3]; 3];
                 for k in s..e {
                     let p = sub(xr[members[k] as usize], cen);
@@ -321,6 +352,12 @@ impl ShapeMatch {
     /// summed over levels.
     pub(crate) fn stats(&self) -> (usize, f32) {
         self.levels.iter().map(|l| l.stats()).fold((0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1))
+    }
+
+    /// Cluster memberships left out by [`MAX_CLUSTERS_PER_VERTEX`], over
+    /// all levels.
+    pub(crate) fn capped(&self) -> usize {
+        self.levels.iter().map(|l| l.capped).sum()
     }
 
     pub(crate) fn memory_bytes(&self) -> usize {

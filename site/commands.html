@@ -2467,9 +2467,12 @@ and 9x, <code>shape_levels</code> 3) each find the rotation that best fits their
 modelled shape (Müller et al. 2016's rotation extraction) and pull every
 vertex toward the mean of its clusters' goals as one more XPBD
 constraint; vertices in contact weigh more in a cluster's centre so a
-cap rests on the head instead of sliding. A cantilevered part sags about
-9.81 / <code>shape_stiffness</code> m. <code>regions[].shape_stiffness</code> sets it per
-part. The presets <code>twill</code> (3e4), <code>twill_structured</code> and <code>felt</code> (1e5)
+cap rests on the head instead of sliding. Measured at 8 substeps, a
+10 cm strip clamped at one end (bend 1e-3) drops 2.2 mm at
+<code>shape_stiffness</code> 1e5 and 1.6 mm at 1e7, against 98 mm without; the sag
+does not keep falling as the stiffness grows (the stretch and bending
+passes set it). <code>regions[].shape_stiffness</code> sets it per part;
+<code>shape_radius</code> below one mean edge is raised to it. The presets <code>twill</code> (3e4), <code>twill_structured</code> and <code>felt</code> (1e5)
 turn it on. With it, 8 substeps hold the shape: a 2.2k-vertex cap
 (<code>examples/cloth_cap.rs</code>, preset twill, 8 substeps, <code>stretch_iterations</code>
 2) has its front within 2 mm of the modelled shape, strain under 5 %

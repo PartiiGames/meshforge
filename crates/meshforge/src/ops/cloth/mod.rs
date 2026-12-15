@@ -160,11 +160,17 @@ pub struct ClothOptions {
     /// vertices towards the cluster's best rigid fit of its rest shape
     /// (Müller et al., "Meshless Deformations Based on Shape Matching",
     /// SIGGRAPH 2005), so a brim or a structured crown holds its modelled
-    /// shape at any substep count. A cantilevered region sags about
-    /// `|g| / s` under its own weight (1e5: 0.1 mm). Values in `[0, 1e9]`.
+    /// shape with few substeps. Measured at 8 substeps (tests_stiff.rs): a
+    /// 10 cm strip clamped at one end (bend 1e-3) drops 2.2 mm at 1e5 and
+    /// 1.6 mm at 1e7, against 98 mm without; a 2.2k-vertex cap
+    /// (examples/cloth_cap.rs) holds its back panels without ripples
+    /// (no curvature sign changes) from 3e4 up, and has 37 at 1e4. The
+    /// sag does not fall as `1 / s`: past about 1e5 it is set by the
+    /// stretch and bending passes, not the clusters. Values in `[0, 1e9]`.
     pub shape_stiffness: Vec<f32>,
-    /// Radius of the shape-matching clusters (m; 0, the default: 4 mean
-    /// rest edges). Larger clusters hold bigger regions rigid.
+    /// Radius of the smallest shape-matching clusters (m; 0, the default:
+    /// 4 mean rest edges; a smaller radius is raised to one mean rest
+    /// edge). Larger clusters hold bigger regions rigid.
     pub shape_radius: f32,
     /// Shape-matching cluster sizes (default 3): `shape_radius`, then 3x,
     /// 9x, ... larger, solved coarsest first, so a whole stiff region is
@@ -174,7 +180,8 @@ pub struct ClothOptions {
     /// Chebyshev Semi-Iterative Approach for Accelerating Projective and
     /// Position-based Dynamics", SIGGRAPH Asia 2015): the estimated
     /// spectral radius in `[0, 1)`; 0 (the default) is off. Needs
-    /// `solver_iterations` of 3 or more.
+    /// `solver_iterations` of 3 or more. It extrapolates positions only,
+    /// not the XPBD multipliers.
     pub chebyshev_rho: f32,
     /// Bend links (N/m; 0, the default: none): distance constraints
     /// between the two vertices opposite each bending hinge and between
@@ -358,6 +365,8 @@ struct Iso {
     c: [f32; 4],
     /// `-1 / (Σ c_m² w_m + α / h²)`, worked out once.
     neg_inv_denom: f32,
+    /// `α / h²` (for the XPBD multiplier of `solver_iterations` above 1).
+    at: f32,
 }
 
 /// Hinges whose rest angle is below this (radians) use [`Iso`].
@@ -521,8 +530,6 @@ struct Stiff {
     /// Bending and flat-hinge multipliers this substep (iterations > 1).
     lam_bend: Vec<f32>,
     lam_iso: Vec<Vec3>,
-    /// `α / h²` of each flat hinge, in [`ClothSim::iso`] order.
-    iso_at: Vec<f32>,
     /// Bend links, coloured, and their multipliers.
     links: Colored<Stretch>,
     lam_links: Vec<f32>,
@@ -563,8 +570,8 @@ impl Stiff {
     fn memory_bytes(&self) -> usize {
         self.lam_bend.capacity() * 4
             + self.lam_iso.capacity() * 12
-            + self.iso_at.capacity() * 4
             + self.links.items.capacity() * std::mem::size_of::<Stretch>()
+            + self.links.ranges.capacity() * std::mem::size_of::<(usize, usize)>()
             + self.lam_links.capacity() * 4
             + self.shape.as_ref().map_or(0, |s| s.memory_bytes())
             + (self.cheb[0].capacity() + self.cheb[1].capacity()) * 12
@@ -822,13 +829,14 @@ impl ClothSim {
                         at1[0] + at1[1],
                         at0[0] + at0[1],
                     ];
-                    let denom = el * el / k * inv_h2
-                        + (0..4).map(|m| c[m] * c[m] * w[v[m] as usize]).sum::<f32>();
+                    let at = el * el / k * inv_h2;
+                    let denom = at + (0..4).map(|m| c[m] * c[m] * w[v[m] as usize]).sum::<f32>();
                     if c.iter().all(|x| x.is_finite()) && denom > 0.0 && denom.is_finite() {
                         iso.push(Iso {
                             v,
                             c,
                             neg_inv_denom: -1.0 / denom,
+                            at,
                         });
                         continue;
                     }
@@ -1030,14 +1038,6 @@ impl ClothSim {
         if opts.solver_iterations > 1 {
             st.lam_bend = vec![0.0; bend.items.len()];
             st.lam_iso = vec![[0.0; 3]; iso.items.len()];
-            st.iso_at = iso
-                .items
-                .iter()
-                .map(|k| {
-                    let cw: f32 = (0..4).map(|m| k.c[m] * k.c[m] * w[k.v[m] as usize]).sum();
-                    (-1.0 / k.neg_inv_denom - cw).max(0.0)
-                })
-                .collect();
         }
         let mass: Vec<f32> = area_v.iter().map(|a| a * opts.density).collect();
         // Mean rest edge (for the default cluster radius).
@@ -1113,7 +1113,10 @@ impl ClothSim {
             st.links = color(links, |k| [k.i, k.j, u32::MAX, u32::MAX], n);
         }
         if shape_on {
-            let r = if opts.shape_radius > 0.0 { opts.shape_radius } else { 4.0 * mean_edge };
+            // At least one mean rest edge: smaller clusters hold fewer than
+            // three vertices (none would form), and the cluster grid's cells
+            // are the radius (a tiny one would put the cloth in one cell).
+            let r = if opts.shape_radius > 0.0 { opts.shape_radius.max(mean_edge) } else { 4.0 * mean_edge };
             st.shape = shape::ShapeMatch::new(x, &mass, w, &opts.shape_stiffness, r, opts.shape_levels, h);
             if st.shape.is_some() {
                 st.boost = vec![1.0; n];
@@ -1132,6 +1135,13 @@ impl ClothSim {
             .as_ref()
             .and_then(|s| s.shape.as_ref())
             .map_or((0, 0.0), |s| s.stats())
+    }
+
+    /// Shape-matching cluster memberships left out because a vertex was
+    /// already in 32 clusters of that size (a cloth crumpled tighter than
+    /// a cluster at rest; 0 on smooth shells).
+    pub fn shape_capped(&self) -> usize {
+        self.stiff.as_ref().and_then(|s| s.shape.as_ref()).map_or(0, |s| s.capped())
     }
 
     /// Current positions, by vertex slot.
@@ -1583,7 +1593,7 @@ impl ClothSim {
                 self.sweep_back = !self.sweep_back;
             }
             if iters > 1 {
-                solve_iso_lam(&mut self.x, &self.w, &self.iso, &st.iso_at, &mut st.lam_iso);
+                solve_iso_lam(&mut self.x, &self.w, &self.iso, &mut st.lam_iso);
                 solve_bend_lam(&mut self.x, &self.w, &self.bend, inv_h2, &mut st.lam_bend);
             } else {
                 solve_iso(&mut self.x, &self.w, &self.iso, &mut self.scratch.iso);
@@ -2364,9 +2374,10 @@ fn solve_bend_lam(x: &mut [Point3], w: &[f32], c: &Colored<Bend>, inv_h2: f32, l
 }
 
 /// Flat-hinge pass with XPBD multipliers (see [`solve_bend_lam`]).
-fn solve_iso_lam(x: &mut [Point3], w: &[f32], c: &Colored<Iso>, at: &[f32], lam: &mut [Vec3]) {
+fn solve_iso_lam(x: &mut [Point3], w: &[f32], c: &Colored<Iso>, lam: &mut [Vec3]) {
     for &(s, e) in &c.ranges {
-        for ((k, l), &a) in c.items[s..e].iter().zip(&mut lam[s..e]).zip(&at[s..e]) {
+        for (k, l) in c.items[s..e].iter().zip(&mut lam[s..e]) {
+            let a = k.at;
             let mut kv = [0.0f32; 3];
             for m in 0..4 {
                 kv = add(kv, scale(x[k.v[m] as usize], k.c[m]));

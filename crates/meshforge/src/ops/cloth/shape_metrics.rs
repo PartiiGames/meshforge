@@ -14,10 +14,14 @@
 //!   once the difference passes a threshold on both sides (hysteresis), so
 //!   a uniform sag counts 0 and every ripple crest and trough counts.
 //! - [`rigid_deviation`]: distance of a region from its rest shape after
-//!   the best rigid fit of a (non-planar) fit set (Horn's quaternion
-//!   method).
+//!   the best rigid fit of a fit set (Horn's quaternion method).
 //! - [`crease_angles`]: how far creases (rest dihedral angles) have opened
 //!   or closed.
+//!
+//! Positions are by vertex slot: `rest` and `now` must have the same
+//! length, at least the mesh's vertex slots, and every index in a region,
+//! line, fit set or hinge must be below it. Each function panics
+//! otherwise (see its `# Panics`).
 
 use crate::math::{add, cross, dot, length, normalize, scale, sub, Point3, Vec3};
 use crate::mesh::Mesh;
@@ -52,7 +56,12 @@ pub struct RippleReport {
 }
 
 /// Area-weighted vertex normals of `mesh`'s faces at positions `x`.
+///
+/// # Panics
+///
+/// If `x` is shorter than the mesh's vertex slots.
 pub fn vertex_normals_at(mesh: &Mesh, x: &[Point3]) -> Vec<Vec3> {
+    assert!(x.len() >= mesh.vertex_slots(), "vertex_normals_at: {} positions for {} vertex slots", x.len(), mesh.vertex_slots());
     let mut n = vec![[0.0f32; 3]; x.len()];
     let mut lv: Vec<usize> = Vec::new();
     for f in mesh.faces() {
@@ -132,7 +141,13 @@ fn residuals(mesh: &Mesh, x: &[Point3], k: u32, ring: &(Vec<u32>, Vec<u32>)) -> 
 /// from `k` rounds of umbrella smoothing of the whole surface, along its
 /// normal, less that offset's own `k`-round smoothing. Smooth sags and
 /// rigid motion score near 0.
+///
+/// # Panics
+///
+/// If `rest` and `now` differ in length or are shorter than the mesh's
+/// vertex slots, or a `region` slot is out of range.
 pub fn smooth_residual(mesh: &Mesh, rest: &[Point3], now: &[Point3], region: &[u32], k: u32) -> (f32, f32) {
+    same_len("smooth_residual", rest, now);
     let ring = rings(mesh, rest.len());
     let (r0, r1) = (residuals(mesh, rest, k, &ring), residuals(mesh, now, k, &ring));
     let mut sum = 0.0f64;
@@ -168,6 +183,10 @@ fn line_curvature(x: &[Point3], n: &[Vec3], l: &VertexLine) -> Vec<f32> {
 /// inner vertex now minus at rest; a change of sign counts once the
 /// difference passes `threshold` on both sides. Returns the count over all
 /// lines and the largest |difference|.
+///
+/// # Panics
+///
+/// As [`smooth_residual`], for a line's vertex out of range.
 pub fn curvature_sign_changes(
     mesh: &Mesh,
     rest: &[Point3],
@@ -175,6 +194,7 @@ pub fn curvature_sign_changes(
     lines: &[VertexLine],
     threshold: f32,
 ) -> (usize, f32) {
+    same_len("curvature_sign_changes", rest, now);
     let (n0, n1) = (vertex_normals_at(mesh, rest), vertex_normals_at(mesh, now));
     let mut changes = 0;
     let mut maxd = 0.0f32;
@@ -205,6 +225,10 @@ pub fn curvature_sign_changes(
 
 /// [`smooth_residual`] over `region` and [`curvature_sign_changes`] along
 /// `lines`, with the default smoothing and threshold.
+///
+/// # Panics
+///
+/// As [`smooth_residual`] and [`curvature_sign_changes`].
 pub fn ripple_report(mesh: &Mesh, rest: &[Point3], now: &[Point3], region: &[u32], lines: &[VertexLine]) -> RippleReport {
     let (residual_rms, residual_max) = smooth_residual(mesh, rest, now, region, RIPPLE_SMOOTHING);
     let (sign_changes, max_curvature_change) = curvature_sign_changes(mesh, rest, now, lines, RIPPLE_CURVATURE);
@@ -213,9 +237,18 @@ pub fn ripple_report(mesh: &Mesh, rest: &[Point3], now: &[Point3], region: &[u32
 
 /// Best rotation and translation (Horn's quaternion method, f64) taking
 /// the `fit` vertices of `rest` onto `now`; returns the RMS and largest
-/// distance (m) of the `report` vertices from the fitted rest shape. The
-/// fit set must not be planar or collinear.
+/// distance (m) of the `report` vertices from the fitted rest shape. A
+/// planar fit set is fine; a collinear one leaves the turn about its line
+/// undetermined, a fit set with no spread (one point, or all at one
+/// point) fits the translation alone (no turn), and an empty one fits
+/// nothing (the rest shape as it is).
+///
+/// # Panics
+///
+/// If `rest` and `now` differ in length, or a `fit` or `report` slot is
+/// out of range.
 pub fn rigid_deviation(rest: &[Point3], now: &[Point3], fit: &[u32], report: &[u32]) -> (f32, f32) {
+    same_len("rigid_deviation", rest, now);
     let cen = |x: &[Point3]| {
         let mut c = [0.0f64; 3];
         for &v in fit {
@@ -281,7 +314,14 @@ pub fn rigid_deviation(rest: &[Point3], now: &[Point3], fit: &[u32], report: &[u
             }
         }
     }
-    let best = (0..4).max_by(|&a, &b| k[a][a].total_cmp(&k[b][b])).unwrap_or(0);
+    // The largest eigenvalue's vector, the first on ties: with no spread
+    // (S = 0, every eigenvalue 0) that is the identity, not a half turn.
+    let mut best = 0;
+    for i in 1..4 {
+        if k[i][i] > k[best][best] {
+            best = i;
+        }
+    }
     let (w, x, y, z) = (vec[0][best], vec[1][best], vec[2][best], vec[3][best]);
     let r = [
         [w * w + x * x - y * y - z * z, 2.0 * (x * y - w * z), 2.0 * (x * z + w * y)],
@@ -318,7 +358,13 @@ fn hinge_angle(x: &[Point3], a: u32, b: u32, c: u32, d: u32) -> f32 {
 /// `a`-`b`, apexes `c` and `d` of the two faces beside it), the dihedral
 /// angle now minus at rest (radians). Returns the mean and the largest
 /// |change|, and the mean rest angle.
+///
+/// # Panics
+///
+/// If `rest` and `now` differ in length, or a hinge's vertex is out of
+/// range.
 pub fn crease_angles(rest: &[Point3], now: &[Point3], hinges: &[[u32; 4]]) -> (f32, f32, f32) {
+    same_len("crease_angles", rest, now);
     let (mut sum, mut mx, mut r0) = (0.0f32, 0.0f32, 0.0f32);
     for h in hinges {
         let a0 = hinge_angle(rest, h[0], h[1], h[2], h[3]);
@@ -330,6 +376,10 @@ pub fn crease_angles(rest: &[Point3], now: &[Point3], hinges: &[[u32; 4]]) -> (f
     }
     let n = hinges.len().max(1) as f32;
     (sum / n, mx, r0 / n)
+}
+
+fn same_len(f: &str, rest: &[Point3], now: &[Point3]) {
+    assert_eq!(rest.len(), now.len(), "{f}: rest and now differ in length");
 }
 
 #[cfg(test)]
@@ -380,11 +430,19 @@ mod tests {
         assert!(c.sign_changes >= 3 * lines.len(), "{c:?}");
         assert!(c.residual_max > 5e-4, "{c:?}");
         let all: Vec<u32> = (0..rest.len() as u32).collect();
+        // A planar fit set is fine (Horn's method needs no spread out of
+        // the plane).
         let (rms, mx) = rigid_deviation(&rest, &turned, &all, &all);
-        // The sheet is planar: fit on a non-planar set instead.
-        let _ = (rms, mx);
+        assert!(rms < 1e-5 && mx < 1e-5, "{rms} {mx}");
         let (_, mx) = rigid_deviation(&sag, &sag, &all, &all);
         assert!(mx < 1e-6);
+        // No spread: translation only, no half turn.
+        let one = [0u32];
+        let shifted: Vec<Point3> = rest.iter().map(|p| [p[0] + 0.01, p[1], p[2]]).collect();
+        let (_, mx) = rigid_deviation(&rest, &shifted, &one, &all);
+        assert!(mx < 1e-6, "{mx}");
+        let (_, mx) = rigid_deviation(&rest, &shifted, &[], &all);
+        assert!(mx < 0.02, "{mx}");
     }
 
     #[test]

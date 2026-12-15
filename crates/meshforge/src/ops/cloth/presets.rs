@@ -164,15 +164,15 @@ pub const TWILL_STRUCTURED: FabricPreset = FabricPreset {
     damping: 1.0,
 };
 
-/// Stiffened wool hat felt (about 1.5 mm, 450 g/m²): plate bending of a
-/// sheet of Young's modulus about 10 MPa (`E·t³ / 12` = 3e-3 N·m), membrane
-/// stiffness `E·t` (capped at the cloth range), isotropic shear (a
-/// non-woven).
+/// Stiffened wool hat felt, as a thin isotropic plate (a non-woven):
+/// thickness `t` = 1.1 mm, Young's modulus `E` = 27 MPa, Poisson's ratio
+/// 0.3, about 400 kg/m³ (0.45 kg/m²). Stretch `E·t` = 30000 N/m, shear
+/// `E·t / (2 (1 + ν))` = 11500 N/m, bending `E·t³ / 12` = 3e-3 N·m.
 pub const FELT: FabricPreset = FabricPreset {
     name: "felt",
     density: 0.45,
     stretch: 30000.0,
-    shear: 11000.0,
+    shear: 11500.0,
     bend: 3e-3,
     damping: 1.0,
 };

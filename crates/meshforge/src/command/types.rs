@@ -1898,7 +1898,8 @@ pub enum Command {
         solver_iterations: Option<u32>,
         /// Shape-matching stiffness of the whole cloth (1/s²; default 0,
         /// off; the stiff presets set it): the cloth holds its modelled
-        /// shape (a hat's brim, a cap's crown) at any substep count.
+        /// shape (a hat's brim, a cap's crown) with few substeps (8 in the
+        /// measured caps).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shape_stiffness: Option<f32>,
         /// Radius of the smallest shape-matching clusters (m; default 4

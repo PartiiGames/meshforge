@@ -153,3 +153,67 @@ fn cloth_peak_fits_the_estimate() {
     }
     assert!(fails.is_empty(), "{fails:?}");
 }
+
+/// `CLOTH_STIFF_BYTES_PER_VERTEX` and `CLOTH_SHAPE_BYTES_PER_VERTEX_LEVEL`.
+const STIFF_PER_VERTEX: usize = 128;
+const SHAPE_PER_VERTEX_LEVEL: usize = 1536;
+
+/// An `n` x `n` sheet folded like an accordion every `fold` columns, the
+/// layers one edge apart: at rest it packs vertices in 3D, much tighter
+/// than a cluster (the worst case for shape matching's memberships).
+fn accordion(n: u32, fold: u32, e: f32) -> Mesh {
+    let w = n + 1;
+    let mut p: Vec<Point3> = Vec::new();
+    for j in 0..=n {
+        for i in 0..=n {
+            let (k, r) = (i / fold, i % fold);
+            let x = if k % 2 == 0 { r } else { fold - 1 - r };
+            p.push([x as f32 * e, j as f32 * e, k as f32 * e]);
+        }
+    }
+    let mut f: Vec<Vec<u32>> = Vec::new();
+    for j in 0..n {
+        for i in 0..n {
+            let a = j * w + i;
+            f.push(vec![a, a + 1, a + w + 1, a + w]);
+        }
+    }
+    Mesh::from_polygons(&p, &f).unwrap()
+}
+
+#[test]
+fn shape_matching_peak_fits_the_estimate() {
+    let ball = ClothCollider::new(&Mesh::uv_sphere(0.3, 48, 24)).unwrap();
+    let cases: [(&str, Mesh, f32); 3] = [
+        ("quad sheet 80x80", sheet(80, 1.2, 0.4, false), 0.0),
+        ("accordion 80x80, folds of 8", accordion(80, 8, 0.01), 0.0),
+        ("accordion 80x80, folds of 8, radius 8 edges", accordion(80, 8, 0.01), 0.08),
+    ];
+    let mut fails = Vec::new();
+    for (name, m, radius) in &cases {
+        for levels in [1u32, 3, 4] {
+            let n = m.vertex_slots();
+            let mut opts = ClothOptions::default();
+            opts.shape_stiffness = vec![1e5; n];
+            opts.shape_levels = levels;
+            opts.shape_radius = *radius;
+            opts.solver_iterations = 2;
+            opts.substeps = 8;
+            let base = CUR.load(Ordering::Relaxed);
+            PEAK.store(base, Ordering::Relaxed);
+            let mut sim = ClothSim::new(m, &[0], &opts).unwrap();
+            for _ in 0..4 {
+                sim.step_frame(&[&ball]).unwrap();
+            }
+            let peak = (PEAK.load(Ordering::Relaxed) - base) as f64 / m.num_vertices() as f64;
+            let capped = sim.shape_capped();
+            drop(sim);
+            let lim = (PER_VERTEX + STIFF_PER_VERTEX + levels as usize * SHAPE_PER_VERTEX_LEVEL) as f64;
+            eprintln!("{name}, {levels} level(s): peak {peak:.0} B/vertex (estimate {lim:.0}), {capped} memberships capped");
+            if peak > lim {
+                fails.push(format!("{name}, {levels} levels: {peak:.0} > {lim:.0}"));
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{fails:?}");
+}

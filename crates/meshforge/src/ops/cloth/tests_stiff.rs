@@ -263,3 +263,50 @@ fn closed_thin_slab_inside_test_matches_the_winding_number() {
     }
     assert_eq!(wrong, 0, "{inside} inside");
 }
+
+#[test]
+fn shape_matching_survives_collinear_clusters() {
+    // A fan: a row of vertices 5 mm apart and one apex 20 cm away. Clusters
+    // of 2 cm hold only row vertices, all on one line (the turn about the
+    // line is undetermined); nothing may turn NaN.
+    let k = 30u32;
+    let mut p: Vec<Point3> = (0..=k).map(|i| [0.005 * i as f32, 0.0, 0.0]).collect();
+    p.push([0.075, 0.0, 0.2]);
+    let f: Vec<[u32; 3]> = (0..k).map(|i| [i, i + 1, k + 1]).collect();
+    let m = Mesh::from_polygons(&p, &f).unwrap();
+    let n = m.vertex_slots();
+    let o = ClothOptions { shape_stiffness: vec![1e5; n], shape_radius: 0.02, substeps: 8, ..Default::default() };
+    let mut s = ClothSim::new(&m, &[k + 1], &o).unwrap();
+    assert!(s.shape_clusters().0 > 0);
+    s.run(24, false, &[]).unwrap();
+    assert!(s.positions().iter().flatten().all(|c| c.is_finite()));
+}
+
+#[test]
+fn shape_matching_with_a_nan_position_does_not_panic() {
+    let (m, pins) = cantilever();
+    let mut p = m.positions().to_vec();
+    p[30] = [f32::NAN, 0.0, 0.0];
+    let f: Vec<Vec<u32>> = m.faces().map(|f| m.face_vertices(f).map(|v| v.raw()).collect()).collect();
+    let Ok(bad) = Mesh::from_polygons(&p, &f) else {
+        return; // refused at the mesh: nothing reaches the solver
+    };
+    let n = bad.vertex_slots();
+    let o = stiff(ClothOptions { shape_stiffness: vec![1e5; n], ..Default::default() });
+    // Refused, or run without a panic.
+    if let Ok(mut s) = ClothSim::new(&bad, &pins, &o) {
+        let _ = s.run(4, false, &[]);
+    }
+}
+
+#[test]
+fn a_tiny_shape_radius_is_raised_to_one_mean_edge() {
+    // 1e-7 m used to put the whole cloth in one grid cell (quadratic) and
+    // form no cluster; now it is one mean edge (about 6 mm here, the
+    // triangles' diagonals included), and clusters form.
+    let (m, pins) = cantilever();
+    let n = m.vertex_slots();
+    let tiny = ClothSim::new(&m, &pins, &stiff(ClothOptions { shape_stiffness: vec![1e5; n], shape_radius: 1e-7, shape_levels: 1, ..Default::default() })).unwrap();
+    let (clusters, per) = tiny.shape_clusters();
+    assert!(clusters > 10 && per >= 1.0, "{clusters} {per}");
+}
