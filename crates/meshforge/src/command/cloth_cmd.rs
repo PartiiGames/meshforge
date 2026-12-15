@@ -987,7 +987,7 @@ fn dedup_names(names: &[String]) -> Vec<String> {
 #[cfg(feature = "gpu")]
 enum Stepper {
     Cpu(Box<ClothSim>),
-    #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+    #[cfg(not(target_arch = "wasm32"))]
     Gpu(Box<crate::ops::cloth::gpu::GpuCloth>),
 }
 
@@ -1048,7 +1048,7 @@ impl Stepper {
     fn sim(&self) -> &ClothSim {
         match self {
             Stepper::Cpu(s) => s,
-            #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+            #[cfg(not(target_arch = "wasm32"))]
             Stepper::Gpu(g) => g.sim(),
         }
     }
@@ -1056,7 +1056,7 @@ impl Stepper {
     fn into_sim(self) -> Result<ClothSim, ClothError> {
         match self {
             Stepper::Cpu(s) => Ok(*s),
-            #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+            #[cfg(not(target_arch = "wasm32"))]
             Stepper::Gpu(g) => g.into_sim(),
         }
     }
@@ -1072,7 +1072,7 @@ impl Stepper {
         warnings: &mut Vec<String>,
         backend: &mut String,
     ) -> Result<(), ClothError> {
-        #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+        #[cfg(not(target_arch = "wasm32"))]
         if let Stepper::Gpu(g) = self {
             use crate::ops::cloth::gpu::StepError;
             let r = match poses {
@@ -1105,7 +1105,7 @@ impl Stepper {
         #[allow(clippy::infallible_destructuring_match)]
         let sim = match self {
             Stepper::Cpu(sim) => sim,
-            #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+            #[cfg(not(target_arch = "wasm32"))]
             Stepper::Gpu(_) => unreachable!("GPU stepping handled above"),
         };
         match poses {

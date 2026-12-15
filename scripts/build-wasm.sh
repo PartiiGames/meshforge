@@ -7,6 +7,7 @@
 #   scripts/build-wasm.sh lod        # web/pkg-weights-lod/meshforge_weights_lod{.js,_bg.wasm}
 #   scripts/build-wasm.sh cloth      # web/pkg-cloth/meshforge_cloth{.js,_bg.wasm}
 #   scripts/build-wasm.sh cloth-threads  # web/pkg-cloth-threads/... (nightly; not in `all`)
+#   scripts/build-wasm.sh cloth-gpu      # web/pkg-cloth-gpu/meshforge_cloth_gpu{.js,_bg.wasm} (not in `all`)
 #
 # full: every feature (command Session, preview buffers, weights, booleans,
 #   UV, bevel, modifiers, decimate); the preview page and web/test use it.
@@ -23,6 +24,9 @@
 #   (NIGHTLY=nightly-YYYY-MM-DD, default `nightly`), and a page served
 #   cross-origin isolated (COOP same-origin + COEP require-corp) for
 #   SharedArrayBuffer. Experimental: only the timing harness uses it.
+# cloth-gpu: cloth plus the `gpu` feature (GpuClothEngine: the cloth on
+#   WebGPU through wgpu; web/runtime/meshforge-cloth-gpu.js registers it as
+#   the "gpu" cloth backend). Experimental (docs/gpu-cloth.md).
 #
 # Needs the wasm32-unknown-unknown target and the wasm-bindgen CLI at the
 # exact version pinned in crates/meshforge-wasm/Cargo.toml. Runs wasm-opt -Oz
@@ -32,8 +36,8 @@ cd "$(dirname "$0")/.."
 
 WHICH=${1:-all}
 case "$WHICH" in
-  all | full | weights | lod | cloth | cloth-threads) ;;
-  *) echo "usage: $0 [all|full|weights|lod|cloth|cloth-threads]" >&2; exit 2 ;;
+  all | full | weights | lod | cloth | cloth-threads | cloth-gpu) ;;
+  *) echo "usage: $0 [all|full|weights|lod|cloth|cloth-threads|cloth-gpu]" >&2; exit 2 ;;
 esac
 
 WASM_BINDGEN=${WASM_BINDGEN:-$(command -v wasm-bindgen || echo "${CARGO_HOME:-$HOME/.cargo}/bin/wasm-bindgen")}
@@ -96,6 +100,10 @@ fi
 if [ "$WHICH" = all ] || [ "$WHICH" = cloth ]; then
   MF_WASM_OPT_LEVEL=-O3 build cloth release-wasm-cloth web/pkg-cloth meshforge_cloth \
     --no-default-features --features cloth-only
+fi
+if [ "$WHICH" = cloth-gpu ]; then
+  build cloth-gpu release-wasm-cloth-gpu web/pkg-cloth-gpu meshforge_cloth_gpu \
+    --no-default-features --features cloth-only,gpu
 fi
 if [ "$WHICH" = cloth-threads ]; then
   # Shared memory for the workers: the std library is rebuilt with atomics

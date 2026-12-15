@@ -107,3 +107,10 @@ pub fn build_info() -> String {
     .collect();
     format!("{} {}", env!("CARGO_PKG_VERSION"), feats.join(","))
 }
+
+// The cloth on WebGPU (feature `gpu`). At the end of the file so the
+// build without it compiles exactly as before (panic locations included).
+#[cfg(feature = "gpu")]
+mod gpu_cloth;
+#[cfg(feature = "gpu")]
+pub use gpu_cloth::{gpu_cloth_choice, GpuClothEngine};

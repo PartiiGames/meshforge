@@ -81,6 +81,9 @@ is all of them plus `cloth`; `weights-only` = `weights`; `weights-lod` =
 `weights` + `decimate`; `cloth-only` = `cloth` (the streaming `ClothEngine`,
 see web/cloth/README.md). `threads` (experimental, nightly only) adds
 rayon on Web Workers to the cloth solver through wasm-bindgen-rayon.
+`gpu` (experimental, off by default) adds `GpuClothEngine`: the cloth on
+WebGPU through wgpu, registered as the "gpu" cloth backend by
+web/runtime/meshforge-cloth-gpu.js (docs/gpu-cloth.md).
 
 ## Build
 
@@ -91,6 +94,7 @@ scripts/build-wasm.sh weights    # web/pkg-weights/meshforge_weights.js + _bg.wa
 scripts/build-wasm.sh lod        # web/pkg-weights-lod/meshforge_weights_lod.js + _bg.wasm
 scripts/build-wasm.sh cloth      # web/pkg-cloth/meshforge_cloth.js + _bg.wasm (opt-level 3, wasm-opt -O3)
 scripts/build-wasm.sh cloth-threads  # web/pkg-cloth-threads/... (nightly + rust-src)
+scripts/build-wasm.sh cloth-gpu      # web/pkg-cloth-gpu/... (cloth + gpu; experimental)
 node --test web/test/*.test.mjs  # uses the full build
 ```
 
