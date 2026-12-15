@@ -239,12 +239,16 @@ at most 1.5x the CPU's 6-iteration spread (+0.5 mm) and Hausdorff at most
 ## 6. Timing
 
 Pending: the timed run on the Mac's Apple GPU (Metal) through macq, in
-its GPU window (`scripts/gpu-cloth-mac.sh`: build, then `gpu-cloth time
---sizes 45,71,100,200 --threads 1,4 --modes one,phase`: about 2k, 5k, 10k
-and 40k vertices, 32 substeps, CPU on 1 and 4 threads against the GPU in
-both modes, transfer included; the 1-minute load average is checked at the
-start, above 1 aborts, and logged at the end). Lavapipe is never used for
-timing.
+its GPU night window (build: `cargo build --release -p meshforge-bench
+--features gpu --bin gpu-cloth`; run: `scripts/gpu-cloth-mac.sh time
+<out>`). About 2k, 5k, 10k and 40k vertices, 32 substeps, transfer
+included; CPU on 1 and 4 threads and the GPU in both modes run interleaved
+in one process (3 rounds, rotated order; median over rounds of each run's
+median frame time), so CPU and GPU see the same machine. The usual "abort
+if the 1-minute load is above 1" is off on the Mac, whose night load is 6
+to 11 from an open browser: the load and the GPU's busy figure are
+recorded at the start and the end, and every GPU number is labelled
+"browser GPU helper active". Lavapipe is never used for timing.
 
 ## 6b. Browser check
 

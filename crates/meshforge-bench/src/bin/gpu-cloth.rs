@@ -3,12 +3,14 @@
 //!
 //! ```sh
 //! gpu-cloth compare [--n 45] [--frames 60] [--mode one|phase]   # accuracy, any adapter
-//! gpu-cloth time [--sizes 45,71,100,200] [--frames 60] [--warm 5] [--threads 1,4] [--modes one,phase]
+//! gpu-cloth time [--sizes 45,71,100,200] [--frames 20] [--warm 3] [--rounds 3] [--threads 1,4]
+//!                [--modes one,phase] [--budget-s 840] [--one-max 12000] [--gpu-note TEXT] [--ignore-load]
 //! gpu-cloth probe                                                # the adapter and auto's choice
 //! ```
 //!
-//! `time` refuses to run on a software adapter, and aborts if the 1-minute
-//! load average is above 1 at its start; it logs the load again at the end.
+//! `time` refuses to run on a software adapter (unless --allow-software), and
+//! aborts if the 1-minute load average is above 1 at its start (unless
+//! --ignore-load); it logs the load at the start, per run and at the end.
 
 #[path = "../gpu_scene.rs"]
 mod gpu_scene;
@@ -221,17 +223,37 @@ fn main() {
             })).unwrap());
         }
         "time" => {
+            // Interleaved: every round runs each configuration once, in a
+            // rotated order, so CPU and GPU see the same machine state; the
+            // result per configuration is the median over rounds of the
+            // per-run median frame time. One JSON line per run (flushed), a
+            // row line per size and a summary line at the end, so a run cut
+            // short still leaves comparable numbers. `--budget-s` skips runs
+            // that would end past the budget (estimated from the previous
+            // run of that configuration, per vertex).
+            use std::collections::HashMap;
+            use std::io::Write;
             let sizes: Vec<u32> = arg(&args, "--sizes", "45,71,100,200").split(',').map(|x| x.parse().expect("--sizes")).collect();
             let threads: Vec<usize> = arg(&args, "--threads", "1,4").split(',').map(|x| x.parse().expect("--threads")).collect();
             let modes: Vec<String> = arg(&args, "--modes", "one,phase").split(',').map(String::from).collect();
-            let frames: u32 = arg(&args, "--frames", "60").parse().expect("--frames");
-            let warm: u32 = arg(&args, "--warm", "5").parse().expect("--warm");
+            let frames: u32 = arg(&args, "--frames", "20").parse().expect("--frames");
+            let warm: u32 = arg(&args, "--warm", "3").parse().expect("--warm");
+            let rounds: u32 = arg(&args, "--rounds", "3").parse().expect("--rounds");
+            let budget = arg(&args, "--budget-s", "840").parse::<f64>().expect("--budget-s");
+            let one_max: usize = arg(&args, "--one-max", "12000").parse().expect("--one-max");
+            let gpu_note = arg(&args, "--gpu-note", "");
             let allow_sw = args.iter().any(|a| a == "--allow-software");
+            let out = |v: Value| {
+                let mut o = std::io::stdout().lock();
+                writeln!(o, "{v}").ok();
+                o.flush().ok();
+            };
+            let t0 = Instant::now();
             let load0 = load_avg();
             eprintln!("load1 at start: {load0:.2}");
             let calm = load0 <= 1.0;
             if !calm && !args.iter().any(|a| a == "--ignore-load") {
-                println!("{}", json!({"aborted": "1-minute load average above 1 at start", "load1_start": load0}));
+                out(json!({"aborted": "1-minute load average above 1 at start", "load1_start": load0}));
                 std::process::exit(3);
             }
             let dev = shared_device().ok();
@@ -241,39 +263,110 @@ fn main() {
                     std::process::exit(4);
                 }
             }
+            out(json!({
+                "event": "start", "load1_start": load0, "load_check": if calm { "calm" } else { "ignored (--ignore-load)" },
+                "adapter": dev.as_ref().map(|d| d.summary().name.clone()),
+                "api": dev.as_ref().map(|d| d.summary().backend.clone()),
+                "frames": frames, "warm": warm, "rounds": rounds, "budget_s": budget, "substeps": options().substeps,
+                "cpu_stretch_iterations": options().stretch_iterations,
+                "gpu_stretch_iterations": meshforge::ops::cloth::gpu::gpu_stretch_iterations(options().stretch_iterations),
+                "gpu_note": gpu_note,
+                "note": "ms per frame; GPU includes the collider/pin upload and the position+velocity readback every frame",
+            }));
+            let pools: Vec<(usize, rayon::ThreadPool)> =
+                threads.iter().map(|&t| (t, rayon::ThreadPoolBuilder::new().num_threads(t).build().expect("pool"))).collect();
+            // (vertices, seconds) of each finished run, per configuration: a
+            // run's cost is estimated from the same size if it ran, else a
+            // straight line through the last two sizes, else (one size so
+            // far) per vertex on the CPU and the same time on the GPU.
+            let mut cost: HashMap<String, Vec<(f64, f64)>> = HashMap::new();
+            let estimate = |pts: Option<&Vec<(f64, f64)>>, v: f64, gpu: bool| -> f64 {
+                let Some(pts) = pts else { return 0.0 };
+                if let Some(p) = pts.iter().rev().find(|p| p.0 == v) {
+                    return p.1;
+                }
+                let mut sizes: Vec<(f64, f64)> = Vec::new();
+                for p in pts.iter().rev() {
+                    if !sizes.iter().any(|q| q.0 == p.0) {
+                        sizes.push(*p);
+                    }
+                }
+                match sizes.as_slice() {
+                    [] => 0.0,
+                    [a] => if gpu { a.1 } else { a.1 * v / a.0 },
+                    [a, b, ..] => {
+                        let slope = ((a.1 - b.1) / (a.0 - b.0)).max(0.0);
+                        (a.1 + slope * (v - a.0)).max(a.1)
+                    }
+                }
+            };
             let mut rows = Vec::new();
             for &n in &sizes {
                 let s = cap_scene(n);
-                let mut row = json!({"n": n, "vertices": s.cloth.num_vertices()});
-                for &t in &threads {
-                    let pool = rayon::ThreadPoolBuilder::new().num_threads(t).build().expect("pool");
-                    let r = pool.install(|| run_cpu(&s, warm + frames, 0.0));
-                    let ms = &r.ms[warm as usize..];
-                    row[format!("cpu_{t}t_ms")] = json!(median(ms));
-                }
-                if let Some(d) = &dev {
+                let verts = s.cloth.num_vertices();
+                let mut configs: Vec<String> = threads.iter().map(|t| format!("cpu_{t}t")).collect();
+                if dev.is_some() {
                     for m in &modes {
-                        let (r, _, tr, _) = run_gpu(d, &s, warm + frames, mode_of(m));
-                        let ms = &r.ms[warm as usize..];
-                        row[format!("gpu_{m}_ms")] = json!(median(ms));
-                        row["transfer_up_bytes"] = json!(tr.0);
-                        row["transfer_down_bytes"] = json!(tr.1);
+                        if m == "one" && verts > one_max {
+                            continue;
+                        }
+                        configs.push(format!("gpu_{m}"));
                     }
                 }
-                eprintln!("{row}");
+                let mut meds: HashMap<String, Vec<f64>> = HashMap::new();
+                let mut transfer = (0usize, 0usize);
+                let mut skipped = Vec::new();
+                for round in 0..rounds {
+                    for k in 0..configs.len() {
+                        let c = &configs[(k + round as usize) % configs.len()];
+                        let est = estimate(cost.get(c), verts as f64, c.starts_with("gpu_"));
+                        if t0.elapsed().as_secs_f64() + est > budget {
+                            skipped.push(format!("{c}#{round}"));
+                            continue;
+                        }
+                        let tr0 = Instant::now();
+                        let load = load_avg();
+                        let ms = if let Some(t) = c.strip_prefix("cpu_").and_then(|x| x.strip_suffix('t')) {
+                            let t: usize = t.parse().expect("threads");
+                            let pool = &pools.iter().find(|p| p.0 == t).expect("pool").1;
+                            pool.install(|| run_cpu(&s, warm + frames, 0.0)).ms
+                        } else {
+                            let m = c.strip_prefix("gpu_").expect("gpu config");
+                            let (r, _, tr, _) = run_gpu(dev.as_ref().expect("device"), &s, warm + frames, mode_of(m));
+                            transfer = tr;
+                            r.ms
+                        };
+                        let secs = tr0.elapsed().as_secs_f64();
+                        cost.entry(c.clone()).or_default().push((verts as f64, secs));
+                        let timed = &ms[warm as usize..];
+                        let med = median(timed);
+                        meds.entry(c.clone()).or_default().push(med);
+                        let mut line = json!({
+                            "event": "run", "n": n, "vertices": verts, "config": c, "round": round,
+                            "median_ms": med, "min_ms": timed.iter().cloned().fold(f64::INFINITY, f64::min),
+                            "max_ms": timed.iter().cloned().fold(0.0, f64::max), "run_s": secs, "estimated_s": est, "load1": load,
+                        });
+                        if c.starts_with("gpu_") {
+                            line["gpu_note"] = json!(gpu_note);
+                        }
+                        out(line);
+                    }
+                }
+                let mut row = json!({"event": "row", "n": n, "vertices": verts,
+                    "transfer_up_bytes": transfer.0, "transfer_down_bytes": transfer.1, "skipped": skipped});
+                for c in &configs {
+                    if let Some(v) = meds.get(c) {
+                        row[format!("{c}_ms")] = json!(median(v));
+                        row[format!("{c}_rounds")] = json!(v);
+                        if c.starts_with("gpu_") {
+                            row[format!("{c}_note")] = json!(gpu_note);
+                        }
+                    }
+                }
+                out(row.clone());
                 rows.push(row);
             }
-            let load1 = load_avg();
-            println!("{}", serde_json::to_string_pretty(&json!({
-                "adapter": dev.as_ref().map(|d| d.summary().name.clone()),
-                "api": dev.as_ref().map(|d| d.summary().backend.clone()),
-                "frames": frames, "warm": warm, "substeps": options().substeps,
-                "cpu_stretch_iterations": options().stretch_iterations,
-                "gpu_stretch_iterations": meshforge::ops::cloth::gpu::gpu_stretch_iterations(options().stretch_iterations),
-                "load1_start": load0, "load1_end": load1,
-                "rows": rows,
-                "note": "ms per frame, median; GPU includes the collider/pin upload and the position+velocity readback every frame",
-            })).unwrap());
+            out(json!({"event": "end", "load1_start": load0, "load1_end": load_avg(), "elapsed_s": t0.elapsed().as_secs_f64(), "rows": rows}));
         }
         _ => {
             eprintln!("usage: gpu-cloth probe | compare [--n N] [--frames F] [--mode one|phase] | time [...]");
