@@ -545,7 +545,7 @@ impl Session {
                 }
             }
         }
-        let sim = stepper.into_sim();
+        let sim = stepper.into_sim().map_err(failed)?;
         #[cfg(not(feature = "gpu"))]
         let _ = backend;
         let refs: Vec<&ClothCollider> = colliders.iter().collect();
@@ -876,9 +876,9 @@ impl Stepper {
         }
     }
 
-    fn into_sim(self) -> ClothSim {
+    fn into_sim(self) -> Result<ClothSim, ClothError> {
         match self {
-            Stepper::Cpu(s) => *s,
+            Stepper::Cpu(s) => Ok(*s),
             #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
             Stepper::Gpu(g) => g.into_sim(),
         }

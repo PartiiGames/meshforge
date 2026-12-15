@@ -168,9 +168,13 @@ Errors outside a scope carry no owner: with several sims on one device
 (the `GpuCloth` API), such an error stops each sim whose setup or frame was
 running when it came (and every sim once the device is lost), not the
 others; when sims on several threads overlap, all of those fall back.
+In the browser that attribution is best effort: uncaptured errors and the
+device loss arrive asynchronously (as events), so one may land after the
+frame that caused it and stop the next frame, or another sim's.
 After a `StepError::Gpu` the recovery is `GpuCloth::resume_on_cpu` (it also
-finishes a moving frame the GPU began); further GPU frames are refused
-until then.
+finishes a moving frame the GPU began; calling it again returns the same
+state). That `GpuCloth` runs no GPU frame again (its GPU state holds the
+rejected frame), and `into_sim` is refused while a begun frame is pending.
 
 Not covered: a driver that crashes the process or hangs inside a call.
 Errors that are the caller's (bad arguments, a cloth that blows up on the

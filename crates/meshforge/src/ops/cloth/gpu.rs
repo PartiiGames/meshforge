@@ -96,6 +96,12 @@ pub struct GpuCloth {
     /// A moving frame begun on the sim (`begin_moving_frame`) whose GPU
     /// part failed: its plane window, for the CPU to finish it.
     pending_win: Option<u32>,
+    /// The first GPU failure (a [`StepError::Gpu`] returned): from then on
+    /// no GPU frame runs (the GPU state holds the rejected frame).
+    failed: Option<String>,
+    /// [`GpuCloth::resume_on_cpu`] has run since the failure: `self.sim` is
+    /// the CPU state to carry on from; whether it finished the frame.
+    resumed: Option<bool>,
 }
 
 /// The deepest collider BVH the shader's traversal stack (64 entries)
@@ -427,6 +433,8 @@ impl GpuCloth {
             last_upload: 0,
             last_download: 0,
             pending_win: None,
+            failed: None,
+            resumed: None,
         };
         g.last_upload = (p.len() + d.len() + st.len()) * 4;
         let _ = colliders;
@@ -464,15 +472,15 @@ impl GpuCloth {
         &self.sim
     }
 
-    /// Hands the CPU sim back once done with the GPU. After a GPU failure
-    /// use [`GpuCloth::resume_on_cpu`] instead: a moving frame that failed
-    /// is half begun on this sim (debug builds assert there is none).
-    pub fn into_sim(self) -> ClothSim {
-        debug_assert!(
-            self.pending_win.is_none(),
-            "a failed moving frame is pending: recover with GpuCloth::resume_on_cpu, not into_sim"
-        );
-        self.sim
+    /// Hands the CPU sim back once done with the GPU: the last good frame,
+    /// or after [`GpuCloth::resume_on_cpu`] the state it left. Refused
+    /// ([`ClothError::BadOption`]) while a failed moving frame is pending
+    /// (half begun on the sim): call `resume_on_cpu` first.
+    pub fn into_sim(self) -> Result<ClothSim, ClothError> {
+        if self.pending_win.is_some() {
+            return Err(pending_error());
+        }
+        Ok(self.sim)
     }
 
     /// The mode frames run in.
@@ -509,12 +517,15 @@ impl GpuCloth {
     /// Simulates one frame against the static `colliders` (the list given
     /// to [`GpuCloth::new`]). On a GPU failure the CPU sim is left at the
     /// last good frame and [`StepError::Gpu`] returned: carry on with
-    /// [`GpuCloth::resume_on_cpu`].
+    /// [`GpuCloth::resume_on_cpu`] (no GPU frame runs after a failure).
     pub async fn step_frame(&mut self, colliders: &[&ClothCollider]) -> Result<(), StepError> {
-        self.check_pending()?;
+        self.check_failed()?;
         self.check_colliders(colliders.len())?;
         let mut upload = Vec::new();
         if !self.static_ready && self.n_col > 0 {
+            for c in colliders {
+                self.latch(check_depth(c))?;
+            }
             let hdr_words = self.sim.opts.substeps as usize * self.n_col * HDR;
             let bind_words = self.sim.opts.substeps as usize * self.n_bind * 4;
             upload = vec![0u32; hdr_words + bind_words];
@@ -527,7 +538,8 @@ impl GpuCloth {
             upload.extend(data);
             self.static_ready = true;
         }
-        self.run_frame(false, PLANE_REFRESH, 0.0, upload).await
+        let r = self.run_frame(false, PLANE_REFRESH, 0.0, upload).await;
+        self.latch(r)
     }
 
     /// Simulates one frame while the colliders move (as
@@ -536,14 +548,23 @@ impl GpuCloth {
     /// worked out on the CPU and uploaded with the frame. On a GPU failure
     /// [`StepError::Gpu`] is returned with the frame begun (the colliders
     /// moved toward `poses`): finish it with [`GpuCloth::resume_on_cpu`].
-    /// Until then further frames are refused ([`ClothError::BadOption`]).
+    /// After any GPU failure further GPU frames are refused
+    /// ([`ClothError::BadOption`]): the GPU holds the rejected frame.
     pub async fn step_frame_moving(
         &mut self,
         colliders: &mut [ClothCollider],
         poses: &[Option<&[Point3]>],
     ) -> Result<(), StepError> {
-        self.check_pending()?;
+        self.check_failed()?;
         self.check_colliders(colliders.len())?;
+        // A different collider than before may be deeper than the GPU
+        // traversal holds (a refit keeps the depth; this is a tree walk,
+        // less than one window's packing). The builder caps SAH splits at
+        // 40 levels and splits at the median below, so only a collider of
+        // tens of millions of triangles can get here.
+        for c in colliders.iter() {
+            self.latch(check_depth(c))?;
+        }
         let win = self.sim.begin_moving_frame(colliders, poses).map_err(StepError::Cloth)?;
         let s = self.sim.opts.substeps;
         let windows = s.div_ceil(win) as usize;
@@ -595,7 +616,7 @@ impl GpuCloth {
             // The frame is begun on the sim (colliders started to this
             // frame's poses): the CPU finishes it (`resume_on_cpu`).
             self.pending_win = Some(win);
-            return r;
+            return self.latch(r);
         }
         if let Some(m) = self.sim.motion.as_deref_mut() {
             m.active = false;
@@ -604,27 +625,55 @@ impl GpuCloth {
         r
     }
 
-    /// The recovery after a [`StepError::Gpu`]: the CPU solver at the last
-    /// good frame, to carry on there. If the failed frame was a moving one (already begun: the
-    /// colliders on their way to this frame's poses), its substeps run on
-    /// the CPU here and the second value is `true` (the frame is done);
-    /// otherwise the caller runs the failed frame again on the CPU.
-    pub fn resume_on_cpu(&mut self, colliders: &mut [ClothCollider]) -> Result<(ClothSim, bool), ClothError> {
-        let mut sim = self.sim.clone();
-        match self.pending_win.take() {
-            Some(win) => {
-                sim.run_moving_substeps(colliders, win)?;
-                Ok((sim, true))
-            }
-            None => Ok((sim, false)),
+    /// Records a GPU failure (no GPU frame runs after it).
+    fn latch(&mut self, r: Result<(), StepError>) -> Result<(), StepError> {
+        if let Err(StepError::Gpu(e)) = &r {
+            self.failed.get_or_insert_with(|| e.to_string());
         }
+        r
     }
 
-    fn check_pending(&self) -> Result<(), StepError> {
+    /// The GPU failure that stopped this sim, if any.
+    pub fn failed(&self) -> Option<&str> {
+        self.failed.as_deref()
+    }
+
+    /// The recovery after a [`StepError::Gpu`]: the CPU solver to carry on
+    /// with. If the failed frame was a moving one (already begun: the
+    /// colliders on their way to this frame's poses), its substeps run on
+    /// the CPU here and the second value is `true` (the frame is done);
+    /// otherwise the sim is at the last good frame and the caller runs the
+    /// failed frame again on the CPU. The result is kept: a second call
+    /// returns the same state without work, and [`GpuCloth::into_sim`]
+    /// returns it. If the CPU substeps fail the frame stays pending.
+    pub fn resume_on_cpu(&mut self, colliders: &mut [ClothCollider]) -> Result<(ClothSim, bool), ClothError> {
+        if let Some(done) = self.resumed {
+            return Ok((self.sim.clone(), done));
+        }
+        let done = match self.pending_win {
+            Some(win) => {
+                let mut sim = self.sim.clone();
+                sim.run_moving_substeps(colliders, win)?;
+                self.sim = sim;
+                self.pending_win = None;
+                true
+            }
+            None => false,
+        };
+        if self.failed.is_some() {
+            self.resumed = Some(done);
+        }
+        Ok((self.sim.clone(), done))
+    }
+
+    fn check_failed(&self) -> Result<(), StepError> {
         if self.pending_win.is_some() {
+            return Err(StepError::Cloth(pending_error()));
+        }
+        if let Some(why) = &self.failed {
             return Err(StepError::Cloth(ClothError::BadOption(
                 "frame",
-                "a moving frame failed on the GPU and is pending: finish it with resume_on_cpu".into(),
+                format!("the GPU failed ({why}): carry on on the CPU with resume_on_cpu"),
             )));
         }
         Ok(())
@@ -907,6 +956,21 @@ impl GpuCloth {
     }
 }
 
+fn pending_error() -> ClothError {
+    ClothError::BadOption("frame", "a moving frame failed on the GPU and is pending: finish it with resume_on_cpu".into())
+}
+
+/// A collider BVH deeper than the GPU traversal stack holds.
+fn check_depth(c: &ClothCollider) -> Result<(), StepError> {
+    let d = c.gpu_bvh_depth();
+    if d > MAX_BVH_DEPTH {
+        return Err(StepError::Gpu(GpuError::Unsupported(format!(
+            "a collider BVH is {d} levels deep, the GPU traversal holds {MAX_BVH_DEPTH}"
+        ))));
+    }
+    Ok(())
+}
+
 /// Why a GPU frame did not complete.
 #[derive(Clone, Debug, PartialEq)]
 pub enum StepError {
@@ -993,6 +1057,21 @@ mod tests {
         let bits = |s: &ClothSim| s.positions().iter().flatten().map(|v| v.to_bits()).collect::<Vec<_>>();
         assert_eq!(bits(&got), bits(&want), "the CPU finish of the begun frame differs from a CPU frame");
         assert_eq!(cols[0].positions(), want_cols[0].positions());
+        // Resuming again does no work and gives the same state.
+        let (again, done2) = g.resume_on_cpu(&mut cols).unwrap();
+        assert!(done2);
+        assert_eq!(again.frame(), 3);
+        assert_eq!(bits(&again), bits(&want));
+        assert_eq!(cols[0].positions(), want_cols[0].positions(), "the colliders are not moved again");
+        // The GPU stays off for this sim.
+        let p4 = pose(4);
+        let r4 = crate::gpu::block_on(g.step_frame_moving(&mut cols, &[Some(&p4)]));
+        assert!(matches!(r4, Err(StepError::Cloth(ClothError::BadOption("frame", _)))), "{r4:?}");
+        assert!(g.failed().is_some());
+        // into_sim hands back the finished frame.
+        let end = g.into_sim().unwrap();
+        assert_eq!(end.frame(), 3);
+        assert_eq!(bits(&end), bits(&want));
     }
 
     /// Its own device, or a skip (fails when MESHFORGE_REQUIRE_GPU is set).
@@ -1044,8 +1123,16 @@ mod tests {
         }
         assert_eq!(g.sim().frame(), 1);
         assert_eq!(g.sim().positions(), &before[..], "the sim keeps the last good frame");
+        // A retry on the GPU would run from the rejected frame: refused.
+        let retry = crate::gpu::block_on(g.step_frame(&[&ball]));
+        assert!(matches!(retry, Err(StepError::Cloth(ClothError::BadOption("frame", _)))), "{retry:?}");
+        assert_eq!(g.sim().frame(), 1);
         let (mut cpu, done) = g.resume_on_cpu(&mut []).unwrap();
         assert!(!done, "a static frame is run again by the caller");
+        let (again, done2) = g.resume_on_cpu(&mut []).unwrap();
+        assert!(!done2);
+        assert_eq!(again.positions(), cpu.positions());
+        assert_eq!(g.into_sim().unwrap().positions(), &before[..]);
         cpu.step_frame(&[&ball]).unwrap();
         assert_eq!(cpu.frame(), 2);
     }

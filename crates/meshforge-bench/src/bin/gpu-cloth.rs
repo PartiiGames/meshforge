@@ -131,7 +131,7 @@ fn run_gpu(dev: &Arc<GpuDevice>, s: &CapScene, frames: u32, mode: Option<GpuMode
         }
     }
     let (m, tr, c) = (g.mode(), g.last_transfer(), g.colours());
-    let sim = g.into_sim();
+    let sim = g.into_sim().expect("no pending frame");
     (Run { x: sim.positions().to_vec(), sim, cols, ms }, m, tr, c)
 }
 

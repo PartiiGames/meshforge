@@ -51,7 +51,7 @@ fn run_iters(s: &CapScene, frames: u32, gpu: Option<GpuMode>, iters: u32) -> Out
             let r: Vec<Option<&[Point3]>> = p.iter().map(|p| Some(p.as_slice())).collect();
             block_on(g.step_frame_moving(&mut cols, &r)).expect("gpu frame");
         }
-        sim = g.into_sim();
+        sim = g.into_sim().expect("no pending frame");
     } else {
         for f in 1..=frames {
             let p = poses(s, &cols, f);
