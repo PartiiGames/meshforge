@@ -264,8 +264,10 @@ impl GpuDevice {
     /// earlier from other work on the device does not stop it. When two
     /// sims' frames overlap on one device (several threads), a fault in
     /// that time stops both. In the browser the errors and the loss come
-    /// as events, so the attribution there is best effort. A shared device
-    /// that was replaced stays usable by the sims that already hold it.
+    /// as events, so the attribution there is best effort. Sims holding a
+    /// shared device that [`shared_device`] has since replaced keep using
+    /// it; their frames fail (and fall back) only if it is lost or faults
+    /// again while they run.
     pub fn failure(&self) -> Option<String> {
         self.faults().first.clone()
     }
