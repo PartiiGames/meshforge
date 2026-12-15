@@ -74,8 +74,9 @@ texgen = ["dep:serde", "dep:serde_json", "png"]
 ## Optional GPU backend for cloth (`ops::cloth::gpu`): wgpu compute
 ## (Vulkan, Metal, DX12 natively; WebGPU in the browser). Off by default; the
 ## CPU solver stays the reference and the deterministic path. Pulls in wgpu
-## (MIT OR Apache-2.0); needs Rust 1.87+ when on. See docs/gpu-cloth.md.
-gpu = ["dep:wgpu"]
+## (MIT OR Apache-2.0); needs Rust 1.87+ when on. Turns on `decimate`, the
+## smallest feature that brings in `ops::cloth`. See docs/gpu-cloth.md.
+gpu = ["dep:wgpu", "decimate"]
 ## Multithreaded kernels (vertex normals, ...). Off by default; wasm builds without it.
 rayon = ["dep:rayon", "faer?/rayon"]
 
