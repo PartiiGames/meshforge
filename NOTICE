@@ -3,7 +3,7 @@ Copyright 2026 Partii Games. Licensed under MIT OR Apache-2.0.
 
 Third-party components (name, licence, source) are listed below as they are added.
 
-Runtime dependencies of crates/meshforge (all pure Rust, no C/C++):
+Runtime dependencies of crates/meshforge (all pure Rust, no C/C++; the optional "gpu" feature calls the system GPU driver):
 - serde_json 1 (MIT OR Apache-2.0), https://github.com/serde-rs/json  [feature "gltf", default]
   - serde_core (MIT OR Apache-2.0), itoa (MIT OR Apache-2.0),
     memchr (Unlicense OR MIT), zmij (MIT)
@@ -54,6 +54,28 @@ Runtime dependencies of crates/meshforge (all pure Rust, no C/C++):
   - With feature "rayon": spindle (MIT), atomic-wait (BSD-2-Clause), crossbeam (MIT OR Apache-2.0).
   - Cargo.lock also lists loom/generator/cc/tracing: they sit behind spindle's cfg(loom) and are
     never built.
+- wgpu 29 (MIT OR Apache-2.0), https://github.com/gfx-rs/wgpu  [feature "gpu", off by default;
+  default-features = false, features "std", "wgsl", "metal", "vulkan", "dx12", "webgpu"]: the
+  optional GPU cloth backend (crates/meshforge/src/gpu.rs, ops/cloth/gpu.rs and the WGSL shader
+  ops/cloth/cloth.wgsl, which is meshforge's own). Pure Rust; on native targets it calls the
+  system's GPU driver (Vulkan, Metal or Direct3D 12, loaded at run time), in the browser WebGPU.
+  - MIT OR Apache-2.0: wgpu-core, wgpu-hal, wgpu-types, wgpu-naga-bridge, naga, arrayvec,
+    allocator-api2, smallvec, parking_lot, parking_lot_core, lock_api, scopeguard, profiling,
+    document-features, litrs, static_assertions, unicode-width, raw-window-handle (also Zlib),
+    bit-set, bit-vec, rustc-hash; Apache-2.0: codespan-reporting, spirv; MIT: cfg_aliases,
+    ordered-float; CC0-1.0: hexf-parse; Unlicense OR MIT: termcolor
+  - Native (Linux, macOS, Windows): ash (Vulkan bindings), gpu-allocator, gpu-descriptor,
+    gpu-descriptor-types, presser, renderdoc-sys (all MIT OR Apache-2.0); libloading (ISC)
+  - Linux and Windows: wgpu-core-deps-windows-linux-android (MIT OR Apache-2.0)
+  - macOS: wgpu-core-deps-apple, raw-window-metal (MIT OR Apache-2.0); objc2, objc2-encode,
+    objc2-foundation, block2 (MIT); objc2-core-foundation, objc2-metal, objc2-quartz-core,
+    dispatch2 (Zlib OR Apache-2.0 OR MIT)
+  - Windows: windows, windows-core, windows-collections, windows-future, windows-implement,
+    windows-interface, windows-link, windows-numerics, windows-result, windows-strings,
+    windows-threading, range-alloc (all MIT OR Apache-2.0); winapi-util (Unlicense OR MIT)
+  - wasm32: wasm-bindgen-futures, js-sys, web-sys, futures-util, futures-core, futures-task,
+    pin-project-lite (all MIT OR Apache-2.0); slab (MIT)
+  - No window or surface code: meshforge uses compute only (no winit).
 
 Runtime dependencies of crates/meshforge-wasm (in addition to the above):
 - wasm-bindgen =0.2.122 (MIT OR Apache-2.0), https://github.com/wasm-bindgen/wasm-bindgen
