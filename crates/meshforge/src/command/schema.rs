@@ -1566,7 +1566,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "cloth_simulate",
-        summary: "Simulates object as cloth (XPBD: stretch, shear and bending in physical units) falling under gravity onto colliders, static or moving (collider_motion: a skeleton pose and/or rigid turn and move keyed per frame), with pin vertices held in place or bound to a moving collider (pin_to), for frames frames or until it comes to rest, and keeps the final shape (vertices move, topology stays; undo restores). Deterministic. Units: metres, kg, seconds; Y is up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, pinned, penetrations, max_penetration, colliders, moving, pins_bound, pin_drift}.",
+        summary: "Simulates object as cloth (XPBD: stretch, shear and bending in physical units) falling under gravity onto colliders, static or moving (collider_motion: a skeleton pose and/or rigid turn and move keyed per frame), with pin vertices held in place or bound to a moving collider (pin_to), for frames frames or until it comes to rest, and keeps the final shape (vertices move, topology stays; undo restores). Deterministic. Units: metres, kg, seconds; Y is up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges [{a, b, rest, length, strain}], crossings, pinned, penetrations, max_penetration, colliders, moving, pins_bound, pin_drift}.",
         fields: &[
             Field::req("object", "string", "The cloth: a sheet (create_primitive grid) or a garment; quads or triangles."),
             Field::opt("colliders", "string[]", "Objects the cloth collides with (closed meshes or surfaces facing the cloth); their meshes as shown are used (modifiers applied, posed if posed)."),
@@ -1600,6 +1600,8 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("shape_stiffness", "number", "Shape matching (1/s², 0 = off): overlapping clusters pull the cloth towards their best rigid fit of its modelled shape, so a hat's brim or a cap's crown holds its shape with few substeps. Measured at 8 substeps: a 2.2k-vertex cap's back panels show no ripples from 3e4 up (37 curvature sign changes at 1e4); a 10 cm strip clamped at one end drops 2.2 mm at 1e5 and 1.6 mm at 1e7 (98 mm without). twill, twill_structured and felt set it.").range(0.0, 1e9),
             Field::opt("shape_radius", "number", "Radius of the smallest shape-matching clusters (m); default 4 mean edges, at least one mean edge (a smaller value is raised to it).").range(0.0, 1e3),
             Field::opt("shape_levels", "int", "Shape-matching cluster sizes, each 3x the last, solved coarsest first.").def("3").range(1.0, 4.0),
+            Field::opt("worst_edges", "int", "Edges furthest from their rest length listed in the reply's worst_edges ({a, b: vertices, rest, length, strain = length / rest - 1}, largest |strain| first); 0: none.").def("8").range(0.0, 1024.0),
+            Field::opt("check_crossings", "bool", "Count the cloth's face pairs that pass through each other (faces sharing a vertex never count) before and after the run: reply crossings {before, after, before_pairs, after_pairs} (the first 16 pairs, sorted), and a warning if the run added some. About 15 ms on a 6k-vertex shirt.").def("false"),
         ],
         example: r#"{"op":"cloth_simulate","object":"cloth","colliders":["table"],"preset":"cotton","frames":96,"look":{"thickness":0.003,"subdivide":1}}"#,
     },

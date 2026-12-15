@@ -308,6 +308,8 @@ fn preset_fills_the_fabric_and_fields_override_it() {
             shape_stiffness: None,
             shape_radius: None,
             shape_levels: None,
+            worst_edges: None,
+            check_crossings: None,
             #[cfg(feature = "gpu")]
             backend: None,
         }
@@ -751,4 +753,51 @@ fn a_non_finite_cloth_vertex_names_the_object() {
     assert!(e["reason"].as_str().unwrap_or("").contains("vertex 7 has a non-finite rest position"), "{e}");
     assert_eq!(e["valid_range"], "finite vertex positions", "{e}");
     assert_eq!(e["hint"], "the object has a non-finite vertex position: rebuild it or restore it from a checkpoint", "{e}");
+}
+
+/// The reply's strain extremes and worst edges, and the opt-in crossing
+/// check before and after.
+#[test]
+fn reply_lists_worst_edges_and_opt_in_crossings() {
+    let run = |extra: Value| {
+        let mut s = Session::new();
+        ok(
+            &mut s,
+            json!({"op":"create_primitive","kind":"grid","name":"curtain","nx":12,"ny":12,"size_x":1.0,"size_y":1.0}),
+        );
+        let mut cmd = json!({"op":"cloth_simulate","object":"curtain","frames":12,"until_rest":false,
+               "pin":{"vertices":[0,12]}});
+        for (k, v) in extra.as_object().unwrap() {
+            cmd[k] = v.clone();
+        }
+        run(&mut s, cmd)
+    };
+    let r = run(json!({}));
+    let c = &r["result"]["cloth"];
+    let w = c["worst_edges"].as_array().unwrap();
+    assert_eq!(w.len(), 8, "{c}");
+    let abs = |e: &Value| e["strain"].as_f64().unwrap().abs();
+    assert!(w.windows(2).all(|p| abs(&p[0]) >= abs(&p[1])), "{c}");
+    assert_eq!(abs(&w[0]), c["max_strain"].as_f64().unwrap());
+    let (hi, lo) = (c["max_stretch"].as_f64().unwrap(), c["max_compression"].as_f64().unwrap());
+    assert!(hi >= 0.0 && lo <= 0.0, "{c}");
+    assert_eq!(c["max_strain"].as_f64().unwrap(), hi.max(-lo));
+    for e in w {
+        let (rest, len) = (e["rest"].as_f64().unwrap(), e["length"].as_f64().unwrap());
+        assert!((len / rest - 1.0 - e["strain"].as_f64().unwrap()).abs() < 1e-5, "{e}");
+    }
+    assert!(c.get("crossings").is_none(), "{c}");
+    // Fewer, none, too many.
+    let r = run(json!({"worst_edges":3,"check_crossings":true}));
+    let c = &r["result"]["cloth"];
+    assert_eq!(c["worst_edges"].as_array().unwrap().len(), 3, "{c}");
+    assert_eq!(c["crossings"]["before"], 0, "{c}");
+    assert!(c["crossings"]["after"].as_u64().is_some(), "{c}");
+    assert!(c["crossings"]["before_pairs"].as_array().unwrap().is_empty(), "{c}");
+    let r = run(json!({"worst_edges":0}));
+    assert!(r["result"]["cloth"].get("worst_edges").is_none(), "{r}");
+    let r = run(json!({"worst_edges":2000}));
+    assert_eq!(r["error"]["field"], "worst_edges", "{r}");
+    // The same call, the same reply.
+    assert_eq!(run(json!({"check_crossings":true})), run(json!({"check_crossings":true})));
 }

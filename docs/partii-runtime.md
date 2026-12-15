@@ -678,6 +678,16 @@ edge between faces wound against each other) is refused
 (`invalid_argument`).
 Indices must be whole numbers (`1.5` or `NaN` is refused, not rounded).
 
+`cloth.report()` gives the run so far: frames, rest, speeds, strain
+(`max_strain`, `p95_strain`, and signed `max_stretch` / `max_compression`
+with `worst_edges`: the 8 edges furthest from their rest length,
+`{a, b, rest, length, strain}`, largest `|strain|` first), pins and
+penetrations. `cloth.report({ worstEdges: 32, crossings: true })` lists
+more (or, with 0, no) worst edges and adds `crossings: {count, pairs}`:
+the triangle pairs of `cloth.indices` (triangle `t` is indices
+`3t..3t+3`) passing through each other now, triangles sharing a vertex
+never counted, the first 16 pairs (about 12 ms on a 6k-vertex shirt).
+
 `backend`: `"auto"` (the default) picks the best solver available, `"cpu"`
 the wasm solver, `"gpu"` a GPU solver once one is in the build (until then
 it throws `backend_unavailable`); `cloth.backend` says which one runs,
