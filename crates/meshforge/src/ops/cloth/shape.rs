@@ -36,7 +36,7 @@ const PIN_WEIGHT: f32 = 1e3;
 /// needs centres packed near-optimally around a vertex (an adversarial
 /// vertex order can put 36 within `r`). Whatever the input, it bounds a
 /// level's memory and time per vertex (the command's budget,
-/// `CLOTH_SHAPE_BYTES_PER_VERTEX_LEVEL` in `command::cloth_cmd`).
+/// `CLOTH_SHAPE_BYTES_PER_VERTEX_LEVEL` in `ops::cloth::budget`).
 pub(crate) const MAX_CLUSTERS_PER_VERTEX: usize = 32;
 
 /// Clusters over the stiff vertices and their solver state.

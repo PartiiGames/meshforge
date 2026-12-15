@@ -52,6 +52,19 @@ function poseRefused(collider, isMatrix, cause, backend) {
   return e;
 }
 
+/**
+ * The field an engine error names ("field: what is wrong"), as the option
+ * is spelled in JS: the engine's snake_case JSON keys become their
+ * camelCase option names (`shape_levels` -> `shapeLevels`), keeping any
+ * `[i]` suffix; other names (`mesh`, `frames`, `colliders`) stay.
+ */
+export function engineField(msg) {
+  const field = /^([A-Za-z_ .\[\]0-9]+): /.exec(msg)?.[1];
+  if (!field) return undefined;
+  const m = /^([A-Za-z_]+)(.*)$/.exec(field);
+  return m && JS_KEYS[m[1]] ? JS_KEYS[m[1]] + m[2] : field;
+}
+
 /** Runs `f`, turning the engine's errors ("field: what is wrong") into MeshforgeError. */
 const wrap = (code, f) => {
   try {
@@ -59,8 +72,10 @@ const wrap = (code, f) => {
   } catch (e) {
     if (e instanceof MeshforgeError) throw e;
     const msg = String(e?.message ?? e);
-    const field = /^([A-Za-z_ .\[\]0-9]+): /.exec(msg)?.[1];
-    throw new MeshforgeError({ code, message: msg, ...(field ? { field } : {}) }, { cause: e });
+    const field = engineField(msg);
+    // A step refused for its size is the caller's to change.
+    const c = field === 'frames' || field === 'span' ? 'invalid_argument' : code;
+    throw new MeshforgeError({ code: c, message: msg, ...(field ? { field } : {}) }, { cause: e });
   }
 };
 
@@ -81,7 +96,33 @@ const SOLVER_KEYS = {
   selfCollision: 'self_collision',
   attachments: 'attachments',
   attachmentSlack: 'attachment_slack',
+  solverIterations: 'solver_iterations',
+  shapeStiffness: 'shape_stiffness',
+  shapeRadius: 'shape_radius',
+  shapeLevels: 'shape_levels',
+  bendScale: 'bend_scale',
+  stretchScale: 'stretch_scale',
 };
+/** The engine's JSON keys -> the option keys (camelCase), for error fields. */
+const JS_KEYS = Object.fromEntries(Object.entries(SOLVER_KEYS).map(([k, j]) => [j, k]));
+/** Options that may be one value per vertex (an array or a typed array). */
+const PER_VERTEX_KEYS = ['shapeStiffness', 'bendScale', 'stretchScale'];
+/** Presets that turn shape matching on (as the engine's SHAPE_PRESETS). */
+const STIFF_PRESETS = ['twill', 'twill_structured', 'felt'];
+
+/**
+ * Why the options need the CPU engine (shape matching and solver
+ * iterations have no GPU kernels yet), or null. A registered GPU backend
+ * gets no such cloth: "auto" and an explicit request alike run it on the
+ * CPU, and cloth.fallback says why (as natively).
+ */
+export function cpuOnlyReason(solver) {
+  const s = solver.shape_stiffness;
+  const shape = s === undefined ? STIFF_PRESETS.includes(solver.preset) : Array.isArray(s) ? s.some((x) => x > 0) : s > 0;
+  if (shape) return 'shape matching (shapeStiffness, or a twill or felt preset) runs on the CPU only';
+  if ((solver.solver_iterations ?? 1) > 1) return 'solverIterations above 1 runs on the CPU only';
+  return null;
+}
 const OTHER_KEYS = ['mesh', 'colliders', 'pins', 'backend'];
 /** Registered backends "auto" tries, in this order, before "cpu". */
 export const AUTO_ORDER = ['gpu'];
@@ -161,7 +202,28 @@ export function clothOptions(opts) {
     return { vertices, collider };
   });
   const solver = {};
-  for (const [k, j] of Object.entries(SOLVER_KEYS)) if (opts[k] !== undefined) solver[j] = opts[k];
+  for (const [k, j] of Object.entries(SOLVER_KEYS)) {
+    const v = opts[k];
+    if (v === undefined) continue;
+    // NaN and Infinity would reach the engine as JSON null.
+    if (typeof v === 'number' && !Number.isFinite(v)) throw fail('invalid_argument', `${k} must be a finite number, got ${v}`, { field: k });
+    if (Array.isArray(v) || (ArrayBuffer.isView(v) && !(v instanceof DataView))) {
+      const i = Array.prototype.findIndex.call(v, (x) => typeof x === 'number' && !Number.isFinite(x));
+      if (i >= 0) throw fail('invalid_argument', `${k}[${i}] must be a finite number, got ${v[i]}`, { field: `${k}[${i}]` });
+    }
+    solver[j] = v;
+  }
+  for (const k of PER_VERTEX_KEYS) {
+    const v = opts[k];
+    // Only shapeStiffness also takes one number for every vertex.
+    const one = k === 'shapeStiffness';
+    if (v === undefined || (one && typeof v === 'number')) continue;
+    if (!Array.isArray(v) && !(ArrayBuffer.isView(v) && !(v instanceof DataView))) {
+      throw fail('invalid_argument', `${k} must be ${one ? 'a number or ' : ''}one number per vertex (an array or a Float32Array), got ${typeof v === 'number' ? v : typeof v}`, { field: k, hint: USAGE });
+    }
+    // JSON for the engine: a typed array would become an object.
+    solver[SOLVER_KEYS[k]] = Array.from(v);
+  }
   return { mesh, colliders, pins, backend, solver };
 }
 
@@ -212,6 +274,7 @@ export function cpuEngine(opts, { glue, memory }) {
     },
     setColliderTransform: (i, m) => wrap('invalid_argument', () => e.set_collider_transform(i, f32(m, 'matrix'))),
     setColliderPose: (i, p) => wrap('invalid_argument', () => e.set_collider_pose(i, f32(p, 'pose'))),
+    checkWork: (frames) => wrap('op_failed', () => e.check_work(frames)),
     advance: (frames, span) => wrap('op_failed', () => e.advance(frames, span)),
     maxFrames: typeof glue.cloth_max_frames === 'function' ? glue.cloth_max_frames() : MAX_FRAMES,
     report: () => JSON.parse(e.report_json()),
@@ -408,6 +471,9 @@ export class Cloth {
       err.error.others = rest.map((e) => ({ collider: e.collider, message: e.message }));
       throw err;
     }
+    // The whole call against the work budget first: with onFrame the engine
+    // only ever sees one frame at a time.
+    if (typeof this._engine.checkWork === 'function') this._engine.checkWork(frames);
     const t0 = performance.now();
     if (onFrame) {
       for (let k = 0; k < frames; k++) {
@@ -458,6 +524,7 @@ export function clothBackends() {
       const want = o.backend;
       const verts = o.colliders.map((c) => c.positions.length / 3);
       if (want === 'cpu') return new Cloth(cpuEngine(o, ctx), [], verts);
+      const cpuOnly = cpuOnlyReason(o.solver);
       if (want !== 'auto') {
         const f = reg.get(want);
         if (!f) {
@@ -467,6 +534,9 @@ export function clothBackends() {
             hint: 'use backend "auto" (best available) or "cpu"',
           });
         }
+        // As natively: options only the CPU engine has run there, and the
+        // reason is the fallback entry (the backend is not tried).
+        if (cpuOnly) return new Cloth(cpuEngine(o, ctx), [{ backend: want, reason: cpuOnly }], verts);
         const e = await f(o, ctx);
         if (!e) throw fail('backend_unavailable', `cloth backend '${want}' cannot run here`, { field: 'backend', hint: 'use backend "auto" to fall back to the CPU' });
         return new Cloth(e, [], verts);
@@ -475,6 +545,10 @@ export function clothBackends() {
       for (const name of AUTO_ORDER) {
         const f = reg.get(name);
         if (!f) continue;
+        if (cpuOnly) {
+          fallback.push({ backend: name, reason: cpuOnly });
+          continue;
+        }
         let e = null;
         try {
           e = await f(o, ctx); // a sync factory works too

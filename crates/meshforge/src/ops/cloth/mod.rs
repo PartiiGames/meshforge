@@ -48,6 +48,7 @@
 //! bit for bit for any thread count, and on wasm32 (`f32` arithmetic only,
 //! angles through `libm`).
 
+pub mod budget;
 mod collide;
 pub mod presets;
 #[cfg(feature = "modifiers")]
