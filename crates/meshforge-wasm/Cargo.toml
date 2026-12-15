@@ -38,6 +38,9 @@ cloth-only = ["cloth"]
 ## `-Z build-std`, and a cross-origin isolated page): `scripts/build-wasm.sh
 ## cloth-threads`. Experimental, not in any shipped build.
 threads = ["cloth", "meshforge/rayon", "dep:rayon", "dep:wasm-bindgen-rayon"]
+## The cloth on the GPU through WebGPU (`GpuClothEngine`; experimental,
+## off by default): `cloth-only` plus this is the `cloth-gpu` build.
+gpu = ["cloth", "meshforge/gpu", "dep:wasm-bindgen-futures", "dep:js-sys"]
 ## The JSON command `Session` and preview buffers.
 command = ["meshforge/command", "dep:serde_json"]
 ## `auto_weights_glb` / `transfer_weights_glb` (glb in, skinned glb out).
@@ -67,3 +70,6 @@ wasm-bindgen = "=0.2.122"
 # `threads` only (MIT OR Apache-2.0 both).
 rayon = { version = "1", optional = true }
 wasm-bindgen-rayon = { version = "1.3", optional = true, features = ["no-bundler"] }
+# `gpu` only (MIT OR Apache-2.0 both; already in wgpu's WebGPU backend).
+wasm-bindgen-futures = { version = "0.4", optional = true }
+js-sys = { version = "0.3", optional = true }

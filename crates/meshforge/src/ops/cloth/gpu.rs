@@ -93,11 +93,13 @@ pub struct GpuCloth {
     /// Bytes sent to and read from the GPU in the last frame.
     last_upload: usize,
     last_download: usize,
-    /// A moving frame begun on the sim (`begin_moving_frame`) whose GPU
-    /// part failed: its plane window, for the CPU to finish it.
+    /// A moving frame begun on the sim (`begin_moving_frame`) that did not
+    /// finish on the GPU (it failed, or its future was dropped): its plane
+    /// window, for the CPU to finish it.
     pending_win: Option<u32>,
-    /// The first GPU failure (a [`StepError::Gpu`] returned): from then on
-    /// no GPU frame runs (the GPU state holds the rejected frame).
+    /// Why this sim no longer runs GPU frames: a GPU failure, a cancelled
+    /// frame, or an explicit `resume_on_cpu` (the GPU state may hold a
+    /// rejected or unfinished frame). Set while a frame is in flight.
     failed: Option<String>,
     /// [`GpuCloth::resume_on_cpu`] has run since the failure: `self.sim` is
     /// the CPU state to carry on from; whether it finished the frame.
@@ -661,7 +663,9 @@ impl GpuCloth {
         r
     }
 
-    /// The GPU failure that stopped this sim, if any.
+    /// Why this sim no longer runs GPU frames, if it does not: a GPU
+    /// failure, a cancelled frame, or an explicit
+    /// [`GpuCloth::resume_on_cpu`].
     pub fn failed(&self) -> Option<&str> {
         self.failed.as_deref()
     }

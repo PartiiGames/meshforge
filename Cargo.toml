@@ -59,5 +59,8 @@ inherits = "release-wasm"
 inherits = "release-wasm"
 opt-level = 3
 
+[profile.release-wasm-cloth-gpu]
+inherits = "release-wasm-cloth"
+
 [profile.release-wasm-cloth-mt]
 inherits = "release-wasm-cloth"

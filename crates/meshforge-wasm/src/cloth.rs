@@ -75,6 +75,40 @@ struct PinSet {
 }
 
 /// A cloth simulation stepped from JavaScript.
+/// Starts the motion of colliders whose pose was set since the last step
+/// (from where they are now). A macro so `ClothEngine::advance` compiles as
+/// one body; the GPU engine (feature `gpu`) uses it too.
+macro_rules! start_motion {
+    ($meta:expr, $colliders:expr) => {
+        for (m, c) in $meta.iter_mut().zip(&$colliders) {
+            if m.target.is_some() && m.from.is_none() {
+                m.from = Some(c.positions().unwrap_or(&m.rest).to_vec());
+                m.done = 0;
+            }
+        }
+    };
+}
+
+/// The colliders' poses at the end of the next frame into `$poses`
+/// (`None`: holds), moving linearly over `$span` frames.
+macro_rules! next_poses {
+    ($meta:expr, $poses:expr, $span:expr) => {
+        for (k, m) in $meta.iter_mut().enumerate() {
+            $poses[k] = None;
+            if let (Some(to), Some(from)) = (&m.target, &m.from) {
+                m.done += 1;
+                let t = m.done as f32 / $span as f32;
+                let p = $poses[k].insert(Vec::with_capacity(to.len()));
+                p.extend(from.iter().zip(to).map(|(a, b)| lerp(*a, *b, t)));
+                if m.done >= $span {
+                    m.target = None;
+                    m.from = None;
+                }
+            }
+        }
+    };
+}
+
 #[wasm_bindgen]
 pub struct ClothEngine {
     mesh: Mesh,
@@ -204,7 +238,7 @@ fn lerp(a: Point3, b: Point3, t: f32) -> Point3 {
 }
 
 /// Area-weighted vertex normals of `tris` over `x` into `out`.
-fn vertex_normals(x: &[Point3], tris: &[u32], out: &mut [f32]) {
+pub(crate) fn vertex_normals(x: &[Point3], tris: &[u32], out: &mut [f32]) {
     out.fill(0.0);
     for t in tris.chunks_exact(3) {
         let (a, b, c) = (x[t[0] as usize], x[t[1] as usize], x[t[2] as usize]);
@@ -439,28 +473,11 @@ impl ClothEngine {
             self.build()?;
         }
         let sim = self.sim.as_mut().expect("built above");
-        for (m, c) in self.meta.iter_mut().zip(&self.colliders) {
-            if m.target.is_some() && m.from.is_none() {
-                m.from = Some(c.positions().unwrap_or(&m.rest).to_vec());
-                m.done = 0;
-            }
-        }
+        start_motion!(self.meta, self.colliders);
         let mut poses: Vec<Option<Vec<Point3>>> = vec![None; self.colliders.len()];
         let mut result = Ok(());
         for _ in 0..frames {
-            for (k, m) in self.meta.iter_mut().enumerate() {
-                poses[k] = None;
-                if let (Some(to), Some(from)) = (&m.target, &m.from) {
-                    m.done += 1;
-                    let t = m.done as f32 / span as f32;
-                    let p = poses[k].insert(Vec::with_capacity(to.len()));
-                    p.extend(from.iter().zip(to).map(|(a, b)| lerp(*a, *b, t)));
-                    if m.done >= span {
-                        m.target = None;
-                        m.from = None;
-                    }
-                }
-            }
+            next_poses!(self.meta, poses, span);
             let refs: Vec<Option<&[Point3]>> = poses.iter().map(|p| p.as_deref()).collect();
             if let Err(e) = sim.step_frame_moving(&mut self.colliders, &refs) {
                 result = Err(JsError::new(&e.to_string()));
@@ -602,6 +619,67 @@ pub fn cloth_presets_json() -> String {
         .collect(),
     )
     .to_string()
+}
+
+/// Hooks for the GPU engine (feature `gpu`, gpu_cloth.rs): the same setup,
+/// collider motion and report as the CPU path, and the hand-over to the
+/// CPU after a GPU failure.
+#[cfg(feature = "gpu")]
+impl ClothEngine {
+    /// Builds the solver (pins fixed) if not yet built; returns it.
+    pub(crate) fn prepare(&mut self) -> Result<&ClothSim, JsError> {
+        if self.sim.is_none() {
+            self.build()?;
+        }
+        Ok(self.sim.as_ref().expect("built above"))
+    }
+
+    /// The solver, once built.
+    pub(crate) fn sim_ref(&self) -> Option<&ClothSim> {
+        self.sim.as_ref()
+    }
+
+    pub(crate) fn colliders(&self) -> &[ClothCollider] {
+        &self.colliders
+    }
+
+    pub(crate) fn colliders_mut(&mut self) -> &mut [ClothCollider] {
+        &mut self.colliders
+    }
+
+    pub(crate) fn render_triangles(&self) -> &[u32] {
+        &self.tris
+    }
+
+    pub(crate) fn options(&self) -> &ClothOptions {
+        &self.opts
+    }
+
+    /// As `advance` does before its frames.
+    pub(crate) fn start_motion(&mut self) {
+        start_motion!(self.meta, self.colliders);
+    }
+
+    /// As `advance` does before each frame.
+    pub(crate) fn next_poses(&mut self, span: u32, poses: &mut [Option<Vec<Point3>>]) {
+        next_poses!(self.meta, poses, span);
+    }
+
+    /// Takes `sim` as this engine's state (the GPU's, to report on it or
+    /// to carry on here on the CPU) and refreshes the normals.
+    pub(crate) fn take_sim(&mut self, sim: ClothSim) {
+        vertex_normals(sim.positions(), &self.tris, &mut self.normals);
+        self.sim = Some(sim);
+    }
+
+    /// One frame on the CPU with `poses` already worked out (the frame a
+    /// GPU failure left to run).
+    pub(crate) fn cpu_frame(&mut self, poses: &[Option<&[Point3]>]) -> Result<(), JsError> {
+        let sim = self.sim.as_mut().ok_or_else(|| JsError::new("cloth: not built"))?;
+        sim.step_frame_moving(&mut self.colliders, poses).map_err(|e| JsError::new(&e.to_string()))?;
+        vertex_normals(sim.positions(), &self.tris, &mut self.normals);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

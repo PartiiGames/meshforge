@@ -469,7 +469,6 @@ impl Ord for HeapItem {
     }
 }
 
-
 /// The start of a moving frame: `ClothSim::step_frame_moving`'s first
 /// half, binding `$s` (substeps), `$h` (substep length) and `$win` (plane
 /// window). A macro rather than a function so the build without `gpu`
