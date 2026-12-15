@@ -35,6 +35,10 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static A: Counting = Counting;
 
+/// The tests share the counting allocator: they take this lock so one
+/// test's allocations never land in another's peak.
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// `CLOTH_BYTES_PER_VERTEX` and `CLOTH_SELF_BYTES_PER_VERTEX`
 /// (command/cloth_cmd.rs is crate-private).
 const PER_VERTEX: usize = 768;
@@ -113,6 +117,7 @@ fn sheet_with_strap(len: f32) -> Mesh {
 
 #[test]
 fn cloth_peak_fits_the_estimate() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let ball = ClothCollider::new(&Mesh::uv_sphere(0.3, 48, 24)).unwrap();
     let mut sphere = Mesh::uv_sphere(0.35, 64, 32);
     for q in sphere.positions_mut() {
@@ -183,6 +188,7 @@ fn accordion(n: u32, fold: u32, e: f32) -> Mesh {
 
 #[test]
 fn shape_matching_peak_fits_the_estimate() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let ball = ClothCollider::new(&Mesh::uv_sphere(0.3, 48, 24)).unwrap();
     let cases: [(&str, Mesh, f32); 3] = [
         ("quad sheet 80x80", sheet(80, 1.2, 0.4, false), 0.0),
