@@ -5156,7 +5156,11 @@ positions)` takes a deformed body instead. `step(k)` runs k frames (at
 most 100000) with the colliders moving linearly to their new pose
 (`step(k, (frame, cloth) => ...)` reads each one); a `step()` called while
 another is running waits for it, and a pose set after a `step()` call
-applies after that step (in call order). The garment's seams must be welded
+applies after that step (in call order). Every pose is checked at the
+call (`invalid_argument`); should a backend still refuse a queued pose,
+the next `step()` rejects with `pose_refused`, whose `collider` is the
+refused collider's index (`others` lists any more refused for that step),
+and the other colliders' poses still apply. The garment's seams must be welded
 (shared vertices), and its faces must form a clean surface: a mesh the
 builder would repair (split vertices, drop degenerate faces, or cut an
 edge between faces wound against each other) is refused

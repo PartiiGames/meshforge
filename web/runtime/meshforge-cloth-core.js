@@ -36,6 +36,17 @@ import { MeshforgeError } from './meshforge-core.js';
 
 const fail = (code, message, extra = {}) => new MeshforgeError({ code, message, ...extra });
 
+/** A queued pose the engine refused, as MeshforgeError pose_refused with the collider's index. */
+function poseRefused(collider, isMatrix, cause) {
+  const why = cause?.message ?? String(cause);
+  const e = new MeshforgeError(
+    { code: 'pose_refused', message: `collider ${collider}: ${why}`, field: isMatrix ? 'matrix' : 'pose', collider, hint: 'set a pose this backend accepts, or use backend "cpu"' },
+    { cause },
+  );
+  e.collider = collider;
+  return e;
+}
+
 /** Runs `f`, turning the engine's errors ("field: what is wrong") into MeshforgeError. */
 const wrap = (code, f) => {
   try {
@@ -268,10 +279,16 @@ export class Cloth {
    * length, finite numbers, affine last row) is made here, so a bad pose
    * throws at the call either way. Should the engine still refuse a queued
    * pose (a backend's own limit), the other colliders' poses in the same
-   * entry still apply, and the next step() rejects with the refusal (the
-   * first, if several colliders were refused; all are then cleared). A
-   * refusal is kept per collider: a later pose for that collider which
-   * applies clears it; a pose for another collider does not.
+   * entry still apply, and the next step() rejects with a MeshforgeError
+   * `pose_refused`: `collider` is the refused collider's index, `cause` the
+   * engine's error. If several colliders were refused, the one thrown is the
+   * first in call order of each collider's latest pose, and `others` lists
+   * the rest as `{collider, error}`; all are then cleared. A refusal is
+   * kept per collider: a later pose for that collider which applies clears
+   * it; a pose for another collider does not. In practice the clearing pose
+   * is an idle direct apply: the rejected step() has already cleared the
+   * refusals, so it only matters for a pose set after the refusal and
+   * before the next step().
    */
   _pose(isMatrix, index, data) {
     void this._engine; // throws "freed" once freed
@@ -315,7 +332,8 @@ export class Cloth {
               else this._engine.setColliderPose(i, p.copy);
               this._poseErrors.delete(i);
             } catch (err) {
-              this._poseErrors.set(i, err);
+              this._poseErrors.delete(i); // re-insert: call order of the latest pose
+              this._poseErrors.set(i, poseRefused(i, p.isMatrix, err));
             }
           }
         })
@@ -348,8 +366,9 @@ export class Cloth {
   async _step(frames, onFrame) {
     void this._engine; // throws "freed" once freed
     if (this._poseErrors.size) {
-      const [err] = this._poseErrors.values(); // the first collider refused
+      const [err, ...rest] = this._poseErrors.values(); // the first collider refused
       this._poseErrors.clear();
+      err.others = rest.map((e) => ({ collider: e.collider, error: e }));
       throw err;
     }
     const max = this._maxFrames;

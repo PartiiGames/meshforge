@@ -311,7 +311,7 @@ test('queued poses: checked at the call, one slot per collider, a refused one re
   d.setColliderTransform(1, formMatrix(0.3));
   const d2 = d.step(1);
   await d1;
-  await assert.rejects(d2, /too far for this backend/);
+  await assert.rejects(d2, (e) => e.code === 'pose_refused' && e.collider === 0 && e.error.collider === 0 && /too far for this backend/.test(e.message) && /too far/.test(e.cause.message) && e.others.length === 0);
   await d.step(1); // the form reaches m(0.3) over this frame
   await r.step(1);
   r.setColliderTransform(1, formMatrix(0.3));
@@ -324,8 +324,16 @@ test('queued poses: checked at the call, one slot per collider, a refused one re
   assert.equal(d._pending, 0);
   d.setColliderTransform(1, formMatrix(0.4)); // applies now; collider 0's refusal stays
   await assert.rejects(d.step(1), /too far for this backend/);
-  d.setColliderTransform(0, formMatrix(0)); // a good pose for 0, then steps run again
+  // The rejection cleared the refusal, so the next step runs.
   assert.equal((await d.step(1)).frame, 4);
+  // Both refused in one slot: the first in call order (1) is thrown, 0 is in others.
+  const d5 = d.step(1);
+  d.setColliderTransform(0, formMatrix(0));
+  d.setColliderTransform(1, far);
+  d.setColliderTransform(0, far); // 0's latest pose comes after 1's
+  await d5;
+  await assert.rejects(d.step(1), (e) => e.code === 'pose_refused' && e.collider === 1 && e.others.length === 1 && e.others[0].collider === 0 && e.others[0].error.code === 'pose_refused');
+  assert.equal((await d.step(1)).frame, 6);
   for (const x of [a, b, ref, c, d, r]) x.free();
 });
 

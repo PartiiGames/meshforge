@@ -136,6 +136,7 @@ const RUNTIME_CODES = [
   ['terminated', 'a worker call pending when terminate() was called'],
   ['not_supported', 'Worker is not available in this environment'],
   ['backend_unavailable', 'cloth(): the requested backend is not in this build or cannot run here (thrown); use backend "auto" or "cpu"'],
+  ['pose_refused', 'Cloth.step(): the backend refused a queued collider pose (rejects); MeshforgeError.collider is its index, .others the other colliders refused for the same step'],
 ];
 
 function errorInfo(codes) {
@@ -394,6 +395,10 @@ const API = `declare module "meshforge" {
   export class MeshforgeError extends Error {
     code: ErrorCode | (string & {});
     error: CommandErrorInfo;
+    /** pose_refused: the index of the collider whose pose the backend refused. */
+    collider?: number;
+    /** pose_refused: the other colliders refused for the same step(), in call order. */
+    others?: { collider: number; error: MeshforgeError }[];
   }
 
   /** The release version, e.g. "0.4.0" (null in a source checkout). */
@@ -557,7 +562,9 @@ const API = `declare module "meshforge" {
      * Simulates frames (default 1, at most 100000), colliders moving
      * linearly to their new pose; onFrame runs after each frame. Calls run
      * one after another: a step() made while one is in flight waits for it.
-     * Rejects with "freed" if the cloth is freed meanwhile.
+     * Rejects with "freed" if the cloth is freed meanwhile, or with
+     * pose_refused if the backend refused a queued collider pose
+     * (MeshforgeError.collider, .others; the other poses still apply).
      */
     step(frames?: number, onFrame?: (frame: number, cloth: Cloth) => void): Promise<ClothStepInfo>;
     report(): ClothReport;
