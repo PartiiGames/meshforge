@@ -56,6 +56,11 @@ pub const CLOTH_PLANE_BYTES: u64 = 28;
 pub const CLOTH_BYTES_PER_COLLIDER_TRI: u64 = 448;
 /// Most colliders one call may list.
 pub const MAX_CLOTH_COLLIDERS: usize = 16;
+/// Most stiffness regions one call may list.
+pub const MAX_CLOTH_REGIONS: usize = 64;
+// The `regions` field text in schema.rs (and so web/runtime/meshforge.d.ts)
+// and docs/command-api.md say "at most 64": change them with the constant.
+const _: () = assert!(MAX_CLOTH_REGIONS == 64, "update the regions text in schema.rs, the d.ts and the docs");
 /// Default frames (5 s at 24 fps).
 pub const DEF_CLOTH_FRAMES: u32 = 120;
 /// Most keys one collider's motion may have.
@@ -84,6 +89,7 @@ pub(super) struct ClothArgs {
     pub look: Option<ClothLookArg>,
     pub collider_motion: Option<Vec<ColliderMotion>>,
     pub pin_to: Option<String>,
+    pub regions: Option<Vec<ClothRegion>>,
 }
 
 /// A driver's pose at one frame: joint rotations (skinned colliders), the
@@ -460,6 +466,49 @@ impl Session {
             None => Vec::new(),
         };
         let mut warnings = Vec::new();
+        let mut opts = opts;
+        let regions = a.regions.as_deref().unwrap_or_default();
+        if regions.len() > MAX_CLOTH_REGIONS {
+            return Err(CommandError::invalid_with(
+                "regions",
+                format!("{} regions listed", regions.len()),
+                format!("at most {MAX_CLOTH_REGIONS}"),
+                "tag the parts that share a stiffness and select the tag once",
+            ));
+        }
+        for (k, r) in regions.iter().enumerate() {
+            if r.bend_scale.is_none() && r.stretch_scale.is_none() {
+                warnings.push(format!(
+                    "cloth_simulate: region {k} sets neither bend_scale nor stretch_scale, so it changes nothing"
+                ));
+            }
+            for (name, x) in [("bend_scale", r.bend_scale), ("stretch_scale", r.stretch_scale)] {
+                if x.is_some_and(|x| !(x.is_finite() && (0.0..=1e6).contains(&x))) {
+                    return Err(CommandError::invalid_with(
+                        "regions",
+                        format!("region {k}: {name} must be in [0, 1e6], got {}", x.unwrap()),
+                        "0..=1e6 (1 = the cloth's own stiffness)",
+                        "",
+                    ));
+                }
+            }
+            let vs = select::evaluate(&o.mesh, &o.name, &o.selection, &r.select, SelectMode::Replace)?
+                .vertex_ids(&o.mesh);
+            if vs.is_empty() {
+                warnings.push(format!("cloth_simulate: region {k} matched nothing on '{}'", a.object));
+            }
+            let n = o.mesh.vertex_slots();
+            for (x, sc) in [(r.bend_scale, &mut opts.bend_scale), (r.stretch_scale, &mut opts.stretch_scale)] {
+                if let Some(x) = x {
+                    if sc.is_empty() {
+                        sc.resize(n, 1.0);
+                    }
+                    for &v in &vs {
+                        sc[v as usize] = x;
+                    }
+                }
+            }
+        }
         if a.pin.is_some() && pins.is_empty() {
             warnings.push(format!(
                 "cloth_simulate: pin matched nothing on '{}'; the whole cloth is free",

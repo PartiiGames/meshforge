@@ -239,6 +239,10 @@ pub const TYPES: &[(&str, &str)] = &[
         "array of moving colliders {object: string, keys: motion_key[], pivot?: [x,y,z]}",
     ),
     (
+        "cloth_region[]",
+        "array of cloth regions {select: selector, bend_scale?: number, stretch_scale?: number}",
+    ),
+    (
         "motion_key[]",
         "array of keyframes {frame: int, rotations?: joint rotations (degrees), rotate?: [rx,ry,rz] degrees, translate?: [x,y,z]}, frames increasing",
     ),
@@ -340,6 +344,14 @@ pub const COLLIDER_MOTION_FIELDS: &[Field] = &[
     Field::req("object", "string", "The collider (listed in colliders)."),
     Field::req("keys", "motion_key[]", "Keyframes with increasing frames; held before the first and after the last."),
     Field::opt("pivot", "number[3]", "Centre of the keys' rotate (default the origin)."),
+];
+
+/// The keys of one stiffness region of `cloth_simulate` (the
+/// `cloth_region[]` type).
+pub const CLOTH_REGION_FIELDS: &[Field] = &[
+    Field::req("select", "selector", "The region's vertices (faces pick their vertices), e.g. {\"tag\":\"front\"}."),
+    Field::opt("bend_scale", "number", "Multiplier of bend on the region.").def("1").range(0.0, 1e6),
+    Field::opt("stretch_scale", "number", "Multiplier of stretch and shear on the region.").def("1").range(0.0, 1e6),
 ];
 
 /// The keys of one keyframe of a moving collider (the `motion_key[]`
@@ -1560,6 +1572,7 @@ pub const OPS: &[OpSpec] = &[
             ]),
             Field::opt("collider_motion", "collider_motion[]", "Colliders that move while the cloth simulates: per listed collider, keys [{frame, rotations?: joint -> [rx,ry,rz] degrees (skinned colliders, as in pose), rotate?: [rx,ry,rz] degrees about pivot, translate?: [x,y,z]}] with increasing frames (0 = the start), interpolated linearly; pivot defaults to the origin. The collider objects are not changed."),
             Field::opt("pin_to", "string", "A collider (in colliders) the pin vertices are bound to: each keeps its closest surface point at frame 0 and its offset from it as the collider moves (a waistband, a collar)."),
+            Field::opt("regions", "cloth_region[]", "Parts of the cloth with their own stiffness (a cap's interfaced front panels): [{select, bend_scale?, stretch_scale?}], multipliers (0..=1e6, default 1) of bend and of stretch and shear on the selected vertices; a constraint takes the mean of its vertices' multipliers, later regions win where they overlap, per multiplier; at most 64; attachments to pins are not scaled."),
         ],
         example: r#"{"op":"cloth_simulate","object":"cloth","colliders":["table"],"preset":"cotton","frames":96,"look":{"thickness":0.003,"subdivide":1}}"#,
     },
@@ -2443,7 +2456,7 @@ fn nested<'a>(
             Some(Value::Array(a))
                 if matches!(
                     f.ty,
-                    "section[]" | "joint[]" | "surface_point[]" | "light[]" | "collider_motion[]" | "motion_key[]"
+                    "section[]" | "joint[]" | "surface_point[]" | "light[]" | "collider_motion[]" | "motion_key[]" | "cloth_region[]"
                 ) =>
             {
                 let el = match f.ty {
@@ -2452,6 +2465,7 @@ fn nested<'a>(
                     "light[]" => LIGHT_FIELDS,
                     "collider_motion[]" => COLLIDER_MOTION_FIELDS,
                     "motion_key[]" => MOTION_KEY_FIELDS,
+                    "cloth_region[]" => CLOTH_REGION_FIELDS,
                     _ => SURFACE_POINT_FIELDS,
                 };
                 for (i, v) in a.iter().enumerate() {
@@ -2583,7 +2597,7 @@ fn value_has_type(ty: &str, v: &Value) -> bool {
         "number[2][]" => arr(v, None, &|x: &Value| arr(x, Some(2), &num)),
         "number[3][]" => arr(v, None, &|x: &Value| arr(x, Some(3), &num)),
         "number | number[2]" => num(v) || arr(v, Some(2), &num),
-        "section[]" | "joint[]" | "surface_point[]" | "light[]" | "collider_motion[]" | "motion_key[]" => {
+        "section[]" | "joint[]" | "surface_point[]" | "light[]" | "collider_motion[]" | "motion_key[]" | "cloth_region[]" => {
             arr(v, None, &|x: &Value| x.is_object())
         }
         "joint rotations" => v
@@ -2760,6 +2774,7 @@ mod tests {
             "light[]" => json!([{"type": "sun", "direction": [0.0, 0.0, -1.0], "strength": 2.0}, {"type": "point", "position": [0.0, 0.0, 2.0]}]),
             "collider_motion[]" => json!([{"object": "x", "keys": [{"frame": 0}, {"frame": 4, "rotate": [0.0, 10.0, 0.0], "translate": [0.1, 0.0, 0.0]}]}]),
             "motion_key[]" => json!([{"frame": 0}, {"frame": 4, "rotate": [0.0, 10.0, 0.0]}]),
+            "cloth_region[]" => json!([{"select": {"tag": "front"}, "bend_scale": 20.0, "stretch_scale": 4.0}]),
             "modifier" => json!({"type": "subdivide"}),
             "modifier[]" => json!([{"type": "subdivide"}]),
             "number | number[3]" => json!(2.0),
