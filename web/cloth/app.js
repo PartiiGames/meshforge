@@ -37,6 +37,7 @@ const $ = (id) => document.getElementById(id);
 const view = $('view');
 const stats = $('stats');
 for (const [k, el] of [['preset', $('preset')], ['verts', $('verts')], ['substeps', $('substeps')]]) if (q.get(k)) el.value = q.get(k);
+if (q.get('moving') === '0') $('moving').checked = false;
 
 // Scene.
 const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
