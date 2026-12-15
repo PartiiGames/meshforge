@@ -3778,6 +3778,8 @@ impl Session {
                 look,
                 collider_motion,
                 pin_to,
+                #[cfg(feature = "gpu")]
+                backend,
             } => self.cloth_simulate(
                 tx,
                 op,
@@ -3803,6 +3805,8 @@ impl Session {
                     look,
                     collider_motion,
                     pin_to,
+                    #[cfg(feature = "gpu")]
+                    backend,
                 },
             ),
             Command::Place {

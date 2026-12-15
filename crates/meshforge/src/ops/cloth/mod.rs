@@ -53,6 +53,8 @@ pub mod presets;
 #[cfg(feature = "modifiers")]
 mod look;
 mod selfcol;
+#[cfg(feature = "gpu")]
+pub mod gpu;
 
 pub use collide::{ClothCollider, ColliderHit};
 pub use presets::{fabric_preset, FabricPreset, FABRIC_PRESETS};
@@ -834,6 +836,12 @@ impl ClothSim {
         &self.x
     }
 
+    /// Free (simulated) vertices.
+    #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+    pub(crate) fn free_count(&self) -> usize {
+        self.free.len()
+    }
+
     /// True if vertex `v` is pinned (held, or carried by a collider).
     pub fn is_pinned(&self, v: u32) -> bool {
         self.pinned.binary_search(&v).is_ok()
@@ -1012,6 +1020,54 @@ impl ClothSim {
         colliders: &mut [ClothCollider],
         poses: &[Option<&[Point3]>],
     ) -> Result<(), ClothError> {
+        let win = self.begin_moving_frame(colliders, poses)?;
+        let s = self.opts.substeps;
+        let h = 1.0 / (self.opts.fps * s as f32);
+        // [moving colliders] Each plane window starts with the colliders at
+        // their pose at that moment; the planes then move with the surface
+        // velocity through the window (`shift`).
+        let mut step = 0;
+        while step < s {
+            let start = step;
+            let t0 = start as f32 / s as f32;
+            for c in colliders.iter_mut() {
+                c.set_time(t0);
+            }
+            self.refresh_planes(&*colliders, h);
+            let end = (start + win).min(s);
+            while step < end {
+                let t = (step + 1) as f32 / s as f32;
+                if let Some(m) = self.motion.as_deref_mut() {
+                    m.shift = (step + 1 - start) as f32 * h;
+                    for (v, ci, b) in &m.binds {
+                        if let Some(p) = colliders[*ci as usize].bound_point(b, t) {
+                            self.x[*v as usize] = p;
+                            self.pin_pos[*v as usize] = p;
+                        }
+                    }
+                }
+                self.substep(h, &*colliders);
+                step += 1;
+            }
+        }
+        for c in colliders.iter_mut() {
+            c.set_time(1.0);
+        }
+        if let Some(m) = self.motion.as_deref_mut() {
+            m.active = false;
+            m.shift = 0.0;
+        }
+        self.end_frame()
+    }
+
+    /// The start of a moving frame (shared with the GPU backend): checks the
+    /// bindings, starts each collider's motion to its pose and returns the
+    /// plane window length (substeps).
+    fn begin_moving_frame(
+        &mut self,
+        colliders: &mut [ClothCollider],
+        poses: &[Option<&[Point3]>],
+    ) -> Result<u32, ClothError> {
         let fdt = 1.0 / self.opts.fps;
         if let Some(m) = self.motion.as_deref() {
             // Bound pins name a collider by index: it must be in this call.
@@ -1056,41 +1112,7 @@ impl ClothSim {
         m.active = true;
         m.max_speed = um;
         m.fast_frames += fast as u32;
-        // [moving colliders] Each plane window starts with the colliders at
-        // their pose at that moment; the planes then move with the surface
-        // velocity through the window (`shift`).
-        let mut step = 0;
-        while step < s {
-            let start = step;
-            let t0 = start as f32 / s as f32;
-            for c in colliders.iter_mut() {
-                c.set_time(t0);
-            }
-            self.refresh_planes(&*colliders, h);
-            let end = (start + win).min(s);
-            while step < end {
-                let t = (step + 1) as f32 / s as f32;
-                if let Some(m) = self.motion.as_deref_mut() {
-                    m.shift = (step + 1 - start) as f32 * h;
-                    for (v, ci, b) in &m.binds {
-                        if let Some(p) = colliders[*ci as usize].bound_point(b, t) {
-                            self.x[*v as usize] = p;
-                            self.pin_pos[*v as usize] = p;
-                        }
-                    }
-                }
-                self.substep(h, &*colliders);
-                step += 1;
-            }
-        }
-        for c in colliders.iter_mut() {
-            c.set_time(1.0);
-        }
-        if let Some(m) = self.motion.as_deref_mut() {
-            m.active = false;
-            m.shift = 0.0;
-        }
-        self.end_frame()
+        Ok(win)
     }
 
     /// Frames so far in which a collider moved more than an eighth of its

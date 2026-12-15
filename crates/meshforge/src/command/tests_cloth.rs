@@ -302,6 +302,8 @@ fn preset_fills_the_fabric_and_fields_override_it() {
             look: None,
             collider_motion: None,
             pin_to: None,
+            #[cfg(feature = "gpu")]
+            backend: None,
         }
     };
     let opts = |v: Value| Session::cloth_options(&args(v));

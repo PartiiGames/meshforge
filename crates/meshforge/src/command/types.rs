@@ -1886,6 +1886,14 @@ pub enum Command {
         /// like a waistband or a collar. Default: pins stay where they are.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pin_to: Option<String>,
+        /// Where it runs (builds with the `gpu` feature): `cpu` (default,
+        /// deterministic), `gpu` (any adapter, software ones included) or
+        /// `auto` (the GPU only on real hardware and a big enough cloth).
+        /// Any GPU failure falls back to the CPU with a warning; the reply's
+        /// `cloth.backend` says which ran and why.
+        #[cfg(feature = "gpu")]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backend: Option<ComputeBackend>,
     },
     /// Adds a hair object: guide strands grown straight along the normal
     /// of a mesh `object` (Blender's Generate Hair Curves). Roots are
@@ -2569,6 +2577,30 @@ pub struct ClothLookArg {
     pub subdivide: Option<u32>,
 }
 
+/// `cloth_simulate` `backend` (feature `gpu`).
+#[cfg(feature = "gpu")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputeBackend {
+    /// The GPU on real hardware for a big enough job, else the CPU.
+    Auto,
+    /// The CPU (deterministic; the default).
+    Cpu,
+    /// The GPU on any adapter (software ones too), else the CPU.
+    Gpu,
+}
+
+#[cfg(feature = "gpu")]
+impl From<ComputeBackend> for crate::gpu::Backend {
+    fn from(b: ComputeBackend) -> Self {
+        match b {
+            ComputeBackend::Auto => crate::gpu::Backend::Auto,
+            ComputeBackend::Cpu => crate::gpu::Backend::Cpu,
+            ComputeBackend::Gpu => crate::gpu::Backend::Gpu,
+        }
+    }
+}
+
 /// `cloth_simulate` result.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ClothInfo {
@@ -2609,6 +2641,11 @@ pub struct ClothInfo {
     /// the end (m; 0 unless a bound triangle collapsed).
     #[serde(default, skip_serializing_if = "is_zero_f32")]
     pub pin_drift: f32,
+    /// Where it ran and why (builds with the `gpu` feature): `gpu`,
+    /// `cpu`, `cpu (no adapter)`, `cpu (software adapter)`, `cpu (below
+    /// size)`, `cpu (no gpu path)` or `cpu (gpu failed)`.
+    #[cfg(feature = "gpu")]
+    pub backend: String,
 }
 
 /// `cloth_simulate` `collider_motion`: how one collider moves.
