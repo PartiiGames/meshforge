@@ -47,6 +47,7 @@ export async function runGpuCheck({ verts = 1500, frames = 30, substeps = 16 } =
   };
   const cpu = await run('cpu');
   const cpu6 = await run('cpu', { stretchIterations: 6 });
+  const cpu12 = await run('cpu', { stretchIterations: 12 });
   let gpu = null;
   let gpuError = null;
   try {
@@ -65,6 +66,8 @@ export async function runGpuCheck({ verts = 1500, frames = 30, substeps = 16 } =
     substeps,
     cpu: slim(cpu),
     cpu6: { ...slim(cpu6), vs_cpu: dist(cpu6.x, cpu.x) },
+    cpu12: { ...slim(cpu12), vs_cpu: dist(cpu12.x, cpu.x) },
+    gpu_vs_cpu12: gpu && dist(gpu.x, cpu12.x),
     gpu: gpu && { ...slim(gpu), vs_cpu: dist(gpu.x, cpu.x) },
     gpuError,
     auto: { backend: autoBackend, choice: lastGpuClothChoice() },

@@ -9,7 +9,7 @@
 // Checks:
 //   - "gpu" (forced) runs on the adapter and stays close to the CPU: strain,
 //     penetrations and pin drift, and the distance to the CPU's positions
-//     against the CPU's own spread (6 against 8 stretch iterations);
+//     against the CPU's own spread (6 or 12 against 8 stretch iterations);
 //   - "auto" on a software adapter runs on the CPU, reason
 //     "cpu (software adapter)";
 //   - without navigator.gpu: "auto" runs on the CPU ("cpu (no adapter)") and
@@ -89,14 +89,16 @@ try {
     if (r.gpu) {
       const c = r.cpu;
       const g = r.gpu;
-      const s = r.cpu6.vs_cpu;
+      // The CPU's own spread: how far its result moves with 6 or 12 stretch
+      // iterations instead of 8 (the GPU runs 12 coloured iterations).
+      const s = { mean_mm: Math.max(r.cpu6.vs_cpu.mean_mm, r.cpu12.vs_cpu.mean_mm), max_mm: Math.max(r.cpu6.vs_cpu.max_mm, r.cpu12.vs_cpu.max_mm) };
       check('finite', g.finite && c.finite, `gpu ${g.finite}, cpu ${c.finite}`);
       check('p95-strain', g.p95_strain <= 1.25 * c.p95_strain + 0.002, `gpu ${g.p95_strain.toFixed(4)} cpu ${c.p95_strain.toFixed(4)} (cpu 6 iterations ${r.cpu6.p95_strain.toFixed(4)})`);
       check('max-strain', g.max_strain <= 1.5 * c.max_strain + 0.01, `gpu ${g.max_strain.toFixed(4)} cpu ${c.max_strain.toFixed(4)}`);
       check('penetrations', g.penetrations <= c.penetrations + 2, `gpu ${g.penetrations} cpu ${c.penetrations}`);
       check('pin-drift', g.pin_drift < 1e-4, `gpu ${g.pin_drift}`);
-      check('shape-mean', g.vs_cpu.mean_mm <= 1.5 * s.mean_mm + 0.5, `gpu-cpu mean ${g.vs_cpu.mean_mm.toFixed(2)} mm (cpu 6 vs 8 iterations ${s.mean_mm.toFixed(2)} mm)`);
-      check('shape-max', g.vs_cpu.max_mm <= 3 * s.max_mm + 2, `gpu-cpu max ${g.vs_cpu.max_mm.toFixed(2)} mm (cpu 6 vs 8 iterations ${s.max_mm.toFixed(2)} mm)`);
+      check('shape-mean', g.vs_cpu.mean_mm <= 1.5 * s.mean_mm + 0.5, `gpu-cpu mean ${g.vs_cpu.mean_mm.toFixed(2)} mm (cpu 6 or 12 vs 8 iterations ${s.mean_mm.toFixed(2)} mm; gpu vs cpu 12 ${r.gpu_vs_cpu12.mean_mm.toFixed(2)} mm)`);
+      check('shape-max', g.vs_cpu.max_mm <= 3 * s.max_mm + 2, `gpu-cpu max ${g.vs_cpu.max_mm.toFixed(2)} mm (cpu 6 or 12 vs 8 iterations ${s.max_mm.toFixed(2)} mm; gpu vs cpu 12 ${r.gpu_vs_cpu12.max_mm.toFixed(2)} mm)`);
       console.log(`INFO ms/frame (software adapter, not timing): cpu ${c.ms_median.toFixed(1)} gpu ${g.ms_median.toFixed(1)}; bytes/frame up ${g.upload_bytes} down ${g.readback_bytes}`);
     }
     if (r.probe?.software) {

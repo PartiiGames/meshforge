@@ -298,6 +298,12 @@ turning dress form, 30 frames, 16 substeps): forced `gpu` against `cpu`:
 | 1,500 vertices | 0.0119 / 0.0127 (0.0151) | 0.083 / 0.155 | 0 / 0 | 0 | 8.28 / 35.9 | 6.32 / 40.3 |
 | 3,000 vertices | 0.0186 / 0.0179 (0.0222) | 0.224 / 0.258 | 0 / 0 | 0 | 8.60 / 136.3 | 8.56 / 156.3 |
 
+The CPU's spread in the check is the larger of its 6- and 12-iteration
+results against 8 (the GPU runs 12): on a coarse 800-vertex shirt after 10
+frames the GPU is 6.6 / 73.9 mm (mean / max) from the CPU at 8 iterations,
+the CPU at 12 is 7.2 / 68.3 mm from it, and the GPU is 4.0 / 27.8 mm from
+the CPU at 12.
+
 `auto` on SwiftShader ran the CPU (`cpu (software adapter)`); with
 `navigator.gpu` removed, `auto` ran the CPU (`cpu (no adapter)`) and `gpu`
 threw `backend_unavailable`. SwiftShader frame times (about 460 and 720 ms
