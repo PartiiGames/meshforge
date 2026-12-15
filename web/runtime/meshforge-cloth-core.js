@@ -18,6 +18,9 @@
 //     frame: number,
 //     positions: Float32Array, normals: Float32Array,   // x,y,z per vertex
 //     setColliderTransform(i, m16), setColliderPose(i, positions),
+//                          // m16 / positions: a Float32Array the caller may
+//                          // reuse or change after the call: copy what you
+//                          // keep (the CPU engine copies into wasm memory)
 //     advance(frames, span): Promise<void> | void,
 //     maxFrames?: number,   // most frames per advance (default MAX_FRAMES)
 //     report(): object, memoryBytes(): number, free(),
@@ -213,7 +216,8 @@ export class Cloth {
     this.fallback = Object.freeze(fallback.map((f) => Object.freeze({ ...f })));
     this._queue = Promise.resolve();
     this._pending = 0; // step() calls and poses queued or running
-    this._poseError = null; // a queued pose that failed: the next step rejects with it
+    this._poseError = null; // a queued pose the engine refused: the next step rejects with it
+    this._slot = null; // poses queued since the last queued step: collider -> {isMatrix, copy}
     this._colliderVerts = colliderVerts;
     this._maxFrames = engine.maxFrames ?? MAX_FRAMES;
     /** The backend that runs this cloth ("cpu", "gpu"). */
@@ -254,11 +258,17 @@ export class Cloth {
   }
   /**
    * Poses apply in call order with step(): with no step queued or running
-   * the pose goes to the engine now; otherwise a copy of it is queued
-   * behind the steps called before it, so `set(m1); step(); set(m2);
-   * step()` runs the first frame to m1 and the second to m2 (a pose set in
-   * onFrame applies to the next step() call). Checked here, so a bad pose
-   * throws at the call either way.
+   * the pose goes to the engine now; otherwise a copy of it waits behind
+   * the steps called before it, so `set(m1); step(); set(m2); step()` runs
+   * the first frame to m1 and the second to m2 (a pose set in onFrame
+   * applies to the next step() call). The engine keeps the last pose set
+   * per collider, so the queue does too: poses for one collider between
+   * two step() calls share one slot, the latest wins, and the queue grows
+   * by at most one entry per step. Every check the engine makes (index,
+   * length, finite numbers, affine last row) is made here, so a bad pose
+   * throws at the call either way. Should the engine still refuse a queued
+   * pose (a backend's own limit), the next step() rejects with that error,
+   * unless a later pose was applied first, which clears it.
    */
   _pose(isMatrix, index, data) {
     void this._engine; // throws "freed" once freed
@@ -274,27 +284,42 @@ export class Cloth {
       if (Math.abs(a[3]) > t || Math.abs(a[7]) > t || Math.abs(a[11]) > t || Math.abs(a[15] - 1) > t) {
         throw fail('invalid_argument', `matrix: the last row must be 0, 0, 0, 1 (an affine transform), got ${a[3]}, ${a[7]}, ${a[11]}, ${a[15]}: is it row-major? pass THREE.Matrix4.elements`, { field });
       }
-    } else if (n && a.length !== n[index] * 3) {
-      throw fail('invalid_argument', `pose: has ${a.length / 3} vertices, the collider ${n[index]}`, { field });
+    } else {
+      if (a.length === 0 || a.length % 3 !== 0) throw fail('invalid_argument', 'pose: needs x, y, z per collider vertex', { field });
+      if (n && a.length !== n[index] * 3) throw fail('invalid_argument', `pose: has ${a.length / 3} vertices, the collider ${n[index]}`, { field });
+      const bad = a.findIndex((v) => !Number.isFinite(v));
+      if (bad >= 0) throw fail('invalid_argument', `pose: value ${bad} is ${a[bad]}, needs finite numbers`, { field });
     }
     if (this._pending === 0) {
       if (isMatrix) this._engine.setColliderTransform(index, a);
       else this._engine.setColliderPose(index, a);
+      this._poseError = null;
       return;
     }
     const copy = Float32Array.from(a); // the caller may reuse its array
-    this._pending++;
-    this._queue = this._queue
-      .then(() => {
-        if (isMatrix) this._engine.setColliderTransform(index, copy);
-        else this._engine.setColliderPose(index, copy);
-      })
-      .catch((err) => {
-        this._poseError ??= err;
-      })
-      .finally(() => {
-        this._pending--;
-      });
+    if (!this._slot) {
+      // One queue entry applies every pose set until the next step() call.
+      const slot = new Map();
+      this._slot = slot;
+      this._pending++;
+      this._queue = this._queue
+        .then(() => {
+          if (this._slot === slot) this._slot = null; // later poses take a new entry
+          for (const [i, p] of slot) {
+            if (p.isMatrix) this._engine.setColliderTransform(i, p.copy);
+            else this._engine.setColliderPose(i, p.copy);
+          }
+          this._poseError = null;
+        })
+        .catch((err) => {
+          this._poseError ??= err;
+        })
+        .finally(() => {
+          this._pending--;
+        });
+    }
+    this._slot.delete(index); // re-insert: keeps call order across colliders
+    this._slot.set(index, { isMatrix, copy });
   }
   /**
    * Simulates `frames` frames; colliders with a new pose move to it
@@ -305,6 +330,7 @@ export class Cloth {
     // Steps run one after another: a step() called while another is in
     // flight starts when that one ends (a failed step does not block the
     // next).
+    this._slot = null; // poses set after this call wait for this step
     this._pending++;
     const run = this._queue
       .then(() => this._step(frames, onFrame))

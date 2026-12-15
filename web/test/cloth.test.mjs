@@ -243,6 +243,62 @@ test('poses apply in call order with queued steps', async () => {
   for (const x of [a, b, c]) x.free();
 });
 
+test('queued poses: checked at the call, one slot per collider, a refused one rejects the next step', async () => {
+  const shirt = tshirt({ targetVerts: 600 });
+  const mk = () => mf.cloth({ mesh: shirt, colliders: [form], pins: [{ vertices: shirt.pins, collider: 0 }], substeps: 4, fps: 30 });
+  const nanPose = Float32Array.from(form.positions);
+  nanPose[7] = NaN;
+  const a = await mk();
+  // Not queued and queued: a NaN pose throws at the call; the next step runs.
+  assert.throws(() => a.setColliderPose(0, nanPose), (e) => e.code === 'invalid_argument' && e.error.field === 'pose' && /finite/.test(e.message));
+  const s1 = a.step(1);
+  assert.throws(() => a.setColliderPose(0, nanPose), (e) => e.code === 'invalid_argument' && e.error.field === 'pose');
+  const nanM = Float32Array.from(formMatrix(0.1));
+  nanM[12] = Infinity;
+  assert.throws(() => a.setColliderTransform(0, nanM), (e) => e.code === 'invalid_argument' && e.error.field === 'matrix');
+  const s2 = a.step(1);
+  assert.deepEqual((await Promise.all([s1, s2])).map((i) => i.frame), [1, 2]);
+  // 1000 poses behind one step: the queue keeps one slot, the last pose wins.
+  const b = await mk();
+  const ref = await mk();
+  const t = b.step(30);
+  for (let k = 1; k <= 1000; k++) b.setColliderTransform(0, formMatrix(k / 1000));
+  b.setColliderPose(0, form.positions); // a pose for the same collider replaces the matrix...
+  b.setColliderTransform(0, formMatrix(0.7)); // ...and the last call wins
+  assert.ok(b._pending <= 2, `pending ${b._pending}`);
+  const u = b.step(1);
+  await Promise.all([t, u]);
+  await ref.step(30);
+  ref.setColliderTransform(0, formMatrix(0.7));
+  await ref.step(1);
+  assert.equal(hashF32(b.positions), hashF32(ref.positions));
+  // A backend that refuses a pose the wrapper accepted: the next step
+  // rejects with its error; a later pose that applies clears it.
+  const { cpuEngine } = await import('../runtime/meshforge-cloth-core.js');
+  const m = await api('pkg-cloth', 'meshforge_cloth');
+  m.registerClothBackend('gpu', (o, ctx) => {
+    const e = cpuEngine(o, ctx);
+    const set = e.setColliderTransform;
+    return Object.assign(e, { backend: 'gpu', setColliderTransform: (i, mm) => { if (mm[12] > 5) throw new Error('too far for this backend'); set(i, mm); } });
+  });
+  const c = await m.cloth({ mesh: shirt, colliders: [form], backend: 'gpu', substeps: 4 });
+  const far = Float32Array.from(formMatrix(0.1));
+  far[12] = 9;
+  const c1 = c.step(1);
+  c.setColliderTransform(0, far);
+  const c2 = c.step(1);
+  await c1;
+  await assert.rejects(c2, /too far for this backend/);
+  assert.equal((await c.step(1)).frame, 2); // the error was used up
+  const c3 = c.step(1);
+  c.setColliderTransform(0, far); // refused when applied, no step queued after it
+  await c3;
+  await new Promise((r) => setTimeout(r, 0));
+  c.setColliderTransform(0, formMatrix(0.2)); // applies now: clears the error
+  assert.equal((await c.step(1)).frame, 4);
+  for (const x of [a, b, ref, c]) x.free();
+});
+
 test('affine tolerance, typed index arrays, frozen fallback, max frames from the engine', async () => {
   const shirt = tshirt({ targetVerts: 500 });
   const c = await mf.cloth({ mesh: { ...shirt, indices: Uint16Array.from(shirt.indices) }, colliders: [{ positions: form.positions, indices: Int32Array.from(form.indices) }] });
@@ -309,7 +365,7 @@ test('bad options throw MeshforgeError with the field', async () => {
     [{ mesh: shirt, pins: [{ vertices: [0.5] }] }, 'pins[0].vertices[0]', /whole number/],
     [{ mesh: shirt, colliders: [{ ...form, faceSizes: [3] }] }, 'colliders[0].faceSizes', /triangles only/],
     // Two faces wound against each other: the shared edge would be cut (a slit).
-    [{ mesh: { positions: [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0], indices: [0, 1, 2, 2, 0, 3] } }, 'mesh', /edges cut/],
+    [{ mesh: { positions: [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0], indices: [0, 1, 2, 2, 0, 3] } }, 'mesh', /[1-9]\d* edges cut/],
     // A degenerate face the builder would drop (no vertex split): refused, not silently left out.
     [{ mesh: { positions: [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0], indices: [0, 1, 2, 0, 2, 3, 0, 0, 1] } }, 'mesh', /1 faces dropped/],
   ];

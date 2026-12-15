@@ -572,7 +572,9 @@ const API = `declare module "meshforge" {
     readonly frame: number;
     readonly positions: Float32Array;
     readonly normals: Float32Array;
-    setColliderTransform(index: number, matrix: ArrayLike<number>): void;
+    /** The matrix is the caller's array, which it may change after the call: copy what you keep. */
+    setColliderTransform(index: number, matrix: Float32Array): void;
+    /** The positions are the caller's array, which it may change after the call: copy what you keep. */
     setColliderPose(index: number, positions: Float32Array): void;
     /** Run frames of a motion that reaches the set poses span frames after they were set. */
     advance(frames: number, span: number): void | Promise<void>;

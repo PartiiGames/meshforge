@@ -175,7 +175,6 @@ fn parse_options(json: &str) -> Result<(ClothOptions, &'static str), JsError> {
     Ok((opts, preset))
 }
 
-/// `M · p` for a column-major 4x4 matrix (three.js `Matrix4.elements`).
 /// How far a collider matrix's last row may be from 0, 0, 0, 1.
 const AFFINE_TOLERANCE: f32 = 1e-5;
 
@@ -186,7 +185,8 @@ pub fn cloth_max_frames() -> u32 {
     meshforge::ops::cloth::MAX_FRAMES
 }
 
-/// `m` (column-major, affine: checked by `set_collider_transform`) applied to `p`.
+/// `M · p` for a column-major 4x4 matrix (three.js `Matrix4.elements`),
+/// affine (checked by `set_collider_transform`), so w is 1.
 fn transform(m: &[f32], p: Point3) -> Point3 {
     [
         m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
