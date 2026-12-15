@@ -7,6 +7,30 @@ use super::{edge_length, sew_panels, Finish, GarmentError, Panel, PanelEdge, Sea
 use crate::math::Point3;
 use crate::ops::cloth::ClothCollider;
 
+/// How the body follows the waist: the side seams run straight (`Boxy`),
+/// or curve in towards the waist and a little out again at the hem.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Fit {
+    /// Straight side seams: the hem as wide as the chest.
+    #[default]
+    Boxy,
+    /// Side seams 1.5 cm in at the waist (6 cm off the waist all round).
+    Regular,
+    /// Side seams 3 cm in at the waist (12 cm all round).
+    Slim,
+}
+
+impl Fit {
+    /// How far each side seam comes in at the waist (m), per panel edge.
+    pub fn waist_inset(self) -> f64 {
+        match self {
+            Fit::Boxy => 0.0,
+            Fit::Regular => 0.015,
+            Fit::Slim => 0.03,
+        }
+    }
+}
+
 /// T-shirt sizes (metres) and mesh resolution. The defaults fit the
 /// built-in [`dress_form`](super::dress_form) with a little ease: a
 /// straight, short-sleeved crew-neck tee.
@@ -41,6 +65,8 @@ pub struct TshirtParams {
     pub target_vertices: u32,
     /// Width of the neck band and the hems the look draws (default 0.018).
     pub band: f32,
+    /// Waist shaping (default [`Fit::Boxy`]).
+    pub fit: Fit,
 }
 
 impl Default for TshirtParams {
@@ -59,6 +85,7 @@ impl Default for TshirtParams {
             cap_height: 0.08,
             target_vertices: 6000,
             band: 0.018,
+            fit: Fit::Boxy,
         }
     }
 }
@@ -225,6 +252,47 @@ fn edge(name: &str, segs: Vec<Seg>, finish: Finish) -> PanelEdge {
     }
 }
 
+/// The right side seam of a body panel, hem to underarm `ua`: straight for
+/// [`Fit::Boxy`]; else in by the fit's inset at the waist (about 33 cm below
+/// the shoulder line, kept within the side) and out again by 60 % of it
+/// at the hem, with vertical tangents at the hem, the waist and the
+/// underarm so the curve runs on smoothly.
+fn side_seam(p: &TshirtParams, ua: [f64; 2]) -> Vec<Seg> {
+    let d = p.fit.waist_inset();
+    let w = ua[0];
+    if d == 0.0 {
+        return vec![Seg::Line([w, 0.0], ua)];
+    }
+    let hy = p.length as f64;
+    let wy = (hy - 0.33).clamp(0.3 * ua[1], 0.7 * ua[1]);
+    let hem = [w - 0.4 * d, 0.0];
+    let waist = [w - d, wy];
+    let (k1, k2) = (0.4 * wy, 0.4 * (ua[1] - wy));
+    vec![
+        Seg::Cubic(hem, [hem[0], k1], [waist[0], wy - k1], waist),
+        Seg::Cubic(waist, [waist[0], wy + k2], [w, ua[1] - k2], ua),
+    ]
+}
+
+/// Half the panel's width at height `v` on the side seam sampled as `pts`
+/// (hem to underarm; above it, the underarm's).
+fn side_half(pts: &[[f64; 2]], v: f64) -> f64 {
+    if v <= pts[0][1] {
+        return pts[0][0];
+    }
+    for q in pts.windows(2) {
+        if v <= q[1][1] {
+            let t = if q[1][1] > q[0][1] {
+                (v - q[0][1]) / (q[1][1] - q[0][1])
+            } else {
+                0.0
+            };
+            return q[0][0] + (q[1][0] - q[0][0]) * t;
+        }
+    }
+    pts[pts.len() - 1][0]
+}
+
 /// A body panel (front or back): hem, sides, armholes, shoulders, neckline.
 fn body_panel(name: &str, p: &TshirtParams, neck_depth: f64) -> Panel {
     let w = p.chest as f64 / 4.0;
@@ -235,6 +303,8 @@ fn body_panel(name: &str, p: &TshirtParams, neck_depth: f64) -> Panel {
     );
     let drop = p.shoulder_drop as f64;
     let ua = [w, hy - p.armhole_depth as f64];
+    let side = side_seam(p, ua);
+    let wh = side_half(&super::sample(&side, 256), 0.0);
     let sp = [sw, hy - drop];
     let hps = [nw, hy];
     let cf = [0.0, hy - neck_depth];
@@ -269,8 +339,8 @@ fn body_panel(name: &str, p: &TshirtParams, neck_depth: f64) -> Panel {
     Panel {
         name: name.into(),
         edges: vec![
-            edge("hem", vec![Seg::Line([-w, 0.0], [w, 0.0])], Finish::Hem),
-            edge("side_r", vec![Seg::Line([w, 0.0], ua)], Finish::Seam),
+            edge("hem", vec![Seg::Line([-wh, 0.0], [wh, 0.0])], Finish::Hem),
+            edge("side_r", side.clone(), Finish::Seam),
             edge("armhole_r", vec![armhole], Finish::Seam),
             edge("shoulder_r", vec![Seg::Line(sp, hps)], Finish::Seam),
             edge("neck", vec![neck_r, mirror(neck_r)], Finish::Neck),
@@ -278,7 +348,7 @@ fn body_panel(name: &str, p: &TshirtParams, neck_depth: f64) -> Panel {
             edge("armhole_l", vec![mirror(armhole)], Finish::Seam),
             edge(
                 "side_l",
-                vec![mirror(Seg::Line([w, 0.0], ua))],
+                side.iter().rev().map(|&g| mirror(g)).collect(),
                 Finish::Seam,
             ),
         ],
@@ -914,9 +984,17 @@ fn place(
     // surface seen from the side plus a clearance (never back in over a
     // hollow), and at least a ramp to the tube's depth 18 cm down.
     let clear = 0.01f64;
+    // A shaped side seam: each row maps edge to edge onto a tube scaled by
+    // the row's width (the waist on a narrower tube).
+    let side_pts = super::sample(&side_seam(p, [w, hy - p.armhole_depth as f64]), 256);
     let body = |u: f64, v: f64, back: bool| -> [f64; 3] {
-        let th = theta(u);
-        let (xt, zt) = (a * libm::sin(th), b * libm::cos(th));
+        let k = if v < hy - p.armhole_depth as f64 {
+            side_half(&side_pts, v) / w
+        } else {
+            1.0
+        };
+        let th = theta(u / k);
+        let (xt, zt) = (k * a * libm::sin(th), k * b * libm::cos(th));
         let v_line = hy - drop * ((u.abs() - nw) / (sw - nw)).max(0.0);
         let d = (v_line - v).max(0.0);
         let x_flat = u * cos_s;
@@ -1563,6 +1641,7 @@ mod tests {
             p.neck_depth = rnd(0.005, p.armhole_depth.min(0.3) as f64);
             p.back_neck_depth = rnd(0.005, (p.neck_depth.max(0.02) * 1.5).min(0.15) as f64);
             p.cap_height = rnd(0.02, (p.sleeve_length - 0.02).clamp(0.02, 0.25) as f64);
+            p.fit = [Fit::Boxy, Fit::Regular, Fit::Slim][(rnd(0.0, 2.999) as usize).min(2)];
             if p.validate().is_err() {
                 invalid += 1;
                 continue;
@@ -1620,11 +1699,8 @@ mod tests {
             target_vertices: 1880,
             ..Default::default()
         };
-        match tshirt(&p, None) {
-            Ok(g) => assert_eq!(edge_report(&g.triangles).1, 0),
-            Err(GarmentError::BadOption(..)) => {}
-            Err(e) => panic!("{e}"),
-        }
+        let g = tshirt(&p, None).unwrap();
+        assert_eq!(edge_report(&g.triangles).1, 0);
         // A cap too tall for its armhole names cap_height.
         let p = TshirtParams {
             chest: 1.2462804,
@@ -1737,6 +1813,41 @@ mod tests {
         assert!(near.len() > 100, "{}", near.len());
         let mean = near.iter().sum::<f32>() / near.len() as f32;
         assert!(mean > 0.003 && mean < 0.03, "mean clearance {mean}");
+    }
+
+    #[test]
+    fn fit_takes_in_the_waist_and_keeps_the_shirt_sound() {
+        // Mean distance from the Y axis of the shirt's vertices around the
+        // form's waist (y 1.10..1.14), per fit.
+        let mut waist = Vec::new();
+        for fit in [Fit::Boxy, Fit::Regular, Fit::Slim] {
+            let p = TshirtParams {
+                target_vertices: 3000,
+                fit,
+                ..Default::default()
+            };
+            let pat = tshirt_pattern(&p).unwrap();
+            // The pattern: in at the waist by the inset, a little out at the hem.
+            let side = &pat.panels[FRONT].edges[1].segs;
+            let pts = super::super::sample(side, 256);
+            let w = p.chest as f64 / 4.0;
+            let min_x = pts.iter().map(|q| q[0]).fold(f64::MAX, f64::min);
+            assert!(
+                (w - min_x - fit.waist_inset()).abs() < 1e-3,
+                "{fit:?} {min_x}"
+            );
+            let g = tshirt(&p, None).unwrap();
+            assert_eq!(edge_report(&g.triangles).1, 0);
+            assert!(g.p95_strain < 0.06, "{fit:?} p95 {}", g.p95_strain);
+            let r: Vec<f32> = g
+                .positions
+                .iter()
+                .filter(|q| (1.10..1.14).contains(&q[1]))
+                .map(|q| (q[0] * q[0] + q[2] * q[2]).sqrt())
+                .collect();
+            waist.push(r.iter().sum::<f32>() / r.len() as f32);
+        }
+        assert!(waist[0] > waist[1] && waist[1] > waist[2], "{waist:?}");
     }
 
     #[test]

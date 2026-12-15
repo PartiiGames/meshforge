@@ -573,6 +573,13 @@ test('garment: a pattern T-shirt, welded, near its target, deterministic, simula
   assert.throws(() => mf.garment({ chest: 0.1 }), (e) => e.error.field === 'chest');
   assert.throws(() => mf.garment({ neckDepth: 0.01, backNeckDepth: 0.1 }), (e) => e.code === 'invalid_argument' && e.error.field === 'backNeckDepth');
   assert.throws(() => mf.garment({ targetVertices: 1.5 }), (e) => e.error.field === 'targetVertices');
+  // A bad form names it (form.indices: an index past the positions).
+  assert.throws(
+    () => mf.garment({ targetVertices: 800, form: { positions: new Float32Array(9), indices: new Uint32Array([0, 1, 7]) } }),
+    (e) => e.code === 'invalid_argument' && (e.error.field === 'form' || e.error.field.startsWith('form.')),
+  );
+  assert.throws(() => mf.garment({ fit: 'baggy' }), (e) => e.code === 'invalid_argument' && e.error.field === 'fit');
+  assert.ok(mf.garment({ targetVertices: 800, fit: 'slim' }).report.p95_strain < 0.08);
   assert.throws(
     () => mf.garment({ chest: 1.2463, length: 0.3955, sleeveLength: 0.5979, cuff: 0.4721, neckWidth: 0.253, neckDepth: 0.1198, backNeckDepth: 0.1025, shoulderWidth: 0.5599, shoulderDrop: 0.0784, armholeDepth: 0.3143, capHeight: 0.2486, targetVertices: 1702 }),
     (e) => e.code === 'invalid_argument' && e.error.field === 'capHeight',

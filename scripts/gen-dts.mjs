@@ -656,6 +656,8 @@ const API = `declare module "meshforge" {
     shoulderDrop?: number;
     armholeDepth?: number;
     capHeight?: number;
+    /** Waist shaping: "boxy" (straight side seams; default), "regular" (1.5 cm in at the waist per side seam) or "slim" (3 cm). */
+    fit?: "boxy" | "regular" | "slim";
     /** Width of the neck band and hems a renderer draws (0..0.08), echoed as report.band; the mesh does not change with it. Default 0.018. */
     band?: number;
     /** The form to fit around (closed triangles, Y up, facing +Z, centred on the Y axis; separate closed shells off to either side are arms, and each sleeve is placed along the arm on its side). Default: the built-in dress form with its arm stubs. */

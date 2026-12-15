@@ -20,6 +20,7 @@ pub(super) fn tshirt_params(cmd: &Command) -> Result<TshirtParams, CommandError>
         shoulder_drop,
         armhole_depth,
         cap_height,
+        fit,
         ..
     } = cmd
     else {
@@ -44,6 +45,13 @@ pub(super) fn tshirt_params(cmd: &Command) -> Result<TshirtParams, CommandError>
     set(&mut p.cap_height, cap_height);
     if let Some(n) = target_vertices {
         p.target_vertices = *n;
+    }
+    if let Some(f) = fit {
+        p.fit = match f {
+            super::GarmentFitArg::Boxy => crate::ops::garment::Fit::Boxy,
+            super::GarmentFitArg::Regular => crate::ops::garment::Fit::Regular,
+            super::GarmentFitArg::Slim => crate::ops::garment::Fit::Slim,
+        };
     }
     p.validate().map_err(garment_error)?;
     Ok(p)
@@ -216,12 +224,14 @@ fn tshirt_fields_set(cmd: &Command) -> bool {
         shoulder_drop,
         armhole_depth,
         cap_height,
+        fit,
         ..
     } = cmd
     else {
         return false;
     };
     target_vertices.is_some()
+        || fit.is_some()
         || [
             chest,
             length,

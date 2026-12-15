@@ -1588,6 +1588,9 @@ pub enum Command {
         /// Tshirt: sleeve cap height (default 0.08).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cap_height: Option<f32>,
+        /// Tshirt: waist shaping, `boxy` (default), `regular` or `slim`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fit: Option<GarmentFitArg>,
     },
     /// Adds 3D text: the string extruded along Z into closed solids (one
     /// object, or one per glyph), faces tagged `front` / `back` / `side`.
@@ -3890,6 +3893,18 @@ pub enum GarmentKindArg {
     Tshirt,
     /// The built-in dress form (a torso with short arm stubs, no head).
     DressForm,
+}
+
+/// `garment` `fit` (T-shirt waist shaping).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GarmentFitArg {
+    /// Straight side seams.
+    Boxy,
+    /// Side seams 1.5 cm in at the waist.
+    Regular,
+    /// Side seams 3 cm in at the waist.
+    Slim,
 }
 
 /// `garment` result (kind `tshirt`).

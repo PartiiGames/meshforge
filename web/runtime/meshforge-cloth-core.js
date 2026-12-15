@@ -505,6 +505,7 @@ const TSHIRT_KEYS = {
   capHeight: 'cap_height',
   targetVertices: 'target_vertices',
   band: 'band',
+  fit: 'fit',
 };
 const GARMENT_USAGE = 'meshforge.garment({ kind: "tshirt", targetVertices: 6000, chest: 1.04, form: {positions, indices} })';
 
@@ -549,8 +550,8 @@ export function garment(glue, opts = {}) {
     // its field. Anything else (a pattern that could not be sewn or
     // meshed) is op_failed.
     const msg = String(e?.message ?? e);
-    const field = /^([A-Za-z]+): /.exec(msg)?.[1];
-    if (field && (field in TSHIRT_KEYS || field === 'form' || field === 'options')) {
+    const field = /^([A-Za-z_ .\[\]0-9]+): /.exec(msg)?.[1];
+    if (field && (field in TSHIRT_KEYS || field === 'form' || field.startsWith('form.') || field === 'options')) {
       throw new MeshforgeError({ code: 'invalid_argument', message: msg, field, hint: GARMENT_USAGE }, { cause: e });
     }
     throw new MeshforgeError({ code: 'op_failed', message: msg }, { cause: e });

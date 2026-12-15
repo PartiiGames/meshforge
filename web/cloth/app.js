@@ -108,7 +108,7 @@ async function reset() {
     shirtMesh.material.dispose();
   }
   const g0 = performance.now();
-  const shirt = mf.garment({ kind: 'tshirt', targetVertices: Number($('verts').value), form: joinMeshes(formParts) });
+  const shirt = mf.garment({ kind: 'tshirt', targetVertices: Number($('verts').value), form: joinMeshes(formParts), ...(q.get('fit') ? { fit: q.get('fit') } : {}) });
   garmentInfo = { ms: performance.now() - g0, ...shirt.report };
   cloth = await mf.cloth({
     mesh: { positions: shirt.positions, indices: shirt.indices },

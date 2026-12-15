@@ -1,7 +1,7 @@
 // The cloth demo and timing in headless Chromium (Playwright).
 //
 //   node web/test/cloth-headless.mjs bench [build=cloth] [threads=1] [sizes=3000,6000] [substeps=8,16] [frames=60] [shirt=pattern|grid] [arms=0|1]
-//   node web/test/cloth-headless.mjs shot out.png [verts=6000] [frames=48] [preset=cotton] [dpr=1]
+//   node web/test/cloth-headless.mjs shot out.png [verts=6000] [frames=48] [preset=cotton] [dpr=1] [fit=boxy|regular|slim]
 //   node web/test/cloth-headless.mjs clip outdir [verts=6000] [frames=120] [every=1]
 //
 // Serves web/ itself (with COOP/COEP headers, so the threads build gets
@@ -95,7 +95,7 @@ try {
     }
   } else if (mode === 'shot' || mode === 'clip') {
     const out = pos[0] ?? (mode === 'shot' ? 'cloth.png' : 'cloth-frames');
-    const qs = new URLSearchParams({ build: kv.build ?? 'cloth', verts: kv.verts ?? '6000', preset: kv.preset ?? 'cotton', substeps: kv.substeps ?? '12', autoplay: '0', ...(kv.formColor ? { formColor: kv.formColor } : {}), ...(kv.arms ? { arms: kv.arms } : {}) });
+    const qs = new URLSearchParams({ build: kv.build ?? 'cloth', verts: kv.verts ?? '6000', preset: kv.preset ?? 'cotton', substeps: kv.substeps ?? '12', autoplay: '0', ...(kv.formColor ? { formColor: kv.formColor } : {}), ...(kv.arms ? { arms: kv.arms } : {}), ...(kv.fit ? { fit: kv.fit } : {}) });
     await page.goto(`${base}/cloth.html?${qs}`);
     await page.waitForFunction(() => window.__cloth, null, { timeout: 120000 });
     if (kv.camera) await page.evaluate((c) => window.__cloth.camera(c), kv.camera.split(',').map(Number));

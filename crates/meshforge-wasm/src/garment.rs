@@ -3,13 +3,13 @@
 //! ready for [`ClothEngine`](crate::ClothEngine). The runtime wraps it as
 //! `meshforge.garment()`.
 
-use meshforge::ops::garment::{tshirt, Garment, GarmentError, TshirtParams};
+use meshforge::ops::garment::{tshirt, Fit, Garment, GarmentError, TshirtParams};
 use meshforge::Point3;
 use serde_json::{json, Map, Value};
 use wasm_bindgen::prelude::*;
 
 /// Option keys [`garment_tshirt`] accepts (snake_case JSON).
-const KEYS: [&str; 13] = [
+const KEYS: [&str; 14] = [
     "chest",
     "length",
     "sleeve_length",
@@ -23,6 +23,7 @@ const KEYS: [&str; 13] = [
     "cap_height",
     "target_vertices",
     "band",
+    "fit",
 ];
 
 /// `snake_case` -> `camelCase`, the runtime's option names.
@@ -75,6 +76,20 @@ fn params(json: &str) -> Result<TshirtParams, JsError> {
     }
     let mut p = TshirtParams::default();
     for (k, val) in o {
+        if k == "fit" {
+            p.fit = match val.as_str() {
+                Some("boxy") => Fit::Boxy,
+                Some("regular") => Fit::Regular,
+                Some("slim") => Fit::Slim,
+                _ => {
+                    return Err(err(
+                        k,
+                        format!("must be \"boxy\", \"regular\" or \"slim\", got {val}"),
+                    ))
+                }
+            };
+            continue;
+        }
         let x = val
             .as_f64()
             .filter(|x| x.is_finite())
@@ -178,7 +193,8 @@ impl GarmentMesh {
 /// built-in dress form). `options_json` (snake_case, metres): `chest`,
 /// `length`, `sleeve_length`, `cuff`, `neck_width`, `neck_depth`,
 /// `back_neck_depth`, `shoulder_width`, `shoulder_drop`, `armhole_depth`,
-/// `cap_height`, `target_vertices`, `band`.
+/// `cap_height`, `target_vertices`, `band`, `fit` (`"boxy"`, `"regular"`,
+/// `"slim"`).
 #[wasm_bindgen]
 pub fn garment_tshirt(
     options_json: &str,

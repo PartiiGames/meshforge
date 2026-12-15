@@ -1232,6 +1232,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("shoulder_drop", "number", "tshirt: how far the shoulder seam falls to the shoulder point.").def("0.045").range(0.0, 0.15),
             Field::opt("armhole_depth", "number", "tshirt: shoulder line to underarm.").def("0.22").range(0.08, 0.6),
             Field::opt("cap_height", "number", "tshirt: sleeve cap height.").def("0.08").range(0.02, 0.25),
+            Field::opt("fit", "string", "tshirt: waist shaping: boxy (straight side seams), regular (side seams 1.5 cm in at the waist) or slim (3 cm).").def("\"boxy\"").enums(&["boxy", "regular", "slim"]),
         ],
         example: r#"{"op":"garment","kind":"tshirt","target_vertices":3000}"#,
     },

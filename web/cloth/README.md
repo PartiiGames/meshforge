@@ -30,7 +30,7 @@ turning, swaying dress form.
   (two panels sewn at the sides, shoulder line and under the sleeves),
   kept for the API tests and as `bench shirt=grid`.
 * `app.js`: the demo page (fabric, size, substeps, play/pause, ms per step).
-  `?arms=0` drops the arm stubs. It draws at twice the CSS resolution
+  `?arms=0` drops the arm stubs; `?fit=regular` or `?fit=slim` shapes the waist. It draws at twice the CSS resolution
   (`?pixelRatio=1` for 1:1): seams and folds are sharper than a pixel at
   the default view and break up into specks when drawn 1:1.
   `?build=full` runs it on the full build, `?build=threads` on the threads
