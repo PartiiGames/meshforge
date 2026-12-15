@@ -1011,10 +1011,12 @@ dependencies = [
 name = "meshforge-wasm"
 version = "0.4.0"
 dependencies = [
+ "js-sys",
  "meshforge",
  "rayon",
  "serde_json",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "wasm-bindgen-rayon",
 ]
 

@@ -262,13 +262,46 @@ page served from `http://127.0.0.1` (WebGPU needs a secure context;
 shader needs 256 and 4), and a compute dispatch with a readback works. So
 headless Chromium can run the GPU cloth's correctness and smoke tests.
 
-Not done in this slice: the wasm API for `GpuCloth` (it compiles for
-wasm32 with the feature: `cargo clippy --target wasm32-unknown-unknown
---features gpu,...` is in the gate) and the page that drives it. One gap
-found: wgpu 29 maps a browser adapter's info to an empty name and
-`DeviceType::Other`, so `auto` cannot see that SwiftShader is software.
-The wasm API will take the answer from JS (`adapter.info.isFallbackAdapter`
-or `architecture == "swiftshader"`) and pass it in.
+### In the browser: the "gpu" cloth backend
+
+The `cloth-gpu` wasm build (`scripts/build-wasm.sh cloth-gpu`: `cloth-only`
+plus the wasm crate's `gpu` feature; 560,009 bytes before wasm-opt,
+221,975 gzipped) adds `GpuClothEngine` and `gpu_cloth_choice`.
+`web/runtime/meshforge-cloth-gpu.js` registers them as the runtime's "gpu"
+cloth backend (`registerGpuCloth(meshforge)`), so a page keeps the
+streaming cloth API (`meshforge.cloth({..., backend})`, `setColliderTransform`,
+`await cloth.step(1)`, `cloth.positions` / `cloth.normals` as
+`Float32Array` views over wasm memory). How it chooses:
+
+- no `navigator.gpu` or no adapter: CPU, reason `cpu (no adapter)`;
+  `backend: "gpu"` throws `backend_unavailable` with that reason;
+- a software adapter: wgpu 29 maps a browser adapter to an empty name and
+  `DeviceType::Other`, so the page decides from JS
+  (`adapter.info.isFallbackAdapter`, or SwiftShader / llvmpipe / WARP by
+  name) and passes it to `gpu_cloth_choice`: `auto` keeps the CPU
+  (`cpu (software adapter)`), `gpu` runs on it (tests);
+- `auto` also keeps the CPU below the measured size threshold (none yet:
+  §6) and for self-collision (no GPU path);
+- a GPU failure at setup: `auto` falls back to the CPU, `gpu` throws.
+
+`lastGpuClothChoice()` returns `{backend, reason, adapter}` of the last
+choice. Each frame runs on the GPU and reads positions and velocities back
+into wasm memory (the "readback per frame" of v1); the normals are computed
+on the CPU after each step.
+
+Check (`node web/test/cloth-gpu-headless.mjs`, headless Chromium 148 with
+`--enable-unsafe-webgpu`, SwiftShader; the demo's T-shirt pinned to the
+turning dress form, 30 frames, 16 substeps): forced `gpu` against `cpu`:
+
+| shirt | p95 strain gpu / cpu (cpu 6 it.) | max strain gpu / cpu | penetrations | pin drift | gpu-cpu mean / max (mm) | cpu 6 vs 8 it. mean / max (mm) |
+|---|---|---|---|---|---|---|
+| 1,500 vertices | 0.0119 / 0.0127 (0.0151) | 0.083 / 0.155 | 0 / 0 | 0 | 8.28 / 35.9 | 6.32 / 40.3 |
+| 3,000 vertices | 0.0186 / 0.0179 (0.0222) | 0.224 / 0.258 | 0 / 0 | 0 | 8.60 / 136.3 | 8.56 / 156.3 |
+
+`auto` on SwiftShader ran the CPU (`cpu (software adapter)`); with
+`navigator.gpu` removed, `auto` ran the CPU (`cpu (no adapter)`) and `gpu`
+threw `backend_unavailable`. SwiftShader frame times (about 460 and 720 ms
+against the CPU's 24 and 40 ms) are not timing.
 
 ## 7. Next
 
@@ -277,10 +310,8 @@ In order (each a reviewed slice):
 1. **Timing on a real GPU** (Apple GPU, Metal, via macq; §6), then set
    `AUTO_MIN_FREE` and `ONE_GROUP_MAX_FREE` from it. Until then `auto`
    stays on the CPU.
-2. **Browser**: an async wasm API (`GpuCloth` from JS: build, step, read
-   positions) with `navigator.gpu` detection, and a headless Chromium
-   WebGPU smoke test (`--enable-unsafe-webgpu`, SwiftShader if there is no
-   GPU) against the CPU result.
+2. **Browser**: done (§6b); next there, the `cloth-gpu` build in the
+   Partii release and npm package once the threshold is known.
 3. **Less transfer**: rigid colliders (a mannequin moved as one piece, a
    hat on a head) as a transform per window instead of a 0.5 MB snapshot;
    deforming colliders as vertex positions with the normals and BVH refit

@@ -3,7 +3,7 @@
 # feature alone, with the weights-only set and with everything, for native
 # and wasm32-unknown-unknown, and runs clippy -D warnings on each (all
 # targets natively, so tests/benches/examples compile in every combination).
-# Then the wasm bindings crate: full, weights-only, weights-lod and cloth-only.
+# Then the wasm bindings crate: full, weights-only, weights-lod, cloth-only and cloth-gpu.
 #
 #   scripts/check-features.sh          # the matrix (clippy + wasm32 check)
 #   scripts/check-features.sh --test   # also `cargo test --lib` per combination
@@ -72,7 +72,8 @@ done
 
 for c in "full|" "weights-only|--no-default-features --features weights-only" \
   "weights-lod|--no-default-features --features weights-lod" \
-  "cloth-only|--no-default-features --features cloth-only"; do
+  "cloth-only|--no-default-features --features cloth-only" \
+  "cloth-gpu|--no-default-features --features cloth-only,gpu"; do
   label=${c%%|*}
   # shellcheck disable=SC2206
   extra=(${c#*|})

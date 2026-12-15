@@ -13,6 +13,7 @@ web/pkg-weights/
 web/pkg-weights-lod/
 web/pkg-cloth/
 web/pkg-cloth-threads/
+web/pkg-cloth-gpu/
 dist/
 fuzz/dicts/
 .cache/

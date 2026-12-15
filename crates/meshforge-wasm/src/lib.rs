@@ -35,6 +35,10 @@ pub fn ops_schema_json() -> String {
 mod cloth;
 #[cfg(feature = "cloth")]
 pub use cloth::{cloth_presets_json, ClothEngine};
+#[cfg(feature = "gpu")]
+mod gpu_cloth;
+#[cfg(feature = "gpu")]
+pub use gpu_cloth::{gpu_cloth_choice, GpuClothEngine};
 /// Starts the cloth solver's thread pool (`threads` build): call
 /// `await initThreadPool(n)` once before stepping.
 #[cfg(feature = "threads")]

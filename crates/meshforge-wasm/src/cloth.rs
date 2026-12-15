@@ -195,7 +195,7 @@ fn lerp(a: Point3, b: Point3, t: f32) -> Point3 {
 }
 
 /// Area-weighted vertex normals of `tris` over `x` into `out`.
-fn vertex_normals(x: &[Point3], tris: &[u32], out: &mut [f32]) {
+pub(crate) fn vertex_normals(x: &[Point3], tris: &[u32], out: &mut [f32]) {
     out.fill(0.0);
     for t in tris.chunks_exact(3) {
         let (a, b, c) = (x[t[0] as usize], x[t[1] as usize], x[t[2] as usize]);
@@ -414,36 +414,20 @@ impl ClothEngine {
         if self.sim.is_none() {
             self.build()?;
         }
-        let sim = self.sim.as_mut().expect("built above");
-        for (m, c) in self.meta.iter_mut().zip(&self.colliders) {
-            if m.target.is_some() && m.from.is_none() {
-                m.from = Some(c.positions().unwrap_or(&m.rest).to_vec());
-                m.done = 0;
-            }
-        }
+        self.start_motion();
         let mut poses: Vec<Option<Vec<Point3>>> = vec![None; self.colliders.len()];
         let mut result = Ok(());
         for _ in 0..frames {
-            for (k, m) in self.meta.iter_mut().enumerate() {
-                poses[k] = None;
-                if let (Some(to), Some(from)) = (&m.target, &m.from) {
-                    m.done += 1;
-                    let t = m.done as f32 / span as f32;
-                    let p = poses[k].insert(Vec::with_capacity(to.len()));
-                    p.extend(from.iter().zip(to).map(|(a, b)| lerp(*a, *b, t)));
-                    if m.done >= span {
-                        m.target = None;
-                        m.from = None;
-                    }
-                }
-            }
+            self.next_poses(span, &mut poses);
             let refs: Vec<Option<&[Point3]>> = poses.iter().map(|p| p.as_deref()).collect();
+            let sim = self.sim.as_mut().expect("built above");
             if let Err(e) = sim.step_frame_moving(&mut self.colliders, &refs) {
                 result = Err(JsError::new(&e.to_string()));
                 break;
             }
         }
         result?;
+        let sim = self.sim.as_ref().expect("built above");
         vertex_normals(sim.positions(), &self.tris, &mut self.normals);
         Ok(frames)
     }
@@ -513,8 +497,74 @@ impl ClothEngine {
     /// pinned, pins_bound, pin_drift, penetrations, max_penetration,
     /// fast_collider_frames, vertices, substeps, fps, threads}`.
     pub fn report_json(&self) -> String {
+        self.report_value(self.sim.as_ref(), "cpu").to_string()
+    }
+}
+
+/// Hooks for the GPU engine (`gpu` feature, gpu_cloth.rs): the same
+/// setup, collider motion and report as the CPU path.
+impl ClothEngine {
+    /// Builds the solver (pins fixed) if not yet built; returns it.
+    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+    pub(crate) fn prepare(&mut self) -> Result<&ClothSim, JsError> {
+        if self.sim.is_none() {
+            self.build()?;
+        }
+        Ok(self.sim.as_ref().expect("built above"))
+    }
+
+    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+    pub(crate) fn colliders(&self) -> &[ClothCollider] {
+        &self.colliders
+    }
+
+    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+    pub(crate) fn colliders_mut(&mut self) -> &mut [ClothCollider] {
+        &mut self.colliders
+    }
+
+    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+    pub(crate) fn render_triangles(&self) -> &[u32] {
+        &self.tris
+    }
+
+    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+    pub(crate) fn options(&self) -> &ClothOptions {
+        &self.opts
+    }
+
+    /// Starts the motion of colliders whose pose was set since the last
+    /// step (from where they are now).
+    pub(crate) fn start_motion(&mut self) {
+        for (m, c) in self.meta.iter_mut().zip(&self.colliders) {
+            if m.target.is_some() && m.from.is_none() {
+                m.from = Some(c.positions().unwrap_or(&m.rest).to_vec());
+                m.done = 0;
+            }
+        }
+    }
+
+    /// The colliders' poses at the end of the next frame (`None`: holds).
+    pub(crate) fn next_poses(&mut self, span: u32, poses: &mut [Option<Vec<Point3>>]) {
+        for (k, m) in self.meta.iter_mut().enumerate() {
+            poses[k] = None;
+            if let (Some(to), Some(from)) = (&m.target, &m.from) {
+                m.done += 1;
+                let t = m.done as f32 / span as f32;
+                let p = poses[k].insert(Vec::with_capacity(to.len()));
+                p.extend(from.iter().zip(to).map(|(a, b)| lerp(*a, *b, t)));
+                if m.done >= span {
+                    m.target = None;
+                    m.from = None;
+                }
+            }
+        }
+    }
+
+    /// The report of `sim` (this engine's, or the GPU engine's copy).
+    pub(crate) fn report_value(&self, sim: Option<&ClothSim>, backend: &str) -> Value {
         let refs: Vec<&ClothCollider> = self.colliders.iter().collect();
-        let rep = self.sim.as_ref().map(|s| s.report(&refs)).unwrap_or_default();
+        let rep = sim.map(|s| s.report(&refs)).unwrap_or_default();
         let ClothReport {
             frames,
             seconds,
@@ -529,7 +579,7 @@ impl ClothEngine {
             ..
         } = rep;
         json!({
-            "backend": "cpu",
+            "backend": backend,
             "preset": self.preset,
             "frames": frames,
             "seconds": seconds,
@@ -541,16 +591,15 @@ impl ClothEngine {
             "p95_strain": p95_strain,
             "pinned": pinned,
             "pins_bound": self.pins_bound,
-            "pin_drift": self.sim.as_ref().map_or(0.0, |s| s.pin_drift(&refs)),
+            "pin_drift": sim.map_or(0.0, |s| s.pin_drift(&refs)),
             "penetrations": penetrations,
             "max_penetration": max_penetration,
-            "fast_collider_frames": self.sim.as_ref().map_or(0, |s| s.fast_collider_frames()),
+            "fast_collider_frames": sim.map_or(0, |s| s.fast_collider_frames()),
             "vertices": self.start.len(),
             "substeps": self.opts.substeps,
             "fps": self.opts.fps,
             "threads": threads(),
         })
-        .to_string()
     }
 }
 
