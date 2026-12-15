@@ -451,6 +451,8 @@ declare module "meshforge" {
     readonly backend: string;
     /** Set once the backend handed the cloth to the CPU mid-run (Cloth.fallback shows it). */
     readonly fellBack?: { backend: string; reason: string } | null;
+    /** Set once the cloth can no longer step: why. Cloth then refuses steps and poses with it (op_failed). */
+    readonly dead?: string | null;
     vertexCount: number;
     indices: Uint32Array;
     readonly frame: number;

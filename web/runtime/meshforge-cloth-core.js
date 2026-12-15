@@ -317,6 +317,7 @@ export class Cloth {
    */
   _pose(isMatrix, index, data) {
     void this._engine; // throws "freed" once freed
+    this._checkDead();
     const field = isMatrix ? 'matrix' : 'pose';
     const a = f32(data, field);
     const n = this._colliderVerts;
@@ -401,6 +402,9 @@ export class Cloth {
       throw fail('invalid_argument', `frames must be a whole number in 1..${max}, got ${frames}`, { field: 'frames' });
     }
     if (onFrame != null && typeof onFrame !== 'function') throw fail('invalid_argument', 'onFrame must be a function', { field: 'onFrame' });
+    // A dead cloth refuses with why, not with the poses it refused for it.
+    if (this._e.dead) this._poseErrors.clear();
+    this._checkDead();
     if (this._poseErrors.size) {
       const [err, ...rest] = this._poseErrors.values(); // the first collider refused
       this._poseErrors.clear();
@@ -421,6 +425,11 @@ export class Cloth {
     }
     this.lastStepMs = performance.now() - t0;
     return { frames, frame: this._engine.frame, ms: this.lastStepMs, backend: this.backend };
+  }
+  // An engine that can no longer step (its `dead` says why): op_failed.
+  _checkDead() {
+    const why = this._e?.dead;
+    if (why) throw fail('op_failed', `cloth: ${why}; build a new cloth`, { hint: 'create a new one with meshforge.cloth(...)' });
   }
   /** `{backend, preset, frames, rms_speed, max_strain, penetrations, pins_bound, ...}`. */
   report() {

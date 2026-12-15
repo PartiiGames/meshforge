@@ -129,6 +129,11 @@ export async function gpuClothEngine(opts, { glue, memory }) {
       const why = g.gpu_failure();
       return why ? { backend: 'gpu', reason: why } : null;
     },
+    // Why the cloth can no longer step (the CPU could not finish the frame
+    // the GPU began), or null.
+    get dead() {
+      return g.dead() ?? null;
+    },
     vertexCount: vertices,
     indices: g.indices(),
     get frame() {

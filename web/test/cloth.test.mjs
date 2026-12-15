@@ -204,6 +204,42 @@ test('a mid-run hand-over: backend reads live, fallback gains a midRun entry, ev
   }
 });
 
+test('a dead engine: the next step rejects with why (not pose_refused), and so do poses', async () => {
+  const shirt = tshirt({ targetVerts: 500 });
+  const { cpuEngine } = await import('../runtime/meshforge-cloth-core.js');
+  const m = await api('pkg-cloth', 'meshforge_cloth');
+  const why = 'the CPU could not finish the frame the GPU began (unstable)';
+  // A stand-in "gpu" engine that dies in its first step and then refuses poses, as GpuClothEngine does.
+  m.registerClothBackend('gpu', (o, ctx) => {
+    const e = cpuEngine(o, ctx);
+    let dead = null;
+    const advance = e.advance;
+    const refuse = (f) => (...a) => {
+      if (dead) throw new Error(`cloth: ${dead}; build a new cloth`);
+      return f(...a);
+    };
+    e.advance = async (...a) => {
+      if (dead) throw new Error(`cloth: ${dead}; build a new cloth`);
+      await advance(...a);
+      dead = why;
+    };
+    e.setColliderTransform = refuse(e.setColliderTransform);
+    e.setColliderPose = refuse(e.setColliderPose);
+    return Object.defineProperty(e, 'dead', { get: () => dead });
+  });
+  const c = await m.cloth({ mesh: shirt, colliders: [form], backend: 'gpu' });
+  // Queued unawaited: the pose applies after the first step, when the engine is dead.
+  const s1 = c.step(1);
+  c.setColliderTransform(0, formMatrix(1 / 30));
+  const s2 = c.step(1);
+  await s1;
+  await assert.rejects(s2, (e) => e instanceof MeshforgeError && e.code === 'op_failed' && e.message.includes(why));
+  assert.throws(() => c.setColliderTransform(0, formMatrix(2 / 30)), (e) => e.code === 'op_failed' && e.message.includes(why));
+  await assert.rejects(c.step(1), (e) => e.code === 'op_failed' && e.message.includes(why));
+  assert.equal(c.frame, 1);
+  c.free();
+});
+
 test('steps in flight run one after another; free() during onFrame rejects with freed', async () => {
   const shirt = tshirt({ targetVerts: 600 });
   const mk = () => mf.cloth({ mesh: shirt, colliders: [form], pins: [{ vertices: shirt.pins, collider: 0 }], substeps: 4, fps: 30 });

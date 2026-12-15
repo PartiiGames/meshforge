@@ -315,8 +315,9 @@ headless Chromium can run the GPU cloth's correctness and smoke tests.
 ### In the browser: the "gpu" cloth backend
 
 The `cloth-gpu` wasm build (`scripts/build-wasm.sh cloth-gpu`: `cloth-only`
-plus the wasm crate's `gpu` feature; 594,894 bytes before wasm-opt,
-234,892 gzipped, at 38abc307) adds `GpuClothEngine` and `gpu_cloth_choice`.
+plus the wasm crate's `gpu` feature; 801,189 bytes, 314,718 gzipped,
+against 618,683 and 248,535 for `cloth-only`: both from one gate build at
+a3e96dc3, without wasm-opt, so both shrink when it runs) adds `GpuClothEngine` and `gpu_cloth_choice`.
 `web/runtime/meshforge-cloth-gpu.js` registers them as the runtime's "gpu"
 cloth backend (`registerGpuCloth(meshforge)`), so a page keeps the
 streaming cloth API (`meshforge.cloth({..., backend})`, `setColliderTransform`,
@@ -344,9 +345,14 @@ streaming cloth API (`meshforge.cloth({..., backend})`, `setColliderTransform`,
   apply. A cloth that fails on the CPU too still rejects; if the CPU cannot
   even finish the frame the GPU began, the cloth stays at its last good
   frame, `report().dead` says why, and every later step and pose setter
-  throws. The headless check injects both
-  failures (the device destroyed after a frame, a readback rejected) by
-  wrapping WebGPU in an init script.
+  throws `op_failed` with it (a pose queued before then is dropped: the
+  next step rejects with the same error, not `pose_refused`). The headless
+  check injects both GPU failures (the device destroyed after a frame, a
+  readback rejected) by wrapping WebGPU in an init script. The dead state
+  is tested natively (`a_failed_resume_leaves_the_frame_pending`: the
+  recovery itself failing) and in the runtime with a stand-in engine; no
+  test yet drives the browser engine itself into it (the fault that makes
+  the CPU recovery fail exists only in the core crate's unit tests).
 
 While a GPU step runs, `positions`, `normals`, `frame` and `memoryBytes()`
 give the last finished frame (as on the CPU between steps;
