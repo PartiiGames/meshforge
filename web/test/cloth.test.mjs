@@ -307,7 +307,7 @@ test('queued poses: checked at the call, one slot per collider, a refused one re
   // Refused with no step queued: thrown at the call, as pose_refused.
   const refused = (field, collider, re) => (e) =>
     e instanceof MeshforgeError && e.code === 'pose_refused' && e.collider === collider && e.error.collider === collider &&
-    e.error.field === field && re.test(e.message) && re.test(e.cause.message) && Array.isArray(e.others) && e.others.length === 0;
+    e.error.field === field && Array.isArray(e.error.others) && e.error.others.length === 0 && /backend "cpu"/.test(e.error.hint) && re.test(e.message) && re.test(e.cause.message) && Array.isArray(e.others) && e.others.length === 0;
   assert.equal(c._pending, 0);
   assert.throws(() => c.setColliderTransform(0, far), refused('matrix', 0, /too far for this backend/));
   const farPose = Float32Array.from(form.positions);
@@ -321,6 +321,17 @@ test('queued poses: checked at the call, one slot per collider, a refused one re
   await assert.rejects(c.step(0), (e) => e instanceof MeshforgeError && e.code === 'invalid_argument' && e.error.field === 'frames');
   await assert.rejects(c.step(1), refused('pose', 0, /pose too far/));
   assert.equal((await c.step(1)).frame, 7);
+  // A stored refusal, then a direct refusal for the same collider: thrown at
+  // the call, and the older one is dropped, so the next step runs.
+  const c8 = c.step(1);
+  c.setColliderTransform(0, far); // queued: refused when the queue drains
+  await c8;
+  await new Promise((q) => setTimeout(q, 0));
+  assert.equal(c._pending, 0);
+  const far7 = Float32Array.from(far);
+  far7[12] = 7;
+  assert.throws(() => c.setColliderTransform(0, far7), refused('matrix', 0, /too far for this backend/));
+  assert.equal((await c.step(1)).frame, 9);
 
   // Two colliders: a far box (0, refused when far) and the form (1, the
   // shirt pinned to it). A refusal for 0 does not drop 1's pose in the

@@ -670,7 +670,8 @@ is `pose_refused`, whose `collider` is the refused collider's index: thrown
 at the call when the pose applies directly (no step queued or running);
 when it was queued, the next `step()` rejects with it (`others` lists any
 more refused for that step) and the other colliders' poses still apply.
-The garment's seams must be welded
+`step()` checks `frames` and `onFrame` first: a bad call rejects with
+`invalid_argument` and keeps the refusal for the next `step()`. The garment's seams must be welded
 (shared vertices), and its faces must form a clean surface: a mesh the
 builder would repair (split vertices, drop degenerate faces, or cut an
 edge between faces wound against each other) is refused

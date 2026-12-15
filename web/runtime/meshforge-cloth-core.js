@@ -37,10 +37,11 @@ import { MeshforgeError } from './meshforge-core.js';
 const fail = (code, message, extra = {}) => new MeshforgeError({ code, message, ...extra });
 
 /** A queued pose the engine refused, as MeshforgeError pose_refused with the collider's index. */
-function poseRefused(collider, isMatrix, cause) {
+function poseRefused(collider, isMatrix, cause, backend) {
   const why = cause?.message ?? String(cause);
+  const hint = backend === 'cpu' ? 'set a pose this backend accepts' : 'set a pose this backend accepts, or use backend "cpu"';
   const e = new MeshforgeError(
-    { code: 'pose_refused', message: `collider ${collider}: ${why}`, field: isMatrix ? 'matrix' : 'pose', collider, hint: 'set a pose this backend accepts, or use backend "cpu"' },
+    { code: 'pose_refused', message: `collider ${collider}: ${why}`, field: isMatrix ? 'matrix' : 'pose', collider, others: [], hint },
     { cause },
   );
   e.collider = collider;
@@ -289,11 +290,12 @@ export class Cloth {
    * in call order of each collider's latest pose, and `others` lists the
    * rest as `{collider, error}` (theirs is empty; `error.others` mirrors it
    * as `{collider, message}`); all are then cleared. A refusal is
-   * kept per collider: a later pose for that collider which applies clears
-   * it; a pose for another collider does not. In practice the clearing pose
-   * is an idle direct apply: the rejected step() has already cleared the
-   * refusals, so it only matters for a pose set after the refusal and
-   * before the next step().
+   * kept per collider: a later direct pose for that collider clears it,
+   * whether it applies or is refused (that refusal is thrown at the call
+   * instead); a pose for another collider does not. In practice the
+   * clearing pose is an idle direct apply: the rejected step() has already
+   * cleared the refusals, so it only matters for a pose set after the
+   * refusal and before the next step().
    */
   _pose(isMatrix, index, data) {
     void this._engine; // throws "freed" once freed
@@ -320,7 +322,8 @@ export class Cloth {
         if (isMatrix) this._engine.setColliderTransform(index, a);
         else this._engine.setColliderPose(index, a);
       } catch (err) {
-        throw poseRefused(index, isMatrix, err);
+        this._poseErrors.delete(index); // this refusal is the collider's latest: an older one is stale
+        throw poseRefused(index, isMatrix, err, this.backend);
       }
       this._poseErrors.delete(index);
       return;
@@ -342,7 +345,7 @@ export class Cloth {
               this._poseErrors.delete(i);
             } catch (err) {
               this._poseErrors.delete(i); // re-insert: call order of the latest pose
-              this._poseErrors.set(i, poseRefused(i, p.isMatrix, err));
+              this._poseErrors.set(i, poseRefused(i, p.isMatrix, err, this.backend));
             }
           }
         })
