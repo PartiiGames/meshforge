@@ -564,19 +564,11 @@ impl Session {
             let bindable: Vec<u32> = pins.iter().copied().filter(|&p| sim.is_pinned(p)).collect();
             pins_bound = sim.bind_pins(&colliders[k], k, &bindable).map_err(failed)?;
         }
-        #[cfg(feature = "gpu")]
-        let (mut stepper, mut backend) = Stepper::choose(sim, &colliders, a.backend, &opts, &mut warnings);
+        // Without the `gpu` feature this is the CPU loop, unchanged.
         #[cfg(not(feature = "gpu"))]
-        let mut stepper = Stepper::Cpu(Box::new(sim));
-        #[cfg(not(feature = "gpu"))]
-        let mut backend = String::new();
         if drivers.is_empty() && pin_to.is_none() {
-            for _ in 0..frames.min(MAX_FRAMES) {
-                stepper.step(&mut colliders, None, &mut warnings, &mut backend).map_err(failed)?;
-                if until_rest && stepper.sim().rest_frame().is_some() {
-                    break;
-                }
-            }
+            let refs: Vec<&ClothCollider> = colliders.iter().collect();
+            sim.run(frames, until_rest, &refs).map_err(failed)?;
         } else {
             // Moving colliders: pose each one at the end of every frame.
             let settle_from = drivers.iter().map(Driver::last_frame).max().unwrap_or(0);
@@ -588,15 +580,42 @@ impl Session {
                     poses[d.ci] = Some(slots.iter().map(|&s| slot_pos[s as usize]).collect());
                 }
                 let refs: Vec<Option<&[Point3]>> = poses.iter().map(|p| p.as_deref()).collect();
-                stepper.step(&mut colliders, Some(&refs), &mut warnings, &mut backend).map_err(failed)?;
-                if until_rest && f >= settle_from && stepper.sim().rest_frame().is_some() {
+                sim.step_frame_moving(&mut colliders, &refs).map_err(failed)?;
+                if until_rest && f >= settle_from && sim.rest_frame().is_some() {
                     break;
                 }
             }
         }
-        let sim = stepper.into_sim().map_err(failed)?;
-        #[cfg(not(feature = "gpu"))]
-        let _ = backend;
+        // With it, the same frames through the backend chosen.
+        #[cfg(feature = "gpu")]
+        let (sim, backend) = {
+            let (mut stepper, mut backend) = Stepper::choose(sim, &colliders, a.backend, &opts, &mut warnings);
+            if drivers.is_empty() && pin_to.is_none() {
+                for _ in 0..frames.min(MAX_FRAMES) {
+                    stepper.step(&mut colliders, None, &mut warnings, &mut backend).map_err(failed)?;
+                    if until_rest && stepper.sim().rest_frame().is_some() {
+                        break;
+                    }
+                }
+            } else {
+                // Moving colliders: pose each one at the end of every frame.
+                let settle_from = drivers.iter().map(Driver::last_frame).max().unwrap_or(0);
+                let mut poses: Vec<Option<Vec<Point3>>> = vec![None; colliders.len()];
+                for f in 1..=frames.min(MAX_FRAMES) {
+                    for d in &drivers {
+                        let slot_pos = d.slot_positions(f);
+                        let slots = colliders[d.ci].mesh_slots().unwrap_or_default();
+                        poses[d.ci] = Some(slots.iter().map(|&s| slot_pos[s as usize]).collect());
+                    }
+                    let refs: Vec<Option<&[Point3]>> = poses.iter().map(|p| p.as_deref()).collect();
+                    stepper.step(&mut colliders, Some(&refs), &mut warnings, &mut backend).map_err(failed)?;
+                    if until_rest && f >= settle_from && stepper.sim().rest_frame().is_some() {
+                        break;
+                    }
+                }
+            }
+            (stepper.into_sim().map_err(failed)?, backend)
+        };
         let refs: Vec<&ClothCollider> = colliders.iter().collect();
         let rep = sim.report(&refs);
         let pin_drift = sim.pin_drift(&refs);
@@ -855,18 +874,19 @@ fn dedup_names(names: &[String]) -> Vec<String> {
     out
 }
 
-/// Runs the frames of a `cloth_simulate` on the CPU or (feature `gpu`,
-/// native) on the GPU, falling back to the CPU if the GPU fails.
+/// Runs the frames of a `cloth_simulate` on the CPU or (native) on the
+/// GPU, falling back to the CPU if the GPU fails (feature `gpu`).
+#[cfg(feature = "gpu")]
 enum Stepper {
     Cpu(Box<ClothSim>),
     #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
     Gpu(Box<crate::ops::cloth::gpu::GpuCloth>),
 }
 
+#[cfg(feature = "gpu")]
 impl Stepper {
     /// The backend for this call (`backend` argument, default `cpu`) and
     /// its reply label.
-    #[cfg(feature = "gpu")]
     fn choose(
         sim: ClothSim,
         colliders: &[ClothCollider],
@@ -936,7 +956,7 @@ impl Stepper {
     /// One frame; `poses` for moving colliders (else static). A GPU
     /// failure moves the rest of the run to the CPU (from the last good
     /// frame) with a warning.
-    #[cfg_attr(not(all(feature = "gpu", not(target_arch = "wasm32"))), allow(unused_variables, clippy::ptr_arg))]
+    #[cfg_attr(target_arch = "wasm32", allow(unused_variables, clippy::ptr_arg))]
     fn step(
         &mut self,
         colliders: &mut [ClothCollider],
