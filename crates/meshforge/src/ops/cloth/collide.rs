@@ -727,12 +727,6 @@ impl ClothCollider {
         self.motion.as_deref().is_some_and(|m| !m.still)
     }
 
-    /// Appends this collider as it is now to `out` for the GPU solver
-    /// (`cloth.wgsl`): BVH nodes (min, max, first, count), leaf-order
-    /// triangle corners, leaf-to-input triangle ids, triangles, face, edge
-    /// and vertex normals, and vertex velocities if it moves. Returns the
-    /// header with the word offsets (absolute: `base` is where `out` starts
-    /// in the buffer).
     /// Depth of the BVH (levels below the root): the GPU traversal holds
     /// 63 (`MAX_BVH_DEPTH` in gpu.rs).
     pub(super) fn gpu_bvh_depth(&self) -> usize {
@@ -752,8 +746,13 @@ impl ClothCollider {
         deepest
     }
 
+    /// Appends this collider as it is now to `out` for the GPU solver
+    /// (`cloth.wgsl`): BVH nodes (min, max, first, count), leaf-order
+    /// triangle corners, leaf-to-input triangle ids, triangles, face, edge
+    /// and vertex normals, and vertex velocities if it moves. Returns the
+    /// header with the word offsets (absolute: `base` is where `out` starts
+    /// in the buffer).
     pub(super) fn gpu_pack(&self, base: u32, out: &mut Vec<u32>) -> [u32; 12] {
-        debug_assert!(self.gpu_bvh_depth() <= 63, "collider BVH deeper than the GPU traversal stack");
         const NONE: u32 = u32::MAX;
         let at = |out: &Vec<u32>| base + out.len() as u32;
         let f = |out: &mut Vec<u32>, v: Vec3| out.extend(v.map(f32::to_bits));

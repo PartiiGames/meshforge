@@ -494,4 +494,15 @@ fn cloth_backend_choice_and_gpu_fallback() {
     assert!(warnings(&r).iter().any(|w| w.contains("GPU failed at frame 2") && w.contains("non-finite")), "{r}");
     assert_eq!(r["cloth"]["frames"], 6, "{r}");
     assert!(positions(&s, "cloth").iter().flatten().all(|c| c.is_finite()));
+
+    // A finite blow-up read back (2e9, past MAX_COORDINATE) at frame 3:
+    // also a GPU failure, not "unstable"; the CPU carries on.
+    fault::set(Some(Fault::HugeAtFrame(3)));
+    let mut s = scene();
+    let r = sim(&mut s, json!({"backend":"gpu"}));
+    fault::set(None);
+    assert_eq!(r["cloth"]["backend"], "cpu (gpu failed)", "{r}");
+    assert!(warnings(&r).iter().any(|w| w.contains("GPU failed at frame 3") && w.contains("from the origin")), "{r}");
+    assert_eq!(r["cloth"]["frames"], 6, "{r}");
+    assert!(positions(&s, "cloth").iter().flatten().all(|c| c.abs() < 1e3));
 }

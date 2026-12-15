@@ -188,10 +188,21 @@ pub struct GpuDevice {
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
     summary: AdapterSummary,
-    /// The first error wgpu reported outside an error scope, or the device
-    /// being lost: from then on the device is not used (its work stops with
-    /// [`GpuError::Failed`] and the CPU carries on).
-    fault: Arc<Mutex<Option<String>>>,
+    /// Errors wgpu reported outside an error scope, and the device being
+    /// lost (see [`GpuDevice::failure`]).
+    fault: Arc<Mutex<Faults>>,
+}
+
+/// What went wrong on a device outside the error scopes.
+#[derive(Debug, Default)]
+struct Faults {
+    /// How many faults so far (each error outside a scope, and the loss).
+    count: u64,
+    /// The first and the latest.
+    first: Option<String>,
+    last: Option<String>,
+    /// Why the device was lost, once it is.
+    lost: Option<String>,
 }
 
 /// True for adapter names and types of software rasterisers.
@@ -235,18 +246,46 @@ impl GpuDevice {
         // wgpu's default handler for errors outside an error scope panics,
         // and a lost device would fail every later call: both are recorded
         // here instead, and the work in flight returns an error.
-        let fault: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let fault: Arc<Mutex<Faults>> = Arc::default();
         let f = fault.clone();
-        device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| record(&f, format!("uncaptured: {e}"))));
+        device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| record(&f, format!("uncaptured: {e}"), false)));
         let f = fault.clone();
-        device.set_device_lost_callback(move |reason, msg| record(&f, format!("device lost ({reason:?}): {msg}")));
+        device.set_device_lost_callback(move |reason, msg| record(&f, format!("device lost ({reason:?}): {msg}"), true));
         Ok(Arc::new(GpuDevice { device, queue, summary, fault }))
     }
 
-    /// The error that made this device unusable, if any (an error outside
-    /// an error scope, or the device lost).
+    /// The first fault on this device, if any: an error outside an error
+    /// scope, or the device lost. [`shared_device`] replaces a device that
+    /// has one.
+    ///
+    /// Such errors carry no owner. A GPU cloth stops (and its caller
+    /// falls back to the CPU) for a fault raised while its own setup or
+    /// frame was running, or once the device is lost; a fault that came
+    /// earlier from other work on the device does not stop it. When two
+    /// sims' frames overlap on one device (several threads), a fault in
+    /// that time stops both.
     pub fn failure(&self) -> Option<String> {
-        self.fault.lock().unwrap_or_else(|p| p.into_inner()).clone()
+        self.faults().first.clone()
+    }
+
+    fn faults(&self) -> std::sync::MutexGuard<'_, Faults> {
+        self.fault.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// How many faults the device has had (to compare across a piece of
+    /// work: see [`GpuDevice::fault_since`]).
+    pub(crate) fn fault_count(&self) -> u64 {
+        self.faults().count
+    }
+
+    /// The device is lost, or a fault came after `seen` was read from
+    /// [`GpuDevice::fault_count`]: why.
+    pub(crate) fn fault_since(&self, seen: u64) -> Option<String> {
+        let f = self.faults();
+        if let Some(l) = &f.lost {
+            return Some(l.clone());
+        }
+        (f.count != seen).then(|| f.last.clone().unwrap_or_default())
     }
 
 
@@ -296,12 +335,17 @@ impl GpuDevice {
     }
 }
 
-/// Keeps the first fault.
-fn record(f: &Mutex<Option<String>>, why: String) {
+/// Counts a fault, keeping the first and the latest.
+fn record(f: &Mutex<Faults>, why: String, lost: bool) {
     let mut g = f.lock().unwrap_or_else(|p| p.into_inner());
-    if g.is_none() {
-        *g = Some(why);
+    g.count += 1;
+    if g.first.is_none() {
+        g.first = Some(why.clone());
     }
+    if lost && g.lost.is_none() {
+        g.lost = Some(why.clone());
+    }
+    g.last = Some(why);
 }
 
 #[cfg(not(target_arch = "wasm32"))]

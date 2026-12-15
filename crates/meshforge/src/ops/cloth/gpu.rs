@@ -6,7 +6,8 @@
 //! GPU runs the substeps. After every frame the positions and velocities
 //! come back to the CPU sim (the transfer is part of the frame time), so
 //! [`ClothSim::report`], `write_back` and the rest work unchanged, and if
-//! the GPU fails the CPU sim carries on from the last good frame.
+//! the GPU fails the CPU sim carries on from the last good frame
+//! ([`GpuCloth::resume_on_cpu`]).
 //!
 //! What differs from the CPU, by design (see `docs/gpu-cloth.md`):
 //! stretch and shear are solved by graph colour (Gauss-Seidel within a
@@ -20,6 +21,7 @@ use std::sync::Arc;
 use super::{color, ClothCollider, ClothError, ClothSim, Stretch, PLANE_REFRESH};
 use crate::gpu::{GpuDevice, GpuError, OneShot};
 use crate::math::Point3;
+use crate::MAX_COORDINATE;
 
 const SHADER: &str = include_str!("cloth.wgsl");
 const HDR: usize = 12;
@@ -114,6 +116,9 @@ pub(crate) mod fault {
         UncapturedAtFrame(u32),
         /// Non-finite positions read back at this frame.
         NonFiniteAtFrame(u32),
+        /// A free vertex read back at x = 2e9 (finite, past
+        /// MAX_COORDINATE) at this frame.
+        HugeAtFrame(u32),
     }
     thread_local! {
         pub(crate) static FAULT: Cell<Option<Fault>> = const { Cell::new(None) };
@@ -188,7 +193,10 @@ impl GpuCloth {
                 c.gpu_bvh_depth()
             )));
         }
-        if let Some(why) = dev.failure() {
+        // Faults from earlier work on the device do not count; one during
+        // this setup, or a lost device, does.
+        let seen = dev.fault_count();
+        if let Some(why) = dev.fault_since(seen) {
             return Err(GpuError::Failed(why));
         }
         let n = sim.x.len();
@@ -299,8 +307,8 @@ impl GpuCloth {
             break_device(device);
         }
         // Every error while building is caught here (validation, out of
-        // memory, internal); one outside the scopes marks the device
-        // failed (GpuDevice::failure).
+        // memory, internal); one outside the scopes is counted on the
+        // device (GpuDevice::failure) and fails this setup.
         let val = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
@@ -384,7 +392,7 @@ impl GpuCloth {
         if let Some(e) = internal.or(oom).or(val) {
             return Err(fail(e));
         }
-        if let Some(why) = dev.failure() {
+        if let Some(why) = dev.fault_since(seen) {
             return Err(GpuError::Failed(why));
         }
         let mode = mode.unwrap_or(if n_free <= ONE_GROUP_MAX_FREE { GpuMode::OneGroup } else { GpuMode::PerPhase });
@@ -456,8 +464,14 @@ impl GpuCloth {
         &self.sim
     }
 
-    /// Hands the CPU sim back (to carry on there, e.g. after a GPU failure).
+    /// Hands the CPU sim back once done with the GPU. After a GPU failure
+    /// use [`GpuCloth::resume_on_cpu`] instead: a moving frame that failed
+    /// is half begun on this sim (debug builds assert there is none).
     pub fn into_sim(self) -> ClothSim {
+        debug_assert!(
+            self.pending_win.is_none(),
+            "a failed moving frame is pending: recover with GpuCloth::resume_on_cpu, not into_sim"
+        );
         self.sim
     }
 
@@ -494,9 +508,10 @@ impl GpuCloth {
 
     /// Simulates one frame against the static `colliders` (the list given
     /// to [`GpuCloth::new`]). On a GPU failure the CPU sim is left at the
-    /// last good frame and the error returned (the caller carries on with
-    /// [`GpuCloth::into_sim`]).
+    /// last good frame and [`StepError::Gpu`] returned: carry on with
+    /// [`GpuCloth::resume_on_cpu`].
     pub async fn step_frame(&mut self, colliders: &[&ClothCollider]) -> Result<(), StepError> {
+        self.check_pending()?;
         self.check_colliders(colliders.len())?;
         let mut upload = Vec::new();
         if !self.static_ready && self.n_col > 0 {
@@ -518,12 +533,16 @@ impl GpuCloth {
     /// Simulates one frame while the colliders move (as
     /// [`ClothSim::step_frame_moving`]): the collider snapshots for each
     /// contact window and the bound pins' positions for each substep are
-    /// worked out on the CPU and uploaded with the frame.
+    /// worked out on the CPU and uploaded with the frame. On a GPU failure
+    /// [`StepError::Gpu`] is returned with the frame begun (the colliders
+    /// moved toward `poses`): finish it with [`GpuCloth::resume_on_cpu`].
+    /// Until then further frames are refused ([`ClothError::BadOption`]).
     pub async fn step_frame_moving(
         &mut self,
         colliders: &mut [ClothCollider],
         poses: &[Option<&[Point3]>],
     ) -> Result<(), StepError> {
+        self.check_pending()?;
         self.check_colliders(colliders.len())?;
         let win = self.sim.begin_moving_frame(colliders, poses).map_err(StepError::Cloth)?;
         let s = self.sim.opts.substeps;
@@ -585,8 +604,8 @@ impl GpuCloth {
         r
     }
 
-    /// The CPU solver at the last good frame, to carry on after a GPU
-    /// failure: if the failed frame was a moving one (already begun: the
+    /// The recovery after a [`StepError::Gpu`]: the CPU solver at the last
+    /// good frame, to carry on there. If the failed frame was a moving one (already begun: the
     /// colliders on their way to this frame's poses), its substeps run on
     /// the CPU here and the second value is `true` (the frame is done);
     /// otherwise the caller runs the failed frame again on the CPU.
@@ -599,6 +618,16 @@ impl GpuCloth {
             }
             None => Ok((sim, false)),
         }
+    }
+
+    fn check_pending(&self) -> Result<(), StepError> {
+        if self.pending_win.is_some() {
+            return Err(StepError::Cloth(ClothError::BadOption(
+                "frame",
+                "a moving frame failed on the GPU and is pending: finish it with resume_on_cpu".into(),
+            )));
+        }
+        Ok(())
     }
 
     fn check_colliders(&self, k: usize) -> Result<(), StepError> {
@@ -678,7 +707,10 @@ impl GpuCloth {
 
     async fn run_frame(&mut self, moving: bool, win: u32, um: f32, col_upload: Vec<u32>) -> Result<(), StepError> {
         let device = self.dev.device.clone();
-        if let Some(why) = self.dev.failure() {
+        // Only a lost device, or a fault while this frame runs, stops it
+        // (GpuDevice::failure).
+        let seen = self.dev.fault_count();
+        if let Some(why) = self.dev.fault_since(seen) {
             return Err(StepError::Gpu(GpuError::Failed(why)));
         }
         // Collider data must fit one storage binding (128 MiB by default:
@@ -762,7 +794,7 @@ impl GpuCloth {
         if let Some(e) = internal.or(oom).or(val) {
             return Err(StepError::Gpu(fail(e)));
         }
-        if let Some(why) = self.dev.failure() {
+        if let Some(why) = self.dev.fault_since(seen) {
             return Err(StepError::Gpu(GpuError::Failed(why)));
         }
         #[allow(unused_mut)]
@@ -771,10 +803,22 @@ impl GpuCloth {
         if fault::get() == Some(fault::Fault::NonFiniteAtFrame(self.sim.frame() + 1)) {
             out[0] = f32::NAN;
         }
-        // Non-finite positions or speeds: the GPU result is not used (the
-        // sim stays at the last good frame).
+        #[cfg(test)]
+        if fault::get() == Some(fault::Fault::HugeAtFrame(self.sim.frame() + 1)) {
+            if let Some(&i) = self.sim.free.first() {
+                out[4 * i as usize] = 2e9;
+            }
+        }
+        // Non-finite positions or speeds, or a free vertex past
+        // MAX_COORDINATE (what `end_frame` would call unstable): the GPU
+        // result is not used (the sim stays at the last good frame).
         if out[..8 * self.n].chunks_exact(4).any(|q| !(q[0].is_finite() && q[1].is_finite() && q[2].is_finite())) {
             return Err(StepError::Gpu(GpuError::Failed("non-finite positions read back".into())));
+        }
+        if self.sim.free.iter().any(|&i| out[4 * i as usize..4 * i as usize + 3].iter().any(|c| c.abs() > MAX_COORDINATE)) {
+            return Err(StepError::Gpu(GpuError::Failed(format!(
+                "a position read back is more than {MAX_COORDINATE:e} from the origin"
+            ))));
         }
         // The next frame's sweep direction (only once this frame is in).
         if (s as u64 * iters as u64) % 2 == 1 {
@@ -868,7 +912,8 @@ impl GpuCloth {
 pub enum StepError {
     /// The cloth itself failed (unstable, bad option): the CPU would too.
     Cloth(ClothError),
-    /// The GPU failed: carry on with the CPU sim ([`GpuCloth::into_sim`]).
+    /// The GPU failed: carry on on the CPU with [`GpuCloth::resume_on_cpu`]
+    /// (not [`GpuCloth::into_sim`]: a moving frame may be half begun).
     Gpu(GpuError),
 }
 
@@ -916,7 +961,9 @@ mod tests {
             *p = [p[0], 0.0, p[1]];
         }
         let opts = super::super::ClothOptions { substeps: 8, ..Default::default() };
-        let sim = ClothSim::new(&cloth, &[0, 12], &opts).unwrap();
+        let mut sim = ClothSim::new(&cloth, &[0, 12], &opts).unwrap();
+        // One pin follows the ball: its per-substep position is uploaded too.
+        assert_eq!(sim.bind_pins(&cols[0], 0, &[12]).unwrap(), 1);
         let refs: Vec<&ClothCollider> = cols.iter().collect();
         let mut g = crate::gpu::block_on(GpuCloth::new(dev, &sim, &refs, Some(GpuMode::OneGroup))).unwrap();
         for f in 1..=2 {
@@ -934,6 +981,10 @@ mod tests {
         fault::set(None);
         assert!(matches!(r, Err(StepError::Gpu(_))), "{r:?}");
         assert_eq!(g.sim().frame(), 2, "the failed frame is not taken");
+        // Until it is finished no further frame starts (it would begin the
+        // motion a second time).
+        let again = crate::gpu::block_on(g.step_frame_moving(&mut cols, &[Some(&p3)]));
+        assert!(matches!(again, Err(StepError::Cloth(ClothError::BadOption("frame", _)))), "{again:?}");
         let (got, done) = g.resume_on_cpu(&mut cols).unwrap();
         assert!(done);
         assert_eq!(got.frame(), 3);
@@ -942,6 +993,99 @@ mod tests {
         let bits = |s: &ClothSim| s.positions().iter().flatten().map(|v| v.to_bits()).collect::<Vec<_>>();
         assert_eq!(bits(&got), bits(&want), "the CPU finish of the begun frame differs from a CPU frame");
         assert_eq!(cols[0].positions(), want_cols[0].positions());
+    }
+
+    /// Its own device, or a skip (fails when MESHFORGE_REQUIRE_GPU is set).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn own_device() -> Option<Arc<GpuDevice>> {
+        match GpuDevice::request_blocking() {
+            Ok(d) => Some(d),
+            Err(e) => {
+                assert!(std::env::var_os("MESHFORGE_REQUIRE_GPU").is_none(), "MESHFORGE_REQUIRE_GPU is set but there is no GPU: {e}");
+                eprintln!("skipped: {e}");
+                None
+            }
+        }
+    }
+
+    /// A small hanging sheet over a ball, and its static collider.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn small_scene() -> (ClothSim, ClothCollider) {
+        let mut ball = Mesh::uv_sphere(0.12, 24, 12);
+        for p in ball.positions_mut() {
+            p[1] -= 0.15;
+        }
+        let ball = ClothCollider::new(&ball).unwrap();
+        let mut cloth = Mesh::grid(8, 8, 0.4, 0.4);
+        for p in cloth.positions_mut() {
+            *p = [p[0], 0.0, p[1]];
+        }
+        let opts = super::super::ClothOptions { substeps: 8, ..Default::default() };
+        (ClothSim::new(&cloth, &[0, 8], &opts).unwrap(), ball)
+    }
+
+    /// A finite blow-up (2e9, past MAX_COORDINATE) read back is a GPU
+    /// failure, like a non-finite one: the sim is not touched, so the CPU
+    /// can run the frame (end_frame would call it unstable otherwise).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_finite_blow_up_read_back_is_a_gpu_failure() {
+        let Some(dev) = own_device() else { return };
+        let (sim, ball) = small_scene();
+        let mut g = crate::gpu::block_on(GpuCloth::new(dev, &sim, &[&ball], Some(GpuMode::OneGroup))).unwrap();
+        crate::gpu::block_on(g.step_frame(&[&ball])).unwrap();
+        let before = g.sim().positions().to_vec();
+        fault::set(Some(fault::Fault::HugeAtFrame(2)));
+        let r = crate::gpu::block_on(g.step_frame(&[&ball]));
+        fault::set(None);
+        match &r {
+            Err(StepError::Gpu(GpuError::Failed(m))) => assert!(m.contains("from the origin"), "{m}"),
+            _ => panic!("{r:?}"),
+        }
+        assert_eq!(g.sim().frame(), 1);
+        assert_eq!(g.sim().positions(), &before[..], "the sim keeps the last good frame");
+        let (mut cpu, done) = g.resume_on_cpu(&mut []).unwrap();
+        assert!(!done, "a static frame is run again by the caller");
+        cpu.step_frame(&[&ball]).unwrap();
+        assert_eq!(cpu.frame(), 2);
+    }
+
+    /// A fault from one sim's frame stops that sim only: another sim on the
+    /// same device carries on, and a new one builds.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_fault_stops_only_the_sim_whose_work_raised_it() {
+        let Some(dev) = own_device() else { return };
+        let (sim, ball) = small_scene();
+        let mk = || crate::gpu::block_on(GpuCloth::new(dev.clone(), &sim, &[&ball], Some(GpuMode::OneGroup))).unwrap();
+        let (mut a, mut b) = (mk(), mk());
+        fault::set(Some(fault::Fault::UncapturedAtFrame(1)));
+        let r = crate::gpu::block_on(a.step_frame(&[&ball]));
+        fault::set(None);
+        assert!(matches!(r, Err(StepError::Gpu(_))), "{r:?}");
+        assert!(dev.failure().is_some(), "the fault is on the device");
+        crate::gpu::block_on(b.step_frame(&[&ball])).unwrap();
+        let mut c = mk();
+        crate::gpu::block_on(c.step_frame(&[&ball])).unwrap();
+        assert_eq!((b.sim().frame(), c.sim().frame()), (1, 1));
+    }
+
+    /// A lost device (destroyed here) fails the frame with a GPU error and
+    /// is recorded on the device.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_lost_device_fails_the_frame() {
+        let Some(dev) = own_device() else { return };
+        let (sim, ball) = small_scene();
+        let mut g = crate::gpu::block_on(GpuCloth::new(dev.clone(), &sim, &[&ball], Some(GpuMode::OneGroup))).unwrap();
+        crate::gpu::block_on(g.step_frame(&[&ball])).unwrap();
+        dev.device.destroy();
+        let r = crate::gpu::block_on(g.step_frame(&[&ball]));
+        assert!(matches!(r, Err(StepError::Gpu(_))), "{r:?}");
+        assert!(dev.failure().is_some(), "the loss is recorded");
+        assert_eq!(g.sim().frame(), 1);
+        let built = crate::gpu::block_on(GpuCloth::new(dev.clone(), &sim, &[&ball], Some(GpuMode::OneGroup)));
+        assert!(built.is_err(), "a lost device builds nothing");
     }
 
     /// Two colliders packed one after the other: every header offset and

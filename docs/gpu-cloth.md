@@ -148,18 +148,29 @@ does not fail, the CPU runs the cloth, the reply's `cloth.backend` says
 `cpu (gpu failed)` (`cpu (gpu failed: device)` if no device could be
 opened) and `warnings` says where and why. Covered:
 
-- no device on the adapter (request_device fails);
+- no device on the adapter (request_device fails). The failure is cached
+  for the process (the probe is paid once), so every later `auto` or `gpu`
+  call answers `cpu (gpu failed: device)` with the same warning, each time;
 - building fails: validation, out of memory or internal errors (error
   scopes for all three), a collider BVH deeper than the shader's 63-level
   traversal stack, or an error outside any scope;
 - a frame fails: the same errors in the frame, an error outside any scope
   (wgpu's default handler would panic: meshforge installs its own, which
-  records it, and the device is not used again), the device lost, collider
-  data above the storage binding limit (128 MiB by default: moving colliders
-  of about 100k triangles at 8 contact windows a frame), or non-finite
-  positions read back. The CPU carries on from the last good frame; a
+  counts it on the device; the next call gets a new shared device), the
+  device lost, collider data above the storage binding limit (128 MiB by
+  default: moving colliders of about 100k triangles at 8 contact windows a
+  frame), or positions read back that are non-finite or, for a free vertex,
+  past `MAX_COORDINATE` (what the CPU would call unstable). The CPU carries on from the last good frame; a
   moving frame already begun on the GPU is finished on the CPU from the
   same state (no second start of the collider motion).
+
+Errors outside a scope carry no owner: with several sims on one device
+(the `GpuCloth` API), such an error stops each sim whose setup or frame was
+running when it came (and every sim once the device is lost), not the
+others; when sims on several threads overlap, all of those fall back.
+After a `StepError::Gpu` the recovery is `GpuCloth::resume_on_cpu` (it also
+finishes a moving frame the GPU began); further GPU frames are refused
+until then.
 
 Not covered: a driver that crashes the process or hangs inside a call.
 Errors that are the caller's (bad arguments, a cloth that blows up on the
