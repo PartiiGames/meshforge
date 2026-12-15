@@ -3901,9 +3901,9 @@ pub enum GarmentKindArg {
 pub enum GarmentFitArg {
     /// Straight side seams.
     Boxy,
-    /// Side seams 1.5 cm in at the waist.
+    /// Side seams up to 1.5 cm in at the form's waist.
     Regular,
-    /// Side seams 3 cm in at the waist.
+    /// Side seams up to 3 cm in at the form's waist.
     Slim,
 }
 

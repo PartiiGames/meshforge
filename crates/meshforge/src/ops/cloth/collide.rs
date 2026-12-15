@@ -229,6 +229,27 @@ impl ClothCollider {
             tris = t2;
             face_n = n2;
         }
+        // A closed collider of several overlapping shells (a mannequin's
+        // arms pushed into its torso) is their union: triangles buried
+        // inside another shell are not its surface, and judging a point
+        // against one (the arm's root, from inside the torso by the armpit)
+        // would give the wrong sign. They count for closedness and normals
+        // as before; no point is judged against them.
+        if closed {
+            if let Some(keep) = unburied(&pos, &tris) {
+                let (t2, n2): (Vec<[u32; 3]>, Vec<Vec3>) = tris
+                    .iter()
+                    .zip(&face_n)
+                    .zip(&keep)
+                    .filter(|(_, k)| **k)
+                    .map(|((t, n), _)| (*t, *n))
+                    .unzip();
+                if !t2.is_empty() {
+                    tris = t2;
+                    face_n = n2;
+                }
+            }
+        }
         let edge_n: Vec<[Vec3; 3]> = tris
             .iter()
             .enumerate()
@@ -438,7 +459,10 @@ impl ClothCollider {
         let (o, e1, n, e2) = frame_of(p, b.bary)?;
         Some(add(
             o,
-            add(scale(e1, b.offset[0]), add(scale(n, b.offset[1]), scale(e2, b.offset[2]))),
+            add(
+                scale(e1, b.offset[0]),
+                add(scale(n, b.offset[1]), scale(e2, b.offset[2])),
+            ),
         ))
     }
 
@@ -478,7 +502,10 @@ impl ClothCollider {
         self.bvh.memory_bytes()
             + self.tris.len() * (12 + 12 + 36)
             + self.vert_n.len() * 12
-            + self.motion.as_ref().map_or(0, |m| m.pos.len() * (4 * 12 + 4) + m.nbr.len() * 12)
+            + self
+                .motion
+                .as_ref()
+                .map_or(0, |m| m.pos.len() * (4 * 12 + 4) + m.nbr.len() * 12)
     }
 
     fn pseudo_normal(&self, tri: u32, bary: [f32; 3]) -> Vec3 {
@@ -540,9 +567,9 @@ impl ClothCollider {
     /// faces away too, but the point is behind it). `None` otherwise.
     pub(crate) fn query_second(&self, p: Point3, radius: f32, n: Vec3) -> Option<ColliderHit> {
         let fnorm = &self.face_n;
-        let h = self
-            .bvh
-            .closest_point_where(p, radius * radius, |t| dot(fnorm[t as usize], n) < SECOND_PLANE_COS)?;
+        let h = self.bvh.closest_point_where(p, radius * radius, |t| {
+            dot(fnorm[t as usize], n) < SECOND_PLANE_COS
+        })?;
         let hit = self.hit(p, h.dist2, h.tri, h.point, h.bary);
         (dot(hit.normal, n) < SECOND_PLANE_COS && hit.signed_distance >= 0.0).then_some(hit)
     }
@@ -575,7 +602,9 @@ pub(crate) fn thickness(p: &[Point3]) -> f32 {
     let axis = sym3_min_axis(a);
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     for q in p {
-        let t = (0..3).map(|k| (q[k] as f64 - mean[k]) * axis[k]).sum::<f64>();
+        let t = (0..3)
+            .map(|k| (q[k] as f64 - mean[k]) * axis[k])
+            .sum::<f64>();
         lo = lo.min(t);
         hi = hi.max(t);
     }
@@ -696,6 +725,97 @@ fn frame_of(p: [Point3; 3], bary: [f32; 3]) -> Option<(Point3, Vec3, Vec3, Vec3)
         return None;
     }
     Some((o, e1, n, cross(n, e1)))
+}
+
+/// For a closed triangle list of two or more shells (connected by shared
+/// vertices) that overlap: which triangles to keep, `false` for those
+/// whose centre is inside another shell. `None` when there is nothing to
+/// drop (one shell, or shells that do not overlap).
+fn unburied(pos: &[Point3], tris: &[[u32; 3]]) -> Option<Vec<bool>> {
+    let mut parent: Vec<u32> = (0..pos.len() as u32).collect();
+    fn find(p: &mut [u32], mut a: u32) -> u32 {
+        while p[a as usize] != a {
+            p[a as usize] = p[p[a as usize] as usize];
+            a = p[a as usize];
+        }
+        a
+    }
+    for t in tris {
+        let r0 = find(&mut parent, t[0]);
+        for &v in &t[1..] {
+            let r = find(&mut parent, v);
+            if r != r0 {
+                parent[r.max(r0) as usize] = r.min(r0);
+            }
+        }
+    }
+    let mut slot: HashMap<u32, usize> = HashMap::new();
+    let mut shell_of = Vec::with_capacity(tris.len());
+    let mut shells: Vec<Vec<[u32; 3]>> = Vec::new();
+    for t in tris {
+        let r = find(&mut parent, t[0]);
+        let k = *slot.entry(r).or_insert_with(|| {
+            shells.push(Vec::new());
+            shells.len() - 1
+        });
+        shells[k].push(*t);
+        shell_of.push(k);
+    }
+    if shells.len() < 2 {
+        return None;
+    }
+    let boxes: Vec<([f32; 3], [f32; 3])> = shells
+        .iter()
+        .map(|ts| {
+            let mut lo = [f32::INFINITY; 3];
+            let mut hi = [f32::NEG_INFINITY; 3];
+            for &v in ts.iter().flatten() {
+                for k in 0..3 {
+                    lo[k] = lo[k].min(pos[v as usize][k]);
+                    hi[k] = hi[k].max(pos[v as usize][k]);
+                }
+            }
+            (lo, hi)
+        })
+        .collect();
+    let inside =
+        |b: &([f32; 3], [f32; 3]), q: Point3| (0..3).all(|k| q[k] >= b.0[k] && q[k] <= b.1[k]);
+    let overlap = |a: &([f32; 3], [f32; 3]), b: &([f32; 3], [f32; 3])| {
+        (0..3).all(|k| a.0[k] <= b.1[k] && b.0[k] <= a.1[k])
+    };
+    // Only shells whose boxes overlap another's get a collider of their own.
+    let n = shells.len();
+    let mut cols: Vec<Option<ClothCollider>> = Vec::with_capacity(n);
+    for i in 0..n {
+        let near = (0..n).any(|j| j != i && overlap(&boxes[i], &boxes[j]));
+        cols.push(if near {
+            ClothCollider::from_triangles(pos.to_vec(), shells[i].clone())
+        } else {
+            None
+        });
+    }
+    if cols.iter().all(Option::is_none) {
+        return None;
+    }
+    let mut keep = vec![true; tris.len()];
+    for (ti, t) in tris.iter().enumerate() {
+        let c = [0, 1, 2]
+            .map(|k| (pos[t[0] as usize][k] + pos[t[1] as usize][k] + pos[t[2] as usize][k]) / 3.0);
+        for (j, col) in cols.iter().enumerate() {
+            let Some(col) = col else { continue };
+            if j == shell_of[ti] || !inside(&boxes[j], c) {
+                continue;
+            }
+            let r = (0..3)
+                .map(|k| boxes[j].1[k] - boxes[j].0[k])
+                .fold(0.0f32, f32::max);
+            if col.query(c, r).is_some_and(|h| h.signed_distance < 0.0) {
+                keep[ti] = false;
+                break;
+            }
+        }
+    }
+    keep.iter().any(|k| !k).then_some(keep)
 }
 
 /// True if every edge of `tris` is used by exactly two triangles.

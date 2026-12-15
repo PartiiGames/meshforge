@@ -9,7 +9,7 @@ import { createApi, MeshforgeError } from '../runtime/meshforge-core.js';
 import { tshirt, dressForm, formArm, joinMeshes, formMatrix } from '../cloth/garment.js';
 
 /** Pinned with `garment_hash_is_pinned` in crates/meshforge/src/ops/garment/tshirt.rs: re-pin both together. */
-const GARMENT_HASH = 'a7fd4bc70da0ea34';
+const GARMENT_HASH = '23a83a99c5366092';
 import { hashF32 } from '../cloth/bench.js';
 
 const api = async (dir, name) => {

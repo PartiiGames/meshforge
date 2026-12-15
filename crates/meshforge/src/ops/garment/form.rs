@@ -204,8 +204,10 @@ pub fn dress_form_arm(side: f64, segments: u32) -> (Vec<Point3>, Vec<[u32; 3]>) 
 /// The built-in form with both arm stubs: the torso of [`dress_form`]
 /// (`segments` around) followed by the +X and the -X arm
 /// ([`dress_form_arm`], half as many segments), as one triangle list of
-/// three closed shells. [`crate::ops::garment::tshirt`] tells the shells
-/// apart and hangs the sleeves on the arms.
+/// three closed shells; the stubs' roots are buried in the torso, and a
+/// [`crate::ops::cloth::ClothCollider`] made from the list is their union.
+/// [`crate::ops::garment::tshirt`] tells the shells apart and hangs the
+/// sleeves on the arms.
 pub fn dress_form_with_arms(segments: u32) -> (Vec<Point3>, Vec<[u32; 3]>) {
     let (mut pos, mut tris) = dress_form(segments);
     for side in [1.0, -1.0] {
@@ -393,6 +395,25 @@ impl DepthMap {
 
     /// The form's surface depth at (x, y) on the front (`back`: the back,
     /// as a positive distance behind z = 0); `NEG_INFINITY` off the form.
+    /// The form's half-width (largest |x|) and half-depth (largest |z|) in
+    /// the grid row nearest height `y`; `None` where the form is not.
+    pub(crate) fn section(&self, y: f32) -> Option<(f32, f32)> {
+        let fj = ((y - self.y0) / self.step).round();
+        if !(fj >= 0.0 && (fj as usize) < self.ny) {
+            return None;
+        }
+        let j = fj as usize;
+        let (mut hw, mut hd) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for i in 0..self.nx {
+            let k = j * self.nx + i;
+            if self.front[k].is_finite() {
+                hw = hw.max((self.x0 + i as f32 * self.step).abs());
+                hd = hd.max(self.front[k].abs()).max(self.back[k].abs());
+            }
+        }
+        (hw.is_finite()).then_some((hw, hd))
+    }
+
     pub(crate) fn depth(&self, x: f32, y: f32, back: bool) -> f32 {
         let fi = (x - self.x0) / self.step;
         let fj = (y - self.y0) / self.step;
@@ -450,6 +471,46 @@ mod tests {
             dress_form(48).0.len() + 2 * dress_form_arm(1.0, 24).0.len()
         );
         assert_eq!(crate::ops::garment::edge_report(&t), (0, 0));
+    }
+
+    #[test]
+    fn the_form_with_arms_is_one_sound_collider() {
+        use crate::ops::cloth::ClothCollider;
+        let (p, t) = dress_form_with_arms(48);
+        let torso = ClothCollider::from_triangles(dress_form(48).0, dress_form(48).1).unwrap();
+        let all = ClothCollider::from_triangles(p.clone(), t.clone()).unwrap();
+        assert!(all.is_closed());
+        // Points inside the torso near the armpit, just under where the
+        // stubs leave it, read as inside the whole form.
+        let base = FORM_BASE;
+        for side in [1.0f32, -1.0] {
+            for (x, y, z) in [
+                (0.12, 0.43, 0.0),
+                (0.135, 0.40, 0.02),
+                (0.125, 0.45, -0.03),
+                (0.14, 0.38, 0.0),
+            ] {
+                let q = [side * x, base + y, z];
+                let h = torso.query(q, 0.3).unwrap();
+                assert!(h.signed_distance < 0.0, "not inside the torso: {q:?}");
+                let h = all.query(q, 0.3).unwrap();
+                assert!(
+                    h.signed_distance < 0.0,
+                    "inside the torso but outside the form: {q:?} {}",
+                    h.signed_distance
+                );
+            }
+        }
+        // And the arms are solid: a point on an arm's axis is inside.
+        for side in [1.0f32, -1.0] {
+            let a = (ARM_ANGLE_DEG as f32).to_radians();
+            let q = [
+                side * (0.13 + 0.12 * a.cos()),
+                base + 0.465 - 0.12 * a.sin(),
+                0.0,
+            ];
+            assert!(all.query(q, 0.3).unwrap().signed_distance < 0.0, "{q:?}");
+        }
     }
 
     #[test]

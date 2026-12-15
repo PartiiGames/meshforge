@@ -656,11 +656,11 @@ const API = `declare module "meshforge" {
     shoulderDrop?: number;
     armholeDepth?: number;
     capHeight?: number;
-    /** Waist shaping: "boxy" (straight side seams; default), "regular" (1.5 cm in at the waist per side seam) or "slim" (3 cm). */
+    /** Waist shaping: "boxy" (straight side seams; default), "regular" (each side seam up to 1.5 cm in at the form's narrowest section) or "slim" (up to 3 cm). */
     fit?: "boxy" | "regular" | "slim";
     /** Width of the neck band and hems a renderer draws (0..0.08), echoed as report.band; the mesh does not change with it. Default 0.018. */
     band?: number;
-    /** The form to fit around (closed triangles, Y up, facing +Z, centred on the Y axis; separate closed shells off to either side are arms, and each sleeve is placed along the arm on its side). Default: the built-in dress form with its arm stubs. */
+    /** The form to fit around (closed triangles, Y up, facing +Z, centred on the Y axis). Default: the built-in dress form with its arm stubs. Every piece of the form collides (vertices at the same position are welded first; at most 64 pieces). The piece with the biggest bounding box is the torso. A piece is an arm when it has at least 16 vertices, is at least 6 cm across, sits at least 5 cm off the centre line, points more sideways than down (away from the torso), and starts within 6 cm of the torso at armhole height; each sleeve follows its side's arm (its long axis, kept within 20 degrees up, 45 down and 45 forward or back; a piece with no clear long axis gives 40 degrees down), else starts 40 degrees down. Two arms on one side are refused (form), naming them. */
     form?: GarmentFormInput;
   }
   /** A form for garment(): triangles only (three indices each). */

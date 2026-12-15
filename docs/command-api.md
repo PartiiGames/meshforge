@@ -1999,17 +1999,16 @@ A garment sewn from a pattern, as a new object. `kind`:
   so the seams weld vertex to vertex (no open seams, no non-manifold
   edges). The shirt is placed around `form` (default: the built-in dress
   form with its arms) with its shoulder seams on the form's shoulders and
-  each sleeve along the form's arm on that side (an arm is a separate
-  closed shell of `form` off to one side; without one the sleeves start
-  40 degrees down), then relaxed
+  each sleeve along the form's arm on that side, then relaxed
   towards its pattern lengths (on a coarse copy, so every resolution gets
   the same shape). Sizes in metres; defaults fit the built-in form with a
-  little ease.
+  little ease. Every piece of the form collides (vertices at the same position are welded first; at most 64 pieces). The piece with the biggest bounding box is the torso. A piece is an arm when it has at least 16 vertices, is at least 6 cm across, sits at least 5 cm off the centre line, points more sideways than down (away from the torso), and starts within 6 cm of the torso at armhole height; each sleeve follows its side's arm (its long axis, kept within 20 degrees up, 45 down and 45 forward or back; a piece with no clear long axis gives 40 degrees down), else starts 40 degrees down. Two arms on one side are refused (`form`), naming them.
 * `dress_form`: the built-in dress form: a closed torso (elliptical
   sections, no head) facing +Z, from y = 0.9 to about 1.52, centred on
   the Y axis, with two short arm stubs like a shop mannequin's (tapered
   capsules sloping 25 degrees down, reaching x = ±0.35; separate closed
-  shells that start inside the torso). Takes `name` and `arms` (default
+  shells with their roots buried in the torso; as one cloth collider they
+  are their union). Takes `name` and `arms` (default
   true; false: the torso alone).
 
 The shirt has corner UVs in pattern metres (`uv0`; continuous inside each
@@ -2035,7 +2034,7 @@ their pattern lengths (0.04 = 4 %).
 | `shoulder_drop` | 0.045 | how far the shoulder seam falls to the shoulder point, 0..0.15 |
 | `armhole_depth` | 0.22 | shoulder line to underarm, 0.08..0.6 |
 | `cap_height` | 0.08 | sleeve cap height, 0.02..0.25 |
-| `fit` | `"boxy"` | waist shaping: `boxy` (straight side seams), `regular` (side seams curve in 1.5 cm at the form's waist, 6 cm off the waist all round, and out again by 60 % of that at the hem) or `slim` (3 cm, 12 cm all round) |
+| `fit` | `"boxy"` | waist shaping: `boxy` (straight side seams), `regular` (each side seam curves in up to 1.5 cm at the form's narrowest section, and out again by 60 % of that at the hem) or `slim` (up to 3 cm). The waist is found on the form between the hem and 15 cm below the underarm; nearer the hem than 8 cm the inset shrinks with it. A fit tighter than the form (plus clearance) at any height is refused (`fit`) |
 
 ```json
 [{"op":"garment","kind":"dress_form"},

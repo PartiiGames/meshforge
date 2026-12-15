@@ -510,11 +510,11 @@ declare module "meshforge" {
     shoulderDrop?: number;
     armholeDepth?: number;
     capHeight?: number;
-    /** Waist shaping: "boxy" (straight side seams; default), "regular" (1.5 cm in at the waist per side seam) or "slim" (3 cm). */
+    /** Waist shaping: "boxy" (straight side seams; default), "regular" (each side seam up to 1.5 cm in at the form's narrowest section) or "slim" (up to 3 cm). */
     fit?: "boxy" | "regular" | "slim";
     /** Width of the neck band and hems a renderer draws (0..0.08), echoed as report.band; the mesh does not change with it. Default 0.018. */
     band?: number;
-    /** The form to fit around (closed triangles, Y up, facing +Z, centred on the Y axis; separate closed shells off to either side are arms, and each sleeve is placed along the arm on its side). Default: the built-in dress form with its arm stubs. */
+    /** The form to fit around (closed triangles, Y up, facing +Z, centred on the Y axis). Default: the built-in dress form with its arm stubs. Every piece of the form collides (vertices at the same position are welded first; at most 64 pieces). The piece with the biggest bounding box is the torso. A piece is an arm when it has at least 16 vertices, is at least 6 cm across, sits at least 5 cm off the centre line, points more sideways than down (away from the torso), and starts within 6 cm of the torso at armhole height; each sleeve follows its side's arm (its long axis, kept within 20 degrees up, 45 down and 45 forward or back; a piece with no clear long axis gives 40 degrees down), else starts 40 degrees down. Two arms on one side are refused (form), naming them. */
     form?: GarmentFormInput;
   }
   /** A form for garment(): triangles only (three indices each). */
@@ -1703,9 +1703,9 @@ declare module "meshforge" {
     kind: "tshirt" | "dress_form";
     /** Object name. Default: the kind, made unique. */
     name?: string;
-    /** dress_form: short arm stubs sloping 25 degrees down (separate closed shells; a tshirt's sleeves hang on them). Default true. */
+    /** dress_form: short arm stubs sloping 25 degrees down (separate closed shells with their roots in the torso; as a cloth collider the form is their union; a tshirt's sleeves hang on them). Default true. */
     arms?: boolean;
-    /** tshirt: the object to fit around (closed, Y up, facing +Z, centred on the Y axis). Default: the built-in dress form. */
+    /** tshirt: the object to fit around (closed, Y up, facing +Z, centred on the Y axis). Default: the built-in dress form with arms. Its pieces (vertices at the same position welded; at most 64) all collide: the biggest (bounding box) is the torso; a piece is an arm when it has 16+ vertices, is 6 cm+ across, sits 5 cm+ off the centre line, points more sideways than down, and starts within 6 cm of the torso at armhole height; each sleeve follows its side's arm (axis within 20 degrees up, 45 down, 45 forward or back), else hangs 40 degrees down. Two arms on one side are refused. */
     form?: string;
     /** tshirt: about this many vertices (lands within a few %). Default 6000. Range >= 500, <= 200000. */
     target_vertices?: number;
@@ -1731,7 +1731,7 @@ declare module "meshforge" {
     armhole_depth?: number;
     /** tshirt: sleeve cap height. Default 0.08. Range >= 0.02, <= 0.25. */
     cap_height?: number;
-    /** tshirt: waist shaping: boxy (straight side seams), regular (side seams 1.5 cm in at the waist) or slim (3 cm). Default "boxy". */
+    /** tshirt: waist shaping: boxy (straight side seams), regular (side seams up to 1.5 cm in at the form's narrowest section, 15 cm+ under the underarm) or slim (up to 3 cm); refused (fit) where tighter than the form. Default "boxy". */
     fit?: "boxy" | "regular" | "slim";
   }
   /** Adds 3D text: the string extruded along Z into closed, manifold solids (front faces +Z, reading along +X, Y up), in the built-in blocky font (A-Z a-z 0-9 . , ! ? - + = : ; ' " / ( ) _) or a font from load_font, with an optional round or chamfered bevel. Faces are tagged front, back, side and bevel (select with {"tag":"front"}). Returns text {glyphs, lines, width, height, drawn (only when it differs from the text without spaces), missing, font, bevel, bevel_reduced}; with per_glyph the object names are in created_objects only.

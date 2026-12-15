@@ -14,9 +14,9 @@ pub enum Fit {
     /// Straight side seams: the hem as wide as the chest.
     #[default]
     Boxy,
-    /// Side seams 1.5 cm in at the waist (6 cm off the waist all round).
+    /// Side seams up to 1.5 cm in at the form's waist (up to 6 cm all round).
     Regular,
-    /// Side seams 3 cm in at the waist (12 cm all round).
+    /// Side seams up to 3 cm in at the form's waist (up to 12 cm all round).
     Slim,
 }
 
@@ -252,26 +252,145 @@ fn edge(name: &str, segs: Vec<Seg>, finish: Finish) -> PanelEdge {
     }
 }
 
+/// Shortest run from the underarm down to the waist a shaped fit curves
+/// over (m); a waist nearer the hem than [`WAIST_FULL_FROM_HEM`] takes
+/// in proportionally less.
+const WAIST_MIN_SPAN: f64 = 0.15;
+const WAIST_FULL_FROM_HEM: f64 = 0.08;
+
+/// A shaped fit's side seam on the pattern: the waist's height above the
+/// hem and how far in the seam comes there and at the hem.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Waist {
+    y: f64,
+    inset: f64,
+    hem: f64,
+}
+
 /// The right side seam of a body panel, hem to underarm `ua`: straight for
-/// [`Fit::Boxy`]; else in by the fit's inset at the waist (about 33 cm below
-/// the shoulder line, kept within the side) and out again by 60 % of it
-/// at the hem, with vertical tangents at the hem, the waist and the
-/// underarm so the curve runs on smoothly.
-fn side_seam(p: &TshirtParams, ua: [f64; 2]) -> Vec<Seg> {
-    let d = p.fit.waist_inset();
+/// [`Fit::Boxy`] (no inset); else in by `waist.inset` at the waist (where
+/// the form is narrowest: [`form_waist`]) and by `waist.hem` at the hem,
+/// with vertical tangents at the hem, the waist and the underarm so the
+/// curve runs on smoothly.
+fn side_seam(ua: [f64; 2], waist: Waist) -> Vec<Seg> {
     let w = ua[0];
-    if d == 0.0 {
+    if waist.inset <= 0.0 {
         return vec![Seg::Line([w, 0.0], ua)];
     }
-    let hy = p.length as f64;
-    let wy = (hy - 0.33).clamp(0.3 * ua[1], 0.7 * ua[1]);
-    let hem = [w - 0.4 * d, 0.0];
-    let waist = [w - d, wy];
+    let wy = waist.y;
+    let hem = [w - waist.hem, 0.0];
+    let wp = [w - waist.inset, wy];
     let (k1, k2) = (0.4 * wy, 0.4 * (ua[1] - wy));
     vec![
-        Seg::Cubic(hem, [hem[0], k1], [waist[0], wy - k1], waist),
-        Seg::Cubic(waist, [waist[0], wy + k2], [w, ua[1] - k2], ua),
+        Seg::Cubic(hem, [hem[0], k1], [wp[0], wy - k1], wp),
+        Seg::Cubic(wp, [wp[0], wy + k2], [w, ua[1] - k2], ua),
     ]
+}
+
+/// The body tube's half-width and half-depth on a form: an ellipse with
+/// the form's proportions (plus clearance) as long around as the chest;
+/// with the smallest half-width the form allows.
+fn tube(p: &TshirtParams, fit: &FormFit) -> (f64, f64, f64, f64) {
+    let (fa, fb) = (fit.half_width as f64 + 0.012, fit.half_depth as f64 + 0.01);
+    let ratio = fb / fa;
+    const N: usize = 720;
+    let mut s = 0.0;
+    let mut prev = [0.0, ratio];
+    for k in 1..=N {
+        let th = k as f64 / N as f64 * std::f64::consts::TAU;
+        let q = [libm::sin(th), ratio * libm::cos(th)];
+        s += ((q[0] - prev[0]).powi(2) + (q[1] - prev[1]).powi(2)).sqrt();
+        prev = q;
+    }
+    let a = p.chest as f64 / s;
+    (a, a * ratio, fa, s)
+}
+
+/// Height of the shirt's high shoulder point (by the neck) on a form: the
+/// placement hangs the panels from there, so pattern height `v` (above
+/// the hem) sits at about `hps_y - (length - v)` on the form.
+fn hps_y(p: &TshirtParams, fit: &FormFit) -> f64 {
+    let (nw, sw) = (p.neck_width as f64 / 2.0, p.shoulder_width as f64 / 2.0);
+    let slope = p.shoulder_drop as f64 / (sw - nw);
+    let x_hps = nw / (1.0 + slope * slope).sqrt();
+    fit.height_at(x_hps as f32) as f64 + 0.006
+}
+
+/// A shaped fit's waist on a form. The waist is where the form is
+/// narrowest (half-width, then half-depth, in 5 mm steps) between 2 cm
+/// above the hem and [`WAIST_MIN_SPAN`] below the underarm; the inset is
+/// the fit's, less nearer the hem than [`WAIST_FULL_FROM_HEM`], and the hem
+/// comes in by 40 % of it. Both shrink together until every row of the
+/// seam clears the form (the tube scaled by the row's width against the
+/// form's section, with the tube's clearance, and 1 mm to spare). No inset for [`Fit::Boxy`] or a
+/// shirt too short for the span.
+fn form_waist(p: &TshirtParams, fit: &FormFit, depth: &DepthMap) -> Waist {
+    let d = p.fit.waist_inset();
+    if d == 0.0 {
+        return Waist::default();
+    }
+    let hy = p.length as f64;
+    let top = hy - p.armhole_depth as f64 - WAIST_MIN_SPAN;
+    let y0 = hps_y(p, fit) - hy;
+    let mut best: Option<(f32, f32, f64)> = None;
+    let mut v = 0.02;
+    while v <= top + 1e-9 {
+        if let Some((hw, hd)) = depth.section((y0 + v) as f32) {
+            if best.is_none_or(|(bw, bd, _)| (hw, hd) < (bw, bd)) {
+                best = Some((hw, hd, v));
+            }
+        }
+        v += 0.005;
+    }
+    let Some((_, _, wy)) = best else {
+        return Waist::default();
+    };
+    let w = p.chest as f64 / 4.0;
+    let (a, b, _, _) = tube(p, fit);
+    // Most a row may come in and still clear the form there.
+    let room = |v: f64| match depth.section((y0 + v) as f32) {
+        Some((hw, hd)) => {
+            let k = ((hw as f64 + 0.012) / a).max((hd as f64 + 0.01) / b);
+            (w * (1.0 - k) - 0.001).max(0.0)
+        }
+        None => f64::INFINITY,
+    };
+    let ua = [w, hy - p.armhole_depth as f64];
+    let mut waist = Waist {
+        y: wy,
+        inset: d * (wy / WAIST_FULL_FROM_HEM).min(1.0),
+        hem: 0.0,
+    };
+    waist.hem = 0.4 * waist.inset;
+    // Every row of the seam (hem to underarm, 5 mm apart) clear of the
+    // form; else both insets 10 % less, and again.
+    for _ in 0..40 {
+        let pts = super::sample(&side_seam(ua, waist), 256);
+        let mut v = 0.0;
+        let mut ok = true;
+        while v < ua[1] {
+            if w - side_half(&pts, v) > room(v) {
+                ok = false;
+                break;
+            }
+            v += 0.005;
+        }
+        if ok {
+            return waist;
+        }
+        waist.inset *= 0.9;
+        waist.hem *= 0.9;
+    }
+    Waist::default()
+}
+
+/// [`form_waist`] on the built-in torso (what [`tshirt_pattern`] uses).
+fn builtin_waist(p: &TshirtParams) -> Waist {
+    let (fp, ft) = super::form::dress_form(48);
+    match FormFit::measure(&fp) {
+        Some(fit) => form_waist(p, &fit, &DepthMap::new(&fp, &ft)),
+        None => Waist::default(),
+    }
 }
 
 /// Half the panel's width at height `v` on the side seam sampled as `pts`
@@ -294,7 +413,7 @@ fn side_half(pts: &[[f64; 2]], v: f64) -> f64 {
 }
 
 /// A body panel (front or back): hem, sides, armholes, shoulders, neckline.
-fn body_panel(name: &str, p: &TshirtParams, neck_depth: f64) -> Panel {
+fn body_panel(name: &str, p: &TshirtParams, neck_depth: f64, waist: Waist) -> Panel {
     let w = p.chest as f64 / 4.0;
     let (nw, sw, hy) = (
         p.neck_width as f64 / 2.0,
@@ -303,7 +422,7 @@ fn body_panel(name: &str, p: &TshirtParams, neck_depth: f64) -> Panel {
     );
     let drop = p.shoulder_drop as f64;
     let ua = [w, hy - p.armhole_depth as f64];
-    let side = side_seam(p, ua);
+    let side = side_seam(ua, waist);
     let wh = side_half(&super::sample(&side, 256), 0.0);
     let sp = [sw, hy - drop];
     let hps = [nw, hy];
@@ -386,8 +505,19 @@ fn sleeve_panel(name: &str, p: &TshirtParams, bw: f64) -> Panel {
 /// The T-shirt's pattern; see [`TshirtPattern`].
 pub fn tshirt_pattern(p: &TshirtParams) -> Result<TshirtPattern, GarmentError> {
     p.validate()?;
-    let front = body_panel("front", p, p.neck_depth as f64);
-    let back = body_panel("back", p, p.back_neck_depth as f64);
+    let waist = if p.fit == Fit::Boxy {
+        Waist::default()
+    } else {
+        builtin_waist(p)
+    };
+    pattern_at(p, waist)
+}
+
+/// The pattern with a shaped fit's waist.
+fn pattern_at(p: &TshirtParams, waist: Waist) -> Result<TshirtPattern, GarmentError> {
+    p.validate()?;
+    let front = body_panel("front", p, p.neck_depth as f64, waist);
+    let back = body_panel("back", p, p.back_neck_depth as f64, waist);
     // Sleeve cap as long as the armhole (front + back).
     let arm = edge_length(&front.edges[2].segs) + edge_length(&back.edges[6].segs);
     let cap_len = |bw: f64| {
@@ -616,7 +746,7 @@ pub fn tshirt(
     p: &TshirtParams,
     form: Option<(&[Point3], &[[u32; 3]])>,
 ) -> Result<Garment, GarmentError> {
-    let pat = tshirt_pattern(p)?;
+    p.validate()?;
     let builtin;
     let (fpos, ftris) = match form {
         Some(f) => f,
@@ -632,22 +762,26 @@ pub fn tshirt(
             "form",
             "is empty, flat, or too small to measure (it needs a torso reaching 6 cm below its shoulders)".into(),
         ))?;
-    let mut colliders = vec![ClothCollider::from_triangles(fpos.to_vec(), ftris.to_vec())
-        .ok_or_else(|| GarmentError::BadOption("form", "has no triangles".into()))?];
-    for a in &shells.arms {
-        if let Some(c) = ClothCollider::from_triangles(a.mesh.0.clone(), a.mesh.1.clone()) {
+    let torso = ClothCollider::from_triangles(fpos.to_vec(), ftris.to_vec())
+        .ok_or_else(|| GarmentError::BadOption("form", "has no triangles".into()))?;
+    let arms = find_arms(&shells.others, &torso, &fit, p)?;
+    // Every piece of the form collides, arm or not.
+    let mut colliders = vec![torso];
+    for m in &shells.others {
+        if let Some(c) = ClothCollider::from_triangles(m.0.clone(), m.1.clone()) {
             colliders.push(c);
         }
     }
     let collider = &colliders[..];
-
     let depth = DepthMap::new(fpos, ftris);
+    let waist = form_waist(p, &fit, &depth);
+    let pat = pattern_at(p, waist)?;
     // Two levels: a coarse shirt is placed and relaxed thoroughly, then
     // the target mesh takes its shape (interpolated in pattern space, so
     // every resolution gets the same shirt) and relaxes briefly.
     let coarse_n = p.target_vertices.min(COARSE_VERTICES);
     let mut level = Level::new(p, &pat, coarse_n)?;
-    let placed = place(p, &pat, &level.sewn, &fit, &depth, &shells.arms)?;
+    let placed = place(p, &pat, &level.sewn, &fit, &depth, &arms)?;
     let placed_strain = level.strain(&placed).into_iter().fold(0.0, f64::max);
     let mut x = placed;
     let pins_c = pick_pins(&level.sewn, &x, &fit);
@@ -926,26 +1060,14 @@ fn place(
     );
     // The body tube: an ellipse with the form's proportions (plus
     // clearance), as long around as the chest.
-    let (fa, fb) = (fit.half_width as f64 + 0.012, fit.half_depth as f64 + 0.01);
-    let ratio = fb / fa;
+    let (a, b, fa, per1) = tube(p, fit);
+    let ratio = b / a;
+    let fb = fa * ratio;
     const N: usize = 720;
-    let perim = |a: f64| -> f64 {
-        let mut s = 0.0;
-        let mut prev = [0.0, a * ratio];
-        for k in 1..=N {
-            let th = k as f64 / N as f64 * std::f64::consts::TAU;
-            let q = [a * libm::sin(th), a * ratio * libm::cos(th)];
-            s += ((q[0] - prev[0]).powi(2) + (q[1] - prev[1]).powi(2)).sqrt();
-            prev = q;
-        }
-        s
-    };
-    let a = p.chest as f64 / perim(1.0);
-    let b = a * ratio;
     if a < fa || b < fb {
         return Err(GarmentError::BadOption(
             "chest",
-            format!("is too small for this form: at least {:.3} m", perim(fa)),
+            format!("is too small for this form: at least {:.3} m", per1 * fa),
         ));
     }
     // Arc-length table over the front half (theta from -90 to 90 degrees).
@@ -986,7 +1108,33 @@ fn place(
     let clear = 0.01f64;
     // A shaped side seam: each row maps edge to edge onto a tube scaled by
     // the row's width (the waist on a narrower tube).
-    let side_pts = super::sample(&side_seam(p, [w, hy - p.armhole_depth as f64]), 256);
+    let side_pts = super::sample(&pat.panels[FRONT].edges[1].segs, 256);
+    // A shaped fit must still clear the form row by row (the waist and
+    // the hips under the hem): the scaled tube against the form's section.
+    let v_ua = hy - p.armhole_depth as f64;
+    let y0 = hps_y(p, fit) - hy;
+    let mut v = 0.0;
+    while v < v_ua {
+        let k = side_half(&side_pts, v) / w;
+        if k < 1.0 {
+            if let Some((fhw, fhd)) = depth.section((y0 + v) as f32) {
+                let (need_a, need_b) = (fhw as f64 + 0.012, fhd as f64 + 0.01);
+                if k * a < need_a || k * b < need_b {
+                    return Err(GarmentError::BadOption(
+                        "fit",
+                        format!(
+                            "is too tight for this form {:.2} m above the hem: the form is {:.3} m wide there and the shirt {:.3} m (with clearance it needs {:.3} m); use a looser fit or a larger chest",
+                            v,
+                            2.0 * fhw,
+                            2.0 * k * a,
+                            2.0 * need_a.max(need_b / b * a),
+                        ),
+                    ));
+                }
+            }
+        }
+        v += 0.01;
+    }
     let body = |u: f64, v: f64, back: bool| -> [f64; 3] {
         let k = if v < hy - p.armhole_depth as f64 {
             side_half(&side_pts, v) / w
@@ -1182,19 +1330,30 @@ fn relax(
             // Within 5 cm: the shirt starts outside and a sweep moves a
             // point far less, so a point deeper inside is never missed.
             // Nothing within 5 cm: safe until it moves 4 cm.
+            // Pushed out of one piece of the form, a point can land in
+            // another (out of an arm into the torso): ask all of them
+            // again until none pushes (at most 4 rounds).
             let mut sl = 0.04f64;
-            for col in cols {
-                let pf = [q[0] as f32, q[1] as f32, q[2] as f32];
-                if let Some(hit) = col.query(pf, 0.05) {
-                    let sd = hit.signed_distance as f64;
-                    if sd < clear {
-                        for k in 0..3 {
-                            q[k] = hit.point[k] as f64 + hit.normal[k] as f64 * clear;
+            for _ in 0..4 {
+                let mut pushed = false;
+                sl = 0.04;
+                for col in cols {
+                    let pf = [q[0] as f32, q[1] as f32, q[2] as f32];
+                    if let Some(hit) = col.query(pf, 0.05) {
+                        let sd = hit.signed_distance as f64;
+                        if sd < clear {
+                            for k in 0..3 {
+                                q[k] = hit.point[k] as f64 + hit.normal[k] as f64 * clear;
+                            }
+                            pushed = true;
+                            sl = 0.0;
+                        } else {
+                            sl = sl.min(sd - clear);
                         }
-                        sl = 0.0;
-                    } else {
-                        sl = sl.min(sd - clear);
                     }
+                }
+                if !pushed {
+                    break;
                 }
             }
             slack[i] = sl;
@@ -1232,7 +1391,7 @@ fn relax(
     push(x, &fixed);
 }
 
-/// An arm of the form: its own closed shell, and its axis.
+/// An arm of the form: one of its shells, and its axis.
 struct Arm {
     /// +1 for the arm on the +X side, -1 for -X.
     side: f64,
@@ -1240,14 +1399,20 @@ struct Arm {
     /// out from the torso.
     point: [f64; 3],
     dir: [f64; 3],
-    mesh: (Vec<Point3>, Vec<[u32; 3]>),
 }
 
-/// A form split into its closed shells: the torso (the shell with the
-/// most vertices) and arms (shells whose centre is off to one side).
+type Shell = (Vec<Point3>, Vec<[u32; 3]>);
+
+/// Most separate shells a form may have (after welding).
+pub const MAX_FORM_SHELLS: usize = 64;
+
+/// A form split into its shells (connected pieces, after vertices at the
+/// same position are welded): the torso, the shell with the largest
+/// bounding box, and every other shell. All of them collide; some of
+/// the others may be arms ([`find_arms`]).
 struct Shells {
-    torso: (Vec<Point3>, Vec<[u32; 3]>),
-    arms: Vec<Arm>,
+    torso: Shell,
+    others: Vec<Shell>,
 }
 
 impl Shells {
@@ -1259,6 +1424,15 @@ impl Shells {
                 "has an index out of range".into(),
             ));
         }
+        // Weld: a mesh split along its UV or normal seams (as glTF files
+        // are) is one shell. -0.0 and 0.0 are the same place.
+        let key = |q: &Point3| q.map(|c| (c + 0.0).to_bits());
+        let mut first: std::collections::HashMap<[u32; 3], u32> = std::collections::HashMap::new();
+        let weld: Vec<u32> = pos
+            .iter()
+            .enumerate()
+            .map(|(i, q)| *first.entry(key(q)).or_insert(i as u32))
+            .collect();
         let mut parent: Vec<u32> = (0..n as u32).collect();
         fn find(p: &mut [u32], mut a: u32) -> u32 {
             while p[a as usize] != a {
@@ -1268,9 +1442,9 @@ impl Shells {
             a
         }
         for t in tris {
-            let r0 = find(&mut parent, t[0]);
+            let r0 = find(&mut parent, weld[t[0] as usize]);
             for &v in &t[1..] {
-                let r = find(&mut parent, v);
+                let r = find(&mut parent, weld[v as usize]);
                 if r != r0 {
                     let (lo, hi) = (r.min(r0), r.max(r0));
                     parent[hi as usize] = lo;
@@ -1278,90 +1452,278 @@ impl Shells {
             }
         }
         // Group triangles by root, in order of first appearance.
-        let mut roots: Vec<u32> = Vec::new();
+        let mut slot: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
         let mut group: Vec<Vec<[u32; 3]>> = Vec::new();
         for t in tris {
-            let r = find(&mut parent, t[0]);
-            let k = match roots.iter().position(|&x| x == r) {
-                Some(k) => k,
-                None => {
-                    roots.push(r);
-                    group.push(Vec::new());
-                    roots.len() - 1
-                }
-            };
-            group[k].push(*t);
+            let r = find(&mut parent, weld[t[0] as usize]);
+            let k = *slot.entry(r).or_insert_with(|| {
+                group.push(Vec::new());
+                group.len() - 1
+            });
+            group[k].push(t.map(|v| weld[v as usize]));
         }
-        let compact = |ts: &[[u32; 3]]| -> (Vec<Point3>, Vec<[u32; 3]>) {
-            let mut map = vec![u32::MAX; n];
+        if group.is_empty() {
+            return Err(GarmentError::BadOption("form", "has no triangles".into()));
+        }
+        if group.len() > MAX_FORM_SHELLS {
+            return Err(GarmentError::BadOption(
+                "form",
+                format!(
+                    "has {} separate pieces after welding vertices at the same position (at most {MAX_FORM_SHELLS}): weld it first (merge vertices closer than a fraction of a millimetre), or join its pieces",
+                    group.len()
+                ),
+            ));
+        }
+        let compact = |ts: &[[u32; 3]]| -> Shell {
+            let mut map: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
             let mut p = Vec::new();
             let t = ts
                 .iter()
                 .map(|t| {
                     t.map(|v| {
-                        if map[v as usize] == u32::MAX {
-                            map[v as usize] = p.len() as u32;
+                        *map.entry(v).or_insert_with(|| {
                             p.push(pos[v as usize]);
-                        }
-                        map[v as usize]
+                            p.len() as u32 - 1
+                        })
                     })
                 })
                 .collect();
             (p, t)
         };
-        let meshes: Vec<(Vec<Point3>, Vec<[u32; 3]>)> = group.iter().map(|g| compact(g)).collect();
-        let Some(ti) = (0..meshes.len()).max_by_key(|&i| (meshes[i].0.len(), usize::MAX - i))
-        else {
-            return Err(GarmentError::BadOption("form", "has no triangles".into()));
+        let mut meshes: Vec<Shell> = group.iter().map(|g| compact(g)).collect();
+        let vol = |m: &Shell| {
+            let (lo, hi) = bbox(&m.0);
+            (0..3).map(|k| (hi[k] - lo[k]) as f64).product::<f64>()
         };
-        let mut arms: Vec<Arm> = Vec::new();
-        for (i, m) in meshes.iter().enumerate() {
-            if i == ti {
-                continue;
+        let mut ti = 0;
+        for i in 1..meshes.len() {
+            if vol(&meshes[i]) > vol(&meshes[ti]) {
+                ti = i;
             }
-            let k = m.0.len() as f64;
-            let c = [0, 1, 2].map(|j| m.0.iter().map(|q| q[j] as f64).sum::<f64>() / k);
-            if c[0].abs() < 0.05 {
-                continue;
-            }
-            // Principal axis (power iteration on the covariance).
-            let mut cov = [[0.0f64; 3]; 3];
-            for q in &m.0 {
-                let d = [0, 1, 2].map(|j| q[j] as f64 - c[j]);
-                for a in 0..3 {
-                    for b in 0..3 {
-                        cov[a][b] += d[a] * d[b];
-                    }
+        }
+        let torso = meshes.swap_remove(ti);
+        Ok(Shells {
+            torso,
+            others: meshes,
+        })
+    }
+}
+
+fn bbox(p: &[Point3]) -> ([f32; 3], [f32; 3]) {
+    let mut lo = [f32::INFINITY; 3];
+    let mut hi = [f32::NEG_INFINITY; 3];
+    for q in p {
+        for k in 0..3 {
+            lo[k] = lo[k].min(q[k]);
+            hi[k] = hi[k].max(q[k]);
+        }
+    }
+    (lo, hi)
+}
+
+/// Sleeve direction without an arm: 40 degrees below horizontal.
+const DEFAULT_SLEEVE_DEG: f64 = 40.0;
+
+/// The arms among a form's other shells. A shell is an arm when:
+/// - it has at least 16 vertices and is at least 6 cm across (corner to
+///   corner of its bounding box), and its centre is at least 5 cm off the
+///   centre line (that side's arm);
+/// - its axis, pointing away from the torso, is more sideways than down
+///   (at most 45 degrees below horizontal: a leg is not an arm);
+/// - its end nearest the torso is inside it or within 6 cm of its surface, at
+///   the height of the armhole (from 5 cm above the shoulder point to
+///   5 cm below the underarm), and the shell overlaps that height.
+///
+/// The axis is the principal axis of the shell's surface (area-weighted)
+/// when it is clearly longer than it is wide (variance at least 1.5 times
+/// the next); else the default
+/// sleeve direction. Axes are kept within 20 degrees above and 45 below
+/// horizontal and 45 degrees forward or back. Two or more arms on one
+/// side are refused, naming them.
+fn find_arms(
+    others: &[Shell],
+    torso: &ClothCollider,
+    fit: &FormFit,
+    p: &TshirtParams,
+) -> Result<Vec<Arm>, GarmentError> {
+    let sh_x = p.shoulder_width as f64 / 2.0;
+    let y_sh = fit.height_at(sh_x as f32) as f64;
+    let y_hps = fit.height_at(p.neck_width / 2.0) as f64;
+    let band = (
+        y_hps - p.armhole_depth as f64 - 0.05,
+        y_sh.max(y_hps) + 0.05,
+    );
+    let mut arms: Vec<(Arm, usize)> = Vec::new();
+    for (si, m) in others.iter().enumerate() {
+        let (lo, hi) = bbox(&m.0);
+        let diag = (0..3)
+            .map(|k| ((hi[k] - lo[k]) as f64).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        if m.0.len() < 16 || diag < 0.06 {
+            continue;
+        }
+        // Centre and covariance of the surface (triangle centres weighted
+        // by area), so the axis does not follow how the shell is meshed.
+        let tri_c: Vec<([f64; 3], f64)> =
+            m.1.iter()
+                .map(|t| {
+                    let [x, y, z] = t.map(|v| m.0[v as usize].map(|c| c as f64));
+                    let (u, w) = (
+                        [0, 1, 2].map(|j| y[j] - x[j]),
+                        [0, 1, 2].map(|j| z[j] - x[j]),
+                    );
+                    let n = [
+                        u[1] * w[2] - u[2] * w[1],
+                        u[2] * w[0] - u[0] * w[2],
+                        u[0] * w[1] - u[1] * w[0],
+                    ];
+                    (
+                        [0, 1, 2].map(|j| (x[j] + y[j] + z[j]) / 3.0),
+                        0.5 * (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt(),
+                    )
+                })
+                .collect();
+        let k: f64 = tri_c.iter().map(|t| t.1).sum();
+        if k <= 0.0 {
+            continue;
+        }
+        let c = [0, 1, 2].map(|j| tri_c.iter().map(|t| t.0[j] * t.1).sum::<f64>() / k);
+        if c[0].abs() < 0.05 {
+            continue;
+        }
+        let side = c[0].signum();
+        if (hi[1] as f64) < band.0 || (lo[1] as f64) > band.1 {
+            continue;
+        }
+        // Away from the torso: from its closest point to the centre.
+        let cf = c.map(|x| x as f32);
+        let out = match torso.query(cf, 10.0) {
+            Some(h) => {
+                let d = [0, 1, 2].map(|j| c[j] - h.point[j] as f64);
+                let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                if l > 1e-9 {
+                    d.map(|x| x / l)
+                } else {
+                    [side, 0.0, 0.0]
                 }
             }
-            let side = c[0].signum();
-            let mut v = [side, 0.0, 0.0];
-            for _ in 0..50 {
+            None => [side, 0.0, 0.0],
+        };
+        let mut cov = [[0.0f64; 3]; 3];
+        for (g, area) in &tri_c {
+            let d = [0, 1, 2].map(|j| g[j] - c[j]);
+            for a in 0..3 {
+                for b in 0..3 {
+                    cov[a][b] += area * d[a] * d[b] / k;
+                }
+            }
+        }
+        let power = |cov: &[[f64; 3]; 3], v0: [f64; 3]| -> ([f64; 3], f64) {
+            let mut v = v0;
+            let mut l = 0.0;
+            for _ in 0..100 {
                 let w = [0, 1, 2].map(|a| (0..3).map(|b| cov[a][b] * v[b]).sum::<f64>());
-                let l = (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt();
-                if l <= 0.0 {
-                    break;
+                l = (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt();
+                if l <= 1e-30 {
+                    return (v, 0.0);
                 }
                 v = w.map(|x| x / l);
             }
-            if v[0] * side < 0.0 {
-                v = v.map(|x| -x);
+            (v, l)
+        };
+        let (v1, l1) = power(&cov, out);
+        let mut cov2 = cov;
+        for a in 0..3 {
+            for b in 0..3 {
+                cov2[a][b] -= l1 * v1[a] * v1[b];
             }
-            if arms.iter().any(|a| a.side == side) {
-                continue;
+        }
+        // Start the second off the first axis.
+        let seed = if v1[1].abs() < 0.9 {
+            [0.0, 1.0, 0.0]
+        } else {
+            [1.0, 0.0, 0.0]
+        };
+        let dd: f64 = (0..3).map(|j| seed[j] * v1[j]).sum();
+        let (_, l2) = power(&cov2, [0, 1, 2].map(|j| seed[j] - dd * v1[j]));
+        let a = DEFAULT_SLEEVE_DEG.to_radians();
+        let mut v = if l1 >= 1.5 * l2 && l1 > 0.0 {
+            let s: f64 = (0..3).map(|j| v1[j] * out[j]).sum();
+            if s < 0.0 {
+                v1.map(|x| -x)
+            } else {
+                v1
             }
-            arms.push(Arm {
+        } else {
+            [side * libm::cos(a), -libm::sin(a), 0.0]
+        };
+        // More sideways than down, and pointing to its own side.
+        if v[0] * side <= 0.0 || -v[1] > v[0] * side {
+            continue;
+        }
+        // The near end at the armhole, close to the torso.
+        let near =
+            m.0.iter()
+                .min_by(|a, b| {
+                    let ta: f64 = (0..3).map(|j| (a[j] as f64 - c[j]) * v[j]).sum();
+                    let tb: f64 = (0..3).map(|j| (b[j] as f64 - c[j]) * v[j]).sum();
+                    ta.total_cmp(&tb)
+                })
+                .copied()
+                .unwrap_or(cf);
+        // Inside the torso (a buried root) counts as close.
+        let close = torso
+            .query(near, 1.0)
+            .is_some_and(|h| h.signed_distance <= 0.06);
+        if !(band.0..=band.1).contains(&(near[1] as f64)) || !close {
+            continue;
+        }
+        // Within the supported cone.
+        let h = (v[0] * side).hypot(v[2]);
+        let elev = libm::atan2(v[1], h).clamp(-45f64.to_radians(), 20f64.to_radians());
+        let yaw = libm::atan2(v[2], v[0] * side).clamp(-45f64.to_radians(), 45f64.to_radians());
+        v = [
+            side * libm::cos(elev) * libm::cos(yaw),
+            libm::sin(elev),
+            libm::cos(elev) * libm::sin(yaw),
+        ];
+        arms.push((
+            Arm {
                 side,
                 point: c,
                 dir: v,
-                mesh: m.clone(),
-            });
-        }
-        Ok(Shells {
-            torso: meshes[ti].clone(),
-            arms,
-        })
+            },
+            si,
+        ));
     }
+    for side in [1.0, -1.0] {
+        let on: Vec<&(Arm, usize)> = arms.iter().filter(|a| a.0.side == side).collect();
+        if on.len() > 1 {
+            let list: Vec<String> = on
+                .iter()
+                .map(|(a, i)| {
+                    format!(
+                        "piece {} centred at ({:.3}, {:.3}, {:.3})",
+                        i + 1,
+                        a.point[0],
+                        a.point[1],
+                        a.point[2]
+                    )
+                })
+                .collect();
+            return Err(GarmentError::BadOption(
+                "form",
+                format!(
+                    "has {} pieces that could each be the arm on the {} side ({}): join them or remove all but one",
+                    on.len(),
+                    if side > 0.0 { "+X" } else { "-X" },
+                    list.join("; ")
+                ),
+            ));
+        }
+    }
+    Ok(arms.into_iter().map(|a| a.0).collect())
 }
 
 /// Per-panel render data: pattern coordinates and the distance to each
@@ -1763,14 +2125,19 @@ mod tests {
         assert_eq!(format!("{h:016x}"), GARMENT_HASH);
     }
 
-    const GARMENT_HASH: &str = "a7fd4bc70da0ea34";
+    const GARMENT_HASH: &str = "23a83a99c5366092";
 
     #[test]
     fn sleeves_hang_on_the_arm_stubs_with_ease() {
         let (fp, ft) = crate::ops::garment::dress_form_with_arms(48);
         let shells = Shells::split(&fp, &ft).unwrap();
-        assert_eq!(shells.arms.len(), 2);
-        for a in &shells.arms {
+        assert_eq!(shells.others.len(), 2);
+        let torso =
+            ClothCollider::from_triangles(shells.torso.0.clone(), shells.torso.1.clone()).unwrap();
+        let fit = FormFit::measure(&shells.torso.0).unwrap();
+        let arms = find_arms(&shells.others, &torso, &fit, &TshirtParams::default()).unwrap();
+        assert_eq!(arms.len(), 2);
+        for a in &arms {
             // The axis slopes down about ARM_ANGLE_DEG.
             let down = (-a.dir[1]).asin().to_degrees();
             assert!(
@@ -1787,13 +2154,40 @@ mod tests {
         )
         .unwrap();
         assert!(g.p95_strain < 0.06, "p95 {}", g.p95_strain);
+        // No vertex inside the torso, and every vertex but the pins at
+        // least most of the clearance off it (pushed out of an arm, a
+        // point must not end up in the torso).
+        let pinned: std::collections::HashSet<u32> = g.pins.iter().copied().collect();
+        for (v, q) in g.positions.iter().enumerate() {
+            if let Some(h) = torso.query(*q, 0.05) {
+                // A pin holds the shirt on the shoulder where it was
+                // placed: at most a millimetre in.
+                let floor = if pinned.contains(&(v as u32)) {
+                    -0.001
+                } else {
+                    0.0
+                };
+                assert!(
+                    h.signed_distance > floor,
+                    "vertex {v} inside the torso by {}",
+                    -h.signed_distance
+                );
+                if !pinned.contains(&(v as u32)) {
+                    assert!(
+                        h.signed_distance as f64 > 0.75 * CLEAR,
+                        "vertex {v} only {} off the torso",
+                        h.signed_distance
+                    );
+                }
+            }
+        }
         // No sleeve vertex inside an arm, and the sleeve sits around it:
         // the mean distance of sleeve vertices over the stub is a little
         // ease, not a gap.
         let cols: Vec<ClothCollider> = shells
-            .arms
+            .others
             .iter()
-            .map(|a| ClothCollider::from_triangles(a.mesh.0.clone(), a.mesh.1.clone()).unwrap())
+            .map(|m| ClothCollider::from_triangles(m.0.clone(), m.1.clone()).unwrap())
             .collect();
         let mut near = Vec::new();
         for (pi, pv) in g.sewn.panel_vertex.iter().enumerate() {
@@ -1819,39 +2213,325 @@ mod tests {
         assert!(mean > 0.003 && mean < 0.03, "mean clearance {mean}");
     }
 
+    /// A stub of the built-in form's kind (a tapered capsule 20 cm long)
+    /// turned to point `deg` degrees above +X (in the XY plane) and moved
+    /// so its root sits at `at`.
+    fn stub(deg: f64, at: [f64; 3]) -> Shell {
+        let (p, t) = crate::ops::garment::dress_form_arm(1.0, 12);
+        let root = [0.13, crate::ops::garment::FORM_BASE as f64 + 0.465, 0.0];
+        let r = (deg + crate::ops::garment::ARM_ANGLE_DEG).to_radians();
+        let (c, s) = (r.cos(), r.sin());
+        let p = p
+            .iter()
+            .map(|q| {
+                let d = [
+                    q[0] as f64 - root[0],
+                    q[1] as f64 - root[1],
+                    q[2] as f64 - root[2],
+                ];
+                [
+                    (at[0] + c * d[0] - s * d[1]) as f32,
+                    (at[1] + s * d[0] + c * d[1]) as f32,
+                    (at[2] + d[2]) as f32,
+                ]
+            })
+            .collect();
+        (p, t)
+    }
+
+    fn join(parts: &[Shell]) -> Shell {
+        let mut out: Shell = (Vec::new(), Vec::new());
+        for (p, t) in parts {
+            let b = out.0.len() as u32;
+            out.0.extend_from_slice(p);
+            out.1.extend(t.iter().map(|t| t.map(|v| v + b)));
+        }
+        out
+    }
+
+    #[test]
+    fn legs_heads_and_buttons_collide_but_are_not_arms() {
+        let base = crate::ops::garment::FORM_BASE as f64;
+        let form = crate::ops::garment::dress_form_with_arms(48);
+        let (top, _) = (
+            FormFit::measure(&crate::ops::garment::dress_form(48).0)
+                .unwrap()
+                .top as f64,
+            0,
+        );
+        // Legs straight down under the torso, a head on top, a button on
+        // the chest (a small piece, 8 vertices).
+        let leg_l = stub(-90.0, [0.09, base - 0.01, 0.0]);
+        let leg_r = stub(-90.0, [-0.09, base - 0.01, 0.0]);
+        // Pointing straight up, its axis turned towards +X is no arm.
+        let head = stub(90.0, [0.0, top + 0.03, 0.0]);
+        let button: Shell = (
+            vec![
+                [0.0, 1.2, 0.16],
+                [0.01, 1.2, 0.16],
+                [0.0, 1.21, 0.16],
+                [0.0, 1.2, 0.17],
+            ],
+            vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+        );
+        let all = join(&[form.clone(), leg_l, leg_r, head, button]);
+        let shells = Shells::split(&all.0, &all.1).unwrap();
+        assert_eq!(shells.others.len(), 6);
+        assert_eq!(
+            shells.torso.0.len(),
+            crate::ops::garment::dress_form(48).0.len()
+        );
+        let torso =
+            ClothCollider::from_triangles(shells.torso.0.clone(), shells.torso.1.clone()).unwrap();
+        let fit = FormFit::measure(&shells.torso.0).unwrap();
+        let arms = find_arms(&shells.others, &torso, &fit, &TshirtParams::default()).unwrap();
+        assert_eq!(arms.len(), 2);
+        assert!(
+            arms.iter().all(|a| a.point[1] > base + 0.3),
+            "{:?}",
+            arms.iter().map(|a| a.point).collect::<Vec<_>>()
+        );
+        // The legs alone (no arms): none of them is taken for an arm.
+        let legs_only = join(&[
+            crate::ops::garment::dress_form(48),
+            stub(-90.0, [0.09, base - 0.01, 0.0]),
+        ]);
+        let shells = Shells::split(&legs_only.0, &legs_only.1).unwrap();
+        assert!(
+            find_arms(&shells.others, &torso, &fit, &TshirtParams::default())
+                .unwrap()
+                .is_empty()
+        );
+        // The shirt sews on the full form and collides with every piece.
+        let p = TshirtParams {
+            target_vertices: 1500,
+            ..Default::default()
+        };
+        let g = tshirt(&p, Some((&all.0, &all.1))).unwrap();
+        assert_eq!(edge_report(&g.triangles).1, 0);
+    }
+
+    #[test]
+    fn two_arms_on_one_side_are_refused_by_name() {
+        let base = crate::ops::garment::FORM_BASE as f64;
+        let form = crate::ops::garment::dress_form_with_arms(48);
+        let extra = stub(0.0, [0.14, base + 0.43, 0.06]);
+        let all = join(&[form, extra]);
+        let e = tshirt(
+            &TshirtParams {
+                target_vertices: 800,
+                ..Default::default()
+            },
+            Some((&all.0, &all.1)),
+        )
+        .unwrap_err();
+        match e {
+            GarmentError::BadOption("form", m) => {
+                assert!(m.contains("+X side") && m.contains("piece"), "{m}")
+            }
+            e => panic!("{e}"),
+        }
+    }
+
+    #[test]
+    fn a_seam_split_form_welds_to_the_same_shirt() {
+        // Every triangle its own three vertices (as a glTF file split at
+        // every edge would be): welded back, the same form and the same shirt.
+        let (fp, ft) = crate::ops::garment::dress_form_with_arms(48);
+        let sp: Vec<Point3> = ft.iter().flat_map(|t| t.map(|v| fp[v as usize])).collect();
+        let st: Vec<[u32; 3]> = (0..ft.len() as u32)
+            .map(|i| [3 * i, 3 * i + 1, 3 * i + 2])
+            .collect();
+        let shells = Shells::split(&sp, &st).unwrap();
+        assert_eq!(shells.others.len(), 2);
+        let p = TshirtParams {
+            target_vertices: 1500,
+            ..Default::default()
+        };
+        let a = tshirt(&p, None).unwrap();
+        let b = tshirt(&p, Some((&sp, &st))).unwrap();
+        assert_eq!(a.positions, b.positions);
+        // Too many pieces: weld it first.
+        let mut many = (fp.clone(), ft.clone());
+        for i in 0..70 {
+            let b = many.0.len() as u32;
+            let x = 2.0 + i as f32 * 0.1;
+            many.0.extend([
+                [x, 0.0, 0.0],
+                [x + 0.01, 0.0, 0.0],
+                [x, 0.01, 0.0],
+                [x, 0.0, 0.01],
+            ]);
+            many.1.extend([
+                [b, b + 2, b + 1],
+                [b, b + 1, b + 3],
+                [b, b + 3, b + 2],
+                [b + 1, b + 2, b + 3],
+            ]);
+        }
+        match tshirt(&p, Some((&many.0, &many.1))) {
+            Err(GarmentError::BadOption("form", m)) => assert!(m.contains("weld it first"), "{m}"),
+            r => panic!("{:?}", r.map(|_| ())),
+        }
+    }
+
+    #[test]
+    fn arm_axes_point_away_from_the_torso() {
+        // An arm hanging nearly straight down beside the torso (more down
+        // than sideways) is no arm; one level with the shoulder points out.
+        let base = crate::ops::garment::FORM_BASE as f64;
+        let torso_m = crate::ops::garment::dress_form(48);
+        let torso = ClothCollider::from_triangles(torso_m.0.clone(), torso_m.1.clone()).unwrap();
+        let fit = FormFit::measure(&torso_m.0).unwrap();
+        let p = TshirtParams::default();
+        let down = stub(-75.0, [0.17, base + 0.45, 0.0]);
+        assert!(find_arms(&[down], &torso, &fit, &p).unwrap().is_empty());
+        let level = stub(0.0, [0.15, base + 0.45, 0.0]);
+        let a = find_arms(&[level], &torso, &fit, &p).unwrap();
+        assert_eq!(a.len(), 1);
+        assert!(a[0].dir[0] > 0.95, "{:?}", a[0].dir);
+        // A ball by the shoulder has no long axis: the default direction.
+        let ball: Shell = {
+            let (p, t) = crate::ops::garment::dress_form_arm(1.0, 12);
+            let c = [0.2f32, base as f32 + 0.44, 0.0];
+            // squash the capsule into a ball around c
+            let n = p.len() as f32;
+            let m = [0, 1, 2].map(|k| p.iter().map(|q| q[k]).sum::<f32>() / n);
+            let p = p
+                .iter()
+                .map(|q| {
+                    let d = [q[0] - m[0], q[1] - m[1], q[2] - m[2]];
+                    let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-6);
+                    [
+                        c[0] + 0.045 * d[0] / l,
+                        c[1] + 0.045 * d[1] / l,
+                        c[2] + 0.045 * d[2] / l,
+                    ]
+                })
+                .collect();
+            (p, t)
+        };
+        let a = find_arms(&[ball], &torso, &fit, &p).unwrap();
+        assert_eq!(a.len(), 1);
+        let deg = (-a[0].dir[1]).asin().to_degrees();
+        assert!((deg - DEFAULT_SLEEVE_DEG).abs() < 1e-6, "{deg}");
+    }
+
     #[test]
     fn fit_takes_in_the_waist_and_keeps_the_shirt_sound() {
         // Mean distance from the Y axis of the shirt's vertices around the
-        // form's waist (y 1.10..1.14), per fit.
-        let mut waist = Vec::new();
+        // form's waist, per fit, and the side profile with no bump.
+        let (fp, ft) = crate::ops::garment::dress_form(48);
+        let fit_m = FormFit::measure(&fp).unwrap();
+        let depth = DepthMap::new(&fp, &ft);
+        let mut ring = Vec::new();
+        let mut bumps = Vec::new();
+        // The default chest leaves the form little room: slim is clamped
+        // to what clears it (about regular's inset).
+        let tight = form_waist(
+            &TshirtParams {
+                fit: Fit::Slim,
+                ..Default::default()
+            },
+            &fit_m,
+            &depth,
+        );
+        assert!(
+            tight.inset > 0.01 && tight.inset < Fit::Slim.waist_inset(),
+            "{tight:?}"
+        );
+        // With 8 cm more chest there is room for all of it.
         for fit in [Fit::Boxy, Fit::Regular, Fit::Slim] {
             let p = TshirtParams {
                 target_vertices: 3000,
+                chest: 1.12,
                 fit,
                 ..Default::default()
             };
+            let wst = form_waist(&p, &fit_m, &depth);
+            let hy = p.length as f64;
+            let v_ua = hy - p.armhole_depth as f64;
+            if fit == Fit::Boxy {
+                assert_eq!(wst, Waist::default());
+            } else {
+                // At the form's narrowest, at least the span under the
+                // underarm, and in by at most the fit's inset.
+                assert!(
+                    wst.y >= 0.02 && wst.y <= v_ua - WAIST_MIN_SPAN + 1e-9,
+                    "{wst:?}"
+                );
+                assert!((wst.inset - fit.waist_inset()).abs() < 1e-12, "{wst:?}");
+                let y0 = hps_y(&p, &fit_m) - hy;
+                let at = |v: f64| depth.section((y0 + v) as f32).unwrap().0;
+                let mut v = 0.02;
+                while v <= v_ua - WAIST_MIN_SPAN {
+                    assert!(at(wst.y) <= at(v), "{v} narrower than the waist {}", wst.y);
+                    v += 0.005;
+                }
+            }
+            // tshirt_pattern uses the built-in form's waist too.
             let pat = tshirt_pattern(&p).unwrap();
-            // The pattern: in at the waist by the inset, a little out at the hem.
-            let side = &pat.panels[FRONT].edges[1].segs;
-            let pts = super::super::sample(side, 256);
+            let pts = super::super::sample(&pat.panels[FRONT].edges[1].segs, 256);
             let w = p.chest as f64 / 4.0;
             let min_x = pts.iter().map(|q| q[0]).fold(f64::MAX, f64::min);
-            assert!(
-                (w - min_x - fit.waist_inset()).abs() < 1e-3,
-                "{fit:?} {min_x}"
-            );
+            assert!((w - min_x - wst.inset).abs() < 1e-3, "{fit:?} {min_x}");
             let g = tshirt(&p, None).unwrap();
             assert_eq!(edge_report(&g.triangles).1, 0);
             assert!(g.p95_strain < 0.06, "{fit:?} p95 {}", g.p95_strain);
+            let wy = (hps_y(&p, &fit_m) - hy + wst.y.max(0.2)) as f32;
             let r: Vec<f32> = g
                 .positions
                 .iter()
-                .filter(|q| (1.10..1.14).contains(&q[1]))
+                .filter(|q| (q[1] - wy).abs() < 0.02)
                 .map(|q| (q[0] * q[0] + q[2] * q[2]).sqrt())
                 .collect();
-            waist.push(r.iter().sum::<f32>() / r.len() as f32);
+            ring.push(r.iter().sum::<f32>() / r.len() as f32);
+            // The side profile (widest |x| per 1 cm row, hem + 2 cm to
+            // underarm - 3 cm): down to the waist and up again, no bump
+            // (a rise of more than 2 mm followed by a fall).
+            let ymin = g.positions.iter().map(|q| q[1]).fold(f32::MAX, f32::min);
+            let top = (hps_y(&p, &fit_m) - p.armhole_depth as f64 - 0.03) as f32;
+            let mut prof = Vec::new();
+            let mut y = ymin + 0.02;
+            while y < top {
+                let x = g
+                    .positions
+                    .iter()
+                    .filter(|q| (q[1] - y).abs() < 0.005 && q[0] > 0.0)
+                    .map(|q| q[0])
+                    .fold(0.0f32, f32::max);
+                prof.push(x);
+                y += 0.01;
+            }
+            // Smoothed over 3 rows; the bump is the largest rise above a
+            // running low that is followed by a fall below it again.
+            let sm: Vec<f32> = (1..prof.len() - 1)
+                .map(|i| (prof[i - 1] + prof[i] + prof[i + 1]) / 3.0)
+                .collect();
+            let mut bump = 0.0f32;
+            for i in 0..sm.len() {
+                for j in i + 1..sm.len() {
+                    for k in j + 1..sm.len() {
+                        if sm[k] <= sm[i] {
+                            bump = bump.max(sm[j] - sm[i]);
+                        }
+                    }
+                }
+            }
+            bumps.push(bump);
+            eprintln!(
+                "FIT {fit:?} waist {wst:?} ring {:.4} p95 {:.4} bump {bump:.4} profile {:?}",
+                ring[ring.len() - 1],
+                g.p95_strain,
+                sm
+            );
         }
-        assert!(waist[0] > waist[1] && waist[1] > waist[2], "{waist:?}");
+        assert!(ring[0] > ring[1] && ring[1] > ring[2], "{ring:?}");
+        // No bump beyond the straight shirt's own drape (+ 2 mm).
+        assert!(
+            bumps[1] <= bumps[0] + 0.002 && bumps[2] <= bumps[0] + 0.002,
+            "{bumps:?}"
+        );
     }
 
     #[test]

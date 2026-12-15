@@ -475,11 +475,16 @@ impl Session {
             Command::Garment {
                 kind,
                 target_vertices,
+                arms,
                 ..
             } => match kind {
                 // A fixed small mesh.
                 super::GarmentKindArg::DressForm => Some(Prediction::new_object(
-                    crate::ops::garment::dress_form_with_arms(48).1.len() as u64,
+                    if arms.unwrap_or(true) {
+                        crate::ops::garment::dress_form_with_arms(48).1.len()
+                    } else {
+                        crate::ops::garment::dress_form(48).1.len()
+                    } as u64,
                 )),
                 // About two triangles per vertex; counts land within 5 %.
                 // Bad sizes are refused by the op itself (naming the
@@ -1011,8 +1016,12 @@ impl Session {
             return Ok(());
         };
         let field = match cmd {
-            Command::HairGenerate { density: Some(_), .. }
-            | Command::HairInterpolate { density: Some(_), .. } => "density",
+            Command::HairGenerate {
+                density: Some(_), ..
+            }
+            | Command::HairInterpolate {
+                density: Some(_), ..
+            } => "density",
             Command::HairCurl { .. } => "subdivision",
             _ => "count",
         };
@@ -1023,7 +1032,9 @@ impl Session {
             limit_kind: Some(kind.into()),
             field: Some(field.into()),
             hint: match cmd {
-                Command::HairCurl { .. } => "lower subdivision (estimated_faces counts strand points here)",
+                Command::HairCurl { .. } => {
+                    "lower subdivision (estimated_faces counts strand points here)"
+                }
                 _ => "lower count, density or points (estimated_faces counts strand points here)",
             }
             .into(),
@@ -1033,7 +1044,9 @@ impl Session {
         }
         // A stroke or a curl replaces its own object's points.
         let replaced = match cmd {
-            Command::HairStroke { object, .. } | Command::HairCurl { object, .. } => Some(object.as_str()),
+            Command::HairStroke { object, .. } | Command::HairCurl { object, .. } => {
+                Some(object.as_str())
+            }
             _ => None,
         };
         let total = self
