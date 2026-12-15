@@ -1998,13 +1998,19 @@ A garment sewn from a pattern, as a new object. `kind`:
   underarms with the same number of vertices on both edges of each seam,
   so the seams weld vertex to vertex (no open seams, no non-manifold
   edges). The shirt is placed around `form` (default: the built-in dress
-  form) with its shoulder seams on the form's shoulders, then relaxed
+  form with its arms) with its shoulder seams on the form's shoulders and
+  each sleeve along the form's arm on that side (an arm is a separate
+  closed shell of `form` off to one side; without one the sleeves start
+  40 degrees down), then relaxed
   towards its pattern lengths (on a coarse copy, so every resolution gets
   the same shape). Sizes in metres; defaults fit the built-in form with a
   little ease.
 * `dress_form`: the built-in dress form: a closed torso (elliptical
-  sections, no head or arms) facing +Z, from y = 0.9 to about 1.52,
-  centred on the Y axis. Takes only `name`.
+  sections, no head) facing +Z, from y = 0.9 to about 1.52, centred on
+  the Y axis, with two short arm stubs like a shop mannequin's (tapered
+  capsules sloping 25 degrees down, reaching x = ±0.35; separate closed
+  shells that start inside the torso). Takes `name` and `arms` (default
+  true; false: the torso alone).
 
 The shirt has corner UVs in pattern metres (`uv0`; continuous inside each
 panel, broken at the seams), face tags `front`, `back`, `sleeves` and
@@ -2048,7 +2054,8 @@ for the armhole that the sleeve would be under 6 cm across at the bicep
 panel's outline cross itself (the field that shapes that part:
 `neck_depth`, `back_neck_depth`, `armhole_depth`, `shoulder_drop` or
 `cap_height`); a chest too small to go round the form (`chest`, with the
-least that fits); T-shirt fields with `dress_form` (`kind`). The options
+least that fits); T-shirt fields with `dress_form` (`kind`); `arms` with
+`tshirt` (`arms`). The options
 are checked before the face budget, so above about 95,000
 `target_vertices` a valid shirt is refused with `budget_exceeded`
 (`max_faces`, default 200,000) unless `set_limits` raises it.

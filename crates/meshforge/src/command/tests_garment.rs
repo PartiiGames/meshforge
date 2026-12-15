@@ -132,3 +132,37 @@ fn a_strained_shirt_comes_with_a_warning() {
     );
     assert!(!r["warnings"].to_string().contains("stretched"), "{r}");
 }
+
+#[test]
+fn dress_form_arms_are_optional_and_only_for_the_form() {
+    let mut s = Session::new();
+    let with = ok(
+        &mut s,
+        json!({"op":"garment","kind":"dress_form","name":"a"}),
+    );
+    let without = ok(
+        &mut s,
+        json!({"op":"garment","kind":"dress_form","name":"b","arms":false}),
+    );
+    let faces = |s: &Session, n: &str| s.objects[s.require(n).unwrap()].mesh.num_faces();
+    assert_eq!(
+        faces(&s, "a"),
+        crate::ops::garment::dress_form_with_arms(48).1.len(),
+        "{with}"
+    );
+    assert_eq!(
+        faces(&s, "b"),
+        crate::ops::garment::dress_form(48).1.len(),
+        "{without}"
+    );
+    let e = err(
+        &mut s,
+        json!({"op":"garment","kind":"tshirt","arms":true,"target_vertices":800}),
+    );
+    assert_eq!(e["field"], "arms", "{e}");
+    // A shirt on the armless form still sews (sleeves 40 degrees down).
+    ok(
+        &mut s,
+        json!({"op":"garment","kind":"tshirt","form":"b","target_vertices":800}),
+    );
+}

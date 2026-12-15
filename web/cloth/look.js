@@ -161,7 +161,12 @@ float relief() {
     float fw = fwidth(vAlong);
     float st = 0.5 + 0.5 * cos(6.2831853 * vAlong / 0.0035);
     float aa = 1.0 - smoothstep(0.001, 0.002, fw);
-    float rows = groove(e, uBand - 0.004, 0.0007) + groove(e, uBand - 0.0105, 0.0007);
+    // The rows are grooves across the edge distance: fade them where they
+    // are finer than a pixel (they sparkle there), as the stitches fade
+    // along the edge.
+    float fe = fwidth(e);
+    float rows = (groove(e, uBand - 0.004, 0.0007) + groove(e, uBand - 0.0105, 0.0007))
+      * (1.0 - smoothstep(0.0006, 0.0014, fe));
     h -= 0.0003 * rows * mix(1.0, st, aa);
   }
   // Where the band or the hem meets the body.

@@ -1546,6 +1546,9 @@ pub enum Command {
         /// Object name. Default: the kind, made unique.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
+        /// Dress_form: with arm stubs (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        arms: Option<bool>,
         /// Tshirt: the object to fit around (closed, Y up, facing +Z, centred on the Y axis). Default: the built-in dress form.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         form: Option<String>,
@@ -3885,7 +3888,7 @@ pub struct NoiseArg {
 pub enum GarmentKindArg {
     /// Crew-neck T-shirt with set-in sleeves.
     Tshirt,
-    /// The built-in dress form (a torso without head or arms).
+    /// The built-in dress form (a torso with short arm stubs, no head).
     DressForm,
 }
 

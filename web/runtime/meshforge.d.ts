@@ -512,7 +512,7 @@ declare module "meshforge" {
     capHeight?: number;
     /** Width of the neck band and hems a renderer draws (0..0.08), echoed as report.band; the mesh does not change with it. Default 0.018. */
     band?: number;
-    /** The form to fit around (closed triangles, Y up, facing +Z, centred on the Y axis). Default: the built-in dress form. */
+    /** The form to fit around (closed triangles, Y up, facing +Z, centred on the Y axis; separate closed shells off to either side are arms, and each sleeve is placed along the arm on its side). Default: the built-in dress form with its arm stubs. */
     form?: GarmentFormInput;
   }
   /** A form for garment(): triangles only (three indices each). */

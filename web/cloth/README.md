@@ -20,12 +20,19 @@ turning, swaying dress form.
   neckline, a thicker band there with a rib at the neck and cover-stitch
   lines at the hems (bump in the shader), so no raw inside faces show.
 * `garment.js`: the dress form (an abstract torso of elliptical sections,
-  no head or arms; the same profile as the Rust `dress_form`),
+  no head; the same profile as the Rust `dress_form`), `formArm(side)` its
+  short arm stubs (tapered capsules sloping 25 degrees down, like a shop
+  mannequin's; the same surface as the Rust `dress_form_arm`; each its own
+  collider so the sleeves hang on something), `joinMeshes` (torso and arms
+  as one triangle list for `garment({form})`),
   `formMatrix(t)` its motion (a turn of up to 30 degrees, a tilt and a
   sway, period 4 s), and the earlier quad-grid `tshirt({targetVerts})`
   (two panels sewn at the sides, shoulder line and under the sleeves),
   kept for the API tests and as `bench shirt=grid`.
 * `app.js`: the demo page (fabric, size, substeps, play/pause, ms per step).
+  `?arms=0` drops the arm stubs. It draws at twice the CSS resolution
+  (`?pixelRatio=1` for 1:1): seams and folds are sharper than a pixel at
+  the default view and break up into specks when drawn 1:1.
   `?build=full` runs it on the full build, `?build=threads` on the threads
   build (see below).
 * `bench.html`, `bench.js`, `bench-worker.js`: ms per frame in a Worker,

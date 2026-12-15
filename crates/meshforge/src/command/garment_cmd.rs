@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::attr::{AttrData, AttrDomain, UV0};
-use crate::ops::garment::{dress_form, tshirt, TshirtParams};
+use crate::ops::garment::{dress_form, dress_form_with_arms, tshirt, TshirtParams};
 
 /// The T-shirt sizes of a `garment` command over the defaults.
 pub(super) fn tshirt_params(cmd: &Command) -> Result<TshirtParams, CommandError> {
@@ -68,7 +68,11 @@ impl Session {
         cmd: &Command,
     ) -> Result<CommandResult, CommandError> {
         let Command::Garment {
-            kind, name, form, ..
+            kind,
+            name,
+            form,
+            arms,
+            ..
         } = cmd
         else {
             unreachable!("garment_cmd takes a garment command")
@@ -90,10 +94,14 @@ impl Session {
                 if form.is_some() || tshirt_fields_set(cmd) {
                     return Err(CommandError::invalid(
                         "kind",
-                        "dress_form takes only name: the T-shirt sizes and form are for kind tshirt",
+                        "dress_form takes only name and arms: the T-shirt sizes and form are for kind tshirt",
                     ));
                 }
-                let (pos, tris) = dress_form(48);
+                let (pos, tris) = if arms.unwrap_or(true) {
+                    dress_form_with_arms(48)
+                } else {
+                    dress_form(48)
+                };
                 let idx: Vec<u32> = tris.iter().flatten().copied().collect();
                 let mesh =
                     Mesh::from_triangles(&pos, &idx).map_err(|e| CommandError::OpFailed {
@@ -103,6 +111,12 @@ impl Session {
                 (mesh, None, Vec::new())
             }
             GarmentKindArg::Tshirt => {
+                if arms.is_some() {
+                    return Err(CommandError::invalid(
+                        "arms",
+                        "arms is for kind dress_form: a tshirt fits its form's arms, if it has any",
+                    ));
+                }
                 let p = tshirt_params(cmd)?;
                 let form_mesh = match form {
                     Some(f) => {

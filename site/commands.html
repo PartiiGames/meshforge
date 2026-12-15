@@ -1626,13 +1626,19 @@ lattice, smoothed), and sewn at the shoulders, sides, armholes and
 underarms with the same number of vertices on both edges of each seam,
 so the seams weld vertex to vertex (no open seams, no non-manifold
 edges). The shirt is placed around <code>form</code> (default: the built-in dress
-form) with its shoulder seams on the form's shoulders, then relaxed
+form with its arms) with its shoulder seams on the form's shoulders and
+each sleeve along the form's arm on that side (an arm is a separate
+closed shell of <code>form</code> off to one side; without one the sleeves start
+40 degrees down), then relaxed
 towards its pattern lengths (on a coarse copy, so every resolution gets
 the same shape). Sizes in metres; defaults fit the built-in form with a
 little ease.</li>
 <li><code>dress_form</code>: the built-in dress form: a closed torso (elliptical
-sections, no head or arms) facing +Z, from y = 0.9 to about 1.52,
-centred on the Y axis. Takes only <code>name</code>.</li>
+sections, no head) facing +Z, from y = 0.9 to about 1.52, centred on
+the Y axis, with two short arm stubs like a shop mannequin's (tapered
+capsules sloping 25 degrees down, reaching x = ±0.35; separate closed
+shells that start inside the torso). Takes <code>name</code> and <code>arms</code> (default
+true; false: the torso alone).</li>
 </ul>
 <p>The shirt has corner UVs in pattern metres (<code>uv0</code>; continuous inside each
 panel, broken at the seams), face tags <code>front</code>, <code>back</code>, <code>sleeves</code> and
@@ -1673,7 +1679,8 @@ for the armhole that the sleeve would be under 6 cm across at the bicep
 panel's outline cross itself (the field that shapes that part:
 <code>neck_depth</code>, <code>back_neck_depth</code>, <code>armhole_depth</code>, <code>shoulder_drop</code> or
 <code>cap_height</code>); a chest too small to go round the form (<code>chest</code>, with the
-least that fits); T-shirt fields with <code>dress_form</code> (<code>kind</code>). The options
+least that fits); T-shirt fields with <code>dress_form</code> (<code>kind</code>); <code>arms</code> with
+<code>tshirt</code> (<code>arms</code>). The options
 are checked before the face budget, so above about 95,000
 <code>target_vertices</code> a valid shirt is refused with <code>budget_exceeded</code>
 (<code>max_faces</code>, default 200,000) unless <code>set_limits</code> raises it.

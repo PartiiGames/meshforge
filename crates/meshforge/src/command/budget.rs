@@ -479,7 +479,7 @@ impl Session {
             } => match kind {
                 // A fixed small mesh.
                 super::GarmentKindArg::DressForm => Some(Prediction::new_object(
-                    crate::ops::garment::dress_form(48).1.len() as u64,
+                    crate::ops::garment::dress_form_with_arms(48).1.len() as u64,
                 )),
                 // About two triangles per vertex; counts land within 5 %.
                 // Bad sizes are refused by the op itself (naming the

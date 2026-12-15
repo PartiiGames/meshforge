@@ -6,10 +6,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { createApi, MeshforgeError } from '../runtime/meshforge-core.js';
-import { tshirt, dressForm, formMatrix } from '../cloth/garment.js';
+import { tshirt, dressForm, formArm, joinMeshes, formMatrix } from '../cloth/garment.js';
 
 /** Pinned with `garment_hash_is_pinned` in crates/meshforge/src/ops/garment/tshirt.rs: re-pin both together. */
-const GARMENT_HASH = '74c4abf2288ec8a6';
+const GARMENT_HASH = 'a7fd4bc70da0ea34';
 import { hashF32 } from '../cloth/bench.js';
 
 const api = async (dir, name) => {
@@ -592,3 +592,34 @@ test('garment: the default shirt has the same bits as the native build (GARMENT_
   assert.equal(fnv(g.positions), GARMENT_HASH);
 });
 
+test('garment on the form with arm stubs: sleeves hang on the arms, three colliders', async () => {
+  const arms = [formArm(1, 24), formArm(-1, 24)];
+  for (const [i, a] of arms.entries()) {
+    const side = i === 0 ? 1 : -1;
+    let maxX = -Infinity;
+    for (let k = 0; k < a.positions.length; k += 3) maxX = Math.max(maxX, side * a.positions[k]);
+    assert.ok(maxX > 0.33 && maxX < 0.37, `arm reaches ${maxX}`);
+    // Closed: every edge in exactly two triangles.
+    const count = new Map();
+    for (let t = 0; t < a.indices.length; t += 3) {
+      for (let k = 0; k < 3; k++) {
+        const [u, v] = [a.indices[t + k], a.indices[t + ((k + 1) % 3)]];
+        const key = Math.min(u, v) * 1e6 + Math.max(u, v);
+        count.set(key, (count.get(key) ?? 0) + 1);
+      }
+    }
+    assert.ok([...count.values()].every((c) => c === 2));
+  }
+  const parts = [form, ...arms];
+  const shirt = mf.garment({ kind: 'tshirt', targetVertices: 1500, form: joinMeshes(parts) });
+  assert.ok(shirt.report.p95_strain < 0.08, JSON.stringify(shirt.report));
+  const cloth = await mf.cloth({ mesh: { positions: shirt.positions, indices: shirt.indices }, colliders: parts, pins: [{ vertices: shirt.pins, collider: 0 }], preset: 'cotton', substeps: 8, fps: 30 });
+  for (let f = 1; f <= 6; f++) {
+    const m = formMatrix(f / 30);
+    for (let i = 0; i < parts.length; i++) cloth.setColliderTransform(i, m);
+    await cloth.step(1);
+  }
+  assert.ok(cloth.positions.every(Number.isFinite));
+  assert.equal(cloth.report().penetrations, 0);
+  cloth.free();
+});

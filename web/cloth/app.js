@@ -14,7 +14,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { createApi } from '../runtime/meshforge-core.js';
-import { dressForm, formMatrix, FORM_BASE } from './garment.js';
+import { dressForm, formArm, joinMeshes, formMatrix, FORM_BASE } from './garment.js';
 import { garmentLook } from './look.js';
 
 const q = new URLSearchParams(location.search);
@@ -40,7 +40,11 @@ for (const [k, el] of [['preset', $('preset')], ['verts', $('verts')], ['substep
 
 // Scene.
 const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+// Always draw at twice the CSS resolution (at most 2x): welded seams and
+// folds are sharper than a pixel at the default view, and drawn 1:1 they
+// break up into light and dark specks along their length (measured: the
+// side view's seams lose them at 2x); one garment is cheap to fill.
+renderer.setPixelRatio(Number(q.get('pixelRatio') ?? 2));
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 view.prepend(renderer.domElement);
 const scene = new THREE.Scene();
@@ -59,17 +63,24 @@ const floor = new THREE.Mesh(new THREE.CircleGeometry(1.5, 64), new THREE.MeshSt
 floor.rotation.x = -Math.PI / 2;
 scene.add(floor);
 
-// The dress form (collider and visual share its rest positions) on a stand.
+// The dress form (collider and visual share its rest positions) on a stand,
+// with short arm stubs (each its own collider, so the sleeves hang on
+// something; &arms=0 for the bare torso).
 const form = dressForm(48);
+const arms = q.get('arms') === '0' ? [] : [formArm(1, 24), formArm(-1, 24)];
+const formParts = [form, ...arms];
 const formGroup = new THREE.Group();
 formGroup.matrixAutoUpdate = false;
 scene.add(formGroup);
 {
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(form.positions, 3));
-  g.setIndex(new THREE.BufferAttribute(form.indices, 1));
-  g.computeVertexNormals();
-  formGroup.add(new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: Number(q.get('formColor') ?? 0xd9cbb4), roughness: 0.8 })));
+  const skin = new THREE.MeshStandardMaterial({ color: Number(q.get('formColor') ?? 0xd9cbb4), roughness: 0.8 });
+  for (const part of formParts) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(part.positions, 3));
+    g.setIndex(new THREE.BufferAttribute(part.indices, 1));
+    g.computeVertexNormals();
+    formGroup.add(new THREE.Mesh(g, skin));
+  }
   const wood = new THREE.MeshStandardMaterial({ color: 0x5b4636, roughness: 0.6 });
   const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, FORM_BASE, 16), wood);
   pole.position.y = FORM_BASE / 2;
@@ -97,11 +108,11 @@ async function reset() {
     shirtMesh.material.dispose();
   }
   const g0 = performance.now();
-  const shirt = mf.garment({ kind: 'tshirt', targetVertices: Number($('verts').value), form });
+  const shirt = mf.garment({ kind: 'tshirt', targetVertices: Number($('verts').value), form: joinMeshes(formParts) });
   garmentInfo = { ms: performance.now() - g0, ...shirt.report };
   cloth = await mf.cloth({
     mesh: { positions: shirt.positions, indices: shirt.indices },
-    colliders: [form],
+    colliders: formParts,
     pins: [{ vertices: shirt.pins, collider: 0 }],
     preset: $('preset').value,
     substeps: Number($('substeps').value),
@@ -123,7 +134,7 @@ async function reset() {
 async function simFrame() {
   t += 1 / FPS;
   const m = $('moving').checked ? formMatrix(t) : formMatrix(0);
-  cloth.setColliderTransform(0, m);
+  for (let i = 0; i < formParts.length; i++) cloth.setColliderTransform(i, m);
   const info = await cloth.step(1);
   frameMs.push(info.ms);
   if (frameMs.length > 60) frameMs.shift();

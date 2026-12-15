@@ -1214,10 +1214,11 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "garment",
-        summary: "A garment sewn from a pattern, as a new object ready for cloth_simulate. tshirt: crew-neck T-shirt, front + back + two set-in sleeves (smooth outlines, even triangles, welded seams) placed around form (default: the built-in dress form) with its shoulder seams on the form's shoulders; corner UVs in pattern metres; tags front, back, sleeves, shoulders (pin those); reply garment {vertices, triangles, pins, spacing, p95_strain, max_strain, panels}. dress_form: the built-in torso form (y 0.9..1.52, facing +Z).",
+        summary: "A garment sewn from a pattern, as a new object ready for cloth_simulate. tshirt: crew-neck T-shirt, front + back + two set-in sleeves (smooth outlines, even triangles, welded seams) placed around form (default: the built-in dress form with arms) with its shoulder seams on the form's shoulders and its sleeves along the form's arm shells, if any; corner UVs in pattern metres; tags front, back, sleeves, shoulders (pin those); reply garment {vertices, triangles, pins, spacing, p95_strain, max_strain, panels}. dress_form: the built-in torso form (y 0.9..1.52, facing +Z) with arm stubs (arms false: without).",
         fields: &[
             Field::req("kind", "string", "What to make.").enums(&["tshirt", "dress_form"]),
             Field::opt("name", "string", "Object name. Default: the kind, made unique."),
+            Field::opt("arms", "bool", "dress_form: short arm stubs sloping 25 degrees down (separate closed shells; a tshirt's sleeves hang on them).").def("true"),
             Field::opt("form", "string", "tshirt: the object to fit around (closed, Y up, facing +Z, centred on the Y axis). Default: the built-in dress form."),
             Field::opt("target_vertices", "int", "tshirt: about this many vertices (lands within a few %).").def("6000").range(500.0, 200000.0),
             Field::opt("chest", "number", "tshirt: chest circumference, m.").def("1.04").range(0.4, 2.5),
