@@ -7,10 +7,12 @@
 // built in. Another backend registers a factory with
 // `meshforge.registerClothBackend(name, factory)`:
 //
-//   factory(opts, ctx) -> Promise<engine | null>
+//   factory(opts, ctx) -> engine | null | Promise<engine | null>
 //     opts: the checked options (camelCase, below); ctx: {glue, memory}.
-//     Resolve null when the backend cannot run here (no adapter): "auto"
-//     then falls back to the next backend, an explicit request throws.
+//     Return (or resolve) null when the backend cannot run here (no
+//     adapter), or throw: "auto" then falls back to the next backend and
+//     records why in `cloth.fallback` and `report().fallback`; an explicit
+//     request throws.
 //   engine: {
 //     backend: string, vertexCount: number, indices: Uint32Array,
 //     frame: number,
@@ -20,8 +22,9 @@
 //     report(): object, memoryBytes(): number, free(),
 //   }
 //
-// "auto" tries the registered backends in order ("gpu" first once one is
-// registered) and then "cpu".
+// "auto" tries the known accelerated backends that are registered (only
+// "gpu" so far: AUTO_ORDER), then "cpu". A backend registered under any
+// other name runs only when asked for by name.
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
@@ -60,6 +63,10 @@ const SOLVER_KEYS = {
   attachmentSlack: 'attachment_slack',
 };
 const OTHER_KEYS = ['mesh', 'colliders', 'pins', 'backend'];
+/** Registered backends "auto" tries, in this order, before "cpu". */
+export const AUTO_ORDER = ['gpu'];
+/** Most frames one step() may run (the engine's limit, meshforge::ops::cloth::MAX_FRAMES). */
+export const MAX_FRAMES = 100000;
 const ALL_KEYS = [...Object.keys(SOLVER_KEYS), ...OTHER_KEYS];
 const USAGE = 'meshforge.cloth({ mesh: {positions, indices, faceSizes?}, colliders: [{positions, indices}], pins: [{vertices, collider?}], preset: "cotton", substeps: 16, fps: 30, backend: "auto" })';
 
@@ -70,7 +77,16 @@ const f32 = (x, field) => {
 };
 const u32 = (x, field) => {
   if (x instanceof Uint32Array) return x;
-  if (Array.isArray(x) || ArrayBuffer.isView(x)) return Uint32Array.from(x);
+  if (Array.isArray(x) || (ArrayBuffer.isView(x) && !(x instanceof DataView))) {
+    // Uint32Array.from would turn NaN, 1.7 or "x" into valid-looking ids.
+    for (let i = 0; i < x.length; i++) {
+      const v = x[i];
+      if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > 0xffffffff) {
+        throw fail('invalid_argument', `${field}[${i}] must be a whole number in 0..4294967295, got ${typeof v === 'string' ? JSON.stringify(v) : String(v)}`, { field: `${field}[${i}]`, hint: USAGE });
+      }
+    }
+    return Uint32Array.from(x);
+  }
   throw fail('invalid_argument', `${field} must be a Uint32Array or an array of whole numbers`, { field, hint: USAGE });
 };
 
@@ -97,6 +113,9 @@ export function clothOptions(opts) {
   };
   const colliders = (opts.colliders ?? []).map((c, i) => {
     if (!c?.positions || !c?.indices) throw fail('invalid_argument', `colliders[${i}] needs positions and indices (triangles)`, { field: `colliders[${i}]`, hint: USAGE });
+    if (c.faceSizes != null) {
+      throw fail('invalid_argument', `colliders[${i}] takes triangles only (3 indices each): leave out faceSizes and triangulate it first`, { field: `colliders[${i}].faceSizes`, hint: USAGE });
+    }
     return { positions: f32(c.positions, `colliders[${i}].positions`), indices: u32(c.indices, `colliders[${i}].indices`) };
   });
   const pins = (opts.pins ?? []).map((p, i) => {
@@ -172,8 +191,11 @@ export function cpuEngine(opts, { glue, memory }) {
  * the next step; copy them (or set them into a BufferAttribute) to keep.
  */
 export class Cloth {
-  constructor(engine) {
+  constructor(engine, fallback = []) {
     this._e = engine;
+    /** Backends "auto" tried before this one and why each could not run: [{backend, reason}]. */
+    this.fallback = fallback;
+    this._queue = Promise.resolve();
     /** The backend that runs this cloth ("cpu", "gpu"). */
     this.backend = engine.backend;
     /** Vertices of the cloth. */
@@ -215,24 +237,37 @@ export class Cloth {
    * linearly over them. `onFrame(frame, cloth)` (optional) runs after each
    * frame with positions/normals readable. Resolves `{frames, frame, ms, backend}`.
    */
-  async step(frames = 1, onFrame) {
-    const e = this._engine;
-    if (!Number.isInteger(frames) || frames < 1) throw fail('invalid_argument', `frames must be a whole number >= 1, got ${frames}`, { field: 'frames' });
+  step(frames = 1, onFrame) {
+    // Steps run one after another: a step() called while another is in
+    // flight starts when that one ends (a failed step does not block the
+    // next).
+    const run = this._queue.then(() => this._step(frames, onFrame));
+    this._queue = run.catch(() => {});
+    return run;
+  }
+  async _step(frames, onFrame) {
+    void this._engine; // throws "freed" once freed
+    if (!Number.isInteger(frames) || frames < 1 || frames > MAX_FRAMES) {
+      throw fail('invalid_argument', `frames must be a whole number in 1..${MAX_FRAMES}, got ${frames}`, { field: 'frames' });
+    }
+    if (onFrame != null && typeof onFrame !== 'function') throw fail('invalid_argument', 'onFrame must be a function', { field: 'onFrame' });
     const t0 = performance.now();
     if (onFrame) {
       for (let k = 0; k < frames; k++) {
-        await e.advance(1, frames);
-        onFrame(e.frame, this);
+        // Re-read the engine after each await: free() (in onFrame or
+        // elsewhere) makes the next frame throw 'freed'.
+        await this._engine.advance(1, frames);
+        onFrame(this._engine.frame, this);
       }
     } else {
-      await e.advance(frames, frames);
+      await this._engine.advance(frames, frames);
     }
     this.lastStepMs = performance.now() - t0;
-    return { frames, frame: e.frame, ms: this.lastStepMs, backend: this.backend };
+    return { frames, frame: this._engine.frame, ms: this.lastStepMs, backend: this.backend };
   }
   /** `{backend, preset, frames, rms_speed, max_strain, penetrations, pins_bound, ...}`. */
   report() {
-    return this._engine.report();
+    return { ...this._engine.report(), fallback: this.fallback };
   }
   /** Bytes the simulation holds. */
   memoryBytes() {
@@ -250,7 +285,7 @@ export function clothBackends() {
   return {
     register(name, factory) {
       if (typeof name !== 'string' || name === 'auto' || name === 'cpu' || typeof factory !== 'function') {
-        throw fail('invalid_argument', 'registerClothBackend(name, factory): a new name (not "auto" or "cpu") and an async factory(opts, ctx)');
+        throw fail('invalid_argument', 'registerClothBackend(name, factory): a new name (not "auto" or "cpu") and a factory(opts, ctx) returning an engine, null, or a promise of one');
       }
       reg.set(name, factory);
     },
@@ -272,11 +307,21 @@ export function clothBackends() {
         if (!e) throw fail('backend_unavailable', `cloth backend '${want}' cannot run here`, { field: 'backend', hint: 'use backend "auto" to fall back to the CPU' });
         return new Cloth(e);
       }
-      for (const f of reg.values()) {
-        const e = await f(o, ctx).catch(() => null);
-        if (e) return new Cloth(e);
+      const fallback = [];
+      for (const name of AUTO_ORDER) {
+        const f = reg.get(name);
+        if (!f) continue;
+        let e = null;
+        try {
+          e = await f(o, ctx); // a sync factory works too
+        } catch (err) {
+          fallback.push({ backend: name, reason: String(err?.message ?? err) });
+          continue;
+        }
+        if (e) return new Cloth(e, fallback);
+        fallback.push({ backend: name, reason: 'cannot run here (the factory returned null)' });
       }
-      return new Cloth(cpuEngine(o, ctx));
+      return new Cloth(cpuEngine(o, ctx), fallback);
     },
   };
 }

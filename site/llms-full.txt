@@ -5096,7 +5096,7 @@ are done with.
 
 ## Cloth: a garment on a moving body
 
-`meshforge.cloth()` (since 0.5.0) simulates a garment frame by frame for a
+`meshforge.cloth()` (since 0.6.0) simulates a garment frame by frame for a
 live preview: give it the garment mesh, the colliders it rests on (a
 mannequin or a body, closed triangle meshes) and pins (vertices held in
 place, or bound to a collider's surface, like a collar on a mannequin).
@@ -5150,16 +5150,22 @@ Options: `preset` (`cotton`, `silk`, `denim`, `leather`, `rubber`, `wool`,
 `stretch`, `shear`, `bend`, `damping` over it; `substeps` (default 32) and
 `fps` (default 24): the cost of a frame grows with `substeps` x vertices;
 `thickness` (0.005 m), `friction` (0.5), `gravity`, `selfCollision`
-(off). `setColliderPose(i, positions)` takes a deformed body instead of a
-matrix. `step(k)` runs k frames with the colliders moving linearly to their
-new pose (`step(k, (frame, cloth) => ...)` reads each one). The garment's
-seams must be welded (shared vertices), and its faces must form a clean
-surface: a mesh the builder has to repair is refused (`invalid_argument`).
+(off). Colliders are triangles (no `faceSizes`). `setColliderTransform`
+takes an affine matrix (last row 0, 0, 0, 1); `setColliderPose(i,
+positions)` takes a deformed body instead. `step(k)` runs k frames (at
+most 100000) with the colliders moving linearly to their new pose
+(`step(k, (frame, cloth) => ...)` reads each one); a `step()` called while
+another is running waits for it. The garment's seams must be welded
+(shared vertices), and its faces must form a clean surface: a mesh the
+builder would split or drop faces from is refused (`invalid_argument`).
+Indices must be whole numbers (`1.5` or `NaN` is refused, not rounded).
 
 `backend`: `"auto"` (the default) picks the best solver available, `"cpu"`
 the wasm solver, `"gpu"` a GPU solver once one is in the build (until then
-it throws `backend_unavailable`); `cloth.backend` says which one runs.
-`step()` returns a promise so a GPU backend fits the same calls.
+it throws `backend_unavailable`); `cloth.backend` says which one runs,
+and `cloth.fallback` (also in `report()`) lists the backends `"auto"`
+passed over and why. `step()` returns a promise so a GPU backend fits the
+same calls.
 
 Speed and the demo page (a T-shirt on a turning dress form, presets,
 substeps, ms per step): web/cloth.html and web/cloth/README.md.

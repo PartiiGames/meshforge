@@ -3,7 +3,8 @@
 # feature alone, with the weights-only set and with everything, for native
 # and wasm32-unknown-unknown, and runs clippy -D warnings on each (all
 # targets natively, so tests/benches/examples compile in every combination).
-# Then the wasm bindings crate: full, weights-only, weights-lod and cloth-only.
+# Then the wasm bindings crate: full, weights-only, weights-lod and cloth-only
+# (native and wasm32), and threads (native).
 #
 #   scripts/check-features.sh          # the matrix (clippy + wasm32 check)
 #   scripts/check-features.sh --test   # also `cargo test --lib` per combination
@@ -79,6 +80,10 @@ for c in "full|" "weights-only|--no-default-features --features weights-only" \
     step "meshforge-wasm test [$label]" cargo test -p meshforge-wasm ${extra[@]+"${extra[@]}"} --release -q
   fi
 done
+# The threads feature (wasm-bindgen-rayon): its wasm build needs nightly and
+# build-std (scripts/build-wasm.sh cloth-threads), so stable checks the
+# native build only, which keeps the feature compiling.
+step "meshforge-wasm native clippy [threads]" cargo clippy -p meshforge-wasm --no-default-features --features threads --all-targets -- -D warnings
 
 echo
 echo "check-features: ${#PASSED[@]} steps passed"

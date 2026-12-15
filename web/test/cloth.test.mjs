@@ -4,7 +4,7 @@
 // Run: node --test web/test/cloth.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createApi, MeshforgeError } from '../runtime/meshforge-core.js';
 import { tshirt, dressForm, formMatrix } from '../cloth/garment.js';
 import { hashF32 } from '../cloth/bench.js';
@@ -117,8 +117,112 @@ test('backends: auto runs cpu, gpu is unavailable until registered, a registered
   g.free();
   const m3 = await api('pkg-cloth', 'meshforge_cloth');
   m3.registerClothBackend('gpu', async () => null);
-  assert.equal((await m3.cloth(opts)).backend, 'cpu');
+  const c3 = await m3.cloth(opts);
+  assert.equal(c3.backend, 'cpu');
+  assert.deepEqual(c3.fallback, [{ backend: 'gpu', reason: 'cannot run here (the factory returned null)' }]);
+  assert.deepEqual(c3.report().fallback, c3.fallback);
+  c3.free();
   await assert.rejects(m3.cloth({ ...opts, backend: 'gpu' }), (e) => e.code === 'backend_unavailable');
+  // The first choice ran: nothing passed over.
+  assert.deepEqual(c.fallback, []);
+});
+
+test('backends: sync factories, throwing factories, and names auto does not try', async () => {
+  const shirt = tshirt({ targetVerts: 500 });
+  const opts = { mesh: shirt, colliders: [form] };
+  // A sync null: auto falls back (it used to crash on null.catch).
+  const a = await api('pkg-cloth', 'meshforge_cloth');
+  a.registerClothBackend('gpu', () => null);
+  const ca = await a.cloth(opts);
+  assert.equal(ca.backend, 'cpu');
+  assert.equal(ca.fallback.length, 1);
+  ca.free();
+  // A sync throw and an async rejection: the reason is kept.
+  for (const f of [() => { throw new Error('no adapter'); }, async () => { throw new Error('no adapter'); }]) {
+    const b = await api('pkg-cloth', 'meshforge_cloth');
+    b.registerClothBackend('gpu', f);
+    const cb = await b.cloth(opts);
+    assert.equal(cb.backend, 'cpu');
+    assert.deepEqual(cb.report().fallback, [{ backend: 'gpu', reason: 'no adapter' }]);
+    cb.free();
+  }
+  // A sync factory that returns an engine works for an explicit request.
+  const { cpuEngine } = await import('../runtime/meshforge-cloth-core.js');
+  const d = await api('pkg-cloth', 'meshforge_cloth');
+  let called = 0;
+  d.registerClothBackend('gpu', (o, ctx) => (called++, Object.assign(cpuEngine(o, ctx), { backend: 'gpu' })));
+  const cd = await d.cloth({ ...opts, backend: 'gpu' });
+  assert.equal(cd.backend, 'gpu');
+  cd.free();
+  // "auto" tries only known accelerated names; others run when named.
+  const e = await api('pkg-cloth', 'meshforge_cloth');
+  let tried = 0;
+  e.registerClothBackend('experimental', (o, ctx) => (tried++, Object.assign(cpuEngine(o, ctx), { backend: 'experimental' })));
+  const ce = await e.cloth(opts);
+  assert.equal(ce.backend, 'cpu');
+  assert.equal(tried, 0);
+  ce.free();
+  const cx = await e.cloth({ ...opts, backend: 'experimental' });
+  assert.equal(cx.backend, 'experimental');
+  cx.free();
+  assert.equal(called, 1);
+});
+
+test('steps in flight run one after another; free() during onFrame rejects with freed', async () => {
+  const shirt = tshirt({ targetVerts: 600 });
+  const mk = () => mf.cloth({ mesh: shirt, colliders: [form], pins: [{ vertices: shirt.pins, collider: 0 }], substeps: 4, fps: 30 });
+  const a = await mk();
+  const b = await mk();
+  a.setColliderTransform(0, formMatrix(0.3));
+  b.setColliderTransform(0, formMatrix(0.3));
+  // Three at once, the last one with onFrame (it awaits between frames).
+  const seen = [];
+  const infos = await Promise.all([a.step(1), a.step(1), a.step(2, (f) => seen.push(f))]);
+  assert.deepEqual(infos.map((i) => i.frame), [1, 2, 4]);
+  assert.deepEqual(seen, [3, 4]);
+  await b.step(1);
+  await b.step(1);
+  await b.step(2, () => {});
+  assert.equal(hashF32(a.positions), hashF32(b.positions));
+  // A failed step does not block the next.
+  await assert.rejects(a.step(0), (e) => e.code === 'invalid_argument');
+  await assert.rejects(a.step(100001, () => {}), (e) => e.code === 'invalid_argument' && e.error.field === 'frames');
+  assert.equal((await a.step(1)).frame, 5);
+  // free() from inside onFrame: the next frame finds the cloth freed.
+  await assert.rejects(a.step(3, (f, cl) => cl.free()), (e) => e instanceof MeshforgeError && e.code === 'freed');
+  await assert.rejects(a.step(1), (e) => e.code === 'freed');
+  b.free();
+});
+
+test('the fixture shirt gives the hash the native Rust test pins', async () => {
+  // crates/meshforge-wasm/src/cloth.rs `pinned_shirt_hash` checks the same
+  // value natively; web/test/make-cloth-fixture.mjs wrote the input.
+  const b = readFileSync(new URL('../../crates/meshforge-wasm/tests/fixtures/cloth-shirt.bin', import.meta.url));
+  const words = new Uint32Array(b.buffer, b.byteOffset, 9);
+  assert.equal(words[0], 0x5343464d);
+  const [nv, ni, nf, np, nfv, nft, frames] = words.slice(2);
+  let at = b.byteOffset + 36;
+  const take = (T, n) => {
+    const a = new T(b.buffer.slice(at, at + n * 4));
+    at += n * 4;
+    return a;
+  };
+  const positions = take(Float32Array, nv * 3);
+  const indices = take(Uint32Array, ni);
+  const faceSizes = take(Uint32Array, nf);
+  const pins = take(Uint32Array, np);
+  const fpos = take(Float32Array, nfv * 3);
+  const ftri = take(Uint32Array, nft * 3);
+  const mats = take(Float32Array, frames * 16);
+  assert.equal(at, b.byteOffset + b.length);
+  const cloth = await mf.cloth({ mesh: { positions, indices, faceSizes }, colliders: [{ positions: fpos, indices: ftri }], pins: [{ vertices: pins, collider: 0 }], preset: 'cotton', substeps: 8, fps: 30 });
+  for (let f = 0; f < frames; f++) {
+    cloth.setColliderTransform(0, mats.subarray(f * 16, f * 16 + 16));
+    await cloth.step(1);
+  }
+  assert.equal(cloth.report().penetrations, 0);
+  assert.equal(hashF32(cloth.positions), '0x53edfec32899696f');
+  cloth.free();
 });
 
 test('bad options throw MeshforgeError with the field', async () => {
@@ -130,6 +234,15 @@ test('bad options throw MeshforgeError with the field', async () => {
     [{ mesh: { positions: [0, 0, 0], indices: [0, 0, 0] } }, null, /./],
     [{ mesh: shirt, pins: [{ vertices: [1], collider: 3 }] }, 'pins[0].collider', /collider/],
     [{ mesh: shirt, pins: [{ vertices: [1e7] }] }, 'pins', /out of range/],
+    // Indices are checked, not coerced (Uint32Array.from would make 0 of NaN and 1 of 1.7).
+    [{ mesh: { positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], indices: [0, 1, 1.7] } }, 'mesh.indices[2]', /whole number/],
+    [{ mesh: { positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], indices: [0, NaN, 2] } }, 'mesh.indices[1]', /whole number/],
+    [{ mesh: { positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], indices: ['x', 1, 2] } }, 'mesh.indices[0]', /whole number/],
+    [{ mesh: { positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], indices: new Float64Array([0, 1, -2]) } }, 'mesh.indices[2]', /whole number/],
+    [{ mesh: shirt, pins: [{ vertices: [0.5] }] }, 'pins[0].vertices[0]', /whole number/],
+    [{ mesh: shirt, colliders: [{ ...form, faceSizes: [3] }] }, 'colliders[0].faceSizes', /triangles only/],
+    // A degenerate face the builder would drop (no vertex split): refused, not silently left out.
+    [{ mesh: { positions: [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0], indices: [0, 1, 2, 0, 2, 3, 0, 0, 1] } }, 'mesh', /1 faces dropped/],
   ];
   for (const [o, field, msg] of bad) {
     await assert.rejects(mf.cloth(o), (e) => {
@@ -142,6 +255,9 @@ test('bad options throw MeshforgeError with the field', async () => {
   }
   const c = await mf.cloth({ mesh: shirt, colliders: [form] });
   assert.throws(() => c.setColliderTransform(0, [1, 2, 3]), (e) => e.code === 'invalid_argument' && e.error.field === 'matrix');
+  // Not affine (a row-major matrix, or a projection): refused.
+  const rowMajor = [1, 0, 0, 0.2, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  assert.throws(() => c.setColliderTransform(0, rowMajor), (e) => e.code === 'invalid_argument' && e.error.field === 'matrix' && /0, 0, 0, 1/.test(e.message));
   assert.throws(() => c.setColliderTransform(5, formMatrix(0)), (e) => e.code === 'invalid_argument');
   assert.throws(() => c.setColliderPose(0, new Float32Array(9)), (e) => e.code === 'invalid_argument' && e.error.field === 'pose');
   await assert.rejects(c.step(0), (e) => e.code === 'invalid_argument');

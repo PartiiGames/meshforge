@@ -50,6 +50,8 @@ SIZES=()
 
 # build <label> <profile> <out dir> <out name> [cargo feature args...]
 # MF_CARGO (default cargo) runs the build: the threads build passes nightly.
+# MF_WASM_OPT_LEVEL (default -Oz) is wasm-opt's level: the cloth builds,
+# compiled for speed (opt-level 3), pass -O3 so wasm-opt keeps them fast.
 build() {
   local label=$1 profile=$2 out=$3 name=$4
   shift 4
@@ -65,7 +67,7 @@ build() {
   local bindgen
   bindgen=$(wc -c < "$wasm" | tr -d ' ')
   if [ -n "$WASM_OPT" ] && [ "$WASM_OPT" != none ]; then
-    "$WASM_OPT" -Oz --strip-debug --strip-producers \
+    "$WASM_OPT" "${MF_WASM_OPT_LEVEL:--Oz}" --strip-debug --strip-producers \
       --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext \
       --enable-mutable-globals --enable-reference-types --enable-multivalue --enable-threads \
       "$wasm" -o "$wasm.opt"
@@ -92,7 +94,7 @@ if [ "$WHICH" = all ] || [ "$WHICH" = lod ]; then
 fi
 
 if [ "$WHICH" = all ] || [ "$WHICH" = cloth ]; then
-  build cloth release-wasm-cloth web/pkg-cloth meshforge_cloth \
+  MF_WASM_OPT_LEVEL=-O3 build cloth release-wasm-cloth web/pkg-cloth meshforge_cloth \
     --no-default-features --features cloth-only
 fi
 if [ "$WHICH" = cloth-threads ]; then
@@ -104,6 +106,7 @@ if [ "$WHICH" = cloth-threads ]; then
   (
     export RUSTFLAGS="-C target-feature=+atomics,+bulk-memory,+mutable-globals -C link-arg=--shared-memory -C link-arg=--max-memory=1073741824 -C link-arg=--import-memory -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align -C link-arg=--export=__tls_base -C link-arg=--export=__heap_base"
     MF_CARGO="cargo +${NIGHTLY:-nightly}"
+    MF_WASM_OPT_LEVEL=-O3
     build cloth-mt release-wasm-cloth-mt web/pkg-cloth-threads meshforge_cloth_threads \
       --no-default-features --features threads -Z build-std=panic_abort,std
     echo "${SIZES[-1]}" > "$row"

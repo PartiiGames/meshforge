@@ -424,6 +424,11 @@ const API = `declare module "meshforge" {
     /** Corners per face (quads get shear springs across both diagonals). Leave out for triangles. */
     faceSizes?: Uint32Array | number[];
   }
+  /** A collider: a closed surface as triangles (3 vertex ids each; no faceSizes). */
+  export interface ClothColliderInput {
+    positions: Float32Array | number[];
+    indices: Uint32Array | number[];
+  }
   /** Pinned vertices: held in place, or bound to a collider's surface (a collar on a mannequin) and carried by it. */
   export interface ClothPins {
     vertices: Uint32Array | number[];
@@ -440,7 +445,7 @@ const API = `declare module "meshforge" {
     /** The garment (welded: seams share vertices). Positions keep this vertex order. */
     mesh: ClothMeshInput;
     /** Closed surfaces the cloth rests on (a mannequin), triangles; each can move (setColliderTransform / setColliderPose). */
-    colliders?: ClothMeshInput[];
+    colliders?: ClothColliderInput[];
     pins?: ClothPins[];
     preset?: ClothPreset;
     /** kg/m². */
@@ -472,7 +477,9 @@ const API = `declare module "meshforge" {
      * Which solver runs it: "auto" (default: the best available), "cpu"
      * (the wasm solver) or "gpu" (when a GPU backend is registered and can
      * run here; otherwise throws backend_unavailable). Cloth.backend says
-     * which one ran.
+     * which one ran; Cloth.fallback says why "auto" passed others over.
+     * "auto" tries only "gpu" among registered backends; another name runs
+     * only when asked for.
      */
     backend?: "auto" | "cpu" | "gpu" | (string & {});
   }
@@ -508,7 +515,15 @@ const API = `declare module "meshforge" {
     substeps: number;
     fps: number;
     threads: number;
+    /** Backends "auto" passed over before this one, and why (empty when the first choice ran). */
+    fallback: ClothFallback[];
     [key: string]: unknown;
+  }
+  /** A backend "auto" could not use. */
+  export interface ClothFallback {
+    backend: string;
+    /** The factory's error message, or that it returned null. */
+    reason: string;
   }
   /**
    * A cloth simulation stepped frame by frame. positions and normals are
@@ -527,11 +542,18 @@ const API = `declare module "meshforge" {
     readonly normals: Float32Array;
     /** Wall-clock ms of the last step(). */
     readonly lastStepMs: number;
+    /** Backends "auto" passed over before this one, and why. */
+    readonly fallback: ClothFallback[];
     /** Collider pose at the end of the next step(): its rest positions moved by a column-major 4x4 (THREE.Matrix4.elements). */
     setColliderTransform(index: number, matrix: ArrayLike<number>): void;
     /** Collider pose at the end of the next step(): x,y,z per collider vertex. */
     setColliderPose(index: number, positions: Float32Array | number[]): void;
-    /** Simulates frames (default 1), colliders moving linearly to their new pose; onFrame runs after each frame. */
+    /**
+     * Simulates frames (default 1, at most 100000), colliders moving
+     * linearly to their new pose; onFrame runs after each frame. Calls run
+     * one after another: a step() made while one is in flight waits for it.
+     * Rejects with "freed" if the cloth is freed meanwhile.
+     */
     step(frames?: number, onFrame?: (frame: number, cloth: Cloth) => void): Promise<ClothStepInfo>;
     report(): ClothReport;
     memoryBytes(): number;
@@ -557,12 +579,16 @@ const API = `declare module "meshforge" {
 
   /** A cloth simulation (full and cloth-only builds; the weights-only build throws not_in_build). */
   export function cloth(opts: ClothOptions): Promise<Cloth>;
-  /** Adds a cloth backend: factory resolves an engine, or null when it cannot run here ("auto" then tries the next). */
+  /**
+   * Adds a cloth backend: factory returns (or resolves) an engine, or null
+   * when it cannot run here, or throws; "auto" then falls back and records
+   * why (Cloth.fallback). "auto" tries only "gpu" among registered names.
+   */
   export function registerClothBackend(
     name: string,
-    factory: (opts: { mesh: ClothMeshInput; colliders: ClothMeshInput[]; pins: ClothPins[]; backend: string; solver: Record<string, unknown> }, ctx: { glue: any; memory: WebAssembly.Memory }) => Promise<ClothEngineLike | null>,
+    factory: (opts: { mesh: ClothMeshInput; colliders: ClothColliderInput[]; pins: ClothPins[]; backend: string; solver: Record<string, unknown> }, ctx: { glue: any; memory: WebAssembly.Memory }) => ClothEngineLike | null | Promise<ClothEngineLike | null>,
   ): void;
-  /** Backends "auto" tries, in order (ends with "cpu"). */
+  /** Registered cloth backends, then "cpu" (which "auto" ends with). */
   export function clothBackends(): string[];
   export function clothPresets(): ClothPresetInfo[];
 
@@ -599,10 +625,24 @@ declare module "meshforge-weights" {
   export default meshforge;
 }
 
-/** The cloth-only build: cloth(), presets and backends; other calls throw not_in_build. */
+/** The cloth-only build: cloth(), presets and backends. */
 declare module "meshforge-cloth" {
-  export * from "meshforge";
-  import meshforge from "meshforge";
+  export type {
+    BuildInfo, ErrorCode, Vec3, Cloth, ClothOptions, ClothMeshInput, ClothColliderInput, ClothPins, ClothPreset,
+    ClothStepInfo, ClothReport, ClothFallback, ClothEngineLike, ClothPresetInfo,
+  } from "meshforge";
+  export { init, cloth, registerClothBackend, clothBackends, clothPresets, version, MeshforgeError } from "meshforge";
+  import { init, cloth, registerClothBackend, clothBackends, clothPresets, MeshforgeError, BuildInfo } from "meshforge";
+  const meshforge: {
+    init: typeof init;
+    cloth: typeof cloth;
+    registerClothBackend: typeof registerClothBackend;
+    clothBackends: typeof clothBackends;
+    clothPresets: typeof clothPresets;
+    readonly info: BuildInfo | null;
+    readonly version: string | null;
+    MeshforgeError: typeof MeshforgeError;
+  };
   export default meshforge;
 }
 `;
