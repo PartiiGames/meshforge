@@ -244,12 +244,40 @@ test('weights-only build: same API, no sessions', async () => {
 });
 
 test('worker script has no bare specifiers; release ships the guide', () => {
-  for (const f of ['meshforge-worker.js', 'meshforge-core.js']) {
+  for (const f of ['meshforge-worker.js', 'meshforge-core.js', 'meshforge-cloth-core.js', 'meshforge-cloth.js']) {
     const src = readFileSync(dist + f, 'utf8');
     for (const [, spec] of src.matchAll(/^\s*import\s[^'"]*['"]([^'"]+)['"]/gm)) assert.match(spec, /^\.\.?\//, `${f} imports ${spec}`);
   }
   assert.equal(typeof meshforge.createWorker, 'function');
   assert.equal(readFileSync(`${dist}partii-runtime.md`, 'utf8'), readFileSync(`${root}docs/partii-runtime.md`, 'utf8'));
+});
+
+test('cloth: the full and the cloth-only entries step the same shirt to the same bits', async () => {
+  const { tshirt, dressForm, formMatrix } = await import(`${root}web/cloth/garment.js`);
+  const { hashF32 } = await import(`${root}web/cloth/bench.js`);
+  const { default: clothOnly } = await import(`${dist}meshforge-cloth.js`);
+  const info = await clothOnly.init();
+  assert.equal(info.variant, 'cloth');
+  assert.ok(info.features.includes('cloth') && !info.features.includes('command'));
+  assert.throws(() => clothOnly.session(), (e) => e.code === 'not_in_build');
+  await meshforge.init();
+  const shirt = tshirt({ targetVerts: 1200 });
+  const form = dressForm(32);
+  const hashes = [];
+  for (const m of [meshforge, clothOnly]) {
+    const c = await m.cloth({ mesh: shirt, colliders: [form], pins: [{ vertices: shirt.pins, collider: 0 }], preset: 'jersey', substeps: 8, fps: 30 });
+    assert.equal(c.backend, 'cpu');
+    for (let f = 1; f <= 6; f++) {
+      c.setColliderTransform(0, formMatrix(f / 30));
+      await c.step(1);
+    }
+    hashes.push(hashF32(c.positions));
+    c.free();
+  }
+  assert.equal(hashes[0], hashes[1]);
+  await assert.rejects(meshforge.cloth({ mesh: shirt, backend: 'gpu' }), (e) => e instanceof MeshforgeError && e.code === 'backend_unavailable');
+  const pin = JSON.parse(readFileSync(`${dist}PIN.json`, 'utf8'));
+  assert.equal(pin.entries['meshforge-cloth'], 'meshforge-cloth.js');
 });
 
 test('PIN.json and SHA256SUMS describe the folder', async () => {

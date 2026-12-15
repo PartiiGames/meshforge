@@ -8,6 +8,8 @@
 // writes it into the release copy. null in the source tree.
 const RELEASE = null;
 
+import { clothBackends } from './meshforge-cloth-core.js';
+
 /**
  * Thrown by calls that cannot return an `{ok:false}` reply. `code` is an
  * ErrorCode; `error` is the same object a failed reply carries (`message`,
@@ -96,6 +98,8 @@ const glbReply = (r) => {
 export function createApi(glue, cfg) {
   let ready = null;
   let info = null;
+  let memory = null;
+  const cloths = clothBackends();
 
   const needInit = () => {
     if (!info) throw fail('not_initialized', 'call `await meshforge.init()` first', { hint: 'await meshforge.init() once at start-up, before any other meshforge call' });
@@ -116,7 +120,8 @@ export function createApi(glue, cfg) {
           const fs = await import('node:fs/promises');
           input = await fs.readFile(input);
         }
-        await glue.default({ module_or_path: input });
+        const exports = await glue.default({ module_or_path: input });
+        memory = exports.memory;
         const [crateVersion, features] = glue.build_info().split(' ');
         info = {
           version: RELEASE ?? crateVersion,
@@ -146,7 +151,7 @@ export function createApi(glue, cfg) {
     constructor(opts = {}) {
       needInit();
       if (!glue.Session) {
-        throw new MeshforgeError({ code: 'not_in_build', message: 'this is the weights-only build: modelling sessions need meshforge.js (the full build)' });
+        throw new MeshforgeError({ code: 'not_in_build', message: `this is the ${cfg.variant}-only build: modelling sessions need meshforge.js (the full build)` });
       }
       const { maxFaces, maxTotalFaces } = sessionOptions(opts);
       this._ws = maxFaces || maxTotalFaces ? glue.Session.with_limits(maxFaces, maxTotalFaces) : new glue.Session();
@@ -278,9 +283,26 @@ export function createApi(glue, cfg) {
     return JSON.parse(needFn('ops_schema_json', 'command')());
   }
 
+  /**
+   * A cloth simulation (garment + moving colliders + bound pins), stepped
+   * frame by frame: see meshforge-cloth-core.js and meshforge.d.ts. Async
+   * so a GPU backend can start; `backend` "auto" | "cpu" | "gpu".
+   */
+  async function cloth(opts) {
+    needInit();
+    return cloths.create(opts, { glue, memory });
+  }
+
   return {
     init,
     session: (opts) => new Session(opts),
+    cloth,
+    /** Adds a cloth backend (see meshforge-cloth-core.js): `factory(opts, ctx) -> Promise<engine | null>`. */
+    registerClothBackend: (name, factory) => cloths.register(name, factory),
+    /** Cloth backends "auto" can pick, in order (always ends with "cpu"). */
+    clothBackends: () => cloths.names(),
+    /** Cloth presets: [{name, density, stretch, shear, bend, damping}]. */
+    clothPresets: () => JSON.parse(needFn('cloth_presets_json', 'cloth')()),
     autoWeights,
     transferWeights,
     decimate,

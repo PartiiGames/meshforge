@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>meshforge cloth</title>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+<style>
+  :root {
+    --bg: #15171c; --panel: #1d2027; --line: #2d313b; --text: #d8dbe2;
+    --muted: #8a90a0; --accent: #ff8a1f;
+    font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); }
+  body { display: grid; grid-template-columns: 1fr 260px; height: 100vh; overflow: hidden; }
+  #view { position: relative; min-width: 0; }
+  #view canvas { display: block; width: 100%; height: 100%; }
+  #stats {
+    position: absolute; top: 8px; left: 8px; padding: 4px 8px; border-radius: 4px;
+    background: rgba(0,0,0,.55); font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
+    white-space: pre; pointer-events: none;
+  }
+  #panel { display: flex; flex-direction: column; gap: 10px; padding: 12px;
+    background: var(--panel); border-left: 1px solid var(--line); }
+  h2 { margin: 4px 0 0; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  select, button, input { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text);
+    background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px; }
+  button { cursor: pointer; }
+  button.primary { border-color: var(--accent); }
+  label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); }
+  .row { display: flex; gap: 6px; align-items: center; }
+  #status { color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<div id="view"><div id="stats">loading...</div></div>
+<div id="panel">
+  <h2>Cloth</h2>
+  <label>Fabric
+    <select id="preset">
+      <option>cotton</option><option>jersey</option><option>silk</option><option>wool</option>
+      <option>denim</option><option>leather</option><option>rubber</option>
+    </select>
+  </label>
+  <label>Shirt vertices
+    <select id="verts">
+      <option value="3000">about 3k</option><option value="6000" selected>about 6k</option>
+      <option value="12000">about 12k</option><option value="20000">about 20k</option>
+    </select>
+  </label>
+  <label>Substeps <span id="substepsOut"></span>
+    <input id="substeps" type="range" min="4" max="32" step="2" value="12">
+  </label>
+  <label class="row"><input id="moving" type="checkbox" checked> mannequin turns and sways</label>
+  <div class="row">
+    <button id="play" class="primary">Pause</button>
+    <button id="reset">Reset</button>
+  </div>
+  <div id="status"></div>
+</div>
+<script type="module" src="./cloth/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,79 @@
+// Cloth timing in the browser: the demo's shirt on the turning dress form,
+// ms per simulated frame (setColliderTransform + step(1) + reading the
+// position and normal views) for several shirt sizes and substep counts.
+// Driven by web/test/cloth-headless.mjs (bench mode).
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+import { createApi } from '../runtime/meshforge-core.js';
+import { tshirt, dressForm, formMatrix } from './garment.js';
+
+const BUILDS = {
+  cloth: ['../pkg-cloth/meshforge_cloth.js', '../pkg-cloth/meshforge_cloth_bg.wasm'],
+  full: ['../pkg/meshforge_wasm.js', '../pkg/meshforge_wasm_bg.wasm'],
+  threads: ['../pkg-cloth-threads/meshforge_cloth_threads.js', '../pkg-cloth-threads/meshforge_cloth_threads_bg.wasm'],
+};
+
+/** FNV-1a over the bytes of a Float32Array (determinism across builds and threads). */
+export function hashF32(a) {
+  const b = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+  let h = 0xcbf29ce484222325n;
+  const p = 0x100000001b3n;
+  const m = (1n << 64n) - 1n;
+  for (let i = 0; i < b.length; i++) h = ((h ^ BigInt(b[i])) * p) & m;
+  return '0x' + h.toString(16).padStart(16, '0');
+}
+
+export async function runBench({ build = 'cloth', threads = 1, sizes, substeps, stretchIterations, warmup = 10, frames = 60, preset = 'cotton', log = () => {} }) {
+  const [js, wasm] = BUILDS[build];
+  const glue = await import(js);
+  const mf = createApi(glue, { variant: 'cloth', wasmUrl: new URL(wasm, import.meta.url), moduleUrl: import.meta.url });
+  const info = await mf.init();
+  if (glue.initThreadPool) await glue.initThreadPool(threads);
+  const form = dressForm(48);
+  const rows = [];
+  for (const n of sizes) {
+    for (const s of substeps) {
+      const shirt = tshirt({ targetVerts: n });
+      const t0 = performance.now();
+      const cloth = await mf.cloth({ mesh: shirt, colliders: [form], pins: [{ vertices: shirt.pins, collider: 0 }], preset, substeps: s, stretchIterations, fps: 30, backend: 'cpu' });
+      const ms = [];
+      let sink = 0;
+      for (let f = 1; f <= warmup + frames; f++) {
+        const a = performance.now();
+        cloth.setColliderTransform(0, formMatrix(f / 30));
+        await cloth.step(1);
+        sink += cloth.positions[0] + cloth.normals[0];
+        const b = performance.now();
+        if (f > warmup) ms.push(b - a);
+      }
+      const setupMs = performance.now() - t0 - ms.reduce((x, y) => x + y, 0);
+      ms.sort((x, y) => x - y);
+      const rep = cloth.report();
+      const row = {
+        build,
+        threads: glue.initThreadPool ? threads : 1,
+        reportThreads: rep.threads,
+        vertices: cloth.vertexCount,
+        substeps: s,
+        stretch_iterations: stretchIterations ?? 8,
+        frames,
+        median_ms: ms[ms.length >> 1],
+        p95_ms: ms[Math.min(ms.length - 1, Math.floor(ms.length * 0.95))],
+        mean_ms: ms.reduce((x, y) => x + y, 0) / ms.length,
+        min_ms: ms[0],
+        setup_ms: setupMs,
+        hash: hashF32(cloth.positions),
+        penetrations: rep.penetrations,
+        max_strain: rep.max_strain,
+        fast_collider_frames: rep.fast_collider_frames,
+        memory_bytes: cloth.memoryBytes(),
+        finite: Number.isFinite(sink),
+        backend: cloth.backend,
+      };
+      rows.push(row);
+      log(JSON.stringify(row));
+      cloth.free();
+    }
+  }
+  return { info, crossOriginIsolated: globalThis.crossOriginIsolated, hardwareConcurrency: navigator.hardwareConcurrency, inWorker: typeof document === 'undefined', rows };
+}

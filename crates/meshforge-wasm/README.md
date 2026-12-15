@@ -77,16 +77,20 @@ and `glb()`.
 
 Mirror meshforge's (see `crates/meshforge/README.md`): `command`, `weights`,
 `decimate`, `uv`, `boolean`, `bevel`, `modifiers`, `gltf`; `full` (default)
-is all of them; `weights-only` = `weights`; `weights-lod` = `weights` +
-`decimate`.
+is all of them plus `cloth`; `weights-only` = `weights`; `weights-lod` =
+`weights` + `decimate`; `cloth-only` = `cloth` (the streaming `ClothEngine`,
+see web/cloth/README.md). `threads` (experimental, nightly only) adds
+rayon on Web Workers to the cloth solver through wasm-bindgen-rayon.
 
 ## Build
 
 ```sh
-scripts/build-wasm.sh            # all three builds, then a size table
+scripts/build-wasm.sh            # full, weights, lod and cloth, then a size table
 scripts/build-wasm.sh full       # web/pkg/meshforge_wasm.js + meshforge_wasm_bg.wasm
 scripts/build-wasm.sh weights    # web/pkg-weights/meshforge_weights.js + _bg.wasm
 scripts/build-wasm.sh lod        # web/pkg-weights-lod/meshforge_weights_lod.js + _bg.wasm
+scripts/build-wasm.sh cloth      # web/pkg-cloth/meshforge_cloth.js + _bg.wasm (opt-level 3)
+scripts/build-wasm.sh cloth-threads  # web/pkg-cloth-threads/... (nightly + rust-src)
 node --test web/test/*.test.mjs  # uses the full build
 ```
 
