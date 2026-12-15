@@ -310,3 +310,36 @@ fn a_tiny_shape_radius_is_raised_to_one_mean_edge() {
     let (clusters, per) = tiny.shape_clusters();
     assert!(clusters > 10 && per >= 1.0, "{clusters} {per}");
 }
+
+/// With the `gpu` feature a moving frame is two halves the GPU backend can
+/// split (`begin_moving_frame`, `run_moving_substeps`): with shape matching
+/// and solver iterations on they give the same bits as `step_frame_moving`.
+#[cfg(feature = "gpu")]
+#[test]
+fn stiff_moving_frame_halves_match_step_frame_moving() {
+    let ball = Mesh::uv_sphere(0.12, 24, 12);
+    let rest: Vec<Point3> = ball.positions().to_vec();
+    let pose = |f: u32| -> Vec<Point3> { rest.iter().map(|p| [p[0] + 0.02 * f as f32, p[1] - 0.15, p[2]]).collect() };
+    let mut cloth = Mesh::grid(12, 12, 0.5, 0.5);
+    for p in cloth.positions_mut() {
+        *p = [p[0], 0.0, p[1]];
+    }
+    let n = cloth.vertex_slots();
+    let opts = ClothOptions { substeps: 8, shape_stiffness: vec![1e5; n], solver_iterations: 2, ..Default::default() };
+    let start = || {
+        let cols = vec![ClothCollider::from_triangles_moving(pose(0), ball.to_triangles()).unwrap()];
+        let mut sim = ClothSim::new(&cloth, &[0, 12], &opts).unwrap();
+        assert_eq!(sim.bind_pins(&cols[0], 0, &[12]).unwrap(), 1);
+        (sim, cols)
+    };
+    let (mut a, mut ca) = start();
+    let (mut b, mut cb) = start();
+    assert!(a.stiff.is_some());
+    for f in 1..=4 {
+        let p = pose(f);
+        a.step_frame_moving(&mut ca, &[Some(&p)]).unwrap();
+        let win = b.begin_moving_frame(&mut cb, &[Some(&p)]).unwrap();
+        b.run_moving_substeps(&mut cb, win).unwrap();
+    }
+    assert_eq!(hash(a.positions()), hash(b.positions()));
+}

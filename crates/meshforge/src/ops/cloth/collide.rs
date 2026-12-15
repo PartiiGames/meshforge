@@ -718,3 +718,91 @@ fn closed_edges(tris: &[[u32; 3]]) -> bool {
     }
     true
 }
+
+#[cfg(feature = "gpu")]
+impl ClothCollider {
+    /// True if the surface moves in the current frame (its snapshot changes
+    /// within the frame); false for a static or still collider.
+    pub(super) fn gpu_moving(&self) -> bool {
+        self.motion.as_deref().is_some_and(|m| !m.still)
+    }
+
+    /// Depth of the BVH (levels below the root): the GPU traversal holds
+    /// 63 (`MAX_BVH_DEPTH` in gpu.rs).
+    pub(super) fn gpu_bvh_depth(&self) -> usize {
+        if self.bvh.num_nodes() == 0 {
+            return 0;
+        }
+        let mut deepest = 0;
+        let mut stack = vec![(0u32, 0usize)];
+        while let Some((i, d)) = stack.pop() {
+            deepest = deepest.max(d);
+            let (_, _, first, count) = self.bvh.node(i as usize);
+            if count == 0 {
+                stack.push((first, d + 1));
+                stack.push((first + 1, d + 1));
+            }
+        }
+        deepest
+    }
+
+    /// Appends this collider as it is now to `out` for the GPU solver
+    /// (`cloth.wgsl`): BVH nodes (min, max, first, count), leaf-order
+    /// triangle corners, leaf-to-input triangle ids, triangles, face, edge
+    /// and vertex normals, and vertex velocities if it moves. Returns the
+    /// header with the word offsets (absolute: `base` is where `out` starts
+    /// in the buffer).
+    pub(super) fn gpu_pack(&self, base: u32, out: &mut Vec<u32>) -> [u32; 12] {
+        const NONE: u32 = u32::MAX;
+        let at = |out: &Vec<u32>| base + out.len() as u32;
+        let f = |out: &mut Vec<u32>, v: Vec3| out.extend(v.map(f32::to_bits));
+        let mut h = [0u32; 12];
+        h[0] = self.bvh.num_nodes() as u32;
+        h[1] = at(out);
+        for i in 0..self.bvh.num_nodes() {
+            let (mn, mx, first, count) = self.bvh.node(i);
+            f(out, mn);
+            f(out, mx);
+            out.push(first);
+            out.push(count);
+        }
+        let (verts, ids) = self.bvh.leaf_triangles();
+        h[2] = at(out);
+        for t in verts {
+            for p in t {
+                f(out, *p);
+            }
+        }
+        h[3] = at(out);
+        out.extend_from_slice(ids);
+        h[4] = at(out);
+        for t in &self.tris {
+            out.extend_from_slice(t);
+        }
+        h[5] = at(out);
+        for n in &self.face_n {
+            f(out, *n);
+        }
+        h[6] = at(out);
+        for e in &self.edge_n {
+            for n in e {
+                f(out, *n);
+            }
+        }
+        h[7] = at(out);
+        for n in &self.vert_n {
+            f(out, *n);
+        }
+        h[8] = match self.motion.as_deref() {
+            Some(m) if m.max_speed > 0.0 => {
+                let o = at(out);
+                for v in &m.vel {
+                    f(out, *v);
+                }
+                o
+            }
+            _ => NONE,
+        };
+        h
+    }
+}

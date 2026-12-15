@@ -46,6 +46,8 @@ pub mod bake;
 pub mod command;
 #[cfg(feature = "face")]
 pub mod face;
+#[cfg(feature = "gpu")]
+pub mod gpu;
 #[cfg(feature = "hair")]
 pub mod hair;
 pub mod hair_cards;

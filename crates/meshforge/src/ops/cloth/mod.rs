@@ -55,6 +55,8 @@ mod look;
 mod selfcol;
 mod shape;
 pub mod shape_metrics;
+#[cfg(feature = "gpu")]
+pub mod gpu;
 
 pub use collide::{ClothCollider, ColliderHit};
 pub use presets::{fabric_preset, FabricPreset, FABRIC_PRESETS};
@@ -599,6 +601,104 @@ impl Ord for HeapItem {
         // Min-heap on distance, then vertex id.
         o.0.total_cmp(&self.0).then(o.1.cmp(&self.1))
     }
+}
+
+
+/// The start of a moving frame: `ClothSim::step_frame_moving`'s first
+/// half, binding `$s` (substeps), `$h` (substep length) and `$win` (plane
+/// window). A macro rather than a function so the build without `gpu`
+/// compiles `step_frame_moving` exactly as one body, as before the GPU
+/// backend; the GPU backend uses the halves through `begin_moving_frame`
+/// and `run_moving_substeps`.
+macro_rules! moving_frame_begin {
+    ($sf:ident, $colliders:ident, $poses:ident, $s:ident, $h:ident, $win:ident) => {
+        let fdt = 1.0 / $sf.opts.fps;
+        if let Some(m) = $sf.motion.as_deref() {
+            // Bound pins name a collider by index: it must be in this call.
+            if let Some((v, ci, _)) = m.binds.iter().find(|(_, ci, _)| *ci as usize >= $colliders.len()) {
+                return Err(ClothError::BadOption(
+                    "colliders",
+                    format!("pin {v} is bound to collider {ci}, but only {} were given", $colliders.len()),
+                ));
+            }
+        }
+        let $s = $sf.opts.substeps;
+        let $h = 1.0 / ($sf.opts.fps * $s as f32);
+        let mut um = 0.0f32;
+        // Plane window length (substeps): each collider moves at most an
+        // eighth of its size per window (its thickness, at least twice the
+        // cloth's: a flat collider counts as that thick), so contact is
+        // never taken against a surface that has jumped past the cloth.
+        let th = $sf.opts.thickness;
+        let mut $win = PLANE_REFRESH;
+        let mut fast = false;
+        for (ci, c) in $colliders.iter_mut().enumerate() {
+            match $poses.get(ci).copied().flatten() {
+                Some(p) => {
+                    if !c.begin_motion(p, fdt) {
+                        return Err(ClothError::BadOption(
+                            "colliders",
+                            format!("collider {ci} cannot take this pose (not built to move, wrong vertex count or non-finite)"),
+                        ));
+                    }
+                }
+                None => c.hold(),
+            }
+            let (u, half) = (c.max_speed(), c.half_size().max(th));
+            um = um.max(u);
+            if u > 0.0 {
+                let per = u * $h;
+                $win = $win.min(((0.25 * half / per) as u32).max(1));
+                fast |= per > 0.25 * half;
+            }
+        }
+        let m = $sf.motion.get_or_insert_with(Default::default);
+        m.active = true;
+        m.max_speed = um;
+        m.fast_frames += fast as u32;
+    };
+}
+
+/// The substeps and end of a moving frame (the second half; see
+/// `moving_frame_begin`). Evaluates to the frame's `Result`.
+macro_rules! moving_frame_substeps {
+    ($sf:ident, $colliders:ident, $s:ident, $h:ident, $win:ident) => {{
+        // [moving colliders] Each plane window starts with the colliders at
+        // their pose at that moment; the planes then move with the surface
+        // velocity through the window (`shift`).
+        let mut step = 0;
+        while step < $s {
+            let start = step;
+            let t0 = start as f32 / $s as f32;
+            for c in $colliders.iter_mut() {
+                c.set_time(t0);
+            }
+            $sf.refresh_planes(&*$colliders, $h);
+            let end = (start + $win).min($s);
+            while step < end {
+                let t = (step + 1) as f32 / $s as f32;
+                if let Some(m) = $sf.motion.as_deref_mut() {
+                    m.shift = (step + 1 - start) as f32 * $h;
+                    for (v, ci, b) in &m.binds {
+                        if let Some(p) = $colliders[*ci as usize].bound_point(b, t) {
+                            $sf.x[*v as usize] = p;
+                            $sf.pin_pos[*v as usize] = p;
+                        }
+                    }
+                }
+                $sf.substep($h, &*$colliders);
+                step += 1;
+            }
+        }
+        for c in $colliders.iter_mut() {
+            c.set_time(1.0);
+        }
+        if let Some(m) = $sf.motion.as_deref_mut() {
+            m.active = false;
+            m.shift = 0.0;
+        }
+        $sf.end_frame()
+    }};
 }
 
 impl ClothSim {
@@ -1157,6 +1257,12 @@ impl ClothSim {
         &self.x
     }
 
+    /// Free (simulated, not pinned) vertices: the size the backend choice
+    /// (`meshforge::gpu::decide`) compares with its threshold.
+    pub fn free_count(&self) -> usize {
+        self.free.len()
+    }
+
     /// True if vertex `v` is pinned (held, or carried by a collider).
     pub fn is_pinned(&self, v: u32) -> bool {
         self.pinned.binary_search(&v).is_ok()
@@ -1336,85 +1442,32 @@ impl ClothSim {
         colliders: &mut [ClothCollider],
         poses: &[Option<&[Point3]>],
     ) -> Result<(), ClothError> {
-        let fdt = 1.0 / self.opts.fps;
-        if let Some(m) = self.motion.as_deref() {
-            // Bound pins name a collider by index: it must be in this call.
-            if let Some((v, ci, _)) = m.binds.iter().find(|(_, ci, _)| *ci as usize >= colliders.len()) {
-                return Err(ClothError::BadOption(
-                    "colliders",
-                    format!("pin {v} is bound to collider {ci}, but only {} were given", colliders.len()),
-                ));
-            }
-        }
+        moving_frame_begin!(self, colliders, poses, s, h, win);
+        moving_frame_substeps!(self, colliders, s, h, win)
+    }
+
+    /// The rest of a moving frame after [`ClothSim::begin_moving_frame`]:
+    /// the substeps, plane window by plane window, then the end of the
+    /// frame. How the GPU backend hands a begun frame to the CPU.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn run_moving_substeps(&mut self, colliders: &mut [ClothCollider], win: u32) -> Result<(), ClothError> {
         let s = self.opts.substeps;
         let h = 1.0 / (self.opts.fps * s as f32);
-        let mut um = 0.0f32;
-        // Plane window length (substeps): each collider moves at most an
-        // eighth of its size per window (its thickness, at least twice the
-        // cloth's: a flat collider counts as that thick), so contact is
-        // never taken against a surface that has jumped past the cloth.
-        let th = self.opts.thickness;
-        let mut win = PLANE_REFRESH;
-        let mut fast = false;
-        for (ci, c) in colliders.iter_mut().enumerate() {
-            match poses.get(ci).copied().flatten() {
-                Some(p) => {
-                    if !c.begin_motion(p, fdt) {
-                        return Err(ClothError::BadOption(
-                            "colliders",
-                            format!("collider {ci} cannot take this pose (not built to move, wrong vertex count or non-finite)"),
-                        ));
-                    }
-                }
-                None => c.hold(),
-            }
-            let (u, half) = (c.max_speed(), c.half_size().max(th));
-            um = um.max(u);
-            if u > 0.0 {
-                let per = u * h;
-                win = win.min(((0.25 * half / per) as u32).max(1));
-                fast |= per > 0.25 * half;
-            }
-        }
-        let m = self.motion.get_or_insert_with(Default::default);
-        m.active = true;
-        m.max_speed = um;
-        m.fast_frames += fast as u32;
-        // [moving colliders] Each plane window starts with the colliders at
-        // their pose at that moment; the planes then move with the surface
-        // velocity through the window (`shift`).
-        let mut step = 0;
-        while step < s {
-            let start = step;
-            let t0 = start as f32 / s as f32;
-            for c in colliders.iter_mut() {
-                c.set_time(t0);
-            }
-            self.refresh_planes(&*colliders, h);
-            let end = (start + win).min(s);
-            while step < end {
-                let t = (step + 1) as f32 / s as f32;
-                if let Some(m) = self.motion.as_deref_mut() {
-                    m.shift = (step + 1 - start) as f32 * h;
-                    for (v, ci, b) in &m.binds {
-                        if let Some(p) = colliders[*ci as usize].bound_point(b, t) {
-                            self.x[*v as usize] = p;
-                            self.pin_pos[*v as usize] = p;
-                        }
-                    }
-                }
-                self.substep(h, &*colliders);
-                step += 1;
-            }
-        }
-        for c in colliders.iter_mut() {
-            c.set_time(1.0);
-        }
-        if let Some(m) = self.motion.as_deref_mut() {
-            m.active = false;
-            m.shift = 0.0;
-        }
-        self.end_frame()
+        moving_frame_substeps!(self, colliders, s, h, win)
+    }
+
+    /// The start of a moving frame (shared with the GPU backend): checks the
+    /// bindings, starts each collider's motion to its pose and returns the
+    /// plane window length (substeps).
+    #[cfg(feature = "gpu")]
+    pub(crate) fn begin_moving_frame(
+        &mut self,
+        colliders: &mut [ClothCollider],
+        poses: &[Option<&[Point3]>],
+    ) -> Result<u32, ClothError> {
+        moving_frame_begin!(self, colliders, poses, s, h, win);
+        let _ = h;
+        Ok(win)
     }
 
     /// Frames so far in which a collider moved more than an eighth of its

@@ -3783,6 +3783,8 @@ impl Session {
                 shape_stiffness,
                 shape_radius,
                 shape_levels,
+                #[cfg(feature = "gpu")]
+                backend,
             } => self.cloth_simulate(
                 tx,
                 op,
@@ -3813,6 +3815,8 @@ impl Session {
                     shape_stiffness,
                     shape_radius,
                     shape_levels,
+                    #[cfg(feature = "gpu")]
+                    backend,
                 },
             ),
             Command::Place {
