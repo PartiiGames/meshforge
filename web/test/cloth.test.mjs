@@ -280,7 +280,12 @@ test('queued poses: checked at the call, one slot per collider, a refused one re
   m.registerClothBackend('gpu', (o, ctx) => {
     const e = cpuEngine(o, ctx);
     const set = e.setColliderTransform;
-    return Object.assign(e, { backend: 'gpu', setColliderTransform: (i, mm) => { if (mm[12] > 5) throw new Error('too far for this backend'); set(i, mm); } });
+    const setPose = e.setColliderPose;
+    return Object.assign(e, {
+      backend: 'gpu',
+      setColliderTransform: (i, mm) => { if (mm[12] > 5) throw new Error('too far for this backend'); set(i, mm); },
+      setColliderPose: (i, p) => { if (p[0] > 5) throw new Error('pose too far for this backend'); setPose(i, p); },
+    });
   });
   const c = await m.cloth({ mesh: shirt, colliders: [form], backend: 'gpu', substeps: 4 });
   const far = Float32Array.from(formMatrix(0.1));
@@ -298,6 +303,24 @@ test('queued poses: checked at the call, one slot per collider, a refused one re
   assert.equal(c._pending, 0); // so the next pose applies now, not queued
   c.setColliderTransform(0, formMatrix(0.2)); // applies now: clears the error
   assert.equal((await c.step(1)).frame, 4);
+
+  // Refused with no step queued: thrown at the call, as pose_refused.
+  const refused = (field, collider, re) => (e) =>
+    e instanceof MeshforgeError && e.code === 'pose_refused' && e.collider === collider && e.error.collider === collider &&
+    e.error.field === field && re.test(e.message) && re.test(e.cause.message) && Array.isArray(e.others) && e.others.length === 0;
+  assert.equal(c._pending, 0);
+  assert.throws(() => c.setColliderTransform(0, far), refused('matrix', 0, /too far for this backend/));
+  const farPose = Float32Array.from(form.positions);
+  for (let i = 0; i < farPose.length; i += 3) farPose[i] += 9;
+  assert.throws(() => c.setColliderPose(0, farPose), refused('pose', 0, /pose too far/));
+  assert.equal((await c.step(1)).frame, 5); // nothing was kept for the step
+  // Queued and refused: a bad step() call leaves the refusal for the next one.
+  const c6 = c.step(1);
+  c.setColliderPose(0, farPose);
+  await c6;
+  await assert.rejects(c.step(0), (e) => e instanceof MeshforgeError && e.code === 'invalid_argument' && e.error.field === 'frames');
+  await assert.rejects(c.step(1), refused('pose', 0, /pose too far/));
+  assert.equal((await c.step(1)).frame, 7);
 
   // Two colliders: a far box (0, refused when far) and the form (1, the
   // shirt pinned to it). A refusal for 0 does not drop 1's pose in the
@@ -332,7 +355,13 @@ test('queued poses: checked at the call, one slot per collider, a refused one re
   d.setColliderTransform(1, far);
   d.setColliderTransform(0, far); // 0's latest pose comes after 1's
   await d5;
-  await assert.rejects(d.step(1), (e) => e.code === 'pose_refused' && e.collider === 1 && e.others.length === 1 && e.others[0].collider === 0 && e.others[0].error.code === 'pose_refused');
+  await assert.rejects(d.step(1), (e) => {
+    const [o] = e.others;
+    return e instanceof MeshforgeError && e.code === 'pose_refused' && e.collider === 1 && e.error.field === 'matrix' && e.others.length === 1 &&
+      o.collider === 0 && o.error instanceof MeshforgeError && o.error.code === 'pose_refused' && o.error.collider === 0 && o.error.error.collider === 0 &&
+      /too far for this backend/.test(o.error.cause.message) && o.error.others.length === 0 &&
+      e.error.others.length === 1 && e.error.others[0].collider === 0 && /^collider 0: too far/.test(e.error.others[0].message);
+  });
   assert.equal((await d.step(1)).frame, 6);
   for (const x of [a, b, ref, c, d, r]) x.free();
 });

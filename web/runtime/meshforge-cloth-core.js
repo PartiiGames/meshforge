@@ -44,6 +44,7 @@ function poseRefused(collider, isMatrix, cause) {
     { cause },
   );
   e.collider = collider;
+  e.others = [];
   return e;
 }
 
@@ -277,13 +278,17 @@ export class Cloth {
    * two step() calls share one slot, the latest wins, and the queue grows
    * by at most one entry per step. Every check the engine makes (index,
    * length, finite numbers, affine last row) is made here, so a bad pose
-   * throws at the call either way. Should the engine still refuse a queued
-   * pose (a backend's own limit), the other colliders' poses in the same
-   * entry still apply, and the next step() rejects with a MeshforgeError
-   * `pose_refused`: `collider` is the refused collider's index, `cause` the
-   * engine's error. If several colliders were refused, the one thrown is the
-   * first in call order of each collider's latest pose, and `others` lists
-   * the rest as `{collider, error}`; all are then cleared. A refusal is
+   * throws at the call either way. Should the engine still refuse a pose
+   * (a backend's own limit), the error is a MeshforgeError `pose_refused`:
+   * `collider` is the refused collider's index, `error.field` "matrix" or
+   * "pose", `cause` the engine's error. Applied directly, it is thrown at
+   * the call (`others` is empty). Queued, the other colliders' poses in the
+   * same entry still apply, and the next step() rejects with it (after
+   * that step's own frames/onFrame checks, which leave it for the step
+   * after). If several colliders were refused, the one thrown is the first
+   * in call order of each collider's latest pose, and `others` lists the
+   * rest as `{collider, error}` (theirs is empty; `error.others` mirrors it
+   * as `{collider, message}`); all are then cleared. A refusal is
    * kept per collider: a later pose for that collider which applies clears
    * it; a pose for another collider does not. In practice the clearing pose
    * is an idle direct apply: the rejected step() has already cleared the
@@ -311,8 +316,12 @@ export class Cloth {
       if (bad >= 0) throw fail('invalid_argument', `pose: value ${bad} is ${a[bad]}, needs finite numbers`, { field });
     }
     if (this._pending === 0) {
-      if (isMatrix) this._engine.setColliderTransform(index, a);
-      else this._engine.setColliderPose(index, a);
+      try {
+        if (isMatrix) this._engine.setColliderTransform(index, a);
+        else this._engine.setColliderPose(index, a);
+      } catch (err) {
+        throw poseRefused(index, isMatrix, err);
+      }
       this._poseErrors.delete(index);
       return;
     }
@@ -365,17 +374,19 @@ export class Cloth {
   }
   async _step(frames, onFrame) {
     void this._engine; // throws "freed" once freed
-    if (this._poseErrors.size) {
-      const [err, ...rest] = this._poseErrors.values(); // the first collider refused
-      this._poseErrors.clear();
-      err.others = rest.map((e) => ({ collider: e.collider, error: e }));
-      throw err;
-    }
+    // The step's own arguments first: a bad call leaves pose refusals for the next step.
     const max = this._maxFrames;
     if (!Number.isInteger(frames) || frames < 1 || frames > max) {
       throw fail('invalid_argument', `frames must be a whole number in 1..${max}, got ${frames}`, { field: 'frames' });
     }
     if (onFrame != null && typeof onFrame !== 'function') throw fail('invalid_argument', 'onFrame must be a function', { field: 'onFrame' });
+    if (this._poseErrors.size) {
+      const [err, ...rest] = this._poseErrors.values(); // the first collider refused
+      this._poseErrors.clear();
+      err.others = rest.map((e) => ({ collider: e.collider, error: e }));
+      err.error.others = rest.map((e) => ({ collider: e.collider, message: e.message }));
+      throw err;
+    }
     const t0 = performance.now();
     if (onFrame) {
       for (let k = 0; k < frames; k++) {

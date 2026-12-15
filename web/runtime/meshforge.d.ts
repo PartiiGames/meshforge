@@ -80,6 +80,10 @@ declare module "meshforge" {
     format?: string;
     /** check_failed: one entry per failing object; detail says what to do, fix is a ready command (or batch) to run. On: check_failed. */
     failures?: { object: string; problem: "floating" | "intersecting"; detail: string; fix?: Command | Command[] }[];
+    /** The collider whose pose the backend refused. On: pose_refused. */
+    collider?: number;
+    /** Other colliders refused for the same step(), in call order (MeshforgeError.others has their errors). On: pose_refused. */
+    others?: { collider: number; message: string }[];
     [key: string]: unknown;
   }
 
@@ -412,10 +416,13 @@ declare module "meshforge" {
      * Collider pose at the end of the next step(): its rest positions moved
      * by an affine column-major 4x4 (THREE.Matrix4.elements). Applies in
      * call order with step(): set(m1); step(); set(m2); step() reaches m1,
-     * then m2. Throws invalid_argument at the call for a bad matrix.
+     * then m2. Throws invalid_argument at the call for a bad matrix. If the
+     * backend refuses the pose: pose_refused, thrown at the call when it
+     * applies directly (no step queued or running), or the next step()
+     * rejects with it when it was queued.
      */
     setColliderTransform(index: number, matrix: ArrayLike<number>): void;
-    /** Collider pose at the end of the next step(): x,y,z per collider vertex (in call order with step(), as setColliderTransform). */
+    /** Collider pose at the end of the next step(): x,y,z per collider vertex (in call order with step(), and checked and refused as setColliderTransform). */
     setColliderPose(index: number, positions: Float32Array | number[]): void;
     /**
      * Simulates frames (default 1, at most 100000), colliders moving
@@ -424,6 +431,8 @@ declare module "meshforge" {
      * Rejects with "freed" if the cloth is freed meanwhile, or with
      * pose_refused if the backend refused a queued collider pose
      * (MeshforgeError.collider, .others; the other poses still apply).
+     * frames and onFrame are checked first: a bad call keeps the refusal
+     * for the next step().
      */
     step(frames?: number, onFrame?: (frame: number, cloth: Cloth) => void): Promise<ClothStepInfo>;
     report(): ClothReport;
@@ -2934,7 +2943,7 @@ declare module "meshforge" {
     | "not_supported"
     /** cloth(): the requested backend is not in this build or cannot run here (thrown); use backend "auto" or "cpu" */
     | "backend_unavailable"
-    /** Cloth.step(): the backend refused a queued collider pose (rejects); MeshforgeError.collider is its index, .others the other colliders refused for the same step */
+    /** Cloth.setColliderTransform / setColliderPose: the backend refused a collider pose; thrown at the call when the pose applies directly, the next step() rejects when it was queued. MeshforgeError.collider is its index, .others the other colliders refused for the same step */
     | "pose_refused";
 }
 
