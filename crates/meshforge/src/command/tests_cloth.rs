@@ -736,3 +736,17 @@ fn stiff_cloth_options_run_on_the_cpu_with_a_gpu_backend() {
     let (r, _) = run(json!({}), "gpu");
     assert_eq!(r["cloth"]["backend"], "gpu", "{r}");
 }
+
+#[test]
+fn a_non_finite_cloth_vertex_names_the_object() {
+    // The commands refuse to make one (transform, the importers), so the
+    // test writes it in place: an object edited outside the command layer.
+    let mut s = Session::new();
+    table_cloth(&mut s, 4, 0.5);
+    let o = s.objects.iter_mut().find(|o| o.name == "cloth").unwrap();
+    std::sync::Arc::make_mut(o).mesh.positions_mut()[7] = [f32::NAN, 0.0, 0.0];
+    let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","frames":1}));
+    assert_eq!(e["field"], "object", "{e}");
+    assert!(e["reason"].as_str().unwrap_or("").contains("vertex 7 has a non-finite rest position"), "{e}");
+    assert_eq!(e["valid_range"], "finite vertex positions", "{e}");
+}

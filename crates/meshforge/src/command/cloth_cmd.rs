@@ -248,6 +248,13 @@ pub(super) fn look_stack(stack: &[ModifierEntry], look: &ClothLook) -> Vec<Modif
 
 fn opt_err(e: ClothError) -> CommandError {
     match e {
+        // The cloth's own vertices, not an option: name the object.
+        ClothError::BadOption("mesh", why) => CommandError::invalid_with(
+            "object",
+            why,
+            "finite vertex positions",
+            "the object has a non-finite vertex (an earlier transform or edit overflowed?): undo it, or rebuild the object",
+        ),
         ClothError::BadOption(k, why) => {
             let hint = match k {
                 "substeps" => format!("1..={MAX_SUBSTEPS}; 32 is the default"),
