@@ -26,6 +26,7 @@ mod contact_geo;
 mod edit_ops;
 pub(crate) mod cloth_cmd;
 mod fit_cmd;
+mod garment_cmd;
 mod hair_cards_cmd;
 mod hair_fur_cmd;
 mod hair_cmd;
@@ -48,6 +49,8 @@ mod tags;
 mod tests;
 #[cfg(test)]
 mod tests_asset;
+#[cfg(test)]
+mod tests_garment;
 #[cfg(test)]
 mod tests_checkpoints;
 #[cfg(test)]
@@ -2259,6 +2262,7 @@ impl Session {
                 caps,
             } => self.loft_cmd(tx, op, &sections, name, caps),
             c @ Command::Asset { .. } => self.asset_cmd(tx, op, &c),
+            c @ Command::Garment { .. } => self.garment_cmd(tx, op, &c),
             #[cfg(not(feature = "boolean"))]
             Command::Boolean { .. } => Err(CommandError::unsupported("boolean", "boolean")),
             #[cfg(feature = "boolean")]
@@ -4313,7 +4317,8 @@ fn command_object(cmd: &Command) -> Option<&str> {
         Command::CreatePrimitive { name, .. }
         | Command::Revolve { name, .. }
         | Command::Loft { name, .. }
-        | Command::Asset { name, .. } => name.as_deref(),
+        | Command::Asset { name, .. }
+        | Command::Garment { name, .. } => name.as_deref(),
         Command::DeleteObject { object }
         | Command::RenameObject { object, .. }
         | Command::Extrude { object, .. }

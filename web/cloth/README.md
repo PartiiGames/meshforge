@@ -5,14 +5,26 @@ moving colliders, stepped frame by frame, its positions and normals read in
 place from the wasm memory. The demo (`web/cloth.html`) puts a T-shirt on a
 turning, swaying dress form.
 
-* `garment.js`: the test garment and form, generated (no assets): an
-  abstract dress form (a torso of elliptical sections, no head or arms)
-  and a T-shirt of two quad panels, front and back, sewn (shared vertices)
-  along the sides, the shoulder line and under the sleeves; open at the
-  hem, the neck and the sleeve ends. `tshirt({targetVerts})` picks the grid
-  spacing for about that many vertices; `pins` are the shoulder line and
-  collar, bound to the form. `formMatrix(t)` is the form's motion (a turn
-  of up to 30 degrees, a tilt and a sway, period 4 s).
+* The shirt: `meshforge.garment({kind: "tshirt", targetVertices, form})`
+  (Rust `meshforge::ops::garment::tshirt`, also the `garment` command):
+  a pattern of front, back and two set-in sleeves drawn as smooth
+  outlines (round neckline, armholes, sleeve caps as long as the
+  armholes), each meshed into even triangles whose border follows the
+  outline exactly, sewn vertex to vertex at the shoulders, sides,
+  armholes and underarms, placed around the form and relaxed towards its
+  pattern lengths. `pins` are the shoulder seams; `render` gives each
+  panel's own vertices with pattern UVs and the distance to the nearest
+  finished edge (neckline, hem, cuff).
+* `look.js`: how the demo draws it: two shells (outside and inside) a
+  fabric's thickness apart, rounded folded rims at the hem, cuffs and
+  neckline, a thicker band there with a rib at the neck and cover-stitch
+  lines at the hems (bump in the shader), so no raw inside faces show.
+* `garment.js`: the dress form (an abstract torso of elliptical sections,
+  no head or arms; the same profile as the Rust `dress_form`),
+  `formMatrix(t)` its motion (a turn of up to 30 degrees, a tilt and a
+  sway, period 4 s), and the earlier quad-grid `tshirt({targetVerts})`
+  (two panels sewn at the sides, shoulder line and under the sleeves),
+  kept for the API tests and as `bench shirt=grid`.
 * `app.js`: the demo page (fabric, size, substeps, play/pause, ms per step).
   `?build=full` runs it on the full build, `?build=threads` on the threads
   build (see below).
@@ -23,7 +35,7 @@ turning, swaying dress form.
 scripts/build-wasm.sh cloth                           # web/pkg-cloth
 node --test web/test/cloth.test.mjs                   # API tests (node)
 node web/test/cloth-headless.mjs shot cloth.png       # a still of the demo (Chromium)
-node web/test/cloth-headless.mjs bench sizes=3000,6000,12000,20000 substeps=8,16
+node web/test/cloth-headless.mjs bench sizes=3000,6000,12000,20000 substeps=8,16   # shirt=grid: the old shirt
 ```
 
 ## API

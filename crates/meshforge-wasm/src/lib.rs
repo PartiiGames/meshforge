@@ -35,6 +35,10 @@ pub fn ops_schema_json() -> String {
 mod cloth;
 #[cfg(feature = "cloth")]
 pub use cloth::{cloth_max_frames, cloth_presets_json, ClothEngine};
+#[cfg(feature = "cloth")]
+mod garment;
+#[cfg(feature = "cloth")]
+pub use garment::{garment_tshirt, GarmentMesh};
 /// Starts the cloth solver's thread pool (`threads` build): call
 /// `await initThreadPool(n)` once before stepping.
 #[cfg(feature = "threads")]

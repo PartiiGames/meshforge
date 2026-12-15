@@ -1,0 +1,223 @@
+//! `garment`: a garment sewn from a pattern (`tshirt`) around a form, or
+//! the built-in dress form itself (`dress_form`), as a new object.
+
+use super::*;
+use crate::attr::{AttrData, AttrDomain, UV0};
+use crate::ops::garment::{dress_form, tshirt, TshirtParams};
+
+/// The T-shirt sizes of a `garment` command over the defaults.
+pub(super) fn tshirt_params(cmd: &Command) -> Result<TshirtParams, CommandError> {
+    let Command::Garment {
+        target_vertices,
+        chest,
+        length,
+        sleeve_length,
+        cuff,
+        neck_width,
+        neck_depth,
+        back_neck_depth,
+        shoulder_width,
+        shoulder_drop,
+        armhole_depth,
+        cap_height,
+        ..
+    } = cmd
+    else {
+        unreachable!("tshirt_params takes a garment command")
+    };
+    let mut p = TshirtParams::default();
+    let set = |dst: &mut f32, v: &Option<f32>| {
+        if let Some(v) = v {
+            *dst = *v;
+        }
+    };
+    set(&mut p.chest, chest);
+    set(&mut p.length, length);
+    set(&mut p.sleeve_length, sleeve_length);
+    set(&mut p.cuff, cuff);
+    set(&mut p.neck_width, neck_width);
+    set(&mut p.neck_depth, neck_depth);
+    set(&mut p.back_neck_depth, back_neck_depth);
+    set(&mut p.shoulder_width, shoulder_width);
+    set(&mut p.shoulder_drop, shoulder_drop);
+    set(&mut p.armhole_depth, armhole_depth);
+    set(&mut p.cap_height, cap_height);
+    if let Some(n) = target_vertices {
+        p.target_vertices = *n;
+    }
+    p.validate().map_err(garment_error)?;
+    Ok(p)
+}
+
+fn garment_error(e: crate::ops::garment::GarmentError) -> CommandError {
+    use crate::ops::garment::GarmentError as G;
+    match e {
+        G::BadOption(field, why) => CommandError::invalid(field, format!("{field} {why}")),
+        e => CommandError::OpFailed {
+            op: "garment".into(),
+            reason: e.to_string(),
+        },
+    }
+}
+
+impl Session {
+    pub(super) fn garment_cmd(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        op: &str,
+        cmd: &Command,
+    ) -> Result<CommandResult, CommandError> {
+        let Command::Garment {
+            kind, name, form, ..
+        } = cmd
+        else {
+            unreachable!("garment_cmd takes a garment command")
+        };
+        let base = match kind {
+            GarmentKindArg::Tshirt => "tshirt",
+            GarmentKindArg::DressForm => "dress_form",
+        };
+        let name = match name {
+            Some(n) => {
+                self.check_new_name(n)?;
+                n.clone()
+            }
+            None => self.unique_name(base),
+        };
+        let (mesh, info, tags) = match kind {
+            GarmentKindArg::DressForm => {
+                if form.is_some() || tshirt_fields_set(cmd) {
+                    return Err(CommandError::invalid(
+                        "kind",
+                        "dress_form takes only name: the T-shirt sizes and form are for kind tshirt",
+                    ));
+                }
+                let (pos, tris) = dress_form(48);
+                let idx: Vec<u32> = tris.iter().flatten().copied().collect();
+                let mesh =
+                    Mesh::from_triangles(&pos, &idx).map_err(|e| CommandError::OpFailed {
+                        op: "garment".into(),
+                        reason: e.to_string(),
+                    })?;
+                (mesh, None, Vec::new())
+            }
+            GarmentKindArg::Tshirt => {
+                let p = tshirt_params(cmd)?;
+                let form_mesh = match form {
+                    Some(f) => {
+                        let i = self.require(f)?;
+                        let m = self.objects[i].evaluated();
+                        let pos = m.positions().to_vec();
+                        let tris = m.to_triangles();
+                        Some((pos, tris))
+                    }
+                    None => None,
+                };
+                let g = tshirt(&p, form_mesh.as_ref().map(|(a, b)| (&a[..], &b[..])))
+                    .map_err(garment_error)?;
+                let idx: Vec<u32> = g.triangles.iter().flatten().copied().collect();
+                let mut mesh = Mesh::from_triangles(&g.positions, &idx).map_err(|e| {
+                    CommandError::OpFailed {
+                        op: "garment".into(),
+                        reason: e.to_string(),
+                    }
+                })?;
+                if mesh.vertex_slots() != g.positions.len() || mesh.num_faces() != g.triangles.len()
+                {
+                    return Err(CommandError::OpFailed {
+                        op: "garment".into(),
+                        reason: "the sewn garment is not manifold (a bug)".into(),
+                    });
+                }
+                // Pattern coordinates (metres) as corner UVs: continuous in
+                // each panel, broken at the seams.
+                let mut uv = Vec::with_capacity(g.triangles.len() * 3);
+                for t in &g.render.triangles {
+                    for &v in t {
+                        uv.push(g.render.uv[v as usize]);
+                    }
+                }
+                let _ = mesh.set_attr(AttrDomain::Corner, UV0, AttrData::Vec2(uv));
+                // Tags: panels, and the faces along the pinned shoulder seams.
+                let pins: std::collections::HashSet<u32> = g.pins.iter().copied().collect();
+                let mut tags: Vec<String> = Vec::new();
+                for (tag, panels) in [("front", &[0u16][..]), ("back", &[1]), ("sleeves", &[2, 3])]
+                {
+                    let faces: Vec<u32> = (0..g.triangles.len() as u32)
+                        .filter(|&f| panels.contains(&g.sewn.triangle_panel[f as usize]))
+                        .collect();
+                    tags::set(&mut mesh, &faces, tag, true);
+                    tags.push(tag.to_string());
+                }
+                let shoulder: Vec<u32> = (0..g.triangles.len() as u32)
+                    .filter(|&f| {
+                        g.triangles[f as usize]
+                            .iter()
+                            .filter(|v| pins.contains(v))
+                            .count()
+                            >= 2
+                    })
+                    .collect();
+                tags::set(&mut mesh, &shoulder, "shoulders", true);
+                tags.push("shoulders".into());
+                let info = GarmentInfo {
+                    kind: base.into(),
+                    vertices: g.positions.len(),
+                    triangles: g.triangles.len(),
+                    pins: g.pins.clone(),
+                    spacing: g.spacing,
+                    p95_strain: g.p95_strain,
+                    max_strain: g.max_strain,
+                    panels: g.pattern.panels.iter().map(|p| p.name.clone()).collect(),
+                };
+                (mesh, Some(info), tags)
+            }
+        };
+        self.insert_object(tx, name.clone(), mesh, None);
+        let new = self.objects.len() - 1;
+        let mut res = self.base_result(op, new);
+        res.created_objects = vec![name.clone()];
+        res.changed_objects = vec![name];
+        res.new_tags = tags;
+        res.garment = info;
+        Ok(res)
+    }
+}
+
+/// True if any T-shirt size field is given.
+fn tshirt_fields_set(cmd: &Command) -> bool {
+    let Command::Garment {
+        target_vertices,
+        chest,
+        length,
+        sleeve_length,
+        cuff,
+        neck_width,
+        neck_depth,
+        back_neck_depth,
+        shoulder_width,
+        shoulder_drop,
+        armhole_depth,
+        cap_height,
+        ..
+    } = cmd
+    else {
+        return false;
+    };
+    target_vertices.is_some()
+        || [
+            chest,
+            length,
+            sleeve_length,
+            cuff,
+            neck_width,
+            neck_depth,
+            back_neck_depth,
+            shoulder_width,
+            shoulder_drop,
+            armhole_depth,
+            cap_height,
+        ]
+        .iter()
+        .any(|v| v.is_some())
+}

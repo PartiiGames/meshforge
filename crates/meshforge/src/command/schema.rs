@@ -1212,6 +1212,28 @@ pub const OPS: &[OpSpec] = &[
         example: r#"{"op":"asset","kind":"house","size":[6,5.5,5],"windows":2}"#,
     },
     OpSpec {
+        op: "garment",
+        summary: "A garment sewn from a pattern, as a new object ready for cloth_simulate. tshirt: crew-neck T-shirt, front + back + two set-in sleeves (smooth outlines, even triangles, welded seams) placed around form (default: the built-in dress form) with its shoulder seams on the form's shoulders; corner UVs in pattern metres; tags front, back, sleeves, shoulders (pin those); reply garment {vertices, triangles, pins, spacing, p95_strain, max_strain, panels}. dress_form: the built-in torso form (y 0.9..1.52, facing +Z).",
+        fields: &[
+            Field::req("kind", "string", "What to make.").enums(&["tshirt", "dress_form"]),
+            Field::opt("name", "string", "Object name. Default: the kind, made unique."),
+            Field::opt("form", "string", "tshirt: the object to fit around (closed, Y up, facing +Z, centred on the Y axis). Default: the built-in dress form."),
+            Field::opt("target_vertices", "int", "tshirt: about this many vertices (lands within a few %).").def("6000").range(500.0, 200000.0),
+            Field::opt("chest", "number", "tshirt: chest circumference, m.").def("1.04").range(0.4, 2.5),
+            Field::opt("length", "number", "tshirt: shoulder beside the neck to the hem.").def("0.54").range(0.2, 1.5),
+            Field::opt("sleeve_length", "number", "tshirt: top of the sleeve cap to the cuff.").def("0.17").range(0.04, 0.9),
+            Field::opt("cuff", "number", "tshirt: sleeve opening circumference.").def("0.32").range(0.12, 1.0),
+            Field::opt("neck_width", "number", "tshirt: neck opening between the shoulder seams.").def("0.17").range(0.06, 0.4),
+            Field::opt("neck_depth", "number", "tshirt: front neckline depth below the shoulder line.").def("0.075").range(0.005, 0.3),
+            Field::opt("back_neck_depth", "number", "tshirt: back neckline depth.").def("0.02").range(0.005, 0.15),
+            Field::opt("shoulder_width", "number", "tshirt: shoulder point to shoulder point, straight.").def("0.38").range(0.15, 1.0),
+            Field::opt("shoulder_drop", "number", "tshirt: how far the shoulder seam falls to the shoulder point.").def("0.045").range(0.0, 0.15),
+            Field::opt("armhole_depth", "number", "tshirt: shoulder line to underarm.").def("0.22").range(0.08, 0.6),
+            Field::opt("cap_height", "number", "tshirt: sleeve cap height.").def("0.08").range(0.02, 0.25),
+        ],
+        example: r#"{"op":"garment","kind":"tshirt","target_vertices":3000}"#,
+    },
+    OpSpec {
         op: "create_text",
         summary: "Adds 3D text: the string extruded along Z into closed, manifold solids (front faces +Z, reading along +X, Y up), in the built-in blocky font (A-Z a-z 0-9 . , ! ? - + = : ; ' \" / ( ) _) or a font from load_font, with an optional round or chamfered bevel. Faces are tagged front, back, side and bevel (select with {\"tag\":\"front\"}). Returns text {glyphs, lines, width, height, drawn (only when it differs from the text without spaces), missing, font, bevel, bevel_reduced}; with per_glyph the object names are in created_objects only.",
         fields: &[

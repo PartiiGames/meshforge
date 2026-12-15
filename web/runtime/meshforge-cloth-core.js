@@ -465,3 +465,76 @@ export function clothBackends() {
     },
   };
 }
+
+/** garment() options (camelCase) -> the wasm T-shirt's JSON keys. */
+const TSHIRT_KEYS = {
+  chest: 'chest',
+  length: 'length',
+  sleeveLength: 'sleeve_length',
+  cuff: 'cuff',
+  neckWidth: 'neck_width',
+  neckDepth: 'neck_depth',
+  backNeckDepth: 'back_neck_depth',
+  shoulderWidth: 'shoulder_width',
+  shoulderDrop: 'shoulder_drop',
+  armholeDepth: 'armhole_depth',
+  capHeight: 'cap_height',
+  targetVertices: 'target_vertices',
+  band: 'band',
+};
+const GARMENT_USAGE = 'meshforge.garment({ kind: "tshirt", targetVertices: 6000, chest: 1.04, form: {positions, indices} })';
+
+/**
+ * A garment sewn from a pattern and placed around a form (the wasm
+ * `garment_tshirt`): `{kind, positions, indices, pins, render, report}`,
+ * ready for `cloth({mesh: {positions, indices}, pins: [{vertices: pins, collider: 0}], ...})`.
+ * `render`: per panel vertex `{source, uv, edgeDistance, edgeKind, edgeAlong, indices}`
+ * (see meshforge.d.ts `GarmentRender`).
+ */
+export function garment(glue, opts = {}) {
+  if (opts == null || typeof opts !== 'object' || Array.isArray(opts)) {
+    throw fail('invalid_argument', 'garment options must be an object', { field: 'options', hint: GARMENT_USAGE });
+  }
+  if (!glue.garment_tshirt) {
+    throw fail('not_in_build', 'this build has no garments: use meshforge.js (the full build) or meshforge-cloth.js (the cloth-only build)');
+  }
+  const kind = opts.kind ?? 'tshirt';
+  if (kind !== 'tshirt') throw fail('invalid_argument', `garment kind '${kind}' is not known; one of: tshirt`, { field: 'kind', hint: GARMENT_USAGE });
+  const json = {};
+  for (const [k, v] of Object.entries(opts)) {
+    if (k === 'kind' || k === 'form') continue;
+    const j = TSHIRT_KEYS[k];
+    if (!j) {
+      const lc = k.replace(/[_-]([a-z])/g, (_, c) => c.toUpperCase()).toLowerCase();
+      const near = Object.keys(TSHIRT_KEYS).find((n) => n.toLowerCase() === lc);
+      throw fail('invalid_argument', `unknown garment option '${k}'`, { field: k, reason: 'unknown option', hint: `${near ? `did you mean '${near}'? ` : ''}${GARMENT_USAGE}` });
+    }
+    json[j] = v;
+  }
+  const form = opts.form;
+  if (form != null && (!form.positions || !form.indices)) {
+    throw fail('invalid_argument', 'form needs positions and indices (triangles)', { field: 'form', hint: GARMENT_USAGE });
+  }
+  const g = wrap('invalid_argument', () =>
+    glue.garment_tshirt(JSON.stringify(json), form ? f32(form.positions, 'form.positions') : new Float32Array(0), form ? u32(form.indices, 'form.indices') : new Uint32Array(0)),
+  );
+  try {
+    return {
+      kind,
+      positions: g.positions(),
+      indices: g.indices(),
+      pins: g.pins(),
+      render: {
+        source: g.render_source(),
+        uv: g.render_uv(),
+        edgeDistance: g.render_edge_distance(),
+        edgeKind: g.render_edge_kind(),
+        edgeAlong: g.render_edge_along(),
+        indices: g.render_indices(),
+      },
+      report: JSON.parse(g.report_json()),
+    };
+  } finally {
+    g.free();
+  }
+}

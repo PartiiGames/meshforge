@@ -26,6 +26,7 @@
 //! | [`fit::shrinkwrap`] | moves vertices onto another surface (topology kept) |
 //! | [`fit::poke_through`] | read-only: where a garment and a body pass through each other |
 //! | [`cloth::ClothSim`] | moves vertices only: cloth simulation (XPBD) against static colliders |
+//! | [`garment::tshirt`], [`garment::sew_panels`] | build a new mesh: sewing-pattern panels meshed, sewn and placed on a form |
 //!
 //! Ops never panic on any mesh that passes [`Mesh::validate`](crate::Mesh::validate),
 //! including the non-manifold-repaired output of the builders, and leave a
@@ -55,6 +56,13 @@ mod extrude;
     feature = "decimate"
 ))]
 pub mod fit;
+#[cfg(any(
+    feature = "weights",
+    feature = "command",
+    feature = "boolean",
+    feature = "decimate"
+))]
+pub mod garment;
 mod inset;
 mod join;
 pub mod loft;

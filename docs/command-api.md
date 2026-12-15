@@ -120,6 +120,7 @@ through JSON commands. The same contract works natively
 | `new_tags` | face tags `object` has now that it did not have before (`extrude`: `["extrude_wall","extruded"]`; a new user tag). `create_primitive` does not list its positional tags (see "Tags") |
 | `fit` | `shrinkwrap`: `{target, moved, max_displacement, flipped, flipped_faces, missed}` |
 | `cloth` | `cloth_simulate`: `{material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, pinned, penetrations, max_penetration, colliders, moving, pins_bound, pin_drift}` |
+| `garment` | `garment` (kind `tshirt`): `{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels}` |
 | `snap` | `snap_to_surface`: `{target, point, normal, translate, rotation_deg}` |
 | `poke_through` | `check_poke_through`: `{against, clean, vertices, inside, max_depth, samples, crossings, crossing_points}` |
 | `placement` | `place`, `align`: `{on, moved}`; `place` adds `gap_closed`, `sink`, `contact_points`, `embed_max`, `missed`, `rotation_deg` |
@@ -1983,6 +1984,65 @@ on a shield, ...); `hoops`, `bulge`,
 `floors`, `windows`, `segments`, `panels`, `pickets`, `fill`, `legs`,
 `steps`, `arch`, `crowns` or `pieces` out of range; windows that do not fit the wall; more
 fence panels or pickets than the length can hold (`panels`, `pickets`).
+
+### garment
+
+A garment sewn from a pattern, as a new object. `kind`:
+
+* `tshirt`: a crew-neck T-shirt. Front and back panels and two set-in
+  sleeves are drawn as smooth 2D outlines (lines and cubic curves: a round
+  neckline, armholes, sleeve caps as long as the armholes, a straight hem),
+  each meshed into even, near-equilateral triangles whose border follows
+  the outline exactly (constrained Delaunay triangulation of a triangular
+  lattice, smoothed), and sewn at the shoulders, sides, armholes and
+  underarms with the same number of vertices on both edges of each seam,
+  so the seams weld vertex to vertex (no open seams, no non-manifold
+  edges). The shirt is placed around `form` (default: the built-in dress
+  form) with its shoulder seams on the form's shoulders, then relaxed
+  towards its pattern lengths (on a coarse copy, so every resolution gets
+  the same shape). Sizes in metres; defaults fit the built-in form with a
+  little ease.
+* `dress_form`: the built-in dress form: a closed torso (elliptical
+  sections, no head or arms) facing +Z, from y = 0.9 to about 1.52,
+  centred on the Y axis. Takes only `name`.
+
+The shirt has corner UVs in pattern metres (`uv0`; continuous inside each
+panel, broken at the seams), face tags `front`, `back`, `sleeves` and
+`shoulders` (the faces along the shoulder seams where they rest on the
+form: pin those, `"pin":{"tag":"shoulders"}`, in `cloth_simulate`), and
+the reply carries `garment` `{kind, vertices, triangles, pins, spacing,
+p95_strain, max_strain, panels}`: `pins` are the seam vertices themselves
+(`"pin":{"vertices":[...]}` holds only those), `spacing` the triangle size
+in the pattern, and the strains how far the placed shirt's edges are from
+their pattern lengths (0.04 = 4 %).
+
+| field | default | |
+|---|---|---|
+| `target_vertices` | 6000 | about this many vertices, 500..200000 (lands within a few %) |
+| `chest` | 1.04 | chest circumference, 0.4..2.5 |
+| `length` | 0.54 | from the shoulder beside the neck to the hem, 0.2..1.5 |
+| `sleeve_length` | 0.17 | top of the sleeve cap to the cuff, 0.04..0.9 |
+| `cuff` | 0.32 | sleeve opening circumference, 0.12..1 |
+| `neck_width` | 0.17 | neck opening between the shoulder seams, 0.06..0.4 |
+| `neck_depth`, `back_neck_depth` | 0.075, 0.02 | neckline depths below the shoulder line, 0.005..0.3 and 0.005..0.15 |
+| `shoulder_width` | 0.38 | straight, shoulder point to shoulder point, 0.15..1 |
+| `shoulder_drop` | 0.045 | how far the shoulder seam falls to the shoulder point, 0..0.15 |
+| `armhole_depth` | 0.22 | shoulder line to underarm, 0.08..0.6 |
+| `cap_height` | 0.08 | sleeve cap height, 0.02..0.25 |
+
+```json
+[{"op":"garment","kind":"dress_form"},
+ {"op":"garment","kind":"tshirt","form":"dress_form","target_vertices":1500,"chest":1.1}]
+```
+
+Errors (`invalid_argument`, `field` names it): a size out of range; a
+shoulder wider than half the chest less 4 cm (`shoulder_width`); a neck
+wider than the shoulders less 6 cm (`neck_width`); an armhole deeper than
+the length less 6 cm or shallower than the shoulder drop plus 6 cm
+(`armhole_depth`); a cap taller than the sleeve less 2 cm, or too tall
+for the armhole (`cap_height`); a chest too small to go round the form
+(`chest`, with the least that fits); T-shirt fields with `dress_form`
+(`kind`).
 
 ### create_text
 

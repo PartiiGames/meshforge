@@ -1,6 +1,8 @@
 // Cloth timing in the browser: the demo's shirt on the turning dress form,
 // ms per simulated frame (setColliderTransform + step(1) + reading the
 // position and normal views) for several shirt sizes and substep counts.
+// `shirt`: "pattern" (default; meshforge.garment(), the demo's shirt) or
+// "grid" (garment.js tshirt(), the earlier quad-grid shirt, to compare).
 // Driven by web/test/cloth-headless.mjs (bench mode).
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -23,7 +25,7 @@ export function hashF32(a) {
   return '0x' + h.toString(16).padStart(16, '0');
 }
 
-export async function runBench({ build = 'cloth', threads = 1, sizes, substeps, stretchIterations, warmup = 10, frames = 60, preset = 'cotton', log = () => {} }) {
+export async function runBench({ build = 'cloth', threads = 1, sizes, substeps, stretchIterations, warmup = 10, frames = 60, preset = 'cotton', shirt: kind = 'pattern', log = () => {} }) {
   const [js, wasm] = BUILDS[build];
   const glue = await import(js);
   const mf = createApi(glue, { variant: 'cloth', wasmUrl: new URL(wasm, import.meta.url), moduleUrl: import.meta.url });
@@ -33,9 +35,12 @@ export async function runBench({ build = 'cloth', threads = 1, sizes, substeps, 
   const rows = [];
   for (const n of sizes) {
     for (const s of substeps) {
-      const shirt = tshirt({ targetVerts: n });
+      const g0 = performance.now();
+      const shirt = kind === 'grid' ? tshirt({ targetVerts: n }) : mf.garment({ kind: 'tshirt', targetVertices: n, form });
+      const garmentMs = performance.now() - g0;
+      const mesh = kind === 'grid' ? shirt : { positions: shirt.positions, indices: shirt.indices };
       const t0 = performance.now();
-      const cloth = await mf.cloth({ mesh: shirt, colliders: [form], pins: [{ vertices: shirt.pins, collider: 0 }], preset, substeps: s, stretchIterations, fps: 30, backend: 'cpu' });
+      const cloth = await mf.cloth({ mesh, colliders: [form], pins: [{ vertices: shirt.pins, collider: 0 }], preset, substeps: s, stretchIterations, fps: 30, backend: 'cpu' });
       const ms = [];
       let sink = 0;
       for (let f = 1; f <= warmup + frames; f++) {
@@ -51,6 +56,8 @@ export async function runBench({ build = 'cloth', threads = 1, sizes, substeps, 
       const rep = cloth.report();
       const row = {
         build,
+        shirt: kind,
+        garment_ms: garmentMs,
         threads: glue.initThreadPool ? threads : 1,
         reportThreads: rep.threads,
         vertices: cloth.vertexCount,
@@ -58,6 +65,7 @@ export async function runBench({ build = 'cloth', threads = 1, sizes, substeps, 
         stretch_iterations: stretchIterations ?? 8,
         frames,
         median_ms: ms[ms.length >> 1],
+        us_per_vertex_substep: (ms[ms.length >> 1] * 1000) / (cloth.vertexCount * s),
         p95_ms: ms[Math.min(ms.length - 1, Math.floor(ms.length * 0.95))],
         mean_ms: ms.reduce((x, y) => x + y, 0) / ms.length,
         min_ms: ms[0],

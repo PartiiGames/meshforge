@@ -494,3 +494,42 @@ test('bad options throw MeshforgeError with the field', async () => {
   const presets = mf.clothPresets();
   assert.deepEqual(presets.map((p) => p.name), ['cotton', 'silk', 'denim', 'leather', 'rubber', 'wool', 'jersey']);
 });
+
+test('garment: a pattern T-shirt, welded, near its target, deterministic, simulates', async () => {
+  const a = mf.garment({ kind: 'tshirt', targetVertices: 1500, form });
+  const b = mf.garment({ kind: 'tshirt', targetVertices: 1500, form });
+  const n = a.positions.length / 3;
+  assert.ok(Math.abs(n / 1500 - 1) < 0.05, `${n} vertices`);
+  assert.equal(hashF32(a.positions), hashF32(b.positions));
+  assert.deepEqual(a.indices, b.indices);
+  // Every welded edge has one or two triangles (no non-manifold edges);
+  // the open ones are the hem, the cuffs and the neckline only.
+  const count = new Map();
+  for (let t = 0; t < a.indices.length; t += 3) {
+    for (let k = 0; k < 3; k++) {
+      const [u, v] = [a.indices[t + k], a.indices[t + ((k + 1) % 3)]];
+      const key = Math.min(u, v) * n + Math.max(u, v);
+      count.set(key, (count.get(key) ?? 0) + 1);
+    }
+  }
+  assert.ok([...count.values()].every((c) => c === 1 || c === 2));
+  const r = a.render;
+  assert.equal(r.indices.length, a.indices.length);
+  for (let t = 0; t < r.indices.length; t++) assert.equal(r.source[r.indices[t]], a.indices[t]);
+  assert.ok(r.edgeKind.every((k) => k >= 1 && k <= 3));
+  assert.ok(a.pins.length > 0 && a.report.p95_strain < 0.1, JSON.stringify(a.report));
+  assert.deepEqual(a.report.panels, ['front', 'back', 'sleeve_r', 'sleeve_l']);
+  const cloth = await mf.cloth({ mesh: { positions: a.positions, indices: a.indices }, colliders: [form], pins: [{ vertices: a.pins, collider: 0 }], preset: 'cotton', substeps: 8, fps: 30 });
+  for (let f = 1; f <= 6; f++) {
+    cloth.setColliderTransform(0, formMatrix(f / 30));
+    await cloth.step(1);
+  }
+  assert.ok(cloth.positions.every(Number.isFinite));
+  assert.equal(cloth.report().penetrations, 0);
+  cloth.free();
+  // The built-in form when none is given; options are checked.
+  assert.ok(mf.garment({ targetVertices: 800 }).positions.length > 0);
+  assert.throws(() => mf.garment({ chest: 0.1 }), (e) => e instanceof MeshforgeError && e.code === 'invalid_argument' && /chest/.test(e.message));
+  assert.throws(() => mf.garment({ chestSize: 1 }), (e) => e instanceof MeshforgeError && e.error.field === 'chestSize');
+  assert.throws(() => mf.garment({ kind: 'dress' }), (e) => e instanceof MeshforgeError && e.error.field === 'kind');
+});

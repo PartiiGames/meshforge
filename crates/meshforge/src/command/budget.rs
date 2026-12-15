@@ -472,6 +472,25 @@ impl Session {
                 };
                 Some(Prediction::new_object(f).field(field).hint(hint))
             }
+            Command::Garment {
+                kind,
+                target_vertices,
+                ..
+            } => match kind {
+                // A fixed small mesh.
+                super::GarmentKindArg::DressForm => Some(Prediction::new_object(
+                    crate::ops::garment::dress_form(48).1.len() as u64,
+                )),
+                // About two triangles per vertex; counts land within 5 %.
+                super::GarmentKindArg::Tshirt => {
+                    let n = target_vertices.unwrap_or(6000) as u64;
+                    Some(
+                        Prediction::new_object(n * 21 / 10)
+                            .field("target_vertices")
+                            .hint("lower target_vertices"),
+                    )
+                }
+            },
             Command::Duplicate { object, .. } => {
                 let m = mesh(object)?;
                 Some(
@@ -881,6 +900,7 @@ impl Session {
             | Command::Revolve { .. }
             | Command::Loft { .. }
             | Command::Asset { .. }
+            | Command::Garment { .. }
             | Command::Duplicate { .. }
             | Command::ImportGltf { .. }
             | Command::ImportObj { .. }
