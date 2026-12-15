@@ -3001,12 +3001,18 @@ key to see the cloth on it. `moving` lists the colliders that moved.
 stiffness: `[{select, bend_scale?, stretch_scale?}]`, each a selector (as
 in `select`; faces pick their vertices) and multipliers of `bend` and of
 `stretch` and `shear` (0 to 1e6, default 1) for those vertices. A
-constraint takes the mean of its vertices' multipliers, so a stiffened
-panel and a soft one meet halfway along the seam between them; where
-regions overlap the later one wins. A cap's buckram-backed front panels:
-`"regions":[{"select":{"tag":"front_panels"},"bend_scale":300,"stretch_scale":50}]`.
+constraint takes the mean of its vertices' multipliers, so the change
+blends over the first ring of edges outside a region of scale `s`: an edge
+with one vertex inside gets `(s+1)/2`, a hinge on the seam with three of its
+four vertices inside `(3s+1)/4` (two inside: `(s+1)/2`). Where regions
+overlap, the later one wins, per multiplier: a later region that sets only
+`bend_scale` keeps an earlier region's `stretch_scale`. `stretch_scale` does
+not loosen or stiffen the long-range attachments to pins (`attachments`,
+`attachment_slack`): those still cap how far a vertex strays from its pin.
+At most 64 regions. A cap's buckram-backed front panels:
+`"regions":[{"select":{"tag":"front_panels"},"bend_scale":300,"stretch_scale":50}],"substeps":128`.
 Multipliers of 1 give the same result as no `regions`, bit for bit. A
-region that matches nothing is warned about. Stiff, modelled shapes (a
+region that matches nothing, or sets neither multiplier, is warned about. Stiff, modelled shapes (a
 hat's brim, a structured crown) keep their shape only with more
 substeps: a felt hat (bend 1e-3, 5k vertices) dropped on a head form
 droops 46 mm at its brim edge at the default 32 substeps, 27 at 64, 10 at

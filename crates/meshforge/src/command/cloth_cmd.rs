@@ -56,6 +56,8 @@ pub const CLOTH_PLANE_BYTES: u64 = 28;
 pub const CLOTH_BYTES_PER_COLLIDER_TRI: u64 = 448;
 /// Most colliders one call may list.
 pub const MAX_CLOTH_COLLIDERS: usize = 16;
+/// Most stiffness regions one call may list.
+pub const MAX_CLOTH_REGIONS: usize = 64;
 /// Default frames (5 s at 24 fps).
 pub const DEF_CLOTH_FRAMES: u32 = 120;
 /// Most keys one collider's motion may have.
@@ -462,7 +464,21 @@ impl Session {
         };
         let mut warnings = Vec::new();
         let mut opts = opts;
-        for (k, r) in a.regions.as_deref().unwrap_or_default().iter().enumerate() {
+        let regions = a.regions.as_deref().unwrap_or_default();
+        if regions.len() > MAX_CLOTH_REGIONS {
+            return Err(CommandError::invalid_with(
+                "regions",
+                format!("{} regions listed", regions.len()),
+                format!("at most {MAX_CLOTH_REGIONS}"),
+                "tag the parts that share a stiffness and select the tag once",
+            ));
+        }
+        for (k, r) in regions.iter().enumerate() {
+            if r.bend_scale.is_none() && r.stretch_scale.is_none() {
+                warnings.push(format!(
+                    "cloth_simulate: region {k} sets neither bend_scale nor stretch_scale, so it changes nothing"
+                ));
+            }
             for (name, x) in [("bend_scale", r.bend_scale), ("stretch_scale", r.stretch_scale)] {
                 if x.is_some_and(|x| !(x.is_finite() && (0.0..=1e6).contains(&x))) {
                     return Err(CommandError::invalid_with(

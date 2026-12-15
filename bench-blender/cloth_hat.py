@@ -3,7 +3,7 @@
 # Blender's side of `cloth-hat` (crates/meshforge-bench/src/bin/cloth-hat.rs):
 # the same hat on the same head form, from the scene.json our run wrote.
 #
-#   blender -b --factory-startup -t 4 --python cloth_hat.py -- <scene-dir> <out-dir> <bending> <quality> [tension] [shear] [vertex mass]
+#   blender -b --factory-startup -t 4 --python-exit-code 1 --python cloth_hat.py -- <scene-dir> <out-dir> <bending> <quality> [tension] [shear] [vertex mass]
 #
 # The cloth is Blender's cloth modifier with the given bending stiffness and
 # quality (steps per frame), its vertex mass the benchmark's conversion of
@@ -69,12 +69,6 @@ for f, (ang, tx, ty, tz) in enumerate(s["motion"]):
     body.keyframe_insert("rotation_euler", frame=f + 1)
 sc.frame_set(1)
 
-V = np.array(s["cloth"]["verts"], dtype=np.float64)
-area = 0.0
-for fc in s["cloth"]["faces"]:
-    p = V[fc]
-    for k in range(1, len(fc) - 1):
-        area += 0.5 * np.linalg.norm(np.cross(p[k] - p[0], p[k + 1] - p[0]))
 vmass = mass_arg if mass_arg is not None else float(s["density"]) / 0.5
 cloth = mesh("hat", s["cloth"]["verts"], s["cloth"]["faces"])
 mod = cloth.modifiers.new("Cloth", "CLOTH")

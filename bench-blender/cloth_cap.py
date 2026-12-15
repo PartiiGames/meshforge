@@ -4,7 +4,7 @@
 # cloth_cap.rs): the same six-panel crown on the same head form, its front
 # band pinned to the rigid bill, from the scene.json the example wrote.
 #
-#   blender -b --factory-startup -t 4 --python cloth_cap.py -- <scene-dir> <out-dir> [structured 0|1] [quality]
+#   blender -b --factory-startup -t 4 --python-exit-code 1 --python cloth_cap.py -- <scene-dir> <out-dir> [structured 0|1] [quality]
 #
 # Rigid-bill pin, as a black box: head, bill (a Collision object, the same
 # collision shape as ours) and cloth are parented to an empty at the neck
@@ -68,7 +68,6 @@ for f, (yaw, nod) in enumerate(s["poses"]):
     neck.rotation_euler = (0.0, nod, yaw)
     neck.keyframe_insert("rotation_euler", frame=f + 1)
 sc.frame_set(1)
-off = (0.0, 0.0, 0.1)  # children's local = world - neck
 
 def local(vs):
     return [(v[0] - 0.0, v[1] - 0.0, v[2] + 0.1) for v in vs]
@@ -90,7 +89,8 @@ st.tension_stiffness = 15; st.compression_stiffness = 15; st.shear_stiffness = 1
 st.vertex_group_mass = "pin"
 if structured:
     fr = cloth.vertex_groups.new(name="front")
-    front = [i for i, v in enumerate(cv) if abs(math.atan2(v[1], v[0])) <= math.pi / 3 + 1e-4]
+    # The crown's top vertex (on the axis) is in no panel, as in cloth_cap.rs.
+    front = [i for i, v in enumerate(cv) if math.hypot(v[0], v[1]) > 1e-6 and abs(math.atan2(v[1], v[0])) <= math.pi / 3 + 1e-4]
     fr.add(front, 1.0, "REPLACE")
     st.vertex_group_bending = "front"; st.bending_stiffness_max = 1200
     st.vertex_group_structural_stiffness = "front"; st.tension_stiffness_max = 750; st.compression_stiffness_max = 750

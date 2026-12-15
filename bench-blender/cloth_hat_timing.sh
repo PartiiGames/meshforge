@@ -61,8 +61,24 @@ done
 for cfg in "10000 5 5000 5000" "100000 5 20000 20000"; do
   quiet
   set -- $cfg
-  $BL -b --factory-startup -t 4 --python bench-blender/cloth_hat.py -- out/hat_s32 out/bl_$1 $1 $2 $3 $4 2>&1 | grep -E "BLENDERHAT|Error|Traceback" || fail=1
+  # --python-exit-code 1: a script that raises fails the run (Blender
+  # otherwise exits 0); any Traceback or Error line fails it too.
+  log=out/bl_$1.log
+  $BL -b --factory-startup -t 4 --python-exit-code 1 --python bench-blender/cloth_hat.py -- out/hat_s32 out/bl_$1 $1 $2 $3 $4 > "$log" 2>&1
+  rc=$?
+  grep -E "BLENDERHAT" "$log"
+  if [ $rc != 0 ] || grep -qE "Traceback|Error" "$log" || ! grep -q BLENDERHAT "$log" || [ ! -s out/bl_$1/frames.bin ]; then
+    echo "FAILED blender-hat $1 rc=$rc"; grep -E "Traceback|Error" "$log" | head -5; fail=1
+  fi
   echo "LOAD after $(cat /proc/loadavg)"
 done
-for d in out/hat_s32 out/hat_s128 out/hat_s256 out/bl_10000 out/bl_100000; do python3 bench-blender/cloth_hat_measure.py out/hat_s32 $d || echo "measure skipped (no numpy?)"; done
+# The droop measure needs numpy; skip it only when numpy is really missing.
+if python3 -c "import numpy" 2>/dev/null; then
+  for d in out/hat_s32 out/hat_s128 out/hat_s256 out/bl_10000 out/bl_100000; do
+    [ -s "$d/frames.bin" ] || { echo "FAILED measure $d: no frames.bin"; fail=1; continue; }
+    python3 bench-blender/cloth_hat_measure.py out/hat_s32 "$d" || { echo "FAILED measure $d"; fail=1; }
+  done
+else
+  echo "measure skipped: no numpy"
+fi
 echo "LOAD end $(cat /proc/loadavg)"; echo "GATE fail=$fail"; exit $fail

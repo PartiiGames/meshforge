@@ -1,7 +1,7 @@
 //! A six-panel cap on a head form: a cloth crown sewn to a rigid bill.
 //!
 //! The crown (six panels, a button on top) is cloth; the bill is a rigid
-//! slab that is also a collider. The crown's band in front (±75° about the
+//! slab that is also a collider. The crown's band in front (±65° about the
 //! front) is pinned and bound to the bill (`ClothSim::bind_pins`), so it
 //! follows the bill exactly; the rest of the band rests on the head form (a
 //! sphere, radius 0.10 m). Head and bill move together: a settle, a slow
@@ -127,10 +127,12 @@ fn cap(p: usize, zb: f32) -> Cap {
         ]);
         look.push(3);
     }
-    // Front panels' vertices: azimuth within 60° of the front (+X).
+    // Front panels' vertices: azimuth within 60° of the front (+X). The
+    // crown's top vertex (on the axis, no azimuth) belongs to no panel and
+    // stays soft.
     let front_v = v
         .iter()
-        .map(|q| q[1].atan2(q[0]).abs() <= PI / 3.0 + 1e-4)
+        .map(|q| q[0].hypot(q[1]) > 1e-6 && q[1].atan2(q[0]).abs() <= PI / 3.0 + 1e-4)
         .collect();
     let band_front = (0..n0 as u32)
         .filter(|&j| {

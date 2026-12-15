@@ -1572,7 +1572,7 @@ pub const OPS: &[OpSpec] = &[
             ]),
             Field::opt("collider_motion", "collider_motion[]", "Colliders that move while the cloth simulates: per listed collider, keys [{frame, rotations?: joint -> [rx,ry,rz] degrees (skinned colliders, as in pose), rotate?: [rx,ry,rz] degrees about pivot, translate?: [x,y,z]}] with increasing frames (0 = the start), interpolated linearly; pivot defaults to the origin. The collider objects are not changed."),
             Field::opt("pin_to", "string", "A collider (in colliders) the pin vertices are bound to: each keeps its closest surface point at frame 0 and its offset from it as the collider moves (a waistband, a collar)."),
-            Field::opt("regions", "cloth_region[]", "Parts of the cloth with their own stiffness (a cap's interfaced front panels): [{select, bend_scale?, stretch_scale?}], multipliers (0..=1e6, default 1) of bend and of stretch and shear on the selected vertices; a constraint takes the mean of its vertices' multipliers, later regions win where they overlap."),
+            Field::opt("regions", "cloth_region[]", "Parts of the cloth with their own stiffness (a cap's interfaced front panels): [{select, bend_scale?, stretch_scale?}], multipliers (0..=1e6, default 1) of bend and of stretch and shear on the selected vertices; a constraint takes the mean of its vertices' multipliers, later regions win where they overlap, per multiplier; at most 64; attachments to pins are not scaled."),
         ],
         example: r#"{"op":"cloth_simulate","object":"cloth","colliders":["table"],"preset":"cotton","frames":96,"look":{"thickness":0.003,"subdivide":1}}"#,
     },

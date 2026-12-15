@@ -1901,3 +1901,87 @@ that gap is in the run-to-run spread. A colour with one block is swept
 directly. A partly scattered order (some colours with two or more
 blocks) keeps the 256-blocks and was not measured. Logs:
 `bench-runs/sweep-shuffle/` in the workspace.
+
+## Stiff cloth: hats and caps
+
+Can the cloth solver hold a modelled shape (a hat brim, a structured cap
+crown)? Two scenes, both built in code (no assets):
+
+- **Felt hat** (`meshforge-bench cloth-hat`): crown + flat brim, 128
+  segments, 5.3k vertices, ~5 mm edges; density 0.5, stretch 20000, shear
+  5000; dropped 3 cm onto a head form (sphere, r 0.10 m). Droop = the brim
+  edge's drop below the brim plane, in the hat's own frame
+  (`cloth_hat_measure.py`), at rest.
+- **Cap** (`examples/cloth_cap.rs`): six-panel crown (bend 1e-7, shear 90,
+  cotton-like) sewn to a rigid bill: the band's front ±65° is pinned and
+  bound to the bill (`bind_pins`), the bill is also a moving collider; head
+  turn ±40° and a nod. `--structured` gives the front two panels
+  `bend_scale` 300 and `stretch_scale` 50 (`ClothOptions`, or
+  `cloth_simulate.regions`).
+
+Blender 5.0.1 runs the same scenes as a black box (`cloth_hat.py`,
+`cloth_cap.py`; vertex mass = our density / 0.5, the presets' conversion).
+
+### Brim droop (mm / degrees, mean over the brim; deterministic, so any machine)
+
+| ours, bend (N·m) | 32 substeps | 64 | 128 | 256 |
+|---|---|---|---|---|
+| 1e-2 | 46.1 / 47.6 | 26.3 / 24.4 | 9.5 / 8.4 | 3.1 / 2.7 |
+| 1e-3 | 46.2 / 47.8 | 26.6 / 24.7 | 9.9 / 8.8 | 5.0 / 4.4 |
+| 1e-4 | 49.0 / 51.4 | 30.5 / 28.8 | 17.0 / 15.2 | 12.1 / 10.7 |
+| 1e-5 | 57.5 / 65.5 | 55.5 / 61.1 | 42.8 / 42.5 | 39.7 / 38.9 |
+| 4.73e-6 (leather) | 60.3 / 71.8 | 59.0 / 67.9 | 52.2 / 54.6 | 46.2 / 46.7 |
+
+At 32 substeps the band stretches ~11 % and slides over the head whatever
+the bend (a 2 mm drop does the same): stiff shapes need 128 to 256
+substeps. Felt: bend 1e-3, 256 substeps.
+
+| Blender bending / quality / tension = shear | droop mm / deg |
+|---|---|
+| 0.5 to 1000 / 5 to 20 / 80 or 1000 | 51 to 59 / 56 to 76 |
+| 10000 / 5 / 80 | 46.9 / 48.1 |
+| 10000 / 5 / 5000 | 18.9 / 17.0 |
+| 10000 / 20 / 5000 | 17.1 / 15.4 |
+| 100000 / 5 / 20000 | 3.2 / 2.8 |
+
+### Time and memory (boat.dev default, sandbox bx_e3auj28f, 4 vCPU AMD EPYC, rustc 1.97.1, node 24.22.1, commit e5122d15; `cloth_hat_timing.sh`)
+
+Each run waited for the 1-minute load to fall to 1 (abort above): all 32
+runs started at load1 0.86 to 1.00; after a run 1.1 to 2.03 (its own
+threads); 1.12 at the end.
+
+Felt hat, 72 frames, 4 threads, both on that sandbox:
+
+| run | time | droop mm | peak RSS |
+|---|---|---|---|
+| ours, 32 substeps | 4.98 s | 46 (creeps) | 14.9 MB |
+| ours, 128 | 32.0 s | 9.9 | 14.8 MB |
+| ours, 256 | 53.2 s | 5.0 | 14.7 MB |
+| Blender 10000 / q5 / 5000 | 16.2 s | 18.9 | 356 MB (342 before the cloth) |
+| Blender 100000 / q5 / 20000 | 12.6 s | 3.2 | 354 MB (332 before) |
+
+At equal droop Blender is ~2.5 to 4x faster on this stiff hat; ours uses
+~24x less memory.
+
+Cap (structured), ms per frame, mean over 72 frames:
+
+| vertices | substeps | 1 thread | 4 threads | wasm32-wasip1, node, 1 thread |
+|---|---|---|---|---|
+| 2,161 | 32 | 46.5 | 44.8 | 53.4 |
+| 2,161 | 64 | 81.5 | 65.7 | 92.8 |
+| 2,161 | 128 | 144.8 | 122.1 | 173.8 |
+| 5,146 | 32 | 130.7 | 82.1 | 130.0 |
+| 5,146 | 64 | 211.9 | 171.4 | 236.4 |
+| 5,146 | 128 | 482.7 | 522.8 | 455.1 |
+| 10,591 | 32 | 303.1 | 286.6 | 292.4 |
+| 10,591 | 64 | 633.1 | 335.2 | 463.9 |
+| 10,591 | 128 | 742.9 | 437.2 | 807.5 |
+
+None fits 60 fps (16.7 ms) or 30 fps (33.3 ms); 32 substeps also
+under-converges (max strain 24 % at 2k vs 2 % at 128). Peak RSS 6.7 / 9.1 /
+13.7 MB; wasm linear memory 4.3 / 6.8 / 11.6 MB.
+
+Known issues: a thin collider within contact reach of free cloth (the bill
+at the band) throws nearby vertices near its edges by 1 to 2 cm, so the
+cap's collision bill starts 12 mm out from the band; `penetrations` counts
+vertices "inside" a thin closed collider that are not.

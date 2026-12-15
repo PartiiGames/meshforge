@@ -142,7 +142,8 @@ pub struct ClothOptions {
     /// Per-vertex stretch and shear stiffness multipliers, indexed by
     /// vertex slot (empty, the default: 1 everywhere). An edge's or
     /// diagonal's stiffness is `stretch` (`shear`) times the mean of its two
-    /// vertices' scales. Values in `[0, 1e6]`.
+    /// vertices' scales. Values in `[0, 1e6]`. The long-range attachments
+    /// to pins ([`ClothOptions::attachments`]) are not scaled.
     pub stretch_scale: Vec<f32>,
 }
 
@@ -841,7 +842,13 @@ impl ClothSim {
         };
         let (blocks, small_blocks) = stretch_blocks(&stretch, n);
         Ok(ClothSim {
-            opts: opts.clone(),
+            // The scales are baked into the constraints above; the stored
+            // options don't keep the per-vertex vectors.
+            opts: ClothOptions {
+                bend_scale: Vec::new(),
+                stretch_scale: Vec::new(),
+                ..opts.clone()
+            },
             prev: x.clone(),
             pin_pos: x.clone(),
             motion: None,
