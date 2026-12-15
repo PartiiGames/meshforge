@@ -5,7 +5,7 @@ readme = "README.md"
 keywords = ["mesh", "3d", "modeling", "skinning", "gltf"]
 categories = ["graphics", "game-development", "wasm", "rendering::data-formats"]
 documentation = "https://docs.rs/meshforge"
-include = ["src/**/*.rs", "src/texture/presets/*.json", "Cargo.toml", "README.md", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
+include = ["src/**/*.rs", "src/**/*.wgsl", "src/texture/presets/*.json", "Cargo.toml", "README.md", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -71,6 +71,12 @@ bake = ["dep:bevy_mikktspace", "dep:multiversion"]
 ## height -> normal/AO/edge wear). PNG output goes through `io::png_encode`
 ## (feature `png`).
 texgen = ["dep:serde", "dep:serde_json", "png"]
+## Optional GPU backend for cloth (`ops::cloth::gpu`): wgpu compute
+## (Vulkan, Metal, DX12 natively; WebGPU in the browser). Off by default; the
+## CPU solver stays the reference and the deterministic path. Pulls in wgpu
+## (MIT OR Apache-2.0); needs Rust 1.87+ when on. Turns on `decimate`, the
+## smallest feature that brings in `ops::cloth`. See docs/gpu-cloth.md.
+gpu = ["dep:wgpu", "decimate"]
 ## Multithreaded kernels (vertex normals, ...). Off by default; wasm builds without it.
 rayon = ["dep:rayon", "faer?/rayon"]
 
@@ -95,6 +101,10 @@ bevy_mikktspace = { version = "1", default-features = false, features = ["std"],
 # for baseline x86-64 and AVX2 and picks one at run time, so release builds
 # stay baseline. Pinned below 0.9, which needs Rust 1.86 (our MSRV is 1.85).
 multiversion = { version = ">=0.8.1, <0.9", optional = true }
+# GPU compute for the optional `gpu` feature (MIT OR Apache-2.0). 29, not 30:
+# wgpu 30 needs wasm-bindgen 0.2.127 and meshforge-wasm pins 0.2.122. No GL
+# backend (no compute shaders on WebGL); no default features.
+wgpu = { version = "29", default-features = false, features = ["std", "wgsl", "metal", "vulkan", "dx12", "webgpu"], optional = true }
 faer = { version = "0.24.4", default-features = false, features = ["std", "sparse-linalg"], optional = true }
 
 [dev-dependencies]
@@ -158,6 +168,10 @@ required-features = ["command"]
 name = "cloth_collider_alloc"
 # ops::cloth exists with any of weights/command/boolean/decimate; weights is the lightest.
 required-features = ["weights"]
+
+[[test]]
+name = "cloth_gpu"
+required-features = ["gpu", "weights"]
 
 [[test]]
 name = "cloth_sim_alloc"

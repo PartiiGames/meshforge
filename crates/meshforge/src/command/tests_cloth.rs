@@ -303,6 +303,8 @@ fn preset_fills_the_fabric_and_fields_override_it() {
             collider_motion: None,
             pin_to: None,
             regions: None,
+            #[cfg(feature = "gpu")]
+            backend: None,
         }
     };
     let opts = |v: Value| Session::cloth_options(&args(v));
@@ -413,6 +415,106 @@ fn look_bad_options_and_budget() {
     ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","frames":1,"look":{"subdivide":1}}));
 }
 
+/// `cloth_simulate` with `backend` (feature `gpu`): which backend runs and
+/// why, and the CPU fallback when the GPU fails (faults injected). One
+/// test, in order: the faults mark the shared device failed, which the
+/// next call replaces.
+/// The tests on the shared GPU device run one at a time: a fault injected
+/// on it by one would also stop the other's frames if they overlapped
+/// (errors outside a scope carry no owner; `GpuDevice::failure`).
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+static SHARED_GPU: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+#[test]
+fn cloth_backend_choice_and_gpu_fallback() {
+    use crate::ops::cloth::gpu::fault::{self, Fault};
+    let _one = SHARED_GPU.lock().unwrap_or_else(|p| p.into_inner());
+    let dev = match crate::gpu::shared_device() {
+        Ok(d) => d,
+        Err(e) => {
+            assert!(std::env::var_os("MESHFORGE_REQUIRE_GPU").is_none(), "MESHFORGE_REQUIRE_GPU is set but there is no GPU: {e}");
+            eprintln!("skipped: {e}");
+            return;
+        }
+    };
+    let software = dev.summary().software;
+    eprintln!("adapter: {} (software: {software})", dev.summary().name);
+    let scene = || {
+        let mut s = Session::new();
+        ok(&mut s, json!({"op":"create_primitive","kind":"uv_sphere","name":"ball","radius":0.25,"segments":32,"rings":16}));
+        table_cloth(&mut s, 12, 0.32);
+        s
+    };
+    let sim = |s: &mut Session, extra: Value| {
+        let mut cmd = json!({"op":"cloth_simulate","object":"cloth","colliders":["ball"],"frames":6,"until_rest":false});
+        for (k, v) in extra.as_object().unwrap() {
+            cmd[k] = v.clone();
+        }
+        ok(s, cmd)
+    };
+    let warnings = |r: &Value| r["warnings"].as_array().cloned().unwrap_or_default().iter().map(|w| w.as_str().unwrap_or("").to_string()).collect::<Vec<_>>();
+
+    // Forced gpu runs on any adapter, software included.
+    let r = sim(&mut scene(), json!({"backend":"gpu"}));
+    assert_eq!(r["cloth"]["backend"], "gpu", "{r}");
+    assert_eq!(r["cloth"]["frames"], 6, "{r}");
+    // auto never picks a software adapter; on hardware it waits for the
+    // measured size threshold (none yet).
+    let r = sim(&mut scene(), json!({"backend":"auto"}));
+    let want = if software { "cpu (software adapter)" } else { "cpu (below size)" };
+    assert_eq!(r["cloth"]["backend"], want, "{r}");
+    // cpu is the default.
+    let r = sim(&mut scene(), json!({}));
+    assert_eq!(r["cloth"]["backend"], "cpu", "{r}");
+    // Self-collision has no GPU path.
+    let r = sim(&mut scene(), json!({"backend":"gpu","self_collision":true}));
+    assert_eq!(r["cloth"]["backend"], "cpu (no gpu path)", "{r}");
+
+    // An error outside any error scope while building (wgpu's default
+    // handler would panic): the CPU runs it, with a warning.
+    fault::set(Some(Fault::UncapturedAtSetup));
+    let r = sim(&mut scene(), json!({"backend":"gpu"}));
+    fault::set(None);
+    assert_eq!(r["cloth"]["backend"], "cpu (gpu failed)", "{r}");
+    assert!(warnings(&r).iter().any(|w| w.contains("GPU setup failed")), "{r}");
+    assert_eq!(r["cloth"]["frames"], 6, "{r}");
+
+    // The failed device was dropped from the cache: a new one runs.
+    let r = sim(&mut scene(), json!({"backend":"gpu"}));
+    assert_eq!(r["cloth"]["backend"], "gpu", "{r}");
+
+    // The same at frame 3: frames 1-2 on the GPU, 3-6 on the CPU.
+    fault::set(Some(Fault::UncapturedAtFrame(3)));
+    let r = sim(&mut scene(), json!({"backend":"gpu"}));
+    fault::set(None);
+    assert_eq!(r["cloth"]["backend"], "cpu (gpu failed)", "{r}");
+    assert!(warnings(&r).iter().any(|w| w.contains("GPU failed at frame 3")), "{r}");
+    assert_eq!(r["cloth"]["frames"], 6, "{r}");
+
+    // Non-finite positions read back at frame 2: not an error, the CPU
+    // carries on from frame 1.
+    fault::set(Some(Fault::NonFiniteAtFrame(2)));
+    let mut s = scene();
+    let r = sim(&mut s, json!({"backend":"gpu"}));
+    fault::set(None);
+    assert_eq!(r["cloth"]["backend"], "cpu (gpu failed)", "{r}");
+    assert!(warnings(&r).iter().any(|w| w.contains("GPU failed at frame 2") && w.contains("non-finite")), "{r}");
+    assert_eq!(r["cloth"]["frames"], 6, "{r}");
+    assert!(positions(&s, "cloth").iter().flatten().all(|c| c.is_finite()));
+
+    // A finite blow-up read back (2e9, past MAX_COORDINATE) at frame 3:
+    // also a GPU failure, not "unstable"; the CPU carries on.
+    fault::set(Some(Fault::HugeAtFrame(3)));
+    let mut s = scene();
+    let r = sim(&mut s, json!({"backend":"gpu"}));
+    fault::set(None);
+    assert_eq!(r["cloth"]["backend"], "cpu (gpu failed)", "{r}");
+    assert!(warnings(&r).iter().any(|w| w.contains("GPU failed at frame 3") && w.contains("from the origin")), "{r}");
+    assert_eq!(r["cloth"]["frames"], 6, "{r}");
+    assert!(positions(&s, "cloth").iter().flatten().all(|c| c.abs() < 1e3));
+}
+
 #[test]
 fn regions_stiffen_tagged_faces_and_check_their_scales() {
     // A strip clamped at one end (two rows pinned), the half next
@@ -451,4 +553,38 @@ fn regions_stiffen_tagged_faces_and_check_their_scales() {
     let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","frames":2,"regions":many}));
     let cap = format!("at most {}", cloth_cmd::MAX_CLOTH_REGIONS);
     assert!(e.to_string().contains(&cap), "{e}");
+}
+
+/// Region stiffness on the GPU: the scales are baked into each
+/// constraint's compliance, which the GPU uploads, so a stiffened region
+/// hangs higher there as on the CPU, and close to the CPU's result.
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+#[test]
+fn regions_stiffen_on_the_gpu_like_the_cpu() {
+    let _one = SHARED_GPU.lock().unwrap_or_else(|p| p.into_inner());
+    if let Err(e) = crate::gpu::shared_device() {
+        assert!(std::env::var_os("MESHFORGE_REQUIRE_GPU").is_none(), "MESHFORGE_REQUIRE_GPU is set but there is no GPU: {e}");
+        eprintln!("skipped: {e}");
+        return;
+    }
+    let tip = |regions: Option<Value>, backend: &str| {
+        let mut s = Session::new();
+        ok(&mut s, json!({"op":"create_primitive","kind":"grid","name":"strip","nx":20,"ny":4,"size_x":0.1,"size_y":0.02}));
+        ok(&mut s, json!({"op":"transform","object":"strip","target":"object","rotate_deg":[-90,0,0]}));
+        ok(&mut s, json!({"op":"select","object":"strip","select":{"in_box":{"min":[-1,-1,-1],"max":[0.0,1,1]}}}));
+        ok(&mut s, json!({"op":"tag","object":"strip","name":"stiff"}));
+        let mut c = json!({"op":"cloth_simulate","object":"strip","bend":1e-6,"frames":48,"until_rest":false,"backend":backend,
+            "pin":{"in_box":{"min":[-1,-1,-1],"max":[-0.044,1,1]},"domain":"vertices"}});
+        if let Some(r) = regions {
+            c["regions"] = r;
+        }
+        let r = ok(&mut s, c);
+        assert_eq!(r["cloth"]["backend"], backend, "{r}");
+        positions(&s, "strip").iter().map(|p| p[1]).fold(f32::INFINITY, f32::min)
+    };
+    let stiff = || Some(json!([{"select":{"tag":"stiff"},"bend_scale":100.0}]));
+    let (plain_gpu, stiff_gpu, stiff_cpu) = (tip(None, "gpu"), tip(stiff(), "gpu"), tip(stiff(), "cpu"));
+    eprintln!("tip y: gpu plain {plain_gpu}, gpu stiff {stiff_gpu}, cpu stiff {stiff_cpu}");
+    assert!(stiff_gpu > plain_gpu + 0.003, "gpu: stiff tip {stiff_gpu}, plain {plain_gpu}");
+    assert!((stiff_gpu - stiff_cpu).abs() < 0.25 * (stiff_gpu - plain_gpu), "gpu {stiff_gpu} vs cpu {stiff_cpu}");
 }

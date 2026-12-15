@@ -57,7 +57,7 @@ assert_eq!(weights.len(), tris.positions.len());
 
 ## Cargo features
 
-Everything except `face`, `hair` and `rayon` is on by default, so `meshforge = "0.2"` gets the
+Everything except `face`, `hair`, `rayon` and `gpu` is on by default, so `meshforge = "0.2"` gets the
 whole kernel. For a smaller build (wasm especially), turn defaults off and
 pick what you need:
 
@@ -80,6 +80,7 @@ meshforge = { version = "0.2", default-features = false, features = ["gltf", "we
 | `face` | off | **experimental**: face refinement for stylised heads, mouth detection, open-mouth corner metrics; with `gltf`, the raw primitive round trip | (none) |
 | `hair` | off | **experimental**: hair cards from guide strands (`hair::cards_from_guides`: clump ribbons, tier budgets, shell clamp, head push-out, coverage fill, head + `hair_{k}_{i}` chain weights), card metrics (coverage gaps, stray cards, intersections, overdraw, verlet physics stability), synthetic grooms, guide/scalp JSON | serde_json |
 | `rayon` | off | multithreaded kernels; everything works without it, including in wasm | rayon |
+| `gpu` | off | **experimental**: optional GPU backend for cloth (`gpu`, `ops::cloth::gpu::GpuCloth`; wgpu compute on Vulkan, Metal, DX12 and WebGPU) and the `backend` argument of `cloth_simulate`. The CPU stays the default and the deterministic reference; see `docs/gpu-cloth.md`. Needs Rust 1.87 | wgpu |
 
 Always built, whatever the features: `Mesh`, `Scene`, `Skeleton`,
 `SkinWeights`, `TriMesh`, primitives, OBJ import and the light edit ops

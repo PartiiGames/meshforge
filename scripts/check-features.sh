@@ -42,6 +42,9 @@ COMBOS=(
   "weights-lod|gltf,weights,decimate"
   "default|gltf,command,weights,uv,boolean,bevel,modifiers,decimate,ttf,bake,png,texgen"
   "default+rayon|gltf,command,weights,uv,boolean,bevel,modifiers,decimate,ttf,bake,png,texgen,rayon"
+  "gpu|gpu"
+  "gpu-weights|gpu,weights"
+  "gpu-command|gpu,command,weights"
   "all|gltf,command,weights,uv,boolean,bevel,modifiers,decimate,ttf,bake,png,texgen,face,hair,rayon"
 )
 
