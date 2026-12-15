@@ -194,8 +194,75 @@ test('steps in flight run one after another; free() during onFrame rejects with 
   b.free();
 });
 
+test('poses apply in call order with queued steps', async () => {
+  // set(m1); step(1); set(m2); step(1) without awaiting must equal the
+  // same calls awaited one by one (and not two frames towards m2).
+  const shirt = tshirt({ targetVerts: 600 });
+  const mk = () => mf.cloth({ mesh: shirt, colliders: [form], pins: [{ vertices: shirt.pins, collider: 0 }], substeps: 4, fps: 30 });
+  const m1 = formMatrix(0.5);
+  const m2 = formMatrix(1.5);
+  const a = await mk();
+  const b = await mk();
+  const c = await mk();
+  // Queued: the matrices are also reused arrays, changed after the call.
+  const buf = Float32Array.from(m1);
+  a.setColliderTransform(0, buf);
+  const s1 = a.step(1);
+  buf.set(m2);
+  a.setColliderTransform(0, buf);
+  buf.fill(0); // a copy was queued
+  const s2 = a.step(1);
+  await Promise.all([s1, s2]);
+  b.setColliderTransform(0, m1);
+  await b.step(1);
+  b.setColliderTransform(0, m2);
+  await b.step(1);
+  assert.equal(hashF32(a.positions), hashF32(b.positions));
+  c.setColliderTransform(0, m2);
+  await c.step(1);
+  await c.step(1);
+  assert.notEqual(hashF32(c.positions), hashF32(b.positions));
+  // A pose set right after a queued pose, once the steps are done, is not
+  // overwritten by the older one.
+  a.setColliderTransform(0, m1);
+  const s3 = a.step(1);
+  a.setColliderTransform(0, m2);
+  await s3;
+  a.setColliderTransform(0, m1);
+  await a.step(1);
+  b.setColliderTransform(0, m1);
+  await b.step(1);
+  b.setColliderTransform(0, m1);
+  await b.step(1);
+  assert.equal(hashF32(a.positions), hashF32(b.positions));
+  // A bad pose throws at the call even while a step is queued.
+  const s4 = a.step(1);
+  assert.throws(() => a.setColliderTransform(0, [1, 0, 0, 0.5, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), (e) => e.code === 'invalid_argument' && e.error.field === 'matrix');
+  assert.throws(() => a.setColliderPose(0, new Float32Array(6)), (e) => e.code === 'invalid_argument' && e.error.field === 'pose');
+  await s4;
+  for (const x of [a, b, c]) x.free();
+});
+
+test('affine tolerance, typed index arrays, frozen fallback, max frames from the engine', async () => {
+  const shirt = tshirt({ targetVerts: 500 });
+  const c = await mf.cloth({ mesh: { ...shirt, indices: Uint16Array.from(shirt.indices) }, colliders: [{ positions: form.positions, indices: Int32Array.from(form.indices) }] });
+  // float32 pipelines give 0.99999994 for the last element: accepted.
+  const m = Float32Array.from(formMatrix(0.2));
+  m[15] = 0.99999994;
+  m[3] = 1e-7;
+  c.setColliderTransform(0, m);
+  await c.step(1);
+  assert.ok(Object.isFrozen(c.fallback) && Object.isFrozen(c.report().fallback));
+  assert.throws(() => c.report().fallback.push({}), TypeError);
+  c.free();
+  const { MAX_FRAMES } = await import('../runtime/meshforge-cloth-core.js');
+  const glue = await import('../pkg-cloth/meshforge_cloth.js');
+  assert.equal(glue.cloth_max_frames(), MAX_FRAMES);
+  await assert.rejects(mf.cloth({ mesh: shirt, colliders: [{ positions: form.positions, indices: new Int32Array([0, 1, -2]) }] }), (e) => e.code === 'invalid_argument' && e.error.field === 'colliders[0].indices[2]');
+});
+
 test('the fixture shirt gives the hash the native Rust test pins', async () => {
-  // crates/meshforge-wasm/src/cloth.rs `pinned_shirt_hash` checks the same
+  // crates/meshforge-wasm/tests/cloth_fixture.rs checks the same
   // value natively; web/test/make-cloth-fixture.mjs wrote the input.
   const b = readFileSync(new URL('../../crates/meshforge-wasm/tests/fixtures/cloth-shirt.bin', import.meta.url));
   const words = new Uint32Array(b.buffer, b.byteOffset, 9);
@@ -241,6 +308,8 @@ test('bad options throw MeshforgeError with the field', async () => {
     [{ mesh: { positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], indices: new Float64Array([0, 1, -2]) } }, 'mesh.indices[2]', /whole number/],
     [{ mesh: shirt, pins: [{ vertices: [0.5] }] }, 'pins[0].vertices[0]', /whole number/],
     [{ mesh: shirt, colliders: [{ ...form, faceSizes: [3] }] }, 'colliders[0].faceSizes', /triangles only/],
+    // Two faces wound against each other: the shared edge would be cut (a slit).
+    [{ mesh: { positions: [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0], indices: [0, 1, 2, 2, 0, 3] } }, 'mesh', /edges cut/],
     // A degenerate face the builder would drop (no vertex split): refused, not silently left out.
     [{ mesh: { positions: [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0], indices: [0, 1, 2, 0, 2, 3, 0, 0, 1] } }, 'mesh', /1 faces dropped/],
   ];

@@ -1,7 +1,7 @@
 // Writes crates/meshforge-wasm/tests/fixtures/cloth-shirt.bin: a small demo
 // shirt (about 600 vertices) on a coarse dress form, and the form's pose for
-// each frame. Both the native Rust test (crates/meshforge-wasm/src/cloth.rs,
-// `pinned_shirt_hash`) and the wasm test (web/test/cloth.test.mjs) run it
+// each frame. Both the native Rust test
+// (crates/meshforge-wasm/tests/cloth_fixture.rs) and the wasm test (web/test/cloth.test.mjs) run it
 // through ClothEngine and check the same pinned hash of the positions, so
 // the two targets and the JS wrapper are held to the same bits. The file is
 // the input: it does not change when web/cloth/garment.js does. Rewrite it

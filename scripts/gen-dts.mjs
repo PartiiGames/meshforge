@@ -544,9 +544,14 @@ const API = `declare module "meshforge" {
     readonly lastStepMs: number;
     /** Backends "auto" passed over before this one, and why. */
     readonly fallback: ClothFallback[];
-    /** Collider pose at the end of the next step(): its rest positions moved by a column-major 4x4 (THREE.Matrix4.elements). */
+    /**
+     * Collider pose at the end of the next step(): its rest positions moved
+     * by an affine column-major 4x4 (THREE.Matrix4.elements). Applies in
+     * call order with step(): set(m1); step(); set(m2); step() reaches m1,
+     * then m2. Throws invalid_argument at the call for a bad matrix.
+     */
     setColliderTransform(index: number, matrix: ArrayLike<number>): void;
-    /** Collider pose at the end of the next step(): x,y,z per collider vertex. */
+    /** Collider pose at the end of the next step(): x,y,z per collider vertex (in call order with step(), as setColliderTransform). */
     setColliderPose(index: number, positions: Float32Array | number[]): void;
     /**
      * Simulates frames (default 1, at most 100000), colliders moving
@@ -571,6 +576,8 @@ const API = `declare module "meshforge" {
     setColliderPose(index: number, positions: Float32Array): void;
     /** Run frames of a motion that reaches the set poses span frames after they were set. */
     advance(frames: number, span: number): void | Promise<void>;
+    /** Most frames one step() may run (default 100000). */
+    maxFrames?: number;
     report(): ClothReport;
     memoryBytes(): number;
     free(): void;

@@ -663,9 +663,12 @@ takes an affine matrix (last row 0, 0, 0, 1); `setColliderPose(i,
 positions)` takes a deformed body instead. `step(k)` runs k frames (at
 most 100000) with the colliders moving linearly to their new pose
 (`step(k, (frame, cloth) => ...)` reads each one); a `step()` called while
-another is running waits for it. The garment's seams must be welded
+another is running waits for it, and a pose set after a `step()` call
+applies after that step (in call order). The garment's seams must be welded
 (shared vertices), and its faces must form a clean surface: a mesh the
-builder would split or drop faces from is refused (`invalid_argument`).
+builder would repair (split vertices, drop degenerate faces, or cut an
+edge between faces wound against each other) is refused
+(`invalid_argument`).
 Indices must be whole numbers (`1.5` or `NaN` is refused, not rounded).
 
 `backend`: `"auto"` (the default) picks the best solver available, `"cpu"`

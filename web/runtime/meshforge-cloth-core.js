@@ -19,6 +19,7 @@
 //     positions: Float32Array, normals: Float32Array,   // x,y,z per vertex
 //     setColliderTransform(i, m16), setColliderPose(i, positions),
 //     advance(frames, span): Promise<void> | void,
+//     maxFrames?: number,   // most frames per advance (default MAX_FRAMES)
 //     report(): object, memoryBytes(): number, free(),
 //   }
 //
@@ -65,8 +66,15 @@ const SOLVER_KEYS = {
 const OTHER_KEYS = ['mesh', 'colliders', 'pins', 'backend'];
 /** Registered backends "auto" tries, in this order, before "cpu". */
 export const AUTO_ORDER = ['gpu'];
-/** Most frames one step() may run (the engine's limit, meshforge::ops::cloth::MAX_FRAMES). */
+/**
+ * Most frames one step() may run when the engine does not say
+ * (`engine.maxFrames`). The CPU engine reads the wasm's
+ * `cloth_max_frames()` (meshforge::ops::cloth::MAX_FRAMES); a test checks
+ * that this fallback equals it.
+ */
 export const MAX_FRAMES = 100000;
+/** How far a collider matrix's last row may be from 0, 0, 0, 1 (as the engine). */
+const AFFINE_TOLERANCE = 1e-5;
 const ALL_KEYS = [...Object.keys(SOLVER_KEYS), ...OTHER_KEYS];
 const USAGE = 'meshforge.cloth({ mesh: {positions, indices, faceSizes?}, colliders: [{positions, indices}], pins: [{vertices, collider?}], preset: "cotton", substeps: 16, fps: 30, backend: "auto" })';
 
@@ -77,6 +85,13 @@ const f32 = (x, field) => {
 };
 const u32 = (x, field) => {
   if (x instanceof Uint32Array) return x;
+  // Unsigned integer arrays hold valid ids already.
+  if (x instanceof Uint8Array || x instanceof Uint16Array || x instanceof Uint8ClampedArray) return Uint32Array.from(x);
+  if (x instanceof Int8Array || x instanceof Int16Array || x instanceof Int32Array) {
+    const i = x.findIndex((v) => v < 0);
+    if (i >= 0) throw fail('invalid_argument', `${field}[${i}] must be a whole number in 0..4294967295, got ${x[i]}`, { field: `${field}[${i}]`, hint: USAGE });
+    return Uint32Array.from(x);
+  }
   if (Array.isArray(x) || (ArrayBuffer.isView(x) && !(x instanceof DataView))) {
     // Uint32Array.from would turn NaN, 1.7 or "x" into valid-looking ids.
     for (let i = 0; i < x.length; i++) {
@@ -179,6 +194,7 @@ export function cpuEngine(opts, { glue, memory }) {
     setColliderTransform: (i, m) => wrap('invalid_argument', () => e.set_collider_transform(i, f32(m, 'matrix'))),
     setColliderPose: (i, p) => wrap('invalid_argument', () => e.set_collider_pose(i, f32(p, 'pose'))),
     advance: (frames, span) => wrap('op_failed', () => e.advance(frames, span)),
+    maxFrames: typeof glue.cloth_max_frames === 'function' ? glue.cloth_max_frames() : MAX_FRAMES,
     report: () => JSON.parse(e.report_json()),
     memoryBytes: () => e.memory_bytes(),
     free: () => e.free(),
@@ -191,11 +207,15 @@ export function cpuEngine(opts, { glue, memory }) {
  * the next step; copy them (or set them into a BufferAttribute) to keep.
  */
 export class Cloth {
-  constructor(engine, fallback = []) {
+  constructor(engine, fallback = [], colliderVerts = null) {
     this._e = engine;
-    /** Backends "auto" tried before this one and why each could not run: [{backend, reason}]. */
-    this.fallback = fallback;
+    /** Backends "auto" tried before this one and why each could not run: [{backend, reason}] (frozen). */
+    this.fallback = Object.freeze(fallback.map((f) => Object.freeze({ ...f })));
     this._queue = Promise.resolve();
+    this._pending = 0; // step() calls and poses queued or running
+    this._poseError = null; // a queued pose that failed: the next step rejects with it
+    this._colliderVerts = colliderVerts;
+    this._maxFrames = engine.maxFrames ?? MAX_FRAMES;
     /** The backend that runs this cloth ("cpu", "gpu"). */
     this.backend = engine.backend;
     /** Vertices of the cloth. */
@@ -226,11 +246,55 @@ export class Cloth {
    * moved by `matrix` (16 numbers, column-major: THREE.Matrix4.elements).
    */
   setColliderTransform(index, matrix) {
-    this._engine.setColliderTransform(index, matrix);
+    this._pose(true, index, matrix);
   }
   /** Collider `index` at the end of the next step(): x,y,z per collider vertex. */
   setColliderPose(index, positions) {
-    this._engine.setColliderPose(index, positions);
+    this._pose(false, index, positions);
+  }
+  /**
+   * Poses apply in call order with step(): with no step queued or running
+   * the pose goes to the engine now; otherwise a copy of it is queued
+   * behind the steps called before it, so `set(m1); step(); set(m2);
+   * step()` runs the first frame to m1 and the second to m2 (a pose set in
+   * onFrame applies to the next step() call). Checked here, so a bad pose
+   * throws at the call either way.
+   */
+  _pose(isMatrix, index, data) {
+    void this._engine; // throws "freed" once freed
+    const field = isMatrix ? 'matrix' : 'pose';
+    const a = f32(data, field);
+    const n = this._colliderVerts;
+    if (n && (!Number.isInteger(index) || index < 0 || index >= n.length)) {
+      throw fail('invalid_argument', `collider ${index} does not exist (${n.length} added)`, { field: 'collider' });
+    }
+    if (isMatrix) {
+      if (a.length !== 16 || !a.every(Number.isFinite)) throw fail('invalid_argument', 'matrix: needs 16 finite numbers (column-major)', { field });
+      const t = AFFINE_TOLERANCE;
+      if (Math.abs(a[3]) > t || Math.abs(a[7]) > t || Math.abs(a[11]) > t || Math.abs(a[15] - 1) > t) {
+        throw fail('invalid_argument', `matrix: the last row must be 0, 0, 0, 1 (an affine transform), got ${a[3]}, ${a[7]}, ${a[11]}, ${a[15]}: is it row-major? pass THREE.Matrix4.elements`, { field });
+      }
+    } else if (n && a.length !== n[index] * 3) {
+      throw fail('invalid_argument', `pose: has ${a.length / 3} vertices, the collider ${n[index]}`, { field });
+    }
+    if (this._pending === 0) {
+      if (isMatrix) this._engine.setColliderTransform(index, a);
+      else this._engine.setColliderPose(index, a);
+      return;
+    }
+    const copy = Float32Array.from(a); // the caller may reuse its array
+    this._pending++;
+    this._queue = this._queue
+      .then(() => {
+        if (isMatrix) this._engine.setColliderTransform(index, copy);
+        else this._engine.setColliderPose(index, copy);
+      })
+      .catch((err) => {
+        this._poseError ??= err;
+      })
+      .finally(() => {
+        this._pending--;
+      });
   }
   /**
    * Simulates `frames` frames; colliders with a new pose move to it
@@ -241,14 +305,25 @@ export class Cloth {
     // Steps run one after another: a step() called while another is in
     // flight starts when that one ends (a failed step does not block the
     // next).
-    const run = this._queue.then(() => this._step(frames, onFrame));
+    this._pending++;
+    const run = this._queue
+      .then(() => this._step(frames, onFrame))
+      .finally(() => {
+        this._pending--;
+      });
     this._queue = run.catch(() => {});
     return run;
   }
   async _step(frames, onFrame) {
     void this._engine; // throws "freed" once freed
-    if (!Number.isInteger(frames) || frames < 1 || frames > MAX_FRAMES) {
-      throw fail('invalid_argument', `frames must be a whole number in 1..${MAX_FRAMES}, got ${frames}`, { field: 'frames' });
+    if (this._poseError) {
+      const err = this._poseError;
+      this._poseError = null;
+      throw err;
+    }
+    const max = this._maxFrames;
+    if (!Number.isInteger(frames) || frames < 1 || frames > max) {
+      throw fail('invalid_argument', `frames must be a whole number in 1..${max}, got ${frames}`, { field: 'frames' });
     }
     if (onFrame != null && typeof onFrame !== 'function') throw fail('invalid_argument', 'onFrame must be a function', { field: 'onFrame' });
     const t0 = performance.now();
@@ -293,7 +368,8 @@ export function clothBackends() {
     async create(opts, ctx) {
       const o = clothOptions(opts);
       const want = o.backend;
-      if (want === 'cpu') return new Cloth(cpuEngine(o, ctx));
+      const verts = o.colliders.map((c) => c.positions.length / 3);
+      if (want === 'cpu') return new Cloth(cpuEngine(o, ctx), [], verts);
       if (want !== 'auto') {
         const f = reg.get(want);
         if (!f) {
@@ -305,7 +381,7 @@ export function clothBackends() {
         }
         const e = await f(o, ctx);
         if (!e) throw fail('backend_unavailable', `cloth backend '${want}' cannot run here`, { field: 'backend', hint: 'use backend "auto" to fall back to the CPU' });
-        return new Cloth(e);
+        return new Cloth(e, [], verts);
       }
       const fallback = [];
       for (const name of AUTO_ORDER) {
@@ -318,10 +394,10 @@ export function clothBackends() {
           fallback.push({ backend: name, reason: String(err?.message ?? err) });
           continue;
         }
-        if (e) return new Cloth(e, fallback);
+        if (e) return new Cloth(e, fallback, verts);
         fallback.push({ backend: name, reason: 'cannot run here (the factory returned null)' });
       }
-      return new Cloth(cpuEngine(o, ctx), fallback);
+      return new Cloth(cpuEngine(o, ctx), fallback, verts);
     },
   };
 }
