@@ -2095,6 +2095,23 @@ into folds larger than the smoothing; their sign changes show it.)
 - Memory: peak RSS 13.7 MB with shape (11.8 MB without); wasm linear
   memory at exit 8.1 MB (6.1 MB without).
 
+wasm32-wasip1 (simd128, node 24.22.1, one thread), the same caps and
+arguments, second boat.dev default VM (sandbox bx_abjque2q, 4 vCPU AMD
+EPYC, rustc 1.97.1), commit 8df0a3a1 (88ee643a plus this README); the 24
+timed runs started at load1 0.93 to 0.99 and ended at 0.93 to 1.31. ms per
+frame, median (mean); strain and sign changes as natively.
+
+| method | six, structured | six, soft | five, structured |
+|---|---|---|---|
+| 32 substeps | 53.6 (52.0) | 53.1 (53.4) | 46.6 (47.6) |
+| 8 substeps | 16.9 (20.2) | 15.1 (19.0) | 15.8 (19.9) |
+| 8, 4 iterations | 20.2 (23.6) | 20.9 (23.0) | 21.5 (24.4) |
+| 8, 4 iterations, Chebyshev 0.8 | 19.5 (23.1) | 19.7 (23.1) | 19.8 (22.9) |
+| 8, bend links 1e4 | 14.8 (18.1) | 16.6 (20.2) | 14.3 (17.2) |
+| **shape** | **10.7 (13.8)** | **12.2 (15.5)** | **10.0 (12.4)** |
+| shape, stretch_iterations 4 | 11.7 (14.7) | 13.5 (17.3) | 11.1 (13.8) |
+| shape, 2 iterations | 17.2 (20.1) | 18.0 (21.9) | 14.1 (17.2) |
+
 Felt hat (5.2k vertices, density 0.45, stretch 30000, shear 11000, bend
 3e-3), one thread, same VM and runs:
 
