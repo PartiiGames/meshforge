@@ -20,7 +20,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 
-/// Which backend runs a cloth of `vertices` vertices: `"gpu"`, or why the
+/// Which backend runs a cloth of `free_vertices` free (unpinned) vertices,
+/// the size the native choice goes by: `"gpu"`, or why the
 /// CPU does (`"cpu (no adapter)"`, `"cpu (software adapter)"`, `"cpu (below
 /// size)"`, `"cpu (no gpu path)"`, `"cpu"` when asked for). `backend`:
 /// `"auto"`, `"cpu"` or `"gpu"`. `has_adapter`: `navigator.gpu` gave an
@@ -29,16 +30,18 @@ use wasm_bindgen::prelude::*;
 /// `"auto"` never uses; `"gpu"` runs on it anyway (tests). Self-collision
 /// has no GPU path yet.
 #[wasm_bindgen]
-pub fn gpu_cloth_choice(backend: &str, has_adapter: bool, software: bool, vertices: u32, self_collision: bool) -> Result<String, JsError> {
+pub fn gpu_cloth_choice(backend: &str, has_adapter: bool, software: bool, free_vertices: u32, self_collision: bool) -> Result<String, JsError> {
     let want = Backend::parse(backend).ok_or_else(|| JsError::new(&format!("backend: must be \"auto\", \"cpu\" or \"gpu\", got {backend:?}")))?;
     let adapter = has_adapter.then(|| AdapterSummary { name: String::new(), backend: "BrowserWebGpu".into(), software });
-    Ok(decide(want, !self_collision, adapter.as_ref(), vertices as usize, AUTO_MIN_FREE).label().to_string())
+    Ok(decide(want, !self_collision, adapter.as_ref(), free_vertices as usize, AUTO_MIN_FREE).label().to_string())
 }
 
 struct State {
+    /// Colliders, pins and motion; it holds the solver only once a GPU
+    /// failure handed the cloth to the CPU (then it runs every later
+    /// frame). Before that the GPU cloth holds the only CPU-side copy.
     engine: ClothEngine,
-    /// The GPU solver; `None` once a GPU failure handed the cloth to the
-    /// CPU (`engine` then holds it and runs every later frame).
+    /// The GPU solver; `None` after a GPU failure.
     gpu: Option<GpuCloth>,
     adapter: String,
     /// Why the CPU could not take over (it could not finish the frame the
@@ -78,7 +81,11 @@ impl Shown {
         }
         vertex_normals(sim.positions(), st.engine.render_triangles(), &mut self.normals);
         self.frame = sim.frame();
-        self.memory = sim.memory_bytes() as f64;
+        // The one CPU-side copy of the solver, and four vertex buffers of
+        // f32 x, y, z: this frame's positions and normals here, the
+        // engine's start positions and normals.
+        let n3 = self.positions.len();
+        self.memory = (sim.memory_bytes() + 4 * 4 * n3) as f64;
     }
 }
 
@@ -120,9 +127,10 @@ impl GpuClothEngine {
         }
         let dev = GpuDevice::request().await.map_err(|e| JsError::new(&format!("gpu: {e}")))?;
         let adapter = dev.summary().name.clone();
-        let sim = engine.prepare()?.clone();
+        engine.prepare()?;
+        let sim = engine.take_sim_out().expect("prepared above");
         let refs: Vec<&ClothCollider> = engine.colliders().iter().collect();
-        let gpu = GpuCloth::new(dev, &sim, &refs, None).await.map_err(|e| JsError::new(&format!("gpu: {e}")))?;
+        let gpu = GpuCloth::from_sim(dev, sim, &refs, None).await.map_err(|e| JsError::new(&format!("gpu: {e}")))?;
         let vertices = engine.vertex_count();
         let indices = engine.indices();
         let st = State { engine, gpu: Some(gpu), adapter, dead: None };
@@ -159,7 +167,7 @@ impl GpuClothEngine {
         }
         let mut st = self.state.borrow_mut().take().ok_or_else(busy)?;
         if let Some(why) = &st.dead {
-            let e = JsError::new(&format!("cloth: {why}; build a new cloth"));
+            let e = dead_error(why);
             *self.state.borrow_mut() = Some(st);
             return Err(e);
         }
@@ -238,14 +246,15 @@ impl GpuClothEngine {
 
     /// Sets collider `index`'s pose at the end of the next step to its
     /// rest positions moved by `matrix` (16 numbers, column-major).
+    /// Refused once the cloth is dead (no step runs any more).
     pub fn set_collider_transform(&self, index: u32, matrix: &[f32]) -> Result<(), JsError> {
-        self.with_mut(|s| s.engine.set_collider_transform(index, matrix))
+        self.with_live(|s| s.engine.set_collider_transform(index, matrix))
     }
 
     /// Sets collider `index`'s pose at the end of the next step: one
-    /// `x, y, z` per collider vertex.
+    /// `x, y, z` per collider vertex. Refused once the cloth is dead.
     pub fn set_collider_pose(&self, index: u32, positions: &[f32]) -> Result<(), JsError> {
-        self.with_mut(|s| s.engine.set_collider_pose(index, positions))
+        self.with_live(|s| s.engine.set_collider_pose(index, positions))
     }
 
     /// Byte offset in wasm memory of the positions (`vertex_count() * 3`
@@ -283,7 +292,9 @@ impl GpuClothEngine {
         self.shown.borrow().frame
     }
 
-    /// Heap bytes of the CPU-side copy of the simulation.
+    /// Heap bytes held on the CPU side: the solver's state (one copy:
+    /// the GPU cloth's, or the CPU's after a failure) and the positions
+    /// and normals of the last finished frame.
     pub fn memory_bytes(&self) -> f64 {
         self.shown.borrow().memory
     }
@@ -303,20 +314,19 @@ impl GpuClothEngine {
     /// As `ClothEngine::report_json`, with `backend` as [`Self::backend`],
     /// the adapter and, on the GPU, the bytes moved per frame
     /// (`upload_bytes`, `readback_bytes`); after a GPU failure
-    /// `gpu_failure` says where and why. While a step runs: the last report
+    /// `gpu_failure` says where and why, and on a cloth that can no
+    /// longer step `dead` why not. While a step runs: the last report
     /// computed (an error, "busy", if there is none yet).
     pub fn report_json(&self) -> Result<String, JsError> {
-        let mut guard = self.state.borrow_mut();
-        let Some(s) = guard.as_mut() else {
+        let guard = self.state.borrow();
+        let Some(s) = guard.as_ref() else {
             return self.shown.borrow().report.clone().ok_or_else(busy);
         };
-        if let Some(g) = &s.gpu {
-            // The engine reports on the GPU's state.
-            let sim = g.sim().clone();
-            s.engine.take_sim(sim);
-        }
-        let mut v: serde_json::Value = serde_json::from_str(&s.engine.report_json()).map_err(|e| JsError::new(&e.to_string()))?;
+        let mut v = s.engine.report_value_for(Some(s.sim()));
         v["adapter"] = s.adapter.clone().into();
+        if let Some(why) = &s.dead {
+            v["dead"] = why.clone().into();
+        }
         match &s.gpu {
             Some(g) => {
                 let (up, down) = g.last_transfer();
@@ -337,9 +347,19 @@ impl GpuClothEngine {
     }
 }
 
+fn dead_error(why: &str) -> JsError {
+    JsError::new(&format!("cloth: {why}; build a new cloth"))
+}
+
 impl GpuClothEngine {
-    fn with_mut<T>(&self, f: impl FnOnce(&mut State) -> Result<T, JsError>) -> Result<T, JsError> {
+    /// `f` on the state, unless a step holds it (busy) or the cloth is
+    /// dead.
+    fn with_live<T>(&self, f: impl FnOnce(&mut State) -> Result<T, JsError>) -> Result<T, JsError> {
         let mut st = self.state.borrow_mut();
-        f(st.as_mut().ok_or_else(busy)?)
+        let s = st.as_mut().ok_or_else(busy)?;
+        if let Some(why) = &s.dead {
+            return Err(dead_error(why));
+        }
+        f(s)
     }
 }

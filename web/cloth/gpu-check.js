@@ -104,6 +104,27 @@ export async function runNoGpuCheck() {
  * step(); ...), so poses queued while the failed step runs must still
  * apply. Compared with the same frames on the CPU.
  */
+// Column-major: a turn of `yawDeg` about the vertical axis, then `tx` m
+// along x.
+function moveMatrix(tx, yawDeg) {
+  const a = (yawDeg * Math.PI) / 180;
+  const [c, s] = [Math.cos(a), Math.sin(a)];
+  return [c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, tx, 0, 0, 1];
+}
+
+function pinGap(a, b) {
+  let max = Infinity;
+  let at = 0;
+  if (a.length === b.length) {
+    max = 0;
+    a.forEach((p, i) => {
+      const d = Math.hypot(p[0] - b[i][0], p[1] - b[i][1], p[2] - b[i][2]) * 1e3;
+      if (d > max) [max, at] = [d, i + 1];
+    });
+  }
+  return { max_mm: max, frame: at, frames: a.length };
+}
+
 export async function runFaultCheck({ verts = 600, frames = 12, substeps = 16, fault = 'none', at = 5 } = {}) {
   const glue = await import('../pkg-cloth-gpu/meshforge_cloth_gpu.js');
   const mf = createApi(glue, { variant: 'cloth', wasmUrl: new URL('../pkg-cloth-gpu/meshforge_cloth_gpu_bg.wasm', import.meta.url), moduleUrl: import.meta.url });
@@ -113,15 +134,37 @@ export async function runFaultCheck({ verts = 600, frames = 12, substeps = 16, f
   const shirt = tshirt({ targetVerts: verts });
   const make = (backend, extra = {}) =>
     mf.cloth({ mesh: shirt, colliders: [form], pins: [{ vertices: shirt.pins, collider: 0 }], preset: 'cotton', substeps, fps: 30, backend, ...extra });
+  // A few big moves, frames apart, each held: one queued for the frame the
+  // fault hits (`at`). A pose lost in the hand-over leaves the form (and
+  // the pins it carries) centimetres off from then on.
+  const moves = new Map([
+    [2, moveMatrix(0.03, 10)],
+    [at, moveMatrix(-0.03, -10)],
+    [at + 3, moveMatrix(0.01, 0)],
+  ]);
+  // The pins' mean position after each frame (they ride the form).
+  const pinTrack = (c, track) => {
+    const x = c.positions;
+    let sx = 0, sy = 0, sz = 0;
+    for (const v of shirt.pins) {
+      sx += x[3 * v];
+      sy += x[3 * v + 1];
+      sz += x[3 * v + 2];
+    }
+    const k = shirt.pins.length;
+    track.push([sx / k, sy / k, sz / k]);
+  };
   const reference = async (extra) => {
     const c = await make('cpu', extra);
+    const pins = [];
     for (let f = 1; f <= frames; f++) {
-      c.setColliderTransform(0, formMatrix(f / 30));
+      if (moves.has(f)) c.setColliderTransform(0, moves.get(f));
       await c.step(1);
+      pinTrack(c, pins);
     }
     const x = Float32Array.from(c.positions);
     c.free();
-    return x;
+    return { x, pins };
   };
   const dist = (a, b) => {
     let max = 0;
@@ -133,17 +176,21 @@ export async function runFaultCheck({ verts = 600, frames = 12, substeps = 16, f
     }
     return { max_mm: max * 1e3, mean_mm: (sum / (a.length / 3)) * 1e3 };
   };
-  const cpu = await reference();
-  const cpu12 = await reference({ stretchIterations: 12 });
+  const { x: cpu, pins: cpuPins } = await reference();
+  const { x: cpu12 } = await reference({ stretchIterations: 12 });
   const c = await make('gpu');
   window.__mapCount = 0;
   window.__failMapAt = fault === 'map' ? at : 0;
   const seen = [];
   const rejected = [];
   const steps = [];
+  const gpuPins = [];
   for (let f = 1; f <= frames; f++) {
-    c.setColliderTransform(0, formMatrix(f / 30));
-    const onFrame = fault === 'lost' && f === at - 1 ? () => window.__dev?.destroy() : undefined;
+    if (moves.has(f)) c.setColliderTransform(0, moves.get(f));
+    const onFrame = (_frame, cl) => {
+      pinTrack(cl, gpuPins);
+      if (fault === 'lost' && f === at - 1) window.__dev?.destroy();
+    };
     steps.push(c.step(1, onFrame).then((r) => seen.push(r.frame), (e) => rejected.push(`${f}: ${e.code ?? ''} ${e.message ?? e}`)));
   }
   await Promise.all(steps);
@@ -165,6 +212,9 @@ export async function runFaultCheck({ verts = 600, frames = 12, substeps = 16, f
     finite,
     vs_cpu: dist(x, cpu),
     spread: dist(cpu12, cpu),
+    // The largest per-frame gap between the GPU cloth's pins and the
+    // CPU's (mm), and the frame it is at: a lost or late pose shows here.
+    pins_vs_cpu: pinGap(gpuPins, cpuPins),
     hadDevice: Boolean(window.__dev),
   };
   c.free();
