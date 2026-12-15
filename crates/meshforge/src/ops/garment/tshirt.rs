@@ -1699,6 +1699,10 @@ mod tests {
             target_vertices: 1880,
             ..Default::default()
         };
+        // The pattern as given is sound; on the built-in form its chest is
+        // too small (at least 1.01 m), so it sews with only the chest raised.
+        tshirt_pattern(&p).unwrap();
+        let p = TshirtParams { chest: 1.04, ..p };
         let g = tshirt(&p, None).unwrap();
         assert_eq!(edge_report(&g.triangles).1, 0);
         // A cap too tall for its armhole names cap_height.
