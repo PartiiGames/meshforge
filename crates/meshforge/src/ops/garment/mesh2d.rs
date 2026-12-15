@@ -54,21 +54,118 @@ pub(crate) fn seg_dist(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     (qx * qx + qy * qy).sqrt()
 }
 
-/// Even-odd point in polygon.
-pub(crate) fn inside(poly: &[[f64; 2]], p: [f64; 2]) -> bool {
-    let mut c = false;
-    let n = poly.len();
-    let mut j = n - 1;
-    for i in 0..n {
-        let (a, b) = (poly[i], poly[j]);
-        if (a[1] > p[1]) != (b[1] > p[1])
-            && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]
-        {
-            c = !c;
-        }
-        j = i;
+/// What is wrong with a closed outline (points in order, the last joined
+/// to the first), if anything.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum OutlineFault {
+    /// Segment `i` (point `i` to `i + 1`) has no length.
+    ZeroLength(usize),
+    /// Segments `i` and `j` cross, touch, or (neighbours) fold back on
+    /// each other.
+    Crossing(usize, usize),
+}
+
+/// Checks that a closed outline is simple: no zero-length segment, no two
+/// segments crossing or touching except neighbours at their shared point,
+/// no neighbours folding back along each other. Segments are bucketed on a
+/// grid about one mean segment long, so this is linear for evenly sampled
+/// outlines.
+pub(crate) fn outline_fault(b: &[[f64; 2]]) -> Option<OutlineFault> {
+    let n = b.len();
+    if n < 3 {
+        return Some(OutlineFault::ZeroLength(0));
     }
-    c
+    let seg = |i: usize| (b[i], b[(i + 1) % n]);
+    let mut total = 0.0;
+    for i in 0..n {
+        let (p, q) = seg(i);
+        let l = ((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)).sqrt();
+        if l.is_nan() || l <= 0.0 {
+            return Some(OutlineFault::ZeroLength(i));
+        }
+        total += l;
+    }
+    // Neighbours folding back (a spike of zero width).
+    for i in 0..n {
+        let (p, q, r) = (b[i], b[(i + 1) % n], b[(i + 2) % n]);
+        let d = (q[0] - p[0]) * (r[0] - q[0]) + (q[1] - p[1]) * (r[1] - q[1]);
+        if orient(p, q, r) == 0.0 && d < 0.0 {
+            return Some(OutlineFault::Crossing(i, (i + 1) % n));
+        }
+    }
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for p in b {
+        for k in 0..2 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    // Cell: the mean segment, but no more than 4096 cells a side.
+    let cell = (total / n as f64)
+        .max((hi[0] - lo[0]).max(hi[1] - lo[1]) / 4096.0)
+        .max(1e-300);
+    let cidx = |x: f64, k: usize| ((x - lo[k]) / cell).floor().max(0.0) as u64;
+    let mut ent: Vec<(u64, u32)> = Vec::with_capacity(n * 2);
+    for i in 0..n {
+        let (p, q) = seg(i);
+        let (x0, x1) = (cidx(p[0].min(q[0]), 0), cidx(p[0].max(q[0]), 0));
+        let (y0, y1) = (cidx(p[1].min(q[1]), 1), cidx(p[1].max(q[1]), 1));
+        for x in x0..=x1 {
+            for y in y0..=y1 {
+                ent.push(((x << 32) | y, i as u32));
+            }
+        }
+    }
+    ent.sort_unstable();
+    let touch = |i: usize, j: usize| -> bool {
+        let ((a, b2), (c, d)) = (seg(i), seg(j));
+        let (o1, o2, o3, o4) = (
+            orient(a, b2, c),
+            orient(a, b2, d),
+            orient(c, d, a),
+            orient(c, d, b2),
+        );
+        // Nearly collinear (pieces of one sampled straight line): the signs
+        // of the orientations are rounding noise, so compare the pieces'
+        // extents along the line instead.
+        let l2 = ((b2[0] - a[0]).powi(2) + (b2[1] - a[1]).powi(2))
+            .max((d[0] - c[0]).powi(2) + (d[1] - c[1]).powi(2));
+        let tol = 1e-9 * l2;
+        if o1.abs() <= tol && o2.abs() <= tol {
+            // Collinear: overlap of the projections.
+            let k = if (b2[0] - a[0]).abs() >= (b2[1] - a[1]).abs() {
+                0
+            } else {
+                1
+            };
+            let (s0, s1) = (a[k].min(b2[k]), a[k].max(b2[k]));
+            let (t0, t1) = (c[k].min(d[k]), c[k].max(d[k]));
+            return s0 <= t1 && t0 <= s1;
+        }
+        o1 * o2 <= 0.0 && o3 * o4 <= 0.0
+    };
+    let mut best: Option<(usize, usize)> = None;
+    let mut g = 0;
+    while g < ent.len() {
+        let mut e = g;
+        while e < ent.len() && ent[e].0 == ent[g].0 {
+            e += 1;
+        }
+        for x in g..e {
+            for y in x + 1..e {
+                let (i, j) = (ent[x].1 as usize, ent[y].1 as usize);
+                let (i, j) = (i.min(j), i.max(j));
+                if i == j || j == i + 1 || (i == 0 && j == n - 1) {
+                    continue;
+                }
+                if best.is_none_or(|bb| (i, j) < bb) && touch(i, j) {
+                    best = Some((i, j));
+                }
+            }
+        }
+        g = e;
+    }
+    best.map(|(i, j)| OutlineFault::Crossing(i, j))
 }
 
 /// Signed area (positive: counter-clockwise).
@@ -304,6 +401,110 @@ fn crosses(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
     o1 * o2 < 0.0 && o3 * o4 < 0.0
 }
 
+/// The same edge seen from the neighbouring triangle: (neighbour, its
+/// corner opposite the edge), or (NONE, 0).
+fn side_of(dt: &Dt, t: u32, k: usize) -> (u32, usize) {
+    let t2 = dt.n[t as usize][k];
+    if t2 == NONE {
+        return (NONE, 0);
+    }
+    let v = dt.t[t as usize];
+    match dt.edge_index(t2, v[(k + 2) % 3], v[(k + 1) % 3]) {
+        Some(k2) => (t2, k2),
+        None => (NONE, 0),
+    }
+}
+
+/// The triangles around point `a` (its star), from `vt[a]`; empty if the
+/// star does not close (it always does inside the super triangle).
+fn star(dt: &Dt, vt: &[u32], a: u32) -> Vec<u32> {
+    let t0 = vt[a as usize];
+    let mut out = Vec::new();
+    if t0 == NONE || dt.dead[t0 as usize] {
+        return out;
+    }
+    let mut t = t0;
+    loop {
+        let v = dt.t[t as usize];
+        let Some(i) = (0..3).find(|&i| v[i] == a) else {
+            return Vec::new();
+        };
+        out.push(t);
+        // Across the edge (v[i+2], a): opposite corner i+1.
+        let nx = dt.n[t as usize][(i + 1) % 3];
+        if nx == NONE || out.len() > 64 + dt.t.len() / 4 {
+            return Vec::new();
+        }
+        t = nx;
+        if t == t0 {
+            return out;
+        }
+    }
+}
+
+/// True if the live mesh has the edge a-b.
+fn has_edge(dt: &Dt, vt: &[u32], a: u32, b: u32) -> bool {
+    let s = star(dt, vt, a);
+    if s.is_empty() {
+        // Fall back to a scan.
+        return dt.t.iter().enumerate().any(|(t, v)| {
+            !dt.dead[t]
+                && (0..3)
+                    .any(|e| (v[e], v[(e + 1) % 3]) == (a, b) || (v[e], v[(e + 1) % 3]) == (b, a))
+        });
+    }
+    s.iter().any(|&t| dt.t[t as usize].contains(&b))
+}
+
+/// The edges properly crossed by the segment a-b, walking from a's star to
+/// b, as (triangle, corner opposite the edge). Empty when the walk meets a
+/// point on the segment or does not reach b (the caller then scans).
+fn crossing_walk(dt: &Dt, vt: &[u32], a: u32, b: u32) -> Vec<(u32, usize)> {
+    let (pa, pb) = (dt.p[a as usize], dt.p[b as usize]);
+    let mut out = Vec::new();
+    let mut cur = None;
+    for t in star(dt, vt, a) {
+        let v = dt.t[t as usize];
+        let i = (0..3).find(|&i| v[i] == a).unwrap_or(0);
+        let (u, w) = (v[(i + 1) % 3], v[(i + 2) % 3]);
+        if crosses(pa, pb, dt.p[u as usize], dt.p[w as usize]) {
+            cur = Some((t, i));
+            break;
+        }
+    }
+    let Some((mut t, mut k)) = cur else {
+        return out;
+    };
+    for _ in 0..dt.t.len() {
+        out.push((t, k));
+        let (t2, k2) = side_of(dt, t, k);
+        if t2 == NONE {
+            return Vec::new();
+        }
+        let v = dt.t[t2 as usize];
+        let s = v[k2];
+        if s == b {
+            return out;
+        }
+        // The next crossed edge of t2: one of the two edges at s.
+        let mut next = None;
+        for kk in [(k2 + 1) % 3, (k2 + 2) % 3] {
+            let (u, w) = (v[(kk + 1) % 3], v[(kk + 2) % 3]);
+            if crosses(pa, pb, dt.p[u as usize], dt.p[w as usize]) {
+                next = Some(kk);
+            }
+        }
+        match next {
+            Some(kk) => {
+                t = t2;
+                k = kk;
+            }
+            None => return Vec::new(),
+        }
+    }
+    Vec::new()
+}
+
 /// Triangulates the simple, counter-clockwise polygon `boundary` with
 /// interior spacing about `h`; see the module docs.
 pub(crate) fn mesh_polygon(boundary: &[[f64; 2]], h: f64, seed: u64) -> Result<Tri2, String> {
@@ -347,7 +548,19 @@ pub(crate) fn mesh_polygon(boundary: &[[f64; 2]], h: f64, seed: u64) -> Result<T
                 x + 1e-4 * h * jitter(id),
                 y + 1e-4 * h * jitter(id ^ 0xABCD_EF01),
             ];
-            if !inside(boundary, p) {
+            // Even-odd over the band's segments: only segments that span
+            // the row can cross p's horizontal ray, and every one of them
+            // is in the band (jitter is far below `keep`). Same arithmetic
+            // as `inside` (a = the later point), so the same answer.
+            let mut c_in = false;
+            for (b, a) in band.iter().map(|s| (s.0, s.1)) {
+                if (a[1] > p[1]) != (b[1] > p[1])
+                    && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]
+                {
+                    c_in = !c_in;
+                }
+            }
+            if !c_in {
                 continue;
             }
             if band.iter().any(|(a, b)| seg_dist(p, *a, *b) < keep) {
@@ -380,14 +593,16 @@ pub(crate) fn mesh_polygon(boundary: &[[f64; 2]], h: f64, seed: u64) -> Result<T
     for i in 0..np as u32 {
         dt.insert(i);
     }
-    // Recover the boundary segments.
-    let has_edge = |dt: &Dt, a: u32, b: u32| {
-        dt.t.iter().enumerate().any(|(t, v)| {
-            !dt.dead[t]
-                && (0..3)
-                    .any(|e| (v[e], v[(e + 1) % 3]) == (a, b) || (v[e], v[(e + 1) % 3]) == (b, a))
-        })
-    };
+    // Recover the boundary segments. `vt`: a live triangle at each point,
+    // so edges are found by walking a point's star, not the whole mesh.
+    let mut vt = vec![NONE; dt.p.len()];
+    for (t, v) in dt.t.iter().enumerate() {
+        if !dt.dead[t] {
+            for &x in v {
+                vt[x as usize] = t as u32;
+            }
+        }
+    }
     let cons: Vec<(u32, u32)> = (0..nb as u32).map(|i| (i, (i + 1) % nb as u32)).collect();
     // The boundary segments are the consecutive boundary points.
     let is_cons = move |a: u32, b: u32| {
@@ -395,43 +610,62 @@ pub(crate) fn mesh_polygon(boundary: &[[f64; 2]], h: f64, seed: u64) -> Result<T
         a < n && b < n && ((a + 1) % n == b || (b + 1) % n == a)
     };
     for &(a, b) in &cons {
-        if has_edge(&dt, a, b) {
+        if has_edge(&dt, &vt, a, b) {
             continue;
         }
         let (pa, pb) = (dt.p[a as usize], dt.p[b as usize]);
+        // The first flippable edge crossing a-b, in triangle order (the
+        // smallest (triangle, corner)); the edges crossing a-b are the ones
+        // met walking from a to b, so only those are tested, with the full
+        // scan when the walk finds none (degenerate or to confirm).
+        let test = |dt: &Dt, t: u32, k: usize| {
+            let v = dt.t[t as usize];
+            let (u, w) = (v[(k + 1) % 3], v[(k + 2) % 3]);
+            !(u == a || u == b || w == a || w == b)
+                && crosses(pa, pb, dt.p[u as usize], dt.p[w as usize])
+                && dt.flippable(t, k)
+        };
         let mut guard = 0usize;
         loop {
             guard += 1;
             if guard > 100_000 {
                 return Err(format!("could not recover boundary edge {a}-{b}"));
             }
-            // Edges crossing a-b, in triangle order.
-            let mut found = None;
-            for t in 0..dt.t.len() as u32 {
-                if dt.dead[t as usize] {
-                    continue;
+            let mut found: Option<(u32, usize)> = None;
+            for (t, k) in crossing_walk(&dt, &vt, a, b) {
+                for (tt, kk) in [(t, k), side_of(&dt, t, k)] {
+                    if tt != NONE && found.is_none_or(|f| (tt, kk) < f) && test(&dt, tt, kk) {
+                        found = Some((tt, kk));
+                    }
                 }
-                let v = dt.t[t as usize];
-                for k in 0..3 {
-                    let (u, w) = (v[(k + 1) % 3], v[(k + 2) % 3]);
-                    if u == a || u == b || w == a || w == b {
+            }
+            if found.is_none() {
+                'scan: for t in 0..dt.t.len() as u32 {
+                    if dt.dead[t as usize] {
                         continue;
                     }
-                    if crosses(pa, pb, dt.p[u as usize], dt.p[w as usize]) && dt.flippable(t, k) {
-                        found = Some((t, k));
-                        break;
+                    for k in 0..3 {
+                        if test(&dt, t, k) {
+                            found = Some((t, k));
+                            break 'scan;
+                        }
                     }
-                }
-                if found.is_some() {
-                    break;
                 }
             }
             match found {
-                Some((t, k)) => dt.flip(t, k),
+                Some((t, k)) => {
+                    let t2 = dt.n[t as usize][k];
+                    dt.flip(t, k);
+                    for tt in [t, t2] {
+                        for &x in &dt.t[tt as usize] {
+                            vt[x as usize] = tt;
+                        }
+                    }
+                }
                 None => break,
             }
         }
-        if !has_edge(&dt, a, b) {
+        if !has_edge(&dt, &vt, a, b) {
             return Err(format!("could not recover boundary edge {a}-{b}"));
         }
     }
@@ -605,6 +839,41 @@ fn smooth(dt: &mut Dt, nb: usize, np: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outline_faults_are_found() {
+        let sq = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        assert_eq!(outline_fault(&sq), None);
+        assert_eq!(outline_fault(&circle(500, 1.0)), None);
+        let bow = vec![[0.0, 0.0], [2.0, 1.0], [2.0, 0.0], [0.0, 1.5]];
+        assert_eq!(outline_fault(&bow), Some(OutlineFault::Crossing(0, 2)));
+        let dup = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 0.0], [1.0, 1.0]];
+        assert_eq!(outline_fault(&dup), Some(OutlineFault::ZeroLength(1)));
+        // Two squares touching at a corner (a pinch).
+        let pinch = vec![
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [2.0, 1.0],
+            [2.0, 2.0],
+            [1.0, 2.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+        ];
+        assert!(matches!(
+            outline_fault(&pinch),
+            Some(OutlineFault::Crossing(..)) | Some(OutlineFault::ZeroLength(..))
+        ));
+        // A long tilted straight side sampled finely is not a crossing.
+        let mut tilt: Vec<[f64; 2]> = (0..=400)
+            .map(|k| [0.37 * k as f64 / 400.0, 0.29 * k as f64 / 400.0])
+            .collect();
+        tilt.push([-0.2, 0.5]);
+        assert_eq!(outline_fault(&tilt), None);
+        // A spike folding back on itself.
+        let spike = vec![[0.0, 0.0], [1.0, 0.0], [0.5, 0.0], [0.5, 1.0]];
+        assert!(outline_fault(&spike).is_some());
+    }
 
     fn circle(n: usize, r: f64) -> Vec<[f64; 2]> {
         (0..n)

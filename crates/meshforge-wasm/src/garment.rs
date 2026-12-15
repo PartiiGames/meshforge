@@ -3,7 +3,7 @@
 //! ready for [`ClothEngine`](crate::ClothEngine). The runtime wraps it as
 //! `meshforge.garment()`.
 
-use meshforge::ops::garment::{tshirt, Garment, TshirtParams};
+use meshforge::ops::garment::{tshirt, Garment, GarmentError, TshirtParams};
 use meshforge::Point3;
 use serde_json::{json, Map, Value};
 use wasm_bindgen::prelude::*;
@@ -25,8 +25,37 @@ const KEYS: [&str; 13] = [
     "band",
 ];
 
+/// `snake_case` -> `camelCase`, the runtime's option names.
+fn camel(k: &str) -> String {
+    let mut out = String::with_capacity(k.len());
+    let mut up = false;
+    for c in k.chars() {
+        if c == '_' {
+            up = true;
+        } else if up {
+            out.extend(c.to_uppercase());
+            up = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// "field: why", the field as the runtime spells it, so the wrapper sets
+/// `error.field`.
 fn err(field: &str, msg: impl std::fmt::Display) -> JsError {
-    JsError::new(&format!("{field}: {msg}"))
+    JsError::new(&format!("{}: {msg}", camel(field)))
+}
+
+/// A bad option names its field ("capHeight: is too tall ..."); anything
+/// else (a pattern that could not be sewn or meshed) has no field and the
+/// runtime reports it as `op_failed`.
+fn garment_err(e: GarmentError) -> JsError {
+    match e {
+        GarmentError::BadOption(k, why) => err(k, why),
+        other => JsError::new(&other.to_string()),
+    }
 }
 
 fn params(json: &str) -> Result<TshirtParams, JsError> {
@@ -72,7 +101,7 @@ fn params(json: &str) -> Result<TshirtParams, JsError> {
             _ => unreachable!("checked above"),
         }
     }
-    p.validate().map_err(|e| JsError::new(&e.to_string()))?;
+    p.validate().map_err(garment_err)?;
     Ok(p)
 }
 
@@ -82,6 +111,8 @@ fn params(json: &str) -> Result<TshirtParams, JsError> {
 #[wasm_bindgen]
 pub struct GarmentMesh {
     g: Garment,
+    /// The `band` option, echoed in the report for the renderer.
+    band: f32,
 }
 
 #[wasm_bindgen]
@@ -135,6 +166,8 @@ impl GarmentMesh {
             "max_strain": g.max_strain,
             "p95_strain": g.p95_strain,
             "panels": g.pattern.panels.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
+            "band": self.band,
+            "warnings": g.fit_warning().into_iter().collect::<Vec<_>>(),
         })
         .to_string()
     }
@@ -181,9 +214,8 @@ pub fn garment_tshirt(
                     .collect(),
             ))
         };
-    let g = tshirt(&p, form.as_ref().map(|(a, b)| (&a[..], &b[..])))
-        .map_err(|e| JsError::new(&e.to_string()))?;
-    Ok(GarmentMesh { g })
+    let g = tshirt(&p, form.as_ref().map(|(a, b)| (&a[..], &b[..]))).map_err(garment_err)?;
+    Ok(GarmentMesh { g, band: p.band })
 }
 
 #[cfg(test)]
@@ -194,5 +226,12 @@ mod tests {
     fn options_are_checked() {
         assert!(params("{}").is_ok());
         assert!(params(r#"{"target_vertices": 3000, "chest": 1.1}"#).is_ok());
+    }
+
+    #[test]
+    fn fields_are_named_as_the_runtime_does() {
+        assert_eq!(camel("back_neck_depth"), "backNeckDepth");
+        assert_eq!(camel("chest"), "chest");
+        assert_eq!(camel("target_vertices"), "targetVertices");
     }
 }

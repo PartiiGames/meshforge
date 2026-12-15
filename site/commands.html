@@ -1664,10 +1664,21 @@ their pattern lengths (0.04 = 4 %).</p>
 shoulder wider than half the chest less 4 cm (<code>shoulder_width</code>); a neck
 wider than the shoulders less 6 cm (<code>neck_width</code>); an armhole deeper than
 the length less 6 cm or shallower than the shoulder drop plus 6 cm
-(<code>armhole_depth</code>); a cap taller than the sleeve less 2 cm, or too tall
-for the armhole (<code>cap_height</code>); a chest too small to go round the form
-(<code>chest</code>, with the least that fits); T-shirt fields with <code>dress_form</code>
-(<code>kind</code>).</p>
+(<code>armhole_depth</code>); a neckline deeper than the armhole (<code>neck_depth</code>); a
+back neckline deeper than 1.5 x the larger of <code>neck_depth</code> and 0.02
+(<code>back_neck_depth</code>); a cap taller than the sleeve less 2 cm, or so tall
+for the armhole that the sleeve would be under 6 cm across at the bicep
+(<code>cap_height</code>); a cuff more than twice the sleeve's width at the bicep
+(<code>cuff</code>; the cap and the armhole set that width); sizes that make a
+panel's outline cross itself (the field that shapes that part:
+<code>neck_depth</code>, <code>back_neck_depth</code>, <code>armhole_depth</code>, <code>shoulder_drop</code> or
+<code>cap_height</code>); a chest too small to go round the form (<code>chest</code>, with the
+least that fits); T-shirt fields with <code>dress_form</code> (<code>kind</code>). The options
+are checked before the face budget, so above about 95,000
+<code>target_vertices</code> a valid shirt is refused with <code>budget_exceeded</code>
+(<code>max_faces</code>, default 200,000) unless <code>set_limits</code> raises it.
+<code>p95_strain</code> over 0.1 adds a warning: the sizes do not suit the form, and
+the shirt starts stretched.</p>
 <h3 id="create_text">create_text</h3>
 <p>Adds 3D text for signs, shop fronts, labels and titles: the string,
 extruded along Z into closed, manifold solids. The text reads along +X with

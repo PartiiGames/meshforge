@@ -18,14 +18,15 @@
 //!
 //! Units are metres; Y is up, the form faces +Z. The output is
 //! deterministic: the same input gives the same bits on every platform
-//! (the meshing runs in `f64` in a fixed order).
+//! (the meshing runs in `f64` in a fixed order, and the placement's
+//! trigonometry goes through `libm`, not the platform's maths library).
 
 mod form;
 mod mesh2d;
 mod tshirt;
 
 pub use form::{dress_form, FormFit, FORM_BASE};
-pub use tshirt::{tshirt, tshirt_pattern, Garment, TshirtParams, TshirtPattern};
+pub use tshirt::{tshirt, tshirt_pattern, Garment, TshirtParams, TshirtPattern, STRAIN_WARNING};
 
 use crate::math::Point3;
 
@@ -199,7 +200,7 @@ pub fn edge_length(segs: &[Seg]) -> f64 {
 }
 
 /// `n + 1` points at even arc length along the edge (ends exact).
-fn sample(segs: &[Seg], n: usize) -> Vec<[f64; 2]> {
+pub(crate) fn sample(segs: &[Seg], n: usize) -> Vec<[f64; 2]> {
     let (pts, acc) = flatten(segs);
     let total = acc[acc.len() - 1];
     let mut out = Vec::with_capacity(n + 1);
@@ -333,6 +334,16 @@ pub fn sew_panels(panels: &[Panel], seams: &[Seam], spacing: f64) -> Result<Sewn
         count[s.a.0][s.a.1] = n;
         count[s.b.0][s.b.1] = n;
     }
+    // An open (finished) edge gets at least three pieces: one whose ends
+    // the seams weld together (a cuff) would otherwise close up into two
+    // edges lying on each other.
+    for (pi, p) in panels.iter().enumerate() {
+        for ei in 0..p.edges.len() {
+            if !seams.iter().any(|s| s.a == (pi, ei) || s.b == (pi, ei)) {
+                count[pi][ei] = count[pi][ei].max(3);
+            }
+        }
+    }
     let total_samples: usize = count.iter().flatten().sum();
     if total_samples > 4_000_000 {
         return Err(GarmentError::BadOption(
@@ -340,9 +351,12 @@ pub fn sew_panels(panels: &[Panel], seams: &[Seam], spacing: f64) -> Result<Sewn
             format!("{spacing} m makes too many vertices"),
         ));
     }
-    let mut panel_points = Vec::with_capacity(panels.len());
-    let mut panel_tris = Vec::with_capacity(panels.len());
+    // Outlines, sampled; each must be simple, and the whole pattern small
+    // enough to mesh (the interior lattice is about area / (h^2 sqrt(3)/2)
+    // points).
+    let mut outlines = Vec::with_capacity(panels.len());
     let mut edge_points = Vec::with_capacity(panels.len());
+    let mut lattice = 0.0f64;
     for (pi, p) in panels.iter().enumerate() {
         let mut boundary: Vec<[f64; 2]> = Vec::new();
         let mut starts = Vec::with_capacity(p.edges.len());
@@ -352,6 +366,32 @@ pub fn sew_panels(panels: &[Panel], seams: &[Seam], spacing: f64) -> Result<Sewn
             boundary.extend_from_slice(&s[..s.len() - 1]);
         }
         let nb = boundary.len();
+        let edge_of = |k: usize| {
+            let e = starts.iter().rposition(|&st| st <= k).unwrap_or(0);
+            p.edges[e].name.as_str()
+        };
+        match mesh2d::outline_fault(&boundary) {
+            None => {}
+            Some(mesh2d::OutlineFault::ZeroLength(k)) => {
+                return Err(GarmentError::BadPattern(format!(
+                    "panel {} edge {} has a zero-length piece at {:?}",
+                    p.name,
+                    edge_of(k),
+                    boundary[k]
+                )))
+            }
+            Some(mesh2d::OutlineFault::Crossing(i, j)) => {
+                return Err(GarmentError::BadPattern(format!(
+                    "panel {} outline crosses or touches itself: edge {} near {:?} and edge {} near {:?}",
+                    p.name,
+                    edge_of(i),
+                    boundary[i],
+                    edge_of(j),
+                    boundary[j]
+                )))
+            }
+        }
+        lattice += mesh2d::signed_area(&boundary).abs() / (spacing * spacing * 3f64.sqrt() / 2.0);
         let ep: Vec<Vec<u32>> = (0..p.edges.len())
             .map(|ei| {
                 (0..=count[pi][ei])
@@ -359,11 +399,25 @@ pub fn sew_panels(panels: &[Panel], seams: &[Seam], spacing: f64) -> Result<Sewn
                     .collect()
             })
             .collect();
-        let m = mesh2d::mesh_polygon(&boundary, spacing, pi as u64)
+        outlines.push(boundary);
+        edge_points.push(ep);
+    }
+    if lattice + total_samples as f64 > 4.0e6 {
+        return Err(GarmentError::BadOption(
+            "spacing",
+            format!(
+                "{spacing} m makes about {:.0} vertices (at most 4,000,000)",
+                lattice + total_samples as f64
+            ),
+        ));
+    }
+    let mut panel_points = Vec::with_capacity(panels.len());
+    let mut panel_tris = Vec::with_capacity(panels.len());
+    for (pi, p) in panels.iter().enumerate() {
+        let m = mesh2d::mesh_polygon(&outlines[pi], spacing, pi as u64)
             .map_err(|e| GarmentError::Mesh(p.name.clone(), e))?;
         panel_points.push(m.pts);
         panel_tris.push(m.tris);
-        edge_points.push(ep);
     }
     // Weld.
     let offs: Vec<u32> = panel_points
@@ -419,6 +473,13 @@ pub fn sew_panels(panels: &[Panel], seams: &[Seam], spacing: f64) -> Result<Sewn
             triangles.push(g);
             triangle_panel.push(pi as u16);
         }
+    }
+    // Welded, every edge must be in one or two triangles.
+    let (_, nonman) = edge_report(&triangles);
+    if nonman > 0 {
+        return Err(GarmentError::BadPattern(format!(
+            "the seams weld {nonman} edges into three or more triangles (an edge too short for its seam?)"
+        )));
     }
     Ok(Sewn {
         vertex_count: home.len(),

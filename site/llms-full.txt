@@ -2961,10 +2961,21 @@ Errors (`invalid_argument`, `field` names it): a size out of range; a
 shoulder wider than half the chest less 4 cm (`shoulder_width`); a neck
 wider than the shoulders less 6 cm (`neck_width`); an armhole deeper than
 the length less 6 cm or shallower than the shoulder drop plus 6 cm
-(`armhole_depth`); a cap taller than the sleeve less 2 cm, or too tall
-for the armhole (`cap_height`); a chest too small to go round the form
-(`chest`, with the least that fits); T-shirt fields with `dress_form`
-(`kind`).
+(`armhole_depth`); a neckline deeper than the armhole (`neck_depth`); a
+back neckline deeper than 1.5 x the larger of `neck_depth` and 0.02
+(`back_neck_depth`); a cap taller than the sleeve less 2 cm, or so tall
+for the armhole that the sleeve would be under 6 cm across at the bicep
+(`cap_height`); a cuff more than twice the sleeve's width at the bicep
+(`cuff`; the cap and the armhole set that width); sizes that make a
+panel's outline cross itself (the field that shapes that part:
+`neck_depth`, `back_neck_depth`, `armhole_depth`, `shoulder_drop` or
+`cap_height`); a chest too small to go round the form (`chest`, with the
+least that fits); T-shirt fields with `dress_form` (`kind`). The options
+are checked before the face budget, so above about 95,000
+`target_vertices` a valid shirt is refused with `budget_exceeded`
+(`max_faces`, default 200,000) unless `set_limits` raises it.
+`p95_strain` over 0.1 adds a warning: the sizes do not suit the form, and
+the shirt starts stretched.
 
 ### create_text
 

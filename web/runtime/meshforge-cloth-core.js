@@ -515,9 +515,22 @@ export function garment(glue, opts = {}) {
   if (form != null && (!form.positions || !form.indices)) {
     throw fail('invalid_argument', 'form needs positions and indices (triangles)', { field: 'form', hint: GARMENT_USAGE });
   }
-  const g = wrap('invalid_argument', () =>
-    glue.garment_tshirt(JSON.stringify(json), form ? f32(form.positions, 'form.positions') : new Float32Array(0), form ? u32(form.indices, 'form.indices') : new Uint32Array(0)),
-  );
+  const fp = form ? f32(form.positions, 'form.positions') : new Float32Array(0);
+  const fi = form ? u32(form.indices, 'form.indices') : new Uint32Array(0);
+  let g;
+  try {
+    g = glue.garment_tshirt(JSON.stringify(json), fp, fi);
+  } catch (e) {
+    // "capHeight: is too tall ..." names an option: invalid_argument with
+    // its field. Anything else (a pattern that could not be sewn or
+    // meshed) is op_failed.
+    const msg = String(e?.message ?? e);
+    const field = /^([A-Za-z]+): /.exec(msg)?.[1];
+    if (field && (field in TSHIRT_KEYS || field === 'form' || field === 'options')) {
+      throw new MeshforgeError({ code: 'invalid_argument', message: msg, field, hint: GARMENT_USAGE }, { cause: e });
+    }
+    throw new MeshforgeError({ code: 'op_failed', message: msg }, { cause: e });
+  }
   try {
     return {
       kind,

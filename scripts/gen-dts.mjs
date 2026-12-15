@@ -646,10 +646,15 @@ const API = `declare module "meshforge" {
     shoulderDrop?: number;
     armholeDepth?: number;
     capHeight?: number;
-    /** Width of the neck band and hems a renderer draws. Default 0.018. */
+    /** Width of the neck band and hems a renderer draws (0..0.08), echoed as report.band; the mesh does not change with it. Default 0.018. */
     band?: number;
     /** The form to fit around (closed triangles, Y up, facing +Z, centred on the Y axis). Default: the built-in dress form. */
-    form?: ClothMeshInput;
+    form?: GarmentFormInput;
+  }
+  /** A form for garment(): triangles only (three indices each). */
+  export interface GarmentFormInput {
+    positions: Float32Array | ArrayLike<number>;
+    indices: Uint32Array | ArrayLike<number>;
   }
   /** Per panel vertex (panels unwelded): what a renderer needs for hems and bands. */
   export interface GarmentRender {
@@ -679,6 +684,10 @@ const API = `declare module "meshforge" {
     /** Its 95th percentile. */
     p95_strain: number;
     panels: string[];
+    /** The band option (m), for the renderer. */
+    band: number;
+    /** Things worth knowing, e.g. a shirt that starts strained (p95_strain over 0.1: the sizes do not suit the form). */
+    warnings: string[];
   }
   /** A garment ready for cloth(): mesh: {positions, indices}, pins: [{vertices: pins, collider: 0}]. */
   export interface Garment {
@@ -732,7 +741,7 @@ declare module "meshforge-cloth" {
   export type {
     BuildInfo, ErrorCode, Vec3, Cloth, ClothOptions, ClothMeshInput, ClothColliderInput, ClothPins, ClothPreset,
     ClothStepInfo, ClothReport, ClothFallback, ClothEngineLike, ClothPresetInfo,
-    GarmentOptions, GarmentRender, GarmentReport, Garment,
+    GarmentOptions, GarmentFormInput, GarmentRender, GarmentReport, Garment,
   } from "meshforge";
   export { init, cloth, garment, registerClothBackend, clothBackends, clothPresets, version, MeshforgeError } from "meshforge";
   import { init, cloth, garment, registerClothBackend, clothBackends, clothPresets, MeshforgeError, BuildInfo } from "meshforge";

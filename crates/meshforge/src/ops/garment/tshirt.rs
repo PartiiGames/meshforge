@@ -2,7 +2,7 @@
 //! dress form and a relaxation to pattern lengths.
 
 use super::form::{dress_form, DepthMap, FormFit};
-use super::mesh2d::seg_dist;
+use super::mesh2d::{outline_fault, seg_dist, OutlineFault};
 use super::{edge_length, sew_panels, Finish, GarmentError, Panel, PanelEdge, Seam, Seg, Sewn};
 use crate::math::Point3;
 use crate::ops::cloth::ClothCollider;
@@ -132,13 +132,23 @@ impl TshirtParams {
                 ),
             ));
         }
-        if self.neck_depth > self.armhole_depth
-            || self.back_neck_depth > self.neck_depth.max(0.02) * 1.5
-        {
+        if self.neck_depth > self.armhole_depth {
             return Err(GarmentError::BadOption(
                 "neck_depth",
-                "must be less than armhole_depth, and back_neck_depth at most 1.5x neck_depth"
-                    .into(),
+                format!(
+                    "must be at most armhole_depth ({}), got {}",
+                    self.armhole_depth, self.neck_depth
+                ),
+            ));
+        }
+        if self.back_neck_depth > self.neck_depth.max(0.02) * 1.5 {
+            return Err(GarmentError::BadOption(
+                "back_neck_depth",
+                format!(
+                    "must be at most 1.5 x the larger of neck_depth and 0.02 ({}), got {}",
+                    self.neck_depth.max(0.02) * 1.5,
+                    self.back_neck_depth
+                ),
             ));
         }
         if self.cap_height > self.sleeve_length - 0.02 {
@@ -153,6 +163,26 @@ impl TshirtParams {
         Ok(())
     }
 }
+
+/// A returned shirt whose 95th-percentile strain is over this starts
+/// visibly stretched: [`Garment::fit_warning`].
+pub const STRAIN_WARNING: f32 = 0.1;
+
+impl Garment {
+    /// A warning when the shirt starts strained (p95 strain over
+    /// [`STRAIN_WARNING`]: its sizes do not suit the form), else `None`.
+    pub fn fit_warning(&self) -> Option<String> {
+        (self.p95_strain > STRAIN_WARNING).then(|| {
+            format!(
+                "the shirt starts stretched (p95 strain {:.2}, over {STRAIN_WARNING}): its sizes do not suit the form; try a larger chest or length",
+                self.p95_strain
+            )
+        })
+    }
+}
+
+/// Narrowest sleeve at the bicep (half width, m).
+const MIN_BICEP_HALF: f64 = 0.03;
 
 /// Panel indices of a T-shirt.
 pub(crate) const FRONT: usize = 0;
@@ -214,15 +244,25 @@ fn body_panel(name: &str, p: &TshirtParams, neck_depth: f64) -> Panel {
     let l = ((sw - nw).powi(2) + drop * drop).sqrt();
     let perp = [-drop / l, -(sw - nw) / l];
     let arm_h = sp[1] - ua[1];
+    // Handles along `perp` move inwards by drop / l per metre: keep them
+    // short enough that they never reach the centre line (x = 0), or the
+    // curve could cross its mirror image.
+    let reach = |x: f64, len: f64| {
+        if drop > 0.0 {
+            len.min(0.9 * x * l / drop)
+        } else {
+            len
+        }
+    };
     let armhole = Seg::Cubic(
         ua,
         add2(ua, [-0.6 * (w - sw).max(0.01), 0.0]),
-        add2(sp, mul2(perp, 0.45 * arm_h)),
+        add2(sp, mul2(perp, reach(sw, 0.45 * arm_h))),
         sp,
     );
     let neck_r = Seg::Cubic(
         hps,
-        add2(hps, mul2(perp, 0.55 * neck_depth)),
+        add2(hps, mul2(perp, reach(nw, 0.55 * neck_depth))),
         add2(cf, [0.55 * nw, 0.0]),
         cf,
     );
@@ -300,12 +340,74 @@ pub fn tshirt_pattern(p: &TshirtParams) -> Result<TshirtPattern, GarmentError> {
         }
     }
     let bw = 0.5 * (lo + hi);
+    // A cap so tall that the sleeve is narrow at the bicep makes a sleeve
+    // that is no use (and its under-seam too short to sew).
+    if bw < MIN_BICEP_HALF {
+        return Err(GarmentError::BadOption(
+            "cap_height",
+            format!(
+                "is too tall for an armhole {arm:.3} m long: the sleeve would be {:.3} m across at the bicep (at least {})",
+                2.0 * bw,
+                2.0 * MIN_BICEP_HALF
+            ),
+        ));
+    }
+    let hw = p.cuff as f64 / 2.0;
+    if hw > 2.0 * bw {
+        return Err(GarmentError::BadOption(
+            "cuff",
+            format!(
+                "must be at most twice the sleeve's width at the bicep ({:.3} m: the cap and armhole set it), got {}",
+                4.0 * bw,
+                p.cuff
+            ),
+        ));
+    }
     let panels = vec![
         front,
         back,
         sleeve_panel("sleeve_r", p, bw),
         sleeve_panel("sleeve_l", p, bw),
     ];
+    // Every outline simple, checked at a fixed sampling, with the option
+    // that shapes the part that fails.
+    for (pi, panel) in panels.iter().enumerate() {
+        let mut pts: Vec<[f64; 2]> = Vec::new();
+        let mut owner: Vec<usize> = Vec::new();
+        for (ei, e) in panel.edges.iter().enumerate() {
+            let n = 8 + (edge_length(&e.segs) / 0.004).ceil().min(256.0) as usize;
+            let s = super::sample(&e.segs, n);
+            pts.extend_from_slice(&s[..s.len() - 1]);
+            owner.extend(std::iter::repeat_n(ei, s.len() - 1));
+        }
+        if let Some(f) = outline_fault(&pts) {
+            let (i, j) = match f {
+                OutlineFault::ZeroLength(i) => (i, i),
+                OutlineFault::Crossing(i, j) => (i, j),
+            };
+            let names = [owner[i], owner[j]].map(|e| panel.edges[e].name.as_str());
+            let field = if pi >= SLEEVE_R {
+                "cap_height"
+            } else if names.contains(&"neck") {
+                if pi == BACK {
+                    "back_neck_depth"
+                } else {
+                    "neck_depth"
+                }
+            } else if names.iter().any(|n| n.starts_with("armhole")) {
+                "armhole_depth"
+            } else {
+                "shoulder_drop"
+            };
+            return Err(GarmentError::BadOption(
+                field,
+                format!(
+                    "makes the {} panel's outline cross itself ({} and {})",
+                    panel.name, names[0], names[1]
+                ),
+            ));
+        }
+    }
     let seams = vec![
         // Sides: front right with back left (both on +X), and the mirror.
         Seam {
@@ -454,7 +556,10 @@ pub fn tshirt(
         }
     };
     let fit = FormFit::measure(fpos)
-        .ok_or_else(|| GarmentError::BadOption("form", "is empty or flat".into()))?;
+        .ok_or_else(|| GarmentError::BadOption(
+            "form",
+            "is empty, flat, or too small to measure (it needs a torso reaching 6 cm below its shoulders)".into(),
+        ))?;
     let collider = ClothCollider::from_triangles(fpos.to_vec(), ftris.to_vec())
         .ok_or_else(|| GarmentError::BadOption("form", "has no triangles".into()))?;
 
@@ -750,7 +855,7 @@ fn place(
         let mut prev = [0.0, a * ratio];
         for k in 1..=N {
             let th = k as f64 / N as f64 * std::f64::consts::TAU;
-            let q = [a * th.sin(), a * ratio * th.cos()];
+            let q = [a * libm::sin(th), a * ratio * libm::cos(th)];
             s += ((q[0] - prev[0]).powi(2) + (q[1] - prev[1]).powi(2)).sqrt();
             prev = q;
         }
@@ -771,7 +876,7 @@ fn place(
     let mut prev = [-a, 0.0];
     for k in 0..=N {
         let th = -std::f64::consts::FRAC_PI_2 + std::f64::consts::PI * k as f64 / N as f64;
-        let q = [a * th.sin(), b * th.cos()];
+        let q = [a * libm::sin(th), b * libm::cos(th)];
         acc += ((q[0] - prev[0]).powi(2) + (q[1] - prev[1]).powi(2)).sqrt();
         prev = q;
         th_tab.push(th);
@@ -802,7 +907,7 @@ fn place(
     let clear = 0.01f64;
     let body = |u: f64, v: f64, back: bool| -> [f64; 3] {
         let th = theta(u);
-        let (xt, zt) = (a * th.sin(), b * th.cos());
+        let (xt, zt) = (a * libm::sin(th), b * libm::cos(th));
         let v_line = hy - drop * ((u.abs() - nw) / (sw - nw)).max(0.0);
         let d = (v_line - v).max(0.0);
         let x_flat = u * cos_s;
@@ -881,7 +986,7 @@ fn place(
             + (close[2] - cp[0][2]).powi(2))
         .sqrt();
         let ang = 40f64.to_radians();
-        let dir = [side * ang.cos(), -ang.sin(), 0.0];
+        let dir = [side * libm::cos(ang), -libm::sin(ang), 0.0];
         let at = |uu: f64| -> (f64, [f64; 3]) {
             let i = cu.partition_point(|&v| v < uu).clamp(1, cu.len() - 1);
             let t = if cu[i] > cu[i - 1] {
@@ -1219,6 +1324,204 @@ mod tests {
             assert!(!g.pins.is_empty());
         }
     }
+
+    /// Open-edge loops of a welded mesh.
+    fn boundary_loops(tris: &[[u32; 3]]) -> usize {
+        let open: Vec<(u32, u32)> = edge_counts(tris)
+            .into_iter()
+            .filter(|e| e.1 == 1)
+            .map(|e| e.0)
+            .collect();
+        let n = open.iter().map(|e| e.1 as usize + 1).max().unwrap_or(0);
+        let mut parent: Vec<usize> = (0..n).collect();
+        fn root(p: &mut [usize], mut a: usize) -> usize {
+            while p[a] != a {
+                p[a] = p[p[a]];
+                a = p[a];
+            }
+            a
+        }
+        for &(a, b) in &open {
+            let (ra, rb) = (root(&mut parent, a as usize), root(&mut parent, b as usize));
+            parent[ra.max(rb)] = ra.min(rb);
+        }
+        let mut roots: Vec<usize> = open
+            .iter()
+            .map(|e| root(&mut parent, e.0 as usize))
+            .collect();
+        roots.sort_unstable();
+        roots.dedup();
+        roots.len()
+    }
+
+    /// Seeded sweep over the whole option space: every set `validate`
+    /// accepts either sews (one manifold piece with exactly four openings:
+    /// hem, neck, two cuffs) or is refused as a bad option naming its
+    /// field, never as a pattern or meshing failure.
+    #[test]
+    fn every_valid_option_set_sews_or_names_its_field() {
+        let n: usize = std::env::var("GARMENT_SWEEP_N")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(160);
+        let mut s = 0x2545_f491_4f6c_dd1du64;
+        let mut rnd = |lo: f64, hi: f64| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (lo + (hi - lo) * ((s >> 11) as f64 / (1u64 << 53) as f64)) as f32
+        };
+        let (mut sewn, mut refused, mut invalid) = (0, 0, 0);
+        let mut by_field: Vec<(&str, usize)> = Vec::new();
+        let mut bad = Vec::new();
+        for i in 0..n {
+            let mut p = TshirtParams {
+                chest: rnd(0.4, 2.5),
+                length: rnd(0.2, 1.5),
+                sleeve_length: rnd(0.04, 0.9),
+                cuff: rnd(0.12, 1.0),
+                neck_width: rnd(0.06, 0.4),
+                neck_depth: rnd(0.005, 0.3),
+                back_neck_depth: rnd(0.005, 0.15),
+                shoulder_width: rnd(0.15, 1.0),
+                shoulder_drop: rnd(0.0, 0.15),
+                armhole_depth: rnd(0.08, 0.6),
+                cap_height: rnd(0.02, 0.25),
+                target_vertices: rnd(500.0, 2000.0) as u32,
+                ..Default::default()
+            };
+            // Most random sets fail the cross checks; derive the rest from
+            // the chest so the sweep reaches the valid space.
+            p.shoulder_width = (p.chest / 2.0 - 0.04) * rnd(0.4, 1.0);
+            p.neck_width = (p.shoulder_width - 0.06).max(0.06) * rnd(0.3, 1.0);
+            p.armhole_depth = rnd(
+                (p.shoulder_drop + 0.06) as f64,
+                (p.length - 0.06).max(p.shoulder_drop + 0.07) as f64,
+            );
+            p.neck_depth = rnd(0.005, p.armhole_depth.min(0.3) as f64);
+            p.back_neck_depth = rnd(0.005, (p.neck_depth.max(0.02) * 1.5).min(0.15) as f64);
+            p.cap_height = rnd(0.02, (p.sleeve_length - 0.02).clamp(0.02, 0.25) as f64);
+            if p.validate().is_err() {
+                invalid += 1;
+                continue;
+            }
+            match tshirt(&p, None) {
+                Err(GarmentError::BadOption(f, _)) => {
+                    refused += 1;
+                    match by_field.iter_mut().find(|x| x.0 == f) {
+                        Some(x) => x.1 += 1,
+                        None => by_field.push((f, 1)),
+                    }
+                }
+                Err(e) => bad.push(format!("#{i} {e} {p:?}")),
+                Ok(g) => {
+                    let (_, nonman) = edge_report(&g.triangles);
+                    let loops = boundary_loops(&g.triangles);
+                    let finite = g.positions.iter().flatten().all(|c| c.is_finite());
+                    if nonman != 0 || loops != 4 || !finite || g.pins.is_empty() {
+                        bad.push(format!(
+                            "#{i} nonmanifold {nonman} loops {loops} finite {finite} pins {} {p:?}",
+                            g.pins.len()
+                        ));
+                    }
+                    sewn += 1;
+                }
+            }
+        }
+        eprintln!(
+            "garment sweep: {n} sets, {invalid} invalid, {refused} refused by field {by_field:?}, {sewn} sewn, {} bad",
+            bad.len()
+        );
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+        assert!(
+            sewn > (n - invalid) / 3,
+            "only {sewn} of {} valid sets sewed",
+            n - invalid
+        );
+    }
+
+    #[test]
+    fn neck_and_armhole_handles_stay_off_the_centre_line() {
+        // The review's case: a deep, narrow neck with a big drop.
+        let p = TshirtParams {
+            chest: 0.94901836,
+            length: 0.58990854,
+            sleeve_length: 0.62765855,
+            cuff: 0.122318216,
+            neck_width: 0.1084788,
+            neck_depth: 0.29666936,
+            back_neck_depth: 0.116172224,
+            shoulder_width: 0.23919351,
+            shoulder_drop: 0.11341803,
+            armhole_depth: 0.4279716,
+            cap_height: 0.04619125,
+            target_vertices: 1880,
+            ..Default::default()
+        };
+        match tshirt(&p, None) {
+            Ok(g) => assert_eq!(edge_report(&g.triangles).1, 0),
+            Err(GarmentError::BadOption(..)) => {}
+            Err(e) => panic!("{e}"),
+        }
+        // A cap too tall for its armhole names cap_height.
+        let p = TshirtParams {
+            chest: 1.2462804,
+            length: 0.39554828,
+            sleeve_length: 0.597937,
+            cuff: 0.4721338,
+            neck_width: 0.25300145,
+            neck_depth: 0.11979033,
+            back_neck_depth: 0.102486484,
+            shoulder_width: 0.5598527,
+            shoulder_drop: 0.0783621,
+            armhole_depth: 0.31432217,
+            cap_height: 0.2485562,
+            target_vertices: 1702,
+            ..Default::default()
+        };
+        assert!(matches!(
+            tshirt(&p, None),
+            Err(GarmentError::BadOption("cap_height", _))
+        ));
+        let p = TshirtParams {
+            neck_depth: 0.01,
+            back_neck_depth: 0.1,
+            ..Default::default()
+        };
+        assert!(matches!(
+            p.validate(),
+            Err(GarmentError::BadOption("back_neck_depth", _))
+        ));
+    }
+
+    /// The default shirt's positions hash the same natively and in wasm
+    /// (web/test/cloth.test.mjs, `GARMENT_HASH`): the placement's
+    /// trigonometry is libm's. Re-pin both together, only on purpose.
+    #[test]
+    fn garment_hash_is_pinned() {
+        let g = tshirt(
+            &TshirtParams {
+                target_vertices: 1500,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for q in &g.positions {
+            for c in q {
+                for b in c.to_bits().to_le_bytes() {
+                    h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
+                }
+            }
+        }
+        if std::env::var_os("MESHFORGE_PRINT_HASHES").is_some() {
+            println!("GARMENT_HASH {h:016x}");
+        }
+        assert_eq!(format!("{h:016x}"), GARMENT_HASH);
+    }
+
+    const GARMENT_HASH: &str = "74c4abf2288ec8a6";
 
     #[test]
     fn same_options_same_bits() {

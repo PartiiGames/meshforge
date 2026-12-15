@@ -39,7 +39,7 @@ export const LOOK = {
  * @returns {{mesh: THREE.Mesh, update(positions: Float32Array, normals: Float32Array): void}}
  */
 export function garmentLook(THREE, garment, o = {}) {
-  const band = o.band ?? LOOK.band;
+  const band = o.band ?? garment.report?.band ?? LOOK.band;
   const r = garment.render;
   const R = r.source.length;
   const tris = garment.indices;

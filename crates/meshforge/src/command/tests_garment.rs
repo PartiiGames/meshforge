@@ -96,4 +96,39 @@ fn garment_fields_are_checked() {
     );
     assert_eq!(e["code"], "budget_exceeded", "{e}");
     assert_eq!(e["field"], "target_vertices", "{e}");
+    // A bad size is named as such, even when the mesh would be over budget.
+    let e = err(
+        &mut s,
+        json!({"op":"garment","kind":"tshirt","target_vertices":6000,"chest":0.1}),
+    );
+    assert_eq!(e["code"], "invalid_argument", "{e}");
+    assert_eq!(e["field"], "chest", "{e}");
+    let e = err(
+        &mut s,
+        json!({"op":"garment","kind":"tshirt","target_vertices":6000,"neck_depth":0.01,"back_neck_depth":0.1}),
+    );
+    assert_eq!(e["field"], "back_neck_depth", "{e}");
+}
+
+#[test]
+fn a_strained_shirt_comes_with_a_warning() {
+    let mut s = Session::new();
+    // Sizes that fit the form badly (from the review's fuzz): p95 strain
+    // far over 0.1.
+    let r = ok(
+        &mut s,
+        json!({"op":"garment","kind":"tshirt","target_vertices":800,"chest":1.3156567,"length":0.6662842,
+               "sleeve_length":0.37263322,"cuff":0.296913,"neck_width":0.3207839,"neck_depth":0.07354381,
+               "back_neck_depth":0.072924465,"shoulder_width":0.38240138,"shoulder_drop":0.13654752,
+               "armhole_depth":0.21415684,"cap_height":0.037}),
+    );
+    assert!(r["garment"]["p95_strain"].as_f64().unwrap() > 0.1, "{r}");
+    let w = r["warnings"].to_string();
+    assert!(w.contains("starts stretched"), "{r}");
+    // The default shirt has no warning.
+    let r = ok(
+        &mut s,
+        json!({"op":"garment","kind":"tshirt","target_vertices":800}),
+    );
+    assert!(!r["warnings"].to_string().contains("stretched"), "{r}");
 }

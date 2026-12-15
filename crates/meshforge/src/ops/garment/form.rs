@@ -56,9 +56,9 @@ pub fn dress_form(segments: u32) -> (Vec<Point3>, Vec<[u32; 3]>) {
         for i in 0..seg {
             let th = i as f64 / seg as f64 * std::f64::consts::TAU;
             pos.push([
-                (r[1] * th.sin()) as f32,
+                (r[1] * libm::sin(th)) as f32,
                 (FORM_BASE as f64 + r[0]) as f32,
-                (r[2] * th.cos()) as f32,
+                (r[2] * libm::cos(th)) as f32,
             ]);
         }
     }
@@ -143,8 +143,12 @@ impl FormFit {
         }
         // Torso size: below a line 6 cm under the shoulders' highest point
         // past the neck (the silhouette where it stops being the neck).
+        // Only bins the form reaches: past its widest point the silhouette
+        // is the floor, which is not a shoulder (a box-shaped form has a
+        // flat top and no drop at all: its shoulders are its top).
         let neck_y = top;
-        let shoulder_y = sil
+        let last = bin.iter().rposition(|y| y.is_finite()).unwrap_or(0);
+        let shoulder_y = sil[..=last]
             .iter()
             .find(|&&(_, y)| y < neck_y - 0.02)
             .map(|&(_, y)| y)
@@ -200,7 +204,6 @@ pub(crate) struct DepthMap {
 
 impl DepthMap {
     pub(crate) fn new(pos: &[Point3], tris: &[[u32; 3]]) -> DepthMap {
-        let step = 0.005f32;
         let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
         for p in pos {
             for k in 0..2 {
@@ -208,8 +211,11 @@ impl DepthMap {
                 hi[k] = hi[k].max(p[k]);
             }
         }
-        let nx = (((hi[0] - lo[0]) / step).ceil() as usize + 1).min(4096);
-        let ny = (((hi[1] - lo[1]) / step).ceil() as usize + 1).min(4096);
+        // 5 mm cells, coarser for a form over 2.5 m, so the grid stays at
+        // most 513 x 513 (2 MB) whatever the form's size.
+        let step = 0.005f32.max((hi[0] - lo[0]).max(hi[1] - lo[1]) / 512.0);
+        let nx = (((hi[0] - lo[0]) / step).ceil() as usize + 1).min(513);
+        let ny = (((hi[1] - lo[1]) / step).ceil() as usize + 1).min(513);
         let mut front = vec![f32::NAN; nx * ny];
         let mut back = vec![f32::NAN; nx * ny];
         for t in tris {

@@ -83,7 +83,8 @@ the same bits for any thread count (checked: the bench's position hashes).
 ## Timing
 
 Milliseconds per 30 Hz frame, median (p95) of 60 frames after 10 warm-up
-frames; the shirt on the turning form, cotton, stretch iterations 8 unless
+frames; the quad-grid shirt (`shirt=grid`: these runs predate the pattern
+shirt; the CHANGELOG has the pattern shirt's timing) on the turning form, cotton, stretch iterations 8 unless
 noted; headless Chromium 143 in a module Worker. One default boat VM (4
 vCPU, 8 GB), sandbox bx_x75esvu9, commit 27bba1f. "Shipped" is the exact
 file the release folder serves (web/pkg-cloth/meshforge_cloth_bg.wasm,

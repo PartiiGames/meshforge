@@ -7,6 +7,9 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { createApi, MeshforgeError } from '../runtime/meshforge-core.js';
 import { tshirt, dressForm, formMatrix } from '../cloth/garment.js';
+
+/** Pinned with `garment_hash_is_pinned` in crates/meshforge/src/ops/garment/tshirt.rs: re-pin both together. */
+const GARMENT_HASH = '74c4abf2288ec8a6';
 import { hashF32 } from '../cloth/bench.js';
 
 const api = async (dir, name) => {
@@ -532,4 +535,26 @@ test('garment: a pattern T-shirt, welded, near its target, deterministic, simula
   assert.throws(() => mf.garment({ chest: 0.1 }), (e) => e instanceof MeshforgeError && e.code === 'invalid_argument' && /chest/.test(e.message));
   assert.throws(() => mf.garment({ chestSize: 1 }), (e) => e instanceof MeshforgeError && e.error.field === 'chestSize');
   assert.throws(() => mf.garment({ kind: 'dress' }), (e) => e instanceof MeshforgeError && e.error.field === 'kind');
+  // The engine's refusals name the option as the runtime spells it.
+  assert.throws(() => mf.garment({ chest: 0.1 }), (e) => e.error.field === 'chest');
+  assert.throws(() => mf.garment({ neckDepth: 0.01, backNeckDepth: 0.1 }), (e) => e.code === 'invalid_argument' && e.error.field === 'backNeckDepth');
+  assert.throws(() => mf.garment({ targetVertices: 1.5 }), (e) => e.error.field === 'targetVertices');
+  assert.throws(
+    () => mf.garment({ chest: 1.2463, length: 0.3955, sleeveLength: 0.5979, cuff: 0.4721, neckWidth: 0.253, neckDepth: 0.1198, backNeckDepth: 0.1025, shoulderWidth: 0.5599, shoulderDrop: 0.0784, armholeDepth: 0.3143, capHeight: 0.2486, targetVertices: 1702 }),
+    (e) => e.code === 'invalid_argument' && e.error.field === 'capHeight',
+  );
 });
+
+/** FNV-1a 64 over the positions' little-endian bytes. */
+function fnv(f32) {
+  const b = new Uint8Array(f32.buffer, f32.byteOffset, f32.byteLength);
+  let h = 0xcbf29ce484222325n;
+  for (const x of b) h = BigInt.asUintN(64, (h ^ BigInt(x)) * 0x100000001b3n);
+  return h.toString(16).padStart(16, '0');
+}
+
+test('garment: the default shirt has the same bits as the native build (GARMENT_HASH in tshirt.rs)', () => {
+  const g = mf.garment({ kind: 'tshirt', targetVertices: 1500 });
+  assert.equal(fnv(g.positions), GARMENT_HASH);
+});
+
