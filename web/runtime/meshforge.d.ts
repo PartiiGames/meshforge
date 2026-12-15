@@ -447,7 +447,9 @@ declare module "meshforge" {
      * then m2. Throws invalid_argument at the call for a bad matrix. If the
      * backend refuses the pose: pose_refused, thrown at the call when it
      * applies directly (no step queued or running), or the next step()
-     * rejects with it when it was queued.
+     * rejects with it when it was queued. If the backend can no longer step
+     * (report().dead), this and step() throw op_failed with why; poses
+     * queued before that are dropped, not pose_refused.
      */
     setColliderTransform(index: number, matrix: ArrayLike<number>): void;
     /** Collider pose at the end of the next step(): x,y,z per collider vertex (in call order with step(), and checked and refused as setColliderTransform). */
@@ -465,7 +467,9 @@ declare module "meshforge" {
      * solverIterations x frames, about 2.7e8) is refused, with or without
      * onFrame and before any frame runs, with invalid_argument, field
      * "frames": step fewer frames per call. It too keeps a queued pose
-     * refusal for the next step().
+     * refusal for the next step(). If the backend can no longer step
+     * (report().dead), this and setColliderTransform throw op_failed with
+     * why; poses queued before that are dropped, not pose_refused.
      */
     step(frames?: number, onFrame?: (frame: number, cloth: Cloth) => void): Promise<ClothStepInfo>;
     report(): ClothReport;
@@ -478,6 +482,8 @@ declare module "meshforge" {
     readonly backend: string;
     /** Set once the backend handed the cloth to the CPU mid-run (Cloth.fallback shows it). */
     readonly fellBack?: { backend: string; reason: string } | null;
+    /** Set once the cloth can no longer step: why. Cloth then refuses steps and poses with it (op_failed). */
+    readonly dead?: string | null;
     vertexCount: number;
     indices: Uint32Array;
     readonly frame: number;

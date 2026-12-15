@@ -398,6 +398,7 @@ export class Cloth {
       const bad = a.findIndex((v) => !Number.isFinite(v));
       if (bad >= 0) throw fail('invalid_argument', `pose: value ${bad} is ${a[bad]}, needs finite numbers`, { field });
     }
+    this._checkDead(); // after the arguments, as in _step
     if (this._pending === 0) {
       try {
         if (isMatrix) this._engine.setColliderTransform(index, a);
@@ -464,6 +465,10 @@ export class Cloth {
       throw fail('invalid_argument', `frames must be a whole number in 1..${max}, got ${frames}`, { field: 'frames' });
     }
     if (onFrame != null && typeof onFrame !== 'function') throw fail('invalid_argument', 'onFrame must be a function', { field: 'onFrame' });
+    // A dead cloth refuses with why first: not "step fewer frames", not the
+    // poses it refused for it, and check_work never runs on a dead engine.
+    if (this._e.dead) this._poseErrors.clear();
+    this._checkDead();
     // The whole call against the work budget (with onFrame the engine only
     // ever sees one frame at a time), also before the pose refusals, so an
     // over-budget call leaves them for the next step.
@@ -488,6 +493,11 @@ export class Cloth {
     }
     this.lastStepMs = performance.now() - t0;
     return { frames, frame: this._engine.frame, ms: this.lastStepMs, backend: this.backend };
+  }
+  // An engine that can no longer step (its `dead` says why): op_failed.
+  _checkDead() {
+    const why = this._e?.dead;
+    if (why) throw fail('op_failed', `cloth: ${why}; build a new cloth`, { hint: 'create a new one with meshforge.cloth(...)' });
   }
   /** `{backend, preset, frames, rms_speed, max_strain, penetrations, pins_bound, ...}`. */
   report() {
