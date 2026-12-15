@@ -2034,7 +2034,7 @@ their pattern lengths (0.04 = 4 %).
 | `shoulder_drop` | 0.045 | how far the shoulder seam falls to the shoulder point, 0..0.15 |
 | `armhole_depth` | 0.22 | shoulder line to underarm, 0.08..0.6 |
 | `cap_height` | 0.08 | sleeve cap height, 0.02..0.25 |
-| `fit` | `"boxy"` | waist shaping: `boxy` (straight side seams), `regular` (each side seam curves in up to 1.5 cm at the form's narrowest section, and out again by 60 % of that at the hem) or `slim` (up to 3 cm). The waist is found on the form between the hem and 15 cm below the underarm; nearer the hem than 8 cm the inset shrinks with it. A fit tighter than the form (plus clearance) at any height is refused (`fit`) |
+| `fit` | `"boxy"` | waist shaping: `boxy` (straight side seams), `regular` (each side seam curves in up to 1.5 cm at the form's narrowest section, and out again by 60 % of that at the hem) or `slim` (up to 3 cm). The waist is found on the form between the hem and 15 cm below the underarm; nearer the hem than 8 cm the inset shrinks with it. A fit tighter than the form (plus clearance) at any height is refused (`fit`). Slim on a short shirt, where the waist sits at that 15 cm limit, shows a defined corner where the side seam meets the armhole (the seam comes back out by up to 3 cm over 15 cm), as a fitted tee does. |
 
 ```json
 [{"op":"garment","kind":"dress_form"},

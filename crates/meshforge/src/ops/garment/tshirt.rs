@@ -17,6 +17,8 @@ pub enum Fit {
     /// Side seams up to 1.5 cm in at the form's waist (up to 6 cm all round).
     Regular,
     /// Side seams up to 3 cm in at the form's waist (up to 12 cm all round).
+    /// On a short shirt (the waist held 15 cm under the underarm) the seam
+    /// meets the armhole at a defined corner, as a fitted tee's does.
     Slim,
 }
 

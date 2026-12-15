@@ -3,6 +3,10 @@
 //   node web/test/cloth-headless.mjs bench [build=cloth] [threads=1] [sizes=3000,6000] [substeps=8,16] [frames=60] [shirt=pattern|grid] [arms=0|1]
 //   node web/test/cloth-headless.mjs shot out.png [verts=6000] [frames=48] [preset=cotton] [dpr=1] [fit=boxy|regular|slim] [chest=1.12] [moving=0]
 //   node web/test/cloth-headless.mjs clip outdir [verts=6000] [frames=120] [every=1]
+//   node web/test/cloth-headless.mjs shot cap.png page=cap [kind=structured|soft|plain] [panels=six|five] [res=18] [frames=96]
+//
+// page=cap runs the stiff-cloth demo (web/cap.html: a cap on a turning,
+// nodding head form) instead of the shirt (shot and clip).
 //
 // Serves web/ itself (with COOP/COEP headers, so the threads build gets
 // SharedArrayBuffer). Needs the wasm builds (scripts/build-wasm.sh cloth,
@@ -95,11 +99,14 @@ try {
     }
   } else if (mode === 'shot' || mode === 'clip') {
     const out = pos[0] ?? (mode === 'shot' ? 'cloth.png' : 'cloth-frames');
-    const qs = new URLSearchParams({ build: kv.build ?? 'cloth', verts: kv.verts ?? '6000', preset: kv.preset ?? 'cotton', substeps: kv.substeps ?? '12', autoplay: '0', ...(kv.formColor ? { formColor: kv.formColor } : {}), ...(kv.arms ? { arms: kv.arms } : {}), ...(kv.fit ? { fit: kv.fit } : {}), ...(kv.chest ? { chest: kv.chest } : {}), ...(kv.moving ? { moving: kv.moving } : {}) });
-    await page.goto(`${base}/cloth.html?${qs}`);
+    const capPage = kv.page === 'cap';
+    const qs = capPage
+      ? new URLSearchParams({ build: kv.build ?? 'cloth', kind: kv.kind ?? 'structured', panels: kv.panels ?? 'six', res: kv.res ?? '18', autoplay: '0' })
+      : new URLSearchParams({ build: kv.build ?? 'cloth', verts: kv.verts ?? '6000', preset: kv.preset ?? 'cotton', substeps: kv.substeps ?? '12', autoplay: '0', ...(kv.formColor ? { formColor: kv.formColor } : {}), ...(kv.arms ? { arms: kv.arms } : {}), ...(kv.fit ? { fit: kv.fit } : {}), ...(kv.chest ? { chest: kv.chest } : {}), ...(kv.moving ? { moving: kv.moving } : {}) });
+    await page.goto(`${base}/${capPage ? 'cap' : 'cloth'}.html?${qs}`);
     await page.waitForFunction(() => window.__cloth, null, { timeout: 120000 });
     if (kv.camera) await page.evaluate((c) => window.__cloth.camera(c), kv.camera.split(',').map(Number));
-    const frames = Number(kv.frames ?? (mode === 'shot' ? 48 : 120));
+    const frames = Number(kv.frames ?? (mode === 'shot' ? (capPage ? 96 : 48) : 120));
     if (mode === 'shot') {
       await page.evaluate((k) => window.__cloth.advance(k), frames);
       await page.waitForTimeout(200);

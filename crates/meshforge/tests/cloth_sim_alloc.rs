@@ -1,6 +1,6 @@
 //! The cloth share of `cloth_simulate`'s memory estimate
 //! (`CLOTH_BYTES_PER_VERTEX` and `CLOTH_SELF_BYTES_PER_VERTEX`,
-//! command/cloth_cmd.rs) against the heap a `ClothSim` really holds at its
+//! `meshforge::ops::cloth::budget`) against the heap a `ClothSim` really holds at its
 //! peak (built, then a few frames onto a ball, which rebuilds the
 //! self-collision lists), measured with a counting global allocator (so
 //! this test lives in its own binary), per cloth vertex.
@@ -39,10 +39,8 @@ static A: Counting = Counting;
 /// test's allocations never land in another's peak.
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// `CLOTH_BYTES_PER_VERTEX` and `CLOTH_SELF_BYTES_PER_VERTEX`
-/// (command/cloth_cmd.rs is crate-private).
-const PER_VERTEX: usize = 768;
-const SELF_PER_VERTEX: usize = 1792;
+const PER_VERTEX: usize = meshforge::ops::cloth::budget::CLOTH_BYTES_PER_VERTEX as usize;
+const SELF_PER_VERTEX: usize = meshforge::ops::cloth::budget::CLOTH_SELF_BYTES_PER_VERTEX as usize;
 
 /// Horizontal `n` x `n` sheet of side `size` at height `y`; quads, or
 /// triangles (each quad split along a diagonal, alternating).
@@ -159,9 +157,8 @@ fn cloth_peak_fits_the_estimate() {
     assert!(fails.is_empty(), "{fails:?}");
 }
 
-/// `CLOTH_STIFF_BYTES_PER_VERTEX` and `CLOTH_SHAPE_BYTES_PER_VERTEX_LEVEL`.
-const STIFF_PER_VERTEX: usize = 128;
-const SHAPE_PER_VERTEX_LEVEL: usize = 1536;
+const STIFF_PER_VERTEX: usize = meshforge::ops::cloth::budget::CLOTH_STIFF_BYTES_PER_VERTEX as usize;
+const SHAPE_PER_VERTEX_LEVEL: usize = meshforge::ops::cloth::budget::CLOTH_SHAPE_BYTES_PER_VERTEX_LEVEL as usize;
 
 /// An `n` x `n` sheet folded like an accordion every `fold` columns, the
 /// layers one edge apart: at rest it packs vertices in 3D, much tighter

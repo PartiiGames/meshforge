@@ -69,6 +69,8 @@ struct Shown {
     /// Why the GPU handed the cloth to the CPU (`"frame N: ..."`), once it
     /// did.
     gpu_failure: Option<String>,
+    /// Why the cloth can no longer step, once it cannot.
+    dead: Option<String>,
     /// The last report computed (`report_json` while a step runs).
     report: Option<String>,
 }
@@ -81,6 +83,7 @@ impl Shown {
         }
         vertex_normals(sim.positions(), st.engine.render_triangles(), &mut self.normals);
         self.frame = sim.frame();
+        self.dead.clone_from(&st.dead);
         // The one CPU-side copy of the solver, and four vertex buffers of
         // f32 x, y, z: this frame's positions and normals here, the
         // engine's start positions and normals.
@@ -135,7 +138,7 @@ impl GpuClothEngine {
         let indices = engine.indices();
         let st = State { engine, gpu: Some(gpu), adapter, dead: None };
         let n = vertices as usize * 3;
-        let mut shown = Shown { positions: vec![0.0; n], normals: vec![0.0; n], frame: 0, memory: 0.0, gpu_failure: None, report: None };
+        let mut shown = Shown { positions: vec![0.0; n], normals: vec![0.0; n], frame: 0, memory: 0.0, gpu_failure: None, dead: None, report: None };
         shown.update(&st);
         Ok(GpuClothEngine {
             state: Rc::new(RefCell::new(Some(st))),
@@ -144,6 +147,16 @@ impl GpuClothEngine {
             vertices,
             indices,
         })
+    }
+
+    /// `ClothEngine::check_frames`: refuses (field `frames`) a step of
+    /// `frames` frames past the work budget, without running anything.
+    #[wasm_bindgen(js_name = check_work)]
+    pub fn check_frames(&self, frames: u32) -> Result<(), JsError> {
+        match self.state.borrow().as_ref() {
+            Some(st) => st.engine.check_work(frames),
+            None => Err(busy()),
+        }
     }
 
     /// Simulates `frames` frames on the GPU, colliders moving as in
@@ -164,6 +177,10 @@ impl GpuClothEngine {
         }
         if span == 0 {
             return Err(JsError::new("span: must be at least 1"));
+        }
+        // The same work budget as the CPU engine (before the state is taken).
+        if let Some(st) = self.state.borrow().as_ref() {
+            st.engine.check_work(frames)?;
         }
         let mut st = self.state.borrow_mut().take().ok_or_else(busy)?;
         if let Some(why) = &st.dead {
@@ -309,6 +326,13 @@ impl GpuClothEngine {
     /// ..."`), or `undefined` while it runs on the GPU.
     pub fn gpu_failure(&self) -> Option<String> {
         self.shown.borrow().gpu_failure.clone()
+    }
+
+    /// Why the cloth can no longer step (the CPU could not finish the
+    /// frame the GPU began), or `undefined` while it can. Steps and pose
+    /// setters then reject with it.
+    pub fn dead(&self) -> Option<String> {
+        self.shown.borrow().dead.clone()
     }
 
     /// As `ClothEngine::report_json`, with `backend` as [`Self::backend`],

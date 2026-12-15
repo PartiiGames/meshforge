@@ -33,6 +33,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import { MeshforgeError } from './meshforge-core.js';
+import { engineField } from './meshforge-cloth-core.js';
 
 const fail = (code, message, extra = {}) => new MeshforgeError({ code, message, ...extra });
 const SOFTWARE = /swiftshader|llvmpipe|lavapipe|softpipe|warp|basic render/i;
@@ -97,7 +98,7 @@ export async function gpuClothEngine(opts, { glue, memory }) {
   } catch (err) {
     e?.free();
     const msg = String(err?.message ?? err);
-    const field = /^([A-Za-z_ .\[\]0-9]+): /.exec(msg)?.[1];
+    const field = engineField(msg);
     throw new MeshforgeError({ code: 'invalid_argument', message: msg, ...(field ? { field } : {}) }, { cause: err });
   }
   let g;
@@ -113,9 +114,11 @@ export async function gpuClothEngine(opts, { glue, memory }) {
   let nrm = null;
   const view = (ptr, old) => (old && old.byteOffset === ptr && old.buffer === memory.buffer ? old : new Float32Array(memory.buffer, ptr, n));
   // Errors from the wasm engine: "busy: ..." and "freed: ..." keep their
-  // code, the rest are op_failed.
+  // code, a step too big is invalid_argument, the rest are op_failed.
   const engineErr = (err) => {
     const msg = String(err?.message ?? err);
+    // A step refused for its size ("frames: ...") is invalid_argument, as on the CPU.
+    if (msg.startsWith('frames: ')) return new MeshforgeError({ code: 'invalid_argument', message: msg, field: 'frames' }, { cause: err });
     const code = /^(busy|freed): /.exec(msg)?.[1] ?? 'op_failed';
     return new MeshforgeError({ code, message: msg }, { cause: err });
   };
@@ -128,6 +131,11 @@ export async function gpuClothEngine(opts, { glue, memory }) {
     get fellBack() {
       const why = g.gpu_failure();
       return why ? { backend: 'gpu', reason: why } : null;
+    },
+    // Why the cloth can no longer step (the CPU could not finish the frame
+    // the GPU began), or null.
+    get dead() {
+      return g.dead() ?? null;
     },
     vertexCount: vertices,
     indices: g.indices(),
@@ -147,6 +155,13 @@ export async function gpuClothEngine(opts, { glue, memory }) {
     // pose_refused).
     setColliderTransform: (i, m) => g.set_collider_transform(i, m instanceof Float32Array ? m : Float32Array.from(m)),
     setColliderPose: (i, p) => g.set_collider_pose(i, p instanceof Float32Array ? p : Float32Array.from(p)),
+    checkWork: (frames) => {
+      try {
+        g.check_work(frames);
+      } catch (err) {
+        throw engineErr(err);
+      }
+    },
     advance: async (frames, span) => {
       try {
         await g.advance(frames, span);

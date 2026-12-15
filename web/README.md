@@ -34,6 +34,14 @@ measured milliseconds per step. Garment and form are generated in
 `cloth/garment.js` (no assets). Build `scripts/build-wasm.sh cloth`, serve
 `web/`, open `/cloth.html`. Timings and sizes: `cloth/README.md`.
 
+## Cap demo (`cap.html`)
+
+Stiff cloth in the browser: a six- or five-panel cap on a head form that
+turns and nods, the band's front bound to the bill. Structured (a stiff
+front panel and shape matching), soft (shape matching alone) or plain
+(twill without it). Scene in `cloth/cap.js`. Build `scripts/build-wasm.sh
+cloth`, serve `web/`, open `/cap.html`. Timing: `cloth/README.md`.
+
 ## Runtime package for games (`web/runtime/`)
 
 `meshforge.js` is the ES-module API games import as `"meshforge"`

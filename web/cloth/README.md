@@ -37,6 +37,9 @@ turning, swaying dress form.
   build (see below).
 * `bench.html`, `bench.js`, `bench-worker.js`: ms per frame in a Worker,
   driven by `web/test/cloth-headless.mjs bench`.
+* `cap.js`, `cap-app.js`: the stiff-cloth demo (`web/cap.html`): a cap on
+  a head form that turns and nods; structured, soft or plain crown (see
+  "Stiff cloth" below).
 
 ```sh
 scripts/build-wasm.sh cloth                           # web/pkg-cloth
@@ -74,6 +77,67 @@ CPU when it returns `null` or throws; `cloth.fallback` (and
 `report().fallback`) says why. `auto` tries only `"gpu"` among registered
 names; a backend under another name runs only when asked for. `step()`
 calls made while one runs wait for it.
+
+## Stiff cloth: caps, hats, structured shapes
+
+Soft garments drape at 8 to 16 substeps; a cap's crown or a hat's brim
+must hold its modelled shape, which bending alone cannot do at real-time
+substep counts. Shape matching (the same opt-in solver as `cloth_simulate`,
+see "Shape matching" in bench-blender/README.md) pulls each vertex toward
+the best rigid fit of its neighbourhood, at three cluster sizes:
+
+```js
+const cloth = await meshforge.cloth({
+  mesh: crown, colliders: [head, bill],
+  pins: [{ vertices: bandFront, collider: 1 }], // the band's front, bound to the bill
+  preset: "twill",                    // twill, twill_structured and felt turn shape matching on
+  shapeStiffness: perVertex,          // a number, or one per vertex (Float32Array or array); 0 = off
+  bendScale, stretchScale,            // per-vertex multipliers (a stiffened front panel)
+  substeps: 8, stretchIterations: 2,
+});
+cloth.report().shape_clusters;        // > 0 when it is on (built at the first step)
+cloth.report().warnings;              // e.g. shapeRadius set with shape matching off
+```
+
+`shapeStiffness` is in 1/s² (3e4 soft twill, 1e5 structured; the presets
+set it unless given); `shapeRadius` (metres, default 4 mean edges) and
+`shapeLevels` (1 to 4, default 3) shape the clusters; `solverIterations` repeats the
+constraint passes per substep. Per-vertex arrays must have one value per
+vertex. Stiff cloth runs on the CPU: a registered `"gpu"` backend, picked
+by `auto` or asked for, is passed over and `cloth.fallback` says why (as
+natively, where the GPU solver refuses these options). With none of these options the solver and its
+output are unchanged.
+
+`cap.js` builds the scene: a six- or five-panel crown (`cap(res)`, 2,161
+vertices at res 18), the bill (`bill`), the head form (`head`, a sphere)
+and its turn and nod (`pose`, `poseMatrix`), and the options (`capOptions`:
+`structured`, `soft`, or `plain` with shape matching off). The demo is
+`web/cap.html`; `web/test/cloth-cap-bench.mjs` times it in node.
+
+### Stiff cloth timing (the cap, node, one thread)
+
+`node web/test/cloth-cap-bench.mjs`: the six-panel cap at res 18 (2,161
+vertices, 258 shape clusters, 39 band vertices bound to the bill), 72
+frames at 24 fps (36 still, then the head turn), twill, 8 substeps,
+`stretchIterations` 2; each frame is both collider transforms and
+`step(1)`. One default boat VM (4 vCPU AMD EPYC, node 24), sandbox
+bx_u3wn7j6m, commit b6118aec (the engine as in this release); the
+1-minute load was 0.85 to 0.92 at the start of every run and 0.85 to 1.01
+at the end. ms per frame: median of 72 frames, the middle of 3 runs (the
+3 runs' range).
+
+| build | structured | soft |
+|---|---|---|
+| web, shipped (pkg-cloth, wasm-opt -O3, no SIMD) | 14.4 (12.8 to 15.5); mean 15.0 to 19.0 | 12.9 (11.9 to 14.0); mean 14.9 to 18.0 |
+| web, same with simd128 (not shipped) | 13.4 (12.1 to 13.7) | 12.8 (12.2 to 13.0) |
+| wasm32-wasip1, simd128 (`cloth_cap`) | 10.6 (10.5 to 11.4) | 11.5 (9.9 to 13.3) |
+| native, one thread (`cloth_cap`) | 9.1 (7.7 to 10.3) | 8.0 (7.2 to 9.2) |
+
+The median frame fits a 60 Hz budget (16.7 ms) on one thread; the mean
+does not always (the turn's frames cost more than the still ones: up to
+19 ms mean in one run). Same strain as natively (max 4.2 % structured,
+4.4 % soft), no penetrations, 3.0 MB engine memory. At res 24 (3,880
+vertices, one run) the shipped build takes 22.1 ms median, 26.8 mean.
 
 ## Threads
 

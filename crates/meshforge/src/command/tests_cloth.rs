@@ -244,7 +244,8 @@ fn cloth_memory_names_the_larger_share() {
 
 #[test]
 fn check_cloth_work_refusal_names_the_larger_share() {
-    use super::cloth_cmd::{cloth_memory_check, CLOTH_BYTES_PER_COLLIDER_TRI, CLOTH_BYTES_PER_VERTEX, CLOTH_PLANE_BYTES, CLOTH_SELF_BYTES_PER_VERTEX};
+    use super::cloth_cmd::cloth_memory_check;
+    use crate::ops::cloth::budget::{CLOTH_BYTES_PER_COLLIDER_TRI, CLOTH_BYTES_PER_VERTEX, CLOTH_PLANE_BYTES, CLOTH_SELF_BYTES_PER_VERTEX};
     let field = |verts: u64, colliders: u64, tris: u64, limit: u64| match cloth_memory_check("cloth_simulate", verts, colliders, tris, true, (false, 0), limit) {
         Ok(()) => None,
         Err(CommandError::BudgetExceeded { limit_kind, field, estimated_faces, .. }) => {
@@ -749,4 +750,5 @@ fn a_non_finite_cloth_vertex_names_the_object() {
     assert_eq!(e["field"], "object", "{e}");
     assert!(e["reason"].as_str().unwrap_or("").contains("vertex 7 has a non-finite rest position"), "{e}");
     assert_eq!(e["valid_range"], "finite vertex positions", "{e}");
+    assert_eq!(e["hint"], "the object has a non-finite vertex position: rebuild it or restore it from a checkpoint", "{e}");
 }
