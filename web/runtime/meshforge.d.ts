@@ -2062,10 +2062,10 @@ declare module "meshforge" {
     frames?: number;
     /** Stop once the cloth is at rest (rms speed below 0.01 m/s for 3 frames). Default true. */
     until_rest?: boolean;
-    /** Fabric preset: Blender's cloth preset of that name (wool: between Blender's Cotton and Denim), measured and matched in our units at the default 32 substeps (gaps: cotton, wool and leather stretch more, leather shears more; bench-blender/README.md "Cloth presets"); sets density, stretch, shear, bend and damping, and the fields below override it. Without one the solver's defaults apply (jersey: hand-picked, not calibrated). */
-    preset?: "cotton" | "silk" | "denim" | "leather" | "rubber" | "wool" | "jersey";
+    /** Fabric preset: Blender's cloth preset of that name (wool: between Blender's Cotton and Denim), measured and matched in our units at the default 32 substeps (gaps: cotton, wool and leather stretch more, leather shears more; bench-blender/README.md "Cloth presets"); sets density, stretch, shear, bend and damping, and the fields below override it. Without one the solver's defaults apply (jersey: hand-picked, not calibrated). twill, twill_structured and felt are stiff fabrics for hats and caps from published fabric data (not Blender), and also set shape_stiffness. */
+    preset?: "cotton" | "silk" | "denim" | "leather" | "rubber" | "wool" | "jersey" | "twill" | "twill_structured" | "felt";
     /** The older name of preset (give one of the two). */
-    material?: "cotton" | "silk" | "denim" | "leather" | "rubber" | "wool" | "jersey";
+    material?: "cotton" | "silk" | "denim" | "leather" | "rubber" | "wool" | "jersey" | "twill" | "twill_structured" | "felt";
     /** Mass per area (kg/m²); default 0.15. Range >= 0.000001, <= 10000. */
     density?: number;
     /** Stretch stiffness (N/m); default 5000. Range >= 0, <= 1000000000000. */
@@ -2101,8 +2101,16 @@ declare module "meshforge" {
     collider_motion?: Array<{ object: string; keys: Array<{ frame: number; rotations?: Record<string, Vec3>; rotate?: Vec3; translate?: Vec3 }>; pivot?: Vec3 }>;
     /** A collider (in colliders) the pin vertices are bound to: each keeps its closest surface point at frame 0 and its offset from it as the collider moves (a waistband, a collar). */
     pin_to?: string;
-    /** Parts of the cloth with their own stiffness (a cap's interfaced front panels): [{select, bend_scale?, stretch_scale?}], multipliers (0..=1e6, default 1) of bend and of stretch and shear on the selected vertices; a constraint takes the mean of its vertices' multipliers, later regions win where they overlap, per multiplier; at most 64; attachments to pins are not scaled. */
-    regions?: Array<{ select: Selector; bend_scale?: number; stretch_scale?: number }>;
+    /** Parts of the cloth with their own stiffness (a cap's interfaced front panels): [{select, bend_scale?, stretch_scale?, shape_stiffness?}], multipliers (0..=1e6, default 1) of bend and of stretch and shear on the selected vertices; a constraint takes the mean of its vertices' multipliers, later regions win where they overlap, per multiplier; at most 64; attachments to pins are not scaled. shape_stiffness sets the region's shape matching. */
+    regions?: Array<{ select: Selector; bend_scale?: number; stretch_scale?: number; shape_stiffness?: number }>;
+    /** Constraint iterations per substep, each with a contact pass; stiff cloth: more iterations at fewer substeps. Default 1. Range >= 1, <= 64. */
+    solver_iterations?: number;
+    /** Shape matching (1/s², 0 = off): overlapping clusters pull the cloth towards their best rigid fit of its modelled shape, so a hat's brim or a cap's crown holds its shape and does not ripple at any substep count (8 substeps are enough); a cantilevered stiff part sags about 9.81 / shape_stiffness m. 1e4 firm, 1e5 a structured shell. twill, twill_structured and felt set it. Range >= 0, <= 1000000000. */
+    shape_stiffness?: number;
+    /** Radius of the smallest shape-matching clusters (m); default 4 mean edges. Range >= 0, <= 1000. */
+    shape_radius?: number;
+    /** Shape-matching cluster sizes, each 3x the last, solved coarsest first. Default 3. Range >= 1, <= 4. */
+    shape_levels?: number;
   }
   /** Adds a hair object: guide strands grown straight along the smooth normal of a mesh (Blender's Generate Hair Curves). Roots are attached to the surface's triangles and spread evenly (stratified, seeded). Returns hair {kind, strands, points, points_per_strand, surface, length [min, mean, max], radius, colored}. Hair objects take hair_* ops, query, export_glb (LINES primitive with _RADIUS), rename_object and delete_object; mesh ops refuse them.
    *  @example {"count":300,"length":0.15,"name":"guides","object":"head","op":"hair_generate","points":8} */

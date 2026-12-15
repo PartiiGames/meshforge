@@ -184,7 +184,7 @@ pub const SHAPE_PRESETS: [FabricPreset; 3] = [TWILL, TWILL_STRUCTURED, FELT];
 /// a stiff fabric is meant to be simulated with, if `name` is one.
 pub fn shape_stiffness_of(name: &str) -> Option<f32> {
     match name {
-        "twill" => Some(1e4),
+        "twill" => Some(3e4),
         "twill_structured" => Some(1e5),
         "felt" => Some(1e5),
         _ => None,

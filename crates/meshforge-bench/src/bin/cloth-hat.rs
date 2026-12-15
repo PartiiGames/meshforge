@@ -121,7 +121,10 @@ struct HatRun {
 }
 
 /// Drops the hat (band `drop` above its resting height) and runs `frames`.
-fn run_hat(o: &ClothOptions, shape: f32, frames: usize, moving: bool, drop: f32) -> HatRun {
+/// `bind`: the band is pinned and bound to the head (`bind_pins`, as an
+/// app keeps a hat on), and starts at rest (no drop).
+fn run_hat(o: &ClothOptions, shape: f32, frames: usize, moving: bool, drop: f32, bind: bool) -> HatRun {
+    let drop = if bind { 0.0 } else { drop };
     let mut o = o.clone();
     // The band rests where the sphere's radius plus the contact distance
     // reaches the band's radius.
@@ -134,8 +137,13 @@ fn run_hat(o: &ClothOptions, shape: f32, frames: usize, moving: bool, drop: f32)
     let body = head();
     let mot = motion(frames, moving);
     let t0 = Instant::now();
-    let mut sim = ClothSim::new(&cloth, &[], &o).expect("cloth");
+    let pins: Vec<u32> = if bind { h.band.clone() } else { Vec::new() };
+    let mut sim = ClothSim::new(&cloth, &pins, &o).expect("cloth");
+    let moving = moving || bind;
     let mut col = vec![if moving { ClothCollider::new_moving(&body) } else { ClothCollider::new(&body) }.unwrap()];
+    if bind {
+        sim.bind_pins(&col[0], 0, &pins).expect("bind band");
+    }
     let setup_ms = t0.elapsed().as_secs_f64() * 1e3;
     let mut out = vec![sim.positions().to_vec()];
     let mut frame_ms = Vec::with_capacity(frames);
@@ -273,10 +281,15 @@ fn sweep(a: &[String]) {
             if scene == "hat" {
                 let mut o = hat_options();
                 let mut shape = 0.0;
+                let mut bind = false;
                 for &(key, v) in &setting {
+                    if key == "bind" {
+                        bind = v != 0.0;
+                        continue;
+                    }
                     assert!(set(&mut o, None, &mut shape, key, v), "unknown key {key}");
                 }
-                let r = run_hat(&o, shape, if frames == 0 { 72 } else { frames }, false, 0.03);
+                let r = run_hat(&o, shape, if frames == 0 { 72 } else { frames }, false, 0.03, bind);
                 let s = hat_shape(&r.hat, &r.mesh, &r.frames[0], r.frames.last().unwrap());
                 format!(
                     "{:.2} / {:.2} | {} / {} | {:.1} | {:.1} | {:.2}{}",
@@ -327,18 +340,23 @@ fn main() {
         return;
     }
     if a.len() < 3 || a[1] != "run" {
-        eprintln!("usage: cloth-hat run <out> [--bend B] [--substeps S] [--frames N] [--moving] [--density D] [--stretch Y] [--shear S] [--damping C] [--preset NAME] [--iters N] [--stretch-iters N] [--shape S] [--shape-radius R] [--shape-levels L] [--cheb RHO] [--links K]\n       cloth-hat sweep [--scene hat|cap6|cap5] [--structured] [--frames N] [--threads T] key=v1,v2 key=lo..hi:n ...");
+        eprintln!("usage: cloth-hat run <out> [--bend B] [--substeps S] [--frames N] [--moving] [--density D] [--stretch Y] [--shear S] [--damping C] [--preset NAME] [--iters N] [--stretch-iters N] [--shape S] [--shape-radius R] [--shape-levels L] [--cheb RHO] [--links K] [--bind-band]\n       cloth-hat sweep [--scene hat|cap6|cap5] [--structured] [--frames N] [--threads T] key=v1,v2 key=lo..hi:n ...");
         std::process::exit(2);
     }
     let out = Path::new(&a[2]);
     let mut o = hat_options();
-    let (mut frames, mut moving, mut drop, mut shape) = (72usize, false, 0.03f32, 0.0f32);
+    let (mut frames, mut moving, mut drop, mut shape, mut bind) = (72usize, false, 0.03f32, 0.0f32, false);
     let mut k = 3;
     while k < a.len() {
         let val = || a[k + 1].parse::<f32>().unwrap();
         match a[k].as_str() {
             "--moving" => {
                 moving = true;
+                k += 1;
+                continue;
+            }
+            "--bind-band" => {
+                bind = true;
                 k += 1;
                 continue;
             }
@@ -363,7 +381,7 @@ fn main() {
         }
         k += 2;
     }
-    let r = run_hat(&o, shape, frames, moving, drop);
+    let r = run_hat(&o, shape, frames, moving, drop, bind);
     let s = hat_shape(&r.hat, &r.mesh, &r.frames[0], r.frames.last().unwrap());
     let total: f64 = r.frame_ms.iter().sum();
     std::fs::create_dir_all(out).unwrap();
@@ -379,8 +397,8 @@ fn main() {
         "brim_edge": h.brim_edge, "band": h.band, "top": h.top,
         "collider": {"verts": r.body.positions(), "faces": faces_of(&r.body)},
         "motion": r.motion,
-        "pins": [],
-        "pin_to_collider": false,
+        "pins": if bind { h.band.clone() } else { Vec::new() },
+        "pin_to_collider": bind,
     });
     std::fs::write(out.join("scene.json"), serde_json::to_vec(&scene).unwrap()).unwrap();
     let mut bin: Vec<u8> = Vec::with_capacity(r.frames.len() * h.v.len() * 12);
