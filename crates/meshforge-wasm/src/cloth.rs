@@ -160,9 +160,19 @@ fn flag(v: &Value, k: &str) -> Result<bool, String> {
     v.as_bool().ok_or_else(|| msg(k, format!("must be true or false, got {v}")))
 }
 
+/// What a per-vertex field takes: only `shape_stiffness` also takes one
+/// number for every vertex.
+fn per_vertex_wanted(k: &str) -> &'static str {
+    if k == "shape_stiffness" {
+        "one number, or an array of numbers with one per vertex"
+    } else {
+        "an array of numbers with one per vertex"
+    }
+}
+
 /// A per-vertex array of finite numbers.
 fn numbers(v: &Value, k: &str) -> Result<Vec<f32>, String> {
-    let a = v.as_array().ok_or_else(|| msg(k, format!("must be a number or an array of numbers (one per vertex), got {v}")))?;
+    let a = v.as_array().ok_or_else(|| msg(k, format!("must be {}, got {v}", per_vertex_wanted(k))))?;
     a.iter()
         .enumerate()
         .map(|(i, x)| x.as_f64().map(|x| x as f32).filter(|x| x.is_finite()).ok_or_else(|| msg(k, format!("[{i}] must be a finite number, got {x}"))))
@@ -326,7 +336,7 @@ impl ClothEngine {
         for (k, v) in per_vertex {
             let Some(v) = v else { continue };
             if v.len() != n {
-                return Err(err(k, format!("has {} values; the mesh has {n} vertices (give one per vertex, or one number)", v.len())));
+                return Err(err(k, format!("has {} values; the mesh has {n} vertices: give {}", v.len(), per_vertex_wanted(k))));
             }
             match k {
                 "shape_stiffness" => opts.shape_stiffness = v,
@@ -520,6 +530,15 @@ impl ClothEngine {
     /// with a pose set go linearly from where they are to it over the
     /// frames; the others hold still. Then the positions and normals hold
     /// the last frame. Returns the frames run.
+    /// Refuses (field `frames`) a step of `frames` frames past the work
+    /// budget, without running anything: for a caller that steps one frame
+    /// at a time (`step(k, onFrame)` in the runtime) to check the whole
+    /// call first.
+    #[wasm_bindgen(js_name = check_work)]
+    pub fn check_frames(&self, frames: u32) -> Result<(), JsError> {
+        self.check_work(frames)
+    }
+
     pub fn step(&mut self, frames: u32) -> Result<u32, JsError> {
         self.advance(frames, frames)
     }
@@ -1121,9 +1140,12 @@ mod tests {
             (r#"{"shape_stiffness":[1,null]}"#, "shape_stiffness"),
             (r#"{"solver_iterations":0}"#, "solver_iterations"),
             (r#"{"shape_levels":9}"#, "shape_levels"),
+            (r#"{"bend_scale":2}"#, "bend_scale"),
+            (r#"{"stretch_scale":0.5}"#, "stretch_scale"),
         ] {
             match parse_options(bad) {
-                Err(e) => assert!(e.starts_with(&format!("{field}: ")), "{bad}: {e}"),
+                // Only shape_stiffness also takes one number.
+                Err(e) => assert!(e.starts_with(&format!("{field}: ")) && (field == "shape_stiffness" || !e.contains("one number,")), "{bad}: {e}"),
                 Ok(_) => panic!("{bad} was taken"),
             }
         }

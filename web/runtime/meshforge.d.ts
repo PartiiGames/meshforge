@@ -462,8 +462,9 @@ declare module "meshforge" {
      * frames and onFrame are checked first: a bad call keeps the refusal
      * for the next step(). A call that would do more than cloth_simulate's
      * work budget (vertices x colliders and shape levels x substeps x
-     * solverIterations x frames, about 2.7e8) is refused with
-     * invalid_argument, field "frames": step fewer frames per call.
+     * solverIterations x frames, about 2.7e8) is refused, with or without
+     * onFrame and before any frame runs, with invalid_argument, field
+     * "frames": step fewer frames per call.
      */
     step(frames?: number, onFrame?: (frame: number, cloth: Cloth) => void): Promise<ClothStepInfo>;
     report(): ClothReport;
@@ -487,6 +488,8 @@ declare module "meshforge" {
     setColliderPose(index: number, positions: Float32Array): void;
     /** Run frames of a motion that reaches the set poses span frames after they were set. */
     advance(frames: number, span: number): void | Promise<void>;
+    /** Throws (field "frames") if one step() of this many frames would pass the work budget; step() calls it once per call. */
+    checkWork?(frames: number): void;
     /** Most frames one step() may run (default 100000). */
     maxFrames?: number;
     report(): ClothReport;

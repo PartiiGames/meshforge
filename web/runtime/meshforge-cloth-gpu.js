@@ -150,6 +150,13 @@ export async function gpuClothEngine(opts, { glue, memory }) {
     // pose_refused).
     setColliderTransform: (i, m) => g.set_collider_transform(i, m instanceof Float32Array ? m : Float32Array.from(m)),
     setColliderPose: (i, p) => g.set_collider_pose(i, p instanceof Float32Array ? p : Float32Array.from(p)),
+    checkWork: (frames) => {
+      try {
+        g.check_work(frames);
+      } catch (err) {
+        throw engineErr(err);
+      }
+    },
     advance: async (frames, span) => {
       try {
         await g.advance(frames, span);

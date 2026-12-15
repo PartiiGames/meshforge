@@ -215,9 +215,11 @@ export function clothOptions(opts) {
   }
   for (const k of PER_VERTEX_KEYS) {
     const v = opts[k];
-    if (v === undefined || typeof v === 'number') continue;
+    // Only shapeStiffness also takes one number for every vertex.
+    const one = k === 'shapeStiffness';
+    if (v === undefined || (one && typeof v === 'number')) continue;
     if (!Array.isArray(v) && !(ArrayBuffer.isView(v) && !(v instanceof DataView))) {
-      throw fail('invalid_argument', `${k} must be a number or one number per vertex (an array or a Float32Array)`, { field: k, hint: USAGE });
+      throw fail('invalid_argument', `${k} must be ${one ? 'a number or ' : ''}one number per vertex (an array or a Float32Array), got ${typeof v === 'number' ? v : typeof v}`, { field: k, hint: USAGE });
     }
     // JSON for the engine: a typed array would become an object.
     solver[SOLVER_KEYS[k]] = Array.from(v);
@@ -272,6 +274,7 @@ export function cpuEngine(opts, { glue, memory }) {
     },
     setColliderTransform: (i, m) => wrap('invalid_argument', () => e.set_collider_transform(i, f32(m, 'matrix'))),
     setColliderPose: (i, p) => wrap('invalid_argument', () => e.set_collider_pose(i, f32(p, 'pose'))),
+    checkWork: (frames) => wrap('op_failed', () => e.check_work(frames)),
     advance: (frames, span) => wrap('op_failed', () => e.advance(frames, span)),
     maxFrames: typeof glue.cloth_max_frames === 'function' ? glue.cloth_max_frames() : MAX_FRAMES,
     report: () => JSON.parse(e.report_json()),
@@ -468,6 +471,9 @@ export class Cloth {
       err.error.others = rest.map((e) => ({ collider: e.collider, message: e.message }));
       throw err;
     }
+    // The whole call against the work budget first: with onFrame the engine
+    // only ever sees one frame at a time.
+    if (typeof this._engine.checkWork === 'function') this._engine.checkWork(frames);
     const t0 = performance.now();
     if (onFrame) {
       for (let k = 0; k < frames; k++) {

@@ -587,6 +587,8 @@ test('stiff cloth: shape matching, the stiff presets and per-vertex fields', asy
     [{ bendScale: [1, 2] }, 'bendScale'],
     [{ bendScale: new Float32Array(0) }, 'bendScale'],
     [{ stretchScale: [] }, 'stretchScale'],
+    [{ bendScale: 2 }, 'bendScale'],
+    [{ stretchScale: 0.5 }, 'stretchScale'],
     [{ stretchScale: Array(s.n).fill(NaN) }, 'stretchScale[0]'],
     [{ shapeStiffness: 'x' }, 'shapeStiffness'],
     [{ shapeStiffness: NaN }, 'shapeStiffness'],
@@ -596,7 +598,7 @@ test('stiff cloth: shape matching, the stiff presets and per-vertex fields', asy
     [{ shapeLevels: 9 }, 'shapeLevels'],
     [{ stretchIterations: 0 }, 'stretchIterations'],
   ]) {
-    await assert.rejects(mf.cloth({ mesh: s.mesh, pins: s.pins, backend: 'cpu', ...extra }), (e) => e.code === 'invalid_argument' && e.error.field === field && !/null/.test(e.message), `${JSON.stringify(Object.keys(extra))} ${field}`);
+    await assert.rejects(mf.cloth({ mesh: s.mesh, pins: s.pins, backend: 'cpu', ...extra }), (e) => e.code === 'invalid_argument' && e.error.field === field && !/null/.test(e.message) && (field === 'shapeStiffness' || !/a number or/.test(e.message)), `${JSON.stringify(Object.keys(extra))} ${field}`);
   }
 });
 
@@ -770,6 +772,12 @@ test('cloth budgets: memory refused at creation, a step too long refused, as clo
   const c = await mf.cloth({ mesh: s.mesh, pins: s.pins, substeps: 256, solverIterations: 64, backend: 'cpu' });
   await assert.rejects(c.step(200), (e) => e.code === 'invalid_argument' && e.error.field === 'frames' && /fewer frames/.test(e.message), 'work');
   assert.equal(c.frame, 0);
+  // With onFrame the engine advances one frame at a time; the whole call is
+  // still checked first, so nothing runs.
+  let seen = 0;
+  await assert.rejects(c.step(200, () => seen++), (e) => e.code === 'invalid_argument' && e.error.field === 'frames' && /fewer frames/.test(e.message), 'work, onFrame');
+  assert.equal(c.frame, 0);
+  assert.equal(seen, 0);
   await c.step(1);
   assert.equal(c.frame, 1);
   c.free();
