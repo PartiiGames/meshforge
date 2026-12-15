@@ -25,6 +25,15 @@ Tests:
   Chromium through Playwright (if installed) and checks geometry, selection
   colours, wireframe and timing. Needs network for the CDN.
 
+## Cloth demo (`cloth.html`)
+
+A T-shirt on a turning, swaying dress form, simulated by the streaming cloth
+API (`meshforge.cloth()`, CPU wasm) and drawn by three.js: fabric preset,
+shirt size (about 3k to 20k vertices), substeps, play/pause, and the
+measured milliseconds per step. Garment and form are generated in
+`cloth/garment.js` (no assets). Build `scripts/build-wasm.sh cloth`, serve
+`web/`, open `/cloth.html`. Timings and sizes: `cloth/README.md`.
+
 ## Runtime package for games (`web/runtime/`)
 
 `meshforge.js` is the ES-module API games import as `"meshforge"`

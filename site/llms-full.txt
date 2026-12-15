@@ -5130,7 +5130,7 @@ const cloth = await meshforge.cloth({
   substeps: 8,
   fps: 30,
 });
-console.log(cloth.backend, cloth.vertexCount, cloth.indices.length); // cpu 121 600
+console.log(cloth.backend, cloth.vertexCount, cloth.indices.length); // "cpu" 121 600
 for (let f = 1; f <= 30; f++) {
   // The box turns about Y: its pose at the end of this frame, a column-major
   // 4x4 (THREE.Matrix4.elements works as is).
@@ -5140,8 +5140,8 @@ for (let f = 1; f <= 30; f++) {
   // In a game: geometry.attributes.position.array.set(cloth.positions), the
   // same for normals, then needsUpdate = true on both.
 }
-const r = cloth.report();
-console.log(cloth.frame, cloth.positions.length, r.penetrations, r.pins_bound); // 30 363 0 1
+const report = cloth.report();
+console.log(cloth.frame, cloth.positions.length, report.penetrations, report.pins_bound); // 30 363 0 1
 cloth.free();
 ```
 
