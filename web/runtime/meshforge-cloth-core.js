@@ -464,6 +464,10 @@ export class Cloth {
       throw fail('invalid_argument', `frames must be a whole number in 1..${max}, got ${frames}`, { field: 'frames' });
     }
     if (onFrame != null && typeof onFrame !== 'function') throw fail('invalid_argument', 'onFrame must be a function', { field: 'onFrame' });
+    // The whole call against the work budget (with onFrame the engine only
+    // ever sees one frame at a time), also before the pose refusals, so an
+    // over-budget call leaves them for the next step.
+    if (typeof this._engine.checkWork === 'function') this._engine.checkWork(frames);
     if (this._poseErrors.size) {
       const [err, ...rest] = this._poseErrors.values(); // the first collider refused
       this._poseErrors.clear();
@@ -471,9 +475,6 @@ export class Cloth {
       err.error.others = rest.map((e) => ({ collider: e.collider, message: e.message }));
       throw err;
     }
-    // The whole call against the work budget first: with onFrame the engine
-    // only ever sees one frame at a time.
-    if (typeof this._engine.checkWork === 'function') this._engine.checkWork(frames);
     const t0 = performance.now();
     if (onFrame) {
       for (let k = 0; k < frames; k++) {
