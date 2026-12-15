@@ -93,7 +93,7 @@ cloth.report().warnings;              // e.g. shapeRadius set with shape matchin
 ```
 
 `shapeStiffness` is in 1/s² (3e4 soft twill, 1e5 structured; the presets
-set it unless given); `shapeRadius` (metres, default 4 mean edges) and
+set it unless given); `shapeRadius` (metres, default a tenth of the square root of the stiff area) and
 `shapeLevels` (1 to 4, default 3) shape the clusters; `solverIterations` repeats the
 constraint passes per substep. Per-vertex arrays must have one value per
 vertex. Stiff cloth runs on the CPU: a registered `"gpu"` backend, picked

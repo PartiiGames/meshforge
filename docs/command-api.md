@@ -3095,20 +3095,25 @@ bending changes nothing and the droop is set by how few Gauss-Seidel
 passes reach across the shell (a felt hat droops 46 mm at 32 substeps,
 5 mm at 256). `shape_stiffness` (1/s², 0 = off) adds shape matching
 (Müller et al. 2005, overlapping clusters as in Rivers and James 2007):
-clusters of three sizes (`shape_radius`, default 4 mean edges, then 3x
-and 9x, `shape_levels` 3) each find the rotation that best fits their
+clusters of three sizes (`shape_radius`, default a tenth of the square
+root of the stiff area, then 3x and 9x, `shape_levels` 3) each find the rotation that best fits their
 modelled shape (Müller et al. 2016's rotation extraction) and pull every
 vertex toward the mean of its clusters' goals as one more XPBD
 constraint; vertices in contact weigh more in a cluster's centre so a
-cap rests on the head instead of sliding. Measured at 8 substeps, a
-10 cm strip clamped at one end (bend 1e-3) drops 2.2 mm at
-`shape_stiffness` 1e5 and 1.6 mm at 1e7, against 98 mm without; the sag
+cap rests on the head instead of sliding, and pinned vertices weigh far
+more (in proportion to the cluster's radius in edges), so a region keeps
+to its pins. Radii in metres and that pin weight make the result the
+same at any mesh density: a cap at 2.2k, 5.1k and 10.6k vertices has the
+same front (within 0.3 mm of its model), strain (1 to 2 %) and no
+ripples. Measured at 8 substeps, a
+10 cm strip clamped at one end (bend 1e-3) drops 3.6 mm at
+`shape_stiffness` 1e5 and 2.6 mm at 1e7, against 98 mm without; the sag
 does not keep falling as the stiffness grows (the stretch and bending
 passes set it). `regions[].shape_stiffness` sets it per part;
 `shape_radius` below one mean edge is raised to it. The presets `twill` (3e4), `twill_structured` and `felt` (1e5)
 turn it on. With it, 8 substeps hold the shape: a 2.2k-vertex cap
 (`examples/cloth_cap.rs`, preset twill, 8 substeps, `stretch_iterations`
-2) has its front within 2 mm of the modelled shape, strain under 5 %
+2) has its front within 0.3 mm of the modelled shape, strain under 2 %
 and no ripples in its back panels (0 curvature sign changes, against
 about 290-360 at 32 substeps without it). `solver_iterations` (default 1)
 repeats the constraint pass, with a contact pass, within each substep.

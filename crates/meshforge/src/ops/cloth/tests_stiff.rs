@@ -82,13 +82,18 @@ fn shape_matching_holds_a_cantilever_at_eight_substeps() {
     let none = tip_drop(&m, &pins, &stiff(ClothOptions::default()));
     let one = tip_drop(&m, &pins, &stiff(ClothOptions { shape_stiffness: vec![1e7; n], shape_levels: 1, ..Default::default() }));
     let three = tip_drop(&m, &pins, &stiff(ClothOptions { shape_stiffness: vec![1e7; n], ..Default::default() }));
-    // Measured: 98 mm without, 76 with one level of 2 cm clusters (a chain
-    // of small clusters bends between them), 1.6 with three levels.
+    // Measured: 98 mm without, 98 with one level of clusters (the default
+    // radius on this coarse strip: a tenth of the root of its 20 cm², raised
+    // to one mean edge, 6 mm; a chain of small clusters bends between
+    // them), 2.6 with three levels (1.6 before stiff-res, with clusters of
+    // 4 mean edges, 22 mm: the strip's own mesh set them).
     assert!(none > 0.09, "{none}");
     assert!(one > 0.03, "{one}");
     assert!(three < 0.004, "{three}");
     // Softer: sags more, but still holds.
     let soft = tip_drop(&m, &pins, &stiff(ClothOptions { shape_stiffness: vec![1e5; n], ..Default::default() }));
+    // Measured: 3.6 mm (2.2 before stiff-res).
+    eprintln!("tip drop (m): none {none}, one level {one}, three levels {three}, 1e5 {soft}");
     assert!(soft > three && soft < 0.01, "{soft} vs {three}");
     let s = ClothSim::new(&m, &pins, &stiff(ClothOptions { shape_stiffness: vec![1e7; n], ..Default::default() })).unwrap();
     let (clusters, per) = s.shape_clusters();

@@ -497,7 +497,7 @@ const API = `declare module "meshforge" {
      * twill_structured and felt 1e5) unless given. CPU only.
      */
     shapeStiffness?: number | Float32Array | number[];
-    /** Smallest shape-matching cluster radius, m (default 4 mean edges; at least one mean edge). */
+    /** Smallest shape-matching cluster radius, m (default a tenth of the square root of the stiff area; at least one mean edge). */
     shapeRadius?: number;
     /** Cluster sizes, each 3x the last (1..4, default 3). */
     shapeLevels?: number;
