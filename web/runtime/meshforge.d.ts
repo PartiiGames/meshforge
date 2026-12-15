@@ -303,7 +303,8 @@ declare module "meshforge" {
     /** Index into colliders; leave out to hold the pins where they are. */
     collider?: number;
   }
-  export type ClothPreset = "cotton" | "silk" | "denim" | "leather" | "rubber" | "wool" | "jersey";
+  /** twill, twill_structured and felt are stiff hat and cap fabrics: they also turn shape matching on (shapeStiffness). */
+  export type ClothPreset = "cotton" | "silk" | "denim" | "leather" | "rubber" | "wool" | "jersey" | "twill" | "twill_structured" | "felt";
   /**
    * cloth() options. Units: metres, kilograms, seconds; Y up. A preset sets
    * density, stretch, shear, bend and damping; fields given override it.
@@ -341,6 +342,23 @@ declare module "meshforge" {
     selfCollision?: boolean;
     attachments?: boolean;
     attachmentSlack?: number;
+    /** Constraint iterations per substep (1..64). Default 1; more holds stiff cloth at fewer substeps. CPU only. */
+    solverIterations?: number;
+    /**
+     * Shape matching (1/s², 0 = off): the cloth holds its modelled shape (a
+     * cap's crown, a hat's brim) at few substeps. One number for every
+     * vertex, or one per vertex. The stiff presets set it (twill 3e4,
+     * twill_structured and felt 1e5) unless given. CPU only.
+     */
+    shapeStiffness?: number | Float32Array | number[];
+    /** Smallest shape-matching cluster radius, m (default 4 mean edges; at least one mean edge). */
+    shapeRadius?: number;
+    /** Cluster sizes, each 3x the last (1..4, default 3). */
+    shapeLevels?: number;
+    /** Bending stiffness scale per vertex (a structured front panel: 300). */
+    bendScale?: Float32Array | number[];
+    /** Stretch and shear stiffness scale per vertex. */
+    stretchScale?: Float32Array | number[];
     /**
      * Which solver runs it: "auto" (default: the best available), "cpu"
      * (the wasm solver) or "gpu" (when a GPU backend is registered and can
@@ -383,7 +401,11 @@ declare module "meshforge" {
     substeps: number;
     fps: number;
     threads: number;
-    /** Backends "auto" passed over before this one, and why (empty when the first choice ran); a backend that handed the cloth to the CPU mid-run is the last entry. */
+    /** Shape-matching clusters (0 without shape matching or before the first step). */
+    shape_clusters: number;
+    /** Shape-matching warnings (no cluster formed, options that do nothing, capped memberships). */
+    warnings: string[];
+    /** Backends passed over before this one, and why (empty when the first choice ran); a backend that handed the cloth to the CPU mid-run is the last entry. */
     fallback: ClothFallback[];
     /** GPU cloth after it handed the cloth to the CPU: where and why ("frame N: ..."); backend is then "cpu (gpu failed)". */
     gpu_failure?: string;
@@ -438,7 +460,11 @@ declare module "meshforge" {
      * pose_refused if the backend refused a queued collider pose
      * (MeshforgeError.collider, .others; the other poses still apply).
      * frames and onFrame are checked first: a bad call keeps the refusal
-     * for the next step().
+     * for the next step(). A call that would do more than cloth_simulate's
+     * work budget (vertices x colliders and shape levels x substeps x
+     * solverIterations x frames, about 2.7e8) is refused, with or without
+     * onFrame and before any frame runs, with invalid_argument, field
+     * "frames": step fewer frames per call.
      */
     step(frames?: number, onFrame?: (frame: number, cloth: Cloth) => void): Promise<ClothStepInfo>;
     report(): ClothReport;
@@ -464,15 +490,22 @@ declare module "meshforge" {
     setColliderPose(index: number, positions: Float32Array): void;
     /** Run frames of a motion that reaches the set poses span frames after they were set. */
     advance(frames: number, span: number): void | Promise<void>;
+    /** Throws (field "frames") if one step() of this many frames would pass the work budget; step() calls it once per call. */
+    checkWork?(frames: number): void;
     /** Most frames one step() may run (default 100000). */
     maxFrames?: number;
     report(): ClothReport;
     memoryBytes(): number;
     free(): void;
   }
-  export interface ClothPresetInfo { name: ClothPreset; density: number; stretch: number; shear: number; bend: number; damping: number }
+  export interface ClothPresetInfo { name: ClothPreset; density: number; stretch: number; shear: number; bend: number; damping: number; /** The stiff presets only. */ shape_stiffness?: number }
 
-  /** A cloth simulation (full and cloth-only builds; the weights-only build throws not_in_build). */
+  /**
+   * A cloth simulation (full and cloth-only builds; the weights-only build throws not_in_build).
+   * A cloth whose estimated memory (cloth_simulate's estimate: about 0.8 KiB a vertex, up to 1.5 KiB
+   * more per shape level, 448 bytes a collider triangle) passes 1 GiB is refused with
+   * invalid_argument naming mesh, shapeLevels or colliders.
+   */
   export function cloth(opts: ClothOptions): Promise<Cloth>;
   /**
    * Adds a cloth backend: factory returns (or resolves) an engine, or null

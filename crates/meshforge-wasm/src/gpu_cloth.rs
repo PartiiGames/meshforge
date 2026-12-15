@@ -161,12 +161,26 @@ impl GpuClothEngine {
     /// cloth stays at its last good frame and every later step rejects.
     /// `free()` during a step stops it before its next frame (it rejects
     /// with "freed").
+    /// `ClothEngine::check_frames`: refuses (field `frames`) a step of
+    /// `frames` frames past the work budget, without running anything.
+    #[wasm_bindgen(js_name = check_work)]
+    pub fn check_frames(&self, frames: u32) -> Result<(), JsError> {
+        match self.state.borrow().as_ref() {
+            Some(st) => st.engine.check_work(frames),
+            None => Err(busy()),
+        }
+    }
+
     pub fn advance(&self, frames: u32, span: u32) -> Result<js_sys::Promise, JsError> {
         if frames == 0 || frames > meshforge::ops::cloth::MAX_FRAMES {
             return Err(JsError::new(&format!("frames: must be in 1..={}", meshforge::ops::cloth::MAX_FRAMES)));
         }
         if span == 0 {
             return Err(JsError::new("span: must be at least 1"));
+        }
+        // The same work budget as the CPU engine (before the state is taken).
+        if let Some(st) = self.state.borrow().as_ref() {
+            st.engine.check_work(frames)?;
         }
         let mut st = self.state.borrow_mut().take().ok_or_else(busy)?;
         if let Some(why) = &st.dead {

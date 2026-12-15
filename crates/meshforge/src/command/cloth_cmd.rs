@@ -9,73 +9,15 @@ use crate::modifiers::{ModifierEntry, ModifierKind};
 use crate::math::{add, length, mat4_transform_point, sub, Point3};
 use crate::ops::cloth::{
     ClothCollider, ClothError, ClothLook, ClothOptions, ClothSim, LookError, MAX_FRAMES, MAX_SUBSTEPS,
-    SELF_RING_CAP,
 };
 use crate::skin::{euler_xyz_degrees, skin_positions};
 use crate::{Mesh, Skeleton, MAX_COORDINATE};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-/// Most work one `cloth_simulate` call may do, in vertex-substeps:
-/// vertices x (1 + colliders, + 1 with `self_collision`, + 1 per
-/// shape-matching level) x substeps x `solver_iterations` x frames, plus the colliders' triangles and, with `self_collision`,
-/// [`crate::ops::cloth::SELF_RING_CAP`] per vertex for its rings. At about
-/// 120 ns per vertex-substep this is about 30 s on one core (the
-/// benchmark's 20k-vertex table cloth, 72 frames, uses 46M).
-pub const MAX_CLOTH_WORK: u64 = 1 << 28;
-/// Most heap one `cloth_simulate` call may hold, estimated before it runs
-/// as [`CLOTH_BYTES_PER_VERTEX`] per cloth vertex, a contact plane
-/// ([`CLOTH_PLANE_BYTES`]) per vertex and collider, and
-/// [`CLOTH_BYTES_PER_COLLIDER_TRI`] per collider triangle.
-pub const MAX_CLOTH_BYTES: u64 = 1 << 30;
-/// Constraints, positions, velocities and scratch of one cloth vertex:
-/// `ClothSim::new` peaks at 621 to 639 bytes per vertex on 80x80 quad and
-/// triangle sheets and keeps about 420, measured with a counting allocator
-/// (tests/cloth_sim_alloc.rs).
-pub const CLOTH_BYTES_PER_VERTEX: u64 = 768;
-/// Self-collision's share per cloth vertex (with `self_collision`): the
-/// vertices within four links of each (its direct neighbours and at most
-/// [`crate::ops::cloth::SELF_RING_CAP`] more), positions at the last list
-/// build, the candidate lists (the old one is kept while the new one is
-/// found, so pairs found again keep their sides), the cloth's edges and
-/// the crossing analysis's scratch. With it the same sheets, draped 24
-/// frames over a ball, peak at 1320 to 1377 bytes per vertex in all, a
-/// 64x32 UV sphere crushed on the ball at 2337 (the candidates grow with
-/// the contact), a 6000-gon at 929, a capped 4000-segment cone at 1087 and
-/// a 1 cm sheet with a 1 km strap triangle at 944
-/// (tests/cloth_sim_alloc.rs).
-pub const CLOTH_SELF_BYTES_PER_VERTEX: u64 = 1792;
-/// One cached contact plane: an optional point and direction.
-pub const CLOTH_PLANE_BYTES: u64 = 28;
-/// One collider triangle at its build-time peak, measured with a counting
-/// allocator (tests/cloth_collider_alloc.rs): `ClothCollider::new` peaks at
-/// 334 to 338 bytes per fanned triangle (the edge map is still alive while
-/// the BVH is built) and keeps 138; the evaluated mesh it is built from (a
-/// copy when the object has no modifiers) holds 45 to 59 beside it. About
-/// 400 in all, with headroom.
-pub const CLOTH_BYTES_PER_COLLIDER_TRI: u64 = 448;
-/// The stiff-cloth state's share per cloth vertex, with
-/// `solver_iterations` above 1 or shape matching: the bending multipliers
-/// (about 48 bytes), the shape fit's contact weights and the in-loop
-/// contact pushes (32), with headroom.
-pub const CLOTH_STIFF_BYTES_PER_VERTEX: u64 = 128;
-/// One shape-matching level's share per cloth vertex at its build peak.
-/// Its arrays are sized exactly (counted first, then filled), so at the
-/// cap of 32 cluster memberships per vertex (`MAX_CLUSTERS_PER_VERTEX`) it
-/// keeps 36 bytes per membership (member, rest offset, mass share, goal,
-/// slot), at most one 80-byte cluster and 28 bytes of solver state: 1,260
-/// bytes (`Level::memory_bytes`, tested exactly), about 1,265 at the peak
-/// with the build's per-vertex counts; the rest of its scratch (the grid,
-/// the slot lists) is freed before the solver state is made and stays
-/// below that. The greedy centres put a vertex in at most 26 clusters in
-/// every case measured (stacked sheets, a solid block of vertices, random
-/// clouds); more needs a near-optimal centre packing, and the cap bounds
-/// it regardless. Measured peaks of a whole call (base, stiff and shape
-/// state, 2 iterations; tests/cloth_sim_alloc.rs): an 80x80 sheet 875 /
-/// 1,439 / 1,575 bytes per vertex with 1 / 3 / 4 levels against 2,432 /
-/// 5,504 / 7,040 estimated; 30 stacked 30x30 sheets half an edge apart
-/// (14.7 clusters per vertex) 1,039 / 1,722 / 1,786.
-pub const CLOTH_SHAPE_BYTES_PER_VERTEX_LEVEL: u64 = 1536;
+// The cloth budgets live with the solver (`ops::cloth::budget`): the
+// browser engine applies them too, without the command layer.
+pub use crate::ops::cloth::budget::{MAX_CLOTH_BYTES, MAX_CLOTH_WORK};
 /// Most colliders one call may list.
 pub const MAX_CLOTH_COLLIDERS: usize = 16;
 /// Most stiffness regions one call may list.
@@ -253,7 +195,7 @@ fn opt_err(e: ClothError) -> CommandError {
             "object",
             why,
             "finite vertex positions",
-            "the object has a non-finite vertex (an earlier transform or edit overflowed?): undo it, or rebuild the object",
+            "the object has a non-finite vertex position: rebuild it or restore it from a checkpoint",
         ),
         ClothError::BadOption(k, why) => {
             let hint = match k {
@@ -408,7 +350,6 @@ impl Session {
         // rings are walked once: each vertex's direct links (linear in the
         // mesh, like the per-vertex terms) and at most SELF_RING_CAP more,
         // charged as SELF_RING_CAP per vertex.
-        let sc = self_collision as u64;
         // Shape matching (given, or set by a stiff preset, or per region):
         // each level is about one more pass over the vertices per
         // iteration (measured: three levels took a 100k-vertex sheet from
@@ -418,13 +359,7 @@ impl Session {
             || regions.as_deref().unwrap_or_default().iter().any(|r| r.shape_stiffness.is_some_and(|s| s > 0.0));
         let levels = if shape_on { shape_levels.unwrap_or(ClothOptions::default().shape_levels) as u64 } else { 0 };
         let stiff = shape_on || solver_iterations.is_some_and(|i| i > 1);
-        let work = verts
-            .saturating_mul(1 + names.len() as u64 + sc + levels)
-            .saturating_mul(frames)
-            .saturating_mul(substeps)
-            .saturating_add(tris)
-            .saturating_add(verts.saturating_mul(sc * SELF_RING_CAP as u64))
-            .saturating_add(moving_tris.saturating_mul(frames).saturating_mul(substeps));
+        let work = crate::ops::cloth::budget::estimate_work(verts, names.len() as u64, tris, moving_tris, frames, substeps, self_collision, levels);
         cloth_memory_check(cmd.op_name(), verts, names.len() as u64, tris, self_collision, (stiff, levels), MAX_CLOTH_BYTES)?;
         if work <= MAX_CLOTH_WORK {
             return Ok(());
@@ -948,12 +883,7 @@ pub(super) fn cloth_memory_check(
     (stiff, shape_levels): (bool, u64),
     limit: u64,
 ) -> Result<(), CommandError> {
-    let per_vertex = CLOTH_BYTES_PER_VERTEX
-        + if self_collision { CLOTH_SELF_BYTES_PER_VERTEX } else { 0 }
-        + if stiff { CLOTH_STIFF_BYTES_PER_VERTEX } else { 0 }
-        + shape_levels * CLOTH_SHAPE_BYTES_PER_VERTEX_LEVEL;
-    let cloth_bytes = verts.saturating_mul(per_vertex + CLOTH_PLANE_BYTES * colliders);
-    let collider_bytes = tris.saturating_mul(CLOTH_BYTES_PER_COLLIDER_TRI);
+    let (cloth_bytes, collider_bytes) = crate::ops::cloth::budget::estimate_bytes(verts, colliders, tris, self_collision, stiff, shape_levels);
     let bytes = cloth_bytes.saturating_add(collider_bytes);
     if bytes <= limit {
         return Ok(());
