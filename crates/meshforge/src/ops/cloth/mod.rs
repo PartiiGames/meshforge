@@ -836,9 +836,9 @@ impl ClothSim {
         &self.x
     }
 
-    /// Free (simulated) vertices.
-    #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
-    pub(crate) fn free_count(&self) -> usize {
+    /// Free (simulated, not pinned) vertices: the size the backend choice
+    /// (`meshforge::gpu::decide`) compares with its threshold.
+    pub fn free_count(&self) -> usize {
         self.free.len()
     }
 
