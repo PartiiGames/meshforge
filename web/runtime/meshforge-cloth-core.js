@@ -81,7 +81,31 @@ const SOLVER_KEYS = {
   selfCollision: 'self_collision',
   attachments: 'attachments',
   attachmentSlack: 'attachment_slack',
+  solverIterations: 'solver_iterations',
+  shapeStiffness: 'shape_stiffness',
+  shapeRadius: 'shape_radius',
+  shapeLevels: 'shape_levels',
+  bendScale: 'bend_scale',
+  stretchScale: 'stretch_scale',
 };
+/** Options that may be one value per vertex (an array or a typed array). */
+const PER_VERTEX_KEYS = ['shapeStiffness', 'bendScale', 'stretchScale'];
+/** Presets that turn shape matching on (as the engine's SHAPE_PRESETS). */
+const STIFF_PRESETS = ['twill', 'twill_structured', 'felt'];
+
+/**
+ * Why the options need the CPU engine (shape matching and solver
+ * iterations have no GPU kernels yet), or null. A registered GPU backend
+ * gets no such cloth: "auto" and an explicit request alike run it on the
+ * CPU, and cloth.fallback says why (as natively).
+ */
+export function cpuOnlyReason(solver) {
+  const s = solver.shape_stiffness;
+  const shape = s === undefined ? STIFF_PRESETS.includes(solver.preset) : Array.isArray(s) ? s.some((x) => x > 0) : s > 0;
+  if (shape) return 'shape matching (shapeStiffness, or a twill or felt preset) runs on the CPU only';
+  if ((solver.solver_iterations ?? 1) > 1) return 'solverIterations above 1 runs on the CPU only';
+  return null;
+}
 const OTHER_KEYS = ['mesh', 'colliders', 'pins', 'backend'];
 /** Registered backends "auto" tries, in this order, before "cpu". */
 export const AUTO_ORDER = ['gpu'];
@@ -162,6 +186,15 @@ export function clothOptions(opts) {
   });
   const solver = {};
   for (const [k, j] of Object.entries(SOLVER_KEYS)) if (opts[k] !== undefined) solver[j] = opts[k];
+  for (const k of PER_VERTEX_KEYS) {
+    const v = opts[k];
+    if (v === undefined || typeof v === 'number') continue;
+    if (!Array.isArray(v) && !(ArrayBuffer.isView(v) && !(v instanceof DataView))) {
+      throw fail('invalid_argument', `${k} must be a number or one number per vertex (an array or a Float32Array)`, { field: k, hint: USAGE });
+    }
+    // JSON for the engine: a typed array would become an object.
+    solver[SOLVER_KEYS[k]] = Array.from(v);
+  }
   return { mesh, colliders, pins, backend, solver };
 }
 
@@ -458,6 +491,7 @@ export function clothBackends() {
       const want = o.backend;
       const verts = o.colliders.map((c) => c.positions.length / 3);
       if (want === 'cpu') return new Cloth(cpuEngine(o, ctx), [], verts);
+      const cpuOnly = cpuOnlyReason(o.solver);
       if (want !== 'auto') {
         const f = reg.get(want);
         if (!f) {
@@ -467,6 +501,9 @@ export function clothBackends() {
             hint: 'use backend "auto" (best available) or "cpu"',
           });
         }
+        // As natively: options only the CPU engine has run there, and the
+        // reason is the fallback entry (the backend is not tried).
+        if (cpuOnly) return new Cloth(cpuEngine(o, ctx), [{ backend: want, reason: cpuOnly }], verts);
         const e = await f(o, ctx);
         if (!e) throw fail('backend_unavailable', `cloth backend '${want}' cannot run here`, { field: 'backend', hint: 'use backend "auto" to fall back to the CPU' });
         return new Cloth(e, [], verts);
@@ -475,6 +512,10 @@ export function clothBackends() {
       for (const name of AUTO_ORDER) {
         const f = reg.get(name);
         if (!f) continue;
+        if (cpuOnly) {
+          fallback.push({ backend: name, reason: cpuOnly });
+          continue;
+        }
         let e = null;
         try {
           e = await f(o, ctx); // a sync factory works too

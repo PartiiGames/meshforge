@@ -749,4 +749,5 @@ fn a_non_finite_cloth_vertex_names_the_object() {
     assert_eq!(e["field"], "object", "{e}");
     assert!(e["reason"].as_str().unwrap_or("").contains("vertex 7 has a non-finite rest position"), "{e}");
     assert_eq!(e["valid_range"], "finite vertex positions", "{e}");
+    assert_eq!(e["hint"], "the object has a non-finite vertex position: rebuild it or restore it from a checkpoint", "{e}");
 }

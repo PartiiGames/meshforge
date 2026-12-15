@@ -14,6 +14,7 @@
 //! The solver is `meshforge::ops::cloth::ClothSim` (XPBD, deterministic:
 //! the same bits native and wasm32, any thread count).
 
+use meshforge::ops::cloth::presets::{shape_stiffness_of, SHAPE_PRESETS};
 use meshforge::ops::cloth::{
     fabric_preset, ClothCollider, ClothOptions, ClothReport, ClothSim, FabricPreset,
 };
@@ -31,14 +32,16 @@ const JERSEY: FabricPreset = FabricPreset {
     damping: 1.0,
 };
 
-/// Presets [`ClothEngine::new`] accepts.
-pub const PRESETS: [&str; 7] = ["cotton", "silk", "denim", "leather", "rubber", "wool", "jersey"];
+/// Presets [`ClothEngine::new`] accepts: the soft fabrics, then the stiff
+/// ones (the last three: `SHAPE_PRESETS`), which turn shape matching on.
+pub const PRESETS: [&str; 10] =
+    ["cotton", "silk", "denim", "leather", "rubber", "wool", "jersey", "twill", "twill_structured", "felt"];
 
 /// Most colliders one cloth takes.
 const MAX_COLLIDERS: usize = 16;
 
 /// Option keys [`ClothEngine::new`] accepts (snake_case JSON).
-const OPTION_KEYS: [&str; 15] = [
+const OPTION_KEYS: [&str; 21] = [
     "preset",
     "density",
     "stretch",
@@ -54,7 +57,26 @@ const OPTION_KEYS: [&str; 15] = [
     "self_collision",
     "attachments",
     "attachment_slack",
+    "solver_iterations",
+    "shape_stiffness",
+    "shape_radius",
+    "shape_levels",
+    "bend_scale",
+    "stretch_scale",
 ];
+
+/// What `parse_options` gives besides the solver options: the preset's
+/// name, and the per-vertex fields, sized once the vertex count is known.
+struct Parsed {
+    opts: ClothOptions,
+    preset: &'static str,
+    /// `shape_stiffness` for every vertex (a number, or the preset's).
+    shape_all: Option<f32>,
+    /// Per-vertex `shape_stiffness`, `bend_scale`, `stretch_scale` arrays.
+    per_vertex: [(&'static str, Vec<f32>); 3],
+    /// `shape_radius` or `shape_levels` was given.
+    shape_shape: bool,
+}
 
 /// What the engine keeps beside each collider.
 struct ColliderMeta {
@@ -91,10 +113,19 @@ pub struct ClothEngine {
     start: Vec<Point3>,
     normals: Vec<f32>,
     pins_bound: usize,
+    /// `shape_radius` or `shape_levels` was given (for the warning).
+    shape_shape: bool,
 }
 
-fn err(field: &str, msg: impl std::fmt::Display) -> JsError {
-    JsError::new(&format!("{field}: {msg}"))
+fn err(field: &str, m: impl std::fmt::Display) -> JsError {
+    JsError::new(&msg(field, m))
+}
+
+/// `field: message`, the error text the runtime reads the field from (a
+/// `String`, so the option parsing is testable off wasm32, where a
+/// `JsError` cannot be made).
+fn msg(field: &str, m: impl std::fmt::Display) -> String {
+    format!("{field}: {m}")
 }
 
 fn points(flat: &[f32], what: &str) -> Result<Vec<Point3>, JsError> {
@@ -107,41 +138,50 @@ fn points(flat: &[f32], what: &str) -> Result<Vec<Point3>, JsError> {
     Ok(flat.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect())
 }
 
-fn num(v: &Value, k: &str) -> Result<f32, JsError> {
+fn num(v: &Value, k: &str) -> Result<f32, String> {
     v.as_f64()
         .map(|x| x as f32)
         .filter(|x| x.is_finite())
-        .ok_or_else(|| err(k, format!("must be a finite number, got {v}")))
+        .ok_or_else(|| msg(k, format!("must be a finite number, got {v}")))
 }
 
-fn whole(v: &Value, k: &str) -> Result<u32, JsError> {
+fn whole(v: &Value, k: &str) -> Result<u32, String> {
     v.as_u64()
         .and_then(|x| u32::try_from(x).ok())
-        .ok_or_else(|| err(k, format!("must be a whole number, got {v}")))
+        .ok_or_else(|| msg(k, format!("must be a whole number, got {v}")))
 }
 
-fn flag(v: &Value, k: &str) -> Result<bool, JsError> {
-    v.as_bool().ok_or_else(|| err(k, format!("must be true or false, got {v}")))
+fn flag(v: &Value, k: &str) -> Result<bool, String> {
+    v.as_bool().ok_or_else(|| msg(k, format!("must be true or false, got {v}")))
+}
+
+/// A per-vertex array of finite numbers.
+fn numbers(v: &Value, k: &str) -> Result<Vec<f32>, String> {
+    let a = v.as_array().ok_or_else(|| msg(k, format!("must be a number or an array of numbers (one per vertex), got {v}")))?;
+    a.iter()
+        .enumerate()
+        .map(|(i, x)| x.as_f64().map(|x| x as f32).filter(|x| x.is_finite()).ok_or_else(|| msg(k, format!("[{i}] must be a finite number, got {x}"))))
+        .collect()
 }
 
 /// Options from JSON: a preset first, then explicit fields over it.
-fn parse_options(json: &str) -> Result<(ClothOptions, &'static str), JsError> {
+fn parse_options(json: &str) -> Result<Parsed, String> {
     let v: Value = if json.trim().is_empty() {
         Value::Object(Map::new())
     } else {
-        serde_json::from_str(json).map_err(|e| err("options", e))?
+        serde_json::from_str(json).map_err(|e| msg("options", e))?
     };
-    let o = v.as_object().ok_or_else(|| err("options", "must be a JSON object"))?;
+    let o = v.as_object().ok_or_else(|| msg("options", "must be a JSON object"))?;
     if let Some(k) = o.keys().find(|k| !OPTION_KEYS.contains(&k.as_str())) {
-        return Err(err(k, format!("unknown cloth option; known: {}", OPTION_KEYS.join(", "))));
+        return Err(msg(k, format!("unknown cloth option; known: {}", OPTION_KEYS.join(", "))));
     }
     let mut opts = ClothOptions::default();
     let mut preset = "default";
+    let mut shape_all = None;
+    let mut per_vertex: [(&'static str, Vec<f32>); 3] =
+        [("shape_stiffness", Vec::new()), ("bend_scale", Vec::new()), ("stretch_scale", Vec::new())];
     if let Some(p) = o.get("preset") {
-        let name = p.as_str().ok_or_else(|| err("preset", "must be a string"))?;
-        // `fabric_preset` also knows the stiff hat fabrics (twill, felt),
-        // which need shape matching this engine does not take yet: only
-        // the listed presets.
+        let name = p.as_str().ok_or_else(|| msg("preset", "must be a string"))?;
         let fp = if name == "jersey" {
             Some(JERSEY)
         } else if PRESETS.contains(&name) {
@@ -149,21 +189,12 @@ fn parse_options(json: &str) -> Result<(ClothOptions, &'static str), JsError> {
         } else {
             None
         };
-        let fp = fp.ok_or_else(|| {
-            if fabric_preset(name).is_some() {
-                err(
-                    "preset",
-                    format!(
-                        "preset '{name}' needs shape matching, which this engine does not support yet; use cloth_simulate, or one of {}",
-                        PRESETS.join(", ")
-                    ),
-                )
-            } else {
-                err("preset", format!("unknown preset '{name}'; one of {}", PRESETS.join(", ")))
-            }
-        })?;
+        let fp = fp.ok_or_else(|| msg("preset", format!("unknown preset '{name}'; one of {}", PRESETS.join(", "))))?;
         fp.apply(&mut opts);
         preset = PRESETS.iter().find(|&&n| n == name).copied().unwrap_or("default");
+        // A stiff preset turns shape matching on, unless shape_stiffness
+        // is given (as `cloth_simulate`).
+        shape_all = shape_stiffness_of(name);
     }
     for (k, val) in o {
         match k.as_str() {
@@ -182,14 +213,31 @@ fn parse_options(json: &str) -> Result<(ClothOptions, &'static str), JsError> {
             "self_collision" => opts.self_collision = flag(val, k)?,
             "attachments" => opts.attachments = flag(val, k)?,
             "gravity" => {
-                let a = val.as_array().filter(|a| a.len() == 3).ok_or_else(|| err(k, "must be [x, y, z]"))?;
+                let a = val.as_array().filter(|a| a.len() == 3).ok_or_else(|| msg(k, "must be [x, y, z]"))?;
                 opts.gravity = [num(&a[0], k)?, num(&a[1], k)?, num(&a[2], k)?];
             }
+            "solver_iterations" => opts.solver_iterations = whole(val, k)?,
+            "shape_radius" => opts.shape_radius = num(val, k)?,
+            "shape_levels" => opts.shape_levels = whole(val, k)?,
+            "shape_stiffness" if val.is_number() => {
+                let v = num(val, k)?;
+                if v < 0.0 {
+                    return Err(msg(k, format!("must be 0 or more, got {v}")));
+                }
+                shape_all = Some(v);
+            }
+            "shape_stiffness" => {
+                shape_all = None;
+                per_vertex[0].1 = numbers(val, k)?;
+            }
+            "bend_scale" => per_vertex[1].1 = numbers(val, k)?,
+            "stretch_scale" => per_vertex[2].1 = numbers(val, k)?,
             _ => unreachable!("checked above"),
         }
     }
-    opts.validate().map_err(|e| JsError::new(&e.to_string()))?;
-    Ok((opts, preset))
+    opts.validate().map_err(|e| e.to_string())?;
+    let shape_shape = o.contains_key("shape_radius") || o.contains_key("shape_levels");
+    Ok(Parsed { opts, preset, shape_all, per_vertex, shape_shape })
 }
 
 /// How far a collider matrix's last row may be from 0, 0, 0, 1.
@@ -253,7 +301,12 @@ impl ClothEngine {
     /// JSON object, snake_case (`preset`, `density`, `stretch`, `shear`,
     /// `bend`, `damping`, `thickness`, `friction`, `fps`, `substeps`,
     /// `stretch_iterations`, `gravity`, `self_collision`, `attachments`,
-    /// `attachment_slack`), a preset first and the other fields over it.
+    /// `attachment_slack`, `solver_iterations`, `shape_stiffness`,
+    /// `shape_radius`, `shape_levels`, `bend_scale`, `stretch_scale`), a
+    /// preset first and the other fields over it. `shape_stiffness` is one
+    /// number for every vertex or an array, one per vertex (as
+    /// `bend_scale` and `stretch_scale`); the stiff presets (`twill`,
+    /// `twill_structured`, `felt`) set it unless it is given.
     #[wasm_bindgen(constructor)]
     pub fn new(
         positions: &[f32],
@@ -261,9 +314,24 @@ impl ClothEngine {
         face_sizes: Option<Vec<u32>>,
         options_json: &str,
     ) -> Result<ClothEngine, JsError> {
-        let (opts, preset) = parse_options(options_json)?;
+        let Parsed { mut opts, preset, shape_all, per_vertex, shape_shape } = parse_options(options_json).map_err(|e| JsError::new(&e))?;
         let pos = points(positions, "positions")?;
         let n = pos.len();
+        // Per-vertex fields: one value per vertex, in the input order.
+        for (k, v) in per_vertex {
+            if !v.is_empty() && v.len() != n {
+                return Err(err(k, format!("has {} values; the mesh has {n} vertices (or give one number)", v.len())));
+            }
+            match k {
+                "shape_stiffness" => opts.shape_stiffness = v,
+                "bend_scale" => opts.bend_scale = v,
+                _ => opts.stretch_scale = v,
+            }
+        }
+        if let Some(s) = shape_all.filter(|&s| s > 0.0) {
+            opts.shape_stiffness = vec![s; n];
+        }
+        opts.validate().map_err(|e| JsError::new(&e.to_string()))?;
         let offsets: Vec<u32> = match &face_sizes {
             Some(sizes) => {
                 let mut o = Vec::with_capacity(sizes.len() + 1);
@@ -320,6 +388,7 @@ impl ClothEngine {
             start: pos,
             normals,
             pins_bound: 0,
+            shape_shape,
         })
     }
 
@@ -552,7 +621,8 @@ impl ClothEngine {
     /// The simulation so far as JSON: `{backend, preset, frames, seconds,
     /// at_rest, rest_frame, rms_speed, max_speed, max_strain, p95_strain,
     /// pinned, pins_bound, pin_drift, penetrations, max_penetration,
-    /// fast_collider_frames, vertices, substeps, fps, threads}`.
+    /// fast_collider_frames, vertices, substeps, fps, threads,
+    /// shape_clusters, warnings}`.
     pub fn report_json(&self) -> String {
         let refs: Vec<&ClothCollider> = self.colliders.iter().collect();
         let rep = self.sim.as_ref().map(|s| s.report(&refs)).unwrap_or_default();
@@ -590,8 +660,35 @@ impl ClothEngine {
             "substeps": self.opts.substeps,
             "fps": self.opts.fps,
             "threads": threads(),
+            "shape_clusters": self.sim.as_ref().map_or(0, |s| s.shape_clusters().0),
+            "warnings": self.warnings(),
         })
         .to_string()
+    }
+}
+
+impl ClothEngine {
+    /// As `cloth_simulate`'s shape-matching warnings (after the first step:
+    /// the clusters are built then).
+    fn warnings(&self) -> Vec<String> {
+        let mut w = Vec::new();
+        let on = self.opts.shape_stiffness.iter().any(|&s| s > 0.0);
+        if on {
+            if let Some(sim) = &self.sim {
+                if sim.shape_clusters().0 == 0 {
+                    w.push("shape matching was asked for but no cluster formed (each needs 3 free or pinned vertices within shape_radius), or no stiff vertex is free; it is off".to_string());
+                }
+                if sim.shape_capped() > 0 {
+                    w.push(format!(
+                        "more than 32 shape-matching clusters of one size reach some vertices at rest; {} cluster memberships were left out",
+                        sim.shape_capped()
+                    ));
+                }
+            }
+        } else if self.shape_shape {
+            w.push("shape_radius and shape_levels do nothing with shape matching off (set shape_stiffness, or use a twill or felt preset)".to_string());
+        }
+        w
     }
 }
 
@@ -608,13 +705,18 @@ fn threads() -> usize {
 }
 
 /// Cloth presets ([`ClothEngine::new`]'s `preset`) as a JSON array of
-/// `{name, density, stretch, shear, bend, damping}`.
+/// `{name, density, stretch, shear, bend, damping}`, the stiff ones with
+/// `shape_stiffness` too.
 #[wasm_bindgen]
 pub fn cloth_presets_json() -> String {
-    let all = meshforge::ops::cloth::FABRIC_PRESETS.iter().chain(std::iter::once(&JERSEY));
+    let all = meshforge::ops::cloth::FABRIC_PRESETS.iter().chain(std::iter::once(&JERSEY)).chain(SHAPE_PRESETS.iter());
     Value::Array(
         all.map(|p| {
-            json!({"name": p.name, "density": p.density, "stretch": p.stretch, "shear": p.shear, "bend": p.bend, "damping": p.damping})
+            let mut v = json!({"name": p.name, "density": p.density, "stretch": p.stretch, "shear": p.shear, "bend": p.bend, "damping": p.damping});
+            if let Some(k) = shape_stiffness_of(p.name) {
+                v["shape_stiffness"] = json!(k);
+            }
+            v
         })
         .collect(),
     )
@@ -789,9 +891,12 @@ mod tests {
     }
 
     fn engine(n: u32) -> ClothEngine {
+        engine_with(n, r#"{"preset":"cotton","substeps":12,"fps":30}"#)
+    }
+
+    fn engine_with(n: u32, json: &str) -> ClothEngine {
         let (p, q, sizes) = grid(n, 0.4, 0.05);
-        let mut e = ClothEngine::new(&p, &q, Some(sizes), r#"{"preset":"cotton","substeps":12,"fps":30}"#)
-            .unwrap_or_else(|_| panic!("engine"));
+        let mut e = ClothEngine::new(&p, &q, Some(sizes), json).unwrap_or_else(|_| panic!("engine"));
         let (cp, ct) = cube(0.05);
         assert_eq!(e.add_collider(&cp, &ct).ok(), Some(0));
         let top: Vec<u32> = (0..=n).collect();
@@ -878,7 +983,7 @@ mod tests {
             offs.push(offs[offs.len() - 1] + s);
         }
         let (mesh, _) = Mesh::from_flat_polygons(&pts, &q, &offs).unwrap_or_else(|_| panic!("mesh"));
-        let (opts, _) = parse_options(r#"{"preset":"cotton","substeps":12,"fps":30}"#).unwrap_or_else(|_| panic!("opts"));
+        let opts = parse_options(r#"{"preset":"cotton","substeps":12,"fps":30}"#).unwrap_or_else(|_| panic!("opts")).opts;
         let top: Vec<u32> = (0..=n).collect();
         let mut sim = ClothSim::new(&mesh, &top, &opts).unwrap_or_else(|_| panic!("sim"));
         let (cp, ct) = cube(0.05);
@@ -924,16 +1029,97 @@ mod tests {
 
     #[test]
     fn options_parse_presets_and_overrides() {
-        let (o, p) = parse_options(r#"{"preset":"denim","substeps":10,"gravity":[0,-5,0]}"#).unwrap_or_else(|_| panic!());
+        let parse = |j: &str| parse_options(j).unwrap_or_else(|e| panic!("{j}: {e}"));
+        let Parsed { opts: o, preset: p, .. } = parse(r#"{"preset":"denim","substeps":10,"gravity":[0,-5,0]}"#);
         assert_eq!(p, "denim");
         assert_eq!(o.substeps, 10);
         assert_eq!(o.gravity, [0.0, -5.0, 0.0]);
         assert_eq!(o.density, fabric_preset("denim").map_or(0.0, |d| d.density));
-        let (o, p) = parse_options("").unwrap_or_else(|_| panic!());
-        assert_eq!((o, p), (ClothOptions::default(), "default"));
-        let (o, _) = parse_options(r#"{"preset":"jersey"}"#).unwrap_or_else(|_| panic!());
-        assert_eq!(o.stretch, 300.0);
+        let Parsed { opts: o, preset: p, shape_all, .. } = parse("");
+        assert_eq!((o, p, shape_all), (ClothOptions::default(), "default", None));
+        assert_eq!(parse(r#"{"preset":"jersey"}"#).opts.stretch, 300.0);
         let all: Value = serde_json::from_str(&cloth_presets_json()).unwrap_or(Value::Null);
         assert_eq!(all.as_array().map(|a| a.len()), Some(PRESETS.len()));
+        assert_eq!(all[9]["name"], "felt");
+        assert_eq!(all[9]["shape_stiffness"], 1e5);
+        assert!(all[0].get("shape_stiffness").is_none());
+        // The stiff presets turn shape matching on, unless it is given.
+        let felt = parse(r#"{"preset":"felt"}"#);
+        assert_eq!((felt.preset, felt.shape_all, felt.opts.shear), ("felt", Some(1e5), 11500.0));
+        assert_eq!(parse(r#"{"preset":"twill"}"#).shape_all, Some(3e4));
+        assert_eq!(parse(r#"{"preset":"felt","shape_stiffness":0}"#).shape_all, Some(0.0));
+        let arr = parse(r#"{"preset":"felt","shape_stiffness":[1,2,3],"bend_scale":[4]}"#);
+        assert_eq!(arr.shape_all, None);
+        assert_eq!(arr.per_vertex[0].1, vec![1.0, 2.0, 3.0]);
+        assert_eq!(arr.per_vertex[1].1, vec![4.0]);
+        let it = parse(r#"{"solver_iterations":3,"shape_radius":0.02,"shape_levels":2}"#);
+        assert_eq!((it.opts.solver_iterations, it.opts.shape_radius, it.opts.shape_levels, it.shape_shape), (3, 0.02, 2, true));
+        for (bad, field) in [
+            (r#"{"shape_stiffness":-1}"#, "shape_stiffness"),
+            (r#"{"shape_stiffness":"x"}"#, "shape_stiffness"),
+            (r#"{"shape_stiffness":[1,null]}"#, "shape_stiffness"),
+            (r#"{"solver_iterations":0}"#, "solver_iterations"),
+            (r#"{"shape_levels":9}"#, "shape_levels"),
+        ] {
+            match parse_options(bad) {
+                Err(e) => assert!(e.starts_with(&format!("{field}: ")), "{bad}: {e}"),
+                Ok(_) => panic!("{bad} was taken"),
+            }
+        }
+    }
+
+    /// Shape matching through the engine: on with a stiff preset or a
+    /// number or per-vertex values, the same bits as `ClothSim` given the
+    /// expanded `shape_stiffness`; off with `shape_stiffness` 0.
+    #[test]
+    fn stiff_presets_and_per_vertex_shape_run_like_the_solver() {
+        let n = 10;
+        let nv = ((n + 1) * (n + 1)) as usize;
+        let run = |e: &mut ClothEngine| {
+            for f in 1..=6 {
+                assert!(e.set_collider_transform(0, &rot_y(3.0 * f as f32, 0.0)).is_ok());
+                assert!(e.step(1).is_ok());
+            }
+            let rep: Value = serde_json::from_str(&e.report_json()).unwrap_or(Value::Null);
+            (e.positions(), rep)
+        };
+        let (felt, rep) = run(&mut engine_with(n, r#"{"preset":"felt","substeps":8,"fps":30}"#));
+        assert!(rep["shape_clusters"].as_u64().unwrap_or(0) > 0, "{rep}");
+        assert_eq!(rep["preset"], "felt");
+        assert_eq!(rep["warnings"], json!([]));
+        let per: Vec<String> = (0..nv).map(|_| "1e5".to_string()).collect();
+        let (same, _) = run(&mut engine_with(n, &format!(r#"{{"preset":"felt","substeps":8,"fps":30,"shape_stiffness":[{}]}}"#, per.join(","))));
+        assert_eq!(felt, same, "per-vertex 1e5 everywhere is the preset's number");
+        let (off, rep) = run(&mut engine_with(n, r#"{"preset":"felt","substeps":8,"fps":30,"shape_stiffness":0,"shape_levels":2}"#));
+        assert_eq!(rep["shape_clusters"], 0);
+        assert!(rep["warnings"].to_string().contains("shape matching off"), "{rep}");
+        assert_ne!(felt, off);
+
+        // The same run through ClothSim directly.
+        let (p, q, sizes) = grid(n, 0.4, 0.05);
+        let pts: Vec<Point3> = p.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+        let mut offs = vec![0u32];
+        for s in &sizes {
+            offs.push(offs[offs.len() - 1] + s);
+        }
+        let (mesh, _) = Mesh::from_flat_polygons(&pts, &q, &offs).unwrap_or_else(|_| panic!("mesh"));
+        let mut opts = parse_options(r#"{"preset":"felt","substeps":8,"fps":30}"#).unwrap_or_else(|_| panic!("opts")).opts;
+        opts.shape_stiffness = vec![1e5; nv];
+        let top: Vec<u32> = (0..=n).collect();
+        let mut sim = ClothSim::new(&mesh, &top, &opts).unwrap_or_else(|_| panic!("sim"));
+        let (cp, ct) = cube(0.05);
+        let rest: Vec<Point3> = cp.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+        let tris = ct.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+        let mut cs = vec![ClothCollider::from_triangles_moving(rest.clone(), tris).unwrap_or_else(|| panic!("collider"))];
+        sim.bind_pins(&cs[0], 0, &top).unwrap_or_else(|_| panic!("bind"));
+        for f in 1..=6 {
+            let pose: Vec<Point3> = rest.iter().map(|&p| transform(&rot_y(3.0 * f as f32, 0.0), p)).collect();
+            sim.step_frame_moving(&mut cs, &[Some(&pose)]).unwrap_or_else(|_| panic!("step"));
+        }
+        let direct: Vec<f32> = sim.positions().iter().flatten().copied().collect();
+        assert_eq!(felt, direct);
+
+        // A per-vertex array of the wrong length: web/test/cloth.test.mjs (a
+        // JsError cannot be made off wasm32).
     }
 }

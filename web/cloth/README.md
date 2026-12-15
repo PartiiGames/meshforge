@@ -30,6 +30,9 @@ turning, swaying dress form.
   build (see below).
 * `bench.html`, `bench.js`, `bench-worker.js`: ms per frame in a Worker,
   driven by `web/test/cloth-headless.mjs bench`.
+* `cap.js`, `cap-app.js`: the stiff-cloth demo (`web/cap.html`): a cap on
+  a head form that turns and nods; structured, soft or plain crown (see
+  "Stiff cloth" below).
 
 ```sh
 scripts/build-wasm.sh cloth                           # web/pkg-cloth
@@ -67,6 +70,42 @@ CPU when it returns `null` or throws; `cloth.fallback` (and
 `report().fallback`) says why. `auto` tries only `"gpu"` among registered
 names; a backend under another name runs only when asked for. `step()`
 calls made while one runs wait for it.
+
+## Stiff cloth: caps, hats, structured shapes
+
+Soft garments drape at 8 to 16 substeps; a cap's crown or a hat's brim
+must hold its modelled shape, which bending alone cannot do at real-time
+substep counts. Shape matching (the same opt-in solver as `cloth_simulate`,
+see "Shape matching" in bench-blender/README.md) pulls each vertex toward
+the best rigid fit of its neighbourhood, at three cluster sizes:
+
+```js
+const cloth = await meshforge.cloth({
+  mesh: crown, colliders: [head, bill],
+  pins: [{ vertices: bandFront, collider: 1 }], // the band's front, bound to the bill
+  preset: "twill",                    // twill, twill_structured and felt turn shape matching on
+  shapeStiffness: perVertex,          // a number, or one per vertex (Float32Array or array); 0 = off
+  bendScale, stretchScale,            // per-vertex multipliers (a stiffened front panel)
+  substeps: 8, stretchIterations: 2,
+});
+cloth.report().shape_clusters;        // > 0 when it is on (built at the first step)
+cloth.report().warnings;              // e.g. shapeRadius set with shape matching off
+```
+
+`shapeStiffness` is in 1/s² (3e4 soft twill, 1e5 structured; the presets
+set it unless given); `shapeRadius` (metres, default 4 mean edges) and
+`shapeLevels` (1 to 3) shape the clusters; `solverIterations` repeats the
+constraint passes per substep. Per-vertex arrays must have one value per
+vertex. Stiff cloth runs on the CPU: a registered `"gpu"` backend, picked
+by `auto` or asked for, is passed over and `cloth.fallback` says why (as
+natively, where the GPU solver refuses these options). With none of these options the solver and its
+output are unchanged.
+
+`cap.js` builds the scene: a six- or five-panel crown (`cap(res)`, 2,161
+vertices at res 18), the bill (`bill`), the head form (`head`, a sphere)
+and its turn and nod (`pose`, `poseMatrix`), and the options (`capOptions`:
+`structured`, `soft`, or `plain` with shape matching off). The demo is
+`web/cap.html`; `web/test/cloth-cap-bench.mjs` times it in node.
 
 ## Threads
 

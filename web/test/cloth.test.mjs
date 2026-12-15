@@ -493,7 +493,6 @@ test('bad options throw MeshforgeError with the field', async () => {
   const bad = [
     [{ mesh: shirt, substep: 8 }, 'substep', /did you mean 'substeps'/],
     [{ mesh: shirt, preset: 'velvet' }, 'preset', /unknown preset/],
-    [{ mesh: shirt, preset: 'felt' }, 'preset', /needs shape matching.*cloth_simulate/],
     [{ mesh: shirt, substeps: 0 }, 'substeps', /substeps/],
     [{ mesh: { positions: [0, 0, 0], indices: [0, 0, 0] } }, null, /./],
     [{ mesh: shirt, pins: [{ vertices: [1], collider: 3 }] }, 'pins[0].collider', /collider/],
@@ -529,7 +528,160 @@ test('bad options throw MeshforgeError with the field', async () => {
   await assert.rejects(c.step(0), (e) => e.code === 'invalid_argument');
   c.free();
   const presets = mf.clothPresets();
-  assert.deepEqual(presets.map((p) => p.name), ['cotton', 'silk', 'denim', 'leather', 'rubber', 'wool', 'jersey']);
+  assert.deepEqual(presets.map((p) => p.name), ['cotton', 'silk', 'denim', 'leather', 'rubber', 'wool', 'jersey', 'twill', 'twill_structured', 'felt']);
+  assert.deepEqual(presets.filter((p) => p.shape_stiffness).map((p) => [p.name, p.shape_stiffness]), [['twill', 3e4], ['twill_structured', 1e5], ['felt', 1e5]]);
+});
+
+/** A 10 cm x 2 cm strip of quads in the xz plane, its first two columns pinned in place. */
+function strip() {
+  const [nx, nz] = [20, 4];
+  const positions = [];
+  for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) positions.push((0.1 * i) / nx, 0.5, (0.02 * j) / nz);
+  const indices = [];
+  const w = nx + 1;
+  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) { const a = j * w + i; indices.push(a, a + w, a + w + 1, a + 1); }
+  const pins = [];
+  for (let j = 0; j <= nz; j++) pins.push(j * w, j * w + 1);
+  return { mesh: { positions: new Float32Array(positions), indices: new Uint32Array(indices), faceSizes: new Uint32Array(nx * nz).fill(4) }, pins: [{ vertices: pins }], n: w * (nz + 1) };
+}
+
+test('stiff cloth: shape matching, the stiff presets and per-vertex fields', async () => {
+  const s = strip();
+  const tip = async (extra) => {
+    const c = await mf.cloth({ mesh: s.mesh, pins: s.pins, bend: 1e-6, substeps: 8, fps: 24, backend: 'cpu', ...extra });
+    await c.step(48);
+    let y = Infinity;
+    for (let i = 1; i < c.positions.length; i += 3) y = Math.min(y, c.positions[i]);
+    const r = c.report();
+    const h = hashF32(c.positions);
+    c.free();
+    return { y: y - 0.5, r, h };
+  };
+  const plain = await tip({});
+  const held = await tip({ shapeStiffness: 1e6 });
+  assert.ok(plain.y < -0.05, `plain tip ${plain.y}`);
+  assert.ok(held.y > -0.005, `held tip ${held.y}`);
+  assert.ok(held.r.shape_clusters > 0 && plain.r.shape_clusters === 0);
+  assert.deepEqual(held.r.warnings, []);
+  // One number or one per vertex (array or Float32Array): the same bits.
+  assert.equal((await tip({ shapeStiffness: new Float32Array(s.n).fill(1e6) })).h, held.h);
+  assert.equal((await tip({ shapeStiffness: Array(s.n).fill(1e6) })).h, held.h);
+  // A stiff preset turns it on; shapeStiffness 0 turns it off again.
+  const felt = await tip({ preset: 'felt', bend: undefined });
+  assert.equal(felt.r.preset, 'felt');
+  assert.ok(felt.r.shape_clusters > 0 && felt.y > -0.01, `felt ${felt.y}`);
+  const off = await tip({ preset: 'felt', bend: undefined, shapeStiffness: 0, shapeLevels: 2 });
+  assert.equal(off.r.shape_clusters, 0);
+  assert.ok(off.r.warnings.some((w) => /shape matching off/.test(w)), JSON.stringify(off.r.warnings));
+  // Solver iterations and per-vertex bend and stretch scales are taken
+  // (bending alone barely holds a strip: see bench-blender/README.md).
+  assert.ok((await tip({ solverIterations: 4 })).y > plain.y);
+  for (const extra of [{ bendScale: new Float32Array(s.n).fill(1e3) }, { stretchScale: Array(s.n).fill(0.5) }]) {
+    assert.notEqual((await tip(extra)).h, plain.h, JSON.stringify(Object.keys(extra)));
+  }
+  // Refusals name the field.
+  for (const [extra, field] of [
+    [{ shapeStiffness: -1 }, 'shape_stiffness'],
+    [{ shapeStiffness: [1, 2] }, 'shape_stiffness'],
+    [{ bendScale: [1, 2] }, 'bend_scale'],
+    [{ stretchScale: Array(s.n).fill(NaN) }, 'stretch_scale'],
+    [{ shapeStiffness: 'x' }, 'shapeStiffness'],
+    [{ solverIterations: 0 }, 'solver_iterations'],
+    [{ shapeLevels: 9 }, 'shape_levels'],
+  ]) {
+    await assert.rejects(mf.cloth({ mesh: s.mesh, pins: s.pins, backend: 'cpu', ...extra }), (e) => e.code === 'invalid_argument' && e.error.field === field, JSON.stringify(extra));
+  }
+});
+
+test('stiff cloth runs on the CPU: a gpu backend, auto or asked for, is passed over with the reason in fallback', async () => {
+  const s = strip();
+  const m = await api('pkg-cloth', 'meshforge_cloth');
+  let called = 0;
+  const { cpuEngine } = await import('../runtime/meshforge-cloth-core.js');
+  m.registerClothBackend('gpu', (o, ctx) => (called++, Object.assign(cpuEngine(o, ctx), { backend: 'gpu' })));
+  const opts = { mesh: s.mesh, pins: s.pins, substeps: 4 };
+  for (const extra of [{ preset: 'felt' }, { shapeStiffness: 1e5 }, { shapeStiffness: new Float32Array(s.n).fill(1e5) }, { solverIterations: 2 }]) {
+    for (const backend of ['auto', 'gpu']) {
+      const c = await m.cloth({ ...opts, ...extra, backend });
+      assert.equal(c.backend, 'cpu', `${backend} ${JSON.stringify(Object.keys(extra))}`);
+      assert.equal(c.fallback.length, 1);
+      assert.equal(c.fallback[0].backend, 'gpu');
+      assert.match(c.fallback[0].reason, /CPU only/);
+      assert.deepEqual(c.report().fallback, c.fallback);
+      await c.step(2);
+      assert.equal(c.frame, 2);
+      // The same bits as asking for the CPU.
+      const cpu = await m.cloth({ ...opts, ...extra, backend: 'cpu' });
+      await cpu.step(2);
+      assert.equal(hashF32(c.positions), hashF32(cpu.positions));
+      c.free();
+      cpu.free();
+    }
+  }
+  assert.equal(called, 0);
+  // Without them the gpu backend still runs (felt with shape matching off too).
+  for (const backend of ['auto', 'gpu']) {
+    const g = await m.cloth({ ...opts, preset: 'felt', shapeStiffness: 0, backend });
+    assert.equal(g.backend, 'gpu');
+    assert.deepEqual(g.fallback, []);
+    g.free();
+  }
+  assert.equal(called, 2);
+  // The real WebGPU backend (web/runtime/meshforge-cloth-gpu.js) on a build
+  // without it: stiff cloth never reaches it; a soft cloth asked for "gpu"
+  // still throws backend_unavailable (no GPU path in this build).
+  const { registerGpuCloth } = await import('../runtime/meshforge-cloth-gpu.js');
+  const r = await api('pkg-cloth', 'meshforge_cloth');
+  registerGpuCloth(r);
+  const felt = await r.cloth({ ...opts, preset: 'felt', backend: 'gpu' });
+  assert.equal(felt.backend, 'cpu');
+  assert.deepEqual(felt.fallback.map((f) => f.backend), ['gpu']);
+  assert.match(felt.fallback[0].reason, /shape matching/);
+  felt.free();
+  await assert.rejects(r.cloth({ ...opts, preset: 'cotton', backend: 'gpu' }), (e) => e.code === 'backend_unavailable');
+  // A backend that is not registered is still refused, stiff or not.
+  await assert.rejects(m.cloth({ ...opts, preset: 'felt', backend: 'metal' }), (e) => e.code === 'backend_unavailable');
+});
+
+test('the cap scene (web/cloth/cap.js): the native layout, the pose, a short structured run', async () => {
+  const { cap, bill, head, bandZ, pose, poseMatrix, capOptions, BILL_GAP } = await import('../cloth/cap.js');
+  const zb = bandZ();
+  const c = cap(18, zb, 'six');
+  // As crates/meshforge/examples/support/cap_scene.rs: 2,161 vertices at
+  // res 18 (bench-blender/README.md), the band front over ±65°.
+  assert.equal(c.positions.length / 3, 2161);
+  assert.equal(c.bandFront.length, 39);
+  assert.equal(c.faceSizes.length, c.look.length);
+  assert.equal(cap(18, zb, 'five').positions.length / 3, 2161);
+  // The matrix is cap_scene.rs's `posed`: yaw about Z, nod about Y through (0, 0, -0.1).
+  const posed = ([x, y, z], [yaw, nod]) => {
+    const [s, k] = [Math.sin(yaw), Math.cos(yaw)];
+    const qv = [k * x - s * y, s * x + k * y, z];
+    const [sn, cn] = [Math.sin(nod), Math.cos(nod)];
+    const zz = qv[2] + 0.1;
+    return [cn * qv[0] + sn * zz, qv[1], -sn * qv[0] + cn * zz - 0.1];
+  };
+  for (const f of [0, 50, 120, 180, 200]) {
+    const m = poseMatrix(pose(f));
+    const p = [0.07, -0.03, 0.05];
+    const got = [0, 1, 2].map((r) => m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r]);
+    posed(p, pose(f)).forEach((v, i) => assert.ok(Math.abs(v - got[i]) < 1e-6, `frame ${f}`));
+  }
+  const cloth = await mf.cloth({ mesh: c, colliders: [head(), bill(zb, BILL_GAP)], pins: [{ vertices: c.bandFront, collider: 1 }], backend: 'cpu', ...capOptions(c, { kind: 'structured' }) });
+  for (let f = 1; f <= 12; f++) {
+    const m = poseMatrix(pose(f + 36));
+    cloth.setColliderTransform(0, m);
+    cloth.setColliderTransform(1, m);
+    await cloth.step(1);
+  }
+  const r = cloth.report();
+  assert.ok(r.shape_clusters > 0 && r.pins_bound === 39, JSON.stringify(r));
+  assert.equal(r.penetrations, 0);
+  assert.ok(r.max_strain < 0.1, `strain ${r.max_strain}`);
+  assert.deepEqual(r.warnings, []);
+  assert.ok(cloth.positions.every(Number.isFinite));
+  cloth.free();
+  assert.throws(() => capOptions(c, { kind: 'floppy' }), /structured, soft or plain/);
 });
 
 test('garment: a pattern T-shirt, welded, near its target, deterministic, simulates', async () => {

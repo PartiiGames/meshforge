@@ -253,7 +253,7 @@ fn opt_err(e: ClothError) -> CommandError {
             "object",
             why,
             "finite vertex positions",
-            "the object has a non-finite vertex (an earlier transform or edit overflowed?): undo it, or rebuild the object",
+            "the object has a non-finite vertex position: rebuild it or restore it from a checkpoint",
         ),
         ClothError::BadOption(k, why) => {
             let hint = match k {
