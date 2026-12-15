@@ -74,13 +74,14 @@ meshforge = { version = "0.2", default-features = false, features = ["gltf", "we
 | `uv` | on | UV unwrap and packing (`uv`) | faer |
 | `boolean` | on | mesh booleans (`ops::boolean`) | |
 | `decimate` | on | quadric edge-collapse simplification (`ops::decimate`) | |
+| `cloth` | on | cloth simulation alone (`ops::cloth`: solver, colliders, report, `crossings`), with `ops::fit` and `ops::garment`; `weights`, `command`, `boolean` and `decimate` build these too. `default-features = false, features = ["cloth"]` is the smallest cloth build (rlib 11.7 MB vs 12.8 MB with `decimate`) | |
 | `bevel` | on | `ops::bevel_edges`, `ops::bevel_vertices` | |
 | `modifiers` | on | `modifiers::array`, `modifiers::solidify`, the modifier stack | `bevel` |
 | `texgen` | on | procedural PBR textures (`texture`: noise / Voronoi / wave / gradient / brick / checker recipes, presets, height to normal / AO / wear, PNG encoding; the `generate_texture` command) | serde, serde_json, miniz_oxide |
 | `face` | off | **experimental**: face refinement for stylised heads, mouth detection, open-mouth corner metrics; with `gltf`, the raw primitive round trip | (none) |
 | `hair` | off | **experimental**: hair cards from guide strands (`hair::cards_from_guides`: clump ribbons, tier budgets, shell clamp, head push-out, coverage fill, head + `hair_{k}_{i}` chain weights), card metrics (coverage gaps, stray cards, intersections, overdraw, verlet physics stability), synthetic grooms, guide/scalp JSON | serde_json |
 | `rayon` | off | multithreaded kernels; everything works without it, including in wasm | rayon |
-| `gpu` | off | **experimental**: optional GPU backend for cloth (`gpu`, `ops::cloth::gpu::GpuCloth`; wgpu compute on Vulkan, Metal, DX12 and WebGPU) and the `backend` argument of `cloth_simulate`. The CPU stays the default and the deterministic reference; see `docs/gpu-cloth.md`. Needs Rust 1.87 | wgpu |
+| `gpu` | off | **experimental**: optional GPU backend for cloth (`gpu`, `ops::cloth::gpu::GpuCloth`; wgpu compute on Vulkan, Metal, DX12 and WebGPU) and the `backend` argument of `cloth_simulate`. The CPU stays the default and the deterministic reference; see `docs/gpu-cloth.md`. Needs Rust 1.87 | `cloth`, wgpu |
 
 Always built, whatever the features: `Mesh`, `Scene`, `Skeleton`,
 `SkinWeights`, `TriMesh`, primitives, OBJ import and the light edit ops
