@@ -120,11 +120,18 @@ fn cap(p: usize, zb: f32) -> Cap {
     let k = rings.len() - 1;
     let nl = rings[k].2;
     for j in 0..nl {
-        f.push(vec![start[k] + j as u32, start[k] + ((j + 1) % nl) as u32, top]);
+        f.push(vec![
+            start[k] + j as u32,
+            start[k] + ((j + 1) % nl) as u32,
+            top,
+        ]);
         look.push(3);
     }
     // Front panels' vertices: azimuth within 60° of the front (+X).
-    let front_v = v.iter().map(|q| q[1].atan2(q[0]).abs() <= PI / 3.0 + 1e-4).collect();
+    let front_v = v
+        .iter()
+        .map(|q| q[1].atan2(q[0]).abs() <= PI / 3.0 + 1e-4)
+        .collect();
     let band_front = (0..n0 as u32)
         .filter(|&j| {
             let a = 2.0 * PI * j as f32 / n0 as f32;
@@ -133,7 +140,13 @@ fn cap(p: usize, zb: f32) -> Cap {
         })
         .map(|j| start[0] + j)
         .collect();
-    Cap { v, f, look, front_v, band_front }
+    Cap {
+        v,
+        f,
+        look,
+        front_v,
+        band_front,
+    }
 }
 
 /// The bill: a closed slab 3 mm thick, its inner edge on the band circle
@@ -164,19 +177,49 @@ fn bill(zb: f32, start: f32) -> Mesh {
     let mut f: Vec<Vec<u32>> = Vec::new();
     for i in 0..nr {
         for j in 0..na {
-            f.push(vec![id(0, i, j), id(0, i + 1, j), id(0, i + 1, j + 1), id(0, i, j + 1)]);
-            f.push(vec![id(1, i, j), id(1, i, j + 1), id(1, i + 1, j + 1), id(1, i + 1, j)]);
+            f.push(vec![
+                id(0, i, j),
+                id(0, i + 1, j),
+                id(0, i + 1, j + 1),
+                id(0, i, j + 1),
+            ]);
+            f.push(vec![
+                id(1, i, j),
+                id(1, i, j + 1),
+                id(1, i + 1, j + 1),
+                id(1, i + 1, j),
+            ]);
         }
     }
     // Side walls around the rim: inner edge (i = 0), outer edge (i = nr),
     // and the two ends (j = 0, j = na).
     for j in 0..na {
-        f.push(vec![id(0, 0, j), id(0, 0, j + 1), id(1, 0, j + 1), id(1, 0, j)]);
-        f.push(vec![id(0, nr, j + 1), id(0, nr, j), id(1, nr, j), id(1, nr, j + 1)]);
+        f.push(vec![
+            id(0, 0, j),
+            id(0, 0, j + 1),
+            id(1, 0, j + 1),
+            id(1, 0, j),
+        ]);
+        f.push(vec![
+            id(0, nr, j + 1),
+            id(0, nr, j),
+            id(1, nr, j),
+            id(1, nr, j + 1),
+        ]);
     }
     for i in 0..nr {
-        f.push(vec![id(0, i + 1, 0), id(0, i, 0), id(1, i, 0), id(1, i + 1, 0)]);
-        f.push(vec![id(0, i, na), id(0, i + 1, na), id(1, i + 1, na), id(1, i, na)]);
+        f.push(vec![
+            id(0, i + 1, 0),
+            id(0, i, 0),
+            id(1, i, 0),
+            id(1, i + 1, 0),
+        ]);
+        f.push(vec![
+            id(0, i, na),
+            id(0, i + 1, na),
+            id(1, i + 1, na),
+            id(1, i, na),
+        ]);
     }
     Mesh::from_polygons(&v, &f).expect("bill mesh")
 }
@@ -227,7 +270,11 @@ fn posed(p: Point3, (yaw, nod): (f32, f32)) -> Point3 {
 fn peak_rss_kb() -> u64 {
     std::fs::read_to_string("/proc/self/status")
         .ok()
-        .and_then(|s| s.lines().find(|l| l.starts_with("VmHWM:")).and_then(|l| l.split_whitespace().nth(1)?.parse().ok()))
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("VmHWM:"))
+                .and_then(|l| l.split_whitespace().nth(1)?.parse().ok())
+        })
         .unwrap_or(0)
 }
 
@@ -241,7 +288,8 @@ fn main() {
     o.stretch = 20000.0;
     o.shear = 90.0;
     o.bend = 1e-7;
-    let (mut res, mut frames, mut structured, mut still, mut pin_head) = (24usize, 240usize, false, false, false);
+    let (mut res, mut frames, mut structured, mut still, mut pin_head) =
+        (24usize, 240usize, false, false, false);
     // Structured: the front panels backed with buckram, 300x the bend (3e-5)
     // and 50x the stretch and shear.
     let (mut front_bend, mut front_stretch) = (300.0f32, 50.0f32);
@@ -273,13 +321,24 @@ fn main() {
     let zb = (HEAD_R * HEAD_R - (BAND_R - o.thickness).powi(2)).sqrt();
     let c = cap(res, zb);
     if structured {
-        o.bend_scale = c.front_v.iter().map(|&f| if f { front_bend } else { 1.0 }).collect();
-        o.stretch_scale = c.front_v.iter().map(|&f| if f { front_stretch } else { 1.0 }).collect();
+        o.bend_scale = c
+            .front_v
+            .iter()
+            .map(|&f| if f { front_bend } else { 1.0 })
+            .collect();
+        o.stretch_scale = c
+            .front_v
+            .iter()
+            .map(|&f| if f { front_stretch } else { 1.0 })
+            .collect();
     }
     let cloth = Mesh::from_polygons(&c.v, &c.f).expect("cap mesh");
     let (h0, b0, b_look) = (head(), bill(zb, BILL_GAP), bill(zb, 0.0));
     let t0 = Instant::now();
-    let mut cols = vec![ClothCollider::new_moving(&h0).unwrap(), ClothCollider::new_moving(&b0).unwrap()];
+    let mut cols = vec![
+        ClothCollider::new_moving(&h0).unwrap(),
+        ClothCollider::new_moving(&b0).unwrap(),
+    ];
     let mut sim = ClothSim::new(&cloth, &c.band_front, &o).expect("cloth");
     if pin_head {
         cols.truncate(1);
@@ -310,7 +369,8 @@ fn main() {
         let t = Instant::now();
         let poses = [Some(&hp[..]), Some(&bp[..])];
         let nc = cols.len();
-        sim.step_frame_moving(&mut cols, &poses[..nc]).expect("step");
+        sim.step_frame_moving(&mut cols, &poses[..nc])
+            .expect("step");
         frame_ms.push(t.elapsed().as_secs_f64() * 1e3);
         if keep {
             push(&mut bins[0], sim.positions());
@@ -325,7 +385,10 @@ fn main() {
     let pct = |q: f64| sorted[((sorted.len() - 1) as f64 * q).round() as usize];
     let refs: Vec<&ClothCollider> = cols.iter().collect();
     let rep = sim.report(&refs);
-    let (pen_head, pen_bill) = (sim.report(&refs[..1]).penetrations, sim.report(&refs[1..]).penetrations);
+    let (pen_head, pen_bill) = (
+        sim.report(&refs[..1]).penetrations,
+        sim.report(&refs[1..]).penetrations,
+    );
     let _ = pin_head;
     let summary = format!(
         "{{\"verts\":{},\"res\":{},\"substeps\":{},\"structured\":{},\"bend\":{:e},\"frames\":{},\"setup_ms\":{:.2},\"frames_ms\":{:.1},\"ms_mean\":{:.3},\"ms_median\":{:.3},\"ms_p95\":{:.3},\"ms_max\":{:.3},\"sim_bytes\":{},\"peak_rss_kb\":{},\"p95_strain\":{:.5},\"max_strain\":{:.5},\"penetrations\":{},\"pen_head\":{},\"pen_bill\":{},\"pin_drift\":{:e}}}",
@@ -336,7 +399,11 @@ fn main() {
     if let Some(dir) = out {
         std::fs::create_dir_all(&dir).unwrap();
         let mut s = String::new();
-        let faces = |m: &Mesh| -> Vec<Vec<u32>> { m.faces().map(|fc| m.face_vertices(fc).map(|v| v.index() as u32).collect()).collect() };
+        let faces = |m: &Mesh| -> Vec<Vec<u32>> {
+            m.faces()
+                .map(|fc| m.face_vertices(fc).map(|v| v.index() as u32).collect())
+                .collect()
+        };
         write!(
             s,
             "{{\"fps\":{},\"frames\":{},\"nv\":{},\"cloth\":{{\"verts\":{:?},\"faces\":{:?},\"look\":{:?}}},\"band_front\":{:?},\"head\":{{\"nverts\":{},\"faces\":{:?}}},\"bill\":{{\"nverts\":{},\"faces\":{:?}}},\"bill_collide\":{{\"verts\":{:?},\"faces\":{:?}}},\"poses\":{:?},\"head_r\":{},\"result\":{}}}",

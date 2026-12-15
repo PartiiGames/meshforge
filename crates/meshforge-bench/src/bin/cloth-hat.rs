@@ -59,7 +59,15 @@ pub fn hat(zb: f32) -> Hat {
     for i in 1..nt {
         let r = BAND_R * (1.0 - i as f32 / nt as f32);
         let t = r / BAND_R;
-        let seg = if t > 0.5 { SEG } else if t > 0.25 { SEG / 2 } else if t > 0.13 { SEG / 4 } else { SEG / 8 };
+        let seg = if t > 0.5 {
+            SEG
+        } else if t > 0.25 {
+            SEG / 2
+        } else if t > 0.13 {
+            SEG / 4
+        } else {
+            SEG / 8
+        };
         rings.push((r, zt + DOME * (1.0 - t * t), seg));
     }
     let mut v = Vec::new();
@@ -94,7 +102,11 @@ pub fn hat(zb: f32) -> Hat {
     let k = rings.len() - 1;
     let n = rings[k].2;
     for j in 0..n {
-        f.push(vec![start[k] + j as u32, start[k] + ((j + 1) % n) as u32, top]);
+        f.push(vec![
+            start[k] + j as u32,
+            start[k] + ((j + 1) % n) as u32,
+            top,
+        ]);
     }
     Hat {
         brim_edge: (0..SEG as u32).map(|j| start[0] + j).collect(),
@@ -116,7 +128,11 @@ fn head() -> Mesh {
 
 fn rz(p: Point3, m: &[f32; 4]) -> Point3 {
     let (s, c) = (m[0].sin(), m[0].cos());
-    [c * p[0] - s * p[1] + m[1], s * p[0] + c * p[1] + m[2], p[2] + m[3]]
+    [
+        c * p[0] - s * p[1] + m[1],
+        s * p[0] + c * p[1] + m[2],
+        p[2] + m[3],
+    ]
 }
 
 /// Per frame 0..=frames: angle about Z and translation of the head.
@@ -145,7 +161,9 @@ fn peak_rss_kb() -> u64 {
 }
 
 fn faces_of(m: &Mesh) -> Vec<Vec<u32>> {
-    m.faces().map(|fc| m.face_vertices(fc).map(|v| v.index() as u32).collect()).collect()
+    m.faces()
+        .map(|fc| m.face_vertices(fc).map(|v| v.index() as u32).collect())
+        .collect()
 }
 
 fn main() {
@@ -194,7 +212,12 @@ fn main() {
     let mot = motion(frames, moving);
     let t0 = Instant::now();
     let mut sim = ClothSim::new(&cloth, &[], &o).expect("cloth");
-    let mut col = vec![if moving { ClothCollider::new_moving(&body) } else { ClothCollider::new(&body) }.unwrap()];
+    let mut col = vec![if moving {
+        ClothCollider::new_moving(&body)
+    } else {
+        ClothCollider::new(&body)
+    }
+    .unwrap()];
     let setup_ms = t0.elapsed().as_secs_f64() * 1e3;
     let mut bin: Vec<u8> = Vec::with_capacity((frames + 1) * h.v.len() * 12);
     let push = |bin: &mut Vec<u8>, ps: &[Point3]| {
@@ -207,10 +230,10 @@ fn main() {
     push(&mut bin, sim.positions());
     let mut frame_ms = Vec::with_capacity(frames);
     let mut failed = None;
-    for f in 1..=frames {
+    for (f, m) in mot.iter().enumerate().take(frames + 1).skip(1) {
         let t = Instant::now();
         let r = if moving {
-            let p: Vec<Point3> = body.positions().iter().map(|&p| rz(p, &mot[f])).collect();
+            let p: Vec<Point3> = body.positions().iter().map(|&p| rz(p, m)).collect();
             sim.step_frame_moving(&mut col, &[Some(&p)])
         } else {
             let refs: Vec<&ClothCollider> = col.iter().collect();
@@ -257,7 +280,11 @@ fn main() {
         "p95_strain": rep.p95_strain, "penetrations": rep.penetrations, "max_penetration": rep.max_penetration,
         "failed": failed,
     });
-    std::fs::write(out.join("result.json"), serde_json::to_vec_pretty(&res).unwrap()).unwrap();
+    std::fs::write(
+        out.join("result.json"),
+        serde_json::to_vec_pretty(&res).unwrap(),
+    )
+    .unwrap();
     println!(
         "hat bend {:.2e} substeps {} iters {}: {:.0} ms ({} frames), rest {:?}, strain p95 {:.3}% max {:.3}%, rss {} kB{}",
         o.bend, o.substeps, o.stretch_iterations, total, frames, rep.rest_frame, rep.p95_strain * 100.0, rep.max_strain * 100.0, peak_rss_kb(),
