@@ -2113,7 +2113,8 @@ frame, median (mean); strain and sign changes as natively.
 | shape, 2 iterations | 17.2 (20.1) | 18.0 (21.9) | 14.1 (17.2) |
 
 Felt hat (5.2k vertices, density 0.45, stretch 30000, shear 11000, bend
-3e-3), one thread, same VM and runs:
+3e-3; explicit values: the `felt` preset now uses shear 11500, not
+re-run), one thread, same VM and runs:
 
 | run | ms/frame (72 frames) | droop mm | max strain | brim / crown sign changes |
 |---|---|---|---|---|

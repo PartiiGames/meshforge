@@ -59,10 +59,8 @@ fn stiff_options_off_give_the_same_bits_as_before() {
     for o in [
         ClothOptions { shape_stiffness: vec![0.0; n], ..base.clone() },
         ClothOptions { shape_radius: 0.05, shape_levels: 2, ..base.clone() },
-        // Chebyshev needs three or more iterations: off with one.
-        ClothOptions { chebyshev_rho: 0.5, ..base.clone() },
     ] {
-        assert!(ClothSim::new(&m, &pins, &o).unwrap().stiff.is_none() || o.chebyshev_rho > 0.0);
+        assert!(ClothSim::new(&m, &pins, &o).unwrap().stiff.is_none());
         assert_eq!(run(&base), run(&o));
     }
 }
@@ -185,6 +183,8 @@ fn stiff_options_are_checked() {
         ("shape_levels", ClothOptions { shape_levels: 5, ..Default::default() }),
         ("shape_radius", ClothOptions { shape_radius: f32::NAN, ..Default::default() }),
         ("chebyshev_rho", ClothOptions { chebyshev_rho: 1.0, ..Default::default() }),
+        // Chebyshev needs three or more iterations.
+        ("chebyshev_rho", ClothOptions { chebyshev_rho: 0.5, solver_iterations: 2, ..Default::default() }),
         ("bend_links", ClothOptions { bend_links: -1.0, ..Default::default() }),
     ] {
         match ClothSim::new(&m, &pins, &o) {

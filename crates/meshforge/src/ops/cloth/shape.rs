@@ -34,7 +34,7 @@ const PIN_WEIGHT: f32 = 1e3;
 /// at most about 19 (cluster centres are over `0.6 r` apart), so only a
 /// cloth crumpled or folded tighter than a cluster at rest reaches this. It
 /// bounds a level's memory and time per vertex (the command's budget,
-/// `SHAPE_BYTES_PER_VERTEX_LEVEL`).
+/// `CLOTH_SHAPE_BYTES_PER_VERTEX_LEVEL` in `command::cloth_cmd`).
 pub(crate) const MAX_CLUSTERS_PER_VERTEX: usize = 32;
 
 /// Clusters over the stiff vertices and their solver state.
@@ -64,7 +64,9 @@ pub(crate) struct Level {
     /// Scratch: each cluster's centroid, rotation matrix (columns) and
     /// rest centroid (offset from the unweighted one; 0 without boosts).
     fit: Vec<(Point3, [Vec3; 3], Point3)>,
-    /// Vertices left out of a cluster by [`MAX_CLUSTERS_PER_VERTEX`].
+    /// Cluster memberships left out by [`MAX_CLUSTERS_PER_VERTEX`]. It
+    /// also counts those of a cluster that, after the cut, kept fewer than
+    /// 3 members and was dropped whole.
     capped: usize,
 }
 
@@ -72,7 +74,10 @@ impl Level {
     /// Clusters of radius `radius` over the vertices with `stiff[v] > 0`
     /// (rest positions `x`, masses `mass` by slot; 0 for slots not in the
     /// cloth); `w` are the inverse masses (0: pinned, kept in clusters but
-    /// never moved). `h` is the substep. `None` if no vertex is stiff.
+    /// never moved). `h` is the substep; `cap` the most clusters a vertex
+    /// joins ([`MAX_CLUSTERS_PER_VERTEX`]; smaller in tests). `None` if no
+    /// vertex is stiff.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         x: &[Point3],
         mass: &[f32],
@@ -80,6 +85,7 @@ impl Level {
         stiff: &[f32],
         radius: f32,
         h: f32,
+        cap: usize,
     ) -> Option<Level> {
         let n = x.len();
         let pick: Vec<u32> = (0..n as u32)
@@ -88,11 +94,13 @@ impl Level {
         if pick.is_empty() || !(radius > 0.0 && radius.is_finite()) {
             return None;
         }
-        // Cells of the radius, keyed without clamping (i64 of f64: a radius
-        // of one mean edge keeps the key well inside its range).
+        // Cells of the radius. Keys are clamped to ±i64::MAX/4 so the
+        // neighbour loop's ±1 can't overflow, whatever the positions (the
+        // library API takes any finite or non-finite input; NaN keys to 0).
         let cell = radius as f64;
+        const KMAX: f64 = (i64::MAX / 4) as f64;
         let key = |p: Point3| -> (i64, i64, i64) {
-            let f = |c: f32| (c as f64 / cell).floor() as i64;
+            let f = |c: f32| (c as f64 / cell).floor().clamp(-KMAX, KMAX) as i64;
             (f(p[0]), f(p[1]), f(p[2]))
         };
         let mut grid: HashMap<(i64, i64, i64), Vec<u32>> = HashMap::new();
@@ -133,67 +141,130 @@ impl Level {
                 covered[u as usize] = true;
             }
         }
-        let mut start = vec![0u32];
-        let mut members = Vec::new();
-        let mut rest_off = Vec::new();
-        let mut mshare = Vec::new();
+        // Pinned vertices weigh PIN_WEIGHT times their mass in the fit
+        // (Müller et al.: fixed particles have infinite mass), so a
+        // cluster holding pins turns about them instead of drifting.
+        let fw = |v: u32| if w[v as usize] > 0.0 { mass[v as usize] } else { PIN_WEIGHT * mass[v as usize] };
+        // Two passes over the centres with the same decisions: the first
+        // counts clusters and memberships, the second fills arrays of
+        // exactly that size (no growth by doubling: the build's peak is
+        // what is kept plus its scratch).
         let mut count = vec![0u8; n];
         let mut capped = 0;
-        for &c in &centres {
-            near(x[c as usize], radius, &mut buf);
-            let before = buf.len();
-            buf.retain(|&v| (count[v as usize] as usize) < MAX_CLUSTERS_PER_VERTEX);
-            capped += before - buf.len();
-            if buf.len() < 3 {
-                continue;
+        let (mut nc, mut nm) = (0usize, 0usize);
+        let mut built = None;
+        for pass in 0..2 {
+            if pass == 1 {
+                count.fill(0);
             }
-            // Pinned vertices weigh PIN_WEIGHT times their mass in the fit
-            // (Müller et al.: fixed particles have infinite mass), so a
-            // cluster holding pins turns about them instead of drifting.
-            let fw = |v: u32| if w[v as usize] > 0.0 { mass[v as usize] } else { PIN_WEIGHT * mass[v as usize] };
-            let tot: f32 = buf.iter().map(|&v| fw(v)).sum();
-            let mut cen = [0.0f32; 3];
-            for &v in &buf {
-                cen = add(cen, scale(x[v as usize], fw(v) / tot));
+            let mut start = Vec::with_capacity(if pass == 1 { nc + 1 } else { 0 });
+            let mut members = Vec::with_capacity(if pass == 1 { nm } else { 0 });
+            let mut rest_off = Vec::with_capacity(if pass == 1 { nm } else { 0 });
+            let mut mshare = Vec::with_capacity(if pass == 1 { nm } else { 0 });
+            start.push(0u32);
+            for &c in &centres {
+                near(x[c as usize], radius, &mut buf);
+                let before = buf.len();
+                buf.retain(|&v| (count[v as usize] as usize) < cap);
+                if pass == 0 {
+                    capped += before - buf.len();
+                }
+                if buf.len() < 3 {
+                    continue;
+                }
+                for &v in &buf {
+                    count[v as usize] += 1;
+                }
+                if pass == 0 {
+                    nc += 1;
+                    nm += buf.len();
+                    continue;
+                }
+                let tot: f32 = buf.iter().map(|&v| fw(v)).sum();
+                let mut cen = [0.0f32; 3];
+                for &v in &buf {
+                    cen = add(cen, scale(x[v as usize], fw(v) / tot));
+                }
+                for &v in &buf {
+                    members.push(v);
+                    rest_off.push(sub(x[v as usize], cen));
+                    mshare.push(fw(v) / tot);
+                }
+                start.push(members.len() as u32);
             }
-            for &v in &buf {
-                members.push(v);
-                rest_off.push(sub(x[v as usize], cen));
-                mshare.push(fw(v) / tot);
-                count[v as usize] += 1;
+            if pass == 1 {
+                built = Some((start, members, rest_off, mshare));
             }
-            start.push(members.len() as u32);
         }
+        // The grid and the centre scratch go before the per-vertex half,
+        // so they never add to its peak.
+        drop((grid, covered, centres, buf));
+        let (start, members, rest_off, mshare) = built?;
         if members.is_empty() {
             return None;
         }
-        // Per free stiff vertex: its member slots.
-        let mut slots_of: Vec<Vec<u32>> = vec![Vec::new(); n];
-        for (s, &v) in members.iter().enumerate() {
-            slots_of[v as usize].push(s as u32);
+        Self::finish(x, mass, w, stiff, h, &pick, &count, start, members, rest_off, mshare, capped)
+    }
+
+    /// The per-vertex half of [`Level::new`]: each free stiff vertex's
+    /// member slots (`count[v]` of them), its compliance and its solver
+    /// state, in arrays of exact size.
+    #[allow(clippy::too_many_arguments)]
+    fn finish(
+        x: &[Point3],
+        mass: &[f32],
+        w: &[f32],
+        stiff: &[f32],
+        h: f32,
+        pick: &[u32],
+        count: &[u8],
+        start: Vec<u32>,
+        members: Vec<u32>,
+        rest_off: Vec<Point3>,
+        mshare: Vec<f32>,
+        capped: usize,
+    ) -> Option<Level> {
+        let n = x.len();
+        // Every vertex's member slots, compressed (offsets, then slots).
+        let mut soff = vec![0u32; n + 1];
+        for v in 0..n {
+            soff[v + 1] = soff[v] + count[v] as u32;
         }
-        let mut verts = Vec::new();
-        let mut vstart = vec![0u32];
-        let mut vslots = Vec::new();
-        let mut at = Vec::new();
-        let mut inv_denom = Vec::new();
+        let mut fill = soff.clone();
+        let mut slot_list = vec![0u32; members.len()];
+        for (s, &v) in members.iter().enumerate() {
+            slot_list[fill[v as usize] as usize] = s as u32;
+            fill[v as usize] += 1;
+        }
+        drop(fill);
         let inv_h2 = 1.0 / (h * h);
-        for &v in &pick {
+        // α = 1 / (s·m): a stiffness of s per unit mass.
+        let alpha = |vi: usize| inv_h2 / (stiff[vi] * mass[vi]);
+        let takes = |vi: usize| w[vi] > 0.0 && count[vi] > 0 && alpha(vi).is_finite();
+        let (nv, ns) = pick
+            .iter()
+            .filter(|&&v| takes(v as usize))
+            .fold((0usize, 0usize), |a, &v| (a.0 + 1, a.1 + count[v as usize] as usize));
+        let mut verts = Vec::with_capacity(nv);
+        let mut vstart = Vec::with_capacity(nv + 1);
+        let mut vslots = Vec::with_capacity(ns);
+        let mut at = Vec::with_capacity(nv);
+        let mut inv_denom = Vec::with_capacity(nv);
+        vstart.push(0u32);
+        for &v in pick {
             let vi = v as usize;
-            if w[vi] <= 0.0 || slots_of[vi].is_empty() {
+            if !takes(vi) {
                 continue;
             }
-            // α = 1 / (s·m): a stiffness of s per unit mass.
-            let a = inv_h2 / (stiff[vi] * mass[vi]);
-            if !a.is_finite() {
-                continue;
-            }
+            let a = alpha(vi);
             verts.push(v);
-            vslots.extend_from_slice(&slots_of[vi]);
+            vslots.extend_from_slice(&slot_list[soff[vi] as usize..soff[vi + 1] as usize]);
             vstart.push(vslots.len() as u32);
             at.push(a);
             inv_denom.push(1.0 / (w[vi] + a));
         }
+        // The slot lists are scratch: gone before the solver state is made.
+        drop((soff, slot_list));
         if verts.is_empty() {
             // No free stiff vertex: nothing for the clusters to move.
             return None;
@@ -341,7 +412,7 @@ impl ShapeMatch {
         let mut out = Vec::new();
         let mut r = radius;
         for _ in 0..levels.max(1) {
-            out.extend(Level::new(x, mass, w, stiff, r, h));
+            out.extend(Level::new(x, mass, w, stiff, r, h, MAX_CLUSTERS_PER_VERTEX));
             r *= LEVEL_RATIO;
         }
         out.reverse();
@@ -355,7 +426,8 @@ impl ShapeMatch {
     }
 
     /// Cluster memberships left out by [`MAX_CLUSTERS_PER_VERTEX`], over
-    /// all levels.
+    /// all levels (including those of clusters then dropped for keeping
+    /// fewer than 3 members).
     pub(crate) fn capped(&self) -> usize {
         self.levels.iter().map(|l| l.capped).sum()
     }
@@ -451,6 +523,65 @@ fn quat_from_matrix(r: &[Vec3; 3]) -> [f32; 4] {
 mod tests {
     use super::*;
 
+    /// Every array a level keeps holds exactly what it uses.
+    fn assert_exact(l: &Level) {
+        assert_eq!(l.start.capacity(), l.start.len());
+        assert_eq!(l.members.capacity(), l.members.len());
+        assert_eq!(l.rest_off.capacity(), l.rest_off.len());
+        assert_eq!(l.mass.capacity(), l.mass.len());
+        assert_eq!(l.verts.capacity(), l.verts.len());
+        assert_eq!(l.vstart.capacity(), l.vstart.len());
+        assert_eq!(l.vslots.capacity(), l.vslots.len());
+        assert_eq!(l.at.capacity(), l.at.len());
+        assert_eq!(l.inv_denom.capacity(), l.inv_denom.len());
+        assert_eq!(l.vslots.len(), l.members.len());
+    }
+
+    /// `layers` flat `n` x `n` grids of spacing `e`, `gap` apart.
+    fn stack(layers: usize, n: usize, e: f32, gap: f32) -> Vec<Point3> {
+        let mut x = Vec::new();
+        for l in 0..layers {
+            for j in 0..n {
+                for i in 0..n {
+                    x.push([i as f32 * e, l as f32 * gap, j as f32 * e]);
+                }
+            }
+        }
+        x
+    }
+
+    fn most_per_vertex(l: &Level) -> usize {
+        (0..l.verts.len()).map(|k| (l.vstart[k + 1] - l.vstart[k]) as usize).max().unwrap_or(0)
+    }
+
+    #[test]
+    fn the_membership_cap_cuts_and_the_arrays_are_exact() {
+        // A thick stack, default radius (4 spacings): the greedy centres
+        // reach each vertex in up to the uncapped count; a cap below it
+        // cuts, every vertex then sits in at most `cap` clusters, and the
+        // level's memory follows the per-membership bound.
+        let x = stack(12, 16, 0.01, 0.005);
+        let n = x.len();
+        let (m, w, s) = (vec![1e-3; n], vec![1e3; n], vec![1e5; n]);
+        let full = Level::new(&x, &m, &w, &s, 0.04, 1e-3, MAX_CLUSTERS_PER_VERTEX).unwrap();
+        assert_eq!(full.capped, 0);
+        assert_exact(&full);
+        let most = most_per_vertex(&full);
+        assert!(most > 8, "{most}");
+        for cap in [4, 8] {
+            let l = Level::new(&x, &m, &w, &s, 0.04, 1e-3, cap).unwrap();
+            assert!(l.capped > 0, "cap {cap}");
+            assert!(most_per_vertex(&l) <= cap, "cap {cap}");
+            assert_exact(&l);
+            // Kept per vertex: 36 bytes per membership (member, rest
+            // offset, mass share, goal, slot), 80 per cluster (at most one
+            // per vertex), 28 of solver state.
+            let per_vertex = l.memory_bytes() as f64 / n as f64;
+            let bound = (36 * cap + 80 + 28) as f64;
+            assert!(per_vertex <= bound, "cap {cap}: {per_vertex} > {bound}");
+        }
+    }
+
     #[test]
     fn rotation_extraction_recovers_a_rotation() {
         let q = [0.3f32, -0.2, 0.5, 0.78];
@@ -492,7 +623,7 @@ mod tests_solve {
         let n = rest.len();
         let mass = vec![1e-4f32; n];
         let w = vec![1e4f32; n];
-        let mut sm = Level::new(&rest, &mass, &w, &vec![1e9; n], 1.0, 1e-3).unwrap();
+        let mut sm = Level::new(&rest, &mass, &w, &vec![1e9; n], 1.0, 1e-3, MAX_CLUSTERS_PER_VERTEX).unwrap();
         let (c, s) = (0.5f32.sqrt() * 1.2247449, 0.5);
         let mut x: Vec<Point3> = rest
             .iter()

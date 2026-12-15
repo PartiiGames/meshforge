@@ -180,7 +180,7 @@ pub struct ClothOptions {
     /// Chebyshev Semi-Iterative Approach for Accelerating Projective and
     /// Position-based Dynamics", SIGGRAPH Asia 2015): the estimated
     /// spectral radius in `[0, 1)`; 0 (the default) is off. Needs
-    /// `solver_iterations` of 3 or more. It extrapolates positions only,
+    /// `solver_iterations` of 3 or more (refused otherwise). It extrapolates positions only,
     /// not the XPBD multipliers.
     pub chebyshev_rho: f32,
     /// Bend links (N/m; 0, the default: none): distance constraints
@@ -324,6 +324,12 @@ impl ClothOptions {
         nonneg("bend_links", self.bend_links, 1e12)?;
         if !(self.chebyshev_rho.is_finite() && (0.0..1.0).contains(&self.chebyshev_rho)) {
             return bad("chebyshev_rho", format!("must be in [0, 1), got {}", self.chebyshev_rho));
+        }
+        if self.chebyshev_rho > 0.0 && self.solver_iterations < 3 {
+            return bad(
+                "chebyshev_rho",
+                format!("needs solver_iterations of 3 or more, got {}", self.solver_iterations),
+            );
         }
         Ok(())
     }
@@ -1122,7 +1128,7 @@ impl ClothSim {
                 st.boost = vec![1.0; n];
             }
         }
-        if opts.chebyshev_rho > 0.0 && opts.solver_iterations >= 3 {
+        if opts.chebyshev_rho > 0.0 {
             st.cheb = [vec![[0.0; 3]; n], vec![[0.0; 3]; n]];
         }
         Some(Box::new(st))
@@ -1138,8 +1144,10 @@ impl ClothSim {
     }
 
     /// Shape-matching cluster memberships left out because a vertex was
-    /// already in 32 clusters of that size (a cloth crumpled tighter than
-    /// a cluster at rest; 0 on smooth shells).
+    /// already in 32 clusters of that size (including those of a cluster
+    /// then dropped for keeping fewer than 3 members). A bound rather than
+    /// a common case: 0 in every mesh measured, the densest stacks and
+    /// random clouds included.
     pub fn shape_capped(&self) -> usize {
         self.stiff.as_ref().and_then(|s| s.shape.as_ref()).map_or(0, |s| s.capped())
     }

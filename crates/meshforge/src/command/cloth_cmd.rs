@@ -59,16 +59,21 @@ pub const CLOTH_BYTES_PER_COLLIDER_TRI: u64 = 448;
 /// (about 48 bytes), the shape fit's contact weights and the in-loop
 /// contact pushes (32), with headroom.
 pub const CLOTH_STIFF_BYTES_PER_VERTEX: u64 = 128;
-/// One shape-matching level's share per cloth vertex at its build peak:
-/// at most 32 cluster memberships per vertex (`MAX_CLUSTERS_PER_VERTEX`,
-/// 36 bytes each: member, rest offset, mass share, goal, slot), a cluster
-/// (80 bytes; at most one per vertex), the per-vertex solver state (28)
-/// and the build's scratch (the grid and each vertex's slot list, about
-/// 200), so it holds however the cloth is crumpled. Measured peaks in all
-/// (base, stiff and shape state, 2 iterations; tests/cloth_sim_alloc.rs):
-/// an 80x80 sheet 947 / 1,661 / 1,849 bytes per vertex with 1 / 3 / 4
-/// levels, the same sheet folded like an accordion into a slab ten layers
-/// thick 1,224 / 1,815 / 1,931, against 2,432 / 5,504 / 7,040 estimated.
+/// One shape-matching level's share per cloth vertex at its build peak.
+/// Its arrays are sized exactly (counted first, then filled), so at the
+/// cap of 32 cluster memberships per vertex (`MAX_CLUSTERS_PER_VERTEX`) it
+/// keeps 36 bytes per membership (member, rest offset, mass share, goal,
+/// slot), at most one 80-byte cluster and 28 bytes of solver state: 1,260
+/// bytes; the build's scratch (the grid, the slot lists) is freed before
+/// the solver state is made, and stays below that. The greedy centres put
+/// a vertex in at most 26 clusters in every case measured (stacked sheets,
+/// a solid block of vertices, random clouds), so the cap is a bound, not a
+/// common case. Measured peaks in all (base, stiff and shape state, 2
+/// iterations; tests/cloth_sim_alloc.rs): an 80x80 sheet 875 / 1,439 /
+/// 1,575 bytes per vertex with 1 / 3 / 4 levels against 2,432 / 5,504 /
+/// 7,040 estimated; 30 stacked 30x30 sheets half an edge apart (14.7
+/// clusters per vertex) 1,039 / 1,722 / 1,786, whose shape share scaled to
+/// 32 memberships is 916 to 1,129 bytes per level.
 pub const CLOTH_SHAPE_BYTES_PER_VERTEX_LEVEL: u64 = 1536;
 /// Most colliders one call may list.
 pub const MAX_CLOTH_COLLIDERS: usize = 16;
@@ -605,18 +610,18 @@ impl Session {
         let shape_on = opts.shape_stiffness.iter().any(|&s| s > 0.0);
         if shape_on && sim.shape_clusters().0 == 0 {
             warnings.push(format!(
-                "cloth_simulate: shape matching was asked for but no cluster formed on '{}' (each needs 3 free or pinned vertices within shape_radius); it is off",
+                "cloth_simulate: shape matching was asked for but no cluster formed on '{}' (each needs 3 free or pinned vertices within shape_radius), or no stiff vertex is free; it is off",
                 a.object
             ));
         }
         if !shape_on && (a.shape_radius.is_some() || a.shape_levels.is_some()) {
             warnings.push(
-                "cloth_simulate: shape_radius and shape_levels do nothing without shape_stiffness (or a twill or felt preset)".into(),
+                "cloth_simulate: shape_radius and shape_levels do nothing with shape matching off (set shape_stiffness, or use a twill or felt preset)".into(),
             );
         }
         if sim.shape_capped() > 0 {
             warnings.push(format!(
-                "cloth_simulate: '{}' is folded tighter than its shape-matching clusters at rest; {} cluster memberships were left out (32 per vertex at most)",
+                "cloth_simulate: '{}' packs more than 32 shape-matching clusters of one size onto some vertices at rest; {} cluster memberships were left out",
                 a.object,
                 sim.shape_capped()
             ));

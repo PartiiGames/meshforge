@@ -552,7 +552,7 @@ fn shape_matching_warnings() {
     table_cloth(&mut s, 4, 0.5);
     // Radius or levels without any shape stiffness.
     let r = ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","frames":1,"shape_levels":2}));
-    assert!(r["warnings"].to_string().contains("do nothing without shape_stiffness"), "{r}");
+    assert!(r["warnings"].to_string().contains("do nothing with shape matching off"), "{r}");
     // Every vertex pinned: no cluster has a free vertex to move, none forms.
     let r = ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","frames":1,"shape_stiffness":1e5,
         "pin":{"in_box":{"min":[-9,-9,-9],"max":[9,9,9]},"domain":"vertices"}}));
