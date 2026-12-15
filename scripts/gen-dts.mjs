@@ -136,7 +136,14 @@ const RUNTIME_CODES = [
   ['terminated', 'a worker call pending when terminate() was called'],
   ['not_supported', 'Worker is not available in this environment'],
   ['backend_unavailable', 'cloth(): the requested backend is not in this build or cannot run here (thrown); use backend "auto" or "cpu"'],
+  ['pose_refused', 'Cloth.setColliderTransform / setColliderPose: the backend refused a collider pose; thrown at the call when the pose applies directly, the next step() rejects when it was queued. MeshforgeError.collider is its index, .others the other colliders refused for the same step'],
 ];
+
+// Error keys the runtime wrapper adds itself, with their codes.
+const RUNTIME_ERROR_FIELDS = {
+  collider: ['number', 'The collider whose pose the backend refused. On: pose_refused.'],
+  others: ['{ collider: number; message: string }[]', 'Other colliders refused for the same step(), in call order (MeshforgeError.others has their errors). On: pose_refused.'],
+};
 
 function errorInfo(codes) {
   const on = new Map();
@@ -148,6 +155,8 @@ function errorInfo(codes) {
     const where = f === 'hint' ? '' : ` On: ${list.join(', ')}.`;
     t += `    /** ${def[1]}${where} */\n    ${ident(f)}?: ${def[0]};\n`;
   }
+  // Keys only the runtime wrapper sets (not in the core schema).
+  for (const [f, [ty, d]] of Object.entries(RUNTIME_ERROR_FIELDS)) t += `    /** ${d} */\n    ${ident(f)}?: ${ty};\n`;
   return t;
 }
 
@@ -394,6 +403,10 @@ const API = `declare module "meshforge" {
   export class MeshforgeError extends Error {
     code: ErrorCode | (string & {});
     error: CommandErrorInfo;
+    /** pose_refused: the index of the collider whose pose the backend refused. */
+    collider?: number;
+    /** pose_refused: the other colliders refused for the same step(), in call order. */
+    others?: { collider: number; error: MeshforgeError }[];
   }
 
   /** The release version, e.g. "0.4.0" (null in a source checkout). */
@@ -548,16 +561,23 @@ const API = `declare module "meshforge" {
      * Collider pose at the end of the next step(): its rest positions moved
      * by an affine column-major 4x4 (THREE.Matrix4.elements). Applies in
      * call order with step(): set(m1); step(); set(m2); step() reaches m1,
-     * then m2. Throws invalid_argument at the call for a bad matrix.
+     * then m2. Throws invalid_argument at the call for a bad matrix. If the
+     * backend refuses the pose: pose_refused, thrown at the call when it
+     * applies directly (no step queued or running), or the next step()
+     * rejects with it when it was queued.
      */
     setColliderTransform(index: number, matrix: ArrayLike<number>): void;
-    /** Collider pose at the end of the next step(): x,y,z per collider vertex (in call order with step(), as setColliderTransform). */
+    /** Collider pose at the end of the next step(): x,y,z per collider vertex (in call order with step(), and checked and refused as setColliderTransform). */
     setColliderPose(index: number, positions: Float32Array | number[]): void;
     /**
      * Simulates frames (default 1, at most 100000), colliders moving
      * linearly to their new pose; onFrame runs after each frame. Calls run
      * one after another: a step() made while one is in flight waits for it.
-     * Rejects with "freed" if the cloth is freed meanwhile.
+     * Rejects with "freed" if the cloth is freed meanwhile, or with
+     * pose_refused if the backend refused a queued collider pose
+     * (MeshforgeError.collider, .others; the other poses still apply).
+     * frames and onFrame are checked first: a bad call keeps the refusal
+     * for the next step().
      */
     step(frames?: number, onFrame?: (frame: number, cloth: Cloth) => void): Promise<ClothStepInfo>;
     report(): ClothReport;
