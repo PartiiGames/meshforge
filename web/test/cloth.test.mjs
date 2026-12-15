@@ -273,7 +273,8 @@ test('queued poses: checked at the call, one slot per collider, a refused one re
   await ref.step(1);
   assert.equal(hashF32(b.positions), hashF32(ref.positions));
   // A backend that refuses a pose the wrapper accepted: the next step
-  // rejects with its error; a later pose that applies clears it.
+  // rejects with its error; a later pose for that collider that applies
+  // clears it.
   const { cpuEngine } = await import('../runtime/meshforge-cloth-core.js');
   const m = await api('pkg-cloth', 'meshforge_cloth');
   m.registerClothBackend('gpu', (o, ctx) => {
@@ -294,9 +295,64 @@ test('queued poses: checked at the call, one slot per collider, a refused one re
   c.setColliderTransform(0, far); // refused when applied, no step queued after it
   await c3;
   await new Promise((r) => setTimeout(r, 0));
+  assert.equal(c._pending, 0); // so the next pose applies now, not queued
   c.setColliderTransform(0, formMatrix(0.2)); // applies now: clears the error
   assert.equal((await c.step(1)).frame, 4);
-  for (const x of [a, b, ref, c]) x.free();
+
+  // Two colliders: a far box (0, refused when far) and the form (1, the
+  // shirt pinned to it). A refusal for 0 does not drop 1's pose in the
+  // same queue entry, and a pose for 1 does not clear 0's refusal.
+  const box = { positions: Float32Array.from([0, 1, 2, 3, 4, 5, 6, 7].flatMap((k) => [k & 1 ? 2.1 : 2, k & 2 ? 0.1 : 0, k & 4 ? 0.1 : 0])), indices: new Uint32Array([0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5, 0, 1, 5, 0, 5, 4, 2, 6, 7, 2, 7, 3, 0, 2, 3, 0, 3, 1, 4, 5, 7, 4, 7, 6]) };
+  const two = () => m.cloth({ mesh: shirt, colliders: [box, form], pins: [{ vertices: shirt.pins, collider: 1 }], backend: 'gpu', substeps: 4 });
+  const d = await two();
+  const r = await two();
+  const d1 = d.step(1);
+  d.setColliderTransform(0, far);
+  d.setColliderTransform(1, formMatrix(0.3));
+  const d2 = d.step(1);
+  await d1;
+  await assert.rejects(d2, /too far for this backend/);
+  await d.step(1); // the form reaches m(0.3) over this frame
+  await r.step(1);
+  r.setColliderTransform(1, formMatrix(0.3));
+  await r.step(1);
+  assert.equal(hashF32(d.positions), hashF32(r.positions), "collider 1's pose applied despite collider 0's refusal");
+  const d3 = d.step(1);
+  d.setColliderTransform(0, far); // refused when applied
+  await d3;
+  await new Promise((q) => setTimeout(q, 0));
+  assert.equal(d._pending, 0);
+  d.setColliderTransform(1, formMatrix(0.4)); // applies now; collider 0's refusal stays
+  await assert.rejects(d.step(1), /too far for this backend/);
+  d.setColliderTransform(0, formMatrix(0)); // a good pose for 0, then steps run again
+  assert.equal((await d.step(1)).frame, 4);
+  for (const x of [a, b, ref, c, d, r]) x.free();
+});
+
+test('a positions pose as the last call after matrices wins, as if set alone', async () => {
+  const shirt = tshirt({ targetVerts: 600 });
+  const mk = () => mf.cloth({ mesh: shirt, colliders: [form], pins: [{ vertices: shirt.pins, collider: 0 }], substeps: 4, fps: 30 });
+  // The form moved by m(0.6), as positions.
+  const m = formMatrix(0.6);
+  const posed = new Float32Array(form.positions.length);
+  for (let i = 0; i < posed.length; i += 3) {
+    const [x, y, z] = [form.positions[i], form.positions[i + 1], form.positions[i + 2]];
+    for (let k = 0; k < 3; k++) posed[i + k] = Math.fround(m[k] * x + m[4 + k] * y + m[8 + k] * z + m[12 + k]);
+  }
+  const a = await mk();
+  const ref = await mk();
+  const t = a.step(2);
+  a.setColliderTransform(0, formMatrix(0.2));
+  a.setColliderTransform(0, formMatrix(0.9));
+  a.setColliderPose(0, posed);
+  const u = a.step(1);
+  await Promise.all([t, u]);
+  await ref.step(2);
+  ref.setColliderPose(0, posed);
+  await ref.step(1);
+  assert.equal(hashF32(a.positions), hashF32(ref.positions));
+  a.free();
+  ref.free();
 });
 
 test('affine tolerance, typed index arrays, frozen fallback, max frames from the engine', async () => {

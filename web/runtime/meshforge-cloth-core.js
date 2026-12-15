@@ -216,7 +216,7 @@ export class Cloth {
     this.fallback = Object.freeze(fallback.map((f) => Object.freeze({ ...f })));
     this._queue = Promise.resolve();
     this._pending = 0; // step() calls and poses queued or running
-    this._poseError = null; // a queued pose the engine refused: the next step rejects with it
+    this._poseErrors = new Map(); // collider -> the error the engine gave for its queued pose
     this._slot = null; // poses queued since the last queued step: collider -> {isMatrix, copy}
     this._colliderVerts = colliderVerts;
     this._maxFrames = engine.maxFrames ?? MAX_FRAMES;
@@ -267,8 +267,11 @@ export class Cloth {
    * by at most one entry per step. Every check the engine makes (index,
    * length, finite numbers, affine last row) is made here, so a bad pose
    * throws at the call either way. Should the engine still refuse a queued
-   * pose (a backend's own limit), the next step() rejects with that error,
-   * unless a later pose was applied first, which clears it.
+   * pose (a backend's own limit), the other colliders' poses in the same
+   * entry still apply, and the next step() rejects with the refusal (the
+   * first, if several colliders were refused; all are then cleared). A
+   * refusal is kept per collider: a later pose for that collider which
+   * applies clears it; a pose for another collider does not.
    */
   _pose(isMatrix, index, data) {
     void this._engine; // throws "freed" once freed
@@ -293,7 +296,7 @@ export class Cloth {
     if (this._pending === 0) {
       if (isMatrix) this._engine.setColliderTransform(index, a);
       else this._engine.setColliderPose(index, a);
-      this._poseError = null;
+      this._poseErrors.delete(index);
       return;
     }
     const copy = Float32Array.from(a); // the caller may reuse its array
@@ -305,14 +308,16 @@ export class Cloth {
       this._queue = this._queue
         .then(() => {
           if (this._slot === slot) this._slot = null; // later poses take a new entry
+          // Every entry is tried: one collider's refusal does not drop the others.
           for (const [i, p] of slot) {
-            if (p.isMatrix) this._engine.setColliderTransform(i, p.copy);
-            else this._engine.setColliderPose(i, p.copy);
+            try {
+              if (p.isMatrix) this._engine.setColliderTransform(i, p.copy);
+              else this._engine.setColliderPose(i, p.copy);
+              this._poseErrors.delete(i);
+            } catch (err) {
+              this._poseErrors.set(i, err);
+            }
           }
-          this._poseError = null;
-        })
-        .catch((err) => {
-          this._poseError ??= err;
         })
         .finally(() => {
           this._pending--;
@@ -342,9 +347,9 @@ export class Cloth {
   }
   async _step(frames, onFrame) {
     void this._engine; // throws "freed" once freed
-    if (this._poseError) {
-      const err = this._poseError;
-      this._poseError = null;
+    if (this._poseErrors.size) {
+      const [err] = this._poseErrors.values(); // the first collider refused
+      this._poseErrors.clear();
       throw err;
     }
     const max = this._maxFrames;
