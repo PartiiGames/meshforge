@@ -639,8 +639,17 @@ impl ClothEngine {
     /// fast_collider_frames, vertices, substeps, fps, threads,
     /// shape_clusters, warnings}`.
     pub fn report_json(&self) -> String {
+        self.report_value(self.sim.as_ref()).to_string()
+    }
+}
+
+impl ClothEngine {
+    /// The report (see `report_json`) of `sim`: the engine's own solver, or
+    /// the GPU engine's copy of it. One function for both, so the CPU and
+    /// GPU reports have the same fields.
+    fn report_value(&self, sim: Option<&ClothSim>) -> serde_json::Value {
         let refs: Vec<&ClothCollider> = self.colliders.iter().collect();
-        let rep = self.sim.as_ref().map(|s| s.report(&refs)).unwrap_or_default();
+        let rep = sim.map(|s| s.report(&refs)).unwrap_or_default();
         let ClothReport {
             frames,
             seconds,
@@ -667,29 +676,26 @@ impl ClothEngine {
             "p95_strain": p95_strain,
             "pinned": pinned,
             "pins_bound": self.pins_bound,
-            "pin_drift": self.sim.as_ref().map_or(0.0, |s| s.pin_drift(&refs)),
+            "pin_drift": sim.map_or(0.0, |s| s.pin_drift(&refs)),
             "penetrations": penetrations,
             "max_penetration": max_penetration,
-            "fast_collider_frames": self.sim.as_ref().map_or(0, |s| s.fast_collider_frames()),
+            "fast_collider_frames": sim.map_or(0, |s| s.fast_collider_frames()),
             "vertices": self.start.len(),
             "substeps": self.opts.substeps,
             "fps": self.opts.fps,
             "threads": threads(),
-            "shape_clusters": self.sim.as_ref().map_or(0, |s| s.shape_clusters().0),
-            "warnings": self.warnings(),
+            "shape_clusters": sim.map_or(0, |s| s.shape_clusters().0),
+            "warnings": self.warnings(sim),
         })
-        .to_string()
     }
-}
 
-impl ClothEngine {
     /// As `cloth_simulate`'s shape-matching warnings (after the first step:
     /// the clusters are built then).
-    fn warnings(&self) -> Vec<String> {
+    fn warnings(&self, sim: Option<&ClothSim>) -> Vec<String> {
         let mut w = Vec::new();
         let on = self.opts.shape_stiffness.iter().any(|&s| s > 0.0);
         if on {
-            if let Some(sim) = &self.sim {
+            if let Some(sim) = sim {
                 if sim.shape_clusters().0 == 0 {
                     w.push("shape matching was asked for but no cluster formed (each needs 3 free or pinned vertices within shape_radius), or no stiff vertex is free; it is off".to_string());
                 }
@@ -898,46 +904,10 @@ impl ClothEngine {
     }
 
     /// `report_json` on `sim` (the GPU's state) instead of the engine's
-    /// own: the same code, kept apart so the build without `gpu` compiles
-    /// as before (`gpu_report_is_the_cpu_report` keeps them equal).
+    /// own: the same function (`report_value`), so both reports carry the
+    /// same fields (`gpu_report_is_the_cpu_report`).
     pub(crate) fn report_value_for(&self, sim: Option<&ClothSim>) -> serde_json::Value {
-        let refs: Vec<&ClothCollider> = self.colliders.iter().collect();
-        let rep = sim.map(|s| s.report(&refs)).unwrap_or_default();
-        let ClothReport {
-            frames,
-            seconds,
-            rest_frame,
-            rms_speed,
-            max_speed,
-            max_strain,
-            p95_strain,
-            penetrations,
-            max_penetration,
-            pinned,
-            ..
-        } = rep;
-        json!({
-            "backend": "cpu",
-            "preset": self.preset,
-            "frames": frames,
-            "seconds": seconds,
-            "at_rest": rest_frame.is_some(),
-            "rest_frame": rest_frame,
-            "rms_speed": rms_speed,
-            "max_speed": max_speed,
-            "max_strain": max_strain,
-            "p95_strain": p95_strain,
-            "pinned": pinned,
-            "pins_bound": self.pins_bound,
-            "pin_drift": sim.map_or(0.0, |s| s.pin_drift(&refs)),
-            "penetrations": penetrations,
-            "max_penetration": max_penetration,
-            "fast_collider_frames": sim.map_or(0, |s| s.fast_collider_frames()),
-            "vertices": self.start.len(),
-            "substeps": self.opts.substeps,
-            "fps": self.opts.fps,
-            "threads": threads(),
-        })
+        self.report_value(sim)
     }
 }
 
