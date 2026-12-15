@@ -90,7 +90,7 @@ and 4 threads, and no vertex inside the form.
 * 60 fps (16.7 ms) is not reached at any of these sizes on this CPU path.
   30 fps (33.3 ms) is reached by the 3k shirt at 8 substeps (30.4 ms, p95
   31.8; 25.2 ms with 4 stretch iterations). Cost grows with vertices x
-  substeps: about 1.2 microseconds per vertex-substep.
+  substeps: 1.0 to 1.3 microseconds per vertex per substep.
 * Threads do not pay on this VM: the threads build is 1.0x to 1.3x slower
   than the plain build on one thread (atomics, a shared memory), and 4
   threads bring it back to about the plain build's time, not below. The
