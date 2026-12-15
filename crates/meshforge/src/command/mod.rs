@@ -3778,6 +3778,7 @@ impl Session {
                 look,
                 collider_motion,
                 pin_to,
+                regions,
                 #[cfg(feature = "gpu")]
                 backend,
             } => self.cloth_simulate(
@@ -3805,6 +3806,7 @@ impl Session {
                     look,
                     collider_motion,
                     pin_to,
+                    regions,
                     #[cfg(feature = "gpu")]
                     backend,
                 },

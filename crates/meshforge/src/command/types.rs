@@ -1886,6 +1886,12 @@ pub enum Command {
         /// like a waistband or a collar. Default: pins stay where they are.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pin_to: Option<String>,
+        /// Stiffer or softer parts of the cloth (a cap's interfaced front
+        /// panels): per region, a selector and multipliers of `bend` and of
+        /// `stretch` and `shear` for its vertices. Later regions win where
+        /// they overlap.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        regions: Option<Vec<ClothRegion>>,
         /// Where it runs (builds with the `gpu` feature): `cpu` (default,
         /// deterministic), `gpu` (any adapter, software ones included) or
         /// `auto` (the GPU only on real hardware and a big enough cloth).
@@ -2648,6 +2654,21 @@ pub struct ClothInfo {
     #[cfg(feature = "gpu")]
     #[serde(default)]
     pub backend: String,
+}
+
+/// `cloth_simulate` `regions`: a part of the cloth with its own stiffness.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClothRegion {
+    /// The region's vertices (faces pick their vertices), e.g.
+    /// `{"tag":"front_panels"}`.
+    pub select: Selector,
+    /// Multiplier of `bend` on the region (default 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bend_scale: Option<f32>,
+    /// Multiplier of `stretch` and `shear` on the region (default 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stretch_scale: Option<f32>,
 }
 
 /// `cloth_simulate` `collider_motion`: how one collider moves.

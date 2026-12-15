@@ -81,6 +81,13 @@ dozen points) and uploaded with the frame. A rigid collider (a hat on a
 head, a mannequin moved as one piece) could send a transform instead of a
 snapshot; not done yet (§7).
 
+**Stiffness per region** (`bend_scale`, `stretch_scale`; `cloth_simulate`
+`regions`): the CPU sim bakes the scales into each constraint's
+compliance when it is built, and the GPU uploads those per-constraint
+values, so regions need nothing on the GPU side
+(`regions_stiffen_on_the_gpu_like_the_cpu` checks a stiffened strip there
+against the CPU).
+
 ## 2. What does not map well
 
 **Self-collision.** The CPU's self-collision rebuilds a spatial hash of the

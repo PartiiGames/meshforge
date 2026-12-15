@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>meshforge cloth bench</title></head>
+<body>
+<pre id="out">running...</pre>
+<script type="module">
+const q = new URLSearchParams(location.search);
+const out = document.getElementById('out');
+const params = {
+  build: q.get('build') ?? 'cloth',
+  threads: Number(q.get('threads') ?? 1),
+  sizes: (q.get('sizes') ?? '3000,6000,12000,20000').split(',').map(Number),
+  substeps: (q.get('substeps') ?? '16').split(',').map(Number),
+  stretchIterations: q.get('iters') ? Number(q.get('iters')) : undefined,
+  warmup: Number(q.get('warmup') ?? 10),
+  frames: Number(q.get('frames') ?? 60),
+};
+// In a Worker (the threads build cannot block the main thread).
+const w = new Worker(new URL('./bench-worker.js', import.meta.url), { type: 'module' });
+w.onerror = (e) => (window.__bench = { error: `worker: ${e.message}` });
+w.onmessage = ({ data }) => {
+  if (data.log) out.textContent += '\n' + data.log;
+  if (data.result) {
+    window.__bench = data.result;
+    out.textContent += '\nDONE';
+  }
+};
+w.postMessage(params);
+</script>
+</body>
+</html>

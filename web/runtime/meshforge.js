@@ -1,4 +1,4 @@
-// meshforge browser runtime, full build: modelling sessions, booleans, UV, bevel, modifiers, decimate, skin weights.
+// meshforge browser runtime, full build: modelling sessions, booleans, UV, bevel, modifiers, decimate, skin weights, cloth.
 //
 //   import meshforge from "meshforge";
 //   await meshforge.init();
@@ -15,5 +15,5 @@ const api = createApi(glue, {
 });
 
 export default api;
-export const { init, session, autoWeights, transferWeights, decimate, schema, worker, createWorker, version } = api;
+export const { init, session, cloth, registerClothBackend, clothBackends, clothPresets, autoWeights, transferWeights, decimate, schema, worker, createWorker, version } = api;
 export { toThree, MeshforgeError };

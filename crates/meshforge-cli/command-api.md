@@ -2997,6 +2997,31 @@ give the pose the collider shows (the simulation starts it at the frame-0 key, s
 collider objects themselves are not changed: `pose` the body to its last
 key to see the cloth on it. `moving` lists the colliders that moved.
 
+**Stiffer parts.** `regions` gives parts of the cloth their own
+stiffness: `[{select, bend_scale?, stretch_scale?}]`, each a selector (as
+in `select`; faces pick their vertices) and multipliers of `bend` and of
+`stretch` and `shear` (0 to 1e6, default 1) for those vertices. A
+constraint takes the mean of its vertices' multipliers, so the change
+blends over the first ring of edges outside a region of scale `s`: an edge
+with one vertex inside gets `(s+1)/2`; a bending hinge (two triangles
+sharing an edge) gets `(s+3)/4`, `(s+1)/2` or `(3s+1)/4` with one, two or
+three of its four vertices inside, so the bending blend reaches the hinges
+of every triangle that touches the region. Where regions
+overlap, the later one wins, per multiplier: a later region that sets only
+`bend_scale` keeps an earlier region's `stretch_scale`. `stretch_scale` does
+not loosen or stiffen the long-range attachments to pins (`attachments`,
+`attachment_slack`): those still cap how far a vertex strays from its pin.
+At most 64 regions. A cap's buckram-backed front panels:
+`"regions":[{"select":{"tag":"front_panels"},"bend_scale":300,"stretch_scale":50}],"substeps":128`.
+Multipliers of 1 give the same result as no `regions`, bit for bit. A
+region that matches nothing, or sets neither multiplier, is warned about. Stiff, modelled shapes (a
+hat's brim, a structured crown) keep their shape only with more
+substeps: a felt hat (bend 1e-3, 5k vertices) dropped on a head form
+droops 46 mm at its brim edge at the default 32 substeps, 27 at 64, 10 at
+128 and 5 at 256, and at 32 its band stretches 11 % and slides over the
+head (the stretch and contact passes do not converge around a ring in
+32 substeps); use 128 to 256 for hats and caps.
+
 A skirt on a turning, walking body: a tube pinned at its top ring to a
 cylinder that turns half a turn and moves 0.6 m in a second.
 

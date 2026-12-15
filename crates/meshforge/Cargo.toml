@@ -242,3 +242,7 @@ required-features = ["weights", "gltf"]
 name = "core"
 harness = false
 required-features = ["gltf"]
+
+[[example]]
+name = "cloth_cap"
+required-features = ["command"]
