@@ -90,6 +90,10 @@ pub(super) struct ClothArgs {
     pub collider_motion: Option<Vec<ColliderMotion>>,
     pub pin_to: Option<String>,
     pub regions: Option<Vec<ClothRegion>>,
+    pub solver_iterations: Option<u32>,
+    pub shape_stiffness: Option<f32>,
+    pub shape_radius: Option<f32>,
+    pub shape_levels: Option<u32>,
 }
 
 /// A driver's pose at one frame: joint rotations (skinned colliders), the
@@ -287,6 +291,20 @@ impl Session {
         if let Some(x) = a.substeps {
             o.substeps = x;
         }
+        if let Some(x) = a.solver_iterations {
+            o.solver_iterations = x;
+        }
+        if let Some(x) = a.shape_radius {
+            o.shape_radius = x;
+        }
+        if let Some(x) = a.shape_levels {
+            o.shape_levels = x;
+        }
+        if let Some(x) = a.shape_stiffness {
+            if !(x.is_finite() && (0.0..=1e9).contains(&x)) {
+                return Err(CommandError::invalid_with("shape_stiffness", format!("must be in [0, 1e9], got {x}"), "0..=1e9 (1/s²; 0 = off, 1e5 holds a hat's brim)", ""));
+            }
+        }
         if a.thickness.is_some_and(|t| t > MAX_COORDINATE) {
             return Err(CommandError::invalid_with(
                 "thickness",
@@ -309,6 +327,7 @@ impl Session {
             substeps,
             self_collision,
             collider_motion,
+            solver_iterations,
             ..
         } = cmd
         else {
@@ -318,7 +337,9 @@ impl Session {
             .object(object)
             .map_or(0, |o| o.mesh.num_vertices() as u64);
         let frames = frames.unwrap_or(DEF_CLOTH_FRAMES) as u64;
-        let substeps = substeps.unwrap_or(ClothOptions::default().substeps) as u64;
+        // Each solver iteration is another constraint (and contact) pass.
+        let substeps = (substeps.unwrap_or(ClothOptions::default().substeps) as u64)
+            .saturating_mul(solver_iterations.unwrap_or(1).max(1) as u64);
         let names = dedup_names(colliders.as_deref().unwrap_or_default());
         // The colliders as simulated: as shown (modifiers applied; a pose moves
         // vertices, not faces), every
@@ -467,6 +488,11 @@ impl Session {
         };
         let mut warnings = Vec::new();
         let mut opts = opts;
+        // Shape matching over the whole cloth: given, or the stiff preset's.
+        let whole_shape = a.shape_stiffness.or_else(|| Self::cloth_preset(&a).ok().flatten().and_then(|p| p.shape_stiffness()));
+        if let Some(s) = whole_shape.filter(|&s| s > 0.0) {
+            opts.shape_stiffness = vec![s; o.mesh.vertex_slots()];
+        }
         let regions = a.regions.as_deref().unwrap_or_default();
         if regions.len() > MAX_CLOTH_REGIONS {
             return Err(CommandError::invalid_with(
@@ -477,9 +503,9 @@ impl Session {
             ));
         }
         for (k, r) in regions.iter().enumerate() {
-            if r.bend_scale.is_none() && r.stretch_scale.is_none() {
+            if r.bend_scale.is_none() && r.stretch_scale.is_none() && r.shape_stiffness.is_none() {
                 warnings.push(format!(
-                    "cloth_simulate: region {k} sets neither bend_scale nor stretch_scale, so it changes nothing"
+                    "cloth_simulate: region {k} sets neither bend_scale, stretch_scale nor shape_stiffness, so it changes nothing"
                 ));
             }
             for (name, x) in [("bend_scale", r.bend_scale), ("stretch_scale", r.stretch_scale)] {
@@ -491,6 +517,14 @@ impl Session {
                         "",
                     ));
                 }
+            }
+            if let Some(x) = r.shape_stiffness.filter(|x| !(x.is_finite() && (0.0..=1e9).contains(x))) {
+                return Err(CommandError::invalid_with(
+                    "regions",
+                    format!("region {k}: shape_stiffness must be in [0, 1e9], got {x}"),
+                    "0..=1e9 (1/s²; 0 = none)",
+                    "",
+                ));
             }
             let vs = select::evaluate(&o.mesh, &o.name, &o.selection, &r.select, SelectMode::Replace)?
                 .vertex_ids(&o.mesh);
@@ -506,6 +540,14 @@ impl Session {
                     for &v in &vs {
                         sc[v as usize] = x;
                     }
+                }
+            }
+            if let Some(x) = r.shape_stiffness {
+                if opts.shape_stiffness.is_empty() {
+                    opts.shape_stiffness.resize(n, 0.0);
+                }
+                for &v in &vs {
+                    opts.shape_stiffness[v as usize] = x;
                 }
             }
         }

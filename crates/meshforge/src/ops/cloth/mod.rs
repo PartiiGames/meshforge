@@ -53,6 +53,8 @@ pub mod presets;
 #[cfg(feature = "modifiers")]
 mod look;
 mod selfcol;
+mod shape;
+pub mod shape_metrics;
 
 pub use collide::{ClothCollider, ColliderHit};
 pub use presets::{fabric_preset, FabricPreset, FABRIC_PRESETS};
@@ -145,6 +147,41 @@ pub struct ClothOptions {
     /// vertices' scales. Values in `[0, 1e6]`. The long-range attachments
     /// to pins ([`ClothOptions::attachments`]) are not scaled.
     pub stretch_scale: Vec<f32>,
+    /// Constraint iterations per substep (default 1): each runs the
+    /// `stretch_iterations` stretch sweeps, the bending pass, the bend
+    /// links and shape matching, with every constraint's XPBD multiplier
+    /// kept over the substep, so more iterations converge further without
+    /// stiffening. 1 is the solver as before, bit for bit. For stiff cloth
+    /// (hats, structured crowns), more iterations at fewer substeps.
+    pub solver_iterations: u32,
+    /// Per-vertex shape-matching stiffness (1/s², per unit mass; empty,
+    /// the default: off): vertices with a value above 0 are covered by
+    /// overlapping clusters of radius `shape_radius` that each pull their
+    /// vertices towards the cluster's best rigid fit of its rest shape
+    /// (Müller et al., "Meshless Deformations Based on Shape Matching",
+    /// SIGGRAPH 2005), so a brim or a structured crown holds its modelled
+    /// shape at any substep count. A cantilevered region sags about
+    /// `|g| / s` under its own weight (1e5: 0.1 mm). Values in `[0, 1e9]`.
+    pub shape_stiffness: Vec<f32>,
+    /// Radius of the shape-matching clusters (m; 0, the default: 4 mean
+    /// rest edges). Larger clusters hold bigger regions rigid.
+    pub shape_radius: f32,
+    /// Shape-matching cluster sizes (default 3): `shape_radius`, then 3x,
+    /// 9x, ... larger, solved coarsest first, so a whole stiff region is
+    /// held as well as its local shape. Values 1..=4.
+    pub shape_levels: u32,
+    /// Chebyshev acceleration of the constraint iterations (Wang, "A
+    /// Chebyshev Semi-Iterative Approach for Accelerating Projective and
+    /// Position-based Dynamics", SIGGRAPH Asia 2015): the estimated
+    /// spectral radius in `[0, 1)`; 0 (the default) is off. Needs
+    /// `solver_iterations` of 3 or more.
+    pub chebyshev_rho: f32,
+    /// Bend links (N/m; 0, the default: none): distance constraints
+    /// between the two vertices opposite each bending hinge and between
+    /// the ends of straight two-edge paths, which resist folding of a
+    /// curved rest shape at first order (Provot's flexion springs; Choi
+    /// and Ko 2002). Scaled per vertex by `bend_scale`.
+    pub bend_links: f32,
 }
 
 impl Default for ClothOptions {
@@ -167,6 +204,12 @@ impl Default for ClothOptions {
             self_collision: false,
             bend_scale: Vec::new(),
             stretch_scale: Vec::new(),
+            solver_iterations: 1,
+            shape_stiffness: Vec::new(),
+            shape_radius: 0.0,
+            shape_levels: 3,
+            chebyshev_rho: 0.0,
+            bend_links: 0.0,
         }
     }
 }
@@ -258,11 +301,28 @@ impl ClothOptions {
                 return bad(k, format!("each scale must be in [0, 1e6], got {x}"));
             }
         }
+        if let Some(x) = self.shape_stiffness.iter().find(|x| !(x.is_finite() && (0.0..=1e9).contains(*x))) {
+            return bad("shape_stiffness", format!("each value must be in [0, 1e9], got {x}"));
+        }
+        if self.solver_iterations == 0 || self.solver_iterations > 64 {
+            return bad(
+                "solver_iterations",
+                format!("must be in 1..=64, got {}", self.solver_iterations),
+            );
+        }
+        nonneg("shape_radius", self.shape_radius, 1e3)?;
+        if self.shape_levels == 0 || self.shape_levels > 4 {
+            return bad("shape_levels", format!("must be in 1..=4, got {}", self.shape_levels));
+        }
+        nonneg("bend_links", self.bend_links, 1e12)?;
+        if !(self.chebyshev_rho.is_finite() && (0.0..1.0).contains(&self.chebyshev_rho)) {
+            return bad("chebyshev_rho", format!("must be in [0, 1), got {}", self.chebyshev_rho));
+        }
         Ok(())
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 struct Stretch {
     i: u32,
     j: u32,
@@ -450,6 +510,67 @@ pub struct ClothSim {
     plane_reach: Vec<f32>,
     /// Self-collision, when on (see `selfcol`).
     selfc: Option<selfcol::SelfCollision>,
+    /// The opt-in stiff-cloth solver parts (`None`: off).
+    stiff: Option<Box<Stiff>>,
+}
+
+/// State of the opt-in stiff-cloth options (`solver_iterations` above 1,
+/// shape matching, bend links, Chebyshev acceleration).
+#[derive(Clone, Debug, Default)]
+struct Stiff {
+    /// Bending and flat-hinge multipliers this substep (iterations > 1).
+    lam_bend: Vec<f32>,
+    lam_iso: Vec<Vec3>,
+    /// `α / h²` of each flat hinge, in [`ClothSim::iso`] order.
+    iso_at: Vec<f32>,
+    /// Bend links, coloured, and their multipliers.
+    links: Colored<Stretch>,
+    lam_links: Vec<f32>,
+    shape: Option<shape::ShapeMatch>,
+    /// Chebyshev: the two previous iterates of the free vertices.
+    cheb: [Vec<Point3>; 2],
+    /// Contact pushes of the in-loop contact passes this substep, per
+    /// free vertex (depth-weighted normal, depth, depth-weighted surface
+    /// velocity), added to the last pass's for friction.
+    contact: Vec<(Vec3, f32, Vec3)>,
+    /// Per vertex slot: its weight multiplier in the shape-matching fit,
+    /// [`SHAPE_CONTACT_WEIGHT`] while in contact (at the last contact
+    /// pass), else 1; empty without shape matching.
+    boost: Vec<f32>,
+}
+
+/// Mass scaling for contact in shape matching: a vertex in contact weighs
+/// this much more in its clusters' fits, so a collider's push moves the
+/// whole stiff region (a hat's band lifts the hat) instead of being undone
+/// by the fit (the push of one ring of a hat's vertices would otherwise
+/// lift it by that ring's share of the mass). After the mass scaling of
+/// Müller, Macklin, Chentanez, Jeschke, Kim, "Unified Particle Physics for
+/// Real-Time Applications" (SIGGRAPH 2014), and the shock propagation of
+/// Guendelman, Bridson, Fedkiw (SIGGRAPH 2003).
+pub(crate) const SHAPE_CONTACT_WEIGHT: f32 = 100.0;
+
+impl Stiff {
+    /// Marks the free vertices the last contact pass pushed.
+    fn mark_contacts(&mut self, free: &[u32], collide: &[(Point3, Vec3, f32, Vec3)]) {
+        if self.boost.is_empty() {
+            return;
+        }
+        for (&i, c) in free.iter().zip(collide) {
+            self.boost[i as usize] = if c.2 > 0.0 { SHAPE_CONTACT_WEIGHT } else { 1.0 };
+        }
+    }
+
+    fn memory_bytes(&self) -> usize {
+        self.lam_bend.capacity() * 4
+            + self.lam_iso.capacity() * 12
+            + self.iso_at.capacity() * 4
+            + self.links.items.capacity() * std::mem::size_of::<Stretch>()
+            + self.lam_links.capacity() * 4
+            + self.shape.as_ref().map_or(0, |s| s.memory_bytes())
+            + (self.cheb[0].capacity() + self.cheb[1].capacity()) * 12
+            + self.contact.capacity() * 28
+            + self.boost.capacity() * 4
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -475,7 +596,11 @@ impl ClothSim {
             return Err(ClothError::NoFaces);
         }
         let n = mesh.vertex_slots();
-        for (k, v) in [("bend_scale", &opts.bend_scale), ("stretch_scale", &opts.stretch_scale)] {
+        for (k, v) in [
+            ("bend_scale", &opts.bend_scale),
+            ("stretch_scale", &opts.stretch_scale),
+            ("shape_stiffness", &opts.shape_stiffness),
+        ] {
             if !v.is_empty() && v.len() != n {
                 return Err(ClothError::BadOption(
                     k,
@@ -809,6 +934,7 @@ impl ClothSim {
 
         let bend = color(bend, |b| b.v, n);
         let iso = color(iso, |b| b.v, n);
+        let stiff = Self::build_stiff(opts, &x, &w, &area_v, &tris, &bend, &iso, h);
         let selfc = if opts.self_collision {
             let mut lens: Vec<f32> = edges.iter().map(|e| e.2).filter(|&l| l > 0.0).collect();
             let mean_edge = lens.iter().sum::<f32>() / lens.len().max(1) as f32;
@@ -878,7 +1004,134 @@ impl ClothSim {
             plane_from: Vec::new(),
             plane_reach: Vec::new(),
             selfc,
+            stiff,
         })
+    }
+
+    /// The opt-in stiff-cloth parts, or `None` when every one is off.
+    #[allow(clippy::too_many_arguments)]
+    fn build_stiff(
+        opts: &ClothOptions,
+        x: &[Point3],
+        w: &[f32],
+        area_v: &[f32],
+        tris: &[[u32; 3]],
+        bend: &Colored<Bend>,
+        iso: &Colored<Iso>,
+        h: f32,
+    ) -> Option<Box<Stiff>> {
+        let n = x.len();
+        let shape_on = opts.shape_stiffness.iter().any(|&s| s > 0.0);
+        if opts.solver_iterations <= 1 && !shape_on && opts.bend_links <= 0.0 && opts.chebyshev_rho <= 0.0 {
+            return None;
+        }
+        let inv_h2 = 1.0 / (h * h);
+        let mut st = Stiff::default();
+        if opts.solver_iterations > 1 {
+            st.lam_bend = vec![0.0; bend.items.len()];
+            st.lam_iso = vec![[0.0; 3]; iso.items.len()];
+            st.iso_at = iso
+                .items
+                .iter()
+                .map(|k| {
+                    let cw: f32 = (0..4).map(|m| k.c[m] * k.c[m] * w[k.v[m] as usize]).sum();
+                    (-1.0 / k.neg_inv_denom - cw).max(0.0)
+                })
+                .collect();
+        }
+        let mass: Vec<f32> = area_v.iter().map(|a| a * opts.density).collect();
+        // Mean rest edge (for the default cluster radius).
+        let mut esum = 0.0f64;
+        let mut ecount = 0usize;
+        for t in tris {
+            for k in 0..3 {
+                esum += length(sub(x[t[(k + 1) % 3] as usize], x[t[k] as usize])) as f64;
+                ecount += 1;
+            }
+        }
+        let mean_edge = (esum / ecount.max(1) as f64) as f32;
+        if opts.bend_links > 0.0 {
+            let key = |a: u32, b: u32| (a.min(b), a.max(b));
+            let mut adj: Vec<Vec<u32>> = vec![Vec::new(); n];
+            let mut pairs: Vec<(u32, u32)> = Vec::new();
+            let mut by_edge: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
+            for t in tris {
+                for k in 0..3 {
+                    let (a, b, c) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
+                    by_edge.entry(key(a, b)).or_default().push(c);
+                    if !adj[a as usize].contains(&b) {
+                        adj[a as usize].push(b);
+                        adj[b as usize].push(a);
+                    }
+                }
+            }
+            let mut hinge: Vec<_> = by_edge.into_iter().filter(|(_, o)| o.len() == 2).collect();
+            hinge.sort_unstable();
+            for (_, o) in hinge {
+                pairs.push(key(o[0], o[1]));
+            }
+            // Straight two-edge paths: neighbours a, b of v more than 150° apart.
+            for (v, nb) in adj.iter().enumerate() {
+                let mut nb = nb.clone();
+                nb.sort_unstable();
+                for (i, &a) in nb.iter().enumerate() {
+                    for &b in &nb[i + 1..] {
+                        let (da, db) = (sub(x[a as usize], x[v]), sub(x[b as usize], x[v]));
+                        let (la, lb) = (length(da), length(db));
+                        if la > 0.0 && lb > 0.0 && dot(da, db) / (la * lb) < -0.866 {
+                            pairs.push(key(a, b));
+                        }
+                    }
+                }
+            }
+            pairs.sort_unstable();
+            pairs.dedup();
+            let mut links = Vec::new();
+            for (a, b) in pairs {
+                let (ai, bi) = (a as usize, b as usize);
+                if w[ai] <= 0.0 && w[bi] <= 0.0 {
+                    continue;
+                }
+                let l = length(sub(x[bi], x[ai]));
+                let area = 0.5 * (area_v[ai] + area_v[bi]);
+                let sc = if opts.bend_scale.is_empty() {
+                    1.0
+                } else {
+                    0.5 * (opts.bend_scale[ai] + opts.bend_scale[bi])
+                };
+                let k = opts.bend_links * sc;
+                if !(l > 0.0 && area > 0.0 && k > 0.0) {
+                    continue;
+                }
+                let at = l * l / (k * area) * inv_h2;
+                if !at.is_finite() {
+                    continue;
+                }
+                links.push(Stretch { i: a, j: b, rest: l, inv_denom: 1.0 / (w[ai] + w[bi] + at), at });
+            }
+            st.lam_links = vec![0.0; links.len()];
+            st.links = color(links, |k| [k.i, k.j, u32::MAX, u32::MAX], n);
+        }
+        if shape_on {
+            let r = if opts.shape_radius > 0.0 { opts.shape_radius } else { 4.0 * mean_edge };
+            st.shape = shape::ShapeMatch::new(x, &mass, w, &opts.shape_stiffness, r, opts.shape_levels, h);
+            if st.shape.is_some() {
+                st.boost = vec![1.0; n];
+            }
+        }
+        if opts.chebyshev_rho > 0.0 && opts.solver_iterations >= 3 {
+            st.cheb = [vec![[0.0; 3]; n], vec![[0.0; 3]; n]];
+        }
+        Some(Box::new(st))
+    }
+
+    /// Shape-matching clusters and the mean clusters per stiff vertex
+    /// (`(0, 0)` without shape matching).
+    pub fn shape_clusters(&self) -> (usize, f32) {
+        self.stiff
+            .as_ref()
+            .and_then(|s| s.shape.as_ref())
+            .map_or((0, 0.0), |s| s.stats())
     }
 
     /// Current positions, by vertex slot.
@@ -941,6 +1194,7 @@ impl ClothSim {
             + self.scratch.collide.capacity() * std::mem::size_of::<(Point3, Vec3, f32, Vec3)>()
             + self.selfc.as_ref().map_or(0, |c| c.memory_bytes())
             + self.motion.as_ref().map_or(0, |m| m.memory_bytes())
+            + self.stiff.as_ref().map_or(0, |s| s.memory_bytes())
     }
 
     /// Simulates one frame against `colliders`.
@@ -1198,26 +1452,30 @@ impl ClothSim {
         // constraints) rather than across the cloth; the alternating
         // sweeps of each substep carry it on. Thread-count independent.
         self.lam.fill(0.0);
-        for _ in 0..self.opts.stretch_iterations {
-            sweep_stretch(
+        if self.stiff.is_some() {
+            self.stiff_constraints(inv_h2, colliders);
+        } else {
+            for _ in 0..self.opts.stretch_iterations {
+                sweep_stretch(
+                    &mut self.x,
+                    &self.w,
+                    &self.stretch,
+                    &mut self.lam,
+                    &self.blocks,
+                    self.small_blocks,
+                    self.sweep_back,
+                );
+                self.sweep_back = !self.sweep_back;
+            }
+            solve_iso(&mut self.x, &self.w, &self.iso, &mut self.scratch.iso);
+            solve_bend(
                 &mut self.x,
                 &self.w,
-                &self.stretch,
-                &mut self.lam,
-                &self.blocks,
-                self.small_blocks,
-                self.sweep_back,
+                &self.bend,
+                inv_h2,
+                &mut self.scratch.bend,
             );
-            self.sweep_back = !self.sweep_back;
         }
-        solve_iso(&mut self.x, &self.w, &self.iso, &mut self.scratch.iso);
-        solve_bend(
-            &mut self.x,
-            &self.w,
-            &self.bend,
-            inv_h2,
-            &mut self.scratch.bend,
-        );
         for a in &self.attach {
             let p = self.pin_pos[a.pin as usize];
             let d = sub(self.x[a.v as usize], p);
@@ -1239,6 +1497,14 @@ impl ClothSim {
             return;
         }
         self.collide(colliders);
+        if let Some(st) = self.stiff.as_deref_mut() {
+            st.mark_contacts(&self.free, &self.scratch.collide);
+            for (c, a) in self.scratch.collide.iter_mut().zip(&st.contact) {
+                c.1 = add(c.1, a.0);
+                c.2 += a.1;
+                c.3 = add(c.3, a.2);
+            }
+        }
         // Coulomb friction on the velocity: a contact pushed out by `depth`
         // this substep took a normal impulse of `depth / h` (per unit mass),
         // so its tangential speed drops by up to `friction * depth / h`.
@@ -1275,6 +1541,87 @@ impl ClothSim {
             }
             self.v[i] = v;
         }
+    }
+
+    /// The constraint pass with the stiff-cloth options: `solver_iterations`
+    /// rounds of stretch, bending (with multipliers), bend links and shape
+    /// matching, Chebyshev-accelerated when asked.
+    fn stiff_constraints<C: Borrow<ClothCollider> + Sync>(&mut self, inv_h2: f32, colliders: &[C]) {
+        let Some(mut st) = self.stiff.take() else {
+            return;
+        };
+        let iters = self.opts.solver_iterations;
+        st.lam_bend.fill(0.0);
+        st.lam_iso.fill([0.0; 3]);
+        st.lam_links.fill(0.0);
+        st.contact.clear();
+        if let Some(sm) = &mut st.shape {
+            sm.begin();
+        }
+        let rho = self.opts.chebyshev_rho;
+        let cheb = !st.cheb[0].is_empty();
+        let mut omega = 1.0f32;
+        for it in 0..iters {
+            if cheb {
+                // cheb[1] = x^(k-1), cheb[0] = x^k (this iteration's start).
+                let [c0, c1] = &mut st.cheb;
+                std::mem::swap(c0, c1);
+                for &i in &self.free {
+                    c0[i as usize] = self.x[i as usize];
+                }
+            }
+            for _ in 0..self.opts.stretch_iterations {
+                sweep_stretch(
+                    &mut self.x,
+                    &self.w,
+                    &self.stretch,
+                    &mut self.lam,
+                    &self.blocks,
+                    self.small_blocks,
+                    self.sweep_back,
+                );
+                self.sweep_back = !self.sweep_back;
+            }
+            if iters > 1 {
+                solve_iso_lam(&mut self.x, &self.w, &self.iso, &st.iso_at, &mut st.lam_iso);
+                solve_bend_lam(&mut self.x, &self.w, &self.bend, inv_h2, &mut st.lam_bend);
+            } else {
+                solve_iso(&mut self.x, &self.w, &self.iso, &mut self.scratch.iso);
+                solve_bend(&mut self.x, &self.w, &self.bend, inv_h2, &mut self.scratch.bend);
+            }
+            for &(s, e) in &st.links.ranges {
+                for (k, lam) in st.links.items[s..e].iter().zip(&mut st.lam_links[s..e]) {
+                    stretch_one(&mut self.x, 0, &self.w, k, lam);
+                }
+            }
+            if let Some(sm) = &mut st.shape {
+                sm.solve(&mut self.x, &self.w, &st.boost);
+            }
+            // Contact inside the loop (all but the last iteration; the
+            // substep's own contact pass follows): the constraints then
+            // see the pushes, so a stiff ring held by contact (a hat's
+            // band) holds instead of being pushed open every substep.
+            // Each pass's pushes add up for friction.
+            if !colliders.is_empty() && it + 1 < iters {
+                self.collide(colliders);
+                st.contact.resize(self.free.len(), ([0.0; 3], 0.0, [0.0; 3]));
+                for (a, c) in st.contact.iter_mut().zip(&self.scratch.collide) {
+                    *a = (add(a.0, c.1), a.1 + c.2, add(a.2, c.3));
+                }
+                st.mark_contacts(&self.free, &self.scratch.collide);
+            }
+            if cheb && it >= 1 {
+                // Wang 2015: ω_1 = 1 (k = 0), ω_2 = 2 / (2 - ρ²), then
+                // ω_{k+1} = 4 / (4 - ρ² ω_k).
+                omega = if it == 1 { 2.0 / (2.0 - rho * rho) } else { 4.0 / (4.0 - rho * rho * omega) };
+                let prev2 = &st.cheb[1];
+                for &i in &self.free {
+                    let i = i as usize;
+                    self.x[i] = add(prev2[i], scale(sub(self.x[i], prev2[i]), omega));
+                }
+            }
+        }
+        self.stiff = Some(st);
     }
 
     /// Finds, per free vertex and collider, the closest surface point
@@ -1986,7 +2333,55 @@ fn solve_iso(x: &mut [Point3], w: &[f32], c: &Colored<Iso>, scratch: &mut Vec<Ve
     }
 }
 
+/// Bending pass with XPBD multipliers kept over the substep's iterations
+/// (`solver_iterations` above 1), colour by colour as [`solve_bend`].
+fn solve_bend_lam(x: &mut [Point3], w: &[f32], c: &Colored<Bend>, inv_h2: f32, lam: &mut [f32]) {
+    const PI: f32 = std::f32::consts::PI;
+    for &(s, e) in &c.ranges {
+        for (k, l) in c.items[s..e].iter().zip(&mut lam[s..e]) {
+            let Some((theta, g)) = dihedral(x, k.v) else {
+                continue;
+            };
+            let mut cval = theta - k.rest;
+            if cval > PI {
+                cval -= 2.0 * PI;
+            } else if cval < -PI {
+                cval += 2.0 * PI;
+            }
+            let at = k.alpha * inv_h2;
+            let mut denom = at;
+            for m in 0..4 {
+                denom += w[k.v[m] as usize] * dot(g[m], g[m]);
+            }
+            if denom <= 0.0 {
+                continue;
+            }
+            let dl = (-cval - at * *l) / denom;
+            *l += dl;
+            bend_apply(x, w, k, dl, &g);
+        }
+    }
+}
+
+/// Flat-hinge pass with XPBD multipliers (see [`solve_bend_lam`]).
+fn solve_iso_lam(x: &mut [Point3], w: &[f32], c: &Colored<Iso>, at: &[f32], lam: &mut [Vec3]) {
+    for &(s, e) in &c.ranges {
+        for ((k, l), &a) in c.items[s..e].iter().zip(&mut lam[s..e]).zip(&at[s..e]) {
+            let mut kv = [0.0f32; 3];
+            for m in 0..4 {
+                kv = add(kv, scale(x[k.v[m] as usize], k.c[m]));
+            }
+            // Δλ = -(K + α̃ λ) / (Σ c² w + α̃); neg_inv_denom = -1 / (Σ c² w + α̃).
+            let dl = scale(add(kv, scale(*l, a)), k.neg_inv_denom);
+            *l = add(*l, dl);
+            iso_apply(x, w, k, dl);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_moving;
+#[cfg(test)]
+mod tests_stiff;

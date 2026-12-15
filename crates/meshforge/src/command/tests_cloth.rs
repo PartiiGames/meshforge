@@ -303,6 +303,10 @@ fn preset_fills_the_fabric_and_fields_override_it() {
             collider_motion: None,
             pin_to: None,
             regions: None,
+            solver_iterations: None,
+            shape_stiffness: None,
+            shape_radius: None,
+            shape_levels: None,
         }
     };
     let opts = |v: Value| Session::cloth_options(&args(v));
@@ -317,7 +321,7 @@ fn preset_fills_the_fabric_and_fields_override_it() {
     let o = opts(json!({"op":"cloth_simulate","object":"cloth"})).unwrap();
     assert_eq!((o.density, o.stretch, o.shear, o.bend, o.damping), (d.density, d.stretch, d.shear, d.bend, d.damping));
     // Every preset name parses and is valid.
-    for p in ["cotton", "silk", "denim", "leather", "rubber", "wool", "jersey"] {
+    for p in ["cotton", "silk", "denim", "leather", "rubber", "wool", "jersey", "twill", "twill_structured", "felt"] {
         let o = opts(json!({"op":"cloth_simulate","object":"cloth","preset":p})).unwrap();
         assert!(o.validate().is_ok(), "{p}");
     }
@@ -451,4 +455,46 @@ fn regions_stiffen_tagged_faces_and_check_their_scales() {
     let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","frames":2,"regions":many}));
     let cap = format!("at most {}", cloth_cmd::MAX_CLOTH_REGIONS);
     assert!(e.to_string().contains(&cap), "{e}");
+}
+
+#[test]
+fn shape_matching_holds_a_strip_and_stiff_presets_turn_it_on() {
+    // The clamped strip of the regions test, 8 substeps: shape matching
+    // (whole cloth, or a region; or a stiff preset) holds it nearly level.
+    let tip = |extra: Value| {
+        let mut s = Session::new();
+        ok(&mut s, json!({"op":"create_primitive","kind":"grid","name":"strip","nx":20,"ny":4,"size_x":0.1,"size_y":0.02}));
+        ok(&mut s, json!({"op":"transform","object":"strip","target":"object","rotate_deg":[-90,0,0]}));
+        ok(&mut s, json!({"op":"select","object":"strip","select":{"in_box":{"min":[-1,-1,-1],"max":[0.0,1,1]}}}));
+        ok(&mut s, json!({"op":"tag","object":"strip","name":"root"}));
+        let mut c = json!({"op":"cloth_simulate","object":"strip","bend":1e-6,"frames":48,"until_rest":false,"substeps":8,
+            "pin":{"in_box":{"min":[-1,-1,-1],"max":[-0.044,1,1]},"domain":"vertices"}});
+        for (k, v) in extra.as_object().unwrap() {
+            c[k] = v.clone();
+        }
+        ok(&mut s, c);
+        positions(&s, "strip").iter().map(|p| p[1]).fold(f32::INFINITY, f32::min)
+    };
+    let plain = tip(json!({}));
+    let held = tip(json!({"shape_stiffness":1e6}));
+    let felt = tip(json!({"preset":"felt"}));
+    let off = tip(json!({"preset":"felt","shape_stiffness":0}));
+    let root = tip(json!({"regions":[{"select":{"tag":"root"},"shape_stiffness":1e6}]}));
+    let iters = tip(json!({"solver_iterations":4}));
+    assert!(plain < -0.08, "plain {plain}");
+    assert!(held > -0.005, "held {held}");
+    assert!(felt > -0.01, "felt {felt}");
+    assert!(off < felt - 0.01, "felt without shape matching {off} vs {felt}");
+    assert!(root > plain + 0.01 && root < held, "root {root}");
+    assert!(iters > plain, "iterations {iters} vs {plain}");
+    let mut s = Session::new();
+    table_cloth(&mut s, 4, 0.5);
+    for (k, v) in [("shape_stiffness", json!(-1)), ("solver_iterations", json!(0)), ("shape_levels", json!(9))] {
+        let mut c = json!({"op":"cloth_simulate","object":"cloth","frames":2});
+        c[k] = v;
+        let e = err(&mut s, c);
+        assert_eq!(e["field"], k, "{e}");
+    }
+    let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","frames":2,"regions":[{"select":{"tag":"x"},"shape_stiffness":-1}]}));
+    assert!(e.to_string().contains("shape_stiffness"), "{e}");
 }

@@ -3779,6 +3779,10 @@ impl Session {
                 collider_motion,
                 pin_to,
                 regions,
+                solver_iterations,
+                shape_stiffness,
+                shape_radius,
+                shape_levels,
             } => self.cloth_simulate(
                 tx,
                 op,
@@ -3805,6 +3809,10 @@ impl Session {
                     collider_motion,
                     pin_to,
                     regions,
+                    solver_iterations,
+                    shape_stiffness,
+                    shape_radius,
+                    shape_levels,
                 },
             ),
             Command::Place {

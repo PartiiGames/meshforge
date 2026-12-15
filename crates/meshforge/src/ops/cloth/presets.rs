@@ -138,9 +138,62 @@ pub const WOOL: FabricPreset = FabricPreset {
 /// Every calibrated preset.
 pub const FABRIC_PRESETS: [FabricPreset; 6] = [COTTON, SILK, DENIM, LEATHER, RUBBER, WOOL];
 
-/// The calibrated preset called `name`, if any.
+/// Cotton twill of a cap crown (about 250 g/m²): not a Blender preset but
+/// published fabric data (Kawabata KES-F ranges for medium cotton twills:
+/// bending rigidity 0.1-0.3 gf·cm²/cm, about 1-3e-5 N·m; shear rigidity
+/// 1-3 gf/cm/°, about 60-170 N/m), with shape matching
+/// ([`shape_stiffness_of`]) so a crown does not ripple.
+pub const TWILL: FabricPreset = FabricPreset {
+    name: "twill",
+    density: 0.25,
+    stretch: 20000.0,
+    shear: 150.0,
+    bend: 2e-5,
+    damping: 1.0,
+};
+
+/// Twill fused to an interfacing or buckram (a structured cap's front
+/// panels): about 20x the bending and 10x the shear of [`TWILL`], 3x its
+/// stretch stiffness, heavier.
+pub const TWILL_STRUCTURED: FabricPreset = FabricPreset {
+    name: "twill_structured",
+    density: 0.4,
+    stretch: 60000.0,
+    shear: 1500.0,
+    bend: 4e-4,
+    damping: 1.0,
+};
+
+/// Stiffened wool hat felt (about 1.5 mm, 450 g/m²): plate bending of a
+/// sheet of Young's modulus about 10 MPa (`E·t³ / 12` = 3e-3 N·m), membrane
+/// stiffness `E·t` (capped at the cloth range), isotropic shear (a
+/// non-woven).
+pub const FELT: FabricPreset = FabricPreset {
+    name: "felt",
+    density: 0.45,
+    stretch: 30000.0,
+    shear: 11000.0,
+    bend: 3e-3,
+    damping: 1.0,
+};
+
+/// The stiff fabrics for hats and caps (not Blender presets; see each).
+pub const SHAPE_PRESETS: [FabricPreset; 3] = [TWILL, TWILL_STRUCTURED, FELT];
+
+/// The shape-matching stiffness (1/s², `ClothOptions::shape_stiffness`)
+/// a stiff fabric is meant to be simulated with, if `name` is one.
+pub fn shape_stiffness_of(name: &str) -> Option<f32> {
+    match name {
+        "twill" => Some(1e4),
+        "twill_structured" => Some(1e5),
+        "felt" => Some(1e5),
+        _ => None,
+    }
+}
+
+/// The preset called `name` (calibrated or stiff), if any.
 pub fn fabric_preset(name: &str) -> Option<FabricPreset> {
-    FABRIC_PRESETS.iter().copied().find(|p| p.name == name)
+    FABRIC_PRESETS.iter().chain(&SHAPE_PRESETS).copied().find(|p| p.name == name)
 }
 
 #[cfg(test)]
