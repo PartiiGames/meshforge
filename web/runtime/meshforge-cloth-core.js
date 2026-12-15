@@ -380,7 +380,6 @@ export class Cloth {
    */
   _pose(isMatrix, index, data) {
     void this._engine; // throws "freed" once freed
-    this._checkDead();
     const field = isMatrix ? 'matrix' : 'pose';
     const a = f32(data, field);
     const n = this._colliderVerts;
@@ -399,6 +398,7 @@ export class Cloth {
       const bad = a.findIndex((v) => !Number.isFinite(v));
       if (bad >= 0) throw fail('invalid_argument', `pose: value ${bad} is ${a[bad]}, needs finite numbers`, { field });
     }
+    this._checkDead(); // after the arguments, as in _step
     if (this._pending === 0) {
       try {
         if (isMatrix) this._engine.setColliderTransform(index, a);
