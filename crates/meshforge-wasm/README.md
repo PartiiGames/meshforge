@@ -89,7 +89,7 @@ scripts/build-wasm.sh            # full, weights, lod and cloth, then a size tab
 scripts/build-wasm.sh full       # web/pkg/meshforge_wasm.js + meshforge_wasm_bg.wasm
 scripts/build-wasm.sh weights    # web/pkg-weights/meshforge_weights.js + _bg.wasm
 scripts/build-wasm.sh lod        # web/pkg-weights-lod/meshforge_weights_lod.js + _bg.wasm
-scripts/build-wasm.sh cloth      # web/pkg-cloth/meshforge_cloth.js + _bg.wasm (opt-level 3)
+scripts/build-wasm.sh cloth      # web/pkg-cloth/meshforge_cloth.js + _bg.wasm (opt-level 3, wasm-opt -O3)
 scripts/build-wasm.sh cloth-threads  # web/pkg-cloth-threads/... (nightly + rust-src)
 node --test web/test/*.test.mjs  # uses the full build
 ```
@@ -98,7 +98,7 @@ The script checks that the wasm-bindgen CLI matches the crate (pinned to
 `=0.2.122`), builds with the `release-wasm` profile (opt-level z, LTO,
 panic=abort; the weights builds use copies of it, `release-wasm-weights` and
 `release-wasm-lod`, so the caches stay apart), runs `wasm-bindgen --target
-web`, then `wasm-opt -Oz` when it is on PATH.
+web`, then `wasm-opt -Oz` when it is on PATH (`-O3` for the cloth builds, which are built for speed).
 
 ## Size
 

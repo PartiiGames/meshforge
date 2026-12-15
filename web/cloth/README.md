@@ -49,8 +49,12 @@ geometry.attributes.position.needsUpdate = geometry.attributes.normal.needsUpdat
 
 Types: `web/runtime/meshforge.d.ts` (`ClothOptions`, `Cloth`, `ClothReport`).
 A GPU solver plugs in with `meshforge.registerClothBackend("gpu", factory)`
-(the engine interface is in `web/runtime/meshforge-cloth-core.js`); `auto`
-then tries it first and falls back to the CPU when it resolves `null`.
+(the engine interface is in `web/runtime/meshforge-cloth-core.js`; the
+factory may be sync or async). `auto` tries it first and falls back to the
+CPU when it returns `null` or throws; `cloth.fallback` (and
+`report().fallback`) says why. `auto` tries only `"gpu"` among registered
+names; a backend under another name runs only when asked for. `step()`
+calls made while one runs wait for it.
 
 ## Threads
 
@@ -69,51 +73,58 @@ the same bits for any thread count (checked: the bench's position hashes).
 Milliseconds per 30 Hz frame (median of 60 after 10 warm-up frames; the
 shirt on the turning form, cotton, stretch iterations 8 unless noted), in
 headless Chromium 143 in a module Worker. One default boat VM (4 vCPU,
-8 GB), sandbox bx_7hzh8rf6, commit f29ba2a, builds without wasm-opt (none
-on the VM). The 1-minute load average was 0.93 to 1.00 at the start of
-every run and 0.99 to 1.74 at the end (the 4-thread runs load the VM
-themselves). Logs: bench-runs/cloth-web-f29ba2a/gate.log in the modelii
-workspace. Every row gave the same position hash in every build and at 1
-and 4 threads, and no vertex inside the form.
+8 GB), sandbox bx_eq82cntz, commit 6e020e7. "Shipped" is the exact file
+the release folder serves (web/pkg-cloth/meshforge_cloth_bg.wasm, opt-level
+3 then `wasm-opt -O3`, Binaryen 125; byte-identical to
+meshforge-cloth_bg.wasm, sha256 83d60c2f...). The 1-minute load average
+was 0.93 to 0.99 at the start of every run and 0.97 to 1.33 at the end
+(the 4-thread run loads the VM itself). Logs:
+bench-runs/cloth-web-6e020e7/gate.log in the modelii workspace. Every
+row gave the same position hash in every build and at 1 and 4 threads,
+and no vertex inside the form.
 
-| vertices | substeps | cloth build, 1 thread | threads build, 1 | threads build, 4 | cloth, 4 stretch iterations |
+| vertices | substeps | shipped, 1 thread | shipped, 4 stretch iterations | threads build, 1 | threads build, 4 |
 |---|---|---|---|---|---|
-| 3,002 | 8 | 30.4 | 27.5 | 28.5 | 25.2 |
-| 3,002 | 16 | 49.4 | 51.8 | 49.3 | 40.8 |
-| 5,866 | 8 | 56.6 | 69.0 | 60.7 | 46.6 |
-| 5,866 | 16 | 96.0 | 123.1 | 124.7 | 77.2 |
-| 12,024 | 8 | 108.6 | 140.0 | 119.1 | 89.8 |
-| 12,024 | 16 | 192.7 | 237.8 | 226.0 | 147.4 |
-| 19,989 | 8 | 181.3 | 219.3 | 180.8 | 144.7 |
-| 19,989 | 16 | 319.0 | 415.4 | 389.8 | 238.7 |
+| 3,002 | 8 | 16.8 | 13.8 | 17.4 | 20.0 |
+| 3,002 | 16 | 30.2 | 22.9 | 31.6 | 32.5 |
+| 5,866 | 8 | 36.4 | 27.8 | 40.8 | 36.8 |
+| 5,866 | 16 | 63.2 | 46.6 | 76.1 | 71.1 |
+| 12,024 | 8 | 71.4 | 54.3 | 82.6 | 63.0 |
+| 12,024 | 16 | 125.5 | 91.7 | 165.0 | 125.6 |
+| 19,989 | 8 | 117.4 | 91.1 | 148.3 | 108.5 |
+| 19,989 | 16 | 206.7 | 150.1 | 247.4 | 206.0 |
 
-* 60 fps (16.7 ms) is not reached at any of these sizes on this CPU path.
-  30 fps (33.3 ms) is reached by the 3k shirt at 8 substeps (30.4 ms, p95
-  31.8; 25.2 ms with 4 stretch iterations). Cost grows with vertices x
-  substeps: 1.0 to 1.3 microseconds per vertex per substep.
-* Threads do not pay on this VM: the threads build is 1.0x to 1.3x slower
-  than the plain build on one thread (atomics, a shared memory), and 4
-  threads bring it back to about the plain build's time, not below. The
-  plain single-thread build is the one to ship; `threads` stays
+* 60 fps (16.7 ms): the 3k shirt with 4 stretch iterations at 8 substeps
+  (13.8 ms, p95 17.2); at 8 iterations it is just over (16.8 ms).
+* 30 fps (33.3 ms): the 3k shirt up to 16 substeps (30.2 ms; 22.9 with 4
+  iterations) and the 6k shirt at 8 substeps with 4 iterations (27.8 ms).
+  Cost grows with vertices x substeps: 0.6 to 0.7 microseconds per vertex
+  per substep.
+* Threads do not pay on this VM: 4 threads on the threads build reach the
+  plain single-thread build's time at 12k and 20k vertices and are slower
+  below. The single-thread build is the one to ship; `threads` stays
   experimental.
-* opt-level 3 for the cloth build: the same build at opt-level z (as the
-  full build) took 126.7 ms (5,866 vertices, 16 substeps) against 96.0 ms
-  (1.32x), and the full build 129.4 ms.
+* An earlier run (another default VM, commit f29ba2a, the same builds
+  without wasm-opt) was 1.5x to 1.8x slower on every row (30.4 ms for 3k
+  at 8 substeps, 319.0 for 20k at 16): wasm-opt and the VM both differ, so
+  that ratio is not wasm-opt's alone. The same cloth build at opt-level z
+  (as the full build) was 1.32x slower than opt-level 3 in that run.
 
 ## Size
 
-wasm bytes, raw and gzip -9. Without wasm-opt: the boat VM above. With
-`wasm-opt -Oz` (Binaryen 125): Luzz, the same commit.
+wasm bytes after wasm-opt (Binaryen 125; -O3 for the cloth builds, -Oz
+for the others), raw and gzip -9, the same boat run.
 
-| build | raw | gzip | raw, wasm-opt | gzip, wasm-opt |
-|---|---|---|---|---|
-| full (with cloth) | 5,042,390 | 1,583,923 | 4,533,679 | 1,668,218 |
-| full without cloth | 5,013,075 | 1,573,465 | 4,509,755 | 1,656,189 |
-| cloth-only, opt-level 3 (shipped) | 413,259 | 168,904 | 380,460 | 164,484 |
-| cloth-only, opt-level z | 335,466 | 125,184 | 301,857 | 128,125 |
-| cloth-threads, opt-level 3 | 574,219 | 215,036 | 529,685 | 209,760 |
+| build | raw | gzip |
+|---|---|---|
+| full (with cloth) | 4,534,232 | 1,668,309 |
+| full without cloth | 4,509,884 | 1,656,679 |
+| weights-only | 782,043 | 314,759 |
+| weights-lod | 883,081 | 358,106 |
+| cloth-only (shipped) | 381,583 | 164,733 |
+| cloth-threads | 532,391 | 209,815 |
 
-Cloth adds about 24 to 29 KB raw and 10 to 12 KB gzipped to the full
-build, so it stays in `full`; `cloth-only` (165 KB gzipped) is the small
-build for a page that needs only cloth. JS: meshforge-cloth_glue.js 18.9
-KB (4.6 KB gzip), meshforge-cloth-core.js 11.7 KB (4.1 KB gzip).
+Cloth adds 24 KB raw and 12 KB gzipped to the full build, so it stays in
+`full`; `cloth-only` (165 KB gzipped) is the small build for a page that
+needs only cloth. JS: meshforge-cloth_glue.js 18.9 KB (4.7 KB gzip),
+meshforge-cloth-core.js 14.2 KB (5.0 KB gzip), meshforge-cloth.js 0.8 KB.
