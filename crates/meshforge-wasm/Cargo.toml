@@ -21,10 +21,23 @@ crate-type = ["cdylib", "rlib"]
 # `weights-lod` adds decimate_glb. scripts/build-wasm.sh builds them.
 [features]
 default = ["full"]
-full = ["command", "weights", "uv", "boolean", "bevel", "modifiers", "decimate", "ttf", "bake", "png", "texgen"]
+full = ["command", "weights", "uv", "boolean", "bevel", "modifiers", "decimate", "ttf", "bake", "png", "texgen", "cloth"]
 weights-only = ["weights"]
 ## weights-only plus `decimate_glb` (LOD tiers).
 weights-lod = ["weights", "decimate"]
+## The streaming `ClothEngine` (garment + moving colliders + bound pins,
+## stepped from JS, positions and normals read in place). `cloth-only` is
+## the small build for shirt viewers (web/pkg-cloth): no command API.
+## meshforge builds `ops::cloth` (and the BVH it collides with) with any
+## of weights/command/boolean/decimate; `decimate` has no dependencies and
+## the linker drops its unused code.
+cloth = ["dep:serde_json", "meshforge/decimate"]
+cloth-only = ["cloth"]
+## wasm threads for the cloth solver (rayon over Web Workers through
+## wasm-bindgen-rayon; needs nightly, `+atomics,+bulk-memory` and
+## `-Z build-std`, and a cross-origin isolated page): `scripts/build-wasm.sh
+## cloth-threads`. Experimental, not in any shipped build.
+threads = ["cloth", "meshforge/rayon", "dep:rayon", "dep:wasm-bindgen-rayon"]
 ## The JSON command `Session` and preview buffers.
 command = ["meshforge/command", "dep:serde_json"]
 ## `auto_weights_glb` / `transfer_weights_glb` (glb in, skinned glb out).
@@ -51,3 +64,6 @@ serde_json = { version = "1", optional = true }
 # Pinned to the wasm-bindgen CLI version used by scripts/build-wasm.sh; the
 # two must match exactly.
 wasm-bindgen = "=0.2.122"
+# `threads` only (MIT OR Apache-2.0 both).
+rayon = { version = "1", optional = true }
+wasm-bindgen-rayon = { version = "1.3", optional = true, features = ["no-bundler"] }

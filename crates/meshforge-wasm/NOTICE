@@ -59,6 +59,11 @@ Runtime dependencies of crates/meshforge-wasm (in addition to the above):
 - wasm-bindgen =0.2.122 (MIT OR Apache-2.0), https://github.com/wasm-bindgen/wasm-bindgen
   - wasm-bindgen-shared, once_cell, cfg-if, rustversion (all MIT OR Apache-2.0); build time only:
     wasm-bindgen-macro, wasm-bindgen-macro-support, bumpalo, syn 2 (all MIT OR Apache-2.0)
+- With feature "threads" only (the experimental cloth-threads build; no shipped build has it):
+  wasm-bindgen-rayon 1.3 (Apache-2.0), https://github.com/RReverser/wasm-bindgen-rayon, its
+  feature "no-bundler"; rayon 1 (listed above); js-sys, web-sys (MIT OR Apache-2.0); wasm_sync
+  (MIT OR Apache-2.0); futures-util, futures-core, futures-task (MIT OR Apache-2.0);
+  pin-project-lite (Apache-2.0 OR MIT); slab (MIT).
 - Build tools (not linked): wasm-bindgen CLI (MIT OR Apache-2.0), Binaryen wasm-opt (Apache-2.0).
 
 Runtime dependencies of crates/meshforge-cli (binary `meshforge`), in addition

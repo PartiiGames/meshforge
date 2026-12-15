@@ -5,6 +5,8 @@
 #   scripts/build-wasm.sh full       # web/pkg/meshforge_wasm{.js,_bg.wasm}
 #   scripts/build-wasm.sh weights    # web/pkg-weights/meshforge_weights{.js,_bg.wasm}
 #   scripts/build-wasm.sh lod        # web/pkg-weights-lod/meshforge_weights_lod{.js,_bg.wasm}
+#   scripts/build-wasm.sh cloth      # web/pkg-cloth/meshforge_cloth{.js,_bg.wasm}
+#   scripts/build-wasm.sh cloth-threads  # web/pkg-cloth-threads/... (nightly; not in `all`)
 #
 # full: every feature (command Session, preview buffers, weights, booleans,
 #   UV, bevel, modifiers, decimate); the preview page and web/test use it.
@@ -14,6 +16,13 @@
 #   the builds keep separate caches.
 # lod: weights plus decimate_glb (`--features weights-lod`), for LOD tiers.
 #   Built by `all` too, so the size table shows what decimate costs.
+# cloth: `--no-default-features --features cloth-only`: the streaming
+#   ClothEngine alone (a garment on moving colliders), for shirt viewers.
+# cloth-threads: cloth with the `threads` feature (rayon on Web Workers via
+#   wasm-bindgen-rayon). Needs a nightly toolchain with rust-src
+#   (NIGHTLY=nightly-YYYY-MM-DD, default `nightly`), and a page served
+#   cross-origin isolated (COOP same-origin + COEP require-corp) for
+#   SharedArrayBuffer. Experimental: only the timing harness uses it.
 #
 # Needs the wasm32-unknown-unknown target and the wasm-bindgen CLI at the
 # exact version pinned in crates/meshforge-wasm/Cargo.toml. Runs wasm-opt -Oz
@@ -23,8 +32,8 @@ cd "$(dirname "$0")/.."
 
 WHICH=${1:-all}
 case "$WHICH" in
-  all | full | weights | lod) ;;
-  *) echo "usage: $0 [all|full|weights|lod]" >&2; exit 2 ;;
+  all | full | weights | lod | cloth | cloth-threads) ;;
+  *) echo "usage: $0 [all|full|weights|lod|cloth|cloth-threads]" >&2; exit 2 ;;
 esac
 
 WASM_BINDGEN=${WASM_BINDGEN:-$(command -v wasm-bindgen || echo "${CARGO_HOME:-$HOME/.cargo}/bin/wasm-bindgen")}
@@ -40,10 +49,11 @@ WASM_OPT=${WASM_OPT:-$(command -v wasm-opt || true)}
 SIZES=()
 
 # build <label> <profile> <out dir> <out name> [cargo feature args...]
+# MF_CARGO (default cargo) runs the build: the threads build passes nightly.
 build() {
   local label=$1 profile=$2 out=$3 name=$4
   shift 4
-  cargo build -p meshforge-wasm --target wasm32-unknown-unknown --profile "$profile" "$@"
+  ${MF_CARGO:-cargo} build -p meshforge-wasm --target wasm32-unknown-unknown --profile "$profile" "$@"
   mkdir -p "$out"
   # The name section (function names for stack traces and profilers) is 47%
   # of the full build's bytes (2.8 of 5.9 MB in 0.4.0) and 20% of its gzip;
@@ -57,7 +67,7 @@ build() {
   if [ -n "$WASM_OPT" ] && [ "$WASM_OPT" != none ]; then
     "$WASM_OPT" -Oz --strip-debug --strip-producers \
       --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext \
-      --enable-mutable-globals --enable-reference-types --enable-multivalue \
+      --enable-mutable-globals --enable-reference-types --enable-multivalue --enable-threads \
       "$wasm" -o "$wasm.opt"
     mv "$wasm.opt" "$wasm"
   else
@@ -79,6 +89,27 @@ fi
 if [ "$WHICH" = all ] || [ "$WHICH" = lod ]; then
   build lod release-wasm-lod web/pkg-weights-lod meshforge_weights_lod \
     --no-default-features --features weights-lod
+fi
+
+if [ "$WHICH" = all ] || [ "$WHICH" = cloth ]; then
+  build cloth release-wasm-cloth web/pkg-cloth meshforge_cloth \
+    --no-default-features --features cloth-only
+fi
+if [ "$WHICH" = cloth-threads ]; then
+  # Shared memory for the workers: the std library is rebuilt with atomics
+  # and the module links a shared, imported memory with its TLS exports
+  # (wasm-bindgen's threads transform needs them). RUSTFLAGS is exported in
+  # a subshell so it stays scoped to this build.
+  row=$(mktemp)
+  (
+    export RUSTFLAGS="-C target-feature=+atomics,+bulk-memory,+mutable-globals -C link-arg=--shared-memory -C link-arg=--max-memory=1073741824 -C link-arg=--import-memory -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align -C link-arg=--export=__tls_base -C link-arg=--export=__heap_base"
+    MF_CARGO="cargo +${NIGHTLY:-nightly}"
+    build cloth-mt release-wasm-cloth-mt web/pkg-cloth-threads meshforge_cloth_threads \
+      --no-default-features --features threads -Z build-std=panic_abort,std
+    echo "${SIZES[-1]}" > "$row"
+  )
+  SIZES+=("$(cat "$row")")
+  rm -f "$row"
 fi
 
 echo
