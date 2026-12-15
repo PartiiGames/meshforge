@@ -9,7 +9,9 @@
 //! With the `weights` feature (in both the full and the `weights-only`
 //! build), `auto_weights_glb` and `transfer_weights_glb` take glb bytes and
 //! return a skinned glb plus a JSON report. With `decimate` (full and
-//! `weights-lod`), `decimate_glb` simplifies every mesh of a glb.
+//! `weights-lod`), `decimate_glb` simplifies every mesh of a glb. With
+//! `cloth` (full and `cloth-only`), `ClothEngine` steps a garment on moving
+//! colliders frame by frame, its positions and normals read in place.
 #![forbid(unsafe_code)]
 
 #[cfg(feature = "command")]
@@ -28,6 +30,15 @@ pub use session::{MeshBuffers, Session};
 pub fn ops_schema_json() -> String {
     meshforge::command::schema::ops_schema().to_string()
 }
+
+#[cfg(feature = "cloth")]
+mod cloth;
+#[cfg(feature = "cloth")]
+pub use cloth::{cloth_presets_json, ClothEngine};
+/// Starts the cloth solver's thread pool (`threads` build): call
+/// `await initThreadPool(n)` once before stepping.
+#[cfg(feature = "threads")]
+pub use wasm_bindgen_rayon::init_thread_pool;
 
 #[cfg(any(feature = "weights", feature = "decimate"))]
 mod glb;
@@ -84,6 +95,8 @@ pub fn build_info() -> String {
             cfg!(feature = "modifiers") || cfg!(feature = "command"),
         ),
         ("ttf", cfg!(feature = "ttf")),
+        ("cloth", cfg!(feature = "cloth")),
+        ("threads", cfg!(feature = "threads")),
     ]
     .into_iter()
     .filter_map(|(n, on)| on.then_some(n))
