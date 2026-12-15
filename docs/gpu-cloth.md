@@ -246,6 +246,26 @@ both modes, transfer included; the 1-minute load average is checked at the
 start, above 1 aborts, and logged at the end). Lavapipe is never used for
 timing.
 
+## 6b. Browser check
+
+Headless Chromium (Playwright's build 1223, `chrome-linux64`) on Luzz,
+page served from `http://127.0.0.1` (WebGPU needs a secure context;
+`about:blank` and `data:` URLs have no `navigator.gpu`), flags
+`--enable-unsafe-webgpu` (with or without `--enable-features=Vulkan`):
+`navigator.gpu` is there, `requestAdapter()` gives SwiftShader
+(`vendor: google`, `architecture: swiftshader`, `isFallbackAdapter: true`,
+256 invocations per workgroup, 10 storage buffers per stage; the cloth
+shader needs 256 and 4), and a compute dispatch with a readback works. So
+headless Chromium can run the GPU cloth's correctness and smoke tests.
+
+Not done in this slice: the wasm API for `GpuCloth` (it compiles for
+wasm32 with the feature: `cargo clippy --target wasm32-unknown-unknown
+--features gpu,...` is in the gate) and the page that drives it. One gap
+found: wgpu 29 maps a browser adapter's info to an empty name and
+`DeviceType::Other`, so `auto` cannot see that SwiftShader is software.
+The wasm API will take the answer from JS (`adapter.info.isFallbackAdapter`
+or `architecture == "swiftshader"`) and pass it in.
+
 ## 7. Next
 
 In order (each a reviewed slice):
