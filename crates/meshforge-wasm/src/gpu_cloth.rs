@@ -165,6 +165,10 @@ impl GpuClothEngine {
         if span == 0 {
             return Err(JsError::new("span: must be at least 1"));
         }
+        // The same work budget as the CPU engine (before the state is taken).
+        if let Some(st) = self.state.borrow().as_ref() {
+            st.engine.check_work(frames)?;
+        }
         let mut st = self.state.borrow_mut().take().ok_or_else(busy)?;
         if let Some(why) = &st.dead {
             let e = dead_error(why);

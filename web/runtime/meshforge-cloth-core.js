@@ -52,6 +52,19 @@ function poseRefused(collider, isMatrix, cause, backend) {
   return e;
 }
 
+/**
+ * The field an engine error names ("field: what is wrong"), as the option
+ * is spelled in JS: the engine's snake_case JSON keys become their
+ * camelCase option names (`shape_levels` -> `shapeLevels`), keeping any
+ * `[i]` suffix; other names (`mesh`, `frames`, `colliders`) stay.
+ */
+export function engineField(msg) {
+  const field = /^([A-Za-z_ .\[\]0-9]+): /.exec(msg)?.[1];
+  if (!field) return undefined;
+  const m = /^([A-Za-z_]+)(.*)$/.exec(field);
+  return m && JS_KEYS[m[1]] ? JS_KEYS[m[1]] + m[2] : field;
+}
+
 /** Runs `f`, turning the engine's errors ("field: what is wrong") into MeshforgeError. */
 const wrap = (code, f) => {
   try {
@@ -59,8 +72,10 @@ const wrap = (code, f) => {
   } catch (e) {
     if (e instanceof MeshforgeError) throw e;
     const msg = String(e?.message ?? e);
-    const field = /^([A-Za-z_ .\[\]0-9]+): /.exec(msg)?.[1];
-    throw new MeshforgeError({ code, message: msg, ...(field ? { field } : {}) }, { cause: e });
+    const field = engineField(msg);
+    // A step refused for its size is the caller's to change.
+    const c = field === 'frames' || field === 'span' ? 'invalid_argument' : code;
+    throw new MeshforgeError({ code: c, message: msg, ...(field ? { field } : {}) }, { cause: e });
   }
 };
 
@@ -88,6 +103,8 @@ const SOLVER_KEYS = {
   bendScale: 'bend_scale',
   stretchScale: 'stretch_scale',
 };
+/** The engine's JSON keys -> the option keys (camelCase), for error fields. */
+const JS_KEYS = Object.fromEntries(Object.entries(SOLVER_KEYS).map(([k, j]) => [j, k]));
 /** Options that may be one value per vertex (an array or a typed array). */
 const PER_VERTEX_KEYS = ['shapeStiffness', 'bendScale', 'stretchScale'];
 /** Presets that turn shape matching on (as the engine's SHAPE_PRESETS). */
@@ -185,7 +202,17 @@ export function clothOptions(opts) {
     return { vertices, collider };
   });
   const solver = {};
-  for (const [k, j] of Object.entries(SOLVER_KEYS)) if (opts[k] !== undefined) solver[j] = opts[k];
+  for (const [k, j] of Object.entries(SOLVER_KEYS)) {
+    const v = opts[k];
+    if (v === undefined) continue;
+    // NaN and Infinity would reach the engine as JSON null.
+    if (typeof v === 'number' && !Number.isFinite(v)) throw fail('invalid_argument', `${k} must be a finite number, got ${v}`, { field: k });
+    if (Array.isArray(v) || (ArrayBuffer.isView(v) && !(v instanceof DataView))) {
+      const i = Array.prototype.findIndex.call(v, (x) => typeof x === 'number' && !Number.isFinite(x));
+      if (i >= 0) throw fail('invalid_argument', `${k}[${i}] must be a finite number, got ${v[i]}`, { field: `${k}[${i}]` });
+    }
+    solver[j] = v;
+  }
   for (const k of PER_VERTEX_KEYS) {
     const v = opts[k];
     if (v === undefined || typeof v === 'number') continue;

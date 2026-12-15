@@ -579,17 +579,24 @@ test('stiff cloth: shape matching, the stiff presets and per-vertex fields', asy
   for (const extra of [{ bendScale: new Float32Array(s.n).fill(1e3) }, { stretchScale: Array(s.n).fill(0.5) }]) {
     assert.notEqual((await tip(extra)).h, plain.h, JSON.stringify(Object.keys(extra)));
   }
-  // Refusals name the field.
+  // Refusals name the field as the option is spelled (camelCase, with any [i]).
   for (const [extra, field] of [
-    [{ shapeStiffness: -1 }, 'shape_stiffness'],
-    [{ shapeStiffness: [1, 2] }, 'shape_stiffness'],
-    [{ bendScale: [1, 2] }, 'bend_scale'],
-    [{ stretchScale: Array(s.n).fill(NaN) }, 'stretch_scale'],
+    [{ shapeStiffness: -1 }, 'shapeStiffness'],
+    [{ shapeStiffness: [1, 2] }, 'shapeStiffness'],
+    [{ shapeStiffness: [] }, 'shapeStiffness'],
+    [{ bendScale: [1, 2] }, 'bendScale'],
+    [{ bendScale: new Float32Array(0) }, 'bendScale'],
+    [{ stretchScale: [] }, 'stretchScale'],
+    [{ stretchScale: Array(s.n).fill(NaN) }, 'stretchScale[0]'],
     [{ shapeStiffness: 'x' }, 'shapeStiffness'],
-    [{ solverIterations: 0 }, 'solver_iterations'],
-    [{ shapeLevels: 9 }, 'shape_levels'],
+    [{ shapeStiffness: NaN }, 'shapeStiffness'],
+    [{ shapeRadius: Infinity }, 'shapeRadius'],
+    [{ gravity: [0, NaN, 0] }, 'gravity[1]'],
+    [{ solverIterations: 0 }, 'solverIterations'],
+    [{ shapeLevels: 9 }, 'shapeLevels'],
+    [{ stretchIterations: 0 }, 'stretchIterations'],
   ]) {
-    await assert.rejects(mf.cloth({ mesh: s.mesh, pins: s.pins, backend: 'cpu', ...extra }), (e) => e.code === 'invalid_argument' && e.error.field === field, JSON.stringify(extra));
+    await assert.rejects(mf.cloth({ mesh: s.mesh, pins: s.pins, backend: 'cpu', ...extra }), (e) => e.code === 'invalid_argument' && e.error.field === field && !/null/.test(e.message), `${JSON.stringify(Object.keys(extra))} ${field}`);
   }
 });
 
@@ -744,3 +751,26 @@ test('garment: the default shirt has the same bits as the native build (GARMENT_
   assert.equal(fnv(g.positions), GARMENT_HASH);
 });
 
+
+test('cloth budgets: memory refused at creation, a step too long refused, as cloth_simulate', async () => {
+  // A 400 x 400 grid (160,801 vertices): fine plain, but felt with four
+  // shape-matching levels would need about 1.1 GiB (7 KiB per vertex).
+  const n = 400;
+  const pos = new Float32Array((n + 1) * (n + 1) * 3);
+  for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) pos.set([i / n, 1, j / n], 3 * (j * (n + 1) + i));
+  const idx = new Uint32Array(n * n * 4);
+  for (let j = 0, k = 0; j < n; j++) for (let i = 0; i < n; i++, k += 4) { const a = j * (n + 1) + i; idx.set([a, a + n + 1, a + n + 2, a + 1], k); }
+  const big = { positions: pos, indices: idx, faceSizes: new Uint32Array(n * n).fill(4) };
+  await assert.rejects(mf.cloth({ mesh: big, preset: 'felt', shapeLevels: 4, backend: 'cpu' }), (e) => e.code === 'invalid_argument' && e.error.field === 'shapeLevels' && /MiB/.test(e.message), 'memory');
+  const plain = await mf.cloth({ mesh: big, preset: 'felt', shapeStiffness: 0, backend: 'cpu' });
+  plain.free();
+  // Work: 105 vertices x 256 substeps x 64 iterations is 1.7M vertex-substeps
+  // a frame; 2^28 allows 156 frames in one call.
+  const s = strip();
+  const c = await mf.cloth({ mesh: s.mesh, pins: s.pins, substeps: 256, solverIterations: 64, backend: 'cpu' });
+  await assert.rejects(c.step(200), (e) => e.code === 'invalid_argument' && e.error.field === 'frames' && /fewer frames/.test(e.message), 'work');
+  assert.equal(c.frame, 0);
+  await c.step(1);
+  assert.equal(c.frame, 1);
+  c.free();
+});

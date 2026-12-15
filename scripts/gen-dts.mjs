@@ -606,7 +606,10 @@ const API = `declare module "meshforge" {
      * pose_refused if the backend refused a queued collider pose
      * (MeshforgeError.collider, .others; the other poses still apply).
      * frames and onFrame are checked first: a bad call keeps the refusal
-     * for the next step().
+     * for the next step(). A call that would do more than cloth_simulate's
+     * work budget (vertices x colliders and shape levels x substeps x
+     * solverIterations x frames, about 2.7e8) is refused with
+     * invalid_argument, field "frames": step fewer frames per call.
      */
     step(frames?: number, onFrame?: (frame: number, cloth: Cloth) => void): Promise<ClothStepInfo>;
     report(): ClothReport;
@@ -638,7 +641,12 @@ const API = `declare module "meshforge" {
   }
   export interface ClothPresetInfo { name: ClothPreset; density: number; stretch: number; shear: number; bend: number; damping: number; /** The stiff presets only. */ shape_stiffness?: number }
 
-  /** A cloth simulation (full and cloth-only builds; the weights-only build throws not_in_build). */
+  /**
+   * A cloth simulation (full and cloth-only builds; the weights-only build throws not_in_build).
+   * A cloth whose estimated memory (cloth_simulate's estimate: about 0.8 KiB a vertex, up to 1.5 KiB
+   * more per shape level, 448 bytes a collider triangle) passes 1 GiB is refused with
+   * invalid_argument naming mesh, shapeLevels or colliders.
+   */
   export function cloth(opts: ClothOptions): Promise<Cloth>;
   /**
    * Adds a cloth backend: factory returns (or resolves) an engine, or null

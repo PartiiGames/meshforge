@@ -12,7 +12,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { createApi } from '../runtime/meshforge-core.js';
-import { cap, bill, head, bandZ, loopPose, poseMatrix, capOptions, BILL_GAP } from './cap.js';
+import { cap, bill, billLook, head, bandZ, loopPose, poseMatrix, capOptions, BILL_GAP } from './cap.js';
 
 const q = new URLSearchParams(location.search);
 const BUILDS = {
@@ -66,7 +66,7 @@ const headForm = head();
 const billCollider = bill(zb, BILL_GAP);
 headGroup.add(mesh(headForm, new THREE.MeshStandardMaterial({ color: 0xd9cbb4, roughness: 0.8 })));
 const capColor = 0x2f5d8a;
-headGroup.add(mesh(bill(zb, 0), new THREE.MeshStandardMaterial({ color: capColor, roughness: 0.85 })));
+headGroup.add(mesh(billLook(zb), new THREE.MeshStandardMaterial({ color: capColor, roughness: 0.85 })));
 {
   const stand = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.04, 0.12, 32), new THREE.MeshStandardMaterial({ color: 0x5b4636, roughness: 0.6 }));
   stand.rotation.x = Math.PI / 2;
@@ -187,6 +187,6 @@ renderer.setAnimationLoop(async () => {
   }
   const sorted = frameMs.slice().sort((a, b) => a - b);
   const med = sorted.length ? sorted[sorted.length >> 1] : 0;
-  stats.textContent = `${cloth.vertexCount} vertices  ${cloth.backend}  ${$('kind').value}\nstep ${med.toFixed(1)} ms (median of ${sorted.length})  frame ${cloth.frame}`;
+  stats.textContent = `${cloth.vertexCount} vertices  ${cloth.backend}  ${$('kind').value}\nstep ${med.toFixed(1)} ms (median of ${sorted.length})  frame ${cloth.frame}\nwall clock here, sharing the CPU with drawing: not a benchmark`;
   renderer.render(scene, camera);
 });

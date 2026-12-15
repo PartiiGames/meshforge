@@ -14,6 +14,7 @@
 //! The solver is `meshforge::ops::cloth::ClothSim` (XPBD, deterministic:
 //! the same bits native and wasm32, any thread count).
 
+use meshforge::ops::cloth::budget;
 use meshforge::ops::cloth::presets::{shape_stiffness_of, SHAPE_PRESETS};
 use meshforge::ops::cloth::{
     fabric_preset, ClothCollider, ClothOptions, ClothReport, ClothSim, FabricPreset,
@@ -73,7 +74,9 @@ struct Parsed {
     /// `shape_stiffness` for every vertex (a number, or the preset's).
     shape_all: Option<f32>,
     /// Per-vertex `shape_stiffness`, `bend_scale`, `stretch_scale` arrays.
-    per_vertex: [(&'static str, Vec<f32>); 3],
+    /// Per-vertex fields as given (`None`: not given), checked against the
+    /// vertex count in `ClothEngine::new`.
+    per_vertex: [(&'static str, Option<Vec<f32>>); 3],
     /// `shape_radius` or `shape_levels` was given.
     shape_shape: bool,
 }
@@ -115,6 +118,8 @@ pub struct ClothEngine {
     pins_bound: usize,
     /// `shape_radius` or `shape_levels` was given (for the warning).
     shape_shape: bool,
+    /// The colliders' triangles, for the memory and work budgets.
+    collider_tris: u64,
 }
 
 fn err(field: &str, m: impl std::fmt::Display) -> JsError {
@@ -178,8 +183,7 @@ fn parse_options(json: &str) -> Result<Parsed, String> {
     let mut opts = ClothOptions::default();
     let mut preset = "default";
     let mut shape_all = None;
-    let mut per_vertex: [(&'static str, Vec<f32>); 3] =
-        [("shape_stiffness", Vec::new()), ("bend_scale", Vec::new()), ("stretch_scale", Vec::new())];
+    let mut per_vertex: [(&'static str, Option<Vec<f32>>); 3] = [("shape_stiffness", None), ("bend_scale", None), ("stretch_scale", None)];
     if let Some(p) = o.get("preset") {
         let name = p.as_str().ok_or_else(|| msg("preset", "must be a string"))?;
         let fp = if name == "jersey" {
@@ -225,13 +229,14 @@ fn parse_options(json: &str) -> Result<Parsed, String> {
                     return Err(msg(k, format!("must be 0 or more, got {v}")));
                 }
                 shape_all = Some(v);
+                per_vertex[0].1 = None;
             }
             "shape_stiffness" => {
                 shape_all = None;
-                per_vertex[0].1 = numbers(val, k)?;
+                per_vertex[0].1 = Some(numbers(val, k)?);
             }
-            "bend_scale" => per_vertex[1].1 = numbers(val, k)?,
-            "stretch_scale" => per_vertex[2].1 = numbers(val, k)?,
+            "bend_scale" => per_vertex[1].1 = Some(numbers(val, k)?),
+            "stretch_scale" => per_vertex[2].1 = Some(numbers(val, k)?),
             _ => unreachable!("checked above"),
         }
     }
@@ -319,8 +324,9 @@ impl ClothEngine {
         let n = pos.len();
         // Per-vertex fields: one value per vertex, in the input order.
         for (k, v) in per_vertex {
-            if !v.is_empty() && v.len() != n {
-                return Err(err(k, format!("has {} values; the mesh has {n} vertices (or give one number)", v.len())));
+            let Some(v) = v else { continue };
+            if v.len() != n {
+                return Err(err(k, format!("has {} values; the mesh has {n} vertices (give one per vertex, or one number)", v.len())));
             }
             match k {
                 "shape_stiffness" => opts.shape_stiffness = v,
@@ -376,7 +382,7 @@ impl ClothEngine {
         let tris: Vec<u32> = mesh.to_triangles().into_iter().flatten().collect();
         let mut normals = vec![0.0; n * 3];
         vertex_normals(&pos, &tris, &mut normals);
-        Ok(ClothEngine {
+        let engine = ClothEngine {
             mesh,
             opts,
             preset,
@@ -389,7 +395,10 @@ impl ClothEngine {
             normals,
             pins_bound: 0,
             shape_shape,
-        })
+            collider_tris: 0,
+        };
+        engine.check_memory(0, 0)?;
+        Ok(engine)
     }
 
     /// Adds a collider (a closed surface such as a mannequin, or a floor
@@ -408,8 +417,12 @@ impl ClothEngine {
             return Err(err("collider indices", "needs 3 indices per triangle"));
         }
         let tris: Vec<[u32; 3]> = indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+        // Before the collider is built (its BVH is most of its memory).
+        self.check_memory(tris.len() as u64, 1)?;
+        let tris_len = tris.len() as u64;
         let collider = ClothCollider::from_triangles_moving(pos.clone(), tris)
             .ok_or_else(|| err("collider indices", "has no triangles or an index out of range"))?;
+        self.collider_tris += tris_len;
         self.colliders.push(collider);
         self.meta.push(ColliderMeta { rest: pos, target: None, from: None, done: 0 });
         Ok(self.colliders.len() as u32 - 1)
@@ -485,6 +498,7 @@ impl ClothEngine {
     }
 
     fn build(&mut self) -> Result<(), JsError> {
+        self.check_memory(0, 0)?;
         let mut all: Vec<u32> = self.pins.iter().flat_map(|p| p.verts.iter().copied()).collect();
         all.sort_unstable();
         all.dedup();
@@ -521,6 +535,7 @@ impl ClothEngine {
         if span == 0 {
             return Err(err("span", "must be at least 1"));
         }
+        self.check_work(frames)?;
         if self.sim.is_none() {
             self.build()?;
         }
@@ -721,6 +736,81 @@ pub fn cloth_presets_json() -> String {
         .collect(),
     )
     .to_string()
+}
+
+/// The budgets of `cloth_simulate` (`meshforge::ops::cloth::budget`),
+/// applied before anything big is allocated or run: an allocation failure
+/// would abort the wasm instance (every object on the page with it), and a
+/// long step freezes the page.
+impl ClothEngine {
+    /// Whether the stiff state is kept (shape matching or more than one
+    /// solver iteration), and the shape-matching levels (0 when it is off).
+    fn stiff_levels(&self) -> (bool, u64) {
+        let shape = self.opts.shape_stiffness.iter().any(|&s| s > 0.0);
+        let levels = if shape { self.opts.shape_levels as u64 } else { 0 };
+        (shape || self.opts.solver_iterations > 1, levels)
+    }
+
+    /// Refuses (field `mesh`, `shape_levels` or `colliders`) when the cloth
+    /// with `more_colliders` more colliders of `more_tris` triangles would
+    /// need more than `MAX_CLOTH_BYTES` (1 GiB).
+    fn check_memory(&self, more_tris: u64, more_colliders: u64) -> Result<(), JsError> {
+        let verts = self.start.len() as u64;
+        let colliders = self.colliders.len() as u64 + more_colliders;
+        let tris = self.collider_tris + more_tris;
+        let (stiff, levels) = self.stiff_levels();
+        let (cloth, coll) = budget::estimate_bytes(verts, colliders, tris, self.opts.self_collision, stiff, levels);
+        let bytes = cloth.saturating_add(coll);
+        if bytes <= budget::MAX_CLOTH_BYTES {
+            return Ok(());
+        }
+        let field = if coll > cloth {
+            "colliders"
+        } else if levels > 0 {
+            let (no_shape, _) = budget::estimate_bytes(verts, colliders, tris, self.opts.self_collision, stiff, 0);
+            if no_shape.saturating_add(coll) <= budget::MAX_CLOTH_BYTES { "shape_levels" } else { "mesh" }
+        } else {
+            "mesh"
+        };
+        Err(err(
+            field,
+            format!(
+                "{verts} cloth vertices with {colliders} collider(s) of {tris} triangles need about {} MiB, over the {} MiB a cloth may use (shape matching adds up to 1.5 KiB per vertex per level); use a coarser cloth or colliders, fewer colliders, or fewer shapeLevels",
+                bytes >> 20,
+                budget::MAX_CLOTH_BYTES >> 20
+            ),
+        ))
+    }
+
+    /// Refuses (field `frames`) a step of `frames` frames that would do more
+    /// than `MAX_CLOTH_WORK` vertex-substeps (about 30 s on one core), as
+    /// `cloth_simulate` does. Every collider is charged as moving.
+    pub(crate) fn check_work(&self, frames: u32) -> Result<(), JsError> {
+        let verts = self.start.len() as u64;
+        let (_, levels) = self.stiff_levels();
+        let substeps = (self.opts.substeps as u64).saturating_mul(self.opts.solver_iterations.max(1) as u64);
+        let work = budget::estimate_work(
+            verts,
+            self.colliders.len() as u64,
+            self.collider_tris,
+            self.collider_tris,
+            frames as u64,
+            substeps,
+            self.opts.self_collision,
+            levels,
+        );
+        if work <= budget::MAX_CLOTH_WORK {
+            return Ok(());
+        }
+        Err(err(
+            "frames",
+            format!(
+                "{frames} frame(s) of {verts} vertices x {} collider(s) x {substeps} substeps (times solverIterations) is too much work for one call (about {work} vertex-substeps, at most {}); call step with fewer frames (the cloth carries on from where it is), or lower substeps or solverIterations",
+                self.colliders.len(),
+                budget::MAX_CLOTH_WORK
+            ),
+        ))
+    }
 }
 
 /// Hooks for the GPU engine (feature `gpu`, gpu_cloth.rs): the same setup,
@@ -1050,8 +1140,9 @@ mod tests {
         assert_eq!(parse(r#"{"preset":"felt","shape_stiffness":0}"#).shape_all, Some(0.0));
         let arr = parse(r#"{"preset":"felt","shape_stiffness":[1,2,3],"bend_scale":[4]}"#);
         assert_eq!(arr.shape_all, None);
-        assert_eq!(arr.per_vertex[0].1, vec![1.0, 2.0, 3.0]);
-        assert_eq!(arr.per_vertex[1].1, vec![4.0]);
+        assert_eq!(arr.per_vertex[0].1, Some(vec![1.0, 2.0, 3.0]));
+        assert_eq!(arr.per_vertex[1].1, Some(vec![4.0]));
+        assert_eq!(parse(r#"{"bend_scale":[]}"#).per_vertex[1].1, Some(vec![]));
         let it = parse(r#"{"solver_iterations":3,"shape_radius":0.02,"shape_levels":2}"#);
         assert_eq!((it.opts.solver_iterations, it.opts.shape_radius, it.opts.shape_levels, it.shape_shape), (3, 0.02, 2, true));
         for (bad, field) in [

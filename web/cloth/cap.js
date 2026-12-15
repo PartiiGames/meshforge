@@ -189,6 +189,19 @@ export function bill(zb = bandZ(), start = 0) {
   return { positions: new Float32Array(v), indices: triangulate(q.flat(), q.map(() => 4)) };
 }
 
+/**
+ * The bill as drawn: `bill(zb, 0)` raised 2 mm, so its top is flush with
+ * the band (as the native stills draw it). Render only: the collider is
+ * `bill(zb, BILL_GAP)`, and the band is bound to it where it starts.
+ * Without the lift a 2 mm step between the band's lower edge and the
+ * bill's top shows the head form through it.
+ */
+export function billLook(zb = bandZ()) {
+  const b = bill(zb, 0);
+  for (let i = 2; i < b.positions.length; i += 3) b.positions[i] += 0.002;
+  return b;
+}
+
 /** The head form: a UV sphere of radius HEAD_R about the origin (Z up), triangles, outward. */
 export function head(seg = 64, rings = 32) {
   const v = [0, 0, HEAD_R];
