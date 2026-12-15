@@ -84,6 +84,7 @@ pub(super) struct ClothArgs {
     pub look: Option<ClothLookArg>,
     pub collider_motion: Option<Vec<ColliderMotion>>,
     pub pin_to: Option<String>,
+    pub regions: Option<Vec<ClothRegion>>,
 }
 
 /// A driver's pose at one frame: joint rotations (skinned colliders), the
@@ -460,6 +461,35 @@ impl Session {
             None => Vec::new(),
         };
         let mut warnings = Vec::new();
+        let mut opts = opts;
+        for (k, r) in a.regions.as_deref().unwrap_or_default().iter().enumerate() {
+            for (name, x) in [("bend_scale", r.bend_scale), ("stretch_scale", r.stretch_scale)] {
+                if x.is_some_and(|x| !(x.is_finite() && (0.0..=1e6).contains(&x))) {
+                    return Err(CommandError::invalid_with(
+                        "regions",
+                        format!("region {k}: {name} must be in [0, 1e6], got {}", x.unwrap()),
+                        "0..=1e6 (1 = the cloth's own stiffness)",
+                        "",
+                    ));
+                }
+            }
+            let vs = select::evaluate(&o.mesh, &o.name, &o.selection, &r.select, SelectMode::Replace)?
+                .vertex_ids(&o.mesh);
+            if vs.is_empty() {
+                warnings.push(format!("cloth_simulate: region {k} matched nothing on '{}'", a.object));
+            }
+            let n = o.mesh.vertex_slots();
+            for (x, sc) in [(r.bend_scale, &mut opts.bend_scale), (r.stretch_scale, &mut opts.stretch_scale)] {
+                if let Some(x) = x {
+                    if sc.is_empty() {
+                        sc.resize(n, 1.0);
+                    }
+                    for &v in &vs {
+                        sc[v as usize] = x;
+                    }
+                }
+            }
+        }
         if a.pin.is_some() && pins.is_empty() {
             warnings.push(format!(
                 "cloth_simulate: pin matched nothing on '{}'; the whole cloth is free",

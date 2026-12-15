@@ -133,6 +133,17 @@ pub struct ClothOptions {
     /// but more than Blender's self-collision (bench-blender/README.md,
     /// "Self-collision after selfcol-skip").
     pub self_collision: bool,
+    /// Per-vertex bending stiffness multipliers, indexed by vertex slot
+    /// (empty, the default: 1 everywhere). A hinge's stiffness is `bend`
+    /// times the mean of its four vertices' scales, so a stiffened region
+    /// (a cap's interfaced front panels) and a soft one meet with the mean
+    /// on the seam between them. Values in `[0, 1e6]`.
+    pub bend_scale: Vec<f32>,
+    /// Per-vertex stretch and shear stiffness multipliers, indexed by
+    /// vertex slot (empty, the default: 1 everywhere). An edge's or
+    /// diagonal's stiffness is `stretch` (`shear`) times the mean of its two
+    /// vertices' scales. Values in `[0, 1e6]`.
+    pub stretch_scale: Vec<f32>,
 }
 
 impl Default for ClothOptions {
@@ -153,6 +164,8 @@ impl Default for ClothOptions {
             attachment_slack: 0.1,
             rest_speed: 0.01,
             self_collision: false,
+            bend_scale: Vec::new(),
+            stretch_scale: Vec::new(),
         }
     }
 }
@@ -239,6 +252,11 @@ impl ClothOptions {
         }
         nonneg("rest_speed", self.rest_speed, 1e3)?;
         nonneg("attachment_slack", self.attachment_slack, 10.0)?;
+        for (k, v) in [("bend_scale", &self.bend_scale), ("stretch_scale", &self.stretch_scale)] {
+            if let Some(x) = v.iter().find(|x| !(x.is_finite() && (0.0..=1e6).contains(*x))) {
+                return bad(k, format!("each scale must be in [0, 1e6], got {x}"));
+            }
+        }
         Ok(())
     }
 }
@@ -456,6 +474,18 @@ impl ClothSim {
             return Err(ClothError::NoFaces);
         }
         let n = mesh.vertex_slots();
+        for (k, v) in [("bend_scale", &opts.bend_scale), ("stretch_scale", &opts.stretch_scale)] {
+            if !v.is_empty() && v.len() != n {
+                return Err(ClothError::BadOption(
+                    k,
+                    format!("has {} values; the mesh has {n} vertex slots (or leave it empty)", v.len()),
+                ));
+            }
+        }
+        // Mean scale of a constraint's vertices (1 without scales).
+        let mean_scale = |sc: &[f32], vs: &[u32]| -> f32 {
+            vs.iter().map(|&v| sc[v as usize]).sum::<f32>() / vs.len() as f32
+        };
         let x: Vec<Point3> = mesh.positions().to_vec();
         let mut is_pin = vec![false; n];
         for &p in pinned {
@@ -561,7 +591,12 @@ impl ClothSim {
             let l = length(sub(x[b as usize], x[a as usize]));
             edges.push((a, b, l));
             let area = edge_area.get(&key(a, b)).copied().unwrap_or(0.0);
-            let alpha = compliance(l, area, opts.stretch);
+            let ks = if opts.stretch_scale.is_empty() {
+                opts.stretch
+            } else {
+                opts.stretch * mean_scale(&opts.stretch_scale, &[a, b])
+            };
+            let alpha = compliance(l, area, ks);
             // Too soft to matter (alpha / h² overflows): no constraint,
             // rather than a NaN impulse.
             if l > 0.0 && (alpha * inv_h2).is_finite() && (w[a as usize] > 0.0 || w[b as usize] > 0.0) {
@@ -570,7 +605,12 @@ impl ClothSim {
         }
         for &(a, b, area) in &shear {
             let l = length(sub(x[b as usize], x[a as usize]));
-            let alpha = compliance(l, area, opts.shear);
+            let ks = if opts.stretch_scale.is_empty() {
+                opts.shear
+            } else {
+                opts.shear * mean_scale(&opts.stretch_scale, &[a, b])
+            };
+            let alpha = compliance(l, area, ks);
             if l > 0.0 && (alpha * inv_h2).is_finite() && (w[a as usize] > 0.0 || w[b as usize] > 0.0) {
                 stretch.push(stretch_of(a, b, l, alpha));
             }
@@ -622,7 +662,12 @@ impl ClothSim {
                 if a1 + a2 <= 0.0 || el <= 0.0 {
                     continue;
                 }
-                let k = 6.0 * opts.bend * el * el / (a1 + a2);
+                let b = if opts.bend_scale.is_empty() {
+                    opts.bend
+                } else {
+                    opts.bend * mean_scale(&opts.bend_scale, &v)
+                };
+                let k = 6.0 * b * el * el / (a1 + a2);
                 // Too soft to matter (compliance / h² overflows): skipped,
                 // like a zero bend, rather than a NaN correction.
                 if !(k > 0.0 && (inv_h2 / k).is_finite()) {

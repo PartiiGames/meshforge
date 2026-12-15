@@ -1280,3 +1280,98 @@ fn scattered_small_cloth_uses_long_blocks_with_the_same_bits() {
     forced.run(20, false, &[]).unwrap();
     assert_eq!(hash(long.positions()), hash(forced.positions()));
 }
+
+/// A strip 0.1 m x 0.02 m in the XZ plane (20 x 4 quads), clamped at its
+/// x = 0 end (its first two columns pinned; one pinned row is a hinge): a
+/// cantilever.
+fn cantilever() -> (Mesh, Vec<u32>) {
+    let (nx, nz) = (20u32, 4u32);
+    let mut p = Vec::new();
+    for j in 0..=nz {
+        for i in 0..=nx {
+            p.push([0.1 * i as f32 / nx as f32, 0.0, 0.02 * j as f32 / nz as f32]);
+        }
+    }
+    let w = nx + 1;
+    let mut f = Vec::new();
+    for j in 0..nz {
+        for i in 0..nx {
+            let a = j * w + i;
+            f.push([a, a + w, a + w + 1, a + 1]);
+        }
+    }
+    let pins = (0..=nz).flat_map(|j| [j * w, j * w + 1]).collect();
+    (Mesh::from_polygons(&p, &f).unwrap(), pins)
+}
+
+fn tip_drop(m: &Mesh, pins: &[u32], o: &ClothOptions) -> f32 {
+    let mut s = ClothSim::new(m, pins, o).unwrap();
+    s.run(48, false, &[]).unwrap();
+    // Lowest point (the free end), below the pinned edge at y = 0.
+    -s.positions().iter().map(|p| p[1]).fold(f32::INFINITY, f32::min)
+}
+
+#[test]
+fn unit_stiffness_scales_give_the_same_bits_as_none() {
+    let (m, pins) = cantilever();
+    let base = ClothOptions { bend: 1e-6, ..Default::default() };
+    let run = |o: &ClothOptions| {
+        let mut s = ClothSim::new(&m, &pins, o).unwrap();
+        s.run(24, false, &[]).unwrap();
+        hash(s.positions())
+    };
+    let n = m.vertex_slots();
+    let ones = ClothOptions { bend_scale: vec![1.0; n], stretch_scale: vec![1.0; n], ..base.clone() };
+    assert_eq!(run(&base), run(&ones));
+}
+
+#[test]
+fn stiffer_region_bends_less_and_softer_region_more() {
+    let (m, pins) = cantilever();
+    let base = ClothOptions { bend: 1e-6, ..Default::default() };
+    let n = m.vertex_slots();
+    let d0 = tip_drop(&m, &pins, &base);
+    let stiff = ClothOptions { bend_scale: vec![100.0; n], ..base.clone() };
+    let soft = ClothOptions { bend_scale: vec![0.01; n], ..base.clone() };
+    let (ds, dw) = (tip_drop(&m, &pins, &stiff), tip_drop(&m, &pins, &soft));
+    // At the default 32 substeps a stiff hinge under-converges (100x the
+    // bend lifts the tip only a few millimetres), so the margins are small.
+    assert!(ds < d0 - 0.003, "stiff {ds} vs {d0}");
+    assert!(dw >= d0, "soft {dw} vs {d0}");
+    // 100x on the half next to the pins only: stiffer than none
+    let half: Vec<f32> = m.positions().iter().map(|p| if p[0] <= 0.05 { 100.0 } else { 1.0 }).collect();
+    let dh = tip_drop(&m, &pins, &ClothOptions { bend_scale: half, ..base.clone() });
+    // (the root carries the moment: stiffening it does nearly all the work)
+    assert!(dh < d0 - 0.003, "half {dh}, none {d0}, all {ds}");
+    // Stretch scale: a sheet hung from one edge stretches more under its
+    // own weight where it is softer.
+    let m = sheet(10, 1.0, 0.0);
+    let pins: Vec<u32> = (0..=10).collect();
+    let n = m.vertex_slots();
+    let hang = ClothOptions { stretch: 200.0, shear: 50.0, attachments: false, ..Default::default() };
+    let lo = |o: &ClothOptions| {
+        let mut s = ClothSim::new(&m, &pins, o).unwrap();
+        s.run(96, false, &[]).unwrap();
+        s.report(&[]).p95_strain
+    };
+    let e0 = lo(&hang);
+    let e1 = lo(&ClothOptions { stretch_scale: vec![0.1; n], ..hang.clone() });
+    assert!(e1 > 2.0 * e0, "strain {e1} vs {e0}");
+}
+
+#[test]
+fn rejects_bad_stiffness_scales() {
+    let m = sheet(2, 1.0, 0.0);
+    let n = m.vertex_slots();
+    for (k, o) in [
+        ("bend_scale", ClothOptions { bend_scale: vec![1.0; n + 1], ..Default::default() }),
+        ("stretch_scale", ClothOptions { stretch_scale: vec![1.0; 2], ..Default::default() }),
+        ("bend_scale", ClothOptions { bend_scale: vec![-1.0; n], ..Default::default() }),
+        ("stretch_scale", ClothOptions { stretch_scale: vec![f32::NAN; n], ..Default::default() }),
+    ] {
+        assert!(
+            matches!(ClothSim::new(&m, &[], &o), Err(ClothError::BadOption(b, _)) if b == k),
+            "{k}"
+        );
+    }
+}

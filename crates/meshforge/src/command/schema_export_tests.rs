@@ -562,6 +562,15 @@ fn canon_value(f: &Field, ty: &str, v: &Value) -> String {
                 .collect::<Vec<_>>()
                 .join(",")
         ),
+        "cloth_region[]" => format!(
+            "[{}]",
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|x| canon_fields(crate::command::schema::CLOTH_REGION_FIELDS, x, &[]))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
         "motion_key[]" => format!(
             "[{}]",
             v.as_array()

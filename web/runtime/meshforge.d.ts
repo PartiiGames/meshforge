@@ -1897,6 +1897,8 @@ declare module "meshforge" {
     collider_motion?: Array<{ object: string; keys: Array<{ frame: number; rotations?: Record<string, Vec3>; rotate?: Vec3; translate?: Vec3 }>; pivot?: Vec3 }>;
     /** A collider (in colliders) the pin vertices are bound to: each keeps its closest surface point at frame 0 and its offset from it as the collider moves (a waistband, a collar). */
     pin_to?: string;
+    /** Parts of the cloth with their own stiffness (a cap's interfaced front panels): [{select, bend_scale?, stretch_scale?}], multipliers (0..=1e6, default 1) of bend and of stretch and shear on the selected vertices; a constraint takes the mean of its vertices' multipliers, later regions win where they overlap. */
+    regions?: Array<{ select: Selector; bend_scale?: number; stretch_scale?: number }>;
   }
   /** Adds a hair object: guide strands grown straight along the smooth normal of a mesh (Blender's Generate Hair Curves). Roots are attached to the surface's triangles and spread evenly (stratified, seeded). Returns hair {kind, strands, points, points_per_strand, surface, length [min, mean, max], radius, colored}. Hair objects take hair_* ops, query, export_glb (LINES primitive with _RADIUS), rename_object and delete_object; mesh ops refuse them.
    *  @example {"count":300,"length":0.15,"name":"guides","object":"head","op":"hair_generate","points":8} */

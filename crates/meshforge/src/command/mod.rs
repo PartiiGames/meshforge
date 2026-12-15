@@ -3778,6 +3778,7 @@ impl Session {
                 look,
                 collider_motion,
                 pin_to,
+                regions,
             } => self.cloth_simulate(
                 tx,
                 op,
@@ -3803,6 +3804,7 @@ impl Session {
                     look,
                     collider_motion,
                     pin_to,
+                    regions,
                 },
             ),
             Command::Place {

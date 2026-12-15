@@ -302,6 +302,7 @@ fn preset_fills_the_fabric_and_fields_override_it() {
             look: None,
             collider_motion: None,
             pin_to: None,
+            regions: None,
         }
     };
     let opts = |v: Value| Session::cloth_options(&args(v));
@@ -410,4 +411,38 @@ fn look_bad_options_and_budget() {
     let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","frames":1,"look":{"subdivide":2}}));
     assert_eq!((e["code"].as_str(), e["field"].as_str()), (Some("budget_exceeded"), Some("modifier")), "{e}");
     ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","frames":1,"look":{"subdivide":1}}));
+}
+
+#[test]
+fn regions_stiffen_tagged_faces_and_check_their_scales() {
+    // A strip clamped at one end (two rows pinned), the half next
+    // to the pin tagged; with that half 100x stiffer the free end hangs
+    // higher than without.
+    let tip = |regions: Option<Value>| {
+        let mut s = Session::new();
+        ok(&mut s, json!({"op":"create_primitive","kind":"grid","name":"strip","nx":20,"ny":4,"size_x":0.1,"size_y":0.02}));
+        ok(&mut s, json!({"op":"transform","object":"strip","target":"object","rotate_deg":[-90,0,0]}));
+        ok(&mut s, json!({"op":"select","object":"strip","select":{"in_box":{"min":[-1,-1,-1],"max":[0.0,1,1]}}}));
+        ok(&mut s, json!({"op":"tag","object":"strip","name":"stiff"}));
+        let mut c = json!({"op":"cloth_simulate","object":"strip","bend":1e-6,"frames":48,"until_rest":false,
+            "pin":{"in_box":{"min":[-1,-1,-1],"max":[-0.044,1,1]},"domain":"vertices"}});
+        if let Some(r) = regions {
+            c["regions"] = r;
+        }
+        ok(&mut s, c);
+        positions(&s, "strip").iter().map(|p| p[1]).fold(f32::INFINITY, f32::min)
+    };
+    let plain = tip(None);
+    let stiff = tip(Some(json!([{"select":{"tag":"stiff"},"bend_scale":100.0}])));
+    assert!(stiff > plain + 0.003, "stiff tip {stiff}, plain {plain}");
+    // Scale 1 everywhere: the same as none, bit for bit.
+    let ones = tip(Some(json!([{"select":{"tag":"stiff"},"bend_scale":1.0,"stretch_scale":1.0}])));
+    assert_eq!(ones.to_bits(), plain.to_bits());
+
+    let mut s = Session::new();
+    table_cloth(&mut s, 4, 0.5);
+    let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","frames":2,"regions":[{"select":{"tag":"x"},"bend_scale":-1}]}));
+    assert!(e.to_string().contains("bend_scale"), "{e}");
+    let r = ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","frames":2,"regions":[{"select":{"in_box":{"min":[5,5,5],"max":[6,6,6]}},"bend_scale":2}]}));
+    assert!(r["warnings"].to_string().contains("region 0 matched nothing"), "{r}");
 }
