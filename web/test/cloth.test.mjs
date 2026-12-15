@@ -457,6 +457,7 @@ test('bad options throw MeshforgeError with the field', async () => {
   const bad = [
     [{ mesh: shirt, substep: 8 }, 'substep', /did you mean 'substeps'/],
     [{ mesh: shirt, preset: 'velvet' }, 'preset', /unknown preset/],
+    [{ mesh: shirt, preset: 'felt' }, 'preset', /unknown preset/],  // needs shape matching, not in this engine yet
     [{ mesh: shirt, substeps: 0 }, 'substeps', /substeps/],
     [{ mesh: { positions: [0, 0, 0], indices: [0, 0, 0] } }, null, /./],
     [{ mesh: shirt, pins: [{ vertices: [1], collider: 3 }] }, 'pins[0].collider', /collider/],

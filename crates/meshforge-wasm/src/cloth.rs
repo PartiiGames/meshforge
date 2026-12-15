@@ -139,10 +139,15 @@ fn parse_options(json: &str) -> Result<(ClothOptions, &'static str), JsError> {
     let mut preset = "default";
     if let Some(p) = o.get("preset") {
         let name = p.as_str().ok_or_else(|| err("preset", "must be a string"))?;
+        // `fabric_preset` also knows the stiff hat fabrics (twill, felt),
+        // which need shape matching this engine does not take yet: only
+        // the listed presets.
         let fp = if name == "jersey" {
             Some(JERSEY)
-        } else {
+        } else if PRESETS.contains(&name) {
             fabric_preset(name)
+        } else {
+            None
         };
         let fp = fp.ok_or_else(|| err("preset", format!("unknown preset '{name}'; one of {}", PRESETS.join(", "))))?;
         fp.apply(&mut opts);
