@@ -136,6 +136,7 @@ const RUNTIME_CODES = [
   ['terminated', 'a worker call pending when terminate() was called'],
   ['not_supported', 'Worker is not available in this environment'],
   ['backend_unavailable', 'cloth(): the requested backend is not in this build or cannot run here (thrown); use backend "auto" or "cpu"'],
+  ['busy', 'Cloth.report() while a step of a GPU cloth runs and no report was computed before it (thrown): await the step, then call it'],
   ['pose_refused', 'Cloth.setColliderTransform / setColliderPose: the backend refused a collider pose; thrown at the call when the pose applies directly, the next step() rejects when it was queued. MeshforgeError.collider is its index, .others the other colliders refused for the same step'],
 ];
 
@@ -528,15 +529,19 @@ const API = `declare module "meshforge" {
     substeps: number;
     fps: number;
     threads: number;
-    /** Backends "auto" passed over before this one, and why (empty when the first choice ran). */
+    /** Backends "auto" passed over before this one, and why (empty when the first choice ran); a backend that handed the cloth to the CPU mid-run is the last entry. */
     fallback: ClothFallback[];
+    /** GPU cloth after it handed the cloth to the CPU: where and why ("frame N: ..."); backend is then "cpu (gpu failed)". */
+    gpu_failure?: string;
     [key: string]: unknown;
   }
   /** A backend "auto" could not use. */
   export interface ClothFallback {
     backend: string;
-    /** The factory's error message, or that it returned null. */
+    /** The factory's error message, or that it returned null; for a mid-run hand-over, "frame N: ..." (and midRun is true). */
     reason: string;
+    /** The backend ran this cloth, then failed mid-run and handed it to the CPU. */
+    midRun?: boolean;
   }
   /**
    * A cloth simulation stepped frame by frame. positions and normals are
@@ -545,7 +550,7 @@ const API = `declare module "meshforge" {
    * (attr.array.set(cloth.positions); attr.needsUpdate = true).
    */
   export interface Cloth {
-    /** The backend that runs it: "cpu" or "gpu". */
+    /** The backend that runs it now: "cpu", "gpu", or "cpu (gpu failed)" once a GPU failure handed it to the CPU (read live). */
     readonly backend: string;
     readonly vertexCount: number;
     /** Render triangles: 3 vertex ids each (polygons fanned). */
@@ -555,7 +560,7 @@ const API = `declare module "meshforge" {
     readonly normals: Float32Array;
     /** Wall-clock ms of the last step(). */
     readonly lastStepMs: number;
-    /** Backends "auto" passed over before this one, and why. */
+    /** Backends "auto" passed over before this one, and why; plus, once a backend hands the cloth to the CPU mid-run, an entry for it (midRun: true). */
     readonly fallback: ClothFallback[];
     /**
      * Collider pose at the end of the next step(): its rest positions moved
@@ -586,7 +591,10 @@ const API = `declare module "meshforge" {
   }
   /** A cloth backend's engine (registerClothBackend); see web/runtime/meshforge-cloth-core.js. */
   export interface ClothEngineLike {
-    backend: string;
+    /** May change (a getter): e.g. "cpu (gpu failed)" after a mid-run hand-over. */
+    readonly backend: string;
+    /** Set once the backend handed the cloth to the CPU mid-run (Cloth.fallback shows it). */
+    readonly fellBack?: { backend: string; reason: string } | null;
     vertexCount: number;
     indices: Uint32Array;
     readonly frame: number;

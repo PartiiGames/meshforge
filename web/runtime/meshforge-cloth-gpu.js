@@ -14,9 +14,10 @@
 //   - a software adapter (adapter.info.isFallbackAdapter, or SwiftShader,
 //     llvmpipe, lavapipe, WARP by name): "auto" keeps the CPU; "gpu" runs on
 //     it anyway (for tests);
-//   - "auto" also keeps the CPU below the size where the GPU was measured
-//     faster, and for self-collision (no GPU path yet).
-// The reason "auto" chose the CPU is in `lastGpuClothChoice()`.
+//   - "auto" on real hardware: no size threshold is measured yet, so
+//     "auto" stays on the CPU; also for self-collision (no GPU path yet).
+// The reason "auto" chose the CPU is in `cloth.fallback` (and
+// `lastGpuClothChoice()`, the last factory call in this module).
 //
 // Each frame runs on the GPU; positions are read back into wasm memory
 // (positions/normals are views as on the CPU), so step() is async. If the
@@ -60,12 +61,11 @@ export async function probeWebGpu(nav = globalThis.navigator) {
 /** The "gpu" backend factory: `factory(opts, {glue, memory})`, see meshforge-cloth-core.js. */
 export async function gpuClothEngine(opts, { glue, memory }) {
   const want = opts.backend === 'gpu' ? 'gpu' : 'auto';
+  // Thrown in "auto" too: the runtime then falls back and keeps the reason
+  // (cloth.fallback).
   const refuse = (reason) => {
     last = { backend: 'cpu', reason, adapter: probe?.name ?? null };
-    if (want === 'gpu') {
-      throw fail('backend_unavailable', `cloth backend 'gpu' cannot run here: ${reason}`, { field: 'backend', hint: 'use backend "auto" to fall back to the CPU' });
-    }
-    return null;
+    throw fail('backend_unavailable', `cloth backend 'gpu' cannot run here: ${reason}`, { field: 'backend', hint: 'use backend "auto" to fall back to the CPU' });
   };
   let probe = null;
   if (!glue.GpuClothEngine) return refuse('cpu (no gpu path): this build has no GPU cloth (use the cloth-gpu build)');
@@ -73,16 +73,23 @@ export async function gpuClothEngine(opts, { glue, memory }) {
   const vertices = opts.mesh.positions.length / 3;
   const choice = glue.gpu_cloth_choice(want, Boolean(probe), Boolean(probe?.software), vertices, Boolean(opts.solver.self_collision));
   if (choice !== 'gpu') return refuse(choice);
-  let e = new glue.ClothEngine(opts.mesh.positions, opts.mesh.indices, opts.mesh.faceSizes, JSON.stringify(opts.solver));
-  let g;
+  // The cloth itself (mesh, colliders, pins): a mistake here is the
+  // caller's, invalid_argument as on the CPU.
+  let e = null;
   try {
+    e = new glue.ClothEngine(opts.mesh.positions, opts.mesh.indices, opts.mesh.faceSizes, JSON.stringify(opts.solver));
     for (const c of opts.colliders) e.add_collider(c.positions, c.indices);
     for (const p of opts.pins) e.pin(p.vertices, p.collider);
-    const moved = e;
-    e = null; // create() takes the engine
-    g = await glue.GpuClothEngine.create(moved);
   } catch (err) {
     e?.free();
+    const msg = String(err?.message ?? err);
+    const field = /^([A-Za-z_ .\[\]0-9]+): /.exec(msg)?.[1];
+    throw new MeshforgeError({ code: 'invalid_argument', message: msg, ...(field ? { field } : {}) }, { cause: err });
+  }
+  let g;
+  try {
+    g = await glue.GpuClothEngine.create(e); // takes the engine
+  } catch (err) {
     if (want === 'gpu') throw new MeshforgeError({ code: 'op_failed', message: String(err?.message ?? err) }, { cause: err });
     return refuse(`cpu (gpu failed): ${err?.message ?? err}`);
   }
@@ -91,8 +98,23 @@ export async function gpuClothEngine(opts, { glue, memory }) {
   let pos = null;
   let nrm = null;
   const view = (ptr, old) => (old && old.byteOffset === ptr && old.buffer === memory.buffer ? old : new Float32Array(memory.buffer, ptr, n));
+  // Errors from the wasm engine: "busy: ..." and "freed: ..." keep their
+  // code, the rest are op_failed.
+  const engineErr = (err) => {
+    const msg = String(err?.message ?? err);
+    const code = /^(busy|freed): /.exec(msg)?.[1] ?? 'op_failed';
+    return new MeshforgeError({ code, message: msg }, { cause: err });
+  };
   return {
-    backend: 'gpu',
+    // "gpu", or "cpu (gpu failed)" once a GPU failure handed the cloth to
+    // the CPU (from the last good frame; every later step runs there).
+    get backend() {
+      return g.backend();
+    },
+    get fellBack() {
+      const why = g.gpu_failure();
+      return why ? { backend: 'gpu', reason: why } : null;
+    },
     vertexCount: vertices,
     indices: g.indices(),
     get frame() {
@@ -115,11 +137,19 @@ export async function gpuClothEngine(opts, { glue, memory }) {
       try {
         await g.advance(frames, span);
       } catch (err) {
-        throw new MeshforgeError({ code: 'op_failed', message: String(err?.message ?? err) }, { cause: err });
+        throw engineErr(err);
       }
     },
     maxFrames: typeof glue.cloth_max_frames === 'function' ? glue.cloth_max_frames() : undefined,
-    report: () => ({ ...JSON.parse(g.report_json()), adapter: probe.name, software_adapter: probe.software }),
+    report: () => {
+      let r;
+      try {
+        r = g.report_json();
+      } catch (err) {
+        throw engineErr(err);
+      }
+      return { ...JSON.parse(r), adapter: probe.name, software_adapter: probe.software };
+    },
     memoryBytes: () => g.memory_bytes(),
     free: () => g.free(),
   };

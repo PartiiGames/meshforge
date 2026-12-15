@@ -13,7 +13,13 @@
 //   - "auto" on a software adapter runs on the CPU, reason
 //     "cpu (software adapter)";
 //   - without navigator.gpu: "auto" runs on the CPU ("cpu (no adapter)") and
-//     "gpu" throws backend_unavailable.
+//     "gpu" throws backend_unavailable;
+//   - a GPU failure mid-run (the device destroyed, a readback rejected),
+//     with every pose and step queued unawaited: every step resolves, the
+//     frame count runs on, the CPU takes over (backend, report().backend
+//     "cpu (gpu failed)", gpu_failure "frame N: ...", a fallback entry
+//     with midRun) and the shape stays near the CPU run's; the same queued
+//     steps without a fault stay on the GPU.
 // Prints CHECK lines; exits 1 on any FAILED.
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -121,6 +127,58 @@ try {
   check('nogpu-auto', !n.error && n.hasGpu === false && n.auto.backend === 'cpu' && n.auto.choice?.reason === 'cpu (no adapter)' && n.auto.frame === 1, JSON.stringify(n.auto ?? n.error));
   check('nogpu-forced', n.forced?.error === 'backend_unavailable', JSON.stringify(n.forced));
   if (errors.length) check('page-errors', false, errors.join(' | '));
+
+  // GPU failures mid-run, injected by wrapping WebGPU before the page loads:
+  // the device kept from requestDevice (destroyed by the page after a
+  // frame), and GPUBuffer.mapAsync rejecting on a chosen call (the
+  // readback of that frame). "none" is the same queued steps unbroken.
+  const fctx = await browser.newContext();
+  await fctx.addInitScript(() => {
+    if (!globalThis.GPUAdapter || !globalThis.GPUBuffer) return;
+    const rd = GPUAdapter.prototype.requestDevice;
+    GPUAdapter.prototype.requestDevice = async function (...a) {
+      const d = await rd.apply(this, a);
+      window.__dev = d;
+      return d;
+    };
+    const ma = GPUBuffer.prototype.mapAsync;
+    window.__mapCount = 0;
+    window.__failMapAt = 0;
+    GPUBuffer.prototype.mapAsync = function (...a) {
+      window.__mapCount++;
+      if (window.__failMapAt && window.__mapCount === window.__failMapAt) return Promise.reject(new DOMException('injected readback failure', 'OperationError'));
+      return ma.apply(this, a);
+    };
+  });
+  for (const fault of ['none', 'map', 'lost']) {
+    const fp = await fctx.newPage();
+    const ferr = [];
+    fp.on('pageerror', (e) => ferr.push(String(e)));
+    const at = 5;
+    await fp.goto(`${base}/cloth/gpu-check.html?mode=fault&fault=${fault}&at=${at}`);
+    await fp.waitForFunction(() => window.__check, null, { timeout: 10 * 60 * 1000, polling: 500 });
+    const f = await fp.evaluate(() => window.__check);
+    console.log(`RESULT-FAULT-${fault} ${JSON.stringify(f)}`);
+    await fp.close();
+    if (f.error) {
+      check(`fault-${fault}`, false, f.error);
+      continue;
+    }
+    const frames = Array.from({ length: f.frames }, (_, i) => i + 1);
+    check(`fault-${fault}-frames`, f.rejected.length === 0 && JSON.stringify(f.seen) === JSON.stringify(frames) && f.frame === f.frames, `steps resolved at ${JSON.stringify(f.seen)}, rejected ${JSON.stringify(f.rejected)}, frame ${f.frame}`);
+    check(`fault-${fault}-shape`, f.finite && f.vs_cpu.mean_mm <= 1.5 * f.spread.mean_mm + 0.5 && f.vs_cpu.max_mm <= 3 * f.spread.max_mm + 2, `finite ${f.finite}; vs cpu mean ${f.vs_cpu.mean_mm.toFixed(2)} max ${f.vs_cpu.max_mm.toFixed(2)} mm (cpu 12 vs 8 iterations ${f.spread.mean_mm.toFixed(2)} / ${f.spread.max_mm.toFixed(2)} mm)`);
+    if (fault === 'none') {
+      check('fault-none-backend', f.backend === 'gpu' && f.report.backend === 'gpu' && !f.report.gpu_failure && f.fallback.length === 0, `${f.backend} / ${f.report.backend}, fallback ${JSON.stringify(f.fallback)}`);
+    } else {
+      const last = f.fallback[f.fallback.length - 1];
+      check(
+        `fault-${fault}-handover`,
+        f.backend === 'cpu (gpu failed)' && f.report.backend === 'cpu (gpu failed)' && String(f.report.gpu_failure).startsWith(`frame ${at}:`) && last?.backend === 'gpu' && last?.midRun === true && f.report.fallback?.length === f.fallback.length,
+        `backend ${f.backend} / ${f.report.backend}, gpu_failure ${JSON.stringify(f.report.gpu_failure)}, fallback ${JSON.stringify(f.fallback)}${fault === 'lost' ? `, device kept ${f.hadDevice}` : ''}`,
+      );
+    }
+    if (ferr.length) check(`fault-${fault}-page-errors`, false, ferr.join(' | '));
+  }
 } finally {
   await browser.close();
   server.close();

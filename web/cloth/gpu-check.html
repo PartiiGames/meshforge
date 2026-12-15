@@ -4,10 +4,14 @@
 <body>
 <pre id="out">running...</pre>
 <script type="module">
-import { runGpuCheck, runNoGpuCheck } from './gpu-check.js';
+import { runGpuCheck, runNoGpuCheck, runFaultCheck } from './gpu-check.js';
 const q = new URLSearchParams(location.search);
 const out = document.getElementById('out');
-const job = q.get('mode') === 'nogpu' ? runNoGpuCheck() : runGpuCheck({ verts: Number(q.get('verts') ?? 1500), frames: Number(q.get('frames') ?? 30), substeps: Number(q.get('substeps') ?? 16) });
+const mode = q.get('mode');
+const job =
+  mode === 'nogpu' ? runNoGpuCheck()
+  : mode === 'fault' ? runFaultCheck({ fault: q.get('fault') ?? 'none', at: Number(q.get('at') ?? 5), verts: Number(q.get('verts') ?? 600), frames: Number(q.get('frames') ?? 12) })
+  : runGpuCheck({ verts: Number(q.get('verts') ?? 1500), frames: Number(q.get('frames') ?? 30), substeps: Number(q.get('substeps') ?? 16) });
 job.then(
   (r) => { window.__check = r; out.textContent = JSON.stringify(r, null, 1); },
   (e) => { window.__check = { error: String(e?.stack ?? e) }; out.textContent = String(e?.stack ?? e); },

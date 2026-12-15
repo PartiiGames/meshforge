@@ -308,8 +308,8 @@ headless Chromium can run the GPU cloth's correctness and smoke tests.
 ### In the browser: the "gpu" cloth backend
 
 The `cloth-gpu` wasm build (`scripts/build-wasm.sh cloth-gpu`: `cloth-only`
-plus the wasm crate's `gpu` feature; 560,009 bytes before wasm-opt,
-221,975 gzipped) adds `GpuClothEngine` and `gpu_cloth_choice`.
+plus the wasm crate's `gpu` feature; 594,193 bytes before wasm-opt,
+234,551 gzipped) adds `GpuClothEngine` and `gpu_cloth_choice`.
 `web/runtime/meshforge-cloth-gpu.js` registers them as the runtime's "gpu"
 cloth backend (`registerGpuCloth(meshforge)`), so a page keeps the
 streaming cloth API (`meshforge.cloth({..., backend})`, `setColliderTransform`,
@@ -330,11 +330,22 @@ streaming cloth API (`meshforge.cloth({..., backend})`, `setColliderTransform`,
   out-of-range result): `GpuClothEngine` hands the cloth to the CPU
   (`GpuCloth::resume_on_cpu`: from the last good frame, a frame the GPU
   began finished there), the step resolves, and the CPU runs every later
-  step; `report().backend` says `cpu (gpu failed)` and
-  `report().gpu_failure` where and why. A cloth that fails on the CPU too
-  still rejects. There is no fault injection in the wasm build, so this
-  path is covered by the native tests of the same `GpuCloth` calls, not
-  by the headless check.
+  step. `cloth.backend` (read live) and `report().backend` then say
+  `cpu (gpu failed)`, `report().gpu_failure` where and why
+  (`frame N: ...`), and `cloth.fallback` gains an entry
+  `{backend: "gpu", reason, midRun: true}`. Poses queued meanwhile still
+  apply. A cloth that fails on the CPU too still rejects; if the CPU cannot
+  even finish the frame the GPU began, the cloth stays at its last good
+  frame and every later step rejects. The headless check injects both
+  failures (the device destroyed after a frame, a readback rejected) by
+  wrapping WebGPU in an init script.
+
+While a GPU step runs, `positions`, `normals`, `frame` and `memoryBytes()`
+give the last finished frame (as on the CPU between steps), and
+`report()` the last report computed, or throws `busy` if there is none
+yet. `free()` during a step stops it before its next frame (it rejects
+with `freed`). In `auto`, the reason the GPU was passed over is in
+`cloth.fallback` (the factory throws it).
 
 `lastGpuClothChoice()` returns `{backend, reason, adapter}` of the last
 choice. Each frame runs on the GPU and reads positions and velocities back

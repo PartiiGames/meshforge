@@ -35,10 +35,6 @@ pub fn ops_schema_json() -> String {
 mod cloth;
 #[cfg(feature = "cloth")]
 pub use cloth::{cloth_max_frames, cloth_presets_json, ClothEngine};
-#[cfg(feature = "gpu")]
-mod gpu_cloth;
-#[cfg(feature = "gpu")]
-pub use gpu_cloth::{gpu_cloth_choice, GpuClothEngine};
 /// Starts the cloth solver's thread pool (`threads` build): call
 /// `await initThreadPool(n)` once before stepping.
 #[cfg(feature = "threads")]
@@ -107,3 +103,10 @@ pub fn build_info() -> String {
     .collect();
     format!("{} {}", env!("CARGO_PKG_VERSION"), feats.join(","))
 }
+
+// The cloth on WebGPU (feature `gpu`). At the end of the file so the
+// build without it compiles exactly as before (panic locations included).
+#[cfg(feature = "gpu")]
+mod gpu_cloth;
+#[cfg(feature = "gpu")]
+pub use gpu_cloth::{gpu_cloth_choice, GpuClothEngine};

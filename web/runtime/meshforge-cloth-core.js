@@ -14,7 +14,10 @@
 //     records why in `cloth.fallback` and `report().fallback`; an explicit
 //     request throws.
 //   engine: {
-//     backend: string, vertexCount: number, indices: Uint32Array,
+//     backend: string,     // may be a getter: read on every Cloth.backend
+//     fellBack?: {backend, reason} | null,  // set once it handed the cloth
+//                          // to another backend mid-run (Cloth.fallback)
+//     vertexCount: number, indices: Uint32Array,
 //     frame: number,
 //     positions: Float32Array, normals: Float32Array,   // x,y,z per vertex
 //     setColliderTransform(i, m16), setColliderPose(i, positions),
@@ -225,22 +228,37 @@ export function cpuEngine(opts, { glue, memory }) {
 export class Cloth {
   constructor(engine, fallback = [], colliderVerts = null) {
     this._e = engine;
-    /** Backends "auto" tried before this one and why each could not run: [{backend, reason}] (frozen). */
-    this.fallback = Object.freeze(fallback.map((f) => Object.freeze({ ...f })));
+    this._fallback = Object.freeze(fallback.map((f) => Object.freeze({ ...f })));
     this._queue = Promise.resolve();
     this._pending = 0; // step() calls and poses queued or running
     this._poseErrors = new Map(); // collider -> the error the engine gave for its queued pose
     this._slot = null; // poses queued since the last queued step: collider -> {isMatrix, copy}
     this._colliderVerts = colliderVerts;
     this._maxFrames = engine.maxFrames ?? MAX_FRAMES;
-    /** The backend that runs this cloth ("cpu", "gpu"). */
-    this.backend = engine.backend;
     /** Vertices of the cloth. */
     this.vertexCount = engine.vertexCount;
     /** Render triangles (3 vertex ids each, polygons fanned). */
     this.indices = engine.indices;
     /** Wall-clock ms of the last step() (all its frames). */
     this.lastStepMs = 0;
+  }
+  /** The backend that runs this cloth now ("cpu", "gpu", "cpu (gpu failed)"): read from the engine. */
+  get backend() {
+    return this._e ? this._e.backend : this._lastBackend;
+  }
+  /**
+   * Backends "auto" tried before this one and why each could not run:
+   * [{backend, reason}] (frozen); once the engine handed the cloth to
+   * another backend mid-run, an entry {backend, reason, midRun: true} is
+   * appended.
+   */
+  get fallback() {
+    const f = this._e?.fellBack;
+    if (f && !this._fellBack) {
+      this._fellBack = true;
+      this._fallback = Object.freeze([...this._fallback, Object.freeze({ backend: f.backend, reason: f.reason, midRun: true })]);
+    }
+    return this._fallback;
   }
   get _engine() {
     if (!this._e) throw fail('freed', 'this cloth was freed', { hint: 'create a new one with meshforge.cloth(...)' });
@@ -413,6 +431,7 @@ export class Cloth {
     return this._engine.memoryBytes();
   }
   free() {
+    if (this._e) this._lastBackend = this._e.backend;
     this._e?.free();
     this._e = null;
   }

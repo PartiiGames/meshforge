@@ -75,40 +75,6 @@ struct PinSet {
 }
 
 /// A cloth simulation stepped from JavaScript.
-/// Starts the motion of colliders whose pose was set since the last step
-/// (from where they are now). A macro so `ClothEngine::advance` compiles as
-/// one body; the GPU engine (feature `gpu`) uses it too.
-macro_rules! start_motion {
-    ($meta:expr, $colliders:expr) => {
-        for (m, c) in $meta.iter_mut().zip(&$colliders) {
-            if m.target.is_some() && m.from.is_none() {
-                m.from = Some(c.positions().unwrap_or(&m.rest).to_vec());
-                m.done = 0;
-            }
-        }
-    };
-}
-
-/// The colliders' poses at the end of the next frame into `$poses`
-/// (`None`: holds), moving linearly over `$span` frames.
-macro_rules! next_poses {
-    ($meta:expr, $poses:expr, $span:expr) => {
-        for (k, m) in $meta.iter_mut().enumerate() {
-            $poses[k] = None;
-            if let (Some(to), Some(from)) = (&m.target, &m.from) {
-                m.done += 1;
-                let t = m.done as f32 / $span as f32;
-                let p = $poses[k].insert(Vec::with_capacity(to.len()));
-                p.extend(from.iter().zip(to).map(|(a, b)| lerp(*a, *b, t)));
-                if m.done >= $span {
-                    m.target = None;
-                    m.from = None;
-                }
-            }
-        }
-    };
-}
-
 #[wasm_bindgen]
 pub struct ClothEngine {
     mesh: Mesh,
@@ -473,11 +439,28 @@ impl ClothEngine {
             self.build()?;
         }
         let sim = self.sim.as_mut().expect("built above");
-        start_motion!(self.meta, self.colliders);
+        for (m, c) in self.meta.iter_mut().zip(&self.colliders) {
+            if m.target.is_some() && m.from.is_none() {
+                m.from = Some(c.positions().unwrap_or(&m.rest).to_vec());
+                m.done = 0;
+            }
+        }
         let mut poses: Vec<Option<Vec<Point3>>> = vec![None; self.colliders.len()];
         let mut result = Ok(());
         for _ in 0..frames {
-            next_poses!(self.meta, poses, span);
+            for (k, m) in self.meta.iter_mut().enumerate() {
+                poses[k] = None;
+                if let (Some(to), Some(from)) = (&m.target, &m.from) {
+                    m.done += 1;
+                    let t = m.done as f32 / span as f32;
+                    let p = poses[k].insert(Vec::with_capacity(to.len()));
+                    p.extend(from.iter().zip(to).map(|(a, b)| lerp(*a, *b, t)));
+                    if m.done >= span {
+                        m.target = None;
+                        m.from = None;
+                    }
+                }
+            }
             let refs: Vec<Option<&[Point3]>> = poses.iter().map(|p| p.as_deref()).collect();
             if let Err(e) = sim.step_frame_moving(&mut self.colliders, &refs) {
                 result = Err(JsError::new(&e.to_string()));
@@ -655,14 +638,33 @@ impl ClothEngine {
         &self.opts
     }
 
-    /// As `advance` does before its frames.
+    /// As `advance` does before its frames (the same code: kept apart so
+    /// the build without `gpu` compiles exactly as before;
+    /// `gpu_hooks_step_like_advance` checks they agree).
     pub(crate) fn start_motion(&mut self) {
-        start_motion!(self.meta, self.colliders);
+        for (m, c) in self.meta.iter_mut().zip(&self.colliders) {
+            if m.target.is_some() && m.from.is_none() {
+                m.from = Some(c.positions().unwrap_or(&m.rest).to_vec());
+                m.done = 0;
+            }
+        }
     }
 
     /// As `advance` does before each frame.
     pub(crate) fn next_poses(&mut self, span: u32, poses: &mut [Option<Vec<Point3>>]) {
-        next_poses!(self.meta, poses, span);
+        for (k, m) in self.meta.iter_mut().enumerate() {
+            poses[k] = None;
+            if let (Some(to), Some(from)) = (&m.target, &m.from) {
+                m.done += 1;
+                let t = m.done as f32 / span as f32;
+                let p = poses[k].insert(Vec::with_capacity(to.len()));
+                p.extend(from.iter().zip(to).map(|(a, b)| lerp(*a, *b, t)));
+                if m.done >= span {
+                    m.target = None;
+                    m.from = None;
+                }
+            }
+        }
     }
 
     /// Takes `sim` as this engine's state (the GPU's, to report on it or
@@ -730,6 +732,37 @@ mod tests {
         let top: Vec<u32> = (0..=n).collect();
         assert_eq!(e.pin(&top, 0).ok(), Some(n + 1));
         e
+    }
+
+    /// The GPU engine's hooks (start_motion, next_poses, cpu_frame) step
+    /// the cloth exactly as `advance`: the motion code is kept twice so the
+    /// build without `gpu` compiles as before, and this keeps them equal.
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn gpu_hooks_step_like_advance() {
+        let n = 8;
+        let (mut a, mut b) = (engine(n), engine(n));
+        b.prepare().unwrap_or_else(|_| panic!("prepare"));
+        let mut poses: Vec<Option<Vec<Point3>>> = vec![None; 1];
+        for k in 1..=3u32 {
+            // A pose spread over 4 frames, stepped 2 then 2.
+            let m = rot_y(10.0 * k as f32, 0.02 * k as f32);
+            assert!(a.set_collider_transform(0, &m).is_ok() && b.set_collider_transform(0, &m).is_ok());
+            for _ in 0..2 {
+                assert!(a.advance(2, 4).is_ok());
+                b.start_motion();
+                for _ in 0..2 {
+                    b.next_poses(4, &mut poses);
+                    let refs: Vec<Option<&[Point3]>> = poses.iter().map(|p| p.as_deref()).collect();
+                    assert!(b.cpu_frame(&refs).is_ok());
+                }
+            }
+        }
+        let bits = |e: &ClothEngine| e.positions().iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        assert_eq!(a.frame(), 12);
+        assert_eq!(b.frame(), 12);
+        assert_eq!(bits(&a), bits(&b));
+        assert_eq!(a.normals(), b.normals());
     }
 
     /// Positions read through the pointer (what the JS view sees) are the

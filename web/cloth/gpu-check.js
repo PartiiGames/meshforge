@@ -95,3 +95,78 @@ export async function runNoGpuCheck() {
   }
   return out;
 }
+
+/**
+ * GPU failure mid-run (web/test/cloth-gpu-headless.mjs wraps WebGPU in an
+ * init script): `fault` "lost" destroys the device after frame `at - 1`,
+ * "map" makes the readback of frame `at` reject, "none" injects nothing.
+ * Every pose and step is queued without awaiting (set(m1); step(); set(m2);
+ * step(); ...), so poses queued while the failed step runs must still
+ * apply. Compared with the same frames on the CPU.
+ */
+export async function runFaultCheck({ verts = 600, frames = 12, substeps = 16, fault = 'none', at = 5 } = {}) {
+  const glue = await import('../pkg-cloth-gpu/meshforge_cloth_gpu.js');
+  const mf = createApi(glue, { variant: 'cloth', wasmUrl: new URL('../pkg-cloth-gpu/meshforge_cloth_gpu_bg.wasm', import.meta.url), moduleUrl: import.meta.url });
+  await mf.init();
+  registerGpuCloth(mf);
+  const form = dressForm(32);
+  const shirt = tshirt({ targetVerts: verts });
+  const make = (backend, extra = {}) =>
+    mf.cloth({ mesh: shirt, colliders: [form], pins: [{ vertices: shirt.pins, collider: 0 }], preset: 'cotton', substeps, fps: 30, backend, ...extra });
+  const reference = async (extra) => {
+    const c = await make('cpu', extra);
+    for (let f = 1; f <= frames; f++) {
+      c.setColliderTransform(0, formMatrix(f / 30));
+      await c.step(1);
+    }
+    const x = Float32Array.from(c.positions);
+    c.free();
+    return x;
+  };
+  const dist = (a, b) => {
+    let max = 0;
+    let sum = 0;
+    for (let i = 0; i < a.length; i += 3) {
+      const d = Math.hypot(a[i] - b[i], a[i + 1] - b[i + 1], a[i + 2] - b[i + 2]);
+      max = Math.max(max, d);
+      sum += d;
+    }
+    return { max_mm: max * 1e3, mean_mm: (sum / (a.length / 3)) * 1e3 };
+  };
+  const cpu = await reference();
+  const cpu12 = await reference({ stretchIterations: 12 });
+  const c = await make('gpu');
+  window.__mapCount = 0;
+  window.__failMapAt = fault === 'map' ? at : 0;
+  const seen = [];
+  const rejected = [];
+  const steps = [];
+  for (let f = 1; f <= frames; f++) {
+    c.setColliderTransform(0, formMatrix(f / 30));
+    const onFrame = fault === 'lost' && f === at - 1 ? () => window.__dev?.destroy() : undefined;
+    steps.push(c.step(1, onFrame).then((r) => seen.push(r.frame), (e) => rejected.push(`${f}: ${e.code ?? ''} ${e.message ?? e}`)));
+  }
+  await Promise.all(steps);
+  window.__failMapAt = 0;
+  const x = Float32Array.from(c.positions);
+  let finite = true;
+  for (let i = 0; i < x.length; i++) finite &&= Number.isFinite(x[i]);
+  const report = c.report();
+  const out = {
+    fault,
+    at,
+    frames,
+    seen,
+    rejected,
+    frame: c.frame,
+    backend: c.backend,
+    fallback: c.fallback,
+    report: { backend: report.backend, gpu_failure: report.gpu_failure ?? null, fallback: report.fallback },
+    finite,
+    vs_cpu: dist(x, cpu),
+    spread: dist(cpu12, cpu),
+    hadDevice: Boolean(window.__dev),
+  };
+  c.free();
+  return out;
+}
