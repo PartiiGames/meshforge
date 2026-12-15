@@ -2957,6 +2957,7 @@ their pattern lengths (0.04 = 4 %).
 | `shoulder_drop` | 0.045 | how far the shoulder seam falls to the shoulder point, 0..0.15 |
 | `armhole_depth` | 0.22 | shoulder line to underarm, 0.08..0.6 |
 | `cap_height` | 0.08 | sleeve cap height, 0.02..0.25 |
+| `fit` | `"boxy"` | waist shaping: `boxy` (straight side seams), `regular` (side seams curve in 1.5 cm at the form's waist, 6 cm off the waist all round, and out again by 60 % of that at the hem) or `slim` (3 cm, 12 cm all round) |
 
 ```json
 [{"op":"garment","kind":"dress_form"},
