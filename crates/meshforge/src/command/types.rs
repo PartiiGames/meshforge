@@ -2643,8 +2643,10 @@ pub struct ClothInfo {
     pub pin_drift: f32,
     /// Where it ran and why (builds with the `gpu` feature): `gpu`,
     /// `cpu`, `cpu (no adapter)`, `cpu (software adapter)`, `cpu (below
-    /// size)`, `cpu (no gpu path)` or `cpu (gpu failed)`.
+    /// size)`, `cpu (no gpu path)`, `cpu (gpu failed)` or `cpu (gpu
+    /// failed: device)`.
     #[cfg(feature = "gpu")]
+    #[serde(default)]
     pub backend: String,
 }
 

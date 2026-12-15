@@ -91,6 +91,50 @@ pub struct GpuCloth {
     /// Bytes sent to and read from the GPU in the last frame.
     last_upload: usize,
     last_download: usize,
+    /// A moving frame begun on the sim (`begin_moving_frame`) whose GPU
+    /// part failed: its plane window, for the CPU to finish it.
+    pending_win: Option<u32>,
+}
+
+/// The deepest collider BVH the shader's traversal stack (64 entries)
+/// holds.
+const MAX_BVH_DEPTH: usize = 63;
+
+/// Test-only faults, to check the CPU fallback.
+#[cfg(test)]
+pub(crate) mod fault {
+    use std::cell::Cell;
+    /// What to break.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Fault {
+        /// An error outside any error scope while building (an oversize
+        /// buffer): what wgpu's default handler would panic on.
+        UncapturedAtSetup,
+        /// The same at this frame (1-based).
+        UncapturedAtFrame(u32),
+        /// Non-finite positions read back at this frame.
+        NonFiniteAtFrame(u32),
+    }
+    thread_local! {
+        pub(crate) static FAULT: Cell<Option<Fault>> = const { Cell::new(None) };
+    }
+    pub(crate) fn get() -> Option<Fault> {
+        FAULT.with(|f| f.get())
+    }
+    pub(crate) fn set(f: Option<Fault>) {
+        FAULT.with(|c| c.set(f));
+    }
+}
+
+/// An error outside any error scope (test faults only).
+#[cfg(test)]
+fn break_device(device: &wgpu::Device) {
+    let _ = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("fault: oversize"),
+        size: device.limits().max_buffer_size.saturating_add(1 << 20),
+        usage: wgpu::BufferUsages::STORAGE,
+        mapped_at_creation: false,
+    });
 }
 
 struct Pipes {
@@ -137,6 +181,15 @@ impl GpuCloth {
         let sim = sim.clone();
         if sim.selfc.is_some() {
             return Err(GpuError::Unsupported("self-collision runs on the CPU only".into()));
+        }
+        if let Some(c) = colliders.iter().find(|c| c.gpu_bvh_depth() > MAX_BVH_DEPTH) {
+            return Err(GpuError::Unsupported(format!(
+                "a collider BVH is {} levels deep, the GPU traversal holds {MAX_BVH_DEPTH}",
+                c.gpu_bvh_depth()
+            )));
+        }
+        if let Some(why) = dev.failure() {
+            return Err(GpuError::Failed(why));
         }
         let n = sim.x.len();
         let n_free = sim.free.len();
@@ -241,7 +294,16 @@ impl GpuCloth {
         }
 
         let device = &dev.device;
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        #[cfg(test)]
+        if fault::get() == Some(fault::Fault::UncapturedAtSetup) {
+            break_device(device);
+        }
+        // Every error while building is caught here (validation, out of
+        // memory, internal); one outside the scopes marks the device
+        // failed (GpuDevice::failure).
+        let val = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
         let mk = |label: &str, size: u64, usage: wgpu::BufferUsages| {
             device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: size.max(16), usage, mapped_at_creation: false })
         };
@@ -316,8 +378,14 @@ impl GpuCloth {
             collide: pipe("k_collide"),
         };
         let bind = Self::make_bind(device, &layout, [&params, &state, &data, &col, &work, &frame_u, &steps]);
-        if let Some(e) = scope.pop().await {
+        let internal = internal.pop().await;
+        let oom = oom.pop().await;
+        let val = val.pop().await;
+        if let Some(e) = internal.or(oom).or(val) {
             return Err(fail(e));
+        }
+        if let Some(why) = dev.failure() {
+            return Err(GpuError::Failed(why));
         }
         let mode = mode.unwrap_or(if n_free <= ONE_GROUP_MAX_FREE { GpuMode::OneGroup } else { GpuMode::PerPhase });
         let mut g = GpuCloth {
@@ -350,6 +418,7 @@ impl GpuCloth {
             static_ready: false,
             last_upload: 0,
             last_download: 0,
+            pending_win: None,
         };
         g.last_upload = (p.len() + d.len() + st.len()) * 4;
         let _ = colliders;
@@ -503,11 +572,33 @@ impl GpuCloth {
         let um = self.sim.motion.as_deref().map_or(0.0, |m| m.max_speed);
         self.static_ready = false;
         let r = self.run_frame(true, win, um, up).await;
+        if let Err(StepError::Gpu(_)) = r {
+            // The frame is begun on the sim (colliders started to this
+            // frame's poses): the CPU finishes it (`resume_on_cpu`).
+            self.pending_win = Some(win);
+            return r;
+        }
         if let Some(m) = self.sim.motion.as_deref_mut() {
             m.active = false;
             m.shift = 0.0;
         }
         r
+    }
+
+    /// The CPU solver at the last good frame, to carry on after a GPU
+    /// failure: if the failed frame was a moving one (already begun: the
+    /// colliders on their way to this frame's poses), its substeps run on
+    /// the CPU here and the second value is `true` (the frame is done);
+    /// otherwise the caller runs the failed frame again on the CPU.
+    pub fn resume_on_cpu(&mut self, colliders: &mut [ClothCollider]) -> Result<(ClothSim, bool), ClothError> {
+        let mut sim = self.sim.clone();
+        match self.pending_win.take() {
+            Some(win) => {
+                sim.run_moving_substeps(colliders, win)?;
+                Ok((sim, true))
+            }
+            None => Ok((sim, false)),
+        }
     }
 
     fn check_colliders(&self, k: usize) -> Result<(), StepError> {
@@ -587,8 +678,27 @@ impl GpuCloth {
 
     async fn run_frame(&mut self, moving: bool, win: u32, um: f32, col_upload: Vec<u32>) -> Result<(), StepError> {
         let device = self.dev.device.clone();
+        if let Some(why) = self.dev.failure() {
+            return Err(StepError::Gpu(GpuError::Failed(why)));
+        }
+        // Collider data must fit one storage binding (128 MiB by default:
+        // about 100k moving triangles at 8 windows a frame).
+        let limit = device.limits().max_storage_buffer_binding_size;
+        let need = (col_upload.len().next_power_of_two() * 4) as u64;
+        if need > limit {
+            return Err(StepError::Gpu(GpuError::Failed(format!(
+                "collider data needs {} MiB, above the {} MiB storage binding limit",
+                need >> 20,
+                limit >> 20
+            ))));
+        }
+        #[cfg(test)]
+        if fault::get() == Some(fault::Fault::UncapturedAtFrame(self.sim.frame() + 1)) {
+            break_device(&device);
+        }
         let val = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
         let s = self.sim.opts.substeps;
         let hdr_words = s as usize * self.n_col * HDR;
         let mut upload = 0usize;
@@ -645,17 +755,31 @@ impl GpuCloth {
         enc.copy_buffer_to_buffer(&self.state, 0, &self.readback, 0, bytes);
         enc.copy_buffer_to_buffer(&self.state, 2 * bytes, &self.readback, bytes, bytes);
         self.dev.queue.submit([enc.finish()]);
-        // The next frame's sweep direction.
+        let out = self.read_back(2 * bytes).await;
+        let internal = internal.pop().await;
+        let oom = oom.pop().await;
+        let val = val.pop().await;
+        if let Some(e) = internal.or(oom).or(val) {
+            return Err(StepError::Gpu(fail(e)));
+        }
+        if let Some(why) = self.dev.failure() {
+            return Err(StepError::Gpu(GpuError::Failed(why)));
+        }
+        #[allow(unused_mut)]
+        let mut out = out.map_err(StepError::Gpu)?;
+        #[cfg(test)]
+        if fault::get() == Some(fault::Fault::NonFiniteAtFrame(self.sim.frame() + 1)) {
+            out[0] = f32::NAN;
+        }
+        // Non-finite positions or speeds: the GPU result is not used (the
+        // sim stays at the last good frame).
+        if out[..8 * self.n].chunks_exact(4).any(|q| !(q[0].is_finite() && q[1].is_finite() && q[2].is_finite())) {
+            return Err(StepError::Gpu(GpuError::Failed("non-finite positions read back".into())));
+        }
+        // The next frame's sweep direction (only once this frame is in).
         if (s as u64 * iters as u64) % 2 == 1 {
             self.sim.sweep_back = !back0;
         }
-        let out = self.read_back(2 * bytes).await;
-        let oom = oom.pop().await;
-        let val = val.pop().await;
-        if let Some(e) = oom.or(val) {
-            return Err(StepError::Gpu(fail(e)));
-        }
-        let out = out.map_err(StepError::Gpu)?;
         self.last_upload = upload;
         self.last_download = out.len() * 4;
         // Into the CPU sim.
@@ -667,7 +791,6 @@ impl GpuCloth {
             x.push(get(i));
             v.push(get(n + i));
         }
-        // Positions that are not finite: the GPU result is not used.
         self.sim.x = x;
         self.sim.v = v;
         if let Some(m) = self.sim.motion.as_deref() {
@@ -764,6 +887,62 @@ impl std::error::Error for StepError {}
 mod tests {
     use super::*;
     use crate::Mesh;
+
+    /// A GPU failure in a moving frame: the frame was begun on the sim
+    /// (colliders started towards this frame's poses), so the CPU runs only
+    /// its substeps. The result must equal a CPU frame from the same state:
+    /// no second `begin_motion` (which would make the collider jump and
+    /// zero its surface speed), fast frames counted once, the sweep
+    /// direction as before the failed frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn moving_frame_fallback_finishes_the_begun_frame_on_the_cpu() {
+        // Its own device: the command tests break the shared one on purpose.
+        let dev = match GpuDevice::request_blocking() {
+            Ok(d) => d,
+            Err(e) => {
+                assert!(std::env::var_os("MESHFORGE_REQUIRE_GPU").is_none(), "MESHFORGE_REQUIRE_GPU is set but there is no GPU: {e}");
+                eprintln!("skipped: {e}");
+                return;
+            }
+        };
+        let ball = Mesh::uv_sphere(0.12, 24, 12);
+        let rest: Vec<Point3> = ball.positions().to_vec();
+        let tris = ball.to_triangles();
+        let pose = |f: u32| -> Vec<Point3> { rest.iter().map(|p| [p[0] + 0.02 * f as f32, p[1] - 0.15, p[2] + 0.01 * f as f32]).collect() };
+        let mut cols = vec![ClothCollider::from_triangles_moving(pose(0), tris).unwrap()];
+        let mut cloth = Mesh::grid(12, 12, 0.5, 0.5);
+        for p in cloth.positions_mut() {
+            *p = [p[0], 0.0, p[1]];
+        }
+        let opts = super::super::ClothOptions { substeps: 8, ..Default::default() };
+        let sim = ClothSim::new(&cloth, &[0, 12], &opts).unwrap();
+        let refs: Vec<&ClothCollider> = cols.iter().collect();
+        let mut g = crate::gpu::block_on(GpuCloth::new(dev, &sim, &refs, Some(GpuMode::OneGroup))).unwrap();
+        for f in 1..=2 {
+            let p = pose(f);
+            crate::gpu::block_on(g.step_frame_moving(&mut cols, &[Some(&p)])).unwrap();
+        }
+        // The CPU's frame 3 from the GPU's frame 2.
+        let mut want = g.sim().clone();
+        let mut want_cols = cols.clone();
+        let p3 = pose(3);
+        want.step_frame_moving(&mut want_cols, &[Some(&p3)]).unwrap();
+        // The GPU's frame 3 fails after it was begun.
+        fault::set(Some(fault::Fault::NonFiniteAtFrame(3)));
+        let r = crate::gpu::block_on(g.step_frame_moving(&mut cols, &[Some(&p3)]));
+        fault::set(None);
+        assert!(matches!(r, Err(StepError::Gpu(_))), "{r:?}");
+        assert_eq!(g.sim().frame(), 2, "the failed frame is not taken");
+        let (got, done) = g.resume_on_cpu(&mut cols).unwrap();
+        assert!(done);
+        assert_eq!(got.frame(), 3);
+        assert_eq!(got.fast_collider_frames(), want.fast_collider_frames());
+        assert_eq!(got.sweep_back, want.sweep_back);
+        let bits = |s: &ClothSim| s.positions().iter().flatten().map(|v| v.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&got), bits(&want), "the CPU finish of the begun frame differs from a CPU frame");
+        assert_eq!(cols[0].positions(), want_cols[0].positions());
+    }
 
     /// Two colliders packed one after the other: every header offset and
     /// every node of the second lands on its own data (a double-counted

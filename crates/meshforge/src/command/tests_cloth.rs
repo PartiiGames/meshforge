@@ -413,3 +413,85 @@ fn look_bad_options_and_budget() {
     assert_eq!((e["code"].as_str(), e["field"].as_str()), (Some("budget_exceeded"), Some("modifier")), "{e}");
     ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","frames":1,"look":{"subdivide":1}}));
 }
+
+/// `cloth_simulate` with `backend` (feature `gpu`): which backend runs and
+/// why, and the CPU fallback when the GPU fails (faults injected). One
+/// test, in order: the faults mark the shared device failed, which the
+/// next call replaces.
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+#[test]
+fn cloth_backend_choice_and_gpu_fallback() {
+    use crate::ops::cloth::gpu::fault::{self, Fault};
+    let dev = match crate::gpu::shared_device() {
+        Ok(d) => d,
+        Err(e) => {
+            assert!(std::env::var_os("MESHFORGE_REQUIRE_GPU").is_none(), "MESHFORGE_REQUIRE_GPU is set but there is no GPU: {e}");
+            eprintln!("skipped: {e}");
+            return;
+        }
+    };
+    let software = dev.summary().software;
+    eprintln!("adapter: {} (software: {software})", dev.summary().name);
+    let scene = || {
+        let mut s = Session::new();
+        ok(&mut s, json!({"op":"create_primitive","kind":"uv_sphere","name":"ball","radius":0.25,"segments":32,"rings":16}));
+        table_cloth(&mut s, 12, 0.32);
+        s
+    };
+    let sim = |s: &mut Session, extra: Value| {
+        let mut cmd = json!({"op":"cloth_simulate","object":"cloth","colliders":["ball"],"frames":6,"until_rest":false});
+        for (k, v) in extra.as_object().unwrap() {
+            cmd[k] = v.clone();
+        }
+        ok(s, cmd)
+    };
+    let warnings = |r: &Value| r["warnings"].as_array().cloned().unwrap_or_default().iter().map(|w| w.as_str().unwrap_or("").to_string()).collect::<Vec<_>>();
+
+    // Forced gpu runs on any adapter, software included.
+    let r = sim(&mut scene(), json!({"backend":"gpu"}));
+    assert_eq!(r["cloth"]["backend"], "gpu", "{r}");
+    assert_eq!(r["cloth"]["frames"], 6, "{r}");
+    // auto never picks a software adapter; on hardware it waits for the
+    // measured size threshold (none yet).
+    let r = sim(&mut scene(), json!({"backend":"auto"}));
+    let want = if software { "cpu (software adapter)" } else { "cpu (below size)" };
+    assert_eq!(r["cloth"]["backend"], want, "{r}");
+    // cpu is the default.
+    let r = sim(&mut scene(), json!({}));
+    assert_eq!(r["cloth"]["backend"], "cpu", "{r}");
+    // Self-collision has no GPU path.
+    let r = sim(&mut scene(), json!({"backend":"gpu","self_collision":true}));
+    assert_eq!(r["cloth"]["backend"], "cpu (no gpu path)", "{r}");
+
+    // An error outside any error scope while building (wgpu's default
+    // handler would panic): the CPU runs it, with a warning.
+    fault::set(Some(Fault::UncapturedAtSetup));
+    let r = sim(&mut scene(), json!({"backend":"gpu"}));
+    fault::set(None);
+    assert_eq!(r["cloth"]["backend"], "cpu (gpu failed)", "{r}");
+    assert!(warnings(&r).iter().any(|w| w.contains("GPU setup failed")), "{r}");
+    assert_eq!(r["cloth"]["frames"], 6, "{r}");
+
+    // The failed device was dropped from the cache: a new one runs.
+    let r = sim(&mut scene(), json!({"backend":"gpu"}));
+    assert_eq!(r["cloth"]["backend"], "gpu", "{r}");
+
+    // The same at frame 3: frames 1-2 on the GPU, 3-6 on the CPU.
+    fault::set(Some(Fault::UncapturedAtFrame(3)));
+    let r = sim(&mut scene(), json!({"backend":"gpu"}));
+    fault::set(None);
+    assert_eq!(r["cloth"]["backend"], "cpu (gpu failed)", "{r}");
+    assert!(warnings(&r).iter().any(|w| w.contains("GPU failed at frame 3")), "{r}");
+    assert_eq!(r["cloth"]["frames"], 6, "{r}");
+
+    // Non-finite positions read back at frame 2: not an error, the CPU
+    // carries on from frame 1.
+    fault::set(Some(Fault::NonFiniteAtFrame(2)));
+    let mut s = scene();
+    let r = sim(&mut s, json!({"backend":"gpu"}));
+    fault::set(None);
+    assert_eq!(r["cloth"]["backend"], "cpu (gpu failed)", "{r}");
+    assert!(warnings(&r).iter().any(|w| w.contains("GPU failed at frame 2") && w.contains("non-finite")), "{r}");
+    assert_eq!(r["cloth"]["frames"], 6, "{r}");
+    assert!(positions(&s, "cloth").iter().flatten().all(|c| c.is_finite()));
+}

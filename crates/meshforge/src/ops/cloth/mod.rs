@@ -1021,6 +1021,13 @@ impl ClothSim {
         poses: &[Option<&[Point3]>],
     ) -> Result<(), ClothError> {
         let win = self.begin_moving_frame(colliders, poses)?;
+        self.run_moving_substeps(colliders, win)
+    }
+
+    /// The rest of a moving frame after [`ClothSim::begin_moving_frame`]:
+    /// the substeps, plane window by plane window, then the end of the
+    /// frame. Also how the GPU backend hands a begun frame to the CPU.
+    pub(crate) fn run_moving_substeps(&mut self, colliders: &mut [ClothCollider], win: u32) -> Result<(), ClothError> {
         let s = self.opts.substeps;
         let h = 1.0 / (self.opts.fps * s as f32);
         // [moving colliders] Each plane window starts with the colliders at
@@ -1063,7 +1070,7 @@ impl ClothSim {
     /// The start of a moving frame (shared with the GPU backend): checks the
     /// bindings, starts each collider's motion to its pose and returns the
     /// plane window length (substeps).
-    fn begin_moving_frame(
+    pub(crate) fn begin_moving_frame(
         &mut self,
         colliders: &mut [ClothCollider],
         poses: &[Option<&[Point3]>],

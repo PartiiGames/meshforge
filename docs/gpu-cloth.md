@@ -137,18 +137,38 @@ reduction on the GPU. Planned with the wasm slice.
   the CPU until then.
 
 The adapter is requested once per process and cached
-(`gpu::shared_device`, failures too). With several adapters real hardware
-wins (discrete, then integrated), software last. No surface or window is
-ever made: compute only, headless.
+(`gpu::shared_device`, failures too); a device that failed is dropped from
+the cache and the next call requests a new one. With several adapters real
+hardware wins (discrete, then integrated), software last. No surface or
+window is ever made: compute only, headless.
 
-A GPU failure is never an error: if the device cannot be made, a shader
-fails validation, memory runs out or the device is lost mid-run, the
-cloth carries on on the CPU from the last good frame, and the reply warns.
+What a GPU failure does in `cloth_simulate` (native; tested with injected
+faults in `command::tests_cloth` and `ops::cloth::gpu::tests`): the call
+does not fail, the CPU runs the cloth, the reply's `cloth.backend` says
+`cpu (gpu failed)` (`cpu (gpu failed: device)` if no device could be
+opened) and `warnings` says where and why. Covered:
+
+- no device on the adapter (request_device fails);
+- building fails: validation, out of memory or internal errors (error
+  scopes for all three), a collider BVH deeper than the shader's 63-level
+  traversal stack, or an error outside any scope;
+- a frame fails: the same errors in the frame, an error outside any scope
+  (wgpu's default handler would panic: meshforge installs its own, which
+  records it, and the device is not used again), the device lost, collider
+  data above the storage binding limit (128 MiB by default: moving colliders
+  of about 100k triangles at 8 contact windows a frame), or non-finite
+  positions read back. The CPU carries on from the last good frame; a
+  moving frame already begun on the GPU is finished on the CPU from the
+  same state (no second start of the collider motion).
+
+Not covered: a driver that crashes the process or hangs inside a call.
+Errors that are the caller's (bad arguments, a cloth that blows up on the
+CPU too) are still errors.
 
 Replies: `cloth_simulate` takes `backend` (builds with `gpu`) and its
 `cloth.backend` says what ran and why: `gpu`, `cpu`, `cpu (no adapter)`,
 `cpu (software adapter)`, `cpu (below size)`, `cpu (no gpu path)`,
-`cpu (gpu failed)`. Without the feature neither field exists, so replies,
+`cpu (gpu failed)`, `cpu (gpu failed: device)`. Without the feature neither field exists, so replies,
 hashes and the wasm builds are unchanged.
 
 In the browser the same rules apply: no `navigator.gpu` (or no adapter)
@@ -246,9 +266,10 @@ included; CPU on 1 and 4 threads and the GPU in both modes run interleaved
 in one process (3 rounds, rotated order; median over rounds of each run's
 median frame time), so CPU and GPU see the same machine. The usual "abort
 if the 1-minute load is above 1" is off on the Mac, whose night load is 6
-to 11 from an open browser: the load and the GPU's busy figure are
-recorded at the start and the end, and every GPU number is labelled
-"browser GPU helper active". Lavapipe is never used for timing.
+to 11 from an open browser: the numbers are taken under that load,
+against the usual rule for timing runs, and say so. The load and the GPU's
+busy figure are recorded at the start and the end, and every GPU number
+carries the label "browser GPU helper active". Lavapipe is never used for timing.
 
 ## 6b. Browser check
 

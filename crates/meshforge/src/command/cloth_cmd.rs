@@ -516,7 +516,7 @@ impl Session {
             pins_bound = sim.bind_pins(&colliders[k], k, &bindable).map_err(failed)?;
         }
         #[cfg(feature = "gpu")]
-        let (mut stepper, mut backend) = Stepper::choose(sim, &colliders, a.backend, &opts);
+        let (mut stepper, mut backend) = Stepper::choose(sim, &colliders, a.backend, &opts, &mut warnings);
         #[cfg(not(feature = "gpu"))]
         let mut stepper = Stepper::Cpu(Box::new(sim));
         #[cfg(not(feature = "gpu"))]
@@ -818,14 +818,20 @@ impl Stepper {
     /// The backend for this call (`backend` argument, default `cpu`) and
     /// its reply label.
     #[cfg(feature = "gpu")]
-    fn choose(sim: ClothSim, colliders: &[ClothCollider], want: Option<ComputeBackend>, opts: &ClothOptions) -> (Stepper, String) {
+    fn choose(
+        sim: ClothSim,
+        colliders: &[ClothCollider],
+        want: Option<ComputeBackend>,
+        opts: &ClothOptions,
+        warnings: &mut Vec<String>,
+    ) -> (Stepper, String) {
         use crate::gpu::{decide, Backend};
         let want: Backend = want.map_or(Backend::Cpu, Into::into);
         // The command API is synchronous: in the browser the GPU path is
         // the async `GpuCloth`, not this.
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = (colliders, opts);
+            let _ = (colliders, opts, warnings);
             (Stepper::Cpu(Box::new(sim)), decide(want, false, None, 0, None).label())
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -833,15 +839,29 @@ impl Stepper {
             use crate::gpu::{Decision, GpuError, Reason};
             use crate::ops::cloth::gpu::{GpuCloth, AUTO_MIN_FREE};
             let has_path = !opts.self_collision;
-            let dev = if want != Backend::Cpu && has_path { crate::gpu::shared_device().ok() } else { None };
+            let fallback = |r: Reason| Decision { reason: r }.label();
+            let dev = match (want != Backend::Cpu && has_path).then(crate::gpu::shared_device) {
+                Some(Ok(d)) => Some(d),
+                Some(Err(GpuError::Device(e))) => {
+                    // An adapter, but no device on it.
+                    warnings.push(format!("cloth_simulate: no GPU device could be opened ({e}); the CPU ran it"));
+                    return (Stepper::Cpu(Box::new(sim)), fallback(Reason::DeviceFailed));
+                }
+                _ => None,
+            };
             let d = decide(want, has_path, dev.as_ref().map(|d| d.summary()), sim.free_count(), AUTO_MIN_FREE);
             if let (true, Some(dev)) = (d.gpu(), dev) {
                 let refs: Vec<&ClothCollider> = colliders.iter().collect();
-                let fallback = |r: Reason| Decision { reason: r }.label();
                 return match crate::gpu::block_on(GpuCloth::new(dev, &sim, &refs, None)) {
                     Ok(g) => (Stepper::Gpu(Box::new(g)), d.label()),
-                    Err(GpuError::Unsupported(_)) => (Stepper::Cpu(Box::new(sim)), fallback(Reason::NoGpuPath)),
-                    Err(_) => (Stepper::Cpu(Box::new(sim)), fallback(Reason::Failed)),
+                    Err(GpuError::Unsupported(e)) => {
+                        warnings.push(format!("cloth_simulate: this cloth has no GPU path ({e}); the CPU ran it"));
+                        (Stepper::Cpu(Box::new(sim)), fallback(Reason::NoGpuPath))
+                    }
+                    Err(e) => {
+                        warnings.push(format!("cloth_simulate: the GPU setup failed ({e}); the CPU ran it"));
+                        (Stepper::Cpu(Box::new(sim)), fallback(Reason::Failed))
+                    }
                 };
             }
             (Stepper::Cpu(Box::new(sim)), d.label())
@@ -894,9 +914,14 @@ impl Stepper {
                         g.sim().frame() + 1
                     ));
                     *backend = "cpu (gpu failed)".into();
-                    // The CPU carries on from the last good frame (the
-                    // colliders already moved to this frame's poses).
-                    *self = Stepper::Cpu(Box::new(g.sim().clone()));
+                    // The CPU carries on from the last good frame. A moving
+                    // frame was already begun (colliders on their way to
+                    // this frame's poses): the CPU runs its substeps only.
+                    let (sim, done) = g.resume_on_cpu(colliders)?;
+                    *self = Stepper::Cpu(Box::new(sim));
+                    if done {
+                        return Ok(());
+                    }
                 }
             }
         }

@@ -733,7 +733,27 @@ impl ClothCollider {
     /// and vertex normals, and vertex velocities if it moves. Returns the
     /// header with the word offsets (absolute: `base` is where `out` starts
     /// in the buffer).
+    /// Depth of the BVH (levels below the root): the GPU traversal holds
+    /// 63 (`MAX_BVH_DEPTH` in gpu.rs).
+    pub(super) fn gpu_bvh_depth(&self) -> usize {
+        if self.bvh.num_nodes() == 0 {
+            return 0;
+        }
+        let mut deepest = 0;
+        let mut stack = vec![(0u32, 0usize)];
+        while let Some((i, d)) = stack.pop() {
+            deepest = deepest.max(d);
+            let (_, _, first, count) = self.bvh.node(i as usize);
+            if count == 0 {
+                stack.push((first, d + 1));
+                stack.push((first + 1, d + 1));
+            }
+        }
+        deepest
+    }
+
     pub(super) fn gpu_pack(&self, base: u32, out: &mut Vec<u32>) -> [u32; 12] {
+        debug_assert!(self.gpu_bvh_depth() <= 63, "collider BVH deeper than the GPU traversal stack");
         const NONE: u32 = u32::MAX;
         let at = |out: &Vec<u32>| base + out.len() as u32;
         let f = |out: &mut Vec<u32>, v: Vec3| out.extend(v.map(f32::to_bits));

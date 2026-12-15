@@ -18,6 +18,9 @@ fn device() -> Option<std::sync::Arc<meshforge::gpu::GpuDevice>> {
     match shared_device() {
         Ok(d) => Some(d),
         Err(e) => {
+            // The GPU gate sets this: there a missing adapter is a failure,
+            // not a skip.
+            assert!(std::env::var_os("MESHFORGE_REQUIRE_GPU").is_none(), "MESHFORGE_REQUIRE_GPU is set but there is no GPU adapter: {e}");
             eprintln!("skipped: {e}");
             None
         }

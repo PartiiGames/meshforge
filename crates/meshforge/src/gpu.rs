@@ -82,9 +82,11 @@ pub enum Reason {
     Software,
     /// Below the size where the GPU measured faster (`auto` only).
     BelowSize,
-    /// The GPU failed (device lost, out of memory, validation); the CPU
-    /// ran it instead.
+    /// The GPU failed (device lost, out of memory, validation, internal,
+    /// non-finite results); the CPU ran it instead.
     Failed,
+    /// An adapter was found but no device could be opened on it.
+    DeviceFailed,
 }
 
 /// A backend decision: the GPU or the CPU, and why.
@@ -110,6 +112,7 @@ impl Decision {
             Reason::Software => "cpu (software adapter)".into(),
             Reason::BelowSize => "cpu (below size)".into(),
             Reason::Failed => "cpu (gpu failed)".into(),
+            Reason::DeviceFailed => "cpu (gpu failed: device)".into(),
         }
     }
 }
@@ -185,6 +188,10 @@ pub struct GpuDevice {
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
     summary: AdapterSummary,
+    /// The first error wgpu reported outside an error scope, or the device
+    /// being lost: from then on the device is not used (its work stops with
+    /// [`GpuError::Failed`] and the CPU carries on).
+    fault: Arc<Mutex<Option<String>>>,
 }
 
 /// True for adapter names and types of software rasterisers.
@@ -225,8 +232,23 @@ impl GpuDevice {
             })
             .await
             .map_err(|e| GpuError::Device(e.to_string()))?;
-        Ok(Arc::new(GpuDevice { device, queue, summary }))
+        // wgpu's default handler for errors outside an error scope panics,
+        // and a lost device would fail every later call: both are recorded
+        // here instead, and the work in flight returns an error.
+        let fault: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let f = fault.clone();
+        device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| record(&f, format!("uncaptured: {e}"))));
+        let f = fault.clone();
+        device.set_device_lost_callback(move |reason, msg| record(&f, format!("device lost ({reason:?}): {msg}")));
+        Ok(Arc::new(GpuDevice { device, queue, summary, fault }))
     }
+
+    /// The error that made this device unusable, if any (an error outside
+    /// an error scope, or the device lost).
+    pub fn failure(&self) -> Option<String> {
+        self.fault.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
 
     #[cfg(not(target_arch = "wasm32"))]
     async fn pick(instance: &wgpu::Instance) -> Result<wgpu::Adapter, GpuError> {
@@ -274,15 +296,31 @@ impl GpuDevice {
     }
 }
 
+/// Keeps the first fault.
+fn record(f: &Mutex<Option<String>>, why: String) {
+    let mut g = f.lock().unwrap_or_else(|p| p.into_inner());
+    if g.is_none() {
+        *g = Some(why);
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
-static SHARED: std::sync::OnceLock<Result<Arc<GpuDevice>, GpuError>> = std::sync::OnceLock::new();
+static SHARED: Mutex<Option<Result<Arc<GpuDevice>, GpuError>>> = Mutex::new(None);
 
 /// The process's GPU device, requested once and cached (failures too: a
-/// machine without a GPU pays for the probe once). Native only; in the
-/// browser hold the device from [`GpuDevice::request`].
+/// machine without a GPU pays for the probe once). A device that failed
+/// ([`GpuDevice::failure`]) is dropped from the cache and a new one
+/// requested. Native only; in the browser hold the device from
+/// [`GpuDevice::request`].
 #[cfg(not(target_arch = "wasm32"))]
 pub fn shared_device() -> Result<Arc<GpuDevice>, GpuError> {
-    SHARED.get_or_init(GpuDevice::request_blocking).clone()
+    let mut g = SHARED.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(Ok(d)) = g.as_ref() {
+        if d.failure().is_some() {
+            *g = None;
+        }
+    }
+    g.get_or_insert_with(GpuDevice::request_blocking).clone()
 }
 
 /// Runs a future to completion on this thread (native only: in the
