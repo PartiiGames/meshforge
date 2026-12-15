@@ -1911,7 +1911,9 @@ crown)? Two scenes, both built in code (no assets):
   segments, 5.3k vertices, ~5 mm edges; density 0.5, stretch 20000, shear
   5000; dropped 3 cm onto a head form (sphere, r 0.10 m). Droop = the brim
   edge's drop below the brim plane, in the hat's own frame
-  (`cloth_hat_measure.py`), at rest.
+  (`cloth_hat_measure.py`), read at frame 72 (3 s). Not every row has come
+  to rest by then (only ours at 256 substeps rested, at frame 22), but
+  every row's RMS vertex speed at frame 72 is at most 0.1 m/s.
 - **Cap** (`examples/cloth_cap.rs`): six-panel crown (bend 1e-7, shear 90,
   cotton-like) sewn to a rigid bill: the band's front ±65° is pinned and
   bound to the bill (`bind_pins`), the bill is also a moving collider; head
@@ -1922,7 +1924,12 @@ crown)? Two scenes, both built in code (no assets):
 Blender 5.0.1 runs the same scenes as a black box (`cloth_hat.py`,
 `cloth_cap.py`; vertex mass = our density / 0.5, the presets' conversion).
 
-### Brim droop (mm / degrees, mean over the brim; deterministic, so any machine)
+### Brim droop (mm / degrees, mean over the brim, at frame 72)
+
+From a separate run of the same code (droop and speed per row recorded in
+the workspace's bench-runs/cloth-hat-e5122d1/droop.jsonl, not in this
+repo); our native results are deterministic, so they do not depend on the
+machine or thread count.
 
 | ours, bend (N·m) | 32 substeps | 64 | 128 | 256 |
 |---|---|---|---|---|
@@ -1947,7 +1954,7 @@ substeps. Felt: bend 1e-3, 256 substeps.
 ### Time and memory (boat.dev default, sandbox bx_e3auj28f, 4 vCPU AMD EPYC, rustc 1.97.1, node 24.22.1, commit e5122d15; `cloth_hat_timing.sh`)
 
 Each run waited for the 1-minute load to fall to 1 (abort above): all 32
-runs started at load1 0.86 to 1.00; after a run 1.1 to 2.03 (its own
+runs started at load1 0.85 to 1.00; after a run 0.88 to 2.03 (its own
 threads); 1.12 at the end.
 
 Felt hat, 72 frames, 4 threads, both on that sandbox:
@@ -1960,8 +1967,15 @@ Felt hat, 72 frames, 4 threads, both on that sandbox:
 | Blender 10000 / q5 / 5000 | 16.2 s | 18.9 | 356 MB (342 before the cloth) |
 | Blender 100000 / q5 / 20000 | 12.6 s | 3.2 | 354 MB (332 before) |
 
-At equal droop Blender is ~2.5 to 4x faster on this stiff hat; ours uses
-~24x less memory.
+The two closest pairs:
+
+- ours at 256 substeps, 5.0 mm in 53.2 s, against Blender 100000 / q5 /
+  20000, 3.2 mm in 12.6 s: Blender is 4.2x faster and droops less;
+- ours at 128 substeps, 9.9 mm in 32.0 s, against Blender 10000 / q5 /
+  5000, 18.9 mm in 16.2 s: Blender is 2.0x faster, ours droops less.
+
+Process peak RSS is ~24x smaller for ours (Blender starts at ~340 MB; its
+cloth adds 14 to 22 MB).
 
 Cap (structured), ms per frame, mean over 72 frames:
 
@@ -1977,6 +1991,8 @@ Cap (structured), ms per frame, mean over 72 frames:
 | 10,591 | 64 | 633.1 | 335.2 | 463.9 |
 | 10,591 | 128 | 742.9 | 437.2 | 807.5 |
 
+Some cells are noisy: at 5k / 128 substeps, 4 threads were slower than 1;
+at 10k on 1 thread, 128 substeps took only 1.17x the time of 64.
 None fits 60 fps (16.7 ms) or 30 fps (33.3 ms); 32 substeps also
 under-converges (max strain 24 % at 2k vs 2 % at 128). Peak RSS 6.7 / 9.1 /
 13.7 MB; wasm linear memory 4.3 / 6.8 / 11.6 MB.

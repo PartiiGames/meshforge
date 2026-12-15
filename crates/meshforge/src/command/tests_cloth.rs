@@ -449,5 +449,6 @@ fn regions_stiffen_tagged_faces_and_check_their_scales() {
     assert!(r["warnings"].to_string().contains("region 0 sets neither"), "{r}");
     let many = vec![json!({"select":{"all":true},"bend_scale":2}); cloth_cmd::MAX_CLOTH_REGIONS + 1];
     let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","frames":2,"regions":many}));
-    assert!(e.to_string().contains("at most 64"), "{e}");
+    let cap = format!("at most {}", cloth_cmd::MAX_CLOTH_REGIONS);
+    assert!(e.to_string().contains(&cap), "{e}");
 }

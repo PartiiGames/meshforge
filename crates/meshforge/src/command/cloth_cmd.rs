@@ -58,6 +58,9 @@ pub const CLOTH_BYTES_PER_COLLIDER_TRI: u64 = 448;
 pub const MAX_CLOTH_COLLIDERS: usize = 16;
 /// Most stiffness regions one call may list.
 pub const MAX_CLOTH_REGIONS: usize = 64;
+// The `regions` field text in schema.rs (and so web/runtime/meshforge.d.ts)
+// and docs/command-api.md say "at most 64": change them with the constant.
+const _: () = assert!(MAX_CLOTH_REGIONS == 64, "update the regions text in schema.rs, the d.ts and the docs");
 /// Default frames (5 s at 24 fps).
 pub const DEF_CLOTH_FRAMES: u32 = 120;
 /// Most keys one collider's motion may have.

@@ -62,13 +62,14 @@ for cfg in "10000 5 5000 5000" "100000 5 20000 20000"; do
   quiet
   set -- $cfg
   # --python-exit-code 1: a script that raises fails the run (Blender
-  # otherwise exits 0); any Traceback or Error line fails it too.
+  # otherwise exits 0); a Traceback or an error line at the start of a line
+  # fails it too (not Blender's "Error: Not freed memory blocks" report).
   log=out/bl_$1.log
   $BL -b --factory-startup -t 4 --python-exit-code 1 --python bench-blender/cloth_hat.py -- out/hat_s32 out/bl_$1 $1 $2 $3 $4 > "$log" 2>&1
   rc=$?
   grep -E "BLENDERHAT" "$log"
-  if [ $rc != 0 ] || grep -qE "Traceback|Error" "$log" || ! grep -q BLENDERHAT "$log" || [ ! -s out/bl_$1/frames.bin ]; then
-    echo "FAILED blender-hat $1 rc=$rc"; grep -E "Traceback|Error" "$log" | head -5; fail=1
+  if [ $rc != 0 ] || grep -E "^Traceback|^Error:|^[A-Za-z]+Error: " "$log" | grep -qv "Not freed memory blocks" || ! grep -q BLENDERHAT "$log" || [ ! -s out/bl_$1/frames.bin ]; then
+    echo "FAILED blender-hat $1 rc=$rc"; grep -E "^Traceback|^Error:|^[A-Za-z]+Error: " "$log" | grep -v "Not freed memory blocks" | head -5; fail=1
   fi
   echo "LOAD after $(cat /proc/loadavg)"
 done

@@ -3003,8 +3003,10 @@ in `select`; faces pick their vertices) and multipliers of `bend` and of
 `stretch` and `shear` (0 to 1e6, default 1) for those vertices. A
 constraint takes the mean of its vertices' multipliers, so the change
 blends over the first ring of edges outside a region of scale `s`: an edge
-with one vertex inside gets `(s+1)/2`, a hinge on the seam with three of its
-four vertices inside `(3s+1)/4` (two inside: `(s+1)/2`). Where regions
+with one vertex inside gets `(s+1)/2`; a bending hinge (two triangles
+sharing an edge) gets `(s+3)/4`, `(s+1)/2` or `(3s+1)/4` with one, two or
+three of its four vertices inside, so the bending blend reaches the hinges
+of every triangle that touches the region. Where regions
 overlap, the later one wins, per multiplier: a later region that sets only
 `bend_scale` keeps an earlier region's `stretch_scale`. `stretch_scale` does
 not loosen or stiffen the long-range attachments to pins (`attachments`,
