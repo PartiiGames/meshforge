@@ -699,6 +699,54 @@ impl ClothEngine {
         vertex_normals(sim.positions(), &self.tris, &mut self.normals);
         Ok(())
     }
+
+    /// Hands the solver over (to the GPU, which then holds the only copy).
+    pub(crate) fn take_sim_out(&mut self) -> Option<ClothSim> {
+        self.sim.take()
+    }
+
+    /// `report_json` on `sim` (the GPU's state) instead of the engine's
+    /// own: the same code, kept apart so the build without `gpu` compiles
+    /// as before (`gpu_report_is_the_cpu_report` keeps them equal).
+    pub(crate) fn report_value_for(&self, sim: Option<&ClothSim>) -> serde_json::Value {
+        let refs: Vec<&ClothCollider> = self.colliders.iter().collect();
+        let rep = sim.map(|s| s.report(&refs)).unwrap_or_default();
+        let ClothReport {
+            frames,
+            seconds,
+            rest_frame,
+            rms_speed,
+            max_speed,
+            max_strain,
+            p95_strain,
+            penetrations,
+            max_penetration,
+            pinned,
+            ..
+        } = rep;
+        json!({
+            "backend": "cpu",
+            "preset": self.preset,
+            "frames": frames,
+            "seconds": seconds,
+            "at_rest": rest_frame.is_some(),
+            "rest_frame": rest_frame,
+            "rms_speed": rms_speed,
+            "max_speed": max_speed,
+            "max_strain": max_strain,
+            "p95_strain": p95_strain,
+            "pinned": pinned,
+            "pins_bound": self.pins_bound,
+            "pin_drift": sim.map_or(0.0, |s| s.pin_drift(&refs)),
+            "penetrations": penetrations,
+            "max_penetration": max_penetration,
+            "fast_collider_frames": sim.map_or(0, |s| s.fast_collider_frames()),
+            "vertices": self.start.len(),
+            "substeps": self.opts.substeps,
+            "fps": self.opts.fps,
+            "threads": threads(),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -780,6 +828,18 @@ mod tests {
         assert_eq!(b.frame(), 12);
         assert_eq!(bits(&a), bits(&b));
         assert_eq!(a.normals(), b.normals());
+    }
+
+    /// The GPU engine's report (`report_value_for`) is `report_json`'s,
+    /// before and after steps.
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn gpu_report_is_the_cpu_report() {
+        let mut e = engine(6);
+        assert_eq!(e.report_value_for(e.sim_ref()).to_string(), e.report_json());
+        assert!(e.set_collider_transform(0, &rot_y(20.0, 0.03)).is_ok());
+        assert!(e.advance(4, 4).is_ok());
+        assert_eq!(e.report_value_for(e.sim_ref()).to_string(), e.report_json());
     }
 
     /// Positions read through the pointer (what the JS view sees) are the

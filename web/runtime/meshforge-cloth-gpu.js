@@ -23,9 +23,12 @@
 // (positions/normals are views as on the CPU), so step() is async. If the
 // GPU fails mid-run (an error, a lost device, a bad result) the CPU
 // carries on from the last good frame for the rest of the cloth's life:
-// step() still resolves, report().backend says "cpu (gpu failed)" and
-// report().gpu_failure where and why (cloth.backend stays "gpu", the
-// backend chosen).
+// step() still resolves, cloth.backend and report().backend say
+// "cpu (gpu failed)", report().gpu_failure where and why, and
+// cloth.fallback gains an entry {backend: 'gpu', reason, midRun: true}. If
+// the CPU cannot even finish the frame the GPU began, the cloth stays at
+// its last good frame: report().dead says why, and every later step and
+// pose setter throws.
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
@@ -58,6 +61,17 @@ export async function probeWebGpu(nav = globalThis.navigator) {
   return { adapter, software, name };
 }
 
+// The vertices the solver moves (in a face and not pinned): the size the
+// choice goes by, as on native.
+function freeVertices(opts, vertices) {
+  const used = new Uint8Array(vertices);
+  for (const i of opts.mesh.indices) if (i < vertices) used[i] = 1;
+  for (const p of opts.pins) for (const v of p.vertices) if (v < vertices) used[v] = 0;
+  let n = 0;
+  for (let i = 0; i < vertices; i++) n += used[i];
+  return n;
+}
+
 /** The "gpu" backend factory: `factory(opts, {glue, memory})`, see meshforge-cloth-core.js. */
 export async function gpuClothEngine(opts, { glue, memory }) {
   const want = opts.backend === 'gpu' ? 'gpu' : 'auto';
@@ -71,7 +85,7 @@ export async function gpuClothEngine(opts, { glue, memory }) {
   if (!glue.GpuClothEngine) return refuse('cpu (no gpu path): this build has no GPU cloth (use the cloth-gpu build)');
   probe = await probeWebGpu();
   const vertices = opts.mesh.positions.length / 3;
-  const choice = glue.gpu_cloth_choice(want, Boolean(probe), Boolean(probe?.software), vertices, Boolean(opts.solver.self_collision));
+  const choice = glue.gpu_cloth_choice(want, Boolean(probe), Boolean(probe?.software), freeVertices(opts, vertices), Boolean(opts.solver.self_collision));
   if (choice !== 'gpu') return refuse(choice);
   // The cloth itself (mesh, colliders, pins): a mistake here is the
   // caller's, invalid_argument as on the CPU.

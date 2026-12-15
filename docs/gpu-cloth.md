@@ -315,8 +315,8 @@ headless Chromium can run the GPU cloth's correctness and smoke tests.
 ### In the browser: the "gpu" cloth backend
 
 The `cloth-gpu` wasm build (`scripts/build-wasm.sh cloth-gpu`: `cloth-only`
-plus the wasm crate's `gpu` feature; 594,193 bytes before wasm-opt,
-234,551 gzipped) adds `GpuClothEngine` and `gpu_cloth_choice`.
+plus the wasm crate's `gpu` feature; 594,894 bytes before wasm-opt,
+234,892 gzipped, at 38abc307) adds `GpuClothEngine` and `gpu_cloth_choice`.
 `web/runtime/meshforge-cloth-gpu.js` registers them as the runtime's "gpu"
 cloth backend (`registerGpuCloth(meshforge)`), so a page keeps the
 streaming cloth API (`meshforge.cloth({..., backend})`, `setColliderTransform`,
@@ -330,8 +330,8 @@ streaming cloth API (`meshforge.cloth({..., backend})`, `setColliderTransform`,
   (`adapter.info.isFallbackAdapter`, or SwiftShader / llvmpipe / WARP by
   name) and passes it to `gpu_cloth_choice`: `auto` keeps the CPU
   (`cpu (software adapter)`), `gpu` runs on it (tests);
-- `auto` also keeps the CPU below the measured size threshold (none yet:
-  §6) and for self-collision (no GPU path);
+- `auto` also keeps the CPU below the measured size threshold (free
+  vertices, as native; none yet: §6) and for self-collision (no GPU path);
 - a GPU failure at setup: `auto` falls back to the CPU, `gpu` throws;
 - a GPU failure mid-run (an error, a lost device, a non-finite or
   out-of-range result): `GpuClothEngine` hands the cloth to the CPU
@@ -343,12 +343,15 @@ streaming cloth API (`meshforge.cloth({..., backend})`, `setColliderTransform`,
   `{backend: "gpu", reason, midRun: true}`. Poses queued meanwhile still
   apply. A cloth that fails on the CPU too still rejects; if the CPU cannot
   even finish the frame the GPU began, the cloth stays at its last good
-  frame and every later step rejects. The headless check injects both
+  frame, `report().dead` says why, and every later step and pose setter
+  throws. The headless check injects both
   failures (the device destroyed after a frame, a readback rejected) by
   wrapping WebGPU in an init script.
 
 While a GPU step runs, `positions`, `normals`, `frame` and `memoryBytes()`
-give the last finished frame (as on the CPU between steps), and
+give the last finished frame (as on the CPU between steps;
+`memoryBytes()` counts the one CPU-side copy of the solver and the frame's
+vertex buffers), and
 `report()` the last report computed, or throws `busy` if there is none
 yet. `free()` during a step stops it before its next frame (it rejects
 with `freed`). In `auto`, the reason the GPU was passed over is in
@@ -359,7 +362,7 @@ choice. Each frame runs on the GPU and reads positions and velocities back
 into wasm memory (the "readback per frame" of v1); the normals are computed
 on the CPU after each step.
 
-Check (`node web/test/cloth-gpu-headless.mjs`, headless Chromium 148 with
+Check (`node web/test/cloth-gpu-headless.mjs`, headless Chromium 141 with
 `--enable-unsafe-webgpu`, SwiftShader; the demo's T-shirt pinned to the
 turning dress form, 30 frames, 16 substeps): forced `gpu` against `cpu`:
 

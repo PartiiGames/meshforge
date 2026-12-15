@@ -533,6 +533,8 @@ const API = `declare module "meshforge" {
     fallback: ClothFallback[];
     /** GPU cloth after it handed the cloth to the CPU: where and why ("frame N: ..."); backend is then "cpu (gpu failed)". */
     gpu_failure?: string;
+    /** GPU cloth that can no longer step (the CPU could not finish the frame the GPU began): why. Steps and pose setters then throw. */
+    dead?: string;
     [key: string]: unknown;
   }
   /** A backend "auto" could not use. */

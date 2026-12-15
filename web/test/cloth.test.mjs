@@ -171,6 +171,39 @@ test('backends: sync factories, throwing factories, and names auto does not try'
   assert.equal(called, 1);
 });
 
+test('a mid-run hand-over: backend reads live, fallback gains a midRun entry, even when first read after free()', async () => {
+  const shirt = tshirt({ targetVerts: 500 });
+  const opts = { mesh: shirt, colliders: [form] };
+  const { cpuEngine } = await import('../runtime/meshforge-cloth-core.js');
+  const m = await api('pkg-cloth', 'meshforge_cloth');
+  // A stand-in "gpu" engine that hands the cloth to the CPU after its first step.
+  m.registerClothBackend('gpu', (o, ctx) => {
+    const e = cpuEngine(o, ctx);
+    let failed = false;
+    const advance = e.advance;
+    e.advance = async (...a) => {
+      await advance(...a);
+      failed = true;
+    };
+    return Object.defineProperties(e, {
+      backend: { get: () => (failed ? 'cpu (gpu failed)' : 'gpu') },
+      fellBack: { get: () => (failed ? { backend: 'gpu', reason: 'frame 2: lost' } : null) },
+    });
+  });
+  const want = [{ backend: 'gpu', reason: 'frame 2: lost', midRun: true }];
+  for (const readBeforeFree of [true, false]) {
+    const c = await m.cloth({ ...opts, backend: 'gpu' });
+    assert.equal(c.backend, 'gpu');
+    assert.deepEqual(c.fallback, []);
+    await c.step(1);
+    assert.equal(c.backend, 'cpu (gpu failed)');
+    if (readBeforeFree) assert.deepEqual(c.fallback, want);
+    c.free();
+    assert.equal(c.backend, 'cpu (gpu failed)');
+    assert.deepEqual(c.fallback, want, readBeforeFree ? 'kept after free()' : 'recorded by free() before the engine goes');
+  }
+});
+
 test('steps in flight run one after another; free() during onFrame rejects with freed', async () => {
   const shirt = tshirt({ targetVerts: 600 });
   const mk = () => mf.cloth({ mesh: shirt, colliders: [form], pins: [{ vertices: shirt.pins, collider: 0 }], substeps: 4, fps: 30 });

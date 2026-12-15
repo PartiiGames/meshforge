@@ -431,7 +431,12 @@ export class Cloth {
     return this._engine.memoryBytes();
   }
   free() {
-    if (this._e) this._lastBackend = this._e.backend;
+    if (this._e) {
+      // Keep what the engine says while it still can: the backend, and a
+      // mid-run hand-over (the fallback getter records it).
+      this._lastBackend = this._e.backend;
+      void this.fallback;
+    }
     this._e?.free();
     this._e = null;
   }

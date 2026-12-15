@@ -18,8 +18,11 @@
 //     with every pose and step queued unawaited: every step resolves, the
 //     frame count runs on, the CPU takes over (backend, report().backend
 //     "cpu (gpu failed)", gpu_failure "frame N: ...", a fallback entry
-//     with midRun) and the shape stays near the CPU run's; the same queued
-//     steps without a fault stay on the GPU.
+//     with midRun) and the shape stays near the CPU run's; the form moves
+//     in a few big steps, one queued for the failed frame, and the pins it
+//     carries match the CPU run's after every frame (a lost pose would
+//     leave them centimetres off); the same queued steps without a fault
+//     stay on the GPU.
 // Prints CHECK lines; exits 1 on any FAILED.
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -167,6 +170,7 @@ try {
     const frames = Array.from({ length: f.frames }, (_, i) => i + 1);
     check(`fault-${fault}-frames`, f.rejected.length === 0 && JSON.stringify(f.seen) === JSON.stringify(frames) && f.frame === f.frames, `steps resolved at ${JSON.stringify(f.seen)}, rejected ${JSON.stringify(f.rejected)}, frame ${f.frame}`);
     check(`fault-${fault}-shape`, f.finite && f.vs_cpu.mean_mm <= 1.5 * f.spread.mean_mm + 0.5 && f.vs_cpu.max_mm <= 3 * f.spread.max_mm + 2, `finite ${f.finite}; vs cpu mean ${f.vs_cpu.mean_mm.toFixed(2)} max ${f.vs_cpu.max_mm.toFixed(2)} mm (cpu 12 vs 8 iterations ${f.spread.mean_mm.toFixed(2)} / ${f.spread.max_mm.toFixed(2)} mm)`);
+    check(`fault-${fault}-pins`, f.pins_vs_cpu.frames === f.frames && f.pins_vs_cpu.max_mm < 1, `the form moves at frames 2, ${at} and ${at + 3}; pins vs cpu after each frame: max ${f.pins_vs_cpu.max_mm.toFixed(4)} mm (frame ${f.pins_vs_cpu.frame}, ${f.pins_vs_cpu.frames} frames)`);
     if (fault === 'none') {
       check('fault-none-backend', f.backend === 'gpu' && f.report.backend === 'gpu' && !f.report.gpu_failure && f.fallback.length === 0, `${f.backend} / ${f.report.backend}, fallback ${JSON.stringify(f.fallback)}`);
     } else {
