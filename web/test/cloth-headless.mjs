@@ -1,6 +1,6 @@
 // The cloth demo and timing in headless Chromium (Playwright).
 //
-//   node web/test/cloth-headless.mjs bench [build=cloth] [threads=1] [sizes=3000,6000] [substeps=8,16] [frames=60]
+//   node web/test/cloth-headless.mjs bench [build=cloth] [threads=1] [sizes=3000,6000] [substeps=8,16] [frames=60] [shirt=pattern|grid]
 //   node web/test/cloth-headless.mjs shot out.png [verts=6000] [frames=48] [preset=cotton]
 //   node web/test/cloth-headless.mjs clip outdir [verts=6000] [frames=120] [every=1]
 //
@@ -74,7 +74,7 @@ try {
       console.log(`FAILED load average ${l0.split(' ')[0]} is above ${max}: not timing`);
       code = 3;
     } else {
-      const qs = new URLSearchParams({ build: kv.build ?? 'cloth', threads: kv.threads ?? '1', sizes: kv.sizes ?? '3000,6000,12000,20000', substeps: kv.substeps ?? '16', frames: kv.frames ?? '60', warmup: kv.warmup ?? '10', ...(kv.iters ? { iters: kv.iters } : {}) });
+      const qs = new URLSearchParams({ build: kv.build ?? 'cloth', threads: kv.threads ?? '1', sizes: kv.sizes ?? '3000,6000,12000,20000', substeps: kv.substeps ?? '16', frames: kv.frames ?? '60', warmup: kv.warmup ?? '10', shirt: kv.shirt ?? 'pattern', ...(kv.iters ? { iters: kv.iters } : {}) });
       await page.goto(`${base}/cloth/bench.html?${qs}`);
       await page.waitForFunction(() => window.__bench, null, { timeout: 30 * 60 * 1000, polling: 500 });
       const r = await page.evaluate(() => window.__bench);

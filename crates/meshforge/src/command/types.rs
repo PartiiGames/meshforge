@@ -1536,6 +1536,56 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seed: Option<u32>,
     },
+    /// A garment sewn from a pattern around a form (`tshirt`: front,
+    /// back and two set-in sleeves with smooth outlines, welded seams,
+    /// even triangles), or the built-in dress form (`dress_form`), as a
+    /// new object ready for `cloth_simulate`.
+    Garment {
+        /// What to make.
+        kind: GarmentKindArg,
+        /// Object name. Default: the kind, made unique.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Tshirt: the object to fit around (closed, Y up, facing +Z, centred on the Y axis). Default: the built-in dress form.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        form: Option<String>,
+        /// Tshirt: about this many vertices, 500..=200000 (default 6000).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_vertices: Option<u32>,
+        /// Tshirt: chest circumference, m (default 1.04).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chest: Option<f32>,
+        /// Tshirt: shoulder beside the neck to the hem (default 0.54).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        length: Option<f32>,
+        /// Tshirt: top of the sleeve cap to the cuff (default 0.17).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sleeve_length: Option<f32>,
+        /// Tshirt: sleeve opening circumference (default 0.32).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cuff: Option<f32>,
+        /// Tshirt: neck opening between the shoulder seams (default 0.17).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        neck_width: Option<f32>,
+        /// Tshirt: front neckline depth (default 0.075).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        neck_depth: Option<f32>,
+        /// Tshirt: back neckline depth (default 0.02).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        back_neck_depth: Option<f32>,
+        /// Tshirt: shoulder point to shoulder point (default 0.38).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shoulder_width: Option<f32>,
+        /// Tshirt: shoulder seam fall (default 0.045).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shoulder_drop: Option<f32>,
+        /// Tshirt: shoulder line to underarm (default 0.22).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        armhole_depth: Option<f32>,
+        /// Tshirt: sleeve cap height (default 0.08).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cap_height: Option<f32>,
+    },
     /// Adds 3D text: the string extruded along Z into closed solids (one
     /// object, or one per glyph), faces tagged `front` / `back` / `side`.
     CreateText {
@@ -3402,6 +3452,7 @@ pub const ALL_OPS: &[&str] = &[
     "revolve",
     "loft",
     "asset",
+    "garment",
     "create_text",
     "load_font",
     "load_image",
@@ -3500,6 +3551,7 @@ impl Command {
             Command::Revolve { .. } => "revolve",
             Command::Loft { .. } => "loft",
             Command::Asset { .. } => "asset",
+            Command::Garment { .. } => "garment",
             Command::CreateText { .. } => "create_text",
             Command::LoadFont { .. } => "load_font",
             Command::LoadImage { .. } => "load_image",
@@ -3825,6 +3877,37 @@ pub struct NoiseArg {
     /// Amplitude multiplier per octave (default 0.5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gain: Option<f32>,
+}
+
+/// `garment` kinds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GarmentKindArg {
+    /// Crew-neck T-shirt with set-in sleeves.
+    Tshirt,
+    /// The built-in dress form (a torso without head or arms).
+    DressForm,
+}
+
+/// `garment` result (kind `tshirt`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GarmentInfo {
+    /// `tshirt`.
+    pub kind: String,
+    /// Vertices (welded).
+    pub vertices: usize,
+    /// Triangles.
+    pub triangles: usize,
+    /// Shoulder-seam vertices resting on the form: pin these.
+    pub pins: Vec<u32>,
+    /// Triangle size in the pattern, m.
+    pub spacing: f32,
+    /// 95th percentile of the edges' distance from their pattern lengths as placed.
+    pub p95_strain: f32,
+    /// Largest such distance.
+    pub max_strain: f32,
+    /// Panel names in order.
+    pub panels: Vec<String>,
 }
 
 /// `asset` kinds.
@@ -5249,6 +5332,9 @@ pub struct CommandResult {
     /// `cloth_simulate`: how the simulation went.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cloth: Option<ClothInfo>,
+    /// `garment` (kind `tshirt`): the sewn garment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub garment: Option<GarmentInfo>,
     /// `snap_to_surface`: where the part went.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snap: Option<SnapInfo>,

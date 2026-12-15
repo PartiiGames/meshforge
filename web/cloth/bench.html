@@ -14,6 +14,7 @@ const params = {
   stretchIterations: q.get('iters') ? Number(q.get('iters')) : undefined,
   warmup: Number(q.get('warmup') ?? 10),
   frames: Number(q.get('frames') ?? 60),
+  shirt: q.get('shirt') ?? 'pattern',
 };
 // In a Worker (the threads build cannot block the main thread).
 const w = new Worker(new URL('./bench-worker.js', import.meta.url), { type: 'module' });

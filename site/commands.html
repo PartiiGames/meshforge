@@ -119,6 +119,7 @@ main{overflow-wrap:break-word}
 <li class="l3"><a href="#revolve">revolve</a></li>
 <li class="l3"><a href="#loft">loft</a></li>
 <li class="l3"><a href="#asset">asset</a></li>
+<li class="l3"><a href="#garment">garment</a></li>
 <li class="l3"><a href="#create_text">create_text</a></li>
 <li class="l3"><a href="#load_font">load_font</a></li>
 <li class="l3"><a href="#load_image">load_image</a></li>
@@ -263,6 +264,7 @@ transform, a mirroring negative scale.</li>
 <tr><td><code>new_tags</code></td><td>face tags <code>object</code> has now that it did not have before (<code>extrude</code>: <code>["extrude_wall","extruded"]</code>; a new user tag). <code>create_primitive</code> does not list its positional tags (see "Tags")</td></tr>
 <tr><td><code>fit</code></td><td><code>shrinkwrap</code>: <code>{target, moved, max_displacement, flipped, flipped_faces, missed}</code></td></tr>
 <tr><td><code>cloth</code></td><td><code>cloth_simulate</code>: <code>{material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, pinned, penetrations, max_penetration, colliders, moving, pins_bound, pin_drift}</code></td></tr>
+<tr><td><code>garment</code></td><td><code>garment</code> (kind <code>tshirt</code>): <code>{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels}</code></td></tr>
 <tr><td><code>snap</code></td><td><code>snap_to_surface</code>: <code>{target, point, normal, translate, rotation_deg}</code></td></tr>
 <tr><td><code>poke_through</code></td><td><code>check_poke_through</code>: <code>{against, clean, vertices, inside, max_depth, samples, crossings, crossing_points}</code></td></tr>
 <tr><td><code>placement</code></td><td><code>place</code>, <code>align</code>: <code>{on, moved}</code>; <code>place</code> adds <code>gap_closed</code>, <code>sink</code>, <code>contact_points</code>, <code>embed_max</code>, <code>missed</code>, <code>rotation_deg</code></td></tr>
@@ -1612,6 +1614,71 @@ on a shield, ...); <code>hoops</code>, <code>bulge</code>,
 <code>floors</code>, <code>windows</code>, <code>segments</code>, <code>panels</code>, <code>pickets</code>, <code>fill</code>, <code>legs</code>,
 <code>steps</code>, <code>arch</code>, <code>crowns</code> or <code>pieces</code> out of range; windows that do not fit the wall; more
 fence panels or pickets than the length can hold (<code>panels</code>, <code>pickets</code>).</p>
+<h3 id="garment">garment</h3>
+<p>A garment sewn from a pattern, as a new object. <code>kind</code>:</p>
+<ul>
+<li><code>tshirt</code>: a crew-neck T-shirt. Front and back panels and two set-in
+sleeves are drawn as smooth 2D outlines (lines and cubic curves: a round
+neckline, armholes, sleeve caps as long as the armholes, a straight hem),
+each meshed into even, near-equilateral triangles whose border follows
+the outline exactly (constrained Delaunay triangulation of a triangular
+lattice, smoothed), and sewn at the shoulders, sides, armholes and
+underarms with the same number of vertices on both edges of each seam,
+so the seams weld vertex to vertex (no open seams, no non-manifold
+edges). The shirt is placed around <code>form</code> (default: the built-in dress
+form) with its shoulder seams on the form's shoulders, then relaxed
+towards its pattern lengths (on a coarse copy, so every resolution gets
+the same shape). Sizes in metres; defaults fit the built-in form with a
+little ease.</li>
+<li><code>dress_form</code>: the built-in dress form: a closed torso (elliptical
+sections, no head or arms) facing +Z, from y = 0.9 to about 1.52,
+centred on the Y axis. Takes only <code>name</code>.</li>
+</ul>
+<p>The shirt has corner UVs in pattern metres (<code>uv0</code>; continuous inside each
+panel, broken at the seams), face tags <code>front</code>, <code>back</code>, <code>sleeves</code> and
+<code>shoulders</code> (the faces along the shoulder seams where they rest on the
+form: pin those, <code>"pin":{"tag":"shoulders"}</code>, in <code>cloth_simulate</code>), and
+the reply carries <code>garment</code> <code>{kind, vertices, triangles, pins, spacing,
+p95_strain, max_strain, panels}</code>: <code>pins</code> are the seam vertices themselves
+(<code>"pin":{"vertices":[...]}</code> holds only those), <code>spacing</code> the triangle size
+in the pattern, and the strains how far the placed shirt's edges are from
+their pattern lengths (0.04 = 4 %).</p>
+<div class="table"><table>
+<thead><tr><th>field</th><th>default</th><th></th></tr></thead>
+<tbody>
+<tr><td><code>target_vertices</code></td><td>6000</td><td>about this many vertices, 500..200000 (lands within a few %)</td></tr>
+<tr><td><code>chest</code></td><td>1.04</td><td>chest circumference, 0.4..2.5</td></tr>
+<tr><td><code>length</code></td><td>0.54</td><td>from the shoulder beside the neck to the hem, 0.2..1.5</td></tr>
+<tr><td><code>sleeve_length</code></td><td>0.17</td><td>top of the sleeve cap to the cuff, 0.04..0.9</td></tr>
+<tr><td><code>cuff</code></td><td>0.32</td><td>sleeve opening circumference, 0.12..1</td></tr>
+<tr><td><code>neck_width</code></td><td>0.17</td><td>neck opening between the shoulder seams, 0.06..0.4</td></tr>
+<tr><td><code>neck_depth</code>, <code>back_neck_depth</code></td><td>0.075, 0.02</td><td>neckline depths below the shoulder line, 0.005..0.3 and 0.005..0.15</td></tr>
+<tr><td><code>shoulder_width</code></td><td>0.38</td><td>straight, shoulder point to shoulder point, 0.15..1</td></tr>
+<tr><td><code>shoulder_drop</code></td><td>0.045</td><td>how far the shoulder seam falls to the shoulder point, 0..0.15</td></tr>
+<tr><td><code>armhole_depth</code></td><td>0.22</td><td>shoulder line to underarm, 0.08..0.6</td></tr>
+<tr><td><code>cap_height</code></td><td>0.08</td><td>sleeve cap height, 0.02..0.25</td></tr>
+</tbody></table></div>
+<pre><code>[{"op":"garment","kind":"dress_form"},
+ {"op":"garment","kind":"tshirt","form":"dress_form","target_vertices":1500,"chest":1.1}]</code></pre>
+<p>Errors (<code>invalid_argument</code>, <code>field</code> names it): a size out of range; a
+shoulder wider than half the chest less 4 cm (<code>shoulder_width</code>); a neck
+wider than the shoulders less 6 cm (<code>neck_width</code>); an armhole deeper than
+the length less 6 cm or shallower than the shoulder drop plus 6 cm
+(<code>armhole_depth</code>); a neckline deeper than the armhole (<code>neck_depth</code>); a
+back neckline deeper than 1.5 x the larger of <code>neck_depth</code> and 0.02
+(<code>back_neck_depth</code>); a cap taller than the sleeve less 2 cm, or so tall
+for the armhole that the sleeve would be under 6 cm across at the bicep
+(<code>cap_height</code>); a cuff more than twice the sleeve's width at the bicep
+(<code>cuff</code>; the cap and the armhole set that width); sizes that make a
+panel's outline cross itself (the field that shapes that part:
+<code>neck_depth</code>, <code>back_neck_depth</code>, <code>armhole_depth</code>, <code>shoulder_drop</code> or
+<code>cap_height</code>); a chest too small to go round the form (<code>chest</code>, with the
+least that fits); T-shirt fields with <code>dress_form</code> (<code>kind</code>). The options
+are checked before the face budget, so above about 95,000
+<code>target_vertices</code> a valid shirt is refused with <code>budget_exceeded</code>
+(<code>max_faces</code>, default 200,000) unless <code>set_limits</code> raises it.
+<code>p95_strain</code> over 0.1 adds a warning: the sizes do not suit the form, and
+the shirt starts stretched.</p>
 <h3 id="create_text">create_text</h3>
 <p>Adds 3D text for signs, shop fronts, labels and titles: the string,
 extruded along Z into closed, manifold solids. The text reads along +X with

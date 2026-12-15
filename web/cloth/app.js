@@ -1,5 +1,8 @@
 // The cloth demo (web/cloth.html): a T-shirt on a turning dress form,
 // simulated by meshforge's streaming cloth (CPU wasm) and drawn by three.js.
+// The shirt is sewn from a pattern by meshforge.garment() (front, back and
+// two sleeves, smooth outlines, welded seams) and drawn with thickness,
+// rounded hems and a rib neck band (look.js).
 //
 // Query: ?build=cloth (default, web/pkg-cloth) | full (web/pkg) |
 // threads (web/pkg-cloth-threads; needs a cross-origin isolated server),
@@ -11,7 +14,8 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { createApi } from '../runtime/meshforge-core.js';
-import { tshirt, dressForm, formMatrix, FORM_BASE } from './garment.js';
+import { dressForm, formMatrix, FORM_BASE } from './garment.js';
+import { garmentLook } from './look.js';
 
 const q = new URLSearchParams(location.search);
 const BUILDS = {
@@ -75,8 +79,9 @@ scene.add(formGroup);
   scene.add(base);
 }
 
-const shirtMat = new THREE.MeshStandardMaterial({ color: 0x3f6fb5, roughness: 0.9, side: THREE.DoubleSide });
 let shirtMesh = null;
+let look = null;
+let garmentInfo = null;
 let cloth = null;
 let t = 0; // simulated seconds
 let frameMs = [];
@@ -89,10 +94,13 @@ async function reset() {
   if (shirtMesh) {
     scene.remove(shirtMesh);
     shirtMesh.geometry.dispose();
+    shirtMesh.material.dispose();
   }
-  const shirt = tshirt({ targetVerts: Number($('verts').value) });
+  const g0 = performance.now();
+  const shirt = mf.garment({ kind: 'tshirt', targetVertices: Number($('verts').value), form });
+  garmentInfo = { ms: performance.now() - g0, ...shirt.report };
   cloth = await mf.cloth({
-    mesh: shirt,
+    mesh: { positions: shirt.positions, indices: shirt.indices },
     colliders: [form],
     pins: [{ vertices: shirt.pins, collider: 0 }],
     preset: $('preset').value,
@@ -100,17 +108,15 @@ async function reset() {
     fps: FPS,
     backend: q.get('backend') ?? 'auto',
   });
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(cloth.positions), 3).setUsage(THREE.DynamicDrawUsage));
-  g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(cloth.normals), 3).setUsage(THREE.DynamicDrawUsage));
-  g.setIndex(new THREE.BufferAttribute(cloth.indices, 1));
-  shirtMesh = new THREE.Mesh(g, shirtMat);
+  look = garmentLook(THREE, shirt, q.get('color') ? { color: Number(q.get('color')) } : {});
+  look.update(cloth.positions, cloth.normals);
+  shirtMesh = look.mesh;
   scene.add(shirtMesh);
   t = 0;
   frameMs = [];
   formGroup.matrix.identity();
   $('substepsOut').textContent = $('substeps').value;
-  $('status').textContent = `${cloth.vertexCount} vertices, ${shirt.pins.length} pins on the form`;
+  $('status').textContent = `${cloth.vertexCount} vertices, ${shirt.pins.length} pins on the form; pattern sewn in ${garmentInfo.ms.toFixed(0)} ms`;
 }
 
 /** One simulated frame: move the form, step, copy the views into the geometry. */
@@ -123,12 +129,7 @@ async function simFrame() {
   if (frameMs.length > 60) frameMs.shift();
   formGroup.matrix.fromArray(m);
   formGroup.matrixWorldNeedsUpdate = true;
-  const g = shirtMesh.geometry;
-  g.attributes.position.array.set(cloth.positions);
-  g.attributes.normal.array.set(cloth.normals);
-  g.attributes.position.needsUpdate = true;
-  g.attributes.normal.needsUpdate = true;
-  g.computeBoundingSphere();
+  look.update(cloth.positions, cloth.normals);
 }
 
 function resize() {
@@ -158,7 +159,7 @@ let busy = false;
 window.__cloth = {
   get frame() { return cloth?.frame ?? 0; },
   get done() { return (cloth?.frame ?? 0) >= stopAt; },
-  report: () => cloth?.report(),
+  report: () => ({ ...cloth?.report(), garment: garmentInfo }),
   frameMs: () => frameMs.slice(),
   /** Runs k simulated frames now and draws (with &autoplay=0). */
   async advance(k = 1) {

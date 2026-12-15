@@ -8,7 +8,7 @@
 // writes it into the release copy. null in the source tree.
 const RELEASE = null;
 
-import { clothBackends } from './meshforge-cloth-core.js';
+import { clothBackends, garment as makeGarment } from './meshforge-cloth-core.js';
 
 /**
  * Thrown by calls that cannot return an `{ok:false}` reply. `code` is an
@@ -303,6 +303,11 @@ export function createApi(glue, cfg) {
     clothBackends: () => cloths.names(),
     /** Cloth presets: [{name, density, stretch, shear, bend, damping}]. */
     clothPresets: () => JSON.parse(needFn('cloth_presets_json', 'cloth')()),
+    /** A garment sewn from a pattern around a form: `{positions, indices, pins, render, report}` (see meshforge.d.ts). */
+    garment: (opts) => {
+      needInit();
+      return makeGarment(glue, opts);
+    },
     autoWeights,
     transferWeights,
     decimate,

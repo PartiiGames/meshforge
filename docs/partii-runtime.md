@@ -685,6 +685,20 @@ and `cloth.fallback` (also in `report()`) lists the backends `"auto"`
 passed over and why. `step()` returns a promise so a GPU backend fits the
 same calls.
 
+A garment to simulate: `meshforge.garment({ kind: "tshirt", targetVertices: 6000, form })`
+returns a T-shirt sewn from a pattern (front, back, two set-in sleeves;
+smooth outlines, welded seams, even triangles) placed around `form` (a
+closed triangle mesh facing +Z, centred on the Y axis; default: the
+built-in dress form): pass `{ positions, indices }` as `mesh` and `pins` as
+`pins: [{ vertices: shirt.pins, collider: 0 }]`. Sizes (metres): `chest`,
+`length`, `sleeveLength`, `cuff`, `neckWidth`, `neckDepth`,
+`backNeckDepth`, `shoulderWidth`, `shoulderDrop`, `armholeDepth`,
+`capHeight`. `render` carries per-panel vertices with pattern UVs and the
+distance to the hem, cuffs and neckline, for drawing folded hems
+(web/cloth/look.js); `report` the vertex count and how far the placed
+edges are from their pattern lengths. The same shirt is the `garment`
+command in sessions.
+
 Speed and the demo page (a T-shirt on a turning dress form, presets,
 substeps, ms per step): web/cloth.html and web/cloth/README.md.
 

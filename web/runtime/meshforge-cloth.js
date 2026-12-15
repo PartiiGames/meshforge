@@ -17,5 +17,5 @@ const api = createApi(glue, {
 });
 
 export default api;
-export const { init, cloth, registerClothBackend, clothBackends, clothPresets, version } = api;
+export const { init, cloth, registerClothBackend, clothBackends, clothPresets, garment, version } = api;
 export { MeshforgeError };

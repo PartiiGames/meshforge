@@ -7,6 +7,9 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { createApi, MeshforgeError } from '../runtime/meshforge-core.js';
 import { tshirt, dressForm, formMatrix } from '../cloth/garment.js';
+
+/** Pinned with `garment_hash_is_pinned` in crates/meshforge/src/ops/garment/tshirt.rs: re-pin both together. */
+const GARMENT_HASH = '74c4abf2288ec8a6';
 import { hashF32 } from '../cloth/bench.js';
 
 const api = async (dir, name) => {
@@ -495,3 +498,64 @@ test('bad options throw MeshforgeError with the field', async () => {
   const presets = mf.clothPresets();
   assert.deepEqual(presets.map((p) => p.name), ['cotton', 'silk', 'denim', 'leather', 'rubber', 'wool', 'jersey']);
 });
+
+test('garment: a pattern T-shirt, welded, near its target, deterministic, simulates', async () => {
+  const a = mf.garment({ kind: 'tshirt', targetVertices: 1500, form });
+  const b = mf.garment({ kind: 'tshirt', targetVertices: 1500, form });
+  const n = a.positions.length / 3;
+  assert.ok(Math.abs(n / 1500 - 1) < 0.05, `${n} vertices`);
+  assert.equal(hashF32(a.positions), hashF32(b.positions));
+  assert.deepEqual(a.indices, b.indices);
+  // Every welded edge has one or two triangles (no non-manifold edges);
+  // the open ones are the hem, the cuffs and the neckline only.
+  const count = new Map();
+  for (let t = 0; t < a.indices.length; t += 3) {
+    for (let k = 0; k < 3; k++) {
+      const [u, v] = [a.indices[t + k], a.indices[t + ((k + 1) % 3)]];
+      const key = Math.min(u, v) * n + Math.max(u, v);
+      count.set(key, (count.get(key) ?? 0) + 1);
+    }
+  }
+  assert.ok([...count.values()].every((c) => c === 1 || c === 2));
+  const r = a.render;
+  assert.equal(r.indices.length, a.indices.length);
+  for (let t = 0; t < r.indices.length; t++) assert.equal(r.source[r.indices[t]], a.indices[t]);
+  assert.ok(r.edgeKind.every((k) => k >= 1 && k <= 3));
+  assert.ok(a.pins.length > 0 && a.report.p95_strain < 0.1, JSON.stringify(a.report));
+  assert.deepEqual(a.report.panels, ['front', 'back', 'sleeve_r', 'sleeve_l']);
+  const cloth = await mf.cloth({ mesh: { positions: a.positions, indices: a.indices }, colliders: [form], pins: [{ vertices: a.pins, collider: 0 }], preset: 'cotton', substeps: 8, fps: 30 });
+  for (let f = 1; f <= 6; f++) {
+    cloth.setColliderTransform(0, formMatrix(f / 30));
+    await cloth.step(1);
+  }
+  assert.ok(cloth.positions.every(Number.isFinite));
+  assert.equal(cloth.report().penetrations, 0);
+  cloth.free();
+  // The built-in form when none is given; options are checked.
+  assert.ok(mf.garment({ targetVertices: 800 }).positions.length > 0);
+  assert.throws(() => mf.garment({ chest: 0.1 }), (e) => e instanceof MeshforgeError && e.code === 'invalid_argument' && /chest/.test(e.message));
+  assert.throws(() => mf.garment({ chestSize: 1 }), (e) => e instanceof MeshforgeError && e.error.field === 'chestSize');
+  assert.throws(() => mf.garment({ kind: 'dress' }), (e) => e instanceof MeshforgeError && e.error.field === 'kind');
+  // The engine's refusals name the option as the runtime spells it.
+  assert.throws(() => mf.garment({ chest: 0.1 }), (e) => e.error.field === 'chest');
+  assert.throws(() => mf.garment({ neckDepth: 0.01, backNeckDepth: 0.1 }), (e) => e.code === 'invalid_argument' && e.error.field === 'backNeckDepth');
+  assert.throws(() => mf.garment({ targetVertices: 1.5 }), (e) => e.error.field === 'targetVertices');
+  assert.throws(
+    () => mf.garment({ chest: 1.2463, length: 0.3955, sleeveLength: 0.5979, cuff: 0.4721, neckWidth: 0.253, neckDepth: 0.1198, backNeckDepth: 0.1025, shoulderWidth: 0.5599, shoulderDrop: 0.0784, armholeDepth: 0.3143, capHeight: 0.2486, targetVertices: 1702 }),
+    (e) => e.code === 'invalid_argument' && e.error.field === 'capHeight',
+  );
+});
+
+/** FNV-1a 64 over the positions' little-endian bytes. */
+function fnv(f32) {
+  const b = new Uint8Array(f32.buffer, f32.byteOffset, f32.byteLength);
+  let h = 0xcbf29ce484222325n;
+  for (const x of b) h = BigInt.asUintN(64, (h ^ BigInt(x)) * 0x100000001b3n);
+  return h.toString(16).padStart(16, '0');
+}
+
+test('garment: the default shirt has the same bits as the native build (GARMENT_HASH in tshirt.rs)', () => {
+  const g = mf.garment({ kind: 'tshirt', targetVertices: 1500 });
+  assert.equal(fnv(g.positions), GARMENT_HASH);
+});
+

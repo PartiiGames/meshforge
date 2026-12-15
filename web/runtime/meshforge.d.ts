@@ -476,6 +476,87 @@ declare module "meshforge" {
   export function clothBackends(): string[];
   export function clothPresets(): ClothPresetInfo[];
 
+  /**
+   * garment() options: a T-shirt sewn from a pattern (front, back, two
+   * set-in sleeves; smooth outlines, welded seams) around a form. Sizes in
+   * metres; defaults fit the built-in dress form. Unknown keys throw
+   * MeshforgeError invalid_argument.
+   */
+  export interface GarmentOptions {
+    kind?: "tshirt";
+    /** About this many vertices (500..200000). Default 6000. */
+    targetVertices?: number;
+    /** Chest circumference. Default 1.04. */
+    chest?: number;
+    /** Shoulder beside the neck to the hem. Default 0.54. */
+    length?: number;
+    /** Top of the sleeve cap to the cuff. Default 0.17. */
+    sleeveLength?: number;
+    /** Sleeve opening circumference. Default 0.32. */
+    cuff?: number;
+    neckWidth?: number;
+    neckDepth?: number;
+    backNeckDepth?: number;
+    shoulderWidth?: number;
+    shoulderDrop?: number;
+    armholeDepth?: number;
+    capHeight?: number;
+    /** Width of the neck band and hems a renderer draws (0..0.08), echoed as report.band; the mesh does not change with it. Default 0.018. */
+    band?: number;
+    /** The form to fit around (closed triangles, Y up, facing +Z, centred on the Y axis). Default: the built-in dress form. */
+    form?: GarmentFormInput;
+  }
+  /** A form for garment(): triangles only (three indices each). */
+  export interface GarmentFormInput {
+    positions: Float32Array | ArrayLike<number>;
+    indices: Uint32Array | ArrayLike<number>;
+  }
+  /** Per panel vertex (panels unwelded): what a renderer needs for hems and bands. */
+  export interface GarmentRender {
+    /** The welded (simulated) vertex each render vertex follows. */
+    source: Uint32Array;
+    /** Pattern coordinates in metres, u,v per render vertex. */
+    uv: Float32Array;
+    /** Distance in the pattern to the nearest finished edge (m). */
+    edgeDistance: Float32Array;
+    /** That edge: 1 neckline, 2 hem, 3 cuff. */
+    edgeKind: Uint8Array;
+    /** Arc length along that edge (m). */
+    edgeAlong: Float32Array;
+    /** Triangles over the render vertices, in the order of Garment.indices. */
+    indices: Uint32Array;
+  }
+  export interface GarmentReport {
+    vertices: number;
+    triangles: number;
+    pins: number;
+    /** Triangle size in the pattern (m). */
+    spacing: number;
+    /** Largest |length / pattern length - 1| of the coarse placement, before it is relaxed (diagnostic). */
+    placed_strain: number;
+    /** Largest |length / pattern length - 1| of the shirt returned (0.04 = 4 %). */
+    max_strain: number;
+    /** Its 95th percentile. */
+    p95_strain: number;
+    panels: string[];
+    /** The band option (m), for the renderer. */
+    band: number;
+    /** Things worth knowing, e.g. a shirt that starts strained (p95_strain over 0.1: the sizes do not suit the form). */
+    warnings: string[];
+  }
+  /** A garment ready for cloth(): mesh: {positions, indices}, pins: [{vertices: pins, collider: 0}]. */
+  export interface Garment {
+    kind: "tshirt";
+    positions: Float32Array;
+    indices: Uint32Array;
+    /** Shoulder-seam vertices to bind to the form. */
+    pins: Uint32Array;
+    render: GarmentRender;
+    report: GarmentReport;
+  }
+  /** A garment sewn from a pattern around a form (full and cloth-only builds; the weights-only build throws not_in_build). */
+  export function garment(opts?: GarmentOptions): Garment;
+
   const meshforge: {
     init: typeof init;
     session: typeof session;
@@ -483,6 +564,7 @@ declare module "meshforge" {
     registerClothBackend: typeof registerClothBackend;
     clothBackends: typeof clothBackends;
     clothPresets: typeof clothPresets;
+    garment: typeof garment;
     autoWeights: typeof autoWeights;
     transferWeights: typeof transferWeights;
     decimate: typeof decimate;
@@ -1602,6 +1684,41 @@ declare module "meshforge" {
     /** tree, rock: picks the variation; the same seed always builds the same mesh. Default 0. Range >= 0, <= 4294967295. */
     seed?: number;
   }
+  /** A garment sewn from a pattern, as a new object ready for cloth_simulate. tshirt: crew-neck T-shirt, front + back + two set-in sleeves (smooth outlines, even triangles, welded seams) placed around form (default: the built-in dress form) with its shoulder seams on the form's shoulders; corner UVs in pattern metres; tags front, back, sleeves, shoulders (pin those); reply garment {vertices, triangles, pins, spacing, p95_strain, max_strain, panels}. dress_form: the built-in torso form (y 0.9..1.52, facing +Z).
+   *  @example {"kind":"tshirt","op":"garment","target_vertices":3000} */
+  export interface GarmentCommand {
+    op: "garment";
+    /** What to make. */
+    kind: "tshirt" | "dress_form";
+    /** Object name. Default: the kind, made unique. */
+    name?: string;
+    /** tshirt: the object to fit around (closed, Y up, facing +Z, centred on the Y axis). Default: the built-in dress form. */
+    form?: string;
+    /** tshirt: about this many vertices (lands within a few %). Default 6000. Range >= 500, <= 200000. */
+    target_vertices?: number;
+    /** tshirt: chest circumference, m. Default 1.04. Range >= 0.4, <= 2.5. */
+    chest?: number;
+    /** tshirt: shoulder beside the neck to the hem. Default 0.54. Range >= 0.2, <= 1.5. */
+    length?: number;
+    /** tshirt: top of the sleeve cap to the cuff. Default 0.17. Range >= 0.04, <= 0.9. */
+    sleeve_length?: number;
+    /** tshirt: sleeve opening circumference. Default 0.32. Range >= 0.12, <= 1. */
+    cuff?: number;
+    /** tshirt: neck opening between the shoulder seams. Default 0.17. Range >= 0.06, <= 0.4. */
+    neck_width?: number;
+    /** tshirt: front neckline depth below the shoulder line. Default 0.075. Range >= 0.005, <= 0.3. */
+    neck_depth?: number;
+    /** tshirt: back neckline depth. Default 0.02. Range >= 0.005, <= 0.15. */
+    back_neck_depth?: number;
+    /** tshirt: shoulder point to shoulder point, straight. Default 0.38. Range >= 0.15, <= 1. */
+    shoulder_width?: number;
+    /** tshirt: how far the shoulder seam falls to the shoulder point. Default 0.045. Range >= 0, <= 0.15. */
+    shoulder_drop?: number;
+    /** tshirt: shoulder line to underarm. Default 0.22. Range >= 0.08, <= 0.6. */
+    armhole_depth?: number;
+    /** tshirt: sleeve cap height. Default 0.08. Range >= 0.02, <= 0.25. */
+    cap_height?: number;
+  }
   /** Adds 3D text: the string extruded along Z into closed, manifold solids (front faces +Z, reading along +X, Y up), in the built-in blocky font (A-Z a-z 0-9 . , ! ? - + = : ; ' " / ( ) _) or a font from load_font, with an optional round or chamfered bevel. Faces are tagged front, back, side and bevel (select with {"tag":"front"}). Returns text {glyphs, lines, width, height, drawn (only when it differs from the text without spaces), missing, font, bevel, bevel_reduced}; with per_glyph the object names are in created_objects only.
    *  @example {"depth":0.1,"name":"sign","op":"create_text","size":0.5,"text":"OPEN"} */
   export interface CreateTextCommand {
@@ -2716,6 +2833,7 @@ declare module "meshforge" {
     | RevolveCommand
     | LoftCommand
     | AssetCommand
+    | GarmentCommand
     | CreateTextCommand
     | LoadFontCommand
     | LoadImageCommand
@@ -2962,17 +3080,19 @@ declare module "meshforge-weights" {
   export default meshforge;
 }
 
-/** The cloth-only build: cloth(), presets and backends. */
+/** The cloth-only build: cloth(), garment(), presets and backends. */
 declare module "meshforge-cloth" {
   export type {
     BuildInfo, ErrorCode, Vec3, Cloth, ClothOptions, ClothMeshInput, ClothColliderInput, ClothPins, ClothPreset,
     ClothStepInfo, ClothReport, ClothFallback, ClothEngineLike, ClothPresetInfo,
+    GarmentOptions, GarmentFormInput, GarmentRender, GarmentReport, Garment,
   } from "meshforge";
-  export { init, cloth, registerClothBackend, clothBackends, clothPresets, version, MeshforgeError } from "meshforge";
-  import { init, cloth, registerClothBackend, clothBackends, clothPresets, MeshforgeError, BuildInfo } from "meshforge";
+  export { init, cloth, garment, registerClothBackend, clothBackends, clothPresets, version, MeshforgeError } from "meshforge";
+  import { init, cloth, garment, registerClothBackend, clothBackends, clothPresets, MeshforgeError, BuildInfo } from "meshforge";
   const meshforge: {
     init: typeof init;
     cloth: typeof cloth;
+    garment: typeof garment;
     registerClothBackend: typeof registerClothBackend;
     clothBackends: typeof clothBackends;
     clothPresets: typeof clothPresets;
