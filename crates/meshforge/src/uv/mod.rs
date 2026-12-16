@@ -1171,7 +1171,7 @@ fn finish(
         // Few charts keep the thorough search.
         pack::PackEffort::FastRaster
     } else if ctx.ring_center.is_some() {
-        pack::PackEffort::FastRaster
+        pack::PackEffort::Sectors
     } else if opts.quality == UvQuality::Standard {
         pack::PackEffort::Thorough
     } else {
