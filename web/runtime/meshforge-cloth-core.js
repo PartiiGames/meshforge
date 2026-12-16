@@ -26,7 +26,9 @@
 //                          // keep (the CPU engine copies into wasm memory)
 //     advance(frames, span): Promise<void> | void,
 //     maxFrames?: number,   // most frames per advance (default MAX_FRAMES)
-//     report(): object, memoryBytes(): number, free(),
+//     report(opts?): object, memoryBytes(): number, free(),
+//                          // opts: {worstEdges, crossings} (reportOptions),
+//                          // or undefined for the default report
 //   }
 //
 // "auto" tries the known accelerated backends that are registered (only
@@ -165,6 +167,34 @@ const u32 = (x, field) => {
   throw fail('invalid_argument', `${field} must be a Uint32Array or an array of whole numbers`, { field, hint: USAGE });
 };
 
+const REPORT_USAGE = 'cloth.report({ worstEdges: 8, crossings: true })';
+
+/**
+ * Checks `cloth.report(opts)`'s options: `{worstEdges?: 0..1024 (default
+ * 0), crossings?: boolean (default false)}`. Returns `{worstEdges,
+ * crossings}`, or undefined for no options (the default report).
+ */
+export function reportOptions(opts) {
+  if (opts === undefined) return undefined;
+  if (opts === null || typeof opts !== 'object' || Array.isArray(opts)) {
+    throw fail('invalid_argument', 'report options must be an object', { field: 'options', hint: REPORT_USAGE });
+  }
+  for (const k of Object.keys(opts)) {
+    if (k !== 'worstEdges' && k !== 'crossings') {
+      throw fail('invalid_argument', `unknown report option '${k}'`, { field: k, reason: 'unknown option', hint: REPORT_USAGE });
+    }
+  }
+  const worstEdges = opts.worstEdges ?? 0;
+  if (typeof worstEdges !== 'number' || !Number.isInteger(worstEdges) || worstEdges < 0 || worstEdges > 1024) {
+    throw fail('invalid_argument', `worstEdges must be a whole number in 0..1024, got ${String(worstEdges)}`, { field: 'worstEdges', hint: REPORT_USAGE });
+  }
+  const crossings = opts.crossings ?? false;
+  if (typeof crossings !== 'boolean') {
+    throw fail('invalid_argument', `crossings must be true or false, got ${String(crossings)}`, { field: 'crossings', hint: REPORT_USAGE });
+  }
+  return { worstEdges, crossings };
+}
+
 /** Checks the options: known keys, typed arrays. Returns a normalized copy. */
 export function clothOptions(opts) {
   if (opts == null || typeof opts !== 'object' || Array.isArray(opts)) {
@@ -277,7 +307,7 @@ export function cpuEngine(opts, { glue, memory }) {
     checkWork: (frames) => wrap('op_failed', () => e.check_work(frames)),
     advance: (frames, span) => wrap('op_failed', () => e.advance(frames, span)),
     maxFrames: typeof glue.cloth_max_frames === 'function' ? glue.cloth_max_frames() : MAX_FRAMES,
-    report: () => JSON.parse(e.report_json()),
+    report: (o) => JSON.parse(o ? wrap('invalid_argument', () => e.report_json_with(o.worstEdges, o.crossings)) : e.report_json()),
     memoryBytes: () => e.memory_bytes(),
     free: () => e.free(),
   };
@@ -499,9 +529,16 @@ export class Cloth {
     const why = this._e?.dead;
     if (why) throw fail('op_failed', `cloth: ${why}; build a new cloth`, { hint: 'create a new one with meshforge.cloth(...)' });
   }
-  /** `{backend, preset, frames, rms_speed, max_strain, penetrations, pins_bound, ...}`. */
-  report() {
-    return { ...this._engine.report(), fallback: this.fallback };
+  /**
+   * `{backend, preset, frames, rms_speed, max_strain, max_stretch,
+   * max_compression, worst_edges, penetrations, pins_bound, ...}`.
+   * `opts`: `{worstEdges?: 0..1024 (default 0: none), crossings?: boolean}`;
+   * with `crossings: true` also `crossings: {count, pairs}`, the triangle
+   * pairs (of `indices`) passing through each other now.
+   */
+  report(opts) {
+    const o = reportOptions(opts);
+    return { ...this._engine.report(o), fallback: this.fallback };
   }
   /** Bytes the simulation holds. */
   memoryBytes() {

@@ -72,13 +72,15 @@ pub mod trimesh;
 pub mod uv;
 #[cfg(feature = "weights")]
 pub mod weights;
-/// Without `weights`, booleans, decimate's quality metrics and the fitting
-/// ops (`ops::fit`, the command API) use the BVH, and UV the sparse solver,
-/// from `src/weights/`; build just those, crate-private.
+/// Without `weights`, booleans, decimate's quality metrics, the cloth and
+/// the fitting ops (`ops::cloth`, `ops::fit`, the command API) use the BVH,
+/// and UV the sparse solver, from `src/weights/`; build just those,
+/// crate-private.
 #[cfg(all(
     not(feature = "weights"),
     any(
         feature = "uv",
+        feature = "cloth",
         feature = "boolean",
         feature = "decimate",
         feature = "command",
@@ -88,6 +90,7 @@ pub mod weights;
 #[allow(dead_code, clippy::neg_cmp_op_on_partial_ord)]
 pub(crate) mod weights {
     #[cfg(any(
+        feature = "cloth",
         feature = "boolean",
         feature = "decimate",
         feature = "command",

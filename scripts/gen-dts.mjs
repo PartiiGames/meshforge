@@ -273,7 +273,7 @@ const API = `declare module "meshforge" {
     /** shrinkwrap: what moved (flipped: faces turned over; missed: project-mode vertices whose normal line missed). */
     fit?: { target: string; moved: number; max_displacement: number; flipped: number; flipped_faces?: number[]; missed?: number; degenerate?: number; self_intersections?: number };
     /** cloth_simulate: how the simulation went (strain: stretch past rest length, 0.01 = 1 %; penetrations: cloth vertices left inside a collider). */
-    cloth?: { material: string; frames: number; seconds: number; at_rest: boolean; rest_frame?: number; rms_speed: number; max_strain: number; p95_strain: number; pinned: number; penetrations: number; max_penetration?: number; colliders?: string[]; moving?: string[]; pins_bound?: number; pin_drift?: number };
+    cloth?: { material: string; frames: number; seconds: number; at_rest: boolean; rest_frame?: number; rms_speed: number; max_strain: number; p95_strain: number; max_stretch: number; max_compression: number; worst_edges?: ClothEdgeStrain[]; crossings?: { before: number; after: number; before_pairs: Array<[number, number]>; after_pairs: Array<[number, number]> }; pinned: number; penetrations: number; max_penetration?: number; colliders?: string[]; moving?: string[]; pins_bound?: number; pin_drift?: number };
     /** snap_to_surface: where the anchor landed, the surface normal there, the move and the turn. */
     snap?: { target: string; point: Vec3; normal: Vec3; translate: Vec3; rotation_deg: number };
     /** check_poke_through: garment vertices inside the body (deepest samples) and crossing triangle pairs. */
@@ -524,6 +524,21 @@ const API = `declare module "meshforge" {
     ms: number;
     backend: string;
   }
+  /** A cloth edge against its rest length: vertices a, b; strain = length / rest - 1 (positive stretched, negative compressed). */
+  export interface ClothEdgeStrain {
+    a: number;
+    b: number;
+    rest: number;
+    length: number;
+    strain: number;
+  }
+  /** Cloth.report(opts): what to list beyond the fixed fields. */
+  export interface ClothReportOptions {
+    /** Worst edges to list, 0..1024 (8 shows where it stretches most). Default 0. */
+    worstEdges?: number;
+    /** Check the cloth for crossing triangle pairs now (report.crossings). About 15 ms on a 6k-vertex shirt. Default false. */
+    crossings?: boolean;
+  }
   /** Cloth.report(): the simulation so far. */
   export interface ClothReport {
     backend: string;
@@ -536,6 +551,14 @@ const API = `declare module "meshforge" {
     max_speed: number;
     max_strain: number;
     p95_strain: number;
+    /** Largest positive edge strain (length / rest - 1; 0 if no edge is longer than at rest). */
+    max_stretch: number;
+    /** Most negative edge strain (0 if no edge is shorter than at rest). */
+    max_compression: number;
+    /** The edges furthest from their rest length (report({worstEdges: n}); empty unless asked), largest |strain| first. */
+    worst_edges: ClothEdgeStrain[];
+    /** report({crossings: true}) only: triangle pairs (of indices: triangle t is indices[3t..3t+3]) passing through each other now; triangles sharing a vertex never count; the first 16 pairs, sorted. */
+    crossings?: { count: number; pairs: Array<[number, number]> };
     pinned: number;
     pins_bound: number;
     pin_drift: number;
@@ -618,7 +641,7 @@ const API = `declare module "meshforge" {
      * why; poses queued before that are dropped, not pose_refused.
      */
     step(frames?: number, onFrame?: (frame: number, cloth: Cloth) => void): Promise<ClothStepInfo>;
-    report(): ClothReport;
+    report(opts?: ClothReportOptions): ClothReport;
     memoryBytes(): number;
     free(): void;
   }
@@ -645,7 +668,8 @@ const API = `declare module "meshforge" {
     checkWork?(frames: number): void;
     /** Most frames one step() may run (default 100000). */
     maxFrames?: number;
-    report(): ClothReport;
+    /** opts: checked (worstEdges and crossings both set), or undefined for the default report. */
+    report(opts?: { worstEdges: number; crossings: boolean }): ClothReport;
     memoryBytes(): number;
     free(): void;
   }
@@ -794,7 +818,7 @@ declare module "meshforge-weights" {
 declare module "meshforge-cloth" {
   export type {
     BuildInfo, ErrorCode, Vec3, Cloth, ClothOptions, ClothMeshInput, ClothColliderInput, ClothPins, ClothPreset,
-    ClothStepInfo, ClothReport, ClothFallback, ClothEngineLike, ClothPresetInfo,
+    ClothStepInfo, ClothReport, ClothReportOptions, ClothEdgeStrain, ClothFallback, ClothEngineLike, ClothPresetInfo,
     GarmentOptions, GarmentFormInput, GarmentRender, GarmentReport, Garment,
   } from "meshforge";
   export { init, cloth, garment, registerClothBackend, clothBackends, clothPresets, version, MeshforgeError } from "meshforge";

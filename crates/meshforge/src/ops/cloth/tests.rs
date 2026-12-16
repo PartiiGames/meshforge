@@ -1490,7 +1490,8 @@ fn a_union_caps_its_shells_and_stays_fast() {
     }
     let t0 = Instant::now();
     let e = ClothCollider::union(p, t).err().unwrap();
-    assert!(e.contains(&MAX_UNION_SHELLS.to_string()), "{e}");
+    assert!(matches!(e, UnionError::TooManyShells(n) if n == MAX_UNION_SHELLS + 1), "{e}");
+    assert!(e.to_string().contains(&MAX_UNION_SHELLS.to_string()), "{e}");
     assert!(t0.elapsed().as_secs_f32() < 1.0, "{:?}", t0.elapsed());
     // 64 boxes all overlapping each other: allowed, and quick.
     let (mut p, mut t) = (Vec::new(), Vec::new());
@@ -1507,4 +1508,29 @@ fn a_union_caps_its_shells_and_stays_fast() {
         let c = i as f32 * 0.01 + 0.25;
         assert!(u.query([c, c, 0.25], 1.0).unwrap().signed_distance < 0.0, "{i}");
     }
+}
+
+#[test]
+fn a_union_judges_orientation_by_its_closed_shells_only() {
+    // A large open quad far from the origin has a big signed "volume"
+    // that depends on where the origin is; it must not turn the solids
+    // into cavities.
+    let (mut p, mut t) = (Vec::new(), Vec::new());
+    push_fine_box(&mut p, &mut t, [-0.5; 3], [0.5; 3], 10, false);
+    push_fine_box(&mut p, &mut t, [0.3, -0.2, -0.2], [1.2, 0.2, 0.2], 9, false);
+    for flip in [false, true] {
+        let (mut p, mut t) = (p.clone(), t.clone());
+        let b = p.len() as u32;
+        p.extend([[-50.0, -40.0, -50.0], [50.0, -40.0, -50.0], [50.0, -40.0, 50.0], [-50.0, -40.0, 50.0]]);
+        if flip {
+            t.extend([[b, b + 1, b + 2], [b, b + 2, b + 3]]);
+        } else {
+            t.extend([[b, b + 2, b + 1], [b, b + 3, b + 2]]);
+        }
+        let u = ClothCollider::union(p, t).unwrap();
+        assert!(u.buried_triangles() > 0, "flip {flip}: nothing buried");
+    }
+    // Errors say which case.
+    assert_eq!(ClothCollider::union(vec![], vec![]).err(), Some(UnionError::NoTriangles));
+    assert_eq!(ClothCollider::union(vec![[0.0; 3]], vec![[0, 1, 2]]).err(), Some(UnionError::IndexOutOfRange));
 }

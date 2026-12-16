@@ -119,7 +119,7 @@ through JSON commands. The same contract works natively
 | `history` | `{undo, redo}`: steps available |
 | `new_tags` | face tags `object` has now that it did not have before (`extrude`: `["extrude_wall","extruded"]`; a new user tag). `create_primitive` does not list its positional tags (see "Tags") |
 | `fit` | `shrinkwrap`: `{target, moved, max_displacement, flipped, flipped_faces, missed}` |
-| `cloth` | `cloth_simulate`: `{material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, pinned, penetrations, max_penetration, colliders, moving, pins_bound, pin_drift}` |
+| `cloth` | `cloth_simulate`: `{material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, colliders, moving, pins_bound, pin_drift}` |
 | `garment` | `garment` (kind `tshirt`): `{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels, waist_inset}` |
 | `snap` | `snap_to_surface`: `{target, point, normal, translate, rotation_deg}` |
 | `poke_through` | `check_poke_through`: `{against, clean, vertices, inside, max_depth, samples, crossings, crossing_points}` |
@@ -3082,7 +3082,12 @@ surface (a point in the torso by the armpit reads inside; without it the
 root's faces say outside). Which faces are buried is fixed when the
 collider is built, so it is refused for a collider with
 `collider_motion` or `pin_to`; a shell wound inside out is a cavity, kept
-and never burying; at most 64 shells.
+and never burying (a solid reaching into another shell's cavity is not
+merged with it); open shells bury nothing; at most 64 shells. Burial goes
+by each face's centre, so it is as exact as the faces crossing where one
+shell enters another are small. The reply warns when a listed collider
+buried nothing (no closed shells overlap, often a mesh split at its seams
+into open pieces: weld it).
 
 **Stiffer parts.** `regions` gives parts of the cloth their own
 stiffness: `[{select, bend_scale?, stretch_scale?}]`, each a selector (as
@@ -3168,7 +3173,26 @@ A table cloth: a 1.6 m sheet over a round table.
 Result: `"cloth":{"material":"default","frames":104,"seconds":4.33,"at_rest":true,"rest_frame":102,"rms_speed":0.0077,"max_strain":0.25,"p95_strain":0.0086,"pinned":0,"penetrations":0,"colliders":["table"]}`:
 `max_strain` / `p95_strain` are how far edges stretched past their rest
 length (0.01 = 1 %), `penetrations` the cloth vertices left inside a
-collider (0 when clean, with the deepest as `max_penetration`).
+collider (0 when clean, with the deepest as `max_penetration`). The
+reply also carries `max_stretch`, `max_compression` and `worst_edges`
+(left out of the line above): `max_stretch` and `max_compression` are the most positive and most
+negative edge strain (`length / rest - 1`; `max_strain` is the larger
+magnitude of the two), and `worst_edges` says where: the `worst_edges`
+edges (default 0: the list is left out; 0..=1024) furthest from their
+rest length, largest `|strain|` first, each `{a, b, rest, length,
+strain}` with `a`, `b` its vertices.
+
+`check_crossings: true` checks whether the cloth passes through itself,
+before and after the run: `crossings: {before, after, before_pairs,
+after_pairs}`, the counts of face pairs that cross and the first 16 of
+each (sorted, lower face first), with a warning if the run added some.
+Faces sharing a vertex never count, and neither do touching or coplanar
+contact: two faces cross when an edge of one passes through the
+interior of the other, decided by sign tests with an error bound
+(`meshforge::ops::cloth::crossings`; a BVH over the triangles). On the
+default 5,937-vertex `garment` T-shirt (11,680 triangles) one check
+takes about 12 ms; that shirt, as placed, already crosses itself at 68
+face pairs (the first listed at the shoulders).
 
 A curtain pinned along its top edge (the grid stands in the xy plane):
 
