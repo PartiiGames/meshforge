@@ -1449,7 +1449,11 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
         o
     };
     let mesh_of = |x: &[[f64; 3]]| -> Result<Mesh, GarmentError> {
-        let mesh = Mesh::from_triangles(&super::to_points(x), &idx).map_err(|e| GarmentError::Shape("cap", e.to_string()))?;
+        // A custom pattern can sew into a mesh that is not a valid surface
+        // (check_pattern checks outlines and seams, not how the sewn
+        // panels meet): that is the pattern's fault.
+        let mesh = Mesh::from_triangles(&super::to_points(x), &idx)
+            .map_err(|e| GarmentError::BadPattern(format!("the sewn cap is not a valid mesh: {e}")))?;
         if mesh.vertex_slots() != nv || mesh.num_faces() != tris.len() {
             return Err(GarmentError::BadPattern("the sewn cap is not manifold".into()));
         }

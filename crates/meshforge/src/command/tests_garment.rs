@@ -230,6 +230,10 @@ fn custom_cap_pattern_and_cap_errors() {
     bad(&mut s, json!({"op":"garment","kind":"cap","fit":"slim"}), "kind");
     bad(&mut s, json!({"op":"garment","kind":"dress_form","crown_height":0.1}), "kind");
     bad(&mut s, json!({"op":"garment","kind":"dress_form","fit":"slim"}), "kind");
+    bad(&mut s, json!({"op":"garment","kind":"cap","form":"x"}), "kind");
+    bad(&mut s, json!({"op":"garment","kind":"dress_form","target_vertices":800}), "kind");
+    bad(&mut s, json!({"op":"garment","kind":"dress_form","form":"x"}), "kind");
+    bad(&mut s, json!({"op":"garment","kind":"tshirt","pattern":{"panels":[],"seams":[]}}), "kind");
     bad(&mut s, json!({"op":"garment","kind":"tshirt","crown_height":0.1}), "kind");
     bad(&mut s, json!({"op":"garment","kind":"dress_form","structured":false}), "kind");
     bad(&mut s, json!({"op":"garment","kind":"cap","pattern":pattern,"panel_count":5}), "pattern");

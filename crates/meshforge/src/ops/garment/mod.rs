@@ -140,6 +140,7 @@ pub struct Seam {
 
 /// Why a garment could not be made.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum GarmentError {
     /// An option or size is out of range: (field, why).
     BadOption(&'static str, String),
