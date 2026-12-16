@@ -850,27 +850,25 @@ impl Session {
                 names[pin_to.unwrap_or(0)]
             ));
         }
-        if let Some(c) = crossing_report.as_ref().filter(|c| c.new > 0) {
-            warnings.push(format!(
-                "cloth_simulate: the run made {}{} face pairs of the cloth pass through each other that did not before ({} cross now, {} did before; crossings.after_pairs lists some); raise substeps, or try self_collision (it does not help every drape)",
-                if c.new_exact { "" } else { "at least " },
-                c.new,
-                c.after,
-                c.before
-            ));
-        }
-        if let Some(c) = crossing_report.as_ref().filter(|c| c.new == 0 && !c.new_exact && c.complete) {
-            warnings.push(format!(
-                "cloth_simulate: cannot tell whether the run made new crossings ({} face pairs cross now, {} did before; the check compares only the first 65,536 pairs of each); check a smaller part of the cloth",
-                c.after, c.before
-            ));
-        }
-        if crossing_report.as_ref().is_some_and(|c| !c.complete) {
-            warnings.push(format!(
-                "cloth_simulate: the crossing check stopped at its work cap ({} tested triangle pairs, or {} visited), so the crossing counts are lower bounds; check a smaller part of the cloth",
-                crate::ops::cloth::CROSSING_MAX_TESTS,
-                crate::ops::cloth::CROSSING_MAX_TESTS * crate::ops::cloth::CROSSING_VISITS_PER_TEST
-            ));
+        for (c, w) in crossing_report.iter().flat_map(|c| crossing_warnings(c.new, c.new_exact, c.complete).iter().map(move |w| (c, w))) {
+            warnings.push(match w {
+                CrossingWarning::New => format!(
+                    "cloth_simulate: the run made {}{} face pairs of the cloth pass through each other that did not before ({} cross now, {} did before; crossings.after_pairs lists some); raise substeps, or try self_collision (it does not help every drape)",
+                    if c.new_exact { "" } else { "at least " },
+                    c.new,
+                    c.after,
+                    c.before
+                ),
+                CrossingWarning::CannotTell => format!(
+                    "cloth_simulate: cannot tell whether the run made new crossings ({} face pairs cross now, {} did before; the check compares only the first 65,536 pairs of each); check a smaller part of the cloth",
+                    c.after, c.before
+                ),
+                CrossingWarning::Cap => format!(
+                    "cloth_simulate: the crossing check stopped at its work cap ({} tested triangle pairs, or {} visited), so the crossing counts are lower bounds; check a smaller part of the cloth",
+                    crate::ops::cloth::CROSSING_MAX_TESTS,
+                    crate::ops::cloth::CROSSING_MAX_TESTS * crate::ops::cloth::CROSSING_VISITS_PER_TEST
+                ),
+            });
         }
         if rep.max_strain > 0.25 {
             warnings.push(format!(
@@ -1084,6 +1082,31 @@ pub(super) fn new_crossings(before: &Crossings, after: &Crossings) -> (usize, bo
     };
     let new = after.pairs.iter().filter(|p| known(p) && before.pairs.binary_search(p).is_err()).count();
     (new, all(before) && all(after))
+}
+
+/// A `check_crossings` warning (the texts are in `simulate`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CrossingWarning {
+    /// The run made `new` crossings (at least, unless `new_exact`).
+    New,
+    /// `new` is 0 but not exact: the scans finished but kept only some of
+    /// their pairs, so new crossings may be among the rest.
+    CannotTell,
+    /// A scan stopped at its work cap: the counts are lower bounds (this
+    /// one covers an inexact 0 too, so "cannot tell" is not added).
+    Cap,
+}
+
+/// The warnings for a crossing report, in order.
+pub(super) fn crossing_warnings(new: usize, new_exact: bool, complete: bool) -> &'static [CrossingWarning] {
+    use CrossingWarning::*;
+    match (new > 0, new_exact, complete) {
+        (true, _, true) => &[New],
+        (true, _, false) => &[New, Cap],
+        (false, true, true) => &[],
+        (false, false, true) => &[CannotTell],
+        (false, _, false) => &[Cap],
+    }
 }
 
 /// Collider names in first-seen order, each once.
