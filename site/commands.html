@@ -264,7 +264,7 @@ transform, a mirroring negative scale.</li>
 <tr><td><code>new_tags</code></td><td>face tags <code>object</code> has now that it did not have before (<code>extrude</code>: <code>["extrude_wall","extruded"]</code>; a new user tag). <code>create_primitive</code> does not list its positional tags (see "Tags")</td></tr>
 <tr><td><code>fit</code></td><td><code>shrinkwrap</code>: <code>{target, moved, max_displacement, flipped, flipped_faces, missed}</code></td></tr>
 <tr><td><code>cloth</code></td><td><code>cloth_simulate</code>: <code>{material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, target_distance, colliders, moving, pins_bound, pin_drift}</code></td></tr>
-<tr><td><code>garment</code></td><td><code>garment</code> (kinds <code>tshirt</code>, <code>cap</code>): <code>{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels, waist_inset}</code> (<code>waist_inset</code>: tshirt), and for <code>cap</code> <code>edges</code> (<code>{"panel.edge": [vertex ids]}</code>) and <code>cap {pattern_circumference, circumference, band_stretch, seam_stretch, block_height, crown_height, band_radius, band_scale, seams, ripple_rms, ripple_max, ripple_sign_changes, head_top, stand_off, head_gap_mean, head_gap_max, head_contact, back_head_contact, p95_compression, seam_turn_max, roughness_seam, roughness_off_seam, cut_lines}</code></td></tr>
+<tr><td><code>garment</code></td><td><code>garment</code> (kinds <code>tshirt</code>, <code>cap</code>): <code>{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels, waist_inset, crossings, crossings_complete (only when false), neck_stretch}</code> (<code>waist_inset</code>, <code>crossings</code>, <code>crossings_complete</code>, <code>neck_stretch</code>: tshirt; the cap gives <code>crossings</code> and <code>neck_stretch</code> 0 and leaves <code>crossings_complete</code> out), and for <code>cap</code> <code>edges</code> (<code>{"panel.edge": [vertex ids]}</code>) and <code>cap {pattern_circumference, circumference, band_stretch, seam_stretch, block_height, crown_height, band_radius, band_scale, seams, ripple_rms, ripple_max, ripple_sign_changes, head_top, stand_off, head_gap_mean, head_gap_max, head_contact, back_head_contact, p95_compression, seam_turn_max, roughness_seam, roughness_off_seam, cut_lines}</code></td></tr>
 <tr><td><code>snap</code></td><td><code>snap_to_surface</code>: <code>{target, point, normal, translate, rotation_deg}</code></td></tr>
 <tr><td><code>poke_through</code></td><td><code>check_poke_through</code>: <code>{against, clean, vertices, inside, max_depth, samples, crossings, crossing_points}</code></td></tr>
 <tr><td><code>placement</code></td><td><code>place</code>, <code>align</code>: <code>{on, moved}</code>; <code>place</code> adds <code>gap_closed</code>, <code>sink</code>, <code>contact_points</code>, <code>embed_max</code>, <code>missed</code>, <code>rotation_deg</code></td></tr>
@@ -1677,11 +1677,35 @@ panel, broken at the seams), face tags <code>front</code>, <code>back</code>, <c
 <code>shoulders</code> (the faces along the shoulder seams where they rest on the
 form: pin those, <code>"pin":{"tag":"shoulders"}</code>, in <code>cloth_simulate</code>), and
 the reply carries <code>garment</code> <code>{kind, vertices, triangles, pins, spacing,
-p95_strain, max_strain, panels, waist_inset}</code>: <code>pins</code> are the seam vertices themselves
+p95_strain, max_strain, panels, waist_inset, crossings, crossings_complete (only when false), neck_stretch}</code>: <code>pins</code> are the seam vertices themselves
 (<code>"pin":{"vertices":[...]}</code> holds only those), <code>spacing</code> the triangle size
 in the pattern, and the strains how far the placed shirt's edges are from
 their pattern lengths (0.04 = 4 %), <code>waist_inset</code> how far each side seam
-came in at the waist (m; <code>fit</code>).</p>
+came in at the waist (m; <code>fit</code>), and <code>crossings</code> how many triangle pairs
+pass through each other (0 normally: where the placed shirt folds so
+sharply under an arm or a sleeve that nearby triangles cross, the fold is
+smoothed open after each relaxation; a warning when any are left, naming
+the sizes most crossing shirts have: a shallow <code>armhole_depth</code>, a short
+<code>length</code>, a large <code>chest</code>), and <code>neck_stretch</code> the neckline's length over
+its pattern length (0 in a reply from an older version: not reported).
+Opening the creases costs at most 39 crossing scans per shirt (13 at
+each of 3 steps), each capped at 64 triangle-pair tests per triangle
+(about 6 on the shirts measured: about 16 ms at 6k vertices, 0.6 s at 200k,
+where the whole shirt takes 5.5 s); a scan that hits the cap ends the step, and <code>crossings</code> is then a
+lower bound, <code>crossings_complete</code> is <code>false</code> and a warning says so
+(<code>crossings_complete</code> is left out when the count is complete, like
+<code>poke_through</code>'s <code>complete</code>; check it before reading <code>crossings</code> 0 as
+clean). The hem and
+cuffs come out within 1 % of their pattern lengths; the neckline is a rib
+band, stretched on purpose, and exempt from that bar: the default crew
+neck measures 1.15 on the built-in dress forms and 1.09 on a capsule
+torso (it is smaller than the form's neck base where its front drops,
+and the relaxation settles it there); wider, shallower necklines stretch
+less on the dress forms (1.06 at <code>neck_width</code> 0.25, <code>neck_depth</code> 0.03), but
+no size measured comes within 1 %. Above 1.2 a warning says <code>neck_width</code>
+does not suit the form and names both directions (narrower if the
+neckline sits low and wide on the shoulders, wider if it is stretched
+round the neck); measured: very wide necklines on a narrow-topped form.</p>
 <div class="table"><table>
 <thead><tr><th>field</th><th>default</th><th></th></tr></thead>
 <tbody>

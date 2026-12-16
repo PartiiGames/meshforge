@@ -445,6 +445,9 @@ impl Session {
                     max_strain: g.max_strain,
                     panels: g.pattern.panels.iter().map(|p| p.name.clone()).collect(),
                     waist_inset: g.waist_inset,
+                    crossings: g.crossings,
+                    crossings_complete: g.crossings_complete,
+                    neck_stretch: g.neck_stretch,
                     edges: Default::default(),
                     cap: None,
                 };
@@ -562,6 +565,11 @@ impl Session {
             max_strain: m.max_strain,
             panels: c.pattern.panels.iter().map(|p| p.name.clone()).collect(),
             waist_inset: 0.0,
+            // T-shirt fields (like waist_inset): the cap does not check
+            // its own crossings or have a neckline.
+            crossings: 0,
+            crossings_complete: true,
+            neck_stretch: 0.0,
             edges,
             cap: Some(CapInfo {
                 pattern_circumference: m.pattern_circumference,

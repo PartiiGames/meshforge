@@ -200,6 +200,25 @@ fn cloth_fan_hash() -> u64 {
     h
 }
 
+/// The default T-shirt (6000 vertices) on the armless dress form, through
+/// the `garment` command: FNV-1a 64 over its positions as f32 bits. Unlike
+/// the default form with arms (GARMENT_HASH), this shirt's creases cross
+/// after the relaxation (76 pairs; at 1500 vertices none do), so the
+/// untangle step moves it: its scans and
+/// moves must agree across native, wasm32, rayon and no-rayon.
+#[cfg(feature = "command")]
+fn garment_armless_hash() -> u64 {
+    let batch = r#"[{"op":"garment","kind":"dress_form","arms":false},{"op":"garment","kind":"tshirt","form":"dress_form"}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for x in s.preview_buffers("tshirt", false).unwrap().positions {
+        fnv(&mut h, &x.to_bits().to_le_bytes());
+    }
+    h
+}
+
 #[cfg(feature = "command")]
 /// A T-shirt sewn from its pattern and settled on the dress form at rest
 /// at its flat pattern (`cloth_simulate` with `rest_from_pattern` and a
@@ -253,6 +272,11 @@ fn cases() -> Vec<Case> {
     v.push(Case {
         name: "cloth/rest".to_string(),
         run: Box::new(cloth_rest_hash),
+    });
+    #[cfg(feature = "command")]
+    v.push(Case {
+        name: "garment/armless".to_string(),
+        run: Box::new(garment_armless_hash),
     });
 
     // Synthetic: a two-bone bent arm, a three-bone twist limb, a sphere on
@@ -463,6 +487,11 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // angle) on the dress form: same on native and wasm32 (bench-weights
     // --det-hash under node), with and without rayon.
     ("cloth/rest", 0x4e7ffa66278fc8cb, 0x4e7ffa66278fc8cb),
+    // The default shirt on the armless dress form (the untangle step moves
+    // it: it crosses before, none after; tshirt.rs
+    // the_armless_pin_goes_through_untangle): native and wasm32 (bench-weights --det-hash under node), with
+    // and without rayon.
+    ("garment/armless", 0x3d39cfa1441b2837, 0x3d39cfa1441b2837),
 ];
 
 fn expected(name: &str) -> Option<u64> {
