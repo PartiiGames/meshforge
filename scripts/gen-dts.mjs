@@ -538,7 +538,7 @@ const API = `declare module "meshforge" {
     worstEdges?: number;
     /** Check the cloth for crossing triangle pairs now (report.crossings; coplanar overlap is not counted). About 13 ms on a 6k-vertex shirt in wasm. Default false. */
     crossings?: boolean;
-    /** Most triangle pairs that check tests, 1..16777216 (report.crossings.complete is false if it stops there). Default 1048576: at most about 80 ms on the worst layouts (every box overlapping most others). */
+    /** Most triangle pairs that check tests, 1..16777216 (report.crossings.complete is false if it stops there; it visits at most 4 times that many box overlaps). Default 1048576: at most about 80 ms on the worst layouts (every box overlapping most others). */
     crossingTests?: number;
   }
   /** Cloth.report(): the simulation so far. */

@@ -175,8 +175,11 @@ const MAX_CROSSING_TESTS = 1 << 24;
 
 /**
  * Checks `cloth.report(opts)`'s options: `{worstEdges?: 0..1024 (default
- * 0), crossings?: boolean (default false)}`. Returns `{worstEdges,
- * crossings}`, or undefined for no options (the default report).
+ * 0), crossings?: boolean (default false), crossingTests?:
+ * 1..16777216 (default 1048576: the most pairs the crossing check tests;
+ * it visits at most 4 times that many)}`. Returns `{worstEdges,
+ * crossings, crossingTests}`, or undefined for no options (the default
+ * report).
  */
 export function reportOptions(opts) {
   if (opts === undefined) return undefined;

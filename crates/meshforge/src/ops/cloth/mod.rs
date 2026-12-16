@@ -70,6 +70,7 @@ pub mod gpu;
 pub use collide::{ClothCollider, ColliderHit};
 pub use crossings::{
     crossings, crossings_capped, crossings_triangles, crossings_triangles_capped, Crossings, CROSSING_MAX_TESTS,
+    CROSSING_VISITS_PER_TEST,
 };
 pub use presets::{fabric_preset, FabricPreset, FABRIC_PRESETS};
 #[cfg(all(feature = "modifiers", feature = "gltf", feature = "face"))]

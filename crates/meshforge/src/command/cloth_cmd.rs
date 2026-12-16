@@ -777,17 +777,24 @@ impl Session {
         }
         if let Some(c) = crossing_report.as_ref().filter(|c| c.new > 0) {
             warnings.push(format!(
-                "cloth_simulate: the run made the cloth pass through itself at {}{} face pairs that did not cross before ({} cross now, {} did before; crossings.after_pairs lists some); raise substeps, or try self_collision (it does not help every drape)",
+                "cloth_simulate: the run made {}{} face pairs of the cloth pass through each other that did not before ({} cross now, {} did before; crossings.after_pairs lists some); raise substeps, or try self_collision (it does not help every drape)",
                 if c.new_exact { "" } else { "at least " },
                 c.new,
                 c.after,
                 c.before
             ));
         }
+        if let Some(c) = crossing_report.as_ref().filter(|c| c.new == 0 && !c.new_exact) {
+            warnings.push(format!(
+                "cloth_simulate: cannot tell whether the run made new crossings ({} face pairs cross now, {} did before; the check compares only the first 65,536 pairs of each, or a scan stopped at its cap); check a smaller part of the cloth",
+                c.after, c.before
+            ));
+        }
         if crossing_report.as_ref().is_some_and(|c| !c.complete) {
             warnings.push(format!(
-                "cloth_simulate: the crossing check stopped after {} triangle pairs (its work cap), so the crossing counts are lower bounds; check a smaller part of the cloth",
-                crate::ops::cloth::CROSSING_MAX_TESTS
+                "cloth_simulate: the crossing check stopped at its work cap ({} tested triangle pairs, or {} visited), so the crossing counts are lower bounds; check a smaller part of the cloth",
+                crate::ops::cloth::CROSSING_MAX_TESTS,
+                crate::ops::cloth::CROSSING_MAX_TESTS * crate::ops::cloth::CROSSING_VISITS_PER_TEST
             ));
         }
         if rep.max_strain > 0.25 {

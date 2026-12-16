@@ -238,6 +238,25 @@ fn crossing_test_cost() {
             sq.push([v + 1, v + w + 1, v + w]);
         }
     }
+    // The mesh form on a 6000-gon: one face, so every pair is visited and
+    // skipped untested (about 18M visits).
+    let gon = Mesh::from_polygons(&fan_pos, &[(0..n).collect::<Vec<u32>>()]).unwrap();
+    let mut t: Vec<(f64, Crossings)> = (0..5)
+        .map(|_| {
+            let s = Instant::now();
+            let c = crossings_capped(&gon, CROSSING_MAX_TESTS, 16);
+            (s.elapsed().as_secs_f64() * 1e3, c)
+        })
+        .collect();
+    t.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (ms, c) = &t[2];
+    println!(
+        "crossing visits 6000-gon mesh (one face): {} visits, {} tests in {ms:.1} ms ({:.1} ns a visit, median of 5), complete {}",
+        c.visits,
+        c.tests,
+        ms * 1e6 / c.visits as f64,
+        c.complete
+    );
     for (what, pos, tris) in [("6000-gon fan", &fan_pos, &fan), ("60x60 sheet crumpled into a ball", &sq_pos, &sq)] {
         let mut t: Vec<(f64, Crossings)> = (0..5)
             .map(|_| {

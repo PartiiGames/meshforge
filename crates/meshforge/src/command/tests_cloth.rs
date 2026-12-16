@@ -818,7 +818,7 @@ fn reply_lists_worst_edges_and_opt_in_crossings() {
 fn new_crossings_compare_sets() {
     use super::cloth_cmd::new_crossings;
     use crate::ops::cloth::Crossings;
-    let all = |p: &[[u32; 2]]| Crossings { count: p.len(), pairs: p.to_vec(), tests: 100, complete: true };
+    let all = |p: &[[u32; 2]]| Crossings { count: p.len(), pairs: p.to_vec(), tests: 100, visits: 100, complete: true };
     assert_eq!(new_crossings(&all(&[[0, 1], [2, 3]]), &all(&[[0, 1], [2, 3]])), (0, true));
     assert_eq!(new_crossings(&all(&[[0, 1], [2, 3]]), &all(&[[0, 1], [4, 5]])), (1, true));
     assert_eq!(new_crossings(&all(&[[0, 1], [2, 3]]), &all(&[])), (0, true));
@@ -843,7 +843,8 @@ fn new_crossings_compare_sets() {
 #[test]
 fn crossing_reply_defaults() {
     let c: ClothCrossings = serde_json::from_value(json!({"before":1,"after":2,"before_pairs":[],"after_pairs":[]})).unwrap();
-    assert_eq!((c.new, c.new_exact, c.complete), (0, true, true));
+    // new_exact false: an old reply cannot say its new count was exact.
+    assert_eq!((c.new, c.new_exact, c.complete), (0, false, true));
 }
 
 /// `check_crossings` charges two capped scans to the work budget.
@@ -852,7 +853,9 @@ fn crossing_scans_are_charged() {
     use crate::ops::cloth::budget::crossing_work;
     use crate::ops::cloth::CROSSING_MAX_TESTS;
     assert_eq!(crossing_work(0, 2), 0);
-    assert_eq!(crossing_work(100, 2), 2 * 4950);
-    assert_eq!(crossing_work(1 << 20, 2), 2 * CROSSING_MAX_TESTS);
-    const { assert!(2 * CROSSING_MAX_TESTS < cloth_cmd::MAX_CLOTH_WORK / 4) };
+    // 4950 pairs: each tested (1) and visited (a quarter).
+    assert_eq!(crossing_work(100, 2), 2 * (4950 + 4950 / 4));
+    // Capped: 2^24 tests and 2^26 visits a scan.
+    assert_eq!(crossing_work(1 << 20, 2), 2 * (CROSSING_MAX_TESTS + CROSSING_MAX_TESTS));
+    const { assert!(4 * CROSSING_MAX_TESTS <= cloth_cmd::MAX_CLOTH_WORK / 4) };
 }

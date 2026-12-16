@@ -2793,16 +2793,17 @@ pub struct ClothCrossings {
     #[serde(default)]
     pub new: usize,
     /// True if `new` is exact: both scans were complete and kept every
-    /// pair (at most 65,536); false: `new` is a lower bound.
-    #[serde(default = "yes")]
+    /// pair (at most 65,536); false: `new` is a lower bound (and on
+    /// replies from before this field, which cannot say).
+    #[serde(default)]
     pub new_exact: bool,
     /// The first of them before (at most 16, sorted, lower face first).
     pub before_pairs: Vec<[u32; 2]>,
     /// The first after.
     pub after_pairs: Vec<[u32; 2]>,
     /// True if both scans tested every pair; false if the work cap
-    /// (16,777,216 pairs a scan) stopped one, and the counts are lower
-    /// bounds.
+    /// (16,777,216 tested pairs a scan, or 4 times that many visited)
+    /// stopped one, and the counts are lower bounds.
     #[serde(default = "yes")]
     pub complete: bool,
 }
