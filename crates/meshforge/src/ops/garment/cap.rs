@@ -139,7 +139,7 @@ use crate::math::Point3;
 use crate::mesh::Mesh;
 use crate::ops::cloth::presets::{TWILL, TWILL_STRUCTURED};
 use crate::ops::cloth::shape_metrics::{curvature_sign_changes, smooth_residual, VertexLine, RIPPLE_CURVATURE, RIPPLE_SMOOTHING};
-use crate::ops::cloth::{ClothCollider, ClothOptions, ClothRest, ClothSim, RestBend, RestPanels};
+use crate::ops::cloth::{ClothCollider, ClothOptions, ClothRest, ClothSim, RestPanels};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::f64::consts::PI;
@@ -408,7 +408,7 @@ pub fn cap_pattern(p: &CapParams) -> Result<CapPattern, GarmentError> {
     // sinusoidal and scaled below.
     let mut panels: Vec<Panel> = layout
         .iter()
-        .map(|&(n, a, _)| gore(n, &prof, r, h, a, if a < 2.0 { std::env::var("MF_CAP_BLEND").ok().and_then(|v| v.parse().ok()).unwrap_or(SIDE_BLEND) } else { 0.0 }))
+        .map(|&(n, a, _)| gore(n, &prof, r, h, a, if a < 2.0 { SIDE_BLEND } else { 0.0 }))
         .collect();
     if p.panels == CapPanels::Five {
         // The wide front panel's sides must be as long as its neighbours'
@@ -678,6 +678,12 @@ pub struct Cap {
     pub warnings: Vec<String>,
 }
 
+/// The flat pattern as a cloth rest: the panels' lengths, flat inside each
+/// panel and across the seams.
+fn pattern_rest(sewn: &Sewn) -> ClothRest {
+    ClothRest::from_panels(RestPanels::from_sewn(sewn))
+}
+
 /// Cloth thickness kept from the block (m).
 const CLEAR: f64 = 0.003;
 /// Relaxation sweeps before the solver.
@@ -690,6 +696,15 @@ const STAND_OFF_HEIGHTS: [f64; 4] = [0.2, 0.4, 0.6, 0.8];
 const SETTLE_FRAMES: u32 = 48;
 
 impl Cap {
+    /// The cloth rest for wearing the cap: its flat pattern (the panels'
+    /// lengths, flat inside each panel and across the seams), with shape
+    /// matching keeping [`Cap::positions`]. Use it with
+    /// [`ClothSim::with_rest`] and [`Cap::cloth_options`]; without it a
+    /// wearing simulation rests at the shaped crown's lengths.
+    pub fn cloth_rest(&self) -> ClothRest {
+        pattern_rest(&self.sewn)
+    }
+
     /// Cloth options for wearing the cap (Y-up gravity; the same setup as
     /// `web/cloth/cap.js`): the `twill` preset, 8 substeps, 2 stretch
     /// sweeps; structured: front panels bend x20, stretch x3, shape
@@ -1360,7 +1375,31 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
             hi = mid;
         }
     }
-    let hgt = 0.5 * (lo + hi);
+    let mut hgt = 0.5 * (lo + hi);
+    // EXPERIMENT (cap-fit B): MF_CAP_BLOCK=seam: the block as tall as the
+    // mean seam's flat length reaches along its meridian.
+    if std::env::var("MF_CAP_BLOCK").as_deref() == Ok("seam") {
+        let mut want = 0.0;
+        for s in &pat.seams {
+            want += 0.5 * (edge_length(&pat.panels[s.a.0].edges[s.a.1].segs) + edge_length(&pat.panels[s.b.0].edges[s.b.1].segs));
+        }
+        want /= pat.seams.len() as f64;
+        let (mut lo, mut hi) = (lo_h, hi_h);
+        for _ in 0..60 {
+            let mid = 0.5 * (lo + hi);
+            if Profile::new(r, mid).length() < want {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        hgt = 0.5 * (lo + hi);
+        eprintln!("block height {hgt:.4} for seam {want:.4}");
+    }
+    if let Some(h) = std::env::var("MF_CAP_BLOCK").ok().and_then(|v| v.parse::<f64>().ok()) {
+        hgt = h;
+        eprintln!("block height {hgt:.4} given");
+    }
     let prof = Profile::new(r, hgt);
 
     // Placement: distance from the band along the cloth, azimuth of the
@@ -1459,20 +1498,6 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
         Ok(mesh)
     };
     let sim_err = |e: crate::ops::cloth::ClothError| GarmentError::Shape("cap", e.to_string());
-    // EXPERIMENT (cap-fit): pattern rest. MF_CAP_REST 0 off, 1 settle with
-    // panels + start bend, 2 settle with panels + flat bend, 3 = 1 and the
-    // block sim too, 4 = 2 and the block too.
-    let exp_mode: u32 = std::env::var("MF_CAP_REST").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-    let exp_frames: u32 = std::env::var("MF_CAP_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(SETTLE_FRAMES);
-    let exp_norest = std::env::var_os("MF_CAP_NOREST").is_some();
-    let exp_rest = |x: &[[f64; 3]]| -> ClothRest {
-        let r = ClothRest::from_panels(RestPanels::from_sewn(sewn));
-        if exp_mode == 1 || exp_mode == 3 {
-            r.with_bend(RestBend::Shape(super::to_points(x)))
-        } else {
-            r
-        }
-    };
 
     // Structured: the whole crown blocked on the hat block, the front
     // panels stiffened; then settled on the head below.
@@ -1511,13 +1536,8 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
         let block = ClothCollider::from_triangles(bpos.clone(), btris.clone())
             .ok_or_else(|| GarmentError::Shape("block", "no triangles".into()))?;
         relax(&mut x, &level.edges, &band, std::slice::from_ref(&block), CLEAR, RELAX_ITERATIONS);
-        let bm = mesh_of(&x)?;
-        let mut sim = if exp_mode >= 3 {
-            ClothSim::with_rest(&bm, &exp_rest(&x), &band, &solver(true)).map_err(sim_err)?
-        } else {
-            ClothSim::new(&bm, &band, &solver(true)).map_err(sim_err)?
-        };
-        block_frames = sim.run(exp_frames, !exp_norest, &[&block]).map_err(sim_err)?;
+        let mut sim = ClothSim::new(&mesh_of(&x)?, &band, &solver(true)).map_err(sim_err)?;
+        block_frames = sim.run(SETTLE_FRAMES, true, &[&block]).map_err(sim_err)?;
         for (v, q) in sim.positions().iter().enumerate() {
             x[v] = [q[0] as f64, q[1] as f64, q[2] as f64];
         }
@@ -1548,16 +1568,11 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
         // The blocked front holds its shape while the rest settles.
         o.shape_stiffness = front_vertex.iter().map(|&f| if f { 1e5 } else { 0.0 }).collect();
     }
-    if std::env::var_os("MF_CAP_NOGRAV").is_some() {
-        o.gravity = [0.0, 0.0, 0.0];
-    }
-    let exp_cols: Vec<&ClothCollider> = if std::env::var_os("MF_CAP_NOHEAD").is_some() { vec![] } else { vec![&head_col] };
-    let mut sim = if exp_mode >= 1 {
-        ClothSim::with_rest(&mesh, &exp_rest(&x), &band, &o).map_err(sim_err)?
-    } else {
-        ClothSim::new(&mesh, &band, &o).map_err(sim_err)?
-    };
-    let settle_frames = block_frames + sim.run(exp_frames, !exp_norest, &exp_cols).map_err(sim_err)?;
+    // At rest in the flat pattern (cut cloth: the panels' lengths, flat
+    // inside each panel), so the settle gives back what the relaxation and
+    // smoothing above took from the crown's lengths.
+    let mut sim = ClothSim::with_rest(&mesh, &pattern_rest(sewn), &band, &o).map_err(sim_err)?;
+    let settle_frames = block_frames + sim.run(SETTLE_FRAMES, true, &[&head_col]).map_err(sim_err)?;
     let positions = sim.positions().to_vec();
     let xs: Vec<[f64; 3]> = positions.iter().map(|q| [q[0] as f64, q[1] as f64, q[2] as f64]).collect();
 
