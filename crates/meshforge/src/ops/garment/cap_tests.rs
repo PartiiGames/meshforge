@@ -95,6 +95,9 @@ fn cap_cut_lines_are_simple_across_crown_heights() {
                 let crown_height = ratio * (circumference / std::f32::consts::TAU);
                 let p = CapParams { panels, circumference, crown_height, seam_allowance, ..Default::default() };
                 let pat = cap_pattern(&p).unwrap();
+                let band: f64 = pat.panels.iter().flat_map(|p| &p.edges)
+                    .filter(|e| e.finish == Finish::Hem).map(|e| edge_length(&e.segs)).sum();
+                assert!((band - circumference as f64).abs() < 1e-12);
                 for (panel, line) in pat.panels.iter().zip(pat.cut_lines()) {
                     assert_eq!(mesh2d::outline_fault(&line), None, "{} {ratio} {seam_allowance}", panel.name);
                 }

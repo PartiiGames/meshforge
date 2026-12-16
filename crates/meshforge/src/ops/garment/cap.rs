@@ -332,8 +332,8 @@ const SIDE_BLEND: f64 = 0.5;
 // default crowns and the structured rise within 3% in a 10–30% sweep.
 const FRONT_DART_FROM_TOP: f64 = 0.25;
 
-/// One gore of the crown `(r, h)` covering `alpha` radians: band (straight,
-/// at y = 0), right side up to the tip at (0, L), left side down.
+/// Draft a straight-band gore, or use its side curves to construct
+/// the double-width front with a curved hem and a dart.
 fn gore(name: &str, prof: &Profile, r: f64, h: f64, alpha: f64, dart: bool) -> Panel {
     let beta = SIDE_BLEND;
     // Half-width w = ρ·α/2 at profile step k; the height in the pattern
