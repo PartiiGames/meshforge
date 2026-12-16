@@ -37,13 +37,9 @@
 //!
 //! The sewn mesh is the seam line; the cutting line, `seam_allowance`
 //! outside it, is [`CapPattern::cut_lines`] (for printing the pieces).
-//! Five panels: one 120° front panel (no centre seam) and four 60° ones;
-//! the front panel's (sinusoidal) gore is scaled in height until its sides
-//! are as long as its neighbours' (a seam sews equal lengths), so the
-//! front sits lower and flatter, as a five-panel cap's does. A flat panel
-//! that wide does not lie on a dome: blocked, it is strained more (p95
-//! about 0.10 against 0.02 for six panels) and the crown stands well under
-//! the height asked for.
+//! For five panels, one double-width front replaces two gores. Its
+//! upper centre edges form a dart. Closing it brings both tips to the
+//! crown point while leaving the lower front in one piece.
 //! No published pattern file is copied: every size comes from the two
 //! inputs and the construction above.
 //!
@@ -99,7 +95,7 @@
 //! itself). The solver takes its rest lengths from that shape too, and the
 //! smoothing leaves the crown shorter than its pattern: soft caps about
 //! 10 % (95th percentile of the edges, [`CapMeasure::p95_compression`]),
-//! structured about 14 %, five panels 9-15 %. Over
+//! structured about 14 %. Over
 //! [`COMPRESSION_WARNING`] it is in [`Cap::warnings`]; a rest shape apart
 //! from the start shape (pattern lengths, flat bend angles) removes it.
 //!
@@ -109,9 +105,7 @@
 //! turn 30° structured (one kink on the centre back seam, where the panels
 //! put back on the head meet the blocked front's) and 22° soft; roughness
 //! 0.31 / 0.17 mm on / off the seams structured, 0.14 / 0.12 soft (before
-//! the smoothing: 50° and 70°, 0.63 / 0.20 and 0.93 / 0.65). Five panels:
-//! the scaled 120° front panel's seams still hook at two vertices (134°
-//! structured, 154° soft), a drafting fault (open).
+//! the smoothing: 50° and 70°, 0.63 / 0.20 and 0.93 / 0.65).
 //!
 //! **Off the head** (`Cap::off_head`): set on a table with no head and no
 //! pins and settled under gravity with the wearing options. Measured (3,000
@@ -334,8 +328,8 @@ const SIDE_BLEND: f64 = 0.5;
 
 /// One gore of the crown `(r, h)` covering `alpha` radians: band (straight,
 /// at y = 0), right side up to the tip at (0, L), left side down.
-fn gore(name: &str, prof: &Profile, r: f64, h: f64, alpha: f64, beta: f64) -> Panel {
-    let n = PROFILE_STEPS / SIDE_PIECES;
+fn gore(name: &str, prof: &Profile, r: f64, h: f64, alpha: f64, dart: bool) -> Panel {
+    let beta = SIDE_BLEND;
     // Half-width w = ρ·α/2 at profile step k; the height in the pattern
     // rises by (1 - β)·ds + β·sqrt(ds² - dw²) per arc length ds.
     let mut yy = vec![0.0f64; PROFILE_STEPS + 1];
@@ -351,17 +345,31 @@ fn gore(name: &str, prof: &Profile, r: f64, h: f64, alpha: f64, beta: f64) -> Pa
         let (dw, sp) = (-r * sn * alpha / 2.0, (r * r * sn * sn + h * h * c * c).sqrt());
         [dw, (1.0 - beta) * sp + beta * (sp * sp - dw * dw).max(0.0).sqrt()]
     };
-    let mut right = Vec::with_capacity(SIDE_PIECES);
-    for j in 0..SIDE_PIECES {
-        let (k0, k1) = (j * n, (j + 1) * n);
-        let d = (prof.phi[k1] - prof.phi[k0]) / 3.0;
-        let (p0, p3, t0, t3) = (pt(k0), pt(k1), tangent(k0), tangent(k1));
-        right.push(Seg::Cubic(
-            p0,
-            [p0[0] + d * t0[0], p0[1] + d * t0[1]],
-            [p3[0] - d * t3[0], p3[1] - d * t3[1]],
-            if j + 1 == SIDE_PIECES { [0.0, p3[1]] } else { p3 },
-        ));
+    let side = |start: usize, end: usize, pieces: usize| {
+        let step = |j| start + (end - start) * j / pieces;
+        let mut right = Vec::with_capacity(pieces);
+        for j in 0..pieces {
+            let (k0, k1) = (step(j), step(j + 1));
+            let d = (prof.phi[k1] - prof.phi[k0]) / 3.0;
+            let (p0, p3, t0, t3) = (pt(k0), pt(k1), tangent(k0), tangent(k1));
+            right.push(Seg::Cubic(
+                p0,
+                [p0[0] + d * t0[0], p0[1] + d * t0[1]],
+                [p3[0] - d * t3[0], p3[1] - d * t3[1]],
+                if k1 == PROFILE_STEPS { [0.0, p3[1]] } else { p3 },
+            ));
+        }
+        right
+    };
+    let right = side(0, PROFILE_STEPS, SIDE_PIECES);
+    if dart {
+        // Close the top 30% of the profile. This left a continuous forehead
+        // and gave the smallest worst seam turn over both default crowns
+        // among depths from 30% to 70% in ten-point increments.
+        let split = prof.s.partition_point(|&s| s < 0.7 * prof.length());
+        let low = side(0, split, SIDE_PIECES / 2);
+        let high = side(split, PROFILE_STEPS, SIDE_PIECES / 2);
+        return five_panel_front(&right, &high, edge_length(&low));
     }
     let left: Vec<Seg> = right.iter().rev().map(|&s| mirror(s)).collect();
     let w0 = r * alpha / 2.0;
@@ -375,82 +383,90 @@ fn gore(name: &str, prof: &Profile, r: f64, h: f64, alpha: f64, beta: f64) -> Pa
     }
 }
 
+/// A segment moved by `f` (an affine map: a Bézier's control points map
+/// with it).
+fn map_seg(s: Seg, f: impl Fn([f64; 2]) -> [f64; 2]) -> Seg {
+    match s {
+        Seg::Line(a, b) => Seg::Line(f(a), f(b)),
+        Seg::Cubic(a, b, c, d) => Seg::Cubic(f(a), f(b), f(c), f(d)),
+    }
+}
+
+/// Keep the upper centre curves and straighten the lower centre seam
+/// into an uncut fold of equal length. This preserves the band-to-tip
+/// path (up to curve fitting error) and both six-panel tip angles.
+fn five_panel_front(right: &[Seg], high: &[Seg], lc: f64) -> Panel {
+    let w0 = right[0].start()[0];
+    let apex = high[0].start();
+    // Gore frame: the centre side's apex A = (-ax, ay), the far band
+    // corner Q = (w0, 0). Turned by γ about A and moved so A goes to
+    // (0, lc): Q must land 2·w0 from the origin.
+    let a = [-apex[0], apex[1]];
+    let v = [w0 - a[0], -a[1]];
+    let vl = (v[0] * v[0] + v[1] * v[1]).sqrt();
+    // |Q|² = |v|² + lc² + 2 lc (rotated v).y fixes the rotation.
+    let k = (4.0 * w0 * w0 - vl * vl - lc * lc) / (2.0 * lc);
+    let g = libm::asin((k / vl).clamp(-1.0, 1.0)) - libm::atan2(v[1], v[0]);
+    let (c, sn) = (libm::cos(g), libm::sin(g));
+    let t = move |p: [f64; 2]| {
+        let (dx, dy) = (p[0] - a[0], p[1] - a[1]);
+        [c * dx - sn * dy, sn * dx + c * dy + lc]
+    };
+    let m = |p: [f64; 2]| [-p[0], p[1]];
+    let q = t([w0, 0.0]);
+    let right_t: Vec<Seg> = right.iter().map(|&s| map_seg(s, t)).collect();
+    // The right half's notch edge: the centre side above the apex, from
+    // the tip down (the mirror of the right side's upper part, reversed).
+    let notch_r: Vec<Seg> = high.iter().rev().map(|&s| map_seg(mirror(s), t)).collect();
+    let notch_l: Vec<Seg> = notch_r.iter().rev().map(|&s| mirror(s)).collect();
+    let left: Vec<Seg> = right_t.iter().rev().map(|&s| mirror(s)).collect();
+    Panel {
+        name: "front".into(),
+        edges: vec![
+            // Separate hems force a sample at the centre even when the
+            // combined edge would have an odd subdivision count.
+            PanelEdge { name: "band_r".into(), segs: vec![Seg::Line([0.0, 0.0], q)], finish: Finish::Hem },
+            PanelEdge { name: "right".into(), segs: right_t, finish: Finish::Seam },
+            PanelEdge { name: "notch_r".into(), segs: notch_r, finish: Finish::Seam },
+            PanelEdge { name: "notch_l".into(), segs: notch_l, finish: Finish::Seam },
+            PanelEdge { name: "left".into(), segs: left, finish: Finish::Seam },
+            PanelEdge { name: "band_l".into(), segs: vec![Seg::Line(m(q), [0.0, 0.0])], finish: Finish::Hem },
+        ],
+    }
+}
+
 /// The cap pattern of `p`: six panels `front_l` (centred 30° towards -X),
 /// `front_r`, `side_r` (+X), `back_r`, `back_l`, `side_l`; or five, `front`,
-/// `side_r`, `back_r`, `back_l`, `side_l`. Each has edges `band`, `right`,
+/// `side_r`, `back_r`, `back_l`, `side_l`. Each ordinary gore has edges `band`, `right`,
 /// `left` (right as seen from outside); panel `i`'s right side is sewn to
-/// panel `i + 1`'s left. See the module docs.
+/// panel `i + 1`'s left. The five-panel `front` is one piece with a notch
+/// at its top centre: edges `band_r`, `right`, `notch_r`, `notch_l`, `left`, `band_l`,
+/// its notch edges sewn to each other (the last seam). See the module docs.
 pub fn cap_pattern(p: &CapParams) -> Result<CapPattern, GarmentError> {
     p.validate()?;
     let r = p.circumference as f64 / (2.0 * PI);
     let h = p.crown_height as f64;
     let prof = Profile::new(r, h);
     let third = PI / 3.0;
-    let layout: Vec<(&str, f64, bool)> = match p.panels {
-        CapPanels::Six => vec![
-            ("front_l", third, true),
-            ("front_r", third, true),
-            ("side_r", third, false),
-            ("back_r", third, false),
-            ("back_l", third, false),
-            ("side_l", third, false),
-        ],
-        CapPanels::Five => vec![
-            ("front", 2.0 * third, true),
-            ("side_r", third, false),
-            ("back_r", third, false),
-            ("back_l", third, false),
-            ("side_l", third, false),
-        ],
+    let names: &[&str] = match p.panels {
+        CapPanels::Six => &["front_l", "front_r", "side_r", "back_r", "back_l", "side_l"],
+        CapPanels::Five => &["front", "side_r", "back_r", "back_l", "side_l"],
     };
-    // The 120° front of five panels narrows faster than its arc length near
-    // the tip (α/2 > 1): its sides cannot be true length; it is drawn
-    // sinusoidal and scaled below.
-    let mut panels: Vec<Panel> = layout
-        .iter()
-        .map(|&(n, a, _)| gore(n, &prof, r, h, a, if a < 2.0 { SIDE_BLEND } else { 0.0 }))
+    let panels: Vec<Panel> = names.iter().enumerate()
+        .map(|(i, &n)| gore(n, &prof, r, h, third, i == 0 && p.panels == CapPanels::Five))
         .collect();
-    if p.panels == CapPanels::Five {
-        // The wide front panel's sides must be as long as its neighbours'
-        // (a seam sews equal lengths): its gore, scaled in height until they
-        // are. Its centre is then lower than the crown's profile, so the
-        // front sits flatter, as a five-panel cap's does.
-        let want = edge_length(&panels[1].edges[1].segs);
-        let scaled = |k: f64| -> Panel {
-            let f = |q: [f64; 2]| [q[0], q[1] * k];
-            let mut pn = panels[0].clone();
-            for e in &mut pn.edges {
-                for sg in &mut e.segs {
-                    *sg = match *sg {
-                        Seg::Line(a, b) => Seg::Line(f(a), f(b)),
-                        Seg::Cubic(a, b, c, d) => Seg::Cubic(f(a), f(b), f(c), f(d)),
-                    };
-                }
-            }
-            pn
-        };
-        // The side's length grows with k, from the half base at k = 0 (less
-        // than `want`: the band's radius times π/3 against a side at least
-        // the profile's length) to its full length at k = 1 (more).
-        let (mut lo, mut hi) = (0.0f64, 1.0f64);
-        for _ in 0..60 {
-            let mid = 0.5 * (lo + hi);
-            if edge_length(&scaled(mid).edges[1].segs) < want {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        panels[0] = scaled(0.5 * (lo + hi));
-    }
     let k = panels.len();
-    let seams = (0..k).map(|i| Seam { a: (i, 1), b: ((i + 1) % k, 2) }).collect();
-    Ok(CapPattern {
-        panels,
-        seams,
-        front: layout.iter().map(|l| l.2).collect(),
-        seam_allowance: p.seam_allowance as f64,
-    })
+    let mut seams: Vec<Seam> = (0..k).map(|i| Seam { a: (i, 1), b: ((i + 1) % k, 2) }).collect();
+    let front = match p.panels {
+        CapPanels::Six => vec![true, true, false, false, false, false],
+        CapPanels::Five => {
+            seams[k - 1].b = (0, 4);
+            // The notch, sewn closed: its right edge to its left.
+            seams.push(Seam { a: (0, 2), b: (0, 3) });
+            vec![true, false, false, false, false]
+        }
+    };
+    Ok(CapPattern { panels, seams, front, seam_allowance: p.seam_allowance as f64 })
 }
 
 /// Seams whose two edges differ in length by more than this share of the

@@ -1632,11 +1632,15 @@ towards its pattern lengths (on a coarse copy, so every resolution gets
 the same shape). Sizes in metres; defaults fit the built-in form with a
 little ease. Every piece of the form collides (vertices at the same position are welded first; at most 64 pieces). The piece with the biggest bounding box is the torso. A piece is an arm when it has at least 16 vertices, is at least 6 cm across, sits at least 5 cm off the centre line, points more sideways than down (away from the torso), and starts within 6 cm of the torso at armhole height; each sleeve follows its side's arm (its long axis, kept within 20 degrees up, 45 down and 45 forward or back; a piece with no clear long axis gives 40 degrees down), else starts 40 degrees down. Two arms on one side are refused (<code>form</code>), naming them.</li>
 <li><code>cap</code>: a baseball cap crown, sewn from flat panels and shaped on a head
-form. The drafted pattern: six (or five, <code>panel_count: 5</code>: one wide front
-panel) curved-triangle panels, the gores of a dome whose band is
-<code>circumference</code> long and whose crown point is <code>crown_height</code> above it
-(each panel's width at a height is its share of the dome's circumference
-there, as globe gores are drawn). The panels' sides are sewn to each other and their tips weld into
+form. The six-panel draft divides a dome into six curved gores. Each
+band edge measures one sixth of <code>circumference</code>, and the dome rises
+<code>crown_height</code> above the band. With <code>panel_count: 5</code>, one double-width
+front replaces the two front gores. Sew its top-centre notch closed
+(<code>front.notch_r</code> to <code>front.notch_l</code>, the last seam) to shape the crown.
+The lower front stays continuous. Its two hem edges (<code>band_l</code>,
+<code>band_r</code>) meet at centre front and together measure one third of
+<code>circumference</code>.
+The panels' sides are sewn to each other and their tips weld into
 the crown point; their bottoms are the band. Or <code>pattern</code>: your own
 panels (see below). The crown takes its shape from the head inside it
 and, when <code>structured</code>, from its stiffened front: a soft cap is put on
@@ -1711,7 +1715,7 @@ head.</p>
 (the length-only relaxation would leave a sawtooth along the seams), so
 the cloth holds a smooth crown shorter than it was cut
 (<code>p95_compression</code>, 95 % of the edges at most this much short: soft
-caps about 10 %, structured about 14 %, five panels 9-15 %). Over 5 % it
+caps about 10 %, structured about 14 %). Over 5 % it
 comes with a warning ("the crown is held shorter than its pattern: 95 %
 of its edges are at most N % shorter"); a rest shape apart from the
 start shape, which removes it, is not there yet. Also measured:
@@ -1720,16 +1724,14 @@ structured, 22 soft), <code>roughness_seam</code> and <code>roughness_off_seam</
 umbrella Laplacian along the normal, m), <code>back_head_contact</code> (the share
 of the non-front panels within 6 mm of the head: 68 % structured). A seam
 turning more than 60° at a point is named in a warning, and so is a
-structured cap with no <code>front</code> panel (nothing is stiffened). Five panels
-are experimental: the wide front panel's seams hook at two points
-(134-154°), so a five-panel cap comes with that warning.</p>
+structured cap with no <code>front</code> panel (nothing is stiffened).</p>
 <div class="table"><table>
 <thead><tr><th>field</th><th>default</th><th></th></tr></thead>
 <tbody>
 <tr><td><code>target_vertices</code></td><td>3000</td><td>about this many vertices, 500..50000</td></tr>
 <tr><td><code>circumference</code></td><td>0.58</td><td>head circumference, the band's length, 0.3..1</td></tr>
 <tr><td><code>crown_height</code></td><td>0.115, soft 0.095</td><td>band straight up to the crown point, 0.03..0.3 and 0.3..2.5 x the band's radius (a soft cap drafted 0.115 has more cloth than the head and puckers)</td></tr>
-<tr><td><code>panel_count</code></td><td>6</td><td>6 (two front panels, a centre seam) or 5 (one wide front panel; experimental: its seams hook, see above)</td></tr>
+<tr><td><code>panel_count</code></td><td>6</td><td>6 (two front panels, a centre seam) or 5 (one front panel with a top dart)</td></tr>
 <tr><td><code>seam_allowance</code></td><td>0.01</td><td>allowance outside the seam line in <code>cut_lines</code>, 0..0.03</td></tr>
 <tr><td><code>structured</code></td><td>true</td><td>front panels stiffened and blocked to stand off the forehead; false: soft, the crown on the head</td></tr>
 <tr><td><code>pattern</code></td><td></td><td>your own crown, instead of the drafted one (not with <code>panel_count</code>, <code>circumference</code>, <code>crown_height</code>)</td></tr>

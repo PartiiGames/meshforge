@@ -1239,7 +1239,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("fit", "string", "tshirt: waist shaping: boxy (straight side seams), regular (side seams up to 1.5 cm in at the form's narrowest section, 15 cm+ under the underarm) or slim (up to 3 cm); less where the form leaves no room or the shirt is short (garment.waist_inset says how far, with a warning when less than asked).").def("\"boxy\"").enums(&["boxy", "regular", "slim"]),
             Field::opt("circumference", "number", "cap: head circumference, the band's length, m.").def("0.58").range(0.3, 1.0),
             Field::opt("crown_height", "number", "cap: band straight up to the crown point (0.3..2.5 x the band's radius); 0.095 when structured is false.").def("0.115").range(0.03, 0.3),
-            Field::opt("panel_count", "int", "cap: crown panels (6: two front panels with a centre seam; 5: one wide front panel, experimental: its seams hook).").def("6").range(5.0, 6.0),
+            Field::opt("panel_count", "int", "cap: crown panels (6: two front panels with a centre seam; 5: one front panel with a top dart).").def("6").range(5.0, 6.0),
             Field::opt("seam_allowance", "number", "cap: allowance outside the seam line in the cutting lines (the mesh is the seam line).").def("0.01").range(0.0, 0.03),
             Field::opt("structured", "bool", "cap: front panels stiffened (buckram-backed) and blocked to stand off the forehead; false: soft, the crown lies on the head.").def("true"),
             Field::opt("pattern", "sewing_pattern", "cap: your own crown pattern instead of the drafted one (seam lines, metres). Edges not in a seam must form one loop: the band. Not with panel_count, circumference or crown_height."),

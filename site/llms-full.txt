@@ -2926,11 +2926,15 @@ A garment sewn from a pattern, as a new object. `kind`:
   the same shape). Sizes in metres; defaults fit the built-in form with a
   little ease. Every piece of the form collides (vertices at the same position are welded first; at most 64 pieces). The piece with the biggest bounding box is the torso. A piece is an arm when it has at least 16 vertices, is at least 6 cm across, sits at least 5 cm off the centre line, points more sideways than down (away from the torso), and starts within 6 cm of the torso at armhole height; each sleeve follows its side's arm (its long axis, kept within 20 degrees up, 45 down and 45 forward or back; a piece with no clear long axis gives 40 degrees down), else starts 40 degrees down. Two arms on one side are refused (`form`), naming them.
 * `cap`: a baseball cap crown, sewn from flat panels and shaped on a head
-  form. The drafted pattern: six (or five, `panel_count: 5`: one wide front
-  panel) curved-triangle panels, the gores of a dome whose band is
-  `circumference` long and whose crown point is `crown_height` above it
-  (each panel's width at a height is its share of the dome's circumference
-  there, as globe gores are drawn). The panels' sides are sewn to each other and their tips weld into
+  form. The six-panel draft divides a dome into six curved gores. Each
+  band edge measures one sixth of `circumference`, and the dome rises
+  `crown_height` above the band. With `panel_count: 5`, one double-width
+  front replaces the two front gores. Sew its top-centre notch closed
+  (`front.notch_r` to `front.notch_l`, the last seam) to shape the crown.
+  The lower front stays continuous. Its two hem edges (`band_l`,
+  `band_r`) meet at centre front and together measure one third of
+  `circumference`.
+  The panels' sides are sewn to each other and their tips weld into
   the crown point; their bottoms are the band. Or `pattern`: your own
   panels (see below). The crown takes its shape from the head inside it
   and, when `structured`, from its stiffened front: a soft cap is put on
@@ -3009,7 +3013,7 @@ The shaped crown is smoothed before the solver takes it as its rest
 (the length-only relaxation would leave a sawtooth along the seams), so
 the cloth holds a smooth crown shorter than it was cut
 (`p95_compression`, 95 % of the edges at most this much short: soft
-caps about 10 %, structured about 14 %, five panels 9-15 %). Over 5 % it
+caps about 10 %, structured about 14 %). Over 5 % it
 comes with a warning ("the crown is held shorter than its pattern: 95 %
 of its edges are at most N % shorter"); a rest shape apart from the
 start shape, which removes it, is not there yet. Also measured:
@@ -3018,16 +3022,14 @@ structured, 22 soft), `roughness_seam` and `roughness_off_seam` (mean
 umbrella Laplacian along the normal, m), `back_head_contact` (the share
 of the non-front panels within 6 mm of the head: 68 % structured). A seam
 turning more than 60° at a point is named in a warning, and so is a
-structured cap with no `front` panel (nothing is stiffened). Five panels
-are experimental: the wide front panel's seams hook at two points
-(134-154°), so a five-panel cap comes with that warning.
+structured cap with no `front` panel (nothing is stiffened).
 
 | field | default | |
 |---|---|---|
 | `target_vertices` | 3000 | about this many vertices, 500..50000 |
 | `circumference` | 0.58 | head circumference, the band's length, 0.3..1 |
 | `crown_height` | 0.115, soft 0.095 | band straight up to the crown point, 0.03..0.3 and 0.3..2.5 x the band's radius (a soft cap drafted 0.115 has more cloth than the head and puckers) |
-| `panel_count` | 6 | 6 (two front panels, a centre seam) or 5 (one wide front panel; experimental: its seams hook, see above) |
+| `panel_count` | 6 | 6 (two front panels, a centre seam) or 5 (one front panel with a top dart) |
 | `seam_allowance` | 0.01 | allowance outside the seam line in `cut_lines`, 0..0.03 |
 | `structured` | true | front panels stiffened and blocked to stand off the forehead; false: soft, the crown on the head |
 | `pattern` | | your own crown, instead of the drafted one (not with `panel_count`, `circumference`, `crown_height`) |

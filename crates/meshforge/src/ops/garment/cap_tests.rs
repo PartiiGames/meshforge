@@ -132,7 +132,7 @@ fn check_cap(c: &Cap, circumference: f64, crown: Option<f64>, seam_tol: f32, p95
     // cloth's clearance less a little.
     assert_eq!(m.stand_off.len(), 4, "{m:?}");
     assert!(m.stand_off.iter().all(|q| q[1] > 0.002), "{m:?}");
-    // Sewn at most 5 % long (a five-panel back seam is 3.6 % long), short
+    // Sewn at most 5 % long, short
     // by at most `seam_tol`: the
     // smoothed crown is held a little shorter than its pattern (see
     // `CapMeasure::p95_compression`), the seams with it.
@@ -218,18 +218,41 @@ fn off_the_head_both_keep_their_shape() {
 fn five_panel_caps() {
     let five = cap(&CapParams { circumference: 0.6, crown_height: 0.1, ..small(CapPanels::Five, true) }).unwrap();
     assert_eq!(five.pattern.panels.len(), 5);
-    // The front sits lower (its panel scaled to match its seams): a lower
-    // block than asked.
-    // Its wide front panel cannot follow the dome as a gore does: its
-    // seams gather a little more and it stretches over the block (p95 0.10,
-    // at most 0.36 by the crown point).
-    check_cap(&five, 0.6, None, 0.16, 0.22);
-    let bh = five.measure.block_height;
-    assert!(bh < 0.1 && bh > 0.08, "{:?}", five.measure);
-    // Its seams hook (a drafting fault, open; `five_panel_seams_are_smooth`):
-    // not worse than measured, and named in the warnings.
-    assert!(five.measure.seam_turn_max < 170.0, "{}", five.measure.seam_turn_max);
-    assert!(five.warnings.iter().any(|w| w.starts_with("seam ") && w.contains(" turns ") && w.contains('\u{b0}')), "{:?}", five.warnings);
+    check_cap(&five, 0.6, None, 0.12, 0.22);
+    assert!((five.measure.crown_height - 0.1).abs() < 0.005);
+    assert!(five.measure.seam_turn_max < SEAM_TURN_WARNING as f32);
+}
+
+#[test]
+fn five_panel_dart_preserves_the_band_and_centre_length() {
+    for crown_height in [0.03, 0.095, 0.115, 0.22] {
+        let p = CapParams { panels: CapPanels::Five, crown_height, ..Default::default() };
+        let pat = cap_pattern(&p).unwrap();
+        assert!(pat.check_seams(true).unwrap().is_empty());
+        let band: f64 = pat.panels.iter().flat_map(|p| &p.edges)
+            .filter(|e| e.finish == Finish::Hem).map(|e| edge_length(&e.segs)).sum();
+        assert!((band - p.circumference as f64).abs() < 1e-12);
+        let edges = &pat.panels[0].edges;
+        assert!((edge_length(&edges[0].segs) + edge_length(&edges[5].segs) - band / 3.0).abs() < 1e-12);
+        assert_eq!(pat.seams.last().unwrap(), &Seam { a: (0, 2), b: (0, 3) });
+        let apex = edges[3].segs[0].start();
+        let tip = edges[2].segs[0].start();
+        assert!(apex[0] == 0.0 && apex[1] > 0.0 && tip[0] > 0.0 && tip[1] > apex[1]);
+        let centre = apex[1] + edge_length(&edges[2].segs);
+        assert!((centre - edge_length(&pat.panels[1].edges[1].segs)).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn five_panel_positions_are_deterministic() {
+    let p = small(CapPanels::Five, true);
+    let a = cap(&p).unwrap();
+    let b = cap(&p).unwrap();
+    assert_eq!(a.positions, b.positions);
+    assert_eq!(a.triangles, b.triangles);
+    // Pin the one-piece front with its welded dart separately from CAP_HASH.
+    let bits: Vec<_> = a.positions.iter().flat_map(|q| q.map(f32::to_bits)).collect();
+    assert_eq!(format!("{:016x}", fnv_bits(&bits)), "5fb39571f65d5836");
 }
 
 #[test]
@@ -439,18 +462,22 @@ fn six_panel_seams_are_smooth() {
     }
 }
 
-/// Five panels: the scaled 120° front panel's seams hook at two vertices
-/// (by the band, where the seam tucks below y = 0, and near the top):
-/// 134° structured and 154° soft measured at 3,000 vertices. A drafting
-/// fault of the wide front panel (its sides' length is spread differently
-/// up the height than its neighbours', and the five tips do not add up to
-/// 360°); open.
 #[test]
-#[ignore]
 fn five_panel_seams_are_smooth() {
     for p in [CapParams { panels: CapPanels::Five, ..Default::default() }, CapParams { panels: CapPanels::Five, ..CapParams::soft() }] {
         let c = cap(&p).unwrap();
-        assert!(c.measure.seam_turn_max < 30.0, "{:?}", c.measure);
+        // As on six panels the largest turn is on the back. Check
+        // the outer front seams and the dart more tightly.
+        let limit = if p.structured { 35.0 } else { 30.0 };
+        assert!(c.measure.seam_turn_max < limit, "{:?}", c.measure);
+        let xs: Vec<_> = c.positions.iter().map(|q| q.map(f64::from)).collect();
+        let front: Vec<Vec<u32>> = c.pattern.seams.iter()
+            .filter(|s| s.a.0 == 0 || s.b.0 == 0)
+            .map(|s| c.sewn.edge_points[s.a.0][s.a.1].iter().map(|&l| c.sewn.panel_vertex[s.a.0][l as usize]).collect())
+            .collect();
+        assert_eq!(front.len(), 3);
+        assert!(seam_turn(&xs, &front) < 25.0);
+        assert!((c.measure.crown_height / p.crown_height - 1.0).abs() < 0.06);
     }
 }
 
