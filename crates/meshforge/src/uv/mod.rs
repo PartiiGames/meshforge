@@ -86,7 +86,7 @@ pub enum ChartMode {
 }
 
 /// Speed/quality preset of [`unwrap`] (auto and seam charts; project mode
-/// ignores it). Both presets try a regular partition on smooth, uncut
+/// ignores it). Both presets try a regular partition on spherical, uncut
 /// quad rings with triangle fans at both ends from 2048 faces. The
 /// partition must pass the usual curvature and developable fit checks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -102,7 +102,7 @@ pub enum UvQuality {
     /// charts are packed with a wider search on a smaller raster.
     #[default]
     Standard,
-    /// Least stretch and fewest seams: face-level segmentation without the
+    /// Outside the spherical fast path, face-level segmentation without the
     /// sharp-edge cuts and ARAP on every chart (up to
     /// [`UnwrapOptions::arap_iterations`]). Slower.
     High,

@@ -836,9 +836,10 @@ not change.
   refinement only on charts whose conformal map stretches noticeably, and
   segments meshes of 2048 faces or more on small patches of faces. `high`
   gives the least stretch and fewest seams (no sharp-edge cuts, ARAP on
-  every chart, face-level segmentation) and is slower. For smooth meshes
+  every chart, face-level segmentation) and is slower. For spherical meshes
   of at least 2048 faces made of uncut quad rings with a triangle fan at
-  each end, both presets first try polar caps and sectors along the rings. Small
+  each end, both presets first try polar caps and sectors along the rings.
+  This can add seams. Small
   spherical patches use conformal stereographic projection directly. If
   the curvature or surface fit exceeds the limits, ordinary segmentation
   runs instead.

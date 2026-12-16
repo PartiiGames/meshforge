@@ -1,10 +1,10 @@
-//! Fast automatic charts for smooth, closed quad strips with a triangle
-//! fan at each end (e.g. revolved profiles). Topology supplies both chart
+//! Fast automatic charts for spherical quad strips with a triangle
+//! fan at each end on a closed surface. Topology supplies both chart
 //! directions. Check the proposed charts against the geometric limits
 //! before committing any labels, otherwise use ordinary region growth.
 
 use super::{Ctx, FaceGeom, FaceId, Limits, Stats};
-use crate::uv::geom::{add3, dot3, norm3, scale3, v3, V3};
+use crate::uv::geom::{add3, dot3, len3, norm3, scale3, sub3, v3, V3};
 
 pub(super) fn charts(ctx: &Ctx, g: &FaceGeom, lim: Limits) -> Option<(Vec<Vec<FaceId>>, V3)> {
     let m = ctx.mesh;
@@ -61,6 +61,13 @@ pub(super) fn charts(ctx: &Ctx, g: &FaceGeom, lim: Limits) -> Option<(Vec<Vec<Fa
         .find(|&v| m.valence(v) == cols)?;
     let center = scale3(add3(v3(m.position(pole)), v3(m.position(other))), 0.5);
 
+    // Other profiles need the sparse solve anyway. Preserve their
+    // adaptive segmentation instead of adding unnecessary seams.
+    let radius = len3(sub3(v3(m.position(pole)), center));
+    if !radius.is_finite() || radius <= 0.0 {
+        return None;
+    }
+
     // Keep the fans intact. On a round surface a cap of radius 25°
     // has about the same diameter as an eighth of the equator.
     let mut charts = Vec::with_capacity(26);
@@ -89,6 +96,10 @@ pub(super) fn charts(ctx: &Ctx, g: &FaceGeom, lim: Limits) -> Option<(Vec<Vec<Fa
             stats.add(g.normal[f.index()], g.area[f.index()]);
             for v in m.face_vertices(f) {
                 if !std::mem::replace(&mut counted[v.index()], true) {
+                    let r = len3(sub3(v3(m.position(v)), center));
+                    if (r - radius).abs() > 1e-6 * radius {
+                        return None;
+                    }
                     let d = g.defect[v.index()].abs();
                     if d > lim.vertex_defect {
                         return None;
@@ -121,10 +132,9 @@ mod tests {
     #[test]
     fn uneven_rings_partition_once_and_respect_cuts_and_fit() {
         let mut mesh = Mesh::uv_sphere(1.0, 71, 37);
-        // Vary the profile and move it off the origin.
+        // Move the sphere off the origin.
         for p in mesh.positions_mut() {
             p[0] += 2.0;
-            p[1] *= 1.1;
         }
         let mut ctx = Ctx::new(&mesh);
         let g = face_geometry(&ctx);
@@ -137,5 +147,11 @@ mod tests {
         assert!(charts(&ctx, &g, limits(1e-6)).is_none());
         ctx.cut[0] = true;
         assert!(charts(&ctx, &g, lim).is_none());
+
+        for p in mesh.positions_mut() {
+            p[1] *= 1.1;
+        }
+        let ctx = Ctx::new(&mesh);
+        assert!(charts(&ctx, &face_geometry(&ctx), lim).is_none());
     }
 }
