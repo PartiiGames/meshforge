@@ -120,7 +120,7 @@ through JSON commands. The same contract works natively
 | `new_tags` | face tags `object` has now that it did not have before (`extrude`: `["extrude_wall","extruded"]`; a new user tag). `create_primitive` does not list its positional tags (see "Tags") |
 | `fit` | `shrinkwrap`: `{target, moved, max_displacement, flipped, flipped_faces, missed}` |
 | `cloth` | `cloth_simulate`: `{material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, colliders, moving, pins_bound, pin_drift}` |
-| `garment` | `garment` (kind `tshirt`): `{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels, waist_inset}` |
+| `garment` | `garment` (kind `tshirt`): `{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels, waist_inset, crossings}` |
 | `snap` | `snap_to_surface`: `{target, point, normal, translate, rotation_deg}` |
 | `poke_through` | `check_poke_through`: `{against, clean, vertices, inside, max_depth, samples, crossings, crossing_points}` |
 | `placement` | `place`, `align`: `{on, moved}`; `place` adds `gap_closed`, `sink`, `contact_points`, `embed_max`, `missed`, `rotation_deg` |
@@ -2016,11 +2016,14 @@ panel, broken at the seams), face tags `front`, `back`, `sleeves` and
 `shoulders` (the faces along the shoulder seams where they rest on the
 form: pin those, `"pin":{"tag":"shoulders"}`, in `cloth_simulate`), and
 the reply carries `garment` `{kind, vertices, triangles, pins, spacing,
-p95_strain, max_strain, panels, waist_inset}`: `pins` are the seam vertices themselves
+p95_strain, max_strain, panels, waist_inset, crossings}`: `pins` are the seam vertices themselves
 (`"pin":{"vertices":[...]}` holds only those), `spacing` the triangle size
 in the pattern, and the strains how far the placed shirt's edges are from
 their pattern lengths (0.04 = 4 %), `waist_inset` how far each side seam
-came in at the waist (m; `fit`).
+came in at the waist (m; `fit`), and `crossings` how many triangle pairs
+pass through each other (0 normally: where the placed shirt folds so
+sharply under an arm or a sleeve that nearby triangles cross, the fold is
+smoothed open after each relaxation; a warning when any are left).
 
 | field | default | |
 |---|---|---|
