@@ -260,4 +260,4 @@ required-features = ["command"]
 
 [[example]]
 name = "cloth_walk"
-required-features = ["command"]
+required-features = ["cloth"]

@@ -21,12 +21,17 @@
 //!   motion ramps in, `cycles` cycles run and the last one is kept, in the
 //!   garment's own vertex order, with a per-frame report and how well it
 //!   closes ([`LoopClosure`]; optionally blended over its last frames).
+//!
+//! **Provisional.** This module is new and its API may change in a minor
+//! release (the result types are `#[non_exhaustive]`; build options with
+//! `..Default::default()`).
 
 use super::tshirt::{tshirt, Garment, TshirtParams};
 use super::GarmentError;
 use crate::math::{add, dot, length, scale, sub, Point3, Vec3};
 use crate::mesh::Mesh;
 use crate::ops::cloth::{ClothCollider, ClothError, ClothOptions, ClothSim};
+use std::ops::ControlFlow;
 
 /// Body sizes (metres). One body covers the usual size range (XS to 3XL)
 /// by these five; everything else scales from them.
@@ -73,6 +78,8 @@ pub enum WalkError {
     Garment(GarmentError),
     /// The simulation failed.
     Cloth(ClothError),
+    /// The progress callback asked to stop.
+    Cancelled,
 }
 
 impl std::fmt::Display for WalkError {
@@ -81,6 +88,7 @@ impl std::fmt::Display for WalkError {
             WalkError::BadOption(k, why) => write!(f, "walker {k} {why}"),
             WalkError::Garment(e) => write!(f, "{e}"),
             WalkError::Cloth(e) => write!(f, "{e}"),
+            WalkError::Cancelled => write!(f, "walker run cancelled"),
         }
     }
 }
@@ -192,6 +200,7 @@ fn ellipse_perimeter(k: f64) -> f64 {
 /// Joint angles (radians) and the root's offset: one pose of the body.
 /// Side index 0 is the wearer's left (+X), 1 the right (-X).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct Joints {
     /// Offset of the whole body (m).
     pub root: Vec3,
@@ -449,11 +458,8 @@ pub struct BodyPart {
 /// The capsule body; see the module docs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CapsuleBody {
-    /// The parameters it was built from.
-    pub params: BodyParams,
-    /// Torso first, then per side (left, right) upper arm, forearm, thigh,
-    /// shin.
-    pub parts: Vec<BodyPart>,
+    params: BodyParams,
+    parts: Vec<BodyPart>,
     /// Rest shoulder joints (left, right).
     shoulder: [Point3; 2],
     /// Rest hip joints.
@@ -465,11 +471,22 @@ pub struct CapsuleBody {
     /// Heights between which the torso turns from the pelvis to the chest.
     twist_from: f32,
     twist_to: f32,
-    /// Shoulder line height (the top of the shoulders).
-    pub shoulder_y: f32,
+    shoulder_y: f32,
     /// Rest pose of the upper arms: (out from straight down, forward), per
     /// side ([`CapsuleBody::aim_arms`]).
     rest_arms: [(f32, f32); 2],
+}
+
+/// Every triangle index within the positions and every position finite.
+fn check_garment(positions: &[Point3], triangles: &[[u32; 3]]) -> Result<(), WalkError> {
+    let nv = positions.len();
+    if let Some(t) = triangles.iter().position(|t| t.iter().any(|&i| i as usize >= nv)) {
+        return Err(WalkError::BadOption("garment", format!("triangle {t} has an index past its {nv} vertices")));
+    }
+    if let Some(i) = positions.iter().position(|p| p.iter().any(|c| !c.is_finite())) {
+        return Err(WalkError::BadOption("garment", format!("vertex {i} is not finite")));
+    }
+    Ok(())
 }
 
 /// Centres (vertex means) of a mesh's open border loops.
@@ -603,7 +620,25 @@ struct Frame {
 }
 
 impl CapsuleBody {
-    /// Builds the body at rest; see the module docs.
+    /// The parameters it was built from.
+    pub fn params(&self) -> &BodyParams {
+        &self.params
+    }
+
+    /// Its parts: the torso first, then per side (left, right) upper arm,
+    /// forearm, thigh, shin.
+    pub fn parts(&self) -> &[BodyPart] {
+        &self.parts
+    }
+
+    /// Shoulder line height (m; the top of the shoulders).
+    pub fn shoulder_y(&self) -> f32 {
+        self.shoulder_y
+    }
+
+    /// Builds the body at rest; see the module docs. Refused if the
+    /// shoulders are too narrow for the chest (the shoulder joints must sit
+    /// outside the chest's half-width, or the arms start inside the torso).
     pub fn new(p: &BodyParams) -> Result<CapsuleBody, WalkError> {
         p.validate()?;
         let s = p.height / 1.70;
@@ -618,6 +653,18 @@ impl CapsuleBody {
         // the shoulders): room beside it for the arms, the armpit high above
         // the shirt's underarm seam.
         let (cw, cd) = section(p.chest, 0.78);
+        let r_arm = p.arm_girth / std::f32::consts::TAU;
+        let joint_x = p.shoulder_width * 0.5 - 0.25 * r_arm;
+        if joint_x <= cw {
+            let need = 2.0 * (cw + 0.25 * r_arm);
+            return Err(WalkError::BadOption(
+                "shoulder_width",
+                format!(
+                    "{} is too narrow for chest {}: the shoulder joints would sit inside the chest (needs more than {need:.3})",
+                    p.shoulder_width, p.chest
+                ),
+            ));
+        }
         let sd = section(p.chest, 0.68).1;
         let (ww, wd) = section(p.waist, 0.68);
         let (hw, hd) = section(p.chest.max(p.waist * 1.08), 0.70);
@@ -672,8 +719,6 @@ impl CapsuleBody {
             length: 0.0,
         };
         let shoulder_y = y(1.405);
-        let r_arm = p.arm_girth / std::f32::consts::TAU;
-        let joint_x = p.shoulder_width * 0.5 - 0.25 * r_arm;
         let shoulder = [[joint_x, shoulder_y - 0.9 * r_arm, 0.0], [-joint_x, shoulder_y - 0.9 * r_arm, 0.0]];
         let hip_x = 0.55 * hw;
         let hip = [[hip_x, y(0.85), 0.0], [-hip_x, y(0.85), 0.0]];
@@ -741,8 +786,14 @@ impl CapsuleBody {
     /// Aims the upper arms at the sleeves of a garment placed on the body at
     /// rest: at the centre of its open border loop furthest out on each side
     /// (the cuff), if that is further out than the shoulder joint. Returns
-    /// the points aimed at.
-    pub fn aim_arms_at_sleeves(&mut self, positions: &[Point3], triangles: &[[u32; 3]]) -> [Option<Point3>; 2] {
+    /// the points aimed at. Refused (nothing changes) if a triangle index
+    /// is past the positions or a position is not finite.
+    pub fn aim_arms_at_sleeves(
+        &mut self,
+        positions: &[Point3],
+        triangles: &[[u32; 3]],
+    ) -> Result<[Option<Point3>; 2], WalkError> {
+        check_garment(positions, triangles)?;
         let mut best: [Option<Point3>; 2] = [None, None];
         for c in border_loop_centres(positions, triangles) {
             for (k, s) in [1.0f32, -1.0].into_iter().enumerate() {
@@ -754,7 +805,7 @@ impl CapsuleBody {
             }
         }
         self.aim_arms(best);
-        best
+        Ok(best)
     }
 
     /// The torso (with the neck) at rest: a form for [`tshirt`].
@@ -916,13 +967,14 @@ pub struct LoopParams {
     /// `frames_per_loop / fps` seconds; this overrides
     /// [`ClothOptions::fps`].
     pub fps: f32,
-    /// Cycles simulated; the last is kept (default 3; 1..=100).
+    /// Cycles of the motion simulated; the last is kept and compared with
+    /// the full cycle before it (default 3; 2..=100).
     pub cycles: u32,
     /// Frames standing in the rest pose first (default 24; at least 2). The
     /// arms grow in over the first two thirds; then the pins are bound.
     pub settle_frames: u32,
     /// Cycles over which the motion ramps in from the rest pose before the
-    /// counted ones (default 1).
+    /// counted ones (default 1; 1..=100).
     pub ramp_cycles: u32,
     /// The limbs start at this fraction of their radius and grow to full
     /// size while settling (default 0.4; 0.3..=1).
@@ -937,7 +989,18 @@ pub struct LoopParams {
     /// Count the garment's crossings (faces passing through each other)
     /// every kept frame (default false; costs a check per frame).
     pub crossings: bool,
+    /// Return the body's vertices per kept frame in
+    /// [`LoopResult::body_frames`] (default true; false leaves it empty,
+    /// the body can be posed again from [`Motion::joints`]).
+    pub keep_body: bool,
 }
+
+/// Most frames [`run_loop`] simulates in all (settle, ramp and cycles).
+pub const MAX_TOTAL_FRAMES: u32 = 20_000;
+
+/// Most points [`run_loop`] keeps per kept cycle: `frames_per_loop` times
+/// (garment vertices + body vertices) (about 100 MB of positions).
+pub const MAX_KEPT_POINTS: u64 = 8_000_000;
 
 impl Default for LoopParams {
     fn default() -> Self {
@@ -951,6 +1014,7 @@ impl Default for LoopParams {
             blend_frames: 0,
             blend_above_mm: 2.0,
             crossings: false,
+            keep_body: true,
         }
     }
 }
@@ -961,18 +1025,27 @@ impl LoopParams {
             return Err(WalkError::BadOption("frames_per_loop", format!("must be in 4..=1000 (got {})", self.frames_per_loop)));
         }
         check("fps", self.fps, 1.0, 1000.0)?;
-        if !(1..=100).contains(&self.cycles) {
-            return Err(WalkError::BadOption("cycles", format!("must be in 1..=100 (got {})", self.cycles)));
+        // Two cycles at least: the kept one is compared with (and blended
+        // into) a full cycle of the motion, never the ramp.
+        if !(2..=100).contains(&self.cycles) {
+            return Err(WalkError::BadOption("cycles", format!("must be in 2..=100 (got {})", self.cycles)));
         }
-        if !(2..=10_000).contains(&self.settle_frames) || self.ramp_cycles > 100 {
-            return Err(WalkError::BadOption("settle_frames", "must be in 2..=10000 (ramp_cycles at most 100)".into()));
+        if !(1..=100).contains(&self.ramp_cycles) {
+            return Err(WalkError::BadOption("ramp_cycles", format!("must be in 1..=100 (got {})", self.ramp_cycles)));
+        }
+        if !(2..=10_000).contains(&self.settle_frames) {
+            return Err(WalkError::BadOption("settle_frames", format!("must be in 2..=10000 (got {})", self.settle_frames)));
+        }
+        let total = self.settle_frames as u64 + (self.ramp_cycles + self.cycles) as u64 * self.frames_per_loop as u64;
+        if total > MAX_TOTAL_FRAMES as u64 {
+            return Err(WalkError::BadOption(
+                "frames_per_loop",
+                format!("settle_frames + (ramp_cycles + cycles) * frames_per_loop is {total}, over {MAX_TOTAL_FRAMES}"),
+            ));
         }
         check("grow_from", self.grow_from, 0.3, 1.0)?;
         if self.blend_frames >= self.frames_per_loop {
             return Err(WalkError::BadOption("blend_frames", "must be below frames_per_loop".into()));
-        }
-        if self.ramp_cycles + self.cycles < 2 {
-            return Err(WalkError::BadOption("cycles", "cycles + ramp_cycles must be at least 2 (closure needs the cycle before)".into()));
         }
         check("blend_above_mm", self.blend_above_mm, 0.0, 1e6)
     }
@@ -980,6 +1053,7 @@ impl LoopParams {
 
 /// One kept frame's measures.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct FrameReport {
     /// Largest |edge length / rest - 1|.
     pub max_strain: f32,
@@ -1004,6 +1078,7 @@ pub struct FrameReport {
 /// How well the kept cycle closes: the state one step past its last frame
 /// against its first frame.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct LoopClosure {
     /// Largest position difference (mm).
     pub max_mm: f32,
@@ -1018,8 +1093,12 @@ pub struct LoopClosure {
     pub vel_rms_mm_s: f32,
     /// True if the last frames were blended.
     pub blended: bool,
-    /// Frames blended (0 if not).
+    /// Frames the blend changed (0 if not blended; the first of the
+    /// `blend_frames` has weight 0 and is unchanged).
     pub blend_frames: u32,
+    /// Those frames (kept-cycle indices); their [`FrameReport`]s are of
+    /// the blended shapes.
+    pub changed_frames: Vec<u32>,
     /// Largest change the blend made to a vertex (mm; 0 if not blended).
     pub blend_max_mm: f32,
 }
@@ -1029,6 +1108,7 @@ pub struct LoopClosure {
 /// cycle relative to the torso surface under it (its largest change of
 /// offset from its nearest torso vertex). Carried cloth stays near 0.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct ContactSlide {
     /// Vertices touching the torso below the armpits (within the thickness
     /// plus 3 mm).
@@ -1041,12 +1121,13 @@ pub struct ContactSlide {
 
 /// What [`run_loop`] returns.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct LoopResult {
     /// The kept cycle: `frames_per_loop` frames of garment positions in
     /// the input vertex order (frame 0 at phase 0).
     pub frames: Vec<Vec<Point3>>,
     /// The body's vertices per kept frame (all parts in order, see
-    /// [`CapsuleBody::parts`]).
+    /// [`CapsuleBody::parts`]); empty without [`LoopParams::keep_body`].
     pub body_frames: Vec<Vec<Point3>>,
     /// Per kept frame.
     pub reports: Vec<FrameReport>,
@@ -1054,8 +1135,11 @@ pub struct LoopResult {
     pub closure: LoopClosure,
     /// Contact sliding over the kept cycle.
     pub slide: ContactSlide,
-    /// The pins bound to the torso.
+    /// The pins asked for (given, or picked).
     pub pins: Vec<u32>,
+    /// Of them, bound to the torso. Fewer than `pins.len()`, or 0 (no pins:
+    /// nothing holds the garment up), is worth a warning.
+    pub pins_bound: usize,
     /// Garment vertices inside a body part at the start (arms grown in from
     /// [`LoopParams::grow_from`]; more than 0 means the garment does not
     /// fit the rest pose).
@@ -1117,6 +1201,123 @@ fn pct(v: &mut [f32], q: f32) -> f32 {
     v[((v.len() - 1) as f32 * q).round() as usize]
 }
 
+/// Crossing face pairs of the garment in shape `x`.
+fn crossing_count(x: &[Point3], tris: &[[u32; 3]]) -> usize {
+    crate::ops::cloth::crossings_triangles(x, tris).len()
+}
+
+/// Strain and penetrations of the garment in shape `x` on the body in
+/// pose `pose`, measured as [`ClothSim::report`] does (penetrations of the
+/// free vertices `free`, any depth inside a closed part), with colliders
+/// built for that pose: for frames changed after simulating (the blend).
+fn shape_report(
+    body: &CapsuleBody,
+    mesh: &Mesh,
+    tris: &[[u32; 3]],
+    free: &[bool],
+    x: &[Point3],
+    pose: &[Vec<Point3>],
+    old: &FrameReport,
+) -> Result<FrameReport, WalkError> {
+    let strain = crate::ops::cloth::strain_report(mesh, x, 0)?;
+    let cols: Vec<ClothCollider> = body
+        .parts
+        .iter()
+        .zip(pose)
+        .filter_map(|(part, p)| ClothCollider::from_triangles(p.clone(), part.triangles.clone()))
+        .collect();
+    let (mut penetrations, mut max_pen) = (0usize, 0.0f32);
+    for (p, _) in x.iter().zip(free).filter(|(_, &f)| f) {
+        let mut inside = 0.0f32;
+        for c in &cols {
+            if let Some(h) = c.query(*p, f32::INFINITY) {
+                if h.signed_distance < 0.0 {
+                    inside = inside.max(-h.signed_distance);
+                }
+            }
+        }
+        if inside > 0.0 {
+            penetrations += 1;
+            max_pen = max_pen.max(inside);
+        }
+    }
+    Ok(FrameReport {
+        max_strain: strain.max_strain,
+        p95_strain: strain.p95_strain,
+        penetrations,
+        penetrations_by_part: cols.iter().map(|c| inside_count(x, std::slice::from_ref(c))).collect(),
+        max_penetration: max_pen,
+        fast_collider: old.fast_collider,
+        // Counted again where `old` counted them.
+        crossings: old.crossings.map(|_| crossing_count(x, tris)),
+        body_speed: old.body_speed,
+    })
+}
+
+/// Nearest point of a set, by a uniform grid (cell `cell`), searched in
+/// growing shells of cells until a shell cannot hold anything nearer.
+struct NearestGrid<'a> {
+    pts: &'a [Point3],
+    cell: f32,
+    map: std::collections::HashMap<[i32; 3], Vec<u32>>,
+}
+
+impl<'a> NearestGrid<'a> {
+    fn new(pts: &'a [Point3], cell: f32) -> Self {
+        let mut map: std::collections::HashMap<[i32; 3], Vec<u32>> = std::collections::HashMap::new();
+        for (i, p) in pts.iter().enumerate() {
+            map.entry(Self::key(p, cell)).or_default().push(i as u32);
+        }
+        NearestGrid { pts, cell, map }
+    }
+
+    fn key(p: &Point3, cell: f32) -> [i32; 3] {
+        p.map(|c| libm::floorf(c / cell) as i32)
+    }
+
+    /// Index of the nearest point (ties: the lower index); `None` if empty.
+    fn nearest(&self, p: Point3) -> Option<usize> {
+        if self.pts.is_empty() {
+            return None;
+        }
+        let k = Self::key(&p, self.cell);
+        let mut best: Option<(f32, u32)> = None;
+        for r in 0i32..64 {
+            // Everything within r cells of p's cell; a point further out is
+            // at least r * cell away.
+            if let Some((d2, _)) = best {
+                if (r as f32 - 1.0) * self.cell > d2.sqrt() {
+                    break;
+                }
+            }
+            for dx in -r..=r {
+                for dy in -r..=r {
+                    for dz in -r..=r {
+                        if dx.abs().max(dy.abs()).max(dz.abs()) != r {
+                            continue;
+                        }
+                        let Some(v) = self.map.get(&[k[0] + dx, k[1] + dy, k[2] + dz]) else { continue };
+                        for &i in v {
+                            let d = sub(self.pts[i as usize], p);
+                            let d2 = dot(d, d);
+                            if best.is_none_or(|(b, j)| d2 < b || (d2 == b && i < j)) {
+                                best = Some((d2, i));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        best.map(|(_, i)| i as usize).or_else(|| {
+            // Far from every cell searched: the plain search.
+            (0..self.pts.len()).min_by(|&a, &b| {
+                let (da, db) = (sub(self.pts[a], p), sub(self.pts[b], p));
+                dot(da, da).total_cmp(&dot(db, db))
+            })
+        })
+    }
+}
+
 /// Simulates `garment` on `body` doing `motion` and keeps one seamless
 /// cycle:
 ///
@@ -1131,24 +1332,32 @@ fn pct(v: &mut [f32], q: f32) -> f32 {
 ///    `blend_frames` > 0 and the closure's largest distance is over
 ///    `blend_above_mm`, the kept cycle's last `blend_frames` frames are
 ///    cross-faded (smoothstep) into the cycle before's, whose last frame
-///    runs on into the kept cycle's first frame.
+///    runs on into the kept cycle's first frame; the changed frames'
+///    reports are measured again.
 ///
 /// `opts` is the cloth (its `fps` is replaced by `lp.fps`). Results are in
 /// the garment's vertex order. `progress(done, total)` is called after
-/// every frame.
+/// every frame; returning [`ControlFlow::Break`] stops the run with
+/// [`WalkError::Cancelled`]. The run is bounded by [`MAX_TOTAL_FRAMES`]
+/// and [`MAX_KEPT_POINTS`].
 pub fn run_loop(
     body: &CapsuleBody,
     garment: &WornGarment,
     motion: &Motion,
     opts: &ClothOptions,
     lp: &LoopParams,
-    progress: &mut dyn FnMut(u32, u32),
+    progress: &mut dyn FnMut(u32, u32) -> ControlFlow<()>,
 ) -> Result<LoopResult, WalkError> {
     lp.validate()?;
     motion.validate()?;
+    check_garment(&garment.positions, &garment.triangles)?;
     let nv = garment.positions.len();
-    if garment.triangles.iter().flatten().any(|&i| i as usize >= nv) {
-        return Err(WalkError::BadOption("garment", "has a triangle index past its vertices".into()));
+    let kept_points = lp.frames_per_loop as u64 * (nv + body.vertex_count()) as u64;
+    if kept_points > MAX_KEPT_POINTS {
+        return Err(WalkError::BadOption(
+            "frames_per_loop",
+            format!("times the garment and body vertices is {kept_points}, over {MAX_KEPT_POINTS}"),
+        ));
     }
     let flat: Vec<u32> = garment.triangles.iter().flatten().copied().collect();
     let mesh = Mesh::from_triangles(&garment.positions, &flat)
@@ -1176,6 +1385,9 @@ pub fn run_loop(
             let mut p = p.clone();
             p.sort_unstable();
             p.dedup();
+            if let Some(&bad) = p.iter().find(|&&i| i as usize >= nv) {
+                return Err(WalkError::BadOption("pins", format!("pin {bad} is past the {nv} vertices")));
+            }
             p
         }
         None => {
@@ -1189,6 +1401,12 @@ pub fn run_loop(
     };
     let total = lp.settle_frames + (lp.ramp_cycles + lp.cycles) * f;
     let mut done = 0u32;
+    let mut tick = |done: u32| -> Result<(), WalkError> {
+        match progress(done, total) {
+            ControlFlow::Continue(()) => Ok(()),
+            ControlFlow::Break(()) => Err(WalkError::Cancelled),
+        }
+    };
     let mut prev_body = start.clone();
     // 1. Settle; the limbs grow in.
     let grow_frames = (lp.settle_frames * 2 / 3).max(1);
@@ -1196,17 +1414,16 @@ pub fn run_loop(
         let g = lerp(lp.grow_from, 1.0, smoothstep(0.0, grow_frames as f32, (k + 1) as f32));
         advance(&mut sim, &mut cols, body.posed(&rest, g), &mut prev_body, fdt)?;
         done += 1;
-        progress(done, total);
+        tick(done)?;
     }
-    let bound = sim.bind_pins(&cols[0], 0, &pins)?;
-    debug_assert_eq!(bound, pins.len());
+    let pins_bound = if pins.is_empty() { 0 } else { sim.bind_pins(&cols[0], 0, &pins)? };
     let pin_offset = sim.pin_binding_report().0;
     // 2. Ramp in; 3. the cycles. Time 0 is the end of the settle; the
-    // counted cycles start on a whole cycle, at phase 0.
+    // counted cycles start on a whole cycle, at phase 0. The phase is taken
+    // from `k % f`, so every cycle's poses are the same bits.
     let ramp = lp.ramp_cycles * f;
     let joints_at = |k: u32| -> Joints {
-        let phase = k as f32 / f as f32;
-        let m = motion.joints(phase);
+        let m = motion.joints((k % f) as f32 / f as f32);
         if k < ramp {
             rest.lerp(&m, smoothstep(0.0, ramp as f32, k as f32))
         } else {
@@ -1214,22 +1431,23 @@ pub fn run_loop(
         }
     };
     let keep_from = ramp + (lp.cycles - 1) * f;
-    let mut prev_cycle: Vec<Vec<Point3>> = Vec::new();
-    let mut frames: Vec<Vec<Point3>> = Vec::with_capacity(f as usize);
-    let mut body_frames = Vec::with_capacity(f as usize);
-    let mut reports = Vec::with_capacity(f as usize);
+    // The cycle before the kept one (a full motion cycle, as cycles >= 2):
+    // only its last frames, for the velocity into frame 0 and the blend.
+    let b = lp.blend_frames as usize;
+    let fi = f as usize;
+    let before_from = keep_from - (b.max(1) as u32);
+    let mut prev_cycle: Vec<Vec<Point3>> = Vec::with_capacity(b.max(1));
+    let mut frames: Vec<Vec<Point3>> = Vec::with_capacity(fi + 1);
+    let mut body_frames = Vec::with_capacity(if lp.keep_body { fi } else { 0 });
+    let mut torso_frames: Vec<Vec<Point3>> = Vec::with_capacity(fi);
+    let mut reports = Vec::with_capacity(fi);
     let mut fast_before = sim.fast_collider_frames();
     let mut last_speed = 0.0f32;
     let mut last_fast = false;
-    let crossings = |x: &[Point3]| -> Option<usize> {
-        // Hook: `ops::cloth::crossings` (cloth-report) replaces this.
-        let m = Mesh::from_triangles(x, &flat).ok()?;
-        Some(crate::ops::self_intersections(&m, usize::MAX).within_shell)
-    };
     let mut k = 0u32;
     loop {
         // Record the state at time k (phase k / f).
-        if k + f >= keep_from && k < keep_from {
+        if k >= before_from && k < keep_from {
             prev_cycle.push(sim.positions().to_vec());
         }
         if k >= keep_from {
@@ -1239,7 +1457,7 @@ pub fn run_loop(
                 break;
             }
             let refs: Vec<&ClothCollider> = cols.iter().collect();
-            let r = sim.report(&refs);
+            let r = sim.report_worst(&refs, 0);
             reports.push(FrameReport {
                 max_strain: r.max_strain,
                 p95_strain: r.p95_strain,
@@ -1247,15 +1465,18 @@ pub fn run_loop(
                 penetrations_by_part: cols.iter().map(|c| inside_count(&x, std::slice::from_ref(c))).collect(),
                 max_penetration: r.max_penetration,
                 fast_collider: last_fast,
-                crossings: if lp.crossings { crossings(&x) } else { None },
+                crossings: lp.crossings.then(|| crossing_count(&x, &garment.triangles)),
                 body_speed: last_speed,
             });
-            body_frames.push(prev_body.iter().flatten().copied().collect::<Vec<Point3>>());
+            if lp.keep_body {
+                body_frames.push(prev_body.iter().flatten().copied().collect::<Vec<Point3>>());
+            }
+            torso_frames.push(prev_body[0].clone());
             frames.push(x);
         }
         last_speed = advance(&mut sim, &mut cols, body.posed(&joints_at(k + 1), 1.0), &mut prev_body, fdt)?;
         done += 1;
-        progress(done, total);
+        tick(done)?;
         let fb = sim.fast_collider_frames();
         last_fast = fb > fast_before;
         fast_before = fb;
@@ -1265,13 +1486,12 @@ pub fn run_loop(
     // velocity into frame 0 (from the cycle before's last frame) against
     // the velocity out of the last frame.
     let end = frames.pop().expect("the state after the cycle");
-    let fi = f as usize;
     let mut dist: Vec<f32> = end.iter().zip(&frames[0]).map(|(a, b)| 1000.0 * length(sub(*a, *b))).collect();
     let rms = |v: &[f32]| (v.iter().map(|&d| d as f64 * d as f64).sum::<f64>() / v.len().max(1) as f64).sqrt() as f32;
     let rms_mm = rms(&dist);
     let max_mm = dist.iter().copied().fold(0.0, f32::max);
     let median_mm = pct(&mut dist, 0.5);
-    let before = &prev_cycle[fi - 1];
+    let before = prev_cycle.last().expect("the frame before the kept cycle");
     let vel: Vec<f32> = (0..nv)
         .map(|i| {
             let v0 = scale(sub(frames[0][i], before[i]), lp.fps);
@@ -1287,22 +1507,33 @@ pub fn run_loop(
         vel_rms_mm_s: rms(&vel),
         blended: false,
         blend_frames: 0,
+        changed_frames: Vec::new(),
         blend_max_mm: 0.0,
     };
-    let b = lp.blend_frames as usize;
     if b > 0 && max_mm > lp.blend_above_mm {
+        // prev_cycle holds the cycle before's last b frames: frame at of
+        // the kept cycle pairs with prev_cycle[at - (fi - b)].
+        let free: Vec<bool> = (0..nv as u32).map(|i| !sim.is_pinned(i)).collect();
         let mut most = 0.0f32;
         for j in 0..b {
             let w = if b == 1 { 1.0 } else { smoothstep(0.0, (b - 1) as f32, j as f32) };
             let at = fi - b + j;
-            for (p, q) in frames[at].iter_mut().zip(&prev_cycle[at]) {
+            let mut moved = 0.0f32;
+            for (p, q) in frames[at].iter_mut().zip(&prev_cycle[j]) {
                 let d = scale(sub(*q, *p), w);
-                most = most.max(length(d));
+                moved = moved.max(length(d));
                 *p = add(*p, d);
+            }
+            if moved > 0.0 {
+                most = most.max(moved);
+                closure.changed_frames.push(at as u32);
+                let pose = body.posed(&joints_at(keep_from + at as u32), 1.0);
+                reports[at] =
+                    shape_report(body, &mesh, &garment.triangles, &free, &frames[at], &pose, &reports[at])?;
             }
         }
         closure.blended = true;
-        closure.blend_frames = b as u32;
+        closure.blend_frames = closure.changed_frames.len() as u32;
         closure.blend_max_mm = 1000.0 * most;
     }
     // Sliding on the torso: each garment vertex touching the torso below
@@ -1311,8 +1542,7 @@ pub fn run_loop(
     // (the torso turns a few degrees at most, so the anchor's turn adds
     // well under a millimetre over the centimetre between them).
     let reach = o.thickness + 0.003;
-    let nt = body.parts[0].local.len();
-    let torso0 = ClothCollider::from_triangles(body_frames[0][..nt].to_vec(), body.parts[0].triangles.clone());
+    let torso0 = ClothCollider::from_triangles(torso_frames[0].clone(), body.parts[0].triangles.clone());
     let below = body.shoulder_y - 0.15;
     let touching: Vec<usize> = match &torso0 {
         Some(t) => (0..nv)
@@ -1324,19 +1554,15 @@ pub fn run_loop(
             .collect(),
         None => Vec::new(),
     };
+    let grid = NearestGrid::new(&torso_frames[0], 0.02);
     let mut moves: Vec<f32> = touching
         .iter()
         .map(|&i| {
             let p = frames[0][i];
-            let j = (0..nt)
-                .min_by(|&a, &b| {
-                    let (da, db) = (sub(body_frames[0][a], p), sub(body_frames[0][b], p));
-                    dot(da, da).total_cmp(&dot(db, db))
-                })
-                .unwrap_or(0);
-            let off0 = sub(p, body_frames[0][j]);
+            let j = grid.nearest(p).unwrap_or(0);
+            let off0 = sub(p, torso_frames[0][j]);
             (1..fi)
-                .map(|fr| 1000.0 * length(sub(sub(frames[fr][i], body_frames[fr][j]), off0)))
+                .map(|fr| 1000.0 * length(sub(sub(frames[fr][i], torso_frames[fr][j]), off0)))
                 .fold(0.0, f32::max)
         })
         .collect();
@@ -1352,6 +1578,7 @@ pub fn run_loop(
         closure,
         slide,
         pins,
+        pins_bound,
         start_inside,
         total_frames: sim.frame(),
         fast_collider_frames: sim.fast_collider_frames(),
@@ -1385,8 +1612,8 @@ mod tests {
 
     #[test]
     fn sizes_change_the_body() {
-        for (chest, waist) in [(0.78, 0.64), (0.92, 0.76), (1.30, 1.20)] {
-            let p = BodyParams { chest, waist, ..BodyParams::default() };
+        for (chest, waist, shoulder_width) in [(0.78, 0.64, 0.36), (0.92, 0.76, 0.38), (1.30, 1.20, 0.50)] {
+            let p = BodyParams { chest, waist, shoulder_width, ..BodyParams::default() };
             let b = CapsuleBody::new(&p).unwrap();
             let (pos, _) = b.torso();
             // The widest ring at chest height measures about the chest.
@@ -1398,6 +1625,9 @@ mod tests {
             assert!((c - chest).abs() < 0.02 * chest, "chest {chest}: ring {c}");
         }
         assert!(CapsuleBody::new(&BodyParams { chest: 3.0, ..BodyParams::default() }).is_err());
+        // Shoulders too narrow for the chest: the arms would start inside.
+        let narrow = BodyParams { chest: 1.30, waist: 1.20, ..BodyParams::default() };
+        assert!(matches!(CapsuleBody::new(&narrow), Err(WalkError::BadOption("shoulder_width", _))));
     }
 
     #[test]
@@ -1420,7 +1650,7 @@ mod tests {
         let mut b = CapsuleBody::new(&BodyParams::default()).unwrap();
         let g = tshirt_for(&b, 1500).unwrap();
         assert!(g.fit_warning().is_none(), "{:?}", g.fit_warning());
-        let cuffs = b.aim_arms_at_sleeves(&g.positions, &g.triangles);
+        let cuffs = b.aim_arms_at_sleeves(&g.positions, &g.triangles).unwrap();
         assert!(cuffs[0].unwrap()[0] > 0.2 && cuffs[1].unwrap()[0] < -0.2, "{cuffs:?}");
         let start = b.posed(&b.rest_joints(), LoopParams::default().grow_from);
         let cols: Vec<ClothCollider> = b
@@ -1431,6 +1661,13 @@ mod tests {
             .collect();
         assert_eq!(inside_count(&g.positions, &cols), 0);
         assert!(!g.pins.is_empty());
+        // A bad index or position is refused, not a panic, and changes nothing.
+        let before = b.rest_joints();
+        assert!(b.aim_arms_at_sleeves(&g.positions, &[[0, 1, g.positions.len() as u32]]).is_err());
+        let mut nan = g.positions.clone();
+        nan[0][0] = f32::NAN;
+        assert!(b.aim_arms_at_sleeves(&nan, &g.triangles).is_err());
+        assert_eq!(b.rest_joints(), before);
     }
 
     #[test]
@@ -1446,9 +1683,21 @@ mod tests {
         }
         wg.pins = wg.pins.map(|p| p.iter().map(|&i| n - 1 - i).collect());
         let o = ClothOptions { substeps: 8, ..ClothOptions::default() };
-        let lp = LoopParams { frames_per_loop: 6, cycles: 2, settle_frames: 3, blend_frames: 2, blend_above_mm: 0.0, ..LoopParams::default() };
+        let lp = LoopParams {
+            frames_per_loop: 6,
+            cycles: 2,
+            settle_frames: 3,
+            blend_frames: 3,
+            blend_above_mm: 0.0,
+            crossings: true,
+            ..LoopParams::default()
+        };
         let mut calls = 0;
-        let r = run_loop(&b, &wg, &Motion::Sway(SwayParams::default()), &o, &lp, &mut |_, _| calls += 1).unwrap();
+        let r = run_loop(&b, &wg, &Motion::Sway(SwayParams::default()), &o, &lp, &mut |_, _| {
+            calls += 1;
+            ControlFlow::Continue(())
+        })
+        .unwrap();
         assert_eq!(calls, 3 + 3 * 6);
         assert_eq!(r.total_frames, 21);
         assert_eq!(r.frames.len(), 6);
@@ -1458,11 +1707,40 @@ mod tests {
         // Pinned vertices sit on the torso (input order kept).
         let p0 = wg.pins.as_ref().unwrap()[0] as usize;
         assert!(length(sub(r.frames[0][p0], wg.positions[p0])) < 0.05);
-        assert!(r.closure.blended && r.closure.blend_frames == 2);
+        // A 3-frame blend: its first frame has weight 0, so 2 change.
+        assert!(r.closure.blended);
+        assert_eq!((r.closure.blend_frames, &r.closure.changed_frames[..]), (2, &[4u32, 5][..]));
         assert!(r.closure.max_mm.is_finite() && r.closure.vel_rms_mm_s.is_finite());
-        // Deterministic.
-        let r2 = run_loop(&b, &wg, &Motion::Sway(SwayParams::default()), &o, &lp, &mut |_, _| {}).unwrap();
+        assert_eq!(r.pins_bound, r.pins.len());
+        // Crossings every frame, the blended frames measured again.
+        assert!(r.reports.iter().all(|x| x.crossings.is_some()));
+        let mut free: Vec<bool> = vec![true; n as usize];
+        r.pins.iter().for_each(|&p| free[p as usize] = false);
+        let flat: Vec<u32> = wg.triangles.iter().flatten().copied().collect();
+        let mesh = Mesh::from_triangles(&wg.positions, &flat).unwrap();
+        let sway = Motion::Sway(SwayParams::default());
+        let at5 = b.posed(&sway.joints(5.0 / 6.0), 1.0);
+        let again = shape_report(&b, &mesh, &wg.triangles, &free, &r.frames[5], &at5, &r.reports[5]).unwrap();
+        assert_eq!(again, r.reports[5]);
+        assert_eq!(
+            r.reports[5].max_strain,
+            crate::ops::cloth::strain_report(&mesh, &r.frames[5], 0).unwrap().max_strain
+        );
+        // Deterministic; the body can be left out.
+        let lean = LoopParams { keep_body: false, ..lp.clone() };
+        let r2 = run_loop(&b, &wg, &sway, &o, &lean, &mut |_, _| ControlFlow::Continue(())).unwrap();
         assert_eq!(r.frames, r2.frames);
+        assert_eq!(r.reports, r2.reports);
+        assert!(r2.body_frames.is_empty());
+        // Cancelled from the progress callback.
+        let stop = run_loop(&b, &wg, &sway, &o, &lp, &mut |done, _| {
+            if done >= 5 {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        assert_eq!(stop, Err(WalkError::Cancelled));
     }
 
     #[test]
@@ -1470,9 +1748,23 @@ mod tests {
         let b = CapsuleBody::new(&BodyParams::default()).unwrap();
         let wg = WornGarment::new(vec![[0.0; 3]; 3], vec![[0, 1, 2]]);
         let o = ClothOptions::default();
-        let bad = LoopParams { blend_frames: 30, ..LoopParams::default() };
-        assert!(matches!(run_loop(&b, &wg, &Motion::Still, &o, &bad, &mut |_, _| {}), Err(WalkError::BadOption("blend_frames", _))));
-        let wg = WornGarment::new(vec![[0.0; 3]; 3], vec![[0, 1, 5]]);
-        assert!(matches!(run_loop(&b, &wg, &Motion::Still, &o, &LoopParams::default(), &mut |_, _| {}), Err(WalkError::BadOption("garment", _))));
+        let go = &mut |_: u32, _: u32| ControlFlow::Continue(());
+        let refused = |lp: LoopParams, wg: &WornGarment, go: &mut dyn FnMut(u32, u32) -> ControlFlow<()>| match run_loop(&b, wg, &Motion::Still, &o, &lp, go) {
+            Err(WalkError::BadOption(k, _)) => k,
+            other => panic!("{other:?}"),
+        };
+        let d = LoopParams::default;
+        assert_eq!(refused(LoopParams { blend_frames: 30, ..d() }, &wg, go), "blend_frames");
+        // One cycle would compare (and blend) the kept cycle with the ramp.
+        assert_eq!(refused(LoopParams { cycles: 1, ..d() }, &wg, go), "cycles");
+        assert_eq!(refused(LoopParams { ramp_cycles: 0, ..d() }, &wg, go), "ramp_cycles");
+        // Bounded: total frames and kept points.
+        assert_eq!(refused(LoopParams { frames_per_loop: 1000, cycles: 30, ..d() }, &wg, go), "frames_per_loop");
+        let big = WornGarment::new(vec![[0.0; 3]; 400_000], vec![[0, 1, 2]]);
+        assert_eq!(refused(LoopParams { frames_per_loop: 30, ..d() }, &big, go), "frames_per_loop");
+        let wg5 = WornGarment::new(vec![[0.0; 3]; 3], vec![[0, 1, 5]]);
+        assert_eq!(refused(d(), &wg5, go), "garment");
+        let pin_past = WornGarment::new(vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], vec![[0, 1, 2]]).with_pins(vec![7]);
+        assert_eq!(refused(d(), &pin_past, go), "pins");
     }
 }

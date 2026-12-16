@@ -573,6 +573,10 @@ pub struct ClothSim {
     selfc: Option<selfcol::SelfCollision>,
     /// The opt-in stiff-cloth solver parts (`None`: off).
     stiff: Option<Box<Stiff>>,
+    /// Fingerprint of the cloth's build (slots, masses, pins, edges and
+    /// constraints with their rest values), so [`ClothSim::restore`] refuses
+    /// a state of another cloth with the same counts.
+    topo: u64,
 }
 
 /// State of the opt-in stiff-cloth options (`solver_iterations` above 1,
