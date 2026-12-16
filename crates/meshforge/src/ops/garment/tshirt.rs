@@ -201,6 +201,26 @@ impl Garment {
     /// A warning when the shirt starts strained (p95 strain over
     /// [`STRAIN_WARNING`]: its sizes do not suit the form), else `None`.
     pub fn fit_warning(&self) -> Option<String> {
+        self.strain_warning()
+    }
+
+    /// Every warning: [`Garment::fit_warning`], and a shaped fit that came
+    /// in less than asked ([`Garment::waist_inset`] under
+    /// [`Fit::waist_inset`] by more than 1 mm).
+    pub fn warnings(&self) -> Vec<String> {
+        let mut w: Vec<String> = self.strain_warning().into_iter().collect();
+        let asked = self.fit.waist_inset() as f32;
+        if asked > 0.0 && self.waist_inset < asked - 0.001 {
+            w.push(format!(
+                "fit takes the waist in {:.1} cm, not the {:.1} cm asked: the shirt is short (waist under 8 cm above the hem) or the form leaves no more room; use a larger chest or a longer shirt for more",
+                self.waist_inset * 100.0,
+                asked * 100.0
+            ));
+        }
+        w
+    }
+
+    fn strain_warning(&self) -> Option<String> {
         (self.p95_strain > STRAIN_WARNING).then(|| {
             format!(
                 "the shirt starts stretched (p95 strain {:.2}, over {STRAIN_WARNING}): its sizes do not suit the form; try a larger chest or length",
@@ -504,7 +524,10 @@ fn sleeve_panel(name: &str, p: &TshirtParams, bw: f64) -> Panel {
     }
 }
 
-/// The T-shirt's pattern; see [`TshirtPattern`].
+/// The T-shirt's pattern; see [`TshirtPattern`]. A shaped `fit` takes its
+/// waist from the built-in torso ([`dress_form`](super::dress_form));
+/// [`tshirt`] takes it from the form it fits, so the two patterns differ on
+/// another form (`Garment::pattern` is the one sewn).
 pub fn tshirt_pattern(p: &TshirtParams) -> Result<TshirtPattern, GarmentError> {
     p.validate()?;
     let waist = if p.fit == Fit::Boxy {
@@ -710,6 +733,12 @@ pub struct Garment {
     pub p95_strain: f32,
     /// The pattern.
     pub pattern: TshirtPattern,
+    /// How far each side seam comes in at the waist (m): `fit`'s inset
+    /// ([`Fit::waist_inset`]), less on a short shirt (waist nearer the hem
+    /// than 8 cm) or where the form leaves no room; 0 for boxy.
+    pub waist_inset: f32,
+    /// The fit asked for.
+    pub fit: Fit,
 }
 
 /// Estimated vertices of the pattern meshed at spacing `h`.
@@ -762,7 +791,10 @@ pub fn tshirt(
     let fit = FormFit::measure(fpos)
         .ok_or_else(|| GarmentError::BadOption(
             "form",
-            "is empty, flat, or too small to measure (it needs a torso reaching 6 cm below its shoulders)".into(),
+            format!(
+                "is empty, flat, or too small to measure (it needs a torso reaching 6 cm below its shoulders){}",
+                shells.torso_named
+            ),
         ))?;
     let torso = ClothCollider::from_triangles(fpos.to_vec(), ftris.to_vec())
         .ok_or_else(|| GarmentError::BadOption("form", "has no triangles".into()))?;
@@ -827,6 +859,8 @@ pub fn tshirt(
         p95_strain: p95 as f32,
         sewn: level.sewn,
         pattern: pat,
+        waist_inset: waist.inset as f32,
+        fit: p.fit,
     })
 }
 
@@ -1415,6 +1449,10 @@ pub const MAX_FORM_SHELLS: usize = 64;
 struct Shells {
     torso: Shell,
     others: Vec<Shell>,
+    /// Which piece was taken for the torso, for errors: empty for a form
+    /// of one piece, else e.g. " (the torso taken is the biggest of its 3
+    /// pieces by bounding box, centred at (...))".
+    torso_named: String,
 }
 
 impl Shells {
@@ -1503,10 +1541,23 @@ impl Shells {
                 ti = i;
             }
         }
+        let torso_named = if meshes.len() > 1 {
+            let (lo, hi) = bbox(&meshes[ti].0);
+            format!(
+                " (the torso taken is the biggest of its {} pieces by bounding box, centred at ({:.3}, {:.3}, {:.3}))",
+                meshes.len(),
+                0.5 * (lo[0] + hi[0]),
+                0.5 * (lo[1] + hi[1]),
+                0.5 * (lo[2] + hi[2])
+            )
+        } else {
+            String::new()
+        };
         let torso = meshes.swap_remove(ti);
         Ok(Shells {
             torso,
             others: meshes,
+            torso_named,
         })
     }
 }
@@ -2336,6 +2387,30 @@ mod tests {
     }
 
     #[test]
+    fn a_form_whose_biggest_piece_is_no_torso_names_it() {
+        // A flat board bigger (by bounding box) than the torso, beside it:
+        // taken for the torso, it cannot be measured, and the error says
+        // which piece it took.
+        let form = crate::ops::garment::dress_form_with_arms(48);
+        let (lo, hi) = ([2.0f32, 0.0, -1.0], [4.0f32, 0.02, 1.0]);
+        let corner = |i: u32| [0, 1, 2].map(|k| if i >> k & 1 == 1 { hi[k] } else { lo[k] });
+        // Corners by bits (x, y, z); faces wound outwards.
+        let quads = [[0, 4, 6, 2], [1, 3, 7, 5], [0, 1, 5, 4], [2, 6, 7, 3], [0, 2, 3, 1], [4, 5, 7, 6]];
+        let board: Shell = (
+            (0..8).map(corner).collect(),
+            quads.iter().flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]).collect(),
+        );
+        let all = join(&[form, board]);
+        let e = tshirt(&TshirtParams { target_vertices: 800, ..Default::default() }, Some((&all.0, &all.1))).unwrap_err();
+        match e {
+            GarmentError::BadOption("form", m) => {
+                assert!(m.contains("biggest of its 4 pieces") && m.contains("centred at (3.000, 0.010, 0.000)"), "{m}")
+            }
+            e => panic!("{e}"),
+        }
+    }
+
+    #[test]
     fn a_seam_split_form_welds_to_the_same_shirt() {
         // Every triangle its own three vertices (as a glTF file split at
         // every edge would be): welded back, the same form and the same shirt.
@@ -2442,6 +2517,20 @@ mod tests {
             tight.inset > 0.01 && tight.inset < Fit::Slim.waist_inset(),
             "{tight:?}"
         );
+        // The shirt says how far it came in, and warns that it is less
+        // than asked.
+        let g = tshirt(
+            &TshirtParams {
+                fit: Fit::Slim,
+                target_vertices: 1500,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert!((g.waist_inset as f64 - tight.inset).abs() < 1e-6, "{}", g.waist_inset);
+        let w = g.warnings();
+        assert!(w.len() == 1 && w[0].contains("not the 3.0 cm asked"), "{w:?}");
         // With 8 cm more chest there is room for all of it.
         for fit in [Fit::Boxy, Fit::Regular, Fit::Slim] {
             let p = TshirtParams {
@@ -2480,6 +2569,9 @@ mod tests {
             let g = tshirt(&p, None).unwrap();
             assert_eq!(edge_report(&g.triangles).1, 0);
             assert!(g.p95_strain < 0.06, "{fit:?} p95 {}", g.p95_strain);
+            // The full inset, reported, and no warning.
+            assert!((g.waist_inset as f64 - wst.inset).abs() < 1e-6, "{fit:?} {}", g.waist_inset);
+            assert!(g.warnings().is_empty(), "{fit:?} {:?}", g.warnings());
             let wy = (hps_y(&p, &fit_m) - hy + wst.y.max(0.2)) as f32;
             let r: Vec<f32> = g
                 .positions

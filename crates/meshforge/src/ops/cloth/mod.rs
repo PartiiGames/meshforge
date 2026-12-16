@@ -59,7 +59,7 @@ pub mod shape_metrics;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 
-pub use collide::{ClothCollider, ColliderHit};
+pub use collide::{ClothCollider, ColliderHit, MAX_UNION_SHELLS};
 pub use presets::{fabric_preset, FabricPreset, FABRIC_PRESETS};
 #[cfg(all(feature = "modifiers", feature = "gltf", feature = "face"))]
 pub use look::look_frames_glb;

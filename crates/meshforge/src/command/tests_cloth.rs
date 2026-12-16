@@ -303,6 +303,7 @@ fn preset_fills_the_fabric_and_fields_override_it() {
             look: None,
             collider_motion: None,
             pin_to: None,
+            union_colliders: None,
             regions: None,
             solver_iterations: None,
             shape_stiffness: None,
@@ -751,4 +752,28 @@ fn a_non_finite_cloth_vertex_names_the_object() {
     assert!(e["reason"].as_str().unwrap_or("").contains("vertex 7 has a non-finite rest position"), "{e}");
     assert_eq!(e["valid_range"], "finite vertex positions", "{e}");
     assert_eq!(e["hint"], "the object has a non-finite vertex position: rebuild it or restore it from a checkpoint", "{e}");
+}
+
+#[test]
+fn union_colliders_are_static_listed_colliders() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"garment","kind":"dress_form"}));
+    table_cloth(&mut s, 6, 1.8);
+    let r = ok(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"cloth","colliders":["dress_form"],"union_colliders":["dress_form"],"frames":2,"until_rest":false}),
+    );
+    assert_eq!(r["cloth"]["colliders"], json!(["dress_form"]), "{r}");
+    let e = err(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"cloth","colliders":["dress_form"],"union_colliders":["box"],"frames":2}),
+    );
+    assert_eq!(e["field"], "union_colliders", "{e}");
+    let e = err(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"cloth","colliders":["dress_form"],"union_colliders":["dress_form"],
+               "pin":{"vertices":[0]},"pin_to":"dress_form","frames":2}),
+    );
+    assert_eq!(e["field"], "union_colliders", "{e}");
+    assert!(e["message"].as_str().unwrap().contains("moves"), "{e}");
 }

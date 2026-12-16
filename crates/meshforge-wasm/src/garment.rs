@@ -169,7 +169,7 @@ impl GarmentMesh {
         self.g.render.triangles.iter().flatten().copied().collect()
     }
     /// `{vertices, triangles, pins, spacing, placed_strain, max_strain,
-    /// p95_strain, panels}` as JSON.
+    /// p95_strain, panels, waist_inset, band, warnings}` as JSON.
     pub fn report_json(&self) -> String {
         let g = &self.g;
         json!({
@@ -181,8 +181,9 @@ impl GarmentMesh {
             "max_strain": g.max_strain,
             "p95_strain": g.p95_strain,
             "panels": g.pattern.panels.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
+            "waist_inset": g.waist_inset,
             "band": self.band,
-            "warnings": g.fit_warning().into_iter().collect::<Vec<_>>(),
+            "warnings": g.warnings(),
         })
         .to_string()
     }

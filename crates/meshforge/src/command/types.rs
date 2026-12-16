@@ -1942,6 +1942,14 @@ pub enum Command {
         /// like a waistband or a collar. Default: pins stay where they are.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pin_to: Option<String>,
+        /// Colliders (in `colliders`) made of separate closed shells that
+        /// overlap, like a dress form with arms: each collides as the union
+        /// of its shells (the parts buried in another shell are skipped, so
+        /// a point in the torso by the armpit is inside). Static colliders
+        /// only (not with `collider_motion` or `pin_to`); at most 64 shells.
+        /// Default: none (every face is surface).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        union_colliders: Option<Vec<String>>,
         /// Stiffer or softer parts of the cloth (a cap's interfaced front
         /// panels): per region, a selector and multipliers of `bend` and of
         /// `stretch` and `shear` for its vertices. Later regions win where
@@ -3926,6 +3934,10 @@ pub struct GarmentInfo {
     pub max_strain: f32,
     /// Panel names in order.
     pub panels: Vec<String>,
+    /// How far each side seam comes in at the waist, m (`fit`; less than
+    /// asked on a short shirt or a form with no room, with a warning).
+    #[serde(default)]
+    pub waist_inset: f32,
 }
 
 /// `asset` kinds.

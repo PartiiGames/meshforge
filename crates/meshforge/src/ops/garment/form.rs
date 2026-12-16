@@ -204,8 +204,10 @@ pub fn dress_form_arm(side: f64, segments: u32) -> (Vec<Point3>, Vec<[u32; 3]>) 
 /// The built-in form with both arm stubs: the torso of [`dress_form`]
 /// (`segments` around) followed by the +X and the -X arm
 /// ([`dress_form_arm`], half as many segments), as one triangle list of
-/// three closed shells; the stubs' roots are buried in the torso, and a
-/// [`crate::ops::cloth::ClothCollider`] made from the list is their union.
+/// three closed shells; the stubs' roots are buried in the torso.
+/// [`crate::ops::cloth::ClothCollider::union`] made from the list collides
+/// as their union ([`crate::ops::cloth::ClothCollider::from_triangles`]
+/// judges points by the armpit against the buried roots too).
 /// [`crate::ops::garment::tshirt`] tells the shells apart and hangs the
 /// sleeves on the arms.
 pub fn dress_form_with_arms(segments: u32) -> (Vec<Point3>, Vec<[u32; 3]>) {
@@ -393,8 +395,6 @@ impl DepthMap {
         }
     }
 
-    /// The form's surface depth at (x, y) on the front (`back`: the back,
-    /// as a positive distance behind z = 0); `NEG_INFINITY` off the form.
     /// The form's half-width (largest |x|) and half-depth (largest |z|) in
     /// the grid row nearest height `y`; `None` where the form is not.
     pub(crate) fn section(&self, y: f32) -> Option<(f32, f32)> {
@@ -414,6 +414,8 @@ impl DepthMap {
         (hw.is_finite()).then_some((hw, hd))
     }
 
+    /// The form's surface depth at (x, y) on the front (`back`: the back,
+    /// as a positive distance behind z = 0); `NEG_INFINITY` off the form.
     pub(crate) fn depth(&self, x: f32, y: f32, back: bool) -> f32 {
         let fi = (x - self.x0) / self.step;
         let fj = (y - self.y0) / self.step;
@@ -478,7 +480,7 @@ mod tests {
         use crate::ops::cloth::ClothCollider;
         let (p, t) = dress_form_with_arms(48);
         let torso = ClothCollider::from_triangles(dress_form(48).0, dress_form(48).1).unwrap();
-        let all = ClothCollider::from_triangles(p.clone(), t.clone()).unwrap();
+        let all = ClothCollider::union(p.clone(), t.clone()).unwrap();
         assert!(all.is_closed());
         // Points inside the torso near the armpit, just under where the
         // stubs leave it, read as inside the whole form.
@@ -501,6 +503,12 @@ mod tests {
                 );
             }
         }
+        // The plain collider judges some of them against an arm's buried
+        // root, which says outside.
+        let plain = ClothCollider::from_triangles(p.clone(), t.clone()).unwrap();
+        assert!([1.0f32, -1.0].iter().any(|s| {
+            plain.query([s * 0.135, base + 0.40, 0.02], 0.3).unwrap().signed_distance > 0.0
+        }));
         // And the arms are solid: a point on an arm's axis is inside.
         for side in [1.0f32, -1.0] {
             let a = (ARM_ANGLE_DEG as f32).to_radians();

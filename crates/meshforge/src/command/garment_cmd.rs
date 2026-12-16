@@ -96,7 +96,7 @@ impl Session {
             }
             None => self.unique_name(base),
         };
-        let mut warning = None;
+        let mut warning = Vec::new();
         let (mesh, info, tags) = match kind {
             GarmentKindArg::DressForm => {
                 if form.is_some() || tshirt_fields_set(cmd) {
@@ -192,8 +192,9 @@ impl Session {
                     p95_strain: g.p95_strain,
                     max_strain: g.max_strain,
                     panels: g.pattern.panels.iter().map(|p| p.name.clone()).collect(),
+                    waist_inset: g.waist_inset,
                 };
-                warning = g.fit_warning();
+                warning = g.warnings();
                 (mesh, Some(info), tags)
             }
         };

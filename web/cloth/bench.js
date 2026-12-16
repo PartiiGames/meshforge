@@ -3,6 +3,12 @@
 // position and normal views) for several shirt sizes and substep counts.
 // `shirt`: "pattern" (default; meshforge.garment(), the demo's shirt) or
 // "grid" (garment.js tshirt(), the earlier quad-grid shirt, to compare).
+// `arms` (default true with the pattern shirt): the form has its arm stubs
+// (two more colliders, and the shirt's sleeves hang on them). Rows with
+// arms are not comparable with the README's earlier cloth timings, which
+// were taken on the torso alone; pass arms: false (arms=0 in
+// cloth-headless.mjs bench) to compare.
+// Each row says which it was (`arms`).
 // Driven by web/test/cloth-headless.mjs (bench mode).
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0

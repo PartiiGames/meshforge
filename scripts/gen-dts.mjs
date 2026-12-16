@@ -696,7 +696,7 @@ const API = `declare module "meshforge" {
     shoulderDrop?: number;
     armholeDepth?: number;
     capHeight?: number;
-    /** Waist shaping: "boxy" (straight side seams; default), "regular" (each side seam up to 1.5 cm in at the form's narrowest section) or "slim" (up to 3 cm). */
+    /** Waist shaping: "boxy" (straight side seams; default), "regular" (each side seam up to 1.5 cm in at the form's narrowest section) or "slim" (up to 3 cm); less where the form leaves no room or the shirt is short (report.waist_inset says how far, with a warning when less than asked). */
     fit?: "boxy" | "regular" | "slim";
     /** Width of the neck band and hems a renderer draws (0..0.08), echoed as report.band; the mesh does not change with it. Default 0.018. */
     band?: number;
@@ -736,9 +736,11 @@ const API = `declare module "meshforge" {
     /** Its 95th percentile. */
     p95_strain: number;
     panels: string[];
+    /** How far each side seam comes in at the waist (m): fit's inset (regular 0.015, slim 0.03), less on a short shirt or a form with no room (then a warning says so); 0 for boxy. */
+    waist_inset: number;
     /** The band option (m), for the renderer. */
     band: number;
-    /** Things worth knowing, e.g. a shirt that starts strained (p95_strain over 0.1: the sizes do not suit the form). */
+    /** Things worth knowing, e.g. a shirt that starts strained (p95_strain over 0.1: the sizes do not suit the form), or a fit that came in less than asked. */
     warnings: string[];
   }
   /** A garment ready for cloth(): mesh: {positions, indices}, pins: [{vertices: pins, collider: 0}]. */
