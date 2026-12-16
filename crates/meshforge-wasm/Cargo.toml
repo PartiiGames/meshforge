@@ -28,10 +28,9 @@ weights-lod = ["weights", "decimate"]
 ## The streaming `ClothEngine` (garment + moving colliders + bound pins,
 ## stepped from JS, positions and normals read in place). `cloth-only` is
 ## the small build for shirt viewers (web/pkg-cloth): no command API.
-## meshforge builds `ops::cloth` (and the BVH it collides with) with any
-## of weights/command/boolean/decimate; `decimate` has no dependencies and
-## the linker drops its unused code.
-cloth = ["dep:serde_json", "meshforge/decimate"]
+## meshforge's `cloth` feature builds `ops::cloth` (and the BVH it collides
+## with) and nothing else.
+cloth = ["dep:serde_json", "meshforge/cloth"]
 cloth-only = ["cloth"]
 ## wasm threads for the cloth solver (rayon over Web Workers through
 ## wasm-bindgen-rayon; needs nightly, `+atomics,+bulk-memory` and

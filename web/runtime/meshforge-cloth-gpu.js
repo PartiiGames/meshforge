@@ -170,10 +170,10 @@ export async function gpuClothEngine(opts, { glue, memory }) {
       }
     },
     maxFrames: typeof glue.cloth_max_frames === 'function' ? glue.cloth_max_frames() : undefined,
-    report: () => {
+    report: (o) => {
       let r;
       try {
-        r = g.report_json();
+        r = o ? g.report_json_with(o.worstEdges, o.crossings) : g.report_json();
       } catch (err) {
         throw engineErr(err);
       }

@@ -38,6 +38,7 @@ pub(crate) mod bevel;
 #[cfg(feature = "boolean")]
 pub mod boolean;
 #[cfg(any(
+    feature = "cloth",
     feature = "weights",
     feature = "command",
     feature = "boolean",
@@ -50,6 +51,7 @@ pub mod decimate;
 mod displace;
 mod extrude;
 #[cfg(any(
+    feature = "cloth",
     feature = "weights",
     feature = "command",
     feature = "boolean",
@@ -57,6 +59,7 @@ mod extrude;
 ))]
 pub mod fit;
 #[cfg(any(
+    feature = "cloth",
     feature = "weights",
     feature = "command",
     feature = "boolean",

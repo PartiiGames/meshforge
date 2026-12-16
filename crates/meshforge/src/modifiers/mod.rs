@@ -13,6 +13,7 @@ pub use array::{
 };
 // The cloth look (ops::cloth) passes its normals in.
 #[cfg(any(
+    feature = "cloth",
     feature = "weights",
     feature = "command",
     feature = "boolean",

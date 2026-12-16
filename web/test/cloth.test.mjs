@@ -63,6 +63,46 @@ test('a shirt on a turning form: views, report, pins carried', async () => {
   assert.throws(() => cloth.positions, (e) => e instanceof MeshforgeError && e.code === 'freed');
 });
 
+test('report: strain extremes, worst edges, opt-in crossings', async () => {
+  const [cloth] = await run(mf, { frames: 6 });
+  // By default: the extremes, no worst-edge list, no crossings.
+  const d = cloth.report();
+  assert.deepEqual(d.worst_edges, []);
+  assert.equal(d.crossings, undefined);
+  const r = cloth.report({ worstEdges: 8 });
+  assert.equal(r.worst_edges.length, 8);
+  assert.equal(r.crossings, undefined);
+  assert.equal(r.max_stretch, d.max_stretch);
+  assert.equal(r.max_compression, d.max_compression);
+  assert.ok(r.max_stretch >= 0 && r.max_compression <= 0, JSON.stringify(r));
+  assert.equal(r.max_strain, Math.max(r.max_stretch, -r.max_compression));
+  assert.equal(Math.abs(r.worst_edges[0].strain), r.max_strain);
+  for (let i = 1; i < r.worst_edges.length; i++) assert.ok(Math.abs(r.worst_edges[i - 1].strain) >= Math.abs(r.worst_edges[i].strain));
+  for (const e of r.worst_edges) {
+    assert.deepEqual(Object.keys(e).sort(), ['a', 'b', 'length', 'rest', 'strain']);
+    assert.ok(Math.abs(e.length / e.rest - 1 - e.strain) < 1e-5, JSON.stringify(e));
+  }
+  const x = cloth.report({ worstEdges: 3, crossings: true });
+  assert.deepEqual(x.worst_edges, r.worst_edges.slice(0, 3));
+  assert.equal(typeof x.crossings.count, 'number');
+  assert.ok(x.crossings.pairs.length === Math.min(16, x.crossings.count));
+  for (const [i, j] of x.crossings.pairs) assert.ok(i < j && j < cloth.indices.length / 3);
+  assert.deepEqual(cloth.report({ worstEdges: 3, crossings: true }), x);
+  assert.deepEqual(cloth.report({ worstEdges: 0 }).worst_edges, []);
+  for (const [bad, field] of [[{ worstEdges: 2000 }, 'worstEdges'], [{ worstEdges: 1.5 }, 'worstEdges'], [{ crossings: 'yes' }, 'crossings'], [{ worst: 3 }, 'worst'], [null, 'options']]) {
+    assert.throws(() => cloth.report(bad), (e) => e instanceof MeshforgeError && e.code === 'invalid_argument' && e.error.field === field, JSON.stringify(bad));
+  }
+  cloth.free();
+  // Two triangles through each other, before any step.
+  const two = await mf.cloth({
+    mesh: { positions: [-1, 0, -1, 1, 0, -1, 0, 0, 1, 0, -1, 0, 0, 1, 0.2, 0.1, 1, -0.2], indices: [0, 1, 2, 3, 4, 5] },
+    colliders: [],
+    pins: [],
+  });
+  assert.deepEqual(two.report({ crossings: true }).crossings, { count: 1, pairs: [[0, 1]] });
+  two.free();
+});
+
 test('deterministic, and step(k) with onFrame equals k steps', async () => {
   const [a] = await run(mf);
   const [b] = await run(mf);

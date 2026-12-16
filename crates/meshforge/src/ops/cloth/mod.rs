@@ -42,6 +42,13 @@
 //! waistband or a collar), at their barycentric point and offset in the
 //! triangle's frame at binding, and follow it exactly every substep.
 //!
+//! **Checking the result.** [`ClothSim::report`] gives the strain (the
+//! largest and 95th-percentile `|length / rest - 1|`, the most stretched
+//! and most compressed edge, and the [`WORST_EDGES`] worst edges with
+//! their vertices, so a caller can see where), speeds, rest and
+//! penetrations; [`crossings`] lists the face pairs of a mesh that pass
+//! through each other (BVH broad phase, sign tests with an error bound).
+//!
 //! **Determinism.** Constraints are coloured once (greedy, in index order)
 //! so no two constraints of one colour share a vertex, and solved colour by
 //! colour in a fixed order; collision is per vertex. The result is the same
@@ -50,6 +57,7 @@
 
 pub mod budget;
 mod collide;
+mod crossings;
 pub mod presets;
 #[cfg(feature = "modifiers")]
 mod look;
@@ -61,6 +69,7 @@ pub mod shape_metrics;
 pub mod gpu;
 
 pub use collide::{ClothCollider, ColliderHit};
+pub use crossings::{crossings, crossings_triangles};
 pub use presets::{fabric_preset, FabricPreset, FABRIC_PRESETS};
 pub use rest::{ClothRest, RestBend, RestMetric, RestPanels, SeamLength};
 #[cfg(all(feature = "modifiers", feature = "gltf", feature = "face"))]
@@ -466,6 +475,18 @@ pub struct ClothReport {
     pub max_strain: f32,
     /// 95th percentile of the edges' stretch.
     pub p95_strain: f32,
+    /// Largest positive strain of a mesh edge (`length / rest - 1`; 0.01 =
+    /// 1 % longer than at rest; 0 if no edge is longer).
+    pub max_stretch: f32,
+    /// Most negative strain of a mesh edge (-0.01 = 1 % shorter than at
+    /// rest; 0 if no edge is shorter). `max_strain` is the larger of
+    /// `max_stretch` and `-max_compression`.
+    pub max_compression: f32,
+    /// The edges furthest from their rest length, stretched or compressed
+    /// ([`WORST_EDGES`] from [`ClothSim::report`], any number from
+    /// [`ClothSim::report_worst`]): largest `|strain|` first, ties in
+    /// vertex order.
+    pub worst_edges: Vec<EdgeStrain>,
     /// Vertices inside a collider (behind its surface).
     pub penetrations: usize,
     /// Deepest of them (m).
@@ -475,6 +496,26 @@ pub struct ClothReport {
     /// Pinned vertices that moved (always 0: pins are exact).
     pub pins_moved: usize,
 }
+
+/// One mesh edge of a cloth against its rest length (see
+/// [`ClothReport::worst_edges`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EdgeStrain {
+    /// The edge's vertices (mesh vertex ids, in mesh edge order).
+    pub a: u32,
+    /// The other vertex.
+    pub b: u32,
+    /// Rest length (m): the edge's length in the mesh the simulation was
+    /// built from.
+    pub rest: f32,
+    /// Length now (m).
+    pub length: f32,
+    /// `length / rest - 1`: positive stretched, negative compressed.
+    pub strain: f32,
+}
+
+/// Worst edges [`ClothSim::report`] lists.
+pub const WORST_EDGES: usize = 8;
 
 /// A cloth being simulated. Build it from a mesh, step it frame by frame
 /// (or [`ClothSim::run`]), then [`ClothSim::write_back`] the positions.
@@ -1974,14 +2015,28 @@ impl ClothSim {
             .count()
     }
 
-    /// Strain, speeds, rest and (with `colliders`) penetrations right now.
+    /// Strain, speeds, rest and (with `colliders`) penetrations right now,
+    /// with the [`WORST_EDGES`] worst edges.
     pub fn report(&self, colliders: &[&ClothCollider]) -> ClothReport {
-        let mut strain: Vec<f32> = self
+        self.report_worst(colliders, WORST_EDGES)
+    }
+
+    /// [`ClothSim::report`] listing the `worst` edges furthest from their
+    /// rest length (0: none).
+    pub fn report_worst(&self, colliders: &[&ClothCollider], worst: usize) -> ClothReport {
+        let signed: Vec<EdgeStrain> = self
             .edges
             .iter()
             .filter(|e| e.2 > 0.0)
-            .map(|&(a, b, l)| (length(sub(self.x[b as usize], self.x[a as usize])) / l - 1.0).abs())
+            .map(|&(a, b, l)| {
+                let length = length(sub(self.x[b as usize], self.x[a as usize]));
+                EdgeStrain { a, b, rest: l, length, strain: length / l - 1.0 }
+            })
             .collect();
+        let max_stretch = signed.iter().map(|e| e.strain).fold(0.0f32, f32::max);
+        let max_compression = signed.iter().map(|e| e.strain).fold(0.0f32, f32::min);
+        let mut strain: Vec<f32> = signed.iter().map(|e| e.strain.abs()).collect();
+        let worst_edges = worst_edges(signed, worst);
         strain.sort_unstable_by(f32::total_cmp);
         let max_strain = strain.last().copied().unwrap_or(0.0);
         let p95_strain = if strain.is_empty() {
@@ -2026,12 +2081,36 @@ impl ClothSim {
             max_substep_move: self.peak_speed / (self.opts.fps * self.opts.substeps as f32),
             max_strain,
             p95_strain,
+            max_stretch,
+            max_compression,
+            worst_edges,
             penetrations,
             max_penetration: max_pen,
             pinned: self.pinned.len(),
             pins_moved,
         }
     }
+}
+
+/// The `n` edges of `edges` with the largest `|strain|`, largest first;
+/// ties (and NaN, ordered by `f32::total_cmp`) in `(a, b)` order, so the
+/// list is the same however the edges are ordered.
+fn worst_edges(mut v: Vec<EdgeStrain>, n: usize) -> Vec<EdgeStrain> {
+    let order = |x: &EdgeStrain, y: &EdgeStrain| {
+        y.strain
+            .abs()
+            .total_cmp(&x.strain.abs())
+            .then((x.a, x.b).cmp(&(y.a, y.b)))
+    };
+    if n < v.len() {
+        if n == 0 {
+            return Vec::new();
+        }
+        v.select_nth_unstable_by(n - 1, order);
+        v.truncate(n);
+    }
+    v.sort_unstable_by(order);
+    v
 }
 
 fn tri_area(a: Point3, b: Point3, c: Point3) -> f32 {
@@ -2541,3 +2620,5 @@ mod tests_moving;
 mod tests_rest;
 #[cfg(test)]
 mod tests_stiff;
+#[cfg(test)]
+mod tests_report;

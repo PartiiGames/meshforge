@@ -19,7 +19,7 @@ rust-version.workspace = true
 # Skeleton, TriMesh, primitives, OBJ import and the light edit ops: extrude,
 # inset, loop cut, merge, mirror, subdivide, normals, displace, join) is always
 # built. See README.md "Cargo features".
-default = ["gltf", "command", "weights", "uv", "boolean", "bevel", "modifiers", "decimate", "ttf", "bake", "png", "texgen"]
+default = ["gltf", "command", "weights", "uv", "boolean", "bevel", "modifiers", "decimate", "ttf", "bake", "png", "texgen", "cloth"]
 ## glTF 2.0 import/export (.glb and .gltf with embedded base64 buffers).
 gltf = ["dep:serde_json"]
 ## Agent command API (`command::Session`, JSON in / JSON out). Needs `gltf`
@@ -34,6 +34,12 @@ weights = ["dep:faer"]
 uv = ["dep:faer"]
 ## Quadric edge-collapse simplification (`ops::decimate`), e.g. for LOD tiers.
 decimate = []
+## Cloth simulation alone (`ops::cloth`: the XPBD solver, colliders, the
+## report and the crossing check), with `ops::fit` and `ops::garment`
+## (shrinkwrap, poke-through, sewn T-shirts) that come with it, and no other
+## feature: `--no-default-features --features cloth`. `weights`, `command`,
+## `boolean` and `decimate` build these modules too.
+cloth = []
 ## Mesh booleans (`ops::boolean`).
 boolean = []
 ## Bevel edges / vertices (`ops::bevel_edges`, `ops::bevel_vertices`).
@@ -74,9 +80,9 @@ texgen = ["dep:serde", "dep:serde_json", "png"]
 ## Optional GPU backend for cloth (`ops::cloth::gpu`): wgpu compute
 ## (Vulkan, Metal, DX12 natively; WebGPU in the browser). Off by default; the
 ## CPU solver stays the reference and the deterministic path. Pulls in wgpu
-## (MIT OR Apache-2.0); needs Rust 1.87+ when on. Turns on `decimate`, the
-## smallest feature that brings in `ops::cloth`. See docs/gpu-cloth.md.
-gpu = ["dep:wgpu", "decimate"]
+## (MIT OR Apache-2.0); needs Rust 1.87+ when on. Turns on `cloth`. See
+## docs/gpu-cloth.md.
+gpu = ["dep:wgpu", "cloth"]
 ## Multithreaded kernels (vertex normals, ...). Off by default; wasm builds without it.
 rayon = ["dep:rayon", "faer?/rayon"]
 

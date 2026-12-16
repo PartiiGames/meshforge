@@ -11,7 +11,7 @@
 //! the CPU. web/runtime/meshforge-cloth-gpu.js registers it as the "gpu"
 //! cloth backend.
 
-use crate::cloth::{vertex_normals, ClothEngine};
+use crate::cloth::{vertex_normals, ClothEngine, ReportOpts};
 use meshforge::gpu::{decide, AdapterSummary, Backend, GpuDevice};
 use meshforge::ops::cloth::gpu::{GpuCloth, StepError, AUTO_MIN_FREE};
 use meshforge::ops::cloth::ClothCollider;
@@ -342,11 +342,25 @@ impl GpuClothEngine {
     /// longer step `dead` why not. While a step runs: the last report
     /// computed (an error, "busy", if there is none yet).
     pub fn report_json(&self) -> Result<String, JsError> {
+        self.report_with(ReportOpts::default())
+    }
+
+    /// As `ClothEngine::report_json_with` (worst edges, crossings), with
+    /// the fields of `report_json`. While a step runs: the last report
+    /// computed, whichever options it had.
+    pub fn report_json_with(&self, worst_edges: u32, crossings: bool) -> Result<String, JsError> {
+        let o = ReportOpts::new(worst_edges, crossings).map_err(|m| JsError::new(&m))?;
+        self.report_with(o)
+    }
+}
+
+impl GpuClothEngine {
+    fn report_with(&self, o: ReportOpts) -> Result<String, JsError> {
         let guard = self.state.borrow();
         let Some(s) = guard.as_ref() else {
             return self.shown.borrow().report.clone().ok_or_else(busy);
         };
-        let mut v = s.engine.report_value_for(Some(s.sim()));
+        let mut v = s.engine.report_value_for(Some(s.sim()), o);
         v["adapter"] = s.adapter.clone().into();
         if let Some(why) = &s.dead {
             v["dead"] = why.clone().into();

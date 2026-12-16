@@ -3791,6 +3791,8 @@ impl Session {
                 rest_from_pattern,
                 rest_bend,
                 seam_bend_deg,
+                worst_edges,
+                check_crossings,
                 #[cfg(feature = "gpu")]
                 backend,
             } => self.cloth_simulate(
@@ -3827,6 +3829,8 @@ impl Session {
                     rest_from_pattern,
                     rest_bend,
                     seam_bend_deg,
+                    worst_edges,
+                    check_crossings,
                     #[cfg(feature = "gpu")]
                     backend,
                 },
