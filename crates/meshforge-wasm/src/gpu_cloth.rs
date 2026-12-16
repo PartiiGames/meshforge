@@ -345,11 +345,12 @@ impl GpuClothEngine {
         self.report_with(ReportOpts::default())
     }
 
-    /// As `ClothEngine::report_json_with` (worst edges, crossings), with
+    /// As `ClothEngine::report_json_with` (worst edges, crossings, the
+    /// crossing scan's cap), with
     /// the fields of `report_json`. While a step runs: the last report
     /// computed, whichever options it had.
-    pub fn report_json_with(&self, worst_edges: u32, crossings: bool) -> Result<String, JsError> {
-        let o = ReportOpts::new(worst_edges, crossings).map_err(|m| JsError::new(&m))?;
+    pub fn report_json_with(&self, worst_edges: u32, crossings: bool, crossing_tests: u32) -> Result<String, JsError> {
+        let o = ReportOpts::new(worst_edges, crossings, crossing_tests).map_err(|m| JsError::new(&m))?;
         self.report_with(o)
     }
 }

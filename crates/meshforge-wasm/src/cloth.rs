@@ -668,10 +668,10 @@ impl ClothEngine {
     /// pairs of `indices()` (triangle `t` is indices `3t..3t+3`) that pass
     /// through each other now (triangles sharing an edge are not tested;
     /// coplanar overlap does not count); the first 16 pairs, sorted;
-    /// `complete` false if the scan stopped at its cap of 16,777,216 tested
-    /// pairs (then `count` is a lower bound).
-    pub fn report_json_with(&self, worst_edges: u32, crossings: bool) -> Result<String, JsError> {
-        let o = ReportOpts::new(worst_edges, crossings).map_err(|m| JsError::new(&m))?;
+    /// `complete` false if the scan stopped after `crossing_tests` tested
+    /// pairs (1..=16,777,216; then `count` is a lower bound).
+    pub fn report_json_with(&self, worst_edges: u32, crossings: bool, crossing_tests: u32) -> Result<String, JsError> {
+        let o = ReportOpts::new(worst_edges, crossings, crossing_tests).map_err(|m| JsError::new(&m))?;
         Ok(self.report_value(self.sim.as_ref(), o).to_string())
     }
 }
@@ -681,6 +681,8 @@ impl ClothEngine {
 pub(crate) struct ReportOpts {
     worst_edges: usize,
     crossings: bool,
+    /// Most pairs the crossing scan tests.
+    crossing_tests: u32,
 }
 
 /// Most `worst_edges` a report may list (as `cloth_simulate`).
@@ -689,14 +691,20 @@ const MAX_WORST_EDGES: u32 = 1024;
 const CROSSING_PAIRS: usize = 16;
 
 impl ReportOpts {
-    pub(crate) fn new(worst_edges: u32, crossings: bool) -> Result<ReportOpts, String> {
+    pub(crate) fn new(worst_edges: u32, crossings: bool, crossing_tests: u32) -> Result<ReportOpts, String> {
         if worst_edges > MAX_WORST_EDGES {
             return Err(msg(
                 "worst_edges",
                 format!("must be in 0..={MAX_WORST_EDGES}, got {worst_edges}"),
             ));
         }
-        Ok(ReportOpts { worst_edges: worst_edges as usize, crossings })
+        if crossing_tests == 0 || u64::from(crossing_tests) > CROSSING_MAX_TESTS {
+            return Err(msg(
+                "crossing_tests",
+                format!("must be in 1..={CROSSING_MAX_TESTS}, got {crossing_tests}"),
+            ));
+        }
+        Ok(ReportOpts { worst_edges: worst_edges as usize, crossings, crossing_tests })
     }
 }
 
@@ -757,7 +765,7 @@ impl ClothEngine {
         if o.crossings {
             let pos = sim.map_or(&self.start[..], |s| s.positions());
             let tris: Vec<[u32; 3]> = self.tris.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
-            let c = crossings_triangles_capped(pos, &tris, CROSSING_MAX_TESTS, CROSSING_PAIRS);
+            let c = crossings_triangles_capped(pos, &tris, u64::from(o.crossing_tests), CROSSING_PAIRS);
             v["crossings"] = json!({"count": c.count, "pairs": c.pairs, "complete": c.complete});
         }
         v

@@ -3162,20 +3162,22 @@ rest length, largest `|strain|` first, each `{a, b, rest, length,
 strain}` with `a`, `b` its vertices.
 
 `check_crossings: true` checks whether the cloth passes through itself,
-before and after the run: `crossings: {before, after, new, before_pairs,
-after_pairs, complete}`, the counts of face pairs that cross, how many
-cross after the run that did not before (`new`), and the first 16 of
-each (sorted, lower face first), with a warning if the run made new
-ones. Two faces cross when an edge of one passes through the interior
-of the other, decided by sign tests with an error bound
-(`meshforge::ops::cloth::crossings`; a BVH over the triangles). Faces
-sharing an edge are not tested; faces sharing one vertex are (a fold
-through a neighbour counts); touching and coplanar overlap are not
-counted. Each scan tests at most 16,777,216 triangle pairs (charged to
+before and after the run: `crossings: {before, after, new, new_exact,
+before_pairs, after_pairs, complete}`, the counts of face pairs that
+cross, how many cross after the run that did not before (`new`; exact
+when `new_exact`, else a lower bound: each scan keeps its first 65,536
+pairs to compare), and the first 16 of each (sorted, lower face first),
+with a warning if the run made new ones. Two faces cross when an edge of
+one of their triangles passes through the interior of a triangle of the
+other, decided by sign tests with an error bound
+(`meshforge::ops::cloth::crossings`; a BVH over the triangles; a face's
+own triangles are not compared). Triangles sharing an edge are not
+tested; triangles sharing one vertex are (a fold through a neighbour
+counts); touching and coplanar overlap are not counted. Each scan tests at most 16,777,216 triangle pairs (charged to
 the call's work budget, with its memory to the memory budget); if one
 stops there, `complete` is false, the counts are lower bounds and a
 warning says so. On the default 5,937-vertex `garment` T-shirt (11,680
-triangles) one scan takes about 10 ms (boat VM bx_mcxnbzhc at a97e16a, 4 CPUs, 1-minute load 0.91 at the timed start); that shirt, as
+triangles) one scan takes about @SHIRTMS@ ms (@JOB@); that shirt, as
 placed, already crosses itself (76 face pairs, the first listed at
 the shoulders).
 

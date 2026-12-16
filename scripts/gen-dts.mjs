@@ -536,8 +536,10 @@ const API = `declare module "meshforge" {
   export interface ClothReportOptions {
     /** Worst edges to list, 0..1024 (8 shows where it stretches most). Default 0. */
     worstEdges?: number;
-    /** Check the cloth for crossing triangle pairs now (report.crossings; coplanar overlap is not counted). About 10 ms on a 6k-vertex shirt. Default false. */
+    /** Check the cloth for crossing triangle pairs now (report.crossings; coplanar overlap is not counted). About @SHIRTMS@ ms on a 6k-vertex shirt. Default false. */
     crossings?: boolean;
+    /** Most triangle pairs that check tests, 1..16777216 (report.crossings.complete is false if it stops there). Default 1048576: at most about @WASMMS@ ms on the worst layouts (every box overlapping most others). */
+    crossingTests?: number;
   }
   /** Cloth.report(): the simulation so far. */
   export interface ClothReport {
@@ -557,7 +559,7 @@ const API = `declare module "meshforge" {
     max_compression: number;
     /** The edges furthest from their rest length (report({worstEdges: n}); empty unless asked), largest |strain| first. */
     worst_edges: ClothEdgeStrain[];
-    /** report({crossings: true}) only: triangle pairs (of indices: triangle t is indices[3t..3t+3]) passing through each other now; triangles sharing an edge are not tested, coplanar overlap is not counted; the first 16 pairs, sorted; complete false if the scan stopped at its cap of 16,777,216 tested pairs (count is then a lower bound). */
+    /** report({crossings: true}) only: triangle pairs (of indices: triangle t is indices[3t..3t+3]) passing through each other now; triangles sharing an edge are not tested, coplanar overlap is not counted; the first 16 pairs, sorted; complete false if the scan stopped at its cap (crossingTests, default 1,048,576 tested pairs; count is then a lower bound). */
     crossings?: { count: number; pairs: Array<[number, number]>; complete: boolean };
     pinned: number;
     pins_bound: number;
@@ -668,8 +670,8 @@ const API = `declare module "meshforge" {
     checkWork?(frames: number): void;
     /** Most frames one step() may run (default 100000). */
     maxFrames?: number;
-    /** opts: checked (worstEdges and crossings both set), or undefined for the default report. */
-    report(opts?: { worstEdges: number; crossings: boolean }): ClothReport;
+    /** opts: checked (worstEdges, crossings and crossingTests all set), or undefined for the default report. */
+    report(opts?: { worstEdges: number; crossings: boolean; crossingTests: number }): ClothReport;
     memoryBytes(): number;
     free(): void;
   }

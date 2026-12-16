@@ -2780,8 +2780,8 @@ pub struct ClothEdgeStrain {
 }
 
 /// `cloth_simulate` `check_crossings` result: face pairs of the cloth that
-/// pass through each other (faces sharing an edge are not tested; coplanar
-/// overlap does not count).
+/// pass through each other (triangles sharing an edge are not tested;
+/// coplanar overlap does not count).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ClothCrossings {
     /// Crossing face pairs before the run.
@@ -2790,7 +2790,12 @@ pub struct ClothCrossings {
     pub after: usize,
     /// Pairs crossing after the run that did not before (compared over
     /// the first 65,536 pairs of each).
+    #[serde(default)]
     pub new: usize,
+    /// True if `new` is exact: both scans were complete and kept every
+    /// pair (at most 65,536); false: `new` is a lower bound.
+    #[serde(default = "yes")]
+    pub new_exact: bool,
     /// The first of them before (at most 16, sorted, lower face first).
     pub before_pairs: Vec<[u32; 2]>,
     /// The first after.
@@ -2798,6 +2803,7 @@ pub struct ClothCrossings {
     /// True if both scans tested every pair; false if the work cap
     /// (16,777,216 pairs a scan) stopped one, and the counts are lower
     /// bounds.
+    #[serde(default = "yes")]
     pub complete: bool,
 }
 

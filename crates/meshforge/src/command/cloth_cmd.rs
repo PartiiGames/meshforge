@@ -8,7 +8,7 @@ use super::{has_normals, select, strip_normals, Saved, Session};
 use crate::modifiers::{ModifierEntry, ModifierKind};
 use crate::math::{add, length, mat4_transform_point, sub, Point3};
 use crate::ops::cloth::{
-    crossings_capped, ClothCollider, ClothError, ClothLook, ClothOptions, ClothSim, LookError, MAX_FRAMES, MAX_SUBSTEPS,
+    crossings_capped, ClothCollider, Crossings, ClothError, ClothLook, ClothOptions, ClothSim, LookError, MAX_FRAMES, MAX_SUBSTEPS,
 };
 use crate::skin::{euler_xyz_degrees, skin_positions};
 use crate::{Mesh, Skeleton, MAX_COORDINATE};
@@ -36,6 +36,8 @@ pub const CROSSING_PAIRS: usize = 16;
 /// Crossing face pairs `check_crossings` keeps to compare before with
 /// after (8 bytes each).
 pub const CROSSING_COMPARE_PAIRS: usize = 1 << 16;
+/// The two scans' kept pairs (8 bytes each), held together while compared.
+pub const CROSSING_COMPARE_BYTES: u64 = 2 * CROSSING_COMPARE_PAIRS as u64 * 8;
 
 /// The arguments of a `cloth_simulate` command, in one place.
 pub(super) struct ClothArgs {
@@ -380,7 +382,7 @@ impl Session {
             });
             work = work.saturating_add(crossing_work(cloth_tris, 2));
             let (c, k) = estimate_bytes(verts, names.len() as u64, tris, self_collision, stiff, levels);
-            let bytes = c.saturating_add(k).saturating_add(crossing_bytes(cloth_tris));
+            let bytes = c.saturating_add(k).saturating_add(crossing_bytes(cloth_tris)).saturating_add(CROSSING_COMPARE_BYTES);
             if bytes > MAX_CLOTH_BYTES {
                 return Err(CommandError::BudgetExceeded {
                     op: cmd.op_name().into(),
@@ -711,11 +713,12 @@ impl Session {
         let crossing_report = crossings_before.map(|before| {
             let after = scan(mesh);
             let first = |v: &[[u32; 2]]| v[..v.len().min(CROSSING_PAIRS)].to_vec();
-            let new = new_crossings(&before.pairs, &after.pairs);
+            let (new, new_exact) = new_crossings(&before, &after);
             ClothCrossings {
                 before: before.count,
                 after: after.count,
                 new,
+                new_exact,
                 before_pairs: first(&before.pairs),
                 after_pairs: first(&after.pairs),
                 complete: before.complete && after.complete,
@@ -774,8 +777,11 @@ impl Session {
         }
         if let Some(c) = crossing_report.as_ref().filter(|c| c.new > 0) {
             warnings.push(format!(
-                "cloth_simulate: the run made the cloth pass through itself at {} face pairs that did not cross before ({} cross now, {} did before; crossings.after_pairs lists some); raise substeps, or try self_collision (it does not help every drape)",
-                c.new, c.after, c.before
+                "cloth_simulate: the run made the cloth pass through itself at {}{} face pairs that did not cross before ({} cross now, {} did before; crossings.after_pairs lists some); raise substeps, or try self_collision (it does not help every drape)",
+                if c.new_exact { "" } else { "at least " },
+                c.new,
+                c.after,
+                c.before
             ));
         }
         if crossing_report.as_ref().is_some_and(|c| !c.complete) {
@@ -976,11 +982,26 @@ pub(super) fn cloth_memory_check(
     })
 }
 
-/// Pairs of `after` that are not in `before` (both sorted): the crossings a
-/// run made, whatever happened to the count (a run can untangle some and
-/// make others).
-pub(super) fn new_crossings(before: &[[u32; 2]], after: &[[u32; 2]]) -> usize {
-    after.iter().filter(|p| before.binary_search(p).is_err()).count()
+/// The crossings a run made, whatever happened to the count (a run can
+/// untangle some and make others): pairs of `after` that are not in
+/// `before`, and whether that is exact (else a lower bound).
+///
+/// Both keep the first of their pairs, sorted. Where `before` kept all of
+/// them, every kept pair of `after` is compared. Where it kept only the
+/// first (`keep` ran out), the pairs up to its last kept one are all known;
+/// where its scan stopped (the work cap), the faces before its last kept
+/// pair's first face were scanned whole. Only `after` pairs in that known
+/// range are compared. Exact only if both scans kept every pair.
+pub(super) fn new_crossings(before: &Crossings, after: &Crossings) -> (usize, bool) {
+    let all = |c: &Crossings| c.complete && c.pairs.len() == c.count;
+    let known = |p: &[u32; 2]| match before.pairs.last() {
+        _ if all(before) => true,
+        None => false,
+        Some(last) if before.complete => p <= last,
+        Some(last) => p[0] < last[0],
+    };
+    let new = after.pairs.iter().filter(|p| known(p) && before.pairs.binary_search(p).is_err()).count();
+    (new, all(before) && all(after))
 }
 
 /// Collider names in first-seen order, each once.

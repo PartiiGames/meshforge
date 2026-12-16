@@ -27,7 +27,7 @@
 //     advance(frames, span): Promise<void> | void,
 //     maxFrames?: number,   // most frames per advance (default MAX_FRAMES)
 //     report(opts?): object, memoryBytes(): number, free(),
-//                          // opts: {worstEdges, crossings} (reportOptions),
+//                          // opts: {worstEdges, crossings, crossingTests} (reportOptions),
 //                          // or undefined for the default report
 //   }
 //
@@ -168,6 +168,10 @@ const u32 = (x, field) => {
 };
 
 const REPORT_USAGE = 'cloth.report({ worstEdges: 8, crossings: true })';
+/** Pairs report({crossings: true}) tests by default: a short, bounded check for a preview. */
+const CROSSING_TESTS = 1 << 20;
+/** The most it may test (the core's CROSSING_MAX_TESTS). */
+const MAX_CROSSING_TESTS = 1 << 24;
 
 /**
  * Checks `cloth.report(opts)`'s options: `{worstEdges?: 0..1024 (default
@@ -180,7 +184,7 @@ export function reportOptions(opts) {
     throw fail('invalid_argument', 'report options must be an object', { field: 'options', hint: REPORT_USAGE });
   }
   for (const k of Object.keys(opts)) {
-    if (k !== 'worstEdges' && k !== 'crossings') {
+    if (k !== 'worstEdges' && k !== 'crossings' && k !== 'crossingTests') {
       throw fail('invalid_argument', `unknown report option '${k}'`, { field: k, reason: 'unknown option', hint: REPORT_USAGE });
     }
   }
@@ -192,7 +196,11 @@ export function reportOptions(opts) {
   if (typeof crossings !== 'boolean') {
     throw fail('invalid_argument', `crossings must be true or false, got ${String(crossings)}`, { field: 'crossings', hint: REPORT_USAGE });
   }
-  return { worstEdges, crossings };
+  const crossingTests = opts.crossingTests ?? CROSSING_TESTS;
+  if (typeof crossingTests !== 'number' || !Number.isInteger(crossingTests) || crossingTests < 1 || crossingTests > MAX_CROSSING_TESTS) {
+    throw fail('invalid_argument', `crossingTests must be a whole number in 1..${MAX_CROSSING_TESTS}, got ${String(crossingTests)}`, { field: 'crossingTests', hint: REPORT_USAGE });
+  }
+  return { worstEdges, crossings, crossingTests };
 }
 
 /** Checks the options: known keys, typed arrays. Returns a normalized copy. */
@@ -307,7 +315,7 @@ export function cpuEngine(opts, { glue, memory }) {
     checkWork: (frames) => wrap('op_failed', () => e.check_work(frames)),
     advance: (frames, span) => wrap('op_failed', () => e.advance(frames, span)),
     maxFrames: typeof glue.cloth_max_frames === 'function' ? glue.cloth_max_frames() : MAX_FRAMES,
-    report: (o) => JSON.parse(o ? wrap('invalid_argument', () => e.report_json_with(o.worstEdges, o.crossings)) : e.report_json()),
+    report: (o) => JSON.parse(o ? wrap('invalid_argument', () => e.report_json_with(o.worstEdges, o.crossings, o.crossingTests)) : e.report_json()),
     memoryBytes: () => e.memory_bytes(),
     free: () => e.free(),
   };

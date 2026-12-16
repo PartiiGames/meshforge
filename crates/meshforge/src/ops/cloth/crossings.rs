@@ -140,7 +140,8 @@ pub struct Crossings {
     pub count: usize,
     /// The first `keep` of them, sorted, lower index first.
     pub pairs: Vec<[u32; 2]>,
-    /// Pairs tested (box overlaps, neighbours included).
+    /// Pairs tested: box overlaps, neighbours included (in the mesh forms,
+    /// only pairs of triangles of different faces).
     pub tests: u64,
     /// True if every pair was tested; false if `max_tests` stopped the
     /// scan (then `count` is a lower bound).
@@ -148,10 +149,18 @@ pub struct Crossings {
 }
 
 /// Scans the triangles in order: for each `i`, the triangles `j > i`
-/// whose boxes overlap it, testing at most `max_tests` pairs in all, and
-/// calls `hits(i, js)` with the `j`s that cross `i` (unsorted; never
-/// empty). Returns `(tests, complete)`.
-fn scan(positions: &[Point3], tris: &[[u32; 3]], max_tests: u64, mut hits: impl FnMut(u32, &mut Vec<u32>)) -> (u64, bool) {
+/// whose boxes overlap it (and, with `group`, in another group: a face's
+/// own triangles are never compared, nor counted as tests), testing at
+/// most `max_tests` pairs in all, and calls `hits(i, js)` with the `j`s
+/// that cross `i` (unsorted, each once; never empty). Returns `(tests,
+/// complete)`.
+fn scan(
+    positions: &[Point3],
+    tris: &[[u32; 3]],
+    group: Option<&[u32]>,
+    max_tests: u64,
+    mut hits: impl FnMut(u32, &mut Vec<u32>),
+) -> (u64, bool) {
     let n = positions.len();
     let ok = |t: &[u32; 3]| {
         t.iter().all(|&v| (v as usize) < n) && t[0] != t[1] && t[1] != t[2] && t[0] != t[2]
@@ -177,7 +186,7 @@ fn scan(positions: &[Point3], tris: &[[u32; 3]], max_tests: u64, mut hits: impl 
         let ct = corners(t);
         let mut stopped = false;
         bvh.for_each_box_overlap_while(mn, mx, |j| {
-            if j as usize <= i {
+            if j as usize <= i || group.is_some_and(|g| g[i] == g[j as usize]) {
                 return true;
             }
             if tests >= max_tests {
@@ -219,7 +228,7 @@ fn scan(positions: &[Point3], tris: &[[u32; 3]], max_tests: u64, mut hits: impl 
 /// the first `keep` pairs (all are counted).
 pub fn crossings_triangles_capped(positions: &[Point3], tris: &[[u32; 3]], max_tests: u64, keep: usize) -> Crossings {
     let mut out = Crossings::default();
-    let (tests, complete) = scan(positions, tris, max_tests, |i, js| {
+    let (tests, complete) = scan(positions, tris, None, max_tests, |i, js| {
         out.count += js.len();
         if out.pairs.len() < keep {
             js.sort_unstable();
@@ -256,20 +265,22 @@ pub fn crossings_capped(mesh: &Mesh, max_tests: u64, keep: usize) -> Crossings {
     drop(ht);
     // Faces come in id order, each one's triangles together, and a pair is
     // found from its lower triangle, so a face pair `[f, g]` (`f < g`) is
-    // found while the scan is in face `f`: count face `f`'s distinct `g`s
-    // when the scan leaves it.
+    // found while the scan is in face `f`: collect face `f`'s distinct `g`s
+    // (`last_seen[g] == f` once `g` is in), count them when the scan
+    // leaves it. So `gs` holds at most one entry per face.
     let mut out = Crossings::default();
     let mut cur = u32::MAX;
     let mut gs: Vec<u32> = Vec::new();
+    let faces = face.iter().filter(|&&f| f != u32::MAX).max().map_or(0, |&f| f as usize + 1);
+    let mut last_seen: Vec<u32> = vec![u32::MAX; faces];
     let flush = |f: u32, gs: &mut Vec<u32>, out: &mut Crossings| {
         gs.sort_unstable();
-        gs.dedup();
         out.count += gs.len();
         let room = keep.saturating_sub(out.pairs.len());
         out.pairs.extend(gs.iter().take(room).map(|&g| [f, g]));
         gs.clear();
     };
-    let (tests, complete) = scan(mesh.positions(), &tris, max_tests, |i, js| {
+    let (tests, complete) = scan(mesh.positions(), &tris, Some(&face), max_tests, |i, js| {
         let f = face[i as usize];
         if f != cur {
             if cur != u32::MAX {
@@ -277,7 +288,13 @@ pub fn crossings_capped(mesh: &Mesh, max_tests: u64, keep: usize) -> Crossings {
             }
             cur = f;
         }
-        gs.extend(js.iter().map(|&j| face[j as usize]).filter(|&g| g != f));
+        for &j in js.iter() {
+            let g = face[j as usize];
+            if g != f && g != u32::MAX && last_seen[g as usize] != f {
+                last_seen[g as usize] = f;
+                gs.push(g);
+            }
+        }
     });
     if cur != u32::MAX {
         flush(cur, &mut gs, &mut out);
@@ -386,6 +403,21 @@ mod tests {
     }
 
     #[test]
+    fn a_face_is_not_compared_with_itself() {
+        // A flat 6000-gon is one face: no tests, complete.
+        let n = 6000u32;
+        let pos: Vec<Point3> = (0..n)
+            .map(|k| {
+                let a = std::f32::consts::TAU * k as f32 / n as f32;
+                [a.cos(), 0.0, a.sin()]
+            })
+            .collect();
+        let m = Mesh::from_polygons(&pos, &[(0..n).collect::<Vec<u32>>()]).unwrap();
+        let c = crossings_capped(&m, 1000, 16);
+        assert_eq!((c.count, c.tests, c.complete), (0, 0, true), "{c:?}");
+    }
+
+    #[test]
     fn fans_flat_and_folded() {
         // An n-gon fanned from its centre: every pair shares the centre.
         let n = 400u32;
@@ -409,6 +441,10 @@ mod tests {
         assert!(!all.is_empty());
         assert_eq!(all, brute(&twice, &tris));
     }
+
+    /// `capped_scans_keep_counting_and_stop_at_the_same_pair`'s full count,
+    /// tests, capped count and a hash of the full pairs.
+    const CAPPED_PIN: (usize, u64, usize, u64) = (72175, 189990, 23658, 0x3a72_4c1f_0b92_59e1);
 
     #[test]
     fn capped_scans_keep_counting_and_stop_at_the_same_pair() {
@@ -441,6 +477,18 @@ mod tests {
         let part = crossings_triangles_capped(&pos, &tris, cap, 5);
         assert!(!part.complete && part.tests == cap && part.count < full.count, "{part:?}");
         assert_eq!(part, crossings_triangles_capped(&pos, &tris, cap, 5));
+        // A cap of exactly every pair: complete; one fewer: not.
+        let exact = crossings_triangles_capped(&pos, &tris, full.tests, usize::MAX);
+        assert_eq!(exact, full);
+        let short = crossings_triangles_capped(&pos, &tris, full.tests - 1, usize::MAX);
+        assert!(!short.complete && short.tests == full.tests - 1, "{short:?}");
+        // The same scan with and without `rayon` (the gate runs this test
+        // under both): pinned.
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for v in [full.count as u64, full.tests, part.count as u64].into_iter().chain(full.pairs.iter().flatten().map(|&x| x as u64)) {
+            h = (h ^ v).wrapping_mul(0x100_0000_01b3);
+        }
+        assert_eq!((full.count, full.tests, part.count, h), CAPPED_PIN, "{:#x}", h);
         // Flattened onto a plane: coplanar overlap does not count (and
         // every box still overlaps others).
         let flat: Vec<Point3> = pos.iter().map(|p| [p[0], 0.0, p[2]]).collect();

@@ -347,6 +347,17 @@ fn crumpled(n: u32, size: f32) -> Mesh {
     Mesh::from_polygons(&p, &f).unwrap()
 }
 
+/// Two `n`-gons (one face each) with their corners thrown at random into
+/// one cube of side `size`: crumpled into each other, nearly every
+/// triangle of one crossing many of the other (one face pair, millions of
+/// triangle pairs).
+fn crumpled_ngons(n: u32, size: f32) -> Mesh {
+    let r = |i: u32, k: u32| (((i * 3 + k).wrapping_mul(2654435761) >> 8) as f32 / (1u32 << 24) as f32) * size;
+    let p: Vec<Point3> = (0..2 * n).map(|i| [r(i, 0), r(i, 1), r(i, 2)]).collect();
+    let f = vec![(0..n).collect::<Vec<u32>>(), (n..2 * n).collect::<Vec<u32>>()];
+    Mesh::from_polygons(&p, &f).unwrap()
+}
+
 #[test]
 fn crossing_scan_peak_fits_the_estimate() {
     let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -356,6 +367,7 @@ fn crossing_scan_peak_fits_the_estimate() {
         ("80x80 quad sheet", sheet(80, 1.0, 0.0, false)),
         ("6000-gon", ngon(6000, 0.5, 0.0)),
         ("60x60 sheet crumpled into a ball", crumpled(60, 0.1)),
+        ("two 3000-gons crumpled into each other", crumpled_ngons(3000, 0.1)),
     ] {
         let (b, c) = crossing_peak_per_tri(&m);
         println!("crossing scan {what}: {b:.1} bytes per triangle; {} crossings, {} tests, complete {}", c.count, c.tests, c.complete);
