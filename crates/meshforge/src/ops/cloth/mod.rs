@@ -567,9 +567,6 @@ struct Stiff {
     /// [`SHAPE_CONTACT_WEIGHT`] while in contact (at the last contact
     /// pass), else 1; empty without shape matching.
     boost: Vec<f32>,
-    /// Scratch: the free vertices' positions before the stretch sweep that
-    /// follows the contact pass (shape matching only).
-    pre_sweep: Vec<Point3>,
 }
 
 /// Mass scaling for contact in shape matching: a vertex in contact weighs
@@ -583,11 +580,10 @@ struct Stiff {
 pub(crate) const SHAPE_CONTACT_WEIGHT: f32 = 100.0;
 
 /// The stretch sweep that follows the substep's contact pass (shape
-/// matching only) moves no vertex more than `1 - SWEEP_SKIN` of
-/// `thickness`, and the contact pass after it pushes vertices out to this
-/// fraction of the thickness: the sweep may pull a touching vertex back
-/// into the contact skin, but not into a collider, and the pass does not
-/// undo it (a pass to the full thickness puts the 1 / edge strain back:
+/// matching only) draws a vertex that pass pushed back along its push by at
+/// most `1 - SWEEP_SKIN` of `thickness`, and the contact pass after it
+/// pushes vertices out to this fraction of the thickness: a touching vertex
+/// may settle into the contact skin, and the pass does not undo it (a pass to the full thickness puts the 1 / edge strain back:
 /// 2.4 % against 0.9 % on the 2.2k-vertex cap's band).
 pub(crate) const SWEEP_SKIN: f32 = 0.5;
 
@@ -631,7 +627,6 @@ impl Stiff {
             + (self.cheb[0].capacity() + self.cheb[1].capacity()) * 12
             + self.contact.capacity() * 28
             + self.boost.capacity() * 4
-            + self.pre_sweep.capacity() * 12
     }
 }
 
@@ -1636,13 +1631,13 @@ impl ClothSim {
         // touching vertex to its free neighbour takes the whole push as
         // strain, in proportion to 1 / edge (2.3 % at 2.2k vertices, 4.5 %
         // at 8.4k on the cap's back band; 0.9 % and 1.1 % with it). The
-        // sweep may pull a vertex back into the contact skin (`thickness`),
-        // by at most `1 - SWEEP_SKIN` of it (below), so no vertex ends it
-        // nearer a collider than `SWEEP_SKIN` of the thickness; the
-        // attachment limits apply again, then the second pass, at
-        // `SWEEP_SKIN` of the thickness, pushes out any vertex they moved
-        // nearer, so a substep never ends inside a collider. As in the main
-        // order, contact has the last word: a
+        // sweep may pull a touching vertex back into the contact skin
+        // (`thickness`), by at most `1 - SWEEP_SKIN` of it along its push
+        // (below), so for a vertex pushed by one collider and not attached
+        // it cannot reach that collider; the attachment limits apply again,
+        // then the second pass, at `SWEEP_SKIN` of the thickness, pushes
+        // out any vertex the sweep or the limits moved nearer than that.
+        // As in the main order, contact has the last word: a
         // vertex the second pass pushes may end past its attachment's
         // limit. Touching stiff cloth so rests between half and the whole
         // thickness from a collider. Not with self-collision (whose pushes
@@ -1653,9 +1648,6 @@ impl ClothSim {
         // marks vertices either pass pushed.
         let swept = self.selfc.is_none() && self.stiff.as_deref().is_some_and(|st| st.shape.is_some());
         if swept {
-            let st = self.stiff.as_deref_mut().expect("shape matching");
-            st.pre_sweep.clear();
-            st.pre_sweep.extend(self.free.iter().map(|&i| self.x[i as usize]));
             sweep_stretch(
                 &mut self.x,
                 &self.w,
@@ -1666,24 +1658,12 @@ impl ClothSim {
                 self.sweep_back,
             );
             self.sweep_back = !self.sweep_back;
-            // No vertex moves more than `(1 - SWEEP_SKIN)` of the
-            // thickness in the sweep: the contact pass left every free
-            // vertex at least the thickness from the colliders, so each
-            // stays at least `SWEEP_SKIN` of it away, and a sweep pulling
-            // hard (a strip drawn over a thin bar) cannot take a vertex
-            // into a collider or through it. The cap's sweep moves its
-            // vertices tenths of a millimetre; the bound only acts on such
-            // pulls.
-            let reach = self.opts.thickness * (1.0 - SWEEP_SKIN);
-            let st = self.stiff.as_deref().expect("shape matching");
-            for (&i, &q) in self.free.iter().zip(&st.pre_sweep) {
-                let i = i as usize;
-                let d = sub(self.x[i], q);
-                let l2 = dot(d, d);
-                if l2 > reach * reach {
-                    self.x[i] = add(q, scale(d, reach / l2.sqrt()));
-                }
-            }
+            // A vertex the contact pass pushed sinks back along its push by
+            // at most `1 - SWEEP_SKIN` of the thickness (`bound_sweep`), so
+            // the sweep cannot draw it into or through that collider; the
+            // rest of the sweep is left as it is (no bound away from
+            // colliders, nor at thickness 0 beyond the push direction).
+            bound_sweep(&mut self.x, &self.free, &self.scratch.collide, self.opts.thickness * (1.0 - SWEEP_SKIN));
             // The first pass's pushes count for friction as far as they
             // still hold after the sweep: the part of each push the sweep
             // took back was no normal impulse.
@@ -2385,6 +2365,26 @@ fn sweep_block(
     }
 }
 
+/// Holds each vertex the contact pass pushed (`collide[k]`, for free vertex
+/// `free[k]`: the position it left and the sum of its pushes) within `sink`
+/// of where the pass left it along the push's direction, so the stretch
+/// sweep after that pass may draw it back into the contact skin by at most
+/// `sink` (and never through a collider); its other motion is free.
+fn bound_sweep(x: &mut [Point3], free: &[u32], collide: &[(Point3, Vec3, f32, Vec3)], sink: f32) {
+    for (c, &i) in collide.iter().zip(free) {
+        let n2 = dot(c.1, c.1);
+        if c.2 <= 0.0 || n2 <= 0.0 {
+            continue;
+        }
+        let n = scale(c.1, 1.0 / n2.sqrt());
+        let i = i as usize;
+        let dn = dot(sub(x[i], c.0), n);
+        if dn < -sink {
+            x[i] = add(x[i], scale(n, -sink - dn));
+        }
+    }
+}
+
 /// One XPBD stretch update of constraint `k` on a block's slice of the
 /// positions (`xs[0]` is vertex `off`); `lam` is its impulse so far.
 #[inline(always)]
@@ -2623,4 +2623,3 @@ mod tests;
 mod tests_moving;
 #[cfg(test)]
 mod tests_stiff;
-

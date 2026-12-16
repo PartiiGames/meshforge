@@ -4027,19 +4027,18 @@ more (in proportion to the cluster's radius in edges), so a region keeps
 to its pins. Radii in metres and that pin weight make the result the
 same at any mesh density: a cap at 2.2k, 5.1k and 10.6k vertices has the
 same front (within 0.3 mm of its model), strain (1 to 2 %) and no
-ripples. Measured at 8 substeps, a
-10 cm strip clamped at one end (bend 1e-3) drops 3.6 mm at
-`shape_stiffness` 1e5 and 2.6 mm at 1e7, against 98 mm without; the sag
-does not keep falling as the stiffness grows (the stretch and bending
-passes set it). `regions[].shape_stiffness` sets it per part;
-`shape_radius` below one mean edge is raised to it; an explicit
-`shape_radius` of 4 mean edges gives the cluster sizes of earlier
-releases.
-With shape matching, touching cloth rests between half and the whole
-`thickness` from a collider (a stretch sweep and a contact pass to half
-the thickness follow each substep's contact pass, so the strain where it
-touches does not grow on finer meshes); with `self_collision` they do not
-run, and that strain grows about as 1 / edge. The presets `twill` (3e4), `twill_structured` and `felt` (1e5)
+ripples. Measured at 8 substeps, a 10 cm strip clamped at one end (bend
+1e-3) drops 3.6 mm at `shape_stiffness` 1e5 and 2.6 mm at 1e7, against
+98 mm without; the sag does not keep falling as the stiffness grows (the
+stretch and bending passes set it). `regions[].shape_stiffness` sets it
+per part; `shape_radius` below one mean edge is raised to it; an
+explicit `shape_radius` of 4 mean edges gives the cluster sizes of
+earlier releases. With shape matching, touching cloth rests between half
+and the whole `thickness` from a collider (a stretch sweep and a contact
+pass to half the thickness follow each substep's contact pass, so the
+strain where it touches does not grow on finer meshes); with
+`self_collision` they do not run, and that strain grows about as one
+over the edge length. The presets `twill` (3e4), `twill_structured` and `felt` (1e5)
 turn it on. With it, 8 substeps hold the shape: a 2.2k-vertex cap
 (`examples/cloth_cap.rs`, preset twill, 8 substeps, `stretch_iterations`
 2) has its front within 0.3 mm of the modelled shape, strain under 2 %

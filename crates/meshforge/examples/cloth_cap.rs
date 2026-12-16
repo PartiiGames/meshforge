@@ -68,6 +68,7 @@ fn main() {
                     "--stretch" => o.stretch = val(),
                     "--density" => o.density = val(),
                     "--damping" => o.damping = val(),
+                    "--thickness" => o.thickness = val(),
                     "--front-bend" => r.front_bend = val(),
                     "--front-stretch" => r.front_stretch = val(),
                     "--iters" => o.solver_iterations = val() as u32,

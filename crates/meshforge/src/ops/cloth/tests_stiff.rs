@@ -306,20 +306,38 @@ fn the_sweep_after_contact_keeps_a_bar_out() {
     assert!(resting > 0, "the strip does not rest on the bar");
     assert_eq!((inside, through, under), (0, 0, 0), "vertices inside, edges through, vertices under the bar");
     // A 3 mm bar, thinner than twice the thickness, at 20 g: the sweep alone
-    // (6ed3ddf) left 4 vertices inside it; the contact pass after it keeps
+    // (6ed3ddf) left 3 vertices inside it; the contact pass after it keeps
     // every vertex out (edges may still cut a collider this thin).
-    let (inside, ..) = strip_on_a_bar(0.003, 0.005, 196.0);
-    eprintln!("bar 3 mm, 20 g: inside {inside}");
-    assert_eq!(inside, 0, "vertices inside the thin bar");
+    let (inside, _, under, _) = strip_on_a_bar(0.003, 0.005, 196.0);
+    eprintln!("bar 3 mm, 20 g: inside {inside}, beneath {under}");
+    assert_eq!((inside, under), (0, 0), "vertices inside, beneath the thin bar");
+}
+
+#[test]
+fn the_sweep_bound_holds_pushed_vertices_along_their_push() {
+    // Vertex 0 was pushed up 1 mm to y = 5 mm, then a sweep drew it down
+    // 25 mm (through any bar thinner than that) and 1 mm sideways: it comes
+    // back to 2.5 mm below where the push left it, the sideways move kept.
+    // Vertex 1 was not pushed: left as the sweep put it. Vertex 2 was
+    // pushed and moved away from the collider: kept.
+    let mut x: Vec<Point3> = vec![[0.001, -0.02, 0.0], [0.0, -0.03, 0.0], [0.0, 0.009, 0.0]];
+    let collide = vec![
+        ([0.0, 0.005, 0.0], [0.0, 0.001, 0.0], 0.001, [0.0; 3]),
+        ([0.0, 0.0, 0.0], [0.0; 3], 0.0, [0.0; 3]),
+        ([0.0, 0.005, 0.0], [0.0, 0.002, 0.0], 0.002, [0.0; 3]),
+    ];
+    bound_sweep(&mut x, &[0, 1, 2], &collide, 0.0025);
+    assert!((x[0][0] - 0.001).abs() < 1e-7 && (x[0][1] - 0.0025).abs() < 1e-7, "{:?}", x[0]);
+    assert_eq!(x[1], [0.0, -0.03, 0.0]);
+    assert_eq!(x[2], [0.0, 0.009, 0.0]);
 }
 
 #[test]
 fn stiff_cloth_friction_follows_coulomb_on_a_slope() {
     // A stiff square (shape matching) on a 16.7° slope (tan 0.3), no pins:
     // with friction 0.5 it holds; with 0.2 it slides down at about
-    // g (sin - 0.2 cos) = 0.94 m/s², 0.47 m in a second. Friction fed the
-    // contact pushes the sweep after the contact pass takes back would hold
-    // it at 0.2 too. No damping, so the slide is the textbook one.
+    // g (sin - 0.2 cos) = 0.94 m/s², 0.47 m in a second. No damping, so the
+    // slide is the textbook one.
     let n_side = 8u32;
     let ang = 0.3f32.atan();
     let (c, sn) = (ang.cos(), ang.sin());
