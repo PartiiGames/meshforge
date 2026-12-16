@@ -213,15 +213,20 @@ impl Garment {
     /// [`Fit::waist_inset`] by more than 1 mm).
     pub fn warnings(&self) -> Vec<String> {
         let mut w: Vec<String> = self.strain_warning().into_iter().collect();
-        if self.crossings > 0 {
+        if !self.crossings_complete {
             w.push(format!(
-                "the shirt starts with {} triangle pairs passing through each other (sharp folds the relaxation could not open); turn on self_collision in cloth_simulate, or try other sizes",
+                "the shirt's crossing check stopped at its cap ({UNTANGLE_TESTS_PER_TRIANGLE} tests per triangle) with {} triangle pairs found passing through each other, so there may be more (crossings is a lower bound) and the untangle step stopped there",
+                self.crossings
+            ));
+        } else if self.crossings > 0 {
+            w.push(format!(
+                "the shirt starts with {} triangle pairs passing through each other (sharp folds the relaxation could not open, mostly where spare fabric has nothing under it); in a sweep of the option space, shirts that cross mostly have a shallow armhole_depth, a short length or a large chest: try a deeper armhole_depth, a longer length or a smaller chest",
                 self.crossings
             ));
         }
         if self.neck_stretch > NECK_STRETCH_WARNING {
             w.push(format!(
-                "the neckline is stretched to {:.2} x its pattern length to go round the form's neck (over {NECK_STRETCH_WARNING}); use a larger neck_width",
+                "the neckline is stretched to {:.2} x its pattern length on this form (over {NECK_STRETCH_WARNING}): neck_width does not suit it; try a narrower neckline if it sits low and wide on the shoulders, a wider one if it is stretched round the neck",
                 self.neck_stretch
             ));
         }
@@ -248,6 +253,10 @@ impl Garment {
 
 /// Narrowest sleeve at the bicep (half width, m).
 const MIN_BICEP_HALF: f64 = 0.03;
+
+/// The neckline's edge in a body panel ([`body_panel`]'s order: hem,
+/// side_r, armhole_r, shoulder_r, neck, ...).
+pub(crate) const NECK_EDGE: usize = 4;
 
 /// Panel indices of a T-shirt.
 pub(crate) const FRONT: usize = 0;
@@ -760,6 +769,10 @@ pub struct Garment {
     /// are opened; 0 on the forms and options tested (a warning
     /// otherwise).
     pub crossings: usize,
+    /// Whether the last crossing scan finished: false when it stopped at
+    /// its cap (64 triangle-pair tests per triangle), so `crossings` is a
+    /// lower bound (a warning).
+    pub crossings_complete: bool,
     /// The neckline's length as returned over its pattern length. The
     /// neckline is a rib band, stretched on purpose, so it is exempt from
     /// the 1 % size bar the hem and cuffs meet: the default measures 1.15
@@ -869,7 +882,6 @@ pub fn tshirt(
         &pins_c,
         collider,
         CLEAR,
-        0,
     );
     if p.target_vertices > coarse_n {
         let fine = Level::new(p, &pat, p.target_vertices)?;
@@ -883,7 +895,6 @@ pub fn tshirt(
             &pins_f,
             collider,
             CLEAR,
-            0,
         );
         relax(
             &mut xf,
@@ -900,7 +911,6 @@ pub fn tshirt(
             &pins_f,
             collider,
             CLEAR,
-            0,
         );
         level = fine;
         x = xf;
@@ -925,7 +935,8 @@ pub fn tshirt(
         pattern: pat,
         waist_inset: waist.inset as f32,
         fit: p.fit,
-        crossings,
+        crossings: crossings.left,
+        crossings_complete: crossings.complete,
         neck_stretch: neck_stretch as f32,
     })
 }
@@ -933,10 +944,9 @@ pub fn tshirt(
 /// The neckline (the front and back neck edges, one loop) as long as it
 /// is at `x` over its pattern length.
 fn neck_stretch(sewn: &Sewn, x: &[[f64; 3]]) -> f64 {
-    const NECK: usize = 4;
     let (mut l3, mut lp) = (0.0, 0.0);
     for pi in [FRONT, BACK] {
-        let (pts, pp, pv) = (&sewn.edge_points[pi][NECK], &sewn.panel_points[pi], &sewn.panel_vertex[pi]);
+        let (pts, pp, pv) = (&sewn.edge_points[pi][NECK_EDGE], &sewn.panel_points[pi], &sewn.panel_vertex[pi]);
         for w in pts.windows(2) {
             let (a, b) = (pp[w[0] as usize], pp[w[1] as usize]);
             lp += ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
@@ -952,12 +962,18 @@ fn neck_stretch(sewn: &Sewn, x: &[[f64; 3]]) -> f64 {
 }
 
 /// Opens the creases where the relaxed shirt passes through itself: while
-/// any triangles cross (at most [`UNTANGLE_ROUNDS`] rounds), the vertices
-/// of the crossing triangles and their neighbours `ring` edges out are
-/// smoothed (each moved halfway to the mean of its neighbours, pins kept,
-/// [`UNTANGLE_SMOOTH`] times), then pushed out of the form again. Bounded:
-/// one crossing test per round, smoothing only near the crossings.
-/// Returns the crossing pairs left.
+/// any triangles cross (at most [`UNTANGLE_ROUNDS`] rounds), the corners of
+/// the crossing triangles are smoothed (each moved halfway to the mean of
+/// its neighbours, [`UNTANGLE_SMOOTH`] times), pulled back towards their
+/// pattern lengths ([`UNTANGLE_RESTORE`] passes) and pushed out of the
+/// form. Pins never move. Boundary vertices (hems, cuffs, neckline) are
+/// not smoothed (smoothing pulls an open edge in), but the pull back to
+/// the pattern lengths and the push out of the form move them like any
+/// other (excluding them there leaves 7 crossings on the capsule form's
+/// 6000-vertex shirt; with them, none). Bounded:
+/// one capped crossing scan per round plus one to count what is left (at
+/// most [`UNTANGLE_TESTS_PER_TRIANGLE`] triangle-pair tests per triangle;
+/// a scan that stops there ends the step, and its count is a lower bound).
 fn untangle(
     x: &mut [[f64; 3]],
     tris: &[[u32; 3]],
@@ -965,10 +981,9 @@ fn untangle(
     pins: &[u32],
     cols: &[ClothCollider],
     clear: f64,
-    ring: usize,
-) -> usize {
+) -> Untangled {
     if tris.is_empty() {
-        return 0;
+        return Untangled { left: 0, complete: true };
     }
     let n = x.len();
     let mut adj: Vec<Vec<u32>> = vec![Vec::new(); n];
@@ -1009,40 +1024,32 @@ fn untangle(
             i = j;
         }
     }
-    let mut left = 0;
+    let max_tests = UNTANGLE_TESTS_PER_TRIANGLE * tris.len() as u64;
+    let scan = |x: &[[f64; 3]]| {
+        crate::ops::cloth::crossings_triangles_capped(&super::to_points(x), tris, max_tests, UNTANGLE_KEEP)
+    };
     #[cfg(test)]
     if NO_UNTANGLE.with(|c| c.get()) {
-        return crate::ops::cloth::crossings_triangles(&super::to_points(x), tris).len();
+        let c = scan(x);
+        return Untangled { left: c.count, complete: c.complete };
     }
-    for _ in 0..UNTANGLE_ROUNDS {
-        let pts = super::to_points(x);
-        let c = crate::ops::cloth::crossings_triangles(&pts, tris);
-        left = c.len();
-        if c.is_empty() {
-            break;
+    let mut round = 0;
+    loop {
+        let c = scan(x);
+        if c.count == 0 || !c.complete || round == UNTANGLE_ROUNDS {
+            return Untangled { left: c.count, complete: c.complete };
         }
-        // The region: crossing triangles' corners, grown `ring` times.
+        round += 1;
+        // The region: the crossing triangles' corners.
         let mut inr = vec![false; n];
         let mut region: Vec<u32> = Vec::new();
-        for [i, j] in &c {
+        for [i, j] in &c.pairs {
             for &v in tris[*i as usize].iter().chain(tris[*j as usize].iter()) {
                 if !inr[v as usize] {
                     inr[v as usize] = true;
                     region.push(v);
                 }
             }
-        }
-        for _ in 0..ring {
-            let mut add = Vec::new();
-            for &v in &region {
-                for &w in &adj[v as usize] {
-                    if !inr[w as usize] {
-                        inr[w as usize] = true;
-                        add.push(w);
-                    }
-                }
-            }
-            region.extend(add);
         }
         region.sort_unstable();
         for _ in 0..UNTANGLE_SMOOTH {
@@ -1093,35 +1100,90 @@ fn untangle(
         }
         for &v in &region {
             let v = v as usize;
-            if fixed[v] {
-                continue;
-            }
-            let q = &mut x[v];
-            for col in cols {
-                let pf = [q[0] as f32, q[1] as f32, q[2] as f32];
-                if let Some(hit) = col.query(pf, 0.05) {
-                    if (hit.signed_distance as f64) < clear {
-                        for k in 0..3 {
-                            q[k] = hit.point[k] as f64 + hit.normal[k] as f64 * clear;
-                        }
-                    }
-                }
+            if !fixed[v] {
+                push_out(&mut x[v], cols, clear);
             }
         }
     }
-    left
 }
 
+/// What [`untangle`] left: crossing triangle pairs, and whether its last
+/// scan was complete (else `left` is a lower bound).
+#[derive(Clone, Copy, Debug)]
+struct Untangled {
+    left: usize,
+    complete: bool,
+}
+
+/// Pushes `q` out of the form to `clear` outside: pushed out of one piece
+/// of the form, a point can land in another (out of an arm into the
+/// torso), so all are asked again until none pushes (at most 4 rounds).
+/// Returns how far the point is past the clearance (0 when it was pushed;
+/// at most 0.04 m, the slack the relaxation may move it unchecked).
+fn push_out(q: &mut [f64; 3], cols: &[ClothCollider], clear: f64) -> f64 {
+    let mut sl = 0.04f64;
+    for _ in 0..4 {
+        let mut pushed = false;
+        sl = 0.04;
+        for col in cols {
+            let pf = [q[0] as f32, q[1] as f32, q[2] as f32];
+            if let Some(hit) = col.query(pf, 0.05) {
+                let sd = hit.signed_distance as f64;
+                if sd < clear {
+                    for k in 0..3 {
+                        q[k] = hit.point[k] as f64 + hit.normal[k] as f64 * clear;
+                    }
+                    pushed = true;
+                    sl = 0.0;
+                } else {
+                    sl = sl.min(sd - clear);
+                }
+            }
+        }
+        if !pushed {
+            break;
+        }
+    }
+    sl
+}
+
+/// Most untangle rounds (each one crossing scan; one more scan counts what
+/// is left).
 const UNTANGLE_ROUNDS: usize = 12;
+/// Smoothing passes over a round's region.
+const UNTANGLE_SMOOTH: usize = 4;
+/// Passes back towards the pattern lengths over a round's region.
+const UNTANGLE_RESTORE: usize = 4;
 
 #[cfg(test)]
 thread_local! {
     /// Measurements and tests only: the shirt as before crossings were
-    /// opened (its creases still crossing).
-    pub(crate) static NO_UNTANGLE: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    /// opened (its creases still crossing). Set through [`NoUntangle`].
+    static NO_UNTANGLE: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
-const UNTANGLE_SMOOTH: usize = 4;
-const UNTANGLE_RESTORE: usize = 4;
+
+/// Tests only: while it lives, `tshirt` on this thread leaves the creases
+/// crossing (the untangle step only counts).
+#[cfg(test)]
+pub(crate) struct NoUntangle;
+#[cfg(test)]
+impl NoUntangle {
+    pub(crate) fn new() -> NoUntangle {
+        NO_UNTANGLE.with(|c| c.set(true));
+        NoUntangle
+    }
+}
+#[cfg(test)]
+impl Drop for NoUntangle {
+    fn drop(&mut self) {
+        NO_UNTANGLE.with(|c| c.set(false));
+    }
+}
+/// Most triangle-pair tests one untangle scan makes, per triangle (about 10
+/// on the default shirt; a scan stopping here ends the step).
+const UNTANGLE_TESTS_PER_TRIANGLE: u64 = 64;
+/// Crossing pairs one untangle round works on (all are counted).
+const UNTANGLE_KEEP: usize = 4096;
 
 /// Vertices of the coarse level the shape is relaxed on.
 const COARSE_VERTICES: u32 = 1500;
@@ -1625,33 +1687,7 @@ fn relax(
             // Within 5 cm: the shirt starts outside and a sweep moves a
             // point far less, so a point deeper inside is never missed.
             // Nothing within 5 cm: safe until it moves 4 cm.
-            // Pushed out of one piece of the form, a point can land in
-            // another (out of an arm into the torso): ask all of them
-            // again until none pushes (at most 4 rounds).
-            let mut sl = 0.04f64;
-            for _ in 0..4 {
-                let mut pushed = false;
-                sl = 0.04;
-                for col in cols {
-                    let pf = [q[0] as f32, q[1] as f32, q[2] as f32];
-                    if let Some(hit) = col.query(pf, 0.05) {
-                        let sd = hit.signed_distance as f64;
-                        if sd < clear {
-                            for k in 0..3 {
-                                q[k] = hit.point[k] as f64 + hit.normal[k] as f64 * clear;
-                            }
-                            pushed = true;
-                            sl = 0.0;
-                        } else {
-                            sl = sl.min(sd - clear);
-                        }
-                    }
-                }
-                if !pushed {
-                    break;
-                }
-            }
-            slack[i] = sl;
+            slack[i] = push_out(q, cols, clear);
             last[i] = *q;
         }
     };
@@ -2331,6 +2367,13 @@ mod tests {
                 }
                 Err(e) => bad.push(format!("#{i} {e} {p:?}")),
                 Ok(g) => {
+                    if std::env::var_os("GARMENT_SWEEP_PRINT").is_some() {
+                        // Which sizes the crossing shirts have.
+                        eprintln!(
+                            "SWEEPSET chest {} length {} sleeve_length {} cuff {} armhole_depth {} crossings {}",
+                            p.chest, p.length, p.sleeve_length, p.cuff, p.armhole_depth, g.crossings
+                        );
+                    }
                     crossed += usize::from(g.crossings > 0);
                     crossing_pairs += g.crossings;
                     let (_, nonman) = edge_report(&g.triangles);
@@ -2946,7 +2989,7 @@ mod tests {
 
     /// Shirts of the option sweep (160 sets on the built-in form) that
     /// still cross themselves after the creases are opened: the measured
-    /// count on the default 160 sets (29 of 54 sewn, 45,092 pairs, most
+    /// count on the default 160 sets (29 of 54 sewn, 36,153 pairs, most
     /// on extreme sizes), held
     /// so it cannot grow. The goal is 0.
     const SWEEP_CROSSED_MAX: usize = 29;
@@ -2993,7 +3036,12 @@ mod tests {
             let mut far = g.clone();
             far.neck_stretch = NECK_STRETCH_WARNING + 0.05;
             let w = far.warnings();
-            assert!(w.len() == 1 && w[0].contains("neck_width"), "{w:?}");
+            // Both directions are named: the stretch alone does not say
+            // which way the size is off.
+            assert!(
+                w.len() == 1 && w[0].contains("neck_width") && w[0].contains("narrower") && w[0].contains("wider"),
+                "{w:?}"
+            );
         }
         // Wider, shallower necklines stretch less on the dress forms but
         // not to 1 % (measured floor: 1.057 at 0.25 x 0.03); a very wide
@@ -3009,6 +3057,25 @@ mod tests {
         assert!(g.warnings().iter().any(|w| w.contains("neck_width")), "{:?}", g.warnings());
     }
 
+    /// The crossings warnings: sizes to try when pairs are left, and a
+    /// lower bound when the scan stopped at its cap (no size advice then).
+    #[test]
+    fn the_crossings_warnings_name_sizes_or_a_lower_bound() {
+        let g = tshirt(&TshirtParams { target_vertices: 600, ..Default::default() }, None).unwrap();
+        assert!((g.crossings, g.crossings_complete) == (0, true) && g.warnings().is_empty(), "{:?}", g.warnings());
+        let mut left = g.clone();
+        left.crossings = 3;
+        let w = left.warnings();
+        assert!(w.len() == 1 && w[0].contains("3 triangle pairs"), "{w:?}");
+        for f in ["armhole_depth", "length", "chest"] {
+            assert!(w[0].contains(f), "{f}: {w:?}");
+        }
+        assert!(!w[0].contains("self_collision"), "{w:?}");
+        left.crossings_complete = false;
+        let w = left.warnings();
+        assert!(w.len() == 1 && w[0].contains("with 3 triangle pairs") && w[0].contains("lower bound"), "{w:?}");
+    }
+
     #[test]
     fn the_default_shirt_does_not_cross_itself_on_any_form() {
         for (name, f) in forms() {
@@ -3021,9 +3088,10 @@ mod tests {
             // the shirt with its creases left as they were (measured: at
             // most 0.32 %, a cuff on the capsule).
             let (loops, _) = sizes(&g);
-            NO_UNTANGLE.with(|c| c.set(true));
-            let g0 = tshirt(&TshirtParams::default(), Some((&f.0, &f.1))).unwrap();
-            NO_UNTANGLE.with(|c| c.set(false));
+            let g0 = {
+                let _off = NoUntangle::new();
+                tshirt(&TshirtParams::default(), Some((&f.0, &f.1))).unwrap()
+            };
             let (loops0, _) = sizes(&g0);
             assert_eq!(loops.len(), 4, "{name}: {loops:?}");
             for k in [0, 1, 3] {
@@ -3130,7 +3198,7 @@ mod tests {
     fn crossings_before_and_after() {
         for (name, f) in forms() {
             for off in [true, false] {
-                NO_UNTANGLE.with(|c| c.set(off));
+                let _off = off.then(NoUntangle::new);
                 let t0 = std::time::Instant::now();
                 let g = tshirt(&TshirtParams::default(), Some((&f.0, &f.1))).unwrap();
                 let ms = t0.elapsed().as_secs_f64() * 1e3;
@@ -3146,7 +3214,6 @@ mod tests {
                 );
             }
         }
-        NO_UNTANGLE.with(|c| c.set(false));
     }
 
     /// Random valid sets on the three forms: how many shirts still cross.
@@ -3193,7 +3260,7 @@ mod tests {
             }
         }
         for (name, f) in forms() {
-            NO_UNTANGLE.with(|c| c.set(true));
+            let off = NoUntangle::new();
             // (crossings, p95 strain, loop sizes) per set.
             type Probe = (usize, f32, Vec<(f64, f64)>);
             let before: Vec<Option<Probe>> = sets
@@ -3213,7 +3280,7 @@ mod tests {
                 before.iter().flatten().count()
             );
             {
-                NO_UNTANGLE.with(|c| c.set(false));
+                drop(off);
                 let (mut crossed, mut pairs, mut ms, mut p95, mut dloop, mut dp95) =
                     (0, 0, 0.0, Vec::new(), 0.0f64, 0.0f32);
                 for (p, bf) in sets.iter().zip(&before) {
@@ -3241,7 +3308,38 @@ mod tests {
                 );
             }
         }
-        NO_UNTANGLE.with(|c| c.set(false));
+    }
+
+    /// The untangle scans' cost: triangle-pair tests per triangle and time
+    /// per uncapped scan on the default shirts, and a whole 200k-vertex
+    /// shirt on the armless form (`--ignored --nocapture`).
+    #[test]
+    #[ignore = "timing: untangle scan cost"]
+    fn untangle_scan_cost() {
+        let big = std::env::var("UNTANGLE_BIG").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(200_000);
+        for (name, f) in forms() {
+            for target in [6000u32, big] {
+                if target == big && name != "armless" {
+                    continue;
+                }
+                let p = TshirtParams { target_vertices: target, ..Default::default() };
+                let t0 = std::time::Instant::now();
+                let g = tshirt(&p, Some((&f.0, &f.1))).unwrap();
+                let ms = t0.elapsed().as_secs_f64() * 1e3;
+                let t1 = std::time::Instant::now();
+                let c = crate::ops::cloth::crossings_triangles_capped(&g.positions, &g.triangles, u64::MAX, 16);
+                let scan = t1.elapsed().as_secs_f64() * 1e3;
+                println!(
+                    "UNTANGLE_COST {name} target {target}: {} vertices, {} triangles, tshirt {ms:.0} ms, scan {scan:.1} ms, {:.2} tests per triangle, crossings {} (complete {}), warnings {:?}",
+                    g.positions.len(),
+                    g.triangles.len(),
+                    c.tests as f64 / g.triangles.len() as f64,
+                    g.crossings,
+                    g.crossings_complete,
+                    g.warnings()
+                );
+            }
+        }
     }
 
     /// Writes form + shirt GLBs before and after opening the creases, for
@@ -3259,7 +3357,7 @@ mod tests {
         };
         for (name, f) in forms() {
             for off in [true, false] {
-                NO_UNTANGLE.with(|c| c.set(off));
+                let _off = off.then(NoUntangle::new);
                 let g = tshirt(&TshirtParams::default(), Some((&f.0, &f.1))).unwrap();
                 let mut scene = crate::Scene::new();
                 scene.add_object("form", mesh(&f.0, &f.1), None);
@@ -3272,6 +3370,5 @@ mod tests {
                 .unwrap();
             }
         }
-        NO_UNTANGLE.with(|c| c.set(false));
     }
 }

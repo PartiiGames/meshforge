@@ -190,6 +190,23 @@ fn cloth_moving_hash() -> u64 {
     h
 }
 
+/// The default T-shirt (1500 vertices) on the armless dress form, through
+/// the `garment` command: FNV-1a 64 over its positions as f32 bits. Unlike
+/// the default form with arms (GARMENT_HASH), this shirt's creases cross
+/// after the relaxation, so the untangle step moves it: its scans and
+/// moves must agree across native, wasm32, rayon and no-rayon.
+fn garment_armless_hash() -> u64 {
+    let batch = r#"[{"op":"garment","kind":"dress_form","arms":false},{"op":"garment","kind":"tshirt","form":"dress_form","target_vertices":1500}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for x in s.preview_buffers("tshirt", false).unwrap().positions {
+        fnv(&mut h, &x.to_bits().to_le_bytes());
+    }
+    h
+}
+
 fn cloth_self_hash() -> u64 {
     cloth_self_hash_with(true)
 }
@@ -200,6 +217,7 @@ pub fn run() {
     println!("    (\"cloth/drape\", 0x{:016x}),", cloth_drape_hash());
     println!("    (\"cloth/self\", 0x{:016x}),", cloth_self_hash());
     println!("    (\"cloth/moving\", 0x{:016x}),", cloth_moving_hash());
+    println!("    (\"garment/armless\", 0x{:016x}),", garment_armless_hash());
     let Some(d) = dir() else {
         println!("SKIP: testdata/cc0 not found");
         return;

@@ -134,8 +134,8 @@ fn a_clean_sewn_garment_has_no_crossings() {
 }
 
 /// The default shirt on the armless dress form with its creases left as
-/// the relaxation makes them (the untangle step off: the returned shirt
-/// has none), so it crosses: of our face pairs, those sharing no vertex
+/// the relaxation makes them (the untangle step off, `NoUntangle`: the
+/// returned shirt has none), so it crosses: of our face pairs, those sharing no vertex
 /// are the crate's other, independently written self-intersection check's
 /// (sweep and prune, a tolerance band; it skips every pair sharing a
 /// vertex); ours add folds through a 1-ring neighbour. Both counts are
@@ -143,10 +143,10 @@ fn a_clean_sewn_garment_has_no_crossings() {
 #[test]
 fn shirt_crossings_match_self_intersections() {
     let (fp, ft) = crate::ops::garment::dress_form(48);
-    crate::ops::garment::NO_UNTANGLE.with(|c| c.set(true));
-    let g = tshirt(&TshirtParams::default(), Some((&fp, &ft)));
-    crate::ops::garment::NO_UNTANGLE.with(|c| c.set(false));
-    let g = g.unwrap();
+    let g = {
+        let _off = crate::ops::garment::NoUntangle::new();
+        tshirt(&TshirtParams::default(), Some((&fp, &ft))).unwrap()
+    };
     let idx: Vec<u32> = g.triangles.iter().flatten().copied().collect();
     let m = Mesh::from_triangles(&g.positions, &idx).unwrap();
     let ours = crossings(&m);

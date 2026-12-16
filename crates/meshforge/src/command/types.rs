@@ -4013,7 +4013,8 @@ pub struct GarmentInfo {
     pub crossings: usize,
     /// The neckline's length over its pattern length: a rib band, exempt
     /// from the 1 % size bar (about 1.15 by default on the built-in form;
-    /// a warning over 1.2).
+    /// a warning over 1.2). 0: not reported (a reply from an older
+    /// version).
     #[serde(default)]
     pub neck_stretch: f32,
 }

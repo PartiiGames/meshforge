@@ -2023,16 +2023,25 @@ their pattern lengths (0.04 = 4 %), `waist_inset` how far each side seam
 came in at the waist (m; `fit`), and `crossings` how many triangle pairs
 pass through each other (0 normally: where the placed shirt folds so
 sharply under an arm or a sleeve that nearby triangles cross, the fold is
-smoothed open after each relaxation; a warning when any are left), and
-`neck_stretch` the neckline's length over its pattern length. The hem and
+smoothed open after each relaxation; a warning when any are left, naming
+the sizes most crossing shirts have: a shallow `armhole_depth`, a short
+`length`, a large `chest`), and `neck_stretch` the neckline's length over
+its pattern length (0 in a reply from an older version: not reported).
+Opening the creases costs at most 39 crossing scans per shirt (13 at
+each of 3 steps), each capped at 64 triangle-pair tests per triangle
+(about 6 on the shirts measured: about 16 ms at 6k vertices, 0.6 s at 200k,
+where the whole shirt takes 5.5 s); a scan that hits the cap ends the step, and `crossings` is then a
+lower bound, with a warning. The hem and
 cuffs come out within 1 % of their pattern lengths; the neckline is a rib
 band, stretched on purpose, and exempt from that bar: the default crew
 neck measures 1.15 on the built-in dress forms and 1.09 on a capsule
 torso (it is smaller than the form's neck base where its front drops,
 and the relaxation settles it there); wider, shallower necklines stretch
 less on the dress forms (1.06 at `neck_width` 0.25, `neck_depth` 0.03), but
-no size measured comes within 1 %. A warning names `neck_width` above 1.2
-(very wide necklines on a narrow-topped form).
+no size measured comes within 1 %. Above 1.2 a warning says `neck_width`
+does not suit the form and names both directions (narrower if the
+neckline sits low and wide on the shoulders, wider if it is stretched
+round the neck); measured: very wide necklines on a narrow-topped form.
 
 | field | default | |
 |---|---|---|

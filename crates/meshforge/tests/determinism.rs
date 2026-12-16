@@ -200,6 +200,24 @@ fn cloth_fan_hash() -> u64 {
     h
 }
 
+/// The default T-shirt (1500 vertices) on the armless dress form, through
+/// the `garment` command: FNV-1a 64 over its positions as f32 bits. Unlike
+/// the default form with arms (GARMENT_HASH), this shirt's creases cross
+/// after the relaxation, so the untangle step moves it: its scans and
+/// moves must agree across native, wasm32, rayon and no-rayon.
+#[cfg(feature = "command")]
+fn garment_armless_hash() -> u64 {
+    let batch = r#"[{"op":"garment","kind":"dress_form","arms":false},{"op":"garment","kind":"tshirt","form":"dress_form","target_vertices":1500}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for x in s.preview_buffers("tshirt", false).unwrap().positions {
+        fnv(&mut h, &x.to_bits().to_le_bytes());
+    }
+    h
+}
+
 // The pushes are cfg-gated per feature, so `vec![...]` does not fit.
 #[allow(clippy::vec_init_then_push)]
 fn cases() -> Vec<Case> {
@@ -230,6 +248,11 @@ fn cases() -> Vec<Case> {
     v.push(Case {
         name: "cloth/moving".to_string(),
         run: Box::new(cloth_moving_hash),
+    });
+    #[cfg(feature = "command")]
+    v.push(Case {
+        name: "garment/armless".to_string(),
+        run: Box::new(garment_armless_hash),
     });
 
     // Synthetic: a two-bone bent arm, a three-bone twist limb, a sphere on
@@ -436,6 +459,10 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // A cape pinned to a turning, moving box: same on native and wasm32
     // (bench-weights --det-hash under node), with and without rayon.
     ("cloth/moving", 0x4dc65d3ecb5bb98a, 0x4dc65d3ecb5bb98a),
+    // The default shirt on the armless dress form (the untangle step moves
+    // it): native and wasm32 (bench-weights --det-hash under node), with
+    // and without rayon.
+    ("garment/armless", 0x8bea890ffa9e8969, 0x8bea890ffa9e8969),
 ];
 
 fn expected(name: &str) -> Option<u64> {
