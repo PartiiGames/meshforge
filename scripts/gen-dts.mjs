@@ -768,6 +768,12 @@ const API = `declare module "meshforge" {
     panels: string[];
     /** How far each side seam comes in at the waist (m): fit's inset (regular 0.015, slim 0.03), less on a short shirt or a form with no room (then a warning says so); 0 for boxy. */
     waist_inset: number;
+    /** Triangle pairs of the shirt passing through each other as returned: 0 normally (sharp folds are opened after each relaxation); a warning otherwise. */
+    crossings: number;
+    /** Present (false) only when the crossing scan stopped at its cap (64 triangle-pair tests per triangle): crossings is then a lower bound, with a warning. */
+    crossings_complete?: false;
+    /** The neckline's length over its pattern length: a rib band, exempt from the 1 % size bar (about 1.15 on the built-in form by default; about 1.06 at neck_width 0.25, neck_depth 0.03); a warning over 1.2. */
+    neck_stretch: number;
     /** The band option (m), for the renderer. */
     band: number;
     /** Things worth knowing, e.g. a shirt that starts strained (p95_strain over 0.1: the sizes do not suit the form), or a fit that came in less than asked. */

@@ -169,24 +169,35 @@ impl GarmentMesh {
         self.g.render.triangles.iter().flatten().copied().collect()
     }
     /// `{vertices, triangles, pins, spacing, placed_strain, max_strain,
-    /// p95_strain, panels, waist_inset, band, warnings}` as JSON.
+    /// p95_strain, panels, waist_inset, crossings, crossings_complete (only
+    /// when false), neck_stretch, band, warnings}` as JSON.
     pub fn report_json(&self) -> String {
-        let g = &self.g;
-        json!({
-            "vertices": g.positions.len(),
-            "triangles": g.triangles.len(),
-            "pins": g.pins.len(),
-            "spacing": g.spacing,
-            "placed_strain": g.placed_strain,
-            "max_strain": g.max_strain,
-            "p95_strain": g.p95_strain,
-            "panels": g.pattern.panels.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
-            "waist_inset": g.waist_inset,
-            "band": self.band,
-            "warnings": g.warnings(),
-        })
-        .to_string()
+        report_json(&self.g, self.band)
     }
+}
+
+/// [`GarmentMesh::report_json`]'s body (tested with a capped shirt).
+fn report_json(g: &Garment, band: f32) -> String {
+    let mut r = json!({
+        "vertices": g.positions.len(),
+        "triangles": g.triangles.len(),
+        "pins": g.pins.len(),
+        "spacing": g.spacing,
+        "placed_strain": g.placed_strain,
+        "max_strain": g.max_strain,
+        "p95_strain": g.p95_strain,
+        "panels": g.pattern.panels.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
+        "waist_inset": g.waist_inset,
+        "crossings": g.crossings,
+        "neck_stretch": g.neck_stretch,
+        "band": band,
+        "warnings": g.warnings(),
+    });
+    // Like poke_through's `complete`: present only when false.
+    if !g.crossings_complete {
+        r["crossings_complete"] = json!(false);
+    }
+    r.to_string()
 }
 
 /// A crew-neck T-shirt sewn from front, back and sleeve panels around a
@@ -250,5 +261,23 @@ mod tests {
         assert_eq!(camel("back_neck_depth"), "backNeckDepth");
         assert_eq!(camel("chest"), "chest");
         assert_eq!(camel("target_vertices"), "targetVertices");
+    }
+
+    /// `crossings_complete` is in the report only when the scan stopped at
+    /// its cap (then with the lower-bound warning).
+    #[test]
+    fn the_report_says_when_the_crossing_count_is_a_lower_bound() {
+        let mut p = TshirtParams::default();
+        p.target_vertices = 600;
+        let mut g = tshirt(&p, None).unwrap();
+        let r: serde_json::Value = serde_json::from_str(&report_json(&g, 0.01)).unwrap();
+        assert!(r.get("crossings_complete").is_none(), "{r}");
+        g.crossings = 3;
+        g.crossings_complete = false;
+        let r: serde_json::Value = serde_json::from_str(&report_json(&g, 0.01)).unwrap();
+        assert_eq!(r["crossings_complete"], false, "{r}");
+        assert_eq!(r["crossings"], 3, "{r}");
+        let warnings = r["warnings"].as_array().unwrap();
+        assert!(warnings.iter().any(|w| w.as_str().unwrap().contains("lower bound")), "{r}");
     }
 }

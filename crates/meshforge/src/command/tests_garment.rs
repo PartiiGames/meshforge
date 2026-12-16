@@ -34,6 +34,14 @@ fn tshirt_on_a_dress_form_object_is_welded_tagged_and_drapes() {
         json!(["front", "back", "sleeves", "shoulders"])
     );
     let g = &r["garment"];
+    // A complete crossing count leaves `crossings_complete` out (like
+    // poke_through's `complete`); an older reply without it reads true,
+    // and a capped one says false.
+    assert!(g.get("crossings_complete").is_none(), "{g}");
+    let info: GarmentInfo = serde_json::from_value(g.clone()).unwrap();
+    assert!(info.crossings_complete, "{info:?}");
+    let capped = GarmentInfo { crossings_complete: false, ..info };
+    assert_eq!(serde_json::to_value(&capped).unwrap()["crossings_complete"], false);
     let n = g["vertices"].as_f64().unwrap();
     assert!((n / 1500.0 - 1.0).abs() < 0.05, "{g}");
     assert!(!g["pins"].as_array().unwrap().is_empty());
