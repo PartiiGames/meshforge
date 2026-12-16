@@ -132,3 +132,132 @@ fn a_strained_shirt_comes_with_a_warning() {
     );
     assert!(!r["warnings"].to_string().contains("stretched"), "{r}");
 }
+
+#[test]
+fn cap_is_sewn_blocked_tagged_measured_and_simulates() {
+    let mut s = Session::new();
+    let r = ok(&mut s, json!({"op":"garment","kind":"cap","target_vertices":1200}));
+    assert_eq!(r["object"], "cap");
+    assert_eq!(r["new_tags"], json!(["front", "crown", "band"]));
+    let g = &r["garment"];
+    assert_eq!(g["kind"], "cap");
+    assert_eq!(g["panels"].as_array().unwrap().len(), 6);
+    let c = &g["cap"];
+    let circ = c["circumference"].as_f64().unwrap();
+    assert!((circ / 0.58 - 1.0).abs() < 0.01, "{c}");
+    assert!((c["crown_height"].as_f64().unwrap() / 0.115 - 1.0).abs() < 0.03, "{c}");
+    assert_eq!(c["seams"].as_array().unwrap().len(), 6);
+    assert_eq!(c["cut_lines"].as_array().unwrap().len(), 6);
+    let q = ok(&mut s, json!({"op":"query","object":"cap","include":["counts","validate"]}));
+    let q = &q["query"];
+    assert_eq!(q["validate"]["valid"], true, "{q}");
+    assert_eq!(q["counts"]["boundary_loops"], 1, "{q}");
+    // It simulates from its blocked shape, the band pinned.
+    let c = ok(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"cap","pin":{"tag":"band"},"preset":"twill","frames":6,
+               "gravity":[0,-9.81,0],"substeps":8}),
+    );
+    assert!(c["cloth"]["max_strain"].as_f64().unwrap() < 0.1, "{c}");
+}
+
+#[test]
+fn custom_cap_pattern_and_cap_errors() {
+    let mut s = Session::new();
+    // The two-panel crown of docs/command-api.md.
+    let side = |n: &str| {
+        json!({"name":n,"edges":[
+            {"name":"band","points":[[-0.145,0],[0.145,0]]},
+            {"name":"right","points":[[0.145,0],[0.13,0.06],[0.08,0.12],[0,0.16]]},
+            {"name":"left","points":[[0,0.16],[-0.08,0.12],[-0.13,0.06],[-0.145,0]]}]})
+    };
+    let pattern = json!({"panels":[side("front"), side("back")],
+        "seams":[{"a":["front","right"],"b":["back","left"]},{"a":["back","right"],"b":["front","left"]}],
+        "front":["front"]});
+    let r = ok(&mut s, json!({"op":"garment","kind":"cap","target_vertices":800,"pattern":pattern}));
+    let c = &r["garment"]["cap"];
+    assert!((c["pattern_circumference"].as_f64().unwrap() - 0.58).abs() < 1e-6, "{c}");
+    for sm in c["seams"].as_array().unwrap() {
+        let (a, b) = (sm["flat_a"].as_f64().unwrap(), sm["sewn"].as_f64().unwrap());
+        // Two half-dome panels are far from a dome's gores: their seams
+        // gather, and the smoothed crown holds them 19-25 % short (the cap
+        // warns of it).
+        assert!(b / a < 1.01 && b / a > 0.7, "{sm}");
+    }
+    // Matched seams: no seam warning (only the compression one).
+    let ws = r["warnings"].as_array().cloned().unwrap_or_default();
+    assert!(ws.iter().all(|w| !w.as_str().unwrap().contains("seam ")), "{r}");
+    assert!(ws.iter().any(|w| w.as_str().unwrap().contains("shorter than its pattern")), "{r}");
+    let bad = |s: &mut Session, cmd: Value, field: &str| {
+        let e = err(s, cmd);
+        assert_eq!(e["field"], field, "{e}");
+    };
+    // A back panel 5 % taller: its seams about 3 % longer than the front's.
+    // Sewn (eased) with a warning naming each seam and both lengths;
+    // refused with strict_seams.
+    let mut tall = pattern.clone();
+    for e in tall["panels"][1]["edges"].as_array_mut().unwrap() {
+        for q in e["points"].as_array_mut().unwrap() {
+            q[1] = json!(q[1].as_f64().unwrap() * 1.05);
+        }
+    }
+    let r = ok(&mut s, json!({"op":"garment","kind":"cap","target_vertices":800,"pattern":tall}));
+    let w: Vec<&str> = r["warnings"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).filter(|w| w.starts_with("seam ")).collect();
+    assert_eq!(w.len(), 2, "{w:?}");
+    assert!(w[0].contains("front.right+back.left") && w[0].contains(" vs ") && w[0].contains("% apart"), "{w:?}");
+    let pct: f64 = w[0].split('(').nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
+    assert!(pct > 2.0 && pct < 4.0, "{w:?}");
+    let e = err(&mut s, json!({"op":"garment","kind":"cap","target_vertices":800,"pattern":tall,"strict_seams":true}));
+    assert_eq!(e["field"], "strict_seams", "{e}");
+    assert!(e.to_string().contains("front.right+back.left"), "{e}");
+    // strict_seams on matched seams sews as before.
+    ok(&mut s, json!({"op":"garment","kind":"cap","target_vertices":800,"pattern":pattern,"strict_seams":true}));
+    bad(&mut s, json!({"op":"garment","kind":"tshirt","strict_seams":true}), "kind");
+    bad(&mut s, json!({"op":"garment","kind":"cap","panel_count":4}), "panel_count");
+    bad(&mut s, json!({"op":"garment","kind":"cap","circumference":2.0}), "circumference");
+    bad(&mut s, json!({"op":"garment","kind":"cap","chest":1.0}), "kind");
+    bad(&mut s, json!({"op":"garment","kind":"tshirt","crown_height":0.1}), "kind");
+    bad(&mut s, json!({"op":"garment","kind":"dress_form","structured":false}), "kind");
+    bad(&mut s, json!({"op":"garment","kind":"cap","pattern":pattern,"panel_count":5}), "pattern");
+    bad(&mut s, json!({"op":"garment","kind":"cap","pattern":{"panels":[]}}), "pattern");
+    let mut p2 = pattern.clone();
+    p2["seams"][0]["a"][1] = json!("nope");
+    bad(&mut s, json!({"op":"garment","kind":"cap","pattern":p2}), "pattern");
+    // Unsewn sides: the band would not be one loop of band edges only, but
+    // a single panel sewn to nothing is a second loop.
+    let mut p3 = pattern.clone();
+    p3["panels"].as_array_mut().unwrap().push(side("extra"));
+    let e = err(&mut s, json!({"op":"garment","kind":"cap","pattern":p3}));
+    assert_eq!(e["code"], "invalid_argument", "{e}");
+    assert_eq!(e["field"], "pattern", "{e}");
+    assert!(e.to_string().contains("one loop"), "{e}");
+    assert!(e.to_string().contains("extra"), "the panel is named: {e}");
+}
+
+/// The cap in `web/test/wasm-session.test.mjs` (`CAP_POS_FNV`): its vertex
+/// positions must hash the same natively and in wasm (the shaping runs in
+/// `f64` in a fixed order with `libm` trigonometry; the solver is
+/// deterministic). Re-pin both together.
+#[test]
+fn cap_positions_hash_is_pinned() {
+    let mut s = Session::new();
+    let r = run(&mut s, json!({"op":"garment","kind":"cap","name":"cap","target_vertices":800}));
+    assert_eq!(r["ok"], true, "{r}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for o in &s.objects {
+        for v in o.mesh.vertices() {
+            for x in o.mesh.position(v) {
+                for b in x.to_bits().to_le_bytes() {
+                    h ^= b as u64;
+                    h = h.wrapping_mul(0x100_0000_01b3);
+                }
+            }
+        }
+    }
+    if std::env::var_os("MESHFORGE_PRINT_HASHES").is_some() {
+        println!("CAP_POS_FNV {h:x}");
+    }
+    assert_eq!(format!("{h:x}"), CAP_POS_FNV);
+}
+
+const CAP_POS_FNV: &str = "19adb4730141e32e";

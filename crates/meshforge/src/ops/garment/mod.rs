@@ -15,16 +15,25 @@
 //!   armhole, placed around a form ([`FormFit`]; the built-in
 //!   [`dress_form`] by default) and relaxed to its pattern lengths so the
 //!   simulation starts unstrained.
+//! - [`cap`]: a six- or five-panel baseball cap drafted from the head
+//!   circumference and crown height ([`CapParams`], [`cap_pattern`]), or
+//!   any crown pattern ([`cap_from_pattern`]), sewn, shaped on a hat block
+//!   by the cloth solver and measured against its pattern ([`CapMeasure`]).
 //!
 //! Units are metres; Y is up, the form faces +Z. The output is
 //! deterministic: the same input gives the same bits on every platform
 //! (the meshing runs in `f64` in a fixed order, and the placement's
 //! trigonometry goes through `libm`, not the platform's maths library).
 
+mod cap;
 mod form;
 mod mesh2d;
 mod tshirt;
 
+pub use cap::{
+    cap, cap_from_pattern, cap_pattern, Cap, CapHead, CapMeasure, CapOffHead, CapPanels, CapParams, CapPattern,
+    SeamMeasure, COMPRESSION_WARNING, MAX_CAP_VERTICES, OFF_HEAD_FRAMES, SEAM_MISMATCH_TOLERANCE, SOFT_CROWN_HEIGHT,
+};
 pub use form::{dress_form, FormFit, FORM_BASE};
 pub use tshirt::{tshirt, tshirt_pattern, Garment, TshirtParams, TshirtPattern, STRAIN_WARNING};
 
@@ -238,7 +247,7 @@ fn find(parent: &mut [u32], mut i: u32) -> u32 {
 
 /// Checks a pattern's shape: closed outlines, seams between existing
 /// edges, no edge in two seams.
-fn check_pattern(panels: &[Panel], seams: &[Seam]) -> Result<(), GarmentError> {
+pub(super) fn check_pattern(panels: &[Panel], seams: &[Seam]) -> Result<(), GarmentError> {
     if panels.is_empty() {
         return Err(GarmentError::BadPattern("no panels".into()));
     }

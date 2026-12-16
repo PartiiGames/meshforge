@@ -257,3 +257,7 @@ required-features = ["gltf"]
 [[example]]
 name = "cloth_cap"
 required-features = ["command"]
+
+[[example]]
+name = "cap_pattern"
+required-features = ["command"]

@@ -1757,17 +1757,17 @@ declare module "meshforge" {
     /** tree, rock: picks the variation; the same seed always builds the same mesh. Default 0. Range >= 0, <= 4294967295. */
     seed?: number;
   }
-  /** A garment sewn from a pattern, as a new object ready for cloth_simulate. tshirt: crew-neck T-shirt, front + back + two set-in sleeves (smooth outlines, even triangles, welded seams) placed around form (default: the built-in dress form) with its shoulder seams on the form's shoulders; corner UVs in pattern metres; tags front, back, sleeves, shoulders (pin those); reply garment {vertices, triangles, pins, spacing, p95_strain, max_strain, panels}. dress_form: the built-in torso form (y 0.9..1.52, facing +Z).
+  /** A garment sewn from a pattern, as a new object ready for cloth_simulate. tshirt: crew-neck T-shirt, front + back + two set-in sleeves (smooth outlines, even triangles, welded seams) placed around form (default: the built-in dress form) with its shoulder seams on the form's shoulders; corner UVs in pattern metres; tags front, back, sleeves, shoulders (pin those); reply garment {vertices, triangles, pins, spacing, p95_strain, max_strain, panels}. cap: a baseball cap crown, drafted (six or five panels) or your own pattern, sewn and settled on a head form (structured: front blocked first): Y up, front +Z, band at y 0; tags front, crown, band; pins = the band; reply garment.cap (measures: circumference, crown_height, seams flat vs sewn, ripple, cut_lines). dress_form: the built-in torso form (y 0.9..1.52, facing +Z).
    *  @example {"kind":"tshirt","op":"garment","target_vertices":3000} */
   export interface GarmentCommand {
     op: "garment";
     /** What to make. */
-    kind: "tshirt" | "dress_form";
+    kind: "tshirt" | "cap" | "dress_form";
     /** Object name. Default: the kind, made unique. */
     name?: string;
     /** tshirt: the object to fit around (closed, Y up, facing +Z, centred on the Y axis). Default: the built-in dress form. */
     form?: string;
-    /** tshirt: about this many vertices (lands within a few %). Default 6000. Range >= 500, <= 200000. */
+    /** tshirt, cap: about this many vertices (lands within a few %). Default tshirt 6000, cap 3000 (cap: at most 50000). Range >= 500, <= 200000. */
     target_vertices?: number;
     /** tshirt: chest circumference, m. Default 1.04. Range >= 0.4, <= 2.5. */
     chest?: number;
@@ -1791,6 +1791,20 @@ declare module "meshforge" {
     armhole_depth?: number;
     /** tshirt: sleeve cap height. Default 0.08. Range >= 0.02, <= 0.25. */
     cap_height?: number;
+    /** cap: head circumference, the band's length, m. Default 0.58. Range >= 0.3, <= 1. */
+    circumference?: number;
+    /** cap: band straight up to the crown point (0.3..2.5 x the band's radius); 0.095 when structured is false. Default 0.115. Range >= 0.03, <= 0.3. */
+    crown_height?: number;
+    /** cap: crown panels (6: two front panels with a centre seam; 5: one wide front panel). Default 6. Range >= 5, <= 6. */
+    panel_count?: number;
+    /** cap: allowance outside the seam line in the cutting lines (the mesh is the seam line). Default 0.01. Range >= 0, <= 0.03. */
+    seam_allowance?: number;
+    /** cap: front panels stiffened (buckram-backed) and blocked to stand off the forehead; false: soft, the crown lies on the head. Default true. */
+    structured?: boolean;
+    /** cap: your own crown pattern instead of the drafted one (seam lines, metres). Edges not in a seam must form one loop: the band. Not with panel_count, circumference or crown_height. */
+    pattern?: { panels: Array<{ name: string; edges: Array<{ name: string; points: Array<[number, number]> }> }>; seams: Array<{ a: [string, string]; b: [string, string] }>; front?: string[] };
+    /** cap: refuse a pattern whose seams' two edges differ in length by more than 1 % (false: sew them, the difference eased in, and warn naming the seam and both lengths). Default false. */
+    strict_seams?: boolean;
   }
   /** Adds 3D text: the string extruded along Z into closed, manifold solids (front faces +Z, reading along +X, Y up), in the built-in blocky font (A-Z a-z 0-9 . , ! ? - + = : ; ' " / ( ) _) or a font from load_font, with an optional round or chamfered bevel. Faces are tagged front, back, side and bevel (select with {"tag":"front"}). Returns text {glyphs, lines, width, height, drawn (only when it differs from the text without spaces), missing, font, bevel, bevel_reduced}; with per_glyph the object names are in created_objects only.
    *  @example {"depth":0.1,"name":"sign","op":"create_text","size":0.5,"text":"OPEN"} */

@@ -264,7 +264,7 @@ transform, a mirroring negative scale.</li>
 <tr><td><code>new_tags</code></td><td>face tags <code>object</code> has now that it did not have before (<code>extrude</code>: <code>["extrude_wall","extruded"]</code>; a new user tag). <code>create_primitive</code> does not list its positional tags (see "Tags")</td></tr>
 <tr><td><code>fit</code></td><td><code>shrinkwrap</code>: <code>{target, moved, max_displacement, flipped, flipped_faces, missed}</code></td></tr>
 <tr><td><code>cloth</code></td><td><code>cloth_simulate</code>: <code>{material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, colliders, moving, pins_bound, pin_drift}</code></td></tr>
-<tr><td><code>garment</code></td><td><code>garment</code> (kind <code>tshirt</code>): <code>{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels}</code></td></tr>
+<tr><td><code>garment</code></td><td><code>garment</code> (kinds <code>tshirt</code>, <code>cap</code>): <code>{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels}</code>, and for <code>cap</code> <code>cap {pattern_circumference, circumference, block_height, crown_height, band_radius, seams, ripple_rms, ripple_max, ripple_sign_changes, head_top, stand_off, head_gap_mean, head_gap_max, head_contact, cut_lines}</code></td></tr>
 <tr><td><code>snap</code></td><td><code>snap_to_surface</code>: <code>{target, point, normal, translate, rotation_deg}</code></td></tr>
 <tr><td><code>poke_through</code></td><td><code>check_poke_through</code>: <code>{against, clean, vertices, inside, max_depth, samples, crossings, crossing_points}</code></td></tr>
 <tr><td><code>placement</code></td><td><code>place</code>, <code>align</code>: <code>{on, moved}</code>; <code>place</code> adds <code>gap_closed</code>, <code>sink</code>, <code>contact_points</code>, <code>embed_max</code>, <code>missed</code>, <code>rotation_deg</code></td></tr>
@@ -1630,6 +1630,28 @@ form) with its shoulder seams on the form's shoulders, then relaxed
 towards its pattern lengths (on a coarse copy, so every resolution gets
 the same shape). Sizes in metres; defaults fit the built-in form with a
 little ease.</li>
+<li><code>cap</code>: a baseball cap crown, sewn from flat panels and shaped on a head
+form. The drafted pattern: six (or five, <code>panel_count: 5</code>: one wide front
+panel) curved-triangle panels, the gores of a dome whose band is
+<code>circumference</code> long and whose crown point is <code>crown_height</code> above it
+(each panel's width at a height is its share of the dome's circumference
+there, as globe gores are drawn). The panels' sides are sewn to each other and their tips weld into
+the crown point; their bottoms are the band. Or <code>pattern</code>: your own
+panels (see below). The crown takes its shape from the head inside it
+and, when <code>structured</code>, from its stiffened front: a soft cap is put on
+the built-in head form (an ellipsoid sized from the band, its top 0.95
+of the band's radius above it) and relaxed to its pattern lengths with
+the head pushing out; a structured one is first blocked on a hat block
+(a half spheroid of the band's radius, as high as the panels' area
+makes it) with its front panels stiffened like <code>twill_structured</code>. Both
+then settle on the head by the cloth solver (twill, gravity, the band
+pinned to its ring, no shape matching but the structured front's): a
+structured front stands up off the forehead, a soft crown lies on the
+head. The result is Y up, front +Z, the band the circle of radius
+<code>cap.band_radius</code> at y = 0. Use it as the rest shape: simulate with <code>preset</code> <code>twill</code> and
+shape matching (<code>structured</code>: <code>shape_stiffness</code> 1e5 on the front panels,
+<code>bend_scale</code> 20 and <code>stretch_scale</code> 3 there, 3e4 elsewhere, through
+<code>regions</code> on the <code>front</code> tag; soft: 3e4 everywhere), pinning <code>band</code>.</li>
 <li><code>dress_form</code>: the built-in dress form: a closed torso (elliptical
 sections, no head or arms) facing +Z, from y = 0.9 to about 1.52,
 centred on the Y axis. Takes only <code>name</code>.</li>
@@ -1660,6 +1682,60 @@ their pattern lengths (0.04 = 4 %).</p>
 </tbody></table></div>
 <pre><code>[{"op":"garment","kind":"dress_form"},
  {"op":"garment","kind":"tshirt","form":"dress_form","target_vertices":1500,"chest":1.1}]</code></pre>
+<p>The cap has corner UVs in pattern metres, face tags <code>front</code> (the front
+panels), <code>crown</code> (the others) and <code>band</code> (the faces on the band), <code>pins</code>
+= the band loop, and <code>garment.cap</code> measures the shaped cap against its
+pattern and the head: <code>pattern_circumference</code> and <code>circumference</code> (the band's length
+flat and on the cap), <code>block_height</code> and <code>crown_height</code> (band to the
+highest point), per seam <code>{name: "panel.edge+panel.edge", flat_a, flat_b,
+sewn}</code> (flat and sewn lengths: equal lengths mean the seam is sewn right),
+<code>ripple_rms</code>, <code>ripple_max</code> (m) and <code>ripple_sign_changes</code> against the
+smooth dome, <code>head_top</code> (the head form's top above the band),
+<code>stand_off</code> (<code>[height above the band, gap]</code> from the head along the front
+centre line, at heights 0.2, 0.4, 0.6, 0.8 x the band's radius),
+<code>head_gap_mean</code>, <code>head_gap_max</code> (how far the crown is from the head) and
+<code>head_contact</code> (the share of it within 6 mm of the head), and
+<code>cut_lines</code>: per panel, its outline plus <code>seam_allowance</code>, for cutting.
+Measured at 3,000 vertices on a 58 cm head: structured, front stand-off
+27 mm at 74 mm above the band; soft, 5 mm, with all of the crown on the
+head.</p>
+<p>The shaped crown is smoothed before the solver takes it as its rest
+(the length-only relaxation would leave a sawtooth along the seams), so
+the cloth holds a smooth crown a little shorter than it was cut: soft
+caps about 10 % short (95th percentile of the edges; structured about
+3 %). Over 5 % it comes with a warning ("the crown sits up to N %
+shorter than its pattern"); a rest shape apart from the start shape,
+which removes it, is not there yet. A structured cap with no <code>front</code>
+panel is warned about too (nothing is stiffened).</p>
+<div class="table"><table>
+<thead><tr><th>field</th><th>default</th><th></th></tr></thead>
+<tbody>
+<tr><td><code>target_vertices</code></td><td>3000</td><td>about this many vertices, 500..50000</td></tr>
+<tr><td><code>circumference</code></td><td>0.58</td><td>head circumference, the band's length, 0.3..1</td></tr>
+<tr><td><code>crown_height</code></td><td>0.115, soft 0.095</td><td>band straight up to the crown point, 0.03..0.3 and 0.3..2.5 x the band's radius (a soft cap drafted 0.115 has more cloth than the head and puckers)</td></tr>
+<tr><td><code>panel_count</code></td><td>6</td><td>6 (two front panels, a centre seam) or 5 (one wide front panel)</td></tr>
+<tr><td><code>seam_allowance</code></td><td>0.01</td><td>allowance outside the seam line in <code>cut_lines</code>, 0..0.03</td></tr>
+<tr><td><code>structured</code></td><td>true</td><td>front panels stiffened and blocked to stand off the forehead; false: soft, the crown on the head</td></tr>
+<tr><td><code>pattern</code></td><td></td><td>your own crown, instead of the drafted one (not with <code>panel_count</code>, <code>circumference</code>, <code>crown_height</code>)</td></tr>
+<tr><td><code>strict_seams</code></td><td>false</td><td>refuse a pattern whose seams' two edges differ in length by more than 1 %; false: sew them (the difference eased in) and add a warning naming the seam and both lengths</td></tr>
+</tbody></table></div>
+<p><code>pattern</code> is <code>{panels: [{name, edges: [{name, points: [[x, y], ...]}]}],
+seams: [{a: [panel, edge], b: [panel, edge]}], front: [panel, ...]}</code>:
+seam lines in metres, each panel's outline closed and counter-clockwise
+seen from the cap's outside, each edge starting at the point where the one
+before it ended (straight pieces between the points; give curves as many
+points). A seam sews edge <code>a</code>'s start to edge <code>b</code>'s end (two panels side by
+side meet with their edges running opposite ways). Every edge not in a
+seam is the band, and those edges must chain into one loop; <code>front</code> names
+the stiffened panels, and the front centre (+Z) is the middle of their
+band. A two-panel crown:</p>
+<pre><code>{"op":"garment","kind":"cap","target_vertices":800,"pattern":{
+  "panels":[
+    {"name":"front","edges":[{"name":"band","points":[[-0.145,0],[0.145,0]]},{"name":"right","points":[[0.145,0],[0.13,0.06],[0.08,0.12],[0,0.16]]},{"name":"left","points":[[0,0.16],[-0.08,0.12],[-0.13,0.06],[-0.145,0]]}]},
+    {"name":"back","edges":[{"name":"band","points":[[-0.145,0],[0.145,0]]},{"name":"right","points":[[0.145,0],[0.13,0.06],[0.08,0.12],[0,0.16]]},{"name":"left","points":[[0,0.16],[-0.08,0.12],[-0.13,0.06],[-0.145,0]]}]}],
+  "seams":[{"a":["front","right"],"b":["back","left"]},{"a":["back","right"],"b":["front","left"]}],
+  "front":["front"]}}</code></pre>
+<pre><code>{"op":"garment","kind":"cap","circumference":0.57,"crown_height":0.11,"target_vertices":1500}</code></pre>
 <p>Errors (<code>invalid_argument</code>, <code>field</code> names it): a size out of range; a
 shoulder wider than half the chest less 4 cm (<code>shoulder_width</code>); a neck
 wider than the shoulders less 6 cm (<code>neck_width</code>); an armhole deeper than
@@ -1679,6 +1755,15 @@ are checked before the face budget, so above about 95,000
 (<code>max_faces</code>, default 200,000) unless <code>set_limits</code> raises it.
 <code>p95_strain</code> over 0.1 adds a warning: the sizes do not suit the form, and
 the shirt starts stretched.</p>
+<p>Cap errors: a size out of range, or a <code>crown_height</code> outside 0.3..2.5 x
+the band's radius (<code>invalid_argument</code>, <code>field</code> names it); <code>panel_count</code>
+other than 5 or 6; <code>pattern</code> malformed, naming a missing panel or edge,
+over 100,000 points in all, or with <code>panel_count</code>, <code>circumference</code> or
+<code>crown_height</code>, or a pattern whose outlines do not close or cross
+themselves, whose unsewn edges do not form one loop, or whose area cannot
+cover its band as a dome (0.2..4 x the band's radius high) (all
+<code>pattern</code>, naming the panel and edge); <code>form</code> or T-shirt sizes with
+<code>cap</code>, or cap fields with another kind (<code>kind</code>).</p>
 <h3 id="create_text">create_text</h3>
 <p>Adds 3D text for signs, shop fronts, labels and titles: the string,
 extruded along Z into closed, manifold solids. The text reads along +X with

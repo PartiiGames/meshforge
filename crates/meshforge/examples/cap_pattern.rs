@@ -1,0 +1,420 @@
+//! A cap sewn from its flat pattern (`meshforge::ops::garment::cap`), worn.
+//!
+//! The six- (or five-) panel crown is drafted from the head circumference
+//! and crown height, sewn, and settled on the library's head form (the
+//! front blocked first when structured); here that cap is worn on the same
+//! head form with `cloth_cap`'s rigid bill bound to the front of the band
+//! (±65°), settles and rides that example's head turn and nod. Prints the
+//! pattern against the shaped cap and the cap worn (JSON): band
+//! circumference, crown height, front stand-off, distance from the head,
+//! every seam's flat and sewn length, strain, ripple and penetrations.
+//!
+//! ```sh
+//! cargo run --release --example cap_pattern -- [--five] [--soft | --plain]
+//!     [--circumference C] [--crown H] [--verts N] [--frames N] [--still] [--out DIR]
+//! ```
+//!
+//! `--soft`: no stiffened front, drafted 0.095 m high unless `--crown`
+//! (shape matching 3e4 everywhere when worn); `--plain`: soft with no shape
+//! matching at all when worn. `--out` writes `scene.json`, `frames.bin`,
+//! `head.bin` and `bill.bin` in `cloth_cap`'s format (Z up), plus the
+//! seams' vertex lines and the pattern (seam and cutting lines).
+
+use meshforge::math::Point3;
+use meshforge::ops::cloth::shape_metrics::{smooth_residual, RIPPLE_SMOOTHING};
+use meshforge::ops::cloth::{ClothCollider, ClothSim};
+use meshforge::ops::garment::{cap, CapPanels, CapParams, Seg, SOFT_CROWN_HEIGHT};
+use meshforge::Mesh;
+use std::fmt::Write as _;
+
+#[path = "support/cap_scene.rs"]
+mod cap_scene;
+use cap_scene::*;
+
+fn dist(a: Point3, b: Point3) -> f32 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    let mut p = CapParams::default();
+    let (mut frames, mut still, mut plain, mut off_head) = (240usize, false, false, false);
+    let mut shape: Option<f32> = None;
+    let (mut substeps, mut iters): (Option<u32>, Option<u32>) = (None, None);
+    let mut shape_radius: Option<f32> = None;
+    let mut out: Option<String> = None;
+    let mut crown: Option<f32> = None;
+    let mut k = 1;
+    while k < a.len() {
+        let val = || a[k + 1].parse::<f32>().unwrap();
+        match a[k].as_str() {
+            "--five" => p.panels = CapPanels::Five,
+            "--soft" => p.structured = false,
+            "--plain" => {
+                p.structured = false;
+                plain = true;
+            }
+            "--still" => still = true,
+            "--off-head" => off_head = true,
+            x => {
+                match x {
+                    "--circumference" => p.circumference = val(),
+                    "--crown" => crown = Some(val()),
+                    "--verts" => p.target_vertices = val() as u32,
+                    "--frames" => frames = val() as usize,
+                    "--shape" => shape = Some(val()),
+                    "--substeps" => substeps = Some(val() as u32),
+                    "--iters" => iters = Some(val() as u32),
+                    "--shape-radius" => shape_radius = Some(val()),
+                    "--out" => out = Some(a[k + 1].clone()),
+                    _ => panic!("unknown option {x}"),
+                }
+                k += 1;
+            }
+        }
+        k += 1;
+    }
+    // A soft cap is drafted lower unless --crown says otherwise.
+    p.crown_height = crown.unwrap_or(if p.structured { p.crown_height } else { SOFT_CROWN_HEIGHT });
+    let t0 = std::time::Instant::now();
+    let c = cap(&p).unwrap_or_else(|e| panic!("cap: {e}"));
+    let make_ms = t0.elapsed().as_secs_f64() * 1e3;
+    let mut o = c.cloth_options();
+    if let Some(sv) = shape {
+        // The crown's (not a structured front's) shape stiffness.
+        for (k, f) in c.front_vertex.iter().enumerate() {
+            if !(c.structured && *f) {
+                o.shape_stiffness[k] = sv;
+            }
+        }
+    }
+    if let Some(n) = substeps {
+        o.substeps = n;
+    }
+    if let Some(r) = shape_radius {
+        o.shape_radius = r;
+    }
+    if let Some(n) = iters {
+        o.stretch_iterations = n;
+    }
+    if off_head {
+        return off_head_run(&c, &o, frames as u32, out.as_deref());
+    }
+    if plain {
+        // No shape matching: the solver's default substeps and sweeps (at
+        // 8 and 2 plain twill stretches).
+        o.shape_stiffness.clear();
+        o.substeps = 32;
+        o.stretch_iterations = 8;
+    }
+    o.gravity = [0.0, 0.0, -9.81];
+    // The garment's frame (Y up, front +Z) to the head scene's (Z up,
+    // front +X), the band resting on the head form.
+    let r = c.band_radius;
+    // The band's height in the scene (where `cloth_cap`'s band sits).
+    let zb = 0.045f32;
+    let to_scene = |q: Point3| -> Point3 { [q[2], q[0], q[1] + zb] };
+    let rest: Vec<Point3> = c.positions.iter().map(|&q| to_scene(q)).collect();
+    let idx: Vec<u32> = c.triangles.iter().flatten().copied().collect();
+    let cloth = Mesh::from_triangles(&rest, &idx).expect("cap mesh");
+    assert_eq!(cloth.vertex_slots(), rest.len());
+    let band_front: Vec<u32> = {
+        let mut v: Vec<u32> = c
+            .band
+            .iter()
+            .copied()
+            .filter(|&v| {
+                let q = rest[v as usize];
+                q[1].atan2(q[0]).abs() <= PIN_HALF_DEG.to_radians() + 1e-4
+            })
+            .collect();
+        v.sort_unstable();
+        v
+    };
+    let h0 = {
+        let hp: Vec<Point3> = c.head.positions.iter().map(|&q| to_scene(q)).collect();
+        let hi: Vec<u32> = c.head.triangles.iter().flatten().copied().collect();
+        Mesh::from_triangles(&hp, &hi).expect("head form")
+    };
+    let (b0, b_look) = (bill_r(zb, BILL_GAP, r), bill_r(zb, 0.0, r));
+    let mut cols = vec![ClothCollider::new_moving(&h0).unwrap(), ClothCollider::new_moving(&b0).unwrap()];
+    let mut sim = ClothSim::new(&cloth, &band_front, &o).expect("cloth");
+    sim.bind_pins(&cols[1], 1, &band_front).expect("bind");
+    let mut all = vec![rest.clone()];
+    let mut poses = vec![(0.0f32, 0.0f32)];
+    let mut ms = Vec::new();
+    let mut failed = None;
+    for f in 1..=frames {
+        let ps = if still { (0.0, 0.0) } else { pose(f) };
+        let hp: Vec<Point3> = h0.positions().iter().map(|&q| posed(q, ps)).collect();
+        let bp: Vec<Point3> = b0.positions().iter().map(|&q| posed(q, ps)).collect();
+        let t = std::time::Instant::now();
+        if let Err(e) = sim.step_frame_moving(&mut cols, &[Some(&hp[..]), Some(&bp[..])]) {
+            failed = Some(format!("frame {f}: {e}"));
+            break;
+        }
+        ms.push(t.elapsed().as_secs_f64() * 1e3);
+        all.push(sim.positions().to_vec());
+        poses.push(ps);
+    }
+    let refs: Vec<&ClothCollider> = cols.iter().collect();
+    let rep = sim.report(&refs);
+    let pen_head = sim.report(&refs[..1]).penetrations;
+    // On the head, in the head's frame: the last frame and the settled one
+    // (frame 36, before the turn).
+    let head_frame = |f: usize| -> Vec<Point3> { all[f].iter().map(|&q| unposed(q, poses[f])).collect() };
+    let worn = |f: usize| {
+        let x = head_frame(f);
+        let band_len: f32 = (0..c.band.len()).map(|k| dist(x[c.band[k] as usize], x[c.band[(k + 1) % c.band.len()] as usize])).sum();
+        let band_z = c.band.iter().map(|&v| x[v as usize][2]).sum::<f32>() / c.band.len() as f32;
+        let top = x.iter().map(|q| q[2]).fold(f32::MIN, f32::max) - band_z;
+        let free: Vec<u32> = (0..x.len() as u32).filter(|v| !c.band.contains(v)).collect();
+        let (rrms, rmax) = smooth_residual(&cloth, &rest, &x, &free, RIPPLE_SMOOTHING);
+        let seams: Vec<f32> = c
+            .pattern
+            .seams
+            .iter()
+            .map(|s| {
+                let ch: Vec<u32> = c.sewn.edge_points[s.a.0][s.a.1].iter().map(|&l| c.sewn.panel_vertex[s.a.0][l as usize]).collect();
+                ch.windows(2).map(|w| dist(x[w[0] as usize], x[w[1] as usize])).sum()
+            })
+            .collect();
+        // From the head form, in the garment's frame.
+        let gaps: Vec<f64> = free.iter().map(|&v| {
+            let q = x[v as usize];
+            c.head.distance([q[1] as f64, (q[2] - zb) as f64, q[0] as f64])
+        }).collect();
+        let gap_mean = gaps.iter().sum::<f64>() / gaps.len().max(1) as f64;
+        (band_len, top, rrms, rmax, seams, gap_mean)
+    };
+    let nf = all.len() - 1;
+    let settled = worn(nf.min(36));
+    let last = worn(nf);
+    let m = &c.measure;
+    let mut s = String::new();
+    write!(
+        s,
+        "{{\"panels\":\"{}\",\"structured\":{},\"plain\":{},\"verts\":{},\"tris\":{},\"make_ms\":{:.1},\"frames\":{},\"ms_mean\":{:.3},\"failed\":{:?},\
+\"pattern_circumference\":{:.5},\"block_circumference\":{:.5},\"block_height\":{:.5},\"crown_height_asked\":{:.5},\"shaped_crown_height\":{:.5},\
+\"shaped_max_strain\":{:.5},\"shaped_p95_strain\":{:.5},\"shaped_ripple_rms_mm\":{:.3},\"shaped_ripple_max_mm\":{:.3},\"shaped_ripple_sign_changes\":{},\"settle_frames\":{},\
+\"worn_band_circumference_settled\":{:.5},\"worn_crown_height_settled\":{:.5},\"worn_band_circumference_last\":{:.5},\"worn_crown_height_last\":{:.5},\
+\"worn_head_gap_mean_mm_last\":{:.2},\"stand_off_mm\":{:?},\"head_gap_mean_mm\":{:.2},\"head_gap_max_mm\":{:.2},\"head_contact\":{:.3},\"back_head_contact\":{:.3},\"seam_turn_max_deg\":{:.1},\"roughness_seam_mm\":{:.3},\"roughness_off_seam_mm\":{:.3},\"p95_compression\":{:.4},\"worn_ripple_rms_mm_last\":{:.3},\"worn_ripple_max_mm_last\":{:.3},\"worn_max_strain\":{:.5},\"worn_p95_strain\":{:.5},\"pen_head\":{},\"seams\":[",
+        if p.panels == CapPanels::Five { "five" } else { "six" },
+        p.structured,
+        plain,
+        c.positions.len(),
+        c.triangles.len(),
+        make_ms,
+        nf,
+        ms.iter().sum::<f64>() / ms.len().max(1) as f64,
+        failed.clone().unwrap_or_default(),
+        m.pattern_circumference,
+        m.circumference,
+        m.block_height,
+        p.crown_height,
+        m.crown_height,
+        m.max_strain,
+        m.p95_strain,
+        m.ripple_rms * 1e3,
+        m.ripple_max * 1e3,
+        m.ripple_sign_changes,
+        m.settle_frames,
+        settled.0,
+        settled.1,
+        last.0,
+        last.1,
+        last.5 * 1e3,
+        m.stand_off.iter().map(|q| [(q[0] * 1e3).round() as i32, (q[1] * 1e4).round() as i32 / 10]).collect::<Vec<_>>(),
+        m.head_gap_mean * 1e3,
+        m.head_gap_max * 1e3,
+        m.head_contact,
+        m.back_head_contact,
+        m.seam_turn_max,
+        m.roughness_seam * 1e3,
+        m.roughness_off_seam * 1e3,
+        m.p95_compression,
+        last.2 * 1e3,
+        last.3 * 1e3,
+        rep.max_strain,
+        rep.p95_strain,
+        pen_head,
+    )
+    .unwrap();
+    for (i, sm) in m.seams.iter().enumerate() {
+        write!(
+            s,
+            "{}{{\"name\":{:?},\"flat\":{:.5},\"shaped\":{:.5},\"worn_settled\":{:.5},\"worn_last\":{:.5}}}",
+            if i > 0 { "," } else { "" },
+            sm.name,
+            sm.flat_a,
+            sm.sewn,
+            settled.4[i],
+            last.4[i]
+        )
+        .unwrap();
+    }
+    s.push_str("]}");
+    println!("{s}");
+    if let Some(dir) = out {
+        std::fs::create_dir_all(&dir).unwrap();
+        let faces = |m: &Mesh| -> Vec<Vec<u32>> { m.faces().map(|fc| m.face_vertices(fc).map(|v| v.index() as u32).collect()).collect() };
+        // Face look: 0 crown panel, 1 front panel.
+        let look: Vec<u8> = c.sewn.triangle_panel.iter().map(|&pi| c.pattern.front[pi as usize] as u8).collect();
+        let seam_lines: Vec<Vec<u32>> = c
+            .pattern
+            .seams
+            .iter()
+            .map(|s| c.sewn.edge_points[s.a.0][s.a.1].iter().map(|&l| c.sewn.panel_vertex[s.a.0][l as usize]).collect())
+            .collect();
+        // Each panel's seam line as a polyline (16 points per cubic).
+        let seam_pts = |pi: usize| -> Vec<[f32; 2]> {
+            let mut out = Vec::new();
+            for e in &c.pattern.panels[pi].edges {
+                for sg in &e.segs {
+                    match *sg {
+                        Seg::Line(a, _) => out.push([a[0] as f32, a[1] as f32]),
+                        Seg::Cubic(a0, a1, a2, a3) => {
+                            for i in 0..16 {
+                                let t = i as f64 / 16.0;
+                                let u = 1.0 - t;
+                                let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+                                out.push([
+                                    (a0[0] * w[0] + a1[0] * w[1] + a2[0] * w[2] + a3[0] * w[3]) as f32,
+                                    (a0[1] * w[0] + a1[1] * w[1] + a2[1] * w[2] + a3[1] * w[3]) as f32,
+                                ]);
+                            }
+                        }
+                    }
+                }
+            }
+            out
+        };
+        let cut: Vec<Vec<[f32; 2]>> = c.pattern.cut_lines().iter().map(|l| l.iter().map(|q| [q[0] as f32, q[1] as f32]).collect()).collect();
+        let seam_outlines: Vec<Vec<[f32; 2]>> = (0..c.pattern.panels.len()).map(seam_pts).collect();
+        let tri_faces: Vec<[u32; 3]> = c.triangles.clone();
+        let mut j = String::new();
+        write!(
+            j,
+            "{{\"fps\":{},\"frames\":{},\"nv\":{},\"cloth\":{{\"verts\":{:?},\"faces\":{:?},\"look\":{:?}}},\"band_front\":{:?},\"seam_lines\":{:?},\"head\":{{\"nverts\":{},\"faces\":{:?}}},\"bill\":{{\"nverts\":{},\"faces\":{:?}}},\"poses\":{:?},\"head_top\":{},\"pattern\":{{\"names\":{:?},\"seam_lines\":{:?},\"cut_lines\":{:?}}},\"result\":{}}}",
+            o.fps,
+            nf,
+            rest.len(),
+            rest,
+            tri_faces,
+            look,
+            band_front,
+            seam_lines,
+            h0.num_vertices(),
+            faces(&h0),
+            b_look.num_vertices(),
+            faces(&b_look),
+            poses.iter().map(|&(y, n)| [y, n]).collect::<Vec<_>>(),
+            c.head.top,
+            c.pattern.panels.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
+            seam_outlines,
+            cut,
+            s
+        )
+        .unwrap();
+        std::fs::write(format!("{dir}/scene.json"), j).unwrap();
+        let mut bins: [Vec<u8>; 3] = Default::default();
+        let push = |b: &mut Vec<u8>, ps: &[Point3]| {
+            for q in ps {
+                for x in q {
+                    b.extend_from_slice(&x.to_le_bytes());
+                }
+            }
+        };
+        for (f, fr) in all.iter().enumerate() {
+            push(&mut bins[0], fr);
+            let ps = poses[f];
+            let hp: Vec<Point3> = h0.positions().iter().map(|&q| posed(q, ps)).collect();
+            let lp: Vec<Point3> = b_look.positions().iter().map(|&q| posed(q, ps)).collect();
+            push(&mut bins[1], &hp);
+            push(&mut bins[2], &lp);
+        }
+        for (name, b) in ["frames.bin", "head.bin", "bill.bin"].iter().zip(&bins) {
+            std::fs::write(format!("{dir}/{name}"), b).unwrap();
+        }
+    }
+    if failed.is_some() {
+        std::process::exit(1);
+    }
+}
+
+/// `--off-head`: the cap set down on a table (`Cap::off_head`), measured
+/// against its shape on the head; `--out` writes a two-frame scene (on the
+/// head, off it) in the same format, the head and bill parked out of view.
+fn off_head_run(c: &meshforge::ops::garment::Cap, o: &meshforge::ops::cloth::ClothOptions, frames: u32, out: Option<&str>) {
+    let t = std::time::Instant::now();
+    let off = c.off_head(o, frames).unwrap_or_else(|e| panic!("off head: {e}"));
+    let ms = t.elapsed().as_secs_f64() * 1e3;
+    let m = &c.measure;
+    let mm = |v: &[[f32; 2]]| v.iter().map(|q| [(q[0] * 1e3).round(), (q[1] * 1e4).round() / 10.0]).collect::<Vec<_>>();
+    let s = format!(
+        "{{\"structured\":{},\"panels\":{},\"shape_stiffness_crown\":{},\"on_head_crown\":{:.5},\"off_head_crown\":{:.5},\"crown_loss_pct\":{:.1},\"on_head_stand_off_mm\":{:?},\"off_head_stand_off_mm\":{:?},\"stand_off_loss_mm\":{:?},\"ripple_rms_mm\":{:.3},\"ripple_max_mm\":{:.3},\"ripple_sign_changes\":{},\"p95_strain\":{:.4},\"frames\":{},\"ms\":{:.0}}}",
+        c.structured,
+        c.pattern.panels.len(),
+        o.shape_stiffness.iter().zip(&c.front_vertex).find(|(_, f)| !(c.structured && **f)).map_or(0.0, |x| *x.0),
+        m.crown_height,
+        off.crown_height,
+        off.crown_loss * 100.0,
+        mm(&m.stand_off),
+        mm(&off.stand_off),
+        mm(&off.stand_off_loss),
+        off.ripple_rms * 1e3,
+        off.ripple_max * 1e3,
+        off.ripple_sign_changes,
+        off.p95_strain,
+        off.frames,
+        ms,
+    );
+    println!("{s}");
+    if let Some(dir) = out {
+        std::fs::create_dir_all(dir).unwrap();
+        let zb = 0.045f32;
+        let to_scene = |q: Point3| -> Point3 { [q[2], q[0], q[1] + zb] };
+        let frames: Vec<Vec<Point3>> = [&c.positions, &off.positions].iter().map(|f| f.iter().map(|&q| to_scene(q)).collect()).collect();
+        let look: Vec<u8> = c.sewn.triangle_panel.iter().map(|&pi| c.pattern.front[pi as usize] as u8).collect();
+        let seam_lines: Vec<Vec<u32>> = c
+            .pattern
+            .seams
+            .iter()
+            .map(|s| c.sewn.edge_points[s.a.0][s.a.1].iter().map(|&l| c.sewn.panel_vertex[s.a.0][l as usize]).collect())
+            .collect();
+        let hp: Vec<Point3> = c.head.positions.iter().map(|&q| to_scene(q)).collect();
+        let bill = bill_r(zb, 0.0, c.band_radius);
+        let faces = |m: &Mesh| -> Vec<Vec<u32>> { m.faces().map(|fc| m.face_vertices(fc).map(|v| v.index() as u32).collect()).collect() };
+        let j = format!(
+            "{{\"fps\":60,\"frames\":1,\"nv\":{},\"cloth\":{{\"verts\":{:?},\"faces\":{:?},\"look\":{:?}}},\"seam_lines\":{:?},\"head\":{{\"nverts\":{},\"faces\":{:?}}},\"bill\":{{\"nverts\":{},\"faces\":{:?}}},\"poses\":[[0,0],[0,0]],\"table_z\":{},\"result\":{}}}",
+            frames[0].len(),
+            frames[0],
+            c.triangles,
+            look,
+            seam_lines,
+            hp.len(),
+            c.head.triangles,
+            bill.num_vertices(),
+            faces(&bill),
+            zb - o.thickness,
+            s
+        );
+        std::fs::write(format!("{dir}/scene.json"), j).unwrap();
+        let mut bins: [Vec<u8>; 3] = Default::default();
+        let push = |b: &mut Vec<u8>, ps: &[Point3]| {
+            for q in ps {
+                for x in q {
+                    b.extend_from_slice(&x.to_le_bytes());
+                }
+            }
+        };
+        for f in &frames {
+            push(&mut bins[0], f);
+            push(&mut bins[1], &hp);
+            push(&mut bins[2], bill.positions());
+        }
+        for (name, b) in ["frames.bin", "head.bin", "bill.bin"].iter().zip(&bins) {
+            std::fs::write(format!("{dir}/{name}"), b).unwrap();
+        }
+    }
+}
