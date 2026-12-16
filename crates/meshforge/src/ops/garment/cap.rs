@@ -918,7 +918,10 @@ struct BandLoop {
 
 /// The pattern's band edges ([`CapPattern::band`], else every unsewn edge)
 /// and the free ones, checked.
-fn band_edges(pat: &CapPattern) -> Result<(Vec<(usize, usize)>, Vec<(usize, usize)>), GarmentError> {
+/// (panel, edge) pairs.
+type Edges = Vec<(usize, usize)>;
+
+fn band_edges(pat: &CapPattern) -> Result<(Edges, Edges), GarmentError> {
     let sewn_edge = |e: (usize, usize)| pat.seams.iter().any(|s| s.a == e || s.b == e);
     let mut open = Vec::new();
     for (pi, p) in pat.panels.iter().enumerate() {
