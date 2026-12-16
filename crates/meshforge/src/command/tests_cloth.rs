@@ -839,3 +839,20 @@ fn reply_lists_worst_edges_and_opt_in_crossings() {
     // The same call, the same reply.
     assert_eq!(run(json!({"check_crossings":true})), run(json!({"check_crossings":true})));
 }
+
+#[test]
+fn budget_hints_name_union_colliders_cost() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"garment","kind":"dress_form"}));
+    table_cloth(&mut s, 40, 1.8);
+    let hint = |v: Value| match s.check_cloth_work(&serde_json::from_value::<Command>(v).unwrap()) {
+        Err(CommandError::BudgetExceeded { hint, .. }) => hint,
+        r => panic!("{r:?}"),
+    };
+    let big = json!({"op":"cloth_simulate","object":"cloth","colliders":["dress_form"],"frames":100000,"substeps":256,"union_colliders":["dress_form"]});
+    let h = hint(big.clone());
+    assert!(h.contains("union_colliders") && h.contains("64 queries per triangle") && h.contains("decimate them"), "{h}");
+    let mut plain = big;
+    plain.as_object_mut().unwrap().remove("union_colliders");
+    assert!(!hint(plain).contains("union_colliders"));
+}

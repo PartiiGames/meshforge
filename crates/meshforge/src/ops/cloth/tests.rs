@@ -1480,6 +1480,32 @@ fn a_union_keeps_cavities() {
 }
 
 #[test]
+fn a_cavity_counts_only_for_the_shell_around_it() {
+    // Hollow box H (cavity C), a solid bar S from inside the cavity out
+    // through H's wall (its box does not contain C's), and a small box X
+    // inside both S and C. X is buried in S: C is H's cavity, not S's, so
+    // it does not keep X out of S. (Counting every overlapping cavity, X
+    // would stay.)
+    let (mut p, mut t) = (Vec::new(), Vec::new());
+    push_box(&mut p, &mut t, [-1.0; 3], [1.0; 3], false);
+    push_box(&mut p, &mut t, [-0.5; 3], [0.5; 3], true);
+    push_box(&mut p, &mut t, [0.3, -0.2, -0.2], [1.5, 0.2, 0.2], false);
+    let x0 = t.len();
+    push_box(&mut p, &mut t, [0.35, -0.05, -0.05], [0.45, 0.05, 0.05], false);
+    let x: Vec<[u32; 3]> = t[x0..].to_vec();
+    let u = ClothCollider::union(p, t).unwrap();
+    let kept = u.triangles();
+    let left: Vec<&[u32; 3]> = x.iter().filter(|xt| kept.iter().any(|k| {
+        let mut a = **xt;
+        let mut b = *k;
+        a.sort_unstable();
+        b.sort_unstable();
+        a == b
+    })).collect();
+    assert!(left.is_empty(), "{} of X's {} triangles kept", left.len(), x.len());
+}
+
+#[test]
 fn a_union_caps_its_shells_and_stays_fast() {
     use std::time::Instant;
     // 8000 overlapping boxes: refused at once, naming the cap.

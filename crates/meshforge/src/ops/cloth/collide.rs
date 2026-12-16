@@ -772,6 +772,7 @@ pub const MAX_UNION_SHELLS: usize = 64;
 
 /// Why [`ClothCollider::union`] refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum UnionError {
     /// No triangles (or none with an area).
     NoTriangles,
@@ -787,13 +788,15 @@ impl core::fmt::Display for UnionError {
         match self {
             UnionError::NoTriangles => write!(f, "has no triangles with an area"),
             UnionError::IndexOutOfRange => write!(f, "has a triangle index out of range"),
-            UnionError::TooManyShells(n) => write!(
+            UnionError::TooManyShells(_) => write!(
                 f,
-                "has more than {MAX_UNION_SHELLS} separate shells ({n} counted so far); a union takes at most {MAX_UNION_SHELLS}"
+                "has more than {MAX_UNION_SHELLS} separate shells; a union takes at most {MAX_UNION_SHELLS}"
             ),
         }
     }
 }
+
+impl std::error::Error for UnionError {}
 
 /// One shell of a union: its triangles (indices into the whole list), its
 /// own vertices and triangles, its box, signed volume (x6) and whether it
