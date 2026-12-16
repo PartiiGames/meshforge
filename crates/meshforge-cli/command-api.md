@@ -3328,6 +3328,17 @@ edges (default 0: the list is left out; 0..=1024) furthest from their
 rest length, largest `|strain|` first, each `{a, b, rest, length,
 strain}` with `a`, `b` its vertices.
 
+The solver computes `rms_speed` from free vertices' RMS displacement
+between frame endpoints divided by frame duration. This ignores contact
+corrections that cancel within a frame. After three consecutive frames
+below the rest threshold, `at_rest` becomes true and `rest_frame` gives
+the first frame of that run. Faster motion clears both indicators.
+
+At base stretch stiffness of at least 10,000 N/m, a final p95 absolute
+strain above 10% triggers a convergence warning. Try more substeps,
+pin attachments or shape stiffness. This heuristic does not account
+for the applied load.
+
 `check_crossings: true` checks whether the cloth passes through itself,
 before and after the run: `crossings: {before, after, new, new_exact,
 before_pairs, after_pairs, complete}`, the counts of face pairs that

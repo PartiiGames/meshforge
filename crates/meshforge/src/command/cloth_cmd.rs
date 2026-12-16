@@ -902,7 +902,11 @@ impl Session {
         #[cfg(not(feature = "gpu"))]
         if drivers.is_empty() && pin_to.is_none() {
             let refs: Vec<&ClothCollider> = colliders.iter().collect();
-            sim.run(frames, until_rest, &refs).map_err(failed)?;
+            if until_rest {
+                sim.run_until_rest(frames, &refs)
+            } else {
+                sim.run(frames, false, &refs)
+            }.map_err(failed)?;
         } else {
             // Moving colliders: pose each one at the end of every frame.
             let settle_from = drivers.iter().map(Driver::last_frame).max().unwrap_or(0);
@@ -999,6 +1003,12 @@ impl Session {
             warnings.push(format!(
                 "cloth_simulate: {} cloth vertices ended inside a collider (deepest {:.4}); raise substeps or thickness",
                 rep.penetrations, rep.max_penetration
+            ));
+        }
+        if rep.high_strain {
+            warnings.push(format!(
+                "cloth_simulate: p95 strain {:.1}% exceeds 10% on stiff cloth. Try more substeps, pin attachments (tethers) or shape stiffness.",
+                rep.p95_strain * 100.0
             ));
         }
         if !refs.is_empty() && rep.max_substep_move > 0.5 * opts.thickness {

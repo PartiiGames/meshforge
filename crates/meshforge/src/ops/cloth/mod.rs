@@ -487,7 +487,11 @@ pub struct ClothReport {
     /// The first frame of the three-frame run below `rest_speed`, if the
     /// cloth came to rest.
     pub rest_frame: Option<u32>,
-    /// Root-mean-square speed of the free vertices at the last frame (m/s).
+    /// True when p95 absolute edge strain exceeds 10% at base stretch
+    /// stiffness ≥ 10,000 N/m. A convergence heuristic, not a load model.
+    pub high_strain: bool,
+    /// RMS free vertex displacement between frame endpoints divided by
+    /// frame duration (m/s). Rest ignores within-frame contact oscillation.
     pub rms_speed: f32,
     /// Fastest free vertex at the last frame (m/s).
     pub max_speed: f32,
@@ -549,6 +553,7 @@ pub struct ClothSim {
     /// Current, start-of-substep and pin positions, by vertex slot.
     x: Vec<Point3>,
     prev: Vec<Point3>,
+    frame_start: Vec<Point3>,
     pin_pos: Vec<Point3>,
     /// Moving colliders and surface-bound pins (`None` until used).
     motion: Option<Box<SimMotion>>,
@@ -575,6 +580,7 @@ pub struct ClothSim {
     edges: Vec<(u32, u32, f32)>,
     frame: u32,
     slow_frames: u32,
+    slow_substep_frames: u32,
     rest_frame: Option<u32>,
     rms_speed: f32,
     max_speed: f32,
@@ -1277,6 +1283,7 @@ impl ClothSim {
                 ..opts.clone()
             },
             prev: x.clone(),
+            frame_start: x.clone(),
             pin_pos: x.clone(),
             motion: None,
             v: vec![[0.0; 3]; n],
@@ -1295,6 +1302,7 @@ impl ClothSim {
             edges,
             frame: 0,
             slow_frames: 0,
+            slow_substep_frames: 0,
             rest_frame: None,
             rms_speed: 0.0,
             max_speed: 0.0,
@@ -1498,7 +1506,7 @@ impl ClothSim {
     /// Heap bytes held by the simulation (constraints, blocks, contact
     /// planes and scratch included).
     pub fn memory_bytes(&self) -> usize {
-        self.x.len() * (12 * 4 + 4)
+        self.x.len() * (12 * 5 + 4)
             + self.free.len() * 4
             + self.pinned.len() * 4
             // stretch constraints and their impulses (lam)
@@ -1538,6 +1546,7 @@ impl ClothSim {
         self.frame += 1;
         // Speeds and stability.
         let mut sum = 0.0f64;
+        let mut substep_sum = 0.0f64;
         let mut max = 0.0f32;
         for &i in &self.free {
             let p = self.x[i as usize];
@@ -1545,14 +1554,25 @@ impl ClothSim {
                 return Err(ClothError::Unstable { frame: self.frame });
             }
             let s2 = dot(self.v[i as usize], self.v[i as usize]);
-            sum += s2 as f64;
+            substep_sum += s2 as f64;
+            let start = &mut self.frame_start[i as usize];
+            let delta = sub(p, *start);
+            *start = p;
+            sum += dot(delta, delta) as f64;
             max = max.max(s2);
         }
         self.rms_speed = if self.free.is_empty() {
             0.0
         } else {
-            (sum / self.free.len() as f64).sqrt() as f32
+            (sum / self.free.len() as f64).sqrt() as f32 * self.opts.fps
         };
+        // Keep the batch stopping criterion across calls to run().
+        let speed = (substep_sum / self.free.len().max(1) as f64).sqrt() as f32;
+        if speed < self.opts.rest_speed {
+            self.slow_substep_frames += 1;
+        } else {
+            self.slow_substep_frames = 0;
+        }
         self.max_speed = max.sqrt();
         self.peak_speed = self.peak_speed.max(self.max_speed);
         if self.rms_speed < self.opts.rest_speed {
@@ -1567,18 +1587,40 @@ impl ClothSim {
         Ok(())
     }
 
-    /// Simulates up to `frames` frames, stopping early once at rest if
-    /// `until_rest`. Returns the frames run.
+    /// Simulates up to `frames` frames and returns the number run.
+    /// For reproducible garment generation, `until_rest` keeps the original
+    /// three-frame test on final substep velocities. Contact corrections
+    /// can keep those velocities high even at rest. For the frame endpoint
+    /// test used by [`Self::rest_frame`], use [`Self::run_until_rest`].
     pub fn run(
         &mut self,
         frames: u32,
         until_rest: bool,
         colliders: &[&ClothCollider],
     ) -> Result<u32, ClothError> {
+        self.run_while(frames, colliders, |sim| !until_rest || sim.slow_substep_frames < 3)
+    }
+
+    /// Advances at most `frames` frames, stopping when [`Self::rest_frame`]
+    /// indicates rest across frame endpoints. Returns the number run.
+    pub fn run_until_rest(
+        &mut self,
+        frames: u32,
+        colliders: &[&ClothCollider],
+    ) -> Result<u32, ClothError> {
+        self.run_while(frames, colliders, |sim| sim.rest_frame.is_none())
+    }
+
+    fn run_while(
+        &mut self,
+        frames: u32,
+        colliders: &[&ClothCollider],
+        mut keep_going: impl FnMut(&Self) -> bool,
+    ) -> Result<u32, ClothError> {
         let start = self.frame;
         for _ in 0..frames.min(MAX_FRAMES) {
             self.step_frame(colliders)?;
-            if until_rest && self.rest_frame.is_some() {
+            if !keep_going(self) {
                 break;
             }
         }
@@ -2236,6 +2278,7 @@ impl ClothSim {
             frames: self.frame,
             seconds: self.frame as f32 / self.opts.fps,
             rest_frame: self.rest_frame,
+            high_strain: self.opts.stretch >= 1e4 && p95_strain > 0.1,
             rms_speed: self.rms_speed,
             max_speed: self.max_speed,
             max_substep_move: self.peak_speed / (self.opts.fps * self.opts.substeps as f32),
