@@ -473,7 +473,7 @@ const API = `declare module "meshforge" {
     bend?: number;
     /** Velocity damping, 1/s. */
     damping?: number;
-    /** Distance kept from colliders, m. Default 0.005. */
+    /** Distance kept from colliders, m. Default 0.005. Stiff cloth (shapeStiffness, no selfCollision) rests between half and the whole of it from a collider. */
     thickness?: number;
     /** Coulomb friction against colliders. Default 0.5. */
     friction?: number;
@@ -494,10 +494,13 @@ const API = `declare module "meshforge" {
      * Shape matching (1/s², 0 = off): the cloth holds its modelled shape (a
      * cap's crown, a hat's brim) at few substeps. One number for every
      * vertex, or one per vertex. The stiff presets set it (twill 3e4,
-     * twill_structured and felt 1e5) unless given. CPU only.
+     * twill_structured and felt 1e5) unless given. Touching cloth rests
+     * between half and the whole thickness from a collider. With
+     * selfCollision the strain where it touches grows on finer meshes. CPU
+     * only.
      */
     shapeStiffness?: number | Float32Array | number[];
-    /** Smallest shape-matching cluster radius, m (default 4 mean edges; at least one mean edge). */
+    /** Smallest shape-matching cluster radius, m (default a tenth of the square root of the stiff area; at least one mean edge). */
     shapeRadius?: number;
     /** Cluster sizes, each 3x the last (1..4, default 3). */
     shapeLevels?: number;
@@ -722,9 +725,11 @@ const API = `declare module "meshforge" {
     shoulderDrop?: number;
     armholeDepth?: number;
     capHeight?: number;
+    /** Waist shaping: "boxy" (straight side seams; default), "regular" (each side seam up to 1.5 cm in at the form's narrowest section) or "slim" (up to 3 cm); less where the form leaves no room or the shirt is short (report.waist_inset says how far, with a warning when less than asked). */
+    fit?: "boxy" | "regular" | "slim";
     /** Width of the neck band and hems a renderer draws (0..0.08), echoed as report.band; the mesh does not change with it. Default 0.018. */
     band?: number;
-    /** The form to fit around (closed triangles, Y up, facing +Z, centred on the Y axis). Default: the built-in dress form. */
+    /** The form to fit around (closed triangles, Y up, facing +Z, centred on the Y axis). Default: the built-in dress form with its arm stubs. Every piece of the form collides (vertices at the same position are welded first; at most 64 pieces). The piece with the biggest bounding box is the torso. A piece is an arm when it has at least 16 vertices, is at least 6 cm across, sits at least 5 cm off the centre line, points more sideways than down (away from the torso), and starts within 6 cm of the torso at armhole height; each sleeve follows its side's arm (its long axis, kept within 20 degrees up, 45 down and 45 forward or back; a piece with no clear long axis gives 40 degrees down), else starts 40 degrees down. Two arms on one side are refused (form), naming them. */
     form?: GarmentFormInput;
   }
   /** A form for garment(): triangles only (three indices each). */
@@ -760,9 +765,11 @@ const API = `declare module "meshforge" {
     /** Its 95th percentile. */
     p95_strain: number;
     panels: string[];
+    /** How far each side seam comes in at the waist (m): fit's inset (regular 0.015, slim 0.03), less on a short shirt or a form with no room (then a warning says so); 0 for boxy. */
+    waist_inset: number;
     /** The band option (m), for the renderer. */
     band: number;
-    /** Things worth knowing, e.g. a shirt that starts strained (p95_strain over 0.1: the sizes do not suit the form). */
+    /** Things worth knowing, e.g. a shirt that starts strained (p95_strain over 0.1: the sizes do not suit the form), or a fit that came in less than asked. */
     warnings: string[];
   }
   /** A garment ready for cloth(): mesh: {positions, indices}, pins: [{vertices: pins, collider: 0}]. */

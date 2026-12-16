@@ -6,10 +6,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { createApi, MeshforgeError } from '../runtime/meshforge-core.js';
-import { tshirt, dressForm, formMatrix } from '../cloth/garment.js';
+import { tshirt, dressForm, formArm, joinMeshes, formMatrix } from '../cloth/garment.js';
 
 /** Pinned with `garment_hash_is_pinned` in crates/meshforge/src/ops/garment/tshirt.rs: re-pin both together. */
-const GARMENT_HASH = '74c4abf2288ec8a6';
+const GARMENT_HASH = '23a83a99c5366092';
 import { hashF32 } from '../cloth/bench.js';
 
 const api = async (dir, name) => {
@@ -820,6 +820,13 @@ test('garment: a pattern T-shirt, welded, near its target, deterministic, simula
   assert.throws(() => mf.garment({ chest: 0.1 }), (e) => e.error.field === 'chest');
   assert.throws(() => mf.garment({ neckDepth: 0.01, backNeckDepth: 0.1 }), (e) => e.code === 'invalid_argument' && e.error.field === 'backNeckDepth');
   assert.throws(() => mf.garment({ targetVertices: 1.5 }), (e) => e.error.field === 'targetVertices');
+  // A bad form names it (form.indices: an index past the positions).
+  assert.throws(
+    () => mf.garment({ targetVertices: 800, form: { positions: new Float32Array(9), indices: new Uint32Array([0, 1, 7]) } }),
+    (e) => e.code === 'invalid_argument' && (e.error.field === 'form' || e.error.field.startsWith('form.')),
+  );
+  assert.throws(() => mf.garment({ fit: 'baggy' }), (e) => e.code === 'invalid_argument' && e.error.field === 'fit');
+  assert.ok(mf.garment({ targetVertices: 800, fit: 'slim' }).report.p95_strain < 0.08);
   assert.throws(
     () => mf.garment({ chest: 1.2463, length: 0.3955, sleeveLength: 0.5979, cuff: 0.4721, neckWidth: 0.253, neckDepth: 0.1198, backNeckDepth: 0.1025, shoulderWidth: 0.5599, shoulderDrop: 0.0784, armholeDepth: 0.3143, capHeight: 0.2486, targetVertices: 1702 }),
     (e) => e.code === 'invalid_argument' && e.error.field === 'capHeight',
@@ -839,6 +846,37 @@ test('garment: the default shirt has the same bits as the native build (GARMENT_
   assert.equal(fnv(g.positions), GARMENT_HASH);
 });
 
+test('garment on the form with arm stubs: sleeves hang on the arms, three colliders', async () => {
+  const arms = [formArm(1, 24), formArm(-1, 24)];
+  for (const [i, a] of arms.entries()) {
+    const side = i === 0 ? 1 : -1;
+    let maxX = -Infinity;
+    for (let k = 0; k < a.positions.length; k += 3) maxX = Math.max(maxX, side * a.positions[k]);
+    assert.ok(maxX > 0.33 && maxX < 0.37, `arm reaches ${maxX}`);
+    // Closed: every edge in exactly two triangles.
+    const count = new Map();
+    for (let t = 0; t < a.indices.length; t += 3) {
+      for (let k = 0; k < 3; k++) {
+        const [u, v] = [a.indices[t + k], a.indices[t + ((k + 1) % 3)]];
+        const key = Math.min(u, v) * 1e6 + Math.max(u, v);
+        count.set(key, (count.get(key) ?? 0) + 1);
+      }
+    }
+    assert.ok([...count.values()].every((c) => c === 2));
+  }
+  const parts = [form, ...arms];
+  const shirt = mf.garment({ kind: 'tshirt', targetVertices: 1500, form: joinMeshes(parts) });
+  assert.ok(shirt.report.p95_strain < 0.08, JSON.stringify(shirt.report));
+  const cloth = await mf.cloth({ mesh: { positions: shirt.positions, indices: shirt.indices }, colliders: parts, pins: [{ vertices: shirt.pins, collider: 0 }], preset: 'cotton', substeps: 8, fps: 30 });
+  for (let f = 1; f <= 6; f++) {
+    const m = formMatrix(f / 30);
+    for (let i = 0; i < parts.length; i++) cloth.setColliderTransform(i, m);
+    await cloth.step(1);
+  }
+  assert.ok(cloth.positions.every(Number.isFinite));
+  assert.equal(cloth.report().penetrations, 0);
+  cloth.free();
+});
 
 test('cloth budgets: memory refused at creation, a step too long refused, as cloth_simulate', async () => {
   // A 400 x 400 grid (160,801 vertices): fine plain, but felt with four

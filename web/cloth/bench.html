@@ -15,6 +15,7 @@ const params = {
   warmup: Number(q.get('warmup') ?? 10),
   frames: Number(q.get('frames') ?? 60),
   shirt: q.get('shirt') ?? 'pattern',
+  ...(q.get('arms') != null ? { arms: q.get('arms') !== '0' } : {}),
 };
 // In a Worker (the threads build cannot block the main thread).
 const w = new Worker(new URL('./bench-worker.js', import.meta.url), { type: 'module' });
