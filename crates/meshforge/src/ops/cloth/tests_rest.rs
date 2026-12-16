@@ -401,3 +401,61 @@ fn pattern_rest_is_deterministic() {
     };
     assert_eq!(run(), run());
 }
+
+/// The bending model by the start: a hinge bent at the start but flat at
+/// rest keeps the dihedral model (bending towards flat); by the target it
+/// turns isometric. The colour batches differ; each choice is
+/// deterministic.
+#[test]
+fn bend_model_by_the_start_keeps_bent_hinges_dihedral() {
+    let (s, m) = book(0.2, |x, _| 0.8 * x * x);
+    let opts = ClothOptions::default();
+    let start = ClothSim::new(&m, &[], &opts).unwrap();
+    assert!(!start.bend.items.is_empty() && !start.iso.items.is_empty());
+    let flat = ClothRest::from_panels(RestPanels::from_sewn(&s));
+    let target = ClothSim::with_rest(&m, &flat, &[], &opts).unwrap();
+    let by_start = ClothSim::with_rest(&m, &flat.clone().with_bend_model(BendModel::Start), &[], &opts).unwrap();
+    // Target (the default): every hinge isometric.
+    assert_eq!(target.bend.items.len(), 0);
+    // Start: the hinges bent at the start stay dihedral, now resting flat;
+    // those flat at the start stay isometric.
+    assert_eq!(by_start.bend.items.len(), start.bend.items.len());
+    assert_eq!(by_start.iso.items.len(), start.iso.items.len());
+    assert!(by_start.bend.items.iter().all(|b| b.rest == 0.0));
+    // The choices batch differently; each colour batch is independent: no two of its
+    // hinges share a vertex (so a batch's projections never race).
+    for sim in [&target, &by_start] {
+        // (The overflow range past MAX_COLORS is solved one by one.)
+        let check = |ranges: &[(usize, usize)], serial: usize, v: &dyn Fn(usize) -> [u32; 4]| {
+            for &(a, b) in ranges.iter().filter(|r| r.0 < serial) {
+                let mut seen = std::collections::HashSet::new();
+                for i in a..b {
+                    for x in v(i).into_iter().filter(|&x| x != u32::MAX) {
+                        assert!(seen.insert(x), "vertex {x} twice in batch {a}..{b}");
+                    }
+                }
+            }
+        };
+        check(&sim.bend.ranges, sim.bend.serial_from, &|i| sim.bend.items[i].v);
+        check(&sim.iso.ranges, sim.iso.serial_from, &|i| sim.iso.items[i].v);
+        let total: usize = sim.bend.ranges.iter().chain(&sim.iso.ranges).map(|r| r.1 - r.0).sum();
+        assert_eq!(total, sim.bend.items.len() + sim.iso.items.len());
+    }
+    // A given shape decides instead of the start: a flat one makes them
+    // all isometric again.
+    let flat_shape: Vec<Point3> = m.positions().iter().map(|p| [p[0], p[1], 0.0]).collect();
+    let shaped = ClothSim::with_rest(&m, &flat.clone().with_bend_model(BendModel::Start).with_shape(flat_shape), &[], &opts).unwrap();
+    assert_eq!(shaped.bend.items.len(), 0);
+    // Deterministic, and the two choices settle differently.
+    let run = |r: &ClothRest| {
+        let mut sim = ClothSim::with_rest(&m, r, &[0, 1], &opts).unwrap();
+        for _ in 0..6 {
+            sim.step_frame(&[]).unwrap();
+        }
+        hash(sim.positions())
+    };
+    let st = flat.clone().with_bend_model(BendModel::Start);
+    assert_eq!(run(&st), run(&st));
+    assert_eq!(run(&flat), run(&flat));
+    assert_ne!(run(&st), run(&flat));
+}

@@ -75,7 +75,7 @@ pub use crossings::{
     CROSSING_VISITS_PER_TEST,
 };
 pub use presets::{fabric_preset, FabricPreset, FABRIC_PRESETS};
-pub use rest::{ClothRest, RestBend, RestMetric, RestPanels, SeamLength};
+pub use rest::{BendModel, ClothRest, RestBend, RestMetric, RestPanels, SeamLength};
 pub use target::{ClothTarget, TargetDistance};
 #[cfg(all(feature = "modifiers", feature = "gltf", feature = "face"))]
 pub use look::look_frames_glb;
@@ -1087,7 +1087,7 @@ impl ClothSim {
                 let Some(theta) = theta else {
                     continue;
                 };
-                if theta.abs() < FLAT_REST {
+                if theta.abs() < FLAT_REST && geo.as_ref().is_none_or(|g| g.iso_allowed(&x, v, FLAT_REST)) {
                     // The hinge's ends and opposite vertex at rest in each
                     // triangle (one shape without a rest; a pattern's two
                     // triangles across a seam lie in different panels).

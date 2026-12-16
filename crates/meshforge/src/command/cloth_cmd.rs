@@ -8,7 +8,7 @@ use super::{has_normals, select, strip_normals, Saved, Session};
 use crate::modifiers::{ModifierEntry, ModifierKind};
 use crate::math::{add, length, mat4_transform_point, sub, Point3};
 use crate::ops::cloth::{
-    crossings_capped, ClothCollider, ClothError, ClothTarget, ClothLook, ClothOptions, ClothRest, ClothSim, Crossings, LookError,
+    crossings_capped, ClothCollider, ClothError, ClothTarget, ClothLook, ClothOptions, BendModel, ClothRest, ClothSim, Crossings, LookError,
     RestBend, RestMetric, RestPanels, MAX_FRAMES, MAX_SUBSTEPS,
 };
 use crate::skin::{euler_xyz_degrees, skin_positions};
@@ -85,6 +85,7 @@ pub(super) struct ClothArgs {
     pub rest_from_pattern: Option<bool>,
     pub rest_bend: Option<ClothRestBend>,
     pub seam_bend_deg: Option<f32>,
+    pub bend_model_from: Option<ClothBendModelFrom>,
     pub worst_edges: Option<u32>,
     pub check_crossings: Option<bool>,
     pub target_object: Option<String>,
@@ -389,7 +390,7 @@ impl Session {
     /// it gives none (the cloth rests in its start shape, as before).
     fn cloth_rest(&self, a: &ClothArgs, idx: usize) -> Result<Option<ClothRest>, CommandError> {
         let pattern = a.rest_from_pattern.unwrap_or(false);
-        if a.rest_object.is_none() && !pattern && a.rest_bend.is_none() && a.seam_bend_deg.is_none() {
+        if a.rest_object.is_none() && !pattern && a.rest_bend.is_none() && a.seam_bend_deg.is_none() && a.bend_model_from.is_none() {
             return Ok(None);
         }
         let o = &self.objects[idx];
@@ -461,9 +462,23 @@ impl Session {
             Some(d) => Some(d.to_radians()),
             None => None,
         };
+        // The model choice only matters where the rest angles can differ
+        // from the start's: not when they resolve to the start's with no
+        // seam angle.
+        if a.bend_model_from.is_some() && matches!(bend, RestBend::Start) && seam.is_none() {
+            return Err(CommandError::invalid_with(
+                "bend_model_from",
+                "the rest angles are the start's, so both choices pick the same models",
+                "with rest angles other than the start's: rest_bend flat or rest_object, a rest_object, rest_from_pattern (flat by default), or seam_bend_deg",
+                "give rest angles other than the start's (rest_bend flat, a rest_object, rest_from_pattern without rest_bend start, or seam_bend_deg), or leave bend_model_from out",
+            ));
+        }
         let mut r = ClothRest::default().with_bend(bend);
         r.metric = metric;
         r.seam_bend = seam;
+        if a.bend_model_from == Some(ClothBendModelFrom::Start) {
+            r.bend_model = BendModel::Start;
+        }
         Ok(Some(r))
     }
 
@@ -525,6 +540,7 @@ impl Session {
             rest_from_pattern,
             rest_bend,
             seam_bend_deg,
+            bend_model_from,
             union_colliders,
             check_crossings,
             target_object,
@@ -629,6 +645,8 @@ impl Session {
             Some("rest_bend")
         } else if seam_bend_deg.is_some() {
             Some("seam_bend_deg")
+        } else if bend_model_from.is_some() {
+            Some("bend_model_from")
         } else {
             None
         };
