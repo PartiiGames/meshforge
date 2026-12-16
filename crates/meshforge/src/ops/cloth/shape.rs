@@ -16,8 +16,11 @@
 //! with its multiplier kept over the substep's iterations. So a region
 //! holds its modelled shape with few substeps (one cluster spans many
 //! rings: no Gauss-Seidel chain to converge along); measured at 8
-//! substeps, a 10 cm strip clamped at one end drops 2.2 mm at `s` = 1e5
-//! and 1.6 mm at 1e7 (98 mm without; tests_stiff.rs).
+//! substeps, a 10 cm strip clamped at one end drops 3.6 mm at `s` = 1e5
+//! and 2.6 mm at 1e7 (98 mm without; tests_stiff.rs). Cluster radii are in
+//! metres and pinned vertices weigh in proportion to the radius in mean
+//! edges ([`PIN_WEIGHT`]), so a stiff region holds the same shape at any
+//! mesh resolution (tests/cloth_stiff_res.rs).
 //!
 //! Deterministic: clusters are solved independently from the same
 //! positions, vertices then take their clusters' goals in a fixed order.
@@ -26,8 +29,32 @@ use std::collections::HashMap;
 
 use crate::math::{add, cross, dot, length, scale, sub, Point3, Vec3};
 
-/// Weight of a pinned vertex in a cluster's fit, over its mass.
-const PIN_WEIGHT: f32 = 1e3;
+/// Weight of a pinned vertex in a cluster's fit, over its mass, per
+/// mean rest edge of the cluster's radius: in a level of radius `r` a pin
+/// weighs `PIN_WEIGHT · r / e` times its mass (`e` the mean rest edge).
+/// Pins are a line (a band, an edge) or a few points, so a cluster holds
+/// about `r / e` of them against `(r / e)²` free vertices: with a weight in
+/// proportion to `r / e` the pins' share of every fit is the same at any
+/// mesh resolution and at every level. A fixed multiplier (1e3, before)
+/// anchored a cluster less the finer the mesh: a cap's crown turned down
+/// about its pinned band 1.6 mm at 2.2k vertices and 8.7 mm at 8.4k
+/// (bench-runs HANDOFF-stiff-res). At 4 edges per radius (the smallest
+/// level of the 2.2k cap) a pin weighs 1e5 times its mass.
+pub(crate) const PIN_WEIGHT: f32 = 2.5e4;
+
+/// Most mean edges of radius counted in a pin's weight ([`PIN_WEIGHT`]):
+/// a pin weighs at most 2.5e7 times its mass.
+const MAX_PIN_SPAN: f32 = 1e3;
+
+/// A pin's weight (times its mass) in the fits of clusters of radius `r` on
+/// a mesh of mean edge `edge`: [`PIN_WEIGHT`] per edge of radius. `r / edge`
+/// is at least 1 (the radius is raised to one mean edge) and at most
+/// [`MAX_PIN_SPAN`] (a huge radius on a tiny mesh: the weight stays finite
+/// and far from f32's range); a degenerate edge leaves the base weight.
+pub(crate) fn pin_weight(r: f32, edge: f32) -> f32 {
+    let span = if edge > 0.0 && (r / edge).is_finite() { (r / edge).clamp(1.0, MAX_PIN_SPAN) } else { 1.0 };
+    PIN_WEIGHT * span
+}
 
 /// Most clusters of one level a vertex belongs to; later clusters leave
 /// it out. Cluster centres are over `0.6 r` apart, so a flat surface puts a
@@ -77,7 +104,8 @@ impl Level {
     /// (rest positions `x`, masses `mass` by slot; 0 for slots not in the
     /// cloth); `w` are the inverse masses (0: pinned, kept in clusters but
     /// never moved). `h` is the substep; `cap` the most clusters a vertex
-    /// joins ([`MAX_CLUSTERS_PER_VERTEX`]; smaller in tests). `None` if no
+    /// joins ([`MAX_CLUSTERS_PER_VERTEX`]; smaller in tests); `pin_weight`
+    /// a pinned vertex's weight in the fits over its mass. `None` if no
     /// vertex is stiff.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
@@ -88,6 +116,7 @@ impl Level {
         radius: f32,
         h: f32,
         cap: usize,
+        pin_weight: f32,
     ) -> Option<Level> {
         debug_assert!(cap <= u8::MAX as usize, "memberships are counted in a u8");
         let n = x.len();
@@ -144,10 +173,10 @@ impl Level {
                 covered[u as usize] = true;
             }
         }
-        // Pinned vertices weigh PIN_WEIGHT times their mass in the fit
+        // Pinned vertices weigh `pin_weight` times their mass in the fit
         // (Müller et al.: fixed particles have infinite mass), so a
-        // cluster holding pins turns about them instead of drifting.
-        let fw = |v: u32| if w[v as usize] > 0.0 { mass[v as usize] } else { PIN_WEIGHT * mass[v as usize] };
+        // cluster holding pins keeps to them instead of turning about them.
+        let fw = |v: u32| if w[v as usize] > 0.0 { mass[v as usize] } else { pin_weight * mass[v as usize] };
         // Two passes over the centres with the same decisions: the first
         // counts clusters and memberships, the second fills arrays of
         // exactly that size (no growth by doubling: the build's peak is
@@ -403,6 +432,9 @@ pub(crate) struct ShapeMatch {
 pub(crate) const LEVEL_RATIO: f32 = 3.0;
 
 impl ShapeMatch {
+    /// Levels from `radius` up; `edge` is the mean rest edge (for the
+    /// pins' weight, [`PIN_WEIGHT`]).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         x: &[Point3],
         mass: &[f32],
@@ -411,11 +443,12 @@ impl ShapeMatch {
         radius: f32,
         levels: u32,
         h: f32,
+        edge: f32,
     ) -> Option<ShapeMatch> {
         let mut out = Vec::new();
         let mut r = radius;
         for _ in 0..levels.max(1) {
-            out.extend(Level::new(x, mass, w, stiff, r, h, MAX_CLUSTERS_PER_VERTEX));
+            out.extend(Level::new(x, mass, w, stiff, r, h, MAX_CLUSTERS_PER_VERTEX, pin_weight(r, edge)));
             r *= LEVEL_RATIO;
         }
         out.reverse();
@@ -566,7 +599,7 @@ mod tests {
         let x = stack(12, 16, 0.01, 0.005);
         let n = x.len();
         let (m, w, s) = (vec![1e-3; n], vec![1e3; n], vec![1e5; n]);
-        let full = Level::new(&x, &m, &w, &s, 0.04, 1e-3, MAX_CLUSTERS_PER_VERTEX).unwrap();
+        let full = Level::new(&x, &m, &w, &s, 0.04, 1e-3, MAX_CLUSTERS_PER_VERTEX, PIN_WEIGHT).unwrap();
         assert_eq!(full.capped, 0);
         assert_exact(&full);
         let (nc, nm, nv) = (full.start.len() - 1, full.members.len(), full.verts.len());
@@ -574,7 +607,7 @@ mod tests {
         let most = most_per_vertex(&full);
         assert!(most > 8, "{most}");
         for cap in [4, 8] {
-            let l = Level::new(&x, &m, &w, &s, 0.04, 1e-3, cap).unwrap();
+            let l = Level::new(&x, &m, &w, &s, 0.04, 1e-3, cap, PIN_WEIGHT).unwrap();
             assert!(l.capped > 0, "cap {cap}");
             assert!(most_per_vertex(&l) <= cap, "cap {cap}");
             assert_exact(&l);
@@ -632,7 +665,7 @@ mod tests_solve {
         let n = rest.len();
         let mass = vec![1e-4f32; n];
         let w = vec![1e4f32; n];
-        let mut sm = Level::new(&rest, &mass, &w, &vec![1e9; n], 1.0, 1e-3, MAX_CLUSTERS_PER_VERTEX).unwrap();
+        let mut sm = Level::new(&rest, &mass, &w, &vec![1e9; n], 1.0, 1e-3, MAX_CLUSTERS_PER_VERTEX, PIN_WEIGHT).unwrap();
         let (c, s) = (0.5f32.sqrt() * 1.2247449, 0.5);
         let mut x: Vec<Point3> = rest
             .iter()
