@@ -264,6 +264,10 @@ pub const TYPES: &[(&str, &str)] = &[
         "some keys of a modifier object (its type's fields and \"enabled\"), e.g. {\"count\":5}",
     ),
     (
+        "sewing_pattern",
+        "a sewing pattern {panels: [{name, edges: [{name, points: [[x, y], ...]}]}], seams: [{a: [panel, edge], b: [panel, edge]}], front?: [panel]}: each outline closed and counter-clockwise seen from outside, each edge starting where the last ended (metres); a seam joins a's start to b's end",
+    ),
+    (
         "recipe",
         "a procedural texture recipe object {fields, base_color, roughness, metallic, height, normal, ao, wear, size, seed, tileable}; see generate_texture",
     ),
@@ -1214,13 +1218,13 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "garment",
-        summary: "A garment sewn from a pattern, as a new object ready for cloth_simulate. tshirt: crew-neck T-shirt, front + back + two set-in sleeves (smooth outlines, even triangles, welded seams) placed around form (default: the built-in dress form with arms) with its shoulder seams on the form's shoulders and its sleeves along the form's arm shells, if any; corner UVs in pattern metres; tags front, back, sleeves, shoulders (pin those); reply garment {vertices, triangles, pins, spacing, p95_strain, max_strain, panels}. dress_form: the built-in torso form (y 0.9..1.52, facing +Z) with arm stubs (arms false: without).",
+        summary: "A garment sewn from a pattern, as a new object ready for cloth_simulate. tshirt: crew-neck T-shirt, front + back + two set-in sleeves (smooth outlines, even triangles, welded seams) placed around form (default: the built-in dress form with arms) with its shoulder seams on the form's shoulders and its sleeves along the form's arm shells, if any; corner UVs in pattern metres; tags front, back, sleeves, shoulders (pin those); reply garment {vertices, triangles, pins, spacing, p95_strain, max_strain, panels}. cap: a baseball cap crown (drafted, or your pattern) sewn and settled on a head form: Y up, front +Z, band at y 0; tags front, crown, band (pin it); reply garment.cap. dress_form: the built-in torso form (y 0.9..1.52, facing +Z) with arm stubs (arms false: without).",
         fields: &[
-            Field::req("kind", "string", "What to make.").enums(&["tshirt", "dress_form"]),
+            Field::req("kind", "string", "What to make.").enums(&["tshirt", "cap", "dress_form"]),
             Field::opt("name", "string", "Object name. Default: the kind, made unique."),
             Field::opt("arms", "bool", "dress_form: short arm stubs sloping 25 degrees down (separate closed shells with their roots in the torso; list it in cloth_simulate union_colliders to collide with their union; a tshirt's sleeves hang on them).").def("true"),
             Field::opt("form", "string", "tshirt: the object to fit around (closed, Y up, facing +Z, centred on the Y axis). Default: the built-in dress form with arms. Its pieces (vertices at the same position welded; at most 64) all collide: the biggest (bounding box) is the torso; a piece is an arm when it has 16+ vertices, is 6 cm+ across, sits 5 cm+ off the centre line, points more sideways than down, and starts within 6 cm of the torso at armhole height; each sleeve follows its side's arm (axis within 20 degrees up, 45 down, 45 forward or back), else hangs 40 degrees down. Two arms on one side are refused."),
-            Field::opt("target_vertices", "int", "tshirt: about this many vertices (lands within a few %).").def("6000").range(500.0, 200000.0),
+            Field::opt("target_vertices", "int", "tshirt, cap: about this many vertices (lands within a few %). Default tshirt 6000, cap 3000 (cap: at most 50000).").range(500.0, 200000.0),
             Field::opt("chest", "number", "tshirt: chest circumference, m.").def("1.04").range(0.4, 2.5),
             Field::opt("length", "number", "tshirt: shoulder beside the neck to the hem.").def("0.54").range(0.2, 1.5),
             Field::opt("sleeve_length", "number", "tshirt: top of the sleeve cap to the cuff.").def("0.17").range(0.04, 0.9),
@@ -1233,6 +1237,13 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("armhole_depth", "number", "tshirt: shoulder line to underarm.").def("0.22").range(0.08, 0.6),
             Field::opt("cap_height", "number", "tshirt: sleeve cap height.").def("0.08").range(0.02, 0.25),
             Field::opt("fit", "string", "tshirt: waist shaping: boxy (straight side seams), regular (side seams up to 1.5 cm in at the form's narrowest section, 15 cm+ under the underarm) or slim (up to 3 cm); less where the form leaves no room or the shirt is short (garment.waist_inset says how far, with a warning when less than asked).").def("\"boxy\"").enums(&["boxy", "regular", "slim"]),
+            Field::opt("circumference", "number", "cap: head circumference, the band's length, m.").def("0.58").range(0.3, 1.0),
+            Field::opt("crown_height", "number", "cap: band straight up to the crown point (0.3..2.5 x the band's radius); 0.095 when structured is false.").def("0.115").range(0.03, 0.3),
+            Field::opt("panel_count", "int", "cap: crown panels (6: two front panels with a centre seam; 5: one wide front panel, experimental: its seams hook).").def("6").range(5.0, 6.0),
+            Field::opt("seam_allowance", "number", "cap: allowance outside the seam line in the cutting lines (the mesh is the seam line).").def("0.01").range(0.0, 0.03),
+            Field::opt("structured", "bool", "cap: front panels stiffened (buckram-backed) and blocked to stand off the forehead; false: soft, the crown lies on the head.").def("true"),
+            Field::opt("pattern", "sewing_pattern", "cap: your own crown pattern instead of the drafted one (seam lines, metres). Edges not in a seam must form one loop: the band. Not with panel_count, circumference or crown_height."),
+            Field::opt("strict_seams", "bool", "cap: refuse a pattern whose seams' two edges differ in length by more than 1 % (false: sew them, the difference eased in, and warn naming the seam and both lengths).").def("false"),
         ],
         example: r#"{"op":"garment","kind":"tshirt","target_vertices":3000}"#,
     },
@@ -2824,6 +2835,14 @@ mod tests {
             "joint rotations" => json!({"a": [0.0, 0.0, 30.0]}),
             "selector" => json!({"all": true}),
             "edge_selector" => json!({"edges": "boundary"}),
+            "sewing_pattern" => json!({
+                "panels": [{"name": "a", "edges": [
+                    {"name": "bottom", "points": [[0.0, 0.0], [0.1, 0.0]]},
+                    {"name": "side", "points": [[0.1, 0.0], [0.0, 0.1]]},
+                    {"name": "back", "points": [[0.0, 0.1], [0.0, 0.0]]}
+                ]}],
+                "seams": []
+            }),
             t => panic!("type {t:?} is not in TYPES' sample list"),
         }
     }

@@ -1538,8 +1538,10 @@ pub enum Command {
     },
     /// A garment sewn from a pattern around a form (`tshirt`: front,
     /// back and two set-in sleeves with smooth outlines, welded seams,
-    /// even triangles), or the built-in dress form (`dress_form`), as a
-    /// new object ready for `cloth_simulate`.
+    /// even triangles; `cap`: a six- or five-panel cap crown, or any
+    /// crown `pattern`, sewn and shaped on a hat block), or the built-in
+    /// dress form (`dress_form`), as a new object ready for
+    /// `cloth_simulate`.
     Garment {
         /// What to make.
         kind: GarmentKindArg,
@@ -1588,6 +1590,31 @@ pub enum Command {
         /// Tshirt: sleeve cap height (default 0.08).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cap_height: Option<f32>,
+        /// Cap: head circumference, the band's length (default 0.58).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        circumference: Option<f32>,
+        /// Cap: band straight up to the crown point (default 0.115).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        crown_height: Option<f32>,
+        /// Cap: 6 or 5 panels (default 6).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        panel_count: Option<u32>,
+        /// Cap: seam allowance of the cutting lines (default 0.01).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seam_allowance: Option<f32>,
+        /// Cap: stiffened front panels (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        structured: Option<bool>,
+        /// Cap: a custom crown pattern instead of the drafted one:
+        /// `{panels: [{name, edges: [{name, points: [[x, y], ...]}]}],
+        /// seams: [{a: [panel, edge], b: [panel, edge]}], front?: [panel]}`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pattern: Option<serde_json::Value>,
+        /// Cap: refuse a pattern whose seams' two edges differ in length by
+        /// more than 1 % (default false: sew them, the difference eased in,
+        /// and warn).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        strict_seams: Option<bool>,
         /// Tshirt: waist shaping, `boxy` (default), `regular` or `slim`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fit: Option<GarmentFitArg>,
@@ -4005,6 +4032,8 @@ pub enum GarmentKindArg {
     Tshirt,
     /// The built-in dress form (a torso with short arm stubs, no head).
     DressForm,
+    /// A cap crown sewn from panels and shaped on a hat block.
+    Cap,
 }
 
 /// `garment` `fit` (T-shirt waist shaping).
@@ -4042,6 +4071,76 @@ pub struct GarmentInfo {
     /// asked on a short shirt or a form with no room, with a warning).
     #[serde(default)]
     pub waist_inset: f32,
+    /// Cap: the shaped cap measured against its pattern and the head.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cap: Option<CapInfo>,
+}
+
+/// `garment` result, kind `cap`: the shaped cap against its pattern and the head (m).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CapInfo {
+    /// The band's length in the pattern.
+    pub pattern_circumference: f32,
+    /// The band's length on the cap.
+    pub circumference: f32,
+    /// The band's size error: `circumference / pattern_circumference - 1`
+    /// (+ stretched, - short).
+    pub band_stretch: f32,
+    /// The seams' worst size error: of `sewn / mean(flat_a, flat_b) - 1`
+    /// over the seams, the one furthest from 0 (- sewn short).
+    pub seam_stretch: f32,
+    /// The hat block's height (the half spheroid with the panels' area).
+    pub block_height: f32,
+    /// Band to the cap's highest point.
+    pub crown_height: f32,
+    /// Band radius (the band is this circle at y = 0).
+    pub band_radius: f32,
+    /// Per seam: name `panel.edge+panel.edge`, flat lengths of both edges, sewn length.
+    pub seams: Vec<CapSeamInfo>,
+    /// Ripple against the smooth crown: RMS and largest smooth residual (m).
+    pub ripple_rms: f32,
+    /// Largest smooth residual (m).
+    pub ripple_max: f32,
+    /// Curvature sign changes along the seams.
+    pub ripple_sign_changes: usize,
+    /// The head form's top above the band (m).
+    pub head_top: f32,
+    /// The front's stand-off: [height above the band, gap from the head
+    /// form] along the front centre line (m).
+    pub stand_off: Vec<[f32; 2]>,
+    /// Mean distance from the head form to the crown off the band (m).
+    pub head_gap_mean: f32,
+    /// Largest such distance (m).
+    pub head_gap_max: f32,
+    /// Share of the crown within 6 mm of the head form.
+    pub head_contact: f32,
+    /// The same over the panels that are not front ones.
+    pub back_head_contact: f32,
+    /// 95th percentile of the edges' compression against their pattern
+    /// lengths (`1 - length / pattern length`): how much shorter than cut
+    /// the shaped crown is held.
+    pub p95_compression: f32,
+    /// Largest turn between consecutive segments along a seam line (degrees).
+    pub seam_turn_max: f32,
+    /// Mean |umbrella Laplacian along the normal| on the seam lines (m).
+    pub roughness_seam: f32,
+    /// The same off them (m).
+    pub roughness_off_seam: f32,
+    /// Per panel: its cutting line (the seam line plus the allowance), [x, y] points.
+    pub cut_lines: Vec<Vec<[f32; 2]>>,
+}
+
+/// One seam of a cap.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CapSeamInfo {
+    /// `panel.edge+panel.edge`.
+    pub name: String,
+    /// Edge a's flat length.
+    pub flat_a: f32,
+    /// Edge b's flat length.
+    pub flat_b: f32,
+    /// Length on the cap.
+    pub sewn: f32,
 }
 
 /// `asset` kinds.
