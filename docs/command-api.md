@@ -3157,7 +3157,7 @@ reply also carries `max_stretch`, `max_compression` and `worst_edges`
 (left out of the line above): `max_stretch` and `max_compression` are the most positive and most
 negative edge strain (`length / rest - 1`; `max_strain` is the larger
 magnitude of the two), and `worst_edges` says where: the `worst_edges`
-edges (default 8, 0..=1024, 0 leaves the list out) furthest from their
+edges (default 0: the list is left out; 0..=1024) furthest from their
 rest length, largest `|strain|` first, each `{a, b, rest, length,
 strain}` with `a`, `b` its vertices.
 

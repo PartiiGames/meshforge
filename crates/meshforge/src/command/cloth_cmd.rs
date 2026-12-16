@@ -400,13 +400,13 @@ impl Session {
                 "24 frames is one second at the default fps",
             ));
         }
-        let worst = a.worst_edges.unwrap_or(crate::ops::cloth::WORST_EDGES as u32);
+        let worst = a.worst_edges.unwrap_or(0);
         if worst > MAX_WORST_EDGES {
             return Err(CommandError::invalid_with(
                 "worst_edges",
                 format!("must be in 0..={MAX_WORST_EDGES}, got {worst}"),
                 format!("0..={MAX_WORST_EDGES}"),
-                "the default 8 shows where the cloth stretches most",
+                "8 shows where the cloth stretches most; the default 0 lists none",
             ));
         }
         let until_rest = a.until_rest.unwrap_or(true);

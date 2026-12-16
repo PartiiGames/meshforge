@@ -1960,7 +1960,7 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shape_levels: Option<u32>,
         /// Edges furthest from their rest length the reply lists (default
-        /// 8; 0: none).
+        /// 0: none; replies stay short unless asked).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         worst_edges: Option<u32>,
         /// Count the cloth's crossing face pairs (it passing through

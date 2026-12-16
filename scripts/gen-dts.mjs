@@ -534,7 +534,7 @@ const API = `declare module "meshforge" {
   }
   /** Cloth.report(opts): what to list beyond the fixed fields. */
   export interface ClothReportOptions {
-    /** Worst edges to list, 0..1024. Default 8. */
+    /** Worst edges to list, 0..1024 (8 shows where it stretches most). Default 0. */
     worstEdges?: number;
     /** Check the cloth for crossing triangle pairs now (report.crossings). About 15 ms on a 6k-vertex shirt. Default false. */
     crossings?: boolean;
@@ -555,7 +555,7 @@ const API = `declare module "meshforge" {
     max_stretch: number;
     /** Most negative edge strain (0 if no edge is shorter than at rest). */
     max_compression: number;
-    /** The edges furthest from their rest length (report({worstEdges}), default 8), largest |strain| first. */
+    /** The edges furthest from their rest length (report({worstEdges: n}); empty unless asked), largest |strain| first. */
     worst_edges: ClothEdgeStrain[];
     /** report({crossings: true}) only: triangle pairs (of indices: triangle t is indices[3t..3t+3]) passing through each other now; triangles sharing a vertex never count; the first 16 pairs, sorted. */
     crossings?: { count: number; pairs: Array<[number, number]> };

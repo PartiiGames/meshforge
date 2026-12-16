@@ -772,7 +772,12 @@ fn reply_lists_worst_edges_and_opt_in_crossings() {
         }
         run(&mut s, cmd)
     };
+    // By default: the extremes, no list (short replies).
     let r = run(json!({}));
+    let c = &r["result"]["cloth"];
+    assert!(c.get("worst_edges").is_none() && c.get("crossings").is_none(), "{c}");
+    assert!(c["max_stretch"].is_number() && c["max_compression"].is_number(), "{c}");
+    let r = run(json!({"worst_edges":8}));
     let c = &r["result"]["cloth"];
     let w = c["worst_edges"].as_array().unwrap();
     assert_eq!(w.len(), 8, "{c}");

@@ -2581,7 +2581,7 @@ reply also carries <code>max_stretch</code>, <code>max_compression</code> and <c
 (left out of the line above): <code>max_stretch</code> and <code>max_compression</code> are the most positive and most
 negative edge strain (<code>length / rest - 1</code>; <code>max_strain</code> is the larger
 magnitude of the two), and <code>worst_edges</code> says where: the <code>worst_edges</code>
-edges (default 8, 0..=1024, 0 leaves the list out) furthest from their
+edges (default 0: the list is left out; 0..=1024) furthest from their
 rest length, largest <code>|strain|</code> first, each <code>{a, b, rest, length,
 strain}</code> with <code>a</code>, <code>b</code> its vertices.</p>
 <p><code>check_crossings: true</code> checks whether the cloth passes through itself,

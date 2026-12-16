@@ -65,9 +65,15 @@ test('a shirt on a turning form: views, report, pins carried', async () => {
 
 test('report: strain extremes, worst edges, opt-in crossings', async () => {
   const [cloth] = await run(mf, { frames: 6 });
-  const r = cloth.report();
+  // By default: the extremes, no worst-edge list, no crossings.
+  const d = cloth.report();
+  assert.deepEqual(d.worst_edges, []);
+  assert.equal(d.crossings, undefined);
+  const r = cloth.report({ worstEdges: 8 });
   assert.equal(r.worst_edges.length, 8);
   assert.equal(r.crossings, undefined);
+  assert.equal(r.max_stretch, d.max_stretch);
+  assert.equal(r.max_compression, d.max_compression);
   assert.ok(r.max_stretch >= 0 && r.max_compression <= 0, JSON.stringify(r));
   assert.equal(r.max_strain, Math.max(r.max_stretch, -r.max_compression));
   assert.equal(Math.abs(r.worst_edges[0].strain), r.max_strain);

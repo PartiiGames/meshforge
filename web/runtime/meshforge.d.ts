@@ -388,7 +388,7 @@ declare module "meshforge" {
   }
   /** Cloth.report(opts): what to list beyond the fixed fields. */
   export interface ClothReportOptions {
-    /** Worst edges to list, 0..1024. Default 8. */
+    /** Worst edges to list, 0..1024 (8 shows where it stretches most). Default 0. */
     worstEdges?: number;
     /** Check the cloth for crossing triangle pairs now (report.crossings). About 15 ms on a 6k-vertex shirt. Default false. */
     crossings?: boolean;
@@ -409,7 +409,7 @@ declare module "meshforge" {
     max_stretch: number;
     /** Most negative edge strain (0 if no edge is shorter than at rest). */
     max_compression: number;
-    /** The edges furthest from their rest length (report({worstEdges}), default 8), largest |strain| first. */
+    /** The edges furthest from their rest length (report({worstEdges: n}); empty unless asked), largest |strain| first. */
     worst_edges: ClothEdgeStrain[];
     /** report({crossings: true}) only: triangle pairs (of indices: triangle t is indices[3t..3t+3]) passing through each other now; triangles sharing a vertex never count; the first 16 pairs, sorted. */
     crossings?: { count: number; pairs: Array<[number, number]> };
@@ -2301,7 +2301,7 @@ declare module "meshforge" {
     shape_radius?: number;
     /** Shape-matching cluster sizes, each 3x the last, solved coarsest first. Default 3. Range >= 1, <= 4. */
     shape_levels?: number;
-    /** Edges furthest from their rest length listed in the reply's worst_edges ({a, b: vertices, rest, length, strain = length / rest - 1}, largest |strain| first); 0: none. Default 8. Range >= 0, <= 1024. */
+    /** Edges furthest from their rest length listed in the reply's worst_edges ({a, b: vertices, rest, length, strain = length / rest - 1}, largest |strain| first; 8 shows where it stretches most); 0: none, the list is left out (max_stretch and max_compression are always there). Default 0. Range >= 0, <= 1024. */
     worst_edges?: number;
     /** Count the cloth's face pairs that pass through each other (faces sharing a vertex never count) before and after the run: reply crossings {before, after, before_pairs, after_pairs} (the first 16 pairs, sorted), and a warning if the run added some. About 15 ms on a 6k-vertex shirt. Default false. */
     check_crossings?: boolean;

@@ -171,7 +171,7 @@ const REPORT_USAGE = 'cloth.report({ worstEdges: 8, crossings: true })';
 
 /**
  * Checks `cloth.report(opts)`'s options: `{worstEdges?: 0..1024 (default
- * 8), crossings?: boolean (default false)}`. Returns `{worstEdges,
+ * 0), crossings?: boolean (default false)}`. Returns `{worstEdges,
  * crossings}`, or undefined for no options (the default report).
  */
 export function reportOptions(opts) {
@@ -184,7 +184,7 @@ export function reportOptions(opts) {
       throw fail('invalid_argument', `unknown report option '${k}'`, { field: k, reason: 'unknown option', hint: REPORT_USAGE });
     }
   }
-  const worstEdges = opts.worstEdges ?? 8;
+  const worstEdges = opts.worstEdges ?? 0;
   if (typeof worstEdges !== 'number' || !Number.isInteger(worstEdges) || worstEdges < 0 || worstEdges > 1024) {
     throw fail('invalid_argument', `worstEdges must be a whole number in 0..1024, got ${String(worstEdges)}`, { field: 'worstEdges', hint: REPORT_USAGE });
   }
@@ -532,7 +532,7 @@ export class Cloth {
   /**
    * `{backend, preset, frames, rms_speed, max_strain, max_stretch,
    * max_compression, worst_edges, penetrations, pins_bound, ...}`.
-   * `opts`: `{worstEdges?: 0..1024 (default 8), crossings?: boolean}`;
+   * `opts`: `{worstEdges?: 0..1024 (default 0: none), crossings?: boolean}`;
    * with `crossings: true` also `crossings: {count, pairs}`, the triangle
    * pairs (of `indices`) passing through each other now.
    */

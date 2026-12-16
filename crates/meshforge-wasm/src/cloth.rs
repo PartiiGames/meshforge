@@ -18,7 +18,7 @@ use meshforge::ops::cloth::budget;
 use meshforge::ops::cloth::presets::{shape_stiffness_of, SHAPE_PRESETS};
 use meshforge::ops::cloth::{
     crossings_triangles, fabric_preset, ClothCollider, ClothOptions, ClothReport, ClothSim,
-    FabricPreset, WORST_EDGES,
+    FabricPreset,
 };
 use meshforge::{Mesh, Point3};
 use serde_json::{json, Map, Value};
@@ -658,8 +658,7 @@ impl ClothEngine {
     /// max_stretch, max_compression, worst_edges, pinned, pins_bound,
     /// pin_drift, penetrations, max_penetration, fast_collider_frames,
     /// vertices, substeps, fps, threads, shape_clusters, warnings}`;
-    /// `worst_edges` lists the 8 edges furthest from their rest length
-    /// (`{a, b, rest, length, strain}`, largest `|strain|` first).
+    /// `worst_edges` is empty here; `report_json_with` lists them.
     pub fn report_json(&self) -> String {
         self.report_value(self.sim.as_ref(), ReportOpts::default()).to_string()
     }
@@ -689,7 +688,7 @@ const CROSSING_PAIRS: usize = 16;
 
 impl Default for ReportOpts {
     fn default() -> Self {
-        ReportOpts { worst_edges: WORST_EDGES, crossings: false }
+        ReportOpts { worst_edges: 0, crossings: false }
     }
 }
 
