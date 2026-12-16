@@ -9,7 +9,7 @@
 //!     [--verts 6000 | --garment shirt.obj [--pins pins.txt]]
 //!     [--substeps 64] [--friction 0.5] [--thickness 0.002] [--bend B] [--shear S] [--damping D]
 //!     [--stretch K] [--density D] [--cap H (sleeve cap height)]
-//!     [--rest input|pattern|pattern-bend] [--lower FRAMES] [--no-self] [--amp A] [--arm-swing DEG] [--hang DEG] [--form-arms DEG | --torso-only] [--timed] [--out DIR] [--rest-out DIR]
+//!     [--shoulder-inset R] [--rest input|pattern|pattern-bend] [--lower FRAMES] [--no-self] [--amp A] [--arm-swing DEG] [--hang DEG] [--form-arms DEG | --torso-only] [--timed] [--out DIR] [--rest-out DIR]
 //! ```
 //!
 //! Cloth: the light jersey measured on hatlab's tee (cotton preset, density
@@ -140,6 +140,7 @@ fn main() {
                     "--waist" => bp.waist = f(),
                     "--shoulder" => bp.shoulder_width = f(),
                     "--arm-girth" => bp.arm_girth = f(),
+                    "--shoulder-inset" => bp.shoulder_inset = f(),
                     "--verts" => verts = f() as u32,
                     "--garment" => garment = Some(v.clone()),
                     "--pins" => pins_file = Some(v.clone()),

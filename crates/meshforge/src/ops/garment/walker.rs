@@ -50,6 +50,11 @@ pub struct BodyParams {
     pub shoulder_width: f32,
     /// Upper arm circumference (default 0.27; 0.18..=0.5).
     pub arm_girth: f32,
+    /// How far each shoulder joint sits inside the shoulder point, in arm
+    /// radii (default 0.25; -1..=1). Less moves the arms out, opening the
+    /// gap between a hanging arm and the chest that the shirt's underarm
+    /// has to fold into.
+    pub shoulder_inset: f32,
     /// Vertices around the torso's rings (default 40; limbs use 3/4 of it,
     /// at least 12; 16..=128).
     pub segments: u32,
@@ -63,6 +68,7 @@ impl Default for BodyParams {
             waist: 0.76,
             shoulder_width: 0.38,
             arm_girth: 0.27,
+            shoulder_inset: 0.25,
             segments: 40,
         }
     }
@@ -123,6 +129,7 @@ impl BodyParams {
         check("waist", self.waist, 0.5, 1.6)?;
         check("shoulder_width", self.shoulder_width, 0.28, 0.6)?;
         check("arm_girth", self.arm_girth, 0.18, 0.5)?;
+        check("shoulder_inset", self.shoulder_inset, -1.0, 1.0)?;
         if !(16..=128).contains(&self.segments) {
             return Err(WalkError::BadOption(
                 "segments",
@@ -679,9 +686,9 @@ impl CapsuleBody {
         // the shirt's underarm seam.
         let (cw, cd) = section(p.chest, 0.78);
         let r_arm = p.arm_girth / std::f32::consts::TAU;
-        let joint_x = p.shoulder_width * 0.5 - 0.25 * r_arm;
+        let joint_x = p.shoulder_width * 0.5 - p.shoulder_inset * r_arm;
         if joint_x <= cw {
-            let need = 2.0 * (cw + 0.25 * r_arm);
+            let need = 2.0 * (cw + p.shoulder_inset * r_arm);
             return Err(WalkError::BadOption(
                 "shoulder_width",
                 format!(
