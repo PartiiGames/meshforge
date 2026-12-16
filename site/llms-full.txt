@@ -2929,11 +2929,11 @@ A garment sewn from a pattern, as a new object. `kind`:
   form. The six-panel draft divides a dome into six curved gores. Each
   band edge measures one sixth of `circumference`, and the dome rises
   `crown_height` above the band. With `panel_count: 5`, one double-width
-  front replaces the two front gores. Sew its top-centre notch closed
+  front replaces the two front gores. Its top-centre notch is sewn closed
   (`front.notch_r` to `front.notch_l`, the last seam) to shape the crown.
   The lower front stays continuous. Its two hem edges (`band_l`,
-  `band_r`) meet at centre front and together measure one third of
-  `circumference`.
+  `band_r`) meet smoothly at centre front and together measure one third of
+  `circumference`. The cutting line runs across the dart opening.
   The panels' sides are sewn to each other and their tips weld into
   the crown point; their bottoms are the band. Or `pattern`: your own
   panels (see below). The crown takes its shape from the head inside it
