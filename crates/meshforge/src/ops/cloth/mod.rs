@@ -136,6 +136,10 @@ pub struct ClothOptions {
     pub stretch_iterations: u32,
     /// Long-range attachments to the nearest pin (default on).
     pub attachments: bool,
+    /// Replace surface attachments with taut one-sided tethers to the
+    /// nearest pin in the start pose (Euclidean distance, no slack).
+    /// Independent of `attachments`, off by default. Setup costs O(free × pins).
+    pub euclidean_tethers: bool,
     /// How far past its rest distance from the pin an attachment lets a
     /// vertex go (0.1 = 10 %, the default). Attachments stop runaway
     /// stretch; at 0 they make the cloth inextensible away from its pins,
@@ -239,6 +243,7 @@ impl Default for ClothOptions {
             substeps: 32,
             stretch_iterations: 8,
             attachments: true,
+            euclidean_tethers: false,
             attachment_slack: 0.1,
             rest_speed: 0.01,
             self_collision: false,
@@ -1125,7 +1130,18 @@ impl ClothSim {
         // 1e-4) are ties, and a vertex is attached to both: taking the lower
         // id would pull a symmetric sheet's middle towards one pin.
         let mut attach = Vec::new();
-        if opts.attachments && !pinned_v.is_empty() {
+        if opts.euclidean_tethers && !pinned_v.is_empty() {
+            for &v in &free {
+                let distance = |p: u32| {
+                    let d = sub(x[v as usize], x[p as usize]);
+                    dot(d, d)
+                };
+                let pin = *pinned_v.iter().min_by(|&&a, &&b| {
+                    distance(a).total_cmp(&distance(b)).then(a.cmp(&b))
+                }).unwrap();
+                attach.push(Attach { v, pin, dist: distance(pin).sqrt() });
+            }
+        } else if opts.attachments && !pinned_v.is_empty() {
             let mut links: Vec<(u32, u32, f32)> = edges.clone();
             links.extend(shear.iter().map(|&(a, b, _)| {
                 let l = match &geo {
