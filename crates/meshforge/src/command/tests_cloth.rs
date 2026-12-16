@@ -1047,6 +1047,13 @@ fn target_pull_through_the_command() {
     let all = json!({"all": true});
     let r = ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","target_object":"goal","target_strength":20,"target_regions":[{"select":all,"weight":10}],"gravity":[0,0,0],"frames":2,"substeps":4}));
     assert!(r["warnings"].to_string().contains("ring or fold"), "{r}");
+    // Pinned vertices are not pulled, so their weights do not count.
+    // (20 x 10 / (24 x 8) = 1.04 on vertex 0 alone; 0.10 when it is pinned.)
+    let v0 = json!({"vertices":[0]});
+    let r = ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","target_object":"goal","target_strength":20,"target_regions":[{"select":v0,"weight":10}],"gravity":[0,0,0],"frames":2,"substeps":8}));
+    assert!(r["warnings"].to_string().contains("ring or fold"), "{r}");
+    let r = ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","target_object":"goal","target_strength":20,"target_regions":[{"select":v0,"weight":10}],"pin":v0,"gravity":[0,0,0],"frames":2,"substeps":8}));
+    assert!(!r["warnings"].to_string().contains("ring or fold"), "{r}");
     let r = ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","target_object":"goal","target_strength":200,"target_regions":[{"select":all,"weight":0.1}],"gravity":[0,0,0],"frames":2,"substeps":8}));
     assert!(!r["warnings"].to_string().contains("ring or fold"), "{r}");
     // Refusals.

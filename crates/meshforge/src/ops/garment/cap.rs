@@ -1445,8 +1445,8 @@ pub fn cap_from_pattern_on(pat: &CapPattern, structured: bool, target_vertices: 
     // number of sweeps caved in at the back), so a finer cap is shaped and
     // settled at that resolution and carried over in pattern space: each
     // fine vertex is placed inside its coarse triangle, kept off the head
-    // and not settled again (no finer drape or ripple;
-    // settle_frames and block_frames are the coarse run's).
+    // and not settled again (no finer drape or ripple; its
+    // settle_frames is the coarse run's).
     if target_vertices > SHAPE_VERTICES {
         let coarse = shape_cap(pat, structured, SHAPE_VERTICES, band_shape, None)?;
         return shape_cap(pat, structured, target_vertices, band_shape, Some(&coarse));
@@ -1459,7 +1459,8 @@ pub fn cap_from_pattern_on(pat: &CapPattern, structured: bool, target_vertices: 
 const SHAPE_VERTICES: u32 = 3000;
 
 /// The cap of `pat` at `target_vertices`, shaped from scratch, or (with
-/// `from`) taking a coarser cap's settled shape and settling it again.
+/// `from`) taking a coarser cap's settled shape, carried over and kept off
+/// the head, not settled again.
 fn shape_cap(pat: &CapPattern, structured: bool, target_vertices: u32, band_shape: &BandShape, from: Option<&Cap>) -> Result<Cap, GarmentError> {
     check_pattern(&pat.panels, &pat.seams)?;
     if pat.front.len() != pat.panels.len() {

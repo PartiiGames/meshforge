@@ -890,9 +890,19 @@ impl Session {
             // The pull is stable while strength x substep length stays
             // under about 0.2 (measured: a 40 cm sheet on a ball held at
             // 60 1/s and 16 substeps, rh 0.16, and collapsed at 200, 0.52).
-            // The fastest vertex's rate: the largest weight (unselected
-            // vertices weigh 1; no regions: all 1).
-            let w = if t.weights.is_empty() { 1.0 } else { t.weights.iter().copied().fold(0.0f32, f32::max) };
+            // The fastest free vertex's rate: the largest weight off the
+            // pins (unselected vertices weigh 1; no regions: all 1).
+            let w = if t.weights.is_empty() {
+                1.0
+            } else {
+                let mut pinned = vec![false; t.weights.len()];
+                for &p in &pins {
+                    if let Some(x) = pinned.get_mut(p as usize) {
+                        *x = true;
+                    }
+                }
+                t.weights.iter().zip(&pinned).filter(|(_, &p)| !p).map(|(&w, _)| w).fold(0.0f32, f32::max)
+            };
             let rh = t.strength * w / (opts.fps * opts.substeps as f32);
             if rh > TARGET_STABLE_RH {
                 let need = (t.strength * w / (opts.fps * TARGET_STABLE_RH)).ceil();
