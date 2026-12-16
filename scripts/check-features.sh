@@ -26,6 +26,8 @@ COMBOS=(
   "uv|uv"
   "boolean|boolean"
   "decimate|decimate"
+  "cloth|cloth"
+  "cloth-rayon|cloth,rayon"
   "bevel|bevel"
   "modifiers|modifiers"
   "rayon|rayon"
@@ -40,12 +42,12 @@ COMBOS=(
   "weights-set|gltf,weights"
   "command-lite|command,weights"
   "weights-lod|gltf,weights,decimate"
-  "default|gltf,command,weights,uv,boolean,bevel,modifiers,decimate,ttf,bake,png,texgen"
-  "default+rayon|gltf,command,weights,uv,boolean,bevel,modifiers,decimate,ttf,bake,png,texgen,rayon"
+  "default|gltf,command,weights,uv,boolean,bevel,modifiers,decimate,ttf,bake,png,texgen,cloth"
+  "default+rayon|gltf,command,weights,uv,boolean,bevel,modifiers,decimate,ttf,bake,png,texgen,cloth,rayon"
   "gpu|gpu"
   "gpu-weights|gpu,weights"
   "gpu-command|gpu,command,weights"
-  "all|gltf,command,weights,uv,boolean,bevel,modifiers,decimate,ttf,bake,png,texgen,face,hair,rayon"
+  "all|gltf,command,weights,uv,boolean,bevel,modifiers,decimate,ttf,bake,png,texgen,cloth,face,hair,rayon"
 )
 
 PASSED=()

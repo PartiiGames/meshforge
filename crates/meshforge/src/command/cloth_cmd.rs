@@ -8,7 +8,7 @@ use super::{has_normals, select, strip_normals, Saved, Session};
 use crate::modifiers::{ModifierEntry, ModifierKind};
 use crate::math::{add, length, mat4_transform_point, sub, Point3};
 use crate::ops::cloth::{
-    ClothCollider, ClothError, ClothLook, ClothOptions, ClothSim, LookError, MAX_FRAMES, MAX_SUBSTEPS,
+    crossings, ClothCollider, ClothError, ClothLook, ClothOptions, ClothSim, LookError, MAX_FRAMES, MAX_SUBSTEPS,
 };
 use crate::skin::{euler_xyz_degrees, skin_positions};
 use crate::{Mesh, Skeleton, MAX_COORDINATE};
@@ -29,6 +29,10 @@ const _: () = assert!(MAX_CLOTH_REGIONS == 64, "update the regions text in schem
 pub const DEF_CLOTH_FRAMES: u32 = 120;
 /// Most keys one collider's motion may have.
 pub const MAX_MOTION_KEYS: usize = 4096;
+/// Most `worst_edges` one call may ask for.
+pub const MAX_WORST_EDGES: u32 = 1024;
+/// Crossing face pairs `check_crossings` lists, before and after.
+pub const CROSSING_PAIRS: usize = 16;
 
 /// The arguments of a `cloth_simulate` command, in one place.
 pub(super) struct ClothArgs {
@@ -58,6 +62,8 @@ pub(super) struct ClothArgs {
     pub shape_stiffness: Option<f32>,
     pub shape_radius: Option<f32>,
     pub shape_levels: Option<u32>,
+    pub worst_edges: Option<u32>,
+    pub check_crossings: Option<bool>,
     #[cfg(feature = "gpu")]
     pub backend: Option<super::types::ComputeBackend>,
 }
@@ -394,6 +400,15 @@ impl Session {
                 "24 frames is one second at the default fps",
             ));
         }
+        let worst = a.worst_edges.unwrap_or(0);
+        if worst > MAX_WORST_EDGES {
+            return Err(CommandError::invalid_with(
+                "worst_edges",
+                format!("must be in 0..={MAX_WORST_EDGES}, got {worst}"),
+                format!("0..={MAX_WORST_EDGES}"),
+                "8 shows where the cloth stretches most; the default 0 lists none",
+            ));
+        }
         let until_rest = a.until_rest.unwrap_or(true);
         let names = dedup_names(a.colliders.as_deref().unwrap_or_default());
         if names.len() > MAX_CLOTH_COLLIDERS {
@@ -552,6 +567,7 @@ impl Session {
             ),
             e => opt_err(e),
         })?;
+        let crossings_before = a.check_crossings.unwrap_or(false).then(|| crossings(&o.mesh));
         let shape_on = opts.shape_stiffness.iter().any(|&s| s > 0.0);
         if shape_on && sim.shape_clusters().0 == 0 {
             warnings.push(format!(
@@ -656,7 +672,7 @@ impl Session {
             (stepper.into_sim().map_err(failed)?, backend)
         };
         let refs: Vec<&ClothCollider> = colliders.iter().collect();
-        let rep = sim.report(&refs);
+        let rep = sim.report_worst(&refs, worst as usize);
         let pin_drift = sim.pin_drift(&refs);
         if look.is_some() || has_normals(&self.objects[idx].mesh) {
             self.save_object(tx, &a.object);
@@ -666,6 +682,16 @@ impl Session {
         let mesh = &mut self.obj_mut(idx).mesh;
         sim.write_back(mesh);
         strip_normals(mesh);
+        let crossing_report = crossings_before.map(|before| {
+            let after = crossings(mesh);
+            let first = |v: &[[u32; 2]]| v[..v.len().min(CROSSING_PAIRS)].to_vec();
+            ClothCrossings {
+                before: before.len(),
+                after: after.len(),
+                before_pairs: first(&before),
+                after_pairs: first(&after),
+            }
+        });
         if let Some(l) = &look {
             let st = &mut self.obj_mut(idx).modifiers;
             let entries = look_stack(st.entries(), l);
@@ -717,6 +743,12 @@ impl Session {
                 names[pin_to.unwrap_or(0)]
             ));
         }
+        if let Some(c) = crossing_report.as_ref().filter(|c| c.after > c.before) {
+            warnings.push(format!(
+                "cloth_simulate: the cloth passes through itself at {} face pairs ({} before the run; crossings.after_pairs lists some); raise substeps, or try self_collision (it does not help every drape)",
+                c.after, c.before
+            ));
+        }
         if rep.max_strain > 0.25 {
             warnings.push(format!(
                 "cloth_simulate: some edges stretched {:.0}%; raise substeps or stretch, or pin fewer vertices",
@@ -735,6 +767,14 @@ impl Session {
             rms_speed: rep.rms_speed,
             max_strain: rep.max_strain,
             p95_strain: rep.p95_strain,
+            max_stretch: rep.max_stretch,
+            max_compression: rep.max_compression,
+            worst_edges: rep
+                .worst_edges
+                .iter()
+                .map(|e| ClothEdgeStrain { a: e.a, b: e.b, rest: e.rest, length: e.length, strain: e.strain })
+                .collect(),
+            crossings: crossing_report,
             pinned: rep.pinned,
             penetrations: rep.penetrations,
             max_penetration: rep.max_penetration,

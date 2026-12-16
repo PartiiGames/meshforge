@@ -17,7 +17,8 @@
 use meshforge::ops::cloth::budget;
 use meshforge::ops::cloth::presets::{shape_stiffness_of, SHAPE_PRESETS};
 use meshforge::ops::cloth::{
-    fabric_preset, ClothCollider, ClothOptions, ClothReport, ClothSim, FabricPreset,
+    crossings_triangles, fabric_preset, ClothCollider, ClothOptions, ClothReport, ClothSim,
+    FabricPreset,
 };
 use meshforge::{Mesh, Point3};
 use serde_json::{json, Map, Value};
@@ -654,11 +655,46 @@ impl ClothEngine {
 
     /// The simulation so far as JSON: `{backend, preset, frames, seconds,
     /// at_rest, rest_frame, rms_speed, max_speed, max_strain, p95_strain,
-    /// pinned, pins_bound, pin_drift, penetrations, max_penetration,
-    /// fast_collider_frames, vertices, substeps, fps, threads,
-    /// shape_clusters, warnings}`.
+    /// max_stretch, max_compression, worst_edges, pinned, pins_bound,
+    /// pin_drift, penetrations, max_penetration, fast_collider_frames,
+    /// vertices, substeps, fps, threads, shape_clusters, warnings}`;
+    /// `worst_edges` is empty here; `report_json_with` lists them.
     pub fn report_json(&self) -> String {
-        self.report_value(self.sim.as_ref()).to_string()
+        self.report_value(self.sim.as_ref(), ReportOpts::default()).to_string()
+    }
+
+    /// `report_json` with `worst_edges` edges listed (0..=1024) and, with
+    /// `crossings`, `crossings: {count, pairs}`: the triangle pairs of
+    /// `indices()` (triangle `t` is indices `3t..3t+3`) that pass through
+    /// each other now, triangles sharing a vertex never counted; the first
+    /// 16 pairs, sorted.
+    pub fn report_json_with(&self, worst_edges: u32, crossings: bool) -> Result<String, JsError> {
+        let o = ReportOpts::new(worst_edges, crossings).map_err(|m| JsError::new(&m))?;
+        Ok(self.report_value(self.sim.as_ref(), o).to_string())
+    }
+}
+
+/// What a report lists beyond its fixed fields (by default nothing).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct ReportOpts {
+    worst_edges: usize,
+    crossings: bool,
+}
+
+/// Most `worst_edges` a report may list (as `cloth_simulate`).
+const MAX_WORST_EDGES: u32 = 1024;
+/// Crossing pairs a report lists.
+const CROSSING_PAIRS: usize = 16;
+
+impl ReportOpts {
+    pub(crate) fn new(worst_edges: u32, crossings: bool) -> Result<ReportOpts, String> {
+        if worst_edges > MAX_WORST_EDGES {
+            return Err(msg(
+                "worst_edges",
+                format!("must be in 0..={MAX_WORST_EDGES}, got {worst_edges}"),
+            ));
+        }
+        Ok(ReportOpts { worst_edges: worst_edges as usize, crossings })
     }
 }
 
@@ -666,9 +702,9 @@ impl ClothEngine {
     /// The report (see `report_json`) of `sim`: the engine's own solver, or
     /// the GPU engine's copy of it. One function for both, so the CPU and
     /// GPU reports have the same fields.
-    fn report_value(&self, sim: Option<&ClothSim>) -> serde_json::Value {
+    fn report_value(&self, sim: Option<&ClothSim>, o: ReportOpts) -> serde_json::Value {
         let refs: Vec<&ClothCollider> = self.colliders.iter().collect();
-        let rep = sim.map(|s| s.report(&refs)).unwrap_or_default();
+        let rep = sim.map(|s| s.report_worst(&refs, o.worst_edges)).unwrap_or_default();
         let ClothReport {
             frames,
             seconds,
@@ -677,12 +713,19 @@ impl ClothEngine {
             max_speed,
             max_strain,
             p95_strain,
+            max_stretch,
+            max_compression,
+            worst_edges,
             penetrations,
             max_penetration,
             pinned,
             ..
         } = rep;
-        json!({
+        let worst_edges: Vec<Value> = worst_edges
+            .iter()
+            .map(|e| json!({"a": e.a, "b": e.b, "rest": e.rest, "length": e.length, "strain": e.strain}))
+            .collect();
+        let mut v = json!({
             "backend": "cpu",
             "preset": self.preset,
             "frames": frames,
@@ -693,6 +736,9 @@ impl ClothEngine {
             "max_speed": max_speed,
             "max_strain": max_strain,
             "p95_strain": p95_strain,
+            "max_stretch": max_stretch,
+            "max_compression": max_compression,
+            "worst_edges": worst_edges,
             "pinned": pinned,
             "pins_bound": self.pins_bound,
             "pin_drift": sim.map_or(0.0, |s| s.pin_drift(&refs)),
@@ -705,7 +751,17 @@ impl ClothEngine {
             "threads": threads(),
             "shape_clusters": sim.map_or(0, |s| s.shape_clusters().0),
             "warnings": self.warnings(sim),
-        })
+        });
+        if o.crossings {
+            let pos = sim.map_or(&self.start[..], |s| s.positions());
+            let tris: Vec<[u32; 3]> = self.tris.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+            let pairs = crossings_triangles(pos, &tris);
+            v["crossings"] = json!({
+                "count": pairs.len(),
+                "pairs": pairs[..pairs.len().min(CROSSING_PAIRS)],
+            });
+        }
+        v
     }
 
     /// As `cloth_simulate`'s shape-matching warnings (after the first step:
@@ -925,8 +981,8 @@ impl ClothEngine {
     /// `report_json` on `sim` (the GPU's state) instead of the engine's
     /// own: the same function (`report_value`), so both reports carry the
     /// same fields (`gpu_report_is_the_cpu_report`).
-    pub(crate) fn report_value_for(&self, sim: Option<&ClothSim>) -> serde_json::Value {
-        self.report_value(sim)
+    pub(crate) fn report_value_for(&self, sim: Option<&ClothSim>, o: ReportOpts) -> serde_json::Value {
+        self.report_value(sim, o)
     }
 }
 
@@ -1020,10 +1076,10 @@ mod tests {
     #[test]
     fn gpu_report_is_the_cpu_report() {
         let mut e = engine(6);
-        assert_eq!(e.report_value_for(e.sim_ref()).to_string(), e.report_json());
+        assert_eq!(e.report_value_for(e.sim_ref(), ReportOpts::default()).to_string(), e.report_json());
         assert!(e.set_collider_transform(0, &rot_y(20.0, 0.03)).is_ok());
         assert!(e.advance(4, 4).is_ok());
-        assert_eq!(e.report_value_for(e.sim_ref()).to_string(), e.report_json());
+        assert_eq!(e.report_value_for(e.sim_ref(), ReportOpts::default()).to_string(), e.report_json());
     }
 
     /// Positions read through the pointer (what the JS view sees) are the

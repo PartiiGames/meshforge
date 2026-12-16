@@ -3787,6 +3787,8 @@ impl Session {
                 shape_stiffness,
                 shape_radius,
                 shape_levels,
+                worst_edges,
+                check_crossings,
                 #[cfg(feature = "gpu")]
                 backend,
             } => self.cloth_simulate(
@@ -3819,6 +3821,8 @@ impl Session {
                     shape_stiffness,
                     shape_radius,
                     shape_levels,
+                    worst_edges,
+                    check_crossings,
                     #[cfg(feature = "gpu")]
                     backend,
                 },

@@ -263,7 +263,7 @@ transform, a mirroring negative scale.</li>
 <tr><td><code>history</code></td><td><code>{undo, redo}</code>: steps available</td></tr>
 <tr><td><code>new_tags</code></td><td>face tags <code>object</code> has now that it did not have before (<code>extrude</code>: <code>["extrude_wall","extruded"]</code>; a new user tag). <code>create_primitive</code> does not list its positional tags (see "Tags")</td></tr>
 <tr><td><code>fit</code></td><td><code>shrinkwrap</code>: <code>{target, moved, max_displacement, flipped, flipped_faces, missed}</code></td></tr>
-<tr><td><code>cloth</code></td><td><code>cloth_simulate</code>: <code>{material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, pinned, penetrations, max_penetration, colliders, moving, pins_bound, pin_drift}</code></td></tr>
+<tr><td><code>cloth</code></td><td><code>cloth_simulate</code>: <code>{material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, colliders, moving, pins_bound, pin_drift}</code></td></tr>
 <tr><td><code>garment</code></td><td><code>garment</code> (kind <code>tshirt</code>): <code>{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels}</code></td></tr>
 <tr><td><code>snap</code></td><td><code>snap_to_surface</code>: <code>{target, point, normal, translate, rotation_deg}</code></td></tr>
 <tr><td><code>poke_through</code></td><td><code>check_poke_through</code>: <code>{against, clean, vertices, inside, max_depth, samples, crossings, crossing_points}</code></td></tr>
@@ -2576,7 +2576,25 @@ cylinder that turns half a turn and moves 0.6 m in a second.</p>
 <p>Result: <code>"cloth":{"material":"default","frames":104,"seconds":4.33,"at_rest":true,"rest_frame":102,"rms_speed":0.0077,"max_strain":0.25,"p95_strain":0.0086,"pinned":0,"penetrations":0,"colliders":["table"]}</code>:
 <code>max_strain</code> / <code>p95_strain</code> are how far edges stretched past their rest
 length (0.01 = 1 %), <code>penetrations</code> the cloth vertices left inside a
-collider (0 when clean, with the deepest as <code>max_penetration</code>).</p>
+collider (0 when clean, with the deepest as <code>max_penetration</code>). The
+reply also carries <code>max_stretch</code>, <code>max_compression</code> and <code>worst_edges</code>
+(left out of the line above): <code>max_stretch</code> and <code>max_compression</code> are the most positive and most
+negative edge strain (<code>length / rest - 1</code>; <code>max_strain</code> is the larger
+magnitude of the two), and <code>worst_edges</code> says where: the <code>worst_edges</code>
+edges (default 0: the list is left out; 0..=1024) furthest from their
+rest length, largest <code>|strain|</code> first, each <code>{a, b, rest, length,
+strain}</code> with <code>a</code>, <code>b</code> its vertices.</p>
+<p><code>check_crossings: true</code> checks whether the cloth passes through itself,
+before and after the run: <code>crossings: {before, after, before_pairs,
+after_pairs}</code>, the counts of face pairs that cross and the first 16 of
+each (sorted, lower face first), with a warning if the run added some.
+Faces sharing a vertex never count, and neither do touching or coplanar
+contact: two faces cross when an edge of one passes through the
+interior of the other, decided by sign tests with an error bound
+(<code>meshforge::ops::cloth::crossings</code>; a BVH over the triangles). On the
+default 5,937-vertex <code>garment</code> T-shirt (11,680 triangles) one check
+takes about 12 ms; that shirt, as placed, already crosses itself at 68
+face pairs (the first listed at the shoulders).</p>
 <p>A curtain pinned along its top edge (the grid stands in the xy plane):</p>
 <pre><code>[
   {"op":"create_primitive","kind":"grid","name":"curtain","nx":40,"ny":40,"size_x":1,"size_y":1,"center":[0,1.5,0]},

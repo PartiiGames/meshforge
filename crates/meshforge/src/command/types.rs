@@ -1959,6 +1959,14 @@ pub enum Command {
         /// Shape-matching cluster sizes, each 3x the last (default 3).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shape_levels: Option<u32>,
+        /// Edges furthest from their rest length the reply lists (default
+        /// 0: none; replies stay short unless asked).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worst_edges: Option<u32>,
+        /// Count the cloth's crossing face pairs (it passing through
+        /// itself) before and after the run (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        check_crossings: Option<bool>,
         /// Where it runs (builds with the `gpu` feature): `cpu` (default,
         /// deterministic), `gpu` (any adapter, software ones included) or
         /// `auto` (the GPU only on real hardware and a big enough cloth).
@@ -2710,6 +2718,19 @@ pub struct ClothInfo {
     pub max_strain: f32,
     /// 95th percentile of the edges' stretch.
     pub p95_strain: f32,
+    /// Largest positive edge strain (`length / rest - 1`; 0 if no edge is
+    /// longer than at rest).
+    pub max_stretch: f32,
+    /// Most negative edge strain (0 if no edge is shorter than at rest).
+    pub max_compression: f32,
+    /// The edges furthest from their rest length (`worst_edges` of them),
+    /// largest `|strain|` first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worst_edges: Vec<ClothEdgeStrain>,
+    /// With `check_crossings`: the cloth's crossing face pairs before and
+    /// after the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crossings: Option<ClothCrossings>,
     /// Pinned vertices.
     pub pinned: usize,
     /// Cloth vertices left inside a collider (0 when clean).
@@ -2737,6 +2758,36 @@ pub struct ClothInfo {
     #[cfg(feature = "gpu")]
     #[serde(default)]
     pub backend: String,
+}
+
+/// `cloth_simulate` `worst_edges` entry: a cloth edge against its rest
+/// length.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ClothEdgeStrain {
+    /// The edge's vertices.
+    pub a: u32,
+    /// The other vertex.
+    pub b: u32,
+    /// Rest length (the length before the run).
+    pub rest: f32,
+    /// Length now.
+    pub length: f32,
+    /// `length / rest - 1`: positive stretched, negative compressed.
+    pub strain: f32,
+}
+
+/// `cloth_simulate` `check_crossings` result: face pairs of the cloth that
+/// pass through each other (faces sharing a vertex are never counted).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ClothCrossings {
+    /// Crossing face pairs before the run.
+    pub before: usize,
+    /// After it.
+    pub after: usize,
+    /// The first of them before (at most 16, sorted, lower face first).
+    pub before_pairs: Vec<[u32; 2]>,
+    /// The first after.
+    pub after_pairs: Vec<[u32; 2]>,
 }
 
 /// `cloth_simulate` `regions`: a part of the cloth with its own stiffness.
