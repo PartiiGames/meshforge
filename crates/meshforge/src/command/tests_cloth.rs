@@ -909,3 +909,17 @@ fn budget_hints_name_union_colliders_cost() {
     plain.as_object_mut().unwrap().remove("union_colliders");
     assert!(!hint(plain).contains("union_colliders"));
 }
+
+/// One warning per case; at the cap only the cap warning (not also "cannot
+/// tell") unless the run surely made new crossings.
+#[test]
+fn crossing_warning_choice() {
+    use super::cloth_cmd::{crossing_warnings, CrossingWarning::*};
+    assert_eq!(crossing_warnings(0, true, true), &[]);
+    assert_eq!(crossing_warnings(3, true, true), &[New]);
+    assert_eq!(crossing_warnings(3, false, true), &[New]);
+    assert_eq!(crossing_warnings(0, false, true), &[CannotTell]);
+    assert_eq!(crossing_warnings(0, false, false), &[Cap]);
+    assert_eq!(crossing_warnings(0, true, false), &[Cap]);
+    assert_eq!(crossing_warnings(2, false, false), &[New, Cap]);
+}
