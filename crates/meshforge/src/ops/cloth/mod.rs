@@ -61,6 +61,7 @@ mod crossings;
 pub mod presets;
 #[cfg(feature = "modifiers")]
 mod look;
+mod rest;
 mod selfcol;
 mod shape;
 pub mod shape_metrics;
@@ -69,9 +70,13 @@ mod state;
 pub mod gpu;
 
 pub use collide::{ClothCollider, ColliderHit, UnionError, MAX_UNION_SHELLS};
-pub use crossings::{crossings, crossings_triangles};
+pub use crossings::{
+    crossings, crossings_capped, crossings_triangles, crossings_triangles_capped, Crossings, CROSSING_MAX_TESTS,
+    CROSSING_VISITS_PER_TEST,
+};
 pub use state::{strain_report, ClothState, StrainReport};
 pub use presets::{fabric_preset, FabricPreset, FABRIC_PRESETS};
+pub use rest::{ClothRest, RestBend, RestMetric, RestPanels, SeamLength};
 #[cfg(all(feature = "modifiers", feature = "gltf", feature = "face"))]
 pub use look::look_frames_glb;
 #[cfg(feature = "modifiers")]
@@ -116,7 +121,9 @@ pub struct ClothOptions {
     /// Velocity damping (1/s): speeds fall by `exp(-damping·t)` with no
     /// other force. Default 1.
     pub damping: f32,
-    /// Collision distance kept from colliders (m). Default 0.005.
+    /// Collision distance kept from colliders (m). Default 0.005. Stiff
+    /// cloth with shape matching (and no self-collision) rests between half
+    /// and the whole of it from a collider (see `shape_stiffness`).
     pub thickness: f32,
     /// Coulomb friction coefficient against colliders. Default 0.5.
     pub friction: f32,
@@ -161,9 +168,9 @@ pub struct ClothOptions {
     /// vertices' scales. Values in `[0, 1e6]`. The long-range attachments
     /// to pins ([`ClothOptions::attachments`]) are not scaled.
     pub stretch_scale: Vec<f32>,
-    /// Constraint iterations per substep (default 1): each runs the
-    /// `stretch_iterations` stretch sweeps, the bending pass, the bend
-    /// links and shape matching, with every constraint's XPBD multiplier
+    /// Constraint iterations per substep (default 1): each runs shape
+    /// matching, the `stretch_iterations` stretch sweeps, the bending pass
+    /// and the bend links, with every constraint's XPBD multiplier
     /// kept over the substep, so more iterations converge further without
     /// stiffening. 1 is the solver as before, bit for bit. For stiff cloth
     /// (hats, structured crowns), more iterations at fewer substeps.
@@ -175,16 +182,28 @@ pub struct ClothOptions {
     /// (Müller et al., "Meshless Deformations Based on Shape Matching",
     /// SIGGRAPH 2005), so a brim or a structured crown holds its modelled
     /// shape with few substeps. Measured at 8 substeps (tests_stiff.rs): a
-    /// 10 cm strip clamped at one end (bend 1e-3) drops 2.2 mm at 1e5 and
-    /// 1.6 mm at 1e7, against 98 mm without; a 2.2k-vertex cap
-    /// (examples/cloth_cap.rs) holds its back panels without ripples
-    /// (no curvature sign changes) from 3e4 up, and has 37 at 1e4. The
-    /// sag does not fall as `1 / s`: past about 1e5 it is set by the
-    /// stretch and bending passes, not the clusters. Values in `[0, 1e9]`.
+    /// 10 cm strip clamped at one end (bend 1e-3) drops 3.6 mm at 1e5 and
+    /// 2.6 mm at 1e7, against 98 mm without; a cap
+    /// (examples/cloth_cap.rs) holds its back panels without ripples (no
+    /// curvature sign changes), its front within 0.3 mm of its modelled
+    /// shape and its strain under 2 % from 3e4 up, the same at 2.2k, 5.1k
+    /// and 10.6k vertices (tests/cloth_stiff_res.rs). The sag does not
+    /// fall as `1 / s`: past about 1e5 it is set by the stretch and
+    /// bending passes, not the clusters. With shape matching, a stretch
+    /// sweep and a contact pass to half the `thickness` follow each
+    /// substep's contact pass, so touching cloth rests between half and the
+    /// whole thickness from a collider. With `self_collision` they do not
+    /// run, and the strain where the cloth touches a collider grows on
+    /// finer meshes (about as 1 / edge). Values in `[0, 1e9]`.
     pub shape_stiffness: Vec<f32>,
     /// Radius of the smallest shape-matching clusters (m; 0, the default:
-    /// 4 mean rest edges; a smaller radius is raised to one mean rest
-    /// edge). Larger clusters hold bigger regions rigid.
+    /// a tenth of the square root of the stiff vertices' rest area, so the
+    /// same clusters at any mesh resolution: 23 mm on a cap's crown, the
+    /// third level spanning it; a radius below one mean rest edge is
+    /// raised to it). Larger clusters hold bigger regions rigid. Set it to
+    /// 4 mean edges for the cluster sizes of earlier releases. The same
+    /// result at any resolution holds without `self_collision` only (see
+    /// `shape_stiffness`).
     pub shape_radius: f32,
     /// Shape-matching cluster sizes (default 3): `shape_radius`, then 3x,
     /// 9x, ... larger, solved coarsest first, so a whole stiff region is
@@ -201,7 +220,9 @@ pub struct ClothOptions {
     /// between the two vertices opposite each bending hinge and between
     /// the ends of straight two-edge paths, which resist folding of a
     /// curved rest shape at first order (Provot's flexion springs; Choi
-    /// and Ko 2002). Scaled per vertex by `bend_scale`.
+    /// and Ko 2002). Scaled per vertex by `bend_scale`. Their rest
+    /// lengths follow the start shape (with [`ClothSim::with_rest`], the
+    /// rest's `shape` if given), not a pattern rest.
     pub bend_links: f32,
 }
 
@@ -612,6 +633,20 @@ struct Stiff {
 /// Guendelman, Bridson, Fedkiw (SIGGRAPH 2003).
 pub(crate) const SHAPE_CONTACT_WEIGHT: f32 = 100.0;
 
+/// The stretch sweep that follows the substep's contact pass (shape
+/// matching only) draws a vertex that pass pushed back along its push by at
+/// most `1 - SWEEP_SKIN` of `thickness`, and the contact pass after it
+/// pushes vertices out to this fraction of the thickness: a touching vertex
+/// may settle into the contact skin, and the pass does not undo it (a pass to the full thickness puts the 1 / edge strain back:
+/// 2.4 % against 0.9 % on the 2.2k-vertex cap's band).
+pub(crate) const SWEEP_SKIN: f32 = 0.5;
+
+/// The default smallest shape-matching radius over the square root of the
+/// stiff vertices' area ([`ClothOptions::shape_radius`] 0): a tenth, so on a
+/// cap's crown (0.053 m²) it is 23 mm, the 4 mean edges of its 2.2k-vertex
+/// mesh, at any resolution; the third level (9x) then spans the crown.
+pub(crate) const SHAPE_RADIUS_OF_REGION: f64 = 0.1;
+
 impl Stiff {
     /// Marks the free vertices the last contact pass pushed.
     fn mark_contacts(&mut self, free: &[u32], collide: &[(Point3, Vec3, f32, Vec3)]) {
@@ -620,6 +655,19 @@ impl Stiff {
         }
         for (&i, c) in free.iter().zip(collide) {
             self.boost[i as usize] = if c.2 > 0.0 { SHAPE_CONTACT_WEIGHT } else { 1.0 };
+        }
+    }
+
+    /// Also marks the free vertices a second contact pass pushed (keeps
+    /// the marks of the first).
+    fn mark_more_contacts(&mut self, free: &[u32], collide: &[(Point3, Vec3, f32, Vec3)]) {
+        if self.boost.is_empty() {
+            return;
+        }
+        for (&i, c) in free.iter().zip(collide) {
+            if c.2 > 0.0 {
+                self.boost[i as usize] = SHAPE_CONTACT_WEIGHT;
+            }
         }
     }
 
@@ -750,8 +798,26 @@ macro_rules! moving_frame_substeps {
 }
 
 impl ClothSim {
-    /// Prepares `mesh` as cloth with the vertices `pinned` held in place.
+    /// Prepares `mesh` as cloth with the vertices `pinned` held in place,
+    /// at rest in the shape it starts in.
     pub fn new(mesh: &Mesh, pinned: &[u32], opts: &ClothOptions) -> Result<ClothSim, ClothError> {
+        Self::build(mesh, pinned, opts, None)
+    }
+
+    /// Prepares `start` as cloth starting in its shape but at rest in
+    /// `rest`: its rest lengths and areas, rest angles and shape-matching
+    /// shape (see [`ClothRest`]; a cut garment rests at its pattern's
+    /// lengths, flat inside its panels). A rest that does not fit the mesh
+    /// (another topology or vertex count) is refused with
+    /// `BadOption(field, why)`, `field` naming the [`ClothRest`] field at
+    /// fault: `"rest.metric"`, `"rest.bend"`, `"rest.seam_bend"` or
+    /// `"rest.shape"`. `ClothRest::default()` is the start shape:
+    /// the same simulation as [`ClothSim::new`], bit for bit.
+    pub fn with_rest(start: &Mesh, rest: &ClothRest, pinned: &[u32], opts: &ClothOptions) -> Result<ClothSim, ClothError> {
+        Self::build(start, pinned, opts, Some(rest))
+    }
+
+    fn build(mesh: &Mesh, pinned: &[u32], opts: &ClothOptions, rest: Option<&ClothRest>) -> Result<ClothSim, ClothError> {
         opts.validate()?;
         if mesh.num_faces() == 0 {
             return Err(ClothError::NoFaces);
@@ -789,6 +855,12 @@ impl ClothSim {
             }
             is_pin[p as usize] = true;
         }
+        // The rest, checked against the mesh (`None`: the start shape, the
+        // build as without a rest).
+        let geo = match rest {
+            Some(r) => Some(rest::RestGeo::new(r, mesh, &x)?),
+            None => None,
+        };
         // Faces: vertex loops, fan triangles, areas.
         let mut tris: Vec<[u32; 3]> = Vec::with_capacity(mesh.num_faces() * 2);
         let mut area_v = vec![0.0f32; n];
@@ -803,7 +875,13 @@ impl ClothSim {
             let mut fa = 0.0f32;
             for k in 1..d - 1 {
                 let t = [loop_v[0], loop_v[k], loop_v[k + 1]];
-                let a = tri_area(x[t[0] as usize], x[t[1] as usize], x[t[2] as usize]);
+                let a = match &geo {
+                    None => tri_area(x[t[0] as usize], x[t[1] as usize], x[t[2] as usize]),
+                    Some(g) => {
+                        let c = g.tri[tris.len()];
+                        tri_area(c[0], c[1], c[2])
+                    }
+                };
                 fa += a;
                 for &v in &t {
                     area_v[v as usize] += a / 3.0;
@@ -883,7 +961,10 @@ impl ClothSim {
         for e in mesh.edges() {
             let (a, b) = mesh.edge_vertices(e);
             let (a, b) = (a.raw(), b.raw());
-            let l = length(sub(x[b as usize], x[a as usize]));
+            let l = match &geo {
+                None => length(sub(x[b as usize], x[a as usize])),
+                Some(g) => g.len(a, b),
+            };
             edges.push((a, b, l));
             let area = edge_area.get(&key(a, b)).copied().unwrap_or(0.0);
             let ks = if opts.stretch_scale.is_empty() {
@@ -899,7 +980,10 @@ impl ClothSim {
             }
         }
         for &(a, b, area) in &shear {
-            let l = length(sub(x[b as usize], x[a as usize]));
+            let l = match &geo {
+                None => length(sub(x[b as usize], x[a as usize])),
+                Some(g) => g.len(a, b),
+            };
             let ks = if opts.stretch_scale.is_empty() {
                 opts.shear
             } else {
@@ -951,9 +1035,23 @@ impl ClothSim {
                 if v.iter().all(|&i| w[i as usize] == 0.0) {
                     continue;
                 }
-                let a1 = tri_area(x[x1 as usize], x[e0 as usize], x[e1 as usize]);
-                let a2 = tri_area(x[x2 as usize], x[e0 as usize], x[e1 as usize]);
-                let el = length(sub(x[e1 as usize], x[e0 as usize]));
+                let (a1, a2, el) = match &geo {
+                    None => (
+                        tri_area(x[x1 as usize], x[e0 as usize], x[e1 as usize]),
+                        tri_area(x[x2 as usize], x[e0 as usize], x[e1 as usize]),
+                        length(sub(x[e1 as usize], x[e0 as usize])),
+                    ),
+                    Some(g) => {
+                        // In the same corner order as without a rest (so a
+                        // rest equal to the start gives the same bits).
+                        let c = |t: u32, i: u32| g.corner(&tris, t, i);
+                        (
+                            tri_area(c(t1, x1), c(t1, e0), c(t1, e1)),
+                            tri_area(c(t2, x2), c(t2, e0), c(t2, e1)),
+                            g.len(e0, e1),
+                        )
+                    }
+                };
                 if a1 + a2 <= 0.0 || el <= 0.0 {
                     continue;
                 }
@@ -968,11 +1066,27 @@ impl ClothSim {
                 if !(k > 0.0 && (inv_h2 / k).is_finite()) {
                     continue;
                 }
-                let Some((theta, _)) = dihedral(&x, v) else {
+                let theta = match &geo {
+                    None => dihedral(&x, v).map(|d| d.0),
+                    Some(g) => g.angle(&x, &tris, v, t1),
+                };
+                let Some(theta) = theta else {
                     continue;
                 };
                 if theta.abs() < FLAT_REST {
-                    let p = v.map(|i| x[i as usize]);
+                    // The hinge's ends and opposite vertex at rest in each
+                    // triangle (one shape without a rest; a pattern's two
+                    // triangles across a seam lie in different panels).
+                    let ([pa, p0, p1], [pb, q0, q1]) = match &geo {
+                        None => {
+                            let p = v.map(|i| x[i as usize]);
+                            ([p[0], p[2], p[3]], [p[1], p[2], p[3]])
+                        }
+                        Some(g) => {
+                            let c = |t: u32, i: u32| g.corner(&tris, t, i);
+                            ([c(t1, x1), c(t1, e0), c(t1, e1)], [c(t2, x2), c(t2, e0), c(t2, e1)])
+                        }
+                    };
                     let cot = |a: Vec3, b: Vec3| {
                         let s = length(cross(a, b));
                         if s > 0.0 {
@@ -981,10 +1095,9 @@ impl ClothSim {
                             0.0
                         }
                     };
-                    let (pa, pb, p0, p1) = (p[0], p[1], p[2], p[3]);
                     // Angles at the edge's ends in the triangles with x1, x2.
-                    let at0 = [cot(sub(p1, p0), sub(pa, p0)), cot(sub(p1, p0), sub(pb, p0))];
-                    let at1 = [cot(sub(p0, p1), sub(pa, p1)), cot(sub(p0, p1), sub(pb, p1))];
+                    let at0 = [cot(sub(p1, p0), sub(pa, p0)), cot(sub(q1, q0), sub(pb, q0))];
+                    let at1 = [cot(sub(p0, p1), sub(pa, p1)), cot(sub(q0, q1), sub(pb, q1))];
                     let c = [
                         -(at0[0] + at1[0]),
                         -(at0[1] + at1[1]),
@@ -1020,11 +1133,13 @@ impl ClothSim {
         let mut attach = Vec::new();
         if opts.attachments && !pinned_v.is_empty() {
             let mut links: Vec<(u32, u32, f32)> = edges.clone();
-            links.extend(
-                shear
-                    .iter()
-                    .map(|&(a, b, _)| (a, b, length(sub(x[b as usize], x[a as usize])))),
-            );
+            links.extend(shear.iter().map(|&(a, b, _)| {
+                let l = match &geo {
+                    None => length(sub(x[b as usize], x[a as usize])),
+                    Some(g) => g.len(a, b),
+                };
+                (a, b, l)
+            }));
             let mut adj_start = vec![0u32; n + 1];
             for &(a, b, _) in &links {
                 adj_start[a as usize + 1] += 1;
@@ -1104,7 +1219,9 @@ impl ClothSim {
 
         let bend = color(bend, |b| b.v, n);
         let iso = color(iso, |b| b.v, n);
-        let stiff = Self::build_stiff(opts, &x, &w, &area_v, &tris, &bend, &iso, h);
+        // Shape matching and bend links keep the start shape, or the rest's.
+        let shape_x = geo.as_ref().and_then(|g| g.shape).unwrap_or(&x);
+        let stiff = Self::build_stiff(opts, shape_x, &w, &area_v, &tris, &bend, &iso, h);
         let selfc = if opts.self_collision {
             let mut lens: Vec<f32> = edges.iter().map(|e| e.2).filter(|&l| l > 0.0).collect();
             let mean_edge = lens.iter().sum::<f32>() / lens.len().max(1) as f32;
@@ -1117,13 +1234,16 @@ impl ClothSim {
                 }
             };
             let median_edge = median(&mut lens);
-            let mut areas: Vec<f32> = tris
-                .iter()
-                .map(|t| {
-                    let (a, b, c) = (x[t[0] as usize], x[t[1] as usize], x[t[2] as usize]);
-                    0.5 * length(cross(sub(b, a), sub(c, a)))
-                })
-                .collect();
+            let mut areas: Vec<f32> = match &geo {
+                None => tris
+                    .iter()
+                    .map(|t| {
+                        let (a, b, c) = (x[t[0] as usize], x[t[1] as usize], x[t[2] as usize]);
+                        0.5 * length(cross(sub(b, a), sub(c, a)))
+                    })
+                    .collect(),
+                Some(g) => g.tri.iter().map(|c| tri_area(c[0], c[1], c[2])).collect(),
+            };
             let median_area = median(&mut areas);
             drop(areas);
             let edge = selfcol::contact_edge(mean_edge, median_edge, median_area);
@@ -1136,6 +1256,7 @@ impl ClothSim {
         } else {
             None
         };
+        drop(geo);
         let (blocks, small_blocks) = stretch_blocks(&stretch, n);
         let topo = state::fingerprint(
             n,
@@ -1284,11 +1405,24 @@ impl ClothSim {
             st.links = color(links, |k| [k.i, k.j, u32::MAX, u32::MAX], n);
         }
         if shape_on {
+            // The default is in metres, from the stiff region's size, so the
+            // clusters are the same at any mesh resolution (4 mean edges,
+            // before, made them shrink with the mesh: the cap's coarsest
+            // clusters no longer spanned its crown at 8k vertices).
             // At least one mean rest edge: smaller clusters hold fewer than
             // three vertices (none would form), and the cluster grid's cells
             // are the radius (a tiny one would put the cloth in one cell).
-            let r = if opts.shape_radius > 0.0 { opts.shape_radius.max(mean_edge) } else { 4.0 * mean_edge };
-            st.shape = shape::ShapeMatch::new(x, &mass, w, &opts.shape_stiffness, r, opts.shape_levels, h);
+            let r = if opts.shape_radius > 0.0 {
+                opts.shape_radius
+            } else {
+                let area: f64 = (0..n)
+                    .filter(|&v| opts.shape_stiffness.get(v).is_some_and(|&s| s > 0.0))
+                    .map(|v| area_v[v] as f64)
+                    .sum();
+                (SHAPE_RADIUS_OF_REGION * area.sqrt()) as f32
+            }
+            .max(mean_edge);
+            st.shape = shape::ShapeMatch::new(x, &mass, w, &opts.shape_stiffness, r, opts.shape_levels, h, mean_edge);
             if st.shape.is_some() {
                 st.boost = vec![1.0; n];
             }
@@ -1612,15 +1746,7 @@ impl ClothSim {
                 &mut self.scratch.bend,
             );
         }
-        for a in &self.attach {
-            let p = self.pin_pos[a.pin as usize];
-            let d = sub(self.x[a.v as usize], p);
-            let l2 = dot(d, d);
-            if l2 > a.dist * a.dist {
-                let l = l2.sqrt();
-                self.x[a.v as usize] = add(p, scale(d, a.dist / l));
-            }
-        }
+        self.limit_attachments();
         if let Some(sc) = &mut self.selfc {
             sc.solve(&mut self.x, &self.prev, &self.w, &self.free, self.opts.friction);
         }
@@ -1633,8 +1759,76 @@ impl ClothSim {
             return;
         }
         self.collide(colliders);
-        if let Some(st) = self.stiff.as_deref_mut() {
+        // [shape matching] One more stretch sweep after the contact pass,
+        // then the attachment limits and a contact pass to the collider's
+        // surface: contact pushes the touching vertices out by a fixed
+        // distance (tenths of a mm on a cap's band resting on a head) after
+        // every constraint pass, so without the sweep the edge from a
+        // touching vertex to its free neighbour takes the whole push as
+        // strain, in proportion to 1 / edge (2.3 % at 2.2k vertices, 4.5 %
+        // at 8.4k on the cap's back band; 0.9 % and 1.1 % with it). The
+        // sweep may pull a touching vertex back into the contact skin
+        // (`thickness`), by at most `1 - SWEEP_SKIN` of it along its push
+        // (below), so for a vertex pushed by one collider and not attached
+        // it cannot reach that collider; the attachment limits apply again,
+        // then the second pass, at `SWEEP_SKIN` of the thickness, pushes
+        // out any vertex the sweep or the limits moved nearer than that.
+        // As in the main order, contact has the last word: a
+        // vertex the second pass pushes may end past its attachment's
+        // limit. Touching stiff cloth so rests between half and the whole
+        // thickness from a collider. Not with self-collision (whose pushes
+        // the sweep would not keep), so self-colliding stiff cloth keeps
+        // the 1 / edge strain. The sweep's multipliers carry on from the
+        // constraint pass. Friction counts the second pass's pushes and
+        // the share of the first's the sweep left; the contact weight
+        // marks vertices either pass pushed.
+        let swept = self.selfc.is_none() && self.stiff.as_deref().is_some_and(|st| st.shape.is_some());
+        if swept {
+            sweep_stretch(
+                &mut self.x,
+                &self.w,
+                &self.stretch,
+                &mut self.lam,
+                &self.blocks,
+                self.small_blocks,
+                self.sweep_back,
+            );
+            self.sweep_back = !self.sweep_back;
+            // A vertex the contact pass pushed sinks back along its push by
+            // at most `1 - SWEEP_SKIN` of the thickness (`bound_sweep`), so
+            // the sweep cannot draw it into or through that collider; the
+            // rest of the sweep is left as it is (no bound away from
+            // colliders, nor at thickness 0 beyond the push direction).
+            bound_sweep(&mut self.x, &self.free, &self.scratch.collide, self.opts.thickness * (1.0 - SWEEP_SKIN));
+            // The first pass's pushes count for friction as far as they
+            // still hold after the sweep: the part of each push the sweep
+            // took back was no normal impulse.
+            let st = self.stiff.as_deref_mut().expect("shape matching");
             st.mark_contacts(&self.free, &self.scratch.collide);
+            st.contact.resize(self.free.len(), ([0.0; 3], 0.0, [0.0; 3]));
+            for ((a, c), &i) in st.contact.iter_mut().zip(&self.scratch.collide).zip(&self.free) {
+                if c.2 <= 0.0 {
+                    continue;
+                }
+                // c.0 is the position the pass left, c.1 the sum of its
+                // pushes (normal times depth): the share of them kept.
+                let n2 = dot(c.1, c.1);
+                let kept = if n2 > 0.0 {
+                    (dot(sub(self.x[i as usize], sub(c.0, c.1)), c.1) / n2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                *a = (add(a.0, scale(c.1, kept)), a.1 + c.2 * kept, add(a.2, scale(c.3, kept)));
+            }
+            self.limit_attachments();
+            self.collide_at(colliders, self.opts.thickness * SWEEP_SKIN);
+        }
+        if let Some(st) = self.stiff.as_deref_mut() {
+            if swept {
+                st.mark_more_contacts(&self.free, &self.scratch.collide);
+            } else {
+                st.mark_contacts(&self.free, &self.scratch.collide);
+            }
             for (c, a) in self.scratch.collide.iter_mut().zip(&st.contact) {
                 c.1 = add(c.1, a.0);
                 c.2 += a.1;
@@ -1680,8 +1874,8 @@ impl ClothSim {
     }
 
     /// The constraint pass with the stiff-cloth options: `solver_iterations`
-    /// rounds of stretch, bending (with multipliers), bend links and shape
-    /// matching, Chebyshev-accelerated when asked.
+    /// rounds of shape matching, stretch, bending (with multipliers) and
+    /// bend links, Chebyshev-accelerated when asked.
     fn stiff_constraints<C: Borrow<ClothCollider> + Sync>(&mut self, inv_h2: f32, colliders: &[C]) {
         let Some(mut st) = self.stiff.take() else {
             return;
@@ -1706,6 +1900,14 @@ impl ClothSim {
                     c0[i as usize] = self.x[i as usize];
                 }
             }
+            // Shape matching first, then the stretch and bending passes:
+            // the soft, long-range pull, then the (nearly hard) local
+            // constraints, so they and not the pull have the last word on
+            // edge lengths. With shape matching last, a cap's band ends
+            // took the pull as strain (bench-runs HANDOFF-stiff-res).
+            if let Some(sm) = &mut st.shape {
+                sm.solve(&mut self.x, &self.w, &st.boost);
+            }
             for _ in 0..self.opts.stretch_iterations {
                 sweep_stretch(
                     &mut self.x,
@@ -1729,9 +1931,6 @@ impl ClothSim {
                 for (k, lam) in st.links.items[s..e].iter().zip(&mut st.lam_links[s..e]) {
                     stretch_one(&mut self.x, 0, &self.w, k, lam);
                 }
-            }
-            if let Some(sm) = &mut st.shape {
-                sm.solve(&mut self.x, &self.w, &st.boost);
             }
             // Contact inside the loop (all but the last iteration; the
             // substep's own contact pass follows): the constraints then
@@ -1837,11 +2036,29 @@ impl ClothSim {
         self.plane_from.extend(free.iter().map(|&i| x[i as usize]));
     }
 
+    /// Holds each attached vertex within its attachment's distance of its
+    /// pin.
+    fn limit_attachments(&mut self) {
+        for a in &self.attach {
+            let p = self.pin_pos[a.pin as usize];
+            let d = sub(self.x[a.v as usize], p);
+            let l2 = dot(d, d);
+            if l2 > a.dist * a.dist {
+                let l = l2.sqrt();
+                self.x[a.v as usize] = add(p, scale(d, a.dist / l));
+            }
+        }
+    }
+
     /// Pushes points closer than `thickness` to a collider out along the
     /// surface's pseudo-normal and records each contact (normal, depth) for
     /// friction in the velocity update.
     fn collide<C: Borrow<ClothCollider> + Sync>(&mut self, colliders: &[C]) {
-        let th = self.opts.thickness;
+        self.collide_at(colliders, self.opts.thickness);
+    }
+
+    /// [`Self::collide`] to `th` from the colliders instead of `thickness`.
+    fn collide_at<C: Borrow<ClothCollider> + Sync>(&mut self, colliders: &[C], th: f32) {
         let ClothSim {
             x,
             prev,
@@ -2330,6 +2547,26 @@ fn sweep_block(
     }
 }
 
+/// Holds each vertex the contact pass pushed (`collide[k]`, for free vertex
+/// `free[k]`: the position it left and the sum of its pushes) within `sink`
+/// of where the pass left it along the push's direction, so the stretch
+/// sweep after that pass may draw it back into the contact skin by at most
+/// `sink` (and never through a collider); its other motion is free.
+fn bound_sweep(x: &mut [Point3], free: &[u32], collide: &[(Point3, Vec3, f32, Vec3)], sink: f32) {
+    for (c, &i) in collide.iter().zip(free) {
+        let n2 = dot(c.1, c.1);
+        if c.2 <= 0.0 || n2 <= 0.0 {
+            continue;
+        }
+        let n = scale(c.1, 1.0 / n2.sqrt());
+        let i = i as usize;
+        let dn = dot(sub(x[i], c.0), n);
+        if dn < -sink {
+            x[i] = add(x[i], scale(n, -sink - dn));
+        }
+    }
+}
+
 /// One XPBD stretch update of constraint `k` on a block's slice of the
 /// positions (`xs[0]` is vertex `off`); `lam` is its impulse so far.
 #[inline(always)]
@@ -2566,6 +2803,8 @@ fn solve_iso_lam(x: &mut [Point3], w: &[f32], c: &Colored<Iso>, lam: &mut [Vec3]
 mod tests;
 #[cfg(test)]
 mod tests_moving;
+#[cfg(test)]
+mod tests_rest;
 #[cfg(test)]
 mod tests_stiff;
 #[cfg(test)]

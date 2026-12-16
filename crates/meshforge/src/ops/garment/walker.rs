@@ -30,7 +30,7 @@ use super::tshirt::{tshirt, Garment, TshirtParams};
 use super::GarmentError;
 use crate::math::{add, dot, length, scale, sub, Point3, Vec3};
 use crate::mesh::Mesh;
-use crate::ops::cloth::{ClothCollider, ClothError, ClothOptions, ClothSim};
+use crate::ops::cloth::{ClothCollider, ClothError, ClothOptions, ClothRest, ClothSim, RestBend, RestPanels};
 use std::ops::ControlFlow;
 
 /// Body sizes (metres). One body covers the usual size range (XS to 3XL)
@@ -949,11 +949,21 @@ impl CapsuleBody {
 #[non_exhaustive]
 pub enum RestShape {
     /// The given positions (edge lengths and angles as the garment comes).
-    // Hook: the cloth-rest branch adds a rest separate from the start shape
-    // (`ClothSim::with_rest`: pattern lengths, flat panels); a variant for
-    // it goes here and `run_loop` builds the sim with it.
     #[default]
     Input,
+    /// A rest apart from the start shape ([`ClothSim::with_rest`]), e.g.
+    /// the pattern's lengths ([`RestShape::pattern`]).
+    Rest(Box<ClothRest>),
+}
+
+impl RestShape {
+    /// A [`tshirt`]'s cut pattern: its panels' lengths, flat inside the
+    /// panels and across the seams ([`ClothRest::from_panels`]); `bend_from_start`:
+    /// keep the placed shape's rest angles instead of flat.
+    pub fn pattern(g: &Garment, bend_from_start: bool) -> RestShape {
+        let r = ClothRest::from_panels(RestPanels::from_sewn(&g.sewn));
+        RestShape::Rest(Box::new(if bend_from_start { r.with_bend(RestBend::Start) } else { r }))
+    }
 }
 
 /// A ready garment to put on the body: positions (metres, already placed
@@ -995,6 +1005,12 @@ impl WornGarment {
     /// A [`tshirt`]'s mesh and pins.
     pub fn from_tshirt(g: &Garment) -> WornGarment {
         WornGarment::new(g.positions.clone(), g.triangles.clone()).with_pins(g.pins.clone())
+    }
+
+    /// The same with the rest `rest`.
+    pub fn with_rest(mut self, rest: RestShape) -> WornGarment {
+        self.rest = rest;
+        self
     }
 }
 
@@ -1473,8 +1489,9 @@ pub fn run_loop(
             pick_pins(body, &full, &garment.positions, 0.008)
         }
     };
-    let mut sim = match garment.rest {
+    let mut sim = match &garment.rest {
         RestShape::Input => ClothSim::new(&mesh, &pins, &o)?,
+        RestShape::Rest(r) => ClothSim::with_rest(&mesh, r, &pins, &o)?,
     };
     let total = lp.settle_frames + lp.lower_frames + (lp.ramp_cycles + lp.cycles) * f;
     let mut done = 0u32;
@@ -1765,6 +1782,24 @@ mod tests {
         nan[0][0] = f32::NAN;
         assert!(b.aim_arms_at_sleeves(&nan, &g.triangles).is_err());
         assert_eq!(b.rest_joints(), before);
+    }
+
+    #[test]
+    fn pattern_rest_runs_and_differs() {
+        let b = CapsuleBody::new(&BodyParams::default()).unwrap();
+        let g = tshirt_for(&b, 600).unwrap();
+        let o = ClothOptions { substeps: 8, ..ClothOptions::default() };
+        let lp = LoopParams { frames_per_loop: 6, cycles: 2, settle_frames: 3, lower_frames: 2, ..LoopParams::default() };
+        let go = |wg: &WornGarment| {
+            run_loop(&b, wg, &Motion::Sway(SwayParams::default()), &o, &lp, &mut |_, _| ControlFlow::Continue(())).unwrap()
+        };
+        let input = go(&WornGarment::from_tshirt(&g));
+        for bend in [false, true] {
+            let r = go(&WornGarment::from_tshirt(&g).with_rest(RestShape::pattern(&g, bend)));
+            assert_eq!(r.total_frames, 3 + 2 + 3 * 6);
+            assert!(r.frames.iter().flatten().all(|p| p.iter().all(|c| c.is_finite())));
+            assert_ne!(r.frames, input.frames, "bend {bend}");
+        }
     }
 
     #[test]

@@ -8,7 +8,8 @@ use super::{has_normals, select, strip_normals, Saved, Session};
 use crate::modifiers::{ModifierEntry, ModifierKind};
 use crate::math::{add, length, mat4_transform_point, sub, Point3};
 use crate::ops::cloth::{
-    crossings, ClothCollider, ClothError, ClothLook, ClothOptions, ClothSim, LookError, MAX_FRAMES, MAX_SUBSTEPS,
+    crossings_capped, ClothCollider, ClothError, ClothLook, ClothOptions, ClothRest, ClothSim, Crossings, LookError,
+    RestBend, RestMetric, RestPanels, MAX_FRAMES, MAX_SUBSTEPS,
 };
 use crate::skin::{euler_xyz_degrees, skin_positions};
 use crate::{Mesh, Skeleton, MAX_COORDINATE};
@@ -33,6 +34,11 @@ pub const MAX_MOTION_KEYS: usize = 4096;
 pub const MAX_WORST_EDGES: u32 = 1024;
 /// Crossing face pairs `check_crossings` lists, before and after.
 pub const CROSSING_PAIRS: usize = 16;
+/// Crossing face pairs `check_crossings` keeps to compare before with
+/// after (8 bytes each).
+pub const CROSSING_COMPARE_PAIRS: usize = 1 << 16;
+/// The two scans' kept pairs (8 bytes each), held together while compared.
+pub const CROSSING_COMPARE_BYTES: u64 = 2 * CROSSING_COMPARE_PAIRS as u64 * 8;
 
 /// The arguments of a `cloth_simulate` command, in one place.
 pub(super) struct ClothArgs {
@@ -63,6 +69,10 @@ pub(super) struct ClothArgs {
     pub shape_stiffness: Option<f32>,
     pub shape_radius: Option<f32>,
     pub shape_levels: Option<u32>,
+    pub rest_object: Option<String>,
+    pub rest_from_pattern: Option<bool>,
+    pub rest_bend: Option<ClothRestBend>,
+    pub seam_bend_deg: Option<f32>,
     pub worst_edges: Option<u32>,
     pub check_crossings: Option<bool>,
     #[cfg(feature = "gpu")]
@@ -297,6 +307,127 @@ impl Session {
         Ok(o)
     }
 
+    /// The rest of a `cloth_simulate` call (`rest_object`,
+    /// `rest_from_pattern`, `rest_bend`, `seam_bend_deg`), or `None` when
+    /// it gives none (the cloth rests in its start shape, as before).
+    fn cloth_rest(&self, a: &ClothArgs, idx: usize) -> Result<Option<ClothRest>, CommandError> {
+        let pattern = a.rest_from_pattern.unwrap_or(false);
+        if a.rest_object.is_none() && !pattern && a.rest_bend.is_none() && a.seam_bend_deg.is_none() {
+            return Ok(None);
+        }
+        let o = &self.objects[idx];
+        let rest_pos = match &a.rest_object {
+            Some(n) => {
+                let ri = self.require(n)?;
+                let r = &self.objects[ri].mesh;
+                let m = &o.mesh;
+                let same = r.vertex_slots() == m.vertex_slots()
+                    && r.face_slots() == m.face_slots()
+                    && m.faces().all(|f| r.is_face_alive(f) && r.face_vertices(f).eq(m.face_vertices(f)));
+                if !same {
+                    return Err(CommandError::invalid_with(
+                        "rest_object",
+                        format!(
+                            "'{n}' does not have the topology of '{}' ({} vs {} vertex slots, {} vs {} faces, or other face loops)",
+                            a.object,
+                            r.vertex_slots(),
+                            m.vertex_slots(),
+                            r.num_faces(),
+                            m.num_faces()
+                        ),
+                        "a copy of the cloth with only its vertices moved",
+                        "duplicate the cloth and move its vertices (transform, cloth_simulate) to make a rest shape",
+                    ));
+                }
+                Some(r.positions().to_vec())
+            }
+            None => None,
+        };
+        let has_rest = rest_pos.is_some();
+        // The rest object's angles: its positions are the metric's, or
+        // (with a pattern) their own shape.
+        let (metric, rest_shape) = if pattern {
+            (RestMetric::Panels(Self::pattern_of(o, &a.object)?), rest_pos.map(RestBend::Shape))
+        } else {
+            match rest_pos {
+                Some(p) => (RestMetric::Positions(p), Some(RestBend::Rest)),
+                None => (RestMetric::Start, None),
+            }
+        };
+        let bend = match a.rest_bend {
+            Some(ClothRestBend::Flat) => RestBend::Flat,
+            Some(ClothRestBend::Start) => RestBend::Start,
+            Some(ClothRestBend::RestObject) | None if has_rest => rest_shape.unwrap_or_default(),
+            Some(ClothRestBend::RestObject) => {
+                return Err(CommandError::invalid_with(
+                    "rest_bend",
+                    "rest_object angles need a rest_object",
+                    "flat, start, or rest_object with rest_object",
+                    "",
+                ))
+            }
+            None if pattern => RestBend::Flat,
+            None => RestBend::Start,
+        };
+        let seam = match a.seam_bend_deg {
+            Some(d) if !pattern => {
+                return Err(CommandError::invalid_with(
+                    "seam_bend_deg",
+                    format!("{d} given without rest_from_pattern (seams are where the pattern's panels meet)"),
+                    "with rest_from_pattern",
+                    "",
+                ))
+            }
+            Some(d) if !(d.is_finite() && (-180.0..=180.0).contains(&d)) => {
+                return Err(CommandError::invalid_with("seam_bend_deg", format!("must be in [-180, 180], got {d}"), "-180..=180", ""))
+            }
+            Some(d) => Some(d.to_radians()),
+            None => None,
+        };
+        let mut r = ClothRest::default().with_bend(bend);
+        r.metric = metric;
+        r.seam_bend = seam;
+        Ok(Some(r))
+    }
+
+    /// The flat pattern of `o` from its corner UVs (pattern metres, as the
+    /// `garment` command writes them); panels by UV continuity.
+    fn pattern_of(o: &super::SessionObject, name: &str) -> Result<RestPanels, CommandError> {
+        use crate::attr::{AttrDomain, UV0};
+        let m = &o.mesh;
+        let uv = m
+            .attr(AttrDomain::Corner, UV0)
+            .and_then(|a| a.as_vec2())
+            .filter(|l| l.len() >= m.halfedge_slots())
+            .ok_or_else(|| {
+                CommandError::invalid_with(
+                    "rest_from_pattern",
+                    format!("'{name}' has no corner UVs (uv0) to take its pattern from"),
+                    "a garment's corner UVs (pattern metres)",
+                    "make the cloth with garment, or give rest_object instead",
+                )
+            })?;
+        let mut tris = Vec::with_capacity(m.num_faces());
+        let mut corners = Vec::with_capacity(m.num_faces());
+        for f in m.faces() {
+            let hs: Vec<_> = m.face_halfedges(f).collect();
+            if hs.len() != 3 {
+                return Err(CommandError::invalid_with(
+                    "rest_from_pattern",
+                    format!("face {} of '{name}' has {} corners; a pattern rest needs triangles", f.raw(), hs.len()),
+                    "a triangle mesh (a garment as sewn)",
+                    "",
+                ));
+            }
+            tris.push([0, 1, 2].map(|k| m.from_vertex(hs[k]).raw()));
+            corners.push([0, 1, 2].map(|k| {
+                let u = uv[hs[k].index()];
+                [u[0] as f64, u[1] as f64]
+            }));
+        }
+        Ok(RestPanels::new(tris, corners, Vec::new()))
+    }
+
     /// Fails with `budget_exceeded` when the call would do more than
     /// [`MAX_CLOTH_WORK`] (before dispatch, like the other budget checks).
     pub(super) fn check_cloth_work(&self, cmd: &Command) -> Result<(), CommandError> {
@@ -313,7 +444,12 @@ impl Session {
             preset,
             material,
             regions,
+            rest_object,
+            rest_from_pattern,
+            rest_bend,
+            seam_bend_deg,
             union_colliders,
+            check_crossings,
             ..
         } = cmd
         else {
@@ -377,13 +513,92 @@ impl Session {
         let stiff = shape_on || solver_iterations.is_some_and(|i| i > 1);
         // A union's burial pass: each of its triangles queried against up
         // to MAX_UNION_SHELLS shells, once.
-        let work = crate::ops::cloth::budget::estimate_work(verts, names.len() as u64, tris, moving_tris, frames, substeps, self_collision, levels)
+        let mut work = crate::ops::cloth::budget::estimate_work(verts, names.len() as u64, tris, moving_tris, frames, substeps, self_collision, levels)
             .saturating_add(union_tris.saturating_mul(crate::ops::cloth::MAX_UNION_SHELLS as u64));
-        cloth_memory_check(cmd.op_name(), verts, names.len() as u64, tris.saturating_add(union_tris), self_collision, (stiff, levels), MAX_CLOTH_BYTES)?;
+        // Over a budget with union colliders: say what they cost.
+        let union_note = |e: CommandError| match e {
+            CommandError::BudgetExceeded { op, estimated_faces, limit, limit_kind, field, hint } if union_tris > 0 => {
+                CommandError::BudgetExceeded {
+                    op,
+                    estimated_faces,
+                    limit,
+                    limit_kind,
+                    field,
+                    hint: format!(
+                        "{hint}; union_colliders ({union_tris} triangles) are charged twice their triangles in memory and {} queries per triangle in work: decimate them, or list fewer in union_colliders",
+                        crate::ops::cloth::MAX_UNION_SHELLS
+                    ),
+                }
+            }
+            e => e,
+        };
+        cloth_memory_check(cmd.op_name(), verts, names.len() as u64, tris.saturating_add(union_tris), self_collision, (stiff, levels), MAX_CLOTH_BYTES)
+            .map_err(union_note)?;
+        // A rest apart from the start (its data and the build's rest
+        // scratch; any rest field builds one, rest_bend or seam_bend_deg
+        // alone too) and check_crossings (two capped scans of the cloth,
+        // before and after, one at a time beside the simulation): both
+        // charged on top of the cloth's own estimate.
+        let rest_field = if rest_object.is_some() {
+            Some("rest_object")
+        } else if *rest_from_pattern == Some(true) {
+            Some("rest_from_pattern")
+        } else if rest_bend.is_some() {
+            Some("rest_bend")
+        } else if seam_bend_deg.is_some() {
+            Some("seam_bend_deg")
+        } else {
+            None
+        };
+        let rest_bytes = if rest_field.is_some() {
+            verts.saturating_mul(crate::ops::cloth::budget::CLOTH_REST_BYTES_PER_VERTEX)
+        } else {
+            0
+        };
+        let mut cross_bytes = 0u64;
+        let mut cloth_tris = 0u64;
+        if check_crossings.unwrap_or(false) {
+            use crate::ops::cloth::budget::{crossing_bytes, crossing_work};
+            cloth_tris = self.object(object).map_or(0, |o| {
+                o.mesh.faces().map(|f| o.mesh.face_vertices(f).count().saturating_sub(2) as u64).sum::<u64>()
+            });
+            work = work.saturating_add(crossing_work(cloth_tris, 2));
+            cross_bytes = crossing_bytes(cloth_tris).saturating_add(CROSSING_COMPARE_BYTES);
+        }
+        if rest_bytes > 0 || cross_bytes > 0 {
+            let (c, k) = crate::ops::cloth::budget::estimate_bytes(verts, names.len() as u64, tris.saturating_add(union_tris), self_collision, stiff, levels);
+            let bytes = c.saturating_add(k).saturating_add(rest_bytes).saturating_add(cross_bytes);
+            if bytes > MAX_CLOTH_BYTES {
+                // The field of the larger extra; the hint names both.
+                let field = match rest_field {
+                    Some(f) if rest_bytes >= cross_bytes => f,
+                    _ => "check_crossings",
+                };
+                let mut parts = Vec::new();
+                if rest_bytes > 0 {
+                    parts.push(format!("a separate rest adds about {} MiB (about 0.5 KiB per vertex)", rest_bytes >> 20));
+                }
+                if cross_bytes > 0 {
+                    parts.push(format!("the crossing check of {cloth_tris} cloth triangles about {} MiB", cross_bytes >> 20));
+                }
+                return Err(union_note(CommandError::BudgetExceeded {
+                    op: cmd.op_name().into(),
+                    estimated_faces: bytes,
+                    limit: MAX_CLOTH_BYTES,
+                    limit_kind: Some("cloth_memory".into()),
+                    field: Some(field.into()),
+                    hint: format!(
+                        "{verts} cloth vertices need about {} MiB: {}; decimate the cloth, or simulate without the rest or check_crossings",
+                        bytes >> 20,
+                        parts.join(", ")
+                    ),
+                }));
+            }
+        }
         if work <= MAX_CLOTH_WORK {
             return Ok(());
         }
-        Err(CommandError::BudgetExceeded {
+        Err(union_note(CommandError::BudgetExceeded {
             op: cmd.op_name().into(),
             estimated_faces: work,
             limit: MAX_CLOTH_WORK,
@@ -392,7 +607,7 @@ impl Session {
             hint: format!(
                 "{verts} vertices x {} collider(s) x {frames} frames x {substeps} substeps is too much work for one call (substeps here counts solver_iterations, and each shape-matching level is one more pass); simulate fewer frames per call (the cloth keeps its shape between calls), lower substeps or solver_iterations, or decimate the cloth or the colliders", names.len()
             ),
-        })
+        }))
     }
 
     pub(super) fn cloth_simulate(
@@ -615,16 +830,38 @@ impl Session {
                     .to_string(),
             );
         }
-        let mut sim = ClothSim::new(&o.mesh, &pins, &opts).map_err(|e| match e {
+        let rest = self.cloth_rest(&a, idx)?;
+        let o = &self.objects[idx];
+        let pattern = a.rest_from_pattern == Some(true);
+        // The command field behind a refused ClothRest field.
+        let rest_field = |k: &str| match k {
+            "rest.metric" if pattern => "rest_from_pattern",
+            "rest.seam_bend" => "seam_bend_deg",
+            "rest.bend" if a.rest_object.is_none() => "rest_bend",
+            _ => "rest_object",
+        };
+        let built = match &rest {
+            None => ClothSim::new(&o.mesh, &pins, &opts),
+            Some(r) => ClothSim::with_rest(&o.mesh, r, &pins, &opts),
+        };
+        let mut sim = built.map_err(|e| match e {
             ClothError::NoFaces => CommandError::invalid_with(
                 "object",
                 format!("'{}' has no faces", a.object),
                 "an object with faces",
                 "cloth is a surface: build a grid or a garment first",
             ),
+            ClothError::BadOption(k, why) if k.starts_with("rest.") => CommandError::invalid_with(
+                rest_field(k),
+                why,
+                "a rest of the cloth's own topology",
+                "rest_object: a copy of the cloth (duplicate) in its rest shape; rest_from_pattern: the garment as sewn (corner UVs in pattern metres), unchanged",
+            ),
             e => opt_err(e),
         })?;
-        let crossings_before = a.check_crossings.unwrap_or(false).then(|| crossings(&o.mesh));
+        drop(rest);
+        let scan = |m: &Mesh| crossings_capped(m, crate::ops::cloth::CROSSING_MAX_TESTS, CROSSING_COMPARE_PAIRS);
+        let crossings_before = a.check_crossings.unwrap_or(false).then(|| scan(&o.mesh));
         let shape_on = opts.shape_stiffness.iter().any(|&s| s > 0.0);
         if shape_on && sim.shape_clusters().0 == 0 {
             warnings.push(format!(
@@ -740,13 +977,17 @@ impl Session {
         sim.write_back(mesh);
         strip_normals(mesh);
         let crossing_report = crossings_before.map(|before| {
-            let after = crossings(mesh);
+            let after = scan(mesh);
             let first = |v: &[[u32; 2]]| v[..v.len().min(CROSSING_PAIRS)].to_vec();
+            let (new, new_exact) = new_crossings(&before, &after);
             ClothCrossings {
-                before: before.len(),
-                after: after.len(),
-                before_pairs: first(&before),
-                after_pairs: first(&after),
+                before: before.count,
+                after: after.count,
+                new,
+                new_exact,
+                before_pairs: first(&before.pairs),
+                after_pairs: first(&after.pairs),
+                complete: before.complete && after.complete,
             }
         });
         if let Some(l) = &look {
@@ -800,11 +1041,25 @@ impl Session {
                 names[pin_to.unwrap_or(0)]
             ));
         }
-        if let Some(c) = crossing_report.as_ref().filter(|c| c.after > c.before) {
-            warnings.push(format!(
-                "cloth_simulate: the cloth passes through itself at {} face pairs ({} before the run; crossings.after_pairs lists some); raise substeps, or try self_collision (it does not help every drape)",
-                c.after, c.before
-            ));
+        for (c, w) in crossing_report.iter().flat_map(|c| crossing_warnings(c.new, c.new_exact, c.complete).iter().map(move |w| (c, w))) {
+            warnings.push(match w {
+                CrossingWarning::New => format!(
+                    "cloth_simulate: the run made {}{} face pairs of the cloth pass through each other that did not before ({} cross now, {} did before; crossings.after_pairs lists some); raise substeps, or try self_collision (it does not help every drape)",
+                    if c.new_exact { "" } else { "at least " },
+                    c.new,
+                    c.after,
+                    c.before
+                ),
+                CrossingWarning::CannotTell => format!(
+                    "cloth_simulate: cannot tell whether the run made new crossings ({} face pairs cross now, {} did before; the check compares only the first 65,536 pairs of each); check a smaller part of the cloth",
+                    c.after, c.before
+                ),
+                CrossingWarning::Cap => format!(
+                    "cloth_simulate: the crossing check stopped at its work cap ({} tested triangle pairs, or {} visited), so the crossing counts are lower bounds; check a smaller part of the cloth",
+                    crate::ops::cloth::CROSSING_MAX_TESTS,
+                    crate::ops::cloth::CROSSING_MAX_TESTS * crate::ops::cloth::CROSSING_VISITS_PER_TEST
+                ),
+            });
         }
         if rep.max_strain > 0.25 {
             warnings.push(format!(
@@ -996,6 +1251,53 @@ pub(super) fn cloth_memory_check(
             bytes >> 20
         ),
     })
+}
+
+/// The crossings a run made, whatever happened to the count (a run can
+/// untangle some and make others): pairs of `after` that are not in
+/// `before`, and whether that is exact (else a lower bound).
+///
+/// Both keep the first of their pairs, sorted. Where `before` kept all of
+/// them, every kept pair of `after` is compared. Where it kept only the
+/// first (`keep` ran out), the pairs up to its last kept one are all known;
+/// where its scan stopped (the work cap), the faces before its last kept
+/// pair's first face were scanned whole. Only `after` pairs in that known
+/// range are compared. Exact only if both scans kept every pair.
+pub(super) fn new_crossings(before: &Crossings, after: &Crossings) -> (usize, bool) {
+    let all = |c: &Crossings| c.complete && c.pairs.len() == c.count;
+    let known = |p: &[u32; 2]| match before.pairs.last() {
+        _ if all(before) => true,
+        None => false,
+        Some(last) if before.complete => p <= last,
+        Some(last) => p[0] < last[0],
+    };
+    let new = after.pairs.iter().filter(|p| known(p) && before.pairs.binary_search(p).is_err()).count();
+    (new, all(before) && all(after))
+}
+
+/// A `check_crossings` warning (the texts are in `simulate`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CrossingWarning {
+    /// The run made `new` crossings (at least, unless `new_exact`).
+    New,
+    /// `new` is 0 but not exact: the scans finished but kept only some of
+    /// their pairs, so new crossings may be among the rest.
+    CannotTell,
+    /// A scan stopped at its work cap: the counts are lower bounds (this
+    /// one covers an inexact 0 too, so "cannot tell" is not added).
+    Cap,
+}
+
+/// The warnings for a crossing report, in order.
+pub(super) fn crossing_warnings(new: usize, new_exact: bool, complete: bool) -> &'static [CrossingWarning] {
+    use CrossingWarning::*;
+    match (new > 0, new_exact, complete) {
+        (true, _, true) => &[New],
+        (true, _, false) => &[New, Cap],
+        (false, true, true) => &[],
+        (false, false, true) => &[CannotTell],
+        (false, _, false) => &[Cap],
+    }
 }
 
 /// Collider names in first-seen order, each once.

@@ -1973,12 +1973,35 @@ pub enum Command {
         /// Shape-matching cluster sizes, each 3x the last (default 3).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shape_levels: Option<u32>,
+        /// An object with the cloth's topology (the same vertex slots and
+        /// faces) whose shape is the cloth's rest: its edge lengths and
+        /// areas (unless `rest_from_pattern`) and, by default, its bending
+        /// angles. The cloth starts where it is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rest_object: Option<String>,
+        /// Rest at the cloth's flat sewing pattern: its corner UVs (`uv0`)
+        /// are pattern metres (as `garment` writes them), so every edge
+        /// rests at its length in its panel and, by default, flat; seams
+        /// are where the UVs break.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rest_from_pattern: Option<bool>,
+        /// Rest bending angles: `flat` (cut cloth; default with
+        /// `rest_from_pattern`), `start` (the shape it starts in; default
+        /// without a rest) or `rest_object` (its angles; default with one).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rest_bend: Option<ClothRestBend>,
+        /// Rest angle across seams (degrees; with `rest_from_pattern`):
+        /// positive bends towards the back of the faces (convex seen from
+        /// the outside, as on a ball). Default: as `rest_bend`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seam_bend_deg: Option<f32>,
         /// Edges furthest from their rest length the reply lists (default
         /// 0: none; replies stay short unless asked).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         worst_edges: Option<u32>,
         /// Count the cloth's crossing face pairs (it passing through
-        /// itself) before and after the run (default false).
+        /// itself) before and after the run (default false; each scan is
+        /// capped and charged to the call's work budget).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         check_crossings: Option<bool>,
         /// Where it runs (builds with the `gpu` feature): `cpu` (default,
@@ -2598,6 +2621,19 @@ pub enum Command {
     },
 }
 
+/// `cloth_simulate` rest bending angles (`rest_bend`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ClothRestBend {
+    /// Flat everywhere (cut cloth).
+    Flat,
+    /// The shape the cloth starts in.
+    Start,
+    /// The `rest_object`'s angles.
+    RestObject,
+}
+
 /// `cloth_simulate` fabric preset: density (kg/m²), stretch, shear (N/m),
 /// bending stiffness (N·m) and damping (1/s). Cotton, silk, denim,
 /// leather and rubber are Blender's cloth presets of those names and wool a
@@ -2734,8 +2770,10 @@ pub struct ClothInfo {
     pub p95_strain: f32,
     /// Largest positive edge strain (`length / rest - 1`; 0 if no edge is
     /// longer than at rest).
+    #[serde(default)]
     pub max_stretch: f32,
     /// Most negative edge strain (0 if no edge is shorter than at rest).
+    #[serde(default)]
     pub max_compression: f32,
     /// The edges furthest from their rest length (`worst_edges` of them),
     /// largest `|strain|` first.
@@ -2791,17 +2829,32 @@ pub struct ClothEdgeStrain {
 }
 
 /// `cloth_simulate` `check_crossings` result: face pairs of the cloth that
-/// pass through each other (faces sharing a vertex are never counted).
+/// pass through each other (triangles sharing an edge are not tested;
+/// coplanar overlap does not count).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ClothCrossings {
     /// Crossing face pairs before the run.
     pub before: usize,
     /// After it.
     pub after: usize,
+    /// Pairs crossing after the run that did not before (compared over
+    /// the first 65,536 pairs of each).
+    #[serde(default)]
+    pub new: usize,
+    /// True if `new` is exact: both scans were complete and kept every
+    /// pair (at most 65,536); false: `new` is a lower bound (and on
+    /// replies from before this field, which cannot say).
+    #[serde(default)]
+    pub new_exact: bool,
     /// The first of them before (at most 16, sorted, lower face first).
     pub before_pairs: Vec<[u32; 2]>,
     /// The first after.
     pub after_pairs: Vec<[u32; 2]>,
+    /// True if both scans tested every pair; false if the work cap
+    /// (16,777,216 tested pairs a scan, or 4 times that many visited)
+    /// stopped one, and the counts are lower bounds.
+    #[serde(default = "yes")]
+    pub complete: bool,
 }
 
 /// `cloth_simulate` `regions`: a part of the cloth with its own stiffness.

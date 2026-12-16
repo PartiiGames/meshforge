@@ -172,8 +172,7 @@ required-features = ["command"]
 
 [[test]]
 name = "cloth_collider_alloc"
-# ops::cloth exists with any of weights/command/boolean/decimate; weights is the lightest.
-required-features = ["weights"]
+required-features = ["cloth"]
 
 [[test]]
 name = "cloth_gpu"
@@ -181,11 +180,19 @@ required-features = ["gpu", "weights"]
 
 [[test]]
 name = "cloth_sim_alloc"
-# ops::cloth exists with any of weights/command/boolean/decimate; weights is the lightest.
+required-features = ["cloth"]
+
+[[test]]
+name = "cloth_rest"
+# ops::cloth needs one of weights/command/boolean/decimate (as cloth_sim_alloc).
 required-features = ["weights"]
 
 [[test]]
 name = "cloth_stiff_moving"
+required-features = ["cloth"]
+
+[[test]]
+name = "cloth_stiff_res"
 # ops::cloth needs one of weights/command/boolean/decimate (as cloth_sim_alloc).
 required-features = ["weights"]
 
@@ -261,3 +268,7 @@ required-features = ["command"]
 [[example]]
 name = "cloth_walk"
 required-features = ["cloth"]
+
+[[example]]
+name = "cloth_rest"
+required-features = ["command"]

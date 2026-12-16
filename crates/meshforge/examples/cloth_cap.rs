@@ -68,6 +68,7 @@ fn main() {
                     "--stretch" => o.stretch = val(),
                     "--density" => o.density = val(),
                     "--damping" => o.damping = val(),
+                    "--thickness" => o.thickness = val(),
                     "--front-bend" => r.front_bend = val(),
                     "--front-stretch" => r.front_stretch = val(),
                     "--iters" => o.solver_iterations = val() as u32,
@@ -119,12 +120,12 @@ fn main() {
         refcmp = format!(",\"ref_mean_worst_mm\":{mean:.2},\"ref_max_worst_mm\":{max:.2}");
     }
     let summary = format!(
-        "{{\"panels\":\"{}\",\"verts\":{},\"res\":{},\"substeps\":{},\"iters\":{},\"stretch_iters\":{},\"shape_front\":{:e},\"shape_back\":{:e},\"shape_radius\":{},\"shape_levels\":{},\"clusters\":{},\"cheb\":{},\"links\":{},\"structured\":{},\"bend\":{:e},\"shear\":{},\"stretch\":{},\"density\":{},\"bill_gap\":{},\"frames\":{},\"setup_ms\":{:.2},\"frames_ms\":{:.1},\"ms_mean\":{:.3},\"ms_median\":{:.3},\"ms_p95\":{:.3},\"ms_max\":{:.3},\"sim_bytes\":{},\"peak_rss_kb\":{},\"p95_strain\":{:.5},\"max_strain\":{:.5},\"pen_head\":{},\"pen_bill\":{},\"pin_drift\":{:e},\"failed\":{:?},\"back_res_rms_mm\":{:.3},\"back_res_max_mm\":{:.3},\"back_changes\":{},\"back_changes_worst\":{},\"back_dev_max_mm\":{:.2},\"front_res_max_mm\":{:.3},\"front_changes\":{},\"front_droop_mean_mm\":{:.2},\"front_droop_max_mm\":{:.2},\"front_droop_worst_mm\":{:.2},\"all_dev_max_mm\":{:.2},\"fold_mean_deg\":{:.2},\"fold_max_deg\":{:.2},\"fold_rest_deg\":{:.2},\"max_jump_mm\":{:.2}{}}}",
+        "{{\"panels\":\"{}\",\"verts\":{},\"res\":{},\"substeps\":{},\"iters\":{},\"stretch_iters\":{},\"shape_front\":{:e},\"shape_back\":{:e},\"shape_radius\":{},\"shape_levels\":{},\"clusters\":{},\"cheb\":{},\"links\":{},\"structured\":{},\"bend\":{:e},\"shear\":{},\"stretch\":{},\"density\":{},\"bill_gap\":{},\"frames\":{},\"setup_ms\":{:.2},\"frames_ms\":{:.1},\"ms_mean\":{:.3},\"ms_median\":{:.3},\"ms_p95\":{:.3},\"ms_max\":{:.3},\"sim_bytes\":{},\"peak_rss_kb\":{},\"p95_strain\":{:.5},\"max_strain\":{:.5},\"pen_head\":{},\"pen_bill\":{},\"pin_drift\":{:e},\"failed\":{:?},\"back_res_rms_mm\":{:.3},\"back_res_max_mm\":{:.3},\"back_changes\":{},\"back_changes_worst\":{},\"back_dev_max_mm\":{:.2},\"front_res_max_mm\":{:.3},\"front_changes\":{},\"front_droop_mean_mm\":{:.2},\"front_droop_max_mm\":{:.2},\"front_droop_worst_mm\":{:.2},\"all_dev_max_mm\":{:.2},\"fold_mean_deg\":{:.2},\"fold_max_deg\":{:.2},\"fold_rest_deg\":{:.2},\"max_jump_mm\":{:.2},\"back_changes_spaced\":{},\"back_changes_spaced_worst\":{}{}}}",
         if r.panels == Panels::Five { "five" } else { "six" }, res.cap.v.len(), r.res, o.substeps, o.solver_iterations, o.stretch_iterations, r.shape_front, r.shape_back, o.shape_radius, o.shape_levels, res.clusters, o.chebyshev_rho, o.bend_links,
         r.structured, o.bend, o.shear, o.stretch, o.density, r.bill_gap, fm.len(), res.setup_ms, total, total / fm.len().max(1) as f64, pct(0.5), pct(0.95),
         pct(1.0), res.sim_bytes, peak_rss_kb(), res.p95_strain, res.max_strain, res.pen_head, res.pen_bill, res.pin_drift, res.failed.clone().unwrap_or_default(),
         sh.back_res_rms, sh.back_res_max, sh.back_changes, sh.back_changes_worst, sh.back_dev_max, sh.front_res_max, sh.front_changes,
-        sh.front_droop_mean, sh.front_droop_max, sh.front_droop_worst, sh.all_dev_max, sh.fold_mean_deg, sh.fold_max_deg, sh.fold_rest_deg, sh.max_jump, refcmp
+        sh.front_droop_mean, sh.front_droop_max, sh.front_droop_worst, sh.all_dev_max, sh.fold_mean_deg, sh.fold_max_deg, sh.fold_rest_deg, sh.max_jump, sh.back_changes_spaced, sh.back_changes_spaced_worst, refcmp
     );
     println!("{summary}");
     if let Some(dir) = out {

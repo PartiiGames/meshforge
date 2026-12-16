@@ -6,9 +6,9 @@ declare module "meshforge" {
 
   /** What init() resolves to. */
   export interface BuildInfo {
-    /** The release (the folder in the URL), e.g. "0.4.0". */
+    /** The release (the folder in the URL), e.g. "0.5.0". */
     version: string;
-    /** The meshforge crate version inside it, e.g. "0.4.0". */
+    /** The meshforge crate version inside it, e.g. "0.5.0". */
     crateVersion: string;
     /** Cargo features compiled in. */
     features: string[];
@@ -127,7 +127,7 @@ declare module "meshforge" {
     /** shrinkwrap: what moved (flipped: faces turned over; missed: project-mode vertices whose normal line missed). */
     fit?: { target: string; moved: number; max_displacement: number; flipped: number; flipped_faces?: number[]; missed?: number; degenerate?: number; self_intersections?: number };
     /** cloth_simulate: how the simulation went (strain: stretch past rest length, 0.01 = 1 %; penetrations: cloth vertices left inside a collider). */
-    cloth?: { material: string; frames: number; seconds: number; at_rest: boolean; rest_frame?: number; rms_speed: number; max_strain: number; p95_strain: number; max_stretch: number; max_compression: number; worst_edges?: ClothEdgeStrain[]; crossings?: { before: number; after: number; before_pairs: Array<[number, number]>; after_pairs: Array<[number, number]> }; pinned: number; penetrations: number; max_penetration?: number; colliders?: string[]; moving?: string[]; pins_bound?: number; pin_drift?: number };
+    cloth?: { material: string; frames: number; seconds: number; at_rest: boolean; rest_frame?: number; rms_speed: number; max_strain: number; p95_strain: number; max_stretch: number; max_compression: number; worst_edges?: ClothEdgeStrain[]; crossings?: { before: number; after: number; new: number; before_pairs: Array<[number, number]>; after_pairs: Array<[number, number]>; complete: boolean }; pinned: number; penetrations: number; max_penetration?: number; colliders?: string[]; moving?: string[]; pins_bound?: number; pin_drift?: number };
     /** snap_to_surface: where the anchor landed, the surface normal there, the move and the turn. */
     snap?: { target: string; point: Vec3; normal: Vec3; translate: Vec3; rotation_deg: number };
     /** check_poke_through: garment vertices inside the body (deepest samples) and crossing triangle pairs. */
@@ -264,7 +264,7 @@ declare module "meshforge" {
     others?: { collider: number; error: MeshforgeError }[];
   }
 
-  /** The release version, e.g. "0.4.0" (null in a source checkout). */
+  /** The release version, e.g. "0.5.0" (null in a source checkout). */
   export const version: string | null;
 
   /** Loads the .wasm next to this module (or from `src`). Idempotent; rejects with MeshforgeError init_failed and can be retried. */
@@ -327,7 +327,7 @@ declare module "meshforge" {
     bend?: number;
     /** Velocity damping, 1/s. */
     damping?: number;
-    /** Distance kept from colliders, m. Default 0.005. */
+    /** Distance kept from colliders, m. Default 0.005. Stiff cloth (shapeStiffness, no selfCollision) rests between half and the whole of it from a collider. */
     thickness?: number;
     /** Coulomb friction against colliders. Default 0.5. */
     friction?: number;
@@ -348,10 +348,13 @@ declare module "meshforge" {
      * Shape matching (1/s², 0 = off): the cloth holds its modelled shape (a
      * cap's crown, a hat's brim) at few substeps. One number for every
      * vertex, or one per vertex. The stiff presets set it (twill 3e4,
-     * twill_structured and felt 1e5) unless given. CPU only.
+     * twill_structured and felt 1e5) unless given. Touching cloth rests
+     * between half and the whole thickness from a collider. With
+     * selfCollision the strain where it touches grows on finer meshes. CPU
+     * only.
      */
     shapeStiffness?: number | Float32Array | number[];
-    /** Smallest shape-matching cluster radius, m (default 4 mean edges; at least one mean edge). */
+    /** Smallest shape-matching cluster radius, m (default a tenth of the square root of the stiff area; at least one mean edge). */
     shapeRadius?: number;
     /** Cluster sizes, each 3x the last (1..4, default 3). */
     shapeLevels?: number;
@@ -390,8 +393,10 @@ declare module "meshforge" {
   export interface ClothReportOptions {
     /** Worst edges to list, 0..1024 (8 shows where it stretches most). Default 0. */
     worstEdges?: number;
-    /** Check the cloth for crossing triangle pairs now (report.crossings). About 15 ms on a 6k-vertex shirt. Default false. */
+    /** Check the cloth for crossing triangle pairs now (report.crossings; coplanar overlap is not counted). About 13 ms on a 6k-vertex shirt in wasm. Default false. */
     crossings?: boolean;
+    /** Most triangle pairs that check tests, 1..16777216 (report.crossings.complete is false if it stops there; it visits at most 4 times that many box overlaps). Default 1048576: at most about 80 ms on the worst layouts (every box overlapping most others). */
+    crossingTests?: number;
   }
   /** Cloth.report(): the simulation so far. */
   export interface ClothReport {
@@ -411,8 +416,8 @@ declare module "meshforge" {
     max_compression: number;
     /** The edges furthest from their rest length (report({worstEdges: n}); empty unless asked), largest |strain| first. */
     worst_edges: ClothEdgeStrain[];
-    /** report({crossings: true}) only: triangle pairs (of indices: triangle t is indices[3t..3t+3]) passing through each other now; triangles sharing a vertex never count; the first 16 pairs, sorted. */
-    crossings?: { count: number; pairs: Array<[number, number]> };
+    /** report({crossings: true}) only: triangle pairs (of indices: triangle t is indices[3t..3t+3]) passing through each other now; triangles sharing an edge are not tested, coplanar overlap is not counted; the first 16 pairs, sorted; complete false if the scan stopped at its cap (crossingTests, default 1,048,576 tested pairs; count is then a lower bound). */
+    crossings?: { count: number; pairs: Array<[number, number]>; complete: boolean };
     pinned: number;
     pins_bound: number;
     pin_drift: number;
@@ -522,8 +527,8 @@ declare module "meshforge" {
     checkWork?(frames: number): void;
     /** Most frames one step() may run (default 100000). */
     maxFrames?: number;
-    /** opts: checked (worstEdges and crossings both set), or undefined for the default report. */
-    report(opts?: { worstEdges: number; crossings: boolean }): ClothReport;
+    /** opts: checked (worstEdges, crossings and crossingTests all set), or undefined for the default report. */
+    report(opts?: { worstEdges: number; crossings: boolean; crossingTests: number }): ClothReport;
     memoryBytes(): number;
     free(): void;
   }
@@ -2246,7 +2251,7 @@ declare module "meshforge" {
     /** Back to the bind pose (alone, without rotations). Default false. */
     reset?: boolean;
   }
-  /** Simulates object as cloth (XPBD: stretch, shear and bending in physical units) falling under gravity onto colliders, static or moving (collider_motion: a skeleton pose and/or rigid turn and move keyed per frame), with pin vertices held in place or bound to a moving collider (pin_to), for frames frames or until it comes to rest, and keeps the final shape (vertices move, topology stays; undo restores). Deterministic. Units: metres, kg, seconds; Y is up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges [{a, b, rest, length, strain}], crossings, pinned, penetrations, max_penetration, colliders, moving, pins_bound, pin_drift}.
+  /** Simulates object as cloth (XPBD, physical units) falling under gravity onto colliders, static or moving (collider_motion: a skeleton pose and/or rigid turn and move keyed per frame), with pin vertices held in place or bound to a moving collider (pin_to), for frames frames or until it comes to rest, and keeps the final shape (vertices move, topology stays; undo restores). Deterministic. Units: metres, kg, seconds; Y is up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges [{a, b, rest, length, strain}], crossings, pinned, penetrations, max_penetration, colliders, moving, pins_bound, pin_drift}.
    *  @example {"colliders":["table"],"frames":96,"look":{"subdivide":1,"thickness":0.003},"object":"cloth","op":"cloth_simulate","preset":"cotton"} */
   export interface ClothSimulateCommand {
     op: "cloth_simulate";
@@ -2274,7 +2279,7 @@ declare module "meshforge" {
     bend?: number;
     /** Velocity damping (1/s); default 1. Range >= 0, <= 10000. */
     damping?: number;
-    /** Distance kept from colliders. Default 0.005. Range >= 0, <= 1000. */
+    /** Distance kept from colliders. Stiff cloth with shape matching (no self-collision) rests between half and the whole of it from a collider. Default 0.005. Range >= 0, <= 1000. */
     thickness?: number;
     /** Friction coefficient against colliders. Default 0.5. Range >= 0, <= 100. */
     friction?: number;
@@ -2305,15 +2310,23 @@ declare module "meshforge" {
     regions?: Array<{ select: Selector; bend_scale?: number; stretch_scale?: number; shape_stiffness?: number }>;
     /** Constraint iterations per substep, each with a contact pass; stiff cloth: more iterations at fewer substeps. Default 1. Range >= 1, <= 64. */
     solver_iterations?: number;
-    /** Shape matching (1/s², 0 = off): overlapping clusters pull the cloth towards their best rigid fit of its modelled shape, so a hat's brim or a cap's crown holds its shape with few substeps. Measured at 8 substeps: a 2.2k-vertex cap's back panels show no ripples from 3e4 up (37 curvature sign changes at 1e4); a 10 cm strip clamped at one end drops 2.2 mm at 1e5 and 1.6 mm at 1e7 (98 mm without). twill, twill_structured and felt set it. Range >= 0, <= 1000000000. */
+    /** Shape matching (1/s², 0 = off): overlapping clusters pull the cloth towards their best rigid fit of its modelled shape, so a hat's brim or a cap's crown holds its shape with few substeps. Measured at 8 substeps: a cap's back panels show no ripples from 3e4 up, the same at 2.2k, 5.1k and 10.6k vertices; a 10 cm strip clamped at one end drops 3.6 mm at 1e5 and 2.6 mm at 1e7 (98 mm without). Touching cloth rests between half and the whole thickness from a collider. Without self-collision only: with it the strain where the cloth touches a collider grows on finer meshes. twill, twill_structured and felt set it. Range >= 0, <= 1000000000. */
     shape_stiffness?: number;
-    /** Radius of the smallest shape-matching clusters (m); default 4 mean edges, at least one mean edge (a smaller value is raised to it). Range >= 0, <= 1000. */
+    /** Radius of the smallest shape-matching clusters (m); default a tenth of the square root of the stiff area (the same clusters at any mesh density), at least one mean edge (a smaller value is raised to it). Range >= 0, <= 1000. */
     shape_radius?: number;
     /** Shape-matching cluster sizes, each 3x the last, solved coarsest first. Default 3. Range >= 1, <= 4. */
     shape_levels?: number;
+    /** An object with the cloth's vertex slots and faces whose shape is the cloth's rest: its edge lengths and areas (unless rest_from_pattern) and, by default, its bending angles; the cloth starts where it is. */
+    rest_object?: string;
+    /** Rest at the flat sewing pattern: the corner UVs (uv0) are pattern metres, as garment writes them, so every edge rests at its length in its panel (a seam edge at the mean of its two sides), flat by default; seams are where the UVs break. Triangles only. */
+    rest_from_pattern?: boolean;
+    /** Rest bending angles: flat (cut cloth), start (the shape it starts in) or rest_object (its angles); by default rest_object with one, else flat with rest_from_pattern, else start. */
+    rest_bend?: "flat" | "start" | "rest_object";
+    /** With rest_from_pattern: rest angle across seams in degrees, positive convex seen from the side the faces face (as on a ball); default as rest_bend. Range >= -180, <= 180. */
+    seam_bend_deg?: number;
     /** Edges furthest from their rest length listed in the reply's worst_edges ({a, b: vertices, rest, length, strain = length / rest - 1}, largest |strain| first; 8 shows where it stretches most); 0: none, the list is left out (max_stretch and max_compression are always there). Default 0. Range >= 0, <= 1024. */
     worst_edges?: number;
-    /** Count the cloth's face pairs that pass through each other (faces sharing a vertex never count) before and after the run: reply crossings {before, after, before_pairs, after_pairs} (the first 16 pairs, sorted), and a warning if the run added some. About 15 ms on a 6k-vertex shirt. Default false. */
+    /** Count the cloth's face pairs that pass through each other before and after the run (triangles sharing an edge are not tested; coplanar overlap is not counted): reply crossings {before, after, new, new_exact, before_pairs, after_pairs, complete} (the first 16 pairs, sorted; new: pairs crossing after that did not before, a lower bound unless new_exact; complete false if a scan stopped at its cap of 16,777,216 tested pairs or 4x that many visits), and a warning if the run made new ones (or, when new is 0 but not exact, that it cannot tell). About 10 ms a scan on the default 6k-vertex shirt; charged to the call's work and memory budgets. Default false. */
     check_crossings?: boolean;
   }
   /** Adds a hair object: guide strands grown straight along the smooth normal of a mesh (Blender's Generate Hair Curves). Roots are attached to the surface's triangles and spread evenly (stratified, seeded). Returns hair {kind, strands, points, points_per_strand, surface, length [min, mean, max], radius, colored}. Hair objects take hair_* ops, query, export_glb (LINES primitive with _RADIUS), rename_object and delete_object; mesh ops refuse them.

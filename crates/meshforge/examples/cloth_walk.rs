@@ -9,7 +9,7 @@
 //!     [--verts 6000 | --garment shirt.obj [--pins pins.txt]]
 //!     [--substeps 64] [--friction 0.5] [--thickness 0.002] [--bend B] [--shear S] [--damping D]
 //!     [--stretch K] [--density D] [--cap H (sleeve cap height)]
-//!     [--lower FRAMES] [--no-self] [--amp A] [--arm-swing DEG] [--hang DEG] [--form-arms DEG | --torso-only] [--timed] [--out DIR] [--rest-out DIR]
+//!     [--rest input|pattern|pattern-bend] [--lower FRAMES] [--no-self] [--amp A] [--arm-swing DEG] [--hang DEG] [--form-arms DEG | --torso-only] [--timed] [--out DIR] [--rest-out DIR]
 //! ```
 //!
 //! Cloth: the light jersey measured on hatlab's tee (cotton preset, density
@@ -112,6 +112,7 @@ fn main() {
     let (mut motion, mut verts, mut out, mut garment, mut pins_file) = ("sway".to_string(), 6000u32, None, None, None);
     let (mut amp, mut arm_swing, mut timed, mut rest_out) = (1.0f32, None::<f32>, false, None::<String>);
     let (mut cap, mut hang, mut form_arms, mut torso_only) = (None::<f32>, None::<f32>, None::<f32>, false);
+    let mut rest_kind = String::from("input");
     let mut k = 1;
     while k < a.len() {
         let flag = a[k].as_str();
@@ -157,6 +158,7 @@ fn main() {
                     "--arm-swing" => arm_swing = Some(f()),
                     "--out" => out = Some(v.clone()),
                     "--rest-out" => rest_out = Some(v.clone()),
+                    "--rest" => rest_kind = v.clone(),
                     _ => panic!("unknown option {flag}"),
                 }
                 k += 1;
@@ -225,7 +227,14 @@ fn main() {
             }
             .unwrap_or_else(|e| panic!("{e}"));
             let fit = format!(",\"shirt_p95_strain\":{:.5},\"shirt_max_strain\":{:.5}", g.p95_strain, g.max_strain);
-            (WornGarment::from_tshirt(&g), fit)
+            let wg = WornGarment::from_tshirt(&g);
+            let wg = match rest_kind.as_str() {
+                "input" => wg,
+                "pattern" => wg.with_rest(RestShape::pattern(&g, false)),
+                "pattern-bend" => wg.with_rest(RestShape::pattern(&g, true)),
+                k => panic!("--rest {k}: input, pattern or pattern-bend"),
+            };
+            (wg, format!("{fit},\"rest\":\"{rest_kind}\""))
         }
     };
     let mut input_crossings = String::new();

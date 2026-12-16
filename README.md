@@ -40,7 +40,7 @@ assert!(reply.contains(r#""ok":true"#));
 
 Next: the [CLI guide](docs/cli.md) (a worked chair, session files, previews), the [command API](docs/command-api.md), and the [browser runtime](docs/partii-runtime.md) (three.js, workers, budgets).
 
-## What is in 0.4.0
+## What is in 0.5.0
 
 | Stable | |
 |---|---|
@@ -48,10 +48,14 @@ Next: the [CLI guide](docs/cli.md) (a worked chair, session files, previews), th
 | Tags and selectors | built-in face tags on everything generated (`top`, `front`, `side`, `cap`, ...), user tags (`tag` / `untag`), `{"tag":...}` selector, edge selectors (`border`, `between`, `vertical`, `horizontal`, `boundary`, `sharper_than_deg`) |
 | Edit ops | extrude, inset, loop cut, bevel (edges and vertices), Catmull-Clark subdivide, mirror, merge by distance, displace, transform, join, duplicate, rename; `array` (linear, radial, grids) |
 | Placement and fit | `place` (rest on a surface, no corner floating), `align`, `check_contacts` (contact graph; fails a build on floating parts); `shrinkwrap`, `snap_to_surface`, `check_poke_through` |
+| Cloth | `cloth_simulate`: fabric presets calibrated against Blender's, pins, static and moving colliders (skinned or rigid), opt-in self-collision, a rendered `look` (thickness, subdivision, smooth shading) exported per frame as glTF morph targets |
+| Materials and bakes | PBR texture maps on materials (`set_material`, `load_image`), vertex colours (`paint_vertex_colors`), procedural textures (`generate_texture`, ten presets, triplanar), bakes: ambient occlusion, normal and height (high to low), curvature, thickness, lightmaps; optional edge-aware denoise |
+| Hair | strands on any mesh (`hair_generate`, `hair_interpolate`), grooming (trim, smooth, straighten, clump, frizz, curl, comb), brushes (`hair_stroke`), texture groom maps, game hair cards (`hair_cards`) and fur shells and fins (`hair_fur`) |
+| Assets | `asset`: a whole prop in one call (16 kinds: chair, table, barrel, crate, house, tree, rock, sword, ...), closed parts with UVs, materials and part tags |
 | Shapes | primitives; `sweep`, `pipe` / `tube`, `revolve` / `lathe`, `loft`; `helix`, `thread`; `create_text` (3D text in a built-in font, or a TrueType font via `load_font`; CFF fonts are refused) |
 | Booleans | union, difference, intersection; exact predicates, watertight output |
 | Modifiers | non-destructive stack: subdivide, mirror, bevel, array, solidify |
-| UVs | unwrap (LSCM + ARAP charts, or fast planar projection) and packing |
+| UVs | unwrap (LSCM + ARAP charts, or fast planar projection; `quality` standard or high) and packing; seams and pins (`mark_seam`, `uv_pin`), `uv_relax`, `uv_stitch`, `uv_align`, texel density (`uv_texel`), UDIM packing (`uv_udim`), lightmap UVs (`uv_lightmap`) |
 | Decimate | quadric edge collapse with UV seams, normals, colours and skin weights carried across |
 | Files | glTF 2.0 import and export (.glb, .gltf), STL import (binary, ASCII) and export (binary), OBJ import, `EXT_meshopt_compression` decoding |
 | Rigging | `create_skeleton`, `auto_weights` (local by default: weights stay near their bone; `profile:"hlab"` for the 0.3 behaviour), `transfer_weights` and `pose` (bend a rigged object; preview `--pose`, `--skeleton`, `--weights`) as JSON commands (native and wasm); `auto_weights` (bone heat; `AutoWeightsOptions::for_correctives_runtime()` for runtimes that apply corrective shapes), `transfer_weights` (robust weight inpainting) |

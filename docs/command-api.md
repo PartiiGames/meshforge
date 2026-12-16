@@ -3116,26 +3116,67 @@ bending changes nothing and the droop is set by how few Gauss-Seidel
 passes reach across the shell (a felt hat droops 46 mm at 32 substeps,
 5 mm at 256). `shape_stiffness` (1/s², 0 = off) adds shape matching
 (Müller et al. 2005, overlapping clusters as in Rivers and James 2007):
-clusters of three sizes (`shape_radius`, default 4 mean edges, then 3x
-and 9x, `shape_levels` 3) each find the rotation that best fits their
+clusters of three sizes (`shape_radius`, default a tenth of the square
+root of the stiff area, then 3x and 9x, `shape_levels` 3) each find the rotation that best fits their
 modelled shape (Müller et al. 2016's rotation extraction) and pull every
 vertex toward the mean of its clusters' goals as one more XPBD
 constraint; vertices in contact weigh more in a cluster's centre so a
-cap rests on the head instead of sliding. Measured at 8 substeps, a
-10 cm strip clamped at one end (bend 1e-3) drops 2.2 mm at
-`shape_stiffness` 1e5 and 1.6 mm at 1e7, against 98 mm without; the sag
-does not keep falling as the stiffness grows (the stretch and bending
-passes set it). `regions[].shape_stiffness` sets it per part;
-`shape_radius` below one mean edge is raised to it. The presets `twill` (3e4), `twill_structured` and `felt` (1e5)
+cap rests on the head instead of sliding, and pinned vertices weigh far
+more (in proportion to the cluster's radius in edges), so a region keeps
+to its pins. Radii in metres and that pin weight make the result the
+same at any mesh density: a cap at 2.2k, 5.1k and 10.6k vertices has the
+same front (within 0.3 mm of its model), strain (1 to 2 %) and no
+ripples. Measured at 8 substeps, a 10 cm strip clamped at one end (bend
+1e-3) drops 3.6 mm at `shape_stiffness` 1e5 and 2.6 mm at 1e7, against
+98 mm without; the sag does not keep falling as the stiffness grows (the
+stretch and bending passes set it). `regions[].shape_stiffness` sets it
+per part; `shape_radius` below one mean edge is raised to it; an
+explicit `shape_radius` of 4 mean edges gives the cluster sizes of
+earlier releases. With shape matching, touching cloth rests between half
+and the whole `thickness` from a collider (a stretch sweep and a contact
+pass to half the thickness follow each substep's contact pass, so the
+strain where it touches does not grow on finer meshes); with
+`self_collision` they do not run, and that strain grows about as one
+over the edge length. The presets `twill` (3e4), `twill_structured` and `felt` (1e5)
 turn it on. With it, 8 substeps hold the shape: a 2.2k-vertex cap
 (`examples/cloth_cap.rs`, preset twill, 8 substeps, `stretch_iterations`
-2) has its front within 2 mm of the modelled shape, strain under 5 %
+2) has its front within 0.3 mm of the modelled shape, strain under 2 %
 and no ripples in its back panels (0 curvature sign changes, against
 about 290-360 at 32 substeps without it). `solver_iterations` (default 1)
 repeats the constraint pass, with a contact pass, within each substep.
 A stiff hat without pins on a round head form is balanced like a ball on
 a ball: pin its band and bind it to the head (`pin`, `pin_to`) as an app
 keeps a hat on.
+
+**Rest apart from the start (garments cut from flat panels).** Without
+these fields the cloth rests in the shape it starts in: every edge's rest
+length and every hinge's rest angle are measured on the mesh as it is.
+`rest_from_pattern: true` rests it at its flat sewing pattern instead: the
+corner UVs (`uv0`) are pattern metres, as `garment` writes them, so every
+edge rests at its length in its own panel (a seam edge whose two sides
+differ at their mean), every triangle's mass and stiffness weights come
+from its pattern area, and the strain reported (`max_strain`,
+`p95_strain`) is against the pattern. Seams are where the UVs break
+(between panels, or a panel sewn to itself, as a sleeve's underarm); the
+mesh must be triangles. Inside each panel it is flat at rest by default
+(cut cloth), so it settles under its own weight instead of holding the
+shape it was placed in; `seam_bend_deg` gives the seams a rest angle
+(positive convex seen from the side the faces face, as on a ball).
+`rest_object` names an object with the cloth's topology (a `duplicate`
+with only its vertices moved) whose shape is the rest: its lengths, and
+by default its angles. `rest_bend` picks the rest angles: `flat`, `start`
+or `rest_object`. Shape matching and bend links (`bend_links`) keep the
+start shape either way. A flat
+hinge takes the cheaper isometric bending model, so a flat rest also
+costs less per frame (a 1.6k-vertex crown: 24 against 29 ms a frame on
+a head, indicative). Measured (`examples/cloth_rest.rs`): a T-shirt
+sewn from its pattern, pinned at the shoulders and settled on the dress
+form, holds every size along the cloth (front and back width and
+length, sleeve width and length) within 0.6 % of the pattern with
+`rest_from_pattern`, against up to 1.2 % resting at its placed shape,
+and up to 3.9 % when the placement is 4 % too large (0.4 % with the
+pattern rest). The rest adds about 0.5 KiB per vertex to the memory
+budget.
 
 Ripple measure (`meshforge::ops::cloth::shape_metrics`): per region,
 each vertex's offset from 8 rounds of umbrella smoothing of the surface,
@@ -3183,16 +3224,28 @@ rest length, largest `|strain|` first, each `{a, b, rest, length,
 strain}` with `a`, `b` its vertices.
 
 `check_crossings: true` checks whether the cloth passes through itself,
-before and after the run: `crossings: {before, after, before_pairs,
-after_pairs}`, the counts of face pairs that cross and the first 16 of
-each (sorted, lower face first), with a warning if the run added some.
-Faces sharing a vertex never count, and neither do touching or coplanar
-contact: two faces cross when an edge of one passes through the
-interior of the other, decided by sign tests with an error bound
-(`meshforge::ops::cloth::crossings`; a BVH over the triangles). On the
-default 5,937-vertex `garment` T-shirt (11,680 triangles) one check
-takes about 12 ms; that shirt, as placed, already crosses itself at 68
-face pairs (the first listed at the shoulders).
+before and after the run: `crossings: {before, after, new, new_exact,
+before_pairs, after_pairs, complete}`, the counts of face pairs that
+cross, how many cross after the run that did not before (`new`; exact
+when `new_exact`, else a lower bound: each scan keeps its first 65,536
+pairs to compare), and the first 16 of each (sorted, lower face first),
+with a warning if the run made new ones. Two faces cross when an edge of
+one of their triangles passes through the interior of a triangle of the
+other, decided by sign tests with an error bound
+(`meshforge::ops::cloth::crossings`; a BVH over the triangles; a face's
+own triangles are not compared). Triangles sharing an edge are not
+tested; triangles sharing one vertex are (a fold through a neighbour
+counts); touching and coplanar overlap are not counted. Each scan tests at most 16,777,216 triangle pairs and visits at
+most 4 times that many (a face's own triangle pairs are visited but not
+tested), charged to the call's work budget, with its memory to the
+memory budget; if one stops there, `complete` is false, the counts are lower bounds and a
+warning says so. When `new` is 0 but not exact (both scans finished, but
+one kept only its first 65,536 pairs), a warning says the check cannot
+tell whether the run made new crossings; at the cap only the cap warning
+is given. On the default 5,937-vertex `garment` T-shirt (11,680
+triangles) one scan takes about 10 ms (boat VM bx_pq6y8ka3 at 841f057, 4 CPUs, 1-minute load 0.99 at the timed start); that shirt, as
+placed, already crosses itself (76 face pairs, the first listed at
+the shoulders).
 
 A curtain pinned along its top edge (the grid stands in the xy plane):
 

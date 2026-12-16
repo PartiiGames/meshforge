@@ -133,25 +133,40 @@ fn a_clean_sewn_garment_has_no_crossings() {
     assert!(!crossings_triangles(&through, &tris).is_empty());
 }
 
-/// The default shirt as placed: the same face pairs as the crate's other,
-/// independently written self-intersection check (sweep and prune, a
-/// tolerance band). The placement leaves some crossings (68 face pairs,
-/// the first listed at the shoulders).
+/// The default shirt placed on the armless dress form: of our face pairs,
+/// those sharing no vertex are the crate's other, independently written
+/// self-intersection check's (sweep and prune, a tolerance band; it skips
+/// every pair sharing a vertex); ours may add folds through a 1-ring
+/// neighbour (pinned on synthetic folds in `crossings`). The armless form
+/// is used because the default (armed) form leaves no crossings at all;
+/// the check stays meaningful only while the armless shirt still crosses,
+/// so the count is printed.
 #[test]
 fn shirt_crossings_match_self_intersections() {
-    let g = tshirt(&TshirtParams::default(), None).unwrap();
+    let (fp, ft) = crate::ops::garment::dress_form(48);
+    let g = tshirt(&TshirtParams::default(), Some((&fp, &ft))).unwrap();
     let idx: Vec<u32> = g.triangles.iter().flatten().copied().collect();
     let m = Mesh::from_triangles(&g.positions, &idx).unwrap();
     let ours = crossings(&m);
     let si = crate::ops::self_intersections(&m, usize::MAX);
     assert!(si.complete);
-    assert_eq!(ours.len(), si.count);
-    assert!(si.pairs.iter().all(|p| ours.contains(p)), "{:?}", si.pairs);
+    let verts = |f: u32| g.triangles[f as usize];
+    let apart: Vec<[u32; 2]> = ours
+        .iter()
+        .copied()
+        .filter(|&[f, h]| !verts(f).iter().any(|v| verts(h).contains(v)))
+        .collect();
+    assert_eq!(apart.len(), si.count);
+    assert!(si.pairs.iter().all(|p| apart.contains(p)), "{:?}", si.pairs);
+    assert!(ours.len() >= apart.len(), "{} {}", ours.len(), apart.len());
+    println!("armless shirt: {} crossing pairs, {} share no vertex", ours.len(), apart.len());
     assert_eq!(ours, crossings(&m));
 }
 
-/// The crossing check's cost against the simulation's on a size M shirt
-/// (prints; `--ignored --nocapture`).
+/// The crossing check's cost (one capped scan, as `cloth_simulate` runs
+/// it) against the simulation's on a size M shirt, and how many of the
+/// placed shirt's crossing pairs share no vertex (prints; `--ignored
+/// --nocapture`).
 #[test]
 #[ignore = "timing: run with --ignored --nocapture"]
 fn crossing_check_cost() {
@@ -168,14 +183,17 @@ fn crossing_check_cost() {
             let mut t: Vec<f64> = (0..7)
                 .map(|_| {
                     let s = Instant::now();
-                    std::hint::black_box(crossings(m));
+                    std::hint::black_box(crossings_capped(m, CROSSING_MAX_TESTS, 1 << 16));
                     s.elapsed().as_secs_f64() * 1e3
                 })
                 .collect();
             t.sort_by(f64::total_cmp);
             t[3]
         };
-        let before = (crossings(&m).len(), median(&m));
+        let placed = crossings(&m);
+        let verts = |f: u32| g.triangles[f as usize];
+        let apart = placed.iter().filter(|&&[f, h]| !verts(f).iter().any(|v| verts(h).contains(v))).count();
+        let before = (placed.len(), median(&m));
         let mut sim = ClothSim::new(&m, &g.pins, &ClothOptions::default()).unwrap();
         let frames = 24;
         let s = Instant::now();
@@ -184,7 +202,7 @@ fn crossing_check_cost() {
         sim.write_back(&mut m);
         let after = (crossings(&m).len(), median(&m));
         println!(
-            "crossings target {target}: {} vertices, {} triangles; before {} pairs in {:.2} ms, after {frames} frames {} pairs in {:.2} ms (median of 7); sim {frame_ms:.1} ms/frame at {} substeps",
+            "crossings target {target}: {} vertices, {} triangles; before {} pairs ({apart} sharing no vertex) in {:.2} ms, after {frames} frames {} pairs in {:.2} ms (median of 7); sim {frame_ms:.1} ms/frame at {} substeps",
             g.positions.len(),
             g.triangles.len(),
             before.0,
@@ -192,6 +210,75 @@ fn crossing_check_cost() {
             after.0,
             after.1,
             ClothOptions::default().substeps
+        );
+    }
+}
+
+/// The cost of one tested pair on the worst layouts (every box overlapping
+/// every other): a 6000-gon fanned from a corner (every pair tested
+/// across the shared corner) and a sheet crumpled into a ball (prints;
+/// `--ignored --nocapture`).
+#[test]
+#[ignore = "timing: run with --ignored --nocapture"]
+fn crossing_test_cost() {
+    use std::time::Instant;
+    let n = 6000u32;
+    let fan_pos: Vec<Point3> = (0..n)
+        .map(|i| {
+            let t = std::f32::consts::TAU * i as f32 / n as f32;
+            [0.5 * t.cos(), 0.0, 0.5 * t.sin()]
+        })
+        .collect();
+    let fan: Vec<[u32; 3]> = (1..n - 1).map(|k| [0, k, k + 1]).collect();
+    // A 60x60 sheet's triangles over vertices thrown at random into a
+    // 10 cm cube: crumpled into a ball.
+    let w = 61u32;
+    let r = |i: u32, k: u32| (((i * 3 + k).wrapping_mul(2654435761) >> 8) as f32 / (1u32 << 24) as f32) * 0.1;
+    let sq_pos: Vec<Point3> = (0..w * w).map(|i| [r(i, 0), r(i, 1), r(i, 2)]).collect();
+    let mut sq = Vec::new();
+    for j in 0..w - 1 {
+        for i in 0..w - 1 {
+            let v = j * w + i;
+            sq.push([v, v + 1, v + w]);
+            sq.push([v + 1, v + w + 1, v + w]);
+        }
+    }
+    // The mesh form on a 6000-gon: one face, so every pair is visited and
+    // skipped untested (about 18M visits).
+    let gon = Mesh::from_polygons(&fan_pos, &[(0..n).collect::<Vec<u32>>()]).unwrap();
+    let mut t: Vec<(f64, Crossings)> = (0..5)
+        .map(|_| {
+            let s = Instant::now();
+            let c = crossings_capped(&gon, CROSSING_MAX_TESTS, 16);
+            (s.elapsed().as_secs_f64() * 1e3, c)
+        })
+        .collect();
+    t.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (ms, c) = &t[2];
+    println!(
+        "crossing visits 6000-gon mesh (one face): {} visits, {} tests in {ms:.1} ms ({:.1} ns a visit, median of 5), complete {}",
+        c.visits,
+        c.tests,
+        ms * 1e6 / c.visits as f64,
+        c.complete
+    );
+    for (what, pos, tris) in [("6000-gon fan", &fan_pos, &fan), ("60x60 sheet crumpled into a ball", &sq_pos, &sq)] {
+        let mut t: Vec<(f64, Crossings)> = (0..5)
+            .map(|_| {
+                let s = Instant::now();
+                let c = crossings_triangles_capped(pos, tris, CROSSING_MAX_TESTS, 16);
+                (s.elapsed().as_secs_f64() * 1e3, c)
+            })
+            .collect();
+        t.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (ms, c) = &t[2];
+        println!(
+            "crossing tests {what}: {} triangles, {} tests in {ms:.1} ms ({:.1} ns a test, median of 5), {} crossings, complete {}",
+            tris.len(),
+            c.tests,
+            ms * 1e6 / c.tests as f64,
+            c.count,
+            c.complete
         );
     }
 }

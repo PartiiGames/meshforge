@@ -154,13 +154,7 @@ impl Session {
                 }
                 // Pattern coordinates (metres) as corner UVs: continuous in
                 // each panel, broken at the seams.
-                let mut uv = Vec::with_capacity(g.triangles.len() * 3);
-                for t in &g.render.triangles {
-                    for &v in t {
-                        uv.push(g.render.uv[v as usize]);
-                    }
-                }
-                let _ = mesh.set_attr(AttrDomain::Corner, UV0, AttrData::Vec2(uv));
+                set_corner_uvs(&mut mesh, &g.triangles, &g.render.triangles, &g.render.uv);
                 // Tags: panels, and the faces along the pinned shoulder seams.
                 let pins: std::collections::HashSet<u32> = g.pins.iter().copied().collect();
                 let mut tags: Vec<String> = Vec::new();
@@ -208,6 +202,24 @@ impl Session {
         res.warnings.extend(warning);
         Ok(res)
     }
+}
+
+/// Sets `mesh`'s corner UVs (`uv0`, one per half-edge slot) from per-triangle
+/// corners: face `i` (made by `Mesh::from_triangles` from `tris`, in order)
+/// takes, at its corner on vertex `tris[i][k]`, `uv[render[i][k]]`.
+/// Boundary half-edges keep [0, 0].
+pub(super) fn set_corner_uvs(mesh: &mut Mesh, tris: &[[u32; 3]], render: &[[u32; 3]], uv: &[[f32; 2]]) {
+    let mut layer = vec![[0.0f32; 2]; mesh.halfedge_slots()];
+    for (i, f) in mesh.faces().enumerate() {
+        for h in mesh.face_halfedges(f) {
+            let v = mesh.from_vertex(h).raw();
+            if let Some(k) = tris[i].iter().position(|&u| u == v) {
+                layer[h.index()] = uv[render[i][k] as usize];
+            }
+        }
+    }
+    let ok = mesh.set_attr(AttrDomain::Corner, UV0, AttrData::Vec2(layer)).is_ok();
+    debug_assert!(ok, "one UV per half-edge slot");
 }
 
 /// True if any T-shirt size field is given.
