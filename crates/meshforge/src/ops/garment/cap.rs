@@ -139,7 +139,7 @@ use crate::math::Point3;
 use crate::mesh::Mesh;
 use crate::ops::cloth::presets::{TWILL, TWILL_STRUCTURED};
 use crate::ops::cloth::shape_metrics::{curvature_sign_changes, smooth_residual, VertexLine, RIPPLE_CURVATURE, RIPPLE_SMOOTHING};
-use crate::ops::cloth::{ClothCollider, ClothOptions, ClothSim};
+use crate::ops::cloth::{ClothCollider, ClothOptions, ClothRest, ClothSim, RestBend, RestPanels};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::f64::consts::PI;
@@ -408,7 +408,7 @@ pub fn cap_pattern(p: &CapParams) -> Result<CapPattern, GarmentError> {
     // sinusoidal and scaled below.
     let mut panels: Vec<Panel> = layout
         .iter()
-        .map(|&(n, a, _)| gore(n, &prof, r, h, a, if a < 2.0 { SIDE_BLEND } else { 0.0 }))
+        .map(|&(n, a, _)| gore(n, &prof, r, h, a, if a < 2.0 { std::env::var("MF_CAP_BLEND").ok().and_then(|v| v.parse().ok()).unwrap_or(SIDE_BLEND) } else { 0.0 }))
         .collect();
     if p.panels == CapPanels::Five {
         // The wide front panel's sides must be as long as its neighbours'
@@ -1459,6 +1459,20 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
         Ok(mesh)
     };
     let sim_err = |e: crate::ops::cloth::ClothError| GarmentError::Shape("cap", e.to_string());
+    // EXPERIMENT (cap-fit): pattern rest. MF_CAP_REST 0 off, 1 settle with
+    // panels + start bend, 2 settle with panels + flat bend, 3 = 1 and the
+    // block sim too, 4 = 2 and the block too.
+    let exp_mode: u32 = std::env::var("MF_CAP_REST").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let exp_frames: u32 = std::env::var("MF_CAP_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(SETTLE_FRAMES);
+    let exp_norest = std::env::var_os("MF_CAP_NOREST").is_some();
+    let exp_rest = |x: &[[f64; 3]]| -> ClothRest {
+        let r = ClothRest::from_panels(RestPanels::from_sewn(sewn));
+        if exp_mode == 1 || exp_mode == 3 {
+            r.with_bend(RestBend::Shape(super::to_points(x)))
+        } else {
+            r
+        }
+    };
 
     // Structured: the whole crown blocked on the hat block, the front
     // panels stiffened; then settled on the head below.
@@ -1497,8 +1511,13 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
         let block = ClothCollider::from_triangles(bpos.clone(), btris.clone())
             .ok_or_else(|| GarmentError::Shape("block", "no triangles".into()))?;
         relax(&mut x, &level.edges, &band, std::slice::from_ref(&block), CLEAR, RELAX_ITERATIONS);
-        let mut sim = ClothSim::new(&mesh_of(&x)?, &band, &solver(true)).map_err(sim_err)?;
-        block_frames = sim.run(SETTLE_FRAMES, true, &[&block]).map_err(sim_err)?;
+        let bm = mesh_of(&x)?;
+        let mut sim = if exp_mode >= 3 {
+            ClothSim::with_rest(&bm, &exp_rest(&x), &band, &solver(true)).map_err(sim_err)?
+        } else {
+            ClothSim::new(&bm, &band, &solver(true)).map_err(sim_err)?
+        };
+        block_frames = sim.run(exp_frames, !exp_norest, &[&block]).map_err(sim_err)?;
         for (v, q) in sim.positions().iter().enumerate() {
             x[v] = [q[0] as f64, q[1] as f64, q[2] as f64];
         }
@@ -1529,8 +1548,16 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
         // The blocked front holds its shape while the rest settles.
         o.shape_stiffness = front_vertex.iter().map(|&f| if f { 1e5 } else { 0.0 }).collect();
     }
-    let mut sim = ClothSim::new(&mesh, &band, &o).map_err(sim_err)?;
-    let settle_frames = block_frames + sim.run(SETTLE_FRAMES, true, &[&head_col]).map_err(sim_err)?;
+    if std::env::var_os("MF_CAP_NOGRAV").is_some() {
+        o.gravity = [0.0, 0.0, 0.0];
+    }
+    let exp_cols: Vec<&ClothCollider> = if std::env::var_os("MF_CAP_NOHEAD").is_some() { vec![] } else { vec![&head_col] };
+    let mut sim = if exp_mode >= 1 {
+        ClothSim::with_rest(&mesh, &exp_rest(&x), &band, &o).map_err(sim_err)?
+    } else {
+        ClothSim::new(&mesh, &band, &o).map_err(sim_err)?
+    };
+    let settle_frames = block_frames + sim.run(exp_frames, !exp_norest, &exp_cols).map_err(sim_err)?;
     let positions = sim.positions().to_vec();
     let xs: Vec<[f64; 3]> = positions.iter().map(|q| [q[0] as f64, q[1] as f64, q[2] as f64]).collect();
 
