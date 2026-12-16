@@ -33,11 +33,16 @@ use crate::mesh::Mesh;
 use crate::ops::cloth::{ClothCollider, ClothError, ClothOptions, ClothRest, ClothSim, RestBend, RestPanels};
 use std::ops::ControlFlow;
 
-/// The ease [`BodyParams::tshirt_params`] adds to the body's chest (m).
-pub const SHIRT_EASE: f32 = 0.12;
+/// The ease [`BodyParams::tshirt_params`] adds to the body's chest (m): a
+/// loose tee (1.20 m around the default 0.92 m chest). With a knit
+/// ([`knit_jersey`]) the extra width falls into folds from the underarm
+/// to the hem instead of standing off the body; at 0.12 the shirt hung
+/// boxy and straight.
+pub const SHIRT_EASE: f32 = 0.28;
 /// How far [`BodyParams::tshirt_params`] moves each side seam out at the
-/// hem ([`TshirtParams::hem_flare`], m).
-pub const SHIRT_HEM_FLARE: f32 = 0.0;
+/// hem ([`TshirtParams::hem_flare`], m): a slight A-line, so the hem
+/// hangs in folds rather than a straight edge.
+pub const SHIRT_HEM_FLARE: f32 = 0.03;
 
 /// Body sizes (metres). One body covers the usual size range (XS to 3XL)
 /// by these five; everything else scales from them.
@@ -1827,6 +1832,9 @@ mod tests {
         assert!(o.validate().is_ok());
         assert_eq!((o.stretch, o.shear, o.bend, o.substeps, o.self_collision), (200.0, 10.0, 3e-7, 64, true));
         assert_eq!(BodyParams::default().shoulder_inset, -0.25);
+        let tp = BodyParams::default().tshirt_params(6000);
+        assert_eq!((tp.chest, tp.hem_flare), (0.92 + SHIRT_EASE, SHIRT_HEM_FLARE));
+        assert!(tp.validate().is_ok());
     }
 
     #[test]

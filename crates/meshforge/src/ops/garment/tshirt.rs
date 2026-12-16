@@ -2179,7 +2179,8 @@ mod tests {
         let p1 = TshirtParams { hem_flare: 0.03, ..p0.clone() };
         let (a, b) = (tshirt_pattern(&p0).unwrap(), tshirt_pattern(&p1).unwrap());
         let hem = |pat: &TshirtPattern| edge_length(&pat.panels[FRONT].edges[0].segs);
-        assert!((hem(&b) - hem(&a) - 0.06).abs() < 1e-9, "{} {}", hem(&a), hem(&b));
+        // Each panel's hem gains the flare at both ends.
+        assert!((hem(&b) - hem(&a) - 2.0 * p1.hem_flare as f64).abs() < 1e-9, "{} {}", hem(&a), hem(&b));
         // The side seam still ends at the underarm; front and back alike.
         let ua = |pat: &TshirtPattern| pat.panels[FRONT].edges[1].segs.last().unwrap().end();
         assert_eq!(ua(&a), ua(&b));
