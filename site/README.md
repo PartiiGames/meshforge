@@ -7,7 +7,7 @@ link inside the site is relative, so any static host works.
 | file | made how |
 |---|---|
 | `index.html` | by hand; its `<style id="css">` block is filled by the build |
-| `quickstart.html` | by hand; the session output was pasted from a real run of `meshforge` 0.4.0, and `img/quickstart-crate.png` is that run's `crate.png` |
+| `quickstart.html` | by hand; the session output was pasted from a real run of `meshforge` 0.5.0, and `img/quickstart-crate.png` is that run's `crate.png` |
 | `commands.html` | generated from `docs/command-api.md` |
 | `cli.html` | generated from `docs/cli.md` |
 | `llms.txt` | by hand (the llms.txt convention: a short summary for agents) |
