@@ -269,8 +269,9 @@ pub struct SwayParams {
     pub bob: f32,
     /// Arm swing forward and back (default 5).
     pub arm_swing_deg: f32,
-    /// Arms out from straight down (default 24: room under the arm for the
-    /// sleeve and the side of the shirt).
+    /// Arms out from straight down (default 30: room under the arm for the
+    /// sleeve and the side of the shirt; at 24 a shirt sewn on arms at 40
+    /// below horizontal folds through itself at the underarm more).
     pub arm_hang_deg: f32,
     /// Scales every motion away from the hanging pose (default 1).
     pub amplitude: f32,
@@ -287,7 +288,7 @@ impl Default for SwayParams {
             twist_deg: 3.0,
             bob: 0.004,
             arm_swing_deg: 5.0,
-            arm_hang_deg: 24.0,
+            arm_hang_deg: 30.0,
             amplitude: 1.0,
             period_s: 5.5,
         }
@@ -301,8 +302,9 @@ impl Default for SwayParams {
 pub struct WalkParams {
     /// Arm swing forward and back (default 25).
     pub arm_swing_deg: f32,
-    /// Arms out from straight down (default 24: room under the arm for the
-    /// sleeve and the side of the shirt).
+    /// Arms out from straight down (default 30: room under the arm for the
+    /// sleeve and the side of the shirt; at 24 a shirt sewn on arms at 40
+    /// below horizontal folds through itself at the underarm more).
     pub arm_hang_deg: f32,
     /// Extra elbow bend at the front of the swing (default 15; 10 always).
     pub elbow_deg: f32,
@@ -329,7 +331,7 @@ impl Default for WalkParams {
     fn default() -> Self {
         WalkParams {
             arm_swing_deg: 25.0,
-            arm_hang_deg: 24.0,
+            arm_hang_deg: 30.0,
             elbow_deg: 15.0,
             leg_swing_deg: 22.0,
             knee_deg: 40.0,
