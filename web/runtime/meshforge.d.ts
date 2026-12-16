@@ -2251,7 +2251,7 @@ declare module "meshforge" {
     /** Back to the bind pose (alone, without rotations). Default false. */
     reset?: boolean;
   }
-  /** Simulates object as cloth (XPBD: stretch, shear and bending in physical units) falling under gravity onto colliders, static or moving (collider_motion: a skeleton pose and/or rigid turn and move keyed per frame), with pin vertices held in place or bound to a moving collider (pin_to), for frames frames or until it comes to rest, and keeps the final shape (vertices move, topology stays; undo restores). Deterministic. Units: metres, kg, seconds; Y is up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges [{a, b, rest, length, strain}], crossings, pinned, penetrations, max_penetration, colliders, moving, pins_bound, pin_drift}.
+  /** Simulates object as cloth (XPBD, physical units) falling under gravity onto colliders, static or moving (collider_motion: a skeleton pose and/or rigid turn and move keyed per frame), with pin vertices held in place or bound to a moving collider (pin_to), for frames frames or until it comes to rest, and keeps the final shape (vertices move, topology stays; undo restores). Deterministic. Units: metres, kg, seconds; Y is up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges [{a, b, rest, length, strain}], crossings, pinned, penetrations, max_penetration, colliders, moving, pins_bound, pin_drift}.
    *  @example {"colliders":["table"],"frames":96,"look":{"subdivide":1,"thickness":0.003},"object":"cloth","op":"cloth_simulate","preset":"cotton"} */
   export interface ClothSimulateCommand {
     op: "cloth_simulate";
@@ -2316,6 +2316,14 @@ declare module "meshforge" {
     shape_radius?: number;
     /** Shape-matching cluster sizes, each 3x the last, solved coarsest first. Default 3. Range >= 1, <= 4. */
     shape_levels?: number;
+    /** An object with the cloth's vertex slots and faces whose shape is the cloth's rest: its edge lengths and areas (unless rest_from_pattern) and, by default, its bending angles; the cloth starts where it is. */
+    rest_object?: string;
+    /** Rest at the flat sewing pattern: the corner UVs (uv0) are pattern metres, as garment writes them, so every edge rests at its length in its panel (a seam edge at the mean of its two sides), flat by default; seams are where the UVs break. Triangles only. */
+    rest_from_pattern?: boolean;
+    /** Rest bending angles: flat (cut cloth), start (the shape it starts in) or rest_object (its angles); by default rest_object with one, else flat with rest_from_pattern, else start. */
+    rest_bend?: "flat" | "start" | "rest_object";
+    /** With rest_from_pattern: rest angle across seams in degrees, positive convex seen from the side the faces face (as on a ball); default as rest_bend. Range >= -180, <= 180. */
+    seam_bend_deg?: number;
     /** Edges furthest from their rest length listed in the reply's worst_edges ({a, b: vertices, rest, length, strain = length / rest - 1}, largest |strain| first; 8 shows where it stretches most); 0: none, the list is left out (max_stretch and max_compression are always there). Default 0. Range >= 0, <= 1024. */
     worst_edges?: number;
     /** Count the cloth's face pairs that pass through each other before and after the run (triangles sharing an edge are not tested; coplanar overlap is not counted): reply crossings {before, after, new, new_exact, before_pairs, after_pairs, complete} (the first 16 pairs, sorted; new: pairs crossing after that did not before, a lower bound unless new_exact; complete false if a scan stopped at its cap of 16,777,216 tested pairs or 4x that many visits), and a warning if the run made new ones (or, when new is 0 but not exact, that it cannot tell). About 10 ms a scan on the default 6k-vertex shirt; charged to the call's work and memory budgets. Default false. */

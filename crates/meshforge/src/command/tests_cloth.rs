@@ -309,6 +309,10 @@ fn preset_fills_the_fabric_and_fields_override_it() {
             shape_stiffness: None,
             shape_radius: None,
             shape_levels: None,
+            rest_object: None,
+            rest_from_pattern: None,
+            rest_bend: None,
+            seam_bend_deg: None,
             worst_edges: None,
             check_crossings: None,
             #[cfg(feature = "gpu")]
@@ -754,6 +758,60 @@ fn a_non_finite_cloth_vertex_names_the_object() {
     assert!(e["reason"].as_str().unwrap_or("").contains("vertex 7 has a non-finite rest position"), "{e}");
     assert_eq!(e["valid_range"], "finite vertex positions", "{e}");
     assert_eq!(e["hint"], "the object has a non-finite vertex position: rebuild it or restore it from a checkpoint", "{e}");
+}
+
+#[test]
+fn rest_from_pattern_rests_a_garment_at_its_pattern_lengths() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"garment","kind":"dress_form"}));
+    ok(&mut s, json!({"op":"garment","kind":"tshirt","form":"dress_form","target_vertices":600}));
+    let start = positions(&s, "tshirt");
+    // Zero frames are refused, so a still cloth: no gravity, one frame.
+    let r = ok(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"tshirt","colliders":["dress_form"],"pin":{"tag":"shoulders"},
+               "rest_from_pattern":true,"seam_bend_deg":5,"gravity":[0,0,0],"frames":1,"substeps":4,"until_rest":false}),
+    );
+    // The strain reported is against the pattern: the relaxed placement is
+    // within a few percent of it, not exactly at it.
+    let p95 = r["cloth"]["p95_strain"].as_f64().unwrap();
+    assert!(p95 > 0.0 && p95 < 0.1, "{r}");
+    assert_eq!(start.len(), positions(&s, "tshirt").len());
+    // Undo, then the same with the start as the rest: strain about 0.
+    ok(&mut s, json!({"op":"undo"}));
+    let r0 = ok(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"tshirt","colliders":["dress_form"],"pin":{"tag":"shoulders"},
+               "gravity":[0,0,0],"frames":1,"substeps":4,"until_rest":false}),
+    );
+    assert!(r0["cloth"]["p95_strain"].as_f64().unwrap() < p95, "{r0} vs {r}");
+}
+
+#[test]
+fn rest_object_and_its_refusals() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"create_primitive","kind":"grid","name":"cloth","nx":8,"ny":8,"size_x":0.5,"size_y":0.5}));
+    ok(&mut s, json!({"op":"duplicate","object":"cloth","name":"rest","scale":1.1}));
+    let r = ok(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"cloth","rest_object":"rest","pin":{"vertices":[0,8]},"frames":2,"until_rest":false}),
+    );
+    // Rest 10 % longer than the start: the cloth starts compressed.
+    assert!(r["cloth"]["max_strain"].as_f64().unwrap() > 0.05, "{r}");
+    ok(&mut s, json!({"op":"create_primitive","kind":"grid","name":"other","nx":4,"ny":8,"size_x":0.5,"size_y":0.5}));
+    let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","rest_object":"other","frames":1}));
+    assert_eq!(e["field"], "rest_object", "{e}");
+    let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","rest_object":"nope","frames":1}));
+    assert_eq!(e["code"], "unknown_object", "{e}");
+    // A grid is quads: no pattern rest.
+    let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","rest_from_pattern":true,"frames":1}));
+    assert_eq!(e["field"], "rest_from_pattern", "{e}");
+    let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","seam_bend_deg":10,"frames":1}));
+    assert_eq!(e["field"], "seam_bend_deg", "{e}");
+    let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","rest_bend":"rest_object","frames":1}));
+    assert_eq!(e["field"], "rest_bend", "{e}");
+    // rest_bend alone: flat rest angles on the start's lengths.
+    ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","rest_bend":"flat","frames":1}));
 }
 
 #[test]

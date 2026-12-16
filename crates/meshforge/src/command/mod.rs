@@ -3788,6 +3788,10 @@ impl Session {
                 shape_stiffness,
                 shape_radius,
                 shape_levels,
+                rest_object,
+                rest_from_pattern,
+                rest_bend,
+                seam_bend_deg,
                 worst_edges,
                 check_crossings,
                 #[cfg(feature = "gpu")]
@@ -3823,6 +3827,10 @@ impl Session {
                     shape_stiffness,
                     shape_radius,
                     shape_levels,
+                    rest_object,
+                    rest_from_pattern,
+                    rest_bend,
+                    seam_bend_deg,
                     worst_edges,
                     check_crossings,
                     #[cfg(feature = "gpu")]
