@@ -57,6 +57,7 @@ pub(super) struct ClothArgs {
     pub look: Option<ClothLookArg>,
     pub collider_motion: Option<Vec<ColliderMotion>>,
     pub pin_to: Option<String>,
+    pub union_colliders: Option<Vec<String>>,
     pub regions: Option<Vec<ClothRegion>>,
     pub solver_iterations: Option<u32>,
     pub shape_stiffness: Option<f32>,
@@ -312,6 +313,7 @@ impl Session {
             preset,
             material,
             regions,
+            union_colliders,
             ..
         } = cmd
         else {
@@ -337,6 +339,14 @@ impl Session {
             })
         };
         let tris: u64 = names.iter().map(tri_count).sum();
+        // A union collider (`ClothCollider::union`) also holds a copy of its
+        // shells and one shell's collider while it finds the buried parts:
+        // charged its triangles twice (tests/cloth_collider_alloc.rs).
+        let union_tris: u64 = dedup_names(union_colliders.as_deref().unwrap_or_default())
+            .iter()
+            .filter(|n| names.contains(n))
+            .map(tri_count)
+            .sum();
         // A moving collider is posed every frame and refitted (normals and
         // BVH boxes) at the start of each contact window: every 4 substeps,
         // down to every substep when it is fast for its size, so it is
@@ -365,8 +375,11 @@ impl Session {
             || regions.as_deref().unwrap_or_default().iter().any(|r| r.shape_stiffness.is_some_and(|s| s > 0.0));
         let levels = if shape_on { shape_levels.unwrap_or(ClothOptions::default().shape_levels) as u64 } else { 0 };
         let stiff = shape_on || solver_iterations.is_some_and(|i| i > 1);
-        let work = crate::ops::cloth::budget::estimate_work(verts, names.len() as u64, tris, moving_tris, frames, substeps, self_collision, levels);
-        cloth_memory_check(cmd.op_name(), verts, names.len() as u64, tris, self_collision, (stiff, levels), MAX_CLOTH_BYTES)?;
+        // A union's burial pass: each of its triangles queried against up
+        // to MAX_UNION_SHELLS shells, once.
+        let work = crate::ops::cloth::budget::estimate_work(verts, names.len() as u64, tris, moving_tris, frames, substeps, self_collision, levels)
+            .saturating_add(union_tris.saturating_mul(crate::ops::cloth::MAX_UNION_SHELLS as u64));
+        cloth_memory_check(cmd.op_name(), verts, names.len() as u64, tris.saturating_add(union_tris), self_collision, (stiff, levels), MAX_CLOTH_BYTES)?;
         if work <= MAX_CLOTH_WORK {
             return Ok(());
         }
@@ -439,6 +452,27 @@ impl Session {
                 "e.g. \"pin\":{\"tag\":\"waistband\"},\"pin_to\":\"body\"",
             ));
         }
+        let mut union_of = vec![false; names.len()];
+        for n in a.union_colliders.as_deref().unwrap_or_default() {
+            let Some(k) = names.iter().position(|c| c == n) else {
+                return Err(CommandError::invalid_with(
+                    "union_colliders",
+                    format!("'{n}' is not in colliders"),
+                    "one of the colliders",
+                    "list it in colliders too",
+                ));
+            };
+            if drivers.iter().any(|d| d.ci == k) || pin_to == Some(k) {
+                return Err(CommandError::invalid_with(
+                    "union_colliders",
+                    format!("'{n}' moves (collider_motion or pin_to)"),
+                    "static colliders",
+                    "which parts are buried is fixed when the collider is built, so a union is for static forms; join the pieces with a boolean union for a moving one",
+                ));
+            }
+            union_of[k] = true;
+        }
+        let mut union_unburied: Vec<String> = Vec::new();
         let mut colliders = Vec::with_capacity(names.len());
         for (k, n) in names.iter().enumerate() {
             let ci = self.require(n)?;
@@ -461,7 +495,25 @@ impl Session {
                 }
                 None => self.display_of(&self.objects[ci]),
             };
-            let c = if driver.is_some() || pin_to == Some(k) {
+            let c = if union_of[k] {
+                let c = ClothCollider::new_union(&m).map_err(|e| {
+                    use crate::ops::cloth::UnionError;
+                    let (range, hint) = match e {
+                        UnionError::TooManyShells(_) => (
+                            format!("at most {} shells", crate::ops::cloth::MAX_UNION_SHELLS),
+                            "join or weld its pieces (merge vertices at the same place), or leave it out of union_colliders",
+                        ),
+                        UnionError::NoTriangles | UnionError::IndexOutOfRange => {
+                            ("a mesh with faces".to_string(), "give it faces with an area")
+                        }
+                    };
+                    CommandError::invalid_with("union_colliders", format!("'{n}' {e}"), range, hint)
+                })?;
+                if c.buried_triangles() == 0 {
+                    union_unburied.push(n.clone());
+                }
+                Some(c)
+            } else if driver.is_some() || pin_to == Some(k) {
                 ClothCollider::new_moving(&m)
             } else {
                 ClothCollider::new(&m)
@@ -482,6 +534,11 @@ impl Session {
             None => Vec::new(),
         };
         let mut warnings = Vec::new();
+        for n in &union_unburied {
+            warnings.push(format!(
+                "union_colliders: '{n}' buried nothing (no solid shells overlap, or its pieces are split at seams into open shells); weld it (merge vertices at the same place) so each piece is closed, or leave it out of union_colliders"
+            ));
+        }
         let mut opts = opts;
         // Shape matching over the whole cloth: given, or the stiff preset's.
         let whole_shape = a.shape_stiffness.or_else(|| Self::cloth_preset(&a).ok().flatten().and_then(|p| p.shape_stiffness()));

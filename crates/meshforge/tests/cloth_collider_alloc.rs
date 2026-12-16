@@ -34,6 +34,9 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static A: Counting = Counting;
 
+/// The counters are global: one measurement at a time.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// `CLOTH_BYTES_PER_COLLIDER_TRI` (command/cloth_cmd.rs is crate-private).
 const ESTIMATE_PER_TRI: usize = 448;
 
@@ -63,6 +66,7 @@ fn measure(make: MakeMesh) -> (usize, usize, usize, usize, usize) {
 
 #[test]
 fn collider_build_peak_fits_the_estimate() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let cases: [(&str, MakeMesh); 3] = [
         ("uv_sphere 256x128", || Mesh::uv_sphere(0.5, 256, 128)),
         ("uv_sphere 64x32", || Mesh::uv_sphere(0.5, 64, 32)),
@@ -84,5 +88,37 @@ fn collider_build_peak_fits_the_estimate() {
             col_peak + mesh_kept <= ESTIMATE_PER_TRI * t,
             "{name}: collider peak {col_peak} + mesh {mesh_kept} bytes > {ESTIMATE_PER_TRI} x {t} tris"
         );
+    }
+}
+
+/// A union collider (`ClothCollider::union`) is charged its triangles
+/// twice: its build peak (shells compacted, one shell's collider while it
+/// is tested, then the whole collider) fits 2 x the estimate per triangle.
+#[test]
+fn union_collider_peak_fits_twice_the_estimate() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    for (name, n, step) in [("8 spheres 64x32", 8usize, 0.3f32), ("64 spheres 32x16", 64, 0.05)] {
+        let (seg, rings) = if n == 8 { (64, 32) } else { (32, 16) };
+        let mut pos = Vec::new();
+        let mut tris = Vec::new();
+        for k in 0..n {
+            let m = Mesh::uv_sphere(0.5, seg, rings);
+            let base = pos.len() as u32;
+            let mut map = vec![u32::MAX; m.vertex_slots()];
+            for v in m.vertices() {
+                map[v.index()] = pos.len() as u32 - base;
+                let q = m.positions()[v.index()];
+                pos.push([q[0] + k as f32 * step, q[1], q[2]]);
+            }
+            tris.extend(m.to_triangles().into_iter().map(|t| t.map(|i| base + map[i as usize])));
+        }
+        let t = tris.len();
+        let base = CUR.load(Ordering::Relaxed);
+        PEAK.store(base, Ordering::Relaxed);
+        let c = ClothCollider::union(pos, tris).unwrap();
+        let peak = PEAK.load(Ordering::Relaxed) - base;
+        eprintln!("{name}: {t} tris; union build peak {:.0} B/tri (input moved in), keeps {} tris", peak as f64 / t as f64, c.num_triangles());
+        assert!(c.num_triangles() < t, "{name}: nothing buried");
+        assert!(peak <= 2 * ESTIMATE_PER_TRI * t, "{name}: union peak {peak} bytes > 2 x {ESTIMATE_PER_TRI} x {t} tris");
     }
 }

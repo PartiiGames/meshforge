@@ -56,6 +56,8 @@ pub struct ClothCollider {
     edge_n: Vec<[Vec3; 3]>,
     vert_n: Vec<Vec3>,
     closed: bool,
+    /// Triangles left out as buried ([`ClothCollider::union`]); 0 otherwise.
+    buried: usize,
     /// Pose state of a collider that can move (`None`: static).
     motion: Option<Box<Motion>>,
 }
@@ -163,7 +165,65 @@ impl ClothCollider {
 
     /// Prepares a triangle list. `None` if it is empty or an index is out
     /// of range.
-    pub fn from_triangles(pos: Vec<Point3>, mut tris: Vec<[u32; 3]>) -> Option<ClothCollider> {
+    pub fn from_triangles(pos: Vec<Point3>, tris: Vec<[u32; 3]>) -> Option<ClothCollider> {
+        Self::build(pos, tris, None)
+    }
+
+    /// Like [`ClothCollider::new`], for a mesh of overlapping closed shells
+    /// (a mannequin whose arms are pushed into its torso): the collider is
+    /// their union. See [`ClothCollider::union`].
+    pub fn new_union(m: &Mesh) -> Result<ClothCollider, UnionError> {
+        let mut map = vec![u32::MAX; m.vertex_slots()];
+        let mut pos = Vec::with_capacity(m.num_vertices());
+        for v in m.vertices() {
+            map[v.index()] = pos.len() as u32;
+            pos.push(m.positions()[v.index()]);
+        }
+        let tris: Vec<[u32; 3]> = m
+            .to_triangles()
+            .into_iter()
+            .map(|t| t.map(|i| map[i as usize]))
+            .collect();
+        Self::union(pos, tris)
+    }
+
+    /// A static collider that is the union of the closed shells (pieces
+    /// connected by shared vertices) of a triangle list. Triangles whose
+    /// centre lies inside another solid shell (an arm's root buried in the
+    /// torso) are not judged against, so a point inside the torso by the
+    /// armpit reads inside; [`ClothCollider::from_triangles`] would judge it
+    /// against the buried root and say outside. A shell wound against the
+    /// whole (negative volume where the closed shells together are
+    /// positive) is a cavity: it is always kept and never buries anything,
+    /// and a point inside a cavity of the burying shell is not buried. A
+    /// solid that reaches into another shell's cavity is not merged with
+    /// it: both keep all their triangles there. Open shells bury nothing
+    /// (their triangles inside a solid shell are buried like any others).
+    /// Burial goes by each triangle's centre, so near where one shell
+    /// enters another the union is as exact as the triangles crossing that
+    /// seam are small. [`ClothCollider::buried_triangles`] says how many
+    /// were left out.
+    ///
+    /// For static forms: which triangles are buried is fixed when it is
+    /// built, so it is not for colliders whose pieces move against each
+    /// other.
+    ///
+    /// At most [`MAX_UNION_SHELLS`] shells. Overlapping shells are found by
+    /// sort and sweep on their boxes, and each shell that may bury another
+    /// gets a collider of its own vertices while it is tested (one at a
+    /// time), so the extra memory is about one shell's collider.
+    pub fn union(pos: Vec<Point3>, tris: Vec<[u32; 3]>) -> Result<ClothCollider, UnionError> {
+        if tris.is_empty() {
+            return Err(UnionError::NoTriangles);
+        }
+        if tris.iter().flatten().any(|&i| i as usize >= pos.len()) {
+            return Err(UnionError::IndexOutOfRange);
+        }
+        let buried = buried_in_union(&pos, &tris)?;
+        Self::build(pos, tris, buried.as_deref()).ok_or(UnionError::NoTriangles)
+    }
+
+    fn build(pos: Vec<Point3>, mut tris: Vec<[u32; 3]>, buried: Option<&[bool]>) -> Option<ClothCollider> {
         if tris.is_empty() || tris.iter().flatten().any(|&i| i as usize >= pos.len()) {
             return None;
         }
@@ -216,12 +276,14 @@ impl ClothCollider {
         // Zero-area triangles have no normal: they count for closedness and
         // add nothing to the edge and vertex normals, but no point is ever
         // judged against them (that would always say "outside").
-        if face_n.contains(&[0.0; 3]) {
+        // A union's buried triangles likewise ([`ClothCollider::union`]).
+        if face_n.contains(&[0.0; 3]) || buried.is_some() {
             let (t2, n2): (Vec<[u32; 3]>, Vec<Vec3>) = tris
                 .iter()
                 .zip(&face_n)
-                .filter(|(_, n)| **n != [0.0; 3])
-                .map(|(t, n)| (*t, *n))
+                .enumerate()
+                .filter(|(i, (_, n))| **n != [0.0; 3] && !buried.is_some_and(|b| b[*i]))
+                .map(|(_, (t, n))| (*t, *n))
                 .unzip();
             if t2.is_empty() {
                 return None;
@@ -254,8 +316,15 @@ impl ClothCollider {
             edge_n,
             vert_n,
             closed,
+            buried: buried.map_or(0, |b| b.iter().filter(|&&x| x).count()),
             motion: None,
         })
+    }
+
+    /// Triangles a union ([`ClothCollider::union`]) left out as buried in
+    /// another shell; 0 for other colliders.
+    pub fn buried_triangles(&self) -> usize {
+        self.buried
     }
 
     /// True if the collider was built to move ([`ClothCollider::new_moving`]).
@@ -696,6 +765,208 @@ fn frame_of(p: [Point3; 3], bary: [f32; 3]) -> Option<(Point3, Vec3, Vec3, Vec3)
         return None;
     }
     Some((o, e1, n, cross(n, e1)))
+}
+
+/// Most shells [`ClothCollider::union`] takes.
+pub const MAX_UNION_SHELLS: usize = 64;
+
+/// Why [`ClothCollider::union`] refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnionError {
+    /// No triangles (or none with an area).
+    NoTriangles,
+    /// A triangle names a vertex that does not exist.
+    IndexOutOfRange,
+    /// More than [`MAX_UNION_SHELLS`] separate shells (counted up to one
+    /// past the cap).
+    TooManyShells(usize),
+}
+
+impl core::fmt::Display for UnionError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            UnionError::NoTriangles => write!(f, "has no triangles with an area"),
+            UnionError::IndexOutOfRange => write!(f, "has a triangle index out of range"),
+            UnionError::TooManyShells(n) => write!(
+                f,
+                "has more than {MAX_UNION_SHELLS} separate shells ({n} counted so far); a union takes at most {MAX_UNION_SHELLS}"
+            ),
+        }
+    }
+}
+
+/// One shell of a union: its triangles (indices into the whole list), its
+/// own vertices and triangles, its box, signed volume (x6) and whether it
+/// is closed.
+struct UnionShell {
+    tris: Vec<usize>,
+    pos: Vec<Point3>,
+    local: Vec<[u32; 3]>,
+    lo: [f32; 3],
+    hi: [f32; 3],
+    vol6: f64,
+    closed: bool,
+}
+
+/// Which triangles of `tris` are buried in another solid shell; `None`
+/// when none are (one shell, or none overlapping).
+fn buried_in_union(pos: &[Point3], tris: &[[u32; 3]]) -> Result<Option<Vec<bool>>, UnionError> {
+    let mut parent: Vec<u32> = (0..pos.len() as u32).collect();
+    fn find(p: &mut [u32], mut a: u32) -> u32 {
+        while p[a as usize] != a {
+            p[a as usize] = p[p[a as usize] as usize];
+            a = p[a as usize];
+        }
+        a
+    }
+    for t in tris {
+        let r0 = find(&mut parent, t[0]);
+        for &v in &t[1..] {
+            let r = find(&mut parent, v);
+            if r != r0 {
+                parent[r.max(r0) as usize] = r.min(r0);
+            }
+        }
+    }
+    let mut slot: HashMap<u32, usize> = HashMap::new();
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for (ti, t) in tris.iter().enumerate() {
+        let r = find(&mut parent, t[0]);
+        let k = *slot.entry(r).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        if groups.len() > MAX_UNION_SHELLS {
+            return Err(UnionError::TooManyShells(groups.len()));
+        }
+        groups[k].push(ti);
+    }
+    drop(parent);
+    if groups.len() < 2 {
+        return Ok(None);
+    }
+    let shells: Vec<UnionShell> = groups
+        .into_iter()
+        .map(|ts| {
+            let mut map: HashMap<u32, u32> = HashMap::new();
+            let mut sp = Vec::new();
+            let local: Vec<[u32; 3]> = ts
+                .iter()
+                .map(|&ti| {
+                    tris[ti].map(|v| {
+                        *map.entry(v).or_insert_with(|| {
+                            sp.push(pos[v as usize]);
+                            sp.len() as u32 - 1
+                        })
+                    })
+                })
+                .collect();
+            let mut lo = [f32::INFINITY; 3];
+            let mut hi = [f32::NEG_INFINITY; 3];
+            for q in &sp {
+                for k in 0..3 {
+                    lo[k] = lo[k].min(q[k]);
+                    hi[k] = hi[k].max(q[k]);
+                }
+            }
+            let vol6: f64 = local
+                .iter()
+                .map(|t| {
+                    let [a, b, c] = t.map(|i| sp[i as usize].map(f64::from));
+                    a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+                        + a[2] * (b[0] * c[1] - b[1] * c[0])
+                })
+                .sum();
+            let closed = closed_edges(&local);
+            UnionShell { tris: ts, pos: sp, local, lo, hi, vol6, closed }
+        })
+        .collect();
+    // The whole's orientation: a closed shell wound the other way is a
+    // cavity.
+    // Closed shells only: an open shell's volume depends on the origin.
+    let whole: f64 = shells.iter().filter(|s| s.closed).map(|s| s.vol6).sum();
+    let solid = |s: &UnionShell| s.closed && s.vol6 != 0.0 && (s.vol6 > 0.0) == (whole >= 0.0);
+    let cavity = |s: &UnionShell| s.closed && s.vol6 != 0.0 && (s.vol6 > 0.0) != (whole >= 0.0);
+    // The cavities' own colliders (built when first needed): a point in a
+    // cavity is not buried in the solid around it.
+    let mut cavities: Vec<Option<Option<ClothCollider>>> = (0..shells.len()).map(|_| None).collect();
+    // Overlapping pairs: sort and sweep along x, then test y and z.
+    let mut order: Vec<usize> = (0..shells.len()).collect();
+    order.sort_by(|&a, &b| shells[a].lo[0].total_cmp(&shells[b].lo[0]));
+    let mut partners: Vec<Vec<usize>> = vec![Vec::new(); shells.len()];
+    let mut active: Vec<usize> = Vec::new();
+    for &i in &order {
+        active.retain(|&j| shells[j].hi[0] >= shells[i].lo[0]);
+        for &j in &active {
+            let (a, b) = (&shells[i], &shells[j]);
+            if (1..3).all(|k| a.lo[k] <= b.hi[k] && b.lo[k] <= a.hi[k]) {
+                partners[i].push(j);
+                partners[j].push(i);
+            }
+        }
+        active.push(i);
+    }
+    let mut buried = vec![false; tris.len()];
+    let mut any = false;
+    for (j, sj) in shells.iter().enumerate() {
+        if !solid(sj) || partners[j].is_empty() {
+            continue;
+        }
+        // Built for this shell's tests only, then dropped.
+        let Some(col) = ClothCollider::from_triangles(sj.pos.clone(), sj.local.clone()) else {
+            continue;
+        };
+        let reach = (0..3).map(|k| sj.hi[k] - sj.lo[k]).fold(0.0f32, f32::max);
+        // The cavities of this shell: inside its box, a vertex inside it.
+        let holes: Vec<usize> = partners[j]
+            .iter()
+            .copied()
+            .filter(|&k| {
+                let sk = &shells[k];
+                cavity(sk)
+                    && (0..3).all(|a| sk.lo[a] >= sj.lo[a] && sk.hi[a] <= sj.hi[a])
+                    && col.query(sk.pos[0], reach).is_some_and(|h| h.signed_distance < 0.0)
+            })
+            .collect();
+        for &i in &partners[j] {
+            let si = &shells[i];
+            // A cavity is never buried.
+            if cavity(si) {
+                continue;
+            }
+            for &ti in &si.tris {
+                if buried[ti] {
+                    continue;
+                }
+                let t = tris[ti];
+                let c = [0, 1, 2].map(|k| (pos[t[0] as usize][k] + pos[t[1] as usize][k] + pos[t[2] as usize][k]) / 3.0);
+                if !(0..3).all(|k| c[k] >= sj.lo[k] && c[k] <= sj.hi[k]) {
+                    continue;
+                }
+                if !col.query(c, reach).is_some_and(|h| h.signed_distance < 0.0) {
+                    continue;
+                }
+                let in_cavity = holes.iter().any(|&k| {
+                    let sk = &shells[k];
+                    if !(0..3).all(|a| c[a] >= sk.lo[a] && c[a] <= sk.hi[a]) {
+                        return false;
+                    }
+                    // Built on its own, a cavity is turned outwards: its
+                    // inside is the hole.
+                    cavities[k]
+                        .get_or_insert_with(|| ClothCollider::from_triangles(sk.pos.clone(), sk.local.clone()))
+                        .as_ref()
+                        .and_then(|ck| ck.query(c, reach))
+                        .is_some_and(|h| h.signed_distance < 0.0)
+                });
+                if !in_cavity {
+                    buried[ti] = true;
+                    any = true;
+                }
+            }
+        }
+    }
+    Ok(any.then_some(buried))
 }
 
 /// True if every edge of `tris` is used by exactly two triangles.

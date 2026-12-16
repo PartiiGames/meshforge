@@ -1373,3 +1373,164 @@ fn rejects_bad_stiffness_scales() {
         );
     }
 }
+
+/// An axis-aligned box from `lo` to `hi` as 12 triangles appended to
+/// `pos`/`tris`, wound outwards (`inward`: inside out, a cavity).
+fn push_box(pos: &mut Vec<Point3>, tris: &mut Vec<[u32; 3]>, lo: Point3, hi: Point3, inward: bool) {
+    push_fine_box(pos, tris, lo, hi, 1, inward);
+}
+
+/// [`push_box`] with each side split into `n` x `n` quads.
+fn push_fine_box(pos: &mut Vec<Point3>, tris: &mut Vec<[u32; 3]>, lo: Point3, hi: Point3, n: u32, inward: bool) {
+    let mut index: std::collections::HashMap<[u32; 3], u32> = std::collections::HashMap::new();
+    let mut vert = |q: [f32; 3], pos: &mut Vec<Point3>| -> u32 {
+        *index.entry(q.map(f32::to_bits)).or_insert_with(|| {
+            pos.push(q);
+            pos.len() as u32 - 1
+        })
+    };
+    // Each side: axis k at lo (s = 0) or hi (s = 1); (u, v) the other two
+    // axes, ordered so u x v points out.
+    for k in 0..3 {
+        for side in 0..2 {
+            let (u, v) = if side == 1 { ((k + 1) % 3, (k + 2) % 3) } else { ((k + 2) % 3, (k + 1) % 3) };
+            let at = |i: u32, j: u32| {
+                let mut q = [0.0; 3];
+                q[k] = if side == 1 { hi[k] } else { lo[k] };
+                q[u] = lo[u] + (hi[u] - lo[u]) * i as f32 / n as f32;
+                q[v] = lo[v] + (hi[v] - lo[v]) * j as f32 / n as f32;
+                q
+            };
+            for i in 0..n {
+                for j in 0..n {
+                    let a = vert(at(i, j), pos);
+                    let b = vert(at(i + 1, j), pos);
+                    let c = vert(at(i + 1, j + 1), pos);
+                    let d = vert(at(i, j + 1), pos);
+                    for mut t in [[a, b, c], [a, c, d]] {
+                        if inward {
+                            t.swap(1, 2);
+                        }
+                        tris.push(t);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_union_collider_skips_buried_faces_only() {
+    // Two overlapping boxes: the second's faces inside the first are
+    // buried, so a point in the first by the second's buried face reads
+    // inside; the plain collider says outside there.
+    // Burial goes by each triangle's centre, so the union is as exact as
+    // the triangles crossing the other shell's surface are small: 5 cm
+    // here.
+    let (mut p, mut t) = (Vec::new(), Vec::new());
+    push_fine_box(&mut p, &mut t, [-0.5; 3], [0.5; 3], 20, false);
+    push_fine_box(&mut p, &mut t, [0.3, -0.2, -0.2], [1.2, 0.2, 0.2], 18, false);
+    let q = [0.28, 0.0, 0.0];
+    let plain = ClothCollider::from_triangles(p.clone(), t.clone()).unwrap();
+    assert!(plain.query(q, 1.0).unwrap().signed_distance > 0.0);
+    let u = ClothCollider::union(p.clone(), t.clone()).unwrap();
+    assert!(u.is_closed());
+    let h = u.query(q, 1.0).unwrap();
+    assert!(h.signed_distance < -0.15, "{}", h.signed_distance);
+    // The first box's centre (nearest the buried face) reads inside too.
+    let h = u.query([0.0; 3], 2.0).unwrap();
+    assert!(h.signed_distance < -0.25, "{}", h.signed_distance);
+    // The arm and the outside are as before.
+    for (q, inside) in [([1.0, 0.0, 0.0], true), ([1.0, 0.3, 0.0], false), ([0.0, 0.0, 0.7], false), ([-0.4, 0.0, 0.0], true)] {
+        let a = plain.query(q, 2.0).unwrap().signed_distance;
+        let b = u.query(q, 2.0).unwrap().signed_distance;
+        assert_eq!(b < 0.0, inside, "{q:?} {b}");
+        assert!((a - b).abs() < 1e-6, "{q:?} {a} {b}");
+    }
+    // One shell, or shells apart: the same collider as from_triangles.
+    let (mut p1, mut t1) = (Vec::new(), Vec::new());
+    push_box(&mut p1, &mut t1, [-0.5; 3], [0.5; 3], false);
+    push_box(&mut p1, &mut t1, [2.0; 3], [3.0; 3], false);
+    let a = ClothCollider::from_triangles(p1.clone(), t1.clone()).unwrap();
+    let b = ClothCollider::union(p1, t1).unwrap();
+    assert_eq!(a.triangles(), b.triangles());
+}
+
+#[test]
+fn a_union_keeps_cavities() {
+    // A hollow box: an outer box and an inner one wound inside out. The
+    // inner shell overlaps the outer one but is a cavity: kept, and it
+    // buries nothing, so a point in the cavity reads outside (positive)
+    // and one in the wall inside.
+    let (mut p, mut t) = (Vec::new(), Vec::new());
+    push_box(&mut p, &mut t, [-0.5; 3], [0.5; 3], false);
+    push_box(&mut p, &mut t, [-0.3; 3], [0.3; 3], true);
+    let u = ClothCollider::union(p.clone(), t.clone()).unwrap();
+    assert_eq!(u.triangles().len(), t.len());
+    let h = u.query([0.0, 0.0, 0.0], 1.0).unwrap();
+    assert!((h.signed_distance - 0.3).abs() < 1e-5, "{}", h.signed_distance);
+    let h = u.query([0.0, 0.0, 0.4], 1.0).unwrap();
+    assert!(h.signed_distance < 0.0, "{}", h.signed_distance);
+    // A solid box inside the cavity is kept too (not buried by the outer
+    // box's volume: the cavity is not solid).
+    push_box(&mut p, &mut t, [-0.1; 3], [0.1; 3], false);
+    let u = ClothCollider::union(p, t.clone()).unwrap();
+    assert_eq!(u.triangles().len(), t.len());
+    assert!(u.query([0.0; 3], 1.0).unwrap().signed_distance < 0.0);
+}
+
+#[test]
+fn a_union_caps_its_shells_and_stays_fast() {
+    use std::time::Instant;
+    // 8000 overlapping boxes: refused at once, naming the cap.
+    let (mut p, mut t) = (Vec::new(), Vec::new());
+    for i in 0..8000 {
+        let o = i as f32 * 1e-4;
+        push_box(&mut p, &mut t, [o, 0.0, 0.0], [o + 0.5, 0.5, 0.5], false);
+    }
+    let t0 = Instant::now();
+    let e = ClothCollider::union(p, t).err().unwrap();
+    assert!(matches!(e, UnionError::TooManyShells(n) if n == MAX_UNION_SHELLS + 1), "{e}");
+    assert!(e.to_string().contains(&MAX_UNION_SHELLS.to_string()), "{e}");
+    assert!(t0.elapsed().as_secs_f32() < 1.0, "{:?}", t0.elapsed());
+    // 64 boxes all overlapping each other: allowed, and quick.
+    let (mut p, mut t) = (Vec::new(), Vec::new());
+    for i in 0..MAX_UNION_SHELLS {
+        let o = i as f32 * 0.01;
+        push_box(&mut p, &mut t, [o, o, 0.0], [o + 0.5, o + 0.5, 0.5], false);
+    }
+    let t0 = Instant::now();
+    let u = ClothCollider::union(p, t.clone()).unwrap();
+    assert!(t0.elapsed().as_secs_f32() < 1.0, "{:?}", t0.elapsed());
+    assert!(u.triangles().len() < t.len());
+    // Every point inside some box reads inside the union.
+    for i in 0..MAX_UNION_SHELLS {
+        let c = i as f32 * 0.01 + 0.25;
+        assert!(u.query([c, c, 0.25], 1.0).unwrap().signed_distance < 0.0, "{i}");
+    }
+}
+
+#[test]
+fn a_union_judges_orientation_by_its_closed_shells_only() {
+    // A large open quad far from the origin has a big signed "volume"
+    // that depends on where the origin is; it must not turn the solids
+    // into cavities.
+    let (mut p, mut t) = (Vec::new(), Vec::new());
+    push_fine_box(&mut p, &mut t, [-0.5; 3], [0.5; 3], 10, false);
+    push_fine_box(&mut p, &mut t, [0.3, -0.2, -0.2], [1.2, 0.2, 0.2], 9, false);
+    for flip in [false, true] {
+        let (mut p, mut t) = (p.clone(), t.clone());
+        let b = p.len() as u32;
+        p.extend([[-50.0, -40.0, -50.0], [50.0, -40.0, -50.0], [50.0, -40.0, 50.0], [-50.0, -40.0, 50.0]]);
+        if flip {
+            t.extend([[b, b + 1, b + 2], [b, b + 2, b + 3]]);
+        } else {
+            t.extend([[b, b + 2, b + 1], [b, b + 3, b + 2]]);
+        }
+        let u = ClothCollider::union(p, t).unwrap();
+        assert!(u.buried_triangles() > 0, "flip {flip}: nothing buried");
+    }
+    // Errors say which case.
+    assert_eq!(ClothCollider::union(vec![], vec![]).err(), Some(UnionError::NoTriangles));
+    assert_eq!(ClothCollider::union(vec![[0.0; 3]], vec![[0, 1, 2]]).err(), Some(UnionError::IndexOutOfRange));
+}
