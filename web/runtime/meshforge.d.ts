@@ -2305,7 +2305,7 @@ declare module "meshforge" {
     rest_object?: string;
     /** Rest at the flat sewing pattern: the corner UVs (uv0) are pattern metres, as garment writes them, so every edge rests at its length in its panel (a seam edge at the mean of its two sides), flat by default; seams are where the UVs break. Triangles only. Default false. */
     rest_from_pattern?: boolean;
-    /** Rest bending angles: flat (cut cloth), start (the shape it starts in) or rest_object (its angles). Default: rest_object with one, else flat with rest_from_pattern, else start. */
+    /** Rest bending angles: flat (cut cloth), start (the shape it starts in) or rest_object (its angles); by default rest_object with one, else flat with rest_from_pattern, else start. */
     rest_bend?: "flat" | "start" | "rest_object";
     /** With rest_from_pattern: rest angle across seams in degrees, positive convex seen from the side the faces face (as on a ball); default as rest_bend. Range >= -180, <= 180. */
     seam_bend_deg?: number;

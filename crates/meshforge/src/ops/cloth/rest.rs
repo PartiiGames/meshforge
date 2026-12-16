@@ -309,7 +309,7 @@ impl<'a> RestGeo<'a> {
                 }
                 // Panels: given, or the islands of corner continuity.
                 let pan: Vec<u32> = if pp.panel.is_empty() {
-                    islands(&pp.triangles, &pp.corners)
+                    islands(&pp.triangles, &pp.corners, mesh.num_edges())
                 } else {
                     pp.panel.clone()
                 };
@@ -347,43 +347,76 @@ impl<'a> RestGeo<'a> {
                 // length in its panel; a seam edge's by `seam_length`. A
                 // seam is an edge whose two sides have different corners
                 // (or panels): across panels, or a panel sewn to itself.
-                // Side: (panel, length, corners in key order).
-                type Side = (u32, f64, [[f64; 2]; 2]);
-                let mut side: HashMap<(u32, u32), [Option<Side>; 2]> = HashMap::with_capacity(m * 2);
+                // Per edge (key order): the first side's panel, triangle and
+                // length, and once seen, the second side's length and
+                // which side comes first (0: not a seam).
+                struct Sides {
+                    panel: u32,
+                    tri: u32,
+                    first: f64,
+                    second: f64,
+                    seam: u8,
+                }
+                const NOT_SEAM: u8 = 0;
+                const SEAM_FIRST: u8 = 1;
+                const SEAM_SECOND: u8 = 2;
+                const ONE_SIDE: u8 = 3;
+                let corners_of = |i: usize, k: (u32, u32)| {
+                    let (t, c) = (pp.triangles[i], pp.corners[i]);
+                    let at = |v: u32| c[t.iter().position(|&u| u == v).unwrap_or(0)];
+                    [at(k.0), at(k.1)]
+                };
+                let mut side: HashMap<(u32, u32), Sides> = HashMap::with_capacity(mesh.num_edges());
                 for (i, (t, c)) in pp.triangles.iter().zip(&pp.corners).enumerate() {
                     for k in 0..3 {
                         let (a, b) = (k, (k + 1) % 3);
                         let l = ((c[b][0] - c[a][0]).powi(2) + (c[b][1] - c[a][1]).powi(2)).sqrt();
-                        let ends = if t[a] < t[b] { [c[a], c[b]] } else { [c[b], c[a]] };
-                        let e = side.entry(key(t[a], t[b])).or_insert([None, None]);
-                        let here = Some((pan[i], l, ends));
-                        if e[0].is_none() {
-                            e[0] = here;
-                        } else if e[1].is_none() {
-                            e[1] = here;
+                        let ek = key(t[a], t[b]);
+                        match side.entry(ek) {
+                            std::collections::hash_map::Entry::Vacant(e) => {
+                                e.insert(Sides { panel: pan[i], tri: i as u32, first: l, second: 0.0, seam: ONE_SIDE });
+                            }
+                            std::collections::hash_map::Entry::Occupied(mut e) => {
+                                let e = e.get_mut();
+                                if e.seam != ONE_SIDE {
+                                    continue;
+                                }
+                                let (ea, eb) = (corners_of(e.tri as usize, ek), corners_of(i, ek));
+                                e.second = l;
+                                e.seam = if e.panel == pan[i] && ea == eb {
+                                    NOT_SEAM
+                                } else {
+                                    // First: the lower panel's side; in a panel
+                                    // sewn to itself, the side whose midpoint
+                                    // comes first in (u, v), so one whole edge
+                                    // of the panel wins.
+                                    let mid = |c: [[f64; 2]; 2]| [c[0][0] + c[1][0], c[0][1] + c[1][1]];
+                                    let stored_first =
+                                        if e.panel != pan[i] { e.panel < pan[i] } else { mid(ea) < mid(eb) };
+                                    if stored_first {
+                                        SEAM_FIRST
+                                    } else {
+                                        SEAM_SECOND
+                                    }
+                                };
+                            }
                         }
                     }
                 }
                 let rule = pp.seam_length;
                 let mut map = HashMap::with_capacity(side.len());
-                for (k, sides) in side {
-                    let l = match sides {
-                        [Some(a), Some(b)] if a.0 != b.0 || a.2 != b.2 => {
+                for (k, e) in side {
+                    let l = match e.seam {
+                        SEAM_FIRST | SEAM_SECOND => {
                             seams.insert(k);
-                            // First: the lower panel's side; in a panel sewn to
-                            // itself, the side whose midpoint comes first in
-                            // (u, v), so one whole edge of the panel wins.
-                            let mid = |c: [[f64; 2]; 2]| [c[0][0] + c[1][0], c[0][1] + c[1][1]];
-                            let a_first = if a.0 != b.0 { a.0 < b.0 } else { mid(a.2) < mid(b.2) };
-                            let (lo, hi) = if a_first { (a.1, b.1) } else { (b.1, a.1) };
+                            let (lo, hi) = if e.seam == SEAM_FIRST { (e.first, e.second) } else { (e.second, e.first) };
                             match rule {
                                 SeamLength::Mean => 0.5 * (lo + hi),
                                 SeamLength::First => lo,
                                 SeamLength::Second => hi,
                             }
                         }
-                        [Some(a), _] => a.1,
-                        [None, _] => continue,
+                        _ => e.first,
                     };
                     map.insert(k, l as f32);
                 }
@@ -497,7 +530,7 @@ impl<'a> RestGeo<'a> {
 /// Panel ids by corner continuity: triangles sharing an edge whose two
 /// ends have the same corners in both are one panel (union-find; each
 /// panel numbered by its first triangle).
-fn islands(tris: &[[u32; 3]], corners: &[[[f64; 2]; 3]]) -> Vec<u32> {
+fn islands(tris: &[[u32; 3]], corners: &[[[f64; 2]; 3]], edges: usize) -> Vec<u32> {
     let m = tris.len();
     let mut parent: Vec<u32> = (0..m as u32).collect();
     fn root(p: &mut [u32], mut a: u32) -> u32 {
@@ -509,7 +542,7 @@ fn islands(tris: &[[u32; 3]], corners: &[[[f64; 2]; 3]]) -> Vec<u32> {
     }
     // Edge key -> (first triangle, its two pattern corners in key order).
     type FirstSide = (u32, [[f64; 2]; 2]);
-    let mut first: HashMap<(u32, u32), FirstSide> = HashMap::with_capacity(m * 2);
+    let mut first: HashMap<(u32, u32), FirstSide> = HashMap::with_capacity(edges);
     for (i, (t, c)) in tris.iter().zip(corners).enumerate() {
         for k in 0..3 {
             let (a, b) = (k, (k + 1) % 3);
