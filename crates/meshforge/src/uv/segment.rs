@@ -21,6 +21,8 @@ use super::chart::{Ctx, HeapItem};
 
 #[path = "segment_patch.rs"]
 mod patch;
+#[path = "segment_rings.rs"]
+mod rings;
 use super::geom::*;
 use crate::handles::FaceId;
 use std::collections::BinaryHeap;
@@ -208,6 +210,10 @@ pub(crate) fn auto_charts(
     tol: f64,
     patches: bool,
 ) -> Vec<Vec<FaceId>> {
+    if let Some(charts) = rings::charts(ctx, g, limits(tol)) {
+        ctx.ring_charts = true;
+        return label_charts(ctx, charts);
+    }
     auto_charts_in(ctx, g, tol, patches, None)
 }
 
@@ -307,6 +313,10 @@ fn auto_charts_lim(
         }
         seg.charts
     };
+    label_charts(ctx, charts)
+}
+
+fn label_charts(ctx: &mut Ctx, charts: Vec<Vec<FaceId>>) -> Vec<Vec<FaceId>> {
     let charts: Vec<Vec<FaceId>> = charts.into_iter().filter(|c| !c.is_empty()).collect();
     for c in &charts {
         let l = ctx.fresh_label();

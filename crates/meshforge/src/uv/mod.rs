@@ -86,7 +86,9 @@ pub enum ChartMode {
 }
 
 /// Speed/quality preset of [`unwrap`] (auto and seam charts; project mode
-/// ignores it).
+/// ignores it). Both presets try a regular partition on smooth, uncut
+/// quad rings with triangle fans at both ends from 2048 faces. The
+/// partition must pass the usual curvature and developable fit checks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum UvQuality {
     /// The default: no worse than Blender's Smart UV Project on stretch
@@ -871,6 +873,24 @@ fn flatten_charts(
         let mut by_size: Vec<usize> = (0..ready.len()).collect();
         by_size.sort_by_key(|&i| (std::cmp::Reverse(ready[i].tris.len()), i));
         let c: &Ctx = ctx;
+        // Congruent sectors need only one free solve. Never share a
+        // pinned layout or the results of a split.
+        let mut copies = Vec::new();
+        if ctx.ring_charts && pin_src.is_none() && report.splits == 0 {
+            let mut originals = Vec::new();
+            by_size.retain(|&i| {
+                if let Some(&j) = originals
+                    .iter()
+                    .find(|&&j| same_sector(&ready[i], &ready[j]))
+                {
+                    copies.push((i, j));
+                    false
+                } else {
+                    originals.push(i);
+                    true
+                }
+            });
+        }
         let solved = par_map_each(&by_size, |&i| match pin_src {
             // Two or more pins: `apply_pins` solves the whole chart with
             // the pins held, so its free layout (and any bisection of it)
@@ -883,6 +903,21 @@ fn flatten_charts(
         let mut slots: Vec<Option<Solved>> = (0..ready.len()).map(|_| None).collect();
         for (&i, r) in by_size.iter().zip(solved) {
             slots[i] = Some(r);
+        }
+        for (i, j) in copies {
+            // Different diagonals can invert on a concave UV quad. The
+            // boundary is identical, but check every destination triangle.
+            slots[i] = Some(match &slots[j] {
+                Some(Solved::Whole(uv))
+                    if ready[i].tris.iter().all(|t| {
+                        let [a, b, c] = t.map(|k| uv[k as usize]);
+                        geom::orient2(a, b, c) > 0.0
+                    }) =>
+                {
+                    Solved::Whole(uv.clone())
+                }
+                _ => solve_chart(c, &ready[i], &popts),
+            });
         }
         for (cm, r) in ready.into_iter().zip(slots) {
             match r.expect("every chart solved") {
@@ -904,6 +939,35 @@ fn flatten_charts(
         }
     }
     done
+}
+
+/// Same ordered wedges and intrinsic geometry to f32 rounding. On a
+/// revolved profile, rotating a quad can change which of two equal
+/// diagonals rounds shorter. Check edge lengths on both triangulations.
+fn same_sector(a: &ChartMesh, b: &ChartMesh) -> bool {
+    if a.pos.len() != b.pos.len()
+        || a.tris.len() != b.tris.len()
+        || a.boundary != b.boundary
+        || !a
+            .corners
+            .iter()
+            .map(|x| x.1)
+            .eq(b.corners.iter().map(|x| x.1))
+    {
+        return false;
+    }
+    let matches = |t: &[u32; 3]| {
+        (0..3).all(|k| {
+            let (i, j) = (t[k] as usize, t[(k + 1) % 3] as usize);
+            let squared = |cm: &ChartMesh| {
+                let d = geom::sub3(cm.pos[i], cm.pos[j]);
+                geom::dot3(d, d)
+            };
+            let (x, y) = (squared(a), squared(b));
+            x > 0.0 && (x - y).abs() <= 1e-5 * x
+        })
+    };
+    a.tris.iter().all(matches) && (a.tris == b.tris || b.tris.iter().all(matches))
 }
 
 /// One chart's flattening: the whole chart, or its pieces after bisection.
@@ -1164,10 +1228,12 @@ fn finish(
         // 40.1%).
         // Few charts keep the thorough search.
         pack::PackEffort::FastRaster
-    } else if opts.quality == UvQuality::Standard {
+    } else if opts.quality == UvQuality::Standard && !ctx.ring_charts {
         pack::PackEffort::Thorough
     } else {
-        // High: the packing search as before the quality presets.
+        // High and regular sectors: refine only the best initial
+        // strategy on a finer raster. Sectors have similar dimensions
+        // so trying all six refinement chains buys little.
         pack::PackEffort::Full
     };
     let n_free = pcs.len();
