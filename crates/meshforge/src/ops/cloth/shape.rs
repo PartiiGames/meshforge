@@ -46,6 +46,16 @@ pub(crate) const PIN_WEIGHT: f32 = 2.5e4;
 /// a pin weighs at most 2.5e7 times its mass.
 const MAX_PIN_SPAN: f32 = 1e3;
 
+/// A pin's weight (times its mass) in the fits of clusters of radius `r` on
+/// a mesh of mean edge `edge`: [`PIN_WEIGHT`] per edge of radius. `r / edge`
+/// is at least 1 (the radius is raised to one mean edge) and at most
+/// [`MAX_PIN_SPAN`] (a huge radius on a tiny mesh: the weight stays finite
+/// and far from f32's range); a degenerate edge leaves the base weight.
+pub(crate) fn pin_weight(r: f32, edge: f32) -> f32 {
+    let span = if edge > 0.0 && (r / edge).is_finite() { (r / edge).clamp(1.0, MAX_PIN_SPAN) } else { 1.0 };
+    PIN_WEIGHT * span
+}
+
 /// Most clusters of one level a vertex belongs to; later clusters leave
 /// it out. Cluster centres are over `0.6 r` apart, so a flat surface puts a
 /// vertex in about 8 and the densest cases measured (stacked sheets, a
@@ -438,12 +448,7 @@ impl ShapeMatch {
         let mut out = Vec::new();
         let mut r = radius;
         for _ in 0..levels.max(1) {
-            // `r / edge` is at least 1 (the radius is raised to one mean
-            // edge) and at most MAX_PIN_SPAN (a huge radius on a tiny mesh:
-            // the weight stays finite and far from f32's range); a
-            // degenerate edge leaves the base weight.
-            let span = if edge > 0.0 && (r / edge).is_finite() { (r / edge).clamp(1.0, MAX_PIN_SPAN) } else { 1.0 };
-            out.extend(Level::new(x, mass, w, stiff, r, h, MAX_CLUSTERS_PER_VERTEX, PIN_WEIGHT * span));
+            out.extend(Level::new(x, mass, w, stiff, r, h, MAX_CLUSTERS_PER_VERTEX, pin_weight(r, edge)));
             r *= LEVEL_RATIO;
         }
         out.reverse();

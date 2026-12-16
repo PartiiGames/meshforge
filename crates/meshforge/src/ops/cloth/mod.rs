@@ -105,7 +105,9 @@ pub struct ClothOptions {
     /// Velocity damping (1/s): speeds fall by `exp(-damping·t)` with no
     /// other force. Default 1.
     pub damping: f32,
-    /// Collision distance kept from colliders (m). Default 0.005.
+    /// Collision distance kept from colliders (m). Default 0.005. Stiff
+    /// cloth with shape matching (and no self-collision) rests between half
+    /// and the whole of it from a collider (see `shape_stiffness`).
     pub thickness: f32,
     /// Coulomb friction coefficient against colliders. Default 0.5.
     pub friction: f32,
@@ -171,14 +173,21 @@ pub struct ClothOptions {
     /// shape and its strain under 2 % from 3e4 up, the same at 2.2k, 5.1k
     /// and 10.6k vertices (tests/cloth_stiff_res.rs). The sag does not
     /// fall as `1 / s`: past about 1e5 it is set by the stretch and
-    /// bending passes, not the clusters. Values in `[0, 1e9]`.
+    /// bending passes, not the clusters. With shape matching, a stretch
+    /// sweep and a contact pass to half the `thickness` follow each
+    /// substep's contact pass, so touching cloth rests between half and the
+    /// whole thickness from a collider. With `self_collision` they do not
+    /// run, and the strain where the cloth touches a collider grows on
+    /// finer meshes (about as 1 / edge). Values in `[0, 1e9]`.
     pub shape_stiffness: Vec<f32>,
     /// Radius of the smallest shape-matching clusters (m; 0, the default:
     /// a tenth of the square root of the stiff vertices' rest area, so the
     /// same clusters at any mesh resolution: 23 mm on a cap's crown, the
     /// third level spanning it; a radius below one mean rest edge is
     /// raised to it). Larger clusters hold bigger regions rigid. Set it to
-    /// 4 mean edges for the cluster sizes of earlier releases.
+    /// 4 mean edges for the cluster sizes of earlier releases. The same
+    /// result at any resolution holds without `self_collision` only (see
+    /// `shape_stiffness`).
     pub shape_radius: f32,
     /// Shape-matching cluster sizes (default 3): `shape_radius`, then 3x,
     /// 9x, ... larger, solved coarsest first, so a whole stiff region is
@@ -558,6 +567,9 @@ struct Stiff {
     /// [`SHAPE_CONTACT_WEIGHT`] while in contact (at the last contact
     /// pass), else 1; empty without shape matching.
     boost: Vec<f32>,
+    /// Scratch: the free vertices' positions before the stretch sweep that
+    /// follows the contact pass (shape matching only).
+    pre_sweep: Vec<Point3>,
 }
 
 /// Mass scaling for contact in shape matching: a vertex in contact weighs
@@ -570,11 +582,12 @@ struct Stiff {
 /// Guendelman, Bridson, Fedkiw (SIGGRAPH 2003).
 pub(crate) const SHAPE_CONTACT_WEIGHT: f32 = 100.0;
 
-/// The contact pass after the stretch sweep that follows the substep's
-/// contact pass (shape matching only) pushes vertices out to this fraction
-/// of `thickness`: the sweep may pull a touching vertex back into the
-/// contact skin, and this pass keeps it out of the collider without undoing
-/// the sweep (a pass to the full thickness puts the 1 / edge strain back:
+/// The stretch sweep that follows the substep's contact pass (shape
+/// matching only) moves no vertex more than `1 - SWEEP_SKIN` of
+/// `thickness`, and the contact pass after it pushes vertices out to this
+/// fraction of the thickness: the sweep may pull a touching vertex back
+/// into the contact skin, but not into a collider, and the pass does not
+/// undo it (a pass to the full thickness puts the 1 / edge strain back:
 /// 2.4 % against 0.9 % on the 2.2k-vertex cap's band).
 pub(crate) const SWEEP_SKIN: f32 = 0.5;
 
@@ -618,6 +631,7 @@ impl Stiff {
             + (self.cheb[0].capacity() + self.cheb[1].capacity()) * 12
             + self.contact.capacity() * 28
             + self.boost.capacity() * 4
+            + self.pre_sweep.capacity() * 12
     }
 }
 
@@ -1622,21 +1636,26 @@ impl ClothSim {
         // touching vertex to its free neighbour takes the whole push as
         // strain, in proportion to 1 / edge (2.3 % at 2.2k vertices, 4.5 %
         // at 8.4k on the cap's back band; 0.9 % and 1.1 % with it). The
-        // sweep may pull a vertex back into the contact skin (`thickness`);
-        // the second pass, at `SWEEP_SKIN` of the thickness, then pushes
-        // out any vertex it pulled nearer than that, so a substep never
-        // ends inside a collider, and attachments end within their limit.
-        // Not with self-collision (whose pushes the sweep would not keep).
-        // The sweep's multipliers carry on from the constraint pass; both
-        // passes' pushes count for friction and for the contact weight.
+        // sweep may pull a vertex back into the contact skin (`thickness`),
+        // by at most `1 - SWEEP_SKIN` of it (below), so no vertex ends it
+        // nearer a collider than `SWEEP_SKIN` of the thickness; the
+        // attachment limits apply again, then the second pass, at
+        // `SWEEP_SKIN` of the thickness, pushes out any vertex they moved
+        // nearer, so a substep never ends inside a collider. As in the main
+        // order, contact has the last word: a
+        // vertex the second pass pushes may end past its attachment's
+        // limit. Touching stiff cloth so rests between half and the whole
+        // thickness from a collider. Not with self-collision (whose pushes
+        // the sweep would not keep), so self-colliding stiff cloth keeps
+        // the 1 / edge strain. The sweep's multipliers carry on from the
+        // constraint pass. Friction counts the second pass's pushes and
+        // the share of the first's the sweep left; the contact weight
+        // marks vertices either pass pushed.
         let swept = self.selfc.is_none() && self.stiff.as_deref().is_some_and(|st| st.shape.is_some());
         if swept {
             let st = self.stiff.as_deref_mut().expect("shape matching");
-            st.mark_contacts(&self.free, &self.scratch.collide);
-            st.contact.resize(self.free.len(), ([0.0; 3], 0.0, [0.0; 3]));
-            for (a, c) in st.contact.iter_mut().zip(&self.scratch.collide) {
-                *a = (add(a.0, c.1), a.1 + c.2, add(a.2, c.3));
-            }
+            st.pre_sweep.clear();
+            st.pre_sweep.extend(self.free.iter().map(|&i| self.x[i as usize]));
             sweep_stretch(
                 &mut self.x,
                 &self.w,
@@ -1647,6 +1666,44 @@ impl ClothSim {
                 self.sweep_back,
             );
             self.sweep_back = !self.sweep_back;
+            // No vertex moves more than `(1 - SWEEP_SKIN)` of the
+            // thickness in the sweep: the contact pass left every free
+            // vertex at least the thickness from the colliders, so each
+            // stays at least `SWEEP_SKIN` of it away, and a sweep pulling
+            // hard (a strip drawn over a thin bar) cannot take a vertex
+            // into a collider or through it. The cap's sweep moves its
+            // vertices tenths of a millimetre; the bound only acts on such
+            // pulls.
+            let reach = self.opts.thickness * (1.0 - SWEEP_SKIN);
+            let st = self.stiff.as_deref().expect("shape matching");
+            for (&i, &q) in self.free.iter().zip(&st.pre_sweep) {
+                let i = i as usize;
+                let d = sub(self.x[i], q);
+                let l2 = dot(d, d);
+                if l2 > reach * reach {
+                    self.x[i] = add(q, scale(d, reach / l2.sqrt()));
+                }
+            }
+            // The first pass's pushes count for friction as far as they
+            // still hold after the sweep: the part of each push the sweep
+            // took back was no normal impulse.
+            let st = self.stiff.as_deref_mut().expect("shape matching");
+            st.mark_contacts(&self.free, &self.scratch.collide);
+            st.contact.resize(self.free.len(), ([0.0; 3], 0.0, [0.0; 3]));
+            for ((a, c), &i) in st.contact.iter_mut().zip(&self.scratch.collide).zip(&self.free) {
+                if c.2 <= 0.0 {
+                    continue;
+                }
+                // c.0 is the position the pass left, c.1 the sum of its
+                // pushes (normal times depth): the share of them kept.
+                let n2 = dot(c.1, c.1);
+                let kept = if n2 > 0.0 {
+                    (dot(sub(self.x[i as usize], sub(c.0, c.1)), c.1) / n2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                *a = (add(a.0, scale(c.1, kept)), a.1 + c.2 * kept, add(a.2, scale(c.3, kept)));
+            }
             self.limit_attachments();
             self.collide_at(colliders, self.opts.thickness * SWEEP_SKIN);
         }
@@ -1863,9 +1920,6 @@ impl ClothSim {
         self.plane_from.extend(free.iter().map(|&i| x[i as usize]));
     }
 
-    /// Pushes points closer than `thickness` to a collider out along the
-    /// surface's pseudo-normal and records each contact (normal, depth) for
-    /// friction in the velocity update.
     /// Holds each attached vertex within its attachment's distance of its
     /// pin.
     fn limit_attachments(&mut self) {
@@ -1880,11 +1934,14 @@ impl ClothSim {
         }
     }
 
+    /// Pushes points closer than `thickness` to a collider out along the
+    /// surface's pseudo-normal and records each contact (normal, depth) for
+    /// friction in the velocity update.
     fn collide<C: Borrow<ClothCollider> + Sync>(&mut self, colliders: &[C]) {
         self.collide_at(colliders, self.opts.thickness);
     }
 
-    /// The contact pass, pushing vertices out to `th` from the colliders.
+    /// [`Self::collide`] to `th` from the colliders instead of `thickness`.
     fn collide_at<C: Borrow<ClothCollider> + Sync>(&mut self, colliders: &[C], th: f32) {
         let ClothSim {
             x,
@@ -2566,3 +2623,4 @@ mod tests;
 mod tests_moving;
 #[cfg(test)]
 mod tests_stiff;
+

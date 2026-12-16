@@ -62,9 +62,10 @@ fn stiff_cloth_through_moving_frames_gives_pinned_bits() {
     assert_ne!(got[1], got[3]);
     // ... and give these bits (stiff-fast 41eb847 before gpu-cloth merged;
     // the two with shape matching from stiff-res, which changed its pin
-    // weight, default radius and pass order and added a stretch sweep and a
-    // contact pass after the contact pass: was 0x2c96cfdc1faac757 and
+    // weight, default radius and pass order and added a bounded stretch
+    // sweep and a contact pass after the contact pass, with friction from
+    // the pushes the sweep leaves: was 0x2c96cfdc1faac757 and
     // 0xc3821a3ef0bdd406).
-    let want: [u64; 4] = [0x7e04bb2317014e26, 0x4795ef97b87da79d, 0x4e503e988b95c9f7, 0x31a59d5fc3b35f27];
+    let want: [u64; 4] = [0x7e04bb2317014e26, 0x189024521dbca64d, 0x4e503e988b95c9f7, 0x091d68ca95b31caa];
     assert_eq!(got, want, "{got:#018x?}");
 }

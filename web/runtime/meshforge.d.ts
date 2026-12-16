@@ -327,7 +327,7 @@ declare module "meshforge" {
     bend?: number;
     /** Velocity damping, 1/s. */
     damping?: number;
-    /** Distance kept from colliders, m. Default 0.005. */
+    /** Distance kept from colliders, m. Default 0.005. Stiff cloth (shapeStiffness, no selfCollision) rests between half and the whole of it from a collider. */
     thickness?: number;
     /** Coulomb friction against colliders. Default 0.5. */
     friction?: number;
@@ -348,7 +348,10 @@ declare module "meshforge" {
      * Shape matching (1/s², 0 = off): the cloth holds its modelled shape (a
      * cap's crown, a hat's brim) at few substeps. One number for every
      * vertex, or one per vertex. The stiff presets set it (twill 3e4,
-     * twill_structured and felt 1e5) unless given. CPU only.
+     * twill_structured and felt 1e5) unless given. Touching cloth rests
+     * between half and the whole thickness from a collider. With
+     * selfCollision the strain where it touches grows on finer meshes. CPU
+     * only.
      */
     shapeStiffness?: number | Float32Array | number[];
     /** Smallest shape-matching cluster radius, m (default a tenth of the square root of the stiff area; at least one mean edge). */
@@ -2242,7 +2245,7 @@ declare module "meshforge" {
     bend?: number;
     /** Velocity damping (1/s); default 1. Range >= 0, <= 10000. */
     damping?: number;
-    /** Distance kept from colliders. Default 0.005. Range >= 0, <= 1000. */
+    /** Distance kept from colliders. Stiff cloth with shape matching (no self-collision) rests between half and the whole of it from a collider. Default 0.005. Range >= 0, <= 1000. */
     thickness?: number;
     /** Friction coefficient against colliders. Default 0.5. Range >= 0, <= 100. */
     friction?: number;
@@ -2271,7 +2274,7 @@ declare module "meshforge" {
     regions?: Array<{ select: Selector; bend_scale?: number; stretch_scale?: number; shape_stiffness?: number }>;
     /** Constraint iterations per substep, each with a contact pass; stiff cloth: more iterations at fewer substeps. Default 1. Range >= 1, <= 64. */
     solver_iterations?: number;
-    /** Shape matching (1/s², 0 = off): overlapping clusters pull the cloth towards their best rigid fit of its modelled shape, so a hat's brim or a cap's crown holds its shape with few substeps. Measured at 8 substeps: a cap's back panels show no ripples from 3e4 up, the same at 2.2k, 5.1k and 10.6k vertices; a 10 cm strip clamped at one end drops 3.6 mm at 1e5 and 2.6 mm at 1e7 (98 mm without). twill, twill_structured and felt set it. Range >= 0, <= 1000000000. */
+    /** Shape matching (1/s², 0 = off): overlapping clusters pull the cloth towards their best rigid fit of its modelled shape, so a hat's brim or a cap's crown holds its shape with few substeps. Measured at 8 substeps: a cap's back panels show no ripples from 3e4 up, the same at 2.2k, 5.1k and 10.6k vertices; a 10 cm strip clamped at one end drops 3.6 mm at 1e5 and 2.6 mm at 1e7 (98 mm without). Touching cloth rests between half and the whole thickness from a collider. Without self-collision only: with it the strain where the cloth touches a collider grows on finer meshes. twill, twill_structured and felt set it. Range >= 0, <= 1000000000. */
     shape_stiffness?: number;
     /** Radius of the smallest shape-matching clusters (m); default a tenth of the square root of the stiff area (the same clusters at any mesh density), at least one mean edge (a smaller value is raised to it). Range >= 0, <= 1000. */
     shape_radius?: number;
