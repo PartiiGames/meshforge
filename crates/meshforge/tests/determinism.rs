@@ -462,7 +462,7 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // A T-shirt at rest at its flat pattern (rest_from_pattern, a seam
     // angle) on the dress form: same on native and wasm32 (bench-weights
     // --det-hash under node), with and without rayon.
-    ("cloth/rest", 0x4b9fb1aa487de31a, 0x4b9fb1aa487de31a),
+    ("cloth/rest", 0x4abcc1b708ce69f7, 0x4abcc1b708ce69f7),
 ];
 
 fn expected(name: &str) -> Option<u64> {

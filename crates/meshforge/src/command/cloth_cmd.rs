@@ -440,6 +440,8 @@ impl Session {
             regions,
             rest_object,
             rest_from_pattern,
+            rest_bend,
+            seam_bend_deg,
             ..
         } = cmd
         else {
@@ -496,7 +498,19 @@ impl Session {
         let work = crate::ops::cloth::budget::estimate_work(verts, names.len() as u64, tris, moving_tris, frames, substeps, self_collision, levels);
         cloth_memory_check(cmd.op_name(), verts, names.len() as u64, tris, self_collision, (stiff, levels), MAX_CLOTH_BYTES)?;
         // A rest apart from the start: its data and the build's rest scratch.
-        if rest_object.is_some() || *rest_from_pattern == Some(true) {
+        // Any rest field builds one (rest_bend or seam_bend_deg alone too).
+        let rest_field = if rest_object.is_some() {
+            Some("rest_object")
+        } else if *rest_from_pattern == Some(true) {
+            Some("rest_from_pattern")
+        } else if rest_bend.is_some() {
+            Some("rest_bend")
+        } else if seam_bend_deg.is_some() {
+            Some("seam_bend_deg")
+        } else {
+            None
+        };
+        if let Some(field) = rest_field {
             let (c, k) = crate::ops::cloth::budget::estimate_bytes(verts, names.len() as u64, tris, self_collision, stiff, levels);
             let rest = verts.saturating_mul(crate::ops::cloth::budget::CLOTH_REST_BYTES_PER_VERTEX);
             let bytes = c.saturating_add(k).saturating_add(rest);
@@ -506,7 +520,7 @@ impl Session {
                     estimated_faces: bytes,
                     limit: MAX_CLOTH_BYTES,
                     limit_kind: Some("cloth_memory".into()),
-                    field: Some(if rest_object.is_some() { "rest_object" } else { "rest_from_pattern" }.into()),
+                    field: Some(field.into()),
                     hint: format!(
                         "{verts} cloth vertices with a separate rest need about {} MiB (the rest adds about 0.5 KiB per vertex); decimate the cloth, or simulate without the rest",
                         bytes >> 20
@@ -707,7 +721,14 @@ impl Session {
         }
         let rest = self.cloth_rest(&a, idx)?;
         let o = &self.objects[idx];
-        let rest_field = if a.rest_from_pattern == Some(true) { "rest_from_pattern" } else { "rest_object" };
+        let pattern = a.rest_from_pattern == Some(true);
+        // The command field behind a refused ClothRest field.
+        let rest_field = |k: &str| match k {
+            "rest.metric" if pattern => "rest_from_pattern",
+            "rest.seam_bend" => "seam_bend_deg",
+            "rest.bend" if a.rest_object.is_none() => "rest_bend",
+            _ => "rest_object",
+        };
         let built = match &rest {
             None => ClothSim::new(&o.mesh, &pins, &opts),
             Some(r) => ClothSim::with_rest(&o.mesh, r, &pins, &opts),
@@ -719,8 +740,8 @@ impl Session {
                 "an object with faces",
                 "cloth is a surface: build a grid or a garment first",
             ),
-            ClothError::BadOption("rest", why) => CommandError::invalid_with(
-                rest_field,
+            ClothError::BadOption(k, why) if k.starts_with("rest.") => CommandError::invalid_with(
+                rest_field(k),
                 why,
                 "a rest of the cloth's own topology",
                 "rest_object: a copy of the cloth (duplicate) in its rest shape; rest_from_pattern: the garment as sewn (corner UVs in pattern metres), unchanged",

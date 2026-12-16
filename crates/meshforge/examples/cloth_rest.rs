@@ -46,7 +46,9 @@ fn pattern_strain(s: &Sewn, x: &[Point3]) -> (f32, f32) {
                 let (a, b) = (t[k] as usize, t[(k + 1) % 3] as usize);
                 let (va, vb) = (pv[a], pv[b]);
                 let key = (va.min(vb), va.max(vb));
-                if seen.insert(key) {
+                // Once per edge of the panel: a panel sewn to itself has
+                // both sides of its seam here (two panel edges, one key).
+                if seen.insert((a.min(b), a.max(b))) {
                     let l = ((pts[b][0] - pts[a][0]).powi(2) + (pts[b][1] - pts[a][1]).powi(2)).sqrt();
                     let e = sides.entry(key).or_insert((0.0, 0));
                     e.0 += l;

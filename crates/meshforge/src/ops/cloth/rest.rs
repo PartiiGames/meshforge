@@ -27,7 +27,7 @@
 //! from the side the normals point to (counter-clockwise winding seen from
 //! that side): on a ball wound to face outward every hinge is positive.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::math::{length, sub, Point3};
 use crate::mesh::Mesh;
@@ -45,12 +45,16 @@ pub struct ClothRest {
     /// Rest angles of the bending hinges (default: the start shape's).
     pub bend: RestBend,
     /// Rest angle (radians, in `[-π, π]`) of every hinge across a seam
-    /// (its two triangles in different panels), over `bend`. `None`, the
+    /// (its two triangles in different panels, or in one panel sewn to
+    /// itself: the edge's two sides have different pattern corners), over
+    /// `bend`. `None`, the
     /// default: seams follow `bend`. Needs [`RestMetric::Panels`].
     pub seam_bend: Option<f32>,
     /// The shape shape matching keeps, and the bend links' rest lengths
     /// ([`ClothOptions::bend_links`](super::ClothOptions::bend_links)), by
-    /// vertex slot. `None`, the default: the start shape.
+    /// vertex slot. `None`, the default: the start shape. Bend links and
+    /// shape matching follow this shape (the start's by default), never
+    /// `metric` or `bend`: a pattern rest leaves them at the start shape.
     pub shape: Option<Vec<Point3>>,
 }
 
@@ -122,7 +126,8 @@ pub enum RestBend {
     /// The angles of this shape, by vertex slot.
     Shape(Vec<Point3>),
     /// These hinges' angles (radians, in `[-π, π]`), each by its edge's two
-    /// vertices; every other hinge is flat.
+    /// vertices (each an edge of the mesh, at most once); every other
+    /// hinge is flat.
     Hinges(Vec<([u32; 2], f32)>),
 }
 
@@ -134,9 +139,11 @@ pub enum SeamLength {
     /// The mean of the two.
     #[default]
     Mean,
-    /// The lower-numbered panel's.
+    /// The lower-numbered panel's (a panel sewn to itself: the side whose
+    /// midpoint comes first in the pattern, by u then v).
     First,
-    /// The higher-numbered panel's.
+    /// The higher-numbered panel's (a panel sewn to itself: the side
+    /// whose midpoint comes last, by u then v).
     Second,
 }
 
@@ -208,8 +215,9 @@ pub(super) struct RestGeo<'a> {
     /// triangle's vertex order (panels: relative to the first corner).
     pub tri: Vec<[Point3; 3]>,
     lens: Lens<'a>,
-    /// Per fan triangle: its panel (empty without panels).
-    panel: Vec<u32>,
+    /// Seam edges (key order): sides with different pattern corners or
+    /// panels. Empty without panels.
+    seams: HashSet<(u32, u32)>,
     bend: Bend<'a>,
     seam: Option<f32>,
     /// The shape-matching and bend-link shape, if not the start.
@@ -223,8 +231,8 @@ enum Bend<'a> {
     Hinges(HashMap<(u32, u32), f32>),
 }
 
-fn bad(why: String) -> ClothError {
-    ClothError::BadOption("rest", why)
+fn bad(field: &'static str, why: String) -> ClothError {
+    ClothError::BadOption(field, why)
 }
 
 fn key(a: u32, b: u32) -> (u32, u32) {
@@ -235,23 +243,28 @@ impl<'a> RestGeo<'a> {
     /// Checks `rest` against `mesh` (start positions `x`, `n` vertex slots).
     pub fn new(rest: &'a ClothRest, mesh: &Mesh, x: &'a [Point3]) -> Result<RestGeo<'a>, ClothError> {
         let n = x.len();
-        let check_shape = |what: &str, p: &[Point3]| -> Result<(), ClothError> {
+        let check_shape = |field: &'static str, what: &str, p: &[Point3]| -> Result<(), ClothError> {
             if p.len() != n {
-                return Err(bad(format!("{what} has {} positions; the mesh has {n} vertex slots", p.len())));
+                return Err(bad(field, format!("{what} has {} positions; the mesh has {n} vertex slots", p.len())));
             }
-            if let Some(v) = mesh.vertices().find(|v| !p[v.raw() as usize].iter().all(|c| c.is_finite())) {
-                return Err(bad(format!("{what}: vertex {} has a non-finite position", v.raw())));
+            let ok = |c: &f32| c.is_finite() && c.abs() <= crate::MAX_COORDINATE;
+            if let Some(v) = mesh.vertices().find(|v| !p[v.raw() as usize].iter().all(ok)) {
+                return Err(bad(field, format!(
+                    "{what}: vertex {} has a non-finite position or one beyond {} m",
+                    v.raw(),
+                    crate::MAX_COORDINATE
+                )));
             }
             Ok(())
         };
         let faces = mesh.num_faces();
         let mut tri = Vec::with_capacity(faces * 2);
-        let mut panel = Vec::new();
+        let mut seams = HashSet::new();
         let lens = match &rest.metric {
             RestMetric::Start | RestMetric::Positions(_) => {
                 let p: &[Point3] = match &rest.metric {
                     RestMetric::Positions(p) => {
-                        check_shape("the rest positions", p)?;
+                        check_shape("rest.metric", "the rest positions", p)?;
                         p
                     }
                     _ => x,
@@ -269,29 +282,29 @@ impl<'a> RestGeo<'a> {
             RestMetric::Panels(pp) => {
                 let m = pp.triangles.len();
                 if pp.corners.len() != m || !(pp.panel.is_empty() || pp.panel.len() == m) {
-                    return Err(bad(format!(
+                    return Err(bad("rest.metric", format!(
                         "the pattern has {m} triangles, {} corner triples and {} panel ids (give one per triangle; panel ids may be left empty)",
                         pp.corners.len(),
                         pp.panel.len()
                     )));
                 }
                 if m != faces {
-                    return Err(bad(format!(
+                    return Err(bad("rest.metric", format!(
                         "the pattern has {m} triangles; the mesh has {faces} faces (it must be the sewn mesh, unchanged)"
                     )));
                 }
                 let mut by_tri: HashMap<[u32; 3], u32> = HashMap::with_capacity(m);
                 for (i, t) in pp.triangles.iter().enumerate() {
                     if let Some(&v) = t.iter().find(|&&v| v as usize >= n || !mesh.is_vertex_alive(crate::VertId::new(v))) {
-                        return Err(bad(format!("pattern triangle {i} names vertex {v}, not a live vertex of the mesh")));
+                        return Err(bad("rest.metric", format!("pattern triangle {i} names vertex {v}, not a live vertex of the mesh")));
                     }
                     if !pp.corners[i].iter().flatten().all(|c| c.is_finite() && c.abs() <= 1e6) {
-                        return Err(bad(format!("pattern triangle {i} has a non-finite corner (or beyond 1e6 m)")));
+                        return Err(bad("rest.metric", format!("pattern triangle {i} has a non-finite corner (or beyond 1e6 m)")));
                     }
                     let mut s = *t;
                     s.sort_unstable();
                     if by_tri.insert(s, i as u32).is_some() {
-                        return Err(bad(format!("pattern triangle {i} repeats the vertices {t:?}")));
+                        return Err(bad("rest.metric", format!("pattern triangle {i} repeats the vertices {t:?}")));
                     }
                 }
                 // Panels: given, or the islands of corner continuity.
@@ -305,7 +318,7 @@ impl<'a> RestGeo<'a> {
                     lv.clear();
                     lv.extend(mesh.face_vertices(f).map(|v| v.raw()));
                     if lv.len() != 3 {
-                        return Err(bad(format!(
+                        return Err(bad("rest.metric", format!(
                             "face {} has {} corners; a pattern rest needs a triangle mesh (the sewn mesh, unchanged)",
                             f.raw(),
                             lv.len()
@@ -314,7 +327,7 @@ impl<'a> RestGeo<'a> {
                     let mut s = [lv[0], lv[1], lv[2]];
                     s.sort_unstable();
                     let Some(&i) = by_tri.get(&s) else {
-                        return Err(bad(format!(
+                        return Err(bad("rest.metric", format!(
                             "face {} (vertices {:?}) is not a pattern triangle (the mesh must be the sewn mesh, unchanged)",
                             f.raw(),
                             [lv[0], lv[1], lv[2]]
@@ -329,39 +342,51 @@ impl<'a> RestGeo<'a> {
                         let q = at(v);
                         [(q[0] - o[0]) as f32, (q[1] - o[1]) as f32, 0.0]
                     }));
-                    panel.push(pan[i as usize]);
                 }
                 // Rest length per edge, in f64 from the pattern: an edge's
-                // length in its panel; a seam edge's by `seam_length`.
-                let mut side: HashMap<(u32, u32), [(u32, f64); 2]> = HashMap::with_capacity(m * 2);
+                // length in its panel; a seam edge's by `seam_length`. A
+                // seam is an edge whose two sides have different corners
+                // (or panels): across panels, or a panel sewn to itself.
+                // Side: (panel, length, corners in key order).
+                type Side = (u32, f64, [[f64; 2]; 2]);
+                let mut side: HashMap<(u32, u32), [Option<Side>; 2]> = HashMap::with_capacity(m * 2);
                 for (i, (t, c)) in pp.triangles.iter().zip(&pp.corners).enumerate() {
                     for k in 0..3 {
                         let (a, b) = (k, (k + 1) % 3);
                         let l = ((c[b][0] - c[a][0]).powi(2) + (c[b][1] - c[a][1]).powi(2)).sqrt();
-                        let p = pan[i];
-                        let e = side.entry(key(t[a], t[b])).or_insert([(p, l), (u32::MAX, 0.0)]);
-                        if e[0].0 != p && e[1].0 == u32::MAX {
-                            e[1] = (p, l);
+                        let ends = if t[a] < t[b] { [c[a], c[b]] } else { [c[b], c[a]] };
+                        let e = side.entry(key(t[a], t[b])).or_insert([None, None]);
+                        let here = Some((pan[i], l, ends));
+                        if e[0].is_none() {
+                            e[0] = here;
+                        } else if e[1].is_none() {
+                            e[1] = here;
                         }
                     }
                 }
                 let rule = pp.seam_length;
-                let map = side
-                    .into_iter()
-                    .map(|(k, [a, b])| {
-                        let l = if b.0 == u32::MAX {
-                            a.1
-                        } else {
-                            let (lo, hi) = if a.0 < b.0 { (a.1, b.1) } else { (b.1, a.1) };
+                let mut map = HashMap::with_capacity(side.len());
+                for (k, sides) in side {
+                    let l = match sides {
+                        [Some(a), Some(b)] if a.0 != b.0 || a.2 != b.2 => {
+                            seams.insert(k);
+                            // First: the lower panel's side; in a panel sewn to
+                            // itself, the side whose midpoint comes first in
+                            // (u, v), so one whole edge of the panel wins.
+                            let mid = |c: [[f64; 2]; 2]| [c[0][0] + c[1][0], c[0][1] + c[1][1]];
+                            let a_first = if a.0 != b.0 { a.0 < b.0 } else { mid(a.2) < mid(b.2) };
+                            let (lo, hi) = if a_first { (a.1, b.1) } else { (b.1, a.1) };
                             match rule {
                                 SeamLength::Mean => 0.5 * (lo + hi),
                                 SeamLength::First => lo,
                                 SeamLength::Second => hi,
                             }
-                        };
-                        (k, l as f32)
-                    })
-                    .collect();
+                        }
+                        [Some(a), _] => a.1,
+                        [None, _] => continue,
+                    };
+                    map.insert(k, l as f32);
+                }
                 Lens::Map(map)
             }
         };
@@ -370,41 +395,55 @@ impl<'a> RestGeo<'a> {
             RestBend::Flat => Bend::Flat,
             RestBend::Rest => match &rest.metric {
                 RestMetric::Positions(p) => Bend::Shape(p),
-                _ => return Err(bad("bend Rest takes the angles of the rest positions: give RestMetric::Positions".into())),
+                _ => return Err(bad("rest.bend", "bend Rest takes the angles of the rest positions: give RestMetric::Positions".into())),
             },
             RestBend::Shape(p) => {
-                check_shape("the bend shape", p)?;
+                check_shape("rest.bend", "the bend shape", p)?;
                 Bend::Shape(p)
             }
             RestBend::Hinges(h) => {
+                let mut edges = HashSet::with_capacity(faces * 3);
+                let mut lv: Vec<u32> = Vec::new();
+                for f in mesh.faces() {
+                    lv.clear();
+                    lv.extend(mesh.face_vertices(f).map(|v| v.raw()));
+                    for k in 0..lv.len() {
+                        edges.insert(key(lv[k], lv[(k + 1) % lv.len()]));
+                    }
+                }
                 let mut map = HashMap::with_capacity(h.len());
                 for &([a, b], ang) in h {
                     if a as usize >= n || b as usize >= n || a == b {
-                        return Err(bad(format!("hinge [{a}, {b}] is not an edge of two vertex slots below {n}")));
+                        return Err(bad("rest.bend", format!("hinge [{a}, {b}] is not an edge of two vertex slots below {n}")));
                     }
                     if !(ang.is_finite() && ang.abs() <= std::f32::consts::PI) {
-                        return Err(bad(format!("hinge [{a}, {b}]: angle must be in [-pi, pi], got {ang}")));
+                        return Err(bad("rest.bend", format!("hinge [{a}, {b}]: angle must be in [-pi, pi], got {ang}")));
                     }
-                    map.insert(key(a, b), ang);
+                    if !edges.contains(&key(a, b)) {
+                        return Err(bad("rest.bend", format!("hinge [{a}, {b}] is not an edge of the mesh")));
+                    }
+                    if map.insert(key(a, b), ang).is_some() {
+                        return Err(bad("rest.bend", format!("hinge [{a}, {b}] is given twice")));
+                    }
                 }
                 Bend::Hinges(map)
             }
         };
         if let Some(s) = rest.seam_bend {
             if !matches!(rest.metric, RestMetric::Panels(_)) {
-                return Err(bad("seam_bend needs a pattern rest (RestMetric::Panels): seams are where panels meet".into()));
+                return Err(bad("rest.seam_bend", "seam_bend needs a pattern rest (RestMetric::Panels): seams are where panels meet".into()));
             }
             if !(s.is_finite() && s.abs() <= std::f32::consts::PI) {
-                return Err(bad(format!("seam_bend must be in [-pi, pi], got {s}")));
+                return Err(bad("rest.seam_bend", format!("seam_bend must be in [-pi, pi], got {s}")));
             }
         }
         if let Some(s) = &rest.shape {
-            check_shape("the shape-matching shape", s)?;
+            check_shape("rest.shape", "the shape-matching shape", s)?;
         }
         Ok(RestGeo {
             tri,
             lens,
-            panel,
+            seams,
             bend,
             seam: rest.seam_bend,
             shape: rest.shape.as_deref(),
@@ -422,7 +461,7 @@ impl<'a> RestGeo<'a> {
     /// Rest angle of the hinge `v` (`[x1, x2, e0, e1]`) between fan
     /// triangles `t1` and `t2`, `None` where the shape it comes from is
     /// degenerate there (the hinge is left out, as without a rest).
-    pub fn angle(&self, x: &[Point3], tris: &[[u32; 3]], v: [u32; 4], t1: u32, t2: u32) -> Option<f32> {
+    pub fn angle(&self, x: &[Point3], tris: &[[u32; 3]], v: [u32; 4], t1: u32) -> Option<f32> {
         // A given angle (convex towards the normals positive) in the
         // solver's sign: `dihedral` measures a convex hinge negative when
         // `t1`'s winding runs `e1` to `e0`, positive when `e0` to `e1`.
@@ -436,7 +475,7 @@ impl<'a> RestGeo<'a> {
             }
         };
         if let Some(s) = self.seam {
-            if !self.panel.is_empty() && self.panel[t1 as usize] != self.panel[t2 as usize] {
+            if self.seams.contains(&key(v[2], v[3])) {
                 return Some(given(s));
             }
         }

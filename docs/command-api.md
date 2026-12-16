@@ -3124,7 +3124,8 @@ corner UVs (`uv0`) are pattern metres, as `garment` writes them, so every
 edge rests at its length in its own panel (a seam edge whose two sides
 differ at their mean), every triangle's mass and stiffness weights come
 from its pattern area, and the strain reported (`max_strain`,
-`p95_strain`) is against the pattern. Seams are where the UVs break; the
+`p95_strain`) is against the pattern. Seams are where the UVs break
+(between panels, or a panel sewn to itself, as a sleeve's underarm); the
 mesh must be triangles. Inside each panel it is flat at rest by default
 (cut cloth), so it settles under its own weight instead of holding the
 shape it was placed in; `seam_bend_deg` gives the seams a rest angle
@@ -3132,7 +3133,8 @@ shape it was placed in; `seam_bend_deg` gives the seams a rest angle
 `rest_object` names an object with the cloth's topology (a `duplicate`
 with only its vertices moved) whose shape is the rest: its lengths, and
 by default its angles. `rest_bend` picks the rest angles: `flat`, `start`
-or `rest_object`. Shape matching keeps the start shape either way. A flat
+or `rest_object`. Shape matching and bend links (`bend_links`) keep the
+start shape either way. A flat
 hinge takes the cheaper isometric bending model, so a flat rest also
 costs less per frame (a 1.6k-vertex crown: 24 against 29 ms a frame on
 a head, indicative). Measured (`examples/cloth_rest.rs`): a T-shirt

@@ -201,7 +201,9 @@ pub struct ClothOptions {
     /// between the two vertices opposite each bending hinge and between
     /// the ends of straight two-edge paths, which resist folding of a
     /// curved rest shape at first order (Provot's flexion springs; Choi
-    /// and Ko 2002). Scaled per vertex by `bend_scale`.
+    /// and Ko 2002). Scaled per vertex by `bend_scale`. Their rest
+    /// lengths follow the start shape (with [`ClothSim::with_rest`], the
+    /// rest's `shape` if given), not a pattern rest.
     pub bend_links: f32,
 }
 
@@ -757,7 +759,9 @@ impl ClothSim {
     /// shape (see [`ClothRest`]; a cut garment rests at its pattern's
     /// lengths, flat inside its panels). A rest that does not fit the mesh
     /// (another topology or vertex count) is refused with
-    /// `BadOption("rest", why)`. `ClothRest::default()` is the start shape:
+    /// `BadOption(field, why)`, `field` naming the [`ClothRest`] field at
+    /// fault: `"rest.metric"`, `"rest.bend"`, `"rest.seam_bend"` or
+    /// `"rest.shape"`. `ClothRest::default()` is the start shape:
     /// the same simulation as [`ClothSim::new`], bit for bit.
     pub fn with_rest(start: &Mesh, rest: &ClothRest, pinned: &[u32], opts: &ClothOptions) -> Result<ClothSim, ClothError> {
         Self::build(start, pinned, opts, Some(rest))
@@ -1014,7 +1018,7 @@ impl ClothSim {
                 }
                 let theta = match &geo {
                     None => dihedral(&x, v).map(|d| d.0),
-                    Some(g) => g.angle(&x, &tris, v, t1, t2),
+                    Some(g) => g.angle(&x, &tris, v, t1),
                 };
                 let Some(theta) = theta else {
                     continue;

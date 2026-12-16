@@ -132,3 +132,18 @@ fn a_strained_shirt_comes_with_a_warning() {
     );
     assert!(!r["warnings"].to_string().contains("stretched"), "{r}");
 }
+
+/// A garment carries its pattern as corner UVs (`uv0`, pattern metres),
+/// and `export_glb` writes them as `TEXCOORD_0`.
+#[test]
+fn garment_has_uv0_and_exports_texcoords() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"garment","kind":"dress_form"}));
+    ok(&mut s, json!({"op":"garment","kind":"tshirt","form":"dress_form","target_vertices":600}));
+    let o = s.objects.iter().find(|o| o.name == "tshirt").unwrap();
+    let uv = o.mesh.attr(crate::attr::AttrDomain::Corner, crate::attr::UV0);
+    assert!(uv.is_some(), "the tshirt has no uv0");
+    let r = ok(&mut s, json!({"op":"export_glb","objects":["tshirt"]}));
+    let glb = crate::io::base64::decode(r["glb_base64"].as_str().unwrap()).unwrap();
+    assert!(glb.windows(10).any(|w| w == b"TEXCOORD_0"), "no TEXCOORD_0 in the GLB");
+}
