@@ -1965,7 +1965,6 @@ impl ClothSim {
             }
         });
         let reach = &self.plane_reach;
-        self.planes.resize(free.len() * nc, None);
         if let Some(m) = self.motion.as_deref_mut().filter(|m| m.active) {
             m.planes.resize(free.len() * nc, None);
             crate::ops::util::fill(&mut m.planes, |e| {
@@ -1975,11 +1974,6 @@ impl ClothSim {
                     .query(x[free[k] as usize], reach[k])
                     .map(|h| (h.point, h.normal, h.velocity))
             });
-            m.plane_vel.resize(m.planes.len(), [0.0; 3]);
-            for ((p, u), q) in self.planes.iter_mut().zip(&mut m.plane_vel).zip(&m.planes) {
-                *p = q.map(|q| (q.0, q.1));
-                *u = q.map_or([0.0; 3], |q| q.2);
-            }
             m.planes2.resize(free.len() * nc, None);
             let first = &m.planes;
             crate::ops::util::fill(&mut m.planes2, |e| {
@@ -1990,16 +1984,11 @@ impl ClothSim {
                     .query_second(x[free[k] as usize], reach[k], n)
                     .map(|h| (h.point, h.normal, h.velocity))
             });
-            self.planes2.resize(free.len() * nc, None);
-            m.plane_vel2.resize(m.planes2.len(), [0.0; 3]);
-            for ((p, u), q) in self.planes2.iter_mut().zip(&mut m.plane_vel2).zip(&m.planes2) {
-                *p = q.map(|q| (q.0, q.1));
-                *u = q.map_or([0.0; 3], |q| q.2);
-            }
             self.plane_from.clear();
             self.plane_from.extend(free.iter().map(|&i| x[i as usize]));
             return;
         }
+        self.planes.resize(free.len() * nc, None);
         crate::ops::util::fill(&mut self.planes, |e| {
             let (k, c) = (e / nc, e % nc);
             colliders[c]
@@ -2060,30 +2049,36 @@ impl ClothSim {
         // [moving colliders] This substep ends `shift` (>= 0) seconds after
         // the colliders' pose; a contact plane moves with its surface's
         // velocity, so it is `shift·(u·n)` further along `n`.
-        let (shift, plane_vel, plane_vel2, um) = match motion.as_deref().filter(|m| m.active) {
-            Some(m) => (m.shift, m.plane_vel.as_slice(), m.plane_vel2.as_slice(), m.max_speed),
+        let (shift, moving_planes, moving_planes2, um) = match motion.as_deref().filter(|m| m.active) {
+            Some(m) => (m.shift, m.planes.as_slice(), m.planes2.as_slice(), m.max_speed),
             None => (0.0, &[][..], &[][..], 0.0),
         };
-        let moving = !plane_vel.is_empty();
+        let moving = !moving_planes.is_empty();
         let out = &mut scratch.collide;
         out.resize(free.len(), ([0.0; 3], [0.0; 3], 0.0, [0.0; 3]));
         let (xr, prev, free) = (&*x, &*prev, &*free);
         crate::ops::util::fill(out, |k| {
             let i = free[k] as usize;
             let mut p = xr[i];
-            let moved = length(sub(p, prev[i]));
+
             let mut n_sum = [0.0f32; 3];
             let mut depth_sum = 0.0f32;
             let mut u_sum = [0.0f32; 3];
             let fresh = length(sub(p, plane_from[k])) + th <= plane_reach[k];
+            // Only an expired plane window needs a search radius.
+            let radius = if fresh {
+                0.0
+            } else {
+                let moved = length(sub(p, prev[i]));
+                if moving { th + moved + shift * um + 1e-6 } else { th + moved + 1e-6 }
+            };
             for (ci, c) in colliders.iter().map(Borrow::borrow).enumerate() {
                 // Within reach: the contact plane found at the last refresh
                 // (no plane: nothing within reach). Otherwise a full query.
                 let e = k * colliders.len() + ci;
-                let radius = if moving { th + moved + shift * um + 1e-6 } else { th + moved + 1e-6 };
                 let sd = if moving {
                     if fresh {
-                        planes[e].map(|(q, n)| (dot(sub(p, q), n), n, plane_vel[e]))
+                        moving_planes[e].map(|(q, n, u)| (dot(sub(p, q), n), n, u))
                     } else {
                         c.query(p, radius)
                             .map(|h| (h.signed_distance, h.normal, h.velocity))
@@ -2099,8 +2094,10 @@ impl ClothSim {
                     continue;
                 };
                 // A second plane (a concave crease): both pushes at once.
-                let sd2 = if fresh {
-                    planes2[e].map(|(q, n)| (dot(sub(p, q), n), n, if moving { plane_vel2[e] } else { [0.0; 3] }))
+                let sd2 = if fresh && moving {
+                    moving_planes2[e].map(|(q, n, u)| (dot(sub(p, q), n), n, u))
+                } else if fresh {
+                    planes2[e].map(|(q, n)| (dot(sub(p, q), n), n, [0.0; 3]))
                 } else {
                     c.query_second(p, radius, normal)
                         .map(|h| (h.signed_distance, h.normal, if moving { h.velocity } else { [0.0; 3] }))
@@ -2377,18 +2374,12 @@ struct SimMotion {
     planes: Vec<Option<(Point3, Vec3, Vec3)>>,
     /// The same for the second planes ([`ClothSim::planes2`]).
     planes2: Vec<Option<(Point3, Vec3, Vec3)>>,
-    /// The velocity part of `planes2`.
-    plane_vel2: Vec<Vec3>,
-    /// The velocity part of `planes`, beside [`ClothSim::planes`].
-    plane_vel: Vec<Vec3>,
 }
 
 impl SimMotion {
     fn memory_bytes(&self) -> usize {
         self.binds.capacity() * std::mem::size_of::<(u32, u32, SurfaceBinding)>()
             + (self.planes.capacity() + self.planes2.capacity()) * std::mem::size_of::<Option<(Point3, Vec3, Vec3)>>()
-            + self.plane_vel2.capacity() * 12
-            + self.plane_vel.capacity() * 12
     }
 }
 
