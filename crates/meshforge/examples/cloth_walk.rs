@@ -8,7 +8,7 @@
 //!     [--height H] [--chest C] [--waist W] [--shoulder S] [--arm-girth G]
 //!     [--verts 6000 | --garment shirt.obj [--pins pins.txt]]
 //!     [--substeps 64] [--friction 0.5] [--thickness 0.002] [--bend B] [--shear S] [--damping D]
-//!     [--stretch K] [--density D] [--cap H (sleeve cap height)]
+//!     [--stretch K] [--density D] [--cap H (sleeve cap height)] [--ease M (chest ease)] [--flare M (hem out per side seam)]
 //!     [--shoulder-inset R] [--rest input|pattern|pattern-bend] [--lower FRAMES] [--no-self] [--amp A] [--arm-swing DEG] [--hang DEG] [--form-arms DEG | --torso-only] [--timed] [--out DIR] [--rest-out DIR]
 //! ```
 //!
@@ -103,6 +103,7 @@ fn main() {
     let (mut motion, mut verts, mut out, mut garment, mut pins_file) = ("sway".to_string(), 6000u32, None, None, None);
     let (mut amp, mut arm_swing, mut timed, mut rest_out) = (1.0f32, None::<f32>, false, None::<String>);
     let (mut cap, mut hang, mut form_arms, mut torso_only) = (None::<f32>, None::<f32>, None::<f32>, false);
+    let (mut ease, mut flare) = (None::<f32>, None::<f32>);
     let mut rest_kind = String::from("input");
     let mut k = 1;
     while k < a.len() {
@@ -144,6 +145,8 @@ fn main() {
                     "--stretch" => o.stretch = f(),
                     "--density" => o.density = f(),
                     "--cap" => cap = Some(f()),
+                    "--ease" => ease = Some(f()),
+                    "--flare" => flare = Some(f()),
                     "--hang" => hang = Some(f()),
                     "--form-arms" => form_arms = Some(f()),
                     "--amp" => amp = f(),
@@ -205,6 +208,12 @@ fn main() {
             let mut tp = bp.tshirt_params(verts);
             if let Some(c) = cap {
                 tp.cap_height = c;
+            }
+            if let Some(e) = ease {
+                tp.chest = bp.chest + e;
+            }
+            if let Some(fl) = flare {
+                tp.hem_flare = fl;
             }
             let g = if torso_only {
                 // The placement on the torso alone (the arms then aimed at

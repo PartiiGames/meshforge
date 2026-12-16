@@ -33,6 +33,12 @@ use crate::mesh::Mesh;
 use crate::ops::cloth::{ClothCollider, ClothError, ClothOptions, ClothRest, ClothSim, RestBend, RestPanels};
 use std::ops::ControlFlow;
 
+/// The ease [`BodyParams::tshirt_params`] adds to the body's chest (m).
+pub const SHIRT_EASE: f32 = 0.12;
+/// How far [`BodyParams::tshirt_params`] moves each side seam out at the
+/// hem ([`TshirtParams::hem_flare`], m).
+pub const SHIRT_HEM_FLARE: f32 = 0.0;
+
 /// Body sizes (metres). One body covers the usual size range (XS to 3XL)
 /// by these five; everything else scales from them.
 #[derive(Clone, Debug, PartialEq)]
@@ -141,15 +147,16 @@ impl BodyParams {
         Ok(())
     }
 
-    /// A [`tshirt`] sized to this body: the chest with 12 cm of ease, the
-    /// shoulders as wide as the body's, the length and armhole scaled with
-    /// the height, the sleeve opening with the arm, `target_vertices`
-    /// vertices.
+    /// A [`tshirt`] sized to this body: the chest with [`SHIRT_EASE`], the
+    /// hem out by [`SHIRT_HEM_FLARE`] at each side seam, the shoulders as
+    /// wide as the body's, the length and armhole scaled with the height,
+    /// the sleeve opening with the arm, `target_vertices` vertices.
     pub fn tshirt_params(&self, target_vertices: u32) -> TshirtParams {
         let s = self.height / 1.70;
         let d = TshirtParams::default();
         TshirtParams {
-            chest: self.chest + 0.12,
+            chest: self.chest + SHIRT_EASE,
+            hem_flare: SHIRT_HEM_FLARE,
             length: d.length * s,
             shoulder_width: self.shoulder_width,
             armhole_depth: d.armhole_depth * s.max(self.chest / 0.92).min(1.3),
