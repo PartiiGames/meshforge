@@ -274,6 +274,9 @@ pub struct SwayParams {
     pub arm_hang_deg: f32,
     /// Scales every motion away from the hanging pose (default 1).
     pub amplitude: f32,
+    /// One cycle (s; default 5.5, a slow standing sway). Sets the loop's
+    /// length unless [`LoopParams::frames_per_loop`] is given.
+    pub period_s: f32,
 }
 
 impl Default for SwayParams {
@@ -286,6 +289,7 @@ impl Default for SwayParams {
             arm_swing_deg: 5.0,
             arm_hang_deg: 24.0,
             amplitude: 1.0,
+            period_s: 5.5,
         }
     }
 }
@@ -316,6 +320,9 @@ pub struct WalkParams {
     pub lean_deg: f32,
     /// Scales every motion away from the hanging pose (default 1).
     pub amplitude: f32,
+    /// One cycle, two steps (s; default 5.5: a slow, calm walk). Sets the
+    /// loop's length unless [`LoopParams::frames_per_loop`] is given.
+    pub period_s: f32,
 }
 
 impl Default for WalkParams {
@@ -331,13 +338,14 @@ impl Default for WalkParams {
             sway: 0.012,
             lean_deg: 3.0,
             amplitude: 1.0,
+            period_s: 5.5,
         }
     }
 }
 
 /// A looping motion of the body. One cycle is one loop of
-/// [`LoopParams`] (`frames_per_loop / fps` seconds): for the walk, two
-/// steps.
+/// [`LoopParams`]: the motion's `period_s` (5.5 s by default) unless
+/// `frames_per_loop` is given; for the walk, two steps.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Motion {
@@ -349,7 +357,20 @@ pub enum Motion {
     Walk(WalkParams),
 }
 
+/// One cycle of [`Motion::Still`] (s): nothing moves, so any length loops.
+pub const STILL_PERIOD_S: f32 = 2.0;
+
 impl Motion {
+    /// One cycle (s): the motion's `period_s`, [`STILL_PERIOD_S`] for
+    /// [`Motion::Still`].
+    pub fn period_s(&self) -> f32 {
+        match self {
+            Motion::Still => STILL_PERIOD_S,
+            Motion::Sway(p) => p.period_s,
+            Motion::Walk(p) => p.period_s,
+        }
+    }
+
     fn validate(&self) -> Result<(), WalkError> {
         match self {
             Motion::Still => Ok(()),
@@ -360,6 +381,7 @@ impl Motion {
                 check("sway.bob", p.bob, 0.0, 0.05)?;
                 check("sway.arm_swing_deg", p.arm_swing_deg, 0.0, 45.0)?;
                 check("sway.arm_hang_deg", p.arm_hang_deg, 5.0, 60.0)?;
+                check("sway.period_s", p.period_s, 0.2, 60.0)?;
                 check("sway.amplitude", p.amplitude, 0.0, 2.0)
             }
             Motion::Walk(p) => {
@@ -372,6 +394,7 @@ impl Motion {
                 check("walk.bob", p.bob, 0.0, 0.05)?;
                 check("walk.sway", p.sway, 0.0, 0.05)?;
                 check("walk.lean_deg", p.lean_deg, 0.0, 15.0)?;
+                check("walk.period_s", p.period_s, 0.2, 60.0)?;
                 check("walk.amplitude", p.amplitude, 0.0, 2.0)
             }
         }
@@ -961,7 +984,9 @@ pub fn tshirt_for(body: &CapsuleBody, target_vertices: u32) -> Result<Garment, W
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct LoopParams {
-    /// Frames in one cycle (default 30; 4..=1000).
+    /// Frames in one cycle (default 0: the motion's period at `fps`,
+    /// [`Motion::period_s`], 165 frames for the default walk and sway at
+    /// 30 fps; else 4..=10000).
     pub frames_per_loop: u32,
     /// Frames per second (default 30). The cycle lasts
     /// `frames_per_loop / fps` seconds; this overrides
@@ -1005,7 +1030,7 @@ pub const MAX_KEPT_POINTS: u64 = 8_000_000;
 impl Default for LoopParams {
     fn default() -> Self {
         LoopParams {
-            frames_per_loop: 30,
+            frames_per_loop: 0,
             fps: 30.0,
             cycles: 3,
             settle_frames: 24,
@@ -1020,11 +1045,23 @@ impl Default for LoopParams {
 }
 
 impl LoopParams {
-    fn validate(&self) -> Result<(), WalkError> {
-        if !(4..=1000).contains(&self.frames_per_loop) {
-            return Err(WalkError::BadOption("frames_per_loop", format!("must be in 4..=1000 (got {})", self.frames_per_loop)));
+    /// Frames in one cycle of `motion`: `frames_per_loop`, or the motion's
+    /// period at `fps` when it is 0 (at least 4).
+    pub fn frames_for(&self, motion: &Motion) -> u32 {
+        if self.frames_per_loop > 0 {
+            self.frames_per_loop
+        } else {
+            let f = libm::roundf(motion.period_s() * self.fps);
+            if f.is_finite() { (f as u32).max(4) } else { 4 }
         }
+    }
+
+    /// Checks the options with `frames_per_loop` resolved to `f`.
+    fn validate(&self, f: u32) -> Result<(), WalkError> {
         check("fps", self.fps, 1.0, 1000.0)?;
+        if !(4..=10_000).contains(&f) {
+            return Err(WalkError::BadOption("frames_per_loop", format!("must be in 4..=10000 (got {f})")));
+        }
         // Two cycles at least: the kept one is compared with (and blended
         // into) a full cycle of the motion, never the ramp.
         if !(2..=100).contains(&self.cycles) {
@@ -1036,7 +1073,7 @@ impl LoopParams {
         if !(2..=10_000).contains(&self.settle_frames) {
             return Err(WalkError::BadOption("settle_frames", format!("must be in 2..=10000 (got {})", self.settle_frames)));
         }
-        let total = self.settle_frames as u64 + (self.ramp_cycles + self.cycles) as u64 * self.frames_per_loop as u64;
+        let total = self.settle_frames as u64 + (self.ramp_cycles + self.cycles) as u64 * f as u64;
         if total > MAX_TOTAL_FRAMES as u64 {
             return Err(WalkError::BadOption(
                 "frames_per_loop",
@@ -1044,7 +1081,7 @@ impl LoopParams {
             ));
         }
         check("grow_from", self.grow_from, 0.3, 1.0)?;
-        if self.blend_frames >= self.frames_per_loop {
+        if self.blend_frames >= f {
             return Err(WalkError::BadOption("blend_frames", "must be below frames_per_loop".into()));
         }
         check("blend_above_mm", self.blend_above_mm, 0.0, 1e6)
@@ -1146,6 +1183,8 @@ pub struct LoopResult {
     pub start_inside: usize,
     /// Frames simulated in all.
     pub total_frames: u32,
+    /// Frames in one cycle ([`LoopParams::frames_for`]).
+    pub frames_per_loop: u32,
     /// Frames of all with a part too fast for contact.
     pub fast_collider_frames: u32,
     /// Largest distance of a bound pin from its surface point at binding (m).
@@ -1348,11 +1387,12 @@ pub fn run_loop(
     lp: &LoopParams,
     progress: &mut dyn FnMut(u32, u32) -> ControlFlow<()>,
 ) -> Result<LoopResult, WalkError> {
-    lp.validate()?;
     motion.validate()?;
+    let f = lp.frames_for(motion);
+    lp.validate(f)?;
     check_garment(&garment.positions, &garment.triangles)?;
     let nv = garment.positions.len();
-    let kept_points = lp.frames_per_loop as u64 * (nv + body.vertex_count()) as u64;
+    let kept_points = f as u64 * (nv + body.vertex_count()) as u64;
     if kept_points > MAX_KEPT_POINTS {
         return Err(WalkError::BadOption(
             "frames_per_loop",
@@ -1367,7 +1407,6 @@ pub fn run_loop(
     }
     let mut o = opts.clone();
     o.fps = lp.fps;
-    let f = lp.frames_per_loop;
     let fdt = 1.0 / lp.fps;
     let rest = body.rest_joints();
     // Body at rest, limbs thin.
@@ -1581,6 +1620,7 @@ pub fn run_loop(
         pins_bound,
         start_inside,
         total_frames: sim.frame(),
+        frames_per_loop: f,
         fast_collider_frames: sim.fast_collider_frames(),
         pin_offset,
     })
@@ -1754,7 +1794,9 @@ mod tests {
             other => panic!("{other:?}"),
         };
         let d = LoopParams::default;
-        assert_eq!(refused(LoopParams { blend_frames: 30, ..d() }, &wg, go), "blend_frames");
+        assert_eq!(refused(LoopParams { frames_per_loop: 30, blend_frames: 30, ..d() }, &wg, go), "blend_frames");
+        // Still's own period, 2 s at 30 fps: 60 frames.
+        assert_eq!(refused(LoopParams { blend_frames: 60, ..d() }, &wg, go), "blend_frames");
         // One cycle would compare (and blend) the kept cycle with the ramp.
         assert_eq!(refused(LoopParams { cycles: 1, ..d() }, &wg, go), "cycles");
         assert_eq!(refused(LoopParams { ramp_cycles: 0, ..d() }, &wg, go), "ramp_cycles");

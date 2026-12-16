@@ -3,12 +3,13 @@
 //!
 //! ```sh
 //! cargo run --release --example cloth_walk [--features rayon] -- [--motion sway|walk|still]
-//!     [--frames-per-loop 30] [--fps 30] [--cycles 3] [--settle 24] [--ramp 1] [--grow 0.4]
+//!     [--frames-per-loop N (default: the motion's period, 5.5 s)] [--fps 30] [--cycles 3] [--settle 24] [--ramp 1] [--grow 0.4]
 //!     [--blend B] [--blend-above MM] [--crossings]
 //!     [--height H] [--chest C] [--waist W] [--shoulder S] [--arm-girth G]
 //!     [--verts 6000 | --garment shirt.obj [--pins pins.txt]]
 //!     [--substeps 64] [--friction 0.5] [--thickness 0.002] [--bend B] [--shear S] [--damping D]
-//!     [--no-self] [--amp A] [--arm-swing DEG] [--timed] [--out DIR] [--rest-out DIR]
+//!     [--stretch K] [--density D] [--cap H (sleeve cap height)]
+//!     [--no-self] [--amp A] [--arm-swing DEG] [--hang DEG] [--timed] [--out DIR] [--rest-out DIR]
 //! ```
 //!
 //! Cloth: the light jersey measured on hatlab's tee (cotton preset, density
@@ -110,6 +111,7 @@ fn main() {
     o.self_collision = true;
     let (mut motion, mut verts, mut out, mut garment, mut pins_file) = ("sway".to_string(), 6000u32, None, None, None);
     let (mut amp, mut arm_swing, mut timed, mut rest_out) = (1.0f32, None::<f32>, false, None::<String>);
+    let (mut cap, mut hang) = (None::<f32>, None::<f32>);
     let mut k = 1;
     while k < a.len() {
         let flag = a[k].as_str();
@@ -144,6 +146,10 @@ fn main() {
                     "--bend" => o.bend = f(),
                     "--shear" => o.shear = f(),
                     "--damping" => o.damping = f(),
+                    "--stretch" => o.stretch = f(),
+                    "--density" => o.density = f(),
+                    "--cap" => cap = Some(f()),
+                    "--hang" => hang = Some(f()),
                     "--amp" => amp = f(),
                     "--arm-swing" => arm_swing = Some(f()),
                     "--out" => out = Some(v.clone()),
@@ -168,6 +174,9 @@ fn main() {
             if let Some(s) = arm_swing {
                 p.arm_swing_deg = s;
             }
+            if let Some(h) = hang {
+                p.arm_hang_deg = h;
+            }
             Motion::Sway(p)
         }
         "walk" => {
@@ -175,6 +184,9 @@ fn main() {
             p.amplitude = amp;
             if let Some(s) = arm_swing {
                 p.arm_swing_deg = s;
+            }
+            if let Some(h) = hang {
+                p.arm_hang_deg = h;
             }
             Motion::Walk(p)
         }
@@ -193,7 +205,11 @@ fn main() {
             (g, String::new())
         }
         None => {
-            let g = tshirt_for(&body, verts).unwrap_or_else(|e| panic!("{e}"));
+            let mut tp = bp.tshirt_params(verts);
+            if let Some(c) = cap {
+                tp.cap_height = c;
+            }
+            let g = meshforge::ops::garment::tshirt(&tp, Some(body.torso())).unwrap_or_else(|e| panic!("{e}"));
             let fit = format!(",\"shirt_p95_strain\":{:.5},\"shirt_max_strain\":{:.5}", g.p95_strain, g.max_strain);
             (WornGarment::from_tshirt(&g), fit)
         }
@@ -279,7 +295,7 @@ fn main() {
         (s.iter().sum::<f64>() / s.len() as f64, q(0.5), q(0.95))
     };
     let (all_mean, all_med, all_p95) = stats(&times);
-    let kept = &times[times.len() - lp.frames_per_loop as usize..];
+    let kept = &times[times.len() - r.frames_per_loop as usize..];
     let (kept_mean, _, _) = stats(kept);
     let rep = &r.reports;
     let max_strain = rep.iter().map(|x| x.max_strain).fold(0.0, f32::max);
@@ -291,7 +307,7 @@ fn main() {
     let crossings = rep.iter().filter_map(|x| x.crossings).max();
     let wrist = {
         // Fastest wrist over the kept cycle (m/s).
-        let f = lp.frames_per_loop as usize;
+        let f = r.frames_per_loop as usize;
         (0..f)
             .map(|i| {
                 let j0 = m.joints(i as f32 / f as f32);
@@ -304,7 +320,7 @@ fn main() {
     let c = &r.closure;
     let summary = format!(
         "{{\"motion\":\"{motion}\",\"verts\":{},\"body_verts\":{},\"frames_per_loop\":{},\"fps\":{},\"cycles\":{},\"substeps\":{},\"friction\":{},\"thickness\":{},\"self\":{},\"pins\":{},\"pins_bound\":{},\"start_inside\":{},\"closure_max_mm\":{:.3},\"closure_rms_mm\":{:.3},\"closure_median_mm\":{:.3},\"closure_vel_max_mm_s\":{:.1},\"closure_vel_rms_mm_s\":{:.1},\"blended\":{},\"blend_frames\":{},\"blended_frames\":{:?},\"blend_max_mm\":{:.3},\"max_strain\":{:.5},\"p95_strain\":{:.5},\"pen_frames\":{pen_frames},\"pen_max\":{pen_max},\"pen_depth_mm\":{:.2},\"fast_collider_frames\":{},\"crossings_max\":{},\"body_speed_max\":{:.3},\"wrist_speed_max\":{:.3},\"slide_vertices\":{},\"slide_median_mm\":{:.2},\"slide_p95_mm\":{:.2},\"pin_offset_mm\":{:.2},\"total_frames\":{},\"setup_ms\":{:.1},\"ms_mean\":{:.1},\"ms_median\":{:.1},\"ms_p95\":{:.1},\"ms_kept_mean\":{:.1},\"load_start\":{},\"load_end\":{},\"times\":\"{}\"{fit}{input_crossings}}}",
-        r.frames[0].len(), body.vertex_count(), lp.frames_per_loop, lp.fps, lp.cycles, o.substeps, o.friction, o.thickness, o.self_collision, r.pins.len(), r.pins_bound, r.start_inside,
+        r.frames[0].len(), body.vertex_count(), r.frames_per_loop, lp.fps, lp.cycles, o.substeps, o.friction, o.thickness, o.self_collision, r.pins.len(), r.pins_bound, r.start_inside,
         c.max_mm, c.rms_mm, c.median_mm, c.vel_max_mm_s, c.vel_rms_mm_s, c.blended, c.blend_frames, c.changed_frames, c.blend_max_mm, max_strain, p95_strain, pen_depth * 1000.0,
         r.fast_collider_frames, crossings.map_or("null".to_string(), |x| x.to_string()), speed, wrist, r.slide.vertices, r.slide.median_mm, r.slide.p95_mm, r.pin_offset * 1000.0,
         r.total_frames, setup_ms, all_mean, all_med, all_p95, kept_mean, num(load_start, 2), num(load_end, 2), if load_start <= 1.0 { "load-checked" } else { "indicative" }
