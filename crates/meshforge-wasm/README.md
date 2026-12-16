@@ -41,6 +41,17 @@ JSON.parse(d.materials_json());                  // [{name, color, metallic, rou
 ops_schema_json();                               // the command schema
 ```
 
+### Lean modelling build
+
+Run `scripts/build-wasm.sh core` and import from `web/pkg-core/meshforge_core.js`
+in the example above. This opt-in build keeps sessions, preview buffers,
+primitives, bevel, subdivision, modifiers, built-in text and GLB I/O.
+It omits the optional Boolean, UV unwrap, skin weight, decimation, TTF,
+baking, PNG and texture generation features and the streaming cloth bindings.
+The command schema is shared across builds. Check `build_info()` for enabled
+solvers and handle unsupported command replies. Use the default full package
+for the complete runtime API.
+
 Games should use the wrapper in `web/runtime/meshforge.js` instead
 (`docs/partii-runtime.md`).
 

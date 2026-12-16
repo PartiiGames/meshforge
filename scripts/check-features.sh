@@ -73,7 +73,7 @@ for c in "${COMBOS[@]}"; do
   fi
 done
 
-for c in "full|" "weights-only|--no-default-features --features weights-only" \
+for c in "full|" "core|--no-default-features --features core" "weights-only|--no-default-features --features weights-only" \
   "weights-lod|--no-default-features --features weights-lod" \
   "cloth-only|--no-default-features --features cloth-only" \
   "cloth-gpu|--no-default-features --features cloth-only,gpu"; do

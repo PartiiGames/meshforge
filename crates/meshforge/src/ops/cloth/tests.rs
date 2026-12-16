@@ -1560,3 +1560,19 @@ fn a_union_judges_orientation_by_its_closed_shells_only() {
     assert_eq!(ClothCollider::union(vec![], vec![]).err(), Some(UnionError::NoTriangles));
     assert_eq!(ClothCollider::union(vec![[0.0; 3]], vec![[0, 1, 2]]).err(), Some(UnionError::IndexOutOfRange));
 }
+
+#[test]
+fn constraint_permutation_preserves_order_including_overflow() {
+    // Two disjoint fans, each using all colours and then the serial range.
+    let n = MAX_COLORS + 3;
+    let ordered = color((0..2 * n).collect(), |&i| [(i / n) as u32; 4], 2);
+    let mut expected = Vec::new();
+    for i in 0..MAX_COLORS {
+        expected.extend([i, n + i]);
+    }
+    expected.extend(MAX_COLORS..n);
+    expected.extend(n + MAX_COLORS..2 * n);
+    assert_eq!(ordered.items, expected);
+    assert_eq!(ordered.serial_from, 2 * MAX_COLORS);
+    assert_eq!(ordered.ranges.last(), Some(&(2 * MAX_COLORS, 2 * n)));
+}

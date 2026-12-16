@@ -41,25 +41,25 @@ impl TextArgs {
             bevel,
             bevel_segments,
             curve_segments,
-        } = cmd.clone()
+        } = cmd
         else {
             return None;
         };
         Some(TextArgs {
-            text,
-            name,
-            size,
-            depth,
-            align,
-            valign,
-            letter_spacing,
-            line_spacing,
-            per_glyph,
-            center,
-            font,
-            bevel,
-            bevel_segments,
-            curve_segments,
+            text: text.clone(),
+            name: name.clone(),
+            size: *size,
+            depth: *depth,
+            align: *align,
+            valign: *valign,
+            letter_spacing: *letter_spacing,
+            line_spacing: *line_spacing,
+            per_glyph: *per_glyph,
+            center: *center,
+            font: font.clone(),
+            bevel: *bevel,
+            bevel_segments: *bevel_segments,
+            curve_segments: *curve_segments,
         })
     }
 }

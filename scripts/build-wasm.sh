@@ -3,6 +3,7 @@
 #
 #   scripts/build-wasm.sh            # all three builds, then a size table
 #   scripts/build-wasm.sh full       # web/pkg/meshforge_wasm{.js,_bg.wasm}
+#   scripts/build-wasm.sh core       # web/pkg-core/meshforge_core{.js,_bg.wasm} (opt-in)
 #   scripts/build-wasm.sh weights    # web/pkg-weights/meshforge_weights{.js,_bg.wasm}
 #   scripts/build-wasm.sh lod        # web/pkg-weights-lod/meshforge_weights_lod{.js,_bg.wasm}
 #   scripts/build-wasm.sh cloth      # web/pkg-cloth/meshforge_cloth{.js,_bg.wasm}
@@ -36,8 +37,8 @@ cd "$(dirname "$0")/.."
 
 WHICH=${1:-all}
 case "$WHICH" in
-  all | full | weights | lod | cloth | cloth-threads | cloth-gpu) ;;
-  *) echo "usage: $0 [all|full|weights|lod|cloth|cloth-threads|cloth-gpu]" >&2; exit 2 ;;
+  all | full | core | weights | lod | cloth | cloth-threads | cloth-gpu) ;;
+  *) echo "usage: $0 [all|full|core|weights|lod|cloth|cloth-threads|cloth-gpu]" >&2; exit 2 ;;
 esac
 
 WASM_BINDGEN=${WASM_BINDGEN:-$(command -v wasm-bindgen || echo "${CARGO_HOME:-$HOME/.cargo}/bin/wasm-bindgen")}
@@ -50,6 +51,15 @@ if [ "$want" != "$have" ]; then
 fi
 WASM_OPT=${WASM_OPT:-$(command -v wasm-opt || true)}
 
+# Binaryen 108 (Ubuntu 24.04) caps wasm-bindgen's externref table, so
+# even a successful build throws in __wbindgen_init_externref_table.
+if [ -n "$WASM_OPT" ] && [ "$WASM_OPT" != none ]; then
+  if [[ $("$WASM_OPT" --version) =~ ^wasm-opt[[:space:]]version[[:space:]]108($|[[:space:]]) ]]; then
+    echo "wasm-opt 108 breaks module initialization; skipping (use e.g. 123)" >&2
+    WASM_OPT=none
+  fi
+fi
+
 SIZES=()
 
 # build <label> <profile> <out dir> <out name> [cargo feature args...]
@@ -59,7 +69,14 @@ SIZES=()
 build() {
   local label=$1 profile=$2 out=$3 name=$4
   shift 4
-  ${MF_CARGO:-cargo} build -p meshforge-wasm --target wasm32-unknown-unknown --profile "$profile" "$@"
+  # Building the rlib alongside the cdylib prevents fat LTO at the wasm
+  # link. Request just the browser artifact for size-optimized packages.
+  # Leave the speed-tuned cloth and nightly build-std paths alone.
+  local args=(build)
+  case "$label" in
+    full|core|weights|lod) args=(rustc --lib --crate-type cdylib) ;;
+  esac
+  ${MF_CARGO:-cargo} "${args[@]}" -p meshforge-wasm --target wasm32-unknown-unknown --profile "$profile" "$@"
   mkdir -p "$out"
   # The name section (function names for stack traces and profilers) is 47%
   # of the full build's bytes (2.8 of 5.9 MB in 0.4.0) and 20% of its gzip;
@@ -77,7 +94,7 @@ build() {
       "$wasm" -o "$wasm.opt"
     mv "$wasm.opt" "$wasm"
   else
-    echo "wasm-opt not found; skipped" >&2
+    echo "wasm-opt disabled or unavailable; skipped" >&2
   fi
   local raw gz
   raw=$(wc -c < "$wasm" | tr -d ' ')
@@ -87,6 +104,9 @@ build() {
 
 if [ "$WHICH" = all ] || [ "$WHICH" = full ]; then
   build full release-wasm web/pkg meshforge_wasm
+fi
+if [ "$WHICH" = core ]; then
+  build core release-wasm web/pkg-core meshforge_core --no-default-features --features core
 fi
 if [ "$WHICH" = all ] || [ "$WHICH" = weights ]; then
   build weights release-wasm-weights web/pkg-weights meshforge_weights \

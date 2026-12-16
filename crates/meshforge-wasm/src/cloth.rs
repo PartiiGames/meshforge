@@ -522,6 +522,13 @@ impl ClothEngine {
                     .map_err(|e| JsError::new(&e.to_string()))?;
             }
         }
+        // Only release inputs after binding succeeds so a failed build can
+        // be retried. The GPU path can temporarily take the solver out.
+        #[cfg(not(feature = "gpu"))]
+        {
+            self.mesh = Mesh::new();
+            self.pins = Vec::new();
+        }
         self.pins_bound = bound;
         self.sim = Some(sim);
         Ok(())
@@ -570,16 +577,18 @@ impl ClothEngine {
         let mut result = Ok(());
         for _ in 0..frames {
             for (k, m) in self.meta.iter_mut().enumerate() {
-                poses[k] = None;
                 if let (Some(to), Some(from)) = (&m.target, &m.from) {
                     m.done += 1;
                     let t = m.done as f32 / span as f32;
-                    let p = poses[k].insert(Vec::with_capacity(to.len()));
+                    let p = poses[k].get_or_insert_with(|| Vec::with_capacity(to.len()));
+                    p.clear();
                     p.extend(from.iter().zip(to).map(|(a, b)| lerp(*a, *b, t)));
                     if m.done >= span {
                         m.target = None;
                         m.from = None;
                     }
+                } else {
+                    poses[k] = None;
                 }
             }
             let refs: Vec<Option<&[Point3]>> = poses.iter().map(|p| p.as_deref()).collect();

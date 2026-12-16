@@ -634,6 +634,23 @@ fn decode_b64(field: &str, data: &str) -> Result<Vec<u8>, CommandError> {
     base64::decode(s).ok_or_else(|| CommandError::invalid(field, "is not valid base64"))
 }
 
+/// State needed to report changes and track seams across an edit.
+struct EditSnapshot {
+    slots: SlotSnapshot,
+    tags: std::collections::BTreeMap<String, usize>,
+    seam_pairs: Vec<(VertId, VertId)>,
+}
+
+impl EditSnapshot {
+    fn capture(mesh: &Mesh) -> Self {
+        Self {
+            slots: SlotSnapshot::capture(mesh),
+            tags: tags::counts(mesh),
+            seam_pairs: mesh.seam_edges().into_iter().map(|e| mesh.edge_vertices(e)).collect(),
+        }
+    }
+}
+
 /// Alive bitmaps before an edit, to diff slots afterwards.
 struct SlotSnapshot {
     faces: Vec<bool>,
@@ -862,12 +879,15 @@ impl Session {
                 }
                 let collapsed = any_brief && reply::collapse_lines(&mut results, &brief, &cut);
                 let mut out = match failure {
-                    None => json!({"ok": true, "results": results}),
+                    None => json!({"ok": true}),
                     Some((i, e)) => json!({
-                        "ok": false, "results": results,
+                        "ok": false,
                         "failed_index": i, "error": error_json(&e)
                     }),
                 };
+                // Move replies (including any base64 exports) into the envelope.
+                // json! would serialize every Value into another tree.
+                out["results"] = Value::Array(results);
                 if collapsed {
                     out["applied"] = json!(applied);
                 }
@@ -878,7 +898,11 @@ impl Session {
                     named.push(n.to_string());
                 }
                 match self.apply_value(v, &mut touched, &mut any_brief) {
-                    Ok(r) => json!({"ok": true, "result": r}),
+                    Ok(r) => {
+                        let mut out = json!({"ok": true});
+                        out["result"] = r;
+                        out
+                    }
                     Err(e) => json!({"ok": false, "error": error_json(&e)}),
                 }
             }
@@ -1553,19 +1577,24 @@ impl Session {
         rule: tags::TagRule,
         f: impl FnOnce(&mut Mesh) -> OpResult,
     ) -> Result<CommandResult, CommandError> {
-        let name = self.objects[idx].name.clone();
-        self.save_object(tx, &name);
+        self.save_object(tx, &self.objects[idx].name);
         let o = self.obj_mut(idx);
-        let tags_before = tags::counts(&o.mesh);
-        let before = SlotSnapshot::capture(&o.mesh);
-        // Marked seams as vertex pairs, to follow them through the op.
-        let seam_pairs: Vec<(VertId, VertId)> = o
-            .mesh
-            .seam_edges()
-            .into_iter()
-            .map(|e| o.mesh.edge_vertices(e))
-            .collect();
-        let mut outcome = f(&mut o.mesh)?;
+        let before = EditSnapshot::capture(&o.mesh);
+        let outcome = f(&mut o.mesh)?;
+        self.finish_edit(op, idx, before, rule, outcome)
+    }
+
+    // Share the bookkeeping across the many per-operation closure types.
+    fn finish_edit(
+        &mut self,
+        op: &str,
+        idx: usize,
+        snapshot: EditSnapshot,
+        rule: tags::TagRule,
+        mut outcome: edit_ops::OpOutcome,
+    ) -> Result<CommandResult, CommandError> {
+        let EditSnapshot { slots: before, tags: tags_before, seam_pairs } = snapshot;
+        let o = self.obj_mut(idx);
         if !seam_pairs.is_empty() && outcome.seams.is_none() {
             outcome.warnings.extend(seam_drop_warning(
                 op,
@@ -1625,7 +1654,7 @@ impl Session {
         tags::apply(&mut o.mesh, rule, &new_faces, &selected);
         let new_tags = tags::added(&tags_before, &tags::counts(&o.mesh));
         let mut res = self.base_result(op, idx);
-        res.changed_objects = vec![name];
+        res.changed_objects = vec![self.objects[idx].name.clone()];
         res.new_tags = new_tags;
         for (k, v) in [
             ("new_faces", &new_faces),
