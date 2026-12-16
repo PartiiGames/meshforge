@@ -1037,10 +1037,22 @@ fn bend_model_from_start_changes_the_flat_rest_run() {
     let start = sim(json!({"bend_model_from":"start"}));
     assert_eq!(start, sim(json!({"bend_model_from":"start"})));
     assert_ne!(start, target);
+    // A pattern rest with rest_bend "start" has the start's angles: refused,
+    // unless a seam angle makes the seams differ.
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"garment","kind":"dress_form"}));
+    ok(&mut s, json!({"op":"garment","kind":"tshirt","form":"dress_form","target_vertices":600}));
+    let pat = json!({"op":"cloth_simulate","object":"tshirt","rest_from_pattern":true,"rest_bend":"start","bend_model_from":"start",
+                     "frames":1,"substeps":2,"until_rest":false});
+    let e = err(&mut s, pat.clone());
+    assert_eq!(e["field"], "bend_model_from", "{e}");
+    let mut seamed = pat;
+    seamed["seam_bend_deg"] = json!(5);
+    ok(&mut s, seamed);
     let mut s = Session::new();
     ok(&mut s, json!({"op":"create_primitive","kind":"grid","name":"cloth","nx":4,"ny":4,"size_x":0.5,"size_y":0.5}));
     err(&mut s, json!({"op":"cloth_simulate","object":"cloth","bend_model_from":"sideways","frames":1}));
-    // Only with a rest whose angles can differ from the start's.
+    // Only with rest angles other than the start's.
     for extra in [json!({}), json!({"rest_bend":"start"})] {
         let mut cmd = json!({"op":"cloth_simulate","object":"cloth","bend_model_from":"start","frames":1});
         for (k, v) in extra.as_object().unwrap() {
@@ -1050,4 +1062,10 @@ fn bend_model_from_start_changes_the_flat_rest_run() {
         assert_eq!(e["field"], "bend_model_from", "{e}");
     }
     ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","bend_model_from":"start","rest_bend":"flat","frames":1}));
+    // A rest_object with rest_bend "start": the start's angles, refused;
+    // with its own angles (the default), accepted.
+    ok(&mut s, json!({"op":"duplicate","object":"cloth","name":"rest","scale":1.1}));
+    let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","rest_object":"rest","rest_bend":"start","bend_model_from":"start","frames":1}));
+    assert_eq!(e["field"], "bend_model_from", "{e}");
+    ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","rest_object":"rest","bend_model_from":"start","frames":1}));
 }

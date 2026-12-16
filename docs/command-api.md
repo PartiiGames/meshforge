@@ -3302,9 +3302,9 @@ a head, indicative). By default (`bend_model_from: "target"`) every hinge
 flat at rest is isometric; `bend_model_from: "start"` picks the model by
 the start's angle as well, so a hinge bent at the start but flat at rest
 keeps the dihedral model and bends towards flat (more dihedral hinges:
-slower per frame). It needs a rest whose angles can differ from the
-start (`rest_from_pattern`, `rest_object`, or `rest_bend` other than
-`start`). Measured (`examples/cloth_rest.rs`): a T-shirt
+slower per frame). It is refused when the rest angles are the
+start's (no rest, or `rest_bend: "start"`) and no `seam_bend_deg` is
+given, since both choices then pick the same models. Measured (`examples/cloth_rest.rs`): a T-shirt
 sewn from its pattern, pinned at the shoulders and settled on the dress
 form (with arms), holds every size along the cloth (front and back width
 and length, sleeve width and length) within 0.6 % of the pattern with

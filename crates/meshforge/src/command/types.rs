@@ -2025,7 +2025,10 @@ pub enum Command {
         /// Which angle picks each hinge's bending model: `target` (its
         /// rest angle; default) or `start` (isometric only where the start
         /// is flat too, so a hinge bent at the start keeps the dihedral
-        /// model and bends towards its rest).
+        /// model and bends towards its rest). Needs rest angles other than
+        /// the start's: refused when the rest angles resolve to `start`
+        /// (no rest, or `rest_bend: "start"`) and no `seam_bend_deg` is
+        /// given.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bend_model_from: Option<ClothBendModelFrom>,
         /// Edges furthest from their rest length the reply lists (default

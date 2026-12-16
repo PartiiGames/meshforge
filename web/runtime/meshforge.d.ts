@@ -2342,7 +2342,7 @@ declare module "meshforge" {
     rest_from_pattern?: boolean;
     /** Rest bending angles: flat (cut cloth), start (the shape it starts in) or rest_object (its angles); by default rest_object with one, else flat with rest_from_pattern, else start. */
     rest_bend?: "flat" | "start" | "rest_object";
-    /** Which angle picks each hinge's bending model: target (its rest angle) or start (isometric only where the start is flat too, so a hinge bent at the start bends towards its rest); by default target. */
+    /** Which angle picks each hinge's bending model: target (its rest angle) or start (isometric only where the start is flat too, so a hinge bent at the start bends towards its rest); by default target. Refused when the rest angles are the start's and no seam_bend_deg is given. */
     bend_model_from?: "target" | "start";
     /** With rest_from_pattern: rest angle across seams in degrees, positive convex seen from the side the faces face (as on a ball); default as rest_bend. Range >= -180, <= 180. */
     seam_bend_deg?: number;
