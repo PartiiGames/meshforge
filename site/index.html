@@ -71,7 +71,7 @@ main{overflow-wrap:break-word}
 </ul>
 <p>Slower than Blender: <code>uv_unwrap_pack_high</code> (0.66x), three of the small <code>uv_unwrap</code> rows (0.93x each) and <code>decimate_10pct_guard</code> (0.99x). Ten rows use more memory than Blender: the eight UV unwrap and UV project rows (<code>uv_unwrap_pack</code>, <code>uv_unwrap_pack_high</code>, the four small <code>uv_unwrap</code> rows, <code>uv_project_pack</code>, <code>uv_project_body</code>), <code>sweep_pipe_knot</code> (0.82x) and <code>decimate_10pct_guard</code> (0.995x). Every row, slow ones included, is on the <a href="https://github.com/PartiiGames/meshforge#benchmarks-against-blender">full board</a> (<a href="https://github.com/PartiiGames/meshforge/blob/main/bench-results/blender-568f752/board.md">numbers</a>, <a href="https://github.com/PartiiGames/meshforge/blob/main/bench-results/blender-568f752/footprint.md">footprint</a>, <a href="https://github.com/PartiiGames/meshforge/blob/main/bench-blender/README.md">method</a>).</p>
 <p><a href="img/board.png"><img src="img/board.png" width="1920" height="1060" loading="lazy" alt="Bar chart: meshforge against headless Blender 5.0.1, speed-up and peak memory per operation; rows where meshforge is slower or uses more memory are orange"></a></p>
-<p><strong>Measured on main (568f752); the next release includes these changes; 0.4.0 is slower on some rows.</strong></p>
+<p><strong>Measured on main (568f752); 0.5.0 includes these changes (0.4.0 is slower on some rows).</strong></p>
 <p class="small">Board: meshforge at commit 568f752 against headless Blender 5.0.1 (<code>blender -b</code>), on two boat.dev xlarge VMs (16 vCPU, AMD EPYC), 4 threads on each side, Blender and meshforge back to back on the same VM for every row, 4 paired rounds per VM, median of 8. Memory per operation is each op's own peak, measured in a fresh process. Footprint: meshforge at 568f752 (version 0.4.0 on main) against Blender 5.0.1 on x86_64 Linux, median of 3 runs; memory is max RSS. Synthetic and CC0 inputs only.</p>
 </section>
 
@@ -127,7 +127,7 @@ meshforge preview crate.glb -o crate.png --style beauty</code></pre>
 <tr><th>Preview</th><td>a CPU renderer that writes four views to one PNG</td></tr>
 <tr><th>Experimental</th><td><span class="exp">may change</span> garment fitting, face refinement, hair cards and their metrics</td></tr>
 </tbody></table></div>
-<p>Details per release: <a href="https://github.com/PartiiGames/meshforge/blob/main/README.md#what-is-in-040">what is in 0.4.0</a>, <a href="https://github.com/PartiiGames/meshforge/blob/main/CHANGELOG.md">changelog</a>.</p>
+<p>Details per release: <a href="https://github.com/PartiiGames/meshforge/blob/main/README.md#what-is-in-050">what is in 0.5.0</a>, <a href="https://github.com/PartiiGames/meshforge/blob/main/CHANGELOG.md">changelog</a>.</p>
 </section>
 
 <section id="browser">
