@@ -1964,7 +1964,8 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         worst_edges: Option<u32>,
         /// Count the cloth's crossing face pairs (it passing through
-        /// itself) before and after the run (default false).
+        /// itself) before and after the run (default false; each scan is
+        /// capped and charged to the call's work budget).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         check_crossings: Option<bool>,
         /// Where it runs (builds with the `gpu` feature): `cpu` (default,
@@ -2720,8 +2721,10 @@ pub struct ClothInfo {
     pub p95_strain: f32,
     /// Largest positive edge strain (`length / rest - 1`; 0 if no edge is
     /// longer than at rest).
+    #[serde(default)]
     pub max_stretch: f32,
     /// Most negative edge strain (0 if no edge is shorter than at rest).
+    #[serde(default)]
     pub max_compression: f32,
     /// The edges furthest from their rest length (`worst_edges` of them),
     /// largest `|strain|` first.
@@ -2777,17 +2780,25 @@ pub struct ClothEdgeStrain {
 }
 
 /// `cloth_simulate` `check_crossings` result: face pairs of the cloth that
-/// pass through each other (faces sharing a vertex are never counted).
+/// pass through each other (faces sharing an edge are not tested; coplanar
+/// overlap does not count).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ClothCrossings {
     /// Crossing face pairs before the run.
     pub before: usize,
     /// After it.
     pub after: usize,
+    /// Pairs crossing after the run that did not before (compared over
+    /// the first 65,536 pairs of each).
+    pub new: usize,
     /// The first of them before (at most 16, sorted, lower face first).
     pub before_pairs: Vec<[u32; 2]>,
     /// The first after.
     pub after_pairs: Vec<[u32; 2]>,
+    /// True if both scans tested every pair; false if the work cap
+    /// (16,777,216 pairs a scan) stopped one, and the counts are lower
+    /// bounds.
+    pub complete: bool,
 }
 
 /// `cloth_simulate` `regions`: a part of the cloth with its own stiffness.

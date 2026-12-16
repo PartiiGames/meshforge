@@ -8,7 +8,7 @@ use super::{has_normals, select, strip_normals, Saved, Session};
 use crate::modifiers::{ModifierEntry, ModifierKind};
 use crate::math::{add, length, mat4_transform_point, sub, Point3};
 use crate::ops::cloth::{
-    crossings, ClothCollider, ClothError, ClothLook, ClothOptions, ClothSim, LookError, MAX_FRAMES, MAX_SUBSTEPS,
+    crossings_capped, ClothCollider, ClothError, ClothLook, ClothOptions, ClothSim, LookError, MAX_FRAMES, MAX_SUBSTEPS,
 };
 use crate::skin::{euler_xyz_degrees, skin_positions};
 use crate::{Mesh, Skeleton, MAX_COORDINATE};
@@ -33,6 +33,9 @@ pub const MAX_MOTION_KEYS: usize = 4096;
 pub const MAX_WORST_EDGES: u32 = 1024;
 /// Crossing face pairs `check_crossings` lists, before and after.
 pub const CROSSING_PAIRS: usize = 16;
+/// Crossing face pairs `check_crossings` keeps to compare before with
+/// after (8 bytes each).
+pub const CROSSING_COMPARE_PAIRS: usize = 1 << 16;
 
 /// The arguments of a `cloth_simulate` command, in one place.
 pub(super) struct ClothArgs {
@@ -312,6 +315,7 @@ impl Session {
             preset,
             material,
             regions,
+            check_crossings,
             ..
         } = cmd
         else {
@@ -365,8 +369,29 @@ impl Session {
             || regions.as_deref().unwrap_or_default().iter().any(|r| r.shape_stiffness.is_some_and(|s| s > 0.0));
         let levels = if shape_on { shape_levels.unwrap_or(ClothOptions::default().shape_levels) as u64 } else { 0 };
         let stiff = shape_on || solver_iterations.is_some_and(|i| i > 1);
-        let work = crate::ops::cloth::budget::estimate_work(verts, names.len() as u64, tris, moving_tris, frames, substeps, self_collision, levels);
+        let mut work = crate::ops::cloth::budget::estimate_work(verts, names.len() as u64, tris, moving_tris, frames, substeps, self_collision, levels);
         cloth_memory_check(cmd.op_name(), verts, names.len() as u64, tris, self_collision, (stiff, levels), MAX_CLOTH_BYTES)?;
+        // check_crossings: two capped scans of the cloth (before and after),
+        // one at a time beside the simulation.
+        if check_crossings.unwrap_or(false) {
+            use crate::ops::cloth::budget::{crossing_bytes, crossing_work, estimate_bytes};
+            let cloth_tris = self.object(object).map_or(0, |o| {
+                o.mesh.faces().map(|f| o.mesh.face_vertices(f).count().saturating_sub(2) as u64).sum::<u64>()
+            });
+            work = work.saturating_add(crossing_work(cloth_tris, 2));
+            let (c, k) = estimate_bytes(verts, names.len() as u64, tris, self_collision, stiff, levels);
+            let bytes = c.saturating_add(k).saturating_add(crossing_bytes(cloth_tris));
+            if bytes > MAX_CLOTH_BYTES {
+                return Err(CommandError::BudgetExceeded {
+                    op: cmd.op_name().into(),
+                    estimated_faces: bytes,
+                    limit: MAX_CLOTH_BYTES,
+                    limit_kind: Some("cloth_memory".into()),
+                    field: Some("check_crossings".into()),
+                    hint: format!("the crossing check of {cloth_tris} cloth triangles needs about {} MiB beside the simulation; leave check_crossings off, or decimate the cloth", crossing_bytes(cloth_tris) >> 20),
+                });
+            }
+        }
         if work <= MAX_CLOTH_WORK {
             return Ok(());
         }
@@ -567,7 +592,8 @@ impl Session {
             ),
             e => opt_err(e),
         })?;
-        let crossings_before = a.check_crossings.unwrap_or(false).then(|| crossings(&o.mesh));
+        let scan = |m: &Mesh| crossings_capped(m, crate::ops::cloth::CROSSING_MAX_TESTS, CROSSING_COMPARE_PAIRS);
+        let crossings_before = a.check_crossings.unwrap_or(false).then(|| scan(&o.mesh));
         let shape_on = opts.shape_stiffness.iter().any(|&s| s > 0.0);
         if shape_on && sim.shape_clusters().0 == 0 {
             warnings.push(format!(
@@ -683,13 +709,16 @@ impl Session {
         sim.write_back(mesh);
         strip_normals(mesh);
         let crossing_report = crossings_before.map(|before| {
-            let after = crossings(mesh);
+            let after = scan(mesh);
             let first = |v: &[[u32; 2]]| v[..v.len().min(CROSSING_PAIRS)].to_vec();
+            let new = new_crossings(&before.pairs, &after.pairs);
             ClothCrossings {
-                before: before.len(),
-                after: after.len(),
-                before_pairs: first(&before),
-                after_pairs: first(&after),
+                before: before.count,
+                after: after.count,
+                new,
+                before_pairs: first(&before.pairs),
+                after_pairs: first(&after.pairs),
+                complete: before.complete && after.complete,
             }
         });
         if let Some(l) = &look {
@@ -743,10 +772,16 @@ impl Session {
                 names[pin_to.unwrap_or(0)]
             ));
         }
-        if let Some(c) = crossing_report.as_ref().filter(|c| c.after > c.before) {
+        if let Some(c) = crossing_report.as_ref().filter(|c| c.new > 0) {
             warnings.push(format!(
-                "cloth_simulate: the cloth passes through itself at {} face pairs ({} before the run; crossings.after_pairs lists some); raise substeps, or try self_collision (it does not help every drape)",
-                c.after, c.before
+                "cloth_simulate: the run made the cloth pass through itself at {} face pairs that did not cross before ({} cross now, {} did before; crossings.after_pairs lists some); raise substeps, or try self_collision (it does not help every drape)",
+                c.new, c.after, c.before
+            ));
+        }
+        if crossing_report.as_ref().is_some_and(|c| !c.complete) {
+            warnings.push(format!(
+                "cloth_simulate: the crossing check stopped after {} triangle pairs (its work cap), so the crossing counts are lower bounds; check a smaller part of the cloth",
+                crate::ops::cloth::CROSSING_MAX_TESTS
             ));
         }
         if rep.max_strain > 0.25 {
@@ -939,6 +974,13 @@ pub(super) fn cloth_memory_check(
             bytes >> 20
         ),
     })
+}
+
+/// Pairs of `after` that are not in `before` (both sorted): the crossings a
+/// run made, whatever happened to the count (a run can untangle some and
+/// make others).
+pub(super) fn new_crossings(before: &[[u32; 2]], after: &[[u32; 2]]) -> usize {
+    after.iter().filter(|p| before.binary_search(p).is_err()).count()
 }
 
 /// Collider names in first-seen order, each once.

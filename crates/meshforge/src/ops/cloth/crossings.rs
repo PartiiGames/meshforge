@@ -3,10 +3,11 @@
 //!
 //! [`crossings_triangles`] takes a triangle list, builds the crate's BVH
 //! over it (the one [`ClothCollider`](super::ClothCollider) uses) and tests
-//! every pair of triangles whose boxes overlap and that share no vertex
-//! (so neighbours across an edge or a corner never count). [`crossings`]
-//! does the same on a [`Mesh`], faces fanned into triangles, and reports
-//! face pairs.
+//! every pair of triangles whose boxes overlap. [`crossings`] does the same
+//! on a [`Mesh`], faces fanned into triangles, and reports face pairs. The
+//! `_capped` forms bound the work (`max_tests` pairs tested) and the memory
+//! (the first `keep` pairs stored; all are counted) and say whether the
+//! scan finished.
 //!
 //! **The test.** Two triangles cross when an edge of one passes strictly
 //! through the interior of the other: its ends strictly on opposite sides
@@ -16,15 +17,22 @@
 //! Shewchuk's error bound for it ("Adaptive Precision Floating-Point
 //! Arithmetic and Fast Robust Geometric Predicates", 1997): a sign the bound
 //! cannot certify counts as zero. So a reported pair certainly crosses;
-//! touching, coplanar contact and configurations within about `1e-15` of
+//! touching, coplanar overlap and configurations within about `1e-15` of
 //! the coordinates' scale from touching (far below `f32` resolution) do not
 //! count. Two non-coplanar triangles whose interiors meet always have an
 //! edge of one meeting the other, so only such degenerate contacts are left
 //! out.
 //!
+//! **Neighbours.** Triangles sharing an edge are not tested (they always
+//! meet along it). Triangles sharing one vertex `v` (the 1-ring) are: each
+//! one's edge opposite `v` is tested against the other, which finds a fold
+//! that passes through a neighbour (their interiors can only meet along a
+//! segment from `v` that ends on one of those two edges).
+//!
 //! **Determinism.** The predicates are plain `f64` arithmetic (no fused
-//! multiply-add, no platform maths), and the result is sorted, so it is the
-//! same on every platform, with or without `rayon`.
+//! multiply-add, no platform maths) and the scan runs in triangle order on
+//! one thread, stopping at the same pair whatever the platform, so the
+//! count, the pairs kept and `complete` are the same everywhere.
 
 use crate::math::Point3;
 use crate::mesh::Mesh;
@@ -68,6 +76,17 @@ fn orient(a: P, b: P, c: P, d: P) -> i8 {
     }
 }
 
+/// True if segment `p q` passes strictly through the interior of `t`.
+#[inline]
+fn segment_pierces(t: [P; 3], p: P, q: P) -> bool {
+    let sp = orient(t[0], t[1], t[2], p);
+    if sp == 0 || orient(t[0], t[1], t[2], q) != -sp {
+        return false;
+    }
+    let u = orient(p, q, t[0], t[1]);
+    u != 0 && orient(p, q, t[1], t[2]) == u && orient(p, q, t[2], t[0]) == u
+}
+
 /// True if an edge of `s` passes strictly through the interior of `t`
 /// (see the module docs). `side[i]` is the sign of `s[i]` against `t`'s
 /// plane.
@@ -100,11 +119,39 @@ fn tris_cross(t: [P; 3], s: [P; 3]) -> bool {
     edge_pierces(t, s, s_side) || edge_pierces(s, t, t_side)
 }
 
-/// Triangle pairs `[i, j]` (`i < j`, indices into `tris`) of the surface
-/// `tris` over `positions` that pass through each other, sorted; pairs
-/// sharing a vertex are never tested. Triangles with an out-of-range or
-/// repeated vertex are skipped. See the module docs for the test.
-pub fn crossings_triangles(positions: &[Point3], tris: &[[u32; 3]]) -> Vec<[u32; 2]> {
+/// True if triangles `t` and `s`, sharing only their corners `t[a]` and
+/// `s[b]`, cross: the edge of each opposite the shared vertex passes
+/// through the other.
+fn one_ring_cross(t: [P; 3], a: usize, s: [P; 3], b: usize) -> bool {
+    let (t1, t2) = (t[(a + 1) % 3], t[(a + 2) % 3]);
+    let (s1, s2) = (s[(b + 1) % 3], s[(b + 2) % 3]);
+    segment_pierces(s, t1, t2) || segment_pierces(t, s1, s2)
+}
+
+/// Pairs tested by default per scan in `cloth_simulate` and the browser
+/// report (the work bound charged to the call's budget: see
+/// [`super::budget::CROSSING_WORK_PER_TEST`]).
+pub const CROSSING_MAX_TESTS: u64 = 1 << 24;
+
+/// Result of a capped crossing scan.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Crossings {
+    /// Crossing pairs found (all of them when `complete`).
+    pub count: usize,
+    /// The first `keep` of them, sorted, lower index first.
+    pub pairs: Vec<[u32; 2]>,
+    /// Pairs tested (box overlaps, neighbours included).
+    pub tests: u64,
+    /// True if every pair was tested; false if `max_tests` stopped the
+    /// scan (then `count` is a lower bound).
+    pub complete: bool,
+}
+
+/// Scans the triangles in order: for each `i`, the triangles `j > i`
+/// whose boxes overlap it, testing at most `max_tests` pairs in all, and
+/// calls `hits(i, js)` with the `j`s that cross `i` (unsorted; never
+/// empty). Returns `(tests, complete)`.
+fn scan(positions: &[Point3], tris: &[[u32; 3]], max_tests: u64, mut hits: impl FnMut(u32, &mut Vec<u32>)) -> (u64, bool) {
     let n = positions.len();
     let ok = |t: &[u32; 3]| {
         t.iter().all(|&v| (v as usize) < n) && t[0] != t[1] && t[1] != t[2] && t[0] != t[2]
@@ -113,10 +160,11 @@ pub fn crossings_triangles(positions: &[Point3], tris: &[[u32; 3]]) -> Vec<[u32;
     // Invalid triangles get an out-of-range index, which the BVH skips.
     let bvh = Bvh::new(positions, &valid);
     let corners = |t: [u32; 3]| t.map(|v| p64(positions[v as usize]));
-    let of = |i: usize| -> Vec<[u32; 2]> {
-        let t = valid[i];
+    let mut tests = 0u64;
+    let mut js: Vec<u32> = Vec::new();
+    for (i, &t) in valid.iter().enumerate() {
         if t[0] == u32::MAX {
-            return Vec::new();
+            continue;
         }
         let (mut mn, mut mx) = (positions[t[0] as usize], positions[t[0] as usize]);
         for &v in &t[1..] {
@@ -127,38 +175,75 @@ pub fn crossings_triangles(positions: &[Point3], tris: &[[u32; 3]]) -> Vec<[u32;
             }
         }
         let ct = corners(t);
-        let mut out = Vec::new();
-        bvh.for_each_box_overlap(mn, mx, |j| {
+        let mut stopped = false;
+        bvh.for_each_box_overlap_while(mn, mx, |j| {
             if j as usize <= i {
-                return;
+                return true;
             }
+            if tests >= max_tests {
+                stopped = true;
+                return false;
+            }
+            tests += 1;
             let s = valid[j as usize];
-            if s.iter().any(|v| t.contains(v)) {
-                return;
+            // Shared corners: how many, and the last one (t's and s's slot).
+            let (mut shared, mut at) = (0, (0, 0));
+            for a in 0..3 {
+                if let Some(b) = s.iter().position(|v| *v == t[a]) {
+                    shared += 1;
+                    at = (a, b);
+                }
             }
-            if tris_cross(ct, corners(s)) {
-                out.push([i as u32, j]);
+            let cross = match shared {
+                0 => tris_cross(ct, corners(s)),
+                1 => one_ring_cross(ct, at.0, corners(s), at.1),
+                _ => false,
+            };
+            if cross {
+                js.push(j);
             }
+            true
         });
-        out
-    };
-    #[cfg(feature = "rayon")]
-    let mut pairs: Vec<[u32; 2]> = {
-        use rayon::prelude::*;
-        (0..valid.len()).into_par_iter().flat_map_iter(of).collect()
-    };
-    #[cfg(not(feature = "rayon"))]
-    let mut pairs: Vec<[u32; 2]> = (0..valid.len()).flat_map(of).collect();
-    pairs.sort_unstable();
-    pairs
+        if !js.is_empty() {
+            hits(i as u32, &mut js);
+            js.clear();
+        }
+        if stopped {
+            return (tests, false);
+        }
+    }
+    (tests, true)
 }
 
-/// Face pairs `[f, g]` (`f < g`, raw face ids) of `mesh` that pass through
-/// each other, sorted: faces fanned into triangles as the cloth does, and a
-/// pair listed once if any of their triangles cross ([`crossings_triangles`]:
-/// triangles sharing a vertex are never tested, so neither are faces
-/// sharing an edge or a corner where they meet).
-pub fn crossings(mesh: &Mesh) -> Vec<[u32; 2]> {
+/// [`crossings_triangles`] testing at most `max_tests` pairs and keeping
+/// the first `keep` pairs (all are counted).
+pub fn crossings_triangles_capped(positions: &[Point3], tris: &[[u32; 3]], max_tests: u64, keep: usize) -> Crossings {
+    let mut out = Crossings::default();
+    let (tests, complete) = scan(positions, tris, max_tests, |i, js| {
+        out.count += js.len();
+        if out.pairs.len() < keep {
+            js.sort_unstable();
+            let room = keep - out.pairs.len();
+            out.pairs.extend(js.iter().take(room).map(|&j| [i, j]));
+        }
+    });
+    out.tests = tests;
+    out.complete = complete;
+    out
+}
+
+/// Triangle pairs `[i, j]` (`i < j`, indices into `tris`) of the surface
+/// `tris` over `positions` that pass through each other, sorted. Pairs
+/// sharing an edge are not tested; pairs sharing one vertex are tested
+/// across it (module docs). Triangles with an out-of-range or repeated
+/// vertex are skipped.
+pub fn crossings_triangles(positions: &[Point3], tris: &[[u32; 3]]) -> Vec<[u32; 2]> {
+    crossings_triangles_capped(positions, tris, u64::MAX, usize::MAX).pairs
+}
+
+/// [`crossings`] testing at most `max_tests` triangle pairs and keeping
+/// the first `keep` face pairs (all are counted).
+pub fn crossings_capped(mesh: &Mesh, max_tests: u64, keep: usize) -> Crossings {
     let ht = mesh.triangulate();
     let tris: Vec<[u32; 3]> = ht
         .iter()
@@ -168,33 +253,68 @@ pub fn crossings(mesh: &Mesh) -> Vec<[u32; 2]> {
         .iter()
         .map(|t| mesh.face(t[0]).map_or(u32::MAX, |f| f.raw()))
         .collect();
-    let mut pairs: Vec<[u32; 2]> = crossings_triangles(mesh.positions(), &tris)
-        .into_iter()
-        .map(|[i, j]| {
-            let (f, g) = (face[i as usize], face[j as usize]);
-            [f.min(g), f.max(g)]
-        })
-        .filter(|[f, g]| f != g)
-        .collect();
-    pairs.sort_unstable();
-    pairs.dedup();
-    pairs
+    drop(ht);
+    // Faces come in id order, each one's triangles together, and a pair is
+    // found from its lower triangle, so a face pair `[f, g]` (`f < g`) is
+    // found while the scan is in face `f`: count face `f`'s distinct `g`s
+    // when the scan leaves it.
+    let mut out = Crossings::default();
+    let mut cur = u32::MAX;
+    let mut gs: Vec<u32> = Vec::new();
+    let flush = |f: u32, gs: &mut Vec<u32>, out: &mut Crossings| {
+        gs.sort_unstable();
+        gs.dedup();
+        out.count += gs.len();
+        let room = keep.saturating_sub(out.pairs.len());
+        out.pairs.extend(gs.iter().take(room).map(|&g| [f, g]));
+        gs.clear();
+    };
+    let (tests, complete) = scan(mesh.positions(), &tris, max_tests, |i, js| {
+        let f = face[i as usize];
+        if f != cur {
+            if cur != u32::MAX {
+                flush(cur, &mut gs, &mut out);
+            }
+            cur = f;
+        }
+        gs.extend(js.iter().map(|&j| face[j as usize]).filter(|&g| g != f));
+    });
+    if cur != u32::MAX {
+        flush(cur, &mut gs, &mut out);
+    }
+    out.tests = tests;
+    out.complete = complete;
+    out
+}
+
+/// Face pairs `[f, g]` (`f < g`, raw face ids) of `mesh` that pass through
+/// each other, sorted: faces fanned into triangles as the cloth does, and a
+/// pair listed once if any of their triangles cross ([`crossings_triangles`]:
+/// triangles sharing an edge are not tested, triangles sharing one vertex
+/// are tested across it).
+pub fn crossings(mesh: &Mesh) -> Vec<[u32; 2]> {
+    crossings_capped(mesh, u64::MAX, usize::MAX).pairs
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Brute force over every pair, with the same predicate.
+    /// Brute force over every pair, with the same predicates and rules.
     fn brute(pos: &[Point3], tris: &[[u32; 3]]) -> Vec<[u32; 2]> {
         let c = |t: [u32; 3]| t.map(|v| p64(pos[v as usize]));
         let mut out = Vec::new();
         for i in 0..tris.len() {
             for j in i + 1..tris.len() {
-                if tris[j].iter().any(|v| tris[i].contains(v)) {
-                    continue;
-                }
-                if tris_cross(c(tris[i]), c(tris[j])) {
+                let (t, s) = (tris[i], tris[j]);
+                let shared: Vec<(usize, usize)> =
+                    (0..3).filter_map(|a| s.iter().position(|v| *v == t[a]).map(|b| (a, b))).collect();
+                let cross = match shared[..] {
+                    [] => tris_cross(c(t), c(s)),
+                    [(a, b)] => one_ring_cross(c(t), a, c(s), b),
+                    _ => false,
+                };
+                if cross {
                     out.push([i as u32, j as u32]);
                 }
             }
@@ -240,24 +360,98 @@ mod tests {
     }
 
     #[test]
-    fn shared_vertex_and_edge_pairs_are_not_counted() {
-        // A folded-over fan: triangles sharing an edge or a corner that
-        // fold through each other's planes are never tested.
+    fn one_ring_folds_count_and_shared_edges_are_not_tested() {
         let pos = vec![
             [0.0, 0.0, 0.0],
             [1.0, 0.0, 0.0],
             [0.0, 0.0, 1.0],
             [0.5, -1.0, 0.2],
             [0.6, 1.0, 0.2],
+            [-1.0, 0.0, -0.2],
+            [-0.2, 0.0, -1.0],
         ];
-        // [0,1,2] and [0,3,4] share vertex 0, and [0,3,4]'s edge 3-4 passes
-        // through [0,1,2]; [0,1,2] and [1,2,3] share edge 1-2.
-        let tris = [[0, 1, 2], [0, 3, 4], [1, 2, 3]];
-        assert!(crossings_triangles(&pos, &tris).is_empty());
-        // The same edge 3-4 on a triangle with its own third vertex does.
+        // Sharing vertex 0, [0,3,4]'s edge 3-4 (opposite 0) passes through
+        // [0,1,2]: a fold through a 1-ring neighbour.
+        assert_eq!(crossings_triangles(&pos, &[[0, 1, 2], [0, 3, 4]]), vec![[0, 1]]);
+        assert_eq!(crossings_triangles(&pos, &[[0, 3, 4], [0, 1, 2]]), vec![[0, 1]]);
+        // Sharing vertex 0 and lying flat beside it: no crossing.
+        assert!(crossings_triangles(&pos, &[[0, 1, 2], [0, 5, 6]]).is_empty());
+        // Sharing edge 1-2: never tested, however the second one folds.
+        assert!(crossings_triangles(&pos, &[[0, 1, 2], [1, 2, 3]]).is_empty());
+        assert!(crossings_triangles(&pos, &[[0, 1, 2], [2, 1, 4]]).is_empty());
+        // The same edge 3-4 on a triangle with its own third vertex.
         let mut pos2 = pos.clone();
         pos2.push([0.4, 0.0, -0.5]);
-        assert_eq!(crossings_triangles(&pos2, &[[0, 1, 2], [5, 3, 4]]), vec![[0, 1]]);
+        assert_eq!(crossings_triangles(&pos2, &[[0, 1, 2], [7, 3, 4]]), vec![[0, 1]]);
+    }
+
+    #[test]
+    fn fans_flat_and_folded() {
+        // An n-gon fanned from its centre: every pair shares the centre.
+        let n = 400u32;
+        let mut pos = vec![[0.0f32, 0.0, 0.0]];
+        for k in 0..n {
+            let a = std::f32::consts::TAU * k as f32 / n as f32;
+            pos.push([a.cos(), 0.0, a.sin()]);
+        }
+        let tris: Vec<[u32; 3]> = (0..n).map(|k| [0, 1 + k, 1 + (k + 1) % n]).collect();
+        let flat = crossings_triangles_capped(&pos, &tris, u64::MAX, 16);
+        assert_eq!((flat.count, flat.complete), (0, true));
+        // Rim vertices lifted up and down in turn, then the fan wound twice
+        // round (each rim point at twice its angle): it passes through
+        // itself, every crossing in the 1-ring of the centre.
+        let mut twice = pos.clone();
+        for k in 0..n as usize {
+            let a = 2.0 * std::f32::consts::TAU * k as f32 / n as f32;
+            twice[1 + k] = [a.cos(), if k % 2 == 0 { 0.05 } else { -0.05 }, a.sin()];
+        }
+        let all = crossings_triangles(&twice, &tris);
+        assert!(!all.is_empty());
+        assert_eq!(all, brute(&twice, &tris));
+    }
+
+    #[test]
+    fn capped_scans_keep_counting_and_stop_at_the_same_pair() {
+        // A sheet's triangles over vertices thrown at random into a 1 mm
+        // cube: crumpled into a ball, most boxes overlapping most others.
+        let n = 20;
+        let mut s = 7u32;
+        let mut rnd = || {
+            s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+            (s >> 8) as f32 / (1u32 << 24) as f32 * 1e-3
+        };
+        let pos: Vec<Point3> = (0..n * n).map(|_| [rnd(), rnd(), rnd()]).collect();
+        let mut tris = Vec::new();
+        for j in 0..n - 1 {
+            for i in 0..n - 1 {
+                let v = (j * n + i) as u32;
+                tris.push([v, v + 1, v + n as u32]);
+                tris.push([v + 1, v + n as u32 + 1, v + n as u32]);
+            }
+        }
+        let full = crossings_triangles_capped(&pos, &tris, u64::MAX, usize::MAX);
+        assert!(full.complete && full.count > 20, "{} crossings", full.count);
+        assert_eq!(full.pairs, brute(&pos, &tris));
+        // Keep few: the same count, the first pairs.
+        let few = crossings_triangles_capped(&pos, &tris, u64::MAX, 5);
+        assert_eq!((few.count, few.tests, few.complete), (full.count, full.tests, true));
+        assert_eq!(few.pairs, full.pairs[..5]);
+        // Cap the tests: stops there, a lower count, the same every run.
+        let cap = full.tests / 3;
+        let part = crossings_triangles_capped(&pos, &tris, cap, 5);
+        assert!(!part.complete && part.tests == cap && part.count < full.count, "{part:?}");
+        assert_eq!(part, crossings_triangles_capped(&pos, &tris, cap, 5));
+        // Flattened onto a plane: coplanar overlap does not count (and
+        // every box still overlaps others).
+        let flat: Vec<Point3> = pos.iter().map(|p| [p[0], 0.0, p[2]]).collect();
+        assert_eq!(crossings_triangles_capped(&flat, &tris, u64::MAX, 5).count, 0);
+        // Face pairs of the mesh agree (one triangle per face).
+        let idx: Vec<u32> = tris.iter().flatten().copied().collect();
+        if let Ok(m) = Mesh::from_triangles(&pos, &idx) {
+            if m.num_faces() == tris.len() {
+                assert_eq!(crossings_capped(&m, u64::MAX, 5).count, full.count);
+            }
+        }
     }
 
     #[test]

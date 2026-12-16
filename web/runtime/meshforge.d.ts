@@ -127,7 +127,7 @@ declare module "meshforge" {
     /** shrinkwrap: what moved (flipped: faces turned over; missed: project-mode vertices whose normal line missed). */
     fit?: { target: string; moved: number; max_displacement: number; flipped: number; flipped_faces?: number[]; missed?: number; degenerate?: number; self_intersections?: number };
     /** cloth_simulate: how the simulation went (strain: stretch past rest length, 0.01 = 1 %; penetrations: cloth vertices left inside a collider). */
-    cloth?: { material: string; frames: number; seconds: number; at_rest: boolean; rest_frame?: number; rms_speed: number; max_strain: number; p95_strain: number; max_stretch: number; max_compression: number; worst_edges?: ClothEdgeStrain[]; crossings?: { before: number; after: number; before_pairs: Array<[number, number]>; after_pairs: Array<[number, number]> }; pinned: number; penetrations: number; max_penetration?: number; colliders?: string[]; moving?: string[]; pins_bound?: number; pin_drift?: number };
+    cloth?: { material: string; frames: number; seconds: number; at_rest: boolean; rest_frame?: number; rms_speed: number; max_strain: number; p95_strain: number; max_stretch: number; max_compression: number; worst_edges?: ClothEdgeStrain[]; crossings?: { before: number; after: number; new: number; before_pairs: Array<[number, number]>; after_pairs: Array<[number, number]>; complete: boolean }; pinned: number; penetrations: number; max_penetration?: number; colliders?: string[]; moving?: string[]; pins_bound?: number; pin_drift?: number };
     /** snap_to_surface: where the anchor landed, the surface normal there, the move and the turn. */
     snap?: { target: string; point: Vec3; normal: Vec3; translate: Vec3; rotation_deg: number };
     /** check_poke_through: garment vertices inside the body (deepest samples) and crossing triangle pairs. */
@@ -390,7 +390,7 @@ declare module "meshforge" {
   export interface ClothReportOptions {
     /** Worst edges to list, 0..1024 (8 shows where it stretches most). Default 0. */
     worstEdges?: number;
-    /** Check the cloth for crossing triangle pairs now (report.crossings). About 15 ms on a 6k-vertex shirt. Default false. */
+    /** Check the cloth for crossing triangle pairs now (report.crossings; coplanar overlap is not counted). About @TIMING@ ms on a 6k-vertex shirt. Default false. */
     crossings?: boolean;
   }
   /** Cloth.report(): the simulation so far. */
@@ -411,8 +411,8 @@ declare module "meshforge" {
     max_compression: number;
     /** The edges furthest from their rest length (report({worstEdges: n}); empty unless asked), largest |strain| first. */
     worst_edges: ClothEdgeStrain[];
-    /** report({crossings: true}) only: triangle pairs (of indices: triangle t is indices[3t..3t+3]) passing through each other now; triangles sharing a vertex never count; the first 16 pairs, sorted. */
-    crossings?: { count: number; pairs: Array<[number, number]> };
+    /** report({crossings: true}) only: triangle pairs (of indices: triangle t is indices[3t..3t+3]) passing through each other now; triangles sharing an edge are not tested, coplanar overlap is not counted; the first 16 pairs, sorted; complete false if the scan stopped at its cap of 16,777,216 tested pairs (count is then a lower bound). */
+    crossings?: { count: number; pairs: Array<[number, number]>; complete: boolean };
     pinned: number;
     pins_bound: number;
     pin_drift: number;
@@ -2303,7 +2303,7 @@ declare module "meshforge" {
     shape_levels?: number;
     /** Edges furthest from their rest length listed in the reply's worst_edges ({a, b: vertices, rest, length, strain = length / rest - 1}, largest |strain| first; 8 shows where it stretches most); 0: none, the list is left out (max_stretch and max_compression are always there). Default 0. Range >= 0, <= 1024. */
     worst_edges?: number;
-    /** Count the cloth's face pairs that pass through each other (faces sharing a vertex never count) before and after the run: reply crossings {before, after, before_pairs, after_pairs} (the first 16 pairs, sorted), and a warning if the run added some. About 15 ms on a 6k-vertex shirt. Default false. */
+    /** Count the cloth's face pairs that pass through each other before and after the run (faces sharing an edge are not tested; coplanar overlap is not counted): reply crossings {before, after, new, before_pairs, after_pairs, complete} (the first 16 pairs, sorted; new: pairs crossing after that did not before; complete false if a scan stopped at its cap of 16,777,216 tested pairs), and a warning if the run made new ones. About @TIMING@ ms a scan on the default 6k-vertex shirt; charged to the call's work budget. Default false. */
     check_crossings?: boolean;
   }
   /** Adds a hair object: guide strands grown straight along the smooth normal of a mesh (Blender's Generate Hair Curves). Roots are attached to the surface's triangles and spread evenly (stratified, seeded). Returns hair {kind, strands, points, points_per_strand, surface, length [min, mean, max], radius, colored}. Hair objects take hair_* ops, query, export_glb (LINES primitive with _RADIUS), rename_object and delete_object; mesh ops refuse them.

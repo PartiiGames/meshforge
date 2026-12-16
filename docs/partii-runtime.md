@@ -683,10 +683,12 @@ Indices must be whole numbers (`1.5` or `NaN` is refused, not rounded).
 with `worst_edges`, empty unless asked for), pins and penetrations.
 `cloth.report({ worstEdges: 8, crossings: true })` lists the 8 edges
 furthest from their rest length (`{a, b, rest, length, strain}`,
-largest `|strain|` first) and adds `crossings: {count, pairs}`:
+largest `|strain|` first) and adds `crossings: {count, pairs, complete}`:
 the triangle pairs of `cloth.indices` (triangle `t` is indices
-`3t..3t+3`) passing through each other now, triangles sharing a vertex
-never counted, the first 16 pairs (about 12 ms on a 6k-vertex shirt).
+`3t..3t+3`) passing through each other now (triangles sharing an edge
+are not tested; coplanar overlap is not counted), the first 16 pairs;
+`complete` is false if the scan stopped at its cap of 16,777,216 tested
+pairs (about @TIMING@ ms on a 6k-vertex shirt).
 
 `backend`: `"auto"` (the default) picks the best solver available, `"cpu"`
 the wasm solver, `"gpu"` a GPU solver once one is in the build (until then

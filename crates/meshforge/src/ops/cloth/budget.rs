@@ -97,3 +97,34 @@ pub fn estimate_work(verts: u64, colliders: u64, tris: u64, moving_tris: u64, fr
         .saturating_add(verts.saturating_mul(sc * super::SELF_RING_CAP as u64))
         .saturating_add(moving_tris.saturating_mul(frames).saturating_mul(substeps))
 }
+
+/// Work charged per pair a crossing scan tests, in vertex-substeps (see
+/// [`MAX_CLOTH_WORK`]): a scan's whole time divided by the pairs it tests
+/// is at most about one vertex-substep on the worst layouts, every box
+/// overlapping most others (a 6000-gon fanned from a corner, a sheet
+/// crumpled into a ball: `tests_report::crossing_test_cost`).
+pub const CROSSING_WORK_PER_TEST: u64 = 1;
+/// Heap of one crossing scan per cloth triangle at its peak (the
+/// triangulation, the BVH and the scan's scratch, 16 pairs kept): 177 to
+/// 193 bytes on 80x80 sheets, a 6000-gon and a sheet crumpled into a ball,
+/// measured with a counting allocator (tests/cloth_sim_alloc.rs). The
+/// command keeps up to 65,536 pairs a scan to compare before with after:
+/// at most 512 KiB more, inside the headroom of [`MAX_CLOTH_BYTES`].
+pub const CROSSING_BYTES_PER_TRI: u64 = 256;
+
+/// The work of `scans` crossing scans of a cloth of `tris` triangles, each
+/// capped at [`super::CROSSING_MAX_TESTS`] pairs (and never more than
+/// every pair once). Saturating.
+pub fn crossing_work(tris: u64, scans: u64) -> u64 {
+    let pairs = tris.saturating_mul(tris.saturating_sub(1)) / 2;
+    pairs
+        .min(super::CROSSING_MAX_TESTS)
+        .saturating_mul(CROSSING_WORK_PER_TEST)
+        .saturating_mul(scans)
+}
+
+/// The heap of one crossing scan of a cloth of `tris` triangles
+/// ([`CROSSING_BYTES_PER_TRI`] each). Saturating.
+pub fn crossing_bytes(tris: u64) -> u64 {
+    tris.saturating_mul(CROSSING_BYTES_PER_TRI)
+}

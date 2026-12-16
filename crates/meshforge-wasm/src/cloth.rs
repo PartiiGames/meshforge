@@ -17,8 +17,8 @@
 use meshforge::ops::cloth::budget;
 use meshforge::ops::cloth::presets::{shape_stiffness_of, SHAPE_PRESETS};
 use meshforge::ops::cloth::{
-    crossings_triangles, fabric_preset, ClothCollider, ClothOptions, ClothReport, ClothSim,
-    FabricPreset,
+    crossings_triangles_capped, fabric_preset, ClothCollider, ClothOptions, ClothReport, ClothSim,
+    FabricPreset, CROSSING_MAX_TESTS,
 };
 use meshforge::{Mesh, Point3};
 use serde_json::{json, Map, Value};
@@ -664,10 +664,12 @@ impl ClothEngine {
     }
 
     /// `report_json` with `worst_edges` edges listed (0..=1024) and, with
-    /// `crossings`, `crossings: {count, pairs}`: the triangle pairs of
-    /// `indices()` (triangle `t` is indices `3t..3t+3`) that pass through
-    /// each other now, triangles sharing a vertex never counted; the first
-    /// 16 pairs, sorted.
+    /// `crossings`, `crossings: {count, pairs, complete}`: the triangle
+    /// pairs of `indices()` (triangle `t` is indices `3t..3t+3`) that pass
+    /// through each other now (triangles sharing an edge are not tested;
+    /// coplanar overlap does not count); the first 16 pairs, sorted;
+    /// `complete` false if the scan stopped at its cap of 16,777,216 tested
+    /// pairs (then `count` is a lower bound).
     pub fn report_json_with(&self, worst_edges: u32, crossings: bool) -> Result<String, JsError> {
         let o = ReportOpts::new(worst_edges, crossings).map_err(|m| JsError::new(&m))?;
         Ok(self.report_value(self.sim.as_ref(), o).to_string())
@@ -755,11 +757,8 @@ impl ClothEngine {
         if o.crossings {
             let pos = sim.map_or(&self.start[..], |s| s.positions());
             let tris: Vec<[u32; 3]> = self.tris.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
-            let pairs = crossings_triangles(pos, &tris);
-            v["crossings"] = json!({
-                "count": pairs.len(),
-                "pairs": pairs[..pairs.len().min(CROSSING_PAIRS)],
-            });
+            let c = crossings_triangles_capped(pos, &tris, CROSSING_MAX_TESTS, CROSSING_PAIRS);
+            v["crossings"] = json!({"count": c.count, "pairs": c.pairs, "complete": c.complete});
         }
         v
     }

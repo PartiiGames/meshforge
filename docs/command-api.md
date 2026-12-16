@@ -3162,16 +3162,22 @@ rest length, largest `|strain|` first, each `{a, b, rest, length,
 strain}` with `a`, `b` its vertices.
 
 `check_crossings: true` checks whether the cloth passes through itself,
-before and after the run: `crossings: {before, after, before_pairs,
-after_pairs}`, the counts of face pairs that cross and the first 16 of
-each (sorted, lower face first), with a warning if the run added some.
-Faces sharing a vertex never count, and neither do touching or coplanar
-contact: two faces cross when an edge of one passes through the
-interior of the other, decided by sign tests with an error bound
-(`meshforge::ops::cloth::crossings`; a BVH over the triangles). On the
-default 5,937-vertex `garment` T-shirt (11,680 triangles) one check
-takes about 12 ms; that shirt, as placed, already crosses itself at 68
-face pairs (the first listed at the shoulders).
+before and after the run: `crossings: {before, after, new, before_pairs,
+after_pairs, complete}`, the counts of face pairs that cross, how many
+cross after the run that did not before (`new`), and the first 16 of
+each (sorted, lower face first), with a warning if the run made new
+ones. Two faces cross when an edge of one passes through the interior
+of the other, decided by sign tests with an error bound
+(`meshforge::ops::cloth::crossings`; a BVH over the triangles). Faces
+sharing an edge are not tested; faces sharing one vertex are (a fold
+through a neighbour counts); touching and coplanar overlap are not
+counted. Each scan tests at most 16,777,216 triangle pairs (charged to
+the call's work budget, with its memory to the memory budget); if one
+stops there, `complete` is false, the counts are lower bounds and a
+warning says so. On the default 5,937-vertex `garment` T-shirt (11,680
+triangles) one scan takes about @TIMING@ ms (@TIMINGJOB@); that shirt, as
+placed, already crosses itself (@SHIRT@ face pairs, the first listed at
+the shoulders).
 
 A curtain pinned along its top edge (the grid stands in the xy plane):
 

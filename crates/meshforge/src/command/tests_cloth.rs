@@ -799,10 +799,34 @@ fn reply_lists_worst_edges_and_opt_in_crossings() {
     assert_eq!(c["crossings"]["before"], 0, "{c}");
     assert!(c["crossings"]["after"].as_u64().is_some(), "{c}");
     assert!(c["crossings"]["before_pairs"].as_array().unwrap().is_empty(), "{c}");
+    assert_eq!(c["crossings"]["complete"], true, "{c}");
+    assert_eq!(c["crossings"]["new"], c["crossings"]["after"], "{c}");
     let r = run(json!({"worst_edges":0}));
     assert!(r["result"]["cloth"].get("worst_edges").is_none(), "{r}");
     let r = run(json!({"worst_edges":2000}));
     assert_eq!(r["error"]["field"], "worst_edges", "{r}");
     // The same call, the same reply.
     assert_eq!(run(json!({"check_crossings":true})), run(json!({"check_crossings":true})));
+}
+
+/// The crossing warning compares the pairs, not the counts: a run that
+/// untangles one pair and makes another has made a new crossing.
+#[test]
+fn new_crossings_compare_sets() {
+    use super::cloth_cmd::new_crossings;
+    assert_eq!(new_crossings(&[[0, 1], [2, 3]], &[[0, 1], [2, 3]]), 0);
+    assert_eq!(new_crossings(&[[0, 1], [2, 3]], &[[0, 1], [4, 5]]), 1);
+    assert_eq!(new_crossings(&[[0, 1], [2, 3]], &[]), 0);
+    assert_eq!(new_crossings(&[], &[[0, 1], [1, 2]]), 2);
+}
+
+/// `check_crossings` charges two capped scans to the work budget.
+#[test]
+fn crossing_scans_are_charged() {
+    use crate::ops::cloth::budget::crossing_work;
+    use crate::ops::cloth::CROSSING_MAX_TESTS;
+    assert_eq!(crossing_work(0, 2), 0);
+    assert_eq!(crossing_work(100, 2), 2 * 4950);
+    assert_eq!(crossing_work(1 << 20, 2), 2 * CROSSING_MAX_TESTS);
+    const { assert!(2 * CROSSING_MAX_TESTS < cloth_cmd::MAX_CLOTH_WORK / 4) };
 }

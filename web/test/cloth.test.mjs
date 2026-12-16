@@ -85,6 +85,7 @@ test('report: strain extremes, worst edges, opt-in crossings', async () => {
   const x = cloth.report({ worstEdges: 3, crossings: true });
   assert.deepEqual(x.worst_edges, r.worst_edges.slice(0, 3));
   assert.equal(typeof x.crossings.count, 'number');
+  assert.equal(x.crossings.complete, true);
   assert.ok(x.crossings.pairs.length === Math.min(16, x.crossings.count));
   for (const [i, j] of x.crossings.pairs) assert.ok(i < j && j < cloth.indices.length / 3);
   assert.deepEqual(cloth.report({ worstEdges: 3, crossings: true }), x);
@@ -99,7 +100,7 @@ test('report: strain extremes, worst edges, opt-in crossings', async () => {
     colliders: [],
     pins: [],
   });
-  assert.deepEqual(two.report({ crossings: true }).crossings, { count: 1, pairs: [[0, 1]] });
+  assert.deepEqual(two.report({ crossings: true }).crossings, { count: 1, pairs: [[0, 1]], complete: true });
   two.free();
 });
 
