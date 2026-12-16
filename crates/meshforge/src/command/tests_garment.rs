@@ -554,6 +554,16 @@ fn cap_pattern_band_is_checked() {
         assert_eq!(e["field"], "pattern", "{e}");
         assert!(e["message"].as_str().unwrap().contains(why), "{e}");
     }
+    // A '.' in a name would make garment.edges keys collide.
+    let mut dotted = pat(json!([]));
+    dotted["panels"][0]["name"] = json!("a.x");
+    dotted["seams"] = json!([]);
+    let e = err(&mut s, json!({"op":"garment","kind":"cap","target_vertices":800,"pattern":dotted}));
+    assert!(e["field"] == "pattern" && e["message"].as_str().unwrap().contains("'.'"), "{e}");
+    let mut dotted = pat(json!([]));
+    dotted["panels"][1]["edges"][0]["name"] = json!("bottom.l");
+    let e = err(&mut s, json!({"op":"garment","kind":"cap","target_vertices":800,"pattern":dotted}));
+    assert!(e["field"] == "pattern" && e["message"].as_str().unwrap().contains("'.'"), "{e}");
     // Both bottoms: the band loop, as without `band`.
     let r = run(&mut s, json!({"op":"garment","kind":"cap","name":"c","target_vertices":800,"pattern":pat(json!([["a","bottom"],["b","bottom"]]))}));
     assert_eq!(r["ok"], true, "{r}");

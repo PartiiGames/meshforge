@@ -2027,10 +2027,12 @@ A garment sewn from a pattern, as a new object. `kind`:
   (`cap.band_scale` says by how much); the head form, the hat block and
   the placement are the round ones carried onto that shape by scaling
   each azimuth's distance from the axis, so an oval band gets an oval
-  head. A cap finer than 3000 vertices is shaped at 3000 and carried over
-  in pattern space (the shaping's sweep and substep counts are tuned
-  there: a 12k-vertex crown shaped at its own resolution caved in at the
-  back), so every resolution gets the same crown. The result is Y up,
+  head. A cap finer than 3000 vertices is shaped and settled at 3000 and
+  carried over in pattern space (the shaping's sweep and substep counts
+  are tuned there: a 12k-vertex crown shaped at its own resolution caved
+  in at the back), so every resolution gets the same crown: the
+  3000-vertex crown interpolated inside each coarse triangle, with no
+  finer drape or ripple of its own (`settle_frames` is the coarse run's). The result is Y up,
   front +Z, the band at y = 0 (round: the circle of radius
   `cap.band_radius`). Use it as the rest shape: simulate with `preset` `twill` and
   shape matching (`structured`: `shape_stiffness` 1e5 on the front panels,
@@ -2106,7 +2108,8 @@ panels), `crown` (the others), `band` (the faces on the band) and
 panel its own bend, stretch or shape stiffness), `pins` = the band loop,
 `garment.edges` every pattern edge's welded vertex ids start to end keyed
 `panel.edge` (`"back_l.left"`; each edge as meshed, about its length over
-`spacing` ids: a few thousand in all on the largest cap), and
+`spacing` ids: a few thousand in all on the largest cap; so keys stay
+unique, a pattern's panel and edge names may not contain `.`), and
 `garment.cap` measures the shaped cap against its
 pattern and the head: `pattern_circumference` and `circumference` (the band's length
 flat and on the cap), `band_stretch` (`circumference / pattern_circumference - 1`) and `seam_stretch` (over the seams, `sewn / flat - 1` furthest from 0, flat the mean of the seam's two edges; negative: sewn short), `block_height` and `crown_height` (band to the
@@ -2120,22 +2123,22 @@ centre line, at heights 0.2, 0.4, 0.6, 0.8 x the band's radius),
 `head_gap_mean`, `head_gap_max` (how far the crown is from the head) and
 `head_contact` (the share of it within 6 mm of the head), and
 `cut_lines`: per panel, its outline plus `seam_allowance`, for cutting.
-Measured at 3,000 vertices on a 58 cm head: structured, front stand-off
-26 mm at 74 mm above the band; soft, 5 mm, with all of the crown on the
-head.
+Measured at 1,500 vertices on a 58 cm head: structured, front stand-off
+27 mm at 74 mm above the band; soft, 12 mm, 55 % of the crown within
+contact of the head, 6.2 mm mean gap.
 
-The shaped crown is smoothed before the solver takes it as its rest
-(the length-only relaxation would leave a sawtooth along the seams), so
-the cloth holds a smooth crown shorter than it was cut
-(`p95_compression`, 95 % of the edges at most this much short: soft
-caps about 10 %, structured about 14 %, five panels 9-15 %). Over 5 % it
-comes with a warning ("the crown is held shorter than its pattern: 95 %
-of its edges are at most N % shorter"); a rest shape apart from the
-start shape, which removes it, is not there yet. Also measured:
-`seam_turn_max` (the largest turn along a seam line, degrees: 30
-structured, 22 soft), `roughness_seam` and `roughness_off_seam` (mean
-umbrella Laplacian along the normal, m), `back_head_contact` (the share
-of the non-front panels within 6 mm of the head: 68 % structured). A seam
+The shaped crown is smoothed (the length-only relaxation would leave a
+sawtooth along the seams) and then settled on the head with the flat
+pattern as the cloth's rest, so the settle gives back the length the
+relaxation and smoothing took (`p95_compression`, 95 % of the edges at
+most this much short: about 0.02). Over 5 % it comes with a warning
+("the crown is held shorter than its pattern: 95 % of its edges are at
+most N % shorter"). Also measured: `seam_turn_max` (the largest turn
+along a seam line, degrees: about 13 structured, 15 soft),
+`roughness_seam` and `roughness_off_seam` (mean umbrella Laplacian along
+the normal, m), `back_head_contact` (the share of the non-front panels
+within 6 mm of the head: 13 % structured, whose blocked front holds the
+crown off the back too; 55 % soft). A seam
 turning more than 60° at a point is named in a warning, and so is a
 structured cap with no `front` panel (nothing is stiffened). Five panels
 are experimental: the wide front panel's seams hook at two points
@@ -2150,7 +2153,7 @@ are experimental: the wide front panel's seams hook at two points
 | `seam_allowance` | 0.01 | allowance outside the seam line in `cut_lines`, 0..0.03 |
 | `structured` | true | front panels stiffened and blocked to stand off the forehead; false: soft, the crown on the head |
 | `pattern` | | your own crown, instead of the drafted one (not with `panel_count`, `circumference`, `crown_height`) |
-| `band_shape` | round | `{"oval": [half_x, half_z]}` or `{"curve": [[x, z], ...]}` (see above): the band's shape, scaled to its length; refused (`invalid_argument`, field `band_shape`) when not one of those, half axes not positive or more than 4x apart, or a curve that does not go once round the Y axis |
+| `band_shape` | round | `{"oval": [half_x, half_z]}` or `{"curve": [[x, z], ...]}` (see above): the band's shape, scaled to its length; refused (`invalid_argument`, field `band_shape`) when not one of those, half axes not positive or more than 4x apart, or a curve that does not go once round the Y axis or whose distance from it varies more than 4x |
 | `strict_seams` | false | refuse a pattern whose seams' two edges differ in length by more than 1 %; false: sew them (the difference eased in) and add a warning naming the seam and both lengths |
 
 `pattern` is `{panels: [{name, edges: [{name, points: [[x, y], ...]}]}],

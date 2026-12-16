@@ -2352,7 +2352,7 @@ declare module "meshforge" {
     target_object?: string;
     /** With target_object: the pull's rate r (1/s; stiffness r², damping 2r per unit mass; under gravity alone a vertex hangs g / r² short of the surface; 0 = off). Default 20. Range >= 0, <= 10000. */
     target_strength?: number;
-    /** With target_object: only vertices this close to it are pulled (m). Default 0.05. Range >= 0, <= 1000. */
+    /** With target_object: only vertices this close to it are pulled (m). Default 0.05. Range > 0, <= 1000. */
     target_max_dist?: number;
     /** With target_object: [{select, weight}], multipliers (0..=1000, default 1) of target_strength on the selected vertices; later regions win where they overlap; at most 64. */
     target_regions?: Array<{ select: Selector; weight: number }>;

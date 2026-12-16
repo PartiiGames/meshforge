@@ -1655,10 +1655,12 @@ crossing it once), scaled to the pattern's band length
 (<code>cap.band_scale</code> says by how much); the head form, the hat block and
 the placement are the round ones carried onto that shape by scaling
 each azimuth's distance from the axis, so an oval band gets an oval
-head. A cap finer than 3000 vertices is shaped at 3000 and carried over
-in pattern space (the shaping's sweep and substep counts are tuned
-there: a 12k-vertex crown shaped at its own resolution caved in at the
-back), so every resolution gets the same crown. The result is Y up,
+head. A cap finer than 3000 vertices is shaped and settled at 3000 and
+carried over in pattern space (the shaping's sweep and substep counts
+are tuned there: a 12k-vertex crown shaped at its own resolution caved
+in at the back), so every resolution gets the same crown: the
+3000-vertex crown interpolated inside each coarse triangle, with no
+finer drape or ripple of its own (<code>settle_frames</code> is the coarse run's). The result is Y up,
 front +Z, the band at y = 0 (round: the circle of radius
 <code>cap.band_radius</code>). Use it as the rest shape: simulate with <code>preset</code> <code>twill</code> and
 shape matching (<code>structured</code>: <code>shape_stiffness</code> 1e5 on the front panels,
@@ -1731,7 +1733,8 @@ panels), <code>crown</code> (the others), <code>band</code> (the faces on the ba
 panel its own bend, stretch or shape stiffness), <code>pins</code> = the band loop,
 <code>garment.edges</code> every pattern edge's welded vertex ids start to end keyed
 <code>panel.edge</code> (<code>"back_l.left"</code>; each edge as meshed, about its length over
-<code>spacing</code> ids: a few thousand in all on the largest cap), and
+<code>spacing</code> ids: a few thousand in all on the largest cap; so keys stay
+unique, a pattern's panel and edge names may not contain <code>.</code>), and
 <code>garment.cap</code> measures the shaped cap against its
 pattern and the head: <code>pattern_circumference</code> and <code>circumference</code> (the band's length
 flat and on the cap), <code>band_stretch</code> (<code>circumference / pattern_circumference - 1</code>) and <code>seam_stretch</code> (over the seams, <code>sewn / flat - 1</code> furthest from 0, flat the mean of the seam's two edges; negative: sewn short), <code>block_height</code> and <code>crown_height</code> (band to the
@@ -1745,21 +1748,21 @@ centre line, at heights 0.2, 0.4, 0.6, 0.8 x the band's radius),
 <code>head_gap_mean</code>, <code>head_gap_max</code> (how far the crown is from the head) and
 <code>head_contact</code> (the share of it within 6 mm of the head), and
 <code>cut_lines</code>: per panel, its outline plus <code>seam_allowance</code>, for cutting.
-Measured at 3,000 vertices on a 58 cm head: structured, front stand-off
-26 mm at 74 mm above the band; soft, 5 mm, with all of the crown on the
-head.</p>
-<p>The shaped crown is smoothed before the solver takes it as its rest
-(the length-only relaxation would leave a sawtooth along the seams), so
-the cloth holds a smooth crown shorter than it was cut
-(<code>p95_compression</code>, 95 % of the edges at most this much short: soft
-caps about 10 %, structured about 14 %, five panels 9-15 %). Over 5 % it
-comes with a warning ("the crown is held shorter than its pattern: 95 %
-of its edges are at most N % shorter"); a rest shape apart from the
-start shape, which removes it, is not there yet. Also measured:
-<code>seam_turn_max</code> (the largest turn along a seam line, degrees: 30
-structured, 22 soft), <code>roughness_seam</code> and <code>roughness_off_seam</code> (mean
-umbrella Laplacian along the normal, m), <code>back_head_contact</code> (the share
-of the non-front panels within 6 mm of the head: 68 % structured). A seam
+Measured at 1,500 vertices on a 58 cm head: structured, front stand-off
+27 mm at 74 mm above the band; soft, 12 mm, 55 % of the crown within
+contact of the head, 6.2 mm mean gap.</p>
+<p>The shaped crown is smoothed (the length-only relaxation would leave a
+sawtooth along the seams) and then settled on the head with the flat
+pattern as the cloth's rest, so the settle gives back the length the
+relaxation and smoothing took (<code>p95_compression</code>, 95 % of the edges at
+most this much short: about 0.02). Over 5 % it comes with a warning
+("the crown is held shorter than its pattern: 95 % of its edges are at
+most N % shorter"). Also measured: <code>seam_turn_max</code> (the largest turn
+along a seam line, degrees: about 13 structured, 15 soft),
+<code>roughness_seam</code> and <code>roughness_off_seam</code> (mean umbrella Laplacian along
+the normal, m), <code>back_head_contact</code> (the share of the non-front panels
+within 6 mm of the head: 13 % structured, whose blocked front holds the
+crown off the back too; 55 % soft). A seam
 turning more than 60° at a point is named in a warning, and so is a
 structured cap with no <code>front</code> panel (nothing is stiffened). Five panels
 are experimental: the wide front panel's seams hook at two points
@@ -1774,7 +1777,7 @@ are experimental: the wide front panel's seams hook at two points
 <tr><td><code>seam_allowance</code></td><td>0.01</td><td>allowance outside the seam line in <code>cut_lines</code>, 0..0.03</td></tr>
 <tr><td><code>structured</code></td><td>true</td><td>front panels stiffened and blocked to stand off the forehead; false: soft, the crown on the head</td></tr>
 <tr><td><code>pattern</code></td><td></td><td>your own crown, instead of the drafted one (not with <code>panel_count</code>, <code>circumference</code>, <code>crown_height</code>)</td></tr>
-<tr><td><code>band_shape</code></td><td>round</td><td><code>{"oval": [half_x, half_z]}</code> or <code>{"curve": [[x, z], ...]}</code> (see above): the band's shape, scaled to its length; refused (<code>invalid_argument</code>, field <code>band_shape</code>) when not one of those, half axes not positive or more than 4x apart, or a curve that does not go once round the Y axis</td></tr>
+<tr><td><code>band_shape</code></td><td>round</td><td><code>{"oval": [half_x, half_z]}</code> or <code>{"curve": [[x, z], ...]}</code> (see above): the band's shape, scaled to its length; refused (<code>invalid_argument</code>, field <code>band_shape</code>) when not one of those, half axes not positive or more than 4x apart, or a curve that does not go once round the Y axis or whose distance from it varies more than 4x</td></tr>
 <tr><td><code>strict_seams</code></td><td>false</td><td>refuse a pattern whose seams' two edges differ in length by more than 1 %; false: sew them (the difference eased in) and add a warning naming the seam and both lengths</td></tr>
 </tbody></table></div>
 <p><code>pattern</code> is <code>{panels: [{name, edges: [{name, points: [[x, y], ...]}]}],

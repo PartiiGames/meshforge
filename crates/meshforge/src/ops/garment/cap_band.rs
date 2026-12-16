@@ -72,66 +72,92 @@ fn ray_hit(pts: &[[f64; 2]], t: f64) -> Option<f64> {
     best
 }
 
+impl BandShape {
+    /// Checks the shape: an oval's half axes positive, a curve of
+    /// 8..=10000 finite points within 10 m going once round the Y axis
+    /// (every ray crossing it once), and in both the largest distance
+    /// from the axis at most 4x the smallest. `BadOption("band_shape")`
+    /// otherwise.
+    pub fn validate(&self) -> Result<(), GarmentError> {
+        sample(self).map(|_| ())
+    }
+}
+
+/// The checked shape's distance from the axis at each of [`SAMPLES`]
+/// azimuths, unscaled (`None`: round); see [`BandShape::validate`].
+fn sample(shape: &BandShape) -> Result<Option<Vec<f64>>, GarmentError> {
+    let bad = |why: String| Err(GarmentError::BadOption("band_shape", why));
+    let pts: Vec<[f64; 2]> = match shape {
+        BandShape::Round => return Ok(None),
+        &BandShape::Oval { half_x, half_z } => {
+            if !(half_x.is_finite() && half_z.is_finite() && half_x > 0.0 && half_z > 0.0) || half_x.max(half_z) > 4.0 * half_x.min(half_z) {
+                return bad(format!("half axes must be positive and within 4x of each other, got {half_x} and {half_z}"));
+            }
+            (0..SAMPLES)
+                .map(|k| {
+                    let t = 2.0 * PI * k as f64 / SAMPLES as f64;
+                    [half_x * libm::sin(t), half_z * libm::cos(t)]
+                })
+                .collect()
+        }
+        BandShape::Curve(p) => {
+            if p.len() < 8 || p.len() > 10_000 {
+                return bad(format!("a curve needs 8..=10000 points, got {}", p.len()));
+            }
+            if p.iter().flatten().any(|c| !c.is_finite() || c.abs() > 10.0) {
+                return bad("curve points must be finite and within 10 m".into());
+            }
+            p.clone()
+        }
+    };
+    let mut radius = Vec::with_capacity(SAMPLES);
+    for k in 0..SAMPLES {
+        let t = 2.0 * PI * k as f64 / SAMPLES as f64;
+        match ray_hit(&pts, t) {
+            Some(s) if s > 1e-6 => radius.push(s),
+            _ => return bad(format!("the curve does not go round the Y axis (no crossing at azimuth {:.1}°)", t.to_degrees())),
+        }
+    }
+    // Star-shaped: the sampled curve's turn is one full turn and it
+    // never runs back in azimuth. Checked by every ray crossing once.
+    if let BandShape::Curve(p) = shape {
+        let n = p.len();
+        let mut turn = 0.0;
+        for k in 0..n {
+            let (a, b) = (p[k], p[(k + 1) % n]);
+            let da = libm::atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1]);
+            turn += da;
+            if da.abs() < 1e-15 && (a[0] - b[0]).abs() + (a[1] - b[1]).abs() > 0.0 {
+                return bad(format!("curve points {k} and {} are on one ray from the axis", (k + 1) % n));
+            }
+        }
+        if (turn.abs() - 2.0 * PI).abs() > 1e-6 {
+            return bad("the curve must go once round the Y axis".into());
+        }
+        let sgn = turn.signum();
+        for k in 0..n {
+            let (a, b) = (p[k], p[(k + 1) % n]);
+            if libm::atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1]) * sgn <= 0.0 {
+                return bad(format!("the curve turns back round the axis at point {k}: a ray from the axis must cross it once"));
+            }
+        }
+        // The oval's limit: the radial map stretches the head form and
+        // the block by R(θ) / r, so a very uneven band would tear them.
+        let (lo, hi) = radius.iter().fold((f64::MAX, 0.0f64), |(l, h), &q| (l.min(q), h.max(q)));
+        if hi > 4.0 * lo {
+            return bad(format!("the curve's distance from the axis must stay within 4x (it goes from {lo:.4} to {hi:.4} m)"));
+        }
+    }
+    Ok(Some(radius))
+}
+
 impl Band {
     /// `shape` scaled to a band `length` long (m).
     pub(crate) fn new(shape: &BandShape, length: f64) -> Result<Band, GarmentError> {
         let r = length / (2.0 * PI);
-        let bad = |why: String| Err(GarmentError::BadOption("band_shape", why));
-        let pts: Vec<[f64; 2]> = match shape {
-            BandShape::Round => return Ok(Band { radius: Vec::new(), r, arc: Vec::new(), scale: 1.0 }),
-            &BandShape::Oval { half_x, half_z } => {
-                if !(half_x.is_finite() && half_z.is_finite() && half_x > 0.0 && half_z > 0.0) || half_x.max(half_z) > 4.0 * half_x.min(half_z) {
-                    return bad(format!("half axes must be positive and within 4x of each other, got {half_x} and {half_z}"));
-                }
-                (0..SAMPLES)
-                    .map(|k| {
-                        let t = 2.0 * PI * k as f64 / SAMPLES as f64;
-                        [half_x * libm::sin(t), half_z * libm::cos(t)]
-                    })
-                    .collect()
-            }
-            BandShape::Curve(p) => {
-                if p.len() < 8 || p.len() > 10_000 {
-                    return bad(format!("a curve needs 8..=10000 points, got {}", p.len()));
-                }
-                if p.iter().flatten().any(|c| !c.is_finite() || c.abs() > 10.0) {
-                    return bad("curve points must be finite and within 10 m".into());
-                }
-                p.clone()
-            }
+        let Some(mut radius) = sample(shape)? else {
+            return Ok(Band { radius: Vec::new(), r, arc: Vec::new(), scale: 1.0 });
         };
-        let mut radius = Vec::with_capacity(SAMPLES);
-        for k in 0..SAMPLES {
-            let t = 2.0 * PI * k as f64 / SAMPLES as f64;
-            match ray_hit(&pts, t) {
-                Some(s) if s > 1e-6 => radius.push(s),
-                _ => return bad(format!("the curve does not go round the Y axis (no crossing at azimuth {:.1}°)", t.to_degrees())),
-            }
-        }
-        // Star-shaped: the sampled curve's turn is one full turn and it
-        // never runs back in azimuth. Checked by every ray crossing once.
-        if let BandShape::Curve(p) = shape {
-            let n = p.len();
-            let mut turn = 0.0;
-            for k in 0..n {
-                let (a, b) = (p[k], p[(k + 1) % n]);
-                let da = libm::atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1]);
-                turn += da;
-                if da.abs() < 1e-15 && (a[0] - b[0]).abs() + (a[1] - b[1]).abs() > 0.0 {
-                    return bad(format!("curve points {k} and {} are on one ray from the axis", (k + 1) % n));
-                }
-            }
-            if (turn.abs() - 2.0 * PI).abs() > 1e-6 {
-                return bad("the curve must go once round the Y axis".into());
-            }
-            let sgn = turn.signum();
-            for k in 0..n {
-                let (a, b) = (p[k], p[(k + 1) % n]);
-                if libm::atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1]) * sgn <= 0.0 {
-                    return bad(format!("the curve turns back round the axis at point {k}: a ray from the axis must cross it once"));
-                }
-            }
-        }
         let at = |k: usize| {
             let t = 2.0 * PI * k as f64 / SAMPLES as f64;
             let q = radius[k % SAMPLES];
@@ -242,5 +268,13 @@ mod tests {
         let b = Band::new(&BandShape::Curve(ok), 0.6).unwrap();
         assert!(!b.round());
         assert!(Band::new(&BandShape::Oval { half_x: 0.0, half_z: 0.1 }, 0.6).is_err());
+        // Within 4x, as an oval: a 10 x 1 ellipse as a curve is refused.
+        let thin: Vec<[f64; 2]> = (0..64).map(|k| {
+            let t = 2.0 * PI * k as f64 / 64.0;
+            [0.2 * libm::sin(t), 0.02 * libm::cos(t)]
+        }).collect();
+        let e = BandShape::Curve(thin).validate().unwrap_err();
+        assert!(matches!(&e, GarmentError::BadOption("band_shape", w) if w.contains("within 4x")), "{e:?}");
+        assert!(BandShape::Oval { half_x: 0.095, half_z: 0.110 }.validate().is_ok());
     }
 }

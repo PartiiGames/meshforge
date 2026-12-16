@@ -180,7 +180,7 @@ fn structured_stands_off_and_soft_follows_the_head() {
     assert!(b.crown_height > b.head_top + 0.002 && b.crown_height < SOFT_CROWN_HEIGHT, "{b:?}");
     assert!(soft.cloth_options().bend_scale.is_empty());
     let top = |m: &CapMeasure| m.stand_off.last().unwrap()[1];
-    // At 1,500 vertices 27 and 11 mm at 74 mm up (26 and 7 at 3,000).
+    // At 1,500 vertices, settled at the pattern rest: 27 and 12 mm at 74 mm up.
     assert!(top(a) > 0.02 && top(b) < 0.015, "{a:?} {b:?}");
     // Above the lowest height: at 18 mm up, just over the band, both are
     // about a centimetre off (8.9 structured, 10.0 soft measured since the

@@ -667,8 +667,10 @@ pub struct Cap {
     /// Triangles, counter-clockwise seen from outside.
     pub triangles: Vec<[u32; 3]>,
     /// The band loop, in order of increasing azimuth (towards +X from the
-    /// front), starting at panel 0's band; with an opening
-    /// ([`CapPattern::band`]) the chain, from its start to its end.
+    /// front), starting at the first band edge's start: panel 0's band, or
+    /// with a named band ([`CapPattern::band`]) at `band[0]`'s start; with
+    /// an opening the chain, from its start (the band edge no other leads
+    /// into) to its end.
     pub band: Vec<u32>,
     /// Per vertex: on a front panel.
     pub front_vertex: Vec<bool>,
@@ -916,13 +918,14 @@ struct BandLoop {
     opening_area: f64,
 }
 
-/// The pattern's band edges ([`CapPattern::band`], else every unsewn edge)
-/// and the free ones, checked.
 /// (panel, edge) pairs.
 type Edges = Vec<(usize, usize)>;
 
+/// The pattern's band edges ([`CapPattern::band`], else every unsewn edge)
+/// and the free ones, checked.
 fn band_edges(pat: &CapPattern) -> Result<(Edges, Edges), GarmentError> {
-    let sewn_edge = |e: (usize, usize)| pat.seams.iter().any(|s| s.a == e || s.b == e);
+    let seamed: std::collections::BTreeSet<(usize, usize)> = pat.seams.iter().flat_map(|s| [s.a, s.b]).collect();
+    let sewn_edge = |e: (usize, usize)| seamed.contains(&e);
     let mut open = Vec::new();
     for (pi, p) in pat.panels.iter().enumerate() {
         for ei in 0..p.edges.len() {
@@ -935,7 +938,12 @@ fn band_edges(pat: &CapPattern) -> Result<(Edges, Edges), GarmentError> {
         return Ok((open, Vec::new()));
     }
     let bad = |why: String| GarmentError::BadPattern(format!("the band's edges: {why}"));
-    for (k, &(pi, ei)) in pat.band.iter().enumerate() {
+    let edge_count: usize = pat.panels.iter().map(|p| p.edges.len()).sum();
+    if pat.band.len() > edge_count {
+        return Err(bad(format!("{} named for {edge_count} edges in the pattern", pat.band.len())));
+    }
+    let mut named = std::collections::BTreeSet::new();
+    for &(pi, ei) in &pat.band {
         let Some(p) = pat.panels.get(pi) else {
             return Err(bad(format!("panel {pi} does not exist")));
         };
@@ -945,11 +953,11 @@ fn band_edges(pat: &CapPattern) -> Result<(Edges, Edges), GarmentError> {
         if sewn_edge((pi, ei)) {
             return Err(bad(format!("edge {} of panel {} is sewn", e.name, p.name)));
         }
-        if pat.band[..k].contains(&(pi, ei)) {
+        if !named.insert((pi, ei)) {
             return Err(bad(format!("edge {} of panel {} is named twice", e.name, p.name)));
         }
     }
-    let free = open.into_iter().filter(|e| !pat.band.contains(e)).collect();
+    let free = open.into_iter().filter(|e| !named.contains(e)).collect();
     Ok((pat.band.clone(), free))
 }
 
@@ -970,14 +978,21 @@ fn band_loop(pat: &CapPattern, sewn: &Sewn) -> Result<BandLoop, GarmentError> {
     if open.is_empty() {
         return Err(bad("every edge is sewn".into()));
     }
+    // Each edge's welded vertices once, and the edges by their first
+    // vertex (in edge order, so the walk below takes the first unused).
+    let by_start = |chains: &[Vec<u32>]| {
+        let mut m: std::collections::BTreeMap<u32, Vec<usize>> = std::collections::BTreeMap::new();
+        for (k, c) in chains.iter().enumerate() {
+            m.entry(c[0]).or_default().push(k);
+        }
+        m
+    };
+    let oc: Vec<Vec<u32>> = open.iter().map(chain).collect();
+    let open_at = by_start(&oc);
     // A chain starts at the edge no other band edge leads into (named
     // bands only; the unsewn edges must close).
-    let starts: Vec<usize> = (0..open.len())
-        .filter(|&k| {
-            let s = chain(&open[k])[0];
-            !open.iter().any(|e| *chain(e).last().unwrap() == s)
-        })
-        .collect();
+    let ends: std::collections::BTreeSet<u32> = oc.iter().map(|c| c[c.len() - 1]).collect();
+    let starts: Vec<usize> = (0..open.len()).filter(|&k| !ends.contains(&oc[k][0])).collect();
     if starts.len() > 1 || (!explicit && !starts.is_empty()) {
         return Err(bad(format!("they form {} pieces ({} starts one)", starts.len().max(2), name(open[starts[0]]))));
     }
@@ -985,19 +1000,21 @@ fn band_loop(pat: &CapPattern, sewn: &Sewn) -> Result<BandLoop, GarmentError> {
     let mut order = vec![open[s0]];
     let mut used = vec![false; open.len()];
     used[s0] = true;
-    let first = chain(&open[s0])[0];
+    let first = oc[s0][0];
     let mut verts: Vec<u32> = Vec::new();
+    let mut cur = s0;
     let closed = loop {
-        let c = chain(order.last().unwrap());
+        let c = &oc[cur];
         verts.extend_from_slice(&c[..c.len() - 1]);
         let end = c[c.len() - 1];
         if end == first {
             break true;
         }
-        match (0..open.len()).find(|&k| !used[k] && chain(&open[k])[0] == end) {
+        match open_at.get(&end).and_then(|ks| ks.iter().copied().find(|&k| !used[k])) {
             Some(k) => {
                 used[k] = true;
                 order.push(open[k]);
+                cur = k;
             }
             None if !starts.is_empty() => {
                 verts.push(end);
@@ -1014,10 +1031,12 @@ fn band_loop(pat: &CapPattern, sewn: &Sewn) -> Result<BandLoop, GarmentError> {
     // the lower of their ends.
     let (mut gap, mut opening_area) = (0.0, 0.0);
     if !closed {
+        let fc: Vec<Vec<u32>> = free.iter().map(chain).collect();
+        let free_at = by_start(&fc);
         let (mut at, target) = (*verts.last().unwrap(), verts[0]);
         let mut seen = vec![false; free.len()];
         while at != target {
-            let Some(k) = (0..free.len()).find(|&k| !seen[k] && chain(&free[k])[0] == at) else {
+            let Some(k) = free_at.get(&at).and_then(|ks| ks.iter().copied().find(|&k| !seen[k])) else {
                 return Err(bad(format!(
                     "the band is a chain, and the free edges from its end ({}) do not lead back to its start: the opening must be closed by free edges",
                     name(order[order.len() - 1])
@@ -1030,7 +1049,7 @@ fn band_loop(pat: &CapPattern, sewn: &Sewn) -> Result<BandLoop, GarmentError> {
             gap += (b[0] - a[0]).abs();
             let y0 = a[1].min(b[1]);
             opening_area += pts.windows(2).map(|w| 0.5 * (w[0][1] + w[1][1] - 2.0 * y0) * (w[1][0] - w[0][0])).sum::<f64>().abs();
-            at = *chain(&free[k]).last().unwrap();
+            at = fc[k][fc[k].len() - 1];
         }
         if gap < 1e-3 {
             return Err(bad(format!("the opening between the band's ends is {gap} m wide along x (at least 1 mm)")));
@@ -1418,12 +1437,16 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
 /// `BandShape::Round` is [`cap_from_pattern`], bit for bit.
 pub fn cap_from_pattern_on(pat: &CapPattern, structured: bool, target_vertices: u32, band_shape: &BandShape) -> Result<Cap, GarmentError> {
     check_vertices(target_vertices)?;
+    // Before any meshing: a bad shape is refused at once.
+    band_shape.validate()?;
     // Two levels, as the T-shirt: the shaping (relaxations, smoothing, the
     // block and the head settles) is tuned at SHAPE_VERTICES and its sweep
     // counts do not scale with the mesh (a finer crown relaxed the same
-    // number of sweeps caved in at the back), so a finer cap is shaped at
-    // that resolution, carried over in pattern space and settled once more
-    // at its own.
+    // number of sweeps caved in at the back), so a finer cap is shaped and
+    // settled at that resolution and carried over in pattern space: each
+    // fine vertex is placed inside its coarse triangle, kept off the head
+    // and not settled again (no finer drape or ripple;
+    // settle_frames and block_frames are the coarse run's).
     if target_vertices > SHAPE_VERTICES {
         let coarse = shape_cap(pat, structured, SHAPE_VERTICES, band_shape, None)?;
         return shape_cap(pat, structured, target_vertices, band_shape, Some(&coarse));

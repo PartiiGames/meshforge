@@ -105,6 +105,11 @@ pub(super) fn cap_pattern_arg(v: &serde_json::Value, allowance: f32) -> Result<C
     let mut panels = Vec::with_capacity(pat.panels.len());
     let mut panel_names = std::collections::HashSet::new();
     for p in &pat.panels {
+        // garment.edges keys are `panel.edge`: a '.' in a name could make
+        // two edges' keys the same.
+        if p.name.contains('.') {
+            return Err(bad(format!("panel name {} has a '.' (garment.edges keys are panel.edge)", p.name)));
+        }
         if !panel_names.insert(p.name.as_str()) {
             return Err(bad(format!("two panels are named {}", p.name)));
         }
@@ -114,6 +119,9 @@ pub(super) fn cap_pattern_arg(v: &serde_json::Value, allowance: f32) -> Result<C
         let mut edges = Vec::with_capacity(p.edges.len());
         let mut edge_names = std::collections::HashSet::new();
         for e in &p.edges {
+            if e.name.contains('.') {
+                return Err(bad(format!("edge name {} of panel {} has a '.' (garment.edges keys are panel.edge)", e.name, p.name)));
+            }
             if !edge_names.insert(e.name.as_str()) {
                 return Err(bad(format!("panel {} has two edges named {}", p.name, e.name)));
             }
@@ -527,18 +535,8 @@ impl Session {
         // A tag per panel (`panel:<name>`), for per-panel regions in
         // cloth_simulate.
         let mut warnings = c.warnings.clone();
-        if c.pattern.panels.len() <= MAX_PANEL_TAGS {
-            for (pi, p) in c.pattern.panels.iter().enumerate() {
-                let faces: Vec<u32> = (0..c.triangles.len() as u32).filter(|&f| c.sewn.triangle_panel[f as usize] as usize == pi).collect();
-                if !faces.is_empty() {
-                    let tag = format!("panel:{}", p.name);
-                    tags::set(&mut mesh, &faces, &tag, true);
-                    tags.push(tag);
-                }
-            }
-        } else {
-            warnings.push(format!("{} panels: no panel:<name> tags (at most {MAX_PANEL_TAGS})", c.pattern.panels.len()));
-        }
+        let names: Vec<&str> = c.pattern.panels.iter().map(|p| p.name.as_str()).collect();
+        tag_panels(&mut mesh, &names, &c.sewn.triangle_panel, &mut tags, &mut warnings);
         // Every pattern edge's welded vertices, start to end.
         let edges: std::collections::BTreeMap<String, Vec<u32>> = c
             .pattern
@@ -614,6 +612,47 @@ impl Session {
         };
         Ok((mesh, info, tags, warnings))
     }
+}
+
+/// Tags each panel's faces `panel:<name>` (faces in mesh order, face `f`
+/// on panel `triangle_panel[f]`) and adds the tags to `tags`; past
+/// [`MAX_PANEL_TAGS`] panels it tags none and warns.
+fn tag_panels(mesh: &mut Mesh, names: &[&str], triangle_panel: &[u16], tags: &mut Vec<String>, warnings: &mut Vec<String>) {
+    if names.len() > MAX_PANEL_TAGS {
+        warnings.push(format!("{} panels: no panel:<name> tags (at most {MAX_PANEL_TAGS})", names.len()));
+        return;
+    }
+    let mut faces = vec![Vec::new(); names.len()];
+    for (f, &pi) in triangle_panel.iter().enumerate() {
+        if let Some(v) = faces.get_mut(pi as usize) {
+            v.push(f as u32);
+        }
+    }
+    for (name, faces) in names.iter().zip(&faces) {
+        if !faces.is_empty() {
+            let tag = format!("panel:{name}");
+            tags::set(mesh, faces, &tag, true);
+            tags.push(tag);
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn more_panels_than_tags_warns_and_tags_none() {
+    let mut mesh = Mesh::grid(6, 6, 1.0, 1.0);
+    let nf = mesh.num_faces();
+    let tp: Vec<u16> = (0..nf as u16).map(|f| f % 33).collect();
+    let names: Vec<String> = (0..33).map(|i| format!("p{i}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (mut tags, mut warnings) = (Vec::new(), Vec::new());
+    tag_panels(&mut mesh, &names, &tp, &mut tags, &mut warnings);
+    assert!(tags.is_empty(), "{tags:?}");
+    assert!(warnings.len() == 1 && warnings[0].contains("33 panels"), "{warnings:?}");
+    // 32: every panel tagged.
+    tag_panels(&mut mesh, &names[..32], &tp, &mut tags, &mut warnings);
+    assert_eq!(tags.len(), 32, "{tags:?}");
+    assert_eq!(warnings.len(), 1);
 }
 
 /// Most panels a cap tags one by one (`panel:<name>`; an object carries at
