@@ -536,7 +536,7 @@ const API = `declare module "meshforge" {
   export interface ClothReportOptions {
     /** Worst edges to list, 0..1024 (8 shows where it stretches most). Default 0. */
     worstEdges?: number;
-    /** Check the cloth for crossing triangle pairs now (report.crossings; coplanar overlap is not counted). About @TIMING@ ms on a 6k-vertex shirt. Default false. */
+    /** Check the cloth for crossing triangle pairs now (report.crossings; coplanar overlap is not counted). About 10 ms on a 6k-vertex shirt. Default false. */
     crossings?: boolean;
   }
   /** Cloth.report(): the simulation so far. */

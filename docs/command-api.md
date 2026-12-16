@@ -3175,8 +3175,8 @@ counted. Each scan tests at most 16,777,216 triangle pairs (charged to
 the call's work budget, with its memory to the memory budget); if one
 stops there, `complete` is false, the counts are lower bounds and a
 warning says so. On the default 5,937-vertex `garment` T-shirt (11,680
-triangles) one scan takes about @TIMING@ ms (@TIMINGJOB@); that shirt, as
-placed, already crosses itself (@SHIRT@ face pairs, the first listed at
+triangles) one scan takes about 10 ms (boat VM bx_mcxnbzhc at a97e16a, 4 CPUs, 1-minute load 0.91 at the timed start); that shirt, as
+placed, already crosses itself (76 face pairs, the first listed at
 the shoulders).
 
 A curtain pinned along its top edge (the grid stands in the xy plane):
