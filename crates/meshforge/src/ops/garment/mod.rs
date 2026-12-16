@@ -28,6 +28,8 @@ mod tshirt;
 pub use form::{
     dress_form, dress_form_arm, dress_form_with_arms, FormFit, ARM_ANGLE_DEG, FORM_BASE,
 };
+#[cfg(test)]
+pub(crate) use tshirt::NO_UNTANGLE;
 pub use tshirt::{
     tshirt, tshirt_pattern, Fit, Garment, TshirtParams, TshirtPattern, STRAIN_WARNING,
 };

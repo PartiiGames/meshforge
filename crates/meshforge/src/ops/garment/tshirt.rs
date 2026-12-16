@@ -1116,8 +1116,9 @@ const UNTANGLE_ROUNDS: usize = 12;
 
 #[cfg(test)]
 thread_local! {
-    /// Measurements only: the shirt as before crossings were opened.
-    static NO_UNTANGLE: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    /// Measurements and tests only: the shirt as before crossings were
+    /// opened (its creases still crossing).
+    pub(crate) static NO_UNTANGLE: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 const UNTANGLE_SMOOTH: usize = 4;
 const UNTANGLE_RESTORE: usize = 4;

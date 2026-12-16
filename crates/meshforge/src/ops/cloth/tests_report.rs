@@ -133,18 +133,20 @@ fn a_clean_sewn_garment_has_no_crossings() {
     assert!(!crossings_triangles(&through, &tris).is_empty());
 }
 
-/// The default shirt placed on the armless dress form: of our face pairs,
-/// those sharing no vertex are the crate's other, independently written
-/// self-intersection check's (sweep and prune, a tolerance band; it skips
-/// every pair sharing a vertex); ours may add folds through a 1-ring
-/// neighbour (pinned on synthetic folds in `crossings`). The armless form
-/// is used because the default (armed) form leaves no crossings at all;
-/// the check stays meaningful only while the armless shirt still crosses,
-/// so the count is printed.
+/// The default shirt on the armless dress form with its creases left as
+/// the relaxation makes them (the untangle step off: the returned shirt
+/// has none), so it crosses: of our face pairs, those sharing no vertex
+/// are the crate's other, independently written self-intersection check's
+/// (sweep and prune, a tolerance band; it skips every pair sharing a
+/// vertex); ours add folds through a 1-ring neighbour. Both counts are
+/// held above 0 so the comparison cannot go hollow.
 #[test]
 fn shirt_crossings_match_self_intersections() {
     let (fp, ft) = crate::ops::garment::dress_form(48);
-    let g = tshirt(&TshirtParams::default(), Some((&fp, &ft))).unwrap();
+    crate::ops::garment::NO_UNTANGLE.with(|c| c.set(true));
+    let g = tshirt(&TshirtParams::default(), Some((&fp, &ft)));
+    crate::ops::garment::NO_UNTANGLE.with(|c| c.set(false));
+    let g = g.unwrap();
     let idx: Vec<u32> = g.triangles.iter().flatten().copied().collect();
     let m = Mesh::from_triangles(&g.positions, &idx).unwrap();
     let ours = crossings(&m);
@@ -158,8 +160,9 @@ fn shirt_crossings_match_self_intersections() {
         .collect();
     assert_eq!(apart.len(), si.count);
     assert!(si.pairs.iter().all(|p| apart.contains(p)), "{:?}", si.pairs);
-    assert!(ours.len() >= apart.len(), "{} {}", ours.len(), apart.len());
     println!("armless shirt: {} crossing pairs, {} share no vertex", ours.len(), apart.len());
+    assert!(!apart.is_empty(), "the creased shirt no longer crosses: pick another");
+    assert!(ours.len() > apart.len(), "{} {}", ours.len(), apart.len());
     assert_eq!(ours, crossings(&m));
 }
 
