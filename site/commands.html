@@ -2698,7 +2698,12 @@ triangles x frames x substeps for its refits) is over 2^28
 or (<code>limit_kind</code> <code>cloth_memory</code>; field <code>object</code> or <code>colliders</code>, whichever
 needs more) when the estimated heap (768 bytes per cloth vertex, 1792
 more with <code>self_collision</code>, 28 more per vertex and collider, 448 per
-collider triangle) is over 1 GiB;
+collider triangle) is over 1 GiB. A rest apart from the start adds 512
+bytes per cloth vertex (any of <code>rest_object</code>, <code>rest_from_pattern</code>,
+<code>rest_bend</code>, <code>seam_bend_deg</code>), and <code>check_crossings</code> adds its two scans
+of the cloth's triangles; when either is given and the total is over,
+the field is the larger extra's (the rest field given, or
+<code>check_crossings</code>), and the hint names each extra and its size;
 <code>op_failed</code> if the simulation blows up (nothing changed).</p>
 <h3 id="hair_generate-hair_interpolate">hair_generate / hair_interpolate</h3>
 <p>Hair and fur as strands (curves) rooted on any mesh, like a Blender hair

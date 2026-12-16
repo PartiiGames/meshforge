@@ -981,3 +981,35 @@ fn crossing_warning_choice() {
     assert_eq!(crossing_warnings(0, true, false), &[Cap]);
     assert_eq!(crossing_warnings(2, false, false), &[New, Cap]);
 }
+
+/// The memory refusal with a rest and/or check_crossings: the field of the
+/// larger extra, a hint naming each extra present, advice for those only,
+/// sizes rounded up (never "about 0 MiB").
+#[test]
+fn rest_and_crossing_refusal_names_the_larger_extra() {
+    use super::cloth_cmd::{approx_size, extra_refusal};
+    assert_eq!(approx_size(1), "1 KiB");
+    assert_eq!(approx_size(300 << 10), "300 KiB");
+    assert_eq!(approx_size((1 << 20) + 1), "2 MiB");
+    let mib = 1u64 << 20;
+    // Rest only.
+    let (f, h) = extra_refusal(1000, 600 * mib, Some("rest_from_pattern"), 500 << 10, 0, 0);
+    assert_eq!(f, "rest_from_pattern");
+    assert!(h.contains("the call needs about 600 MiB") && h.contains("a separate rest adds about 500 KiB"), "{h}");
+    assert!(h.ends_with("decimate the cloth, or simulate without the rest") && !h.contains("crossing"), "{h}");
+    // Crossings only.
+    let (f, h) = extra_refusal(1000, 600 * mib, None, 0, 3 * mib, 2000);
+    assert_eq!(f, "check_crossings");
+    assert!(h.contains("the crossing check of 2000 cloth triangles adds about 3 MiB") && !h.contains("rest"), "{h}");
+    assert!(h.ends_with("decimate the cloth, or leave check_crossings off"), "{h}");
+    // Both, the rest larger: its field; both named and advised.
+    let (f, h) = extra_refusal(1000, 600 * mib, Some("rest_object"), 5 * mib, 3 * mib, 2000);
+    assert_eq!(f, "rest_object");
+    assert!(h.contains("a separate rest adds about 5 MiB") && h.contains("adds about 3 MiB"), "{h}");
+    assert!(h.ends_with("decimate the cloth, simulate without the rest, or leave check_crossings off"), "{h}");
+    // Both, the crossings larger.
+    let (f, h) = extra_refusal(1000, 600 * mib, Some("rest_bend"), mib, 4 * mib, 2000);
+    assert_eq!(f, "check_crossings");
+    assert!(h.contains("a separate rest adds about 1 MiB") && h.contains("adds about 4 MiB"), "{h}");
+    assert!(!h.contains("about 0 "), "{h}");
+}
