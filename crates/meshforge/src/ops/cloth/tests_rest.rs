@@ -112,7 +112,7 @@ fn pattern_lengths(s: &Sewn, rule: SeamLength) -> HashMap<(u32, u32), f64> {
     sides
         .into_iter()
         .map(|(k, mut v)| {
-            v.sort_by(|a, b| a.0.cmp(&b.0));
+            v.sort_by_key(|a| a.0);
             let l = match (v.len(), rule) {
                 (1, _) => v[0].1,
                 (_, SeamLength::First) => v[0].1,

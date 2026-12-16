@@ -468,7 +468,9 @@ fn islands(tris: &[[u32; 3]], corners: &[[[f64; 2]; 3]]) -> Vec<u32> {
         }
         a
     }
-    let mut first: HashMap<(u32, u32), (u32, [[f64; 2]; 2])> = HashMap::with_capacity(m * 2);
+    // Edge key -> (first triangle, its two pattern corners in key order).
+    type FirstSide = (u32, [[f64; 2]; 2]);
+    let mut first: HashMap<(u32, u32), FirstSide> = HashMap::with_capacity(m * 2);
     for (i, (t, c)) in tris.iter().zip(corners).enumerate() {
         for k in 0..3 {
             let (a, b) = (k, (k + 1) % 3);

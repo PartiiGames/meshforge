@@ -319,7 +319,7 @@ fn tshirt_cmd(args: &[String], out: &Out) {
     opts.thickness = 0.002;
     opts.substeps = 64;
     opts.stretch_iterations = 16;
-    opts.self_collision = arg(args, "--self").map_or(true, |v| v == "1");
+    opts.self_collision = arg(args, "--self").is_none_or(|v| v == "1");
     // Material lines, fixed in the pattern (panels 0 front, 1 back, 2/3 sleeves).
     let bbox = |p: usize| {
         let pts = &s.panel_points[p];
@@ -332,7 +332,9 @@ fn tshirt_cmd(args: &[String], out: &Out) {
         }
         (lo, hi)
     };
-    let mut lines: Vec<(String, usize, Vec<(usize, [f64; 3])>)> = Vec::new();
+    // (name, panel, [(vertex, barycentric weights)]).
+    type Line = (String, usize, Vec<(usize, [f64; 3])>);
+    let mut lines: Vec<Line> = Vec::new();
     for (p, name) in [(0usize, "front"), (1, "back"), (2, "sleeve_r"), (3, "sleeve_l")] {
         let (lo, hi) = bbox(p);
         let mid = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
