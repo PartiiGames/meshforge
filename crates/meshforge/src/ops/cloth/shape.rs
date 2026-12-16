@@ -42,6 +42,10 @@ use crate::math::{add, cross, dot, length, scale, sub, Point3, Vec3};
 /// level of the 2.2k cap) a pin weighs 1e5 times its mass.
 pub(crate) const PIN_WEIGHT: f32 = 2.5e4;
 
+/// Most mean edges of radius counted in a pin's weight ([`PIN_WEIGHT`]):
+/// a pin weighs at most 2.5e7 times its mass.
+const MAX_PIN_SPAN: f32 = 1e3;
+
 /// Most clusters of one level a vertex belongs to; later clusters leave
 /// it out. Cluster centres are over `0.6 r` apart, so a flat surface puts a
 /// vertex in about 8 and the densest cases measured (stacked sheets, a
@@ -435,8 +439,10 @@ impl ShapeMatch {
         let mut r = radius;
         for _ in 0..levels.max(1) {
             // `r / edge` is at least 1 (the radius is raised to one mean
-            // edge); a degenerate edge leaves the base weight.
-            let span = if edge > 0.0 && (r / edge).is_finite() { (r / edge).max(1.0) } else { 1.0 };
+            // edge) and at most MAX_PIN_SPAN (a huge radius on a tiny mesh:
+            // the weight stays finite and far from f32's range); a
+            // degenerate edge leaves the base weight.
+            let span = if edge > 0.0 && (r / edge).is_finite() { (r / edge).clamp(1.0, MAX_PIN_SPAN) } else { 1.0 };
             out.extend(Level::new(x, mass, w, stiff, r, h, MAX_CLUSTERS_PER_VERTEX, PIN_WEIGHT * span));
             r *= LEVEL_RATIO;
         }

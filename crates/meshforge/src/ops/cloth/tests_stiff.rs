@@ -80,13 +80,15 @@ fn shape_matching_holds_a_cantilever_at_eight_substeps() {
     let (m, pins) = cantilever();
     let n = m.vertex_slots();
     let none = tip_drop(&m, &pins, &stiff(ClothOptions::default()));
-    let one = tip_drop(&m, &pins, &stiff(ClothOptions { shape_stiffness: vec![1e7; n], shape_levels: 1, ..Default::default() }));
+    // One level of 22 mm clusters (the old default on this strip, 4 mean
+    // edges; the new default, 6 mm, holds nothing with one level).
+    let one = tip_drop(&m, &pins, &stiff(ClothOptions { shape_stiffness: vec![1e7; n], shape_levels: 1, shape_radius: 0.022, ..Default::default() }));
     let three = tip_drop(&m, &pins, &stiff(ClothOptions { shape_stiffness: vec![1e7; n], ..Default::default() }));
-    // Measured: 98 mm without, 98 with one level of clusters (the default
-    // radius on this coarse strip: a tenth of the root of its 20 cm², raised
-    // to one mean edge, 6 mm; a chain of small clusters bends between
-    // them), 2.6 with three levels (1.6 before stiff-res, with clusters of
-    // 4 mean edges, 22 mm: the strip's own mesh set them).
+    // Measured: 98 mm without; with one level of 22 mm clusters a chain of
+    // small clusters still bends between them (76 mm before stiff-res);
+    // 2.6 with three levels of the default radius (a tenth of the root of
+    // the strip's 20 cm², raised to one mean edge: 6 mm; 1.6 before
+    // stiff-res, with clusters of 4 mean edges, 22 mm).
     assert!(none > 0.09, "{none}");
     assert!(one > 0.03, "{one}");
     assert!(three < 0.004, "{three}");
@@ -98,6 +100,23 @@ fn shape_matching_holds_a_cantilever_at_eight_substeps() {
     let s = ClothSim::new(&m, &pins, &stiff(ClothOptions { shape_stiffness: vec![1e7; n], ..Default::default() })).unwrap();
     let (clusters, per) = s.shape_clusters();
     assert!(clusters > 3 && per > 2.0, "{clusters} {per}");
+}
+
+#[test]
+fn a_huge_radius_on_a_tiny_mesh_stays_finite() {
+    // The strip at a thousandth of its size (0.1 mm) with the largest
+    // radius allowed: the pins' weight (radius over mean edge, about 2e8
+    // here) is clamped, and every position stays finite.
+    let (m0, pins) = cantilever();
+    let p: Vec<Point3> = m0.positions().iter().map(|q| [q[0] * 1e-3, q[1] * 1e-3, q[2] * 1e-3]).collect();
+    let f: Vec<Vec<u32>> = m0.faces().map(|fc| m0.face_vertices(fc).map(|v| v.index() as u32).collect()).collect();
+    let m = Mesh::from_polygons(&p, &f).unwrap();
+    let n = m.vertex_slots();
+    let o = stiff(ClothOptions { shape_stiffness: vec![1e7; n], shape_radius: 1e3, ..Default::default() });
+    let mut s = ClothSim::new(&m, &pins, &o).unwrap();
+    assert!(s.shape_clusters().0 > 0);
+    s.run(12, false, &[]).unwrap();
+    assert!(s.positions().iter().flatten().all(|c| c.is_finite()));
 }
 
 #[test]
@@ -174,6 +193,56 @@ fn shape_matching_lifts_a_ring_resting_on_a_ball() {
     let base = ClothOptions { density: 0.5, stretch: 20000.0, shear: 5000.0, bend: 1e-3, substeps: 8, stretch_iterations: 4, ..Default::default() };
     let held = band_r(&ClothOptions { shape_stiffness: vec![1e5; n], ..base.clone() });
     assert!(held < r * 1.03, "band radius {held} vs {r}");
+}
+
+#[test]
+fn the_sweep_after_contact_keeps_a_thin_collider_out() {
+    // A stiff strip pinned at both ends, pulled hard (20 g) onto a 3 mm bar
+    // under its middle: the stretch sweep after the contact pass leaves the
+    // vertices the bar pushed where the bar put them, so none ends a frame
+    // inside it.
+    let (nx, nz) = (40u32, 4u32);
+    let mut p = Vec::new();
+    for j in 0..=nz {
+        for i in 0..=nx {
+            p.push([0.2 * i as f32 / nx as f32, 0.0, 0.04 * j as f32 / nz as f32]);
+        }
+    }
+    let w = nx + 1;
+    let mut f = Vec::new();
+    for j in 0..nz {
+        for i in 0..nx {
+            let a = j * w + i;
+            f.push([a, a + w, a + w + 1, a + 1]);
+        }
+    }
+    let m = Mesh::from_polygons(&p, &f).unwrap();
+    let pins: Vec<u32> = (0..=nz).flat_map(|j| [j * w, j * w + nx]).collect();
+    let bar: Vec<Point3> = Mesh::cube(1.0)
+        .positions()
+        .iter()
+        .map(|q| [0.1 + 0.02 * q[0], -0.004 + 0.003 * q[1], 0.02 + 0.08 * q[2]])
+        .collect();
+    let cube = Mesh::cube(1.0);
+    let bf: Vec<Vec<u32>> = cube.faces().map(|fc| cube.face_vertices(fc).map(|v| v.index() as u32).collect()).collect();
+    let col = ClothCollider::new(&Mesh::from_polygons(&bar, &bf).unwrap()).unwrap();
+    let n = m.vertex_slots();
+    let o = stiff(ClothOptions {
+        gravity: [0.0, -196.0, 0.0],
+        shape_stiffness: vec![1e5; n],
+        ..Default::default()
+    });
+    let mut s = ClothSim::new(&m, &pins, &o).unwrap();
+    let mut worst = 0usize;
+    let mut touched = false;
+    for _ in 0..24 {
+        s.run(1, false, &[&col]).unwrap();
+        let r = s.report(&[&col]);
+        worst = worst.max(r.penetrations);
+        touched |= s.positions().iter().any(|q| (q[0] - 0.1).abs() < 0.01 && q[1] < -0.001);
+    }
+    assert!(touched, "the strip never reached the bar");
+    assert_eq!(worst, 0, "vertices inside the bar at a frame end");
 }
 
 #[test]

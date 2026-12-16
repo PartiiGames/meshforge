@@ -4032,7 +4032,9 @@ ripples. Measured at 8 substeps, a
 `shape_stiffness` 1e5 and 2.6 mm at 1e7, against 98 mm without; the sag
 does not keep falling as the stiffness grows (the stretch and bending
 passes set it). `regions[].shape_stiffness` sets it per part;
-`shape_radius` below one mean edge is raised to it. The presets `twill` (3e4), `twill_structured` and `felt` (1e5)
+`shape_radius` below one mean edge is raised to it; an explicit
+`shape_radius` of 4 mean edges gives the cluster sizes of earlier
+releases. The presets `twill` (3e4), `twill_structured` and `felt` (1e5)
 turn it on. With it, 8 substeps hold the shape: a 2.2k-vertex cap
 (`examples/cloth_cap.rs`, preset twill, 8 substeps, `stretch_iterations`
 2) has its front within 0.3 mm of the modelled shape, strain under 2 %

@@ -50,7 +50,11 @@ fn a_stiff_cap_holds_its_shape_at_two_resolutions() {
         check(r.failed.is_none(), format!("res {res}: failed {:?}", r.failed));
         check((r.pen_head, r.pen_bill) == (0, 0), format!("res {res}: penetrations {} {}", r.pen_head, r.pen_bill));
         check(r.max_strain <= 0.06, format!("res {res}: strain {}", r.max_strain));
-        check(s.back_changes_worst <= 2 && s.back_changes_spaced_worst <= 2, format!("res {res}: sign changes {} / {}", s.back_changes_worst, s.back_changes_spaced_worst));
+        // Sign changes at the res-18 line density (comparable across
+        // resolutions); the one-edge count only loosely (it counts ever
+        // smaller bumps as the mesh gets finer: 5 at res 28 in the full clip).
+        check(s.back_changes_spaced_worst <= 2, format!("res {res}: sign changes (res-18 density) {}", s.back_changes_spaced_worst));
+        check(s.back_changes_worst <= 10, format!("res {res}: sign changes (one edge) {}", s.back_changes_worst));
         check(s.back_res_max < 0.2, format!("res {res}: ripple {} mm", s.back_res_max));
         check(s.front_droop_max < 1.0, format!("res {res}: droop {} mm", s.front_droop_max));
     }
