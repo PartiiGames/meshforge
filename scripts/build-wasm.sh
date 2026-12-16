@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds crates/meshforge-wasm for the browser and node (ES module + .wasm).
 #
-#   scripts/build-wasm.sh            # all three builds, then a size table
+#   scripts/build-wasm.sh            # four default builds, then a size table
 #   scripts/build-wasm.sh full       # web/pkg/meshforge_wasm{.js,_bg.wasm}
 #   scripts/build-wasm.sh core       # web/pkg-core/meshforge_core{.js,_bg.wasm} (opt-in)
 #   scripts/build-wasm.sh weights    # web/pkg-weights/meshforge_weights{.js,_bg.wasm}
@@ -69,12 +69,12 @@ SIZES=()
 build() {
   local label=$1 profile=$2 out=$3 name=$4
   shift 4
-  # Building the rlib alongside the cdylib prevents fat LTO at the wasm
-  # link. Request just the browser artifact for size-optimized packages.
-  # Leave the speed-tuned cloth and nightly build-std paths alone.
+  # Building only the cdylib enables fat LTO and shrinks weights packages.
+  # Keep the rlib for command builds. Fat LTO increases first-edit latency
+  # and peak process memory in Node even though the raw module is smaller.
   local args=(build)
   case "$label" in
-    full|core|weights|lod) args=(rustc --lib --crate-type cdylib) ;;
+    weights|lod) args=(rustc --lib --crate-type cdylib) ;;
   esac
   ${MF_CARGO:-cargo} "${args[@]}" -p meshforge-wasm --target wasm32-unknown-unknown --profile "$profile" "$@"
   mkdir -p "$out"
