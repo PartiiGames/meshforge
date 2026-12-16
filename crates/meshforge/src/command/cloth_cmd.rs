@@ -379,11 +379,29 @@ impl Session {
         // to MAX_UNION_SHELLS shells, once.
         let work = crate::ops::cloth::budget::estimate_work(verts, names.len() as u64, tris, moving_tris, frames, substeps, self_collision, levels)
             .saturating_add(union_tris.saturating_mul(crate::ops::cloth::MAX_UNION_SHELLS as u64));
-        cloth_memory_check(cmd.op_name(), verts, names.len() as u64, tris.saturating_add(union_tris), self_collision, (stiff, levels), MAX_CLOTH_BYTES)?;
+        // Over a budget with union colliders: say what they cost.
+        let union_note = |e: CommandError| match e {
+            CommandError::BudgetExceeded { op, estimated_faces, limit, limit_kind, field, hint } if union_tris > 0 => {
+                CommandError::BudgetExceeded {
+                    op,
+                    estimated_faces,
+                    limit,
+                    limit_kind,
+                    field,
+                    hint: format!(
+                        "{hint}; union_colliders ({union_tris} triangles) are charged twice their triangles in memory and {} queries per triangle in work: decimate them, or list fewer in union_colliders",
+                        crate::ops::cloth::MAX_UNION_SHELLS
+                    ),
+                }
+            }
+            e => e,
+        };
+        cloth_memory_check(cmd.op_name(), verts, names.len() as u64, tris.saturating_add(union_tris), self_collision, (stiff, levels), MAX_CLOTH_BYTES)
+            .map_err(union_note)?;
         if work <= MAX_CLOTH_WORK {
             return Ok(());
         }
-        Err(CommandError::BudgetExceeded {
+        Err(union_note(CommandError::BudgetExceeded {
             op: cmd.op_name().into(),
             estimated_faces: work,
             limit: MAX_CLOTH_WORK,
@@ -392,7 +410,7 @@ impl Session {
             hint: format!(
                 "{verts} vertices x {} collider(s) x {frames} frames x {substeps} substeps is too much work for one call (substeps here counts solver_iterations, and each shape-matching level is one more pass); simulate fewer frames per call (the cloth keeps its shape between calls), lower substeps or solver_iterations, or decimate the cloth or the colliders", names.len()
             ),
-        })
+        }))
     }
 
     pub(super) fn cloth_simulate(
