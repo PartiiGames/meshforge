@@ -309,6 +309,10 @@ fn preset_fills_the_fabric_and_fields_override_it() {
             shape_stiffness: None,
             shape_radius: None,
             shape_levels: None,
+            rest_object: None,
+            rest_from_pattern: None,
+            rest_bend: None,
+            seam_bend_deg: None,
             worst_edges: None,
             check_crossings: None,
             #[cfg(feature = "gpu")]
@@ -757,6 +761,60 @@ fn a_non_finite_cloth_vertex_names_the_object() {
 }
 
 #[test]
+fn rest_from_pattern_rests_a_garment_at_its_pattern_lengths() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"garment","kind":"dress_form"}));
+    ok(&mut s, json!({"op":"garment","kind":"tshirt","form":"dress_form","target_vertices":600}));
+    let start = positions(&s, "tshirt");
+    // Zero frames are refused, so a still cloth: no gravity, one frame.
+    let r = ok(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"tshirt","colliders":["dress_form"],"pin":{"tag":"shoulders"},
+               "rest_from_pattern":true,"seam_bend_deg":5,"gravity":[0,0,0],"frames":1,"substeps":4,"until_rest":false}),
+    );
+    // The strain reported is against the pattern: the relaxed placement is
+    // within a few percent of it, not exactly at it.
+    let p95 = r["cloth"]["p95_strain"].as_f64().unwrap();
+    assert!(p95 > 0.0 && p95 < 0.1, "{r}");
+    assert_eq!(start.len(), positions(&s, "tshirt").len());
+    // Undo, then the same with the start as the rest: strain about 0.
+    ok(&mut s, json!({"op":"undo"}));
+    let r0 = ok(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"tshirt","colliders":["dress_form"],"pin":{"tag":"shoulders"},
+               "gravity":[0,0,0],"frames":1,"substeps":4,"until_rest":false}),
+    );
+    assert!(r0["cloth"]["p95_strain"].as_f64().unwrap() < p95, "{r0} vs {r}");
+}
+
+#[test]
+fn rest_object_and_its_refusals() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"create_primitive","kind":"grid","name":"cloth","nx":8,"ny":8,"size_x":0.5,"size_y":0.5}));
+    ok(&mut s, json!({"op":"duplicate","object":"cloth","name":"rest","scale":1.1}));
+    let r = ok(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"cloth","rest_object":"rest","pin":{"vertices":[0,8]},"frames":2,"until_rest":false}),
+    );
+    // Rest 10 % longer than the start: the cloth starts compressed.
+    assert!(r["cloth"]["max_strain"].as_f64().unwrap() > 0.05, "{r}");
+    ok(&mut s, json!({"op":"create_primitive","kind":"grid","name":"other","nx":4,"ny":8,"size_x":0.5,"size_y":0.5}));
+    let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","rest_object":"other","frames":1}));
+    assert_eq!(e["field"], "rest_object", "{e}");
+    let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","rest_object":"nope","frames":1}));
+    assert_eq!(e["code"], "unknown_object", "{e}");
+    // A grid is quads: no pattern rest.
+    let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","rest_from_pattern":true,"frames":1}));
+    assert_eq!(e["field"], "rest_from_pattern", "{e}");
+    let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","seam_bend_deg":10,"frames":1}));
+    assert_eq!(e["field"], "seam_bend_deg", "{e}");
+    let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","rest_bend":"rest_object","frames":1}));
+    assert_eq!(e["field"], "rest_bend", "{e}");
+    // rest_bend alone: flat rest angles on the start's lengths.
+    ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","rest_bend":"flat","frames":1}));
+}
+
+#[test]
 fn union_colliders_are_static_listed_colliders() {
     let mut s = Session::new();
     ok(&mut s, json!({"op":"garment","kind":"dress_form"}));
@@ -922,4 +980,36 @@ fn crossing_warning_choice() {
     assert_eq!(crossing_warnings(0, false, false), &[Cap]);
     assert_eq!(crossing_warnings(0, true, false), &[Cap]);
     assert_eq!(crossing_warnings(2, false, false), &[New, Cap]);
+}
+
+/// The memory refusal with a rest and/or check_crossings: the field of the
+/// larger extra, a hint naming each extra present, advice for those only,
+/// sizes rounded up (never "about 0 MiB").
+#[test]
+fn rest_and_crossing_refusal_names_the_larger_extra() {
+    use super::cloth_cmd::{approx_size, extra_refusal};
+    assert_eq!(approx_size(1), "1 KiB");
+    assert_eq!(approx_size(300 << 10), "300 KiB");
+    assert_eq!(approx_size((1 << 20) + 1), "2 MiB");
+    let mib = 1u64 << 20;
+    // Rest only.
+    let (f, h) = extra_refusal(1000, 600 * mib, Some("rest_from_pattern"), 500 << 10, 0, 0);
+    assert_eq!(f, "rest_from_pattern");
+    assert!(h.contains("the call needs about 600 MiB") && h.contains("a separate rest adds about 500 KiB"), "{h}");
+    assert!(h.ends_with("decimate the cloth, or simulate without the rest") && !h.contains("crossing"), "{h}");
+    // Crossings only.
+    let (f, h) = extra_refusal(1000, 600 * mib, None, 0, 3 * mib, 2000);
+    assert_eq!(f, "check_crossings");
+    assert!(h.contains("the crossing check of 2000 cloth triangles adds about 3 MiB") && !h.contains("rest"), "{h}");
+    assert!(h.ends_with("decimate the cloth, or leave check_crossings off"), "{h}");
+    // Both, the rest larger: its field; both named and advised.
+    let (f, h) = extra_refusal(1000, 600 * mib, Some("rest_object"), 5 * mib, 3 * mib, 2000);
+    assert_eq!(f, "rest_object");
+    assert!(h.contains("a separate rest adds about 5 MiB") && h.contains("adds about 3 MiB"), "{h}");
+    assert!(h.ends_with("decimate the cloth, simulate without the rest, or leave check_crossings off"), "{h}");
+    // Both, the crossings larger.
+    let (f, h) = extra_refusal(1000, 600 * mib, Some("rest_bend"), mib, 4 * mib, 2000);
+    assert_eq!(f, "check_crossings");
+    assert!(h.contains("a separate rest adds about 1 MiB") && h.contains("adds about 4 MiB"), "{h}");
+    assert!(!h.contains("about 0 "), "{h}");
 }

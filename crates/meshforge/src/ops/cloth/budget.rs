@@ -63,6 +63,17 @@ pub const CLOTH_STIFF_BYTES_PER_VERTEX: u64 = 128;
 /// 5,504 / 7,040 estimated; 30 stacked 30x30 sheets half an edge apart
 /// (14.7 clusters per vertex) 1,039 / 1,722 / 1,786.
 pub const CLOTH_SHAPE_BYTES_PER_VERTEX_LEVEL: u64 = 1536;
+/// A rest apart from the start shape's share per cloth vertex (with
+/// `ClothSim::with_rest`; `cloth_simulate`'s `rest_object` or
+/// `rest_from_pattern`): the rest data (a pattern's triangles and corners,
+/// or rest positions) and the build's rest scratch (each triangle's rest
+/// corners, the pattern's triangle and edge maps), on top of
+/// [`CLOTH_BYTES_PER_VERTEX`]. Measured with a counting allocator
+/// (tests/cloth_sim_alloc.rs, triangle sheets 40x40 to 120x120, built and
+/// 4 frames onto a ball): a whole call peaks at 963 to 1,003 bytes per
+/// vertex with a two-panel pattern rest and 798 to 833 with rest
+/// positions, against 681 without a rest: about 320 for the rest.
+pub const CLOTH_REST_BYTES_PER_VERTEX: u64 = 512;
 /// The heap estimate of a cloth, `(cloth bytes, collider bytes)`:
 /// [`CLOTH_BYTES_PER_VERTEX`] per cloth vertex (plus
 /// [`CLOTH_SELF_BYTES_PER_VERTEX`] with `self_collision`,

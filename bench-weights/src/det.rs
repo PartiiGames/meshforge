@@ -207,6 +207,23 @@ fn garment_armless_hash() -> u64 {
     h
 }
 
+/// A T-shirt sewn from its pattern and settled on the dress form at rest
+/// at its flat pattern (`cloth_simulate` with `rest_from_pattern` and a
+/// seam angle): pattern rest lengths, flat isometric hinges and dihedral
+/// seams. The garment's placement goes through libm, so native, wasm32,
+/// rayon and no-rayon agree.
+fn cloth_rest_hash() -> u64 {
+    let batch = r#"[{"op":"garment","kind":"dress_form"},{"op":"garment","kind":"tshirt","form":"dress_form","target_vertices":600},{"op":"cloth_simulate","object":"tshirt","colliders":["dress_form"],"pin":{"tag":"shoulders"},"rest_from_pattern":true,"seam_bend_deg":10,"frames":8,"substeps":8,"until_rest":false}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for x in s.preview_buffers("tshirt", false).unwrap().positions {
+        fnv(&mut h, &x.to_bits().to_le_bytes());
+    }
+    h
+}
+
 fn cloth_self_hash() -> u64 {
     cloth_self_hash_with(true)
 }
@@ -217,6 +234,7 @@ pub fn run() {
     println!("    (\"cloth/drape\", 0x{:016x}),", cloth_drape_hash());
     println!("    (\"cloth/self\", 0x{:016x}),", cloth_self_hash());
     println!("    (\"cloth/moving\", 0x{:016x}),", cloth_moving_hash());
+    println!("    (\"cloth/rest\", 0x{:016x}),", cloth_rest_hash());
     println!("    (\"garment/armless\", 0x{:016x}),", garment_armless_hash());
     let Some(d) = dir() else {
         println!("SKIP: testdata/cc0 not found");

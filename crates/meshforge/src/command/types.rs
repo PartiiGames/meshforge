@@ -1973,6 +1973,28 @@ pub enum Command {
         /// Shape-matching cluster sizes, each 3x the last (default 3).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shape_levels: Option<u32>,
+        /// An object with the cloth's topology (the same vertex slots and
+        /// faces) whose shape is the cloth's rest: its edge lengths and
+        /// areas (unless `rest_from_pattern`) and, by default, its bending
+        /// angles. The cloth starts where it is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rest_object: Option<String>,
+        /// Rest at the cloth's flat sewing pattern: its corner UVs (`uv0`)
+        /// are pattern metres (as `garment` writes them), so every edge
+        /// rests at its length in its panel and, by default, flat; seams
+        /// are where the UVs break.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rest_from_pattern: Option<bool>,
+        /// Rest bending angles: `flat` (cut cloth; default with
+        /// `rest_from_pattern`), `start` (the shape it starts in; default
+        /// without a rest) or `rest_object` (its angles; default with one).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rest_bend: Option<ClothRestBend>,
+        /// Rest angle across seams (degrees; with `rest_from_pattern`):
+        /// positive bends towards the back of the faces (convex seen from
+        /// the outside, as on a ball). Default: as `rest_bend`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seam_bend_deg: Option<f32>,
         /// Edges furthest from their rest length the reply lists (default
         /// 0: none; replies stay short unless asked).
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2597,6 +2619,19 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         texture: Option<HairFurTexture>,
     },
+}
+
+/// `cloth_simulate` rest bending angles (`rest_bend`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ClothRestBend {
+    /// Flat everywhere (cut cloth).
+    Flat,
+    /// The shape the cloth starts in.
+    Start,
+    /// The `rest_object`'s angles.
+    RestObject,
 }
 
 /// `cloth_simulate` fabric preset: density (kg/m²), stretch, shear (N/m),
