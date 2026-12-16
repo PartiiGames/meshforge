@@ -193,6 +193,7 @@ impl Session {
                     max_strain: g.max_strain,
                     panels: g.pattern.panels.iter().map(|p| p.name.clone()).collect(),
                     waist_inset: g.waist_inset,
+                    crossings: g.crossings,
                 };
                 warning = g.warnings();
                 (mesh, Some(info), tags)

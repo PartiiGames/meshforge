@@ -3989,6 +3989,10 @@ pub struct GarmentInfo {
     /// asked on a short shirt or a form with no room, with a warning).
     #[serde(default)]
     pub waist_inset: f32,
+    /// Triangle pairs of the shirt passing through each other as returned
+    /// (0 normally; a warning otherwise).
+    #[serde(default)]
+    pub crossings: usize,
 }
 
 /// `asset` kinds.
