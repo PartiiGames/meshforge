@@ -120,7 +120,7 @@ through JSON commands. The same contract works natively
 | `new_tags` | face tags `object` has now that it did not have before (`extrude`: `["extrude_wall","extruded"]`; a new user tag). `create_primitive` does not list its positional tags (see "Tags") |
 | `fit` | `shrinkwrap`: `{target, moved, max_displacement, flipped, flipped_faces, missed}` |
 | `cloth` | `cloth_simulate`: `{material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, colliders, moving, pins_bound, pin_drift}` |
-| `garment` | `garment` (kind `tshirt`): `{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels, waist_inset, crossings, crossings_complete (only when false), neck_stretch}` |
+| `garment` | `garment` (kinds `tshirt`, `cap`): `{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels, waist_inset, crossings, crossings_complete (only when false), neck_stretch}` (`waist_inset`, `crossings`, `crossings_complete`, `neck_stretch`: tshirt; the cap gives `crossings` and `neck_stretch` 0 and leaves `crossings_complete` out), and for `cap` `cap {pattern_circumference, circumference, band_stretch, seam_stretch, block_height, crown_height, band_radius, seams, ripple_rms, ripple_max, ripple_sign_changes, head_top, stand_off, head_gap_mean, head_gap_max, head_contact, back_head_contact, p95_compression, seam_turn_max, roughness_seam, roughness_off_seam, cut_lines}` |
 | `snap` | `snap_to_surface`: `{target, point, normal, translate, rotation_deg}` |
 | `poke_through` | `check_poke_through`: `{against, clean, vertices, inside, max_depth, samples, crossings, crossing_points}` |
 | `placement` | `place`, `align`: `{on, moved}`; `place` adds `gap_closed`, `sink`, `contact_points`, `embed_max`, `missed`, `rotation_deg` |
@@ -2003,6 +2003,28 @@ A garment sewn from a pattern, as a new object. `kind`:
   towards its pattern lengths (on a coarse copy, so every resolution gets
   the same shape). Sizes in metres; defaults fit the built-in form with a
   little ease. Every piece of the form collides (vertices at the same position are welded first; at most 64 pieces). The piece with the biggest bounding box is the torso. A piece is an arm when it has at least 16 vertices, is at least 6 cm across, sits at least 5 cm off the centre line, points more sideways than down (away from the torso), and starts within 6 cm of the torso at armhole height; each sleeve follows its side's arm (its long axis, kept within 20 degrees up, 45 down and 45 forward or back; a piece with no clear long axis gives 40 degrees down), else starts 40 degrees down. Two arms on one side are refused (`form`), naming them.
+* `cap`: a baseball cap crown, sewn from flat panels and shaped on a head
+  form. The drafted pattern: six (or five, `panel_count: 5`: one wide front
+  panel) curved-triangle panels, the gores of a dome whose band is
+  `circumference` long and whose crown point is `crown_height` above it
+  (each panel's width at a height is its share of the dome's circumference
+  there, as globe gores are drawn). The panels' sides are sewn to each other and their tips weld into
+  the crown point; their bottoms are the band. Or `pattern`: your own
+  panels (see below). The crown takes its shape from the head inside it
+  and, when `structured`, from its stiffened front: a soft cap is put on
+  the built-in head form (an ellipsoid sized from the band, its top 0.95
+  of the band's radius above it) and relaxed to its pattern lengths with
+  the head pushing out; a structured one is first blocked on a hat block
+  (a half spheroid of the band's radius, as high as the panels' area
+  makes it) with its front panels stiffened like `twill_structured`. Both
+  then settle on the head by the cloth solver (twill, gravity, the band
+  pinned to its ring, no shape matching but the structured front's): a
+  structured front stands up off the forehead, a soft crown lies on the
+  head. The result is Y up, front +Z, the band the circle of radius
+  `cap.band_radius` at y = 0. Use it as the rest shape: simulate with `preset` `twill` and
+  shape matching (`structured`: `shape_stiffness` 1e5 on the front panels,
+  `bend_scale` 20 and `stretch_scale` 3 there, 3e4 elsewhere, through
+  `regions` on the `front` tag; soft: 3e4 everywhere), pinning `band`.
 * `dress_form`: the built-in dress form: a closed torso (elliptical
   sections, no head) facing +Z, from y = 0.9 to about 1.52, centred on
   the Y axis, with two short arm stubs like a shop mannequin's (tapered
@@ -2066,6 +2088,78 @@ round the neck); measured: very wide necklines on a narrow-topped form.
  {"op":"garment","kind":"tshirt","form":"dress_form","target_vertices":1500,"chest":1.1}]
 ```
 
+The cap has corner UVs in pattern metres (`uv0`: each panel in its own flat frame, so the panels' UV islands overlap: good for a tiling fabric texture, not for baking; `uv_unwrap` gives a packed layout), face tags `front` (the front
+panels), `crown` (the others) and `band` (the faces on the band), `pins`
+= the band loop, and `garment.cap` measures the shaped cap against its
+pattern and the head: `pattern_circumference` and `circumference` (the band's length
+flat and on the cap), `band_stretch` (`circumference / pattern_circumference - 1`) and `seam_stretch` (over the seams, `sewn / flat - 1` furthest from 0, flat the mean of the seam's two edges; negative: sewn short), `block_height` and `crown_height` (band to the
+highest point), per seam `{name: "panel.edge+panel.edge", flat_a, flat_b,
+sewn}` (flat and sewn lengths: the two flat lengths match when the pattern
+is consistent; the sewn one is shorter by about the crown's compression),
+`ripple_rms`, `ripple_max` (m) and `ripple_sign_changes` against the
+smooth dome, `head_top` (the head form's top above the band),
+`stand_off` (`[height above the band, gap]` from the head along the front
+centre line, at heights 0.2, 0.4, 0.6, 0.8 x the band's radius),
+`head_gap_mean`, `head_gap_max` (how far the crown is from the head) and
+`head_contact` (the share of it within 6 mm of the head), and
+`cut_lines`: per panel, its outline plus `seam_allowance`, for cutting.
+Measured at 3,000 vertices on a 58 cm head: structured, front stand-off
+26 mm at 74 mm above the band; soft, 5 mm, with all of the crown on the
+head.
+
+The shaped crown is smoothed before the solver takes it as its rest
+(the length-only relaxation would leave a sawtooth along the seams), so
+the cloth holds a smooth crown shorter than it was cut
+(`p95_compression`, 95 % of the edges at most this much short: soft
+caps about 10 %, structured about 14 %, five panels 9-15 %). Over 5 % it
+comes with a warning ("the crown is held shorter than its pattern: 95 %
+of its edges are at most N % shorter"); a rest shape apart from the
+start shape, which removes it, is not there yet. Also measured:
+`seam_turn_max` (the largest turn along a seam line, degrees: 30
+structured, 22 soft), `roughness_seam` and `roughness_off_seam` (mean
+umbrella Laplacian along the normal, m), `back_head_contact` (the share
+of the non-front panels within 6 mm of the head: 68 % structured). A seam
+turning more than 60° at a point is named in a warning, and so is a
+structured cap with no `front` panel (nothing is stiffened). Five panels
+are experimental: the wide front panel's seams hook at two points
+(134-154°), so a five-panel cap comes with that warning.
+
+| field | default | |
+|---|---|---|
+| `target_vertices` | 3000 | about this many vertices, 500..50000 |
+| `circumference` | 0.58 | head circumference, the band's length, 0.3..1 |
+| `crown_height` | 0.115, soft 0.095 | band straight up to the crown point, 0.03..0.3 and 0.3..2.5 x the band's radius (a soft cap drafted 0.115 has more cloth than the head and puckers) |
+| `panel_count` | 6 | 6 (two front panels, a centre seam) or 5 (one wide front panel; experimental: its seams hook, see above) |
+| `seam_allowance` | 0.01 | allowance outside the seam line in `cut_lines`, 0..0.03 |
+| `structured` | true | front panels stiffened and blocked to stand off the forehead; false: soft, the crown on the head |
+| `pattern` | | your own crown, instead of the drafted one (not with `panel_count`, `circumference`, `crown_height`) |
+| `strict_seams` | false | refuse a pattern whose seams' two edges differ in length by more than 1 %; false: sew them (the difference eased in) and add a warning naming the seam and both lengths |
+
+`pattern` is `{panels: [{name, edges: [{name, points: [[x, y], ...]}]}],
+seams: [{a: [panel, edge], b: [panel, edge]}], front: [panel, ...]}`:
+seam lines in metres, each panel's outline closed and counter-clockwise
+seen from the cap's outside, each edge starting at the point where the one
+before it ended (straight pieces between the points; give curves as many
+points). A seam sews edge `a`'s start to edge `b`'s end (two panels side by
+side meet with their edges running opposite ways). Every edge not in a
+seam is the band, and those edges must chain into one loop; `front` names
+the stiffened panels, and the front centre (+Z) is the middle of their
+band. A two-panel crown (two half-dome panels are far from a dome's
+gores: this one sews about 20-25 % short and says so in its warnings):
+
+```json
+{"op":"garment","kind":"cap","target_vertices":800,"pattern":{
+  "panels":[
+    {"name":"front","edges":[{"name":"band","points":[[-0.145,0],[0.145,0]]},{"name":"right","points":[[0.145,0],[0.13,0.06],[0.08,0.12],[0,0.16]]},{"name":"left","points":[[0,0.16],[-0.08,0.12],[-0.13,0.06],[-0.145,0]]}]},
+    {"name":"back","edges":[{"name":"band","points":[[-0.145,0],[0.145,0]]},{"name":"right","points":[[0.145,0],[0.13,0.06],[0.08,0.12],[0,0.16]]},{"name":"left","points":[[0,0.16],[-0.08,0.12],[-0.13,0.06],[-0.145,0]]}]}],
+  "seams":[{"a":["front","right"],"b":["back","left"]},{"a":["back","right"],"b":["front","left"]}],
+  "front":["front"]}}
+```
+
+```json
+{"op":"garment","kind":"cap","circumference":0.57,"crown_height":0.11,"target_vertices":1500}
+```
+
 Errors (`invalid_argument`, `field` names it): a size out of range; a
 shoulder wider than half the chest less 4 cm (`shoulder_width`); a neck
 wider than the shoulders less 6 cm (`neck_width`); an armhole deeper than
@@ -2086,6 +2180,17 @@ are checked before the face budget, so above about 95,000
 (`max_faces`, default 200,000) unless `set_limits` raises it.
 `p95_strain` over 0.1 adds a warning: the sizes do not suit the form, and
 the shirt starts stretched.
+
+Cap errors: a size out of range, or a `crown_height` outside 0.3..2.5 x
+the band's radius (`invalid_argument`, `field` names it); `panel_count`
+other than 5 or 6; `pattern` malformed, naming a missing panel or edge,
+over 100,000 points in all, a point past 1 m, more seams than pairs of
+edges, an edge in two seams, or with `panel_count`, `circumference` or
+`crown_height`, or a pattern whose outlines do not close or cross
+themselves, whose unsewn edges do not form one loop, or whose area cannot
+cover its band as a dome (0.2..4 x the band's radius high) (all
+`pattern`, naming the panel and edge); `form` or T-shirt sizes with
+`cap`, or cap fields with another kind (`kind`).
 
 ### create_text
 

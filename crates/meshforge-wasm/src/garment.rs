@@ -277,6 +277,7 @@ mod tests {
         let r: serde_json::Value = serde_json::from_str(&report_json(&g, 0.01)).unwrap();
         assert_eq!(r["crossings_complete"], false, "{r}");
         assert_eq!(r["crossings"], 3, "{r}");
-        assert!(r["warnings"][0].as_str().unwrap().contains("lower bound"), "{r}");
+        let warnings = r["warnings"].as_array().unwrap();
+        assert!(warnings.iter().any(|w| w.as_str().unwrap().contains("lower bound")), "{r}");
     }
 }

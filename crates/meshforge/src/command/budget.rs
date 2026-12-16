@@ -489,6 +489,16 @@ impl Session {
                 // About two triangles per vertex; counts land within 5 %.
                 // Bad sizes are refused by the op itself (naming the
                 // field), not as over budget.
+                // A cap: the same, at its own default size.
+                super::GarmentKindArg::Cap => {
+                    super::garment_cmd::cap_params(cmd).ok()?;
+                    let n = target_vertices.unwrap_or(3000) as u64;
+                    Some(
+                        Prediction::new_object(n * 21 / 10)
+                            .field("target_vertices")
+                            .hint("lower target_vertices"),
+                    )
+                }
                 super::GarmentKindArg::Tshirt => {
                     super::garment_cmd::tshirt_params(cmd).ok()?;
                     let n = target_vertices.unwrap_or(6000) as u64;
