@@ -846,6 +846,49 @@ test('garment: the default shirt has the same bits as the native build (GARMENT_
   assert.equal(fnv(g.positions), GARMENT_HASH);
 });
 
+/** Pinned with `REST_HASH` in crates/meshforge-wasm/src/cloth.rs (`set_rest_runs_as_with_rest`, native `ClothSim::with_rest`): re-pin both together. */
+const REST_HASH = '0000000000000000';
+
+test('cloth rest: a pattern rest through the runtime has the native with_rest bits (REST_HASH in cloth.rs); rest options are checked', async () => {
+  const g = mf.garment({ kind: 'tshirt', targetVertices: 600 });
+  assert.equal(g.pattern.length, g.indices.length * 2);
+  const make = (rest) =>
+    mf.cloth({ mesh: { positions: g.positions, indices: g.indices }, pins: [{ vertices: g.pins }], preset: 'jersey', substeps: 8, fps: 30, ...(rest === undefined ? {} : { rest }) });
+  const c = await make({ pattern: g.pattern, seamBendDeg: 10 });
+  await c.step(8);
+  const h = fnv(c.positions);
+  c.free();
+  const plain = await make(undefined);
+  await plain.step(8);
+  assert.notEqual(fnv(plain.positions), h, 'the rest changed nothing');
+  plain.free();
+  assert.equal(h, REST_HASH);
+  // A plain array works as a Float32Array does.
+  const arr = await make({ pattern: Array.from(g.pattern), seamBendDeg: 10 });
+  await arr.step(8);
+  assert.equal(fnv(arr.positions), h);
+  arr.free();
+  const refused = (rest, field) =>
+    assert.rejects(make(rest), (e) => e instanceof MeshforgeError && e.code === 'invalid_argument' && e.error.field === field, JSON.stringify(field));
+  await refused({ pattern: g.pattern.subarray(6) }, 'rest.pattern');
+  await refused({ positions: g.positions.subarray(3) }, 'rest.positions');
+  await refused({ seamBendDeg: 5, positions: g.positions }, 'rest.seamBendDeg');
+  await refused({ pattern: g.pattern, seamBendDeg: Infinity }, 'rest.seamBendDeg');
+  await refused({ bendModelFrom: 'start' }, 'rest.bendModelFrom');
+  await refused({ pattern: g.pattern, bend: 'start', bendModelFrom: 'start' }, 'rest.bendModelFrom');
+  await refused({ bend: 'curly' }, 'rest.bend');
+  await refused({ sideways: 1 }, 'rest.sideways');
+  await refused({}, 'rest');
+  await refused([1], 'rest');
+  // Accepted: a seam angle makes the start-angle rest differ; a flat rest alone.
+  for (const rest of [{ pattern: g.pattern, bend: 'start', bendModelFrom: 'start', seamBendDeg: 5 }, { bend: 'flat' }, { positions: g.positions }, null]) {
+    const ok = await make(rest);
+    await ok.step(1);
+    assert.ok(ok.positions.every(Number.isFinite));
+    ok.free();
+  }
+});
+
 test('garment on the form with arm stubs: sleeves hang on the arms, three colliders', async () => {
   const arms = [formArm(1, 24), formArm(-1, 24)];
   for (const [i, a] of arms.entries()) {

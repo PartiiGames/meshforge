@@ -123,6 +123,14 @@ impl ClothRest {
         self.bend_model = model;
         self
     }
+
+    /// The checks [`ClothSim::with_rest`](super::ClothSim::with_rest)
+    /// makes on this rest for a cloth starting at `mesh`'s positions (the
+    /// same errors), without building the simulation: to refuse a bad
+    /// rest when it is given rather than at the first step.
+    pub fn validate(&self, mesh: &Mesh) -> Result<(), ClothError> {
+        RestGeo::new(self, mesh, mesh.positions()).map(|_| ())
+    }
 }
 
 /// Where a cloth's rest lengths and areas come from.

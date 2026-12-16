@@ -33,7 +33,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import { MeshforgeError } from './meshforge-core.js';
-import { engineField } from './meshforge-cloth-core.js';
+import { engineField, setRest } from './meshforge-cloth-core.js';
 
 const fail = (code, message, extra = {}) => new MeshforgeError({ code, message, ...extra });
 const SOFTWARE = /swiftshader|llvmpipe|lavapipe|softpipe|warp|basic render/i;
@@ -95,6 +95,7 @@ export async function gpuClothEngine(opts, { glue, memory }) {
     e = new glue.ClothEngine(opts.mesh.positions, opts.mesh.indices, opts.mesh.faceSizes, JSON.stringify(opts.solver));
     for (const c of opts.colliders) e.add_collider(c.positions, c.indices);
     for (const p of opts.pins) e.pin(p.vertices, p.collider);
+    setRest(e, opts.rest);
   } catch (err) {
     e?.free();
     const msg = String(err?.message ?? err);

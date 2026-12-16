@@ -59,6 +59,7 @@ const cloth = await meshforge.cloth({
   pins: [{ vertices: collarIds, collider: 0 }], // bound to the collider's surface
   preset: "cotton", substeps: 16, fps: 30,
   backend: "auto",                            // "auto" | "cpu" | "gpu"
+  rest: { pattern: shirt.pattern, seamBendDeg: 10 }, // optional: rest at the cut lengths (below)
 });
 cloth.backend;                                // "cpu": which solver runs it
 // Every frame:
@@ -77,6 +78,36 @@ CPU when it returns `null` or throws; `cloth.fallback` (and
 `report().fallback`) says why. `auto` tries only `"gpu"` among registered
 names; a backend under another name runs only when asked for. `step()`
 calls made while one runs wait for it.
+
+## Rest apart from the start shape
+
+Without `rest` a cloth rests in the shape it starts in. A garment placed
+around a body starts curved and a little strained, though, and real
+fabric is cut flat: `rest` gives the lengths and rest angles apart from
+the start positions (the engine's `set_rest`, Rust
+`ClothSim::with_rest`, as `cloth_simulate`'s `rest_from_pattern`,
+`rest_object`, `rest_bend`, `seam_bend_deg` and `bend_model_from`):
+
+* `pattern`: u, v (metres) per corner of every triangle of `mesh.indices`
+  (6 numbers per triangle); `garment()` returns it as `shirt.pattern`.
+  Every edge rests at its length in its panel (a seam edge at the mean of
+  its two sides), flat inside each panel by default, so the shirt settles
+  under its own weight. Triangle meshes only.
+* `positions`: a rest shape of the same mesh (x, y, z per vertex): its
+  lengths and, by default, its angles; with `pattern`, only its angles.
+* `bend`: the rest angles, `"flat"`, `"start"` or `"rest"` (the
+  positions'); `seamBendDeg` (with `pattern`): the seams' rest angle,
+  positive convex seen from the side the faces face; `bendModelFrom`:
+  `"target"` (default) or `"start"` (hinges bent at the start keep the
+  dihedral model; refused when the rest angles are the start's and no
+  `seamBendDeg` is given).
+
+The rest is checked when the cloth is made (`invalid_argument`, with
+`error.field` such as `rest.pattern` or `rest.seamBendDeg`) and adds about
+0.5 KiB per vertex to the memory budget. It runs on the GPU backend too.
+Through the runtime it gives the same bits as `ClothSim::with_rest`
+natively (`REST_HASH` in web/test/cloth.test.mjs and
+crates/meshforge-wasm/src/cloth.rs).
 
 ## Stiff cloth: caps, hats, structured shapes
 
