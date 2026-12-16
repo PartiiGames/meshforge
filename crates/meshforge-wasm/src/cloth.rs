@@ -674,8 +674,8 @@ impl ClothEngine {
     }
 }
 
-/// What a report lists beyond its fixed fields.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// What a report lists beyond its fixed fields (by default nothing).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct ReportOpts {
     worst_edges: usize,
     crossings: bool,
@@ -685,12 +685,6 @@ pub(crate) struct ReportOpts {
 const MAX_WORST_EDGES: u32 = 1024;
 /// Crossing pairs a report lists.
 const CROSSING_PAIRS: usize = 16;
-
-impl Default for ReportOpts {
-    fn default() -> Self {
-        ReportOpts { worst_edges: 0, crossings: false }
-    }
-}
 
 impl ReportOpts {
     pub(crate) fn new(worst_edges: u32, crossings: bool) -> Result<ReportOpts, String> {
