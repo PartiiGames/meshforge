@@ -2970,7 +2970,16 @@ mod tests {
     /// Each boundary loop's length on the shirt over its pattern length
     /// (hem, neck, two cuffs), and the mean signed edge strain.
     fn sizes(g: &Garment) -> (Vec<(f64, f64)>, f64) {
-        let sw = &g.sewn;
+        sizes_at(&g.sewn, &g.triangles, &g.positions)
+    }
+
+    /// [`sizes`] for any positions on a sewn shirt.
+    fn sizes_at(sw: &Sewn, triangles: &[[u32; 3]], positions: &[Point3]) -> (Vec<(f64, f64)>, f64) {
+        struct G<'a> {
+            triangles: &'a [[u32; 3]],
+            positions: &'a [Point3],
+        }
+        let g = G { triangles, positions };
         let mut rest: std::collections::BTreeMap<(u32, u32), f64> = Default::default();
         let mut uses: std::collections::BTreeMap<(u32, u32), usize> = Default::default();
         for (pi, tris) in sw.panel_triangles.iter().enumerate() {
@@ -2990,7 +2999,7 @@ mod tests {
                 }
             }
         }
-        for t in &g.triangles {
+        for t in g.triangles {
             for k in 0..3 {
                 let (a, b) = (t[k], t[(k + 1) % 3]);
                 *uses.entry((a.min(b), a.max(b))).or_default() += 1;
@@ -3171,6 +3180,148 @@ mod tests {
 
     /// Writes form + shirt GLBs before and after opening the creases, for
     /// stills: `STILLS_DIR=<dir> cargo test ... -- --ignored write_crossing_stills`.
+    /// Where the neck loop's length comes from: its ratio to the pattern
+    /// after placement, after the coarse relax (with and without the form
+    /// pushing out), and on the finished shirt, per form and neck width.
+    #[test]
+    #[ignore = "probe: prints NECK lines"]
+    fn neck_loop_stages() {
+        for (name, f) in forms() {
+            for nw in [0.17f32, 0.19, 0.21] {
+                let p = TshirtParams { neck_width: nw, ..Default::default() };
+                if p.validate().is_err() {
+                    continue;
+                }
+                let shells = Shells::split(&f.0, &f.1).unwrap();
+                let (fpos, ftris) = (&shells.torso.0[..], &shells.torso.1[..]);
+                let fit = FormFit::measure(fpos).unwrap();
+                let torso = ClothCollider::from_triangles(fpos.to_vec(), ftris.to_vec()).unwrap();
+                let arms = find_arms(&shells.others, &torso, &fit, &p).unwrap();
+                let mut cols = vec![torso];
+                for m in &shells.others {
+                    if let Some(c) = ClothCollider::from_triangles(m.0.clone(), m.1.clone()) {
+                        cols.push(c);
+                    }
+                }
+                let depth = DepthMap::new(fpos, ftris);
+                let waist = form_waist(&p, &fit, &depth);
+                let pat = pattern_at(&p, waist).unwrap();
+                let level = Level::new(&p, &pat, p.target_vertices.min(COARSE_VERTICES)).unwrap();
+                let tris = &level.sewn.triangles;
+                let neck = |x: &[[f64; 3]]| sizes_at(&level.sewn, tris, &super::super::to_points(x)).0[2];
+                let placed = place(&p, &pat, &level.sewn, &fit, &depth, &arms).unwrap();
+                let pins = pick_pins(&level.sewn, &placed, &fit);
+                let mut with = placed.clone();
+                relax(&mut with, &level.edges, &pins, &cols, CLEAR, COARSE_ITERATIONS);
+                let mut without = placed.clone();
+                relax(&mut without, &level.edges, &pins, &[], CLEAR, COARSE_ITERATIONS);
+                let mut form_free = placed.clone();
+                relax(&mut form_free, &level.edges, &[], &cols, CLEAR, COARSE_ITERATIONS);
+                let mut long = placed.clone();
+                relax(&mut long, &level.edges, &pins, &cols, CLEAR, COARSE_ITERATIONS * 8);
+                println!("NECK2 {name} neck_width {nw}: relaxed form no pins {:.4}, relaxed 8x iterations {:.4}", neck(&form_free).1, neck(&long).1);
+                let mut free = placed.clone();
+                relax(&mut free, &level.edges, &[], &[], CLEAR, COARSE_ITERATIONS);
+                let g = tshirt(&p, Some((&f.0, &f.1))).unwrap();
+                let fin = sizes(&g).0[2];
+                // Neck vertices: their height above the form's silhouette
+                // at their half-width (how the opening sits on the form).
+                let hps = hps_y(&p, &fit);
+                if nw == 0.17 {
+                    // The finished neck loop's vertices (boundary, near the
+                    // top, inside the shoulders) and the form's girth (convex
+                    // hull of a 1 cm slice, x-z) at heights through them.
+                    let mut uses: std::collections::BTreeMap<(u32, u32), usize> = Default::default();
+                    for t in &g.triangles {
+                        for k in 0..3 {
+                            let (a, b) = (t[k], t[(k + 1) % 3]);
+                            *uses.entry((a.min(b), a.max(b))).or_default() += 1;
+                        }
+                    }
+                    let mut nv: Vec<Point3> = uses
+                        .iter()
+                        .filter(|e| *e.1 == 1)
+                        .flat_map(|e| [e.0 .0, e.0 .1])
+                        .map(|v| g.positions[v as usize])
+                        .filter(|q| q[1] as f64 > hps - 0.12 && q[0].abs() < 0.12)
+                        .collect();
+                    nv.sort_by(|a, b| a[1].total_cmp(&b[1]));
+                    nv.dedup();
+                    let (y0, y1) = (nv[0][1], nv[nv.len() - 1][1]);
+                    let zf = nv.iter().map(|q| q[2]).fold(f32::MIN, f32::max);
+                    let zb = nv.iter().map(|q| q[2]).fold(f32::MAX, f32::min);
+                    let xw = nv.iter().map(|q| q[0].abs()).fold(0.0f32, f32::max);
+                    println!("NECKV {name}: {} verts, y {y0:.3}..{y1:.3}, z front {zf:.3} back {zb:.3}, half-width {xw:.3}", nv.len());
+                    let girth = |y: f32| {
+                        let mut pts: Vec<[f64; 2]> = f
+                            .0
+                            .iter()
+                            .filter(|q| (q[1] - y).abs() < 0.005 && q[0].abs() < 0.2)
+                            .map(|q| [q[0] as f64, q[2] as f64])
+                            .collect();
+                        pts.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+                        if pts.len() < 3 {
+                            return 0.0;
+                        }
+                        let cross = |o: [f64; 2], a: [f64; 2], b: [f64; 2]| (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+                        let mut h: Vec<[f64; 2]> = Vec::new();
+                        for pass in 0..2 {
+                            let start = h.len();
+                            let it: Vec<[f64; 2]> = if pass == 0 { pts.clone() } else { pts.iter().rev().copied().collect() };
+                            for q in it {
+                                while h.len() >= start + 2 && cross(h[h.len() - 2], h[h.len() - 1], q) <= 0.0 {
+                                    h.pop();
+                                }
+                                h.push(q);
+                            }
+                            h.pop();
+                        }
+                        (0..h.len()).map(|i| { let (a, b) = (h[i], h[(i + 1) % h.len()]); ((a[0]-b[0]).powi(2) + (a[1]-b[1]).powi(2)).sqrt() }).sum::<f64>()
+                    };
+                    let mut row = String::new();
+                    let mut y = (y0 * 100.0).floor() / 100.0;
+                    while y <= y1 + 0.03 {
+                        row += &format!(" {y:.2}:{:.3}", girth(y));
+                        y += 0.01;
+                    }
+                    println!("GIRTH {name}:{row}");
+                }
+                println!(
+                    "NECK {name} neck_width {nw}: pattern {:.4} m, placed {:.4}, relaxed {:.4}, relaxed no form {:.4}, relaxed no form no pins {:.4}, shirt {:.4}; pins {}, hps_y {hps:.4}, form top {:.4}",
+                    fin.0,
+                    neck(&placed).1,
+                    neck(&with).1,
+                    neck(&without).1,
+                    neck(&free).1,
+                    fin.1,
+                    pins.len(),
+                    fit.height_at(0.0),
+                );
+            }
+        }
+    }
+
+    /// Neck loop of the finished shirt over the neckline sizes.
+    #[test]
+    #[ignore = "probe: prints NECKGRID lines"]
+    fn neck_loop_grid() {
+        for (name, f) in forms() {
+            for nw in [0.17f32, 0.19, 0.21] {
+                for nd in [0.075f32, 0.10, 0.125] {
+                    for bd in [0.02f32, 0.04] {
+                        let p = TshirtParams { neck_width: nw, neck_depth: nd, back_neck_depth: bd, ..Default::default() };
+                        if p.validate().is_err() {
+                            continue;
+                        }
+                        let Ok(g) = tshirt(&p, Some((&f.0, &f.1))) else { continue };
+                        let l = sizes(&g).0[2];
+                        println!("NECKGRID {name} w {nw} front {nd} back {bd}: pattern {:.4} m shirt {:.4} m ratio {:.4} crossings {}", l.0, l.0 * l.1, l.1, g.crossings);
+                    }
+                }
+            }
+        }
+    }
+
     #[cfg(feature = "gltf")]
     #[test]
     #[ignore = "writes GLB files for stills"]
