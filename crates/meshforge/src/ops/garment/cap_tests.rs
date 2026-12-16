@@ -182,7 +182,12 @@ fn structured_stands_off_and_soft_follows_the_head() {
     let top = |m: &CapMeasure| m.stand_off.last().unwrap()[1];
     // At 1,500 vertices 27 and 11 mm at 74 mm up (26 and 7 at 3,000).
     assert!(top(a) > 0.02 && top(b) < 0.015, "{a:?} {b:?}");
-    assert!(a.stand_off.iter().zip(&b.stand_off).all(|(x, y)| x[1] > y[1]), "{a:?} {b:?}");
+    // Above the lowest height: at 18 mm up, just over the band, both are
+    // about a centimetre off (8.9 structured, 10.0 soft measured since the
+    // caps settle at their pattern's rest: the soft crown is no longer held
+    // short onto the head).
+    assert!(a.stand_off.iter().zip(&b.stand_off).skip(1).all(|(x, y)| x[1] > y[1]), "{a:?} {b:?}");
+    assert!((a.stand_off[0][1] - b.stand_off[0][1]).abs() < 0.003, "{a:?} {b:?}");
     assert!(b.crown_height < a.crown_height - 0.015);
     // Settled at its pattern's rest (Cap::cloth_rest) the soft cap is no
     // longer held short onto the head: 55 % within contact and 6.2 mm mean
