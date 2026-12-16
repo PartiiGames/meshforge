@@ -4116,16 +4116,25 @@ rest length, largest `|strain|` first, each `{a, b, rest, length,
 strain}` with `a`, `b` its vertices.
 
 `check_crossings: true` checks whether the cloth passes through itself,
-before and after the run: `crossings: {before, after, before_pairs,
-after_pairs}`, the counts of face pairs that cross and the first 16 of
-each (sorted, lower face first), with a warning if the run added some.
-Faces sharing a vertex never count, and neither do touching or coplanar
-contact: two faces cross when an edge of one passes through the
-interior of the other, decided by sign tests with an error bound
-(`meshforge::ops::cloth::crossings`; a BVH over the triangles). On the
-default 5,937-vertex `garment` T-shirt (11,680 triangles) one check
-takes about 12 ms; that shirt, as placed, already crosses itself at 68
-face pairs (the first listed at the shoulders).
+before and after the run: `crossings: {before, after, new, new_exact,
+before_pairs, after_pairs, complete}`, the counts of face pairs that
+cross, how many cross after the run that did not before (`new`; exact
+when `new_exact`, else a lower bound: each scan keeps its first 65,536
+pairs to compare), and the first 16 of each (sorted, lower face first),
+with a warning if the run made new ones. Two faces cross when an edge of
+one of their triangles passes through the interior of a triangle of the
+other, decided by sign tests with an error bound
+(`meshforge::ops::cloth::crossings`; a BVH over the triangles; a face's
+own triangles are not compared). Triangles sharing an edge are not
+tested; triangles sharing one vertex are (a fold through a neighbour
+counts); touching and coplanar overlap are not counted. Each scan tests at most 16,777,216 triangle pairs and visits at
+most 4 times that many (a face's own triangle pairs are visited but not
+tested), charged to the call's work budget, with its memory to the
+memory budget; if one stops there, `complete` is false, the counts are lower bounds and a
+warning says so. On the default 5,937-vertex `garment` T-shirt (11,680
+triangles) one scan takes about 10 ms (boat VM bx_pq6y8ka3 at 841f057, 4 CPUs, 1-minute load 0.99 at the timed start); that shirt, as
+placed, already crosses itself (76 face pairs, the first listed at
+the shoulders).
 
 A curtain pinned along its top edge (the grid stands in the xy plane):
 
@@ -5330,10 +5339,14 @@ Indices must be whole numbers (`1.5` or `NaN` is refused, not rounded).
 with `worst_edges`, empty unless asked for), pins and penetrations.
 `cloth.report({ worstEdges: 8, crossings: true })` lists the 8 edges
 furthest from their rest length (`{a, b, rest, length, strain}`,
-largest `|strain|` first) and adds `crossings: {count, pairs}`:
+largest `|strain|` first) and adds `crossings: {count, pairs, complete}`:
 the triangle pairs of `cloth.indices` (triangle `t` is indices
-`3t..3t+3`) passing through each other now, triangles sharing a vertex
-never counted, the first 16 pairs (about 12 ms on a 6k-vertex shirt).
+`3t..3t+3`) passing through each other now (triangles sharing an edge
+are not tested; coplanar overlap is not counted), the first 16 pairs;
+`complete` is false if the scan stopped at its cap: `crossingTests`
+tested pairs, default 1,048,576 (at most about 80 ms on the worst
+layouts; 1..16,777,216). About 13 ms on a 6k-vertex shirt (both measured in
+node, boat VM bx_pq6y8ka3 at 841f057, 4 CPUs, 1-minute load 0.99 at the timed start).
 
 `backend`: `"auto"` (the default) picks the best solver available, `"cpu"`
 the wasm solver, `"gpu"` a GPU solver once one is in the build (until then
