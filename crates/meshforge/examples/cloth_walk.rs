@@ -38,7 +38,7 @@
 //! starting point for placing a ready shirt.
 
 use meshforge::math::Point3;
-use meshforge::ops::cloth::{crossings_triangles, fabric_preset, ClothOptions};
+use meshforge::ops::cloth::crossings_triangles;
 use std::ops::ControlFlow;
 use meshforge::ops::garment::walker::*;
 use std::fmt::Write as _;
@@ -99,16 +99,7 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let mut bp = BodyParams::default();
     let mut lp = LoopParams::default();
-    let mut o = ClothOptions::default();
-    fabric_preset("cotton").unwrap().apply(&mut o);
-    o.density = 0.146;
-    o.bend = 3e-7;
-    o.shear = 60.0;
-    o.damping = 5.0;
-    o.thickness = 0.002;
-    o.substeps = 64;
-    o.stretch_iterations = 16;
-    o.self_collision = true;
+    let mut o = knit_jersey();
     let (mut motion, mut verts, mut out, mut garment, mut pins_file) = ("sway".to_string(), 6000u32, None, None, None);
     let (mut amp, mut arm_swing, mut timed, mut rest_out) = (1.0f32, None::<f32>, false, None::<String>);
     let (mut cap, mut hang, mut form_arms, mut torso_only) = (None::<f32>, None::<f32>, None::<f32>, false);

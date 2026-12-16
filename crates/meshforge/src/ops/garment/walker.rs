@@ -51,9 +51,11 @@ pub struct BodyParams {
     /// Upper arm circumference (default 0.27; 0.18..=0.5).
     pub arm_girth: f32,
     /// How far each shoulder joint sits inside the shoulder point, in arm
-    /// radii (default 0.25; -1..=1). Less moves the arms out, opening the
-    /// gap between a hanging arm and the chest that the shirt's underarm
-    /// has to fold into.
+    /// radii (default -0.25, just outside it; -1..=1). Less moves the arms
+    /// out, opening the gap between a hanging arm and the chest that the
+    /// shirt's underarm folds into: further in, a hanging arm runs within
+    /// millimetres of the chest below the shoulder and jams the shirt's
+    /// two underarm layers there.
     pub shoulder_inset: f32,
     /// Vertices around the torso's rings (default 40; limbs use 3/4 of it,
     /// at least 12; 16..=128).
@@ -68,7 +70,7 @@ impl Default for BodyParams {
             waist: 0.76,
             shoulder_width: 0.38,
             arm_girth: 0.27,
-            shoulder_inset: 0.25,
+            shoulder_inset: -0.25,
             segments: 40,
         }
     }
@@ -1021,6 +1023,27 @@ impl WornGarment {
     }
 }
 
+/// Cloth settings for a light knit jersey T-shirt on the walker: the cotton
+/// preset with 146 g/m², bending 3e-7, damping 5, 2 mm thickness, 64
+/// substeps of 16 stretch iterations and self-collision (the jersey sweep's
+/// settings), and a knit's give: stretch 200 N/m, shear 10 N/m (a woven
+/// cotton's 20000 N/m holds a sleeve sewn out from the body at its sewn
+/// angle, the arm pushing into the armhole as it hangs).
+pub fn knit_jersey() -> ClothOptions {
+    let mut o = ClothOptions::default();
+    crate::ops::cloth::fabric_preset("cotton").expect("cotton preset").apply(&mut o);
+    o.density = 0.146;
+    o.stretch = 200.0;
+    o.shear = 10.0;
+    o.bend = 3e-7;
+    o.damping = 5.0;
+    o.thickness = 0.002;
+    o.substeps = 64;
+    o.stretch_iterations = 16;
+    o.self_collision = true;
+    o
+}
+
 /// A [`tshirt`] sized to `body` ([`BodyParams::tshirt_params`]) and sewn
 /// around its torso and upper arms held [`REST_ARM_DEG`] below horizontal
 /// ([`CapsuleBody::form_with_arms`]), the body's default rest pose: the
@@ -1789,6 +1812,14 @@ mod tests {
         nan[0][0] = f32::NAN;
         assert!(b.aim_arms_at_sleeves(&nan, &g.triangles).is_err());
         assert_eq!(b.rest_joints(), before);
+    }
+
+    #[test]
+    fn knit_jersey_is_valid() {
+        let o = knit_jersey();
+        assert!(o.validate().is_ok());
+        assert_eq!((o.stretch, o.shear, o.bend, o.substeps, o.self_collision), (200.0, 10.0, 3e-7, 64, true));
+        assert_eq!(BodyParams::default().shoulder_inset, -0.25);
     }
 
     #[test]
