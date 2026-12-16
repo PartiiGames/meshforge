@@ -390,9 +390,9 @@ declare module "meshforge" {
   export interface ClothReportOptions {
     /** Worst edges to list, 0..1024 (8 shows where it stretches most). Default 0. */
     worstEdges?: number;
-    /** Check the cloth for crossing triangle pairs now (report.crossings; coplanar overlap is not counted). About @SHIRTMS@ ms on a 6k-vertex shirt. Default false. */
+    /** Check the cloth for crossing triangle pairs now (report.crossings; coplanar overlap is not counted). About 13 ms on a 6k-vertex shirt in wasm. Default false. */
     crossings?: boolean;
-    /** Most triangle pairs that check tests, 1..16777216 (report.crossings.complete is false if it stops there). Default 1048576: at most about @WASMMS@ ms on the worst layouts (every box overlapping most others). */
+    /** Most triangle pairs that check tests, 1..16777216 (report.crossings.complete is false if it stops there). Default 1048576: at most about 80 ms on the worst layouts (every box overlapping most others). */
     crossingTests?: number;
   }
   /** Cloth.report(): the simulation so far. */
@@ -2305,7 +2305,7 @@ declare module "meshforge" {
     shape_levels?: number;
     /** Edges furthest from their rest length listed in the reply's worst_edges ({a, b: vertices, rest, length, strain = length / rest - 1}, largest |strain| first; 8 shows where it stretches most); 0: none, the list is left out (max_stretch and max_compression are always there). Default 0. Range >= 0, <= 1024. */
     worst_edges?: number;
-    /** Count the cloth's face pairs that pass through each other before and after the run (triangles sharing an edge are not tested; coplanar overlap is not counted): reply crossings {before, after, new, new_exact, before_pairs, after_pairs, complete} (the first 16 pairs, sorted; new: pairs crossing after that did not before, a lower bound unless new_exact; complete false if a scan stopped at its cap of 16,777,216 tested pairs), and a warning if the run made new ones. About @SHIRTMS@ ms a scan on the default 6k-vertex shirt; charged to the call's work and memory budgets. Default false. */
+    /** Count the cloth's face pairs that pass through each other before and after the run (triangles sharing an edge are not tested; coplanar overlap is not counted): reply crossings {before, after, new, new_exact, before_pairs, after_pairs, complete} (the first 16 pairs, sorted; new: pairs crossing after that did not before, a lower bound unless new_exact; complete false if a scan stopped at its cap of 16,777,216 tested pairs), and a warning if the run made new ones. About 10 ms a scan on the default 6k-vertex shirt; charged to the call's work and memory budgets. Default false. */
     check_crossings?: boolean;
   }
   /** Adds a hair object: guide strands grown straight along the smooth normal of a mesh (Blender's Generate Hair Curves). Roots are attached to the surface's triangles and spread evenly (stratified, seeded). Returns hair {kind, strands, points, points_per_strand, surface, length [min, mean, max], radius, colored}. Hair objects take hair_* ops, query, export_glb (LINES primitive with _RADIUS), rename_object and delete_object; mesh ops refuse them.

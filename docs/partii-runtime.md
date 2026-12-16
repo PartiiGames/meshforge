@@ -688,8 +688,9 @@ the triangle pairs of `cloth.indices` (triangle `t` is indices
 `3t..3t+3`) passing through each other now (triangles sharing an edge
 are not tested; coplanar overlap is not counted), the first 16 pairs;
 `complete` is false if the scan stopped at its cap: `crossingTests`
-tested pairs, default 1,048,576 (at most about @WASMMS@ ms on the worst
-layouts; 1..16,777,216). About @SHIRTMS@ ms on a 6k-vertex shirt.
+tested pairs, default 1,048,576 (at most about 80 ms on the worst
+layouts; 1..16,777,216). About 13 ms on a 6k-vertex shirt (both measured in
+node, boat VM bx_pq6y8ka3 at 841f057, 4 CPUs, 1-minute load 0.99 at the timed start).
 
 `backend`: `"auto"` (the default) picks the best solver available, `"cpu"`
 the wasm solver, `"gpu"` a GPU solver once one is in the build (until then
