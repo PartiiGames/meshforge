@@ -69,7 +69,10 @@ pub mod shape_metrics;
 pub mod gpu;
 
 pub use collide::{ClothCollider, ColliderHit, UnionError, MAX_UNION_SHELLS};
-pub use crossings::{crossings, crossings_triangles};
+pub use crossings::{
+    crossings, crossings_capped, crossings_triangles, crossings_triangles_capped, Crossings, CROSSING_MAX_TESTS,
+    CROSSING_VISITS_PER_TEST,
+};
 pub use presets::{fabric_preset, FabricPreset, FABRIC_PRESETS};
 pub use rest::{ClothRest, RestBend, RestMetric, RestPanels, SeamLength};
 #[cfg(all(feature = "modifiers", feature = "gltf", feature = "face"))]
@@ -2165,19 +2168,22 @@ impl ClothSim {
     /// [`ClothSim::report`] listing the `worst` edges furthest from their
     /// rest length (0: none).
     pub fn report_worst(&self, colliders: &[&ClothCollider], worst: usize) -> ClothReport {
-        let signed: Vec<EdgeStrain> = self
-            .edges
-            .iter()
-            .filter(|e| e.2 > 0.0)
-            .map(|&(a, b, l)| {
-                let length = length(sub(self.x[b as usize], self.x[a as usize]));
-                EdgeStrain { a, b, rest: l, length, strain: length / l - 1.0 }
+        let edge = |&(a, b, l): &(u32, u32, f32)| {
+            let length = length(sub(self.x[b as usize], self.x[a as usize]));
+            EdgeStrain { a, b, rest: l, length, strain: length / l - 1.0 }
+        };
+        let rested = || self.edges.iter().filter(|e| e.2 > 0.0);
+        let (mut max_stretch, mut max_compression) = (0.0f32, 0.0f32);
+        let mut strain: Vec<f32> = rested()
+            .map(|e| {
+                let s = edge(e).strain;
+                max_stretch = max_stretch.max(s);
+                max_compression = max_compression.min(s);
+                s.abs()
             })
             .collect();
-        let max_stretch = signed.iter().map(|e| e.strain).fold(0.0f32, f32::max);
-        let max_compression = signed.iter().map(|e| e.strain).fold(0.0f32, f32::min);
-        let mut strain: Vec<f32> = signed.iter().map(|e| e.strain.abs()).collect();
-        let worst_edges = worst_edges(signed, worst);
+        // The per-edge list only when some are asked for.
+        let worst_edges = if worst == 0 { Vec::new() } else { worst_edges(rested().map(edge).collect(), worst) };
         strain.sort_unstable_by(f32::total_cmp);
         let max_strain = strain.last().copied().unwrap_or(0.0);
         let p95_strain = if strain.is_empty() {

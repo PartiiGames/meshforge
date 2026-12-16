@@ -139,11 +139,14 @@ pub enum SeamLength {
     /// The mean of the two.
     #[default]
     Mean,
-    /// The lower-numbered panel's (a panel sewn to itself: the side whose
-    /// midpoint comes first in the pattern, by u then v).
+    /// The lower-numbered panel's. A panel sewn to itself is decided edge
+    /// by edge: the side whose midpoint comes first in the pattern, by u
+    /// then v (a tie: the side of the later pattern triangle). A seam whose
+    /// two sides lie apart in the pattern (a sleeve's underarm, a tube)
+    /// so takes one whole side.
     First,
-    /// The higher-numbered panel's (a panel sewn to itself: the side
-    /// whose midpoint comes last, by u then v).
+    /// The higher-numbered panel's; a panel sewn to itself: the other side
+    /// of [`SeamLength::First`]'s, edge by edge.
     Second,
 }
 
@@ -387,9 +390,9 @@ impl<'a> RestGeo<'a> {
                                     NOT_SEAM
                                 } else {
                                     // First: the lower panel's side; in a panel
-                                    // sewn to itself, the side whose midpoint
-                                    // comes first in (u, v), so one whole edge
-                                    // of the panel wins.
+                                    // sewn to itself, per edge, the side whose
+                                    // midpoint comes first in (u, v), a tie
+                                    // going to this (the later) triangle's.
                                     let mid = |c: [[f64; 2]; 2]| [c[0][0] + c[1][0], c[0][1] + c[1][1]];
                                     let stored_first =
                                         if e.panel != pan[i] { e.panel < pan[i] } else { mid(ea) < mid(eb) };

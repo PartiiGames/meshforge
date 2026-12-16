@@ -70,9 +70,9 @@ pub const CLOTH_SHAPE_BYTES_PER_VERTEX_LEVEL: u64 = 1536;
 /// corners, the pattern's triangle and edge maps), on top of
 /// [`CLOTH_BYTES_PER_VERTEX`]. Measured with a counting allocator
 /// (tests/cloth_sim_alloc.rs, triangle sheets 40x40 to 120x120, built and
-/// 4 frames onto a ball): a whole call peaks at 971 to 1,013 bytes per
+/// 4 frames onto a ball): a whole call peaks at 963 to 1,003 bytes per
 /// vertex with a two-panel pattern rest and 798 to 833 with rest
-/// positions, against 681 without a rest: about 330 for the rest.
+/// positions, against 681 without a rest: about 320 for the rest.
 pub const CLOTH_REST_BYTES_PER_VERTEX: u64 = 512;
 /// The heap estimate of a cloth, `(cloth bytes, collider bytes)`:
 /// [`CLOTH_BYTES_PER_VERTEX`] per cloth vertex (plus
@@ -107,4 +107,42 @@ pub fn estimate_work(verts: u64, colliders: u64, tris: u64, moving_tris: u64, fr
         .saturating_add(tris)
         .saturating_add(verts.saturating_mul(sc * super::SELF_RING_CAP as u64))
         .saturating_add(moving_tris.saturating_mul(frames).saturating_mul(substeps))
+}
+
+/// Work charged per pair a crossing scan tests, in vertex-substeps (see
+/// [`MAX_CLOTH_WORK`]): a scan's whole time divided by the pairs it tests
+/// is at most about one vertex-substep on the worst layouts, every box
+/// overlapping most others (a 6000-gon fanned from a corner, a sheet
+/// crumpled into a ball: `tests_report::crossing_test_cost`).
+pub const CROSSING_WORK_PER_TEST: u64 = 1;
+/// Box overlaps a crossing scan may visit per work unit, tested or not
+/// (see [`super::CROSSING_VISITS_PER_TEST`]): a visit the mesh forms skip
+/// untested (one face's own triangles) costs under a quarter of a
+/// vertex-substep (under 30 ns: a 6000-gon's own pairs,
+/// `tests_report::crossing_test_cost` prints it).
+pub const CROSSING_VISITS_PER_WORK: u64 = 4;
+/// Heap of one crossing scan per cloth triangle at its peak (the
+/// triangulation, the BVH and the scan's scratch, 16 pairs kept): 177 to
+/// 193 bytes on 80x80 sheets, a 6000-gon and a sheet crumpled into a ball,
+/// measured with a counting allocator (tests/cloth_sim_alloc.rs). The
+/// command keeps up to 65,536 pairs a scan to compare before with after,
+/// charged on top (`CROSSING_COMPARE_BYTES` in `command::cloth_cmd`).
+pub const CROSSING_BYTES_PER_TRI: u64 = 256;
+
+/// The work of `scans` crossing scans of a cloth of `tris` triangles, each
+/// capped at [`super::CROSSING_MAX_TESTS`] tested pairs and
+/// [`super::CROSSING_VISITS_PER_TEST`] times that many visited (and never
+/// more than every pair once). Saturating.
+pub fn crossing_work(tris: u64, scans: u64) -> u64 {
+    let pairs = tris.saturating_mul(tris.saturating_sub(1)) / 2;
+    let max = super::CROSSING_MAX_TESTS;
+    let tests = pairs.min(max).saturating_mul(CROSSING_WORK_PER_TEST);
+    let visits = pairs.min(max.saturating_mul(super::CROSSING_VISITS_PER_TEST)) / CROSSING_VISITS_PER_WORK;
+    tests.saturating_add(visits).saturating_mul(scans)
+}
+
+/// The heap of one crossing scan of a cloth of `tris` triangles
+/// ([`CROSSING_BYTES_PER_TRI`] each). Saturating.
+pub fn crossing_bytes(tris: u64) -> u64 {
+    tris.saturating_mul(CROSSING_BYTES_PER_TRI)
 }

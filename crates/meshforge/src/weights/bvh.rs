@@ -366,6 +366,15 @@ impl Bvh {
     /// Calls `f(tri)` for every input triangle whose bounding box overlaps the
     /// closed box `[min, max]` (a conservative broad phase; ops::boolean).
     pub fn for_each_box_overlap(&self, min: Point3, max: Point3, mut f: impl FnMut(u32)) {
+        self.for_each_box_overlap_while(min, max, |t| {
+            f(t);
+            true
+        });
+    }
+
+    /// [`Bvh::for_each_box_overlap`] until `f` returns false (in the same
+    /// order).
+    pub fn for_each_box_overlap_while(&self, min: Point3, max: Point3, mut f: impl FnMut(u32) -> bool) {
         if self.nodes.is_empty() {
             return;
         }
@@ -386,8 +395,8 @@ impl Bvh {
                         v[0][k].min(v[1][k]).min(v[2][k]) <= max[k]
                             && v[0][k].max(v[1][k]).max(v[2][k]) >= min[k]
                     });
-                    if over {
-                        f(self.tri_id[i]);
+                    if over && !f(self.tri_id[i]) {
+                        return;
                     }
                 }
             } else {

@@ -125,7 +125,7 @@ meshforge apply [FILE|-] [-e JSON]... [--in [NAME=]PATH]... [-o OUT.glb|OUT.obj|
   allocates (`"code":"budget_exceeded"`, imports with `--in` included); see
   "Notes".
 * **Every reply is brief by default** (batches since 0.3.0, a single
-  command since the next release; pass `--full` for the old shape): in a
+  command since 0.3.1; pass `--full` for the old shape): in a
   batch, a short line only for commands with news (warnings, a payload
   such as `query`, a `select` count), with its `index`, and `"applied"`
   counting the commands that ran; a single command keeps its one short

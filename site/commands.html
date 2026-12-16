@@ -55,7 +55,7 @@ main{overflow-wrap:break-word}
 <header class="top"><a class="brand" href="./">meshforge</a>
 <nav><a href="quickstart.html">Quick start</a> <a href="commands.html">Commands</a> <a href="cli.html">CLI</a> <a href="llms.txt">llms.txt</a> <a href="https://github.com/PartiiGames/meshforge">GitHub</a></nav></header>
 <main>
-<p class="gen"><strong>This reference documents main, which is ahead of the 0.4.0 release.</strong> Features marked "since 0.5.0" are not in 0.4.0 yet. Generated from <a href="https://github.com/PartiiGames/meshforge/blob/main/docs/command-api.md">docs/command-api.md</a>. The same text, as plain text for agents: <a href="llms-full.txt">llms-full.txt</a>.</p>
+<p class="gen"><strong>This reference documents meshforge 0.5.0.</strong> Features marked "since 0.5.0" are new in 0.5.0. Generated from <a href="https://github.com/PartiiGames/meshforge/blob/main/docs/command-api.md">docs/command-api.md</a>. The same text, as plain text for agents: <a href="llms-full.txt">llms-full.txt</a>.</p>
 <details class="toc"><summary>Contents</summary><ul>
 <li class="l2"><a href="#how-it-works">How it works</a></li>
 <li class="l3"><a href="#conventions">Conventions</a></li>
@@ -2646,16 +2646,28 @@ edges (default 0: the list is left out; 0..=1024) furthest from their
 rest length, largest <code>|strain|</code> first, each <code>{a, b, rest, length,
 strain}</code> with <code>a</code>, <code>b</code> its vertices.</p>
 <p><code>check_crossings: true</code> checks whether the cloth passes through itself,
-before and after the run: <code>crossings: {before, after, before_pairs,
-after_pairs}</code>, the counts of face pairs that cross and the first 16 of
-each (sorted, lower face first), with a warning if the run added some.
-Faces sharing a vertex never count, and neither do touching or coplanar
-contact: two faces cross when an edge of one passes through the
-interior of the other, decided by sign tests with an error bound
-(<code>meshforge::ops::cloth::crossings</code>; a BVH over the triangles). On the
-default 5,937-vertex <code>garment</code> T-shirt (11,680 triangles) one check
-takes about 12 ms; that shirt, as placed, already crosses itself at 68
-face pairs (the first listed at the shoulders).</p>
+before and after the run: <code>crossings: {before, after, new, new_exact,
+before_pairs, after_pairs, complete}</code>, the counts of face pairs that
+cross, how many cross after the run that did not before (<code>new</code>; exact
+when <code>new_exact</code>, else a lower bound: each scan keeps its first 65,536
+pairs to compare), and the first 16 of each (sorted, lower face first),
+with a warning if the run made new ones. Two faces cross when an edge of
+one of their triangles passes through the interior of a triangle of the
+other, decided by sign tests with an error bound
+(<code>meshforge::ops::cloth::crossings</code>; a BVH over the triangles; a face's
+own triangles are not compared). Triangles sharing an edge are not
+tested; triangles sharing one vertex are (a fold through a neighbour
+counts); touching and coplanar overlap are not counted. Each scan tests at most 16,777,216 triangle pairs and visits at
+most 4 times that many (a face's own triangle pairs are visited but not
+tested), charged to the call's work budget, with its memory to the
+memory budget; if one stops there, <code>complete</code> is false, the counts are lower bounds and a
+warning says so. When <code>new</code> is 0 but not exact (both scans finished, but
+one kept only its first 65,536 pairs), a warning says the check cannot
+tell whether the run made new crossings; at the cap only the cap warning
+is given. On the default 5,937-vertex <code>garment</code> T-shirt (11,680
+triangles) one scan takes about 10 ms (boat VM bx_pq6y8ka3 at 841f057, 4 CPUs, 1-minute load 0.99 at the timed start); that shirt, as
+placed, already crosses itself (76 face pairs, the first listed at
+the shoulders).</p>
 <p>A curtain pinned along its top edge (the grid stands in the xy plane):</p>
 <pre><code>[
   {"op":"create_primitive","kind":"grid","name":"curtain","nx":40,"ny":40,"size_x":1,"size_y":1,"center":[0,1.5,0]},

@@ -85,11 +85,12 @@ test('report: strain extremes, worst edges, opt-in crossings', async () => {
   const x = cloth.report({ worstEdges: 3, crossings: true });
   assert.deepEqual(x.worst_edges, r.worst_edges.slice(0, 3));
   assert.equal(typeof x.crossings.count, 'number');
+  assert.equal(x.crossings.complete, true);
   assert.ok(x.crossings.pairs.length === Math.min(16, x.crossings.count));
   for (const [i, j] of x.crossings.pairs) assert.ok(i < j && j < cloth.indices.length / 3);
   assert.deepEqual(cloth.report({ worstEdges: 3, crossings: true }), x);
   assert.deepEqual(cloth.report({ worstEdges: 0 }).worst_edges, []);
-  for (const [bad, field] of [[{ worstEdges: 2000 }, 'worstEdges'], [{ worstEdges: 1.5 }, 'worstEdges'], [{ crossings: 'yes' }, 'crossings'], [{ worst: 3 }, 'worst'], [null, 'options']]) {
+  for (const [bad, field] of [[{ worstEdges: 2000 }, 'worstEdges'], [{ worstEdges: 1.5 }, 'worstEdges'], [{ crossings: 'yes' }, 'crossings'], [{ crossingTests: 0 }, 'crossingTests'], [{ crossingTests: 2 ** 24 + 1 }, 'crossingTests'], [{ crossingTests: 2.5 }, 'crossingTests'], [{ worst: 3 }, 'worst'], [null, 'options']]) {
     assert.throws(() => cloth.report(bad), (e) => e instanceof MeshforgeError && e.code === 'invalid_argument' && e.error.field === field, JSON.stringify(bad));
   }
   cloth.free();
@@ -99,7 +100,9 @@ test('report: strain extremes, worst edges, opt-in crossings', async () => {
     colliders: [],
     pins: [],
   });
-  assert.deepEqual(two.report({ crossings: true }).crossings, { count: 1, pairs: [[0, 1]] });
+  assert.deepEqual(two.report({ crossings: true }).crossings, { count: 1, pairs: [[0, 1]], complete: true });
+  // One pair to test: a cap of 1 is enough (complete).
+  assert.deepEqual(two.report({ crossings: true, crossingTests: 1 }).crossings, { count: 1, pairs: [[0, 1]], complete: true });
   two.free();
 });
 

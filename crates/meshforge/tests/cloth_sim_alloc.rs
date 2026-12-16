@@ -375,3 +375,54 @@ fn rest_peak_fits_the_estimate() {
     }
     assert!(fails.is_empty(), "{fails:?}");
 }
+
+/// Peak extra heap of one capped crossing scan of `m` (16 pairs kept), per
+/// triangle, and the scan.
+fn crossing_peak_per_tri(m: &Mesh) -> (f64, meshforge::ops::cloth::Crossings) {
+    let tris: usize = m.faces().map(|f| m.face_vertices(f).count() - 2).sum();
+    let base = CUR.load(Ordering::Relaxed);
+    PEAK.store(base, Ordering::Relaxed);
+    let c = meshforge::ops::cloth::crossings_capped(m, meshforge::ops::cloth::CROSSING_MAX_TESTS, 16);
+    let peak = PEAK.load(Ordering::Relaxed) - base;
+    (peak as f64 / tris as f64, c)
+}
+
+/// A triangle sheet's topology with its vertices thrown at random into a
+/// cube of side `size`: a cloth crumpled into a ball, passing through
+/// itself everywhere, most boxes overlapping most others.
+fn crumpled(n: u32, size: f32) -> Mesh {
+    let s = sheet(n, 1.0, 0.0, true);
+    let r = |i: u32, k: u32| (((i * 3 + k).wrapping_mul(2654435761) >> 8) as f32 / (1u32 << 24) as f32) * size;
+    let p: Vec<Point3> = (0..s.positions().len() as u32).map(|i| [r(i, 0), r(i, 1), r(i, 2)]).collect();
+    let f: Vec<Vec<u32>> = s.faces().map(|f| s.face_vertices(f).map(|v| v.raw()).collect()).collect();
+    Mesh::from_polygons(&p, &f).unwrap()
+}
+
+/// Two `n`-gons (one face each) with their corners thrown at random into
+/// one cube of side `size`: crumpled into each other, nearly every
+/// triangle of one crossing many of the other (one face pair, millions of
+/// triangle pairs).
+fn crumpled_ngons(n: u32, size: f32) -> Mesh {
+    let r = |i: u32, k: u32| (((i * 3 + k).wrapping_mul(2654435761) >> 8) as f32 / (1u32 << 24) as f32) * size;
+    let p: Vec<Point3> = (0..2 * n).map(|i| [r(i, 0), r(i, 1), r(i, 2)]).collect();
+    let f = vec![(0..n).collect::<Vec<u32>>(), (n..2 * n).collect::<Vec<u32>>()];
+    Mesh::from_polygons(&p, &f).unwrap()
+}
+
+#[test]
+fn crossing_scan_peak_fits_the_estimate() {
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let per_tri = meshforge::ops::cloth::budget::CROSSING_BYTES_PER_TRI as f64;
+    for (what, m) in [
+        ("80x80 triangle sheet", sheet(80, 1.0, 0.0, true)),
+        ("80x80 quad sheet", sheet(80, 1.0, 0.0, false)),
+        ("6000-gon", ngon(6000, 0.5, 0.0)),
+        ("60x60 sheet crumpled into a ball", crumpled(60, 0.1)),
+        ("two 3000-gons crumpled into each other", crumpled_ngons(3000, 0.1)),
+    ] {
+        let (b, c) = crossing_peak_per_tri(&m);
+        println!("crossing scan {what}: {b:.1} bytes per triangle; {} crossings, {} tests, complete {}", c.count, c.tests, c.complete);
+        assert!(b <= per_tri, "{what}: {b:.1} bytes per triangle");
+        assert!(c.pairs.len() <= 16 && c.tests <= meshforge::ops::cloth::CROSSING_MAX_TESTS);
+    }
+}
