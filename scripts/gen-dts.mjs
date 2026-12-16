@@ -60,6 +60,7 @@ function tsType(f, indent) {
     case 'modifier[]': return 'Modifier[]';
     case 'modifier keys': return 'ModifierKeys';
     case 'recipe': return 'Record<string, unknown>';
+    case 'sewing_pattern': return '{ panels: Array<{ name: string; edges: Array<{ name: string; points: Array<[number, number]> }> }>; seams: Array<{ a: [string, string]; b: [string, string] }>; front?: string[] }';
     case 'selector': return 'Selector';
     case 'edge_selector': return 'EdgeSelector';
     case 'object': return objType(f.fields ?? [], indent);

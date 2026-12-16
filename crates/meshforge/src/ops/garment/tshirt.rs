@@ -742,9 +742,9 @@ pub struct Garment {
 }
 
 /// Estimated vertices of the pattern meshed at spacing `h`.
-fn estimate(pat: &TshirtPattern, h: f64) -> f64 {
+fn estimate(panels: &[Panel], seams: &[Seam], h: f64) -> f64 {
     let mut n = 0.0;
-    for p in &pat.panels {
+    for p in panels {
         let mut poly = Vec::new();
         let mut per = 0.0;
         for e in &p.edges {
@@ -757,8 +757,8 @@ fn estimate(pat: &TshirtPattern, h: f64) -> f64 {
         let a = super::mesh2d::signed_area(&poly);
         n += ((a - 0.65 * h * per) / (h * h * 3f64.sqrt() / 2.0)).max(0.0) + per / h;
     }
-    for s in &pat.seams {
-        n -= edge_length(&pat.panels[s.a.0].edges[s.a.1].segs) / h;
+    for s in seams {
+        n -= edge_length(&panels[s.a.0].edges[s.a.1].segs) / h;
     }
     n
 }
@@ -814,7 +814,7 @@ pub fn tshirt(
     // the target mesh takes its shape (interpolated in pattern space, so
     // every resolution gets the same shirt) and relaxes briefly.
     let coarse_n = p.target_vertices.min(COARSE_VERTICES);
-    let mut level = Level::new(p, &pat, coarse_n)?;
+    let mut level = Level::new(&pat.panels, &pat.seams, coarse_n)?;
     let placed = place(p, &pat, &level.sewn, &fit, &depth, &arms)?;
     let placed_strain = level.strain(&placed).into_iter().fold(0.0, f64::max);
     let mut x = placed;
@@ -828,7 +828,7 @@ pub fn tshirt(
         COARSE_ITERATIONS,
     );
     if p.target_vertices > coarse_n {
-        let fine = Level::new(p, &pat, p.target_vertices)?;
+        let fine = Level::new(&pat.panels, &pat.seams, p.target_vertices)?;
         let mut xf = transfer(&level, &x, &fine)?;
         let pins_f = pick_pins(&fine.sewn, &xf, &fit);
         relax(
@@ -847,7 +847,7 @@ pub fn tshirt(
     let max_strain = s.iter().copied().fold(0.0, f64::max);
     let k = ((s.len() as f64 * 0.95) as usize).min(s.len() - 1);
     let p95 = *s.select_nth_unstable_by(k, f64::total_cmp).1;
-    let render = render_data(&pat, &level.sewn);
+    let render = render_data(&pat.panels, &level.sewn);
     Ok(Garment {
         positions: super::to_points(&x),
         triangles: level.sewn.triangles.clone(),
@@ -873,31 +873,31 @@ const FINE_ITERATIONS: usize = 40;
 const CLEAR: f64 = 0.008;
 
 /// A pattern sewn at one resolution, with its edges' pattern lengths.
-struct Level {
-    sewn: Sewn,
-    edges: Vec<(u32, u32, f64)>,
+pub(super) struct Level {
+    pub(super) sewn: Sewn,
+    pub(super) edges: Vec<(u32, u32, f64)>,
 }
 
 impl Level {
     /// Sews `pat` at about `target` vertices: spacing by bisection on the
     /// estimate, then one correction from the real count.
-    fn new(_p: &TshirtParams, pat: &TshirtPattern, target: u32) -> Result<Level, GarmentError> {
+    pub(super) fn new(panels: &[Panel], seams: &[Seam], target: u32) -> Result<Level, GarmentError> {
         let target = target as f64;
         let (mut lo, mut hi) = (1e-3f64, 0.2f64);
         for _ in 0..60 {
             let mid = (lo * hi).sqrt();
-            if estimate(pat, mid) > target {
+            if estimate(panels, seams, mid) > target {
                 lo = mid;
             } else {
                 hi = mid;
             }
         }
         let mut h = (lo * hi).sqrt();
-        let mut sewn = sew_panels(&pat.panels, &pat.seams, h)?;
+        let mut sewn = sew_panels(panels, seams, h)?;
         let got = sewn.vertex_count as f64;
         if (got / target - 1.0).abs() > 0.02 {
             h *= (got / target).sqrt();
-            sewn = sew_panels(&pat.panels, &pat.seams, h)?;
+            sewn = sew_panels(panels, seams, h)?;
         }
         // Each welded edge once, with the first panel's pattern length (a
         // seam edge is in two panels, a few micrometres apart).
@@ -945,7 +945,7 @@ impl Level {
     }
 
     /// |length / pattern length - 1| per edge.
-    fn strain(&self, x: &[[f64; 3]]) -> Vec<f64> {
+    pub(super) fn strain(&self, x: &[[f64; 3]]) -> Vec<f64> {
         self.edges
             .iter()
             .map(|&(a, b, l)| {
@@ -1334,7 +1334,7 @@ fn pick_pins(sewn: &Sewn, x: &[[f64; 3]], fit: &FormFit) -> Vec<u32> {
 
 /// Gauss-Seidel relaxation of edge lengths towards the pattern, pins held,
 /// the form pushing out to `clear`.
-fn relax(
+pub(super) fn relax(
     x: &mut [[f64; 3]],
     edges: &[(u32, u32, f64)],
     pins: &[u32],
@@ -1781,10 +1781,10 @@ fn find_arms(
 
 /// Per-panel render data: pattern coordinates and the distance to each
 /// panel's finished edges.
-fn render_data(pat: &TshirtPattern, sewn: &Sewn) -> GarmentRender {
+pub(super) fn render_data(panels: &[Panel], sewn: &Sewn) -> GarmentRender {
     let mut r = GarmentRender::default();
     let mut base = 0u32;
-    for (pi, panel) in pat.panels.iter().enumerate() {
+    for (pi, panel) in panels.iter().enumerate() {
         let pts = &sewn.panel_points[pi];
         // Finished edges as polylines with arc lengths.
         let mut fin: Vec<(u8, Vec<[f64; 2]>, Vec<f64>)> = Vec::new();

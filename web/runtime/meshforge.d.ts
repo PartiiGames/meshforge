@@ -1766,19 +1766,19 @@ declare module "meshforge" {
     /** tree, rock: picks the variation; the same seed always builds the same mesh. Default 0. Range >= 0, <= 4294967295. */
     seed?: number;
   }
-  /** A garment sewn from a pattern, as a new object ready for cloth_simulate. tshirt: crew-neck T-shirt, front + back + two set-in sleeves (smooth outlines, even triangles, welded seams) placed around form (default: the built-in dress form with arms) with its shoulder seams on the form's shoulders and its sleeves along the form's arm shells, if any; corner UVs in pattern metres; tags front, back, sleeves, shoulders (pin those); reply garment {vertices, triangles, pins, spacing, p95_strain, max_strain, panels}. dress_form: the built-in torso form (y 0.9..1.52, facing +Z) with arm stubs (arms false: without).
+  /** A garment sewn from a pattern, as a new object ready for cloth_simulate. tshirt: crew-neck T-shirt, front + back + two set-in sleeves (smooth outlines, even triangles, welded seams) placed around form (default: the built-in dress form with arms) with its shoulder seams on the form's shoulders and its sleeves along the form's arm shells, if any; corner UVs in pattern metres; tags front, back, sleeves, shoulders (pin those); reply garment {vertices, triangles, pins, spacing, p95_strain, max_strain, panels}. cap: a baseball cap crown (drafted, or your pattern) sewn and settled on a head form: Y up, front +Z, band at y 0; tags front, crown, band (pin it); reply garment.cap. dress_form: the built-in torso form (y 0.9..1.52, facing +Z) with arm stubs (arms false: without).
    *  @example {"kind":"tshirt","op":"garment","target_vertices":3000} */
   export interface GarmentCommand {
     op: "garment";
     /** What to make. */
-    kind: "tshirt" | "dress_form";
+    kind: "tshirt" | "cap" | "dress_form";
     /** Object name. Default: the kind, made unique. */
     name?: string;
     /** dress_form: short arm stubs sloping 25 degrees down (separate closed shells with their roots in the torso; list it in cloth_simulate union_colliders to collide with their union; a tshirt's sleeves hang on them). Default true. */
     arms?: boolean;
     /** tshirt: the object to fit around (closed, Y up, facing +Z, centred on the Y axis). Default: the built-in dress form with arms. Its pieces (vertices at the same position welded; at most 64) all collide: the biggest (bounding box) is the torso; a piece is an arm when it has 16+ vertices, is 6 cm+ across, sits 5 cm+ off the centre line, points more sideways than down, and starts within 6 cm of the torso at armhole height; each sleeve follows its side's arm (axis within 20 degrees up, 45 down, 45 forward or back), else hangs 40 degrees down. Two arms on one side are refused. */
     form?: string;
-    /** tshirt: about this many vertices (lands within a few %). Default 6000. Range >= 500, <= 200000. */
+    /** tshirt, cap: about this many vertices (lands within a few %). Default tshirt 6000, cap 3000 (cap: at most 50000). Range >= 500, <= 200000. */
     target_vertices?: number;
     /** tshirt: chest circumference, m. Default 1.04. Range >= 0.4, <= 2.5. */
     chest?: number;
@@ -1804,6 +1804,20 @@ declare module "meshforge" {
     cap_height?: number;
     /** tshirt: waist shaping: boxy (straight side seams), regular (side seams up to 1.5 cm in at the form's narrowest section, 15 cm+ under the underarm) or slim (up to 3 cm); less where the form leaves no room or the shirt is short (garment.waist_inset says how far, with a warning when less than asked). Default "boxy". */
     fit?: "boxy" | "regular" | "slim";
+    /** cap: head circumference, the band's length, m. Default 0.58. Range >= 0.3, <= 1. */
+    circumference?: number;
+    /** cap: band straight up to the crown point (0.3..2.5 x the band's radius); 0.095 when structured is false. Default 0.115. Range >= 0.03, <= 0.3. */
+    crown_height?: number;
+    /** cap: crown panels (6: two front panels with a centre seam; 5: one wide front panel, experimental: its seams hook). Default 6. Range >= 5, <= 6. */
+    panel_count?: number;
+    /** cap: allowance outside the seam line in the cutting lines (the mesh is the seam line). Default 0.01. Range >= 0, <= 0.03. */
+    seam_allowance?: number;
+    /** cap: front panels stiffened (buckram-backed) and blocked to stand off the forehead; false: soft, the crown lies on the head. Default true. */
+    structured?: boolean;
+    /** cap: your own crown pattern instead of the drafted one (seam lines, metres). Edges not in a seam must form one loop: the band. Not with panel_count, circumference or crown_height. */
+    pattern?: { panels: Array<{ name: string; edges: Array<{ name: string; points: Array<[number, number]> }> }>; seams: Array<{ a: [string, string]; b: [string, string] }>; front?: string[] };
+    /** cap: refuse a pattern whose seams' two edges differ in length by more than 1 % (false: sew them, the difference eased in, and warn naming the seam and both lengths). Default false. */
+    strict_seams?: boolean;
   }
   /** Adds 3D text: the string extruded along Z into closed, manifold solids (front faces +Z, reading along +X, Y up), in the built-in blocky font (A-Z a-z 0-9 . , ! ? - + = : ; ' " / ( ) _) or a font from load_font, with an optional round or chamfered bevel. Faces are tagged front, back, side and bevel (select with {"tag":"front"}). Returns text {glyphs, lines, width, height, drawn (only when it differs from the text without spaces), missing, font, bevel, bevel_reduced}; with per_glyph the object names are in created_objects only.
    *  @example {"depth":0.1,"name":"sign","op":"create_text","size":0.5,"text":"OPEN"} */

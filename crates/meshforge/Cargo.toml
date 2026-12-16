@@ -266,5 +266,9 @@ name = "cloth_cap"
 required-features = ["command"]
 
 [[example]]
+name = "cap_pattern"
+required-features = ["command"]
+
+[[example]]
 name = "cloth_rest"
 required-features = ["command"]
