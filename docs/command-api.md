@@ -119,7 +119,7 @@ through JSON commands. The same contract works natively
 | `history` | `{undo, redo}`: steps available |
 | `new_tags` | face tags `object` has now that it did not have before (`extrude`: `["extrude_wall","extruded"]`; a new user tag). `create_primitive` does not list its positional tags (see "Tags") |
 | `fit` | `shrinkwrap`: `{target, moved, max_displacement, flipped, flipped_faces, missed}` |
-| `cloth` | `cloth_simulate`: `{material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, colliders, moving, pins_bound, pin_drift}` |
+| `cloth` | `cloth_simulate`: `{material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, target_distance, colliders, moving, pins_bound, pin_drift}` |
 | `garment` | `garment` (kinds `tshirt`, `cap`): `{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels, waist_inset}` (`waist_inset`: tshirt), and for `cap` `cap {pattern_circumference, circumference, band_stretch, seam_stretch, block_height, crown_height, band_radius, seams, ripple_rms, ripple_max, ripple_sign_changes, head_top, stand_off, head_gap_mean, head_gap_max, head_contact, back_head_contact, p95_compression, seam_turn_max, roughness_seam, roughness_off_seam, cut_lines}` |
 | `snap` | `snap_to_surface`: `{target, point, normal, translate, rotation_deg}` |
 | `poke_through` | `check_poke_through`: `{against, clean, vertices, inside, max_depth, samples, crossings, crossing_points}` |
@@ -3352,6 +3352,26 @@ triangles) one scan takes about 10 ms (boat VM bx_pq6y8ka3 at 841f057, 4 CPUs, 1
 placed, already crosses itself (76 face pairs, the first listed at
 the shoulders).
 
+`target_object` pulls the cloth weakly onto a surface: a fixed outside
+shape the garment must sit in (an approved hat silhouette, a styled
+skirt), while the cloth's own lengths, bending and contacts decide how
+it folds and creases there. Each substep, after the cloth's constraints
+and before the contact pass (colliders keep the last word), every free
+vertex within `target_max_dist` (default 0.05 m) of the surface is
+drawn towards its closest point there by a critically damped spring
+along that direction, integrated implicitly: it never passes the
+surface or rings, and motion along the surface is not damped, so folds
+still slide and form. `target_strength` is its rate `r` (1/s; stiffness
+r², damping 2r per unit mass; 0 turns it off): a vertex left alone
+closes its gap with time constant 1 / r, and under gravity alone it
+hangs g / r² short of the surface (25 mm at the default 20, 4 mm at 50);
+`target_regions` `[{select, weight}]` scale it per part (0..=1000;
+later regions win where they overlap; at most 64). The surface is the
+object as shown (modifiers applied), either side out. The reply adds
+`target_distance {mean, p95, max}`: how far the free vertices ended
+from it (m). It is charged to the budgets as one more collider. It runs on
+the CPU only (with `backend` `gpu` or `auto` the CPU runs the call).
+
 A curtain pinned along its top edge (the grid stands in the xy plane):
 
 ```json
@@ -3373,13 +3393,15 @@ twice counts once), `collider_motion` (a collider not listed or listed
 twice, no keys or over 4096, frames not increasing, a non-finite or huge
 number, `rotations` on a collider that is not skinned or naming a joint
 its skeleton does not have), `pin_to` (not a listed collider, or no
-`pin`), `union_colliders` (not a listed collider, one that moves with
+`pin`), `target_object` (the cloth itself or no faces),
+`target_strength`, `target_max_dist` or `target_regions` (out of range, more
+than 64 regions, or given without `target_object`), `union_colliders` (not a listed collider, one that moves with
 `collider_motion` or `pin_to`, or more than 64 shells), `frames` (0 or over 100000),
 `substeps` (0 or over 256), `density`, `stretch`, `shear`, `bend`,
 `damping`, `thickness`, `friction`, `fps`, `gravity` (out of range);
 `unknown_object` for a collider that does not exist; `budget_exceeded`
 (`limit_kind` `cloth`) when vertices x (1 + colliders, + 1 with
-`self_collision`) x frames x substeps (plus the colliders' triangles,
+`self_collision`, + 1 with `target_object`) x frames x substeps (plus the colliders' and the target's triangles,
 128 per vertex with `self_collision`, and each moving collider's
 triangles x frames x substeps for its refits) is over 2^28
 (simulate fewer frames per call: the cloth keeps its shape between calls),

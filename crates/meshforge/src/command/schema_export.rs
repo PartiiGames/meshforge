@@ -13,7 +13,7 @@
 
 use super::schema::{
     op_aliases, Field, OpSpec, SelectorKey, COMMON_FIELDS, EDGE_RULES, EDGE_SELECTOR_KEYS,
-    CLOTH_REGION_FIELDS, COLLIDER_MOTION_FIELDS, JOINT_FIELDS, LIGHT_FIELDS, MOTION_KEY_FIELDS, LOFT_SECTION_FIELDS, SURFACE_POINT_FIELDS, MODIFIER_TYPES, OPS, SELECTOR_KEYS,
+    CLOTH_REGION_FIELDS, CLOTH_TARGET_REGION_FIELDS, COLLIDER_MOTION_FIELDS, JOINT_FIELDS, LIGHT_FIELDS, MOTION_KEY_FIELDS, LOFT_SECTION_FIELDS, SURFACE_POINT_FIELDS, MODIFIER_TYPES, OPS, SELECTOR_KEYS,
 };
 use super::types::unavailable_feature;
 use serde_json::{json, Map, Value};
@@ -178,6 +178,7 @@ fn type_schema(ty: &str, f: &Field) -> Value {
         "collider_motion[]" => array(object_schema(COLLIDER_MOTION_FIELDS, &[]), None, None),
         "motion_key[]" => array(object_schema(MOTION_KEY_FIELDS, &[]), None, None),
         "cloth_region[]" => array(object_schema(CLOTH_REGION_FIELDS, &[]), None, None),
+        "cloth_target_region[]" => array(object_schema(CLOTH_TARGET_REGION_FIELDS, &[]), None, None),
         "number | number[3]" => {
             json!({"anyOf": [scalar("number", f), type_schema("number[3]", f)]})
         }
@@ -560,6 +561,14 @@ impl Gbnf {
                 let obj = self.object("cloth-region", &members);
                 self.add(
                     "cloth-region-list".into(),
+                    format!("\"[\" ws ( {obj} ( ws \",\" ws {obj} )* )? ws \"]\""),
+                )
+            }
+            "cloth_target_region[]" => {
+                let members = self.members("cloth-target-region", CLOTH_TARGET_REGION_FIELDS);
+                let obj = self.object("cloth-target-region", &members);
+                self.add(
+                    "cloth-target-region-list".into(),
                     format!("\"[\" ws ( {obj} ( ws \",\" ws {obj} )* )? ws \"]\""),
                 )
             }

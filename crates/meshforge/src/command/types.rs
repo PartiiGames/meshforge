@@ -2031,6 +2031,23 @@ pub enum Command {
         /// capped and charged to the call's work budget).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         check_crossings: Option<bool>,
+        /// A target surface the cloth is pulled towards (an object: its
+        /// evaluated mesh, as a collider's): each substep every vertex
+        /// within `target_max_dist` is drawn towards its closest point by a
+        /// critically damped spring along that direction (rate
+        /// `target_strength`), before the contact pass. For settling a garment inside a fixed
+        /// outside shape: its folds stay its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_object: Option<String>,
+        /// The pull's rate (1/s; default 20; 0 = off).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_strength: Option<f32>,
+        /// Only vertices this close to the target are pulled (m; default 0.05).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_max_dist: Option<f32>,
+        /// Per-region multipliers of `target_strength` (default 1 everywhere).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_regions: Option<Vec<ClothTargetRegion>>,
         /// Where it runs (builds with the `gpu` feature): `cpu` (default,
         /// deterministic), `gpu` (any adapter, software ones included) or
         /// `auto` (the GPU only on real hardware and a big enough cloth).
@@ -2817,6 +2834,10 @@ pub struct ClothInfo {
     /// Deepest of them (m).
     #[serde(default, skip_serializing_if = "is_zero_f32")]
     pub max_penetration: f32,
+    /// With `target_object`: the free vertices' distance to its surface
+    /// at the end (m).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_distance: Option<ClothTargetDistance>,
     /// The colliders.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub colliders: Vec<String>,
@@ -2882,6 +2903,29 @@ pub struct ClothCrossings {
     /// stopped one, and the counts are lower bounds.
     #[serde(default = "yes")]
     pub complete: bool,
+}
+
+/// `cloth_simulate` `target_regions`: a part of the cloth pulled harder or
+/// softer towards `target_object`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClothTargetRegion {
+    /// The region's vertices (faces pick their vertices).
+    pub select: Selector,
+    /// Multiplier of `target_strength` there (0 = not pulled; at most 1000).
+    pub weight: f32,
+}
+
+/// `cloth_simulate` `target_object`: how far the cloth ended from the
+/// target's surface, over its free vertices (m).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ClothTargetDistance {
+    /// Mean distance.
+    pub mean: f32,
+    /// 95th percentile.
+    pub p95: f32,
+    /// Largest.
+    pub max: f32,
 }
 
 /// `cloth_simulate` `regions`: a part of the cloth with its own stiffness.

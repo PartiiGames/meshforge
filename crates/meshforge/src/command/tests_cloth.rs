@@ -315,6 +315,10 @@ fn preset_fills_the_fabric_and_fields_override_it() {
             seam_bend_deg: None,
             worst_edges: None,
             check_crossings: None,
+            target_object: None,
+            target_strength: None,
+            target_max_dist: None,
+            target_regions: None,
             #[cfg(feature = "gpu")]
             backend: None,
         }

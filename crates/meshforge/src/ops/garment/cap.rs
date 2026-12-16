@@ -133,6 +133,8 @@
 //! gives the same bits on every platform (f64 drafting, `libm`
 //! trigonometry, the solver's fixed order).
 
+use super::cap_band::Band;
+pub use super::cap_band::BandShape;
 use super::tshirt::{relax, render_data, GarmentRender, Level};
 use super::{check_pattern, edge_length, mesh2d, sample, Finish, GarmentError, Panel, PanelEdge, Seam, Seg, Sewn};
 use crate::math::Point3;
@@ -655,8 +657,13 @@ pub struct Cap {
     pub front_vertex: Vec<bool>,
     /// Shaped (and to be simulated) with stiffened front panels.
     pub structured: bool,
-    /// The band's radius (m).
+    /// The band's radius (m): of a round band as long as the pattern's.
     pub band_radius: f32,
+    /// The band's shape it was shaped on ([`cap_from_pattern_on`]).
+    pub band_shape: BandShape,
+    /// The scale the band's shape was given to fit the pattern's band
+    /// length (1 when round).
+    pub band_scale: f32,
     /// The hat block its front was blocked on (structured): positions and
     /// triangles (closed).
     pub block: Option<(Vec<Point3>, Vec<[u32; 3]>)>,
@@ -966,11 +973,15 @@ pub struct CapHead {
     band_radius: f64,
     b: f64,
     yc: f64,
+    /// The band's shape it is mapped onto (round by default).
+    band: Band,
 }
 
 impl CapHead {
-    /// The head form for a band of radius `r` (m).
-    pub(crate) fn new(r: f64) -> CapHead {
+    /// The head form for `band`: the round form of its length, mapped onto
+    /// its shape.
+    pub(crate) fn on(band: &Band) -> CapHead {
+        let r = band.r;
         let r0 = r - CLEAR;
         let (top, d) = (HEAD_TOP * r, HEAD_EQUATOR * r);
         let b = top + d;
@@ -999,19 +1010,43 @@ impl CapHead {
                 t.push([id(k, j), id(k + 1, j + 1), id(k + 1, j)]);
             }
         }
-        CapHead { positions: v, triangles: t, top: top as f32, a, band_radius: r, b, yc: -d }
+        if !band.round() {
+            for q in &mut v {
+                let m = band.map([q[0] as f64, q[1] as f64, q[2] as f64]);
+                *q = [m[0] as f32, m[1] as f32, m[2] as f32];
+            }
+        }
+        CapHead { positions: v, triangles: t, top: top as f32, a, band_radius: r, b, yc: -d, band: band.clone() }
     }
-    /// The head's radius at height `y` (0 above its top).
+    /// The head's distance from its axis at height `y` straight in front
+    /// (+Z; 0 above its top).
     pub fn radius_at(&self, y: f64) -> f64 {
-        self.a * (1.0 - ((y - self.yc) / self.b).powi(2)).max(0.0).sqrt()
+        self.band.k(0.0) * self.a * (1.0 - ((y - self.yc) / self.b).powi(2)).max(0.0).sqrt()
     }
     /// The profile from the band to the top.
     fn profile(&self) -> Profile {
         Profile::arc(self.a, self.b, self.yc, libm::asin(-self.yc / self.b))
     }
     /// Distance from `q` to the head's surface (negative inside), in the
-    /// meridian plane through `q`.
+    /// meridian plane through `q` (on a band that is not round, measured
+    /// on the round form and scaled back by the band's radius there along
+    /// the direction to the surface: within the shape's radius change
+    /// over the distance, a fraction of a millimetre near the head).
     pub fn distance(&self, q: [f64; 3]) -> f64 {
+        if self.band.round() {
+            return self.distance_round(q);
+        }
+        let u = self.band.unmap(q);
+        let d = self.distance_round(u);
+        let k = self.band.k(libm::atan2(q[0], q[2]));
+        // The direction from the round form's centre: its horizontal part
+        // scales by k.
+        let (rho, y) = ((u[0] * u[0] + u[2] * u[2]).sqrt() / self.a, (u[1] - self.yc) / self.b);
+        let l = (rho * rho + y * y).sqrt();
+        let (h, v) = if l > 1e-12 { (rho / l, y / l) } else { (0.0, 1.0) };
+        d * ((h * k).powi(2) + v * v).sqrt()
+    }
+    fn distance_round(&self, q: [f64; 3]) -> f64 {
         let (rho, y) = ((q[0] * q[0] + q[2] * q[2]).sqrt(), q[1] - self.yc);
         let p = |t: f64| (self.a * libm::cos(t), self.b * libm::sin(t));
         let d2 = |t: f64| {
@@ -1281,6 +1316,14 @@ fn seam_turn(x: &[[f64; 3]], chains: &[Vec<u32>]) -> f64 {
 /// `structured` stiffens the front panels; about `target_vertices`
 /// vertices (500..=50000).
 pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32) -> Result<Cap, GarmentError> {
+    cap_from_pattern_on(pat, structured, target_vertices, &BandShape::Round)
+}
+
+/// As [`cap_from_pattern`], on a band of the given shape (an oval, or any
+/// closed curve round the Y axis: [`BandShape`]), scaled to the pattern's
+/// band length: the head form, the hat block and the placement follow it.
+/// `BandShape::Round` is [`cap_from_pattern`], bit for bit.
+pub fn cap_from_pattern_on(pat: &CapPattern, structured: bool, target_vertices: u32, band_shape: &BandShape) -> Result<Cap, GarmentError> {
     check_vertices(target_vertices)?;
     check_pattern(&pat.panels, &pat.seams)?;
     if pat.front.len() != pat.panels.len() {
@@ -1357,6 +1400,7 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
     }
     let front_angle = if sx * sx + sy * sy > 0.0 { libm::atan2(sy, sx) } else { 0.0 };
     let r = circ / (2.0 * PI);
+    let shape = Band::new(band_shape, circ)?;
 
     // The block's height: the half spheroid with the panels' area.
     let (lo_h, hi_h) = (0.2 * r, 4.0 * r);
@@ -1414,7 +1458,13 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
     let mut on_band = vec![false; nv];
     let mut heap = BinaryHeap::new();
     for (k, &v) in band.iter().enumerate() {
-        let a = to_angle(arc[k]) - front_angle;
+        // Round: the band's angle; else its azimuth at that share of the
+        // band's length along the shape.
+        let a = if shape.round() {
+            to_angle(arc[k]) - front_angle
+        } else {
+            shape.azimuth_at(arc[k] / circ - front_angle / (2.0 * PI))
+        };
         dist[v as usize] = 0.0;
         dir[v as usize] = [libm::sin(a), libm::cos(a)];
         on_band[v as usize] = true;
@@ -1459,6 +1509,8 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
         let (sn, c) = if l > 1e-12 { (dir[v][0] / l, dir[v][1] / l) } else { (0.0, 1.0) };
         [rho * sn, y, rho * c]
     };
+    // Placed on the band's shape.
+    let place_on = |prof: &Profile, scale: f64, v: usize| shape.map(place(prof, scale, v));
     let tris = &sewn.triangles;
     let nb = neighbours(nv, tris);
     let idx: Vec<u32> = tris.iter().flatten().copied().collect();
@@ -1501,10 +1553,10 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
 
     // Structured: the whole crown blocked on the hat block, the front
     // panels stiffened; then settled on the head below.
-    let head = CapHead::new(r);
+    let head = CapHead::on(&shape);
     let head_col = ClothCollider::from_triangles(head.positions.clone(), head.triangles.clone())
         .ok_or_else(|| GarmentError::Shape("head", "no triangles".into()))?;
-    let mut x: Vec<[f64; 3]> = (0..nv).map(|v| place(&prof, 1.0, v)).collect();
+    let mut x: Vec<[f64; 3]> = (0..nv).map(|v| place_on(&prof, 1.0, v)).collect();
     // A custom pattern can sew into a mesh that is not a valid surface
     // (check_pattern checks outlines and seams, not how the sewn panels
     // meet): checked once here, before shaping, as the pattern's fault.
@@ -1527,12 +1579,18 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
                 let q = place(&hprof, scale, v);
                 let l = (q[0] * q[0] + q[2] * q[2]).sqrt();
                 let k = if l > 1e-12 { (l + CLEAR) / l } else { 1.0 };
-                x[v] = [q[0] * k, q[1] + if l > 1e-12 { 0.0 } else { CLEAR }, q[2] * k];
+                x[v] = shape.map([q[0] * k, q[1] + if l > 1e-12 { 0.0 } else { CLEAR }, q[2] * k]);
             }
         }
     };
     if structured {
-        let (bpos, btris) = block_mesh(r - CLEAR, hgt - CLEAR);
+        let (mut bpos, btris) = block_mesh(r - CLEAR, hgt - CLEAR);
+        if !shape.round() {
+            for q in &mut bpos {
+                let m = shape.map([q[0] as f64, q[1] as f64, q[2] as f64]);
+                *q = [m[0] as f32, m[1] as f32, m[2] as f32];
+            }
+        }
         let block = ClothCollider::from_triangles(bpos.clone(), btris.clone())
             .ok_or_else(|| GarmentError::Shape("block", "no triangles".into()))?;
         relax(&mut x, &level.edges, &band, std::slice::from_ref(&block), CLEAR, RELAX_ITERATIONS);
@@ -1623,9 +1681,11 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
     let smooth: Vec<Point3> = xs
         .iter()
         .map(|q| {
+            let q = shape.unmap(*q);
             let e = ((q[0] * q[0] + q[2] * q[2]) / (r * r) + q[1].max(0.0).powi(2) / (hgt * hgt)).sqrt();
             let k = if e > 1e-9 { 1.0 / e } else { 1.0 };
-            [(q[0] * k) as f32, (q[1].max(0.0) * k + q[1].min(0.0)) as f32, (q[2] * k) as f32]
+            let m = shape.map([q[0] * k, q[1].max(0.0) * k + q[1].min(0.0), q[2] * k]);
+            [m[0] as f32, m[1] as f32, m[2] as f32]
         })
         .collect();
     let free: Vec<u32> = (0..nv as u32).filter(|&v| !on_band[v as usize]).collect();
@@ -1710,6 +1770,8 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
         front_vertex,
         structured,
         band_radius: r as f32,
+        band_shape: band_shape.clone(),
+        band_scale: shape.scale as f32,
         block: block_mesh_out,
         head,
         render,
