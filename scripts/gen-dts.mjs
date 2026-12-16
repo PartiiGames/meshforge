@@ -769,6 +769,8 @@ const API = `declare module "meshforge" {
     waist_inset: number;
     /** Triangle pairs of the shirt passing through each other as returned: 0 normally (sharp folds are opened after each relaxation); a warning otherwise. */
     crossings: number;
+    /** Present (false) only when the crossing scan stopped at its cap (64 triangle-pair tests per triangle): crossings is then a lower bound, with a warning. */
+    crossings_complete?: false;
     /** The neckline's length over its pattern length: a rib band, exempt from the 1 % size bar (about 1.15 on the built-in form by default; about 1.06 at neck_width 0.25, neck_depth 0.03); a warning over 1.2. */
     neck_stretch: number;
     /** The band option (m), for the renderer. */

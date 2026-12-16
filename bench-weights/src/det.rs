@@ -190,13 +190,14 @@ fn cloth_moving_hash() -> u64 {
     h
 }
 
-/// The default T-shirt (1500 vertices) on the armless dress form, through
+/// The default T-shirt (6000 vertices) on the armless dress form, through
 /// the `garment` command: FNV-1a 64 over its positions as f32 bits. Unlike
 /// the default form with arms (GARMENT_HASH), this shirt's creases cross
-/// after the relaxation, so the untangle step moves it: its scans and
+/// after the relaxation (76 pairs; at 1500 vertices none do), so the
+/// untangle step moves it: its scans and
 /// moves must agree across native, wasm32, rayon and no-rayon.
 fn garment_armless_hash() -> u64 {
-    let batch = r#"[{"op":"garment","kind":"dress_form","arms":false},{"op":"garment","kind":"tshirt","form":"dress_form","target_vertices":1500}]"#;
+    let batch = r#"[{"op":"garment","kind":"dress_form","arms":false},{"op":"garment","kind":"tshirt","form":"dress_form"}]"#;
     let mut s = meshforge::command::Session::new();
     let out = s.apply_json(batch);
     assert!(out.starts_with(r#"{"ok":true"#), "{out}");

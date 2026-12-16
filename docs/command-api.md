@@ -120,7 +120,7 @@ through JSON commands. The same contract works natively
 | `new_tags` | face tags `object` has now that it did not have before (`extrude`: `["extrude_wall","extruded"]`; a new user tag). `create_primitive` does not list its positional tags (see "Tags") |
 | `fit` | `shrinkwrap`: `{target, moved, max_displacement, flipped, flipped_faces, missed}` |
 | `cloth` | `cloth_simulate`: `{material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, colliders, moving, pins_bound, pin_drift}` |
-| `garment` | `garment` (kind `tshirt`): `{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels, waist_inset, crossings, neck_stretch}` |
+| `garment` | `garment` (kind `tshirt`): `{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels, waist_inset, crossings, crossings_complete (only when false), neck_stretch}` |
 | `snap` | `snap_to_surface`: `{target, point, normal, translate, rotation_deg}` |
 | `poke_through` | `check_poke_through`: `{against, clean, vertices, inside, max_depth, samples, crossings, crossing_points}` |
 | `placement` | `place`, `align`: `{on, moved}`; `place` adds `gap_closed`, `sink`, `contact_points`, `embed_max`, `missed`, `rotation_deg` |
@@ -2016,7 +2016,7 @@ panel, broken at the seams), face tags `front`, `back`, `sleeves` and
 `shoulders` (the faces along the shoulder seams where they rest on the
 form: pin those, `"pin":{"tag":"shoulders"}`, in `cloth_simulate`), and
 the reply carries `garment` `{kind, vertices, triangles, pins, spacing,
-p95_strain, max_strain, panels, waist_inset, crossings, neck_stretch}`: `pins` are the seam vertices themselves
+p95_strain, max_strain, panels, waist_inset, crossings, crossings_complete (only when false), neck_stretch}`: `pins` are the seam vertices themselves
 (`"pin":{"vertices":[...]}` holds only those), `spacing` the triangle size
 in the pattern, and the strains how far the placed shirt's edges are from
 their pattern lengths (0.04 = 4 %), `waist_inset` how far each side seam
@@ -2031,7 +2031,10 @@ Opening the creases costs at most 39 crossing scans per shirt (13 at
 each of 3 steps), each capped at 64 triangle-pair tests per triangle
 (about 6 on the shirts measured: about 16 ms at 6k vertices, 0.6 s at 200k,
 where the whole shirt takes 5.5 s); a scan that hits the cap ends the step, and `crossings` is then a
-lower bound, with a warning. The hem and
+lower bound, `crossings_complete` is `false` and a warning says so
+(`crossings_complete` is left out when the count is complete, like
+`poke_through`'s `complete`; check it before reading `crossings` 0 as
+clean). The hem and
 cuffs come out within 1 % of their pattern lengths; the neckline is a rib
 band, stretched on purpose, and exempt from that bar: the default crew
 neck measures 1.15 on the built-in dress forms and 1.09 on a capsule

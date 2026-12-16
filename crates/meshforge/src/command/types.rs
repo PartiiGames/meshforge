@@ -4046,6 +4046,11 @@ pub struct GarmentInfo {
     /// (0 normally; a warning otherwise).
     #[serde(default)]
     pub crossings: usize,
+    /// False when the crossing scan stopped at its cap (64 triangle-pair
+    /// tests per triangle): `crossings` is then a lower bound, with a
+    /// warning. Left out when true (an older reply without it reads true).
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub crossings_complete: bool,
     /// The neckline's length over its pattern length: a rib band, exempt
     /// from the 1 % size bar (about 1.15 by default on the built-in form;
     /// a warning over 1.2). 0: not reported (a reply from an older

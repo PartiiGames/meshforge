@@ -1025,18 +1025,23 @@ fn untangle(
         }
     }
     let max_tests = UNTANGLE_TESTS_PER_TRIANGLE * tris.len() as u64;
-    let scan = |x: &[[f64; 3]]| {
-        crate::ops::cloth::crossings_triangles_capped(&super::to_points(x), tris, max_tests, UNTANGLE_KEEP)
+    // `keep` 0: count only (the last scan, and the measuring switch).
+    let scan = |x: &[[f64; 3]], keep: usize| {
+        crate::ops::cloth::crossings_triangles_capped(&super::to_points(x), tris, max_tests, keep)
     };
     #[cfg(test)]
     if NO_UNTANGLE.with(|c| c.get()) {
-        let c = scan(x);
+        let c = scan(x, 0);
         return Untangled { left: c.count, complete: c.complete };
     }
     let mut round = 0;
     loop {
-        let c = scan(x);
-        if c.count == 0 || !c.complete || round == UNTANGLE_ROUNDS {
+        if round == UNTANGLE_ROUNDS {
+            let c = scan(x, 0);
+            return Untangled { left: c.count, complete: c.complete };
+        }
+        let c = scan(x, UNTANGLE_KEEP);
+        if c.count == 0 || !c.complete {
             return Untangled { left: c.count, complete: c.complete };
         }
         round += 1;
@@ -1179,8 +1184,10 @@ impl Drop for NoUntangle {
         NO_UNTANGLE.with(|c| c.set(false));
     }
 }
-/// Most triangle-pair tests one untangle scan makes, per triangle (about 10
-/// on the default shirt; a scan stopping here ends the step).
+
+/// Most triangle-pair tests one untangle scan makes, per triangle (a scan
+/// stopping here ends the step). Measured: about 6 on the default shirts
+/// on all three test forms at 6k vertices and on the armless form at 200k.
 const UNTANGLE_TESTS_PER_TRIANGLE: u64 = 64;
 /// Crossing pairs one untangle round works on (all are counted).
 const UNTANGLE_KEEP: usize = 4096;
@@ -3074,6 +3081,25 @@ mod tests {
         left.crossings_complete = false;
         let w = left.warnings();
         assert!(w.len() == 1 && w[0].contains("with 3 triangle pairs") && w[0].contains("lower bound"), "{w:?}");
+    }
+
+    /// The shirt pinned as `garment/armless` in tests/determinism.rs (the
+    /// default shirt, 6000 vertices, on the armless dress form) crosses
+    /// before the untangle step and not after, so that pin covers the
+    /// step's scans and moves, not only the placement and relaxation.
+    #[test]
+    fn the_armless_pin_goes_through_untangle() {
+        let (fp, ft) = crate::ops::garment::dress_form(48);
+        let p = TshirtParams::default();
+        let before = {
+            let _off = NoUntangle::new();
+            tshirt(&p, Some((&fp, &ft))).unwrap()
+        };
+        let after = tshirt(&p, Some((&fp, &ft))).unwrap();
+        println!("ARMLESS_PIN crossings before {} after {}", before.crossings, after.crossings);
+        assert!(before.crossings > 0 && before.crossings_complete, "{}", before.crossings);
+        assert_eq!((after.crossings, after.crossings_complete), (0, true));
+        assert_ne!(before.positions, after.positions);
     }
 
     #[test]

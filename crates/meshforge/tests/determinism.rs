@@ -200,14 +200,15 @@ fn cloth_fan_hash() -> u64 {
     h
 }
 
-/// The default T-shirt (1500 vertices) on the armless dress form, through
+/// The default T-shirt (6000 vertices) on the armless dress form, through
 /// the `garment` command: FNV-1a 64 over its positions as f32 bits. Unlike
 /// the default form with arms (GARMENT_HASH), this shirt's creases cross
-/// after the relaxation, so the untangle step moves it: its scans and
+/// after the relaxation (76 pairs; at 1500 vertices none do), so the
+/// untangle step moves it: its scans and
 /// moves must agree across native, wasm32, rayon and no-rayon.
 #[cfg(feature = "command")]
 fn garment_armless_hash() -> u64 {
-    let batch = r#"[{"op":"garment","kind":"dress_form","arms":false},{"op":"garment","kind":"tshirt","form":"dress_form","target_vertices":1500}]"#;
+    let batch = r#"[{"op":"garment","kind":"dress_form","arms":false},{"op":"garment","kind":"tshirt","form":"dress_form"}]"#;
     let mut s = meshforge::command::Session::new();
     let out = s.apply_json(batch);
     assert!(out.starts_with(r#"{"ok":true"#), "{out}");
@@ -487,9 +488,10 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // --det-hash under node), with and without rayon.
     ("cloth/rest", 0x4e7ffa66278fc8cb, 0x4e7ffa66278fc8cb),
     // The default shirt on the armless dress form (the untangle step moves
-    // it): native and wasm32 (bench-weights --det-hash under node), with
+    // it: it crosses before, none after; tshirt.rs
+    // the_armless_pin_goes_through_untangle): native and wasm32 (bench-weights --det-hash under node), with
     // and without rayon.
-    ("garment/armless", 0x8bea890ffa9e8969, 0x8bea890ffa9e8969),
+    ("garment/armless", 0x3d39cfa1441b2837, 0x3d39cfa1441b2837),
 ];
 
 fn expected(name: &str) -> Option<u64> {

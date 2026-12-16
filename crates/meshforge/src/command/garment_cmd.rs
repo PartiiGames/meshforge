@@ -188,6 +188,7 @@ impl Session {
                     panels: g.pattern.panels.iter().map(|p| p.name.clone()).collect(),
                     waist_inset: g.waist_inset,
                     crossings: g.crossings,
+                    crossings_complete: g.crossings_complete,
                     neck_stretch: g.neck_stretch,
                 };
                 warning = g.warnings();
