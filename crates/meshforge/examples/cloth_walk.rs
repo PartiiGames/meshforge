@@ -20,8 +20,9 @@
 //!
 //! Prints one JSON line: closure, strain, penetrations, slide, time per
 //! frame (all frames and the kept cycle) and the 1-minute load at start and
-//! end; `--timed` aborts if the load is above 1 at the start, otherwise the
-//! times are marked indicative. `--out DIR` writes:
+//! end (the run's own threads raise the end load); `--timed` aborts if the
+//! load is above 1 at the start. Times are `load-checked` when the start
+//! load was at most 1, else `indicative`. `--out DIR` writes:
 //! - `walk.bin`: the kept cycle, f32 little-endian, frame-major, x y z per
 //!   vertex in metres, in the input vertex order (frames x vertices x 12 B);
 //! - `body.bin`: the body's vertices per frame, the same layout;
@@ -285,7 +286,7 @@ fn main() {
         r.frames[0].len(), body.vertex_count(), lp.frames_per_loop, lp.fps, lp.cycles, o.substeps, o.friction, o.thickness, o.self_collision, r.pins.len(), r.start_inside,
         c.max_mm, c.rms_mm, c.median_mm, c.vel_max_mm_s, c.vel_rms_mm_s, c.blended, c.blend_frames, c.blend_max_mm, max_strain, p95_strain, pen_depth * 1000.0,
         r.fast_collider_frames, crossings.map_or("null".to_string(), |x| x.to_string()), speed, wrist, r.slide.vertices, r.slide.median_mm, r.slide.p95_mm, r.pin_offset * 1000.0,
-        r.total_frames, setup_ms, all_mean, all_med, all_p95, kept_mean, if load_start <= 1.0 && load_end <= 1.0 { "clean" } else { "indicative" }
+        r.total_frames, setup_ms, all_mean, all_med, all_p95, kept_mean, if load_start <= 1.0 { "load-checked" } else { "indicative" }
     );
     println!("{summary}");
     if let Some(dir) = out {
