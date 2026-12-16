@@ -4119,6 +4119,11 @@ pub struct GarmentInfo {
     /// asked on a short shirt or a form with no room, with a warning).
     #[serde(default)]
     pub waist_inset: f32,
+    /// Cap: every pattern edge's welded vertex ids, start to end, keyed
+    /// `panel.edge` (each edge's points as meshed: about the edge's length
+    /// over `spacing`, so a few thousand ids in all at the largest cap).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub edges: std::collections::BTreeMap<String, Vec<u32>>,
     /// Cap: the shaped cap measured against its pattern and the head.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cap: Option<CapInfo>,

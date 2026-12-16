@@ -120,7 +120,7 @@ through JSON commands. The same contract works natively
 | `new_tags` | face tags `object` has now that it did not have before (`extrude`: `["extrude_wall","extruded"]`; a new user tag). `create_primitive` does not list its positional tags (see "Tags") |
 | `fit` | `shrinkwrap`: `{target, moved, max_displacement, flipped, flipped_faces, missed}` |
 | `cloth` | `cloth_simulate`: `{material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, target_distance, colliders, moving, pins_bound, pin_drift}` |
-| `garment` | `garment` (kinds `tshirt`, `cap`): `{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels, waist_inset}` (`waist_inset`: tshirt), and for `cap` `cap {pattern_circumference, circumference, band_stretch, seam_stretch, block_height, crown_height, band_radius, band_scale, seams, ripple_rms, ripple_max, ripple_sign_changes, head_top, stand_off, head_gap_mean, head_gap_max, head_contact, back_head_contact, p95_compression, seam_turn_max, roughness_seam, roughness_off_seam, cut_lines}` |
+| `garment` | `garment` (kinds `tshirt`, `cap`): `{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels, waist_inset}` (`waist_inset`: tshirt), and for `cap` `edges` (`{"panel.edge": [vertex ids]}`) and `cap {pattern_circumference, circumference, band_stretch, seam_stretch, block_height, crown_height, band_radius, band_scale, seams, ripple_rms, ripple_max, ripple_sign_changes, head_top, stand_off, head_gap_mean, head_gap_max, head_contact, back_head_contact, p95_compression, seam_turn_max, roughness_seam, roughness_off_seam, cut_lines}` |
 | `snap` | `snap_to_surface`: `{target, point, normal, translate, rotation_deg}` |
 | `poke_through` | `check_poke_through`: `{against, clean, vertices, inside, max_depth, samples, crossings, crossing_points}` |
 | `placement` | `place`, `align`: `{on, moved}`; `place` adds `gap_closed`, `sink`, `contact_points`, `embed_max`, `missed`, `rotation_deg` |
@@ -2076,8 +2076,14 @@ came in at the waist (m; `fit`).
 ```
 
 The cap has corner UVs in pattern metres (`uv0`: each panel in its own flat frame, so the panels' UV islands overlap: good for a tiling fabric texture, not for baking; `uv_unwrap` gives a packed layout), face tags `front` (the front
-panels), `crown` (the others) and `band` (the faces on the band), `pins`
-= the band loop, and `garment.cap` measures the shaped cap against its
+panels), `crown` (the others), `band` (the faces on the band) and
+`panel:<name>` per panel (up to 32 panels; select one in
+`cloth_simulate`'s `regions` with `{"tag":"panel:back_l"}` to give that
+panel its own bend, stretch or shape stiffness), `pins` = the band loop,
+`garment.edges` every pattern edge's welded vertex ids start to end keyed
+`panel.edge` (`"back_l.left"`; each edge as meshed, about its length over
+`spacing` ids: a few thousand in all on the largest cap), and
+`garment.cap` measures the shaped cap against its
 pattern and the head: `pattern_circumference` and `circumference` (the band's length
 flat and on the cap), `band_stretch` (`circumference / pattern_circumference - 1`) and `seam_stretch` (over the seams, `sewn / flat - 1` furthest from 0, flat the mean of the seam's two edges; negative: sewn short), `block_height` and `crown_height` (band to the
 highest point), per seam `{name: "panel.edge+panel.edge", flat_a, flat_b,

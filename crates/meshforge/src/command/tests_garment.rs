@@ -220,7 +220,10 @@ fn cap_is_sewn_blocked_tagged_measured_and_simulates() {
     let mut s = Session::new();
     let r = ok(&mut s, json!({"op":"garment","kind":"cap","target_vertices":1200}));
     assert_eq!(r["object"], "cap");
-    assert_eq!(r["new_tags"], json!(["front", "crown", "band"]));
+    assert_eq!(
+        r["new_tags"],
+        json!(["front", "crown", "band", "panel:front_l", "panel:front_r", "panel:side_r", "panel:back_r", "panel:back_l", "panel:side_l"])
+    );
     let g = &r["garment"];
     assert_eq!(g["kind"], "cap");
     assert_eq!(g["panels"].as_array().unwrap().len(), 6);
@@ -437,7 +440,7 @@ fn cap_band_shape_oval_and_curve() {
     let mut s = Session::new();
     let r = run(&mut s, json!({"op":"garment","kind":"cap","name":"oval","target_vertices":800,"circumference":0.6449,"band_shape":{"oval":[0.095,0.11]}}));
     assert_eq!(r["ok"], true, "{r}");
-    let cap = &r["garment"]["cap"];
+    let cap = &r["result"]["garment"]["cap"];
     let scale = cap["band_scale"].as_f64().unwrap();
     assert!((scale - 1.0).abs() < 5e-3, "{cap}");
     let o = &s.objects[0];
@@ -462,7 +465,7 @@ fn cap_band_shape_oval_and_curve() {
     let r = run(&mut s, json!({"op":"garment","kind":"cap","name":"sq","target_vertices":800,"band_shape":{"curve":curve}}));
     assert_eq!(r["ok"], true, "{r}");
     let r = run(&mut s, json!({"op":"garment","kind":"cap","name":"round","target_vertices":800}));
-    assert!(r["garment"]["cap"].get("band_scale").is_none(), "{r}");
+    assert!(r["result"]["garment"]["cap"].get("band_scale").is_none(), "{r}");
     for bad in [
         json!({"oval":[0.095]}),
         json!({"oval":[0.0, 0.1]}),
@@ -477,4 +480,46 @@ fn cap_band_shape_oval_and_curve() {
     }
     let e = err(&mut s, json!({"op":"garment","kind":"tshirt","band_shape":{"oval":[0.1,0.1]}}));
     assert_eq!(e["code"], "invalid_argument", "{e}");
+}
+
+/// Per-panel tags and the pattern's edges as welded vertex ids: a region
+/// on one panel in cloth_simulate, and the band edges are the pins.
+#[test]
+fn cap_tags_panels_and_lists_edges() {
+    let mut s = Session::new();
+    let r = ok(&mut s, json!({"op":"garment","kind":"cap","name":"cap","target_vertices":800}));
+    let g = &r["garment"];
+    let panels: Vec<String> = g["panels"].as_array().unwrap().iter().map(|p| p.as_str().unwrap().to_string()).collect();
+    let m = &s.objects[0].mesh;
+    let nf = m.num_faces();
+    let mut covered = vec![0u32; nf];
+    for p in &panels {
+        let mask = super::tags::mask(m, &format!("panel:{p}")).unwrap_or_else(|| panic!("no panel:{p} tag"));
+        for (f, on) in mask.iter().enumerate() {
+            covered[f] += *on as u32;
+        }
+    }
+    assert!(covered.iter().all(|&c| c == 1), "each face is on exactly one panel");
+    let edges = g["edges"].as_object().unwrap();
+    let pins: std::collections::HashSet<u64> = g["pins"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    let nv = g["vertices"].as_u64().unwrap();
+    let mut on_band = 0;
+    for (name, ids) in edges {
+        let ids: Vec<u64> = ids.as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+        assert!(ids.len() >= 2 && ids.iter().all(|&v| v < nv), "{name}");
+        assert!(panels.iter().any(|p| name.starts_with(&format!("{p}."))), "{name}");
+        if ids.iter().all(|v| pins.contains(v)) {
+            on_band += 1;
+        }
+    }
+    // Six panels of three edges (left, right, band): every band edge's
+    // vertices are pins.
+    assert_eq!(edges.len(), 18, "{:?}", edges.keys().collect::<Vec<_>>());
+    assert_eq!(on_band, 6);
+    // A region on one panel.
+    let r = run(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"cap","frames":2,"pin":{"tag":"band"},"regions":[{"select":{"tag":"panel:back_l"},"bend_scale":5.0}]}),
+    );
+    assert_eq!(r["ok"], true, "{r}");
 }

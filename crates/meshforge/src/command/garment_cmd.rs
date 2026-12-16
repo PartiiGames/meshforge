@@ -445,6 +445,7 @@ impl Session {
                     cap: None,
                 };
                 warning = g.warnings();
+                    edges: Default::default(),
                 (mesh, Some(info), tags)
             }
         };
@@ -520,6 +521,34 @@ impl Session {
         let m = &c.measure;
         let mut pins = c.band.clone();
         pins.sort_unstable();
+        // A tag per panel (`panel:<name>`), for per-panel regions in
+        // cloth_simulate.
+        let mut warnings = c.warnings.clone();
+        if c.pattern.panels.len() <= MAX_PANEL_TAGS {
+            for (pi, p) in c.pattern.panels.iter().enumerate() {
+                let faces: Vec<u32> = (0..c.triangles.len() as u32).filter(|&f| c.sewn.triangle_panel[f as usize] as usize == pi).collect();
+                if !faces.is_empty() {
+                    let tag = format!("panel:{}", p.name);
+                    tags::set(&mut mesh, &faces, &tag, true);
+                    tags.push(tag);
+                }
+            }
+        } else {
+            warnings.push(format!("{} panels: no panel:<name> tags (at most {MAX_PANEL_TAGS})", c.pattern.panels.len()));
+        }
+        // Every pattern edge's welded vertices, start to end.
+        let edges: std::collections::BTreeMap<String, Vec<u32>> = c
+            .pattern
+            .panels
+            .iter()
+            .enumerate()
+            .flat_map(|(pi, p)| {
+                let sw = &c.sewn;
+                p.edges.iter().enumerate().map(move |(ei, e)| {
+                    (format!("{}.{}", p.name, e.name), sw.edge_points[pi][ei].iter().map(|&l| sw.panel_vertex[pi][l as usize]).collect())
+                })
+            })
+            .collect();
         let info = GarmentInfo {
             kind: "cap".into(),
             vertices: c.positions.len(),
@@ -533,6 +562,7 @@ impl Session {
             cap: Some(CapInfo {
                 pattern_circumference: m.pattern_circumference,
                 circumference: m.circumference,
+            edges,
                 band_stretch: m.circumference / m.pattern_circumference - 1.0,
                 seam_stretch: m
                     .seams
@@ -571,13 +601,17 @@ impl Session {
                     .collect(),
             }),
         };
-        Ok((mesh, info, tags, c.warnings.clone()))
+        Ok((mesh, info, tags, warnings))
     }
 }
 
 /// True if any cap field is given.
 fn cap_fields_set(cmd: &Command) -> bool {
     let Command::Garment {
+/// Most panels a cap tags one by one (`panel:<name>`; an object carries at
+/// most `tags::MAX_USER_TAGS` user tags).
+const MAX_PANEL_TAGS: usize = 32;
+
         circumference,
         crown_height,
         panel_count,
