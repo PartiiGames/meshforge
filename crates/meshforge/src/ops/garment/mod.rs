@@ -32,7 +32,8 @@ mod tshirt;
 
 pub use cap::{
     cap, cap_from_pattern, cap_pattern, Cap, CapHead, CapMeasure, CapOffHead, CapPanels, CapParams, CapPattern,
-    SeamMeasure, COMPRESSION_WARNING, MAX_CAP_VERTICES, OFF_HEAD_FRAMES, SEAM_MISMATCH_TOLERANCE, SOFT_CROWN_HEIGHT,
+    SeamMeasure, COMPRESSION_WARNING, MAX_CAP_VERTICES, OFF_HEAD_FRAMES, SEAM_MISMATCH_TOLERANCE, SEAM_TURN_WARNING,
+    SOFT_CROWN_HEIGHT,
 };
 pub use form::{dress_form, FormFit, FORM_BASE};
 pub use tshirt::{tshirt, tshirt_pattern, Garment, TshirtParams, TshirtPattern, STRAIN_WARNING};

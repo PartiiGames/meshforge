@@ -29,8 +29,8 @@
 //! - the tip angle is 59.0° for six panels (a smooth crown point needs
 //!   60°; the sinusoidal gore's is 55.3°, the true-length one's 63.2°).
 //!
-//! Measured with the `cap_pattern` example (structured, 3,000 vertices,
-//! blocked): crown height 0.1136 m for 0.115 asked, p95 strain 0.022,
+//! Measured when choosing the blend (structured, 3,000 vertices, on the
+//! block, before the head form and the smoothing): crown height 0.1136 m for 0.115 asked, p95 strain 0.022,
 //! ripple at most 1.5 mm; with sinusoidal gores 0.1206 m, 0.032 and
 //! 3.1 mm; with true-length sides 0.1092 m, 0.022 and 1.4 mm but 0.16
 //! strain at the crown point.
@@ -113,11 +113,11 @@
 //! the scaled 120° front panel's seams still hook at two vertices (134°
 //! structured, 154° soft), a drafting fault (open).
 //!
-//! **Off the head** ([`Cap::off_head`]): set on a table with no head and no
+//! **Off the head** (`Cap::off_head`): set on a table with no head and no
 //! pins and settled under gravity with the wearing options. Measured (3,000
-//! vertices, 240 frames): a structured cap keeps its crown within 1.6 %
-//! and its front within 2.3 mm, ripple at most 0.6 mm; a soft one loses
-//! only about 2 % (ripple at most 0.3 mm). A real soft cap settles more:
+//! vertices, 240 frames): a structured cap keeps its crown within 1.7 %
+//! and its front within 1.5 mm, ripple at most 0.4 mm; a soft one loses
+//! only about 2.3 % (ripple at most 0.4 mm). A real soft cap settles more:
 //! its fabric's bending rest is flat, so its crown dents under its own
 //! weight. Here the cloth's bending rest is the shape on the head (the
 //! solver takes rest and start from one mesh), and twill barely stretches,
@@ -146,6 +146,7 @@ use std::f64::consts::PI;
 
 /// Panel layouts of [`cap_pattern`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum CapPanels {
     /// Six 60° panels, a seam at the front centre.
     Six,
@@ -559,6 +560,7 @@ impl CapPattern {
 
 /// A seam's lengths: flat (both edges) and sewn (on the shaped cap).
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct SeamMeasure {
     /// `panel.edge+panel.edge`.
     pub name: String,
@@ -668,8 +670,11 @@ pub struct Cap {
     pub pattern: CapPattern,
     /// Its measures.
     pub measure: CapMeasure,
-    /// Seams sewn with their edges more than 1 % apart in length
-    /// ([`CapPattern::seam_mismatches`]).
+    /// What to know about it: seams sewn with their edges more than 1 %
+    /// apart in length ([`CapPattern::seam_mismatches`]), a crown held more
+    /// than [`COMPRESSION_WARNING`] shorter than its pattern, a seam that
+    /// turns more than [`SEAM_TURN_WARNING`] at a point, a structured cap
+    /// with no front panel.
     pub warnings: Vec<String>,
 }
 
@@ -690,7 +695,7 @@ impl Cap {
     /// sweeps; structured: front panels bend x20, stretch x3, shape
     /// matching 1e5 on them and 3e4 on the rest; soft: shape matching 3e4
     /// everywhere. Simulate from [`Cap::positions`] (the shaped rest shape).
-    /// Off the head ([`Cap::off_head`]) both keep their shape: see the
+    /// Off the head (`Cap::off_head`) both keep their shape: see the
     /// module docs for why a soft cap does not settle further yet.
     pub fn cloth_options(&self) -> ClothOptions {
         let mut o = TWILL.options();
@@ -709,7 +714,7 @@ impl Cap {
 }
 
 /// A cap set down off the head: on a table, settled under gravity (see
-/// [`Cap::off_head`]); measured against its shape on the head.
+/// `Cap::off_head`); measured against its shape on the head.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 #[doc(hidden)]
@@ -744,7 +749,7 @@ pub struct CapOffHead {
     pub p95_strain: f32,
 }
 
-/// Most frames [`Cap::off_head`] runs by default (4 s).
+/// Most frames `Cap::off_head` runs by default (4 s).
 #[doc(hidden)]
 pub const OFF_HEAD_FRAMES: u32 = 240;
 
@@ -1104,6 +1109,22 @@ fn block_mesh(r: f64, h: f64) -> (Vec<Point3>, Vec<[u32; 3]>) {
     (v, t)
 }
 
+/// The panels' area (seam lines, m²).
+fn pattern_area(pat: &CapPattern) -> f64 {
+    pat.panels
+        .iter()
+        .map(|p| {
+            let mut poly = Vec::new();
+            for e in &p.edges {
+                let k = ((edge_length(&e.segs) / 0.001).ceil() as usize).max(1);
+                let s = sample(&e.segs, k);
+                poly.extend_from_slice(&s[..s.len() - 1]);
+            }
+            mesh2d::signed_area(&poly).abs()
+        })
+        .sum()
+}
+
 /// Each vertex's neighbours over the triangles (sorted, no repeats).
 fn neighbours(nv: usize, tris: &[[u32; 3]]) -> Vec<Vec<u32>> {
     let mut nb: Vec<Vec<u32>> = vec![Vec::new(); nv];
@@ -1188,6 +1209,11 @@ fn smooth_normal(x: &mut [[f64; 3]], tris: &[[u32; 3]], nb: &[Vec<u32>], fixed: 
 /// pattern (the solver keeps it, its rest being the shape it starts from).
 pub const COMPRESSION_WARNING: f64 = 0.05;
 
+/// A seam whose largest turn ([`CapMeasure::seam_turn_max`], per seam)
+/// is over this (degrees) is reported in [`Cap::warnings`]: a smooth
+/// crown's seams turn under 30°.
+pub const SEAM_TURN_WARNING: f64 = 60.0;
+
 /// Taubin passes on the relaxed shape, before the solver takes it as its
 /// rest: the relaxation is length-only (no bending), so cloth with length
 /// to spare folds at the shortest wavelength (a sawtooth along the seams,
@@ -1252,6 +1278,31 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
     if !(pat.seam_allowance.is_finite() && (0.0..=0.03).contains(&pat.seam_allowance)) {
         return Err(GarmentError::BadOption("seam_allowance", format!("must be in 0..=0.03 m, got {}", pat.seam_allowance)));
     }
+    // Refused before sewing: a band too short, or more cloth than a dome on
+    // it can take (the block's test below, on the pattern's own band
+    // length). Too little cloth is found after sewing, where a band that
+    // is not one loop (and so not the length summed here) is named first.
+    let flat_band: f64 = pat
+        .panels
+        .iter()
+        .enumerate()
+        .flat_map(|(pi, p)| p.edges.iter().enumerate().map(move |(ei, e)| (pi, ei, e)))
+        .filter(|&(pi, ei, _)| !pat.seams.iter().any(|s| s.a == (pi, ei) || s.b == (pi, ei)))
+        .map(|(_, _, e)| edge_length(&e.segs))
+        .sum();
+    if flat_band.is_nan() || flat_band <= 0.05 {
+        return Err(GarmentError::BadPattern(format!("the band (the unsewn edges) is {flat_band} m long (at least 0.05)")));
+    }
+    let area = pattern_area(pat);
+    {
+        let r = flat_band / (2.0 * PI);
+        let amax = Profile::new(r, 4.0 * r).area();
+        if area.is_nan() || area > amax {
+            return Err(GarmentError::BadPattern(format!(
+                "the panels' area ({area:.5} m²) is more than a crown on this band can take: at most {amax:.5} m² (a dome 4 x the band's radius high)"
+            )));
+        }
+    }
     let level = Level::new(&pat.panels, &pat.seams, target_vertices)?;
     let sewn = &level.sewn;
     let nv = sewn.vertex_count;
@@ -1293,19 +1344,6 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
     let r = circ / (2.0 * PI);
 
     // The block's height: the half spheroid with the panels' area.
-    let area: f64 = pat
-        .panels
-        .iter()
-        .map(|p| {
-            let mut poly = Vec::new();
-            for e in &p.edges {
-                let k = ((edge_length(&e.segs) / 0.001).ceil() as usize).max(1);
-                let s = sample(&e.segs, k);
-                poly.extend_from_slice(&s[..s.len() - 1]);
-            }
-            mesh2d::signed_area(&poly).abs()
-        })
-        .sum();
     let (lo_h, hi_h) = (0.2 * r, 4.0 * r);
     let (amin, amax) = (Profile::new(r, lo_h).area(), Profile::new(r, hi_h).area());
     if !(amin..=amax).contains(&area) {
@@ -1491,7 +1529,7 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
     };
     let circumference: f64 = (0..band.len()).map(|k| len3(band[k], band[(k + 1) % band.len()])).sum();
     let crown_height = xs.iter().map(|q| q[1]).fold(f64::NEG_INFINITY, f64::max);
-    let seams: Vec<SeamMeasure> = pat
+    let seams_measured: Vec<SeamMeasure> = pat
         .seams
         .iter()
         .map(|s| {
@@ -1555,8 +1593,8 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
     }
     let free_v: Vec<bool> = on_band.iter().map(|b| !b).collect();
     let (rough_seam, rough_off) = roughness(&xs, tris, &nb, &on_seam, &free_v);
-    let chains: Vec<Vec<u32>> = lines.iter().map(|l| l.verts.clone()).collect();
-    let seam_turn_max = seam_turn(&xs, &chains);
+    let turns: Vec<f64> = lines.iter().map(|l| seam_turn(&xs, std::slice::from_ref(&l.verts))).collect();
+    let seam_turn_max = turns.iter().copied().fold(0.0, f64::max);
     // On the head: the front's stand-off along the centre line (where the
     // plane x = 0 cuts the cap in front, the largest z), and every free
     // vertex's distance from the head.
@@ -1573,7 +1611,7 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
         circumference: circumference as f32,
         block_height: hgt as f32,
         crown_height: crown_height as f32,
-        seams,
+        seams: seams_measured,
         max_strain: max_strain as f32,
         p95_strain: p95 as f32,
         ripple_rms,
@@ -1595,9 +1633,17 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
     let mut warnings = pat.seam_mismatches()?;
     if p95_compression > COMPRESSION_WARNING {
         warnings.push(format!(
-            "the crown sits up to {:.0} % shorter than its pattern (95th percentile of the edges): the solver takes the shaped cap as its rest, and a rest shape apart from the start shape is not there yet",
+            "the crown is held shorter than its pattern: 95 % of its edges are at most {:.0} % shorter (the solver takes the shaped cap as its rest, and a rest shape apart from the start shape is not there yet)",
             p95_compression * 100.0
         ));
+    }
+    for (k, &t) in turns.iter().enumerate() {
+        if t > SEAM_TURN_WARNING {
+            warnings.push(format!(
+                "seam {} turns {t:.0}° at a point (more than {SEAM_TURN_WARNING:.0}°): it hooks or kinks there",
+                measure.seams[k].name
+            ));
+        }
     }
     if structured && !pat.front.iter().any(|&f| f) {
         warnings.push("structured, but no panel is marked front: nothing is stiffened".into());

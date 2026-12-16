@@ -264,7 +264,7 @@ transform, a mirroring negative scale.</li>
 <tr><td><code>new_tags</code></td><td>face tags <code>object</code> has now that it did not have before (<code>extrude</code>: <code>["extrude_wall","extruded"]</code>; a new user tag). <code>create_primitive</code> does not list its positional tags (see "Tags")</td></tr>
 <tr><td><code>fit</code></td><td><code>shrinkwrap</code>: <code>{target, moved, max_displacement, flipped, flipped_faces, missed}</code></td></tr>
 <tr><td><code>cloth</code></td><td><code>cloth_simulate</code>: <code>{material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, colliders, moving, pins_bound, pin_drift}</code></td></tr>
-<tr><td><code>garment</code></td><td><code>garment</code> (kinds <code>tshirt</code>, <code>cap</code>): <code>{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels}</code>, and for <code>cap</code> <code>cap {pattern_circumference, circumference, block_height, crown_height, band_radius, seams, ripple_rms, ripple_max, ripple_sign_changes, head_top, stand_off, head_gap_mean, head_gap_max, head_contact, cut_lines}</code></td></tr>
+<tr><td><code>garment</code></td><td><code>garment</code> (kinds <code>tshirt</code>, <code>cap</code>): <code>{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels}</code>, and for <code>cap</code> <code>cap {pattern_circumference, circumference, block_height, crown_height, band_radius, seams, ripple_rms, ripple_max, ripple_sign_changes, head_top, stand_off, head_gap_mean, head_gap_max, head_contact, back_head_contact, p95_compression, seam_turn_max, roughness_seam, roughness_off_seam, cut_lines}</code></td></tr>
 <tr><td><code>snap</code></td><td><code>snap_to_surface</code>: <code>{target, point, normal, translate, rotation_deg}</code></td></tr>
 <tr><td><code>poke_through</code></td><td><code>check_poke_through</code>: <code>{against, clean, vertices, inside, max_depth, samples, crossings, crossing_points}</code></td></tr>
 <tr><td><code>placement</code></td><td><code>place</code>, <code>align</code>: <code>{on, moved}</code>; <code>place</code> adds <code>gap_closed</code>, <code>sink</code>, <code>contact_points</code>, <code>embed_max</code>, <code>missed</code>, <code>rotation_deg</code></td></tr>
@@ -1688,7 +1688,8 @@ panels), <code>crown</code> (the others) and <code>band</code> (the faces on the
 pattern and the head: <code>pattern_circumference</code> and <code>circumference</code> (the band's length
 flat and on the cap), <code>block_height</code> and <code>crown_height</code> (band to the
 highest point), per seam <code>{name: "panel.edge+panel.edge", flat_a, flat_b,
-sewn}</code> (flat and sewn lengths: equal lengths mean the seam is sewn right),
+sewn}</code> (flat and sewn lengths: the two flat lengths match when the pattern
+is consistent; the sewn one is shorter by about the crown's compression),
 <code>ripple_rms</code>, <code>ripple_max</code> (m) and <code>ripple_sign_changes</code> against the
 smooth dome, <code>head_top</code> (the head form's top above the band),
 <code>stand_off</code> (<code>[height above the band, gap]</code> from the head along the front
@@ -1701,19 +1702,27 @@ Measured at 3,000 vertices on a 58 cm head: structured, front stand-off
 head.</p>
 <p>The shaped crown is smoothed before the solver takes it as its rest
 (the length-only relaxation would leave a sawtooth along the seams), so
-the cloth holds a smooth crown a little shorter than it was cut: soft
-caps about 10 % short (95th percentile of the edges; structured about
-3 %). Over 5 % it comes with a warning ("the crown sits up to N %
-shorter than its pattern"); a rest shape apart from the start shape,
-which removes it, is not there yet. A structured cap with no <code>front</code>
-panel is warned about too (nothing is stiffened).</p>
+the cloth holds a smooth crown shorter than it was cut
+(<code>p95_compression</code>, 95 % of the edges at most this much short: soft
+caps about 10 %, structured about 14 %, five panels 9-15 %). Over 5 % it
+comes with a warning ("the crown is held shorter than its pattern: 95 %
+of its edges are at most N % shorter"); a rest shape apart from the
+start shape, which removes it, is not there yet. Also measured:
+<code>seam_turn_max</code> (the largest turn along a seam line, degrees: 30
+structured, 22 soft), <code>roughness_seam</code> and <code>roughness_off_seam</code> (mean
+umbrella Laplacian along the normal, m), <code>back_head_contact</code> (the share
+of the non-front panels within 6 mm of the head: 68 % structured). A seam
+turning more than 60° at a point is named in a warning, and so is a
+structured cap with no <code>front</code> panel (nothing is stiffened). Five panels
+are experimental: the wide front panel's seams hook at two points
+(134-154°), so a five-panel cap comes with that warning.</p>
 <div class="table"><table>
 <thead><tr><th>field</th><th>default</th><th></th></tr></thead>
 <tbody>
 <tr><td><code>target_vertices</code></td><td>3000</td><td>about this many vertices, 500..50000</td></tr>
 <tr><td><code>circumference</code></td><td>0.58</td><td>head circumference, the band's length, 0.3..1</td></tr>
 <tr><td><code>crown_height</code></td><td>0.115, soft 0.095</td><td>band straight up to the crown point, 0.03..0.3 and 0.3..2.5 x the band's radius (a soft cap drafted 0.115 has more cloth than the head and puckers)</td></tr>
-<tr><td><code>panel_count</code></td><td>6</td><td>6 (two front panels, a centre seam) or 5 (one wide front panel)</td></tr>
+<tr><td><code>panel_count</code></td><td>6</td><td>6 (two front panels, a centre seam) or 5 (one wide front panel; experimental: its seams hook, see above)</td></tr>
 <tr><td><code>seam_allowance</code></td><td>0.01</td><td>allowance outside the seam line in <code>cut_lines</code>, 0..0.03</td></tr>
 <tr><td><code>structured</code></td><td>true</td><td>front panels stiffened and blocked to stand off the forehead; false: soft, the crown on the head</td></tr>
 <tr><td><code>pattern</code></td><td></td><td>your own crown, instead of the drafted one (not with <code>panel_count</code>, <code>circumference</code>, <code>crown_height</code>)</td></tr>
@@ -1728,7 +1737,8 @@ points). A seam sews edge <code>a</code>'s start to edge <code>b</code>'s end (t
 side meet with their edges running opposite ways). Every edge not in a
 seam is the band, and those edges must chain into one loop; <code>front</code> names
 the stiffened panels, and the front centre (+Z) is the middle of their
-band. A two-panel crown:</p>
+band. A two-panel crown (two half-dome panels are far from a dome's
+gores: this one sews about 20-25 % short and says so in its warnings):</p>
 <pre><code>{"op":"garment","kind":"cap","target_vertices":800,"pattern":{
   "panels":[
     {"name":"front","edges":[{"name":"band","points":[[-0.145,0],[0.145,0]]},{"name":"right","points":[[0.145,0],[0.13,0.06],[0.08,0.12],[0,0.16]]},{"name":"left","points":[[0,0.16],[-0.08,0.12],[-0.13,0.06],[-0.145,0]]}]},
@@ -1758,7 +1768,8 @@ the shirt starts stretched.</p>
 <p>Cap errors: a size out of range, or a <code>crown_height</code> outside 0.3..2.5 x
 the band's radius (<code>invalid_argument</code>, <code>field</code> names it); <code>panel_count</code>
 other than 5 or 6; <code>pattern</code> malformed, naming a missing panel or edge,
-over 100,000 points in all, or with <code>panel_count</code>, <code>circumference</code> or
+over 100,000 points in all, a point past 1 m, more seams than pairs of
+edges, an edge in two seams, or with <code>panel_count</code>, <code>circumference</code> or
 <code>crown_height</code>, or a pattern whose outlines do not close or cross
 themselves, whose unsewn edges do not form one loop, or whose area cannot
 cover its band as a dome (0.2..4 x the band's radius high) (all

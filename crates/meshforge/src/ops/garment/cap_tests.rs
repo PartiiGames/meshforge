@@ -137,6 +137,8 @@ fn check_cap(c: &Cap, circumference: f64, crown: Option<f64>, seam_tol: f32, p95
     for s in &m.seams {
         assert!((s.flat_a / s.flat_b - 1.0).abs() < 1e-3, "{s:?}");
         assert!(s.sewn / s.flat_a < 1.05 && s.sewn / s.flat_a > 1.0 - seam_tol, "{s:?}");
+        // Short by no more than the crown's compression, give or take.
+        assert!(1.0 - s.sewn / s.flat_a <= m.p95_compression + 0.03, "{s:?} {}", m.p95_compression);
     }
     assert!(m.p95_strain < p95, "{m:?}");
     assert_eq!(c.block.is_some(), c.structured);
@@ -213,7 +215,6 @@ fn off_the_head_both_keep_their_shape() {
 #[test]
 fn five_panel_caps() {
     let five = cap(&CapParams { circumference: 0.6, crown_height: 0.1, ..small(CapPanels::Five, true) }).unwrap();
-    eprintln!("{:?}", five.measure);
     assert_eq!(five.pattern.panels.len(), 5);
     // The front sits lower (its panel scaled to match its seams): a lower
     // block than asked.
@@ -223,6 +224,10 @@ fn five_panel_caps() {
     check_cap(&five, 0.6, None, 0.16, 0.22);
     let bh = five.measure.block_height;
     assert!(bh < 0.1 && bh > 0.08, "{:?}", five.measure);
+    // Its seams hook (a drafting fault, open; `five_panel_seams_are_smooth`):
+    // not worse than measured, and named in the warnings.
+    assert!(five.measure.seam_turn_max < 170.0, "{}", five.measure.seam_turn_max);
+    assert!(five.warnings.iter().any(|w| w.starts_with("seam front.right+side_r.left turns") || w.contains("turns")), "{:?}", five.warnings);
 }
 
 #[test]
@@ -319,7 +324,8 @@ fn seam_length_mismatch_is_reported() {
         other => panic!("{other:?}"),
     }
     let c = cap_from_pattern(&pat, true, 1000).unwrap();
-    assert_eq!(c.warnings[..2], w[..]);
+    let seam_w: Vec<String> = c.warnings.iter().filter(|w| w.contains("% apart")).cloned().collect();
+    assert_eq!(seam_w, w);
 }
 
 #[test]
@@ -361,6 +367,21 @@ fn bad_input_is_refused() {
     }
     let e = cap_from_pattern(&pat, false, 1000).unwrap_err();
     assert!(e.to_string().contains("area"), "{e}");
+    // Far too much cloth for the band: refused before sewing.
+    let mut pat = cap_pattern(&CapParams::default()).unwrap();
+    for p in &mut pat.panels {
+        for e in &mut p.edges {
+            for s in &mut e.segs {
+                let f = |q: [f64; 2]| [q[0], q[1] * 8.0];
+                *s = match *s {
+                    Seg::Line(a, b) => Seg::Line(f(a), f(b)),
+                    Seg::Cubic(a, b, c, d) => Seg::Cubic(f(a), f(b), f(c), f(d)),
+                };
+            }
+        }
+    }
+    let e = cap_from_pattern(&pat, false, 1000).unwrap_err();
+    assert!(e.to_string().contains("more than a crown"), "{e}");
     // Malformed patterns are refused, not panicked on: a seam naming a
     // missing edge, an empty edge.
     let mut pat = cap_pattern(&CapParams::default()).unwrap();
@@ -410,8 +431,9 @@ fn six_panel_seams_are_smooth() {
     // measured), and says so.
     assert!(f.measure.p95_compression < 0.12, "{:?}", f.measure);
     for c in [&s, &f] {
+        assert!(!c.warnings.iter().any(|w| w.contains(" turns ")), "{:?}", c.warnings);
         assert!(c.measure.p95_compression > COMPRESSION_WARNING as f32, "{:?}", c.measure);
-        assert!(c.warnings.iter().any(|w| w.contains("shorter than its pattern")), "{:?}", c.warnings);
+        assert!(c.warnings.iter().any(|w| w.contains("95 % of its edges are at most")), "{:?}", c.warnings);
     }
 }
 

@@ -234,18 +234,20 @@ const SWEEP_POS_FNV = 'ef7dc0109257d3c0';
 
 // garment cap: the same vertex positions as native, see
 // `cap_positions_hash_is_pinned` in crates/meshforge/src/command/tests_garment.rs.
-test('garment cap through wasm, native-identical positions', () => {
+test('garment caps (structured and soft) through wasm, native-identical positions', () => {
   const s = new Session();
-  const r = run(s, { op: 'garment', kind: 'cap', name: 'cap', target_vertices: 800 });
-  assert.equal(r.ok, true, JSON.stringify(r.error));
-  run(s, { op: 'select', object: 'cap', select: { all: true, domain: 'vertices' } });
-  const p = new Float32Array(s.selected_vertex_positions('cap'));
   let h = 0xcbf29ce484222325n;
-  for (const b of new Uint8Array(p.buffer)) { h ^= BigInt(b); h = (h * 0x100000001b3n) & 0xffffffffffffffffn; }
+  for (const [name, structured] of [['cap', true], ['soft', false]]) {
+    const r = run(s, { op: 'garment', kind: 'cap', name, target_vertices: 800, structured });
+    assert.equal(r.ok, true, JSON.stringify(r.error));
+    run(s, { op: 'select', object: name, select: { all: true, domain: 'vertices' } });
+    const p = new Float32Array(s.selected_vertex_positions(name));
+    for (const b of new Uint8Array(p.buffer)) { h ^= BigInt(b); h = (h * 0x100000001b3n) & 0xffffffffffffffffn; }
+  }
   assert.equal(h.toString(16), CAP_POS_FNV);
   s.free();
 });
-const CAP_POS_FNV = '19adb4730141e32e';
+const CAP_POS_FNV = '7ecb7eb69c9fb6fb';
 
 // shrinkwrap / snap_to_surface / check_poke_through: the same vertex
 // positions as native, see `fit_positions_hash_is_pinned` in

@@ -186,7 +186,7 @@ fn custom_cap_pattern_and_cap_errors() {
     }
     // Matched seams: no seam warning (only the compression one).
     let ws = r["warnings"].as_array().cloned().unwrap_or_default();
-    assert!(ws.iter().all(|w| !w.as_str().unwrap().contains("seam ")), "{r}");
+    assert!(ws.iter().all(|w| !w.as_str().unwrap().contains("% apart")), "{r}");
     assert!(ws.iter().any(|w| w.as_str().unwrap().contains("shorter than its pattern")), "{r}");
     let bad = |s: &mut Session, cmd: Value, field: &str| {
         let e = err(s, cmd);
@@ -202,7 +202,7 @@ fn custom_cap_pattern_and_cap_errors() {
         }
     }
     let r = ok(&mut s, json!({"op":"garment","kind":"cap","target_vertices":800,"pattern":tall}));
-    let w: Vec<&str> = r["warnings"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).filter(|w| w.starts_with("seam ")).collect();
+    let w: Vec<&str> = r["warnings"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).filter(|w| w.contains("% apart")).collect();
     assert_eq!(w.len(), 2, "{w:?}");
     assert!(w[0].contains("front.right+back.left") && w[0].contains(" vs ") && w[0].contains("% apart"), "{w:?}");
     let pct: f64 = w[0].split('(').nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
@@ -223,6 +223,32 @@ fn custom_cap_pattern_and_cap_errors() {
     let mut p2 = pattern.clone();
     p2["seams"][0]["a"][1] = json!("nope");
     bad(&mut s, json!({"op":"garment","kind":"cap","pattern":p2}), "pattern");
+    // An outline that does not close (the back's left edge stops short of
+    // its band's start): `pattern`, naming the panel, also through the
+    // seam check.
+    let mut open = pattern.clone();
+    open["panels"][1]["edges"][2]["points"][3] = json!([-0.14, 0.0]);
+    for strict in [false, true] {
+        let e = err(&mut s, json!({"op":"garment","kind":"cap","pattern":open,"strict_seams":strict}));
+        assert_eq!(e["field"], "pattern", "{e}");
+        assert_eq!(e["code"], "invalid_argument", "{e}");
+        assert!(e.to_string().contains("back"), "{e}");
+    }
+    // An edge in two seams.
+    let mut twice = pattern.clone();
+    twice["seams"][1]["b"] = json!(["back", "left"]);
+    let e = err(&mut s, json!({"op":"garment","kind":"cap","pattern":twice}));
+    assert_eq!(e["field"], "pattern", "{e}");
+    assert!(e.to_string().contains("two seams") && e.to_string().contains("left"), "{e}");
+    // More seams than pairs of edges; a point past 1 m.
+    let mut many = pattern.clone();
+    for _ in 0..3 {
+        many["seams"].as_array_mut().unwrap().push(json!({"a":["front","band"],"b":["back","band"]}));
+    }
+    bad(&mut s, json!({"op":"garment","kind":"cap","pattern":many}), "pattern");
+    let mut far = pattern.clone();
+    far["panels"][0]["edges"][0]["points"][0] = json!([-1.5, 0.0]);
+    bad(&mut s, json!({"op":"garment","kind":"cap","pattern":far}), "pattern");
     // Unsewn sides: the band would not be one loop of band edges only, but
     // a single panel sewn to nothing is a second loop.
     let mut p3 = pattern.clone();
@@ -241,8 +267,10 @@ fn custom_cap_pattern_and_cap_errors() {
 #[test]
 fn cap_positions_hash_is_pinned() {
     let mut s = Session::new();
-    let r = run(&mut s, json!({"op":"garment","kind":"cap","name":"cap","target_vertices":800}));
-    assert_eq!(r["ok"], true, "{r}");
+    for (name, structured) in [("cap", true), ("soft", false)] {
+        let r = run(&mut s, json!({"op":"garment","kind":"cap","name":name,"target_vertices":800,"structured":structured}));
+        assert_eq!(r["ok"], true, "{r}");
+    }
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     for o in &s.objects {
         for v in o.mesh.vertices() {
@@ -260,4 +288,4 @@ fn cap_positions_hash_is_pinned() {
     assert_eq!(format!("{h:x}"), CAP_POS_FNV);
 }
 
-const CAP_POS_FNV: &str = "19adb4730141e32e";
+const CAP_POS_FNV: &str = "7ecb7eb69c9fb6fb";

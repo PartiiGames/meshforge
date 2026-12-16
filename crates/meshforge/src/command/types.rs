@@ -4025,6 +4025,18 @@ pub struct CapInfo {
     pub head_gap_max: f32,
     /// Share of the crown within 6 mm of the head form.
     pub head_contact: f32,
+    /// The same over the panels that are not front ones.
+    pub back_head_contact: f32,
+    /// 95th percentile of the edges' compression against their pattern
+    /// lengths (`1 - length / pattern length`): how much shorter than cut
+    /// the shaped crown is held.
+    pub p95_compression: f32,
+    /// Largest turn between consecutive segments along a seam line (degrees).
+    pub seam_turn_max: f32,
+    /// Mean |umbrella Laplacian along the normal| on the seam lines (m).
+    pub roughness_seam: f32,
+    /// The same off them (m).
+    pub roughness_off_seam: f32,
     /// Per panel: its cutting line (the seam line plus the allowance), [x, y] points.
     pub cut_lines: Vec<Vec<[f32; 2]>>,
 }

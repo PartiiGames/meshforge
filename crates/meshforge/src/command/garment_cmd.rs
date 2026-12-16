@@ -54,6 +54,9 @@ pub(super) fn cap_params(cmd: &Command) -> Result<CapParams, CommandError> {
 
 /// Most points in all of a custom pattern's edges together.
 const MAX_PATTERN_POINTS: usize = 100_000;
+/// Largest |coordinate| of a cap pattern's points (m): a cap panel is a
+/// few tens of centimetres.
+const MAX_PATTERN_COORD: f64 = 1.0;
 
 /// A custom cap pattern from the command's `pattern` object: panels of
 /// named edges, each a polyline in metres (an edge starts where the last
@@ -115,8 +118,11 @@ pub(super) fn cap_pattern_arg(v: &serde_json::Value, allowance: f32) -> Result<C
             if e.points.len() < 2 {
                 return Err(bad(format!("edge {} of panel {} needs at least 2 points, got {}", e.name, p.name, e.points.len())));
             }
-            if e.points.iter().flatten().any(|c| !c.is_finite() || c.abs() > 10.0) {
-                return Err(bad(format!("edge {} of panel {} has a point that is not finite or past 10 m", e.name, p.name)));
+            if e.points.iter().flatten().any(|c| !c.is_finite() || c.abs() > MAX_PATTERN_COORD) {
+                return Err(bad(format!(
+                    "edge {} of panel {} has a point that is not finite or past {MAX_PATTERN_COORD} m",
+                    e.name, p.name
+                )));
             }
             edges.push(PanelEdge {
                 name: e.name.clone(),
@@ -139,9 +145,20 @@ pub(super) fn cap_pattern_arg(v: &serde_json::Value, allowance: f32) -> Result<C
             .ok_or_else(|| bad(format!("a seam names edge {} of panel {}, which it does not have", r[1], r[0])))?;
         Ok((pi, ei))
     };
+    let edge_count: usize = pat.panels.iter().map(|p| p.edges.len()).sum();
+    if pat.seams.len() > edge_count / 2 {
+        return Err(bad(format!("{} seams for {edge_count} edges: a seam takes two edges", pat.seams.len())));
+    }
     let mut seams = Vec::with_capacity(pat.seams.len());
+    let mut sewn = std::collections::HashSet::new();
     for s in &pat.seams {
-        seams.push(Seam { a: find(&s.a)?, b: find(&s.b)? });
+        let (a, b) = (find(&s.a)?, find(&s.b)?);
+        for (r, e) in [(&s.a, a), (&s.b, b)] {
+            if !sewn.insert(e) {
+                return Err(bad(format!("edge {} of panel {} is in two seams", r[1], r[0])));
+            }
+        }
+        seams.push(Seam { a, b });
     }
     // Unsewn edges are the band.
     for (pi, p) in panels.iter_mut().enumerate() {
@@ -218,19 +235,28 @@ fn garment_error(e: crate::ops::garment::GarmentError) -> CommandError {
     }
 }
 
-/// A custom pattern's errors: what is wrong with it (malformed, or a
-/// panel that does not mesh) is the `pattern` field's, panel and edge
-/// names kept.
-fn pattern_error(e: crate::ops::garment::GarmentError) -> CommandError {
+/// A custom pattern's errors: what is wrong with it (malformed, a panel
+/// that does not mesh, spacing it cannot be sewn at) is the `pattern`
+/// field's, panel and edge names kept; strict_seams stays its own field.
+/// Shaping faults after sewing (the solver, the head form) are
+/// `op_failed`.
+fn pattern_error(pat: &CapPattern, e: crate::ops::garment::GarmentError) -> CommandError {
     use crate::ops::garment::GarmentError as G;
     match e {
         G::BadPattern(why) => CommandError::invalid_with("pattern", why, PATTERN_SHAPE, PATTERN_HINT),
-        G::Mesh(panel, why) => CommandError::invalid_with(
+        G::BadOption("spacing", why) => {
+            CommandError::invalid_with("pattern", format!("cannot be sewn: spacing {why}"), PATTERN_SHAPE, PATTERN_HINT)
+        }
+        G::Mesh(panel, why) if pat.panels.iter().any(|p| p.name == panel) => CommandError::invalid_with(
             "pattern",
             format!("panel {panel} could not be meshed: {why}"),
             PATTERN_SHAPE,
             PATTERN_HINT,
         ),
+        G::Mesh(stage, why) => CommandError::OpFailed {
+            op: "garment".into(),
+            reason: format!("shaping the sewn cap failed ({stage}): {why}"),
+        },
         e => garment_error(e),
     }
 }
@@ -406,8 +432,9 @@ impl Session {
                     ));
                 }
                 let pat = cap_pattern_arg(v, p.seam_allowance)?;
-                pat.check_seams(strict_seams.unwrap_or(false)).map_err(garment_error)?;
-                cap_from_pattern(&pat, p.structured, p.target_vertices).map_err(pattern_error)?
+                let perr = |e| pattern_error(&pat, e);
+                pat.check_seams(strict_seams.unwrap_or(false)).map_err(perr)?;
+                cap_from_pattern(&pat, p.structured, p.target_vertices).map_err(perr)?
             }
             None => cap(&p).map_err(garment_error)?,
         };
@@ -477,6 +504,11 @@ impl Session {
                 head_gap_mean: m.head_gap_mean,
                 head_gap_max: m.head_gap_max,
                 head_contact: m.head_contact,
+                back_head_contact: m.back_head_contact,
+                p95_compression: m.p95_compression,
+                seam_turn_max: m.seam_turn_max,
+                roughness_seam: m.roughness_seam,
+                roughness_off_seam: m.roughness_off_seam,
                 cut_lines: c
                     .pattern
                     .cut_lines()
