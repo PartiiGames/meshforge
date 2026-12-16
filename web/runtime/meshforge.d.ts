@@ -2271,7 +2271,7 @@ declare module "meshforge" {
     /** Back to the bind pose (alone, without rotations). Default false. */
     reset?: boolean;
   }
-  /** Simulates object as cloth (XPBD, physical units) falling under gravity onto colliders, static or moving (collider_motion: a skeleton pose and/or rigid turn and move keyed per frame), with pin vertices held in place or bound to a moving collider (pin_to), for frames frames or until it comes to rest, and keeps the final shape (vertices move, topology stays; undo restores). Deterministic. Units: metres, kg, seconds; Y is up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges [{a, b, rest, length, strain}], crossings, pinned, penetrations, max_penetration, colliders, moving, pins_bound, pin_drift}.
+  /** Simulates object as cloth (XPBD, physical units) falling under gravity onto colliders, static or moving (collider_motion: a skeleton pose and/or rigid turn and move keyed per frame), with pin vertices held in place or bound to a moving collider (pin_to), for frames frames or until it comes to rest, and keeps the final shape (vertices move, topology stays; undo restores). Deterministic. Units: metres, kg, seconds; Y is up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, colliders, moving, pins_bound, pin_drift}.
    *  @example {"colliders":["table"],"frames":96,"look":{"subdivide":1,"thickness":0.003},"object":"cloth","op":"cloth_simulate","preset":"cotton"} */
   export interface ClothSimulateCommand {
     op: "cloth_simulate";
@@ -2342,6 +2342,8 @@ declare module "meshforge" {
     rest_from_pattern?: boolean;
     /** Rest bending angles: flat (cut cloth), start (the shape it starts in) or rest_object (its angles); by default rest_object with one, else flat with rest_from_pattern, else start. */
     rest_bend?: "flat" | "start" | "rest_object";
+    /** Which angle picks each hinge's bending model: target (its rest angle) or start (isometric only where the start is flat too, so a hinge bent at the start bends towards its rest); by default target. Refused when the rest angles are the start's and no seam_bend_deg is given. */
+    bend_model_from?: "target" | "start";
     /** With rest_from_pattern: rest angle across seams in degrees, positive convex seen from the side the faces face (as on a ball); default as rest_bend. Range >= -180, <= 180. */
     seam_bend_deg?: number;
     /** Edges furthest from their rest length listed in the reply's worst_edges ({a, b: vertices, rest, length, strain = length / rest - 1}, largest |strain| first; 8 shows where it stretches most); 0: none, the list is left out (max_stretch and max_compression are always there). Default 0. Range >= 0, <= 1024. */

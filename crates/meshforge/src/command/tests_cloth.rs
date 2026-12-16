@@ -313,6 +313,7 @@ fn preset_fills_the_fabric_and_fields_override_it() {
             rest_from_pattern: None,
             rest_bend: None,
             seam_bend_deg: None,
+            bend_model_from: None,
             worst_edges: None,
             check_crossings: None,
             #[cfg(feature = "gpu")]
@@ -1012,4 +1013,59 @@ fn rest_and_crossing_refusal_names_the_larger_extra() {
     assert_eq!(f, "check_crossings");
     assert!(h.contains("a separate rest adds about 1 MiB") && h.contains("adds about 4 MiB"), "{h}");
     assert!(!h.contains("about 0 "), "{h}");
+}
+
+/// bend_model_from: "start" keeps hinges bent at the start dihedral under a
+/// flat rest, so the garment settles differently from the default; each is
+/// deterministic.
+#[test]
+fn bend_model_from_start_changes_the_flat_rest_run() {
+    let sim = |extra: Value| {
+        let mut s = Session::new();
+        ok(&mut s, json!({"op":"garment","kind":"dress_form"}));
+        ok(&mut s, json!({"op":"garment","kind":"tshirt","form":"dress_form","target_vertices":600}));
+        let mut cmd = json!({"op":"cloth_simulate","object":"tshirt","colliders":["dress_form"],"pin":{"tag":"shoulders"},
+               "rest_from_pattern":true,"frames":2,"substeps":8,"until_rest":false});
+        for (k, v) in extra.as_object().unwrap() {
+            cmd[k] = v.clone();
+        }
+        ok(&mut s, cmd);
+        positions(&s, "tshirt")
+    };
+    let target = sim(json!({}));
+    assert_eq!(target, sim(json!({"bend_model_from":"target"})));
+    let start = sim(json!({"bend_model_from":"start"}));
+    assert_eq!(start, sim(json!({"bend_model_from":"start"})));
+    assert_ne!(start, target);
+    // A pattern rest with rest_bend "start" has the start's angles: refused,
+    // unless a seam angle makes the seams differ.
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"garment","kind":"dress_form"}));
+    ok(&mut s, json!({"op":"garment","kind":"tshirt","form":"dress_form","target_vertices":600}));
+    let pat = json!({"op":"cloth_simulate","object":"tshirt","rest_from_pattern":true,"rest_bend":"start","bend_model_from":"start",
+                     "frames":1,"substeps":2,"until_rest":false});
+    let e = err(&mut s, pat.clone());
+    assert_eq!(e["field"], "bend_model_from", "{e}");
+    let mut seamed = pat;
+    seamed["seam_bend_deg"] = json!(5);
+    ok(&mut s, seamed);
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"create_primitive","kind":"grid","name":"cloth","nx":4,"ny":4,"size_x":0.5,"size_y":0.5}));
+    err(&mut s, json!({"op":"cloth_simulate","object":"cloth","bend_model_from":"sideways","frames":1}));
+    // Only with rest angles other than the start's.
+    for extra in [json!({}), json!({"rest_bend":"start"})] {
+        let mut cmd = json!({"op":"cloth_simulate","object":"cloth","bend_model_from":"start","frames":1});
+        for (k, v) in extra.as_object().unwrap() {
+            cmd[k] = v.clone();
+        }
+        let e = err(&mut s, cmd);
+        assert_eq!(e["field"], "bend_model_from", "{e}");
+    }
+    ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","bend_model_from":"start","rest_bend":"flat","frames":1}));
+    // A rest_object with rest_bend "start": the start's angles, refused;
+    // with its own angles (the default), accepted.
+    ok(&mut s, json!({"op":"duplicate","object":"cloth","name":"rest","scale":1.1}));
+    let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","rest_object":"rest","rest_bend":"start","bend_model_from":"start","frames":1}));
+    assert_eq!(e["field"], "bend_model_from", "{e}");
+    ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","rest_object":"rest","bend_model_from":"start","frames":1}));
 }
