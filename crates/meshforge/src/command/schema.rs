@@ -269,7 +269,7 @@ pub const TYPES: &[(&str, &str)] = &[
     ),
     (
         "sewing_pattern",
-        "a sewing pattern {panels: [{name, edges: [{name, points: [[x, y], ...]}]}], seams: [{a: [panel, edge], b: [panel, edge]}], front?: [panel]}: each outline closed and counter-clockwise seen from outside, each edge starting where the last ended (metres); a seam joins a's start to b's end",
+        "a sewing pattern {panels: [{name, edges: [{name, points: [[x, y], ...]}]}], seams: [{a: [panel, edge], b: [panel, edge]}], front?: [panel], band?: [[panel, edge]]}: each outline closed and counter-clockwise seen from outside, each edge starting where the last ended (metres); a seam joins a's start to b's end; band (default: every unsewn edge) names the band's edges, one loop or one chain, and leaves the other unsewn edges free (an opening)",
     ),
     (
         "band_shape",
@@ -1257,7 +1257,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("panel_count", "int", "cap: crown panels (6: two front panels with a centre seam; 5: one wide front panel, experimental: its seams hook).").def("6").range(5.0, 6.0),
             Field::opt("seam_allowance", "number", "cap: allowance outside the seam line in the cutting lines (the mesh is the seam line).").def("0.01").range(0.0, 0.03),
             Field::opt("structured", "bool", "cap: front panels stiffened (buckram-backed) and blocked to stand off the forehead; false: soft, the crown lies on the head.").def("true"),
-            Field::opt("pattern", "sewing_pattern", "cap: your own crown pattern instead of the drafted one (seam lines, metres). Edges not in a seam must form one loop: the band. Not with panel_count, circumference or crown_height."),
+            Field::opt("pattern", "sewing_pattern", "cap: your own crown pattern instead of the drafted one (seam lines, metres). Edges not in a seam must form one loop, the band, unless the pattern's band names the band's edges (one loop or one chain; the other unsewn edges are free, an opening). Not with panel_count, circumference or crown_height."),
             Field::opt("band_shape", "band_shape", "cap: the band's shape, {oval: [half_x, half_z]} or {curve: [[x, z], ...]} (default round): scaled to the band's length, and the head form, the hat block and the placement follow it (an oval head: half axes about 0.095 sideways and 0.110 front to back for a 0.645 m band). The reply's garment.cap.band_scale says how it was scaled."),
             Field::opt("strict_seams", "bool", "cap: refuse a pattern whose seams' two edges differ in length by more than 1 % (false: sew them, the difference eased in, and warn naming the seam and both lengths).").def("false"),
         ],

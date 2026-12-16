@@ -523,3 +523,30 @@ fn cap_tags_panels_and_lists_edges() {
     );
     assert_eq!(r["ok"], true, "{r}");
 }
+
+/// A pattern's `band` names its band edges: an unknown one, a sewn one
+/// and a band that does not chain are refused on `pattern`.
+#[test]
+fn cap_pattern_band_is_checked() {
+    let mut s = Session::new();
+    // Two triangles sewn on one side: their other edges are a loop.
+    let pat = |band: Value| {
+        json!({"panels":[
+            {"name":"a","edges":[{"name":"bottom","points":[[-0.15,0.0],[0.15,0.0]]},{"name":"side","points":[[0.15,0.0],[0.0,0.12]]},{"name":"back","points":[[0.0,0.12],[-0.15,0.0]]}]},
+            {"name":"b","edges":[{"name":"bottom","points":[[-0.15,0.0],[0.15,0.0]]},{"name":"side","points":[[0.15,0.0],[0.0,0.12]]},{"name":"back","points":[[0.0,0.12],[-0.15,0.0]]}]}],
+            "seams":[{"a":["a","side"],"b":["b","back"]},{"a":["b","side"],"b":["a","back"]}],
+            "band": band})
+    };
+    for (band, why) in [
+        (json!([["a","top"]]), "edge top of panel a"),
+        (json!([["a","side"]]), "is sewn"),
+        (json!([["a","bottom"],["a","bottom"]]), "named twice"),
+    ] {
+        let e = err(&mut s, json!({"op":"garment","kind":"cap","target_vertices":800,"pattern":pat(band)}));
+        assert_eq!(e["field"], "pattern", "{e}");
+        assert!(e["message"].as_str().unwrap().contains(why), "{e}");
+    }
+    // Both bottoms: the band loop, as without `band`.
+    let r = run(&mut s, json!({"op":"garment","kind":"cap","name":"c","target_vertices":800,"pattern":pat(json!([["a","bottom"],["b","bottom"]]))}));
+    assert_eq!(r["ok"], true, "{r}");
+}

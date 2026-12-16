@@ -88,6 +88,8 @@ pub(super) fn cap_pattern_arg(v: &serde_json::Value, allowance: f32) -> Result<C
         seams: Vec<S>,
         #[serde(default)]
         front: Vec<String>,
+        #[serde(default)]
+        band: Vec<[String; 2]>,
     }
     let bad = |why: String| {
         CommandError::invalid_with("pattern", why, PATTERN_SHAPE, PATTERN_HINT)
@@ -137,12 +139,12 @@ pub(super) fn cap_pattern_arg(v: &serde_json::Value, allowance: f32) -> Result<C
             .panels
             .iter()
             .position(|p| p.name == r[0])
-            .ok_or_else(|| bad(format!("a seam names panel {}, which is not in panels", r[0])))?;
+            .ok_or_else(|| bad(format!("a seam or the band names panel {}, which is not in panels", r[0])))?;
         let ei = pat.panels[pi]
             .edges
             .iter()
             .position(|e| e.name == r[1])
-            .ok_or_else(|| bad(format!("a seam names edge {} of panel {}, which it does not have", r[1], r[0])))?;
+            .ok_or_else(|| bad(format!("a seam or the band names edge {} of panel {}, which it does not have", r[1], r[0])))?;
         Ok((pi, ei))
     };
     let edge_count: usize = pat.panels.iter().map(|p| p.edges.len()).sum();
@@ -160,7 +162,8 @@ pub(super) fn cap_pattern_arg(v: &serde_json::Value, allowance: f32) -> Result<C
         }
         seams.push(Seam { a, b });
     }
-    // Unsewn edges are the band.
+    let band = pat.band.iter().map(&find).collect::<Result<Vec<_>, _>>()?;
+    // Unsewn edges are the band (or free).
     for (pi, p) in panels.iter_mut().enumerate() {
         for (ei, e) in p.edges.iter_mut().enumerate() {
             if !seams.iter().any(|s| s.a == (pi, ei) || s.b == (pi, ei)) {
@@ -177,7 +180,7 @@ pub(super) fn cap_pattern_arg(v: &serde_json::Value, allowance: f32) -> Result<C
             .ok_or_else(|| bad(format!("front names panel {f}, which is not in panels")))?;
         front[pi] = true;
     }
-    Ok(CapPattern::new(panels, seams, front, allowance as f64))
+    Ok(CapPattern::new(panels, seams, front, allowance as f64).with_band(band))
 }
 
 /// The T-shirt sizes of a `garment` command over the defaults.
@@ -300,7 +303,7 @@ fn band_shape_arg(v: &serde_json::Value) -> Result<BandShape, CommandError> {
 }
 
 const PATTERN_SHAPE: &str =
-    "{panels: [{name, edges: [{name, points: [[x, y], ...]}]}], seams: [{a: [panel, edge], b: [panel, edge]}], front?: [panel]}";
+    "{panels: [{name, edges: [{name, points: [[x, y], ...]}]}], seams: [{a: [panel, edge], b: [panel, edge]}], front?: [panel], band?: [[panel, edge]]}";
 const PATTERN_HINT: &str =
     "points in metres; each edge starts where the last ended; outlines counter-clockwise seen from outside";
 
@@ -442,10 +445,10 @@ impl Session {
                     max_strain: g.max_strain,
                     panels: g.pattern.panels.iter().map(|p| p.name.clone()).collect(),
                     waist_inset: g.waist_inset,
+                    edges: Default::default(),
                     cap: None,
                 };
                 warning = g.warnings();
-                    edges: Default::default(),
                 (mesh, Some(info), tags)
             }
         };
@@ -518,9 +521,6 @@ impl Session {
                 tags.push(tag.to_string());
             }
         }
-        let m = &c.measure;
-        let mut pins = c.band.clone();
-        pins.sort_unstable();
         // A tag per panel (`panel:<name>`), for per-panel regions in
         // cloth_simulate.
         let mut warnings = c.warnings.clone();
@@ -549,6 +549,9 @@ impl Session {
                 })
             })
             .collect();
+        let m = &c.measure;
+        let mut pins = c.band.clone();
+        pins.sort_unstable();
         let info = GarmentInfo {
             kind: "cap".into(),
             vertices: c.positions.len(),
@@ -559,10 +562,10 @@ impl Session {
             max_strain: m.max_strain,
             panels: c.pattern.panels.iter().map(|p| p.name.clone()).collect(),
             waist_inset: 0.0,
+            edges,
             cap: Some(CapInfo {
                 pattern_circumference: m.pattern_circumference,
                 circumference: m.circumference,
-            edges,
                 band_stretch: m.circumference / m.pattern_circumference - 1.0,
                 seam_stretch: m
                     .seams
@@ -605,13 +608,13 @@ impl Session {
     }
 }
 
-/// True if any cap field is given.
-fn cap_fields_set(cmd: &Command) -> bool {
-    let Command::Garment {
 /// Most panels a cap tags one by one (`panel:<name>`; an object carries at
 /// most `tags::MAX_USER_TAGS` user tags).
 const MAX_PANEL_TAGS: usize = 32;
 
+/// True if any cap field is given.
+fn cap_fields_set(cmd: &Command) -> bool {
+    let Command::Garment {
         circumference,
         crown_height,
         panel_count,

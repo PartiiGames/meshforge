@@ -2130,13 +2130,21 @@ are experimental: the wide front panel's seams hook at two points
 | `strict_seams` | false | refuse a pattern whose seams' two edges differ in length by more than 1 %; false: sew them (the difference eased in) and add a warning naming the seam and both lengths |
 
 `pattern` is `{panels: [{name, edges: [{name, points: [[x, y], ...]}]}],
-seams: [{a: [panel, edge], b: [panel, edge]}], front: [panel, ...]}`:
+seams: [{a: [panel, edge], b: [panel, edge]}], front: [panel, ...], band: [[panel, edge], ...]}`:
 seam lines in metres, each panel's outline closed and counter-clockwise
 seen from the cap's outside, each edge starting at the point where the one
 before it ended (straight pieces between the points; give curves as many
 points). A seam sews edge `a`'s start to edge `b`'s end (two panels side by
 side meet with their edges running opposite ways). Every edge not in a
-seam is the band, and those edges must chain into one loop; `front` names
+seam is the band, and those edges must chain into one loop, unless `band`
+names the band's edges: then they must chain into one loop or one chain,
+and the other unsewn edges are free (an opening, such as an arched back:
+not pinned, not on the band, not held by the shaping; the cap settles
+them under gravity). A chain's ends must be joined by free edges, and the
+ring the cap is shaped on is the chain plus the opening's width (the free
+edges' extent along x: draw panels with the band along x);
+`garment.cap.circumference` then measures the chain plus the opening's
+chord, against `pattern_circumference`, the chain plus that width. `front` names
 the stiffened panels, and the front centre (+Z) is the middle of their
 band. A two-panel crown (two half-dome panels are far from a dome's
 gores: this one sews about 20-25 % short and says so in its warnings):
@@ -2181,7 +2189,8 @@ other than 5 or 6; `pattern` malformed, naming a missing panel or edge,
 over 100,000 points in all, a point past 1 m, more seams than pairs of
 edges, an edge in two seams, or with `panel_count`, `circumference` or
 `crown_height`, or a pattern whose outlines do not close or cross
-themselves, whose unsewn edges do not form one loop, or whose area cannot
+themselves, whose unsewn edges (or named `band` edges) do not form one
+loop (or, named, one chain closed by free edges), or whose area cannot
 cover its band as a dome (0.2..4 x the band's radius high) (all
 `pattern`, naming the panel and edge); `form` or T-shirt sizes with
 `cap`, or cap fields with another kind (`kind`).

@@ -262,6 +262,14 @@ pub struct CapPattern {
     pub front: Vec<bool>,
     /// Seam allowance for [`CapPattern::cut_lines`] (m).
     pub seam_allowance: f64,
+    /// The band's edges, (panel, edge) (empty, the default: every unsewn
+    /// edge). Named, they must form one loop or one chain; the other
+    /// unsewn edges are free (not pinned, not on the band, not held by the
+    /// shaping): an opening, such as a cap's arched back. A chain's ends
+    /// must be joined by free edges (the opening), and the band ring the
+    /// cap is shaped on is the chain plus the opening's width (the free
+    /// edges' extent along x: panels are drawn with the band along x).
+    pub band: Vec<(usize, usize)>,
 }
 
 /// The crown's profile: a quarter ellipse, radius `r` and height `h`,
@@ -452,6 +460,7 @@ pub fn cap_pattern(p: &CapParams) -> Result<CapPattern, GarmentError> {
         seams,
         front: layout.iter().map(|l| l.2).collect(),
         seam_allowance: p.seam_allowance as f64,
+        band: Vec::new(),
     })
 }
 
@@ -464,7 +473,14 @@ pub const SEAM_MISMATCH_TOLERANCE: f64 = 0.01;
 impl CapPattern {
     /// A pattern from its parts (checked by [`cap_from_pattern`]).
     pub fn new(panels: Vec<Panel>, seams: Vec<Seam>, front: Vec<bool>, seam_allowance: f64) -> CapPattern {
-        CapPattern { panels, seams, front, seam_allowance }
+        CapPattern { panels, seams, front, seam_allowance, band: Vec::new() }
+    }
+
+    /// With the band on these (panel, edge) only; the other unsewn edges
+    /// are free ([`CapPattern::band`]).
+    pub fn with_band(mut self, band: Vec<(usize, usize)>) -> CapPattern {
+        self.band = band;
+        self
     }
 
     /// Each seam whose edges' lengths differ by more than
@@ -651,7 +667,8 @@ pub struct Cap {
     /// Triangles, counter-clockwise seen from outside.
     pub triangles: Vec<[u32; 3]>,
     /// The band loop, in order of increasing azimuth (towards +X from the
-    /// front), starting at panel 0's band.
+    /// front), starting at panel 0's band; with an opening
+    /// ([`CapPattern::band`]) the chain, from its start to its end.
     pub band: Vec<u32>,
     /// Per vertex: on a front panel.
     pub front_vertex: Vec<bool>,
@@ -888,62 +905,135 @@ impl Ord for Near {
     }
 }
 
-/// The unsewn edges chained into one loop: (panel, edge) in order, and the
-/// welded vertices along it (each once).
-/// (panel, edge) pairs of the band in order, and its welded vertices.
-type BandLoop = (Vec<(usize, usize)>, Vec<u32>);
+/// The band: its (panel, edge) in order, its welded vertices (each once),
+/// whether it is closed, and with an opening (a chain) the opening's width
+/// and area in the pattern.
+struct BandLoop {
+    order: Vec<(usize, usize)>,
+    verts: Vec<u32>,
+    closed: bool,
+    gap: f64,
+    opening_area: f64,
+}
 
-fn band_loop(pat: &CapPattern, sewn: &Sewn) -> Result<BandLoop, GarmentError> {
+/// The pattern's band edges ([`CapPattern::band`], else every unsewn edge)
+/// and the free ones, checked.
+fn band_edges(pat: &CapPattern) -> Result<(Vec<(usize, usize)>, Vec<(usize, usize)>), GarmentError> {
+    let sewn_edge = |e: (usize, usize)| pat.seams.iter().any(|s| s.a == e || s.b == e);
     let mut open = Vec::new();
     for (pi, p) in pat.panels.iter().enumerate() {
         for ei in 0..p.edges.len() {
-            if !pat.seams.iter().any(|s| s.a == (pi, ei) || s.b == (pi, ei)) {
+            if !sewn_edge((pi, ei)) {
                 open.push((pi, ei));
             }
         }
     }
+    if pat.band.is_empty() {
+        return Ok((open, Vec::new()));
+    }
+    let bad = |why: String| GarmentError::BadPattern(format!("the band's edges: {why}"));
+    for (k, &(pi, ei)) in pat.band.iter().enumerate() {
+        let Some(p) = pat.panels.get(pi) else {
+            return Err(bad(format!("panel {pi} does not exist")));
+        };
+        let Some(e) = p.edges.get(ei) else {
+            return Err(bad(format!("panel {} has no edge {ei}", p.name)));
+        };
+        if sewn_edge((pi, ei)) {
+            return Err(bad(format!("edge {} of panel {} is sewn", e.name, p.name)));
+        }
+        if pat.band[..k].contains(&(pi, ei)) {
+            return Err(bad(format!("edge {} of panel {} is named twice", e.name, p.name)));
+        }
+    }
+    let free = open.into_iter().filter(|e| !pat.band.contains(e)).collect();
+    Ok((pat.band.clone(), free))
+}
+
+fn band_loop(pat: &CapPattern, sewn: &Sewn) -> Result<BandLoop, GarmentError> {
+    let (open, free) = band_edges(pat)?;
     let chain = |&(pi, ei): &(usize, usize)| -> Vec<u32> {
         sewn.edge_points[pi][ei].iter().map(|&l| sewn.panel_vertex[pi][l as usize]).collect()
     };
-    let bad = |why: String| GarmentError::BadPattern(format!("a cap's unsewn edges must form one loop (the band): {why}"));
+    let name = |(pi, ei): (usize, usize)| format!("edge {} of panel {}", pat.panels[pi].edges[ei].name, pat.panels[pi].name);
+    let explicit = !pat.band.is_empty();
+    let bad = |why: String| {
+        GarmentError::BadPattern(if explicit {
+            format!("a cap's band edges must form one loop or one chain: {why}")
+        } else {
+            format!("a cap's unsewn edges must form one loop (the band): {why}")
+        })
+    };
     if open.is_empty() {
         return Err(bad("every edge is sewn".into()));
     }
-    let mut order = vec![open[0]];
+    // A chain starts at the edge no other band edge leads into (named
+    // bands only; the unsewn edges must close).
+    let starts: Vec<usize> = (0..open.len())
+        .filter(|&k| {
+            let s = chain(&open[k])[0];
+            !open.iter().any(|e| *chain(e).last().unwrap() == s)
+        })
+        .collect();
+    if starts.len() > 1 || (!explicit && !starts.is_empty()) {
+        return Err(bad(format!("they form {} pieces ({} starts one)", starts.len().max(2), name(open[starts[0]]))));
+    }
+    let s0 = starts.first().copied().unwrap_or(0);
+    let mut order = vec![open[s0]];
     let mut used = vec![false; open.len()];
-    used[0] = true;
-    let first = chain(&open[0])[0];
+    used[s0] = true;
+    let first = chain(&open[s0])[0];
     let mut verts: Vec<u32> = Vec::new();
-    loop {
+    let closed = loop {
         let c = chain(order.last().unwrap());
         verts.extend_from_slice(&c[..c.len() - 1]);
         let end = c[c.len() - 1];
         if end == first {
-            break;
+            break true;
         }
-        let next = (0..open.len()).find(|&k| !used[k] && chain(&open[k])[0] == end);
-        match next {
+        match (0..open.len()).find(|&k| !used[k] && chain(&open[k])[0] == end) {
             Some(k) => {
                 used[k] = true;
                 order.push(open[k]);
             }
-            None => {
-                let (pi, ei) = order[order.len() - 1];
-                return Err(bad(format!(
-                    "edge {} of panel {} ends where no other unsewn edge starts",
-                    pat.panels[pi].edges[ei].name, pat.panels[pi].name
-                )));
+            None if !starts.is_empty() => {
+                verts.push(end);
+                break false;
             }
+            None => return Err(bad(format!("{} ends where no other unsewn edge starts", name(order[order.len() - 1])))),
+        }
+    };
+    if let Some(k) = used.iter().position(|u| !u) {
+        return Err(bad(format!("{} is on a second {}", name(open[k]), if closed { "loop" } else { "piece" })));
+    }
+    // A chain: the free edges from its end back to its start are the
+    // opening; its width is their extent along x, its area theirs above
+    // the lower of their ends.
+    let (mut gap, mut opening_area) = (0.0, 0.0);
+    if !closed {
+        let (mut at, target) = (*verts.last().unwrap(), verts[0]);
+        let mut seen = vec![false; free.len()];
+        while at != target {
+            let Some(k) = (0..free.len()).find(|&k| !seen[k] && chain(&free[k])[0] == at) else {
+                return Err(bad(format!(
+                    "the band is a chain, and the free edges from its end ({}) do not lead back to its start: the opening must be closed by free edges",
+                    name(order[order.len() - 1])
+                )));
+            };
+            seen[k] = true;
+            let (pi, ei) = free[k];
+            let pts = sample(&pat.panels[pi].edges[ei].segs, 64);
+            let (a, b) = (pts[0], pts[pts.len() - 1]);
+            gap += (b[0] - a[0]).abs();
+            let y0 = a[1].min(b[1]);
+            opening_area += pts.windows(2).map(|w| 0.5 * (w[0][1] + w[1][1] - 2.0 * y0) * (w[1][0] - w[0][0])).sum::<f64>().abs();
+            at = *chain(&free[k]).last().unwrap();
+        }
+        if gap < 1e-3 {
+            return Err(bad(format!("the opening between the band's ends is {gap} m wide along x (at least 1 mm)")));
         }
     }
-    if let Some(k) = used.iter().position(|u| !u) {
-        let (pi, ei) = open[k];
-        return Err(bad(format!(
-            "edge {} of panel {} is on a second loop",
-            pat.panels[pi].edges[ei].name, pat.panels[pi].name
-        )));
-    }
-    Ok((order, verts))
+    Ok(BandLoop { order, verts, closed, gap, opening_area })
 }
 
 /// Height of the built-in head form's top above the band, over the band's
@@ -1360,16 +1450,12 @@ fn shape_cap(pat: &CapPattern, structured: bool, target_vertices: u32, band_shap
     // it can take (the block's test below, on the pattern's own band
     // length). Too little cloth is found after sewing, where a band that
     // is not one loop (and so not the length summed here) is named first.
-    let flat_band: f64 = pat
-        .panels
-        .iter()
-        .enumerate()
-        .flat_map(|(pi, p)| p.edges.iter().enumerate().map(move |(ei, e)| (pi, ei, e)))
-        .filter(|&(pi, ei, _)| !pat.seams.iter().any(|s| s.a == (pi, ei) || s.b == (pi, ei)))
-        .map(|(_, _, e)| edge_length(&e.segs))
-        .sum();
+    let flat_band: f64 = band_edges(pat)?.0.iter().map(|&(pi, ei)| edge_length(&pat.panels[pi].edges[ei].segs)).sum();
     if flat_band.is_nan() || flat_band <= 0.05 {
-        return Err(GarmentError::BadPattern(format!("the band (the unsewn edges) is {flat_band} m long (at least 0.05)")));
+        return Err(GarmentError::BadPattern(format!(
+            "the band ({}) is {flat_band} m long (at least 0.05)",
+            if pat.band.is_empty() { "the unsewn edges" } else { "its edges" }
+        )));
     }
     let area = pattern_area(pat);
     {
@@ -1384,10 +1470,12 @@ fn shape_cap(pat: &CapPattern, structured: bool, target_vertices: u32, band_shap
     let level = Level::new(&pat.panels, &pat.seams, target_vertices)?;
     let sewn = &level.sewn;
     let nv = sewn.vertex_count;
-    let (order, band) = band_loop(pat, sewn)?;
+    let BandLoop { order, verts: band, closed, gap, opening_area } = band_loop(pat, sewn)?;
 
     // Band positions along the loop (pattern lengths), and the front centre.
-    let mut arc = vec![0.0f64; band.len()];
+    // A chain (an opening) has its last vertex too, and the ring it is
+    // shaped on is the chain plus the opening's width.
+    let mut arc = vec![0.0f64; band.len() + 1];
     let mut edge_mid: Vec<(f64, f64, usize)> = Vec::new(); // (mid arc, length, panel)
     {
         let mut k = 0usize;
@@ -1403,8 +1491,12 @@ fn shape_cap(pat: &CapPattern, structured: bool, target_vertices: u32, band_shap
             }
             edge_mid.push(((start + acc) / 2.0, acc - start, pi));
         }
+        if !closed {
+            arc[k] = acc;
+            k += 1;
+        }
         arc.truncate(k);
-        arc.push(acc); // total, used below
+        arc.push(acc + gap); // total, used below
     }
     let circ = arc.pop().unwrap_or(0.0);
     if circ.is_nan() || circ <= 0.05 {
@@ -1422,7 +1514,9 @@ fn shape_cap(pat: &CapPattern, structured: bool, target_vertices: u32, band_shap
     let r = circ / (2.0 * PI);
     let shape = Band::new(band_shape, circ)?;
 
-    // The block's height: the half spheroid with the panels' area.
+    // The block's height: the half spheroid with the panels' area (and
+    // an opening's, as if it were cloth).
+    let area = area + opening_area;
     let (lo_h, hi_h) = (0.2 * r, 4.0 * r);
     let (amin, amax) = (Profile::new(r, lo_h).area(), Profile::new(r, hi_h).area());
     if !(amin..=amax).contains(&area) {

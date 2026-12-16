@@ -90,7 +90,8 @@ fn sewn_cap_is_manifold_one_band_loop_crown_point_welded() {
     let s = sew_panels(&pat.panels, &pat.seams, 0.006).unwrap();
     let (boundary, nonman) = edge_report(&s.triangles);
     assert_eq!(nonman, 0);
-    let (order, band) = band_loop(&pat, &s).unwrap();
+    let BandLoop { order, verts: band, closed, .. } = band_loop(&pat, &s).unwrap();
+    assert!(closed);
     assert_eq!(order.len(), 6);
     assert_eq!(boundary, band.len(), "the band is the only open edge");
     // All six tips are one vertex.
@@ -527,4 +528,144 @@ fn an_oval_band_shapes_an_oval_cap() {
     // Round is cap_from_pattern, bit for bit.
     let r = cap_from_pattern_on(&pat, true, 1500, &BandShape::Round).unwrap();
     assert_eq!(r, cap_from_pattern(&pat, true, 1500).unwrap());
+}
+
+/// Splits a cubic at `t`: (start part, end part).
+fn split(c: [[f64; 2]; 4], t: f64) -> ([[f64; 2]; 4], [[f64; 2]; 4]) {
+    let l = |a: [f64; 2], b: [f64; 2]| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    let (p01, p12, p23) = (l(c[0], c[1]), l(c[1], c[2]), l(c[2], c[3]));
+    let (p012, p123) = (l(p01, p12), l(p12, p23));
+    let m = l(p012, p123);
+    ([c[0], p01, p012, m], [m, p123, p23, c[3]])
+}
+
+/// The six-panel pattern with an arched opening at the back, cut from the
+/// two back panels (`w` wide at the band, `h` high at the centre back
+/// seam), and the band named: the six band edges, the arch free.
+fn opening_pattern(w: f64, h: f64) -> CapPattern {
+    let mut pat = cap_pattern(&CapParams { target_vertices: 1500, ..Default::default() }).unwrap();
+    let ix = |n: &str| pat.panels.iter().position(|p| p.name == n).unwrap();
+    let (bl, br) = (ix("back_l"), ix("back_r"));
+    let ei = |p: &Panel, n: &str| p.edges.iter().position(|e| e.name == n).unwrap();
+    // The centre back seam: back_r.right (band to tip) and back_l.left
+    // (tip to band); cut each at height h along its band-end segment.
+    let cubic = |sg: &Seg| match *sg {
+        Seg::Cubic(a, b, c, d) => [a, b, c, d],
+        Seg::Line(a, d) => [a, a, d, d],
+    };
+    let at_h = |c: [[f64; 2]; 4]| {
+        let y = |t: f64| split(c, t).0[3][1];
+        let (mut lo, mut hi) = (0.0, 1.0);
+        let up = y(1.0) > y(0.0);
+        for _ in 0..60 {
+            let m = 0.5 * (lo + hi);
+            if (y(m) < h) == up {
+                lo = m;
+            } else {
+                hi = m;
+            }
+        }
+        0.5 * (lo + hi)
+    };
+    let to_seg = |c: [[f64; 2]; 4]| Seg::Cubic(c[0], c[1], c[2], c[3]);
+    // back_r: band (-w0 -> w0), right (w0 -> tip), left (tip -> -w0).
+    {
+        let p = &mut pat.panels[br];
+        let (eb, er) = (ei(p, "band"), ei(p, "right"));
+        let w0 = p.edges[eb].segs[0].end()[0];
+        // Band to tip: from the piece that crosses h on.
+        let segs = &p.edges[er].segs;
+        let k = segs.iter().position(|sg| sg.end()[1] >= h).unwrap();
+        let c = cubic(&segs[k]);
+        let (_, upper) = split(c, at_h(c));
+        let q = upper[0];
+        let mut rest = vec![to_seg(upper)];
+        rest.extend_from_slice(&segs[k + 1..]);
+        p.edges[er].segs = rest;
+        let a = [w0 - 0.5 * w, 0.0];
+        p.edges[eb].segs = vec![Seg::Line(p.edges[eb].segs[0].start(), a)];
+        let arch = PanelEdge { name: "opening".into(), segs: vec![Seg::Cubic(a, [a[0], 0.6 * h], [q[0] - 0.4 * (q[0] - a[0]), q[1]], q)], finish: Finish::Hem };
+        p.edges.insert(er, arch);
+    }
+    // back_l: band (-w0 -> w0), right (w0 -> tip), left (tip -> -w0).
+    {
+        let p = &mut pat.panels[bl];
+        let (eb, el) = (ei(p, "band"), ei(p, "left"));
+        let w0 = -p.edges[eb].segs[0].start()[0];
+        // Tip to band: up to the piece that crosses h.
+        let segs = &p.edges[el].segs;
+        let k = segs.iter().position(|sg| sg.end()[1] < h).unwrap();
+        let c = cubic(&segs[k]);
+        let (lower, _) = split(c, at_h(c));
+        let q = lower[3];
+        let mut keep = segs[..k].to_vec();
+        keep.push(to_seg(lower));
+        p.edges[el].segs = keep;
+        let a = [-w0 + 0.5 * w, 0.0];
+        p.edges[eb].segs = vec![Seg::Line(a, p.edges[eb].segs[0].end())];
+        let arch = PanelEdge { name: "opening".into(), segs: vec![Seg::Cubic(q, [q[0] + 0.4 * (a[0] - q[0]), q[1]], [a[0], 0.6 * h], a)], finish: Finish::Hem };
+        p.edges.push(arch);
+    }
+    // Seams refer to edges by index: back_r's right moved up one.
+    for sm in &mut pat.seams {
+        for e in [&mut sm.a, &mut sm.b] {
+            if e.0 == br && e.1 >= 1 {
+                e.1 += 1;
+            }
+        }
+    }
+    let band: Vec<(usize, usize)> = (0..pat.panels.len()).map(|pi| (pi, ei(&pat.panels[pi], "band"))).collect();
+    pat.with_band(band)
+}
+
+/// An arched back opening (90 x 55 mm), its edges free: the band is a
+/// chain round the front, pinned; the arch stands above the band, free.
+#[test]
+fn a_back_opening_stays_free() {
+    let pat = opening_pattern(0.09, 0.055);
+    assert!(pat.seam_mismatches().unwrap().is_empty(), "{:?}", pat.seam_mismatches());
+    let c = cap_from_pattern(&pat, true, 1500).unwrap_or_else(|e| panic!("{e}"));
+    let s = &c.sewn;
+    let ix = |n: &str| pat.panels.iter().position(|p| p.name == n).unwrap();
+    let arch: Vec<u32> = ["back_l", "back_r"]
+        .iter()
+        .flat_map(|n| {
+            let pi = ix(n);
+            let e = pat.panels[pi].edges.iter().position(|e| e.name == "opening").unwrap();
+            s.edge_points[pi][e].iter().map(move |&l| s.panel_vertex[pi][l as usize])
+        })
+        .collect();
+    // The band ends at the arch's feet: the arch's inner vertices are not
+    // on it.
+    let on_band: std::collections::HashSet<u32> = c.band.iter().copied().collect();
+    let inner: Vec<u32> = arch.iter().copied().filter(|v| !on_band.contains(v)).collect();
+    assert_eq!(arch.len() - inner.len(), 2, "only the arch's feet are band vertices");
+    // The band chain is on y = 0; the arch above it, highest at the centre
+    // back about h up (the shaping does not hold it: settled under gravity).
+    for &v in &c.band {
+        assert!(c.positions[v as usize][1].abs() < 1e-5);
+    }
+    let top = inner.iter().map(|&v| c.positions[v as usize][1]).fold(f32::MIN, f32::max);
+    assert!(top > 0.035 && top < 0.075, "arch top {top}");
+    assert!(inner.iter().all(|&v| c.positions[v as usize][2] < 0.0), "the arch is at the back");
+    // Measured as a cap: the ring (band chain plus the opening's chord) is
+    // about the pattern's (chain plus the opening's width).
+    let m = &c.measure;
+    assert!((m.circumference / m.pattern_circumference - 1.0).abs() < 0.03, "{m:?}");
+    assert!(m.crown_height > 0.09 && m.crown_height < 0.13, "{m:?}");
+    // The wearing simulation pins only the band.
+    let o = c.cloth_options();
+    o.validate().unwrap();
+    // Named bands must chain; a sewn edge is refused.
+    let mut bad = pat.clone();
+    bad.band.swap_remove(2);
+    assert!(matches!(cap_from_pattern(&bad, true, 1000), Err(GarmentError::BadPattern(w)) if w.contains("one loop or one chain")));
+    let mut bad = pat.clone();
+    bad.band.push(pat.seams[0].a);
+    assert!(matches!(cap_from_pattern(&bad, true, 1000), Err(GarmentError::BadPattern(w)) if w.contains("is sewn")));
+    // Without the band named, the arch is part of the band loop.
+    let mut all = pat.clone();
+    all.band.clear();
+    let c = cap_from_pattern(&all, true, 1000).unwrap();
+    assert!(!c.band.is_empty());
 }

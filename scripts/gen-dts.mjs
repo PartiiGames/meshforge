@@ -62,7 +62,7 @@ function tsType(f, indent) {
     case 'modifier keys': return 'ModifierKeys';
     case 'recipe': return 'Record<string, unknown>';
     case 'band_shape': return '{ oval: [number, number] } | { curve: Array<[number, number]> }';
-    case 'sewing_pattern': return '{ panels: Array<{ name: string; edges: Array<{ name: string; points: Array<[number, number]> }> }>; seams: Array<{ a: [string, string]; b: [string, string] }>; front?: string[] }';
+    case 'sewing_pattern': return '{ panels: Array<{ name: string; edges: Array<{ name: string; points: Array<[number, number]> }> }>; seams: Array<{ a: [string, string]; b: [string, string] }>; front?: string[]; band?: Array<[string, string]> }';
     case 'selector': return 'Selector';
     case 'edge_selector': return 'EdgeSelector';
     case 'object': return objType(f.fields ?? [], indent);
