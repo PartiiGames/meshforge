@@ -21,8 +21,8 @@
 #[path = "support/crown.rs"]
 mod crown;
 
-use meshforge::ops::cloth::{fabric_preset, ClothCollider, ClothOptions, ClothRest, ClothSim, RestPanels};
-use meshforge::ops::garment::{dress_form, tshirt, Sewn, TshirtParams};
+use meshforge::ops::cloth::{crossings_triangles, fabric_preset, BendModel, ClothCollider, ClothOptions, ClothRest, ClothSim, RestPanels};
+use meshforge::ops::garment::{dress_form, dress_form_with_arms, tshirt, Sewn, TshirtParams};
 use meshforge::{Mesh, Point3};
 use std::time::Instant;
 
@@ -293,9 +293,11 @@ fn tshirt_cmd(args: &[String], out: &Out) {
     let verts: u32 = arg(args, "--vertices").map_or(3000, |v| v.parse().unwrap());
     let mut tp = TshirtParams::default();
     tp.target_vertices = verts;
-    let g = tshirt(&tp, None).unwrap();
+    // --arms 1: the form with arms (the garment command's default form).
+    let arms = arg(args, "--arms").is_some_and(|v| v == "1");
+    let (fp, ft) = if arms { dress_form_with_arms(48) } else { dress_form(48) };
+    let g = tshirt(&tp, Some((&fp[..], &ft[..]))).unwrap();
     let s = &g.sewn;
-    let (fp, ft) = dress_form(48);
     let fidx: Vec<u32> = ft.iter().flatten().copied().collect();
     let form = ClothCollider::new(&Mesh::from_triangles(&fp, &fidx).unwrap()).unwrap();
     // The placed pose: as `tshirt` relaxed it, or a rough placement (pushed
@@ -355,16 +357,20 @@ fn tshirt_cmd(args: &[String], out: &Out) {
         g.max_strain
     );
     out.mesh("tshirt_faces", &g.triangles, &pos);
-    for rest_kind in ["start", "pattern"] {
-        let mut sim = if rest_kind == "pattern" {
-            ClothSim::with_rest(&mesh, &ClothRest::from_panels(RestPanels::from_sewn(s)), &g.pins, &opts).unwrap()
-        } else {
-            ClothSim::new(&mesh, &g.pins, &opts).unwrap()
+    // pattern: flat bend, model by the target (default); pattern_start:
+    // model by the start's angle.
+    for rest_kind in ["start", "pattern", "pattern_start"] {
+        let flat = ClothRest::from_panels(RestPanels::from_sewn(s));
+        let mut sim = match rest_kind {
+            "pattern" => ClothSim::with_rest(&mesh, &flat, &g.pins, &opts).unwrap(),
+            "pattern_start" => ClothSim::with_rest(&mesh, &flat.with_bend_model(BendModel::Start), &g.pins, &opts).unwrap(),
+            _ => ClothSim::new(&mesh, &g.pins, &opts).unwrap(),
         };
         let (fr, ms) = run(&mut sim, &[&form], frames, 2);
         let x = sim.positions();
         let (p95, max) = pattern_strain(s, x);
         let rep = sim.report(&[&form]);
+        let crossings = crossings_triangles(x, &g.triangles).len();
         let sizes: Vec<String> = lines
             .iter()
             .map(|(name, p, l)| {
@@ -381,7 +387,7 @@ fn tshirt_cmd(args: &[String], out: &Out) {
             .fold(0.0f64, f64::max);
         out.frames(&format!("tshirt_{rest_kind}"), &fr);
         println!(
-            "{{\"rest\":\"{rest_kind}\",\"pattern_p95\":{p95:.4},\"pattern_max\":{max:.4},\"worst_size_pct\":{worst:.2},\"ms_per_frame\":{ms:.1},\"sizes\":{{{}}},\"report\":{}}}",
+            "{{\"rest\":\"{rest_kind}\",\"pattern_p95\":{p95:.4},\"pattern_max\":{max:.4},\"worst_size_pct\":{worst:.2},\"ms_per_frame\":{ms:.1},\"crossings\":{crossings},\"sizes\":{{{}}},\"report\":{}}}",
             sizes.join(","),
             report_json(&rep)
         );

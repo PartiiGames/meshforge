@@ -1995,6 +1995,12 @@ pub enum Command {
         /// the outside, as on a ball). Default: as `rest_bend`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seam_bend_deg: Option<f32>,
+        /// Which angle picks each hinge's bending model: `target` (its
+        /// rest angle; default) or `start` (isometric only where the start
+        /// is flat too, so a hinge bent at the start keeps the dihedral
+        /// model and bends towards its rest).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bend_model_from: Option<ClothBendModelFrom>,
         /// Edges furthest from their rest length the reply lists (default
         /// 0: none; replies stay short unless asked).
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2632,6 +2638,17 @@ pub enum ClothRestBend {
     Start,
     /// The `rest_object`'s angles.
     RestObject,
+}
+
+/// `cloth_simulate` bending model choice (`bend_model_from`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ClothBendModelFrom {
+    /// The rest (target) angle.
+    Target,
+    /// The start's angle and the rest's.
+    Start,
 }
 
 /// `cloth_simulate` fabric preset: density (kg/m²), stretch, shear (N/m),

@@ -3169,7 +3169,10 @@ or `rest_object`. Shape matching and bend links (`bend_links`) keep the
 start shape either way. A flat
 hinge takes the cheaper isometric bending model, so a flat rest also
 costs less per frame (a 1.6k-vertex crown: 24 against 29 ms a frame on
-a head, indicative). Measured (`examples/cloth_rest.rs`): a T-shirt
+a head, indicative). By default (`bend_model_from: "target"`) every hinge
+flat at rest is isometric; `bend_model_from: "start"` picks the model by
+the start's angle as well, so a hinge bent at the start but flat at rest
+keeps the dihedral model and bends towards flat. Measured (`examples/cloth_rest.rs`): a T-shirt
 sewn from its pattern, pinned at the shoulders and settled on the dress
 form, holds every size along the cloth (front and back width and
 length, sleeve width and length) within 0.6 % of the pattern with

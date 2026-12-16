@@ -3792,6 +3792,7 @@ impl Session {
                 rest_from_pattern,
                 rest_bend,
                 seam_bend_deg,
+                bend_model_from,
                 worst_edges,
                 check_crossings,
                 #[cfg(feature = "gpu")]
@@ -3831,6 +3832,7 @@ impl Session {
                     rest_from_pattern,
                     rest_bend,
                     seam_bend_deg,
+                    bend_model_from,
                     worst_edges,
                     check_crossings,
                     #[cfg(feature = "gpu")]
