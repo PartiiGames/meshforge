@@ -9,7 +9,7 @@
 //!     [--verts 6000 | --garment shirt.obj [--pins pins.txt]]
 //!     [--substeps 64] [--friction 0.5] [--thickness 0.002] [--bend B] [--shear S] [--damping D]
 //!     [--stretch K] [--density D] [--cap H (sleeve cap height)]
-//!     [--no-self] [--amp A] [--arm-swing DEG] [--hang DEG] [--form-arms DEG | --torso-only] [--timed] [--out DIR] [--rest-out DIR]
+//!     [--lower FRAMES] [--no-self] [--amp A] [--arm-swing DEG] [--hang DEG] [--form-arms DEG | --torso-only] [--timed] [--out DIR] [--rest-out DIR]
 //! ```
 //!
 //! Cloth: the light jersey measured on hatlab's tee (cotton preset, density
@@ -130,6 +130,7 @@ fn main() {
                     "--cycles" => lp.cycles = f() as u32,
                     "--settle" => lp.settle_frames = f() as u32,
                     "--ramp" => lp.ramp_cycles = f() as u32,
+                    "--lower" => lp.lower_frames = f() as u32,
                     "--grow" => lp.grow_from = f(),
                     "--blend" => lp.blend_frames = f() as u32,
                     "--blend-above" => lp.blend_above_mm = f(),

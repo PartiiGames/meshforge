@@ -1028,6 +1028,10 @@ pub struct LoopParams {
     /// Cycles over which the motion ramps in from the rest pose before the
     /// counted ones (default 1; 1..=100).
     pub ramp_cycles: u32,
+    /// Frames after the settle in which only the arms lower from the rest
+    /// pose to the motion's first pose (smoothstep), before the ramp
+    /// (default 0: the arms lower with the ramp; at most 10000).
+    pub lower_frames: u32,
     /// The limbs start at this fraction of their radius and grow to full
     /// size while settling (default 0.4; 0.3..=1).
     pub grow_from: f32,
@@ -1062,6 +1066,7 @@ impl Default for LoopParams {
             cycles: 3,
             settle_frames: 24,
             ramp_cycles: 1,
+            lower_frames: 0,
             grow_from: 0.4,
             blend_frames: 0,
             blend_above_mm: 2.0,
@@ -1100,11 +1105,14 @@ impl LoopParams {
         if !(2..=10_000).contains(&self.settle_frames) {
             return Err(WalkError::BadOption("settle_frames", format!("must be in 2..=10000 (got {})", self.settle_frames)));
         }
-        let total = self.settle_frames as u64 + (self.ramp_cycles + self.cycles) as u64 * f as u64;
+        if self.lower_frames > 10_000 {
+            return Err(WalkError::BadOption("lower_frames", format!("must be at most 10000 (got {})", self.lower_frames)));
+        }
+        let total = self.settle_frames as u64 + self.lower_frames as u64 + (self.ramp_cycles + self.cycles) as u64 * f as u64;
         if total > MAX_TOTAL_FRAMES as u64 {
             return Err(WalkError::BadOption(
                 "frames_per_loop",
-                format!("settle_frames + (ramp_cycles + cycles) * frames_per_loop is {total}, over {MAX_TOTAL_FRAMES}"),
+                format!("settle_frames + lower_frames + (ramp_cycles + cycles) * frames_per_loop is {total}, over {MAX_TOTAL_FRAMES}"),
             ));
         }
         check("grow_from", self.grow_from, 0.3, 1.0)?;
@@ -1391,8 +1399,9 @@ impl<'a> NearestGrid<'a> {
 ///    growing from `grow_from` of their radius to full size over the first
 ///    two thirds, then the pins are bound to the torso
 ///    ([`ClothSim::bind_pins`]);
-/// 2. `ramp_cycles` cycles in which the pose blends from rest into the
-///    motion (smoothstep);
+/// 2. `lower_frames` frames (if any) in which only the arms lower from rest
+///    to the motion's first pose, then `ramp_cycles` cycles in which the
+///    pose blends from there into the motion (smoothstep);
 /// 3. `cycles` cycles of the motion; the last one is kept, with its
 ///    reports, and compared with the state after it ([`LoopClosure`]). If
 ///    `blend_frames` > 0 and the closure's largest distance is over
@@ -1465,7 +1474,7 @@ pub fn run_loop(
     let mut sim = match garment.rest {
         RestShape::Input => ClothSim::new(&mesh, &pins, &o)?,
     };
-    let total = lp.settle_frames + (lp.ramp_cycles + lp.cycles) * f;
+    let total = lp.settle_frames + lp.lower_frames + (lp.ramp_cycles + lp.cycles) * f;
     let mut done = 0u32;
     let mut tick = |done: u32| -> Result<(), WalkError> {
         match progress(done, total) {
@@ -1484,6 +1493,20 @@ pub fn run_loop(
     }
     let pins_bound = if pins.is_empty() { 0 } else { sim.bind_pins(&cols[0], 0, &pins)? };
     let pin_offset = sim.pin_binding_report().0;
+    // 1b. Lower the arms alone (optional); the ramp then starts there.
+    let mut lowered = rest;
+    lowered.shoulder_abd = motion.joints(0.0).shoulder_abd;
+    let from = if lp.lower_frames > 0 {
+        for k in 0..lp.lower_frames {
+            let j = rest.lerp(&lowered, smoothstep(0.0, lp.lower_frames as f32, (k + 1) as f32));
+            advance(&mut sim, &mut cols, body.posed(&j, 1.0), &mut prev_body, fdt)?;
+            done += 1;
+            tick(done)?;
+        }
+        lowered
+    } else {
+        rest
+    };
     // 2. Ramp in; 3. the cycles. Time 0 is the end of the settle; the
     // counted cycles start on a whole cycle, at phase 0. The phase is taken
     // from `k % f`, so every cycle's poses are the same bits.
@@ -1491,7 +1514,7 @@ pub fn run_loop(
     let joints_at = |k: u32| -> Joints {
         let m = motion.joints((k % f) as f32 / f as f32);
         if k < ramp {
-            rest.lerp(&m, smoothstep(0.0, ramp as f32, k as f32))
+            from.lerp(&m, smoothstep(0.0, ramp as f32, k as f32))
         } else {
             m
         }
@@ -1832,6 +1855,7 @@ mod tests {
         // One cycle would compare (and blend) the kept cycle with the ramp.
         assert_eq!(refused(LoopParams { cycles: 1, ..d() }, &wg, go), "cycles");
         assert_eq!(refused(LoopParams { ramp_cycles: 0, ..d() }, &wg, go), "ramp_cycles");
+        assert_eq!(refused(LoopParams { lower_frames: 10_001, ..d() }, &wg, go), "lower_frames");
         // Bounded: total frames and kept points.
         assert_eq!(refused(LoopParams { frames_per_loop: 1000, cycles: 30, ..d() }, &wg, go), "frames_per_loop");
         let big = WornGarment::new(vec![[0.0; 3]; 400_000], vec![[0, 1, 2]]);
