@@ -264,7 +264,7 @@ transform, a mirroring negative scale.</li>
 <tr><td><code>new_tags</code></td><td>face tags <code>object</code> has now that it did not have before (<code>extrude</code>: <code>["extrude_wall","extruded"]</code>; a new user tag). <code>create_primitive</code> does not list its positional tags (see "Tags")</td></tr>
 <tr><td><code>fit</code></td><td><code>shrinkwrap</code>: <code>{target, moved, max_displacement, flipped, flipped_faces, missed}</code></td></tr>
 <tr><td><code>cloth</code></td><td><code>cloth_simulate</code>: <code>{material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, colliders, moving, pins_bound, pin_drift}</code></td></tr>
-<tr><td><code>garment</code></td><td><code>garment</code> (kind <code>tshirt</code>): <code>{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels, waist_inset, crossings}</code></td></tr>
+<tr><td><code>garment</code></td><td><code>garment</code> (kind <code>tshirt</code>): <code>{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels, waist_inset, crossings, neck_stretch}</code></td></tr>
 <tr><td><code>snap</code></td><td><code>snap_to_surface</code>: <code>{target, point, normal, translate, rotation_deg}</code></td></tr>
 <tr><td><code>poke_through</code></td><td><code>check_poke_through</code>: <code>{against, clean, vertices, inside, max_depth, samples, crossings, crossing_points}</code></td></tr>
 <tr><td><code>placement</code></td><td><code>place</code>, <code>align</code>: <code>{on, moved}</code>; <code>place</code> adds <code>gap_closed</code>, <code>sink</code>, <code>contact_points</code>, <code>embed_max</code>, <code>missed</code>, <code>rotation_deg</code></td></tr>
@@ -1644,14 +1644,23 @@ panel, broken at the seams), face tags <code>front</code>, <code>back</code>, <c
 <code>shoulders</code> (the faces along the shoulder seams where they rest on the
 form: pin those, <code>"pin":{"tag":"shoulders"}</code>, in <code>cloth_simulate</code>), and
 the reply carries <code>garment</code> <code>{kind, vertices, triangles, pins, spacing,
-p95_strain, max_strain, panels, waist_inset, crossings}</code>: <code>pins</code> are the seam vertices themselves
+p95_strain, max_strain, panels, waist_inset, crossings, neck_stretch}</code>: <code>pins</code> are the seam vertices themselves
 (<code>"pin":{"vertices":[...]}</code> holds only those), <code>spacing</code> the triangle size
 in the pattern, and the strains how far the placed shirt's edges are from
 their pattern lengths (0.04 = 4 %), <code>waist_inset</code> how far each side seam
 came in at the waist (m; <code>fit</code>), and <code>crossings</code> how many triangle pairs
 pass through each other (0 normally: where the placed shirt folds so
 sharply under an arm or a sleeve that nearby triangles cross, the fold is
-smoothed open after each relaxation; a warning when any are left).</p>
+smoothed open after each relaxation; a warning when any are left), and
+<code>neck_stretch</code> the neckline's length over its pattern length. The hem and
+cuffs come out within 1 % of their pattern lengths; the neckline is a rib
+band, stretched on purpose, and exempt from that bar: the default crew
+neck measures 1.15 on the built-in dress forms and 1.09 on a capsule
+torso (it is smaller than the form's neck base where its front drops,
+and the relaxation settles it there); wider, shallower necklines stretch
+less on the dress forms (1.06 at <code>neck_width</code> 0.25, <code>neck_depth</code> 0.03), but
+no size measured comes within 1 %. A warning names <code>neck_width</code> above 1.2
+(very wide necklines on a narrow-topped form).</p>
 <div class="table"><table>
 <thead><tr><th>field</th><th>default</th><th></th></tr></thead>
 <tbody>

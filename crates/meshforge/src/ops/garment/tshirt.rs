@@ -197,6 +197,10 @@ impl TshirtParams {
 /// visibly stretched: [`Garment::fit_warning`].
 pub const STRAIN_WARNING: f32 = 0.1;
 
+/// [`Garment::neck_stretch`] above which a shirt warns: well past a rib
+/// band's normal stretch.
+pub const NECK_STRETCH_WARNING: f32 = 1.2;
+
 impl Garment {
     /// A warning when the shirt starts strained (p95 strain over
     /// [`STRAIN_WARNING`]: its sizes do not suit the form), else `None`.
@@ -213,6 +217,12 @@ impl Garment {
             w.push(format!(
                 "the shirt starts with {} triangle pairs passing through each other (sharp folds the relaxation could not open); turn on self_collision in cloth_simulate, or try other sizes",
                 self.crossings
+            ));
+        }
+        if self.neck_stretch > NECK_STRETCH_WARNING {
+            w.push(format!(
+                "the neckline is stretched to {:.2} x its pattern length to go round the form's neck (over {NECK_STRETCH_WARNING}); use a larger neck_width",
+                self.neck_stretch
             ));
         }
         let asked = self.fit.waist_inset() as f32;
@@ -750,6 +760,16 @@ pub struct Garment {
     /// are opened; 0 on the forms and options tested (a warning
     /// otherwise).
     pub crossings: usize,
+    /// The neckline's length as returned over its pattern length. The
+    /// neckline is a rib band, stretched on purpose, so it is exempt from
+    /// the 1 % size bar the hem and cuffs meet: the default measures 1.15
+    /// on the built-in dress forms and 1.09 on a capsule torso (the
+    /// crew neck is smaller than a form's neck base where its front drops,
+    /// and the relaxation settles it there); wider, shallower necklines
+    /// stretch less on the dress forms (1.06 at `neck_width` 0.25,
+    /// `neck_depth` 0.03) but none measured comes within 1 %. A warning
+    /// above [`NECK_STRETCH_WARNING`].
+    pub neck_stretch: f32,
 }
 
 /// Estimated vertices of the pattern meshed at spacing `h`.
@@ -891,6 +911,7 @@ pub fn tshirt(
     let k = ((s.len() as f64 * 0.95) as usize).min(s.len() - 1);
     let p95 = *s.select_nth_unstable_by(k, f64::total_cmp).1;
     let render = render_data(&pat, &level.sewn);
+    let neck_stretch = neck_stretch(&level.sewn, &x);
     Ok(Garment {
         positions: super::to_points(&x),
         triangles: level.sewn.triangles.clone(),
@@ -905,7 +926,29 @@ pub fn tshirt(
         waist_inset: waist.inset as f32,
         fit: p.fit,
         crossings,
+        neck_stretch: neck_stretch as f32,
     })
+}
+
+/// The neckline (the front and back neck edges, one loop) as long as it
+/// is at `x` over its pattern length.
+fn neck_stretch(sewn: &Sewn, x: &[[f64; 3]]) -> f64 {
+    const NECK: usize = 4;
+    let (mut l3, mut lp) = (0.0, 0.0);
+    for pi in [FRONT, BACK] {
+        let (pts, pp, pv) = (&sewn.edge_points[pi][NECK], &sewn.panel_points[pi], &sewn.panel_vertex[pi]);
+        for w in pts.windows(2) {
+            let (a, b) = (pp[w[0] as usize], pp[w[1] as usize]);
+            lp += ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
+            let (a, b) = (x[pv[w[0] as usize] as usize], x[pv[w[1] as usize] as usize]);
+            l3 += ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+        }
+    }
+    if lp > 0.0 {
+        l3 / lp
+    } else {
+        1.0
+    }
 }
 
 /// Opens the creases where the relaxed shirt passes through itself: while
@@ -2932,6 +2975,37 @@ mod tests {
             ("arms", crate::ops::garment::dress_form_with_arms(48)),
             ("capsule", capsule_torso()),
         ]
+    }
+
+    /// The neckline's stretch is measured (the same loop the size check
+    /// walks), documented for the default (1.15 on the dress forms, 1.09 on
+    /// the capsule), and warns only far past a rib band's (over 1.2).
+    #[test]
+    fn the_neckline_stretch_is_reported_and_warns_only_when_far_stretched() {
+        for ((name, f), want) in forms().into_iter().zip([1.15f32, 1.15, 1.09]) {
+            let g = tshirt(&TshirtParams::default(), Some((&f.0, &f.1))).unwrap();
+            let (loops, _) = sizes(&g);
+            println!("NECKSTRETCH {name}: {:.4} (loop walk {:.4})", g.neck_stretch, loops[2].1);
+            assert!((g.neck_stretch as f64 - loops[2].1).abs() < 1e-4, "{name}");
+            assert!((g.neck_stretch - want).abs() < 0.01, "{name}: {}", g.neck_stretch);
+            assert!(g.warnings().is_empty(), "{name}: {:?}", g.warnings());
+            let mut far = g.clone();
+            far.neck_stretch = NECK_STRETCH_WARNING + 0.05;
+            let w = far.warnings();
+            assert!(w.len() == 1 && w[0].contains("neck_width"), "{w:?}");
+        }
+        // Wider, shallower necklines stretch less on the dress forms but
+        // not to 1 % (measured floor: 1.057 at 0.25 x 0.03); a very wide
+        // one on the capsule goes over the warning and names neck_width.
+        let (fp, ft) = crate::ops::garment::dress_form(48);
+        let wide = TshirtParams { neck_width: 0.25, neck_depth: 0.03, ..Default::default() };
+        let g = tshirt(&wide, Some((&fp, &ft))).unwrap();
+        assert!((1.05..1.07).contains(&g.neck_stretch), "{}", g.neck_stretch);
+        let cap = capsule_torso();
+        let over = TshirtParams { neck_width: 0.32, neck_depth: 0.03, back_neck_depth: 0.005, ..Default::default() };
+        let g = tshirt(&over, Some((&cap.0, &cap.1))).unwrap();
+        assert!(g.neck_stretch > NECK_STRETCH_WARNING, "{}", g.neck_stretch);
+        assert!(g.warnings().iter().any(|w| w.contains("neck_width")), "{:?}", g.warnings());
     }
 
     #[test]

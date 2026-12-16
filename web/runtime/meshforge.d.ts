@@ -623,6 +623,8 @@ declare module "meshforge" {
     waist_inset: number;
     /** Triangle pairs of the shirt passing through each other as returned: 0 normally (sharp folds are opened after each relaxation); a warning otherwise. */
     crossings: number;
+    /** The neckline's length over its pattern length: a rib band, exempt from the 1 % size bar (about 1.15 on the built-in form by default; about 1.06 at neck_width 0.25, neck_depth 0.03); a warning over 1.2. */
+    neck_stretch: number;
     /** The band option (m), for the renderer. */
     band: number;
     /** Things worth knowing, e.g. a shirt that starts strained (p95_strain over 0.1: the sizes do not suit the form), or a fit that came in less than asked. */
