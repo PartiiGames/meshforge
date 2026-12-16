@@ -200,6 +200,24 @@ fn cloth_fan_hash() -> u64 {
     h
 }
 
+#[cfg(feature = "command")]
+/// A T-shirt sewn from its pattern and settled on the dress form at rest
+/// at its flat pattern (`cloth_simulate` with `rest_from_pattern` and a
+/// seam angle): pattern rest lengths, flat isometric hinges and dihedral
+/// seams. The garment's placement goes through libm, so native, wasm32,
+/// rayon and no-rayon agree.
+fn cloth_rest_hash() -> u64 {
+    let batch = r#"[{"op":"garment","kind":"dress_form"},{"op":"garment","kind":"tshirt","form":"dress_form","target_vertices":600},{"op":"cloth_simulate","object":"tshirt","colliders":["dress_form"],"pin":{"tag":"shoulders"},"rest_from_pattern":true,"seam_bend_deg":10,"frames":8,"substeps":8,"until_rest":false}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for x in s.preview_buffers("tshirt", false).unwrap().positions {
+        fnv(&mut h, &x.to_bits().to_le_bytes());
+    }
+    h
+}
+
 // The pushes are cfg-gated per feature, so `vec![...]` does not fit.
 #[allow(clippy::vec_init_then_push)]
 fn cases() -> Vec<Case> {
@@ -230,6 +248,11 @@ fn cases() -> Vec<Case> {
     v.push(Case {
         name: "cloth/moving".to_string(),
         run: Box::new(cloth_moving_hash),
+    });
+    #[cfg(feature = "command")]
+    v.push(Case {
+        name: "cloth/rest".to_string(),
+        run: Box::new(cloth_rest_hash),
     });
 
     // Synthetic: a two-bone bent arm, a three-bone twist limb, a sphere on
@@ -436,6 +459,10 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // A cape pinned to a turning, moving box: same on native and wasm32
     // (bench-weights --det-hash under node), with and without rayon.
     ("cloth/moving", 0x4dc65d3ecb5bb98a, 0x4dc65d3ecb5bb98a),
+    // A T-shirt at rest at its flat pattern (rest_from_pattern, a seam
+    // angle) on the dress form: same on native and wasm32 (bench-weights
+    // --det-hash under node), with and without rayon.
+    ("cloth/rest", 0x4b9fb1aa487de31a, 0x4b9fb1aa487de31a),
 ];
 
 fn expected(name: &str) -> Option<u64> {

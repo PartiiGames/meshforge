@@ -324,3 +324,54 @@ fn densest_shape_matching_fits_the_estimate() {
     }
     assert!(fails.is_empty(), "{fails:?}");
 }
+
+const REST_PER_VERTEX: usize = meshforge::ops::cloth::budget::CLOTH_REST_BYTES_PER_VERTEX as usize;
+
+/// A rest apart from the start (`ClothSim::with_rest`): the rest data (a
+/// pattern's triangles and corners as `cloth_simulate` builds them from the
+/// corner UVs, or rest positions) and the build's rest scratch fit
+/// `CLOTH_REST_BYTES_PER_VERTEX` beside the cloth's own estimate.
+#[test]
+fn rest_peak_fits_the_estimate() {
+    use meshforge::ops::cloth::{ClothRest, RestPanels};
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let ball = ClothCollider::new(&Mesh::uv_sphere(0.3, 48, 24)).unwrap();
+    let mut fails = Vec::new();
+    for n in [40u32, 80, 120] {
+        let m = sheet(n, 1.2, 0.4, true);
+        for kind in ["pattern", "positions"] {
+            let base = CUR.load(Ordering::Relaxed);
+            PEAK.store(base, Ordering::Relaxed);
+            let rest = if kind == "pattern" {
+                let tris = m.to_triangles();
+                // Two panels (left and right halves), as UV islands.
+                let corners: Vec<[[f64; 2]; 3]> = tris
+                    .iter()
+                    .map(|t| {
+                        let right = t.iter().map(|&v| m.positions()[v as usize][0]).sum::<f32>() > 0.0;
+                        t.map(|v| {
+                            let p = m.positions()[v as usize];
+                            [p[0] as f64 + if right { 5.0 } else { 0.0 }, p[2] as f64]
+                        })
+                    })
+                    .collect();
+                ClothRest::from_panels(RestPanels::new(tris, corners, Vec::new()))
+            } else {
+                ClothRest::from_positions(m.positions().to_vec())
+            };
+            let mut sim = ClothSim::with_rest(&m, &rest, &[], &ClothOptions::default()).unwrap();
+            drop(rest);
+            for _ in 0..4 {
+                sim.step_frame(&[&ball]).unwrap();
+            }
+            let peak = (PEAK.load(Ordering::Relaxed) - base) as f64 / m.num_vertices() as f64;
+            drop(sim);
+            eprintln!("{kind} rest, triangle sheet {n}x{n}: peak {peak:.0} B/vertex");
+            let lim = (PER_VERTEX + REST_PER_VERTEX) as f64;
+            if peak > lim {
+                fails.push(format!("{kind} {n}: {peak:.0} > {lim:.0}"));
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{fails:?}");
+}

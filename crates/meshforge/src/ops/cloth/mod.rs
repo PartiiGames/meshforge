@@ -53,6 +53,7 @@ mod collide;
 pub mod presets;
 #[cfg(feature = "modifiers")]
 mod look;
+mod rest;
 mod selfcol;
 mod shape;
 pub mod shape_metrics;
@@ -61,6 +62,7 @@ pub mod gpu;
 
 pub use collide::{ClothCollider, ColliderHit};
 pub use presets::{fabric_preset, FabricPreset, FABRIC_PRESETS};
+pub use rest::{ClothRest, RestBend, RestMetric, RestPanels, SeamLength};
 #[cfg(all(feature = "modifiers", feature = "gltf", feature = "face"))]
 pub use look::look_frames_glb;
 #[cfg(feature = "modifiers")]
@@ -703,8 +705,24 @@ macro_rules! moving_frame_substeps {
 }
 
 impl ClothSim {
-    /// Prepares `mesh` as cloth with the vertices `pinned` held in place.
+    /// Prepares `mesh` as cloth with the vertices `pinned` held in place,
+    /// at rest in the shape it starts in.
     pub fn new(mesh: &Mesh, pinned: &[u32], opts: &ClothOptions) -> Result<ClothSim, ClothError> {
+        Self::build(mesh, pinned, opts, None)
+    }
+
+    /// Prepares `start` as cloth starting in its shape but at rest in
+    /// `rest`: its rest lengths and areas, rest angles and shape-matching
+    /// shape (see [`ClothRest`]; a cut garment rests at its pattern's
+    /// lengths, flat inside its panels). A rest that does not fit the mesh
+    /// (another topology or vertex count) is refused with
+    /// `BadOption("rest", why)`. `ClothRest::default()` is the start shape:
+    /// the same simulation as [`ClothSim::new`], bit for bit.
+    pub fn with_rest(start: &Mesh, rest: &ClothRest, pinned: &[u32], opts: &ClothOptions) -> Result<ClothSim, ClothError> {
+        Self::build(start, pinned, opts, Some(rest))
+    }
+
+    fn build(mesh: &Mesh, pinned: &[u32], opts: &ClothOptions, rest: Option<&ClothRest>) -> Result<ClothSim, ClothError> {
         opts.validate()?;
         if mesh.num_faces() == 0 {
             return Err(ClothError::NoFaces);
@@ -742,6 +760,12 @@ impl ClothSim {
             }
             is_pin[p as usize] = true;
         }
+        // The rest, checked against the mesh (`None`: the start shape, the
+        // build as without a rest).
+        let geo = match rest {
+            Some(r) => Some(rest::RestGeo::new(r, mesh, &x)?),
+            None => None,
+        };
         // Faces: vertex loops, fan triangles, areas.
         let mut tris: Vec<[u32; 3]> = Vec::with_capacity(mesh.num_faces() * 2);
         let mut area_v = vec![0.0f32; n];
@@ -756,7 +780,13 @@ impl ClothSim {
             let mut fa = 0.0f32;
             for k in 1..d - 1 {
                 let t = [loop_v[0], loop_v[k], loop_v[k + 1]];
-                let a = tri_area(x[t[0] as usize], x[t[1] as usize], x[t[2] as usize]);
+                let a = match &geo {
+                    None => tri_area(x[t[0] as usize], x[t[1] as usize], x[t[2] as usize]),
+                    Some(g) => {
+                        let c = g.tri[tris.len()];
+                        tri_area(c[0], c[1], c[2])
+                    }
+                };
                 fa += a;
                 for &v in &t {
                     area_v[v as usize] += a / 3.0;
@@ -836,7 +866,10 @@ impl ClothSim {
         for e in mesh.edges() {
             let (a, b) = mesh.edge_vertices(e);
             let (a, b) = (a.raw(), b.raw());
-            let l = length(sub(x[b as usize], x[a as usize]));
+            let l = match &geo {
+                None => length(sub(x[b as usize], x[a as usize])),
+                Some(g) => g.len(a, b),
+            };
             edges.push((a, b, l));
             let area = edge_area.get(&key(a, b)).copied().unwrap_or(0.0);
             let ks = if opts.stretch_scale.is_empty() {
@@ -852,7 +885,10 @@ impl ClothSim {
             }
         }
         for &(a, b, area) in &shear {
-            let l = length(sub(x[b as usize], x[a as usize]));
+            let l = match &geo {
+                None => length(sub(x[b as usize], x[a as usize])),
+                Some(g) => g.len(a, b),
+            };
             let ks = if opts.stretch_scale.is_empty() {
                 opts.shear
             } else {
@@ -904,9 +940,23 @@ impl ClothSim {
                 if v.iter().all(|&i| w[i as usize] == 0.0) {
                     continue;
                 }
-                let a1 = tri_area(x[x1 as usize], x[e0 as usize], x[e1 as usize]);
-                let a2 = tri_area(x[x2 as usize], x[e0 as usize], x[e1 as usize]);
-                let el = length(sub(x[e1 as usize], x[e0 as usize]));
+                let (a1, a2, el) = match &geo {
+                    None => (
+                        tri_area(x[x1 as usize], x[e0 as usize], x[e1 as usize]),
+                        tri_area(x[x2 as usize], x[e0 as usize], x[e1 as usize]),
+                        length(sub(x[e1 as usize], x[e0 as usize])),
+                    ),
+                    Some(g) => {
+                        // In the same corner order as without a rest (so a
+                        // rest equal to the start gives the same bits).
+                        let c = |t: u32, i: u32| g.corner(&tris, t, i);
+                        (
+                            tri_area(c(t1, x1), c(t1, e0), c(t1, e1)),
+                            tri_area(c(t2, x2), c(t2, e0), c(t2, e1)),
+                            g.len(e0, e1),
+                        )
+                    }
+                };
                 if a1 + a2 <= 0.0 || el <= 0.0 {
                     continue;
                 }
@@ -921,11 +971,27 @@ impl ClothSim {
                 if !(k > 0.0 && (inv_h2 / k).is_finite()) {
                     continue;
                 }
-                let Some((theta, _)) = dihedral(&x, v) else {
+                let theta = match &geo {
+                    None => dihedral(&x, v).map(|d| d.0),
+                    Some(g) => g.angle(&x, &tris, v, t1, t2),
+                };
+                let Some(theta) = theta else {
                     continue;
                 };
                 if theta.abs() < FLAT_REST {
-                    let p = v.map(|i| x[i as usize]);
+                    // The hinge's ends and opposite vertex at rest in each
+                    // triangle (one shape without a rest; a pattern's two
+                    // triangles across a seam lie in different panels).
+                    let ([pa, p0, p1], [pb, q0, q1]) = match &geo {
+                        None => {
+                            let p = v.map(|i| x[i as usize]);
+                            ([p[0], p[2], p[3]], [p[1], p[2], p[3]])
+                        }
+                        Some(g) => {
+                            let c = |t: u32, i: u32| g.corner(&tris, t, i);
+                            ([c(t1, x1), c(t1, e0), c(t1, e1)], [c(t2, x2), c(t2, e0), c(t2, e1)])
+                        }
+                    };
                     let cot = |a: Vec3, b: Vec3| {
                         let s = length(cross(a, b));
                         if s > 0.0 {
@@ -934,10 +1000,9 @@ impl ClothSim {
                             0.0
                         }
                     };
-                    let (pa, pb, p0, p1) = (p[0], p[1], p[2], p[3]);
                     // Angles at the edge's ends in the triangles with x1, x2.
-                    let at0 = [cot(sub(p1, p0), sub(pa, p0)), cot(sub(p1, p0), sub(pb, p0))];
-                    let at1 = [cot(sub(p0, p1), sub(pa, p1)), cot(sub(p0, p1), sub(pb, p1))];
+                    let at0 = [cot(sub(p1, p0), sub(pa, p0)), cot(sub(q1, q0), sub(pb, q0))];
+                    let at1 = [cot(sub(p0, p1), sub(pa, p1)), cot(sub(q0, q1), sub(pb, q1))];
                     let c = [
                         -(at0[0] + at1[0]),
                         -(at0[1] + at1[1]),
@@ -973,11 +1038,13 @@ impl ClothSim {
         let mut attach = Vec::new();
         if opts.attachments && !pinned_v.is_empty() {
             let mut links: Vec<(u32, u32, f32)> = edges.clone();
-            links.extend(
-                shear
-                    .iter()
-                    .map(|&(a, b, _)| (a, b, length(sub(x[b as usize], x[a as usize])))),
-            );
+            links.extend(shear.iter().map(|&(a, b, _)| {
+                let l = match &geo {
+                    None => length(sub(x[b as usize], x[a as usize])),
+                    Some(g) => g.len(a, b),
+                };
+                (a, b, l)
+            }));
             let mut adj_start = vec![0u32; n + 1];
             for &(a, b, _) in &links {
                 adj_start[a as usize + 1] += 1;
@@ -1057,7 +1124,9 @@ impl ClothSim {
 
         let bend = color(bend, |b| b.v, n);
         let iso = color(iso, |b| b.v, n);
-        let stiff = Self::build_stiff(opts, &x, &w, &area_v, &tris, &bend, &iso, h);
+        // Shape matching and bend links keep the start shape, or the rest's.
+        let shape_x = geo.as_ref().and_then(|g| g.shape).unwrap_or(&x);
+        let stiff = Self::build_stiff(opts, shape_x, &w, &area_v, &tris, &bend, &iso, h);
         let selfc = if opts.self_collision {
             let mut lens: Vec<f32> = edges.iter().map(|e| e.2).filter(|&l| l > 0.0).collect();
             let mean_edge = lens.iter().sum::<f32>() / lens.len().max(1) as f32;
@@ -1070,13 +1139,16 @@ impl ClothSim {
                 }
             };
             let median_edge = median(&mut lens);
-            let mut areas: Vec<f32> = tris
-                .iter()
-                .map(|t| {
-                    let (a, b, c) = (x[t[0] as usize], x[t[1] as usize], x[t[2] as usize]);
-                    0.5 * length(cross(sub(b, a), sub(c, a)))
-                })
-                .collect();
+            let mut areas: Vec<f32> = match &geo {
+                None => tris
+                    .iter()
+                    .map(|t| {
+                        let (a, b, c) = (x[t[0] as usize], x[t[1] as usize], x[t[2] as usize]);
+                        0.5 * length(cross(sub(b, a), sub(c, a)))
+                    })
+                    .collect(),
+                Some(g) => g.tri.iter().map(|c| tri_area(c[0], c[1], c[2])).collect(),
+            };
             let median_area = median(&mut areas);
             drop(areas);
             let edge = selfcol::contact_edge(mean_edge, median_edge, median_area);
@@ -1089,6 +1161,7 @@ impl ClothSim {
         } else {
             None
         };
+        drop(geo);
         let (blocks, small_blocks) = stretch_blocks(&stretch, n);
         Ok(ClothSim {
             // The scales are baked into the constraints above; the stored
@@ -2464,5 +2537,7 @@ fn solve_iso_lam(x: &mut [Point3], w: &[f32], c: &Colored<Iso>, lam: &mut [Vec3]
 mod tests;
 #[cfg(test)]
 mod tests_moving;
+#[cfg(test)]
+mod tests_rest;
 #[cfg(test)]
 mod tests_stiff;

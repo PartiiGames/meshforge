@@ -179,6 +179,11 @@ name = "cloth_sim_alloc"
 required-features = ["weights"]
 
 [[test]]
+name = "cloth_rest"
+# ops::cloth needs one of weights/command/boolean/decimate (as cloth_sim_alloc).
+required-features = ["weights"]
+
+[[test]]
 name = "cloth_stiff_moving"
 # ops::cloth needs one of weights/command/boolean/decimate (as cloth_sim_alloc).
 required-features = ["weights"]
@@ -250,4 +255,8 @@ required-features = ["gltf"]
 
 [[example]]
 name = "cloth_cap"
+required-features = ["command"]
+
+[[example]]
+name = "cloth_rest"
 required-features = ["command"]

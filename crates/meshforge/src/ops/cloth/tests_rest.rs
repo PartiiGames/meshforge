@@ -1,0 +1,312 @@
+//! Tests of a rest separate from the start shape (`ClothSim::with_rest`).
+use super::*;
+use crate::ops::garment::{sew_panels, Finish, Panel, PanelEdge, Seam, Seg, Sewn};
+use crate::Mesh;
+
+fn hash(p: &[Point3]) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    for q in p {
+        for c in q {
+            h ^= c.to_bits() as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    }
+    h
+}
+
+/// A rectangle panel `w` x `h` (counter-clockwise: bottom, right, top, left).
+fn rect(name: &str, w: f64, h: f64) -> Panel {
+    let e = |n: &str, a: [f64; 2], b: [f64; 2]| PanelEdge {
+        name: n.into(),
+        segs: vec![Seg::Line(a, b)],
+        finish: Finish::Seam,
+    };
+    Panel {
+        name: name.into(),
+        edges: vec![
+            e("bottom", [0.0, 0.0], [w, 0.0]),
+            e("right", [w, 0.0], [w, h]),
+            e("top", [w, h], [0.0, h]),
+            e("left", [0.0, h], [0.0, 0.0]),
+        ],
+    }
+}
+
+/// Two panels sewn side by side (A's right edge to B's left edge), `hb`
+/// B's height (A's is 0.2), laid flat in the XY plane facing +Z (A left of
+/// x = 0, B right of it), then bent by `bend(x, y) -> z`.
+fn book(hb: f64, bend: impl Fn(f32, f32) -> f32) -> (Sewn, Mesh) {
+    let s = sew_panels(&[rect("a", 0.2, 0.2), rect("b", 0.2, hb)], &[Seam { a: (0, 1), b: (1, 3) }], 0.02).unwrap();
+    let mut pos = vec![[0.0f32; 3]; s.vertex_count];
+    for (v, &(p, i)) in s.home.iter().enumerate() {
+        let q = s.panel_points[p as usize][i as usize];
+        let x = if p == 0 { q[0] - 0.2 } else { q[0] } as f32;
+        let y = q[1] as f32;
+        pos[v] = [x, y, bend(x, y)];
+    }
+    let idx: Vec<u32> = s.triangles.iter().flatten().copied().collect();
+    let m = Mesh::from_triangles(&pos, &idx).unwrap();
+    assert_eq!(m.vertex_slots(), s.vertex_count);
+    (s, m)
+}
+
+fn sheet(n: u32, size: f32) -> Mesh {
+    let w = n + 1;
+    let mut p = Vec::new();
+    for j in 0..=n {
+        for i in 0..=n {
+            let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
+            p.push([size * (u - 0.5), 1.0 + 0.03 * (7.0 * u).sin(), size * (v - 0.5)]);
+        }
+    }
+    let mut f = Vec::new();
+    for j in 0..n {
+        for i in 0..n {
+            let a = j * w + i;
+            f.push([a, a + w, a + w + 1, a + 1]);
+        }
+    }
+    Mesh::from_polygons(&p, &f).unwrap()
+}
+
+#[test]
+fn default_rest_and_rest_equal_to_start_are_new_bit_for_bit() {
+    let m = sheet(16, 0.6);
+    let opts = ClothOptions { bend: 1e-4, ..Default::default() };
+    let run = |mut s: ClothSim| {
+        for _ in 0..20 {
+            s.step_frame(&[]).unwrap();
+        }
+        hash(s.positions())
+    };
+    let pins = [0, 16];
+    let want = run(ClothSim::new(&m, &pins, &opts).unwrap());
+    assert_eq!(run(ClothSim::with_rest(&m, &ClothRest::default(), &pins, &opts).unwrap()), want);
+    let same = ClothRest::from_positions(m.positions().to_vec());
+    assert_eq!(run(ClothSim::with_rest(&m, &same, &pins, &opts).unwrap()), want);
+    let shape = ClothRest::default().with_bend(RestBend::Shape(m.positions().to_vec())).with_shape(m.positions().to_vec());
+    assert_eq!(run(ClothSim::with_rest(&m, &shape, &pins, &opts).unwrap()), want);
+    // A different rest changes the run.
+    let flat = ClothRest::default().with_bend(RestBend::Flat);
+    assert_ne!(run(ClothSim::with_rest(&m, &flat, &pins, &opts).unwrap()), want);
+}
+
+/// Expected rest length of every edge from the pattern, in f64: its length
+/// in its panel, a seam edge's by `rule` (sides by panel number).
+fn pattern_lengths(s: &Sewn, rule: SeamLength) -> HashMap<(u32, u32), f64> {
+    let mut sides: HashMap<(u32, u32), Vec<(u16, f64)>> = HashMap::new();
+    for (p, (pts, tris)) in s.panel_points.iter().zip(&s.panel_triangles).enumerate() {
+        let pv = &s.panel_vertex[p];
+        for t in tris {
+            for k in 0..3 {
+                let (a, b) = (t[k] as usize, t[(k + 1) % 3] as usize);
+                let l = ((pts[b][0] - pts[a][0]).powi(2) + (pts[b][1] - pts[a][1]).powi(2)).sqrt();
+                let (va, vb) = (pv[a], pv[b]);
+                let e = sides.entry((va.min(vb), va.max(vb))).or_default();
+                if !e.iter().any(|x| x.0 == p as u16) {
+                    e.push((p as u16, l));
+                }
+            }
+        }
+    }
+    sides
+        .into_iter()
+        .map(|(k, mut v)| {
+            v.sort_by(|a, b| a.0.cmp(&b.0));
+            let l = match (v.len(), rule) {
+                (1, _) => v[0].1,
+                (_, SeamLength::First) => v[0].1,
+                (_, SeamLength::Second) => v[1].1,
+                _ => 0.5 * (v[0].1 + v[1].1),
+            };
+            (k, l)
+        })
+        .collect()
+}
+
+#[test]
+fn pattern_rest_lengths_are_the_pattern_lengths() {
+    // B is 10 % taller than A: the seam is eased, so its two sides differ.
+    let (s, m) = book(0.22, |x, y| 0.3 * x * x + 0.1 * y * x.abs());
+    for rule in [SeamLength::Mean, SeamLength::First, SeamLength::Second] {
+        let rest = ClothRest::from_panels(RestPanels::from_sewn(&s).with_seam_length(rule));
+        let sim = ClothSim::with_rest(&m, &rest, &[], &ClothOptions::default()).unwrap();
+        let want = pattern_lengths(&s, rule);
+        assert_eq!(sim.edges.len(), want.len());
+        let mut seams = 0;
+        for &(a, b, l) in &sim.edges {
+            let w = want[&(a.min(b), a.max(b))];
+            // Rounded once from f64.
+            assert_eq!(l, w as f32, "edge {a}-{b}: {l} vs pattern {w}");
+        }
+        // The seam's sides really differ (0.2 vs 0.22 over the same count).
+        let sides = pattern_lengths(&s, SeamLength::First);
+        let other = pattern_lengths(&s, SeamLength::Second);
+        for (k, l) in &sides {
+            if (l - other[k]).abs() > 1e-9 {
+                seams += 1;
+                assert!((other[k] / l - 1.1).abs() < 1e-6, "{k:?}: {l} vs {}", other[k]);
+            }
+        }
+        assert!(seams >= 10, "{seams} seam edges");
+    }
+}
+
+#[test]
+fn flat_rest_takes_the_isometric_model_everywhere() {
+    // Placed curved: without a rest most hinges are dihedral.
+    let (s, m) = book(0.2, |x, _| 0.8 * x * x);
+    let opts = ClothOptions::default();
+    let start = ClothSim::new(&m, &[], &opts).unwrap();
+    assert!(start.bend.items.len() > start.iso.items.len(), "start: {} dihedral, {} iso", start.bend.items.len(), start.iso.items.len());
+    let flat = ClothSim::with_rest(&m, &ClothRest::from_panels(RestPanels::from_sewn(&s)), &[], &opts).unwrap();
+    assert_eq!(flat.bend.items.len(), 0);
+    assert_eq!(flat.iso.items.len(), start.bend.items.len() + start.iso.items.len());
+    // A seam angle: the seam's hinges (one per seam edge) take the dihedral
+    // model at that angle, the rest stay flat.
+    let seam_edges = s.edge_points[0][1].len() - 1;
+    let r = ClothRest::from_panels(RestPanels::from_sewn(&s)).with_seam_bend(0.5);
+    let sim = ClothSim::with_rest(&m, &r, &[], &opts).unwrap();
+    assert_eq!(sim.bend.items.len(), seam_edges);
+    assert!(sim.bend.items.iter().all(|b| b.rest.abs() == 0.5));
+    // Panel ids from corner continuity (UV islands) give the same split.
+    let mut p = RestPanels::from_sewn(&s);
+    p.panel.clear();
+    let sim2 = ClothSim::with_rest(&m, &ClothRest::from_panels(p).with_seam_bend(0.5), &[], &opts).unwrap();
+    assert_eq!(sim2.bend.items.len(), seam_edges);
+    assert_eq!(hash(sim2.positions()), hash(sim.positions()));
+}
+
+/// Mean unit normal of the triangles of panel `p`.
+fn panel_normal(s: &Sewn, x: &[Point3], p: u16) -> Vec3 {
+    let mut n = [0.0f32; 3];
+    for (t, &tp) in s.triangles.iter().zip(&s.triangle_panel) {
+        if tp == p {
+            let c = cross(sub(x[t[1] as usize], x[t[0] as usize]), sub(x[t[2] as usize], x[t[0] as usize]));
+            n = add(n, c);
+        }
+    }
+    scale(n, 1.0 / length(n))
+}
+
+#[test]
+fn seam_rest_angle_is_honoured_and_convex_positive() {
+    let (s, m) = book(0.2, |_, _| 0.0);
+    let opts = ClothOptions {
+        gravity: [0.0; 3],
+        bend: 2e-3,
+        ..Default::default()
+    };
+    for deg in [60.0f32, -60.0, 0.0] {
+        let r = ClothRest::from_panels(RestPanels::from_sewn(&s)).with_seam_bend(deg.to_radians());
+        let mut sim = ClothSim::with_rest(&m, &r, &[], &opts).unwrap();
+        for _ in 0..96 {
+            sim.step_frame(&[]).unwrap();
+        }
+        let x = sim.positions();
+        let (na, nb) = (panel_normal(&s, x, 0), panel_normal(&s, x, 1));
+        let angle = dot(na, nb).clamp(-1.0, 1.0).acos().to_degrees();
+        assert!((angle - deg.abs()).abs() < 0.08 * deg.abs() + 1.0, "{deg}: normals {angle:.2} deg apart");
+        // Convex towards the normals (+Z at the start): the seam is the
+        // ridge, in front of the panels' far edges.
+        let seam_z: f32 = s.edge_points[0][1].iter().map(|&i| x[s.panel_vertex[0][i as usize] as usize][2]).sum::<f32>()
+            / s.edge_points[0][1].len() as f32;
+        let far_z: f32 = s.edge_points[0][3].iter().map(|&i| x[s.panel_vertex[0][i as usize] as usize][2]).sum::<f32>()
+            / s.edge_points[0][3].len() as f32;
+        if deg > 0.0 {
+            assert!(seam_z > far_z + 0.05, "{deg}: seam z {seam_z} vs far edge {far_z}");
+        } else if deg < 0.0 {
+            assert!(seam_z < far_z - 0.05, "{deg}: seam z {seam_z} vs far edge {far_z}");
+        }
+    }
+}
+
+#[test]
+fn given_hinge_angles_and_flat_rest_flatten_a_curved_start() {
+    let (s, m) = book(0.2, |x, _| 1.5 * x * x);
+    let opts = ClothOptions { gravity: [0.0; 3], bend: 1e-3, ..Default::default() };
+    // The angle between the two panels' mean normals (degrees).
+    let sag = |sim: &ClothSim| {
+        let x = sim.positions();
+        dot(panel_normal(&s, x, 0), panel_normal(&s, x, 1)).clamp(-1.0, 1.0).acos().to_degrees()
+    };
+    let run = |r: Option<ClothRest>| {
+        let mut sim = match r {
+            Some(r) => ClothSim::with_rest(&m, &r, &[], &opts).unwrap(),
+            None => ClothSim::new(&m, &[], &opts).unwrap(),
+        };
+        let before = sag(&sim);
+        for _ in 0..96 {
+            sim.step_frame(&[]).unwrap();
+        }
+        (before, sag(&sim))
+    };
+    let (b0, kept) = run(None);
+    assert!(b0 > 25.0 && (kept - b0).abs() < 0.1 * b0, "start rest keeps its curve: {b0} -> {kept}");
+    let (_, flat) = run(Some(ClothRest::from_panels(RestPanels::from_sewn(&s))));
+    assert!(flat < 0.1 * b0, "flat rest flattens: {b0} -> {flat}");
+    // Hinges named with no angle are flat too: an empty list is Flat.
+    let (_, h) = run(Some(ClothRest::from_panels(RestPanels::from_sewn(&s)).with_bend(RestBend::Hinges(Vec::new()))));
+    assert!(h < 0.1 * b0, "{h}");
+}
+
+#[test]
+fn a_rest_that_does_not_fit_is_refused() {
+    let (s, m) = book(0.2, |_, _| 0.0);
+    let opts = ClothOptions::default();
+    let refused = |r: ClothRest, needle: &str| {
+        match ClothSim::with_rest(&m, &r, &[], &opts) {
+            Err(ClothError::BadOption("rest", why)) => assert!(why.contains(needle), "{why:?} lacks {needle:?}"),
+            other => panic!("expected a rest refusal with {needle:?}, got {:?}", other.map(|_| ())),
+        }
+    };
+    let n = m.vertex_slots();
+    refused(ClothRest::from_positions(vec![[0.0; 3]; n - 1]), "vertex slots");
+    let mut bad = m.positions().to_vec();
+    bad[3][1] = f32::NAN;
+    refused(ClothRest::from_positions(bad), "non-finite");
+    let mut p = RestPanels::from_sewn(&s);
+    p.triangles.pop();
+    p.corners.pop();
+    p.panel.pop();
+    refused(ClothRest::from_panels(p), "triangles");
+    let mut p = RestPanels::from_sewn(&s);
+    p.triangles[0] = [0, 1, n as u32 + 5];
+    refused(ClothRest::from_panels(p), "not a live vertex");
+    let mut p = RestPanels::from_sewn(&s);
+    p.triangles.swap(0, 1);
+    p.triangles[0].swap(0, 1); // still a set of the mesh's triangles: fine
+    assert!(ClothSim::with_rest(&m, &ClothRest::from_panels(p), &[], &opts).is_ok());
+    let mut p = RestPanels::from_sewn(&s);
+    let t = p.triangles[0];
+    p.triangles[0] = [t[0], t[1], (t[2] + 7) % n as u32];
+    refused(ClothRest::from_panels(p), "not a pattern triangle");
+    // Quads have no pattern triangles.
+    let q = sheet(4, 0.5);
+    let tris: Vec<[u32; 3]> = vec![[0, 1, 6]; q.num_faces()];
+    let r = ClothRest::from_panels(RestPanels::new(tris, vec![[[0.0; 2]; 3]; q.num_faces()], Vec::new()));
+    match ClothSim::with_rest(&q, &r, &[], &opts) {
+        Err(ClothError::BadOption("rest", why)) => assert!(why.contains("corners") || why.contains("repeats"), "{why}"),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    refused(ClothRest::default().with_seam_bend(0.3), "seam_bend needs a pattern");
+    refused(ClothRest::default().with_bend(RestBend::Rest), "RestMetric::Positions");
+    refused(ClothRest::from_panels(RestPanels::from_sewn(&s)).with_seam_bend(4.0), "[-pi, pi]");
+    refused(ClothRest::default().with_bend(RestBend::Hinges(vec![([0, n as u32], 0.1)])), "hinge");
+    refused(ClothRest::default().with_shape(vec![[0.0; 3]; 3]), "shape-matching shape");
+}
+
+#[test]
+fn pattern_rest_is_deterministic() {
+    let (s, m) = book(0.21, |x, y| 0.2 * x * y);
+    let opts = ClothOptions::default();
+    let r = ClothRest::from_panels(RestPanels::from_sewn(&s)).with_seam_bend(0.2);
+    let run = || {
+        let mut sim = ClothSim::with_rest(&m, &r, &[0], &opts).unwrap();
+        for _ in 0..12 {
+            sim.step_frame(&[]).unwrap();
+        }
+        hash(sim.positions())
+    };
+    assert_eq!(run(), run());
+}

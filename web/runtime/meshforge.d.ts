@@ -2277,6 +2277,14 @@ declare module "meshforge" {
     shape_radius?: number;
     /** Shape-matching cluster sizes, each 3x the last, solved coarsest first. Default 3. Range >= 1, <= 4. */
     shape_levels?: number;
+    /** An object with the cloth's vertex slots and faces whose shape is the cloth's rest: its edge lengths and areas (unless rest_from_pattern) and, by default, its bending angles; the cloth starts where it is. */
+    rest_object?: string;
+    /** Rest at the flat sewing pattern: the corner UVs (uv0) are pattern metres, as garment writes them, so every edge rests at its length in its panel (a seam edge at the mean of its two sides), flat by default; seams are where the UVs break. Triangles only. Default false. */
+    rest_from_pattern?: boolean;
+    /** Rest bending angles: flat (cut cloth), start (the shape it starts in) or rest_object (its angles). Default: rest_object with one, else flat with rest_from_pattern, else start. */
+    rest_bend?: "flat" | "start" | "rest_object";
+    /** With rest_from_pattern: rest angle across seams in degrees, positive convex seen from the side the faces face (as on a ball); default as rest_bend. Range >= -180, <= 180. */
+    seam_bend_deg?: number;
   }
   /** Adds a hair object: guide strands grown straight along the smooth normal of a mesh (Blender's Generate Hair Curves). Roots are attached to the surface's triangles and spread evenly (stratified, seeded). Returns hair {kind, strands, points, points_per_strand, surface, length [min, mean, max], radius, colored}. Hair objects take hair_* ops, query, export_glb (LINES primitive with _RADIUS), rename_object and delete_object; mesh ops refuse them.
    *  @example {"count":300,"length":0.15,"name":"guides","object":"head","op":"hair_generate","points":8} */

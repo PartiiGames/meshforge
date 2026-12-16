@@ -3116,6 +3116,34 @@ A stiff hat without pins on a round head form is balanced like a ball on
 a ball: pin its band and bind it to the head (`pin`, `pin_to`) as an app
 keeps a hat on.
 
+**Rest apart from the start (garments cut from flat panels).** Without
+these fields the cloth rests in the shape it starts in: every edge's rest
+length and every hinge's rest angle are measured on the mesh as it is.
+`rest_from_pattern: true` rests it at its flat sewing pattern instead: the
+corner UVs (`uv0`) are pattern metres, as `garment` writes them, so every
+edge rests at its length in its own panel (a seam edge whose two sides
+differ at their mean), every triangle's mass and stiffness weights come
+from its pattern area, and the strain reported (`max_strain`,
+`p95_strain`) is against the pattern. Seams are where the UVs break; the
+mesh must be triangles. Inside each panel it is flat at rest by default
+(cut cloth), so it settles under its own weight instead of holding the
+shape it was placed in; `seam_bend_deg` gives the seams a rest angle
+(positive convex seen from the side the faces face, as on a ball).
+`rest_object` names an object with the cloth's topology (a `duplicate`
+with only its vertices moved) whose shape is the rest: its lengths, and
+by default its angles. `rest_bend` picks the rest angles: `flat`, `start`
+or `rest_object`. Shape matching keeps the start shape either way. A flat
+hinge takes the cheaper isometric bending model, so a flat rest also
+costs less per frame (a 1.6k-vertex crown: 24 against 29 ms a frame on
+a head, indicative). Measured (`examples/cloth_rest.rs`): a T-shirt
+sewn from its pattern, pinned at the shoulders and settled on the dress
+form, holds every size along the cloth (front and back width and
+length, sleeve width and length) within 0.6 % of the pattern with
+`rest_from_pattern`, against up to 1.2 % resting at its placed shape,
+and up to 3.9 % when the placement is 4 % too large (0.4 % with the
+pattern rest). The rest adds about 0.5 KiB per vertex to the memory
+budget.
+
 Ripple measure (`meshforge::ops::cloth::shape_metrics`): per region,
 each vertex's offset from 8 rounds of umbrella smoothing of the surface,
 along its normal, less that offset smoothed the same way, now minus at
