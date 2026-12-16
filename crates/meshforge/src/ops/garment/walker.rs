@@ -14,9 +14,9 @@
 //!   (`libm` trigonometry, so every platform gets the same bits), so any
 //!   whole number of cycles returns to the same pose exactly.
 //! - [`run_loop`]: the garment ([`WornGarment`], or [`tshirt`] sized to the
-//!   body by [`BodyParams::tshirt_params`]) settles in the rest pose (arms
-//!   [`REST_ARM_DEG`] below horizontal, or aimed at the garment's cuffs by
-//!   [`CapsuleBody::aim_arms_at_sleeves`]) while the limbs grow in from
+//!   body by [`BodyParams::tshirt_params`] and sewn around its arms) settles
+//!   in the rest pose (arms [`REST_ARM_DEG`] below horizontal, or aimed at a
+//!   ready garment's cuffs by [`CapsuleBody::aim_arms_at_sleeves`]) while the limbs grow in from
 //!   thinner, its pins are then bound to the torso, the
 //!   motion ramps in, `cycles` cycles run and the last one is kept, in the
 //!   garment's own vertex order, with a per-frame report and how well it
@@ -786,6 +786,12 @@ impl CapsuleBody {
         }
     }
 
+    /// Sets both upper arms' rest pose to `below_horizontal_deg` below
+    /// horizontal, straight out to the sides (as [`CapsuleBody::form_with_arms`]).
+    pub fn set_rest_arms(&mut self, below_horizontal_deg: f32) {
+        self.rest_arms = [((90.0 - below_horizontal_deg).to_radians(), 0.0); 2];
+    }
+
     /// Aims each upper arm's rest pose at a point (left, right; `None`
     /// keeps it): the arm runs from its shoulder joint towards the point.
     pub fn aim_arms(&mut self, at: [Option<Point3>; 2]) {
@@ -834,6 +840,23 @@ impl CapsuleBody {
     /// The torso (with the neck) at rest: a form for [`tshirt`].
     pub fn torso(&self) -> (&[Point3], &[[u32; 3]]) {
         (&self.parts[0].local, &self.parts[0].triangles)
+    }
+
+    /// The torso with both upper arms, `arm_deg` below horizontal (straight
+    /// out to the sides, full size), as one triangle list of three closed
+    /// shells: a form for [`tshirt`] that sews the sleeves around the arms
+    /// (it takes arms up to 45 degrees below horizontal).
+    pub fn form_with_arms(&self, arm_deg: f32) -> (Vec<Point3>, Vec<[u32; 3]>) {
+        let abd = (90.0 - arm_deg).to_radians();
+        let j = Joints { shoulder_abd: [abd, abd], ..Joints::default() };
+        let posed = self.posed(&j, 1.0);
+        let (mut pos, mut tris) = (Vec::new(), Vec::new());
+        for k in [0, 1, 5] {
+            let off = pos.len() as u32;
+            pos.extend_from_slice(&posed[k]);
+            tris.extend(self.parts[k].triangles.iter().map(|t| t.map(|v| v + off)));
+        }
+        (pos, tris)
     }
 
     fn torso_frame(&self, j: &Joints, w: f32) -> Frame {
@@ -973,11 +996,15 @@ impl WornGarment {
     }
 }
 
-/// A [`tshirt`] sized to `body` ([`BodyParams::tshirt_params`]) and placed
-/// on its torso.
+/// A [`tshirt`] sized to `body` ([`BodyParams::tshirt_params`]) and sewn
+/// around its torso and upper arms held [`REST_ARM_DEG`] below horizontal
+/// ([`CapsuleBody::form_with_arms`]), the body's default rest pose: the
+/// sleeves start around the arms, the panels clear of each other (on the
+/// torso alone the placer's sleeves cross the body panels at the
+/// underarms, and the crossed layers then hold a pucker there).
 pub fn tshirt_for(body: &CapsuleBody, target_vertices: u32) -> Result<Garment, WalkError> {
-    let (p, t) = body.torso();
-    Ok(tshirt(&body.params.tshirt_params(target_vertices), Some((p, t)))?)
+    let (p, t) = body.form_with_arms(REST_ARM_DEG);
+    Ok(tshirt(&body.params.tshirt_params(target_vertices), Some((&p, &t)))?)
 }
 
 /// How the loop is run; see [`run_loop`].
@@ -1690,8 +1717,11 @@ mod tests {
         let mut b = CapsuleBody::new(&BodyParams::default()).unwrap();
         let g = tshirt_for(&b, 1500).unwrap();
         assert!(g.fit_warning().is_none(), "{:?}", g.fit_warning());
-        let cuffs = b.aim_arms_at_sleeves(&g.positions, &g.triangles).unwrap();
-        assert!(cuffs[0].unwrap()[0] > 0.2 && cuffs[1].unwrap()[0] < -0.2, "{cuffs:?}");
+        // Sewn around the arms: no panel passes through another.
+        assert_eq!(crate::ops::cloth::crossings_triangles(&g.positions, &g.triangles), Vec::<[u32; 2]>::new());
+        // The sleeves' cuffs lie out along the rest arms.
+        let cuffs = border_loop_centres(&g.positions, &g.triangles);
+        assert!(cuffs.iter().any(|c| c[0] > 0.25) && cuffs.iter().any(|c| c[0] < -0.25), "{cuffs:?}");
         let start = b.posed(&b.rest_joints(), LoopParams::default().grow_from);
         let cols: Vec<ClothCollider> = b
             .parts
@@ -1701,6 +1731,8 @@ mod tests {
             .collect();
         assert_eq!(inside_count(&g.positions, &cols), 0);
         assert!(!g.pins.is_empty());
+        let aimed = b.aim_arms_at_sleeves(&g.positions, &g.triangles).unwrap();
+        assert!(aimed[0].unwrap()[0] > 0.2 && aimed[1].unwrap()[0] < -0.2, "{aimed:?}");
         // A bad index or position is refused, not a panic, and changes nothing.
         let before = b.rest_joints();
         assert!(b.aim_arms_at_sleeves(&g.positions, &[[0, 1, g.positions.len() as u32]]).is_err());

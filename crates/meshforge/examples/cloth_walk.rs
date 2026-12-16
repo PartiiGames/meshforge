@@ -9,7 +9,7 @@
 //!     [--verts 6000 | --garment shirt.obj [--pins pins.txt]]
 //!     [--substeps 64] [--friction 0.5] [--thickness 0.002] [--bend B] [--shear S] [--damping D]
 //!     [--stretch K] [--density D] [--cap H (sleeve cap height)]
-//!     [--no-self] [--amp A] [--arm-swing DEG] [--hang DEG] [--timed] [--out DIR] [--rest-out DIR]
+//!     [--no-self] [--amp A] [--arm-swing DEG] [--hang DEG] [--form-arms DEG | --torso-only] [--timed] [--out DIR] [--rest-out DIR]
 //! ```
 //!
 //! Cloth: the light jersey measured on hatlab's tee (cotton preset, density
@@ -111,7 +111,7 @@ fn main() {
     o.self_collision = true;
     let (mut motion, mut verts, mut out, mut garment, mut pins_file) = ("sway".to_string(), 6000u32, None, None, None);
     let (mut amp, mut arm_swing, mut timed, mut rest_out) = (1.0f32, None::<f32>, false, None::<String>);
-    let (mut cap, mut hang) = (None::<f32>, None::<f32>);
+    let (mut cap, mut hang, mut form_arms, mut torso_only) = (None::<f32>, None::<f32>, None::<f32>, false);
     let mut k = 1;
     while k < a.len() {
         let flag = a[k].as_str();
@@ -119,6 +119,7 @@ fn main() {
             "--crossings" => lp.crossings = true,
             "--no-self" => o.self_collision = false,
             "--timed" => timed = true,
+            "--torso-only" => torso_only = true,
             _ => {
                 let v = a.get(k + 1).unwrap_or_else(|| panic!("{flag} needs a value")).clone();
                 let f = || v.parse::<f32>().unwrap_or_else(|_| panic!("{flag}: not a number: {v}"));
@@ -150,6 +151,7 @@ fn main() {
                     "--density" => o.density = f(),
                     "--cap" => cap = Some(f()),
                     "--hang" => hang = Some(f()),
+                    "--form-arms" => form_arms = Some(f()),
                     "--amp" => amp = f(),
                     "--arm-swing" => arm_swing = Some(f()),
                     "--out" => out = Some(v.clone()),
@@ -209,7 +211,18 @@ fn main() {
             if let Some(c) = cap {
                 tp.cap_height = c;
             }
-            let g = meshforge::ops::garment::tshirt(&tp, Some(body.torso())).unwrap_or_else(|e| panic!("{e}"));
+            let g = if torso_only {
+                // The placement on the torso alone (the arms then aimed at
+                // the cuffs), for comparison.
+                meshforge::ops::garment::tshirt(&tp, Some(body.torso()))
+            } else {
+                // Sewn around the body's upper arms, which start there.
+                let deg = form_arms.unwrap_or(REST_ARM_DEG);
+                body.set_rest_arms(deg);
+                let (fp, ft) = body.form_with_arms(deg);
+                meshforge::ops::garment::tshirt(&tp, Some((&fp, &ft)))
+            }
+            .unwrap_or_else(|e| panic!("{e}"));
             let fit = format!(",\"shirt_p95_strain\":{:.5},\"shirt_max_strain\":{:.5}", g.p95_strain, g.max_strain);
             (WornGarment::from_tshirt(&g), fit)
         }
@@ -229,7 +242,12 @@ fn main() {
             write!(input_crossings, ",\"dress_form_shirt_crossings\":{n}").unwrap();
         }
     }
-    let cuffs = body.aim_arms_at_sleeves(&wg.positions, &wg.triangles).unwrap_or_else(|e| panic!("{e}"));
+    // A ready garment or the torso-only placement: aim the arms at the cuffs.
+    let cuffs = if garment.is_some() || torso_only {
+        body.aim_arms_at_sleeves(&wg.positions, &wg.triangles).unwrap_or_else(|e| panic!("{e}"))
+    } else {
+        [None, None]
+    };
     let rj = body.rest_joints();
     eprintln!(
         "arms aimed at the cuffs {cuffs:?}: out {:.1}/{:.1} deg, forward {:.1}/{:.1} deg",
