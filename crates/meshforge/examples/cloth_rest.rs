@@ -9,14 +9,18 @@
 //! - `tshirt`: the T-shirt pattern sewn, placed on the dress form (as
 //!   placed, or inflated by `--inflate` as a rough placement), pinned at the
 //!   shoulders and settled: sizes along the cloth (material lines fixed in
-//!   the pattern) and strain against the pattern, for today's path
-//!   (rest = start) and the pattern rest.
+//!   the pattern), strain against the pattern and crossings, for today's
+//!   path (rest = start), the pattern rest (`pattern`: flat bend, bending
+//!   model by the target) and the pattern rest with the bending model by
+//!   the start (`pattern_start`, `BendModel::Start`). On the dress form
+//!   with arms (the `garment` command's default); `--arms 0`: the armless
+//!   form.
 //!
 //! Prints one JSON object per run. `--out DIR` also writes each run's
 //! frames (`<name>.bin`, f32 LE, frames x vertices x 3) and the faces.
 //!
 //!   cargo run --release --example cloth_rest -- crown [--frames N] [--seam-scale K] [--out DIR]
-//!   cargo run --release --example cloth_rest -- tshirt [--inflate 0.04] [--frames N] [--out DIR]
+//!   cargo run --release --example cloth_rest -- tshirt [--inflate 0.04] [--arms 0|1] [--frames N] [--out DIR]
 
 #[path = "support/crown.rs"]
 mod crown;
@@ -293,8 +297,9 @@ fn tshirt_cmd(args: &[String], out: &Out) {
     let verts: u32 = arg(args, "--vertices").map_or(3000, |v| v.parse().unwrap());
     let mut tp = TshirtParams::default();
     tp.target_vertices = verts;
-    // --arms 1: the form with arms (the garment command's default form).
-    let arms = arg(args, "--arms").is_some_and(|v| v == "1");
+    // The form with arms (the garment command's default); --arms 0: the
+    // armless form.
+    let arms = arg(args, "--arms").is_none_or(|v| v != "0");
     let (fp, ft) = if arms { dress_form_with_arms(48) } else { dress_form(48) };
     let g = tshirt(&tp, Some((&fp[..], &ft[..]))).unwrap();
     let s = &g.sewn;

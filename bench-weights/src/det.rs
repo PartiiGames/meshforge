@@ -196,9 +196,21 @@ fn cloth_moving_hash() -> u64 {
 /// seams. The garment's placement goes through libm, so native, wasm32,
 /// rayon and no-rayon agree.
 fn cloth_rest_hash() -> u64 {
-    let batch = r#"[{"op":"garment","kind":"dress_form"},{"op":"garment","kind":"tshirt","form":"dress_form","target_vertices":600},{"op":"cloth_simulate","object":"tshirt","colliders":["dress_form"],"pin":{"tag":"shoulders"},"rest_from_pattern":true,"seam_bend_deg":10,"frames":8,"substeps":8,"until_rest":false}]"#;
+    cloth_rest_hash_with("")
+}
+
+/// The same with the bending model picked by the start
+/// (`bend_model_from: "start"`): hinges bent at the start stay dihedral.
+fn cloth_rest_start_hash() -> u64 {
+    cloth_rest_hash_with(r#","bend_model_from":"start""#)
+}
+
+fn cloth_rest_hash_with(extra: &str) -> u64 {
+    let batch = format!(
+        r#"[{{"op":"garment","kind":"dress_form"}},{{"op":"garment","kind":"tshirt","form":"dress_form","target_vertices":600}},{{"op":"cloth_simulate","object":"tshirt","colliders":["dress_form"],"pin":{{"tag":"shoulders"}},"rest_from_pattern":true,"seam_bend_deg":10,"frames":8,"substeps":8,"until_rest":false{extra}}}]"#
+    );
     let mut s = meshforge::command::Session::new();
-    let out = s.apply_json(batch);
+    let out = s.apply_json(&batch);
     assert!(out.starts_with(r#"{"ok":true"#), "{out}");
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     for x in s.preview_buffers("tshirt", false).unwrap().positions {
@@ -218,6 +230,7 @@ pub fn run() {
     println!("    (\"cloth/self\", 0x{:016x}),", cloth_self_hash());
     println!("    (\"cloth/moving\", 0x{:016x}),", cloth_moving_hash());
     println!("    (\"cloth/rest\", 0x{:016x}),", cloth_rest_hash());
+    println!("    (\"cloth/rest_start\", 0x{:016x}),", cloth_rest_start_hash());
     let Some(d) = dir() else {
         println!("SKIP: testdata/cc0 not found");
         return;

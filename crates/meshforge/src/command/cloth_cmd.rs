@@ -388,6 +388,16 @@ impl Session {
         let mut r = ClothRest::default().with_bend(bend);
         r.metric = metric;
         r.seam_bend = seam;
+        // The model choice only matters where the rest angles can differ
+        // from the start's.
+        if a.bend_model_from.is_some() && !(pattern || has_rest || matches!(a.rest_bend, Some(ClothRestBend::Flat))) {
+            return Err(CommandError::invalid_with(
+                "bend_model_from",
+                "the rest angles are the start's, so both choices pick the same models",
+                "with rest_from_pattern, rest_object, or rest_bend flat",
+                "give rest_from_pattern, rest_object or rest_bend (flat) with bend_model_from, or leave it out",
+            ));
+        }
         if a.bend_model_from == Some(ClothBendModelFrom::Start) {
             r.bend_model = BendModel::Start;
         }

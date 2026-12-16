@@ -1040,4 +1040,14 @@ fn bend_model_from_start_changes_the_flat_rest_run() {
     let mut s = Session::new();
     ok(&mut s, json!({"op":"create_primitive","kind":"grid","name":"cloth","nx":4,"ny":4,"size_x":0.5,"size_y":0.5}));
     err(&mut s, json!({"op":"cloth_simulate","object":"cloth","bend_model_from":"sideways","frames":1}));
+    // Only with a rest whose angles can differ from the start's.
+    for extra in [json!({}), json!({"rest_bend":"start"})] {
+        let mut cmd = json!({"op":"cloth_simulate","object":"cloth","bend_model_from":"start","frames":1});
+        for (k, v) in extra.as_object().unwrap() {
+            cmd[k] = v.clone();
+        }
+        let e = err(&mut s, cmd);
+        assert_eq!(e["field"], "bend_model_from", "{e}");
+    }
+    ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","bend_model_from":"start","rest_bend":"flat","frames":1}));
 }

@@ -4199,12 +4199,15 @@ costs less per frame (a 1.6k-vertex crown: 24 against 29 ms a frame on
 a head, indicative). By default (`bend_model_from: "target"`) every hinge
 flat at rest is isometric; `bend_model_from: "start"` picks the model by
 the start's angle as well, so a hinge bent at the start but flat at rest
-keeps the dihedral model and bends towards flat. Measured (`examples/cloth_rest.rs`): a T-shirt
+keeps the dihedral model and bends towards flat (more dihedral hinges:
+slower per frame). It needs a rest whose angles can differ from the
+start (`rest_from_pattern`, `rest_object`, or `rest_bend` other than
+`start`). Measured (`examples/cloth_rest.rs`): a T-shirt
 sewn from its pattern, pinned at the shoulders and settled on the dress
-form, holds every size along the cloth (front and back width and
-length, sleeve width and length) within 0.6 % of the pattern with
-`rest_from_pattern`, against up to 1.2 % resting at its placed shape,
-and up to 3.9 % when the placement is 4 % too large (0.4 % with the
+form (with arms), holds every size along the cloth (front and back width
+and length, sleeve width and length) within 0.6 % of the pattern with
+`rest_from_pattern`, against up to 1.1 % resting at its placed shape,
+and up to 3.9 % when the placement is 4 % too large (0.6 % with the
 pattern rest). The rest adds about 0.5 KiB per vertex to the memory
 budget.
 

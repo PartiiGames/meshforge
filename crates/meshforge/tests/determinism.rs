@@ -207,9 +207,21 @@ fn cloth_fan_hash() -> u64 {
 /// seams. The garment's placement goes through libm, so native, wasm32,
 /// rayon and no-rayon agree.
 fn cloth_rest_hash() -> u64 {
-    let batch = r#"[{"op":"garment","kind":"dress_form"},{"op":"garment","kind":"tshirt","form":"dress_form","target_vertices":600},{"op":"cloth_simulate","object":"tshirt","colliders":["dress_form"],"pin":{"tag":"shoulders"},"rest_from_pattern":true,"seam_bend_deg":10,"frames":8,"substeps":8,"until_rest":false}]"#;
+    cloth_rest_hash_with("")
+}
+
+/// The same with the bending model picked by the start
+/// (`bend_model_from: "start"`): hinges bent at the start stay dihedral.
+fn cloth_rest_start_hash() -> u64 {
+    cloth_rest_hash_with(r#","bend_model_from":"start""#)
+}
+
+fn cloth_rest_hash_with(extra: &str) -> u64 {
+    let batch = format!(
+        r#"[{{"op":"garment","kind":"dress_form"}},{{"op":"garment","kind":"tshirt","form":"dress_form","target_vertices":600}},{{"op":"cloth_simulate","object":"tshirt","colliders":["dress_form"],"pin":{{"tag":"shoulders"}},"rest_from_pattern":true,"seam_bend_deg":10,"frames":8,"substeps":8,"until_rest":false{extra}}}]"#
+    );
     let mut s = meshforge::command::Session::new();
-    let out = s.apply_json(batch);
+    let out = s.apply_json(&batch);
     assert!(out.starts_with(r#"{"ok":true"#), "{out}");
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     for x in s.preview_buffers("tshirt", false).unwrap().positions {
@@ -253,6 +265,11 @@ fn cases() -> Vec<Case> {
     v.push(Case {
         name: "cloth/rest".to_string(),
         run: Box::new(cloth_rest_hash),
+    });
+    #[cfg(feature = "command")]
+    v.push(Case {
+        name: "cloth/rest_start".to_string(),
+        run: Box::new(cloth_rest_start_hash),
     });
 
     // Synthetic: a two-bone bent arm, a three-bone twist limb, a sphere on
@@ -463,6 +480,9 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // angle) on the dress form: same on native and wasm32 (bench-weights
     // --det-hash under node), with and without rayon.
     ("cloth/rest", 0x4e7ffa66278fc8cb, 0x4e7ffa66278fc8cb),
+    // The same with bend_model_from "start" (hinges bent at the start
+    // stay dihedral): same on native and wasm32, with and without rayon.
+    ("cloth/rest_start", 0xa53483d7d6036562, 0xa53483d7d6036562),
 ];
 
 fn expected(name: &str) -> Option<u64> {

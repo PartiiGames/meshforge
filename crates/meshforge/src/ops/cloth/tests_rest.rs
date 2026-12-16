@@ -422,8 +422,25 @@ fn bend_model_by_the_start_keeps_bent_hinges_dihedral() {
     assert_eq!(by_start.bend.items.len(), start.bend.items.len());
     assert_eq!(by_start.iso.items.len(), start.iso.items.len());
     assert!(by_start.bend.items.iter().all(|b| b.rest == 0.0));
-    let batches = |c: &ClothSim| c.bend.ranges.len() + c.iso.ranges.len();
-    assert_ne!(batches(&target), batches(&by_start), "batches {} vs {}", batches(&target), batches(&by_start));
+    // The choices batch differently; each colour batch is independent: no two of its
+    // hinges share a vertex (so a batch's projections never race).
+    for sim in [&target, &by_start] {
+        // (The overflow range past MAX_COLORS is solved one by one.)
+        let check = |ranges: &[(usize, usize)], serial: usize, v: &dyn Fn(usize) -> [u32; 4]| {
+            for &(a, b) in ranges.iter().filter(|r| r.0 < serial) {
+                let mut seen = std::collections::HashSet::new();
+                for i in a..b {
+                    for x in v(i).into_iter().filter(|&x| x != u32::MAX) {
+                        assert!(seen.insert(x), "vertex {x} twice in batch {a}..{b}");
+                    }
+                }
+            }
+        };
+        check(&sim.bend.ranges, sim.bend.serial_from, &|i| sim.bend.items[i].v);
+        check(&sim.iso.ranges, sim.iso.serial_from, &|i| sim.iso.items[i].v);
+        let total: usize = sim.bend.ranges.iter().chain(&sim.iso.ranges).map(|r| r.1 - r.0).sum();
+        assert_eq!(total, sim.bend.items.len() + sim.iso.items.len());
+    }
     // A given shape decides instead of the start: a flat one makes them
     // all isometric again.
     let flat_shape: Vec<Point3> = m.positions().iter().map(|p| [p[0], p[1], 0.0]).collect();

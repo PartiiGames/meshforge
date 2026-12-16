@@ -16,7 +16,8 @@
 //!   [`sew_panels`](crate::ops::garment::sew_panels)).
 //! - [`RestMetric::Positions`]: a rest mesh of the same topology.
 //! - [`RestBend::Flat`]: every hinge flat at rest (cut cloth); with it
-//!   every hinge takes the isometric bending model, the cheaper one.
+//!   every hinge takes the isometric bending model, the cheaper one, by
+//!   default ([`BendModel::Start`] keeps hinges bent at the start dihedral).
 //! - [`ClothRest::seam_bend`]: the rest angle across seams (hinges whose
 //!   two triangles are in different panels).
 //! - [`ClothRest::shape`]: the shape that shape matching keeps (a cap's
@@ -145,7 +146,8 @@ pub enum RestBend {
     #[default]
     Start,
     /// Flat everywhere (cut cloth): every hinge takes the isometric
-    /// bending model.
+    /// bending model by default ([`BendModel::Target`]); with
+    /// [`BendModel::Start`] those bent at the start stay dihedral.
     Flat,
     /// The angles of the [`RestMetric::Positions`] shape (needs it).
     Rest,
