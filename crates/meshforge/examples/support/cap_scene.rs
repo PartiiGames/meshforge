@@ -445,6 +445,8 @@ impl Default for CapRun {
 /// What a cap run gives: the cloth every frame (frame 0 = rest), the
 /// colliders' poses, times, and the scene.
 pub struct CapResult {
+    /// The run's `--res`.
+    pub res: usize,
     pub cap: Cap,
     pub frames: Vec<Vec<Point3>>,
     pub poses: Vec<(f32, f32)>,
@@ -503,6 +505,7 @@ pub fn run_cap(r: &CapRun) -> CapResult {
     let refs: Vec<&ClothCollider> = cols.iter().collect();
     let rep = sim.report(&refs);
     CapResult {
+        res: r.res,
         frames,
         poses,
         frame_ms,
@@ -552,6 +555,56 @@ pub struct CapShape {
     pub fold_rest_deg: f32,
     /// Largest jump of one vertex between frames (mm; a fling).
     pub max_jump: f32,
+    /// Back sign changes on lines and stencils of fixed length
+    /// ([`spaced_lines`]: the same physical lines and the same curvature
+    /// stencil at any mesh resolution), last frame and worst frame.
+    pub back_changes_spaced: usize,
+    pub back_changes_spaced_worst: usize,
+}
+
+/// The resolution the stiff cap was tuned at (2,161 vertices): the sign
+/// counts on [`spaced_lines`] sample every resolution at this one's density.
+pub const SPACED_RES: usize = 18;
+
+/// The back lines thinned to the density of the res-[`SPACED_RES`] cap,
+/// for sign counts that compare across mesh resolutions: a line or vertex is
+/// kept where `floor(index * ratio)` steps up (`ratio` = 18 / res, at most
+/// 1), meridians and ring arcs counted apart. So at res 18 every line and
+/// vertex is kept, and at res 36 every second one: the curvature stencil is
+/// then about the res-18 edge long (5 mm), not one edge, and the lines
+/// are about as many. The curvature of a ripple of height `a` over a
+/// stencil `h` is about `2a / h²`: with one-edge stencils a fixed threshold
+/// counts ever smaller ripples as the mesh gets finer (at 3.4 mm edges,
+/// res 28, `RIPPLE_CURVATURE` is crossed by 12 µm).
+pub fn spaced_lines(rest: &[Point3], lines: &[VertexLine], ratio: f32) -> Vec<VertexLine> {
+    let ratio = ratio.min(1.0);
+    let step = |i: usize| (i as f32 * ratio).floor() as i64;
+    let (mut nm, mut na) = (0usize, 0usize);
+    let (mut lm, mut la) = (-1i64, -1i64);
+    let mut out = Vec::new();
+    for l in lines {
+        let (zmin, zmax) = l.verts.iter().fold((f32::MAX, f32::MIN), |a, &v| (a.0.min(rest[v as usize][2]), a.1.max(rest[v as usize][2])));
+        let (n, last) = if zmax - zmin > 0.01 { (&mut nm, &mut lm) } else { (&mut na, &mut la) };
+        let k = step(*n);
+        *n += 1;
+        if k == *last {
+            continue;
+        }
+        *last = k;
+        let mut verts = Vec::new();
+        let mut lv = -1i64;
+        for (i, &v) in l.verts.iter().enumerate() {
+            let s = step(i);
+            if s != lv {
+                verts.push(v);
+                lv = s;
+            }
+        }
+        if verts.len() >= 3 {
+            out.push(VertexLine { verts, closed: false });
+        }
+    }
+    out
 }
 
 pub fn cap_shape(r: &CapResult) -> CapShape {
@@ -567,6 +620,9 @@ pub fn cap_shape(r: &CapResult) -> CapShape {
     let back_changes = changes(last, &c.back_lines);
     let front_changes = changes(last, &c.front_lines);
     let back_changes_worst = r.frames.iter().skip(1).map(|fr| changes(fr, &c.back_lines)).max().unwrap_or(0);
+    let spaced = spaced_lines(rest, &c.back_lines, SPACED_RES as f32 / r.res as f32);
+    let back_changes_spaced = changes(last, &spaced);
+    let back_changes_spaced_worst = r.frames.iter().skip(1).map(|fr| changes(fr, &spaced)).max().unwrap_or(0);
     let (_, back_dev_max) = rigid_deviation(rest, last, &all, &back);
     let head_frame = |f: usize| -> Vec<Point3> { r.frames[f].iter().map(|&p| unposed(p, r.poses[f])).collect() };
     let droop = |f: usize| -> (f32, f32) {
@@ -613,6 +669,8 @@ pub fn cap_shape(r: &CapResult) -> CapShape {
         fold_max_deg: fx.to_degrees(),
         fold_rest_deg: f0.to_degrees(),
         max_jump: max_jump * 1e3,
+        back_changes_spaced,
+        back_changes_spaced_worst,
     }
 }
 

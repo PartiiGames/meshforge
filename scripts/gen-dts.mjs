@@ -474,7 +474,7 @@ const API = `declare module "meshforge" {
     bend?: number;
     /** Velocity damping, 1/s. */
     damping?: number;
-    /** Distance kept from colliders, m. Default 0.005. */
+    /** Distance kept from colliders, m. Default 0.005. Stiff cloth (shapeStiffness, no selfCollision) rests between half and the whole of it from a collider. */
     thickness?: number;
     /** Coulomb friction against colliders. Default 0.5. */
     friction?: number;
@@ -495,10 +495,13 @@ const API = `declare module "meshforge" {
      * Shape matching (1/s², 0 = off): the cloth holds its modelled shape (a
      * cap's crown, a hat's brim) at few substeps. One number for every
      * vertex, or one per vertex. The stiff presets set it (twill 3e4,
-     * twill_structured and felt 1e5) unless given. CPU only.
+     * twill_structured and felt 1e5) unless given. Touching cloth rests
+     * between half and the whole thickness from a collider. With
+     * selfCollision the strain where it touches grows on finer meshes. CPU
+     * only.
      */
     shapeStiffness?: number | Float32Array | number[];
-    /** Smallest shape-matching cluster radius, m (default 4 mean edges; at least one mean edge). */
+    /** Smallest shape-matching cluster radius, m (default a tenth of the square root of the stiff area; at least one mean edge). */
     shapeRadius?: number;
     /** Cluster sizes, each 3x the last (1..4, default 3). */
     shapeLevels?: number;

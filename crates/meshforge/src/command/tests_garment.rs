@@ -302,7 +302,7 @@ fn cap_positions_hash_is_pinned() {
     assert_eq!(format!("{h:x}"), CAP_POS_FNV);
 }
 
-const CAP_POS_FNV: &str = "eb836620588cfb49";
+const CAP_POS_FNV: &str = "8ae14c8595e6aeb0";
 
 #[test]
 fn dress_form_arms_are_optional_and_only_for_the_form() {

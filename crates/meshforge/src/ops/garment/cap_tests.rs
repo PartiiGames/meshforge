@@ -262,7 +262,7 @@ fn fnv_bits(w: &[u32]) -> u64 {
 
 /// The 1,500-vertex structured cap's position hash (native; the command's
 /// cap is pinned in wasm too: `cap_positions_hash_is_pinned`).
-const CAP_HASH: &str = "d935d2bf13d021f3";
+const CAP_HASH: &str = "36cccc4881556a9a";
 
 /// A custom pattern of straight-line outlines (the way user panels come
 /// in): the built-in six panels flattened to polylines and renamed.

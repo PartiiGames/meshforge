@@ -108,16 +108,16 @@
 //! head; soft, 0.091 m, 5 mm, all of the crown on the head. Seams: largest
 //! turn 30° structured (one kink on the centre back seam, where the panels
 //! put back on the head meet the blocked front's) and 22° soft; roughness
-//! 0.32 / 0.17 mm on / off the seams structured, 0.14 / 0.12 soft (before
+//! 0.31 / 0.17 mm on / off the seams structured, 0.14 / 0.12 soft (before
 //! the smoothing: 50° and 70°, 0.63 / 0.20 and 0.93 / 0.65). Five panels:
 //! the scaled 120° front panel's seams still hook at two vertices (134°
 //! structured, 154° soft), a drafting fault (open).
 //!
 //! **Off the head** (`Cap::off_head`): set on a table with no head and no
 //! pins and settled under gravity with the wearing options. Measured (3,000
-//! vertices, 240 frames): a structured cap keeps its crown within 1.7 %
-//! and its front within 1.5 mm, ripple at most 0.4 mm; a soft one loses
-//! only about 2.3 % (ripple at most 0.4 mm). A real soft cap settles more:
+//! vertices, 240 frames): a structured cap keeps its crown within 1.3 %
+//! and its front within 1.1 mm, ripple at most 0.3 mm; a soft one loses
+//! only about 1.8 % (ripple at most 0.3 mm). A real soft cap settles more:
 //! its fabric's bending rest is flat, so its crown dents under its own
 //! weight. Here the cloth's bending rest is the shape on the head (the
 //! solver takes rest and start from one mesh), and twill barely stretches,
@@ -1211,7 +1211,7 @@ pub const COMPRESSION_WARNING: f64 = 0.05;
 
 /// A seam whose largest turn ([`CapMeasure::seam_turn_max`], per seam)
 /// is over this (degrees) is reported in [`Cap::warnings`]: a smooth
-/// crown's seams turn under 30°.
+/// crown's seams turn about 30° at most.
 pub const SEAM_TURN_WARNING: f64 = 60.0;
 
 /// Taubin passes on the relaxed shape, before the solver takes it as its
