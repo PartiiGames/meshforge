@@ -197,6 +197,10 @@ impl TshirtParams {
 /// visibly stretched: [`Garment::fit_warning`].
 pub const STRAIN_WARNING: f32 = 0.1;
 
+/// Neck stretch (placed neckline over its pattern length) above which a
+/// shirt warns: the studio's 1 % size bar.
+pub const NECK_STRETCH_WARNING: f32 = 1.01;
+
 impl Garment {
     /// A warning when the shirt starts strained (p95 strain over
     /// [`STRAIN_WARNING`]: its sizes do not suit the form), else `None`.
@@ -213,6 +217,12 @@ impl Garment {
             w.push(format!(
                 "the shirt starts with {} triangle pairs passing through each other (sharp folds the relaxation could not open); turn on self_collision in cloth_simulate, or try other sizes",
                 self.crossings
+            ));
+        }
+        if self.neck_stretch > NECK_STRETCH_WARNING {
+            w.push(format!(
+                "neck_width is too small for this form: the neckline has to stretch {:.0} % to go round the form's neck at any height; use a larger neck_width",
+                (self.neck_stretch - 1.0) * 100.0
             ));
         }
         let asked = self.fit.waist_inset() as f32;
@@ -750,6 +760,11 @@ pub struct Garment {
     /// are opened; 0 on the forms and options tested (a warning
     /// otherwise).
     pub crossings: usize,
+    /// The neckline as placed over its pattern length: 1 when the form has
+    /// a height where the neck ring fits (the usual case), more when even
+    /// at the form's top it is longer (the form's neck is too thick for
+    /// `neck_width`; a warning).
+    pub neck_stretch: f32,
 }
 
 /// Estimated vertices of the pattern meshed at spacing `h`.
@@ -826,7 +841,7 @@ pub fn tshirt(
     // every resolution gets the same shirt) and relaxes briefly.
     let coarse_n = p.target_vertices.min(COARSE_VERTICES);
     let mut level = Level::new(p, &pat, coarse_n)?;
-    let placed = place(p, &pat, &level.sewn, &fit, &depth, &arms)?;
+    let (placed, neck_stretch) = place(p, &pat, &level.sewn, &fit, &depth, &arms, &colliders[0])?;
     let placed_strain = level.strain(&placed).into_iter().fold(0.0, f64::max);
     let mut x = placed;
     let pins_c = pick_pins(&level.sewn, &x, &fit);
@@ -905,6 +920,7 @@ pub fn tshirt(
         waist_inset: waist.inset as f32,
         fit: p.fit,
         crossings,
+        neck_stretch: neck_stretch as f32,
     })
 }
 
@@ -1301,7 +1317,8 @@ fn place(
     fit: &FormFit,
     depth: &DepthMap,
     arms: &[Arm],
-) -> Result<Vec<[f64; 3]>, GarmentError> {
+    torso: &ClothCollider,
+) -> Result<(Vec<[f64; 3]>, f64), GarmentError> {
     let w = p.chest as f64 / 4.0;
     let (nw, sw, hy, drop) = (
         p.neck_width as f64 / 2.0,
@@ -1432,6 +1449,10 @@ fn place(
             }
         }
     }
+    // The neckline goes round the form's neck at its pattern length, the
+    // body near it following (before the sleeves, which hang from the
+    // armholes).
+    let neck_stretch = fit_neck(p, sewn, &mut x, torso, depth, sh.y_hps, fit.height_at(0.0) as f64);
     // Sleeves: each column of the sleeve runs straight from its cap point
     // on the armhole, out and down along the sleeve axis, the ring
     // narrowing from the armhole loop to the pattern's width.
@@ -1526,12 +1547,234 @@ fn place(
     if x.iter().any(|q| q.iter().any(|c| !c.is_finite())) {
         return Err(GarmentError::BadPattern("a vertex was not placed".into()));
     }
-    Ok(x)
+    Ok((x, neck_stretch))
 }
 
-/// The shoulder seams' vertices that rest on the form.
+/// Samples of the neck ring (around the 2 pi of the loop).
+const NECK_RING_SAMPLES: usize = 360;
+/// How far down the body the neckline's move fades out (m; at most 0.9 of
+/// the shoulder seam).
+const NECK_BLEND: f64 = 0.08;
+
+/// Puts the neckline (front and back neck edges, one loop) on a ring round
+/// the form at its pattern length, and moves the body near it with it.
+///
+/// The ring at side height `y` runs round the form's neck: at each angle
+/// it drops below `y` as far as the pattern's neckline drops below the
+/// shoulder line at that point of the loop, and sits `CLEAR` outside the
+/// form along a horizontal ray from the neck's centre line. It is shorter
+/// the higher it goes (the neck narrows); `y` is the lowest height from
+/// the shoulder line (`y_lo`) up to just under the form's top (`y_top`)
+/// where it is as long as the pattern, so its sides (the high shoulder
+/// points, pinned) are where it meets the shoulder line. Returns the ring
+/// length over the pattern's (1 unless no height fits; less than 1 when
+/// the ring at the shoulder line is already shorter, a loose neckline).
+fn fit_neck(
+    p: &TshirtParams,
+    sewn: &Sewn,
+    x: &mut [[f64; 3]],
+    torso: &ClothCollider,
+    depth: &DepthMap,
+    y_lo: f64,
+    y_top: f64,
+) -> f64 {
+    const NECK: usize = 4;
+    let hy = p.length as f64;
+    let (fe, be) = (&sewn.edge_points[FRONT][NECK], &sewn.edge_points[BACK][NECK]);
+    let gid = |pi: usize, l: u32| sewn.panel_vertex[pi][l as usize];
+    // The loop: front from its +X end, then back from the front's end.
+    let mut back: Vec<u32> = be.clone();
+    if gid(BACK, back[0]) != gid(FRONT, fe[fe.len() - 1]) {
+        back.reverse();
+    }
+    if gid(BACK, back[0]) != gid(FRONT, fe[fe.len() - 1])
+        || gid(BACK, back[back.len() - 1]) != gid(FRONT, fe[0])
+    {
+        return 1.0;
+    }
+    // (global vertex, pattern arc from the loop's start, drop below the
+    // shoulder line, angle)
+    let mut lp = 0.0;
+    let mut loop_v: Vec<(u32, f64, f64, f64)> = Vec::new();
+    for (pi, pts, start) in [(FRONT, &fe[..], 0usize), (BACK, &back[..], 1usize)] {
+        let pp = &sewn.panel_points[pi];
+        let mut part = 0.0;
+        let mut acc = vec![0.0];
+        for w in pts.windows(2) {
+            let (a, b) = (pp[w[0] as usize], pp[w[1] as usize]);
+            part += ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
+            acc.push(part);
+        }
+        let phi0 = if pi == FRONT { core::f64::consts::FRAC_PI_2 } else { -core::f64::consts::FRAC_PI_2 };
+        for (i, &l) in pts.iter().enumerate().skip(start) {
+            if pi == BACK && i == pts.len() - 1 {
+                break;
+            }
+            let f = if part > 0.0 { acc[i] / part } else { 0.0 };
+            let q = pp[l as usize];
+            loop_v.push((gid(pi, l), lp + acc[i], (hy - q[1]).max(0.0), phi0 - core::f64::consts::PI * f));
+        }
+        lp += part;
+    }
+    if lp <= 0.0 || loop_v.len() < 4 {
+        return 1.0;
+    }
+    // Drop at any angle (the loop's angles fall from pi/2 to -3pi/2).
+    let drop_at = |phi: f64| -> f64 {
+        let n = loop_v.len();
+        for i in 0..n {
+            let (a, b) = (loop_v[i], loop_v[(i + 1) % n]);
+            let pb = if i + 1 == n { b.3 - 2.0 * core::f64::consts::PI } else { b.3 };
+            if phi <= a.3 && phi >= pb {
+                let t = if a.3 > pb { (a.3 - phi) / (a.3 - pb) } else { 0.0 };
+                return a.2 + (b.2 - a.2) * t;
+            }
+        }
+        loop_v[0].2
+    };
+    let ring = |ys: f64, k: f64| -> Vec<[f64; 3]> {
+        let df = depth.depth(0.0, ys as f32, false);
+        let db = depth.depth(0.0, ys as f32, true);
+        let cz = if df.is_finite() && db.is_finite() { (df as f64 - db as f64) / 2.0 } else { 0.0 };
+        (0..NECK_RING_SAMPLES)
+            .map(|j| {
+                let phi = core::f64::consts::FRAC_PI_2
+                    - 2.0 * core::f64::consts::PI * j as f64 / NECK_RING_SAMPLES as f64;
+                let y = ys - k * drop_at(phi);
+                let dir = [libm::sin(phi), 0.0, libm::cos(phi)];
+                let at = |t: f64| [dir[0] * t, y, cz + dir[2] * t];
+                // March out until CLEAR outside the form.
+                let mut t = 0.0;
+                while t < 0.5 {
+                    let q = at(t);
+                    let sd = torso
+                        .query([q[0] as f32, q[1] as f32, q[2] as f32], 0.5)
+                        .map_or(1.0, |h| h.signed_distance as f64);
+                    if sd >= CLEAR {
+                        break;
+                    }
+                    t += ((CLEAR - sd) * 0.5).max(0.001);
+                }
+                at(t)
+            })
+            .collect()
+    };
+    let length = |r: &[[f64; 3]]| -> f64 {
+        (0..r.len())
+            .map(|i| {
+                let (a, b) = (r[i], r[(i + 1) % r.len()]);
+                ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+            })
+            .sum()
+    };
+    // First the neckline's drop below the shoulder line flattens (the
+    // front and back ride up the neck, the high shoulder points staying on
+    // the shoulder line); if even a level ring there is too long, it rises.
+    let y_hi = (y_top - 0.01).max(y_lo);
+    let fits = |ys: f64, k: f64| length(&ring(ys, k)) <= lp;
+    let bisect = |mut lo: f64, mut hi: f64, too_long_at_lo: &dyn Fn(f64) -> bool| {
+        for _ in 0..30 {
+            let mid = 0.5 * (lo + hi);
+            if too_long_at_lo(mid) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        hi
+    };
+    let (ys, k) = if fits(y_lo, 1.0) {
+        (y_lo, 1.0)
+    } else if fits(y_lo, 0.0) {
+        // k from 1 down: the largest k that fits.
+        let k = 1.0 - bisect(0.0, 1.0, &|t| !fits(y_lo, 1.0 - t));
+        (y_lo, k)
+    } else if fits(y_hi, 0.0) {
+        (bisect(y_lo, y_hi, &|y| !fits(y, 0.0)), 0.0)
+    } else {
+        (y_hi, 0.0)
+    };
+    #[cfg(test)]
+    if std::env::var_os("NECK_DEBUG").is_some() {
+        println!("NECKFIT ys {ys:.4} (shoulder line {y_lo:.4}, top {y_top:.4}) drop kept {k:.3}");
+    }
+    let r = ring(ys, k);
+    let lr = length(&r);
+    // Arc along the ring.
+    let mut acc = vec![0.0];
+    for i in 1..=r.len() {
+        let (a, b) = (r[i - 1], r[i % r.len()]);
+        let d = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+        acc.push(acc[i - 1] + d);
+    }
+    let on_ring = |f: f64| -> [f64; 3] {
+        let s = f * lr;
+        let i = acc.partition_point(|&v| v < s).clamp(1, r.len());
+        let t = if acc[i] > acc[i - 1] { (s - acc[i - 1]) / (acc[i] - acc[i - 1]) } else { 0.0 };
+        let (a, b) = (r[i - 1], r[i % r.len()]);
+        [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * t)
+    };
+    // The loop's moves, by welded vertex.
+    let mut moved = vec![false; x.len()];
+    let mut mv = vec![[0.0f64; 3]; x.len()];
+    for &(g, s, _, _) in &loop_v {
+        let q = on_ring(s / lp);
+        let g = g as usize;
+        mv[g] = [0, 1, 2].map(|k| q[k] - x[g][k]);
+        moved[g] = true;
+    }
+    // The body near the neckline follows: per panel, inverse-distance
+    // weights over its neck points (in its own pattern coordinates), the
+    // move fading out over `blend` from the nearest.
+    let seam = ((p.shoulder_width - p.neck_width) as f64 / 2.0).hypot(p.shoulder_drop as f64);
+    let blend = NECK_BLEND.min(0.9 * seam);
+    let mut out = x.to_vec();
+    for &(g, _, _, _) in &loop_v {
+        let g = g as usize;
+        out[g] = [0, 1, 2].map(|k| x[g][k] + mv[g][k]);
+    }
+    let mut done = moved.clone();
+    for (pi, pts) in [(FRONT, fe), (BACK, be)] {
+        let pp = &sewn.panel_points[pi];
+        let neck: Vec<([f64; 2], [f64; 3])> = pts
+            .iter()
+            .map(|&l| (pp[l as usize], mv[gid(pi, l) as usize]))
+            .collect();
+        for (l, q) in pp.iter().enumerate() {
+            let g = sewn.panel_vertex[pi][l] as usize;
+            if done[g] {
+                continue;
+            }
+            done[g] = true;
+            let mut dmin = f64::INFINITY;
+            let (mut ws, mut acc) = (0.0, [0.0; 3]);
+            for (c, m) in &neck {
+                let d2 = (q[0] - c[0]).powi(2) + (q[1] - c[1]).powi(2);
+                dmin = dmin.min(d2.sqrt());
+                let w = 1.0 / (d2 + 1e-4);
+                ws += w;
+                for k in 0..3 {
+                    acc[k] += w * m[k];
+                }
+            }
+            let fade = 1.0 - smoothstep(0.0, blend, dmin);
+            if fade > 0.0 && ws > 0.0 {
+                out[g] = [0, 1, 2].map(|k| x[g][k] + fade * acc[k] / ws);
+            }
+        }
+    }
+    x.copy_from_slice(&out);
+    (lr / lp).max(0.0)
+}
+
+/// The shoulder seams' vertices that rest on the form, and the high
+/// shoulder points (the neckline's ends, on the neck ring).
 fn pick_pins(sewn: &Sewn, x: &[[f64; 3]], fit: &FormFit) -> Vec<u32> {
     let mut pins = Vec::new();
+    let neck = &sewn.edge_points[FRONT][4];
+    for l in [neck[0], neck[neck.len() - 1]] {
+        pins.push(sewn.panel_vertex[FRONT][l as usize]);
+    }
     for e in [3usize, 5] {
         for &l in &sewn.edge_points[FRONT][e] {
             let g = sewn.panel_vertex[FRONT][l as usize];
@@ -3209,7 +3452,7 @@ mod tests {
                 let level = Level::new(&p, &pat, p.target_vertices.min(COARSE_VERTICES)).unwrap();
                 let tris = &level.sewn.triangles;
                 let neck = |x: &[[f64; 3]]| sizes_at(&level.sewn, tris, &super::super::to_points(x)).0[2];
-                let placed = place(&p, &pat, &level.sewn, &fit, &depth, &arms).unwrap();
+                let placed = place(&p, &pat, &level.sewn, &fit, &depth, &arms, &cols[0]).unwrap().0;
                 let pins = pick_pins(&level.sewn, &placed, &fit);
                 let mut with = placed.clone();
                 relax(&mut with, &level.edges, &pins, &cols, CLEAR, COARSE_ITERATIONS);
@@ -3219,7 +3462,7 @@ mod tests {
                 relax(&mut form_free, &level.edges, &[], &cols, CLEAR, COARSE_ITERATIONS);
                 let mut long = placed.clone();
                 relax(&mut long, &level.edges, &pins, &cols, CLEAR, COARSE_ITERATIONS * 8);
-                println!("NECK2 {name} neck_width {nw}: relaxed form no pins {:.4}, relaxed 8x iterations {:.4}", neck(&form_free).1, neck(&long).1);
+                println!("NECK2 {name} neck_width {nw}: relaxed form no pins {:.4}, relaxed 8x iterations {:.4}, neck_stretch {:.4}", neck(&form_free).1, neck(&long).1, tshirt(&p, Some((&f.0, &f.1))).unwrap().neck_stretch);
                 let mut free = placed.clone();
                 relax(&mut free, &level.edges, &[], &[], CLEAR, COARSE_ITERATIONS);
                 let g = tshirt(&p, Some((&f.0, &f.1))).unwrap();
@@ -3306,9 +3549,9 @@ mod tests {
     #[ignore = "probe: prints NECKGRID lines"]
     fn neck_loop_grid() {
         for (name, f) in forms() {
-            for nw in [0.17f32, 0.19, 0.21] {
-                for nd in [0.075f32, 0.10, 0.125] {
-                    for bd in [0.02f32, 0.04] {
+            for nw in [0.17f32, 0.19, 0.21, 0.23, 0.25] {
+                for nd in [0.03f32, 0.05, 0.075] {
+                    for bd in [0.02f32] {
                         let p = TshirtParams { neck_width: nw, neck_depth: nd, back_neck_depth: bd, ..Default::default() };
                         if p.validate().is_err() {
                             continue;
