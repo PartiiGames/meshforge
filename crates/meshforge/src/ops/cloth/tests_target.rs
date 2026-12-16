@@ -38,7 +38,9 @@ const R: f32 = 0.3;
 
 /// The sphere of radius `R` at the origin as a target surface.
 fn ball_target(strength: f32) -> ClothTarget {
-    let ball = Mesh::uv_sphere(R, 48, 24);
+    // Fine enough that its facets sit within 0.1 mm of the sphere (48 x 24
+    // facets sag about 1.3 mm, which would swamp the gaps measured below).
+    let ball = Mesh::uv_sphere(R, 192, 96);
     let pos = ball.positions().to_vec();
     let tris: Vec<[u32; 3]> = ball
         .faces()
@@ -50,11 +52,11 @@ fn ball_target(strength: f32) -> ClothTarget {
     ClothTarget::new(pos, tris, strength, 0.1)
 }
 
-/// A 40 cm sheet 2 cm above the ball's top, no gravity, pulled at
-/// `strength` 1/s for `frames` frames: its positions, the centre's height
-/// each frame and the last report.
-fn drape(strength: f32, frames: u32) -> (Vec<Point3>, Vec<f32>, ClothReport) {
-    let m = sheet(32, 0.4, R + 0.02);
+/// A `size` sheet 2 cm above the target ball's top, no gravity and no
+/// collider (the pull alone), at `strength` 1/s for `frames` frames: its
+/// positions, the centre's height each frame and the last report.
+fn drape(size: f32, strength: f32, frames: u32) -> (Vec<Point3>, Vec<f32>, ClothReport) {
+    let m = sheet(32, size, R + 0.02);
     let o = ClothOptions { gravity: [0.0; 3], substeps: 16, target: Some(ball_target(strength)), ..ClothOptions::default() };
     let mut s = ClothSim::new(&m, &[], &o).unwrap();
     let centre = (16 * 33 + 16) as usize;
@@ -67,35 +69,64 @@ fn drape(strength: f32, frames: u32) -> (Vec<Point3>, Vec<f32>, ClothReport) {
     (s.positions().to_vec(), h, r)
 }
 
+/// Sorted distances of `x` from the target ball's surface.
+fn gaps(x: &[Point3]) -> Vec<f32> {
+    let mut g: Vec<f32> = x.iter().map(|p| (length(*p) - R).abs()).collect();
+    g.sort_by(f32::total_cmp);
+    g
+}
+
 #[test]
-fn a_sheet_settles_onto_a_sphere_cap_keeping_its_folds() {
-    let (x, h, r) = drape(4.0, 96);
-    let d = r.target_distance.expect("target distance");
-    // Near the surface where it can lie on it: a flat sheet cannot cover a
-    // sphere's cap without folds, so its edges stand off, but most of it
-    // lies on the ball.
-    let mut along: Vec<f32> = x.iter().map(|p| (length(*p) - R).abs()).collect();
-    along.sort_by(f32::total_cmp);
-    let median = along[along.len() / 2];
-    assert!(median < 1e-3, "median distance {median} m; {d:?}");
-    assert!(d.p95 < 0.01, "{d:?}");
-    // Its lengths held, not stretched onto the ball: folds, not strain.
-    assert!(r.p95_strain < 0.03, "p95 strain {} {d:?}", r.p95_strain);
-    assert!(d.max > 1e-3, "no folds left: {d:?}");
-    // The centre comes down steadily onto the ball and stops there: no
-    // overshoot below the surface, no ringing.
+fn a_small_sheet_settles_onto_a_sphere_cap_without_overshoot() {
+    // 20 cm on a 30 cm ball: lying on it takes under 2 % strain at the rim.
+    let (x, h, r) = drape(0.2, 20.0, 96);
+    let g = gaps(&x);
+    assert!(g[g.len() / 2] < 1e-3 && g[g.len() * 19 / 20] < 2e-3, "median {} p95 {}", g[g.len() / 2], g[g.len() * 19 / 20]);
+    assert!(r.p95_strain < 0.02, "p95 strain {}", r.p95_strain);
+    // The centre comes down steadily and stops on the surface: it never
+    // rises, never passes the surface, and does not ring.
     for w in h.windows(2) {
         assert!(w[1] <= w[0] + 1e-6, "centre rose: {h:?}");
     }
-    assert!(h.iter().all(|&y| y > R - 1e-4), "centre went inside the ball: {h:?}");
-    assert!((h[h.len() - 1] - R).abs() < 1e-3, "centre at {} for {R}", h[h.len() - 1]);
+    assert!(h.iter().all(|&y| y > R - 1e-4), "centre passed the surface: {h:?}");
+    assert!((h[h.len() - 1] - R).abs() < 5e-4, "centre at {} for {R}", h[h.len() - 1]);
     assert!(r.rms_speed < 0.01, "still moving at {} m/s", r.rms_speed);
+    let d = r.target_distance.expect("target distance");
+    assert!(d.mean < 1e-3, "{d:?}");
+}
+
+#[test]
+fn a_large_sheet_keeps_its_folds() {
+    // 40 cm on a 30 cm ball: lying flat on it would squeeze the rim about
+    // 7 %. A weak pull leaves that to the cloth, which folds instead: most
+    // of it lies on the ball, the folds stand off, the strain stays low.
+    let (x, _, r) = drape(0.4, 20.0, 96);
+    let g = gaps(&x);
+    let d = r.target_distance.expect("target distance");
+    assert!(g[g.len() / 2] < 2e-3, "median {}; {d:?}", g[g.len() / 2]);
+    assert!(d.max > 3e-3, "no folds left: {d:?}");
+    assert!(r.p95_strain < 0.03, "ironed flat: p95 strain {} {d:?}", r.p95_strain);
+}
+
+#[test]
+fn under_gravity_the_pull_hangs_g_over_r_squared_short() {
+    // A sheet over a flat target, pulled at r = 40 1/s against gravity:
+    // it settles g / r² = 6.13 mm below it (no strain: it only moves).
+    let m = sheet(8, 0.3, 0.01);
+    let t = ClothTarget::new(vec![[-1.0, 0.0, -1.0], [1.0, 0.0, -1.0], [1.0, 0.0, 1.0], [-1.0, 0.0, 1.0]], vec![[0, 2, 1], [0, 3, 2]], 40.0, 0.05);
+    let o = ClothOptions { gravity: [0.0, -9.81, 0.0], substeps: 16, target: Some(t), ..ClothOptions::default() };
+    let mut s = ClothSim::new(&m, &[], &o).unwrap();
+    s.run(96, false, &[]).unwrap();
+    let want = -9.81 / (40.0 * 40.0);
+    for p in s.positions() {
+        assert!((p[1] - want).abs() < 0.03 * want.abs(), "at {} for {want}", p[1]);
+    }
 }
 
 #[test]
 fn the_pull_is_deterministic_and_off_at_zero() {
-    let a = drape(4.0, 12);
-    let b = drape(4.0, 12);
+    let a = drape(0.4, 20.0, 12);
+    let b = drape(0.4, 20.0, 12);
     assert_eq!(hash(&a.0), hash(&b.0));
     // Strength 0: the solver as without a target, bit for bit.
     let m = sheet(16, 0.4, R + 0.02);
@@ -116,7 +147,7 @@ fn the_pull_is_deterministic_and_off_at_zero() {
 fn the_pull_is_the_same_on_any_thread_count() {
     let run = |threads: usize| {
         let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
-        pool.install(|| hash(&drape(4.0, 8).0))
+        pool.install(|| hash(&drape(0.4, 20.0, 8).0))
     };
     assert_eq!(run(1), run(4));
 }
@@ -150,11 +181,13 @@ fn bad_targets_are_refused() {
 #[test]
 #[ignore]
 fn sweep() {
-    let ball = Mesh::uv_sphere(R, 48, 24);
+    // Fine enough that its facets sit within 0.1 mm of the sphere (48 x 24
+    // facets sag about 1.3 mm, which would swamp the gaps measured below).
+    let ball = Mesh::uv_sphere(R, 192, 96);
     let col = ClothCollider::new(&ball).unwrap();
     let cases = [(0.0f32, 0.2f32, false, false), (0.0, 0.4, false, false), (0.0, 0.4, true, false), (0.01, 0.4, true, true)];
     for (lift, size, grav, with_col) in cases {
-        for st in [0.0f32, 5.0, 20.0, 60.0] {
+        for st in [0.0f32, 5.0, 20.0, 60.0, 200.0] {
             let n = 32u32;
             let m = sheet(n, size, R + lift + 0.02);
             let tgt = {

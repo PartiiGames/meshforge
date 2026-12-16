@@ -272,6 +272,10 @@ pub const TYPES: &[(&str, &str)] = &[
         "a sewing pattern {panels: [{name, edges: [{name, points: [[x, y], ...]}]}], seams: [{a: [panel, edge], b: [panel, edge]}], front?: [panel]}: each outline closed and counter-clockwise seen from outside, each edge starting where the last ended (metres); a seam joins a's start to b's end",
     ),
     (
+        "band_shape",
+        "a band's shape seen from above: {oval: [half_x, half_z]} (metres: sideways, front to back) or {curve: [[x, z], ...]} (a closed curve round the Y axis, 8..=10000 points, every ray from the axis crossing it once); scaled to the pattern's band length",
+    ),
+    (
         "recipe",
         "a procedural texture recipe object {fields, base_color, roughness, metallic, height, normal, ao, wear, size, seed, tileable}; see generate_texture",
     ),
@@ -1254,6 +1258,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("seam_allowance", "number", "cap: allowance outside the seam line in the cutting lines (the mesh is the seam line).").def("0.01").range(0.0, 0.03),
             Field::opt("structured", "bool", "cap: front panels stiffened (buckram-backed) and blocked to stand off the forehead; false: soft, the crown lies on the head.").def("true"),
             Field::opt("pattern", "sewing_pattern", "cap: your own crown pattern instead of the drafted one (seam lines, metres). Edges not in a seam must form one loop: the band. Not with panel_count, circumference or crown_height."),
+            Field::opt("band_shape", "band_shape", "cap: the band's shape, {oval: [half_x, half_z]} or {curve: [[x, z], ...]} (default round): scaled to the band's length, and the head form, the hat block and the placement follow it (an oval head: half axes about 0.095 sideways and 0.110 front to back for a 0.645 m band). The reply's garment.cap.band_scale says how it was scaled."),
             Field::opt("strict_seams", "bool", "cap: refuse a pattern whose seams' two edges differ in length by more than 1 % (false: sew them, the difference eased in, and warn naming the seam and both lengths).").def("false"),
         ],
         example: r#"{"op":"garment","kind":"tshirt","target_vertices":3000}"#,
@@ -2852,6 +2857,7 @@ mod tests {
             "joint rotations" => json!({"a": [0.0, 0.0, 30.0]}),
             "selector" => json!({"all": true}),
             "edge_selector" => json!({"edges": "boundary"}),
+            "band_shape" => json!({"oval": [0.095, 0.11]}),
             "sewing_pattern" => json!({
                 "panels": [{"name": "a", "edges": [
                     {"name": "bottom", "points": [[0.0, 0.0], [0.1, 0.0]]},

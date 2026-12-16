@@ -394,7 +394,9 @@ fn cap_positions_hash_is_pinned() {
     assert_eq!(format!("{h:x}"), CAP_POS_FNV);
 }
 
-const CAP_POS_FNV: &str = "8ae14c8595e6aeb0";
+// Re-pinned when the cap came to settle at its pattern's rest
+// (Cap::cloth_rest); also pinned in web/test/wasm-session.test.mjs.
+const CAP_POS_FNV: &str = "3dcf32f7a5e828db";
 
 #[test]
 fn dress_form_arms_are_optional_and_only_for_the_form() {
@@ -428,4 +430,51 @@ fn dress_form_arms_are_optional_and_only_for_the_form() {
         &mut s,
         json!({"op":"garment","kind":"tshirt","form":"b","target_vertices":800}),
     );
+}
+
+#[test]
+fn cap_band_shape_oval_and_curve() {
+    let mut s = Session::new();
+    let r = run(&mut s, json!({"op":"garment","kind":"cap","name":"oval","target_vertices":800,"circumference":0.6449,"band_shape":{"oval":[0.095,0.11]}}));
+    assert_eq!(r["ok"], true, "{r}");
+    let cap = &r["garment"]["cap"];
+    let scale = cap["band_scale"].as_f64().unwrap();
+    assert!((scale - 1.0).abs() < 5e-3, "{cap}");
+    let o = &s.objects[0];
+    let (mut wx, mut wz) = (0.0f32, 0.0f32);
+    for v in o.mesh.vertices() {
+        let q = o.mesh.position(v);
+        if q[1].abs() < 1e-6 {
+            wx = wx.max(q[0].abs());
+            wz = wz.max(q[2].abs());
+        }
+    }
+    assert!((wx - 0.095).abs() < 2e-3 && (wz - 0.11).abs() < 2e-3, "{wx} {wz}");
+    // A closed curve (here a rounded square), and no band_scale when round.
+    let curve: Vec<[f64; 2]> = (0..64)
+        .map(|k| {
+            let t = std::f64::consts::TAU * k as f64 / 64.0;
+            let (c, sn) = (t.cos(), t.sin());
+            let rr = 0.1 / (c.abs().powi(4) + sn.abs().powi(4)).powf(0.25);
+            [rr * sn, rr * c]
+        })
+        .collect();
+    let r = run(&mut s, json!({"op":"garment","kind":"cap","name":"sq","target_vertices":800,"band_shape":{"curve":curve}}));
+    assert_eq!(r["ok"], true, "{r}");
+    let r = run(&mut s, json!({"op":"garment","kind":"cap","name":"round","target_vertices":800}));
+    assert!(r["garment"]["cap"].get("band_scale").is_none(), "{r}");
+    for bad in [
+        json!({"oval":[0.095]}),
+        json!({"oval":[0.0, 0.1]}),
+        json!({"oval":[0.05, 0.3]}),
+        json!({"square":1}),
+        json!({"oval":[0.1,0.1],"curve":[]}),
+        json!({"curve":[[1.0,0.0],[1.1,0.0],[1.1,0.1],[1.0,0.1],[1.05,0.05],[1.02,0.02],[1.03,0.01],[1.01,0.01]]}),
+    ] {
+        let e = err(&mut s, json!({"op":"garment","kind":"cap","target_vertices":800,"band_shape":bad}));
+        assert_eq!(e["code"], "invalid_argument", "{e}");
+        assert_eq!(e["field"], "band_shape", "{e}");
+    }
+    let e = err(&mut s, json!({"op":"garment","kind":"tshirt","band_shape":{"oval":[0.1,0.1]}}));
+    assert_eq!(e["code"], "invalid_argument", "{e}");
 }

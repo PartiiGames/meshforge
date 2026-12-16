@@ -1615,6 +1615,10 @@ pub enum Command {
         /// and warn).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         strict_seams: Option<bool>,
+        /// Cap: the band's shape, `{oval: [half_x, half_z]}` or `{curve:
+        /// [[x, z], ...]}` (default round), scaled to the band's length.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        band_shape: Option<serde_json::Value>,
         /// Tshirt: waist shaping, `boxy` (default), `regular` or `slim`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fit: Option<GarmentFitArg>,
@@ -4137,8 +4141,13 @@ pub struct CapInfo {
     pub block_height: f32,
     /// Band to the cap's highest point.
     pub crown_height: f32,
-    /// Band radius (the band is this circle at y = 0).
+    /// Band radius: of a round band as long as the pattern's (the band is
+    /// this circle at y = 0 unless `band_shape` gave another shape).
     pub band_radius: f32,
+    /// With `band_shape`: the scale its shape was given to fit the
+    /// pattern's band length (1 = the size given).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub band_scale: Option<f32>,
     /// Per seam: name `panel.edge+panel.edge`, flat lengths of both edges, sewn length.
     pub seams: Vec<CapSeamInfo>,
     /// Ripple against the smooth crown: RMS and largest smooth residual (m).

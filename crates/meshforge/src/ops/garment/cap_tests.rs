@@ -183,8 +183,13 @@ fn structured_stands_off_and_soft_follows_the_head() {
     assert!(top(a) > 0.02 && top(b) < 0.015, "{a:?} {b:?}");
     assert!(a.stand_off.iter().zip(&b.stand_off).all(|(x, y)| x[1] > y[1]), "{a:?} {b:?}");
     assert!(b.crown_height < a.crown_height - 0.015);
-    assert!(b.head_contact > 0.85 && a.head_contact < 0.5, "{a:?} {b:?}");
-    assert!(b.head_gap_mean < 0.005 && b.head_gap_max < 0.01, "{b:?}");
+    // Settled at its pattern's rest (Cap::cloth_rest) the soft cap is no
+    // longer held short onto the head: 55 % within contact and 6.2 mm mean
+    // gap at 1,500 vertices (93 % and 3 mm when the rest was the shaped,
+    // compressed crown). The structured front stands off: 12 %.
+    assert!(b.head_contact > 0.45 && a.head_contact < 0.3, "{a:?} {b:?}");
+    assert!(b.head_contact > 3.0 * a.head_contact, "{a:?} {b:?}");
+    assert!(b.head_gap_mean < 0.008 && b.head_gap_max < 0.013, "{b:?}");
     // Ripple, at 1,500 vertices (at 3,000: 1.9 mm structured, where the
     // back meets the blocked front, and 1.1 mm soft).
     assert!(a.ripple_max < 0.004, "{}", a.ripple_max);
@@ -263,8 +268,9 @@ fn fnv_bits(w: &[u32]) -> u64 {
 }
 
 /// The 1,500-vertex structured cap's position hash (native; the command's
-/// cap is pinned in wasm too: `cap_positions_hash_is_pinned`).
-const CAP_HASH: &str = "36cccc4881556a9a";
+/// cap is pinned in wasm too: `cap_positions_hash_is_pinned`). Re-pinned
+/// when the cap came to settle at its pattern's rest (Cap::cloth_rest).
+const CAP_HASH: &str = "043d78ab0a6c2521";
 
 /// A custom pattern of straight-line outlines (the way user panels come
 /// in): the built-in six panels flattened to polylines and renamed.
@@ -423,19 +429,21 @@ fn six_panel_seams_are_smooth() {
     ] {
         let m = &c.measure;
         assert!(m.seam_turn_max < turn, "{m:?}");
-        // On the seams no rougher than twice the rest (1.9 and 1.2
-        // measured; 3.1 and 1.4 before).
-        assert!(m.roughness_seam < 2.0 * m.roughness_off_seam, "{m:?}");
+        // On the seams no rougher than 0.4 mm and under four times the
+        // rest. Settled at the pattern's rest the panels between the seams
+        // are smoother (0.12 mm structured, was 0.19) while the seams stay
+        // where they were (0.36 mm), so the ratio rose from 1.9 to 3.1; 3.1
+        // and 1.4 before the crown was smoothed.
+        assert!(m.roughness_seam < 4.0 * m.roughness_off_seam, "{m:?}");
         assert!(m.roughness_seam < 0.4e-3, "{m:?}");
     }
-    // The smoothing's price, until the solver's rest is apart from its
-    // start: the crown is held shorter than its pattern (soft 10 %
-    // measured), and says so.
-    assert!(f.measure.p95_compression < 0.12, "{:?}", f.measure);
+    // Settled at its pattern's rest (Cap::cloth_rest), the crown is no
+    // longer held shorter than its pattern (structured 2.3 % p95 measured;
+    // 10 % soft when the rest was the shaped crown), and no warning says so.
     for c in [&s, &f] {
         assert!(!c.warnings.iter().any(|w| w.contains(" turns ")), "{:?}", c.warnings);
-        assert!(c.measure.p95_compression > COMPRESSION_WARNING as f32, "{:?}", c.measure);
-        assert!(c.warnings.iter().any(|w| w.contains("95 % of its edges are at most")), "{:?}", c.warnings);
+        assert!(c.measure.p95_compression < COMPRESSION_WARNING as f32, "{:?}", c.measure);
+        assert!(!c.warnings.iter().any(|w| w.contains("95 % of its edges are at most")), "{:?}", c.warnings);
     }
 }
 
@@ -454,16 +462,69 @@ fn five_panel_seams_are_smooth() {
     }
 }
 
-/// Only a structured cap's stiffened front holds the blocked shape: the
-/// other panels are on the head, as a soft cap's are (68 % within 6 mm
-/// measured at 3,000 vertices, 47 % at 1,500; 8 % when they kept the
-/// blocked shape).
+/// Only a structured cap's stiffened front holds the blocked shape; the
+/// soft cap's back is on the head. Settled at the pattern's rest
+/// (Cap::cloth_rest) the structured back follows the head less (13 %
+/// within 6 mm and 13 mm mean gap at 1,500 vertices): the panels are no
+/// longer held short, so the stiff front holds the crown up and the back
+/// hangs from it. The 47 % (68 % at 3,000) measured before came from the
+/// crown being held about 10 % shorter than its pattern; 8 % when the back
+/// kept the blocked shape.
 #[test]
 fn structured_back_follows_the_head() {
     let s = cap(&CapParams { target_vertices: 1500, ..Default::default() }).unwrap();
     let m = |c: &Cap| (c.measure.back_head_contact, c.measure.back_head_gap_mean, c.measure.head_contact);
-    assert!(s.measure.back_head_contact > 0.4, "{:?}", m(&s));
-    assert!(s.measure.back_head_gap_mean < 0.009, "{:?}", m(&s));
+    assert!(s.measure.back_head_contact > 0.08, "{:?}", m(&s));
+    assert!(s.measure.back_head_gap_mean < 0.016, "{:?}", m(&s));
     let f = cap(&CapParams { target_vertices: 1500, ..CapParams::soft() }).unwrap();
-    assert!(f.measure.back_head_contact > 0.9, "{:?}", m(&f));
+    // Soft: 55 % (was 93 % held short onto the head).
+    assert!(f.measure.back_head_contact > 0.45 && f.measure.back_head_contact > 3.0 * s.measure.back_head_contact, "{:?} {:?}", m(&f), m(&s));
+}
+
+/// A finer cap is the same cap: shaped at `SHAPE_VERTICES` and carried
+/// over (a 12k-vertex structured crown shaped at its own resolution caved
+/// in at the back: seam turn 129°, 79 % of the back on the head).
+#[test]
+fn a_finer_cap_is_the_same_cap() {
+    let a = cap(&CapParams::default()).unwrap();
+    let b = cap(&CapParams { target_vertices: 12000, ..Default::default() }).unwrap();
+    assert!(b.positions.len() > 3 * a.positions.len());
+    let (ma, mb) = (&a.measure, &b.measure);
+    assert!((ma.crown_height - mb.crown_height).abs() < 1e-3, "{} {}", ma.crown_height, mb.crown_height);
+    assert!((ma.seam_turn_max - mb.seam_turn_max).abs() < 10.0, "{} {}", ma.seam_turn_max, mb.seam_turn_max);
+    assert!((ma.back_head_contact - mb.back_head_contact).abs() < 0.1, "{} {}", ma.back_head_contact, mb.back_head_contact);
+    assert!((ma.circumference - mb.circumference).abs() < 1e-3 * ma.circumference);
+    // The fine crown on the coarse one's surface.
+    let col = ClothCollider::from_triangles(a.positions.clone(), a.triangles.clone()).unwrap();
+    let mut d: Vec<f32> = b.positions.iter().map(|&p| col.query(p, 1.0).map_or(1.0, |h| h.signed_distance.abs())).collect();
+    d.sort_by(f32::total_cmp);
+    let (mean, p95) = (d.iter().sum::<f32>() / d.len() as f32, d[d.len() * 95 / 100]);
+    assert!(mean < 5e-4 && p95 < 1e-3, "mean {mean} p95 {p95}");
+}
+
+/// An oval band: the cap takes its shape and keeps the pattern's length.
+#[test]
+fn an_oval_band_shapes_an_oval_cap() {
+    let pat = cap_pattern(&CapParams { circumference: 0.6449, target_vertices: 1500, ..Default::default() }).unwrap();
+    let c = cap_from_pattern_on(&pat, true, 1500, &BandShape::Oval { half_x: 0.095, half_z: 0.110 }).unwrap();
+    assert!((c.band_scale - 1.0).abs() < 3e-3, "{}", c.band_scale);
+    let (mut wx, mut wz) = (0.0f32, 0.0f32);
+    for &v in &c.band {
+        let q = c.positions[v as usize];
+        wx = wx.max(q[0].abs());
+        wz = wz.max(q[2].abs());
+    }
+    assert!((wx - 0.095).abs() < 1.5e-3 && (wz - 0.110).abs() < 1.5e-3, "{wx} {wz}");
+    assert!((c.measure.circumference - 0.6449).abs() < 2e-3, "{}", c.measure.circumference);
+    // Its head form is oval too, and the cap is off it.
+    let (mut hx, mut hz) = (0.0f32, 0.0f32);
+    for q in &c.head.positions {
+        hx = hx.max(q[0].abs());
+        hz = hz.max(q[2].abs());
+    }
+    assert!(hz > hx * 1.1, "{hx} {hz}");
+    assert!(c.measure.head_gap_mean > 0.0);
+    // Round is cap_from_pattern, bit for bit.
+    let r = cap_from_pattern_on(&pat, true, 1500, &BandShape::Round).unwrap();
+    assert_eq!(r, cap_from_pattern(&pat, true, 1500).unwrap());
 }

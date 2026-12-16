@@ -191,6 +191,7 @@ fn type_schema(ty: &str, f: &Field) -> Value {
         "modifier keys" => json!({"type": "object"}),
         "recipe" => json!({"type": "object"}),
         "sewing_pattern" => json!({"type": "object", "required": ["panels", "seams"]}),
+        "band_shape" => json!({"type": "object", "minProperties": 1, "maxProperties": 1}),
         "joint rotations" => json!({
             "type": "object",
             "additionalProperties": type_schema("number[3]", &plain),
@@ -595,7 +596,7 @@ impl Gbnf {
             }
             "modifier" => "modifier".into(),
             "modifier[]" => "modifier-list".into(),
-            "modifier keys" | "recipe" | "sewing_pattern" => "json-object".into(),
+            "modifier keys" | "recipe" | "sewing_pattern" | "band_shape" => "json-object".into(),
             "joint rotations" => self.add(
                 "joint-rotations".into(),
                 r#""{" ws ( string ws ":" ws number3 ( ws "," ws string ws ":" ws number3 )* )? ws "}""#.into(),

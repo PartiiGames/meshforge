@@ -120,7 +120,7 @@ through JSON commands. The same contract works natively
 | `new_tags` | face tags `object` has now that it did not have before (`extrude`: `["extrude_wall","extruded"]`; a new user tag). `create_primitive` does not list its positional tags (see "Tags") |
 | `fit` | `shrinkwrap`: `{target, moved, max_displacement, flipped, flipped_faces, missed}` |
 | `cloth` | `cloth_simulate`: `{material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, target_distance, colliders, moving, pins_bound, pin_drift}` |
-| `garment` | `garment` (kinds `tshirt`, `cap`): `{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels, waist_inset}` (`waist_inset`: tshirt), and for `cap` `cap {pattern_circumference, circumference, band_stretch, seam_stretch, block_height, crown_height, band_radius, seams, ripple_rms, ripple_max, ripple_sign_changes, head_top, stand_off, head_gap_mean, head_gap_max, head_contact, back_head_contact, p95_compression, seam_turn_max, roughness_seam, roughness_off_seam, cut_lines}` |
+| `garment` | `garment` (kinds `tshirt`, `cap`): `{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels, waist_inset}` (`waist_inset`: tshirt), and for `cap` `cap {pattern_circumference, circumference, band_stretch, seam_stretch, block_height, crown_height, band_radius, band_scale, seams, ripple_rms, ripple_max, ripple_sign_changes, head_top, stand_off, head_gap_mean, head_gap_max, head_contact, back_head_contact, p95_compression, seam_turn_max, roughness_seam, roughness_off_seam, cut_lines}` |
 | `snap` | `snap_to_surface`: `{target, point, normal, translate, rotation_deg}` |
 | `poke_through` | `check_poke_through`: `{against, clean, vertices, inside, max_depth, samples, crossings, crossing_points}` |
 | `placement` | `place`, `align`: `{on, moved}`; `place` adds `gap_closed`, `sink`, `contact_points`, `embed_max`, `missed`, `rotation_deg` |
@@ -2020,8 +2020,19 @@ A garment sewn from a pattern, as a new object. `kind`:
   then settle on the head by the cloth solver (twill, gravity, the band
   pinned to its ring, no shape matching but the structured front's): a
   structured front stands up off the forehead, a soft crown lies on the
-  head. The result is Y up, front +Z, the band the circle of radius
-  `cap.band_radius` at y = 0. Use it as the rest shape: simulate with `preset` `twill` and
+  head. `band_shape` gives the band another shape: `{"oval": [half_x,
+  half_z]}` (sideways, front to back) or `{"curve": [[x, z], ...]}` (a
+  closed curve round the Y axis, 8..=10000 points, every ray from the axis
+  crossing it once), scaled to the pattern's band length
+  (`cap.band_scale` says by how much); the head form, the hat block and
+  the placement are the round ones carried onto that shape by scaling
+  each azimuth's distance from the axis, so an oval band gets an oval
+  head. A cap finer than 3000 vertices is shaped at 3000 and carried over
+  in pattern space (the shaping's sweep and substep counts are tuned
+  there: a 12k-vertex crown shaped at its own resolution caved in at the
+  back), so every resolution gets the same crown. The result is Y up,
+  front +Z, the band at y = 0 (round: the circle of radius
+  `cap.band_radius`). Use it as the rest shape: simulate with `preset` `twill` and
   shape matching (`structured`: `shape_stiffness` 1e5 on the front panels,
   `bend_scale` 20 and `stretch_scale` 3 there, 3e4 elsewhere, through
   `regions` on the `front` tag; soft: 3e4 everywhere), pinning `band`.
@@ -2109,6 +2120,7 @@ are experimental: the wide front panel's seams hook at two points
 | `seam_allowance` | 0.01 | allowance outside the seam line in `cut_lines`, 0..0.03 |
 | `structured` | true | front panels stiffened and blocked to stand off the forehead; false: soft, the crown on the head |
 | `pattern` | | your own crown, instead of the drafted one (not with `panel_count`, `circumference`, `crown_height`) |
+| `band_shape` | round | `{"oval": [half_x, half_z]}` or `{"curve": [[x, z], ...]}` (see above): the band's shape, scaled to its length; refused (`invalid_argument`, field `band_shape`) when not one of those, half axes not positive or more than 4x apart, or a curve that does not go once round the Y axis |
 | `strict_seams` | false | refuse a pattern whose seams' two edges differ in length by more than 1 %; false: sew them (the difference eased in) and add a warning naming the seam and both lengths |
 
 `pattern` is `{panels: [{name, edges: [{name, points: [[x, y], ...]}]}],

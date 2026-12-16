@@ -33,7 +33,7 @@ pub enum BandShape {
     },
     /// A closed curve, `[x, z]` points in order round the Y axis (either
     /// way), the axis inside it and every ray from the axis crossing it
-    /// once (star-shaped), at least 8 points.
+    /// once (star-shaped), 8..=10000 points.
     Curve(Vec<[f64; 2]>),
 }
 
@@ -91,8 +91,8 @@ impl Band {
                     .collect()
             }
             BandShape::Curve(p) => {
-                if p.len() < 8 || p.len() > 100_000 {
-                    return bad(format!("a curve needs 8..=100000 points, got {}", p.len()));
+                if p.len() < 8 || p.len() > 10_000 {
+                    return bad(format!("a curve needs 8..=10000 points, got {}", p.len()));
                 }
                 if p.iter().flatten().any(|c| !c.is_finite() || c.abs() > 10.0) {
                     return bad("curve points must be finite and within 10 m".into());

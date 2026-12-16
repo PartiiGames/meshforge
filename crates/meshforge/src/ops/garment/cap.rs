@@ -135,7 +135,7 @@
 
 use super::cap_band::Band;
 pub use super::cap_band::BandShape;
-use super::tshirt::{relax, render_data, GarmentRender, Level};
+use super::tshirt::{relax, render_data, transfer_sewn, GarmentRender, Level};
 use super::{check_pattern, edge_length, mesh2d, sample, Finish, GarmentError, Panel, PanelEdge, Seam, Seg, Sewn};
 use crate::math::Point3;
 use crate::mesh::Mesh;
@@ -1325,6 +1325,26 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
 /// `BandShape::Round` is [`cap_from_pattern`], bit for bit.
 pub fn cap_from_pattern_on(pat: &CapPattern, structured: bool, target_vertices: u32, band_shape: &BandShape) -> Result<Cap, GarmentError> {
     check_vertices(target_vertices)?;
+    // Two levels, as the T-shirt: the shaping (relaxations, smoothing, the
+    // block and the head settles) is tuned at SHAPE_VERTICES and its sweep
+    // counts do not scale with the mesh (a finer crown relaxed the same
+    // number of sweeps caved in at the back), so a finer cap is shaped at
+    // that resolution, carried over in pattern space and settled once more
+    // at its own.
+    if target_vertices > SHAPE_VERTICES {
+        let coarse = shape_cap(pat, structured, SHAPE_VERTICES, band_shape, None)?;
+        return shape_cap(pat, structured, target_vertices, band_shape, Some(&coarse));
+    }
+    shape_cap(pat, structured, target_vertices, band_shape, None)
+}
+
+/// Vertices a cap is shaped at (see [`cap_from_pattern_on`]); the default
+/// cap's resolution.
+const SHAPE_VERTICES: u32 = 3000;
+
+/// The cap of `pat` at `target_vertices`, shaped from scratch, or (with
+/// `from`) taking a coarser cap's settled shape and settling it again.
+fn shape_cap(pat: &CapPattern, structured: bool, target_vertices: u32, band_shape: &BandShape, from: Option<&Cap>) -> Result<Cap, GarmentError> {
     check_pattern(&pat.panels, &pat.seams)?;
     if pat.front.len() != pat.panels.len() {
         return Err(GarmentError::BadPattern(format!(
@@ -1419,31 +1439,7 @@ pub fn cap_from_pattern_on(pat: &CapPattern, structured: bool, target_vertices: 
             hi = mid;
         }
     }
-    let mut hgt = 0.5 * (lo + hi);
-    // EXPERIMENT (cap-fit B): MF_CAP_BLOCK=seam: the block as tall as the
-    // mean seam's flat length reaches along its meridian.
-    if std::env::var("MF_CAP_BLOCK").as_deref() == Ok("seam") {
-        let mut want = 0.0;
-        for s in &pat.seams {
-            want += 0.5 * (edge_length(&pat.panels[s.a.0].edges[s.a.1].segs) + edge_length(&pat.panels[s.b.0].edges[s.b.1].segs));
-        }
-        want /= pat.seams.len() as f64;
-        let (mut lo, mut hi) = (lo_h, hi_h);
-        for _ in 0..60 {
-            let mid = 0.5 * (lo + hi);
-            if Profile::new(r, mid).length() < want {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        hgt = 0.5 * (lo + hi);
-        eprintln!("block height {hgt:.4} for seam {want:.4}");
-    }
-    if let Some(h) = std::env::var("MF_CAP_BLOCK").ok().and_then(|v| v.parse::<f64>().ok()) {
-        hgt = h;
-        eprintln!("block height {hgt:.4} given");
-    }
+    let hgt = 0.5 * (lo + hi);
     let prof = Profile::new(r, hgt);
 
     // Placement: distance from the band along the cloth, azimuth of the
@@ -1566,72 +1562,97 @@ pub fn cap_from_pattern_on(pat: &CapPattern, structured: bool, target_vertices: 
         return Err(GarmentError::BadPattern("the sewn cap is not manifold".into()));
     }
     drop(placed);
-    let mut block_frames = 0;
-    let mut block_mesh_out = None;
-    // On the head form, compressed along the cloth so its crown point is
-    // the head's top (the vertices `keep` says, and the band, stay).
-    let hprof = head.profile();
-    let reach = dist.iter().copied().fold(0.0, f64::max);
-    let scale = if reach > 0.0 { hprof.length() / reach } else { 1.0 };
-    let seat = |x: &mut [[f64; 3]], keep: &[bool]| {
+    let (block_frames, block_mesh_out) = if let Some(c) = from {
+        // A coarser cap's settled shape, carried over in pattern space (the
+        // band stays where it was placed: on the band's shape), then kept
+        // off the head form.
+        let xc: Vec<[f64; 3]> = c.positions.iter().map(|q| [q[0] as f64, q[1] as f64, q[2] as f64]).collect();
+        let xt = transfer_sewn(&c.sewn, &xc, sewn)?;
         for v in 0..nv {
-            if !on_band[v] && !keep[v] {
-                let q = place(&hprof, scale, v);
-                let l = (q[0] * q[0] + q[2] * q[2]).sqrt();
-                let k = if l > 1e-12 { (l + CLEAR) / l } else { 1.0 };
-                x[v] = shape.map([q[0] * k, q[1] + if l > 1e-12 { 0.0 } else { CLEAR }, q[2] * k]);
+            if !on_band[v] {
+                x[v] = xt[v];
             }
         }
-    };
-    if structured {
-        let (mut bpos, btris) = block_mesh(r - CLEAR, hgt - CLEAR);
-        if !shape.round() {
-            for q in &mut bpos {
-                let m = shape.map([q[0] as f64, q[1] as f64, q[2] as f64]);
-                *q = [m[0] as f32, m[1] as f32, m[2] as f32];
-            }
-        }
-        let block = ClothCollider::from_triangles(bpos.clone(), btris.clone())
-            .ok_or_else(|| GarmentError::Shape("block", "no triangles".into()))?;
-        relax(&mut x, &level.edges, &band, std::slice::from_ref(&block), CLEAR, RELAX_ITERATIONS);
-        let mut sim = ClothSim::new(&mesh_of(&x)?, &band, &solver(true)).map_err(sim_err)?;
-        block_frames = sim.run(SETTLE_FRAMES, true, &[&block]).map_err(sim_err)?;
-        for (v, q) in sim.positions().iter().enumerate() {
-            x[v] = [q[0] as f64, q[1] as f64, q[2] as f64];
-        }
-        block_mesh_out = Some((bpos, btris));
-        // Only the stiffened front holds the blocked shape: the other
-        // panels are put back on the head and relaxed there, the front
-        // and the band held, as a soft crown's are.
-        seat(&mut x, &front_vertex);
-        let mut held: Vec<u32> = band.clone();
-        held.extend((0..nv as u32).filter(|&v| front_vertex[v as usize] && !on_band[v as usize]));
-        relax(&mut x, &level.edges, &held, std::slice::from_ref(&head_col), CLEAR, HEAD_RELAX_ITERATIONS);
+        relax(&mut x, &level.edges, &band, std::slice::from_ref(&head_col), CLEAR, 0);
+        (c.measure.settle_frames, c.block.clone())
     } else {
-        // Soft: never blocked. Put on the head form and relaxed to its
-        // pattern lengths with the head pushing out: the head fills the
-        // cap, and where the cloth is longer than the head it stands off.
-        seat(&mut x, &vec![false; nv]);
-        relax(&mut x, &level.edges, &band, std::slice::from_ref(&head_col), CLEAR, HEAD_RELAX_ITERATIONS);
-    }
-    // Smoothed (see SMOOTH_PASSES), then kept off the head form.
-    smooth_normal(&mut x, tris, &nb, &on_band, SMOOTH_PASSES);
-    relax(&mut x, &level.edges, &band, std::slice::from_ref(&head_col), CLEAR, 0);
-    // Settled on the head under gravity, the band pinned, no shape matching
-    // but the structured front's: what holds the crown up is its pattern
-    // lengths, the cloth's bending and the head.
+        let mut block_frames = 0;
+        let mut block_mesh_out = None;
+        // On the head form, compressed along the cloth so its crown point is
+        // the head's top (the vertices `keep` says, and the band, stay).
+        let hprof = head.profile();
+        let reach = dist.iter().copied().fold(0.0, f64::max);
+        let scale = if reach > 0.0 { hprof.length() / reach } else { 1.0 };
+        let seat = |x: &mut [[f64; 3]], keep: &[bool]| {
+            for v in 0..nv {
+                if !on_band[v] && !keep[v] {
+                    let q = place(&hprof, scale, v);
+                    let l = (q[0] * q[0] + q[2] * q[2]).sqrt();
+                    let k = if l > 1e-12 { (l + CLEAR) / l } else { 1.0 };
+                    x[v] = shape.map([q[0] * k, q[1] + if l > 1e-12 { 0.0 } else { CLEAR }, q[2] * k]);
+                }
+            }
+        };
+        if structured {
+            let (mut bpos, btris) = block_mesh(r - CLEAR, hgt - CLEAR);
+            if !shape.round() {
+                for q in &mut bpos {
+                    let m = shape.map([q[0] as f64, q[1] as f64, q[2] as f64]);
+                    *q = [m[0] as f32, m[1] as f32, m[2] as f32];
+                }
+            }
+            let block = ClothCollider::from_triangles(bpos.clone(), btris.clone())
+                .ok_or_else(|| GarmentError::Shape("block", "no triangles".into()))?;
+            relax(&mut x, &level.edges, &band, std::slice::from_ref(&block), CLEAR, RELAX_ITERATIONS);
+            let mut sim = ClothSim::new(&mesh_of(&x)?, &band, &solver(true)).map_err(sim_err)?;
+            block_frames = sim.run(SETTLE_FRAMES, true, &[&block]).map_err(sim_err)?;
+            for (v, q) in sim.positions().iter().enumerate() {
+                x[v] = [q[0] as f64, q[1] as f64, q[2] as f64];
+            }
+            block_mesh_out = Some((bpos, btris));
+            // Only the stiffened front holds the blocked shape: the other
+            // panels are put back on the head and relaxed there, the front
+            // and the band held, as a soft crown's are.
+            seat(&mut x, &front_vertex);
+            let mut held: Vec<u32> = band.clone();
+            held.extend((0..nv as u32).filter(|&v| front_vertex[v as usize] && !on_band[v as usize]));
+            relax(&mut x, &level.edges, &held, std::slice::from_ref(&head_col), CLEAR, HEAD_RELAX_ITERATIONS);
+        } else {
+            // Soft: never blocked. Put on the head form and relaxed to its
+            // pattern lengths with the head pushing out: the head fills the
+            // cap, and where the cloth is longer than the head it stands off.
+            seat(&mut x, &vec![false; nv]);
+            relax(&mut x, &level.edges, &band, std::slice::from_ref(&head_col), CLEAR, HEAD_RELAX_ITERATIONS);
+        }
+        // Smoothed (see SMOOTH_PASSES), then kept off the head form.
+        smooth_normal(&mut x, tris, &nb, &on_band, SMOOTH_PASSES);
+        relax(&mut x, &level.edges, &band, std::slice::from_ref(&head_col), CLEAR, 0);
+        (block_frames, block_mesh_out)
+    };
     let mesh = mesh_of(&x)?;
-    let mut o = solver(structured);
-    if structured {
-        // The blocked front holds its shape while the rest settles.
-        o.shape_stiffness = front_vertex.iter().map(|&f| if f { 1e5 } else { 0.0 }).collect();
-    }
-    // At rest in the flat pattern (cut cloth: the panels' lengths, flat
-    // inside each panel), so the settle gives back what the relaxation and
-    // smoothing above took from the crown's lengths.
-    let mut sim = ClothSim::with_rest(&mesh, &pattern_rest(sewn), &band, &o).map_err(sim_err)?;
-    let settle_frames = block_frames + sim.run(SETTLE_FRAMES, true, &[&head_col]).map_err(sim_err)?;
-    let positions = sim.positions().to_vec();
+    let (positions, settle_frames) = if from.is_some() {
+        // Settled already, at the coarser level. Not settled again here:
+        // plain twill (no shape matching) needs its substeps to grow with
+        // the vertex count to hold up at this resolution (a 12k-vertex
+        // crown at 32 substeps caved in at the back; at 128 it held, at
+        // 15 times the cost), and the carried shape is the same crown.
+        (super::to_points(&x), block_frames)
+    } else {
+        // Settled on the head under gravity, the band pinned, no shape
+        // matching but the structured front's: what holds the crown up is
+        // its pattern lengths, the cloth's bending and the head.
+        let mut o = solver(structured);
+        if structured {
+            // The blocked front holds its shape while the rest settles.
+            o.shape_stiffness = front_vertex.iter().map(|&f| if f { 1e5 } else { 0.0 }).collect();
+        }
+        // At rest in the flat pattern (cut cloth: the panels' lengths,
+        // flat inside each panel), so the settle gives back what the
+        // relaxation and smoothing above took from the crown's lengths.
+        let mut sim = ClothSim::with_rest(&mesh, &pattern_rest(sewn), &band, &o).map_err(sim_err)?;
+        let ran = sim.run(SETTLE_FRAMES, true, &[&head_col]).map_err(sim_err)?;
+        (sim.positions().to_vec(), block_frames + ran)
+    };
     let xs: Vec<[f64; 3]> = positions.iter().map(|q| [q[0] as f64, q[1] as f64, q[2] as f64]).collect();
 
     // Measures.
