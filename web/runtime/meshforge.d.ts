@@ -2249,7 +2249,7 @@ declare module "meshforge" {
     /** Back to the bind pose (alone, without rotations). Default false. */
     reset?: boolean;
   }
-  /** Simulates object as cloth (XPBD: stretch, shear and bending in physical units) falling under gravity onto colliders, static or moving (collider_motion: a skeleton pose and/or rigid turn and move keyed per frame), with pin vertices held in place or bound to a moving collider (pin_to), for frames frames or until it comes to rest, and keeps the final shape (vertices move, topology stays; undo restores). Deterministic. Units: metres, kg, seconds; Y is up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges [{a, b, rest, length, strain}], crossings, pinned, penetrations, max_penetration, colliders, moving, pins_bound, pin_drift}.
+  /** Simulates object as cloth (XPBD, physical units) falling under gravity onto colliders, static or moving (collider_motion: a skeleton pose and/or rigid turn and move keyed per frame), with pin vertices held in place or bound to a moving collider (pin_to), for frames frames or until it comes to rest, and keeps the final shape (vertices move, topology stays; undo restores). Deterministic. Units: metres, kg, seconds; Y is up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges [{a, b, rest, length, strain}], crossings, pinned, penetrations, max_penetration, colliders, moving, pins_bound, pin_drift}.
    *  @example {"colliders":["table"],"frames":96,"look":{"subdivide":1,"thickness":0.003},"object":"cloth","op":"cloth_simulate","preset":"cotton"} */
   export interface ClothSimulateCommand {
     op: "cloth_simulate";
@@ -2316,7 +2316,7 @@ declare module "meshforge" {
     shape_levels?: number;
     /** An object with the cloth's vertex slots and faces whose shape is the cloth's rest: its edge lengths and areas (unless rest_from_pattern) and, by default, its bending angles; the cloth starts where it is. */
     rest_object?: string;
-    /** Rest at the flat sewing pattern: the corner UVs (uv0) are pattern metres, as garment writes them, so every edge rests at its length in its panel (a seam edge at the mean of its two sides), flat by default; seams are where the UVs break. Triangles only. Default false. */
+    /** Rest at the flat sewing pattern: the corner UVs (uv0) are pattern metres, as garment writes them, so every edge rests at its length in its panel (a seam edge at the mean of its two sides), flat by default; seams are where the UVs break. Triangles only. */
     rest_from_pattern?: boolean;
     /** Rest bending angles: flat (cut cloth), start (the shape it starts in) or rest_object (its angles); by default rest_object with one, else flat with rest_from_pattern, else start. */
     rest_bend?: "flat" | "start" | "rest_object";
