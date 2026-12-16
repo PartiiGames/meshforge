@@ -125,6 +125,46 @@ pub(crate) fn lscm_unchecked(cm: &ChartMesh) -> Vec<V2> {
     }
 }
 
+/// On a spherical patch stereographic projection gives a conformal map
+/// directly. Limit the angular radius to keep the scale 2/(1+cos θ)
+/// nearly uniform. Fall back to LSCM for other profiles or folded UVs.
+pub(super) fn stereographic(cm: &ChartMesh, center: V3) -> Option<Vec<V2>> {
+    let radius = len3(sub3(cm.pos[0], center));
+    if !radius.is_finite() || radius <= 0.0 {
+        return None;
+    }
+    let axis = norm3(
+        cm.pos
+            .iter()
+            .fold([0.0; 3], |s, &p| add3(s, sub3(p, center))),
+    );
+    let reference = if axis[0].abs() < 0.8 {
+        [1., 0., 0.]
+    } else {
+        [0., 1., 0.]
+    };
+    let x = norm3(cross3(reference, axis));
+    let y = cross3(axis, x);
+    let mut uv = Vec::with_capacity(cm.pos.len());
+    for &p in &cm.pos {
+        let d = sub3(p, center);
+        let z = dot3(d, axis) / radius;
+        if z < 0.8 || (len3(d) - radius).abs() > 1e-6 * radius {
+            return None;
+        }
+        let k = 2.0 / (1.0 + z);
+        uv.push([k * dot3(d, x), k * dot3(d, y)]);
+    }
+    if cm.tris.iter().any(|t| {
+        let [a, b, c] = t.map(|i| uv[i as usize]);
+        not_gt(orient2(a, b, c), 0.0)
+    }) || boundary_self_intersects(cm, &uv)
+    {
+        return None;
+    }
+    Some(uv)
+}
+
 /// Flattens a disk chart. UVs per wedge, counter-clockwise = front.
 pub(crate) fn parameterize(cm: &ChartMesh, o: &ParamOpts) -> Result<Vec<V2>, ParamFail> {
     let Lscm {

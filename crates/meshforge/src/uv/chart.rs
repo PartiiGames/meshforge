@@ -26,7 +26,7 @@ pub(crate) struct Ctx<'a> {
     /// most), dropped with the `Ctx` at the end of the unwrap.
     pool: std::sync::Mutex<Vec<Vec<u32>>>,
     /// Segmentation produced regular sectors of a closed quad strip.
-    pub ring_charts: bool,
+    pub ring_center: Option<[f64; 3]>,
     /// Next unused chart id.
     pub next_label: u32,
 }
@@ -75,7 +75,7 @@ impl<'a> Ctx<'a> {
             cut,
             corner_idx: vec![u32::MAX; mesh.halfedge_slots()],
             pool: std::sync::Mutex::new(Vec::new()),
-            ring_charts: false,
+            ring_center: None,
             next_label: 0,
         }
     }

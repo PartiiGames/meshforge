@@ -838,7 +838,8 @@ not change.
   gives the least stretch and fewest seams (no sharp-edge cuts, ARAP on
   every chart, face-level segmentation) and is slower. For smooth meshes
   of at least 2048 faces made of uncut quad rings with a triangle fan at
-  each end, both presets first try 12 charts along the mesh rings. If
+  each end, both presets first try polar caps and sectors along the rings. Small
+  spherical patches use conformal stereographic projection directly. If
   the curvature or surface fit exceeds the limits, ordinary segmentation
   runs instead.
 * `layer`: the corner layer to write (`uv0`, `uv1`, ...).

@@ -4,9 +4,9 @@
 //! before committing any labels, otherwise use ordinary region growth.
 
 use super::{Ctx, FaceGeom, FaceId, Limits, Stats};
-use crate::uv::geom::{dot3, norm3};
+use crate::uv::geom::{add3, dot3, norm3, scale3, v3, V3};
 
-pub(super) fn charts(ctx: &Ctx, g: &FaceGeom, lim: Limits) -> Option<Vec<Vec<FaceId>>> {
+pub(super) fn charts(ctx: &Ctx, g: &FaceGeom, lim: Limits) -> Option<(Vec<Vec<FaceId>>, V3)> {
     let m = ctx.mesh;
     if m.num_faces() < 2048 || ctx.cut.contains(&true) || g.sharp.contains(&true) {
         return None;
@@ -56,15 +56,20 @@ pub(super) fn charts(ctx: &Ctx, g: &FaceGeom, lim: Limits) -> Option<Vec<Vec<Fac
         }
     }
 
-    // Three bands, four sectors: equal face counts balance the
-    // solves, and the two polar bands have no wraparound adjacency.
-    let mut charts = Vec::with_capacity(12);
+    let other = m
+        .face_vertices(*faces.last()?)
+        .find(|&v| m.valence(v) == cols)?;
+    let center = scale3(add3(v3(m.position(pole)), v3(m.position(other))), 0.5);
+
+    // Keep the fans intact. On a round surface a cap of radius 25°
+    // has about the same diameter as an eighth of the equator.
+    let mut charts = Vec::with_capacity(26);
     let mut start = 0;
-    for band in 1..=3 {
-        let end = (rows * band + 1) / 3;
-        for j in 0..4 {
-            let left = j * cols / 4;
-            let right = (j + 1) * cols / 4;
+    for (degrees, sectors) in [(25, 1), (68, 8), (112, 8), (155, 8), (180, 1)] {
+        let end = (rows * degrees + 90) / 180;
+        for j in 0..sectors {
+            let left = j * cols / sectors;
+            let right = (j + 1) * cols / sectors;
             let mut chart = Vec::with_capacity((end - start) * (right - left));
             for ring in faces[start * cols..end * cols].chunks_exact(cols) {
                 chart.extend_from_slice(&ring[left..right]);
@@ -104,7 +109,7 @@ pub(super) fn charts(ctx: &Ctx, g: &FaceGeom, lim: Limits) -> Option<Vec<Vec<Fac
             return None;
         }
     }
-    Some(charts)
+    Some((charts, center))
 }
 
 #[cfg(test)]
@@ -124,8 +129,8 @@ mod tests {
         let mut ctx = Ctx::new(&mesh);
         let g = face_geometry(&ctx);
         let lim = limits(libm::sin(12f64.to_radians()));
-        let parts = charts(&ctx, &g, lim).unwrap();
-        assert_eq!(parts.len(), 12);
+        let (parts, _) = charts(&ctx, &g, lim).unwrap();
+        assert_eq!(parts.len(), 26);
         let mut faces: Vec<_> = parts.into_iter().flatten().collect();
         faces.sort_unstable();
         assert_eq!(faces, mesh.faces().collect::<Vec<_>>());

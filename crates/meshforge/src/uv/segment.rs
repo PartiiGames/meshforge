@@ -210,8 +210,8 @@ pub(crate) fn auto_charts(
     tol: f64,
     patches: bool,
 ) -> Vec<Vec<FaceId>> {
-    if let Some(charts) = rings::charts(ctx, g, limits(tol)) {
-        ctx.ring_charts = true;
+    if let Some((charts, center)) = rings::charts(ctx, g, limits(tol)) {
+        ctx.ring_center = Some(center);
         return label_charts(ctx, charts);
     }
     auto_charts_in(ctx, g, tol, patches, None)
