@@ -260,6 +260,11 @@ pub fn cap(p: usize, zb: f32, panels: Panels) -> Cap {
 /// rendered bill), its top 2 mm below the band, reaching 7.5 cm forward, pitched down 10° and
 /// curved down at the sides.
 pub fn bill(zb: f32, start: f32) -> Mesh {
+    bill_r(zb, start, BAND_R)
+}
+
+/// [`bill`] for a band of radius `band_r`.
+pub fn bill_r(zb: f32, start: f32, band_r: f32) -> Mesh {
     let (na, nr, len) = (40usize, 8usize, 0.075f32);
     let half = BILL_HALF_DEG.to_radians();
     let mut v: Vec<Point3> = Vec::new();
@@ -270,10 +275,10 @@ pub fn bill(zb: f32, start: f32) -> Mesh {
                 let u = i as f32 / nr as f32;
                 let reach = len * (a / half * PI / 2.0).cos().max(0.0).powf(0.6);
                 let reach = reach.max(start + 0.004);
-                let r = BAND_R + 0.001 + start + u * (reach - start);
+                let r = band_r + 0.001 + start + u * (reach - start);
                 let s = (a / half).powi(2);
-                let t = (r - BAND_R) / len;
-                let z = zb - 0.002 - 0.176 * (r - BAND_R) - 0.012 * s * t - 0.003 * layer as f32;
+                let t = (r - band_r) / len;
+                let z = zb - 0.002 - 0.176 * (r - band_r) - 0.012 * s * t - 0.003 * layer as f32;
                 v.push([r * a.cos(), r * a.sin(), z]);
             }
         }

@@ -146,6 +146,9 @@ pub struct Crossings {
     /// Box overlaps visited (`j > i`), tested or not: in the mesh forms
     /// also the pairs of one face's own triangles, which are skipped
     /// untested. At most [`CROSSING_VISITS_PER_TEST`] x `max_tests`.
+    /// These are box overlaps found, not BVH tree nodes: the nodes walked
+    /// to find them, and the overlaps with `j <= i` (each overlapping pair
+    /// is also reached from its other triangle), are not counted.
     pub visits: u64,
     /// True if every pair was tested; false if `max_tests` (or the visit
     /// bound) stopped the scan (then `count` is a lower bound).

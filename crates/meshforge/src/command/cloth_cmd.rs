@@ -569,29 +569,14 @@ impl Session {
             let (c, k) = crate::ops::cloth::budget::estimate_bytes(verts, names.len() as u64, tris.saturating_add(union_tris), self_collision, stiff, levels);
             let bytes = c.saturating_add(k).saturating_add(rest_bytes).saturating_add(cross_bytes);
             if bytes > MAX_CLOTH_BYTES {
-                // The field of the larger extra; the hint names both.
-                let field = match rest_field {
-                    Some(f) if rest_bytes >= cross_bytes => f,
-                    _ => "check_crossings",
-                };
-                let mut parts = Vec::new();
-                if rest_bytes > 0 {
-                    parts.push(format!("a separate rest adds about {} MiB (about 0.5 KiB per vertex)", rest_bytes >> 20));
-                }
-                if cross_bytes > 0 {
-                    parts.push(format!("the crossing check of {cloth_tris} cloth triangles about {} MiB", cross_bytes >> 20));
-                }
+                let (field, hint) = extra_refusal(verts, bytes, rest_field, rest_bytes, cross_bytes, cloth_tris);
                 return Err(union_note(CommandError::BudgetExceeded {
                     op: cmd.op_name().into(),
                     estimated_faces: bytes,
                     limit: MAX_CLOTH_BYTES,
                     limit_kind: Some("cloth_memory".into()),
                     field: Some(field.into()),
-                    hint: format!(
-                        "{verts} cloth vertices need about {} MiB: {}; decimate the cloth, or simulate without the rest or check_crossings",
-                        bytes >> 20,
-                        parts.join(", ")
-                    ),
+                    hint,
                 }));
             }
         }
@@ -1209,6 +1194,58 @@ impl Session {
         }
         Ok(out)
     }
+}
+
+/// About `b` bytes, rounded up: KiB below 1 MiB, else MiB (never "0").
+pub(super) fn approx_size(b: u64) -> String {
+    const KIB: u64 = 1 << 10;
+    const MIB: u64 = 1 << 20;
+    if b < MIB {
+        format!("{} KiB", b.div_ceil(KIB).max(1))
+    } else {
+        format!("{} MiB", b.div_ceil(MIB))
+    }
+}
+
+/// The field and hint of a `cloth_simulate` memory refusal caused with a
+/// rest (`rest_field`, `rest_bytes`) and/or `check_crossings`
+/// (`cross_bytes` for `cloth_tris` triangles) on top of the cloth: the
+/// field of the larger extra (the rest's on a tie), a hint naming each
+/// extra present and advice for those only.
+pub(super) fn extra_refusal(
+    verts: u64,
+    total: u64,
+    rest_field: Option<&'static str>,
+    rest_bytes: u64,
+    cross_bytes: u64,
+    cloth_tris: u64,
+) -> (&'static str, String) {
+    let rest = rest_field.filter(|_| rest_bytes > 0);
+    let cross = cross_bytes > 0;
+    let field = match rest {
+        Some(f) if !cross || rest_bytes >= cross_bytes => f,
+        _ => "check_crossings",
+    };
+    let mut parts = Vec::new();
+    let mut advice = vec!["decimate the cloth".to_string()];
+    if rest.is_some() {
+        parts.push(format!("a separate rest adds about {} (about 0.5 KiB per vertex)", approx_size(rest_bytes)));
+        advice.push("simulate without the rest".into());
+    }
+    if cross {
+        parts.push(format!("the crossing check of {cloth_tris} cloth triangles adds about {}", approx_size(cross_bytes)));
+        advice.push("leave check_crossings off".into());
+    }
+    let advice = match advice.len() {
+        1 => advice[0].clone(),
+        n => format!("{}, or {}", advice[..n - 1].join(", "), advice[n - 1]),
+    };
+    let hint = format!(
+        "{verts} cloth vertices: the call needs about {}; {}; {advice}",
+        approx_size(total),
+        parts.join(", ")
+    );
+    (field, hint)
 }
 
 /// The field a `cloth_memory` refusal names: the larger share is the cause.

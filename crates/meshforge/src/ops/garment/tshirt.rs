@@ -197,6 +197,10 @@ impl TshirtParams {
 /// visibly stretched: [`Garment::fit_warning`].
 pub const STRAIN_WARNING: f32 = 0.1;
 
+/// [`Garment::neck_stretch`] above which a shirt warns: well past a rib
+/// band's normal stretch.
+pub const NECK_STRETCH_WARNING: f32 = 1.2;
+
 impl Garment {
     /// A warning when the shirt starts strained (p95 strain over
     /// [`STRAIN_WARNING`]: its sizes do not suit the form), else `None`.
@@ -209,6 +213,23 @@ impl Garment {
     /// [`Fit::waist_inset`] by more than 1 mm).
     pub fn warnings(&self) -> Vec<String> {
         let mut w: Vec<String> = self.strain_warning().into_iter().collect();
+        if !self.crossings_complete {
+            w.push(format!(
+                "the shirt's crossing check stopped at its cap ({UNTANGLE_TESTS_PER_TRIANGLE} tests per triangle) with {} triangle pairs found passing through each other, so there may be more (crossings is a lower bound) and the untangle step stopped there",
+                self.crossings
+            ));
+        } else if self.crossings > 0 {
+            w.push(format!(
+                "the shirt starts with {} triangle pairs passing through each other (sharp folds the relaxation could not open, mostly where spare fabric has nothing under it); in a sweep of the option space, shirts that cross mostly have a shallow armhole_depth, a short length or a large chest: try a deeper armhole_depth, a longer length or a smaller chest",
+                self.crossings
+            ));
+        }
+        if self.neck_stretch > NECK_STRETCH_WARNING {
+            w.push(format!(
+                "the neckline is stretched to {:.2} x its pattern length on this form (over {NECK_STRETCH_WARNING}): neck_width does not suit it; try a narrower neckline if it sits low and wide on the shoulders, a wider one if it is stretched round the neck",
+                self.neck_stretch
+            ));
+        }
         let asked = self.fit.waist_inset() as f32;
         if asked > 0.0 && self.waist_inset < asked - 0.001 {
             w.push(format!(
@@ -232,6 +253,10 @@ impl Garment {
 
 /// Narrowest sleeve at the bicep (half width, m).
 const MIN_BICEP_HALF: f64 = 0.03;
+
+/// The neckline's edge in a body panel ([`body_panel`]'s order: hem,
+/// side_r, armhole_r, shoulder_r, neck, ...).
+pub(crate) const NECK_EDGE: usize = 4;
 
 /// Panel indices of a T-shirt.
 pub(crate) const FRONT: usize = 0;
@@ -739,12 +764,31 @@ pub struct Garment {
     pub waist_inset: f32,
     /// The fit asked for.
     pub fit: Fit,
+    /// Triangle pairs of the returned shirt that still pass through each
+    /// other ([`crate::ops::cloth::crossings_triangles`]) after the creases
+    /// are opened; 0 on the forms and options tested (a warning
+    /// otherwise).
+    pub crossings: usize,
+    /// Whether the last crossing scan finished: false when it stopped at
+    /// its cap (64 triangle-pair tests per triangle), so `crossings` is a
+    /// lower bound (a warning).
+    pub crossings_complete: bool,
+    /// The neckline's length as returned over its pattern length. The
+    /// neckline is a rib band, stretched on purpose, so it is exempt from
+    /// the 1 % size bar the hem and cuffs meet: the default measures 1.15
+    /// on the built-in dress forms and 1.09 on a capsule torso (the
+    /// crew neck is smaller than a form's neck base where its front drops,
+    /// and the relaxation settles it there); wider, shallower necklines
+    /// stretch less on the dress forms (1.06 at `neck_width` 0.25,
+    /// `neck_depth` 0.03) but none measured comes within 1 %. A warning
+    /// above [`NECK_STRETCH_WARNING`].
+    pub neck_stretch: f32,
 }
 
 /// Estimated vertices of the pattern meshed at spacing `h`.
-fn estimate(pat: &TshirtPattern, h: f64) -> f64 {
+fn estimate(panels: &[Panel], seams: &[Seam], h: f64) -> f64 {
     let mut n = 0.0;
-    for p in &pat.panels {
+    for p in panels {
         let mut poly = Vec::new();
         let mut per = 0.0;
         for e in &p.edges {
@@ -757,8 +801,8 @@ fn estimate(pat: &TshirtPattern, h: f64) -> f64 {
         let a = super::mesh2d::signed_area(&poly);
         n += ((a - 0.65 * h * per) / (h * h * 3f64.sqrt() / 2.0)).max(0.0) + per / h;
     }
-    for s in &pat.seams {
-        n -= edge_length(&pat.panels[s.a.0].edges[s.a.1].segs) / h;
+    for s in seams {
+        n -= edge_length(&panels[s.a.0].edges[s.a.1].segs) / h;
     }
     n
 }
@@ -814,7 +858,7 @@ pub fn tshirt(
     // the target mesh takes its shape (interpolated in pattern space, so
     // every resolution gets the same shirt) and relaxes briefly.
     let coarse_n = p.target_vertices.min(COARSE_VERTICES);
-    let mut level = Level::new(p, &pat, coarse_n)?;
+    let mut level = Level::new(&pat.panels, &pat.seams, coarse_n)?;
     let placed = place(p, &pat, &level.sewn, &fit, &depth, &arms)?;
     let placed_strain = level.strain(&placed).into_iter().fold(0.0, f64::max);
     let mut x = placed;
@@ -827,10 +871,31 @@ pub fn tshirt(
         CLEAR,
         COARSE_ITERATIONS,
     );
+    // The relaxation has no cloth-on-cloth contact: where spare fabric
+    // has nothing under it (a sleeve on an armless form, past the end of
+    // an arm, under the arm) it can fold so sharply that nearby triangles
+    // pass through each other. Open those creases at each level.
+    let mut crossings = untangle(
+        &mut x,
+        &level.sewn.triangles,
+        &level.edges,
+        &pins_c,
+        collider,
+        CLEAR,
+    );
     if p.target_vertices > coarse_n {
-        let fine = Level::new(p, &pat, p.target_vertices)?;
+        let fine = Level::new(&pat.panels, &pat.seams, p.target_vertices)?;
         let mut xf = transfer(&level, &x, &fine)?;
         let pins_f = pick_pins(&fine.sewn, &xf, &fit);
+        // The interpolation itself can fold a sharp coarse crease through.
+        untangle(
+            &mut xf,
+            &fine.sewn.triangles,
+            &fine.edges,
+            &pins_f,
+            collider,
+            CLEAR,
+        );
         relax(
             &mut xf,
             &fine.edges,
@@ -838,6 +903,14 @@ pub fn tshirt(
             collider,
             CLEAR,
             FINE_ITERATIONS,
+        );
+        crossings = untangle(
+            &mut xf,
+            &fine.sewn.triangles,
+            &fine.edges,
+            &pins_f,
+            collider,
+            CLEAR,
         );
         level = fine;
         x = xf;
@@ -847,7 +920,8 @@ pub fn tshirt(
     let max_strain = s.iter().copied().fold(0.0, f64::max);
     let k = ((s.len() as f64 * 0.95) as usize).min(s.len() - 1);
     let p95 = *s.select_nth_unstable_by(k, f64::total_cmp).1;
-    let render = render_data(&pat, &level.sewn);
+    let render = render_data(&pat.panels, &level.sewn);
+    let neck_stretch = neck_stretch(&level.sewn, &x);
     Ok(Garment {
         positions: super::to_points(&x),
         triangles: level.sewn.triangles.clone(),
@@ -861,8 +935,262 @@ pub fn tshirt(
         pattern: pat,
         waist_inset: waist.inset as f32,
         fit: p.fit,
+        crossings: crossings.left,
+        crossings_complete: crossings.complete,
+        neck_stretch: neck_stretch as f32,
     })
 }
+
+/// The neckline (the front and back neck edges, one loop) as long as it
+/// is at `x` over its pattern length.
+fn neck_stretch(sewn: &Sewn, x: &[[f64; 3]]) -> f64 {
+    let (mut l3, mut lp) = (0.0, 0.0);
+    for pi in [FRONT, BACK] {
+        let (pts, pp, pv) = (&sewn.edge_points[pi][NECK_EDGE], &sewn.panel_points[pi], &sewn.panel_vertex[pi]);
+        for w in pts.windows(2) {
+            let (a, b) = (pp[w[0] as usize], pp[w[1] as usize]);
+            lp += ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
+            let (a, b) = (x[pv[w[0] as usize] as usize], x[pv[w[1] as usize] as usize]);
+            l3 += ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+        }
+    }
+    if lp > 0.0 {
+        l3 / lp
+    } else {
+        1.0
+    }
+}
+
+/// Opens the creases where the relaxed shirt passes through itself: while
+/// any triangles cross (at most [`UNTANGLE_ROUNDS`] rounds), the corners of
+/// the crossing triangles are smoothed (each moved halfway to the mean of
+/// its neighbours, [`UNTANGLE_SMOOTH`] times), pulled back towards their
+/// pattern lengths ([`UNTANGLE_RESTORE`] passes) and pushed out of the
+/// form. Pins never move. Boundary vertices (hems, cuffs, neckline) are
+/// not smoothed (smoothing pulls an open edge in), but the pull back to
+/// the pattern lengths and the push out of the form move them like any
+/// other (excluding them there leaves 7 crossings on the capsule form's
+/// 6000-vertex shirt; with them, none). Bounded:
+/// one capped crossing scan per round plus one to count what is left (at
+/// most [`UNTANGLE_TESTS_PER_TRIANGLE`] triangle-pair tests per triangle;
+/// a scan that stops there ends the step, and its count is a lower bound).
+fn untangle(
+    x: &mut [[f64; 3]],
+    tris: &[[u32; 3]],
+    edges: &[(u32, u32, f64)],
+    pins: &[u32],
+    cols: &[ClothCollider],
+    clear: f64,
+) -> Untangled {
+    if tris.is_empty() {
+        return Untangled { left: 0, complete: true };
+    }
+    let n = x.len();
+    let mut adj: Vec<Vec<u32>> = vec![Vec::new(); n];
+    for t in tris {
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            adj[a as usize].push(b);
+            adj[b as usize].push(a);
+        }
+    }
+    for a in &mut adj {
+        a.sort_unstable();
+        a.dedup();
+    }
+    let mut fixed = vec![false; n];
+    for &p in pins {
+        fixed[p as usize] = true;
+    }
+    // Hems, cuffs and the neckline keep their length: their vertices are
+    // not smoothed (smoothing pulls an open edge in).
+    let mut boundary = vec![false; n];
+    {
+        let mut es: Vec<(u32, u32)> = tris
+            .iter()
+            .flat_map(|t| (0..3).map(move |k| (t[k].min(t[(k + 1) % 3]), t[k].max(t[(k + 1) % 3]))))
+            .collect();
+        es.sort_unstable();
+        let mut i = 0;
+        while i < es.len() {
+            let mut j = i;
+            while j < es.len() && es[j] == es[i] {
+                j += 1;
+            }
+            if j - i == 1 {
+                boundary[es[i].0 as usize] = true;
+                boundary[es[i].1 as usize] = true;
+            }
+            i = j;
+        }
+    }
+    let max_tests = UNTANGLE_TESTS_PER_TRIANGLE * tris.len() as u64;
+    // `keep` 0: count only (the last scan, and the measuring switch).
+    let scan = |x: &[[f64; 3]], keep: usize| {
+        crate::ops::cloth::crossings_triangles_capped(&super::to_points(x), tris, max_tests, keep)
+    };
+    #[cfg(test)]
+    if NO_UNTANGLE.with(|c| c.get()) {
+        let c = scan(x, 0);
+        return Untangled { left: c.count, complete: c.complete };
+    }
+    let mut round = 0;
+    loop {
+        if round == UNTANGLE_ROUNDS {
+            let c = scan(x, 0);
+            return Untangled { left: c.count, complete: c.complete };
+        }
+        let c = scan(x, UNTANGLE_KEEP);
+        if c.count == 0 || !c.complete {
+            return Untangled { left: c.count, complete: c.complete };
+        }
+        round += 1;
+        // The region: the crossing triangles' corners.
+        let mut inr = vec![false; n];
+        let mut region: Vec<u32> = Vec::new();
+        for [i, j] in &c.pairs {
+            for &v in tris[*i as usize].iter().chain(tris[*j as usize].iter()) {
+                if !inr[v as usize] {
+                    inr[v as usize] = true;
+                    region.push(v);
+                }
+            }
+        }
+        region.sort_unstable();
+        for _ in 0..UNTANGLE_SMOOTH {
+            for &v in &region {
+                let v = v as usize;
+                if fixed[v] || boundary[v] || adj[v].is_empty() {
+                    continue;
+                }
+                let mut m = [0.0; 3];
+                for &w in &adj[v] {
+                    for k in 0..3 {
+                        m[k] += x[w as usize][k];
+                    }
+                }
+                let inv = 1.0 / adj[v].len() as f64;
+                for k in 0..3 {
+                    x[v][k] += 0.5 * (m[k] * inv - x[v][k]);
+                }
+            }
+        }
+        // Back towards the pattern lengths inside the region (fewer passes
+        // than it took to fold, so the crease stays open; the next round
+        // checks).
+        for _ in 0..UNTANGLE_RESTORE {
+            for &(a, b, l) in edges {
+                let (a, b) = (a as usize, b as usize);
+                if !(inr[a] && inr[b]) {
+                    continue;
+                }
+                let (wa, wb) = (
+                    if fixed[a] { 0.0 } else { 1.0 },
+                    if fixed[b] { 0.0 } else { 1.0 },
+                );
+                if wa + wb == 0.0 {
+                    continue;
+                }
+                let d = [x[b][0] - x[a][0], x[b][1] - x[a][1], x[b][2] - x[a][2]];
+                let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                if len <= 1e-12 {
+                    continue;
+                }
+                let c = (len - l) / len / (wa + wb);
+                for k in 0..3 {
+                    x[a][k] += wa * c * d[k];
+                    x[b][k] -= wb * c * d[k];
+                }
+            }
+        }
+        for &v in &region {
+            let v = v as usize;
+            if !fixed[v] {
+                push_out(&mut x[v], cols, clear);
+            }
+        }
+    }
+}
+
+/// What [`untangle`] left: crossing triangle pairs, and whether its last
+/// scan was complete (else `left` is a lower bound).
+#[derive(Clone, Copy, Debug)]
+struct Untangled {
+    left: usize,
+    complete: bool,
+}
+
+/// Pushes `q` out of the form to `clear` outside: pushed out of one piece
+/// of the form, a point can land in another (out of an arm into the
+/// torso), so all are asked again until none pushes (at most 4 rounds).
+/// Returns how far the point is past the clearance (0 when it was pushed;
+/// at most 0.04 m, the slack the relaxation may move it unchecked).
+fn push_out(q: &mut [f64; 3], cols: &[ClothCollider], clear: f64) -> f64 {
+    let mut sl = 0.04f64;
+    for _ in 0..4 {
+        let mut pushed = false;
+        sl = 0.04;
+        for col in cols {
+            let pf = [q[0] as f32, q[1] as f32, q[2] as f32];
+            if let Some(hit) = col.query(pf, 0.05) {
+                let sd = hit.signed_distance as f64;
+                if sd < clear {
+                    for k in 0..3 {
+                        q[k] = hit.point[k] as f64 + hit.normal[k] as f64 * clear;
+                    }
+                    pushed = true;
+                    sl = 0.0;
+                } else {
+                    sl = sl.min(sd - clear);
+                }
+            }
+        }
+        if !pushed {
+            break;
+        }
+    }
+    sl
+}
+
+/// Most untangle rounds (each one crossing scan; one more scan counts what
+/// is left).
+const UNTANGLE_ROUNDS: usize = 12;
+/// Smoothing passes over a round's region.
+const UNTANGLE_SMOOTH: usize = 4;
+/// Passes back towards the pattern lengths over a round's region.
+const UNTANGLE_RESTORE: usize = 4;
+
+#[cfg(test)]
+thread_local! {
+    /// Measurements and tests only: the shirt as before crossings were
+    /// opened (its creases still crossing). Set through [`NoUntangle`].
+    static NO_UNTANGLE: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// Tests only: while it lives, `tshirt` on this thread leaves the creases
+/// crossing (the untangle step only counts).
+#[cfg(test)]
+pub(crate) struct NoUntangle;
+#[cfg(test)]
+impl NoUntangle {
+    pub(crate) fn new() -> NoUntangle {
+        NO_UNTANGLE.with(|c| c.set(true));
+        NoUntangle
+    }
+}
+#[cfg(test)]
+impl Drop for NoUntangle {
+    fn drop(&mut self) {
+        NO_UNTANGLE.with(|c| c.set(false));
+    }
+}
+
+/// Most triangle-pair tests one untangle scan makes, per triangle (a scan
+/// stopping here ends the step). Measured: about 6 on the default shirts
+/// on all three test forms at 6k vertices and on the armless form at 200k.
+const UNTANGLE_TESTS_PER_TRIANGLE: u64 = 64;
+/// Crossing pairs one untangle round works on (all are counted).
+const UNTANGLE_KEEP: usize = 4096;
 
 /// Vertices of the coarse level the shape is relaxed on.
 const COARSE_VERTICES: u32 = 1500;
@@ -873,31 +1201,31 @@ const FINE_ITERATIONS: usize = 40;
 const CLEAR: f64 = 0.008;
 
 /// A pattern sewn at one resolution, with its edges' pattern lengths.
-struct Level {
-    sewn: Sewn,
-    edges: Vec<(u32, u32, f64)>,
+pub(super) struct Level {
+    pub(super) sewn: Sewn,
+    pub(super) edges: Vec<(u32, u32, f64)>,
 }
 
 impl Level {
     /// Sews `pat` at about `target` vertices: spacing by bisection on the
     /// estimate, then one correction from the real count.
-    fn new(_p: &TshirtParams, pat: &TshirtPattern, target: u32) -> Result<Level, GarmentError> {
+    pub(super) fn new(panels: &[Panel], seams: &[Seam], target: u32) -> Result<Level, GarmentError> {
         let target = target as f64;
         let (mut lo, mut hi) = (1e-3f64, 0.2f64);
         for _ in 0..60 {
             let mid = (lo * hi).sqrt();
-            if estimate(pat, mid) > target {
+            if estimate(panels, seams, mid) > target {
                 lo = mid;
             } else {
                 hi = mid;
             }
         }
         let mut h = (lo * hi).sqrt();
-        let mut sewn = sew_panels(&pat.panels, &pat.seams, h)?;
+        let mut sewn = sew_panels(panels, seams, h)?;
         let got = sewn.vertex_count as f64;
         if (got / target - 1.0).abs() > 0.02 {
             h *= (got / target).sqrt();
-            sewn = sew_panels(&pat.panels, &pat.seams, h)?;
+            sewn = sew_panels(panels, seams, h)?;
         }
         // Each welded edge once, with the first panel's pattern length (a
         // seam edge is in two panels, a few micrometres apart).
@@ -945,7 +1273,7 @@ impl Level {
     }
 
     /// |length / pattern length - 1| per edge.
-    fn strain(&self, x: &[[f64; 3]]) -> Vec<f64> {
+    pub(super) fn strain(&self, x: &[[f64; 3]]) -> Vec<f64> {
         self.edges
             .iter()
             .map(|&(a, b, l)| {
@@ -1334,7 +1662,7 @@ fn pick_pins(sewn: &Sewn, x: &[[f64; 3]], fit: &FormFit) -> Vec<u32> {
 
 /// Gauss-Seidel relaxation of edge lengths towards the pattern, pins held,
 /// the form pushing out to `clear`.
-fn relax(
+pub(super) fn relax(
     x: &mut [[f64; 3]],
     edges: &[(u32, u32, f64)],
     pins: &[u32],
@@ -1366,33 +1694,7 @@ fn relax(
             // Within 5 cm: the shirt starts outside and a sweep moves a
             // point far less, so a point deeper inside is never missed.
             // Nothing within 5 cm: safe until it moves 4 cm.
-            // Pushed out of one piece of the form, a point can land in
-            // another (out of an arm into the torso): ask all of them
-            // again until none pushes (at most 4 rounds).
-            let mut sl = 0.04f64;
-            for _ in 0..4 {
-                let mut pushed = false;
-                sl = 0.04;
-                for col in cols {
-                    let pf = [q[0] as f32, q[1] as f32, q[2] as f32];
-                    if let Some(hit) = col.query(pf, 0.05) {
-                        let sd = hit.signed_distance as f64;
-                        if sd < clear {
-                            for k in 0..3 {
-                                q[k] = hit.point[k] as f64 + hit.normal[k] as f64 * clear;
-                            }
-                            pushed = true;
-                            sl = 0.0;
-                        } else {
-                            sl = sl.min(sd - clear);
-                        }
-                    }
-                }
-                if !pushed {
-                    break;
-                }
-            }
-            slack[i] = sl;
+            slack[i] = push_out(q, cols, clear);
             last[i] = *q;
         }
     };
@@ -1781,10 +2083,10 @@ fn find_arms(
 
 /// Per-panel render data: pattern coordinates and the distance to each
 /// panel's finished edges.
-fn render_data(pat: &TshirtPattern, sewn: &Sewn) -> GarmentRender {
+pub(super) fn render_data(panels: &[Panel], sewn: &Sewn) -> GarmentRender {
     let mut r = GarmentRender::default();
     let mut base = 0u32;
-    for (pi, panel) in pat.panels.iter().enumerate() {
+    for (pi, panel) in panels.iter().enumerate() {
         let pts = &sewn.panel_points[pi];
         // Finished edges as polylines with arc lengths.
         let mut fin: Vec<(u8, Vec<[f64; 2]>, Vec<f64>)> = Vec::new();
@@ -2027,6 +2329,7 @@ mod tests {
             (lo + (hi - lo) * ((s >> 11) as f64 / (1u64 << 53) as f64)) as f32
         };
         let (mut sewn, mut refused, mut invalid) = (0, 0, 0);
+        let (mut crossed, mut crossing_pairs) = (0usize, 0usize);
         let mut by_field: Vec<(&str, usize)> = Vec::new();
         let mut bad = Vec::new();
         for i in 0..n {
@@ -2071,6 +2374,15 @@ mod tests {
                 }
                 Err(e) => bad.push(format!("#{i} {e} {p:?}")),
                 Ok(g) => {
+                    if std::env::var_os("GARMENT_SWEEP_PRINT").is_some() {
+                        // Which sizes the crossing shirts have.
+                        eprintln!(
+                            "SWEEPSET chest {} length {} sleeve_length {} cuff {} armhole_depth {} crossings {}",
+                            p.chest, p.length, p.sleeve_length, p.cuff, p.armhole_depth, g.crossings
+                        );
+                    }
+                    crossed += usize::from(g.crossings > 0);
+                    crossing_pairs += g.crossings;
                     let (_, nonman) = edge_report(&g.triangles);
                     let loops = boundary_loops(&g.triangles);
                     let finite = g.positions.iter().flatten().all(|c| c.is_finite());
@@ -2085,9 +2397,17 @@ mod tests {
             }
         }
         eprintln!(
-            "garment sweep: {n} sets, {invalid} invalid, {refused} refused by field {by_field:?}, {sewn} sewn, {} bad",
+            "garment sweep: {n} sets, {invalid} invalid, {refused} refused by field {by_field:?}, {sewn} sewn, {} bad, {crossed} with {crossing_pairs} crossing pairs left",
             bad.len()
         );
+        // The bound is measured on the default 160 sets; a longer sweep
+        // (GARMENT_SWEEP_N) only reports its count.
+        if n == 160 {
+            assert!(
+                crossed <= SWEEP_CROSSED_MAX,
+                "{crossed} shirts cross themselves ({crossing_pairs} pairs)"
+            );
+        }
         assert!(bad.is_empty(), "{}", bad.join("\n"));
         assert!(
             sewn > (n - invalid) / 3,
@@ -2671,6 +2991,414 @@ mod tests {
         ];
         for p in bad {
             assert!(matches!(tshirt(&p, None), Err(GarmentError::BadOption(..))));
+        }
+    }
+
+    /// Shirts of the option sweep (160 sets on the built-in form) that
+    /// still cross themselves after the creases are opened: the measured
+    /// count on the default 160 sets (29 of 54 sewn, 36,153 pairs, most
+    /// on extreme sizes), held
+    /// so it cannot grow. The goal is 0.
+    const SWEEP_CROSSED_MAX: usize = 29;
+
+    /// A torso that is not the built-in form: a capsule squashed to an
+    /// ellipse (no arms).
+    fn capsule_torso() -> Shell {
+        let m = crate::Mesh::capsule(0.15, 0.75, 48, 12);
+        let mut pos = Vec::new();
+        let mut map = vec![u32::MAX; m.vertex_slots()];
+        for v in m.vertices() {
+            map[v.index()] = pos.len() as u32;
+            let q = m.positions()[v.index()];
+            pos.push([q[0] * 1.15, q[1] + 1.15, q[2] * 0.8]);
+        }
+        let tris = m
+            .to_triangles()
+            .into_iter()
+            .map(|t| t.map(|i| map[i as usize]))
+            .collect();
+        (pos, tris)
+    }
+
+    fn forms() -> [(&'static str, Shell); 3] {
+        [
+            ("armless", crate::ops::garment::dress_form(48)),
+            ("arms", crate::ops::garment::dress_form_with_arms(48)),
+            ("capsule", capsule_torso()),
+        ]
+    }
+
+    /// The neckline's stretch is measured (the same loop the size check
+    /// walks), documented for the default (1.15 on the dress forms, 1.09 on
+    /// the capsule), and warns only far past a rib band's (over 1.2).
+    #[test]
+    fn the_neckline_stretch_is_reported_and_warns_only_when_far_stretched() {
+        for ((name, f), want) in forms().into_iter().zip([1.15f32, 1.15, 1.09]) {
+            let g = tshirt(&TshirtParams::default(), Some((&f.0, &f.1))).unwrap();
+            let (loops, _) = sizes(&g);
+            println!("NECKSTRETCH {name}: {:.4} (loop walk {:.4})", g.neck_stretch, loops[2].1);
+            assert!((g.neck_stretch as f64 - loops[2].1).abs() < 1e-4, "{name}");
+            assert!((g.neck_stretch - want).abs() < 0.01, "{name}: {}", g.neck_stretch);
+            assert!(g.warnings().is_empty(), "{name}: {:?}", g.warnings());
+            let mut far = g.clone();
+            far.neck_stretch = NECK_STRETCH_WARNING + 0.05;
+            let w = far.warnings();
+            // Both directions are named: the stretch alone does not say
+            // which way the size is off.
+            assert!(
+                w.len() == 1 && w[0].contains("neck_width") && w[0].contains("narrower") && w[0].contains("wider"),
+                "{w:?}"
+            );
+        }
+        // Wider, shallower necklines stretch less on the dress forms but
+        // not to 1 % (measured floor: 1.057 at 0.25 x 0.03); a very wide
+        // one on the capsule goes over the warning and names neck_width.
+        let (fp, ft) = crate::ops::garment::dress_form(48);
+        let wide = TshirtParams { neck_width: 0.25, neck_depth: 0.03, ..Default::default() };
+        let g = tshirt(&wide, Some((&fp, &ft))).unwrap();
+        assert!((1.05..1.07).contains(&g.neck_stretch), "{}", g.neck_stretch);
+        let cap = capsule_torso();
+        let over = TshirtParams { neck_width: 0.32, neck_depth: 0.03, back_neck_depth: 0.005, ..Default::default() };
+        let g = tshirt(&over, Some((&cap.0, &cap.1))).unwrap();
+        assert!(g.neck_stretch > NECK_STRETCH_WARNING, "{}", g.neck_stretch);
+        assert!(g.warnings().iter().any(|w| w.contains("neck_width")), "{:?}", g.warnings());
+    }
+
+    /// The crossings warnings: sizes to try when pairs are left, and a
+    /// lower bound when the scan stopped at its cap (no size advice then).
+    #[test]
+    fn the_crossings_warnings_name_sizes_or_a_lower_bound() {
+        let g = tshirt(&TshirtParams { target_vertices: 600, ..Default::default() }, None).unwrap();
+        assert!((g.crossings, g.crossings_complete) == (0, true) && g.warnings().is_empty(), "{:?}", g.warnings());
+        let mut left = g.clone();
+        left.crossings = 3;
+        let w = left.warnings();
+        assert!(w.len() == 1 && w[0].contains("3 triangle pairs"), "{w:?}");
+        for f in ["armhole_depth", "length", "chest"] {
+            assert!(w[0].contains(f), "{f}: {w:?}");
+        }
+        assert!(!w[0].contains("self_collision"), "{w:?}");
+        left.crossings_complete = false;
+        let w = left.warnings();
+        assert!(w.len() == 1 && w[0].contains("with 3 triangle pairs") && w[0].contains("lower bound"), "{w:?}");
+    }
+
+    /// The shirt pinned as `garment/armless` in tests/determinism.rs (the
+    /// default shirt, 6000 vertices, on the armless dress form) crosses
+    /// before the untangle step and not after, so that pin covers the
+    /// step's scans and moves, not only the placement and relaxation. The
+    /// counts (76 before, 0 after) are on this direct path (`dress_form(48)`
+    /// into `tshirt`); the pin goes through the `garment` command, which
+    /// stores the form as a mesh and reads it back, and its hash is equal on
+    /// native and wasm32 (tests/determinism.rs).
+    #[test]
+    fn the_armless_pin_goes_through_untangle() {
+        let (fp, ft) = crate::ops::garment::dress_form(48);
+        let p = TshirtParams::default();
+        let before = {
+            let _off = NoUntangle::new();
+            tshirt(&p, Some((&fp, &ft))).unwrap()
+        };
+        let after = tshirt(&p, Some((&fp, &ft))).unwrap();
+        println!("ARMLESS_PIN crossings before {} after {}", before.crossings, after.crossings);
+        assert!(before.crossings > 0 && before.crossings_complete, "{}", before.crossings);
+        assert_eq!((after.crossings, after.crossings_complete), (0, true));
+        assert_ne!(before.positions, after.positions);
+    }
+
+    #[test]
+    fn the_default_shirt_does_not_cross_itself_on_any_form() {
+        for (name, f) in forms() {
+            let g = tshirt(&TshirtParams::default(), Some((&f.0, &f.1))).unwrap();
+            let c = crate::ops::cloth::crossings_triangles(&g.positions, &g.triangles);
+            assert_eq!((g.crossings, c.len()), (0, 0), "{name}: {c:?}");
+            assert!(g.warnings().is_empty(), "{name}: {:?}", g.warnings());
+            // Hem and cuffs (by pattern length: two cuffs, the neck, the
+            // hem) as long as their pattern within 1 %, and within 0.5 % of
+            // the shirt with its creases left as they were (measured: at
+            // most 0.32 %, a cuff on the capsule).
+            let (loops, _) = sizes(&g);
+            let g0 = {
+                let _off = NoUntangle::new();
+                tshirt(&TshirtParams::default(), Some((&f.0, &f.1))).unwrap()
+            };
+            let (loops0, _) = sizes(&g0);
+            assert_eq!(loops.len(), 4, "{name}: {loops:?}");
+            for k in [0, 1, 3] {
+                assert!(
+                    (loops[k].1 - 1.0).abs() < 0.01,
+                    "{name}: loop {k} {:?}",
+                    loops[k]
+                );
+                assert!(
+                    (loops[k].1 / loops0[k].1 - 1.0).abs() < 0.005,
+                    "{name}: loop {k} {:?} was {:?}",
+                    loops[k],
+                    loops0[k]
+                );
+            }
+        }
+    }
+
+    /// Each boundary loop's length on the shirt over its pattern length
+    /// (hem, neck, two cuffs), and the mean signed edge strain.
+    fn sizes(g: &Garment) -> (Vec<(f64, f64)>, f64) {
+        let sw = &g.sewn;
+        let mut rest: std::collections::BTreeMap<(u32, u32), f64> = Default::default();
+        let mut uses: std::collections::BTreeMap<(u32, u32), usize> = Default::default();
+        for (pi, tris) in sw.panel_triangles.iter().enumerate() {
+            for t in tris {
+                for k in 0..3 {
+                    let (la, lb) = (t[k], t[(k + 1) % 3]);
+                    let (a, b) = (
+                        sw.panel_vertex[pi][la as usize],
+                        sw.panel_vertex[pi][lb as usize],
+                    );
+                    let (pa, pb) = (
+                        sw.panel_points[pi][la as usize],
+                        sw.panel_points[pi][lb as usize],
+                    );
+                    rest.entry((a.min(b), a.max(b)))
+                        .or_insert(((pa[0] - pb[0]).powi(2) + (pa[1] - pb[1]).powi(2)).sqrt());
+                }
+            }
+        }
+        for t in &g.triangles {
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                *uses.entry((a.min(b), a.max(b))).or_default() += 1;
+            }
+        }
+        let len = |a: u32, b: u32| {
+            let (p, q) = (g.positions[a as usize], g.positions[b as usize]);
+            (((p[0] - q[0]) as f64).powi(2)
+                + ((p[1] - q[1]) as f64).powi(2)
+                + ((p[2] - q[2]) as f64).powi(2))
+            .sqrt()
+        };
+        let mut signed = 0.0;
+        for (&(a, b), &l) in &rest {
+            signed += len(a, b) / l - 1.0;
+        }
+        signed /= rest.len() as f64;
+        // Boundary loops: walk the edges used once.
+        let open: Vec<(u32, u32)> = uses.iter().filter(|e| *e.1 == 1).map(|e| *e.0).collect();
+        let mut next: std::collections::BTreeMap<u32, Vec<u32>> = Default::default();
+        for &(a, b) in &open {
+            next.entry(a).or_default().push(b);
+            next.entry(b).or_default().push(a);
+        }
+        let mut seen: std::collections::BTreeSet<(u32, u32)> = Default::default();
+        let mut ratios = Vec::new();
+        for &(a0, b0) in &open {
+            if seen.contains(&(a0, b0)) {
+                continue;
+            }
+            let (mut l3, mut lp) = (0.0, 0.0);
+            let (mut a, mut b) = (a0, b0);
+            loop {
+                let key = (a.min(b), a.max(b));
+                if !seen.insert(key) {
+                    break;
+                }
+                l3 += len(a, b);
+                lp += rest[&key];
+                let nb = next[&b]
+                    .iter()
+                    .copied()
+                    .find(|&c| c != a && !seen.contains(&(b.min(c), b.max(c))));
+                match nb {
+                    Some(c) => {
+                        a = b;
+                        b = c;
+                    }
+                    None => break,
+                }
+            }
+            ratios.push((lp, l3 / lp));
+        }
+        ratios.sort_by(|a, b| a.0.total_cmp(&b.0));
+        (ratios, signed)
+    }
+
+    /// Before and after opening the creases, per form: crossings, time,
+    /// strain and sizes. Run with --ignored --nocapture.
+    #[test]
+    #[ignore = "measurements: crossings, time, strain and sizes before and after"]
+    fn crossings_before_and_after() {
+        for (name, f) in forms() {
+            for off in [true, false] {
+                let _off = off.then(NoUntangle::new);
+                let t0 = std::time::Instant::now();
+                let g = tshirt(&TshirtParams::default(), Some((&f.0, &f.1))).unwrap();
+                let ms = t0.elapsed().as_secs_f64() * 1e3;
+                let (loops, signed) = sizes(&g);
+                eprintln!(
+                    "MEASURE {name} {}: crossings {}, tshirt {ms:.0} ms, p95 strain {:.4}, max {:.4}, mean signed strain {:+.4}, loops/pattern {:?}",
+                    if off { "before" } else { "after" },
+                    g.crossings,
+                    g.p95_strain,
+                    g.max_strain,
+                    signed,
+                    loops.iter().map(|r| format!("{:.3} m: {:.4}", r.0, r.1)).collect::<Vec<_>>()
+                );
+            }
+        }
+    }
+
+    /// Random valid sets on the three forms: how many shirts still cross.
+    #[test]
+    #[ignore = "measurements: crossings over the option space"]
+    fn crossings_over_the_option_space() {
+        let n: usize = std::env::var("PROBE_N")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(40);
+        let mut s = 0x2545_f491_4f6c_dd1du64;
+        let mut rnd = |lo: f64, hi: f64| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (lo + (hi - lo) * ((s >> 11) as f64 / (1u64 << 53) as f64)) as f32
+        };
+        let mut sets = vec![
+            TshirtParams::default(),
+            TshirtParams {
+                chest: 1.12,
+                fit: Fit::Slim,
+                ..Default::default()
+            },
+        ];
+        while sets.len() < n {
+            let mut p = TshirtParams {
+                chest: rnd(0.8, 1.4),
+                length: rnd(0.4, 0.8),
+                sleeve_length: rnd(0.08, 0.6),
+                cuff: rnd(0.22, 0.45),
+                shoulder_drop: rnd(0.02, 0.07),
+                cap_height: rnd(0.04, 0.14),
+                target_vertices: rnd(1500.0, 6000.0) as u32,
+                ..Default::default()
+            };
+            p.shoulder_width = (p.chest / 2.0 - 0.04) * rnd(0.6, 0.9);
+            p.neck_width = (p.shoulder_width - 0.06).max(0.06) * rnd(0.4, 0.6);
+            p.armhole_depth = rnd(0.18, 0.28);
+            p.cap_height = p.cap_height.min(p.sleeve_length - 0.02);
+            p.fit = [Fit::Boxy, Fit::Regular, Fit::Slim][(rnd(0.0, 2.999) as usize).min(2)];
+            if p.validate().is_ok() {
+                sets.push(p);
+            }
+        }
+        for (name, f) in forms() {
+            let off = NoUntangle::new();
+            // (crossings, p95 strain, loop sizes) per set.
+            type Probe = (usize, f32, Vec<(f64, f64)>);
+            let before: Vec<Option<Probe>> = sets
+                .iter()
+                .map(|p| {
+                    tshirt(p, Some((&f.0, &f.1)))
+                        .ok()
+                        .map(|g| (g.crossings, g.p95_strain, sizes(&g).0))
+                })
+                .collect();
+            let (c0, n0): (usize, usize) = before
+                .iter()
+                .flatten()
+                .fold((0, 0), |a, b| (a.0 + b.0, a.1 + usize::from(b.0 > 0)));
+            eprintln!(
+                "OPTIONS {name} before: {} sewn, {n0} cross ({c0} pairs)",
+                before.iter().flatten().count()
+            );
+            {
+                drop(off);
+                let (mut crossed, mut pairs, mut ms, mut p95, mut dloop, mut dp95) =
+                    (0, 0, 0.0, Vec::new(), 0.0f64, 0.0f32);
+                for (p, bf) in sets.iter().zip(&before) {
+                    let t0 = std::time::Instant::now();
+                    let Ok(g) = tshirt(p, Some((&f.0, &f.1))) else {
+                        continue;
+                    };
+                    ms += t0.elapsed().as_secs_f64() * 1e3;
+                    crossed += usize::from(g.crossings > 0);
+                    pairs += g.crossings;
+                    p95.push(g.p95_strain);
+                    if let Some((_, bp95, bl)) = bf {
+                        let al = sizes(&g).0;
+                        for (x, y) in bl.iter().zip(&al) {
+                            dloop = dloop.max((y.1 / x.1 - 1.0).abs());
+                        }
+                        dp95 = dp95.max(g.p95_strain - bp95);
+                    }
+                }
+                p95.sort_by(f32::total_cmp);
+                eprintln!(
+                    "OPTIONS {name} after: {crossed} cross ({pairs} pairs), {:.0} ms per shirt, median p95 {:.4}, worst p95 rise {dp95:.4}, worst loop change {dloop:.4}",
+                    ms / sets.len() as f64,
+                    p95.get(p95.len() / 2).copied().unwrap_or(0.0)
+                );
+            }
+        }
+    }
+
+    /// The untangle scans' cost: triangle-pair tests per triangle and time
+    /// per uncapped scan on the default shirts, and a whole 200k-vertex
+    /// shirt on the armless form (`--ignored --nocapture`).
+    #[test]
+    #[ignore = "timing: untangle scan cost"]
+    fn untangle_scan_cost() {
+        let big = std::env::var("UNTANGLE_BIG").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(200_000);
+        for (name, f) in forms() {
+            for target in [6000u32, big] {
+                if target == big && name != "armless" {
+                    continue;
+                }
+                let p = TshirtParams { target_vertices: target, ..Default::default() };
+                let t0 = std::time::Instant::now();
+                let g = tshirt(&p, Some((&f.0, &f.1))).unwrap();
+                let ms = t0.elapsed().as_secs_f64() * 1e3;
+                let t1 = std::time::Instant::now();
+                let c = crate::ops::cloth::crossings_triangles_capped(&g.positions, &g.triangles, u64::MAX, 16);
+                let scan = t1.elapsed().as_secs_f64() * 1e3;
+                println!(
+                    "UNTANGLE_COST {name} target {target}: {} vertices, {} triangles, tshirt {ms:.0} ms, scan {scan:.1} ms, {:.2} tests per triangle, crossings {} (complete {}), warnings {:?}",
+                    g.positions.len(),
+                    g.triangles.len(),
+                    c.tests as f64 / g.triangles.len() as f64,
+                    g.crossings,
+                    g.crossings_complete,
+                    g.warnings()
+                );
+            }
+        }
+    }
+
+    /// Writes form + shirt GLBs before and after opening the creases, for
+    /// stills: `STILLS_DIR=<dir> cargo test ... -- --ignored write_crossing_stills`.
+    #[cfg(feature = "gltf")]
+    #[test]
+    #[ignore = "writes GLB files for stills"]
+    fn write_crossing_stills() {
+        let Ok(dir) = std::env::var("STILLS_DIR") else {
+            return;
+        };
+        let mesh = |p: &[Point3], t: &[[u32; 3]]| {
+            let idx: Vec<u32> = t.iter().flatten().copied().collect();
+            crate::Mesh::from_triangles(p, &idx).unwrap()
+        };
+        for (name, f) in forms() {
+            for off in [true, false] {
+                let _off = off.then(NoUntangle::new);
+                let g = tshirt(&TshirtParams::default(), Some((&f.0, &f.1))).unwrap();
+                let mut scene = crate::Scene::new();
+                scene.add_object("form", mesh(&f.0, &f.1), None);
+                scene.add_object("shirt", mesh(&g.positions, &g.triangles), None);
+                let tag = if off { "before" } else { "after" };
+                std::fs::write(
+                    format!("{dir}/shirt_{name}_{tag}_{}x.glb", g.crossings),
+                    crate::io::gltf::export_glb(&scene).unwrap(),
+                )
+                .unwrap();
+            }
         }
     }
 }
