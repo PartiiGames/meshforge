@@ -5,7 +5,7 @@
 use super::*;
 use crate::attr::{AttrData, AttrDomain, UV0};
 use crate::ops::garment::{
-    cap, cap_from_pattern, dress_form, tshirt, CapPanels, CapParams, CapPattern, Finish, SOFT_CROWN_HEIGHT, Panel,
+    cap, cap_from_pattern, dress_form, dress_form_with_arms, tshirt, CapPanels, CapParams, CapPattern, Finish, SOFT_CROWN_HEIGHT, Panel,
     PanelEdge, Seam, Seg, TshirtParams,
 };
 
@@ -195,6 +195,7 @@ pub(super) fn tshirt_params(cmd: &Command) -> Result<TshirtParams, CommandError>
         shoulder_drop,
         armhole_depth,
         cap_height,
+        fit,
         ..
     } = cmd
     else {
@@ -220,6 +221,13 @@ pub(super) fn tshirt_params(cmd: &Command) -> Result<TshirtParams, CommandError>
     if let Some(n) = target_vertices {
         p.target_vertices = *n;
     }
+    if let Some(f) = fit {
+        p.fit = match f {
+            super::GarmentFitArg::Boxy => crate::ops::garment::Fit::Boxy,
+            super::GarmentFitArg::Regular => crate::ops::garment::Fit::Regular,
+            super::GarmentFitArg::Slim => crate::ops::garment::Fit::Slim,
+        };
+    }
     p.validate().map_err(garment_error)?;
     Ok(p)
 }
@@ -240,20 +248,20 @@ fn garment_error(e: crate::ops::garment::GarmentError) -> CommandError {
 /// field's, panel and edge names kept; strict_seams stays its own field.
 /// Shaping faults after sewing (the solver, the head form) are
 /// `op_failed`.
-fn pattern_error(pat: &CapPattern, e: crate::ops::garment::GarmentError) -> CommandError {
+fn pattern_error(e: crate::ops::garment::GarmentError) -> CommandError {
     use crate::ops::garment::GarmentError as G;
     match e {
         G::BadPattern(why) => CommandError::invalid_with("pattern", why, PATTERN_SHAPE, PATTERN_HINT),
         G::BadOption("spacing", why) => {
             CommandError::invalid_with("pattern", format!("cannot be sewn: spacing {why}"), PATTERN_SHAPE, PATTERN_HINT)
         }
-        G::Mesh(panel, why) if pat.panels.iter().any(|p| p.name == panel) => CommandError::invalid_with(
+        G::Mesh(panel, why) => CommandError::invalid_with(
             "pattern",
             format!("panel {panel} could not be meshed: {why}"),
             PATTERN_SHAPE,
             PATTERN_HINT,
         ),
-        G::Mesh(stage, why) => CommandError::OpFailed {
+        G::Shape(stage, why) => CommandError::OpFailed {
             op: "garment".into(),
             reason: format!("shaping the sewn cap failed ({stage}): {why}"),
         },
@@ -274,7 +282,11 @@ impl Session {
         cmd: &Command,
     ) -> Result<CommandResult, CommandError> {
         let Command::Garment {
-            kind, name, form, ..
+            kind,
+            name,
+            form,
+            arms,
+            ..
         } = cmd
         else {
             unreachable!("garment_cmd takes a garment command")
@@ -291,17 +303,21 @@ impl Session {
             }
             None => self.unique_name(base),
         };
-        let mut warning = None;
+        let mut warning = Vec::new();
         let mut cap_warnings = Vec::new();
         let (mesh, info, tags) = match kind {
             GarmentKindArg::DressForm => {
                 if form.is_some() || tshirt_fields_set(cmd) || cap_fields_set(cmd) {
                     return Err(CommandError::invalid(
                         "kind",
-                        "dress_form takes only name: the T-shirt sizes and form are for kind tshirt, the cap sizes and pattern for kind cap",
+                        "dress_form takes only name and arms: the T-shirt sizes, fit and form are for kind tshirt, the cap sizes and pattern for kind cap",
                     ));
                 }
-                let (pos, tris) = dress_form(48);
+                let (pos, tris) = if arms.unwrap_or(true) {
+                    dress_form_with_arms(48)
+                } else {
+                    dress_form(48)
+                };
                 let idx: Vec<u32> = tris.iter().flatten().copied().collect();
                 let mesh =
                     Mesh::from_triangles(&pos, &idx).map_err(|e| CommandError::OpFailed {
@@ -311,10 +327,10 @@ impl Session {
                 (mesh, None, Vec::new())
             }
             GarmentKindArg::Cap => {
-                if form.is_some() || tshirt_size_fields_set(cmd) {
+                if form.is_some() || arms.is_some() || tshirt_size_fields_set(cmd) {
                     return Err(CommandError::invalid(
                         "kind",
-                        "cap takes name, target_vertices, circumference, crown_height, panel_count, seam_allowance, structured, pattern and strict_seams: form and the T-shirt sizes are for kind tshirt",
+                        "cap takes name, target_vertices, circumference, crown_height, panel_count, seam_allowance, structured, pattern and strict_seams: form, fit and the T-shirt sizes are for kind tshirt, arms for kind dress_form",
                     ));
                 }
                 let (mesh, info, tags, warnings) = self.make_cap(cmd)?;
@@ -322,6 +338,12 @@ impl Session {
                 (mesh, Some(info), tags)
             }
             GarmentKindArg::Tshirt => {
+                if arms.is_some() {
+                    return Err(CommandError::invalid(
+                        "arms",
+                        "arms is for kind dress_form: a tshirt fits its form's arms, if it has any",
+                    ));
+                }
                 if cap_fields_set(cmd) {
                     return Err(CommandError::invalid(
                         "kind",
@@ -395,9 +417,10 @@ impl Session {
                     p95_strain: g.p95_strain,
                     max_strain: g.max_strain,
                     panels: g.pattern.panels.iter().map(|p| p.name.clone()).collect(),
+                    waist_inset: g.waist_inset,
                     cap: None,
                 };
-                warning = g.fit_warning();
+                warning = g.warnings();
                 (mesh, Some(info), tags)
             }
         };
@@ -432,9 +455,8 @@ impl Session {
                     ));
                 }
                 let pat = cap_pattern_arg(v, p.seam_allowance)?;
-                let perr = |e| pattern_error(&pat, e);
-                pat.check_seams(strict_seams.unwrap_or(false)).map_err(perr)?;
-                cap_from_pattern(&pat, p.structured, p.target_vertices).map_err(perr)?
+                pat.check_seams(strict_seams.unwrap_or(false)).map_err(pattern_error)?;
+                cap_from_pattern(&pat, p.structured, p.target_vertices).map_err(pattern_error)?
             }
             None => cap(&p).map_err(garment_error)?,
         };
@@ -485,6 +507,7 @@ impl Session {
             p95_strain: m.p95_strain,
             max_strain: m.max_strain,
             panels: c.pattern.panels.iter().map(|p| p.name.clone()).collect(),
+            waist_inset: 0.0,
             cap: Some(CapInfo {
                 pattern_circumference: m.pattern_circumference,
                 circumference: m.circumference,
@@ -564,24 +587,26 @@ fn tshirt_size_fields_set(cmd: &Command) -> bool {
         shoulder_drop,
         armhole_depth,
         cap_height,
+        fit,
         ..
     } = cmd
     else {
         return false;
     };
-    [
-        chest,
-        length,
-        sleeve_length,
-        cuff,
-        neck_width,
-        neck_depth,
-        back_neck_depth,
-        shoulder_width,
-        shoulder_drop,
-        armhole_depth,
-        cap_height,
-    ]
-    .iter()
-    .any(|v| v.is_some())
+    fit.is_some()
+        || [
+            chest,
+            length,
+            sleeve_length,
+            cuff,
+            neck_width,
+            neck_depth,
+            back_neck_depth,
+            shoulder_width,
+            shoulder_drop,
+            armhole_depth,
+            cap_height,
+        ]
+        .iter()
+        .any(|v| v.is_some())
 }

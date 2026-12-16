@@ -1548,6 +1548,9 @@ pub enum Command {
         /// Object name. Default: the kind, made unique.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
+        /// Dress_form: with arm stubs (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        arms: Option<bool>,
         /// Tshirt: the object to fit around (closed, Y up, facing +Z, centred on the Y axis). Default: the built-in dress form.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         form: Option<String>,
@@ -1612,6 +1615,9 @@ pub enum Command {
         /// and warn).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         strict_seams: Option<bool>,
+        /// Tshirt: waist shaping, `boxy` (default), `regular` or `slim`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fit: Option<GarmentFitArg>,
     },
     /// Adds 3D text: the string extruded along Z into closed solids (one
     /// object, or one per glyph), faces tagged `front` / `back` / `side`.
@@ -1963,6 +1969,14 @@ pub enum Command {
         /// like a waistband or a collar. Default: pins stay where they are.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pin_to: Option<String>,
+        /// Colliders (in `colliders`) made of separate closed shells that
+        /// overlap, like a dress form with arms: each collides as the union
+        /// of its shells (the parts buried in another shell are skipped, so
+        /// a point in the torso by the armpit is inside). Static colliders
+        /// only (not with `collider_motion` or `pin_to`); at most 64 shells.
+        /// Default: none (every face is surface).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        union_colliders: Option<Vec<String>>,
         /// Stiffer or softer parts of the cloth (a cap's interfaced front
         /// panels): per region, a selector and multipliers of `bend` and of
         /// `stretch` and `shear` for its vertices. Later regions win where
@@ -3963,10 +3977,22 @@ pub struct NoiseArg {
 pub enum GarmentKindArg {
     /// Crew-neck T-shirt with set-in sleeves.
     Tshirt,
-    /// The built-in dress form (a torso without head or arms).
+    /// The built-in dress form (a torso with short arm stubs, no head).
     DressForm,
     /// A cap crown sewn from panels and shaped on a hat block.
     Cap,
+}
+
+/// `garment` `fit` (T-shirt waist shaping).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GarmentFitArg {
+    /// Straight side seams.
+    Boxy,
+    /// Side seams up to 1.5 cm in at the form's waist.
+    Regular,
+    /// Side seams up to 3 cm in at the form's waist.
+    Slim,
 }
 
 /// `garment` result (kind `tshirt`).
@@ -3988,6 +4014,10 @@ pub struct GarmentInfo {
     pub max_strain: f32,
     /// Panel names in order.
     pub panels: Vec<String>,
+    /// How far each side seam comes in at the waist, m (`fit`; less than
+    /// asked on a short shirt or a form with no room, with a warning).
+    #[serde(default)]
+    pub waist_inset: f32,
     /// Cap: the shaped cap measured against its pattern and the head.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cap: Option<CapInfo>,

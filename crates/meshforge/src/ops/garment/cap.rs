@@ -104,7 +104,7 @@
 //! from the start shape (pattern lengths, flat bend angles) removes it.
 //!
 //! Measured (3,000 vertices, 58 cm head): structured, crown 0.113 m, front
-//! stand-off 27 mm at 74 mm above the band, 68 % of the back panels on the
+//! stand-off 26 mm at 74 mm above the band, 68 % of the back panels on the
 //! head; soft, 0.091 m, 5 mm, all of the crown on the head. Seams: largest
 //! turn 30° structured (one kink on the centre back seam, where the panels
 //! put back on the head meet the blocked front's) and 22° soft; roughness
@@ -766,7 +766,7 @@ impl Cap {
         let mut o = opts.clone();
         o.gravity = [0.0, -9.81, 0.0];
         let idx: Vec<u32> = self.triangles.iter().flatten().copied().collect();
-        let mesh = Mesh::from_triangles(&self.positions, &idx).map_err(|e| GarmentError::Mesh("cap".into(), e.to_string()))?;
+        let mesh = Mesh::from_triangles(&self.positions, &idx).map_err(|e| GarmentError::Shape("cap", e.to_string()))?;
         let top = -o.thickness;
         let (h, t) = (0.5f32, top - 0.05);
         let tv: Vec<Point3> = vec![[-h, t, -h], [h, t, -h], [h, t, h], [-h, t, h], [-h, top, -h], [h, top, -h], [h, top, h], [-h, top, h]];
@@ -774,9 +774,9 @@ impl Cap {
             [0, 1, 2], [0, 2, 3], [4, 6, 5], [4, 7, 6], [0, 4, 5], [0, 5, 1],
             [1, 5, 6], [1, 6, 2], [2, 6, 7], [2, 7, 3], [3, 7, 4], [3, 4, 0],
         ];
-        let table = ClothCollider::from_triangles(tv, tt).ok_or_else(|| GarmentError::Mesh("table".into(), "no triangles".into()))?;
-        let mut sim = ClothSim::new(&mesh, &[], &o).map_err(|e| GarmentError::Mesh("cap".into(), e.to_string()))?;
-        let ran = sim.run(frames, false, &[&table]).map_err(|e| GarmentError::Mesh("cap".into(), e.to_string()))?;
+        let table = ClothCollider::from_triangles(tv, tt).ok_or_else(|| GarmentError::Shape("table", "no triangles".into()))?;
+        let mut sim = ClothSim::new(&mesh, &[], &o).map_err(|e| GarmentError::Shape("cap", e.to_string()))?;
+        let ran = sim.run(frames, false, &[&table]).map_err(|e| GarmentError::Shape("cap", e.to_string()))?;
         let p95_strain = sim.report(&[&table]).p95_strain;
         // Nothing holds it on the table, so it may slide and turn: put it
         // back (a turn about Y and a move in x, z) where its band best fits
@@ -1449,19 +1449,19 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
         o
     };
     let mesh_of = |x: &[[f64; 3]]| -> Result<Mesh, GarmentError> {
-        let mesh = Mesh::from_triangles(&super::to_points(x), &idx).map_err(|e| GarmentError::Mesh("cap".into(), e.to_string()))?;
+        let mesh = Mesh::from_triangles(&super::to_points(x), &idx).map_err(|e| GarmentError::Shape("cap", e.to_string()))?;
         if mesh.vertex_slots() != nv || mesh.num_faces() != tris.len() {
             return Err(GarmentError::BadPattern("the sewn cap is not manifold".into()));
         }
         Ok(mesh)
     };
-    let sim_err = |e: crate::ops::cloth::ClothError| GarmentError::Mesh("cap".into(), e.to_string());
+    let sim_err = |e: crate::ops::cloth::ClothError| GarmentError::Shape("cap", e.to_string());
 
     // Structured: the whole crown blocked on the hat block, the front
     // panels stiffened; then settled on the head below.
     let head = CapHead::new(r);
     let head_col = ClothCollider::from_triangles(head.positions.clone(), head.triangles.clone())
-        .ok_or_else(|| GarmentError::Mesh("head".into(), "no triangles".into()))?;
+        .ok_or_else(|| GarmentError::Shape("head", "no triangles".into()))?;
     let mut x: Vec<[f64; 3]> = (0..nv).map(|v| place(&prof, 1.0, v)).collect();
     let mut block_frames = 0;
     let mut block_mesh_out = None;
@@ -1483,8 +1483,8 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
     if structured {
         let (bpos, btris) = block_mesh(r - CLEAR, hgt - CLEAR);
         let block = ClothCollider::from_triangles(bpos.clone(), btris.clone())
-            .ok_or_else(|| GarmentError::Mesh("block".into(), "no triangles".into()))?;
-        relax(&mut x, &level.edges, &band, &block, CLEAR, RELAX_ITERATIONS);
+            .ok_or_else(|| GarmentError::Shape("block", "no triangles".into()))?;
+        relax(&mut x, &level.edges, &band, std::slice::from_ref(&block), CLEAR, RELAX_ITERATIONS);
         let mut sim = ClothSim::new(&mesh_of(&x)?, &band, &solver(true)).map_err(sim_err)?;
         block_frames = sim.run(SETTLE_FRAMES, true, &[&block]).map_err(sim_err)?;
         for (v, q) in sim.positions().iter().enumerate() {
@@ -1497,17 +1497,17 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
         seat(&mut x, &front_vertex);
         let mut held: Vec<u32> = band.clone();
         held.extend((0..nv as u32).filter(|&v| front_vertex[v as usize] && !on_band[v as usize]));
-        relax(&mut x, &level.edges, &held, &head_col, CLEAR, HEAD_RELAX_ITERATIONS);
+        relax(&mut x, &level.edges, &held, std::slice::from_ref(&head_col), CLEAR, HEAD_RELAX_ITERATIONS);
     } else {
         // Soft: never blocked. Put on the head form and relaxed to its
         // pattern lengths with the head pushing out: the head fills the
         // cap, and where the cloth is longer than the head it stands off.
         seat(&mut x, &vec![false; nv]);
-        relax(&mut x, &level.edges, &band, &head_col, CLEAR, HEAD_RELAX_ITERATIONS);
+        relax(&mut x, &level.edges, &band, std::slice::from_ref(&head_col), CLEAR, HEAD_RELAX_ITERATIONS);
     }
     // Smoothed (see SMOOTH_PASSES), then kept off the head form.
     smooth_normal(&mut x, tris, &nb, &on_band, SMOOTH_PASSES);
-    relax(&mut x, &level.edges, &band, &head_col, CLEAR, 0);
+    relax(&mut x, &level.edges, &band, std::slice::from_ref(&head_col), CLEAR, 0);
     // Settled on the head under gravity, the band pinned, no shape matching
     // but the structured front's: what holds the crown up is its pattern
     // lengths, the cloth's bending and the head.

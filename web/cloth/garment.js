@@ -1,5 +1,6 @@
 // Procedural test garments for the cloth demo and benchmarks: an abstract
-// dress form (a mannequin torso: no head, arms or body detail) and a
+// dress form (a mannequin torso: no head or body detail; formArm() adds
+// short arm stubs as separate meshes) and a
 // T-shirt sewn from a front and a back panel at the sides, the shoulders
 // and under the sleeves. Plain ES module, no dependencies.
 //
@@ -77,6 +78,92 @@ export function dressForm(segments = 48) {
     idx.push(top, ring(last, i), ring(last, i + 1));
   }
   return { positions: new Float32Array(pos), indices: new Uint32Array(idx) };
+}
+
+/** How far the form's arm stubs slope down from horizontal (degrees). */
+export const ARM_ANGLE_DEG = 25;
+const ARM_ROOT = [0.13, 0.465, 0];
+const ARM_LENGTH = 0.2;
+const ARM_R0 = 0.047;
+const ARM_R1 = 0.04;
+const ARM_DEPTH = 0.92;
+
+/**
+ * One arm stub of the dress form (`side` +1: the +X arm, -1: the -X arm):
+ * a closed, outward-facing tapered capsule from inside the torso out and
+ * ARM_ANGLE_DEG down, like a shop mannequin's upper arm. The same surface
+ * as meshforge's `dress_form_arm` (Rust), so a shirt sewn for the built-in
+ * form fits it.
+ * @returns {{positions: Float32Array, indices: Uint32Array}}
+ */
+export function formArm(side = 1, segments = 24) {
+  const seg = Math.max(6, segments);
+  side = side < 0 ? -1 : 1;
+  const a = (ARM_ANGLE_DEG * Math.PI) / 180;
+  const d = [side * Math.cos(a), -Math.sin(a), 0];
+  const u = [side * Math.sin(a), Math.cos(a), 0];
+  const root = [side * ARM_ROOT[0], FORM_BASE + ARM_ROOT[1], ARM_ROOT[2]];
+  const tip = [0, 1, 2].map((k) => root[k] + ARM_LENGTH * d[k]);
+  const rings = [];
+  const caps = 6;
+  for (let i = 1; i < caps; i++) {
+    const phi = -(Math.PI / 2) * (1 - i / caps);
+    rings.push([[0, 1, 2].map((k) => root[k] + ARM_R0 * Math.sin(phi) * d[k]), ARM_R0 * Math.cos(phi)]);
+  }
+  const n = Math.round(ARM_LENGTH / 0.01);
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    rings.push([[0, 1, 2].map((k) => root[k] + t * ARM_LENGTH * d[k]), ARM_R0 + (ARM_R1 - ARM_R0) * t]);
+  }
+  for (let i = 1; i < caps; i++) {
+    const phi = (Math.PI / 2) * (i / caps);
+    rings.push([[0, 1, 2].map((k) => tip[k] + ARM_R1 * Math.sin(phi) * d[k]), ARM_R1 * Math.cos(phi)]);
+  }
+  const pos = [...[0, 1, 2].map((k) => root[k] - ARM_R0 * d[k])];
+  for (const [c, r] of rings) {
+    for (let i = 0; i < seg; i++) {
+      const th = (i / seg) * Math.PI * 2;
+      const ct = Math.cos(th), st = Math.sin(th);
+      pos.push(c[0] + r * ct * u[0], c[1] + r * ct * u[1], c[2] + r * ARM_DEPTH * st);
+    }
+  }
+  pos.push(...[0, 1, 2].map((k) => tip[k] + ARM_R1 * d[k]));
+  const ring = (r, i) => 1 + r * seg + (i % seg);
+  const tris = [];
+  for (let i = 0; i < seg; i++) tris.push([0, ring(0, i), ring(0, i + 1)]);
+  for (let r = 0; r + 1 < rings.length; r++) {
+    for (let i = 0; i < seg; i++) {
+      const A = ring(r, i), B = ring(r, i + 1), C = ring(r + 1, i + 1), E = ring(r + 1, i);
+      tris.push([A, C, B], [A, E, C]);
+    }
+  }
+  const last = rings.length - 1;
+  const pole = pos.length / 3 - 1;
+  for (let i = 0; i < seg; i++) tris.push([pole, ring(last, i + 1), ring(last, i)]);
+  // Outward facing whichever way the frame turned.
+  let vol = 0;
+  const P = (v) => [pos[3 * v], pos[3 * v + 1], pos[3 * v + 2]];
+  for (const [i, j, k] of tris) {
+    const [A, B, C] = [P(i), P(j), P(k)];
+    vol += A[0] * (B[1] * C[2] - B[2] * C[1]) - A[1] * (B[0] * C[2] - B[2] * C[0]) + A[2] * (B[0] * C[1] - B[1] * C[0]);
+  }
+  if (vol < 0) for (const t of tris) [t[1], t[2]] = [t[2], t[1]];
+  return { positions: new Float32Array(pos), indices: new Uint32Array(tris.flat()) };
+}
+
+/** Joins closed meshes into one triangle list (for garment()'s `form`). */
+export function joinMeshes(meshes) {
+  const n = meshes.reduce((s, m) => s + m.positions.length, 0);
+  const positions = new Float32Array(n);
+  const indices = new Uint32Array(meshes.reduce((s, m) => s + m.indices.length, 0));
+  let p = 0, q = 0;
+  for (const m of meshes) {
+    positions.set(m.positions, p);
+    for (let i = 0; i < m.indices.length; i++) indices[q + i] = m.indices[i] + p / 3;
+    p += m.positions.length;
+    q += m.indices.length;
+  }
+  return { positions, indices };
 }
 
 /** The form's half-width and half-depth at height y above the base (null off the form). */

@@ -303,6 +303,7 @@ fn preset_fills_the_fabric_and_fields_override_it() {
             look: None,
             collider_motion: None,
             pin_to: None,
+            union_colliders: None,
             regions: None,
             solver_iterations: None,
             shape_stiffness: None,
@@ -755,6 +756,38 @@ fn a_non_finite_cloth_vertex_names_the_object() {
     assert_eq!(e["hint"], "the object has a non-finite vertex position: rebuild it or restore it from a checkpoint", "{e}");
 }
 
+#[test]
+fn union_colliders_are_static_listed_colliders() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"garment","kind":"dress_form"}));
+    table_cloth(&mut s, 6, 1.8);
+    let r = ok(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"cloth","colliders":["dress_form"],"union_colliders":["dress_form"],"frames":2,"until_rest":false}),
+    );
+    assert_eq!(r["cloth"]["colliders"], json!(["dress_form"]), "{r}");
+    let e = err(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"cloth","colliders":["dress_form"],"union_colliders":["box"],"frames":2}),
+    );
+    assert_eq!(e["field"], "union_colliders", "{e}");
+    let e = err(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"cloth","colliders":["dress_form"],"union_colliders":["dress_form"],
+               "pin":{"vertices":[0]},"pin_to":"dress_form","frames":2}),
+    );
+    assert_eq!(e["field"], "union_colliders", "{e}");
+    assert!(e["message"].as_str().unwrap().contains("moves"), "{e}");
+    // A union of one closed shell buries nothing: a warning with a weld hint.
+    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"box","size":0.5,"center":[3.0,0.0,0.0]}));
+    let out = run(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"cloth","colliders":["dress_form","box"],"union_colliders":["dress_form","box"],"frames":2,"until_rest":false}),
+    );
+    let w = out["result"]["warnings"].to_string();
+    assert!(w.contains("'box' buried nothing") && w.contains("weld") && !w.contains("'dress_form' buried"), "{out}");
+}
+
 /// The reply's strain extremes and worst edges, and the opt-in crossing
 /// check before and after.
 #[test]
@@ -805,4 +838,21 @@ fn reply_lists_worst_edges_and_opt_in_crossings() {
     assert_eq!(r["error"]["field"], "worst_edges", "{r}");
     // The same call, the same reply.
     assert_eq!(run(json!({"check_crossings":true})), run(json!({"check_crossings":true})));
+}
+
+#[test]
+fn budget_hints_name_union_colliders_cost() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"garment","kind":"dress_form"}));
+    table_cloth(&mut s, 40, 1.8);
+    let hint = |v: Value| match s.check_cloth_work(&serde_json::from_value::<Command>(v).unwrap()) {
+        Err(CommandError::BudgetExceeded { hint, .. }) => hint,
+        r => panic!("{r:?}"),
+    };
+    let big = json!({"op":"cloth_simulate","object":"cloth","colliders":["dress_form"],"frames":100000,"substeps":256,"union_colliders":["dress_form"]});
+    let h = hint(big.clone());
+    assert!(h.contains("union_colliders") && h.contains("64 queries per triangle") && h.contains("decimate them"), "{h}");
+    let mut plain = big;
+    plain.as_object_mut().unwrap().remove("union_colliders");
+    assert!(!hint(plain).contains("union_colliders"));
 }

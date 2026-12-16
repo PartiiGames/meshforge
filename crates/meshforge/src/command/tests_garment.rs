@@ -148,6 +148,16 @@ fn cap_is_sewn_blocked_tagged_measured_and_simulates() {
     assert!((c["crown_height"].as_f64().unwrap() / 0.115 - 1.0).abs() < 0.03, "{c}");
     assert_eq!(c["seams"].as_array().unwrap().len(), 6);
     assert_eq!(c["cut_lines"].as_array().unwrap().len(), 6);
+    // The shape measures are in the reply, in range.
+    let back = c["back_head_contact"].as_f64().unwrap();
+    assert!(back > 0.0 && back <= 1.0, "{c}");
+    let comp = c["p95_compression"].as_f64().unwrap();
+    assert!(comp > 0.0 && comp < 0.3, "{c}");
+    let turn = c["seam_turn_max"].as_f64().unwrap();
+    assert!(turn > 0.0 && turn < 90.0, "{c}");
+    let (on, off) = (c["roughness_seam"].as_f64().unwrap(), c["roughness_off_seam"].as_f64().unwrap());
+    assert!(on > 0.0 && on < 0.002 && off > 0.0 && off < 0.002, "{c}");
+    assert_eq!(g["waist_inset"], 0.0, "{g}");
     let q = ok(&mut s, json!({"op":"query","object":"cap","include":["counts","validate"]}));
     let q = &q["query"];
     assert_eq!(q["validate"]["valid"], true, "{q}");
@@ -216,6 +226,10 @@ fn custom_cap_pattern_and_cap_errors() {
     bad(&mut s, json!({"op":"garment","kind":"cap","panel_count":4}), "panel_count");
     bad(&mut s, json!({"op":"garment","kind":"cap","circumference":2.0}), "circumference");
     bad(&mut s, json!({"op":"garment","kind":"cap","chest":1.0}), "kind");
+    bad(&mut s, json!({"op":"garment","kind":"cap","arms":true}), "kind");
+    bad(&mut s, json!({"op":"garment","kind":"cap","fit":"slim"}), "kind");
+    bad(&mut s, json!({"op":"garment","kind":"dress_form","crown_height":0.1}), "kind");
+    bad(&mut s, json!({"op":"garment","kind":"dress_form","fit":"slim"}), "kind");
     bad(&mut s, json!({"op":"garment","kind":"tshirt","crown_height":0.1}), "kind");
     bad(&mut s, json!({"op":"garment","kind":"dress_form","structured":false}), "kind");
     bad(&mut s, json!({"op":"garment","kind":"cap","pattern":pattern,"panel_count":5}), "pattern");
@@ -288,4 +302,38 @@ fn cap_positions_hash_is_pinned() {
     assert_eq!(format!("{h:x}"), CAP_POS_FNV);
 }
 
-const CAP_POS_FNV: &str = "7ecb7eb69c9fb6fb";
+const CAP_POS_FNV: &str = "eb836620588cfb49";
+
+#[test]
+fn dress_form_arms_are_optional_and_only_for_the_form() {
+    let mut s = Session::new();
+    let with = ok(
+        &mut s,
+        json!({"op":"garment","kind":"dress_form","name":"a"}),
+    );
+    let without = ok(
+        &mut s,
+        json!({"op":"garment","kind":"dress_form","name":"b","arms":false}),
+    );
+    let faces = |s: &Session, n: &str| s.objects[s.require(n).unwrap()].mesh.num_faces();
+    assert_eq!(
+        faces(&s, "a"),
+        crate::ops::garment::dress_form_with_arms(48).1.len(),
+        "{with}"
+    );
+    assert_eq!(
+        faces(&s, "b"),
+        crate::ops::garment::dress_form(48).1.len(),
+        "{without}"
+    );
+    let e = err(
+        &mut s,
+        json!({"op":"garment","kind":"tshirt","arms":true,"target_vertices":800}),
+    );
+    assert_eq!(e["field"], "arms", "{e}");
+    // A shirt on the armless form still sews (sleeves 40 degrees down).
+    ok(
+        &mut s,
+        json!({"op":"garment","kind":"tshirt","form":"b","target_vertices":800}),
+    );
+}

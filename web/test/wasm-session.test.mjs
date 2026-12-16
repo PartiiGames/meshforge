@@ -247,7 +247,7 @@ test('garment caps (structured and soft) through wasm, native-identical position
   assert.equal(h.toString(16), CAP_POS_FNV);
   s.free();
 });
-const CAP_POS_FNV = '7ecb7eb69c9fb6fb';
+const CAP_POS_FNV = 'eb836620588cfb49';
 
 // shrinkwrap / snap_to_surface / check_poke_through: the same vertex
 // positions as native, see `fit_positions_hash_is_pinned` in

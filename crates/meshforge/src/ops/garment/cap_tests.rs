@@ -227,7 +227,7 @@ fn five_panel_caps() {
     // Its seams hook (a drafting fault, open; `five_panel_seams_are_smooth`):
     // not worse than measured, and named in the warnings.
     assert!(five.measure.seam_turn_max < 170.0, "{}", five.measure.seam_turn_max);
-    assert!(five.warnings.iter().any(|w| w.starts_with("seam front.right+side_r.left turns") || w.contains("turns")), "{:?}", five.warnings);
+    assert!(five.warnings.iter().any(|w| w.starts_with("seam ") && w.contains(" turns ") && w.contains('\u{b0}')), "{:?}", five.warnings);
 }
 
 #[test]
@@ -262,7 +262,7 @@ fn fnv_bits(w: &[u32]) -> u64 {
 
 /// The 1,500-vertex structured cap's position hash (native; the command's
 /// cap is pinned in wasm too: `cap_positions_hash_is_pinned`).
-const CAP_HASH: &str = "e62e9919709c776d";
+const CAP_HASH: &str = "d935d2bf13d021f3";
 
 /// A custom pattern of straight-line outlines (the way user panels come
 /// in): the built-in six panels flattened to polylines and renamed.

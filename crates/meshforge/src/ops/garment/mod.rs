@@ -35,8 +35,12 @@ pub use cap::{
     SeamMeasure, COMPRESSION_WARNING, MAX_CAP_VERTICES, OFF_HEAD_FRAMES, SEAM_MISMATCH_TOLERANCE, SEAM_TURN_WARNING,
     SOFT_CROWN_HEIGHT,
 };
-pub use form::{dress_form, FormFit, FORM_BASE};
-pub use tshirt::{tshirt, tshirt_pattern, Garment, TshirtParams, TshirtPattern, STRAIN_WARNING};
+pub use form::{
+    dress_form, dress_form_arm, dress_form_with_arms, FormFit, ARM_ANGLE_DEG, FORM_BASE,
+};
+pub use tshirt::{
+    tshirt, tshirt_pattern, Fit, Garment, TshirtParams, TshirtPattern, STRAIN_WARNING,
+};
 
 use crate::math::Point3;
 
@@ -143,6 +147,9 @@ pub enum GarmentError {
     BadPattern(String),
     /// Meshing a panel failed (a bug): panel, why.
     Mesh(String, String),
+    /// Shaping the sewn garment failed after sewing (a bug: the solver or
+    /// a form could not be built): stage (`cap`, `head`, `block`, `table`), why.
+    Shape(&'static str, String),
 }
 
 impl std::fmt::Display for GarmentError {
@@ -151,6 +158,7 @@ impl std::fmt::Display for GarmentError {
             GarmentError::BadOption(k, why) => write!(f, "garment {k} {why}"),
             GarmentError::BadPattern(why) => write!(f, "garment pattern: {why}"),
             GarmentError::Mesh(p, why) => write!(f, "garment panel {p} could not be meshed: {why}"),
+            GarmentError::Shape(stage, why) => write!(f, "garment shaping failed ({stage}): {why}"),
         }
     }
 }
