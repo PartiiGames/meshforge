@@ -322,11 +322,11 @@ fn main() {
     println!("{s}");
     if let (Some(st), Some(d)) = (pull, rep.target_distance) {
         println!(
-            "{{\"pull\":{{\"strength\":{st},\"max_dist\":{pull_dist},\"target_distance_mm\":{{\"mean\":{:.3},\"p95\":{:.3},\"max\":{:.3}}},\"rest_frame\":{:?},\"rms_speed\":{:.5}}}}}",
+            "{{\"pull\":{{\"strength\":{st},\"max_dist\":{pull_dist},\"target_distance_mm\":{{\"mean\":{:.3},\"p95\":{:.3},\"max\":{:.3}}},\"rest_frame\":{},\"rms_speed\":{:.5}}}}}",
             d.mean * 1e3,
             d.p95 * 1e3,
             d.max * 1e3,
-            rep.rest_frame,
+            rep.rest_frame.map_or("null".to_string(), |f| f.to_string()),
             rep.rms_speed
         );
     }
