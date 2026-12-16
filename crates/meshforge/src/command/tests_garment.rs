@@ -133,6 +133,49 @@ fn a_strained_shirt_comes_with_a_warning() {
     assert!(!r["warnings"].to_string().contains("stretched"), "{r}");
 }
 
+/// A garment carries its pattern as corner UVs (`uv0`, pattern metres),
+/// and `export_glb` writes them as `TEXCOORD_0`.
+#[test]
+fn garment_has_uv0_and_exports_texcoords() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"garment","kind":"dress_form"}));
+    ok(&mut s, json!({"op":"garment","kind":"tshirt","form":"dress_form","target_vertices":600}));
+    let o = s.objects.iter().find(|o| o.name == "tshirt").unwrap();
+    let uv = o.mesh.attr(crate::attr::AttrDomain::Corner, crate::attr::UV0);
+    assert!(uv.is_some(), "the tshirt has no uv0");
+    let r = ok(&mut s, json!({"op":"export_glb","objects":["tshirt"]}));
+    let glb = crate::io::base64::decode(r["glb_base64"].as_str().unwrap()).unwrap();
+    assert!(glb.windows(10).any(|w| w == b"TEXCOORD_0"), "no TEXCOORD_0 in the GLB");
+}
+
+/// A cap carries its pattern as corner UVs too: one per half-edge slot,
+/// every face corner set (pattern metres, inside the drafted panels'
+/// extent), and `export_glb` writes them as `TEXCOORD_0`.
+#[test]
+fn cap_has_uv0_and_exports_texcoords() {
+    use crate::attr::{AttrData, AttrDomain, UV0};
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"garment","kind":"cap","target_vertices":800}));
+    let m = &s.objects[s.require("cap").unwrap()].mesh;
+    let Some(AttrData::Vec2(uv)) = m.attr(AttrDomain::Corner, UV0) else {
+        panic!("the cap has no uv0")
+    };
+    assert_eq!(uv.len(), m.halfedge_slots());
+    let mut zero = 0;
+    for f in m.faces() {
+        for h in m.face_halfedges(f) {
+            let t = uv[h.index()];
+            assert!(t.iter().all(|c| c.is_finite() && c.abs() < 0.5), "{t:?}");
+            zero += usize::from(t == [0.0, 0.0]);
+        }
+    }
+    // A corner can sit at the pattern origin; most cannot.
+    assert!(zero < 10, "{zero} face corners at [0, 0]");
+    let r = ok(&mut s, json!({"op":"export_glb","objects":["cap"]}));
+    let glb = crate::io::base64::decode(r["glb_base64"].as_str().unwrap()).unwrap();
+    assert!(glb.windows(10).any(|w| w == b"TEXCOORD_0"), "no TEXCOORD_0 in the GLB");
+}
+
 #[test]
 fn cap_is_sewn_blocked_tagged_measured_and_simulates() {
     let mut s = Session::new();
@@ -158,6 +201,12 @@ fn cap_is_sewn_blocked_tagged_measured_and_simulates() {
     let (on, off) = (c["roughness_seam"].as_f64().unwrap(), c["roughness_off_seam"].as_f64().unwrap());
     assert!(on > 0.0 && on < 0.002 && off > 0.0 && off < 0.002, "{c}");
     assert_eq!(g["waist_inset"], 0.0, "{g}");
+    // Size against the pattern: the band within 0.5 % (pinned); the seams
+    // are not yet (sewn several % short: the crown's compression).
+    let band = c["band_stretch"].as_f64().unwrap();
+    assert!(band.abs() < 0.005, "{c}");
+    let seam = c["seam_stretch"].as_f64().unwrap();
+    assert!(seam < 0.0 && seam > -0.15, "{c}");
     let q = ok(&mut s, json!({"op":"query","object":"cap","include":["counts","validate"]}));
     let q = &q["query"];
     assert_eq!(q["validate"]["valid"], true, "{q}");

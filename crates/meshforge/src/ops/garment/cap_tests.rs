@@ -113,7 +113,9 @@ fn check_cap(c: &Cap, circumference: f64, crown: Option<f64>, seam_tol: f32, p95
     assert_eq!(boundary, c.band.len());
     assert!(c.positions.iter().flatten().all(|v| v.is_finite()));
     assert!((m.pattern_circumference as f64 / circumference - 1.0).abs() < 1e-6, "{m:?}");
-    assert!((m.circumference as f64 / circumference - 1.0).abs() < 0.01, "{m:?}");
+    // The finished band within 0.5 % of the pattern's (hatlab's size
+    // target; measured -0.01 % on every drafted variant at 3,000 vertices).
+    assert!((m.circumference as f64 / circumference - 1.0).abs() < 0.005, "{m:?}");
     if let Some(h) = crown {
         // The block a little lower than asked (less cloth than the dome),
         // the sewn crown point within 3 % of it.

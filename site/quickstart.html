@@ -64,29 +64,29 @@ main{overflow-wrap:break-word}
 <p>If Homebrew says your Command Line Tools are outdated, update them in System Settings &gt; Software Update, then run it again.</p>
 
 <h2>2. Run</h2>
-<p>This is a real session with meshforge 0.4.0, output pasted unchanged. Lines starting with <code>[0]</code>, <code>[1]</code>, <code>wrote</code> or a count are the log on stderr; each JSON object is the reply on stdout.</p>
+<p>This is a real session with meshforge 0.5.0, output pasted unchanged. Lines starting with <code>[0]</code>, <code>[1]</code>, <code>wrote</code> or a count are the log on stderr; each JSON object is the reply on stdout.</p>
 <pre class="wrap"><code><b>$ meshforge apply --session crate.mfs -e '{"op":"create_primitive","kind":"cube","name":"crate"}'</b>
 [0] create_primitive 'crate'; new: crate
-{"ok":true,"result":{"op":"create_primitive","object":"crate","ok":true,"new":["crate"]},"objects":[{"name":"crate","tris":12,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}
+{"ok":true,"result":{"op":"create_primitive","object":"crate","ok":true,"new":["crate"]},"objects":[{"name":"crate","tris":12,"shells":1,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}
 <b>$ meshforge apply --session crate.mfs -e '{"op":"bevel","object":"crate","select":{"sharper_than_deg":30},"width":0.05,"segments":3}'</b>
 [0] bevel 'crate'; new tags: bevel
-{"ok":true,"result":{"op":"bevel","object":"crate","ok":true,"new_tags":["bevel"],"selected":{"faces":92},"edges":12},"objects":[{"name":"crate","tris":188,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}
+{"ok":true,"result":{"op":"bevel","object":"crate","ok":true,"new_tags":["bevel"],"selected":{"faces":92},"edges":12},"objects":[{"name":"crate","tris":188,"shells":1,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}
 <b>$ meshforge apply --session crate.mfs -e '[{"op":"create_primitive","kind":"cylinder","name":"drill","radius":0.2,"height":2,"segments":32},{"op":"boolean","object":"crate","with":"drill","mode":"difference"},{"op":"delete_object","object":"drill"}]'</b>
 [1] boolean 'crate'; new tags: cut_wall; RENUMBERED: old ids are void, query again
 3 commands applied; 2 lines that only echo the request left out (--full shows every line)
-{"ok":true,"results":[{"op":"boolean","object":"crate","ok":true,"new_tags":["cut_wall"],"renumbered":true,"index":1}],"applied":3,"objects":[{"name":"drill","deleted":true},{"name":"crate","tris":448,"shells":1,"boundary_loops":0,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}
+{"ok":true,"results":[{"op":"boolean","object":"crate","ok":true,"new_tags":["cut_wall"],"renumbered":true,"index":1}],"applied":3,"objects":[{"name":"drill","deleted":true},{"name":"crate","tris":448,"shells":1,"bbox":[[-0.5,-0.5,-0.5],[0.5,0.5,0.5]]}]}
 <b>$ meshforge apply --session crate.mfs -o crate.glb</b>
 wrote crate.glb (19484 bytes)
-{"ok":true,"results":[],"glb_path":"crate.glb","glb_bytes":19484,"triangles":448,"vertices":497,"bbox":{"min":[-0.5,-0.5,-0.5],"max":[0.5,0.5,0.5],"center":[0.0,0.0,0.0],"size":[1.0,1.0,1.0]}}
+{"ok":true,"bbox":{"min":[-0.5,-0.5,-0.5],"max":[0.5,0.5,0.5],"center":[0.0,0.0,0.0],"size":[1.0,1.0,1.0]},"glb_path":"crate.glb","glb_bytes":19484,"triangles":448,"vertices":497}
 <b>$ meshforge validate crate.glb --text</b>
 crate.glb: valid (0 error(s), 0 warning(s))
 <b>$ meshforge preview crate.glb -o crate.png --style beauty</b>
-wrote crate.png (1024x1024, 4 views, 448 triangles, keep shading, 235 ms)</code></pre>
+wrote crate.png (1024x1024, 4 views, 448 triangles, keep shading, 228 ms)</code></pre>
 <p>What happened:</p>
 <ul>
 <li><code>--session crate.mfs</code> keeps the scene between calls, so each command is small.</li>
 <li>The bevel picked its edges by meaning (<code>sharper_than_deg</code>), not by id.</li>
-<li>The third call is a batch: make a cylinder, subtract it, delete it. The reply lists only news; <code>boundary_loops: 0</code> says the crate is still closed, and <code>renumbered</code> says old face ids are void.</li>
+<li>The third call is a batch: make a cylinder, subtract it, delete it. The reply lists only news; no <code>boundary_loops</code> in the summary means the crate is still closed, and <code>renumbered</code> says old face ids are void.</li>
 <li><code>-o crate.glb</code> writes glTF 2.0; <code>validate</code> exits 1 if the file has errors.</li>
 </ul>
 

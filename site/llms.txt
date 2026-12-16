@@ -36,7 +36,7 @@ meshforge validate crate.glb --text
 
 ## Reference
 
-The reference documents main, which is ahead of the 0.4.0 release; features marked "since 0.5.0" are not in 0.4.0 yet.
+The reference documents meshforge 0.5.0; features marked "since 0.5.0" are new in 0.5.0.
 
 
 - [Command reference](commands.html): every JSON command, selectors, result fields, error codes (source: https://github.com/PartiiGames/meshforge/blob/main/docs/command-api.md)

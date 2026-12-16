@@ -309,6 +309,10 @@ fn preset_fills_the_fabric_and_fields_override_it() {
             shape_stiffness: None,
             shape_radius: None,
             shape_levels: None,
+            rest_object: None,
+            rest_from_pattern: None,
+            rest_bend: None,
+            seam_bend_deg: None,
             worst_edges: None,
             check_crossings: None,
             #[cfg(feature = "gpu")]
@@ -757,6 +761,60 @@ fn a_non_finite_cloth_vertex_names_the_object() {
 }
 
 #[test]
+fn rest_from_pattern_rests_a_garment_at_its_pattern_lengths() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"garment","kind":"dress_form"}));
+    ok(&mut s, json!({"op":"garment","kind":"tshirt","form":"dress_form","target_vertices":600}));
+    let start = positions(&s, "tshirt");
+    // Zero frames are refused, so a still cloth: no gravity, one frame.
+    let r = ok(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"tshirt","colliders":["dress_form"],"pin":{"tag":"shoulders"},
+               "rest_from_pattern":true,"seam_bend_deg":5,"gravity":[0,0,0],"frames":1,"substeps":4,"until_rest":false}),
+    );
+    // The strain reported is against the pattern: the relaxed placement is
+    // within a few percent of it, not exactly at it.
+    let p95 = r["cloth"]["p95_strain"].as_f64().unwrap();
+    assert!(p95 > 0.0 && p95 < 0.1, "{r}");
+    assert_eq!(start.len(), positions(&s, "tshirt").len());
+    // Undo, then the same with the start as the rest: strain about 0.
+    ok(&mut s, json!({"op":"undo"}));
+    let r0 = ok(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"tshirt","colliders":["dress_form"],"pin":{"tag":"shoulders"},
+               "gravity":[0,0,0],"frames":1,"substeps":4,"until_rest":false}),
+    );
+    assert!(r0["cloth"]["p95_strain"].as_f64().unwrap() < p95, "{r0} vs {r}");
+}
+
+#[test]
+fn rest_object_and_its_refusals() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"create_primitive","kind":"grid","name":"cloth","nx":8,"ny":8,"size_x":0.5,"size_y":0.5}));
+    ok(&mut s, json!({"op":"duplicate","object":"cloth","name":"rest","scale":1.1}));
+    let r = ok(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"cloth","rest_object":"rest","pin":{"vertices":[0,8]},"frames":2,"until_rest":false}),
+    );
+    // Rest 10 % longer than the start: the cloth starts compressed.
+    assert!(r["cloth"]["max_strain"].as_f64().unwrap() > 0.05, "{r}");
+    ok(&mut s, json!({"op":"create_primitive","kind":"grid","name":"other","nx":4,"ny":8,"size_x":0.5,"size_y":0.5}));
+    let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","rest_object":"other","frames":1}));
+    assert_eq!(e["field"], "rest_object", "{e}");
+    let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","rest_object":"nope","frames":1}));
+    assert_eq!(e["code"], "unknown_object", "{e}");
+    // A grid is quads: no pattern rest.
+    let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","rest_from_pattern":true,"frames":1}));
+    assert_eq!(e["field"], "rest_from_pattern", "{e}");
+    let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","seam_bend_deg":10,"frames":1}));
+    assert_eq!(e["field"], "seam_bend_deg", "{e}");
+    let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","rest_bend":"rest_object","frames":1}));
+    assert_eq!(e["field"], "rest_bend", "{e}");
+    // rest_bend alone: flat rest angles on the start's lengths.
+    ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","rest_bend":"flat","frames":1}));
+}
+
+#[test]
 fn union_colliders_are_static_listed_colliders() {
     let mut s = Session::new();
     ok(&mut s, json!({"op":"garment","kind":"dress_form"}));
@@ -832,12 +890,65 @@ fn reply_lists_worst_edges_and_opt_in_crossings() {
     assert_eq!(c["crossings"]["before"], 0, "{c}");
     assert!(c["crossings"]["after"].as_u64().is_some(), "{c}");
     assert!(c["crossings"]["before_pairs"].as_array().unwrap().is_empty(), "{c}");
+    assert_eq!(c["crossings"]["complete"], true, "{c}");
+    assert_eq!(c["crossings"]["new"], c["crossings"]["after"], "{c}");
+    assert_eq!(c["crossings"]["new_exact"], true, "{c}");
     let r = run(json!({"worst_edges":0}));
     assert!(r["result"]["cloth"].get("worst_edges").is_none(), "{r}");
     let r = run(json!({"worst_edges":2000}));
     assert_eq!(r["error"]["field"], "worst_edges", "{r}");
     // The same call, the same reply.
     assert_eq!(run(json!({"check_crossings":true})), run(json!({"check_crossings":true})));
+}
+
+/// The crossing warning compares the pairs, not the counts: a run that
+/// untangles one pair and makes another has made a new crossing. Where
+/// `before` kept only some pairs, or its scan stopped, only the known range
+/// is compared and `new` is a lower bound.
+#[test]
+fn new_crossings_compare_sets() {
+    use super::cloth_cmd::new_crossings;
+    use crate::ops::cloth::Crossings;
+    let all = |p: &[[u32; 2]]| Crossings { count: p.len(), pairs: p.to_vec(), tests: 100, visits: 100, complete: true };
+    assert_eq!(new_crossings(&all(&[[0, 1], [2, 3]]), &all(&[[0, 1], [2, 3]])), (0, true));
+    assert_eq!(new_crossings(&all(&[[0, 1], [2, 3]]), &all(&[[0, 1], [4, 5]])), (1, true));
+    assert_eq!(new_crossings(&all(&[[0, 1], [2, 3]]), &all(&[])), (0, true));
+    assert_eq!(new_crossings(&all(&[]), &all(&[[0, 1], [1, 2]])), (2, true));
+    // `before` kept 2 of 5 pairs: [5, 6] and [7, 8] are past its last kept
+    // pair, unknown there, so not counted; [0, 2] is known new.
+    let kept = Crossings { count: 5, ..all(&[[0, 1], [2, 3]]) };
+    let after = all(&[[0, 1], [0, 2], [5, 6], [7, 8]]);
+    assert_eq!(new_crossings(&kept, &after), (1, false));
+    // `before`'s scan stopped in face 2: only first faces below 2 known.
+    let stopped = Crossings { complete: false, ..all(&[[0, 1], [2, 3]]) };
+    assert_eq!(new_crossings(&stopped, &all(&[[0, 2], [2, 4], [3, 4]])), (1, false));
+    // Stopped before finding any: nothing known.
+    let none = Crossings { complete: false, ..all(&[]) };
+    assert_eq!(new_crossings(&none, &all(&[[0, 1]])), (0, false));
+    // `after` kept only some: what it kept is compared, a lower bound.
+    let after_kept = Crossings { count: 9, ..all(&[[0, 2]]) };
+    assert_eq!(new_crossings(&all(&[[0, 1]]), &after_kept), (1, false));
+}
+
+/// Old replies without `new`, `new_exact` or `complete` still read.
+#[test]
+fn crossing_reply_defaults() {
+    let c: ClothCrossings = serde_json::from_value(json!({"before":1,"after":2,"before_pairs":[],"after_pairs":[]})).unwrap();
+    // new_exact false: an old reply cannot say its new count was exact.
+    assert_eq!((c.new, c.new_exact, c.complete), (0, false, true));
+}
+
+/// `check_crossings` charges two capped scans to the work budget.
+#[test]
+fn crossing_scans_are_charged() {
+    use crate::ops::cloth::budget::crossing_work;
+    use crate::ops::cloth::CROSSING_MAX_TESTS;
+    assert_eq!(crossing_work(0, 2), 0);
+    // 4950 pairs: each tested (1) and visited (a quarter).
+    assert_eq!(crossing_work(100, 2), 2 * (4950 + 4950 / 4));
+    // Capped: 2^24 tests and 2^26 visits a scan.
+    assert_eq!(crossing_work(1 << 20, 2), 2 * (CROSSING_MAX_TESTS + CROSSING_MAX_TESTS));
+    const { assert!(4 * CROSSING_MAX_TESTS <= cloth_cmd::MAX_CLOTH_WORK / 4) };
 }
 
 #[test]
@@ -855,4 +966,18 @@ fn budget_hints_name_union_colliders_cost() {
     let mut plain = big;
     plain.as_object_mut().unwrap().remove("union_colliders");
     assert!(!hint(plain).contains("union_colliders"));
+}
+
+/// One warning per case; at the cap only the cap warning (not also "cannot
+/// tell") unless the run surely made new crossings.
+#[test]
+fn crossing_warning_choice() {
+    use super::cloth_cmd::{crossing_warnings, CrossingWarning::*};
+    assert_eq!(crossing_warnings(0, true, true), &[]);
+    assert_eq!(crossing_warnings(3, true, true), &[New]);
+    assert_eq!(crossing_warnings(3, false, true), &[New]);
+    assert_eq!(crossing_warnings(0, false, true), &[CannotTell]);
+    assert_eq!(crossing_warnings(0, false, false), &[Cap]);
+    assert_eq!(crossing_warnings(0, true, false), &[Cap]);
+    assert_eq!(crossing_warnings(2, false, false), &[New, Cap]);
 }

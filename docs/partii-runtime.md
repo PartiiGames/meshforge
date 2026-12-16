@@ -3,13 +3,39 @@
 For Lindii and other agents writing Partii games. meshforge is a modelling
 kernel (Rust compiled to wasm, CPU only, MIT OR Apache-2.0). In a game it
 builds and edits meshes while the game runs and hands them to three.js.
-This page documents **meshforge 0.4.0**.
+This page documents **meshforge 0.5.0**.
 
 <!-- Every js block on this page runs, in order, as one module in a headless
 Chromium test (node web/runtime/test/jam-headless.mjs). It fails on any
 ok:false reply outside blocks marked "fails on purpose", a name a block did
 not declare, a console.log(...) // value comment that does not match, or a
 commented console.log that never ran. -->
+
+## Changes in 0.5.0 (upgrading from 0.4.0)
+
+New: cloth (`cloth_simulate`: fabric presets, pins, static and moving
+colliders, opt-in self-collision, a rendered `look`), texture and light
+bakes (`bake_ao`, `bake_normal`, `bake_curvature`, `bake_thickness`,
+`bake_lightmap`), procedural textures (`generate_texture`), PBR texture
+maps on materials (`set_material` textures, `load_image`), vertex colours
+(`paint_vertex_colors`), UV editing (`mark_seam`, `uv_pin`, `uv_relax`,
+`uv_stitch`, `uv_align`, `uv_texel`, `uv_udim`, `uv_lightmap`), hair
+(`hair_generate`, grooming, `hair_stroke`, `hair_cards`, `hair_fur`) and
+whole props in one call (`asset`). What can break a 0.4.0 game:
+
+* **`uv_unwrap` default layouts changed:** the default `quality`,
+  `standard`, is faster and cuts charts differently, so UVs made with the
+  default differ from 0.4.0. `quality: "high"` gives the 0.4.0 charts,
+  flattening and packing.
+* **Coordinate limit:** sizes, radii, distances, offsets, scales and
+  positions must be within ±1e9 (`invalid_argument` naming the field), and
+  a command whose result would put a coordinate outside ±1e9 or make one
+  NaN fails with `invalid_argument`, field `result`, and changes nothing.
+* **Brief `query` boxes are rounded** like the `objects` summary's (only
+  with `reply: "brief"`; runtime replies stay full by default).
+* **Bigger download:** texture generation adds about 67 KB gzip to the
+  full wasm.
+* **Versions:** `info.version` and `info.crateVersion` are both `"0.5.0"`.
 
 ## Changes in 0.4.0 (upgrading from 0.3.1)
 
@@ -31,7 +57,7 @@ arrays). What can break a 0.3.1 game:
   bevel `width` 0 to 1000000.
 * **`revolve`** reads a profile whose last point repeats the first as
   closed (on the axis: dropped, profile stays open).
-* **Versions:** `info.version` and `info.crateVersion` are both `"0.4.0"`.
+* **Versions:** `info.version` and `info.crateVersion` were both `"0.4.0"`.
 
 ## Changes in 0.3.1 (upgrading from 0.3.0)
 
@@ -97,22 +123,22 @@ changes (it is served `immutable`) and there is no `latest` alias, so a game
 keeps its version until you change the URL; to upgrade, change the folder,
 read "Changes in ..." above and re-test. Check at start-up which one you
 got (`meshforge.version` is known before `init()`; `info.crateVersion` is
-the Rust crate inside, the same for 0.4.0):
+the Rust crate inside, the same for 0.5.0):
 
 ```js
 import * as THREE from "three";
 import meshforge from "meshforge";
 
 const info = await meshforge.init(); // fetches and compiles the .wasm once; safe to call again
-console.log(info.version, info.crateVersion); // "0.4.0" "0.4.0"
-console.log(meshforge.version === "0.4.0"); // true
+console.log(info.version, info.crateVersion); // "0.5.0" "0.5.0"
+console.log(meshforge.version === "0.5.0"); // true
 ```
 
 The import-map entries Partii uses:
 
 ```text
-"meshforge": "https://api.partii.games/_partii/meshforge/0.4.0/meshforge.js",
-"meshforge-weights": "https://api.partii.games/_partii/meshforge/0.4.0/meshforge-weights.js"
+"meshforge": "https://api.partii.games/_partii/meshforge/0.5.0/meshforge.js",
+"meshforge-weights": "https://api.partii.games/_partii/meshforge/0.5.0/meshforge-weights.js"
 ```
 
 ### If init fails
@@ -683,10 +709,14 @@ Indices must be whole numbers (`1.5` or `NaN` is refused, not rounded).
 with `worst_edges`, empty unless asked for), pins and penetrations.
 `cloth.report({ worstEdges: 8, crossings: true })` lists the 8 edges
 furthest from their rest length (`{a, b, rest, length, strain}`,
-largest `|strain|` first) and adds `crossings: {count, pairs}`:
+largest `|strain|` first) and adds `crossings: {count, pairs, complete}`:
 the triangle pairs of `cloth.indices` (triangle `t` is indices
-`3t..3t+3`) passing through each other now, triangles sharing a vertex
-never counted, the first 16 pairs (about 12 ms on a 6k-vertex shirt).
+`3t..3t+3`) passing through each other now (triangles sharing an edge
+are not tested; coplanar overlap is not counted), the first 16 pairs;
+`complete` is false if the scan stopped at its cap: `crossingTests`
+tested pairs, default 1,048,576 (at most about 80 ms on the worst
+layouts; 1..16,777,216). About 13 ms on a 6k-vertex shirt (both measured in
+node, boat VM bx_pq6y8ka3 at 841f057, 4 CPUs, 1-minute load 0.99 at the timed start).
 
 `backend`: `"auto"` (the default) picks the best solver available, `"cpu"`
 the wasm solver, `"gpu"` a GPU solver once one is in the build (until then

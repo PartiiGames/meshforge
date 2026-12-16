@@ -324,3 +324,105 @@ fn densest_shape_matching_fits_the_estimate() {
     }
     assert!(fails.is_empty(), "{fails:?}");
 }
+
+const REST_PER_VERTEX: usize = meshforge::ops::cloth::budget::CLOTH_REST_BYTES_PER_VERTEX as usize;
+
+/// A rest apart from the start (`ClothSim::with_rest`): the rest data (a
+/// pattern's triangles and corners as `cloth_simulate` builds them from the
+/// corner UVs, or rest positions) and the build's rest scratch fit
+/// `CLOTH_REST_BYTES_PER_VERTEX` beside the cloth's own estimate.
+#[test]
+fn rest_peak_fits_the_estimate() {
+    use meshforge::ops::cloth::{ClothRest, RestPanels};
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let ball = ClothCollider::new(&Mesh::uv_sphere(0.3, 48, 24)).unwrap();
+    let mut fails = Vec::new();
+    for n in [40u32, 80, 120] {
+        let m = sheet(n, 1.2, 0.4, true);
+        for kind in ["pattern", "positions"] {
+            let base = CUR.load(Ordering::Relaxed);
+            PEAK.store(base, Ordering::Relaxed);
+            let rest = if kind == "pattern" {
+                let tris = m.to_triangles();
+                // Two panels (left and right halves), as UV islands.
+                let corners: Vec<[[f64; 2]; 3]> = tris
+                    .iter()
+                    .map(|t| {
+                        let right = t.iter().map(|&v| m.positions()[v as usize][0]).sum::<f32>() > 0.0;
+                        t.map(|v| {
+                            let p = m.positions()[v as usize];
+                            [p[0] as f64 + if right { 5.0 } else { 0.0 }, p[2] as f64]
+                        })
+                    })
+                    .collect();
+                ClothRest::from_panels(RestPanels::new(tris, corners, Vec::new()))
+            } else {
+                ClothRest::from_positions(m.positions().to_vec())
+            };
+            let mut sim = ClothSim::with_rest(&m, &rest, &[], &ClothOptions::default()).unwrap();
+            drop(rest);
+            for _ in 0..4 {
+                sim.step_frame(&[&ball]).unwrap();
+            }
+            let peak = (PEAK.load(Ordering::Relaxed) - base) as f64 / m.num_vertices() as f64;
+            drop(sim);
+            eprintln!("{kind} rest, triangle sheet {n}x{n}: peak {peak:.0} B/vertex");
+            let lim = (PER_VERTEX + REST_PER_VERTEX) as f64;
+            if peak > lim {
+                fails.push(format!("{kind} {n}: {peak:.0} > {lim:.0}"));
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{fails:?}");
+}
+
+/// Peak extra heap of one capped crossing scan of `m` (16 pairs kept), per
+/// triangle, and the scan.
+fn crossing_peak_per_tri(m: &Mesh) -> (f64, meshforge::ops::cloth::Crossings) {
+    let tris: usize = m.faces().map(|f| m.face_vertices(f).count() - 2).sum();
+    let base = CUR.load(Ordering::Relaxed);
+    PEAK.store(base, Ordering::Relaxed);
+    let c = meshforge::ops::cloth::crossings_capped(m, meshforge::ops::cloth::CROSSING_MAX_TESTS, 16);
+    let peak = PEAK.load(Ordering::Relaxed) - base;
+    (peak as f64 / tris as f64, c)
+}
+
+/// A triangle sheet's topology with its vertices thrown at random into a
+/// cube of side `size`: a cloth crumpled into a ball, passing through
+/// itself everywhere, most boxes overlapping most others.
+fn crumpled(n: u32, size: f32) -> Mesh {
+    let s = sheet(n, 1.0, 0.0, true);
+    let r = |i: u32, k: u32| (((i * 3 + k).wrapping_mul(2654435761) >> 8) as f32 / (1u32 << 24) as f32) * size;
+    let p: Vec<Point3> = (0..s.positions().len() as u32).map(|i| [r(i, 0), r(i, 1), r(i, 2)]).collect();
+    let f: Vec<Vec<u32>> = s.faces().map(|f| s.face_vertices(f).map(|v| v.raw()).collect()).collect();
+    Mesh::from_polygons(&p, &f).unwrap()
+}
+
+/// Two `n`-gons (one face each) with their corners thrown at random into
+/// one cube of side `size`: crumpled into each other, nearly every
+/// triangle of one crossing many of the other (one face pair, millions of
+/// triangle pairs).
+fn crumpled_ngons(n: u32, size: f32) -> Mesh {
+    let r = |i: u32, k: u32| (((i * 3 + k).wrapping_mul(2654435761) >> 8) as f32 / (1u32 << 24) as f32) * size;
+    let p: Vec<Point3> = (0..2 * n).map(|i| [r(i, 0), r(i, 1), r(i, 2)]).collect();
+    let f = vec![(0..n).collect::<Vec<u32>>(), (n..2 * n).collect::<Vec<u32>>()];
+    Mesh::from_polygons(&p, &f).unwrap()
+}
+
+#[test]
+fn crossing_scan_peak_fits_the_estimate() {
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let per_tri = meshforge::ops::cloth::budget::CROSSING_BYTES_PER_TRI as f64;
+    for (what, m) in [
+        ("80x80 triangle sheet", sheet(80, 1.0, 0.0, true)),
+        ("80x80 quad sheet", sheet(80, 1.0, 0.0, false)),
+        ("6000-gon", ngon(6000, 0.5, 0.0)),
+        ("60x60 sheet crumpled into a ball", crumpled(60, 0.1)),
+        ("two 3000-gons crumpled into each other", crumpled_ngons(3000, 0.1)),
+    ] {
+        let (b, c) = crossing_peak_per_tri(&m);
+        println!("crossing scan {what}: {b:.1} bytes per triangle; {} crossings, {} tests, complete {}", c.count, c.tests, c.complete);
+        assert!(b <= per_tri, "{what}: {b:.1} bytes per triangle");
+        assert!(c.pairs.len() <= 16 && c.tests <= meshforge::ops::cloth::CROSSING_MAX_TESTS);
+    }
+}

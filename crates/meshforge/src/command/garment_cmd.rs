@@ -379,13 +379,7 @@ impl Session {
                 }
                 // Pattern coordinates (metres) as corner UVs: continuous in
                 // each panel, broken at the seams.
-                let mut uv = Vec::with_capacity(g.triangles.len() * 3);
-                for t in &g.render.triangles {
-                    for &v in t {
-                        uv.push(g.render.uv[v as usize]);
-                    }
-                }
-                let _ = mesh.set_attr(AttrDomain::Corner, UV0, AttrData::Vec2(uv));
+                set_corner_uvs(&mut mesh, &g.triangles, &g.render.triangles, &g.render.uv);
                 // Tags: panels, and the faces along the pinned shoulder seams.
                 let pins: std::collections::HashSet<u32> = g.pins.iter().copied().collect();
                 let mut tags: Vec<String> = Vec::new();
@@ -471,13 +465,7 @@ impl Session {
                 reason: "the sewn cap is not manifold (a bug)".into(),
             });
         }
-        let mut uv = Vec::with_capacity(c.triangles.len() * 3);
-        for t in &c.render.triangles {
-            for &v in t {
-                uv.push(c.render.uv[v as usize]);
-            }
-        }
-        let _ = mesh.set_attr(AttrDomain::Corner, UV0, AttrData::Vec2(uv));
+        set_corner_uvs(&mut mesh, &c.triangles, &c.render.triangles, &c.render.uv);
         let front: Vec<u32> = (0..c.triangles.len() as u32)
             .filter(|&f| c.pattern.front[c.sewn.triangle_panel[f as usize] as usize])
             .collect();
@@ -511,6 +499,12 @@ impl Session {
             cap: Some(CapInfo {
                 pattern_circumference: m.pattern_circumference,
                 circumference: m.circumference,
+                band_stretch: m.circumference / m.pattern_circumference - 1.0,
+                seam_stretch: m
+                    .seams
+                    .iter()
+                    .map(|s| s.sewn / (0.5 * (s.flat_a + s.flat_b)) - 1.0)
+                    .fold(0.0f32, |w, e| if e.abs() > w.abs() { e } else { w }),
                 block_height: m.block_height,
                 crown_height: m.crown_height,
                 band_radius: c.band_radius,
@@ -566,6 +560,24 @@ fn cap_fields_set(cmd: &Command) -> bool {
         || seam_allowance.is_some()
         || structured.is_some()
         || pattern.is_some()
+}
+
+/// Sets `mesh`'s corner UVs (`uv0`, one per half-edge slot) from per-triangle
+/// corners: face `i` (made by `Mesh::from_triangles` from `tris`, in order)
+/// takes, at its corner on vertex `tris[i][k]`, `uv[render[i][k]]`.
+/// Boundary half-edges keep [0, 0].
+pub(super) fn set_corner_uvs(mesh: &mut Mesh, tris: &[[u32; 3]], render: &[[u32; 3]], uv: &[[f32; 2]]) {
+    let mut layer = vec![[0.0f32; 2]; mesh.halfedge_slots()];
+    for (i, f) in mesh.faces().enumerate() {
+        for h in mesh.face_halfedges(f) {
+            let v = mesh.from_vertex(h).raw();
+            if let Some(k) = tris[i].iter().position(|&u| u == v) {
+                layer[h.index()] = uv[render[i][k] as usize];
+            }
+        }
+    }
+    let ok = mesh.set_attr(AttrDomain::Corner, UV0, AttrData::Vec2(layer)).is_ok();
+    debug_assert!(ok, "one UV per half-edge slot");
 }
 
 /// True if any T-shirt size field is given.
