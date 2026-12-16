@@ -171,6 +171,45 @@ fn cap_has_uv0_and_exports_texcoords() {
     }
     // A corner can sit at the pattern origin; most cannot.
     assert!(zero < 10, "{zero} face corners at [0, 0]");
+    // Each face's UV triangle is its flat panel triangle (same edge
+    // lengths; faces are made in the sewn triangles' order, panel by panel).
+    let c = crate::ops::garment::cap(&crate::ops::garment::CapParams { target_vertices: 800, ..Default::default() }).unwrap();
+    let sewn = &c.sewn;
+    let mut local = vec![0usize; sewn.panel_triangles.len()];
+    let mut corner: std::collections::HashMap<(usize, u32), [f32; 2]> = std::collections::HashMap::new();
+    assert_eq!(m.num_faces(), sewn.triangles.len());
+    for (i, f) in m.faces().enumerate() {
+        let p = sewn.triangle_panel[i] as usize;
+        let lt = sewn.panel_triangles[p][local[p]];
+        local[p] += 1;
+        let tri = sewn.triangles[i];
+        let mut uvs = [[0.0f32; 2]; 3];
+        for h in m.face_halfedges(f) {
+            let v = m.from_vertex(h).raw();
+            let k = tri.iter().position(|&u| u == v).expect("face corner on its triangle");
+            uvs[k] = uv[h.index()];
+            corner.insert((i, v), uv[h.index()]);
+        }
+        for k in 0..3 {
+            let (a, b) = (lt[k] as usize, lt[(k + 1) % 3] as usize);
+            let (fa, fb) = (sewn.panel_points[p][a], sewn.panel_points[p][b]);
+            let flat = ((fa[0] - fb[0]).powi(2) + (fa[1] - fb[1]).powi(2)).sqrt();
+            let (ua, ub) = (uvs[k], uvs[(k + 1) % 3]);
+            let got = (((ua[0] - ub[0]).powi(2) + (ua[1] - ub[1]).powi(2)) as f64).sqrt();
+            assert!((got - flat).abs() < 1e-5, "face {i} edge {k}: uv {got} flat {flat}");
+        }
+    }
+    // The seams split the UVs: a vertex on a seam has a different UV in
+    // the faces on either side.
+    let mut per_vertex: std::collections::HashMap<u32, Vec<[f32; 2]>> = std::collections::HashMap::new();
+    for ((_, v), t) in &corner {
+        per_vertex.entry(*v).or_default().push(*t);
+    }
+    let split = per_vertex
+        .values()
+        .filter(|ts| ts.iter().any(|t| (t[0] - ts[0][0]).abs() + (t[1] - ts[0][1]).abs() > 1e-4))
+        .count();
+    assert!(split > 0, "no seam vertex has two UVs");
     let r = ok(&mut s, json!({"op":"export_glb","objects":["cap"]}));
     let glb = crate::io::base64::decode(r["glb_base64"].as_str().unwrap()).unwrap();
     assert!(glb.windows(10).any(|w| w == b"TEXCOORD_0"), "no TEXCOORD_0 in the GLB");

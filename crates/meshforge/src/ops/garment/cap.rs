@@ -1448,12 +1448,11 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
         }
         o
     };
+    // The shaped crown as a mesh. Its topology was checked once on the
+    // placed (unshaped) crown below, so a failure here is a shaping fault
+    // (a non-finite position), not the pattern's.
     let mesh_of = |x: &[[f64; 3]]| -> Result<Mesh, GarmentError> {
-        // A custom pattern can sew into a mesh that is not a valid surface
-        // (check_pattern checks outlines and seams, not how the sewn
-        // panels meet): that is the pattern's fault.
-        let mesh = Mesh::from_triangles(&super::to_points(x), &idx)
-            .map_err(|e| GarmentError::BadPattern(format!("the sewn cap is not a valid mesh: {e}")))?;
+        let mesh = Mesh::from_triangles(&super::to_points(x), &idx).map_err(|e| GarmentError::Shape("cap", e.to_string()))?;
         if mesh.vertex_slots() != nv || mesh.num_faces() != tris.len() {
             return Err(GarmentError::BadPattern("the sewn cap is not manifold".into()));
         }
@@ -1467,6 +1466,15 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
     let head_col = ClothCollider::from_triangles(head.positions.clone(), head.triangles.clone())
         .ok_or_else(|| GarmentError::Shape("head", "no triangles".into()))?;
     let mut x: Vec<[f64; 3]> = (0..nv).map(|v| place(&prof, 1.0, v)).collect();
+    // A custom pattern can sew into a mesh that is not a valid surface
+    // (check_pattern checks outlines and seams, not how the sewn panels
+    // meet): checked once here, before shaping, as the pattern's fault.
+    let placed = Mesh::from_triangles(&super::to_points(&x), &idx)
+        .map_err(|e| GarmentError::BadPattern(format!("the sewn cap is not a valid mesh: {e}")))?;
+    if placed.vertex_slots() != nv || placed.num_faces() != tris.len() {
+        return Err(GarmentError::BadPattern("the sewn cap is not manifold".into()));
+    }
+    drop(placed);
     let mut block_frames = 0;
     let mut block_mesh_out = None;
     // On the head form, compressed along the cloth so its crown point is

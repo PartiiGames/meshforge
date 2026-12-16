@@ -1689,11 +1689,11 @@ came in at the waist (m; <code>fit</code>).</p>
 </tbody></table></div>
 <pre><code>[{"op":"garment","kind":"dress_form"},
  {"op":"garment","kind":"tshirt","form":"dress_form","target_vertices":1500,"chest":1.1}]</code></pre>
-<p>The cap has corner UVs in pattern metres, face tags <code>front</code> (the front
+<p>The cap has corner UVs in pattern metres (<code>uv0</code>: each panel in its own flat frame, so the panels' UV islands overlap: good for a tiling fabric texture, not for baking; <code>uv_unwrap</code> gives a packed layout), face tags <code>front</code> (the front
 panels), <code>crown</code> (the others) and <code>band</code> (the faces on the band), <code>pins</code>
 = the band loop, and <code>garment.cap</code> measures the shaped cap against its
 pattern and the head: <code>pattern_circumference</code> and <code>circumference</code> (the band's length
-flat and on the cap), <code>band_stretch</code> (<code>circumference / pattern_circumference - 1</code>) and <code>seam_stretch</code> (the worst seam's <code>sewn / flat - 1</code>, flat the mean of its two edges; negative: sewn short), <code>block_height</code> and <code>crown_height</code> (band to the
+flat and on the cap), <code>band_stretch</code> (<code>circumference / pattern_circumference - 1</code>) and <code>seam_stretch</code> (over the seams, <code>sewn / flat - 1</code> furthest from 0, flat the mean of the seam's two edges; negative: sewn short), <code>block_height</code> and <code>crown_height</code> (band to the
 highest point), per seam <code>{name: "panel.edge+panel.edge", flat_a, flat_b,
 sewn}</code> (flat and sewn lengths: the two flat lengths match when the pattern
 is consistent; the sewn one is shorter by about the crown's compression),

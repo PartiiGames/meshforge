@@ -2064,11 +2064,11 @@ came in at the waist (m; `fit`).
  {"op":"garment","kind":"tshirt","form":"dress_form","target_vertices":1500,"chest":1.1}]
 ```
 
-The cap has corner UVs in pattern metres, face tags `front` (the front
+The cap has corner UVs in pattern metres (`uv0`: each panel in its own flat frame, so the panels' UV islands overlap: good for a tiling fabric texture, not for baking; `uv_unwrap` gives a packed layout), face tags `front` (the front
 panels), `crown` (the others) and `band` (the faces on the band), `pins`
 = the band loop, and `garment.cap` measures the shaped cap against its
 pattern and the head: `pattern_circumference` and `circumference` (the band's length
-flat and on the cap), `band_stretch` (`circumference / pattern_circumference - 1`) and `seam_stretch` (the worst seam's `sewn / flat - 1`, flat the mean of its two edges; negative: sewn short), `block_height` and `crown_height` (band to the
+flat and on the cap), `band_stretch` (`circumference / pattern_circumference - 1`) and `seam_stretch` (over the seams, `sewn / flat - 1` furthest from 0, flat the mean of the seam's two edges; negative: sewn short), `block_height` and `crown_height` (band to the
 highest point), per seam `{name: "panel.edge+panel.edge", flat_a, flat_b,
 sewn}` (flat and sewn lengths: the two flat lengths match when the pattern
 is consistent; the sewn one is shorter by about the crown's compression),

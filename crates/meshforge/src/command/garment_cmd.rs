@@ -503,7 +503,9 @@ impl Session {
                 seam_stretch: m
                     .seams
                     .iter()
+                    .filter(|s| 0.5 * (s.flat_a + s.flat_b) > 1e-9)
                     .map(|s| s.sewn / (0.5 * (s.flat_a + s.flat_b)) - 1.0)
+                    .filter(|e| e.is_finite())
                     .fold(0.0f32, |w, e| if e.abs() > w.abs() { e } else { w }),
                 block_height: m.block_height,
                 crown_height: m.crown_height,
