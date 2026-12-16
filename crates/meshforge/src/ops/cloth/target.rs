@@ -3,17 +3,21 @@
 //! settles inside a fixed, approved outside shape while its own lengths,
 //! bending and contacts decide how it sits, folds and creases there.
 //!
-//! Each substep, after the constraint passes and before the contact pass
-//! (so colliders keep the last word), every free vertex within `max_dist`
-//! of the target surface is pulled towards its closest point there by a
+//! Each substep, as a force in the prediction (before the constraint
+//! passes, so they answer it within the substep, and before the contact
+//! pass, so colliders keep the last word), every free vertex within
+//! `max_dist` of the target surface is pulled towards its closest point there by a
 //! critically damped spring along that direction: rate `r = strength ·
 //! weight` (1/s), stiffness `r²` and damping `2r` per unit mass, so a
 //! vertex left alone closes the gap with time constant `1 / r` and never
 //! passes the surface, and under gravity alone it hangs `g / r²` short of
 //! it. The spring is integrated implicitly (backward Euler on the gap and
-//! the velocity towards the surface), so it is stable at any strength and
-//! substep; motion along the surface is not damped, so folds still slide
-//! and form. With the pull off (strength 0) the solver is unchanged, bit
+//! the velocity towards the surface), so alone it is stable at any
+//! strength; against the cloth's constraints it is stable while `strength
+//! · h` (h the substep) stays under about 0.2 (a 40 cm sheet pulled onto a
+//! ball held at 60 1/s and 16 substeps of 1/24 s, 0.16, and folded through
+//! at 200, 0.52; at 64 substeps it held). Motion along the surface is not
+//! damped, so folds still slide and form. With the pull off (strength 0) the solver is unchanged, bit
 //! for bit.
 
 use super::{ClothCollider, ClothError};

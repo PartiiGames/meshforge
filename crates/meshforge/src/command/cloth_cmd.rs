@@ -48,6 +48,9 @@ pub const MAX_TARGET_REGIONS: usize = 64;
 pub const DEF_TARGET_STRENGTH: f32 = 20.0;
 /// `target_max_dist`'s default (m).
 pub const DEF_TARGET_MAX_DIST: f32 = 0.05;
+/// Largest strength x substep length (the strongest weight's) the target
+/// pull is known stable at.
+const TARGET_STABLE_RH: f32 = 0.2;
 
 /// The arguments of a `cloth_simulate` command, in one place.
 pub(super) struct ClothArgs {
@@ -883,6 +886,19 @@ impl Session {
             }
         }
         opts.target = self.cloth_target(&a, idx, &mut warnings)?;
+        if let Some(t) = &opts.target {
+            // The pull is stable while strength x substep length stays
+            // under about 0.2 (measured: a 40 cm sheet on a ball held at
+            // 60 1/s and 16 substeps, rh 0.16, and collapsed at 200, 0.52).
+            let rh = t.strength * t.weights.iter().copied().fold(1.0f32, f32::max) / (opts.fps * opts.substeps as f32);
+            if rh > TARGET_STABLE_RH {
+                let need = (t.strength * t.weights.iter().copied().fold(1.0f32, f32::max) / (opts.fps * TARGET_STABLE_RH)).ceil();
+                warnings.push(format!(
+                    "cloth_simulate: target_strength {} at {} substeps may ring or fold through (strength x substep {rh:.2}, stable under {TARGET_STABLE_RH}): use substeps {need} or more",
+                    t.strength, opts.substeps
+                ));
+            }
+        }
         if a.pin.is_some() && pins.is_empty() {
             warnings.push(format!(
                 "cloth_simulate: pin matched nothing on '{}'; the whole cloth is free",

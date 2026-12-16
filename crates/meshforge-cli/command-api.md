@@ -3367,13 +3367,16 @@ the shoulders).
 `target_object` pulls the cloth weakly onto a surface: a fixed outside
 shape the garment must sit in (an approved hat silhouette, a styled
 skirt), while the cloth's own lengths, bending and contacts decide how
-it folds and creases there. Each substep, after the cloth's constraints
-and before the contact pass (colliders keep the last word), every free
+it folds and creases there. Each substep, as a force before the cloth's
+constraints (they answer it within the substep) and the contact pass
+(colliders keep the last word), every free
 vertex within `target_max_dist` (default 0.05 m) of the surface is
 drawn towards its closest point there by a critically damped spring
-along that direction, integrated implicitly: it never passes the
-surface or rings, and motion along the surface is not damped, so folds
-still slide and form. `target_strength` is its rate `r` (1/s; stiffness
+along that direction, integrated implicitly, so motion along the
+surface is not damped and folds still slide and form. It is stable while
+`target_strength` x the substep (1 / (fps x substeps)) stays under about
+0.2 (the default 20 at 24 fps needs 5 substeps; 200 needs 42); past that
+the reply warns with the substeps to use. `target_strength` is its rate `r` (1/s; stiffness
 r², damping 2r per unit mass; 0 turns it off): a vertex left alone
 closes its gap with time constant 1 / r, and under gravity alone it
 hangs g / r² short of the surface (25 mm at the default 20, 4 mm at 50);

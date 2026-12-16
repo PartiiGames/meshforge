@@ -1722,6 +1722,12 @@ impl ClothSim {
             self.prev[i] = self.x[i];
             self.x[i] = add(self.x[i], scale(v, h));
         }
+        // The target pull is a force: it goes into the prediction, before
+        // the constraints, so they see it within the substep (applied after
+        // them, as a correction, it rang at strength x h above about 0.2).
+        if let Some(t) = &mut self.target {
+            t.pull(&mut self.x, &self.prev, &self.free, h);
+        }
         let inv_h2 = 1.0 / (h * h);
         // Stretch is swept in mesh order, alternating direction, block by
         // block (`stretch_blocks`): within a block a sweep carries a
@@ -1761,9 +1767,6 @@ impl ClothSim {
         self.limit_attachments();
         if let Some(sc) = &mut self.selfc {
             sc.solve(&mut self.x, &self.prev, &self.w, &self.free, self.opts.friction);
-        }
-        if let Some(t) = &mut self.target {
-            t.pull(&mut self.x, &self.prev, &self.free, h);
         }
         let inv_h = 1.0 / h;
         if colliders.is_empty() {
