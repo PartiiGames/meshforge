@@ -64,11 +64,13 @@ mod look;
 mod selfcol;
 mod shape;
 pub mod shape_metrics;
+mod state;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 
 pub use collide::{ClothCollider, ColliderHit, UnionError, MAX_UNION_SHELLS};
 pub use crossings::{crossings, crossings_triangles};
+pub use state::{strain_report, ClothState, StrainReport};
 pub use presets::{fabric_preset, FabricPreset, FABRIC_PRESETS};
 #[cfg(all(feature = "modifiers", feature = "gltf", feature = "face"))]
 pub use look::look_frames_glb;
@@ -1131,6 +1133,14 @@ impl ClothSim {
             None
         };
         let (blocks, small_blocks) = stretch_blocks(&stretch, n);
+        let topo = state::fingerprint(
+            n,
+            &w,
+            &pinned_v,
+            &edges,
+            stretch.iter().map(|c| (c.i, c.j, c.rest)),
+            bend.items.iter().map(|c| (c.v, c.rest)),
+        );
         Ok(ClothSim {
             // The scales are baked into the constraints above; the stored
             // options don't keep the per-vertex vectors.
@@ -1169,6 +1179,7 @@ impl ClothSim {
             plane_reach: Vec::new(),
             selfc,
             stiff,
+            topo,
         })
     }
 
@@ -1951,26 +1962,8 @@ impl ClothSim {
     /// [`ClothSim::report`] listing the `worst` edges furthest from their
     /// rest length (0: none).
     pub fn report_worst(&self, colliders: &[&ClothCollider], worst: usize) -> ClothReport {
-        let signed: Vec<EdgeStrain> = self
-            .edges
-            .iter()
-            .filter(|e| e.2 > 0.0)
-            .map(|&(a, b, l)| {
-                let length = length(sub(self.x[b as usize], self.x[a as usize]));
-                EdgeStrain { a, b, rest: l, length, strain: length / l - 1.0 }
-            })
-            .collect();
-        let max_stretch = signed.iter().map(|e| e.strain).fold(0.0f32, f32::max);
-        let max_compression = signed.iter().map(|e| e.strain).fold(0.0f32, f32::min);
-        let mut strain: Vec<f32> = signed.iter().map(|e| e.strain.abs()).collect();
-        let worst_edges = worst_edges(signed, worst);
-        strain.sort_unstable_by(f32::total_cmp);
-        let max_strain = strain.last().copied().unwrap_or(0.0);
-        let p95_strain = if strain.is_empty() {
-            0.0
-        } else {
-            strain[((strain.len() - 1) as f32 * 0.95).round() as usize]
-        };
+        let StrainReport { max_strain, p95_strain, max_stretch, max_compression, worst_edges, .. } =
+            strain_of(&self.edges, &self.x, worst);
         let mut penetrations = 0;
         let mut max_pen = 0.0f32;
         for &i in &self.free {
@@ -2017,6 +2010,32 @@ impl ClothSim {
             pins_moved,
         }
     }
+}
+
+/// Strain of shape `x` against the rest lengths of `edges` (mesh edges;
+/// zero-length rests skipped), with the `worst` worst edges: what
+/// [`ClothSim::report_worst`] and [`strain_report`] give.
+fn strain_of(edges: &[(u32, u32, f32)], x: &[Point3], worst: usize) -> StrainReport {
+    let signed: Vec<EdgeStrain> = edges
+        .iter()
+        .filter(|e| e.2 > 0.0)
+        .map(|&(a, b, l)| {
+            let length = length(sub(x[b as usize], x[a as usize]));
+            EdgeStrain { a, b, rest: l, length, strain: length / l - 1.0 }
+        })
+        .collect();
+    let max_stretch = signed.iter().map(|e| e.strain).fold(0.0f32, f32::max);
+    let max_compression = signed.iter().map(|e| e.strain).fold(0.0f32, f32::min);
+    let mut strain: Vec<f32> = signed.iter().map(|e| e.strain.abs()).collect();
+    let worst_edges = worst_edges(signed, worst);
+    strain.sort_unstable_by(f32::total_cmp);
+    let max_strain = strain.last().copied().unwrap_or(0.0);
+    let p95_strain = if strain.is_empty() {
+        0.0
+    } else {
+        strain[((strain.len() - 1) as f32 * 0.95).round() as usize]
+    };
+    StrainReport { edges: strain.len(), max_strain, p95_strain, max_stretch, max_compression, worst_edges }
 }
 
 /// The `n` edges of `edges` with the largest `|strain|`, largest first;
@@ -2547,3 +2566,5 @@ mod tests_moving;
 mod tests_stiff;
 #[cfg(test)]
 mod tests_report;
+#[cfg(test)]
+mod tests_state;

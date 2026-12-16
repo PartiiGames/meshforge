@@ -678,6 +678,19 @@ impl SelfCollision {
         self.region[i as usize] != 0 || tv.iter().any(|&v| self.region[v as usize] != 0)
     }
 
+    /// Forgets the history (candidates, sides, crossed regions) after the
+    /// cloth was put in a new shape: the next solve analyses and builds
+    /// afresh.
+    pub(super) fn forget(&mut self) {
+        self.built_at.clear();
+        self.cand_start.clear();
+        self.cand.clear();
+        self.region.iter_mut().for_each(|r| *r = 0);
+        self.crossed = 0;
+        self.released = false;
+        self.substeps = 0;
+    }
+
     /// Keeps every free vertex `radius` from its candidate triangles (see
     /// the module notes). `prev`: start-of-substep positions, for friction.
     pub(super) fn solve(

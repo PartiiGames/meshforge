@@ -15,6 +15,9 @@
 //!   armhole, placed around a form ([`FormFit`]; the built-in
 //!   [`dress_form`] by default) and relaxed to its pattern lengths so the
 //!   simulation starts unstrained.
+//! - [`walker`]: a capsule body (an abstract mannequin) that sways or walks
+//!   in place, and a loop runner that simulates a garment on it and keeps
+//!   one seamless cycle.
 //!
 //! Units are metres; Y is up, the form faces +Z. The output is
 //! deterministic: the same input gives the same bits on every platform
@@ -24,6 +27,7 @@
 mod form;
 mod mesh2d;
 mod tshirt;
+pub mod walker;
 
 pub use form::{
     dress_form, dress_form_arm, dress_form_with_arms, FormFit, ARM_ANGLE_DEG, FORM_BASE,

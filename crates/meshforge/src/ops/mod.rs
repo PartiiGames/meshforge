@@ -27,6 +27,7 @@
 //! | [`fit::poke_through`] | read-only: where a garment and a body pass through each other |
 //! | [`cloth::ClothSim`] | moves vertices only: cloth simulation (XPBD) against static colliders |
 //! | [`garment::tshirt`], [`garment::sew_panels`] | build a new mesh: sewing-pattern panels meshed, sewn and placed on a form |
+//! | [`garment::walker::run_loop`] | read-only: a garment simulated on a swaying or walking capsule body, one seamless cycle of frames |
 //!
 //! Ops never panic on any mesh that passes [`Mesh::validate`](crate::Mesh::validate),
 //! including the non-manifold-repaired output of the builders, and leave a

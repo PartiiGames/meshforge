@@ -1,0 +1,328 @@
+//! A T-shirt on an invisible capsule body that sways or walks in place, the
+//! cloth following; one seamless cycle out (`ops::garment::walker`).
+//!
+//! ```sh
+//! cargo run --release --example cloth_walk [--features rayon] -- [--motion sway|walk|still]
+//!     [--frames-per-loop 30] [--fps 30] [--cycles 3] [--settle 24] [--ramp 1] [--grow 0.4]
+//!     [--blend B] [--blend-above MM] [--crossings]
+//!     [--height H] [--chest C] [--waist W] [--shoulder S] [--arm-girth G]
+//!     [--verts 6000 | --garment shirt.obj [--pins pins.txt]]
+//!     [--substeps 64] [--friction 0.5] [--thickness 0.002] [--bend B] [--shear S] [--damping D]
+//!     [--no-self] [--amp A] [--arm-swing DEG] [--timed] [--out DIR] [--rest-out DIR]
+//! ```
+//!
+//! Cloth: the light jersey measured on hatlab's tee (cotton preset, density
+//! 0.146, bend 3e-7, shear 60, damping 5, thickness 0.002, 64 substeps,
+//! stretch_iterations 16, self-collision on). `--garment` takes a ready
+//! shirt (OBJ: `v` and `f` lines; polygons are fanned) already placed on the
+//! body at rest (arms 40° below horizontal); `--pins` a file of vertex
+//! indices (else the vertices within 8 mm of the shoulders).
+//!
+//! Prints one JSON line: closure, strain, penetrations, slide, time per
+//! frame (all frames and the kept cycle) and the 1-minute load at start and
+//! end; `--timed` aborts if the load is above 1 at the start, otherwise the
+//! times are marked indicative. `--out DIR` writes:
+//! - `walk.bin`: the kept cycle, f32 little-endian, frame-major, x y z per
+//!   vertex in metres, in the input vertex order (frames x vertices x 12 B);
+//! - `body.bin`: the body's vertices per frame, the same layout;
+//! - `walk.json`: the sidecar (counts, fps, triangles, pins, body
+//!   triangles and parts, per-frame reports, closure, parameters).
+//!
+//! `--rest-out DIR` writes the body at rest (`body_rest.obj`, one object
+//! per part), the shirt as placed (`shirt_rest.obj`) and its pins, the
+//! starting point for placing a ready shirt.
+
+use meshforge::math::Point3;
+use meshforge::ops::cloth::{fabric_preset, ClothOptions};
+use meshforge::ops::garment::walker::*;
+use std::fmt::Write as _;
+use std::time::Instant;
+
+fn load1() -> f32 {
+    std::fs::read_to_string("/proc/loadavg")
+        .ok()
+        .and_then(|s| s.split_whitespace().next()?.parse().ok())
+        .unwrap_or(f32::NAN)
+}
+
+fn read_obj(path: &str) -> (Vec<Point3>, Vec<[u32; 3]>) {
+    let s = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let (mut v, mut t) = (Vec::new(), Vec::new());
+    for l in s.lines() {
+        let mut w = l.split_whitespace();
+        match w.next() {
+            Some("v") => {
+                let c: Vec<f32> = w.take(3).map(|x| x.parse().unwrap()).collect();
+                v.push([c[0], c[1], c[2]]);
+            }
+            Some("f") => {
+                let i: Vec<u32> = w.map(|x| x.split('/').next().unwrap().parse::<u32>().unwrap() - 1).collect();
+                for k in 1..i.len() - 1 {
+                    t.push([i[0], i[k], i[k + 1]]);
+                }
+            }
+            _ => {}
+        }
+    }
+    (v, t)
+}
+
+fn push(b: &mut Vec<u8>, ps: &[Point3]) {
+    for q in ps {
+        for x in q {
+            b.extend_from_slice(&x.to_le_bytes());
+        }
+    }
+}
+
+fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    let mut bp = BodyParams::default();
+    let mut lp = LoopParams::default();
+    let mut o = ClothOptions::default();
+    fabric_preset("cotton").unwrap().apply(&mut o);
+    o.density = 0.146;
+    o.bend = 3e-7;
+    o.shear = 60.0;
+    o.damping = 5.0;
+    o.thickness = 0.002;
+    o.substeps = 64;
+    o.stretch_iterations = 16;
+    o.self_collision = true;
+    let (mut motion, mut verts, mut out, mut garment, mut pins_file) = ("sway".to_string(), 6000u32, None, None, None);
+    let (mut amp, mut arm_swing, mut timed, mut rest_out) = (1.0f32, None::<f32>, false, None::<String>);
+    let mut k = 1;
+    while k < a.len() {
+        let flag = a[k].as_str();
+        match flag {
+            "--crossings" => lp.crossings = true,
+            "--no-self" => o.self_collision = false,
+            "--timed" => timed = true,
+            _ => {
+                let v = a.get(k + 1).unwrap_or_else(|| panic!("{flag} needs a value")).clone();
+                let f = || v.parse::<f32>().unwrap_or_else(|_| panic!("{flag}: not a number: {v}"));
+                match flag {
+                    "--motion" => motion = v.clone(),
+                    "--frames-per-loop" => lp.frames_per_loop = f() as u32,
+                    "--fps" => lp.fps = f(),
+                    "--cycles" => lp.cycles = f() as u32,
+                    "--settle" => lp.settle_frames = f() as u32,
+                    "--ramp" => lp.ramp_cycles = f() as u32,
+                    "--grow" => lp.grow_from = f(),
+                    "--blend" => lp.blend_frames = f() as u32,
+                    "--blend-above" => lp.blend_above_mm = f(),
+                    "--height" => bp.height = f(),
+                    "--chest" => bp.chest = f(),
+                    "--waist" => bp.waist = f(),
+                    "--shoulder" => bp.shoulder_width = f(),
+                    "--arm-girth" => bp.arm_girth = f(),
+                    "--verts" => verts = f() as u32,
+                    "--garment" => garment = Some(v.clone()),
+                    "--pins" => pins_file = Some(v.clone()),
+                    "--substeps" => o.substeps = f() as u32,
+                    "--friction" => o.friction = f(),
+                    "--thickness" => o.thickness = f(),
+                    "--bend" => o.bend = f(),
+                    "--shear" => o.shear = f(),
+                    "--damping" => o.damping = f(),
+                    "--amp" => amp = f(),
+                    "--arm-swing" => arm_swing = Some(f()),
+                    "--out" => out = Some(v.clone()),
+                    "--rest-out" => rest_out = Some(v.clone()),
+                    _ => panic!("unknown option {flag}"),
+                }
+                k += 1;
+            }
+        }
+        k += 1;
+    }
+    let load_start = load1();
+    if timed && (load_start.is_nan() || load_start > 1.0) {
+        eprintln!("cloth_walk: 1-minute load {load_start} is above 1: not timing");
+        std::process::exit(3);
+    }
+    let m = match motion.as_str() {
+        "still" => Motion::Still,
+        "sway" => {
+            let mut p = SwayParams::default();
+            p.amplitude = amp;
+            if let Some(s) = arm_swing {
+                p.arm_swing_deg = s;
+            }
+            Motion::Sway(p)
+        }
+        "walk" => {
+            let mut p = WalkParams::default();
+            p.amplitude = amp;
+            if let Some(s) = arm_swing {
+                p.arm_swing_deg = s;
+            }
+            Motion::Walk(p)
+        }
+        x => panic!("unknown motion {x}"),
+    };
+    let t0 = Instant::now();
+    let mut body = CapsuleBody::new(&bp).unwrap_or_else(|e| panic!("{e}"));
+    let (wg, fit) = match &garment {
+        Some(path) => {
+            let (v, t) = read_obj(path);
+            let mut g = WornGarment::new(v, t);
+            if let Some(pf) = &pins_file {
+                let s = std::fs::read_to_string(pf).unwrap();
+                g = g.with_pins(s.split(|c: char| !c.is_ascii_digit()).filter(|x| !x.is_empty()).map(|x| x.parse().unwrap()).collect());
+            }
+            (g, String::new())
+        }
+        None => {
+            let g = tshirt_for(&body, verts).unwrap_or_else(|e| panic!("{e}"));
+            let fit = format!(",\"shirt_p95_strain\":{:.5},\"shirt_max_strain\":{:.5}", g.p95_strain, g.max_strain);
+            (WornGarment::from_tshirt(&g), fit)
+        }
+    };
+    let mut input_crossings = String::new();
+    if lp.crossings {
+        let flat: Vec<u32> = wg.triangles.iter().flatten().copied().collect();
+        let count = |p: &[Point3]| meshforge::ops::self_intersections(&meshforge::Mesh::from_triangles(p, &flat).unwrap(), usize::MAX).within_shell;
+        input_crossings = format!(",\"input_crossings\":{}", count(&wg.positions));
+        let si = meshforge::ops::self_intersections(&meshforge::Mesh::from_triangles(&wg.positions, &flat).unwrap(), usize::MAX);
+        let c = |t: u32| wg.triangles[t as usize].iter().fold([0.0f32; 3], |a, &v| [0, 1, 2].map(|k| a[k] + wg.positions[v as usize][k] / 3.0));
+        eprintln!("input crossings, examples: {:?}", si.within_shell_pairs.iter().map(|p| (c(p[0]), c(p[1]))).collect::<Vec<_>>());
+        if garment.is_none() {
+            // The same shirt on the built-in dress form, for comparison.
+            let mut tp = bp.tshirt_params(verts);
+            tp.target_vertices = verts;
+            let g = meshforge::ops::garment::tshirt(&tp, None).unwrap();
+            let f: Vec<u32> = g.triangles.iter().flatten().copied().collect();
+            let n = meshforge::ops::self_intersections(&meshforge::Mesh::from_triangles(&g.positions, &f).unwrap(), usize::MAX).within_shell;
+            write!(input_crossings, ",\"dress_form_shirt_crossings\":{n}").unwrap();
+        }
+    }
+    let cuffs = body.aim_arms_at_sleeves(&wg.positions, &wg.triangles);
+    let rj = body.rest_joints();
+    eprintln!(
+        "arms aimed at the cuffs {cuffs:?}: out {:.1}/{:.1} deg, forward {:.1}/{:.1} deg",
+        rj.shoulder_abd[0].to_degrees(), rj.shoulder_abd[1].to_degrees(), rj.shoulder_flex[0].to_degrees(), rj.shoulder_flex[1].to_degrees()
+    );
+    let setup_ms = t0.elapsed().as_secs_f64() * 1e3;
+    if let Some(dir) = &rest_out {
+        // The body at rest (arms 40 deg below horizontal, full size) and the
+        // shirt as placed, as OBJ; and which part each shirt vertex inside
+        // the body is in.
+        std::fs::create_dir_all(dir).unwrap();
+        let posed = body.posed(&body.rest_joints(), 1.0);
+        let mut s = String::new();
+        let mut off = 1;
+        for (p, x) in body.parts.iter().zip(&posed) {
+            writeln!(s, "o {}", p.name).unwrap();
+            for q in x {
+                writeln!(s, "v {} {} {}", q[0], q[1], q[2]).unwrap();
+            }
+            for t in &p.triangles {
+                writeln!(s, "f {} {} {}", t[0] + off, t[1] + off, t[2] + off).unwrap();
+            }
+            off += x.len() as u32;
+            let g = body.posed(&body.rest_joints(), lp.grow_from);
+            let c = meshforge::ops::cloth::ClothCollider::from_triangles(g[posed.iter().position(|y| std::ptr::eq(y, x)).unwrap()].clone(), p.triangles.clone()).unwrap();
+            let inside: Vec<usize> = (0..wg.positions.len())
+                .filter(|&i| c.query(wg.positions[i], f32::INFINITY).is_some_and(|h| h.signed_distance < 0.0))
+                .collect();
+            if !inside.is_empty() {
+                eprintln!("{}: {} shirt vertices inside (limbs at {} of their radius), e.g. {:?}", p.name, inside.len(), lp.grow_from, inside.iter().take(4).map(|&i| wg.positions[i]).collect::<Vec<_>>());
+            }
+        }
+        std::fs::write(format!("{dir}/body_rest.obj"), s).unwrap();
+        let mut s = String::new();
+        for q in &wg.positions {
+            writeln!(s, "v {} {} {}", q[0], q[1], q[2]).unwrap();
+        }
+        for t in &wg.triangles {
+            writeln!(s, "f {} {} {}", t[0] + 1, t[1] + 1, t[2] + 1).unwrap();
+        }
+        std::fs::write(format!("{dir}/shirt_rest.obj"), s).unwrap();
+        std::fs::write(format!("{dir}/pins.txt"), format!("{:?}", wg.pins.clone().unwrap_or_default())).unwrap();
+    }
+    let mut times: Vec<f64> = Vec::new();
+    let mut last = Instant::now();
+    let r = run_loop(&body, &wg, &m, &o, &lp, &mut |_, _| {
+        let now = Instant::now();
+        times.push((now - last).as_secs_f64() * 1e3);
+        last = now;
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
+    let load_end = load1();
+    let stats = |v: &[f64]| {
+        let mut s = v.to_vec();
+        s.sort_by(f64::total_cmp);
+        let q = |p: f64| s[((s.len() - 1) as f64 * p).round() as usize];
+        (s.iter().sum::<f64>() / s.len() as f64, q(0.5), q(0.95))
+    };
+    let (all_mean, all_med, all_p95) = stats(&times);
+    let kept = &times[times.len() - lp.frames_per_loop as usize..];
+    let (kept_mean, _, _) = stats(kept);
+    let rep = &r.reports;
+    let max_strain = rep.iter().map(|x| x.max_strain).fold(0.0, f32::max);
+    let p95_strain = rep.iter().map(|x| x.p95_strain).fold(0.0, f32::max);
+    let pen_frames = rep.iter().filter(|x| x.penetrations > 0).count();
+    let pen_max = rep.iter().map(|x| x.penetrations).max().unwrap_or(0);
+    let pen_depth = rep.iter().map(|x| x.max_penetration).fold(0.0, f32::max);
+    let speed = rep.iter().map(|x| x.body_speed).fold(0.0, f32::max);
+    let crossings = rep.iter().filter_map(|x| x.crossings).max();
+    let wrist = {
+        // Fastest wrist over the kept cycle (m/s).
+        let f = lp.frames_per_loop as usize;
+        (0..f)
+            .map(|i| {
+                let j0 = m.joints(i as f32 / f as f32);
+                let j1 = m.joints((i + 1) as f32 / f as f32);
+                let (w0, w1) = (body.wrists(&j0), body.wrists(&j1));
+                (0..2).map(|s| meshforge::math::length(meshforge::math::sub(w1[s], w0[s])) * lp.fps).fold(0.0, f32::max)
+            })
+            .fold(0.0, f32::max)
+    };
+    let c = &r.closure;
+    let summary = format!(
+        "{{\"motion\":\"{motion}\",\"verts\":{},\"body_verts\":{},\"frames_per_loop\":{},\"fps\":{},\"cycles\":{},\"substeps\":{},\"friction\":{},\"thickness\":{},\"self\":{},\"pins\":{},\"start_inside\":{},\"closure_max_mm\":{:.3},\"closure_rms_mm\":{:.3},\"closure_median_mm\":{:.3},\"closure_vel_max_mm_s\":{:.1},\"closure_vel_rms_mm_s\":{:.1},\"blended\":{},\"blend_frames\":{},\"blend_max_mm\":{:.3},\"max_strain\":{:.5},\"p95_strain\":{:.5},\"pen_frames\":{pen_frames},\"pen_max\":{pen_max},\"pen_depth_mm\":{:.2},\"fast_collider_frames\":{},\"crossings_max\":{},\"body_speed_max\":{:.3},\"wrist_speed_max\":{:.3},\"slide_vertices\":{},\"slide_median_mm\":{:.2},\"slide_p95_mm\":{:.2},\"pin_offset_mm\":{:.2},\"total_frames\":{},\"setup_ms\":{:.1},\"ms_mean\":{:.1},\"ms_median\":{:.1},\"ms_p95\":{:.1},\"ms_kept_mean\":{:.1},\"load_start\":{load_start},\"load_end\":{load_end},\"times\":\"{}\"{fit}{input_crossings}}}",
+        r.frames[0].len(), body.vertex_count(), lp.frames_per_loop, lp.fps, lp.cycles, o.substeps, o.friction, o.thickness, o.self_collision, r.pins.len(), r.start_inside,
+        c.max_mm, c.rms_mm, c.median_mm, c.vel_max_mm_s, c.vel_rms_mm_s, c.blended, c.blend_frames, c.blend_max_mm, max_strain, p95_strain, pen_depth * 1000.0,
+        r.fast_collider_frames, crossings.map_or("null".to_string(), |x| x.to_string()), speed, wrist, r.slide.vertices, r.slide.median_mm, r.slide.p95_mm, r.pin_offset * 1000.0,
+        r.total_frames, setup_ms, all_mean, all_med, all_p95, kept_mean, if load_start <= 1.0 && load_end <= 1.0 { "clean" } else { "indicative" }
+    );
+    println!("{summary}");
+    if let Some(dir) = out {
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut wb, mut bb) = (Vec::new(), Vec::new());
+        for f in &r.frames {
+            push(&mut wb, f);
+        }
+        for f in &r.body_frames {
+            push(&mut bb, f);
+        }
+        std::fs::write(format!("{dir}/walk.bin"), &wb).unwrap();
+        std::fs::write(format!("{dir}/body.bin"), &bb).unwrap();
+        let mut parts = String::new();
+        let mut body_tris: Vec<[u32; 3]> = Vec::new();
+        let mut off = 0u32;
+        for (i, p) in body.parts.iter().enumerate() {
+            let n = p.vertex_count() as u32;
+            write!(parts, "{}{{\"name\":\"{}\",\"first_vertex\":{off},\"vertices\":{n}}}", if i > 0 { "," } else { "" }, p.name).unwrap();
+            body_tris.extend(p.triangles.iter().map(|t| t.map(|v| v + off)));
+            off += n;
+        }
+        let reports: Vec<String> = r
+            .reports
+            .iter()
+            .map(|x| {
+                format!(
+                    "{{\"max_strain\":{:.5},\"p95_strain\":{:.5},\"penetrations\":{},\"by_part\":{:?},\"max_penetration_mm\":{:.2},\"fast_collider\":{},\"crossings\":{},\"body_speed\":{:.3}}}",
+                    x.max_strain, x.p95_strain, x.penetrations, x.penetrations_by_part, x.max_penetration * 1000.0, x.fast_collider,
+                    x.crossings.map_or("null".to_string(), |c| c.to_string()), x.body_speed
+                )
+            })
+            .collect();
+        let s = format!(
+            "{{\"format\":\"meshforge-cloth-frames\",\"version\":1,\"units\":\"m\",\"up\":\"+Y\",\"front\":\"+Z\",\"layout\":\"f32 little-endian, frame-major, x y z per vertex, input vertex order\",\"file\":\"walk.bin\",\"vertex_count\":{},\"frame_count\":{},\"fps\":{},\"loop\":true,\"triangles\":{:?},\"pins\":{:?},\"body\":{{\"file\":\"body.bin\",\"vertex_count\":{},\"parts\":[{parts}],\"triangles\":{:?}}},\"frames\":[{}],\"result\":{summary}}}",
+            r.frames[0].len(), r.frames.len(), lp.fps, wg.triangles, r.pins, r.body_frames[0].len(), body_tris, reports.join(",")
+        );
+        std::fs::write(format!("{dir}/walk.json"), s).unwrap();
+    }
+}

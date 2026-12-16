@@ -403,6 +403,14 @@ pub(crate) struct ShapeMatch {
 pub(crate) const LEVEL_RATIO: f32 = 3.0;
 
 impl ShapeMatch {
+    /// Back to the warm starts of a new fit (every cluster's rotation the
+    /// identity), for a cloth put in a new shape.
+    pub(crate) fn forget(&mut self) {
+        for l in &mut self.levels {
+            l.rot.iter_mut().for_each(|q| *q = [0.0, 0.0, 0.0, 1.0]);
+        }
+    }
+
     pub(crate) fn new(
         x: &[Point3],
         mass: &[f32],
