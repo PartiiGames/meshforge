@@ -264,7 +264,7 @@ transform, a mirroring negative scale.</li>
 <tr><td><code>new_tags</code></td><td>face tags <code>object</code> has now that it did not have before (<code>extrude</code>: <code>["extrude_wall","extruded"]</code>; a new user tag). <code>create_primitive</code> does not list its positional tags (see "Tags")</td></tr>
 <tr><td><code>fit</code></td><td><code>shrinkwrap</code>: <code>{target, moved, max_displacement, flipped, flipped_faces, missed}</code></td></tr>
 <tr><td><code>cloth</code></td><td><code>cloth_simulate</code>: <code>{material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, colliders, moving, pins_bound, pin_drift}</code></td></tr>
-<tr><td><code>garment</code></td><td><code>garment</code> (kind <code>tshirt</code>): <code>{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels}</code></td></tr>
+<tr><td><code>garment</code></td><td><code>garment</code> (kind <code>tshirt</code>): <code>{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels, waist_inset}</code></td></tr>
 <tr><td><code>snap</code></td><td><code>snap_to_surface</code>: <code>{target, point, normal, translate, rotation_deg}</code></td></tr>
 <tr><td><code>poke_through</code></td><td><code>check_poke_through</code>: <code>{against, clean, vertices, inside, max_depth, samples, crossings, crossing_points}</code></td></tr>
 <tr><td><code>placement</code></td><td><code>place</code>, <code>align</code>: <code>{on, moved}</code>; <code>place</code> adds <code>gap_closed</code>, <code>sink</code>, <code>contact_points</code>, <code>embed_max</code>, <code>missed</code>, <code>rotation_deg</code></td></tr>
@@ -1626,23 +1626,29 @@ lattice, smoothed), and sewn at the shoulders, sides, armholes and
 underarms with the same number of vertices on both edges of each seam,
 so the seams weld vertex to vertex (no open seams, no non-manifold
 edges). The shirt is placed around <code>form</code> (default: the built-in dress
-form) with its shoulder seams on the form's shoulders, then relaxed
+form with its arms) with its shoulder seams on the form's shoulders and
+each sleeve along the form's arm on that side, then relaxed
 towards its pattern lengths (on a coarse copy, so every resolution gets
 the same shape). Sizes in metres; defaults fit the built-in form with a
-little ease.</li>
+little ease. Every piece of the form collides (vertices at the same position are welded first; at most 64 pieces). The piece with the biggest bounding box is the torso. A piece is an arm when it has at least 16 vertices, is at least 6 cm across, sits at least 5 cm off the centre line, points more sideways than down (away from the torso), and starts within 6 cm of the torso at armhole height; each sleeve follows its side's arm (its long axis, kept within 20 degrees up, 45 down and 45 forward or back; a piece with no clear long axis gives 40 degrees down), else starts 40 degrees down. Two arms on one side are refused (<code>form</code>), naming them.</li>
 <li><code>dress_form</code>: the built-in dress form: a closed torso (elliptical
-sections, no head or arms) facing +Z, from y = 0.9 to about 1.52,
-centred on the Y axis. Takes only <code>name</code>.</li>
+sections, no head) facing +Z, from y = 0.9 to about 1.52, centred on
+the Y axis, with two short arm stubs like a shop mannequin's (tapered
+capsules sloping 25 degrees down, reaching x = ±0.35; separate closed
+shells with their roots buried in the torso; list it in
+<code>cloth_simulate</code> <code>union_colliders</code> to collide with their union). Takes <code>name</code> and <code>arms</code> (default
+true; false: the torso alone).</li>
 </ul>
 <p>The shirt has corner UVs in pattern metres (<code>uv0</code>; continuous inside each
 panel, broken at the seams), face tags <code>front</code>, <code>back</code>, <code>sleeves</code> and
 <code>shoulders</code> (the faces along the shoulder seams where they rest on the
 form: pin those, <code>"pin":{"tag":"shoulders"}</code>, in <code>cloth_simulate</code>), and
 the reply carries <code>garment</code> <code>{kind, vertices, triangles, pins, spacing,
-p95_strain, max_strain, panels}</code>: <code>pins</code> are the seam vertices themselves
+p95_strain, max_strain, panels, waist_inset}</code>: <code>pins</code> are the seam vertices themselves
 (<code>"pin":{"vertices":[...]}</code> holds only those), <code>spacing</code> the triangle size
 in the pattern, and the strains how far the placed shirt's edges are from
-their pattern lengths (0.04 = 4 %).</p>
+their pattern lengths (0.04 = 4 %), <code>waist_inset</code> how far each side seam
+came in at the waist (m; <code>fit</code>).</p>
 <div class="table"><table>
 <thead><tr><th>field</th><th>default</th><th></th></tr></thead>
 <tbody>
@@ -1657,6 +1663,7 @@ their pattern lengths (0.04 = 4 %).</p>
 <tr><td><code>shoulder_drop</code></td><td>0.045</td><td>how far the shoulder seam falls to the shoulder point, 0..0.15</td></tr>
 <tr><td><code>armhole_depth</code></td><td>0.22</td><td>shoulder line to underarm, 0.08..0.6</td></tr>
 <tr><td><code>cap_height</code></td><td>0.08</td><td>sleeve cap height, 0.02..0.25</td></tr>
+<tr><td><code>fit</code></td><td><code>"boxy"</code></td><td>waist shaping: <code>boxy</code> (straight side seams), <code>regular</code> (each side seam curves in up to 1.5 cm at the form's narrowest section, and out again by 60 % of that at the hem) or <code>slim</code> (up to 3 cm). The waist is found on the form between the hem and 15 cm below the underarm; nearer the hem than 8 cm the inset shrinks with it, and where the form (plus clearance) leaves less room it comes in only as far as there is room: the reply's <code>waist_inset</code> says how far, with a warning when that is less than asked (the default 1.04 m chest on the built-in form gets 1.4 cm of slim's 3). Slim on a short shirt, where the waist sits at that 15 cm limit, shows a defined corner where the side seam meets the armhole (the seam comes back out by up to 3 cm over 15 cm), as a fitted tee does.</td></tr>
 </tbody></table></div>
 <pre><code>[{"op":"garment","kind":"dress_form"},
  {"op":"garment","kind":"tshirt","form":"dress_form","target_vertices":1500,"chest":1.1}]</code></pre>
@@ -1673,7 +1680,8 @@ for the armhole that the sleeve would be under 6 cm across at the bicep
 panel's outline cross itself (the field that shapes that part:
 <code>neck_depth</code>, <code>back_neck_depth</code>, <code>armhole_depth</code>, <code>shoulder_drop</code> or
 <code>cap_height</code>); a chest too small to go round the form (<code>chest</code>, with the
-least that fits); T-shirt fields with <code>dress_form</code> (<code>kind</code>). The options
+least that fits); T-shirt fields with <code>dress_form</code> (<code>kind</code>); <code>arms</code> with
+<code>tshirt</code> (<code>arms</code>). The options
 are checked before the face budget, so above about 95,000
 <code>target_vertices</code> a valid shirt is refused with <code>budget_exceeded</code>
 (<code>max_faces</code>, default 200,000) unless <code>set_limits</code> raises it.
@@ -2502,7 +2510,20 @@ warns when a pin sits more than 4x <code>thickness</code> off the surface, when 
 are bound to sliver triangles, and when a driver's keys at frame 0 do not
 give the pose the collider shows (the simulation starts it at the frame-0 key, so the cloth may start inside it). The
 collider objects themselves are not changed: <code>pose</code> the body to its last
-key to see the cloth on it. <code>moving</code> lists the colliders that moved.</p>
+key to see the cloth on it. <code>moving</code> lists the colliders that moved.
+<code>union_colliders</code> names static colliders made of separate closed shells
+that overlap (a <code>dress_form</code> with arms): each collides as the union of
+its shells, so the faces of an arm's root buried in the torso are not
+surface (a point in the torso by the armpit reads inside; without it the
+root's faces say outside). Which faces are buried is fixed when the
+collider is built, so it is refused for a collider with
+<code>collider_motion</code> or <code>pin_to</code>; a shell wound inside out is a cavity, kept
+and never burying (a solid reaching into another shell's cavity is not
+merged with it); open shells bury nothing; at most 64 shells. Burial goes
+by each face's centre, so it is as exact as the faces crossing where one
+shell enters another are small. The reply warns when a listed collider
+buried nothing (no closed shells overlap, often a mesh split at its seams
+into open pieces: weld it).</p>
 <p><strong>Stiffer parts.</strong> <code>regions</code> gives parts of the cloth their own
 stiffness: <code>[{select, bend_scale?, stretch_scale?}]</code>, each a selector (as
 in <code>select</code>; faces pick their vertices) and multipliers of <code>bend</code> and of
@@ -2529,20 +2550,31 @@ bending changes nothing and the droop is set by how few Gauss-Seidel
 passes reach across the shell (a felt hat droops 46 mm at 32 substeps,
 5 mm at 256). <code>shape_stiffness</code> (1/s², 0 = off) adds shape matching
 (Müller et al. 2005, overlapping clusters as in Rivers and James 2007):
-clusters of three sizes (<code>shape_radius</code>, default 4 mean edges, then 3x
-and 9x, <code>shape_levels</code> 3) each find the rotation that best fits their
+clusters of three sizes (<code>shape_radius</code>, default a tenth of the square
+root of the stiff area, then 3x and 9x, <code>shape_levels</code> 3) each find the rotation that best fits their
 modelled shape (Müller et al. 2016's rotation extraction) and pull every
 vertex toward the mean of its clusters' goals as one more XPBD
 constraint; vertices in contact weigh more in a cluster's centre so a
-cap rests on the head instead of sliding. Measured at 8 substeps, a
-10 cm strip clamped at one end (bend 1e-3) drops 2.2 mm at
-<code>shape_stiffness</code> 1e5 and 1.6 mm at 1e7, against 98 mm without; the sag
-does not keep falling as the stiffness grows (the stretch and bending
-passes set it). <code>regions[].shape_stiffness</code> sets it per part;
-<code>shape_radius</code> below one mean edge is raised to it. The presets <code>twill</code> (3e4), <code>twill_structured</code> and <code>felt</code> (1e5)
+cap rests on the head instead of sliding, and pinned vertices weigh far
+more (in proportion to the cluster's radius in edges), so a region keeps
+to its pins. Radii in metres and that pin weight make the result the
+same at any mesh density: a cap at 2.2k, 5.1k and 10.6k vertices has the
+same front (within 0.3 mm of its model), strain (1 to 2 %) and no
+ripples. Measured at 8 substeps, a 10 cm strip clamped at one end (bend
+1e-3) drops 3.6 mm at <code>shape_stiffness</code> 1e5 and 2.6 mm at 1e7, against
+98 mm without; the sag does not keep falling as the stiffness grows (the
+stretch and bending passes set it). <code>regions[].shape_stiffness</code> sets it
+per part; <code>shape_radius</code> below one mean edge is raised to it; an
+explicit <code>shape_radius</code> of 4 mean edges gives the cluster sizes of
+earlier releases. With shape matching, touching cloth rests between half
+and the whole <code>thickness</code> from a collider (a stretch sweep and a contact
+pass to half the thickness follow each substep's contact pass, so the
+strain where it touches does not grow on finer meshes); with
+<code>self_collision</code> they do not run, and that strain grows about as one
+over the edge length. The presets <code>twill</code> (3e4), <code>twill_structured</code> and <code>felt</code> (1e5)
 turn it on. With it, 8 substeps hold the shape: a 2.2k-vertex cap
 (<code>examples/cloth_cap.rs</code>, preset twill, 8 substeps, <code>stretch_iterations</code>
-2) has its front within 2 mm of the modelled shape, strain under 5 %
+2) has its front within 0.3 mm of the modelled shape, strain under 2 %
 and no ripples in its back panels (0 curvature sign changes, against
 about 290-360 at 32 substeps without it). <code>solver_iterations</code> (default 1)
 repeats the constraint pass, with a contact pass, within each substep.
@@ -2641,7 +2673,8 @@ twice counts once), <code>collider_motion</code> (a collider not listed or liste
 twice, no keys or over 4096, frames not increasing, a non-finite or huge
 number, <code>rotations</code> on a collider that is not skinned or naming a joint
 its skeleton does not have), <code>pin_to</code> (not a listed collider, or no
-<code>pin</code>), <code>frames</code> (0 or over 100000),
+<code>pin</code>), <code>union_colliders</code> (not a listed collider, one that moves with
+<code>collider_motion</code> or <code>pin_to</code>, or more than 64 shells), <code>frames</code> (0 or over 100000),
 <code>substeps</code> (0 or over 256), <code>density</code>, <code>stretch</code>, <code>shear</code>, <code>bend</code>,
 <code>damping</code>, <code>thickness</code>, <code>friction</code>, <code>fps</code>, <code>gravity</code> (out of range);
 <code>unknown_object</code> for a collider that does not exist; <code>budget_exceeded</code>

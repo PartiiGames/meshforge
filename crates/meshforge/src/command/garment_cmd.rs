@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::attr::{AttrData, AttrDomain, UV0};
-use crate::ops::garment::{dress_form, tshirt, TshirtParams};
+use crate::ops::garment::{dress_form, dress_form_with_arms, tshirt, TshirtParams};
 
 /// The T-shirt sizes of a `garment` command over the defaults.
 pub(super) fn tshirt_params(cmd: &Command) -> Result<TshirtParams, CommandError> {
@@ -20,6 +20,7 @@ pub(super) fn tshirt_params(cmd: &Command) -> Result<TshirtParams, CommandError>
         shoulder_drop,
         armhole_depth,
         cap_height,
+        fit,
         ..
     } = cmd
     else {
@@ -45,6 +46,13 @@ pub(super) fn tshirt_params(cmd: &Command) -> Result<TshirtParams, CommandError>
     if let Some(n) = target_vertices {
         p.target_vertices = *n;
     }
+    if let Some(f) = fit {
+        p.fit = match f {
+            super::GarmentFitArg::Boxy => crate::ops::garment::Fit::Boxy,
+            super::GarmentFitArg::Regular => crate::ops::garment::Fit::Regular,
+            super::GarmentFitArg::Slim => crate::ops::garment::Fit::Slim,
+        };
+    }
     p.validate().map_err(garment_error)?;
     Ok(p)
 }
@@ -68,7 +76,11 @@ impl Session {
         cmd: &Command,
     ) -> Result<CommandResult, CommandError> {
         let Command::Garment {
-            kind, name, form, ..
+            kind,
+            name,
+            form,
+            arms,
+            ..
         } = cmd
         else {
             unreachable!("garment_cmd takes a garment command")
@@ -84,16 +96,20 @@ impl Session {
             }
             None => self.unique_name(base),
         };
-        let mut warning = None;
+        let mut warning = Vec::new();
         let (mesh, info, tags) = match kind {
             GarmentKindArg::DressForm => {
                 if form.is_some() || tshirt_fields_set(cmd) {
                     return Err(CommandError::invalid(
                         "kind",
-                        "dress_form takes only name: the T-shirt sizes and form are for kind tshirt",
+                        "dress_form takes only name and arms: the T-shirt sizes and form are for kind tshirt",
                     ));
                 }
-                let (pos, tris) = dress_form(48);
+                let (pos, tris) = if arms.unwrap_or(true) {
+                    dress_form_with_arms(48)
+                } else {
+                    dress_form(48)
+                };
                 let idx: Vec<u32> = tris.iter().flatten().copied().collect();
                 let mesh =
                     Mesh::from_triangles(&pos, &idx).map_err(|e| CommandError::OpFailed {
@@ -103,6 +119,12 @@ impl Session {
                 (mesh, None, Vec::new())
             }
             GarmentKindArg::Tshirt => {
+                if arms.is_some() {
+                    return Err(CommandError::invalid(
+                        "arms",
+                        "arms is for kind dress_form: a tshirt fits its form's arms, if it has any",
+                    ));
+                }
                 let p = tshirt_params(cmd)?;
                 let form_mesh = match form {
                     Some(f) => {
@@ -164,8 +186,9 @@ impl Session {
                     p95_strain: g.p95_strain,
                     max_strain: g.max_strain,
                     panels: g.pattern.panels.iter().map(|p| p.name.clone()).collect(),
+                    waist_inset: g.waist_inset,
                 };
-                warning = g.fit_warning();
+                warning = g.warnings();
                 (mesh, Some(info), tags)
             }
         };
@@ -214,12 +237,14 @@ fn tshirt_fields_set(cmd: &Command) -> bool {
         shoulder_drop,
         armhole_depth,
         cap_height,
+        fit,
         ..
     } = cmd
     else {
         return false;
     };
     target_vertices.is_some()
+        || fit.is_some()
         || [
             chest,
             length,

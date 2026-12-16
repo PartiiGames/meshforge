@@ -25,8 +25,12 @@ mod form;
 mod mesh2d;
 mod tshirt;
 
-pub use form::{dress_form, FormFit, FORM_BASE};
-pub use tshirt::{tshirt, tshirt_pattern, Garment, TshirtParams, TshirtPattern, STRAIN_WARNING};
+pub use form::{
+    dress_form, dress_form_arm, dress_form_with_arms, FormFit, ARM_ANGLE_DEG, FORM_BASE,
+};
+pub use tshirt::{
+    tshirt, tshirt_pattern, Fit, Garment, TshirtParams, TshirtPattern, STRAIN_WARNING,
+};
 
 use crate::math::Point3;
 

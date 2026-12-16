@@ -327,7 +327,7 @@ declare module "meshforge" {
     bend?: number;
     /** Velocity damping, 1/s. */
     damping?: number;
-    /** Distance kept from colliders, m. Default 0.005. */
+    /** Distance kept from colliders, m. Default 0.005. Stiff cloth (shapeStiffness, no selfCollision) rests between half and the whole of it from a collider. */
     thickness?: number;
     /** Coulomb friction against colliders. Default 0.5. */
     friction?: number;
@@ -348,10 +348,13 @@ declare module "meshforge" {
      * Shape matching (1/s², 0 = off): the cloth holds its modelled shape (a
      * cap's crown, a hat's brim) at few substeps. One number for every
      * vertex, or one per vertex. The stiff presets set it (twill 3e4,
-     * twill_structured and felt 1e5) unless given. CPU only.
+     * twill_structured and felt 1e5) unless given. Touching cloth rests
+     * between half and the whole thickness from a collider. With
+     * selfCollision the strain where it touches grows on finer meshes. CPU
+     * only.
      */
     shapeStiffness?: number | Float32Array | number[];
-    /** Smallest shape-matching cluster radius, m (default 4 mean edges; at least one mean edge). */
+    /** Smallest shape-matching cluster radius, m (default a tenth of the square root of the stiff area; at least one mean edge). */
     shapeRadius?: number;
     /** Cluster sizes, each 3x the last (1..4, default 3). */
     shapeLevels?: number;
@@ -574,9 +577,11 @@ declare module "meshforge" {
     shoulderDrop?: number;
     armholeDepth?: number;
     capHeight?: number;
+    /** Waist shaping: "boxy" (straight side seams; default), "regular" (each side seam up to 1.5 cm in at the form's narrowest section) or "slim" (up to 3 cm); less where the form leaves no room or the shirt is short (report.waist_inset says how far, with a warning when less than asked). */
+    fit?: "boxy" | "regular" | "slim";
     /** Width of the neck band and hems a renderer draws (0..0.08), echoed as report.band; the mesh does not change with it. Default 0.018. */
     band?: number;
-    /** The form to fit around (closed triangles, Y up, facing +Z, centred on the Y axis). Default: the built-in dress form. */
+    /** The form to fit around (closed triangles, Y up, facing +Z, centred on the Y axis). Default: the built-in dress form with its arm stubs. Every piece of the form collides (vertices at the same position are welded first; at most 64 pieces). The piece with the biggest bounding box is the torso. A piece is an arm when it has at least 16 vertices, is at least 6 cm across, sits at least 5 cm off the centre line, points more sideways than down (away from the torso), and starts within 6 cm of the torso at armhole height; each sleeve follows its side's arm (its long axis, kept within 20 degrees up, 45 down and 45 forward or back; a piece with no clear long axis gives 40 degrees down), else starts 40 degrees down. Two arms on one side are refused (form), naming them. */
     form?: GarmentFormInput;
   }
   /** A form for garment(): triangles only (three indices each). */
@@ -612,9 +617,11 @@ declare module "meshforge" {
     /** Its 95th percentile. */
     p95_strain: number;
     panels: string[];
+    /** How far each side seam comes in at the waist (m): fit's inset (regular 0.015, slim 0.03), less on a short shirt or a form with no room (then a warning says so); 0 for boxy. */
+    waist_inset: number;
     /** The band option (m), for the renderer. */
     band: number;
-    /** Things worth knowing, e.g. a shirt that starts strained (p95_strain over 0.1: the sizes do not suit the form). */
+    /** Things worth knowing, e.g. a shirt that starts strained (p95_strain over 0.1: the sizes do not suit the form), or a fit that came in less than asked. */
     warnings: string[];
   }
   /** A garment ready for cloth(): mesh: {positions, indices}, pins: [{vertices: pins, collider: 0}]. */
@@ -1757,7 +1764,7 @@ declare module "meshforge" {
     /** tree, rock: picks the variation; the same seed always builds the same mesh. Default 0. Range >= 0, <= 4294967295. */
     seed?: number;
   }
-  /** A garment sewn from a pattern, as a new object ready for cloth_simulate. tshirt: crew-neck T-shirt, front + back + two set-in sleeves (smooth outlines, even triangles, welded seams) placed around form (default: the built-in dress form) with its shoulder seams on the form's shoulders; corner UVs in pattern metres; tags front, back, sleeves, shoulders (pin those); reply garment {vertices, triangles, pins, spacing, p95_strain, max_strain, panels}. dress_form: the built-in torso form (y 0.9..1.52, facing +Z).
+  /** A garment sewn from a pattern, as a new object ready for cloth_simulate. tshirt: crew-neck T-shirt, front + back + two set-in sleeves (smooth outlines, even triangles, welded seams) placed around form (default: the built-in dress form with arms) with its shoulder seams on the form's shoulders and its sleeves along the form's arm shells, if any; corner UVs in pattern metres; tags front, back, sleeves, shoulders (pin those); reply garment {vertices, triangles, pins, spacing, p95_strain, max_strain, panels}. dress_form: the built-in torso form (y 0.9..1.52, facing +Z) with arm stubs (arms false: without).
    *  @example {"kind":"tshirt","op":"garment","target_vertices":3000} */
   export interface GarmentCommand {
     op: "garment";
@@ -1765,7 +1772,9 @@ declare module "meshforge" {
     kind: "tshirt" | "dress_form";
     /** Object name. Default: the kind, made unique. */
     name?: string;
-    /** tshirt: the object to fit around (closed, Y up, facing +Z, centred on the Y axis). Default: the built-in dress form. */
+    /** dress_form: short arm stubs sloping 25 degrees down (separate closed shells with their roots in the torso; list it in cloth_simulate union_colliders to collide with their union; a tshirt's sleeves hang on them). Default true. */
+    arms?: boolean;
+    /** tshirt: the object to fit around (closed, Y up, facing +Z, centred on the Y axis). Default: the built-in dress form with arms. Its pieces (vertices at the same position welded; at most 64) all collide: the biggest (bounding box) is the torso; a piece is an arm when it has 16+ vertices, is 6 cm+ across, sits 5 cm+ off the centre line, points more sideways than down, and starts within 6 cm of the torso at armhole height; each sleeve follows its side's arm (axis within 20 degrees up, 45 down, 45 forward or back), else hangs 40 degrees down. Two arms on one side are refused. */
     form?: string;
     /** tshirt: about this many vertices (lands within a few %). Default 6000. Range >= 500, <= 200000. */
     target_vertices?: number;
@@ -1791,6 +1800,8 @@ declare module "meshforge" {
     armhole_depth?: number;
     /** tshirt: sleeve cap height. Default 0.08. Range >= 0.02, <= 0.25. */
     cap_height?: number;
+    /** tshirt: waist shaping: boxy (straight side seams), regular (side seams up to 1.5 cm in at the form's narrowest section, 15 cm+ under the underarm) or slim (up to 3 cm); less where the form leaves no room or the shirt is short (garment.waist_inset says how far, with a warning when less than asked). Default "boxy". */
+    fit?: "boxy" | "regular" | "slim";
   }
   /** Adds 3D text: the string extruded along Z into closed, manifold solids (front faces +Z, reading along +X, Y up), in the built-in blocky font (A-Z a-z 0-9 . , ! ? - + = : ; ' " / ( ) _) or a font from load_font, with an optional round or chamfered bevel. Faces are tagged front, back, side and bevel (select with {"tag":"front"}). Returns text {glyphs, lines, width, height, drawn (only when it differs from the text without spaces), missing, font, bevel, bevel_reduced}; with per_glyph the object names are in created_objects only.
    *  @example {"depth":0.1,"name":"sign","op":"create_text","size":0.5,"text":"OPEN"} */
@@ -2266,7 +2277,7 @@ declare module "meshforge" {
     bend?: number;
     /** Velocity damping (1/s); default 1. Range >= 0, <= 10000. */
     damping?: number;
-    /** Distance kept from colliders. Default 0.005. Range >= 0, <= 1000. */
+    /** Distance kept from colliders. Stiff cloth with shape matching (no self-collision) rests between half and the whole of it from a collider. Default 0.005. Range >= 0, <= 1000. */
     thickness?: number;
     /** Friction coefficient against colliders. Default 0.5. Range >= 0, <= 100. */
     friction?: number;
@@ -2291,13 +2302,15 @@ declare module "meshforge" {
     collider_motion?: Array<{ object: string; keys: Array<{ frame: number; rotations?: Record<string, Vec3>; rotate?: Vec3; translate?: Vec3 }>; pivot?: Vec3 }>;
     /** A collider (in colliders) the pin vertices are bound to: each keeps its closest surface point at frame 0 and its offset from it as the collider moves (a waistband, a collar). */
     pin_to?: string;
+    /** Colliders (in colliders) made of separate closed shells that overlap, like a dress_form with arms: each collides as the union of its shells (faces buried inside another shell are not surface, so a point in the torso by the armpit reads inside; a shell wound inside out is a cavity and kept). Static only: refused with collider_motion or pin_to. At most 64 shells. Default none: every face is surface. */
+    union_colliders?: string[];
     /** Parts of the cloth with their own stiffness (a cap's interfaced front panels): [{select, bend_scale?, stretch_scale?, shape_stiffness?}], multipliers (0..=1e6, default 1) of bend and of stretch and shear on the selected vertices; a constraint takes the mean of its vertices' multipliers, later regions win where they overlap, per multiplier; at most 64; attachments to pins are not scaled. shape_stiffness sets the region's shape matching. */
     regions?: Array<{ select: Selector; bend_scale?: number; stretch_scale?: number; shape_stiffness?: number }>;
     /** Constraint iterations per substep, each with a contact pass; stiff cloth: more iterations at fewer substeps. Default 1. Range >= 1, <= 64. */
     solver_iterations?: number;
-    /** Shape matching (1/s², 0 = off): overlapping clusters pull the cloth towards their best rigid fit of its modelled shape, so a hat's brim or a cap's crown holds its shape with few substeps. Measured at 8 substeps: a 2.2k-vertex cap's back panels show no ripples from 3e4 up (37 curvature sign changes at 1e4); a 10 cm strip clamped at one end drops 2.2 mm at 1e5 and 1.6 mm at 1e7 (98 mm without). twill, twill_structured and felt set it. Range >= 0, <= 1000000000. */
+    /** Shape matching (1/s², 0 = off): overlapping clusters pull the cloth towards their best rigid fit of its modelled shape, so a hat's brim or a cap's crown holds its shape with few substeps. Measured at 8 substeps: a cap's back panels show no ripples from 3e4 up, the same at 2.2k, 5.1k and 10.6k vertices; a 10 cm strip clamped at one end drops 3.6 mm at 1e5 and 2.6 mm at 1e7 (98 mm without). Touching cloth rests between half and the whole thickness from a collider. Without self-collision only: with it the strain where the cloth touches a collider grows on finer meshes. twill, twill_structured and felt set it. Range >= 0, <= 1000000000. */
     shape_stiffness?: number;
-    /** Radius of the smallest shape-matching clusters (m); default 4 mean edges, at least one mean edge (a smaller value is raised to it). Range >= 0, <= 1000. */
+    /** Radius of the smallest shape-matching clusters (m); default a tenth of the square root of the stiff area (the same clusters at any mesh density), at least one mean edge (a smaller value is raised to it). Range >= 0, <= 1000. */
     shape_radius?: number;
     /** Shape-matching cluster sizes, each 3x the last, solved coarsest first. Default 3. Range >= 1, <= 4. */
     shape_levels?: number;

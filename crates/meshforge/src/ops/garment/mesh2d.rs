@@ -89,7 +89,10 @@ pub(crate) fn outline_fault(b: &[[f64; 2]]) -> Option<OutlineFault> {
     for i in 0..n {
         let (p, q, r) = (b[i], b[(i + 1) % n], b[(i + 2) % n]);
         let d = (q[0] - p[0]) * (r[0] - q[0]) + (q[1] - p[1]) * (r[1] - q[1]);
-        if orient(p, q, r) == 0.0 && d < 0.0 {
+        // Collinear within rounding (as in `touch` below) and turning back.
+        let l2 = ((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2))
+            .max((r[0] - q[0]).powi(2) + (r[1] - q[1]).powi(2));
+        if orient(p, q, r).abs() <= 1e-9 * l2 && d < 0.0 {
             return Some(OutlineFault::Crossing(i, (i + 1) % n));
         }
     }

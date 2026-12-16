@@ -1,7 +1,7 @@
 // The cloth demo and timing in headless Chromium (Playwright).
 //
-//   node web/test/cloth-headless.mjs bench [build=cloth] [threads=1] [sizes=3000,6000] [substeps=8,16] [frames=60] [shirt=pattern|grid]
-//   node web/test/cloth-headless.mjs shot out.png [verts=6000] [frames=48] [preset=cotton]
+//   node web/test/cloth-headless.mjs bench [build=cloth] [threads=1] [sizes=3000,6000] [substeps=8,16] [frames=60] [shirt=pattern|grid] [arms=0|1]
+//   node web/test/cloth-headless.mjs shot out.png [verts=6000] [frames=48] [preset=cotton] [dpr=1] [fit=boxy|regular|slim] [chest=1.12] [moving=0]
 //   node web/test/cloth-headless.mjs clip outdir [verts=6000] [frames=120] [every=1]
 //   node web/test/cloth-headless.mjs shot cap.png page=cap [kind=structured|soft|plain] [panels=six|five] [res=18] [frames=96]
 //
@@ -66,7 +66,7 @@ const { chromium } = loadPlaywright();
 let code = 0;
 const browser = await chromium.launch({ args: ['--enable-features=SharedArrayBuffer', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
 try {
-  const page = await browser.newPage({ viewport: { width: 960, height: 720 } });
+  const page = await browser.newPage({ viewport: { width: 960, height: 720 }, deviceScaleFactor: Number(kv.dpr ?? 1) });
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
@@ -78,7 +78,7 @@ try {
       console.log(`FAILED load average ${l0.split(' ')[0]} is above ${max}: not timing`);
       code = 3;
     } else {
-      const qs = new URLSearchParams({ build: kv.build ?? 'cloth', threads: kv.threads ?? '1', sizes: kv.sizes ?? '3000,6000,12000,20000', substeps: kv.substeps ?? '16', frames: kv.frames ?? '60', warmup: kv.warmup ?? '10', shirt: kv.shirt ?? 'pattern', ...(kv.iters ? { iters: kv.iters } : {}) });
+      const qs = new URLSearchParams({ build: kv.build ?? 'cloth', threads: kv.threads ?? '1', sizes: kv.sizes ?? '3000,6000,12000,20000', substeps: kv.substeps ?? '16', frames: kv.frames ?? '60', warmup: kv.warmup ?? '10', shirt: kv.shirt ?? 'pattern', ...(kv.arms ? { arms: kv.arms } : {}), ...(kv.iters ? { iters: kv.iters } : {}) });
       await page.goto(`${base}/cloth/bench.html?${qs}`);
       await page.waitForFunction(() => window.__bench, null, { timeout: 30 * 60 * 1000, polling: 500 });
       const r = await page.evaluate(() => window.__bench);
@@ -102,7 +102,7 @@ try {
     const capPage = kv.page === 'cap';
     const qs = capPage
       ? new URLSearchParams({ build: kv.build ?? 'cloth', kind: kv.kind ?? 'structured', panels: kv.panels ?? 'six', res: kv.res ?? '18', autoplay: '0' })
-      : new URLSearchParams({ build: kv.build ?? 'cloth', verts: kv.verts ?? '6000', preset: kv.preset ?? 'cotton', substeps: kv.substeps ?? '12', autoplay: '0', ...(kv.formColor ? { formColor: kv.formColor } : {}) });
+      : new URLSearchParams({ build: kv.build ?? 'cloth', verts: kv.verts ?? '6000', preset: kv.preset ?? 'cotton', substeps: kv.substeps ?? '12', autoplay: '0', ...(kv.formColor ? { formColor: kv.formColor } : {}), ...(kv.arms ? { arms: kv.arms } : {}), ...(kv.fit ? { fit: kv.fit } : {}), ...(kv.chest ? { chest: kv.chest } : {}), ...(kv.moving ? { moving: kv.moving } : {}) });
     await page.goto(`${base}/${capPage ? 'cap' : 'cloth'}.html?${qs}`);
     await page.waitForFunction(() => window.__cloth, null, { timeout: 120000 });
     if (kv.camera) await page.evaluate((c) => window.__cloth.camera(c), kv.camera.split(',').map(Number));

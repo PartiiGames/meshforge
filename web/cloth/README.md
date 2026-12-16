@@ -20,12 +20,19 @@ turning, swaying dress form.
   neckline, a thicker band there with a rib at the neck and cover-stitch
   lines at the hems (bump in the shader), so no raw inside faces show.
 * `garment.js`: the dress form (an abstract torso of elliptical sections,
-  no head or arms; the same profile as the Rust `dress_form`),
+  no head; the same profile as the Rust `dress_form`), `formArm(side)` its
+  short arm stubs (tapered capsules sloping 25 degrees down, like a shop
+  mannequin's; the same surface as the Rust `dress_form_arm`; each its own
+  collider so the sleeves hang on something), `joinMeshes` (torso and arms
+  as one triangle list for `garment({form})`),
   `formMatrix(t)` its motion (a turn of up to 30 degrees, a tilt and a
   sway, period 4 s), and the earlier quad-grid `tshirt({targetVerts})`
   (two panels sewn at the sides, shoulder line and under the sleeves),
   kept for the API tests and as `bench shirt=grid`.
 * `app.js`: the demo page (fabric, size, substeps, play/pause, ms per step).
+  `?arms=0` drops the arm stubs; `?fit=regular` or `?fit=slim` shapes the waist (`?chest=1.12` sets the chest); `?moving=0` keeps the form still. It draws at twice the CSS resolution
+  (`?pixelRatio=1` for 1:1): seams and folds are sharper than a pixel at
+  the default view and break up into specks when drawn 1:1.
   `?build=full` runs it on the full build, `?build=threads` on the threads
   build (see below).
 * `bench.html`, `bench.js`, `bench-worker.js`: ms per frame in a Worker,
@@ -93,7 +100,7 @@ cloth.report().warnings;              // e.g. shapeRadius set with shape matchin
 ```
 
 `shapeStiffness` is in 1/s² (3e4 soft twill, 1e5 structured; the presets
-set it unless given); `shapeRadius` (metres, default 4 mean edges) and
+set it unless given); `shapeRadius` (metres, default a tenth of the square root of the stiff area) and
 `shapeLevels` (1 to 4, default 3) shape the clusters; `solverIterations` repeats the
 constraint passes per substep. Per-vertex arrays must have one value per
 vertex. Stiff cloth runs on the CPU: a registered `"gpu"` backend, picked
