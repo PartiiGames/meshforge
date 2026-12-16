@@ -2593,12 +2593,16 @@ fn sweep_stretch(
     small: bool,
     back: bool,
 ) {
-    let order: Vec<&Vec<Block>> = if back {
-        blocks.iter().rev().collect()
-    } else {
-        blocks.iter().collect()
-    };
-    for colour in order {
+    for index in 0..blocks.len() {
+        let colour = &blocks[if back { blocks.len() - 1 - index } else { index }];
+        // Only concurrent or interleaved blocks need disjoint job slices.
+        // A scattered mesh often has just one block per colour.
+        if colour.len() == 1 || (!small && !cfg!(feature = "rayon")) {
+            for b in colour {
+                sweep_block(x, 0, w, &items[b.start..b.end], &mut lam[b.start..b.end], back);
+            }
+            continue;
+        }
         // Impulse slices, in constraint order (blocks of a colour hold
         // disjoint constraint ranges).
         let mut by_start: Vec<usize> = (0..colour.len()).collect();
@@ -2624,14 +2628,9 @@ fn sweep_stretch(
             rest = r;
             base = b.hi;
         }
+        // Small blocks overlap their chains on this thread.
         if small {
-            // A small cloth: its many small blocks, round-robin on this
-            // thread (same result as one by one; see `sweep_interleaved`).
-            if let [(xs, l, b)] = jobs.as_mut_slice() {
-                sweep_block(xs, b.lo, w, &items[b.start..b.end], l, back);
-            } else {
-                sweep_interleaved(&mut jobs, w, items, back);
-            }
+            sweep_interleaved(&mut jobs, w, items, back);
             continue;
         }
         #[cfg(feature = "rayon")]
@@ -2639,10 +2638,6 @@ fn sweep_stretch(
             use rayon::prelude::*;
             jobs.into_par_iter()
                 .for_each(|(xs, l, b)| sweep_block(xs, b.lo, w, &items[b.start..b.end], l, back));
-        }
-        #[cfg(not(feature = "rayon"))]
-        for (xs, l, b) in jobs {
-            sweep_block(xs, b.lo, w, &items[b.start..b.end], l, back);
         }
     }
 }
