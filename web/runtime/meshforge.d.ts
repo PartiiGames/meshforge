@@ -1766,7 +1766,7 @@ declare module "meshforge" {
     /** tree, rock: picks the variation; the same seed always builds the same mesh. Default 0. Range >= 0, <= 4294967295. */
     seed?: number;
   }
-  /** A garment sewn from a pattern, as a new object ready for cloth_simulate. tshirt: crew-neck T-shirt, front + back + two set-in sleeves (smooth outlines, even triangles, welded seams) placed around form (default: the built-in dress form with arms) with its shoulder seams on the form's shoulders and its sleeves along the form's arm shells, if any; corner UVs in pattern metres; tags front, back, sleeves, shoulders (pin those); reply garment {vertices, triangles, pins, spacing, p95_strain, max_strain, panels}. cap: a baseball cap crown (drafted, or your pattern) sewn and settled on a head form: Y up, front +Z, band at y 0; tags front, crown, band (pin it); reply garment.cap. dress_form: the built-in torso form (y 0.9..1.52, facing +Z) with arm stubs (arms false: without).
+  /** A garment sewn from a pattern, as a new object ready for cloth_simulate. tshirt: crew-neck T-shirt (front, back, set-in sleeves; corner UVs in pattern metres) placed on form (default: the built-in dress form with arms); tags front, back, sleeves, shoulders (pin those); reply garment {vertices, triangles, pins, spacing, p95_strain, max_strain, panels}. cap: a baseball cap crown (drafted, or your pattern) settled on a head form, Y up, front +Z, band at y 0; tags front, crown, band (pin it), panel:<name>; reply garment.edges, garment.cap. dress_form: the built-in torso form (y 0.9..1.52, facing +Z) with arm stubs (arms false: without). */
    *  @example {"kind":"tshirt","op":"garment","target_vertices":3000} */
   export interface GarmentCommand {
     op: "garment";
@@ -1814,9 +1814,9 @@ declare module "meshforge" {
     seam_allowance?: number;
     /** cap: front panels stiffened (buckram-backed) and blocked to stand off the forehead; false: soft, the crown lies on the head. Default true. */
     structured?: boolean;
-    /** cap: your own crown pattern instead of the drafted one (seam lines, metres). Edges not in a seam must form one loop: the band. Not with panel_count, circumference or crown_height. */
+    /** cap: your own crown pattern instead of the drafted one (seam lines, metres). Edges not in a seam must form one loop, the band, unless the pattern's band names the band's edges (one loop or one chain; the other unsewn edges are free, an opening). Not with panel_count, circumference or crown_height. */
     pattern?: { panels: Array<{ name: string; edges: Array<{ name: string; points: Array<[number, number]> }> }>; seams: Array<{ a: [string, string]; b: [string, string] }>; front?: string[]; band?: Array<[string, string]> };
-    /** cap: the band's shape, {oval: [half_x, half_z]} or {curve: [[x, z], ...]} (default round): scaled to the band's length, and the head form, the hat block and the placement follow it (an oval head: half axes about 0.095 sideways and 0.110 front to back for a 0.645 m band). The reply's garment.cap.band_scale says how it was scaled. */
+    /** cap: the band's shape, {oval: [half_x, half_z]} or {curve: [[x, z], ...]}, round when left out: scaled to the band's length, and the head form, the hat block and the placement follow it (an oval head: half axes about 0.095 sideways and 0.110 front to back for a 0.645 m band). The reply's garment.cap.band_scale says how it was scaled. */
     band_shape?: { oval: [number, number] } | { curve: Array<[number, number]> };
     /** cap: refuse a pattern whose seams' two edges differ in length by more than 1 % (false: sew them, the difference eased in, and warn naming the seam and both lengths). Default false. */
     strict_seams?: boolean;
