@@ -8,7 +8,7 @@
 //! ```sh
 //! cargo run --release --example shirt_on_body [--features rayon] -- (--body BODY.glb | --capsule)
 //!     [--out DIR] [--name NAME] [--verts 6000] [--arm-deg 40] [--drop-material hair[,..]]
-//!     [--arm-bones L,R] [--elbow-bones L,R] [--loose-frames 45] [--max-frames 300] [--dz 0,2,-2,4,-4]
+//!     [--arm-bones L,R] [--elbow-bones L,R] [--loose-frames 45] [--settle-frames 60] [--max-frames 240] [--dz 0,2,-2,4,-4]
 //! ```
 //!
 //! `--body`: the wearer, Y up, facing +Z, its left on +X, skinned (the
@@ -68,6 +68,7 @@ fn main() {
             "--arm-bones" => lo.arm_bones = pair(&v),
             "--elbow-bones" => lo.elbow_bones = pair(&v),
             "--loose-frames" => d.loose_frames = v.parse().unwrap(),
+            "--settle-frames" => d.settle_frames = v.parse().unwrap(),
             "--max-frames" => d.max_frames = v.parse().unwrap(),
             "--dz" => dzs = v.split(',').map(|x| x.parse::<f32>().unwrap() / 100.0).collect(),
             _ => panic!("unknown option {flag}"),

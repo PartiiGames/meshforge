@@ -231,6 +231,23 @@ fn hull_perimeter(mut p: Vec<[f32; 2]>) -> f32 {
         .sum()
 }
 
+/// Where the triangles' edges cross the plane through `c` with normal `n`.
+fn slice(pos: &[Point3], tris: &[[u32; 3]], c: Point3, n: Vec3) -> Vec<Point3> {
+    let mut out = Vec::new();
+    for t in tris {
+        let p = t.map(|i| pos[i as usize]);
+        let h = p.map(|q| dot(sub(q, c), n));
+        for k in 0..3 {
+            let (a, b) = (k, (k + 1) % 3);
+            if (h[a] < 0.0) != (h[b] < 0.0) {
+                let s = h[a] / (h[a] - h[b]);
+                out.push(add(p[a], scale(sub(p[b], p[a]), s)));
+            }
+        }
+    }
+    out
+}
+
 /// Sizes measured on a posed body.
 #[derive(Clone, Debug)]
 pub struct Measured {
@@ -255,9 +272,9 @@ pub fn measure(b: &Body) -> Measured {
     let jy = 0.5 * (b.shoulders[0][1] + b.shoulders[1][1]);
     let girth = |y: f32, xmax: f32| {
         hull_perimeter(
-            b.positions
-                .iter()
-                .filter(|p| (p[1] - y).abs() < 0.008 && p[0].abs() < xmax)
+            slice(&b.positions, &b.triangles, [0.0, y, 0.0], [0.0, 1.0, 0.0])
+                .into_iter()
+                .filter(|p| p[0].abs() < xmax)
                 .map(|p| [p[0], p[2]])
                 .collect(),
         )
@@ -276,10 +293,10 @@ pub fn measure(b: &Body) -> Measured {
         let v = cross(d, u);
         arm += 0.5
             * hull_perimeter(
-                b.positions
-                    .iter()
-                    .filter(|p| dot(sub(**p, c), d).abs() < 0.008 && length(sub(**p, c)) < 0.1)
-                    .map(|p| [dot(sub(*p, c), u), dot(sub(*p, c), v)])
+                slice(&b.positions, &b.triangles, c, d)
+                    .into_iter()
+                    .filter(|p| length(sub(*p, c)) < 0.1)
+                    .map(|p| [dot(sub(p, c), u), dot(sub(p, c), v)])
                     .collect(),
             );
     }
@@ -323,23 +340,64 @@ pub struct Lift {
     pub inside_after: usize,
 }
 
-/// Moves every point of `x` that is inside `col` (behind its nearest
-/// surface, within `reach`) to `clearance` in front of that surface, a few
-/// passes (a move can land behind another part of the surface).
-pub fn lift_out(x: &mut [Point3], col: &ClothCollider, clearance: f32, reach: f32) -> Lift {
+/// Moves the points of `x` (a mesh with triangles `tris`) that are inside
+/// `col` (behind its nearest surface, within `reach`) out to `clearance`
+/// in front of it, as a sheet: each round, the inside points' moves (out
+/// along the surface normal) are spread to their neighbours (a few
+/// smoothing passes of the move field, never below each point's own
+/// move), so the cloth around a lifted patch comes up with it instead of
+/// folding; after [`LIFT_ROUNDS`] rounds any point still inside is put on
+/// the surface directly.
+pub fn lift_out(x: &mut [Point3], tris: &[[u32; 3]], col: &ClothCollider, clearance: f32, reach: f32) -> Lift {
     let inside = |p: Point3| col.query(p, reach).is_some_and(|h| h.signed_distance < 0.0);
     let mut l = Lift { inside_before: x.iter().filter(|p| inside(**p)).count(), ..Lift::default() };
     let start: Vec<Point3> = x.to_vec();
-    for _ in 0..4 {
-        let mut any = false;
-        for q in x.iter_mut() {
-            if let Some(h) = col.query(*q, reach).filter(|h| h.signed_distance < 0.0) {
-                *q = add(h.point, scale(h.normal, clearance));
-                any = true;
+    let n = x.len();
+    let mut nbr: Vec<Vec<u32>> = vec![Vec::new(); n];
+    for t in tris {
+        for k in 0..3 {
+            let (a, b) = (t[k] as usize, t[(k + 1) % 3]);
+            if !nbr[a].contains(&b) {
+                nbr[a].push(b);
+                nbr[b as usize].push(t[k]);
             }
         }
-        if !any {
+    }
+    for _ in 0..LIFT_ROUNDS {
+        let raw: Vec<Vec3> = x
+            .iter()
+            .map(|q| match col.query(*q, reach) {
+                Some(h) if h.signed_distance < clearance => scale(h.normal, clearance - h.signed_distance),
+                _ => [0.0; 3],
+            })
+            .collect();
+        if raw.iter().zip(x.iter()).all(|(r, q)| *r == [0.0; 3] || !inside(*q)) {
             break;
+        }
+        let mut d = raw.clone();
+        for _ in 0..LIFT_SPREAD {
+            let mut e = d.clone();
+            for i in 0..n {
+                if nbr[i].is_empty() {
+                    continue;
+                }
+                let mut m = [0.0f32; 3];
+                for &j in &nbr[i] {
+                    m = add(m, d[j as usize]);
+                }
+                let m = scale(m, 1.0 / nbr[i].len() as f32);
+                let s = add(scale(d[i], 0.5), scale(m, 0.5));
+                e[i] = if length(s) >= length(raw[i]) { s } else { raw[i] };
+            }
+            d = e;
+        }
+        for (q, dd) in x.iter_mut().zip(&d) {
+            *q = add(*q, *dd);
+        }
+    }
+    for q in x.iter_mut() {
+        if let Some(h) = col.query(*q, reach).filter(|h| h.signed_distance < 0.0) {
+            *q = add(h.point, scale(h.normal, clearance));
         }
     }
     for (a, b) in x.iter().zip(&start) {
@@ -352,6 +410,11 @@ pub fn lift_out(x: &mut [Point3], col: &ClothCollider, clearance: f32, reach: f3
     l.inside_after = x.iter().filter(|p| inside(**p)).count();
     l
 }
+
+/// Rounds of [`lift_out`]'s spread lift.
+pub const LIFT_ROUNDS: usize = 12;
+/// Smoothing passes of the move field per round.
+pub const LIFT_SPREAD: usize = 6;
 
 /// The shirt for a real body: sized from `m`, sewn on a capsule of those
 /// sizes with its arms `arm_deg` down, moved so the capsule's shoulder
@@ -371,7 +434,7 @@ pub fn place_on_body(
     for p in &mut g.positions {
         *p = add(*p, off);
     }
-    let lift = lift_out(&mut g.positions, col, 0.002, 0.06);
+    let lift = lift_out(&mut g.positions, &g.triangles, col, 0.002, 0.06);
     Ok((g, bp, lift))
 }
 
@@ -383,7 +446,9 @@ pub struct DrapeOptions {
     /// Frames with `loose_friction` first.
     pub loose_frames: u32,
     pub loose_friction: f32,
-    /// Then at most this many with the cloth's friction, until at rest.
+    /// Then this many with the cloth's friction,
+    pub settle_frames: u32,
+    /// then at most this many more, until at rest.
     pub max_frames: u32,
 }
 
@@ -391,7 +456,7 @@ impl Default for DrapeOptions {
     fn default() -> Self {
         let mut cloth = knit_jersey();
         cloth.fps = 30.0;
-        DrapeOptions { cloth, loose_frames: 45, loose_friction: 0.1, max_frames: 300 }
+        DrapeOptions { cloth, loose_frames: 45, loose_friction: 0.1, settle_frames: 60, max_frames: 240 }
     }
 }
 
@@ -425,7 +490,9 @@ pub fn drape(g: &Garment, start: &[Point3], cols: &[&ClothCollider], d: &DrapeOp
     let f1 = sim.run(d.loose_frames, false, cols).map_err(|e| e.to_string())?;
     let mesh = Mesh::from_triangles(sim.positions(), &flat).map_err(|e| e.to_string())?;
     let mut sim = ClothSim::with_rest(&mesh, &rest, &[], &d.cloth).map_err(|e| e.to_string())?;
-    let f2 = sim.run_until_rest(d.max_frames, cols).map_err(|e| e.to_string())?;
+    // A new sim starts at rest (no velocities): settle first, then look for rest.
+    let f2 = sim.run(d.settle_frames, false, cols).map_err(|e| e.to_string())?
+        + sim.run_until_rest(d.max_frames, cols).map_err(|e| e.to_string())?;
     let report = sim.report(cols);
     let positions = sim.positions().to_vec();
     let crossings = crossings_triangles(&positions, &g.triangles).len();
