@@ -285,6 +285,56 @@ pub fn load_body(bytes: &[u8], o: &LoadOptions) -> Result<Body, String> {
     Ok(Body { positions, triangles, shoulders, elbows, arm_deg_in_file, dropped_triangles: dropped, cores, on_arm, segments: segs })
 }
 
+/// Taubin smoothing (lambda 0.5, mu -0.53, uniform weights over each
+/// vertex's edge neighbours), `passes` pairs of passes: rounds off sharp
+/// keels and folds of a layered, dressed surface while keeping its volume,
+/// for a collision proxy.
+pub fn taubin(pos: &[Point3], tris: &[[u32; 3]], passes: usize) -> Vec<Point3> {
+    let n = pos.len();
+    let mut nbr: Vec<Vec<u32>> = vec![Vec::new(); n];
+    for t in tris {
+        for k in 0..3 {
+            let (a, b) = (t[k] as usize, t[(k + 1) % 3]);
+            if !nbr[a].contains(&b) {
+                nbr[a].push(b);
+                nbr[b as usize].push(t[k]);
+            }
+        }
+    }
+    let mut x = pos.to_vec();
+    for _ in 0..passes {
+        for f in [0.5f32, -0.53] {
+            let y: Vec<Point3> = (0..n)
+                .map(|i| {
+                    if nbr[i].is_empty() {
+                        return x[i];
+                    }
+                    let m = nbr[i].iter().fold([0.0f32; 3], |m, &j| add(m, x[j as usize]));
+                    let m = scale(m, 1.0 / nbr[i].len() as f32);
+                    add(x[i], scale(sub(m, x[i]), f))
+                })
+                .collect();
+            x = y;
+        }
+    }
+    x
+}
+
+/// Shirt vertices more than 1 mm inside `col`, and the deepest (m).
+pub fn pokes(x: &[Point3], col: &ClothCollider) -> (usize, f32) {
+    let mut n = 0;
+    let mut deep = 0.0f32;
+    for p in x {
+        if let Some(h) = col.query(*p, 0.05).filter(|h| h.signed_distance < 0.0) {
+            deep = deep.max(-h.signed_distance);
+            if h.signed_distance < -0.001 {
+                n += 1;
+            }
+        }
+    }
+    (n, deep)
+}
+
 /// Perimeter of the convex hull of 2D points.
 fn hull_perimeter(mut p: Vec<[f32; 2]>) -> f32 {
     if p.len() < 3 {

@@ -9,7 +9,7 @@
 //! cargo run --release --example shirt_on_body [--features rayon] -- (--body BODY.glb | --capsule)
 //!     [--out DIR] [--name NAME] [--verts 6000] [--arm-deg 40] [--drop-material hair[,..]]
 //!     [--arm-bones L,R] [--elbow-bones L,R] [--fit-sleeves 1] [--sleeve-ease 1.2] [--grow-from 0.5] [--grow-from-arms 0.5]
-//!     [--armhole-scale 1] [--cap-height 8] [--self-collision 1] [--substeps N] [--dump 0] [--inflate 0] [--grow-frames 40] [--arms-first 0] [--loose-frames 45] [--settle-frames 60] [--max-frames 240] [--dz 0,2,-2,4,-4]
+//!     [--armhole-scale 1] [--cap-height 8] [--self-collision 1] [--substeps N] [--dump 0] [--inflate 0] [--smooth 0] [--grow-frames 40] [--arms-first 0] [--loose-frames 45] [--settle-frames 60] [--max-frames 240] [--dz 0,2,-2,4,-4]
 //! ```
 //!
 //! `--body`: the wearer, Y up, facing +Z, its left on +X, skinned (the
@@ -53,6 +53,9 @@ fn main() {
     let mut po = PlaceOptions::default();
     let mut grow_arms: Option<f32> = None;
     let mut dump = false;
+    let mut smooth = 0usize;
+    let mut raw_body: Option<ClothCollider> = None;
+    let raw_pos: Vec<Point3>;
     let mut dzs = vec![0.0f32, 0.02, -0.02, 0.04, -0.04];
     let mut k = 1;
     while k < a.len() {
@@ -88,6 +91,7 @@ fn main() {
             "--substeps" => d.cloth.substeps = v.parse().unwrap(),
             "--dump" => dump = v != "0",
             "--inflate" => po.inflate = v != "0",
+            "--smooth" => smooth = v.parse().unwrap(),
             "--grow-frames" => d.grow_frames = v.parse().unwrap(),
             "--loose-frames" => d.loose_frames = v.parse().unwrap(),
             "--settle-frames" => d.settle_frames = v.parse().unwrap(),
@@ -109,8 +113,13 @@ fn main() {
             name = path.clone();
         }
         let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}"));
-        let b = load_body(&bytes, &lo).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let mut b = load_body(&bytes, &lo).unwrap_or_else(|e| panic!("{path}: {e}"));
         let m = measure(&b);
+        raw_body = Some(ClothCollider::from_triangles(b.positions.clone(), b.triangles.clone()).expect("body has triangles"));
+        raw_pos = b.positions.clone();
+        if smooth > 0 {
+            b.positions = taubin(&b.positions, &b.triangles, smooth);
+        }
         let col = ClothCollider::from_triangles(b.positions.clone(), b.triangles.clone()).expect("body has triangles");
         let (g, bp, lift) = place_on_body(&b, &m, verts, arm_deg, &po).unwrap_or_else(|e| panic!("{path}: placing the shirt: {e}"));
         let setup = format!(
@@ -147,7 +156,7 @@ fn main() {
         );
         let placed = g.positions.clone();
         let grow = if po.inflate { None } else { Some(b.clone()) };
-        (vec![col], b.positions.clone(), b.triangles.clone(), b.shoulders, g, placed, setup, grow)
+        (vec![col], raw_pos.clone(), b.triangles.clone(), b.shoulders, g, placed, setup, grow)
     } else {
         if name.is_empty() {
             name = "capsule".into();
@@ -185,10 +194,11 @@ fn main() {
     let worst = |f: &dyn Fn(&ProfileStats) -> f32, shirt: bool| {
         profs.iter().map(|p| f(if shirt { &p.shirt } else { &p.body })).fold(0.0f32, f32::max)
     };
+    let praw = raw_body.as_ref().map_or((dr.poke_through, dr.max_inside), |c| pokes(&dr.positions, c));
     let short = profs.iter().filter(|p| p.shirt.length < 0.15).count();
     let r = &dr.report;
     let summary = format!(
-        "\"name\":\"{}\",\"verts\":{},\"triangles\":{},\"arm_deg\":{},{setup},\"frames\":{},\"rest_frame\":{},\"max_strain\":{},\"p95_strain\":{},\"placed_strain\":{},\"penetrations\":{},\"max_penetration_mm\":{},\"poke_through_1mm\":{},\"max_inside_mm\":{},\"crossings\":{},\"crossings_start_half_grown_loose_end\":[{},{},{},{},{}],\"crossing_panels_ss_sb_bb\":[{},{},{}],\"self_collision_radius_mm\":{},\"shoulders\":[[{},{},{}],[{},{},{}]],\"short_profiles\":{},\"shirt_max_turn_deg\":{},\"shirt_max_concave_deg\":{},\"shirt_dip_mm\":{},\"shirt_dip_rise_mm\":{},\"body_max_turn_deg\":{},\"body_max_concave_deg\":{},\"body_dip_mm\":{},\"body_dip_rise_mm\":{},\"setup_ms\":{:.0},\"drape_ms\":{:.0}",
+        "\"name\":\"{}\",\"verts\":{},\"triangles\":{},\"arm_deg\":{},{setup},\"frames\":{},\"rest_frame\":{},\"max_strain\":{},\"p95_strain\":{},\"placed_strain\":{},\"penetrations\":{},\"max_penetration_mm\":{},\"poke_through_1mm\":{},\"max_inside_mm\":{},\"smooth\":{},\"poke_raw_1mm\":{},\"max_inside_raw_mm\":{},\"crossings\":{},\"crossings_start_half_grown_loose_end\":[{},{},{},{},{}],\"crossing_panels_ss_sb_bb\":[{},{},{}],\"self_collision_radius_mm\":{},\"shoulders\":[[{},{},{}],[{},{},{}]],\"short_profiles\":{},\"shirt_max_turn_deg\":{},\"shirt_max_concave_deg\":{},\"shirt_dip_mm\":{},\"shirt_dip_rise_mm\":{},\"body_max_turn_deg\":{},\"body_max_concave_deg\":{},\"body_dip_mm\":{},\"body_dip_rise_mm\":{},\"setup_ms\":{:.0},\"drape_ms\":{:.0}",
         name.replace('\\', "/").replace('"', "'"),
         g.positions.len(),
         g.triangles.len(),
@@ -202,6 +212,9 @@ fn main() {
         num(r.max_penetration * 1e3, 2),
         dr.poke_through,
         num(dr.max_inside * 1e3, 2),
+        smooth,
+        praw.0,
+        num(praw.1 * 1e3, 2),
         dr.crossings,
         dr.crossings_track[0],
         dr.crossings_track[1],
