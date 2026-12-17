@@ -59,7 +59,7 @@ pub use relax::{relax, RelaxOptions, RelaxReport};
 pub use texel::{set_texel_density, texel_density, texel_density_all, IslandDensity, TexelStats};
 pub use udim::{pack_udim, udim_number, UdimAssign, UdimOptions, UdimReport};
 
-use crate::attr::{AttrDomain, AttrKind};
+use crate::attr::{AttrData, AttrDomain, AttrKind};
 use crate::handles::{EdgeId, FaceId};
 use crate::mesh::Mesh;
 use chart::{ChartMesh, Ctx};
@@ -414,11 +414,8 @@ pub(crate) fn unwrap_as(
         extra.extend(marked);
         compute(m, opts, &extra, lightmap)
     };
-    let layer = mesh.add_attr(AttrDomain::Corner, &opts.layer, AttrKind::Vec2);
-    let data = layer.as_vec2_mut().expect("Vec2 layer");
-    for (h, uv) in uv_out {
-        data[h as usize] = uv;
-    }
+    mesh.set_attr(AttrDomain::Corner, &opts.layer, AttrData::Vec2(uv_out))
+        .expect("one UV per half-edge slot");
     Ok(report)
 }
 
@@ -427,7 +424,7 @@ fn compute(
     opts: &UnwrapOptions,
     existing: &[EdgeId],
     lightmap: bool,
-) -> (Vec<(u32, [f32; 2])>, UnwrapReport) {
+) -> (Vec<[f32; 2]>, UnwrapReport) {
     let mut report = UnwrapReport::default();
     let mut ctx = Ctx::new(mesh);
     for e in opts.seams.iter().chain(existing) {
@@ -440,6 +437,11 @@ fn compute(
         ChartMode::Project => project_and_split(&mut ctx, opts, &mut report),
         ChartMode::Auto | ChartMode::Seams => flatten_charts(&mut ctx, opts, &mut report),
     };
+    report.seam_edges = mesh
+        .edges()
+        .filter(|&e| !mesh.is_boundary_edge(e) && !ctx.joined(e.halfedge(0)))
+        .count();
+    drop(ctx);
     let (fixed, torn) = if opts.use_pins {
         (
             {
@@ -452,7 +454,7 @@ fn compute(
     } else {
         (vec![false; done.len()], 0)
     };
-    let (mut out, mut report) = finish(mesh, &ctx, done, fixed, opts, report, lightmap);
+    let (mut out, mut report) = finish(mesh, done, fixed, opts, report, lightmap);
     if opts.use_pins {
         // Pinned corners keep their stored values bit for bit (the solver's
         // v-up round trip `1 - (1 - v)` is not exact below about 2^-29),
@@ -463,9 +465,9 @@ fn compute(
             mesh.attr(AttrDomain::Corner, &opts.layer)
                 .and_then(|a| a.as_vec2()),
         ) {
-            for (h, p) in out.iter_mut() {
-                if pins[*h as usize] != 0 {
-                    *p = old[*h as usize];
+            for (h, p) in out.iter_mut().enumerate() {
+                if pins[h] != 0 {
+                    *p = old[h];
                 }
             }
         }
@@ -1115,13 +1117,12 @@ fn cut_sharp_edges(mesh: &Mesh, ctx: &mut Ctx) {
 /// Packs the flattened charts and builds the corner values and the report.
 fn finish(
     mesh: &Mesh,
-    ctx: &Ctx,
     done: Vec<(ChartMesh, Vec<V2>)>,
     fixed: Vec<bool>,
     opts: &UnwrapOptions,
     mut report: UnwrapReport,
     lightmap: bool,
-) -> (Vec<(u32, [f32; 2])>, UnwrapReport) {
+) -> (Vec<[f32; 2]>, UnwrapReport) {
     // Deterministic chart order: by smallest face id.
     let mut both: Vec<((ChartMesh, Vec<V2>), bool)> = done.into_iter().zip(fixed).collect();
     both.sort_by_key(|((cm, _), _)| cm.faces.iter().map(|f| f.raw()).min().unwrap_or(u32::MAX));
@@ -1202,14 +1203,6 @@ fn finish(
             pack::max_margin(n),
         ));
     }
-    let mut out: Vec<(u32, [f32; 2])> = Vec::with_capacity(mesh.halfedge_slots());
-    for ((cm, _), uv) in done.iter().zip(&uvs) {
-        for &(h, w) in &cm.corners {
-            let p = uv[w as usize];
-            // Store in the glTF convention (v down).
-            out.push((h, [p[0] as f32, (1.0 - p[1]) as f32]));
-        }
-    }
     // Per chart (in parallel): flipped triangles on the stored (f32)
     // values, and UV area.
     let idx: Vec<usize> = (0..done.len()).collect();
@@ -1245,14 +1238,21 @@ fn finish(
     }
     report.charts = done.len();
     report.margin = packed.margin;
-    report.seam_edges = mesh
-        .edges()
-        .filter(|&e| !mesh.is_boundary_edge(e) && !ctx.joined(e.halfedge(0)))
-        .count();
     if report.flipped > 0 {
         report
             .warnings
             .push(format!("{} triangles flipped", report.flipped));
+    }
+    // Build the attribute directly, preserving untouched boundary and dead slots.
+    let mut out = mesh
+        .attr(AttrDomain::Corner, &opts.layer)
+        .and_then(|a| a.as_vec2())
+        .map_or_else(|| vec![[0.0; 2]; mesh.halfedge_slots()], |old| old.to_vec());
+    for ((cm, _), uv) in done.into_iter().zip(uvs) {
+        for (h, w) in cm.corners {
+            let p = uv[w as usize];
+            out[h as usize] = [p[0] as f32, (1.0 - p[1]) as f32];
+        }
     }
     (out, report)
 }
