@@ -72,7 +72,7 @@ impl Frame {
 struct Lscm {
     frames: Vec<Frame>,
     chol: Chol,
-    slots: Vec<[u32; 6]>,
+    slots: Vec<[u32; 3]>,
     vars: Vars,
     uv: Vec<V2>,
 }
@@ -186,47 +186,19 @@ pub(crate) fn parameterize(cm: &ChartMesh, o: &ParamOpts) -> Result<Vec<V2>, Par
     Ok(uv)
 }
 
-/// No slot: the wedge is pinned.
-const NO_SLOT: u32 = u32::MAX;
-
-/// Per triangle, the value-array positions its entries add into: the
-/// diagonal of corners 0, 1, 2, then the lower-triangle entry of the corner
-/// pairs (0, 1), (1, 2), (0, 2); [`NO_SLOT`] where a corner is pinned.
-fn tri_slots(cm: &ChartMesh, chol: &Chol, vars: Vars) -> Vec<[u32; 6]> {
+/// Slot k is the lower-triangle entry for the edge opposite corner k.
+/// Pinned edges are never assembled. Diagonals need no lookup table.
+fn tri_slots(cm: &ChartMesh, chol: &Chol, vars: Vars) -> Vec<[u32; 3]> {
     cm.tris
         .iter()
         .map(|t| {
             let v = t.map(|w| vars.of(w as usize));
-            let mut s = [NO_SLOT; 6];
-            for k in 0..3 {
-                if let Some(a) = v[k] {
-                    s[k] = chol.at(a as u32, a as u32) as u32;
-                }
-            }
-            for (x, y) in [(0, 1), (1, 2), (0, 2)] {
-                if let (Some(a), Some(b)) = (v[x], v[y]) {
-                    s[pair_slot(x, y)] = chol.at(a.max(b) as u32, a.min(b) as u32) as u32;
-                }
-            }
-            s
+            std::array::from_fn(|k| match (v[(k + 1) % 3], v[(k + 2) % 3]) {
+                (Some(a), Some(b)) => chol.at(a.max(b) as u32, a.min(b) as u32) as u32,
+                _ => u32::MAX,
+            })
         })
         .collect()
-}
-
-/// Index into a [`tri_slots`] entry of the entry between corners `p` and `q`
-/// (`p == q`: the diagonal).
-#[inline]
-fn pair_slot(p: usize, q: usize) -> usize {
-    if p == q {
-        p
-    } else {
-        // {0,1} -> 3, {1,2} -> 4, {0,2} -> 5.
-        match p + q {
-            1 => 3,
-            3 => 4,
-            _ => 5,
-        }
-    }
 }
 
 /// Largest normalised `L∞` stretch of the chart's triangles (as
@@ -492,7 +464,7 @@ fn lscm(
     cm: &ChartMesh,
     frames: &[Frame],
     chol: &Chol,
-    slots: &[[u32; 6]],
+    slots: &[[u32; 3]],
     vars: Vars,
     pb: u32,
 ) -> Result<Vec<V2>, ParamFail> {
@@ -520,9 +492,11 @@ fn lscm(
                     continue;
                 }
                 let h = eps[p].conj() * eps[q] * w;
-                vals[sl[pair_slot(p, q)] as usize] += h;
                 if p == q {
+                    vals[chol.diagonal(vp)] += h;
                     dsum += h.re;
+                } else {
+                    vals[sl[3 - p - q] as usize] += h;
                 }
             }
         }
@@ -530,12 +504,12 @@ fn lscm(
     let nf = chol.n();
     let mean = (dsum / nf.max(1) as f64).max(1e-300);
     for i in 0..nf {
-        vals[chol.at(i as u32, i as u32)].re += 1e-9 * mean;
+        vals[chol.diagonal(i)].re += 1e-9 * mean;
     }
     let mut rhs = vec![zero; nf];
     if let Some(b) = vars.of(pb as usize) {
         let lambda = 1e8 * mean;
-        vals[chol.at(b as u32, b as u32)].re += lambda;
+        vals[chol.diagonal(b)].re += lambda;
         rhs[b] = c64::new(lambda * dist, 0.0);
     }
     let f = chol.factor(&vals).ok_or(ParamFail::Solver)?;
@@ -576,7 +550,7 @@ fn arap_system<'c>(
     cm: &ChartMesh,
     frames: &[Frame],
     chol: &'c Chol,
-    slots: &[[u32; 6]],
+    slots: &[[u32; 3]],
     vars: Vars,
 ) -> Result<ArapSystem<'c>, ParamFail> {
     let nf = chol.n();
@@ -592,20 +566,18 @@ fn arap_system<'c>(
             let (i, j) = (t[ci] as usize, t[cj] as usize);
             let wk = w[k];
             let (a, b) = (vars.of(i), vars.of(j));
-            for (v, c) in [(a, ci), (b, cj)] {
-                if v.is_some() {
-                    vals[sl[c] as usize] += wk;
-                    dsum += wk.abs();
-                }
+            for v in [a, b].into_iter().flatten() {
+                vals[chol.diagonal(v)] += wk;
+                dsum += wk.abs();
             }
-            if let (Some(_), Some(_)) = (a, b) {
-                vals[sl[pair_slot(ci, cj)] as usize] -= wk;
+            if a.is_some() && b.is_some() {
+                vals[sl[k] as usize] -= wk;
             }
         }
     }
     let mean = (dsum / nf as f64).max(1e-300);
     for i in 0..nf {
-        vals[chol.at(i as u32, i as u32)] += 1e-9 * mean;
+        vals[chol.diagonal(i)] += 1e-9 * mean;
     }
     let fac = chol.factor(&vals).ok_or(ParamFail::Solver)?;
     drop(vals);

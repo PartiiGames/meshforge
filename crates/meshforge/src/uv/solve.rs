@@ -229,6 +229,12 @@ impl Chol {
         self.row_idx.len()
     }
 
+    /// The sorted lower triangle starts each column with its diagonal.
+    #[inline]
+    pub fn diagonal(&self, col: usize) -> usize {
+        self.col_ptr[col] as usize
+    }
+
     /// Position of entry `(row, col)` in the value array. The entry must be
     /// in the pattern.
     #[inline]
