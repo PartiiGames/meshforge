@@ -83,6 +83,8 @@ pub struct Body {
     pub cores: Vec<Point3>,
     /// Per position: its core is on an arm (the upper-arm bone or below).
     pub on_arm: Vec<bool>,
+    /// The skeleton segments the cores are on.
+    pub segments: Vec<(Point3, Point3)>,
 }
 
 impl Body {
@@ -280,7 +282,7 @@ pub fn load_body(bytes: &[u8], o: &LoadOptions) -> Result<Body, String> {
             (c, seg_arm[k])
         })
         .unzip();
-    Ok(Body { positions, triangles, shoulders, elbows, arm_deg_in_file, dropped_triangles: dropped, cores, on_arm })
+    Ok(Body { positions, triangles, shoulders, elbows, arm_deg_in_file, dropped_triangles: dropped, cores, on_arm, segments: segs })
 }
 
 /// Perimeter of the convex hull of 2D points.
@@ -574,6 +576,12 @@ pub struct PlaceOptions {
     pub sleeve_ease: f32,
     /// The sleeve cap height (m; None: the pattern's default).
     pub cap_height: Option<f32>,
+    /// Instead of lifting the shirt out of a shrunk body: move each point
+    /// away from its nearest skeleton segment, as little as puts it
+    /// outside the full body, the moves spread over the cloth
+    /// ([`inflate_out`]); the drape then starts stretched on the static
+    /// body and draws in.
+    pub inflate: bool,
     /// The shirt's armhole depth times this (a deeper armhole makes a
     /// wider sleeve at the bicep).
     pub armhole_scale: f32,
@@ -584,7 +592,7 @@ pub struct PlaceOptions {
 
 impl Default for PlaceOptions {
     fn default() -> Self {
-        PlaceOptions { fit_sleeves: true, sleeve_ease: SLEEVE_EASE, armhole_scale: 1.0, cap_height: None, grow_from: (0.5, 0.5) }
+        PlaceOptions { fit_sleeves: true, sleeve_ease: SLEEVE_EASE, armhole_scale: 1.0, cap_height: None, inflate: false, grow_from: (0.5, 0.5) }
     }
 }
 
@@ -615,8 +623,80 @@ pub fn place_on_body(b: &Body, m: &Measured, target_vertices: u32, arm_deg: f32,
     for p in &mut g.positions {
         *p = add(*p, off);
     }
-    let lift = lift_out(&mut g.positions, &g.triangles, col, 0.002, 0.06);
+    let lift = if o.inflate {
+        let full = ClothCollider::from_triangles(b.positions.clone(), b.triangles.clone()).ok_or("body has no triangles")?;
+        inflate_out(&mut g.positions, &g.triangles, &b.segments, &full, 0.004)
+    } else {
+        lift_out(&mut g.positions, &g.triangles, col, 0.002, 0.06)
+    };
     Ok((g, bp, lift))
+}
+
+/// Smoothing passes of [`inflate_out`]'s scale field.
+pub const INFLATE_SPREAD: usize = 24;
+
+/// Moves the points of `x` (a mesh with triangles `tris`) away from their
+/// nearest point on `segs` (a skeleton), each by the smallest scale of its
+/// distance from it that puts it `clearance` outside `col`; the scales are
+/// then spread over the mesh ([`INFLATE_SPREAD`] smoothing passes, never
+/// below a point's own), so the cloth goes out as a whole. Any point
+/// still inside is put on the surface.
+pub fn inflate_out(x: &mut [Point3], tris: &[[u32; 3]], segs: &[(Point3, Point3)], col: &ClothCollider, clearance: f32) -> Lift {
+    let clear = |p: Point3| col.query(p, 0.2).is_none_or(|h| h.signed_distance >= clearance);
+    let inside = |p: Point3| col.query(p, 0.2).is_some_and(|h| h.signed_distance < 0.0);
+    let mut l = Lift { inside_before: x.iter().filter(|p| inside(**p)).count(), ..Lift::default() };
+    let start: Vec<Point3> = x.to_vec();
+    let cores: Vec<Point3> = x.iter().map(|p| nearest_on_segments(*p, segs).0).collect();
+    let at = |i: usize, k: f32| add(cores[i], scale(sub(start[i], cores[i]), k));
+    let raw: Vec<f32> = (0..x.len())
+        .map(|i| {
+            if clear(start[i]) {
+                return 1.0;
+            }
+            let mut k = 1.0;
+            while k < 3.0 && !clear(at(i, k)) {
+                k += 0.02;
+            }
+            k
+        })
+        .collect();
+    let mut nbr: Vec<Vec<u32>> = vec![Vec::new(); x.len()];
+    for t in tris {
+        for k in 0..3 {
+            let (a, b) = (t[k] as usize, t[(k + 1) % 3]);
+            if !nbr[a].contains(&b) {
+                nbr[a].push(b);
+                nbr[b as usize].push(t[k]);
+            }
+        }
+    }
+    let mut d = raw.clone();
+    for _ in 0..INFLATE_SPREAD {
+        let mut e = d.clone();
+        for i in 0..x.len() {
+            if nbr[i].is_empty() {
+                continue;
+            }
+            let m = nbr[i].iter().map(|&j| d[j as usize]).sum::<f32>() / nbr[i].len() as f32;
+            e[i] = (0.5 * d[i] + 0.5 * m).max(raw[i]);
+        }
+        d = e;
+    }
+    for (i, q) in x.iter_mut().enumerate() {
+        *q = at(i, d[i]);
+        if let Some(h) = col.query(*q, 0.2).filter(|h| h.signed_distance < 0.0) {
+            *q = add(h.point, scale(h.normal, clearance));
+        }
+    }
+    for (a, b) in x.iter().zip(&start) {
+        let dd = length(sub(*a, *b));
+        if dd > 0.0 {
+            l.lifted += 1;
+            l.max_move = l.max_move.max(dd);
+        }
+    }
+    l.inside_after = x.iter().filter(|p| inside(**p)).count();
+    l
 }
 
 /// Drape settings.

@@ -9,7 +9,7 @@
 //! cargo run --release --example shirt_on_body [--features rayon] -- (--body BODY.glb | --capsule)
 //!     [--out DIR] [--name NAME] [--verts 6000] [--arm-deg 40] [--drop-material hair[,..]]
 //!     [--arm-bones L,R] [--elbow-bones L,R] [--fit-sleeves 1] [--sleeve-ease 1.2] [--grow-from 0.5] [--grow-from-arms 0.5]
-//!     [--armhole-scale 1] [--cap-height 8] [--self-collision 1] [--substeps N] [--dump 0] [--grow-frames 40] [--arms-first 0] [--loose-frames 45] [--settle-frames 60] [--max-frames 240] [--dz 0,2,-2,4,-4]
+//!     [--armhole-scale 1] [--cap-height 8] [--self-collision 1] [--substeps N] [--dump 0] [--inflate 0] [--grow-frames 40] [--arms-first 0] [--loose-frames 45] [--settle-frames 60] [--max-frames 240] [--dz 0,2,-2,4,-4]
 //! ```
 //!
 //! `--body`: the wearer, Y up, facing +Z, its left on +X, skinned (the
@@ -87,6 +87,7 @@ fn main() {
             "--self-collision" => d.cloth.self_collision = v != "0",
             "--substeps" => d.cloth.substeps = v.parse().unwrap(),
             "--dump" => dump = v != "0",
+            "--inflate" => po.inflate = v != "0",
             "--grow-frames" => d.grow_frames = v.parse().unwrap(),
             "--loose-frames" => d.loose_frames = v.parse().unwrap(),
             "--settle-frames" => d.settle_frames = v.parse().unwrap(),
@@ -145,7 +146,8 @@ fn main() {
             lift.inside_after
         );
         let placed = g.positions.clone();
-        (vec![col], b.positions.clone(), b.triangles.clone(), b.shoulders, g, placed, setup, Some(b))
+        let grow = if po.inflate { None } else { Some(b.clone()) };
+        (vec![col], b.positions.clone(), b.triangles.clone(), b.shoulders, g, placed, setup, grow)
     } else {
         if name.is_empty() {
             name = "capsule".into();
