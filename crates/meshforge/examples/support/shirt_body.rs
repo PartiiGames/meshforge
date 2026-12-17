@@ -81,28 +81,41 @@ pub struct Body {
     /// from each skinning bone's parent to it): what [`Body::shrunk`]
     /// shrinks towards.
     pub cores: Vec<Point3>,
+    /// Per position: its core is on an arm (the upper-arm bone or below).
+    pub on_arm: Vec<bool>,
 }
 
 impl Body {
     /// The body with every point moved towards its skeleton core, to `g`
     /// of its distance (1: as it is).
     pub fn shrunk(&self, g: f32) -> Vec<Point3> {
-        self.positions.iter().zip(&self.cores).map(|(p, c)| add(*c, scale(sub(*p, *c), g))).collect()
+        self.grown(g, g)
+    }
+
+    /// As [`Body::shrunk`], the arms (positions [`Body::on_arm`]) to
+    /// `arms` and the rest to `rest`.
+    pub fn grown(&self, rest: f32, arms: f32) -> Vec<Point3> {
+        self.positions
+            .iter()
+            .zip(&self.cores)
+            .zip(&self.on_arm)
+            .map(|((p, c), a)| add(*c, scale(sub(*p, *c), if *a { arms } else { rest })))
+            .collect()
     }
 }
 
-fn nearest_on_segments(p: Point3, segs: &[(Point3, Point3)]) -> Point3 {
-    let mut best = (f32::INFINITY, p);
-    for &(a, b) in segs {
+fn nearest_on_segments(p: Point3, segs: &[(Point3, Point3)]) -> (Point3, usize) {
+    let mut best = (f32::INFINITY, p, 0);
+    for (k, &(a, b)) in segs.iter().enumerate() {
         let ab = sub(b, a);
         let t = (dot(sub(p, a), ab) / dot(ab, ab).max(1e-12)).clamp(0.0, 1.0);
         let q = add(a, scale(ab, t));
         let d = length(sub(p, q));
         if d < best.0 {
-            best = (d, q);
+            best = (d, q, k);
         }
     }
-    best.1
+    (best.1, best.2)
 }
 
 fn mat_translate(t: Vec3) -> Mat4 {
@@ -238,19 +251,36 @@ pub fn load_body(bytes: &[u8], o: &LoadOptions) -> Result<Body, String> {
             }
         }
     }
-    let segs: Vec<(Point3, Point3)> = skel
+    // A bone is on an arm when it is an upper-arm bone or below one.
+    let arm_ids = [bone(&o.arm_bones[0])? as usize, bone(&o.arm_bones[1])? as usize];
+    let below_arm = |mut j: usize| loop {
+        if arm_ids.contains(&j) {
+            break true;
+        }
+        match skel.bones[j].parent {
+            Some(pa) => j = pa as usize,
+            None => break false,
+        }
+    };
+    let (segs, seg_arm): (Vec<(Point3, Point3)>, Vec<bool>) = skel
         .bones
         .iter()
         .enumerate()
         .filter(|(j, _)| used[*j])
-        .filter_map(|(j, bn)| bn.parent.map(|pa| (translation(&world[pa as usize]), translation(&world[j]))))
-        .filter(|(a, b)| length(sub(*a, *b)) > 1e-4)
-        .collect();
+        .filter_map(|(j, bn)| bn.parent.map(|pa| ((translation(&world[pa as usize]), translation(&world[j])), below_arm(j))))
+        .filter(|((a, b), _)| length(sub(*a, *b)) > 1e-4)
+        .unzip();
     if segs.is_empty() {
         return Err("no skeleton segments".into());
     }
-    let cores = positions.iter().map(|p| nearest_on_segments(*p, &segs)).collect();
-    Ok(Body { positions, triangles, shoulders, elbows, arm_deg_in_file, dropped_triangles: dropped, cores })
+    let (cores, on_arm): (Vec<Point3>, Vec<bool>) = positions
+        .iter()
+        .map(|p| {
+            let (c, k) = nearest_on_segments(*p, &segs);
+            (c, seg_arm[k])
+        })
+        .unzip();
+    Ok(Body { positions, triangles, shoulders, elbows, arm_deg_in_file, dropped_triangles: dropped, cores, on_arm })
 }
 
 /// Perimeter of the convex hull of 2D points.
@@ -309,7 +339,20 @@ pub struct Measured {
     pub arm_girth: f32,
     /// The capsule's shoulder width that puts its joints where the body's are.
     pub shoulder_width: f32,
+    /// Per upper arm (left, right): the centre of its cross-sections
+    /// (bounding boxes across the arm, from 45 to 75 % of its length) off
+    /// the bone line (m, world; a sleeve hanging under the arm puts it
+    /// below the bone).
+    pub arm_centre: [Vec3; 2],
+    /// Mean over the arms of the largest distance from that centre to the
+    /// arm's surface in those sections (m): the radius a sleeve tube must
+    /// clear.
+    pub arm_reach: f32,
 }
+
+/// Where the upper arm's cross-sections are measured (fractions of the
+/// joint-to-elbow length).
+pub const ARM_SECTIONS: [f32; 4] = [0.45, 0.55, 0.65, 0.75];
 
 /// Measures `b`; see [`Measured`].
 pub fn measure(b: &Body) -> Measured {
@@ -334,6 +377,35 @@ pub fn measure(b: &Body) -> Measured {
         .filter(|g| *g > 0.3)
         .fold(f32::INFINITY, f32::min);
     let mut arm = 0.0;
+    let mut arm_centre = [[0.0f32; 3]; 2];
+    let mut arm_reach = 0.0;
+    for (k, centre) in arm_centre.iter_mut().enumerate() {
+        let (j, e) = (b.shoulders[k], b.elbows[k]);
+        let d = normalize(sub(e, j));
+        let u = normalize(cross(d, [0.0, 0.0, 1.0]));
+        let v = cross(d, u);
+        let mut reach = 0.0f32;
+        let (mut sum, mut n) = ([0.0f32; 3], 0);
+        for f in ARM_SECTIONS {
+            let c = add(j, scale(sub(e, j), f));
+            let q: Vec<[f32; 2]> = slice(&b.positions, &b.triangles, c, d)
+                .into_iter()
+                .filter(|p| length(sub(*p, c)) < 0.11)
+                .map(|p| [dot(sub(p, c), u), dot(sub(p, c), v)])
+                .collect();
+            if q.is_empty() {
+                continue;
+            }
+            let lo = q.iter().fold([f32::INFINITY; 2], |m, p| [m[0].min(p[0]), m[1].min(p[1])]);
+            let hi = q.iter().fold([f32::NEG_INFINITY; 2], |m, p| [m[0].max(p[0]), m[1].max(p[1])]);
+            let m = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])];
+            reach = reach.max(q.iter().map(|p| libm::hypotf(p[0] - m[0], p[1] - m[1])).fold(0.0, f32::max));
+            sum = add(sum, add(scale(u, m[0]), scale(v, m[1])));
+            n += 1;
+        }
+        *centre = scale(sum, 1.0 / n.max(1) as f32);
+        arm_reach += 0.5 * reach;
+    }
     for k in 0..2 {
         let (j, e) = (b.shoulders[k], b.elbows[k]);
         let d = normalize(sub(e, j));
@@ -353,19 +425,31 @@ pub fn measure(b: &Body) -> Measured {
     // The capsule puts its joints at shoulder_width / 2 + 0.25 r_arm
     // (BodyParams::shoulder_inset -0.25).
     let shoulder_width = 2.0 * (jx - 0.25 * r_arm);
-    Measured { height, chest, waist, arm_girth: arm, shoulder_width }
+    Measured { height, chest, waist, arm_girth: arm, shoulder_width, arm_centre, arm_reach }
 }
 
 /// A capsule body of the measured sizes (clamped to its ranges; the chest
 /// eased in until the capsule's shoulder joints clear it). Returns the
 /// body and the parameters used.
-pub fn capsule_for(m: &Measured) -> Result<(CapsuleBody, BodyParams), String> {
+///
+/// With `fit_sleeves` the capsule's upper arms are as thick as the body's
+/// arm reach ([`Measured::arm_reach`]), and `b`'s joints are read as the
+/// arm centres (the shoulder joint plus [`Measured::arm_centre`]): the
+/// capsule's arms, and so the shirt's sleeves, run along the middle of
+/// the real arms, not along their bones.
+pub fn capsule_for(m: &Measured, b: &Body, fit_sleeves: bool) -> Result<(CapsuleBody, BodyParams), String> {
     let mut p = BodyParams::default();
     p.height = m.height.clamp(1.2, 2.2);
     p.chest = m.chest.clamp(0.6, 1.6);
     p.waist = m.waist.clamp(0.5, 1.6);
     p.shoulder_width = m.shoulder_width.clamp(0.28, 0.6);
     p.arm_girth = m.arm_girth.clamp(0.18, 0.5);
+    if fit_sleeves {
+        p.arm_girth = (std::f32::consts::TAU * m.arm_reach).clamp(0.18, 0.5);
+        let r_arm = p.arm_girth / std::f32::consts::TAU;
+        let jx = 0.5 * (arm_joints(m, b, true)[0][0] - arm_joints(m, b, true)[1][0]);
+        p.shoulder_width = (2.0 * (jx + p.shoulder_inset * r_arm)).clamp(0.28, 0.6);
+    }
     for _ in 0..40 {
         match CapsuleBody::new(&p) {
             Ok(b) => return Ok((b, p)),
@@ -374,6 +458,21 @@ pub fn capsule_for(m: &Measured) -> Result<(CapsuleBody, BodyParams), String> {
         }
     }
     CapsuleBody::new(&p).map(|b| (b, p.clone())).map_err(|e| e.to_string())
+}
+
+/// The joints the capsule's shoulder joints are moved onto: `b`'s
+/// shoulder joints, plus the arm centres' offsets with `fit_sleeves`.
+pub fn arm_joints(m: &Measured, b: &Body, fit_sleeves: bool) -> [Point3; 2] {
+    [0, 1].map(|k| if fit_sleeves { add(b.shoulders[k], m.arm_centre[k]) } else { b.shoulders[k] })
+}
+
+/// The sleeve's widest span across in the pattern (m): its girth at the
+/// bicep, or at the cuff on a bell sleeve.
+pub fn sleeve_width(g: &Garment) -> f32 {
+    let pts = &g.sewn.panel_points[2];
+    let lo = pts.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+    let hi = pts.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max);
+    (hi - lo) as f32
 }
 
 /// How [`lift_out`] went.
@@ -465,24 +564,49 @@ pub const LIFT_ROUNDS: usize = 12;
 /// Smoothing passes of the move field per round.
 pub const LIFT_SPREAD: usize = 6;
 
+/// How the shirt is placed ([`place_on_body`]).
+#[derive(Clone, Debug)]
+pub struct PlaceOptions {
+    /// Sleeves along the middle of the real arms and sized from their
+    /// reach ([`capsule_for`]); off: on the bones, sized from the girth.
+    pub fit_sleeves: bool,
+    /// With `fit_sleeves`: the cuff is `TAU * (arm reach + sleeve_ease)` (m).
+    pub sleeve_ease: f32,
+    /// The shirt's armhole depth times this (a deeper armhole makes a
+    /// wider sleeve at the bicep).
+    pub armhole_scale: f32,
+    /// The body the shirt is lifted out of, as [`Body::grown`]:
+    /// (rest, arms).
+    pub grow_from: (f32, f32),
+}
+
+impl Default for PlaceOptions {
+    fn default() -> Self {
+        PlaceOptions { fit_sleeves: true, sleeve_ease: SLEEVE_EASE, armhole_scale: 1.0, grow_from: (0.5, 0.5) }
+    }
+}
+
+/// Default sleeve ease over the arm reach (m of radius).
+pub const SLEEVE_EASE: f32 = 0.012;
+
 /// The shirt for a real body: sized from `m`, sewn on a capsule of those
 /// sizes with its arms `arm_deg` down, moved so the capsule's shoulder
-/// joints meet `b`'s, and lifted out of the body shrunk to `grow_from`
-/// ([`Body::shrunk`]; the drape grows it back, pushing the shirt out).
-/// Returns the garment (positions moved and lifted), the capsule
-/// parameters and the lift.
-pub fn place_on_body(
-    b: &Body,
-    m: &Measured,
-    target_vertices: u32,
-    arm_deg: f32,
-    grow_from: f32,
-) -> Result<(Garment, BodyParams, Lift), String> {
-    let col = &ClothCollider::from_triangles(b.shrunk(grow_from), b.triangles.clone()).ok_or("body has no triangles")?;
-    let (cap, bp) = capsule_for(m)?;
-    let mut g = walker::tshirt_on(&cap, &bp.tshirt_params(target_vertices), arm_deg).map_err(|e| e.to_string())?;
+/// joints meet [`arm_joints`], and lifted out of the body shrunk to
+/// `o.grow_from` ([`Body::grown`]; the drape grows it back, pushing the
+/// shirt out). Returns the garment (positions moved and lifted), the
+/// capsule parameters and the lift.
+pub fn place_on_body(b: &Body, m: &Measured, target_vertices: u32, arm_deg: f32, o: &PlaceOptions) -> Result<(Garment, BodyParams, Lift), String> {
+    let col = &ClothCollider::from_triangles(b.grown(o.grow_from.0, o.grow_from.1), b.triangles.clone()).ok_or("body has no triangles")?;
+    let (cap, bp) = capsule_for(m, b, o.fit_sleeves)?;
+    let mut tp = bp.tshirt_params(target_vertices);
+    if o.fit_sleeves {
+        tp.cuff = std::f32::consts::TAU * (m.arm_reach + o.sleeve_ease);
+    }
+    tp.armhole_depth *= o.armhole_scale;
+    let mut g = walker::tshirt_on(&cap, &tp, arm_deg).map_err(|e| e.to_string())?;
     let cj = cap.shoulder_joints();
-    let off = scale(sub(add(b.shoulders[0], b.shoulders[1]), add(cj[0], cj[1])), 0.5);
+    let aj = arm_joints(m, b, o.fit_sleeves);
+    let off = scale(sub(add(aj[0], aj[1]), add(cj[0], cj[1])), 0.5);
     for p in &mut g.positions {
         *p = add(*p, off);
     }
@@ -496,9 +620,12 @@ pub struct DrapeOptions {
     /// The cloth ([`knit_jersey`] at 30 fps).
     pub cloth: ClothOptions,
     /// With a body to grow ([`drape`]): it grows from `grow_from` of its
-    /// size to full over `grow_frames` frames (with `loose_friction`),
-    pub grow_from: f32,
+    /// size ([`Body::grown`]: rest, arms) to full over `grow_frames`
+    /// frames (with `loose_friction`); with `arms_first` the arms grow in
+    /// the first half of those frames and the rest in the second,
+    pub grow_from: (f32, f32),
     pub grow_frames: u32,
+    pub arms_first: bool,
     /// then frames with `loose_friction` on the full body,
     pub loose_frames: u32,
     pub loose_friction: f32,
@@ -512,7 +639,16 @@ impl Default for DrapeOptions {
     fn default() -> Self {
         let mut cloth = knit_jersey();
         cloth.fps = 30.0;
-        DrapeOptions { cloth, grow_from: 0.5, grow_frames: 40, loose_frames: 45, loose_friction: 0.1, settle_frames: 60, max_frames: 240 }
+        DrapeOptions {
+            cloth,
+            grow_from: (0.5, 0.5),
+            grow_frames: 40,
+            arms_first: false,
+            loose_frames: 45,
+            loose_friction: 0.1,
+            settle_frames: 60,
+            max_frames: 240,
+        }
     }
 }
 
@@ -525,12 +661,20 @@ pub struct Draped {
     pub report: ClothReport,
     /// Triangle pairs of the shirt passing through each other.
     pub crossings: usize,
-    /// Crossing pairs at the start, after the body grew in, and at the end.
-    pub crossings_track: [usize; 3],
+    /// Crossing pairs at the start, half way through the growth, after
+    /// the body grew in, after the loose frames and at the end.
+    pub crossings_track: [usize; 5],
+    /// The self-collision contact radius (m), None when off.
+    pub self_collision_radius: Option<f32>,
     /// Centres of the first crossing triangles at the end (where they are).
     pub crossing_at: Vec<Point3>,
+    /// Crossing pairs at the end by panels: (sleeve with sleeve, sleeve
+    /// with front or back, front or back with front or back).
+    pub crossing_panels: [usize; 3],
     /// Shirt vertices more than 1 mm inside a collider.
     pub poke_through: usize,
+    /// Where they are, with how deep (m), deepest first (at most 50).
+    pub poke_at: Vec<(Point3, f32)>,
     /// Deepest of all shirt vertices inside a collider (m).
     pub max_inside: f32,
 }
@@ -549,20 +693,31 @@ pub fn drape(g: &Garment, start: &[Point3], cols: &[&ClothCollider], grow: Optio
     let mut o = d.cloth.clone();
     o.friction = d.loose_friction;
     let mut sim = ClothSim::with_rest(&mesh, &rest, &[], &o).map_err(|e| e.to_string())?;
+    let self_collision_radius = sim.self_collision_radius();
     let mut f0 = 0;
     let c_start = crossings_triangles(start, &g.triangles).len();
+    let mut c_half = c_start;
     if let Some(b) = grow {
-        let mut mc = vec![ClothCollider::from_triangles_moving(b.shrunk(d.grow_from), b.triangles.clone()).ok_or("body has no triangles")?];
+        let (r0, a0) = d.grow_from;
+        let mut mc = vec![ClothCollider::from_triangles_moving(b.grown(r0, a0), b.triangles.clone()).ok_or("body has no triangles")?];
+        let ease = |t: f32| {
+            let t = t.clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
         for k in 0..d.grow_frames {
             let t = (k + 1) as f32 / d.grow_frames as f32;
-            let gk = d.grow_from + (1.0 - d.grow_from) * t * t * (3.0 - 2.0 * t);
-            let pose = b.shrunk(gk);
+            let (tr, ta) = if d.arms_first { (ease(2.0 * t - 1.0), ease(2.0 * t)) } else { (ease(t), ease(t)) };
+            let pose = b.grown(r0 + (1.0 - r0) * tr, a0 + (1.0 - a0) * ta);
             sim.step_frame_moving(&mut mc, &[Some(&pose[..])]).map_err(|e| e.to_string())?;
             f0 += 1;
+            if k + 1 == d.grow_frames / 2 {
+                c_half = crossings_triangles(sim.positions(), &g.triangles).len();
+            }
         }
     }
     let c_grown = crossings_triangles(sim.positions(), &g.triangles).len();
     let f1 = f0 + sim.run(d.loose_frames, false, cols).map_err(|e| e.to_string())?;
+    let c_loose = crossings_triangles(sim.positions(), &g.triangles).len();
     let mesh = Mesh::from_triangles(sim.positions(), &flat).map_err(|e| e.to_string())?;
     let mut sim = ClothSim::with_rest(&mesh, &rest, &[], &d.cloth).map_err(|e| e.to_string())?;
     // A new sim starts at rest (no velocities): settle first, then look for rest.
@@ -580,7 +735,17 @@ pub fn drape(g: &Garment, start: &[Point3], cols: &[&ClothCollider], grow: Optio
             scale(add(add(t[0], t[1]), t[2]), 1.0 / 3.0)
         })
         .collect();
+    let mut crossing_panels = [0; 3];
+    for pr in &pairs {
+        let sl = pr.map(|t| g.sewn.triangle_panel.get(t as usize).is_some_and(|&p| p >= 2));
+        crossing_panels[match sl {
+            [true, true] => 0,
+            [false, false] => 2,
+            _ => 1,
+        }] += 1;
+    }
     let mut poke = 0;
+    let mut poke_at = Vec::new();
     let mut max_inside = 0.0f32;
     for p in &positions {
         let sd = cols
@@ -593,9 +758,12 @@ pub fn drape(g: &Garment, start: &[Point3], cols: &[&ClothCollider], grow: Optio
         }
         if sd < -0.001 {
             poke += 1;
+            poke_at.push((*p, -sd));
         }
     }
-    Ok(Draped { positions, frames: f1 + f2, rest_frame: sim.rest_frame(), report, crossings, crossings_track: [c_start, c_grown, crossings], crossing_at, poke_through: poke, max_inside })
+    poke_at.sort_by(|a, b| b.1.total_cmp(&a.1));
+    poke_at.truncate(50);
+    Ok(Draped { positions, frames: f1 + f2, rest_frame: sim.rest_frame(), report, crossings, crossings_track: [c_start, c_half, c_grown, c_loose, crossings], self_collision_radius, crossing_at, crossing_panels, poke_through: poke, poke_at, max_inside })
 }
 
 /// Nearest hit of a ray (unit `d`) with the triangles, within `max_t`.

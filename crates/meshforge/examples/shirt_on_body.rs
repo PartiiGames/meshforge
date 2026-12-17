@@ -8,7 +8,8 @@
 //! ```sh
 //! cargo run --release --example shirt_on_body [--features rayon] -- (--body BODY.glb | --capsule)
 //!     [--out DIR] [--name NAME] [--verts 6000] [--arm-deg 40] [--drop-material hair[,..]]
-//!     [--arm-bones L,R] [--elbow-bones L,R] [--grow-from 0.5] [--grow-frames 40] [--loose-frames 45] [--settle-frames 60] [--max-frames 240] [--dz 0,2,-2,4,-4]
+//!     [--arm-bones L,R] [--elbow-bones L,R] [--fit-sleeves 1] [--sleeve-ease 1.2] [--grow-from 0.5] [--grow-from-arms 0.5]
+//!     [--armhole-scale 1] [--grow-frames 40] [--arms-first 0] [--loose-frames 45] [--settle-frames 60] [--max-frames 240] [--dz 0,2,-2,4,-4]
 //! ```
 //!
 //! `--body`: the wearer, Y up, facing +Z, its left on +X, skinned (the
@@ -17,8 +18,12 @@
 //! materials named `--drop-material` are left out). The shirt is sized
 //! from the body, sewn on a capsule of the same sizes, moved onto the body
 //! by the shoulder joints and lifted out of the body shrunk towards its
-//! skeleton (`--grow-from`); the body grows back to full size over
-//! `--grow-frames` frames, pushing the shirt out, and the shirt hangs on it
+//! skeleton (`--grow-from`, the arms `--grow-from-arms`); with
+//! `--fit-sleeves 1` the capsule's arms are as thick as the real arms'
+//! reach, along their middle (not their bones), and the cuff is that
+//! reach plus `--sleeve-ease` cm. The body grows back to full size over
+//! `--grow-frames` frames (`--arms-first 1`: the arms in the first half,
+//! the rest in the second), pushing the shirt out, and the shirt hangs on it
 //! with its flat pattern as the rest and no pins. `--capsule`: the walker's default
 //! capsule body (`CapsuleBody`, `tshirt_for`), hung the same way.
 //!
@@ -45,6 +50,8 @@ fn main() {
     let mut verts = 6000u32;
     let mut lo = LoadOptions::default();
     let mut d = DrapeOptions::default();
+    let mut po = PlaceOptions::default();
+    let mut grow_arms: Option<f32> = None;
     let mut dzs = vec![0.0f32, 0.02, -0.02, 0.04, -0.04];
     let mut k = 1;
     while k < a.len() {
@@ -69,7 +76,12 @@ fn main() {
             "--drop-material" => lo.drop_materials = v.split(',').map(String::from).collect(),
             "--arm-bones" => lo.arm_bones = pair(&v),
             "--elbow-bones" => lo.elbow_bones = pair(&v),
-            "--grow-from" => d.grow_from = v.parse().unwrap(),
+            "--grow-from" => d.grow_from.0 = v.parse().unwrap(),
+            "--grow-from-arms" => grow_arms = Some(v.parse().unwrap()),
+            "--fit-sleeves" => po.fit_sleeves = v != "0",
+            "--sleeve-ease" => po.sleeve_ease = v.parse::<f32>().unwrap() / 100.0,
+            "--arms-first" => d.arms_first = v != "0",
+            "--armhole-scale" => po.armhole_scale = v.parse().unwrap(),
             "--grow-frames" => d.grow_frames = v.parse().unwrap(),
             "--loose-frames" => d.loose_frames = v.parse().unwrap(),
             "--settle-frames" => d.settle_frames = v.parse().unwrap(),
@@ -80,6 +92,8 @@ fn main() {
         k += 2;
     }
     assert!(capsule != body_path.is_some(), "give --body BODY.glb or --capsule");
+    d.grow_from.1 = grow_arms.unwrap_or(d.grow_from.0);
+    po.grow_from = d.grow_from;
     let t0 = Instant::now();
     let arm_deg = lo.arm_deg;
     // The body (collider triangles, static), its shoulder joints, the shirt
@@ -92,9 +106,9 @@ fn main() {
         let b = load_body(&bytes, &lo).unwrap_or_else(|e| panic!("{path}: {e}"));
         let m = measure(&b);
         let col = ClothCollider::from_triangles(b.positions.clone(), b.triangles.clone()).expect("body has triangles");
-        let (g, bp, lift) = place_on_body(&b, &m, verts, arm_deg, d.grow_from).unwrap_or_else(|e| panic!("{path}: placing the shirt: {e}"));
+        let (g, bp, lift) = place_on_body(&b, &m, verts, arm_deg, &po).unwrap_or_else(|e| panic!("{path}: placing the shirt: {e}"));
         let setup = format!(
-            "\"body_triangles\":{},\"dropped_triangles\":{},\"closed\":{},\"arm_deg_in_file\":[{},{}],\"measured\":{{\"height\":{},\"chest\":{},\"waist\":{},\"arm_girth\":{},\"shoulder_width\":{}}},\"capsule\":{{\"height\":{},\"chest\":{},\"waist\":{},\"arm_girth\":{},\"shoulder_width\":{}}},\"lift\":{{\"inside_before\":{},\"lifted\":{},\"max_move_mm\":{},\"inside_after\":{}}}",
+            "\"body_triangles\":{},\"dropped_triangles\":{},\"closed\":{},\"arm_deg_in_file\":[{},{}],\"measured\":{{\"height\":{},\"chest\":{},\"waist\":{},\"arm_girth\":{},\"shoulder_width\":{},\"arm_reach\":{},\"arm_centre\":[[{},{},{}],[{},{},{}]]}},\"fit_sleeves\":{},\"cuff\":{},\"sleeve_width\":{},\"capsule\":{{\"height\":{},\"chest\":{},\"waist\":{},\"arm_girth\":{},\"shoulder_width\":{}}},\"lift\":{{\"inside_before\":{},\"lifted\":{},\"max_move_mm\":{},\"inside_after\":{}}}",
             b.triangles.len(),
             b.dropped_triangles,
             col.is_closed(),
@@ -105,6 +119,16 @@ fn main() {
             num(m.waist, 3),
             num(m.arm_girth, 3),
             num(m.shoulder_width, 3),
+            num(m.arm_reach, 4),
+            num(m.arm_centre[0][0], 4),
+            num(m.arm_centre[0][1], 4),
+            num(m.arm_centre[0][2], 4),
+            num(m.arm_centre[1][0], 4),
+            num(m.arm_centre[1][1], 4),
+            num(m.arm_centre[1][2], 4),
+            po.fit_sleeves,
+            num(if po.fit_sleeves { std::f32::consts::TAU * (m.arm_reach + po.sleeve_ease) } else { bp.tshirt_params(verts).cuff }, 3),
+            num(sleeve_width(&g), 3),
             num(bp.height, 3),
             num(bp.chest, 3),
             num(bp.waist, 3),
@@ -157,7 +181,7 @@ fn main() {
     let short = profs.iter().filter(|p| p.shirt.length < 0.15).count();
     let r = &dr.report;
     let summary = format!(
-        "\"name\":\"{}\",\"verts\":{},\"triangles\":{},\"arm_deg\":{},{setup},\"frames\":{},\"rest_frame\":{},\"max_strain\":{},\"p95_strain\":{},\"placed_strain\":{},\"penetrations\":{},\"max_penetration_mm\":{},\"poke_through_1mm\":{},\"max_inside_mm\":{},\"crossings\":{},\"crossings_start_grown_end\":[{},{},{}],\"shoulders\":[[{},{},{}],[{},{},{}]],\"short_profiles\":{},\"shirt_max_turn_deg\":{},\"shirt_max_concave_deg\":{},\"shirt_dip_mm\":{},\"shirt_dip_rise_mm\":{},\"body_max_turn_deg\":{},\"body_max_concave_deg\":{},\"body_dip_mm\":{},\"body_dip_rise_mm\":{},\"setup_ms\":{:.0},\"drape_ms\":{:.0}",
+        "\"name\":\"{}\",\"verts\":{},\"triangles\":{},\"arm_deg\":{},{setup},\"frames\":{},\"rest_frame\":{},\"max_strain\":{},\"p95_strain\":{},\"placed_strain\":{},\"penetrations\":{},\"max_penetration_mm\":{},\"poke_through_1mm\":{},\"max_inside_mm\":{},\"crossings\":{},\"crossings_start_half_grown_loose_end\":[{},{},{},{},{}],\"crossing_panels_ss_sb_bb\":[{},{},{}],\"self_collision_radius_mm\":{},\"shoulders\":[[{},{},{}],[{},{},{}]],\"short_profiles\":{},\"shirt_max_turn_deg\":{},\"shirt_max_concave_deg\":{},\"shirt_dip_mm\":{},\"shirt_dip_rise_mm\":{},\"body_max_turn_deg\":{},\"body_max_concave_deg\":{},\"body_dip_mm\":{},\"body_dip_rise_mm\":{},\"setup_ms\":{:.0},\"drape_ms\":{:.0}",
         name.replace('\\', "/").replace('"', "'"),
         g.positions.len(),
         g.triangles.len(),
@@ -175,6 +199,12 @@ fn main() {
         dr.crossings_track[0],
         dr.crossings_track[1],
         dr.crossings_track[2],
+        dr.crossings_track[3],
+        dr.crossings_track[4],
+        dr.crossing_panels[0],
+        dr.crossing_panels[1],
+        dr.crossing_panels[2],
+        dr.self_collision_radius.map_or("null".into(), |r| num(r * 1e3, 2)),
         num(shoulders[0][0], 4),
         num(shoulders[0][1], 4),
         num(shoulders[0][2], 4),
@@ -197,8 +227,9 @@ fn main() {
     if let Some(dir) = out {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(format!("{dir}/result.json"), format!(
-                "{{{summary},\"crossing_at\":[{}],\"profiles\":{}}}\n",
+                "{{{summary},\"crossing_at\":[{}],\"poke_at\":[{}],\"profiles\":{}}}\n",
                 dr.crossing_at.iter().map(|p| format!("[{},{},{}]", num(p[0], 3), num(p[1], 3), num(p[2], 3))).collect::<Vec<_>>().join(","),
+                dr.poke_at.iter().map(|(p, d)| format!("[{},{},{},{}]", num(p[0], 3), num(p[1], 3), num(p[2], 3), num(*d * 1e3, 1))).collect::<Vec<_>>().join(","),
                 profiles_json(&profs)
             )).unwrap();
         std::fs::write(format!("{dir}/shirt.obj"), obj(&dr.positions, &g.triangles)).unwrap();

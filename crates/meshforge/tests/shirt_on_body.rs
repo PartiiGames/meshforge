@@ -7,12 +7,14 @@
 //!   (arms 40 degrees down), its sizes come out in range, and the shirt
 //!   sewn on a capsule of those sizes ends with no point inside the body
 //!   after the lift.
-//! - `shirt_drapes_smoothly_on_hlab_body` (`--ignored`, release): the full
-//!   drape on hero-man; in the planes within 2 cm of the shoulder joint
-//!   the shoulder line from the neckline over the shoulder and down the
-//!   sleeve dips less than 2 mm below the neck-to-shoulder chord, never
-//!   rises again after falling (1 mm), turns less than 40 degrees per 1 cm
-//!   step; at most 5 points poke through, strain below 0.6.
+//! - `shirt_drapes_smoothly_on_hlab_bodies` (`--ignored`, release): the
+//!   full drape on all four samples; in the planes within 2 cm of the
+//!   shoulder joint the shoulder line from the neckline over the shoulder
+//!   and down the sleeve dips less than 2 mm below the neck-to-shoulder
+//!   chord, never rises again after falling (1 mm), turns less than 40
+//!   degrees per 1 cm step; at most 5 points poke through, strain below
+//!   0.4, fewer than 50 crossing triangle pairs. Every gate of every body
+//!   is checked before the test fails, listing all that failed.
 //!
 //! `cargo test --release --test shirt_on_body -- --include-ignored --nocapture`
 
@@ -53,7 +55,8 @@ fn shirt_places_on_hlab_bodies() {
         assert!(m.waist < m.chest + 0.1, "{name} waist {}", m.waist);
         assert!((0.2..0.4).contains(&m.arm_girth), "{name} arm {}", m.arm_girth);
         assert!((0.28..0.5).contains(&m.shoulder_width), "{name} shoulders {}", m.shoulder_width);
-        let (g, _, lift) = place_on_body(&b, &m, 2000, 40.0, DrapeOptions::default().grow_from).unwrap();
+        assert!((0.04..0.1).contains(&m.arm_reach), "{name} arm reach {}", m.arm_reach);
+        let (g, _, lift) = place_on_body(&b, &m, 2000, 40.0, &PlaceOptions::default()).unwrap();
         eprintln!("{name}: lift {lift:?}");
         assert_eq!(lift.inside_after, 0, "{name}: shirt points left inside the body");
         assert!(g.positions.iter().all(|p| p.iter().all(|c| c.is_finite())));
@@ -62,46 +65,78 @@ fn shirt_places_on_hlab_bodies() {
 
 #[test]
 #[ignore = "full drape: run in release with --include-ignored"]
-fn shirt_drapes_smoothly_on_hlab_body() {
-    let Some(bytes) = sample("hero-man") else { return };
-    let b = load_body(&bytes, &LoadOptions::default()).unwrap();
-    let m = measure(&b);
-    let col = ClothCollider::from_triangles(b.positions.clone(), b.triangles.clone()).unwrap();
-    let d = DrapeOptions::default();
-    let (g, _, _) = place_on_body(&b, &m, 6000, 40.0, d.grow_from).unwrap();
-    let start = g.positions.clone();
-    let dr = drape(&g, &start, &[&col], Some(&b), &d).unwrap();
-    let profs = shoulder_profiles((&dr.positions, &g.triangles), (&b.positions, &b.triangles), b.shoulders, 40.0, &[0.0, 0.02, -0.02, 0.04, -0.04], 0.01);
-    for p in &profs {
+fn shirt_drapes_smoothly_on_hlab_bodies() {
+    let mut fails = Vec::new();
+    for name in BODIES {
+        let Some(bytes) = sample(name) else { return };
+        let b = load_body(&bytes, &LoadOptions::default()).unwrap();
+        let m = measure(&b);
+        let col = ClothCollider::from_triangles(b.positions.clone(), b.triangles.clone()).unwrap();
+        let d = DrapeOptions::default();
+        let po = PlaceOptions { grow_from: d.grow_from, ..PlaceOptions::default() };
+        let (g, _, _) = place_on_body(&b, &m, 6000, 40.0, &po).unwrap();
+        let start = g.positions.clone();
+        let dr = drape(&g, &start, &[&col], Some(&b), &d).unwrap();
+        assert!(dr.self_collision_radius.is_some(), "{name}: self-collision off");
+        let profs = shoulder_profiles((&dr.positions, &g.triangles), (&b.positions, &b.triangles), b.shoulders, 40.0, &[0.0, 0.02, -0.02, 0.04, -0.04], 0.01);
+        let mut fail = |what: String| fails.push(format!("{name}: {what}"));
+        for p in &profs {
+            eprintln!(
+                "{name} side {} dz {:+.0} cm: shirt len {:.3} turn {:.1} concave {:.1} dip {:.1} mm rise {:.1} mm | body turn {:.1} concave {:.1} dip {:.1} mm",
+                p.side,
+                p.dz * 100.0,
+                p.shirt.length,
+                p.shirt.max_turn_deg,
+                p.shirt.max_concave_deg,
+                p.shirt.dip * 1e3,
+                p.shirt.dip_rise * 1e3,
+                p.body.max_turn_deg,
+                p.body.max_concave_deg,
+                p.body.dip * 1e3
+            );
+            let at = format!("side {} dz {:+.0} cm", p.side, p.dz * 100.0);
+            if p.shirt.length <= 0.15 {
+                fail(format!("{at}: outline too short ({:.3} m)", p.shirt.length));
+            }
+            // Gated across the shoulder (planes within 2 cm of the joint);
+            // the outer planes run onto the chest and back, and are reported.
+            if p.dz.abs() < 0.03 {
+                if p.shirt.dip >= SMOOTH_DIP {
+                    fail(format!("{at}: dip {:.2} mm", p.shirt.dip * 1e3));
+                }
+                if p.shirt.dip_rise >= SMOOTH_RISE {
+                    fail(format!("{at}: dip-then-rise {:.2} mm", p.shirt.dip_rise * 1e3));
+                }
+                if p.shirt.max_turn_deg >= SMOOTH_TURN_DEG {
+                    fail(format!("{at}: turn {:.1} deg", p.shirt.max_turn_deg));
+                }
+            }
+        }
         eprintln!(
-            "side {} dz {:+.0} cm: shirt len {:.3} turn {:.1} concave {:.1} dip {:.1} mm rise {:.1} mm | body turn {:.1} concave {:.1} dip {:.1} mm",
-            p.side,
-            p.dz * 100.0,
-            p.shirt.length,
-            p.shirt.max_turn_deg,
-            p.shirt.max_concave_deg,
-            p.shirt.dip * 1e3,
-            p.shirt.dip_rise * 1e3,
-            p.body.max_turn_deg,
-            p.body.max_concave_deg,
-            p.body.dip * 1e3
+            "{name}: max strain {:.3} poke {} crossings {} (start, half, grown, loose, end {:?}; sleeve-sleeve, sleeve-body, body-body {:?})",
+            dr.report.max_strain, dr.poke_through, dr.crossings, dr.crossings_track, dr.crossing_panels
         );
-        assert!(p.shirt.length > 0.15, "outline too short: {p:?}");
-        // Gated across the shoulder (planes within 2 cm of the joint);
-        // the outer planes run onto the chest and back, and are reported.
-        if p.dz.abs() < 0.03 {
-            assert!(p.shirt.dip < SMOOTH_DIP, "dip {} mm", p.shirt.dip * 1e3);
-            assert!(p.shirt.dip_rise < SMOOTH_RISE, "dip-then-rise {} mm", p.shirt.dip_rise * 1e3);
-            assert!(p.shirt.max_turn_deg < SMOOTH_TURN_DEG, "turn {} deg", p.shirt.max_turn_deg);
+        if dr.poke_through > MAX_POKE {
+            fail(format!("poke-through {}", dr.poke_through));
+        }
+        if dr.report.max_strain >= MAX_STRAIN {
+            fail(format!("max strain {:.3}", dr.report.max_strain));
+        }
+        if dr.crossings >= MAX_CROSSINGS {
+            fail(format!("{} crossing triangle pairs", dr.crossings));
         }
     }
-    // Crossings (sleeve folds pinched at the underarm as the arms grow in)
-    // are reported, not gated: an open issue.
-    eprintln!("report {:?} poke {} crossings {}", dr.report.max_strain, dr.poke_through, dr.crossings);
-    assert!(dr.poke_through <= 5, "poke-through {}", dr.poke_through);
-    assert!(dr.report.max_strain < 0.6, "max strain {}", dr.report.max_strain);
+    assert!(fails.is_empty(), "{} gates failed:\n{}", fails.len(), fails.join("\n"));
 }
 
+/// hlab's rc7.1 sample wearers.
+const BODIES: [&str; 4] = ["hero-man", "hero-woman", "person-1113-00", "person-1113-01"];
+/// Most shirt vertices more than 1 mm inside the body.
+const MAX_POKE: usize = 5;
+/// Strain below this (|length / pattern length - 1|, worst edge).
+const MAX_STRAIN: f32 = 0.4;
+/// Crossing triangle pairs (the shirt through itself) below this.
+const MAX_CROSSINGS: usize = 50;
 /// Most a smooth shoulder line may dip below its neck-to-shoulder chord (m;
 /// the capsule form's shirt dips 7.8 to 9.7 mm in every plane).
 const SMOOTH_DIP: f32 = 0.002;
