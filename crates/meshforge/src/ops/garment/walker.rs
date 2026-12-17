@@ -1119,9 +1119,44 @@ pub fn knit_jersey() -> ClothOptions {
 /// torso alone the placer's sleeves cross the body panels at the
 /// underarms, and the crossed layers then hold a pucker there).
 pub fn tshirt_for(body: &CapsuleBody, target_vertices: u32) -> Result<Garment, WalkError> {
-    let (p, t) = body.form_with_arms(REST_ARM_DEG);
-    Ok(tshirt(&body.params.tshirt_params(target_vertices), Some((&p, &t)))?)
+    tshirt_on(body, &body.params.tshirt_params(target_vertices), REST_ARM_DEG)
 }
+
+/// A [`tshirt`] of sizes `p` sewn on `body` (its form with the arms
+/// `arm_deg` below horizontal, [`CapsuleBody::form_with_arms`]; the
+/// walker's rest is [`REST_ARM_DEG`]), with any point left inside the
+/// body lifted out: [`tshirt`] holds its pins while it relaxes, and across
+/// the rounded trapezius a pin can sit a fraction of a millimetre inside.
+/// Each such point moves to [`LIFT_CLEARANCE`] outside the nearest surface;
+/// a shirt with no point inside is unchanged.
+pub fn tshirt_on(body: &CapsuleBody, p: &TshirtParams, arm_deg: f32) -> Result<Garment, WalkError> {
+    let (fp, ft) = body.form_with_arms(arm_deg);
+    let mut g = tshirt(p, Some((&fp, &ft)))?;
+    let abd = (90.0 - arm_deg).to_radians();
+    let posed = body.posed(&Joints { shoulder_abd: [abd, abd], ..Joints::default() }, 1.0);
+    let cols: Vec<ClothCollider> = [0, 1, 5, 9]
+        .iter()
+        .filter_map(|&k| ClothCollider::from_triangles(posed[k].clone(), body.parts[k].triangles.clone()))
+        .collect();
+    for q in g.positions.iter_mut() {
+        // Inside one piece can mean pushed into another (the yoke overlaps
+        // the torso and the balls): ask again, a few rounds at most.
+        for _ in 0..4 {
+            let hit = cols
+                .iter()
+                .filter_map(|c| c.query(*q, 0.05))
+                .filter(|h| h.signed_distance < 0.0)
+                .min_by(|a, b| a.signed_distance.total_cmp(&b.signed_distance));
+            let Some(h) = hit else { break };
+            *q = add(h.point, scale(h.normal, LIFT_CLEARANCE));
+        }
+    }
+    Ok(g)
+}
+
+/// How far outside the body [`tshirt_on`] lifts a point it finds inside
+/// (m): the placement's own clearance.
+pub const LIFT_CLEARANCE: f32 = 0.008;
 
 /// How the loop is run; see [`run_loop`].
 #[derive(Clone, Debug, PartialEq)]

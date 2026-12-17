@@ -218,13 +218,12 @@ fn main() {
             let g = if torso_only {
                 // The placement on the torso alone (the arms then aimed at
                 // the cuffs), for comparison.
-                meshforge::ops::garment::tshirt(&tp, Some(body.torso()))
+                meshforge::ops::garment::tshirt(&tp, Some(body.torso())).map_err(|e| e.to_string())
             } else {
                 // Sewn around the body's upper arms, which start there.
                 let deg = form_arms.unwrap_or(REST_ARM_DEG);
                 body.set_rest_arms(deg);
-                let (fp, ft) = body.form_with_arms(deg);
-                meshforge::ops::garment::tshirt(&tp, Some((&fp, &ft)))
+                meshforge::ops::garment::walker::tshirt_on(&body, &tp, deg).map_err(|e| e.to_string())
             }
             .unwrap_or_else(|e| panic!("{e}"));
             let fit = format!(",\"shirt_p95_strain\":{:.5},\"shirt_max_strain\":{:.5}", g.p95_strain, g.max_strain);
