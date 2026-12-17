@@ -8,7 +8,7 @@
 //! ```sh
 //! cargo run --release --example shirt_on_body [--features rayon] -- (--body BODY.glb | --capsule)
 //!     [--out DIR] [--name NAME] [--verts 6000] [--arm-deg 40] [--drop-material hair[,..]]
-//!     [--arm-bones L,R] [--elbow-bones L,R] [--loose-frames 45] [--settle-frames 60] [--max-frames 240] [--dz 0,2,-2,4,-4]
+//!     [--arm-bones L,R] [--elbow-bones L,R] [--grow-from 0.5] [--grow-frames 40] [--loose-frames 45] [--settle-frames 60] [--max-frames 240] [--dz 0,2,-2,4,-4]
 //! ```
 //!
 //! `--body`: the wearer, Y up, facing +Z, its left on +X, skinned (the
@@ -16,8 +16,10 @@
 //! `--arm-deg` below horizontal straight out to the sides; faces of
 //! materials named `--drop-material` are left out). The shirt is sized
 //! from the body, sewn on a capsule of the same sizes, moved onto the body
-//! by the shoulder joints, lifted out of it and hung on it with its flat
-//! pattern as the rest and no pins. `--capsule`: the walker's default
+//! by the shoulder joints and lifted out of the body shrunk towards its
+//! skeleton (`--grow-from`); the body grows back to full size over
+//! `--grow-frames` frames, pushing the shirt out, and the shirt hangs on it
+//! with its flat pattern as the rest and no pins. `--capsule`: the walker's default
 //! capsule body (`CapsuleBody`, `tshirt_for`), hung the same way.
 //!
 //! Prints one JSON line (sizes, lift, frames, strain, poke-through,
@@ -67,6 +69,8 @@ fn main() {
             "--drop-material" => lo.drop_materials = v.split(',').map(String::from).collect(),
             "--arm-bones" => lo.arm_bones = pair(&v),
             "--elbow-bones" => lo.elbow_bones = pair(&v),
+            "--grow-from" => d.grow_from = v.parse().unwrap(),
+            "--grow-frames" => d.grow_frames = v.parse().unwrap(),
             "--loose-frames" => d.loose_frames = v.parse().unwrap(),
             "--settle-frames" => d.settle_frames = v.parse().unwrap(),
             "--max-frames" => d.max_frames = v.parse().unwrap(),
@@ -80,7 +84,7 @@ fn main() {
     let arm_deg = lo.arm_deg;
     // The body (collider triangles, static), its shoulder joints, the shirt
     // as placed, and a JSON fragment of the setup.
-    let (cols, body_pos, body_tris, shoulders, g, placed, setup) = if let Some(path) = &body_path {
+    let (cols, body_pos, body_tris, shoulders, g, placed, setup, grow) = if let Some(path) = &body_path {
         if name.is_empty() {
             name = path.clone();
         }
@@ -88,7 +92,7 @@ fn main() {
         let b = load_body(&bytes, &lo).unwrap_or_else(|e| panic!("{path}: {e}"));
         let m = measure(&b);
         let col = ClothCollider::from_triangles(b.positions.clone(), b.triangles.clone()).expect("body has triangles");
-        let (g, bp, lift) = place_on_body(&b, &m, &col, verts, arm_deg).unwrap_or_else(|e| panic!("{path}: placing the shirt: {e}"));
+        let (g, bp, lift) = place_on_body(&b, &m, verts, arm_deg, d.grow_from).unwrap_or_else(|e| panic!("{path}: placing the shirt: {e}"));
         let setup = format!(
             "\"body_triangles\":{},\"dropped_triangles\":{},\"closed\":{},\"arm_deg_in_file\":[{},{}],\"measured\":{{\"height\":{},\"chest\":{},\"waist\":{},\"arm_girth\":{},\"shoulder_width\":{}}},\"capsule\":{{\"height\":{},\"chest\":{},\"waist\":{},\"arm_girth\":{},\"shoulder_width\":{}}},\"lift\":{{\"inside_before\":{},\"lifted\":{},\"max_move_mm\":{},\"inside_after\":{}}}",
             b.triangles.len(),
@@ -112,7 +116,7 @@ fn main() {
             lift.inside_after
         );
         let placed = g.positions.clone();
-        (vec![col], b.positions, b.triangles, b.shoulders, g, placed, setup)
+        (vec![col], b.positions.clone(), b.triangles.clone(), b.shoulders, g, placed, setup, Some(b))
     } else {
         if name.is_empty() {
             name = "capsule".into();
@@ -139,12 +143,12 @@ fn main() {
             num(p.shoulder_width, 3)
         );
         let placed = g.positions.clone();
-        (cols, bp, bt, cap.shoulder_joints(), g, placed, setup)
+        (cols, bp, bt, cap.shoulder_joints(), g, placed, setup, None)
     };
     let setup_ms = t0.elapsed().as_secs_f64() * 1e3;
     let refs: Vec<&ClothCollider> = cols.iter().collect();
     let t1 = Instant::now();
-    let dr = drape(&g, &placed, &refs, &d).unwrap_or_else(|e| panic!("{name}: drape: {e}"));
+    let dr = drape(&g, &placed, &refs, grow.as_ref(), &d).unwrap_or_else(|e| panic!("{name}: drape: {e}"));
     let drape_ms = t1.elapsed().as_secs_f64() * 1e3;
     let profs = shoulder_profiles((&dr.positions, &g.triangles), (&body_pos, &body_tris), shoulders, arm_deg, &dzs, 0.01);
     let worst = |f: &dyn Fn(&ProfileStats) -> f32, shirt: bool| {

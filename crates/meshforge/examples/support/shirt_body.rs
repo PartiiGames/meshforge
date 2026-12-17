@@ -77,6 +77,32 @@ pub struct Body {
     pub arm_deg_in_file: [f32; 2],
     /// Triangles left out by material.
     pub dropped_triangles: usize,
+    /// Per position, the nearest point on the posed skeleton (the segments
+    /// from each skinning bone's parent to it): what [`Body::shrunk`]
+    /// shrinks towards.
+    pub cores: Vec<Point3>,
+}
+
+impl Body {
+    /// The body with every point moved towards its skeleton core, to `g`
+    /// of its distance (1: as it is).
+    pub fn shrunk(&self, g: f32) -> Vec<Point3> {
+        self.positions.iter().zip(&self.cores).map(|(p, c)| add(*c, scale(sub(*p, *c), g))).collect()
+    }
+}
+
+fn nearest_on_segments(p: Point3, segs: &[(Point3, Point3)]) -> Point3 {
+    let mut best = (f32::INFINITY, p);
+    for &(a, b) in segs {
+        let ab = sub(b, a);
+        let t = (dot(sub(p, a), ab) / dot(ab, ab).max(1e-12)).clamp(0.0, 1.0);
+        let q = add(a, scale(ab, t));
+        let d = length(sub(p, q));
+        if d < best.0 {
+            best = (d, q);
+        }
+    }
+    best.1
 }
 
 fn mat_translate(t: Vec3) -> Mat4 {
@@ -201,7 +227,30 @@ pub fn load_body(bytes: &[u8], o: &LoadOptions) -> Result<Body, String> {
     if triangles.is_empty() {
         return Err("no triangles left".into());
     }
-    Ok(Body { positions, triangles, shoulders, elbows, arm_deg_in_file, dropped_triangles: dropped })
+    // Skeleton segments of the bones that skin something.
+    let mut used = vec![false; skel.bones.len()];
+    for (_, inf) in mesh.skin_weights().unwrap().iter() {
+        for i in inf {
+            if i.weight > 0.0 {
+                if let Some(u) = used.get_mut(i.bone as usize) {
+                    *u = true;
+                }
+            }
+        }
+    }
+    let segs: Vec<(Point3, Point3)> = skel
+        .bones
+        .iter()
+        .enumerate()
+        .filter(|(j, _)| used[*j])
+        .filter_map(|(j, bn)| bn.parent.map(|pa| (translation(&world[pa as usize]), translation(&world[j]))))
+        .filter(|(a, b)| length(sub(*a, *b)) > 1e-4)
+        .collect();
+    if segs.is_empty() {
+        return Err("no skeleton segments".into());
+    }
+    let cores = positions.iter().map(|p| nearest_on_segments(*p, &segs)).collect();
+    Ok(Body { positions, triangles, shoulders, elbows, arm_deg_in_file, dropped_triangles: dropped, cores })
 }
 
 /// Perimeter of the convex hull of 2D points.
@@ -295,7 +344,7 @@ pub fn measure(b: &Body) -> Measured {
             * hull_perimeter(
                 slice(&b.positions, &b.triangles, c, d)
                     .into_iter()
-                    .filter(|p| length(sub(*p, c)) < 0.1)
+                    .filter(|p| length(sub(*p, c)) < 0.07)
                     .map(|p| [dot(sub(p, c), u), dot(sub(p, c), v)])
                     .collect(),
             );
@@ -418,15 +467,18 @@ pub const LIFT_SPREAD: usize = 6;
 
 /// The shirt for a real body: sized from `m`, sewn on a capsule of those
 /// sizes with its arms `arm_deg` down, moved so the capsule's shoulder
-/// joints meet `b`'s, and lifted out of `col` (the body). Returns the
-/// garment (positions moved and lifted), the capsule parameters and the lift.
+/// joints meet `b`'s, and lifted out of the body shrunk to `grow_from`
+/// ([`Body::shrunk`]; the drape grows it back, pushing the shirt out).
+/// Returns the garment (positions moved and lifted), the capsule
+/// parameters and the lift.
 pub fn place_on_body(
     b: &Body,
     m: &Measured,
-    col: &ClothCollider,
     target_vertices: u32,
     arm_deg: f32,
+    grow_from: f32,
 ) -> Result<(Garment, BodyParams, Lift), String> {
+    let col = &ClothCollider::from_triangles(b.shrunk(grow_from), b.triangles.clone()).ok_or("body has no triangles")?;
     let (cap, bp) = capsule_for(m)?;
     let mut g = walker::tshirt_on(&cap, &bp.tshirt_params(target_vertices), arm_deg).map_err(|e| e.to_string())?;
     let cj = cap.shoulder_joints();
@@ -443,7 +495,11 @@ pub fn place_on_body(
 pub struct DrapeOptions {
     /// The cloth ([`knit_jersey`] at 30 fps).
     pub cloth: ClothOptions,
-    /// Frames with `loose_friction` first.
+    /// With a body to grow ([`drape`]): it grows from `grow_from` of its
+    /// size to full over `grow_frames` frames (with `loose_friction`),
+    pub grow_from: f32,
+    pub grow_frames: u32,
+    /// then frames with `loose_friction` on the full body,
     pub loose_frames: u32,
     pub loose_friction: f32,
     /// Then this many with the cloth's friction,
@@ -456,7 +512,7 @@ impl Default for DrapeOptions {
     fn default() -> Self {
         let mut cloth = knit_jersey();
         cloth.fps = 30.0;
-        DrapeOptions { cloth, loose_frames: 45, loose_friction: 0.1, settle_frames: 60, max_frames: 240 }
+        DrapeOptions { cloth, grow_from: 0.5, grow_frames: 40, loose_frames: 45, loose_friction: 0.1, settle_frames: 60, max_frames: 240 }
     }
 }
 
@@ -476,8 +532,10 @@ pub struct Draped {
 }
 
 /// Hangs `g` (starting at `start`, its own order) on `cols` with its flat
-/// pattern as the rest and no pins; see the module docs.
-pub fn drape(g: &Garment, start: &[Point3], cols: &[&ClothCollider], d: &DrapeOptions) -> Result<Draped, String> {
+/// pattern as the rest and no pins; see the module docs. With `grow`
+/// (the body that `cols` is, as one collider), the body first grows in
+/// from [`DrapeOptions::grow_from`] of its size as a moving collider.
+pub fn drape(g: &Garment, start: &[Point3], cols: &[&ClothCollider], grow: Option<&Body>, d: &DrapeOptions) -> Result<Draped, String> {
     let flat: Vec<u32> = g.triangles.iter().flatten().copied().collect();
     let rest = ClothRest::from_panels(RestPanels::from_sewn(&g.sewn));
     let mesh = Mesh::from_triangles(start, &flat).map_err(|e| e.to_string())?;
@@ -487,7 +545,18 @@ pub fn drape(g: &Garment, start: &[Point3], cols: &[&ClothCollider], d: &DrapeOp
     let mut o = d.cloth.clone();
     o.friction = d.loose_friction;
     let mut sim = ClothSim::with_rest(&mesh, &rest, &[], &o).map_err(|e| e.to_string())?;
-    let f1 = sim.run(d.loose_frames, false, cols).map_err(|e| e.to_string())?;
+    let mut f0 = 0;
+    if let Some(b) = grow {
+        let mut mc = vec![ClothCollider::from_triangles_moving(b.shrunk(d.grow_from), b.triangles.clone()).ok_or("body has no triangles")?];
+        for k in 0..d.grow_frames {
+            let t = (k + 1) as f32 / d.grow_frames as f32;
+            let gk = d.grow_from + (1.0 - d.grow_from) * t * t * (3.0 - 2.0 * t);
+            let pose = b.shrunk(gk);
+            sim.step_frame_moving(&mut mc, &[Some(&pose[..])]).map_err(|e| e.to_string())?;
+            f0 += 1;
+        }
+    }
+    let f1 = f0 + sim.run(d.loose_frames, false, cols).map_err(|e| e.to_string())?;
     let mesh = Mesh::from_triangles(sim.positions(), &flat).map_err(|e| e.to_string())?;
     let mut sim = ClothSim::with_rest(&mesh, &rest, &[], &d.cloth).map_err(|e| e.to_string())?;
     // A new sim starts at rest (no velocities): settle first, then look for rest.

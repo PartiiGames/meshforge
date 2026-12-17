@@ -49,10 +49,9 @@ fn shirt_places_on_hlab_bodies() {
         assert!((1.4..2.1).contains(&m.height), "{name} height {}", m.height);
         assert!((0.7..1.4).contains(&m.chest), "{name} chest {}", m.chest);
         assert!(m.waist < m.chest + 0.1, "{name} waist {}", m.waist);
-        assert!((0.2..0.45).contains(&m.arm_girth), "{name} arm {}", m.arm_girth);
+        assert!((0.2..0.4).contains(&m.arm_girth), "{name} arm {}", m.arm_girth);
         assert!((0.28..0.5).contains(&m.shoulder_width), "{name} shoulders {}", m.shoulder_width);
-        let col = ClothCollider::from_triangles(b.positions.clone(), b.triangles.clone()).unwrap();
-        let (g, _, lift) = place_on_body(&b, &m, &col, 2000, 40.0).unwrap();
+        let (g, _, lift) = place_on_body(&b, &m, 2000, 40.0, DrapeOptions::default().grow_from).unwrap();
         eprintln!("{name}: lift {lift:?}");
         assert_eq!(lift.inside_after, 0, "{name}: shirt points left inside the body");
         assert!(g.positions.iter().all(|p| p.iter().all(|c| c.is_finite())));
@@ -66,10 +65,10 @@ fn shirt_drapes_smoothly_on_hlab_body() {
     let b = load_body(&bytes, &LoadOptions::default()).unwrap();
     let m = measure(&b);
     let col = ClothCollider::from_triangles(b.positions.clone(), b.triangles.clone()).unwrap();
-    let (g, _, _) = place_on_body(&b, &m, &col, 6000, 40.0).unwrap();
     let d = DrapeOptions::default();
+    let (g, _, _) = place_on_body(&b, &m, 6000, 40.0, d.grow_from).unwrap();
     let start = g.positions.clone();
-    let dr = drape(&g, &start, &[&col], &d).unwrap();
+    let dr = drape(&g, &start, &[&col], Some(&b), &d).unwrap();
     let profs = shoulder_profiles((&dr.positions, &g.triangles), (&b.positions, &b.triangles), b.shoulders, 40.0, &[0.0, 0.02, -0.02, 0.04, -0.04], 0.01);
     for p in &profs {
         eprintln!(
