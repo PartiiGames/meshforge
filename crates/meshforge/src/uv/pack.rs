@@ -536,7 +536,7 @@ fn search(
                     let gr = own.as_ref().unwrap_or(base);
                     let m = margin_texels(w, ratio);
                     if m != ors_m {
-                        own_ors = Some(orient_all(gr, m));
+                        own_ors = (own.is_some() || m != m00).then(|| orient_all(gr, m));
                         ors_m = m;
                     }
                     let (l, ok) = run(gr, own_ors.as_deref().unwrap_or(ors0), w, m, oi, sc);
@@ -1029,7 +1029,9 @@ fn layout(
             if span > width {
                 continue;
             }
-            let last = width - span;
+            // On the empty skyline every position scores identically
+            // except for the leftmost tie break.
+            let last = if height == 0 { 0 } else { width - span };
             // A lower bound on the skyline maximum over the footprint (so on
             // y), and prefix sums (waste in O(1): every mask column is set).
             let (sky_r, blk_r) = (&sky, &blk);
@@ -1068,8 +1070,19 @@ fn layout(
                 let mut y = lb;
                 for (sc, dc) in sky[xl..xl + span].chunks(32).zip(o.dbot64.chunks(32)) {
                     work.set(work.get() + sc.len() as u64);
-                    for (s, d) in sc.iter().zip(dc) {
-                        y = y.max(s - d);
+                    // Fixed-size reductions expose independent maxima to
+                    // the vectorizer. Keep the same early-out granularity.
+                    if let (Ok(s), Ok(d)) = (<&[i64; 32]>::try_from(sc), <&[i64; 32]>::try_from(dc))
+                    {
+                        let mut lanes = [y; 4];
+                        for i in 0..32 {
+                            lanes[i % 4] = lanes[i % 4].max(s[i] - d[i]);
+                        }
+                        y = lanes.into_iter().max().unwrap();
+                    } else {
+                        for (s, d) in sc.iter().zip(dc) {
+                            y = y.max(s - d);
+                        }
                     }
                     if local.is_some_and(|b| mk(y, xl) >= b) {
                         return;
