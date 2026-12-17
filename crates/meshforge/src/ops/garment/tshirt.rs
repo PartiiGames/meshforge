@@ -72,7 +72,8 @@ pub struct TshirtParams {
     /// A-line: how far each side seam runs out at the hem beyond the
     /// chest, straight from the underarm (default 0; 0..=0.15). The hem is
     /// `4 * hem_flare` longer around than the chest (less a shaped fit's
-    /// hem inset).
+    /// hem inset). Rust API only for now: not in the `garment` command or
+    /// the browser runtime.
     pub hem_flare: f32,
 }
 

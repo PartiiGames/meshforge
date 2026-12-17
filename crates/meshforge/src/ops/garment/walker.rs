@@ -9,8 +9,9 @@
 //!   scaled to [`BodyParams`]), and per side an upper arm, a forearm (to the
 //!   wrist), a thigh and a shin, each a closed tapered capsule, and the
 //!   trapezius bridging the neck to both shoulders (a closed shell that
-//!   moves with the chest). Every part is
-//!   its own moving [`ClothCollider`], so no union is needed. Y up, facing
+//!   moves with the chest). The parts are separate closed shells that
+//!   overlap where they meet (no smooth union is built); each is its own
+//!   moving [`ClothCollider`], and the cloth stays outside all of them. Y up, facing
 //!   +Z, the wearer's left on +X (as [`tshirt`]).
 //! - [`Motion`]: joint angles as periodic functions of the loop phase
 //!   (`libm` trigonometry, so every platform gets the same bits), so any
@@ -647,32 +648,41 @@ fn capsule(name: &'static str, len: f32, r0: f32, r1: f32, seg: usize) -> BodyPa
     }
 }
 
+/// Half-width of the torso's neck ring where the trapezius starts (m;
+/// fixed, as the dress form's neck).
+const NECK_HALF_WIDTH: f32 = 0.08;
+
 /// The trapezius and the top of the shoulder: one closed shell along X
 /// across both shoulders. Its top runs from the neck side down to the
 /// shoulder top (concave: steep at the neck, flat at the top, half an arm
 /// radius inboard of the joint and just above the shoulder ball), onto the
 /// ball's top at the joint, then rounds down over the ball's outside like
-/// a deltoid cap. From 2 cm past the neck it is 1.5 arm radii deep to the
-/// front and back, deeper than the ball, so there is no crevice between
+/// a deltoid cap. From 2 cm past the neck it is 1.5 arm radii (at least
+/// 6.2 cm) deep to the front and back, deeper than the ball, so there is no crevice between
 /// trapezius and shoulder at any depth. Without it the torso rounds off
 /// before the ball and leaves a divot that a shirt drapes into. A separate
 /// shell, so a form's torso (and the chest a garment measures on it) stays
 /// the torso's alone.
 fn yoke(jx: f32, jy: f32, r: f32, neck: [f32; 2], seg: usize) -> BodyPart {
     let (nx, ny) = (neck[0], neck[1]);
-    let (tx, ty) = (jx - 0.5 * r, jy + 1.05 * r);
+    // The shoulder top: half an arm radius inboard of the joint, but kept
+    // out past the neck (big arms on narrow shoulders), so the slope down
+    // from the neck never runs backwards.
+    let tx = (jx - 0.5 * r).max(0.5 * (nx + jx)).max(nx + 0.005);
+    let ty = jy + 1.05 * r;
+    let far = (1.5 * r).max(0.062);
     let (hy, cap) = (0.035f32, 0.8 * r);
     // (top, half-height, half-depth) of the ring at x.
     let ring_at = |x: f32| -> (f32, f32, f32) {
         let x = x.abs();
-        let deep = 0.045 + (1.5 * r - 0.045) * smoothstep(nx - 0.02, nx + 0.02, x);
+        let deep = 0.045 + (far - 0.045) * smoothstep(nx - 0.02, nx + 0.02, x);
         if x <= nx {
             (ny - 0.01, hy, deep)
         } else if x <= tx {
             let u = (tx - x) / (tx - nx);
             (ty + (ny - ty) * u * u, hy, deep)
         } else if x <= jx {
-            (ty + (jy + r - ty) * (x - tx) / (jx - tx), hy, deep)
+            (ty + (jy + r - ty) * (x - tx) / (jx - tx).max(1e-4), hy, deep)
         } else {
             // Over the ball's outside: on its top, the ring shrinking to
             // the cap's end.
@@ -792,7 +802,7 @@ impl CapsuleBody {
             [y(1.405), 0.168 * sw, 0.84 * sd],
             [y(1.425), 0.148 * sw, 0.73 * sd],
             [y(1.44), 0.115 * sw.min(1.1), 0.64 * sd],
-            [y(1.452), 0.08, 0.06],
+            [y(1.452), NECK_HALF_WIDTH, 0.06],
             [y(1.465), 0.062, 0.054],
             [y(1.52), 0.058, 0.05],
         ];
@@ -845,7 +855,7 @@ impl CapsuleBody {
             parts.push(capsule(names[2], th, r_th, 0.66 * r_th, lseg));
             parts.push(capsule(names[3], sh, 0.66 * r_th, 0.42 * r_th, lseg));
         }
-        parts.push(yoke(joint_x, shoulder[0][1], r_arm, [0.08, y(1.452)], lseg));
+        parts.push(yoke(joint_x, shoulder[0][1], r_arm, [NECK_HALF_WIDTH, y(1.452)], lseg));
         Ok(CapsuleBody {
             params: p.clone(),
             parts,
@@ -1139,31 +1149,85 @@ pub fn tshirt_for(body: &CapsuleBody, target_vertices: u32) -> Result<Garment, W
 /// walker's rest is [`REST_ARM_DEG`]), with any point left inside the
 /// body lifted out: [`tshirt`] holds its pins while it relaxes, and across
 /// the rounded trapezius a pin can sit a fraction of a millimetre inside.
-/// Each such point moves to [`LIFT_CLEARANCE`] outside the nearest surface;
-/// a shirt with no point inside is unchanged.
+/// Every point inside any part of the body in that pose (limbs full size)
+/// moves to the nearest place [`LIFT_CLEARANCE`] outside the nearest
+/// surface of a part it is in, searched along that surface's normal until
+/// it is outside every part (the parts overlap, so the nearest surface can
+/// lead into another part). A shirt with no point inside comes back
+/// unchanged, bit for bit. A point that finds no way out within
+/// [`MAX_LIFT`] refuses the shirt ([`WalkError::BadOption`] `"lift"`):
+/// nothing is left inside silently.
+///
+/// The [`Garment`]'s strains (`placed_strain`, `max_strain`,
+/// `p95_strain`) and [`Garment::fit_warning`] are measured on the shirt as
+/// placed, before the lift; the lift moves a few points by about a
+/// millimetre.
 pub fn tshirt_on(body: &CapsuleBody, p: &TshirtParams, arm_deg: f32) -> Result<Garment, WalkError> {
     let (fp, ft) = body.form_with_arms(arm_deg);
     let mut g = tshirt(p, Some((&fp, &ft)))?;
     let abd = (90.0 - arm_deg).to_radians();
     let posed = body.posed(&Joints { shoulder_abd: [abd, abd], ..Joints::default() }, 1.0);
-    let cols: Vec<ClothCollider> = [0, 1, 5, 9]
+    let cols: Vec<ClothCollider> = body
+        .parts
         .iter()
-        .filter_map(|&k| ClothCollider::from_triangles(posed[k].clone(), body.parts[k].triangles.clone()))
+        .zip(posed)
+        .filter_map(|(part, x)| ClothCollider::from_triangles(x, part.triangles.clone()))
         .collect();
-    for q in g.positions.iter_mut() {
-        // Inside one piece can mean pushed into another (the yoke overlaps
-        // the torso and the balls): ask again, a few rounds at most.
-        for _ in 0..4 {
-            let hit = cols
-                .iter()
-                .filter_map(|c| c.query(*q, 0.05))
-                .filter(|h| h.signed_distance < 0.0)
-                .min_by(|a, b| a.signed_distance.total_cmp(&b.signed_distance));
-            let Some(h) = hit else { break };
-            *q = add(h.point, scale(h.normal, LIFT_CLEARANCE));
-        }
+    let (_, stuck) = lift_out(&mut g.positions, &cols);
+    if stuck > 0 {
+        return Err(WalkError::BadOption(
+            "lift",
+            format!("{stuck} shirt points are inside the body and found no way out within {MAX_LIFT} m"),
+        ));
     }
     Ok(g)
+}
+
+/// How far [`tshirt_on`] searches for a way out of the body along a
+/// surface's normal (m).
+pub const MAX_LIFT: f32 = 0.1;
+
+/// Lifts every point of `x` inside any of `cols` (overlapping closed
+/// shells) out of all of them, as [`tshirt_on`] describes; points outside
+/// stay bit for bit. Returns (points lifted, points that found no way out
+/// and were left where they were).
+fn lift_out(x: &mut [Point3], cols: &[ClothCollider]) -> (usize, usize) {
+    let inside = |p: Point3| cols.iter().any(|c| c.query(p, f32::INFINITY).is_some_and(|h| h.signed_distance < 0.0));
+    let (mut lifted, mut stuck) = (0, 0);
+    for q in x.iter_mut() {
+        if !inside(*q) {
+            continue;
+        }
+        // Per part the point is in: out along its nearest surface's normal
+        // to the first place clear of every part. The shortest move wins
+        // (ties: the first part).
+        let mut best: Option<(f32, Point3)> = None;
+        for c in cols {
+            let Some(h) = c.query(*q, f32::INFINITY).filter(|h| h.signed_distance < 0.0) else {
+                continue;
+            };
+            let mut t = LIFT_CLEARANCE;
+            while t <= MAX_LIFT {
+                let p = add(h.point, scale(h.normal, t));
+                if !inside(p) {
+                    let d = length(sub(p, *q));
+                    if best.is_none_or(|(b, _)| d < b) {
+                        best = Some((d, p));
+                    }
+                    break;
+                }
+                t += LIFT_CLEARANCE;
+            }
+        }
+        match best {
+            Some((_, p)) => {
+                *q = p;
+                lifted += 1;
+            }
+            None => stuck += 1,
+        }
+    }
+    (lifted, stuck)
 }
 
 /// How far outside the body [`tshirt_on`] lifts a point it finds inside
@@ -1391,6 +1455,10 @@ pub struct LoopResult {
 
 /// Garment vertices within `reach` of the torso at rest above the
 /// shoulder line minus 5 cm and inside the shoulder points minus 3 cm.
+/// The torso alone, not the trapezius: the pins are bound to the torso
+/// (the trapezius is a separate shell over it), and a pin held on the
+/// trapezius's top would hold the shirt off the neck slope instead of
+/// letting it settle there.
 fn pick_pins(body: &CapsuleBody, torso: &ClothCollider, x: &[Point3], reach: f32) -> Vec<u32> {
     let half = 0.5 * body.params.shoulder_width - 0.03;
     (0..x.len() as u32)
@@ -1931,15 +1999,104 @@ mod tests {
     }
 
     #[test]
+    /// Body sizes the shoulder tests run on: (chest, waist, shoulder width,
+    /// height, arm girth, shoulder inset).
+    const SHOULDER_BODIES: [(f32, f32, f32, f32, f32, f32); 7] = [
+        (0.78, 0.64, 0.36, 1.5, 0.27, -0.25),
+        (0.92, 0.76, 0.38, 1.7, 0.27, -0.25),
+        (1.10, 0.95, 0.46, 1.9, 0.27, -0.25),
+        // Thin arms (the smallest girth): the trapezius keeps its depth.
+        (0.92, 0.76, 0.38, 1.7, 0.18, -0.25),
+        (0.78, 0.64, 0.36, 1.5, 0.18, -0.25),
+        // The shoulder inset's range ends (inside needs wider shoulders,
+        // or the joint would sit in the chest).
+        (0.92, 0.76, 0.38, 1.7, 0.27, -1.0),
+        (0.92, 0.76, 0.46, 1.7, 0.27, 1.0),
+    ];
+
+    fn shoulder_body(k: usize) -> CapsuleBody {
+        let (chest, waist, shoulder_width, height, arm_girth, shoulder_inset) = SHOULDER_BODIES[k];
+        let p = BodyParams { chest, waist, shoulder_width, height, arm_girth, shoulder_inset, ..BodyParams::default() };
+        CapsuleBody::new(&p).unwrap()
+    }
+
+    #[test]
     fn shoulder_has_no_divot() {
-        for (chest, waist, shoulder_width, height) in
-            [(0.78, 0.64, 0.36, 1.5), (0.92, 0.76, 0.38, 1.7), (1.10, 0.95, 0.46, 1.9)]
-        {
-            let p = BodyParams { chest, waist, shoulder_width, height, ..BodyParams::default() };
-            let b = CapsuleBody::new(&p).unwrap();
+        for k in 0..SHOULDER_BODIES.len() {
+            let b = shoulder_body(k);
             for z0 in [0.0, 0.02, -0.02, 0.04, -0.04, 0.06, -0.06] {
                 let d = shoulder_dip(&b, z0);
-                assert!(d < 0.003, "chest {chest} height {height} z {z0}: dips {:.1} mm", d * 1000.0);
+                assert!(d < 0.003, "body {:?} z {z0}: dips {:.1} mm", SHOULDER_BODIES[k], d * 1000.0);
+            }
+        }
+    }
+
+    fn full_size(b: &CapsuleBody) -> Vec<ClothCollider> {
+        b.parts
+            .iter()
+            .zip(b.posed(&b.rest_joints(), 1.0))
+            .map(|(p, x)| ClothCollider::from_triangles(x, p.triangles.clone()).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn tshirt_starts_outside_full_size_limbs() {
+        // The shirt as sewn, against every part at full size (the loop
+        // starts with thinner limbs; this is the stricter check).
+        for k in 0..3 {
+            let b = shoulder_body(k);
+            let g = tshirt_for(&b, 1500).unwrap();
+            assert_eq!(inside_count(&g.positions, &full_size(&b)), 0, "body {:?}", SHOULDER_BODIES[k]);
+        }
+    }
+
+    #[test]
+    fn a_point_inside_is_lifted_out() {
+        let b = CapsuleBody::new(&BodyParams::default()).unwrap();
+        let cols = full_size(&b);
+        let g = tshirt_for(&b, 1500).unwrap();
+        let mut x = g.positions.clone();
+        // One point 5 mm inside the front of the chest, one deep in the
+        // chest, one in the trapezius where it overlaps the torso.
+        let near = (0..x.len())
+            .filter(|&i| x[i][0].abs() < 0.05 && x[i][2] > 0.0)
+            .min_by(|&i, &j| (x[i][1] - (b.shoulder_y - 0.2)).abs().total_cmp(&(x[j][1] - (b.shoulder_y - 0.2)).abs()))
+            .unwrap();
+        let h = cols[0].query(x[near], 0.1).unwrap();
+        x[near] = sub(h.point, scale(h.normal, 0.005));
+        let (deep, yoke) = ((near + 1) % x.len(), (near + 2) % x.len());
+        x[deep] = [0.0, b.shoulder_y - 0.15, 0.0];
+        x[yoke] = [0.12, b.shoulder_y + 0.01, 0.0];
+        assert_eq!(inside_count(&x, &cols), 3);
+        let before = x.clone();
+        let (lifted, stuck) = lift_out(&mut x, &cols);
+        assert_eq!((lifted, stuck), (3, 0));
+        assert_eq!(inside_count(&x, &cols), 0);
+        for (i, (p, q)) in x.iter().zip(&before).enumerate() {
+            if ![near, deep, yoke].contains(&i) {
+                assert_eq!(p.map(f32::to_bits), q.map(f32::to_bits), "point {i} moved");
+            }
+        }
+        // The near one comes out about where it went in.
+        assert!(length(sub(x[near], h.point)) < 0.01, "{:?} vs {:?}", x[near], h.point);
+    }
+
+    #[test]
+    fn a_shirt_with_nothing_inside_comes_back_bit_identical() {
+        let b = CapsuleBody::new(&BodyParams::default()).unwrap();
+        let cols = full_size(&b);
+        let g = tshirt_for(&b, 1500).unwrap();
+        assert_eq!(inside_count(&g.positions, &cols), 0);
+        let mut x = g.positions.clone();
+        assert_eq!(lift_out(&mut x, &cols), (0, 0));
+        let bits = |p: &[Point3]| p.iter().map(|q| q.map(f32::to_bits)).collect::<Vec<_>>();
+        assert_eq!(bits(&x), bits(&g.positions));
+        // And as placed: only the points that were inside moved.
+        let (fp, ft) = b.form_with_arms(REST_ARM_DEG);
+        let raw = tshirt(&b.params.tshirt_params(1500), Some((&fp, &ft))).unwrap();
+        for (i, (p, q)) in g.positions.iter().zip(&raw.positions).enumerate() {
+            if inside_count(&[*q], &cols) == 0 {
+                assert_eq!(p.map(f32::to_bits), q.map(f32::to_bits), "point {i} moved");
             }
         }
     }
