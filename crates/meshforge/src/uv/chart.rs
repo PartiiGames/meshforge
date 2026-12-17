@@ -9,6 +9,8 @@ use crate::handles::{FaceId, HalfEdgeId};
 use crate::mesh::Mesh;
 use std::collections::{BinaryHeap, VecDeque};
 
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
 /// Shared per-mesh state while unwrapping.
 pub(crate) struct Ctx<'a> {
     pub mesh: &'a Mesh,
@@ -20,11 +22,10 @@ pub(crate) struct Ctx<'a> {
     pub label: Vec<u32>,
     /// Edges no chart may cross (mesh boundary, seams, topology cuts).
     pub cut: Vec<bool>,
-    /// Scratch: corner index per half-edge slot (valid only while building one chart).
-    corner_idx: Vec<u32>,
-    /// Free scratch buffers for [`Ctx::build_scratch`] (one per thread at
-    /// most), dropped with the `Ctx` at the end of the unwrap.
-    pool: std::sync::Mutex<Vec<Vec<u32>>>,
+    /// Concurrent builds partition the faces, so each task writes and reads
+    /// only its own corners. Relaxed atomics allow disjoint indexed writes
+    /// without a full half-edge array per worker or a reset between builds.
+    corner_idx: Vec<AtomicU32>,
     /// Next unused chart id.
     pub next_label: u32,
 }
@@ -71,8 +72,9 @@ impl<'a> Ctx<'a> {
             tri_start,
             label: vec![u32::MAX; mesh.face_slots()],
             cut,
-            corner_idx: vec![u32::MAX; mesh.halfedge_slots()],
-            pool: std::sync::Mutex::new(Vec::new()),
+            corner_idx: (0..mesh.halfedge_slots())
+                .map(|_| AtomicU32::new(0))
+                .collect(),
             next_label: 0,
         }
     }
@@ -101,74 +103,31 @@ impl<'a> Ctx<'a> {
     }
 
     /// Builds the local mesh of the chart made of `faces` (all one label).
-    pub fn build(&mut self, faces: Vec<FaceId>) -> ChartMesh {
-        let mut scratch = std::mem::take(&mut self.corner_idx);
-        let cm = self.build_with(&mut scratch, faces);
-        self.corner_idx = scratch;
-        cm
+    /// Simultaneous calls must use disjoint face sets.
+    pub fn build(&self, faces: Vec<FaceId>) -> ChartMesh {
+        self.build_joined(faces, |h| self.joined(h))
     }
 
-    /// [`Ctx::build_with`] with a scratch buffer from this `Ctx`'s pool,
-    /// so charts can be built in parallel without a mesh-sized allocation
-    /// per task. A buffer goes back to the pool only after a build that
-    /// returned (so all its entries are `u32::MAX` again); if a build
-    /// panics, its buffer is dropped. The pool is freed with the `Ctx`.
-    pub fn build_scratch(&self, faces: Vec<FaceId>) -> ChartMesh {
-        let n = self.mesh.halfedge_slots();
-        let taken = self.pool.lock().unwrap_or_else(|e| e.into_inner()).pop();
-        let mut s = taken.unwrap_or_else(|| vec![u32::MAX; n]);
-        let cm = self.build_with(&mut s, faces);
-        self.pool.lock().unwrap_or_else(|e| e.into_inner()).push(s);
-        cm
-    }
-
-    /// Frees the scratch buffers of [`Ctx::build_scratch`] (call once the
-    /// charts of a round are built, so they are not resident while the
-    /// charts are flattened and packed).
-    pub fn free_scratch(&self) {
-        let mut p = self.pool.lock().unwrap_or_else(|e| e.into_inner());
-        p.clear();
-        p.shrink_to_fit();
-    }
-
-    /// [`Ctx::build`] with caller-owned scratch (one per thread; every
-    /// entry `u32::MAX` on entry and on return), so charts can be built in
-    /// parallel.
-    pub fn build_with(&self, corner_idx: &mut [u32], faces: Vec<FaceId>) -> ChartMesh {
-        self.build_joined(corner_idx, faces, |h| self.joined(h))
-    }
-
-    /// [`Ctx::build_scratch`] for a piece of a chart that is not labelled
-    /// yet: two faces are joined across an uncut edge when both are in
-    /// `faces` (the same chart as labelling the piece would make it).
+    /// Like build for a disjoint piece that is not labelled yet.
     pub fn build_piece(&self, faces: Vec<FaceId>) -> ChartMesh {
-        let n = self.mesh.halfedge_slots();
-        let taken = self.pool.lock().unwrap_or_else(|e| e.into_inner()).pop();
-        let mut s = taken.unwrap_or_else(|| vec![u32::MAX; n]);
         let set: std::collections::HashSet<u32> = faces.iter().map(|f| f.raw()).collect();
         let m = self.mesh;
-        let cm = self.build_joined(&mut s, faces, |h| {
+        self.build_joined(faces, |h| {
             !self.cut[h.edge().index()]
                 && m.face(h).is_some_and(|f| set.contains(&f.raw()))
                 && m.face(h.twin()).is_some_and(|g| set.contains(&g.raw()))
-        });
-        self.pool.lock().unwrap_or_else(|e| e.into_inner()).push(s);
-        cm
+        })
     }
 
-    /// [`Ctx::build_with`] with the given "corners joined across `h`" test.
-    fn build_joined(
-        &self,
-        corner_idx: &mut [u32],
-        faces: Vec<FaceId>,
-        joined: impl Fn(HalfEdgeId) -> bool,
-    ) -> ChartMesh {
+    fn build_joined(&self, faces: Vec<FaceId>, joined: impl Fn(HalfEdgeId) -> bool) -> ChartMesh {
         let m = self.mesh;
-        let mut corners: Vec<(u32, u32)> = Vec::new();
+        let nt: usize = faces.iter().map(|&f| self.face_tris(f).len()).sum();
+        let mut corners = Vec::with_capacity(nt + 2 * faces.len());
+        let ci = |h: HalfEdgeId| self.corner_idx[h.index()].load(Relaxed);
         for &f in &faces {
             for h in m.face_halfedges(f) {
-                corner_idx[h.index()] = corners.len() as u32;
-                corners.push((h.raw(), 0));
+                self.corner_idx[h.index()].store(corners.len() as u32, Relaxed);
+                corners.push((h.raw(), u32::MAX));
             }
         }
         let mut parent: Vec<u32> = (0..corners.len() as u32).collect();
@@ -178,37 +137,27 @@ impl<'a> Ctx<'a> {
                 if t.raw() < h.raw() || !joined(h) {
                     continue;
                 }
-                let ci = |x: HalfEdgeId| corner_idx[x.index()];
                 uf_union(&mut parent, ci(h), ci(m.next(t)));
                 uf_union(&mut parent, ci(m.next(h)), ci(t));
             }
         }
-        let mut wedge_of_root = vec![u32::MAX; corners.len()];
+        // Store each set’s wedge in the root corner itself.
         let mut pos: Vec<V3> = Vec::new();
         for i in 0..corners.len() {
             let r = uf_find(&mut parent, i as u32) as usize;
-            if wedge_of_root[r] == u32::MAX {
-                wedge_of_root[r] = pos.len() as u32;
+            if corners[r].1 == u32::MAX {
+                corners[r].1 = pos.len() as u32;
                 let h = HalfEdgeId::new(corners[i].0);
                 pos.push(v3(m.position(m.from_vertex(h))));
             }
-            corners[i].1 = wedge_of_root[r];
+            corners[i].1 = corners[r].1;
         }
-        let wedge = |ci: &[u32], h: HalfEdgeId| corners[ci[h.index()] as usize].1;
-        let mut tris = Vec::new();
-        let mut tri_edges = Vec::new();
+        drop(parent);
+        let wedge = |h| corners[ci(h) as usize].1;
+        let mut tris = Vec::with_capacity(nt);
         for &f in &faces {
             for t in self.face_tris(f) {
-                tris.push(t.map(|h| wedge(corner_idx, h)));
-                // A triangle side is a mesh edge iff its corners are consecutive in the face.
-                tri_edges.push(std::array::from_fn(|k| {
-                    let (a, b) = (t[k], t[(k + 1) % 3]);
-                    if m.next(a) == b {
-                        a.edge().raw()
-                    } else {
-                        u32::MAX
-                    }
-                }));
+                tris.push(t.map(wedge));
             }
         }
         // Boundary: outgoing boundary half-edge per wedge.
@@ -221,7 +170,7 @@ impl<'a> Ctx<'a> {
                 if joined(h) {
                     continue;
                 }
-                let (a, b) = (wedge(corner_idx, h), wedge(corner_idx, m.next(h)));
+                let (a, b) = (wedge(h), wedge(m.next(h)));
                 if out_b[a as usize] != u32::MAX {
                     nonmanifold = true;
                 }
@@ -254,15 +203,11 @@ impl<'a> Ctx<'a> {
                 loops.push(lp);
             }
         }
-        for &(h, _) in &corners {
-            corner_idx[h as usize] = u32::MAX;
-        }
         ChartMesh {
             faces,
             corners,
             pos,
             tris,
-            tri_edges,
             boundary: b_edges.iter().map(|&(a, b, _)| [a, b]).collect(),
             loops,
             nonmanifold,
@@ -279,7 +224,7 @@ impl<'a> Ctx<'a> {
                 loop_of[w as usize] = i as u32;
             }
         }
-        let adj = cm.edge_adjacency();
+        let adj = cm.edge_adjacency(self);
         let mut dist = vec![f64::INFINITY; nv];
         let mut via: Vec<(u32, u32)> = vec![(u32::MAX, u32::MAX); nv]; // (prev wedge, edge)
         let mut heap = BinaryHeap::new();
@@ -445,8 +390,6 @@ pub(crate) struct ChartMesh {
     pub pos: Vec<V3>,
     /// Triangles over wedges.
     pub tris: Vec<[u32; 3]>,
-    /// Per triangle side `k` (corner k to k+1): the mesh edge, or `u32::MAX` for a diagonal.
-    pub tri_edges: Vec<[u32; 3]>,
     /// Boundary edges `[from, to]` (chart on the left).
     pub boundary: Vec<[u32; 2]>,
     /// Boundary loops as wedge sequences.
@@ -470,25 +413,21 @@ impl ChartMesh {
     }
 
     /// Wedge adjacency over mesh edges: `(other wedge, edge id)`.
-    pub fn edge_adjacency(&self) -> Vec<Vec<(u32, u32)>> {
+    fn edge_adjacency(&self, ctx: &Ctx) -> Vec<Vec<(u32, u32)>> {
+        // Only charts with holes need edge ids. Recover them in build order.
         let mut adj = vec![Vec::new(); self.pos.len()];
-        for (t, te) in self.tris.iter().zip(&self.tri_edges) {
+        let source = self.faces.iter().flat_map(|&f| ctx.face_tris(f));
+        for (t, h) in self.tris.iter().zip(source) {
             for k in 0..3 {
-                if te[k] != u32::MAX {
+                if ctx.mesh.next(h[k]) == h[(k + 1) % 3] {
+                    let edge = h[k].edge().raw();
                     let (a, b) = (t[k], t[(k + 1) % 3]);
-                    adj[a as usize].push((b, te[k]));
-                    adj[b as usize].push((a, te[k]));
+                    adj[a as usize].push((b, edge));
+                    adj[b as usize].push((a, edge));
                 }
             }
         }
         adj
-    }
-
-    /// The chart without what only the topology repairs read
-    /// (`tri_edges`), for charts that are ready to flatten.
-    pub fn without_topology(mut self) -> ChartMesh {
-        self.tri_edges = Vec::new();
-        self
     }
 
     /// Total 3D area.

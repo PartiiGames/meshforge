@@ -862,7 +862,7 @@ fn worklist_and_nested_bisection_agree_on_a_real_chart() {
         slim_above: None,
     };
     let all: Vec<FaceId> = m.faces().collect();
-    let cm = ctx.build_piece(all.clone()).without_topology();
+    let cm = ctx.build_piece(all.clone());
     assert!(
         param::parameterize(&cm, &popts).is_err(),
         "needs a bisection"

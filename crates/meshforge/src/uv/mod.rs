@@ -741,11 +741,10 @@ fn project_and_split(
         // Build and project (parallel).
         let c: &Ctx = ctx;
         let results: Vec<(ChartMesh, V3, Option<Vec<V2>>)> = par_map_owned(keep, |(faces, d)| {
-            let cm = c.build_scratch(faces);
+            let cm = c.build(faces);
             let uv = project::project(&cm, d);
             (cm, d, uv)
         });
-        ctx.free_scratch();
         for (cm, d, r) in results {
             match r {
                 Some(uv) => done.push((cm, uv)),
@@ -827,7 +826,7 @@ fn flatten_charts(
         let mut ready: Vec<ChartMesh> = Vec::new();
         let c: &Ctx = ctx;
         let mut built: Vec<ChartMesh> =
-            par_map_owned(std::mem::take(&mut pending), |faces| c.build_scratch(faces));
+            par_map_owned(std::mem::take(&mut pending), |faces| c.build(faces));
         let mut queue: Vec<Vec<FaceId>> = Vec::new();
         loop {
             let mut cm = match queue.pop() {
@@ -848,18 +847,17 @@ fn flatten_charts(
                 cm = ctx.build(faces);
             }
             if cm.is_disk() || cm.faces.len() == 1 {
-                ready.push(cm.without_topology());
+                ready.push(cm);
             } else {
                 match ctx.bisect(&cm.faces) {
                     Some(pieces) => {
                         report.splits += 1;
                         queue.extend(pieces);
                     }
-                    None => ready.push(cm.without_topology()),
+                    None => ready.push(cm),
                 }
             }
         }
-        ctx.free_scratch();
         // Flatten (parallel with rayon), each chart with its own retries:
         // a chart that does not flatten cleanly is bisected and its pieces
         // flattened in the same task (pieces are built without labels, see
@@ -1035,7 +1033,6 @@ fn piece_step(ctx: &Ctx, faces: Vec<FaceId>, popts: &ParamOpts) -> Step {
             return Step::Split(ps);
         }
     }
-    let cm = cm.without_topology();
     match param::parameterize(&cm, popts) {
         Ok(uv) => t.done.push((cm, uv)),
         Err(_) => match ctx.bisect_pieces(&cm.faces) {
