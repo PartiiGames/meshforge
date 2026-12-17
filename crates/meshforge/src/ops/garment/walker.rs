@@ -754,6 +754,12 @@ impl CapsuleBody {
         self.shoulder_y
     }
 
+    /// The shoulder joints at rest (left, right): where the upper arms
+    /// turn, e.g. to line the body up with another wearer's skeleton.
+    pub fn shoulder_joints(&self) -> [Point3; 2] {
+        self.shoulder
+    }
+
     /// Builds the body at rest; see the module docs. Refused if the
     /// shoulders are too narrow for the chest (the shoulder joints must sit
     /// outside the chest's half-width, or the arms start inside the torso).

@@ -1,0 +1,195 @@
+//! A T-shirt draped on a real body mesh (a skinned glTF wearer used as an
+//! invisible collider), or on the capsule dress form for comparison, and
+//! the shoulder line measured: from the neckline over the shoulder and
+//! down the sleeve, the largest turn between 1 cm steps, concave turns and
+//! any dip below the chord from the neck to the shoulder top, for the shirt
+//! and for the body along the same rays (`support/shirt_body.rs`).
+//!
+//! ```sh
+//! cargo run --release --example shirt_on_body [--features rayon] -- (--body BODY.glb | --capsule)
+//!     [--out DIR] [--name NAME] [--verts 6000] [--arm-deg 40] [--drop-material hair[,..]]
+//!     [--arm-bones L,R] [--elbow-bones L,R] [--loose-frames 45] [--max-frames 300] [--dz 0,2,-2,4,-4]
+//! ```
+//!
+//! `--body`: the wearer, Y up, facing +Z, its left on +X, skinned (the
+//! upper-arm bones, mixamo names by default, are turned so the arms hang
+//! `--arm-deg` below horizontal straight out to the sides; faces of
+//! materials named `--drop-material` are left out). The shirt is sized
+//! from the body, sewn on a capsule of the same sizes, moved onto the body
+//! by the shoulder joints, lifted out of it and hung on it with its flat
+//! pattern as the rest and no pins. `--capsule`: the walker's default
+//! capsule body (`CapsuleBody`, `tshirt_for`), hung the same way.
+//!
+//! Prints one JSON line (sizes, lift, frames, strain, poke-through,
+//! crossings, the worst shoulder numbers, time); `--out DIR` also writes
+//! `result.json` (that plus every profile's outline), `shirt.obj` (the
+//! draped shirt) and `shirt_placed.obj`. The body itself is never written.
+
+use meshforge::math::Point3;
+use meshforge::ops::cloth::ClothCollider;
+use meshforge::ops::garment::walker::{self, CapsuleBody};
+use std::time::Instant;
+
+#[path = "support/shirt_body.rs"]
+mod shirt_body;
+use shirt_body::*;
+
+fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    let mut body_path: Option<String> = None;
+    let mut capsule = false;
+    let mut out: Option<String> = None;
+    let mut name = String::new();
+    let mut verts = 6000u32;
+    let mut lo = LoadOptions::default();
+    let mut d = DrapeOptions::default();
+    let mut dzs = vec![0.0f32, 0.02, -0.02, 0.04, -0.04];
+    let mut k = 1;
+    while k < a.len() {
+        let flag = a[k].as_str();
+        if flag == "--capsule" {
+            capsule = true;
+            k += 1;
+            continue;
+        }
+        let v = a.get(k + 1).unwrap_or_else(|| panic!("{flag} needs a value")).clone();
+        let pair = |v: &str| -> [String; 2] {
+            let p: Vec<&str> = v.split(',').collect();
+            assert!(p.len() == 2, "{flag} takes LEFT,RIGHT");
+            [p[0].to_string(), p[1].to_string()]
+        };
+        match flag {
+            "--body" => body_path = Some(v),
+            "--out" => out = Some(v),
+            "--name" => name = v,
+            "--verts" => verts = v.parse().unwrap(),
+            "--arm-deg" => lo.arm_deg = v.parse().unwrap(),
+            "--drop-material" => lo.drop_materials = v.split(',').map(String::from).collect(),
+            "--arm-bones" => lo.arm_bones = pair(&v),
+            "--elbow-bones" => lo.elbow_bones = pair(&v),
+            "--loose-frames" => d.loose_frames = v.parse().unwrap(),
+            "--max-frames" => d.max_frames = v.parse().unwrap(),
+            "--dz" => dzs = v.split(',').map(|x| x.parse::<f32>().unwrap() / 100.0).collect(),
+            _ => panic!("unknown option {flag}"),
+        }
+        k += 2;
+    }
+    assert!(capsule != body_path.is_some(), "give --body BODY.glb or --capsule");
+    let t0 = Instant::now();
+    let arm_deg = lo.arm_deg;
+    // The body (collider triangles, static), its shoulder joints, the shirt
+    // as placed, and a JSON fragment of the setup.
+    let (cols, body_pos, body_tris, shoulders, g, placed, setup) = if let Some(path) = &body_path {
+        if name.is_empty() {
+            name = path.clone();
+        }
+        let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let b = load_body(&bytes, &lo).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let m = measure(&b);
+        let col = ClothCollider::from_triangles(b.positions.clone(), b.triangles.clone()).expect("body has triangles");
+        let (g, bp, lift) = place_on_body(&b, &m, &col, verts, arm_deg).unwrap_or_else(|e| panic!("{path}: placing the shirt: {e}"));
+        let setup = format!(
+            "\"body_triangles\":{},\"dropped_triangles\":{},\"closed\":{},\"arm_deg_in_file\":[{},{}],\"measured\":{{\"height\":{},\"chest\":{},\"waist\":{},\"arm_girth\":{},\"shoulder_width\":{}}},\"capsule\":{{\"height\":{},\"chest\":{},\"waist\":{},\"arm_girth\":{},\"shoulder_width\":{}}},\"lift\":{{\"inside_before\":{},\"lifted\":{},\"max_move_mm\":{},\"inside_after\":{}}}",
+            b.triangles.len(),
+            b.dropped_triangles,
+            col.is_closed(),
+            num(b.arm_deg_in_file[0], 1),
+            num(b.arm_deg_in_file[1], 1),
+            num(m.height, 3),
+            num(m.chest, 3),
+            num(m.waist, 3),
+            num(m.arm_girth, 3),
+            num(m.shoulder_width, 3),
+            num(bp.height, 3),
+            num(bp.chest, 3),
+            num(bp.waist, 3),
+            num(bp.arm_girth, 3),
+            num(bp.shoulder_width, 3),
+            lift.inside_before,
+            lift.lifted,
+            num(lift.max_move * 1e3, 1),
+            lift.inside_after
+        );
+        let placed = g.positions.clone();
+        (vec![col], b.positions, b.triangles, b.shoulders, g, placed, setup)
+    } else {
+        if name.is_empty() {
+            name = "capsule".into();
+        }
+        let mut cap = CapsuleBody::new(&walker::BodyParams::default()).unwrap();
+        cap.set_rest_arms(arm_deg);
+        let g = walker::tshirt_on(&cap, &cap.params().tshirt_params(verts), arm_deg).unwrap_or_else(|e| panic!("capsule: {e}"));
+        let posed = cap.posed(&cap.rest_joints(), 1.0);
+        let mut cols = Vec::new();
+        let (mut bp, mut bt): (Vec<Point3>, Vec<[u32; 3]>) = (Vec::new(), Vec::new());
+        for (part, x) in cap.parts().iter().zip(&posed) {
+            cols.push(ClothCollider::from_triangles(x.clone(), part.triangles.clone()).unwrap());
+            let off = bp.len() as u32;
+            bp.extend_from_slice(x);
+            bt.extend(part.triangles.iter().map(|t| t.map(|v| v + off)));
+        }
+        let p = cap.params();
+        let setup = format!(
+            "\"capsule\":{{\"height\":{},\"chest\":{},\"waist\":{},\"arm_girth\":{},\"shoulder_width\":{}}}",
+            num(p.height, 3),
+            num(p.chest, 3),
+            num(p.waist, 3),
+            num(p.arm_girth, 3),
+            num(p.shoulder_width, 3)
+        );
+        let placed = g.positions.clone();
+        (cols, bp, bt, cap.shoulder_joints(), g, placed, setup)
+    };
+    let setup_ms = t0.elapsed().as_secs_f64() * 1e3;
+    let refs: Vec<&ClothCollider> = cols.iter().collect();
+    let t1 = Instant::now();
+    let dr = drape(&g, &placed, &refs, &d).unwrap_or_else(|e| panic!("{name}: drape: {e}"));
+    let drape_ms = t1.elapsed().as_secs_f64() * 1e3;
+    let profs = shoulder_profiles((&dr.positions, &g.triangles), (&body_pos, &body_tris), shoulders, arm_deg, &dzs, 0.01);
+    let worst = |f: &dyn Fn(&ProfileStats) -> f32, shirt: bool| {
+        profs.iter().map(|p| f(if shirt { &p.shirt } else { &p.body })).fold(0.0f32, f32::max)
+    };
+    let short = profs.iter().filter(|p| p.shirt.length < 0.15).count();
+    let r = &dr.report;
+    let summary = format!(
+        "\"name\":\"{}\",\"verts\":{},\"triangles\":{},\"arm_deg\":{},{setup},\"frames\":{},\"rest_frame\":{},\"max_strain\":{},\"p95_strain\":{},\"placed_strain\":{},\"penetrations\":{},\"max_penetration_mm\":{},\"poke_through_1mm\":{},\"max_inside_mm\":{},\"crossings\":{},\"shoulders\":[[{},{},{}],[{},{},{}]],\"short_profiles\":{},\"shirt_max_turn_deg\":{},\"shirt_max_concave_deg\":{},\"shirt_dip_mm\":{},\"shirt_dip_rise_mm\":{},\"body_max_turn_deg\":{},\"body_max_concave_deg\":{},\"body_dip_mm\":{},\"body_dip_rise_mm\":{},\"setup_ms\":{:.0},\"drape_ms\":{:.0}",
+        name.replace('\\', "/").replace('"', "'"),
+        g.positions.len(),
+        g.triangles.len(),
+        num(arm_deg, 1),
+        dr.frames,
+        dr.rest_frame.map_or("null".into(), |f| f.to_string()),
+        num(r.max_strain, 4),
+        num(r.p95_strain, 4),
+        num(g.placed_strain, 4),
+        r.penetrations,
+        num(r.max_penetration * 1e3, 2),
+        dr.poke_through,
+        num(dr.max_inside * 1e3, 2),
+        dr.crossings,
+        num(shoulders[0][0], 4),
+        num(shoulders[0][1], 4),
+        num(shoulders[0][2], 4),
+        num(shoulders[1][0], 4),
+        num(shoulders[1][1], 4),
+        num(shoulders[1][2], 4),
+        short,
+        num(worst(&|s| s.max_turn_deg, true), 2),
+        num(worst(&|s| s.max_concave_deg, true), 2),
+        num(worst(&|s| s.dip, true) * 1e3, 2),
+        num(worst(&|s| s.dip_rise, true) * 1e3, 2),
+        num(worst(&|s| s.max_turn_deg, false), 2),
+        num(worst(&|s| s.max_concave_deg, false), 2),
+        num(worst(&|s| s.dip, false) * 1e3, 2),
+        num(worst(&|s| s.dip_rise, false) * 1e3, 2),
+        setup_ms,
+        drape_ms
+    );
+    println!("{{{summary}}}");
+    if let Some(dir) = out {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(format!("{dir}/result.json"), format!("{{{summary},\"profiles\":{}}}\n", profiles_json(&profs))).unwrap();
+        std::fs::write(format!("{dir}/shirt.obj"), obj(&dr.positions, &g.triangles)).unwrap();
+        std::fs::write(format!("{dir}/shirt_placed.obj"), obj(&placed, &g.triangles)).unwrap();
+    }
+}
