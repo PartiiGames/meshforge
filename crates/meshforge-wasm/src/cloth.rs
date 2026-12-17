@@ -1529,13 +1529,16 @@ mod tests {
     fn set_rest_runs_as_with_rest() {
         let (mut e, pat, g) = rest_shirt();
         let (mut plain, _, _) = rest_shirt();
+        // The engine drops its mesh after the build (memory), so the
+        // direct run starts from a fresh copy of the same shirt.
+        let (fresh, _, _) = rest_shirt();
         e.try_set_rest(r#"{"seam_bend_deg":10}"#, Some(&pat), None).unwrap();
         assert!(e.step(8).is_ok() && plain.step(8).is_ok());
         let through = e.positions();
         let corners: Vec<[[f64; 2]; 3]> = pat.chunks_exact(6).map(|c| [0, 1, 2].map(|k| [f64::from(c[2 * k]), f64::from(c[2 * k + 1])])).collect();
         let rest = ClothRest::from_panels(RestPanels::new(g.triangles.clone(), corners, Vec::new())).with_seam_bend(10f32.to_radians());
         let opts = parse_options(REST_SHIRT_OPTIONS).unwrap().opts;
-        let mut sim = ClothSim::with_rest(&e.mesh, &rest, &g.pins, &opts).unwrap();
+        let mut sim = ClothSim::with_rest(&fresh.mesh, &rest, &g.pins, &opts).unwrap();
         for _ in 0..8 {
             sim.step_frame_moving(&mut [], &[]).unwrap();
         }
