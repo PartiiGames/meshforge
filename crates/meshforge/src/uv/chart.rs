@@ -164,7 +164,7 @@ impl<'a> Ctx<'a> {
         joined: impl Fn(HalfEdgeId) -> bool,
     ) -> ChartMesh {
         let m = self.mesh;
-        let mut corners: Vec<(u32, u32)> = Vec::new();
+        let mut corners = Vec::with_capacity(4 * faces.len());
         for &f in &faces {
             for h in m.face_halfedges(f) {
                 corner_idx[h.index()] = corners.len() as u32;
@@ -172,19 +172,22 @@ impl<'a> Ctx<'a> {
             }
         }
         let mut parent: Vec<u32> = (0..corners.len() as u32).collect();
-        for &f in &faces {
-            for h in m.face_halfedges(f) {
-                let t = h.twin();
-                if t.raw() < h.raw() || !joined(h) {
-                    continue;
-                }
+        // Corners are already in face traversal order. Record the boundary
+        // here so we need only one join test per corner.
+        let mut border = Vec::new();
+        for &(raw, _) in &corners {
+            let h = HalfEdgeId::new(raw);
+            let t = h.twin();
+            if !joined(h) {
+                border.push(h);
+            } else if t.raw() >= raw {
                 let ci = |x: HalfEdgeId| corner_idx[x.index()];
                 uf_union(&mut parent, ci(h), ci(m.next(t)));
                 uf_union(&mut parent, ci(m.next(h)), ci(t));
             }
         }
         let mut wedge_of_root = vec![u32::MAX; corners.len()];
-        let mut pos: Vec<V3> = Vec::new();
+        let mut pos: Vec<V3> = Vec::with_capacity(faces.len());
         for i in 0..corners.len() {
             let r = uf_find(&mut parent, i as u32) as usize;
             if wedge_of_root[r] == u32::MAX {
@@ -195,8 +198,9 @@ impl<'a> Ctx<'a> {
             corners[i].1 = wedge_of_root[r];
         }
         let wedge = |ci: &[u32], h: HalfEdgeId| corners[ci[h.index()] as usize].1;
-        let mut tris = Vec::new();
-        let mut tri_edges = Vec::new();
+        let capacity = corners.len().saturating_sub(2 * faces.len());
+        let mut tris = Vec::with_capacity(capacity);
+        let mut tri_edges = Vec::with_capacity(capacity);
         for &f in &faces {
             for t in self.face_tris(f) {
                 tris.push(t.map(|h| wedge(corner_idx, h)));
@@ -214,20 +218,15 @@ impl<'a> Ctx<'a> {
         // Boundary: outgoing boundary half-edge per wedge.
         let nv = pos.len();
         let mut out_b = vec![u32::MAX; nv];
-        let mut b_edges: Vec<(u32, u32, u32)> = Vec::new(); // (from wedge, to wedge, half-edge)
+        let mut b_edges = Vec::with_capacity(border.len());
         let mut nonmanifold = false;
-        for &f in &faces {
-            for h in m.face_halfedges(f) {
-                if joined(h) {
-                    continue;
-                }
-                let (a, b) = (wedge(corner_idx, h), wedge(corner_idx, m.next(h)));
-                if out_b[a as usize] != u32::MAX {
-                    nonmanifold = true;
-                }
-                out_b[a as usize] = b_edges.len() as u32;
-                b_edges.push((a, b, h.raw()));
+        for h in border {
+            let (a, b) = (wedge(corner_idx, h), wedge(corner_idx, m.next(h)));
+            if out_b[a as usize] != u32::MAX {
+                nonmanifold = true;
             }
+            out_b[a as usize] = b_edges.len() as u32;
+            b_edges.push((a, b, h.raw()));
         }
         let mut loops: Vec<Vec<u32>> = Vec::new();
         let mut seen = vec![false; b_edges.len()];
