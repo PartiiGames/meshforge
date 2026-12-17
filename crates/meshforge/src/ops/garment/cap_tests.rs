@@ -311,13 +311,16 @@ fn five_panel_positions_are_deterministic() {
     let tip = |pi: usize, ei: usize| s.panel_vertex[pi][*s.edge_points[pi][ei].last().unwrap() as usize];
     assert_eq!(tip(0, 1), tip(0, 3));
     assert!((1..5).all(|i| tip(i, 1) == tip(0, 1)));
-    // The smooth hem and 25% dart change the five-panel triangulation and sewn positions.
+    // The smooth hem and 25% dart change the five-panel triangulation and
+    // sewn positions. Re-pinned on cap-fit's base (98a177c9b5332bed before):
+    // the head settle now rests at the flat pattern (Cap::cloth_rest), which
+    // moves every cap, as it moved the six-panel CAP_HASH.
     let bits: Vec<_> = a.positions.iter().flat_map(|q| q.map(f32::to_bits)).collect();
     let h = format!("{:016x}", fnv_bits(&bits));
     if std::env::var_os("MESHFORGE_PRINT_HASHES").is_some() {
         println!("CAP_FIVE_POS_FNV {h}");
     }
-    assert_eq!(h, "98a177c9b5332bed");
+    assert_eq!(h, "f7c150e6527549e9");
 }
 
 #[test]
