@@ -51,7 +51,7 @@ fn threshold() -> SupernodalThreshold {
     SupernodalThreshold::FORCE_SIMPLICIAL
 }
 
-/// The symbolic Cholesky factor of a symmetric pattern (full pattern, CSC,
+/// The symbolic Cholesky factor of a symmetric pattern (lower triangle, CSC,
 /// sorted rows, diagonal present in every column); `None` for a dense
 /// system (at most [`DENSE_MAX`] unknowns).
 pub(crate) struct Chol {
@@ -137,7 +137,7 @@ pub(crate) struct Factor<'c, T> {
 }
 
 impl Chol {
-    /// Builds the full symmetric pattern of `n` unknowns from the
+    /// Builds the lower triangle of `n` unknowns from the
     /// off-diagonal pairs `(i, j)` (either order; repeats allowed) and
     /// analyses it (AMD ordering).
     pub fn analyse(n: usize, pairs: &[(u32, u32)]) -> Option<Chol> {
@@ -149,8 +149,7 @@ impl Chol {
         let mut count = vec![1u32; n];
         for &(i, j) in pairs {
             if i != j {
-                count[i as usize] += 1;
-                count[j as usize] += 1;
+                count[i.min(j) as usize] += 1;
             }
         }
         let mut col_ptr = vec![0u32; n + 1];
@@ -165,10 +164,9 @@ impl Chol {
         }
         for &(i, j) in pairs {
             if i != j {
-                row_idx[fill[j as usize] as usize] = i;
-                fill[j as usize] += 1;
-                row_idx[fill[i as usize] as usize] = j;
-                fill[i as usize] += 1;
+                let next = &mut fill[i.min(j) as usize];
+                row_idx[*next as usize] = i.max(j);
+                *next += 1;
             }
         }
         // Sort and dedup each column in place, compacting.
@@ -224,7 +222,7 @@ impl Chol {
         self.n
     }
 
-    /// Number of stored entries (both triangles).
+    /// Number of stored entries (lower triangle).
     pub fn nnz(&self) -> usize {
         self.row_idx.len()
     }
@@ -237,9 +235,18 @@ impl Chol {
             self.col_ptr[col as usize] as usize,
             self.col_ptr[col as usize + 1] as usize,
         );
-        s + self.row_idx[s..e]
-            .binary_search(&row)
-            .expect("entry in the pattern")
+        // The diagonal is always first. Most mesh columns have only
+        // a few remaining neighbours, but poles can have thousands.
+        if row == col {
+            return s;
+        }
+        let rows = &self.row_idx[s + 1..e];
+        let offset = if rows.len() <= 8 {
+            rows.iter().position(|&r| r == row)
+        } else {
+            rows.binary_search(&row).ok()
+        };
+        s + 1 + offset.expect("entry in the pattern")
     }
 
     /// Numeric factorization of the matrix with these values (one per
@@ -372,6 +379,21 @@ impl<T: Scalar> Factor<'_, T> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn lower_pattern_coalesces_reversed_edges() {
+        let mut pairs = vec![(0, 0), (3, 1), (1, 3)];
+        for i in (1..40).rev() {
+            pairs.extend([(i, 0), (0, i)]);
+        }
+        let chol = Chol::analyse(40, &pairs).unwrap();
+        assert_eq!(chol.nnz(), 40 + 39 + 1);
+        for i in 0..40 {
+            assert_eq!(chol.at(i, 0), i as usize);
+            assert_eq!(chol.at(i, i), chol.col_ptr[i as usize] as usize);
+        }
+        assert_eq!(chol.at(3, 1), 41);
+    }
+
     /// A grid Laplacian plus a diagonal shift (SPD), real and complex
     /// Hermitian: the dense and the sparse paths solve it alike.
     #[test]
@@ -400,16 +422,18 @@ mod tests {
             // diagonal, degree + 1 on it.
             let fill = |c: &Chol, im: f64| -> Vec<faer::c64> {
                 let mut v = vec![faer::c64::new(0.0, 0.0); c.nnz()];
+                let mut degree = vec![0; n];
+                for &(a, b) in &pairs {
+                    degree[a as usize] += 1;
+                    degree[b as usize] += 1;
+                }
                 for col in 0..n {
                     for p in c.col_ptr[col] as usize..c.col_ptr[col + 1] as usize {
                         let r = c.row_idx[p] as usize;
                         v[p] = if r == col {
-                            let deg = c.col_ptr[col + 1] - c.col_ptr[col] - 1;
-                            faer::c64::new(deg as f64 + 1.0, 0.0)
-                        } else if r > col {
-                            faer::c64::new(-1.0, im)
+                            faer::c64::new(degree[col] as f64 + 1.0, 0.0)
                         } else {
-                            faer::c64::new(-1.0, -im)
+                            faer::c64::new(-1.0, im)
                         };
                     }
                 }

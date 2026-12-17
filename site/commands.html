@@ -263,8 +263,8 @@ transform, a mirroring negative scale.</li>
 <tr><td><code>history</code></td><td><code>{undo, redo}</code>: steps available</td></tr>
 <tr><td><code>new_tags</code></td><td>face tags <code>object</code> has now that it did not have before (<code>extrude</code>: <code>["extrude_wall","extruded"]</code>; a new user tag). <code>create_primitive</code> does not list its positional tags (see "Tags")</td></tr>
 <tr><td><code>fit</code></td><td><code>shrinkwrap</code>: <code>{target, moved, max_displacement, flipped, flipped_faces, missed}</code></td></tr>
-<tr><td><code>cloth</code></td><td><code>cloth_simulate</code>: <code>{material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, colliders, moving, pins_bound, pin_drift}</code></td></tr>
-<tr><td><code>garment</code></td><td><code>garment</code> (kinds <code>tshirt</code>, <code>cap</code>): <code>{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels, waist_inset, crossings, crossings_complete (only when false), neck_stretch}</code> (<code>waist_inset</code>, <code>crossings</code>, <code>crossings_complete</code>, <code>neck_stretch</code>: tshirt; the cap gives <code>crossings</code> and <code>neck_stretch</code> 0 and leaves <code>crossings_complete</code> out), and for <code>cap</code> <code>cap {pattern_circumference, circumference, band_stretch, seam_stretch, block_height, crown_height, band_radius, seams, ripple_rms, ripple_max, ripple_sign_changes, head_top, stand_off, head_gap_mean, head_gap_max, head_contact, back_head_contact, p95_compression, seam_turn_max, roughness_seam, roughness_off_seam, cut_lines}</code></td></tr>
+<tr><td><code>cloth</code></td><td><code>cloth_simulate</code>: <code>{material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, target_distance, colliders, moving, pins_bound, pin_drift}</code></td></tr>
+<tr><td><code>garment</code></td><td><code>garment</code> (kinds <code>tshirt</code>, <code>cap</code>): <code>{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels, waist_inset, crossings, crossings_complete (only when false), neck_stretch}</code> (<code>waist_inset</code>, <code>crossings</code>, <code>crossings_complete</code>, <code>neck_stretch</code>: tshirt; the cap gives <code>crossings</code> and <code>neck_stretch</code> 0 and leaves <code>crossings_complete</code> out), and for <code>cap</code> <code>edges</code> (<code>{"panel.edge": [vertex ids]}</code>) and <code>cap {pattern_circumference, circumference, band_stretch, seam_stretch, block_height, crown_height, band_radius, band_scale, seams, ripple_rms, ripple_max, ripple_sign_changes, head_top, stand_off, head_gap_mean, head_gap_max, head_contact, back_head_contact, p95_compression, seam_turn_max, roughness_seam, roughness_off_seam, cut_lines}</code></td></tr>
 <tr><td><code>snap</code></td><td><code>snap_to_surface</code>: <code>{target, point, normal, translate, rotation_deg}</code></td></tr>
 <tr><td><code>poke_through</code></td><td><code>check_poke_through</code>: <code>{against, clean, vertices, inside, max_depth, samples, crossings, crossing_points}</code></td></tr>
 <tr><td><code>placement</code></td><td><code>place</code>, <code>align</code>: <code>{on, moved}</code>; <code>place</code> adds <code>gap_closed</code>, <code>sink</code>, <code>contact_points</code>, <code>embed_max</code>, <code>missed</code>, <code>rotation_deg</code></td></tr>
@@ -1632,11 +1632,15 @@ towards its pattern lengths (on a coarse copy, so every resolution gets
 the same shape). Sizes in metres; defaults fit the built-in form with a
 little ease. Every piece of the form collides (vertices at the same position are welded first; at most 64 pieces). The piece with the biggest bounding box is the torso. A piece is an arm when it has at least 16 vertices, is at least 6 cm across, sits at least 5 cm off the centre line, points more sideways than down (away from the torso), and starts within 6 cm of the torso at armhole height; each sleeve follows its side's arm (its long axis, kept within 20 degrees up, 45 down and 45 forward or back; a piece with no clear long axis gives 40 degrees down), else starts 40 degrees down. Two arms on one side are refused (<code>form</code>), naming them.</li>
 <li><code>cap</code>: a baseball cap crown, sewn from flat panels and shaped on a head
-form. The drafted pattern: six (or five, <code>panel_count: 5</code>: one wide front
-panel) curved-triangle panels, the gores of a dome whose band is
-<code>circumference</code> long and whose crown point is <code>crown_height</code> above it
-(each panel's width at a height is its share of the dome's circumference
-there, as globe gores are drawn). The panels' sides are sewn to each other and their tips weld into
+form. The six-panel draft divides a dome into six curved gores. Each
+band edge measures one sixth of <code>circumference</code>, and the dome rises
+<code>crown_height</code> above the band. With <code>panel_count: 5</code>, one double-width
+front replaces the two front gores. Its top-centre notch is sewn closed
+(<code>front.notch_r</code> to <code>front.notch_l</code>, the last seam) to shape the crown.
+The lower front stays continuous. Its two hem edges (<code>band_l</code>,
+<code>band_r</code>) meet smoothly at centre front and together measure one third of
+<code>circumference</code>. The cutting line runs across the dart opening.
+The panels' sides are sewn to each other and their tips weld into
 the crown point; their bottoms are the band. Or <code>pattern</code>: your own
 panels (see below). The crown takes its shape from the head inside it
 and, when <code>structured</code>, from its stiffened front: a soft cap is put on
@@ -1648,8 +1652,21 @@ makes it) with its front panels stiffened like <code>twill_structured</code>. Bo
 then settle on the head by the cloth solver (twill, gravity, the band
 pinned to its ring, no shape matching but the structured front's): a
 structured front stands up off the forehead, a soft crown lies on the
-head. The result is Y up, front +Z, the band the circle of radius
-<code>cap.band_radius</code> at y = 0. Use it as the rest shape: simulate with <code>preset</code> <code>twill</code> and
+head. <code>band_shape</code> gives the band another shape: <code>{"oval": [half_x,
+half_z]}</code> (sideways, front to back) or <code>{"curve": [[x, z], ...]}</code> (a
+closed curve round the Y axis, 8..=10000 points, every ray from the axis
+crossing it once), scaled to the pattern's band length
+(<code>cap.band_scale</code> says by how much); the head form, the hat block and
+the placement are the round ones carried onto that shape by scaling
+each azimuth's distance from the axis, so an oval band gets an oval
+head. A cap finer than 3000 vertices is shaped and settled at 3000 and
+carried over in pattern space (the shaping's sweep and substep counts
+are tuned there: a 12k-vertex crown shaped at its own resolution caved
+in at the back), so every resolution gets the same crown: the
+3000-vertex crown interpolated inside each coarse triangle, with no
+finer drape or ripple of its own (<code>settle_frames</code> is the coarse run's). The result is Y up,
+front +Z, the band at y = 0 (round: the circle of radius
+<code>cap.band_radius</code>). Use it as the rest shape: simulate with <code>preset</code> <code>twill</code> and
 shape matching (<code>structured</code>: <code>shape_stiffness</code> 1e5 on the front panels,
 <code>bend_scale</code> 20 and <code>stretch_scale</code> 3 there, 3e4 elsewhere, through
 <code>regions</code> on the <code>front</code> tag; soft: 3e4 everywhere), pinning <code>band</code>.</li>
@@ -1714,8 +1731,15 @@ round the neck); measured: very wide necklines on a narrow-topped form.</p>
 <pre><code>[{"op":"garment","kind":"dress_form"},
  {"op":"garment","kind":"tshirt","form":"dress_form","target_vertices":1500,"chest":1.1}]</code></pre>
 <p>The cap has corner UVs in pattern metres (<code>uv0</code>: each panel in its own flat frame, so the panels' UV islands overlap: good for a tiling fabric texture, not for baking; <code>uv_unwrap</code> gives a packed layout), face tags <code>front</code> (the front
-panels), <code>crown</code> (the others) and <code>band</code> (the faces on the band), <code>pins</code>
-= the band loop, and <code>garment.cap</code> measures the shaped cap against its
+panels), <code>crown</code> (the others), <code>band</code> (the faces on the band) and
+<code>panel:&lt;name&gt;</code> per panel (up to 32 panels; select one in
+<code>cloth_simulate</code>'s <code>regions</code> with <code>{"tag":"panel:back_l"}</code> to give that
+panel its own bend, stretch or shape stiffness), <code>pins</code> = the band loop,
+<code>garment.edges</code> every pattern edge's welded vertex ids start to end keyed
+<code>panel.edge</code> (<code>"back_l.left"</code>; each edge as meshed, about its length over
+<code>spacing</code> ids: a few thousand in all on the largest cap; so keys stay
+unique, a pattern's panel and edge names may not contain <code>.</code>), and
+<code>garment.cap</code> measures the shaped cap against its
 pattern and the head: <code>pattern_circumference</code> and <code>circumference</code> (the band's length
 flat and on the cap), <code>band_stretch</code> (<code>circumference / pattern_circumference - 1</code>) and <code>seam_stretch</code> (over the seams, <code>sewn / flat - 1</code> furthest from 0, flat the mean of the seam's two edges; negative: sewn short), <code>block_height</code> and <code>crown_height</code> (band to the
 highest point), per seam <code>{name: "panel.edge+panel.edge", flat_a, flat_b,
@@ -1728,45 +1752,52 @@ centre line, at heights 0.2, 0.4, 0.6, 0.8 x the band's radius),
 <code>head_gap_mean</code>, <code>head_gap_max</code> (how far the crown is from the head) and
 <code>head_contact</code> (the share of it within 6 mm of the head), and
 <code>cut_lines</code>: per panel, its outline plus <code>seam_allowance</code>, for cutting.
-Measured at 3,000 vertices on a 58 cm head: structured, front stand-off
-26 mm at 74 mm above the band; soft, 5 mm, with all of the crown on the
-head.</p>
-<p>The shaped crown is smoothed before the solver takes it as its rest
-(the length-only relaxation would leave a sawtooth along the seams), so
-the cloth holds a smooth crown shorter than it was cut
-(<code>p95_compression</code>, 95 % of the edges at most this much short: soft
-caps about 10 %, structured about 14 %, five panels 9-15 %). Over 5 % it
-comes with a warning ("the crown is held shorter than its pattern: 95 %
-of its edges are at most N % shorter"); a rest shape apart from the
-start shape, which removes it, is not there yet. Also measured:
-<code>seam_turn_max</code> (the largest turn along a seam line, degrees: 30
-structured, 22 soft), <code>roughness_seam</code> and <code>roughness_off_seam</code> (mean
-umbrella Laplacian along the normal, m), <code>back_head_contact</code> (the share
-of the non-front panels within 6 mm of the head: 68 % structured). A seam
+Measured at 1,500 vertices on a 58 cm head: structured, front stand-off
+27 mm at 74 mm above the band; soft, 12 mm, 55 % of the crown within
+contact of the head, 6.2 mm mean gap.</p>
+<p>The shaped crown is smoothed (the length-only relaxation would leave a
+sawtooth along the seams) and then settled on the head with the flat
+pattern as the cloth's rest, so the settle gives back the length the
+relaxation and smoothing took (<code>p95_compression</code>, 95 % of the edges at
+most this much short: about 0.02). Over 5 % it comes with a warning
+("the crown is held shorter than its pattern: 95 % of its edges are at
+most N % shorter"). Also measured: <code>seam_turn_max</code> (the largest turn
+along a seam line, degrees: about 13 structured, 15 soft),
+<code>roughness_seam</code> and <code>roughness_off_seam</code> (mean umbrella Laplacian along
+the normal, m), <code>back_head_contact</code> (the share of the non-front panels
+within 6 mm of the head: 13 % structured, whose blocked front holds the
+crown off the back too; 55 % soft). A seam
 turning more than 60° at a point is named in a warning, and so is a
-structured cap with no <code>front</code> panel (nothing is stiffened). Five panels
-are experimental: the wide front panel's seams hook at two points
-(134-154°), so a five-panel cap comes with that warning.</p>
+structured cap with no <code>front</code> panel (nothing is stiffened).</p>
 <div class="table"><table>
 <thead><tr><th>field</th><th>default</th><th></th></tr></thead>
 <tbody>
 <tr><td><code>target_vertices</code></td><td>3000</td><td>about this many vertices, 500..50000</td></tr>
 <tr><td><code>circumference</code></td><td>0.58</td><td>head circumference, the band's length, 0.3..1</td></tr>
 <tr><td><code>crown_height</code></td><td>0.115, soft 0.095</td><td>band straight up to the crown point, 0.03..0.3 and 0.3..2.5 x the band's radius (a soft cap drafted 0.115 has more cloth than the head and puckers)</td></tr>
-<tr><td><code>panel_count</code></td><td>6</td><td>6 (two front panels, a centre seam) or 5 (one wide front panel; experimental: its seams hook, see above)</td></tr>
+<tr><td><code>panel_count</code></td><td>6</td><td>6 (two front panels, a centre seam) or 5 (one front panel with a top dart)</td></tr>
 <tr><td><code>seam_allowance</code></td><td>0.01</td><td>allowance outside the seam line in <code>cut_lines</code>, 0..0.03</td></tr>
 <tr><td><code>structured</code></td><td>true</td><td>front panels stiffened and blocked to stand off the forehead; false: soft, the crown on the head</td></tr>
 <tr><td><code>pattern</code></td><td></td><td>your own crown, instead of the drafted one (not with <code>panel_count</code>, <code>circumference</code>, <code>crown_height</code>)</td></tr>
+<tr><td><code>band_shape</code></td><td>round</td><td><code>{"oval": [half_x, half_z]}</code> or <code>{"curve": [[x, z], ...]}</code> (see above): the band's shape, scaled to its length; refused (<code>invalid_argument</code>, field <code>band_shape</code>) when not one of those, half axes not positive or more than 4x apart, or a curve that does not go once round the Y axis or whose distance from it varies more than 4x</td></tr>
 <tr><td><code>strict_seams</code></td><td>false</td><td>refuse a pattern whose seams' two edges differ in length by more than 1 %; false: sew them (the difference eased in) and add a warning naming the seam and both lengths</td></tr>
 </tbody></table></div>
 <p><code>pattern</code> is <code>{panels: [{name, edges: [{name, points: [[x, y], ...]}]}],
-seams: [{a: [panel, edge], b: [panel, edge]}], front: [panel, ...]}</code>:
+seams: [{a: [panel, edge], b: [panel, edge]}], front: [panel, ...], band: [[panel, edge], ...]}</code>:
 seam lines in metres, each panel's outline closed and counter-clockwise
 seen from the cap's outside, each edge starting at the point where the one
 before it ended (straight pieces between the points; give curves as many
 points). A seam sews edge <code>a</code>'s start to edge <code>b</code>'s end (two panels side by
 side meet with their edges running opposite ways). Every edge not in a
-seam is the band, and those edges must chain into one loop; <code>front</code> names
+seam is the band, and those edges must chain into one loop, unless <code>band</code>
+names the band's edges: then they must chain into one loop or one chain,
+and the other unsewn edges are free (an opening, such as an arched back:
+not pinned, not on the band, not held by the shaping; the cap settles
+them under gravity). A chain's ends must be joined by free edges, and the
+ring the cap is shaped on is the chain plus the opening's width (the free
+edges' extent along x: draw panels with the band along x);
+<code>garment.cap.circumference</code> then measures the chain plus the opening's
+chord, against <code>pattern_circumference</code>, the chain plus that width. <code>front</code> names
 the stiffened panels, and the front centre (+Z) is the middle of their
 band. A two-panel crown (two half-dome panels are far from a dome's
 gores: this one sews about 20-25 % short and says so in its warnings):</p>
@@ -1803,7 +1834,8 @@ other than 5 or 6; <code>pattern</code> malformed, naming a missing panel or edg
 over 100,000 points in all, a point past 1 m, more seams than pairs of
 edges, an edge in two seams, or with <code>panel_count</code>, <code>circumference</code> or
 <code>crown_height</code>, or a pattern whose outlines do not close or cross
-themselves, whose unsewn edges do not form one loop, or whose area cannot
+themselves, whose unsewn edges (or named <code>band</code> edges) do not form one
+loop (or, named, one chain closed by free edges), or whose area cannot
 cover its band as a dome (0.2..4 x the band's radius high) (all
 <code>pattern</code>, naming the panel and edge); <code>form</code> or T-shirt sizes with
 <code>cap</code>, or cap fields with another kind (<code>kind</code>).</p>
@@ -2722,12 +2754,18 @@ or <code>rest_object</code>. Shape matching and bend links (<code>bend_links</co
 start shape either way. A flat
 hinge takes the cheaper isometric bending model, so a flat rest also
 costs less per frame (a 1.6k-vertex crown: 24 against 29 ms a frame on
-a head, indicative). Measured (<code>examples/cloth_rest.rs</code>): a T-shirt
+a head, indicative). By default (<code>bend_model_from: "target"</code>) every hinge
+flat at rest is isometric; <code>bend_model_from: "start"</code> picks the model by
+the start's angle as well, so a hinge bent at the start but flat at rest
+keeps the dihedral model and bends towards flat (more dihedral hinges:
+slower per frame). It is refused when the rest angles are the
+start's (no rest, or <code>rest_bend: "start"</code>) and no <code>seam_bend_deg</code> is
+given, since both choices then pick the same models. Measured (<code>examples/cloth_rest.rs</code>): a T-shirt
 sewn from its pattern, pinned at the shoulders and settled on the dress
-form, holds every size along the cloth (front and back width and
-length, sleeve width and length) within 0.6 % of the pattern with
-<code>rest_from_pattern</code>, against up to 1.2 % resting at its placed shape,
-and up to 3.9 % when the placement is 4 % too large (0.4 % with the
+form (with arms), holds every size along the cloth (front and back width
+and length, sleeve width and length) within 0.6 % of the pattern with
+<code>rest_from_pattern</code>, against up to 1.1 % resting at its placed shape,
+and up to 3.9 % when the placement is 4 % too large (0.6 % with the
 pattern rest). The rest adds about 0.5 KiB per vertex to the memory
 budget.</p>
 <p>Ripple measure (<code>meshforge::ops::cloth::shape_metrics</code>): per region,
@@ -2754,7 +2792,7 @@ cylinder that turns half a turn and moves 0.6 m in a second.</p>
   {"op":"transform","object":"cloth","target":"object","rotate_deg":[-90,0,0],"translate":[0,0.81,0]},
   {"op":"cloth_simulate","object":"cloth","colliders":["table"],"frames":240}
 ]</code></pre>
-<p>Result: <code>"cloth":{"material":"default","frames":104,"seconds":4.33,"at_rest":true,"rest_frame":102,"rms_speed":0.0077,"max_strain":0.25,"p95_strain":0.0086,"pinned":0,"penetrations":0,"colliders":["table"]}</code>:
+<p>Result: <code>"cloth":{"material":"default","frames":104,"seconds":4.3333,"at_rest":true,"rest_frame":102,"rms_speed":0.0081381,"max_strain":0.2511,"p95_strain":0.0086273,"pinned":0,"penetrations":0,"colliders":["table"]}</code>:
 <code>max_strain</code> / <code>p95_strain</code> are how far edges stretched past their rest
 length (0.01 = 1 %), <code>penetrations</code> the cloth vertices left inside a
 collider (0 when clean, with the deepest as <code>max_penetration</code>). The
@@ -2765,6 +2803,21 @@ magnitude of the two), and <code>worst_edges</code> says where: the <code>worst_
 edges (default 0: the list is left out; 0..=1024) furthest from their
 rest length, largest <code>|strain|</code> first, each <code>{a, b, rest, length,
 strain}</code> with <code>a</code>, <code>b</code> its vertices.</p>
+<p>The solver computes <code>rms_speed</code> from free vertices' RMS displacement
+between frame endpoints divided by frame duration. This ignores contact
+corrections that cancel within a frame. After three consecutive frames
+below the rest threshold, <code>at_rest</code> becomes true and <code>rest_frame</code> gives
+the first frame of that run. Faster motion clears both indicators.
+The default <code>until_rest: true</code> uses this test, as does Rust's
+<code>ClothSim::run_until_rest</code>. For reproducible garment generation,
+<code>ClothSim::run(frames, true, colliders)</code> still tests final substep
+velocities. Switching that method to frame displacement changed the
+generated cap's pinned geometry hash. Its stopping frame can therefore
+differ from the report's first rest frame plus two.</p>
+<p>At base stretch stiffness of at least 10,000 N/m, a final p95 absolute
+strain above 10% triggers a convergence warning. Try more substeps,
+pin attachments or shape stiffness. This heuristic does not account
+for the applied load.</p>
 <p><code>check_crossings: true</code> checks whether the cloth passes through itself,
 before and after the run: <code>crossings: {before, after, new, new_exact,
 before_pairs, after_pairs, complete}</code>, the counts of face pairs that
@@ -2788,6 +2841,28 @@ is given. On the default 5,937-vertex <code>garment</code> T-shirt (11,680
 triangles) one scan takes about 10 ms (boat VM bx_pq6y8ka3 at 841f057, 4 CPUs, 1-minute load 0.99 at the timed start); that shirt, as
 placed, already crosses itself (76 face pairs, the first listed at
 the shoulders).</p>
+<p><code>target_object</code> pulls the cloth weakly onto a surface: a fixed outside
+shape the garment must sit in (an approved hat silhouette, a styled
+skirt), while the cloth's own lengths, bending and contacts decide how
+it folds and creases there. Each substep, as a force before the cloth's
+constraints (they answer it within the substep) and the contact pass
+(colliders keep the last word), every free
+vertex within <code>target_max_dist</code> (default 0.05 m) of the surface is
+drawn towards its closest point there by a critically damped spring
+along that direction, integrated implicitly, so motion along the
+surface is not damped and folds still slide and form. It is stable while
+<code>target_strength</code> x the substep (1 / (fps x substeps)) stays under about
+0.2 (the default 20 at 24 fps needs 5 substeps; 200 needs 42); past that
+the reply warns with the substeps to use. <code>target_strength</code> is its rate <code>r</code> (1/s; stiffness
+r², damping 2r per unit mass; 0 turns it off): a vertex left alone
+closes its gap with time constant 1 / r, and under gravity alone it
+hangs g / r² short of the surface (25 mm at the default 20, 4 mm at 50);
+<code>target_regions</code> <code>[{select, weight}]</code> scale it per part (0..=1000;
+later regions win where they overlap; at most 64). The surface is the
+object as shown (modifiers applied), either side out. The reply adds
+<code>target_distance {mean, p95, max}</code>: how far the free vertices ended
+from it (m). It is charged to the budgets as one more collider. It runs on
+the CPU only (with <code>backend</code> <code>gpu</code> or <code>auto</code> the CPU runs the call).</p>
 <p>A curtain pinned along its top edge (the grid stands in the xy plane):</p>
 <pre><code>[
   {"op":"create_primitive","kind":"grid","name":"curtain","nx":40,"ny":40,"size_x":1,"size_y":1,"center":[0,1.5,0]},
@@ -2805,13 +2880,15 @@ twice counts once), <code>collider_motion</code> (a collider not listed or liste
 twice, no keys or over 4096, frames not increasing, a non-finite or huge
 number, <code>rotations</code> on a collider that is not skinned or naming a joint
 its skeleton does not have), <code>pin_to</code> (not a listed collider, or no
-<code>pin</code>), <code>union_colliders</code> (not a listed collider, one that moves with
+<code>pin</code>), <code>target_object</code> (the cloth itself or no faces),
+<code>target_strength</code>, <code>target_max_dist</code> or <code>target_regions</code> (out of range, more
+than 64 regions, or given without <code>target_object</code>), <code>union_colliders</code> (not a listed collider, one that moves with
 <code>collider_motion</code> or <code>pin_to</code>, or more than 64 shells), <code>frames</code> (0 or over 100000),
 <code>substeps</code> (0 or over 256), <code>density</code>, <code>stretch</code>, <code>shear</code>, <code>bend</code>,
 <code>damping</code>, <code>thickness</code>, <code>friction</code>, <code>fps</code>, <code>gravity</code> (out of range);
 <code>unknown_object</code> for a collider that does not exist; <code>budget_exceeded</code>
 (<code>limit_kind</code> <code>cloth</code>) when vertices x (1 + colliders, + 1 with
-<code>self_collision</code>) x frames x substeps (plus the colliders' triangles,
+<code>self_collision</code>, + 1 with <code>target_object</code>) x frames x substeps (plus the colliders' and the target's triangles,
 128 per vertex with <code>self_collision</code>, and each moving collider's
 triangles x frames x substeps for its refits) is over 2^28
 (simulate fewer frames per call: the cloth keeps its shape between calls),

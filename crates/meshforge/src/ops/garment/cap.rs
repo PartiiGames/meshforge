@@ -37,13 +37,10 @@
 //!
 //! The sewn mesh is the seam line; the cutting line, `seam_allowance`
 //! outside it, is [`CapPattern::cut_lines`] (for printing the pieces).
-//! Five panels: one 120° front panel (no centre seam) and four 60° ones;
-//! the front panel's (sinusoidal) gore is scaled in height until its sides
-//! are as long as its neighbours' (a seam sews equal lengths), so the
-//! front sits lower and flatter, as a five-panel cap's does. A flat panel
-//! that wide does not lie on a dome: blocked, it is strained more (p95
-//! about 0.10 against 0.02 for six panels) and the crown stands well under
-//! the height asked for.
+//! For five panels, one double-width front replaces two gores. Its
+//! upper centre edges form a dart. Closing it brings both tips to the
+//! crown point while leaving the lower front in one piece. Its two
+//! hem halves trace one parabola with a level tangent at centre front.
 //! No published pattern file is copied: every size comes from the two
 //! inputs and the construction above.
 //!
@@ -96,22 +93,20 @@
 //! [`Cap::positions`], meant to be the rest shape (shape matching and
 //! bending) of the simulation that wears it ([`Cap::cloth_options`]; there
 //! shape matching only damps ripples about a shape the cap reached
-//! itself). The solver takes its rest lengths from that shape too, and the
-//! smoothing leaves the crown shorter than its pattern: soft caps about
-//! 10 % (95th percentile of the edges, [`CapMeasure::p95_compression`]),
-//! structured about 14 %, five panels 9-15 %. Over
-//! [`COMPRESSION_WARNING`] it is in [`Cap::warnings`]; a rest shape apart
-//! from the start shape (pattern lengths, flat bend angles) removes it.
+//! itself). The settle runs at the flat pattern's rest
+//! ([`Cap::cloth_rest`]: the panels' lengths, flat inside each panel), not
+//! at the shaped start, so it gives back the length the relaxation and
+//! smoothing took: about 2 % short (95th percentile of the edges,
+//! [`CapMeasure::p95_compression`]; 14 % structured and 10 % soft when the
+//! rest was the shaped start). Over [`COMPRESSION_WARNING`] it is in
+//! [`Cap::warnings`].
 //!
-//! Measured (3,000 vertices, 58 cm head): structured, crown 0.113 m, front
-//! stand-off 26 mm at 74 mm above the band, 68 % of the back panels on the
-//! head; soft, 0.091 m, 5 mm, all of the crown on the head. Seams: largest
-//! turn 30° structured (one kink on the centre back seam, where the panels
-//! put back on the head meet the blocked front's) and 22° soft; roughness
-//! 0.31 / 0.17 mm on / off the seams structured, 0.14 / 0.12 soft (before
-//! the smoothing: 50° and 70°, 0.63 / 0.20 and 0.93 / 0.65). Five panels:
-//! the scaled 120° front panel's seams still hook at two vertices (134°
-//! structured, 154° soft), a drafting fault (open).
+//! Measured (1,500 vertices, 58 cm head): structured, crown 0.113 m, front
+//! stand-off 27 mm at 74 mm above the band, 13 % of the back panels within
+//! contact of the head (its blocked front holds the crown off the back);
+//! soft, 0.094 m, 12 mm, 55 % of the crown within contact, 6.2 mm mean gap.
+//! Seams: largest turn about 13° structured and 15° soft. Before the
+//! smoothing the relaxation's sawtooth turned 50-70°.
 //!
 //! **Off the head** (`Cap::off_head`): set on a table with no head and no
 //! pins and settled under gravity with the wearing options. Measured (3,000
@@ -133,13 +128,15 @@
 //! gives the same bits on every platform (f64 drafting, `libm`
 //! trigonometry, the solver's fixed order).
 
-use super::tshirt::{relax, render_data, GarmentRender, Level};
+use super::cap_band::Band;
+pub use super::cap_band::BandShape;
+use super::tshirt::{relax, render_data, transfer_sewn, GarmentRender, Level};
 use super::{check_pattern, edge_length, mesh2d, sample, Finish, GarmentError, Panel, PanelEdge, Seam, Seg, Sewn};
 use crate::math::Point3;
 use crate::mesh::Mesh;
 use crate::ops::cloth::presets::{TWILL, TWILL_STRUCTURED};
 use crate::ops::cloth::shape_metrics::{curvature_sign_changes, smooth_residual, VertexLine, RIPPLE_CURVATURE, RIPPLE_SMOOTHING};
-use crate::ops::cloth::{ClothCollider, ClothOptions, ClothSim};
+use crate::ops::cloth::{ClothCollider, ClothOptions, ClothRest, ClothSim, RestPanels};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::f64::consts::PI;
@@ -260,6 +257,14 @@ pub struct CapPattern {
     pub front: Vec<bool>,
     /// Seam allowance for [`CapPattern::cut_lines`] (m).
     pub seam_allowance: f64,
+    /// The band's edges, (panel, edge) (empty, the default: every unsewn
+    /// edge). Named, they must form one loop or one chain; the other
+    /// unsewn edges are free (not pinned, not on the band, not held by the
+    /// shaping): an opening, such as a cap's arched back. A chain's ends
+    /// must be joined by free edges (the opening), and the band ring the
+    /// cap is shaped on is the chain plus the opening's width (the free
+    /// edges' extent along x: panels are drawn with the band along x).
+    pub band: Vec<(usize, usize)>,
 }
 
 /// The crown's profile: a quarter ellipse, radius `r` and height `h`,
@@ -332,10 +337,16 @@ const SIDE_PIECES: usize = 8;
 /// the module docs.
 const SIDE_BLEND: f64 = 0.5;
 
-/// One gore of the crown `(r, h)` covering `alpha` radians: band (straight,
-/// at y = 0), right side up to the tip at (0, L), left side down.
-fn gore(name: &str, prof: &Profile, r: f64, h: f64, alpha: f64, beta: f64) -> Panel {
-    let n = PROFILE_STEPS / SIDE_PIECES;
+// Fraction of the profile sewn as a dart, measured down from the tip.
+// At 3,000 vertices, in a 10–30% sweep, the structured rise stayed within
+// 3%; the front turns (below 20° on both default crowns) were measured at
+// 25% only.
+const FRONT_DART_FROM_TOP: f64 = 0.25;
+
+/// Draft a straight-band gore, or use its side curves to construct
+/// the double-width front with a curved hem and a dart.
+fn gore(name: &str, prof: &Profile, r: f64, h: f64, alpha: f64, dart: bool) -> Panel {
+    let beta = SIDE_BLEND;
     // Half-width w = ρ·α/2 at profile step k; the height in the pattern
     // rises by (1 - β)·ds + β·sqrt(ds² - dw²) per arc length ds.
     let mut yy = vec![0.0f64; PROFILE_STEPS + 1];
@@ -351,17 +362,28 @@ fn gore(name: &str, prof: &Profile, r: f64, h: f64, alpha: f64, beta: f64) -> Pa
         let (dw, sp) = (-r * sn * alpha / 2.0, (r * r * sn * sn + h * h * c * c).sqrt());
         [dw, (1.0 - beta) * sp + beta * (sp * sp - dw * dw).max(0.0).sqrt()]
     };
-    let mut right = Vec::with_capacity(SIDE_PIECES);
-    for j in 0..SIDE_PIECES {
-        let (k0, k1) = (j * n, (j + 1) * n);
-        let d = (prof.phi[k1] - prof.phi[k0]) / 3.0;
-        let (p0, p3, t0, t3) = (pt(k0), pt(k1), tangent(k0), tangent(k1));
-        right.push(Seg::Cubic(
-            p0,
-            [p0[0] + d * t0[0], p0[1] + d * t0[1]],
-            [p3[0] - d * t3[0], p3[1] - d * t3[1]],
-            if j + 1 == SIDE_PIECES { [0.0, p3[1]] } else { p3 },
-        ));
+    let side = |start: usize, end: usize, pieces: usize| {
+        let step = |j| start + (end - start) * j / pieces;
+        let mut right = Vec::with_capacity(pieces);
+        for j in 0..pieces {
+            let (k0, k1) = (step(j), step(j + 1));
+            let d = (prof.phi[k1] - prof.phi[k0]) / 3.0;
+            let (p0, p3, t0, t3) = (pt(k0), pt(k1), tangent(k0), tangent(k1));
+            right.push(Seg::Cubic(
+                p0,
+                [p0[0] + d * t0[0], p0[1] + d * t0[1]],
+                [p3[0] - d * t3[0], p3[1] - d * t3[1]],
+                if k1 == PROFILE_STEPS { [0.0, p3[1]] } else { p3 },
+            ));
+        }
+        right
+    };
+    let right = side(0, PROFILE_STEPS, SIDE_PIECES);
+    if dart {
+        let split = prof.s.partition_point(|&s| s < (1.0 - FRONT_DART_FROM_TOP) * prof.length());
+        let low = side(0, split, SIDE_PIECES / 2);
+        let high = side(split, PROFILE_STEPS, SIDE_PIECES / 2);
+        return five_panel_front(&right, &high, edge_length(&low));
     }
     let left: Vec<Seg> = right.iter().rev().map(|&s| mirror(s)).collect();
     let w0 = r * alpha / 2.0;
@@ -375,82 +397,109 @@ fn gore(name: &str, prof: &Profile, r: f64, h: f64, alpha: f64, beta: f64) -> Pa
     }
 }
 
+/// A segment moved by `f` (an affine map: a Bézier's control points map
+/// with it).
+fn map_seg(s: Seg, f: impl Fn([f64; 2]) -> [f64; 2]) -> Seg {
+    match s {
+        Seg::Line(a, b) => Seg::Line(f(a), f(b)),
+        Seg::Cubic(a, b, c, d) => Seg::Cubic(f(a), f(b), f(c), f(d)),
+    }
+}
+
+/// Keep the upper centre curves and straighten the lower centre seam
+/// into an uncut fold of equal length. This preserves the band-to-tip
+/// path (up to curve fitting error) and both six-panel tip angles.
+fn five_panel_front(right: &[Seg], high: &[Seg], lc: f64) -> Panel {
+    let w0 = right[0].start()[0];
+    let apex = high[0].start();
+    // Rotate about the dart apex, which stays lc above centre front.
+    // The hem to the outer corner Q is a parabola (Q.x t, Q.y t²),
+    // horizontal at the centre so its reflection continues smoothly.
+    let a = [-apex[0], apex[1]];
+    let rotate = |g: f64| {
+        let (c, sn) = (libm::cos(g), libm::sin(g));
+        move |p: [f64; 2]| {
+            let (dx, dy) = (p[0] - a[0], p[1] - a[1]);
+            [c * dx - sn * dy, sn * dx + c * dy + lc]
+        }
+    };
+    let hem = |g| {
+        let q = rotate(g)([w0, 0.0]);
+        Seg::Cubic([0.0, 0.0], [q[0] / 3.0, 0.0], [2.0 * q[0] / 3.0, q[1] / 3.0], q)
+    };
+    // Solve for a sixth of the band using the same arc lengths as sewing.
+    // Start at the straight chord solution and refine by the secant method.
+    let v = [w0 - a[0], -a[1]];
+    let vl = (v[0] * v[0] + v[1] * v[1]).sqrt();
+    let k = (4.0 * w0 * w0 - vl * vl - lc * lc) / (2.0 * lc);
+    let mut prev = libm::asin((k / vl).clamp(-1.0, 1.0)) - libm::atan2(v[1], v[0]);
+    let error = |g| edge_length(&[hem(g)]) - 2.0 * w0;
+    let mut last = error(prev);
+    let mut g = prev - last / lc;
+    for _ in 0..8 {
+        let e = error(g);
+        // Converged, or a flat secant (no further step to take).
+        if e.abs() < 1e-15 || e == last {
+            break;
+        }
+        (prev, last, g) = (g, e, g - e * (g - prev) / (e - last));
+    }
+    debug_assert!(error(g).abs() < 1e-9, "front hem length off by {} m", error(g));
+    let t = rotate(g);
+    let band = hem(g);
+    let right_t: Vec<Seg> = right.iter().map(|&s| map_seg(s, t)).collect();
+    // The right half's notch edge: the centre side above the apex, from
+    // the tip down (the mirror of the right side's upper part, reversed).
+    let notch_r: Vec<Seg> = high.iter().rev().map(|&s| map_seg(mirror(s), t)).collect();
+    let notch_l: Vec<Seg> = notch_r.iter().rev().map(|&s| mirror(s)).collect();
+    let left: Vec<Seg> = right_t.iter().rev().map(|&s| mirror(s)).collect();
+    Panel {
+        name: "front".into(),
+        edges: vec![
+            // Separate hems force a sample at the centre even when the
+            // combined edge would have an odd subdivision count.
+            PanelEdge { name: "band_r".into(), segs: vec![band], finish: Finish::Hem },
+            PanelEdge { name: "right".into(), segs: right_t, finish: Finish::Seam },
+            PanelEdge { name: "notch_r".into(), segs: notch_r, finish: Finish::Seam },
+            PanelEdge { name: "notch_l".into(), segs: notch_l, finish: Finish::Seam },
+            PanelEdge { name: "left".into(), segs: left, finish: Finish::Seam },
+            PanelEdge { name: "band_l".into(), segs: vec![mirror(band)], finish: Finish::Hem },
+        ],
+    }
+}
+
 /// The cap pattern of `p`: six panels `front_l` (centred 30° towards -X),
 /// `front_r`, `side_r` (+X), `back_r`, `back_l`, `side_l`; or five, `front`,
-/// `side_r`, `back_r`, `back_l`, `side_l`. Each has edges `band`, `right`,
+/// `side_r`, `back_r`, `back_l`, `side_l`. Each ordinary gore has edges `band`, `right`,
 /// `left` (right as seen from outside); panel `i`'s right side is sewn to
-/// panel `i + 1`'s left. See the module docs.
+/// panel `i + 1`'s left. The five-panel `front` is one piece with a notch
+/// at its top centre: edges `band_r`, `right`, `notch_r`, `notch_l`, `left`, `band_l`,
+/// its notch edges sewn to each other (the last seam). See the module docs.
 pub fn cap_pattern(p: &CapParams) -> Result<CapPattern, GarmentError> {
     p.validate()?;
     let r = p.circumference as f64 / (2.0 * PI);
     let h = p.crown_height as f64;
     let prof = Profile::new(r, h);
     let third = PI / 3.0;
-    let layout: Vec<(&str, f64, bool)> = match p.panels {
-        CapPanels::Six => vec![
-            ("front_l", third, true),
-            ("front_r", third, true),
-            ("side_r", third, false),
-            ("back_r", third, false),
-            ("back_l", third, false),
-            ("side_l", third, false),
-        ],
-        CapPanels::Five => vec![
-            ("front", 2.0 * third, true),
-            ("side_r", third, false),
-            ("back_r", third, false),
-            ("back_l", third, false),
-            ("side_l", third, false),
-        ],
+    let names: &[&str] = match p.panels {
+        CapPanels::Six => &["front_l", "front_r", "side_r", "back_r", "back_l", "side_l"],
+        CapPanels::Five => &["front", "side_r", "back_r", "back_l", "side_l"],
     };
-    // The 120° front of five panels narrows faster than its arc length near
-    // the tip (α/2 > 1): its sides cannot be true length; it is drawn
-    // sinusoidal and scaled below.
-    let mut panels: Vec<Panel> = layout
-        .iter()
-        .map(|&(n, a, _)| gore(n, &prof, r, h, a, if a < 2.0 { SIDE_BLEND } else { 0.0 }))
+    let panels: Vec<Panel> = names.iter().enumerate()
+        .map(|(i, &n)| gore(n, &prof, r, h, third, i == 0 && p.panels == CapPanels::Five))
         .collect();
-    if p.panels == CapPanels::Five {
-        // The wide front panel's sides must be as long as its neighbours'
-        // (a seam sews equal lengths): its gore, scaled in height until they
-        // are. Its centre is then lower than the crown's profile, so the
-        // front sits flatter, as a five-panel cap's does.
-        let want = edge_length(&panels[1].edges[1].segs);
-        let scaled = |k: f64| -> Panel {
-            let f = |q: [f64; 2]| [q[0], q[1] * k];
-            let mut pn = panels[0].clone();
-            for e in &mut pn.edges {
-                for sg in &mut e.segs {
-                    *sg = match *sg {
-                        Seg::Line(a, b) => Seg::Line(f(a), f(b)),
-                        Seg::Cubic(a, b, c, d) => Seg::Cubic(f(a), f(b), f(c), f(d)),
-                    };
-                }
-            }
-            pn
-        };
-        // The side's length grows with k, from the half base at k = 0 (less
-        // than `want`: the band's radius times π/3 against a side at least
-        // the profile's length) to its full length at k = 1 (more).
-        let (mut lo, mut hi) = (0.0f64, 1.0f64);
-        for _ in 0..60 {
-            let mid = 0.5 * (lo + hi);
-            if edge_length(&scaled(mid).edges[1].segs) < want {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        panels[0] = scaled(0.5 * (lo + hi));
-    }
     let k = panels.len();
-    let seams = (0..k).map(|i| Seam { a: (i, 1), b: ((i + 1) % k, 2) }).collect();
-    Ok(CapPattern {
-        panels,
-        seams,
-        front: layout.iter().map(|l| l.2).collect(),
-        seam_allowance: p.seam_allowance as f64,
-    })
+    let mut seams: Vec<Seam> = (0..k).map(|i| Seam { a: (i, 1), b: ((i + 1) % k, 2) }).collect();
+    let front = match p.panels {
+        CapPanels::Six => vec![true, true, false, false, false, false],
+        CapPanels::Five => {
+            seams[k - 1].b = (0, 4);
+            // The notch, sewn closed: its right edge to its left.
+            seams.push(Seam { a: (0, 2), b: (0, 3) });
+            vec![true, false, false, false, false]
+        }
+    };
+    Ok(CapPattern { panels, seams, front, seam_allowance: p.seam_allowance as f64, band: Vec::new() })
 }
 
 /// Seams whose two edges differ in length by more than this share of the
@@ -462,7 +511,14 @@ pub const SEAM_MISMATCH_TOLERANCE: f64 = 0.01;
 impl CapPattern {
     /// A pattern from its parts (checked by [`cap_from_pattern`]).
     pub fn new(panels: Vec<Panel>, seams: Vec<Seam>, front: Vec<bool>, seam_allowance: f64) -> CapPattern {
-        CapPattern { panels, seams, front, seam_allowance }
+        CapPattern { panels, seams, front, seam_allowance, band: Vec::new() }
+    }
+
+    /// With the band on these (panel, edge) only; the other unsewn edges
+    /// are free ([`CapPattern::band`]).
+    pub fn with_band(mut self, band: Vec<(usize, usize)>) -> CapPattern {
+        self.band = band;
+        self
     }
 
     /// Each seam whose edges' lengths differ by more than
@@ -500,20 +556,33 @@ impl CapPattern {
     /// Per panel, its cutting line: the seam line offset outward by the seam
     /// allowance (corners mitred; a corner sharper than about 50° is
     /// bevelled at twice the allowance), a closed polyline (metres).
+    /// Cut the five-panel dart closed: leave fabric between its tips
+    /// for the fold instead of offsetting into the narrow notch.
     pub fn cut_lines(&self) -> Vec<Vec<[f64; 2]>> {
         let a = self.seam_allowance;
         self.panels
             .iter()
-            .map(|p| {
+            .enumerate()
+            .map(|(pi, p)| {
+                // Bridge the front dart before offsetting. This also works
+                // when the allowance is wider than the entire opening.
+                let mut edges: Vec<&[Seg]> = p.edges.iter().map(|e| e.segs.as_slice()).collect();
+                let bridge;
+                if edges.len() == 6 && p.edges[2].name == "notch_r" && p.edges[3].name == "notch_l"
+                    && self.seams.contains(&Seam { a: (pi, 2), b: (pi, 3) })
+                {
+                    bridge = [Seg::Line(edges[2][0].start(), edges[4][0].start())];
+                    edges[2] = &bridge;
+                    edges.remove(3);
+                }
                 // Each edge sampled about every 2 mm, offset along its
                 // outward normal (right of the direction of travel, as the
                 // outline runs counter-clockwise).
-                let offs: Vec<Vec<[f64; 2]>> = p
-                    .edges
+                let offs: Vec<Vec<[f64; 2]>> = edges
                     .iter()
                     .map(|e| {
-                        let n = ((edge_length(&e.segs) / 0.002).ceil() as usize).max(1);
-                        let s = sample(&e.segs, n);
+                        let n = ((edge_length(e) / 0.002).ceil() as usize).max(1);
+                        let s = sample(e, n);
                         (0..s.len())
                             .map(|i| {
                                 let (i0, i1) = (i.saturating_sub(1), (i + 1).min(s.len() - 1));
@@ -527,13 +596,16 @@ impl CapPattern {
                 let mut out = Vec::new();
                 for (i, e) in offs.iter().enumerate() {
                     out.extend_from_slice(&e[..e.len() - 1]);
+                    if a == 0.0 {
+                        continue;
+                    }
                     // The corner at this edge's end: where the last piece
                     // of this offset edge meets the first of the next.
                     let f = &offs[(i + 1) % offs.len()];
                     let (p0, p1, q0, q1) = (e[e.len() - 2], e[e.len() - 1], f[0], f[1]);
                     let (d1, d2) = ([p1[0] - p0[0], p1[1] - p0[1]], [q1[0] - q0[0], q1[1] - q0[1]]);
                     let den = d1[0] * d2[1] - d1[1] * d2[0];
-                    let corner = p.edges[i].segs.last().map(|s| match *s {
+                    let corner = edges[i].last().map(|s| match *s {
                         Seg::Line(_, b) | Seg::Cubic(_, _, _, b) => b,
                     });
                     let mut joined = false;
@@ -547,9 +619,9 @@ impl CapPattern {
                             }
                         }
                     }
-                    if !joined {
+                    // The next edge already supplies q0, including at wraparound.
+                    if !joined && p1 != q0 {
                         out.push(p1);
-                        out.push(q0);
                     }
                 }
                 out
@@ -649,14 +721,22 @@ pub struct Cap {
     /// Triangles, counter-clockwise seen from outside.
     pub triangles: Vec<[u32; 3]>,
     /// The band loop, in order of increasing azimuth (towards +X from the
-    /// front), starting at panel 0's band.
+    /// front), starting at the first band edge's start: panel 0's band, or
+    /// with a named band ([`CapPattern::band`]) at `band[0]`'s start; with
+    /// an opening the chain, from its start (the band edge no other leads
+    /// into) to its end.
     pub band: Vec<u32>,
     /// Per vertex: on a front panel.
     pub front_vertex: Vec<bool>,
     /// Shaped (and to be simulated) with stiffened front panels.
     pub structured: bool,
-    /// The band's radius (m).
+    /// The band's radius (m): of a round band as long as the pattern's.
     pub band_radius: f32,
+    /// The band's shape it was shaped on ([`cap_from_pattern_on`]).
+    pub band_shape: BandShape,
+    /// The scale the band's shape was given to fit the pattern's band
+    /// length (1 when round).
+    pub band_scale: f32,
     /// The hat block its front was blocked on (structured): positions and
     /// triangles (closed).
     pub block: Option<(Vec<Point3>, Vec<[u32; 3]>)>,
@@ -678,6 +758,12 @@ pub struct Cap {
     pub warnings: Vec<String>,
 }
 
+/// The flat pattern as a cloth rest: the panels' lengths, flat inside each
+/// panel and across the seams.
+fn pattern_rest(sewn: &Sewn) -> ClothRest {
+    ClothRest::from_panels(RestPanels::from_sewn(sewn))
+}
+
 /// Cloth thickness kept from the block (m).
 const CLEAR: f64 = 0.003;
 /// Relaxation sweeps before the solver.
@@ -690,6 +776,15 @@ const STAND_OFF_HEIGHTS: [f64; 4] = [0.2, 0.4, 0.6, 0.8];
 const SETTLE_FRAMES: u32 = 48;
 
 impl Cap {
+    /// The cloth rest for wearing the cap: its flat pattern (the panels'
+    /// lengths, flat inside each panel and across the seams), with shape
+    /// matching keeping [`Cap::positions`]. Use it with
+    /// [`ClothSim::with_rest`] and [`Cap::cloth_options`]; without it a
+    /// wearing simulation rests at the shaped crown's lengths.
+    pub fn cloth_rest(&self) -> ClothRest {
+        pattern_rest(&self.sewn)
+    }
+
     /// Cloth options for wearing the cap (Y-up gravity; the same setup as
     /// `web/cloth/cap.js`): the `twill` preset, 8 substeps, 2 stretch
     /// sweeps; structured: front panels bend x20, stretch x3, shape
@@ -866,62 +961,155 @@ impl Ord for Near {
     }
 }
 
-/// The unsewn edges chained into one loop: (panel, edge) in order, and the
-/// welded vertices along it (each once).
-/// (panel, edge) pairs of the band in order, and its welded vertices.
-type BandLoop = (Vec<(usize, usize)>, Vec<u32>);
+/// The band: its (panel, edge) in order, its welded vertices (each once),
+/// whether it is closed, and with an opening (a chain) the opening's width
+/// and area in the pattern.
+struct BandLoop {
+    order: Vec<(usize, usize)>,
+    verts: Vec<u32>,
+    closed: bool,
+    gap: f64,
+    opening_area: f64,
+}
 
-fn band_loop(pat: &CapPattern, sewn: &Sewn) -> Result<BandLoop, GarmentError> {
+/// (panel, edge) pairs.
+type Edges = Vec<(usize, usize)>;
+
+/// The pattern's band edges ([`CapPattern::band`], else every unsewn edge)
+/// and the free ones, checked.
+fn band_edges(pat: &CapPattern) -> Result<(Edges, Edges), GarmentError> {
+    let seamed: std::collections::BTreeSet<(usize, usize)> = pat.seams.iter().flat_map(|s| [s.a, s.b]).collect();
+    let sewn_edge = |e: (usize, usize)| seamed.contains(&e);
     let mut open = Vec::new();
     for (pi, p) in pat.panels.iter().enumerate() {
         for ei in 0..p.edges.len() {
-            if !pat.seams.iter().any(|s| s.a == (pi, ei) || s.b == (pi, ei)) {
+            if !sewn_edge((pi, ei)) {
                 open.push((pi, ei));
             }
         }
     }
+    if pat.band.is_empty() {
+        return Ok((open, Vec::new()));
+    }
+    let bad = |why: String| GarmentError::BadPattern(format!("the band's edges: {why}"));
+    let edge_count: usize = pat.panels.iter().map(|p| p.edges.len()).sum();
+    if pat.band.len() > edge_count {
+        return Err(bad(format!("{} named for {edge_count} edges in the pattern", pat.band.len())));
+    }
+    let mut named = std::collections::BTreeSet::new();
+    for &(pi, ei) in &pat.band {
+        let Some(p) = pat.panels.get(pi) else {
+            return Err(bad(format!("panel {pi} does not exist")));
+        };
+        let Some(e) = p.edges.get(ei) else {
+            return Err(bad(format!("panel {} has no edge {ei}", p.name)));
+        };
+        if sewn_edge((pi, ei)) {
+            return Err(bad(format!("edge {} of panel {} is sewn", e.name, p.name)));
+        }
+        if !named.insert((pi, ei)) {
+            return Err(bad(format!("edge {} of panel {} is named twice", e.name, p.name)));
+        }
+    }
+    let free = open.into_iter().filter(|e| !named.contains(e)).collect();
+    Ok((pat.band.clone(), free))
+}
+
+fn band_loop(pat: &CapPattern, sewn: &Sewn) -> Result<BandLoop, GarmentError> {
+    let (open, free) = band_edges(pat)?;
     let chain = |&(pi, ei): &(usize, usize)| -> Vec<u32> {
         sewn.edge_points[pi][ei].iter().map(|&l| sewn.panel_vertex[pi][l as usize]).collect()
     };
-    let bad = |why: String| GarmentError::BadPattern(format!("a cap's unsewn edges must form one loop (the band): {why}"));
+    let name = |(pi, ei): (usize, usize)| format!("edge {} of panel {}", pat.panels[pi].edges[ei].name, pat.panels[pi].name);
+    let explicit = !pat.band.is_empty();
+    let bad = |why: String| {
+        GarmentError::BadPattern(if explicit {
+            format!("a cap's band edges must form one loop or one chain: {why}")
+        } else {
+            format!("a cap's unsewn edges must form one loop (the band): {why}")
+        })
+    };
     if open.is_empty() {
         return Err(bad("every edge is sewn".into()));
     }
-    let mut order = vec![open[0]];
+    // Each edge's welded vertices once, and the edges by their first
+    // vertex (in edge order, so the walk below takes the first unused).
+    let by_start = |chains: &[Vec<u32>]| {
+        let mut m: std::collections::BTreeMap<u32, Vec<usize>> = std::collections::BTreeMap::new();
+        for (k, c) in chains.iter().enumerate() {
+            m.entry(c[0]).or_default().push(k);
+        }
+        m
+    };
+    let oc: Vec<Vec<u32>> = open.iter().map(chain).collect();
+    let open_at = by_start(&oc);
+    // A chain starts at the edge no other band edge leads into (named
+    // bands only; the unsewn edges must close).
+    let ends: std::collections::BTreeSet<u32> = oc.iter().map(|c| c[c.len() - 1]).collect();
+    let starts: Vec<usize> = (0..open.len()).filter(|&k| !ends.contains(&oc[k][0])).collect();
+    if starts.len() > 1 || (!explicit && !starts.is_empty()) {
+        return Err(bad(format!("they form {} pieces ({} starts one)", starts.len().max(2), name(open[starts[0]]))));
+    }
+    let s0 = starts.first().copied().unwrap_or(0);
+    let mut order = vec![open[s0]];
     let mut used = vec![false; open.len()];
-    used[0] = true;
-    let first = chain(&open[0])[0];
+    used[s0] = true;
+    let first = oc[s0][0];
     let mut verts: Vec<u32> = Vec::new();
-    loop {
-        let c = chain(order.last().unwrap());
+    let mut cur = s0;
+    let closed = loop {
+        let c = &oc[cur];
         verts.extend_from_slice(&c[..c.len() - 1]);
         let end = c[c.len() - 1];
         if end == first {
-            break;
+            break true;
         }
-        let next = (0..open.len()).find(|&k| !used[k] && chain(&open[k])[0] == end);
-        match next {
+        match open_at.get(&end).and_then(|ks| ks.iter().copied().find(|&k| !used[k])) {
             Some(k) => {
                 used[k] = true;
                 order.push(open[k]);
+                cur = k;
             }
-            None => {
-                let (pi, ei) = order[order.len() - 1];
+            None if !starts.is_empty() => {
+                verts.push(end);
+                break false;
+            }
+            None => return Err(bad(format!("{} ends where no other unsewn edge starts", name(order[order.len() - 1])))),
+        }
+    };
+    if let Some(k) = used.iter().position(|u| !u) {
+        return Err(bad(format!("{} is on a second {}", name(open[k]), if closed { "loop" } else { "piece" })));
+    }
+    // A chain: the free edges from its end back to its start are the
+    // opening; its width is their extent along x, its area theirs above
+    // the lower of their ends.
+    let (mut gap, mut opening_area) = (0.0, 0.0);
+    if !closed {
+        let fc: Vec<Vec<u32>> = free.iter().map(chain).collect();
+        let free_at = by_start(&fc);
+        let (mut at, target) = (*verts.last().unwrap(), verts[0]);
+        let mut seen = vec![false; free.len()];
+        while at != target {
+            let Some(k) = free_at.get(&at).and_then(|ks| ks.iter().copied().find(|&k| !seen[k])) else {
                 return Err(bad(format!(
-                    "edge {} of panel {} ends where no other unsewn edge starts",
-                    pat.panels[pi].edges[ei].name, pat.panels[pi].name
+                    "the band is a chain, and the free edges from its end ({}) do not lead back to its start: the opening must be closed by free edges",
+                    name(order[order.len() - 1])
                 )));
-            }
+            };
+            seen[k] = true;
+            let (pi, ei) = free[k];
+            let pts = sample(&pat.panels[pi].edges[ei].segs, 64);
+            let (a, b) = (pts[0], pts[pts.len() - 1]);
+            gap += (b[0] - a[0]).abs();
+            let y0 = a[1].min(b[1]);
+            opening_area += pts.windows(2).map(|w| 0.5 * (w[0][1] + w[1][1] - 2.0 * y0) * (w[1][0] - w[0][0])).sum::<f64>().abs();
+            at = fc[k][fc[k].len() - 1];
+        }
+        if gap < 1e-3 {
+            return Err(bad(format!("the opening between the band's ends is {gap} m wide along x (at least 1 mm)")));
         }
     }
-    if let Some(k) = used.iter().position(|u| !u) {
-        let (pi, ei) = open[k];
-        return Err(bad(format!(
-            "edge {} of panel {} is on a second loop",
-            pat.panels[pi].edges[ei].name, pat.panels[pi].name
-        )));
-    }
-    Ok((order, verts))
+    Ok(BandLoop { order, verts, closed, gap, opening_area })
 }
 
 /// Height of the built-in head form's top above the band, over the band's
@@ -951,11 +1139,15 @@ pub struct CapHead {
     band_radius: f64,
     b: f64,
     yc: f64,
+    /// The band's shape it is mapped onto (round by default).
+    band: Band,
 }
 
 impl CapHead {
-    /// The head form for a band of radius `r` (m).
-    pub(crate) fn new(r: f64) -> CapHead {
+    /// The head form for `band`: the round form of its length, mapped onto
+    /// its shape.
+    pub(crate) fn on(band: &Band) -> CapHead {
+        let r = band.r;
         let r0 = r - CLEAR;
         let (top, d) = (HEAD_TOP * r, HEAD_EQUATOR * r);
         let b = top + d;
@@ -984,19 +1176,43 @@ impl CapHead {
                 t.push([id(k, j), id(k + 1, j + 1), id(k + 1, j)]);
             }
         }
-        CapHead { positions: v, triangles: t, top: top as f32, a, band_radius: r, b, yc: -d }
+        if !band.round() {
+            for q in &mut v {
+                let m = band.map([q[0] as f64, q[1] as f64, q[2] as f64]);
+                *q = [m[0] as f32, m[1] as f32, m[2] as f32];
+            }
+        }
+        CapHead { positions: v, triangles: t, top: top as f32, a, band_radius: r, b, yc: -d, band: band.clone() }
     }
-    /// The head's radius at height `y` (0 above its top).
+    /// The head's distance from its axis at height `y` straight in front
+    /// (+Z; 0 above its top).
     pub fn radius_at(&self, y: f64) -> f64 {
-        self.a * (1.0 - ((y - self.yc) / self.b).powi(2)).max(0.0).sqrt()
+        self.band.k(0.0) * self.a * (1.0 - ((y - self.yc) / self.b).powi(2)).max(0.0).sqrt()
     }
     /// The profile from the band to the top.
     fn profile(&self) -> Profile {
         Profile::arc(self.a, self.b, self.yc, libm::asin(-self.yc / self.b))
     }
     /// Distance from `q` to the head's surface (negative inside), in the
-    /// meridian plane through `q`.
+    /// meridian plane through `q` (on a band that is not round, measured
+    /// on the round form and scaled back by the band's radius there along
+    /// the direction to the surface: within the shape's radius change
+    /// over the distance, a fraction of a millimetre near the head).
     pub fn distance(&self, q: [f64; 3]) -> f64 {
+        if self.band.round() {
+            return self.distance_round(q);
+        }
+        let u = self.band.unmap(q);
+        let d = self.distance_round(u);
+        let k = self.band.k(libm::atan2(q[0], q[2]));
+        // The direction from the round form's centre: its horizontal part
+        // scales by k.
+        let (rho, y) = ((u[0] * u[0] + u[2] * u[2]).sqrt() / self.a, (u[1] - self.yc) / self.b);
+        let l = (rho * rho + y * y).sqrt();
+        let (h, v) = if l > 1e-12 { (rho / l, y / l) } else { (0.0, 1.0) };
+        d * ((h * k).powi(2) + v * v).sqrt()
+    }
+    fn distance_round(&self, q: [f64; 3]) -> f64 {
         let (rho, y) = ((q[0] * q[0] + q[2] * q[2]).sqrt(), q[1] - self.yc);
         let p = |t: f64| (self.a * libm::cos(t), self.b * libm::sin(t));
         let d2 = |t: f64| {
@@ -1266,7 +1482,40 @@ fn seam_turn(x: &[[f64; 3]], chains: &[Vec<u32>]) -> f64 {
 /// `structured` stiffens the front panels; about `target_vertices`
 /// vertices (500..=50000).
 pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32) -> Result<Cap, GarmentError> {
+    cap_from_pattern_on(pat, structured, target_vertices, &BandShape::Round)
+}
+
+/// As [`cap_from_pattern`], on a band of the given shape (an oval, or any
+/// closed curve round the Y axis: [`BandShape`]), scaled to the pattern's
+/// band length: the head form, the hat block and the placement follow it.
+/// `BandShape::Round` is [`cap_from_pattern`], bit for bit.
+pub fn cap_from_pattern_on(pat: &CapPattern, structured: bool, target_vertices: u32, band_shape: &BandShape) -> Result<Cap, GarmentError> {
     check_vertices(target_vertices)?;
+    // Before any meshing: a bad shape is refused at once.
+    band_shape.validate()?;
+    // Two levels, as the T-shirt: the shaping (relaxations, smoothing, the
+    // block and the head settles) is tuned at SHAPE_VERTICES and its sweep
+    // counts do not scale with the mesh (a finer crown relaxed the same
+    // number of sweeps caved in at the back), so a finer cap is shaped and
+    // settled at that resolution and carried over in pattern space: each
+    // fine vertex is placed inside its coarse triangle, kept off the head
+    // and not settled again (no finer drape or ripple; its
+    // settle_frames is the coarse run's).
+    if target_vertices > SHAPE_VERTICES {
+        let coarse = shape_cap(pat, structured, SHAPE_VERTICES, band_shape, None)?;
+        return shape_cap(pat, structured, target_vertices, band_shape, Some(&coarse));
+    }
+    shape_cap(pat, structured, target_vertices, band_shape, None)
+}
+
+/// Vertices a cap is shaped at (see [`cap_from_pattern_on`]); the default
+/// cap's resolution.
+const SHAPE_VERTICES: u32 = 3000;
+
+/// The cap of `pat` at `target_vertices`, shaped from scratch, or (with
+/// `from`) taking a coarser cap's settled shape, carried over and kept off
+/// the head, not settled again.
+fn shape_cap(pat: &CapPattern, structured: bool, target_vertices: u32, band_shape: &BandShape, from: Option<&Cap>) -> Result<Cap, GarmentError> {
     check_pattern(&pat.panels, &pat.seams)?;
     if pat.front.len() != pat.panels.len() {
         return Err(GarmentError::BadPattern(format!(
@@ -1282,16 +1531,12 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
     // it can take (the block's test below, on the pattern's own band
     // length). Too little cloth is found after sewing, where a band that
     // is not one loop (and so not the length summed here) is named first.
-    let flat_band: f64 = pat
-        .panels
-        .iter()
-        .enumerate()
-        .flat_map(|(pi, p)| p.edges.iter().enumerate().map(move |(ei, e)| (pi, ei, e)))
-        .filter(|&(pi, ei, _)| !pat.seams.iter().any(|s| s.a == (pi, ei) || s.b == (pi, ei)))
-        .map(|(_, _, e)| edge_length(&e.segs))
-        .sum();
+    let flat_band: f64 = band_edges(pat)?.0.iter().map(|&(pi, ei)| edge_length(&pat.panels[pi].edges[ei].segs)).sum();
     if flat_band.is_nan() || flat_band <= 0.05 {
-        return Err(GarmentError::BadPattern(format!("the band (the unsewn edges) is {flat_band} m long (at least 0.05)")));
+        return Err(GarmentError::BadPattern(format!(
+            "the band ({}) is {flat_band} m long (at least 0.05)",
+            if pat.band.is_empty() { "the unsewn edges" } else { "its edges" }
+        )));
     }
     let area = pattern_area(pat);
     {
@@ -1306,27 +1551,47 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
     let level = Level::new(&pat.panels, &pat.seams, target_vertices)?;
     let sewn = &level.sewn;
     let nv = sewn.vertex_count;
-    let (order, band) = band_loop(pat, sewn)?;
+    let BandLoop { order, verts: band, closed, gap, opening_area } = band_loop(pat, sewn)?;
 
     // Band positions along the loop (pattern lengths), and the front centre.
-    let mut arc = vec![0.0f64; band.len()];
+    // A chain (an opening) has its last vertex too, and the ring it is
+    // shaped on is the chain plus the opening's width.
+    let mut arc = vec![0.0f64; band.len() + 1];
     let mut edge_mid: Vec<(f64, f64, usize)> = Vec::new(); // (mid arc, length, panel)
     {
         let mut k = 0usize;
         let mut acc = 0.0;
+        // Keep the established accumulation order for straight-sided bands.
+        let straight = order.iter().all(|&(pi, ei)| matches!(pat.panels[pi].edges[ei].segs.as_slice(), [Seg::Line(..)]));
         for &(pi, ei) in &order {
             let pts = &sewn.edge_points[pi][ei];
             let start = acc;
-            for w in pts.windows(2) {
-                arc[k] = acc;
-                let (a, b) = (sewn.panel_points[pi][w[0] as usize], sewn.panel_points[pi][w[1] as usize]);
-                acc += ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
-                k += 1;
+            if straight {
+                for w in pts.windows(2) {
+                    arc[k] = acc;
+                    let (a, b) = (sewn.panel_points[pi][w[0] as usize], sewn.panel_points[pi][w[1] as usize]);
+                    acc += ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
+                    k += 1;
+                }
+            } else {
+                // Sewing samples each edge at equal arc lengths. Summing
+                // chords instead would shorten a curved hem at coarse meshes.
+                let length = edge_length(&pat.panels[pi].edges[ei].segs);
+                let n = pts.len() - 1;
+                for i in 0..n {
+                    arc[k] = start + length * (i as f64 / n as f64);
+                    k += 1;
+                }
+                acc += length;
             }
             edge_mid.push(((start + acc) / 2.0, acc - start, pi));
         }
+        if !closed {
+            arc[k] = acc;
+            k += 1;
+        }
         arc.truncate(k);
-        arc.push(acc); // total, used below
+        arc.push(acc + gap); // total, used below
     }
     let circ = arc.pop().unwrap_or(0.0);
     if circ.is_nan() || circ <= 0.05 {
@@ -1342,8 +1607,11 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
     }
     let front_angle = if sx * sx + sy * sy > 0.0 { libm::atan2(sy, sx) } else { 0.0 };
     let r = circ / (2.0 * PI);
+    let shape = Band::new(band_shape, circ)?;
 
-    // The block's height: the half spheroid with the panels' area.
+    // The block's height: the half spheroid with the panels' area (and
+    // an opening's, as if it were cloth).
+    let area = area + opening_area;
     let (lo_h, hi_h) = (0.2 * r, 4.0 * r);
     let (amin, amax) = (Profile::new(r, lo_h).area(), Profile::new(r, hi_h).area());
     if !(amin..=amax).contains(&area) {
@@ -1375,7 +1643,13 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
     let mut on_band = vec![false; nv];
     let mut heap = BinaryHeap::new();
     for (k, &v) in band.iter().enumerate() {
-        let a = to_angle(arc[k]) - front_angle;
+        // Round: the band's angle; else its azimuth at that share of the
+        // band's length along the shape.
+        let a = if shape.round() {
+            to_angle(arc[k]) - front_angle
+        } else {
+            shape.azimuth_at(arc[k] / circ - front_angle / (2.0 * PI))
+        };
         dist[v as usize] = 0.0;
         dir[v as usize] = [libm::sin(a), libm::cos(a)];
         on_band[v as usize] = true;
@@ -1420,6 +1694,8 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
         let (sn, c) = if l > 1e-12 { (dir[v][0] / l, dir[v][1] / l) } else { (0.0, 1.0) };
         [rho * sn, y, rho * c]
     };
+    // Placed on the band's shape.
+    let place_on = |prof: &Profile, scale: f64, v: usize| shape.map(place(prof, scale, v));
     let tris = &sewn.triangles;
     let nb = neighbours(nv, tris);
     let idx: Vec<u32> = tris.iter().flatten().copied().collect();
@@ -1462,10 +1738,10 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
 
     // Structured: the whole crown blocked on the hat block, the front
     // panels stiffened; then settled on the head below.
-    let head = CapHead::new(r);
+    let head = CapHead::on(&shape);
     let head_col = ClothCollider::from_triangles(head.positions.clone(), head.triangles.clone())
         .ok_or_else(|| GarmentError::Shape("head", "no triangles".into()))?;
-    let mut x: Vec<[f64; 3]> = (0..nv).map(|v| place(&prof, 1.0, v)).collect();
+    let mut x: Vec<[f64; 3]> = (0..nv).map(|v| place_on(&prof, 1.0, v)).collect();
     // A custom pattern can sew into a mesh that is not a valid surface
     // (check_pattern checks outlines and seams, not how the sewn panels
     // meet): checked once here, before shaping, as the pattern's fault.
@@ -1475,63 +1751,97 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
         return Err(GarmentError::BadPattern("the sewn cap is not manifold".into()));
     }
     drop(placed);
-    let mut block_frames = 0;
-    let mut block_mesh_out = None;
-    // On the head form, compressed along the cloth so its crown point is
-    // the head's top (the vertices `keep` says, and the band, stay).
-    let hprof = head.profile();
-    let reach = dist.iter().copied().fold(0.0, f64::max);
-    let scale = if reach > 0.0 { hprof.length() / reach } else { 1.0 };
-    let seat = |x: &mut [[f64; 3]], keep: &[bool]| {
+    let (block_frames, block_mesh_out) = if let Some(c) = from {
+        // A coarser cap's settled shape, carried over in pattern space (the
+        // band stays where it was placed: on the band's shape), then kept
+        // off the head form.
+        let xc: Vec<[f64; 3]> = c.positions.iter().map(|q| [q[0] as f64, q[1] as f64, q[2] as f64]).collect();
+        let xt = transfer_sewn(&c.sewn, &xc, sewn)?;
         for v in 0..nv {
-            if !on_band[v] && !keep[v] {
-                let q = place(&hprof, scale, v);
-                let l = (q[0] * q[0] + q[2] * q[2]).sqrt();
-                let k = if l > 1e-12 { (l + CLEAR) / l } else { 1.0 };
-                x[v] = [q[0] * k, q[1] + if l > 1e-12 { 0.0 } else { CLEAR }, q[2] * k];
+            if !on_band[v] {
+                x[v] = xt[v];
             }
         }
-    };
-    if structured {
-        let (bpos, btris) = block_mesh(r - CLEAR, hgt - CLEAR);
-        let block = ClothCollider::from_triangles(bpos.clone(), btris.clone())
-            .ok_or_else(|| GarmentError::Shape("block", "no triangles".into()))?;
-        relax(&mut x, &level.edges, &band, std::slice::from_ref(&block), CLEAR, RELAX_ITERATIONS);
-        let mut sim = ClothSim::new(&mesh_of(&x)?, &band, &solver(true)).map_err(sim_err)?;
-        block_frames = sim.run(SETTLE_FRAMES, true, &[&block]).map_err(sim_err)?;
-        for (v, q) in sim.positions().iter().enumerate() {
-            x[v] = [q[0] as f64, q[1] as f64, q[2] as f64];
-        }
-        block_mesh_out = Some((bpos, btris));
-        // Only the stiffened front holds the blocked shape: the other
-        // panels are put back on the head and relaxed there, the front
-        // and the band held, as a soft crown's are.
-        seat(&mut x, &front_vertex);
-        let mut held: Vec<u32> = band.clone();
-        held.extend((0..nv as u32).filter(|&v| front_vertex[v as usize] && !on_band[v as usize]));
-        relax(&mut x, &level.edges, &held, std::slice::from_ref(&head_col), CLEAR, HEAD_RELAX_ITERATIONS);
+        relax(&mut x, &level.edges, &band, std::slice::from_ref(&head_col), CLEAR, 0);
+        (c.measure.settle_frames, c.block.clone())
     } else {
-        // Soft: never blocked. Put on the head form and relaxed to its
-        // pattern lengths with the head pushing out: the head fills the
-        // cap, and where the cloth is longer than the head it stands off.
-        seat(&mut x, &vec![false; nv]);
-        relax(&mut x, &level.edges, &band, std::slice::from_ref(&head_col), CLEAR, HEAD_RELAX_ITERATIONS);
-    }
-    // Smoothed (see SMOOTH_PASSES), then kept off the head form.
-    smooth_normal(&mut x, tris, &nb, &on_band, SMOOTH_PASSES);
-    relax(&mut x, &level.edges, &band, std::slice::from_ref(&head_col), CLEAR, 0);
-    // Settled on the head under gravity, the band pinned, no shape matching
-    // but the structured front's: what holds the crown up is its pattern
-    // lengths, the cloth's bending and the head.
+        let mut block_frames = 0;
+        let mut block_mesh_out = None;
+        // On the head form, compressed along the cloth so its crown point is
+        // the head's top (the vertices `keep` says, and the band, stay).
+        let hprof = head.profile();
+        let reach = dist.iter().copied().fold(0.0, f64::max);
+        let scale = if reach > 0.0 { hprof.length() / reach } else { 1.0 };
+        let seat = |x: &mut [[f64; 3]], keep: &[bool]| {
+            for v in 0..nv {
+                if !on_band[v] && !keep[v] {
+                    let q = place(&hprof, scale, v);
+                    let l = (q[0] * q[0] + q[2] * q[2]).sqrt();
+                    let k = if l > 1e-12 { (l + CLEAR) / l } else { 1.0 };
+                    x[v] = shape.map([q[0] * k, q[1] + if l > 1e-12 { 0.0 } else { CLEAR }, q[2] * k]);
+                }
+            }
+        };
+        if structured {
+            let (mut bpos, btris) = block_mesh(r - CLEAR, hgt - CLEAR);
+            if !shape.round() {
+                for q in &mut bpos {
+                    let m = shape.map([q[0] as f64, q[1] as f64, q[2] as f64]);
+                    *q = [m[0] as f32, m[1] as f32, m[2] as f32];
+                }
+            }
+            let block = ClothCollider::from_triangles(bpos.clone(), btris.clone())
+                .ok_or_else(|| GarmentError::Shape("block", "no triangles".into()))?;
+            relax(&mut x, &level.edges, &band, std::slice::from_ref(&block), CLEAR, RELAX_ITERATIONS);
+            let mut sim = ClothSim::new(&mesh_of(&x)?, &band, &solver(true)).map_err(sim_err)?;
+            block_frames = sim.run(SETTLE_FRAMES, true, &[&block]).map_err(sim_err)?;
+            for (v, q) in sim.positions().iter().enumerate() {
+                x[v] = [q[0] as f64, q[1] as f64, q[2] as f64];
+            }
+            block_mesh_out = Some((bpos, btris));
+            // Only the stiffened front holds the blocked shape: the other
+            // panels are put back on the head and relaxed there, the front
+            // and the band held, as a soft crown's are.
+            seat(&mut x, &front_vertex);
+            let mut held: Vec<u32> = band.clone();
+            held.extend((0..nv as u32).filter(|&v| front_vertex[v as usize] && !on_band[v as usize]));
+            relax(&mut x, &level.edges, &held, std::slice::from_ref(&head_col), CLEAR, HEAD_RELAX_ITERATIONS);
+        } else {
+            // Soft: never blocked. Put on the head form and relaxed to its
+            // pattern lengths with the head pushing out: the head fills the
+            // cap, and where the cloth is longer than the head it stands off.
+            seat(&mut x, &vec![false; nv]);
+            relax(&mut x, &level.edges, &band, std::slice::from_ref(&head_col), CLEAR, HEAD_RELAX_ITERATIONS);
+        }
+        // Smoothed (see SMOOTH_PASSES), then kept off the head form.
+        smooth_normal(&mut x, tris, &nb, &on_band, SMOOTH_PASSES);
+        relax(&mut x, &level.edges, &band, std::slice::from_ref(&head_col), CLEAR, 0);
+        (block_frames, block_mesh_out)
+    };
     let mesh = mesh_of(&x)?;
-    let mut o = solver(structured);
-    if structured {
-        // The blocked front holds its shape while the rest settles.
-        o.shape_stiffness = front_vertex.iter().map(|&f| if f { 1e5 } else { 0.0 }).collect();
-    }
-    let mut sim = ClothSim::new(&mesh, &band, &o).map_err(sim_err)?;
-    let settle_frames = block_frames + sim.run(SETTLE_FRAMES, true, &[&head_col]).map_err(sim_err)?;
-    let positions = sim.positions().to_vec();
+    let (positions, settle_frames) = if from.is_some() {
+        // Settled already, at the coarser level. Not settled again here:
+        // plain twill (no shape matching) needs its substeps to grow with
+        // the vertex count to hold up at this resolution (a 12k-vertex
+        // crown at 32 substeps caved in at the back; at 128 it held, at
+        // 15 times the cost), and the carried shape is the same crown.
+        (super::to_points(&x), block_frames)
+    } else {
+        // Settled on the head under gravity, the band pinned, no shape
+        // matching but the structured front's: what holds the crown up is
+        // its pattern lengths, the cloth's bending and the head.
+        let mut o = solver(structured);
+        if structured {
+            // The blocked front holds its shape while the rest settles.
+            o.shape_stiffness = front_vertex.iter().map(|&f| if f { 1e5 } else { 0.0 }).collect();
+        }
+        // At rest in the flat pattern (cut cloth: the panels' lengths,
+        // flat inside each panel), so the settle gives back what the
+        // relaxation and smoothing above took from the crown's lengths.
+        let mut sim = ClothSim::with_rest(&mesh, &pattern_rest(sewn), &band, &o).map_err(sim_err)?;
+        let ran = sim.run(SETTLE_FRAMES, true, &[&head_col]).map_err(sim_err)?;
+        (sim.positions().to_vec(), block_frames + ran)
+    };
     let xs: Vec<[f64; 3]> = positions.iter().map(|q| [q[0] as f64, q[1] as f64, q[2] as f64]).collect();
 
     // Measures.
@@ -1581,9 +1891,11 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
     let smooth: Vec<Point3> = xs
         .iter()
         .map(|q| {
+            let q = shape.unmap(*q);
             let e = ((q[0] * q[0] + q[2] * q[2]) / (r * r) + q[1].max(0.0).powi(2) / (hgt * hgt)).sqrt();
             let k = if e > 1e-9 { 1.0 / e } else { 1.0 };
-            [(q[0] * k) as f32, (q[1].max(0.0) * k + q[1].min(0.0)) as f32, (q[2] * k) as f32]
+            let m = shape.map([q[0] * k, q[1].max(0.0) * k + q[1].min(0.0), q[2] * k]);
+            [m[0] as f32, m[1] as f32, m[2] as f32]
         })
         .collect();
     let free: Vec<u32> = (0..nv as u32).filter(|&v| !on_band[v as usize]).collect();
@@ -1668,6 +1980,8 @@ pub fn cap_from_pattern(pat: &CapPattern, structured: bool, target_vertices: u32
         front_vertex,
         structured,
         band_radius: r as f32,
+        band_shape: band_shape.clone(),
+        band_scale: shape.scale as f32,
         block: block_mesh_out,
         head,
         render,

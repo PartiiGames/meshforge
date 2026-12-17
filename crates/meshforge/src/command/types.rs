@@ -1615,6 +1615,10 @@ pub enum Command {
         /// and warn).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         strict_seams: Option<bool>,
+        /// Cap: the band's shape, `{oval: [half_x, half_z]}` or `{curve:
+        /// [[x, z], ...]}` (default round), scaled to the band's length.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        band_shape: Option<serde_json::Value>,
         /// Tshirt: waist shaping, `boxy` (default), `regular` or `slim`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fit: Option<GarmentFitArg>,
@@ -2022,6 +2026,15 @@ pub enum Command {
         /// the outside, as on a ball). Default: as `rest_bend`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seam_bend_deg: Option<f32>,
+        /// Which angle picks each hinge's bending model: `target` (its
+        /// rest angle; default) or `start` (isometric only where the start
+        /// is flat too, so a hinge bent at the start keeps the dihedral
+        /// model and bends towards its rest). Needs rest angles other than
+        /// the start's: refused when the rest angles resolve to `start`
+        /// (no rest, or `rest_bend: "start"`) and no `seam_bend_deg` is
+        /// given.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bend_model_from: Option<ClothBendModelFrom>,
         /// Edges furthest from their rest length the reply lists (default
         /// 0: none; replies stay short unless asked).
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2031,6 +2044,23 @@ pub enum Command {
         /// capped and charged to the call's work budget).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         check_crossings: Option<bool>,
+        /// A target surface the cloth is pulled towards (an object: its
+        /// evaluated mesh, as a collider's): each substep every vertex
+        /// within `target_max_dist` is drawn towards its closest point by a
+        /// critically damped spring along that direction (rate
+        /// `target_strength`), before the contact pass. For settling a garment inside a fixed
+        /// outside shape: its folds stay its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_object: Option<String>,
+        /// The pull's rate (1/s; default 20; 0 = off).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_strength: Option<f32>,
+        /// Only vertices this close to the target are pulled (m; default 0.05).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_max_dist: Option<f32>,
+        /// Per-region multipliers of `target_strength` (default 1 everywhere).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_regions: Option<Vec<ClothTargetRegion>>,
         /// Where it runs (builds with the `gpu` feature): `cpu` (default,
         /// deterministic), `gpu` (any adapter, software ones included) or
         /// `auto` (the GPU only on real hardware and a big enough cloth).
@@ -2661,6 +2691,17 @@ pub enum ClothRestBend {
     RestObject,
 }
 
+/// `cloth_simulate` bending model choice (`bend_model_from`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ClothBendModelFrom {
+    /// The rest (target) angle.
+    Target,
+    /// The start's angle and the rest's.
+    Start,
+}
+
 /// `cloth_simulate` fabric preset: density (kg/m²), stretch, shear (N/m),
 /// bending stiffness (N·m) and damping (1/s). Cotton, silk, denim,
 /// leather and rubber are Blender's cloth presets of those names and wool a
@@ -2817,6 +2858,10 @@ pub struct ClothInfo {
     /// Deepest of them (m).
     #[serde(default, skip_serializing_if = "is_zero_f32")]
     pub max_penetration: f32,
+    /// With `target_object`: the free vertices' distance to its surface
+    /// at the end (m).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_distance: Option<ClothTargetDistance>,
     /// The colliders.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub colliders: Vec<String>,
@@ -2882,6 +2927,29 @@ pub struct ClothCrossings {
     /// stopped one, and the counts are lower bounds.
     #[serde(default = "yes")]
     pub complete: bool,
+}
+
+/// `cloth_simulate` `target_regions`: a part of the cloth pulled harder or
+/// softer towards `target_object`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClothTargetRegion {
+    /// The region's vertices (faces pick their vertices).
+    pub select: Selector,
+    /// Multiplier of `target_strength` there (0 = not pulled; at most 1000).
+    pub weight: f32,
+}
+
+/// `cloth_simulate` `target_object`: how far the cloth ended from the
+/// target's surface, over its free vertices (m).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ClothTargetDistance {
+    /// Mean distance.
+    pub mean: f32,
+    /// 95th percentile.
+    pub p95: f32,
+    /// Largest.
+    pub max: f32,
 }
 
 /// `cloth_simulate` `regions`: a part of the cloth with its own stiffness.
@@ -4088,6 +4156,11 @@ pub struct GarmentInfo {
     /// version).
     #[serde(default)]
     pub neck_stretch: f32,
+    /// Cap: every pattern edge's welded vertex ids, start to end, keyed
+    /// `panel.edge` (each edge's points as meshed: about the edge's length
+    /// over `spacing`, so a few thousand ids in all at the largest cap).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub edges: std::collections::BTreeMap<String, Vec<u32>>,
     /// Cap: the shaped cap measured against its pattern and the head.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cap: Option<CapInfo>,
@@ -4110,8 +4183,13 @@ pub struct CapInfo {
     pub block_height: f32,
     /// Band to the cap's highest point.
     pub crown_height: f32,
-    /// Band radius (the band is this circle at y = 0).
+    /// Band radius: of a round band as long as the pattern's (the band is
+    /// this circle at y = 0 unless `band_shape` gave another shape).
     pub band_radius: f32,
+    /// With `band_shape`: the scale its shape was given to fit the
+    /// pattern's band length (1 = the size given).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub band_scale: Option<f32>,
     /// Per seam: name `panel.edge+panel.edge`, flat lengths of both edges, sewn length.
     pub seams: Vec<CapSeamInfo>,
     /// Ripple against the smooth crown: RMS and largest smooth residual (m).

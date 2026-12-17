@@ -29,13 +29,14 @@
 //! trigonometry goes through `libm`, not the platform's maths library).
 
 mod cap;
+mod cap_band;
 mod form;
 mod mesh2d;
 mod tshirt;
 pub mod walker;
 
 pub use cap::{
-    cap, cap_from_pattern, cap_pattern, Cap, CapHead, CapMeasure, CapOffHead, CapPanels, CapParams, CapPattern,
+    cap, cap_from_pattern, cap_from_pattern_on, cap_pattern, BandShape, Cap, CapHead, CapMeasure, CapOffHead, CapPanels, CapParams, CapPattern,
     SeamMeasure, COMPRESSION_WARNING, MAX_CAP_VERTICES, OFF_HEAD_FRAMES, SEAM_MISMATCH_TOLERANCE, SEAM_TURN_WARNING,
     SOFT_CROWN_HEIGHT,
 };

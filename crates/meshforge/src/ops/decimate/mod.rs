@@ -494,7 +494,7 @@ fn decimate_with(
         .iter()
         .map(|t| t.map(|w| wvert[w as usize]))
         .collect();
-    let tw = flat.tris.clone();
+    let tw = flat.tris;
     let triangles_before = tv.len();
 
     // Normalised positions: centred, unit bounding-box diagonal.

@@ -16,7 +16,8 @@
 //!   [`sew_panels`](crate::ops::garment::sew_panels)).
 //! - [`RestMetric::Positions`]: a rest mesh of the same topology.
 //! - [`RestBend::Flat`]: every hinge flat at rest (cut cloth); with it
-//!   every hinge takes the isometric bending model, the cheaper one.
+//!   every hinge takes the isometric bending model, the cheaper one, by
+//!   default ([`BendModel::Start`] keeps hinges bent at the start dihedral).
 //! - [`ClothRest::seam_bend`]: the rest angle across seams (hinges whose
 //!   two triangles are in different panels).
 //! - [`ClothRest::shape`]: the shape that shape matching keeps (a cap's
@@ -56,6 +57,26 @@ pub struct ClothRest {
     /// shape matching follow this shape (the start's by default), never
     /// `metric` or `bend`: a pattern rest leaves them at the start shape.
     pub shape: Option<Vec<Point3>>,
+    /// Which angle picks each hinge's bending model (default
+    /// [`BendModel::Target`]: today's).
+    pub bend_model: BendModel,
+}
+
+/// Which angle picks a hinge's bending model. A hinge flat at rest takes
+/// the cheaper isometric model (quadratic in the bending, exact for a flat
+/// rest); any other the dihedral model, which bends towards its rest angle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BendModel {
+    /// The rest (target) angle: every hinge flat at rest is isometric,
+    /// however bent it starts (a flat `bend` makes them all isometric).
+    #[default]
+    Target,
+    /// The start: isometric only where both the rest angle and the
+    /// start's angle (the [`ClothRest::shape`]'s, when given) are flat; a
+    /// hinge bent at the start but flat at rest keeps the dihedral model
+    /// and bends towards flat.
+    Start,
 }
 
 impl ClothRest {
@@ -96,6 +117,20 @@ impl ClothRest {
         self.shape = Some(shape);
         self
     }
+
+    /// With the bending model picked by `model`.
+    pub fn with_bend_model(mut self, model: BendModel) -> ClothRest {
+        self.bend_model = model;
+        self
+    }
+
+    /// The checks [`ClothSim::with_rest`](super::ClothSim::with_rest)
+    /// makes on this rest for a cloth starting at `mesh`'s positions (the
+    /// same errors), without building the simulation: to refuse a bad
+    /// rest when it is given rather than at the first step.
+    pub fn validate(&self, mesh: &Mesh) -> Result<(), ClothError> {
+        RestGeo::new(self, mesh, mesh.positions()).map(|_| ())
+    }
 }
 
 /// Where a cloth's rest lengths and areas come from.
@@ -119,7 +154,8 @@ pub enum RestBend {
     #[default]
     Start,
     /// Flat everywhere (cut cloth): every hinge takes the isometric
-    /// bending model.
+    /// bending model by default ([`BendModel::Target`]); with
+    /// [`BendModel::Start`] those bent at the start stay dihedral.
     Flat,
     /// The angles of the [`RestMetric::Positions`] shape (needs it).
     Rest,
@@ -223,6 +259,8 @@ pub(super) struct RestGeo<'a> {
     seams: HashSet<(u32, u32)>,
     bend: Bend<'a>,
     seam: Option<f32>,
+    /// Picks the bending model by the start (or `shape`) angle too.
+    model_start: bool,
     /// The shape-matching and bend-link shape, if not the start.
     pub shape: Option<&'a [Point3]>,
 }
@@ -482,6 +520,7 @@ impl<'a> RestGeo<'a> {
             seams,
             bend,
             seam: rest.seam_bend,
+            model_start: rest.bend_model == BendModel::Start,
             shape: rest.shape.as_deref(),
         })
     }
@@ -521,6 +560,17 @@ impl<'a> RestGeo<'a> {
             Bend::Shape(p) => dihedral(p, v).map(|d| d.0),
             Bend::Hinges(m) => Some(given(m.get(&key(v[2], v[3])).copied().unwrap_or(0.0))),
         }
+    }
+
+    /// Whether hinge `v` (flat at rest) may take the isometric model:
+    /// always by the target; by the start, only if the start's (or the
+    /// shape's) angle there is flat too (a degenerate one counts as flat).
+    pub fn iso_allowed(&self, x: &[Point3], v: [u32; 4], flat: f32) -> bool {
+        if !self.model_start {
+            return true;
+        }
+        let p = self.shape.unwrap_or(x);
+        dihedral(p, v).is_none_or(|d| d.0.abs() < flat)
     }
 
     /// Rest position of vertex `v` in fan triangle `t` (of `tris`).

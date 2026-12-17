@@ -49,11 +49,11 @@ pub const CLOTH_STIFF_BYTES_PER_VERTEX: u64 = 128;
 /// One shape-matching level's share per cloth vertex at its build peak.
 /// Its arrays are sized exactly (counted first, then filled), so at the
 /// cap of 32 cluster memberships per vertex (`MAX_CLUSTERS_PER_VERTEX`) it
-/// keeps 36 bytes per membership (member, rest offset, mass share, goal,
-/// slot), at most one 80-byte cluster and 28 bytes of solver state: 1,260
-/// bytes (`Level::memory_bytes`, tested exactly), about 1,265 at the peak
-/// with the build's per-vertex counts; the rest of its scratch (the grid,
-/// the slot lists) is freed before the solver state is made and stays
+/// keeps 20 bytes per membership (member, rest offset, mass share),
+/// at most one 80-byte cluster, 25 bytes of solver state and 12 bytes
+/// of goal sums per slot (757 bytes per vertex plus a final u32).
+/// The conservative budget also covers construction scratch. The grid
+/// is freed before the solver state is made and stays
 /// below that. The greedy centres put a vertex in at most 26 clusters in
 /// every case measured (stacked sheets, a solid block of vertices, random
 /// clouds); more needs a near-optimal centre packing, and the cap bounds
@@ -81,7 +81,10 @@ pub const CLOTH_REST_BYTES_PER_VERTEX: u64 = 512;
 /// `solver_iterations` above 1) and [`CLOTH_SHAPE_BYTES_PER_VERTEX_LEVEL`]
 /// per shape-matching level), [`CLOTH_PLANE_BYTES`] per vertex and
 /// collider, and [`CLOTH_BYTES_PER_COLLIDER_TRI`] per collider triangle.
-/// Saturating. Compare the sum with [`MAX_CLOTH_BYTES`].
+/// Saturating. Compare the sum with [`MAX_CLOTH_BYTES`]. A target surface
+/// ([`super::ClothOptions::target`]) is a collider here: one more in
+/// `colliders`, its triangles in `tris` (its BVH is a collider's; its
+/// per-vertex weight and move, 16 bytes, fit in the contact plane's 28).
 pub fn estimate_bytes(verts: u64, colliders: u64, tris: u64, self_collision: bool, stiff: bool, shape_levels: u64) -> (u64, u64) {
     let per_vertex = CLOTH_BYTES_PER_VERTEX
         + if self_collision { CLOTH_SELF_BYTES_PER_VERTEX } else { 0 }
@@ -96,7 +99,9 @@ pub fn estimate_bytes(verts: u64, colliders: u64, tris: u64, self_collision: boo
 /// shape-matching level) x `frames` x `substeps` (times
 /// `solver_iterations`: pass the product), plus the colliders' `tris`
 /// once, `moving_tris` per substep, and with `self_collision`
-/// [`super::SELF_RING_CAP`] per vertex. Saturating.
+/// [`super::SELF_RING_CAP`] per vertex. Saturating. A target surface is
+/// one more collider (one closest-point query per vertex and substep, its
+/// triangles once for the BVH).
 #[allow(clippy::too_many_arguments)]
 pub fn estimate_work(verts: u64, colliders: u64, tris: u64, moving_tris: u64, frames: u64, substeps: u64, self_collision: bool, shape_levels: u64) -> u64 {
     let sc = self_collision as u64;

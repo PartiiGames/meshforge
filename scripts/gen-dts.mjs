@@ -48,6 +48,7 @@ function tsType(f, indent) {
     case 'joint rotations': return 'Record<string, Vec3>';
     case 'collider_motion[]': return 'Array<{ object: string; keys: Array<{ frame: number; rotations?: Record<string, Vec3>; rotate?: Vec3; translate?: Vec3 }>; pivot?: Vec3 }>';
     case 'cloth_region[]': return 'Array<{ select: Selector; bend_scale?: number; stretch_scale?: number; shape_stiffness?: number }>';
+    case 'cloth_target_region[]': return 'Array<{ select: Selector; weight: number }>';
     case 'number[]': return 'number[]';
     case 'surface_point[]': return 'Array<{ face: number; weights: number[] }>';
     case 'light[]': return 'Array<{ type: "sun"; direction: Vec3; strength?: number; color?: Vec3 } | { type: "point"; position: Vec3; power?: number; color?: Vec3 }>';
@@ -60,7 +61,8 @@ function tsType(f, indent) {
     case 'modifier[]': return 'Modifier[]';
     case 'modifier keys': return 'ModifierKeys';
     case 'recipe': return 'Record<string, unknown>';
-    case 'sewing_pattern': return '{ panels: Array<{ name: string; edges: Array<{ name: string; points: Array<[number, number]> }> }>; seams: Array<{ a: [string, string]; b: [string, string] }>; front?: string[] }';
+    case 'band_shape': return '{ oval: [number, number] } | { curve: Array<[number, number]> }';
+    case 'sewing_pattern': return '{ panels: Array<{ name: string; edges: Array<{ name: string; points: Array<[number, number]> }> }>; seams: Array<{ a: [string, string]; b: [string, string] }>; front?: string[]; band?: Array<[string, string]> }';
     case 'selector': return 'Selector';
     case 'edge_selector': return 'EdgeSelector';
     case 'object': return objType(f.fields ?? [], indent);
@@ -274,7 +276,7 @@ const API = `declare module "meshforge" {
     /** shrinkwrap: what moved (flipped: faces turned over; missed: project-mode vertices whose normal line missed). */
     fit?: { target: string; moved: number; max_displacement: number; flipped: number; flipped_faces?: number[]; missed?: number; degenerate?: number; self_intersections?: number };
     /** cloth_simulate: how the simulation went (strain: stretch past rest length, 0.01 = 1 %; penetrations: cloth vertices left inside a collider). */
-    cloth?: { material: string; frames: number; seconds: number; at_rest: boolean; rest_frame?: number; rms_speed: number; max_strain: number; p95_strain: number; max_stretch: number; max_compression: number; worst_edges?: ClothEdgeStrain[]; crossings?: { before: number; after: number; new: number; before_pairs: Array<[number, number]>; after_pairs: Array<[number, number]>; complete: boolean }; pinned: number; penetrations: number; max_penetration?: number; colliders?: string[]; moving?: string[]; pins_bound?: number; pin_drift?: number };
+    cloth?: { material: string; frames: number; seconds: number; at_rest: boolean; rest_frame?: number; rms_speed: number; max_strain: number; p95_strain: number; max_stretch: number; max_compression: number; worst_edges?: ClothEdgeStrain[]; crossings?: { before: number; after: number; new: number; before_pairs: Array<[number, number]>; after_pairs: Array<[number, number]>; complete: boolean }; pinned: number; penetrations: number; max_penetration?: number; target_distance?: { mean: number; p95: number; max: number }; colliders?: string[]; moving?: string[]; pins_bound?: number; pin_drift?: number };
     /** snap_to_surface: where the anchor landed, the surface normal there, the move and the turn. */
     snap?: { target: string; point: Vec3; normal: Vec3; translate: Vec3; rotation_deg: number };
     /** check_poke_through: garment vertices inside the body (deepest samples) and crossing triangle pairs. */
@@ -453,6 +455,23 @@ const API = `declare module "meshforge" {
   /** twill, twill_structured and felt are stiff hat and cap fabrics: they also turn shape matching on (shapeStiffness). */
   export type ClothPreset = "cotton" | "silk" | "denim" | "leather" | "rubber" | "wool" | "jersey" | "twill" | "twill_structured" | "felt";
   /**
+   * A cloth's rest apart from its start shape (as cloth_simulate's
+   * rest_from_pattern / rest_object / rest_bend / seam_bend_deg /
+   * bend_model_from). Adds about 0.5 KiB per vertex to the memory budget.
+   */
+  export interface ClothRest {
+    /** The flat sewing pattern: u, v (m) per corner of every triangle of mesh.indices (6 per triangle; Garment.pattern). Every edge rests at its length in its panel (a seam edge at the mean of its two sides). Triangle meshes only. */
+    pattern?: Float32Array | number[];
+    /** A rest shape of the same mesh, x, y, z per vertex: its lengths and, by default, its angles (with pattern, only its angles: so with pattern and bend "flat" or "start" they are not used, as in cloth_simulate). */
+    positions?: Float32Array | number[];
+    /** The rest angles: "flat" (cut cloth), "start" (the start shape's) or "rest" (positions'). Default "rest" with positions, else "flat" with pattern, else "start". */
+    bend?: "flat" | "start" | "rest";
+    /** With pattern: the seams' rest angle in degrees (-180..180), positive convex seen from the side the faces face. Default: as bend. */
+    seamBendDeg?: number;
+    /** Which angle picks each hinge's bending model: "target" (its rest angle; default) or "start" (isometric only where the start is flat too). Refused when the rest angles are the start's and no seamBendDeg is given. */
+    bendModelFrom?: "target" | "start";
+  }
+  /**
    * cloth() options. Units: metres, kilograms, seconds; Y up. A preset sets
    * density, stretch, shear, bend and damping; fields given override it.
    * Unknown keys throw MeshforgeError invalid_argument.
@@ -509,6 +528,8 @@ const API = `declare module "meshforge" {
     bendScale?: Float32Array | number[];
     /** Stretch and shear stiffness scale per vertex. */
     stretchScale?: Float32Array | number[];
+    /** The cloth's rest apart from the shape it starts in (lengths, areas and rest angles); checked when the cloth is made. */
+    rest?: ClothRest;
     /**
      * Which solver runs it: "auto" (default: the best available), "cpu"
      * (the wasm solver) or "gpu" (when a GPU backend is registered and can
@@ -786,6 +807,8 @@ const API = `declare module "meshforge" {
     indices: Uint32Array;
     /** Shoulder-seam vertices to bind to the form. */
     pins: Uint32Array;
+    /** The flat pattern, u, v (m) per triangle corner in the order of indices: cloth({..., rest: {pattern}}) rests the shirt at its cut lengths. */
+    pattern: Float32Array;
     render: GarmentRender;
     report: GarmentReport;
   }
@@ -829,7 +852,7 @@ declare module "meshforge-weights" {
 /** The cloth-only build: cloth(), garment(), presets and backends. */
 declare module "meshforge-cloth" {
   export type {
-    BuildInfo, ErrorCode, Vec3, Cloth, ClothOptions, ClothMeshInput, ClothColliderInput, ClothPins, ClothPreset,
+    BuildInfo, ErrorCode, Vec3, Cloth, ClothOptions, ClothMeshInput, ClothColliderInput, ClothPins, ClothPreset, ClothRest,
     ClothStepInfo, ClothReport, ClothReportOptions, ClothEdgeStrain, ClothFallback, ClothEngineLike, ClothPresetInfo,
     GarmentOptions, GarmentFormInput, GarmentRender, GarmentReport, Garment,
   } from "meshforge";

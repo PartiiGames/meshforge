@@ -318,7 +318,6 @@ impl Patches {
         let mut of = vec![NOLABEL; nf];
         let mut start = vec![0u32];
         let mut faces: Vec<u32> = Vec::with_capacity(nf);
-        let mut queue: Vec<u32> = Vec::with_capacity(k);
         for &seed in order {
             if of[seed as usize] != NOLABEL {
                 continue;
@@ -328,11 +327,10 @@ impl Patches {
             let first = faces.len();
             of[seed as usize] = p;
             faces.push(seed);
-            queue.clear();
-            queue.push(seed);
-            let mut qi = 0;
-            'grow: while qi < queue.len() {
-                let f = queue[qi] as usize;
+            // The patch's face list is also its BFS queue.
+            let mut qi = first;
+            'grow: while qi < faces.len() {
+                let f = faces[qi] as usize;
                 qi += 1;
                 for &(o, _) in seg.nbrs(f) {
                     if faces.len() - first >= k {
@@ -347,7 +345,6 @@ impl Patches {
                     }
                     of[oi] = p;
                     faces.push(o);
-                    queue.push(o);
                 }
             }
             start.push(faces.len() as u32);
@@ -378,10 +375,12 @@ impl Patches {
             let (p0, p1) = (ci * CHUNK, ((ci + 1) * CHUNK).min(np));
             let mut out = Chunk::default();
             // Scratch: the patch's boundary sides, and its vertices in
-            // first-seen order (`seen`: the same, sorted, for the lookups).
+            // first-seen order. Keep the first vertex per hash slot
+            // directly and only sort collisions (including large n-gons).
             let mut row: Vec<(u32, f64, u32)> = Vec::new();
             let mut verts: Vec<u32> = Vec::new();
-            let mut seen: Vec<u32> = Vec::new();
+            let mut collisions = Vec::new();
+            let mut seen = [(NOLABEL, 0u32); 128];
             for p in p0 as u32..p1 as u32 {
                 let pf = &faces[start[p as usize] as usize..start[p as usize + 1] as usize];
                 let mut st = Stats::default();
@@ -392,7 +391,7 @@ impl Patches {
                 let mut safe = true;
                 row.clear();
                 verts.clear();
-                seen.clear();
+                collisions.clear();
                 for &f in pf {
                     let fi = f as usize;
                     let af = seg.area(fi);
@@ -414,9 +413,15 @@ impl Patches {
                     }
                     sides += deg - inner_sides;
                     for &v in seg.face_verts(fi) {
-                        if let Err(i) = seen.binary_search(&v) {
-                            seen.insert(i, v);
+                        let slot = &mut seen[(v.wrapping_mul(0x9e3779b9) >> 25) as usize];
+                        if slot.0 != p {
+                            *slot = (p, v);
                             verts.push(v);
+                        } else if slot.1 != v {
+                            if let Err(i) = collisions.binary_search(&v) {
+                                collisions.insert(i, v);
+                                verts.push(v);
+                            }
                         }
                     }
                 }

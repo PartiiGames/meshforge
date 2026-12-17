@@ -63,6 +63,7 @@ pub mod presets;
 mod look;
 mod rest;
 mod selfcol;
+mod target;
 mod shape;
 pub mod shape_metrics;
 mod state;
@@ -76,7 +77,8 @@ pub use crossings::{
 };
 pub use state::{strain_report, ClothState, StrainReport};
 pub use presets::{fabric_preset, FabricPreset, FABRIC_PRESETS};
-pub use rest::{ClothRest, RestBend, RestMetric, RestPanels, SeamLength};
+pub use rest::{BendModel, ClothRest, RestBend, RestMetric, RestPanels, SeamLength};
+pub use target::{ClothTarget, TargetDistance};
 #[cfg(all(feature = "modifiers", feature = "gltf", feature = "face"))]
 pub use look::look_frames_glb;
 #[cfg(feature = "modifiers")]
@@ -138,6 +140,10 @@ pub struct ClothOptions {
     pub stretch_iterations: u32,
     /// Long-range attachments to the nearest pin (default on).
     pub attachments: bool,
+    /// Replace surface attachments with taut one-sided tethers to the
+    /// nearest pin in the start pose (Euclidean distance, no slack).
+    /// Independent of `attachments`, off by default. Setup costs O(free × pins).
+    pub euclidean_tethers: bool,
     /// How far past its rest distance from the pin an attachment lets a
     /// vertex go (0.1 = 10 %, the default). Attachments stop runaway
     /// stretch; at 0 they make the cloth inextensible away from its pins,
@@ -224,6 +230,15 @@ pub struct ClothOptions {
     /// lengths follow the start shape (with [`ClothSim::with_rest`], the
     /// rest's `shape` if given), not a pattern rest.
     pub bend_links: f32,
+    /// A weak pull towards a target surface (`None`, the default: off):
+    /// each substep every free vertex within the target's `max_dist` of
+    /// it is drawn towards its closest point by a critically damped
+    /// spring along that direction (rate `strength · weight`, 1/s), before
+    /// the contact pass, so a garment settles inside a given outside shape
+    /// while its own lengths and bending make its folds (see
+    /// [`ClothTarget`]). [`ClothReport::target_distance`] says how close
+    /// it came. CPU only.
+    pub target: Option<ClothTarget>,
 }
 
 impl Default for ClothOptions {
@@ -241,6 +256,7 @@ impl Default for ClothOptions {
             substeps: 32,
             stretch_iterations: 8,
             attachments: true,
+            euclidean_tethers: false,
             attachment_slack: 0.1,
             rest_speed: 0.01,
             self_collision: false,
@@ -252,6 +268,7 @@ impl Default for ClothOptions {
             shape_levels: 3,
             chebyshev_rho: 0.0,
             bend_links: 0.0,
+            target: None,
         }
     }
 }
@@ -293,6 +310,9 @@ impl std::error::Error for ClothError {}
 impl ClothOptions {
     /// Checks every option's range.
     pub fn validate(&self) -> Result<(), ClothError> {
+        if let Some(t) = &self.target {
+            t.validate()?;
+        }
         let bad = |k: &'static str, why: String| Err(ClothError::BadOption(k, why));
         let nonneg = |k: &'static str, x: f32, max: f32| -> Result<(), ClothError> {
             if !(x.is_finite() && (0.0..=max).contains(&x)) {
@@ -431,7 +451,7 @@ struct Colored<T> {
     serial_from: usize,
 }
 
-fn color<T: Copy>(items: Vec<T>, verts: impl Fn(&T) -> [u32; 4], n: usize) -> Colored<T> {
+fn color<T>(mut items: Vec<T>, verts: impl Fn(&T) -> [u32; 4], n: usize) -> Colored<T> {
     let mut mask = vec![0u128; n];
     let mut col = vec![0u8; items.len()];
     let mut count = vec![0usize; MAX_COLORS + 1];
@@ -460,14 +480,27 @@ fn color<T: Copy>(items: Vec<T>, verts: impl Fn(&T) -> [u32; 4], n: usize) -> Co
         .collect();
     let serial_from = start[MAX_COLORS];
     let mut fill = start;
-    let mut out: Vec<Option<T>> = vec![None; items.len()];
-    for (k, it) in items.into_iter().enumerate() {
-        let c = col[k] as usize;
-        out[fill[c]] = Some(it);
-        fill[c] += 1;
+    // Assign destinations in input order to preserve the solver's stable
+    // ordering. Permute in place with one index per constraint instead of
+    // allocating another full set of bend/iso constraints.
+    drop(mask);
+    let mut dest: Vec<usize> = col
+        .into_iter()
+        .map(|c| {
+            let next = &mut fill[c as usize];
+            *next += 1;
+            *next - 1
+        })
+        .collect();
+    for i in 0..items.len() {
+        while dest[i] != i {
+            let j = dest[i];
+            items.swap(i, j);
+            dest.swap(i, j);
+        }
     }
     Colored {
-        items: out.into_iter().flatten().collect(),
+        items,
         ranges,
         serial_from,
     }
@@ -484,7 +517,11 @@ pub struct ClothReport {
     /// The first frame of the three-frame run below `rest_speed`, if the
     /// cloth came to rest.
     pub rest_frame: Option<u32>,
-    /// Root-mean-square speed of the free vertices at the last frame (m/s).
+    /// True when p95 absolute edge strain exceeds 10% at base stretch
+    /// stiffness ≥ 10,000 N/m. A convergence heuristic, not a load model.
+    pub high_strain: bool,
+    /// RMS free vertex displacement between frame endpoints divided by
+    /// frame duration (m/s). Rest ignores within-frame contact oscillation.
     pub rms_speed: f32,
     /// Fastest free vertex at the last frame (m/s).
     pub max_speed: f32,
@@ -516,6 +553,9 @@ pub struct ClothReport {
     pub pinned: usize,
     /// Pinned vertices that moved (always 0: pins are exact).
     pub pins_moved: usize,
+    /// With a target ([`ClothOptions::target`], strength above 0): how far
+    /// the free vertices are from its surface.
+    pub target_distance: Option<TargetDistance>,
 }
 
 /// One mesh edge of a cloth against its rest length (see
@@ -546,6 +586,7 @@ pub struct ClothSim {
     /// Current, start-of-substep and pin positions, by vertex slot.
     x: Vec<Point3>,
     prev: Vec<Point3>,
+    frame_start: Vec<Point3>,
     pin_pos: Vec<Point3>,
     /// Moving colliders and surface-bound pins (`None` until used).
     motion: Option<Box<SimMotion>>,
@@ -572,6 +613,7 @@ pub struct ClothSim {
     edges: Vec<(u32, u32, f32)>,
     frame: u32,
     slow_frames: u32,
+    slow_substep_frames: u32,
     rest_frame: Option<u32>,
     rms_speed: f32,
     max_speed: f32,
@@ -598,6 +640,8 @@ pub struct ClothSim {
     /// constraints with their rest values), so [`ClothSim::restore`] refuses
     /// a state of another cloth with the same counts.
     topo: u64,
+    /// The pull towards a target surface (`None`: off).
+    target: Option<Box<target::TargetPull>>,
 }
 
 /// State of the opt-in stiff-cloth options (`solver_iterations` above 1,
@@ -979,6 +1023,7 @@ impl ClothSim {
                 stretch.push(stretch_of(a, b, l, alpha));
             }
         }
+        drop(edge_area);
         for &(a, b, area) in &shear {
             let l = match &geo {
                 None => length(sub(x[b as usize], x[a as usize])),
@@ -999,29 +1044,20 @@ impl ClothSim {
         let mut bend = Vec::new();
         let mut iso = Vec::new();
         if opts.bend > 0.0 {
-            let mut by_edge: HashMap<(u32, u32), (u32, u32, u32)> =
-                HashMap::with_capacity(tris.len() * 2);
+            // Sort a single flat incidence list. Triangle id breaks ties
+            // in input order, so both hinge order and orientation match
+            // sorted edge pairs without a hash table beside the pairs.
+            let mut incidence = Vec::with_capacity(3 * tris.len());
             for (ti, t) in tris.iter().enumerate() {
                 for k in 0..3 {
-                    let e =
-                        by_edge
-                            .entry(key(t[k], t[(k + 1) % 3]))
-                            .or_insert((u32::MAX, u32::MAX, 0));
-                    if e.2 == 0 {
-                        e.0 = ti as u32;
-                    } else {
-                        e.1 = ti as u32;
-                    }
-                    e.2 += 1;
+                    incidence.push((key(t[k], t[(k + 1) % 3]), ti as u32));
                 }
             }
-            let mut pairs: Vec<((u32, u32), u32, u32)> = by_edge
-                .into_iter()
-                .filter(|(_, e)| e.2 == 2)
-                .map(|(k, e)| (k, e.0, e.1))
-                .collect();
-            pairs.sort_unstable();
-            for ((e0, e1), t1, t2) in pairs {
+            incidence.sort_unstable();
+            for group in incidence.chunk_by(|a, b| a.0 == b.0) {
+                let &[((e0, e1), t1), (_, t2)] = group else {
+                    continue;
+                };
                 let opp = |t: u32| {
                     tris[t as usize]
                         .iter()
@@ -1073,7 +1109,7 @@ impl ClothSim {
                 let Some(theta) = theta else {
                     continue;
                 };
-                if theta.abs() < FLAT_REST {
+                if theta.abs() < FLAT_REST && geo.as_ref().is_none_or(|g| g.iso_allowed(&x, v, FLAT_REST)) {
                     // The hinge's ends and opposite vertex at rest in each
                     // triangle (one shape without a rest; a pattern's two
                     // triangles across a seam lie in different panels).
@@ -1131,7 +1167,18 @@ impl ClothSim {
         // 1e-4) are ties, and a vertex is attached to both: taking the lower
         // id would pull a symmetric sheet's middle towards one pin.
         let mut attach = Vec::new();
-        if opts.attachments && !pinned_v.is_empty() {
+        if opts.euclidean_tethers && !pinned_v.is_empty() {
+            for &v in &free {
+                let distance = |p: u32| {
+                    let d = sub(x[v as usize], x[p as usize]);
+                    dot(d, d)
+                };
+                let pin = *pinned_v.iter().min_by(|&&a, &&b| {
+                    distance(a).total_cmp(&distance(b)).then(a.cmp(&b))
+                }).unwrap();
+                attach.push(Attach { v, pin, dist: distance(pin).sqrt() });
+            }
+        } else if opts.attachments && !pinned_v.is_empty() {
             let mut links: Vec<(u32, u32, f32)> = edges.clone();
             links.extend(shear.iter().map(|&(a, b, _)| {
                 let l = match &geo {
@@ -1266,15 +1313,24 @@ impl ClothSim {
             stretch.iter().map(|c| (c.i, c.j, c.rest)),
             bend.items.iter().map(|c| (c.v, c.rest)),
         );
+        let target = match &opts.target {
+            Some(t) => target::TargetPull::new(t, &free, n)?.map(Box::new),
+            None => None,
+        };
+        // The stored options drop the target, so its build goes into the
+        // fingerprint: `restore` refuses a state from another target.
+        let topo = state::with_target(topo, opts.target.as_ref());
         Ok(ClothSim {
             // The scales are baked into the constraints above; the stored
             // options don't keep the per-vertex vectors.
             opts: ClothOptions {
                 bend_scale: Vec::new(),
                 stretch_scale: Vec::new(),
+                target: None,
                 ..opts.clone()
             },
             prev: x.clone(),
+            frame_start: x.clone(),
             pin_pos: x.clone(),
             motion: None,
             v: vec![[0.0; 3]; n],
@@ -1293,6 +1349,7 @@ impl ClothSim {
             edges,
             frame: 0,
             slow_frames: 0,
+            slow_substep_frames: 0,
             rest_frame: None,
             rms_speed: 0.0,
             max_speed: 0.0,
@@ -1305,6 +1362,7 @@ impl ClothSim {
             selfc,
             stiff,
             topo,
+            target,
         })
     }
 
@@ -1497,7 +1555,7 @@ impl ClothSim {
     /// Heap bytes held by the simulation (constraints, blocks, contact
     /// planes and scratch included).
     pub fn memory_bytes(&self) -> usize {
-        self.x.len() * (12 * 4 + 4)
+        self.x.len() * (12 * 5 + 4)
             + self.free.len() * 4
             + self.pinned.len() * 4
             // stretch constraints and their impulses (lam)
@@ -1518,6 +1576,7 @@ impl ClothSim {
             + self.selfc.as_ref().map_or(0, |c| c.memory_bytes())
             + self.motion.as_ref().map_or(0, |m| m.memory_bytes())
             + self.stiff.as_ref().map_or(0, |s| s.memory_bytes())
+            + self.target.as_ref().map_or(0, |t| t.memory_bytes())
     }
 
     /// Simulates one frame against `colliders`.
@@ -1537,6 +1596,7 @@ impl ClothSim {
         self.frame += 1;
         // Speeds and stability.
         let mut sum = 0.0f64;
+        let mut substep_sum = 0.0f64;
         let mut max = 0.0f32;
         for &i in &self.free {
             let p = self.x[i as usize];
@@ -1544,14 +1604,25 @@ impl ClothSim {
                 return Err(ClothError::Unstable { frame: self.frame });
             }
             let s2 = dot(self.v[i as usize], self.v[i as usize]);
-            sum += s2 as f64;
+            substep_sum += s2 as f64;
+            let start = &mut self.frame_start[i as usize];
+            let delta = sub(p, *start);
+            *start = p;
+            sum += dot(delta, delta) as f64;
             max = max.max(s2);
         }
         self.rms_speed = if self.free.is_empty() {
             0.0
         } else {
-            (sum / self.free.len() as f64).sqrt() as f32
+            (sum / self.free.len() as f64).sqrt() as f32 * self.opts.fps
         };
+        // Keep the batch stopping criterion across calls to run().
+        let speed = (substep_sum / self.free.len().max(1) as f64).sqrt() as f32;
+        if speed < self.opts.rest_speed {
+            self.slow_substep_frames += 1;
+        } else {
+            self.slow_substep_frames = 0;
+        }
         self.max_speed = max.sqrt();
         self.peak_speed = self.peak_speed.max(self.max_speed);
         if self.rms_speed < self.opts.rest_speed {
@@ -1566,18 +1637,40 @@ impl ClothSim {
         Ok(())
     }
 
-    /// Simulates up to `frames` frames, stopping early once at rest if
-    /// `until_rest`. Returns the frames run.
+    /// Simulates up to `frames` frames and returns the number run.
+    /// For reproducible garment generation, `until_rest` keeps the original
+    /// three-frame test on final substep velocities. Contact corrections
+    /// can keep those velocities high even at rest. For the frame endpoint
+    /// test used by [`Self::rest_frame`], use [`Self::run_until_rest`].
     pub fn run(
         &mut self,
         frames: u32,
         until_rest: bool,
         colliders: &[&ClothCollider],
     ) -> Result<u32, ClothError> {
+        self.run_while(frames, colliders, |sim| !until_rest || sim.slow_substep_frames < 3)
+    }
+
+    /// Advances at most `frames` frames, stopping when [`Self::rest_frame`]
+    /// indicates rest across frame endpoints. Returns the number run.
+    pub fn run_until_rest(
+        &mut self,
+        frames: u32,
+        colliders: &[&ClothCollider],
+    ) -> Result<u32, ClothError> {
+        self.run_while(frames, colliders, |sim| sim.rest_frame.is_none())
+    }
+
+    fn run_while(
+        &mut self,
+        frames: u32,
+        colliders: &[&ClothCollider],
+        mut keep_going: impl FnMut(&Self) -> bool,
+    ) -> Result<u32, ClothError> {
         let start = self.frame;
         for _ in 0..frames.min(MAX_FRAMES) {
             self.step_frame(colliders)?;
-            if until_rest && self.rest_frame.is_some() {
+            if !keep_going(self) {
                 break;
             }
         }
@@ -1709,6 +1802,12 @@ impl ClothSim {
             self.v[i] = v;
             self.prev[i] = self.x[i];
             self.x[i] = add(self.x[i], scale(v, h));
+        }
+        // The target pull is a force: it goes into the prediction, before
+        // the constraints, so they see it within the substep (applied after
+        // them, as a correction, it rang at strength x h above about 0.2).
+        if let Some(t) = &mut self.target {
+            t.pull(&mut self.x, &self.prev, &self.free, h);
         }
         let inv_h2 = 1.0 / (h * h);
         // Stretch is swept in mesh order, alternating direction, block by
@@ -1980,7 +2079,6 @@ impl ClothSim {
             }
         });
         let reach = &self.plane_reach;
-        self.planes.resize(free.len() * nc, None);
         if let Some(m) = self.motion.as_deref_mut().filter(|m| m.active) {
             m.planes.resize(free.len() * nc, None);
             crate::ops::util::fill(&mut m.planes, |e| {
@@ -1990,11 +2088,6 @@ impl ClothSim {
                     .query(x[free[k] as usize], reach[k])
                     .map(|h| (h.point, h.normal, h.velocity))
             });
-            m.plane_vel.resize(m.planes.len(), [0.0; 3]);
-            for ((p, u), q) in self.planes.iter_mut().zip(&mut m.plane_vel).zip(&m.planes) {
-                *p = q.map(|q| (q.0, q.1));
-                *u = q.map_or([0.0; 3], |q| q.2);
-            }
             m.planes2.resize(free.len() * nc, None);
             let first = &m.planes;
             crate::ops::util::fill(&mut m.planes2, |e| {
@@ -2005,16 +2098,11 @@ impl ClothSim {
                     .query_second(x[free[k] as usize], reach[k], n)
                     .map(|h| (h.point, h.normal, h.velocity))
             });
-            self.planes2.resize(free.len() * nc, None);
-            m.plane_vel2.resize(m.planes2.len(), [0.0; 3]);
-            for ((p, u), q) in self.planes2.iter_mut().zip(&mut m.plane_vel2).zip(&m.planes2) {
-                *p = q.map(|q| (q.0, q.1));
-                *u = q.map_or([0.0; 3], |q| q.2);
-            }
             self.plane_from.clear();
             self.plane_from.extend(free.iter().map(|&i| x[i as usize]));
             return;
         }
+        self.planes.resize(free.len() * nc, None);
         crate::ops::util::fill(&mut self.planes, |e| {
             let (k, c) = (e / nc, e % nc);
             colliders[c]
@@ -2075,30 +2163,36 @@ impl ClothSim {
         // [moving colliders] This substep ends `shift` (>= 0) seconds after
         // the colliders' pose; a contact plane moves with its surface's
         // velocity, so it is `shift·(u·n)` further along `n`.
-        let (shift, plane_vel, plane_vel2, um) = match motion.as_deref().filter(|m| m.active) {
-            Some(m) => (m.shift, m.plane_vel.as_slice(), m.plane_vel2.as_slice(), m.max_speed),
+        let (shift, moving_planes, moving_planes2, um) = match motion.as_deref().filter(|m| m.active) {
+            Some(m) => (m.shift, m.planes.as_slice(), m.planes2.as_slice(), m.max_speed),
             None => (0.0, &[][..], &[][..], 0.0),
         };
-        let moving = !plane_vel.is_empty();
+        let moving = !moving_planes.is_empty();
         let out = &mut scratch.collide;
         out.resize(free.len(), ([0.0; 3], [0.0; 3], 0.0, [0.0; 3]));
         let (xr, prev, free) = (&*x, &*prev, &*free);
         crate::ops::util::fill(out, |k| {
             let i = free[k] as usize;
             let mut p = xr[i];
-            let moved = length(sub(p, prev[i]));
+
             let mut n_sum = [0.0f32; 3];
             let mut depth_sum = 0.0f32;
             let mut u_sum = [0.0f32; 3];
             let fresh = length(sub(p, plane_from[k])) + th <= plane_reach[k];
+            // Only an expired plane window needs a search radius.
+            let radius = if fresh {
+                0.0
+            } else {
+                let moved = length(sub(p, prev[i]));
+                if moving { th + moved + shift * um + 1e-6 } else { th + moved + 1e-6 }
+            };
             for (ci, c) in colliders.iter().map(Borrow::borrow).enumerate() {
                 // Within reach: the contact plane found at the last refresh
                 // (no plane: nothing within reach). Otherwise a full query.
                 let e = k * colliders.len() + ci;
-                let radius = if moving { th + moved + shift * um + 1e-6 } else { th + moved + 1e-6 };
                 let sd = if moving {
                     if fresh {
-                        planes[e].map(|(q, n)| (dot(sub(p, q), n), n, plane_vel[e]))
+                        moving_planes[e].map(|(q, n, u)| (dot(sub(p, q), n), n, u))
                     } else {
                         c.query(p, radius)
                             .map(|h| (h.signed_distance, h.normal, h.velocity))
@@ -2114,8 +2208,10 @@ impl ClothSim {
                     continue;
                 };
                 // A second plane (a concave crease): both pushes at once.
-                let sd2 = if fresh {
-                    planes2[e].map(|(q, n)| (dot(sub(p, q), n), n, if moving { plane_vel2[e] } else { [0.0; 3] }))
+                let sd2 = if fresh && moving {
+                    moving_planes2[e].map(|(q, n, u)| (dot(sub(p, q), n), n, u))
+                } else if fresh {
+                    planes2[e].map(|(q, n)| (dot(sub(p, q), n), n, [0.0; 3]))
                 } else {
                     c.query_second(p, radius, normal)
                         .map(|h| (h.signed_distance, h.normal, if moving { h.velocity } else { [0.0; 3] }))
@@ -2217,6 +2313,7 @@ impl ClothSim {
             frames: self.frame,
             seconds: self.frame as f32 / self.opts.fps,
             rest_frame: self.rest_frame,
+            high_strain: self.opts.stretch >= 1e4 && p95_strain > 0.1,
             rms_speed: self.rms_speed,
             max_speed: self.max_speed,
             max_substep_move: self.peak_speed / (self.opts.fps * self.opts.substeps as f32),
@@ -2229,6 +2326,7 @@ impl ClothSim {
             max_penetration: max_pen,
             pinned: self.pinned.len(),
             pins_moved,
+            target_distance: self.target.as_ref().map(|t| t.distance(&self.x, &self.free)),
         }
     }
 }
@@ -2397,18 +2495,12 @@ struct SimMotion {
     planes: Vec<Option<(Point3, Vec3, Vec3)>>,
     /// The same for the second planes ([`ClothSim::planes2`]).
     planes2: Vec<Option<(Point3, Vec3, Vec3)>>,
-    /// The velocity part of `planes2`.
-    plane_vel2: Vec<Vec3>,
-    /// The velocity part of `planes`, beside [`ClothSim::planes`].
-    plane_vel: Vec<Vec3>,
 }
 
 impl SimMotion {
     fn memory_bytes(&self) -> usize {
         self.binds.capacity() * std::mem::size_of::<(u32, u32, SurfaceBinding)>()
             + (self.planes.capacity() + self.planes2.capacity()) * std::mem::size_of::<Option<(Point3, Vec3, Vec3)>>()
-            + self.plane_vel2.capacity() * 12
-            + self.plane_vel.capacity() * 12
     }
 }
 
@@ -2622,12 +2714,16 @@ fn sweep_stretch(
     small: bool,
     back: bool,
 ) {
-    let order: Vec<&Vec<Block>> = if back {
-        blocks.iter().rev().collect()
-    } else {
-        blocks.iter().collect()
-    };
-    for colour in order {
+    for index in 0..blocks.len() {
+        let colour = &blocks[if back { blocks.len() - 1 - index } else { index }];
+        // Only concurrent or interleaved blocks need disjoint job slices.
+        // A scattered mesh often has just one block per colour.
+        if colour.len() == 1 || (!small && !cfg!(feature = "rayon")) {
+            for b in colour {
+                sweep_block(x, 0, w, &items[b.start..b.end], &mut lam[b.start..b.end], back);
+            }
+            continue;
+        }
         // Impulse slices, in constraint order (blocks of a colour hold
         // disjoint constraint ranges).
         let mut by_start: Vec<usize> = (0..colour.len()).collect();
@@ -2653,14 +2749,9 @@ fn sweep_stretch(
             rest = r;
             base = b.hi;
         }
+        // Small blocks overlap their chains on this thread.
         if small {
-            // A small cloth: its many small blocks, round-robin on this
-            // thread (same result as one by one; see `sweep_interleaved`).
-            if let [(xs, l, b)] = jobs.as_mut_slice() {
-                sweep_block(xs, b.lo, w, &items[b.start..b.end], l, back);
-            } else {
-                sweep_interleaved(&mut jobs, w, items, back);
-            }
+            sweep_interleaved(&mut jobs, w, items, back);
             continue;
         }
         #[cfg(feature = "rayon")]
@@ -2668,10 +2759,6 @@ fn sweep_stretch(
             use rayon::prelude::*;
             jobs.into_par_iter()
                 .for_each(|(xs, l, b)| sweep_block(xs, b.lo, w, &items[b.start..b.end], l, back));
-        }
-        #[cfg(not(feature = "rayon"))]
-        for (xs, l, b) in jobs {
-            sweep_block(xs, b.lo, w, &items[b.start..b.end], l, back);
         }
     }
 }
@@ -2811,3 +2898,5 @@ mod tests_stiff;
 mod tests_report;
 #[cfg(test)]
 mod tests_state;
+#[cfg(test)]
+mod tests_target;

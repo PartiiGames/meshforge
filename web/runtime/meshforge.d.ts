@@ -127,7 +127,7 @@ declare module "meshforge" {
     /** shrinkwrap: what moved (flipped: faces turned over; missed: project-mode vertices whose normal line missed). */
     fit?: { target: string; moved: number; max_displacement: number; flipped: number; flipped_faces?: number[]; missed?: number; degenerate?: number; self_intersections?: number };
     /** cloth_simulate: how the simulation went (strain: stretch past rest length, 0.01 = 1 %; penetrations: cloth vertices left inside a collider). */
-    cloth?: { material: string; frames: number; seconds: number; at_rest: boolean; rest_frame?: number; rms_speed: number; max_strain: number; p95_strain: number; max_stretch: number; max_compression: number; worst_edges?: ClothEdgeStrain[]; crossings?: { before: number; after: number; new: number; before_pairs: Array<[number, number]>; after_pairs: Array<[number, number]>; complete: boolean }; pinned: number; penetrations: number; max_penetration?: number; colliders?: string[]; moving?: string[]; pins_bound?: number; pin_drift?: number };
+    cloth?: { material: string; frames: number; seconds: number; at_rest: boolean; rest_frame?: number; rms_speed: number; max_strain: number; p95_strain: number; max_stretch: number; max_compression: number; worst_edges?: ClothEdgeStrain[]; crossings?: { before: number; after: number; new: number; before_pairs: Array<[number, number]>; after_pairs: Array<[number, number]>; complete: boolean }; pinned: number; penetrations: number; max_penetration?: number; target_distance?: { mean: number; p95: number; max: number }; colliders?: string[]; moving?: string[]; pins_bound?: number; pin_drift?: number };
     /** snap_to_surface: where the anchor landed, the surface normal there, the move and the turn. */
     snap?: { target: string; point: Vec3; normal: Vec3; translate: Vec3; rotation_deg: number };
     /** check_poke_through: garment vertices inside the body (deepest samples) and crossing triangle pairs. */
@@ -306,6 +306,23 @@ declare module "meshforge" {
   /** twill, twill_structured and felt are stiff hat and cap fabrics: they also turn shape matching on (shapeStiffness). */
   export type ClothPreset = "cotton" | "silk" | "denim" | "leather" | "rubber" | "wool" | "jersey" | "twill" | "twill_structured" | "felt";
   /**
+   * A cloth's rest apart from its start shape (as cloth_simulate's
+   * rest_from_pattern / rest_object / rest_bend / seam_bend_deg /
+   * bend_model_from). Adds about 0.5 KiB per vertex to the memory budget.
+   */
+  export interface ClothRest {
+    /** The flat sewing pattern: u, v (m) per corner of every triangle of mesh.indices (6 per triangle; Garment.pattern). Every edge rests at its length in its panel (a seam edge at the mean of its two sides). Triangle meshes only. */
+    pattern?: Float32Array | number[];
+    /** A rest shape of the same mesh, x, y, z per vertex: its lengths and, by default, its angles (with pattern, only its angles: so with pattern and bend "flat" or "start" they are not used, as in cloth_simulate). */
+    positions?: Float32Array | number[];
+    /** The rest angles: "flat" (cut cloth), "start" (the start shape's) or "rest" (positions'). Default "rest" with positions, else "flat" with pattern, else "start". */
+    bend?: "flat" | "start" | "rest";
+    /** With pattern: the seams' rest angle in degrees (-180..180), positive convex seen from the side the faces face. Default: as bend. */
+    seamBendDeg?: number;
+    /** Which angle picks each hinge's bending model: "target" (its rest angle; default) or "start" (isometric only where the start is flat too). Refused when the rest angles are the start's and no seamBendDeg is given. */
+    bendModelFrom?: "target" | "start";
+  }
+  /**
    * cloth() options. Units: metres, kilograms, seconds; Y up. A preset sets
    * density, stretch, shear, bend and damping; fields given override it.
    * Unknown keys throw MeshforgeError invalid_argument.
@@ -362,6 +379,8 @@ declare module "meshforge" {
     bendScale?: Float32Array | number[];
     /** Stretch and shear stiffness scale per vertex. */
     stretchScale?: Float32Array | number[];
+    /** The cloth's rest apart from the shape it starts in (lengths, areas and rest angles); checked when the cloth is made. */
+    rest?: ClothRest;
     /**
      * Which solver runs it: "auto" (default: the best available), "cpu"
      * (the wasm solver) or "gpu" (when a GPU backend is registered and can
@@ -639,6 +658,8 @@ declare module "meshforge" {
     indices: Uint32Array;
     /** Shoulder-seam vertices to bind to the form. */
     pins: Uint32Array;
+    /** The flat pattern, u, v (m) per triangle corner in the order of indices: cloth({..., rest: {pattern}}) rests the shirt at its cut lengths. */
+    pattern: Float32Array;
     render: GarmentRender;
     report: GarmentReport;
   }
@@ -1772,7 +1793,7 @@ declare module "meshforge" {
     /** tree, rock: picks the variation; the same seed always builds the same mesh. Default 0. Range >= 0, <= 4294967295. */
     seed?: number;
   }
-  /** A garment sewn from a pattern, as a new object ready for cloth_simulate. tshirt: crew-neck T-shirt, front + back + two set-in sleeves (smooth outlines, even triangles, welded seams) placed around form (default: the built-in dress form with arms) with its shoulder seams on the form's shoulders and its sleeves along the form's arm shells, if any; corner UVs in pattern metres; tags front, back, sleeves, shoulders (pin those); reply garment {vertices, triangles, pins, spacing, p95_strain, max_strain, panels}. cap: a baseball cap crown (drafted, or your pattern) sewn and settled on a head form: Y up, front +Z, band at y 0; tags front, crown, band (pin it); reply garment.cap. dress_form: the built-in torso form (y 0.9..1.52, facing +Z) with arm stubs (arms false: without).
+  /** A garment sewn from a pattern, as a new object ready for cloth_simulate. tshirt: crew-neck T-shirt (front, back, set-in sleeves; corner UVs in pattern metres) placed on form (default: the built-in dress form with arms); tags front, back, sleeves, shoulders (pin those); reply garment {vertices, triangles, pins, spacing, p95_strain, max_strain, panels}. cap: a baseball cap crown (drafted, or your pattern) settled on a head form, Y up, front +Z, band at y 0; tags front, crown, band (pin it), panel:<name>; reply garment.edges, garment.cap. dress_form: the built-in torso form (y 0.9..1.52, facing +Z) with arm stubs (arms false: without).
    *  @example {"kind":"tshirt","op":"garment","target_vertices":3000} */
   export interface GarmentCommand {
     op: "garment";
@@ -1814,14 +1835,16 @@ declare module "meshforge" {
     circumference?: number;
     /** cap: band straight up to the crown point (0.3..2.5 x the band's radius); 0.095 when structured is false. Default 0.115. Range >= 0.03, <= 0.3. */
     crown_height?: number;
-    /** cap: crown panels (6: two front panels with a centre seam; 5: one wide front panel, experimental: its seams hook). Default 6. Range >= 5, <= 6. */
+    /** cap: crown panels (6: two front panels with a centre seam; 5: one front panel with a top dart). Default 6. Range >= 5, <= 6. */
     panel_count?: number;
     /** cap: allowance outside the seam line in the cutting lines (the mesh is the seam line). Default 0.01. Range >= 0, <= 0.03. */
     seam_allowance?: number;
     /** cap: front panels stiffened (buckram-backed) and blocked to stand off the forehead; false: soft, the crown lies on the head. Default true. */
     structured?: boolean;
-    /** cap: your own crown pattern instead of the drafted one (seam lines, metres). Edges not in a seam must form one loop: the band. Not with panel_count, circumference or crown_height. */
-    pattern?: { panels: Array<{ name: string; edges: Array<{ name: string; points: Array<[number, number]> }> }>; seams: Array<{ a: [string, string]; b: [string, string] }>; front?: string[] };
+    /** cap: your own crown pattern instead of the drafted one (seam lines, metres). Edges not in a seam must form one loop, the band, unless the pattern's band names the band's edges (one loop or one chain; the other unsewn edges are free, an opening). Not with panel_count, circumference or crown_height. */
+    pattern?: { panels: Array<{ name: string; edges: Array<{ name: string; points: Array<[number, number]> }> }>; seams: Array<{ a: [string, string]; b: [string, string] }>; front?: string[]; band?: Array<[string, string]> };
+    /** cap: the band's shape, {oval: [half_x, half_z]} or {curve: [[x, z], ...]}, round when left out: scaled to the band's length, and the head form, the hat block and the placement follow it (an oval head: half axes about 0.095 sideways and 0.110 front to back for a 0.645 m band). The reply's garment.cap.band_scale says how it was scaled. */
+    band_shape?: { oval: [number, number] } | { curve: Array<[number, number]> };
     /** cap: refuse a pattern whose seams' two edges differ in length by more than 1 % (false: sew them, the difference eased in, and warn naming the seam and both lengths). Default false. */
     strict_seams?: boolean;
   }
@@ -2271,7 +2294,7 @@ declare module "meshforge" {
     /** Back to the bind pose (alone, without rotations). Default false. */
     reset?: boolean;
   }
-  /** Simulates object as cloth (XPBD, physical units) falling under gravity onto colliders, static or moving (collider_motion: a skeleton pose and/or rigid turn and move keyed per frame), with pin vertices held in place or bound to a moving collider (pin_to), for frames frames or until it comes to rest, and keeps the final shape (vertices move, topology stays; undo restores). Deterministic. Units: metres, kg, seconds; Y is up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges [{a, b, rest, length, strain}], crossings, pinned, penetrations, max_penetration, colliders, moving, pins_bound, pin_drift}.
+  /** Simulates object as cloth (XPBD) under gravity onto colliders, static or moving (collider_motion), pins held or bound to a moving collider (pin_to), for frames frames or until at rest; keeps the final shape (topology stays; undo restores). Deterministic. Metres, kg, seconds; Y up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, target_distance, colliders, moving, pins_bound, pin_drift}.
    *  @example {"colliders":["table"],"frames":96,"look":{"subdivide":1,"thickness":0.003},"object":"cloth","op":"cloth_simulate","preset":"cotton"} */
   export interface ClothSimulateCommand {
     op: "cloth_simulate";
@@ -2342,10 +2365,20 @@ declare module "meshforge" {
     rest_from_pattern?: boolean;
     /** Rest bending angles: flat (cut cloth), start (the shape it starts in) or rest_object (its angles); by default rest_object with one, else flat with rest_from_pattern, else start. */
     rest_bend?: "flat" | "start" | "rest_object";
+    /** Which angle picks each hinge's bending model: target (its rest angle) or start (isometric only where the start is flat too, so a hinge bent at the start bends towards its rest); by default target. Refused when the rest angles are the start's and no seam_bend_deg is given. */
+    bend_model_from?: "target" | "start";
     /** With rest_from_pattern: rest angle across seams in degrees, positive convex seen from the side the faces face (as on a ball); default as rest_bend. Range >= -180, <= 180. */
     seam_bend_deg?: number;
     /** Edges furthest from their rest length listed in the reply's worst_edges ({a, b: vertices, rest, length, strain = length / rest - 1}, largest |strain| first; 8 shows where it stretches most); 0: none, the list is left out (max_stretch and max_compression are always there). Default 0. Range >= 0, <= 1024. */
     worst_edges?: number;
+    /** A surface to pull the cloth onto (its mesh as shown, either side out): each substep every cloth vertex within target_max_dist is drawn towards its closest point there by a critically damped spring along that direction (implicit; it never passes the surface, motion along it is free), before the contact pass, so the cloth settles inside a given outside shape while its own lengths and bending make its folds (a garment in an approved silhouette). Reply target_distance {mean, p95, max} (m, over the free vertices). Charged as one more collider. CPU only. */
+    target_object?: string;
+    /** With target_object: the pull's rate r (1/s; stiffness r², damping 2r per unit mass; under gravity alone a vertex hangs g / r² short of the surface; 0 = off). Default 20. Range >= 0, <= 10000. */
+    target_strength?: number;
+    /** With target_object: only vertices this close to it are pulled (m). Default 0.05. Range > 0, <= 1000. */
+    target_max_dist?: number;
+    /** With target_object: [{select, weight}], multipliers (0..=1000, default 1) of target_strength on the selected vertices; later regions win where they overlap; at most 64. */
+    target_regions?: Array<{ select: Selector; weight: number }>;
     /** Count the cloth's face pairs that pass through each other before and after the run (triangles sharing an edge are not tested; coplanar overlap is not counted): reply crossings {before, after, new, new_exact, before_pairs, after_pairs, complete} (the first 16 pairs, sorted; new: pairs crossing after that did not before, a lower bound unless new_exact; complete false if a scan stopped at its cap of 16,777,216 tested pairs or 4x that many visits), and a warning if the run made new ones (or, when new is 0 but not exact, that it cannot tell). About 10 ms a scan on the default 6k-vertex shirt; charged to the call's work and memory budgets. Default false. */
     check_crossings?: boolean;
   }
@@ -3205,7 +3238,7 @@ declare module "meshforge-weights" {
 /** The cloth-only build: cloth(), garment(), presets and backends. */
 declare module "meshforge-cloth" {
   export type {
-    BuildInfo, ErrorCode, Vec3, Cloth, ClothOptions, ClothMeshInput, ClothColliderInput, ClothPins, ClothPreset,
+    BuildInfo, ErrorCode, Vec3, Cloth, ClothOptions, ClothMeshInput, ClothColliderInput, ClothPins, ClothPreset, ClothRest,
     ClothStepInfo, ClothReport, ClothReportOptions, ClothEdgeStrain, ClothFallback, ClothEngineLike, ClothPresetInfo,
     GarmentOptions, GarmentFormInput, GarmentRender, GarmentReport, Garment,
   } from "meshforge";

@@ -243,6 +243,10 @@ pub const TYPES: &[(&str, &str)] = &[
         "array of cloth regions {select: selector, bend_scale?: number, stretch_scale?: number}",
     ),
     (
+        "cloth_target_region[]",
+        "array of target regions {select: selector, weight: number}",
+    ),
+    (
         "motion_key[]",
         "array of keyframes {frame: int, rotations?: joint rotations (degrees), rotate?: [rx,ry,rz] degrees, translate?: [x,y,z]}, frames increasing",
     ),
@@ -265,7 +269,11 @@ pub const TYPES: &[(&str, &str)] = &[
     ),
     (
         "sewing_pattern",
-        "a sewing pattern {panels: [{name, edges: [{name, points: [[x, y], ...]}]}], seams: [{a: [panel, edge], b: [panel, edge]}], front?: [panel]}: each outline closed and counter-clockwise seen from outside, each edge starting where the last ended (metres); a seam joins a's start to b's end",
+        "a sewing pattern {panels: [{name, edges: [{name, points: [[x, y], ...]}]}], seams: [{a: [panel, edge], b: [panel, edge]}], front?: [panel], band?: [[panel, edge]]}: each outline closed and counter-clockwise seen from outside, each edge starting where the last ended (metres); a seam joins a's start to b's end; band (default: every unsewn edge) names the band's edges, one loop or one chain, and leaves the other unsewn edges free (an opening)",
+    ),
+    (
+        "band_shape",
+        "a band's shape seen from above: {oval: [half_x, half_z]} (metres: sideways, front to back) or {curve: [[x, z], ...]} (a closed curve round the Y axis, 8..=10000 points, every ray from the axis crossing it once); scaled to the pattern's band length",
     ),
     (
         "recipe",
@@ -357,6 +365,13 @@ pub const CLOTH_REGION_FIELDS: &[Field] = &[
     Field::opt("bend_scale", "number", "Multiplier of bend on the region.").def("1").range(0.0, 1e6),
     Field::opt("stretch_scale", "number", "Multiplier of stretch and shear on the region.").def("1").range(0.0, 1e6),
     Field::opt("shape_stiffness", "number", "Shape-matching stiffness on the region (1/s²; 0 = none), replacing the cloth's shape_stiffness there.").range(0.0, 1e9),
+];
+
+/// The keys of one target region of `cloth_simulate` (the
+/// `cloth_target_region[]` type).
+pub const CLOTH_TARGET_REGION_FIELDS: &[Field] = &[
+    Field::req("select", "selector", "The region's vertices (faces pick their vertices), e.g. {\"tag\":\"crown\"}."),
+    Field::req("weight", "number", "Multiplier of target_strength on the region (0: not pulled).").range(0.0, 1e3),
 ];
 
 /// The keys of one keyframe of a moving collider (the `motion_key[]`
@@ -1218,7 +1233,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "garment",
-        summary: "A garment sewn from a pattern, as a new object ready for cloth_simulate. tshirt: crew-neck T-shirt, front + back + two set-in sleeves (smooth outlines, even triangles, welded seams) placed around form (default: the built-in dress form with arms) with its shoulder seams on the form's shoulders and its sleeves along the form's arm shells, if any; corner UVs in pattern metres; tags front, back, sleeves, shoulders (pin those); reply garment {vertices, triangles, pins, spacing, p95_strain, max_strain, panels}. cap: a baseball cap crown (drafted, or your pattern) sewn and settled on a head form: Y up, front +Z, band at y 0; tags front, crown, band (pin it); reply garment.cap. dress_form: the built-in torso form (y 0.9..1.52, facing +Z) with arm stubs (arms false: without).",
+        summary: "A garment sewn from a pattern, as a new object ready for cloth_simulate. tshirt: crew-neck T-shirt (front, back, set-in sleeves; corner UVs in pattern metres) placed on form (default: the built-in dress form with arms); tags front, back, sleeves, shoulders (pin those); reply garment {vertices, triangles, pins, spacing, p95_strain, max_strain, panels}. cap: a baseball cap crown (drafted, or your pattern) settled on a head form, Y up, front +Z, band at y 0; tags front, crown, band (pin it), panel:<name>; reply garment.edges, garment.cap. dress_form: the built-in torso form (y 0.9..1.52, facing +Z) with arm stubs (arms false: without).",
         fields: &[
             Field::req("kind", "string", "What to make.").enums(&["tshirt", "cap", "dress_form"]),
             Field::opt("name", "string", "Object name. Default: the kind, made unique."),
@@ -1239,10 +1254,11 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("fit", "string", "tshirt: waist shaping: boxy (straight side seams), regular (side seams up to 1.5 cm in at the form's narrowest section, 15 cm+ under the underarm) or slim (up to 3 cm); less where the form leaves no room or the shirt is short (garment.waist_inset says how far, with a warning when less than asked).").def("\"boxy\"").enums(&["boxy", "regular", "slim"]),
             Field::opt("circumference", "number", "cap: head circumference, the band's length, m.").def("0.58").range(0.3, 1.0),
             Field::opt("crown_height", "number", "cap: band straight up to the crown point (0.3..2.5 x the band's radius); 0.095 when structured is false.").def("0.115").range(0.03, 0.3),
-            Field::opt("panel_count", "int", "cap: crown panels (6: two front panels with a centre seam; 5: one wide front panel, experimental: its seams hook).").def("6").range(5.0, 6.0),
+            Field::opt("panel_count", "int", "cap: crown panels (6: two front panels with a centre seam; 5: one front panel with a top dart).").def("6").range(5.0, 6.0),
             Field::opt("seam_allowance", "number", "cap: allowance outside the seam line in the cutting lines (the mesh is the seam line).").def("0.01").range(0.0, 0.03),
             Field::opt("structured", "bool", "cap: front panels stiffened (buckram-backed) and blocked to stand off the forehead; false: soft, the crown lies on the head.").def("true"),
-            Field::opt("pattern", "sewing_pattern", "cap: your own crown pattern instead of the drafted one (seam lines, metres). Edges not in a seam must form one loop: the band. Not with panel_count, circumference or crown_height."),
+            Field::opt("pattern", "sewing_pattern", "cap: your own crown pattern instead of the drafted one (seam lines, metres). Edges not in a seam must form one loop, the band, unless the pattern's band names the band's edges (one loop or one chain; the other unsewn edges are free, an opening). Not with panel_count, circumference or crown_height."),
+            Field::opt("band_shape", "band_shape", "cap: the band's shape, {oval: [half_x, half_z]} or {curve: [[x, z], ...]}, round when left out: scaled to the band's length, and the head form, the hat block and the placement follow it (an oval head: half axes about 0.095 sideways and 0.110 front to back for a 0.645 m band). The reply's garment.cap.band_scale says how it was scaled."),
             Field::opt("strict_seams", "bool", "cap: refuse a pattern whose seams' two edges differ in length by more than 1 % (false: sew them, the difference eased in, and warn naming the seam and both lengths).").def("false"),
         ],
         example: r#"{"op":"garment","kind":"tshirt","target_vertices":3000}"#,
@@ -1579,7 +1595,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "cloth_simulate",
-        summary: "Simulates object as cloth (XPBD, physical units) falling under gravity onto colliders, static or moving (collider_motion: a skeleton pose and/or rigid turn and move keyed per frame), with pin vertices held in place or bound to a moving collider (pin_to), for frames frames or until it comes to rest, and keeps the final shape (vertices move, topology stays; undo restores). Deterministic. Units: metres, kg, seconds; Y is up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges [{a, b, rest, length, strain}], crossings, pinned, penetrations, max_penetration, colliders, moving, pins_bound, pin_drift}.",
+        summary: "Simulates object as cloth (XPBD) under gravity onto colliders, static or moving (collider_motion), pins held or bound to a moving collider (pin_to), for frames frames or until at rest; keeps the final shape (topology stays; undo restores). Deterministic. Metres, kg, seconds; Y up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, target_distance, colliders, moving, pins_bound, pin_drift}.",
         fields: &[
             Field::req("object", "string", "The cloth: a sheet (create_primitive grid) or a garment; quads or triangles."),
             Field::opt("colliders", "string[]", "Objects the cloth collides with (closed meshes or surfaces facing the cloth); their meshes as shown are used (modifiers applied, posed if posed)."),
@@ -1617,8 +1633,13 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("rest_object", "string", "An object with the cloth's vertex slots and faces whose shape is the cloth's rest: its edge lengths and areas (unless rest_from_pattern) and, by default, its bending angles; the cloth starts where it is."),
             Field::opt("rest_from_pattern", "bool", "Rest at the flat sewing pattern: the corner UVs (uv0) are pattern metres, as garment writes them, so every edge rests at its length in its panel (a seam edge at the mean of its two sides), flat by default; seams are where the UVs break. Triangles only."),
             Field::opt("rest_bend", "string", "Rest bending angles: flat (cut cloth), start (the shape it starts in) or rest_object (its angles); by default rest_object with one, else flat with rest_from_pattern, else start.").enums(&["flat", "start", "rest_object"]),
+            Field::opt("bend_model_from", "string", "Which angle picks each hinge's bending model: target (its rest angle) or start (isometric only where the start is flat too, so a hinge bent at the start bends towards its rest); by default target. Refused when the rest angles are the start's and no seam_bend_deg is given.").enums(&["target", "start"]),
             Field::opt("seam_bend_deg", "number", "With rest_from_pattern: rest angle across seams in degrees, positive convex seen from the side the faces face (as on a ball); default as rest_bend.").range(-180.0, 180.0),
             Field::opt("worst_edges", "int", "Edges furthest from their rest length listed in the reply's worst_edges ({a, b: vertices, rest, length, strain = length / rest - 1}, largest |strain| first; 8 shows where it stretches most); 0: none, the list is left out (max_stretch and max_compression are always there).").def("0").range(0.0, 1024.0),
+            Field::opt("target_object", "string", "A surface to pull the cloth onto (its mesh as shown, either side out): each substep every cloth vertex within target_max_dist is drawn towards its closest point there by a critically damped spring along that direction (implicit; it never passes the surface, motion along it is free), before the contact pass, so the cloth settles inside a given outside shape while its own lengths and bending make its folds (a garment in an approved silhouette). Reply target_distance {mean, p95, max} (m, over the free vertices). Charged as one more collider. CPU only."),
+            Field::opt("target_strength", "number", "With target_object: the pull's rate r (1/s; stiffness r², damping 2r per unit mass; under gravity alone a vertex hangs g / r² short of the surface; 0 = off).").def("20").range(0.0, 1e4),
+            Field::opt("target_max_dist", "number", "With target_object: only vertices this close to it are pulled (m).").def("0.05").above_up_to(0.0, 1e3),
+            Field::opt("target_regions", "cloth_target_region[]", "With target_object: [{select, weight}], multipliers (0..=1000, default 1) of target_strength on the selected vertices; later regions win where they overlap; at most 64."),
             Field::opt("check_crossings", "bool", "Count the cloth's face pairs that pass through each other before and after the run (triangles sharing an edge are not tested; coplanar overlap is not counted): reply crossings {before, after, new, new_exact, before_pairs, after_pairs, complete} (the first 16 pairs, sorted; new: pairs crossing after that did not before, a lower bound unless new_exact; complete false if a scan stopped at its cap of 16,777,216 tested pairs or 4x that many visits), and a warning if the run made new ones (or, when new is 0 but not exact, that it cannot tell). About 10 ms a scan on the default 6k-vertex shirt; charged to the call's work and memory budgets.").def("false"),
         ],
         example: r#"{"op":"cloth_simulate","object":"cloth","colliders":["table"],"preset":"cotton","frames":96,"look":{"thickness":0.003,"subdivide":1}}"#,
@@ -2503,7 +2524,7 @@ fn nested<'a>(
             Some(Value::Array(a))
                 if matches!(
                     f.ty,
-                    "section[]" | "joint[]" | "surface_point[]" | "light[]" | "collider_motion[]" | "motion_key[]" | "cloth_region[]"
+                    "section[]" | "joint[]" | "surface_point[]" | "light[]" | "collider_motion[]" | "motion_key[]" | "cloth_region[]" | "cloth_target_region[]"
                 ) =>
             {
                 let el = match f.ty {
@@ -2513,6 +2534,7 @@ fn nested<'a>(
                     "collider_motion[]" => COLLIDER_MOTION_FIELDS,
                     "motion_key[]" => MOTION_KEY_FIELDS,
                     "cloth_region[]" => CLOTH_REGION_FIELDS,
+                    "cloth_target_region[]" => CLOTH_TARGET_REGION_FIELDS,
                     _ => SURFACE_POINT_FIELDS,
                 };
                 for (i, v) in a.iter().enumerate() {
@@ -2644,7 +2666,7 @@ fn value_has_type(ty: &str, v: &Value) -> bool {
         "number[2][]" => arr(v, None, &|x: &Value| arr(x, Some(2), &num)),
         "number[3][]" => arr(v, None, &|x: &Value| arr(x, Some(3), &num)),
         "number | number[2]" => num(v) || arr(v, Some(2), &num),
-        "section[]" | "joint[]" | "surface_point[]" | "light[]" | "collider_motion[]" | "motion_key[]" | "cloth_region[]" => {
+        "section[]" | "joint[]" | "surface_point[]" | "light[]" | "collider_motion[]" | "motion_key[]" | "cloth_region[]" | "cloth_target_region[]" => {
             arr(v, None, &|x: &Value| x.is_object())
         }
         "joint rotations" => v
@@ -2822,6 +2844,7 @@ mod tests {
             "collider_motion[]" => json!([{"object": "x", "keys": [{"frame": 0}, {"frame": 4, "rotate": [0.0, 10.0, 0.0], "translate": [0.1, 0.0, 0.0]}]}]),
             "motion_key[]" => json!([{"frame": 0}, {"frame": 4, "rotate": [0.0, 10.0, 0.0]}]),
             "cloth_region[]" => json!([{"select": {"tag": "front"}, "bend_scale": 20.0, "stretch_scale": 4.0}]),
+            "cloth_target_region[]" => json!([{"select": {"tag": "front"}, "weight": 0.5}]),
             "modifier" => json!({"type": "subdivide"}),
             "modifier[]" => json!([{"type": "subdivide"}]),
             "number | number[3]" => json!(2.0),
@@ -2835,6 +2858,7 @@ mod tests {
             "joint rotations" => json!({"a": [0.0, 0.0, 30.0]}),
             "selector" => json!({"all": true}),
             "edge_selector" => json!({"edges": "boundary"}),
+            "band_shape" => json!({"oval": [0.095, 0.11]}),
             "sewing_pattern" => json!({
                 "panels": [{"name": "a", "edges": [
                     {"name": "bottom", "points": [[0.0, 0.0], [0.1, 0.0]]},

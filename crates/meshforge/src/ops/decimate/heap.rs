@@ -23,9 +23,6 @@ pub(super) struct Entry {
     pub a: u32,
     pub b: u32,
     pub tag: u32,
-    /// For entries carrying a measured cost: the geometry version of the
-    /// end points it was measured at.
-    pub ver: u32,
 }
 
 impl Entry {
@@ -64,23 +61,12 @@ fn bucket(x: u32) -> usize {
 }
 
 impl RadixHeap {
-    pub fn new() -> RadixHeap {
+    pub fn new(last: u32) -> RadixHeap {
         RadixHeap {
-            last: 0,
+            last,
             buckets: std::array::from_fn(|_| Vec::new()),
             len: 0,
         }
-    }
-
-    /// Builds a heap from entries in any order.
-    pub fn from_vec(v: Vec<Entry>) -> RadixHeap {
-        let mut h = RadixHeap::new();
-        let min = v.iter().map(|e| e.key).min().unwrap_or(0);
-        h.last = min;
-        for e in v {
-            h.push(e);
-        }
-        h
     }
 
     #[inline]
@@ -157,10 +143,12 @@ mod tests {
                 a: i,
                 b: 0,
                 tag: 0,
-                ver: 0,
             });
         }
-        let mut h = RadixHeap::from_vec(v);
+        let mut h = RadixHeap::new(v.iter().map(|e| e.key).min().unwrap());
+        for e in v {
+            h.push(e);
+        }
         costs.sort_by(f32::total_cmp);
         let mut got = Vec::new();
         while let Some(e) = h.pop() {
@@ -171,14 +159,13 @@ mod tests {
 
     #[test]
     fn interleaved_pushes_and_monotone_clamp() {
-        let mut h = RadixHeap::new();
+        let mut h = RadixHeap::new(0);
         for (i, c) in [5.0, 1.0, 3.0].into_iter().enumerate() {
             h.push(Entry {
                 key: key_of(c),
                 a: i as u32,
                 b: 0,
                 tag: 0,
-                ver: 0,
             });
         }
         assert_eq!(h.peek_cost(), 1.0);
@@ -189,7 +176,6 @@ mod tests {
             a: 9,
             b: 0,
             tag: 0,
-            ver: 0,
         });
         let e = h.pop().unwrap();
         assert_eq!((e.a, e.cost()), (9, 1.0));
@@ -198,7 +184,6 @@ mod tests {
             a: 7,
             b: 0,
             tag: 0,
-            ver: 0,
         });
         let order: Vec<u32> = std::iter::from_fn(|| h.pop().map(|e| e.a)).collect();
         assert_eq!(order, vec![2, 7, 0]);

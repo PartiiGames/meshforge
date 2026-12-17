@@ -1300,8 +1300,11 @@ impl Level {
 /// corners (unclamped, so points just past a coarse chord of a curved
 /// edge extrapolate along it).
 fn transfer(coarse: &Level, xc: &[[f64; 3]], fine: &Level) -> Result<Vec<[f64; 3]>, GarmentError> {
-    let cs = &coarse.sewn;
-    let fs = &fine.sewn;
+    transfer_sewn(&coarse.sewn, xc, &fine.sewn)
+}
+
+/// [`transfer`] between two sewings of the same panels.
+pub(super) fn transfer_sewn(cs: &Sewn, xc: &[[f64; 3]], fs: &Sewn) -> Result<Vec<[f64; 3]>, GarmentError> {
     let mut out = vec![[f64::NAN; 3]; fs.vertex_count];
     for pi in 0..cs.panel_points.len() {
         let cp = &cs.panel_points[pi];

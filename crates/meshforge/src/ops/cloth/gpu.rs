@@ -216,6 +216,9 @@ impl GpuCloth {
         if sim.selfc.is_some() {
             return Err(GpuError::Unsupported("self-collision runs on the CPU only".into()));
         }
+        if sim.target.is_some() {
+            return Err(GpuError::Unsupported("the target pull runs on the CPU only".into()));
+        }
         if sim.stiff.is_some() {
             return Err(GpuError::Unsupported(
                 "shape matching, solver_iterations, chebyshev_rho and bend_links run on the CPU only".into(),

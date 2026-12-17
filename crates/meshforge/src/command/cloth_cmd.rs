@@ -8,7 +8,7 @@ use super::{has_normals, select, strip_normals, Saved, Session};
 use crate::modifiers::{ModifierEntry, ModifierKind};
 use crate::math::{add, length, mat4_transform_point, sub, Point3};
 use crate::ops::cloth::{
-    crossings_capped, ClothCollider, ClothError, ClothLook, ClothOptions, ClothRest, ClothSim, Crossings, LookError,
+    crossings_capped, ClothCollider, ClothError, ClothTarget, ClothLook, ClothOptions, BendModel, ClothRest, ClothSim, Crossings, LookError,
     RestBend, RestMetric, RestPanels, MAX_FRAMES, MAX_SUBSTEPS,
 };
 use crate::skin::{euler_xyz_degrees, skin_positions};
@@ -39,6 +39,18 @@ pub const CROSSING_PAIRS: usize = 16;
 pub const CROSSING_COMPARE_PAIRS: usize = 1 << 16;
 /// The two scans' kept pairs (8 bytes each), held together while compared.
 pub const CROSSING_COMPARE_BYTES: u64 = 2 * CROSSING_COMPARE_PAIRS as u64 * 8;
+
+/// Most `target_regions` one call may list.
+pub const MAX_TARGET_REGIONS: usize = 64;
+/// `target_strength`'s default (1/s): a time constant of 50 ms, and a
+/// vertex held by the pull alone hangs 25 mm short under gravity (weak
+/// beside the cloth's own stiffness).
+pub const DEF_TARGET_STRENGTH: f32 = 20.0;
+/// `target_max_dist`'s default (m).
+pub const DEF_TARGET_MAX_DIST: f32 = 0.05;
+/// Largest strength x substep length (the strongest weight's) the target
+/// pull is known stable at.
+const TARGET_STABLE_RH: f32 = 0.2;
 
 /// The arguments of a `cloth_simulate` command, in one place.
 pub(super) struct ClothArgs {
@@ -73,8 +85,13 @@ pub(super) struct ClothArgs {
     pub rest_from_pattern: Option<bool>,
     pub rest_bend: Option<ClothRestBend>,
     pub seam_bend_deg: Option<f32>,
+    pub bend_model_from: Option<ClothBendModelFrom>,
     pub worst_edges: Option<u32>,
     pub check_crossings: Option<bool>,
+    pub target_object: Option<String>,
+    pub target_strength: Option<f32>,
+    pub target_max_dist: Option<f32>,
+    pub target_regions: Option<Vec<ClothTargetRegion>>,
     #[cfg(feature = "gpu")]
     pub backend: Option<super::types::ComputeBackend>,
 }
@@ -307,12 +324,73 @@ impl Session {
         Ok(o)
     }
 
+    /// The target surface of a `cloth_simulate` call (`target_object`,
+    /// `target_strength`, `target_max_dist`, `target_regions`).
+    fn cloth_target(&self, a: &ClothArgs, idx: usize, warnings: &mut Vec<String>) -> Result<Option<ClothTarget>, CommandError> {
+        let Some(name) = &a.target_object else {
+            for (f, set) in [
+                ("target_strength", a.target_strength.is_some()),
+                ("target_max_dist", a.target_max_dist.is_some()),
+                ("target_regions", a.target_regions.is_some()),
+            ] {
+                if set {
+                    return Err(CommandError::invalid_with(f, "needs a target_object", "with target_object", "name the surface to pull the cloth onto in target_object"));
+                }
+            }
+            return Ok(None);
+        };
+        let ti = self.require(name)?;
+        if ti == idx {
+            return Err(CommandError::invalid_with("target_object", format!("'{name}' is the cloth itself"), "another object", "duplicate the cloth's goal shape into its own object"));
+        }
+        let strength = a.target_strength.unwrap_or(DEF_TARGET_STRENGTH);
+        if !(strength.is_finite() && (0.0..=1e4).contains(&strength)) {
+            return Err(CommandError::invalid_with("target_strength", format!("must be in [0, 10000], got {strength}"), "0..=10000 (1/s)", "20 (the default) closes a gap with a 50 ms time constant; 0 turns the pull off"));
+        }
+        let max_dist = a.target_max_dist.unwrap_or(DEF_TARGET_MAX_DIST);
+        if !(max_dist.is_finite() && max_dist > 0.0 && max_dist <= 1e3) {
+            return Err(CommandError::invalid_with("target_max_dist", format!("must be in (0, 1000], got {max_dist}"), "(0, 1000] m", "0.05 pulls what is within 5 cm"));
+        }
+        let m = self.display_of(&self.objects[ti]);
+        let pos = m.positions().to_vec();
+        let mut tris = Vec::new();
+        for f in m.faces() {
+            let v: Vec<u32> = m.face_vertices(f).map(|v| v.raw()).collect();
+            for k in 1..v.len().saturating_sub(1) {
+                tris.push([v[0], v[k], v[k + 1]]);
+            }
+        }
+        if tris.is_empty() {
+            return Err(CommandError::invalid_with("target_object", format!("'{name}' has no faces"), "an object with faces", ""));
+        }
+        let o = &self.objects[idx];
+        let regions = a.target_regions.as_deref().unwrap_or_default();
+        if regions.len() > MAX_TARGET_REGIONS {
+            return Err(CommandError::invalid_with("target_regions", format!("{} regions listed", regions.len()), format!("at most {MAX_TARGET_REGIONS}"), "tag the parts that share a weight and select the tag once"));
+        }
+        let mut weights = Vec::new();
+        for (k, r) in regions.iter().enumerate() {
+            if !(r.weight.is_finite() && (0.0..=1e3).contains(&r.weight)) {
+                return Err(CommandError::invalid_with("target_regions", format!("region {k}: weight must be in [0, 1000], got {}", r.weight), "0..=1000 (1 = target_strength)", ""));
+            }
+            let vs = select::evaluate(&o.mesh, &o.name, &o.selection, &r.select, SelectMode::Replace)?.vertex_ids(&o.mesh);
+            if vs.is_empty() {
+                warnings.push(format!("cloth_simulate: target region {k} matched nothing on '{}'", a.object));
+            }
+            weights.resize(o.mesh.vertex_slots(), 1.0);
+            for &v in &vs {
+                weights[v as usize] = r.weight;
+            }
+        }
+        Ok(Some(ClothTarget::new(pos, tris, strength, max_dist).with_weights(weights)))
+    }
+
     /// The rest of a `cloth_simulate` call (`rest_object`,
     /// `rest_from_pattern`, `rest_bend`, `seam_bend_deg`), or `None` when
     /// it gives none (the cloth rests in its start shape, as before).
     fn cloth_rest(&self, a: &ClothArgs, idx: usize) -> Result<Option<ClothRest>, CommandError> {
         let pattern = a.rest_from_pattern.unwrap_or(false);
-        if a.rest_object.is_none() && !pattern && a.rest_bend.is_none() && a.seam_bend_deg.is_none() {
+        if a.rest_object.is_none() && !pattern && a.rest_bend.is_none() && a.seam_bend_deg.is_none() && a.bend_model_from.is_none() {
             return Ok(None);
         }
         let o = &self.objects[idx];
@@ -384,9 +462,23 @@ impl Session {
             Some(d) => Some(d.to_radians()),
             None => None,
         };
+        // The model choice only matters where the rest angles can differ
+        // from the start's: not when they resolve to the start's with no
+        // seam angle.
+        if a.bend_model_from.is_some() && matches!(bend, RestBend::Start) && seam.is_none() {
+            return Err(CommandError::invalid_with(
+                "bend_model_from",
+                "the rest angles are the start's, so both choices pick the same models",
+                "with rest angles other than the start's: rest_bend flat or rest_object, a rest_object, rest_from_pattern (flat by default), or seam_bend_deg",
+                "give rest angles other than the start's (rest_bend flat, a rest_object, rest_from_pattern without rest_bend start, or seam_bend_deg), or leave bend_model_from out",
+            ));
+        }
         let mut r = ClothRest::default().with_bend(bend);
         r.metric = metric;
         r.seam_bend = seam;
+        if a.bend_model_from == Some(ClothBendModelFrom::Start) {
+            r.bend_model = BendModel::Start;
+        }
         Ok(Some(r))
     }
 
@@ -448,8 +540,10 @@ impl Session {
             rest_from_pattern,
             rest_bend,
             seam_bend_deg,
+            bend_model_from,
             union_colliders,
             check_crossings,
+            target_object,
             ..
         } = cmd
         else {
@@ -474,7 +568,11 @@ impl Session {
                     .sum::<u64>()
             })
         };
-        let tris: u64 = names.iter().map(tri_count).sum();
+        // A target surface is charged as one more collider: its BVH, and a
+        // closest-point query per vertex and substep.
+        let target_tris: u64 = target_object.as_ref().map_or(0, tri_count);
+        let tris: u64 = names.iter().map(tri_count).sum::<u64>().saturating_add(target_tris);
+        let n_cols = names.len() as u64 + u64::from(target_object.is_some());
         // A union collider (`ClothCollider::union`) also holds a copy of its
         // shells and one shell's collider while it finds the buried parts:
         // charged its triangles twice (tests/cloth_collider_alloc.rs).
@@ -513,7 +611,7 @@ impl Session {
         let stiff = shape_on || solver_iterations.is_some_and(|i| i > 1);
         // A union's burial pass: each of its triangles queried against up
         // to MAX_UNION_SHELLS shells, once.
-        let mut work = crate::ops::cloth::budget::estimate_work(verts, names.len() as u64, tris, moving_tris, frames, substeps, self_collision, levels)
+        let mut work = crate::ops::cloth::budget::estimate_work(verts, n_cols, tris, moving_tris, frames, substeps, self_collision, levels)
             .saturating_add(union_tris.saturating_mul(crate::ops::cloth::MAX_UNION_SHELLS as u64));
         // Over a budget with union colliders: say what they cost.
         let union_note = |e: CommandError| match e {
@@ -532,7 +630,7 @@ impl Session {
             }
             e => e,
         };
-        cloth_memory_check(cmd.op_name(), verts, names.len() as u64, tris.saturating_add(union_tris), self_collision, (stiff, levels), MAX_CLOTH_BYTES)
+        cloth_memory_check(cmd.op_name(), verts, n_cols, tris.saturating_add(union_tris), self_collision, (stiff, levels), MAX_CLOTH_BYTES)
             .map_err(union_note)?;
         // A rest apart from the start (its data and the build's rest
         // scratch; any rest field builds one, rest_bend or seam_bend_deg
@@ -547,6 +645,8 @@ impl Session {
             Some("rest_bend")
         } else if seam_bend_deg.is_some() {
             Some("seam_bend_deg")
+        } else if bend_model_from.is_some() {
+            Some("bend_model_from")
         } else {
             None
         };
@@ -803,6 +903,33 @@ impl Session {
                 }
             }
         }
+        opts.target = self.cloth_target(&a, idx, &mut warnings)?;
+        if let Some(t) = &opts.target {
+            // The pull is stable while strength x substep length stays
+            // under about 0.2 (measured: a 40 cm sheet on a ball held at
+            // 60 1/s and 16 substeps, rh 0.16, and collapsed at 200, 0.52).
+            // The fastest free vertex's rate: the largest weight off the
+            // pins (unselected vertices weigh 1; no regions: all 1).
+            let w = if t.weights.is_empty() {
+                1.0
+            } else {
+                let mut pinned = vec![false; t.weights.len()];
+                for &p in &pins {
+                    if let Some(x) = pinned.get_mut(p as usize) {
+                        *x = true;
+                    }
+                }
+                t.weights.iter().zip(&pinned).filter(|(_, &p)| !p).map(|(&w, _)| w).fold(0.0f32, f32::max)
+            };
+            let rh = t.strength * w / (opts.fps * opts.substeps as f32);
+            if rh > TARGET_STABLE_RH {
+                let need = (t.strength * w / (opts.fps * TARGET_STABLE_RH)).ceil();
+                warnings.push(format!(
+                    "cloth_simulate: target_strength {} at {} substeps may ring or fold through (strength x substep {rh:.2}, stable under {TARGET_STABLE_RH}): use substeps {need} or more",
+                    t.strength, opts.substeps
+                ));
+            }
+        }
         if a.pin.is_some() && pins.is_empty() {
             warnings.push(format!(
                 "cloth_simulate: pin matched nothing on '{}'; the whole cloth is free",
@@ -902,7 +1029,11 @@ impl Session {
         #[cfg(not(feature = "gpu"))]
         if drivers.is_empty() && pin_to.is_none() {
             let refs: Vec<&ClothCollider> = colliders.iter().collect();
-            sim.run(frames, until_rest, &refs).map_err(failed)?;
+            if until_rest {
+                sim.run_until_rest(frames, &refs)
+            } else {
+                sim.run(frames, false, &refs)
+            }.map_err(failed)?;
         } else {
             // Moving colliders: pose each one at the end of every frame.
             let settle_from = drivers.iter().map(Driver::last_frame).max().unwrap_or(0);
@@ -1001,6 +1132,12 @@ impl Session {
                 rep.penetrations, rep.max_penetration
             ));
         }
+        if rep.high_strain {
+            warnings.push(format!(
+                "cloth_simulate: p95 strain {:.1}% exceeds 10% on stiff cloth. Try more substeps, pin attachments (tethers) or shape stiffness.",
+                rep.p95_strain * 100.0
+            ));
+        }
         if !refs.is_empty() && rep.max_substep_move > 0.5 * opts.thickness {
             warnings.push(format!(
                 "cloth_simulate: a vertex moved {:.4} in one substep, more than half the thickness ({:.4}): it may pass through a thin collider; raise substeps or thickness",
@@ -1075,6 +1212,7 @@ impl Session {
             pinned: rep.pinned,
             penetrations: rep.penetrations,
             max_penetration: rep.max_penetration,
+            target_distance: rep.target_distance.map(|d| ClothTargetDistance { mean: d.mean, p95: d.p95, max: d.max }),
             moving: drivers.iter().map(|d| names[d.ci].clone()).collect(),
             colliders: names,
             pins_bound,
@@ -1381,7 +1519,7 @@ impl Stepper {
         {
             use crate::gpu::{Decision, GpuError, Reason};
             use crate::ops::cloth::gpu::{GpuCloth, AUTO_MIN_FREE};
-            let has_path = !opts.self_collision;
+            let has_path = !opts.self_collision && opts.target.is_none();
             let fallback = |r: Reason| Decision { reason: r }.label();
             let dev = match (want != Backend::Cpu && has_path).then(crate::gpu::shared_device) {
                 Some(Ok(d)) => Some(d),

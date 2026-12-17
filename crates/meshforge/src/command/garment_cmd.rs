@@ -5,7 +5,7 @@
 use super::*;
 use crate::attr::{AttrData, AttrDomain, UV0};
 use crate::ops::garment::{
-    cap, cap_from_pattern, dress_form, dress_form_with_arms, tshirt, CapPanels, CapParams, CapPattern, Finish, SOFT_CROWN_HEIGHT, Panel,
+    cap_from_pattern_on, cap_pattern, dress_form, BandShape, dress_form_with_arms, tshirt, CapPanels, CapParams, CapPattern, Finish, SOFT_CROWN_HEIGHT, Panel,
     PanelEdge, Seam, Seg, TshirtParams,
 };
 
@@ -88,6 +88,8 @@ pub(super) fn cap_pattern_arg(v: &serde_json::Value, allowance: f32) -> Result<C
         seams: Vec<S>,
         #[serde(default)]
         front: Vec<String>,
+        #[serde(default)]
+        band: Vec<[String; 2]>,
     }
     let bad = |why: String| {
         CommandError::invalid_with("pattern", why, PATTERN_SHAPE, PATTERN_HINT)
@@ -103,6 +105,11 @@ pub(super) fn cap_pattern_arg(v: &serde_json::Value, allowance: f32) -> Result<C
     let mut panels = Vec::with_capacity(pat.panels.len());
     let mut panel_names = std::collections::HashSet::new();
     for p in &pat.panels {
+        // garment.edges keys are `panel.edge`: a '.' in a name could make
+        // two edges' keys the same.
+        if p.name.contains('.') {
+            return Err(bad(format!("panel name {} has a '.' (garment.edges keys are panel.edge)", p.name)));
+        }
         if !panel_names.insert(p.name.as_str()) {
             return Err(bad(format!("two panels are named {}", p.name)));
         }
@@ -112,6 +119,9 @@ pub(super) fn cap_pattern_arg(v: &serde_json::Value, allowance: f32) -> Result<C
         let mut edges = Vec::with_capacity(p.edges.len());
         let mut edge_names = std::collections::HashSet::new();
         for e in &p.edges {
+            if e.name.contains('.') {
+                return Err(bad(format!("edge name {} of panel {} has a '.' (garment.edges keys are panel.edge)", e.name, p.name)));
+            }
             if !edge_names.insert(e.name.as_str()) {
                 return Err(bad(format!("panel {} has two edges named {}", p.name, e.name)));
             }
@@ -137,12 +147,12 @@ pub(super) fn cap_pattern_arg(v: &serde_json::Value, allowance: f32) -> Result<C
             .panels
             .iter()
             .position(|p| p.name == r[0])
-            .ok_or_else(|| bad(format!("a seam names panel {}, which is not in panels", r[0])))?;
+            .ok_or_else(|| bad(format!("a seam or the band names panel {}, which is not in panels", r[0])))?;
         let ei = pat.panels[pi]
             .edges
             .iter()
             .position(|e| e.name == r[1])
-            .ok_or_else(|| bad(format!("a seam names edge {} of panel {}, which it does not have", r[1], r[0])))?;
+            .ok_or_else(|| bad(format!("a seam or the band names edge {} of panel {}, which it does not have", r[1], r[0])))?;
         Ok((pi, ei))
     };
     let edge_count: usize = pat.panels.iter().map(|p| p.edges.len()).sum();
@@ -160,7 +170,8 @@ pub(super) fn cap_pattern_arg(v: &serde_json::Value, allowance: f32) -> Result<C
         }
         seams.push(Seam { a, b });
     }
-    // Unsewn edges are the band.
+    let band = pat.band.iter().map(&find).collect::<Result<Vec<_>, _>>()?;
+    // Unsewn edges are the band (or free).
     for (pi, p) in panels.iter_mut().enumerate() {
         for (ei, e) in p.edges.iter_mut().enumerate() {
             if !seams.iter().any(|s| s.a == (pi, ei) || s.b == (pi, ei)) {
@@ -177,7 +188,7 @@ pub(super) fn cap_pattern_arg(v: &serde_json::Value, allowance: f32) -> Result<C
             .ok_or_else(|| bad(format!("front names panel {f}, which is not in panels")))?;
         front[pi] = true;
     }
-    Ok(CapPattern::new(panels, seams, front, allowance as f64))
+    Ok(CapPattern::new(panels, seams, front, allowance as f64).with_band(band))
 }
 
 /// The T-shirt sizes of a `garment` command over the defaults.
@@ -269,8 +280,38 @@ fn pattern_error(e: crate::ops::garment::GarmentError) -> CommandError {
     }
 }
 
+/// The `band_shape` argument: `{oval: [half_x, half_z]}` or `{curve:
+/// [[x, z], ...]}`.
+fn band_shape_arg(v: &serde_json::Value) -> Result<BandShape, CommandError> {
+    const RANGE: &str = "{oval: [half_x, half_z]} or {curve: [[x, z], ...]}";
+    let bad = |why: String| CommandError::invalid_with("band_shape", why, RANGE, "half axes in metres, e.g. {\"oval\": [0.095, 0.11]}");
+    let o = v.as_object().filter(|o| o.len() == 1).ok_or_else(|| bad("must be an object with one key, oval or curve".into()))?;
+    let num = |x: &serde_json::Value| x.as_f64().filter(|f| f.is_finite());
+    let pair = |x: &serde_json::Value| -> Option<[f64; 2]> {
+        let a = x.as_array().filter(|a| a.len() == 2)?;
+        Some([num(&a[0])?, num(&a[1])?])
+    };
+    if let Some(x) = o.get("oval") {
+        let [half_x, half_z] = pair(x).ok_or_else(|| bad("oval must be [half_x, half_z], two finite numbers".into()))?;
+        return Ok(BandShape::Oval { half_x, half_z });
+    }
+    if let Some(x) = o.get("curve") {
+        let a = x.as_array().ok_or_else(|| bad("curve must be an array of [x, z] points".into()))?;
+        if a.len() > 10_000 {
+            return Err(bad(format!("curve has {} points (at most 10000)", a.len())));
+        }
+        let pts = a
+            .iter()
+            .enumerate()
+            .map(|(k, p)| pair(p).ok_or_else(|| bad(format!("curve point {k} must be [x, z], two finite numbers"))))
+            .collect::<Result<Vec<_>, _>>()?;
+        return Ok(BandShape::Curve(pts));
+    }
+    Err(bad(format!("unknown key {:?}", o.keys().next().unwrap())))
+}
+
 const PATTERN_SHAPE: &str =
-    "{panels: [{name, edges: [{name, points: [[x, y], ...]}]}], seams: [{a: [panel, edge], b: [panel, edge]}], front?: [panel]}";
+    "{panels: [{name, edges: [{name, points: [[x, y], ...]}]}], seams: [{a: [panel, edge], b: [panel, edge]}], front?: [panel], band?: [[panel, edge]]}";
 const PATTERN_HINT: &str =
     "points in metres; each edge starts where the last ended; outlines counter-clockwise seen from outside";
 
@@ -330,7 +371,7 @@ impl Session {
                 if form.is_some() || arms.is_some() || tshirt_size_fields_set(cmd) {
                     return Err(CommandError::invalid(
                         "kind",
-                        "cap takes name, target_vertices, circumference, crown_height, panel_count, seam_allowance, structured, pattern and strict_seams: form, fit and the T-shirt sizes are for kind tshirt, arms for kind dress_form",
+                        "cap takes name, target_vertices, circumference, crown_height, panel_count, seam_allowance, structured, pattern, strict_seams and band_shape: form, fit and the T-shirt sizes are for kind tshirt, arms for kind dress_form",
                     ));
                 }
                 let (mesh, info, tags, warnings) = self.make_cap(cmd)?;
@@ -415,6 +456,7 @@ impl Session {
                     crossings: g.crossings,
                     crossings_complete: g.crossings_complete,
                     neck_stretch: g.neck_stretch,
+                    edges: Default::default(),
                     cap: None,
                 };
                 warning = g.warnings();
@@ -439,10 +481,14 @@ impl Session {
     /// measured; tags front (the front panels), crown (the others) and
     /// band (faces on the band: pin it, or bind its front to a bill).
     fn make_cap(&self, cmd: &Command) -> Result<(Mesh, GarmentInfo, Vec<String>, Vec<String>), CommandError> {
-        let Command::Garment { pattern, strict_seams, .. } = cmd else {
+        let Command::Garment { pattern, strict_seams, band_shape, .. } = cmd else {
             unreachable!("make_cap takes a garment command")
         };
         let p = cap_params(cmd)?;
+        let shape = match band_shape {
+            Some(v) => band_shape_arg(v)?,
+            None => BandShape::Round,
+        };
         let c = match pattern {
             Some(v) => {
                 if matches!(cmd, Command::Garment { panel_count: Some(_), .. } | Command::Garment { circumference: Some(_), .. } | Command::Garment { crown_height: Some(_), .. }) {
@@ -453,9 +499,9 @@ impl Session {
                 }
                 let pat = cap_pattern_arg(v, p.seam_allowance)?;
                 pat.check_seams(strict_seams.unwrap_or(false)).map_err(pattern_error)?;
-                cap_from_pattern(&pat, p.structured, p.target_vertices).map_err(pattern_error)?
+                cap_from_pattern_on(&pat, p.structured, p.target_vertices, &shape).map_err(pattern_error)?
             }
-            None => cap(&p).map_err(garment_error)?,
+            None => cap_from_pattern_on(&cap_pattern(&p).map_err(garment_error)?, p.structured, p.target_vertices, &shape).map_err(garment_error)?,
         };
         let idx: Vec<u32> = c.triangles.iter().flatten().copied().collect();
         let mut mesh = Mesh::from_triangles(&c.positions, &idx).map_err(|e| CommandError::OpFailed {
@@ -486,6 +532,24 @@ impl Session {
                 tags.push(tag.to_string());
             }
         }
+        // A tag per panel (`panel:<name>`), for per-panel regions in
+        // cloth_simulate.
+        let mut warnings = c.warnings.clone();
+        let names: Vec<&str> = c.pattern.panels.iter().map(|p| p.name.as_str()).collect();
+        tag_panels(&mut mesh, &names, &c.sewn.triangle_panel, &mut tags, &mut warnings);
+        // Every pattern edge's welded vertices, start to end.
+        let edges: std::collections::BTreeMap<String, Vec<u32>> = c
+            .pattern
+            .panels
+            .iter()
+            .enumerate()
+            .flat_map(|(pi, p)| {
+                let sw = &c.sewn;
+                p.edges.iter().enumerate().map(move |(ei, e)| {
+                    (format!("{}.{}", p.name, e.name), sw.edge_points[pi][ei].iter().map(|&l| sw.panel_vertex[pi][l as usize]).collect())
+                })
+            })
+            .collect();
         let m = &c.measure;
         let mut pins = c.band.clone();
         pins.sort_unstable();
@@ -504,6 +568,7 @@ impl Session {
             crossings: 0,
             crossings_complete: true,
             neck_stretch: 0.0,
+            edges,
             cap: Some(CapInfo {
                 pattern_circumference: m.pattern_circumference,
                 circumference: m.circumference,
@@ -518,6 +583,7 @@ impl Session {
                 block_height: m.block_height,
                 crown_height: m.crown_height,
                 band_radius: c.band_radius,
+                band_scale: band_shape.is_some().then_some(c.band_scale),
                 seams: m
                     .seams
                     .iter()
@@ -544,9 +610,54 @@ impl Session {
                     .collect(),
             }),
         };
-        Ok((mesh, info, tags, c.warnings.clone()))
+        Ok((mesh, info, tags, warnings))
     }
 }
+
+/// Tags each panel's faces `panel:<name>` (faces in mesh order, face `f`
+/// on panel `triangle_panel[f]`) and adds the tags to `tags`; past
+/// [`MAX_PANEL_TAGS`] panels it tags none and warns.
+fn tag_panels(mesh: &mut Mesh, names: &[&str], triangle_panel: &[u16], tags: &mut Vec<String>, warnings: &mut Vec<String>) {
+    if names.len() > MAX_PANEL_TAGS {
+        warnings.push(format!("{} panels: no panel:<name> tags (at most {MAX_PANEL_TAGS})", names.len()));
+        return;
+    }
+    let mut faces = vec![Vec::new(); names.len()];
+    for (f, &pi) in triangle_panel.iter().enumerate() {
+        if let Some(v) = faces.get_mut(pi as usize) {
+            v.push(f as u32);
+        }
+    }
+    for (name, faces) in names.iter().zip(&faces) {
+        if !faces.is_empty() {
+            let tag = format!("panel:{name}");
+            tags::set(mesh, faces, &tag, true);
+            tags.push(tag);
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn more_panels_than_tags_warns_and_tags_none() {
+    let mut mesh = Mesh::grid(6, 6, 1.0, 1.0);
+    let nf = mesh.num_faces();
+    let tp: Vec<u16> = (0..nf as u16).map(|f| f % 33).collect();
+    let names: Vec<String> = (0..33).map(|i| format!("p{i}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (mut tags, mut warnings) = (Vec::new(), Vec::new());
+    tag_panels(&mut mesh, &names, &tp, &mut tags, &mut warnings);
+    assert!(tags.is_empty(), "{tags:?}");
+    assert!(warnings.len() == 1 && warnings[0].contains("33 panels"), "{warnings:?}");
+    // 32: every panel tagged.
+    tag_panels(&mut mesh, &names[..32], &tp, &mut tags, &mut warnings);
+    assert_eq!(tags.len(), 32, "{tags:?}");
+    assert_eq!(warnings.len(), 1);
+}
+
+/// Most panels a cap tags one by one (`panel:<name>`; an object carries at
+/// most `tags::MAX_USER_TAGS` user tags).
+const MAX_PANEL_TAGS: usize = 32;
 
 /// True if any cap field is given.
 fn cap_fields_set(cmd: &Command) -> bool {
@@ -558,12 +669,14 @@ fn cap_fields_set(cmd: &Command) -> bool {
         structured,
         pattern,
         strict_seams,
+        band_shape,
         ..
     } = cmd
     else {
         return false;
     };
     strict_seams.is_some()
+        || band_shape.is_some()
         || circumference.is_some()
         || crown_height.is_some()
         || panel_count.is_some()

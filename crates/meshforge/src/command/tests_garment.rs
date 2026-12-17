@@ -228,7 +228,10 @@ fn cap_is_sewn_blocked_tagged_measured_and_simulates() {
     let mut s = Session::new();
     let r = ok(&mut s, json!({"op":"garment","kind":"cap","target_vertices":1200}));
     assert_eq!(r["object"], "cap");
-    assert_eq!(r["new_tags"], json!(["front", "crown", "band"]));
+    assert_eq!(
+        r["new_tags"],
+        json!(["front", "crown", "band", "panel:front_l", "panel:front_r", "panel:side_r", "panel:back_r", "panel:back_l", "panel:side_l"])
+    );
     let g = &r["garment"];
     assert_eq!(g["kind"], "cap");
     assert_eq!(g["panels"].as_array().unwrap().len(), 6);
@@ -402,7 +405,9 @@ fn cap_positions_hash_is_pinned() {
     assert_eq!(format!("{h:x}"), CAP_POS_FNV);
 }
 
-const CAP_POS_FNV: &str = "8ae14c8595e6aeb0";
+// Re-pinned when the cap came to settle at its pattern's rest
+// (Cap::cloth_rest); also pinned in web/test/wasm-session.test.mjs.
+const CAP_POS_FNV: &str = "3dcf32f7a5e828db";
 
 #[test]
 fn dress_form_arms_are_optional_and_only_for_the_form() {
@@ -436,4 +441,130 @@ fn dress_form_arms_are_optional_and_only_for_the_form() {
         &mut s,
         json!({"op":"garment","kind":"tshirt","form":"b","target_vertices":800}),
     );
+}
+
+#[test]
+fn cap_band_shape_oval_and_curve() {
+    let mut s = Session::new();
+    let r = run(&mut s, json!({"op":"garment","kind":"cap","name":"oval","target_vertices":800,"circumference":0.6449,"band_shape":{"oval":[0.095,0.11]}}));
+    assert_eq!(r["ok"], true, "{r}");
+    let cap = &r["result"]["garment"]["cap"];
+    let scale = cap["band_scale"].as_f64().unwrap();
+    assert!((scale - 1.0).abs() < 5e-3, "{cap}");
+    let o = &s.objects[0];
+    let (mut wx, mut wz) = (0.0f32, 0.0f32);
+    for v in o.mesh.vertices() {
+        let q = o.mesh.position(v);
+        if q[1].abs() < 1e-6 {
+            wx = wx.max(q[0].abs());
+            wz = wz.max(q[2].abs());
+        }
+    }
+    assert!((wx - 0.095).abs() < 2e-3 && (wz - 0.11).abs() < 2e-3, "{wx} {wz}");
+    // A closed curve (here a rounded square), and no band_scale when round.
+    let curve: Vec<[f64; 2]> = (0..64)
+        .map(|k| {
+            let t = std::f64::consts::TAU * k as f64 / 64.0;
+            let (c, sn) = (t.cos(), t.sin());
+            let rr = 0.1 / (c.abs().powi(4) + sn.abs().powi(4)).powf(0.25);
+            [rr * sn, rr * c]
+        })
+        .collect();
+    let r = run(&mut s, json!({"op":"garment","kind":"cap","name":"sq","target_vertices":800,"band_shape":{"curve":curve}}));
+    assert_eq!(r["ok"], true, "{r}");
+    let r = run(&mut s, json!({"op":"garment","kind":"cap","name":"round","target_vertices":800}));
+    assert!(r["result"]["garment"]["cap"].get("band_scale").is_none(), "{r}");
+    for bad in [
+        json!({"oval":[0.095]}),
+        json!({"oval":[0.0, 0.1]}),
+        json!({"oval":[0.05, 0.3]}),
+        json!({"square":1}),
+        json!({"oval":[0.1,0.1],"curve":[]}),
+        json!({"curve":[[1.0,0.0],[1.1,0.0],[1.1,0.1],[1.0,0.1],[1.05,0.05],[1.02,0.02],[1.03,0.01],[1.01,0.01]]}),
+    ] {
+        let e = err(&mut s, json!({"op":"garment","kind":"cap","target_vertices":800,"band_shape":bad}));
+        assert_eq!(e["code"], "invalid_argument", "{e}");
+        assert_eq!(e["field"], "band_shape", "{e}");
+    }
+    let e = err(&mut s, json!({"op":"garment","kind":"tshirt","band_shape":{"oval":[0.1,0.1]}}));
+    assert_eq!(e["code"], "invalid_argument", "{e}");
+}
+
+/// Per-panel tags and the pattern's edges as welded vertex ids: a region
+/// on one panel in cloth_simulate, and the band edges are the pins.
+#[test]
+fn cap_tags_panels_and_lists_edges() {
+    let mut s = Session::new();
+    let r = ok(&mut s, json!({"op":"garment","kind":"cap","name":"cap","target_vertices":800}));
+    let g = &r["garment"];
+    let panels: Vec<String> = g["panels"].as_array().unwrap().iter().map(|p| p.as_str().unwrap().to_string()).collect();
+    let m = &s.objects[0].mesh;
+    let nf = m.num_faces();
+    let mut covered = vec![0u32; nf];
+    for p in &panels {
+        let mask = super::tags::mask(m, &format!("panel:{p}")).unwrap_or_else(|| panic!("no panel:{p} tag"));
+        for (f, on) in mask.iter().enumerate() {
+            covered[f] += *on as u32;
+        }
+    }
+    assert!(covered.iter().all(|&c| c == 1), "each face is on exactly one panel");
+    let edges = g["edges"].as_object().unwrap();
+    let pins: std::collections::HashSet<u64> = g["pins"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    let nv = g["vertices"].as_u64().unwrap();
+    let mut on_band = 0;
+    for (name, ids) in edges {
+        let ids: Vec<u64> = ids.as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+        assert!(ids.len() >= 2 && ids.iter().all(|&v| v < nv), "{name}");
+        assert!(panels.iter().any(|p| name.starts_with(&format!("{p}."))), "{name}");
+        if ids.iter().all(|v| pins.contains(v)) {
+            on_band += 1;
+        }
+    }
+    // Six panels of three edges (left, right, band): every band edge's
+    // vertices are pins.
+    assert_eq!(edges.len(), 18, "{:?}", edges.keys().collect::<Vec<_>>());
+    assert_eq!(on_band, 6);
+    // A region on one panel.
+    let r = run(
+        &mut s,
+        json!({"op":"cloth_simulate","object":"cap","frames":2,"pin":{"tag":"band"},"regions":[{"select":{"tag":"panel:back_l"},"bend_scale":5.0}]}),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+}
+
+/// A pattern's `band` names its band edges: an unknown one, a sewn one
+/// and a band that does not chain are refused on `pattern`.
+#[test]
+fn cap_pattern_band_is_checked() {
+    let mut s = Session::new();
+    // Two triangles sewn on one side: their other edges are a loop.
+    let pat = |band: Value| {
+        json!({"panels":[
+            {"name":"a","edges":[{"name":"bottom","points":[[-0.15,0.0],[0.15,0.0]]},{"name":"side","points":[[0.15,0.0],[0.0,0.12]]},{"name":"back","points":[[0.0,0.12],[-0.15,0.0]]}]},
+            {"name":"b","edges":[{"name":"bottom","points":[[-0.15,0.0],[0.15,0.0]]},{"name":"side","points":[[0.15,0.0],[0.0,0.12]]},{"name":"back","points":[[0.0,0.12],[-0.15,0.0]]}]}],
+            "seams":[{"a":["a","side"],"b":["b","back"]},{"a":["b","side"],"b":["a","back"]}],
+            "band": band})
+    };
+    for (band, why) in [
+        (json!([["a","top"]]), "edge top of panel a"),
+        (json!([["a","side"]]), "is sewn"),
+        (json!([["a","bottom"],["a","bottom"]]), "named twice"),
+    ] {
+        let e = err(&mut s, json!({"op":"garment","kind":"cap","target_vertices":800,"pattern":pat(band)}));
+        assert_eq!(e["field"], "pattern", "{e}");
+        assert!(e["message"].as_str().unwrap().contains(why), "{e}");
+    }
+    // A '.' in a name would make garment.edges keys collide.
+    let mut dotted = pat(json!([]));
+    dotted["panels"][0]["name"] = json!("a.x");
+    dotted["seams"] = json!([]);
+    let e = err(&mut s, json!({"op":"garment","kind":"cap","target_vertices":800,"pattern":dotted}));
+    assert!(e["field"] == "pattern" && e["message"].as_str().unwrap().contains("'.'"), "{e}");
+    let mut dotted = pat(json!([]));
+    dotted["panels"][1]["edges"][0]["name"] = json!("bottom.l");
+    let e = err(&mut s, json!({"op":"garment","kind":"cap","target_vertices":800,"pattern":dotted}));
+    assert!(e["field"] == "pattern" && e["message"].as_str().unwrap().contains("'.'"), "{e}");
+    // Both bottoms: the band loop, as without `band`.
+    let r = run(&mut s, json!({"op":"garment","kind":"cap","name":"c","target_vertices":800,"pattern":pat(json!([["a","bottom"],["b","bottom"]]))}));
+    assert_eq!(r["ok"], true, "{r}");
 }

@@ -95,6 +95,27 @@ pub(super) fn fingerprint(
     h
 }
 
+/// `h` with a target surface's build mixed in (positions, triangles,
+/// strength, reach, weights); `None` leaves `h` unchanged.
+pub(super) fn with_target(h: u64, t: Option<&super::ClothTarget>) -> u64 {
+    let Some(t) = t else { return h };
+    let mut h = h;
+    let mut eat = |x: u32| {
+        for b in x.to_le_bytes() {
+            h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    eat(u32::MAX - 1);
+    t.positions.iter().flatten().for_each(|c| eat(c.to_bits()));
+    eat(u32::MAX);
+    t.triangles.iter().flatten().for_each(|&i| eat(i));
+    eat(u32::MAX);
+    eat(t.strength.to_bits());
+    eat(t.max_dist.to_bits());
+    t.weights.iter().for_each(|w| eat(w.to_bits()));
+    h
+}
+
 fn check_points(what: &'static str, p: &[Point3], n: usize) -> Result<(), ClothError> {
     if p.len() != n {
         return Err(ClothError::BadOption(what, format!("has {} points; the cloth has {n} vertex slots", p.len())));

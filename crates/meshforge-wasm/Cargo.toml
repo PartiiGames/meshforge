@@ -21,6 +21,8 @@ crate-type = ["cdylib", "rlib"]
 # `weights-lod` adds decimate_glb. scripts/build-wasm.sh builds them.
 [features]
 default = ["full"]
+## Modelling sessions, previews and glTF I/O without the optional solvers.
+core = ["command"]
 full = ["command", "weights", "uv", "boolean", "bevel", "modifiers", "decimate", "ttf", "bake", "png", "texgen", "cloth"]
 weights-only = ["weights"]
 ## weights-only plus `decimate_glb` (LOD tiers).

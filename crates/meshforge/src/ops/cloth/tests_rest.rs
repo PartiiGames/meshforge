@@ -255,8 +255,14 @@ fn a_rest_that_does_not_fit_is_refused() {
     let (s, m) = book(0.2, |_, _| 0.0);
     let opts = ClothOptions::default();
     let refused = |r: ClothRest, needle: &str| {
+        // ClothRest::validate gives the same refusal without a build.
+        let early = r.validate(&m).expect_err("validate refuses it too").to_string();
         match ClothSim::with_rest(&m, &r, &[], &opts) {
-            Err(ClothError::BadOption(k, why)) if k.starts_with("rest.") => assert!(why.contains(needle), "{why:?} lacks {needle:?}"),
+            Err(e @ ClothError::BadOption(k, _)) if k.starts_with("rest.") => {
+                let why = e.to_string();
+                assert!(why.contains(needle), "{why:?} lacks {needle:?}");
+                assert_eq!(early, why);
+            }
             other => panic!("expected a rest refusal with {needle:?}, got {:?}", other.map(|_| ())),
         }
     };
@@ -276,7 +282,9 @@ fn a_rest_that_does_not_fit_is_refused() {
     let mut p = RestPanels::from_sewn(&s);
     p.triangles.swap(0, 1);
     p.triangles[0].swap(0, 1); // still a set of the mesh's triangles: fine
-    assert!(ClothSim::with_rest(&m, &ClothRest::from_panels(p), &[], &opts).is_ok());
+    let r = ClothRest::from_panels(p);
+    assert!(r.validate(&m).is_ok());
+    assert!(ClothSim::with_rest(&m, &r, &[], &opts).is_ok());
     let mut p = RestPanels::from_sewn(&s);
     let t = p.triangles[0];
     p.triangles[0] = [t[0], t[1], (t[2] + 7) % n as u32];
@@ -400,4 +408,62 @@ fn pattern_rest_is_deterministic() {
         hash(sim.positions())
     };
     assert_eq!(run(), run());
+}
+
+/// The bending model by the start: a hinge bent at the start but flat at
+/// rest keeps the dihedral model (bending towards flat); by the target it
+/// turns isometric. The colour batches differ; each choice is
+/// deterministic.
+#[test]
+fn bend_model_by_the_start_keeps_bent_hinges_dihedral() {
+    let (s, m) = book(0.2, |x, _| 0.8 * x * x);
+    let opts = ClothOptions::default();
+    let start = ClothSim::new(&m, &[], &opts).unwrap();
+    assert!(!start.bend.items.is_empty() && !start.iso.items.is_empty());
+    let flat = ClothRest::from_panels(RestPanels::from_sewn(&s));
+    let target = ClothSim::with_rest(&m, &flat, &[], &opts).unwrap();
+    let by_start = ClothSim::with_rest(&m, &flat.clone().with_bend_model(BendModel::Start), &[], &opts).unwrap();
+    // Target (the default): every hinge isometric.
+    assert_eq!(target.bend.items.len(), 0);
+    // Start: the hinges bent at the start stay dihedral, now resting flat;
+    // those flat at the start stay isometric.
+    assert_eq!(by_start.bend.items.len(), start.bend.items.len());
+    assert_eq!(by_start.iso.items.len(), start.iso.items.len());
+    assert!(by_start.bend.items.iter().all(|b| b.rest == 0.0));
+    // The choices batch differently; each colour batch is independent: no two of its
+    // hinges share a vertex (so a batch's projections never race).
+    for sim in [&target, &by_start] {
+        // (The overflow range past MAX_COLORS is solved one by one.)
+        let check = |ranges: &[(usize, usize)], serial: usize, v: &dyn Fn(usize) -> [u32; 4]| {
+            for &(a, b) in ranges.iter().filter(|r| r.0 < serial) {
+                let mut seen = std::collections::HashSet::new();
+                for i in a..b {
+                    for x in v(i).into_iter().filter(|&x| x != u32::MAX) {
+                        assert!(seen.insert(x), "vertex {x} twice in batch {a}..{b}");
+                    }
+                }
+            }
+        };
+        check(&sim.bend.ranges, sim.bend.serial_from, &|i| sim.bend.items[i].v);
+        check(&sim.iso.ranges, sim.iso.serial_from, &|i| sim.iso.items[i].v);
+        let total: usize = sim.bend.ranges.iter().chain(&sim.iso.ranges).map(|r| r.1 - r.0).sum();
+        assert_eq!(total, sim.bend.items.len() + sim.iso.items.len());
+    }
+    // A given shape decides instead of the start: a flat one makes them
+    // all isometric again.
+    let flat_shape: Vec<Point3> = m.positions().iter().map(|p| [p[0], p[1], 0.0]).collect();
+    let shaped = ClothSim::with_rest(&m, &flat.clone().with_bend_model(BendModel::Start).with_shape(flat_shape), &[], &opts).unwrap();
+    assert_eq!(shaped.bend.items.len(), 0);
+    // Deterministic, and the two choices settle differently.
+    let run = |r: &ClothRest| {
+        let mut sim = ClothSim::with_rest(&m, r, &[0, 1], &opts).unwrap();
+        for _ in 0..6 {
+            sim.step_frame(&[]).unwrap();
+        }
+        hash(sim.positions())
+    };
+    let st = flat.clone().with_bend_model(BendModel::Start);
+    assert_eq!(run(&st), run(&st));
+    assert_eq!(run(&flat), run(&flat));
+    assert_ne!(run(&st), run(&flat));
 }

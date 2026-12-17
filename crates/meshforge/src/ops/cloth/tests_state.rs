@@ -144,3 +144,51 @@ fn bad_shapes_and_states_are_refused() {
     s.positions.pop();
     assert!(a.restore(&s).is_err());
 }
+
+/// With a target pull (`ClothOptions::target`): save and restore step on
+/// bit for bit, and a state from a sim with another target is refused.
+#[test]
+fn restore_with_a_target_is_bit_identical_and_checks_the_target() {
+    let ring = |r: f32| {
+        let m = Mesh::cylinder(r, 0.8, 32, true);
+        let tris: Vec<[u32; 3]> = m
+            .faces()
+            .flat_map(|f| {
+                let v: Vec<u32> = m.face_vertices(f).map(|v| v.raw()).collect();
+                (1..v.len() - 1).map(move |k| [v[0], v[k], v[k + 1]]).collect::<Vec<_>>()
+            })
+            .collect();
+        ClothTarget::new(m.positions().to_vec(), tris, 30.0, 0.1)
+    };
+    let with = |t: ClothTarget| ClothOptions {
+        target: Some(t),
+        ..opts()
+    };
+    let (mut sim, mut col, base, mesh) = skirt(&with(ring(0.17)));
+    for f in 1..=4 {
+        sim.step_frame_moving(&mut col, &[Some(&pose(&base, f))]).unwrap();
+    }
+    let saved = sim.state();
+    let saved_col = col.clone();
+    let run = |sim: &mut ClothSim, col: &mut Vec<ClothCollider>| -> Vec<u64> {
+        (5..=9)
+            .map(|f| {
+                sim.step_frame_moving(col, &[Some(&pose(&base, f))]).unwrap();
+                hash(sim.positions()) ^ hash(sim.velocities()).rotate_left(1)
+            })
+            .collect()
+    };
+    let straight = run(&mut sim, &mut col);
+    assert!(sim.report(&[&col[0]]).target_distance.is_some());
+    sim.restore(&saved).unwrap();
+    let mut col = saved_col;
+    assert_eq!(straight, run(&mut sim, &mut col), "restored run differs");
+    // Same cloth and options but another target (or none): refused.
+    let pins: Vec<u32> = (0..32).collect();
+    let other = ClothSim::new(&mesh, &pins, &with(ring(0.18))).unwrap();
+    assert!(sim.restore(&other.state()).is_err());
+    let none = ClothSim::new(&mesh, &pins, &opts()).unwrap();
+    assert!(sim.restore(&none.state()).is_err());
+    let twin = ClothSim::new(&mesh, &pins, &with(ring(0.17))).unwrap();
+    assert!(sim.restore(&twin.state()).is_ok());
+}
