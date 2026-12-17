@@ -525,6 +525,10 @@ pub struct Draped {
     pub report: ClothReport,
     /// Triangle pairs of the shirt passing through each other.
     pub crossings: usize,
+    /// Crossing pairs at the start, after the body grew in, and at the end.
+    pub crossings_track: [usize; 3],
+    /// Centres of the first crossing triangles at the end (where they are).
+    pub crossing_at: Vec<Point3>,
     /// Shirt vertices more than 1 mm inside a collider.
     pub poke_through: usize,
     /// Deepest of all shirt vertices inside a collider (m).
@@ -546,6 +550,7 @@ pub fn drape(g: &Garment, start: &[Point3], cols: &[&ClothCollider], grow: Optio
     o.friction = d.loose_friction;
     let mut sim = ClothSim::with_rest(&mesh, &rest, &[], &o).map_err(|e| e.to_string())?;
     let mut f0 = 0;
+    let c_start = crossings_triangles(start, &g.triangles).len();
     if let Some(b) = grow {
         let mut mc = vec![ClothCollider::from_triangles_moving(b.shrunk(d.grow_from), b.triangles.clone()).ok_or("body has no triangles")?];
         for k in 0..d.grow_frames {
@@ -556,6 +561,7 @@ pub fn drape(g: &Garment, start: &[Point3], cols: &[&ClothCollider], grow: Optio
             f0 += 1;
         }
     }
+    let c_grown = crossings_triangles(sim.positions(), &g.triangles).len();
     let f1 = f0 + sim.run(d.loose_frames, false, cols).map_err(|e| e.to_string())?;
     let mesh = Mesh::from_triangles(sim.positions(), &flat).map_err(|e| e.to_string())?;
     let mut sim = ClothSim::with_rest(&mesh, &rest, &[], &d.cloth).map_err(|e| e.to_string())?;
@@ -564,7 +570,16 @@ pub fn drape(g: &Garment, start: &[Point3], cols: &[&ClothCollider], grow: Optio
         + sim.run_until_rest(d.max_frames, cols).map_err(|e| e.to_string())?;
     let report = sim.report(cols);
     let positions = sim.positions().to_vec();
-    let crossings = crossings_triangles(&positions, &g.triangles).len();
+    let pairs = crossings_triangles(&positions, &g.triangles);
+    let crossings = pairs.len();
+    let crossing_at = pairs
+        .iter()
+        .take(400)
+        .map(|pr| {
+            let t = g.triangles[pr[0] as usize].map(|i| positions[i as usize]);
+            scale(add(add(t[0], t[1]), t[2]), 1.0 / 3.0)
+        })
+        .collect();
     let mut poke = 0;
     let mut max_inside = 0.0f32;
     for p in &positions {
@@ -580,7 +595,7 @@ pub fn drape(g: &Garment, start: &[Point3], cols: &[&ClothCollider], grow: Optio
             poke += 1;
         }
     }
-    Ok(Draped { positions, frames: f1 + f2, rest_frame: sim.rest_frame(), report, crossings, poke_through: poke, max_inside })
+    Ok(Draped { positions, frames: f1 + f2, rest_frame: sim.rest_frame(), report, crossings, crossings_track: [c_start, c_grown, crossings], crossing_at, poke_through: poke, max_inside })
 }
 
 /// Nearest hit of a ray (unit `d`) with the triangles, within `max_t`.

@@ -157,7 +157,7 @@ fn main() {
     let short = profs.iter().filter(|p| p.shirt.length < 0.15).count();
     let r = &dr.report;
     let summary = format!(
-        "\"name\":\"{}\",\"verts\":{},\"triangles\":{},\"arm_deg\":{},{setup},\"frames\":{},\"rest_frame\":{},\"max_strain\":{},\"p95_strain\":{},\"placed_strain\":{},\"penetrations\":{},\"max_penetration_mm\":{},\"poke_through_1mm\":{},\"max_inside_mm\":{},\"crossings\":{},\"shoulders\":[[{},{},{}],[{},{},{}]],\"short_profiles\":{},\"shirt_max_turn_deg\":{},\"shirt_max_concave_deg\":{},\"shirt_dip_mm\":{},\"shirt_dip_rise_mm\":{},\"body_max_turn_deg\":{},\"body_max_concave_deg\":{},\"body_dip_mm\":{},\"body_dip_rise_mm\":{},\"setup_ms\":{:.0},\"drape_ms\":{:.0}",
+        "\"name\":\"{}\",\"verts\":{},\"triangles\":{},\"arm_deg\":{},{setup},\"frames\":{},\"rest_frame\":{},\"max_strain\":{},\"p95_strain\":{},\"placed_strain\":{},\"penetrations\":{},\"max_penetration_mm\":{},\"poke_through_1mm\":{},\"max_inside_mm\":{},\"crossings\":{},\"crossings_start_grown_end\":[{},{},{}],\"shoulders\":[[{},{},{}],[{},{},{}]],\"short_profiles\":{},\"shirt_max_turn_deg\":{},\"shirt_max_concave_deg\":{},\"shirt_dip_mm\":{},\"shirt_dip_rise_mm\":{},\"body_max_turn_deg\":{},\"body_max_concave_deg\":{},\"body_dip_mm\":{},\"body_dip_rise_mm\":{},\"setup_ms\":{:.0},\"drape_ms\":{:.0}",
         name.replace('\\', "/").replace('"', "'"),
         g.positions.len(),
         g.triangles.len(),
@@ -172,6 +172,9 @@ fn main() {
         dr.poke_through,
         num(dr.max_inside * 1e3, 2),
         dr.crossings,
+        dr.crossings_track[0],
+        dr.crossings_track[1],
+        dr.crossings_track[2],
         num(shoulders[0][0], 4),
         num(shoulders[0][1], 4),
         num(shoulders[0][2], 4),
@@ -193,7 +196,11 @@ fn main() {
     println!("{{{summary}}}");
     if let Some(dir) = out {
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(format!("{dir}/result.json"), format!("{{{summary},\"profiles\":{}}}\n", profiles_json(&profs))).unwrap();
+        std::fs::write(format!("{dir}/result.json"), format!(
+                "{{{summary},\"crossing_at\":[{}],\"profiles\":{}}}\n",
+                dr.crossing_at.iter().map(|p| format!("[{},{},{}]", num(p[0], 3), num(p[1], 3), num(p[2], 3))).collect::<Vec<_>>().join(","),
+                profiles_json(&profs)
+            )).unwrap();
         std::fs::write(format!("{dir}/shirt.obj"), obj(&dr.positions, &g.triangles)).unwrap();
         std::fs::write(format!("{dir}/shirt_placed.obj"), obj(&placed, &g.triangles)).unwrap();
     }
