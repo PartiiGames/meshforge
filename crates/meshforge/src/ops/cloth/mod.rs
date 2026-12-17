@@ -63,6 +63,7 @@ pub mod presets;
 mod look;
 mod rest;
 mod selfcol;
+mod target;
 mod shape;
 pub mod shape_metrics;
 #[cfg(feature = "gpu")]
@@ -75,6 +76,7 @@ pub use crossings::{
 };
 pub use presets::{fabric_preset, FabricPreset, FABRIC_PRESETS};
 pub use rest::{BendModel, ClothRest, RestBend, RestMetric, RestPanels, SeamLength};
+pub use target::{ClothTarget, TargetDistance};
 #[cfg(all(feature = "modifiers", feature = "gltf", feature = "face"))]
 pub use look::look_frames_glb;
 #[cfg(feature = "modifiers")]
@@ -222,6 +224,15 @@ pub struct ClothOptions {
     /// lengths follow the start shape (with [`ClothSim::with_rest`], the
     /// rest's `shape` if given), not a pattern rest.
     pub bend_links: f32,
+    /// A weak pull towards a target surface (`None`, the default: off):
+    /// each substep every free vertex within the target's `max_dist` of
+    /// it is drawn towards its closest point by a critically damped
+    /// spring along that direction (rate `strength · weight`, 1/s), before
+    /// the contact pass, so a garment settles inside a given outside shape
+    /// while its own lengths and bending make its folds (see
+    /// [`ClothTarget`]). [`ClothReport::target_distance`] says how close
+    /// it came. CPU only.
+    pub target: Option<ClothTarget>,
 }
 
 impl Default for ClothOptions {
@@ -250,6 +261,7 @@ impl Default for ClothOptions {
             shape_levels: 3,
             chebyshev_rho: 0.0,
             bend_links: 0.0,
+            target: None,
         }
     }
 }
@@ -291,6 +303,9 @@ impl std::error::Error for ClothError {}
 impl ClothOptions {
     /// Checks every option's range.
     pub fn validate(&self) -> Result<(), ClothError> {
+        if let Some(t) = &self.target {
+            t.validate()?;
+        }
         let bad = |k: &'static str, why: String| Err(ClothError::BadOption(k, why));
         let nonneg = |k: &'static str, x: f32, max: f32| -> Result<(), ClothError> {
             if !(x.is_finite() && (0.0..=max).contains(&x)) {
@@ -514,6 +529,9 @@ pub struct ClothReport {
     pub pinned: usize,
     /// Pinned vertices that moved (always 0: pins are exact).
     pub pins_moved: usize,
+    /// With a target ([`ClothOptions::target`], strength above 0): how far
+    /// the free vertices are from its surface.
+    pub target_distance: Option<TargetDistance>,
 }
 
 /// One mesh edge of a cloth against its rest length (see
@@ -592,6 +610,8 @@ pub struct ClothSim {
     selfc: Option<selfcol::SelfCollision>,
     /// The opt-in stiff-cloth solver parts (`None`: off).
     stiff: Option<Box<Stiff>>,
+    /// The pull towards a target surface (`None`: off).
+    target: Option<Box<target::TargetPull>>,
 }
 
 /// State of the opt-in stiff-cloth options (`solver_iterations` above 1,
@@ -1252,12 +1272,17 @@ impl ClothSim {
         };
         drop(geo);
         let (blocks, small_blocks) = stretch_blocks(&stretch, n);
+        let target = match &opts.target {
+            Some(t) => target::TargetPull::new(t, &free, n)?.map(Box::new),
+            None => None,
+        };
         Ok(ClothSim {
             // The scales are baked into the constraints above; the stored
             // options don't keep the per-vertex vectors.
             opts: ClothOptions {
                 bend_scale: Vec::new(),
                 stretch_scale: Vec::new(),
+                target: None,
                 ..opts.clone()
             },
             prev: x.clone(),
@@ -1290,6 +1315,7 @@ impl ClothSim {
             plane_reach: Vec::new(),
             selfc,
             stiff,
+            target,
         })
     }
 
@@ -1503,6 +1529,7 @@ impl ClothSim {
             + self.selfc.as_ref().map_or(0, |c| c.memory_bytes())
             + self.motion.as_ref().map_or(0, |m| m.memory_bytes())
             + self.stiff.as_ref().map_or(0, |s| s.memory_bytes())
+            + self.target.as_ref().map_or(0, |t| t.memory_bytes())
     }
 
     /// Simulates one frame against `colliders`.
@@ -1694,6 +1721,12 @@ impl ClothSim {
             self.v[i] = v;
             self.prev[i] = self.x[i];
             self.x[i] = add(self.x[i], scale(v, h));
+        }
+        // The target pull is a force: it goes into the prediction, before
+        // the constraints, so they see it within the substep (applied after
+        // them, as a correction, it rang at strength x h above about 0.2).
+        if let Some(t) = &mut self.target {
+            t.pull(&mut self.x, &self.prev, &self.free, h);
         }
         let inv_h2 = 1.0 / (h * h);
         // Stretch is swept in mesh order, alternating direction, block by
@@ -2235,6 +2268,7 @@ impl ClothSim {
             max_penetration: max_pen,
             pinned: self.pinned.len(),
             pins_moved,
+            target_distance: self.target.as_ref().map(|t| t.distance(&self.x, &self.free)),
         }
     }
 }
@@ -2789,3 +2823,5 @@ mod tests_rest;
 mod tests_stiff;
 #[cfg(test)]
 mod tests_report;
+#[cfg(test)]
+mod tests_target;

@@ -13,7 +13,7 @@
 
 use super::schema::{
     op_aliases, Field, OpSpec, SelectorKey, COMMON_FIELDS, EDGE_RULES, EDGE_SELECTOR_KEYS,
-    CLOTH_REGION_FIELDS, COLLIDER_MOTION_FIELDS, JOINT_FIELDS, LIGHT_FIELDS, MOTION_KEY_FIELDS, LOFT_SECTION_FIELDS, SURFACE_POINT_FIELDS, MODIFIER_TYPES, OPS, SELECTOR_KEYS,
+    CLOTH_REGION_FIELDS, CLOTH_TARGET_REGION_FIELDS, COLLIDER_MOTION_FIELDS, JOINT_FIELDS, LIGHT_FIELDS, MOTION_KEY_FIELDS, LOFT_SECTION_FIELDS, SURFACE_POINT_FIELDS, MODIFIER_TYPES, OPS, SELECTOR_KEYS,
 };
 use super::types::unavailable_feature;
 use serde_json::{json, Map, Value};
@@ -178,6 +178,7 @@ fn type_schema(ty: &str, f: &Field) -> Value {
         "collider_motion[]" => array(object_schema(COLLIDER_MOTION_FIELDS, &[]), None, None),
         "motion_key[]" => array(object_schema(MOTION_KEY_FIELDS, &[]), None, None),
         "cloth_region[]" => array(object_schema(CLOTH_REGION_FIELDS, &[]), None, None),
+        "cloth_target_region[]" => array(object_schema(CLOTH_TARGET_REGION_FIELDS, &[]), None, None),
         "number | number[3]" => {
             json!({"anyOf": [scalar("number", f), type_schema("number[3]", f)]})
         }
@@ -190,6 +191,7 @@ fn type_schema(ty: &str, f: &Field) -> Value {
         "modifier keys" => json!({"type": "object"}),
         "recipe" => json!({"type": "object"}),
         "sewing_pattern" => json!({"type": "object", "required": ["panels", "seams"]}),
+        "band_shape" => json!({"type": "object", "minProperties": 1, "maxProperties": 1}),
         "joint rotations" => json!({
             "type": "object",
             "additionalProperties": type_schema("number[3]", &plain),
@@ -563,6 +565,14 @@ impl Gbnf {
                     format!("\"[\" ws ( {obj} ( ws \",\" ws {obj} )* )? ws \"]\""),
                 )
             }
+            "cloth_target_region[]" => {
+                let members = self.members("cloth-target-region", CLOTH_TARGET_REGION_FIELDS);
+                let obj = self.object("cloth-target-region", &members);
+                self.add(
+                    "cloth-target-region-list".into(),
+                    format!("\"[\" ws ( {obj} ( ws \",\" ws {obj} )* )? ws \"]\""),
+                )
+            }
             "motion_key[]" => {
                 let members = self.members("motion-key", MOTION_KEY_FIELDS);
                 let obj = self.object("motion-key", &members);
@@ -586,7 +596,7 @@ impl Gbnf {
             }
             "modifier" => "modifier".into(),
             "modifier[]" => "modifier-list".into(),
-            "modifier keys" | "recipe" | "sewing_pattern" => "json-object".into(),
+            "modifier keys" | "recipe" | "sewing_pattern" | "band_shape" => "json-object".into(),
             "joint rotations" => self.add(
                 "joint-rotations".into(),
                 r#""{" ws ( string ws ":" ws number3 ( ws "," ws string ws ":" ws number3 )* )? ws "}""#.into(),

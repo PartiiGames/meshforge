@@ -316,6 +316,10 @@ fn preset_fills_the_fabric_and_fields_override_it() {
             bend_model_from: None,
             worst_edges: None,
             check_crossings: None,
+            target_object: None,
+            target_strength: None,
+            target_max_dist: None,
+            target_regions: None,
             #[cfg(feature = "gpu")]
             backend: None,
         }
@@ -1013,6 +1017,97 @@ fn rest_and_crossing_refusal_names_the_larger_extra() {
     assert_eq!(f, "check_crossings");
     assert!(h.contains("a separate rest adds about 1 MiB") && h.contains("adds about 4 MiB"), "{h}");
     assert!(!h.contains("about 0 "), "{h}");
+}
+
+/// `target_object` through the command: the reply's `target_distance`,
+/// the refusals, the bounds, the stability warning and the work charge.
+#[test]
+fn target_pull_through_the_command() {
+    let mut s = Session::new();
+    table_cloth(&mut s, 16, 0.5);
+    // The goal: a sheet 2 cm under the cloth.
+    table_cloth_named(&mut s, "goal", 0.48);
+    let r = ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","target_object":"goal","gravity":[0,0,0],"frames":24,"substeps":16}));
+    let d = &r["cloth"]["target_distance"];
+    for k in ["mean", "p95", "max"] {
+        assert!(d[k].as_f64().is_some_and(|x| (0.0..0.02).contains(&x)), "{k}: {r}");
+    }
+    // Pulled most of the way (20 1/s for 1 s: a 50 ms time constant).
+    assert!(d["mean"].as_f64().unwrap() < 0.002, "{r}");
+    assert!(!r["warnings"].to_string().contains("ring or fold"), "{r}");
+    // Without it: no target_distance.
+    let r = ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","gravity":[0,0,0],"frames":2}));
+    assert!(r["cloth"].get("target_distance").is_none(), "{r}");
+    // Strength x substep over 0.2: warned, naming the substeps needed
+    // (200 / (24 x 4) = 2.1; 200 / (24 x 0.2) = 41.7, so 42).
+    let r = ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","target_object":"goal","target_strength":200,"gravity":[0,0,0],"frames":2,"substeps":4}));
+    let w = r["warnings"].to_string();
+    assert!(w.contains("ring or fold") && w.contains("substeps 42"), "{w}");
+    // The largest weight counts: 20 x 10 / (24 x 4) = 2.1 is over; 200
+    // x 0.1 / (24 x 8) = 0.10 under (200 alone would be over).
+    let all = json!({"all": true});
+    let r = ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","target_object":"goal","target_strength":20,"target_regions":[{"select":all,"weight":10}],"gravity":[0,0,0],"frames":2,"substeps":4}));
+    assert!(r["warnings"].to_string().contains("ring or fold"), "{r}");
+    // Pinned vertices are not pulled, so their weights do not count.
+    // (20 x 10 / (24 x 8) = 1.04 on vertex 0 alone; 0.10 when it is pinned.)
+    let v0 = json!({"vertices":[0]});
+    let r = ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","target_object":"goal","target_strength":20,"target_regions":[{"select":v0,"weight":10}],"gravity":[0,0,0],"frames":2,"substeps":8}));
+    assert!(r["warnings"].to_string().contains("ring or fold"), "{r}");
+    let r = ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","target_object":"goal","target_strength":20,"target_regions":[{"select":v0,"weight":10}],"pin":v0,"gravity":[0,0,0],"frames":2,"substeps":8}));
+    assert!(!r["warnings"].to_string().contains("ring or fold"), "{r}");
+    let r = ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","target_object":"goal","target_strength":200,"target_regions":[{"select":all,"weight":0.1}],"gravity":[0,0,0],"frames":2,"substeps":8}));
+    assert!(!r["warnings"].to_string().contains("ring or fold"), "{r}");
+    // Refusals.
+    let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","target_object":"nope","frames":2}));
+    assert_eq!(e["code"], "unknown_object", "{e}");
+    let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","target_object":"cloth","frames":2}));
+    assert_eq!(e["field"], "target_object", "{e}");
+    assert!(e.to_string().contains("the cloth itself"), "{e}");
+    ok(&mut s, json!({"op":"create_primitive","kind":"grid","name":"bare","nx":1,"ny":1}));
+    ok(&mut s, json!({"op":"delete_faces","object":"bare","faces":[0],"keep_isolated_vertices":true}));
+    let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","target_object":"bare","frames":2}));
+    assert_eq!(e["field"], "target_object", "{e}");
+    assert!(e.to_string().contains("no faces"), "{e}");
+    for f in ["target_strength", "target_max_dist", "target_regions"] {
+        let v = if f == "target_regions" { json!([{"select":all,"weight":1}]) } else { json!(1) };
+        let mut c = json!({"op":"cloth_simulate","object":"cloth","frames":2});
+        c[f] = v;
+        let e = err(&mut s, c);
+        assert_eq!(e["field"], f, "{e}");
+        assert!(e.to_string().contains("needs a target_object"), "{e}");
+    }
+    // Bounds.
+    for (f, v) in [
+        ("target_strength", json!(-1)),
+        ("target_strength", json!(1e5)),
+        ("target_max_dist", json!(0)),
+        ("target_max_dist", json!(2000)),
+        ("target_regions", json!([{"select":all,"weight":-1}])),
+        ("target_regions", json!([{"select":all,"weight":1001}])),
+        ("target_regions", json!(vec![json!({"select":all,"weight":1}); 65])),
+    ] {
+        let mut c = json!({"op":"cloth_simulate","object":"cloth","target_object":"goal","frames":2});
+        c[f] = v.clone();
+        let e = err(&mut s, c);
+        assert_eq!(e["field"], f, "{f} {v}: {e}");
+    }
+    // 64 regions are fine.
+    ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","target_object":"goal","target_regions":vec![json!({"select":all,"weight":1}); 64],"gravity":[0,0,0],"frames":1}));
+    // The work charge: the target counts as one more collider, so a run
+    // the cloth alone may make (289 x 10,000 x 62 = 179M vertex-substeps,
+    // under the 268M cap) is over it with a target (twice that).
+    assert_eq!(cloth_cmd::MAX_CLOTH_WORK, 1 << 28);
+    let check = |s: &Session, v: Value| s.check_cloth_work(&serde_json::from_value::<Command>(v).unwrap());
+    let base = json!({"op":"cloth_simulate","object":"cloth","frames":10000,"substeps":62,"self_collision":false});
+    assert!(check(&s, base.clone()).is_ok());
+    let mut t = base.clone();
+    t["target_object"] = json!("goal");
+    assert!(matches!(check(&s, t), Err(CommandError::BudgetExceeded { .. })));
+}
+
+fn table_cloth_named(s: &mut Session, name: &str, y: f32) {
+    ok(s, json!({"op":"create_primitive","kind":"grid","name":name,"nx":16,"ny":16,"size_x":1.0,"size_y":1.0}));
+    ok(s, json!({"op":"transform","object":name,"target":"object","rotate_deg":[-90,0,0],"translate":[0,y,0]}));
 }
 
 /// bend_model_from: "start" keeps hinges bent at the start dihedral under a

@@ -90,7 +90,8 @@ fn sewn_cap_is_manifold_one_band_loop_crown_point_welded() {
     let s = sew_panels(&pat.panels, &pat.seams, 0.006).unwrap();
     let (boundary, nonman) = edge_report(&s.triangles);
     assert_eq!(nonman, 0);
-    let (order, band) = band_loop(&pat, &s).unwrap();
+    let BandLoop { order, verts: band, closed, .. } = band_loop(&pat, &s).unwrap();
+    assert!(closed);
     assert_eq!(order.len(), 6);
     assert_eq!(boundary, band.len(), "the band is the only open edge");
     // All six tips are one vertex.
@@ -179,12 +180,22 @@ fn structured_stands_off_and_soft_follows_the_head() {
     assert!(b.crown_height > b.head_top + 0.002 && b.crown_height < SOFT_CROWN_HEIGHT, "{b:?}");
     assert!(soft.cloth_options().bend_scale.is_empty());
     let top = |m: &CapMeasure| m.stand_off.last().unwrap()[1];
-    // At 1,500 vertices 27 and 11 mm at 74 mm up (26 and 7 at 3,000).
+    // At 1,500 vertices, settled at the pattern rest: 27 and 12 mm at 74 mm up.
     assert!(top(a) > 0.02 && top(b) < 0.015, "{a:?} {b:?}");
-    assert!(a.stand_off.iter().zip(&b.stand_off).all(|(x, y)| x[1] > y[1]), "{a:?} {b:?}");
+    // Above the lowest height: at 18 mm up, just over the band, both are
+    // about a centimetre off (8.9 structured, 10.0 soft measured since the
+    // caps settle at their pattern's rest: the soft crown is no longer held
+    // short onto the head).
+    assert!(a.stand_off.iter().zip(&b.stand_off).skip(1).all(|(x, y)| x[1] > y[1]), "{a:?} {b:?}");
+    assert!((a.stand_off[0][1] - b.stand_off[0][1]).abs() < 0.003, "{a:?} {b:?}");
     assert!(b.crown_height < a.crown_height - 0.015);
-    assert!(b.head_contact > 0.85 && a.head_contact < 0.5, "{a:?} {b:?}");
-    assert!(b.head_gap_mean < 0.005 && b.head_gap_max < 0.01, "{b:?}");
+    // Settled at its pattern's rest (Cap::cloth_rest) the soft cap is no
+    // longer held short onto the head: 55 % within contact and 6.2 mm mean
+    // gap at 1,500 vertices (93 % and 3 mm when the rest was the shaped,
+    // compressed crown). The structured front stands off: 12 %.
+    assert!(b.head_contact > 0.45 && a.head_contact < 0.3, "{a:?} {b:?}");
+    assert!(b.head_contact > 3.0 * a.head_contact, "{a:?} {b:?}");
+    assert!(b.head_gap_mean < 0.008 && b.head_gap_max < 0.013, "{b:?}");
     // Ripple, at 1,500 vertices (at 3,000: 1.9 mm structured, where the
     // back meets the blocked front, and 1.1 mm soft).
     assert!(a.ripple_max < 0.004, "{}", a.ripple_max);
@@ -263,8 +274,9 @@ fn fnv_bits(w: &[u32]) -> u64 {
 }
 
 /// The 1,500-vertex structured cap's position hash (native; the command's
-/// cap is pinned in wasm too: `cap_positions_hash_is_pinned`).
-const CAP_HASH: &str = "36cccc4881556a9a";
+/// cap is pinned in wasm too: `cap_positions_hash_is_pinned`). Re-pinned
+/// when the cap came to settle at its pattern's rest (Cap::cloth_rest).
+const CAP_HASH: &str = "043d78ab0a6c2521";
 
 /// A custom pattern of straight-line outlines (the way user panels come
 /// in): the built-in six panels flattened to polylines and renamed.
@@ -423,19 +435,21 @@ fn six_panel_seams_are_smooth() {
     ] {
         let m = &c.measure;
         assert!(m.seam_turn_max < turn, "{m:?}");
-        // On the seams no rougher than twice the rest (1.9 and 1.2
-        // measured; 3.1 and 1.4 before).
-        assert!(m.roughness_seam < 2.0 * m.roughness_off_seam, "{m:?}");
+        // On the seams no rougher than 0.4 mm and under four times the
+        // rest. Settled at the pattern's rest the panels between the seams
+        // are smoother (0.12 mm structured, was 0.19) while the seams stay
+        // where they were (0.36 mm), so the ratio rose from 1.9 to 3.1; 3.1
+        // and 1.4 before the crown was smoothed.
+        assert!(m.roughness_seam < 4.0 * m.roughness_off_seam, "{m:?}");
         assert!(m.roughness_seam < 0.4e-3, "{m:?}");
     }
-    // The smoothing's price, until the solver's rest is apart from its
-    // start: the crown is held shorter than its pattern (soft 10 %
-    // measured), and says so.
-    assert!(f.measure.p95_compression < 0.12, "{:?}", f.measure);
+    // Settled at its pattern's rest (Cap::cloth_rest), the crown is no
+    // longer held shorter than its pattern (structured 2.3 % p95 measured;
+    // 10 % soft when the rest was the shaped crown), and no warning says so.
     for c in [&s, &f] {
         assert!(!c.warnings.iter().any(|w| w.contains(" turns ")), "{:?}", c.warnings);
-        assert!(c.measure.p95_compression > COMPRESSION_WARNING as f32, "{:?}", c.measure);
-        assert!(c.warnings.iter().any(|w| w.contains("95 % of its edges are at most")), "{:?}", c.warnings);
+        assert!(c.measure.p95_compression < COMPRESSION_WARNING as f32, "{:?}", c.measure);
+        assert!(!c.warnings.iter().any(|w| w.contains("95 % of its edges are at most")), "{:?}", c.warnings);
     }
 }
 
@@ -454,16 +468,209 @@ fn five_panel_seams_are_smooth() {
     }
 }
 
-/// Only a structured cap's stiffened front holds the blocked shape: the
-/// other panels are on the head, as a soft cap's are (68 % within 6 mm
-/// measured at 3,000 vertices, 47 % at 1,500; 8 % when they kept the
-/// blocked shape).
+/// Only a structured cap's stiffened front holds the blocked shape; the
+/// soft cap's back is on the head. Settled at the pattern's rest
+/// (Cap::cloth_rest) the structured back follows the head less (13 %
+/// within 6 mm and 13 mm mean gap at 1,500 vertices): the panels are no
+/// longer held short, so the stiff front holds the crown up and the back
+/// hangs from it. The 47 % (68 % at 3,000) measured before came from the
+/// crown being held about 10 % shorter than its pattern; 8 % when the back
+/// kept the blocked shape.
 #[test]
 fn structured_back_follows_the_head() {
     let s = cap(&CapParams { target_vertices: 1500, ..Default::default() }).unwrap();
     let m = |c: &Cap| (c.measure.back_head_contact, c.measure.back_head_gap_mean, c.measure.head_contact);
-    assert!(s.measure.back_head_contact > 0.4, "{:?}", m(&s));
-    assert!(s.measure.back_head_gap_mean < 0.009, "{:?}", m(&s));
+    assert!(s.measure.back_head_contact > 0.08, "{:?}", m(&s));
+    assert!(s.measure.back_head_gap_mean < 0.016, "{:?}", m(&s));
     let f = cap(&CapParams { target_vertices: 1500, ..CapParams::soft() }).unwrap();
-    assert!(f.measure.back_head_contact > 0.9, "{:?}", m(&f));
+    // Soft: 55 % (was 93 % held short onto the head).
+    assert!(f.measure.back_head_contact > 0.45 && f.measure.back_head_contact > 3.0 * s.measure.back_head_contact, "{:?} {:?}", m(&f), m(&s));
+}
+
+/// A finer cap is the same cap: shaped at `SHAPE_VERTICES` and carried
+/// over (a 12k-vertex structured crown shaped at its own resolution caved
+/// in at the back: seam turn 129°, 79 % of the back on the head).
+#[test]
+fn a_finer_cap_is_the_same_cap() {
+    let a = cap(&CapParams::default()).unwrap();
+    let b = cap(&CapParams { target_vertices: 12000, ..Default::default() }).unwrap();
+    assert!(b.positions.len() > 3 * a.positions.len());
+    let (ma, mb) = (&a.measure, &b.measure);
+    assert!((ma.crown_height - mb.crown_height).abs() < 1e-3, "{} {}", ma.crown_height, mb.crown_height);
+    assert!((ma.seam_turn_max - mb.seam_turn_max).abs() < 10.0, "{} {}", ma.seam_turn_max, mb.seam_turn_max);
+    assert!((ma.back_head_contact - mb.back_head_contact).abs() < 0.1, "{} {}", ma.back_head_contact, mb.back_head_contact);
+    assert!((ma.circumference - mb.circumference).abs() < 1e-3 * ma.circumference);
+    // The fine crown on the coarse one's surface.
+    let col = ClothCollider::from_triangles(a.positions.clone(), a.triangles.clone()).unwrap();
+    let mut d: Vec<f32> = b.positions.iter().map(|&p| col.query(p, 1.0).map_or(1.0, |h| h.signed_distance.abs())).collect();
+    d.sort_by(f32::total_cmp);
+    let (mean, p95) = (d.iter().sum::<f32>() / d.len() as f32, d[d.len() * 95 / 100]);
+    assert!(mean < 5e-4 && p95 < 1e-3, "mean {mean} p95 {p95}");
+}
+
+/// An oval band: the cap takes its shape and keeps the pattern's length.
+#[test]
+fn an_oval_band_shapes_an_oval_cap() {
+    let pat = cap_pattern(&CapParams { circumference: 0.6449, target_vertices: 1500, ..Default::default() }).unwrap();
+    let c = cap_from_pattern_on(&pat, true, 1500, &BandShape::Oval { half_x: 0.095, half_z: 0.110 }).unwrap();
+    assert!((c.band_scale - 1.0).abs() < 3e-3, "{}", c.band_scale);
+    let (mut wx, mut wz) = (0.0f32, 0.0f32);
+    for &v in &c.band {
+        let q = c.positions[v as usize];
+        wx = wx.max(q[0].abs());
+        wz = wz.max(q[2].abs());
+    }
+    assert!((wx - 0.095).abs() < 1.5e-3 && (wz - 0.110).abs() < 1.5e-3, "{wx} {wz}");
+    assert!((c.measure.circumference - 0.6449).abs() < 2e-3, "{}", c.measure.circumference);
+    // Its head form is oval too, and the cap is off it.
+    let (mut hx, mut hz) = (0.0f32, 0.0f32);
+    for q in &c.head.positions {
+        hx = hx.max(q[0].abs());
+        hz = hz.max(q[2].abs());
+    }
+    assert!(hz > hx * 1.1, "{hx} {hz}");
+    assert!(c.measure.head_gap_mean > 0.0);
+    // Round is cap_from_pattern, bit for bit.
+    let r = cap_from_pattern_on(&pat, true, 1500, &BandShape::Round).unwrap();
+    assert_eq!(r, cap_from_pattern(&pat, true, 1500).unwrap());
+}
+
+/// Splits a cubic at `t`: (start part, end part).
+fn split(c: [[f64; 2]; 4], t: f64) -> ([[f64; 2]; 4], [[f64; 2]; 4]) {
+    let l = |a: [f64; 2], b: [f64; 2]| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    let (p01, p12, p23) = (l(c[0], c[1]), l(c[1], c[2]), l(c[2], c[3]));
+    let (p012, p123) = (l(p01, p12), l(p12, p23));
+    let m = l(p012, p123);
+    ([c[0], p01, p012, m], [m, p123, p23, c[3]])
+}
+
+/// The six-panel pattern with an arched opening at the back, cut from the
+/// two back panels (`w` wide at the band, `h` high at the centre back
+/// seam), and the band named: the six band edges, the arch free.
+fn opening_pattern(w: f64, h: f64) -> CapPattern {
+    let mut pat = cap_pattern(&CapParams { target_vertices: 1500, ..Default::default() }).unwrap();
+    let ix = |n: &str| pat.panels.iter().position(|p| p.name == n).unwrap();
+    let (bl, br) = (ix("back_l"), ix("back_r"));
+    let ei = |p: &Panel, n: &str| p.edges.iter().position(|e| e.name == n).unwrap();
+    // The centre back seam: back_r.right (band to tip) and back_l.left
+    // (tip to band); cut each at height h along its band-end segment.
+    let cubic = |sg: &Seg| match *sg {
+        Seg::Cubic(a, b, c, d) => [a, b, c, d],
+        Seg::Line(a, d) => [a, a, d, d],
+    };
+    let at_h = |c: [[f64; 2]; 4]| {
+        let y = |t: f64| split(c, t).0[3][1];
+        let (mut lo, mut hi) = (0.0, 1.0);
+        let up = y(1.0) > y(0.0);
+        for _ in 0..60 {
+            let m = 0.5 * (lo + hi);
+            if (y(m) < h) == up {
+                lo = m;
+            } else {
+                hi = m;
+            }
+        }
+        0.5 * (lo + hi)
+    };
+    let to_seg = |c: [[f64; 2]; 4]| Seg::Cubic(c[0], c[1], c[2], c[3]);
+    // back_r: band (-w0 -> w0), right (w0 -> tip), left (tip -> -w0).
+    {
+        let p = &mut pat.panels[br];
+        let (eb, er) = (ei(p, "band"), ei(p, "right"));
+        let w0 = p.edges[eb].segs[0].end()[0];
+        // Band to tip: from the piece that crosses h on.
+        let segs = &p.edges[er].segs;
+        let k = segs.iter().position(|sg| sg.end()[1] >= h).unwrap();
+        let c = cubic(&segs[k]);
+        let (_, upper) = split(c, at_h(c));
+        let q = upper[0];
+        let mut rest = vec![to_seg(upper)];
+        rest.extend_from_slice(&segs[k + 1..]);
+        p.edges[er].segs = rest;
+        let a = [w0 - 0.5 * w, 0.0];
+        p.edges[eb].segs = vec![Seg::Line(p.edges[eb].segs[0].start(), a)];
+        let arch = PanelEdge { name: "opening".into(), segs: vec![Seg::Cubic(a, [a[0], 0.6 * h], [q[0] - 0.4 * (q[0] - a[0]), q[1]], q)], finish: Finish::Hem };
+        p.edges.insert(er, arch);
+    }
+    // back_l: band (-w0 -> w0), right (w0 -> tip), left (tip -> -w0).
+    {
+        let p = &mut pat.panels[bl];
+        let (eb, el) = (ei(p, "band"), ei(p, "left"));
+        let w0 = -p.edges[eb].segs[0].start()[0];
+        // Tip to band: up to the piece that crosses h.
+        let segs = &p.edges[el].segs;
+        let k = segs.iter().position(|sg| sg.end()[1] < h).unwrap();
+        let c = cubic(&segs[k]);
+        let (lower, _) = split(c, at_h(c));
+        let q = lower[3];
+        let mut keep = segs[..k].to_vec();
+        keep.push(to_seg(lower));
+        p.edges[el].segs = keep;
+        let a = [-w0 + 0.5 * w, 0.0];
+        p.edges[eb].segs = vec![Seg::Line(a, p.edges[eb].segs[0].end())];
+        let arch = PanelEdge { name: "opening".into(), segs: vec![Seg::Cubic(q, [q[0] + 0.4 * (a[0] - q[0]), q[1]], [a[0], 0.6 * h], a)], finish: Finish::Hem };
+        p.edges.push(arch);
+    }
+    // Seams refer to edges by index: back_r's right moved up one.
+    for sm in &mut pat.seams {
+        for e in [&mut sm.a, &mut sm.b] {
+            if e.0 == br && e.1 >= 1 {
+                e.1 += 1;
+            }
+        }
+    }
+    let band: Vec<(usize, usize)> = (0..pat.panels.len()).map(|pi| (pi, ei(&pat.panels[pi], "band"))).collect();
+    pat.with_band(band)
+}
+
+/// An arched back opening (90 x 55 mm), its edges free: the band is a
+/// chain round the front, pinned; the arch stands above the band, free.
+#[test]
+fn a_back_opening_stays_free() {
+    let pat = opening_pattern(0.09, 0.055);
+    assert!(pat.seam_mismatches().unwrap().is_empty(), "{:?}", pat.seam_mismatches());
+    let c = cap_from_pattern(&pat, true, 1500).unwrap_or_else(|e| panic!("{e}"));
+    let s = &c.sewn;
+    let ix = |n: &str| pat.panels.iter().position(|p| p.name == n).unwrap();
+    let arch: Vec<u32> = ["back_l", "back_r"]
+        .iter()
+        .flat_map(|n| {
+            let pi = ix(n);
+            let e = pat.panels[pi].edges.iter().position(|e| e.name == "opening").unwrap();
+            s.edge_points[pi][e].iter().map(move |&l| s.panel_vertex[pi][l as usize])
+        })
+        .collect();
+    // The band ends at the arch's feet: the arch's inner vertices are not
+    // on it.
+    let on_band: std::collections::HashSet<u32> = c.band.iter().copied().collect();
+    let inner: Vec<u32> = arch.iter().copied().filter(|v| !on_band.contains(v)).collect();
+    assert_eq!(arch.len() - inner.len(), 2, "only the arch's feet are band vertices");
+    // The band chain is on y = 0; the arch above it, highest at the centre
+    // back about h up (the shaping does not hold it: settled under gravity).
+    for &v in &c.band {
+        assert!(c.positions[v as usize][1].abs() < 1e-5);
+    }
+    let top = inner.iter().map(|&v| c.positions[v as usize][1]).fold(f32::MIN, f32::max);
+    assert!(top > 0.035 && top < 0.075, "arch top {top}");
+    assert!(inner.iter().all(|&v| c.positions[v as usize][2] < 0.0), "the arch is at the back");
+    // Measured as a cap: the ring (band chain plus the opening's chord) is
+    // about the pattern's (chain plus the opening's width).
+    let m = &c.measure;
+    assert!((m.circumference / m.pattern_circumference - 1.0).abs() < 0.03, "{m:?}");
+    assert!(m.crown_height > 0.09 && m.crown_height < 0.13, "{m:?}");
+    // The wearing simulation pins only the band.
+    let o = c.cloth_options();
+    o.validate().unwrap();
+    // Named bands must chain; a sewn edge is refused.
+    let mut bad = pat.clone();
+    bad.band.swap_remove(2);
+    assert!(matches!(cap_from_pattern(&bad, true, 1000), Err(GarmentError::BadPattern(w)) if w.contains("one loop or one chain")));
+    let mut bad = pat.clone();
+    bad.band.push(pat.seams[0].a);
+    assert!(matches!(cap_from_pattern(&bad, true, 1000), Err(GarmentError::BadPattern(w)) if w.contains("is sewn")));
+    // Without the band named, the arch is part of the band loop.
+    let mut all = pat.clone();
+    all.band.clear();
+    let c = cap_from_pattern(&all, true, 1000).unwrap();
+    assert!(!c.band.is_empty());
 }
