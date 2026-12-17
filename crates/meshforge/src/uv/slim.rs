@@ -17,7 +17,7 @@
 
 use super::chart::ChartMesh;
 use super::geom::*;
-use super::param::smallest_positive_root;
+use super::param::{smallest_positive_root, Frame};
 use super::solve::Chol;
 
 /// Most SLIM iterations per chart; it stops earlier once an iteration
@@ -28,11 +28,11 @@ const STOP: f64 = 1e-3;
 
 /// Symmetric Dirichlet energy of the layout (triangles with a frame);
 /// infinite if one is flipped or collapsed.
-pub(crate) fn energy(cm: &ChartMesh, frames: &[Option<[V2; 3]>], uv: &[V2]) -> f64 {
+fn energy(cm: &ChartMesh, frames: &[Frame], uv: &[V2]) -> f64 {
     let mut e = 0.0;
     for (t, f) in cm.tris.iter().zip(frames) {
-        let Some(x) = f else { continue };
-        let Some((j, a)) = jacobian(x, t.map(|i| uv[i as usize])) else {
+        let Some(x) = f.points() else { continue };
+        let Some((j, a)) = jacobian(&x, t.map(|i| uv[i as usize])) else {
             return f64::INFINITY;
         };
         let fro = j[0] * j[0] + j[1] * j[1] + j[2] * j[2] + j[3] * j[3];
@@ -101,9 +101,9 @@ fn weight(s: f64) -> f64 {
 /// Refines the flip-free layout `uv` in place (wedge `pin` keeps its
 /// position). Returns the iterations taken; `uv` is unchanged if the first
 /// step cannot lower the energy.
-pub(crate) fn refine(
+pub(super) fn refine(
     cm: &ChartMesh,
-    frames: &[Option<[V2; 3]>],
+    frames: &[Frame],
     pin: usize,
     uv: &mut [V2],
     iters: u32,
@@ -124,7 +124,7 @@ pub(crate) fn refine(
     let nv = 2 * (n - 1);
     let mut pairs: Vec<(u32, u32)> = Vec::with_capacity(15 * cm.tris.len());
     for (t, f) in cm.tris.iter().zip(frames) {
-        if f.is_none() {
+        if f.points().is_none() {
             continue;
         }
         let vs: Vec<u32> = t
@@ -156,8 +156,8 @@ pub(crate) fn refine(
         rhs.iter_mut().for_each(|x| *x = 0.0);
         let mut dsum = 0.0;
         for (t, f) in cm.tris.iter().zip(frames) {
-            let Some(x) = f else { continue };
-            let Some((j, area)) = jacobian(x, t.map(|i| uv[i as usize])) else {
+            let Some(x) = f.points() else { continue };
+            let Some((j, area)) = jacobian(&x, t.map(|i| uv[i as usize])) else {
                 continue;
             };
             let (u, s1, s2, v) = svd2(j);
@@ -245,7 +245,7 @@ pub(crate) fn refine(
         // Inversion-free line search, then energy decrease.
         let mut tmax = f64::INFINITY;
         for (t, f) in cm.tris.iter().zip(frames) {
-            if f.is_none() {
+            if f.points().is_none() {
                 continue;
             }
             let [a, b, c] = t.map(|i| i as usize);

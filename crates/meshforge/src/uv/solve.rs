@@ -137,7 +137,7 @@ pub(crate) struct Factor<'c, T> {
 }
 
 impl Chol {
-    /// Builds the lower triangle of `n` unknowns from the
+    /// Builds the lower triangular pattern of `n` unknowns from the
     /// off-diagonal pairs `(i, j)` (either order; repeats allowed) and
     /// analyses it (AMD ordering).
     pub fn analyse(n: usize, pairs: &[(u32, u32)]) -> Option<Chol> {
@@ -157,7 +157,8 @@ impl Chol {
             col_ptr[c + 1] = col_ptr[c] + count[c];
         }
         let mut row_idx = vec![0u32; col_ptr[n] as usize];
-        let mut fill: Vec<u32> = col_ptr[..n].to_vec();
+        let mut fill = count;
+        fill.copy_from_slice(&col_ptr[..n]);
         for c in 0..n {
             row_idx[fill[c] as usize] = c as u32;
             fill[c] += 1;
@@ -171,7 +172,7 @@ impl Chol {
         }
         // Sort and dedup each column in place, compacting.
         let mut w = 0usize;
-        let mut out_ptr = vec![0u32; n + 1];
+        drop(fill);
         for c in 0..n {
             let (s, e) = (col_ptr[c] as usize, col_ptr[c + 1] as usize);
             row_idx[s..e].sort_unstable();
@@ -183,18 +184,19 @@ impl Chol {
                     w += 1;
                 }
             }
-            out_ptr[c + 1] = w as u32;
+            col_ptr[c] = start as u32;
         }
+        col_ptr[n] = w as u32;
         row_idx.truncate(w);
         if dense {
             return Some(Chol {
                 n,
-                col_ptr: out_ptr,
+                col_ptr,
                 row_idx,
                 sym: None,
             });
         }
-        let view = SymbolicSparseColMatRef::new_checked(n, n, &out_ptr, None, &row_idx);
+        let view = SymbolicSparseColMatRef::new_checked(n, n, &col_ptr, None, &row_idx);
         let sym = factorize_symbolic_cholesky(
             view,
             Side::Lower,
@@ -211,7 +213,7 @@ impl Chol {
         }
         Some(Chol {
             n,
-            col_ptr: out_ptr,
+            col_ptr,
             row_idx,
             sym: Some(sym),
         })
@@ -225,6 +227,12 @@ impl Chol {
     /// Number of stored entries (lower triangle).
     pub fn nnz(&self) -> usize {
         self.row_idx.len()
+    }
+
+    /// The sorted lower triangle starts each column with its diagonal.
+    #[inline]
+    pub fn diagonal(&self, col: usize) -> usize {
+        self.col_ptr[col] as usize
     }
 
     /// Position of entry `(row, col)` in the value array. The entry must be
@@ -417,6 +425,7 @@ mod tests {
             }
             let d = Chol::analyse_as(n, &pairs, true).unwrap();
             let s = Chol::analyse_as(n, &pairs, false).unwrap();
+            assert_eq!(s.nnz(), n + pairs.len());
             assert!(d.sym.is_none() && s.sym.is_some());
             // Values: -1 (or -1 + 0.3i below the diagonal) off the
             // diagonal, degree + 1 on it.

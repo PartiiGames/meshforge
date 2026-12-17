@@ -122,10 +122,9 @@ fn compute(mesh: &Mesh, opts: &RelaxOptions) -> (Vec<(u32, [f32; 2])>, RelaxRepo
     }
     let c: &Ctx = &ctx;
     let results: Vec<IslandOut> = par_map(&islands, |faces| {
-        let cm = c.build_scratch(faces.clone());
+        let cm = c.build(faces.clone());
         relax_island(mesh, &cm, uv, pins, selected.as_deref(), opts.iterations)
     });
-    ctx.free_scratch();
     let mut report = RelaxReport::default();
     let mut writes = Vec::new();
     for r in results {
