@@ -872,6 +872,9 @@ test('cloth rest: a pattern rest through the runtime has the native with_rest bi
     assert.rejects(make(rest), (e) => e instanceof MeshforgeError && e.code === 'invalid_argument' && e.error.field === field, JSON.stringify(field));
   await refused({ pattern: g.pattern.subarray(6) }, 'rest.pattern');
   await refused({ positions: g.positions.subarray(3) }, 'rest.positions');
+  const far = Float32Array.from(g.positions);
+  far[4] = 2e9;
+  await refused({ pattern: g.pattern, positions: far }, 'rest.positions');
   await refused({ seamBendDeg: 5, positions: g.positions }, 'rest.seamBendDeg');
   await refused({ pattern: g.pattern, seamBendDeg: Infinity }, 'rest.seamBendDeg');
   await refused({ bendModelFrom: 'start' }, 'rest.bendModelFrom');

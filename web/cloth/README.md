@@ -94,7 +94,9 @@ the start positions (the engine's `set_rest`, Rust
   its two sides), flat inside each panel by default, so the shirt settles
   under its own weight. Triangle meshes only.
 * `positions`: a rest shape of the same mesh (x, y, z per vertex): its
-  lengths and, by default, its angles; with `pattern`, only its angles.
+  lengths and, by default, its angles; with `pattern`, only its angles,
+  so with `pattern` and `bend` `"flat"` or `"start"` they are not used
+  (as in `cloth_simulate`).
 * `bend`: the rest angles, `"flat"`, `"start"` or `"rest"` (the
   positions'); `seamBendDeg` (with `pattern`): the seams' rest angle,
   positive convex seen from the side the faces face; `bendModelFrom`:

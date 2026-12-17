@@ -186,11 +186,13 @@ impl GarmentMesh {
 /// those of the render vertex of its render triangle that follows it.
 pub(crate) fn pattern(g: &Garment) -> Vec<f32> {
     let r = &g.render;
+    debug_assert_eq!(g.triangles.len(), r.triangles.len(), "one render triangle per triangle");
     let mut out = Vec::with_capacity(g.triangles.len() * 6);
     for (t, rt) in g.triangles.iter().zip(&r.triangles) {
         for &v in t {
-            let j = rt.iter().copied().find(|&j| r.source[j as usize] == v).unwrap_or(rt[0]);
-            out.extend_from_slice(&r.uv[j as usize]);
+            let j = rt.iter().copied().find(|&j| r.source[j as usize] == v);
+            debug_assert!(j.is_some(), "render triangle {rt:?} does not follow triangle {t:?}");
+            out.extend_from_slice(&r.uv[j.unwrap_or(rt[0]) as usize]);
         }
     }
     out

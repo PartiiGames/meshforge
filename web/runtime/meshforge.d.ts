@@ -306,11 +306,6 @@ declare module "meshforge" {
   /** twill, twill_structured and felt are stiff hat and cap fabrics: they also turn shape matching on (shapeStiffness). */
   export type ClothPreset = "cotton" | "silk" | "denim" | "leather" | "rubber" | "wool" | "jersey" | "twill" | "twill_structured" | "felt";
   /**
-   * cloth() options. Units: metres, kilograms, seconds; Y up. A preset sets
-   * density, stretch, shear, bend and damping; fields given override it.
-   * Unknown keys throw MeshforgeError invalid_argument.
-   */
-  /**
    * A cloth's rest apart from its start shape (as cloth_simulate's
    * rest_from_pattern / rest_object / rest_bend / seam_bend_deg /
    * bend_model_from). Adds about 0.5 KiB per vertex to the memory budget.
@@ -318,7 +313,7 @@ declare module "meshforge" {
   export interface ClothRest {
     /** The flat sewing pattern: u, v (m) per corner of every triangle of mesh.indices (6 per triangle; Garment.pattern). Every edge rests at its length in its panel (a seam edge at the mean of its two sides). Triangle meshes only. */
     pattern?: Float32Array | number[];
-    /** A rest shape of the same mesh, x, y, z per vertex: its lengths and, by default, its angles (with pattern, only its angles). */
+    /** A rest shape of the same mesh, x, y, z per vertex: its lengths and, by default, its angles (with pattern, only its angles: so with pattern and bend "flat" or "start" they are not used, as in cloth_simulate). */
     positions?: Float32Array | number[];
     /** The rest angles: "flat" (cut cloth), "start" (the start shape's) or "rest" (positions'). Default "rest" with positions, else "flat" with pattern, else "start". */
     bend?: "flat" | "start" | "rest";
@@ -327,6 +322,11 @@ declare module "meshforge" {
     /** Which angle picks each hinge's bending model: "target" (its rest angle; default) or "start" (isometric only where the start is flat too). Refused when the rest angles are the start's and no seamBendDeg is given. */
     bendModelFrom?: "target" | "start";
   }
+  /**
+   * cloth() options. Units: metres, kilograms, seconds; Y up. A preset sets
+   * density, stretch, shear, bend and damping; fields given override it.
+   * Unknown keys throw MeshforgeError invalid_argument.
+   */
   export interface ClothOptions {
     /** The garment (welded: seams share vertices). Positions keep this vertex order. */
     mesh: ClothMeshInput;

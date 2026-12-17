@@ -478,7 +478,8 @@ impl ClothEngine {
     ///   meshes only.
     /// - `positions`: `x, y, z` per vertex, a rest shape of the same mesh
     ///   (its lengths and, by default, its angles; with `pattern`, only
-    ///   its angles).
+    ///   its angles, so with `pattern` and `bend` `"flat"` or `"start"`
+    ///   they are not used, as in `cloth_simulate`).
     /// - `options_json` (snake_case): `bend` (`"flat"`, `"start"` or
     ///   `"rest"`: the rest angles; default `"rest"` with `positions`,
     ///   else `"flat"` with `pattern`, else `"start"`), `seam_bend_deg`
@@ -886,43 +887,16 @@ impl ClothEngine {
     /// per vertex, as in `cloth_simulate`; a refusal it causes names
     /// `rest`.
     fn memory_refusal(&self, more_tris: u64, more_colliders: u64) -> Result<(), String> {
-        let verts = self.start.len() as u64;
-        let colliders = self.colliders.len() as u64 + more_colliders;
-        let tris = self.collider_tris + more_tris;
         let (stiff, levels) = self.stiff_levels();
-        let (cloth, coll) = budget::estimate_bytes(verts, colliders, tris, self.opts.self_collision, stiff, levels);
-        let rest = if self.rest.is_some() { verts.saturating_mul(budget::CLOTH_REST_BYTES_PER_VERTEX) } else { 0 };
-        let bytes = cloth.saturating_add(coll).saturating_add(rest);
-        if bytes <= budget::MAX_CLOTH_BYTES {
-            return Ok(());
-        }
-        if rest > 0 && cloth.saturating_add(coll) <= budget::MAX_CLOTH_BYTES {
-            return Err(msg(
-                "rest",
-                format!(
-                    "{verts} cloth vertices need about {} MiB with the rest (a separate rest adds about {} MiB, about 0.5 KiB per vertex), over the {} MiB a cloth may use; use a coarser cloth or no rest",
-                    bytes >> 20,
-                    rest.div_ceil(1 << 20),
-                    budget::MAX_CLOTH_BYTES >> 20
-                ),
-            ));
-        }
-        let field = if coll > cloth {
-            "colliders"
-        } else if levels > 0 {
-            let (no_shape, _) = budget::estimate_bytes(verts, colliders, tris, self.opts.self_collision, stiff, 0);
-            if no_shape.saturating_add(coll) <= budget::MAX_CLOTH_BYTES { "shape_levels" } else { "mesh" }
-        } else {
-            "mesh"
-        };
-        Err(msg(
-            field,
-            format!(
-                "{verts} cloth vertices with {colliders} collider(s) of {tris} triangles need about {} MiB, over the {} MiB a cloth may use (shape matching adds up to 1.5 KiB per vertex per level); use a coarser cloth or colliders, fewer colliders, or fewer shapeLevels",
-                bytes >> 20,
-                budget::MAX_CLOTH_BYTES >> 20
-            ),
-        ))
+        memory_refusal_for(
+            self.start.len() as u64,
+            self.colliders.len() as u64 + more_colliders,
+            self.collider_tris + more_tris,
+            self.opts.self_collision,
+            stiff,
+            levels,
+            self.rest.is_some(),
+        )
     }
 
     /// Refuses (field `frames`) a step of `frames` frames that would do more
@@ -954,6 +928,45 @@ impl ClothEngine {
             ),
         ))
     }
+}
+
+/// [`ClothEngine::memory_refusal`] for a cloth of `verts` vertices with
+/// `colliders` colliders of `tris` triangles (`stiff`, `levels`: as
+/// `stiff_levels`) and, with `rest`, a rest set by `set_rest`.
+fn memory_refusal_for(verts: u64, colliders: u64, tris: u64, self_collision: bool, stiff: bool, levels: u64, rest: bool) -> Result<(), String> {
+    let (cloth, coll) = budget::estimate_bytes(verts, colliders, tris, self_collision, stiff, levels);
+    let rest = if rest { verts.saturating_mul(budget::CLOTH_REST_BYTES_PER_VERTEX) } else { 0 };
+    let bytes = cloth.saturating_add(coll).saturating_add(rest);
+    if bytes <= budget::MAX_CLOTH_BYTES {
+        return Ok(());
+    }
+    if rest > 0 && cloth.saturating_add(coll) <= budget::MAX_CLOTH_BYTES {
+        return Err(msg(
+            "rest",
+            format!(
+                "{verts} cloth vertices need about {} MiB with the rest (a separate rest adds about {} MiB, about 0.5 KiB per vertex), over the {} MiB a cloth may use; use a coarser cloth or no rest",
+                bytes >> 20,
+                rest.div_ceil(1 << 20),
+                budget::MAX_CLOTH_BYTES >> 20
+            ),
+        ));
+    }
+    let field = if coll > cloth {
+        "colliders"
+    } else if levels > 0 {
+        let (no_shape, _) = budget::estimate_bytes(verts, colliders, tris, self_collision, stiff, 0);
+        if no_shape.saturating_add(coll) <= budget::MAX_CLOTH_BYTES { "shape_levels" } else { "mesh" }
+    } else {
+        "mesh"
+    };
+    Err(msg(
+        field,
+        format!(
+            "{verts} cloth vertices with {colliders} collider(s) of {tris} triangles need about {} MiB, over the {} MiB a cloth may use (shape matching adds up to 1.5 KiB per vertex per level); use a coarser cloth or colliders, fewer colliders, or fewer shapeLevels",
+            bytes >> 20,
+            budget::MAX_CLOTH_BYTES >> 20
+        ),
+    ))
 }
 
 /// Keys of [`ClothEngine::set_rest`]'s options (snake_case JSON).
@@ -1060,13 +1073,17 @@ fn parse_rest(json: &str, tris: &[u32], faces: usize, verts: usize, pattern: Opt
 }
 
 /// A `ClothRest::validate` refusal in `set_rest`'s terms: the field as the
-/// caller gave it (`rest.metric` is the pattern or the positions).
-fn rest_refusal(e: &ClothError, has_pattern: bool) -> String {
+/// caller gave it (`rest.metric` is the pattern or the positions, and
+/// `rest.bend` the positions whose angles it takes).
+fn rest_refusal(e: &ClothError, has_pattern: bool, has_positions: bool) -> String {
     match e {
         ClothError::BadOption(k, why) => {
             let field = match *k {
                 "rest.metric" if has_pattern => "rest.pattern",
                 "rest.metric" => "rest.positions",
+                // The rest angles set here come only from the positions
+                // (`RestBend::Shape` with a pattern).
+                "rest.bend" if has_positions => "rest.positions",
                 "rest.seam_bend" => "rest.seam_bend_deg",
                 k => k,
             };
@@ -1083,7 +1100,7 @@ impl ClothEngine {
             return Err(msg("rest", "set the rest before the first step"));
         }
         let r = parse_rest(options_json, &self.tris, self.mesh.num_faces(), self.start.len(), pattern, positions)?;
-        r.validate(&self.mesh).map_err(|e| rest_refusal(&e, pattern.is_some()))?;
+        r.validate(&self.mesh).map_err(|e| rest_refusal(&e, pattern.is_some(), positions.is_some()))?;
         let old = self.rest.replace(r);
         if let Err(e) = self.memory_refusal(0, 0) {
             self.rest = old;
@@ -1522,8 +1539,36 @@ mod tests {
             println!("REST_HASH {h}");
         }
         assert_eq!(h, REST_HASH, "REST_HASH {h}");
-        // The rest is counted before the build, and in the solver after.
-        assert!(e.memory_bytes() > 0.0);
+        // The engine's solver is the with_rest one, memory included.
+        assert_eq!(e.memory_bytes(), sim.memory_bytes() as f64);
+    }
+
+    /// The rest's 0.5 KiB per vertex can be what pushes a cloth over the
+    /// memory budget: then the refusal names `rest`; one cloth vertex
+    /// fewer fits.
+    #[test]
+    fn a_rest_over_the_memory_budget_is_refused_as_rest() {
+        let fits = |v: u64, rest: bool| memory_refusal_for(v, 1, 1000, false, false, 0, rest);
+        // The most vertices that fit without a rest, then with one.
+        let most = |rest: bool| {
+            let (mut lo, mut hi) = (1u64, 1u64 << 32);
+            while lo + 1 < hi {
+                let mid = (lo + hi) / 2;
+                if fits(mid, rest).is_ok() { lo = mid } else { hi = mid }
+            }
+            lo
+        };
+        let (plain, with_rest) = (most(false), most(true));
+        assert!(with_rest < plain, "{with_rest} {plain}");
+        let m = fits(with_rest + 1, true).unwrap_err();
+        assert!(m.starts_with("rest: ") && m.contains("0.5 KiB per vertex"), "{m}");
+        assert!(fits(with_rest + 1, false).is_ok());
+        assert!(fits(plain + 1, true).unwrap_err().starts_with("mesh: "));
+        // The engine counts its rest: the same check on a set rest.
+        let (mut e, pat, _) = rest_shirt();
+        assert!(e.memory_refusal(0, 0).is_ok());
+        e.try_set_rest("", Some(&pat), None).unwrap();
+        assert!(e.memory_refusal(0, 0).is_ok());
     }
 
     /// `set_rest` checks its options and arrays when called, naming the
@@ -1564,6 +1609,13 @@ mod tests {
         assert_eq!(field(e.try_set_rest(r#"{"bend_model_from":"start"}"#, None, None)), "rest.bend_model_from");
         assert_eq!(field(e.try_set_rest(r#"{"bend_model_from":"start","bend":"start"}"#, Some(&pat), None)), "rest.bend_model_from");
         assert_eq!(field(e.try_set_rest(r#"{"bend_model_from":"start","bend":"start"}"#, None, Some(&pos))), "rest.bend_model_from");
+        // Out-of-range positions with a pattern (their angles only): still
+        // the positions at fault.
+        let mut far = pos.clone();
+        far[4] = 2.0 * meshforge::MAX_COORDINATE;
+        let m = e.try_set_rest("", Some(&pat), Some(&far)).unwrap_err();
+        assert!(m.starts_with("rest.positions: "), "{m}");
+        assert_eq!(field(e.try_set_rest("", Some(&pat), Some(&pos[3..]))), "rest.positions");
         assert!(e.rest.is_none(), "a refused rest leaves none");
         e.try_set_rest(r#"{"bend_model_from":"start","bend":"start","seam_bend_deg":5}"#, Some(&pat), None).unwrap();
         e.try_set_rest(r#"{"bend_model_from":"start"}"#, Some(&pat), None).unwrap();

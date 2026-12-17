@@ -11,7 +11,9 @@
 //     opts: the checked options (camelCase, below); ctx: {glue, memory}.
 //     opts.rest: null, or {pattern, positions, json} for the wasm
 //     ClothEngine's set_rest (setRest(engine, opts.rest) below); a backend
-//     that cannot give the cloth its rest must return null or throw.
+//     that cannot give the cloth its rest must return null or throw. A
+//     factory written before `rest` existed ignores it: check opts.rest
+//     and refuse it until the backend supports it.
 //     Return (or resolve) null when the backend cannot run here (no
 //     adapter), or throw: "auto" then falls back to the next backend and
 //     records why in `cloth.fallback` and `report().fallback`; an explicit
