@@ -189,7 +189,7 @@ pub(crate) fn arap_pinned(
         .iter()
         .map(|f| f.map(|x| x.map(|p| [p[0] * scale, p[1] * scale])))
         .collect();
-    let wts = cot_weights(&scaled);
+    let wts = cot_weights(scaled.iter().copied());
     let chol = pattern(cm, &of, nf)?;
     let mut vals = vec![0.0f64; chol.nnz()];
     let mut dsum = 0.0;
@@ -230,7 +230,7 @@ pub(crate) fn arap_pinned(
     for _ in 0..iters {
         steps += 1;
         rhs.iter_mut().for_each(|x| *x = 0.0);
-        local_step(cm, &scaled, &wts, uv, |i, r| {
+        local_step(cm, scaled.iter().copied(), &wts, uv, |i, r| {
             let a = of[i];
             if a != NONE {
                 rhs[a as usize] += r[0];
