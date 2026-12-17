@@ -5640,6 +5640,17 @@ distance to the hem, cuffs and neckline, for drawing folded hems
 edges are from their pattern lengths. The same shirt is the `garment`
 command in sessions.
 
+To rest the shirt at its cut lengths instead of the slightly strained
+shape it is placed in, add `rest: { pattern: shirt.pattern }` to
+`cloth()` (as `cloth_simulate`'s `rest_from_pattern`): every edge rests at
+its length in its pattern panel, flat inside each panel, so it settles
+under its own weight. `seamBendDeg` gives the seams a rest angle;
+`rest.positions` (x, y, z per vertex) gives a rest shape of the same mesh
+instead; `bend` (`"flat"`, `"start"`, `"rest"`) picks the rest angles and
+`bendModelFrom` (`"target"`, `"start"`) the bending model. The rest is
+checked when the cloth is made (`invalid_argument`, `error.field` such as
+`rest.pattern`) and adds about 0.5 KiB per vertex to the memory budget.
+
 Speed and the demo page (a T-shirt on a turning dress form, presets,
 substeps, ms per step): web/cloth.html and web/cloth/README.md.
 

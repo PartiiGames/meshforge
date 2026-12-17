@@ -9,6 +9,11 @@
 //
 //   factory(opts, ctx) -> engine | null | Promise<engine | null>
 //     opts: the checked options (camelCase, below); ctx: {glue, memory}.
+//     opts.rest: null, or {pattern, positions, json} for the wasm
+//     ClothEngine's set_rest (setRest(engine, opts.rest) below); a backend
+//     that cannot give the cloth its rest must return null or throw. A
+//     factory written before `rest` existed ignores it: check opts.rest
+//     and refuse it until the backend supports it.
 //     Return (or resolve) null when the backend cannot run here (no
 //     adapter), or throw: "auto" then falls back to the next backend and
 //     records why in `cloth.fallback` and `report().fallback`; an explicit
@@ -63,6 +68,8 @@ function poseRefused(collider, isMatrix, cause, backend) {
 export function engineField(msg) {
   const field = /^([A-Za-z_ .\[\]0-9]+): /.exec(msg)?.[1];
   if (!field) return undefined;
+  // The rest's fields: rest.seam_bend_deg -> rest.seamBendDeg.
+  if (field.startsWith('rest.')) return `rest.${REST_KEYS[field.slice(5)] ?? field.slice(5)}`;
   const m = /^([A-Za-z_]+)(.*)$/.exec(field);
   return m && JS_KEYS[m[1]] ? JS_KEYS[m[1]] + m[2] : field;
 }
@@ -125,7 +132,12 @@ export function cpuOnlyReason(solver) {
   if ((solver.solver_iterations ?? 1) > 1) return 'solverIterations above 1 runs on the CPU only';
   return null;
 }
-const OTHER_KEYS = ['mesh', 'colliders', 'pins', 'backend'];
+const OTHER_KEYS = ['mesh', 'colliders', 'pins', 'backend', 'rest'];
+/** The rest's option keys (camelCase) -> the engine's JSON keys; `pattern` and `positions` go as arrays. */
+const REST_OPTION_KEYS = { bend: 'bend', seamBendDeg: 'seam_bend_deg', bendModelFrom: 'bend_model_from' };
+/** The engine's rest JSON keys -> the option keys, for error fields. */
+const REST_KEYS = Object.fromEntries(Object.entries(REST_OPTION_KEYS).map(([k, j]) => [j, k]));
+const REST_USAGE = 'rest: { pattern: garment.pattern, seamBendDeg: 10 } (or positions: a rest shape, x,y,z per vertex; bend: "flat" | "start" | "rest"; bendModelFrom: "target" | "start")';
 /** Registered backends "auto" tries, in this order, before "cpu". */
 export const AUTO_ORDER = ['gpu'];
 /**
@@ -242,6 +254,7 @@ export function clothOptions(opts) {
     }
     return { vertices, collider };
   });
+  const rest = restOptions(opts.rest);
   const solver = {};
   for (const [k, j] of Object.entries(SOLVER_KEYS)) {
     const v = opts[k];
@@ -265,7 +278,37 @@ export function clothOptions(opts) {
     // JSON for the engine: a typed array would become an object.
     solver[SOLVER_KEYS[k]] = Array.from(v);
   }
-  return { mesh, colliders, pins, backend, solver };
+  return { mesh, colliders, pins, backend, solver, rest };
+}
+
+/**
+ * Checks the `rest` option (null when not given): `{pattern?, positions?,
+ * bend?, seamBendDeg?, bendModelFrom?}`. Returns `{pattern, positions,
+ * json}` for the engine's `set_rest`, which checks the values.
+ */
+function restOptions(r) {
+  if (r == null) return null;
+  if (typeof r !== 'object' || Array.isArray(r) || ArrayBuffer.isView(r)) {
+    throw fail('invalid_argument', 'rest must be an object', { field: 'rest', hint: REST_USAGE });
+  }
+  const json = {};
+  for (const [k, v] of Object.entries(r)) {
+    if (k === 'pattern' || k === 'positions' || v === undefined) continue;
+    const j = REST_OPTION_KEYS[k];
+    if (!j) throw fail('invalid_argument', `unknown rest option '${k}'`, { field: `rest.${k}`, reason: 'unknown option', hint: REST_USAGE });
+    if (typeof v === 'number' && !Number.isFinite(v)) throw fail('invalid_argument', `rest.${k} must be a finite number, got ${v}`, { field: `rest.${k}` });
+    json[j] = v;
+  }
+  return {
+    pattern: r.pattern == null ? undefined : f32(r.pattern, 'rest.pattern'),
+    positions: r.positions == null ? undefined : f32(r.positions, 'rest.positions'),
+    json: JSON.stringify(json),
+  };
+}
+
+/** Gives a new engine the checked `rest` option, if any (before its first step). */
+export function setRest(e, rest) {
+  if (rest) e.set_rest(rest.json, rest.pattern, rest.positions);
 }
 
 /** The CPU backend: the wasm ClothEngine, positions read in place. */
@@ -278,6 +321,7 @@ export function cpuEngine(opts, { glue, memory }) {
     wrap('invalid_argument', () => {
       for (const c of opts.colliders) e.add_collider(c.positions, c.indices);
       for (const p of opts.pins) e.pin(p.vertices, p.collider);
+      setRest(e, opts.rest);
     });
   } catch (err) {
     e.free();
@@ -644,8 +688,9 @@ const GARMENT_USAGE = 'meshforge.garment({ kind: "tshirt", targetVertices: 6000,
 
 /**
  * A garment sewn from a pattern and placed around a form (the wasm
- * `garment_tshirt`): `{kind, positions, indices, pins, render, report}`,
- * ready for `cloth({mesh: {positions, indices}, pins: [{vertices: pins, collider: 0}], ...})`.
+ * `garment_tshirt`): `{kind, positions, indices, pins, pattern, render, report}`,
+ * ready for `cloth({mesh: {positions, indices}, pins: [{vertices: pins, collider: 0}], ...})`;
+ * `pattern` (u, v per triangle corner) is for `cloth({..., rest: {pattern}})`.
  * `render`: per panel vertex `{source, uv, edgeDistance, edgeKind, edgeAlong, indices}`
  * (see meshforge.d.ts `GarmentRender`).
  */
@@ -695,6 +740,7 @@ export function garment(glue, opts = {}) {
       positions: g.positions(),
       indices: g.indices(),
       pins: g.pins(),
+      pattern: g.pattern(),
       render: {
         source: g.render_source(),
         uv: g.render_uv(),

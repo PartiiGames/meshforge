@@ -168,12 +168,34 @@ impl GarmentMesh {
     pub fn render_indices(&self) -> Vec<u32> {
         self.g.render.triangles.iter().flatten().copied().collect()
     }
+    /// The flat pattern for `ClothEngine::set_rest`: `u, v` (metres) per
+    /// corner of every triangle of `indices()`, 6 numbers per triangle
+    /// (the panel the triangle is cut from).
+    pub fn pattern(&self) -> Vec<f32> {
+        pattern(&self.g)
+    }
     /// `{vertices, triangles, pins, spacing, placed_strain, max_strain,
     /// p95_strain, panels, waist_inset, crossings, crossings_complete (only
     /// when false), neck_stretch, band, warnings}` as JSON.
     pub fn report_json(&self) -> String {
         report_json(&self.g, self.band)
     }
+}
+
+/// [`GarmentMesh::pattern`]: each triangle corner's pattern coordinates,
+/// those of the render vertex of its render triangle that follows it.
+pub(crate) fn pattern(g: &Garment) -> Vec<f32> {
+    let r = &g.render;
+    debug_assert_eq!(g.triangles.len(), r.triangles.len(), "one render triangle per triangle");
+    let mut out = Vec::with_capacity(g.triangles.len() * 6);
+    for (t, rt) in g.triangles.iter().zip(&r.triangles) {
+        for &v in t {
+            let j = rt.iter().copied().find(|&j| r.source[j as usize] == v);
+            debug_assert!(j.is_some(), "render triangle {rt:?} does not follow triangle {t:?}");
+            out.extend_from_slice(&r.uv[j.unwrap_or(rt[0]) as usize]);
+        }
+    }
+    out
 }
 
 /// [`GarmentMesh::report_json`]'s body (tested with a capped shirt).

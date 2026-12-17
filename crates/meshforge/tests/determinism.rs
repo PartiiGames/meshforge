@@ -232,6 +232,7 @@ fn cloth_rest_hash() -> u64 {
 #[cfg(feature = "command")]
 /// The same with the bending model picked by the start
 /// (`bend_model_from: "start"`): hinges bent at the start stay dihedral.
+#[cfg(feature = "command")]
 fn cloth_rest_start_hash() -> u64 {
     cloth_rest_hash_with(r#","bend_model_from":"start""#)
 }

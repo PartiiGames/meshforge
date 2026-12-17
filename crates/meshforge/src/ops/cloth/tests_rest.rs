@@ -255,8 +255,14 @@ fn a_rest_that_does_not_fit_is_refused() {
     let (s, m) = book(0.2, |_, _| 0.0);
     let opts = ClothOptions::default();
     let refused = |r: ClothRest, needle: &str| {
+        // ClothRest::validate gives the same refusal without a build.
+        let early = r.validate(&m).expect_err("validate refuses it too").to_string();
         match ClothSim::with_rest(&m, &r, &[], &opts) {
-            Err(ClothError::BadOption(k, why)) if k.starts_with("rest.") => assert!(why.contains(needle), "{why:?} lacks {needle:?}"),
+            Err(e @ ClothError::BadOption(k, _)) if k.starts_with("rest.") => {
+                let why = e.to_string();
+                assert!(why.contains(needle), "{why:?} lacks {needle:?}");
+                assert_eq!(early, why);
+            }
             other => panic!("expected a rest refusal with {needle:?}, got {:?}", other.map(|_| ())),
         }
     };
@@ -276,7 +282,9 @@ fn a_rest_that_does_not_fit_is_refused() {
     let mut p = RestPanels::from_sewn(&s);
     p.triangles.swap(0, 1);
     p.triangles[0].swap(0, 1); // still a set of the mesh's triangles: fine
-    assert!(ClothSim::with_rest(&m, &ClothRest::from_panels(p), &[], &opts).is_ok());
+    let r = ClothRest::from_panels(p);
+    assert!(r.validate(&m).is_ok());
+    assert!(ClothSim::with_rest(&m, &r, &[], &opts).is_ok());
     let mut p = RestPanels::from_sewn(&s);
     let t = p.triangles[0];
     p.triangles[0] = [t[0], t[1], (t[2] + 7) % n as u32];

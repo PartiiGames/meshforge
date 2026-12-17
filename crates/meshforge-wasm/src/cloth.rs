@@ -17,8 +17,8 @@
 use meshforge::ops::cloth::budget;
 use meshforge::ops::cloth::presets::{shape_stiffness_of, SHAPE_PRESETS};
 use meshforge::ops::cloth::{
-    crossings_triangles_capped, fabric_preset, ClothCollider, ClothOptions, ClothReport, ClothSim,
-    FabricPreset, CROSSING_MAX_TESTS,
+    crossings_triangles_capped, fabric_preset, BendModel, ClothCollider, ClothError, ClothOptions, ClothReport,
+    ClothRest, ClothSim, FabricPreset, RestBend, RestMetric, RestPanels, CROSSING_MAX_TESTS,
 };
 use meshforge::{Mesh, Point3};
 use serde_json::{json, Map, Value};
@@ -121,6 +121,8 @@ pub struct ClothEngine {
     shape_shape: bool,
     /// The colliders' triangles, for the memory and work budgets.
     collider_tris: u64,
+    /// The rest set by `set_rest` (`None`: the start shape).
+    rest: Option<ClothRest>,
 }
 
 fn err(field: &str, m: impl std::fmt::Display) -> JsError {
@@ -407,6 +409,7 @@ impl ClothEngine {
             pins_bound: 0,
             shape_shape,
             collider_tris: 0,
+            rest: None,
         };
         engine.check_memory(0, 0)?;
         Ok(engine)
@@ -462,6 +465,35 @@ impl ClothEngine {
         Ok(vertices.len() as u32)
     }
 
+    /// Sets the cloth's rest apart from its start shape (as
+    /// `ClothSim::with_rest`, and `cloth_simulate`'s `rest_from_pattern`,
+    /// `rest_object`, `rest_bend`, `seam_bend_deg` and `bend_model_from`).
+    /// Only before the first step; a later call replaces the rest.
+    ///
+    /// - `pattern`: `u, v` (metres) per corner of every triangle of
+    ///   [`ClothEngine::indices`] (6 numbers per triangle; for a triangle
+    ///   mesh, the triangles as given): the flat sewing pattern, so every
+    ///   edge rests at its length in its panel (panels by pattern
+    ///   continuity; a seam edge at the mean of its two sides). Triangle
+    ///   meshes only.
+    /// - `positions`: `x, y, z` per vertex, a rest shape of the same mesh
+    ///   (its lengths and, by default, its angles; with `pattern`, only
+    ///   its angles, so with `pattern` and `bend` `"flat"` or `"start"`
+    ///   they are not used, as in `cloth_simulate`).
+    /// - `options_json` (snake_case): `bend` (`"flat"`, `"start"` or
+    ///   `"rest"`: the rest angles; default `"rest"` with `positions`,
+    ///   else `"flat"` with `pattern`, else `"start"`), `seam_bend_deg`
+    ///   (with `pattern`: the seams' rest angle, -180..=180, positive
+    ///   convex seen from the side the faces face) and `bend_model_from`
+    ///   (`"target"`, the default, or `"start"`; refused when the rest
+    ///   angles are the start's and no `seam_bend_deg` is given).
+    ///
+    /// Checked now (as the first step would), and counted in the memory
+    /// budget (about 0.5 KiB per vertex).
+    pub fn set_rest(&mut self, options_json: &str, pattern: Option<Vec<f32>>, positions: Option<Vec<f32>>) -> Result<(), JsError> {
+        self.try_set_rest(options_json, pattern.as_deref(), positions.as_deref()).map_err(|e| JsError::new(&e))
+    }
+
     /// Sets collider `index`'s pose at the end of the next step to its
     /// rest positions transformed by `matrix` (16 numbers, column-major:
     /// three.js `Matrix4.elements`).
@@ -513,7 +545,11 @@ impl ClothEngine {
         let mut all: Vec<u32> = self.pins.iter().flat_map(|p| p.verts.iter().copied()).collect();
         all.sort_unstable();
         all.dedup();
-        let mut sim = ClothSim::new(&self.mesh, &all, &self.opts).map_err(|e| JsError::new(&e.to_string()))?;
+        let sim = match &self.rest {
+            Some(r) => ClothSim::with_rest(&self.mesh, r, &all, &self.opts),
+            None => ClothSim::new(&self.mesh, &all, &self.opts),
+        };
+        let mut sim = sim.map_err(|e| JsError::new(&e.to_string()))?;
         let mut bound = 0;
         for p in &self.pins {
             if let Some(ci) = p.collider {
@@ -852,31 +888,24 @@ impl ClothEngine {
     /// with `more_colliders` more colliders of `more_tris` triangles would
     /// need more than `MAX_CLOTH_BYTES` (1 GiB).
     fn check_memory(&self, more_tris: u64, more_colliders: u64) -> Result<(), JsError> {
-        let verts = self.start.len() as u64;
-        let colliders = self.colliders.len() as u64 + more_colliders;
-        let tris = self.collider_tris + more_tris;
+        self.memory_refusal(more_tris, more_colliders).map_err(|e| JsError::new(&e))
+    }
+
+    /// `check_memory`'s check, its refusal as a `String` (testable off
+    /// wasm32). A rest set by `set_rest` adds `CLOTH_REST_BYTES_PER_VERTEX`
+    /// per vertex, as in `cloth_simulate`; a refusal it causes names
+    /// `rest`.
+    fn memory_refusal(&self, more_tris: u64, more_colliders: u64) -> Result<(), String> {
         let (stiff, levels) = self.stiff_levels();
-        let (cloth, coll) = budget::estimate_bytes(verts, colliders, tris, self.opts.self_collision, stiff, levels);
-        let bytes = cloth.saturating_add(coll);
-        if bytes <= budget::MAX_CLOTH_BYTES {
-            return Ok(());
-        }
-        let field = if coll > cloth {
-            "colliders"
-        } else if levels > 0 {
-            let (no_shape, _) = budget::estimate_bytes(verts, colliders, tris, self.opts.self_collision, stiff, 0);
-            if no_shape.saturating_add(coll) <= budget::MAX_CLOTH_BYTES { "shape_levels" } else { "mesh" }
-        } else {
-            "mesh"
-        };
-        Err(err(
-            field,
-            format!(
-                "{verts} cloth vertices with {colliders} collider(s) of {tris} triangles need about {} MiB, over the {} MiB a cloth may use (shape matching adds up to 1.5 KiB per vertex per level); use a coarser cloth or colliders, fewer colliders, or fewer shapeLevels",
-                bytes >> 20,
-                budget::MAX_CLOTH_BYTES >> 20
-            ),
-        ))
+        memory_refusal_for(
+            self.start.len() as u64,
+            self.colliders.len() as u64 + more_colliders,
+            self.collider_tris + more_tris,
+            self.opts.self_collision,
+            stiff,
+            levels,
+            self.rest.is_some(),
+        )
     }
 
     /// Refuses (field `frames`) a step of `frames` frames that would do more
@@ -907,6 +936,186 @@ impl ClothEngine {
                 budget::MAX_CLOTH_WORK
             ),
         ))
+    }
+}
+
+/// [`ClothEngine::memory_refusal`] for a cloth of `verts` vertices with
+/// `colliders` colliders of `tris` triangles (`stiff`, `levels`: as
+/// `stiff_levels`) and, with `rest`, a rest set by `set_rest`.
+fn memory_refusal_for(verts: u64, colliders: u64, tris: u64, self_collision: bool, stiff: bool, levels: u64, rest: bool) -> Result<(), String> {
+    let (cloth, coll) = budget::estimate_bytes(verts, colliders, tris, self_collision, stiff, levels);
+    let rest = if rest { verts.saturating_mul(budget::CLOTH_REST_BYTES_PER_VERTEX) } else { 0 };
+    let bytes = cloth.saturating_add(coll).saturating_add(rest);
+    if bytes <= budget::MAX_CLOTH_BYTES {
+        return Ok(());
+    }
+    if rest > 0 && cloth.saturating_add(coll) <= budget::MAX_CLOTH_BYTES {
+        return Err(msg(
+            "rest",
+            format!(
+                "{verts} cloth vertices need about {} MiB with the rest (a separate rest adds about {} MiB, about 0.5 KiB per vertex), over the {} MiB a cloth may use; use a coarser cloth or no rest",
+                bytes >> 20,
+                rest.div_ceil(1 << 20),
+                budget::MAX_CLOTH_BYTES >> 20
+            ),
+        ));
+    }
+    let field = if coll > cloth {
+        "colliders"
+    } else if levels > 0 {
+        let (no_shape, _) = budget::estimate_bytes(verts, colliders, tris, self_collision, stiff, 0);
+        if no_shape.saturating_add(coll) <= budget::MAX_CLOTH_BYTES { "shape_levels" } else { "mesh" }
+    } else {
+        "mesh"
+    };
+    Err(msg(
+        field,
+        format!(
+            "{verts} cloth vertices with {colliders} collider(s) of {tris} triangles need about {} MiB, over the {} MiB a cloth may use (shape matching adds up to 1.5 KiB per vertex per level); use a coarser cloth or colliders, fewer colliders, or fewer shapeLevels",
+            bytes >> 20,
+            budget::MAX_CLOTH_BYTES >> 20
+        ),
+    ))
+}
+
+/// Keys of [`ClothEngine::set_rest`]'s options (snake_case JSON).
+const REST_KEYS: [&str; 3] = ["bend", "seam_bend_deg", "bend_model_from"];
+
+/// The rest [`ClothEngine::set_rest`] gives, from its options and flat
+/// arrays, for a cloth of `verts` vertices, `faces` faces and render
+/// triangles `tris`: the shapes and choices checked here, the geometry by
+/// `ClothRest::validate`. Errors are `rest...: why` (`String`s, so this is
+/// testable off wasm32).
+fn parse_rest(json: &str, tris: &[u32], faces: usize, verts: usize, pattern: Option<&[f32]>, positions: Option<&[f32]>) -> Result<ClothRest, String> {
+    let v: Value = if json.trim().is_empty() {
+        Value::Object(Map::new())
+    } else {
+        serde_json::from_str(json).map_err(|e| msg("rest", e))?
+    };
+    let o = v.as_object().ok_or_else(|| msg("rest", "options must be a JSON object"))?;
+    if let Some(k) = o.keys().find(|k| !REST_KEYS.contains(&k.as_str())) {
+        return Err(msg(&format!("rest.{k}"), format!("unknown rest option; known: pattern, positions, {}", REST_KEYS.join(", "))));
+    }
+    let text = |k: &str| -> Result<Option<&str>, String> {
+        match o.get(k) {
+            None => Ok(None),
+            Some(x) => x.as_str().map(Some).ok_or_else(|| msg(&format!("rest.{k}"), format!("must be a string, got {x}"))),
+        }
+    };
+    let bend = text("bend")?;
+    let model = text("bend_model_from")?;
+    let seam = o.get("seam_bend_deg").map(|x| num(x, "rest.seam_bend_deg")).transpose()?;
+    if pattern.is_none() && positions.is_none() && bend.is_none() && seam.is_none() && model.is_none() {
+        return Err(msg("rest", "gives no rest: give pattern, positions or bend"));
+    }
+    let rest_pos: Option<Vec<Point3>> = match positions {
+        Some(p) if p.len() != verts * 3 => {
+            return Err(msg("rest.positions", format!("has {} numbers; the cloth has {verts} vertices: give x, y, z per vertex", p.len())))
+        }
+        Some(p) if p.iter().any(|c| !c.is_finite()) => return Err(msg("rest.positions", "has a non-finite coordinate")),
+        Some(p) => Some(p.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect()),
+        None => None,
+    };
+    // The rest positions' angles: theirs as the metric's, or (with a
+    // pattern) their own shape.
+    let (metric, rest_angles) = match pattern {
+        Some(uv) => {
+            let n_tris = tris.len() / 3;
+            if n_tris != faces {
+                return Err(msg("rest.pattern", format!("needs a triangle mesh (the cloth has {faces} faces, {n_tris} triangles): triangulate it first")));
+            }
+            if uv.len() != n_tris * 6 {
+                return Err(msg(
+                    "rest.pattern",
+                    format!("has {} numbers; the cloth has {n_tris} triangles: give u, v per corner (6 per triangle, in the order of indices)", uv.len()),
+                ));
+            }
+            if uv.iter().any(|c| !c.is_finite()) {
+                return Err(msg("rest.pattern", "has a non-finite coordinate"));
+            }
+            let t: Vec<[u32; 3]> = tris.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+            let c: Vec<[[f64; 2]; 3]> = uv.chunks_exact(6).map(|c| [0, 1, 2].map(|k| [f64::from(c[2 * k]), f64::from(c[2 * k + 1])])).collect();
+            (RestMetric::Panels(RestPanels::new(t, c, Vec::new())), rest_pos.map(RestBend::Shape))
+        }
+        None => match rest_pos {
+            Some(p) => (RestMetric::Positions(p), Some(RestBend::Rest)),
+            None => (RestMetric::Start, None),
+        },
+    };
+    let has_pattern = pattern.is_some();
+    let bend = match bend {
+        Some("flat") => RestBend::Flat,
+        Some("start") => RestBend::Start,
+        Some("rest") => rest_angles.ok_or_else(|| msg("rest.bend", "\"rest\" (the rest positions' angles) needs positions"))?,
+        Some(b) => return Err(msg("rest.bend", format!("must be \"flat\", \"start\" or \"rest\", got \"{b}\""))),
+        None => match rest_angles {
+            Some(b) => b,
+            None if has_pattern => RestBend::Flat,
+            None => RestBend::Start,
+        },
+    };
+    let seam = match seam {
+        Some(d) if !has_pattern => {
+            return Err(msg("rest.seam_bend_deg", format!("{d} given without a pattern (seams are where the pattern's panels meet)")))
+        }
+        Some(d) if !(-180.0..=180.0).contains(&d) => return Err(msg("rest.seam_bend_deg", format!("must be in [-180, 180], got {d}"))),
+        Some(d) => Some(d.to_radians()),
+        None => None,
+    };
+    let bend_model = match model {
+        None | Some("target") => BendModel::Target,
+        Some("start") => BendModel::Start,
+        Some(m) => return Err(msg("rest.bend_model_from", format!("must be \"target\" or \"start\", got \"{m}\""))),
+    };
+    // As cloth_simulate: the choice only matters where the rest angles can
+    // differ from the start's.
+    if model.is_some() && matches!(bend, RestBend::Start) && seam.is_none() {
+        return Err(msg(
+            "rest.bend_model_from",
+            "the rest angles are the start's, so both choices pick the same models: give a pattern, positions, bend \"flat\" or seam_bend_deg with it, or leave it out",
+        ));
+    }
+    let mut r = ClothRest::default().with_bend(bend).with_bend_model(bend_model);
+    r.metric = metric;
+    r.seam_bend = seam;
+    Ok(r)
+}
+
+/// A `ClothRest::validate` refusal in `set_rest`'s terms: the field as the
+/// caller gave it (`rest.metric` is the pattern or the positions, and
+/// `rest.bend` the positions whose angles it takes).
+fn rest_refusal(e: &ClothError, has_pattern: bool, has_positions: bool) -> String {
+    match e {
+        ClothError::BadOption(k, why) => {
+            let field = match *k {
+                "rest.metric" if has_pattern => "rest.pattern",
+                "rest.metric" => "rest.positions",
+                // The rest angles set here come only from the positions
+                // (`RestBend::Shape` with a pattern).
+                "rest.bend" if has_positions => "rest.positions",
+                "rest.seam_bend" => "rest.seam_bend_deg",
+                k => k,
+            };
+            msg(field, why)
+        }
+        e => msg("rest", e),
+    }
+}
+
+impl ClothEngine {
+    /// `set_rest`, its refusal as a `String` (testable off wasm32).
+    fn try_set_rest(&mut self, options_json: &str, pattern: Option<&[f32]>, positions: Option<&[f32]>) -> Result<(), String> {
+        if self.sim.is_some() {
+            return Err(msg("rest", "set the rest before the first step"));
+        }
+        let r = parse_rest(options_json, &self.tris, self.mesh.num_faces(), self.start.len(), pattern, positions)?;
+        r.validate(&self.mesh).map_err(|e| rest_refusal(&e, pattern.is_some(), positions.is_some()))?;
+        let old = self.rest.replace(r);
+        if let Err(e) = self.memory_refusal(0, 0) {
+            self.rest = old;
+            return Err(e);
+        }
+        Ok(())
     }
 }
 
@@ -1276,5 +1485,161 @@ mod tests {
 
         // A per-vertex array of the wrong length: web/test/cloth.test.mjs (a
         // JsError cannot be made off wasm32).
+    }
+
+    /// The 600-vertex T-shirt (built-in form), its engine (jersey, 8
+    /// substeps, held at its shoulder pins) and its pattern.
+    fn rest_shirt() -> (ClothEngine, Vec<f32>, meshforge::ops::garment::Garment) {
+        use meshforge::ops::garment::{tshirt, TshirtParams};
+        let mut p = TshirtParams::default();
+        p.target_vertices = 600;
+        let g = tshirt(&p, None).unwrap();
+        let pos: Vec<f32> = g.positions.iter().flatten().copied().collect();
+        let idx: Vec<u32> = g.triangles.iter().flatten().copied().collect();
+        let mut e = ClothEngine::new(&pos, &idx, None, REST_SHIRT_OPTIONS).unwrap_or_else(|_| panic!("engine"));
+        assert_eq!(e.indices(), idx, "the pattern follows indices(): the triangles as given");
+        assert!(e.pin(&g.pins, -1).is_ok());
+        let pat = crate::garment::pattern(&g);
+        (e, pat, g)
+    }
+
+    const REST_SHIRT_OPTIONS: &str = r#"{"preset":"jersey","substeps":8,"fps":30}"#;
+
+    fn fnv(p: &[f32]) -> String {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for x in p {
+            for b in x.to_bits().to_le_bytes() {
+                h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
+            }
+        }
+        format!("{h:016x}")
+    }
+
+    /// Pinned with `REST_HASH` in web/test/cloth.test.mjs (the same shirt
+    /// and rest through the runtime on the wasm build): re-pin both
+    /// together, only on purpose.
+    const REST_HASH: &str = "0d7f205d35afdbc1";
+
+    /// A rest set through the engine (`set_rest`: the pattern from
+    /// `GarmentMesh::pattern`, a 10 degree seam angle) runs as
+    /// `ClothSim::with_rest` with the same rest, bit for bit, and differs
+    /// from the run without one. The positions' hash is pinned (and in
+    /// the runtime's test on wasm32).
+    #[test]
+    fn set_rest_runs_as_with_rest() {
+        let (mut e, pat, g) = rest_shirt();
+        let (mut plain, _, _) = rest_shirt();
+        e.try_set_rest(r#"{"seam_bend_deg":10}"#, Some(&pat), None).unwrap();
+        assert!(e.step(8).is_ok() && plain.step(8).is_ok());
+        let through = e.positions();
+        let corners: Vec<[[f64; 2]; 3]> = pat.chunks_exact(6).map(|c| [0, 1, 2].map(|k| [f64::from(c[2 * k]), f64::from(c[2 * k + 1])])).collect();
+        let rest = ClothRest::from_panels(RestPanels::new(g.triangles.clone(), corners, Vec::new())).with_seam_bend(10f32.to_radians());
+        let opts = parse_options(REST_SHIRT_OPTIONS).unwrap().opts;
+        let mut sim = ClothSim::with_rest(&e.mesh, &rest, &g.pins, &opts).unwrap();
+        for _ in 0..8 {
+            sim.step_frame_moving(&mut [], &[]).unwrap();
+        }
+        let direct: Vec<f32> = sim.positions().iter().flatten().copied().collect();
+        assert!(through == direct, "set_rest and with_rest differ");
+        assert!(through != plain.positions(), "the rest changed nothing");
+        assert!(through.iter().all(|x| x.is_finite()));
+        let h = fnv(&through);
+        if std::env::var_os("MESHFORGE_PRINT_HASHES").is_some() {
+            println!("REST_HASH {h}");
+        }
+        assert_eq!(h, REST_HASH, "REST_HASH {h}");
+        // The engine's solver is the with_rest one, memory included.
+        assert_eq!(e.memory_bytes(), sim.memory_bytes() as f64);
+    }
+
+    /// The rest's 0.5 KiB per vertex can be what pushes a cloth over the
+    /// memory budget: then the refusal names `rest`; one cloth vertex
+    /// fewer fits.
+    #[test]
+    fn a_rest_over_the_memory_budget_is_refused_as_rest() {
+        let fits = |v: u64, rest: bool| memory_refusal_for(v, 1, 1000, false, false, 0, rest);
+        // The most vertices that fit without a rest, then with one.
+        let most = |rest: bool| {
+            let (mut lo, mut hi) = (1u64, 1u64 << 32);
+            while lo + 1 < hi {
+                let mid = (lo + hi) / 2;
+                if fits(mid, rest).is_ok() { lo = mid } else { hi = mid }
+            }
+            lo
+        };
+        let (plain, with_rest) = (most(false), most(true));
+        assert!(with_rest < plain, "{with_rest} {plain}");
+        let m = fits(with_rest + 1, true).unwrap_err();
+        assert!(m.starts_with("rest: ") && m.contains("0.5 KiB per vertex"), "{m}");
+        assert!(fits(with_rest + 1, false).is_ok());
+        assert!(fits(plain + 1, true).unwrap_err().starts_with("mesh: "));
+        // The engine counts its rest: the same check on a set rest.
+        let (mut e, pat, _) = rest_shirt();
+        assert!(e.memory_refusal(0, 0).is_ok());
+        e.try_set_rest("", Some(&pat), None).unwrap();
+        assert!(e.memory_refusal(0, 0).is_ok());
+    }
+
+    /// `set_rest` checks its options and arrays when called, naming the
+    /// field at fault (as `rest.<field>`), and only before the first step.
+    #[test]
+    fn set_rest_checks_its_input() {
+        let (mut e, pat, g) = rest_shirt();
+        let pos: Vec<f32> = g.positions.iter().flatten().copied().collect();
+        let field = |r: Result<(), String>| {
+            let m = r.expect_err("refused");
+            m.split(": ").next().unwrap().to_string()
+        };
+        assert_eq!(field(e.try_set_rest("{}", None, None)), "rest");
+        assert_eq!(field(e.try_set_rest("[1]", Some(&pat), None)), "rest");
+        assert_eq!(field(e.try_set_rest(r#"{"sideways":1}"#, Some(&pat), None)), "rest.sideways");
+        assert_eq!(field(e.try_set_rest("{}", Some(&pat[..6]), None)), "rest.pattern");
+        let mut nan = pat.clone();
+        nan[3] = f32::NAN;
+        assert_eq!(field(e.try_set_rest("{}", Some(&nan), None)), "rest.pattern");
+        // Past the solver's own checks (ClothRest::validate): far corners.
+        let mut far = pat.clone();
+        far[0] = 2e6;
+        let m = e.try_set_rest("{}", Some(&far), None).unwrap_err();
+        assert!(m.starts_with("rest.pattern: ") && m.contains("1e6"), "{m}");
+        assert_eq!(field(e.try_set_rest("{}", None, Some(&pos[3..]))), "rest.positions");
+        let mut far = pos.clone();
+        far[4] = 2.0 * meshforge::MAX_COORDINATE;
+        let m = e.try_set_rest("{}", None, Some(&far)).unwrap_err();
+        assert!(m.starts_with("rest.positions: "), "{m}");
+        assert_eq!(field(e.try_set_rest(r#"{"bend":"rest"}"#, Some(&pat), None)), "rest.bend");
+        assert_eq!(field(e.try_set_rest(r#"{"bend":"curly"}"#, Some(&pat), None)), "rest.bend");
+        assert_eq!(field(e.try_set_rest(r#"{"bend":3}"#, Some(&pat), None)), "rest.bend");
+        assert_eq!(field(e.try_set_rest(r#"{"seam_bend_deg":5}"#, None, Some(&pos))), "rest.seam_bend_deg");
+        assert_eq!(field(e.try_set_rest(r#"{"seam_bend_deg":200}"#, Some(&pat), None)), "rest.seam_bend_deg");
+        assert_eq!(field(e.try_set_rest(r#"{"bend_model_from":"sideways"}"#, Some(&pat), None)), "rest.bend_model_from");
+        // bend_model_from only where the rest angles can differ from the
+        // start's (as cloth_simulate).
+        assert_eq!(field(e.try_set_rest(r#"{"bend_model_from":"start"}"#, None, None)), "rest.bend_model_from");
+        assert_eq!(field(e.try_set_rest(r#"{"bend_model_from":"start","bend":"start"}"#, Some(&pat), None)), "rest.bend_model_from");
+        assert_eq!(field(e.try_set_rest(r#"{"bend_model_from":"start","bend":"start"}"#, None, Some(&pos))), "rest.bend_model_from");
+        // Out-of-range positions with a pattern (their angles only): still
+        // the positions at fault.
+        let mut far = pos.clone();
+        far[4] = 2.0 * meshforge::MAX_COORDINATE;
+        let m = e.try_set_rest("", Some(&pat), Some(&far)).unwrap_err();
+        assert!(m.starts_with("rest.positions: "), "{m}");
+        assert_eq!(field(e.try_set_rest("", Some(&pat), Some(&pos[3..]))), "rest.positions");
+        assert!(e.rest.is_none(), "a refused rest leaves none");
+        e.try_set_rest(r#"{"bend_model_from":"start","bend":"start","seam_bend_deg":5}"#, Some(&pat), None).unwrap();
+        e.try_set_rest(r#"{"bend_model_from":"start"}"#, Some(&pat), None).unwrap();
+        e.try_set_rest(r#"{"bend":"flat"}"#, None, None).unwrap();
+        e.try_set_rest("", None, Some(&pos)).unwrap();
+        e.try_set_rest(r#"{"bend":"rest"}"#, Some(&pat), Some(&pos)).unwrap();
+        assert!(e.rest.is_some());
+        // A refusal keeps the rest set before it.
+        assert!(e.try_set_rest(r#"{"bend":"curly"}"#, None, None).is_err());
+        assert!(matches!(e.rest.as_ref().map(|r| &r.bend), Some(RestBend::Shape(_))));
+        assert!(e.step(1).is_ok());
+        assert_eq!(field(e.try_set_rest("", Some(&pat), None)), "rest");
+        // A pattern needs triangles.
+        let mut q = engine(4);
+        let n_tris = q.indices().len() / 3;
+        assert_eq!(field(q.try_set_rest("", Some(&vec![0.0; n_tris * 6]), None)), "rest.pattern");
     }
 }

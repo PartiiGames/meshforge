@@ -306,6 +306,23 @@ declare module "meshforge" {
   /** twill, twill_structured and felt are stiff hat and cap fabrics: they also turn shape matching on (shapeStiffness). */
   export type ClothPreset = "cotton" | "silk" | "denim" | "leather" | "rubber" | "wool" | "jersey" | "twill" | "twill_structured" | "felt";
   /**
+   * A cloth's rest apart from its start shape (as cloth_simulate's
+   * rest_from_pattern / rest_object / rest_bend / seam_bend_deg /
+   * bend_model_from). Adds about 0.5 KiB per vertex to the memory budget.
+   */
+  export interface ClothRest {
+    /** The flat sewing pattern: u, v (m) per corner of every triangle of mesh.indices (6 per triangle; Garment.pattern). Every edge rests at its length in its panel (a seam edge at the mean of its two sides). Triangle meshes only. */
+    pattern?: Float32Array | number[];
+    /** A rest shape of the same mesh, x, y, z per vertex: its lengths and, by default, its angles (with pattern, only its angles: so with pattern and bend "flat" or "start" they are not used, as in cloth_simulate). */
+    positions?: Float32Array | number[];
+    /** The rest angles: "flat" (cut cloth), "start" (the start shape's) or "rest" (positions'). Default "rest" with positions, else "flat" with pattern, else "start". */
+    bend?: "flat" | "start" | "rest";
+    /** With pattern: the seams' rest angle in degrees (-180..180), positive convex seen from the side the faces face. Default: as bend. */
+    seamBendDeg?: number;
+    /** Which angle picks each hinge's bending model: "target" (its rest angle; default) or "start" (isometric only where the start is flat too). Refused when the rest angles are the start's and no seamBendDeg is given. */
+    bendModelFrom?: "target" | "start";
+  }
+  /**
    * cloth() options. Units: metres, kilograms, seconds; Y up. A preset sets
    * density, stretch, shear, bend and damping; fields given override it.
    * Unknown keys throw MeshforgeError invalid_argument.
@@ -362,6 +379,8 @@ declare module "meshforge" {
     bendScale?: Float32Array | number[];
     /** Stretch and shear stiffness scale per vertex. */
     stretchScale?: Float32Array | number[];
+    /** The cloth's rest apart from the shape it starts in (lengths, areas and rest angles); checked when the cloth is made. */
+    rest?: ClothRest;
     /**
      * Which solver runs it: "auto" (default: the best available), "cpu"
      * (the wasm solver) or "gpu" (when a GPU backend is registered and can
@@ -639,6 +658,8 @@ declare module "meshforge" {
     indices: Uint32Array;
     /** Shoulder-seam vertices to bind to the form. */
     pins: Uint32Array;
+    /** The flat pattern, u, v (m) per triangle corner in the order of indices: cloth({..., rest: {pattern}}) rests the shirt at its cut lengths. */
+    pattern: Float32Array;
     render: GarmentRender;
     report: GarmentReport;
   }
@@ -3217,7 +3238,7 @@ declare module "meshforge-weights" {
 /** The cloth-only build: cloth(), garment(), presets and backends. */
 declare module "meshforge-cloth" {
   export type {
-    BuildInfo, ErrorCode, Vec3, Cloth, ClothOptions, ClothMeshInput, ClothColliderInput, ClothPins, ClothPreset,
+    BuildInfo, ErrorCode, Vec3, Cloth, ClothOptions, ClothMeshInput, ClothColliderInput, ClothPins, ClothPreset, ClothRest,
     ClothStepInfo, ClothReport, ClothReportOptions, ClothEdgeStrain, ClothFallback, ClothEngineLike, ClothPresetInfo,
     GarmentOptions, GarmentFormInput, GarmentRender, GarmentReport, Garment,
   } from "meshforge";
