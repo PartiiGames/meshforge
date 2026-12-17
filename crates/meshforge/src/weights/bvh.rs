@@ -429,7 +429,6 @@ impl Bvh {
 
     /// Componentwise face-normal bounds for crease searches. Children
     /// follow parents, so refitting needs just one reverse pass.
-    #[cfg(feature = "cloth")]
     pub(crate) fn normal_bounds(&self, normals: &[Vec3], bounds: &mut [(Vec3, Vec3)]) {
         for (i, node) in self.nodes.iter().enumerate().rev() {
             let j = node.first as usize;
