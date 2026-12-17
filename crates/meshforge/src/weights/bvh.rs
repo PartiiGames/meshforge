@@ -424,6 +424,38 @@ impl Bvh {
         max_dist2: f32,
         keep: impl Fn(u32) -> bool,
     ) -> Option<PointHit> {
+        self.closest_filtered(p, max_dist2, keep, |_| true)
+    }
+
+    /// Componentwise face-normal bounds for crease searches. Children
+    /// follow parents, so refitting needs just one reverse pass.
+    #[cfg(feature = "cloth")]
+    pub(crate) fn normal_bounds(&self, normals: &[Vec3], bounds: &mut [(Vec3, Vec3)]) {
+        for (i, node) in self.nodes.iter().enumerate().rev() {
+            let j = node.first as usize;
+            let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+            if node.count == 0 {
+                (lo, hi) = bounds[j];
+                grow(&mut lo, &mut hi, &bounds[j + 1].0, &bounds[j + 1].1);
+            } else {
+                for &id in &self.tri_id[j..j + node.count as usize] {
+                    let n = &normals[id as usize];
+                    grow(&mut lo, &mut hi, n, n);
+                }
+            }
+            bounds[i] = (lo, hi);
+        }
+    }
+
+    /// Skip a subtree only when none of its triangles can pass `keep`.
+    #[inline(always)]
+    pub(crate) fn closest_filtered(
+        &self,
+        p: Point3,
+        max_dist2: f32,
+        keep: impl Fn(u32) -> bool,
+        visit: impl Fn(usize) -> bool,
+    ) -> Option<PointHit> {
         if self.nodes.is_empty() {
             return None;
         }
@@ -440,7 +472,9 @@ impl Bvh {
         let mut ni = 0;
         loop {
             let node = &self.nodes[ni as usize];
-            if node.count > 0 {
+            if !visit(ni as usize) {
+                // Entire subtree rejected. Resume at the next pending sibling.
+            } else if node.count > 0 {
                 let s = node.first as usize;
                 for i in s..s + node.count as usize {
                     if !keep(self.tri_id[i]) {

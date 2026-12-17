@@ -50,6 +50,7 @@ const BARY_EPS: f32 = 1e-5;
 #[derive(Clone, Debug)]
 pub struct ClothCollider {
     bvh: Bvh,
+    normal_bounds: Vec<(Vec3, Vec3)>,
     tris: Vec<[u32; 3]>,
     face_n: Vec<Vec3>,
     /// Pseudo-normal of each triangle's edge opposite corner `k`.
@@ -309,7 +310,10 @@ impl ClothCollider {
             })
             .collect();
         let bvh = Bvh::new(&pos, &tris);
+        let mut normal_bounds = vec![([0.0; 3], [0.0; 3]); bvh.num_nodes()];
+        bvh.normal_bounds(&face_n, &mut normal_bounds);
         Some(ClothCollider {
+            normal_bounds,
             bvh,
             tris,
             face_n,
@@ -464,6 +468,7 @@ impl ClothCollider {
             *n = normalize(*n);
         }
         self.bvh.refit(pos, tris);
+        self.bvh.normal_bounds(face_n, &mut self.normal_bounds);
     }
 
     /// Twice the area over the longest edge squared of triangle `tri` now
@@ -545,6 +550,7 @@ impl ClothCollider {
     /// Heap bytes held.
     pub fn memory_bytes(&self) -> usize {
         self.bvh.memory_bytes()
+            + self.normal_bounds.len() * 24
             + self.tris.len() * (12 + 12 + 36)
             + self.vert_n.len() * 12
             + self.motion.as_ref().map_or(0, |m| m.pos.len() * (4 * 12 + 4) + m.nbr.len() * 12)
@@ -609,9 +615,19 @@ impl ClothCollider {
     /// faces away too, but the point is behind it). `None` otherwise.
     pub(crate) fn query_second(&self, p: Point3, radius: f32, n: Vec3) -> Option<ColliderHit> {
         let fnorm = &self.face_n;
-        let h = self
-            .bvh
-            .closest_point_where(p, radius * radius, |t| dot(fnorm[t as usize], n) < SECOND_PLANE_COS)?;
+        // The box corner minimizing the dot product bounds every face
+        // in this subtree, using the same f32 operation order as the
+        // triangle test. Surviving triangles retain their tie order.
+        let h = self.bvh.closest_filtered(
+            p,
+            radius * radius,
+            |t| dot(fnorm[t as usize], n) < SECOND_PLANE_COS,
+            |i| {
+                let (lo, hi) = self.normal_bounds[i];
+                let corner = std::array::from_fn(|k| if n[k] < 0.0 { hi[k] } else { lo[k] });
+                dot(corner, n) < SECOND_PLANE_COS
+            },
+        )?;
         let hit = self.hit(p, h.dist2, h.tri, h.point, h.bary);
         (dot(hit.normal, n) < SECOND_PLANE_COS && hit.signed_distance >= 0.0).then_some(hit)
     }
