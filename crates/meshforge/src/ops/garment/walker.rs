@@ -647,46 +647,58 @@ fn capsule(name: &'static str, len: f32, r0: f32, r1: f32, seg: usize) -> BodyPa
     }
 }
 
-/// The trapezius: one closed shell along X from one shoulder joint to the
-/// other, its top on the line from the neck side down to the shoulder top
-/// (concave: steep at the neck, flat at the top, half an arm radius
-/// inboard of the joint and just above the shoulder ball), then down onto
-/// the ball's top; its sides and bottom inside the torso and the balls.
-/// Without it the torso rounds off before the ball and leaves a divot
-/// between trapezius and shoulder that a shirt drapes into. A separate
+/// The trapezius and the top of the shoulder: one closed shell along X
+/// across both shoulders. Its top runs from the neck side down to the
+/// shoulder top (concave: steep at the neck, flat at the top, half an arm
+/// radius inboard of the joint and just above the shoulder ball), onto the
+/// ball's top at the joint, then rounds down over the ball's outside like
+/// a deltoid cap. From 2 cm past the neck it is 1.5 arm radii deep to the
+/// front and back, deeper than the ball, so there is no crevice between
+/// trapezius and shoulder at any depth. Without it the torso rounds off
+/// before the ball and leaves a divot that a shirt drapes into. A separate
 /// shell, so a form's torso (and the chest a garment measures on it) stays
 /// the torso's alone.
 fn yoke(jx: f32, jy: f32, r: f32, neck: [f32; 2], seg: usize) -> BodyPart {
     let (nx, ny) = (neck[0], neck[1]);
     let (tx, ty) = (jx - 0.5 * r, jy + 1.05 * r);
-    let hy = 0.035f32;
-    let top = |x: f32| {
+    let (hy, cap) = (0.035f32, 0.8 * r);
+    // (top, half-height, half-depth) of the ring at x.
+    let ring_at = |x: f32| -> (f32, f32, f32) {
         let x = x.abs();
+        let deep = 0.045 + (1.5 * r - 0.045) * smoothstep(nx - 0.02, nx + 0.02, x);
         if x <= nx {
-            ny - 0.01
+            (ny - 0.01, hy, deep)
         } else if x <= tx {
             let u = (tx - x) / (tx - nx);
-            ty + (ny - ty) * u * u
+            (ty + (ny - ty) * u * u, hy, deep)
+        } else if x <= jx {
+            (ty + (jy + r - ty) * (x - tx) / (jx - tx), hy, deep)
         } else {
-            ty + (jy + r - ty) * (x - tx) / (jx - tx)
+            // Over the ball's outside: on its top, the ring shrinking to
+            // the cap's end.
+            let d = x - jx;
+            let k = (1.0 - (d / cap).powi(2)).max(0.0).sqrt();
+            (jy + (r * r - d * d).max(0.0).sqrt(), (hy * k).max(0.004), (deep * k).max(0.004))
         }
     };
-    let hz = |x: f32| lerp(0.045, 0.85 * r, (x.abs() / jx).min(1.0));
-    let n = ((2.0 * jx / 0.01).ceil() as usize).max(4);
+    let end = jx + 0.75 * r;
+    let n = ((2.0 * end / 0.01).ceil() as usize).max(4);
     let mut pos = Vec::with_capacity((n + 1) * seg + 2);
     for i in 0..=n {
-        let x = -jx + 2.0 * jx * i as f32 / n as f32;
-        let (yc, d) = (top(x) - hy, hz(x));
+        let x = -end + 2.0 * end * i as f32 / n as f32;
+        let (top, h, d) = ring_at(x);
+        let yc = top - h;
         // A ring about the X axis: the loft's rings (about Y) turned a
         // quarter about Z, so the winding stays outward.
         for k in 0..seg {
             let th = k as f64 / seg as f64 * std::f64::consts::TAU;
-            pos.push([x, yc - hy * libm::sin(th) as f32, d * libm::cos(th) as f32]);
+            pos.push([x, yc - h * libm::sin(th) as f32, d * libm::cos(th) as f32]);
         }
     }
-    let yc = top(jx) - hy;
-    pos.push([-jx - 0.3 * r, yc, 0.0]);
-    pos.push([jx + 0.3 * r, yc, 0.0]);
+    let (top, h, _) = ring_at(end);
+    let pole = jx + cap;
+    pos.push([-pole, top - h, 0.0]);
+    pos.push([pole, top - h, 0.0]);
     BodyPart {
         name: "yoke",
         local: pos,
@@ -1155,8 +1167,8 @@ pub fn tshirt_on(body: &CapsuleBody, p: &TshirtParams, arm_deg: f32) -> Result<G
 }
 
 /// How far outside the body [`tshirt_on`] lifts a point it finds inside
-/// (m): the placement's own clearance.
-pub const LIFT_CLEARANCE: f32 = 0.008;
+/// (m): just clear of it, so a lifted pin makes no bump of its own.
+pub const LIFT_CLEARANCE: f32 = 0.001;
 
 /// How the loop is run; see [`run_loop`].
 #[derive(Clone, Debug, PartialEq)]
@@ -1872,45 +1884,44 @@ mod tests {
         assert!(matches!(CapsuleBody::new(&narrow), Err(WalkError::BadOption("shoulder_width", _))));
     }
 
-    /// Going outward from the neck at depth `z0`, how far the top of the
-    /// torso, trapezius and shoulder ball dips and rises again before the
-    /// ball's top (m): the divot between trapezius and shoulder.
+    /// Going outward from the neck at depth `z0` (x from 0.09 to the
+    /// shoulder joint), how far the top of the torso, trapezius and
+    /// shoulder ball dips and rises again (m): the divot between trapezius
+    /// and shoulder. Vertical rays at (x, z0), the highest surface hit; a
+    /// ray that finds nothing above the joint's height has fallen into a
+    /// crevice, and counts as infinitely deep.
     fn shoulder_dip(b: &CapsuleBody, z0: f32) -> f32 {
         let (jx, jy) = (b.shoulder[0][0], b.shoulder[0][1]);
         let r = b.params.arm_girth / std::f32::consts::TAU;
-        let mut segs = Vec::new();
-        for part in [&b.parts[0], &b.parts[9]] {
-            let pos = &part.local;
-            for t in &part.triangles {
-                let q: Vec<[f32; 2]> = [(0, 1), (1, 2), (2, 0)]
-                    .iter()
-                    .filter_map(|&(i, j)| {
-                        let (a, c) = (pos[t[i] as usize], pos[t[j] as usize]);
-                        let (da, dc) = (a[2] - z0, c[2] - z0);
-                        (da * dc < 0.0).then(|| {
-                            let k = da / (da - dc);
-                            [a[0] + (c[0] - a[0]) * k, a[1] + (c[1] - a[1]) * k]
-                        })
-                    })
-                    .collect();
-                if q.len() == 2 {
-                    segs.push((q[0], q[1]));
-                }
-            }
-        }
+        let tris: Vec<[Point3; 3]> = [&b.parts[0], &b.parts[9]]
+            .iter()
+            .flat_map(|p| p.triangles.iter().map(|t| t.map(|v| p.local[v as usize])))
+            .filter(|t| {
+                let (lo, hi) = t.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), q| (lo.min(q[2]), hi.max(q[2])));
+                lo <= z0 && z0 <= hi
+            })
+            .collect();
         let (mut lowest, mut dip) = (f32::INFINITY, 0.0f32);
         let mut x = 0.09;
         while x <= jx {
             let mut top = f32::NEG_INFINITY;
-            for &(a, c) in &segs {
-                let (a, c) = if a[0] <= c[0] { (a, c) } else { (c, a) };
-                if a[0] <= x && x <= c[0] && c[0] > a[0] {
-                    top = top.max(a[1] + (c[1] - a[1]) * (x - a[0]) / (c[0] - a[0]));
+            for [a, p, c] in &tris {
+                let det = (p[0] - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (p[2] - a[2]);
+                if det.abs() < 1e-12 {
+                    continue;
+                }
+                let u = ((x - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (z0 - a[2])) / det;
+                let v = ((p[0] - a[0]) * (z0 - a[2]) - (x - a[0]) * (p[2] - a[2])) / det;
+                if u >= -1e-6 && v >= -1e-6 && u + v <= 1.0 + 1e-6 {
+                    top = top.max(a[1] + u * (p[1] - a[1]) + v * (c[1] - a[1]));
                 }
             }
             let rz = r * r - z0 * z0 - (x - jx) * (x - jx);
             if rz > 0.0 {
                 top = top.max(jy + rz.sqrt());
+            }
+            if top < jy {
+                return f32::INFINITY;
             }
             lowest = lowest.min(top);
             dip = dip.max(top - lowest);
@@ -1926,7 +1937,7 @@ mod tests {
         {
             let p = BodyParams { chest, waist, shoulder_width, height, ..BodyParams::default() };
             let b = CapsuleBody::new(&p).unwrap();
-            for z0 in [0.0, 0.02, -0.02] {
+            for z0 in [0.0, 0.02, -0.02, 0.04, -0.04, 0.06, -0.06] {
                 let d = shoulder_dip(&b, z0);
                 assert!(d < 0.003, "chest {chest} height {height} z {z0}: dips {:.1} mm", d * 1000.0);
             }
