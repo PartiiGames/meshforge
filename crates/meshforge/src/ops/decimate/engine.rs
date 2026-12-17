@@ -248,6 +248,7 @@ pub(super) struct Work {
     /// Unit normal of each triangle in the input (triangles keep their slot
     /// through collapses), so drift over many collapses cannot flip a face.
     n0: Vec<[f32; 3]>,
+    split_wedges: bool,
     pub live_tris: usize,
     /// Some input edge is shared by more than two triangles (the
     /// triangulation of a polygon reused an existing edge).
@@ -608,6 +609,9 @@ impl Work {
             tv: inp.tv,
             tw: inp.tw,
             n0: Vec::new(),
+            // Every compact vertex has a wedge. With exactly one each,
+            // collapsing simply maps the gone wedge to the kept one.
+            split_wedges: nw != nv,
             live_tris: nt,
             overused_edge: false,
             na: inp.na,
@@ -938,7 +942,8 @@ impl Work {
     /// where every triangle has its own UV); that vertex then has many wedges
     /// and is Fixed, and the wedge map refuses collapses into it.
     fn is_seam(&self, t1: u32, t2: u32, a: u32, b: u32) -> bool {
-        self.params.seams
+        self.split_wedges
+            && self.params.seams
             && self.wedge_at(t1, a) != self.wedge_at(t2, a)
             && self.wedge_at(t1, b) != self.wedge_at(t2, b)
     }
@@ -1098,6 +1103,11 @@ impl Work {
                 adj[nadj] = t;
                 nadj += 1;
             }
+            // With no splits the pair on the edge covers both ends;
+            // neither end can have solo wedges.
+            if !self.split_wedges {
+                continue;
+            }
             let k = if tv[0] == a {
                 0
             } else if tv[1] == a {
@@ -1127,6 +1137,9 @@ impl Work {
             lb += 1;
             if track {
                 terr = terr.max(self.terr[t as usize]);
+            }
+            if !self.split_wedges {
+                continue;
             }
             let w = self.wedge_at(t, b);
             if !wb[..nb].contains(&w) {
