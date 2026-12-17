@@ -296,10 +296,9 @@ pub(super) struct Work {
     oadj: Vec<u32>,
     oadj_start: Vec<u32>,
     oadj_len: Vec<u32>,
-    /// Input vertex -> its distinct neighbours with their input positions
-    /// (CSR, in the order a scan of `oadj` and corners first meets them):
-    /// a surface walk step reads one contiguous run.
-    onb: Vec<(u32, [f32; 3])>,
+    /// Input vertex -> distinct neighbours in first encounter order.
+    /// Share pos0 instead of duplicating each position once per neighbour.
+    onb: Vec<u32>,
     onb_start: Vec<u32>,
     /// Per live triangle: the largest squared distance of its points; per
     /// vertex: the largest squared probe distance of the collapse that made
@@ -734,10 +733,10 @@ impl Work {
 
     /// Distinct neighbours of every input vertex, in the order a scan of
     /// its input triangles (`oadj`, corners in order) first meets them.
-    fn neighbour_csr(&self) -> (Vec<(u32, [f32; 3])>, Vec<u32>) {
+    fn neighbour_csr(&self) -> (Vec<u32>, Vec<u32>) {
         let nv = self.oadj_start.len();
         const CHUNK: usize = 4096;
-        type Part = (Vec<(u32, [f32; 3])>, Vec<u32>);
+        type Part = (Vec<u32>, Vec<u32>);
         let mut parts: Vec<Part> = vec![Default::default(); nv.div_ceil(CHUNK)];
         par_fill(&mut parts, |ci, (data, lens)| {
             for v in ci * CHUNK..((ci + 1) * CHUNK).min(nv) {
@@ -745,8 +744,8 @@ impl Work {
                 let from = data.len();
                 for &t in &self.oadj[s..s + n] {
                     for x in self.tv_orig[t as usize] {
-                        if x != v as u32 && !data[from..].iter().any(|e| e.0 == x) {
-                            data.push((x, self.pos0[x as usize]));
+                        if x != v as u32 && !data[from..].contains(&x) {
+                            data.push(x);
                         }
                     }
                 }
@@ -789,10 +788,20 @@ impl Work {
                 self.onb_start[u as usize] as usize,
                 self.onb_start[u as usize + 1] as usize,
             );
-            for &(x, p) in &self.onb[s..e] {
-                let d = d2(p);
+            let neighbours = &self.onb[s..e];
+            let mut visit = |x: u32| {
+                let d = d2(self.pos0[x as usize]);
                 if d < best.0 {
                     best = (d, x);
+                }
+            };
+            // Give the compiler a fixed trip count for regular triangular
+            // meshes. Both paths keep the first neighbour on distance ties.
+            if let &[a, b, c, d, e, f] = neighbours {
+                [a, b, c, d, e, f].into_iter().for_each(visit);
+            } else {
+                for &x in neighbours {
+                    visit(x);
                 }
             }
             if best.1 == u {
@@ -1075,7 +1084,8 @@ impl Work {
 
     /// The collapse plan for edge `(a, b)`: direction, mode, wedge map and
     /// candidate positions sorted by cost. `None` if the edge may not collapse.
-    pub fn plan(&self, a: u32, b: u32) -> Option<Plan> {
+    /// Only queue insertion needs the local error estimate.
+    fn plan(&self, a: u32, b: u32, estimate: bool) -> Option<Plan> {
         if self.stamp[a as usize] == NONE || self.stamp[b as usize] == NONE || a == b {
             return None;
         }
@@ -1088,7 +1098,7 @@ impl Work {
         let mut la = 0;
         // The largest point error of the live triangles of both ends (for
         // the queue estimate; see `Work::estimate`).
-        let track = self.params.track;
+        let track = estimate && self.params.track;
         let mut terr = 0f32;
         for &t in self.tris_of(a) {
             if !self.alive_tri(t) {
@@ -1133,24 +1143,28 @@ impl Work {
         let mut wb = [0u32; MAX_WEDGES];
         let mut nb = 0;
         let mut lb = 0;
-        for &t in self.tris_of(b) {
-            if !self.alive_tri(t) {
-                continue;
-            }
-            lb += 1;
-            if track {
-                terr = terr.max(self.terr[t as usize]);
-            }
-            if !self.split_wedges {
-                continue;
-            }
-            let w = self.wedge_at(t, b);
-            if !wb[..nb].contains(&w) {
-                if nb == MAX_WEDGES {
-                    return None;
+        // Without splits or a queue estimate, only the vanish test needs
+        // b's ring. Any surviving triangle at a already rules that out.
+        if self.split_wedges || track || la <= nadj {
+            for &t in self.tris_of(b) {
+                if !self.alive_tri(t) {
+                    continue;
                 }
-                wb[nb] = w;
-                nb += 1;
+                lb += 1;
+                if track {
+                    terr = terr.max(self.terr[t as usize]);
+                }
+                if !self.split_wedges {
+                    continue;
+                }
+                let w = self.wedge_at(t, b);
+                if !wb[..nb].contains(&w) {
+                    if nb == MAX_WEDGES {
+                        return None;
+                    }
+                    wb[nb] = w;
+                    nb += 1;
+                }
             }
         }
         let constraint = nadj == 1
@@ -1194,7 +1208,9 @@ impl Work {
         // Wedge map from the triangles on the edge.
         let mut pairs = [(NONE, NONE); 2];
         let mut npairs = 0;
-        for &t in &adj[..nadj] {
+        // A second face must give the same pair when neither end splits.
+        let pair_faces = if self.split_wedges { nadj } else { 1 };
+        for &t in &adj[..pair_faces] {
             let p = (self.wedge_at(t, gone), self.wedge_at(t, keep));
             if let Some(q) = pairs[..npairs].iter().find(|q| q.0 == p.0) {
                 if q.1 != p.1 {
@@ -1296,7 +1312,7 @@ impl Work {
                 nerode += 1;
             }
         }
-        let vanish = la + lb <= 2 * nadj;
+        let vanish = la <= nadj && la + lb <= 2 * nadj;
         if vanish {
             if !self.can_erode(keep) || !self.can_erode(gone) {
                 return None;
@@ -1362,7 +1378,7 @@ impl Work {
             vh: 0.0,
             vh_exact: false,
         };
-        if self.params.track {
+        if track || (self.params.track && vanish) {
             plan.est = if vanish {
                 // Queue key only: the exact value is measured when the
                 // plan is evaluated (a stale one is a lower bound).
@@ -1508,11 +1524,7 @@ impl Work {
                 return false;
             }
         }
-        if self.live_count(g) + self.live_count(k) <= 2 * pl.nadj
-            && !(self.can_erode(g) && self.can_erode(k))
-        {
-            return false;
-        }
+        // plan already rejected vanishing fans unless both ends can erode.
         // Normal flips and degenerate triangles.
         let moves_keep = c.p != self.pos[k as usize];
         for (v, other) in [(g, k), (k, g)] {
@@ -1767,10 +1779,10 @@ impl Work {
             for v in [g, k] {
                 if !self.moved[v as usize] && (v == g || c.p != self.pos[k as usize]) {
                     worst = worst.max(fan_min(self.pos[v as usize], f64::INFINITY, worst, usize::MAX));
+                    if self.combine(c.cost, worst) >= bound {
+                        return self.combine(c.cost, worst);
+                    }
                 }
-            }
-            if self.combine(c.cost, worst) >= bound {
-                return self.combine(c.cost, worst);
             }
             // How far each kept triangle's moving corner goes: a point of
             // triangle `t` is within `sqrt(terr[t])` of `t`, so within that plus
@@ -2349,7 +2361,7 @@ impl Work {
         }
         // Vertices left without triangles (eroded shells) die.
         for x in opp {
-            if x != NONE && self.live_count(x) == 0 {
+            if x != NONE && !self.tris_of(x).iter().any(|&t| self.alive_tri(t)) {
                 self.stamp[x as usize] = NONE;
             }
         }
@@ -2458,7 +2470,7 @@ impl Work {
         if let Some(p) = self.plan_peek(a, b) {
             return Some(p);
         }
-        let p = self.plan(a, b)?;
+        let p = self.plan(a, b, false)?;
         self.plan_keep(a, b, &p);
         Some(p)
     }
@@ -2509,7 +2521,7 @@ impl Work {
             let b = &batch;
             par_fill(&mut out, |i, o| {
                 let e = b[i];
-                let Some(pl) = me.plan_peek(e.a, e.b).or_else(|| me.plan(e.a, e.b)) else {
+                let Some(pl) = me.plan_peek(e.a, e.b).or_else(|| me.plan(e.a, e.b, false)) else {
                     return;
                 };
                 let idx = [0, 1, 2, 3];
@@ -2557,7 +2569,7 @@ impl Work {
         par_chunks_fill(&mut keys, 1024, |ci, out| {
             for (i, key) in out.iter_mut().enumerate() {
                 let (a, b) = edges[ci * 1024 + i];
-                if let Some(p) = self.plan(a, b) {
+                if let Some(p) = self.plan(a, b, true) {
                     if !p.est.is_nan() {
                         *key = key_of(p.est);
                     }
@@ -2848,7 +2860,7 @@ impl Work {
                 }
                 self.mark[x as usize] = gen;
                 self.gver[x as usize] = self.gver[x as usize].wrapping_add(1);
-                if let Some(p) = self.plan(k, x) {
+                if let Some(p) = self.plan(k, x, true) {
                     heap.push(self.entry(k, x, p.est));
                     self.plan_keep(k, x, &p);
                 }
