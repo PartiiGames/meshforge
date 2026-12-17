@@ -847,7 +847,7 @@ test('garment: the default shirt has the same bits as the native build (GARMENT_
 });
 
 /** Pinned with `REST_HASH` in crates/meshforge-wasm/src/cloth.rs (`set_rest_runs_as_with_rest`, native `ClothSim::with_rest`): re-pin both together. */
-const REST_HASH = '0000000000000000';
+const REST_HASH = '0d7f205d35afdbc1';
 
 test('cloth rest: a pattern rest through the runtime has the native with_rest bits (REST_HASH in cloth.rs); rest options are checked', async () => {
   const g = mf.garment({ kind: 'tshirt', targetVertices: 600 });

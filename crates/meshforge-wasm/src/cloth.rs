@@ -1465,7 +1465,9 @@ mod tests {
     /// substeps, held at its shoulder pins) and its pattern.
     fn rest_shirt() -> (ClothEngine, Vec<f32>, meshforge::ops::garment::Garment) {
         use meshforge::ops::garment::{tshirt, TshirtParams};
-        let g = tshirt(&TshirtParams { target_vertices: 600, ..Default::default() }, None).unwrap();
+        let mut p = TshirtParams::default();
+        p.target_vertices = 600;
+        let g = tshirt(&p, None).unwrap();
         let pos: Vec<f32> = g.positions.iter().flatten().copied().collect();
         let idx: Vec<u32> = g.triangles.iter().flatten().copied().collect();
         let mut e = ClothEngine::new(&pos, &idx, None, REST_SHIRT_OPTIONS).unwrap_or_else(|_| panic!("engine"));
@@ -1490,7 +1492,7 @@ mod tests {
     /// Pinned with `REST_HASH` in web/test/cloth.test.mjs (the same shirt
     /// and rest through the runtime on the wasm build): re-pin both
     /// together, only on purpose.
-    const REST_HASH: &str = "0000000000000000";
+    const REST_HASH: &str = "0d7f205d35afdbc1";
 
     /// A rest set through the engine (`set_rest`: the pattern from
     /// `GarmentMesh::pattern`, a 10 degree seam angle) runs as
