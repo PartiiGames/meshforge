@@ -625,7 +625,12 @@ impl ClothCollider {
             |i| {
                 let (lo, hi) = self.normal_bounds[i];
                 let corner = std::array::from_fn(|k| if n[k] < 0.0 { hi[k] } else { lo[k] });
-                dot(corner, n) < SECOND_PLANE_COS
+                let visit = dot(corner, n) < SECOND_PLANE_COS;
+                #[cfg(test)]
+                if !visit {
+                    PRUNED.with(|count| count.set(count.get() + 1));
+                }
+                visit
             },
         )?;
         let hit = self.hit(p, h.dist2, h.tri, h.point, h.bary);
@@ -1097,6 +1102,11 @@ impl ClothCollider {
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static PRUNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[test]
 fn crease_bounds_match_unpruned_search_after_refit() {
     let mut c = ClothCollider::new_moving(&Mesh::uv_sphere(1.0, 24, 12)).unwrap();
@@ -1105,6 +1115,8 @@ fn crease_bounds_match_unpruned_search_after_refit() {
     assert!(c.begin_motion(&pose, 0.1));
     for t in [0.0, 0.5, 1.0] {
         c.set_time(t);
+        PRUNED.with(|count| count.set(0));
+        let mut hits = 0;
         for k in 0..32 {
             let a = k as f32 * 0.2;
             let p = [1.1 * a.cos(), 1.1 * a.sin(), 0.2];
@@ -1115,9 +1127,12 @@ fn crease_bounds_match_unpruned_search_after_refit() {
                     });
                     let expected = raw.map(|h| c.hit(p, h.dist2, h.tri, h.point, h.bary))
                         .filter(|h| dot(h.normal, n) < SECOND_PLANE_COS && h.signed_distance >= 0.0);
+                    hits += usize::from(expected.is_some());
                     assert_eq!(c.query_second(p, radius, n), expected);
                 }
             }
         }
+        assert!(hits > 0, "no qualifying contacts at t={t}");
+        assert!(PRUNED.with(|count| count.get()) > 0, "no pruning at t={t}");
     }
 }
