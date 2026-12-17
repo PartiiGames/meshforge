@@ -49,9 +49,10 @@ enum Stage {
 }
 
 /// A queue entry with a measured cost, ordered cheapest first (ties by end
-/// points, so the order is deterministic).
+/// points, so the order is deterministic). Only measured entries need
+/// the geometry version, keeping the radix heap at 16 bytes per edge.
 #[derive(Clone, Copy, Debug)]
-struct Measured(Entry);
+struct Measured(Entry, u32);
 
 impl PartialEq for Measured {
     fn eq(&self, o: &Self) -> bool {
@@ -2411,8 +2412,8 @@ impl Work {
 
     /// An entry carrying a cost measured at the current geometry.
     #[inline]
-    fn trusted(&self, e: &Entry) -> bool {
-        e.tag & EXACT != 0 && e.ver == self.ver(e.a, e.b)
+    fn trusted(&self, e: &Entry, ver: u32) -> bool {
+        e.tag & EXACT != 0 && ver == self.ver(e.a, e.b)
     }
 
     /// Slots of the plan cache (a power of two).
@@ -2525,8 +2526,7 @@ impl Work {
             // the pop measures it once more instead of trusting it.
             let mut en = self.entry(e.a, e.b, cost);
             en.tag |= EXACT | (j << 29);
-            en.ver = self.ver(e.a, e.b);
-            mheap.push(Measured(en));
+            mheap.push(Measured(en, self.ver(e.a, e.b)));
         }
         self.batch = batch;
         self.batch_out = out;
@@ -2545,28 +2545,36 @@ impl Work {
             a,
             b,
             tag: self.tag(a, b),
-            ver: 0,
         }
     }
 
     fn build_heap(&self) -> RadixHeap {
         let edges = self.all_edges();
-        let mut costs = vec![f64::NAN; edges.len()];
-        par_chunks_fill(&mut costs, 1024, |ci, out| {
-            for (i, c) in out.iter_mut().enumerate() {
+        // Store only the final f32 keys. NONE is above +infinity.
+        let mut keys = vec![NONE; edges.len()];
+        par_chunks_fill(&mut keys, 1024, |ci, out| {
+            for (i, key) in out.iter_mut().enumerate() {
                 let (a, b) = edges[ci * 1024 + i];
                 if let Some(p) = self.plan(a, b) {
-                    *c = p.est;
+                    if !p.est.is_nan() {
+                        *key = key_of(p.est);
+                    }
                 }
             }
         });
-        let entries: Vec<Entry> = edges
-            .iter()
-            .zip(&costs)
-            .filter(|(_, c)| !c.is_nan())
-            .map(|(&(a, b), &c)| self.entry(a, b, c))
-            .collect();
-        RadixHeap::from_vec(entries)
+        let min = keys.iter().copied().min().unwrap_or(NONE);
+        let mut heap = RadixHeap::new(if min == NONE { 0 } else { min });
+        for ((a, b), key) in edges.into_iter().zip(keys) {
+            if key != NONE {
+                heap.push(Entry {
+                    key,
+                    a,
+                    b,
+                    tag: self.tag(a, b),
+                });
+            }
+        }
+        heap
     }
 
     /// Collapses edges until at most `target` triangles are left, the cheapest
@@ -2590,11 +2598,11 @@ impl Work {
                 let from_m = mheap
                     .peek()
                     .is_some_and(|m: &Measured| m.0.cost() <= heap.peek_cost());
-                let e = if from_m {
-                    mheap.pop().expect("peeked").0
+                let Measured(e, ver) = if from_m {
+                    mheap.pop().expect("peeked")
                 } else {
                     match heap.pop() {
-                        Some(e) => e,
+                        Some(e) => Measured(e, 0),
                         None => break,
                     }
                 };
@@ -2607,7 +2615,7 @@ impl Work {
                 {
                     continue;
                 }
-                let trusted = guard && self.trusted(&e);
+                let trusted = guard && self.trusted(&e, ver);
                 // Queue keys of the guard are estimates: only a measured
                 // cost ends an error-bounded run.
                 let real = if trusted && e.tag & FLIPOK != 0 {
@@ -2701,8 +2709,7 @@ impl Work {
                     let mut en = self.entry(e.a, e.b, c.cost);
                     if guard && !pl.vanish {
                         en.tag |= EXACT | ((best_i as u32) << 29);
-                        en.ver = self.ver(e.a, e.b);
-                        mheap.push(Measured(en));
+                        mheap.push(Measured(en, self.ver(e.a, e.b)));
                     } else {
                         heap.push(en);
                     }
@@ -2738,8 +2745,7 @@ impl Work {
                             st.flip_refused += 1;
                             let mut en = self.entry(e.a, e.b, c.cost * FLIP_PENALTY);
                             en.tag |= EXACT | FLIPOK | ((best_i as u32) << 29);
-                            en.ver = self.ver(e.a, e.b);
-                            mheap.push(Measured(en));
+                            mheap.push(Measured(en, self.ver(e.a, e.b)));
                             continue;
                         }
                     }
@@ -2820,8 +2826,7 @@ impl Work {
             st.requeued += 1;
             let mut en = self.entry(e.a, e.b, cost);
             en.tag |= EXACT | ((i as u32) << 29);
-            en.ver = self.ver(e.a, e.b);
-            mheap.push(Measured(en));
+            mheap.push(Measured(en, self.ver(e.a, e.b)));
             return Alt::Requeued;
         }
         Alt::Defer
