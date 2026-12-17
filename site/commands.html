@@ -2730,7 +2730,7 @@ cylinder that turns half a turn and moves 0.6 m in a second.</p>
   {"op":"transform","object":"cloth","target":"object","rotate_deg":[-90,0,0],"translate":[0,0.81,0]},
   {"op":"cloth_simulate","object":"cloth","colliders":["table"],"frames":240}
 ]</code></pre>
-<p>Result: <code>"cloth":{"material":"default","frames":104,"seconds":4.33,"at_rest":true,"rest_frame":102,"rms_speed":0.0077,"max_strain":0.25,"p95_strain":0.0086,"pinned":0,"penetrations":0,"colliders":["table"]}</code>:
+<p>Result: <code>"cloth":{"material":"default","frames":104,"seconds":4.3333,"at_rest":true,"rest_frame":102,"rms_speed":0.0081381,"max_strain":0.2511,"p95_strain":0.0086273,"pinned":0,"penetrations":0,"colliders":["table"]}</code>:
 <code>max_strain</code> / <code>p95_strain</code> are how far edges stretched past their rest
 length (0.01 = 1 %), <code>penetrations</code> the cloth vertices left inside a
 collider (0 when clean, with the deepest as <code>max_penetration</code>). The
@@ -2741,6 +2741,21 @@ magnitude of the two), and <code>worst_edges</code> says where: the <code>worst_
 edges (default 0: the list is left out; 0..=1024) furthest from their
 rest length, largest <code>|strain|</code> first, each <code>{a, b, rest, length,
 strain}</code> with <code>a</code>, <code>b</code> its vertices.</p>
+<p>The solver computes <code>rms_speed</code> from free vertices' RMS displacement
+between frame endpoints divided by frame duration. This ignores contact
+corrections that cancel within a frame. After three consecutive frames
+below the rest threshold, <code>at_rest</code> becomes true and <code>rest_frame</code> gives
+the first frame of that run. Faster motion clears both indicators.
+The default <code>until_rest: true</code> uses this test, as does Rust's
+<code>ClothSim::run_until_rest</code>. For reproducible garment generation,
+<code>ClothSim::run(frames, true, colliders)</code> still tests final substep
+velocities. Switching that method to frame displacement changed the
+generated cap's pinned geometry hash. Its stopping frame can therefore
+differ from the report's first rest frame plus two.</p>
+<p>At base stretch stiffness of at least 10,000 N/m, a final p95 absolute
+strain above 10% triggers a convergence warning. Try more substeps,
+pin attachments or shape stiffness. This heuristic does not account
+for the applied load.</p>
 <p><code>check_crossings: true</code> checks whether the cloth passes through itself,
 before and after the run: <code>crossings: {before, after, new, new_exact,
 before_pairs, after_pairs, complete}</code>, the counts of face pairs that

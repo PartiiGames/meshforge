@@ -3316,7 +3316,7 @@ A table cloth: a 1.6 m sheet over a round table.
 ]
 ```
 
-Result: `"cloth":{"material":"default","frames":104,"seconds":4.33,"at_rest":true,"rest_frame":102,"rms_speed":0.0077,"max_strain":0.25,"p95_strain":0.0086,"pinned":0,"penetrations":0,"colliders":["table"]}`:
+Result: `"cloth":{"material":"default","frames":104,"seconds":4.3333,"at_rest":true,"rest_frame":102,"rms_speed":0.0081381,"max_strain":0.2511,"p95_strain":0.0086273,"pinned":0,"penetrations":0,"colliders":["table"]}`:
 `max_strain` / `p95_strain` are how far edges stretched past their rest
 length (0.01 = 1 %), `penetrations` the cloth vertices left inside a
 collider (0 when clean, with the deepest as `max_penetration`). The
@@ -3333,6 +3333,12 @@ between frame endpoints divided by frame duration. This ignores contact
 corrections that cancel within a frame. After three consecutive frames
 below the rest threshold, `at_rest` becomes true and `rest_frame` gives
 the first frame of that run. Faster motion clears both indicators.
+The default `until_rest: true` uses this test, as does Rust's
+`ClothSim::run_until_rest`. For reproducible garment generation,
+`ClothSim::run(frames, true, colliders)` still tests final substep
+velocities. Switching that method to frame displacement changed the
+generated cap's pinned geometry hash. Its stopping frame can therefore
+differ from the report's first rest frame plus two.
 
 At base stretch stiffness of at least 10,000 N/m, a final p95 absolute
 strain above 10% triggers a convergence warning. Try more substeps,
