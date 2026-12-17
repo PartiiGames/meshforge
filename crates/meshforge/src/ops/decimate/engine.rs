@@ -199,6 +199,8 @@ pub(super) struct Plan {
     vanish: bool,
     /// Queue cost: the full cost of the cheapest candidate by quadric
     /// (validity is only checked when the entry is popped).
+    /// Only meaningful for plans built with `estimate` (queue insertion);
+    /// other guarded plans hold just the cheapest candidate's quadric cost.
     pub est: f64,
     /// The squared distance charged when the collapse removes a shell (see
     /// `vanish_cost`); it does not depend on the candidate.
