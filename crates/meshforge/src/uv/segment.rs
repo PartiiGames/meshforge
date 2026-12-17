@@ -664,46 +664,54 @@ impl<'c, 'a> Seg<'c, 'a> {
                 seed,
             });
         }
-        self.label.iter_mut().for_each(|l| *l = NOLABEL);
-        let bw = 1.0;
-        let mut heap: BinaryHeap<Item> = BinaryHeap::new();
-        for (c, p) in proxies.iter().enumerate() {
-            heap.push(Item::new(0.0, p.seed as u32, c as u32, 0.0));
-        }
-        while let Some(it) = heap.pop() {
-            let f = it.face() as usize;
-            if self.label[f] != NOLABEL {
-                continue;
+        'attempt: for bucketed in [nf >= 1024, false] {
+            self.label.fill(NOLABEL);
+            let bw = 1.0;
+            let mut heap = FloodQueue::new(bucketed);
+            for (c, p) in proxies.iter().enumerate() {
+                heap.push(0.0, p.seed as u32, c as u32, 0.0);
             }
-            let chart = it.chart();
-            let p = &proxies[chart as usize];
-            if f != p.seed {
-                let n = self.g.normal[f];
-                if self.dev(f, &p.fit) > lim.face_tol
-                    || dot3(n, p.mn) < lim.cone_cos
-                    || !self.can_add(f, chart)
-                {
+            while let Some(it) = heap.pop() {
+                let f = it.face() as usize;
+                if self.label[f] != NOLABEL {
                     continue;
                 }
-            }
-            self.label[f] = chart;
-            for &(o, _) in self.nbrs(f) {
-                let o = o as usize;
-                if self.label[o] != NOLABEL {
-                    continue;
+                let chart = it.chart();
+                let p = &proxies[chart as usize];
+                if f != p.seed {
+                    let n = self.g.normal[f];
+                    if self.dev(f, &p.fit) > lim.face_tol
+                        || dot3(n, p.mn) < lim.cone_cos
+                        || !self.can_add(f, chart)
+                    {
+                        continue;
+                    }
                 }
-                let d = it.dist + len3(sub3(self.centroid[o], self.centroid[f]));
-                let shared: f64 = self
-                    .nbrs(o)
-                    .iter()
-                    .filter(|(x, _)| self.label[*x as usize] == chart)
-                    .map(|x| x.1)
-                    .sum();
-                let key = d / p.radius
-                    + self.dev(o, &p.fit) / lim.tol.max(1e-6)
-                    + bw * (1.0 - 2.0 * shared / self.perim[o]);
-                heap.push(Item::new(key, o as u32, chart, d));
+                // Equal queue keys can carry different path lengths. Replay
+                // with the original single heap to preserve its tie breaking.
+                if bucketed && heap.tied(it) {
+                    continue 'attempt;
+                }
+                self.label[f] = chart;
+                for &(o, _) in self.nbrs(f) {
+                    let o = o as usize;
+                    if self.label[o] != NOLABEL {
+                        continue;
+                    }
+                    let d = it.dist + len3(sub3(self.centroid[o], self.centroid[f]));
+                    let shared: f64 = self
+                        .nbrs(o)
+                        .iter()
+                        .filter(|(x, _)| self.label[*x as usize] == chart)
+                        .map(|x| x.1)
+                        .sum();
+                    let key = d / p.radius
+                        + self.dev(o, &p.fit) / lim.tol.max(1e-6)
+                        + bw * (1.0 - 2.0 * shared / self.perim[o]);
+                    heap.push(key, o as u32, chart, d);
+                }
             }
+            break;
         }
         // Rebuild the chart lists, stats and curvature.
         let nc = proxies.len();
@@ -1053,6 +1061,54 @@ fn par_csr<T: Send + Sync + Copy>(
     (start, data)
 }
 
+/// The face flood spends most of its time pushing and popping keys
+/// near 0..2. Partition that range into small heaps, with the end heaps
+/// also holding the tails. The mask finds the first nonempty heap even
+/// when adding a shared edge drives the next key below the previous one.
+/// Each heap still compares full keys, so no priorities are rounded.
+struct FloodQueue {
+    heaps: Vec<BinaryHeap<Item>>,
+    occupied: u64,
+}
+
+impl FloodQueue {
+    fn new(bucketed: bool) -> Self {
+        Self {
+            heaps: vec![BinaryHeap::new(); if bucketed { 64 } else { 1 }],
+            occupied: 0,
+        }
+    }
+
+    fn push(&mut self, key: f64, face: u32, chart: u32, dist: f64) {
+        // Saturating cast puts negative values in the first bucket.
+        // Positive NaNs sort after +infinity under total_cmp.
+        let i = if key.is_nan() && key.is_sign_positive() {
+            self.heaps.len() - 1
+        } else {
+            ((key * 32.0) as usize).min(self.heaps.len() - 1)
+        };
+        self.occupied |= 1 << i;
+        self.heaps[i].push(Item::new(key, face, chart, dist));
+    }
+
+    fn pop(&mut self) -> Option<Item> {
+        let i = self.occupied.trailing_zeros() as usize;
+        let heap = self.heaps.get_mut(i)?;
+        let item = heap.pop();
+        if heap.is_empty() {
+            self.occupied &= self.occupied - 1;
+        }
+        item
+    }
+
+    fn tied(&self, item: Item) -> bool {
+        self.heaps
+            .get(self.occupied.trailing_zeros() as usize)
+            .and_then(BinaryHeap::peek)
+            == Some(&item)
+    }
+}
+
 /// Lloyd growth queue item (smallest key first, then smallest face, then
 /// smallest chart). The order is kept in one integer, `ord`.
 #[derive(Clone, Copy)]
@@ -1135,6 +1191,39 @@ pub(crate) fn seam_charts(ctx: &mut Ctx) -> Vec<Vec<FaceId>> {
 
 #[cfg(test)]
 mod region_tests {
+    #[test]
+    fn flood_priorities_match_single_heap() {
+        let mut q = FloodQueue::new(true);
+        let mut reference = BinaryHeap::new();
+        let keys = [
+            1.5,
+            0.0,
+            -0.0,
+            0.03125,
+            -2.0,
+            10.0,
+            f64::INFINITY,
+            f64::NAN,
+            -f64::NAN,
+        ];
+        for i in 0..256 {
+            let key = keys[i % keys.len()];
+            q.push(key, i as u32, 0, 0.0);
+            reference.push(Item::new(key, i as u32, 0, 0.0));
+            if i % 3 == 0 {
+                assert!(q.pop() == reference.pop());
+            }
+        }
+        while let Some(item) = reference.pop() {
+            assert!(q.pop() == Some(item));
+        }
+        assert!(q.pop().is_none());
+        q.push(0.75, 1, 2, 3.0);
+        q.push(0.75, 1, 2, 4.0);
+        let first = q.pop().unwrap();
+        assert!(q.tied(first));
+    }
+
     use super::*;
     use crate::mesh::Mesh;
 
