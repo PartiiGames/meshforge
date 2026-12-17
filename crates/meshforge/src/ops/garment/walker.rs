@@ -1998,7 +1998,6 @@ mod tests {
         dip
     }
 
-    #[test]
     /// Body sizes the shoulder tests run on: (chest, waist, shoulder width,
     /// height, arm girth, shoulder inset).
     const SHOULDER_BODIES: [(f32, f32, f32, f32, f32, f32); 7] = [
