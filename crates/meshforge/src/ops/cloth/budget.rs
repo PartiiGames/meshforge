@@ -37,7 +37,7 @@ pub const CLOTH_PLANE_BYTES: u64 = 28;
 /// One collider triangle at its build-time peak, measured with a counting
 /// allocator (tests/cloth_collider_alloc.rs): `ClothCollider::new` peaks at
 /// 334 to 338 bytes per fanned triangle (the edge map is still alive while
-/// the BVH is built) and keeps 138; the evaluated mesh it is built from (a
+/// the BVH is built) and keeps 152 to 153; the evaluated mesh it is built from (a
 /// copy when the object has no modifiers) holds 45 to 59 beside it. About
 /// 400 in all, with headroom.
 pub const CLOTH_BYTES_PER_COLLIDER_TRI: u64 = 448;
@@ -58,10 +58,10 @@ pub const CLOTH_STIFF_BYTES_PER_VERTEX: u64 = 128;
 /// every case measured (stacked sheets, a solid block of vertices, random
 /// clouds); more needs a near-optimal centre packing, and the cap bounds
 /// it regardless. Measured peaks of a whole call (base, stiff and shape
-/// state, 2 iterations; tests/cloth_sim_alloc.rs): an 80x80 sheet 875 /
-/// 1,439 / 1,575 bytes per vertex with 1 / 3 / 4 levels against 2,432 /
+/// state, 2 iterations; tests/cloth_sim_alloc.rs): an 80x80 sheet 776 /
+/// 1,099 / 1,156 bytes per vertex with 1 / 3 / 4 levels against 2,432 /
 /// 5,504 / 7,040 estimated; 30 stacked 30x30 sheets half an edge apart
-/// (14.7 clusters per vertex) 1,039 / 1,722 / 1,786.
+/// (11.5 clusters per vertex at one level) 761 / 915 / 972.
 pub const CLOTH_SHAPE_BYTES_PER_VERTEX_LEVEL: u64 = 1536;
 /// A rest apart from the start shape's share per cloth vertex (with
 /// `ClothSim::with_rest`; `cloth_simulate`'s `rest_object` or
