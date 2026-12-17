@@ -7,7 +7,9 @@
 //! - [`CapsuleBody`]: a torso with its neck (one closed lofted surface of
 //!   elliptical rings, the shape of the built-in [`dress_form`](super::dress_form)
 //!   scaled to [`BodyParams`]), and per side an upper arm, a forearm (to the
-//!   wrist), a thigh and a shin, each a closed tapered capsule. Every part is
+//!   wrist), a thigh and a shin, each a closed tapered capsule, and the
+//!   trapezius bridging the neck to both shoulders (a closed shell that
+//!   moves with the chest). Every part is
 //!   its own moving [`ClothCollider`], so no union is needed. Y up, facing
 //!   +Z, the wearer's left on +X (as [`tshirt`]).
 //! - [`Motion`]: joint angles as periodic functions of the loop phase
@@ -645,6 +647,54 @@ fn capsule(name: &'static str, len: f32, r0: f32, r1: f32, seg: usize) -> BodyPa
     }
 }
 
+/// The trapezius: one closed shell along X from one shoulder joint to the
+/// other, its top on the line from the neck side down to the shoulder top
+/// (concave: steep at the neck, flat at the top, half an arm radius
+/// inboard of the joint and just above the shoulder ball), then down onto
+/// the ball's top; its sides and bottom inside the torso and the balls.
+/// Without it the torso rounds off before the ball and leaves a divot
+/// between trapezius and shoulder that a shirt drapes into. A separate
+/// shell, so a form's torso (and the chest a garment measures on it) stays
+/// the torso's alone.
+fn yoke(jx: f32, jy: f32, r: f32, neck: [f32; 2], seg: usize) -> BodyPart {
+    let (nx, ny) = (neck[0], neck[1]);
+    let (tx, ty) = (jx - 0.5 * r, jy + 1.05 * r);
+    let hy = 0.035f32;
+    let top = |x: f32| {
+        let x = x.abs();
+        if x <= nx {
+            ny - 0.01
+        } else if x <= tx {
+            let u = (tx - x) / (tx - nx);
+            ty + (ny - ty) * u * u
+        } else {
+            ty + (jy + r - ty) * (x - tx) / (jx - tx)
+        }
+    };
+    let hz = |x: f32| lerp(0.045, 0.85 * r, (x.abs() / jx).min(1.0));
+    let n = ((2.0 * jx / 0.01).ceil() as usize).max(4);
+    let mut pos = Vec::with_capacity((n + 1) * seg + 2);
+    for i in 0..=n {
+        let x = -jx + 2.0 * jx * i as f32 / n as f32;
+        let (yc, d) = (top(x) - hy, hz(x));
+        // A ring about the X axis: the loft's rings (about Y) turned a
+        // quarter about Z, so the winding stays outward.
+        for k in 0..seg {
+            let th = k as f64 / seg as f64 * std::f64::consts::TAU;
+            pos.push([x, yc - hy * libm::sin(th) as f32, d * libm::cos(th) as f32]);
+        }
+    }
+    let yc = top(jx) - hy;
+    pos.push([-jx - 0.3 * r, yc, 0.0]);
+    pos.push([jx + 0.3 * r, yc, 0.0]);
+    BodyPart {
+        name: "yoke",
+        local: pos,
+        triangles: loft_tris(n + 1, seg),
+        length: 0.0,
+    }
+}
+
 impl BodyPart {
     /// Its vertex count.
     pub fn vertex_count(&self) -> usize {
@@ -672,7 +722,7 @@ impl CapsuleBody {
     }
 
     /// Its parts: the torso first, then per side (left, right) upper arm,
-    /// forearm, thigh, shin.
+    /// forearm, thigh, shin, then the trapezius (`yoke`).
     pub fn parts(&self) -> &[BodyPart] {
         &self.parts
     }
@@ -783,6 +833,7 @@ impl CapsuleBody {
             parts.push(capsule(names[2], th, r_th, 0.66 * r_th, lseg));
             parts.push(capsule(names[3], sh, 0.66 * r_th, 0.42 * r_th, lseg));
         }
+        parts.push(yoke(joint_x, shoulder[0][1], r_arm, [0.08, y(1.452)], lseg));
         Ok(CapsuleBody {
             params: p.clone(),
             parts,
@@ -866,15 +917,18 @@ impl CapsuleBody {
     }
 
     /// The torso with both upper arms, `arm_deg` below horizontal (straight
-    /// out to the sides, full size), as one triangle list of three closed
-    /// shells: a form for [`tshirt`] that sews the sleeves around the arms
-    /// (it takes arms up to 45 degrees below horizontal).
+    /// out to the sides, full size), and the trapezius, as one triangle
+    /// list of four closed shells: a form for [`tshirt`] that sews the
+    /// sleeves around the arms (it takes arms up to 45 degrees below
+    /// horizontal). The trapezius is centred, so [`tshirt`] takes it for
+    /// neither arm, and smaller than the torso, so the chest it measures is
+    /// the torso's.
     pub fn form_with_arms(&self, arm_deg: f32) -> (Vec<Point3>, Vec<[u32; 3]>) {
         let abd = (90.0 - arm_deg).to_radians();
         let j = Joints { shoulder_abd: [abd, abd], ..Joints::default() };
         let posed = self.posed(&j, 1.0);
         let (mut pos, mut tris) = (Vec::new(), Vec::new());
-        for k in [0, 1, 5] {
+        for k in [0, 1, 5, 9] {
             let off = pos.len() as u32;
             pos.extend_from_slice(&posed[k]);
             tris.extend(self.parts[k].triangles.iter().map(|t| t.map(|v| v + off)));
@@ -931,17 +985,17 @@ impl CapsuleBody {
     pub fn posed(&self, j: &Joints, grow: f32) -> Vec<Vec<Point3>> {
         let limbs = self.limb_frames(j);
         let mut out = Vec::with_capacity(self.parts.len());
-        let t = &self.parts[0];
-        out.push(
+        let trunk = |t: &BodyPart| -> Vec<Point3> {
             t.local
                 .iter()
                 .map(|&p| {
                     let f = self.torso_frame(j, smoothstep(self.twist_from, self.twist_to, p[1]));
                     add(mat_apply(&f.r, p), f.o)
                 })
-                .collect(),
-        );
-        for (part, f) in self.parts[1..].iter().zip(&limbs) {
+                .collect()
+        };
+        out.push(trunk(&self.parts[0]));
+        for (part, f) in self.parts[1..9].iter().zip(&limbs) {
             out.push(
                 part.local
                     .iter()
@@ -949,6 +1003,8 @@ impl CapsuleBody {
                     .collect(),
             );
         }
+        // The trapezius moves with the chest (it is above the twist).
+        out.push(trunk(&self.parts[9]));
         out
     }
 
@@ -1753,7 +1809,7 @@ mod tests {
     #[test]
     fn body_parts_are_closed_and_outward() {
         let b = CapsuleBody::new(&BodyParams::default()).unwrap();
-        assert_eq!(b.parts.len(), 9);
+        assert_eq!(b.parts.len(), 10);
         for (part, p) in b.parts.iter().zip(b.posed(&b.rest_joints(), 1.0)) {
             let (open, nonman) = super::super::edge_report(&part.triangles);
             assert_eq!((open, nonman), (0, 0), "{}", part.name);
@@ -1779,6 +1835,84 @@ mod tests {
         // Shoulders too narrow for the chest: the arms would start inside.
         let narrow = BodyParams { chest: 1.30, waist: 1.20, ..BodyParams::default() };
         assert!(matches!(CapsuleBody::new(&narrow), Err(WalkError::BadOption("shoulder_width", _))));
+    }
+
+    /// Going outward from the neck at depth `z0`, how far the top of the
+    /// torso, trapezius and shoulder ball dips and rises again before the
+    /// ball's top (m): the divot between trapezius and shoulder.
+    fn shoulder_dip(b: &CapsuleBody, z0: f32) -> f32 {
+        let (jx, jy) = (b.shoulder[0][0], b.shoulder[0][1]);
+        let r = b.params.arm_girth / std::f32::consts::TAU;
+        let mut segs = Vec::new();
+        for part in [&b.parts[0], &b.parts[9]] {
+            let pos = &part.local;
+            for t in &part.triangles {
+                let q: Vec<[f32; 2]> = [(0, 1), (1, 2), (2, 0)]
+                    .iter()
+                    .filter_map(|&(i, j)| {
+                        let (a, c) = (pos[t[i] as usize], pos[t[j] as usize]);
+                        let (da, dc) = (a[2] - z0, c[2] - z0);
+                        (da * dc < 0.0).then(|| {
+                            let k = da / (da - dc);
+                            [a[0] + (c[0] - a[0]) * k, a[1] + (c[1] - a[1]) * k]
+                        })
+                    })
+                    .collect();
+                if q.len() == 2 {
+                    segs.push((q[0], q[1]));
+                }
+            }
+        }
+        let (mut lowest, mut dip) = (f32::INFINITY, 0.0f32);
+        let mut x = 0.09;
+        while x <= jx {
+            let mut top = f32::NEG_INFINITY;
+            for &(a, c) in &segs {
+                let (a, c) = if a[0] <= c[0] { (a, c) } else { (c, a) };
+                if a[0] <= x && x <= c[0] && c[0] > a[0] {
+                    top = top.max(a[1] + (c[1] - a[1]) * (x - a[0]) / (c[0] - a[0]));
+                }
+            }
+            let rz = r * r - z0 * z0 - (x - jx) * (x - jx);
+            if rz > 0.0 {
+                top = top.max(jy + rz.sqrt());
+            }
+            lowest = lowest.min(top);
+            dip = dip.max(top - lowest);
+            x += 0.001;
+        }
+        dip
+    }
+
+    #[test]
+    fn shoulder_has_no_divot() {
+        for (chest, waist, shoulder_width, height) in
+            [(0.78, 0.64, 0.36, 1.5), (0.92, 0.76, 0.38, 1.7), (1.10, 0.95, 0.46, 1.9)]
+        {
+            let p = BodyParams { chest, waist, shoulder_width, height, ..BodyParams::default() };
+            let b = CapsuleBody::new(&p).unwrap();
+            for z0 in [0.0, 0.02, -0.02] {
+                let d = shoulder_dip(&b, z0);
+                assert!(d < 0.003, "chest {chest} height {height} z {z0}: dips {:.1} mm", d * 1000.0);
+            }
+        }
+    }
+
+    #[test]
+    fn trapezius_leaves_the_chest_measure_alone() {
+        // The form the shirt is sewn on measures the torso's chest, with or
+        // without the trapezius, so a tight shirt the torso took still
+        // places (ease 0.12, the walker's old default).
+        let b = CapsuleBody::new(&BodyParams::default()).unwrap();
+        let (fp, ft) = b.form_with_arms(REST_ARM_DEG);
+        let torso = super::super::form::FormFit::measure(b.torso().0).unwrap();
+        let mut tp = b.params.tshirt_params(1500);
+        tp.chest = b.params.chest + 0.12;
+        let g = tshirt(&tp, Some((&fp, &ft))).unwrap();
+        assert!(g.fit_warning().is_none(), "{:?}", g.fit_warning());
+        assert_eq!(crate::ops::cloth::crossings_triangles(&g.positions, &g.triangles), Vec::<[u32; 2]>::new());
+        let fit = super::super::form::FormFit::measure(&fp[..b.parts[0].local.len()]).unwrap();
+        assert_eq!((fit.half_width, fit.half_depth), (torso.half_width, torso.half_depth));
     }
 
     #[test]
