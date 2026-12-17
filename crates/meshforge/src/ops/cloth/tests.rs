@@ -1564,6 +1564,15 @@ fn a_union_judges_orientation_by_its_closed_shells_only() {
 #[test]
 fn sheet_settles_on_box() {
     let col = ClothCollider::new(&Mesh::cube(1.0)).unwrap();
+    let mut sim = ClothSim::new(&sheet(6, 0.4, 0.55), &[], &ClothOptions::default()).unwrap();
+    assert!(sim.run_until_rest(60, &[&col]).unwrap() < 60);
+    assert!(sim.rest_frame().is_some());
+    assert!(sim.positions().iter().all(|p| (0.499..0.52).contains(&p[1])));
+}
+
+#[test]
+fn pinned_sheet_settles_despite_substep_motion() {
+    let col = ClothCollider::new(&Mesh::cube(1.0)).unwrap();
     // Hold the corners just above the contact skin. Alternating stretch
     // sweeps leave substep motion even after frame endpoints settle.
     let opts = ClothOptions {

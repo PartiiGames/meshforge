@@ -281,10 +281,10 @@ fn shape_run(m: &Mesh, levels: u32, stiffness: f32, still: bool) -> (f64, usize,
 /// The densest packing we could build (`MAX_CLUSTERS_PER_VERTEX` is 32;
 /// the greedy centres, over 0.6 r apart, put a vertex in at most 26
 /// clusters in every case measured: stacks, a solid cube of vertices and
-/// random clouds). The level's kept arrays are exactly 36 bytes per
-/// membership, 80 per cluster and 28 per vertex (`ops::cloth::shape` tests
-/// that, and the cap, with `Level::memory_bytes`): 1,260 bytes per vertex
-/// at the cap, under one level's charge. Here: the whole call's peak.
+/// random clouds). The level's kept arrays are 20 bytes per
+/// membership, 80 per cluster and up to 37 per vertex plus one u32 per
+/// level (757 bytes per vertex plus that u32 at the membership cap).
+/// See the Level::memory_bytes test in ops::cloth::shape. Here: the whole call's peak.
 #[test]
 fn densest_shape_matching_fits_the_estimate() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
