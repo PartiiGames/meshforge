@@ -414,7 +414,7 @@ impl Session {
                 None => None,
             };
             let mut mesh = if apply_modifiers {
-                (*o.evaluated()).clone()
+                std::sync::Arc::unwrap_or_clone(o.evaluated())
             } else {
                 o.mesh.clone()
             };

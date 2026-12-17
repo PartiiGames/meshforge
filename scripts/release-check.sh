@@ -184,8 +184,9 @@ step clippy-cli-lean cargo clippy -p meshforge-cli --all-targets --no-default-fe
 step features scripts/check-features.sh
 step wasm-bindgen-cli wasm_bindgen
 step wasm-build scripts/build-wasm.sh all
+step wasm-core scripts/build-wasm.sh core
 step wasip1-cli cargo build -p meshforge-cli --target wasm32-wasip1 --profile release-wasm --no-default-features --locked
-step web-tests node --test web/test/core.test.mjs web/test/wasm-session.test.mjs
+step web-tests node --test web/test/core.test.mjs web/test/wasm-session.test.mjs web/test/wasm-core.test.mjs
 step release-folder env FORCE=1 SKIP_BUILD=1 scripts/partii-release.sh "$VER"
 step runtime-tests env MESHFORGE_DIST="dist/partii/meshforge/$VER" node --test web/runtime/test/runtime.test.mjs
 step lighting lighting

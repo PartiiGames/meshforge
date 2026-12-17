@@ -449,7 +449,7 @@ struct Colored<T> {
     serial_from: usize,
 }
 
-fn color<T: Copy>(items: Vec<T>, verts: impl Fn(&T) -> [u32; 4], n: usize) -> Colored<T> {
+fn color<T>(mut items: Vec<T>, verts: impl Fn(&T) -> [u32; 4], n: usize) -> Colored<T> {
     let mut mask = vec![0u128; n];
     let mut col = vec![0u8; items.len()];
     let mut count = vec![0usize; MAX_COLORS + 1];
@@ -478,14 +478,27 @@ fn color<T: Copy>(items: Vec<T>, verts: impl Fn(&T) -> [u32; 4], n: usize) -> Co
         .collect();
     let serial_from = start[MAX_COLORS];
     let mut fill = start;
-    let mut out: Vec<Option<T>> = vec![None; items.len()];
-    for (k, it) in items.into_iter().enumerate() {
-        let c = col[k] as usize;
-        out[fill[c]] = Some(it);
-        fill[c] += 1;
+    // Assign destinations in input order to preserve the solver's stable
+    // ordering. Permute in place with one index per constraint instead of
+    // allocating another full set of bend/iso constraints.
+    drop(mask);
+    let mut dest: Vec<usize> = col
+        .into_iter()
+        .map(|c| {
+            let next = &mut fill[c as usize];
+            *next += 1;
+            *next - 1
+        })
+        .collect();
+    for i in 0..items.len() {
+        while dest[i] != i {
+            let j = dest[i];
+            items.swap(i, j);
+            dest.swap(i, j);
+        }
     }
     Colored {
-        items: out.into_iter().flatten().collect(),
+        items,
         ranges,
         serial_from,
     }
@@ -1004,6 +1017,7 @@ impl ClothSim {
                 stretch.push(stretch_of(a, b, l, alpha));
             }
         }
+        drop(edge_area);
         for &(a, b, area) in &shear {
             let l = match &geo {
                 None => length(sub(x[b as usize], x[a as usize])),
@@ -1024,29 +1038,20 @@ impl ClothSim {
         let mut bend = Vec::new();
         let mut iso = Vec::new();
         if opts.bend > 0.0 {
-            let mut by_edge: HashMap<(u32, u32), (u32, u32, u32)> =
-                HashMap::with_capacity(tris.len() * 2);
+            // Sort a single flat incidence list. Triangle id breaks ties
+            // in input order, so both hinge order and orientation match
+            // sorted edge pairs without a hash table beside the pairs.
+            let mut incidence = Vec::with_capacity(3 * tris.len());
             for (ti, t) in tris.iter().enumerate() {
                 for k in 0..3 {
-                    let e =
-                        by_edge
-                            .entry(key(t[k], t[(k + 1) % 3]))
-                            .or_insert((u32::MAX, u32::MAX, 0));
-                    if e.2 == 0 {
-                        e.0 = ti as u32;
-                    } else {
-                        e.1 = ti as u32;
-                    }
-                    e.2 += 1;
+                    incidence.push((key(t[k], t[(k + 1) % 3]), ti as u32));
                 }
             }
-            let mut pairs: Vec<((u32, u32), u32, u32)> = by_edge
-                .into_iter()
-                .filter(|(_, e)| e.2 == 2)
-                .map(|(k, e)| (k, e.0, e.1))
-                .collect();
-            pairs.sort_unstable();
-            for ((e0, e1), t1, t2) in pairs {
+            incidence.sort_unstable();
+            for group in incidence.chunk_by(|a, b| a.0 == b.0) {
+                let &[((e0, e1), t1), (_, t2)] = group else {
+                    continue;
+                };
                 let opp = |t: u32| {
                     tris[t as usize]
                         .iter()

@@ -1610,3 +1610,19 @@ fn high_strain_requires_stiff_material_and_excessive_deformation() {
         assert_eq!(sim.report(&[]).high_strain, stretch >= 1e4);
     }
 }
+
+#[test]
+fn constraint_permutation_preserves_order_including_overflow() {
+    // Two disjoint fans, each using all colours and then the serial range.
+    let n = MAX_COLORS + 3;
+    let ordered = color((0..2 * n).collect(), |&i| [(i / n) as u32; 4], 2);
+    let mut expected = Vec::new();
+    for i in 0..MAX_COLORS {
+        expected.extend([i, n + i]);
+    }
+    expected.extend(MAX_COLORS..n);
+    expected.extend(n + MAX_COLORS..2 * n);
+    assert_eq!(ordered.items, expected);
+    assert_eq!(ordered.serial_from, 2 * MAX_COLORS);
+    assert_eq!(ordered.ranges.last(), Some(&(2 * MAX_COLORS, 2 * n)));
+}

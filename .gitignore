@@ -1,5 +1,6 @@
 target/
 web/pkg/
+web/pkg-core/
 *.blend1
 bench-results/local/
 testdata/hlab/
