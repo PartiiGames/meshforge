@@ -457,8 +457,32 @@ fn seg_dist2(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
 /// A triangle of a fan being evaluated: `(triangle, corner positions)`.
 type FanTri = (u32, [[f64; 3]; 3]);
 
+/// Topology and point lists are shared by all placements of an edge.
+/// Keep the original corner order for bit-identical distance tests.
+#[derive(Default)]
+struct GuardFan {
+    tris: Vec<FanTri>,
+    corners: Vec<usize>,
+    lists: Vec<PointList>,
+}
+
+impl GuardFan {
+    fn place(&mut self, p: [f64; 3]) {
+        for ((_, tri), &i) in self.tris.iter_mut().zip(&self.corners) {
+            tri[i] = p;
+        }
+    }
+}
+
+struct PointList {
+    head: u32,
+    own: Option<usize>,
+    keep: bool,
+    radius: f64,
+}
+
 thread_local! {
-    /// Scratch fan for [`Work::effective`] (plans are built in parallel).
+    static GUARD: std::cell::RefCell<GuardFan> = std::cell::RefCell::default();
     static FAN: std::cell::RefCell<Vec<FanTri>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -1581,29 +1605,38 @@ impl Work {
         h2 + self.params.quadric_weight * q
     }
 
-    /// Fills `fan` with the triangles around the merged vertex if `pl` is
-    /// applied at `p` (every live triangle of `gone` or `keep` that does not
-    /// contain both).
-    fn build_fan(&self, pl: &Plan, p: [f64; 3], fan: &mut Vec<FanTri>) {
+    fn build_fan(&self, pl: &Plan, fan: &mut GuardFan) {
         let (g, k) = (pl.gone, pl.keep);
-        fan.clear();
+        fan.tris.clear();
+        fan.corners.clear();
+        fan.lists.clear();
         for v in [g, k] {
             for &t in self.tris_of(v) {
                 if !self.alive_tri(t) {
                     continue;
                 }
                 let tv = self.tv[t as usize];
-                if tv.contains(&g) && (v == k || tv.contains(&k)) {
+                if v == k && tv.contains(&g) {
                     continue;
                 }
-                let c = tv.map(|x| {
-                    if x == g || x == k {
-                        p
-                    } else {
-                        self.pos[x as usize]
-                    }
-                });
-                fan.push((t, c));
+                // Removed triangles still contribute their tracked points.
+                let own = if v == g && tv.contains(&k) {
+                    None
+                } else {
+                    let i = fan.tris.len();
+                    fan.corners.push(tv.iter().position(|&x| x == v).unwrap());
+                    fan.tris.push((t, tv.map(|x| self.pos[x as usize])));
+                    Some(i)
+                };
+                let head = self.thead[t as usize];
+                if head != NONE {
+                    fan.lists.push(PointList {
+                        head,
+                        own,
+                        keep: v == k,
+                        radius: (self.terr[t as usize] as f64).sqrt() * (1.0 + 1e-6),
+                    });
+                }
             }
         }
     }
@@ -1652,19 +1685,22 @@ impl Work {
             }
             return best;
         }
-        FAN.with(|f| {
-            let mut fan = f.borrow_mut();
+        GUARD.with(|f| {
+            let fan = &mut *f.borrow_mut();
+            self.build_fan(pl, fan);
             for &i in idx {
                 let bound = best.map_or(f64::INFINITY, |b| b.1);
                 let c = &pl.cands[i];
-                // Both stages measure the same fan.
-                self.build_fan(pl, c.p, &mut fan);
-                let lb = self.effective_fan(pl, c, bound, &fan, Stage::Points);
+                if self.params.quadric_weight * c.cost >= bound {
+                    continue;
+                }
+                fan.place(c.p);
+                let lb = self.effective_fan(pl, c, bound, fan, Stage::Points);
                 if lb >= bound || !ok(i) {
                     continue;
                 }
                 let w = (lb - self.params.quadric_weight * c.cost).max(0.0);
-                let cost = self.effective_fan(pl, c, bound, &fan, Stage::Probes(w));
+                let cost = self.effective_fan(pl, c, bound, fan, Stage::Probes(w));
                 if cost < bound {
                     best = Some((i, cost));
                 }
@@ -1680,7 +1716,8 @@ impl Work {
     /// input surface, combined with the quadric cost. Stops early once the
     /// result reaches `bound`. In two stages (see [`Stage`]); `fan` is the
     /// fan of `c` (see [`Work::build_fan`]), and the plan does not vanish.
-    fn effective_fan(&self, pl: &Plan, c: &Cand, bound: f64, fan: &[FanTri], stage: Stage) -> f64 {
+    fn effective_fan(&self, pl: &Plan, c: &Cand, bound: f64, scratch: &GuardFan, stage: Stage) -> f64 {
+        let fan = &scratch.tris;
         if fan.is_empty() {
             return c.cost;
         }
@@ -1710,70 +1747,61 @@ impl Work {
         if let Stage::Probes(w) = stage {
             worst = w;
         } else {
-        // Input positions that stop being vertices of the surface.
-        for v in [g, k] {
-            if !self.moved[v as usize] && (v == g || c.p != self.pos[k as usize]) {
-                worst = worst.max(fan_min(self.pos[v as usize], f64::INFINITY, worst, usize::MAX));
+            // Input positions that stop being vertices of the surface.
+            for v in [g, k] {
+                if !self.moved[v as usize] && (v == g || c.p != self.pos[k as usize]) {
+                    worst = worst.max(fan_min(self.pos[v as usize], f64::INFINITY, worst, usize::MAX));
+                }
             }
-        }
-        if self.combine(c.cost, worst) >= bound {
-            return self.combine(c.cost, worst);
-        }
-        // How far each kept triangle's moving corner goes: a point of
-        // triangle `t` is within `sqrt(terr[t])` of `t`, so within that plus
-        // the corner's move of its fan triangle (the fan triangle is `t` with
-        // one corner moved; its closest point moves at most that far).
-        let len = |a: [f64; 3], b: [f64; 3]| {
-            let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-            dot(d, d).sqrt()
-        };
-        let mv = [len(c.p, self.pos[g as usize]), len(c.p, self.pos[k as usize])];
-        // Two passes: every triangle's farthest point first (it usually
-        // decides the maximum), then the rest of each list.
-        for pass in 0..2 {
-        for v in [g, k] {
-            for &t in self.tris_of(v) {
-                if !self.alive_tri(t) {
-                    continue;
-                }
-                if v == k && self.tv[t as usize].contains(&g) {
-                    continue; // already seen from g
-                }
-                let mut pt = self.thead[t as usize];
-                if pt == NONE {
-                    continue;
-                }
-                if pass == 1 {
-                    pt = self.pnext[pt as usize];
-                }
-                let own = fan.iter().position(|f| f.0 == t);
-                if own.is_some() {
-                    let r = (self.terr[t as usize] as f64).sqrt() * (1.0 + 1e-6)
-                        + mv[(v == k) as usize];
-                    if r * r <= worst {
-                        continue;
-                    }
-                }
-                while pt != NONE {
-                    let q = self.ppos[pt as usize];
-                    let d0 = own.map_or(f64::INFINITY, |i| point_tri_dist2(q, &fan[i].1));
-                    if d0 > worst {
-                        let d = fan_min(q, d0, worst, own.unwrap_or(usize::MAX));
-                        if d > worst {
-                            worst = d;
-                            if self.combine(c.cost, worst) >= bound {
-                                return self.combine(c.cost, worst);
-                            }
+            if self.combine(c.cost, worst) >= bound {
+                return self.combine(c.cost, worst);
+            }
+            // How far each kept triangle's moving corner goes: a point of
+            // triangle `t` is within `sqrt(terr[t])` of `t`, so within that plus
+            // the corner's move of its fan triangle (the fan triangle is `t` with
+            // one corner moved; its closest point moves at most that far).
+            let len = |a: [f64; 3], b: [f64; 3]| {
+                let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+                dot(d, d).sqrt()
+            };
+            let mv = [len(c.p, self.pos[g as usize]), len(c.p, self.pos[k as usize])];
+            // Two passes: every triangle's farthest point first (it usually
+            // decides the maximum), then the rest of each list.
+            for pass in 0..2 {
+                for list in &scratch.lists {
+                    let own = list.own;
+                    let mut pt = list.head;
+                    if pass == 1 {
+                        pt = self.pnext[pt as usize];
+                        if pt == NONE {
+                            continue;
                         }
                     }
-                    if pass == 0 {
-                        break;
+                    if own.is_some() {
+                        let r = list.radius + mv[list.keep as usize];
+                        if r * r <= worst {
+                            continue;
+                        }
                     }
-                    pt = self.pnext[pt as usize];
+                    while pt != NONE {
+                        let q = self.ppos[pt as usize];
+                        let d0 = own.map_or(f64::INFINITY, |i| point_tri_dist2(q, &fan[i].1));
+                        if d0 > worst {
+                            let d = fan_min(q, d0, worst, own.unwrap_or(usize::MAX));
+                            if d > worst {
+                                worst = d;
+                                if self.combine(c.cost, worst) >= bound {
+                                    return self.combine(c.cost, worst);
+                                }
+                            }
+                        }
+                        if pass == 0 {
+                            break;
+                        }
+                        pt = self.pnext[pt as usize];
+                    }
                 }
             }
-        }
-        }
         }
         if stage == Stage::Points {
             return self.combine(c.cost, worst);
@@ -1784,9 +1812,8 @@ impl Work {
         {
             let p = c.p;
             worst = worst.max(self.probe(k, p, worst));
-            for (t, _) in fan {
+            for ((t, _), &i) in fan.iter().zip(&scratch.corners) {
                 let tv = self.tv[*t as usize];
-                let i = tv.iter().position(|&x| x == g || x == k).unwrap_or(0);
                 let x = tv[(i + 1) % 3];
                 worst = worst.max(self.probe(x, lerp(p, self.pos[x as usize], 0.5), worst));
                 // Open fans: the last corner of a border triangle has no
@@ -1856,10 +1883,11 @@ impl Work {
         let Some(bvh) = &self.rbvh else {
             return true;
         };
-        FAN.with(|f| {
-            let mut fan = f.borrow_mut();
-            self.build_fan(pl, c.p, &mut fan);
-            for (t, p) in fan.iter() {
+        GUARD.with(|f| {
+            let fan = &mut *f.borrow_mut();
+            self.build_fan(pl, fan);
+            fan.place(c.p);
+            for (t, p) in &fan.tris {
                 let n = cross(sub(p[1], p[0]), sub(p[2], p[0]));
                 let q = [
                     (p[0][0] + p[1][0] + p[2][0]) / 3.0,
