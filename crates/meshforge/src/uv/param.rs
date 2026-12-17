@@ -51,11 +51,28 @@ pub(crate) struct ParamOpts {
     pub slim_above: Option<f64>,
 }
 
+/// A local frame starts at the origin and its first edge lies on +X.
+/// Store only the three variable coordinates. A zero first edge marks
+/// a degenerate triangle (local_frame requires strictly positive length).
+#[derive(Clone, Copy)]
+pub(super) struct Frame([f64; 3]);
+
+impl Frame {
+    fn new(p: [V3; 3]) -> Self {
+        Self(local_frame(p).map_or([0.0; 3], |[_, b, c]| [b[0], c[0], c[1]]))
+    }
+
+    pub(super) fn points(&self) -> Option<[V2; 3]> {
+        let [l, x, y] = self.0;
+        (l > 0.0).then_some([[0.0; 2], [l, 0.0], [x, y]])
+    }
+}
+
 /// The LSCM solve and what the refinements reuse.
 struct Lscm {
-    frames: Vec<Option<[V2; 3]>>,
+    frames: Vec<Frame>,
     chol: Chol,
-    slots: Vec<[u32; 6]>,
+    slots: Vec<[u32; 3]>,
     vars: Vars,
     uv: Vec<V2>,
 }
@@ -68,18 +85,18 @@ enum Stage {
 
 /// LSCM of a disk chart, before any check.
 fn lscm_stage(cm: &ChartMesh) -> Result<Stage, ParamFail> {
-    let frames: Vec<Option<[V2; 3]>> = cm
+    let frames: Vec<Frame> = cm
         .tris
         .iter()
-        .map(|t| local_frame(t.map(|i| cm.pos[i as usize])))
+        .map(|t| Frame::new(t.map(|i| cm.pos[i as usize])))
         .collect();
     let n = cm.pos.len();
-    let good = frames.iter().filter(|f| f.is_some()).count();
+    let good = frames.iter().filter(|f| f.points().is_some()).count();
     if good == 0 {
         return Ok(Stage::Done(project_flat(&cm.pos)));
     }
     if cm.tris.len() == 1 {
-        let f = frames[0].expect("good == 1");
+        let f = frames[0].points().expect("good == 1");
         let mut uv = vec![[0.0; 2]; n];
         for k in 0..3 {
             uv[cm.tris[0][k] as usize] = f[k];
@@ -145,7 +162,10 @@ pub(crate) fn parameterize(cm: &ChartMesh, o: &ParamOpts) -> Result<Vec<V2>, Par
             .is_none_or(|b| chart_linf(cm, &frames, &uv) > b)
     {
         let sys = arap_system(cm, &frames, &chol, &slots, vars)?;
+        drop(slots);
         arap(cm, &frames, &sys, vars, &mut uv, o.arap_iterations)?;
+        drop(sys);
+        drop(chol);
         // (Without ARAP the LSCM result was checked above.)
         if count_flips(cm, &frames, &uv) > 0 {
             return Err(ParamFail::Flipped);
@@ -166,56 +186,28 @@ pub(crate) fn parameterize(cm: &ChartMesh, o: &ParamOpts) -> Result<Vec<V2>, Par
     Ok(uv)
 }
 
-/// No slot: the wedge is pinned.
-const NO_SLOT: u32 = u32::MAX;
-
-/// Per triangle, the value-array positions its entries add into: the
-/// diagonal of corners 0, 1, 2, then the lower-triangle entry of the corner
-/// pairs (0, 1), (1, 2), (0, 2); [`NO_SLOT`] where a corner is pinned.
-fn tri_slots(cm: &ChartMesh, chol: &Chol, vars: Vars) -> Vec<[u32; 6]> {
+/// Slot k is the lower-triangle entry for the edge opposite corner k.
+/// Pinned edges are never assembled. Diagonals need no lookup table.
+fn tri_slots(cm: &ChartMesh, chol: &Chol, vars: Vars) -> Vec<[u32; 3]> {
     cm.tris
         .iter()
         .map(|t| {
             let v = t.map(|w| vars.of(w as usize));
-            let mut s = [NO_SLOT; 6];
-            for k in 0..3 {
-                if let Some(a) = v[k] {
-                    s[k] = chol.at(a as u32, a as u32) as u32;
-                }
-            }
-            for (x, y) in [(0, 1), (1, 2), (0, 2)] {
-                if let (Some(a), Some(b)) = (v[x], v[y]) {
-                    s[pair_slot(x, y)] = chol.at(a.max(b) as u32, a.min(b) as u32) as u32;
-                }
-            }
-            s
+            std::array::from_fn(|k| match (v[(k + 1) % 3], v[(k + 2) % 3]) {
+                (Some(a), Some(b)) => chol.at(a.max(b) as u32, a.min(b) as u32) as u32,
+                _ => u32::MAX,
+            })
         })
         .collect()
 }
 
-/// Index into a [`tri_slots`] entry of the entry between corners `p` and `q`
-/// (`p == q`: the diagonal).
-#[inline]
-fn pair_slot(p: usize, q: usize) -> usize {
-    if p == q {
-        p
-    } else {
-        // {0,1} -> 3, {1,2} -> 4, {0,2} -> 5.
-        match p + q {
-            1 => 3,
-            3 => 4,
-            _ => 5,
-        }
-    }
-}
-
 /// Largest normalised `L∞` stretch of the chart's triangles (as
 /// `metrics::measure`, normalised by the chart's own UV/3D area ratio).
-fn chart_linf(cm: &ChartMesh, frames: &[Option<[V2; 3]>], uv: &[V2]) -> f64 {
+fn chart_linf(cm: &ChartMesh, frames: &[Frame], uv: &[V2]) -> f64 {
     let (mut a3, mut auv) = (0.0, 0.0);
     let mut worst: f64 = 0.0;
     for (t, f) in cm.tris.iter().zip(frames) {
-        let Some(x) = f else { continue };
+        let Some(x) = f.points() else { continue };
         let u = t.map(|i| uv[i as usize]);
         let (ua, ub) = (sub2(u[1], u[0]), sub2(u[2], u[0]));
         let (xa, xb) = (sub2(x[1], x[0]), sub2(x[2], x[0]));
@@ -263,12 +255,12 @@ fn project_flat(pos: &[V3]) -> Vec<V2> {
 /// Triangles that are flipped or nearly collapsed: UV area below
 /// [`COLLAPSE`] times the chart's mean UV/3D area ratio (such slivers can
 /// flip once UVs are rounded to f32, and stretch enormously anyway).
-pub(crate) fn count_flips(cm: &ChartMesh, frames: &[Option<[V2; 3]>], uv: &[V2]) -> usize {
+fn count_flips(cm: &ChartMesh, frames: &[Frame], uv: &[V2]) -> usize {
     let area =
         |t: &[u32; 3]| 0.5 * orient2(uv[t[0] as usize], uv[t[1] as usize], uv[t[2] as usize]);
     let (mut a_uv, mut a_3d) = (0.0, 0.0);
     for (t, f) in cm.tris.iter().zip(frames) {
-        if let Some(f) = f {
+        if let Some(f) = f.points() {
             a_uv += area(t).abs();
             a_3d += 0.5 * orient2(f[0], f[1], f[2]);
         }
@@ -281,7 +273,7 @@ pub(crate) fn count_flips(cm: &ChartMesh, frames: &[Option<[V2; 3]>], uv: &[V2])
     cm.tris
         .iter()
         .zip(frames)
-        .filter(|(t, f)| match f {
+        .filter(|(t, f)| match f.points() {
             Some(f) => not_gt(area(t), ratio * 0.5 * orient2(f[0], f[1], f[2])),
             None => false,
         })
@@ -327,10 +319,10 @@ fn pick_pins(cm: &ChartMesh) -> (u32, u32) {
 
 /// First area zero if it can limit the guarded unit step
 /// along `uv + t·d` (Smith & Schaefer 2015). `f64::INFINITY` if none.
-fn max_step(cm: &ChartMesh, frames: &[Option<[V2; 3]>], uv: &[V2], d: &[V2]) -> f64 {
+fn max_step(cm: &ChartMesh, frames: &[Frame], uv: &[V2], d: &[V2]) -> f64 {
     let mut tmax = f64::INFINITY;
     for (t, f) in cm.tris.iter().zip(frames) {
-        if f.is_none() {
+        if f.points().is_none() {
             continue;
         }
         let [a, b, c] = t.map(|i| i as usize);
@@ -475,9 +467,9 @@ impl Vars {
 /// at `(dist, 0)` by a stiff diagonal penalty (which keeps the pattern).
 fn lscm(
     cm: &ChartMesh,
-    frames: &[Option<[V2; 3]>],
+    frames: &[Frame],
     chol: &Chol,
-    slots: &[[u32; 6]],
+    slots: &[[u32; 3]],
     vars: Vars,
     pb: u32,
 ) -> Result<Vec<V2>, ParamFail> {
@@ -487,7 +479,7 @@ fn lscm(
     let mut vals = vec![zero; chol.nnz()];
     let mut dsum = 0.0;
     for ((t, fr), sl) in cm.tris.iter().zip(frames).zip(slots) {
-        let Some(x) = fr else { continue };
+        let Some(x) = fr.points() else { continue };
         let w = 1.0 / (2.0 * orient2(x[0], x[1], x[2])); // 1 / (4A)
         let eps: [c64; 3] = std::array::from_fn(|k| {
             let e = sub2(x[(k + 2) % 3], x[(k + 1) % 3]);
@@ -505,9 +497,11 @@ fn lscm(
                     continue;
                 }
                 let h = eps[p].conj() * eps[q] * w;
-                vals[sl[pair_slot(p, q)] as usize] += h;
                 if p == q {
+                    vals[chol.diagonal(vp)] += h;
                     dsum += h.re;
+                } else {
+                    vals[sl[3 - p - q] as usize] += h;
                 }
             }
         }
@@ -515,12 +509,12 @@ fn lscm(
     let nf = chol.n();
     let mean = (dsum / nf.max(1) as f64).max(1e-300);
     for i in 0..nf {
-        vals[chol.at(i as u32, i as u32)].re += 1e-9 * mean;
+        vals[chol.diagonal(i)].re += 1e-9 * mean;
     }
     let mut rhs = vec![zero; nf];
     if let Some(b) = vars.of(pb as usize) {
         let lambda = 1e8 * mean;
-        vals[chol.at(b as u32, b as u32)].re += lambda;
+        vals[chol.diagonal(b)].re += lambda;
         rhs[b] = c64::new(lambda * dist, 0.0);
     }
     let f = chol.factor(&vals).ok_or(ParamFail::Solver)?;
@@ -559,13 +553,13 @@ struct ArapSystem<'c> {
 /// `vars.pin` is pinned).
 fn arap_system<'c>(
     cm: &ChartMesh,
-    frames: &[Option<[V2; 3]>],
+    frames: &[Frame],
     chol: &'c Chol,
-    slots: &[[u32; 6]],
+    slots: &[[u32; 3]],
     vars: Vars,
 ) -> Result<ArapSystem<'c>, ParamFail> {
     let nf = chol.n();
-    let wts = cot_weights(frames);
+    let wts = cot_weights(frames.iter().map(Frame::points));
     if nf == 0 {
         return Ok(ArapSystem { wts, fac: None });
     }
@@ -577,20 +571,18 @@ fn arap_system<'c>(
             let (i, j) = (t[ci] as usize, t[cj] as usize);
             let wk = w[k];
             let (a, b) = (vars.of(i), vars.of(j));
-            for (v, c) in [(a, ci), (b, cj)] {
-                if v.is_some() {
-                    vals[sl[c] as usize] += wk;
-                    dsum += wk.abs();
-                }
+            for v in [a, b].into_iter().flatten() {
+                vals[chol.diagonal(v)] += wk;
+                dsum += wk.abs();
             }
-            if let (Some(_), Some(_)) = (a, b) {
-                vals[sl[pair_slot(ci, cj)] as usize] -= wk;
+            if a.is_some() && b.is_some() {
+                vals[sl[k] as usize] -= wk;
             }
         }
     }
     let mean = (dsum / nf as f64).max(1e-300);
     for i in 0..nf {
-        vals[chol.at(i as u32, i as u32)] += 1e-9 * mean;
+        vals[chol.diagonal(i)] += 1e-9 * mean;
     }
     let fac = chol.factor(&vals).ok_or(ParamFail::Solver)?;
     drop(vals);
@@ -605,7 +597,7 @@ fn arap_system<'c>(
 /// inversion-free line search.
 fn arap(
     cm: &ChartMesh,
-    frames: &[Option<[V2; 3]>],
+    frames: &[Frame],
     sys: &ArapSystem<'_>,
     vars: Vars,
     uv: &mut [V2],
@@ -639,7 +631,7 @@ fn arap(
     let mut mem = fac.scratch(2);
     for _ in 0..iters {
         rhs.iter_mut().for_each(|x| *x = 0.0);
-        local_step(cm, frames, wts, uv, |i, r| {
+        local_step(cm, frames.iter().map(Frame::points), wts, uv, |i, r| {
             if let Some(a) = vars.of(i) {
                 rhs[a] += r[0];
                 rhs[nf + a] += r[1];
@@ -686,9 +678,8 @@ fn arap(
 pub(super) const ARAP_STOP: f64 = 1e-3;
 
 /// Cotangent weights per triangle side opposite corner k: cot(angle_k) / 2.
-pub(super) fn cot_weights(frames: &[Option<[V2; 3]>]) -> Vec<[f64; 3]> {
+pub(super) fn cot_weights(frames: impl Iterator<Item = Option<[V2; 3]>>) -> Vec<[f64; 3]> {
     frames
-        .iter()
         .map(|f| {
             let mut w = [0.0; 3];
             if let Some(x) = f {
@@ -722,7 +713,7 @@ pub(super) fn uv_diameter(uv: &[V2]) -> f64 {
 /// `add(wedge, -w·R·dx)` for both ends of every side.
 pub(super) fn local_step(
     cm: &ChartMesh,
-    frames: &[Option<[V2; 3]>],
+    frames: impl Iterator<Item = Option<[V2; 3]>>,
     wts: &[[f64; 3]],
     uv: &[V2],
     mut add: impl FnMut(usize, V2),
