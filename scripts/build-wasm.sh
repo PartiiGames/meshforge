@@ -12,6 +12,9 @@
 #
 # full: every feature (command Session, preview buffers, weights, booleans,
 #   UV, bevel, modifiers, decimate); the preview page and web/test use it.
+# core: `--no-default-features --features core` for sessions, previews,
+#   modelling and GLB I/O without optional solvers. Opt in separately from
+#   `all` and check unavailable_ops in ops_schema_json() before dispatch.
 # weights: `--no-default-features --features weights-only`: mesh core, glTF
 #   import/export, auto_weights_glb and transfer_weights_glb (for hlab).
 #   Built with its own cargo profile (release-wasm-weights, same settings) so

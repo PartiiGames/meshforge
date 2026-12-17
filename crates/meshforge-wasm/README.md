@@ -48,9 +48,9 @@ in the example above. This opt-in build keeps sessions, preview buffers,
 primitives, bevel, subdivision, modifiers, built-in text and GLB I/O.
 It omits the optional Boolean, UV unwrap, skin weight, decimation, TTF,
 baking, PNG and texture generation features and the streaming cloth bindings.
-The command schema is shared across builds. Check `build_info()` for enabled
-solvers and handle unsupported command replies. Use the default full package
-for the complete runtime API.
+Parse `ops_schema_json()` and check `unavailable_ops` for disabled commands
+and their required features. Use the default full package for the complete
+runtime API.
 
 Games should use the wrapper in `web/runtime/meshforge.js` instead
 (`docs/partii-runtime.md`).
