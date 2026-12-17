@@ -484,7 +484,9 @@ struct PointList {
 }
 
 thread_local! {
+    /// Per-worker fan and tracked point lists reused across candidate placements.
     static GUARD: std::cell::RefCell<GuardFan> = std::cell::RefCell::default();
+    /// Separate scratch for redistributing points after a collapse.
     static FAN: std::cell::RefCell<Vec<FanTri>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -1705,7 +1707,7 @@ impl Work {
             for &i in idx {
                 let bound = best.map_or(f64::INFINITY, |b| b.1);
                 let c = &pl.cands[i];
-                if self.params.quadric_weight * c.cost >= bound {
+                if !fan.tris.is_empty() && self.params.quadric_weight * c.cost >= bound {
                     continue;
                 }
                 fan.place(c.p);
