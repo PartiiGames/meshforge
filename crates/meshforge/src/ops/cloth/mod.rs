@@ -2356,7 +2356,7 @@ fn tri_area(a: Point3, b: Point3, c: Point3) -> f32 {
 
 /// Dihedral angle of the hinge `v = [x1, x2, x3, x4]` (edge `x3`-`x4`) and
 /// the gradients `∂θ/∂x_k`. `None` if degenerate.
-#[inline]
+#[inline(always)]
 fn dihedral(x: &[Point3], v: [u32; 4]) -> Option<(f32, [Vec3; 4])> {
     let [x1, x2, x3, x4] = v.map(|i| x[i as usize]);
     let e = sub(x4, x3);
