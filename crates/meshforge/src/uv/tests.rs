@@ -427,6 +427,25 @@ fn rejects_bad_options() {
 }
 
 #[test]
+fn unwrap_preserves_unused_boundary_slots() {
+    let mut m = Mesh::grid(3, 2, 1.0, 1.0);
+    let sentinel = [-2.0, -3.0];
+    m.add_attr(AttrDomain::Corner, "uv0", AttrKind::Vec2)
+        .as_vec2_mut()
+        .unwrap()
+        .fill(sentinel);
+    unwrap(&mut m, &UnwrapOptions::default()).unwrap();
+    let uv = m
+        .attr(AttrDomain::Corner, "uv0")
+        .unwrap()
+        .as_vec2()
+        .unwrap();
+    for h in m.halfedges() {
+        assert_eq!(uv[h.index()] == sentinel, m.is_boundary_halfedge(h));
+    }
+}
+
+#[test]
 fn open_and_degenerate_inputs() {
     // Grid (open, planar), a single triangle, a mesh with a degenerate face,
     // and an empty mesh.
