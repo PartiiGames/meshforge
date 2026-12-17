@@ -49,11 +49,11 @@ pub const CLOTH_STIFF_BYTES_PER_VERTEX: u64 = 128;
 /// One shape-matching level's share per cloth vertex at its build peak.
 /// Its arrays are sized exactly (counted first, then filled), so at the
 /// cap of 32 cluster memberships per vertex (`MAX_CLUSTERS_PER_VERTEX`) it
-/// keeps 36 bytes per membership (member, rest offset, mass share, goal,
-/// slot), at most one 80-byte cluster and 28 bytes of solver state: 1,260
-/// bytes (`Level::memory_bytes`, tested exactly), about 1,265 at the peak
-/// with the build's per-vertex counts; the rest of its scratch (the grid,
-/// the slot lists) is freed before the solver state is made and stays
+/// keeps 20 bytes per membership (member, rest offset, mass share),
+/// at most one 80-byte cluster, 25 bytes of solver state and 12 bytes
+/// of goal sums per slot (757 bytes per vertex plus a final u32).
+/// The conservative budget also covers construction scratch. The grid
+/// is freed before the solver state is made and stays
 /// below that. The greedy centres put a vertex in at most 26 clusters in
 /// every case measured (stacked sheets, a solid block of vertices, random
 /// clouds); more needs a near-optimal centre packing, and the cap bounds

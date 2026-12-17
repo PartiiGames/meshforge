@@ -79,16 +79,15 @@ pub(crate) struct Level {
     /// Each cluster's rotation (unit quaternion `[x, y, z, w]`), warm
     /// start for the next pass.
     rot: Vec<[f32; 4]>,
-    /// Free stiff vertices, with their member slots in `vslots[vstart[k]..vstart[k + 1]]`.
+    /// Free stiff vertices and their number of contributing clusters.
     verts: Vec<u32>,
-    vstart: Vec<u32>,
-    vslots: Vec<u32>,
+    counts: Vec<u8>,
     /// Per free stiff vertex: `α / h²` and `1 / (w + α / h²)`.
     at: Vec<f32>,
     inv_denom: Vec<f32>,
     /// Per free stiff vertex: XPBD multiplier this substep.
     lam: Vec<Vec3>,
-    /// Scratch: each member's goal position.
+    /// Scratch: sum of goal positions by vertex slot.
     goal: Vec<Point3>,
     /// Scratch: each cluster's centroid, rotation matrix (columns) and
     /// rest centroid (offset from the unweighted one; 0 without boosts).
@@ -239,7 +238,7 @@ impl Level {
     }
 
     /// The per-vertex half of [`Level::new`]: each free stiff vertex's
-    /// member slots (`count[v]` of them), its compliance and its solver
+    /// membership count, its compliance and its solver
     /// state, in arrays of exact size.
     #[allow(clippy::too_many_arguments)]
     fn finish(
@@ -257,32 +256,15 @@ impl Level {
         capped: usize,
     ) -> Option<Level> {
         let n = x.len();
-        // Every vertex's member slots, compressed (offsets, then slots).
-        let mut soff = vec![0u32; n + 1];
-        for v in 0..n {
-            soff[v + 1] = soff[v] + count[v] as u32;
-        }
-        let mut fill = soff.clone();
-        let mut slot_list = vec![0u32; members.len()];
-        for (s, &v) in members.iter().enumerate() {
-            slot_list[fill[v as usize] as usize] = s as u32;
-            fill[v as usize] += 1;
-        }
-        drop(fill);
         let inv_h2 = 1.0 / (h * h);
         // α = 1 / (s·m): a stiffness of s per unit mass.
         let alpha = |vi: usize| inv_h2 / (stiff[vi] * mass[vi]);
         let takes = |vi: usize| w[vi] > 0.0 && count[vi] > 0 && alpha(vi).is_finite();
-        let (nv, ns) = pick
-            .iter()
-            .filter(|&&v| takes(v as usize))
-            .fold((0usize, 0usize), |a, &v| (a.0 + 1, a.1 + count[v as usize] as usize));
+        let nv = pick.iter().filter(|&&v| takes(v as usize)).count();
         let mut verts = Vec::with_capacity(nv);
-        let mut vstart = Vec::with_capacity(nv + 1);
-        let mut vslots = Vec::with_capacity(ns);
+        let mut counts = Vec::with_capacity(nv);
         let mut at = Vec::with_capacity(nv);
         let mut inv_denom = Vec::with_capacity(nv);
-        vstart.push(0u32);
         for &v in pick {
             let vi = v as usize;
             if !takes(vi) {
@@ -290,19 +272,15 @@ impl Level {
             }
             let a = alpha(vi);
             verts.push(v);
-            vslots.extend_from_slice(&slot_list[soff[vi] as usize..soff[vi + 1] as usize]);
-            vstart.push(vslots.len() as u32);
+            counts.push(count[vi]);
             at.push(a);
             inv_denom.push(1.0 / (w[vi] + a));
         }
-        // The slot lists are scratch: gone before the solver state is made.
-        drop((soff, slot_list));
         if verts.is_empty() {
             // No free stiff vertex: nothing for the clusters to move.
             return None;
         }
         let nc = start.len() - 1;
-        let nm = members.len();
         let nv = verts.len();
         Some(Level {
             start,
@@ -311,12 +289,11 @@ impl Level {
             mass: mshare,
             rot: vec![[0.0, 0.0, 0.0, 1.0]; nc],
             verts,
-            vstart,
-            vslots,
+            counts,
             at,
             inv_denom,
             lam: vec![[0.0; 3]; nv],
-            goal: vec![[0.0; 3]; nm],
+            goal: vec![[0.0; 3]; n],
             fit: vec![([0.0; 3], [[0.0; 3]; 3], [0.0; 3]); nc],
             capped,
         })
@@ -325,7 +302,7 @@ impl Level {
     /// Number of clusters, and the mean clusters per stiff vertex.
     pub(crate) fn stats(&self) -> (usize, f32) {
         let nc = self.start.len() - 1;
-        (nc, self.vslots.len() as f32 / self.verts.len().max(1) as f32)
+        (nc, self.counts.iter().map(|&c| c as usize).sum::<usize>() as f32 / self.verts.len().max(1) as f32)
     }
 
     pub(crate) fn memory_bytes(&self) -> usize {
@@ -334,7 +311,7 @@ impl Level {
             + self.rest_off.capacity() * 12
             + self.mass.capacity() * 4
             + self.rot.capacity() * 16
-            + (self.verts.capacity() + self.vstart.capacity() + self.vslots.capacity()) * 4
+            + self.verts.capacity() * 4 + self.counts.capacity()
             + (self.at.capacity() + self.inv_denom.capacity()) * 4
             + self.lam.capacity() * 12
             + self.goal.capacity() * 12
@@ -395,21 +372,21 @@ impl Level {
             *q = quat_from_matrix(r);
         }
         let nc = start.len() - 1;
+        // Scatter in ascending member order, exactly the order of the
+        // former per-vertex gather. No per-membership goals or reverse map.
+        goal.fill([0.0; 3]);
         for c in 0..nc {
             let (cen, r, c0) = fit[c];
             for k in start[c] as usize..start[c + 1] as usize {
                 let q = sub(rest_off[k], c0);
-                goal[k] = add(cen, add(add(scale(r[0], q[0]), scale(r[1], q[1])), scale(r[2], q[2])));
+                let g = add(cen, add(add(scale(r[0], q[0]), scale(r[1], q[1])), scale(r[2], q[2])));
+                let v = members[k] as usize;
+                goal[v] = add(goal[v], g);
             }
         }
         for (k, &v) in self.verts.iter().enumerate() {
             let vi = v as usize;
-            let sl = &self.vslots[self.vstart[k] as usize..self.vstart[k + 1] as usize];
-            let mut g = [0.0f32; 3];
-            for &s in sl {
-                g = add(g, self.goal[s as usize]);
-            }
-            let g = scale(g, 1.0 / sl.len() as f32);
+            let g = scale(goal[vi], 1.0 / self.counts[k] as f32);
             let c = sub(x[vi], g);
             let lam = self.lam[k];
             let dl = scale(add(c, scale(lam, self.at[k])), -self.inv_denom[k]);
@@ -566,11 +543,11 @@ mod tests {
         assert_eq!(l.rest_off.capacity(), l.rest_off.len());
         assert_eq!(l.mass.capacity(), l.mass.len());
         assert_eq!(l.verts.capacity(), l.verts.len());
-        assert_eq!(l.vstart.capacity(), l.vstart.len());
-        assert_eq!(l.vslots.capacity(), l.vslots.len());
+        assert_eq!(l.counts.capacity(), l.counts.len());
+        assert_eq!(l.goal.capacity(), l.goal.len());
         assert_eq!(l.at.capacity(), l.at.len());
         assert_eq!(l.inv_denom.capacity(), l.inv_denom.len());
-        assert_eq!(l.vslots.len(), l.members.len());
+        assert_eq!(l.counts.iter().map(|&c| c as usize).sum::<usize>(), l.members.len());
     }
 
     /// `layers` flat `n` x `n` grids of spacing `e`, `gap` apart.
@@ -587,7 +564,7 @@ mod tests {
     }
 
     fn most_per_vertex(l: &Level) -> usize {
-        (0..l.verts.len()).map(|k| (l.vstart[k + 1] - l.vstart[k]) as usize).max().unwrap_or(0)
+        l.counts.iter().map(|&c| c as usize).max().unwrap_or(0)
     }
 
     #[test]
@@ -603,7 +580,7 @@ mod tests {
         assert_eq!(full.capped, 0);
         assert_exact(&full);
         let (nc, nm, nv) = (full.start.len() - 1, full.members.len(), full.verts.len());
-        assert_eq!(full.memory_bytes(), 36 * nm + 80 * nc + 28 * nv + 8);
+        assert_eq!(full.memory_bytes(), 20 * nm + 80 * nc + 25 * nv + 12 * n + 4);
         let most = most_per_vertex(&full);
         assert!(most > 8, "{most}");
         for cap in [4, 8] {
@@ -611,15 +588,12 @@ mod tests {
             assert!(l.capped > 0, "cap {cap}");
             assert!(most_per_vertex(&l) <= cap, "cap {cap}");
             assert_exact(&l);
-            // Kept: exactly 36 bytes per membership (member, rest offset,
-            // mass share, goal, slot), 80 per cluster (at most one per
-            // vertex) and 28 of solver state per free vertex (+ 8 for the
-            // two offset arrays' ends): at the cap of 32, at most 1,260
-            // bytes per vertex.
+            // 20 bytes per membership, 80 per cluster, 25 per free stiff
+            // vertex, 12 per slot and the final cluster offset.
             let (nc, nm, nv) = (l.start.len() - 1, l.members.len(), l.verts.len());
-            assert_eq!(l.memory_bytes(), 36 * nm + 80 * nc + 28 * nv + 8, "cap {cap}");
+            assert_eq!(l.memory_bytes(), 20 * nm + 80 * nc + 25 * nv + 12 * n + 4, "cap {cap}");
             let per_vertex = l.memory_bytes() as f64 / n as f64;
-            let bound = (36 * cap + 80 + 28) as f64;
+            let bound = (20 * cap + 80 + 37) as f64;
             assert!(per_vertex <= bound, "cap {cap}: {per_vertex} > {bound}");
         }
     }

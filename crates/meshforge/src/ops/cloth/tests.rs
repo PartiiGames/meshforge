@@ -1560,3 +1560,53 @@ fn a_union_judges_orientation_by_its_closed_shells_only() {
     assert_eq!(ClothCollider::union(vec![], vec![]).err(), Some(UnionError::NoTriangles));
     assert_eq!(ClothCollider::union(vec![[0.0; 3]], vec![[0, 1, 2]]).err(), Some(UnionError::IndexOutOfRange));
 }
+
+#[test]
+fn sheet_settles_on_box() {
+    let col = ClothCollider::new(&Mesh::cube(1.0)).unwrap();
+    // Hold the corners just above the contact skin. Alternating stretch
+    // sweeps leave substep motion even after frame endpoints settle.
+    let opts = ClothOptions {
+        substeps: 16,
+        stretch_iterations: 1,
+        friction: 0.1,
+        rest_speed: 0.0001,
+        ..Default::default()
+    };
+    let mut sim = ClothSim::new(&sheet(6, 0.4, 0.51), &[0, 6, 42, 48], &opts).unwrap();
+    assert!(sim.run_until_rest(60, &[&col]).unwrap() < 60);
+    for _ in 0..5 {
+        assert!(sim.rest_frame().is_some());
+        assert!(sim.rms_speed < opts.rest_speed);
+        let sum: f64 = sim.free.iter().map(|&i| {
+            let v = sim.v[i as usize];
+            dot(v, v) as f64
+        }).sum();
+        let speed = (sum / sim.free.len() as f64).sqrt() as f32;
+        assert!(speed >= opts.rest_speed, "substep RMS {speed}");
+        sim.step_frame(&[&col]).unwrap();
+    }
+    assert!(sim.positions().iter().all(|p| (0.499..0.52).contains(&p[1])));
+}
+
+#[test]
+fn taut_tethers_only_limit_extension() {
+    let o = ClothOptions { euclidean_tethers: true, ..Default::default() };
+    let mut sim = ClothSim::new(&sheet(1, 1.0, 0.0), &[0], &o).unwrap();
+    sim.x[1][0] += 1.0;
+    sim.x[2][2] -= 0.25;
+    sim.limit_attachments();
+    assert_eq!(sim.x[1][0], 0.5);
+    assert_eq!(sim.x[2][2], 0.25);
+}
+
+#[test]
+fn high_strain_requires_stiff_material_and_excessive_deformation() {
+    for stretch in [9999.0, 10000.0] {
+        let o = ClothOptions { stretch, ..Default::default() };
+        let mut sim = ClothSim::new(&sheet(1, 1.0, 0.0), &[], &o).unwrap();
+        assert!(!sim.report(&[]).high_strain);
+        sim.x[1][0] += 1.0;
+        assert_eq!(sim.report(&[]).high_strain, stretch >= 1e4);
+    }
+}

@@ -429,15 +429,16 @@ impl Bvh {
         }
         let mut best: Option<PointHit> = None;
         let mut best_d2 = max_dist2;
+        // Most cloth queries against a distant limb miss the root. Avoid
+        // clearing the traversal stack for them. Descend the nearer child
+        // directly, stacking only deferred siblings in the original order.
+        if box_dist2(&self.nodes[0], p) > best_d2 {
+            return None;
+        }
         let mut stack = [(0u32, 0f32); 64];
-        let mut sp = 1usize;
-        stack[0] = (0, box_dist2(&self.nodes[0], p));
-        while sp > 0 {
-            sp -= 1;
-            let (ni, nd) = stack[sp];
-            if nd > best_d2 {
-                continue;
-            }
+        let mut sp = 0usize;
+        let mut ni = 0;
+        loop {
             let node = &self.nodes[ni as usize];
             if node.count > 0 {
                 let s = node.first as usize;
@@ -462,7 +463,7 @@ impl Bvh {
                 let (l, r) = (node.first, node.first + 1);
                 let dl = box_dist2(&self.nodes[l as usize], p);
                 let dr = box_dist2(&self.nodes[r as usize], p);
-                // Push the far child first so the near one is popped next.
+                // Defer the far child until the near subtree is done.
                 let (near, dn, far, df) = if dl <= dr {
                     (l, dl, r, dr)
                 } else {
@@ -473,12 +474,23 @@ impl Bvh {
                     sp += 1;
                 }
                 if dn <= best_d2 && sp < stack.len() {
-                    stack[sp] = (near, dn);
-                    sp += 1;
+                    ni = near;
+                    continue;
+                }
+            }
+            // A closer hit may have pruned pending siblings.
+            loop {
+                if sp == 0 {
+                    return best;
+                }
+                sp -= 1;
+                let (next, nd) = stack[sp];
+                if nd <= best_d2 {
+                    ni = next;
+                    break;
                 }
             }
         }
-        best
     }
 
     /// Like [`Bvh::closest_point`], but the point-triangle test runs in
@@ -812,7 +824,13 @@ fn slab(n: &Node, o: Point3, inv: Vec3, t_min: f32, t_max: f32) -> Option<f32> {
 fn box_dist2(n: &Node, p: Point3) -> f32 {
     let mut d2 = 0.0;
     for k in 0..3 {
-        let d = (n.min[k] - p[k]).max(0.0).max(p[k] - n.max[k]);
+        // Explicit selects avoid the extra NaN checks of two f32::max
+        // calls on wasm. An unordered difference still loses to zero
+        // (or to the other distance), and squaring clears signed zero.
+        let lo = n.min[k] - p[k];
+        let hi = p[k] - n.max[k];
+        let d = if lo > 0.0 { lo } else { 0.0 };
+        let d = if hi > d { hi } else { d };
         d2 += d * d;
     }
     d2
@@ -1102,6 +1120,26 @@ mod tests {
             (s % 100_000) as f32 / 25_000.0 - 2.0
         };
         (0..n).map(|_| [r(), r(), r()]).collect()
+    }
+
+    #[test]
+    fn filtered_contact_visits_deferred_sibling_at_radius_limit() {
+        // Two separated leaves. The near leaf fails the normal filter,
+        // and the far one is exactly at the inclusive contact radius.
+        let pos = [
+            [0., 0., 0.], [0., 1., 0.], [0., 0., 1.],
+            [2., 0., 0.], [2., 1., 0.], [2., 0., 1.],
+        ];
+        let mut tris = vec![[0, 1, 2]; MAX_LEAF];
+        tris.extend([[3, 4, 5]; MAX_LEAF]);
+        let bvh = Bvh::new(&pos, &tris);
+        let p = [0., 0.25, 0.25];
+        let far = |id: u32| id as usize >= MAX_LEAF;
+        assert!(bvh.closest_point_where(p, 3.99, far).is_none());
+        assert_eq!(bvh.closest_point_where(p, 4.0, far).unwrap().point, [2., 0.25, 0.25]);
+        // Equal distances keep the first leaf visited.
+        let mid = [1., 0.25, 0.25];
+        assert_eq!(bvh.closest_point(mid, 1.0).unwrap().point, [0., 0.25, 0.25]);
     }
 
     #[test]
