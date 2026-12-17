@@ -1635,3 +1635,28 @@ fn constraint_permutation_preserves_order_including_overflow() {
     assert_eq!(ordered.serial_from, 2 * MAX_COLORS);
     assert_eq!(ordered.ranges.last(), Some(&(2 * MAX_COLORS, 2 * n)));
 }
+
+#[cfg(not(feature = "gpu"))]
+#[test]
+fn stretch_schedule_preserves_endpoint_order() {
+    // A full window sharing a hub, then independent chains spanning
+    // multiple windows, a block boundary and a partial final window.
+    let mut items: Vec<_> = (0..BLOCK + 37)
+        .map(|k| Stretch {
+            i: if k < 128 { 0 } else { (k % 31) as u32 },
+            j: 31 + (k % 23) as u32,
+            rest: k as f32,
+            ..Stretch::default()
+        })
+        .collect();
+    let original = items.clone();
+    schedule_stretch(&mut items, 54);
+    for (before, after) in original.chunks(BLOCK).zip(items.chunks(BLOCK)) {
+        for v in 0..54 {
+            let sequence = |edges: &[Stretch]| {
+                edges.iter().filter(|k| k.i == v || k.j == v).map(|k| k.rest).collect::<Vec<_>>()
+            };
+            assert_eq!(sequence(before), sequence(after));
+        }
+    }
+}
