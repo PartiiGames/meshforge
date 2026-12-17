@@ -93,20 +93,20 @@
 //! [`Cap::positions`], meant to be the rest shape (shape matching and
 //! bending) of the simulation that wears it ([`Cap::cloth_options`]; there
 //! shape matching only damps ripples about a shape the cap reached
-//! itself). The solver takes its rest lengths from that shape too, and the
-//! smoothing leaves the crown shorter than its pattern: soft caps about
-//! 10 % (95th percentile of the edges, [`CapMeasure::p95_compression`]),
-//! structured about 14 %. Over
-//! [`COMPRESSION_WARNING`] it is in [`Cap::warnings`]; a rest shape apart
-//! from the start shape (pattern lengths, flat bend angles) removes it.
+//! itself). The settle runs at the flat pattern's rest
+//! ([`Cap::cloth_rest`]: the panels' lengths, flat inside each panel), not
+//! at the shaped start, so it gives back the length the relaxation and
+//! smoothing took: about 2 % short (95th percentile of the edges,
+//! [`CapMeasure::p95_compression`]; 14 % structured and 10 % soft when the
+//! rest was the shaped start). Over [`COMPRESSION_WARNING`] it is in
+//! [`Cap::warnings`].
 //!
-//! Measured (3,000 vertices, 58 cm head): structured, crown 0.113 m, front
-//! stand-off 26 mm at 74 mm above the band, 68 % of the back panels on the
-//! head; soft, 0.091 m, 5 mm, all of the crown on the head. Seams: largest
-//! turn 30° structured (one kink on the centre back seam, where the panels
-//! put back on the head meet the blocked front's) and 22° soft; roughness
-//! 0.31 / 0.17 mm on / off the seams structured, 0.14 / 0.12 soft (before
-//! the smoothing: 50° and 70°, 0.63 / 0.20 and 0.93 / 0.65).
+//! Measured (1,500 vertices, 58 cm head): structured, crown 0.113 m, front
+//! stand-off 27 mm at 74 mm above the band, 13 % of the back panels within
+//! contact of the head (its blocked front holds the crown off the back);
+//! soft, 0.094 m, 12 mm, 55 % of the crown within contact, 6.2 mm mean gap.
+//! Seams: largest turn about 13° structured and 15° soft. Before the
+//! smoothing the relaxation's sawtooth turned 50-70°.
 //!
 //! **Off the head** (`Cap::off_head`): set on a table with no head and no
 //! pins and settled under gravity with the wearing options. Measured (3,000

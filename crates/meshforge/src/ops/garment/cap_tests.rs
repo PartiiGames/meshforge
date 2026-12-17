@@ -265,9 +265,11 @@ fn shallow_front_stays_close_to_the_forehead() {
     let c = cap(&p).unwrap();
     let gaps = &c.measure.stand_off;
     assert!(gaps.len() >= 2);
-    // Close, not touching: a wide window (2.5 to 4 mm measured at 1,500
-    // vertices), so a change in the settle does not trip it.
-    assert!(gaps[..2].iter().all(|q| (0.001..0.008).contains(&q[1])), "{gaps:?}");
+    // On the head at its clearance (CLEAR, 3 mm): 3.0 and 3.2 mm measured
+    // at 18 and 37 mm up (1,500 vertices). Under 1.5 mm the cloth would be
+    // inside the clearance (towards poking through); over 4.5 mm it stands
+    // off.
+    assert!(gaps[..2].iter().all(|q| (0.0015..0.0045).contains(&q[1])), "{gaps:?}");
 }
 
 #[test]
@@ -594,6 +596,27 @@ fn a_finer_cap_is_the_same_cap() {
     assert!(mean < 5e-4 && p95 < 1e-3, "mean {mean} p95 {p95}");
 }
 
+/// A five-panel cap above 3,000 vertices is the 3,000-vertex one carried
+/// over, dart front included (9,000 against 3,000: crown height within
+/// 0.01 mm, the fine crown on the coarse one's surface).
+#[test]
+fn a_finer_five_panel_cap_is_the_same_cap() {
+    let a = cap(&CapParams { panels: CapPanels::Five, ..Default::default() }).unwrap();
+    let b = cap(&CapParams { panels: CapPanels::Five, target_vertices: 9000, ..Default::default() }).unwrap();
+    assert!(b.positions.len() > 2 * a.positions.len());
+    let (ma, mb) = (&a.measure, &b.measure);
+    assert!((ma.crown_height - mb.crown_height).abs() < 1e-3, "{} {}", ma.crown_height, mb.crown_height);
+    assert!((ma.seam_turn_max - mb.seam_turn_max).abs() < 10.0, "{} {}", ma.seam_turn_max, mb.seam_turn_max);
+    assert!((ma.back_head_contact - mb.back_head_contact).abs() < 0.1, "{} {}", ma.back_head_contact, mb.back_head_contact);
+    assert!((ma.circumference - mb.circumference).abs() < 1e-3 * ma.circumference);
+    assert!(b.warnings.is_empty(), "{:?}", b.warnings);
+    let col = ClothCollider::from_triangles(a.positions.clone(), a.triangles.clone()).unwrap();
+    let mut d: Vec<f32> = b.positions.iter().map(|&p| col.query(p, 1.0).map_or(1.0, |h| h.signed_distance.abs())).collect();
+    d.sort_by(f32::total_cmp);
+    let (mean, p95) = (d.iter().sum::<f32>() / d.len() as f32, d[d.len() * 95 / 100]);
+    assert!(mean < 5e-4 && p95 < 1e-3, "mean {mean} p95 {p95}");
+}
+
 /// An oval band: the cap takes its shape and keeps the pattern's length.
 #[test]
 fn an_oval_band_shapes_an_oval_cap() {
@@ -628,6 +651,11 @@ fn an_oval_band_shapes_an_oval_cap() {
 fn a_five_panel_cap_on_an_oval_band() {
     let pat = cap_pattern(&CapParams { circumference: 0.6449, target_vertices: 1500, panels: CapPanels::Five, ..Default::default() }).unwrap();
     let c = cap_from_pattern_on(&pat, true, 1500, &BandShape::Oval { half_x: 0.095, half_z: 0.110 }).unwrap();
+    assert!((c.band_scale - 1.0).abs() < 3e-3, "{}", c.band_scale);
+    // Not turned: the band starts at centre front (the hem's middle), at the
+    // oval's front, [0, 0, 0.110].
+    let f = c.positions[c.band[0] as usize];
+    assert!(f[0].abs() < 1e-4 && f[1].abs() < 1e-4 && (f[2] - 0.110).abs() < 1e-3, "{f:?}");
     let (mut wx, mut wz) = (0.0f32, 0.0f32);
     for &v in &c.band {
         let q = c.positions[v as usize];
