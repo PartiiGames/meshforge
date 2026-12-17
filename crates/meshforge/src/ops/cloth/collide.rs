@@ -1096,3 +1096,28 @@ impl ClothCollider {
         h
     }
 }
+
+#[test]
+fn crease_bounds_match_unpruned_search_after_refit() {
+    let mut c = ClothCollider::new_moving(&Mesh::uv_sphere(1.0, 24, 12)).unwrap();
+    let pose: Vec<_> = c.positions().unwrap().iter()
+        .map(|&[x, y, z]| [y, -x, z * 0.4]).collect();
+    assert!(c.begin_motion(&pose, 0.1));
+    for t in [0.0, 0.5, 1.0] {
+        c.set_time(t);
+        for k in 0..32 {
+            let a = k as f32 * 0.2;
+            let p = [1.1 * a.cos(), 1.1 * a.sin(), 0.2];
+            for n in [[0.0, 0.0, 1.0], normalize(p), scale(normalize(p), -1.0)] {
+                for radius in [0.3, 1.0, 3.0] {
+                    let raw = c.bvh.closest_point_where(p, radius * radius, |i| {
+                        dot(c.face_n[i as usize], n) < SECOND_PLANE_COS
+                    });
+                    let expected = raw.map(|h| c.hit(p, h.dist2, h.tri, h.point, h.bary))
+                        .filter(|h| dot(h.normal, n) < SECOND_PLANE_COS && h.signed_distance >= 0.0);
+                    assert_eq!(c.query_second(p, radius, n), expected);
+                }
+            }
+        }
+    }
+}
