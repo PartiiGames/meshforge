@@ -85,9 +85,8 @@ pub(crate) fn face_geometry(ctx: &Ctx) -> FaceGeom {
     let m = ctx.mesh;
     let n = m.face_slots();
     // Per face and per vertex in parallel (each value on its own).
-    let fidx: Vec<u32> = (0..n as u32).collect();
-    let na: Vec<(V3, f64)> = super::par_map(&fidx, |&fi| {
-        let f = FaceId::new(fi);
+    let na: Vec<(V3, f64)> = map_slots(n, |fi| {
+        let f = FaceId::new(fi as u32);
         if !m.is_face_alive(f) {
             return ([0.0; 3], 0.0);
         }
@@ -100,9 +99,8 @@ pub(crate) fn face_geometry(ctx: &Ctx) -> FaceGeom {
     });
     let (normal, area): (Vec<V3>, Vec<f64>) = na.into_iter().unzip();
     let nv = m.vertex_slots();
-    let vidx: Vec<u32> = (0..nv as u32).collect();
-    let defect: Vec<f64> = super::par_map(&vidx, |&vi| {
-        let v = crate::VertId::new(vi);
+    let defect: Vec<f64> = map_slots(nv, |vi| {
+        let v = crate::VertId::new(vi as u32);
         if !m.is_vertex_alive(v) {
             return 0.0;
         }
@@ -337,39 +335,6 @@ impl Tables {
         let m = ctx.mesh;
         let nf = m.face_slots();
         let pos = |v: crate::VertId| v3(m.position(v));
-        // Per-face tables, built in parallel chunks and concatenated in face
-        // order (the same contents as one sequential pass).
-        let (adj_start, adj) = par_csr(nf, |fi, out: &mut Vec<(u32, f64)>| {
-            let f = FaceId::new(fi as u32);
-            if m.is_face_alive(f) {
-                for h in m.face_halfedges(f) {
-                    if !ctx.cut[h.edge().index()] {
-                        if let Some(o) = m.face(h.twin()) {
-                            let l = len3(sub3(pos(m.from_vertex(h)), pos(m.to_vertex(h))));
-                            out.push((o.raw(), l));
-                        }
-                    }
-                }
-            }
-        });
-        let fidx: Vec<u32> = (0..nf as u32).collect();
-        let pc: Vec<(f64, V3)> = super::par_map(&fidx, |&fi| {
-            let f = FaceId::new(fi);
-            if !m.is_face_alive(f) {
-                return (1.0, [0.0; 3]);
-            }
-            let mut p = 0.0;
-            let mut c = [0.0; 3];
-            let mut k = 0.0;
-            for h in m.face_halfedges(f) {
-                let a = pos(m.from_vertex(h));
-                p += len3(sub3(a, pos(m.to_vertex(h))));
-                c = add3(c, a);
-                k += 1.0;
-            }
-            (p.max(1e-300), scale3(c, 1.0 / k))
-        });
-        let (perim, centroid): (Vec<f64>, Vec<V3>) = pc.into_iter().unzip();
         let mut on_cut = vec![false; m.vertex_slots()];
         for e in m.edges() {
             if ctx.cut[e.index()] {
@@ -379,12 +344,6 @@ impl Tables {
             }
         }
         let nv = m.vertex_slots();
-        let (fv_start, fv) = par_csr(nf, |fi, out: &mut Vec<u32>| {
-            let f = FaceId::new(fi as u32);
-            if m.is_face_alive(f) {
-                out.extend(m.face_vertices(f).map(|v| v.raw()));
-            }
-        });
         let (vf_start, vf) = par_csr(nv, |vi, out: &mut Vec<u32>| {
             let v = crate::VertId::new(vi as u32);
             if m.is_vertex_alive(v) {
@@ -398,15 +357,70 @@ impl Tables {
                 lim.vertex_defect
             }
         };
-        let safe: Vec<bool> = super::par_map(&fidx, |&fi| {
-            let fi = fi as usize;
-            fv[fv_start[fi] as usize..fv_start[fi + 1] as usize]
-                .iter()
-                .all(|&v| {
-                    let v = v as usize;
-                    on_cut[v] || g.defect[v].abs() <= vlimit(v)
-                })
+        // Collect all face data in one half-edge walk. Cut edges still
+        // contribute to perimeter, centroid and vertex incidence.
+        const CHUNK: usize = 512;
+        struct Faces {
+            adj: Vec<(u32, f64)>,
+            verts: Vec<u32>,
+            rows: Vec<(u32, u32, f64, V3, bool)>,
+        }
+        let chunks = map_slots(nf.div_ceil(CHUNK), |i| {
+            let lo = i * CHUNK;
+            let hi = nf.min(lo + CHUNK);
+            let mut adj = Vec::with_capacity(4 * (hi - lo));
+            let mut verts = Vec::with_capacity(4 * (hi - lo));
+            let mut rows = Vec::with_capacity(hi - lo);
+            for fi in lo..hi {
+                let f = FaceId::new(fi as u32);
+                let start = verts.len();
+                let mut c = [0.0; 3];
+                let mut p = 0.0f64;
+                let mut safe = true;
+                if m.is_face_alive(f) {
+                    for h in m.face_halfedges(f) {
+                        let v = m.from_vertex(h);
+                        verts.push(v.raw());
+                        let vi = v.index();
+                        safe &= on_cut[vi] || g.defect[vi].abs() <= vlimit(vi);
+                        let a = pos(v);
+                        c = add3(c, a);
+                        let l = len3(sub3(a, pos(m.to_vertex(h))));
+                        p += l;
+                        if !ctx.cut[h.edge().index()] {
+                            if let Some(o) = m.face(h.twin()) {
+                                adj.push((o.raw(), l));
+                            }
+                        }
+                    }
+                    c = scale3(c, 1.0 / (verts.len() - start) as f64);
+                } else {
+                    p = 1.0;
+                }
+                rows.push((adj.len() as u32, verts.len() as u32, p.max(1e-300), c, safe));
+            }
+            Faces { adj, verts, rows }
         });
+        let mut adj = Vec::with_capacity(chunks.iter().map(|c| c.adj.len()).sum());
+        let mut fv = Vec::with_capacity(chunks.iter().map(|c| c.verts.len()).sum());
+        let mut adj_start = Vec::with_capacity(nf + 1);
+        let mut fv_start = Vec::with_capacity(nf + 1);
+        adj_start.push(0);
+        fv_start.push(0);
+        let mut perim = Vec::with_capacity(nf);
+        let mut centroid = Vec::with_capacity(nf);
+        let mut safe = Vec::with_capacity(nf);
+        for chunk in chunks {
+            for (a, v, p, c, ok) in chunk.rows {
+                adj_start.push(adj.len() as u32 + a);
+                fv_start.push(fv.len() as u32 + v);
+                perim.push(p);
+                centroid.push(c);
+                safe.push(ok);
+            }
+            adj.extend_from_slice(&chunk.adj);
+            fv.extend_from_slice(&chunk.verts);
+        }
         Tables {
             adj_start,
             adj,
@@ -605,7 +619,7 @@ impl<'c, 'a> Seg<'c, 'a> {
             for &f in c {
                 let fi = f.index();
                 let l = self.label[fi];
-                let deg = self.ctx.mesh.face_degree(f);
+                let deg = self.face_verts(fi).len();
                 let inner = self
                     .nbrs(fi)
                     .iter()
@@ -693,7 +707,10 @@ impl<'c, 'a> Seg<'c, 'a> {
         }
         // Rebuild the chart lists, stats and curvature.
         let nc = proxies.len();
-        self.charts = vec![Vec::new(); nc];
+        self.charts.resize_with(nc, Vec::new);
+        for chart in &mut self.charts {
+            chart.clear();
+        }
         self.stats = vec![Stats::default(); nc];
         self.curvs = vec![0.0; nc];
         for f in self.ctx.mesh.faces() {
@@ -908,6 +925,7 @@ impl<'c, 'a> Seg<'c, 'a> {
         let mut fits: Vec<(f64, V3, f64)> = self.stats.iter().map(|s| s.fit()).collect();
         let mut count: Vec<usize> = self.charts.iter().map(|c| c.len()).collect();
         let mut any_moved = false;
+        let mut other: Vec<(u32, f64)> = Vec::new();
         for _pass in 0..8 {
             let mut moved = 0;
             for f in m.faces() {
@@ -918,11 +936,14 @@ impl<'c, 'a> Seg<'c, 'a> {
                 }
                 let mut own_edges = 0;
                 let mut own_len = 0.0;
-                let mut other: Vec<(u32, f64)> = Vec::new();
+                other.clear();
                 for &(o, l) in self.nbrs(fi) {
                     let b = self.label[o as usize];
                     if b == a {
                         own_edges += 1;
+                        if own_edges > 1 {
+                            break;
+                        }
                         own_len += l;
                     } else {
                         match other.iter_mut().find(|x| x.0 == b) {
@@ -985,6 +1006,17 @@ impl<'c, 'a> Seg<'c, 'a> {
             }
         }
     }
+}
+
+// Indexed parallel collection without allocating a vector of slot ids.
+fn map_slots<T: Send>(n: usize, f: impl Fn(usize) -> T + Send + Sync) -> Vec<T> {
+    #[cfg(feature = "rayon")]
+    {
+        use rayon::prelude::*;
+        (0..n).into_par_iter().map(f).collect()
+    }
+    #[cfg(not(feature = "rayon"))]
+    (0..n).map(f).collect()
 }
 
 /// A CSR table of `n` rows built in parallel chunks: `row(i, out)` appends

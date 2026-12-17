@@ -71,7 +71,7 @@ impl<'a> Ctx<'a> {
             tri_start,
             label: vec![u32::MAX; mesh.face_slots()],
             cut,
-            corner_idx: vec![u32::MAX; mesh.halfedge_slots()],
+            corner_idx: Vec::new(),
             pool: std::sync::Mutex::new(Vec::new()),
             next_label: 0,
         }
@@ -103,6 +103,7 @@ impl<'a> Ctx<'a> {
     /// Builds the local mesh of the chart made of `faces` (all one label).
     pub fn build(&mut self, faces: Vec<FaceId>) -> ChartMesh {
         let mut scratch = std::mem::take(&mut self.corner_idx);
+        scratch.resize(self.mesh.halfedge_slots(), u32::MAX);
         let cm = self.build_with(&mut scratch, faces);
         self.corner_idx = scratch;
         cm
