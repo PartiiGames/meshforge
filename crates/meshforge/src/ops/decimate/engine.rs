@@ -49,9 +49,10 @@ enum Stage {
 }
 
 /// A queue entry with a measured cost, ordered cheapest first (ties by end
-/// points, so the order is deterministic).
+/// points, so the order is deterministic). Only measured entries need
+/// the geometry version, keeping the radix heap at 16 bytes per edge.
 #[derive(Clone, Copy, Debug)]
-struct Measured(Entry);
+struct Measured(Entry, u32);
 
 impl PartialEq for Measured {
     fn eq(&self, o: &Self) -> bool {
@@ -248,6 +249,7 @@ pub(super) struct Work {
     /// Unit normal of each triangle in the input (triangles keep their slot
     /// through collapses), so drift over many collapses cannot flip a face.
     n0: Vec<[f32; 3]>,
+    split_wedges: bool,
     pub live_tris: usize,
     /// Some input edge is shared by more than two triangles (the
     /// triangulation of a polygon reused an existing edge).
@@ -457,8 +459,32 @@ fn seg_dist2(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
 /// A triangle of a fan being evaluated: `(triangle, corner positions)`.
 type FanTri = (u32, [[f64; 3]; 3]);
 
+/// Topology and point lists are shared by all placements of an edge.
+/// Keep the original corner order for bit-identical distance tests.
+#[derive(Default)]
+struct GuardFan {
+    tris: Vec<FanTri>,
+    corners: Vec<usize>,
+    lists: Vec<PointList>,
+}
+
+impl GuardFan {
+    fn place(&mut self, p: [f64; 3]) {
+        for ((_, tri), &i) in self.tris.iter_mut().zip(&self.corners) {
+            tri[i] = p;
+        }
+    }
+}
+
+struct PointList {
+    head: u32,
+    own: Option<usize>,
+    keep: bool,
+    radius: f64,
+}
+
 thread_local! {
-    /// Scratch fan for [`Work::effective`] (plans are built in parallel).
+    static GUARD: std::cell::RefCell<GuardFan> = std::cell::RefCell::default();
     static FAN: std::cell::RefCell<Vec<FanTri>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -584,6 +610,9 @@ impl Work {
             tv: inp.tv,
             tw: inp.tw,
             n0: Vec::new(),
+            // Every compact vertex has a wedge. With exactly one each,
+            // collapsing simply maps the gone wedge to the kept one.
+            split_wedges: nw != nv,
             live_tris: nt,
             overused_edge: false,
             na: inp.na,
@@ -914,7 +943,8 @@ impl Work {
     /// where every triangle has its own UV); that vertex then has many wedges
     /// and is Fixed, and the wedge map refuses collapses into it.
     fn is_seam(&self, t1: u32, t2: u32, a: u32, b: u32) -> bool {
-        self.params.seams
+        self.split_wedges
+            && self.params.seams
             && self.wedge_at(t1, a) != self.wedge_at(t2, a)
             && self.wedge_at(t1, b) != self.wedge_at(t2, b)
     }
@@ -1074,6 +1104,11 @@ impl Work {
                 adj[nadj] = t;
                 nadj += 1;
             }
+            // With no splits the pair on the edge covers both ends;
+            // neither end can have solo wedges.
+            if !self.split_wedges {
+                continue;
+            }
             let k = if tv[0] == a {
                 0
             } else if tv[1] == a {
@@ -1103,6 +1138,9 @@ impl Work {
             lb += 1;
             if track {
                 terr = terr.max(self.terr[t as usize]);
+            }
+            if !self.split_wedges {
+                continue;
             }
             let w = self.wedge_at(t, b);
             if !wb[..nb].contains(&w) {
@@ -1581,29 +1619,38 @@ impl Work {
         h2 + self.params.quadric_weight * q
     }
 
-    /// Fills `fan` with the triangles around the merged vertex if `pl` is
-    /// applied at `p` (every live triangle of `gone` or `keep` that does not
-    /// contain both).
-    fn build_fan(&self, pl: &Plan, p: [f64; 3], fan: &mut Vec<FanTri>) {
+    fn build_fan(&self, pl: &Plan, fan: &mut GuardFan) {
         let (g, k) = (pl.gone, pl.keep);
-        fan.clear();
+        fan.tris.clear();
+        fan.corners.clear();
+        fan.lists.clear();
         for v in [g, k] {
             for &t in self.tris_of(v) {
                 if !self.alive_tri(t) {
                     continue;
                 }
                 let tv = self.tv[t as usize];
-                if tv.contains(&g) && (v == k || tv.contains(&k)) {
+                if v == k && tv.contains(&g) {
                     continue;
                 }
-                let c = tv.map(|x| {
-                    if x == g || x == k {
-                        p
-                    } else {
-                        self.pos[x as usize]
-                    }
-                });
-                fan.push((t, c));
+                // Removed triangles still contribute their tracked points.
+                let own = if v == g && tv.contains(&k) {
+                    None
+                } else {
+                    let i = fan.tris.len();
+                    fan.corners.push(tv.iter().position(|&x| x == v).unwrap());
+                    fan.tris.push((t, tv.map(|x| self.pos[x as usize])));
+                    Some(i)
+                };
+                let head = self.thead[t as usize];
+                if head != NONE {
+                    fan.lists.push(PointList {
+                        head,
+                        own,
+                        keep: v == k,
+                        radius: (self.terr[t as usize] as f64).sqrt() * (1.0 + 1e-6),
+                    });
+                }
             }
         }
     }
@@ -1652,19 +1699,22 @@ impl Work {
             }
             return best;
         }
-        FAN.with(|f| {
-            let mut fan = f.borrow_mut();
+        GUARD.with(|f| {
+            let fan = &mut *f.borrow_mut();
+            self.build_fan(pl, fan);
             for &i in idx {
                 let bound = best.map_or(f64::INFINITY, |b| b.1);
                 let c = &pl.cands[i];
-                // Both stages measure the same fan.
-                self.build_fan(pl, c.p, &mut fan);
-                let lb = self.effective_fan(pl, c, bound, &fan, Stage::Points);
+                if self.params.quadric_weight * c.cost >= bound {
+                    continue;
+                }
+                fan.place(c.p);
+                let lb = self.effective_fan(pl, c, bound, fan, Stage::Points);
                 if lb >= bound || !ok(i) {
                     continue;
                 }
                 let w = (lb - self.params.quadric_weight * c.cost).max(0.0);
-                let cost = self.effective_fan(pl, c, bound, &fan, Stage::Probes(w));
+                let cost = self.effective_fan(pl, c, bound, fan, Stage::Probes(w));
                 if cost < bound {
                     best = Some((i, cost));
                 }
@@ -1680,7 +1730,8 @@ impl Work {
     /// input surface, combined with the quadric cost. Stops early once the
     /// result reaches `bound`. In two stages (see [`Stage`]); `fan` is the
     /// fan of `c` (see [`Work::build_fan`]), and the plan does not vanish.
-    fn effective_fan(&self, pl: &Plan, c: &Cand, bound: f64, fan: &[FanTri], stage: Stage) -> f64 {
+    fn effective_fan(&self, pl: &Plan, c: &Cand, bound: f64, scratch: &GuardFan, stage: Stage) -> f64 {
+        let fan = &scratch.tris;
         if fan.is_empty() {
             return c.cost;
         }
@@ -1710,70 +1761,61 @@ impl Work {
         if let Stage::Probes(w) = stage {
             worst = w;
         } else {
-        // Input positions that stop being vertices of the surface.
-        for v in [g, k] {
-            if !self.moved[v as usize] && (v == g || c.p != self.pos[k as usize]) {
-                worst = worst.max(fan_min(self.pos[v as usize], f64::INFINITY, worst, usize::MAX));
+            // Input positions that stop being vertices of the surface.
+            for v in [g, k] {
+                if !self.moved[v as usize] && (v == g || c.p != self.pos[k as usize]) {
+                    worst = worst.max(fan_min(self.pos[v as usize], f64::INFINITY, worst, usize::MAX));
+                }
             }
-        }
-        if self.combine(c.cost, worst) >= bound {
-            return self.combine(c.cost, worst);
-        }
-        // How far each kept triangle's moving corner goes: a point of
-        // triangle `t` is within `sqrt(terr[t])` of `t`, so within that plus
-        // the corner's move of its fan triangle (the fan triangle is `t` with
-        // one corner moved; its closest point moves at most that far).
-        let len = |a: [f64; 3], b: [f64; 3]| {
-            let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-            dot(d, d).sqrt()
-        };
-        let mv = [len(c.p, self.pos[g as usize]), len(c.p, self.pos[k as usize])];
-        // Two passes: every triangle's farthest point first (it usually
-        // decides the maximum), then the rest of each list.
-        for pass in 0..2 {
-        for v in [g, k] {
-            for &t in self.tris_of(v) {
-                if !self.alive_tri(t) {
-                    continue;
-                }
-                if v == k && self.tv[t as usize].contains(&g) {
-                    continue; // already seen from g
-                }
-                let mut pt = self.thead[t as usize];
-                if pt == NONE {
-                    continue;
-                }
-                if pass == 1 {
-                    pt = self.pnext[pt as usize];
-                }
-                let own = fan.iter().position(|f| f.0 == t);
-                if own.is_some() {
-                    let r = (self.terr[t as usize] as f64).sqrt() * (1.0 + 1e-6)
-                        + mv[(v == k) as usize];
-                    if r * r <= worst {
-                        continue;
-                    }
-                }
-                while pt != NONE {
-                    let q = self.ppos[pt as usize];
-                    let d0 = own.map_or(f64::INFINITY, |i| point_tri_dist2(q, &fan[i].1));
-                    if d0 > worst {
-                        let d = fan_min(q, d0, worst, own.unwrap_or(usize::MAX));
-                        if d > worst {
-                            worst = d;
-                            if self.combine(c.cost, worst) >= bound {
-                                return self.combine(c.cost, worst);
-                            }
+            if self.combine(c.cost, worst) >= bound {
+                return self.combine(c.cost, worst);
+            }
+            // How far each kept triangle's moving corner goes: a point of
+            // triangle `t` is within `sqrt(terr[t])` of `t`, so within that plus
+            // the corner's move of its fan triangle (the fan triangle is `t` with
+            // one corner moved; its closest point moves at most that far).
+            let len = |a: [f64; 3], b: [f64; 3]| {
+                let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+                dot(d, d).sqrt()
+            };
+            let mv = [len(c.p, self.pos[g as usize]), len(c.p, self.pos[k as usize])];
+            // Two passes: every triangle's farthest point first (it usually
+            // decides the maximum), then the rest of each list.
+            for pass in 0..2 {
+                for list in &scratch.lists {
+                    let own = list.own;
+                    let mut pt = list.head;
+                    if pass == 1 {
+                        pt = self.pnext[pt as usize];
+                        if pt == NONE {
+                            continue;
                         }
                     }
-                    if pass == 0 {
-                        break;
+                    if own.is_some() {
+                        let r = list.radius + mv[list.keep as usize];
+                        if r * r <= worst {
+                            continue;
+                        }
                     }
-                    pt = self.pnext[pt as usize];
+                    while pt != NONE {
+                        let q = self.ppos[pt as usize];
+                        let d0 = own.map_or(f64::INFINITY, |i| point_tri_dist2(q, &fan[i].1));
+                        if d0 > worst {
+                            let d = fan_min(q, d0, worst, own.unwrap_or(usize::MAX));
+                            if d > worst {
+                                worst = d;
+                                if self.combine(c.cost, worst) >= bound {
+                                    return self.combine(c.cost, worst);
+                                }
+                            }
+                        }
+                        if pass == 0 {
+                            break;
+                        }
+                        pt = self.pnext[pt as usize];
+                    }
                 }
             }
-        }
-        }
         }
         if stage == Stage::Points {
             return self.combine(c.cost, worst);
@@ -1784,9 +1826,8 @@ impl Work {
         {
             let p = c.p;
             worst = worst.max(self.probe(k, p, worst));
-            for (t, _) in fan {
+            for ((t, _), &i) in fan.iter().zip(&scratch.corners) {
                 let tv = self.tv[*t as usize];
-                let i = tv.iter().position(|&x| x == g || x == k).unwrap_or(0);
                 let x = tv[(i + 1) % 3];
                 worst = worst.max(self.probe(x, lerp(p, self.pos[x as usize], 0.5), worst));
                 // Open fans: the last corner of a border triangle has no
@@ -1856,10 +1897,11 @@ impl Work {
         let Some(bvh) = &self.rbvh else {
             return true;
         };
-        FAN.with(|f| {
-            let mut fan = f.borrow_mut();
-            self.build_fan(pl, c.p, &mut fan);
-            for (t, p) in fan.iter() {
+        GUARD.with(|f| {
+            let fan = &mut *f.borrow_mut();
+            self.build_fan(pl, fan);
+            fan.place(c.p);
+            for (t, p) in &fan.tris {
                 let n = cross(sub(p[1], p[0]), sub(p[2], p[0]));
                 let q = [
                     (p[0][0] + p[1][0] + p[2][0]) / 3.0,
@@ -2370,8 +2412,8 @@ impl Work {
 
     /// An entry carrying a cost measured at the current geometry.
     #[inline]
-    fn trusted(&self, e: &Entry) -> bool {
-        e.tag & EXACT != 0 && e.ver == self.ver(e.a, e.b)
+    fn trusted(&self, e: &Entry, ver: u32) -> bool {
+        e.tag & EXACT != 0 && ver == self.ver(e.a, e.b)
     }
 
     /// Slots of the plan cache (a power of two).
@@ -2484,8 +2526,7 @@ impl Work {
             // the pop measures it once more instead of trusting it.
             let mut en = self.entry(e.a, e.b, cost);
             en.tag |= EXACT | (j << 29);
-            en.ver = self.ver(e.a, e.b);
-            mheap.push(Measured(en));
+            mheap.push(Measured(en, self.ver(e.a, e.b)));
         }
         self.batch = batch;
         self.batch_out = out;
@@ -2504,28 +2545,36 @@ impl Work {
             a,
             b,
             tag: self.tag(a, b),
-            ver: 0,
         }
     }
 
     fn build_heap(&self) -> RadixHeap {
         let edges = self.all_edges();
-        let mut costs = vec![f64::NAN; edges.len()];
-        par_chunks_fill(&mut costs, 1024, |ci, out| {
-            for (i, c) in out.iter_mut().enumerate() {
+        // Store only the final f32 keys. NONE is above +infinity.
+        let mut keys = vec![NONE; edges.len()];
+        par_chunks_fill(&mut keys, 1024, |ci, out| {
+            for (i, key) in out.iter_mut().enumerate() {
                 let (a, b) = edges[ci * 1024 + i];
                 if let Some(p) = self.plan(a, b) {
-                    *c = p.est;
+                    if !p.est.is_nan() {
+                        *key = key_of(p.est);
+                    }
                 }
             }
         });
-        let entries: Vec<Entry> = edges
-            .iter()
-            .zip(&costs)
-            .filter(|(_, c)| !c.is_nan())
-            .map(|(&(a, b), &c)| self.entry(a, b, c))
-            .collect();
-        RadixHeap::from_vec(entries)
+        let min = keys.iter().copied().min().unwrap_or(NONE);
+        let mut heap = RadixHeap::new(if min == NONE { 0 } else { min });
+        for ((a, b), key) in edges.into_iter().zip(keys) {
+            if key != NONE {
+                heap.push(Entry {
+                    key,
+                    a,
+                    b,
+                    tag: self.tag(a, b),
+                });
+            }
+        }
+        heap
     }
 
     /// Collapses edges until at most `target` triangles are left, the cheapest
@@ -2549,11 +2598,11 @@ impl Work {
                 let from_m = mheap
                     .peek()
                     .is_some_and(|m: &Measured| m.0.cost() <= heap.peek_cost());
-                let e = if from_m {
-                    mheap.pop().expect("peeked").0
+                let Measured(e, ver) = if from_m {
+                    mheap.pop().expect("peeked")
                 } else {
                     match heap.pop() {
-                        Some(e) => e,
+                        Some(e) => Measured(e, 0),
                         None => break,
                     }
                 };
@@ -2566,7 +2615,7 @@ impl Work {
                 {
                     continue;
                 }
-                let trusted = guard && self.trusted(&e);
+                let trusted = guard && self.trusted(&e, ver);
                 // Queue keys of the guard are estimates: only a measured
                 // cost ends an error-bounded run.
                 let real = if trusted && e.tag & FLIPOK != 0 {
@@ -2660,8 +2709,7 @@ impl Work {
                     let mut en = self.entry(e.a, e.b, c.cost);
                     if guard && !pl.vanish {
                         en.tag |= EXACT | ((best_i as u32) << 29);
-                        en.ver = self.ver(e.a, e.b);
-                        mheap.push(Measured(en));
+                        mheap.push(Measured(en, self.ver(e.a, e.b)));
                     } else {
                         heap.push(en);
                     }
@@ -2697,8 +2745,7 @@ impl Work {
                             st.flip_refused += 1;
                             let mut en = self.entry(e.a, e.b, c.cost * FLIP_PENALTY);
                             en.tag |= EXACT | FLIPOK | ((best_i as u32) << 29);
-                            en.ver = self.ver(e.a, e.b);
-                            mheap.push(Measured(en));
+                            mheap.push(Measured(en, self.ver(e.a, e.b)));
                             continue;
                         }
                     }
@@ -2779,8 +2826,7 @@ impl Work {
             st.requeued += 1;
             let mut en = self.entry(e.a, e.b, cost);
             en.tag |= EXACT | ((i as u32) << 29);
-            en.ver = self.ver(e.a, e.b);
-            mheap.push(Measured(en));
+            mheap.push(Measured(en, self.ver(e.a, e.b)));
             return Alt::Requeued;
         }
         Alt::Defer
