@@ -1835,7 +1835,7 @@ declare module "meshforge" {
     circumference?: number;
     /** cap: band straight up to the crown point (0.3..2.5 x the band's radius); 0.095 when structured is false. Default 0.115. Range >= 0.03, <= 0.3. */
     crown_height?: number;
-    /** cap: crown panels (6: two front panels with a centre seam; 5: one wide front panel, experimental: its seams hook). Default 6. Range >= 5, <= 6. */
+    /** cap: crown panels (6: two front panels with a centre seam; 5: one front panel with a top dart). Default 6. Range >= 5, <= 6. */
     panel_count?: number;
     /** cap: allowance outside the seam line in the cutting lines (the mesh is the seam line). Default 0.01. Range >= 0, <= 0.03. */
     seam_allowance?: number;

@@ -56,32 +56,54 @@ fn six_panel_pattern_has_the_drafted_sizes() {
 
 #[test]
 fn cut_lines_are_the_allowance_outside() {
-    let pat = cap_pattern(&CapParams { seam_allowance: 0.012, ..Default::default() }).unwrap();
-    let cuts = pat.cut_lines();
-    assert_eq!(cuts.len(), 6);
-    for (p, cut) in pat.panels.iter().zip(&cuts) {
-        let seam: Vec<[f64; 2]> = p
-            .edges
-            .iter()
-            .flat_map(|e| {
-                let s = sample(&e.segs, 400);
-                s[..s.len() - 1].to_vec()
-            })
-            .collect();
-        assert!(mesh2d::signed_area(cut) > mesh2d::signed_area(&seam));
-        // Every cut point is at least the allowance from the seam line
-        // (less a little for the sampling), and the bottom 1.2 cm below.
-        for q in cut {
-            let d = (0..seam.len())
-                .map(|i| mesh2d::seg_dist(*q, seam[i], seam[(i + 1) % seam.len()]))
-                .fold(f64::INFINITY, f64::min);
-            assert!(d > 0.012 - 2e-4, "{q:?} {d}");
-            assert!(d < 0.025, "{q:?} {d}");
+    for panels in [CapPanels::Five, CapPanels::Six] {
+        let pat = cap_pattern(&CapParams { panels, seam_allowance: 0.012, ..Default::default() }).unwrap();
+        let cuts = pat.cut_lines();
+        assert_eq!(cuts.len(), pat.panels.len());
+        for (p, cut) in pat.panels.iter().zip(&cuts) {
+            let seam: Vec<[f64; 2]> = p
+                .edges
+                .iter()
+                .flat_map(|e| {
+                    let s = sample(&e.segs, 400);
+                    s[..s.len() - 1].to_vec()
+                })
+                .collect();
+            assert!(mesh2d::signed_area(cut) > mesh2d::signed_area(&seam));
+            // Every cut point is at least the allowance from the seam line
+            // (less a little for the sampling), and the bottom 1.2 cm below.
+            for q in cut {
+                let d = (0..seam.len())
+                    .map(|i| mesh2d::seg_dist(*q, seam[i], seam[(i + 1) % seam.len()]))
+                    .fold(f64::INFINITY, f64::min);
+                assert!(d > 0.012 - 2e-4, "{q:?} {d}");
+                assert!(d < 0.025, "{q:?} {d}");
+            }
+            assert!(cut.iter().any(|q| (q[1] + 0.012).abs() < 1e-5));
         }
-        assert!(cut.iter().any(|q| (q[1] + 0.012).abs() < 1e-9));
+        let none = cap_pattern(&CapParams { panels, seam_allowance: 0.0, ..Default::default() }).unwrap().cut_lines();
+        assert!(none[0].iter().all(|q| q[1] >= -1e-12));
     }
-    let none = cap_pattern(&CapParams { seam_allowance: 0.0, ..Default::default() }).unwrap().cut_lines();
-    assert!(none[0].iter().all(|q| q[1] >= -1e-12));
+}
+
+#[test]
+fn cap_cut_lines_are_simple_across_crown_heights() {
+    for panels in [CapPanels::Five, CapPanels::Six] {
+        for ratio in [0.3, 0.33, 0.5, 1.0, 1.246, 1.5, 2.0, 2.5] {
+            for seam_allowance in [0.0, 0.01, 0.012, 0.03] {
+                let circumference = 0.64;
+                let crown_height = ratio * (circumference / std::f32::consts::TAU);
+                let p = CapParams { panels, circumference, crown_height, seam_allowance, ..Default::default() };
+                let pat = cap_pattern(&p).unwrap();
+                let band: f64 = pat.panels.iter().flat_map(|p| &p.edges)
+                    .filter(|e| e.finish == Finish::Hem).map(|e| edge_length(&e.segs)).sum();
+                assert!((band - circumference as f64).abs() < 1e-12);
+                for (panel, line) in pat.panels.iter().zip(pat.cut_lines()) {
+                    assert_eq!(mesh2d::outline_fault(&line), None, "{} {ratio} {seam_allowance}", panel.name);
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -133,7 +155,7 @@ fn check_cap(c: &Cap, circumference: f64, crown: Option<f64>, seam_tol: f32, p95
     // cloth's clearance less a little.
     assert_eq!(m.stand_off.len(), 4, "{m:?}");
     assert!(m.stand_off.iter().all(|q| q[1] > 0.002), "{m:?}");
-    // Sewn at most 5 % long (a five-panel back seam is 3.6 % long), short
+    // Sewn at most 5 % long, short
     // by at most `seam_tol`: the
     // smoothed crown is held a little shorter than its pattern (see
     // `CapMeasure::p95_compression`), the seams with it.
@@ -229,18 +251,78 @@ fn off_the_head_both_keep_their_shape() {
 fn five_panel_caps() {
     let five = cap(&CapParams { circumference: 0.6, crown_height: 0.1, ..small(CapPanels::Five, true) }).unwrap();
     assert_eq!(five.pattern.panels.len(), 5);
-    // The front sits lower (its panel scaled to match its seams): a lower
-    // block than asked.
-    // Its wide front panel cannot follow the dome as a gore does: its
-    // seams gather a little more and it stretches over the block (p95 0.10,
-    // at most 0.36 by the crown point).
-    check_cap(&five, 0.6, None, 0.16, 0.22);
-    let bh = five.measure.block_height;
-    assert!(bh < 0.1 && bh > 0.08, "{:?}", five.measure);
-    // Its seams hook (a drafting fault, open; `five_panel_seams_are_smooth`):
-    // not worse than measured, and named in the warnings.
-    assert!(five.measure.seam_turn_max < 170.0, "{}", five.measure.seam_turn_max);
-    assert!(five.warnings.iter().any(|w| w.starts_with("seam ") && w.contains(" turns ") && w.contains('\u{b0}')), "{:?}", five.warnings);
+    check_cap(&five, 0.6, None, 0.12, 0.22);
+    assert!((five.measure.crown_height / 0.1 - 1.0).abs() < 0.035);
+    assert!((0.095..0.1).contains(&five.measure.block_height));
+    assert!(five.measure.seam_turn_max < SEAM_TURN_WARNING as f32);
+}
+
+#[test]
+fn shallow_front_stays_close_to_the_forehead() {
+    // The head is taller than the requested crown. Check the gap at
+    // the lower forehead where the cap still fits the form.
+    let p = CapParams { crown_height: 0.03, ..small(CapPanels::Five, true) };
+    let c = cap(&p).unwrap();
+    let gaps = &c.measure.stand_off;
+    assert!(gaps.len() >= 2);
+    // On the head at its clearance (CLEAR, 3 mm): 3.0 and 3.2 mm measured
+    // at 18 and 37 mm up (1,500 vertices). Under 1.5 mm the cloth would be
+    // inside the clearance (towards poking through); over 4.5 mm it stands
+    // off.
+    assert!(gaps[..2].iter().all(|q| (0.0015..0.0045).contains(&q[1])), "{gaps:?}");
+}
+
+#[test]
+fn five_panel_dart_preserves_the_band_and_centre_length() {
+    for crown_height in [0.03, 0.095, 0.115, 0.22] {
+        let p = CapParams { panels: CapPanels::Five, crown_height, ..Default::default() };
+        let pat = cap_pattern(&p).unwrap();
+        assert!(pat.check_seams(true).unwrap().is_empty());
+        let band: f64 = pat.panels.iter().flat_map(|p| &p.edges)
+            .filter(|e| e.finish == Finish::Hem).map(|e| edge_length(&e.segs)).sum();
+        assert!((band - p.circumference as f64).abs() < 1e-12);
+        let edges = &pat.panels[0].edges;
+        assert!((edge_length(&edges[0].segs) + edge_length(&edges[5].segs) - band / 3.0).abs() < 1e-12);
+        // Both Bézier tangents are horizontal. Also bound the turn
+        // seen by sewing with roughly 6 mm between samples.
+        let Seg::Cubic(_, r, _, _) = edges[0].segs[0] else { panic!() };
+        let Seg::Cubic(_, _, l, _) = edges[5].segs[0] else { panic!() };
+        assert!(l[0] < 0.0 && r[0] > 0.0 && l[1] == 0.0 && r[1] == 0.0);
+        let q = sample(&edges[0].segs, 16)[1];
+        assert!(2.0 * q[1].atan2(q[0]).abs().to_degrees() < 5.0);
+        assert_eq!(pat.seams.last().unwrap(), &Seam { a: (0, 2), b: (0, 3) });
+        let apex = edges[3].segs[0].start();
+        let tip = edges[2].segs[0].start();
+        assert!(apex[0] == 0.0 && apex[1] > 0.0 && tip[0] > 0.0 && tip[1] > apex[1]);
+        let centre = apex[1] + edge_length(&edges[2].segs);
+        assert!((centre - edge_length(&pat.panels[1].edges[1].segs)).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn five_panel_positions_are_deterministic() {
+    let p = small(CapPanels::Five, true);
+    let a = cap(&p).unwrap();
+    let b = cap(&p).unwrap();
+    assert_eq!(a.positions, b.positions);
+    assert_eq!(a.triangles, b.triangles);
+    assert_eq!(a.measure.pattern_circumference, p.circumference);
+    assert!((a.measure.crown_height / p.crown_height - 1.0).abs() < 0.035);
+    assert!((0.95..1.0).contains(&(a.measure.block_height / p.crown_height)));
+    let s = &a.sewn;
+    let tip = |pi: usize, ei: usize| s.panel_vertex[pi][*s.edge_points[pi][ei].last().unwrap() as usize];
+    assert_eq!(tip(0, 1), tip(0, 3));
+    assert!((1..5).all(|i| tip(i, 1) == tip(0, 1)));
+    // The smooth hem and 25% dart change the five-panel triangulation and
+    // sewn positions. Re-pinned on cap-fit's base (98a177c9b5332bed before):
+    // the head settle now rests at the flat pattern (Cap::cloth_rest), which
+    // moves every cap, as it moved the six-panel CAP_HASH.
+    let bits: Vec<_> = a.positions.iter().flat_map(|q| q.map(f32::to_bits)).collect();
+    let h = format!("{:016x}", fnv_bits(&bits));
+    if std::env::var_os("MESHFORGE_PRINT_HASHES").is_some() {
+        println!("CAP_FIVE_POS_FNV {h}");
+    }
+    assert_eq!(h, "f7c150e6527549e9");
 }
 
 #[test]
@@ -453,18 +535,24 @@ fn six_panel_seams_are_smooth() {
     }
 }
 
-/// Five panels: the scaled 120° front panel's seams hook at two vertices
-/// (by the band, where the seam tucks below y = 0, and near the top):
-/// 134° structured and 154° soft measured at 3,000 vertices. A drafting
-/// fault of the wide front panel (its sides' length is spread differently
-/// up the height than its neighbours', and the five tips do not add up to
-/// 360°); open.
 #[test]
-#[ignore]
 fn five_panel_seams_are_smooth() {
     for p in [CapParams { panels: CapPanels::Five, ..Default::default() }, CapParams { panels: CapPanels::Five, ..CapParams::soft() }] {
         let c = cap(&p).unwrap();
-        assert!(c.measure.seam_turn_max < 30.0, "{:?}", c.measure);
+        // Check the outer front seams and the dart more tightly.
+        let limit = if p.structured { 35.0 } else { 30.0 };
+        assert!(c.measure.seam_turn_max < limit, "{:?}", c.measure);
+        let xs: Vec<_> = c.positions.iter().map(|q| q.map(f64::from)).collect();
+        let front: Vec<Vec<u32>> = c.pattern.seams.iter()
+            .filter(|s| s.a.0 == 0 || s.b.0 == 0)
+            .map(|s| c.sewn.edge_points[s.a.0][s.a.1].iter().map(|&l| c.sewn.panel_vertex[s.a.0][l as usize]).collect())
+            .collect();
+        assert_eq!(front.len(), 3);
+        assert!(seam_turn(&xs, &front) < 25.0);
+        // Measured 2.2% low structured and 4.5% low soft on the head.
+        let tolerance = if p.structured { 0.035 } else { 0.05 };
+        assert!((c.measure.crown_height / p.crown_height - 1.0).abs() < tolerance);
+        assert!((0.95..1.0).contains(&(c.measure.block_height / p.crown_height)));
     }
 }
 
@@ -508,6 +596,27 @@ fn a_finer_cap_is_the_same_cap() {
     assert!(mean < 5e-4 && p95 < 1e-3, "mean {mean} p95 {p95}");
 }
 
+/// A five-panel cap above 3,000 vertices is the 3,000-vertex one carried
+/// over, dart front included (9,000 against 3,000: crown height within
+/// 0.01 mm, the fine crown on the coarse one's surface).
+#[test]
+fn a_finer_five_panel_cap_is_the_same_cap() {
+    let a = cap(&CapParams { panels: CapPanels::Five, ..Default::default() }).unwrap();
+    let b = cap(&CapParams { panels: CapPanels::Five, target_vertices: 9000, ..Default::default() }).unwrap();
+    assert!(b.positions.len() > 2 * a.positions.len());
+    let (ma, mb) = (&a.measure, &b.measure);
+    assert!((ma.crown_height - mb.crown_height).abs() < 1e-3, "{} {}", ma.crown_height, mb.crown_height);
+    assert!((ma.seam_turn_max - mb.seam_turn_max).abs() < 10.0, "{} {}", ma.seam_turn_max, mb.seam_turn_max);
+    assert!((ma.back_head_contact - mb.back_head_contact).abs() < 0.1, "{} {}", ma.back_head_contact, mb.back_head_contact);
+    assert!((ma.circumference - mb.circumference).abs() < 1e-3 * ma.circumference);
+    assert!(b.warnings.is_empty(), "{:?}", b.warnings);
+    let col = ClothCollider::from_triangles(a.positions.clone(), a.triangles.clone()).unwrap();
+    let mut d: Vec<f32> = b.positions.iter().map(|&p| col.query(p, 1.0).map_or(1.0, |h| h.signed_distance.abs())).collect();
+    d.sort_by(f32::total_cmp);
+    let (mean, p95) = (d.iter().sum::<f32>() / d.len() as f32, d[d.len() * 95 / 100]);
+    assert!(mean < 5e-4 && p95 < 1e-3, "mean {mean} p95 {p95}");
+}
+
 /// An oval band: the cap takes its shape and keeps the pattern's length.
 #[test]
 fn an_oval_band_shapes_an_oval_cap() {
@@ -533,6 +642,31 @@ fn an_oval_band_shapes_an_oval_cap() {
     // Round is cap_from_pattern, bit for bit.
     let r = cap_from_pattern_on(&pat, true, 1500, &BandShape::Round).unwrap();
     assert_eq!(r, cap_from_pattern(&pat, true, 1500).unwrap());
+}
+
+/// The five-panel front (curved hem in the pattern, dart at the crown)
+/// on an oval band: the hem's curve is the flat pattern's, the band's shape
+/// is where the sewn band goes, so the two compose.
+#[test]
+fn a_five_panel_cap_on_an_oval_band() {
+    let pat = cap_pattern(&CapParams { circumference: 0.6449, target_vertices: 1500, panels: CapPanels::Five, ..Default::default() }).unwrap();
+    let c = cap_from_pattern_on(&pat, true, 1500, &BandShape::Oval { half_x: 0.095, half_z: 0.110 }).unwrap();
+    assert!((c.band_scale - 1.0).abs() < 3e-3, "{}", c.band_scale);
+    // Not turned: the band starts at centre front (the hem's middle), at the
+    // oval's front, [0, 0, 0.110].
+    let f = c.positions[c.band[0] as usize];
+    assert!(f[0].abs() < 1e-4 && f[1].abs() < 1e-4 && (f[2] - 0.110).abs() < 1e-3, "{f:?}");
+    let (mut wx, mut wz) = (0.0f32, 0.0f32);
+    for &v in &c.band {
+        let q = c.positions[v as usize];
+        assert!(q[1].abs() < 1e-4, "{q:?}");
+        wx = wx.max(q[0].abs());
+        wz = wz.max(q[2].abs());
+    }
+    assert!((wx - 0.095).abs() < 2e-3 && (wz - 0.110).abs() < 2e-3, "{wx} {wz}");
+    assert!((c.measure.circumference - 0.6449).abs() < 3e-3, "{}", c.measure.circumference);
+    assert!(c.measure.seam_turn_max < SEAM_TURN_WARNING as f32, "{}", c.measure.seam_turn_max);
+    assert!(pat.seam_mismatches().unwrap().is_empty());
 }
 
 /// Splits a cubic at `t`: (start part, end part).
