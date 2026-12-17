@@ -325,7 +325,7 @@ fn pick_pins(cm: &ChartMesh) -> (u32, u32) {
     }
 }
 
-/// Largest `t` in `(0, 1]`-scaled terms before some triangle's area hits zero
+/// First area zero if it can limit the guarded unit step
 /// along `uv + t·d` (Smith & Schaefer 2015). `f64::INFINITY` if none.
 fn max_step(cm: &ChartMesh, frames: &[Option<[V2; 3]>], uv: &[V2], d: &[V2]) -> f64 {
     let mut tmax = f64::INFINITY;
@@ -341,6 +341,11 @@ fn max_step(cm: &ChartMesh, frames: &[Option<[V2; 3]>], uv: &[V2], d: &[V2]) -> 
         let c0 = cross2(p, q);
         let c1 = cross2(p, dq) + cross2(dp, q);
         let c2 = cross2(dp, dq);
+        // Only roots through 1/0.9 can shorten the step. Bound the
+        // area change all the way to t=2 before solving the quadratic.
+        if c0 > 2.0 * c1.abs() + 4.0 * c2.abs() {
+            continue;
+        }
         if let Some(r) = smallest_positive_root(c2, c1, c0) {
             tmax = tmax.min(r);
         }
