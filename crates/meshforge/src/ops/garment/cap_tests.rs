@@ -313,7 +313,11 @@ fn five_panel_positions_are_deterministic() {
     assert!((1..5).all(|i| tip(i, 1) == tip(0, 1)));
     // The smooth hem and 25% dart change the five-panel triangulation and sewn positions.
     let bits: Vec<_> = a.positions.iter().flat_map(|q| q.map(f32::to_bits)).collect();
-    assert_eq!(format!("{:016x}", fnv_bits(&bits)), "98a177c9b5332bed");
+    let h = format!("{:016x}", fnv_bits(&bits));
+    if std::env::var_os("MESHFORGE_PRINT_HASHES").is_some() {
+        println!("CAP_FIVE_POS_FNV {h}");
+    }
+    assert_eq!(h, "98a177c9b5332bed");
 }
 
 #[test]
