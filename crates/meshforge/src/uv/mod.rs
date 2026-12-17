@@ -711,13 +711,8 @@ fn project_and_split(
     opts: &UnwrapOptions,
     report: &mut UnwrapReport,
 ) -> Vec<(ChartMesh, Vec<V2>)> {
-    let nm = project::Normals::new(ctx);
-    let charts = project::project_charts(
-        ctx,
-        &nm,
-        opts.angle_limit_deg as f64,
-        opts.area_weight as f64,
-    );
+    let (nm, charts) =
+        project::project_charts(ctx, opts.angle_limit_deg as f64, opts.area_weight as f64);
     // Faces tilted further than this from their chart's direction are
     // peeled off into their own charts (bounds the worst stretch).
     let cap = (0.5 * opts.angle_limit_deg as f64 * 1.35).min(85.0);

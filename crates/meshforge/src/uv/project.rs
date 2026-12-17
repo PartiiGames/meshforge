@@ -64,14 +64,12 @@ pub(crate) struct Normals {
     pub area: Vec<f64>,
     /// Per triangle of `Ctx::tris`: unit normal (zero if degenerate).
     pub tri: Vec<V3>,
-    /// Per triangle: area.
-    pub tri_area: Vec<f64>,
     /// `tri[tri_start[f]..tri_start[f + 1]]` belong to face slot `f`.
     tri_start: Vec<u32>,
 }
 
 impl Normals {
-    pub fn new(ctx: &Ctx) -> Self {
+    fn new(ctx: &Ctx) -> (Self, Vec<f64>) {
         let m = ctx.mesh;
         let n = m.face_slots();
         let mut face = vec![[0.0; 3]; n];
@@ -91,13 +89,15 @@ impl Normals {
             area[f.index()] = 0.5 * len3(s);
             face[f.index()] = norm3(s);
         }
-        Normals {
-            face,
-            area,
-            tri,
+        (
+            Normals {
+                face,
+                area,
+                tri,
+                tri_start: ctx.tri_start.clone(),
+            },
             tri_area,
-            tri_start: ctx.tri_start.clone(),
-        }
+        )
     }
 
     /// Triangle indices of face `f`.
@@ -112,7 +112,7 @@ impl Normals {
     pub fn worst(&self, f: FaceId, d: V3) -> f64 {
         let mut w = f64::INFINITY;
         for t in self.tris_of(f) {
-            if self.tri_area[t] > 0.0 && dot3(self.tri[t], self.tri[t]) > 0.5 {
+            if dot3(self.tri[t], self.tri[t]) > 0.5 {
                 w = w.min(dot3(self.tri[t], d));
             }
         }
@@ -227,10 +227,12 @@ pub(crate) fn directions(normal: &[V3], weight: &[f64], cos_half: f64) -> Vec<V3
 /// returns the charts with their cluster direction.
 pub(crate) fn project_charts(
     ctx: &mut Ctx,
-    nm: &Normals,
     angle_limit_deg: f64,
     area_weight: f64,
-) -> Vec<(Vec<FaceId>, V3)> {
+) -> (Normals, Vec<(Vec<FaceId>, V3)>) {
+    // Reuse triangle areas for histogram weights. A zero-area triangle
+    // already has a zero normal, so later tilt tests only need normals.
+    let (nm, mut weight) = Normals::new(ctx);
     let m = ctx.mesh;
     let nf = m.face_slots();
     let half = (0.5 * angle_limit_deg).to_radians();
@@ -239,7 +241,6 @@ pub(crate) fn project_charts(
     let mean_area = nm.area.iter().sum::<f64>() / live;
     // Histogram samples are triangles, so non-planar faces are covered too;
     // a face's weight is shared by its triangles in proportion to area.
-    let mut weight = vec![0.0; nm.tri.len()];
     for f in m.faces() {
         let a = nm.area[f.index()];
         let fw = if mean_area > 0.0 {
@@ -248,14 +249,17 @@ pub(crate) fn project_charts(
             1.0
         };
         let ts = nm.tris_of(f);
-        let sum: f64 = nm.tri_area[ts.clone()].iter().sum();
+        let sum: f64 = weight[ts.clone()].iter().sum();
         if sum > 0.0 {
             for t in ts {
-                weight[t] = fw * nm.tri_area[t] / sum;
+                weight[t] = fw * weight[t] / sum;
             }
+        } else {
+            weight[ts].fill(0.0);
         }
     }
     let dirs = directions(&nm.tri, &weight, cos_half);
+    drop(weight);
     // Per face: the direction that keeps its most tilted triangle flattest
     // (faces without a normal get their own chart).
     const NODIR: u32 = u32::MAX;
@@ -386,7 +390,7 @@ pub(crate) fn project_charts(
         };
         out.push((faces, d));
     }
-    out
+    (nm, out)
 }
 
 /// The projection direction for a chart: its area-weighted mean normal, or
@@ -401,7 +405,7 @@ pub(crate) fn chart_direction(faces: &[FaceId], nm: &Normals, cluster: V3) -> V3
     for f in faces {
         s = add3(s, scale3(nm.face[f.index()], nm.area[f.index()]));
         for t in nm.tris_of(*f) {
-            if nm.tri_area[t] > 0.0 && dot3(nm.tri[t], nm.tri[t]) > 0.5 {
+            if dot3(nm.tri[t], nm.tri[t]) > 0.5 {
                 tn.push(nm.tri[t]);
             }
         }
