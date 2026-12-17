@@ -147,8 +147,10 @@ pub struct ClothState {
     pub frame: u32,
     pin_pos: Vec<Point3>,
     prev: Vec<Point3>,
+    frame_start: Vec<Point3>,
     sweep_back: bool,
     slow_frames: u32,
+    slow_substep_frames: u32,
     rest_frame: Option<u32>,
     rms_speed: f32,
     max_speed: f32,
@@ -170,8 +172,11 @@ impl ClothSim {
     /// next moving frame. Pinned and dead slots get zero velocity. The frame
     /// count and the moving-collider history stay; rest detection, the speed
     /// peak, self-collision's history, the contact weights and the
-    /// shape-matching warm starts start as in a new sim. Refused (nothing changes) if a
-    /// count is wrong or a value is not finite.
+    /// shape-matching warm starts start as in a new sim. Until the next
+    /// frame, the report's `rms_speed` is the RMS of the given velocities
+    /// (a stepped sim reports its frame's movement times the fps); the next
+    /// frame's movement is measured from `positions`. Refused (nothing
+    /// changes) if a count is wrong or a value is not finite.
     pub fn set_positions(&mut self, positions: &[Point3], velocities: Option<&[Vec3]>) -> Result<(), ClothError> {
         let n = self.x.len();
         check_points("positions", positions, n)?;
@@ -180,6 +185,8 @@ impl ClothSim {
         }
         self.x.copy_from_slice(positions);
         self.prev.copy_from_slice(positions);
+        // The next frame's movement (its RMS speed) is measured from here.
+        self.frame_start.copy_from_slice(positions);
         for &p in &self.pinned {
             self.pin_pos[p as usize] = positions[p as usize];
         }
@@ -212,6 +219,7 @@ impl ClothSim {
         self.max_speed = max.sqrt();
         self.peak_speed = self.max_speed;
         self.slow_frames = 0;
+        self.slow_substep_frames = 0;
         self.rest_frame = None;
         if let Some(s) = self.selfc.as_mut() {
             s.forget();
@@ -243,8 +251,10 @@ impl ClothSim {
             frame: self.frame,
             pin_pos: self.pin_pos.clone(),
             prev: self.prev.clone(),
+            frame_start: self.frame_start.clone(),
             sweep_back: self.sweep_back,
             slow_frames: self.slow_frames,
+            slow_substep_frames: self.slow_substep_frames,
             rest_frame: self.rest_frame,
             rms_speed: self.rms_speed,
             max_speed: self.max_speed,
@@ -275,8 +285,10 @@ impl ClothSim {
         self.frame = s.frame;
         self.pin_pos.copy_from_slice(&s.pin_pos);
         self.prev.copy_from_slice(&s.prev);
+        self.frame_start.copy_from_slice(&s.frame_start);
         self.sweep_back = s.sweep_back;
         self.slow_frames = s.slow_frames;
+        self.slow_substep_frames = s.slow_substep_frames;
         self.rest_frame = s.rest_frame;
         self.rms_speed = s.rms_speed;
         self.max_speed = s.max_speed;

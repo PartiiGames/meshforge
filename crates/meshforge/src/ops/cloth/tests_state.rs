@@ -66,7 +66,10 @@ fn restore_then_step_is_bit_identical() {
             (7..=14)
                 .map(|f| {
                     sim.step_frame_moving(col, &[Some(&pose(&base, f))]).unwrap();
-                    hash(sim.positions()) ^ hash(sim.velocities()).rotate_left(1)
+                    let r = sim.report(&[]);
+                    hash(sim.positions())
+                        ^ hash(sim.velocities()).rotate_left(1)
+                        ^ (((r.rms_speed.to_bits() as u64) << 32) | r.max_speed.to_bits() as u64).rotate_left(2)
                 })
                 .collect()
         };
@@ -94,10 +97,17 @@ fn set_positions_then_report_matches_the_stepped_sim() {
     let (mut b, _, _, _) = skirt(&opts());
     b.set_positions(a.positions(), Some(a.velocities())).unwrap();
     let rb = b.report(&[&col[0]]);
+    // (The stepped sim's `rms_speed` is its last frame's movement; a set
+    // shape has no frame behind it, so it reports its velocities' RMS.)
     assert_eq!(
-        (rb.max_strain, rb.p95_strain, rb.penetrations, rb.max_penetration, rb.rms_speed, rb.max_speed),
-        (ra.max_strain, ra.p95_strain, ra.penetrations, ra.max_penetration, ra.rms_speed, ra.max_speed)
+        (rb.max_strain, rb.p95_strain, rb.penetrations, rb.max_penetration, rb.max_speed),
+        (ra.max_strain, ra.p95_strain, ra.penetrations, ra.max_penetration, ra.max_speed)
     );
+    let v = a.velocities();
+    let rms = (a.free.iter().map(|&i| crate::math::dot(v[i as usize], v[i as usize]) as f64).sum::<f64>()
+        / a.free.len() as f64)
+        .sqrt() as f32;
+    assert!((rb.rms_speed - rms).abs() <= 1e-3 * rms.max(1e-3), "{} vs {rms}", rb.rms_speed);
     // Without simulating: the same numbers from the rest mesh and the shape.
     let s = strain_report(&mesh, a.positions(), 5).unwrap();
     assert_eq!((s.max_strain, s.p95_strain), (ra.max_strain, ra.p95_strain));
