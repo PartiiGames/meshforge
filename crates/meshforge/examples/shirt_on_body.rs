@@ -9,7 +9,7 @@
 //! cargo run --release --example shirt_on_body [--features rayon] -- (--body BODY.glb | --capsule)
 //!     [--out DIR] [--name NAME] [--verts 6000] [--arm-deg 40] [--drop-material hair[,..]]
 //!     [--arm-bones L,R] [--elbow-bones L,R] [--fit-sleeves 1] [--sleeve-ease 1.2] [--grow-from 0.5] [--grow-from-arms 0.5]
-//!     [--armhole-scale 1] [--grow-frames 40] [--arms-first 0] [--loose-frames 45] [--settle-frames 60] [--max-frames 240] [--dz 0,2,-2,4,-4]
+//!     [--armhole-scale 1] [--cap-height 8] [--self-collision 1] [--substeps N] [--dump 0] [--grow-frames 40] [--arms-first 0] [--loose-frames 45] [--settle-frames 60] [--max-frames 240] [--dz 0,2,-2,4,-4]
 //! ```
 //!
 //! `--body`: the wearer, Y up, facing +Z, its left on +X, skinned (the
@@ -52,6 +52,7 @@ fn main() {
     let mut d = DrapeOptions::default();
     let mut po = PlaceOptions::default();
     let mut grow_arms: Option<f32> = None;
+    let mut dump = false;
     let mut dzs = vec![0.0f32, 0.02, -0.02, 0.04, -0.04];
     let mut k = 1;
     while k < a.len() {
@@ -82,6 +83,10 @@ fn main() {
             "--sleeve-ease" => po.sleeve_ease = v.parse::<f32>().unwrap() / 100.0,
             "--arms-first" => d.arms_first = v != "0",
             "--armhole-scale" => po.armhole_scale = v.parse().unwrap(),
+            "--cap-height" => po.cap_height = Some(v.parse::<f32>().unwrap() / 100.0),
+            "--self-collision" => d.cloth.self_collision = v != "0",
+            "--substeps" => d.cloth.substeps = v.parse().unwrap(),
+            "--dump" => dump = v != "0",
             "--grow-frames" => d.grow_frames = v.parse().unwrap(),
             "--loose-frames" => d.loose_frames = v.parse().unwrap(),
             "--settle-frames" => d.settle_frames = v.parse().unwrap(),
@@ -234,5 +239,11 @@ fn main() {
             )).unwrap();
         std::fs::write(format!("{dir}/shirt.obj"), obj(&dr.positions, &g.triangles)).unwrap();
         std::fs::write(format!("{dir}/shirt_placed.obj"), obj(&placed, &g.triangles)).unwrap();
+        if dump {
+            std::fs::write(format!("{dir}/shirt_half.obj"), obj(&dr.stages[0], &g.triangles)).unwrap();
+            std::fs::write(format!("{dir}/shirt_grown.obj"), obj(&dr.stages[1], &g.triangles)).unwrap();
+            let ps: Vec<String> = dr.pairs.iter().map(|p| format!("[{},{}]", p[0], p[1])).collect();
+            std::fs::write(format!("{dir}/pairs.json"), format!("[{}]\n", ps.join(","))).unwrap();
+        }
     }
 }

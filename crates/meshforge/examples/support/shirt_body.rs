@@ -572,6 +572,8 @@ pub struct PlaceOptions {
     pub fit_sleeves: bool,
     /// With `fit_sleeves`: the cuff is `TAU * (arm reach + sleeve_ease)` (m).
     pub sleeve_ease: f32,
+    /// The sleeve cap height (m; None: the pattern's default).
+    pub cap_height: Option<f32>,
     /// The shirt's armhole depth times this (a deeper armhole makes a
     /// wider sleeve at the bicep).
     pub armhole_scale: f32,
@@ -582,7 +584,7 @@ pub struct PlaceOptions {
 
 impl Default for PlaceOptions {
     fn default() -> Self {
-        PlaceOptions { fit_sleeves: true, sleeve_ease: SLEEVE_EASE, armhole_scale: 1.0, grow_from: (0.5, 0.5) }
+        PlaceOptions { fit_sleeves: true, sleeve_ease: SLEEVE_EASE, armhole_scale: 1.0, cap_height: None, grow_from: (0.5, 0.5) }
     }
 }
 
@@ -603,6 +605,9 @@ pub fn place_on_body(b: &Body, m: &Measured, target_vertices: u32, arm_deg: f32,
         tp.cuff = std::f32::consts::TAU * (m.arm_reach + o.sleeve_ease);
     }
     tp.armhole_depth *= o.armhole_scale;
+    if let Some(c) = o.cap_height {
+        tp.cap_height = c;
+    }
     let mut g = walker::tshirt_on(&cap, &tp, arm_deg).map_err(|e| e.to_string())?;
     let cj = cap.shoulder_joints();
     let aj = arm_joints(m, b, o.fit_sleeves);
@@ -668,6 +673,10 @@ pub struct Draped {
     pub self_collision_radius: Option<f32>,
     /// Centres of the first crossing triangles at the end (where they are).
     pub crossing_at: Vec<Point3>,
+    /// The crossing pairs at the end (triangle indices).
+    pub pairs: Vec<[u32; 2]>,
+    /// The shirt half way through the growth and after it.
+    pub stages: [Vec<Point3>; 2],
     /// Crossing pairs at the end by panels: (sleeve with sleeve, sleeve
     /// with front or back, front or back with front or back).
     pub crossing_panels: [usize; 3],
@@ -697,6 +706,7 @@ pub fn drape(g: &Garment, start: &[Point3], cols: &[&ClothCollider], grow: Optio
     let mut f0 = 0;
     let c_start = crossings_triangles(start, &g.triangles).len();
     let mut c_half = c_start;
+    let mut half = start.to_vec();
     if let Some(b) = grow {
         let (r0, a0) = d.grow_from;
         let mut mc = vec![ClothCollider::from_triangles_moving(b.grown(r0, a0), b.triangles.clone()).ok_or("body has no triangles")?];
@@ -712,10 +722,12 @@ pub fn drape(g: &Garment, start: &[Point3], cols: &[&ClothCollider], grow: Optio
             f0 += 1;
             if k + 1 == d.grow_frames / 2 {
                 c_half = crossings_triangles(sim.positions(), &g.triangles).len();
+                half = sim.positions().to_vec();
             }
         }
     }
     let c_grown = crossings_triangles(sim.positions(), &g.triangles).len();
+    let grown = sim.positions().to_vec();
     let f1 = f0 + sim.run(d.loose_frames, false, cols).map_err(|e| e.to_string())?;
     let c_loose = crossings_triangles(sim.positions(), &g.triangles).len();
     let mesh = Mesh::from_triangles(sim.positions(), &flat).map_err(|e| e.to_string())?;
@@ -763,7 +775,7 @@ pub fn drape(g: &Garment, start: &[Point3], cols: &[&ClothCollider], grow: Optio
     }
     poke_at.sort_by(|a, b| b.1.total_cmp(&a.1));
     poke_at.truncate(50);
-    Ok(Draped { positions, frames: f1 + f2, rest_frame: sim.rest_frame(), report, crossings, crossings_track: [c_start, c_half, c_grown, c_loose, crossings], self_collision_radius, crossing_at, crossing_panels, poke_through: poke, poke_at, max_inside })
+    Ok(Draped { positions, frames: f1 + f2, rest_frame: sim.rest_frame(), report, crossings, crossings_track: [c_start, c_half, c_grown, c_loose, crossings], self_collision_radius, crossing_at, pairs, stages: [half, grown], crossing_panels, poke_through: poke, poke_at, max_inside })
 }
 
 /// Nearest hit of a ray (unit `d`) with the triangles, within `max_t`.
