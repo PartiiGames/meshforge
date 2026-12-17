@@ -225,8 +225,7 @@ fn patch_path_layouts_are_pinned_and_thread_independent() {
         (
             "sphere256x128",
             || Mesh::uv_sphere(1.0, 256, 128),
-            // Re-pinned for polar caps and stereographic sector projection.
-            0x5ca924173504b13b,
+            0x23b25ba5fe30eaa2,
             false,
         ),
         (

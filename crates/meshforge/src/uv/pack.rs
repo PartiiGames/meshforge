@@ -68,9 +68,6 @@ pub(crate) enum PackEffort {
     /// raster layout (seam charts at the standard quality: many irregular
     /// charts nest into each other's gaps, which rectangles lose).
     FastRaster,
-    /// Regular spherical sectors can fill a narrower atlas. Search those
-    /// widths in the same parallel round as the two base strategies.
-    Sectors,
 }
 
 pub(crate) struct PackOutput {
@@ -307,7 +304,7 @@ pub(crate) fn pack(
     let per_chart = match effort {
         PackEffort::Full | PackEffort::Thorough => 1500.0,
         PackEffort::Fast => 600.0,
-        PackEffort::FastRaster | PackEffort::Sectors => 300.0,
+        PackEffort::FastRaster => 300.0,
     };
     // (Thorough, the standard quality: a smaller floor; few-chart layouts
     // are cheap at 150k texels and pack as well on the uv_quality inputs.)
@@ -391,7 +388,7 @@ fn search(
     // Width refinements and the coarse x step (footprint / stride_div).
     let (refinements, stride_div) = match effort {
         PackEffort::Full | PackEffort::Thorough => (6, 8),
-        PackEffort::Fast | PackEffort::FastRaster | PackEffort::Sectors => {
+        PackEffort::Fast | PackEffort::FastRaster => {
             strategies.retain(|&(oi, sc)| oi < 2 && sc == Scoring::Growth);
             (3, 4)
         }
@@ -454,20 +451,11 @@ fn search(
     // (project charts) keeps the chain: it packs those tighter. Wide
     // margins and the degraded last attempt also keep the chain alone, so
     // their work stays that of one ordinary search.
-    let fast = matches!(effort, PackEffort::FastRaster | PackEffort::Sectors)
-        && !degrade
-        && m0 as f64 <= FAST_WIDTHS_MAX_MARGIN_TEXELS;
+    let fast =
+        effort == PackEffort::FastRaster && !degrade && m0 as f64 <= FAST_WIDTHS_MAX_MARGIN_TEXELS;
     let mut jobs: Vec<(f64, (usize, Scoring))> = strategies.iter().map(|&st| (1.0, st)).collect();
     if fast {
-        // w0 assumes 60% occupancy. For similar-sized sectors probe up
-        // to about 80% occupancy, retaining both orders for nesting caps.
-        if effort == PackEffort::Sectors {
-            for f in [0.875, 0.9, 0.925, 0.95, 0.975] {
-                jobs.extend(strategies.iter().map(|&st| (f, st)));
-            }
-        } else {
-            jobs.extend(FAST_WIDTHS.iter().map(|&f| (f, strategies[0])));
-        }
+        jobs.extend(FAST_WIDTHS.iter().map(|&f| (f, strategies[0])));
     }
     let first: Vec<(Layout, bool, usize)> = super::par_map_each(&jobs, |&(f, (oi, sc))| {
         if f == 1.0 {

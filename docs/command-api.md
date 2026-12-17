@@ -836,13 +836,7 @@ not change.
   refinement only on charts whose conformal map stretches noticeably, and
   segments meshes of 2048 faces or more on small patches of faces. `high`
   gives the least stretch and fewest seams (no sharp-edge cuts, ARAP on
-  every chart, face-level segmentation) and is slower. For spherical meshes
-  of at least 2048 faces made of uncut quad rings with a triangle fan at
-  each end, both presets first try polar caps and sectors along the rings.
-  This can add seams. Small
-  spherical patches use conformal stereographic projection directly. If
-  the curvature or surface fit exceeds the limits, ordinary segmentation
-  runs instead.
+  every chart, face-level segmentation) and is slower.
 * `layer`: the corner layer to write (`uv0`, `uv1`, ...).
 * `use_marked_seams` (since 0.5.0): cut at the object's marked seams (`mark_seam`), in
   every method (default true).

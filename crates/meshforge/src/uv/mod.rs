@@ -86,9 +86,7 @@ pub enum ChartMode {
 }
 
 /// Speed/quality preset of [`unwrap`] (auto and seam charts; project mode
-/// ignores it). Both presets try a regular partition on spherical, uncut
-/// quad rings with triangle fans at both ends from 2048 faces. The
-/// partition must pass the usual curvature and developable fit checks.
+/// ignores it).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum UvQuality {
     /// The default: no worse than Blender's Smart UV Project on stretch
@@ -102,7 +100,7 @@ pub enum UvQuality {
     /// charts are packed with a wider search on a smaller raster.
     #[default]
     Standard,
-    /// Outside the spherical fast path, face-level segmentation without the
+    /// Least stretch and fewest seams: face-level segmentation without the
     /// sharp-edge cuts and ARAP on every chart (up to
     /// [`UnwrapOptions::arap_iterations`]). Slower.
     High,
@@ -880,11 +878,7 @@ fn flatten_charts(
             Some((pins, old)) if pin_targets(&ready[i], pins, old).1 >= 2 => {
                 Solved::Whole(Vec::new())
             }
-            _ => c
-                .ring_center
-                .and_then(|center| param::stereographic(&ready[i], center))
-                .map(Solved::Whole)
-                .unwrap_or_else(|| solve_chart(c, &ready[i], &popts)),
+            _ => solve_chart(c, &ready[i], &popts),
         });
         let mut slots: Vec<Option<Solved>> = (0..ready.len()).map(|_| None).collect();
         for (&i, r) in by_size.iter().zip(solved) {
@@ -1170,11 +1164,10 @@ fn finish(
         // 40.1%).
         // Few charts keep the thorough search.
         pack::PackEffort::FastRaster
-    } else if ctx.ring_center.is_some() {
-        pack::PackEffort::Sectors
     } else if opts.quality == UvQuality::Standard {
         pack::PackEffort::Thorough
     } else {
+        // High: the packing search as before the quality presets.
         pack::PackEffort::Full
     };
     let n_free = pcs.len();
