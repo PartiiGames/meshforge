@@ -66,6 +66,7 @@ mod selfcol;
 mod target;
 mod shape;
 pub mod shape_metrics;
+mod state;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 
@@ -74,6 +75,7 @@ pub use crossings::{
     crossings, crossings_capped, crossings_triangles, crossings_triangles_capped, Crossings, CROSSING_MAX_TESTS,
     CROSSING_VISITS_PER_TEST,
 };
+pub use state::{strain_report, ClothState, StrainReport};
 pub use presets::{fabric_preset, FabricPreset, FABRIC_PRESETS};
 pub use rest::{BendModel, ClothRest, RestBend, RestMetric, RestPanels, SeamLength};
 pub use target::{ClothTarget, TargetDistance};
@@ -634,6 +636,10 @@ pub struct ClothSim {
     selfc: Option<selfcol::SelfCollision>,
     /// The opt-in stiff-cloth solver parts (`None`: off).
     stiff: Option<Box<Stiff>>,
+    /// Fingerprint of the cloth's build (slots, masses, pins, edges and
+    /// constraints with their rest values), so [`ClothSim::restore`] refuses
+    /// a state of another cloth with the same counts.
+    topo: u64,
     /// The pull towards a target surface (`None`: off).
     target: Option<Box<target::TargetPull>>,
 }
@@ -1299,10 +1305,21 @@ impl ClothSim {
         };
         drop(geo);
         let (blocks, small_blocks) = stretch_blocks(&stretch, n);
+        let topo = state::fingerprint(
+            n,
+            &w,
+            &pinned_v,
+            &edges,
+            stretch.iter().map(|c| (c.i, c.j, c.rest)),
+            bend.items.iter().map(|c| (c.v, c.rest)),
+        );
         let target = match &opts.target {
             Some(t) => target::TargetPull::new(t, &free, n)?.map(Box::new),
             None => None,
         };
+        // The stored options drop the target, so its build goes into the
+        // fingerprint: `restore` refuses a state from another target.
+        let topo = state::with_target(topo, opts.target.as_ref());
         Ok(ClothSim {
             // The scales are baked into the constraints above; the stored
             // options don't keep the per-vertex vectors.
@@ -1344,6 +1361,7 @@ impl ClothSim {
             plane_reach: Vec::new(),
             selfc,
             stiff,
+            topo,
             target,
         })
     }
@@ -2261,29 +2279,8 @@ impl ClothSim {
     /// [`ClothSim::report`] listing the `worst` edges furthest from their
     /// rest length (0: none).
     pub fn report_worst(&self, colliders: &[&ClothCollider], worst: usize) -> ClothReport {
-        let edge = |&(a, b, l): &(u32, u32, f32)| {
-            let length = length(sub(self.x[b as usize], self.x[a as usize]));
-            EdgeStrain { a, b, rest: l, length, strain: length / l - 1.0 }
-        };
-        let rested = || self.edges.iter().filter(|e| e.2 > 0.0);
-        let (mut max_stretch, mut max_compression) = (0.0f32, 0.0f32);
-        let mut strain: Vec<f32> = rested()
-            .map(|e| {
-                let s = edge(e).strain;
-                max_stretch = max_stretch.max(s);
-                max_compression = max_compression.min(s);
-                s.abs()
-            })
-            .collect();
-        // The per-edge list only when some are asked for.
-        let worst_edges = if worst == 0 { Vec::new() } else { worst_edges(rested().map(edge).collect(), worst) };
-        strain.sort_unstable_by(f32::total_cmp);
-        let max_strain = strain.last().copied().unwrap_or(0.0);
-        let p95_strain = if strain.is_empty() {
-            0.0
-        } else {
-            strain[((strain.len() - 1) as f32 * 0.95).round() as usize]
-        };
+        let StrainReport { max_strain, p95_strain, max_stretch, max_compression, worst_edges, .. } =
+            strain_of(&self.edges, &self.x, worst);
         let mut penetrations = 0;
         let mut max_pen = 0.0f32;
         for &i in &self.free {
@@ -2332,6 +2329,32 @@ impl ClothSim {
             target_distance: self.target.as_ref().map(|t| t.distance(&self.x, &self.free)),
         }
     }
+}
+
+/// Strain of shape `x` against the rest lengths of `edges` (mesh edges;
+/// zero-length rests skipped), with the `worst` worst edges: what
+/// [`ClothSim::report_worst`] and [`strain_report`] give.
+fn strain_of(edges: &[(u32, u32, f32)], x: &[Point3], worst: usize) -> StrainReport {
+    let signed: Vec<EdgeStrain> = edges
+        .iter()
+        .filter(|e| e.2 > 0.0)
+        .map(|&(a, b, l)| {
+            let length = length(sub(x[b as usize], x[a as usize]));
+            EdgeStrain { a, b, rest: l, length, strain: length / l - 1.0 }
+        })
+        .collect();
+    let max_stretch = signed.iter().map(|e| e.strain).fold(0.0f32, f32::max);
+    let max_compression = signed.iter().map(|e| e.strain).fold(0.0f32, f32::min);
+    let mut strain: Vec<f32> = signed.iter().map(|e| e.strain.abs()).collect();
+    let worst_edges = worst_edges(signed, worst);
+    strain.sort_unstable_by(f32::total_cmp);
+    let max_strain = strain.last().copied().unwrap_or(0.0);
+    let p95_strain = if strain.is_empty() {
+        0.0
+    } else {
+        strain[((strain.len() - 1) as f32 * 0.95).round() as usize]
+    };
+    StrainReport { edges: strain.len(), max_strain, p95_strain, max_stretch, max_compression, worst_edges }
 }
 
 /// The `n` edges of `edges` with the largest `|strain|`, largest first;
@@ -2873,5 +2896,7 @@ mod tests_rest;
 mod tests_stiff;
 #[cfg(test)]
 mod tests_report;
+#[cfg(test)]
+mod tests_state;
 #[cfg(test)]
 mod tests_target;

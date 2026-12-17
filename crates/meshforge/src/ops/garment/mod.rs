@@ -19,6 +19,9 @@
 //!   circumference and crown height ([`CapParams`], [`cap_pattern`]), or
 //!   any crown pattern ([`cap_from_pattern`]), sewn, shaped on a hat block
 //!   by the cloth solver and measured against its pattern ([`CapMeasure`]).
+//! - [`walker`]: a capsule body (an abstract mannequin) that sways or walks
+//!   in place, and a loop runner that simulates a garment on it and keeps
+//!   one seamless cycle.
 //!
 //! Units are metres; Y is up, the form faces +Z. The output is
 //! deterministic: the same input gives the same bits on every platform
@@ -30,6 +33,7 @@ mod cap_band;
 mod form;
 mod mesh2d;
 mod tshirt;
+pub mod walker;
 
 pub use cap::{
     cap, cap_from_pattern, cap_from_pattern_on, cap_pattern, BandShape, Cap, CapHead, CapMeasure, CapOffHead, CapPanels, CapParams, CapPattern,

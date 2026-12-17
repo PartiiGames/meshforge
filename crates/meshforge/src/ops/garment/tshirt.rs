@@ -69,6 +69,12 @@ pub struct TshirtParams {
     pub band: f32,
     /// Waist shaping (default [`Fit::Boxy`]).
     pub fit: Fit,
+    /// A-line: how far each side seam runs out at the hem beyond the
+    /// chest, straight from the underarm (default 0; 0..=0.15). The hem is
+    /// `4 * hem_flare` longer around than the chest (less a shaped fit's
+    /// hem inset). Rust API only for now: not in the `garment` command or
+    /// the browser runtime.
+    pub hem_flare: f32,
 }
 
 impl Default for TshirtParams {
@@ -88,6 +94,7 @@ impl Default for TshirtParams {
             target_vertices: 6000,
             band: 0.018,
             fit: Fit::Boxy,
+            hem_flare: 0.0,
         }
     }
 }
@@ -120,6 +127,7 @@ impl TshirtParams {
         r("armhole_depth", self.armhole_depth, 0.08, 0.6)?;
         r("cap_height", self.cap_height, 0.02, 0.25)?;
         r("band", self.band, 0.0, 0.08)?;
+        r("hem_flare", self.hem_flare, 0.0, 0.15)?;
         if !(500..=MAX_TSHIRT_VERTICES).contains(&self.target_vertices) {
             return Err(GarmentError::BadOption(
                 "target_vertices",
@@ -318,14 +326,14 @@ struct Waist {
 /// [`Fit::Boxy`] (no inset); else in by `waist.inset` at the waist (where
 /// the form is narrowest: [`form_waist`]) and by `waist.hem` at the hem,
 /// with vertical tangents at the hem, the waist and the underarm so the
-/// curve runs on smoothly.
-fn side_seam(ua: [f64; 2], waist: Waist) -> Vec<Seg> {
+/// curve runs on smoothly. `flare` moves the hem out (A-line).
+fn side_seam(ua: [f64; 2], waist: Waist, flare: f64) -> Vec<Seg> {
     let w = ua[0];
     if waist.inset <= 0.0 {
-        return vec![Seg::Line([w, 0.0], ua)];
+        return vec![Seg::Line([w + flare, 0.0], ua)];
     }
     let wy = waist.y;
-    let hem = [w - waist.hem, 0.0];
+    let hem = [w - waist.hem + flare, 0.0];
     let wp = [w - waist.inset, wy];
     let (k1, k2) = (0.4 * wy, 0.4 * (ua[1] - wy));
     vec![
@@ -412,7 +420,7 @@ fn form_waist(p: &TshirtParams, fit: &FormFit, depth: &DepthMap) -> Waist {
     // Every row of the seam (hem to underarm, 5 mm apart) clear of the
     // form; else both insets 10 % less, and again.
     for _ in 0..40 {
-        let pts = super::sample(&side_seam(ua, waist), 256);
+        let pts = super::sample(&side_seam(ua, waist, p.hem_flare as f64), 256);
         let mut v = 0.0;
         let mut ok = true;
         while v < ua[1] {
@@ -469,7 +477,7 @@ fn body_panel(name: &str, p: &TshirtParams, neck_depth: f64, waist: Waist) -> Pa
     );
     let drop = p.shoulder_drop as f64;
     let ua = [w, hy - p.armhole_depth as f64];
-    let side = side_seam(ua, waist);
+    let side = side_seam(ua, waist, p.hem_flare as f64);
     let wh = side_half(&super::sample(&side, 256), 0.0);
     let sp = [sw, hy - drop];
     let hps = [nw, hy];
@@ -2167,6 +2175,24 @@ mod tests {
             }
         }
         best
+    }
+
+    #[test]
+    fn hem_flare_widens_only_the_hem() {
+        let p0 = TshirtParams { target_vertices: 1500, ..Default::default() };
+        let p1 = TshirtParams { hem_flare: 0.03, ..p0.clone() };
+        let (a, b) = (tshirt_pattern(&p0).unwrap(), tshirt_pattern(&p1).unwrap());
+        let hem = |pat: &TshirtPattern| edge_length(&pat.panels[FRONT].edges[0].segs);
+        // Each panel's hem gains the flare at both ends.
+        assert!((hem(&b) - hem(&a) - 2.0 * p1.hem_flare as f64).abs() < 1e-9, "{} {}", hem(&a), hem(&b));
+        // The side seam still ends at the underarm; front and back alike.
+        let ua = |pat: &TshirtPattern| pat.panels[FRONT].edges[1].segs.last().unwrap().end();
+        assert_eq!(ua(&a), ua(&b));
+        assert_eq!(b.panels[FRONT].edges[1].segs, b.panels[BACK].edges[1].segs);
+        // Sewn and placed on the dress form; out of range is refused.
+        let g = tshirt(&p1, None).unwrap();
+        assert!(g.p95_strain < STRAIN_WARNING, "{}", g.p95_strain);
+        assert!(TshirtParams { hem_flare: 0.2, ..p0 }.validate().is_err());
     }
 
     #[test]
