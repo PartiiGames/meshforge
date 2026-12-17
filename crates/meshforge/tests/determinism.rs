@@ -229,12 +229,14 @@ fn cloth_rest_hash() -> u64 {
     cloth_rest_hash_with("")
 }
 
+#[cfg(feature = "command")]
 /// The same with the bending model picked by the start
 /// (`bend_model_from: "start"`): hinges bent at the start stay dihedral.
 fn cloth_rest_start_hash() -> u64 {
     cloth_rest_hash_with(r#","bend_model_from":"start""#)
 }
 
+#[cfg(feature = "command")]
 fn cloth_rest_hash_with(extra: &str) -> u64 {
     let batch = format!(
         r#"[{{"op":"garment","kind":"dress_form"}},{{"op":"garment","kind":"tshirt","form":"dress_form","target_vertices":600}},{{"op":"cloth_simulate","object":"tshirt","colliders":["dress_form"],"pin":{{"tag":"shoulders"}},"rest_from_pattern":true,"seam_bend_deg":10,"frames":8,"substeps":8,"until_rest":false{extra}}}]"#

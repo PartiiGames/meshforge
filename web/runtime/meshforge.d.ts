@@ -127,7 +127,7 @@ declare module "meshforge" {
     /** shrinkwrap: what moved (flipped: faces turned over; missed: project-mode vertices whose normal line missed). */
     fit?: { target: string; moved: number; max_displacement: number; flipped: number; flipped_faces?: number[]; missed?: number; degenerate?: number; self_intersections?: number };
     /** cloth_simulate: how the simulation went (strain: stretch past rest length, 0.01 = 1 %; penetrations: cloth vertices left inside a collider). */
-    cloth?: { material: string; frames: number; seconds: number; at_rest: boolean; rest_frame?: number; rms_speed: number; max_strain: number; p95_strain: number; max_stretch: number; max_compression: number; worst_edges?: ClothEdgeStrain[]; crossings?: { before: number; after: number; new: number; before_pairs: Array<[number, number]>; after_pairs: Array<[number, number]>; complete: boolean }; pinned: number; penetrations: number; max_penetration?: number; colliders?: string[]; moving?: string[]; pins_bound?: number; pin_drift?: number };
+    cloth?: { material: string; frames: number; seconds: number; at_rest: boolean; rest_frame?: number; rms_speed: number; max_strain: number; p95_strain: number; max_stretch: number; max_compression: number; worst_edges?: ClothEdgeStrain[]; crossings?: { before: number; after: number; new: number; before_pairs: Array<[number, number]>; after_pairs: Array<[number, number]>; complete: boolean }; pinned: number; penetrations: number; max_penetration?: number; target_distance?: { mean: number; p95: number; max: number }; colliders?: string[]; moving?: string[]; pins_bound?: number; pin_drift?: number };
     /** snap_to_surface: where the anchor landed, the surface normal there, the move and the turn. */
     snap?: { target: string; point: Vec3; normal: Vec3; translate: Vec3; rotation_deg: number };
     /** check_poke_through: garment vertices inside the body (deepest samples) and crossing triangle pairs. */
@@ -1772,7 +1772,7 @@ declare module "meshforge" {
     /** tree, rock: picks the variation; the same seed always builds the same mesh. Default 0. Range >= 0, <= 4294967295. */
     seed?: number;
   }
-  /** A garment sewn from a pattern, as a new object ready for cloth_simulate. tshirt: crew-neck T-shirt, front + back + two set-in sleeves (smooth outlines, even triangles, welded seams) placed around form (default: the built-in dress form with arms) with its shoulder seams on the form's shoulders and its sleeves along the form's arm shells, if any; corner UVs in pattern metres; tags front, back, sleeves, shoulders (pin those); reply garment {vertices, triangles, pins, spacing, p95_strain, max_strain, panels}. cap: a baseball cap crown (drafted, or your pattern) sewn and settled on a head form: Y up, front +Z, band at y 0; tags front, crown, band (pin it); reply garment.cap. dress_form: the built-in torso form (y 0.9..1.52, facing +Z) with arm stubs (arms false: without).
+  /** A garment sewn from a pattern, as a new object ready for cloth_simulate. tshirt: crew-neck T-shirt (front, back, set-in sleeves; corner UVs in pattern metres) placed on form (default: the built-in dress form with arms); tags front, back, sleeves, shoulders (pin those); reply garment {vertices, triangles, pins, spacing, p95_strain, max_strain, panels}. cap: a baseball cap crown (drafted, or your pattern) settled on a head form, Y up, front +Z, band at y 0; tags front, crown, band (pin it), panel:<name>; reply garment.edges, garment.cap. dress_form: the built-in torso form (y 0.9..1.52, facing +Z) with arm stubs (arms false: without).
    *  @example {"kind":"tshirt","op":"garment","target_vertices":3000} */
   export interface GarmentCommand {
     op: "garment";
@@ -1820,8 +1820,10 @@ declare module "meshforge" {
     seam_allowance?: number;
     /** cap: front panels stiffened (buckram-backed) and blocked to stand off the forehead; false: soft, the crown lies on the head. Default true. */
     structured?: boolean;
-    /** cap: your own crown pattern instead of the drafted one (seam lines, metres). Edges not in a seam must form one loop: the band. Not with panel_count, circumference or crown_height. */
-    pattern?: { panels: Array<{ name: string; edges: Array<{ name: string; points: Array<[number, number]> }> }>; seams: Array<{ a: [string, string]; b: [string, string] }>; front?: string[] };
+    /** cap: your own crown pattern instead of the drafted one (seam lines, metres). Edges not in a seam must form one loop, the band, unless the pattern's band names the band's edges (one loop or one chain; the other unsewn edges are free, an opening). Not with panel_count, circumference or crown_height. */
+    pattern?: { panels: Array<{ name: string; edges: Array<{ name: string; points: Array<[number, number]> }> }>; seams: Array<{ a: [string, string]; b: [string, string] }>; front?: string[]; band?: Array<[string, string]> };
+    /** cap: the band's shape, {oval: [half_x, half_z]} or {curve: [[x, z], ...]}, round when left out: scaled to the band's length, and the head form, the hat block and the placement follow it (an oval head: half axes about 0.095 sideways and 0.110 front to back for a 0.645 m band). The reply's garment.cap.band_scale says how it was scaled. */
+    band_shape?: { oval: [number, number] } | { curve: Array<[number, number]> };
     /** cap: refuse a pattern whose seams' two edges differ in length by more than 1 % (false: sew them, the difference eased in, and warn naming the seam and both lengths). Default false. */
     strict_seams?: boolean;
   }
@@ -2271,7 +2273,7 @@ declare module "meshforge" {
     /** Back to the bind pose (alone, without rotations). Default false. */
     reset?: boolean;
   }
-  /** Simulates object as cloth (XPBD, physical units) falling under gravity onto colliders, static or moving (collider_motion: a skeleton pose and/or rigid turn and move keyed per frame), with pin vertices held in place or bound to a moving collider (pin_to), for frames frames or until it comes to rest, and keeps the final shape (vertices move, topology stays; undo restores). Deterministic. Units: metres, kg, seconds; Y is up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, colliders, moving, pins_bound, pin_drift}.
+  /** Simulates object as cloth (XPBD) under gravity onto colliders, static or moving (collider_motion), pins held or bound to a moving collider (pin_to), for frames frames or until at rest; keeps the final shape (topology stays; undo restores). Deterministic. Metres, kg, seconds; Y up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, target_distance, colliders, moving, pins_bound, pin_drift}.
    *  @example {"colliders":["table"],"frames":96,"look":{"subdivide":1,"thickness":0.003},"object":"cloth","op":"cloth_simulate","preset":"cotton"} */
   export interface ClothSimulateCommand {
     op: "cloth_simulate";
@@ -2348,6 +2350,14 @@ declare module "meshforge" {
     seam_bend_deg?: number;
     /** Edges furthest from their rest length listed in the reply's worst_edges ({a, b: vertices, rest, length, strain = length / rest - 1}, largest |strain| first; 8 shows where it stretches most); 0: none, the list is left out (max_stretch and max_compression are always there). Default 0. Range >= 0, <= 1024. */
     worst_edges?: number;
+    /** A surface to pull the cloth onto (its mesh as shown, either side out): each substep every cloth vertex within target_max_dist is drawn towards its closest point there by a critically damped spring along that direction (implicit; it never passes the surface, motion along it is free), before the contact pass, so the cloth settles inside a given outside shape while its own lengths and bending make its folds (a garment in an approved silhouette). Reply target_distance {mean, p95, max} (m, over the free vertices). Charged as one more collider. CPU only. */
+    target_object?: string;
+    /** With target_object: the pull's rate r (1/s; stiffness r², damping 2r per unit mass; under gravity alone a vertex hangs g / r² short of the surface; 0 = off). Default 20. Range >= 0, <= 10000. */
+    target_strength?: number;
+    /** With target_object: only vertices this close to it are pulled (m). Default 0.05. Range > 0, <= 1000. */
+    target_max_dist?: number;
+    /** With target_object: [{select, weight}], multipliers (0..=1000, default 1) of target_strength on the selected vertices; later regions win where they overlap; at most 64. */
+    target_regions?: Array<{ select: Selector; weight: number }>;
     /** Count the cloth's face pairs that pass through each other before and after the run (triangles sharing an edge are not tested; coplanar overlap is not counted): reply crossings {before, after, new, new_exact, before_pairs, after_pairs, complete} (the first 16 pairs, sorted; new: pairs crossing after that did not before, a lower bound unless new_exact; complete false if a scan stopped at its cap of 16,777,216 tested pairs or 4x that many visits), and a warning if the run made new ones (or, when new is 0 but not exact, that it cannot tell). About 10 ms a scan on the default 6k-vertex shirt; charged to the call's work and memory budgets. Default false. */
     check_crossings?: boolean;
   }

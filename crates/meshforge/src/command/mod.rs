@@ -3795,6 +3795,10 @@ impl Session {
                 bend_model_from,
                 worst_edges,
                 check_crossings,
+                target_object,
+                target_strength,
+                target_max_dist,
+                target_regions,
                 #[cfg(feature = "gpu")]
                 backend,
             } => self.cloth_simulate(
@@ -3835,6 +3839,10 @@ impl Session {
                     bend_model_from,
                     worst_edges,
                     check_crossings,
+                    target_object,
+                    target_strength,
+                    target_max_dist,
+                    target_regions,
                     #[cfg(feature = "gpu")]
                     backend,
                 },
