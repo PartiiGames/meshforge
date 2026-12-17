@@ -1564,9 +1564,28 @@ fn a_union_judges_orientation_by_its_closed_shells_only() {
 #[test]
 fn sheet_settles_on_box() {
     let col = ClothCollider::new(&Mesh::cube(1.0)).unwrap();
-    let mut sim = ClothSim::new(&sheet(6, 0.4, 0.55), &[], &ClothOptions::default()).unwrap();
+    // Hold the corners just above the contact skin. Alternating stretch
+    // sweeps leave substep motion even after frame endpoints settle.
+    let opts = ClothOptions {
+        substeps: 16,
+        stretch_iterations: 1,
+        friction: 0.1,
+        rest_speed: 0.0001,
+        ..Default::default()
+    };
+    let mut sim = ClothSim::new(&sheet(6, 0.4, 0.51), &[0, 6, 42, 48], &opts).unwrap();
     assert!(sim.run_until_rest(60, &[&col]).unwrap() < 60);
-    assert!(sim.rest_frame().is_some());
+    for _ in 0..5 {
+        assert!(sim.rest_frame().is_some());
+        assert!(sim.rms_speed < opts.rest_speed);
+        let sum: f64 = sim.free.iter().map(|&i| {
+            let v = sim.v[i as usize];
+            dot(v, v) as f64
+        }).sum();
+        let speed = (sum / sim.free.len() as f64).sqrt() as f32;
+        assert!(speed >= opts.rest_speed, "substep RMS {speed}");
+        sim.step_frame(&[&col]).unwrap();
+    }
     assert!(sim.positions().iter().all(|p| (0.499..0.52).contains(&p[1])));
 }
 
