@@ -100,6 +100,13 @@ pub(super) const RINGS: u32 = 4;
 /// around high-valence vertices (an n-gon's fan centre, a cone's apex, a UV
 /// sphere's poles).
 pub(super) const RING_CAP: usize = 128;
+/// Most candidate triangles one vertex keeps with the rest exclusion
+/// ([`Exclusion::Rest`]): the nearest (by distance at the build, then
+/// triangle), so memory and the work of a substep stay bounded on any mesh.
+/// An even sheet has about 45 within `radius + margin` of a vertex; where
+/// layers meet the nearest are the other layer's.
+pub(super) const REST_CAND_CAP: usize = 64;
+
 /// Grid levels: level `L` has cells `4^L` times the base cell, and each
 /// triangle is binned at the lowest level where it spans at most three
 /// cells per axis, so a triangle costs at most 27 grid entries however
@@ -150,6 +157,9 @@ pub(super) struct SelfCollision {
     /// (not enforced, see [`SelfCollision::analyze`]).
     cand_start: Vec<u32>,
     cand: Vec<(u32, f32)>,
+    /// Most candidates a vertex keeps (the nearest): [`REST_CAND_CAP`]
+    /// with the rest exclusion, unbounded with the rings.
+    cand_cap: usize,
     /// The cloth's edges (each once, lower slot first).
     edges: Vec<[u32; 2]>,
     /// Connected piece of the cloth each vertex slot is in.
@@ -161,6 +171,15 @@ pub(super) struct SelfCollision {
     edge: f32,
     /// Substeps solved so far.
     substeps: u32,
+    /// Per triangle, its unit normal and the length of its edge cross
+    /// product (`[nx, ny, nz, |n|]`), valid while `tri_stamp[t]` is the
+    /// current solve's `solve_id` and no corner has moved in it since
+    /// (`moved[v] == solve_id`): many vertices test the same triangle, and
+    /// most never touch it.
+    tri_n: Vec<[f32; 4]>,
+    tri_stamp: Vec<u32>,
+    moved: Vec<u32>,
+    solve_id: u32,
     /// Whether the last analysis released any pair (side 0).
     released: bool,
     /// Builds so far.
@@ -203,6 +222,7 @@ impl SelfCollision {
             Exclusion::Rings => None,
             Exclusion::Rest(l) => Some(l),
         };
+        let cand_cap = if rest_links.is_some() { REST_CAND_CAP } else { usize::MAX };
         let (ring_start, ring) = match rest_links {
             None => Self::link_rings(n, links),
             Some(l) => Self::rest_rings(n, l, radius),
@@ -228,11 +248,16 @@ impl SelfCollision {
             built_at: Vec::new(),
             cand_start: Vec::new(),
             cand: Vec::new(),
+            cand_cap,
             edges,
             shell,
             region: vec![0; n],
             edge,
             substeps: 0,
+            tri_n: Vec::new(),
+            tri_stamp: Vec::new(),
+            moved: Vec::new(),
+            solve_id: 0,
             released: false,
             builds: 0,
             contacts: 0,
@@ -412,6 +437,8 @@ impl SelfCollision {
             + self.cand.capacity() * 8
             + self.edges.capacity() * 8
             + self.region.capacity()
+            + self.tri_n.capacity() * 16
+            + (self.tri_stamp.capacity() + self.moved.capacity()) * 4
     }
 
     fn rings(&self, i: u32) -> &[u32] {
@@ -673,6 +700,9 @@ impl SelfCollision {
                 }
                 let mut out: Vec<(u32, f32)> = Vec::new();
                 let mut counts: Vec<(u32, u32)> = Vec::new();
+                // One vertex's candidates: (triangle, side, distance).
+                let mut cur: Vec<(u32, f32, f32)> = Vec::new();
+                let cap = this.cand_cap;
                 let m = bx.len();
                 // Padded to whole 8-byte words for the scan below.
                 hit.clear();
@@ -700,7 +730,7 @@ impl SelfCollision {
                     for &v in this.rings(i) {
                         mark[v as usize] = tag;
                     }
-                    let first = out.len();
+                    cur.clear();
                     for (w, word) in hit.chunks_exact(8).enumerate() {
                         let mut bits = u64::from_le_bytes(word.try_into().unwrap());
                         while bits != 0 {
@@ -713,7 +743,7 @@ impl SelfCollision {
                             }
                             if let Some((dist, side)) = point_tri(p, tv.map(|v| x[v as usize])) {
                                 if dist < find2 {
-                                    out.push((t, side));
+                                    cur.push((t, side, dist));
                                 }
                             }
                         }
@@ -723,17 +753,20 @@ impl SelfCollision {
                     for &v in this.rings(i) {
                         mark[v as usize] = 0;
                     }
-                    out[first..].sort_unstable_by_key(|a| a.0);
-                    let mut w = first;
-                    for r in first..out.len() {
-                        if r == first || out[r].0 != out[w - 1].0 {
-                            out[w] = out[r];
-                            w += 1;
-                        }
+                    // By triangle, each once (a triangle binned in several
+                    // cells is found once per cell, the same each time).
+                    cur.sort_unstable_by_key(|a| a.0);
+                    cur.dedup_by_key(|a| a.0);
+                    if cur.len() > cap {
+                        // The nearest `cap` (ties by triangle: a unique
+                        // order, so the same set on any thread count).
+                        cur.select_nth_unstable_by(cap, |a, b| a.2.total_cmp(&b.2).then(a.0.cmp(&b.0)));
+                        cur.truncate(cap);
+                        cur.sort_unstable_by_key(|a| a.0);
                     }
-                    out.truncate(w);
-                    if w > first {
-                        counts.push((k, (w - first) as u32));
+                    if !cur.is_empty() {
+                        counts.push((k, cur.len() as u32));
+                        out.extend(cur.iter().map(|&(t, side, _)| (t, side)));
                     }
                 }
                 out.shrink_to_fit();
@@ -838,6 +871,21 @@ impl SelfCollision {
         let r = self.radius;
         let cap = self.radius + self.margin;
         let mut contacts = 0u32;
+        if self.tri_n.len() != self.tris.len() || self.moved.len() != x.len() {
+            self.tri_n = vec![[0.0; 4]; self.tris.len()];
+            self.tri_stamp = vec![0; self.tris.len()];
+            self.moved = vec![0; x.len()];
+            self.solve_id = 0;
+        }
+        self.solve_id = self.solve_id.wrapping_add(1);
+        if self.solve_id == 0 {
+            // Wrapped: no stamp from long ago may look current.
+            self.tri_stamp.iter_mut().for_each(|s| *s = 0);
+            self.moved.iter_mut().for_each(|s| *s = 0);
+            self.solve_id = 1;
+        }
+        let id = self.solve_id;
+        let (tris, tri_n, tri_stamp, moved) = (&self.tris, &mut self.tri_n, &mut self.tri_stamp, &mut self.moved);
         for (k, &i) in free.iter().enumerate() {
             let iu = i as usize;
             for c in &mut self.cand[self.cand_start[k] as usize..self.cand_start[k + 1] as usize] {
@@ -846,16 +894,35 @@ impl SelfCollision {
                     continue;
                 }
                 let side = if recorded > 0.0 { 1.0 } else { -1.0 };
-                let tv = self.tris[t as usize];
+                let tv = tris[t as usize];
                 let q = tv.map(|v| x[v as usize]);
-                let n = cross(sub(q[1], q[0]), sub(q[2], q[0]));
-                let nl = length(n);
+                // The unit normal from the positions as they are now (a
+                // corner moved by a contact this solve is computed again):
+                // the same bits as computing it here every time.
+                let fresh = tri_stamp[t as usize] == id && tv.iter().all(|&v| moved[v as usize] != id);
+                let [ux, uy, uz, nl] = if fresh {
+                    tri_n[t as usize]
+                } else {
+                    let n = cross(sub(q[1], q[0]), sub(q[2], q[0]));
+                    let nl = length(n);
+                    let u = scale(n, 1.0 / nl);
+                    tri_n[t as usize] = [u[0], u[1], u[2], nl];
+                    tri_stamp[t as usize] = id;
+                    [u[0], u[1], u[2], nl]
+                };
                 if !(nl > 0.0) {
                     continue;
                 }
-                let n = scale(n, side / nl);
+                // `n * (side / |n|)` is `(n / |n|) * side` exactly (side is
+                // +-1).
+                let n = scale([ux, uy, uz], side);
                 let p = x[iu];
                 let d = dot(sub(p, q[0]), n);
+                // At least `radius` off the plane on its side: no contact,
+                // and no side to follow (the vertex is not past the plane).
+                if d >= r {
+                    continue;
+                }
                 let Some(b) = bary(p, q) else {
                     continue;
                 };
@@ -865,9 +932,6 @@ impl SelfCollision {
                     if d < 0.0 {
                         c.1 = -recorded;
                     }
-                    continue;
-                }
-                if d >= r {
                     continue;
                 }
                 let wt = tv.map(|v| w[v as usize]);
@@ -886,6 +950,10 @@ impl SelfCollision {
                     continue;
                 }
                 contacts += 1;
+                moved[iu] = id;
+                for &v in &tv {
+                    moved[v as usize] = id;
+                }
                 let push = (r - d).min(cap);
                 let dl = push / denom;
                 x[iu] = add(x[iu], scale(n, w[iu] * dl));

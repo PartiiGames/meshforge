@@ -376,7 +376,9 @@ impl ClothEngine {
     /// JSON object, snake_case (`preset`, `density`, `stretch`, `shear`,
     /// `bend`, `damping`, `thickness`, `friction`, `fps`, `substeps`,
     /// `stretch_iterations`, `gravity`, `self_collision`, `self_exclusion`
-    /// (`"rings"`, the default, or `"rest"`: see
+    /// (`"rings"`, the default, or `"rest"`: creases held apart, at most
+    /// 64 candidate triangles a vertex, the nearest, so on a mesh with more
+    /// in reach a layer can still pass through; see
     /// `meshforge::ops::cloth::SelfExclusion`), `attachments`,
     /// `attachment_slack`, `solver_iterations`, `shape_stiffness`,
     /// `shape_radius`, `shape_levels`, `bend_scale`, `stretch_scale`), a

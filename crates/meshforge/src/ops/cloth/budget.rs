@@ -36,17 +36,14 @@ pub const CLOTH_SELF_BYTES_PER_VERTEX: u64 = 1792;
 /// [`super::SelfExclusion::Rest`], on top of
 /// [`CLOTH_SELF_BYTES_PER_VERTEX`]: each vertex keeps its nearby
 /// triangles in its candidate list (the ring exclusion leaves most of them
-/// out), and the old list is alive while a rebuild finds the new one.
-/// Measured with a counting allocator (tests/cloth_sim_alloc.rs,
-/// `rest_exclusion_peak_fits_the_estimate`, 24 frames onto a ball): a
-/// whole call peaks 1,048 to 1,085 bytes per vertex above the ring
-/// exclusion on 80x80 quad and triangle sheets, 1,033 on a 64x32 UV sphere
-/// crushed on the ball, 1,675 on a 1 cm sheet with a 1 km strap and 11 on
-/// a 6000-gon. Not covered: a mesh whose vertices are much closer along
-/// one direction than its contact edge (a capped 4000-segment cone, rim
-/// vertices 0.5 mm apart against a 21 mm contact edge, peaks 13,961 above
-/// the rings, about 7x this), where every vertex has hundreds of
-/// candidates.
+/// out), at most [`super::SELF_REST_CANDIDATES`] (64, the nearest), 8 bytes
+/// each, in the new list, the old one (alive while a rebuild finds the new
+/// one) and the search's per-cell results: at most 1,536 bytes on any
+/// mesh, with headroom. Measured with a counting allocator
+/// (tests/cloth_sim_alloc.rs, `rest_exclusion_peak_fits_the_estimate`, 24
+/// frames onto a ball): see that test's output for the peaks (sheets,
+/// a crushed UV sphere, a strap, a 6000-gon and a capped 4000-segment
+/// cone, whose rim vertices are 40x closer than its contact edge).
 pub const CLOTH_SELF_REST_BYTES_PER_VERTEX: u64 = 2048;
 /// Self-collision's extra work with [`super::SelfExclusion::Rest`], in
 /// vertex-substeps per vertex and substep (see [`MAX_CLOTH_WORK`]): the

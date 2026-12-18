@@ -88,6 +88,9 @@ pub use look::{apply_look, look_frames, ClothLook, LookError, LookNormals, MAX_L
 /// Most vertices self-collision excludes around one vertex beyond its
 /// direct neighbours (the deeper rings).
 pub const SELF_RING_CAP: usize = selfcol::RING_CAP;
+/// Most candidate triangles one vertex keeps with
+/// [`SelfExclusion::Rest`] (the nearest at each list build).
+pub const SELF_REST_CANDIDATES: usize = selfcol::REST_CAND_CAP;
 use collide::SurfaceBinding;
 
 use std::borrow::Borrow;
@@ -269,7 +272,14 @@ pub enum SelfExclusion {
     /// works with a pattern rest and a start already folded. On an even
     /// mesh (edges longer than the contact distance) only a vertex's own
     /// triangles are left out. More candidate pairs (each vertex has its
-    /// nearby triangles in its list), so self-collision costs more.
+    /// nearby triangles in its list), so self-collision costs more. A
+    /// vertex keeps at most [`SELF_REST_CANDIDATES`] candidates, the
+    /// nearest when its list is built, which bounds memory and work on any
+    /// mesh. Where more triangles than that are within reach (a vertex
+    /// where many layers meet, or a mesh far finer along one direction
+    /// than its contact edge, like a fan of long slivers), the farther ones
+    /// are not contacts until the next build, and a layer can pass through
+    /// there.
     Rest,
 }
 

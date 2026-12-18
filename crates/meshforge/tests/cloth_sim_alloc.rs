@@ -182,21 +182,20 @@ fn rest_exclusion_peak_fits_the_estimate() {
         q[1] += 0.8;
     }
     // The cone's rim vertices are 0.5 mm apart against a 21 mm contact
-    // edge: hundreds of candidates each, outside the estimate (13,961
-    // bytes per vertex above the rings, measured). Held under its own
-    // bound so it cannot grow unseen.
-    let cases: [(&str, Mesh, f64); 6] = [
-        ("quad sheet 80x80", sheet(80, 1.2, 0.4, false), 0.0),
-        ("triangle sheet 80x80", sheet(80, 1.2, 0.4, true), 0.0),
-        ("uv sphere 64x32 as cloth", sphere, 0.0),
-        ("6000-gon", ngon(6000, 0.3, 0.8), 0.0),
-        ("cone 4000 segments, capped", cone, 16384.0),
-        ("1 cm sheet and a 1 km strap", sheet_with_strap(1000.0), 0.0),
+    // edge: hundreds of triangles in reach of each, capped at
+    // SELF_REST_CANDIDATES.
+    let cases: [(&str, Mesh); 6] = [
+        ("quad sheet 80x80", sheet(80, 1.2, 0.4, false)),
+        ("triangle sheet 80x80", sheet(80, 1.2, 0.4, true)),
+        ("uv sphere 64x32 as cloth", sphere),
+        ("6000-gon", ngon(6000, 0.3, 0.8)),
+        ("cone 4000 segments, capped", cone),
+        ("1 cm sheet and a 1 km strap", sheet_with_strap(1000.0)),
     ];
     let est = (PER_VERTEX + SELF_PER_VERTEX + SELF_REST_PER_VERTEX) as f64;
     let mut fails = Vec::new();
-    for (name, m, bound) in &cases {
-        let lim = if *bound > 0.0 { *bound } else { est };
+    for (name, m) in &cases {
+        let lim = est;
         let rings = peak_per_vertex_with(m, &ball, true, SelfExclusion::Rings);
         let rest = peak_per_vertex_with(m, &ball, true, SelfExclusion::Rest);
         eprintln!("{name}: {} vertices; peak with self-collision {rings:.0} B/vertex (rings), {rest:.0} (rest)", m.num_vertices());

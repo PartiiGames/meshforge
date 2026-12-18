@@ -233,7 +233,8 @@ impl ClothSim {
     /// velocity is zeroed) and self-collision starts afresh (its sides are
     /// taken again at the next step), so a simulation stepped on holds the
     /// untangled cloth apart, and the cloth is no longer at rest
-    /// ([`ClothSim::rest_frame`] is cleared). A step that gains nothing
+    /// ([`ClothSim::rest_frame`] is cleared, and so are both rest counts:
+    /// `run`'s substep test and the frame test start again). A step that gains nothing
     /// changes nothing. A mesh with another vertex count is refused
     /// (`BadOption("mesh", ...)`).
     pub fn untangle<C: Borrow<ClothCollider>>(
@@ -282,6 +283,7 @@ impl ClothSim {
             // A moved cloth is not at rest any more.
             self.rest_frame = None;
             self.slow_frames = 0;
+            self.slow_substep_frames = 0;
             for (i, &m) in moved.iter().enumerate() {
                 if m {
                     self.v[i] = [0.0; 3];
@@ -753,18 +755,58 @@ mod tests {
         assert!(rep.before > 0 && rep.before_complete, "{rep:?}");
         assert_eq!((rep.after, rep.moved, rep.rounds), (rep.before, 0, 1), "{rep:?}");
         assert!(x.iter().zip(&x0).all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits)));
-        // The same through the simulation: positions, velocities and
-        // self-collision are left alone when nothing moved.
+        // The same through the simulation, after a frame (so self-collision
+        // has its lists and sides): when nothing moved, the sim steps on
+        // bit for bit as a twin that was never untangled (positions,
+        // velocities, self-collision history and rest counts left alone).
         let idx: Vec<u32> = tris.iter().flatten().copied().collect();
         let mesh = Mesh::from_triangles(&x, &idx).unwrap();
-        let opts = ClothOptions { self_collision: true, ..ClothOptions::default() };
-        let mut sim = ClothSim::with_rest(&mesh, &crate::ops::cloth::ClothRest::from_positions(rest), &[], &opts).unwrap();
+        let opts = ClothOptions { self_collision: true, gravity: [0.0; 3], ..ClothOptions::default() };
+        let rest = crate::ops::cloth::ClothRest::from_positions(rest);
         let v0: Vec<[f32; 3]> = vec![[0.1, 0.0, 0.0]; x.len()];
-        sim.set_positions(&x, Some(&v0)).unwrap();
-        let rep = sim.untangle(&mesh, none(), &o).unwrap();
+        let mut twins = [0, 1].map(|_| {
+            let mut sim = ClothSim::with_rest(&mesh, &rest, &[], &opts).unwrap();
+            sim.set_positions(&x, Some(&v0)).unwrap();
+            sim.step_frame(none()).unwrap();
+            sim
+        });
+        let (p1, v1) = (twins[0].positions().to_vec(), twins[0].velocities().to_vec());
+        let rep = twins[0].untangle(&mesh, none(), &o).unwrap();
+        assert!(rep.before > 0, "{rep:?}");
         assert_eq!((rep.after, rep.moved), (rep.before, 0), "{rep:?}");
-        assert_eq!(sim.positions(), &x[..]);
-        assert_eq!(sim.velocities(), &v0[..]);
+        assert_eq!(twins[0].positions(), &p1[..]);
+        assert_eq!(twins[0].velocities(), &v1[..]);
+        for _ in 0..3 {
+            for s in &mut twins {
+                s.step_frame(none()).unwrap();
+            }
+        }
+        let bits = |s: &ClothSim| s.positions().iter().chain(s.velocities()).flat_map(|p| p.map(f32::to_bits)).collect::<Vec<u32>>();
+        assert_eq!(bits(&twins[0]), bits(&twins[1]));
+    }
+
+    #[test]
+    fn an_untangle_that_moves_the_cloth_ends_its_rest() {
+        // The crossed strip at rest in its own shape (no gravity, every
+        // vertex but the dent pinned): it comes to rest, then untangling
+        // moves the dent, and the sim is no longer at rest by either test.
+        let (x, tris) = crossed_strip();
+        let idx: Vec<u32> = tris.iter().flatten().copied().collect();
+        let mesh = Mesh::from_triangles(&x, &idx).unwrap();
+        let dent = |i: u32| (22..=24).contains(&(i % 31)) && (4..=6).contains(&(i / 31));
+        let pins: Vec<u32> = (0..x.len() as u32).filter(|&i| !dent(i)).collect();
+        let opts = ClothOptions { self_collision: true, gravity: [0.0; 3], ..ClothOptions::default() };
+        let mut sim = ClothSim::new(&mesh, &pins, &opts).unwrap();
+        for _ in 0..12 {
+            sim.step_frame(none()).unwrap();
+        }
+        assert!(sim.rest_frame().is_some(), "not at rest");
+        assert!(sim.slow_substep_frames > 0 && sim.slow_frames > 0);
+        let o = UntangleOptions { smooth: 0, restore: 0, ..UntangleOptions::default() };
+        let rep = sim.untangle(&mesh, none(), &o).unwrap();
+        assert!(rep.moved > 0 && rep.after < rep.before, "{rep:?}");
+        assert_eq!(sim.rest_frame(), None);
+        assert_eq!((sim.slow_frames, sim.slow_substep_frames), (0, 0));
     }
 
     #[test]
