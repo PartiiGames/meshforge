@@ -18,7 +18,8 @@ use meshforge::ops::cloth::budget;
 use meshforge::ops::cloth::presets::{shape_stiffness_of, SHAPE_PRESETS};
 use meshforge::ops::cloth::{
     crossings_triangles_capped, fabric_preset, BendModel, ClothCollider, ClothError, ClothOptions, ClothReport,
-    ClothRest, ClothSim, FabricPreset, RestBend, RestMetric, RestPanels, CROSSING_MAX_TESTS,
+    ClothRest, ClothSim, FabricPreset, RestBend, RestMetric, RestPanels, SelfExclusion, UntangleOptions,
+    CROSSING_MAX_TESTS,
 };
 use meshforge::{Mesh, Point3};
 use serde_json::{json, Map, Value};
@@ -43,7 +44,7 @@ pub const PRESETS: [&str; 10] =
 const MAX_COLLIDERS: usize = 16;
 
 /// Option keys [`ClothEngine::new`] accepts (snake_case JSON).
-const OPTION_KEYS: [&str; 21] = [
+const OPTION_KEYS: [&str; 22] = [
     "preset",
     "density",
     "stretch",
@@ -57,6 +58,7 @@ const OPTION_KEYS: [&str; 21] = [
     "stretch_iterations",
     "gravity",
     "self_collision",
+    "self_exclusion",
     "attachments",
     "attachment_slack",
     "solver_iterations",
@@ -228,6 +230,13 @@ fn parse_options(json: &str) -> Result<Parsed, String> {
             "substeps" => opts.substeps = whole(val, k)?,
             "stretch_iterations" => opts.stretch_iterations = whole(val, k)?,
             "self_collision" => opts.self_collision = flag(val, k)?,
+            "self_exclusion" => {
+                opts.self_exclusion = match val.as_str() {
+                    Some("rings") => SelfExclusion::Rings,
+                    Some("rest") => SelfExclusion::Rest,
+                    _ => return Err(msg(k, format!("must be \"rings\" or \"rest\", got {val}"))),
+                }
+            }
             "attachments" => opts.attachments = flag(val, k)?,
             "gravity" => {
                 let a = val.as_array().filter(|a| a.len() == 3).ok_or_else(|| msg(k, "must be [x, y, z]"))?;
@@ -256,6 +265,36 @@ fn parse_options(json: &str) -> Result<Parsed, String> {
     opts.validate().map_err(|e| e.to_string())?;
     let shape_shape = o.contains_key("shape_radius") || o.contains_key("shape_levels");
     Ok(Parsed { opts, preset, shape_all, per_vertex, shape_shape })
+}
+
+/// `ClothEngine::untangle`'s options from JSON (unknown keys refused).
+fn parse_untangle(json: &str) -> Result<UntangleOptions, String> {
+    let v: Value = if json.trim().is_empty() {
+        Value::Object(Map::new())
+    } else {
+        serde_json::from_str(json).map_err(|e| msg("options", e))?
+    };
+    let o = v.as_object().ok_or_else(|| msg("options", "must be a JSON object"))?;
+    let mut u = UntangleOptions::default();
+    for (k, val) in o {
+        match k.as_str() {
+            "max_rounds" => u.max_rounds = whole(val, k)?,
+            "smooth" => u.smooth = whole(val, k)?,
+            "restore" => u.restore = whole(val, k)?,
+            "max_grow" => u.max_grow = whole(val, k)?,
+            "tests_per_triangle" => u.tests_per_triangle = whole(val, k)? as u64,
+            "separate" => u.separate = flag(val, k)?,
+            "clearance" => u.clearance = num(val, k)?,
+            _ => {
+                return Err(msg(
+                    k,
+                    "unknown untangle option; known: max_rounds, smooth, restore, separate, max_grow, tests_per_triangle, clearance",
+                ))
+            }
+        }
+    }
+    u.validate().map_err(|e| e.to_string())?;
+    Ok(u)
 }
 
 /// How far a collider matrix's last row may be from 0, 0, 0, 1.
@@ -318,7 +357,9 @@ impl ClothEngine {
     /// (quads get shear springs across both diagonals). `options_json`: a
     /// JSON object, snake_case (`preset`, `density`, `stretch`, `shear`,
     /// `bend`, `damping`, `thickness`, `friction`, `fps`, `substeps`,
-    /// `stretch_iterations`, `gravity`, `self_collision`, `attachments`,
+    /// `stretch_iterations`, `gravity`, `self_collision`, `self_exclusion`
+    /// (`"rings"`, the default, or `"rest"`: see
+    /// `meshforge::ops::cloth::SelfExclusion`), `attachments`,
     /// `attachment_slack`, `solver_iterations`, `shape_stiffness`,
     /// `shape_radius`, `shape_levels`, `bend_scale`, `stretch_scale`), a
     /// preset first and the other fields over it. `shape_stiffness` is one
@@ -718,6 +759,36 @@ impl ClothEngine {
     /// `worst_edges` is empty here; `report_json_with` lists them.
     pub fn report_json(&self) -> String {
         self.report_value(self.sim.as_ref(), ReportOpts::default()).to_string()
+    }
+
+    /// Untangles the cloth where it passes through itself
+    /// (`meshforge::ops::cloth::ClothSim::untangle`): the crossing regions
+    /// are pulled apart, smoothed and drawn back towards their rest
+    /// lengths, then pushed out of the colliders; pins never move.
+    /// `options_json`: a JSON object, every field optional (`max_rounds`,
+    /// `smooth`, `restore`, `separate`, `max_grow`, `tests_per_triangle`,
+    /// `clearance`; `UntangleOptions`). Builds the cloth first if it was
+    /// never stepped. Returns `{before, before_complete, after, complete,
+    /// rounds, moved, max_move}` (crossing triangle pairs before and
+    /// after; a count is a lower bound when its `complete` is false).
+    pub fn untangle(&mut self, options_json: &str) -> Result<String, JsError> {
+        let o = parse_untangle(options_json).map_err(|e| JsError::new(&e))?;
+        if self.sim.is_none() {
+            self.build()?;
+        }
+        let sim = self.sim.as_mut().expect("built above");
+        let r = sim.untangle(&self.mesh, &self.colliders, &o).map_err(|e| JsError::new(&e.to_string()))?;
+        vertex_normals(sim.positions(), &self.tris, &mut self.normals);
+        Ok(json!({
+            "before": r.before,
+            "before_complete": r.before_complete,
+            "after": r.after,
+            "complete": r.complete,
+            "rounds": r.rounds,
+            "moved": r.moved,
+            "max_move": r.max_move,
+        })
+        .to_string())
     }
 
     /// `report_json` with `worst_edges` edges listed (0..=1024) and, with
@@ -1512,6 +1583,7 @@ mod tests {
             (r#"{"shape_levels":9}"#, "shape_levels"),
             (r#"{"bend_scale":2}"#, "bend_scale"),
             (r#"{"stretch_scale":0.5}"#, "stretch_scale"),
+            (r#"{"self_exclusion":"near"}"#, "self_exclusion"),
         ] {
             match parse_options(bad) {
                 // Only shape_stiffness also takes one number.
@@ -1519,6 +1591,52 @@ mod tests {
                 Ok(_) => panic!("{bad} was taken"),
             }
         }
+    }
+
+    /// `untangle` through the engine: a folded strip with a patch pushed
+    /// through its lower half ends free of crossings, and the options are
+    /// checked.
+    #[test]
+    fn untangle_through_the_engine() {
+        let (nu, nv, e) = (30u32, 10u32, 0.02f32);
+        let w = nu + 1;
+        // `flat`: the fold before the push, the rest.
+        let (mut p, mut flat): (Vec<f32>, Vec<f32>) = (Vec::new(), Vec::new());
+        for v in 0..=nv {
+            for u in 0..=nu {
+                let dent = (22..=24).contains(&u) && (4..=6).contains(&v);
+                let q = if u <= 15 {
+                    [u as f32 * e, 0.0, v as f32 * e]
+                } else {
+                    [(30 - u) as f32 * e + 0.0033, 0.04, v as f32 * e + 0.0071]
+                };
+                flat.extend_from_slice(&q);
+                p.extend_from_slice(&if dent { [q[0], -0.015, q[2]] } else { q });
+            }
+        }
+        let mut idx = Vec::new();
+        for v in 0..nv {
+            for u in 0..nu {
+                let a = v * w + u;
+                idx.extend_from_slice(&[a, a + 1, a + w + 1, a, a + w + 1, a + w]);
+            }
+        }
+        let Ok(mut eng) = ClothEngine::new(&p, &idx, None, r#"{"self_collision":true,"self_exclusion":"rest"}"#) else {
+            panic!("engine");
+        };
+        assert!(eng.set_rest("", None, Some(flat), None).is_ok());
+        let Ok(r) = eng.untangle("") else { panic!("untangle") };
+        let r: Value = serde_json::from_str(&r).unwrap_or(Value::Null);
+        assert!(r["before"].as_u64().unwrap_or(0) > 0, "{r}");
+        assert_eq!((r["after"].as_u64(), r["complete"].as_bool()), (Some(0), Some(true)), "{r}");
+        assert!(parse_untangle(r#"{"max_rounds":3,"separate":false,"clearance":0.002}"#).is_ok());
+        for (bad, field) in [(r#"{"rounds":3}"#, "rounds"), (r#"{"smooth":99}"#, "smooth"), (r#"{"clearance":-1}"#, "clearance")] {
+            match parse_untangle(bad) {
+                Err(e) => assert!(e.contains(field), "{bad}: {e}"),
+                Ok(_) => panic!("{bad} was taken"),
+            }
+        }
+        assert_eq!(parse_options(r#"{"self_exclusion":"rest"}"#).map(|p| p.opts.self_exclusion).ok(), Some(SelfExclusion::Rest));
     }
 
     /// Shape matching through the engine: on with a stiff preset or a

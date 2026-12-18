@@ -10,8 +10,9 @@
 //! inflated 4 %, hatlab's light jersey, flat pattern rest, shoulders
 //! pinned), `tshirt-capsule` (`walker::tshirt_for` on the capsule body,
 //! `knit_jersey`, flat pattern rest), `sheet-sphere` (a 1 m sheet dropped
-//! on a sphere) and `sleeve-floor` (an open tube, flat rest angles,
-//! collapsing on a floor).
+//! on a sphere) and `sleeve-floor` (an open sleeve-sized tube standing on
+//! a floor, flat rest angles, slumping onto itself under a slightly
+//! slanted gravity).
 
 use meshforge::ops::cloth::{
     crossings_capped, crossings_triangles_capped, fabric_preset, ClothCollider, ClothOptions, ClothRest, ClothSim,
@@ -105,7 +106,7 @@ fn sleeve_floor() -> Case {
     let mut pos = Vec::new();
     for j in 0..=nv {
         for &(c, s) in &ring {
-            pos.push([-0.5 * len + len * j as f32 / nv as f32, 0.08 + r * c, r * s]);
+            pos.push([r * c, 0.005 + len * j as f32 / nv as f32, r * s]);
         }
     }
     let mut idx = Vec::new();
@@ -125,10 +126,11 @@ fn sleeve_floor() -> Case {
     .unwrap();
     let mut opts = ClothOptions::default();
     opts.self_collision = true;
-    opts.bend = 1e-6;
+    opts.bend = 1e-7;
     opts.thickness = 0.003;
+    opts.gravity = [0.4, -9.81, 0.0];
     let rest = ClothRest::default().with_bend(RestBend::Flat);
-    Case { mesh, pins: vec![], rest: Some(rest), opts, cols: vec![floor], frames: 60 }
+    Case { mesh, pins: vec![], rest: Some(rest), opts, cols: vec![floor], frames: 72 }
 }
 
 fn fnv_positions(x: &[Point3]) -> u64 {

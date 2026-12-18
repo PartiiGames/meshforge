@@ -23,10 +23,14 @@
 //!    neighbours ([`UntangleOptions::smooth`] passes): a crumpled crease
 //!    opens. A boundary vertex (hem, cuff) is smoothed along the boundary
 //!    only, so an open edge is not pulled in.
-//! 5. **Restore.** The region's edges go back towards their rest lengths
-//!    ([`UntangleOptions::restore`] passes, fewer than it took to fold, so
-//!    the crease stays open), then every region vertex inside a collider is
-//!    pushed out to the clearance.
+//! 5. **Restore.** The edges touching the region go back towards their
+//!    rest lengths, moving only region vertices
+//!    ([`UntangleOptions::restore`] passes), then every region vertex inside
+//!    a collider is pushed out to the clearance.
+//!
+//! The step keeps the best round: if the last round leaves more crossings
+//! than an earlier one (or a scan stops at its cap), the positions go back
+//! to that round's, so the step never leaves more crossings than it found.
 //!
 //! Pinned vertices never move; vertices outside the region never move.
 //! One capped scan per round plus one to count what is left
@@ -36,6 +40,9 @@
 //! **Determinism.** Single-threaded, in vertex and pair order, `f32`
 //! arithmetic with `sqrt` only (and the crossing scan's `f64`
 //! predicates): the same bits on every platform and thread count.
+
+// `!(x > 0.0)` also rejects NaN, on purpose.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use std::borrow::Borrow;
 
@@ -52,7 +59,7 @@ pub struct UntangleOptions {
     pub max_rounds: u32,
     /// Smoothing passes per round (default 4; 0..=64).
     pub smooth: u32,
-    /// Passes back towards the rest lengths per round (default 4; 0..=64).
+    /// Passes back towards the rest lengths per round (default 8; 0..=64).
     pub restore: u32,
     /// Pull each piercing edge back through its triangle (default true).
     pub separate: bool,
@@ -73,7 +80,7 @@ impl Default for UntangleOptions {
         UntangleOptions {
             max_rounds: 40,
             smooth: 4,
-            restore: 4,
+            restore: 8,
             separate: true,
             max_grow: 4,
             tests_per_triangle: 64,
@@ -134,18 +141,25 @@ pub struct UntangleReport {
 const KEEP: usize = 1 << 14;
 
 /// Untangles `positions` over the triangles `tris` (see the module notes),
-/// holding the vertices in `pinned`, with the current edge lengths as the
-/// rest lengths and `colliders` pushed out of. Indices out of range are
-/// refused (`BadOption("tris" | "pinned", ...)`).
+/// holding the vertices in `pinned`, with the edge lengths of `rest` (by
+/// vertex slot; `None`: the current lengths) as the rest lengths, and
+/// `colliders` pushed out of. Indices out of range, or a `rest` of another
+/// length, are refused (`BadOption("tris" | "pinned" | "rest", ...)`).
 pub fn untangle<C: Borrow<ClothCollider>>(
     positions: &mut [Point3],
     tris: &[[u32; 3]],
     pinned: &[u32],
+    rest: Option<&[Point3]>,
     colliders: &[C],
     opts: &UntangleOptions,
 ) -> Result<UntangleReport, ClothError> {
     opts.validate()?;
     let n = positions.len();
+    if let Some(r) = rest {
+        if r.len() != n {
+            return Err(ClothError::BadOption("rest", format!("has {} positions; there are {n}", r.len())));
+        }
+    }
     if let Some(t) = tris.iter().find(|t| t.iter().any(|&v| v as usize >= n)) {
         return Err(ClothError::BadOption("tris", format!("triangle {t:?} has a vertex out of range ({n} positions)")));
     }
@@ -165,10 +179,11 @@ pub fn untangle<C: Borrow<ClothCollider>>(
             }
         }
     }
-    edges.sort_unstable_by(|p, q| (p.0, p.1).cmp(&(q.0, q.1)));
+    edges.sort_unstable_by_key(|p| (p.0, p.1));
     edges.dedup_by(|p, q| p.0 == q.0 && p.1 == q.1);
+    let r: &[Point3] = rest.unwrap_or(positions);
     for e in &mut edges {
-        e.2 = length(sub(positions[e.1 as usize], positions[e.0 as usize]));
+        e.2 = length(sub(r[e.1 as usize], r[e.0 as usize]));
     }
     let clear = if opts.clearance > 0.0 { opts.clearance } else { 0.001 };
     let (rep, _) = run(positions, tris, &fixed, &edges, colliders, clear, opts);
@@ -316,6 +331,7 @@ fn run<C: Borrow<ClothCollider>>(
     }
     drop((uniq, bnd));
     let mut best = c.count;
+    let mut best_x = x.to_vec();
     let mut grow = 0u32;
     let mut inr = vec![false; n];
     let mut region: Vec<u32> = Vec::new();
@@ -376,10 +392,12 @@ fn run<C: Borrow<ClothCollider>>(
         for _ in 0..o.restore {
             for &(a, b, l) in edges {
                 let (a, b) = (a as usize, b as usize);
-                if !(inr[a] && inr[b]) {
+                if !(inr[a] || inr[b]) {
                     continue;
                 }
-                let (wa, wb) = ((!fixed[a]) as u32 as f32, (!fixed[b]) as u32 as f32);
+                // Only region vertices move: the region's border edges
+                // are drawn back too, from the inside.
+                let (wa, wb) = ((inr[a] && !fixed[a]) as u32 as f32, (inr[b] && !fixed[b]) as u32 as f32);
                 if wa + wb == 0.0 {
                     continue;
                 }
@@ -406,9 +424,16 @@ fn run<C: Borrow<ClothCollider>>(
         }
         if c.count < best {
             best = c.count;
+            best_x.copy_from_slice(x);
         } else {
             grow = (grow + 1).min(o.max_grow);
         }
+    }
+    // Never worse than the best round (nor than the start).
+    if !c.complete || c.count > best {
+        x.copy_from_slice(&best_x);
+        c.count = best;
+        c.complete = true;
     }
     rep.after = c.count;
     rep.complete = c.complete;
@@ -531,6 +556,11 @@ mod tests {
     /// the lower's grid lines and 4 cm above it, a 3 x 3 patch of the upper
     /// half pushed 1.5 cm through the lower.
     fn crossed_strip() -> (Vec<Point3>, Vec<[u32; 3]>) {
+        strip(-0.015)
+    }
+
+    /// The strip with the patch at height `dent` (0.04: not pushed).
+    fn strip(dent_y: f32) -> (Vec<Point3>, Vec<[u32; 3]>) {
         let (nu, nv, e) = (30u32, 10u32, 0.02f32);
         let w = nu + 1;
         let mut x = Vec::new();
@@ -540,7 +570,7 @@ mod tests {
                 x.push(if u <= 15 {
                     [u as f32 * e, 0.0, v as f32 * e]
                 } else {
-                    [(30 - u) as f32 * e + 0.0033, if dent { -0.015 } else { 0.04 }, v as f32 * e + 0.0071]
+                    [(30 - u) as f32 * e + 0.0033, if dent { dent_y } else { 0.04 }, v as f32 * e + 0.0071]
                 });
             }
         }
@@ -565,7 +595,8 @@ mod tests {
         let x0 = x.clone();
         // Pin the lower half's first column: pins never move.
         let pins: Vec<u32> = (0..=10).map(|v| v * 31).collect();
-        let rep = untangle(&mut x, &tris, &pins, none(), &UntangleOptions::default()).unwrap();
+        let (flat, _) = strip(0.04);
+        let rep = untangle(&mut x, &tris, &pins, Some(&flat), none(), &UntangleOptions::default()).unwrap();
         assert!(rep.before > 0 && rep.before_complete, "{rep:?}");
         assert_eq!((rep.after, rep.complete), (0, true), "{rep:?}");
         assert_eq!(crossings_triangles_capped(&x, &tris, u64::MAX, 0).count, 0);
@@ -577,7 +608,7 @@ mod tests {
         assert!(rep.moved > 0 && rep.moved < x.len() / 2, "{rep:?}");
         // The same bits again.
         let (mut y, _) = crossed_strip();
-        let again = untangle(&mut y, &tris, &pins, none(), &UntangleOptions::default()).unwrap();
+        let again = untangle(&mut y, &tris, &pins, Some(&flat), none(), &UntangleOptions::default()).unwrap();
         assert_eq!(again, rep);
         assert!(x.iter().zip(&y).all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits)));
     }
@@ -587,7 +618,7 @@ mod tests {
         let m = Mesh::grid(10, 10, 1.0, 1.0);
         let tris = m.to_triangles();
         let mut x = m.positions().to_vec();
-        let rep = untangle(&mut x, &tris, &[], none(), &UntangleOptions::default()).unwrap();
+        let rep = untangle(&mut x, &tris, &[], None, none(), &UntangleOptions::default()).unwrap();
         assert_eq!((rep.before, rep.after, rep.rounds, rep.moved), (0, 0, 0, 0));
         assert_eq!(x, m.positions());
     }
@@ -598,7 +629,9 @@ mod tests {
         let idx: Vec<u32> = tris.iter().flatten().copied().collect();
         let mesh = Mesh::from_triangles(&x, &idx).unwrap();
         let opts = ClothOptions { self_collision: true, ..ClothOptions::default() };
-        let mut sim = ClothSim::new(&mesh, &[], &opts).unwrap();
+        let (flat, _) = strip(0.04);
+        let rest = crate::ops::cloth::ClothRest::from_positions(flat);
+        let mut sim = ClothSim::with_rest(&mesh, &rest, &[], &opts).unwrap();
         let rep = sim.untangle(&mesh, none(), &UntangleOptions::default()).unwrap();
         assert!(rep.before > 0 && rep.after == 0 && rep.complete, "{rep:?}");
         assert_eq!(crossings_triangles_capped(sim.positions(), &tris, u64::MAX, 0).count, 0);

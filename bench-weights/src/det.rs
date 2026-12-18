@@ -276,15 +276,18 @@ fn cloth_crease_hash() -> u64 {
     // through the lower.
     let (nu, nv, e) = (30u32, 10u32, 0.02f32);
     let w = nu + 1;
-    let mut x: Vec<Point3> = Vec::new();
+    // `flat`: the fold before the push, the rest lengths.
+    let (mut x, mut flat): (Vec<Point3>, Vec<Point3>) = (Vec::new(), Vec::new());
     for v in 0..=nv {
         for u in 0..=nu {
             let dent = (22..=24).contains(&u) && (4..=6).contains(&v);
-            x.push(if u <= 15 {
+            let p = if u <= 15 {
                 [u as f32 * e, 0.0, v as f32 * e]
             } else {
-                [(30 - u) as f32 * e + 0.0033, if dent { -0.015 } else { 0.04 }, v as f32 * e + 0.0071]
-            });
+                [(30 - u) as f32 * e + 0.0033, 0.04, v as f32 * e + 0.0071]
+            };
+            flat.push(p);
+            x.push(if dent { [p[0], -0.015, p[2]] } else { p });
         }
     }
     let mut tris = Vec::new();
@@ -295,7 +298,7 @@ fn cloth_crease_hash() -> u64 {
             tris.push([a, a + w + 1, a + w]);
         }
     }
-    let rep = untangle(&mut x, &tris, &[], &[] as &[&ClothCollider], &UntangleOptions::default()).unwrap();
+    let rep = untangle(&mut x, &tris, &[], Some(&flat), &[] as &[&ClothCollider], &UntangleOptions::default()).unwrap();
     assert!(rep.before > 0, "the folded strip does not start crossed");
     for p in &x {
         for c in p {
