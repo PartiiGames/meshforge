@@ -69,6 +69,7 @@ pub(super) struct ClothArgs {
     pub thickness: Option<f32>,
     pub friction: Option<f32>,
     pub self_collision: Option<bool>,
+    pub self_exclusion: Option<ClothSelfExclusion>,
     pub gravity: Option<[f32; 3]>,
     pub fps: Option<f32>,
     pub substeps: Option<u32>,
@@ -88,6 +89,7 @@ pub(super) struct ClothArgs {
     pub bend_model_from: Option<ClothBendModelFrom>,
     pub worst_edges: Option<u32>,
     pub check_crossings: Option<bool>,
+    pub untangle: Option<bool>,
     pub target_object: Option<String>,
     pub target_strength: Option<f32>,
     pub target_max_dist: Option<f32>,
@@ -288,6 +290,12 @@ impl Session {
         }
         if let Some(x) = a.self_collision {
             o.self_collision = x;
+        }
+        if let Some(x) = a.self_exclusion {
+            o.self_exclusion = match x {
+                ClothSelfExclusion::Rings => crate::ops::cloth::SelfExclusion::Rings,
+                ClothSelfExclusion::Rest => crate::ops::cloth::SelfExclusion::Rest,
+            };
         }
         if let Some(g) = a.gravity {
             o.gravity = g;
@@ -543,6 +551,8 @@ impl Session {
             bend_model_from,
             union_colliders,
             check_crossings,
+            untangle,
+            self_exclusion,
             target_object,
             ..
         } = cmd
@@ -656,20 +666,44 @@ impl Session {
             0
         };
         let mut cross_bytes = 0u64;
-        let mut cloth_tris = 0u64;
+        let cloth_tris = self.object(object).map_or(0, |o| {
+            o.mesh.faces().map(|f| o.mesh.face_vertices(f).count().saturating_sub(2) as u64).sum::<u64>()
+        });
         if check_crossings.unwrap_or(false) {
             use crate::ops::cloth::budget::{crossing_bytes, crossing_work};
-            cloth_tris = self.object(object).map_or(0, |o| {
-                o.mesh.faces().map(|f| o.mesh.face_vertices(f).count().saturating_sub(2) as u64).sum::<u64>()
-            });
             work = work.saturating_add(crossing_work(cloth_tris, 2));
             cross_bytes = crossing_bytes(cloth_tris).saturating_add(CROSSING_COMPARE_BYTES);
+        }
+        // The rest exclusion: each vertex's near triangles as candidates
+        // (memory and a solve per substep), charged as more self-collision.
+        // The untangle step: its scans and passes, and its copies of the
+        // cloth; both charged with the crossing check's extras.
+        if self_collision && *self_exclusion == Some(ClothSelfExclusion::Rest) {
+            use crate::ops::cloth::budget::{self_rest_bytes, self_rest_work};
+            work = work.saturating_add(self_rest_work(verts, frames, substeps));
+            cross_bytes = cross_bytes.saturating_add(self_rest_bytes(verts));
+        }
+        if untangle.unwrap_or(false) {
+            use crate::ops::cloth::budget::untangle_bytes;
+            work = work.saturating_add(crate::ops::cloth::UntangleOptions::default().work(verts, cloth_tris));
+            cross_bytes = cross_bytes.saturating_add(untangle_bytes(verts, cloth_tris));
         }
         if rest_bytes > 0 || cross_bytes > 0 {
             let (c, k) = crate::ops::cloth::budget::estimate_bytes(verts, names.len() as u64, tris.saturating_add(union_tris), self_collision, stiff, levels);
             let bytes = c.saturating_add(k).saturating_add(rest_bytes).saturating_add(cross_bytes);
             if bytes > MAX_CLOTH_BYTES {
-                let (field, hint) = extra_refusal(verts, bytes, rest_field, rest_bytes, cross_bytes, cloth_tris);
+                // The extra beside the rest that the hint names: the largest.
+                let rest_sel = if self_collision && *self_exclusion == Some(ClothSelfExclusion::Rest) { crate::ops::cloth::budget::self_rest_bytes(verts) } else { 0 };
+                let unt = if untangle.unwrap_or(false) { crate::ops::cloth::budget::untangle_bytes(verts, cloth_tris) } else { 0 };
+                let chk = if check_crossings.unwrap_or(false) { crate::ops::cloth::budget::crossing_bytes(cloth_tris).saturating_add(CROSSING_COMPARE_BYTES) } else { 0 };
+                let cross_field = if rest_sel > unt.max(chk) {
+                    "self_exclusion"
+                } else if unt > chk {
+                    "untangle"
+                } else {
+                    "check_crossings"
+                };
+                let (field, hint) = extra_refusal(verts, bytes, rest_field, rest_bytes, cross_bytes, cloth_tris, cross_field);
                 return Err(union_note(CommandError::BudgetExceeded {
                     op: cmd.op_name().into(),
                     estimated_faces: bytes,
@@ -1082,6 +1116,33 @@ impl Session {
             (stepper.into_sim().map_err(failed)?, backend)
         };
         let refs: Vec<&ClothCollider> = colliders.iter().collect();
+        // The GPU path hands back the sim it stepped.
+        #[cfg(feature = "gpu")]
+        let mut sim = sim;
+        let untangled = if a.untangle.unwrap_or(false) {
+            let u = sim
+                .untangle(&self.objects[idx].mesh, &refs, &crate::ops::cloth::UntangleOptions::default())
+                .map_err(failed)?;
+            if u.after > 0 {
+                warnings.push(format!(
+                    "cloth_simulate: untangle left {} crossing triangle pair(s){} (of {}); try self_exclusion rest, more substeps, or another run then untangle again",
+                    u.after,
+                    if u.complete { "" } else { " or more (its scan stopped at its cap)" },
+                    u.before
+                ));
+            }
+            Some(ClothUntangle {
+                before: u.before,
+                before_complete: u.before_complete,
+                after: u.after,
+                complete: u.complete,
+                rounds: u.rounds,
+                moved: u.moved,
+                max_move: u.max_move,
+            })
+        } else {
+            None
+        };
         let rep = sim.report_worst(&refs, worst as usize);
         let pin_drift = sim.pin_drift(&refs);
         if look.is_some() || has_normals(&self.objects[idx].mesh) {
@@ -1209,6 +1270,7 @@ impl Session {
                 .map(|e| ClothEdgeStrain { a: e.a, b: e.b, rest: e.rest, length: e.length, strain: e.strain })
                 .collect(),
             crossings: crossing_report,
+            untangle: untangled,
             pinned: rep.pinned,
             penetrations: rep.penetrations,
             max_penetration: rep.max_penetration,
@@ -1357,12 +1419,13 @@ pub(super) fn extra_refusal(
     rest_bytes: u64,
     cross_bytes: u64,
     cloth_tris: u64,
+    cross_field: &'static str,
 ) -> (&'static str, String) {
     let rest = rest_field.filter(|_| rest_bytes > 0);
     let cross = cross_bytes > 0;
     let field = match rest {
         Some(f) if !cross || rest_bytes >= cross_bytes => f,
-        _ => "check_crossings",
+        _ => cross_field,
     };
     let mut parts = Vec::new();
     let mut advice = vec!["decimate the cloth".to_string()];
@@ -1371,8 +1434,20 @@ pub(super) fn extra_refusal(
         advice.push("simulate without the rest".into());
     }
     if cross {
-        parts.push(format!("the crossing check of {cloth_tris} cloth triangles adds about {}", approx_size(cross_bytes)));
-        advice.push("leave check_crossings off".into());
+        match cross_field {
+            "check_crossings" => {
+                parts.push(format!("the crossing check of {cloth_tris} cloth triangles adds about {}", approx_size(cross_bytes)));
+                advice.push("leave check_crossings off".into());
+            }
+            "untangle" => {
+                parts.push(format!("untangling {cloth_tris} cloth triangles (and any crossing check) adds about {}", approx_size(cross_bytes)));
+                advice.push("leave untangle off".into());
+            }
+            _ => {
+                parts.push(format!("self_exclusion rest (and any crossing check or untangle) adds about {}", approx_size(cross_bytes)));
+                advice.push("use self_exclusion rings".into());
+            }
+        }
     }
     let advice = match advice.len() {
         1 => advice[0].clone(),

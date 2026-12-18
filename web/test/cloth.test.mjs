@@ -952,3 +952,45 @@ test('cloth budgets: memory refused at creation, a step too long refused, as clo
   assert.equal(c.frame, 1);
   c.free();
 });
+
+test('selfExclusion and untangle: a crossed strip comes apart; options and the budget are checked', async () => {
+  // A 30 x 10 strip of 2 cm cells folded in half, a 3 x 3 patch of the
+  // upper half pushed down through the lower one; its rest is the strip
+  // folded without the dent.
+  const [nu, nv, e] = [30, 10, 0.02];
+  const w = nu + 1;
+  const flat = [];
+  const crossed = [];
+  for (let v = 0; v <= nv; v++) {
+    for (let u = 0; u <= nu; u++) {
+      const p = u <= 15 ? [u * e, 0, v * e] : [(30 - u) * e + 0.0033, 0.04, v * e + 0.0071];
+      const dent = u >= 22 && u <= 24 && v >= 4 && v <= 6;
+      flat.push(...p);
+      crossed.push(p[0], dent ? -0.015 : p[1], p[2]);
+    }
+  }
+  const indices = [];
+  for (let v = 0; v < nv; v++) for (let u = 0; u < nu; u++) { const a = v * w + u; indices.push(a, a + 1, a + w + 1, a, a + w + 1, a + w); }
+  const mesh = { positions: new Float32Array(crossed), indices: new Uint32Array(indices) };
+  await assert.rejects(mf.cloth({ mesh, selfCollision: true, selfExclusion: 'near', backend: 'cpu' }), (err) => err.code === 'invalid_argument' && err.error.field === 'selfExclusion');
+  const cloth = await mf.cloth({ mesh, selfCollision: true, selfExclusion: 'rest', gravity: [0, 0, 0], rest: { positions: new Float32Array(flat) }, backend: 'cpu' });
+  await assert.rejects(cloth.untangle({ maxRound: 3 }), (err) => err.code === 'invalid_argument' && err.error.field === 'maxRound');
+  // 1000 rounds testing every pair: past the work budget, nothing moves.
+  await assert.rejects(cloth.untangle({ maxRounds: 1000, testsPerTriangle: 1000000 }), (err) => err.code === 'invalid_argument' && err.error.field === 'maxRounds');
+  const before = Float32Array.from(cloth.positions);
+  const r = await cloth.untangle();
+  assert.ok(r.before > 0 && r.before_complete && r.after < r.before && r.complete && r.moved > 0, JSON.stringify(r));
+  assert.notDeepEqual(Float32Array.from(cloth.positions), before);
+  // Nothing left to gain: nothing changes.
+  const at = Float32Array.from(cloth.positions);
+  const again = await cloth.untangle();
+  assert.equal(again.before, r.after);
+  if (again.after === again.before) {
+    assert.equal(again.moved, 0);
+    assert.deepEqual(Float32Array.from(cloth.positions), at);
+  }
+  await cloth.step(2);
+  assert.equal(cloth.frame, 2);
+  cloth.free();
+  await assert.rejects(cloth.untangle(), (err) => err.code === 'freed');
+});

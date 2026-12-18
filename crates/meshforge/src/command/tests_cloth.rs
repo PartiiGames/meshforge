@@ -297,6 +297,7 @@ fn preset_fills_the_fabric_and_fields_override_it() {
             thickness: None,
             friction: None,
             self_collision: None,
+            self_exclusion: None,
             gravity: None,
             fps: None,
             substeps: None,
@@ -316,6 +317,7 @@ fn preset_fills_the_fabric_and_fields_override_it() {
             bend_model_from: None,
             worst_edges: None,
             check_crossings: None,
+            untangle: None,
             target_object: None,
             target_strength: None,
             target_max_dist: None,
@@ -998,22 +1000,22 @@ fn rest_and_crossing_refusal_names_the_larger_extra() {
     assert_eq!(approx_size((1 << 20) + 1), "2 MiB");
     let mib = 1u64 << 20;
     // Rest only.
-    let (f, h) = extra_refusal(1000, 600 * mib, Some("rest_from_pattern"), 500 << 10, 0, 0);
+    let (f, h) = extra_refusal(1000, 600 * mib, Some("rest_from_pattern"), 500 << 10, 0, 0, "check_crossings");
     assert_eq!(f, "rest_from_pattern");
     assert!(h.contains("the call needs about 600 MiB") && h.contains("a separate rest adds about 500 KiB"), "{h}");
     assert!(h.ends_with("decimate the cloth, or simulate without the rest") && !h.contains("crossing"), "{h}");
     // Crossings only.
-    let (f, h) = extra_refusal(1000, 600 * mib, None, 0, 3 * mib, 2000);
+    let (f, h) = extra_refusal(1000, 600 * mib, None, 0, 3 * mib, 2000, "check_crossings");
     assert_eq!(f, "check_crossings");
     assert!(h.contains("the crossing check of 2000 cloth triangles adds about 3 MiB") && !h.contains("rest"), "{h}");
     assert!(h.ends_with("decimate the cloth, or leave check_crossings off"), "{h}");
     // Both, the rest larger: its field; both named and advised.
-    let (f, h) = extra_refusal(1000, 600 * mib, Some("rest_object"), 5 * mib, 3 * mib, 2000);
+    let (f, h) = extra_refusal(1000, 600 * mib, Some("rest_object"), 5 * mib, 3 * mib, 2000, "check_crossings");
     assert_eq!(f, "rest_object");
     assert!(h.contains("a separate rest adds about 5 MiB") && h.contains("adds about 3 MiB"), "{h}");
     assert!(h.ends_with("decimate the cloth, simulate without the rest, or leave check_crossings off"), "{h}");
     // Both, the crossings larger.
-    let (f, h) = extra_refusal(1000, 600 * mib, Some("rest_bend"), mib, 4 * mib, 2000);
+    let (f, h) = extra_refusal(1000, 600 * mib, Some("rest_bend"), mib, 4 * mib, 2000, "check_crossings");
     assert_eq!(f, "check_crossings");
     assert!(h.contains("a separate rest adds about 1 MiB") && h.contains("adds about 4 MiB"), "{h}");
     assert!(!h.contains("about 0 "), "{h}");
@@ -1163,4 +1165,75 @@ fn bend_model_from_start_changes_the_flat_rest_run() {
     let e = err(&mut s, json!({"op":"cloth_simulate","object":"cloth","rest_object":"rest","rest_bend":"start","bend_model_from":"start","frames":1}));
     assert_eq!(e["field"], "bend_model_from", "{e}");
     ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","rest_object":"rest","bend_model_from":"start","frames":1}));
+}
+
+/// `self_exclusion` and `untangle` through `cloth_simulate`: the rest
+/// exclusion changes the run (rings is the default, bit for bit), the
+/// untangle reply counts crossings before and after, and both are charged
+/// to the work budget.
+#[test]
+fn self_exclusion_and_untangle_through_the_command() {
+    let sim = |extra: Value| {
+        let mut s = Session::new();
+        ok(&mut s, json!({"op":"create_primitive","kind":"uv_sphere","name":"ball","radius":0.25,"segments":24,"rings":12}));
+        table_cloth(&mut s, 16, 0.4);
+        let mut cmd = json!({"op":"cloth_simulate","object":"cloth","colliders":["ball"],"frames":24,"until_rest":false,"self_collision":true});
+        for (k, v) in extra.as_object().unwrap() {
+            cmd[k] = v.clone();
+        }
+        let r = ok(&mut s, cmd);
+        (r, positions(&s, "cloth"))
+    };
+    let (_, plain) = sim(json!({}));
+    let (_, rings) = sim(json!({"self_exclusion":"rings"}));
+    assert_eq!(plain, rings);
+    let (r, rest) = sim(json!({"self_exclusion":"rest","untangle":true}));
+    assert_ne!(rest, rings);
+    let u = &r["cloth"]["untangle"];
+    let (before, after) = (u["before"].as_u64().unwrap(), u["after"].as_u64().unwrap());
+    assert!(after <= before && u["complete"] == true && u["before_complete"] == true, "{u}");
+    if after == before {
+        assert_eq!(u["moved"], 0, "{u}");
+    }
+    assert!(r["cloth"].get("crossings").is_none());
+    assert_eq!(sim(json!({"self_exclusion":"rest","untangle":true})).1, rest);
+    let e = {
+        let mut s = Session::new();
+        table_cloth(&mut s, 4, 0.4);
+        err(&mut s, json!({"op":"cloth_simulate","object":"cloth","self_exclusion":"near"}))
+    };
+    assert!(e["message"].as_str().unwrap().contains("self_exclusion") || e["field"] == "self_exclusion", "{e}");
+    // Work: 17 x 17 vertices, one collider, 32 substeps, 5000 frames fit
+    // with the rings and not with the rest exclusion (5 more per vertex
+    // and substep), nor with an untangle of 1000 rounds' worth.
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"create_primitive","kind":"uv_sphere","name":"ball","radius":0.25,"segments":24,"rings":12}));
+    table_cloth(&mut s, 16, 0.4);
+    let work = |s: &Session, v: Value| s.check_cloth_work(&serde_json::from_value::<Command>(v).unwrap());
+    let base = json!({"op":"cloth_simulate","object":"cloth","colliders":["ball"],"frames":5000,"self_collision":true});
+    assert!(work(&s, base.clone()).is_ok());
+    let mut rest = base.clone();
+    rest["self_exclusion"] = json!("rest");
+    match work(&s, rest) {
+        Err(CommandError::BudgetExceeded { field, .. }) => assert_eq!(field.as_deref(), Some("frames")),
+        r => panic!("{r:?}"),
+    }
+    let mut unt = base;
+    unt["untangle"] = json!(true);
+    unt["frames"] = json!(1);
+    assert!(work(&s, unt).is_ok());
+}
+
+/// The memory refusal names self_exclusion or untangle when theirs is the
+/// larger extra.
+#[test]
+fn self_exclusion_and_untangle_refusals_say_what_to_drop() {
+    use super::cloth_cmd::extra_refusal;
+    let mib = 1u64 << 20;
+    let (f, h) = extra_refusal(1000, 600 * mib, None, 0, 3 * mib, 2000, "self_exclusion");
+    assert_eq!(f, "self_exclusion");
+    assert!(h.ends_with("decimate the cloth, or use self_exclusion rings"), "{h}");
+    let (f, h) = extra_refusal(1000, 600 * mib, None, 0, 3 * mib, 2000, "untangle");
+    assert_eq!(f, "untangle");
+    assert!(h.ends_with("decimate the cloth, or leave untangle off"), "{h}");
 }

@@ -684,7 +684,11 @@ Options: `preset` (`cotton`, `silk`, `denim`, `leather`, `rubber`, `wool`,
 `stretch`, `shear`, `bend`, `damping` over it; `substeps` (default 32) and
 `fps` (default 24): the cost of a frame grows with `substeps` x vertices;
 `thickness` (0.005 m), `friction` (0.5), `gravity`, `selfCollision`
-(off). Colliders are triangles (no `faceSizes`). `setColliderTransform`
+(off) and `selfExclusion` (`"rings"`, the default, or `"rest"`: creases
+held apart, slower; CPU only). `await cloth.untangle({maxRounds: 40})`
+untangles a cloth that has passed through itself (CPU only; resolves to
+`{before, after, moved, ...}`, crossing triangle pairs before and after).
+Colliders are triangles (no `faceSizes`). `setColliderTransform`
 takes an affine matrix (last row 0, 0, 0, 1); `setColliderPose(i,
 positions)` takes a deformed body instead. `step(k)` runs k frames (at
 most 100000) with the colliders moving linearly to their new pose

@@ -36,7 +36,8 @@
 //!   excluded, but the deeper rings stop at [`RING_CAP`] more vertices, so
 //!   triangles two to four links away there may be contacts.
 //! - **Scale.** `radius` is `min(thickness, 0.4 x e)` and `margin` is
-//!   `2 x e`, with `e` the contact edge ([`contact_edge`]): the mean rest
+//!   `2 x e` (`0.5 x e` with the rest exclusion: [`REST_MARGIN_EDGES`]),
+//!   with `e` the contact edge ([`contact_edge`]): the mean rest
 //!   edge on an even mesh, cut down where a few long edges or slivers
 //!   would make it span many vertices.
 //! - **Candidates** are found on a hashed grid of triangle centroids, cell
@@ -73,7 +74,7 @@
 //!   constraint, Müller, Heidelberger, Hennix, Ratcliff, "Position Based
 //!   Dynamics", 2007), with Coulomb friction on the vertex's motion
 //!   relative to the triangle that substep. A push is at most
-//!   `radius + margin`, and a vertex already more than `radius` past the
+//!   `radius + 2 x e`, and a vertex already more than `radius` past the
 //!   plane when the substep began is not a contact, so it is never thrown
 //!   across.
 //!   Outside the triangle's prism the recorded side follows the vertex,
@@ -103,8 +104,9 @@ pub(super) const RING_CAP: usize = 128;
 /// Most candidate triangles one vertex keeps with the rest exclusion
 /// ([`Exclusion::Rest`]): the nearest (by distance at the build, then
 /// triangle), so memory and the work of a substep stay bounded on any mesh.
-/// An even sheet has about 45 within `radius + margin` of a vertex; where
-/// layers meet the nearest are the other layer's.
+/// With the rest margin ([`REST_MARGIN_EDGES`]) a vertex of an even
+/// sheet has none or a few (its own triangles are left out); where layers
+/// meet the nearest are the other layer's.
 pub(super) const REST_CAND_CAP: usize = 64;
 
 /// Grid levels: level `L` has cells `4^L` times the base cell, and each
@@ -121,6 +123,14 @@ pub(super) const RADIUS_EDGES: f32 = 0.4;
 /// Extra distance candidates are found at, in contact edges (fewer
 /// rebuilds, longer lists: 2 was fastest on the benchmark's cloths).
 pub(super) const MARGIN_EDGES: f32 = 2.0;
+/// The same with the rest exclusion ([`Exclusion::Rest`]), whose lists
+/// hold a vertex's nearby triangles on its own layer too: there short
+/// lists rebuilt more often are faster (on the crease benchmark's shirt
+/// and sheet, 2 edges took 1.9 and 2.6x the ring exclusion's time per
+/// frame, 1 edge 1.5 and 1.7x, half an edge 1.15 and 1.3x; a quarter
+/// left 14 crossing pairs on the shirt). A push is still capped at
+/// `radius + MARGIN_EDGES x edge`.
+pub(super) const REST_MARGIN_EDGES: f32 = 0.5;
 /// The contact edge is the mean rest edge, but at most this many median
 /// rest edges and this many vertex spacings ([`contact_edge`]).
 pub(super) const MEDIAN_CAP: f32 = 1.5;
@@ -149,6 +159,9 @@ pub(super) struct SelfCollision {
     pub(super) radius: f32,
     /// Extra distance a candidate may be found at (m).
     margin: f32,
+    /// Most a contact pushes beyond `radius` (m): `MARGIN_EDGES` contact
+    /// edges with either exclusion.
+    push_margin: f32,
     /// Positions at the last build (by vertex slot); empty before the first.
     built_at: Vec<Point3>,
     /// Candidates of free vertex `k` (index into `free`):
@@ -244,7 +257,8 @@ impl SelfCollision {
             ring_start,
             ring,
             radius,
-            margin: MARGIN_EDGES * edge,
+            margin: if rest_links.is_some() { REST_MARGIN_EDGES } else { MARGIN_EDGES } * edge,
+            push_margin: MARGIN_EDGES * edge,
             built_at: Vec::new(),
             cand_start: Vec::new(),
             cand: Vec::new(),
@@ -869,7 +883,7 @@ impl SelfCollision {
         self.refresh(x, free);
         self.substeps = self.substeps.wrapping_add(1);
         let r = self.radius;
-        let cap = self.radius + self.margin;
+        let cap = self.radius + self.push_margin;
         let mut contacts = 0u32;
         if self.tri_n.len() != self.tris.len() || self.moved.len() != x.len() {
             self.tri_n = vec![[0.0; 4]; self.tris.len()];

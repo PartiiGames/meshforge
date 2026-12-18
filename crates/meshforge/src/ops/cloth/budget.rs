@@ -72,6 +72,25 @@ pub fn self_rest_work(verts: u64, frames: u64, substeps: u64) -> u64 {
         .saturating_add(verts.saturating_mul(super::SELF_RING_CAP as u64))
 }
 
+/// The untangle step's own heap per cloth vertex
+/// ([`super::ClothSim::untangle`]): the start and the best round's
+/// positions, the per-vertex moves, flags and region, and the mesh's edge
+/// adjacency, about 80 bytes, with headroom; its crossing scans are
+/// [`crossing_bytes`], and the first 16,384 pairs it keeps
+/// [`UNTANGLE_PAIR_BYTES`].
+pub const UNTANGLE_BYTES_PER_VERTEX: u64 = 128;
+/// The crossing pairs one untangle scan keeps (16,384 at 8 bytes).
+pub const UNTANGLE_PAIR_BYTES: u64 = 16_384 * 8;
+
+/// The heap of one untangle of a cloth of `verts` vertices and `tris`
+/// triangles (see [`UNTANGLE_BYTES_PER_VERTEX`]). Saturating.
+pub fn untangle_bytes(verts: u64, tris: u64) -> u64 {
+    verts
+        .saturating_mul(UNTANGLE_BYTES_PER_VERTEX)
+        .saturating_add(crossing_bytes(tris))
+        .saturating_add(UNTANGLE_PAIR_BYTES)
+}
+
 /// One cached contact plane: an optional point and direction.
 pub const CLOTH_PLANE_BYTES: u64 = 28;
 /// One collider triangle at its build-time peak, measured with a counting

@@ -1947,6 +1947,10 @@ pub enum Command {
         /// time where the cloth moves unevenly).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         self_collision: Option<bool>,
+        /// Which pairs self-collision leaves out (default `rings`; `rest`:
+        /// creases held apart, slower).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        self_exclusion: Option<ClothSelfExclusion>,
         /// Gravity (m/s², default `[0, -9.81, 0]`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         gravity: Option<[f32; 3]>,
@@ -2044,6 +2048,10 @@ pub enum Command {
         /// capped and charged to the call's work budget).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         check_crossings: Option<bool>,
+        /// Untangle the cloth after the run where it passes through itself
+        /// (default false; charged to the call's work and memory budgets).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        untangle: Option<bool>,
         /// A target surface the cloth is pulled towards (an object: its
         /// evaluated mesh, as a collider's): each substep every vertex
         /// within `target_max_dist` is drawn towards its closest point by a
@@ -2691,6 +2699,18 @@ pub enum ClothRestBend {
     RestObject,
 }
 
+/// `cloth_simulate` self-collision exclusion (`self_exclusion`; see
+/// [`crate::ops::cloth::SelfExclusion`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ClothSelfExclusion {
+    /// Triangles within four links of a vertex (the default).
+    Rings,
+    /// Triangles nearer than the contact distance at rest along the cloth.
+    Rest,
+}
+
 /// `cloth_simulate` bending model choice (`bend_model_from`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -2851,6 +2871,10 @@ pub struct ClothInfo {
     /// after the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crossings: Option<ClothCrossings>,
+    /// With `untangle`: crossing triangle pairs before and after the
+    /// untangle step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub untangle: Option<ClothUntangle>,
     /// Pinned vertices.
     pub pinned: usize,
     /// Cloth vertices left inside a collider (0 when clean).
@@ -2898,6 +2922,28 @@ pub struct ClothEdgeStrain {
     pub length: f32,
     /// `length / rest - 1`: positive stretched, negative compressed.
     pub strain: f32,
+}
+
+/// `cloth_simulate` `untangle` result (`ops::cloth::UntangleReport`):
+/// crossing triangle pairs of the cloth (its faces fanned) before and
+/// after the untangle step.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ClothUntangle {
+    /// Crossing triangle pairs before.
+    pub before: usize,
+    /// False if the first scan stopped at its cap (`before` is then a lower
+    /// bound, and nothing was moved).
+    pub before_complete: bool,
+    /// Crossing triangle pairs after.
+    pub after: usize,
+    /// False if the last scan stopped at its cap.
+    pub complete: bool,
+    /// Rounds run.
+    pub rounds: u32,
+    /// Vertices moved.
+    pub moved: usize,
+    /// Largest move (m).
+    pub max_move: f32,
 }
 
 /// `cloth_simulate` `check_crossings` result: face pairs of the cloth that

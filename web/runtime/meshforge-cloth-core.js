@@ -32,6 +32,8 @@
 //     advance(frames, span): Promise<void> | void,
 //     maxFrames?: number,   // most frames per advance (default MAX_FRAMES)
 //     report(opts?): object, memoryBytes(): number, free(),
+//     untangle?(opts): object,  // opts: engine JSON keys (untangleOptions);
+//                          // optional: a backend without it refuses Cloth.untangle
 //                          // opts: {worstEdges, crossings, crossingTests} (reportOptions),
 //                          // or undefined for the default report
 //   }
@@ -103,6 +105,7 @@ const SOLVER_KEYS = {
   stretchIterations: 'stretch_iterations',
   gravity: 'gravity',
   selfCollision: 'self_collision',
+  selfExclusion: 'self_exclusion',
   attachments: 'attachments',
   attachmentSlack: 'attachment_slack',
   solverIterations: 'solver_iterations',
@@ -180,6 +183,35 @@ const u32 = (x, field) => {
 };
 
 const REPORT_USAGE = 'cloth.report({ worstEdges: 8, crossings: true })';
+/** Cloth.untangle(opts) option keys (camelCase) -> the engine's JSON keys. */
+const UNTANGLE_KEYS = {
+  maxRounds: 'max_rounds',
+  smooth: 'smooth',
+  restore: 'restore',
+  separate: 'separate',
+  maxGrow: 'max_grow',
+  testsPerTriangle: 'tests_per_triangle',
+  clearance: 'clearance',
+};
+const UNTANGLE_USAGE = 'cloth.untangle({ maxRounds: 40, smooth: 4, restore: 8, separate: true, maxGrow: 4, testsPerTriangle: 64, clearance: 0 })';
+/**
+ * Checks `cloth.untangle(opts)`'s options (all optional; unknown keys
+ * refused) and returns them with the engine's keys. The engine checks the
+ * values (a refusal names the camelCase field).
+ */
+export function untangleOptions(opts) {
+  if (opts == null) return {};
+  if (typeof opts !== 'object' || Array.isArray(opts)) throw fail('invalid_argument', 'untangle options must be an object', { field: 'opts', hint: UNTANGLE_USAGE });
+  const out = {};
+  for (const [k, v] of Object.entries(opts)) {
+    const j = UNTANGLE_KEYS[k];
+    if (!j) throw fail('invalid_argument', `unknown untangle option ${JSON.stringify(k)} (known: ${Object.keys(UNTANGLE_KEYS).join(', ')})`, { field: k, hint: UNTANGLE_USAGE });
+    if (v !== undefined) out[j] = v;
+  }
+  return out;
+}
+const UNTANGLE_JS = Object.fromEntries(Object.entries(UNTANGLE_KEYS).map(([k, j]) => [j, k]));
+
 /** Pairs report({crossings: true}) tests by default: a short, bounded check for a preview. */
 const CROSSING_TESTS = 1 << 20;
 /** The most it may test (the core's CROSSING_MAX_TESTS). */
@@ -363,6 +395,7 @@ export function cpuEngine(opts, { glue, memory }) {
     advance: (frames, span) => wrap('op_failed', () => e.advance(frames, span)),
     maxFrames: typeof glue.cloth_max_frames === 'function' ? glue.cloth_max_frames() : MAX_FRAMES,
     report: (o) => JSON.parse(o ? wrap('invalid_argument', () => e.report_json_with(o.worstEdges, o.crossings, o.crossingTests)) : e.report_json()),
+    untangle: (o) => JSON.parse(wrap('invalid_argument', () => e.untangle(JSON.stringify(o)))),
     memoryBytes: () => e.memory_bytes(),
     free: () => e.free(),
   };
@@ -594,6 +627,40 @@ export class Cloth {
   report(opts) {
     const o = reportOptions(opts);
     return { ...this._engine.report(o), fallback: this.fallback };
+  }
+  /**
+   * Untangles the cloth where it passes through itself (the engine's
+   * `untangle`): crossing regions are pulled apart, smoothed and drawn back
+   * towards their rest lengths, then pushed out of the colliders; pins
+   * never move, and a run that gains nothing changes nothing. Runs after
+   * the steps called before it (in call order, like a pose). Resolves to
+   * `{before, before_complete, after, complete, rounds, moved, max_move}`.
+   * The CPU backend only: another backend rejects with op_failed.
+   */
+  untangle(opts) {
+    const o = untangleOptions(opts);
+    this._pending++;
+    const run = this._queue
+      .then(() => {
+        void this._engine; // throws "freed" once freed
+        this._checkDead();
+        if (typeof this._engine.untangle !== 'function') {
+          throw fail('op_failed', `cloth.untangle runs on the CPU backend only (this cloth runs on ${this.backend})`, { hint: 'create the cloth with backend: "cpu"' });
+        }
+        try {
+          return this._engine.untangle(o);
+        } catch (e) {
+          // The engine names snake_case fields: give the caller's names.
+          const f = e instanceof MeshforgeError ? e.error?.field : undefined;
+          if (f && UNTANGLE_JS[f]) e.error.field = UNTANGLE_JS[f];
+          throw e;
+        }
+      })
+      .finally(() => {
+        this._pending--;
+      });
+    this._queue = run.catch(() => {});
+    return run;
   }
   /** Bytes the simulation holds. */
   memoryBytes() {

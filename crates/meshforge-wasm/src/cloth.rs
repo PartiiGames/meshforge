@@ -792,10 +792,30 @@ impl ClothEngine {
     /// rounds, moved, max_move}` (crossing triangle pairs before and
     /// after; a count is a lower bound when its `complete` is false).
     /// Refused (field `max_rounds`) past `MAX_CLOTH_WORK`
-    /// (`UntangleOptions::work`: the scans and the passes of every round).
+    /// (`UntangleOptions::work`: the scans and the passes of every round),
+    /// or (field `mesh`) when its copies and scans
+    /// (`budget::untangle_bytes`) would take the cloth past
+    /// `MAX_CLOTH_BYTES`.
     pub fn untangle(&mut self, options_json: &str) -> Result<String, JsError> {
         let o = parse_untangle(options_json).map_err(|e| JsError::new(&e))?;
-        untangle_refusal(&o, self.start.len() as u64, self.tris.len() as u64 / 3).map_err(|e| JsError::new(&e))?;
+        let (verts, tris) = (self.start.len() as u64, self.tris.len() as u64 / 3);
+        untangle_refusal(&o, verts, tris).map_err(|e| JsError::new(&e))?;
+        // Its copies of the cloth and its scans, on top of the cloth.
+        let (stiff, levels) = self.stiff_levels();
+        let (c, k) = budget::estimate_bytes(verts, self.colliders.len() as u64, self.collider_tris, self.opts.self_collision, stiff, levels);
+        let rest = if self.rest.is_some() { verts.saturating_mul(budget::CLOTH_REST_BYTES_PER_VERTEX) } else { 0 };
+        let sel = if self.self_rest() { budget::self_rest_bytes(verts) } else { 0 };
+        let total = c.saturating_add(k).saturating_add(rest).saturating_add(sel).saturating_add(budget::untangle_bytes(verts, tris));
+        if total > budget::MAX_CLOTH_BYTES {
+            return Err(err(
+                "mesh",
+                format!(
+                    "untangling {verts} cloth vertices needs about {} MiB with the cloth, over the {} MiB a cloth may use; use a coarser cloth",
+                    total >> 20,
+                    budget::MAX_CLOTH_BYTES >> 20
+                ),
+            ));
+        }
         if self.sim.is_none() {
             self.build()?;
         }

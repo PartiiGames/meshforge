@@ -506,6 +506,15 @@ const API = `declare module "meshforge" {
     gravity?: Vec3;
     /** Opt-in self-collision (costs time). Default false. */
     selfCollision?: boolean;
+    /**
+     * Which pairs self-collision leaves out. "rings" (default): triangles
+     * within four links of a vertex, so a crease folding one to three edges
+     * onto itself can pass through. "rest": only triangles nearer than the
+     * contact distance at rest along the cloth, so creases are held apart
+     * (more candidate pairs: slower; at most 64 a vertex, the nearest, so
+     * where more are in reach a layer can still pass through). CPU only.
+     */
+    selfExclusion?: 'rings' | 'rest';
     attachments?: boolean;
     attachmentSlack?: number;
     /** Constraint iterations per substep (1..64). Default 1; more holds stiff cloth at fewer substeps. CPU only. */
@@ -669,9 +678,38 @@ const API = `declare module "meshforge" {
      */
     step(frames?: number, onFrame?: (frame: number, cloth: Cloth) => void): Promise<ClothStepInfo>;
     report(opts?: ClothReportOptions): ClothReport;
+    /**
+     * Untangles the cloth where it passes through itself: crossing regions
+     * are pulled apart, smoothed and drawn back towards their rest lengths,
+     * then pushed out of the colliders; pins never move, and a run that
+     * gains nothing changes nothing. Runs after the steps called before it.
+     * Unknown options, bad values and a run past the work budget (field
+     * maxRounds) reject with invalid_argument; a backend other than the CPU
+     * rejects with op_failed.
+     */
+    untangle(opts?: ClothUntangleOptions): Promise<ClothUntangleReport>;
     memoryBytes(): number;
     free(): void;
   }
+  /** Cloth.untangle(opts): every field optional. */
+  export interface ClothUntangleOptions {
+    /** Rounds of scan, separate, smooth and restore (0..1000). Default 40. */
+    maxRounds?: number;
+    /** Smoothing passes a round (0..64). Default 4. */
+    smooth?: number;
+    /** Passes back towards the rest lengths a round (0..64). Default 8. */
+    restore?: number;
+    /** Push each piercing edge's nearer end back across. Default true. */
+    separate?: boolean;
+    /** Rings the region may grow by when a round gains nothing (0..16). Default 4. */
+    maxGrow?: number;
+    /** Triangle pairs a scan may test per triangle (at least 1). Default 64. */
+    testsPerTriangle?: number;
+    /** Distance kept from colliders, m (0..1; 0: the cloth's thickness). Default 0. */
+    clearance?: number;
+  }
+  /** Crossing triangle pairs before and after (a count is a lower bound when its complete is false). */
+  export interface ClothUntangleReport { before: number; before_complete: boolean; after: number; complete: boolean; rounds: number; moved: number; max_move: number }
   /** A cloth backend's engine (registerClothBackend); see web/runtime/meshforge-cloth-core.js. */
   export interface ClothEngineLike {
     /** May change (a getter): e.g. "cpu (gpu failed)" after a mid-run hand-over. */
@@ -697,6 +735,8 @@ const API = `declare module "meshforge" {
     maxFrames?: number;
     /** opts: checked (worstEdges, crossings and crossingTests all set), or undefined for the default report. */
     report(opts?: { worstEdges: number; crossings: boolean; crossingTests: number }): ClothReport;
+    /** Optional (Cloth.untangle refuses without it): opts with the engine's snake_case keys. */
+    untangle?(opts: Record<string, number | boolean>): ClothUntangleReport;
     memoryBytes(): number;
     free(): void;
   }
