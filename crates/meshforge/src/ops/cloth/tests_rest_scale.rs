@@ -307,6 +307,149 @@ fn zero_bend_keeps_the_start_models_and_rests_flat() {
     assert!(flat.bend.items.is_empty());
 }
 
+/// Two sewn panels (`tests_rest::book`): bent so some hinges are dihedral.
+fn panels() -> (RestPanels, Mesh) {
+    let (s, m) = super::tests_rest::book(0.22, |x, y| 0.9 * x * x + 0.2 * y * x.abs());
+    (RestPanels::from_sewn(&s), m)
+}
+
+#[test]
+fn length_scale_over_a_pattern_scales_its_lengths_and_nothing_else() {
+    let (p, m) = panels();
+    let pins: Vec<u32> = vec![0, 1];
+    let o = opts();
+    let base = ClothRest::from_panels(p.clone()).with_bend(RestBend::Start);
+    let a = ClothSim::with_rest(&m, &base, &pins, &o).unwrap();
+    let sc = two_regions(&m);
+    let b = ClothSim::with_rest(&m, &base.clone().with_length_scale(sc.clone()), &pins, &o).unwrap();
+    let ef = edge_faces(&m);
+    let mut changed = 0;
+    for (ea, eb) in a.edges.iter().zip(&b.edges) {
+        assert_eq!((ea.0, ea.1), (eb.0, eb.1));
+        let fs = &ef[&(ea.0.min(ea.1), ea.0.max(ea.1))];
+        let s = if fs.len() == 1 { sc[fs[0] as usize] } else { 0.5 * (sc[fs[0] as usize] + sc[fs[1] as usize]) };
+        assert_eq!(eb.2.to_bits(), (ea.2 * s).to_bits());
+        changed += usize::from(s != 1.0);
+    }
+    assert!(changed > 10, "{changed}");
+    assert!(a.w.iter().zip(&b.w).all(|(p, q)| p.to_bits() == q.to_bits()), "masses");
+    assert!(!a.bend.items.is_empty() || !a.iso.items.is_empty());
+    for (p, q) in a.bend.items.iter().zip(&b.bend.items) {
+        assert_eq!((p.v, p.rest.to_bits(), p.alpha.to_bits()), (q.v, q.rest.to_bits(), q.alpha.to_bits()));
+    }
+    for (p, q) in a.iso.items.iter().zip(&b.iso.items) {
+        assert_eq!((p.v, p.c.map(f32::to_bits), p.neg_inv_denom.to_bits()), (q.v, q.c.map(f32::to_bits), q.neg_inv_denom.to_bits()));
+    }
+    // An all-ones scale over the pattern runs bit for bit as none.
+    let ones = vec![1.0f32; m.face_slots()];
+    let r1 = run(ClothSim::with_rest(&m, &base.clone().with_length_scale(ones), &pins, &o).unwrap(), 10);
+    assert_eq!(r1, run(ClothSim::with_rest(&m, &base, &pins, &o).unwrap(), 10));
+}
+
+#[test]
+fn lengths_only_over_a_pattern_takes_its_lengths_and_the_start_measures() {
+    let (p, m) = panels();
+    let pins: Vec<u32> = vec![0, 1];
+    let o = opts();
+    let rest = ClothSim::with_rest(&m, &ClothRest::from_panels(p.clone()), &pins, &o).unwrap();
+    let only = ClothSim::with_rest(&m, &ClothRest::from_panels(p).with_measures(RestMeasures::LengthsOnly), &pins, &o).unwrap();
+    // The start shape with the same (flat) rest angles.
+    let start = ClothSim::with_rest(&m, &ClothRest::default().with_bend(RestBend::Flat), &pins, &o).unwrap();
+    assert!(rest.edges.iter().zip(&only.edges).all(|(p, q)| p.2.to_bits() == q.2.to_bits()), "lengths");
+    assert!(start.w.iter().zip(&only.w).all(|(p, q)| p.to_bits() == q.to_bits()), "masses");
+    assert!(rest.w.iter().zip(&only.w).any(|(p, q)| p != q), "the pattern's masses differ from the start's");
+    assert_eq!(start.iso.items.len(), only.iso.items.len());
+    for (p, q) in start.iso.items.iter().zip(&only.iso.items) {
+        assert_eq!((p.v, p.c.map(f32::to_bits), p.neg_inv_denom.to_bits()), (q.v, q.c.map(f32::to_bits), q.neg_inv_denom.to_bits()));
+    }
+    for (p, q) in start.bend.items.iter().zip(&only.bend.items) {
+        assert_eq!((p.v, p.rest.to_bits(), p.alpha.to_bits()), (q.v, q.rest.to_bits(), q.alpha.to_bits()));
+    }
+}
+
+#[test]
+fn zero_bend_over_a_pattern_keeps_the_seam_angle() {
+    let (p, m) = panels();
+    let pins: Vec<u32> = vec![0, 1];
+    let o = opts();
+    let seam = 0.3f32;
+    let start = ClothSim::with_rest(&m, &ClothRest::from_panels(p.clone()).with_bend(RestBend::Start).with_seam_bend(seam), &pins, &o).unwrap();
+    let zero = ClothSim::with_rest(&m, &ClothRest::from_panels(p).with_bend(RestBend::Zero).with_seam_bend(seam), &pins, &o).unwrap();
+    assert_eq!(start.bend.items.len(), zero.bend.items.len());
+    assert_eq!(start.iso.items.len(), zero.iso.items.len());
+    let (mut seams, mut zeroed) = (0, 0);
+    for (p, q) in start.bend.items.iter().zip(&zero.bend.items) {
+        assert_eq!((p.v, p.alpha.to_bits()), (q.v, q.alpha.to_bits()));
+        if (p.rest.abs() - seam).abs() < 1e-6 {
+            // A seam: its given angle, as with any bend.
+            assert_eq!(q.rest.to_bits(), p.rest.to_bits());
+            seams += 1;
+        } else {
+            assert_eq!(q.rest, 0.0, "{:?} rested at {}", q.v, p.rest);
+            zeroed += 1;
+        }
+    }
+    assert!(seams > 3 && zeroed > 3, "{seams} seams, {zeroed} zeroed");
+}
+
+#[test]
+fn a_zero_length_in_a_table_drops_only_that_stretch() {
+    let m = grid(4, 0.4, true);
+    let t = table(&m);
+    let a = ClothSim::with_rest(&m, &ClothRest::from_edge_lengths(t.clone()), &pins(4), &opts()).unwrap();
+    let mut z = t.clone();
+    let k = z.iter().position(|e| e.0 == [6, 5] || e.0 == [5, 6] || (e.0[0] > 4 && e.0[1] > 4)).unwrap();
+    let [za, zb] = z[k].0;
+    z[k].1 = 0.0;
+    let b = ClothSim::with_rest(&m, &ClothRest::from_edge_lengths(z), &pins(4), &opts()).unwrap();
+    assert_eq!(b.stretch.len() + 1, a.stretch.len());
+    assert!(!b.stretch.iter().any(|c| (c.i.min(c.j), c.i.max(c.j)) == (za.min(zb), za.max(zb))));
+    assert!(b.edges.iter().any(|e| (e.0.min(e.1), e.0.max(e.1)) == (za.min(zb), za.max(zb)) && e.2 == 0.0));
+    assert_eq!(strain_of(&b.edges, &b.x, 0).edges + 1, strain_of(&a.edges, &a.x, 0).edges);
+    assert!(!b.attach.is_empty());
+}
+
+#[test]
+fn a_non_manifold_pair_follows_the_rule_by_vertex_pair() {
+    // Three triangles on one vertex pair: the builder cuts the pair into
+    // boundary edges and splits apart the vertex fans it leaves, so each
+    // face may keep a pair of its own. Whatever it keeps, every edge rests
+    // at its pair's rule: one face its value, two the mean, more their sum
+    // over their count.
+    let p = [[0.0, 1.0, 0.0], [0.1, 1.0, 0.0], [0.05, 1.0, 0.08], [0.05, 1.0, -0.08], [0.05, 1.08, 0.0]];
+    let (m, rep) = Mesh::from_triangles_with_report(&p, &[0, 1, 2, 1, 0, 3, 0, 1, 4]).unwrap();
+    assert!(rep.nonmanifold_edges > 0);
+    let mut sc = vec![1.0f32; m.face_slots()];
+    for (k, f) in m.faces().enumerate() {
+        sc[f.raw() as usize] = [0.5, 1.0, 2.0][k % 3];
+    }
+    let sim = ClothSim::with_rest(&m, &ClothRest::default().with_length_scale(sc.clone()), &[], &opts()).unwrap();
+    let x = m.positions();
+    let ef = edge_faces(&m);
+    for &(a, b, l) in &sim.edges {
+        let fs = &ef[&(a.min(b), a.max(b))];
+        let sum = fs.iter().fold(0.0f32, |t, &f| t + sc[f as usize]);
+        let s = match fs.len() {
+            1 => sum,
+            2 => 0.5 * sum,
+            c => sum / c as f32,
+        };
+        assert_eq!(l.to_bits(), (length(sub(x[b as usize], x[a as usize])) * s).to_bits(), "{a}-{b} on {fs:?}");
+    }
+}
+
+#[test]
+fn self_collision_contact_size_ignores_the_scale() {
+    let m = grid(10, 0.6, true);
+    let o = ClothOptions { self_collision: true, ..opts() };
+    let a = ClothSim::new(&m, &pins(10), &o).unwrap();
+    let b = ClothSim::with_rest(&m, &ClothRest::default().with_length_scale(two_regions(&m)), &pins(10), &o).unwrap();
+    let ones = ClothSim::with_rest(&m, &ClothRest::default().with_length_scale(vec![1.0; m.face_slots()]), &pins(10), &o).unwrap();
+    let edge = |s: &ClothSim| format!("{:?}", s.selfc.as_ref().map(|c| c.contact_edge()));
+    assert_eq!(edge(&a), edge(&b));
+    assert_eq!(edge(&a), edge(&ones));
+}
+
 /// The constraint arrays a build gives, in a fixed order (sorted), as bits.
 #[derive(Debug, PartialEq)]
 struct Arrays {
@@ -340,7 +483,13 @@ fn edge_lengths_with_zero_bend_replay_413ef025_patched() {
         let m = grid(12, 0.6, tri);
         let t = table(&m);
         let map: HashMap<(u32, u32), f32> = t.iter().map(|&([a, b], l)| ((a.min(b), a.max(b)), l)).collect();
-        for o in [opts(), ClothOptions { bend: 3e-5, stretch: 2e3, shear: 50.0, attachment_slack: 0.02, ..Default::default() }] {
+        let nv = m.vertex_slots();
+        let scaled = ClothOptions {
+            stretch_scale: (0..nv).map(|i| 0.5 + (i % 7) as f32 * 0.25).collect(),
+            bend_scale: (0..nv).map(|i| 2.0 - (i % 5) as f32 * 0.3).collect(),
+            ..opts()
+        };
+        for o in [opts(), ClothOptions { bend: 3e-5, stretch: 2e3, shear: 50.0, attachment_slack: 0.02, ..Default::default() }, scaled] {
             let pinned = [0u32, 12, 5];
             let want = ref_413ef025(&m, &pinned, &o, &map).unwrap();
             let sim = ClothSim::with_rest(&m, &ClothRest::from_edge_lengths(t.clone()).with_bend(RestBend::Zero), &pinned, &o).unwrap();

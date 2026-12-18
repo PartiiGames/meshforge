@@ -35,7 +35,7 @@ fn rect(name: &str, w: f64, h: f64) -> Panel {
 /// Two panels sewn side by side (A's right edge to B's left edge), `hb`
 /// B's height (A's is 0.2), laid flat in the XY plane facing +Z (A left of
 /// x = 0, B right of it), then bent by `bend(x, y) -> z`.
-fn book(hb: f64, bend: impl Fn(f32, f32) -> f32) -> (Sewn, Mesh) {
+pub(super) fn book(hb: f64, bend: impl Fn(f32, f32) -> f32) -> (Sewn, Mesh) {
     let s = sew_panels(&[rect("a", 0.2, 0.2), rect("b", 0.2, hb)], &[Seam { a: (0, 1), b: (1, 3) }], 0.02).unwrap();
     let mut pos = vec![[0.0f32; 3]; s.vertex_count];
     for (v, &(p, i)) in s.home.iter().enumerate() {

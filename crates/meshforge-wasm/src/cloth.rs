@@ -1107,8 +1107,9 @@ fn parse_rest(
 }
 
 /// `set_rest`'s `length_scale` (one per triangle of `tris`) per face slot
-/// of `mesh` (each triangle's face found by its vertices). The values are
-/// checked by `ClothRest::validate`.
+/// of `mesh` (each triangle's face found by its vertices). Triangles (or
+/// faces) repeating a vertex set are refused, as a pattern's are, and each
+/// value is checked here so a refusal names its triangle.
 fn face_scale(mesh: &Mesh, tris: &[u32], faces: usize, sc: &[f32]) -> Result<Vec<f32>, String> {
     let n_tris = tris.len() / 3;
     if n_tris != faces {
@@ -1117,6 +1118,12 @@ fn face_scale(mesh: &Mesh, tris: &[u32], faces: usize, sc: &[f32]) -> Result<Vec
     if sc.len() != n_tris {
         return Err(msg("rest.length_scale", format!("has {} values; the cloth has {n_tris} triangles: give one per triangle of indices", sc.len())));
     }
+    if let Some(i) = sc.iter().position(|&s| !ClothRest::length_scale_ok(s)) {
+        return Err(msg(
+            "rest.length_scale",
+            format!("triangle {i}: the scale must be in [{}, {}], got {}", ClothRest::MIN_LENGTH_SCALE, ClothRest::MAX_LENGTH_SCALE, sc[i]),
+        ));
+    }
     let mut by_tri: std::collections::HashMap<[u32; 3], u32> = std::collections::HashMap::with_capacity(faces);
     for f in mesh.faces() {
         let mut t = [0u32; 3];
@@ -1124,12 +1131,18 @@ fn face_scale(mesh: &Mesh, tris: &[u32], faces: usize, sc: &[f32]) -> Result<Vec
             t[k] = v.raw();
         }
         t.sort_unstable();
-        by_tri.insert(t, f.raw());
+        if by_tri.insert(t, f.raw()).is_some() {
+            return Err(msg("rest.length_scale", format!("face {} repeats the vertices {t:?} of another face", f.raw())));
+        }
     }
     let mut out = vec![1.0f32; mesh.face_slots()];
+    let mut seen: std::collections::HashSet<[u32; 3]> = std::collections::HashSet::with_capacity(n_tris);
     for (i, t) in tris.chunks_exact(3).enumerate() {
         let mut k = [t[0], t[1], t[2]];
         k.sort_unstable();
+        if !seen.insert(k) {
+            return Err(msg("rest.length_scale", format!("triangle {i} repeats the vertices {t:?}")));
+        }
         let f = by_tri.get(&k).ok_or_else(|| msg("rest.length_scale", format!("triangle {i} is not a face of the cloth")))?;
         out[*f as usize] = sc[i];
     }
@@ -1685,8 +1698,23 @@ mod tests {
         let mut big = ones.clone();
         big[7] = 4.5;
         assert_eq!(field(e.try_set_rest_scaled("", None, None, Some(&big))), "rest.length_scale");
+        // Named by triangle index.
+        let m = e.try_set_rest_scaled("", None, None, Some(&big)).unwrap_err();
+        assert!(m.contains("triangle 7"), "{m}");
         // A good scale alone is taken.
         e.try_set_rest_scaled("", None, None, Some(&ones)).unwrap();
+
+        // Repeated triangles are refused (as a pattern's are).
+        let pos = [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]];
+        let mesh = Mesh::from_triangles(&pos, &[0, 1, 2, 1, 3, 2]).unwrap();
+        assert!(face_scale(&mesh, &[0, 1, 2, 1, 3, 2], 2, &[1.0, 2.0]).is_ok());
+        let m = face_scale(&mesh, &[0, 1, 2, 2, 0, 1], 2, &[1.0, 2.0]).unwrap_err();
+        assert!(m.starts_with("rest.length_scale") && m.contains("triangle 1 repeats"), "{m}");
+        // A quad cloth has no per-triangle scale.
+        let flat: Vec<f32> = pos.iter().flatten().copied().collect();
+        let mut q = ClothEngine::new(&flat, &[0, 1, 3, 2], Some(vec![4]), "{}").unwrap_or_else(|_| panic!("engine"));
+        let m = q.try_set_rest_scaled("", None, None, Some(&[1.0, 1.0])).unwrap_err();
+        assert!(m.starts_with("rest.length_scale") && m.contains("triangle mesh"), "{m}");
     }
 
     /// The rest's 0.5 KiB per vertex can be what pushes a cloth over the

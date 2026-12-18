@@ -1280,7 +1280,17 @@ impl ClothSim {
         let shape_x = geo.as_ref().and_then(|g| g.shape).unwrap_or(&x);
         let stiff = Self::build_stiff(opts, shape_x, &w, &area_v, &tris, &bend, &iso, h);
         let selfc = if opts.self_collision {
-            let mut lens: Vec<f32> = edges.iter().map(|e| e.2).filter(|&l| l > 0.0).collect();
+            // The contact size follows the unscaled lengths: a length scale
+            // on one region must not resize contacts across the cloth (and
+            // without a scale `metric_len` is the edge's rest, bit for bit).
+            let mut lens: Vec<f32> = edges
+                .iter()
+                .map(|&(a, b, l)| match &geo {
+                    Some(g) if g.scaled() => g.metric_len(a, b),
+                    _ => l,
+                })
+                .filter(|&l| l > 0.0)
+                .collect();
             let mean_edge = lens.iter().sum::<f32>() / lens.len().max(1) as f32;
             let median = |v: &mut Vec<f32>| {
                 if v.is_empty() {

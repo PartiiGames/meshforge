@@ -276,6 +276,12 @@ impl SelfCollision {
         })
     }
 
+    /// The contact edge (m) it was built with.
+    #[cfg(test)]
+    pub(super) fn contact_edge(&self) -> f32 {
+        self.edge
+    }
+
     pub(super) fn memory_bytes(&self) -> usize {
         self.tris.capacity() * 12
             + (self.ring_start.capacity()

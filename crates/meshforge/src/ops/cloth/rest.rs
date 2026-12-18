@@ -70,8 +70,9 @@ pub struct ClothRest {
     /// [`BendModel::Target`]: today's).
     pub bend_model: BendModel,
     /// What the metric gives (default [`RestMeasures::Rest`]: lengths,
-    /// areas, masses and hinge weights). [`RestMetric::EdgeLengths`] always
-    /// acts as [`RestMeasures::LengthsOnly`].
+    /// areas, masses and hinge weights). [`RestMetric::EdgeLengths`] forces
+    /// [`RestMeasures::LengthsOnly`], whatever this says (a table has no
+    /// areas).
     pub measures: RestMeasures,
     /// A factor on the rest lengths, one per face slot of the mesh (in
     /// wasm, one per triangle of `indices`), each in `[0.25, 4]`. `None`,
@@ -80,13 +81,20 @@ pub struct ClothRest {
     /// Each edge rests at its metric length (after the pattern's
     /// [`SeamLength`] rule, or [`RestMetric::EdgeLengths`]'s table) times
     /// its scale: an edge of one face, and a face's shear diagonals, take
-    /// that face's value; an edge of two faces the mean `0.5 * (s1 + s2)`
-    /// (of more faces, their sum over their count, in face order), in f32.
+    /// that face's value; an edge of two faces the mean `0.5 * (s1 + s2)`,
+    /// in f32. Faces are matched by vertex pair. Three or more faces on one
+    /// pair needs a non-manifold edge, which the mesh builder cuts into
+    /// boundary edges and normally separates by splitting the vertex fans;
+    /// should a pair still be on three or more faces, each of its edges
+    /// takes their sum over their count, in face order.
     /// The scaled lengths are what stretch and shear hold, what the
     /// long-range attachments measure and what the strain reports compare
     /// against. Areas, masses, compliance areas, hinge weights (from the
-    /// unscaled length), rest angles, bend links and the shape-matching
-    /// shape are left as without it.
+    /// unscaled length), rest angles, bend links, the shape-matching shape
+    /// and the self-collision contact size (from the unscaled lengths) are
+    /// left as without it. The free
+    /// [`strain_report`](super::strain_report) measures against the mesh's
+    /// own lengths, so it does not see the scale.
     pub length_scale: Option<Vec<f32>>,
 }
 
@@ -122,6 +130,17 @@ pub enum BendModel {
 }
 
 impl ClothRest {
+    /// The smallest [`ClothRest::length_scale`] value.
+    pub const MIN_LENGTH_SCALE: f32 = 0.25;
+    /// The largest [`ClothRest::length_scale`] value.
+    pub const MAX_LENGTH_SCALE: f32 = 4.0;
+
+    /// Whether `s` is a valid [`ClothRest::length_scale`] value (finite, in
+    /// `[MIN_LENGTH_SCALE, MAX_LENGTH_SCALE]`).
+    pub fn length_scale_ok(s: f32) -> bool {
+        s.is_finite() && (Self::MIN_LENGTH_SCALE..=Self::MAX_LENGTH_SCALE).contains(&s)
+    }
+
     /// Cut from a flat pattern: the panels' lengths, flat inside every
     /// panel and across the seams.
     pub fn from_panels(panels: RestPanels) -> ClothRest {
@@ -169,7 +188,8 @@ impl ClothRest {
     /// At rest at these mesh-edge lengths (every mesh edge, each by its two
     /// vertices, in either order): areas, masses and hinge weights from the
     /// start shape, and the start's rest angles (see
-    /// [`RestMetric::EdgeLengths`]).
+    /// [`RestMetric::EdgeLengths`]; it forces [`RestMeasures::LengthsOnly`],
+    /// which this sets too).
     pub fn from_edge_lengths(lengths: Vec<([u32; 2], f32)>) -> ClothRest {
         ClothRest {
             metric: RestMetric::EdgeLengths(lengths),
@@ -217,8 +237,11 @@ pub enum RestMetric {
     /// mesh edges' stretch constraints (and so the attachments and strain
     /// reports) take them: shear diagonals rest at their start length, and
     /// areas, masses and hinge weights are the start shape's (this metric
-    /// always acts as [`RestMeasures::LengthsOnly`]). A zero length leaves
-    /// that edge unconstrained, like a degenerate start edge.
+    /// always acts as [`RestMeasures::LengthsOnly`], whatever
+    /// [`ClothRest::measures`] says). A zero length drops that edge's
+    /// stretch constraint, like a degenerate start edge, but the edge stays
+    /// in the long-range attachments' graph at length 0 (its two ends are
+    /// as far from a pin) and out of the strain reports.
     EdgeLengths(Vec<([u32; 2], f32)>),
 }
 
@@ -650,8 +673,13 @@ impl<'a> RestGeo<'a> {
                     mesh.face_slots()
                 )));
             }
-            if let Some(i) = sc.iter().position(|s| !(s.is_finite() && (0.25..=4.0).contains(s))) {
-                return Err(bad("rest.length_scale", format!("face slot {i}: the scale must be in [0.25, 4], got {}", sc[i])));
+            if let Some(i) = sc.iter().position(|s| !ClothRest::length_scale_ok(*s)) {
+                return Err(bad("rest.length_scale", format!(
+                    "face slot {i}: the scale must be in [{}, {}], got {}",
+                    ClothRest::MIN_LENGTH_SCALE,
+                    ClothRest::MAX_LENGTH_SCALE,
+                    sc[i]
+                )));
             }
             // Sum and count per edge, in face order; plain f32.
             let mut acc: HashMap<(u32, u32), (f32, u32)> = HashMap::with_capacity(mesh.num_edges());
@@ -705,6 +733,11 @@ impl<'a> RestGeo<'a> {
                 None => length(sub(x[b as usize], x[a as usize])),
             },
         }
+    }
+
+    /// Whether a length scale is given.
+    pub fn scaled(&self) -> bool {
+        self.face_scale.is_some()
     }
 
     /// Rest length of the mesh edge `a`-`b`, with its length scale.

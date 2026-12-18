@@ -39,7 +39,12 @@ pub struct StrainReport {
 /// Strain of `positions` (one per vertex slot of `rest`) against the edge
 /// lengths of `rest`, with the `n_worst` worst edges: the same numbers as
 /// [`ClothSim::report`]'s strain for a sim built from `rest` and put in that
-/// shape ([`ClothSim::set_positions`]), without building one.
+/// shape ([`ClothSim::set_positions`]), without building one. Its rest
+/// lengths are `rest`'s own edge lengths: for a sim built with a
+/// [`ClothRest`](super::ClothRest) whose lengths differ from the mesh's
+/// (a `length_scale`, a [`RestMetric::EdgeLengths`](super::RestMetric::EdgeLengths)
+/// table, a pattern or another rest shape) it no longer matches
+/// [`ClothSim::report`], which measures against the sim's rest lengths.
 pub fn strain_report(rest: &Mesh, positions: &[Point3], n_worst: usize) -> Result<StrainReport, ClothError> {
     let n = rest.vertex_slots();
     check_points("positions", positions, n)?;
