@@ -9,7 +9,7 @@
 //! cargo run --release --example shirt_on_body [--features rayon] -- (--body BODY.glb | --capsule)
 //!     [--out DIR] [--name NAME] [--verts 6000] [--arm-deg file|40] [--fit-neck 1] [--drop-material hair[,..]]
 //!     [--arm-bones L,R] [--elbow-bones L,R] [--fit-sleeves 1] [--sleeve-ease 1.2] [--grow-from 0.5] [--grow-from-arms 0.5]
-//!     [--armhole-scale 1] [--cap-height 8] [--self-collision 1] [--substeps N] [--dump 0] [--inflate 0] [--smooth 0] [--grow-frames 40] [--arms-first 0] [--loose-frames 45] [--settle-frames 60] [--max-frames 240] [--dz 0,2,-2,4,-4]
+//!     [--armhole-scale 1] [--cap-height 8] [--self-collision 1] [--substeps N] [--dump 0] [--inflate 0] [--smooth 0] [--web 1] [--web-radius 6] [--grow-frames 40] [--arms-first 0] [--loose-frames 45] [--settle-frames 60] [--max-frames 240] [--dz 0,2,-2,4,-4]
 //! ```
 //!
 //! `--body`: the wearer, Y up, facing +Z, its left on +X, skinned (the
@@ -54,8 +54,11 @@ fn main() {
     let mut grow_arms: Option<f32> = None;
     let mut dump = false;
     let mut smooth = 0usize;
+    let mut web = true;
+    let mut webs = ArmpitWebs::default();
     let mut raw_body: Option<ClothCollider> = None;
     let raw_pos: Vec<Point3>;
+    let raw_tris: Vec<[u32; 3]>;
     let mut dzs = vec![0.0f32, 0.02, -0.02, 0.04, -0.04];
     let mut k = 1;
     while k < a.len() {
@@ -93,6 +96,8 @@ fn main() {
             "--dump" => dump = v != "0",
             "--inflate" => po.inflate = v != "0",
             "--smooth" => smooth = v.parse().unwrap(),
+            "--web" => web = v != "0",
+            "--web-radius" => webs.radius = v.parse::<f32>().unwrap() / 100.0,
             "--grow-frames" => d.grow_frames = v.parse().unwrap(),
             "--loose-frames" => d.loose_frames = v.parse().unwrap(),
             "--settle-frames" => d.settle_frames = v.parse().unwrap(),
@@ -131,8 +136,12 @@ fn main() {
         );
         raw_body = Some(ClothCollider::from_triangles(b.positions.clone(), b.triangles.clone()).expect("body has triangles"));
         raw_pos = b.positions.clone();
+        raw_tris = b.triangles.clone();
         if smooth > 0 {
             b.positions = taubin(&b.positions, &b.triangles, smooth);
+        }
+        if web {
+            b = b.with_armpit_webs(&webs);
         }
         let col = ClothCollider::from_triangles(b.positions.clone(), b.triangles.clone()).expect("body has triangles");
         let (g, bp, lift) = place_on_body(&b, &m, verts, arm_deg, &po).unwrap_or_else(|e| panic!("{path}: placing the shirt: {e}"));
@@ -171,7 +180,7 @@ fn main() {
         );
         let placed = g.positions.clone();
         let grow = if po.inflate { None } else { Some(b.clone()) };
-        (vec![col], raw_pos.clone(), b.triangles.clone(), b.shoulders, g, placed, setup, grow)
+        (vec![col], raw_pos.clone(), raw_tris.clone(), b.shoulders, g, placed, setup, grow)
     } else {
         if name.is_empty() {
             name = "capsule".into();

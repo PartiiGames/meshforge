@@ -39,14 +39,14 @@ fn sample(name: &str) -> Option<Vec<u8>> {
 fn shirt_places_on_hlab_bodies() {
     for name in ["hero-man", "hero-woman"] {
         let Some(bytes) = sample(name) else { return };
-        let b = load_body(&bytes, &LoadOptions::default()).unwrap();
+        let b = load_body(&bytes, &LoadOptions { arm_deg: None, ..LoadOptions::default() }).unwrap();
         // As in the file: hlab's bind is an A-pose, arms 47 to 49 degrees down.
         for k in 0..2 {
             assert!((47.0..49.5).contains(&b.arm_deg_in_file[k]), "{name} arm {k} at {} deg", b.arm_deg_in_file[k]);
         }
         assert!((b.arm_deg - b.arm_deg_in_file[0]).abs() < 0.1, "{name} arms moved: {}", b.arm_deg);
-        // Posed to 40 degrees on request, straight out to the sides.
-        let b40 = load_body(&bytes, &LoadOptions { arm_deg: Some(40.0), ..LoadOptions::default() }).unwrap();
+        // Posed to 40 degrees (the default), straight out to the sides.
+        let b40 = load_body(&bytes, &LoadOptions::default()).unwrap();
         for k in 0..2 {
             let d = meshforge::math::normalize(meshforge::math::sub(b40.elbows[k], b40.shoulders[k]));
             let deg = libm::asinf(-d[1]).to_degrees();
@@ -71,7 +71,8 @@ fn shirt_places_on_hlab_bodies() {
         assert!((0.2..0.4).contains(&m.arm_girth), "{name} arm {}", m.arm_girth);
         assert!((0.28..0.5).contains(&m.shoulder_width), "{name} shoulders {}", m.shoulder_width);
         assert!((0.04..0.1).contains(&m.arm_reach), "{name} arm reach {}", m.arm_reach);
-        let (g, _, lift) = place_on_body(&b, &m, 2000, b.arm_deg, &PlaceOptions::default()).unwrap();
+        let m40 = measure(&b40);
+        let (g, _, lift) = place_on_body(&b40, &m40, 2000, b40.arm_deg, &PlaceOptions::default()).unwrap();
         eprintln!("{name}: lift {lift:?}");
         assert_eq!(lift.inside_after, 0, "{name}: shirt points left inside the body");
         assert!(g.positions.iter().all(|p| p.iter().all(|c| c.is_finite())));
@@ -86,12 +87,17 @@ fn shirt_drapes_smoothly_on_hlab_bodies() {
         let Some(bytes) = sample(name) else { return };
         let b = load_body(&bytes, &LoadOptions::default()).unwrap();
         let m = measure(&b);
-        let col = ClothCollider::from_triangles(b.positions.clone(), b.triangles.clone()).unwrap();
+        // The collider: the body with its armpit webs; poke-through is
+        // counted against the body alone.
+        let raw = ClothCollider::from_triangles(b.positions.clone(), b.triangles.clone()).unwrap();
+        let bw = b.with_armpit_webs(&ArmpitWebs::default());
+        let col = ClothCollider::from_triangles(bw.positions.clone(), bw.triangles.clone()).unwrap();
         let d = DrapeOptions::default();
         let po = PlaceOptions { grow_from: d.grow_from, ..PlaceOptions::default() };
-        let (g, _, _) = place_on_body(&b, &m, 6000, b.arm_deg, &po).unwrap();
+        let (g, _, _) = place_on_body(&bw, &m, 6000, b.arm_deg, &po).unwrap();
         let start = g.positions.clone();
-        let dr = drape(&g, &start, &[&col], Some(&b), &d).unwrap();
+        let dr = drape(&g, &start, &[&col], Some(&bw), &d).unwrap();
+        let (poke, deepest) = pokes(&dr.positions, &raw);
         assert!(dr.self_collision_radius.is_some(), "{name}: self-collision off");
         let profs = shoulder_profiles(
             (&dr.positions, &g.triangles),
@@ -136,11 +142,15 @@ fn shirt_drapes_smoothly_on_hlab_bodies() {
             }
         }
         eprintln!(
-            "{name}: max strain {:.3} poke {} crossings {} (start, half, grown, loose, end {:?}; sleeve-sleeve, sleeve-body, body-body {:?})",
-            dr.report.max_strain, dr.poke_through, dr.crossings, dr.crossings_track, dr.crossing_panels
+            "{name}: max strain {:.3} poke {poke} (deepest {:.1} mm) crossings {} (start, half, grown, loose, end {:?}; sleeve-sleeve, sleeve-body, body-body {:?})",
+            dr.report.max_strain,
+            deepest * 1e3,
+            dr.crossings,
+            dr.crossings_track,
+            dr.crossing_panels
         );
-        if dr.poke_through > MAX_POKE {
-            fail(format!("poke-through {}", dr.poke_through));
+        if poke > MAX_POKE {
+            fail(format!("poke-through {poke}"));
         }
         if dr.report.max_strain >= MAX_STRAIN {
             fail(format!("max strain {:.3}", dr.report.max_strain));
@@ -154,7 +164,7 @@ fn shirt_drapes_smoothly_on_hlab_bodies() {
 
 /// hlab's rc7.1 sample wearers.
 const BODIES: [&str; 4] = ["hero-man", "hero-woman", "person-1113-00", "person-1113-01"];
-/// Most shirt vertices more than 1 mm inside the body.
+/// Most shirt vertices more than 1 mm inside the body (without its webs).
 const MAX_POKE: usize = 5;
 /// Strain below this (|length / pattern length - 1|, worst edge).
 const MAX_STRAIN: f32 = 0.4;

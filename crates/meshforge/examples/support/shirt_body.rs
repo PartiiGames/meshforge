@@ -57,7 +57,9 @@ impl Default for LoadOptions {
         LoadOptions {
             arm_bones: ["mixamorig:LeftArm".into(), "mixamorig:RightArm".into()],
             elbow_bones: ["mixamorig:LeftForeArm".into(), "mixamorig:RightForeArm".into()],
-            arm_deg: None,
+            // 40 down: hlab's file pose (about 48) drapes worse (more
+            // crossings and strain; HANDOFF round 3).
+            arm_deg: Some(walker::REST_ARM_DEG),
             drop_materials: vec!["hair".into()],
         }
     }
@@ -93,7 +95,67 @@ pub struct Body {
     pub sockets: Vec<(String, Point3)>,
 }
 
+/// The armpit webs [`Body::with_armpit_webs`] adds: capsules of
+/// `radius` from inside the torso (`inboard` in from the shoulder joint,
+/// `drop` below it) to inside the upper arm (`along` its length from the
+/// joint, 2 cm under its line), one per side. They fill the crease
+/// between arm and side, as a shirt's underarm bridges it, so cloth is
+/// not squeezed into it (m).
+#[derive(Clone, Copy, Debug)]
+pub struct ArmpitWebs {
+    pub radius: f32,
+    pub inboard: f32,
+    pub drop: f32,
+    pub along: f32,
+}
+
+impl Default for ArmpitWebs {
+    fn default() -> Self {
+        ArmpitWebs { radius: 0.06, inboard: 0.06, drop: 0.10, along: 0.14 }
+    }
+}
+
 impl Body {
+    /// The body with two closed armpit webs ([`ArmpitWebs`]) added to its
+    /// surface (each web's core is its own axis, so it grows in with the
+    /// body; not on the arms). Human-specific: picked from the shoulder
+    /// joints and elbows.
+    pub fn with_armpit_webs(&self, w: &ArmpitWebs) -> Body {
+        let mut b = self.clone();
+        for k in 0..2 {
+            let side = if k == 0 { 1.0f32 } else { -1.0 };
+            let j = self.shoulders[k];
+            let d = normalize(sub(self.elbows[k], j));
+            let below = normalize(cross(d, [0.0, 0.0, side]));
+            let p1 = [j[0] - side * w.inboard, j[1] - w.drop, j[2]];
+            let p2 = add(add(j, scale(d, w.along)), scale(below, 0.02));
+            let axis = sub(p2, p1);
+            let len = length(axis);
+            let u = scale(axis, 1.0 / len);
+            let m = Mesh::capsule(w.radius, len + 2.0 * w.radius, 24, 6);
+            let k_ax = cross([0.0, 1.0, 0.0], u);
+            let ang = libm::atan2f(length(k_ax), u[1]);
+            let rot = if length(k_ax) > 1e-6 { mat_rotate(normalize(k_ax), ang) } else { mat_translate([0.0; 3]) };
+            let mid = scale(add(p1, p2), 0.5);
+            let base = b.positions.len() as u32;
+            let mut slot = vec![u32::MAX; m.vertex_slots()];
+            for (i, p) in m.positions().iter().enumerate() {
+                let q = add(mat_apply(&rot, *p), mid);
+                slot[i] = (b.positions.len() as u32) - base;
+                b.positions.push(q);
+                b.cores.push(nearest_on_segments(q, &[(p1, p2)]).0);
+                b.on_arm.push(false);
+            }
+            for f in m.faces() {
+                let vs: Vec<u32> = m.face_vertices(f).map(|v| base + slot[v.index()]).collect();
+                for i in 1..vs.len().saturating_sub(1) {
+                    b.triangles.push([vs[0], vs[i], vs[i + 1]]);
+                }
+            }
+        }
+        b
+    }
+
     /// A socket's posed position by name.
     pub fn socket(&self, name: &str) -> Option<Point3> {
         self.sockets.iter().find(|(n, _)| n == name).map(|(_, p)| *p)
@@ -777,7 +839,7 @@ pub struct PlaceOptions {
 
 impl Default for PlaceOptions {
     fn default() -> Self {
-        PlaceOptions { fit_sleeves: true, sleeve_ease: SLEEVE_EASE, armhole_scale: 1.0, fit_neck: true, neck_ease: 0.01, cap_height: None, inflate: false, grow_from: (0.5, 0.5) }
+        PlaceOptions { fit_sleeves: true, sleeve_ease: SLEEVE_EASE, armhole_scale: 1.0, fit_neck: false, neck_ease: 0.01, cap_height: None, inflate: false, grow_from: (0.5, 0.5) }
     }
 }
 
@@ -790,7 +852,8 @@ pub fn shirt_params(m: &Measured, bp: &BodyParams, target_vertices: u32, o: &Pla
     }
     tp.armhole_depth *= o.armhole_scale;
     if let (true, Some(c)) = (o.fit_neck, m.collar_half) {
-        tp.neck_width = tp.neck_width.max(2.0 * (c + o.neck_ease)).min(0.4);
+        // The pattern needs 3 cm of shoulder seam each side.
+        tp.neck_width = tp.neck_width.max(2.0 * (c + o.neck_ease)).min(tp.shoulder_width - 0.07);
     }
     if let Some(c) = o.cap_height {
         tp.cap_height = c;
