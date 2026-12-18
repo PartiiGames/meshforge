@@ -22,6 +22,15 @@
 //!   two triangles are in different panels).
 //! - [`ClothRest::shape`]: the shape that shape matching keeps (a cap's
 //!   blocked front), apart from both.
+//! - [`RestMetric::EdgeLengths`]: a rest length for every mesh edge, with
+//!   areas and masses from the start shape.
+//! - [`ClothRest::measures`]: [`RestMeasures::LengthsOnly`] takes only the
+//!   rest lengths from the metric; areas, masses and hinge weights stay
+//!   the start shape's.
+//! - [`RestBend::Zero`]: hinges picked and modelled by the start shape,
+//!   every dihedral hinge resting flat.
+//! - [`ClothRest::length_scale`]: a per-face factor on every rest length
+//!   (a region cut smaller or larger), over any metric.
 //!
 //! **Angles.** A hinge's angle is the signed angle between its two
 //! triangles' normals (0 flat), positive where the surface is convex seen
@@ -60,6 +69,39 @@ pub struct ClothRest {
     /// Which angle picks each hinge's bending model (default
     /// [`BendModel::Target`]: today's).
     pub bend_model: BendModel,
+    /// What the metric gives (default [`RestMeasures::Rest`]: lengths,
+    /// areas, masses and hinge weights). [`RestMetric::EdgeLengths`] always
+    /// acts as [`RestMeasures::LengthsOnly`].
+    pub measures: RestMeasures,
+    /// A factor on the rest lengths, one per face slot of the mesh (in
+    /// wasm, one per triangle of `indices`), each in `[0.25, 4]`. `None`,
+    /// the default: no scaling (the build is bit for bit as without it).
+    ///
+    /// Each edge rests at its metric length (after the pattern's
+    /// [`SeamLength`] rule, or [`RestMetric::EdgeLengths`]'s table) times
+    /// its scale: an edge of one face, and a face's shear diagonals, take
+    /// that face's value; an edge of two faces the mean `0.5 * (s1 + s2)`
+    /// (of more faces, their sum over their count, in face order), in f32.
+    /// The scaled lengths are what stretch and shear hold, what the
+    /// long-range attachments measure and what the strain reports compare
+    /// against. Areas, masses, compliance areas, hinge weights (from the
+    /// unscaled length), rest angles, bend links and the shape-matching
+    /// shape are left as without it.
+    pub length_scale: Option<Vec<f32>>,
+}
+
+/// What a [`ClothRest`]'s metric gives the cloth.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RestMeasures {
+    /// Rest lengths, and the areas, masses, compliance areas, hinge
+    /// weights and isometric hinges' corners measured on the rest.
+    #[default]
+    Rest,
+    /// Only the rest lengths (stretch, shear, attachments, strain); areas,
+    /// masses, compliance areas, hinge weights and isometric corners are
+    /// measured on the start shape, as without a rest.
+    LengthsOnly,
 }
 
 /// Which angle picks a hinge's bending model. A hinge flat at rest takes
@@ -124,6 +166,31 @@ impl ClothRest {
         self
     }
 
+    /// At rest at these mesh-edge lengths (every mesh edge, each by its two
+    /// vertices, in either order): areas, masses and hinge weights from the
+    /// start shape, and the start's rest angles (see
+    /// [`RestMetric::EdgeLengths`]).
+    pub fn from_edge_lengths(lengths: Vec<([u32; 2], f32)>) -> ClothRest {
+        ClothRest {
+            metric: RestMetric::EdgeLengths(lengths),
+            measures: RestMeasures::LengthsOnly,
+            ..ClothRest::default()
+        }
+    }
+
+    /// With the metric giving `measures`.
+    pub fn with_measures(mut self, measures: RestMeasures) -> ClothRest {
+        self.measures = measures;
+        self
+    }
+
+    /// With the rest lengths scaled per face slot by `scale` (see
+    /// [`ClothRest::length_scale`]).
+    pub fn with_length_scale(mut self, scale: Vec<f32>) -> ClothRest {
+        self.length_scale = Some(scale);
+        self
+    }
+
     /// The checks [`ClothSim::with_rest`](super::ClothSim::with_rest)
     /// makes on this rest for a cloth starting at `mesh`'s positions (the
     /// same errors), without building the simulation: to refuse a bad
@@ -144,6 +211,15 @@ pub enum RestMetric {
     Positions(Vec<Point3>),
     /// Flat pattern pieces: each triangle's corners in its panel.
     Panels(RestPanels),
+    /// A rest length (metres, finite, at least 0) for every mesh edge, each
+    /// by its two vertices (either order, at most once; a pair that is not
+    /// an edge of the mesh, or a mesh edge left out, is refused). Only the
+    /// mesh edges' stretch constraints (and so the attachments and strain
+    /// reports) take them: shear diagonals rest at their start length, and
+    /// areas, masses and hinge weights are the start shape's (this metric
+    /// always acts as [`RestMeasures::LengthsOnly`]). A zero length leaves
+    /// that edge unconstrained, like a degenerate start edge.
+    EdgeLengths(Vec<([u32; 2], f32)>),
 }
 
 /// Where a cloth's rest angles come from.
@@ -165,6 +241,12 @@ pub enum RestBend {
     /// vertices (each an edge of the mesh, at most once); every other
     /// hinge is flat.
     Hinges(Vec<([u32; 2], f32)>),
+    /// Hinges picked and modelled as at the start (a hinge whose start
+    /// angle is flat is isometric, any other dihedral), but every dihedral
+    /// hinge rests at 0. Unlike [`RestBend::Flat`], a hinge bent at the
+    /// start stays dihedral and bends towards flat. Seams still follow
+    /// [`ClothRest::seam_bend`] when it is given.
+    Zero,
 }
 
 /// Which side's length a seam edge rests at when its two panels' lengths
@@ -245,6 +327,9 @@ impl RestPanels {
 enum Lens<'a> {
     Positions(&'a [Point3]),
     Map(HashMap<(u32, u32), f32>),
+    /// Mesh edges from the table, anything else (shear diagonals) from the
+    /// start positions.
+    Table(HashMap<(u32, u32), f32>, &'a [Point3]),
 }
 
 /// A [`ClothRest`] checked against a mesh, in the constraint build's
@@ -263,10 +348,21 @@ pub(super) struct RestGeo<'a> {
     model_start: bool,
     /// The shape-matching and bend-link shape, if not the start.
     pub shape: Option<&'a [Point3]>,
+    /// Only the lengths come from the rest: areas, masses, hinge weights
+    /// and isometric corners are the start's (`tri` is then unused).
+    pub lengths_only: bool,
+    /// Per face slot length factors, if given.
+    face_scale: Option<&'a [f32]>,
+    /// Per mesh edge (key order): its length factor (with `face_scale`).
+    edge_scale: HashMap<(u32, u32), f32>,
+    /// Dihedral hinges rest at 0 ([`RestBend::Zero`]).
+    zero: bool,
 }
 
 enum Bend<'a> {
     Start,
+    /// Selection and model by the start angle, rest at 0.
+    Zero,
     Flat,
     Shape(&'a [Point3]),
     Hinges(HashMap<(u32, u32), f32>),
@@ -319,6 +415,36 @@ impl<'a> RestGeo<'a> {
                     }
                 }
                 Lens::Positions(p)
+            }
+            RestMetric::EdgeLengths(table) => {
+                let mut mesh_edges = HashSet::with_capacity(mesh.num_edges());
+                for e in mesh.edges() {
+                    let (a, b) = mesh.edge_vertices(e);
+                    mesh_edges.insert(key(a.raw(), b.raw()));
+                }
+                let mut map = HashMap::with_capacity(table.len());
+                for &([a, b], l) in table {
+                    if !mesh_edges.contains(&key(a, b)) {
+                        return Err(bad("rest.edge_lengths", format!("[{a}, {b}] is not an edge of the mesh")));
+                    }
+                    if !(l.is_finite() && l >= 0.0) {
+                        return Err(bad("rest.edge_lengths", format!("edge [{a}, {b}]: length must be finite and at least 0, got {l}")));
+                    }
+                    if map.insert(key(a, b), l).is_some() {
+                        return Err(bad("rest.edge_lengths", format!("edge [{a}, {b}] is given twice")));
+                    }
+                }
+                if map.len() != mesh_edges.len() {
+                    let mut missing: Vec<(u32, u32)> = mesh_edges.iter().filter(|k| !map.contains_key(k)).copied().collect();
+                    missing.sort_unstable();
+                    return Err(bad("rest.edge_lengths", format!(
+                        "{} of the mesh's {} edges have no length (first: {:?}): give every mesh edge",
+                        missing.len(),
+                        mesh_edges.len(),
+                        missing[0]
+                    )));
+                }
+                Lens::Table(map, x)
             }
             RestMetric::Panels(pp) => {
                 let m = pp.triangles.len();
@@ -466,6 +592,7 @@ impl<'a> RestGeo<'a> {
         };
         let bend = match &rest.bend {
             RestBend::Start => Bend::Start,
+            RestBend::Zero => Bend::Zero,
             RestBend::Flat => Bend::Flat,
             RestBend::Rest => match &rest.metric {
                 RestMetric::Positions(p) => Bend::Shape(p),
@@ -514,6 +641,43 @@ impl<'a> RestGeo<'a> {
         if let Some(s) = &rest.shape {
             check_shape("rest.shape", "the shape-matching shape", s)?;
         }
+        let mut edge_scale = HashMap::new();
+        if let Some(sc) = &rest.length_scale {
+            if sc.len() != mesh.face_slots() {
+                return Err(bad("rest.length_scale", format!(
+                    "has {} values; the mesh has {} face slots (one per face slot)",
+                    sc.len(),
+                    mesh.face_slots()
+                )));
+            }
+            if let Some(i) = sc.iter().position(|s| !(s.is_finite() && (0.25..=4.0).contains(s))) {
+                return Err(bad("rest.length_scale", format!("face slot {i}: the scale must be in [0.25, 4], got {}", sc[i])));
+            }
+            // Sum and count per edge, in face order; plain f32.
+            let mut acc: HashMap<(u32, u32), (f32, u32)> = HashMap::with_capacity(mesh.num_edges());
+            let mut lv: Vec<u32> = Vec::new();
+            for f in mesh.faces() {
+                let s = sc[f.raw() as usize];
+                lv.clear();
+                lv.extend(mesh.face_vertices(f).map(|v| v.raw()));
+                for k in 0..lv.len() {
+                    let e = acc.entry(key(lv[k], lv[(k + 1) % lv.len()])).or_insert((0.0, 0));
+                    e.0 += s;
+                    e.1 += 1;
+                }
+            }
+            edge_scale = acc
+                .into_iter()
+                .map(|(k, (sum, c))| {
+                    let s = match c {
+                        1 => sum,
+                        2 => 0.5 * sum,
+                        _ => sum / c as f32,
+                    };
+                    (k, s)
+                })
+                .collect();
+        }
         Ok(RestGeo {
             tri,
             lens,
@@ -522,15 +686,50 @@ impl<'a> RestGeo<'a> {
             seam: rest.seam_bend,
             model_start: rest.bend_model == BendModel::Start,
             shape: rest.shape.as_deref(),
+            lengths_only: rest.measures == RestMeasures::LengthsOnly
+                || matches!(rest.metric, RestMetric::EdgeLengths(_)),
+            face_scale: rest.length_scale.as_deref(),
+            edge_scale,
+            zero: matches!(rest.bend, RestBend::Zero),
         })
     }
 
-    /// Rest length of the edge (or quad diagonal) `a`-`b`.
-    pub fn len(&self, a: u32, b: u32) -> f32 {
+    /// The metric's rest length of the edge (or quad diagonal) `a`-`b`,
+    /// unscaled.
+    pub fn metric_len(&self, a: u32, b: u32) -> f32 {
         match &self.lens {
             Lens::Positions(p) => length(sub(p[b as usize], p[a as usize])),
             Lens::Map(m) => m.get(&key(a, b)).copied().unwrap_or(0.0),
+            Lens::Table(m, x) => match m.get(&key(a, b)) {
+                Some(&l) => l,
+                None => length(sub(x[b as usize], x[a as usize])),
+            },
         }
+    }
+
+    /// Rest length of the mesh edge `a`-`b`, with its length scale.
+    pub fn len(&self, a: u32, b: u32) -> f32 {
+        let l = self.metric_len(a, b);
+        if self.face_scale.is_none() {
+            return l;
+        }
+        l * self.edge_scale.get(&key(a, b)).copied().unwrap_or(1.0)
+    }
+
+    /// Rest length of the diagonal `a`-`b` of face slot `face`, with that
+    /// face's length scale.
+    pub fn diag_len(&self, a: u32, b: u32, face: u32) -> f32 {
+        let l = self.metric_len(a, b);
+        match self.face_scale {
+            None => l,
+            Some(s) => l * s[face as usize],
+        }
+    }
+
+    /// Whether hinge `v` rests at 0 whatever its selection angle
+    /// ([`RestBend::Zero`], except seams given by `seam_bend`).
+    pub fn zero_rest(&self, v: [u32; 4]) -> bool {
+        self.zero && !(self.seam.is_some() && self.seams.contains(&key(v[2], v[3])))
     }
 
     /// Rest angle of the hinge `v` (`[x1, x2, e0, e1]`) between fan
@@ -555,7 +754,7 @@ impl<'a> RestGeo<'a> {
             }
         }
         match &self.bend {
-            Bend::Start => dihedral(x, v).map(|d| d.0),
+            Bend::Start | Bend::Zero => dihedral(x, v).map(|d| d.0),
             Bend::Flat => Some(0.0),
             Bend::Shape(p) => dihedral(p, v).map(|d| d.0),
             Bend::Hinges(m) => Some(given(m.get(&key(v[2], v[3])).copied().unwrap_or(0.0))),

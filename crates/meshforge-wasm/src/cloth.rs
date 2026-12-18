@@ -487,11 +487,23 @@ impl ClothEngine {
     ///   convex seen from the side the faces face) and `bend_model_from`
     ///   (`"target"`, the default, or `"start"`; refused when the rest
     ///   angles are the start's and no `seam_bend_deg` is given).
+    /// - `length_scale` (optional, may be left off): one factor in
+    ///   `[0.25, 4]` per triangle of [`ClothEngine::indices`] (triangle
+    ///   meshes only) on every rest length, as `ClothRest::length_scale`:
+    ///   an edge inside one triangle takes its value, an edge between two
+    ///   the mean; masses and bending are unchanged.
     ///
     /// Checked now (as the first step would), and counted in the memory
     /// budget (about 0.5 KiB per vertex).
-    pub fn set_rest(&mut self, options_json: &str, pattern: Option<Vec<f32>>, positions: Option<Vec<f32>>) -> Result<(), JsError> {
-        self.try_set_rest(options_json, pattern.as_deref(), positions.as_deref()).map_err(|e| JsError::new(&e))
+    pub fn set_rest(
+        &mut self,
+        options_json: &str,
+        pattern: Option<Vec<f32>>,
+        positions: Option<Vec<f32>>,
+        length_scale: Option<Vec<f32>>,
+    ) -> Result<(), JsError> {
+        self.try_set_rest_scaled(options_json, pattern.as_deref(), positions.as_deref(), length_scale.as_deref())
+            .map_err(|e| JsError::new(&e))
     }
 
     /// Sets collider `index`'s pose at the end of the next step to its
@@ -986,7 +998,17 @@ const REST_KEYS: [&str; 3] = ["bend", "seam_bend_deg", "bend_model_from"];
 /// triangles `tris`: the shapes and choices checked here, the geometry by
 /// `ClothRest::validate`. Errors are `rest...: why` (`String`s, so this is
 /// testable off wasm32).
-fn parse_rest(json: &str, tris: &[u32], faces: usize, verts: usize, pattern: Option<&[f32]>, positions: Option<&[f32]>) -> Result<ClothRest, String> {
+#[allow(clippy::too_many_arguments)]
+fn parse_rest(
+    json: &str,
+    mesh: &Mesh,
+    tris: &[u32],
+    faces: usize,
+    verts: usize,
+    pattern: Option<&[f32]>,
+    positions: Option<&[f32]>,
+    length_scale: Option<&[f32]>,
+) -> Result<ClothRest, String> {
     let v: Value = if json.trim().is_empty() {
         Value::Object(Map::new())
     } else {
@@ -1005,8 +1027,8 @@ fn parse_rest(json: &str, tris: &[u32], faces: usize, verts: usize, pattern: Opt
     let bend = text("bend")?;
     let model = text("bend_model_from")?;
     let seam = o.get("seam_bend_deg").map(|x| num(x, "rest.seam_bend_deg")).transpose()?;
-    if pattern.is_none() && positions.is_none() && bend.is_none() && seam.is_none() && model.is_none() {
-        return Err(msg("rest", "gives no rest: give pattern, positions or bend"));
+    if pattern.is_none() && positions.is_none() && bend.is_none() && seam.is_none() && model.is_none() && length_scale.is_none() {
+        return Err(msg("rest", "gives no rest: give pattern, positions, bend or length_scale"));
     }
     let rest_pos: Option<Vec<Point3>> = match positions {
         Some(p) if p.len() != verts * 3 => {
@@ -1078,7 +1100,40 @@ fn parse_rest(json: &str, tris: &[u32], faces: usize, verts: usize, pattern: Opt
     let mut r = ClothRest::default().with_bend(bend).with_bend_model(bend_model);
     r.metric = metric;
     r.seam_bend = seam;
+    if let Some(sc) = length_scale {
+        r = r.with_length_scale(face_scale(mesh, tris, faces, sc)?);
+    }
     Ok(r)
+}
+
+/// `set_rest`'s `length_scale` (one per triangle of `tris`) per face slot
+/// of `mesh` (each triangle's face found by its vertices). The values are
+/// checked by `ClothRest::validate`.
+fn face_scale(mesh: &Mesh, tris: &[u32], faces: usize, sc: &[f32]) -> Result<Vec<f32>, String> {
+    let n_tris = tris.len() / 3;
+    if n_tris != faces {
+        return Err(msg("rest.length_scale", format!("needs a triangle mesh (the cloth has {faces} faces, {n_tris} triangles): triangulate it first")));
+    }
+    if sc.len() != n_tris {
+        return Err(msg("rest.length_scale", format!("has {} values; the cloth has {n_tris} triangles: give one per triangle of indices", sc.len())));
+    }
+    let mut by_tri: std::collections::HashMap<[u32; 3], u32> = std::collections::HashMap::with_capacity(faces);
+    for f in mesh.faces() {
+        let mut t = [0u32; 3];
+        for (k, v) in mesh.face_vertices(f).take(3).enumerate() {
+            t[k] = v.raw();
+        }
+        t.sort_unstable();
+        by_tri.insert(t, f.raw());
+    }
+    let mut out = vec![1.0f32; mesh.face_slots()];
+    for (i, t) in tris.chunks_exact(3).enumerate() {
+        let mut k = [t[0], t[1], t[2]];
+        k.sort_unstable();
+        let f = by_tri.get(&k).ok_or_else(|| msg("rest.length_scale", format!("triangle {i} is not a face of the cloth")))?;
+        out[*f as usize] = sc[i];
+    }
+    Ok(out)
 }
 
 /// A `ClothRest::validate` refusal in `set_rest`'s terms: the field as the
@@ -1103,12 +1158,33 @@ fn rest_refusal(e: &ClothError, has_pattern: bool, has_positions: bool) -> Strin
 }
 
 impl ClothEngine {
-    /// `set_rest`, its refusal as a `String` (testable off wasm32).
+    /// `set_rest` without `length_scale`.
+    #[cfg(test)]
     fn try_set_rest(&mut self, options_json: &str, pattern: Option<&[f32]>, positions: Option<&[f32]>) -> Result<(), String> {
+        self.try_set_rest_scaled(options_json, pattern, positions, None)
+    }
+
+    /// `set_rest`, its refusal as a `String` (testable off wasm32).
+    fn try_set_rest_scaled(
+        &mut self,
+        options_json: &str,
+        pattern: Option<&[f32]>,
+        positions: Option<&[f32]>,
+        length_scale: Option<&[f32]>,
+    ) -> Result<(), String> {
         if self.sim.is_some() {
             return Err(msg("rest", "set the rest before the first step"));
         }
-        let r = parse_rest(options_json, &self.tris, self.mesh.num_faces(), self.start.len(), pattern, positions)?;
+        let r = parse_rest(
+            options_json,
+            &self.mesh,
+            &self.tris,
+            self.mesh.num_faces(),
+            self.start.len(),
+            pattern,
+            positions,
+            length_scale,
+        )?;
         r.validate(&self.mesh).map_err(|e| rest_refusal(&e, pattern.is_some(), positions.is_some()))?;
         let old = self.rest.replace(r);
         if let Err(e) = self.memory_refusal(0, 0) {
@@ -1553,6 +1629,64 @@ mod tests {
         assert_eq!(h, REST_HASH, "REST_HASH {h}");
         // The engine's solver is the with_rest one, memory included.
         assert_eq!(e.memory_bytes(), sim.memory_bytes() as f64);
+    }
+
+    /// `set_rest`'s trailing `length_scale` (one per triangle of
+    /// `indices`): left off, or all ones, it is the run without it bit for
+    /// bit; given, it runs as `ClothRest::with_length_scale` by face slot;
+    /// a wrong count or value is refused as `rest.length_scale`.
+    #[test]
+    fn set_rest_length_scale_is_optional_and_runs_as_with_rest() {
+        let run = |scale: Option<&[f32]>, json: &str, pattern: bool| {
+            let (mut e, pat, _) = rest_shirt();
+            e.try_set_rest_scaled(json, if pattern { Some(&pat) } else { None }, None, scale).unwrap();
+            assert!(e.step(6).is_ok());
+            e.positions()
+        };
+        let (_, pat, g) = rest_shirt();
+        let nt = g.triangles.len();
+        let ones = vec![1.0f32; nt];
+        let without = run(None, r#"{"seam_bend_deg":10}"#, true);
+        assert!(without == run(Some(&ones), r#"{"seam_bend_deg":10}"#, true), "all ones differ from none");
+        // Only a scale (no other rest option) is a rest by itself.
+        let scale: Vec<f32> = (0..nt).map(|i| if i % 3 == 0 { 0.9 } else { 1.05 }).collect();
+        let through = run(Some(&scale), "", false);
+        let (fresh, _, _) = rest_shirt();
+        let mut by_tri = std::collections::HashMap::new();
+        for (i, t) in g.triangles.iter().enumerate() {
+            let mut k = *t;
+            k.sort_unstable();
+            by_tri.insert(k, i);
+        }
+        let mut per_face = vec![1.0f32; fresh.mesh.face_slots()];
+        for f in fresh.mesh.faces() {
+            let mut k = [0u32; 3];
+            for (j, v) in fresh.mesh.face_vertices(f).enumerate() {
+                k[j] = v.raw();
+            }
+            k.sort_unstable();
+            per_face[f.raw() as usize] = scale[by_tri[&k]];
+        }
+        let opts = parse_options(REST_SHIRT_OPTIONS).unwrap().opts;
+        let mut sim = ClothSim::with_rest(&fresh.mesh, &ClothRest::default().with_length_scale(per_face), &g.pins, &opts).unwrap();
+        for _ in 0..6 {
+            sim.step_frame_moving(&mut [], &[]).unwrap();
+        }
+        let direct: Vec<f32> = sim.positions().iter().flatten().copied().collect();
+        assert!(through == direct, "set_rest's length_scale and with_rest differ");
+        assert!(through != run(None, r#"{"bend":"start"}"#, false), "the scale changed nothing");
+        // Refusals.
+        let field = |r: Result<(), String>| r.unwrap_err().split(':').next().unwrap_or("").to_string();
+        let (mut e, _, _) = rest_shirt();
+        assert_eq!(field(e.try_set_rest_scaled("", Some(&pat), None, Some(&ones[1..]))), "rest.length_scale");
+        let mut nan = ones.clone();
+        nan[7] = f32::NAN;
+        assert_eq!(field(e.try_set_rest_scaled("", Some(&pat), None, Some(&nan))), "rest.length_scale");
+        let mut big = ones.clone();
+        big[7] = 4.5;
+        assert_eq!(field(e.try_set_rest_scaled("", None, None, Some(&big))), "rest.length_scale");
+        // A good scale alone is taken.
+        e.try_set_rest_scaled("", None, None, Some(&ones)).unwrap();
     }
 
     /// The rest's 0.5 KiB per vertex can be what pushes a cloth over the
