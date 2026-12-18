@@ -267,6 +267,24 @@ fn parse_options(json: &str) -> Result<Parsed, String> {
     Ok(Parsed { opts, preset, shape_all, per_vertex, shape_shape })
 }
 
+/// Refuses (field `max_rounds`) an untangle of a cloth of `verts`
+/// vertices and `tris` triangles that may do more than `MAX_CLOTH_WORK`.
+fn untangle_refusal(o: &UntangleOptions, verts: u64, tris: u64) -> Result<(), String> {
+    let work = o.work(verts, tris);
+    if work <= budget::MAX_CLOTH_WORK {
+        return Ok(());
+    }
+    Err(msg(
+        "max_rounds",
+        format!(
+            "{} rounds of untangling {tris} triangles ({} tests per triangle per scan) may be too much work for one call (about {work} vertex-substeps, at most {}); give fewer max_rounds or tests_per_triangle",
+            o.max_rounds,
+            o.tests_per_triangle,
+            budget::MAX_CLOTH_WORK
+        ),
+    ))
+}
+
 /// `ClothEngine::untangle`'s options from JSON (unknown keys refused).
 fn parse_untangle(json: &str) -> Result<UntangleOptions, String> {
     let v: Value = if json.trim().is_empty() {
@@ -771,8 +789,11 @@ impl ClothEngine {
     /// never stepped. Returns `{before, before_complete, after, complete,
     /// rounds, moved, max_move}` (crossing triangle pairs before and
     /// after; a count is a lower bound when its `complete` is false).
+    /// Refused (field `max_rounds`) past `MAX_CLOTH_WORK`
+    /// (`UntangleOptions::work`: the scans and the passes of every round).
     pub fn untangle(&mut self, options_json: &str) -> Result<String, JsError> {
         let o = parse_untangle(options_json).map_err(|e| JsError::new(&e))?;
+        untangle_refusal(&o, self.start.len() as u64, self.tris.len() as u64 / 3).map_err(|e| JsError::new(&e))?;
         if self.sim.is_none() {
             self.build()?;
         }
@@ -990,7 +1011,13 @@ impl ClothEngine {
             stiff,
             levels,
             self.rest.is_some(),
+            self.self_rest(),
         )
+    }
+
+    /// Self-collision with the rest exclusion (its extra memory and work).
+    fn self_rest(&self) -> bool {
+        self.opts.self_collision && self.opts.self_exclusion == SelfExclusion::Rest
     }
 
     /// Refuses (field `frames`) a step of `frames` frames that would do more
@@ -1010,6 +1037,11 @@ impl ClothEngine {
             self.opts.self_collision,
             levels,
         );
+        let work = if self.self_rest() {
+            work.saturating_add(budget::self_rest_work(verts, frames as u64, substeps))
+        } else {
+            work
+        };
         if work <= budget::MAX_CLOTH_WORK {
             return Ok(());
         }
@@ -1027,8 +1059,12 @@ impl ClothEngine {
 /// [`ClothEngine::memory_refusal`] for a cloth of `verts` vertices with
 /// `colliders` colliders of `tris` triangles (`stiff`, `levels`: as
 /// `stiff_levels`) and, with `rest`, a rest set by `set_rest`.
-fn memory_refusal_for(verts: u64, colliders: u64, tris: u64, self_collision: bool, stiff: bool, levels: u64, rest: bool) -> Result<(), String> {
+#[allow(clippy::too_many_arguments)]
+fn memory_refusal_for(verts: u64, colliders: u64, tris: u64, self_collision: bool, stiff: bool, levels: u64, rest: bool, self_rest: bool) -> Result<(), String> {
     let (cloth, coll) = budget::estimate_bytes(verts, colliders, tris, self_collision, stiff, levels);
+    // With the rest exclusion, self-collision's candidate lists hold the
+    // near triangles too.
+    let cloth = if self_rest { cloth.saturating_add(budget::self_rest_bytes(verts)) } else { cloth };
     let rest = if rest { verts.saturating_mul(budget::CLOTH_REST_BYTES_PER_VERTEX) } else { 0 };
     let bytes = cloth.saturating_add(coll).saturating_add(rest);
     if bytes <= budget::MAX_CLOTH_BYTES {
@@ -1639,6 +1675,24 @@ mod tests {
             }
         }
         assert_eq!(parse_options(r#"{"self_exclusion":"rest"}"#).map(|p| p.opts.self_exclusion).ok(), Some(SelfExclusion::Rest));
+        // The untangle work budget: the defaults fit a phone-sized cloth;
+        // many rounds on a big one are refused.
+        let small = UntangleOptions::default();
+        assert!(untangle_refusal(&small, 3000, 6000).is_ok());
+        match untangle_refusal(&parse_untangle(r#"{"max_rounds":1000}"#).unwrap_or_default(), 100_000, 200_000) {
+            Err(e) => assert!(e.starts_with("max_rounds: "), "{e}"),
+            Ok(()) => panic!("a 1000-round untangle of 200k triangles was taken"),
+        }
+    }
+
+    /// The rest exclusion's memory: some cloth fits with the ring
+    /// exclusion and is refused with the rest's.
+    #[test]
+    fn rest_exclusion_counts_in_the_memory_budget() {
+        let fits = |v: u64, rest: bool| memory_refusal_for(v, 1, 0, true, false, 0, false, rest).is_ok();
+        let v = budget::MAX_CLOTH_BYTES / (budget::CLOTH_BYTES_PER_VERTEX + budget::CLOTH_SELF_BYTES_PER_VERTEX + budget::CLOTH_PLANE_BYTES) - 10;
+        assert!(fits(v, false));
+        assert!(!fits(v, true));
     }
 
     /// Shape matching through the engine: on with a stiff preset or a
@@ -1842,7 +1896,7 @@ mod tests {
     /// fewer fits.
     #[test]
     fn a_rest_over_the_memory_budget_is_refused_as_rest() {
-        let fits = |v: u64, rest: bool| memory_refusal_for(v, 1, 1000, false, false, 0, rest);
+        let fits = |v: u64, rest: bool| memory_refusal_for(v, 1, 1000, false, false, 0, rest, false);
         // The most vertices that fit without a rest, then with one.
         let most = |rest: bool| {
             let (mut lo, mut hi) = (1u64, 1u64 << 32);

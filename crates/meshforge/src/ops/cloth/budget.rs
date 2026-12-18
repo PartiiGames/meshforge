@@ -32,6 +32,42 @@ pub const CLOTH_BYTES_PER_VERTEX: u64 = 768;
 /// a 1 cm sheet with a 1 km strap triangle at 944
 /// (tests/cloth_sim_alloc.rs).
 pub const CLOTH_SELF_BYTES_PER_VERTEX: u64 = 1792;
+/// Self-collision's extra share per cloth vertex with
+/// [`super::SelfExclusion::Rest`], on top of
+/// [`CLOTH_SELF_BYTES_PER_VERTEX`]: each vertex keeps its nearby
+/// triangles (about 30 to 40 on an even sheet, more where the cloth piles
+/// up) in its candidate list, which the ring exclusion leaves out, and the
+/// old list is alive while a rebuild finds the new one. Measured with a
+/// counting allocator (tests/cloth_sim_alloc.rs,
+/// `rest_exclusion_peak_fits_the_estimate`).
+pub const CLOTH_SELF_REST_BYTES_PER_VERTEX: u64 = 1536;
+/// Self-collision's extra work with [`super::SelfExclusion::Rest`], in
+/// vertex-substeps per vertex and substep (see [`MAX_CLOTH_WORK`]): the
+/// near candidates solved each substep. Measured on the crease benchmark
+/// (bench-weights `--crease`): the 2970-vertex shirt at 64 substeps takes
+/// about 100 ms per frame more than with the ring exclusion, about 4.3
+/// vertex-substeps per vertex and substep at 120 ns each.
+pub const CLOTH_SELF_REST_WORK: u64 = 5;
+
+/// The heap [`super::SelfExclusion::Rest`] adds to [`estimate_bytes`]'s
+/// cloth bytes for `verts` vertices ([`CLOTH_SELF_REST_BYTES_PER_VERTEX`]
+/// each). Saturating.
+pub fn self_rest_bytes(verts: u64) -> u64 {
+    verts.saturating_mul(CLOTH_SELF_REST_BYTES_PER_VERTEX)
+}
+
+/// The work [`super::SelfExclusion::Rest`] adds to [`estimate_work`] for
+/// `frames` frames of `substeps` substeps (times `solver_iterations`):
+/// [`CLOTH_SELF_REST_WORK`] per vertex and substep, plus
+/// [`super::SELF_RING_CAP`] per vertex for its rest rings. Saturating.
+pub fn self_rest_work(verts: u64, frames: u64, substeps: u64) -> u64 {
+    verts
+        .saturating_mul(CLOTH_SELF_REST_WORK)
+        .saturating_mul(frames)
+        .saturating_mul(substeps)
+        .saturating_add(verts.saturating_mul(super::SELF_RING_CAP as u64))
+}
+
 /// One cached contact plane: an optional point and direction.
 pub const CLOTH_PLANE_BYTES: u64 = 28;
 /// One collider triangle at its build-time peak, measured with a counting

@@ -7,14 +7,26 @@
 //! each the mean over the last 24 frames), but more than Blender's
 //! (bench-blender/README.md, "Self-collision after selfcol-skip").
 //!
-//! - **Pairs.** A vertex is never tested against a triangle that holds one
-//!   of the vertices within [`RINGS`] stretch or shear links of it, so the
-//!   cloth's own shape is never a contact. A fold tighter than about that
-//!   many edges is left to the bending constraints (closer exclusions made
-//!   the contacts crumple sharp creases: on the benchmark's table cloth,
-//!   two rings left 191 crossing face pairs, four 11).
-//! - **Limits.** The exclusion counts links, not distance, and there is no
-//!   edge-edge test. A strap or tube less than about eight edges around
+//! - **Pairs.** With the ring exclusion (the default,
+//!   [`Exclusion::Rings`]) a vertex is never tested against a triangle
+//!   that holds one of the vertices within [`RINGS`] stretch or shear
+//!   links of it, so the cloth's own shape is never a contact. A fold
+//!   tighter than about that many edges is left to the bending
+//!   constraints (closer ring counts made the contacts crumple sharp
+//!   creases: on the benchmark's table cloth, two rings left 191 crossing
+//!   face pairs, four 11), and a crease can pass through itself there.
+//!   With the rest exclusion ([`Exclusion::Rest`]) a vertex is not tested
+//!   against its own triangles nor a triangle with a corner nearer than
+//!   `radius` at rest along the mesh edges (`SelfCollision::rest_rings`,
+//!   at most [`RING_CAP`] vertices); every other near neighbour is a
+//!   contact, so a crease is held `radius` apart (the crease benchmark,
+//!   bench-weights `--crease`: a T-shirt's 45 crossing pairs and a sheet's
+//!   77 to none, at about 2.3 to 2.7x the time per frame).
+//! - **Limits.** The ring exclusion counts links, not distance; neither
+//!   exclusion has an edge-edge test, and with the rest exclusion layers
+//!   that have already passed through each other are released as with the
+//!   rings (a crumpled tube still crosses itself in thousands of pairs).
+//!   With the ring exclusion, a strap or tube less than about eight edges around
 //!   does not collide with itself, and a narrow strip dropped on its end
 //!   can keep crossing itself and not come to rest. Around a high-valence
 //!   vertex (an n-gon's fan centre, a cone's apex, a pole) the exclusion is
@@ -74,6 +86,9 @@
 
 // `!(x > 0.0)` also rejects NaN, on purpose.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
+
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 
 use crate::math::{add, cross, dot, length, scale, sub, Point3};
 
@@ -329,46 +344,54 @@ impl SelfCollision {
             fill[b as usize] += 1;
         }
         drop(fill);
-        let mut stamp = vec![u32::MAX; n];
+        // Dijkstra from each vertex, bounded by `radius`: a heap of
+        // (distance bits, slot), the nearest first (lowest slot on a tie;
+        // distances are not negative, so their bits sort as they do).
+        // `seen` marks a vertex reached from this source, `done` one
+        // settled; a heap entry whose distance is no longer the vertex's is
+        // stale.
+        let mut seen = vec![u32::MAX; n];
+        let mut done = vec![u32::MAX; n];
         let mut dist = vec![0.0f32; n];
-        let mut open: Vec<u32> = Vec::new();
+        let mut heap: BinaryHeap<Reverse<(u32, u32)>> = BinaryHeap::new();
         let mut found: Vec<u32> = Vec::new();
         let mut ring_start = Vec::with_capacity(n + 1);
         ring_start.push(0u32);
         let mut ring: Vec<u32> = Vec::new();
         for i in 0..n {
             let tag = i as u32;
-            stamp[i] = tag;
+            seen[i] = tag;
             dist[i] = 0.0;
-            open.clear();
-            open.push(i as u32);
+            heap.clear();
+            heap.push(Reverse((0.0f32.to_bits(), tag)));
             found.clear();
-            // Settle the nearest open vertex each time (lowest slot on a
-            // tie); the lists are a few vertices long.
-            while !open.is_empty() && found.len() < RING_CAP {
-                let mut k = 0;
-                for (j, &v) in open.iter().enumerate() {
-                    let (d, dk) = (dist[v as usize], dist[open[k] as usize]);
-                    if d < dk || (d == dk && v < open[k]) {
-                        k = j;
+            while let Some(Reverse((db, v))) = heap.pop() {
+                let vu = v as usize;
+                if done[vu] == tag || db != dist[vu].to_bits() {
+                    continue;
+                }
+                done[vu] = tag;
+                if vu != i {
+                    found.push(v);
+                    if found.len() >= RING_CAP {
+                        break;
                     }
                 }
-                let v = open.swap_remove(k);
-                if v as usize != i {
-                    found.push(v);
-                }
-                let dv = dist[v as usize];
-                for &(u, l) in &adj[adj_start[v as usize] as usize..adj_start[v as usize + 1] as usize] {
-                    let d = dv + l;
-                    if !(d < radius) {
+                let dv = dist[vu];
+                for &(u, l) in &adj[adj_start[vu] as usize..adj_start[vu + 1] as usize] {
+                    // A negative or NaN length is no path.
+                    if !(l >= 0.0) {
                         continue;
                     }
-                    if stamp[u as usize] != tag {
-                        stamp[u as usize] = tag;
-                        dist[u as usize] = d;
-                        open.push(u);
-                    } else if d < dist[u as usize] && open.contains(&u) {
-                        dist[u as usize] = d;
+                    let d = dv + l;
+                    let uu = u as usize;
+                    if !(d < radius) || done[uu] == tag {
+                        continue;
+                    }
+                    if seen[uu] != tag || d < dist[uu] {
+                        seen[uu] = tag;
+                        dist[uu] = d;
+                        heap.push(Reverse((d.to_bits(), u)));
                     }
                 }
             }
@@ -1480,5 +1503,28 @@ mod tests {
         assert!(of(0).is_empty() && of(3).is_empty());
         assert_eq!(of(1), &[2]);
         assert_eq!(of(2), &[1]);
+    }
+
+    #[test]
+    fn rest_rings_take_zero_lengths_skip_nan_and_stop_at_the_cap() {
+        // A star: hub 0 with RING_CAP + 20 spokes of length 0, and one
+        // spoke (to the last vertex) of NaN length.
+        let spokes = RING_CAP as u32 + 20;
+        let mut lens: Vec<(u32, u32, f32)> = (1..=spokes).map(|v| (0, v, 0.0)).collect();
+        lens.push((0, spokes + 1, f32::NAN));
+        let n = spokes as usize + 2;
+        let (start, ring) = SelfCollision::rest_rings(n, &lens, 0.005);
+        let of = |i: usize| &ring[start[i] as usize..start[i + 1] as usize];
+        // The hub: the cap, nearest (all 0) lowest slot first.
+        let hub = of(0);
+        assert_eq!(hub.len(), RING_CAP);
+        assert_eq!(hub, &(1..=RING_CAP as u32).collect::<Vec<_>>()[..]);
+        // A spoke reaches the hub through its zero edge, then the other
+        // spokes, up to the cap.
+        assert_eq!(of(1).len(), RING_CAP);
+        assert_eq!(of(1)[0], 0);
+        // The NaN spoke is reached from nowhere and reaches nothing.
+        assert!(of(n - 1).is_empty());
+        assert!(!ring.contains(&(spokes + 1)));
     }
 }

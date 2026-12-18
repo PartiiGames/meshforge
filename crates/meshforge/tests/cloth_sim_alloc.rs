@@ -8,7 +8,7 @@
 //! (The `unsafe` here is the test harness's allocator wrapper; the library
 //! itself is `#![forbid(unsafe_code)]`.)
 
-use meshforge::ops::cloth::{ClothCollider, ClothOptions, ClothSim};
+use meshforge::ops::cloth::{ClothCollider, ClothOptions, ClothSim, SelfExclusion};
 use meshforge::{Mesh, Point3};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -78,8 +78,14 @@ fn sheet(n: u32, size: f32, y: f32, tris: bool) -> Mesh {
 /// Peak extra heap of building `m`'s simulation and running it 24 frames
 /// onto `col`, per vertex.
 fn peak_per_vertex(m: &Mesh, col: &ClothCollider, self_collision: bool) -> f64 {
+    peak_per_vertex_with(m, col, self_collision, SelfExclusion::Rings)
+}
+
+/// [`peak_per_vertex`] with the self-collision exclusion `ex`.
+fn peak_per_vertex_with(m: &Mesh, col: &ClothCollider, self_collision: bool, ex: SelfExclusion) -> f64 {
     let mut opts = ClothOptions::default();
     opts.self_collision = self_collision;
+    opts.self_exclusion = ex;
     let base = CUR.load(Ordering::Relaxed);
     PEAK.store(base, Ordering::Relaxed);
     let mut sim = ClothSim::new(m, &[], &opts).unwrap();
@@ -152,6 +158,45 @@ fn cloth_peak_fits_the_estimate() {
             fails.push(format!(
                 "{name}: {on:.0} > {lim:.0} bytes per vertex with self-collision"
             ));
+        }
+    }
+    assert!(fails.is_empty(), "{fails:?}");
+}
+
+const SELF_REST_PER_VERTEX: usize = meshforge::ops::cloth::budget::CLOTH_SELF_REST_BYTES_PER_VERTEX as usize;
+
+/// The rest exclusion (`SelfExclusion::Rest`) against its share of the
+/// estimate: each vertex keeps its near triangles as candidates (and the
+/// old list is alive while a rebuild finds the new one), on the same
+/// cloths, draped 24 frames onto the ball.
+#[test]
+fn rest_exclusion_peak_fits_the_estimate() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let ball = ClothCollider::new(&Mesh::uv_sphere(0.3, 48, 24)).unwrap();
+    let mut sphere = Mesh::uv_sphere(0.35, 64, 32);
+    for q in sphere.positions_mut() {
+        q[1] += 0.8;
+    }
+    let mut cone = Mesh::cone(0.3, 0.3, 4000, true);
+    for q in cone.positions_mut() {
+        q[1] += 0.8;
+    }
+    let cases: [(&str, Mesh); 6] = [
+        ("quad sheet 80x80", sheet(80, 1.2, 0.4, false)),
+        ("triangle sheet 80x80", sheet(80, 1.2, 0.4, true)),
+        ("uv sphere 64x32 as cloth", sphere),
+        ("6000-gon", ngon(6000, 0.3, 0.8)),
+        ("cone 4000 segments, capped", cone),
+        ("1 cm sheet and a 1 km strap", sheet_with_strap(1000.0)),
+    ];
+    let lim = (PER_VERTEX + SELF_PER_VERTEX + SELF_REST_PER_VERTEX) as f64;
+    let mut fails = Vec::new();
+    for (name, m) in &cases {
+        let rings = peak_per_vertex_with(m, &ball, true, SelfExclusion::Rings);
+        let rest = peak_per_vertex_with(m, &ball, true, SelfExclusion::Rest);
+        eprintln!("{name}: {} vertices; peak with self-collision {rings:.0} B/vertex (rings), {rest:.0} (rest)", m.num_vertices());
+        if rest > lim {
+            fails.push(format!("{name}: {rest:.0} > {lim:.0} bytes per vertex with the rest exclusion"));
         }
     }
     assert!(fails.is_empty(), "{fails:?}");
