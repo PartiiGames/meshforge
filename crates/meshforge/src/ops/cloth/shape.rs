@@ -333,18 +333,23 @@ impl Level {
             let rot_r: &[[f32; 4]] = rot;
             crate::ops::util::fill(fit, |c| {
                 let (s, e) = (start[c] as usize, start[c + 1] as usize);
-                let wt = |k: usize| if boost.is_empty() { mass[k] } else { mass[k] * boost[members[k] as usize] };
+                // Slice once per cluster so the inner loops can stream
+                // the three parallel arrays without per-member bounds checks.
+                let ids = &members[s..e];
+                let masses = &mass[s..e];
+                let offsets = &rest_off[s..e];
                 let mut cen = [0.0f32; 3];
                 let mut c0 = [0.0f32; 3];
                 if boost.is_empty() {
-                    for k in s..e {
-                        cen = add(cen, scale(xr[members[k] as usize], mass[k]));
+                    for (&v, &m) in ids.iter().zip(masses) {
+                        cen = add(cen, scale(xr[v as usize], m));
                     }
                 } else {
-                    let tot: f32 = (s..e).map(wt).sum();
-                    for k in s..e {
-                        cen = add(cen, scale(xr[members[k] as usize], wt(k) / tot));
-                        c0 = add(c0, scale(rest_off[k], wt(k) / tot));
+                    let weights = ids.iter().zip(masses).map(|(&v, &m)| m * boost[v as usize]);
+                    let tot: f32 = weights.clone().sum();
+                    for ((&v, &q), wt) in ids.iter().zip(offsets).zip(weights) {
+                        cen = add(cen, scale(xr[v as usize], wt / tot));
+                        c0 = add(c0, scale(q, wt / tot));
                     }
                 }
                 // A = Σ m (x - c) (q - q0)ᵀ, by columns. The centroids use
@@ -356,10 +361,9 @@ impl Level {
                 // run; the true masses keep a contact from dominating the
                 // turn of a cluster it barely touches.)
                 let mut a = [[0.0f32; 3]; 3];
-                for k in s..e {
-                    let p = sub(xr[members[k] as usize], cen);
-                    let q = sub(rest_off[k], c0);
-                    let m = mass[k];
+                for ((&v, &off), &m) in ids.iter().zip(offsets).zip(masses) {
+                    let p = sub(xr[v as usize], cen);
+                    let q = sub(off, c0);
                     for (col, &qc) in a.iter_mut().zip(&q) {
                         *col = add(*col, scale(p, m * qc));
                     }
@@ -377,10 +381,11 @@ impl Level {
         goal.fill([0.0; 3]);
         for c in 0..nc {
             let (cen, r, c0) = fit[c];
-            for k in start[c] as usize..start[c + 1] as usize {
-                let q = sub(rest_off[k], c0);
+            let range = start[c] as usize..start[c + 1] as usize;
+            for (&id, &off) in members[range.clone()].iter().zip(&rest_off[range]) {
+                let q = sub(off, c0);
                 let g = add(cen, add(add(scale(r[0], q[0]), scale(r[1], q[1])), scale(r[2], q[2])));
-                let v = members[k] as usize;
+                let v = id as usize;
                 goal[v] = add(goal[v], g);
             }
         }

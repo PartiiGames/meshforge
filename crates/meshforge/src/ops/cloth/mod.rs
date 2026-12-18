@@ -1305,6 +1305,8 @@ impl ClothSim {
         };
         drop(geo);
         let (blocks, small_blocks) = stretch_blocks(&stretch, n);
+        // The fingerprint is taken over mesh order, before any scheduling,
+        // so it is the same with or without the `gpu` feature.
         let topo = state::fingerprint(
             n,
             &w,
@@ -1313,6 +1315,14 @@ impl ClothSim {
             stretch.iter().map(|c| (c.i, c.j, c.rest)),
             bend.items.iter().map(|c| (c.v, c.rest)),
         );
+        // Interleave independent constraints inside long blocks; the output
+        // stays bit-identical. Not with `gpu`: its greedy graph colouring
+        // consumes constraints in order, so the colours (and the GPU bits)
+        // depend on that order, and reordering here would change them.
+        #[cfg(not(feature = "gpu"))]
+        if !small_blocks && !mesh_order_stretch() {
+            schedule_stretch(&mut stretch, n);
+        }
         let target = match &opts.target {
             Some(t) => target::TargetPull::new(t, &free, n)?.map(Box::new),
             None => None,
@@ -2618,6 +2628,64 @@ fn colour_blocks(items: &[Stretch], n: usize, bs: usize) -> Vec<Vec<Block>> {
         c.sort_unstable_by_key(|b| b.lo);
     }
     colours
+}
+
+#[cfg(all(test, not(feature = "gpu")))]
+std::thread_local! {
+    /// Tests only: `ClothSim::new` leaves the stretch constraints in mesh
+    /// order (no [`schedule_stretch`]), to compare against the schedule.
+    static MESH_ORDER_STRETCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether `ClothSim::new` skips [`schedule_stretch`] (tests only).
+#[cfg(not(feature = "gpu"))]
+#[inline]
+fn mesh_order_stretch() -> bool {
+    #[cfg(test)]
+    {
+        MESH_ORDER_STRETCH.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
+/// Overlap independent sqrt/div chains in a serial stretch block. A
+/// constraint goes one level after the latest use of either endpoint,
+/// so even in reverse every vertex sees exactly the same updates. Bound
+/// the window to retain locality and never move across a block boundary.
+#[cfg(not(feature = "gpu"))]
+fn schedule_stretch(items: &mut [Stretch], n: usize) {
+    const WINDOW: usize = 128;
+    const { assert!(BLOCK % WINDOW == 0) };
+    let mut next = vec![0u8; n];
+    let mut tmp = [Stretch::default(); WINDOW];
+    for chunk in items.chunks_mut(WINDOW) {
+        let mut levels = [0u8; WINDOW];
+        let mut offsets = [0u8; WINDOW];
+        for (k, level) in chunk.iter().zip(&mut levels) {
+            let (i, j) = (k.i as usize, k.j as usize);
+            *level = next[i].max(next[j]);
+            next[i] = *level + 1;
+            next[j] = *level + 1;
+            offsets[*level as usize] += 1;
+        }
+        let mut total = 0;
+        for count in &mut offsets {
+            let len = *count;
+            *count = total;
+            total += len;
+        }
+        for (&k, &level) in chunk.iter().zip(&levels) {
+            next[k.i as usize] = 0;
+            next[k.j as usize] = 0;
+            let slot = &mut offsets[level as usize];
+            tmp[*slot as usize] = k;
+            *slot += 1;
+        }
+        chunk.copy_from_slice(&tmp[..chunk.len()]);
+    }
 }
 
 /// One Gauss-Seidel sweep over a block, on its own slice of the positions

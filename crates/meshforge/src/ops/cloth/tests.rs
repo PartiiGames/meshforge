@@ -1635,3 +1635,67 @@ fn constraint_permutation_preserves_order_including_overflow() {
     assert_eq!(ordered.serial_from, 2 * MAX_COLORS);
     assert_eq!(ordered.ranges.last(), Some(&(2 * MAX_COLORS, 2 * n)));
 }
+
+#[cfg(not(feature = "gpu"))]
+#[test]
+fn stretch_schedule_preserves_endpoint_order() {
+    // A full window sharing a hub, then independent chains spanning
+    // multiple windows, a block boundary and a partial final window.
+    let mut items: Vec<_> = (0..BLOCK + 37)
+        .map(|k| Stretch {
+            i: if k < 128 { 0 } else { (k % 31) as u32 },
+            j: 31 + (k % 23) as u32,
+            rest: k as f32,
+            ..Stretch::default()
+        })
+        .collect();
+    let original = items.clone();
+    schedule_stretch(&mut items, 54);
+    for (before, after) in original.chunks(BLOCK).zip(items.chunks(BLOCK)) {
+        for v in 0..54 {
+            let sequence = |edges: &[Stretch]| {
+                edges.iter().filter(|k| k.i == v || k.j == v).map(|k| k.rest).collect::<Vec<_>>()
+            };
+            assert_eq!(sequence(before), sequence(after));
+        }
+    }
+}
+
+/// Builds the sim with its stretch constraints left in mesh order.
+#[cfg(not(feature = "gpu"))]
+fn mesh_order_sim(m: &Mesh, pins: &[u32], o: &ClothOptions) -> ClothSim {
+    MESH_ORDER_STRETCH.with(|f| f.set(true));
+    let s = ClothSim::new(m, pins, o);
+    MESH_ORDER_STRETCH.with(|f| f.set(false));
+    s.unwrap()
+}
+
+#[cfg(not(feature = "gpu"))]
+#[test]
+fn scheduled_stretch_gives_the_same_bits_as_mesh_order() {
+    let check = |m: &Mesh, pins: &[u32], frames: u32| {
+        let o = ClothOptions::default();
+        let mut scheduled = ClothSim::new(m, pins, &o).unwrap();
+        assert!(!scheduled.small_blocks, "should take the scheduled (long block) path");
+        let mesh = mesh_order_sim(m, pins, &o);
+        let ends = |s: &ClothSim| s.stretch.iter().map(|k| (k.i, k.j)).collect::<Vec<_>>();
+        assert_ne!(ends(&scheduled), ends(&mesh), "the schedule should reorder something");
+        // The fingerprint is over mesh order, so the schedule leaves it alone.
+        assert_eq!(scheduled.topo, mesh.topo);
+        // Same blocks, mesh-order constraints: the unscheduled sweep.
+        let mut restored = scheduled.clone();
+        restored.stretch = mesh.stretch.clone();
+        scheduled.run(frames, false, &[]).unwrap();
+        restored.run(frames, false, &[]).unwrap();
+        assert_eq!(hash(scheduled.positions()), hash(restored.positions()));
+    };
+    // Ordered, over `SMALL_STRETCH` constraints: the long blocks.
+    let n = 64u32;
+    let m = sheet(n, 1.0, 1.0);
+    assert!(mesh_order_sim(&m, &[0, n], &ClothOptions::default()).stretch.len() > SMALL_STRETCH);
+    check(&m, &[0, n], 6);
+    // Shuffled and small: the long-block fallback.
+    let n = 30u32;
+    let (m, to_new) = shuffled_sheet(n, 12288);
+    check(&m, &[to_new[0], to_new[n as usize]], 20);
+}
