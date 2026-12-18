@@ -1887,6 +1887,10 @@ fn bbox(p: &[Point3]) -> ([f32; 3], [f32; 3]) {
     (lo, hi)
 }
 
+/// Most an arm's axis may point below horizontal (degrees): an A-pose
+/// wearer's arms (often 45 to 50 down) are arms, a leg is not.
+pub const MAX_ARM_DOWN_DEG: f64 = 50.0;
+
 /// Sleeve direction without an arm: 40 degrees below horizontal.
 const DEFAULT_SLEEVE_DEG: f64 = 40.0;
 
@@ -1894,8 +1898,8 @@ const DEFAULT_SLEEVE_DEG: f64 = 40.0;
 /// - it has at least 16 vertices and is at least 6 cm across (corner to
 ///   corner of its bounding box), and its centre is at least 5 cm off the
 ///   centre line (that side's arm);
-/// - its axis, pointing away from the torso, is more sideways than down
-///   (at most 45 degrees below horizontal: a leg is not an arm);
+/// - its axis, pointing away from the torso, is at most
+///   [`MAX_ARM_DOWN_DEG`] below horizontal (a leg is not an arm);
 /// - its end nearest the torso is inside it or within 6 cm of its surface, at
 ///   the height of the armhole (from 5 cm above the shoulder point to
 ///   5 cm below the underarm), and the shell overlaps that height.
@@ -1903,8 +1907,8 @@ const DEFAULT_SLEEVE_DEG: f64 = 40.0;
 /// The axis is the principal axis of the shell's surface (area-weighted)
 /// when it is clearly longer than it is wide (variance at least 1.5 times
 /// the next); else the default
-/// sleeve direction. Axes are kept within 20 degrees above and 45 below
-/// horizontal and 45 degrees forward or back. Two or more arms on one
+/// sleeve direction. Axes are kept within 20 degrees above and
+/// [`MAX_ARM_DOWN_DEG`] below horizontal and 45 degrees forward or back. Two or more arms on one
 /// side are refused, naming them.
 fn find_arms(
     others: &[Shell],
@@ -2024,8 +2028,8 @@ fn find_arms(
         } else {
             [side * libm::cos(a), -libm::sin(a), 0.0]
         };
-        // More sideways than down, and pointing to its own side.
-        if v[0] * side <= 0.0 || -v[1] > v[0] * side {
+        // At most MAX_ARM_DOWN_DEG down, and pointing to its own side.
+        if v[0] * side <= 0.0 || -v[1] > v[0] * side * libm::tan(MAX_ARM_DOWN_DEG.to_radians()) {
             continue;
         }
         // The near end at the armhole, close to the torso.
@@ -2047,7 +2051,7 @@ fn find_arms(
         }
         // Within the supported cone.
         let h = (v[0] * side).hypot(v[2]);
-        let elev = libm::atan2(v[1], h).clamp(-45f64.to_radians(), 20f64.to_radians());
+        let elev = libm::atan2(v[1], h).clamp(-MAX_ARM_DOWN_DEG.to_radians(), 20f64.to_radians());
         let yaw = libm::atan2(v[2], v[0] * side).clamp(-45f64.to_radians(), 45f64.to_radians());
         v = [
             side * libm::cos(elev) * libm::cos(yaw),

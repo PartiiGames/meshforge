@@ -1929,6 +1929,30 @@ mod tests {
             .sum()
     }
 
+    /// An A-pose wearer (arms 48 degrees down, past the old 45 degree
+    /// limit) gets sleeves aimed down its arms, not the 40 degree default.
+    #[test]
+    fn sleeves_follow_arms_48_degrees_down() {
+        let p = BodyParams::default();
+        let sleeve_deg = |deg: f32| {
+            let mut b = CapsuleBody::new(&p).unwrap();
+            b.set_rest_arms(deg);
+            let g = tshirt_on(&b, &p.tshirt_params(2000), deg).unwrap();
+            let j = b.shoulder_joints()[0];
+            // The +X sleeve's points, by panel.
+            let pts: Vec<Point3> = (0..g.positions.len())
+                .filter(|&v| g.sewn.home[v].0 >= 2 && g.positions[v][0] > j[0])
+                .map(|v| g.positions[v])
+                .collect();
+            let n = pts.len() as f32;
+            let c = pts.iter().fold([0.0f32; 3], |m, q| add(m, *q));
+            let d = sub(scale(c, 1.0 / n), j);
+            libm::atan2f(-d[1], d[0]).to_degrees()
+        };
+        let (a40, a48) = (sleeve_deg(40.0), sleeve_deg(48.0));
+        assert!(a48 - a40 > 5.0, "sleeves at 40: {a40} deg, at 48: {a48} deg");
+    }
+
     #[test]
     fn body_parts_are_closed_and_outward() {
         let b = CapsuleBody::new(&BodyParams::default()).unwrap();

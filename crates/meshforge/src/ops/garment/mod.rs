@@ -46,7 +46,7 @@ pub use form::{
 #[cfg(test)]
 pub(crate) use tshirt::NoUntangle;
 pub use tshirt::{
-    tshirt, tshirt_pattern, Fit, Garment, TshirtParams, TshirtPattern, STRAIN_WARNING,
+    tshirt, tshirt_pattern, Fit, Garment, TshirtParams, TshirtPattern, MAX_ARM_DOWN_DEG, STRAIN_WARNING,
 };
 
 use crate::math::Point3;

@@ -33,7 +33,7 @@
 use meshforge::math::{add, cross, dot, length, mat4_inverse, mat4_mul, normalize, scale, sub, Mat4, Point3, Vec3};
 use meshforge::ops::cloth::{crossings_triangles, ClothCollider, ClothOptions, ClothReport, ClothRest, ClothSim, RestPanels};
 use meshforge::ops::garment::walker::{self, knit_jersey, BodyParams, CapsuleBody};
-use meshforge::ops::garment::Garment;
+use meshforge::ops::garment::{Garment, TshirtParams};
 use meshforge::{AttrData, AttrDomain, Mesh};
 
 /// How a body file is read and posed.
@@ -44,8 +44,9 @@ pub struct LoadOptions {
     /// The bones at the elbows (left, right): the arm runs from the upper
     /// arm's joint to these.
     pub elbow_bones: [String; 2],
-    /// Upper arms posed this far below horizontal, straight out to the sides.
-    pub arm_deg: f32,
+    /// Upper arms posed this far below horizontal, straight out to the
+    /// sides; None: as they are in the file (its bind pose).
+    pub arm_deg: Option<f32>,
     /// Faces whose material name contains one of these (any case) are left
     /// out of the collider (hair cards are open, two-sided strips).
     pub drop_materials: Vec<String>,
@@ -56,7 +57,7 @@ impl Default for LoadOptions {
         LoadOptions {
             arm_bones: ["mixamorig:LeftArm".into(), "mixamorig:RightArm".into()],
             elbow_bones: ["mixamorig:LeftForeArm".into(), "mixamorig:RightForeArm".into()],
-            arm_deg: walker::REST_ARM_DEG,
+            arm_deg: None,
             drop_materials: vec!["hair".into()],
         }
     }
@@ -85,9 +86,19 @@ pub struct Body {
     pub on_arm: Vec<bool>,
     /// The skeleton segments the cores are on.
     pub segments: Vec<(Point3, Point3)>,
+    /// The upper arms' angle below horizontal as posed (mean of the two).
+    pub arm_deg: f32,
+    /// The file's non-joint nodes parented to a bone (hlab's
+    /// `socket_*`), posed with it: (name, position).
+    pub sockets: Vec<(String, Point3)>,
 }
 
 impl Body {
+    /// A socket's posed position by name.
+    pub fn socket(&self, name: &str) -> Option<Point3> {
+        self.sockets.iter().find(|(n, _)| n == name).map(|(_, p)| *p)
+    }
+
     /// The body with every point moved towards its skeleton core, to `g`
     /// of its distance (1: as it is).
     pub fn shrunk(&self, g: f32) -> Vec<Point3> {
@@ -194,7 +205,11 @@ pub fn load_body(bytes: &[u8], o: &LoadOptions) -> Result<Body, String> {
             ));
         }
         arm_deg_in_file[k] = libm::asinf(-d0[1]).to_degrees();
-        let a1 = o.arm_deg.to_radians();
+        let Some(arm_deg) = o.arm_deg else {
+            shoulders[k] = j;
+            continue;
+        };
+        let a1 = arm_deg.to_radians();
         let d1 = [side * libm::cosf(a1), -libm::sinf(a1), 0.0];
         let ax = cross(d0, d1);
         let ang = libm::atan2f(length(ax), dot(d0, d1));
@@ -282,7 +297,81 @@ pub fn load_body(bytes: &[u8], o: &LoadOptions) -> Result<Body, String> {
             (c, seg_arm[k])
         })
         .unzip();
-    Ok(Body { positions, triangles, shoulders, elbows, arm_deg_in_file, dropped_triangles: dropped, cores, on_arm, segments: segs })
+    let sockets = read_sockets(bytes, skel, &skin)?;
+    let arm_deg = 0.5 * [0, 1].iter().map(|&k| libm::asinf(-normalize(sub(elbows[k], shoulders[k]))[1]).to_degrees()).sum::<f32>();
+    Ok(Body { positions, triangles, shoulders, elbows, arm_deg_in_file, dropped_triangles: dropped, cores, on_arm, segments: segs, arm_deg, sockets })
+}
+
+fn mat_apply(m: &Mat4, p: Point3) -> Point3 {
+    [0, 1, 2].map(|r| m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r])
+}
+
+/// The glTF node's local matrix (column-major), from `matrix` or TRS.
+fn node_local(n: &serde_json::Value) -> Mat4 {
+    let f = |k: &str, d: &[f32]| -> Vec<f32> {
+        n.get(k).and_then(|v| v.as_array()).map(|a| a.iter().map(|x| x.as_f64().unwrap_or(0.0) as f32).collect()).unwrap_or_else(|| d.to_vec())
+    };
+    if n.get("matrix").is_some() {
+        let m = f("matrix", &[0.0; 16]);
+        let mut out = [0.0; 16];
+        out.copy_from_slice(&m[..16]);
+        return out;
+    }
+    let (t, q, sc) = (f("translation", &[0.0; 3]), f("rotation", &[0.0, 0.0, 0.0, 1.0]), f("scale", &[1.0; 3]));
+    let (x, y, z, w) = (q[0], q[1], q[2], q[3]);
+    let r = [
+        [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
+        [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
+        [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
+    ];
+    let mut m = [0.0; 16];
+    for row in 0..3 {
+        for col in 0..3 {
+            m[col * 4 + row] = r[row][col] * sc[col];
+        }
+        m[12 + row] = t[row];
+    }
+    m[15] = 1.0;
+    m
+}
+
+/// The non-joint nodes named `socket_*` whose parent is a bone of `skel`,
+/// at their bind position (the node chain) moved by that bone's skin
+/// matrix in `skin`.
+fn read_sockets(bytes: &[u8], skel: &meshforge::skin::Skeleton, skin: &[Mat4]) -> Result<Vec<(String, Point3)>, String> {
+    if bytes.len() < 20 || &bytes[0..4] != b"glTF" {
+        return Ok(Vec::new());
+    }
+    let len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let json: serde_json::Value = serde_json::from_slice(&bytes[20..20 + len]).map_err(|e| format!("glTF JSON: {e}"))?;
+    let nodes = json.get("nodes").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let mut parent = vec![usize::MAX; nodes.len()];
+    for (i, n) in nodes.iter().enumerate() {
+        for c in n.get("children").and_then(|v| v.as_array()).into_iter().flatten() {
+            if let Some(c) = c.as_u64() {
+                if let Some(p) = parent.get_mut(c as usize) {
+                    *p = i;
+                }
+            }
+        }
+    }
+    let name = |i: usize| nodes[i].get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let mut out = Vec::new();
+    for i in 0..nodes.len() {
+        let nm = name(i);
+        if !nm.starts_with("socket_") || parent[i] == usize::MAX {
+            continue;
+        }
+        let Some(bone) = skel.find(&name(parent[i])) else { continue };
+        let mut m = node_local(&nodes[i]);
+        let mut j = parent[i];
+        while j != usize::MAX {
+            m = mat4_mul(&node_local(&nodes[j]), &m);
+            j = parent[j];
+        }
+        out.push((nm, mat_apply(&skin[bone as usize], translation(&m))));
+    }
+    Ok(out)
 }
 
 /// Taubin smoothing (lambda 0.5, mu -0.53, uniform weights over each
@@ -400,6 +489,16 @@ pub struct Measured {
     /// arm's surface in those sections (m): the radius a sleeve tube must
     /// clear.
     pub arm_reach: f32,
+    /// Half-width (m from the centre line) of the collar or neck base
+    /// in the shoulders' plane: the outermost step where the top outline
+    /// falls more steeply than 45 degrees between the neck and 70 % of the
+    /// way to the shoulder joint (a crew collar's edge, or where the neck
+    /// meets the shoulders). None if there is none.
+    pub collar_half: Option<f32>,
+    /// The neck-side anchor (x from the centre line, y): the neck's
+    /// half-width in the shoulders' plane 2 cm above the neck's front
+    /// socket (`socket_neck_front`; without one, 8 cm above the joints).
+    pub neck_side: [f32; 2],
 }
 
 /// Where the upper arm's cross-sections are measured (fractions of the
@@ -477,7 +576,38 @@ pub fn measure(b: &Body) -> Measured {
     // The capsule puts its joints at shoulder_width / 2 + 0.25 r_arm
     // (BodyParams::shoulder_inset -0.25).
     let shoulder_width = 2.0 * (jx - 0.25 * r_arm);
-    Measured { height, chest, waist, arm_girth: arm, shoulder_width, arm_centre, arm_reach }
+    let (collar_half, neck_side) = neck(b, jx);
+    Measured { height, chest, waist, arm_girth: arm, shoulder_width, arm_centre, arm_reach, collar_half, neck_side }
+}
+
+/// [`Measured::collar_half`] and [`Measured::neck_side`].
+fn neck(b: &Body, jx: f32) -> (Option<f32>, [f32; 2]) {
+    let jy = 0.5 * (b.shoulders[0][1] + b.shoulders[1][1]);
+    let z = 0.5 * (b.shoulders[0][2] + b.shoulders[1][2]);
+    let y_nf = b.socket("socket_neck_front").map_or(jy + 0.08, |p| p[1]);
+    let pts = slice(&b.positions, &b.triangles, [0.0, 0.0, z], [0.0, 0.0, 1.0]);
+    let top = |x: f32| {
+        pts.iter()
+            .filter(|p| (p[0].abs() - x).abs() < 0.005 && p[1] > y_nf - 0.08 && p[1] < y_nf + 0.06)
+            .map(|p| p[1])
+            .fold(f32::NEG_INFINITY, f32::max)
+    };
+    let mut collar = None;
+    let mut x = 0.04;
+    while x <= 0.7 * jx {
+        let (a, c) = (top(x - 0.01), top(x));
+        if a.is_finite() && c.is_finite() && a - c > 0.01 {
+            collar = Some(x);
+        }
+        x += 0.01;
+    }
+    let y = y_nf + 0.02;
+    let half = slice(&b.positions, &b.triangles, [0.0, y, 0.0], [0.0, 1.0, 0.0])
+        .into_iter()
+        .filter(|p| (p[2] - z).abs() < 0.015 && p[0].abs() > 0.01)
+        .map(|p| p[0].abs())
+        .fold(f32::INFINITY, f32::min);
+    (collar, [if half.is_finite() { half } else { 0.06 }, y])
 }
 
 /// A capsule body of the measured sizes (clamped to its ranges; the chest
@@ -624,6 +754,11 @@ pub struct PlaceOptions {
     pub fit_sleeves: bool,
     /// With `fit_sleeves`: the cuff is `TAU * (arm reach + sleeve_ease)` (m).
     pub sleeve_ease: f32,
+    /// Neck opening from the body: the shirt's `neck_width` is at least
+    /// twice ([`Measured::collar_half`] + `neck_ease`), so its neckline
+    /// sits outside a collar under it.
+    pub fit_neck: bool,
+    pub neck_ease: f32,
     /// The sleeve cap height (m; None: the pattern's default).
     pub cap_height: Option<f32>,
     /// Instead of lifting the shirt out of a shrunk body: move each point
@@ -642,8 +777,25 @@ pub struct PlaceOptions {
 
 impl Default for PlaceOptions {
     fn default() -> Self {
-        PlaceOptions { fit_sleeves: true, sleeve_ease: SLEEVE_EASE, armhole_scale: 1.0, cap_height: None, inflate: false, grow_from: (0.5, 0.5) }
+        PlaceOptions { fit_sleeves: true, sleeve_ease: SLEEVE_EASE, armhole_scale: 1.0, fit_neck: true, neck_ease: 0.01, cap_height: None, inflate: false, grow_from: (0.5, 0.5) }
     }
+}
+
+/// The shirt's sizes for a body measured `m` on a capsule of `bp`, as
+/// [`place_on_body`] sews it.
+pub fn shirt_params(m: &Measured, bp: &BodyParams, target_vertices: u32, o: &PlaceOptions) -> TshirtParams {
+    let mut tp = bp.tshirt_params(target_vertices);
+    if o.fit_sleeves {
+        tp.cuff = std::f32::consts::TAU * (m.arm_reach + o.sleeve_ease);
+    }
+    tp.armhole_depth *= o.armhole_scale;
+    if let (true, Some(c)) = (o.fit_neck, m.collar_half) {
+        tp.neck_width = tp.neck_width.max(2.0 * (c + o.neck_ease)).min(0.4);
+    }
+    if let Some(c) = o.cap_height {
+        tp.cap_height = c;
+    }
+    tp
 }
 
 /// Default sleeve ease over the arm reach (m of radius).
@@ -658,14 +810,7 @@ pub const SLEEVE_EASE: f32 = 0.012;
 pub fn place_on_body(b: &Body, m: &Measured, target_vertices: u32, arm_deg: f32, o: &PlaceOptions) -> Result<(Garment, BodyParams, Lift), String> {
     let col = &ClothCollider::from_triangles(b.grown(o.grow_from.0, o.grow_from.1), b.triangles.clone()).ok_or("body has no triangles")?;
     let (cap, bp) = capsule_for(m, b, o.fit_sleeves)?;
-    let mut tp = bp.tshirt_params(target_vertices);
-    if o.fit_sleeves {
-        tp.cuff = std::f32::consts::TAU * (m.arm_reach + o.sleeve_ease);
-    }
-    tp.armhole_depth *= o.armhole_scale;
-    if let Some(c) = o.cap_height {
-        tp.cap_height = c;
-    }
+    let tp = shirt_params(m, &bp, target_vertices, o);
     let mut g = walker::tshirt_on(&cap, &tp, arm_deg).map_err(|e| e.to_string())?;
     let cj = cap.shoulder_joints();
     let aj = arm_joints(m, b, o.fit_sleeves);
@@ -988,12 +1133,17 @@ pub struct ProfileStats {
     pub max_turn_deg: f32,
     /// Largest concave turn (bending away from the body; degrees, 0 if none).
     pub max_concave_deg: f32,
-    /// Deepest point below the chord from the neck end to the shoulder top
-    /// (the point straight above the joint; m, 0 if none).
+    /// Deepest point below the chord from the neck anchor to the shoulder
+    /// anchor (m, 0 if none): with anchors ([`profile_stats`]), the
+    /// outline points on the rays through them; without, the outline's
+    /// neck end and the point straight above the joint.
     pub dip: f32,
-    /// From the neck end to the shoulder top: the largest rise after a
-    /// fall (m; 0 for a line that only falls).
+    /// Between the same two points: the largest rise after a fall (m; 0
+    /// for a line that only falls).
     pub dip_rise: f32,
+    /// The dip from the outline's neck end to the point above the joint
+    /// (the round-1 measure, whatever the anchors).
+    pub dip_free: f32,
     /// The resampled outline (outward, up), m.
     pub points: Vec<[f32; 2]>,
     /// Turn at each inner point (degrees, convex positive).
@@ -1001,8 +1151,9 @@ pub struct ProfileStats {
 }
 
 /// Resamples the outline (in order, neck end first) every `step` metres
-/// and measures it.
-pub fn profile_stats(pts: &[[f32; 2]], step: f32) -> ProfileStats {
+/// and measures it; `anchors` (neck side, shoulder top; outward and up
+/// from the ray centre) set where the dip's chord starts and ends.
+pub fn profile_stats(pts: &[[f32; 2]], step: f32, anchors: Option<[[f32; 2]; 2]>) -> ProfileStats {
     let mut st = ProfileStats::default();
     if pts.len() < 3 {
         return st;
@@ -1038,23 +1189,47 @@ pub fn profile_stats(pts: &[[f32; 2]], step: f32) -> ProfileStats {
     }
     // The shoulder top: the first point at or past straight above the joint.
     let top = res.iter().position(|p| p[0] >= 0.0).unwrap_or(res.len() - 1);
-    if top >= 2 {
-        let (a, b) = (res[0], res[top]);
-        let ab = [b[0] - a[0], b[1] - a[1]];
-        let l = dist(a, b).max(1e-9);
-        for p in &res[1..top] {
-            // Positive towards the joint side of the chord (below it).
-            let c = (ab[0] * (p[1] - a[1]) - ab[1] * (p[0] - a[0])) / l;
-            st.dip = st.dip.max(-c);
+    let (dip, _) = chord_dip(&res, 0, top);
+    st.dip_free = dip;
+    let (i0, i1) = match anchors {
+        Some([n, sh]) => {
+            let ang = |p: [f32; 2]| libm::atan2f(p[1], p[0]);
+            let near = |a: f32| {
+                (0..res.len())
+                    .min_by(|&i, &j| (ang(res[i]) - a).abs().total_cmp(&(ang(res[j]) - a).abs()))
+                    .unwrap_or(0)
+            };
+            (near(ang(n)), near(ang(sh)))
         }
-        let mut low = f32::INFINITY;
-        for p in &res[..=top] {
-            low = low.min(p[1]);
-            st.dip_rise = st.dip_rise.max(p[1] - low);
-        }
-    }
+        None => (0, top),
+    };
+    (st.dip, st.dip_rise) = chord_dip(&res, i0, i1);
     st.points = res;
     st
+}
+
+/// Deepest point below the chord from `res[i0]` to `res[i1]` and the
+/// largest rise after a fall between them (m; zeros if fewer than one
+/// point lies between).
+fn chord_dip(res: &[[f32; 2]], i0: usize, i1: usize) -> (f32, f32) {
+    if i1 < i0 + 2 || i1 >= res.len() {
+        return (0.0, 0.0);
+    }
+    let (a, b) = (res[i0], res[i1]);
+    let ab = [b[0] - a[0], b[1] - a[1]];
+    let l = (ab[0] * ab[0] + ab[1] * ab[1]).sqrt().max(1e-9);
+    let mut dip = 0.0f32;
+    for p in &res[i0 + 1..i1] {
+        // Positive towards the joint side of the chord (below it).
+        let c = (ab[0] * (p[1] - a[1]) - ab[1] * (p[0] - a[0])) / l;
+        dip = dip.max(-c);
+    }
+    let (mut low, mut rise) = (f32::INFINITY, 0.0f32);
+    for p in &res[i0..=i1] {
+        low = low.min(p[1]);
+        rise = rise.max(p[1] - low);
+    }
+    (dip, rise)
 }
 
 /// One plane's outlines, shirt and body.
@@ -1073,7 +1248,8 @@ pub struct ShoulderProfile {
 
 /// Outlines of the shirt and the body in planes at the joints offset by
 /// each of `dzs`, both sides (arms `arm_deg` below horizontal), measured
-/// every `step`.
+/// every `step`; `anchors`: [neck side, shoulder top] per side (left,
+/// right), world positions ([`body_anchors`]).
 pub fn shoulder_profiles(
     shirt: (&[Point3], &[[u32; 3]]),
     body: (&[Point3], &[[u32; 3]]),
@@ -1081,6 +1257,7 @@ pub fn shoulder_profiles(
     arm_deg: f32,
     dzs: &[f32],
     step: f32,
+    anchors: Option<[[Point3; 2]; 2]>,
 ) -> Vec<ShoulderProfile> {
     let angles = profile_angles(arm_deg);
     let mut out = Vec::new();
@@ -1095,17 +1272,29 @@ pub fn shoulder_profiles(
             // The body along the same rays (its own longest run within them).
             let br = longest_run(&bo);
             let bp: Vec<[f32; 2]> = bo[br].iter().flatten().copied().collect();
+            // Anchors (neck side, shoulder top; world) in the plane.
+            let an = anchors.map(|a| [a[0][k], a[1][k]].map(|p| [side * (p[0] - j[0]), p[1] - j[1]]));
             out.push(ShoulderProfile {
                 side: k,
                 dz,
-                shirt: profile_stats(&sp, step),
-                body: profile_stats(&bp, step),
+                shirt: profile_stats(&sp, step, an),
+                body: profile_stats(&bp, step, an),
                 angle_from: angles.get(run.start).copied().unwrap_or(f32::NAN),
                 angle_to: angles.get(run.end.saturating_sub(1)).copied().unwrap_or(f32::NAN),
             });
         }
     }
     out
+}
+
+/// The measurement anchors of `b`: neck side ([`Measured::neck_side`],
+/// mirrored) and shoulder top (`socket_shoulder_l`/`_r`); None without
+/// the shoulder sockets.
+pub fn body_anchors(b: &Body, m: &Measured) -> Option<[[Point3; 2]; 2]> {
+    let sh = [b.socket("socket_shoulder_l")?, b.socket("socket_shoulder_r")?];
+    let z = 0.5 * (b.shoulders[0][2] + b.shoulders[1][2]);
+    let n = [[m.neck_side[0], m.neck_side[1], z], [-m.neck_side[0], m.neck_side[1], z]];
+    Some([n, sh])
 }
 
 /// OBJ text of a triangle mesh.
@@ -1135,11 +1324,12 @@ pub fn profiles_json(ps: &[ShoulderProfile]) -> String {
     let st = |s: &ProfileStats| {
         let pts: Vec<String> = s.points.iter().map(|p| format!("[{},{}]", num(p[0], 4), num(p[1], 4))).collect();
         format!(
-            "{{\"length_m\":{},\"max_turn_deg\":{},\"max_concave_deg\":{},\"dip_mm\":{},\"dip_rise_mm\":{},\"points\":[{}]}}",
+            "{{\"length_m\":{},\"max_turn_deg\":{},\"max_concave_deg\":{},\"dip_mm\":{},\"dip_free_mm\":{},\"dip_rise_mm\":{},\"points\":[{}]}}",
             num(s.length, 4),
             num(s.max_turn_deg, 2),
             num(s.max_concave_deg, 2),
             num(s.dip * 1e3, 2),
+            num(s.dip_free * 1e3, 2),
             num(s.dip_rise * 1e3, 2),
             pts.join(",")
         )

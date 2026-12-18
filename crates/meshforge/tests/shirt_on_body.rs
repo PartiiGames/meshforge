@@ -40,13 +40,28 @@ fn shirt_places_on_hlab_bodies() {
     for name in ["hero-man", "hero-woman"] {
         let Some(bytes) = sample(name) else { return };
         let b = load_body(&bytes, &LoadOptions::default()).unwrap();
-        // Posed: both upper arms 40 degrees below horizontal.
+        // As in the file: hlab's bind is an A-pose, arms 47 to 49 degrees down.
         for k in 0..2 {
-            let d = meshforge::math::normalize(meshforge::math::sub(b.elbows[k], b.shoulders[k]));
+            assert!((47.0..49.5).contains(&b.arm_deg_in_file[k]), "{name} arm {k} at {} deg", b.arm_deg_in_file[k]);
+        }
+        assert!((b.arm_deg - b.arm_deg_in_file[0]).abs() < 0.1, "{name} arms moved: {}", b.arm_deg);
+        // Posed to 40 degrees on request, straight out to the sides.
+        let b40 = load_body(&bytes, &LoadOptions { arm_deg: Some(40.0), ..LoadOptions::default() }).unwrap();
+        for k in 0..2 {
+            let d = meshforge::math::normalize(meshforge::math::sub(b40.elbows[k], b40.shoulders[k]));
             let deg = libm::asinf(-d[1]).to_degrees();
             assert!((deg - 40.0).abs() < 0.5, "{name} arm {k} at {deg} deg");
             assert!(d[2].abs() < 1e-3, "{name} arm {k} not straight out: {d:?}");
         }
+        // hlab's sockets: the shoulder tops sit above and outside the
+        // joints, the neck's front socket above them, in front.
+        for (k, sock) in ["socket_shoulder_l", "socket_shoulder_r"].iter().enumerate() {
+            let s = b.socket(sock).unwrap_or_else(|| panic!("{name}: no {sock}"));
+            let j = b.shoulders[k];
+            assert!(s[1] > j[1] + 0.02 && s[0].abs() > j[0].abs(), "{name} {sock} {s:?} joint {j:?}");
+        }
+        let nf = b.socket("socket_neck_front").unwrap();
+        assert!(nf[1] > b.shoulders[0][1] + 0.04 && nf[2] > 0.03, "{name} neck front {nf:?}");
         assert!(b.dropped_triangles > 0, "{name}: no hair dropped");
         let m = measure(&b);
         eprintln!("{name}: {m:?}");
@@ -56,7 +71,7 @@ fn shirt_places_on_hlab_bodies() {
         assert!((0.2..0.4).contains(&m.arm_girth), "{name} arm {}", m.arm_girth);
         assert!((0.28..0.5).contains(&m.shoulder_width), "{name} shoulders {}", m.shoulder_width);
         assert!((0.04..0.1).contains(&m.arm_reach), "{name} arm reach {}", m.arm_reach);
-        let (g, _, lift) = place_on_body(&b, &m, 2000, 40.0, &PlaceOptions::default()).unwrap();
+        let (g, _, lift) = place_on_body(&b, &m, 2000, b.arm_deg, &PlaceOptions::default()).unwrap();
         eprintln!("{name}: lift {lift:?}");
         assert_eq!(lift.inside_after, 0, "{name}: shirt points left inside the body");
         assert!(g.positions.iter().all(|p| p.iter().all(|c| c.is_finite())));
@@ -74,11 +89,19 @@ fn shirt_drapes_smoothly_on_hlab_bodies() {
         let col = ClothCollider::from_triangles(b.positions.clone(), b.triangles.clone()).unwrap();
         let d = DrapeOptions::default();
         let po = PlaceOptions { grow_from: d.grow_from, ..PlaceOptions::default() };
-        let (g, _, _) = place_on_body(&b, &m, 6000, 40.0, &po).unwrap();
+        let (g, _, _) = place_on_body(&b, &m, 6000, b.arm_deg, &po).unwrap();
         let start = g.positions.clone();
         let dr = drape(&g, &start, &[&col], Some(&b), &d).unwrap();
         assert!(dr.self_collision_radius.is_some(), "{name}: self-collision off");
-        let profs = shoulder_profiles((&dr.positions, &g.triangles), (&b.positions, &b.triangles), b.shoulders, 40.0, &[0.0, 0.02, -0.02, 0.04, -0.04], 0.01);
+        let profs = shoulder_profiles(
+            (&dr.positions, &g.triangles),
+            (&b.positions, &b.triangles),
+            b.shoulders,
+            b.arm_deg,
+            &[0.0, 0.02, -0.02, 0.04, -0.04],
+            0.01,
+            body_anchors(&b, &m),
+        );
         let mut fail = |what: String| fails.push(format!("{name}: {what}"));
         for p in &profs {
             eprintln!(

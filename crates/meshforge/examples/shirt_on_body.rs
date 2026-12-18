@@ -7,7 +7,7 @@
 //!
 //! ```sh
 //! cargo run --release --example shirt_on_body [--features rayon] -- (--body BODY.glb | --capsule)
-//!     [--out DIR] [--name NAME] [--verts 6000] [--arm-deg 40] [--drop-material hair[,..]]
+//!     [--out DIR] [--name NAME] [--verts 6000] [--arm-deg file|40] [--fit-neck 1] [--drop-material hair[,..]]
 //!     [--arm-bones L,R] [--elbow-bones L,R] [--fit-sleeves 1] [--sleeve-ease 1.2] [--grow-from 0.5] [--grow-from-arms 0.5]
 //!     [--armhole-scale 1] [--cap-height 8] [--self-collision 1] [--substeps N] [--dump 0] [--inflate 0] [--smooth 0] [--grow-frames 40] [--arms-first 0] [--loose-frames 45] [--settle-frames 60] [--max-frames 240] [--dz 0,2,-2,4,-4]
 //! ```
@@ -76,7 +76,8 @@ fn main() {
             "--out" => out = Some(v),
             "--name" => name = v,
             "--verts" => verts = v.parse().unwrap(),
-            "--arm-deg" => lo.arm_deg = v.parse().unwrap(),
+            "--arm-deg" => lo.arm_deg = if v == "file" { None } else { Some(v.parse().unwrap()) },
+            "--fit-neck" => po.fit_neck = v != "0",
             "--drop-material" => lo.drop_materials = v.split(',').map(String::from).collect(),
             "--arm-bones" => lo.arm_bones = pair(&v),
             "--elbow-bones" => lo.elbow_bones = pair(&v),
@@ -105,7 +106,10 @@ fn main() {
     d.grow_from.1 = grow_arms.unwrap_or(d.grow_from.0);
     po.grow_from = d.grow_from;
     let t0 = Instant::now();
-    let arm_deg = lo.arm_deg;
+    let mut arm_deg = lo.arm_deg.unwrap_or(walker::REST_ARM_DEG);
+    let mut anchors = None;
+    let mut neck_json = String::from("null");
+    let mut neck_width = walker::BodyParams::default().tshirt_params(verts).neck_width;
     // The body (collider triangles, static), its shoulder joints, the shirt
     // as placed, and a JSON fragment of the setup.
     let (cols, body_pos, body_tris, shoulders, g, placed, setup, grow) = if let Some(path) = &body_path {
@@ -115,6 +119,16 @@ fn main() {
         let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}"));
         let mut b = load_body(&bytes, &lo).unwrap_or_else(|e| panic!("{path}: {e}"));
         let m = measure(&b);
+        arm_deg = b.arm_deg;
+        anchors = body_anchors(&b, &m);
+        neck_json = format!(
+            "{{\"collar_half\":{},\"neck_side\":[{},{}],\"neck_front\":{},\"shoulder_sockets\":{}}}",
+            m.collar_half.map_or("null".into(), |c| num(c, 3)),
+            num(m.neck_side[0], 3),
+            num(m.neck_side[1], 3),
+            b.socket("socket_neck_front").map_or("null".into(), |p| format!("[{},{},{}]", num(p[0], 3), num(p[1], 3), num(p[2], 3))),
+            anchors.map_or("null".into(), |a| format!("[[{},{},{}],[{},{},{}]]", num(a[1][0][0], 3), num(a[1][0][1], 3), num(a[1][0][2], 3), num(a[1][1][0], 3), num(a[1][1][1], 3), num(a[1][1][2], 3)))
+        );
         raw_body = Some(ClothCollider::from_triangles(b.positions.clone(), b.triangles.clone()).expect("body has triangles"));
         raw_pos = b.positions.clone();
         if smooth > 0 {
@@ -122,6 +136,7 @@ fn main() {
         }
         let col = ClothCollider::from_triangles(b.positions.clone(), b.triangles.clone()).expect("body has triangles");
         let (g, bp, lift) = place_on_body(&b, &m, verts, arm_deg, &po).unwrap_or_else(|e| panic!("{path}: placing the shirt: {e}"));
+        neck_width = shirt_params(&m, &bp, verts, &po).neck_width;
         let setup = format!(
             "\"body_triangles\":{},\"dropped_triangles\":{},\"closed\":{},\"arm_deg_in_file\":[{},{}],\"measured\":{{\"height\":{},\"chest\":{},\"waist\":{},\"arm_girth\":{},\"shoulder_width\":{},\"arm_reach\":{},\"arm_centre\":[[{},{},{}],[{},{},{}]]}},\"fit_sleeves\":{},\"cuff\":{},\"sleeve_width\":{},\"capsule\":{{\"height\":{},\"chest\":{},\"waist\":{},\"arm_girth\":{},\"shoulder_width\":{}}},\"lift\":{{\"inside_before\":{},\"lifted\":{},\"max_move_mm\":{},\"inside_after\":{}}}",
             b.triangles.len(),
@@ -190,7 +205,7 @@ fn main() {
     let t1 = Instant::now();
     let dr = drape(&g, &placed, &refs, grow.as_ref(), &d).unwrap_or_else(|e| panic!("{name}: drape: {e}"));
     let drape_ms = t1.elapsed().as_secs_f64() * 1e3;
-    let profs = shoulder_profiles((&dr.positions, &g.triangles), (&body_pos, &body_tris), shoulders, arm_deg, &dzs, 0.01);
+    let profs = shoulder_profiles((&dr.positions, &g.triangles), (&body_pos, &body_tris), shoulders, arm_deg, &dzs, 0.01, anchors);
     let worst = |f: &dyn Fn(&ProfileStats) -> f32, shirt: bool| {
         profs.iter().map(|p| f(if shirt { &p.shirt } else { &p.body })).fold(0.0f32, f32::max)
     };
@@ -198,11 +213,12 @@ fn main() {
     let short = profs.iter().filter(|p| p.shirt.length < 0.15).count();
     let r = &dr.report;
     let summary = format!(
-        "\"name\":\"{}\",\"verts\":{},\"triangles\":{},\"arm_deg\":{},{setup},\"frames\":{},\"rest_frame\":{},\"max_strain\":{},\"p95_strain\":{},\"placed_strain\":{},\"penetrations\":{},\"max_penetration_mm\":{},\"poke_through_1mm\":{},\"max_inside_mm\":{},\"smooth\":{},\"poke_raw_1mm\":{},\"max_inside_raw_mm\":{},\"crossings\":{},\"crossings_start_half_grown_loose_end\":[{},{},{},{},{}],\"crossing_panels_ss_sb_bb\":[{},{},{}],\"self_collision_radius_mm\":{},\"shoulders\":[[{},{},{}],[{},{},{}]],\"short_profiles\":{},\"shirt_max_turn_deg\":{},\"shirt_max_concave_deg\":{},\"shirt_dip_mm\":{},\"shirt_dip_rise_mm\":{},\"body_max_turn_deg\":{},\"body_max_concave_deg\":{},\"body_dip_mm\":{},\"body_dip_rise_mm\":{},\"setup_ms\":{:.0},\"drape_ms\":{:.0}",
+        "\"name\":\"{}\",\"verts\":{},\"triangles\":{},\"arm_deg\":{},\"neck\":{neck_json},\"neck_width\":{},{setup},\"frames\":{},\"rest_frame\":{},\"max_strain\":{},\"p95_strain\":{},\"placed_strain\":{},\"penetrations\":{},\"max_penetration_mm\":{},\"poke_through_1mm\":{},\"max_inside_mm\":{},\"smooth\":{},\"poke_raw_1mm\":{},\"max_inside_raw_mm\":{},\"crossings\":{},\"crossings_start_half_grown_loose_end\":[{},{},{},{},{}],\"crossing_panels_ss_sb_bb\":[{},{},{}],\"self_collision_radius_mm\":{},\"shoulders\":[[{},{},{}],[{},{},{}]],\"short_profiles\":{},\"shirt_max_turn_deg\":{},\"shirt_max_concave_deg\":{},\"shirt_dip_mm\":{},\"shirt_dip_rise_mm\":{},\"body_max_turn_deg\":{},\"body_max_concave_deg\":{},\"body_dip_mm\":{},\"body_dip_rise_mm\":{},\"setup_ms\":{:.0},\"drape_ms\":{:.0}",
         name.replace('\\', "/").replace('"', "'"),
         g.positions.len(),
         g.triangles.len(),
         num(arm_deg, 1),
+        num(neck_width, 3),
         dr.frames,
         dr.rest_frame.map_or("null".into(), |f| f.to_string()),
         num(r.max_strain, 4),
