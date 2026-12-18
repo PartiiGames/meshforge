@@ -225,9 +225,26 @@ impl ClothSim {
                 tris.push([loop_v[0], loop_v[k], loop_v[k + 1]]);
             }
         }
+        self.untangle_triangles(&tris, colliders, opts)
+    }
+
+    /// [`ClothSim::untangle`] over the triangles `tris` (vertex slots; the
+    /// cloth's faces, triangulated any way). A vertex out of range is
+    /// refused (`BadOption("tris", ...)`).
+    pub fn untangle_triangles<C: Borrow<ClothCollider>>(
+        &mut self,
+        tris: &[[u32; 3]],
+        colliders: &[C],
+        opts: &UntangleOptions,
+    ) -> Result<UntangleReport, ClothError> {
+        opts.validate()?;
+        let n = self.x.len();
+        if let Some(t) = tris.iter().find(|t| t.iter().any(|&v| v as usize >= n)) {
+            return Err(ClothError::BadOption("tris", format!("triangle {t:?} has a vertex out of range ({n} vertex slots)")));
+        }
         let fixed: Vec<bool> = self.w.iter().map(|&w| !(w > 0.0)).collect();
         let clear = if opts.clearance > 0.0 { opts.clearance } else { self.opts.thickness.max(1e-4) };
-        let (rep, moved) = run(&mut self.x, &tris, &fixed, &self.edges, colliders, clear, opts);
+        let (rep, moved) = run(&mut self.x, tris, &fixed, &self.edges, colliders, clear, opts);
         if rep.moved > 0 {
             for (i, &m) in moved.iter().enumerate() {
                 if m {

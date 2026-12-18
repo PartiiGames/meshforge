@@ -777,7 +777,9 @@ impl ClothEngine {
             self.build()?;
         }
         let sim = self.sim.as_mut().expect("built above");
-        let r = sim.untangle(&self.mesh, &self.colliders, &o).map_err(|e| JsError::new(&e.to_string()))?;
+        // The render triangles: the mesh is released once the cloth is built.
+        let tris: Vec<[u32; 3]> = self.tris.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+        let r = sim.untangle_triangles(&tris, &self.colliders, &o).map_err(|e| JsError::new(&e.to_string()))?;
         vertex_normals(sim.positions(), &self.tris, &mut self.normals);
         Ok(json!({
             "before": r.before,
@@ -1624,7 +1626,7 @@ mod tests {
         let Ok(mut eng) = ClothEngine::new(&p, &idx, None, r#"{"self_collision":true,"self_exclusion":"rest"}"#) else {
             panic!("engine");
         };
-        assert!(eng.set_rest("", None, Some(flat), None).is_ok());
+        eng.try_set_rest("", None, Some(&flat)).unwrap_or_else(|e| panic!("{e}"));
         let Ok(r) = eng.untangle("") else { panic!("untangle") };
         let r: Value = serde_json::from_str(&r).unwrap_or(Value::Null);
         assert!(r["before"].as_u64().unwrap_or(0) > 0, "{r}");
