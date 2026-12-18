@@ -237,6 +237,75 @@ fn cloth_rest_hash_with(extra: &str) -> u64 {
     h
 }
 
+/// A tall strip piling onto itself on a floor (as `cloth/self`, through
+/// the Rust API) with the rest-state self-collision exclusion
+/// (`SelfExclusion::Rest`), then `ClothSim::untangle`; and `untangle` on a
+/// folded strip with a patch pushed through its lower half. FNV-1a 64 over
+/// both results' positions as f32 bits and the crossings each left. The
+/// inputs are trig-free; native, wasm32, rayon and no-rayon agree.
+fn cloth_crease_hash() -> u64 {
+    use meshforge::ops::cloth::{untangle, ClothCollider, ClothOptions, ClothSim, SelfExclusion, UntangleOptions};
+    use meshforge::Mesh;
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut strip = Mesh::grid(8, 60, 0.2, 1.5);
+    for p in strip.positions_mut() {
+        p[1] += 0.76;
+    }
+    let mut floor = Mesh::cube(1.0);
+    for p in floor.positions_mut() {
+        *p = [p[0] * 2.0, p[1] * 0.2 - 0.1, p[2] * 2.0];
+    }
+    let col = ClothCollider::new(&floor).unwrap();
+    let mut o = ClothOptions::default();
+    o.self_collision = true;
+    o.self_exclusion = SelfExclusion::Rest;
+    o.gravity = [0.0, -9.81, 0.5];
+    let mut sim = ClothSim::new(&strip, &[], &o).unwrap();
+    for _ in 0..36 {
+        sim.step_frame(&[&col]).unwrap();
+    }
+    let rep = sim.untangle(&strip, &[&col], &UntangleOptions::default()).unwrap();
+    for p in sim.positions() {
+        for c in p {
+            fnv(&mut h, &c.to_bits().to_le_bytes());
+        }
+    }
+    fnv(&mut h, &(rep.after as u64).to_le_bytes());
+    // A 30 x 10 strip of 2 cm quads folded in half (the upper half off the
+    // lower's grid lines), a 3 x 3 patch of the upper half pushed 1.5 cm
+    // through the lower.
+    let (nu, nv, e) = (30u32, 10u32, 0.02f32);
+    let w = nu + 1;
+    let mut x: Vec<Point3> = Vec::new();
+    for v in 0..=nv {
+        for u in 0..=nu {
+            let dent = (22..=24).contains(&u) && (4..=6).contains(&v);
+            x.push(if u <= 15 {
+                [u as f32 * e, 0.0, v as f32 * e]
+            } else {
+                [(30 - u) as f32 * e + 0.0033, if dent { -0.015 } else { 0.04 }, v as f32 * e + 0.0071]
+            });
+        }
+    }
+    let mut tris = Vec::new();
+    for v in 0..nv {
+        for u in 0..nu {
+            let a = v * w + u;
+            tris.push([a, a + 1, a + w + 1]);
+            tris.push([a, a + w + 1, a + w]);
+        }
+    }
+    let rep = untangle(&mut x, &tris, &[], &[] as &[&ClothCollider], &UntangleOptions::default()).unwrap();
+    assert!(rep.before > 0, "the folded strip does not start crossed");
+    for p in &x {
+        for c in p {
+            fnv(&mut h, &c.to_bits().to_le_bytes());
+        }
+    }
+    fnv(&mut h, &(rep.after as u64).to_le_bytes());
+    h
+}
+
 fn cloth_self_hash() -> u64 {
     cloth_self_hash_with(true)
 }
@@ -249,6 +318,7 @@ pub fn run() {
     println!("    (\"cloth/moving\", 0x{:016x}),", cloth_moving_hash());
     println!("    (\"cloth/rest\", 0x{:016x}),", cloth_rest_hash());
     println!("    (\"cloth/rest_start\", 0x{:016x}),", cloth_rest_start_hash());
+    println!("    (\"cloth/crease\", 0x{:016x}),", cloth_crease_hash());
     println!("    (\"garment/armless\", 0x{:016x}),", garment_armless_hash());
     let Some(d) = dir() else {
         println!("SKIP: testdata/cc0 not found");

@@ -18,6 +18,9 @@
 //!       writes each input's 4-influence rows to <prefix>.<name>.w4.
 //!   ... -- --det-hash   the CC0 determinism hashes (tests/determinism.rs), to
 //!       compare native with wasm32.
+//!   ... -- --crease [case...]   the crease-crossing cloth benchmark
+//!       (src/crease.rs): crossings, strain and ms/frame before and after
+//!       untangling, and a hash of the result.
 //! wasm (WASI under node, see bench-weights/run-wasm.sh):
 //!   the same program built for wasm32-wasip1.
 //!
@@ -51,6 +54,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
 
+mod crease;
 mod det;
 
 struct Counting;
@@ -754,6 +758,10 @@ fn main() {
             "--dump-weights" => dump_weights = true,
             "--det-hash" => {
                 det::run();
+                return;
+            }
+            "--crease" => {
+                crease::run(&args.collect::<Vec<_>>());
                 return;
             }
             _ => paths.push(PathBuf::from(a)),

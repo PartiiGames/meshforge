@@ -65,6 +65,7 @@ mod rest;
 mod selfcol;
 mod target;
 mod shape;
+mod untangle;
 pub mod shape_metrics;
 mod state;
 #[cfg(feature = "gpu")]
@@ -79,6 +80,7 @@ pub use state::{strain_report, ClothState, StrainReport};
 pub use presets::{fabric_preset, FabricPreset, FABRIC_PRESETS};
 pub use rest::{BendModel, ClothRest, RestBend, RestMeasures, RestMetric, RestPanels, SeamLength};
 pub use target::{ClothTarget, TargetDistance};
+pub use untangle::{untangle, UntangleOptions, UntangleReport};
 #[cfg(all(feature = "modifiers", feature = "gltf", feature = "face"))]
 pub use look::look_frames_glb;
 #[cfg(feature = "modifiers")]
@@ -162,6 +164,11 @@ pub struct ClothOptions {
     /// but more than Blender's self-collision (bench-blender/README.md,
     /// "Self-collision after selfcol-skip").
     pub self_collision: bool,
+    /// Which vertex-triangle pairs self-collision leaves out (default
+    /// [`SelfExclusion::Rings`], as before). [`SelfExclusion::Rest`] tests
+    /// the near neighbours too, so a crease folding one to three edges
+    /// over itself is held apart. No effect without `self_collision`.
+    pub self_exclusion: SelfExclusion,
     /// Per-vertex bending stiffness multipliers, indexed by vertex slot
     /// (empty, the default: 1 everywhere). A hinge's stiffness is `bend`
     /// times the mean of its four vertices' scales, so a stiffened region
@@ -241,6 +248,31 @@ pub struct ClothOptions {
     pub target: Option<ClothTarget>,
 }
 
+/// Which vertex-triangle pairs self-collision leaves out
+/// ([`ClothOptions::self_exclusion`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SelfExclusion {
+    /// Every triangle touching a vertex within four stretch or shear links
+    /// (the default, as before): the cloth's own shape is never a contact,
+    /// but a fold tighter than about four edges is left to bending, and a
+    /// crease can pass through itself there.
+    #[default]
+    Rings,
+    /// Only the triangles holding the vertex, or a vertex closer to it
+    /// than the contact distance at rest, measured along the mesh edges at
+    /// their rest lengths (the rest-state exclusion of Bridson, Fedkiw,
+    /// Anderson, "Robust Treatment of Collisions, Contact and Friction for
+    /// Cloth Animation", SIGGRAPH 2002, by corner): near neighbours one to
+    /// three edges away are contacts, so a crease folding onto itself is
+    /// held a contact distance apart. Measured along the cloth, so it
+    /// works with a pattern rest and a start already folded. On an even
+    /// mesh (edges longer than the contact distance) only a vertex's own
+    /// triangles are left out. More candidate pairs (each vertex has its
+    /// nearby triangles in its list), so self-collision costs more.
+    Rest,
+}
+
 impl Default for ClothOptions {
     fn default() -> Self {
         ClothOptions {
@@ -260,6 +292,7 @@ impl Default for ClothOptions {
             attachment_slack: 0.1,
             rest_speed: 0.01,
             self_collision: false,
+            self_exclusion: SelfExclusion::Rings,
             bend_scale: Vec::new(),
             stretch_scale: Vec::new(),
             solver_iterations: 1,
@@ -1319,7 +1352,23 @@ impl ClothSim {
                 .map(|&(a, b, _)| (a, b))
                 .chain(shear.iter().map(|&(a, b, _)| (a, b)))
                 .collect();
-            selfcol::SelfCollision::new(n, tris, &links, opts.thickness, edge)
+            // Rest exclusion: the mesh edges at their rest lengths
+            // (unscaled, as the contact size).
+            let rest_lens: Vec<(u32, u32, f32)> = match opts.self_exclusion {
+                SelfExclusion::Rings => Vec::new(),
+                SelfExclusion::Rest => edges
+                    .iter()
+                    .map(|&(a, b, l)| match &geo {
+                        Some(g) if g.scaled() => (a, b, g.metric_len(a, b)),
+                        _ => (a, b, l),
+                    })
+                    .collect(),
+            };
+            let exclusion = match opts.self_exclusion {
+                SelfExclusion::Rings => selfcol::Exclusion::Rings,
+                SelfExclusion::Rest => selfcol::Exclusion::Rest(&rest_lens),
+            };
+            selfcol::SelfCollision::new(n, tris, &links, opts.thickness, edge, exclusion)
         } else {
             None
         };

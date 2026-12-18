@@ -38,10 +38,10 @@ use crate::math::Point3;
 use crate::mesh::Mesh;
 use crate::weights::bvh::Bvh;
 
-type P = [f64; 3];
+pub(super) type P = [f64; 3];
 
 #[inline]
-fn p64(p: Point3) -> P {
+pub(super) fn p64(p: Point3) -> P {
     [p[0] as f64, p[1] as f64, p[2] as f64]
 }
 
@@ -78,7 +78,7 @@ fn orient(a: P, b: P, c: P, d: P) -> i8 {
 
 /// True if segment `p q` passes strictly through the interior of `t`.
 #[inline]
-fn segment_pierces(t: [P; 3], p: P, q: P) -> bool {
+pub(super) fn segment_pierces(t: [P; 3], p: P, q: P) -> bool {
     let sp = orient(t[0], t[1], t[2], p);
     if sp == 0 || orient(t[0], t[1], t[2], q) != -sp {
         return false;

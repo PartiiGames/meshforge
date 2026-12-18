@@ -158,6 +158,17 @@ pub(super) struct SelfCollision {
     pub(super) crossed: u32,
 }
 
+/// Which vertex-triangle pairs self-collision leaves out (see
+/// [`super::SelfExclusion`]).
+#[derive(Clone, Debug)]
+pub(super) enum Exclusion<'a> {
+    /// Triangles touching a vertex within [`RINGS`] links.
+    Rings,
+    /// Triangles holding the vertex, or a vertex less than the contact
+    /// distance from it at rest along these mesh edges (a, b, rest length).
+    Rest(&'a [(u32, u32, f32)]),
+}
+
 impl SelfCollision {
     /// `links`: the stretch and shear pairs; `edge`: the contact edge
     /// ([`contact_edge`]).
@@ -167,11 +178,63 @@ impl SelfCollision {
         links: &[(u32, u32)],
         thickness: f32,
         edge: f32,
+        exclusion: Exclusion,
     ) -> Option<SelfCollision> {
         let radius = thickness.min(RADIUS_EDGES * edge);
         if !(radius > 0.0 && radius.is_finite()) || tris.is_empty() {
             return None;
         }
+        let rest_links = match exclusion {
+            Exclusion::Rings => None,
+            Exclusion::Rest(l) => Some(l),
+        };
+        let (ring_start, ring) = match rest_links {
+            None => Self::link_rings(n, links),
+            Some(l) => Self::rest_rings(n, l, radius),
+        };
+        let mut edges: Vec<[u32; 2]> = tris
+            .iter()
+            .flat_map(|t| [[t[0], t[1]], [t[1], t[2]], [t[2], t[0]]])
+            .map(|[a, b]| [a.min(b), a.max(b)])
+            .collect();
+        edges.sort_unstable();
+        edges.dedup();
+        let mut uf = UnionFind::new(n);
+        for &[a, b] in &edges {
+            uf.union(a, b);
+        }
+        let shell: Vec<u32> = (0..n as u32).map(|v| uf.find(v)).collect();
+        Some(SelfCollision {
+            tris,
+            ring_start,
+            ring,
+            radius,
+            margin: MARGIN_EDGES * edge,
+            built_at: Vec::new(),
+            cand_start: Vec::new(),
+            cand: Vec::new(),
+            edges,
+            shell,
+            region: vec![0; n],
+            edge,
+            substeps: 0,
+            released: false,
+            builds: 0,
+            contacts: 0,
+            pierced: 0,
+            crossed: 0,
+        })
+    }
+
+    /// The contact edge (m) it was built with.
+    #[cfg(test)]
+    pub(super) fn contact_edge(&self) -> f32 {
+        self.edge
+    }
+
+    /// The vertices within [`RINGS`] links of each vertex (see
+    /// [`RING_CAP`]): `ring[ring_start[i]..ring_start[i + 1]]`.
+    fn link_rings(n: usize, links: &[(u32, u32)]) -> (Vec<u32>, Vec<u32>) {
         // The links of each vertex.
         let mut one_start = vec![0u32; n + 1];
         for &(a, b) in links {
@@ -242,44 +305,77 @@ impl SelfCollision {
             walk(i, (n + i) as u64, &mut found);
             ring.extend_from_slice(&found);
         }
-        let mut edges: Vec<[u32; 2]> = tris
-            .iter()
-            .flat_map(|t| [[t[0], t[1]], [t[1], t[2]], [t[2], t[0]]])
-            .map(|[a, b]| [a.min(b), a.max(b)])
-            .collect();
-        edges.sort_unstable();
-        edges.dedup();
-        let mut uf = UnionFind::new(n);
-        for &[a, b] in &edges {
-            uf.union(a, b);
-        }
-        let shell: Vec<u32> = (0..n as u32).map(|v| uf.find(v)).collect();
-        Some(SelfCollision {
-            tris,
-            ring_start,
-            ring,
-            radius,
-            margin: MARGIN_EDGES * edge,
-            built_at: Vec::new(),
-            cand_start: Vec::new(),
-            cand: Vec::new(),
-            edges,
-            shell,
-            region: vec![0; n],
-            edge,
-            substeps: 0,
-            released: false,
-            builds: 0,
-            contacts: 0,
-            pierced: 0,
-            crossed: 0,
-        })
+        (ring_start, ring)
     }
 
-    /// The contact edge (m) it was built with.
-    #[cfg(test)]
-    pub(super) fn contact_edge(&self) -> f32 {
-        self.edge
+    /// The vertices less than `radius` from each vertex along the mesh
+    /// edges at their rest lengths `lens` (a, b, length): a shortest-path
+    /// search bounded by `radius` (at most [`RING_CAP`] vertices each).
+    fn rest_rings(n: usize, lens: &[(u32, u32, f32)], radius: f32) -> (Vec<u32>, Vec<u32>) {
+        let mut adj_start = vec![0u32; n + 1];
+        for &(a, b, _) in lens {
+            adj_start[a as usize + 1] += 1;
+            adj_start[b as usize + 1] += 1;
+        }
+        for i in 0..n {
+            adj_start[i + 1] += adj_start[i];
+        }
+        let mut adj = vec![(0u32, 0.0f32); adj_start[n] as usize];
+        let mut fill = adj_start.clone();
+        for &(a, b, l) in lens {
+            adj[fill[a as usize] as usize] = (b, l);
+            fill[a as usize] += 1;
+            adj[fill[b as usize] as usize] = (a, l);
+            fill[b as usize] += 1;
+        }
+        drop(fill);
+        let mut stamp = vec![u32::MAX; n];
+        let mut dist = vec![0.0f32; n];
+        let mut open: Vec<u32> = Vec::new();
+        let mut found: Vec<u32> = Vec::new();
+        let mut ring_start = Vec::with_capacity(n + 1);
+        ring_start.push(0u32);
+        let mut ring: Vec<u32> = Vec::new();
+        for i in 0..n {
+            let tag = i as u32;
+            stamp[i] = tag;
+            dist[i] = 0.0;
+            open.clear();
+            open.push(i as u32);
+            found.clear();
+            // Settle the nearest open vertex each time (lowest slot on a
+            // tie); the lists are a few vertices long.
+            while !open.is_empty() && found.len() < RING_CAP {
+                let mut k = 0;
+                for (j, &v) in open.iter().enumerate() {
+                    let (d, dk) = (dist[v as usize], dist[open[k] as usize]);
+                    if d < dk || (d == dk && v < open[k]) {
+                        k = j;
+                    }
+                }
+                let v = open.swap_remove(k);
+                if v as usize != i {
+                    found.push(v);
+                }
+                let dv = dist[v as usize];
+                for &(u, l) in &adj[adj_start[v as usize] as usize..adj_start[v as usize + 1] as usize] {
+                    let d = dv + l;
+                    if !(d < radius) {
+                        continue;
+                    }
+                    if stamp[u as usize] != tag {
+                        stamp[u as usize] = tag;
+                        dist[u as usize] = d;
+                        open.push(u);
+                    } else if d < dist[u as usize] && open.contains(&u) {
+                        dist[u as usize] = d;
+                    }
+                }
+            }
+            ring.extend_from_slice(&found);
+            ring_start.push(ring.len() as u32);
+        }
+        (ring_start, ring)
     }
 
     pub(super) fn memory_bytes(&self) -> usize {
@@ -1194,7 +1290,7 @@ mod tests {
     fn a_crossed_region_is_not_enforced() {
         let (mut x, tris, links, dent) = folded_strip_with_a_dent(-0.015);
         let n = x.len();
-        let mut sc = SelfCollision::new(n, tris, &links, 0.01, 0.02).unwrap();
+        let mut sc = SelfCollision::new(n, tris, &links, 0.01, 0.02, Exclusion::Rings).unwrap();
         let free: Vec<u32> = (0..n as u32).collect();
         let (prev, w) = (x.clone(), vec![1.0f32; n]);
         // The first substep builds the list and analyses the crossings.
@@ -1231,7 +1327,7 @@ mod tests {
         // enforce the dent's pairs again, on the side they are on now.
         let (mut x, tris, links, dent) = folded_strip_with_a_dent(-0.005);
         let n = x.len();
-        let mut sc = SelfCollision::new(n, tris, &links, 0.01, 0.02).unwrap();
+        let mut sc = SelfCollision::new(n, tris, &links, 0.01, 0.02, Exclusion::Rings).unwrap();
         let free: Vec<u32> = (0..n as u32).collect();
         let w = vec![1.0f32; n];
         let prev = x.clone();
@@ -1290,7 +1386,7 @@ mod tests {
             }
         }
         let n = x.len();
-        let mut sc = SelfCollision::new(n, tris, &links, 0.006, 0.02).unwrap();
+        let mut sc = SelfCollision::new(n, tris, &links, 0.006, 0.02, Exclusion::Rings).unwrap();
         assert_eq!(sc.radius, 0.006);
         let free: Vec<u32> = ((w * w)..n as u32).collect();
         let wts: Vec<f32> = (0..n).map(|i| if i < (w * w) as usize { 0.0 } else { 1.0 }).collect();
@@ -1315,4 +1411,74 @@ mod tests {
         assert!(near > 0.0, "upper layer started 5 mm above (inside the radius) ends at {near}");
     }
 
+
+    /// A strip two 2 cm quads wide folded back over itself at u = 5: the
+    /// lower part (u <= 5, pinned) flat at y = 0, the upper part (u >= 6)
+    /// `gap` above it and off its grid lines, driven down 1 mm per substep
+    /// for 20 substeps. Returns the end height of vertex (u 6, v 1), one
+    /// link from the hinge, over the lower triangles at u 4..5.
+    fn tight_fold(exclusion_rest: bool) -> f32 {
+        let (nu, nv, e) = (10u32, 2u32, 0.02f32);
+        let w = nu + 1;
+        let mut x = Vec::new();
+        for v in 0..=nv {
+            for u in 0..=nu {
+                x.push(if u <= 5 {
+                    [u as f32 * e, 0.0, v as f32 * e]
+                } else {
+                    [(10 - u) as f32 * e + 0.0033, 0.004, v as f32 * e + 0.0021]
+                });
+            }
+        }
+        let (mut tris, mut links) = (Vec::new(), Vec::new());
+        for v in 0..nv {
+            for u in 0..nu {
+                let a = v * w + u;
+                let (b, c, d) = (a + 1, a + w + 1, a + w);
+                tris.push([a, b, c]);
+                tris.push([a, c, d]);
+                links.extend_from_slice(&[(a, b), (a, d), (a, c), (b, d)]);
+            }
+        }
+        for v in 0..nv {
+            links.push((v * w + nu, (v + 1) * w + nu));
+        }
+        for u in 0..nu {
+            links.push((nv * w + u, nv * w + u + 1));
+        }
+        let n = x.len();
+        let lens: Vec<(u32, u32, f32)> = links.iter().map(|&(a, b)| (a, b, e)).collect();
+        let exclusion = if exclusion_rest { Exclusion::Rest(&lens) } else { Exclusion::Rings };
+        let mut sc = SelfCollision::new(n, tris, &links, 0.006, e, exclusion).unwrap();
+        let free: Vec<u32> = (0..n as u32).filter(|&i| i % w >= 6).collect();
+        let wts: Vec<f32> = (0..n as u32).map(|i| if i % w >= 6 { 1.0 } else { 0.0 }).collect();
+        for _ in 0..20 {
+            let prev = x.clone();
+            for &i in &free {
+                x[i as usize][1] -= 0.001;
+            }
+            sc.solve(&mut x, &prev, &wts, &free, 0.0);
+        }
+        x[(w + 6) as usize][1]
+    }
+
+    #[test]
+    fn the_rest_exclusion_holds_a_fold_one_link_across() {
+        let rings = tight_fold(false);
+        let rest = tight_fold(true);
+        assert!(rings < 0.0, "with the ring exclusion the fold passes through (ends at {rings})");
+        assert!(rest > 0.0, "with the rest exclusion the fold is held above (ends at {rest})");
+    }
+
+    #[test]
+    fn rest_rings_hold_only_vertices_nearer_than_the_radius() {
+        // A path 0 - 1 - 2 - 3 with edges 1 cm, 2 mm, 1 cm: at a 5 mm
+        // radius only 1 and 2 see each other.
+        let lens = [(0u32, 1u32, 0.01f32), (1, 2, 0.002), (2, 3, 0.01)];
+        let (start, ring) = SelfCollision::rest_rings(4, &lens, 0.005);
+        let of = |i: usize| &ring[start[i] as usize..start[i + 1] as usize];
+        assert!(of(0).is_empty() && of(3).is_empty());
+        assert_eq!(of(1), &[2]);
+        assert_eq!(of(2), &[1]);
+    }
 }
