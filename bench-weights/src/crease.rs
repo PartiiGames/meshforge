@@ -10,9 +10,10 @@
 //! inflated 4 %, hatlab's light jersey, flat pattern rest, shoulders
 //! pinned), `tshirt-capsule` (`walker::tshirt_for` on the capsule body,
 //! `knit_jersey`, flat pattern rest), `sheet-sphere` (a 1 m sheet dropped
-//! on a sphere) and `sleeve-floor` (an open sleeve-sized tube standing on
-//! a floor, flat rest angles, slumping onto itself under a slightly
-//! slanted gravity).
+//! on a sphere), `sleeve-floor` (an open sleeve-sized tube lying on a
+//! floor, flat rest angles, settling flat) and `tube-slump` (the tube
+//! standing on end, bend 1e-7, slumping onto itself under a slightly
+//! slanted gravity: a crumple, not a crease).
 
 use meshforge::ops::cloth::{
     crossings_capped, crossings_triangles_capped, fabric_preset, ClothCollider, ClothOptions, ClothRest, ClothSim,
@@ -92,7 +93,7 @@ fn sheet_sphere() -> Case {
     Case { mesh, pins: vec![], rest: None, opts, cols: vec![sphere], frames: 60 }
 }
 
-fn sleeve_floor() -> Case {
+fn tube(standing: bool) -> Case {
     let (nu, nv, r, len) = (32u32, 48u32, 0.07f32, 0.5f32);
     // A regular 32-gon by repeated rotation through cos and sin of
     // 2 pi / 32 (written out: trig-free, the same inputs everywhere).
@@ -106,7 +107,8 @@ fn sleeve_floor() -> Case {
     let mut pos = Vec::new();
     for j in 0..=nv {
         for &(c, s) in &ring {
-            pos.push([r * c, 0.005 + len * j as f32 / nv as f32, r * s]);
+            let t = len * j as f32 / nv as f32;
+            pos.push(if standing { [r * c, 0.005 + t, r * s] } else { [t - 0.5 * len, 0.08 + r * c, r * s] });
         }
     }
     let mut idx = Vec::new();
@@ -126,11 +128,15 @@ fn sleeve_floor() -> Case {
     .unwrap();
     let mut opts = ClothOptions::default();
     opts.self_collision = true;
-    opts.bend = 1e-7;
     opts.thickness = 0.003;
-    opts.gravity = [0.4, -9.81, 0.0];
+    if standing {
+        opts.bend = 1e-7;
+        opts.gravity = [0.4, -9.81, 0.0];
+    } else {
+        opts.bend = 1e-6;
+    }
     let rest = ClothRest::default().with_bend(RestBend::Flat);
-    Case { mesh, pins: vec![], rest: Some(rest), opts, cols: vec![floor], frames: 72 }
+    Case { mesh, pins: vec![], rest: Some(rest), opts, cols: vec![floor], frames: if standing { 72 } else { 60 } }
 }
 
 fn fnv_positions(x: &[Point3]) -> u64 {
@@ -258,14 +264,15 @@ fn one(name: &str, mode: &str, case: &Case) {
 }
 
 pub fn run(which: &[String]) {
-    let all = ["tshirt-form", "tshirt-capsule", "sheet-sphere", "sleeve-floor"];
+    let all = ["tshirt-form", "tshirt-capsule", "sheet-sphere", "sleeve-floor", "tube-slump"];
     let names: Vec<&str> = if which.is_empty() { all.to_vec() } else { which.iter().map(|s| s.as_str()).collect() };
     for name in names {
         let case = match name {
             "tshirt-form" => tshirt_form(),
             "tshirt-capsule" => tshirt_capsule(),
             "sheet-sphere" => sheet_sphere(),
-            "sleeve-floor" => sleeve_floor(),
+            "sleeve-floor" => tube(false),
+            "tube-slump" => tube(true),
             _ => panic!("unknown case {name}"),
         };
         for mode in ["rings", "rest"] {

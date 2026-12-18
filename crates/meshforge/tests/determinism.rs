@@ -588,6 +588,11 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // The same with bend_model_from "start" (hinges bent at the start
     // stay dihedral): same on native and wasm32, with and without rayon.
     ("cloth/rest_start", 0xa53483d7d6036562, 0xa53483d7d6036562),
+    // A strip piling onto itself with the rest-state self-collision
+    // exclusion, then untangled, and a crossed folded strip untangled: the
+    // same on native and wasm32 (bench-weights --det-hash under node, boat
+    // bx_hw2hx4ru at cc18094), with and without rayon.
+    ("cloth/crease", 0x5ea8435aad159abc, 0x5ea8435aad159abc),
     // The default shirt on the armless dress form (the untangle step moves
     // it: it crosses before, none after; tshirt.rs
     // the_armless_pin_goes_through_untangle): native and wasm32 (bench-weights --det-hash under node), with
