@@ -701,8 +701,9 @@ mod tests {
     }
 
     /// Two 10 x 10 sheets of 2 cm triangles through each other: one flat
-    /// at y = 0, the other upright at z = 1.3 mm with its heights jittered
-    /// by up to 4 mm (so smoothing moves it), crossing along a line.
+    /// at y = 0, the other upright at z = 1.3 mm, its rows 7 mm off the
+    /// flat one's plane, crossing along a line (every vertex at least
+    /// 1.3 mm from the other sheet's plane).
     fn crossed_sheets() -> (Vec<Point3>, Vec<[u32; 3]>) {
         let (nq, e) = (10u32, 0.02f32);
         let w = nq + 1;
@@ -714,8 +715,7 @@ mod tests {
         }
         for j in 0..=nq {
             for i in 0..=nq {
-                let jit = 0.001 * ((i * 7 + j * 3) % 5) as f32;
-                x.push([i as f32 * e - 0.1 + 0.0017, j as f32 * e - 0.1 + jit, 0.0013]);
+                x.push([i as f32 * e - 0.1 + 0.0017, j as f32 * e - 0.1 + 0.007, 0.0013]);
             }
         }
         let mut tris = Vec::new();
@@ -732,42 +732,39 @@ mod tests {
         (x, tris)
     }
 
+    /// `x` scaled by 1.001 about the origin: rest lengths a tenth of a
+    /// percent longer, so drawing back towards them moves the cloth by
+    /// about 0.02 mm, far too little to change a crossing.
+    fn grown(x: &[Point3]) -> Vec<Point3> {
+        x.iter().map(|p| p.map(|c| c * 1.001)).collect()
+    }
+
     #[test]
     fn a_step_that_gains_nothing_changes_nothing() {
-        // Smoothing alone cannot pull two sheets out of each other: when a
-        // run leaves no fewer crossings, the cloth is as it was, bit for
-        // bit, and nothing counts as moved.
-        let mut no_gain = 0;
-        for (smooth, rounds) in [(1u32, 1u32), (2, 1), (4, 2), (4, 3)] {
-            let (mut x, tris) = crossed_sheets();
-            let x0 = x.clone();
-            let o = UntangleOptions { smooth, restore: 0, separate: false, max_grow: 0, max_rounds: rounds, ..UntangleOptions::default() };
-            let rep = untangle(&mut x, &tris, &[], None, none(), &o).unwrap();
-            assert!(rep.before > 0, "{rep:?}");
-            assert!(rep.after <= rep.before, "{rep:?}");
-            if rep.after == rep.before {
-                no_gain += 1;
-                assert_eq!(rep.moved, 0, "{rep:?}");
-                assert!(x.iter().zip(&x0).all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits)));
-            }
-        }
-        assert!(no_gain > 0, "every variant gained: the test needs a harder case");
-        // The same through the simulation: velocities and self-collision
-        // are left alone when nothing moved.
-        let (x, tris) = crossed_sheets();
+        // Drawing back towards slightly longer rest lengths moves the
+        // region but cannot pull two sheets out of each other: the run
+        // leaves as many crossings as it found, so the cloth is as it was,
+        // bit for bit, and nothing counts as moved.
+        let (mut x, tris) = crossed_sheets();
+        let x0 = x.clone();
+        let rest = grown(&x);
+        let o = UntangleOptions { smooth: 0, restore: 4, separate: false, max_grow: 0, max_rounds: 1, ..UntangleOptions::default() };
+        let rep = untangle(&mut x, &tris, &[], Some(&rest), none(), &o).unwrap();
+        assert!(rep.before > 0 && rep.before_complete, "{rep:?}");
+        assert_eq!((rep.after, rep.moved, rep.rounds), (rep.before, 0, 1), "{rep:?}");
+        assert!(x.iter().zip(&x0).all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits)));
+        // The same through the simulation: positions, velocities and
+        // self-collision are left alone when nothing moved.
         let idx: Vec<u32> = tris.iter().flatten().copied().collect();
         let mesh = Mesh::from_triangles(&x, &idx).unwrap();
         let opts = ClothOptions { self_collision: true, ..ClothOptions::default() };
-        let mut sim = ClothSim::new(&mesh, &[], &opts).unwrap();
+        let mut sim = ClothSim::with_rest(&mesh, &crate::ops::cloth::ClothRest::from_positions(rest), &[], &opts).unwrap();
         let v0: Vec<[f32; 3]> = vec![[0.1, 0.0, 0.0]; x.len()];
         sim.set_positions(&x, Some(&v0)).unwrap();
-        let o = UntangleOptions { smooth: 1, restore: 0, separate: false, max_grow: 0, max_rounds: 1, ..UntangleOptions::default() };
         let rep = sim.untangle(&mesh, none(), &o).unwrap();
-        if rep.after == rep.before {
-            assert_eq!(rep.moved, 0);
-            assert_eq!(sim.positions(), &x[..]);
-            assert_eq!(sim.velocities(), &v0[..]);
-        }
+        assert_eq!((rep.after, rep.moved), (rep.before, 0), "{rep:?}");
+        assert_eq!(sim.positions(), &x[..]);
+        assert_eq!(sim.velocities(), &v0[..]);
     }
 
     #[test]
@@ -827,6 +824,7 @@ mod tests {
         x[5][0] = f32::NAN;
         let r = untangle(&mut x, &tris, &[], Some(&flat), none(), &UntangleOptions::default());
         assert!(matches!(r, Err(ClothError::BadOption("positions", _))), "{r:?}");
+        let (mut x, _) = crossed_strip();
         let r = untangle(&mut x[..10], &tris, &[], None, none(), &UntangleOptions::default());
         assert!(matches!(r, Err(ClothError::BadOption("tris", _))), "{r:?}");
     }
