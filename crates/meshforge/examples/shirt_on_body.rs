@@ -9,7 +9,7 @@
 //! cargo run --release --example shirt_on_body [--features rayon] -- (--body BODY.glb | --capsule)
 //!     [--out DIR] [--name NAME] [--verts 6000] [--arm-deg file|40] [--fit-neck 1] [--drop-material hair[,..]]
 //!     [--arm-bones L,R] [--elbow-bones L,R] [--fit-sleeves 1] [--sleeve-ease 1.2] [--grow-from 0.5] [--grow-from-arms 0.5]
-//!     [--armhole-scale 1] [--cap-height 8] [--self-collision 1] [--substeps N] [--dump 0] [--inflate 0] [--smooth 0] [--web 1] [--web-radius 6] [--grow-frames 40] [--arms-first 0] [--loose-frames 45] [--settle-frames 60] [--max-frames 240] [--dz 0,2,-2,4,-4]
+//!     [--armhole-scale 1] [--cap-height 8] [--self-collision 1] [--substeps N] [--dump 0] [--inflate 0] [--smooth 0] [--web 1] [--web-radius 6] [--self-exclusion rings|rest] [--untangle 0] [--grow-frames 40] [--arms-first 0] [--loose-frames 45] [--settle-frames 60] [--max-frames 240] [--dz 0,2,-2,4,-4]
 //! ```
 //!
 //! `--body`: the wearer, Y up, facing +Z, its left on +X, skinned (the
@@ -33,7 +33,7 @@
 //! draped shirt) and `shirt_placed.obj`. The body itself is never written.
 
 use meshforge::math::Point3;
-use meshforge::ops::cloth::ClothCollider;
+use meshforge::ops::cloth::{ClothCollider, SelfExclusion};
 use meshforge::ops::garment::walker::{self, CapsuleBody};
 use std::time::Instant;
 
@@ -97,6 +97,14 @@ fn main() {
             "--inflate" => po.inflate = v != "0",
             "--smooth" => smooth = v.parse().unwrap(),
             "--web" => web = v != "0",
+            "--self-exclusion" => {
+                d.cloth.self_exclusion = match v.as_str() {
+                    "rest" => SelfExclusion::Rest,
+                    "rings" => SelfExclusion::Rings,
+                    _ => panic!("--self-exclusion rest|rings"),
+                }
+            }
+            "--untangle" => d.untangle = v != "0",
             "--web-radius" => webs.radius = v.parse::<f32>().unwrap() / 100.0,
             "--grow-frames" => d.grow_frames = v.parse().unwrap(),
             "--loose-frames" => d.loose_frames = v.parse().unwrap(),
@@ -222,7 +230,7 @@ fn main() {
     let short = profs.iter().filter(|p| p.shirt.length < 0.15).count();
     let r = &dr.report;
     let summary = format!(
-        "\"name\":\"{}\",\"verts\":{},\"triangles\":{},\"arm_deg\":{},\"neck\":{neck_json},\"neck_width\":{},{setup},\"frames\":{},\"rest_frame\":{},\"max_strain\":{},\"p95_strain\":{},\"placed_strain\":{},\"penetrations\":{},\"max_penetration_mm\":{},\"poke_through_1mm\":{},\"max_inside_mm\":{},\"smooth\":{},\"poke_raw_1mm\":{},\"max_inside_raw_mm\":{},\"crossings\":{},\"crossings_start_half_grown_loose_end\":[{},{},{},{},{}],\"crossing_panels_ss_sb_bb\":[{},{},{}],\"self_collision_radius_mm\":{},\"shoulders\":[[{},{},{}],[{},{},{}]],\"short_profiles\":{},\"shirt_max_turn_deg\":{},\"shirt_max_concave_deg\":{},\"shirt_dip_mm\":{},\"shirt_dip_rise_mm\":{},\"body_max_turn_deg\":{},\"body_max_concave_deg\":{},\"body_dip_mm\":{},\"body_dip_rise_mm\":{},\"setup_ms\":{:.0},\"drape_ms\":{:.0}",
+        "\"name\":\"{}\",\"verts\":{},\"triangles\":{},\"arm_deg\":{},\"neck\":{neck_json},\"neck_width\":{},{setup},\"frames\":{},\"rest_frame\":{},\"max_strain\":{},\"p95_strain\":{},\"placed_strain\":{},\"penetrations\":{},\"max_penetration_mm\":{},\"poke_through_1mm\":{},\"max_inside_mm\":{},\"smooth\":{},\"poke_raw_1mm\":{},\"max_inside_raw_mm\":{},\"crossings\":{},\"crossings_start_half_grown_loose_end\":[{},{},{},{},{}],\"crossing_panels_ss_sb_bb\":[{},{},{}],\"self_collision_radius_mm\":{},\"shoulders\":[[{},{},{}],[{},{},{}]],\"short_profiles\":{},\"shirt_max_turn_deg\":{},\"shirt_max_concave_deg\":{},\"shirt_dip_mm\":{},\"shirt_dip_rise_mm\":{},\"body_max_turn_deg\":{},\"body_max_concave_deg\":{},\"body_dip_mm\":{},\"body_dip_rise_mm\":{},\"self_exclusion\":\"{:?}\",\"untangle\":{},\"ms_per_frame\":{:.1},\"setup_ms\":{:.0},\"drape_ms\":{:.0}",
         name.replace('\\', "/").replace('"', "'"),
         g.positions.len(),
         g.triangles.len(),
@@ -265,6 +273,18 @@ fn main() {
         num(worst(&|s| s.max_concave_deg, false), 2),
         num(worst(&|s| s.dip, false) * 1e3, 2),
         num(worst(&|s| s.dip_rise, false) * 1e3, 2),
+        d.cloth.self_exclusion,
+        dr.untangled.as_ref().map_or("null".into(), |(u, ms)| format!(
+            "{{\"before\":{},\"after\":{},\"complete\":{},\"rounds\":{},\"moved\":{},\"max_move_mm\":{},\"ms\":{:.0}}}",
+            u.before,
+            u.after,
+            u.complete,
+            u.rounds,
+            u.moved,
+            num(u.max_move * 1e3, 1),
+            ms
+        )),
+        (drape_ms - dr.untangled.as_ref().map_or(0.0, |u| u.1)) / dr.frames.max(1) as f64,
         setup_ms,
         drape_ms
     );

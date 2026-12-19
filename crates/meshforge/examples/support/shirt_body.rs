@@ -31,7 +31,9 @@
 #![allow(dead_code)]
 
 use meshforge::math::{add, cross, dot, length, mat4_inverse, mat4_mul, normalize, scale, sub, Mat4, Point3, Vec3};
-use meshforge::ops::cloth::{crossings_triangles, ClothCollider, ClothOptions, ClothReport, ClothRest, ClothSim, RestPanels};
+use meshforge::ops::cloth::{
+    crossings_triangles, ClothCollider, ClothOptions, ClothReport, ClothRest, ClothSim, RestPanels, UntangleOptions, UntangleReport,
+};
 use meshforge::ops::garment::walker::{self, knit_jersey, BodyParams, CapsuleBody};
 use meshforge::ops::garment::{Garment, TshirtParams};
 use meshforge::{AttrData, AttrDomain, Mesh};
@@ -976,6 +978,8 @@ pub struct DrapeOptions {
     pub settle_frames: u32,
     /// then at most this many more, until at rest.
     pub max_frames: u32,
+    /// After the drape: [`ClothSim::untangle`] (default options).
+    pub untangle: bool,
 }
 
 impl Default for DrapeOptions {
@@ -991,6 +995,7 @@ impl Default for DrapeOptions {
             loose_friction: 0.1,
             settle_frames: 60,
             max_frames: 240,
+            untangle: false,
         }
     }
 }
@@ -1018,6 +1023,8 @@ pub struct Draped {
     /// Crossing pairs at the end by panels: (sleeve with sleeve, sleeve
     /// with front or back, front or back with front or back).
     pub crossing_panels: [usize; 3],
+    /// The untangle step's report and time (ms), if run.
+    pub untangled: Option<(UntangleReport, f64)>,
     /// Shirt vertices more than 1 mm inside a collider.
     pub poke_through: usize,
     /// Where they are, with how deep (m), deepest first (at most 50).
@@ -1073,6 +1080,13 @@ pub fn drape(g: &Garment, start: &[Point3], cols: &[&ClothCollider], grow: Optio
     // A new sim starts at rest (no velocities): settle first, then look for rest.
     let f2 = sim.run(d.settle_frames, false, cols).map_err(|e| e.to_string())?
         + sim.run_until_rest(d.max_frames, cols).map_err(|e| e.to_string())?;
+    let untangled = if d.untangle {
+        let t = std::time::Instant::now();
+        let r = sim.untangle(&mesh, cols, &UntangleOptions::default()).map_err(|e| e.to_string())?;
+        Some((r, t.elapsed().as_secs_f64() * 1e3))
+    } else {
+        None
+    };
     let report = sim.report(cols);
     let positions = sim.positions().to_vec();
     let pairs = crossings_triangles(&positions, &g.triangles);
@@ -1113,7 +1127,7 @@ pub fn drape(g: &Garment, start: &[Point3], cols: &[&ClothCollider], grow: Optio
     }
     poke_at.sort_by(|a, b| b.1.total_cmp(&a.1));
     poke_at.truncate(50);
-    Ok(Draped { positions, frames: f1 + f2, rest_frame: sim.rest_frame(), report, crossings, crossings_track: [c_start, c_half, c_grown, c_loose, crossings], self_collision_radius, crossing_at, pairs, stages: [half, grown], crossing_panels, poke_through: poke, poke_at, max_inside })
+    Ok(Draped { positions, frames: f1 + f2, rest_frame: sim.rest_frame(), report, crossings, crossings_track: [c_start, c_half, c_grown, c_loose, crossings], self_collision_radius, crossing_at, pairs, stages: [half, grown], crossing_panels, untangled, poke_through: poke, poke_at, max_inside })
 }
 
 /// Nearest hit of a ray (unit `d`) with the triangles, within `max_t`.
