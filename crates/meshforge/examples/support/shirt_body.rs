@@ -1081,6 +1081,104 @@ pub struct Draped {
     pub max_inside: f32,
 }
 
+/// Shirt regions for the strain and crossing maps, by pattern position:
+/// within [`UNDERARM_REACH`] of an underarm corner, else within
+/// [`SEAM_REACH`] of the armhole / side seam (body panels) or the cap /
+/// under-arm seam (sleeves), else the rest of the panel.
+pub const REGIONS: [&str; 7] = ["underarm", "armhole", "side seam", "sleeve cap", "sleeve seam", "body", "sleeve"];
+/// See [`REGIONS`] (m).
+pub const UNDERARM_REACH: f64 = 0.04;
+/// See [`REGIONS`] (m).
+pub const SEAM_REACH: f64 = 0.03;
+
+/// The [`REGIONS`] index of each welded vertex of `g` (by its first panel).
+pub fn vertex_regions(g: &Garment) -> Vec<usize> {
+    let sw = &g.sewn;
+    let poly = |p: usize, e: usize| -> Vec<[f64; 2]> { sw.edge_points[p][e].iter().map(|&v| sw.panel_points[p][v as usize]).collect() };
+    let near = |q: [f64; 2], pts: &[[f64; 2]]| pts.iter().map(|a| ((a[0] - q[0]).powi(2) + (a[1] - q[1]).powi(2)).sqrt()).fold(f64::INFINITY, f64::min);
+    // Per panel: (underarm corners, first seam pair, second seam pair, body?).
+    let mut per = Vec::new();
+    for p in 0..sw.panel_points.len() {
+        let body = p < 2;
+        let (s1, s2) = if body { ([2, 6], [1, 7]) } else { ([2, 3], [1, 4]) };
+        let a = poly(p, s1[0]);
+        let b = poly(p, s1[1]);
+        let corners = vec![a[0], *b.last().unwrap()];
+        let seam1: Vec<[f64; 2]> = a.iter().chain(&b).copied().collect();
+        let seam2: Vec<[f64; 2]> = poly(p, s2[0]).into_iter().chain(poly(p, s2[1])).collect();
+        per.push((corners, seam1, seam2, body));
+    }
+    sw.home
+        .iter()
+        .map(|&(p, v)| {
+            let (corners, seam1, seam2, body) = &per[p as usize];
+            let q = sw.panel_points[p as usize][v as usize];
+            if near(q, corners) < UNDERARM_REACH {
+                0
+            } else if near(q, seam1) < SEAM_REACH {
+                if *body { 1 } else { 3 }
+            } else if near(q, seam2) < SEAM_REACH {
+                if *body { 2 } else { 4 }
+            } else if *body {
+                5
+            } else {
+                6
+            }
+        })
+        .collect()
+}
+
+/// Strain per region: edges, worst |strain| (signed), its edge's midpoint,
+/// p95 |strain|, edges over 0.4 and over 0.5.
+#[derive(Clone, Debug, Default)]
+pub struct RegionStrain {
+    pub edges: usize,
+    pub worst: f32,
+    pub at: Point3,
+    pub p95: f32,
+    pub over_04: usize,
+    pub over_05: usize,
+}
+
+/// [`RegionStrain`] per [`REGIONS`] entry from `edges` (every edge's
+/// strain; an edge counts in the lower-numbered region of its ends).
+pub fn strain_map(g: &Garment, pos: &[Point3], edges: &[meshforge::ops::cloth::EdgeStrain]) -> Vec<RegionStrain> {
+    let reg = vertex_regions(g);
+    let mut vals: Vec<Vec<f32>> = vec![Vec::new(); REGIONS.len()];
+    let mut out = vec![RegionStrain::default(); REGIONS.len()];
+    for e in edges {
+        let r = reg[e.a as usize].min(reg[e.b as usize]);
+        let o = &mut out[r];
+        o.edges += 1;
+        if e.strain.abs() > o.worst.abs() {
+            o.worst = e.strain;
+            o.at = scale(add(pos[e.a as usize], pos[e.b as usize]), 0.5);
+        }
+        o.over_04 += (e.strain.abs() > 0.4) as usize;
+        o.over_05 += (e.strain.abs() > 0.5) as usize;
+        vals[r].push(e.strain.abs());
+    }
+    for (o, v) in out.iter_mut().zip(&mut vals) {
+        v.sort_unstable_by(f32::total_cmp);
+        o.p95 = if v.is_empty() { 0.0 } else { v[((v.len() - 1) as f32 * 0.95).round() as usize] };
+    }
+    out
+}
+
+/// Crossing pairs by the regions of their triangles' first vertices:
+/// (region a, region b, pairs), a <= b, most first.
+pub fn crossing_map(g: &Garment, pairs: &[[u32; 2]]) -> Vec<(usize, usize, usize)> {
+    let reg = vertex_regions(g);
+    let mut n = std::collections::BTreeMap::new();
+    for pr in pairs {
+        let r = pr.map(|t| g.triangles[t as usize].iter().map(|&v| reg[v as usize]).min().unwrap());
+        *n.entry((r[0].min(r[1]), r[0].max(r[1]))).or_insert(0usize) += 1;
+    }
+    let mut v: Vec<(usize, usize, usize)> = n.into_iter().map(|((a, b), c)| (a, b, c)).collect();
+    v.sort_by(|x, y| y.2.cmp(&x.2).then((x.0, x.1).cmp(&(y.0, y.1))));
+    v
+}
+
 /// Crossing pairs by panel kind: [sleeve-sleeve, sleeve-body, body-body].
 pub fn panel_split(pairs: &[[u32; 2]], g: &Garment) -> [usize; 3] {
     let mut n = [0; 3];
@@ -1151,7 +1249,7 @@ pub fn drape(g: &Garment, start: &[Point3], cols: &[&ClothCollider], grow: Optio
     } else {
         None
     };
-    let report = sim.report(cols);
+    let report = sim.report_worst(cols, usize::MAX);
     let positions = sim.positions().to_vec();
     let pairs = crossings_triangles(&positions, &g.triangles);
     let crossings = pairs.len();

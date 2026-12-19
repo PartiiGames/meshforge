@@ -304,6 +304,24 @@ fn main() {
         setup_ms,
         drape_ms
     );
+    let smap = strain_map(&g, &dr.positions, &dr.report.worst_edges);
+    let smap_json: Vec<String> = smap
+        .iter()
+        .zip(REGIONS)
+        .map(|(m, n)| format!(
+            "\"{n}\":{{\"edges\":{},\"worst\":{},\"at\":[{},{},{}],\"p95\":{},\"over_0.4\":{},\"over_0.5\":{}}}",
+            m.edges,
+            num(m.worst, 3),
+            num(m.at[0], 3),
+            num(m.at[1], 3),
+            num(m.at[2], 3),
+            num(m.p95, 3),
+            m.over_04,
+            m.over_05
+        ))
+        .collect();
+    let cmap: Vec<String> = crossing_map(&g, &dr.pairs).iter().map(|&(a, b, c)| format!("[\"{}\",\"{}\",{c}]", REGIONS[a], REGIONS[b])).collect();
+    let summary = format!("{summary},\"strain_map\":{{{}}},\"crossing_map\":[{}]", smap_json.join(","), cmap.join(","));
     println!("{{{summary}}}");
     if let Some(dir) = out {
         std::fs::create_dir_all(&dir).unwrap();
