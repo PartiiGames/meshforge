@@ -858,7 +858,7 @@ impl Default for PlaceOptions {
         PlaceOptions {
             fit_sleeves: true,
             sleeve_ease: SLEEVE_EASE,
-            armhole_scale: 1.0,
+            armhole_scale: SHIRT_ARMHOLE_SCALE,
             fit_neck: false,
             neck_ease: 0.01,
             cap_height: Some(SHIRT_CAP_HEIGHT),
@@ -902,8 +902,15 @@ pub fn shirt_params(m: &Measured, bp: &BodyParams, target_vertices: u32, o: &Pla
 pub const SHIRT_SHOULDER_INSET: f32 = 0.5;
 
 /// Default sleeve cap height for a real body (m; the pattern's default is
-/// 0.08): a taller cap angles the sleeve down the arm.
-pub const SHIRT_CAP_HEIGHT: f32 = 0.12;
+/// 0.08): a taller cap angles the sleeve down the arm, and keeps the sleeve
+/// from widening with the deeper armhole ([`SHIRT_ARMHOLE_SCALE`]).
+pub const SHIRT_CAP_HEIGHT: f32 = 0.14;
+
+/// Default armhole depth for a real body, times the walker's: the wider
+/// shoulder ([`SHIRT_SHOULDER_INSET`]) needs a lower underarm, or the
+/// underarm corner stretches (round 6: worst strain 0.61-1.05 there at 1.0,
+/// 0.16-0.52 at 1.2 with a 14 cm cap).
+pub const SHIRT_ARMHOLE_SCALE: f32 = 1.2;
 
 /// Default sleeve ease over the arm reach (m of radius).
 pub const SLEEVE_EASE: f32 = 0.012;
