@@ -357,6 +357,15 @@ declare module "meshforge" {
     gravity?: Vec3;
     /** Opt-in self-collision (costs time). Default false. */
     selfCollision?: boolean;
+    /**
+     * Which pairs self-collision leaves out. "rings" (default): triangles
+     * within four links of a vertex, so a crease folding one to three edges
+     * onto itself can pass through. "rest": only triangles nearer than the
+     * contact distance at rest along the cloth, so creases are held apart
+     * (more candidate pairs: slower; at most 64 a vertex, the nearest, so
+     * where more are in reach a layer can still pass through). CPU only.
+     */
+    selfExclusion?: 'rings' | 'rest';
     attachments?: boolean;
     attachmentSlack?: number;
     /** Constraint iterations per substep (1..64). Default 1; more holds stiff cloth at fewer substeps. CPU only. */
@@ -520,9 +529,38 @@ declare module "meshforge" {
      */
     step(frames?: number, onFrame?: (frame: number, cloth: Cloth) => void): Promise<ClothStepInfo>;
     report(opts?: ClothReportOptions): ClothReport;
+    /**
+     * Untangles the cloth where it passes through itself: crossing regions
+     * are pulled apart, smoothed and drawn back towards their rest lengths,
+     * then pushed out of the colliders; pins never move, and a run that
+     * gains nothing changes nothing. Runs after the steps called before it.
+     * Unknown options, bad values and a run past the work budget (field
+     * maxRounds) reject with invalid_argument; a backend other than the CPU
+     * rejects with op_failed.
+     */
+    untangle(opts?: ClothUntangleOptions): Promise<ClothUntangleReport>;
     memoryBytes(): number;
     free(): void;
   }
+  /** Cloth.untangle(opts): every field optional. */
+  export interface ClothUntangleOptions {
+    /** Rounds of scan, separate, smooth and restore (0..1000). Default 40. */
+    maxRounds?: number;
+    /** Smoothing passes a round (0..64). Default 4. */
+    smooth?: number;
+    /** Passes back towards the rest lengths a round (0..64). Default 8. */
+    restore?: number;
+    /** Push each piercing edge's nearer end back across. Default true. */
+    separate?: boolean;
+    /** Rings the region may grow by when a round gains nothing (0..16). Default 4. */
+    maxGrow?: number;
+    /** Triangle pairs a scan may test per triangle (at least 1). Default 64. */
+    testsPerTriangle?: number;
+    /** Distance kept from colliders, m (0..1; 0: the cloth's thickness). Default 0. */
+    clearance?: number;
+  }
+  /** Crossing triangle pairs before and after (a count is a lower bound when its complete is false). */
+  export interface ClothUntangleReport { before: number; before_complete: boolean; after: number; complete: boolean; rounds: number; moved: number; max_move: number }
   /** A cloth backend's engine (registerClothBackend); see web/runtime/meshforge-cloth-core.js. */
   export interface ClothEngineLike {
     /** May change (a getter): e.g. "cpu (gpu failed)" after a mid-run hand-over. */
@@ -548,6 +586,8 @@ declare module "meshforge" {
     maxFrames?: number;
     /** opts: checked (worstEdges, crossings and crossingTests all set), or undefined for the default report. */
     report(opts?: { worstEdges: number; crossings: boolean; crossingTests: number }): ClothReport;
+    /** Optional (Cloth.untangle refuses without it): opts with the engine's snake_case keys. */
+    untangle?(opts: Record<string, number | boolean>): ClothUntangleReport;
     memoryBytes(): number;
     free(): void;
   }
@@ -2328,6 +2368,8 @@ declare module "meshforge" {
     friction?: number;
     /** Self-collision (opt-in): keep vertices off the cloth's own triangles. Up to about 2.4x the time where the cloth moves unevenly and one more collider in the work budget; on the benchmark's table cloth and sphere drape it leaves more crossing face pairs than without it. Default false. */
     self_collision?: boolean;
+    /** Which pairs self-collision leaves out: rings (triangles within four links of a vertex, the default; a crease folding one to three edges onto itself can pass through) or rest (only triangles nearer than the contact distance at rest along the cloth, so creases are held apart; at most 64 candidate triangles a vertex, the nearest, so where more are in reach a layer can still pass through). rest is slower and charged to the call's work and memory budgets. Default null. */
+    self_exclusion?: "rings" | "rest";
     /** Gravity (m/s²). Default [0,-9.81,0]. */
     gravity?: Vec3;
     /** Frames per second. Default 24. Range >= 0.001, <= 10000. */
@@ -2381,6 +2423,8 @@ declare module "meshforge" {
     target_regions?: Array<{ select: Selector; weight: number }>;
     /** Count the cloth's face pairs that pass through each other before and after the run (triangles sharing an edge are not tested; coplanar overlap is not counted): reply crossings {before, after, new, new_exact, before_pairs, after_pairs, complete} (the first 16 pairs, sorted; new: pairs crossing after that did not before, a lower bound unless new_exact; complete false if a scan stopped at its cap of 16,777,216 tested pairs or 4x that many visits), and a warning if the run made new ones (or, when new is 0 but not exact, that it cannot tell). About 10 ms a scan on the default 6k-vertex shirt; charged to the call's work and memory budgets. Default false. */
     check_crossings?: boolean;
+    /** After the run, untangle the cloth where it passes through itself (crossing regions pulled apart, smoothed, drawn back towards their rest lengths and pushed out of the colliders; pins never move, and a run that gains nothing changes nothing): reply untangle {before, before_complete, after, complete, rounds, moved, max_move} (crossing triangle pairs of the fanned faces), and a warning if any are left. Charged to the call's work and memory budgets. Default false. */
+    untangle?: boolean;
   }
   /** Adds a hair object: guide strands grown straight along the smooth normal of a mesh (Blender's Generate Hair Curves). Roots are attached to the surface's triangles and spread evenly (stratified, seeded). Returns hair {kind, strands, points, points_per_strand, surface, length [min, mean, max], radius, colored}. Hair objects take hair_* ops, query, export_glb (LINES primitive with _RADIUS), rename_object and delete_object; mesh ops refuse them.
    *  @example {"count":300,"length":0.15,"name":"guides","object":"head","op":"hair_generate","points":8} */

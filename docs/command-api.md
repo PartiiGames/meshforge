@@ -3177,7 +3177,11 @@ sheet dropped on a sphere 77 and none. A vertex keeps at most 64
 candidate triangles, the nearest: where more are within reach (many
 layers meeting at one place, or a mesh much finer along one direction
 than its contact distance) a layer can still pass through. `rest` costs
-more time and memory, charged to the call's budgets (REST_COST_NOTE).
+more time, charged to the call's budgets: on the crease benchmark
+(one boat VM, paired runs, native / wasm) the shirt's drape takes 1.16 /
+1.14x the time per frame of `rings`, the sheet's 1.46 / 1.52x, settling
+about 1x; its candidate lists take no more memory than the rings' on
+even sheets.
 
 `untangle: true` untangles the cloth after the run where it has passed
 through itself (`meshforge::ops::cloth::ClothSim::untangle`): in rounds,

@@ -3166,6 +3166,38 @@ shared machine),
 counts as one more collider in the work budget, and takes about 1.8 KB
 more per cloth vertex.
 
+`self_exclusion` picks which pairs self-collision leaves out: `rings`
+(the default, as above) or `rest`, which leaves out only a vertex's own
+triangles and those with a corner nearer than the contact distance at
+rest, measured along the cloth's edges at their rest lengths, so a crease
+folding one to three edges onto itself is held apart. On the crease
+benchmark (`bench-weights --crease`) a T-shirt draped on the dress form
+crosses itself at 45 triangle pairs with `rings` and none with `rest`, a
+sheet dropped on a sphere 77 and none. A vertex keeps at most 64
+candidate triangles, the nearest: where more are within reach (many
+layers meeting at one place, or a mesh much finer along one direction
+than its contact distance) a layer can still pass through. `rest` costs
+more time, charged to the call's budgets: on the crease benchmark
+(one boat VM, paired runs, native / wasm) the shirt's drape takes 1.16 /
+1.14x the time per frame of `rings`, the sheet's 1.46 / 1.52x, settling
+about 1x; its candidate lists take no more memory than the rings' on
+even sheets.
+
+`untangle: true` untangles the cloth after the run where it has passed
+through itself (`meshforge::ops::cloth::ClothSim::untangle`): in rounds,
+the crossing triangle pairs are found, each piercing edge's nearer end is
+taken back across the triangle, the region is smoothed (open edges along
+the edge only), drawn back towards its rest lengths and pushed out of the
+colliders; pins never move, the step keeps its best round, and a step
+that gains nothing changes nothing. The reply's `untangle: {before,
+before_complete, after, complete, rounds, moved, max_move}` counts
+crossing triangle pairs (faces fanned) before and after, with a warning
+if any are left. It is a fallback, not a cure: on the crease benchmark
+it clears a patch pushed through a folded strip but leaves 14 of the
+shirt's 45 crossings after a `rings` drape; `self_exclusion: "rest"`
+prevents them. Its scans and passes count in the work budget and its
+copies of the cloth in the memory budget.
+
 `look` (since 0.5.0) gives the cloth its rendered and exported look without
 changing the simulation, which always runs on the thin base mesh: it puts
 a `subdivide` (Catmull-Clark, `subdivide` levels, default 1, at most 3) and
@@ -3492,10 +3524,13 @@ needs more) when the estimated heap (768 bytes per cloth vertex, 1792
 more with `self_collision`, 28 more per vertex and collider, 448 per
 collider triangle) is over 1 GiB. A rest apart from the start adds 512
 bytes per cloth vertex (any of `rest_object`, `rest_from_pattern`,
-`rest_bend`, `seam_bend_deg`), and `check_crossings` adds its two scans
-of the cloth's triangles; when either is given and the total is over,
-the field is the larger extra's (the rest field given, or
-`check_crossings`), and the hint names each extra and its size;
+`rest_bend`, `seam_bend_deg`), `check_crossings` adds its two scans
+of the cloth's triangles, `self_exclusion` `rest` 2,048 bytes per cloth
+vertex (and work per vertex and substep) and `untangle` its scans and
+128 bytes per cloth vertex; when any is given and the total is over,
+the field is the larger extra's (the rest field given, `self_exclusion`,
+`untangle` or `check_crossings`), and the hint names each extra and its
+size;
 `op_failed` if the simulation blows up (nothing changed).
 
 ### hair_generate / hair_interpolate

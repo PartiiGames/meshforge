@@ -638,7 +638,13 @@ export class Cloth {
    * The CPU backend only: another backend rejects with op_failed.
    */
   untangle(opts) {
-    const o = untangleOptions(opts);
+    // Bad options reject (as step() does), before anything queues.
+    let o;
+    try {
+      o = untangleOptions(opts);
+    } catch (e) {
+      return Promise.reject(e);
+    }
     this._pending++;
     const run = this._queue
       .then(() => {

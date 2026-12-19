@@ -272,8 +272,9 @@ pub enum SelfExclusion {
     /// works with a pattern rest and a start already folded. On an even
     /// mesh (edges longer than the contact distance) only a vertex's own
     /// triangles are left out. More candidate pairs (each vertex has its
-    /// nearby triangles in its list), so self-collision costs more. A
-    /// vertex keeps at most [`SELF_REST_CANDIDATES`] candidates, the
+    /// nearby triangles in its list), so self-collision costs more (on
+    /// the crease benchmark 1.15 to 1.5x the ring exclusion's time per
+    /// frame while draping, about the same once settled). A vertex keeps at most [`SELF_REST_CANDIDATES`] candidates, the
     /// nearest when its list is built, which bounds memory and work on any
     /// mesh. Where more triangles than that are within reach (a vertex
     /// where many layers meet, or a mesh far finer along one direction

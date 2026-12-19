@@ -41,16 +41,22 @@ pub const CLOTH_SELF_BYTES_PER_VERTEX: u64 = 1792;
 /// one) and the search's per-cell results: at most 1,536 bytes on any
 /// mesh, with headroom. Measured with a counting allocator
 /// (tests/cloth_sim_alloc.rs, `rest_exclusion_peak_fits_the_estimate`, 24
-/// frames onto a ball): see that test's output for the peaks (sheets,
-/// a crushed UV sphere, a strap, a 6000-gon and a capped 4000-segment
-/// cone, whose rim vertices are 40x closer than its contact edge).
+/// frames onto a ball), with the rest exclusion against the rings: 80x80
+/// quad and triangle sheets 847 and 845 bytes per vertex in all against
+/// 1,456 and 1,423, a crushed 64x32 UV sphere 956 against 2,425, a
+/// 6000-gon 513 against 991, a 1 cm sheet with a 1 km strap 1,045 both,
+/// and a capped 4000-segment cone (rim vertices 40x closer than its
+/// contact edge: every vertex at the cap) 2,201 against 1,175.
 pub const CLOTH_SELF_REST_BYTES_PER_VERTEX: u64 = 2048;
 /// Self-collision's extra work with [`super::SelfExclusion::Rest`], in
-/// vertex-substeps per vertex and substep (see [`MAX_CLOTH_WORK`]): the
-/// near candidates solved each substep. Measured on the crease benchmark
-/// (bench-weights `--crease`): the 2970-vertex shirt at 64 substeps takes
-/// about 100 ms per frame more than with the ring exclusion, about 4.3
-/// vertex-substeps per vertex and substep at 120 ns each.
+/// vertex-substeps per vertex and substep (see [`MAX_CLOTH_WORK`]): at most
+/// [`super::SELF_REST_CANDIDATES`] candidates solved a substep (about 10 ns
+/// each), and the lists rebuilt more often (their margin is a quarter of
+/// the rings'). Measured on the crease benchmark (bench-weights
+/// `--crease`, one boat VM, native): about 0.5 (the 2970-vertex shirt, 64
+/// substeps, +10.8 ms a frame) to 1.2 (the 2401-vertex sheet, 32 substeps,
+/// +10.9 ms a frame) at 120 ns each; 5 covers a vertex at its candidate
+/// cap.
 pub const CLOTH_SELF_REST_WORK: u64 = 5;
 
 /// The heap [`super::SelfExclusion::Rest`] adds to [`estimate_bytes`]'s

@@ -21,7 +21,8 @@
 //!   at most [`RING_CAP`] vertices); every other near neighbour is a
 //!   contact, so a crease is held `radius` apart (the crease benchmark,
 //!   bench-weights `--crease`: a T-shirt's 45 crossing pairs and a sheet's
-//!   77 to none, at about 2.3 to 2.7x the time per frame).
+//!   77 to none, at about 1.15 to 1.5x the time per frame: its lists are
+//!   found at a smaller margin, [`REST_MARGIN_EDGES`]).
 //! - **Limits.** The ring exclusion counts links, not distance; neither
 //!   exclusion has an edge-edge test, and with the rest exclusion layers
 //!   that have already passed through each other are released as with the
