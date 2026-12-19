@@ -1283,35 +1283,52 @@ fn crossed_strip_obj() -> String {
 }
 
 /// With untangle, the reply's at_rest, rest_frame and rms_speed are the
-/// run's: a strip that settles (no gravity, all but the pushed patch
-/// pinned) is reported at rest and not warned about as still moving,
-/// though the untangle moved it; and its crossings after (check_crossings)
-/// are the untangle's after.
+/// run's: a strip that settles (no gravity, rest = start, the lower layer
+/// and the upper layer's edges pinned) is reported at rest and not warned
+/// about as still moving, though the untangle moved it; and its crossings
+/// after (check_crossings) are the untangle's after. With every vertex but
+/// the pushed patch pinned the untangle cannot gain (its restore pulls the
+/// patch back to its pushed lengths), so the free region is tried wider
+/// until one gains; at least one must.
 #[test]
 fn untangle_keeps_the_runs_rest_in_the_reply() {
-    let sim = |extra: Value| {
+    let sim = |free: &dyn Fn(u32, u32) -> bool, extra: Value| {
         let mut s = Session::new();
         ok(&mut s, json!({"op":"import_obj","name":"cloth","data":crate::io::base64::encode(crossed_strip_obj().as_bytes())}));
+        let pins: Vec<u32> = (0..341u32).filter(|&i| !free(i % 31, i / 31)).collect();
         let mut cmd = json!({"op":"cloth_simulate","object":"cloth","frames":48,"gravity":[0,0,0],"self_collision":true,
-            "pin":{"in_box":{"min":[-1,-0.005,-1],"max":[1,1,1]},"domain":"vertices"}});
+            "pin":{"vertices":pins}});
         for (k, v) in extra.as_object().unwrap() {
             cmd[k] = v.clone();
         }
         ok(&mut s, cmd)
     };
-    let plain = sim(json!({}));
-    assert_eq!(plain["cloth"]["pinned"], 341 - 9, "{plain}");
-    assert_eq!(plain["cloth"]["at_rest"], true, "{plain}");
-    let r = sim(json!({"untangle":true,"check_crossings":true}));
-    let (c, u) = (&r["cloth"], &r["cloth"]["untangle"]);
-    assert!(u["moved"].as_u64().unwrap() > 0 && u["after"].as_u64() < u["before"].as_u64(), "{u}");
-    assert_eq!(c["at_rest"], true, "{r}");
-    assert_eq!(c["rest_frame"], plain["cloth"]["rest_frame"], "{r}");
-    assert_eq!(c["rms_speed"], plain["cloth"]["rms_speed"], "{r}");
-    assert!(!r["warnings"].to_string().contains("still moving"), "{r}");
-    // The crossing check after the call sees what the untangle left.
-    assert_eq!(c["crossings"]["after"], u["after"], "{r}");
-    assert_eq!(c["crossings"]["complete"], true, "{r}");
+    let dent = |u: u32, v: u32| (22..=24).contains(&u) && (4..=6).contains(&v);
+    let ring = |u: u32, v: u32| (19..=27).contains(&u) && (1..=9).contains(&v);
+    let upper = |u: u32, v: u32| u >= 17 && (1..=9).contains(&v);
+    let tries: [&dyn Fn(u32, u32) -> bool; 3] = [&dent, &ring, &upper];
+    let mut gained = 0;
+    for (k, free) in tries.iter().enumerate() {
+        let plain = sim(*free, json!({}));
+        assert_eq!(plain["cloth"]["at_rest"], true, "try {k}: {plain}");
+        let r = sim(*free, json!({"untangle":true,"check_crossings":true}));
+        let (c, u) = (&r["cloth"], &r["cloth"]["untangle"]);
+        eprintln!("untangle try {k}: {u} crossings {}", c["crossings"]);
+        // The crossing check after the call sees what the untangle left.
+        assert_eq!(c["crossings"]["after"], u["after"], "try {k}: {r}");
+        if u["moved"].as_u64().unwrap() == 0 {
+            assert_eq!(u["after"], u["before"], "try {k}: {u}");
+            continue;
+        }
+        gained += 1;
+        assert!(u["after"].as_u64() < u["before"].as_u64(), "try {k}: {u}");
+        assert_eq!(c["at_rest"], true, "try {k}: {r}");
+        assert_eq!(c["rest_frame"], plain["cloth"]["rest_frame"], "try {k}: {r}");
+        assert_eq!(c["rms_speed"], plain["cloth"]["rms_speed"], "try {k}: {r}");
+        assert!(!r["warnings"].to_string().contains("still moving"), "try {k}: {r}");
+        assert_eq!(c["crossings"]["complete"], true, "try {k}: {r}");
+    }
+    assert!(gained > 0, "no untangle gained");
     // self_exclusion without self_collision does nothing, and says so.
     let mut s = Session::new();
     table_cloth(&mut s, 4, 0.4);
