@@ -827,7 +827,8 @@ pub struct PlaceOptions {
     /// sits outside a collar under it.
     pub fit_neck: bool,
     pub neck_ease: f32,
-    /// The sleeve cap height (m; None: the pattern's default).
+    /// The sleeve cap height (m; None: the pattern's default; default
+    /// [`SHIRT_CAP_HEIGHT`]).
     pub cap_height: Option<f32>,
     /// Instead of lifting the shirt out of a shrunk body: move each point
     /// away from its nearest skeleton segment, as little as puts it
@@ -845,13 +846,11 @@ pub struct PlaceOptions {
     /// the reach (m of radius), so the sleeves are placed clear of the
     /// real arm (the cuff stays reach + `sleeve_ease`).
     pub arm_clear: f32,
-    /// The capsule's `shoulder_inset` (None: its default), which sets the
-    /// shirt's shoulder width.
+    /// The capsule's `shoulder_inset` (None: the walker's default; default
+    /// [`SHIRT_SHOULDER_INSET`]), which sets the shirt's shoulder width.
     pub shoulder_inset: Option<f32>,
     /// The shirt's `shoulder_drop` (m; None: the pattern's default).
     pub shoulder_drop: Option<f32>,
-    /// The shirt's `cap_ease` (m).
-    pub cap_ease: f32,
 }
 
 impl Default for PlaceOptions {
@@ -862,13 +861,12 @@ impl Default for PlaceOptions {
             armhole_scale: 1.0,
             fit_neck: false,
             neck_ease: 0.01,
-            cap_height: None,
+            cap_height: Some(SHIRT_CAP_HEIGHT),
             inflate: false,
             grow_from: (0.5, 0.5),
             arm_clear: 0.0,
-            shoulder_inset: None,
+            shoulder_inset: Some(SHIRT_SHOULDER_INSET),
             shoulder_drop: None,
-            cap_ease: 0.0,
         }
     }
 }
@@ -883,7 +881,6 @@ pub fn shirt_params(m: &Measured, bp: &BodyParams, target_vertices: u32, o: &Pla
     if let Some(d) = o.shoulder_drop {
         tp.shoulder_drop = d;
     }
-    tp.cap_ease = o.cap_ease;
     tp.armhole_depth *= o.armhole_scale;
     if let (true, Some(c)) = (o.fit_neck, m.collar_half) {
         // The pattern needs 3 cm of shoulder seam each side.
@@ -894,6 +891,19 @@ pub fn shirt_params(m: &Measured, bp: &BodyParams, target_vertices: u32, o: &Pla
     }
     tp
 }
+
+/// Default capsule `shoulder_inset` for a real body: the shirt's shoulder
+/// seams sit half the arm's reach outside the shoulder joints, out on the
+/// top of the arm, so the sleeve leaves the seam already turned along the
+/// arm. The walker's default (-0.25, seams inside the joints) places the
+/// sleeve cap out flat from a narrow shoulder: a shelf that drapes into
+/// a corner 8-13 cm down the sleeve (round 5: worst turn within 2 cm of
+/// the joint 46-110 deg against 17-73 with this and [`SHIRT_CAP_HEIGHT`]).
+pub const SHIRT_SHOULDER_INSET: f32 = 0.5;
+
+/// Default sleeve cap height for a real body (m; the pattern's default is
+/// 0.08): a taller cap angles the sleeve down the arm.
+pub const SHIRT_CAP_HEIGHT: f32 = 0.12;
 
 /// Default sleeve ease over the arm reach (m of radius).
 pub const SLEEVE_EASE: f32 = 0.012;

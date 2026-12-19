@@ -99,7 +99,7 @@ fn shirt_drapes_smoothly_on_hlab_bodies() {
         let dr = drape(&g, &start, &[&col], Some(&bw), &d).unwrap();
         let (poke, deepest) = pokes(&dr.positions, &raw);
         assert!(dr.self_collision_radius.is_some(), "{name}: self-collision off");
-        let profs = shoulder_profiles(
+        let mut profs = shoulder_profiles(
             (&dr.positions, &g.triangles),
             (&b.positions, &b.triangles),
             b.shoulders,
@@ -108,14 +108,16 @@ fn shirt_drapes_smoothly_on_hlab_bodies() {
             0.01,
             body_anchors(&b, &m),
         );
+        seam_corners(&mut profs, &dr.positions, &armhole_edges(&g), b.shoulders);
         let mut fail = |what: String| fails.push(format!("{name}: {what}"));
         for p in &profs {
             eprintln!(
-                "{name} side {} dz {:+.0} cm: shirt len {:.3} turn {:.1} concave {:.1} dip {:.1} mm rise {:.1} mm | body turn {:.1} concave {:.1} dip {:.1} mm",
+                "{name} side {} dz {:+.0} cm: shirt len {:.3} turn {:.1} at seam {:.1} concave {:.1} dip {:.1} mm rise {:.1} mm | body turn {:.1} concave {:.1} dip {:.1} mm",
                 p.side,
                 p.dz * 100.0,
                 p.shirt.length,
                 p.shirt.max_turn_deg,
+                p.seam_turn_deg,
                 p.shirt.max_concave_deg,
                 p.shirt.dip * 1e3,
                 p.shirt.dip_rise * 1e3,
@@ -138,6 +140,9 @@ fn shirt_drapes_smoothly_on_hlab_bodies() {
                 }
                 if p.shirt.max_turn_deg >= SMOOTH_TURN_DEG {
                     fail(format!("{at}: turn {:.1} deg", p.shirt.max_turn_deg));
+                }
+                if p.seam.is_none() {
+                    fail(format!("{at}: no armhole seam in the plane"));
                 }
             }
         }
@@ -175,5 +180,6 @@ const MAX_CROSSINGS: usize = 50;
 const SMOOTH_DIP: f32 = 0.002;
 /// Most it may rise again after falling, neck to shoulder top (m).
 const SMOOTH_RISE: f32 = 0.001;
-/// Largest turn between 1 cm steps (degrees; cloth wrinkles turn 15 to 35).
-const SMOOTH_TURN_DEG: f32 = 40.0;
+/// Largest turn between 1 cm steps anywhere on the outline (degrees): no
+/// corner, the arc over the shoulder included.
+const SMOOTH_TURN_DEG: f32 = 30.0;

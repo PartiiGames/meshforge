@@ -9,7 +9,7 @@
 //! cargo run --release --example shirt_on_body [--features rayon] -- (--body BODY.glb | --capsule)
 //!     [--out DIR] [--name NAME] [--verts 6000] [--arm-deg file|40] [--fit-neck 1] [--drop-material hair[,..]]
 //!     [--arm-bones L,R] [--elbow-bones L,R] [--fit-sleeves 1] [--sleeve-ease 1.2] [--grow-from 0.5] [--grow-from-arms 0.5]
-//!     [--armhole-scale 1] [--cap-height 8] [--cap-ease 0] [--shoulder-drop 4.5] [--shoulder-inset -0.25] [--arm-clear 0] [--self-collision 1] [--substeps N] [--dump 0] [--inflate 0] [--smooth 0] [--web 1] [--web-radius 6] [--self-exclusion rings|rest] [--untangle 0] [--grow-frames 40] [--arms-first 0] [--loose-frames 45] [--settle-frames 60] [--max-frames 240] [--dz 0,2,-2,4,-4]
+//!     [--armhole-scale 1] [--cap-height 12] [--shoulder-drop 4.5] [--shoulder-inset 0.5] [--arm-clear 0] [--self-collision 1] [--substeps N] [--dump 0] [--inflate 0] [--smooth 0] [--web 1] [--web-radius 6] [--self-exclusion rings|rest] [--untangle 0] [--grow-frames 40] [--arms-first 0] [--loose-frames 45] [--settle-frames 60] [--max-frames 240] [--dz 0,2,-2,4,-4]
 //! ```
 //!
 //! `--body`: the wearer, Y up, facing +Z, its left on +X, skinned (the
@@ -90,10 +90,9 @@ fn main() {
             "--sleeve-ease" => po.sleeve_ease = v.parse::<f32>().unwrap() / 100.0,
             "--arms-first" => d.arms_first = v != "0",
             "--armhole-scale" => po.armhole_scale = v.parse().unwrap(),
-            "--cap-height" => po.cap_height = Some(v.parse::<f32>().unwrap() / 100.0),
-            "--cap-ease" => po.cap_ease = v.parse::<f32>().unwrap() / 100.0,
+            "--cap-height" => po.cap_height = if v == "pattern" { None } else { Some(v.parse::<f32>().unwrap() / 100.0) },
             "--shoulder-drop" => po.shoulder_drop = Some(v.parse::<f32>().unwrap() / 100.0),
-            "--shoulder-inset" => po.shoulder_inset = Some(v.parse().unwrap()),
+            "--shoulder-inset" => po.shoulder_inset = if v == "walker" { None } else { Some(v.parse().unwrap()) },
             "--arm-clear" => po.arm_clear = v.parse::<f32>().unwrap() / 100.0,
             "--self-collision" => d.cloth.self_collision = v != "0",
             "--substeps" => d.cloth.substeps = v.parse().unwrap(),
