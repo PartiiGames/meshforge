@@ -4115,8 +4115,14 @@ the edge only), drawn back towards its rest lengths and pushed out of the
 colliders; pins never move, the step keeps its best round, and a step
 that gains nothing changes nothing. The reply's `untangle: {before,
 before_complete, after, complete, rounds, moved, max_move}` counts
-crossing triangle pairs (faces fanned) before and after, with a warning
-if any are left. `at_rest`, `rest_frame` and `rms_speed` still describe
+crossing triangle pairs (faces fanned from their first corner, as the
+cloth is) before and after, with a warning if any are left.
+`check_crossings` counts face pairs instead (faces split as
+`triangulate` does, quads along their better diagonal): on a mesh of
+triangles both count the same pairs when their scans are complete, and
+`crossings.after` equals `untangle.after`; on quads or larger faces they
+can differ, and each scan has its own cap (`untangle` at most 64 tests
+per triangle). `at_rest`, `rest_frame` and `rms_speed` still describe
 the run before the untangle (it stops the vertices it moves, so a later
 run starts from rest there). It is a fallback, not a cure: on the crease benchmark
 it clears a patch pushed through a folded strip but leaves 14 of the
