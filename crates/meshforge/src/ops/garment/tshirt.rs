@@ -75,6 +75,13 @@ pub struct TshirtParams {
     /// hem inset). Rust API only for now: not in the `garment` command or
     /// the browser runtime.
     pub hem_flare: f32,
+    /// Sleeve cap ease: how much longer each sleeve's cap is than the
+    /// armhole it is sewn into (m, front and back together; default 0;
+    /// 0..=0.06). The extra length rounds the cap over the top of the arm
+    /// instead of pulling it flat, as a set-in sleeve's eased cap does; the
+    /// sleeve comes out a little wider at the bicep. Rust API only for
+    /// now. 0 sews the default shirt bit for bit.
+    pub cap_ease: f32,
 }
 
 impl Default for TshirtParams {
@@ -95,6 +102,7 @@ impl Default for TshirtParams {
             band: 0.018,
             fit: Fit::Boxy,
             hem_flare: 0.0,
+            cap_ease: 0.0,
         }
     }
 }
@@ -128,6 +136,7 @@ impl TshirtParams {
         r("cap_height", self.cap_height, 0.02, 0.25)?;
         r("band", self.band, 0.0, 0.08)?;
         r("hem_flare", self.hem_flare, 0.0, 0.15)?;
+        r("cap_ease", self.cap_ease, 0.0, 0.06)?;
         if !(500..=MAX_TSHIRT_VERTICES).contains(&self.target_vertices) {
             return Err(GarmentError::BadOption(
                 "target_vertices",
@@ -576,8 +585,8 @@ fn pattern_at(p: &TshirtParams, waist: Waist) -> Result<TshirtPattern, GarmentEr
     p.validate()?;
     let front = body_panel("front", p, p.neck_depth as f64, waist);
     let back = body_panel("back", p, p.back_neck_depth as f64, waist);
-    // Sleeve cap as long as the armhole (front + back).
-    let arm = edge_length(&front.edges[2].segs) + edge_length(&back.edges[6].segs);
+    // Sleeve cap as long as the armhole (front + back), plus the ease.
+    let arm = edge_length(&front.edges[2].segs) + edge_length(&back.edges[6].segs) + p.cap_ease as f64;
     let cap_len = |bw: f64| {
         let s = sleeve_panel("s", p, bw);
         edge_length(&s.edges[2].segs) + edge_length(&s.edges[3].segs)
@@ -3000,6 +3009,23 @@ mod tests {
         assert_eq!(a.triangles, b.triangles);
         assert_eq!(a.pins, b.pins);
         assert_eq!(a.render.uv, b.render.uv);
+    }
+
+    #[test]
+    fn cap_ease_lengthens_only_the_cap() {
+        let p0 = TshirtParams { target_vertices: 1500, ..Default::default() };
+        let p1 = TshirtParams { cap_ease: 0.03, ..p0.clone() };
+        let (a, b) = (tshirt_pattern(&p0).unwrap(), tshirt_pattern(&p1).unwrap());
+        let cap = |t: &TshirtPattern| edge_length(&t.panels[SLEEVE_R].edges[2].segs) + edge_length(&t.panels[SLEEVE_R].edges[3].segs);
+        let arm = |t: &TshirtPattern| edge_length(&t.panels[FRONT].edges[2].segs) + edge_length(&t.panels[BACK].edges[6].segs);
+        assert!((cap(&a) - arm(&a)).abs() < 1e-6, "{} {}", cap(&a), arm(&a));
+        assert!((cap(&b) - arm(&b) - 0.03).abs() < 1e-6, "{} {}", cap(&b), arm(&b));
+        assert_eq!(arm(&a), arm(&b));
+        assert!(b.bicep_half > a.bicep_half);
+        assert_eq!(a.panels[FRONT], b.panels[FRONT]);
+        assert!(tshirt(&p1, None).is_ok());
+        assert!(TshirtParams { cap_ease: 0.07, ..p0.clone() }.validate().is_err());
+        assert!(TshirtParams { cap_ease: -0.01, ..p0 }.validate().is_err());
     }
 
     #[test]

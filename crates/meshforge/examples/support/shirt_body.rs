@@ -32,7 +32,7 @@
 
 use meshforge::math::{add, cross, dot, length, mat4_inverse, mat4_mul, normalize, scale, sub, Mat4, Point3, Vec3};
 use meshforge::ops::cloth::{
-    crossings_triangles, ClothCollider, ClothOptions, ClothReport, ClothRest, ClothSim, RestPanels, UntangleOptions, UntangleReport,
+    crossings_triangles, ClothCollider, ClothOptions, ClothReport, ClothRest, ClothSim, RestPanels, SelfExclusion, UntangleOptions, UntangleReport,
 };
 use meshforge::ops::garment::walker::{self, knit_jersey, BodyParams, CapsuleBody};
 use meshforge::ops::garment::{Garment, TshirtParams};
@@ -683,15 +683,19 @@ fn neck(b: &Body, jx: f32) -> (Option<f32>, [f32; 2]) {
 /// arm centres (the shoulder joint plus [`Measured::arm_centre`]): the
 /// capsule's arms, and so the shirt's sleeves, run along the middle of
 /// the real arms, not along their bones.
-pub fn capsule_for(m: &Measured, b: &Body, fit_sleeves: bool) -> Result<(CapsuleBody, BodyParams), String> {
+pub fn capsule_for(m: &Measured, b: &Body, o: &PlaceOptions) -> Result<(CapsuleBody, BodyParams), String> {
+    let fit_sleeves = o.fit_sleeves;
     let mut p = BodyParams::default();
+    if let Some(i) = o.shoulder_inset {
+        p.shoulder_inset = i;
+    }
     p.height = m.height.clamp(1.2, 2.2);
     p.chest = m.chest.clamp(0.6, 1.6);
     p.waist = m.waist.clamp(0.5, 1.6);
     p.shoulder_width = m.shoulder_width.clamp(0.28, 0.6);
     p.arm_girth = m.arm_girth.clamp(0.18, 0.5);
     if fit_sleeves {
-        p.arm_girth = (std::f32::consts::TAU * m.arm_reach).clamp(0.18, 0.5);
+        p.arm_girth = (std::f32::consts::TAU * (m.arm_reach + o.arm_clear)).clamp(0.18, 0.5);
         let r_arm = p.arm_girth / std::f32::consts::TAU;
         let jx = 0.5 * (arm_joints(m, b, true)[0][0] - arm_joints(m, b, true)[1][0]);
         p.shoulder_width = (2.0 * (jx + p.shoulder_inset * r_arm)).clamp(0.28, 0.6);
@@ -837,11 +841,35 @@ pub struct PlaceOptions {
     /// The body the shirt is lifted out of, as [`Body::grown`]:
     /// (rest, arms).
     pub grow_from: (f32, f32),
+    /// With `fit_sleeves`: the capsule's arms are this much thicker than
+    /// the reach (m of radius), so the sleeves are placed clear of the
+    /// real arm (the cuff stays reach + `sleeve_ease`).
+    pub arm_clear: f32,
+    /// The capsule's `shoulder_inset` (None: its default), which sets the
+    /// shirt's shoulder width.
+    pub shoulder_inset: Option<f32>,
+    /// The shirt's `shoulder_drop` (m; None: the pattern's default).
+    pub shoulder_drop: Option<f32>,
+    /// The shirt's `cap_ease` (m).
+    pub cap_ease: f32,
 }
 
 impl Default for PlaceOptions {
     fn default() -> Self {
-        PlaceOptions { fit_sleeves: true, sleeve_ease: SLEEVE_EASE, armhole_scale: 1.0, fit_neck: false, neck_ease: 0.01, cap_height: None, inflate: false, grow_from: (0.5, 0.5) }
+        PlaceOptions {
+            fit_sleeves: true,
+            sleeve_ease: SLEEVE_EASE,
+            armhole_scale: 1.0,
+            fit_neck: false,
+            neck_ease: 0.01,
+            cap_height: None,
+            inflate: false,
+            grow_from: (0.5, 0.5),
+            arm_clear: 0.0,
+            shoulder_inset: None,
+            shoulder_drop: None,
+            cap_ease: 0.0,
+        }
     }
 }
 
@@ -852,6 +880,10 @@ pub fn shirt_params(m: &Measured, bp: &BodyParams, target_vertices: u32, o: &Pla
     if o.fit_sleeves {
         tp.cuff = std::f32::consts::TAU * (m.arm_reach + o.sleeve_ease);
     }
+    if let Some(d) = o.shoulder_drop {
+        tp.shoulder_drop = d;
+    }
+    tp.cap_ease = o.cap_ease;
     tp.armhole_depth *= o.armhole_scale;
     if let (true, Some(c)) = (o.fit_neck, m.collar_half) {
         // The pattern needs 3 cm of shoulder seam each side.
@@ -874,7 +906,7 @@ pub const SLEEVE_EASE: f32 = 0.012;
 /// capsule parameters and the lift.
 pub fn place_on_body(b: &Body, m: &Measured, target_vertices: u32, arm_deg: f32, o: &PlaceOptions) -> Result<(Garment, BodyParams, Lift), String> {
     let col = &ClothCollider::from_triangles(b.grown(o.grow_from.0, o.grow_from.1), b.triangles.clone()).ok_or("body has no triangles")?;
-    let (cap, bp) = capsule_for(m, b, o.fit_sleeves)?;
+    let (cap, bp) = capsule_for(m, b, o)?;
     let tp = shirt_params(m, &bp, target_vertices, o);
     let mut g = walker::tshirt_on(&cap, &tp, arm_deg).map_err(|e| e.to_string())?;
     let cj = cap.shoulder_joints();
@@ -986,6 +1018,10 @@ impl Default for DrapeOptions {
     fn default() -> Self {
         let mut cloth = knit_jersey();
         cloth.fps = 30.0;
+        // Self-collision with the rest-shape exclusion (round 4: 2.6-7.7x
+        // fewer crossings than none, no more pokes, about 1.4x per frame).
+        cloth.self_collision = true;
+        cloth.self_exclusion = SelfExclusion::Rest;
         DrapeOptions {
             cloth,
             grow_from: (0.5, 0.5),
@@ -1023,6 +1059,8 @@ pub struct Draped {
     /// Crossing pairs at the end by panels: (sleeve with sleeve, sleeve
     /// with front or back, front or back with front or back).
     pub crossing_panels: [usize; 3],
+    /// The same for the shirt as placed (before any frame).
+    pub start_panels: [usize; 3],
     /// The untangle step's report and time (ms), if run.
     pub untangled: Option<(UntangleReport, f64)>,
     /// Shirt vertices more than 1 mm inside a collider.
@@ -1031,6 +1069,20 @@ pub struct Draped {
     pub poke_at: Vec<(Point3, f32)>,
     /// Deepest of all shirt vertices inside a collider (m).
     pub max_inside: f32,
+}
+
+/// Crossing pairs by panel kind: [sleeve-sleeve, sleeve-body, body-body].
+pub fn panel_split(pairs: &[[u32; 2]], g: &Garment) -> [usize; 3] {
+    let mut n = [0; 3];
+    for pr in pairs {
+        let sl = pr.map(|t| g.sewn.triangle_panel.get(t as usize).is_some_and(|&p| p >= 2));
+        n[match sl {
+            [true, true] => 0,
+            [false, false] => 2,
+            _ => 1,
+        }] += 1;
+    }
+    n
 }
 
 /// Hangs `g` (starting at `start`, its own order) on `cols` with its flat
@@ -1049,7 +1101,9 @@ pub fn drape(g: &Garment, start: &[Point3], cols: &[&ClothCollider], grow: Optio
     let mut sim = ClothSim::with_rest(&mesh, &rest, &[], &o).map_err(|e| e.to_string())?;
     let self_collision_radius = sim.self_collision_radius();
     let mut f0 = 0;
-    let c_start = crossings_triangles(start, &g.triangles).len();
+    let start_pairs = crossings_triangles(start, &g.triangles);
+    let start_panels = panel_split(&start_pairs, g);
+    let c_start = start_pairs.len();
     let mut c_half = c_start;
     let mut half = start.to_vec();
     if let Some(b) = grow {
@@ -1099,15 +1153,7 @@ pub fn drape(g: &Garment, start: &[Point3], cols: &[&ClothCollider], grow: Optio
             scale(add(add(t[0], t[1]), t[2]), 1.0 / 3.0)
         })
         .collect();
-    let mut crossing_panels = [0; 3];
-    for pr in &pairs {
-        let sl = pr.map(|t| g.sewn.triangle_panel.get(t as usize).is_some_and(|&p| p >= 2));
-        crossing_panels[match sl {
-            [true, true] => 0,
-            [false, false] => 2,
-            _ => 1,
-        }] += 1;
-    }
+    let crossing_panels = panel_split(&pairs, g);
     let mut poke = 0;
     let mut poke_at = Vec::new();
     let mut max_inside = 0.0f32;
@@ -1127,7 +1173,7 @@ pub fn drape(g: &Garment, start: &[Point3], cols: &[&ClothCollider], grow: Optio
     }
     poke_at.sort_by(|a, b| b.1.total_cmp(&a.1));
     poke_at.truncate(50);
-    Ok(Draped { positions, frames: f1 + f2, rest_frame: sim.rest_frame(), report, crossings, crossings_track: [c_start, c_half, c_grown, c_loose, crossings], self_collision_radius, crossing_at, pairs, stages: [half, grown], crossing_panels, untangled, poke_through: poke, poke_at, max_inside })
+    Ok(Draped { positions, frames: f1 + f2, rest_frame: sim.rest_frame(), report, crossings, crossings_track: [c_start, c_half, c_grown, c_loose, crossings], self_collision_radius, crossing_at, pairs, stages: [half, grown], crossing_panels, start_panels, untangled, poke_through: poke, poke_at, max_inside })
 }
 
 /// Nearest hit of a ray (unit `d`) with the triangles, within `max_t`.
@@ -1321,6 +1367,61 @@ pub struct ShoulderProfile {
     /// Ray angles the shirt outline spans (degrees, neck end first).
     pub angle_from: f32,
     pub angle_to: f32,
+    /// Where the armhole seam crosses the plane over the shoulder
+    /// ((outward, up) from the joint; [`seam_corners`]).
+    pub seam: Option<[f32; 2]>,
+    /// Largest turn of the shirt outline within [`SEAM_WINDOW`] of `seam`
+    /// (degrees, either way).
+    pub seam_turn_deg: f32,
+}
+
+/// How far from the seam [`seam_corners`] looks for its corner (m).
+pub const SEAM_WINDOW: f32 = 0.02;
+
+/// The armhole seams of `g`: edges with a body panel on one side and a
+/// sleeve on the other.
+pub fn armhole_edges(g: &Garment) -> Vec<[u32; 2]> {
+    let mut by_edge: std::collections::BTreeMap<[u32; 2], u8> = std::collections::BTreeMap::new();
+    for (t, tri) in g.triangles.iter().enumerate() {
+        let bit = if g.sewn.triangle_panel[t] >= 2 { 2u8 } else { 1u8 };
+        for k in 0..3 {
+            let (a, b) = (tri[k], tri[(k + 1) % 3]);
+            *by_edge.entry([a.min(b), a.max(b)]).or_insert(0) |= bit;
+        }
+    }
+    by_edge.into_iter().filter(|&(_, m)| m == 3).map(|(e, _)| e).collect()
+}
+
+/// Fills each profile's `seam` (the highest crossing of the armhole seam
+/// `edges` with its plane, on its side, as `shoulder_profiles` placed it)
+/// and `seam_turn_deg`.
+pub fn seam_corners(profs: &mut [ShoulderProfile], pos: &[Point3], edges: &[[u32; 2]], shoulders: [Point3; 2]) {
+    for p in profs.iter_mut() {
+        let j = shoulders[p.side];
+        let side = if p.side == 0 { 1.0 } else { -1.0 };
+        let z = j[2] + p.dz;
+        let mut best: Option<[f32; 2]> = None;
+        for e in edges {
+            let (a, b) = (pos[e[0] as usize], pos[e[1] as usize]);
+            let (da, db) = (a[2] - z, b[2] - z);
+            if (da < 0.0) == (db < 0.0) || da == db {
+                continue;
+            }
+            let t = da / (da - db);
+            let q = [side * (a[0] + (b[0] - a[0]) * t - j[0]), a[1] + (b[1] - a[1]) * t - j[1]];
+            if q[0] > -0.1 && best.is_none_or(|bq| q[1] > bq[1]) {
+                best = Some(q);
+            }
+        }
+        p.seam = best;
+        p.seam_turn_deg = best.map_or(f32::NAN, |sq| {
+            let pts = &p.shirt.points;
+            (1..pts.len().saturating_sub(1))
+                .filter(|&i| ((pts[i][0] - sq[0]).powi(2) + (pts[i][1] - sq[1]).powi(2)).sqrt() <= SEAM_WINDOW)
+                .map(|i| p.shirt.turns[i - 1].abs())
+                .fold(0.0f32, f32::max)
+        });
+    }
 }
 
 /// Outlines of the shirt and the body in planes at the joints offset by
@@ -1358,6 +1459,8 @@ pub fn shoulder_profiles(
                 body: profile_stats(&bp, step, an),
                 angle_from: angles.get(run.start).copied().unwrap_or(f32::NAN),
                 angle_to: angles.get(run.end.saturating_sub(1)).copied().unwrap_or(f32::NAN),
+                seam: None,
+                seam_turn_deg: f32::NAN,
             });
         }
     }
@@ -1401,25 +1504,28 @@ pub fn profiles_json(ps: &[ShoulderProfile]) -> String {
     let st = |s: &ProfileStats| {
         let pts: Vec<String> = s.points.iter().map(|p| format!("[{},{}]", num(p[0], 4), num(p[1], 4))).collect();
         format!(
-            "{{\"length_m\":{},\"max_turn_deg\":{},\"max_concave_deg\":{},\"dip_mm\":{},\"dip_free_mm\":{},\"dip_rise_mm\":{},\"points\":[{}]}}",
+            "{{\"length_m\":{},\"max_turn_deg\":{},\"max_concave_deg\":{},\"dip_mm\":{},\"dip_free_mm\":{},\"dip_rise_mm\":{},\"points\":[{}],\"turns\":[{}]}}",
             num(s.length, 4),
             num(s.max_turn_deg, 2),
             num(s.max_concave_deg, 2),
             num(s.dip * 1e3, 2),
             num(s.dip_free * 1e3, 2),
             num(s.dip_rise * 1e3, 2),
-            pts.join(",")
+            pts.join(","),
+            s.turns.iter().map(|t| num(*t, 1)).collect::<Vec<_>>().join(",")
         )
     };
     let rows: Vec<String> = ps
         .iter()
         .map(|p| {
             format!(
-                "{{\"side\":\"{}\",\"dz_cm\":{},\"angle_from\":{},\"angle_to\":{},\"shirt\":{},\"body\":{}}}",
+                "{{\"side\":\"{}\",\"dz_cm\":{},\"angle_from\":{},\"angle_to\":{},\"seam\":{},\"seam_turn_deg\":{},\"shirt\":{},\"body\":{}}}",
                 if p.side == 0 { "left" } else { "right" },
                 num(p.dz * 100.0, 1),
                 num(p.angle_from, 1),
                 num(p.angle_to, 1),
+                p.seam.map_or("null".into(), |q| format!("[{},{}]", num(q[0], 4), num(q[1], 4))),
+                num(p.seam_turn_deg, 1),
                 st(&p.shirt),
                 st(&p.body)
             )

@@ -9,7 +9,7 @@
 //! cargo run --release --example shirt_on_body [--features rayon] -- (--body BODY.glb | --capsule)
 //!     [--out DIR] [--name NAME] [--verts 6000] [--arm-deg file|40] [--fit-neck 1] [--drop-material hair[,..]]
 //!     [--arm-bones L,R] [--elbow-bones L,R] [--fit-sleeves 1] [--sleeve-ease 1.2] [--grow-from 0.5] [--grow-from-arms 0.5]
-//!     [--armhole-scale 1] [--cap-height 8] [--self-collision 1] [--substeps N] [--dump 0] [--inflate 0] [--smooth 0] [--web 1] [--web-radius 6] [--self-exclusion rings|rest] [--untangle 0] [--grow-frames 40] [--arms-first 0] [--loose-frames 45] [--settle-frames 60] [--max-frames 240] [--dz 0,2,-2,4,-4]
+//!     [--armhole-scale 1] [--cap-height 8] [--cap-ease 0] [--shoulder-drop 4.5] [--shoulder-inset -0.25] [--arm-clear 0] [--self-collision 1] [--substeps N] [--dump 0] [--inflate 0] [--smooth 0] [--web 1] [--web-radius 6] [--self-exclusion rings|rest] [--untangle 0] [--grow-frames 40] [--arms-first 0] [--loose-frames 45] [--settle-frames 60] [--max-frames 240] [--dz 0,2,-2,4,-4]
 //! ```
 //!
 //! `--body`: the wearer, Y up, facing +Z, its left on +X, skinned (the
@@ -91,6 +91,10 @@ fn main() {
             "--arms-first" => d.arms_first = v != "0",
             "--armhole-scale" => po.armhole_scale = v.parse().unwrap(),
             "--cap-height" => po.cap_height = Some(v.parse::<f32>().unwrap() / 100.0),
+            "--cap-ease" => po.cap_ease = v.parse::<f32>().unwrap() / 100.0,
+            "--shoulder-drop" => po.shoulder_drop = Some(v.parse::<f32>().unwrap() / 100.0),
+            "--shoulder-inset" => po.shoulder_inset = Some(v.parse().unwrap()),
+            "--arm-clear" => po.arm_clear = v.parse::<f32>().unwrap() / 100.0,
             "--self-collision" => d.cloth.self_collision = v != "0",
             "--substeps" => d.cloth.substeps = v.parse().unwrap(),
             "--dump" => dump = v != "0",
@@ -174,7 +178,7 @@ fn main() {
             num(m.arm_centre[1][1], 4),
             num(m.arm_centre[1][2], 4),
             po.fit_sleeves,
-            num(if po.fit_sleeves { std::f32::consts::TAU * (m.arm_reach + po.sleeve_ease) } else { bp.tshirt_params(verts).cuff }, 3),
+            num(shirt_params(&m, &bp, verts, &po).cuff, 3),
             num(sleeve_width(&g), 3),
             num(bp.height, 3),
             num(bp.chest, 3),
@@ -222,7 +226,20 @@ fn main() {
     let t1 = Instant::now();
     let dr = drape(&g, &placed, &refs, grow.as_ref(), &d).unwrap_or_else(|e| panic!("{name}: drape: {e}"));
     let drape_ms = t1.elapsed().as_secs_f64() * 1e3;
-    let profs = shoulder_profiles((&dr.positions, &g.triangles), (&body_pos, &body_tris), shoulders, arm_deg, &dzs, 0.01, anchors);
+    let mut profs = shoulder_profiles((&dr.positions, &g.triangles), (&body_pos, &body_tris), shoulders, arm_deg, &dzs, 0.01, anchors);
+    seam_corners(&mut profs, &dr.positions, &armhole_edges(&g), shoulders);
+    // Within 2 cm of the joints' plane: the worst turn anywhere, at the
+    // armhole seam, and the dip.
+    let near = |f: &dyn Fn(&ShoulderProfile) -> f32| profs.iter().filter(|p| p.dz.abs() <= 0.0201).map(f).fold(0.0f32, f32::max);
+    let near2 = format!(
+        "\"turn_2cm_deg\":{},\"seam_turn_2cm_deg\":{},\"dip_2cm_mm\":{},\"start_panels_ss_sb_bb\":[{},{},{}]",
+        num(near(&|p| p.shirt.max_turn_deg), 1),
+        num(near(&|p| p.seam_turn_deg), 1),
+        num(near(&|p| p.shirt.dip) * 1e3, 2),
+        dr.start_panels[0],
+        dr.start_panels[1],
+        dr.start_panels[2]
+    );
     let worst = |f: &dyn Fn(&ProfileStats) -> f32, shirt: bool| {
         profs.iter().map(|p| f(if shirt { &p.shirt } else { &p.body })).fold(0.0f32, f32::max)
     };
@@ -230,7 +247,7 @@ fn main() {
     let short = profs.iter().filter(|p| p.shirt.length < 0.15).count();
     let r = &dr.report;
     let summary = format!(
-        "\"name\":\"{}\",\"verts\":{},\"triangles\":{},\"arm_deg\":{},\"neck\":{neck_json},\"neck_width\":{},{setup},\"frames\":{},\"rest_frame\":{},\"max_strain\":{},\"p95_strain\":{},\"placed_strain\":{},\"penetrations\":{},\"max_penetration_mm\":{},\"poke_through_1mm\":{},\"max_inside_mm\":{},\"smooth\":{},\"poke_raw_1mm\":{},\"max_inside_raw_mm\":{},\"crossings\":{},\"crossings_start_half_grown_loose_end\":[{},{},{},{},{}],\"crossing_panels_ss_sb_bb\":[{},{},{}],\"self_collision_radius_mm\":{},\"shoulders\":[[{},{},{}],[{},{},{}]],\"short_profiles\":{},\"shirt_max_turn_deg\":{},\"shirt_max_concave_deg\":{},\"shirt_dip_mm\":{},\"shirt_dip_rise_mm\":{},\"body_max_turn_deg\":{},\"body_max_concave_deg\":{},\"body_dip_mm\":{},\"body_dip_rise_mm\":{},\"self_exclusion\":\"{:?}\",\"untangle\":{},\"ms_per_frame\":{:.1},\"setup_ms\":{:.0},\"drape_ms\":{:.0}",
+        "\"name\":\"{}\",{near2},\"verts\":{},\"triangles\":{},\"arm_deg\":{},\"neck\":{neck_json},\"neck_width\":{},{setup},\"frames\":{},\"rest_frame\":{},\"max_strain\":{},\"p95_strain\":{},\"placed_strain\":{},\"penetrations\":{},\"max_penetration_mm\":{},\"poke_through_1mm\":{},\"max_inside_mm\":{},\"smooth\":{},\"poke_raw_1mm\":{},\"max_inside_raw_mm\":{},\"crossings\":{},\"crossings_start_half_grown_loose_end\":[{},{},{},{},{}],\"crossing_panels_ss_sb_bb\":[{},{},{}],\"self_collision_radius_mm\":{},\"shoulders\":[[{},{},{}],[{},{},{}]],\"short_profiles\":{},\"shirt_max_turn_deg\":{},\"shirt_max_concave_deg\":{},\"shirt_dip_mm\":{},\"shirt_dip_rise_mm\":{},\"body_max_turn_deg\":{},\"body_max_concave_deg\":{},\"body_dip_mm\":{},\"body_dip_rise_mm\":{},\"self_exclusion\":\"{:?}\",\"untangle\":{},\"ms_per_frame\":{:.1},\"setup_ms\":{:.0},\"drape_ms\":{:.0}",
         name.replace('\\', "/").replace('"', "'"),
         g.positions.len(),
         g.triangles.len(),
@@ -299,6 +316,8 @@ fn main() {
             )).unwrap();
         std::fs::write(format!("{dir}/shirt.obj"), obj(&dr.positions, &g.triangles)).unwrap();
         std::fs::write(format!("{dir}/shirt_placed.obj"), obj(&placed, &g.triangles)).unwrap();
+        // Panel of each shirt.obj face (0 front, 1 back, 2-3 sleeves).
+        std::fs::write(format!("{dir}/face_panel.txt"), g.sewn.triangle_panel.iter().map(|p| p.to_string()).collect::<Vec<_>>().join("\n") + "\n").unwrap();
         if dump {
             std::fs::write(format!("{dir}/shirt_half.obj"), obj(&dr.stages[0], &g.triangles)).unwrap();
             std::fs::write(format!("{dir}/shirt_grown.obj"), obj(&dr.stages[1], &g.triangles)).unwrap();
