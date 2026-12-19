@@ -62,7 +62,8 @@ pub struct BodyParams {
     /// Distance between the two shoulder points, as
     /// [`TshirtParams::shoulder_width`] (default 0.38; 0.28..=0.6).
     pub shoulder_width: f32,
-    /// Upper arm circumference (default 0.27; 0.18..=0.5).
+    /// Upper arm circumference (default 0.27; 0.18..=0.7: up to a sleeved
+    /// arm in a padded jacket).
     pub arm_girth: f32,
     /// How far each shoulder joint sits inside the shoulder point, in arm
     /// radii (default -0.25, just outside it; -1..=1). Less moves the arms
@@ -144,7 +145,7 @@ impl BodyParams {
         check("chest", self.chest, 0.6, 1.6)?;
         check("waist", self.waist, 0.5, 1.6)?;
         check("shoulder_width", self.shoulder_width, 0.28, 0.6)?;
-        check("arm_girth", self.arm_girth, 0.18, 0.5)?;
+        check("arm_girth", self.arm_girth, 0.18, 0.7)?;
         check("shoulder_inset", self.shoulder_inset, -1.0, 1.0)?;
         if !(16..=128).contains(&self.segments) {
             return Err(WalkError::BadOption(
@@ -1931,6 +1932,15 @@ mod tests {
 
     /// An A-pose wearer (arms 48 degrees down, past the old 45 degree
     /// limit) gets sleeves aimed down its arms, not the 40 degree default.
+    #[test]
+    fn jacket_thick_arms_are_accepted() {
+        // A padded sleeve's upper arm (0.62 m round) builds and dresses.
+        let p = BodyParams { arm_girth: 0.62, shoulder_width: 0.5, ..BodyParams::default() };
+        let b = CapsuleBody::new(&p).unwrap();
+        assert!(tshirt_on(&b, &p.tshirt_params(1500), REST_ARM_DEG).is_ok());
+        assert!(BodyParams { arm_girth: 0.71, ..BodyParams::default() }.validate().is_err());
+    }
+
     #[test]
     fn sleeves_follow_arms_48_degrees_down() {
         let p = BodyParams::default();

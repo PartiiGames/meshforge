@@ -695,7 +695,7 @@ pub fn capsule_for(m: &Measured, b: &Body, o: &PlaceOptions) -> Result<(CapsuleB
     p.shoulder_width = m.shoulder_width.clamp(0.28, 0.6);
     p.arm_girth = m.arm_girth.clamp(0.18, 0.5);
     if fit_sleeves {
-        p.arm_girth = (std::f32::consts::TAU * (m.arm_reach + o.arm_clear)).clamp(0.18, 0.5);
+        p.arm_girth = (std::f32::consts::TAU * (m.arm_reach + o.arm_clear)).clamp(0.18, 0.7);
         let r_arm = p.arm_girth / std::f32::consts::TAU;
         let jx = 0.5 * (arm_joints(m, b, true)[0][0] - arm_joints(m, b, true)[1][0]);
         p.shoulder_width = (2.0 * (jx + p.shoulder_inset * r_arm)).clamp(0.28, 0.6);
