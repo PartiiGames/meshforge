@@ -535,8 +535,9 @@ declare module "meshforge" {
      * then pushed out of the colliders; pins never move, and a run that
      * gains nothing changes nothing. Runs after the steps called before it.
      * Unknown options, bad values and a run past the work budget (field
-     * maxRounds) reject with invalid_argument; a backend other than the CPU
-     * rejects with op_failed.
+     * maxRounds) reject with invalid_argument, and so does a cloth whose
+     * untangle copies and scans would pass the cloth memory cap (field
+     * mesh); a backend other than the CPU rejects with op_failed.
      */
     untangle(opts?: ClothUntangleOptions): Promise<ClothUntangleReport>;
     memoryBytes(): number;
@@ -2334,7 +2335,7 @@ declare module "meshforge" {
     /** Back to the bind pose (alone, without rotations). Default false. */
     reset?: boolean;
   }
-  /** Simulates object as cloth (XPBD) under gravity onto colliders (static or collider_motion), pins held or bound to one (pin_to), for frames frames or to rest; keeps the final shape. Metres, kg, seconds; Y up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, target_distance, colliders, moving, pins_bound, pin_drift}.
+  /** Simulates object as cloth (XPBD) under gravity onto colliders (static or collider_motion), pins held or bound to one (pin_to), for frames frames or to rest; keeps the final shape. Metres, kg, seconds; Y up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, target_distance, colliders, moving, pins_bound, pin_drift, untangle}.
    *  @example {"colliders":["table"],"frames":96,"look":{"subdivide":1,"thickness":0.003},"object":"cloth","op":"cloth_simulate","preset":"cotton"} */
   export interface ClothSimulateCommand {
     op: "cloth_simulate";
@@ -2423,7 +2424,7 @@ declare module "meshforge" {
     target_regions?: Array<{ select: Selector; weight: number }>;
     /** Count the cloth's face pairs that pass through each other before and after the run (triangles sharing an edge are not tested; coplanar overlap is not counted): reply crossings {before, after, new, new_exact, before_pairs, after_pairs, complete} (the first 16 pairs, sorted; new: pairs crossing after that did not before, a lower bound unless new_exact; complete false if a scan stopped at its cap of 16,777,216 tested pairs or 4x that many visits), and a warning if the run made new ones (or, when new is 0 but not exact, that it cannot tell). About 10 ms a scan on the default 6k-vertex shirt; charged to the call's work and memory budgets. Default false. */
     check_crossings?: boolean;
-    /** After the run, untangle the cloth where it passes through itself (crossing regions pulled apart, smoothed, drawn back towards their rest lengths and pushed out of the colliders; pins never move, and a run that gains nothing changes nothing): reply untangle {before, before_complete, after, complete, rounds, moved, max_move} (crossing triangle pairs of the fanned faces), and a warning if any are left. Charged to the call's work and memory budgets. Default false. */
+    /** After the run, untangle the cloth where it passes through itself (crossing regions pulled apart, smoothed, drawn back towards their rest lengths and pushed out of the colliders; pins never move, and a run that gains nothing changes nothing): reply untangle {before, before_complete, after, complete, rounds, moved, max_move} (crossing triangle pairs of the fanned faces), and a warning if any are left; at_rest, rest_frame and rms_speed still describe the run before it. Charged to the call's work and memory budgets. Default false. */
     untangle?: boolean;
   }
   /** Adds a hair object: guide strands grown straight along the smooth normal of a mesh (Blender's Generate Hair Curves). Roots are attached to the surface's triangles and spread evenly (stratified, seeded). Returns hair {kind, strands, points, points_per_strand, surface, length [min, mean, max], radius, colored}. Hair objects take hair_* ops, query, export_glb (LINES primitive with _RADIUS), rename_object and delete_object; mesh ops refuse them.

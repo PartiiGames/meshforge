@@ -269,6 +269,24 @@ fn parse_options(json: &str) -> Result<Parsed, String> {
 
 /// Refuses (field `max_rounds`) an untangle of a cloth of `verts`
 /// vertices and `tris` triangles that may do more than `MAX_CLOTH_WORK`.
+/// The untangle memory refusal (field `mesh`): `cloth` (the cloth's own
+/// estimate, its rest and its rest exclusion) plus the untangle's copies
+/// and scans (`budget::untangle_bytes`) past `MAX_CLOTH_BYTES`.
+fn untangle_memory_refusal(cloth: u64, verts: u64, tris: u64) -> Result<(), String> {
+    let total = cloth.saturating_add(budget::untangle_bytes(verts, tris));
+    if total <= budget::MAX_CLOTH_BYTES {
+        return Ok(());
+    }
+    Err(msg(
+        "mesh",
+        format!(
+            "untangling {verts} cloth vertices needs about {} MiB with the cloth, over the {} MiB a cloth may use; use a coarser cloth",
+            total >> 20,
+            budget::MAX_CLOTH_BYTES >> 20
+        ),
+    ))
+}
+
 fn untangle_refusal(o: &UntangleOptions, verts: u64, tris: u64) -> Result<(), String> {
     let work = o.work(verts, tris);
     if work <= budget::MAX_CLOTH_WORK {
@@ -805,17 +823,7 @@ impl ClothEngine {
         let (c, k) = budget::estimate_bytes(verts, self.colliders.len() as u64, self.collider_tris, self.opts.self_collision, stiff, levels);
         let rest = if self.rest.is_some() { verts.saturating_mul(budget::CLOTH_REST_BYTES_PER_VERTEX) } else { 0 };
         let sel = if self.self_rest() { budget::self_rest_bytes(verts) } else { 0 };
-        let total = c.saturating_add(k).saturating_add(rest).saturating_add(sel).saturating_add(budget::untangle_bytes(verts, tris));
-        if total > budget::MAX_CLOTH_BYTES {
-            return Err(err(
-                "mesh",
-                format!(
-                    "untangling {verts} cloth vertices needs about {} MiB with the cloth, over the {} MiB a cloth may use; use a coarser cloth",
-                    total >> 20,
-                    budget::MAX_CLOTH_BYTES >> 20
-                ),
-            ));
-        }
+        untangle_memory_refusal(c.saturating_add(k).saturating_add(rest).saturating_add(sel), verts, tris).map_err(|e| JsError::new(&e))?;
         if self.sim.is_none() {
             self.build()?;
         }
@@ -1715,6 +1723,21 @@ mod tests {
         let v = budget::MAX_CLOTH_BYTES / (budget::CLOTH_BYTES_PER_VERTEX + budget::CLOTH_SELF_BYTES_PER_VERTEX + budget::CLOTH_PLANE_BYTES) - 10;
         assert!(fits(v, false));
         assert!(!fits(v, true));
+    }
+
+    /// The untangle memory refusal: field `mesh`, and only past the cap
+    /// (a cloth that fits alone is refused once untangle's copies and
+    /// scans join it).
+    #[test]
+    fn untangle_memory_refusal_names_the_mesh() {
+        let (v, t) = (100_000u64, 200_000u64);
+        assert!(untangle_memory_refusal(0, v, t).is_ok());
+        let need = budget::untangle_bytes(v, t);
+        assert!(untangle_memory_refusal(budget::MAX_CLOTH_BYTES - need, v, t).is_ok());
+        match untangle_memory_refusal(budget::MAX_CLOTH_BYTES - need + 1, v, t) {
+            Err(e) => assert!(e.starts_with("mesh: untangling 100000 cloth vertices"), "{e}"),
+            Ok(()) => panic!("an untangle past the memory cap was taken"),
+        }
     }
 
     /// Shape matching through the engine: on with a stiff preset or a

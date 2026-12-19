@@ -666,12 +666,16 @@ impl Session {
             0
         };
         let mut cross_bytes = 0u64;
+        // The work of each extra, for the refusal to name the largest.
+        let base_work = work;
+        let (mut chk_work, mut rest_work, mut unt_work) = (0u64, 0u64, 0u64);
         let cloth_tris = self.object(object).map_or(0, |o| {
             o.mesh.faces().map(|f| o.mesh.face_vertices(f).count().saturating_sub(2) as u64).sum::<u64>()
         });
         if check_crossings.unwrap_or(false) {
             use crate::ops::cloth::budget::{crossing_bytes, crossing_work};
-            work = work.saturating_add(crossing_work(cloth_tris, 2));
+            chk_work = crossing_work(cloth_tris, 2);
+            work = work.saturating_add(chk_work);
             cross_bytes = crossing_bytes(cloth_tris).saturating_add(CROSSING_COMPARE_BYTES);
         }
         // The rest exclusion: each vertex's near triangles as candidates
@@ -680,12 +684,14 @@ impl Session {
         // cloth; both charged with the crossing check's extras.
         if self_collision && *self_exclusion == Some(ClothSelfExclusion::Rest) {
             use crate::ops::cloth::budget::{self_rest_bytes, self_rest_work};
-            work = work.saturating_add(self_rest_work(verts, frames, substeps));
+            rest_work = self_rest_work(verts, frames, substeps);
+            work = work.saturating_add(rest_work);
             cross_bytes = cross_bytes.saturating_add(self_rest_bytes(verts));
         }
         if untangle.unwrap_or(false) {
             use crate::ops::cloth::budget::untangle_bytes;
-            work = work.saturating_add(crate::ops::cloth::UntangleOptions::default().work(verts, cloth_tris));
+            unt_work = crate::ops::cloth::UntangleOptions::default().work(verts, cloth_tris);
+            work = work.saturating_add(unt_work);
             cross_bytes = cross_bytes.saturating_add(untangle_bytes(verts, cloth_tris));
         }
         if rest_bytes > 0 || cross_bytes > 0 {
@@ -717,15 +723,14 @@ impl Session {
         if work <= MAX_CLOTH_WORK {
             return Ok(());
         }
+        let (field, hint) = work_refusal(verts, names.len(), frames, substeps, base_work, [chk_work, rest_work, unt_work]);
         Err(union_note(CommandError::BudgetExceeded {
             op: cmd.op_name().into(),
             estimated_faces: work,
             limit: MAX_CLOTH_WORK,
             limit_kind: Some("cloth".into()),
-            field: Some("frames".into()),
-            hint: format!(
-                "{verts} vertices x {} collider(s) x {frames} frames x {substeps} substeps is too much work for one call (substeps here counts solver_iterations, and each shape-matching level is one more pass); simulate fewer frames per call (the cloth keeps its shape between calls), lower substeps or solver_iterations, or decimate the cloth or the colliders", names.len()
-            ),
+            field: Some(field.into()),
+            hint,
         }))
     }
 
@@ -1015,6 +1020,11 @@ impl Session {
                 a.object
             ));
         }
+        if a.self_exclusion.is_some() && !opts.self_collision {
+            warnings.push(
+                "cloth_simulate: self_exclusion does nothing with self_collision off (set self_collision true, or leave self_exclusion out)".into(),
+            );
+        }
         if !shape_on && (a.shape_radius.is_some() || a.shape_levels.is_some()) {
             warnings.push(
                 "cloth_simulate: shape_radius and shape_levels do nothing with shape matching off (set shape_stiffness, or use a twill or felt preset)".into(),
@@ -1119,6 +1129,11 @@ impl Session {
         // The GPU path hands back the sim it stepped.
         #[cfg(feature = "gpu")]
         let mut sim = sim;
+        // Whether the run settled, and how fast it ended, before any
+        // untangle: an untangle that moves the cloth zeroes the moved
+        // vertices' speed and ends the rest (a stepped run carries on from
+        // there), but the reply says how the simulation itself ended.
+        let (run_rest_frame, run_rms_speed) = (sim.rest_frame(), sim.rms_speed());
         let untangled = if a.untangle.unwrap_or(false) {
             let u = sim
                 .untangle(&self.objects[idx].mesh, &refs, &crate::ops::cloth::UntangleOptions::default())
@@ -1143,7 +1158,9 @@ impl Session {
         } else {
             None
         };
-        let rep = sim.report_worst(&refs, worst as usize);
+        let mut rep = sim.report_worst(&refs, worst as usize);
+        rep.rest_frame = run_rest_frame;
+        rep.rms_speed = run_rms_speed;
         let pin_drift = sim.pin_drift(&refs);
         if look.is_some() || has_normals(&self.objects[idx].mesh) {
             self.save_object(tx, &a.object);
@@ -1412,6 +1429,38 @@ pub(super) fn approx_size(b: u64) -> String {
 /// (`cross_bytes` for `cloth_tris` triangles) on top of the cloth: the
 /// field of the larger extra (the rest's on a tie), a hint naming each
 /// extra present and advice for those only.
+/// The field and hint of a cloth work refusal. `extras` is the work of
+/// check_crossings, self_exclusion rest and untangle (0 when off): the
+/// field is the largest of them when it is more than the run's own work
+/// (`base`), else frames; the hint names every extra that is on.
+pub(super) fn work_refusal(verts: u64, colliders: usize, frames: u64, substeps: u64, base: u64, extras: [u64; 3]) -> (&'static str, String) {
+    const NAMES: [(&str, &str, &str); 3] = [
+        ("check_crossings", "the crossing check", "leave check_crossings off"),
+        ("self_exclusion", "self_exclusion rest", "use self_exclusion rings"),
+        ("untangle", "untangle", "leave untangle off"),
+    ];
+    let mut field = "frames";
+    let mut top = base;
+    for (i, &w) in extras.iter().enumerate() {
+        if w > top {
+            top = w;
+            field = NAMES[i].0;
+        }
+    }
+    let mut hint = format!(
+        "{verts} vertices x {colliders} collider(s) x {frames} frames x {substeps} substeps is too much work for one call (substeps here counts solver_iterations, and each shape-matching level is one more pass)"
+    );
+    let on: Vec<usize> = (0..3).filter(|&i| extras[i] > 0).collect();
+    if !on.is_empty() {
+        let parts: Vec<String> = on.iter().map(|&i| format!("{} adds {} of it (the run itself {base})", NAMES[i].1, extras[i])).collect();
+        hint.push_str(&format!("; {}", parts.join(", ")));
+    }
+    let mut advice: Vec<&str> = on.iter().map(|&i| NAMES[i].2).collect();
+    advice.push("simulate fewer frames per call (the cloth keeps its shape between calls), lower substeps or solver_iterations, or decimate the cloth or the colliders");
+    hint.push_str(&format!("; {}", advice.join(", ")));
+    (field, hint)
+}
+
 pub(super) fn extra_refusal(
     verts: u64,
     total: u64,

@@ -687,7 +687,9 @@ Options: `preset` (`cotton`, `silk`, `denim`, `leather`, `rubber`, `wool`,
 (off) and `selfExclusion` (`"rings"`, the default, or `"rest"`: creases
 held apart, slower; CPU only). `await cloth.untangle({maxRounds: 40})`
 untangles a cloth that has passed through itself (CPU only; resolves to
-`{before, after, moved, ...}`, crossing triangle pairs before and after).
+`{before, after, moved, ...}`, crossing triangle pairs before and after;
+bad options, too many rounds and a cloth whose untangle would pass the
+cloth memory cap (field `mesh`) reject with `invalid_argument`).
 Colliders are triangles (no `faceSizes`). `setColliderTransform`
 takes an affine matrix (last row 0, 0, 0, 1); `setColliderPose(i,
 positions)` takes a deformed body instead. `step(k)` runs k frames (at

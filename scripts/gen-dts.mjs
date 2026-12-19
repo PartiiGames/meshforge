@@ -684,8 +684,9 @@ const API = `declare module "meshforge" {
      * then pushed out of the colliders; pins never move, and a run that
      * gains nothing changes nothing. Runs after the steps called before it.
      * Unknown options, bad values and a run past the work budget (field
-     * maxRounds) reject with invalid_argument; a backend other than the CPU
-     * rejects with op_failed.
+     * maxRounds) reject with invalid_argument, and so does a cloth whose
+     * untangle copies and scans would pass the cloth memory cap (field
+     * mesh); a backend other than the CPU rejects with op_failed.
      */
     untangle(opts?: ClothUntangleOptions): Promise<ClothUntangleReport>;
     memoryBytes(): number;

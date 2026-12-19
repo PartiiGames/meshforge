@@ -1589,6 +1589,42 @@ mod tests {
     }
 
     #[test]
+    fn rest_candidates_keep_the_nearest_by_distance_then_triangle() {
+        // One free vertex at the origin under 120 small level triangles,
+        // three at each of 40 heights (1 to 40 cm; triangle t at height
+        // level t * 37 mod 40), all within reach. The cap keeps 64: the 21
+        // nearest levels whole (63) and, of the 22nd, the lowest triangle.
+        let nt = 120u32;
+        let level = |t: u32| (t * 37) % 40;
+        let mut x: Vec<Point3> = vec![[0.0; 3]];
+        let mut tris = Vec::new();
+        for t in 0..nt {
+            let h = 0.01 * (level(t) + 1) as f32;
+            let b = x.len() as u32;
+            x.extend([[-0.1, h, -0.1], [0.2, h, -0.1], [-0.1, h, 0.2]]);
+            tris.push([b, b + 1, b + 2]);
+        }
+        // Contact edge 1 m, thickness 0.4: radius 0.4, reach 0.9 m.
+        let mut sc = SelfCollision::new(x.len(), tris, &[], 0.4, 1.0, Exclusion::Rest(&[])).unwrap();
+        sc.build(&x, &[0]);
+        let got: Vec<u32> = sc.cand[sc.cand_start[0] as usize..sc.cand_start[1] as usize].iter().map(|c| c.0).collect();
+        let mut want: Vec<u32> = (0..nt).collect();
+        want.sort_by_key(|&t| (level(t), t));
+        want.truncate(REST_CAND_CAP);
+        want.sort_unstable();
+        assert_eq!(REST_CAND_CAP, 64);
+        assert_eq!(got, want);
+        // Every candidate keeps the vertex on its side: the triangles'
+        // normals point down, towards it.
+        assert!(sc.cand[..64].iter().all(|c| c.1 == 1.0));
+        // With the rings (no cap) all 120 are candidates.
+        let tris: Vec<[u32; 3]> = (0..nt).map(|t| [1 + 3 * t, 2 + 3 * t, 3 + 3 * t]).collect();
+        let mut rings = SelfCollision::new(x.len(), tris, &[], 0.4, 1.0, Exclusion::Rings).unwrap();
+        rings.build(&x, &[0]);
+        assert_eq!(rings.cand_start[1], nt);
+    }
+
+    #[test]
     fn rest_rings_take_zero_lengths_skip_nan_and_stop_at_the_cap() {
         // A star: hub 0 with RING_CAP + 20 spokes of length 0, and one
         // spoke (to the last vertex) of NaN length.

@@ -1214,14 +1214,109 @@ fn self_exclusion_and_untangle_through_the_command() {
     assert!(work(&s, base.clone()).is_ok());
     let mut rest = base.clone();
     rest["self_exclusion"] = json!("rest");
+    // The rest exclusion's work is the larger part: it is named.
     match work(&s, rest) {
-        Err(CommandError::BudgetExceeded { field, .. }) => assert_eq!(field.as_deref(), Some("frames")),
+        Err(CommandError::BudgetExceeded { field, hint, .. }) => {
+            assert_eq!(field.as_deref(), Some("self_exclusion"));
+            assert!(hint.contains("self_exclusion rest adds") && hint.contains("use self_exclusion rings"), "{hint}");
+        }
         r => panic!("{r:?}"),
     }
     let mut unt = base;
     unt["untangle"] = json!(true);
     unt["frames"] = json!(1);
     assert!(work(&s, unt).is_ok());
+}
+
+/// A work refusal caused by untangle alone (one frame of a 160 x 160
+/// sheet: the run is small, its untangle's scans are not) names untangle.
+#[test]
+fn an_untangle_too_big_for_the_work_budget_is_named() {
+    let mut s = Session::new();
+    table_cloth(&mut s, 160, 0.4);
+    let work = |s: &Session, v: Value| s.check_cloth_work(&serde_json::from_value::<Command>(v).unwrap());
+    let base = json!({"op":"cloth_simulate","object":"cloth","frames":1});
+    assert!(work(&s, base.clone()).is_ok());
+    let mut unt = base;
+    unt["untangle"] = json!(true);
+    match work(&s, unt) {
+        Err(CommandError::BudgetExceeded { field, hint, limit_kind, .. }) => {
+            assert_eq!(field.as_deref(), Some("untangle"));
+            assert_eq!(limit_kind.as_deref(), Some("cloth"));
+            assert!(hint.contains("untangle adds") && hint.contains("leave untangle off"), "{hint}");
+        }
+        r => panic!("{r:?}"),
+    }
+    // The pure rule: frames while the run itself is the larger part.
+    use super::cloth_cmd::work_refusal;
+    assert_eq!(work_refusal(10, 0, 1, 32, 100, [0, 0, 0]).0, "frames");
+    assert_eq!(work_refusal(10, 0, 1, 32, 100, [0, 0, 99]).0, "frames");
+    assert_eq!(work_refusal(10, 0, 1, 32, 100, [101, 0, 200]).0, "untangle");
+    assert_eq!(work_refusal(10, 0, 1, 32, 100, [300, 0, 200]).0, "check_crossings");
+}
+
+/// A strip folded over itself with a patch of the upper layer pushed
+/// through the lower (as in the core's untangle tests), as OBJ text: the
+/// patch's 9 vertices are the ones below y = -0.005.
+fn crossed_strip_obj() -> String {
+    let (nu, nv, e) = (30u32, 10u32, 0.02f32);
+    let w = nu + 1;
+    let mut t = String::new();
+    for v in 0..=nv {
+        for u in 0..=nu {
+            let dent = (22..=24).contains(&u) && (4..=6).contains(&v);
+            let p = if u <= 15 {
+                [u as f32 * e, 0.0, v as f32 * e]
+            } else {
+                [(30 - u) as f32 * e + 0.0033, if dent { -0.015 } else { 0.04 }, v as f32 * e + 0.0071]
+            };
+            t.push_str(&format!("v {} {} {}\n", p[0], p[1], p[2]));
+        }
+    }
+    for v in 0..nv {
+        for u in 0..nu {
+            let a = v * w + u + 1;
+            t.push_str(&format!("f {} {} {}\nf {} {} {}\n", a, a + 1, a + w + 1, a, a + w + 1, a + w));
+        }
+    }
+    t
+}
+
+/// With untangle, the reply's at_rest, rest_frame and rms_speed are the
+/// run's: a strip that settles (no gravity, all but the pushed patch
+/// pinned) is reported at rest and not warned about as still moving,
+/// though the untangle moved it; and its crossings after (check_crossings)
+/// are the untangle's after.
+#[test]
+fn untangle_keeps_the_runs_rest_in_the_reply() {
+    let sim = |extra: Value| {
+        let mut s = Session::new();
+        ok(&mut s, json!({"op":"import_obj","name":"cloth","data":crate::io::base64::encode(crossed_strip_obj().as_bytes())}));
+        let mut cmd = json!({"op":"cloth_simulate","object":"cloth","frames":48,"gravity":[0,0,0],"self_collision":true,
+            "pin":{"in_box":{"min":[-1,-0.005,-1],"max":[1,1,1]},"domain":"vertices"}});
+        for (k, v) in extra.as_object().unwrap() {
+            cmd[k] = v.clone();
+        }
+        ok(&mut s, cmd)
+    };
+    let plain = sim(json!({}));
+    assert_eq!(plain["cloth"]["pinned"], 341 - 9, "{plain}");
+    assert_eq!(plain["cloth"]["at_rest"], true, "{plain}");
+    let r = sim(json!({"untangle":true,"check_crossings":true}));
+    let (c, u) = (&r["cloth"], &r["cloth"]["untangle"]);
+    assert!(u["moved"].as_u64().unwrap() > 0 && u["after"].as_u64() < u["before"].as_u64(), "{u}");
+    assert_eq!(c["at_rest"], true, "{r}");
+    assert_eq!(c["rest_frame"], plain["cloth"]["rest_frame"], "{r}");
+    assert_eq!(c["rms_speed"], plain["cloth"]["rms_speed"], "{r}");
+    assert!(!r["warnings"].to_string().contains("still moving"), "{r}");
+    // The crossing check after the call sees what the untangle left.
+    assert_eq!(c["crossings"]["after"], u["after"], "{r}");
+    assert_eq!(c["crossings"]["complete"], true, "{r}");
+    // self_exclusion without self_collision does nothing, and says so.
+    let mut s = Session::new();
+    table_cloth(&mut s, 4, 0.4);
+    let r = ok(&mut s, json!({"op":"cloth_simulate","object":"cloth","frames":2,"self_exclusion":"rest"}));
+    assert!(r["warnings"].to_string().contains("self_exclusion does nothing with self_collision off"), "{r}");
 }
 
 /// The memory refusal names self_exclusion or untangle when theirs is the

@@ -3179,9 +3179,11 @@ layers meeting at one place, or a mesh much finer along one direction
 than its contact distance) a layer can still pass through. `rest` costs
 more time, charged to the call's budgets: on the crease benchmark
 (one boat VM, paired runs, native / wasm) the shirt's drape takes 1.16 /
-1.14x the time per frame of `rings`, the sheet's 1.46 / 1.52x, settling
-about 1x; its candidate lists take no more memory than the rings' on
-even sheets.
+1.14x the time per frame of `rings`, the sheet's 1.46 / 1.52x; its
+candidate lists take no more memory than the rings' on even sheets. A
+pair left out by the cap also loses its side history, so a crossing made
+while it is out can be held as its side at the next build. With
+`self_collision` off, `self_exclusion` does nothing (a warning says so).
 
 `untangle: true` untangles the cloth after the run where it has passed
 through itself (`meshforge::ops::cloth::ClothSim::untangle`): in rounds,
@@ -3192,7 +3194,9 @@ colliders; pins never move, the step keeps its best round, and a step
 that gains nothing changes nothing. The reply's `untangle: {before,
 before_complete, after, complete, rounds, moved, max_move}` counts
 crossing triangle pairs (faces fanned) before and after, with a warning
-if any are left. It is a fallback, not a cure: on the crease benchmark
+if any are left. `at_rest`, `rest_frame` and `rms_speed` still describe
+the run before the untangle (it stops the vertices it moves, so a later
+run starts from rest there). It is a fallback, not a cure: on the crease benchmark
 it clears a patch pushed through a folded strip but leaves 14 of the
 shirt's 45 crossings after a `rings` drape; `self_exclusion: "rest"`
 prevents them. Its scans and passes count in the work budget and its
@@ -3518,7 +3522,10 @@ than 64 regions, or given without `target_object`), `union_colliders` (not a lis
 `self_collision`, + 1 with `target_object`) x frames x substeps (plus the colliders' and the target's triangles,
 128 per vertex with `self_collision`, and each moving collider's
 triangles x frames x substeps for its refits) is over 2^28
-(simulate fewer frames per call: the cloth keeps its shape between calls),
+(simulate fewer frames per call: the cloth keeps its shape between calls;
+field `frames`, or `check_crossings`, `self_exclusion` or `untangle`
+when that extra's work is the largest part, and the hint names each
+extra's work and how to leave it off),
 or (`limit_kind` `cloth_memory`; field `object` or `colliders`, whichever
 needs more) when the estimated heap (768 bytes per cloth vertex, 1792
 more with `self_collision`, 28 more per vertex and collider, 448 per

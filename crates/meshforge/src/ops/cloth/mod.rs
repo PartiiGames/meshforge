@@ -274,13 +274,17 @@ pub enum SelfExclusion {
     /// triangles are left out. More candidate pairs (each vertex has its
     /// nearby triangles in its list), so self-collision costs more (on
     /// the crease benchmark 1.15 to 1.5x the ring exclusion's time per
-    /// frame while draping, about the same once settled). A vertex keeps at most [`SELF_REST_CANDIDATES`] candidates, the
-    /// nearest when its list is built, which bounds memory and work on any
-    /// mesh. Where more triangles than that are within reach (a vertex
-    /// where many layers meet, or a mesh far finer along one direction
-    /// than its contact edge, like a fan of long slivers), the farther ones
-    /// are not contacts until the next build, and a layer can pass through
-    /// there.
+    /// frame while draping). A vertex keeps at most
+    /// [`SELF_REST_CANDIDATES`] candidates, the nearest when its list is
+    /// built, which bounds memory and work on any mesh. Where more
+    /// triangles than that are within reach (a vertex where many layers
+    /// meet, or a mesh far finer along one direction than its contact
+    /// edge, like a fan of long slivers), the farther ones are not
+    /// contacts until the next build, and a layer can pass through there.
+    /// A pair the cap leaves out also loses its side history (which side
+    /// of the triangle the vertex was on), so if the vertex crosses the
+    /// triangle while the pair is out, the next build that takes the pair
+    /// back records the crossed side as its own and holds it there.
     Rest,
 }
 
@@ -1623,6 +1627,12 @@ impl ClothSim {
     /// The frame the cloth came to rest at, if it has.
     pub fn rest_frame(&self) -> Option<u32> {
         self.rest_frame
+    }
+
+    /// The RMS speed of the free vertices over the last frame (m/s), as
+    /// [`ClothReport::rms_speed`] gives it.
+    pub fn rms_speed(&self) -> f32 {
+        self.rms_speed
     }
 
     /// Numbers of stretch/shear, bending and attachment constraints, and of
