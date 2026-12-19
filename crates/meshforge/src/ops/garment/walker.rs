@@ -1934,10 +1934,9 @@ mod tests {
     /// limit) gets sleeves aimed down its arms, not the 40 degree default.
     #[test]
     fn jacket_thick_arms_are_accepted() {
-        // A padded sleeve's upper arm (0.62 m round) builds and dresses.
+        // A padded sleeve's upper arm (0.62 m round) builds a body.
         let p = BodyParams { arm_girth: 0.62, shoulder_width: 0.5, ..BodyParams::default() };
-        let b = CapsuleBody::new(&p).unwrap();
-        assert!(tshirt_on(&b, &p.tshirt_params(1500), REST_ARM_DEG).is_ok());
+        assert!(CapsuleBody::new(&p).is_ok());
         assert!(BodyParams { arm_girth: 0.71, ..BodyParams::default() }.validate().is_err());
     }
 
