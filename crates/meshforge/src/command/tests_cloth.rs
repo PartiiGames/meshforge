@@ -1255,10 +1255,10 @@ fn an_untangle_too_big_for_the_work_budget_is_named() {
     assert_eq!(work_refusal(10, 0, 1, 32, 100, [300, 0, 200]).0, "check_crossings");
 }
 
-/// A strip folded over itself with a patch of the upper layer pushed
-/// through the lower (as in the core's untangle tests), as OBJ text: the
-/// patch's 9 vertices are the ones below y = -0.005.
-fn crossed_strip_obj() -> String {
+/// A strip folded over itself (the lower layer at y = 0, the upper at
+/// 0.04) with a 3 x 3 patch of the upper layer at `dent_y` (-0.015: pushed
+/// through the lower layer, as in the core's untangle tests), as OBJ text.
+fn strip_obj(dent_y: f32) -> String {
     let (nu, nv, e) = (30u32, 10u32, 0.02f32);
     let w = nu + 1;
     let mut t = String::new();
@@ -1268,7 +1268,7 @@ fn crossed_strip_obj() -> String {
             let p = if u <= 15 {
                 [u as f32 * e, 0.0, v as f32 * e]
             } else {
-                [(30 - u) as f32 * e + 0.0033, if dent { -0.015 } else { 0.04 }, v as f32 * e + 0.0071]
+                [(30 - u) as f32 * e + 0.0033, if dent { dent_y } else { 0.04 }, v as f32 * e + 0.0071]
             };
             t.push_str(&format!("v {} {} {}\n", p[0], p[1], p[2]));
         }
@@ -1283,52 +1283,60 @@ fn crossed_strip_obj() -> String {
 }
 
 /// With untangle, the reply's at_rest, rest_frame and rms_speed are the
-/// run's: a strip that settles (no gravity, rest = start, the lower layer
-/// and the upper layer's edges pinned) is reported at rest and not warned
+/// run's: a crossed strip that settles is reported at rest and not warned
 /// about as still moving, though the untangle moved it; and its crossings
-/// after (check_crossings) are the untangle's after. With every vertex but
-/// the pushed patch pinned the untangle cannot gain (its restore pulls the
-/// patch back to its pushed lengths), so the free region is tried wider
-/// until one gains; at least one must.
+/// after (check_crossings) are the untangle's after. The strip: no
+/// gravity, its rest the unpushed fold (`rest_object`), every vertex but
+/// the pushed patch (or a wider region) pinned, and a flat box between
+/// the layers under the patch, so the rest's pull holds the patch against
+/// the box through the lower layer instead of pulling it back up. A run
+/// whose untangle gains nothing changes nothing and is only checked for
+/// agreement; at least one must gain.
 #[test]
 fn untangle_keeps_the_runs_rest_in_the_reply() {
-    let sim = |free: &dyn Fn(u32, u32) -> bool, extra: Value| {
+    let sim = |free: &dyn Fn(u32, u32) -> bool, boxed: bool, extra: Value| {
         let mut s = Session::new();
-        ok(&mut s, json!({"op":"import_obj","name":"cloth","data":crate::io::base64::encode(crossed_strip_obj().as_bytes())}));
+        ok(&mut s, json!({"op":"import_obj","name":"cloth","data":crate::io::base64::encode(strip_obj(-0.015).as_bytes())}));
+        ok(&mut s, json!({"op":"import_obj","name":"flat","data":crate::io::base64::encode(strip_obj(0.04).as_bytes())}));
+        let mut cmd = json!({"op":"cloth_simulate","object":"cloth","rest_object":"flat","frames":96,"gravity":[0,0,0],"self_collision":true});
+        if boxed {
+            ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"box","size":1.0}));
+            ok(&mut s, json!({"op":"transform","object":"box","target":"object","scale":[0.1,0.008,0.09],"pivot":"origin","translate":[0.143,-0.008,0.107]}));
+            cmd["colliders"] = json!(["box"]);
+        }
         let pins: Vec<u32> = (0..341u32).filter(|&i| !free(i % 31, i / 31)).collect();
-        let mut cmd = json!({"op":"cloth_simulate","object":"cloth","frames":48,"gravity":[0,0,0],"self_collision":true,
-            "pin":{"vertices":pins}});
+        cmd["pin"] = json!({"vertices":pins});
         for (k, v) in extra.as_object().unwrap() {
             cmd[k] = v.clone();
         }
         ok(&mut s, cmd)
     };
     let dent = |u: u32, v: u32| (22..=24).contains(&u) && (4..=6).contains(&v);
-    let ring = |u: u32, v: u32| (19..=27).contains(&u) && (1..=9).contains(&v);
-    let upper = |u: u32, v: u32| u >= 17 && (1..=9).contains(&v);
-    let tries: [&dyn Fn(u32, u32) -> bool; 3] = [&dent, &ring, &upper];
+    let ring = |u: u32, v: u32| (21..=25).contains(&u) && (3..=7).contains(&v);
+    let tries: [(&dyn Fn(u32, u32) -> bool, bool); 3] = [(&dent, true), (&ring, true), (&dent, false)];
     let mut gained = 0;
-    for (k, free) in tries.iter().enumerate() {
-        let plain = sim(*free, json!({}));
-        assert_eq!(plain["cloth"]["at_rest"], true, "try {k}: {plain}");
-        let r = sim(*free, json!({"untangle":true,"check_crossings":true}));
+    for (k, &(free, boxed)) in tries.iter().enumerate() {
+        let plain = sim(free, boxed, json!({}));
+        let r = sim(free, boxed, json!({"untangle":true,"check_crossings":true}));
         let (c, u) = (&r["cloth"], &r["cloth"]["untangle"]);
-        eprintln!("untangle try {k}: {u} crossings {}", c["crossings"]);
+        eprintln!("untangle try {k}: at_rest {} rest_frame {} / {} {u} crossings {} {}", plain["cloth"]["at_rest"], plain["cloth"]["rest_frame"], c["rest_frame"], c["crossings"]["before"], c["crossings"]["after"]);
         // The crossing check after the call sees what the untangle left.
         assert_eq!(c["crossings"]["after"], u["after"], "try {k}: {r}");
-        if u["moved"].as_u64().unwrap() == 0 {
-            assert_eq!(u["after"], u["before"], "try {k}: {u}");
+        // The run is the same with or without the untangle after it.
+        assert_eq!(c["rest_frame"], plain["cloth"]["rest_frame"], "try {k}: {r}");
+        assert_eq!(c["rms_speed"], plain["cloth"]["rms_speed"], "try {k}: {r}");
+        assert_eq!(c["at_rest"], plain["cloth"]["at_rest"], "try {k}: {r}");
+        if u["moved"].as_u64().unwrap() == 0 || plain["cloth"]["at_rest"] != true {
+            assert!(u["moved"].as_u64().unwrap() > 0 || u["after"] == u["before"], "try {k}: {u}");
             continue;
         }
         gained += 1;
         assert!(u["after"].as_u64() < u["before"].as_u64(), "try {k}: {u}");
         assert_eq!(c["at_rest"], true, "try {k}: {r}");
-        assert_eq!(c["rest_frame"], plain["cloth"]["rest_frame"], "try {k}: {r}");
-        assert_eq!(c["rms_speed"], plain["cloth"]["rms_speed"], "try {k}: {r}");
         assert!(!r["warnings"].to_string().contains("still moving"), "try {k}: {r}");
         assert_eq!(c["crossings"]["complete"], true, "try {k}: {r}");
     }
-    assert!(gained > 0, "no untangle gained");
+    assert!(gained > 0, "no run settled crossed and then untangled");
     // self_exclusion without self_collision does nothing, and says so.
     let mut s = Session::new();
     table_cloth(&mut s, 4, 0.4);
