@@ -225,8 +225,9 @@ pub fn dissolve_edges(mesh: &mut Mesh, edges: &[EdgeId]) -> DissolveResult {
 /// Takes two-edge vertices out of the outlines of their faces (their two
 /// edges join), all in one rebuild of the faces they touch. A vertex stays
 /// if a face would drop below 3 corners or its joined edge already exists.
-/// Returns the vertices removed.
-fn drop_two_edge_verts(mesh: &mut Mesh, cands: &[VertId]) -> usize {
+/// Returns the vertices removed; rebuilt faces in `kept` are replaced by
+/// their new ids.
+fn drop_two_edge_verts(mesh: &mut Mesh, cands: &[VertId], kept: &mut [FaceId]) -> usize {
     let nv = mesh.v_he.len();
     let mut cand = vec![false; nv];
     for &v in cands {
@@ -331,7 +332,7 @@ fn drop_two_edge_verts(mesh: &mut Mesh, cands: &[VertId]) -> usize {
     for &f in &faces {
         mesh.delete_face(FaceId(f), false).expect("live face");
     }
-    let mut added = Vec::with_capacity(plans.len());
+    let mut added: Vec<FaceId> = Vec::with_capacity(plans.len());
     for (f, vs, src) in &plans {
         match mesh.add_face(vs) {
             Ok(nf) => {
@@ -344,14 +345,20 @@ fn drop_two_edge_verts(mesh: &mut Mesh, cands: &[VertId]) -> usize {
                 for nf in added {
                     mesh.delete_face(nf, false).expect("just added");
                 }
-                for (f, vs, src) in &originals {
-                    let nf = mesh.add_face(vs).expect("the original outline");
-                    copy_face_values(mesh, *f, nf, src);
-                }
+                let back: Vec<FaceId> = originals
+                    .iter()
+                    .map(|(f, vs, src)| {
+                        let nf = mesh.add_face(vs).expect("the original outline");
+                        copy_face_values(mesh, *f, nf, src);
+                        nf
+                    })
+                    .collect();
+                remap_faces(&faces, &back, kept);
                 return 0;
             }
         }
     }
+    remap_faces(&faces, &added, kept);
     let mut n = 0;
     for v in gone {
         if mesh.is_vertex_alive(v) && mesh.vertex_halfedge(v).is_none() {
@@ -360,6 +367,16 @@ fn drop_two_edge_verts(mesh: &mut Mesh, cands: &[VertId]) -> usize {
         }
     }
     n
+}
+
+/// Replaces each face of `kept` found in `old` (sorted) by the face at the
+/// same place in `new`.
+fn remap_faces(old: &[u32], new: &[FaceId], kept: &mut [FaceId]) {
+    for k in kept.iter_mut() {
+        if let Ok(i) = old.binary_search(&k.0) {
+            *k = new[i];
+        }
+    }
 }
 
 /// Copies face `f`'s face values onto `nf` and the corner values of the
@@ -421,7 +438,7 @@ pub fn dissolve_verts(mesh: &mut Mesh, verts: &[VertId]) -> DissolveResult {
         res.removed_faces += r.removed_faces;
         res.skipped += r.skipped;
     }
-    let dropped = drop_two_edge_verts(mesh, &two);
+    let dropped = drop_two_edge_verts(mesh, &two, &mut res.faces);
     res.skipped += two.len() - dropped;
     res.faces.retain(|&f| mesh.is_face_alive(f));
     res.removed_vertices = (mesh.dead_v - before_dead) as usize;
@@ -554,7 +571,7 @@ pub fn limited_dissolve(mesh: &mut Mesh, angle_limit: f32) -> DissolveResult {
             length(d1) > 0.0 && length(d2) > 0.0 && dot(d1, d2) > 0.0 && angle(d1, d2) < angle_limit
         })
         .collect();
-    drop_two_edge_verts(mesh, &straight);
+    drop_two_edge_verts(mesh, &straight, &mut res.faces);
     res.faces.retain(|&f| mesh.is_face_alive(f));
     res.removed_vertices += (mesh.dead_v - before_dead) as usize;
     res
