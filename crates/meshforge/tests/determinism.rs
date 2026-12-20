@@ -622,6 +622,11 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // the_armless_pin_goes_through_untangle): native and wasm32 (bench-weights --det-hash under node), with
     // and without rayon.
     ("garment/armless", 0x3d39cfa1441b2837, 0x3d39cfa1441b2837),
+    // The wave-2 edit commands (smooth, symmetrize, convex_hull, spin,
+    // screw, triangulate, tris_to_quads, separate) on libm/IEEE-only
+    // inputs: native and wasm32 (bench-weights --det-hash under node, boat
+    // bx_ntz29yud at 9f66fd4), with and without rayon.
+    ("edit/wave2", 0xcff83ca6cc540fdd, 0xcff83ca6cc540fdd),
 ];
 
 fn expected(name: &str) -> Option<u64> {
