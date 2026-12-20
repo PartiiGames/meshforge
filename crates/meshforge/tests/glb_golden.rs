@@ -4,7 +4,8 @@
 //!
 //! FNV-1a 64 over the whole file, through the command API (`export_glb`)
 //! and the library (`gltf::export_glb`). Native targets only (the pinned
-//! value came from the exporter before shape keys existed). A change to
+//! values came from main 81e7986, before shape keys existed:
+//! the same test run there gives the same bytes). A change to
 //! the constant must be deliberate: rerun with
 //! `MESHFORGE_PRINT_HASHES=1 -- --nocapture` and paste.
 #![cfg(all(feature = "command", not(target_arch = "wasm32")))]
@@ -15,9 +16,9 @@ use serde_json::{json, Value};
 
 /// Session `export_glb` of a cube with a material, a smooth sphere and a
 /// cylinder.
-const SESSION_GLB: u64 = 0;
+const SESSION_GLB: u64 = 0x1f90_231b_70d9_a472;
 /// Library `export_glb` of the same three meshes as one scene.
-const SCENE_GLB: u64 = 0;
+const SCENE_GLB: u64 = 0x46cf_71ad_778d_212b;
 
 fn fnv(bytes: &[u8]) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
