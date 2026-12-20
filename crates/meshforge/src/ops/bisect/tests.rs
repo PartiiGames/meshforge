@@ -408,3 +408,56 @@ proptest! {
         prop_assert!((volume(&a) + volume(&b) - full).abs() < 1e-3 * full.abs());
     }
 }
+
+#[test]
+fn cuts_through_a_concave_prism_keep_it_closed_with_its_volume() {
+    // A comb-shaped prism (the n-gon above, extruded by 1): its top and
+    // bottom are concave n-gons the plane crosses several times, also
+    // through vertices (threshold 0, as the fuzz `cut` crash at 33ca100
+    // had). Splitting a flat face keeps its area vector exactly, so only
+    // the new vertices moving onto the plane may change the volume
+    // (rounding).
+    let base: [[f32; 2]; 8] = [
+        [0.0, 0.0],
+        [5.0, 0.0],
+        [5.0, 3.0],
+        [4.0, 3.0],
+        [4.0, 1.0],
+        [1.0, 1.0],
+        [1.0, 3.0],
+        [0.0, 3.0],
+    ];
+    let mut p: Vec<Point3> = base.iter().map(|q| [q[0], q[1], 0.0]).collect();
+    p.extend(base.iter().map(|q| [q[0], q[1], 1.0]));
+    let mut faces: Vec<Vec<u32>> = vec![(0..8).rev().collect(), (8..16).collect()];
+    for i in 0..8u32 {
+        let j = (i + 1) % 8;
+        faces.push(vec![i, j, j + 8, i + 8]);
+    }
+    let planes: [(Point3, Vec3); 6] = [
+        ([0.0, 1.5, 0.0], [0.0, 1.0, 0.0]),
+        ([0.0, 1.0, 0.0], [0.0, 1.0, 0.0]),
+        ([4.0, 1.0, 0.5], [1.0, 1.0, 0.3]),
+        ([1.0, 1.0, 0.5], [-1.0, -1.0, -1.0]),
+        ([2.5, 2.0, 0.5], [0.2, -1.0, 0.7]),
+        ([0.5, 0.5, 0.25], [0.0, 0.3, 1.0]),
+    ];
+    for (point, normal) in planes {
+        let mut m = Mesh::from_polygons(&p, &faces).unwrap();
+        let v0 = volume(&m);
+        assert!((v0 - 9.0).abs() < 1e-9, "{v0}");
+        let o = BisectOptions {
+            threshold: 0.0,
+            ..opts(false, false, false)
+        };
+        let r = bisect(&mut m, point, normal, &o).unwrap();
+        m.validate().unwrap();
+        assert!(closed(&m), "{point:?} {normal:?}");
+        assert_eq!(r.unsplit_faces, 0, "{point:?} {normal:?}");
+        let v = volume(&m);
+        assert!(
+            (v - v0).abs() < 1e-5,
+            "{point:?} {normal:?}: volume {v0} -> {v}"
+        );
+    }
+}

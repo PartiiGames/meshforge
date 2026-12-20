@@ -42,6 +42,10 @@ fn obj(m: &meshforge::Mesh) -> String {
 }
 
 /// True if every face lies in its own plane (within 1e-6 of the mesh size).
+/// A face with a zero Newell normal (its outline's area vector cancels, as
+/// a skew outline around a symmetric shape can after dissolves) has no
+/// plane: it does not count as flat, since its triangulated volume then
+/// depends on where its outline is split.
 fn planar(m: &meshforge::Mesh) -> bool {
     let s = m
         .bounding_box()
@@ -51,10 +55,12 @@ fn planar(m: &meshforge::Mesh) -> bool {
     m.faces().all(|f| {
         let n = m.face_normal(f);
         let c = m.face_centroid(f);
-        m.face_vertices(f).all(|v| {
-            let p = m.position(v);
-            ((p[0] - c[0]) * n[0] + (p[1] - c[1]) * n[1] + (p[2] - c[2]) * n[2]).abs() <= 1e-6 * s
-        })
+        n != [0.0; 3]
+            && m.face_vertices(f).all(|v| {
+                let p = m.position(v);
+                ((p[0] - c[0]) * n[0] + (p[1] - c[1]) * n[1] + (p[2] - c[2]) * n[2]).abs()
+                    <= 1e-6 * s
+            })
     })
 }
 
@@ -110,7 +116,11 @@ fuzz_target!(|data: &[u8]| {
                     let n: usize = loops.iter().map(|&h| m.loop_halfedges(h).count()).sum();
                     let r = fill_fan(&mut m, &loops).expect("boundary loops");
                     assert!(r.faces.len() <= n, "{what}: fan made too many faces");
-                    assert_eq!(r.new_vertices.len() + r.unfilled, loops.len(), "{what}: fan centres");
+                    assert_eq!(
+                        r.new_vertices.len() + r.unfilled,
+                        loops.len(),
+                        "{what}: fan centres"
+                    );
                 }
                 1 => {
                     let span = if b.bool() { None } else { Some(1 + b.below(8)) };
@@ -180,8 +190,12 @@ fuzz_target!(|data: &[u8]| {
                     let pred = predict_bridge_faces_regions(&m, &fs, o.cuts);
                     let snapshot = m.num_faces();
                     match bridge_faces(&mut m, &fs, &o) {
-                        Ok(_) => assert!(m.num_faces() as u64 <= pred, "{what}: bridge_faces count"),
-                        Err(_) => assert_eq!(m.num_faces(), snapshot, "{what}: refusal changed the mesh"),
+                        Ok(_) => {
+                            assert!(m.num_faces() as u64 <= pred, "{what}: bridge_faces count")
+                        }
+                        Err(_) => {
+                            assert_eq!(m.num_faces(), snapshot, "{what}: refusal changed the mesh")
+                        }
                     }
                 }
             }
