@@ -170,10 +170,15 @@ fn at_v0(m: &Mesh, n: &[Vec3]) -> Vec3 {
 #[test]
 fn weighted_area_matches_blender_probe() {
     let m = corner_fan(1.0, 2.0, 3.0);
-    let cases: [(u32, Vec3); 7] = [
+    // 51 and 52 follow 50 / weight; from 53 on 2 / (weight - 50) is the
+    // smaller factor (the min switch in the module docs).
+    let cases: [(u32, Vec3); 10] = [
         (10, [0.114175, 0.285413, 0.951580]),
         (25, [0.514498, 0.514522, 0.685973]),
         (50, [0.857149, 0.428536, 0.285748]),
+        (51, [0.862924, 0.422979, 0.276498]),
+        (52, [0.868380, 0.417473, 0.267643]),
+        (53, [0.939467, 0.313115, 0.139144]),
         (55, [0.979251, 0.195816, 0.052181]),
         (75, [0.999199, 0.039970, 0.002109]),
         (99, [0.999791, 0.020420, 0.000575]),
@@ -516,19 +521,35 @@ fn transfer_from_sphere_is_radial() {
     set_flat(&mut src, None, false);
     let mut t = Mesh::uv_sphere(0.9, 13, 7);
     let n = nearest_surface_normals(&t, &src);
-    for v in t.vertices() {
-        let r = normalize(t.position(v));
-        assert!(dot(n[v.index()], r) > 0.999, "{v:?}");
+    assert_eq!(n.len(), t.halfedge_slots());
+    for f in t.faces() {
+        for h in t.face_halfedges(f) {
+            let r = normalize(t.position(t.from_vertex(h)));
+            assert!(dot(n[h.index()], r) > 0.999, "{h:?}");
+        }
     }
-    let per: Vec<Vec3> = (0..t.halfedge_slots())
-        .map(|h| n[t.he[h].from as usize % n.len()])
-        .collect();
-    let k = set_custom_normals(&mut t, None, |h| per[h.index()]);
+    let k = set_custom_normals(&mut t, None, |h| n[h.index()]);
     assert_eq!(k, t.num_halfedges());
     // An empty source gives zeros (the corners then keep their normals).
     assert!(nearest_surface_normals(&t, &Mesh::new())
         .iter()
         .all(|x| *x == [0.0; 3]));
+}
+
+/// Per corner: a cube's corners copy the source cube's hard edges (each
+/// corner finds the source face on its own side), not one blend per vertex.
+#[cfg(feature = "command")]
+#[test]
+fn transfer_is_per_corner_and_keeps_hard_edges() {
+    let src = Mesh::cube(1.0);
+    let t = Mesh::cube(0.98);
+    let n = nearest_surface_normals(&t, &src);
+    for f in t.faces() {
+        let fnrm = t.face_normal(f);
+        for h in t.face_halfedges(f) {
+            assert!(dot(n[h.index()], fnrm) > 0.9999, "{h:?}: {:?} vs {fnrm:?}", n[h.index()]);
+        }
+    }
 }
 
 #[test]
@@ -575,4 +596,44 @@ fn whole_flip_in_place_moves_corner_layers() {
         assert_eq!(m.he, before.he);
         assert_eq!(m.cattrs, before.cattrs);
     }
+}
+
+/// Two quads that meet along a border at the same positions: wound
+/// consistently they are separate shells and stay so (no weld); wound in
+/// conflict (a half-edge mesh cannot join them) they are welded once the
+/// second one turns.
+#[test]
+fn recalculate_welds_only_conflicting_borders() {
+    let pos = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [2.0, 1.0, 0.0],
+        [1.0, 1.0, 0.0],
+    ];
+    let touching = Mesh::from_polygons(&pos, &[[0u32, 1, 2, 3], [4, 5, 6, 7]]).unwrap();
+    assert_eq!(touching.num_vertices(), 8);
+    assert_eq!(winding_conflicts(&touching), 0);
+    let mut m = touching.clone();
+    let r = recalculate_normals(&mut m, false, None);
+    assert_eq!((r.flipped, r.regions), (0, 2), "{r:?}");
+    assert_eq!(m.num_vertices(), 8, "separate shells stay separate");
+    let mut m = touching.clone();
+    flip_faces(&mut m, None);
+    assert_eq!(m.num_vertices(), 8);
+    let mut m = touching;
+    let r = flip_faces(&mut m, Some(&[FaceId::new(1)]));
+    assert_eq!(m.num_vertices(), 8, "a partial flip welds nothing: {r:?}");
+    // In conflict: the second quad wound the other way.
+    let conflict = Mesh::from_polygons(&pos, &[[0u32, 1, 2, 3], [7, 6, 5, 4]]).unwrap();
+    assert_eq!(winding_conflicts(&conflict), 1);
+    let mut m = conflict;
+    let r = recalculate_normals(&mut m, false, None);
+    assert_eq!((r.flipped, r.regions, r.dropped), (1, 1, 0), "{r:?}");
+    assert_eq!(m.num_vertices(), 6, "welded along the shared border");
+    assert_eq!(winding_conflicts(&m), 0);
+    m.validate().unwrap();
 }

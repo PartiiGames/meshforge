@@ -16,7 +16,7 @@
 //! [`shading_normals`] turns the state into per-corner normals: corners are
 //! grouped into smooth fans across every interior edge that is neither
 //! sharp nor next to a flat face, each fan takes the angle-weighted mean of
-//! its faces' normals ([`corner_normals_with`]), and flat faces take their
+//! its faces' normals ([`corner_normals_with`](super::corner_normals_with)), and flat faces take their
 //! own normal.
 //!
 //! # Weighted normals
@@ -34,7 +34,9 @@
 //! larger. `weight` 100 keeps only the first rank and 1 only the last. The
 //! curve was measured on Blender 5.0.1 as a black box (corner normals of a
 //! three-face fan with known areas and angles, through the public Python
-//! API), not taken from its source.
+//! API), not taken from its source: at weights 51 and 52 the rank factor
+//! is 50 / weight (0.980, 0.962), at 53 and 54 it is 2 / (weight - 50)
+//! (0.667, 0.5), so the smaller of the two applies.
 //!
 //! # Winding
 //!
@@ -44,12 +46,14 @@
 //! centroid, or, for a flat region whose volume is zero, the way its
 //! first face (lowest id) already points, as Blender 5.0.1 does (measured
 //! through its Python API). [`flip_faces`] reverses faces. Faces are
-//! connected through edges and also through open borders whose vertices sit
-//! at exactly the same positions, so faces that an earlier import or flip
-//! cut apart along an inconsistently wound edge are joined again once their
-//! winding agrees.
+//! connected through edges and also through pairs of open borders at
+//! exactly the same positions that both faces traverse in the same
+//! direction (a half-edge mesh cannot join those, so an earlier import or
+//! flip cut them apart): they are welded again once their winding agrees.
+//! Borders that meet with consistent winding belong to shells that were
+//! separate on input and stay separate.
 
-use super::corner_normals::{corner_normals_with, NormalMode};
+use super::corner_normals::{corner_normals_fnorm, NormalMode};
 use super::util::{acos_fast, collect, fill_chunks};
 use crate::attr::{AttrData, AttrDomain, AttrLayers, NORMAL, SHARP_FACE, TANGENT};
 use crate::handles::{EdgeId, FaceId, HalfEdgeId, VertId};
@@ -62,8 +66,15 @@ pub fn has_shading(m: &Mesh) -> bool {
     m.attr(AttrDomain::Face, SHARP_FACE).is_some() || m.has_sharp()
 }
 
-/// Adds the [`SHARP_FACE`] layer (every face smooth) if it is missing.
-pub fn ensure_shading(m: &mut Mesh) {
+/// The angle (degrees) an object without shading state is auto smoothed
+/// at on export ([`ExportNormals::Object`](crate::io::gltf::ExportNormals)
+/// and [`effective_normals`]).
+pub const DEFAULT_AUTO_SMOOTH_DEG: f32 = 30.0;
+
+/// Adds the [`SHARP_FACE`] layer (every face smooth) if it is missing, and
+/// nothing else. Use [`ensure_shading`] to start shading state on an object
+/// without changing how it looks.
+pub fn add_shading_layer(m: &mut Mesh) {
     if m.attr(AttrDomain::Face, SHARP_FACE).is_none() {
         m.set_attr(
             AttrDomain::Face,
@@ -72,6 +83,103 @@ pub fn ensure_shading(m: &mut Mesh) {
         )
         .unwrap_or_else(|_| unreachable!("one value per face slot"));
     }
+}
+
+/// Starts shading state without changing the look. An object without
+/// shading state shows auto smooth at [`DEFAULT_AUTO_SMOOTH_DEG`]; this
+/// marks exactly the edges that auto smooth makes hard as sharp (the same
+/// test, so [`shading_normals`] then gives the same bits) and adds the
+/// [`SHARP_FACE`] layer, every face smooth. On an object that already has
+/// shading state it only adds a missing layer. Returns the edges marked.
+pub fn ensure_shading(m: &mut Mesh) -> usize {
+    if has_shading(m) {
+        add_shading_layer(m);
+        return 0;
+    }
+    let es = auto_hard_edges(m, DEFAULT_AUTO_SMOOTH_DEG);
+    for &e in &es {
+        m.set_sharp(e, true);
+    }
+    add_shading_layer(m);
+    es.len()
+}
+
+/// Auto smooth by angle: every face smooth, every sharp flag cleared
+/// unless `keep_sharp`, then the edges sharper than `angle_deg` (the test of
+/// [`edges_sharper_than`]) marked sharp. Returns how many edges it marked.
+pub fn shade_auto_smooth(m: &mut Mesh, angle_deg: f32, keep_sharp: bool) -> usize {
+    let fnorm = m.face_normals();
+    auto_smooth_fnorm(m, angle_deg, keep_sharp, &fnorm)
+}
+
+/// [`shade_auto_smooth`], then the resulting [`shading_normals`], with one
+/// face-normal pass for both. Returns the edges marked and the normals.
+pub fn shade_auto_smooth_normals(
+    m: &mut Mesh,
+    angle_deg: f32,
+    keep_sharp: bool,
+) -> (usize, Vec<Vec3>) {
+    let fnorm = m.face_normals();
+    let n = auto_smooth_fnorm(m, angle_deg, keep_sharp, &fnorm);
+    // Every face is smooth now: the sharp flags are the hard edges.
+    let out = corner_normals_fnorm(m, NormalMode::Smooth, &m.sharp, &fnorm);
+    (n, out)
+}
+
+fn auto_smooth_fnorm(m: &mut Mesh, angle_deg: f32, keep_sharp: bool, fnorm: &[Vec3]) -> usize {
+    set_flat(m, None, false);
+    if !keep_sharp {
+        m.clear_sharp();
+    }
+    // libm: the same bits on native and wasm32 (std calls the platform libm).
+    let c = libm::cosf(angle_deg.clamp(0.0, 180.0).to_radians());
+    let ne = m.he.len() / 2;
+    let he = &m.he;
+    let marks: Vec<bool> = collect(ne, |e| {
+        let (x, y) = (he[2 * e], he[2 * e + 1]);
+        x.from != DEAD
+            && x.face != NONE
+            && y.face != NONE
+            && dot(fnorm[x.face as usize], fnorm[y.face as usize]) + 1e-6 < c
+    });
+    if m.sharp.is_empty() {
+        let n = marks.iter().filter(|&&b| b).count();
+        if n > 0 {
+            m.sharp = marks;
+        }
+        return n;
+    }
+    if m.sharp.len() < ne {
+        m.sharp.resize(ne, false);
+    }
+    let mut n = 0;
+    for (s, &b) in m.sharp.iter_mut().zip(&marks) {
+        if b && !*s {
+            *s = true;
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Edges that [`NormalMode::Auto`] with `angle_deg` makes hard: interior
+/// edges whose face normals differ by more than the angle, by the very test
+/// [`corner_normals`](super::corner_normals) uses.
+pub fn auto_hard_edges(m: &Mesh, angle_deg: f32) -> Vec<EdgeId> {
+    let fnorm = m.face_normals();
+    let c = angle_deg.clamp(0.0, 180.0).to_radians().cos();
+    m.edges()
+        .filter(|&e| {
+            let (f1, f2) = (m.he[2 * e.index()].face, m.he[2 * e.index() + 1].face);
+            f1 != NONE && f2 != NONE && dot(fnorm[f1 as usize], fnorm[f2 as usize]) + 1e-6 < c
+        })
+        .collect()
+}
+
+/// Removes shading state: the [`SHARP_FACE`] layer and every sharp flag.
+pub fn clear_shading(m: &mut Mesh) {
+    m.remove_attr(AttrDomain::Face, SHARP_FACE);
+    m.clear_sharp();
 }
 
 /// True if face `f` is flat-shaded (its [`SHARP_FACE`] value is non-zero).
@@ -84,10 +192,17 @@ fn flat_layer(m: &Mesh) -> Option<&[i32]> {
         .and_then(|a| a.as_i32())
 }
 
-/// Sets faces flat (`flat = true`) or smooth; `None` = every face. Adds the
-/// shading layer if needed. Returns how many faces changed.
+/// Sets faces flat (`flat = true`) or smooth; `None` = every face. With
+/// `faces`, an object without shading state first gets it by
+/// [`ensure_shading`] (so the other faces keep their look); for the whole
+/// object only the layer is added (every face is set anyway). Returns how
+/// many faces changed.
 pub fn set_flat(m: &mut Mesh, faces: Option<&[FaceId]>, flat: bool) -> usize {
-    ensure_shading(m);
+    if faces.is_some() {
+        ensure_shading(m);
+    } else {
+        add_shading_layer(m);
+    }
     if faces.is_none() && m.dead_f == 0 {
         // Every face slot is alive: count, then fill.
         let l = m
@@ -137,20 +252,19 @@ pub fn edges_sharper_than(m: &Mesh, angle_deg: f32) -> Vec<EdgeId> {
 
 /// Hard edges of the shading state, by edge slot: sharp edges and every
 /// edge of a flat face. Empty when the mesh has neither (so
-/// [`corner_normals_with`] gives the plain mode's bits).
+/// [`corner_normals_with`](super::corner_normals_with) gives the plain mode's bits).
 pub fn hard_edges(m: &Mesh) -> Vec<bool> {
     let flat = flat_layer(m).filter(|l| l.iter().any(|&x| x != 0));
-    if flat.is_none() && m.sharp.is_empty() {
-        return Vec::new();
-    }
+    let Some(flat) = flat else {
+        // Sharp edges alone: the flags are the hard edges (short is fine).
+        return m.sharp.clone();
+    };
     let ne = m.he.len() / 2;
     let flat_face = |h: usize| {
         let x = m.he[h];
-        x.from != DEAD && x.face != NONE && flat.is_some_and(|l| l[x.face as usize] != 0)
+        x.from != DEAD && x.face != NONE && flat[x.face as usize] != 0
     };
-    (0..ne)
-        .map(|e| m.sharp_raw(e) || flat_face(2 * e) || flat_face(2 * e + 1))
-        .collect()
+    collect(ne, |e| m.sharp_raw(e) || flat_face(2 * e) || flat_face(2 * e + 1))
 }
 
 /// Per-corner normals (indexed by half-edge slot) of `mode` that also honour
@@ -158,10 +272,17 @@ pub fn hard_edges(m: &Mesh) -> Vec<bool> {
 /// normal. Without shading state this is [`corner_normals`](super::corner_normals)
 /// bit for bit.
 pub fn shaded_corner_normals(m: &Mesh, mode: NormalMode) -> Vec<Vec3> {
-    let hard = hard_edges(m);
-    let mut out = corner_normals_with(m, mode, &hard);
-    if let Some(l) = flat_layer(m).filter(|l| l.iter().any(|&x| x != 0)) {
-        let fnorm = m.face_normals();
+    shaded_fnorm(m, mode, &m.face_normals())
+}
+
+/// [`shaded_corner_normals`] given the face normals.
+fn shaded_fnorm(m: &Mesh, mode: NormalMode, fnorm: &[Vec3]) -> Vec<Vec3> {
+    let flat = flat_layer(m).filter(|l| l.iter().any(|&x| x != 0));
+    let mut out = match flat {
+        None => corner_normals_fnorm(m, mode, &m.sharp, fnorm),
+        Some(_) => corner_normals_fnorm(m, mode, &hard_edges(m), fnorm),
+    };
+    if let Some(l) = flat {
         for (h, n) in out.iter_mut().enumerate() {
             let x = m.he[h];
             if x.from != DEAD && x.face != NONE && l[x.face as usize] != 0 {
@@ -178,11 +299,21 @@ pub fn shading_normals(m: &Mesh) -> Vec<Vec3> {
     shaded_corner_normals(m, NormalMode::Smooth)
 }
 
-/// The normals an object shows, per corner: its custom normals (a corner or
-/// vertex [`NORMAL`] layer) if it has them, else its shading state's
-/// ([`shading_normals`]), else auto smooth at 30 degrees (the export
-/// default of an object without shading).
+/// The normals an object shows, per corner, exactly as the default glTF
+/// export ([`ExportNormals::Object`](crate::io::gltf::ExportNormals))
+/// writes them: with shading state, its custom normals (a corner or vertex
+/// [`NORMAL`] layer) if it has them, else [`shading_normals`]; without
+/// shading state, auto smooth at [`DEFAULT_AUTO_SMOOTH_DEG`] (stored normals
+/// that are not custom normals, such as an import's, are recomputed).
 pub fn effective_normals(m: &Mesh) -> Vec<Vec3> {
+    if !has_shading(m) {
+        return shaded_corner_normals(
+            m,
+            NormalMode::Auto {
+                angle_deg: DEFAULT_AUTO_SMOOTH_DEG,
+            },
+        );
+    }
     if let Some(c) = m.attr(AttrDomain::Corner, NORMAL).and_then(|a| a.as_vec3()) {
         return c.to_vec();
     }
@@ -198,11 +329,7 @@ pub fn effective_normals(m: &Mesh) -> Vec<Vec3> {
             })
             .collect();
     }
-    if has_shading(m) {
-        shading_normals(m)
-    } else {
-        shaded_corner_normals(m, NormalMode::Auto { angle_deg: 30.0 })
-    }
+    shading_normals(m)
 }
 
 // ---------------------------------------------------------------------------
@@ -474,15 +601,19 @@ pub fn set_custom_normals(
     n
 }
 
-/// Per vertex slot of `target`: the normal of `source`'s surface at the
-/// nearest point (the source's [`effective_normals`] interpolated across
-/// the nearest triangle of its nearest face). Zero for dead vertices or an
-/// empty source.
+/// Per corner (half-edge slot) of `target`: the normal of `source`'s
+/// surface near the corner, the source's [`effective_normals`] (per corner,
+/// so its hard edges stay hard) interpolated across its nearest triangle.
+/// Each corner looks from its vertex nudged a thousandth of the way towards
+/// its face's centroid, so the corners of a vertex on a crease each find
+/// the source face on their own side. Zero for boundary or dead half-edges
+/// and for an empty source.
 #[cfg(feature = "command")]
 pub fn nearest_surface_normals(target: &Mesh, source: &Mesh) -> Vec<Vec3> {
+    let nh = target.he.len();
     let tris = source.triangulate();
     if tris.is_empty() {
-        return vec![[0.0; 3]; target.vertex_slots()];
+        return vec![[0.0; 3]; nh];
     }
     let idx: Vec<[u32; 3]> = tris
         .iter()
@@ -490,11 +621,21 @@ pub fn nearest_surface_normals(target: &Mesh, source: &Mesh) -> Vec<Vec3> {
         .collect();
     let bvh = crate::weights::bvh::Bvh::new(&source.pos, &idx);
     let sn = effective_normals(source);
-    collect(target.vertex_slots(), |v| {
-        if target.v_he[v] == DEAD {
+    let centroid = collect(target.face_slots(), |f| {
+        if target.f_he[f] == DEAD {
+            [0.0; 3]
+        } else {
+            target.face_centroid(FaceId::new(f as u32))
+        }
+    });
+    collect(nh, |h| {
+        let x = target.he[h];
+        if x.from == DEAD || x.face == NONE {
             return [0.0; 3];
         }
-        let Some(hit) = bvh.closest_point(target.pos[v], f32::INFINITY) else {
+        let p = target.pos[x.from as usize];
+        let q = crate::math::add(p, scale(sub(centroid[x.face as usize], p), 1e-3));
+        let Some(hit) = bvh.closest_point(q, f32::INFINITY) else {
             return [0.0; 3];
         };
         let t = &tris[hit.tri as usize];
@@ -520,62 +661,111 @@ pub struct OrientResult {
     /// Set if the mesh was rebuilt (vertices welded along rejoined borders,
     /// every id renumbered); `None` if nothing changed.
     pub remap: Option<Remap>,
+    /// Faces the rebuild dropped as degenerate (fewer than three distinct
+    /// corners once rejoined borders were welded).
+    pub dropped: usize,
 }
 
-/// Representative vertex per slot: boundary vertices at exactly the same
-/// position share the lowest slot; others are themselves (`NONE` if dead).
+/// Representative vertex per slot (`NONE` if dead). Only open borders
+/// whose winding conflicts are welded: two border edges at exactly the same
+/// positions whose faces traverse them in the same direction (a half-edge
+/// mesh cannot join those, so an import or an earlier flip left them cut
+/// apart). Their end vertices share the lowest slot; every other vertex is
+/// itself, so shells that merely touch (borders at the same positions,
+/// wound consistently) stay separate.
 fn weld_reps(m: &Mesh) -> Vec<u32> {
     use std::collections::HashMap;
-    let mut map: HashMap<[u32; 3], u32, crate::hash::FxBuild> = HashMap::default();
-    (0..m.v_he.len())
-        .map(|v| {
-            let h = m.v_he[v];
-            if h == DEAD {
-                return NONE;
+    let nv = m.v_he.len();
+    let mut rep: Vec<u32> = (0..nv)
+        .map(|v| if m.v_he[v] == DEAD { NONE } else { v as u32 })
+        .collect();
+    let key = |v: u32| m.pos[v as usize].map(|x| (x + 0.0).to_bits());
+    // Border edges by their two end positions (unordered): the face
+    // half-edge (twin of the border half-edge) and its direction.
+    let mut by_pos: HashMap<([u32; 3], [u32; 3]), (u32, u32), crate::hash::FxBuild> =
+        HashMap::default();
+    type Key = ([u32; 3], [u32; 3]);
+    let mut pairs: Vec<(u32, u32, Key)> = Vec::new();
+    for h in 0..m.he.len() {
+        let x = m.he[h];
+        if x.from == DEAD || x.face != NONE || m.he[h ^ 1].face == NONE {
+            continue;
+        }
+        let t = (h ^ 1) as u32;
+        let (a, b) = (key(m.he[t as usize].from), key(x.from));
+        if a == b {
+            continue;
+        }
+        let k = if a < b { (a, b) } else { (b, a) };
+        let e = by_pos.entry(k).or_insert((t, 0));
+        e.1 += 1;
+        if e.1 == 2 {
+            pairs.push((e.0, t, k));
+        }
+    }
+    for (t0, t1, k) in pairs {
+        if by_pos[&k].1 != 2 {
+            continue; // three or more borders there: ambiguous, left alone
+        }
+        let (a0, b0) = (m.he[t0 as usize].from, m.he[(t0 ^ 1) as usize].from);
+        let (a1, b1) = (m.he[t1 as usize].from, m.he[(t1 ^ 1) as usize].from);
+        // Same direction (a conflict): a0 sits on a1 and b0 on b1.
+        if key(a0) != key(a1) {
+            continue;
+        }
+        for (u, v) in [(a0, a1), (b0, b1)] {
+            let (ru, rv) = (find(&mut rep, u), find(&mut rep, v));
+            if ru != rv {
+                rep[ru.max(rv) as usize] = ru.min(rv);
             }
-            if h == NONE || m.he[h as usize].face != NONE {
-                return v as u32;
-            }
-            let key = m.pos[v].map(|x| (x + 0.0).to_bits());
-            *map.entry(key).or_insert(v as u32)
-        })
+        }
+    }
+    (0..nv)
+        .map(|v| if rep[v] == NONE { NONE } else { find(&mut rep, v as u32) })
         .collect()
 }
 
-/// Face adjacency through welded edges: for each face corner `h`, the
-/// neighbouring face across its edge and whether both traverse the edge in
-/// the same direction (`None` on open borders and edges of 3+ faces).
+/// Face adjacency: for each face corner `h`, the neighbouring face across
+/// its edge and whether both traverse the edge in the same direction
+/// (`None` on open borders and edges of 3+ faces). Interior edges are read
+/// from the twins (always opposite directions); open borders are paired
+/// through the welded vertices `rep` (see [`weld_reps`]).
 fn neighbours(m: &Mesh, rep: &[u32]) -> Vec<Option<(u32, bool)>> {
     use std::collections::HashMap;
     let nh = m.he.len();
-    let mut uses: HashMap<(u32, u32), (u32, u32), crate::hash::FxBuild> = HashMap::default();
-    let mut nb: Vec<Option<(u32, bool)>> = vec![None; nh];
+    let he = &m.he;
+    let mut nb: Vec<Option<(u32, bool)>> = collect(nh, |h| {
+        let (x, t) = (he[h], he[h ^ 1]);
+        (x.from != DEAD && x.face != NONE && t.face != NONE && t.face != x.face)
+            .then_some((t.face, false))
+    });
+    // Open borders: the face half-edge of each, by its welded end pair.
     let key = |h: usize| {
-        let a = rep[m.he[h].from as usize];
-        let b = rep[m.he[m.he[h].next as usize].from as usize];
+        let a = rep[he[h].from as usize];
+        let b = rep[he[h ^ 1].from as usize];
         (a.min(b), a.max(b), a < b)
     };
-    // Count uses; remember the first two.
-    let mut count: HashMap<(u32, u32), u32, crate::hash::FxBuild> = HashMap::default();
+    let mut uses: HashMap<(u32, u32), (u32, u32, u32), crate::hash::FxBuild> = HashMap::default();
     for h in 0..nh {
-        let x = m.he[h];
-        if x.from == DEAD || x.face == NONE {
+        let x = he[h];
+        if x.from == DEAD || x.face == NONE || he[h ^ 1].face != NONE {
             continue;
         }
         let (a, b, _) = key(h);
-        let c = count.entry((a, b)).or_insert(0);
-        *c += 1;
-        if *c == 1 {
-            uses.insert((a, b), (h as u32, NONE));
-        } else if *c == 2 {
-            uses.get_mut(&(a, b)).expect("first use").1 = h as u32;
+        let e = uses.entry((a, b)).or_insert((h as u32, NONE, 0));
+        e.2 += 1;
+        if e.2 == 2 {
+            e.1 = h as u32;
         }
     }
-    for ((a, b), (h1, h2)) in uses {
-        if count[&(a, b)] != 2 || h2 == NONE {
-            continue;
-        }
-        let (f1, f2) = (m.he[h1 as usize].face, m.he[h2 as usize].face);
+    let mut pairs: Vec<(u32, u32)> = uses
+        .into_values()
+        .filter(|&(_, h2, n)| n == 2 && h2 != NONE)
+        .map(|(h1, h2, _)| (h1, h2))
+        .collect();
+    pairs.sort_unstable();
+    for (h1, h2) in pairs {
+        let (f1, f2) = (he[h1 as usize].face, he[h2 as usize].face);
         if f1 == f2 {
             continue;
         }
@@ -629,11 +819,12 @@ pub fn flip_faces(m: &mut Mesh, faces: Option<&[FaceId]>) -> OrientResult {
         };
     }
     let rep = weld_reps(m);
-    let remap = rebuild_flipped(m, &flip, &rep);
+    let (remap, dropped) = rebuild_flipped(m, &flip, &rep);
     OrientResult {
         flipped: n,
         regions: 0,
         remap: Some(remap),
+        dropped,
     }
 }
 
@@ -810,11 +1001,12 @@ pub fn recalculate_normals(m: &mut Mesh, inside: bool, faces: Option<&[FaceId]>)
             ..Default::default()
         };
     }
-    let remap = rebuild_flipped(m, &flip, &rep);
+    let (remap, dropped) = rebuild_flipped(m, &flip, &rep);
     OrientResult {
         flipped: n,
         regions,
         remap: Some(remap),
+        dropped,
     }
 }
 
@@ -823,7 +1015,8 @@ pub fn recalculate_normals(m: &mut Mesh, inside: bool, faces: Option<&[FaceId]>)
 /// normals are negated), face layers their faces; vertex layers and skin
 /// weights come from the representative; stored tangents and vertex
 /// normals are dropped. Seams and sharp edges are carried by vertex pair.
-fn rebuild_flipped(m: &mut Mesh, flip: &[bool], rep: &[u32]) -> Remap {
+/// Returns the remap and the number of faces dropped as degenerate.
+fn rebuild_flipped(m: &mut Mesh, flip: &[bool], rep: &[u32]) -> (Remap, usize) {
     let nv = m.v_he.len();
     let mut new_id = vec![NONE; nv];
     let mut root_slot: Vec<u32> = Vec::new();
@@ -959,7 +1152,7 @@ fn rebuild_flipped(m: &mut Mesh, flip: &[bool], rep: &[u32]) -> Remap {
         faces,
     };
     *m = out;
-    remap
+    (remap, report.dropped_faces.len())
 }
 
 #[cfg(test)]

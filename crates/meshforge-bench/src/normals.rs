@@ -17,8 +17,8 @@ use crate::{f, timed, Runner};
 use meshforge::attr::{AttrData, AttrDomain, NORMAL};
 use meshforge::ops::{
     edges_sharper_than, flip_faces, nearest_surface_normals, recalculate_normals,
-    set_custom_normals, set_flat, shading_normals, weighted_normals, WeightMode,
-    WeightedNormalOptions,
+    set_custom_normals, set_flat, shade_auto_smooth_normals, shading_normals, weighted_normals,
+    WeightMode, WeightedNormalOptions,
 };
 use meshforge::{Mesh, Vec3};
 use serde_json::{json, Value};
@@ -127,15 +127,9 @@ fn prepare_op(op: &str, p: &Value) -> Result<(String, Runner), String> {
             )
         }
         "shade_auto_smooth" => (
-            "meshforge::ops::set_flat (smooth) + edges_sharper_than + Mesh::set_sharp + shading_normals".into(),
+            "meshforge::ops::shade_auto_smooth_normals (smooth, sharp edges marked, corner normals; one face-normal pass)".into(),
             Box::new(move |mut m: Mesh| {
-                let (t, n) = timed(|| {
-                    set_flat(&mut m, None, false);
-                    for e in edges_sharper_than(&m, angle) {
-                        m.set_sharp(e, true);
-                    }
-                    shading_normals(&m)
-                });
+                let (t, n) = timed(|| shade_auto_smooth_normals(&mut m, angle, true).1);
                 store(&mut m, n)?;
                 let e = extra(&m);
                 Ok((t, m, e))
@@ -214,13 +208,7 @@ fn prepare_op(op: &str, p: &Value) -> Result<(String, Runner), String> {
                     set_flat(&mut m, None, false);
                     let (t, _) = timed(|| {
                         let n = nearest_surface_normals(&m, &src);
-                        let per: Vec<Vec3> = (0..m.halfedge_slots())
-                            .map(|h| {
-                                let v = m.from_vertex(meshforge::HalfEdgeId::new(h as u32));
-                                n.get(v.index()).copied().unwrap_or([0.0; 3])
-                            })
-                            .collect();
-                        set_custom_normals(&mut m, None, |h| per[h.index()]);
+                        set_custom_normals(&mut m, None, |h| n[h.index()]);
                     });
                     let e = extra(&m);
                     Ok((t, m, e))

@@ -308,8 +308,8 @@ const API = `declare module "meshforge" {
   }
 
   export interface MeshDataOptions {
-    /** "auto" (hard edges over angleDeg; default), "flat", "smooth", "keep". */
-    normals?: "auto" | "flat" | "smooth" | "keep";
+    /** "object" (default: the object's own shading, as export_glb writes it; auto smooth at angleDeg without shading), "auto" (hard edges over angleDeg), "flat", "smooth", "keep". */
+    normals?: "object" | "auto" | "flat" | "smooth" | "keep";
     /** Auto-smooth angle in degrees (0..=180, default 30). */
     angleDeg?: number;
     /** Ignore the modifier stack (the mesh that face ids refer to). Default false. */
@@ -338,7 +338,7 @@ const API = `declare module "meshforge" {
   }
 
   export interface ExportOptions {
-    normals?: "auto" | "flat" | "smooth" | "keep";
+    normals?: "object" | "auto" | "flat" | "smooth" | "keep";
     angleDeg?: number;
     applyModifiers?: boolean;
   }

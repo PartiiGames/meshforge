@@ -987,6 +987,30 @@ fn build_document(
         if crate::ops::has_shading(m) {
             extras.insert(SHADING_EXTRA.into(), json!(1));
         }
+        if let Some(l) = m
+            .attr(AttrDomain::Face, attr::SHARP_FACE)
+            .and_then(|a| a.as_i32())
+        {
+            let is_flat = |t: usize| l[flat.tri_face[t] as usize] != 0;
+            let nt = flat.tris.len();
+            if nt > 0 && (0..nt).all(is_flat) {
+                extras.insert(FLAT_EXTRA.into(), json!("all"));
+            } else if (0..nt).any(is_flat) {
+                // Triangle indices in written order: primitives by material
+                // key, each in triangle order (a stable sort by key).
+                let mut order: Vec<usize> = (0..nt).collect();
+                if let Some(mat) = mat {
+                    order.sort_by_key(|&t| mat[flat.tri_face[t] as usize]);
+                }
+                let list: Vec<usize> = order
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &t)| is_flat(t))
+                    .map(|(i, _)| i)
+                    .collect();
+                extras.insert(FLAT_EXTRA.into(), json!(list));
+            }
+        }
         if !extras.is_empty() {
             mesh_json["extras"] = Value::Object(extras);
         }
@@ -1144,11 +1168,15 @@ pub const SEAMS_EXTRA: &str = "meshforge_seams";
 pub const SHARP_EXTRA: &str = "meshforge_sharp_edges";
 
 /// `mesh.extras.meshforge_shading: 1` marks a mesh that carried shading
-/// state ([`crate::ops::has_shading`]); import restores the state (all
-/// faces smooth, the written normals kept as custom normals), so a
-/// re-export writes the same normals. Flat faces come back as those
-/// normals, not as flat faces.
+/// state ([`crate::ops::has_shading`]); import restores the state (the
+/// written normals kept as custom normals, flat faces from
+/// [`FLAT_EXTRA`]), so a re-export writes the same normals.
 pub const SHADING_EXTRA: &str = "meshforge_shading";
+
+/// Flat-shaded faces (`shade_flat`): `mesh.extras.meshforge_flat_faces`,
+/// either `"all"` or the indices of the flat triangles counted across the
+/// mesh's primitives in order; import marks the faces they become flat.
+pub const FLAT_EXTRA: &str = "meshforge_flat_faces";
 
 /// One exported vertex pair per edge in `edges` (each pair is an edge of
 /// some exported triangle), in triangle order.
@@ -2359,7 +2387,28 @@ impl<'a> Ctx<'a> {
             .and_then(|x| x.get(SHADING_EXTRA))
             .is_some_and(|v| v.as_u64() == Some(1))
         {
-            crate::ops::ensure_shading(&mut m);
+            // The state as written: no edges frozen (`ensure_shading`).
+            crate::ops::add_shading_layer(&mut m);
+            let flat = mesh.get("extras").and_then(|x| x.get(FLAT_EXTRA));
+            let all = flat.and_then(Value::as_str) == Some("all");
+            let tris: FxHashSet<u32> = flat
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_u64())
+                        .map(|v| v.min(u32::MAX as u64) as u32)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if all || !tris.is_empty() {
+                let l: Vec<i32> = rep
+                    .face_origin
+                    .iter()
+                    .map(|f| (all || tris.contains(f)) as i32)
+                    .collect();
+                m.set_attr(AttrDomain::Face, attr::SHARP_FACE, AttrData::I32(l))
+                    .expect("len");
+            }
         }
         if let Some(sk) = &g.skin {
             let mut w = SkinWeights::new(0);

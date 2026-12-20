@@ -96,7 +96,20 @@ impl Session {
         let res = self.run_edit(tx, op, idx, move |m| {
             let changed = ops::set_flat(m, fs.as_deref(), flat);
             if !keep_sharp_edges {
-                m.clear_sharp();
+                match &fs {
+                    None => m.clear_sharp(),
+                    // Only the edges of the given faces.
+                    Some(fs) => {
+                        let es: Vec<EdgeId> = fs
+                            .iter()
+                            .filter(|&&f| m.is_face_alive(f))
+                            .flat_map(|&f| m.face_halfedges(f).map(|h| h.edge()))
+                            .collect();
+                        for e in es {
+                            m.set_sharp(e, false);
+                        }
+                    }
+                }
             }
             Ok(OpOutcome {
                 shading: Some(shading_info(m, changed)),
@@ -118,12 +131,7 @@ impl Session {
         let idx = self.require(&object)?;
         let a = angle("angle_deg", angle_deg.unwrap_or(30.0))?;
         self.run_edit(tx, op, idx, move |m| {
-            ops::set_flat(m, None, false);
-            if !keep_sharp_edges {
-                m.clear_sharp();
-            }
-            let es = ops::edges_sharper_than(m, a);
-            let changed = es.iter().filter(|&&e| m.set_sharp(e, true)).count();
+            let changed = ops::shade_auto_smooth(m, a, keep_sharp_edges);
             Ok(OpOutcome {
                 shading: Some(shading_info(m, changed)),
                 ..Default::default()
@@ -170,7 +178,7 @@ impl Session {
             ));
         }
         let mut warnings = Vec::new();
-        let target: Vec<EdgeId> = if let Some(pairs) = edges {
+        let mut target: Vec<EdgeId> = if let Some(pairs) = edges {
             let mut out = Vec::with_capacity(pairs.len());
             for pair in pairs {
                 select::check_vertices(m, &o.name, &pair)?;
@@ -194,31 +202,56 @@ impl Session {
         } else {
             super::uv_cmd::selection_edges(m, &o.selection)
         };
+        target.sort_unstable_by_key(|e| e.raw());
+        target.dedup();
         if target.is_empty() {
             warnings.push(format!(
                 "{op}: no edges matched; nothing changed. Give edges, select (e.g. {{\"sharper_than_deg\":30}}), from_seams or angle_deg, or select faces/vertices first"
             ));
         }
-        let custom = ops::has_shading(m)
-            && (m.attr(AttrDomain::Corner, NORMAL).is_some()
-                || m.attr(AttrDomain::Vertex, NORMAL).is_some());
+        let stored = m.attr(AttrDomain::Corner, NORMAL).is_some()
+            || m.attr(AttrDomain::Vertex, NORMAL).is_some();
+        // Custom normals (set by the shading commands, or a meshforge glTF
+        // with shading) export as they are; other stored normals (an
+        // import's) are not exported by an object without shading state, so
+        // they are dropped once the sharp edges take effect.
+        let custom = stored && ops::has_shading(m);
         self.run_edit(tx, op, idx, move |m| {
-            let changed = target.iter().filter(|&&e| m.set_sharp(e, !clear)).count();
-            if changed == 0 && !target.is_empty() {
-                warnings.push(format!(
-                    "{op}: every matched edge was already {}; nothing changed",
-                    if clear { "smooth" } else { "sharp" }
-                ));
+            // Flags that change; none is a no-op, which leaves no state.
+            let changed = target.iter().filter(|&&e| m.is_sharp(e) == clear).count();
+            let fresh = !ops::has_shading(m);
+            if changed == 0 {
+                if !target.is_empty() {
+                    warnings.push(format!(
+                        "{op}: every matched edge was already {}; nothing changed{}",
+                        if clear { "smooth (not marked sharp)" } else { "sharp" },
+                        if fresh {
+                            " (an object without shading is auto smoothed at 30 degrees; shade_smooth smooths every edge)"
+                        } else {
+                            ""
+                        }
+                    ));
+                }
+            } else {
+                // An object without shading state shows auto smooth: freeze
+                // that look (its hard edges marked sharp) first, so only the
+                // asked edges change.
+                if fresh {
+                    ops::ensure_shading(m);
+                }
+                for &e in &target {
+                    m.set_sharp(e, !clear);
+                }
+                ops::add_shading_layer(m);
             }
             if changed > 0 && custom {
                 warnings.push(format!(
-                    "{op}: the object has custom normals, which export as they are; set_normals with clear:true (or shade_smooth) to shade from the sharp edges"
+                    "{op}: the object has custom normals, which export as they are and ignore sharp edges; set_normals with clear:true (or shade_smooth) to shade from the sharp edges"
                 ));
             }
-            ops::ensure_shading(m);
             Ok(OpOutcome {
                 warnings,
-                keep_normals: true,
+                keep_normals: custom || changed == 0,
                 shading: Some(shading_info(m, changed)),
                 ..Default::default()
             })
@@ -302,6 +335,12 @@ impl Session {
                     "{op}: every face already pointed the asked way; nothing changed"
                 ));
             }
+            if r.dropped > 0 {
+                warnings.push(format!(
+                    "{op}: dropped {} degenerate faces (fewer than 3 distinct corners once the rejoined borders were welded)",
+                    r.dropped
+                ));
+            }
             let mut info = shading_info(m, r.flipped);
             info.flipped = Some(r.flipped);
             if recalc.is_some() {
@@ -369,7 +408,6 @@ impl Session {
                 // the reply's shading says so.
                 m.remove_attr(AttrDomain::Corner, NORMAL);
                 m.remove_attr(AttrDomain::Vertex, NORMAL);
-                ops::ensure_shading(m);
                 Ok(OpOutcome {
                     warnings: if had {
                         Vec::new()
@@ -416,11 +454,8 @@ impl Session {
             ));
         }
         self.run_edit(tx, op, idx, move |m| {
-            let per_vertex = ops::nearest_surface_normals(m, &src);
-            let he = m.he.clone();
-            let changed = ops::set_custom_normals(m, fs.as_deref(), |h| {
-                per_vertex[he[h.index()].from as usize]
-            });
+            let per_corner = ops::nearest_surface_normals(m, &src);
+            let changed = ops::set_custom_normals(m, fs.as_deref(), |h| per_corner[h.index()]);
             Ok(OpOutcome {
                 keep_normals: true,
                 shading: Some(shading_info(m, changed)),

@@ -1923,13 +1923,13 @@ pub const OPS: &[OpSpec] = &[
             OBJECT,
             Field::opt("faces", "int[]", "Faces to shade (default: target)."),
             SHADE_TARGET,
-            Field::opt("keep_sharp_edges", "bool", "Keep the sharp edges (false clears them).").def("true"),
+            Field::opt("keep_sharp_edges", "bool", "Keep the sharp edges (false clears them; with faces or target only those faces' edges).").def("true"),
         ],
         example: r#"{"op":"shade_smooth","object":"box"}"#,
     },
     OpSpec {
         op: "shade_flat",
-        summary: "Shades faces flat (Blender's Shade Flat): each face shows its own normal. Drops custom normals. Result: shading.",
+        summary: "Shades faces flat (Blender's Shade Flat): each face shows its own normal. With faces, an object without shading first marks its auto-smooth hard edges sharp, so the other faces keep their look. Drops custom normals. Result: shading.",
         fields: &[
             OBJECT,
             Field::opt("faces", "int[]", "Faces to shade (default: target)."),
@@ -1949,7 +1949,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "mark_sharp",
-        summary: "Marks edges sharp: smoothing, auto smooth, weighted_normals (keep_sharp) and export never blend across them. They stay with the object (session, undo, glTF round trip) and follow their edges through edits that keep edge ids. Give one of edges, select, from_seams or angle_deg; none: the border of the selected faces or the edges between selected vertices. Custom normals still win (a warning says so). Result: shading.",
+        summary: "Marks edges sharp: smoothing, auto smooth, weighted_normals (keep_sharp) and export never blend across them. They stay with the object (session, undo, glTF round trip) and follow their edges through edits (after a rebuild, by position; a warning counts the edges lost). An object without shading shows auto smooth at 30 degrees: the first change also marks those hard edges sharp, so only the asked edges change look; a no-op leaves no state. Give one of edges, select, from_seams or angle_deg; none: the border of the selected faces or the edges between selected vertices. Custom normals still win (a warning says so); an import's plain normals are dropped and recomputed. Result: shading.",
         fields: &[
             OBJECT,
             Field::opt("edges", "int[2][]", "Edges, each as two vertex ids."),
@@ -1989,7 +1989,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "recalculate_normals",
-        summary: "Makes face winding consistent and points each connected region outwards (Blender's Recalculate Outside; inside: true for Inside). Closed and open meshes: outwards = positive volume about the region's centre; a flat region keeps the winding of its first face (lowest id). Faces cut apart by inconsistent winding (on import) are joined again at coincident open borders. Renumbers when a face turns. Result: shading with flipped and regions.",
+        summary: "Makes face winding consistent and points each connected region outwards (Blender's Recalculate Outside; inside: true for Inside). Closed and open meshes: outwards = positive volume about the region's centre; a flat region keeps the winding of its first face (lowest id). Faces cut apart by inconsistent winding (on import or a partial flip) are joined again where two open borders coincide and their winding conflicts; shells that only touch stay separate. Renumbers when a face turns; dropped degenerate faces are warned. Result: shading with flipped and regions.",
         fields: &[
             OBJECT,
             Field::opt("inside", "bool", "Point inwards instead.").def("false"),
@@ -2010,7 +2010,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "set_normals",
-        summary: "Sets custom normals on face corners, exported as they are: direction (one vector), or from_object (the other object's shading at the nearest surface point, interpolated: Blender's Data Transfer, custom normals, nearest face interpolated). clear: true removes them (back to the shading). Other corners keep what they showed. Geometry edits drop custom normals. Result: shading (changed = corners set).",
+        summary: "Sets custom normals on face corners, exported as they are: direction (one vector), or from_object (per corner, the other object's shading on its nearest face, interpolated, its hard edges kept: Blender's Data Transfer, custom normals, nearest face interpolated). clear: true removes them (back to the shading). Other corners keep what they showed. Geometry edits drop custom normals. Result: shading (changed = corners set).",
         fields: &[
             OBJECT,
             Field::opt("direction", "number[3]", "Direction for every corner of the faces (normalised)."),

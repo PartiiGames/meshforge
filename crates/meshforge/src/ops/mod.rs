@@ -125,10 +125,11 @@ pub use self_intersect::{self_intersections, SelfIntersections};
 #[cfg(feature = "command")]
 pub use shading::nearest_surface_normals;
 pub use shading::{
-    edges_sharper_than, effective_normals, ensure_shading, flip_faces, hard_edges, has_shading,
-    is_flat, recalculate_normals, set_custom_normals, set_flat, shaded_corner_normals,
-    shading_normals, weighted_normals, winding_conflicts, OrientResult, WeightMode,
-    WeightedNormalOptions,
+    add_shading_layer, auto_hard_edges, clear_shading, edges_sharper_than, effective_normals,
+    ensure_shading, flip_faces, hard_edges, has_shading, is_flat, recalculate_normals,
+    set_custom_normals, set_flat, shade_auto_smooth, shade_auto_smooth_normals,
+    shaded_corner_normals, shading_normals, weighted_normals, winding_conflicts, OrientResult,
+    WeightMode, WeightedNormalOptions, DEFAULT_AUTO_SMOOTH_DEG,
 };
 pub use shape_tags::{shape_tag_bits, TagRange, TAG_BITS};
 pub use subdivide::{subdivide_catmull_clark, SubdivideResult};

@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::attr::{AttrDomain, NORMAL};
+use crate::ops;
 use serde_json::Value;
 
 fn run(s: &mut Session, cmd: Value) -> Value {
@@ -384,4 +385,256 @@ fn replay_is_deterministic() {
         (bits(&s, "can"), g)
     };
     assert_eq!(play(), play());
+}
+
+fn mesh_of<'a>(s: &'a Session, name: &str) -> &'a Mesh {
+    &s.object(name).unwrap().mesh
+}
+
+fn warned(r: &Value, needle: &str) -> bool {
+    r["warnings"]
+        .as_array()
+        .is_some_and(|w| w.iter().any(|x| x.as_str().is_some_and(|t| t.contains(needle))))
+}
+
+/// The vertex pair of the first edge of `m` for which `pick` holds.
+fn edge_pair(m: &Mesh, pick: impl Fn(&Mesh, crate::EdgeId) -> bool) -> [u32; 2] {
+    let e = m.edges().find(|&e| pick(m, e)).expect("an edge");
+    let (a, b) = m.edge_vertices(e);
+    [a.raw(), b.raw()]
+}
+
+#[test]
+fn noop_shading_commands_leave_the_export_alone() {
+    let mut s = Session::new();
+    boxed(&mut s);
+    let e0 = glb(&mut s, json!({}));
+    // Nothing is marked: clearing every sharp edge changes nothing.
+    let r = ok(&mut s, json!({"op":"clear_sharp","object":"box","all":true}));
+    assert!(warned(&r, "nothing changed"), "{r}");
+    assert!(!ops::has_shading(mesh_of(&s, "box")));
+    assert_eq!(glb(&mut s, json!({})), e0, "byte-identical export");
+    // Clearing a named edge that only looks hard (auto smooth) either.
+    let pair = edge_pair(mesh_of(&s, "box"), |_, _| true);
+    let r = ok(&mut s, json!({"op":"clear_sharp","object":"box","edges":[pair]}));
+    assert!(warned(&r, "auto smoothed"), "{r}");
+    assert_eq!(glb(&mut s, json!({})), e0);
+    // No custom normals to clear.
+    let r = ok(&mut s, json!({"op":"set_normals","object":"box","clear":true}));
+    assert!(warned(&r, "nothing changed"), "{r}");
+    assert!(!ops::has_shading(mesh_of(&s, "box")));
+    assert_eq!(glb(&mut s, json!({})), e0);
+}
+
+#[test]
+fn mark_sharp_freezes_the_auto_look() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cylinder","name":"can","segments":32}),
+    );
+    let before = mesh_of(&s, "can").clone();
+    let auto = ops::auto_hard_edges(&before, 30.0);
+    assert_eq!(auto.len(), 64, "the two rims");
+    // A side edge (between two quads): smooth under auto smooth.
+    let pair = edge_pair(&before, |m, e| {
+        let h = e.halfedge(0);
+        let (f, g) = (m.face(h), m.face(h.twin()));
+        f.zip(g)
+            .is_some_and(|(f, g)| m.face_degree(f) == 4 && m.face_degree(g) == 4)
+    });
+    let r = ok(&mut s, json!({"op":"mark_sharp","object":"can","edges":[pair]}));
+    assert_eq!(r["shading"]["changed"], 1, "{r}");
+    assert_eq!(r["shading"]["sharp_edges"], 65, "{r}");
+    let m = mesh_of(&s, "can");
+    let marked = m
+        .find_halfedge(VertId::new(pair[0]), VertId::new(pair[1]))
+        .unwrap()
+        .edge();
+    for e in m.edges() {
+        assert_eq!(m.is_sharp(e), e == marked || auto.contains(&e), "{e:?}");
+    }
+    // Every corner away from the marked edge exports as before.
+    let was = ops::shaded_corner_normals(&before, ops::NormalMode::Auto { angle_deg: 30.0 });
+    let now = ops::effective_normals(m);
+    for f in m.faces() {
+        for h in m.face_halfedges(f) {
+            let v = m.from_vertex(h).raw();
+            if v != pair[0] && v != pair[1] {
+                assert_eq!(
+                    now[h.index()].map(f32::to_bits),
+                    was[h.index()].map(f32::to_bits),
+                    "{h:?}"
+                );
+            }
+        }
+    }
+    // On a box every edge already looks hard: marking one is a no-op that
+    // leaves no shading state.
+    boxed(&mut s);
+    let pair = edge_pair(mesh_of(&s, "box"), |_, _| true);
+    let r = ok(&mut s, json!({"op":"mark_sharp","object":"box","edges":[pair]}));
+    assert_eq!(r["shading"]["changed"], 1, "the flag is set: {r}");
+    assert_eq!(r["shading"]["sharp_edges"], 12, "frozen with the others: {r}");
+    assert_eq!(
+        glb(&mut s, json!({"normals":"auto"})),
+        glb(&mut s, json!({"normals":"flat"})),
+    );
+}
+
+#[test]
+fn mark_sharp_drops_imported_normals_and_warns_on_custom_ones() {
+    let mut s = Session::new();
+    boxed(&mut s);
+    // A plain export (no shading state): normals in the file, no marker.
+    let b64 = glb(&mut s, json!({"normals":"smooth"}));
+    ok(&mut s, json!({"op":"import_gltf","data":b64,"name":"imp"}));
+    assert!(mesh_of(&s, "imp").attr(AttrDomain::Corner, NORMAL).is_some());
+    assert!(!ops::has_shading(mesh_of(&s, "imp")));
+    let r = ok(&mut s, json!({"op":"mark_sharp","object":"imp","angle_deg":30}));
+    assert!(!warned(&r, "custom normals"), "{r}");
+    let m = mesh_of(&s, "imp");
+    assert!(m.attr(AttrDomain::Corner, NORMAL).is_none(), "recomputed");
+    assert_eq!(m.num_sharp(), 12);
+    // Custom normals (set_normals) win over sharp edges: a warning says so.
+    let r = ok(
+        &mut s,
+        json!({"op":"set_normals","object":"box","direction":[0,1,0],"faces":[0]}),
+    );
+    assert_eq!(r["shading"]["custom_normals"], true);
+    let pair = edge_pair(mesh_of(&s, "box"), |m, e| m.is_sharp(e));
+    let r = ok(&mut s, json!({"op":"clear_sharp","object":"box","edges":[pair]}));
+    assert!(warned(&r, "custom normals"), "{r}");
+    assert_eq!(shading(&mut s, "box")["custom_normals"], true);
+}
+
+#[test]
+fn flat_faces_round_trip_gltf() {
+    let mut s = Session::new();
+    boxed(&mut s);
+    ok(&mut s, json!({"op":"shade_flat","object":"box","faces":[0, 2]}));
+    let b64 = glb(&mut s, json!({}));
+    ok(&mut s, json!({"op":"import_gltf","data":b64.clone(),"name":"back"}));
+    // Two quads come back as four flat triangles.
+    assert_eq!(shading(&mut s, "back")["flat_faces"], 4);
+    ok(&mut s, json!({"op":"shade_flat","object":"box"}));
+    let b64 = glb(&mut s, json!({}));
+    ok(&mut s, json!({"op":"import_gltf","data":b64,"name":"all"}));
+    let q = shading(&mut s, "all");
+    assert_eq!(q["flat_faces"], 12, "{q}");
+    assert_eq!(q["smooth_faces"], 0, "{q}");
+}
+
+#[test]
+fn shade_smooth_faces_clears_only_their_sharp_edges() {
+    let mut s = Session::new();
+    boxed(&mut s);
+    ok(&mut s, json!({"op":"mark_sharp","object":"box","angle_deg":30}));
+    assert_eq!(shading(&mut s, "box")["sharp_edges"], 12);
+    ok(
+        &mut s,
+        json!({"op":"shade_smooth","object":"box","faces":[0],"keep_sharp_edges":false}),
+    );
+    assert_eq!(shading(&mut s, "box")["sharp_edges"], 8, "the face's four");
+    ok(
+        &mut s,
+        json!({"op":"shade_smooth","object":"box","keep_sharp_edges":false}),
+    );
+    assert_eq!(shading(&mut s, "box")["sharp_edges"], 0);
+}
+
+/// Edits carry sharp edges where the edge is still there (followed by id,
+/// or by position after a rebuild) and warn about the rest.
+#[test]
+fn edits_keep_sharp_edges_or_warn() {
+    let sharp_box = || {
+        let mut s = Session::new();
+        ok(
+            &mut s,
+            json!({"op":"create_primitive","kind":"cube","name":"box","size":2}),
+        );
+        ok(&mut s, json!({"op":"mark_sharp","object":"box","angle_deg":30}));
+        s
+    };
+    // Extrude, delete and a merge that welds nothing keep all twelve.
+    for cmd in [
+        json!({"op":"extrude","object":"box","faces":[0],"distance":0.3}),
+        json!({"op":"delete_faces","object":"box","faces":[0]}),
+        json!({"op":"merge_by_distance","object":"box","distance":0.0001}),
+    ] {
+        let mut s = sharp_box();
+        let r = ok(&mut s, cmd.clone());
+        assert!(!warned(&r, "sharp edges"), "{cmd}: {r}");
+        assert_eq!(mesh_of(&s, "box").num_sharp(), 12, "{cmd}");
+    }
+    // Bevelling one edge replaces it: kept where the edges survive, and a
+    // warning for the rest.
+    let mut s = sharp_box();
+    let pair = edge_pair(mesh_of(&s, "box"), |m, e| m.is_sharp(e));
+    let r = ok(
+        &mut s,
+        json!({"op":"bevel","object":"box","edges":[pair],"width":0.2}),
+    );
+    let n = mesh_of(&s, "box").num_sharp();
+    assert!(n >= 7, "most edges kept: {n}");
+    assert!(n >= 12 || warned(&r, "sharp edges"), "{r}");
+}
+
+#[cfg(feature = "boolean")]
+#[test]
+fn boolean_keeps_untouched_sharp_edges() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"a","size":2}),
+    );
+    ok(&mut s, json!({"op":"mark_sharp","object":"a","angle_deg":30}));
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"b","size":2,"center":[1,1,0]}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"boolean","object":"a","with":"b","mode":"difference"}),
+    );
+    let n = mesh_of(&s, "a").num_sharp();
+    // The far edges survive at the same positions (at least the five
+    // edges of the corner diagonal from the cut).
+    assert!(n >= 5, "{n}: {r}");
+    assert!(n >= 12 || warned(&r, "sharp edges"), "{r}");
+}
+
+#[cfg(feature = "decimate")]
+#[test]
+fn decimate_warns_about_collapsed_sharp_edges() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"uv_sphere","name":"a","segments":32,"rings":16}),
+    );
+    let r = ok(&mut s, json!({"op":"mark_sharp","object":"a","angle_deg":5}));
+    let before = r["shading"]["sharp_edges"].as_u64().unwrap();
+    assert!(before > 0, "{r}");
+    let r = ok(&mut s, json!({"op":"decimate","object":"a","ratio":0.25}));
+    let n = mesh_of(&s, "a").num_sharp() as u64;
+    assert!(n >= before || warned(&r, "sharp edges"), "{n} of {before}: {r}");
+}
+
+#[test]
+fn transfer_and_recalculate_have_budget_arms() {
+    let mut s = Session::new();
+    boxed(&mut s);
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"uv_sphere","name":"big","segments":32,"rings":16}),
+    );
+    ok(&mut s, json!({"op":"set_limits","max_faces":100}));
+    let e = err(
+        &mut s,
+        json!({"op":"set_normals","object":"box","from_object":"big"}),
+    );
+    assert_eq!(e["code"], "budget_exceeded", "{e}");
+    assert_eq!(e["field"], "from_object", "{e}");
+    // Recalculate keeps the count: never refused, even over the limit.
+    ok(&mut s, json!({"op":"recalculate_normals","object":"big"}));
 }

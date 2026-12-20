@@ -494,7 +494,7 @@ drawn object is bound to (create_skeleton before auto_weights) are drawn in bind
         /// Colour the current selection (from a session, or set with --commands).
         #[arg(long)]
         highlight_selection: bool,
-        /// Normals to shade with, as export_glb's "normals": auto, flat, smooth or keep
+        /// Normals to shade with, as export_glb's "normals": object (the default), auto, flat, smooth or keep
         /// (default: a model file's own normals when it has them, else what a plain
         /// export writes, i.e. auto at 30 degrees).
         #[arg(long, value_name = "MODE")]
