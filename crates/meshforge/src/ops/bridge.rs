@@ -297,13 +297,13 @@ pub fn bridge_loops(
     Ok(res)
 }
 
+/// A face region and its outline half-edges in loop order.
+type Region = (Vec<FaceId>, Vec<HalfEdgeId>);
+
 /// The outline of each connected region of `faces` (alive, deduplicated):
 /// one half-edge list per region, regions in order of their lowest face
 /// id, each outline in loop order. Errors as [`bridge_faces`].
-fn region_outlines(
-    mesh: &Mesh,
-    faces: &[FaceId],
-) -> Result<Vec<(Vec<FaceId>, Vec<HalfEdgeId>)>, BridgeError> {
+fn region_outlines(mesh: &Mesh, faces: &[FaceId]) -> Result<Vec<Region>, BridgeError> {
     let mut inset = vec![u32::MAX; mesh.face_slots()];
     let mut fs: Vec<FaceId> = faces
         .iter()
@@ -315,7 +315,7 @@ fn region_outlines(
     for &f in &fs {
         inset[f.index()] = u32::MAX - 1;
     }
-    let mut regions: Vec<(Vec<FaceId>, Vec<HalfEdgeId>)> = Vec::new();
+    let mut regions: Vec<Region> = Vec::new();
     for &f0 in &fs {
         if inset[f0.index()] != u32::MAX - 1 {
             continue;
