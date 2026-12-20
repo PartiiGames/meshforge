@@ -271,6 +271,8 @@ fn prepare_blend(p: &Value) -> Result<(String, Runner), String> {
                 for (k, key) in keys.iter_mut().enumerate() {
                     key.value = key_value(k);
                 }
+                // The basis, then every key added (as `shape_keys::blend`).
+                out.copy_from_slice(m.positions());
                 shape_keys::blend_into(&m, &keys, &mut out);
             });
             for k in 0..n {

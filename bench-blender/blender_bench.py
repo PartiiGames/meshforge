@@ -2006,7 +2006,13 @@ def anim_import_kw(path):
 
 
 def anim_mesh_objects(before):
-    return [o for o in bpy.data.objects if o not in before["objects"] and o.type == "MESH"]
+    """The mesh objects the import made, leaving out the importer's helper
+    meshes (bone display shapes in its glTF_not_exported collection): the
+    creature. Several left: the one with the most vertices first."""
+    objs = [o for o in bpy.data.objects if o not in before["objects"] and o.type == "MESH"
+            and not any(c.name.startswith("glTF_not_exported") for c in o.users_collection)]
+    objs.sort(key=lambda o: -len(o.data.vertices))
+    return objs[:1] if objs and len(objs[0].data.vertices) > 100 else objs
 
 
 def write_posed_y_up(path, obj):
