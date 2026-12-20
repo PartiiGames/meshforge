@@ -94,10 +94,14 @@ impl Session {
         let idx = self.require(&object)?;
         let fs = self.shading_faces(idx, faces, target)?;
         let res = self.run_edit(tx, op, idx, move |m| {
-            let changed = ops::set_flat(m, fs.as_deref(), flat);
+            let fresh = !ops::has_shading(m);
+            let mut changed = ops::set_flat(m, fs.as_deref(), flat);
             if !keep_sharp_edges {
                 match &fs {
-                    None => m.clear_sharp(),
+                    None => {
+                        changed += m.num_sharp();
+                        m.clear_sharp();
+                    }
                     // Only the edges of the given faces.
                     Some(fs) => {
                         let es: Vec<EdgeId> = fs
@@ -106,12 +110,29 @@ impl Session {
                             .flat_map(|&f| m.face_halfedges(f).map(|h| h.edge()))
                             .collect();
                         for e in es {
-                            m.set_sharp(e, false);
+                            if m.set_sharp(e, false) {
+                                changed += 1;
+                            }
                         }
                     }
                 }
             }
+            let mut warnings = Vec::new();
+            if fresh && fs.is_none() && !flat {
+                // Every face goes from auto smooth to smooth.
+                changed = m.num_faces();
+            } else if fresh && changed == 0 {
+                // The faces already looked this way: leave no state.
+                ops::clear_shading(m);
+            }
+            if changed == 0 {
+                warnings.push(format!(
+                    "{op}: every face already looked {}; nothing changed",
+                    if flat { "flat" } else { "smooth" }
+                ));
+            }
             Ok(OpOutcome {
+                warnings,
                 shading: Some(shading_info(m, changed)),
                 ..Default::default()
             })

@@ -419,6 +419,11 @@ fn noop_shading_commands_leave_the_export_alone() {
     let r = ok(&mut s, json!({"op":"clear_sharp","object":"box","edges":[pair]}));
     assert!(warned(&r, "auto smoothed"), "{r}");
     assert_eq!(glb(&mut s, json!({})), e0);
+    // Smoothing faces whose edges all look hard anyway (frozen as sharp).
+    let r = ok(&mut s, json!({"op":"shade_smooth","object":"box","faces":[0]}));
+    assert!(warned(&r, "nothing changed"), "{r}");
+    assert!(!ops::has_shading(mesh_of(&s, "box")));
+    assert_eq!(glb(&mut s, json!({})), e0);
     // No custom normals to clear.
     let r = ok(&mut s, json!({"op":"set_normals","object":"box","clear":true}));
     assert!(warned(&r, "nothing changed"), "{r}");
