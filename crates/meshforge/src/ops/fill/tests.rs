@@ -221,3 +221,100 @@ fn open_tube_and_sphere_open_at_both_poles_get_a_cap_per_rim() {
         }
     }
 }
+
+#[test]
+fn holes_around_a_wide_cylinder_each_get_a_cap() {
+    // 300 holes around a radius-50 cylinder (every other side quad gone):
+    // neighbours are 1.2 degrees apart and nearly in each other's plane,
+    // but none lies inside another, so none are grouped (a chained group's
+    // summed normal would cancel).
+    let mut m = Mesh::cylinder(50.0, 1.0, 600, true);
+    let side: Vec<FaceId> = m
+        .faces()
+        .filter(|&f| m.face_vertices(f).count() == 4)
+        .collect();
+    assert_eq!(side.len(), 600);
+    for f in side.into_iter().step_by(2) {
+        m.delete_face(f, false).unwrap();
+    }
+    let loops: Vec<HalfEdgeId> = m.boundary_loops().into_iter().map(|l| l[0]).collect();
+    assert_eq!(loops.len(), 300);
+    let r = fill_holes(&mut m, &loops, false, false).unwrap();
+    m.validate().unwrap();
+    assert_eq!(r.unfilled, 0);
+    assert_eq!(r.faces.len(), 300);
+    assert!(m.boundary_loops().is_empty());
+    for &f in &r.faces {
+        let (c, n) = (m.face_centroid(f), m.face_normal(f));
+        assert!(c[0] * n[0] + c[2] * n[2] > 0.0, "caps face out");
+    }
+}
+
+#[test]
+fn an_opening_through_a_thin_panel_gets_a_cap_on_each_face() {
+    // A 2 m x 2 m panel 1 cm thick with a 1 m square opening through it:
+    // the two rims are opposite and 1 cm apart, with the same outline, so
+    // neither lies strictly inside the other: two caps.
+    let h = 0.005f32;
+    let sq =
+        |r: f32, z: f32| -> Vec<Point3> { vec![[-r, -r, z], [r, -r, z], [r, r, z], [-r, r, z]] };
+    let mut p = sq(1.0, h); // 0..4 front outer
+    p.extend(sq(0.5, h)); // 4..8 front inner
+    p.extend(sq(1.0, -h)); // 8..12 back outer
+    p.extend(sq(0.5, -h)); // 12..16 back inner
+    let mut faces: Vec<Vec<u32>> = Vec::new();
+    for i in 0..4u32 {
+        let j = (i + 1) % 4;
+        faces.push(vec![i, j, 4 + j, 4 + i]);
+        faces.push(vec![8 + i, 12 + i, 12 + j, 8 + j]);
+        faces.push(vec![j, i, 8 + i, 8 + j]);
+    }
+    for tri in [false, true] {
+        let mut m = Mesh::from_polygons(&p, &faces).unwrap();
+        let loops: Vec<HalfEdgeId> = m.boundary_loops().into_iter().map(|l| l[0]).collect();
+        assert_eq!(loops.len(), 2);
+        let r = fill_holes(&mut m, &loops, tri, false).unwrap();
+        m.validate().unwrap();
+        assert_eq!(r.unfilled, 0);
+        assert_eq!(r.faces.len(), if tri { 4 } else { 2 });
+        assert!(m.boundary_loops().is_empty());
+        assert_eq!(m.euler_characteristic(), 2);
+        for &f in &r.faces {
+            let (c, n) = (m.face_centroid(f), m.face_normal(f));
+            assert!(c[2] * n[2] > 0.0, "caps face out");
+        }
+    }
+}
+
+#[test]
+fn ten_thousand_holes_in_a_grid_fill_within_the_grouping_budget() {
+    // A 400 x 400 grid with every fourth face in both directions gone:
+    // 10,000 square holes in one plane, none inside another.
+    let mut m = Mesh::grid(400, 400, 4.0, 4.0);
+    let gone: Vec<FaceId> = m
+        .faces()
+        .filter(|f| {
+            let (i, j) = (f.index() % 400, f.index() / 400);
+            i % 4 == 1 && j % 4 == 1
+        })
+        .collect();
+    assert_eq!(gone.len(), 10_000);
+    for f in gone {
+        m.delete_face(f, false).unwrap();
+    }
+    let holes: Vec<HalfEdgeId> = m
+        .boundary_loops()
+        .into_iter()
+        .filter(|l| l.len() == 4)
+        .map(|l| l[0])
+        .collect();
+    assert_eq!(holes.len(), 10_000);
+    let r = fill_holes(&mut m, &holes, false, false).unwrap();
+    m.validate().unwrap();
+    assert_eq!(r.unfilled, 0);
+    assert_eq!(r.faces.len(), 10_000);
+    assert_eq!(m.boundary_loops().len(), 1, "only the grid's border");
+    for &f in &r.faces {
+        assert!(m.face_normal(f)[2] > 0.99, "caps face up like the grid");
+    }
+}
