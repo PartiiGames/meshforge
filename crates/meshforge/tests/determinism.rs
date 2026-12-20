@@ -623,6 +623,10 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // same on native and wasm32 (bench-weights --det-hash under node, boat
     // bx_hw2hx4ru at cc18094), with and without rayon.
     ("cloth/crease", 0x5ea8435aad159abc, 0x5ea8435aad159abc),
+    // The edit batch (bridge, bisect, limited dissolve, grid fill, fill fan,
+    // dissolve): native and wasm32 (boat bx_p3caqk23 at 33ca100), with and
+    // without rayon.
+    ("edit/ops", 0x855cd7057845b523, 0x855cd7057845b523),
     // The default shirt on the armless dress form (the untangle step moves
     // it: it crosses before, none after; tshirt.rs
     // the_armless_pin_goes_through_untangle): native and wasm32 (bench-weights --det-hash under node), with
