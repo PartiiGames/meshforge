@@ -2970,6 +2970,7 @@ declare module "meshforge" {
         /** Seed of the hair placement and variation. Default 0. */
         seed?: number;
       };
+  }
   /** Cuts the whole object along a plane (Blender's Bisect): crossing edges and faces are split on the plane. clear_inner / clear_outer delete the part behind / in front of it, and fill closes the cut with a face per loop (triangles where loops nest), tagged cap and selected. Ids stay stable; deleted faces are reported.
    *  @example {"clear_outer":true,"fill":true,"normal":[0,1,0],"object":"vase","op":"bisect","point":[0,0.4,0]} */
   export interface BisectCommand {
@@ -2989,7 +2990,7 @@ declare module "meshforge" {
     /** Vertices this close to the plane count as on it (not split around). Default 0.0001. Range >= 0, <= 1000000000. */
     threshold?: number;
   }
-  /** Joins two open boundary loops with a band of faces (Blender's Bridge Edge Loops), oriented like the faces beside the first loop; equal loops get quads paired at the closest rotation (cuts adds rings between them), unequal loops quads and triangles. Selects the band.
+  /** Joins two open boundary loops (or the holes left by deleting two face regions, given as faces) with a band of faces (Blender's Bridge Edge Loops), oriented like the faces beside the first loop; equal loops get quads paired at the closest rotation (cuts adds rings between them), unequal loops quads and triangles. Selects the band.
    *  @example {"cuts":3,"object":"sleeve","op":"bridge"} */
   export interface BridgeCommand {
     op: "bridge";
@@ -2997,12 +2998,14 @@ declare module "meshforge" {
     object: string;
     /** A vertex id on each loop; default: the object's two open loops (an error if it has another number). */
     loops?: [number, number];
+    /** Instead of loops: faces forming two regions, deleted and their holes bridged (a tunnel through a box). */
+    faces?: number[];
     /** Rings added between the loops (equal vertex counts only). Default 0. Range >= 0, <= 64. */
     cuts?: number;
     /** Extra rotation of the pairing, in vertices (fixes a twisted band). */
     twist?: number;
   }
-  /** Closes open boundary loops with faces (Blender's Make Face / Fill): one n-gon per loop by default, or triangles (beauty: even shapes); loops inside other loops stay open as holes. Selects the new faces.
+  /** Closes open boundary loops with faces (Blender's Make Face / Fill): one n-gon per loop by default, triangles (beauty: even shapes; loops inside other loops stay holes) or a fan around a new centre vertex. Corners take the UVs of the faces around. Selects the new faces.
    *  @example {"loops":[0],"mode":"triangles","object":"pot","op":"fill"} */
   export interface FillCommand {
     op: "fill";
@@ -3010,8 +3013,8 @@ declare module "meshforge" {
     object: string;
     /** A vertex id on each loop to fill; default: every open loop. */
     loops?: number[];
-    /** ngon (one face per loop) or triangles. Default "ngon". */
-    mode?: "ngon" | "triangles";
+    /** ngon (one face per loop), triangles, or fan (triangles around a new centre vertex). Default "ngon". */
+    mode?: "ngon" | "triangles" | "fan";
     /** With triangles: flip diagonals towards even triangles. Default true. */
     beauty?: boolean;
   }
@@ -3144,7 +3147,7 @@ declare module "meshforge" {
     | HairSetAttributesCommand
     | HairStrokeCommand
     | HairCardsCommand
-    | HairFurCommand;
+    | HairFurCommand
     | BisectCommand
     | BridgeCommand
     | FillCommand
