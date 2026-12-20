@@ -667,6 +667,14 @@ pub enum Command {
         /// clip named `pose`, so a glTF viewer can show it (default false).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pose_clip: Option<bool>,
+        /// Write the session's actions over the exported objects and
+        /// skeletons as glTF animations (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        animations: Option<bool>,
+        /// Write normal offsets with the shape keys' morph targets (default
+        /// true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        morph_normals: Option<bool>,
     },
     /// Sets session limits; without fields, reports them. Not recorded in
     /// undo history.
@@ -1890,6 +1898,159 @@ pub enum Command {
         /// Back to the bind pose (no rotations allowed with it).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reset: Option<bool>,
+    },
+    /// Adds a shape key (morph target) to an object: a copy of the basis
+    /// (`from` `basis`, the default), the current blend (`mix`), or the
+    /// shape of another object with the same vertices (`from_object`).
+    ShapeKeyAdd {
+        /// Object name.
+        object: String,
+        /// Key name (unique on the object).
+        name: String,
+        /// `basis` (offsets 0, default) or `mix` (the current blend).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<ShapeKeySource>,
+        /// Instead of `from`: this object's positions become the key (same
+        /// vertex count and order; e.g. a duplicate you edited).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_object: Option<String>,
+        /// Weight (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<f32>,
+        /// Key this one is relative to (default: the basis).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relative_to: Option<String>,
+        /// Smallest value (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slider_min: Option<f32>,
+        /// Largest value (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slider_max: Option<f32>,
+    },
+    /// Changes a shape key's settings: value, relative key, slider range,
+    /// mute, name.
+    ShapeKeySet {
+        /// Object name.
+        object: String,
+        /// Key name.
+        name: String,
+        /// Weight (clamped to the slider range).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<f32>,
+        /// Key this one is relative to; `""` = the basis.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relative_to: Option<String>,
+        /// Smallest value.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slider_min: Option<f32>,
+        /// Largest value.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slider_max: Option<f32>,
+        /// Leave the key out of the blend.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mute: Option<bool>,
+        /// New name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rename: Option<String>,
+    },
+    /// Bakes shape keys into the mesh: without `name`, the current blend
+    /// becomes the basis and every key is removed; with `name`, that key's
+    /// change (key minus its relative key, at value 1) is added to the
+    /// basis and the key removed.
+    ShapeKeyApply {
+        /// Object name.
+        object: String,
+        /// Key to apply (default: the whole blend).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// Removes a shape key (or all), leaving the basis as it is.
+    ShapeKeyRemove {
+        /// Object name.
+        object: String,
+        /// Key to remove.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Remove every key.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        all: Option<bool>,
+    },
+    /// Mirrors a shape key across an axis plane through the origin: each
+    /// vertex takes the offset of the vertex at its mirrored basis position
+    /// (matched within `tolerance`), with the axis component negated.
+    ShapeKeyMirror {
+        /// Object name.
+        object: String,
+        /// Key to mirror.
+        name: String,
+        /// Plane `axis = 0` (default x).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        axis: Option<Axis>,
+        /// Largest distance between a vertex's mirrored position and its
+        /// partner (default 1e-4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tolerance: Option<f32>,
+        /// Write the mirrored key as a new key with this name (default:
+        /// mirror in place).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new_name: Option<String>,
+    },
+    /// Sets keyframes in an action (created on first use): joint
+    /// transforms (pose space), shape-key weights and an object transform
+    /// at one time or frame.
+    Keyframe {
+        /// Action name.
+        action: String,
+        /// Object whose shape keys or transform are keyed, or whose
+        /// skeleton's joints are.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        object: Option<String>,
+        /// Skeleton whose joints are keyed (instead of an object's).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skeleton: Option<String>,
+        /// Time in seconds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        time: Option<f32>,
+        /// Frame (time = frame / fps).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame: Option<f32>,
+        /// Frames per second of a new action (default 24).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fps: Option<f32>,
+        /// Interpolation of new channels (default linear).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        interpolation: Option<InterpolationArg>,
+        /// Joint name -> transform in the joint's bind frame on top of its
+        /// bind: translation, rotation (quaternion) or euler, scale.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        joints: Option<std::collections::BTreeMap<String, TrsArg>>,
+        /// Shape key name -> weight.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shape_keys: Option<std::collections::BTreeMap<String, f32>>,
+        /// The object's transform on top of its mesh.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transform: Option<TrsArg>,
+        /// Delete the named channels' keys at this time instead.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remove: Option<bool>,
+    },
+    /// Samples an action at a time and poses what it drives: joints of
+    /// every object bound to an animated skeleton, shape-key values and
+    /// object transforms.
+    SampleAction {
+        /// Action name.
+        action: String,
+        /// Time in seconds (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        time: Option<f32>,
+        /// Frame (time = frame / the action's fps).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame: Option<f32>,
+    },
+    /// Deletes an action.
+    DeleteAction {
+        /// Action name.
+        action: String,
     },
     /// Simulates the object as cloth (XPBD) falling under gravity onto
     /// static colliders, with `pin` vertices held in place, for `frames`
@@ -3522,6 +3683,9 @@ pub struct PoseInfo {
     /// `pose` with `skeleton`: every object posed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub objects: Vec<String>,
+    /// Joints posed by `sample_action` (translation, rotation, scale keys).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub keyed_joints: Vec<String>,
 }
 
 /// `load_font` output.
@@ -3732,6 +3896,14 @@ pub const ALL_OPS: &[&str] = &[
     "align",
     "check_contacts",
     "pose",
+    "shape_key_add",
+    "shape_key_set",
+    "shape_key_apply",
+    "shape_key_remove",
+    "shape_key_mirror",
+    "keyframe",
+    "sample_action",
+    "delete_action",
     "cloth_simulate",
     "hair_generate",
     "hair_interpolate",
@@ -3831,6 +4003,14 @@ impl Command {
             Command::Align { .. } => "align",
             Command::CheckContacts { .. } => "check_contacts",
             Command::Pose { .. } => "pose",
+            Command::ShapeKeyAdd { .. } => "shape_key_add",
+            Command::ShapeKeySet { .. } => "shape_key_set",
+            Command::ShapeKeyApply { .. } => "shape_key_apply",
+            Command::ShapeKeyRemove { .. } => "shape_key_remove",
+            Command::ShapeKeyMirror { .. } => "shape_key_mirror",
+            Command::Keyframe { .. } => "keyframe",
+            Command::SampleAction { .. } => "sample_action",
+            Command::DeleteAction { .. } => "delete_action",
             Command::ClothSimulate { .. } => "cloth_simulate",
             Command::HairGenerate { .. } => "hair_generate",
             Command::HairInterpolate { .. } => "hair_interpolate",
@@ -4346,6 +4526,110 @@ pub enum RoofArg {
     Hip,
     /// Flat slab.
     Flat,
+}
+
+/// Where `shape_key_add` takes the new key's shape from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShapeKeySource {
+    /// The basis: every offset 0 (edit it later through `from_object`).
+    Basis,
+    /// The current blend of the object's keys.
+    Mix,
+}
+
+/// Keyframe interpolation (glTF's three).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InterpolationArg {
+    /// Straight lines (rotations: slerp).
+    Linear,
+    /// Hold each key until the next.
+    Step,
+    /// Smooth cubic spline through the keys (glTF CUBICSPLINE), tangents
+    /// set from the neighbouring keys.
+    Cubic,
+}
+
+/// A transform key: translation, rotation (a quaternion `[x, y, z, w]`,
+/// or `euler` degrees about X, then Y, then Z) and scale; parts left out
+/// are not keyed.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrsArg {
+    /// `[x, y, z]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation: Option<[f32; 3]>,
+    /// Quaternion `[x, y, z, w]` (4 numbers, normalised).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<Vec<f32>>,
+    /// Instead of `rotation`: Euler degrees about X, then Y, then Z.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub euler: Option<[f32; 3]>,
+    /// `[x, y, z]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<[f32; 3]>,
+}
+
+/// One shape key in a reply.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct ShapeKeyInfo {
+    /// Name.
+    pub name: String,
+    /// Weight.
+    pub value: f32,
+    /// Relative key (absent: the basis).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relative_to: Option<String>,
+    /// Slider range `[min, max]`.
+    pub slider: [f32; 2],
+    /// Left out of the blend.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mute: bool,
+    /// Largest offset of a vertex from the basis in this key.
+    pub max_offset: f32,
+    /// Vertices this key moves (offset above 1e-6).
+    pub moved_vertices: usize,
+}
+
+/// An object's shape keys after a shape-key command (and in `query`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct ShapeKeysInfo {
+    /// Keys in order.
+    pub keys: Vec<ShapeKeyInfo>,
+    /// Largest distance a vertex of the current blend is from the basis.
+    pub blend_max_offset: f32,
+    /// `shape_key_mirror`: vertices matched to a mirror partner.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mirrored: Option<usize>,
+    /// `shape_key_mirror`: vertices with no partner (kept their offset).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unmatched: Option<usize>,
+}
+
+/// An action in a reply.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct ActionInfo {
+    /// Name.
+    pub name: String,
+    /// Frames per second (for `frame`).
+    pub fps: f32,
+    /// Time of the last key, seconds.
+    pub duration: f32,
+    /// Channels (one per animated property).
+    pub channels: usize,
+    /// Keys over all channels.
+    pub keys: usize,
+    /// What it drives: `skeleton:joint`, `object` and `object:key` names.
+    pub targets: Vec<String>,
+    /// `sample_action`: the time sampled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time: Option<f32>,
+    /// `sample_action`: objects posed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub posed: Vec<String>,
+    /// Every action in the session.
+    pub actions: Vec<String>,
 }
 
 /// A coordinate axis.
@@ -5460,6 +5744,12 @@ pub struct QueryOutput {
     /// `closed` (`bbox` above stays the bind pose's).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pose: Option<PoseInfo>,
+    /// The object's shape keys (only when it has some).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shape_keys: Option<ShapeKeysInfo>,
+    /// Actions in the session (scene query, only when there are some).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actions: Option<Vec<String>>,
     /// Current selection.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selection: Option<SelectionInfo>,
@@ -5724,6 +6014,13 @@ pub struct CommandResult {
     /// `pose`: the object's pose now.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pose: Option<PoseInfo>,
+    /// Shape-key commands: the object's shape keys now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shape_keys: Option<ShapeKeysInfo>,
+    /// `keyframe`, `sample_action`, `delete_action`, `import_gltf`: the
+    /// action (`delete_action`: what is left in `actions`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<ActionInfo>,
     /// Labels of the commands undone (`undo`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reverted: Vec<String>,

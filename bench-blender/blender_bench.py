@@ -502,6 +502,7 @@ GENERATORS = {
     "cylinder": lambda **k: gen_cylinder_input(**k),
     "stl_file": lambda **k: gen_stl_file(**k),
     "pbr_glb": lambda **k: gen_pbr_glb(**k),
+    "anim_glb": lambda **k: gen_anim_glb(**k),
 }
 
 
@@ -1946,6 +1947,237 @@ def glb_summary(path):
 
 
 # --------------------------------------------------------------------------
+# Animation rows (README "Animation"): a skinned, morphing, animated tube
+# creature (written by meshforge-bench --write-inputs), imported and
+# exported; and the shape-key blend at scale.
+# --------------------------------------------------------------------------
+
+def gen_anim_glb(around, rings, length=4.0, radius=0.25, **_):
+    """anim_import / anim_export: the file comes from `meshforge-bench
+    --write-inputs`; its mesh is this tube (input counts only): `around`
+    vertices per ring, rings + 1 rings along +Y, open ends."""
+    a, r = int(around), int(rings)
+    y = length * np.arange(r + 1) / r
+    t = 2.0 * np.pi * np.arange(a) / a
+    Y, T = np.meshgrid(y, t, indexing="ij")
+    pos = np.stack([radius * np.cos(T), Y, radius * np.sin(T)], axis=-1).reshape(-1, 3)
+    rr = np.repeat(np.arange(r), a)
+    aa = np.tile(np.arange(a), r)
+
+    def v(ri, ai):
+        return ri * a + ai % a
+
+    quads = np.stack([v(rr, aa), v(rr + 1, aa), v(rr + 1, aa + 1), v(rr, aa + 1)], axis=1)
+    return pos, np.full(len(quads), 4), quads.ravel()
+
+
+def anim_input(case):
+    d = os.environ.get("MESHFORGE_BENCH_INPUTS")
+    if not d:
+        raise RuntimeError("MESHFORGE_BENCH_INPUTS is not set: run meshforge-bench --write-inputs DIR first")
+    path = os.path.join(d, case["name"] + ".glb")
+    if not os.path.exists(path):
+        raise RuntimeError("%s not found (meshforge-bench --write-inputs)" % path)
+    return path
+
+
+ANIM_DATA = ("objects", "meshes", "armatures", "actions", "materials", "images",
+             "textures", "node_groups", "collections", "shape_keys")
+
+
+def anim_snapshot():
+    return {k: set(getattr(bpy.data, k)) for k in ANIM_DATA if hasattr(bpy.data, k)}
+
+
+def anim_cleanup(before):
+    for o in [o for o in bpy.data.objects if o not in before["objects"]]:
+        bpy.data.objects.remove(o, do_unlink=True)
+    for k in ANIM_DATA:
+        if k in ("objects", "shape_keys") or k not in before:
+            continue
+        coll = getattr(bpy.data, k)
+        for x in [x for x in coll if x not in before[k]]:
+            coll.remove(x)
+
+
+def anim_import_kw(path):
+    props = bpy.ops.import_scene.gltf.get_rna_type().properties.keys()
+    return {k: v for k, v in {"filepath": path}.items() if k in props}
+
+
+def anim_mesh_objects(before):
+    return [o for o in bpy.data.objects if o not in before["objects"] and o.type == "MESH"]
+
+
+def write_posed_y_up(path, obj):
+    """The evaluated (posed, morphed) mesh of `obj` in world space, converted
+    back to glTF's Y-up axes ((x, y, z) -> (x, z, -y)), as .mfbq."""
+    from mathutils import Matrix
+    dg = bpy.context.evaluated_depsgraph_get()
+    ev = obj.evaluated_get(dg)
+    me = bpy.data.meshes.new_from_object(ev, preserve_all_data_layers=False, depsgraph=dg)
+    y_up = Matrix(((1, 0, 0, 0), (0, 0, 1, 0), (0, -1, 0, 0), (0, 0, 0, 1)))
+    me.transform(y_up @ obj.matrix_world)
+    write_meshfile(path, me)
+    bpy.data.meshes.remove(me)
+
+
+class AnimImport:
+    """bpy.ops.import_scene.gltf of the animated creature (mesh, armature and
+    skin, shape keys, the action), timed. Dumped: the mesh posed at
+    op_params.pose_time (scene frame = the action's first frame + time x
+    fps), evaluated, in Y-up. Everything the import made is removed after
+    each repeat, untimed."""
+    impl = "bpy.ops.import_scene.gltf (skin, shape keys, animation)"
+
+    def __init__(self, base, case):
+        self.path = anim_input(case)
+        self.sha = sha256_file(self.path)
+        self.kw = anim_import_kw(self.path)
+        self.pose_time = float(case.get("op_params", {}).get("pose_time", 1.0))
+
+    def prepare(self, i):
+        self.before = anim_snapshot()
+
+    def run(self):
+        bpy.ops.import_scene.gltf(**self.kw)
+
+    def dump(self, path):
+        objs = anim_mesh_objects(self.before)
+        if len(objs) != 1:
+            raise RuntimeError("gltf import made %d mesh objects" % len(objs))
+        sc = bpy.context.scene
+        acts = [a for a in bpy.data.actions if a not in self.before["actions"]]
+        start = min((a.frame_range[0] for a in acts), default=0.0)
+        f = start + self.pose_time * sc.render.fps / sc.render.fps_base
+        sc.frame_set(int(math.floor(f)), subframe=f - math.floor(f))
+        write_posed_y_up(path, objs[0])
+        sc.frame_set(1)
+
+    def finish(self):
+        objs = anim_mesh_objects(self.before)
+        if len(objs) != 1:
+            raise RuntimeError("gltf import made %d mesh objects" % len(objs))
+        me = objs[0].data
+        c = mesh_counts(me)
+        keys = len(me.shape_keys.key_blocks) - 1 if me.shape_keys else 0
+        acts = [a for a in bpy.data.actions if a not in self.before["actions"]]
+        extra = {"input_sha256": self.sha, "shape_keys": keys, "actions": len(acts),
+                 "fcurves": sum(len(getattr(a, "fcurves", [])) for a in acts)}
+        anim_cleanup(self.before)
+        return c, extra
+
+
+class AnimExport:
+    """The creature imported once (untimed); timed: bpy.ops.export_scene.gltf
+    (GLB) with the skin, shape keys (normals too) and the animation, keyframes
+    as they are (export_force_sampling off where the exporter has it).
+    Dumped: the GLB (bench-quality reads it back with meshforge's importer)."""
+    impl = "bpy.ops.export_scene.gltf (GLB; skins, morph targets with normals, animations, no forced sampling)"
+
+    def __init__(self, base, case):
+        self.path = anim_input(case)
+        self.sha = sha256_file(self.path)
+        self.before = anim_snapshot()
+        bpy.ops.import_scene.gltf(**anim_import_kw(self.path))
+        objs = anim_mesh_objects(self.before)
+        if len(objs) != 1:
+            raise RuntimeError("gltf import made %d mesh objects" % len(objs))
+        self.obj = objs[0]
+        self.tmpdir = tempfile.mkdtemp(prefix="meshforge-bench-")
+        self.out = os.path.join(self.tmpdir, "out.glb")
+        props = bpy.ops.export_scene.gltf.get_rna_type().properties.keys()
+        wanted = {"filepath": self.out, "export_format": "GLB", "use_selection": False,
+                  "export_apply": False, "export_yup": True, "export_animations": True,
+                  "export_skins": True, "export_morph": True, "export_morph_normal": True,
+                  "export_force_sampling": False}
+        self.kw = {k: v for k, v in wanted.items() if k in props}
+        self.kw_used = sorted(k for k in self.kw if k != "filepath")
+
+    def prepare(self, i):
+        if os.path.exists(self.out):
+            os.remove(self.out)
+
+    def run(self):
+        bpy.ops.export_scene.gltf(**self.kw)
+
+    def dump(self, path):
+        import shutil
+        write_meshfile(path, self.obj.data)
+        shutil.copyfile(self.out, path[:-len(".mfbq")] + ".glb")
+
+    def finish(self):
+        return mesh_counts(self.obj.data), {"input_sha256": self.sha, "glb_bytes": os.path.getsize(self.out),
+                                            "export_options": self.kw_used}
+
+    def close(self):
+        anim_cleanup(self.before)
+        if os.path.exists(self.out):
+            os.remove(self.out)
+        os.rmdir(self.tmpdir)
+
+
+def key_offsets(k, co):
+    """Shape key k's offsets at positions co (n x 3), as meshforge-bench's
+    anim::key_offset (f64, stored f32)."""
+    a = 0.01 * ((k % 5) + 1)
+    b = 0.005 * (k % 7)
+    c = [(k & 1), (k >> 1) & 1, (k >> 2) & 1]
+    x, y, z = co[:, 0], co[:, 1], co[:, 2]
+    return np.stack([a * c[0] * x + b * y * z, a * c[1] * y + b * x * z, a * c[2] * z + b * x * y], axis=1)
+
+
+def key_value(k):
+    return ((k * 7) % 11) / 10.0
+
+
+class ShapeKeyBlend:
+    """op_params.keys shape keys on the input mesh (absolute key positions =
+    basis + key_offsets, untimed). Timed: set every key's value, evaluate
+    the depsgraph and read the evaluated vertex positions (foreach_get)."""
+    impl = "ShapeKey.value for every key + evaluated_depsgraph_get + evaluated mesh vertices.foreach_get(co)"
+
+    def __init__(self, base, case):
+        self.n = int(case["op_params"]["keys"])
+        self.obj = new_object("blend", base.copy())
+        me = self.obj.data
+        nv = len(me.vertices)
+        co = np.empty(nv * 3, dtype=np.float32)
+        me.vertices.foreach_get("co", co)
+        co = co.reshape(-1, 3).astype(np.float64)
+        self.obj.shape_key_add(name="Basis", from_mix=False)
+        for k in range(self.n):
+            kb = self.obj.shape_key_add(name="k%02d" % k, from_mix=False)
+            kb.data.foreach_set("co", (co + key_offsets(k, co)).astype(np.float32).ravel())
+        self.out = np.empty(nv * 3, dtype=np.float32)
+
+    def prepare(self, i):
+        for kb in self.obj.data.shape_keys.key_blocks[1:]:
+            kb.value = 0.0
+        bpy.context.evaluated_depsgraph_get().update()
+
+    def run(self):
+        kbs = self.obj.data.shape_keys.key_blocks
+        for k in range(self.n):
+            kbs[k + 1].value = key_value(k)
+        dg = bpy.context.evaluated_depsgraph_get()
+        ev = self.obj.evaluated_get(dg)
+        ev.data.vertices.foreach_get("co", self.out)
+
+    def dump(self, path):
+        me = bpy.data.meshes.new_from_object(self.obj.evaluated_get(bpy.context.evaluated_depsgraph_get()))
+        me.vertices.foreach_set("co", self.out)
+        write_meshfile(path, me)
+        bpy.data.meshes.remove(me)
+
+    def finish(self):
+        return mesh_counts(self.obj.data), {"keys": self.n}
+
+    def close(self):
+        remove_object(self.obj)
+
+
+# --------------------------------------------------------------------------
 # Cloth (README "Cloth"): the case input is the cloth, op_params.colliders
 # the static colliders (inputs in the same form), op_params.pins the pinned
 # vertex ids. Matched with meshforge: sizes, mass per area (Blender's vertex
@@ -3182,6 +3414,9 @@ OPS = {
     "hair_cards_bake": {"default": HairCardsBake},
     "hair_fur": {"default": HairGenerate},
     "gltf_roundtrip": {"default": GltfRoundtrip},
+    "anim_import": {"default": AnimImport},
+    "anim_export": {"default": AnimExport},
+    "shape_key_blend": {"default": ShapeKeyBlend},
     "bake_ao": {"default": BakeAO},
     "bake_normal": {"default": BakeNormal},
     "bake_curvature": {"default": BakePointiness},

@@ -59,8 +59,11 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Procedural | parametric props in one call: chair, table, stool, barrel, crate, house, fence, lamp post, staircase, bridge, potion bottle, sword, axe, shield, seeded tree and rock (no Blender built-in) | works |
 | Procedural | scatter points on surfaces, instancing, linked duplicates | missing |
 | Rigging | skeletons, automatic skin weights, weight transfer, posing | works |
-| Rigging | constraints (IK, copy/track/limit), weight editing tools, shape keys | missing |
-| Animation | keyframes, actions, glTF export of skins/animations/morph targets | missing |
+| Rigging | shape keys: add (basis, mix, from another object), value / slider / mute / relative-to, apply, remove, mirror by position | works |
+| Rigging | constraints (IK, copy/track/limit), weight editing tools | missing |
+| Animation | keyframes on joints (TRS), object transforms and shape-key weights; linear, step and cubic; named actions; sample an action onto the mesh | works |
+| Animation | glTF export and import of skins, morph targets (position and normal offsets) and animations, lossless round trip | works |
+| Animation | NLA (action strips, blending), drivers, F-curve modifiers, Bezier handles you place yourself | missing |
 | Physics | rigid bodies (settle props), soft bodies | missing |
 | Placement | place on surface, align, contact / floating checks, shrinkwrap, snap | works |
 | Scene | hierarchy / parenting, collections, empties, cameras and lights in export | missing |

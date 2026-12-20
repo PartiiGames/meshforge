@@ -22,6 +22,7 @@ pub(super) struct Checkpoint {
     pub(super) objects: Vec<Arc<SessionObject>>,
     skeletons: Vec<NamedSkeleton>,
     materials: Vec<MaterialInfo>,
+    actions: Vec<super::SessionAction>,
 }
 
 /// Approximate bytes of one object (geometry, attributes, selection,
@@ -180,6 +181,7 @@ impl Session {
             objects: self.objects.clone(),
             skeletons: self.skeletons.clone(),
             materials: self.materials.clone(),
+            actions: self.actions.clone(),
         };
         let replacing = self.checkpoints.iter().position(|c| c.name == name);
         let count = self.checkpoints.len() + usize::from(replacing.is_none());
@@ -245,7 +247,11 @@ impl Session {
             op: op.into(),
             ..Default::default()
         };
-        if same_objects && cp.skeletons == self.skeletons && cp.materials == self.materials {
+        if same_objects
+            && cp.skeletons == self.skeletons
+            && cp.materials == self.materials
+            && cp.actions == self.actions
+        {
             res.warnings.push(format!(
                 "the scene already matches checkpoint '{name}'; nothing changed (no undo step)"
             ));
@@ -267,11 +273,13 @@ impl Session {
         let objects = std::mem::replace(&mut self.objects, cp.objects.clone());
         let skeletons = std::mem::replace(&mut self.skeletons, cp.skeletons.clone());
         let materials = std::mem::replace(&mut self.materials, cp.materials.clone());
+        let actions = std::mem::replace(&mut self.actions, cp.actions.clone());
         let bytes = unshared_bytes(&objects, &self.objects);
         tx.push(Saved::Scene {
             objects,
             skeletons,
             materials,
+            actions,
             bytes,
         });
         let l = self.limits();

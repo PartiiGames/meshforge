@@ -259,6 +259,14 @@ pub const TYPES: &[(&str, &str)] = &[
         "object of joint name -> [rx, ry, rz] Euler angles, e.g. {\"knee\": [60, 0, 0]}",
     ),
     (
+        "joint transforms",
+        "object of joint name -> {translation?: [x,y,z], rotation?: [x,y,z,w] quaternion, euler?: [rx,ry,rz] degrees, scale?: [x,y,z]}, e.g. {\"knee\": {\"euler\": [60, 0, 0]}}",
+    ),
+    (
+        "name weights",
+        "object of name -> number, e.g. {\"smile\": 0.5}",
+    ),
+    (
         "modifier",
         "a modifier object {\"type\":..., params..., \"enabled\"?}; see \"modifier\"",
     ),
@@ -381,6 +389,15 @@ pub const MOTION_KEY_FIELDS: &[Field] = &[
     Field::opt("rotations", "joint rotations", "Skeleton pose of a skinned collider: joint -> [rx, ry, rz] degrees, as in pose; joints not named are in bind pose at this key."),
     Field::opt("rotate", "number[3]", "Rigid turn after the pose: Euler degrees about X, then Y, then Z, around pivot."),
     Field::opt("translate", "number[3]", "Rigid move after the turn."),
+];
+
+/// The keys of a transform key (`keyframe`'s `transform` and each entry
+/// of `joints`): parts left out are not keyed.
+pub const TRS_FIELDS: &[Field] = &[
+    Field::opt("translation", "number[3]", "[x, y, z]."),
+    Field::opt("rotation", "number[]", "Quaternion [x, y, z, w] (normalised)."),
+    Field::opt("euler", "number[3]", "Instead of rotation: degrees about X, then Y, then Z."),
+    Field::opt("scale", "number[3]", "[x, y, z]."),
 ];
 
 /// The keys of one surface point (the `surface_point[]` type).
@@ -902,6 +919,8 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("path", "string", "Where to write the file. The core echoes it; the meshforge CLI writes the GLB there (and drops the base64)."),
             Field::opt("apply_modifiers", "bool", "Export the meshes with their modifier stacks evaluated (false: the cage meshes).").def("true"),
             Field::opt("pose_clip", "bool", "Also write the current pose (see pose) as a one-key animation clip named pose, so three.js or Blender show it; the mesh and skin stay in bind pose. Needs a posed object among the exported ones.").def("false"),
+            Field::opt("animations", "bool", "Write the session's actions over the exported objects and skeletons as glTF animations (joint and object TRS, shape-key weights). Shape keys are always written, as morph targets.").def("true"),
+            Field::opt("morph_normals", "bool", "Write NORMAL offsets with each morph target.").def("true"),
         ],
         example: r#"{"op":"export_glb","objects":["box"],"normals":"auto","path":"out/box.glb"}"#,
     },
@@ -1592,6 +1611,101 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("reset", "bool", "Back to the bind pose (alone, without rotations).").def("false"),
         ],
         example: r#"{"op":"pose","object":"arm","rotations":{"lower":[60,0,0]}}"#,
+    },
+    OpSpec {
+        op: "shape_key_add",
+        summary: "Adds a shape key (morph target) to object: a copy of the basis (offsets 0), the current blend (from mix), or another object's positions (from_object: same vertices, e.g. an edited duplicate). Preview and query show the blend of every key, value x (key - relative key), before modifiers; export_glb writes keys as morph targets. Returns shape_keys {keys: [{name, value, relative_to, slider, mute, max_offset, moved_vertices}], blend_max_offset}.",
+        fields: &[
+            Field::req("object", "string", "Object name."),
+            Field::req("name", "string", "Key name, unique on the object."),
+            Field::opt("from", "string", "basis: offsets 0; mix: the current blend.").def("\"basis\"").enums(&["basis", "mix"]),
+            Field::opt("from_object", "string", "Instead of from: this object's vertex positions (same vertex count and order) become the key."),
+            Field::opt("value", "number", "Weight, clamped to the slider range.").def("0"),
+            Field::opt("relative_to", "string", "Key it is relative to (blends value x (this - that)). Default: the basis."),
+            Field::opt("slider_min", "number", "Smallest value.").def("0").range(-10.0, 10.0),
+            Field::opt("slider_max", "number", "Largest value.").def("1").range(-10.0, 10.0),
+        ],
+        example: r#"{"op":"shape_key_add","object":"head","name":"smile","from_object":"head_smile","value":1}"#,
+    },
+    OpSpec {
+        op: "shape_key_set",
+        summary: "Changes a shape key: value (the blend weight), relative_to, slider range, mute, rename. Returns shape_keys.",
+        fields: &[
+            Field::req("object", "string", "Object name."),
+            Field::req("name", "string", "Key name."),
+            Field::opt("value", "number", "Weight, clamped to the slider range."),
+            Field::opt("relative_to", "string", "Key it is relative to; \"\" for the basis."),
+            Field::opt("slider_min", "number", "Smallest value.").range(-10.0, 10.0),
+            Field::opt("slider_max", "number", "Largest value.").range(-10.0, 10.0),
+            Field::opt("mute", "bool", "Leave the key out of the blend."),
+            Field::opt("rename", "string", "New name (keys relative to it follow)."),
+        ],
+        example: r#"{"op":"shape_key_set","object":"head","name":"smile","value":0.5}"#,
+    },
+    OpSpec {
+        op: "shape_key_apply",
+        summary: "Bakes shape keys into the mesh: without name the current blend becomes the basis and every key is removed (Blender's Apply All); with name that key's change (key - relative key, at value 1) is added to the basis and the key removed. Returns shape_keys.",
+        fields: &[
+            Field::req("object", "string", "Object name."),
+            Field::opt("name", "string", "Key to apply. Default: the whole blend."),
+        ],
+        example: r#"{"op":"shape_key_apply","object":"head"}"#,
+    },
+    OpSpec {
+        op: "shape_key_remove",
+        summary: "Removes a shape key (name) or every key (all), leaving the basis as it is; keys relative to a removed key take its relative key. Returns shape_keys.",
+        fields: &[
+            Field::req("object", "string", "Object name."),
+            Field::opt("name", "string", "Key to remove."),
+            Field::opt("all", "bool", "Remove every key."),
+        ],
+        example: r#"{"op":"shape_key_remove","object":"head","name":"smile"}"#,
+    },
+    OpSpec {
+        op: "shape_key_mirror",
+        summary: "Mirrors a shape key across the plane axis = 0: each vertex takes the offset of the vertex at its mirrored basis position (within tolerance), the axis component negated; a left smile becomes a right one. Topology-free: vertices are matched by position. Returns shape_keys with mirrored and unmatched counts.",
+        fields: &[
+            Field::req("object", "string", "Object name (symmetric about the plane)."),
+            Field::req("name", "string", "Key to mirror."),
+            Field::opt("axis", "string", "Plane normal.").def("\"x\"").enums(&["x", "y", "z"]),
+            Field::opt("tolerance", "number", "Largest distance between a mirrored position and its partner.").def("0.0001").range(0.0, 1.0),
+            Field::opt("new_name", "string", "Write the result as a new key (value 0). Default: mirror in place."),
+        ],
+        example: r#"{"op":"shape_key_mirror","object":"head","name":"smile_left","new_name":"smile_right"}"#,
+    },
+    OpSpec {
+        op: "keyframe",
+        summary: "Keys joints (skeleton, or object's skeleton; pose space: in the joint's bind frame on top of its bind, like pose), shape-key weights and the object's transform at time or frame in action (made on first use, fps 24). Rotations slerp; cubic is a smooth spline (glTF CUBICSPLINE). remove deletes those keys. Returns action {name, fps, duration, channels, keys, targets, actions}.",
+        fields: &[
+            Field::req("action", "string", "Action (clip) name."),
+            Field::opt("object", "string", "Object whose shape keys or transform are keyed (joints: its skeleton)."),
+            Field::opt("skeleton", "string", "Skeleton whose joints are keyed."),
+            Field::opt("time", "number", "Seconds (>= 0)."),
+            Field::opt("frame", "number", "Instead of time: frame / fps."),
+            Field::opt("fps", "number", "Frames per second of a new action.").def("24").range(0.0, 1000.0),
+            Field::opt("interpolation", "string", "For new channels.").def("\"linear\"").enums(&["linear", "step", "cubic"]),
+            Field::opt("joints", "joint transforms", "Joint -> {translation?, rotation? [x,y,z,w] | euler? degrees, scale?}; parts left out are not keyed."),
+            Field::opt("shape_keys", "name weights", "Shape key -> weight."),
+            Field::opt("transform", "object", "The object's transform on top of its mesh.").children(TRS_FIELDS),
+            Field::opt("remove", "bool", "Delete the named channels' keys at this time (joints: {} removes all three parts).").def("false"),
+        ],
+        example: r#"{"op":"keyframe","action":"wave","skeleton":"rig","frame":12,"joints":{"forearm":{"euler":[0,0,45]}}}"#,
+    },
+    OpSpec {
+        op: "sample_action",
+        summary: "Evaluates action at time (or frame) and poses what it drives: every skinned object bound to an animated skeleton (as pose does; joints not in the action go to bind), shape-key values, object transforms. One undo step. Returns action (time, posed) and pose for the first object posed.",
+        fields: &[
+            Field::req("action", "string", "Action name."),
+            Field::opt("time", "number", "Seconds; before the first key the first value, after the last the last.").def("0"),
+            Field::opt("frame", "number", "Instead of time: frame / the action's fps."),
+        ],
+        example: r#"{"op":"sample_action","action":"wave","frame":6}"#,
+    },
+    OpSpec {
+        op: "delete_action",
+        summary: "Deletes an action. Returns action {name, actions} (actions: the ones left).",
+        fields: &[Field::req("action", "string", "Action name.")],
+        example: r#"{"op":"delete_action","action":"wave"}"#,
     },
     OpSpec {
         op: "cloth_simulate",
@@ -2674,6 +2788,8 @@ fn value_has_type(ty: &str, v: &Value) -> bool {
         "joint rotations" => v
             .as_object()
             .is_some_and(|m| m.values().all(|x| arr(x, Some(3), &num))),
+        "joint transforms" => v.as_object().is_some_and(|m| m.values().all(|x| x.is_object())),
+        "name weights" => v.as_object().is_some_and(|m| m.values().all(num)),
         "number | number[3]" => num(v) || arr(v, Some(3), &num),
         "string | number[3]" => v.is_string() || arr(v, Some(3), &num),
         "object" | "modifier" | "selector" | "edge_selector" | "modifier keys" | "recipe" => {
@@ -2858,6 +2974,8 @@ mod tests {
             "modifier keys" => json!({"enabled": true}),
             "recipe" => json!({"size": 8}),
             "joint rotations" => json!({"a": [0.0, 0.0, 30.0]}),
+            "joint transforms" => json!({"a": {"euler": [0.0, 0.0, 30.0], "translation": [0.0, 0.1, 0.0]}}),
+            "name weights" => json!({"a": 0.5}),
             "selector" => json!({"all": true}),
             "edge_selector" => json!({"edges": "boundary"}),
             "band_shape" => json!({"oval": [0.095, 0.11]}),

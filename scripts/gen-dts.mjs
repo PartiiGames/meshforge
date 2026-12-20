@@ -46,6 +46,8 @@ function tsType(f, indent) {
     case 'section[]': return 'Array<{ points?: Array<[number, number]>; y?: number; offset?: Vec3; scale?: number | [number, number]; rotate_deg?: number | Vec3 }>';
     case 'joint[]': return 'Array<{ name: string; parent?: string; head: Vec3; tail?: Vec3 }>';
     case 'joint rotations': return 'Record<string, Vec3>';
+    case 'joint transforms': return 'Record<string, { translation?: Vec3; rotation?: number[]; euler?: Vec3; scale?: Vec3 }>';
+    case 'name weights': return 'Record<string, number>';
     case 'collider_motion[]': return 'Array<{ object: string; keys: Array<{ frame: number; rotations?: Record<string, Vec3>; rotate?: Vec3; translate?: Vec3 }>; pivot?: Vec3 }>';
     case 'cloth_region[]': return 'Array<{ select: Selector; bend_scale?: number; stretch_scale?: number; shape_stiffness?: number }>';
     case 'cloth_target_region[]': return 'Array<{ select: Selector; weight: number }>';

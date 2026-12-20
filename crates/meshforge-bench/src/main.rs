@@ -33,6 +33,7 @@ use std::time::Instant;
 /// The shipped CLI's allocator policy: the same source file as the CLI.
 #[path = "../../meshforge-cli/src/alloc.rs"]
 mod alloc;
+mod anim;
 
 mod cloth;
 mod hair;
@@ -609,6 +610,13 @@ fn gen_input(input: &Value) -> Result<Input, String> {
         }
         // gltf_roundtrip: the file comes from --write-inputs; its mesh is this sphere.
         "pbr_glb" => Ok(gen_uv_sphere(u(&p, "segments")?, u(&p, "rings")?, 1.0)),
+        // anim_import / anim_export: the file comes from --write-inputs; its mesh is this tube.
+        "anim_glb" => Ok(anim::gen_tube(
+            u(&p, "around")?,
+            u(&p, "rings")?,
+            f(&p, "length", 4.0),
+            f(&p, "radius", 0.25),
+        )),
         // stl_import: the inner mesh, fan-triangulated (the file is written by the op).
         "stl_file" => Ok(shapes::stl_input(&gen_input(&p["mesh"])?)),
         // Boolean inputs: the first operand is a UV sphere (gen_input_b builds B).
@@ -843,6 +851,9 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
     }
     if op == "gltf_roundtrip" {
         return gltf_roundtrip(case);
+    }
+    if let Some(r) = anim::prepare(op, case, &p) {
+        return r;
     }
     if op == "texture" {
         return texgen::prepare(&p);
@@ -1383,6 +1394,9 @@ fn dump_case(
         .map_err(io)?;
         std::fs::copy(roundtrip_output(), dir.join(format!("{name}.glb"))).map_err(io)?;
     }
+    if anim::OPS.contains(&op) {
+        anim::dump(dir, case)?;
+    }
     if op == "stl_export" {
         let bytes = shapes::stl_export_bytes(out)?;
         if extra["stl_bytes"].as_u64() != Some(bytes.len() as u64) {
@@ -1454,7 +1468,7 @@ fn dump_case(
 }
 
 /// The input file of a `gltf_roundtrip` case: `$MESHFORGE_BENCH_INPUTS/<case>.glb`.
-fn roundtrip_input(case: &Value) -> Result<std::path::PathBuf, String> {
+pub(crate) fn roundtrip_input(case: &Value) -> Result<std::path::PathBuf, String> {
     let dir = std::env::var("MESHFORGE_BENCH_INPUTS").map_err(|_| {
         "MESHFORGE_BENCH_INPUTS is not set: run meshforge-bench --write-inputs DIR first (run_farm.sh does)"
             .to_string()
@@ -1470,7 +1484,7 @@ fn roundtrip_input(case: &Value) -> Result<std::path::PathBuf, String> {
     Ok(p)
 }
 
-fn roundtrip_output() -> std::path::PathBuf {
+pub(crate) fn roundtrip_output() -> std::path::PathBuf {
     std::env::temp_dir().join(format!("meshforge-bench-rt-{}.glb", std::process::id()))
 }
 
@@ -1758,6 +1772,8 @@ fn main() -> ExitCode {
                 hair_cards::input_glb(c)
             } else if c["input"]["generator"].as_str() == Some("pbr_glb") {
                 meshforge_bench::pbr::pbr_glb(&c["input"]["params"])
+            } else if c["input"]["generator"].as_str() == Some("anim_glb") {
+                anim::anim_glb(&c["input"]["params"])
             } else {
                 continue;
             };

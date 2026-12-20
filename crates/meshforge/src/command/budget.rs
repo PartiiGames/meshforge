@@ -737,6 +737,16 @@ impl Session {
             Command::Place { .. } | Command::Align { .. } | Command::CheckContacts { .. } => None,
             // A pose moves vertices only (in the preview, never the mesh).
             Command::Pose { .. } => None,
+            // Shape keys add offset layers (bounded by MAX_SHAPE_KEYS per
+            // object) and move vertices; actions hold keys. No faces.
+            Command::ShapeKeyAdd { .. }
+            | Command::ShapeKeySet { .. }
+            | Command::ShapeKeyApply { .. }
+            | Command::ShapeKeyRemove { .. }
+            | Command::ShapeKeyMirror { .. }
+            | Command::Keyframe { .. }
+            | Command::SampleAction { .. }
+            | Command::DeleteAction { .. } => None,
             // A look adds subdivide and solidify modifiers: predicted like
             // `add_modifier`.
             Command::ClothSimulate {

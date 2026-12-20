@@ -580,6 +580,19 @@ fn canon_value(f: &Field, ty: &str, v: &Value) -> String {
                 .collect::<Vec<_>>()
                 .join(",")
         ),
+        "joint transforms" => format!(
+            "{{{}}}",
+            v.as_object()
+                .unwrap()
+                .iter()
+                .map(|(k, x)| format!(
+                    "{}:{}",
+                    json!(k),
+                    canon_fields(crate::command::schema::TRS_FIELDS, x, &[])
+                ))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
         "motion_key[]" => format!(
             "[{}]",
             v.as_array()

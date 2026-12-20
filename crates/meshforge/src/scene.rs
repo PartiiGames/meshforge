@@ -1,6 +1,8 @@
 //! Scenes: meshes plus the skeletons they are skinned to. The unit of I/O.
 
+use crate::anim::Action;
 use crate::mesh::{Mesh, ValidationError};
+use crate::shape_keys::ShapeKey;
 use crate::skin::{Skeleton, SkeletonError};
 use std::fmt;
 
@@ -13,6 +15,9 @@ pub struct Object {
     pub mesh: Mesh,
     /// Index into [`Scene::skeletons`] the mesh's bone indices refer to.
     pub skeleton: Option<usize>,
+    /// Shape keys (glTF morph targets), in order; their offsets are vertex
+    /// layers of `mesh` (see [`crate::shape_keys`]).
+    pub shape_keys: Vec<ShapeKey>,
 }
 
 /// A collection of objects and skeletons. Several objects (a body and its
@@ -23,6 +28,9 @@ pub struct Scene {
     pub objects: Vec<Object>,
     /// Skeletons referenced by objects.
     pub skeletons: Vec<Skeleton>,
+    /// Animation clips (glTF animations) over the objects, skeletons and
+    /// shape keys above.
+    pub actions: Vec<Action>,
 }
 
 /// A scene-level consistency problem.
@@ -78,8 +86,10 @@ impl Scene {
                 name: name.to_string(),
                 mesh,
                 skeleton: None,
+                shape_keys: Vec::new(),
             }],
             skeletons: Vec::new(),
+            actions: Vec::new(),
         }
     }
 
@@ -95,6 +105,7 @@ impl Scene {
             name: name.to_string(),
             mesh,
             skeleton,
+            shape_keys: Vec::new(),
         });
         self.objects.len() - 1
     }

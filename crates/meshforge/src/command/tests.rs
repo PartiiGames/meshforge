@@ -754,6 +754,8 @@ fn command_json_roundtrip() {
             path: Some("out/p.glb".into()),
             apply_modifiers: None,
             pose_clip: None,
+            animations: None,
+            morph_normals: None,
         },
         Command::Displace {
             object: "p".into(),

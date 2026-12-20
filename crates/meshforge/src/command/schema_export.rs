@@ -13,7 +13,7 @@
 
 use super::schema::{
     op_aliases, Field, OpSpec, SelectorKey, COMMON_FIELDS, EDGE_RULES, EDGE_SELECTOR_KEYS,
-    CLOTH_REGION_FIELDS, CLOTH_TARGET_REGION_FIELDS, COLLIDER_MOTION_FIELDS, JOINT_FIELDS, LIGHT_FIELDS, MOTION_KEY_FIELDS, LOFT_SECTION_FIELDS, SURFACE_POINT_FIELDS, MODIFIER_TYPES, OPS, SELECTOR_KEYS,
+    CLOTH_REGION_FIELDS, CLOTH_TARGET_REGION_FIELDS, COLLIDER_MOTION_FIELDS, JOINT_FIELDS, LIGHT_FIELDS, MOTION_KEY_FIELDS, LOFT_SECTION_FIELDS, TRS_FIELDS, SURFACE_POINT_FIELDS, MODIFIER_TYPES, OPS, SELECTOR_KEYS,
 };
 use super::types::unavailable_feature;
 use serde_json::{json, Map, Value};
@@ -195,6 +195,14 @@ fn type_schema(ty: &str, f: &Field) -> Value {
         "joint rotations" => json!({
             "type": "object",
             "additionalProperties": type_schema("number[3]", &plain),
+        }),
+        "joint transforms" => json!({
+            "type": "object",
+            "additionalProperties": object_schema(TRS_FIELDS, &[]),
+        }),
+        "name weights" => json!({
+            "type": "object",
+            "additionalProperties": scalar("number", &plain),
         }),
         "selector" => json!({"$ref": "#/$defs/selector"}),
         "edge_selector" => json!({"$ref": "#/$defs/edge_selector"}),
@@ -597,6 +605,18 @@ impl Gbnf {
             "modifier" => "modifier".into(),
             "modifier[]" => "modifier-list".into(),
             "modifier keys" | "recipe" | "sewing_pattern" | "band_shape" => "json-object".into(),
+            "joint transforms" => {
+                let members = self.members("trs", TRS_FIELDS);
+                let obj = self.object("trs", &members);
+                self.add(
+                    "joint-transforms".into(),
+                    format!(r#""{{" ws ( string ws ":" ws {obj} ( ws "," ws string ws ":" ws {obj} )* )? ws "}}""#),
+                )
+            }
+            "name weights" => self.add(
+                "name-weights".into(),
+                r#""{" ws ( string ws ":" ws number ( ws "," ws string ws ":" ws number )* )? ws "}""#.into(),
+            ),
             "joint rotations" => self.add(
                 "joint-rotations".into(),
                 r#""{" ws ( string ws ":" ws number3 ( ws "," ws string ws ":" ws number3 )* )? ws "}""#.into(),

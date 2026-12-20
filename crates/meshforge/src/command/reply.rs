@@ -97,6 +97,8 @@ const PAYLOAD: &[&str] = &[
     "placement",
     "contacts",
     "pose",
+    "shape_keys",
+    "action",
 ];
 
 /// Significant digits of a float in a brief reply line (`"reply":"full"`

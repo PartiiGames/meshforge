@@ -160,7 +160,10 @@ impl Driver {
         let (rot, turn, mv) = self.at(f);
         let mut pos = self.base.positions().to_vec();
         if let (Some(rot), Some(skel), Some(w)) = (rot, &self.skel, self.base.skin_weights()) {
-            let pose = super::pose_cmd::ObjectPose { rotations: rot };
+            let pose = super::pose_cmd::ObjectPose {
+                rotations: rot,
+                ..Default::default()
+            };
             let skin = skel.skin_matrices(&pose.local_rotations(skel));
             skin_positions(&mut pos, w, &skin);
         }

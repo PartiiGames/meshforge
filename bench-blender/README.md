@@ -940,6 +940,47 @@ both keep everything; `within tolerance` when ours keeps everything and
 is no worse than Blender on every count (e.g. Blender re-encodes images);
 `differs` when ours keeps less.
 
+## Animation: shape keys, skins and animations in glTF (`anim_gltf_import`, `anim_gltf_export`, `shape_key_blend`)
+
+Input of the two glTF rows: a GLB that `meshforge-bench --write-inputs DIR`
+writes once per run, untimed, with meshforge's exporter
+(`crates/meshforge-bench/src/anim.rs`, generator `anim_glb`): a tube
+creature along +Y (96 vertices round, 1,025 rings, 98,400 vertices, open
+ends) skinned to a chain of 32 joints (linear weights between the two
+nearest), with 8 morph targets (a radial bulge each, `POSITION` and
+`NORMAL` offsets) and one 2 s action `swim` (32 joint rotation channels on
+a travelling sine wave, 8 morph weight channels, 17 linear keys each).
+Both sides read the same file and record its sha256.
+
+* `anim_gltf_import`, timed: Blender `bpy.ops.import_scene.gltf`; meshforge
+  `std::fs::read` + `io::gltf::import_full` (mesh, skin, shape keys,
+  actions). Quality: each side's import posed at `op_params.pose_time`
+  (1 s): Blender sets the scene frame to the imported action's first frame
+  plus time x fps and dumps the evaluated mesh in world space, converted
+  back to Y-up; meshforge samples every action through `sample_action`.
+  `bench-quality` compares the two posed meshes (Hausdorff, vertex delta).
+* `anim_gltf_export`: the file imported once, untimed; timed: Blender
+  `bpy.ops.export_scene.gltf` (GLB; skins, morph targets with normals,
+  animations, `export_force_sampling` off so keys stay keys); meshforge
+  `export_glb_with` + `std::fs::write`. Quality: both output files and the
+  input are read with meshforge's importer and posed at 0, 0.3, 0.75, 1,
+  1.6 and 2 s (every action sampled); the round-trip error is the largest
+  distance from a posed vertex to the nearest posed input vertex, both
+  ways. Verdict `match` under 1e-4 of the bounding-box diagonal on both
+  sides; also reported: morph targets, channels, samplers, file size.
+* `shape_key_blend`: 32 shape keys on a 512 x 256 UV sphere (130,562
+  vertices; key k's offset at p is `a_k (c_k * p) + b_k (yz, xz, xy)`,
+  `a_k = 0.01 (k mod 5 + 1)`, `b_k = 0.005 (k mod 7)`, `c_k` the bits of
+  k; added untimed). Timed: every value set to `((7k) mod 11) / 10` and
+  the blend evaluated: Blender `ShapeKey.value` for each key, then the
+  evaluated depsgraph's mesh read with `foreach_get("co")`; meshforge
+  `shape_keys::blend_into` into a positions buffer. Quality: the blended
+  positions, same vertex order (largest vertex difference).
+
+The glTF validator (Khronos `gltf-validator`, Apache-2.0, npm) is run on
+both exported files when the anim run has node (`anim-validate.mjs` in the
+run's folder); its counts go in the run's notes.
+
 ## Procedural textures (`tex_*` rows, op `texture`)
 
 Input: a recipe (crates/meshforge/src/texture, JSON), inline in

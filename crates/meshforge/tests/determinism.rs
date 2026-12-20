@@ -121,6 +121,47 @@ fn pose_leg_hash() -> u64 {
     h
 }
 
+/// Shape keys and an action (`keyframe`, `sample_action`): the leg of
+/// `pose/leg` keyed with cubic joint rotations and a translation, and a
+/// trig-free grid with a mirrored shape key and a cubic object transform,
+/// sampled between keys. FNV-1a 64 over both previews as f32 bits. Slerp
+/// and Euler use libm, so native and wasm32 agree.
+#[cfg(feature = "command")]
+fn anim_sample_hash() -> u64 {
+    const LEG_OBJ: &str = include_str!("../../..//testdata/synth/arm.obj");
+    fn b64(data: &[u8]) -> String {
+        const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut s = String::new();
+        for c in data.chunks(3) {
+            let n = ((c[0] as u32) << 16)
+                | ((*c.get(1).unwrap_or(&0) as u32) << 8)
+                | *c.get(2).unwrap_or(&0) as u32;
+            for k in 0..4 {
+                if k <= c.len() {
+                    s.push(A[((n >> (18 - 6 * k)) & 63) as usize] as char);
+                } else {
+                    s.push('=');
+                }
+            }
+        }
+        s
+    }
+    let batch = format!(
+        r#"[{{"op":"import_obj","name":"leg","data":"{}"}},{{"op":"auto_weights","objects":["leg"],"skeleton":"rig","joints":[{{"name":"hip","head":[0,0,0]}},{{"name":"knee","parent":"hip","head":[0,1,0],"tail":[0,2,0]}}]}},{{"op":"keyframe","action":"a","skeleton":"rig","time":0,"interpolation":"cubic","joints":{{"knee":{{"euler":[0,0,0]}},"hip":{{"translation":[0,0,0]}}}}}},{{"op":"keyframe","action":"a","skeleton":"rig","time":0.5,"joints":{{"knee":{{"euler":[50,10,0]}},"hip":{{"translation":[0,0.1,0.05]}}}}}},{{"op":"keyframe","action":"a","skeleton":"rig","time":1,"joints":{{"knee":{{"euler":[90,0,-20]}},"hip":{{"translation":[0,0,0]}}}}}},{{"op":"create_primitive","kind":"grid","name":"g","nx":16,"ny":16,"size_x":2,"size_y":1}},{{"op":"duplicate","object":"g","name":"g2"}},{{"op":"transform","object":"g2","vertices":[0,1,2,3,20,21,40,41],"translate":[0.1,0.05,0.3]}},{{"op":"shape_key_add","object":"g","name":"k","from_object":"g2"}},{{"op":"shape_key_mirror","object":"g","name":"k","new_name":"m"}},{{"op":"keyframe","action":"a","object":"g","time":0,"interpolation":"cubic","shape_keys":{{"k":0,"m":1}},"transform":{{"euler":[0,0,0],"translation":[0,0,0]}}}},{{"op":"keyframe","action":"a","object":"g","time":1,"shape_keys":{{"k":1,"m":0.25}},"transform":{{"euler":[20,70,10],"translation":[1,0,0]}}}},{{"op":"sample_action","action":"a","time":0.37}}]"#,
+        b64(LEG_OBJ.as_bytes())
+    );
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(&batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for o in ["leg", "g"] {
+        for x in s.preview_buffers(o, false).unwrap().positions {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+    }
+    h
+}
+
 /// A 25x25 grid dropped onto a box and another hung from two corners
 /// (`cloth_simulate`, trig-free inputs):
 /// FNV-1a 64 over the cloth's positions as f32 bits. The solver uses libm
@@ -335,6 +376,11 @@ fn cases() -> Vec<Case> {
     v.push(Case {
         name: "pose/leg".to_string(),
         run: Box::new(pose_leg_hash),
+    });
+    #[cfg(feature = "command")]
+    v.push(Case {
+        name: "anim/sample".to_string(),
+        run: Box::new(anim_sample_hash),
     });
     #[cfg(feature = "command")]
     v.push(Case {
@@ -568,6 +614,9 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // The posed leg: measured equal on native and wasm32 (bench-weights
     // --det-hash under node, and web/test/wasm-session.test.mjs).
     ("pose/leg", 0x15e3a6c22cdb4eb6, 0x15e3a6c22cdb4eb6),
+    // Shape keys and a sampled action on the leg and a grid: not pinned
+    // yet (measured on the anim branch's boat gate).
+    ("anim/sample", 0, 0),
     // The cloth drape and a sheet hung from two pins: the same on native
     // and wasm32 (bench-weights --det-hash under node), with and without
     // rayon.

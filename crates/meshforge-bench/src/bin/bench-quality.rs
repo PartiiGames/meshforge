@@ -1550,6 +1550,85 @@ fn roundtrip_case(
     Ok((metrics, summary, v.into(), notes))
 }
 
+/// `anim_export`: each side's GLB read back by meshforge's importer and
+/// posed at several times (every action sampled), against the input file
+/// posed the same way: the largest distance between the posed vertex sets
+/// (each point to its nearest in the other, both ways).
+fn anim_export_case(
+    dir: &Path,
+    name: &str,
+    bdir: &Path,
+    mdir: &Path,
+) -> Result<(Value, String, String, Vec<String>), String> {
+    use meshforge_bench::anim_quality::{glb_anim_summary, live_positions, max_nearest, posed_at};
+    let rd = |p: PathBuf| std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()));
+    let inp = rd(mdir.join(format!("{name}.input.glb")))?;
+    let (bb, mb) = (
+        rd(bdir.join(format!("{name}.glb")))?,
+        rd(mdir.join(format!("{name}.glb")))?,
+    );
+    let times = [0.0f32, 0.3, 0.75, 1.0, 1.6, 2.0];
+    let mut worst = [0.0f64; 2];
+    let mut per_time = Vec::new();
+    let mut diag = 0.0f64;
+    for &t in &times {
+        let pi = live_positions(&posed_at(&inp, t)?);
+        let mut lo = [f64::MAX; 3];
+        let mut hi = [f64::MIN; 3];
+        for p in &pi {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k] as f64);
+                hi[k] = hi[k].max(p[k] as f64);
+            }
+        }
+        diag = diag.max((0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt());
+        let mut row = json!({ "time": t });
+        for (i, (side, bytes)) in [("blender", &bb), ("meshforge", &mb)].into_iter().enumerate() {
+            let e = match posed_at(bytes, t) {
+                Ok(m) => {
+                    let ps = live_positions(&m);
+                    max_nearest(&ps, &pi).max(max_nearest(&pi, &ps))
+                }
+                Err(_) => f64::INFINITY,
+            };
+            worst[i] = worst[i].max(e);
+            row[side] = json!(if e.is_finite() { json!(e) } else { json!("unreadable") });
+        }
+        per_time.push(row);
+    }
+    let (sb, sm) = (glb_anim_summary(&bb), glb_anim_summary(&mb));
+    let metrics = json!({
+        "input": { "bytes": inp.len(), "glb": glb_anim_summary(&inp), "bbox_diagonal": diag },
+        "blender": { "bytes": bb.len(), "glb": sb, "max_error": worst[0] },
+        "meshforge": { "bytes": mb.len(), "glb": sm, "max_error": worst[1] },
+        "per_time": per_time,
+    });
+    let (same, note) = same_input_note(dir, name);
+    let mut notes = vec![note];
+    let tol = 1e-4 * diag.max(1e-9);
+    let v = if !same {
+        "differs"
+    } else if worst[1] <= tol && worst[0] <= tol {
+        "match"
+    } else if worst[1] <= worst[0].max(tol) {
+        notes.push(format!(
+            "Blender's file is {:.2e} from the input at worst (ours {:.2e})",
+            worst[0], worst[1]
+        ));
+        "within tolerance"
+    } else {
+        notes.push("meshforge's round trip moves the posed mesh more than Blender's".into());
+        "differs"
+    };
+    let summary = format!(
+        "posed round-trip error max {:.2e} / {:.2e} (ours / Blender; diag {:.2}) · targets {} / {} · channels {} / {} · size {:.2} / {:.2} MB",
+        worst[1], worst[0], diag,
+        sm["morph_targets"], sb["morph_targets"], sm["channels"], sb["channels"],
+        mb.len() as f64 / 1e6, bb.len() as f64 / 1e6,
+    );
+    Ok((metrics, summary, v.into(), notes))
+}
+
 // ---------------------------------------------------------------------------
 // Driver
 // ---------------------------------------------------------------------------
@@ -1601,6 +1680,13 @@ fn checked_for(op: &str) -> &'static str {
         "hair_interpolate" => {
             "children of both: root distance to the surface, density evenness, child-to-guide deviation (own guides), lengths"
         }
+        "anim_import" => {
+            "both sides' imports posed at op_params.pose_time (every action sampled; Blender's evaluated mesh, converted to Y-up): ours vs Blender, Hausdorff and vertex delta"
+        }
+        "anim_export" => {
+            "both .glb read back by meshforge's importer and posed (every action sampled) at 6 times vs the input file posed the same way: largest distance to the nearest input vertex, both ways; morph targets, channels, size"
+        }
+        "shape_key_blend" => "the blended positions: ours vs Blender (same vertex order), largest vertex difference",
         "gltf_roundtrip" => {
             "both .glb read back vs the input file: material factors, texture maps (UV set, transform, wrap), image bytes, geometry (Hausdorff), same input sha256"
         }
@@ -1807,6 +1893,7 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
         }
         "cloth" => cloth_quality::cloth_case(case, dir, &input(case, &mdir, root)?, &b, &m, samples)?,
         "gltf_roundtrip" => roundtrip_case(dir, name, &bdir, &mdir, samples)?,
+        "anim_export" => anim_export_case(dir, name, &bdir, &mdir)?,
         "stl_export" => stl_case(
             name,
             &bdir,
@@ -1847,7 +1934,7 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
                     }
                 }
             }
-            if op == "stl_import" {
+            if op == "stl_import" || op == "anim_import" {
                 let (same, note) = same_input_note(dir, name);
                 if !same {
                     v = "differs".into();

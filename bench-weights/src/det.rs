@@ -313,9 +313,50 @@ fn cloth_self_hash() -> u64 {
     cloth_self_hash_with(true)
 }
 
+/// Shape keys and an action (`keyframe`, `sample_action`): the leg of
+/// `pose/leg` keyed with cubic joint rotations and a translation, and a
+/// trig-free grid with a mirrored shape key and a cubic object transform,
+/// sampled between keys. FNV-1a 64 over both previews as f32 bits. Slerp
+/// and Euler use libm, so native and wasm32 agree.
+fn anim_sample_hash() -> u64 {
+    const LEG_OBJ: &str = include_str!("../..//testdata/synth/arm.obj");
+    fn b64(data: &[u8]) -> String {
+        const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut s = String::new();
+        for c in data.chunks(3) {
+            let n = ((c[0] as u32) << 16)
+                | ((*c.get(1).unwrap_or(&0) as u32) << 8)
+                | *c.get(2).unwrap_or(&0) as u32;
+            for k in 0..4 {
+                if k <= c.len() {
+                    s.push(A[((n >> (18 - 6 * k)) & 63) as usize] as char);
+                } else {
+                    s.push('=');
+                }
+            }
+        }
+        s
+    }
+    let batch = format!(
+        r#"[{{"op":"import_obj","name":"leg","data":"{}"}},{{"op":"auto_weights","objects":["leg"],"skeleton":"rig","joints":[{{"name":"hip","head":[0,0,0]}},{{"name":"knee","parent":"hip","head":[0,1,0],"tail":[0,2,0]}}]}},{{"op":"keyframe","action":"a","skeleton":"rig","time":0,"interpolation":"cubic","joints":{{"knee":{{"euler":[0,0,0]}},"hip":{{"translation":[0,0,0]}}}}}},{{"op":"keyframe","action":"a","skeleton":"rig","time":0.5,"joints":{{"knee":{{"euler":[50,10,0]}},"hip":{{"translation":[0,0.1,0.05]}}}}}},{{"op":"keyframe","action":"a","skeleton":"rig","time":1,"joints":{{"knee":{{"euler":[90,0,-20]}},"hip":{{"translation":[0,0,0]}}}}}},{{"op":"create_primitive","kind":"grid","name":"g","nx":16,"ny":16,"size_x":2,"size_y":1}},{{"op":"duplicate","object":"g","name":"g2"}},{{"op":"transform","object":"g2","vertices":[0,1,2,3,20,21,40,41],"translate":[0.1,0.05,0.3]}},{{"op":"shape_key_add","object":"g","name":"k","from_object":"g2"}},{{"op":"shape_key_mirror","object":"g","name":"k","new_name":"m"}},{{"op":"keyframe","action":"a","object":"g","time":0,"interpolation":"cubic","shape_keys":{{"k":0,"m":1}},"transform":{{"euler":[0,0,0],"translation":[0,0,0]}}}},{{"op":"keyframe","action":"a","object":"g","time":1,"shape_keys":{{"k":1,"m":0.25}},"transform":{{"euler":[20,70,10],"translation":[1,0,0]}}}},{{"op":"sample_action","action":"a","time":0.37}}]"#,
+        b64(LEG_OBJ.as_bytes())
+    );
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(&batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for o in ["leg", "g"] {
+        for x in s.preview_buffers(o, false).unwrap().positions {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+    }
+    h
+}
+
 pub fn run() {
     // Synthetic, so it runs without testdata/cc0.
     println!("    (\"pose/leg\", 0x{:016x}),", pose_leg_hash());
+    println!("    (\"anim/sample\", 0x{:016x}),", anim_sample_hash());
     println!("    (\"cloth/drape\", 0x{:016x}),", cloth_drape_hash());
     println!("    (\"cloth/self\", 0x{:016x}),", cloth_self_hash());
     println!("    (\"cloth/moving\", 0x{:016x}),", cloth_moving_hash());

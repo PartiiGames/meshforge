@@ -1043,6 +1043,8 @@ through JSON commands. The same contract works natively
 | `fit` | `shrinkwrap`: `{target, moved, max_displacement, flipped, flipped_faces, missed}` |
 | `cloth` | `cloth_simulate`: `{material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, target_distance, colliders, moving, pins_bound, pin_drift}` |
 | `garment` | `garment` (kinds `tshirt`, `cap`): `{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels, waist_inset, crossings, crossings_complete (only when false), neck_stretch}` (`waist_inset`, `crossings`, `crossings_complete`, `neck_stretch`: tshirt; the cap gives `crossings` and `neck_stretch` 0 and leaves `crossings_complete` out), and for `cap` `edges` (`{"panel.edge": [vertex ids]}`) and `cap {pattern_circumference, circumference, band_stretch, seam_stretch, block_height, crown_height, band_radius, band_scale, seams, ripple_rms, ripple_max, ripple_sign_changes, head_top, stand_off, head_gap_mean, head_gap_max, head_contact, back_head_contact, p95_compression, seam_turn_max, roughness_seam, roughness_off_seam, cut_lines}` |
+| `shape_keys` | `shape_key_*`: `{keys: [{name, value, relative_to, slider, mute, max_offset, moved_vertices}], blend_max_offset}` (`shape_key_mirror` adds `mirrored`, `unmatched`) |
+| `action` | `keyframe`, `sample_action`, `delete_action`, `import_gltf`: `{name, fps, duration, channels, keys, targets, actions}` (`sample_action` adds `time`, `posed`) |
 | `snap` | `snap_to_surface`: `{target, point, normal, translate, rotation_deg}` |
 | `poke_through` | `check_poke_through`: `{against, clean, vertices, inside, max_depth, samples, crossings, crossing_points}` |
 | `placement` | `place`, `align`: `{on, moved}`; `place` adds `gap_closed`, `sink`, `contact_points`, `embed_max`, `missed`, `rotation_deg` |
@@ -2126,6 +2128,14 @@ image, the file's own fallback, so a re-export writes only that; WebP- or
 KTX2-only textures are kept as they are. AVIF-only textures
 (`EXT_texture_avif`) are dropped with a warning.
 
+Morph targets come in as shape keys (names from the mesh's
+`extras.targetNames`, values from the node's or mesh's `weights`; the
+settings meshforge writes in `extras.meshforge_shape_keys` are restored),
+and animations as actions (see `keyframe`): joint channels in pose space,
+`weights` channels as shape-key channels, and transform channels of
+unparented, unskinned nodes. The result's `action` lists them. Channels
+that drive something not imported are dropped with a warning.
+
 ### import_obj
 
 Imports Wavefront OBJ text given as base64, as one object (default name
@@ -2177,6 +2187,17 @@ warning, and the clip uses the first one's (example under `pose`). A
 posed joint whose bind is scaled unevenly gets a warning: glTF applies the
 clip's rotation after that scale, so viewers show the pose only
 approximately.
+
+Shape keys are written as morph targets (`POSITION` and, unless
+`"morph_normals":false`, `NORMAL` offsets; key values as the mesh's
+default `weights`; names in `extras.targetNames`). With modifiers applied,
+each key goes through the stack (a mirror modifier mirrors it too). The
+session's actions are written as glTF animations over the exported
+objects and skeletons (`"animations":false` leaves them out): joint and
+object `translation` / `rotation` / `scale` channels and one `weights`
+channel per object with keyed shape keys (glTF allows one; keys with
+different interpolations are merged into a linear channel, with a
+warning). LINEAR, STEP and CUBICSPLINE samplers are kept as they are.
 
 Hair objects export as `LINES` primitives (see `hair_generate`); the
 result's `stats.line_segments` counts their segments.
@@ -4007,6 +4028,94 @@ Errors: `invalid_argument` with a hint: field `object` (not skinned: run
 (both given, no such skeleton, or nothing bound to it), `rotations` (a joint the skeleton does not have:
 the hint lists the joints and the nearest names; no joints given; a
 non-finite angle), `reset` (with rotations or merge).
+
+### shape_key_add / shape_key_set / shape_key_apply / shape_key_remove / shape_key_mirror
+
+Shape keys (morph targets, blend shapes) store other shapes of an object's
+vertices as offsets from its mesh (the basis). The preview, `query`,
+`pose` and export show the blend: basis + each key's value x (key - its
+`relative_to` key, default the basis), before the modifier stack. Keys are
+vertex layers, so they follow edits: vertices an edit adds get no offset.
+
+```json
+{"op":"shape_key_add","object":"head","name":"smile","from_object":"head_smile","value":1}
+```
+
+`shape_key_add` copies the basis (`"from":"basis"`, offsets 0, the default),
+the current blend (`"from":"mix"`), or another object's positions
+(`from_object`: an object with the same vertices, such as an edited
+`duplicate`). `value` is clamped to `slider_min`..`slider_max` (default
+0..1, limits -10..10). `shape_key_set` changes `value`, `relative_to` (""
+for the basis), the slider, `mute` or the name (`rename`); a relative
+cycle is refused (field `relative_to`).
+
+```json
+{"op":"shape_key_set","object":"head","name":"smile","value":0.5}
+```
+
+`shape_key_apply` without `name` bakes the current blend into the mesh and
+removes every key; with `name` it adds that key's change at value 1 to the
+basis and removes it. `shape_key_remove` removes `name` or every key
+(`"all":true`) and leaves the basis as it is. `shape_key_mirror` mirrors a
+key across the plane `axis` = 0 (default x): each vertex takes the offset
+of the vertex at its mirrored position (within `tolerance`, default
+0.0001), the axis component negated, so a left smile becomes a right one;
+`new_name` writes it as a new key. Vertices without a partner keep their
+offset (counted as `unmatched`, with a warning).
+
+```json
+{"op":"shape_key_mirror","object":"head","name":"smile_left","new_name":"smile_right"}
+```
+
+Result: `shape_keys` `{keys: [{name, value, relative_to, slider, mute,
+max_offset, moved_vertices}], blend_max_offset}` (plus `mirrored` and
+`unmatched` from `shape_key_mirror`). Each command is one undo step.
+Hair objects have no shape keys.
+
+### keyframe / sample_action / delete_action
+
+An action is a named clip of channels, each one property keyed over time:
+a joint's `translation`, `rotation` (quaternion) or `scale`, an object's
+transform, or a shape key's weight. `keyframe` keys them at `time`
+seconds (or `frame` / the action's `fps`, default 24) and makes the
+action on first use.
+
+```json
+{"op":"keyframe","action":"wave","skeleton":"rig","frame":12,"joints":{"forearm":{"euler":[0,0,45]}}}
+```
+
+```json
+{"op":"keyframe","action":"wave","object":"head","time":0.5,"shape_keys":{"smile":1},"transform":{"translation":[0,0.1,0]}}
+```
+
+Joint keys are in pose space, as `pose` uses them: in the joint's bind
+frame, on top of its bind (identity = bind pose). Each joint entry and
+`transform` take `translation`, `rotation` (`[x, y, z, w]`) or `euler`
+(degrees, X then Y then Z) and `scale`; parts left out are not keyed.
+`object` keys its shape keys and transform (a transform on top of its
+mesh), and its skeleton's joints when `skeleton` is not given.
+`interpolation` (`linear`, `step` or `cubic`, a smooth spline with
+automatic tangents, glTF's CUBICSPLINE) applies to new channels; a key on
+an existing channel with another one is refused. Rotations slerp the
+short way. `"remove":true` deletes the named keys at that time
+(`"joints":{"knee":{}}` all three parts, `"transform":{}` the transform).
+
+`sample_action` evaluates the action at `time` (or `frame`): every skinned
+object bound to an animated skeleton is posed (joints the action does not
+key go to bind), shape-key values and object transforms are set. Before
+the first key a channel holds its first value, after the last its last.
+It is one undo step. `delete_action` removes an action.
+
+```json
+{"op":"sample_action","action":"wave","frame":6}
+```
+
+Result: `action` `{name, fps, duration, channels, keys, targets, actions}`
+(`time` and `posed` from `sample_action`; `actions` lists every action),
+and `pose` for the first posed object. `query` without `object` lists
+`actions`. Renaming an object or shape key moves its channels with it;
+channels on deleted objects are skipped with a warning when sampled.
+`export_glb` writes actions as glTF animations, `import_gltf` reads them.
 
 ### cloth_simulate
 

@@ -18,6 +18,7 @@
 //! merge_by_distance, loop_cut) are dispatched through `command/edit_ops.rs`,
 //! the single integration point for them.
 
+mod anim_cmd;
 mod asset_cmd;
 mod bake_cmd;
 mod budget;
@@ -47,6 +48,8 @@ mod sweep_cmd;
 mod tags;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_anim;
 #[cfg(test)]
 mod tests_asset;
 #[cfg(test)]
@@ -103,6 +106,7 @@ mod texture_cmd;
 mod types;
 mod uv_cmd;
 
+pub use anim_cmd::SessionAction;
 pub use budget::{
     DEFAULT_MAX_FACES, DEFAULT_MAX_TOTAL_FACES, MAX_FACES_CEILING, MAX_TOTAL_FACES_CEILING,
 };
@@ -204,9 +208,17 @@ pub struct SessionObject {
     /// A hair object (`hair_generate`, `hair_interpolate`): its strands.
     /// Its `mesh` is then empty and mesh commands refuse it.
     pub hair: Option<Arc<HairObject>>,
+    /// Shape keys in order (their offsets are vertex layers of `mesh`, see
+    /// [`crate::shape_keys`]).
+    pub(crate) shape_keys: Vec<crate::shape_keys::ShapeKey>,
 }
 
 impl SessionObject {
+    /// The object's shape keys (settings; offsets are in `mesh`).
+    pub fn shape_keys(&self) -> &[crate::shape_keys::ShapeKey] {
+        &self.shape_keys
+    }
+
     /// The mesh with the modifier stack evaluated (cached per stage).
     pub fn evaluated(&self) -> Arc<Mesh> {
         if self.modifiers.is_empty() {
@@ -263,6 +275,13 @@ enum Saved {
         name: String,
         pose: Option<ObjectPose>,
     },
+    /// An object's shape-key settings only (values, sliders, ...).
+    ShapeKeys {
+        name: String,
+        keys: Vec<crate::shape_keys::ShapeKey>,
+    },
+    /// The whole action list.
+    Actions(Vec<SessionAction>),
     /// The whole material list.
     Materials(Vec<MaterialInfo>),
     /// A rename (`rename_object`): the object now called `to` is called
@@ -281,6 +300,7 @@ enum Saved {
         objects: Vec<Arc<SessionObject>>,
         skeletons: Vec<NamedSkeleton>,
         materials: Vec<MaterialInfo>,
+        actions: Vec<SessionAction>,
         bytes: usize,
     },
 }
@@ -318,6 +338,8 @@ pub struct Session {
     images: Vec<texture_cmd::SessionImage>,
     /// Named checkpoints, oldest first.
     checkpoints: Vec<checkpoints::Checkpoint>,
+    /// Actions (keyframed clips), in creation order.
+    actions: Vec<SessionAction>,
 }
 
 const MAX_SEGMENTS: u32 = 4096;
@@ -358,7 +380,11 @@ fn saved_bytes(s: &Saved) -> usize {
         Saved::Skeleton { state, .. } => state.as_ref().map_or(64, |s| s.len() * 96 + 64),
         Saved::Modifiers { entries, .. } => entries.len() * 128 + 64,
         Saved::Materials(m) => m.len() * 64 + 64,
-        Saved::Pose { pose, .. } => pose.as_ref().map_or(64, |p| p.rotations.len() * 48 + 64),
+        Saved::Pose { pose, .. } => pose
+            .as_ref()
+            .map_or(64, |p| (p.rotations.len() + p.joints.len()) * 64 + 64),
+        Saved::ShapeKeys { keys, .. } => keys.len() * 96 + 64,
+        Saved::Actions(a) => a.iter().map(SessionAction::approx_bytes).sum::<usize>() + 64,
         Saved::Scene { bytes, .. } => *bytes,
         Saved::Rename { from, to, copied } => from.len() + to.len() + 64 + copied,
     }
@@ -1066,10 +1092,11 @@ impl Session {
             Saved::Object { name, .. }
             | Saved::Positions { name, .. }
             | Saved::Modifiers { name, .. }
-            | Saved::Pose { name, .. } => vec![name.clone()],
+            | Saved::Pose { name, .. }
+            | Saved::ShapeKeys { name, .. } => vec![name.clone()],
             Saved::Scene { objects, .. } => checkpoints::differing(objects, &self.objects),
             Saved::Rename { from, to, .. } => vec![to.clone(), from.clone()],
-            Saved::Skeleton { .. } | Saved::Materials(_) => Vec::new(),
+            Saved::Skeleton { .. } | Saved::Materials(_) | Saved::Actions(_) => Vec::new(),
         }
     }
 
@@ -1175,20 +1202,29 @@ impl Session {
                 let cur = std::mem::replace(&mut self.obj_mut(i).pose, pose);
                 Saved::Pose { name, pose: cur }
             }
+            Saved::ShapeKeys { name, keys } => {
+                let i = self.find(&name).expect("history is linear: object exists");
+                let cur = std::mem::replace(&mut self.obj_mut(i).shape_keys, keys);
+                Saved::ShapeKeys { name, keys: cur }
+            }
+            Saved::Actions(a) => Saved::Actions(std::mem::replace(&mut self.actions, a)),
             Saved::Scene {
                 objects,
                 skeletons,
                 materials,
+                actions,
                 ..
             } => {
                 let objects = std::mem::replace(&mut self.objects, objects);
                 let skeletons = std::mem::replace(&mut self.skeletons, skeletons);
                 let materials = std::mem::replace(&mut self.materials, materials);
+                let actions = std::mem::replace(&mut self.actions, actions);
                 let bytes = checkpoints::unshared_bytes(&objects, &self.objects);
                 Saved::Scene {
                     objects,
                     skeletons,
                     materials,
+                    actions,
                     bytes,
                 }
             }
@@ -1448,6 +1484,10 @@ impl Session {
             return Ok(res);
         }
         self.check_new_name(&name)?;
+        // Actions follow the object (undo restores them with the name).
+        if let Some(renamed) = anim_cmd::rename_targets(&self.actions, &object, &name) {
+            tx.push(Saved::Actions(std::mem::replace(&mut self.actions, renamed)));
+        }
         let copied = self.rename_at(idx, &name);
         tx.push(Saved::Rename {
             from: object.clone(),
@@ -1544,6 +1584,7 @@ impl Session {
             uv0_generated: false,
             pose: None,
             hair: None,
+            shape_keys: Vec::new(),
         }));
     }
 
@@ -3017,8 +3058,8 @@ impl Session {
                         "the file is too large for this session; decimate it first",
                     )?;
                 }
-                let (scene, stats) =
-                    gltf::import_with(&bytes, &gltf::ImportOptions::default(), None).map_err(
+                let (scene, stats, import_warnings) =
+                    gltf::import_full(&bytes, &gltf::ImportOptions::default(), None).map_err(
                         |e| CommandError::Import {
                             format: "gltf".into(),
                             reason: e.to_string(),
@@ -3063,6 +3104,10 @@ impl Session {
                 };
                 res.warnings.extend(file_set.warnings.iter().cloned());
                 res.warnings.extend(set_error);
+                res.warnings.extend(import_warnings);
+                let scene_actions = scene.actions;
+                // Scene object -> session name and shape key names.
+                let mut imported: Vec<(String, Vec<String>)> = Vec::new();
                 // File image index -> session image name (interned on first use).
                 let mut file_images: Vec<Option<Option<String>>> =
                     vec![None; file_set.images.len()];
@@ -3096,8 +3141,18 @@ impl Session {
                         &mut res.warnings,
                     );
                     self.insert_object(tx, n.clone(), mesh, sk);
+                    imported.push((
+                        n.clone(),
+                        o.shape_keys.iter().map(|k| k.name.clone()).collect(),
+                    ));
+                    if !o.shape_keys.is_empty() {
+                        let last = self.objects.len() - 1;
+                        self.obj_mut(last).shape_keys = o.shape_keys;
+                    }
                     res.created_objects.push(n);
                 }
+                let added = self.add_imported_actions(tx, scene_actions, &skel_names, &imported);
+                res.action = self.imported_actions_info(&added);
                 res.changed_objects = res.created_objects.clone();
                 if single {
                     let r = self.base_result(op, self.objects.len() - 1);
@@ -3336,6 +3391,8 @@ impl Session {
                 angle_deg,
                 path,
                 pose_clip,
+                animations,
+                morph_normals,
             } => self.export(
                 op,
                 objects,
@@ -3344,6 +3401,8 @@ impl Session {
                 path,
                 apply_modifiers.unwrap_or(true),
                 pose_clip.unwrap_or(false),
+                animations.unwrap_or(true),
+                morph_normals.unwrap_or(true),
             ),
             Command::SetLimits {
                 max_faces,
@@ -3934,6 +3993,92 @@ impl Session {
                 merge.unwrap_or(false),
                 reset.unwrap_or(false),
             ),
+            Command::ShapeKeyAdd {
+                object,
+                name,
+                from,
+                from_object,
+                value,
+                relative_to,
+                slider_min,
+                slider_max,
+            } => self.shape_key_add(
+                tx,
+                op,
+                object,
+                name,
+                from,
+                from_object,
+                value,
+                relative_to,
+                slider_min,
+                slider_max,
+            ),
+            Command::ShapeKeySet {
+                object,
+                name,
+                value,
+                relative_to,
+                slider_min,
+                slider_max,
+                mute,
+                rename,
+            } => self.shape_key_set(
+                tx,
+                op,
+                object,
+                name,
+                value,
+                relative_to,
+                slider_min,
+                slider_max,
+                mute,
+                rename,
+            ),
+            Command::ShapeKeyApply { object, name } => self.shape_key_apply(tx, op, object, name),
+            Command::ShapeKeyRemove { object, name, all } => {
+                self.shape_key_remove(tx, op, object, name, all.unwrap_or(false))
+            }
+            Command::ShapeKeyMirror {
+                object,
+                name,
+                axis,
+                tolerance,
+                new_name,
+            } => self.shape_key_mirror(tx, op, object, name, axis, tolerance, new_name),
+            Command::Keyframe {
+                action,
+                object,
+                skeleton,
+                time,
+                frame,
+                fps,
+                interpolation,
+                joints,
+                shape_keys,
+                transform,
+                remove,
+            } => self.keyframe(
+                tx,
+                op,
+                action,
+                object,
+                skeleton,
+                time,
+                frame,
+                fps,
+                interpolation,
+                joints,
+                shape_keys,
+                transform,
+                remove.unwrap_or(false),
+            ),
+            Command::SampleAction {
+                action,
+                time,
+                frame,
+            } => self.sample_action(tx, op, action, time, frame),
+            Command::DeleteAction { action } => self.delete_action(tx, op, action),
             Command::Undo { .. } | Command::Redo { .. } => unreachable!("handled in apply"),
         }
     }
@@ -4219,6 +4364,9 @@ impl Session {
                         })
                         .collect(),
                 );
+                if !self.actions.is_empty() {
+                    q.actions = Some(self.action_names());
+                }
                 continue;
             }
             let Some(i) = idx else {
@@ -4246,6 +4394,7 @@ impl Session {
                 QueryItem::Bbox => {
                     (q.bbox, q.cage_bbox) = object_bboxes(o);
                     q.pose = self.pose_info(o);
+                    q.shape_keys = self.shape_keys_info(o);
                     res.warnings.extend(self.pose_unshown_warning(o));
                 }
                 QueryItem::Selection => q.selection = Some(o.selection.info()),
@@ -4434,6 +4583,14 @@ fn command_object(cmd: &Command) -> Option<&str> {
         Command::Pose {
             object, skeleton, ..
         } => object.as_deref().or(skeleton.as_deref()),
+        Command::ShapeKeyAdd { object, .. }
+        | Command::ShapeKeySet { object, .. }
+        | Command::ShapeKeyApply { object, .. }
+        | Command::ShapeKeyRemove { object, .. }
+        | Command::ShapeKeyMirror { object, .. } => Some(object),
+        Command::Keyframe { action, .. }
+        | Command::SampleAction { action, .. }
+        | Command::DeleteAction { action } => Some(action),
         Command::GenerateTexture { object, .. } => object.as_deref(),
         Command::AutoWeights { objects, .. } => objects.first().map(|s| s.as_str()),
         Command::CreateSkeleton { name, .. } => Some(name),
