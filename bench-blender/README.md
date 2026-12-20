@@ -274,7 +274,7 @@ Nine cases (`"phase": "edit-b"`). The Blender side is `bench-blender/edit_b_benc
 | `convex_hull_noisy_sphere` | `uv_sphere_noisy` 256 x 128 | `ops::convex_hull_mesh_vertices` (triangles) | `mesh.convex_hull(delete_unused, join_triangles=False)` |
 | `spin_profile_half` | `profile_grid` n 64 (XZ plane, x 1..2) | `ops::spin`, axis Z, 180°, 256 steps | `mesh.spin(steps=256, angle=π, axis Z, auto merge)` |
 | `ico_sphere_8` | none | `Mesh::ico_sphere(1, 8)` (UVs on; turned to Z-up untimed) | `mesh.primitive_ico_sphere_add(subdivisions=8)` |
-| `circle_fan_1m` | none | `Mesh::circle(1, 1000000, fan)` | `mesh.primitive_circle_add(vertices=1000000, fill_type='TRIFAN')` |
+| `circle_fan_64k` | none | `Mesh::circle(1, 65536, fan)` | `mesh.primitive_circle_add(vertices=65536, fill_type='TRIFAN')` |
 
 Generators: `uv_sphere_noisy` is `uv_sphere` with vertex i (its f32 position) scaled by `1 + noise·(2u - 1)`, `u = ((i·2654435761 + seed·97) mod 2³²) / 2³²`. `cube_lattice {n, size, pitch}`: n³ separate cubes of edge `size`, cube (i, j, k) centred at `pitch·(i, j, k)` (i fastest), 8 vertices each (x fastest, then y, then z) and 6 outward quads. `profile_grid {n, size, offset}`: an n x n grid in the XZ plane, x from `offset` to `offset + size`, z from `-size/2` to `size/2`, vertex `(i, j)` at `j(n+1) + i`. `grid_tris {n, size}`: `grid` with every quad `[a, b, c, d]` split into `[a, b, c]`, `[a, c, d]`. Separate's parts are joined back untimed on both sides for the counts and the quality file. `screw` has no Blender row: Blender's Screw operator takes its axis from selected edges outside the profile, which meshforge meshes (faces only) do not hold; it shares `spin`'s code path.
 
