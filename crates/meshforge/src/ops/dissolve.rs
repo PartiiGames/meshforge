@@ -421,7 +421,10 @@ pub fn limited_dissolve(mesh: &mut Mesh, angle_limit: f32) -> DissolveResult {
     let mut stamp: Vec<u32> = vec![0; mesh.v_he.len()];
     let mut round = 0u32;
     for &(_, e) in &cand {
-        let (a, b) = (mesh.he[2 * e as usize].face, mesh.he[2 * e as usize + 1].face);
+        let (a, b) = (
+            mesh.he[2 * e as usize].face,
+            mesh.he[2 * e as usize + 1].face,
+        );
         let (ra, rb) = (dsu.find(a), dsu.find(b));
         if ra == rb || rangle(rnorm[ra as usize], rnorm[rb as usize]) >= angle_limit as f64 {
             continue;

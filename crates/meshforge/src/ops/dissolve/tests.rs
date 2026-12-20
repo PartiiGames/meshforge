@@ -186,7 +186,11 @@ fn limited_dissolve_splits_a_curved_surface_into_disks() {
     m.validate().unwrap();
     assert!(m.boundary_loops().is_empty(), "still closed");
     assert_eq!(m.euler_characteristic(), 2);
-    assert!(m.num_faces() * 2 < f0, "{} of {f0} faces left", m.num_faces());
+    assert!(
+        m.num_faces() * 2 < f0,
+        "{} of {f0} faces left",
+        m.num_faces()
+    );
     assert!(m.num_faces() > 40, "{} faces left", m.num_faces());
     assert!(!r.faces.is_empty());
     // Below the angle between neighbours nothing merges.
