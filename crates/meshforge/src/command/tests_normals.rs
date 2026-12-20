@@ -134,6 +134,9 @@ fn shade_flat_smooth_faces_selection_and_undo() {
 fn mark_sharp_ways_and_glb_round_trip() {
     let mut s = Session::new();
     boxed(&mut s);
+    // Smooth first: on an object without shading state the box's edges
+    // already look hard (auto smooth), so marking them would change nothing.
+    ok(&mut s, json!({"op":"shade_smooth","object":"box"}));
     let r = ok(
         &mut s,
         json!({"op":"mark_sharp","object":"box","angle_deg":30}),
@@ -191,23 +194,34 @@ fn mark_sharp_from_seams_and_selection() {
         &mut s,
         json!({"op":"mark_seam","object":"can","select":{"edges":"border","of":{"tag":"top"}}}),
     );
+    // Without shading state the rim seams already look hard (auto
+    // smooth): marking them changes nothing and leaves no state.
     let r = ok(
         &mut s,
         json!({"op":"mark_sharp","object":"can","from_seams":true}),
     );
-    // The 16 seams, plus the bottom rim: the first change also marks the
-    // edges auto smooth showed hard, so the look elsewhere stays.
+    assert!(warned(&r, "already sharp"), "{r}");
+    assert!(!ops::has_shading(mesh_of(&s, "can")));
+    ok(&mut s, json!({"op":"shade_smooth","object":"can"}));
+    let r = ok(
+        &mut s,
+        json!({"op":"mark_sharp","object":"can","from_seams":true}),
+    );
     assert_eq!(r["shading"]["changed"], 16, "{r}");
-    assert_eq!(r["shading"]["sharp_edges"], 32, "{r}");
+    assert_eq!(r["shading"]["sharp_edges"], 16, "{r}");
     // Subdivide keeps them (split in two).
     ok(&mut s, json!({"op":"subdivide","object":"can","levels":1}));
-    assert_eq!(shading(&mut s, "can")["sharp_edges"], 64);
-    // From the selection: the border of the bottom cap, already sharp.
+    assert_eq!(shading(&mut s, "can")["sharp_edges"], 32);
+    // From the selection: the border of the bottom cap; again, already
+    // sharp.
     ok(&mut s, json!({"op":"undo"}));
     ok(
         &mut s,
         json!({"op":"select","object":"can","select":{"tag":"bottom"}}),
     );
+    let r = ok(&mut s, json!({"op":"mark_sharp","object":"can"}));
+    assert_eq!(r["shading"]["changed"], 16, "{r}");
+    assert_eq!(r["shading"]["sharp_edges"], 32, "{r}");
     let r = ok(&mut s, json!({"op":"mark_sharp","object":"can"}));
     assert!(warned(&r, "already sharp"), "{r}");
     assert_eq!(r["shading"]["sharp_edges"], 32, "{r}");
@@ -435,6 +449,24 @@ fn noop_shading_commands_leave_the_export_alone() {
     assert_eq!(glb(&mut s, json!({})), e0);
 }
 
+/// The BIN chunk of a base64 GLB (positions, normals, UVs, indices: what
+/// the file shows; the JSON chunk carries the shading extras).
+fn glb_bin(b64: &str) -> Vec<u8> {
+    let b = crate::io::base64::decode(b64).unwrap();
+    let json = u32::from_le_bytes(b[12..16].try_into().unwrap()) as usize;
+    let at = 20 + json;
+    let len = u32::from_le_bytes(b[at..at + 4].try_into().unwrap()) as usize;
+    assert_eq!(&b[at + 4..at + 8], b"BIN\0");
+    b[at + 8..at + 8 + len].to_vec()
+}
+
+fn glb_of(s: &mut Session, name: &str) -> String {
+    ok(s, json!({"op":"export_glb","objects":[name]}))["glb_base64"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
 #[test]
 fn mark_sharp_freezes_the_auto_look() {
     let mut s = Session::new();
@@ -443,6 +475,7 @@ fn mark_sharp_freezes_the_auto_look() {
         json!({"op":"create_primitive","kind":"cylinder","name":"can","segments":32}),
     );
     let before = mesh_of(&s, "can").clone();
+    let file0 = glb_bin(&glb_of(&mut s, "can"));
     let auto = ops::auto_hard_edges(&before, 30.0);
     assert_eq!(auto.len(), 64, "the two rims");
     // A side edge (between two quads): smooth under auto smooth.
@@ -463,48 +496,130 @@ fn mark_sharp_freezes_the_auto_look() {
     for e in m.edges() {
         assert_eq!(m.is_sharp(e), e == marked || auto.contains(&e), "{e:?}");
     }
-    // Every corner away from the marked edge exports as before.
-    let was = ops::shaded_corner_normals(&before, ops::NormalMode::Auto { angle_deg: 30.0 });
+    // Every corner: auto smooth at 30 degrees with the marked edge hard.
+    let mut hard = vec![false; before.halfedge_slots() / 2];
+    hard[marked.index()] = true;
+    let want = ops::corner_normals_with(&before, ops::NormalMode::Auto { angle_deg: 30.0 }, &hard);
     let now = ops::effective_normals(m);
-    for f in m.faces() {
-        for h in m.face_halfedges(f) {
-            let v = m.from_vertex(h).raw();
-            if v != pair[0] && v != pair[1] {
-                assert_eq!(
-                    now[h.index()].map(f32::to_bits),
-                    was[h.index()].map(f32::to_bits),
-                    "{h:?}"
-                );
-            }
-        }
+    assert_eq!(now.len(), want.len());
+    for (h, (a, b)) in now.iter().zip(&want).enumerate() {
+        assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits), "corner {h}");
     }
-    // On a box every edge already looks hard: marking one is a no-op that
-    // leaves no shading state.
+    // Clearing it again leaves the frozen auto look: the whole default
+    // export writes the same positions, normals, UVs and indices.
+    ok(&mut s, json!({"op":"clear_sharp","object":"can","edges":[pair]}));
+    assert!(ops::has_shading(mesh_of(&s, "can")));
+    assert_eq!(glb_bin(&glb_of(&mut s, "can")), file0, "frozen look = auto look");
+    // On a box every edge already looks hard: marking one is a true no-op
+    // that leaves no shading state.
     boxed(&mut s);
+    let e0 = glb(&mut s, json!({}));
     let pair = edge_pair(mesh_of(&s, "box"), |_, _| true);
     let r = ok(&mut s, json!({"op":"mark_sharp","object":"box","edges":[pair]}));
-    assert_eq!(r["shading"]["changed"], 1, "the flag is set: {r}");
-    assert_eq!(r["shading"]["sharp_edges"], 12, "frozen with the others: {r}");
-    assert_eq!(
-        glb(&mut s, json!({"normals":"auto"})),
-        glb(&mut s, json!({"normals":"flat"})),
+    assert!(warned(&r, "already sharp"), "{r}");
+    assert!(r["shading"]["changed"].is_null(), "nothing changed: {r}");
+    assert_eq!(r["shading"]["sharp_edges"], 0, "{r}");
+    assert!(!ops::has_shading(mesh_of(&s, "box")));
+    assert_eq!(glb(&mut s, json!({})), e0, "byte-identical export");
+}
+
+/// With modifiers the auto look is that of the evaluated mesh, which a
+/// freeze on the cage need not keep: a partial first change is refused
+/// unless the evaluated look stays exact.
+#[cfg(feature = "modifiers")]
+#[test]
+fn shading_start_on_modifiers_keeps_the_look_or_refuses() {
+    let mut s = Session::new();
+    for (name, modifier) in [
+        ("bev", json!({"type":"bevel","width":0.1,"segments":1,"angle_deg":30})),
+        ("sub", json!({"type":"subdivide","levels":1})),
+    ] {
+        ok(
+            &mut s,
+            json!({"op":"create_primitive","kind":"cube","name":name}),
+        );
+        ok(&mut s, json!({"op":"add_modifier","object":name,"modifier":modifier}));
+        let file0 = glb_of(&mut s, name);
+        // The cube's frozen edges are bevelled away / creased by subdivide.
+        let e = err(&mut s, json!({"op":"shade_flat","object":name,"faces":[0]}));
+        assert_eq!(e["field"], "object", "{name}: {e}");
+        assert!(e.to_string().contains("modifiers"), "{name}: {e}");
+        assert_eq!(glb_of(&mut s, name), file0, "{name}: untouched");
+        // Setting every face first is allowed; then partial changes are.
+        ok(&mut s, json!({"op":"shade_smooth","object":name}));
+        ok(&mut s, json!({"op":"shade_flat","object":name,"faces":[0]}));
+    }
+    // A modifier that keeps the cage's edges keeps the frozen look exact.
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cylinder","name":"can","segments":32}),
     );
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"can","modifier":{"type":"transform","translate":[1,0,0]}}),
+    );
+    let pair = edge_pair(mesh_of(&s, "can"), |m, e| {
+        let h = e.halfedge(0);
+        let (f, g) = (m.face(h), m.face(h.twin()));
+        f.zip(g)
+            .is_some_and(|(f, g)| m.face_degree(f) == 4 && m.face_degree(g) == 4)
+    });
+    let r = ok(&mut s, json!({"op":"mark_sharp","object":"can","edges":[pair]}));
+    assert_eq!(r["shading"]["changed"], 1, "{r}");
+    // A bevel modifier keeps the stretch of a sharp edge it does not
+    // replace: the side edge between the bevelled rims.
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cylinder","name":"rim","segments":32}),
+    );
+    ok(&mut s, json!({"op":"shade_smooth","object":"rim"}));
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"rim","modifier":{"type":"bevel","width":0.05,"segments":2,"angle_deg":30}}),
+    );
+    let pair = edge_pair(mesh_of(&s, "rim"), |m, e| {
+        let h = e.halfedge(0);
+        let (f, g) = (m.face(h), m.face(h.twin()));
+        f.zip(g)
+            .is_some_and(|(f, g)| m.face_degree(f) == 4 && m.face_degree(g) == 4)
+    });
+    ok(&mut s, json!({"op":"mark_sharp","object":"rim","edges":[pair]}));
+    let ev = s.object("rim").unwrap().evaluated();
+    assert!(ev.num_sharp() >= 1, "the side edge's middle stretch");
+    // An unmarked one has none.
+    ok(&mut s, json!({"op":"clear_sharp","object":"rim","all":true}));
+    assert_eq!(s.object("rim").unwrap().evaluated().num_sharp(), 0);
 }
 
 #[test]
 fn mark_sharp_drops_imported_normals_and_warns_on_custom_ones() {
     let mut s = Session::new();
     boxed(&mut s);
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cylinder","name":"can","segments":32}),
+    );
     // A plain export (no shading state): normals in the file, no marker.
-    let b64 = glb(&mut s, json!({"normals":"smooth"}));
+    let b64 = ok(
+        &mut s,
+        json!({"op":"export_glb","objects":["can"],"normals":"smooth"}),
+    )["glb_base64"]
+        .as_str()
+        .unwrap()
+        .to_string();
     ok(&mut s, json!({"op":"import_gltf","data":b64,"name":"imp"}));
     assert!(mesh_of(&s, "imp").attr(AttrDomain::Corner, NORMAL).is_some());
     assert!(!ops::has_shading(mesh_of(&s, "imp")));
-    let r = ok(&mut s, json!({"op":"mark_sharp","object":"imp","angle_deg":30}));
+    // Mark an edge auto smooth shows smooth (one the look changes at).
+    let auto = ops::auto_hard_edges(mesh_of(&s, "imp"), 30.0);
+    let pair = edge_pair(mesh_of(&s, "imp"), |m, e| {
+        !auto.contains(&e) && m.face(e.halfedge(0)).is_some() && m.face(e.halfedge(1)).is_some()
+    });
+    let r = ok(&mut s, json!({"op":"mark_sharp","object":"imp","edges":[pair]}));
     assert!(!warned(&r, "custom normals"), "{r}");
     let m = mesh_of(&s, "imp");
     assert!(m.attr(AttrDomain::Corner, NORMAL).is_none(), "recomputed");
-    assert_eq!(m.num_sharp(), 12);
+    assert_eq!(m.num_sharp(), auto.len() + 1);
     // Custom normals (set_normals) win over sharp edges: a warning says so.
     let r = ok(
         &mut s,
@@ -538,6 +653,7 @@ fn flat_faces_round_trip_gltf() {
 fn shade_smooth_faces_clears_only_their_sharp_edges() {
     let mut s = Session::new();
     boxed(&mut s);
+    ok(&mut s, json!({"op":"shade_smooth","object":"box"}));
     ok(&mut s, json!({"op":"mark_sharp","object":"box","angle_deg":30}));
     assert_eq!(shading(&mut s, "box")["sharp_edges"], 12);
     ok(
@@ -562,6 +678,7 @@ fn edits_keep_sharp_edges_or_warn() {
             &mut s,
             json!({"op":"create_primitive","kind":"cube","name":"box","size":2}),
         );
+        ok(&mut s, json!({"op":"shade_smooth","object":"box"}));
         ok(&mut s, json!({"op":"mark_sharp","object":"box","angle_deg":30}));
         s
     };
@@ -597,6 +714,7 @@ fn boolean_keeps_untouched_sharp_edges() {
         &mut s,
         json!({"op":"create_primitive","kind":"cube","name":"a","size":2}),
     );
+    ok(&mut s, json!({"op":"shade_smooth","object":"a"}));
     ok(&mut s, json!({"op":"mark_sharp","object":"a","angle_deg":30}));
     ok(
         &mut s,

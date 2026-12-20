@@ -291,6 +291,62 @@ impl<'m> Out<'m> {
                 }
             }
         }
+        // Sharp edges survive where an output edge still lies on a sharp
+        // input edge: its two ends come (by their recipes) only from that
+        // edge's two vertices, one from each side (a bevelled stretch of
+        // the edge, a copy's edge); edges a bevel replaced are gone.
+        if !m.sharp.is_empty() {
+            let src = |i: usize| -> (u32, u32, u32) {
+                // Up to two distinct source vertices (u32::MAX = none), and
+                // how many there are (3 = more than two).
+                let o = rep.vertex_origin[i] as usize;
+                if o < nv {
+                    return (o as u32, u32::MAX, 1);
+                }
+                let r = &self.rec[self.rec_off[o - nv] as usize..self.rec_off[o - nv + 1] as usize];
+                let (mut x, mut y, mut n) = (u32::MAX, u32::MAX, 0u32);
+                for &(v, _) in r {
+                    if v == x || v == y {
+                        continue;
+                    }
+                    match n {
+                        0 => x = v,
+                        1 => y = v,
+                        _ => return (x, y, 3),
+                    }
+                    n += 1;
+                }
+                (x, y, n)
+            };
+            for e in 0..nho / 2 {
+                let (ha, hb) = (nm.he[2 * e], nm.he[2 * e + 1]);
+                if ha.from == crate::mesh::DEAD || hb.from == crate::mesh::DEAD {
+                    continue;
+                }
+                let (a, b) = (src(ha.from as usize), src(hb.from as usize));
+                if a.2 == 0 || b.2 == 0 || a.2 > 2 || b.2 > 2 {
+                    continue;
+                }
+                // The union of both ends' sources must be exactly two
+                // vertices p, q.
+                let mut u = [u32::MAX; 4];
+                let mut k = 0;
+                for v in [a.0, a.1, b.0, b.1] {
+                    if v != u32::MAX && !u[..k].contains(&v) {
+                        u[k] = v;
+                        k += 1;
+                    }
+                }
+                if k != 2 {
+                    continue;
+                }
+                if let Some(h) = m.find_halfedge(VertId(u[0]), VertId(u[1])) {
+                    if m.is_sharp(h.edge()) {
+                        nm.set_sharp_raw(e, true);
+                    }
+                }
+            }
+        }
         // Original vertices that were replaced become tombstones.
         for v in 0..nv {
             if self.removed[v] && nm.v_he[v] == NONE {

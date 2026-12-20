@@ -4747,10 +4747,12 @@ fn carry_sharp(
             None => missing += 1,
         }
     }
-    let left = m.num_sharp();
-    if missing == 0 || left >= total {
+    // The lost ones, counted directly (an op that splits an edge may leave
+    // more sharp edges than it had, and still lose some).
+    if missing == 0 {
         return None;
     }
+    let left = m.num_sharp();
     Some(format!(
         "{op} dropped {missing} of the {total} sharp edges (their edges are gone or moved; {left} remain); mark them again (mark_sharp, e.g. with angle_deg) to keep those edges hard"
     ))

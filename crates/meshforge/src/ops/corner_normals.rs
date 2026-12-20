@@ -90,7 +90,7 @@ fn corner_normals_fans(mesh: &Mesh, mode: NormalMode, hard: &[bool], fnorm: &[Ve
         return out;
     }
     let cos_thr = match mode {
-        NormalMode::Auto { angle_deg } => angle_deg.clamp(0.0, 180.0).to_radians().cos(),
+        NormalMode::Auto { angle_deg } => hard_cos(angle_deg),
         _ => -2.0,
     };
     // Whether each edge joins its two faces' fans, decided once per edge
@@ -121,18 +121,22 @@ fn corner_normals_fans(mesh: &Mesh, mode: NormalMode, hard: &[bool], fnorm: &[Ve
     // Every fan is walked once, forwards (c -> next(twin c)) across smooth
     // edges, from one corner: a chain's start (its incoming edge is hard or
     // open) or, for a closed ring, the vertex's stored half-edge. The walker
-    // tags the members with the fan's id (that corner) and sums their
-    // weights in half-edge order, which is the order of the whole-mesh
-    // union-find sum, so the bits are the same.
+    // tags the members with the fan's tag and sums their weights in
+    // half-edge order, which is the order of the whole-mesh union-find sum,
+    // so the bits are the same. Tags: `CHAIN | k` for the k-th chain (its
+    // normal in `chain_n`), the vertex id for a ring (in `ring_n`), so no
+    // per-corner table of fan normals is needed.
+    const CHAIN: u32 = 1 << 31;
+    debug_assert!((nh as u64) < CHAIN as u64 && (mesh.v_he.len() as u64) < CHAIN as u64);
     let fan_id: Vec<AtomicU32> = collect(nh, |_| AtomicU32::new(NONE));
-    let fan = |h0: u32, tag: bool| -> Vec3 {
+    let fan = |h0: u32, tag: Option<u32>| -> Vec3 {
         let mut members: Vec<u32> = Vec::new();
         let mut small = [0u32; 16];
         let mut k = 0usize;
         let mut c = h0;
         loop {
-            if tag {
-                fan_id[c as usize].store(h0, Ordering::Relaxed);
+            if let Some(t) = tag {
+                fan_id[c as usize].store(t, Ordering::Relaxed);
             }
             if k < small.len() {
                 small[k] = c;
@@ -163,30 +167,31 @@ fn corner_normals_fans(mesh: &Mesh, mode: NormalMode, hard: &[bool], fnorm: &[Ve
         }
         normalize(acc)
     };
+    // Chain starts (a face corner whose incoming edge is hard or open), in
+    // half-edge order, found per block in parallel.
+    const BLOCK: usize = 4096;
+    let starts: Vec<u32> = collect(nh.div_ceil(BLOCK), |b| {
+        (b * BLOCK..((b + 1) * BLOCK).min(nh))
+            .filter(|&h| face_of(h).is_some() && !smooth(he[h].prev))
+            .map(|h| h as u32)
+            .collect::<Vec<u32>>()
+    })
+    .concat();
     // Chains first, in parallel (fans are disjoint, so the tags never
-    // clash): the fan's normal is stored at its start corner.
-    let mut fan_n = vec![[0.0f32; 3]; nh];
-    fill(&mut fan_n, |h| {
-        if face_of(h).is_none() || smooth(he[h].prev) {
-            return [0.0; 3];
-        }
-        fan(h as u32, true)
-    });
+    // clash).
+    let chain_n: Vec<Vec3> = collect(starts.len(), |k| fan(starts[k], Some(CHAIN | k as u32)));
     // Closed rings: every corner a chain did not reach is on one. Walk the
     // ring through each vertex's stored half-edge.
-    let rings: Vec<Option<(u32, Vec3)>> = collect(mesh.v_he.len(), |v| {
+    let ring_n: Vec<Vec3> = collect(mesh.v_he.len(), |v| {
         let h = mesh.v_he[v];
         if h == NONE || h == DEAD || (h as usize) >= nh || he[h as usize].from as usize != v {
-            return None;
+            return [0.0; 3];
         }
         if face_of(h as usize).is_none() || fan_id[h as usize].load(Ordering::Relaxed) != NONE {
-            return None;
+            return [0.0; 3];
         }
-        Some((h, fan(h, true)))
+        fan(h, Some(v as u32))
     });
-    for (h, n) in rings.into_iter().flatten() {
-        fan_n[h as usize] = n;
-    }
     // A zero sum falls back to each corner's own face normal. A ring that no
     // vertex's stored half-edge reaches (only a pinched, non-manifold vertex)
     // is summed per corner without tagging (the tags are read in parallel):
@@ -197,9 +202,11 @@ fn corner_normals_fans(mesh: &Mesh, mode: NormalMode, hard: &[bool], fnorm: &[Ve
         };
         let id = fan_id[h].load(Ordering::Relaxed);
         let n = if id == NONE {
-            fan(h as u32, false)
+            fan(h as u32, None)
+        } else if id & CHAIN != 0 {
+            chain_n[(id & !CHAIN) as usize]
         } else {
-            fan_n[id as usize]
+            ring_n[id as usize]
         };
         if n == [0.0; 3] {
             fnorm[f]
@@ -208,6 +215,14 @@ fn corner_normals_fans(mesh: &Mesh, mode: NormalMode, hard: &[bool], fnorm: &[Ve
         }
     });
     out
+}
+
+/// The cosine below which an edge's two face normals make it hard for an
+/// auto smooth angle: the one threshold every auto smooth and sharp-by-angle
+/// test uses. libm, so native and wasm32 give the same bits (std calls the
+/// platform's libm natively).
+pub(crate) fn hard_cos(angle_deg: f32) -> f32 {
+    libm::cosf(angle_deg.clamp(0.0, 180.0).to_radians())
 }
 
 fn find(parent: &mut [u32], mut x: u32) -> u32 {
@@ -244,7 +259,7 @@ fn corner_normals_serial(mesh: &Mesh, mode: NormalMode, hard: &[bool], fnorm: &[
         return out;
     }
     let cos_thr = match mode {
-        NormalMode::Auto { angle_deg } => angle_deg.clamp(0.0, 180.0).to_radians().cos(),
+        NormalMode::Auto { angle_deg } => hard_cos(angle_deg),
         _ => -2.0,
     };
     let mut parent: Vec<u32> = (0..nh as u32).collect();

@@ -848,11 +848,18 @@ its faces' normals. <code>export_glb</code> writes the object's shading by defau
 before (<code>auto</code>, 30 degrees), byte for byte. A command that gives such an
 object shading state first marks the edges that auto smooth makes hard as
 sharp, so only what it asks for changes look; a command that changes
-nothing leaves no state. Custom normals (<code>weighted_normals</code>,
+nothing leaves no state. That freeze is made on the cage: on an object
+with modifiers whose evaluated mesh would then look different (a bevel
+modifier replaces the frozen edges, subdivide creases them) a partial
+change (<code>mark_sharp</code>, <code>shade_*</code> with <code>faces</code>) is refused with a hint; set
+every face first (<code>shade_auto_smooth</code>, <code>shade_smooth</code>, <code>shade_flat</code>).
+Custom normals (<code>weighted_normals</code>,
 <code>set_normals</code>) are written as they are; a geometry edit drops them (the
 flags stay, so the object falls back to its flat faces and sharp edges).
 Sharp edges follow their edges like seams (session, undo, <code>loop_cut</code>,
-<code>subdivide</code>, <code>mirror</code>, <code>array</code>, <code>join</code>); after an op that rebuilds the
+<code>subdivide</code>, <code>mirror</code>, <code>array</code>, <code>join</code>; <code>bevel</code>, <code>solidify</code> and a
+merged <code>array</code> keep the parts of sharp edges they do not replace, as ops
+and as modifiers); after an op that rebuilds the
 mesh (<code>bevel</code>, <code>boolean</code>, <code>decimate</code>, <code>merge_by_distance</code>, ...) an edge
 found again at the same two positions keeps its flag, and a warning counts
 the ones lost. New edges an op creates are smooth: run
@@ -889,9 +896,11 @@ border of the selected faces or the edges between selected vertices.
 Custom normals still win over sharp edges (a warning says so). Normals an
 import brought in without shading state are not exported (such an object
 exports <code>auto</code>), so <code>mark_sharp</code> drops them and the export follows the
-sharp edges. On an object without shading state <code>clear_sharp</code> has nothing
-to clear: its hard edges come from auto smooth (use <code>shade_smooth</code>).</p>
-<pre><code>{"op":"mark_sharp","object":"box","angle_deg":30}</code></pre>
+sharp edges. On an object without shading state, marking an edge that
+auto smooth already shows hard changes nothing, and <code>clear_sharp</code> has
+nothing to clear: its hard edges come from auto smooth (use
+<code>shade_smooth</code>).</p>
+<pre><code>{"op":"mark_sharp","object":"can","angle_deg":10}</code></pre>
 <pre><code>{"op":"clear_sharp","object":"box","all":true}</code></pre>
 <p><code>weighted_normals</code> (the Weighted Normal modifier, applied) stores custom
 normals that weigh each face around a vertex by <code>mode</code>: <code>face_area</code>

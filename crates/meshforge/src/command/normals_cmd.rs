@@ -79,6 +79,36 @@ impl Session {
         ))
     }
 
+    /// Before the first shading change that freezes the auto smooth look
+    /// ([`ops::ensure_shading`]) of an object with modifiers: the look is
+    /// frozen on the cage, so check that the evaluated (exported) mesh
+    /// still looks exactly the same, and refuse the command if not.
+    fn check_shading_start(&self, idx: usize, op: &str) -> Result<(), CommandError> {
+        let o = &self.objects[idx];
+        if o.modifiers.is_empty() || ops::has_shading(&o.mesh) {
+            return Ok(());
+        }
+        let before = o.modifiers.evaluate(&o.mesh).mesh;
+        let mut frozen = o.mesh.clone();
+        ops::ensure_shading(&mut frozen);
+        let after = o.modifiers.evaluate(&frozen).mesh;
+        let same = before.he.len() == after.he.len()
+            && ops::effective_normals(&before)
+                .iter()
+                .zip(ops::effective_normals(&after).iter())
+                .all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits));
+        if same {
+            return Ok(());
+        }
+        Err(CommandError::invalid(
+            "object",
+            format!(
+                "{op}: '{}' has no shading state yet (it shows auto smooth at 30 degrees on its evaluated mesh), and its modifiers would not keep that look once it is frozen on the cage, so this would change faces you did not name. First set every face: shade_auto_smooth (angle_deg 30 keeps the cage's look), shade_smooth or shade_flat on the whole object; or apply the modifiers",
+                o.name
+            ),
+        ))
+    }
+
     /// `shade_smooth` / `shade_flat`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn shade(
@@ -93,6 +123,10 @@ impl Session {
     ) -> Result<CommandResult, CommandError> {
         let idx = self.require(&object)?;
         let fs = self.shading_faces(idx, faces, target)?;
+        if fs.is_some() {
+            // Only some faces: the others keep their look.
+            self.check_shading_start(idx, op)?;
+        }
         let res = self.run_edit(tx, op, idx, move |m| {
             let fresh = !ops::has_shading(m);
             let mut changed = ops::set_flat(m, fs.as_deref(), flat);
@@ -133,6 +167,8 @@ impl Session {
             }
             Ok(OpOutcome {
                 warnings,
+                // Nothing changed: custom normals stay.
+                keep_normals: changed == 0,
                 shading: Some(shading_info(m, changed)),
                 ..Default::default()
             })
@@ -237,10 +273,23 @@ impl Session {
         // import's) are not exported by an object without shading state, so
         // they are dropped once the sharp edges take effect.
         let custom = stored && ops::has_shading(m);
+        // Edges whose look changes; none is a no-op, which leaves no state.
+        // An object without shading state shows auto smooth, so there an
+        // edge is hard when auto smooth makes it hard.
+        let fresh = !ops::has_shading(m);
+        let changed = if fresh {
+            let mut hard = vec![false; m.halfedge_slots() / 2];
+            for e in ops::auto_hard_edges(m, ops::DEFAULT_AUTO_SMOOTH_DEG) {
+                hard[e.index()] = true;
+            }
+            target.iter().filter(|&&e| hard[e.index()] == clear).count()
+        } else {
+            target.iter().filter(|&&e| m.is_sharp(e) == clear).count()
+        };
+        if changed > 0 {
+            self.check_shading_start(idx, op)?;
+        }
         self.run_edit(tx, op, idx, move |m| {
-            // Flags that change; none is a no-op, which leaves no state.
-            let changed = target.iter().filter(|&&e| m.is_sharp(e) == clear).count();
-            let fresh = !ops::has_shading(m);
             if changed == 0 {
                 if !target.is_empty() {
                     warnings.push(format!(

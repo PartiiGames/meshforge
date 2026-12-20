@@ -995,6 +995,14 @@ pub fn mesh_content_hash(m: &Mesh) -> u64 {
             h.write_u8(0xfd);
         }
     }
+    // Sharp edges and seams: the stages carry them, so a change to either
+    // is a new input (else mark_sharp would read a stale evaluation).
+    for flags in [&m.sharp, &m.seams] {
+        h.write_u8(0xfc);
+        for (e, _) in flags.iter().enumerate().filter(|x| *x.1) {
+            h.write_usize(e);
+        }
+    }
     h.finish()
 }
 

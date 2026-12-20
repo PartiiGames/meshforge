@@ -53,7 +53,7 @@
 //! Borders that meet with consistent winding belong to shells that were
 //! separate on input and stay separate.
 
-use super::corner_normals::{corner_normals_fnorm, NormalMode};
+use super::corner_normals::{corner_normals_fnorm, hard_cos, NormalMode};
 use super::util::{acos_fast, collect, fill_chunks};
 use crate::attr::{AttrData, AttrDomain, AttrLayers, NORMAL, SHARP_FACE, TANGENT};
 use crate::handles::{EdgeId, FaceId, HalfEdgeId, VertId};
@@ -131,8 +131,7 @@ fn auto_smooth_fnorm(m: &mut Mesh, angle_deg: f32, keep_sharp: bool, fnorm: &[Ve
     if !keep_sharp {
         m.clear_sharp();
     }
-    // libm: the same bits on native and wasm32 (std calls the platform libm).
-    let c = libm::cosf(angle_deg.clamp(0.0, 180.0).to_radians());
+    let c = hard_cos(angle_deg);
     let ne = m.he.len() / 2;
     let he = &m.he;
     let marks: Vec<bool> = collect(ne, |e| {
@@ -167,7 +166,7 @@ fn auto_smooth_fnorm(m: &mut Mesh, angle_deg: f32, keep_sharp: bool, fnorm: &[Ve
 /// [`corner_normals`](super::corner_normals) uses.
 pub fn auto_hard_edges(m: &Mesh, angle_deg: f32) -> Vec<EdgeId> {
     let fnorm = m.face_normals();
-    let c = angle_deg.clamp(0.0, 180.0).to_radians().cos();
+    let c = hard_cos(angle_deg);
     m.edges()
         .filter(|&e| {
             let (f1, f2) = (m.he[2 * e.index()].face, m.he[2 * e.index() + 1].face);
@@ -198,20 +197,31 @@ fn flat_layer(m: &Mesh) -> Option<&[i32]> {
 /// object only the layer is added (every face is set anyway). Returns how
 /// many faces changed.
 pub fn set_flat(m: &mut Mesh, faces: Option<&[FaceId]>, flat: bool) -> usize {
-    if faces.is_some() {
-        ensure_shading(m);
+    if faces.is_none() {
+        let n = m.face_slots();
+        if m.attr(AttrDomain::Face, SHARP_FACE).is_none() {
+            // A new layer holds the answer directly (all zeros is a
+            // zeroed allocation: nothing to write).
+            m.set_attr(AttrDomain::Face, SHARP_FACE, AttrData::I32(vec![flat as i32; n]))
+                .unwrap_or_else(|_| unreachable!("one value per face slot"));
+            return if flat { m.num_faces() } else { 0 };
+        }
+        if m.dead_f == 0 {
+            // Every face slot is alive: count and write in one pass.
+            let l = m
+                .attr_mut(AttrDomain::Face, SHARP_FACE)
+                .and_then(|a| a.as_i32_mut())
+                .expect("checked above");
+            let v = flat as i32;
+            let mut changed = 0;
+            for x in l.iter_mut() {
+                changed += ((*x != 0) != flat) as usize;
+                *x = v;
+            }
+            return changed;
+        }
     } else {
-        add_shading_layer(m);
-    }
-    if faces.is_none() && m.dead_f == 0 {
-        // Every face slot is alive: count, then fill.
-        let l = m
-            .attr_mut(AttrDomain::Face, SHARP_FACE)
-            .and_then(|a| a.as_i32_mut())
-            .expect("ensured above");
-        let changed = l.iter().filter(|&&x| (x != 0) != flat).count();
-        l.fill(flat as i32);
-        return changed;
+        ensure_shading(m);
     }
     let ids: Vec<usize> = match faces {
         Some(fs) => fs
@@ -240,8 +250,7 @@ pub fn set_flat(m: &mut Mesh, faces: Option<&[FaceId]>, flat: bool) -> usize {
 /// normals, the rule auto smooth uses). Open borders are never included.
 pub fn edges_sharper_than(m: &Mesh, angle_deg: f32) -> Vec<EdgeId> {
     let fnorm = m.face_normals();
-    // libm: the same bits on native and wasm32 (std calls the platform libm).
-    let c = libm::cosf(angle_deg.clamp(0.0, 180.0).to_radians());
+    let c = hard_cos(angle_deg);
     m.edges()
         .filter(|&e| {
             let (f1, f2) = (m.he[2 * e.index()].face, m.he[2 * e.index() + 1].face);
@@ -790,6 +799,17 @@ pub fn winding_conflicts(m: &Mesh) -> usize {
 /// Reverses the winding of `faces` (`None` = every face). Returns the
 /// count and the remap of the rebuild (see [`OrientResult`]).
 pub fn flip_faces(m: &mut Mesh, faces: Option<&[FaceId]>) -> OrientResult {
+    if faces.is_none() {
+        // Every face: reversed in place, nothing renumbered.
+        let n = m.num_faces();
+        if n > 0 {
+            flip_all_in_place(m);
+        }
+        return OrientResult {
+            flipped: n,
+            ..Default::default()
+        };
+    }
     let mut flip = vec![false; m.face_slots()];
     match faces {
         Some(fs) => {
@@ -833,40 +853,49 @@ pub fn flip_faces(m: &mut Mesh, faces: Option<&[FaceId]>) -> OrientResult {
 /// corners (a face's corner at `v` is now `prev(h) ^ 1`), corner normals
 /// are negated, vertex normals and tangents dropped (as the rebuild does).
 fn flip_all_in_place(m: &mut Mesh) {
-    // Boundary vertices keep a boundary half-edge as their outgoing one:
-    // the twin of the boundary half-edge that came into them.
-    let (he, v_he) = (&m.he, &m.v_he);
-    let new_v_he = collect(v_he.len(), |v| {
-        let h = v_he[v];
-        if h < DEAD && he[h as usize].face == NONE {
-            he[h as usize].prev ^ 1
-        } else {
-            h
-        }
-    });
-    m.v_he = new_v_he;
+    use core::sync::atomic::{AtomicBool, Ordering};
     // A half-edge's new links come from its twin's old ones only, so each
     // pair is rewritten in place.
-    fill_chunks(&mut m.he, 2, |_, pair| {
-        let (a, b) = (pair[0], pair[1]);
-        if a.from == DEAD || b.from == DEAD {
-            return;
+    let open = AtomicBool::new(false);
+    fill_chunks(&mut m.he, 4096, |_, block| {
+        let mut border = false;
+        for pair in block.chunks_exact_mut(2) {
+            let (a, b) = (pair[0], pair[1]);
+            if a.from == DEAD || b.from == DEAD {
+                continue;
+            }
+            border |= a.face == NONE || b.face == NONE;
+            pair[0].next = b.prev ^ 1;
+            pair[0].prev = b.next ^ 1;
+            pair[0].face = b.face;
+            pair[1].next = a.prev ^ 1;
+            pair[1].prev = a.next ^ 1;
+            pair[1].face = a.face;
         }
-        let turn =
-            |own: crate::mesh::HalfEdge, twin: crate::mesh::HalfEdge| crate::mesh::HalfEdge {
-                from: own.from,
-                next: twin.prev ^ 1,
-                prev: twin.next ^ 1,
-                face: twin.face,
-            };
-        pair[0] = turn(a, b);
-        pair[1] = turn(b, a);
+        if border {
+            open.store(true, Ordering::Relaxed);
+        }
     });
-    for h in m.f_he.iter_mut() {
-        if *h != DEAD {
-            *h ^= 1;
+    // Boundary vertices keep a boundary half-edge as their outgoing one.
+    // Their stored half-edge h was a boundary one, so its twin now is: the
+    // new boundary half-edge leaving the vertex follows that twin (it is
+    // the twin of the boundary half-edge that came into the vertex). On a
+    // closed mesh nothing changes.
+    if open.load(Ordering::Relaxed) {
+        let he = &m.he;
+        for h in m.v_he.iter_mut() {
+            if *h < DEAD && he[(*h ^ 1) as usize].face == NONE {
+                *h = he[(*h ^ 1) as usize].next;
+            }
         }
     }
+    fill_chunks(&mut m.f_he, 4096, |_, block| {
+        for h in block.iter_mut() {
+            if *h != DEAD {
+                *h ^= 1;
+            }
+        }
+    });
     // Corner data: the new corner g (a face half-edge) is the old corner
     // next(g ^ 1), which is the new prev(g) ^ 1; boundary half-edges get
     // the default value (as a built mesh's do).

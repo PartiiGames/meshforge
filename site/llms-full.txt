@@ -1844,11 +1844,18 @@ its faces' normals. `export_glb` writes the object's shading by default
 before (`auto`, 30 degrees), byte for byte. A command that gives such an
 object shading state first marks the edges that auto smooth makes hard as
 sharp, so only what it asks for changes look; a command that changes
-nothing leaves no state. Custom normals (`weighted_normals`,
+nothing leaves no state. That freeze is made on the cage: on an object
+with modifiers whose evaluated mesh would then look different (a bevel
+modifier replaces the frozen edges, subdivide creases them) a partial
+change (`mark_sharp`, `shade_*` with `faces`) is refused with a hint; set
+every face first (`shade_auto_smooth`, `shade_smooth`, `shade_flat`).
+Custom normals (`weighted_normals`,
 `set_normals`) are written as they are; a geometry edit drops them (the
 flags stay, so the object falls back to its flat faces and sharp edges).
 Sharp edges follow their edges like seams (session, undo, `loop_cut`,
-`subdivide`, `mirror`, `array`, `join`); after an op that rebuilds the
+`subdivide`, `mirror`, `array`, `join`; `bevel`, `solidify` and a
+merged `array` keep the parts of sharp edges they do not replace, as ops
+and as modifiers); after an op that rebuilds the
 mesh (`bevel`, `boolean`, `decimate`, `merge_by_distance`, ...) an edge
 found again at the same two positions keeps its flag, and a warning counts
 the ones lost. New edges an op creates are smooth: run
@@ -1895,11 +1902,13 @@ border of the selected faces or the edges between selected vertices.
 Custom normals still win over sharp edges (a warning says so). Normals an
 import brought in without shading state are not exported (such an object
 exports `auto`), so `mark_sharp` drops them and the export follows the
-sharp edges. On an object without shading state `clear_sharp` has nothing
-to clear: its hard edges come from auto smooth (use `shade_smooth`).
+sharp edges. On an object without shading state, marking an edge that
+auto smooth already shows hard changes nothing, and `clear_sharp` has
+nothing to clear: its hard edges come from auto smooth (use
+`shade_smooth`).
 
 ```json
-{"op":"mark_sharp","object":"box","angle_deg":30}
+{"op":"mark_sharp","object":"can","angle_deg":10}
 ```
 
 ```json
