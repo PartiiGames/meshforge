@@ -21,10 +21,11 @@ use crate::ops::{
 pub const MAX_SEPARATE_OBJECTS: u64 = 10_000;
 
 /// Most corner work one `triangulate` may do ([`crate::ops::triangulate_work`]
-/// summed over the chosen faces: corners for fans, corners squared for
-/// non-convex n-gons, plus corners squared for `beauty` flips up to
-/// [`crate::ops::MAX_FLIP_CORNERS`] corners). About a 16k-corner non-convex
-/// n-gon; `budget_exceeded` with `limit_kind` `triangulate_work` above it.
+/// summed over the chosen faces: corners for fans, 4 x corners squared
+/// for faces that are clipped, plus corners squared for `beauty` flips up
+/// to [`crate::ops::MAX_FLIP_CORNERS`] corners). About one 8000-corner
+/// non-convex n-gon; `budget_exceeded` with `limit_kind` `triangulate_work`
+/// above it.
 pub const MAX_TRIANGULATE_WORK: u64 = 1 << 28;
 
 impl Session {

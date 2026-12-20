@@ -641,9 +641,65 @@ fn large_ngon_work_estimate() {
     // refuses it before running).
     let s = one(&star(50_000));
     let f = s.faces().next().unwrap();
-    assert_eq!(triangulate_work(&s, f, NgonMethod::Clip), 2_500_000_000);
+    assert_eq!(triangulate_work(&s, f, NgonMethod::Clip), 10_000_000_000);
     // A small star gets flips on top.
     let s = one(&star(100));
     let f = s.faces().next().unwrap();
-    assert_eq!(triangulate_work(&s, f, NgonMethod::Beauty), 20_000);
+    assert_eq!(triangulate_work(&s, f, NgonMethod::Beauty), 50_000);
+}
+
+/// Clips `p` (counter-clockwise in XY) and checks the triangulation: m - 2
+/// triangles, all counter-clockwise, area equal to the polygon's, and the
+/// steps within the budget's work units.
+fn clip_within_work(p: &[Point3]) -> u64 {
+    let m = p.len();
+    let mut tris = Vec::new();
+    let steps = ear_clip_steps(p, [0.0, 0.0, 1.0], &mut tris);
+    assert_eq!(tris.len(), m - 2);
+    let mut area = 0.0f64;
+    for t in &tris {
+        let [a, b, c] = t.map(|i| p[i as usize]);
+        let z = cross(sub(b, a), sub(c, a))[2] as f64;
+        assert!(z > 0.0, "triangle {t:?} keeps the polygon's orientation");
+        area += 0.5 * z;
+    }
+    let want = shoelace(p);
+    assert!((area - want).abs() < 1e-6 * want.abs().max(1.0), "{area} vs {want}");
+    let poly: Vec<u32> = (0..m as u32).collect();
+    let mesh = Mesh::from_polygons(p, std::slice::from_ref(&poly)).unwrap();
+    let f = mesh.faces().next().unwrap();
+    let work = triangulate_work(&mesh, f, NgonMethod::Clip);
+    assert!(steps <= work, "{m} corners: {steps} steps over {work} work units");
+    steps
+}
+
+#[test]
+fn deep_comb_and_spiral_clip_within_their_work() {
+    // A comb of deep triangular teeth: every valley is a reflex corner.
+    // About 8000 corners: 4 m² is just under the triangulate_work cap.
+    let teeth = 3998;
+    let mut comb: Vec<Point3> = vec![[0.0, 0.0, 0.0], [2.0 * teeth as f32, 0.0, 0.0]];
+    for t in (0..teeth).rev() {
+        comb.push([2.0 * t as f32 + 2.0, 1.0, 0.0]);
+        comb.push([2.0 * t as f32 + 1.0, 50.0, 0.0]);
+    }
+    comb.push([0.0, 1.0, 0.0]);
+    let m = comb.len() as u64;
+    // MAX_TRIANGULATE_WORK (command layer) is 1 << 28.
+    assert!(4 * m * m <= 1 << 28, "{m}");
+    clip_within_work(&comb);
+    // A thick spiral of three turns: long reflex runs on its inner arm.
+    let k = 1000;
+    let arm = |w: f64| -> Vec<Point3> {
+        (0..k)
+            .map(|i| {
+                let t = i as f64 * 0.02;
+                let r = 1.0 + 0.1 * t + w;
+                [(r * t.cos()) as f32, (r * t.sin()) as f32, 0.0]
+            })
+            .collect()
+    };
+    let mut spiral = arm(0.3);
+    spiral.extend(arm(0.0).into_iter().rev());
+    clip_within_work(&spiral);
 }

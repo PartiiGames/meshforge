@@ -655,7 +655,8 @@ fn fan_apex(p2: &[[f32; 2]]) -> Option<usize> {
 
 /// Rough work of triangulating face `f` with `ngon` (in corner-pair
 /// visits): `m` for triangles, quads and polygons that fan cleanly,
-/// `m²` for others (ear clipping), plus `m²` for `Beauty`'s flips up to
+/// `4 m²` for others (ear clipping, a bound on its steps), plus `m²` for
+/// `Beauty`'s flips up to
 /// [`MAX_FLIP_CORNERS`] corners. For budgets: one pass over the corners,
 /// nothing allocated per corner beyond their 2D projection.
 pub fn triangulate_work(mesh: &Mesh, f: FaceId, ngon: NgonMethod) -> u64 {
@@ -671,7 +672,11 @@ pub fn triangulate_work(mesh: &Mesh, f: FaceId, ngon: NgonMethod) -> u64 {
             [q[u], q[v] * sign]
         })
         .collect();
-    let mut w = if fan_apex(&p2).is_some() { m } else { m.saturating_mul(m) };
+    let mut w = if fan_apex(&p2).is_some() {
+        m
+    } else {
+        CLIP_WORK_FACTOR.saturating_mul(m).saturating_mul(m)
+    };
     if ngon == NgonMethod::Beauty && m as usize <= MAX_FLIP_CORNERS {
         w = w.saturating_add(m.saturating_mul(m));
     }
@@ -712,9 +717,27 @@ fn quad_uses_alternate(p: &[Point3], n: Vec3, quad: QuadMethod) -> bool {
 /// zero-area triangle; see `fan_apex`). Falls back to clipping the current corner when no ear is
 /// found in a full turn (degenerate polygons), so it always ends.
 fn ear_clip(pts: &[Point3], n: Vec3, out: &mut Vec<[u32; 3]>) {
+    ear_clip_steps(pts, n, out);
+}
+
+/// Bound on [`ear_clip`]'s steps for a polygon that does not fan, per
+/// corner squared (see `ear_clip_steps`).
+pub(crate) const CLIP_WORK_FACTOR: u64 = 4;
+
+/// [`ear_clip`], returning its steps (corner visits: ear tests count the
+/// ring corners they look at, scan moves count one). At most `m` for a
+/// fan, else at most [`CLIP_WORK_FACTOR`] `m²`: ear flags are computed once
+/// (≤ m²), then only the two neighbours of each clipped ear are tested
+/// again (≤ m² in all); the scan for the next flagged ear takes at most
+/// one turn of the ring per clip (≤ m²/2 in all), and when a full turn
+/// finds no flag (a stale flag in a degenerate polygon) every flag is
+/// recomputed once per polygon (≤ m², plus one more turn) before the
+/// current corner is clipped anyway.
+fn ear_clip_steps(pts: &[Point3], n: Vec3, out: &mut Vec<[u32; 3]>) -> u64 {
     let (u, v, sign) = plane_axes(n);
     let p2: Vec<[f32; 2]> = pts.iter().map(|q| [q[u], q[v] * sign]).collect();
     let m = pts.len();
+    let mut steps = m as u64;
     // A fan only when every fan triangle has positive area (see
     // fan_apex). Others are clipped, and a straight corner is never an ear.
     if let Some(k) = fan_apex(&p2) {
@@ -723,46 +746,79 @@ fn ear_clip(pts: &[Point3], n: Vec3, out: &mut Vec<[u32; 3]>) {
         for i in 1..mm - 1 {
             out.push([k, (k + i) % mm, (k + i + 1) % mm]);
         }
-        return;
+        return steps;
     }
-    let mut ring: Vec<u32> = (0..m as u32).collect();
-    let mut i = 0usize;
-    let mut misses = 0usize;
-    while ring.len() > 3 {
-        let m = ring.len();
-        let (ia, ib, ic) = ((i + m - 1) % m, i % m, (i + 1) % m);
+    // Whether ring corner `ib` is an ear: it turns left and no other ring
+    // corner lies in (or on) its triangle.
+    let is_ear = |ring: &[u32], ib: usize, steps: &mut u64| -> bool {
+        let r = ring.len();
+        let (ia, ic) = ((ib + r - 1) % r, (ib + 1) % r);
         let (a, b, c) = (
             p2[ring[ia] as usize],
             p2[ring[ib] as usize],
             p2[ring[ic] as usize],
         );
-        let mut ear = cross2(a, b, c) > 0.0;
-        if ear {
-            for (k, &rk) in ring.iter().enumerate() {
-                if k == ia || k == ib || k == ic {
-                    continue;
-                }
-                let q = p2[rk as usize];
-                if q == a || q == b || q == c {
-                    continue;
-                }
-                if cross2(a, b, q) >= 0.0 && cross2(b, c, q) >= 0.0 && cross2(c, a, q) >= 0.0 {
-                    ear = false;
-                    break;
-                }
+        *steps += 1;
+        if cross2(a, b, c) <= 0.0 {
+            return false;
+        }
+        for (k, &rk) in ring.iter().enumerate() {
+            *steps += 1;
+            if k == ia || k == ib || k == ic {
+                continue;
+            }
+            let q = p2[rk as usize];
+            if q == a || q == b || q == c {
+                continue;
+            }
+            if cross2(a, b, q) >= 0.0 && cross2(b, c, q) >= 0.0 && cross2(c, a, q) >= 0.0 {
+                return false;
             }
         }
-        if ear || misses >= m {
+        true
+    };
+    let mut ring: Vec<u32> = (0..m as u32).collect();
+    let mut ear: Vec<bool> = (0..m).map(|k| is_ear(&ring, k, &mut steps)).collect();
+    let mut i = 0usize;
+    let mut misses = 0usize;
+    let mut recomputed = false;
+    while ring.len() > 3 {
+        let r = ring.len();
+        let ib = i % r;
+        let forced = misses >= r && recomputed;
+        if misses >= r && !recomputed {
+            // A full turn without a flagged ear: refresh every flag once.
+            recomputed = true;
+            misses = 0;
+            for (k, e) in ear.iter_mut().enumerate() {
+                *e = is_ear(&ring, k, &mut steps);
+            }
+            continue;
+        }
+        if ear[ib] || forced {
+            let (ia, ic) = ((ib + r - 1) % r, (ib + 1) % r);
             out.push([ring[ia], ring[ib], ring[ic]]);
             ring.remove(ib);
+            ear.remove(ib);
             misses = 0;
+            let r = ring.len();
+            if r > 3 {
+                // The clipped ear's two neighbours changed; the others
+                // keep their flags.
+                let left = if ib == 0 { r - 1 } else { ib - 1 };
+                let right = ib % r;
+                ear[left] = is_ear(&ring, left, &mut steps);
+                ear[right] = is_ear(&ring, right, &mut steps);
+            }
             i = if ib == 0 { 0 } else { ib - 1 };
         } else {
-            i = (i + 1) % m;
+            steps += 1;
+            i = (i + 1) % r;
             misses += 1;
         }
     }
     out.push([ring[0], ring[1], ring[2]]);
+    steps
 }
 
 /// The corner of triangle `t` after the directed edge `a -> b`.

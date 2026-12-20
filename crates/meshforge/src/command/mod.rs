@@ -24,6 +24,24 @@ mod budget;
 mod checkpoints;
 mod contact_geo;
 mod edit_b;
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only count of object-name steps: objects scanned by `find`,
+    /// names probed by `unique_names`, map entries built.
+    static NAME_STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn count_name_steps(n: usize) {
+    NAME_STEPS.with(|c| c.set(c.get() + n as u64));
+}
+
+/// Test-only: name steps counted on this thread so far.
+#[cfg(test)]
+fn name_steps() -> u64 {
+    NAME_STEPS.with(|c| c.get())
+}
 mod edit_ops;
 pub(crate) mod cloth_cmd;
 mod fit_cmd;
@@ -1033,9 +1051,24 @@ impl Session {
     /// Catches what no single argument check can (a scale applied twice,
     /// an array of many copies far apart, noise on a huge grid).
     fn check_coordinates(&self, op: &str, tx: &[Saved]) -> Result<(), CommandError> {
+        // Many items (a separate into thousands of parts): look names up
+        // in a map built once, not one scan per item.
+        let map: Option<std::collections::HashMap<&str, usize>> = (tx.len() > 8).then(|| {
+            #[cfg(test)]
+            count_name_steps(self.objects.len());
+            self.objects
+                .iter()
+                .enumerate()
+                .map(|(i, o)| (o.name.as_str(), i))
+                .collect()
+        });
         for item in tx {
             for name in self.saved_names(item) {
-                let Some(i) = self.find(&name) else { continue };
+                let found = match &map {
+                    Some(m) => m.get(name.as_str()).copied(),
+                    None => self.find(&name),
+                };
+                let Some(i) = found else { continue };
                 let o = &self.objects[i];
                 let hair_bad = o.hair.as_ref().and_then(|h| {
                     h.curves
@@ -1093,6 +1126,8 @@ impl Session {
     }
 
     fn find(&self, name: &str) -> Option<usize> {
+        #[cfg(test)]
+        count_name_steps(self.objects.len());
         self.objects.iter().position(|o| o.name == name)
     }
 
@@ -1375,6 +1410,8 @@ impl Session {
     /// (`base` itself first if free, then `base.1`, `base.2`, ...), in
     /// one pass over the objects plus one step per name.
     fn unique_names(&self, base: &str, count: usize) -> Vec<String> {
+        #[cfg(test)]
+        count_name_steps(self.objects.len());
         let taken: std::collections::HashSet<&str> =
             self.objects.iter().map(|o| o.name.as_str()).collect();
         let mut out = Vec::with_capacity(count);
@@ -1383,6 +1420,8 @@ impl Session {
         }
         let mut i = 1usize;
         while out.len() < count {
+            #[cfg(test)]
+            count_name_steps(1);
             let n = format!("{base}.{i}");
             if !taken.contains(n.as_str()) {
                 out.push(n);

@@ -601,12 +601,13 @@ diagonal giving the larger smallest angle), `fixed` (corner 0 to 2),
 `fixed_alternate` (1 to 3), `shortest_diagonal`, `longest_diagonal`.
 `ngon_method`: `beauty` (default: ear clipping, then edge flips towards
 wider angles; faces over 4096 corners skip the flips) or `clip` (ear
-clipping only). A strictly convex face becomes a fan; one with a straight
-(collinear) corner is clipped instead, so no triangle has zero area. UVs,
-colours, weights and seams carry over; the new triangles are selected when
-faces were chosen. Clipping a non-convex face costs about its corners
-squared: when the chosen faces add up to more than 268435456 such steps
-(one non-convex face of about 16000 corners) it fails with
+clipping only). A convex face becomes a fan when every fan triangle has
+area (straight corners are kept off the fan's apex); otherwise it is
+clipped, so no triangle has zero area. UVs, colours, weights and seams
+carry over; the new triangles are selected when faces were chosen.
+Clipping a face costs up to 4 x its corners squared: when the chosen
+faces add up to more than 268435456 such steps (one non-convex face of
+about 8000 corners) it fails with
 `budget_exceeded` (`limit_kind` `triangulate_work`, field `faces`) before
 anything changes.
 

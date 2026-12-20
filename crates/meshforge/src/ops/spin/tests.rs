@@ -200,3 +200,31 @@ fn reverse_corners_keeps_edges() {
     let got: Vec<(u32, u32)> = c.iter().map(|x| (x.0, x.2)).collect();
     assert_eq!(got, vec![(12, 2), (11, 1), (10, 3)]);
 }
+
+#[test]
+fn every_side_and_facing_sweeps_outwards() {
+    // quad_at(x0) faces +Z; the same quad wound the other way faces -Z.
+    let facing_down = |x0: f32| {
+        let q = quad_at(x0);
+        let pos: Vec<Point3> = q.positions().to_vec();
+        let mut poly: Vec<u32> = q.face_vertices(FaceId(0)).map(|v| v.raw()).collect();
+        poly.reverse();
+        Mesh::from_polygons(&pos, &[poly]).unwrap()
+    };
+    let cases: Vec<(&str, Mesh)> = vec![
+        ("+x side, facing +Z", quad_at(1.0)),
+        ("-x side, facing +Z", quad_at(-2.0)),
+        ("+x side, facing -Z", facing_down(1.0)),
+        ("-x side, facing -Z", facing_down(-2.0)),
+    ];
+    for (label, base) in &cases {
+        for angle in [90.0, -90.0, 270.0, -270.0, 360.0, -360.0] {
+            let mut m = base.clone();
+            let r = spin(&mut m, &[FaceId(0)], &opts(angle, 6)).unwrap();
+            m.validate().unwrap();
+            assert!(m.boundary_loops().is_empty(), "{label} {angle}");
+            let v = volume(&m);
+            assert!(v > 0.0, "{label} {angle}: volume {v} (flipped {})", r.flipped);
+        }
+    }
+}

@@ -616,12 +616,13 @@ diagonal giving the larger smallest angle), <code>fixed</code> (corner 0 to 2),
 <code>fixed_alternate</code> (1 to 3), <code>shortest_diagonal</code>, <code>longest_diagonal</code>.
 <code>ngon_method</code>: <code>beauty</code> (default: ear clipping, then edge flips towards
 wider angles; faces over 4096 corners skip the flips) or <code>clip</code> (ear
-clipping only). A strictly convex face becomes a fan; one with a straight
-(collinear) corner is clipped instead, so no triangle has zero area. UVs,
-colours, weights and seams carry over; the new triangles are selected when
-faces were chosen. Clipping a non-convex face costs about its corners
-squared: when the chosen faces add up to more than 268435456 such steps
-(one non-convex face of about 16000 corners) it fails with
+clipping only). A convex face becomes a fan when every fan triangle has
+area (straight corners are kept off the fan's apex); otherwise it is
+clipped, so no triangle has zero area. UVs, colours, weights and seams
+carry over; the new triangles are selected when faces were chosen.
+Clipping a face costs up to 4 x its corners squared: when the chosen
+faces add up to more than 268435456 such steps (one non-convex face of
+about 8000 corners) it fails with
 <code>budget_exceeded</code> (<code>limit_kind</code> <code>triangulate_work</code>, field <code>faces</code>) before
 anything changes.</p>
 <pre><code>{"op":"triangulate","object":"post","quad_method":"shortest_diagonal"}</code></pre>

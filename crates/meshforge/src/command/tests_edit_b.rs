@@ -529,21 +529,21 @@ fn separate_many_loose_parts_scales_linearly() {
     let r = ok(&mut s, full(json!({"op":"separate","object":"m","by":"loose"})));
     assert_eq!(r["created_objects"], json!(["m.1", "m.3", "m.4", "m.5"]));
 
-    let time = |k: usize| {
-        let mut best = f64::MAX;
-        for _ in 0..2 {
-            let mut s = session_with("m", triangles(k));
-            let t = std::time::Instant::now();
-            let r = ok(&mut s, json!({"op":"separate","object":"m","by":"loose"}));
-            best = best.min(t.elapsed().as_secs_f64());
-            assert_eq!(s.objects.len(), k, "{r}");
-            assert_eq!(s.objects[k - 1].name, format!("m.{}", k - 1));
-        }
-        best
+    // Object-name work (objects scanned, names probed) grows linearly
+    // with the part count: the old per-part name scan was cubic, and one
+    // lookup per undo item quadratic.
+    let steps = |k: usize| {
+        let mut s = session_with("m", triangles(k));
+        let before = name_steps();
+        let r = ok(&mut s, json!({"op":"separate","object":"m","by":"loose"}));
+        let n = name_steps() - before;
+        assert_eq!(s.objects.len(), k, "{r}");
+        assert_eq!(s.objects[k - 1].name, format!("m.{}", k - 1));
+        n
     };
-    let (t1, t4) = (time(1000), time(4000));
-    // Linear: about 4x; the old per-part name scan was cubic (64x).
-    assert!(t4 < 10.0 * t1 + 0.05, "1000 parts {t1:.4}s, 4000 parts {t4:.4}s");
+    let (s1, s4) = (steps(1000), steps(4000));
+    assert!(s4 <= 3 * 4000, "4000 parts: {s4} name steps");
+    assert!(s4 <= 4 * s1 + 64, "1000 parts {s1}, 4000 parts {s4} name steps");
 
     // Above the cap: refused before anything runs.
     let k = MAX_SEPARATE_OBJECTS as usize + 2;
