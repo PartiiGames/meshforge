@@ -883,3 +883,70 @@ fn renames_carry_action_channels() {
     assert!(r["warnings"].as_array().is_none_or(|w| w.is_empty()), "{r}");
     assert_eq!(s.object("a").unwrap().shape_keys()[0].value, 1.0);
 }
+
+/// With `MESHFORGE_ANIM_GLB_OUT=<dir>`: writes sample files for the Khronos
+/// glTF validator (a rigged leg with cubic and linear joint channels and an
+/// object with step / linear shape-key and transform channels).
+#[cfg(feature = "weights")]
+#[test]
+fn write_validation_samples() {
+    let Some(dir) = std::env::var_os("MESHFORGE_ANIM_GLB_OUT") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    const LEG_OBJ: &str = include_str!("../../../../testdata/synth/arm.obj");
+    let mut s = sphere_pair();
+    ok(
+        &mut s,
+        json!({"op":"import_obj","name":"leg","data":base64::encode(LEG_OBJ.as_bytes())}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"auto_weights","objects":["leg"],"skeleton":"rig","joints":[
+            {"name":"hip","head":[0,0,0]},
+            {"name":"knee","parent":"hip","head":[0,1,0],"tail":[0,2,0]}
+        ]}),
+    );
+    for (t, k, h) in [(0.0, 0.0, 0.0), (0.5, 45.0, 0.2), (1.0, 90.0, 0.0)] {
+        ok(
+            &mut s,
+            json!({"op":"keyframe","action":"kick","object":"leg","time":t,"interpolation":"cubic","joints":{"knee":{"euler":[k,0,0]}}}),
+        );
+        ok(
+            &mut s,
+            json!({"op":"keyframe","action":"kick","object":"leg","time":t,"joints":{"hip":{"translation":[0,h,0]}}}),
+        );
+    }
+    ok(
+        &mut s,
+        json!({"op":"shape_key_add","object":"a","name":"up","from_object":"b"}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"shape_key_add","object":"a","name":"mirror","from_object":"b","relative_to":"up"}),
+    );
+    for (t, w) in [(0.0, 0.0), (0.5, 1.0), (1.0, 0.25)] {
+        ok(
+            &mut s,
+            json!({"op":"keyframe","action":"kick","object":"a","time":t,"interpolation":"step","shape_keys":{"up":w},"transform":{"euler":[0,w*90.0,0],"scale":[1,1.0+w,1]}}),
+        );
+    }
+    ok(
+        &mut s,
+        json!({"op":"keyframe","action":"bob","object":"a","time":0,"shape_keys":{"mirror":0}}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"keyframe","action":"bob","object":"a","time":2,"shape_keys":{"mirror":1}}),
+    );
+    for (name, cmd) in [
+        ("anim-all.glb", json!({"op":"export_glb","objects":["leg","a"]})),
+        ("anim-leg.glb", json!({"op":"export_glb","objects":["leg"]})),
+        ("anim-keys-no-normals.glb", json!({"op":"export_glb","objects":["a"],"morph_normals":false})),
+    ] {
+        let r = ok(&mut s, cmd);
+        let b = base64::decode(r["glb_base64"].as_str().unwrap()).unwrap();
+        std::fs::write(dir.join(name), b).unwrap();
+    }
+}
