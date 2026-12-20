@@ -1006,6 +1006,34 @@ place (a partial flip rebuilds the mesh).
 | `transfer_normals_cube` | cube, 64 cuts; source: triangulated UV sphere 256 x 128, radius 1.5 | `nearest_surface_normals` (per corner, BVH build included) + `set_custom_normals` | Data Transfer modifier (custom normals, nearest face interpolated), applied + corner normals |
 | `set_normals_sphere` | UV sphere 512 x 256 | `set_custom_normals` (+z) | `Mesh.normals_split_custom_set` (+z) + corner normals |
 
+### Results (boat `bx_4f4yevqe`, one default VM, 4 threads, sha aa37c76)
+
+Blender 5.0.1 headless on the same VM, three rounds with the order
+alternating; medians of each side's times and peak memory (memory ratio =
+Blender / ours). 1-minute load 0.93 at the start of timing, 1.52 at the
+end. Quality is ours against Blender's result on the same input.
+
+| row | ours ms | Blender ms | speed-up | quality (ours vs Blender) | verdict | ours MiB | Blender MiB | memory ratio |
+|---|---|---|---|---|---|---|---|---|
+| shade_smooth_sphere | 0.225 | 0.211 | 0.94x | mean 4.01e-4° p95 1.10e-3° max 6.42e-2° over 2095104 corners | match | 2.56 | 46.1 | 18.01x |
+| shade_flat_sphere | 0.221 | 2.54 | 11.50x | mean 1.10e-3° p95 2.93e-3° max 2.14e-1° over 2095104 corners | match | 2.56 | 30.7 | 11.99x |
+| shade_auto_smooth_cube | 17.9 | 17.4 | 0.97x | mean 0.00e0° p95 0.00e0° max 0.00e0° over 1572864 corners | match | 57.8 | 41.6 | 0.72x |
+| mark_sharp_cube | 3.37 | 58.5 | 17.34x | mean 0.00e0° p95 0.00e0° max 0.00e0° over 1572864 corners | match | 4.72 | 0 | 0.00x |
+| weighted_normals_cube_area | 41.1 | 292 | 7.10x | mean 0.00e0° p95 0.00e0° max 0.00e0° over 1572864 corners | match | 77.7 | 239 | 3.08x |
+| weighted_normals_cylinder_area | 9.94 | 1.66e+03 | 167.27x | mean 5.14e-3° p95 1.21e-2° max 2.74e-2° over 393216 corners | match | 19.8 | 65.7 | 3.32x |
+| weighted_normals_sphere_area_angle | 15.3 | 144 | 9.41x | mean 3.32e-3° p95 1.14e-2° max 3.07e-2° over 523264 corners | match | 26.8 | 69.2 | 2.58x |
+| recalculate_normals_sphere | 29 | 94.6 | 3.26x | 0 of 131072; inconsistent edges ours 0 / Blender 0; volume ours 4.188527 / Blender 4.188527 | match | 23.3 | 19.8 | 0.85x |
+| recalculate_normals_grid_open | 117 | 272 | 2.32x | 0 of 262144; inconsistent edges ours 0 / Blender 0; volume ours 0.000000 / Blender 0.000000 | match | 51.8 | 36.7 | 0.71x |
+| flip_normals_sphere | 0.583 | 0.267 | 0.46x | 0 of 131072; inconsistent edges ours 0 / Blender 0; volume ours -4.188527 / Blender -4.188527 | match | 0.82 | 4.12 | 5.02x |
+| transfer_normals_cube | 60.1 | 752 | 12.51x | mean 7.60e-3° p95 5.94e-3° max 6.62e-1° over 98304 corners | match | 14.7 | 31.7 | 2.16x |
+| set_normals_sphere | 5.9 | 46.1 | 7.81x | mean 2.09e-3° p95 5.02e-3° max 1.03e-2° over 523264 corners | match | 19.4 | 52.8 | 2.72x |
+
+The sub-millisecond rows swing with the machine: per round, `shade_smooth_sphere`
+1.84x / 0.91x / 0.94x, `flip_normals_sphere` 0.44x / 1.36x / 1.09x and
+`shade_auto_smooth_cube` (18 ms) 0.97x / 1.43x / 0.80x, so their medians
+above sit at about 1x either way. `mark_sharp_cube` has no Blender memory
+figure (edit mode does it in place).
+
 ## Hair score (`bench-hair-look/`): measured against Blender on the same grooms
 
 The primary hair benchmark is numeric. A blind council of judges (`bench-hair-look/sheets.py`, `judge_brief.md`) is an optional second opinion only. Every hair track (strands and grooming, cards, look) is measured by the same two parts. Both use the same input on both sides and Blender 5.0.1 as a black box (public Python API, bundled node groups through their sockets, Cycles renders).
