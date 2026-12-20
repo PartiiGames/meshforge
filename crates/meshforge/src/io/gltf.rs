@@ -459,6 +459,9 @@ pub struct ExportStats {
     /// Animated joints whose bind has a non-uniform scale (their scale and
     /// rotation channels are approximate in glTF's `T * R * S`).
     pub nonuniform_animated_joints: usize,
+    /// Transform channels of skinned objects left out: glTF ignores a
+    /// skinned mesh node's transform (key the skeleton's joints instead).
+    pub skinned_object_channels: usize,
 }
 
 /// Exports a scene as binary glTF (`.glb`).
@@ -1668,6 +1671,8 @@ struct Gather {
     prims: usize,
     /// Vertices of the first primitive (the range seam pairs index).
     first_prim_vertices: usize,
+    /// What was read only in part (morph targets).
+    warnings: Vec<String>,
 }
 
 impl<'a> Ctx<'a> {
@@ -2110,6 +2115,7 @@ impl<'a> Ctx<'a> {
             }
         }
         let mut stats = Vec::new();
+        let mut warnings = Vec::new();
         for (node, mi) in instances {
             let skin = node.and_then(|n| get_usize(&nodes[n], "skin"));
             if skin.is_some_and(|s| s >= joint_maps.len()) {
@@ -2124,7 +2130,7 @@ impl<'a> Ctx<'a> {
                 .or_else(|| meshes[mi].get("name").and_then(Value::as_str))
                 .map(str::to_string)
                 .unwrap_or_else(|| format!("mesh{mi}"));
-            let (mesh, shape_keys, mut st) = self.import_mesh(
+            let (mesh, shape_keys, mut st, mesh_warnings) = self.import_mesh(
                 &meshes[mi],
                 node.map(|n| &nodes[n]),
                 skin.map(|s| joint_maps[s].as_slice()),
@@ -2133,6 +2139,7 @@ impl<'a> Ctx<'a> {
             )?;
             st.name = name.clone();
             stats.push(st);
+            warnings.extend(mesh_warnings.into_iter().map(|w| format!("'{name}': {w}")));
             if let Some(n) = node {
                 // Object transforms apply as they are only on a free node:
                 // no parent, no skin, at the origin.
@@ -2151,7 +2158,6 @@ impl<'a> Ctx<'a> {
                 shape_keys,
             });
         }
-        let mut warnings = Vec::new();
         scene.actions = self.read_actions(&scene, &roles, &mut warnings)?;
         Ok((scene, stats, warnings))
     }
@@ -2163,9 +2169,9 @@ impl<'a> Ctx<'a> {
         joint_map: Option<&[u16]>,
         xf: Option<Mat4>,
         opts: &ImportOptions,
-    ) -> Result<(Mesh, Vec<crate::shape_keys::ShapeKey>, ImportStats), GltfError> {
+    ) -> Result<(Mesh, Vec<crate::shape_keys::ShapeKey>, ImportStats, Vec<String>), GltfError> {
         let mut g = Gather::default();
-        for p in arr(mesh, "primitives") {
+        for (pi, p) in arr(mesh, "primitives").iter().enumerate() {
             let mode = get_usize(p, "mode").unwrap_or(4);
             if !(4..=6).contains(&mode) {
                 continue; // points/lines carry no faces
@@ -2262,7 +2268,7 @@ impl<'a> Ctx<'a> {
                 }
             }
             // Morph targets (POSITION offsets).
-            anim::gather_targets(self, p, base, n, &mut g.morph)?;
+            anim::gather_targets(self, p, pi, base, n, &mut g.morph, &mut g.warnings)?;
             // Indices -> triangle list.
             let idx: Vec<u32> = match get_usize(p, "indices") {
                 Some(a) => self.read_u32(a)?,
@@ -2473,7 +2479,7 @@ impl<'a> Ctx<'a> {
             split_vertices: rep.split_vertices,
             nonmanifold_edges: rep.nonmanifold_edges,
         };
-        Ok((m, shape_keys, st))
+        Ok((m, shape_keys, st, g.warnings))
     }
 }
 

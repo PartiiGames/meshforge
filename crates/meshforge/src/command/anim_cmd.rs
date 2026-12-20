@@ -22,12 +22,11 @@ use std::collections::BTreeMap;
 
 /// Longest shape-key or action name.
 const MAX_NAME: usize = 128;
-/// Most actions in a session.
-pub(super) const MAX_ACTIONS: usize = 1024;
-/// Most keys in one channel.
-const MAX_KEYS: usize = 1 << 20;
-/// Largest key time, seconds.
-const MAX_TIME: f32 = 1e6;
+use crate::anim::{MAX_ACTIONS, MAX_KEYS, MAX_TIME};
+
+/// Most shape-key offsets (vertex slots x keys) on one object, checked
+/// before `shape_key_add` and `shape_key_mirror` (12 bytes each: 768 MiB).
+pub const MAX_SHAPE_KEY_OFFSETS: u64 = 1 << 26;
 
 /// What a session channel drives, by name.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -335,6 +334,53 @@ impl Session {
             blend_max_offset,
             mirrored: None,
             unmatched: None,
+        })
+    }
+
+    /// The shape-key budget (from [`super::budget`]'s check, before
+    /// dispatch): `shape_key_add` and `shape_key_mirror` store one offset
+    /// per vertex slot per key, so vertex slots x keys after the op over
+    /// [`MAX_SHAPE_KEY_OFFSETS`] is `budget_exceeded` with `limit_kind`
+    /// `"shape_keys"`. `from_object` also reads that object's positions,
+    /// counted with them. Unknown names are left to dispatch.
+    pub(super) fn check_shape_key_work(&self, cmd: &Command) -> Result<(), CommandError> {
+        let (object, field, extra, adds) = match cmd {
+            Command::ShapeKeyAdd {
+                object, from_object, ..
+            } => {
+                let extra = from_object
+                    .as_deref()
+                    .and_then(|n| self.object(n))
+                    .map_or(0, |o| o.mesh.vertex_slots() as u64);
+                (object, "name", extra, 1u64)
+            }
+            Command::ShapeKeyMirror {
+                object, new_name, ..
+            } => (object, "new_name", 0, u64::from(new_name.is_some())),
+            _ => return Ok(()),
+        };
+        let Some(o) = self.object(object) else {
+            return Ok(());
+        };
+        let slots = o.mesh.vertex_slots() as u64;
+        let keys = o.shape_keys.len() as u64 + adds;
+        // A mirror also builds a partner map (about one more key's worth).
+        let mirror = u64::from(matches!(cmd, Command::ShapeKeyMirror { .. }));
+        let work = slots
+            .saturating_mul(keys + mirror)
+            .saturating_add(extra);
+        if work <= MAX_SHAPE_KEY_OFFSETS {
+            return Ok(());
+        }
+        Err(CommandError::BudgetExceeded {
+            op: cmd.op_name().into(),
+            estimated_faces: work,
+            limit: MAX_SHAPE_KEY_OFFSETS,
+            limit_kind: Some("shape_keys".into()),
+            field: Some(field.into()),
+            hint: format!(
+                "{slots} vertices x {keys} shape keys is more offsets than one object holds; remove keys you no longer need (shape_key_remove, shape_key_apply) or decimate the mesh"
+            ),
         })
     }
 
@@ -1068,6 +1114,9 @@ impl Session {
                 if let Some(ci) = ci {
                     if a.channels[ci].curve.remove_key(t) {
                         removed += 1;
+                        if path == Path::Rotation {
+                            a.channels[ci].curve.make_quat_continuous();
+                        }
                     }
                     if a.channels[ci].curve.keys() == 0 {
                         a.channels.remove(ci);
@@ -1110,19 +1159,13 @@ impl Session {
                     format!("a channel holds at most {MAX_KEYS} keys"),
                 ));
             }
-            let mut v = v;
-            if path == Path::Rotation {
-                // Same hemisphere as the key before, so curves do not flip.
-                let k = c.times.partition_point(|&x| x < t);
-                if k > 0 {
-                    let p = c.value(k - 1);
-                    let d: f32 = (0..4).map(|i| p[i] * v[i]).sum();
-                    if d < 0.0 {
-                        v.iter_mut().for_each(|x| *x = -*x);
-                    }
-                }
-            }
             c.set_key(t, &v);
+            if path == Path::Rotation {
+                // Every key in the hemisphere of the one before it (over
+                // the whole curve: a key set before others can flip them),
+                // so no segment takes the long way round.
+                c.make_quat_continuous();
+            }
         }
         if remove && removed == 0 {
             return Err(CommandError::invalid_with(
@@ -1369,6 +1412,7 @@ impl Session {
         actions: Vec<crate::anim::Action>,
         skels: &[String],
         objects: &[(String, Vec<String>)],
+        warnings: &mut Vec<String>,
     ) -> Vec<String> {
         use crate::anim::Target;
         if actions.is_empty() {
@@ -1376,8 +1420,15 @@ impl Session {
         }
         let mut list = self.actions.clone();
         let mut names = Vec::new();
-        for a in actions {
+        let total = actions.len();
+        let mut taken: crate::hash::FxHashSet<String> =
+            list.iter().map(|x| x.name.clone()).collect();
+        for (ai, a) in actions.into_iter().enumerate() {
             if list.len() >= MAX_ACTIONS {
+                warnings.push(format!(
+                    "{} imported action(s) were dropped: the session holds at most {MAX_ACTIONS} actions",
+                    total - ai
+                ));
                 break;
             }
             let mut channels = Vec::new();
@@ -1413,10 +1464,11 @@ impl Session {
             };
             let mut name = base.clone();
             let mut k = 1;
-            while list.iter().any(|x| x.name == name) {
+            while taken.contains(&name) {
                 name = format!("{base}.{k}");
                 k += 1;
             }
+            taken.insert(name.clone());
             list.push(SessionAction {
                 name: name.clone(),
                 fps: 24.0,

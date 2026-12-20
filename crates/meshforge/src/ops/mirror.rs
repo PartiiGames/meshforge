@@ -89,7 +89,9 @@ pub struct MirrorResult {
     pub merged_vertices: usize,
 }
 
-/// Mirrors the mesh across a plane, appending the reflected copy.
+/// Mirrors the mesh across a plane, appending the reflected copy. Vector
+/// layers that are directions (normals, shape-key offsets) are reflected on
+/// the copy.
 pub fn mirror(mesh: &mut Mesh, opts: &MirrorOptions) -> MirrorResult {
     let ax = opts.axis.index();
     let o = opts.origin;
@@ -359,6 +361,13 @@ pub fn mirror(mesh: &mut Mesh, opts: &MirrorOptions) -> MirrorResult {
         nv..nv + vsrc.len(),
         &[],
     );
+    // Shape-key offsets are directions too: the mirrored half's point the
+    // other way along the axis.
+    for (n, d) in &mut mesh.vattrs.layers {
+        if n.starts_with(crate::shape_keys::LAYER_PREFIX) {
+            flip(Some(d), nv..nv + vsrc.len(), &[]);
+        }
+    }
     let seam_slots: Vec<usize> = seam_corner.iter().map(|&(s, _)| s as usize).collect();
     flip(
         mesh.attr_mut(AttrDomain::Corner, NORMAL),

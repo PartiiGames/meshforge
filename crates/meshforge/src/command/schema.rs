@@ -1668,7 +1668,7 @@ pub const OPS: &[OpSpec] = &[
             Field::req("object", "string", "Object name (symmetric about the plane)."),
             Field::req("name", "string", "Key to mirror."),
             Field::opt("axis", "string", "Plane normal.").def("\"x\"").enums(&["x", "y", "z"]),
-            Field::opt("tolerance", "number", "Largest distance between a mirrored position and its partner.").def("0.0001").range(0.0, 1.0),
+            Field::opt("tolerance", "number", "Largest distance between a mirrored position and its partner, absolute (scene units, not scaled by the object).").def("0.0001").range(0.0, 1.0),
             Field::opt("new_name", "string", "Write the result as a new key (value 0). Default: mirror in place."),
         ],
         example: r#"{"op":"shape_key_mirror","object":"head","name":"smile","new_name":"smile_right"}"#,
@@ -2362,7 +2362,7 @@ errors! {
     InvalidArgument { field: String::new(), reason: String::new(), valid_range: Some(String::new()), hint: Some(String::new()) } =>
         "a value is out of range or inconsistent; field and reason say which, valid_range (from the field's own bound when it has one: \"count >= 1\") and hint (when present) what is accepted";
     BudgetExceeded { op: String::new(), estimated_faces: 0, limit: 0, limit_kind: Some(String::new()), field: Some(String::new()), hint: String::new() } =>
-        "the op would make more faces than the session's max_faces for one object (limit_kind \"object\"), or (limit_kind \"total\") bring all objects together over max_total_faces; checked before allocating, nothing changed; field names the driving argument, set_limits raises the limits. limit_kind \"weights\": auto_weights / transfer_weights over the fixed work cap (vertices x deforming joints); decimate or use fewer joints";
+        "the op would make more faces than the session's max_faces for one object (limit_kind \"object\"), or (limit_kind \"total\") bring all objects together over max_total_faces; checked before allocating, nothing changed; field names the driving argument, set_limits raises the limits. limit_kind \"weights\": auto_weights / transfer_weights over the fixed work cap (vertices x deforming joints); decimate or use fewer joints. limit_kind \"shape_keys\": shape_key_add / shape_key_mirror over the fixed offset cap (vertex slots x keys); remove keys or decimate";
     NotImplemented { op: String::new() } =>
         "the op is part of the API but not in this build yet";
     UnsupportedOp { op: String::new(), feature: String::new(), hint: String::new() } =>

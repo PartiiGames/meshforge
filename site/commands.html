@@ -1067,11 +1067,17 @@ KTX2-only textures are kept as they are. AVIF-only textures
 (<code>EXT_texture_avif</code>) are dropped with a warning.</p>
 <p>Morph targets come in as shape keys (names from the mesh's
 <code>extras.targetNames</code>, values from the node's or mesh's <code>weights</code>; the
-settings meshforge writes in <code>extras.meshforge_shape_keys</code> are restored),
+settings meshforge writes in <code>extras.meshforge_shape_keys</code>, a muted key's
+value among them, are restored),
 and animations as actions (see <code>keyframe</code>): joint channels in pose space,
 <code>weights</code> channels as shape-key channels, and transform channels of
 unparented, unskinned nodes. The result's <code>action</code> lists them. Channels
-that drive something not imported are dropped with a warning.</p>
+that drive something not imported are dropped with a warning, and so are
+channels whose keys break the rules <code>keyframe</code> keeps (times 0..=1000000 s
+and increasing, finite values, at most 1048576 keys) and animations past
+the session's 1024 actions. A primitive with more than 256 morph targets
+is refused (<code>import_failed</code>); a target with the wrong vertex count, or
+primitives with different target counts, give a warning and zero offsets.</p>
 <h3 id="import_obj">import_obj</h3>
 <p>Imports Wavefront OBJ text given as base64, as one object (default name
 <code>obj</code>).</p>
@@ -1116,7 +1122,11 @@ objects and skeletons (<code>"animations":false</code> leaves them out): joint a
 object <code>translation</code> / <code>rotation</code> / <code>scale</code> channels and one <code>weights</code>
 channel per object with keyed shape keys (glTF allows one; keys with
 different interpolations are merged into a linear channel, with a
-warning). LINEAR, STEP and CUBICSPLINE samplers are kept as they are.</p>
+warning). LINEAR, STEP and CUBICSPLINE samplers are kept as they are; a
+cubic channel with one key is written as STEP. Transform channels of a
+skinned object are left out with a warning: glTF ignores a skinned mesh's
+own transform, so key its skeleton's joints instead. A muted key is
+written with weight 0 and keeps its value in <code>extras.meshforge_shape_keys</code>.</p>
 <p>Hair objects export as <code>LINES</code> primitives (see <code>hair_generate</code>); the
 result's <code>stats.line_segments</code> counts their segments.</p>
 <p>Result: <code>{"op":"export_glb","glb_base64":"Z2xURgIAAAA...","glb_bytes":1684,"path":"out/box.glb","stats":{"tris":12,"vertices":24,"bbox":{...},"glb_bytes":1684},...}</code></p>
@@ -2547,7 +2557,13 @@ non-finite angle), <code>reset</code> (with rotations or merge).</p>
 vertices as offsets from its mesh (the basis). The preview, <code>query</code>,
 <code>pose</code> and export show the blend: basis + each key's value x (key - its
 <code>relative_to</code> key, default the basis), before the modifier stack. Keys are
-vertex layers, so they follow edits: vertices an edit adds get no offset.</p>
+vertex layers, so they follow edits: <code>subdivide</code> interpolates them,
+<code>transform</code> turns and scales the offsets of the vertices it rotates or
+scales, <code>mirror</code> reflects them on the mirrored half, <code>duplicate</code> copies the
+keys, and <code>join</code> merges keys by name (parts without a key get zero
+offsets). An object holds at most 256 keys, and <code>shape_key_add</code> /
+<code>shape_key_mirror</code> fail with <code>budget_exceeded</code> (<code>"limit_kind":"shape_keys"</code>)
+when vertex slots x keys would pass 67108864.</p>
 <pre><code>{"op":"create_primitive","kind":"uv_sphere","name":"puppet","segments":16,"rings":8}</code></pre>
 <pre><code>{"op":"duplicate","object":"puppet","name":"puppet_smile","scale":[1.2,0.9,1]}</code></pre>
 <pre><code>{"op":"shape_key_add","object":"puppet","name":"smile","from_object":"puppet_smile","value":1}</code></pre>
@@ -2566,7 +2582,8 @@ removes every key; with <code>name</code> it adds that key's change at value 1 t
 basis and removes it. <code>shape_key_remove</code> removes <code>name</code> or every key
 (<code>"all":true</code>) and leaves the basis as it is. <code>shape_key_mirror</code> mirrors a
 key across the plane <code>axis</code> = 0 (default x): each vertex takes the offset
-of the vertex at its mirrored position (within <code>tolerance</code>, default
+of the vertex at its mirrored position (within <code>tolerance</code>, an absolute
+distance in scene units, not scaled by the object's size; default
 0.0001), the axis component negated, so a left smile becomes a right one;
 <code>new_name</code> writes it as a new key. Vertices without a partner keep their
 offset (counted as <code>unmatched</code>, with a warning).</p>

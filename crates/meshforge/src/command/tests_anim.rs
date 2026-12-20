@@ -890,7 +890,8 @@ fn renames_carry_action_channels() {
 
 /// With `MESHFORGE_ANIM_GLB_OUT=<dir>`: writes sample files for the Khronos
 /// glTF validator (a rigged leg with cubic and linear joint channels and an
-/// object with step / linear shape-key and transform channels).
+/// object with step / linear shape-key and transform channels, and all-zero
+/// targets written without buffer views).
 #[cfg(feature = "weights")]
 #[test]
 fn write_validation_samples() {
@@ -936,6 +937,12 @@ fn write_validation_samples() {
             json!({"op":"keyframe","action":"kick","object":"a","time":t,"interpolation":"step","shape_keys":{"up":w},"transform":{"euler":[0,w*90.0,0],"scale":[1,1.0+w,1]}}),
         );
     }
+    // All-zero targets: a key fresh from the basis ("mirror" above equals
+    // its relative key too), written without buffer views.
+    ok(
+        &mut s,
+        json!({"op":"shape_key_add","object":"a","name":"zero","value":0.5}),
+    );
     ok(
         &mut s,
         json!({"op":"keyframe","action":"bob","object":"a","time":0,"shape_keys":{"mirror":0}}),
@@ -948,6 +955,7 @@ fn write_validation_samples() {
         ("anim-all.glb", json!({"op":"export_glb","objects":["leg","a"]})),
         ("anim-leg.glb", json!({"op":"export_glb","objects":["leg"]})),
         ("anim-keys-no-normals.glb", json!({"op":"export_glb","objects":["a"],"morph_normals":false})),
+        ("anim-keys-smooth.glb", json!({"op":"export_glb","objects":["a"],"normals":"smooth"})),
     ] {
         let r = ok(&mut s, cmd);
         let b = base64::decode(r["glb_base64"].as_str().unwrap()).unwrap();
@@ -992,4 +1000,325 @@ fn sparse_morph_targets_round_trip() {
         })
         .fold(0.0, f32::max);
     assert!(worst < 1e-6, "{worst}");
+}
+
+/// A GLB with its JSON chunk changed by `f` (the binary chunk kept).
+fn repack(b64: &str, f: impl FnOnce(&mut Value)) -> String {
+    let b = base64::decode(b64).unwrap();
+    let n = u32::from_le_bytes(b[12..16].try_into().unwrap()) as usize;
+    let mut j: Value = serde_json::from_slice(&b[20..20 + n]).unwrap();
+    f(&mut j);
+    let mut js = serde_json::to_vec(&j).unwrap();
+    while js.len() % 4 != 0 {
+        js.push(b' ');
+    }
+    let bin = &b[20 + n..];
+    let total = 12 + 8 + js.len() + bin.len();
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(b"glTF");
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&(total as u32).to_le_bytes());
+    out.extend_from_slice(&(js.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"JSON");
+    out.extend_from_slice(&js);
+    out.extend_from_slice(bin);
+    base64::encode(&out)
+}
+
+/// The largest distance from a point of `q` to the nearest point of `p`.
+fn nearest_gap(p: &[Point3], q: &[Point3]) -> f32 {
+    q.iter()
+        .map(|x| {
+            p.iter()
+                .map(|y| (0..3).map(|k| (x[k] - y[k]).abs()).fold(0.0, f32::max))
+                .fold(f32::MAX, f32::min)
+        })
+        .fold(0.0, f32::max)
+}
+
+/// A key with no offsets (fresh from the basis) and a key equal to its
+/// relative key write accessors with neither a buffer view nor a sparse
+/// block (glTF reads zeros); they read back as keys with zero offsets.
+#[test]
+fn all_zero_targets_have_no_buffer_view() {
+    let mut s = sphere_pair();
+    ok(&mut s, json!({"op":"shape_key_add","object":"a","name":"up","from_object":"b"}));
+    ok(&mut s, json!({"op":"shape_key_add","object":"a","name":"zero"}));
+    ok(
+        &mut s,
+        json!({"op":"shape_key_add","object":"a","name":"same","from_object":"b","relative_to":"up"}),
+    );
+    let r = ok(&mut s, json!({"op":"export_glb","objects":["a"],"normals":"smooth"}));
+    let j = glb_json(r["glb_base64"].as_str().unwrap());
+    for p in j["meshes"][0]["primitives"].as_array().unwrap() {
+        for k in [1, 2] {
+            let acc = &j["accessors"][p["targets"][k]["POSITION"].as_u64().unwrap() as usize];
+            assert!(acc.get("bufferView").is_none() && acc.get("sparse").is_none(), "{acc}");
+            assert_eq!(acc["min"], json!([0.0, 0.0, 0.0]));
+            assert_eq!(acc["max"], json!([0.0, 0.0, 0.0]));
+        }
+        // The zero key's normal offsets are exact zeros too.
+        let acc = &j["accessors"][p["targets"][1]["NORMAL"].as_u64().unwrap() as usize];
+        assert!(acc.get("bufferView").is_none() && acc.get("sparse").is_none(), "{acc}");
+    }
+    let mut t = Session::new();
+    ok(&mut t, json!({"op":"import_gltf","data":r["glb_base64"],"name":"a"}));
+    let o = t.object("a").unwrap();
+    assert_eq!(o.shape_keys().len(), 3);
+    let z = crate::shape_keys::offsets(&o.mesh, "zero").unwrap();
+    assert!(z.iter().all(|d| *d == [0.0; 3]));
+    for w in [0.0f32, 1.0] {
+        for sess in [&mut s, &mut t] {
+            for k in ["up", "zero", "same"] {
+                ok(sess, json!({"op":"shape_key_set","object":"a","name":k,"value":w}));
+            }
+        }
+        assert!(nearest_gap(&shown(&s, "a"), &shown(&t, "a")) < 1e-5);
+    }
+}
+
+/// Untrusted files: too many targets is refused before reading; a target
+/// of the wrong size and primitives with different target counts warn.
+#[test]
+fn import_bounds_and_warns_on_bad_targets() {
+    let mut s = sphere_pair();
+    ok(&mut s, json!({"op":"shape_key_add","object":"a","name":"up","from_object":"b"}));
+    let r = ok(&mut s, json!({"op":"export_glb","objects":["a"]}));
+    let glb = r["glb_base64"].as_str().unwrap().to_string();
+    let many = repack(&glb, |j| {
+        let t = j["meshes"][0]["primitives"][0]["targets"][0].clone();
+        j["meshes"][0]["primitives"][0]["targets"] = Value::Array(vec![t; 257]);
+    });
+    let mut t = Session::new();
+    let e = err(&mut t, json!({"op":"import_gltf","data":many}));
+    assert!(e["message"].as_str().unwrap().contains("257 morph targets"), "{e}");
+    assert!(t.object("a").is_none());
+    // POSITION pointing at the index accessor (wrong count and width).
+    let wrong = repack(&glb, |j| {
+        let p = &mut j["meshes"][0]["primitives"][0];
+        p["targets"][0]["POSITION"] = p["indices"].clone();
+    });
+    let r = ok(&mut t, json!({"op":"import_gltf","data":wrong,"name":"w"}));
+    let w = r["warnings"].to_string();
+    assert!(w.contains("morph target 0: POSITION is not"), "{r}");
+    let o = t.object("w").unwrap();
+    assert!(crate::shape_keys::offsets(&o.mesh, "up").unwrap().iter().all(|d| *d == [0.0; 3]));
+    // A second primitive without targets.
+    let two = repack(&glb, |j| {
+        let mut p = j["meshes"][0]["primitives"][0].clone();
+        p.as_object_mut().unwrap().remove("targets");
+        j["meshes"][0]["primitives"].as_array_mut().unwrap().push(p);
+    });
+    let r = ok(&mut t, json!({"op":"import_gltf","data":two,"name":"two"}));
+    assert!(r["warnings"].to_string().contains("has 0 morph target(s)"), "{r}");
+}
+
+/// Imported curves keep keyframe's rules: a channel with times that do
+/// not increase, or a key count over the limit (refused before it is
+/// read), is skipped with a warning; animations past the action limit
+/// are dropped with a warning.
+#[test]
+fn import_skips_bad_curves_and_extra_actions() {
+    let mut s = sphere_pair();
+    ok(&mut s, json!({"op":"shape_key_add","object":"a","name":"up","from_object":"b"}));
+    ok(&mut s, json!({"op":"keyframe","action":"x","object":"a","time":0,"shape_keys":{"up":0},"transform":{"translation":[0,0,0]}}));
+    ok(&mut s, json!({"op":"keyframe","action":"x","object":"a","time":1,"shape_keys":{"up":1},"transform":{"translation":[0,1,0]}}));
+    let r = ok(&mut s, json!({"op":"export_glb","objects":["a"]}));
+    let glb = r["glb_base64"].as_str().unwrap().to_string();
+    let bad = repack(&glb, |j| {
+        let accs = j["accessors"].as_array_mut().unwrap();
+        // Zeros without a buffer view: times [0, 0] (not increasing) and a
+        // count over the key limit.
+        accs.push(json!({"componentType":5126,"count":2,"type":"SCALAR"}));
+        accs.push(json!({"componentType":5126,"count":(1u64 << 20) + 1,"type":"SCALAR"}));
+        let n = accs.len() as u64;
+        let a = &mut j["animations"][0];
+        let s0 = a["channels"][0]["sampler"].as_u64().unwrap() as usize;
+        let s1 = a["channels"][1]["sampler"].as_u64().unwrap() as usize;
+        assert_ne!(s0, s1);
+        a["samplers"][s0]["input"] = json!(n - 2);
+        a["samplers"][s1]["input"] = json!(n - 1);
+    });
+    let mut t = Session::new();
+    let r = ok(&mut t, json!({"op":"import_gltf","data":bad,"name":"a"}));
+    assert!(r["warnings"].to_string().contains("2 channel(s) skipped (no keys"), "{r}");
+    assert_eq!(r["action"]["channels"], 0, "{r}");
+    let many = repack(&glb, |j| {
+        let a = j["animations"][0].clone();
+        j["animations"] = Value::Array(vec![a; 1030]);
+    });
+    let mut t = Session::new();
+    let r = ok(&mut t, json!({"op":"import_gltf","data":many,"name":"a"}));
+    assert!(r["warnings"].to_string().contains("6 animation(s) after the first 1024 were dropped"), "{r}");
+    assert_eq!(t.actions.len(), 1024);
+    // Already holding actions: the session limit drops the rest.
+    let r = ok(&mut t, json!({"op":"import_gltf","data":glb,"name":"c"}));
+    assert!(r["warnings"].to_string().contains("1 imported action(s) were dropped"), "{r}");
+}
+
+/// `transform` turns and scales shape-key offsets with their vertices,
+/// also through `duplicate` with a rotation (which copies the keys).
+#[test]
+fn transform_and_duplicate_turn_the_keys() {
+    let mut s = sphere_pair();
+    ok(&mut s, json!({"op":"shape_key_add","object":"a","name":"up","from_object":"b","value":1}));
+    let before = shown(&s, "a");
+    let turn = |p: &Point3| -> Point3 { [-2.0 * p[1], 2.0 * p[0], 2.0 * p[2]] };
+    let want: Vec<Point3> = before.iter().map(turn).collect();
+    ok(&mut s, json!({"op":"duplicate","object":"a","name":"c","rotate_deg":[0,0,90],"scale":2,"pivot":"origin"}));
+    assert_eq!(s.object("c").unwrap().shape_keys().len(), 1);
+    assert!(max_delta(&shown(&s, "c"), &want) < 1e-5);
+    ok(&mut s, json!({"op":"transform","object":"a","target":"object","rotate_deg":[0,0,90],"scale":2,"pivot":"origin"}));
+    assert!(max_delta(&shown(&s, "a"), &want) < 1e-5);
+    // The offset itself now points along -x, twice as long.
+    let d = crate::shape_keys::offsets(&s.object("a").unwrap().mesh, "up").unwrap()[0];
+    assert!((d[0] + 2.0).abs() < 1e-5 && d[1].abs() < 1e-5, "{d:?}");
+    ok(&mut s, json!({"op":"undo"}));
+    assert!(max_delta(&shown(&s, "a"), &before) < 1e-6);
+}
+
+/// The `mirror` edit reflects shape-key offsets on the mirrored half, so a
+/// key that pushes one half out pushes both out.
+#[test]
+fn mirror_edit_reflects_key_offsets() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"create_primitive","kind":"grid","name":"g","nx":3,"ny":2,"center":[1,0,0]}));
+    ok(&mut s, json!({"op":"duplicate","object":"g","name":"g2","translate":[0.25,0,0.1]}));
+    ok(&mut s, json!({"op":"shape_key_add","object":"g","name":"out","from_object":"g2","value":1}));
+    ok(&mut s, json!({"op":"mirror","object":"g","axis":"x"}));
+    let p = shown(&s, "g");
+    let reflected: Vec<Point3> = p.iter().map(|q| [-q[0], q[1], q[2]]).collect();
+    assert!(nearest_gap(&p, &reflected) < 1e-5);
+    // Left half moved left, right half right.
+    let m = &s.object("g").unwrap().mesh;
+    let off = crate::shape_keys::offsets(m, "out").unwrap();
+    for (q, d) in m.positions().iter().zip(off) {
+        assert!((d[0] - 0.25 * q[0].signum()).abs() < 1e-6 && (d[2] - 0.1).abs() < 1e-6, "{q:?} {d:?}");
+    }
+}
+
+/// `join` merges keys by name: parts without a key get zero offsets, and
+/// no offset layer is left without a key.
+#[test]
+fn join_merges_keys_by_name() {
+    let mut s = sphere_pair();
+    ok(&mut s, json!({"op":"shape_key_add","object":"a","name":"up","from_object":"b","value":0.5}));
+    ok(&mut s, json!({"op":"duplicate","object":"a","name":"c","translate":[3,0,0]}));
+    ok(&mut s, json!({"op":"shape_key_add","object":"c","name":"only_c","from_object":"b"}));
+    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"d","center":[-3,0,0]}));
+    let nv = |s: &Session, n: &str| s.object(n).unwrap().mesh.num_vertices();
+    let (na, nc) = (nv(&s, "a"), nv(&s, "c"));
+    ok(&mut s, json!({"op":"join","objects":["a","c","d"],"name":"j"}));
+    let o = s.object("j").unwrap();
+    let names: Vec<&str> = o.shape_keys().iter().map(|k| k.name.as_str()).collect();
+    assert_eq!(names, ["up", "only_c"]);
+    assert_eq!(o.shape_keys()[0].value, 0.5);
+    let layers: Vec<String> = o
+        .mesh
+        .vattrs
+        .layers
+        .iter()
+        .filter(|(n, _)| n.starts_with(crate::shape_keys::LAYER_PREFIX))
+        .map(|(n, _)| n.clone())
+        .collect();
+    assert_eq!(layers.len(), 2, "{layers:?}");
+    let up = crate::shape_keys::offsets(&o.mesh, "up").unwrap();
+    let moved = up.iter().filter(|d| **d != [0.0; 3]).count();
+    assert_eq!(moved, na + nc);
+    let only = crate::shape_keys::offsets(&o.mesh, "only_c").unwrap();
+    assert_eq!(only.iter().filter(|d| **d != [0.0; 3]).count(), nc);
+}
+
+/// A rotation key set before existing keys makes the whole curve
+/// continuous (every key in the hemisphere of the one before), for linear
+/// and cubic curves.
+#[test]
+fn rotation_keys_stay_continuous_after_inserting_before() {
+    let h = |deg: f32| {
+        let r = deg.to_radians() / 2.0;
+        json!([0.0, 0.0, r.sin(), r.cos()])
+    };
+    for interp in ["linear", "cubic"] {
+        let mut s = sphere_pair();
+        let act = format!("spin_{interp}");
+        ok(&mut s, json!({"op":"keyframe","action":act,"object":"a","time":1,"interpolation":interp,"transform":{"rotation":h(10.0)}}));
+        ok(&mut s, json!({"op":"keyframe","action":act,"object":"a","time":2,"transform":{"rotation":h(20.0)}}));
+        // The identity written as -q, before the others.
+        ok(&mut s, json!({"op":"keyframe","action":act,"object":"a","time":0,"transform":{"rotation":[0,0,0,-1]}}));
+        let c = &s.actions.iter().find(|a| a.name == act).unwrap().channels[0].curve;
+        assert_eq!(c.keys(), 3);
+        for k in 1..3 {
+            let (p, q) = (c.value(k - 1), c.value(k));
+            let d: f32 = (0..4).map(|i| p[i] * q[i]).sum();
+            assert!(d > 0.9, "{interp} keys {k}: {d}");
+        }
+        // Halfway through the first second: about 5 degrees, not 185.
+        let mut q = [0.0; 4];
+        c.sample(0.5, true, &mut q);
+        let angle = 2.0 * q[3].abs().min(1.0).acos().to_degrees();
+        assert!(angle < 6.0, "{interp}: {angle}");
+    }
+}
+
+/// A one-key cubic channel is written as STEP; a muted key keeps its
+/// value through the round trip.
+#[test]
+fn one_key_cubic_exports_as_step_and_mute_keeps_value() {
+    let mut s = sphere_pair();
+    ok(&mut s, json!({"op":"shape_key_add","object":"a","name":"up","from_object":"b","value":0.7}));
+    ok(&mut s, json!({"op":"shape_key_set","object":"a","name":"up","mute":true}));
+    ok(&mut s, json!({"op":"keyframe","action":"hold","object":"a","time":0.5,"interpolation":"cubic","transform":{"translation":[0,1,0]}}));
+    let r = ok(&mut s, json!({"op":"export_glb","objects":["a"]}));
+    let j = glb_json(r["glb_base64"].as_str().unwrap());
+    assert_eq!(j["meshes"][0]["weights"], json!([0.0]));
+    let a = &j["animations"][0];
+    let smp = &a["samplers"][0];
+    assert_eq!(smp["interpolation"], "STEP");
+    let n_out = j["accessors"][smp["output"].as_u64().unwrap() as usize]["count"].as_u64();
+    assert_eq!(n_out, Some(1));
+    let mut t = Session::new();
+    ok(&mut t, json!({"op":"import_gltf","data":r["glb_base64"],"name":"a"}));
+    let k = &t.object("a").unwrap().shape_keys()[0];
+    assert!(k.mute);
+    assert_eq!(k.value, 0.7);
+}
+
+/// Transform channels of a skinned object are left out of the export with
+/// a warning (glTF ignores a skinned mesh's own transform).
+#[cfg(feature = "weights")]
+#[test]
+fn skinned_object_transform_channels_warn() {
+    const LEG_OBJ: &str = include_str!("../../../../testdata/synth/arm.obj");
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"import_obj","name":"leg","data":base64::encode(LEG_OBJ.as_bytes())}));
+    ok(
+        &mut s,
+        json!({"op":"auto_weights","objects":["leg"],"skeleton":"rig","joints":[
+            {"name":"hip","head":[0,0,0]},
+            {"name":"knee","parent":"hip","head":[0,1,0],"tail":[0,2,0]}
+        ]}),
+    );
+    ok(&mut s, json!({"op":"keyframe","action":"walk","object":"leg","time":0,"transform":{"translation":[0,0,0]},"joints":{"knee":{"euler":[0,0,0]}}}));
+    ok(&mut s, json!({"op":"keyframe","action":"walk","object":"leg","time":1,"transform":{"translation":[0,0,1]},"joints":{"knee":{"euler":[30,0,0]}}}));
+    let r = ok(&mut s, json!({"op":"export_glb","objects":["leg"]}));
+    assert!(r["warnings"].to_string().contains("drive skinned objects"), "{r}");
+    let j = glb_json(r["glb_base64"].as_str().unwrap());
+    let paths: Vec<&str> = j["animations"][0]["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["target"]["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["rotation"], "{paths:?}");
+}
+
+/// The shape-key budget passes ordinary objects.
+#[test]
+fn shape_key_budget_allows_ordinary_objects() {
+    let s = sphere_pair();
+    let cmd: Command = serde_json::from_value(
+        json!({"op":"shape_key_add","object":"a","name":"k","from_object":"b"}),
+    )
+    .unwrap();
+    assert!(s.check_shape_key_work(&cmd).is_ok());
 }

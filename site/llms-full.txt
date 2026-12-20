@@ -2130,11 +2130,17 @@ KTX2-only textures are kept as they are. AVIF-only textures
 
 Morph targets come in as shape keys (names from the mesh's
 `extras.targetNames`, values from the node's or mesh's `weights`; the
-settings meshforge writes in `extras.meshforge_shape_keys` are restored),
+settings meshforge writes in `extras.meshforge_shape_keys`, a muted key's
+value among them, are restored),
 and animations as actions (see `keyframe`): joint channels in pose space,
 `weights` channels as shape-key channels, and transform channels of
 unparented, unskinned nodes. The result's `action` lists them. Channels
-that drive something not imported are dropped with a warning.
+that drive something not imported are dropped with a warning, and so are
+channels whose keys break the rules `keyframe` keeps (times 0..=1000000 s
+and increasing, finite values, at most 1048576 keys) and animations past
+the session's 1024 actions. A primitive with more than 256 morph targets
+is refused (`import_failed`); a target with the wrong vertex count, or
+primitives with different target counts, give a warning and zero offsets.
 
 ### import_obj
 
@@ -2198,7 +2204,11 @@ objects and skeletons (`"animations":false` leaves them out): joint and
 object `translation` / `rotation` / `scale` channels and one `weights`
 channel per object with keyed shape keys (glTF allows one; keys with
 different interpolations are merged into a linear channel, with a
-warning). LINEAR, STEP and CUBICSPLINE samplers are kept as they are.
+warning). LINEAR, STEP and CUBICSPLINE samplers are kept as they are; a
+cubic channel with one key is written as STEP. Transform channels of a
+skinned object are left out with a warning: glTF ignores a skinned mesh's
+own transform, so key its skeleton's joints instead. A muted key is
+written with weight 0 and keeps its value in `extras.meshforge_shape_keys`.
 
 Hair objects export as `LINES` primitives (see `hair_generate`); the
 result's `stats.line_segments` counts their segments.
@@ -4036,7 +4046,13 @@ Shape keys (morph targets, blend shapes) store other shapes of an object's
 vertices as offsets from its mesh (the basis). The preview, `query`,
 `pose` and export show the blend: basis + each key's value x (key - its
 `relative_to` key, default the basis), before the modifier stack. Keys are
-vertex layers, so they follow edits: vertices an edit adds get no offset.
+vertex layers, so they follow edits: `subdivide` interpolates them,
+`transform` turns and scales the offsets of the vertices it rotates or
+scales, `mirror` reflects them on the mirrored half, `duplicate` copies the
+keys, and `join` merges keys by name (parts without a key get zero
+offsets). An object holds at most 256 keys, and `shape_key_add` /
+`shape_key_mirror` fail with `budget_exceeded` (`"limit_kind":"shape_keys"`)
+when vertex slots x keys would pass 67108864.
 
 ```json
 {"op":"create_primitive","kind":"uv_sphere","name":"puppet","segments":16,"rings":8}
@@ -4075,7 +4091,8 @@ removes every key; with `name` it adds that key's change at value 1 to the
 basis and removes it. `shape_key_remove` removes `name` or every key
 (`"all":true`) and leaves the basis as it is. `shape_key_mirror` mirrors a
 key across the plane `axis` = 0 (default x): each vertex takes the offset
-of the vertex at its mirrored position (within `tolerance`, default
+of the vertex at its mirrored position (within `tolerance`, an absolute
+distance in scene units, not scaled by the object's size; default
 0.0001), the axis component negated, so a left smile becomes a right one;
 `new_name` writes it as a new key. Vertices without a partner keep their
 offset (counted as `unmatched`, with a warning).

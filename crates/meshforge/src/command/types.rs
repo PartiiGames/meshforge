@@ -1987,7 +1987,8 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         axis: Option<Axis>,
         /// Largest distance between a vertex's mirrored position and its
-        /// partner (default 1e-4).
+        /// partner, absolute in scene units, not scaled by the object
+        /// (default 1e-4).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tolerance: Option<f32>,
         /// Write the mirrored key as a new key with this name (default:

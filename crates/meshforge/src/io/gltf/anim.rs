@@ -29,14 +29,14 @@
 use super::{decompose_trs, fix_normal, Bin, Ctx, ExportStats, GltfError, ARRAY_BUFFER};
 use crate::anim::{
     quat_conj, quat_mul, quat_normalize, quat_rotate, Action, Channel, Curve, Interpolation, Path,
-    Target,
+    Target, MAX_ACTIONS, MAX_KEYS, MAX_TIME,
 };
 use crate::attr::AttrData;
 use crate::hash::FxHashMap;
 use crate::math::MAT4_IDENTITY;
 use crate::mesh::Mesh;
 use crate::scene::Scene;
-use crate::shape_keys::{self, ShapeKey};
+use crate::shape_keys::{self, ShapeKey, MAX_SHAPE_KEYS};
 use serde_json::{json, Map, Value};
 
 /// glTF mesh extras key with meshforge's shape-key settings: a list, one
@@ -186,6 +186,17 @@ impl Bin {
         if moved.len() * entry >= d.len() * 12 {
             return self.floats(d, "VEC3", Some(ARRAY_BUFFER), minmax);
         }
+        let mut a = json!({ "componentType": 5126, "count": d.len(), "type": "VEC3" });
+        if moved.is_empty() {
+            // All zeros: no buffer view and no sparse block (a sparse block
+            // needs count >= 1), which glTF reads as zeros.
+            if minmax {
+                a["min"] = json!([0.0, 0.0, 0.0]);
+                a["max"] = json!([0.0, 0.0, 0.0]);
+            }
+            self.accessors.push(a);
+            return self.accessors.len() - 1;
+        }
         let mut ib = Vec::with_capacity(moved.len() * 4);
         let mut vb = Vec::with_capacity(moved.len() * 12);
         for &i in &moved {
@@ -200,15 +211,10 @@ impl Bin {
         }
         let iv = self.view(&ib, None);
         let vv = self.view(&vb, None);
-        let mut a = json!({
-            "componentType": 5126,
-            "count": d.len(),
-            "type": "VEC3",
-            "sparse": {
-                "count": moved.len(),
-                "indices": { "bufferView": iv, "componentType": if small { 5123 } else { 5125 } },
-                "values": { "bufferView": vv },
-            },
+        a["sparse"] = json!({
+            "count": moved.len(),
+            "indices": { "bufferView": iv, "componentType": if small { 5123 } else { 5125 } },
+            "values": { "bufferView": vv },
         });
         if minmax && !d.is_empty() {
             let mut lo = [f32::INFINITY; 3];
@@ -346,6 +352,10 @@ pub(super) fn shape_key_extras(keys: &[ShapeKey], extras: &mut Map<String, Value
                 "slider_max": k.slider_max,
                 "mute": k.mute,
             });
+            // A muted key exports weight 0; its own value rides here.
+            if k.mute {
+                o["value"] = json!(k.value);
+            }
             if let Some(r) = &k.relative_to {
                 o["relative_to"] = json!(r);
             }
@@ -478,6 +488,20 @@ fn put_channel(
     if c.times.is_empty() {
         return;
     }
+    // One cubic key has no segment to shape: written as STEP (the same
+    // constant curve) without its tangents.
+    let single;
+    let c = if c.interpolation == Interpolation::CubicSpline && c.times.len() == 1 {
+        single = Curve {
+            interpolation: Interpolation::Step,
+            width: c.width,
+            times: c.times.clone(),
+            values: c.value(0).to_vec(),
+        };
+        &single
+    } else {
+        c
+    };
     let key: Vec<u32> = c.times.iter().map(|t| t.to_bits()).collect();
     let input = *inputs.entry(key).or_insert_with(|| {
         let t: Vec<[f32; 1]> = c.times.iter().map(|&t| [t]).collect();
@@ -554,6 +578,13 @@ pub(super) fn write_actions(
                         stats.skipped_channels += 1;
                         continue;
                     };
+                    // glTF ignores a skinned mesh node's transform (its
+                    // joints place it), so these channels would do nothing
+                    // in a viewer: left out and counted.
+                    if scene.objects.get(o).is_some_and(|x| x.skeleton.is_some()) {
+                        stats.skinned_object_channels += 1;
+                        continue;
+                    }
                     put_channel(bin, &mut inputs, stats, *node, p, &c.curve, &mut samplers, &mut channels);
                 }
                 (Target::ShapeKey { object, key }, Path::Weight) => {
@@ -641,6 +672,16 @@ pub(super) fn import_shape_keys(mesh: &Value, node: Option<&Value>, count: usize
             .map(|x| x as f32)
             .filter(|x| x.is_finite())
             .unwrap_or(0.0);
+        // A muted key was written with weight 0; its value is in our extras.
+        let w = match ours.and_then(|a| a.get(i)) {
+            Some(o) if sk.mute => o
+                .get("value")
+                .and_then(Value::as_f64)
+                .map(|x| x as f32)
+                .filter(|x| x.is_finite())
+                .unwrap_or(w),
+            _ => w,
+        };
         // Values outside 0..=1 widen the slider so they survive.
         sk.slider_min = sk.slider_min.min(w);
         sk.slider_max = sk.slider_max.max(w);
@@ -744,7 +785,14 @@ impl Ctx<'_> {
     ) -> Result<Vec<Action>, GltfError> {
         let nodes = super::arr(self.doc, "nodes");
         let mut out = Vec::new();
-        for (ai, a) in super::arr(self.doc, "animations").iter().enumerate() {
+        let anims = super::arr(self.doc, "animations");
+        if anims.len() > MAX_ACTIONS {
+            warnings.push(format!(
+                "{} animation(s) after the first {MAX_ACTIONS} were dropped (at most {MAX_ACTIONS} actions)",
+                anims.len() - MAX_ACTIONS
+            ));
+        }
+        for (ai, a) in anims.iter().take(MAX_ACTIONS).enumerate() {
             let name = a
                 .get("name")
                 .and_then(Value::as_str)
@@ -757,6 +805,8 @@ impl Ctx<'_> {
                 channels: Vec::new(),
             };
             let mut skipped = 0usize;
+            // Channels whose keys break the curve rules or the limits.
+            let mut bad = 0usize;
             // Joint paths animated, per (skeleton, joint).
             let mut joint_paths: Vec<((usize, usize), Path)> = Vec::new();
             let mut first_time = f32::INFINITY;
@@ -791,10 +841,26 @@ impl Ctx<'_> {
                     skipped += 1;
                     continue;
                 };
+                // Bounded before reading: an untrusted count could ask for
+                // a huge allocation.
+                let count = |acc: usize| {
+                    super::arr(self.doc, "accessors")
+                        .get(acc)
+                        .and_then(|x| super::get_usize(x, "count"))
+                        .unwrap_or(0)
+                };
+                if count(ia) > MAX_KEYS || count(oa) > count(ia) * 3 * MAX_SHAPE_KEYS {
+                    bad += 1;
+                    continue;
+                }
                 let (times, _) = self.read_f32(ia)?;
                 let (vals, _) = self.read_f32(oa)?;
-                if times.iter().any(|t| !t.is_finite()) || times.windows(2).any(|w| w[1] <= w[0]) {
-                    skipped += 1;
+                if times.is_empty()
+                    || times.iter().any(|t| !(0.0..=MAX_TIME).contains(t))
+                    || times.windows(2).any(|w| w[1] <= w[0])
+                    || vals.iter().any(|v| !v.is_finite())
+                {
+                    bad += 1;
                     continue;
                 }
                 if let Some(&t0) = times.first() {
@@ -928,6 +994,14 @@ impl Ctx<'_> {
                     }
                 }
             }
+            let before = action.channels.len();
+            action.channels.retain(|c| c.curve.validate().is_ok() && c.curve.width == c.path.width());
+            bad += before - action.channels.len();
+            if bad > 0 {
+                warnings.push(format!(
+                    "animation '{name}': {bad} channel(s) skipped (no keys, a key time outside 0..={MAX_TIME} s or not increasing, a value that is not finite, more than {MAX_KEYS} keys, or the wrong number of values)"
+                ));
+            }
             if skipped > 0 {
                 warnings.push(format!(
                     "animation '{name}': {skipped} channel(s) skipped (unsupported path or interpolation, bad sampler, a node that is not a joint or a mesh, or an object transform on a node with a parent, a skin or a rest transform)"
@@ -940,23 +1014,60 @@ impl Ctx<'_> {
 }
 
 /// Offsets of every target of a gathered mesh, read per primitive into
-/// `dst` (one list per target, `base` vertices already there).
+/// `dst` (one list per target, `base` vertices already there). More than
+/// [`MAX_SHAPE_KEYS`] targets is an error (the file is untrusted); targets
+/// that cannot be read, and primitives whose target count differs from
+/// the first one's, add a warning (the missing offsets are zero).
 pub(super) fn gather_targets(
     ctx: &Ctx,
     prim: &Value,
+    prim_index: usize,
     base: usize,
     n: usize,
     dst: &mut Vec<Vec<[f32; 3]>>,
+    warnings: &mut Vec<String>,
 ) -> Result<(), GltfError> {
     let targets = super::arr(prim, "targets");
+    if targets.len() > MAX_SHAPE_KEYS {
+        return Err(GltfError::Invalid(format!(
+            "primitive {prim_index} has {} morph targets; at most {MAX_SHAPE_KEYS} are read",
+            targets.len()
+        )));
+    }
     if dst.is_empty() && !targets.is_empty() {
+        if base > 0 {
+            warnings.push(format!(
+                "primitive {prim_index} has {} morph target(s), earlier primitives of its mesh have none: their offsets are zero",
+                targets.len()
+            ));
+        }
         dst.resize(targets.len(), vec![[0.0; 3]; base]);
+    } else if targets.len() != dst.len() {
+        warnings.push(format!(
+            "primitive {prim_index} has {} morph target(s), the mesh's first primitive with targets has {}: missing offsets are zero, extra targets were left out",
+            targets.len(),
+            dst.len()
+        ));
     }
     for (t, d) in dst.iter_mut().enumerate() {
         if let Some(a) = targets.get(t).and_then(|x| super::get_usize(x, "POSITION")) {
-            let (v, nc) = ctx.read_f32(a)?;
+            // The count is checked before reading: an accessor without a
+            // buffer view allocates `count` zeros.
+            let count = super::arr(ctx.doc, "accessors")
+                .get(a)
+                .and_then(|x| super::get_usize(x, "count"));
+            let (v, nc) = if count == Some(n) {
+                ctx.read_f32(a)?
+            } else {
+                (Vec::new(), 3)
+            };
             if nc == 3 && v.len() == n * 3 {
                 d.extend(v.chunks_exact(3).map(|c| [c[0], c[1], c[2]]));
+            } else {
+                warnings.push(format!(
+                    "primitive {prim_index}, morph target {t}: POSITION is not {n} VEC3 floats (count {}, {nc} per element); its offsets were read as zero",
+                    count.map_or("missing".to_string(), |c| c.to_string())
+                ));
             }
         }
         d.resize(base + n, [0.0; 3]);

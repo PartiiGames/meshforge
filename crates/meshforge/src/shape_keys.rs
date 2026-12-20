@@ -5,8 +5,13 @@
 //! per vertex slot from the basis in a vertex attribute layer named
 //! [`LAYER_PREFIX`]`<name>` (`Vec3`), so the offsets follow the vertices
 //! through every edit that keeps vertex attributes, and moving the basis
-//! moves every key with it. Vertices an edit adds get no offset (they stay
-//! on the basis in every key). The key's settings ([`ShapeKey`]: value,
+//! moves every key with it. Vertices an edit adds take the offsets its
+//! attribute rule gives them: `subdivide` (and other ops that interpolate
+//! vertex layers) interpolates the keys with the vertices, so a subdivided
+//! key keeps its shape; ops that copy or zero-fill layers copy or zero
+//! them. Edits that rotate or scale vertices (`transform`) turn and scale
+//! the offsets of those vertices, and `mirror` reflects them on the
+//! mirrored half. The key's settings ([`ShapeKey`]: value,
 //! slider range, mute, the key it is relative to) are kept next to the mesh
 //! (on [`crate::scene::Object::shape_keys`] or a session object).
 //!

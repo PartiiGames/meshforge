@@ -737,13 +737,15 @@ impl Session {
             Command::Place { .. } | Command::Align { .. } | Command::CheckContacts { .. } => None,
             // A pose moves vertices only (in the preview, never the mesh).
             Command::Pose { .. } => None,
-            // Shape keys add offset layers (bounded by MAX_SHAPE_KEYS per
-            // object) and move vertices; actions hold keys. No faces.
-            Command::ShapeKeyAdd { .. }
-            | Command::ShapeKeySet { .. }
+            // Shape keys add offset layers, never faces: their memory
+            // (vertex slots x keys) is bounded by `check_shape_key_work`
+            // (anim_cmd.rs) instead, like weights.
+            Command::ShapeKeyAdd { .. } | Command::ShapeKeyMirror { .. } => None,
+            // These move vertices or drop keys; actions hold keys (bounded
+            // per channel and per session in anim_cmd.rs). No faces.
+            Command::ShapeKeySet { .. }
             | Command::ShapeKeyApply { .. }
             | Command::ShapeKeyRemove { .. }
-            | Command::ShapeKeyMirror { .. }
             | Command::Keyframe { .. }
             | Command::SampleAction { .. }
             | Command::DeleteAction { .. } => None,
@@ -1005,6 +1007,7 @@ impl Session {
     /// Runs the budget check for `cmd` (before dispatch).
     pub(crate) fn check_budget(&self, cmd: &Command) -> Result<(), CommandError> {
         self.check_weights_work(cmd)?;
+        self.check_shape_key_work(cmd)?;
         self.check_cloth_work(cmd)?;
         self.check_hair_points(cmd)?;
         if matches!(cmd, Command::CreateText { .. }) {

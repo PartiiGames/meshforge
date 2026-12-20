@@ -500,6 +500,12 @@ impl Session {
                 st.nonuniform_animated_joints
             ));
         }
+        if st.skinned_object_channels > 0 {
+            warnings.push(format!(
+                "{} object transform channel(s) drive skinned objects and were left out: glTF ignores a skinned mesh's own transform (key the skeleton's joints instead)",
+                st.skinned_object_channels
+            ));
+        }
         if st.resampled_weight_channels > 0 {
             warnings.push(format!(
                 "{} object(s) key shape-key weights with mixed interpolations: written as one linear weights channel per object (glTF allows one), exact at the keys",
@@ -973,6 +979,7 @@ impl Session {
         let new = self.objects.len() - 1;
         self.obj_mut(new).selection = src.selection;
         self.obj_mut(new).uv0_generated = src.uv0_generated;
+        self.obj_mut(new).shape_keys = src.shape_keys;
         let mut res = if translate.is_some() || rotate_deg.is_some() || scl.is_some() {
             self.transform(
                 tx,
@@ -1078,13 +1085,56 @@ impl Session {
                 "join: {list}{more} had no material and {verb} grey (each part keeps its own); set_material {it} before joining (set_material on the joined object without faces repaints every part)"
             )
         });
+        // Shape keys merge by name (the first part's settings win); parts
+        // without a key get zero offsets (join fills missing layers with
+        // zeros).
+        let mut keys: Vec<crate::shape_keys::ShapeKey> = Vec::new();
+        let mut dropped_keys = 0usize;
+        for n in &objects {
+            for k in &self.object(n).expect("checked").shape_keys {
+                if keys.iter().any(|x| x.name == k.name) {
+                    continue;
+                }
+                if keys.len() >= crate::shape_keys::MAX_SHAPE_KEYS {
+                    dropped_keys += 1;
+                    continue;
+                }
+                keys.push(k.clone());
+            }
+        }
         let mut mesh = crate::ops::join_meshes(&parts).map_err(|e| failed("join", e))?;
         strip_normals(&mut mesh);
+        // No orphan offsets: layers of keys the joined object does not have
+        // (a part's stray layer, keys over the limit) go.
+        let stray: Vec<String> = mesh
+            .vattrs
+            .layers
+            .iter()
+            .filter_map(|(n, _)| {
+                let k = n.strip_prefix(crate::shape_keys::LAYER_PREFIX)?;
+                (!keys.iter().any(|x| x.name == k)).then(|| n.clone())
+            })
+            .collect();
+        for n in stray {
+            mesh.remove_attr(AttrDomain::Vertex, &n);
+        }
+        let names: Vec<String> = keys.iter().map(|k| k.name.clone()).collect();
+        for k in keys.iter_mut() {
+            if k.relative_to.as_ref().is_some_and(|r| !names.contains(r)) {
+                k.relative_to = None;
+            }
+        }
         let mut res = CommandResult {
             op: op.into(),
             ..Default::default()
         };
         res.warnings.extend(join_warning);
+        if dropped_keys > 0 {
+            res.warnings.push(format!(
+                "join: {dropped_keys} shape key(s) were left out (an object holds at most {} keys)",
+                crate::shape_keys::MAX_SHAPE_KEYS
+            ));
+        }
         // A pose carries over when every part (all on one skeleton) has the
         // same one; otherwise the joined object starts in bind pose.
         let poses: Vec<Option<super::ObjectPose>> = objects
@@ -1116,6 +1166,7 @@ impl Session {
         let new = self.objects.len() - 1;
         self.obj_mut(new).uv0_generated = generated;
         self.obj_mut(new).pose = pose;
+        self.obj_mut(new).shape_keys = keys;
         let base = self.base_result(op, new);
         res.object = base.object;
         res.counts = base.counts;

@@ -93,6 +93,13 @@ impl Path {
     }
 }
 
+/// Most keys in one channel (`keyframe` and `import_gltf`).
+pub const MAX_KEYS: usize = 1 << 20;
+/// Largest key time, seconds (`keyframe` and `import_gltf`).
+pub const MAX_TIME: f32 = 1e6;
+/// Most actions in a session (`keyframe` and `import_gltf`).
+pub const MAX_ACTIONS: usize = 1024;
+
 /// A keyframed curve.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Curve {
@@ -286,6 +293,42 @@ impl Curve {
             }
         }
         true
+    }
+
+    /// Quaternion curves: negates every key whose value points away from
+    /// the key before it (`q` and `-q` are the same rotation), walking from
+    /// the first key, so every segment takes the short way. A cubic curve
+    /// gets new automatic tangents at the flipped keys and their
+    /// neighbours. Returns how many keys were flipped.
+    pub fn make_quat_continuous(&mut self) -> usize {
+        if self.width != 4 {
+            return 0;
+        }
+        let st = self.stride();
+        let mut flipped = Vec::new();
+        for k in 1..self.times.len() {
+            let (p, q) = (self.value(k - 1), self.value(k));
+            let d: f32 = (0..4).map(|i| p[i] * q[i]).sum();
+            if d < 0.0 {
+                self.values[k * st..(k + 1) * st]
+                    .iter_mut()
+                    .for_each(|x| *x = -*x);
+                flipped.push(k);
+            }
+        }
+        if self.interpolation == Interpolation::CubicSpline {
+            let mut redo: Vec<usize> = flipped
+                .iter()
+                .flat_map(|&k| [k.wrapping_sub(1), k, k + 1])
+                .filter(|&j| j < self.times.len())
+                .collect();
+            redo.sort_unstable();
+            redo.dedup();
+            for j in redo {
+                self.auto_tangent(j);
+            }
+        }
+        flipped.len()
     }
 
     /// Cubic curves: tangent of key `k` from its neighbours.

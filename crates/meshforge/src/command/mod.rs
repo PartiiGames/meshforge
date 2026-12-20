@@ -3151,7 +3151,8 @@ impl Session {
                     }
                     res.created_objects.push(n);
                 }
-                let added = self.add_imported_actions(tx, scene_actions, &skel_names, &imported);
+                let added =
+                    self.add_imported_actions(tx, scene_actions, &skel_names, &imported, &mut res.warnings);
                 res.action = self.imported_actions_info(&added);
                 res.changed_objects = res.created_objects.clone();
                 if single {
@@ -4180,7 +4181,8 @@ impl Session {
                 lin[i][j] = rot[i][j] * s[j];
             }
         }
-        if has_normals(&self.objects[idx].mesh) {
+        let keyed = !self.objects[idx].shape_keys.is_empty();
+        if keyed || has_normals(&self.objects[idx].mesh) {
             self.save_object(tx, &object);
         } else {
             self.save_positions(tx, idx);
@@ -4194,6 +4196,23 @@ impl Session {
                 q[i] = pv[i] + lin[i][0] * d[0] + lin[i][1] * d[1] + lin[i][2] * d[2] + t[i];
             }
             pos[v as usize] = q;
+        }
+        if keyed {
+            // Shape-key offsets turn and scale with their vertices (a
+            // translation moves basis and key alike).
+            for (n, d) in &mut mesh.vattrs.layers {
+                if !n.starts_with(crate::shape_keys::LAYER_PREFIX) {
+                    continue;
+                }
+                if let crate::attr::AttrData::Vec3(o) = d {
+                    for &v in &verts {
+                        let x = o[v as usize];
+                        o[v as usize] = std::array::from_fn(|i| {
+                            lin[i][0] * x[0] + lin[i][1] * x[1] + lin[i][2] * x[2]
+                        });
+                    }
+                }
+            }
         }
         strip_normals(mesh);
         let mut res = self.base_result(op, idx);
