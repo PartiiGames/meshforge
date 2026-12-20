@@ -892,12 +892,14 @@ faces. Measured against Blender 5.0.1's modifier as a black box.</p>
 <p><code>recalculate_normals</code> (Recalculate Outside; <code>"inside":true</code> for Inside)
 makes the winding consistent across each connected region and points it
 outwards: positive volume about the region's centre, which also orients
-open shells; a flat region keeps the winding most of its faces have.
+open shells; a flat region keeps the winding of its first face (lowest
+id), as Blender does.
 Faces that an import cut apart because their winding disagreed are joined
 again where their open borders coincide. <code>flip_normals</code> reverses faces
 (custom normals turn with them); flipping part of a mesh cuts it along the
 edges where the winding now disagrees. Both renumber when a face turns
-(<code>renumbered: true</code>) and report <code>flipped</code> (and <code>regions</code>).</p>
+(<code>renumbered: true</code>; flipping every face keeps the numbering) and report
+<code>flipped</code> (and <code>regions</code>).</p>
 <pre><code>{"op":"flip_normals","object":"box","faces":[0]}</code></pre>
 <pre><code>{"op":"recalculate_normals","object":"box"}</code></pre>
 <p><code>set_normals</code> sets custom normals on the corners of the faces: <code>direction</code>

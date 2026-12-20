@@ -985,10 +985,16 @@ faces (mean, p95, max). The winding rows (`recalculate_normals`,
 inconsistently wound edges on each side (welded by position) and signed
 volume. Blender computes corner normals lazily, so its timed part includes
 the first read of `Mesh.corner_normals`; ours includes computing them.
+The `shade_*_sphere` rows time only the shading change on both sides:
+Blender keeps the vertex and face normals of the input cached, so its
+read after Shade Smooth / Shade Flat costs nothing, and meshforge computes
+corner normals on export (timed in the glTF rows), so neither side's row
+includes them. `flip_normals` flips every face, which meshforge does in
+place (a partial flip rebuilds the mesh).
 
 | case | input | meshforge (timed) | Blender (timed) |
 |---|---|---|---|
-| `shade_smooth_sphere`, `shade_flat_sphere` | UV sphere 1024 x 512 | `set_flat` + `shading_normals` | `object.shade_smooth(keep_sharp_edges=True)` / `object.shade_flat()` + corner normals |
+| `shade_smooth_sphere`, `shade_flat_sphere` | UV sphere 1024 x 512 | `set_flat` | `object.shade_smooth(keep_sharp_edges=True)` / `object.shade_flat()` + a read of the cached normals |
 | `shade_auto_smooth_cube` | cube, 256 cuts a side | `set_flat` (smooth) + `edges_sharper_than(30)` + `set_sharp` + `shading_normals` | `object.shade_smooth_by_angle(angle=30°)` + corner normals |
 | `mark_sharp_cube` | the same cube, shaded smooth (untimed) | `edges_sharper_than(30)` + `set_sharp` | edit mode: `mesh.edges_select_sharp(30°)` + `mesh.mark_sharp()` |
 | `weighted_normals_cube_area` | the same cube, edges over 30° sharp (untimed) | `weighted_normals` (face area, 50, 0.01, keep sharp) + `set_custom_normals` | Weighted Normal modifier, same settings, applied + corner normals |
@@ -996,7 +1002,7 @@ the first read of `Mesh.corner_normals`; ours includes computing them.
 | `weighted_normals_sphere_area_angle` | UV sphere 512 x 256 | face area with angle, weight 75 | as above |
 | `recalculate_normals_sphere` | UV sphere 512 x 256, every 7th face wound the other way | `recalculate_normals` (rebuild included) | edit mode, all: `mesh.normals_make_consistent(inside=False)` |
 | `recalculate_normals_grid_open` | grid 512 x 512 (open), every 5th face reversed | as above | as above |
-| `flip_normals_sphere` | UV sphere 512 x 256 | `flip_faces` (every face) | `Mesh.flip_normals()` |
+| `flip_normals_sphere` | UV sphere 512 x 256 | `flip_faces` (every face, in place) | `Mesh.flip_normals()` |
 | `transfer_normals_cube` | cube, 64 cuts; source: triangulated UV sphere 256 x 128, radius 1.5 | `nearest_surface_normals` (BVH build included) + `set_custom_normals` | Data Transfer modifier (custom normals, nearest face interpolated), applied + corner normals |
 | `set_normals_sphere` | UV sphere 512 x 256 | `set_custom_normals` (+z) | `Mesh.normals_split_custom_set` (+z) + corner normals |
 

@@ -395,8 +395,8 @@ fn recalculate_closed_mesh() {
 
 #[test]
 fn recalculate_open_and_selection() {
-    // A bumpy open grid with every other face flipped: one region, the
-    // majority winding kept.
+    // A flat open grid with every fifth face flipped (face 0 among them):
+    // one region, face 0's winding kept (as Blender does).
     let g = Mesh::grid(6, 6, 1.0, 1.0);
     let pos: Vec<[f32; 3]> = g.vertices().map(|v| g.position(v)).collect();
     let mut faces: Vec<Vec<u32>> = g
@@ -414,10 +414,10 @@ fn recalculate_open_and_selection() {
     assert!(winding_conflicts(&m) > 0);
     let r = recalculate_normals(&mut m, false, None);
     assert_eq!(winding_conflicts(&m), 0);
-    assert_eq!(r.flipped, faces.len().div_ceil(5));
+    assert_eq!(r.flipped, faces.len() - faces.len().div_ceil(5));
     assert_eq!(m.num_vertices(), g.num_vertices());
-    let up = m.faces().filter(|&f| m.face_normal(f)[2] > 0.0).count();
-    assert_eq!(up, m.num_faces());
+    let down = m.faces().filter(|&f| m.face_normal(f)[2] < 0.0).count();
+    assert_eq!(down, m.num_faces());
     // Selection: flip two faces of a cube, recalc only them.
     let mut c = Mesh::cube(1.0);
     let sel = [FaceId::new(1), FaceId::new(4)];
@@ -448,11 +448,19 @@ fn flip_keeps_flags_and_layers() {
     let r = flip_faces(&mut m, None);
     assert_eq!(r.flipped, 6);
     assert!((volume(&m) + v0).abs() < 1e-6);
-    let rm = r.remap.unwrap();
-    let (a, b) = (rm.vertex(a).unwrap(), rm.vertex(b).unwrap());
+    // Every face turned: in place, nothing renumbered.
+    assert!(r.remap.is_none());
+    m.validate().unwrap();
     let h = m.find_halfedge(a, b).unwrap();
     assert!(m.is_seam(h.edge()) && m.is_sharp(h.edge()));
-    assert!(is_flat(&m, rm.face(FaceId::new(2)).unwrap()));
+    assert!(is_flat(&m, FaceId::new(2)));
+    // Part of it: rebuilt and renumbered.
+    let mut p = Mesh::cube(1.0);
+    p.set_sharp(e, true);
+    let r = flip_faces(&mut p, Some(&[FaceId::new(0)]));
+    let rm = r.remap.unwrap();
+    let (pa, pb) = (rm.vertex(a).unwrap(), rm.vertex(b).unwrap());
+    assert!(p.is_sharp(p.find_halfedge(pa, pb).unwrap().edge()));
     let n = m
         .attr(AttrDomain::Corner, NORMAL)
         .unwrap()
@@ -520,4 +528,50 @@ fn transfer_from_sphere_is_radial() {
     assert!(nearest_surface_normals(&t, &Mesh::new())
         .iter()
         .all(|x| *x == [0.0; 3]));
+}
+
+#[test]
+fn whole_flip_in_place_moves_corner_layers() {
+    // Closed and open, with a corner layer whose value names its corner
+    // (face, vertex), so it must follow the corner to its new half-edge.
+    for mut m in [Mesh::cube(1.0), Mesh::grid(3, 2, 1.0, 1.0)] {
+        let tag = |m: &Mesh, h: HalfEdgeId| {
+            let x = &m.he[h.index()];
+            [x.face as f32, x.from as f32]
+        };
+        let mut uv = vec![[0.0f32; 2]; m.he.len()];
+        for f in m.faces() {
+            for h in m.face_halfedges(f) {
+                uv[h.index()] = tag(&m, h);
+            }
+        }
+        m.set_attr(AttrDomain::Corner, crate::attr::UV0, AttrData::Vec2(uv))
+            .unwrap();
+        let before = m.clone();
+        let fnorm: Vec<Vec3> = m.faces().map(|f| m.face_normal(f)).collect();
+        let r = flip_faces(&mut m, None);
+        assert_eq!(r.flipped, m.num_faces());
+        m.validate().unwrap();
+        let uv = m
+            .attr(AttrDomain::Corner, crate::attr::UV0)
+            .unwrap()
+            .as_vec2()
+            .unwrap();
+        for (k, f) in m.faces().enumerate() {
+            let n = m.face_normal(f);
+            assert!(near(n, scale(fnorm[k], -1.0), 1e-6));
+            for h in m.face_halfedges(f) {
+                assert_eq!(uv[h.index()], tag(&m, h));
+            }
+        }
+        // Boundary vertices keep a boundary outgoing half-edge.
+        for v in m.vertices() {
+            if m.is_boundary_vertex(v) {
+                assert_eq!(m.he[m.v_he[v.index()] as usize].face, NONE);
+            }
+        }
+        flip_faces(&mut m, None);
+        assert_eq!(m.he, before.he);
+        assert_eq!(m.cattrs, before.cattrs);
+    }
 }

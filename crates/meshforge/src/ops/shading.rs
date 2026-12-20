@@ -41,8 +41,9 @@
 //! [`recalculate_normals`] makes the winding of each edge-connected region
 //! consistent (two faces on an edge traverse it in opposite directions) and
 //! points the region outwards: by the sign of its volume about its
-//! centroid, or, for a flat region whose volume is zero, the way most of
-//! its faces already point. [`flip_faces`] reverses faces. Faces are
+//! centroid, or, for a flat region whose volume is zero, the way its
+//! first face (lowest id) already points, as Blender 5.0.1 does (measured
+//! through its Python API). [`flip_faces`] reverses faces. Faces are
 //! connected through edges and also through open borders whose vertices sit
 //! at exactly the same positions, so faces that an earlier import or flip
 //! cut apart along an inconsistently wound edge are joined again once their
@@ -87,6 +88,16 @@ fn flat_layer(m: &Mesh) -> Option<&[i32]> {
 /// shading layer if needed. Returns how many faces changed.
 pub fn set_flat(m: &mut Mesh, faces: Option<&[FaceId]>, flat: bool) -> usize {
     ensure_shading(m);
+    if faces.is_none() && m.dead_f == 0 {
+        // Every face slot is alive: count, then fill.
+        let l = m
+            .attr_mut(AttrDomain::Face, SHARP_FACE)
+            .and_then(|a| a.as_i32_mut())
+            .expect("ensured above");
+        let changed = l.iter().filter(|&&x| (x != 0) != flat).count();
+        l.fill(flat as i32);
+        return changed;
+    }
     let ids: Vec<usize> = match faces {
         Some(fs) => fs
             .iter()
@@ -609,6 +620,14 @@ pub fn flip_faces(m: &mut Mesh, faces: Option<&[FaceId]>) -> OrientResult {
     if n == 0 {
         return OrientResult::default();
     }
+    if n == m.num_faces() {
+        // Every face: reversed in place, nothing renumbered.
+        flip_all_in_place(m);
+        return OrientResult {
+            flipped: n,
+            ..Default::default()
+        };
+    }
     let rep = weld_reps(m);
     let remap = rebuild_flipped(m, &flip, &rep);
     OrientResult {
@@ -616,6 +635,64 @@ pub fn flip_faces(m: &mut Mesh, faces: Option<&[FaceId]>) -> OrientResult {
         regions: 0,
         remap: Some(remap),
     }
+}
+
+/// Reverses every face in place: each edge's two half-edges swap faces
+/// (`h ^ 1` takes `h`'s face, next `prev(h) ^ 1`, prev `next(h) ^ 1`), so
+/// vertex, edge and face ids stay; corner layers move to the reversed
+/// corners (a face's corner at `v` is now `prev(h) ^ 1`), corner normals
+/// are negated, vertex normals and tangents dropped (as the rebuild does).
+fn flip_all_in_place(m: &mut Mesh) {
+    let old = std::mem::take(&mut m.he);
+    m.he = collect(old.len(), |g| {
+        let t = old[g ^ 1];
+        if old[g].from == DEAD {
+            return old[g];
+        }
+        crate::mesh::HalfEdge {
+            from: old[g].from,
+            next: t.prev ^ 1,
+            prev: t.next ^ 1,
+            face: t.face,
+        }
+    });
+    for h in m.f_he.iter_mut() {
+        if *h != DEAD {
+            *h ^= 1;
+        }
+    }
+    // Boundary vertices keep a boundary half-edge as their outgoing one.
+    let mut fixed = vec![false; m.v_he.len()];
+    for (g, x) in m.he.iter().enumerate() {
+        if x.from != DEAD && x.face == NONE && !fixed[x.from as usize] {
+            fixed[x.from as usize] = true;
+            m.v_he[x.from as usize] = g as u32;
+        }
+    }
+    // Corner data: the new corner g (a face half-edge) is the old corner
+    // next(g ^ 1); boundary half-edges keep theirs.
+    if !m.cattrs.layers.is_empty() {
+        let src: Vec<u32> = collect(old.len(), |g| {
+            let x = m.he[g];
+            if x.from == DEAD || x.face == NONE {
+                g as u32
+            } else {
+                old[g ^ 1].next
+            }
+        });
+        m.cattrs.gather(&src);
+        if let Some(n) = m
+            .attr_mut(AttrDomain::Corner, NORMAL)
+            .and_then(|a| a.as_vec3_mut())
+        {
+            for x in n.iter_mut() {
+                *x = scale(*x, -1.0);
+            }
+        }
+    }
+    m.remove_attr(AttrDomain::Vertex, NORMAL);
+    m.remove_attr(AttrDomain::Corner, TANGENT);
+    m.remove_attr(AttrDomain::Vertex, TANGENT);
 }
 
 /// Makes the winding of `faces` (`None` = every face) consistent and points
@@ -707,9 +784,9 @@ pub fn recalculate_normals(m: &mut Mesh, inside: bool, faces: Option<&[FaceId]>)
         let invert = if vol.abs() > 1e-6 * mag && mag > 0.0 {
             vol < 0.0
         } else {
-            // Flat: keep the winding most faces already have.
-            let turned = comp.iter().filter(|&&f| rel[f as usize]).count();
-            2 * turned > comp.len()
+            // Flat: keep the winding of the region's first face (the seed,
+            // `rel` false), as Blender 5.0.1 does (measured as a black box).
+            false
         };
         for &f in &comp {
             flip[f as usize] = rel[f as usize] ^ invert ^ inside;

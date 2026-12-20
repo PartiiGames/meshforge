@@ -7,8 +7,10 @@
 //!
 //! Timed, as on Blender's side: the op plus computing the corner normals it
 //! implies (Blender computes them lazily on the first read), except
-//! `mark_sharp` (only the marking) and the winding rows (only the winding
-//! change). The corner normals are then stored, untimed, as the result's
+//! `shade` (only the shading change: Blender already holds the vertex and
+//! face normals of the input, so its read costs nothing, and ours are
+//! computed when exported), `mark_sharp` (only the marking) and the
+//! winding rows (only the winding change). The corner normals are then stored, untimed, as the result's
 //! corner `normal` layer for the dump.
 
 use crate::{f, timed, Runner};
@@ -114,12 +116,10 @@ fn prepare_op(op: &str, p: &Value) -> Result<(String, Runner), String> {
         "shade" => {
             let flat = p.get("mode").and_then(Value::as_str) == Some("flat");
             (
-                "meshforge::ops::set_flat + shading_normals".into(),
+                "meshforge::ops::set_flat (normals computed after, untimed)".into(),
                 Box::new(move |mut m: Mesh| {
-                    let (t, n) = timed(|| {
-                        set_flat(&mut m, None, flat);
-                        shading_normals(&m)
-                    });
+                    let (t, _) = timed(|| set_flat(&mut m, None, flat));
+                    let n = shading_normals(&m);
                     store(&mut m, n)?;
                     let e = extra(&m);
                     Ok((t, m, e))
@@ -200,7 +200,7 @@ fn prepare_op(op: &str, p: &Value) -> Result<(String, Runner), String> {
             )
         }
         "flip_normals" => (
-            "meshforge::ops::flip_faces (every face; rebuild included)".into(),
+            "meshforge::ops::flip_faces (every face, in place)".into(),
             Box::new(move |mut m: Mesh| {
                 let (t, r) = timed(|| flip_faces(&mut m, None));
                 Ok((t, m, json!({ "flipped": r.flipped })))

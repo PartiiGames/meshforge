@@ -1989,7 +1989,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "recalculate_normals",
-        summary: "Makes face winding consistent and points each connected region outwards (Blender's Recalculate Outside; inside: true for Inside). Closed and open meshes: outwards = positive volume about the region's centre; a flat region keeps the winding most of its faces have. Faces cut apart by inconsistent winding (on import) are joined again at coincident open borders. Renumbers when a face turns. Result: shading with flipped and regions.",
+        summary: "Makes face winding consistent and points each connected region outwards (Blender's Recalculate Outside; inside: true for Inside). Closed and open meshes: outwards = positive volume about the region's centre; a flat region keeps the winding of its first face (lowest id). Faces cut apart by inconsistent winding (on import) are joined again at coincident open borders. Renumbers when a face turns. Result: shading with flipped and regions.",
         fields: &[
             OBJECT,
             Field::opt("inside", "bool", "Point inwards instead.").def("false"),
@@ -2000,7 +2000,7 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "flip_normals",
-        summary: "Reverses face winding (Blender's Flip Normals); custom normals turn with their faces. Flipping part of a mesh cuts it where the winding disagrees (recalculate_normals joins it again). Renumbers. Result: shading with flipped.",
+        summary: "Reverses face winding (Blender's Flip Normals); custom normals turn with their faces. Flipping part of a mesh cuts it where the winding disagrees (recalculate_normals joins it again). Renumbers, unless every face turns. Result: shading with flipped.",
         fields: &[
             OBJECT,
             Field::opt("faces", "int[]", "Faces to flip (default: target)."),
