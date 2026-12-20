@@ -1,0 +1,204 @@
+//! `bisect`, `bridge`, `fill`, `grid_fill` and `dissolve` through the command API.
+
+use super::*;
+use serde_json::Value;
+
+fn run(s: &mut Session, cmd: Value) -> Value {
+    serde_json::from_str(&s.apply_json(&cmd.to_string())).unwrap()
+}
+
+fn ok(s: &mut Session, cmd: Value) -> Value {
+    let out = run(s, cmd.clone());
+    assert_eq!(out["ok"], true, "command {cmd} failed: {out}");
+    out["result"].clone()
+}
+
+fn err(s: &mut Session, cmd: Value) -> Value {
+    let out = run(s, cmd.clone());
+    assert_eq!(out["ok"], false, "command {cmd} should fail: {out}");
+    out["error"].clone()
+}
+
+fn full(mut c: Value) -> Value {
+    c["reply"] = json!("full");
+    c
+}
+
+fn query(s: &mut Session, o: &str) -> Value {
+    ok(
+        s,
+        json!({"op":"query","object":o,"include":["counts","volume","validate","tags"],"reply":"full"}),
+    )["query"]
+        .clone()
+}
+
+#[test]
+fn bisect_clear_and_fill_closes_the_half() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"uv_sphere","name":"b","segments":32,"rings":16}),
+    );
+    let r = ok(
+        &mut s,
+        full(
+            json!({"op":"bisect","object":"b","point":[0,0.1,0],"normal":[0,1,0],"clear_outer":true,"fill":true}),
+        ),
+    );
+    assert!(r["warnings"].as_array().is_none_or(|w| w.is_empty()), "{r}");
+    assert_eq!(r["selection"]["count"], 1, "{r}");
+    assert!(!r["deleted_faces"].as_array().unwrap().is_empty());
+    let q = query(&mut s, "b");
+    assert_eq!(q["validate"]["valid"], true, "{q}");
+    assert_eq!(q["closed"], true, "{q}");
+    let v = q["volume"].as_f64().unwrap();
+    assert!((v - 0.339).abs() < 0.01, "{v}");
+    assert!(q["tags"].to_string().contains("cap"), "{q}");
+    // Undo restores the sphere.
+    ok(&mut s, json!({"op":"undo"}));
+    assert_eq!(query(&mut s, "b")["counts"]["faces"], 32 * 16);
+}
+
+#[test]
+fn bisect_warnings_and_errors() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"c"}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"bisect","object":"c","point":[0,5,0],"normal":[0,1,0]}),
+    );
+    assert!(r["warnings"].to_string().contains("does not cross"), "{r}");
+    let r = ok(
+        &mut s,
+        json!({"op":"bisect","object":"c","normal":[0,1,0],"fill":true}),
+    );
+    assert!(
+        r["warnings"].to_string().contains("one side is cleared"),
+        "{r}"
+    );
+    let e = err(&mut s, json!({"op":"bisect","object":"c","normal":[0,0,0]}));
+    assert_eq!(e["code"], "invalid_argument");
+    assert_eq!(e["field"], "normal");
+    let e = err(
+        &mut s,
+        json!({"op":"bisect","object":"c","normal":[0,1,0],"point":[2e9,0,0]}),
+    );
+    assert_eq!(e["field"], "point");
+    let e = err(
+        &mut s,
+        json!({"op":"bisect","object":"c","normal":[0,1,0],"threshold":-1}),
+    );
+    assert_eq!(e["field"], "threshold");
+    let e = err(
+        &mut s,
+        json!({"op":"bisect","object":"nope","normal":[0,1,0]}),
+    );
+    assert_eq!(e["code"], "unknown_object");
+}
+
+#[test]
+fn bisect_budget_counts_split_faces() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"grid","name":"g","nx":20,"ny":20,"size_x":2,"size_y":2}),
+    );
+    ok(&mut s, json!({"op":"set_limits","max_faces":420}));
+    let e = err(
+        &mut s,
+        json!({"op":"bisect","object":"g","point":[0.013,0,0],"normal":[1,0.3,0]}),
+    );
+    assert_eq!(e["code"], "budget_exceeded", "{e}");
+    ok(&mut s, json!({"op":"set_limits","max_faces":2000}));
+    ok(
+        &mut s,
+        json!({"op":"bisect","object":"g","point":[0.013,0,0],"normal":[1,0.3,0]}),
+    );
+}
+
+#[test]
+fn bridge_fill_grid_fill_through_commands() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cylinder","name":"t","capped":false,"segments":16}),
+    );
+    let e = err(&mut s, json!({"op":"grid_fill","object":"t"}));
+    assert_eq!(e["field"], "loop_vertex");
+    // Grid fill the bottom, triangle-fill the top: closed.
+    let r = ok(
+        &mut s,
+        full(json!({"op":"grid_fill","object":"t","loop_vertex":0})),
+    );
+    assert_eq!(r["selection"]["count"], 16, "{r}");
+    let r = ok(
+        &mut s,
+        full(json!({"op":"fill","object":"t","mode":"triangles"})),
+    );
+    assert_eq!(r["selection"]["count"], 14, "{r}");
+    let q = query(&mut s, "t");
+    assert_eq!(q["closed"], true, "{q}");
+    assert_eq!(q["validate"]["valid"], true);
+    let r = ok(&mut s, json!({"op":"fill","object":"t"}));
+    assert!(r["warnings"].to_string().contains("no open loops"));
+    // Bridge two loops; errors name their fields.
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cylinder","name":"b","capped":false,"segments":8}),
+    );
+    let e = err(&mut s, json!({"op":"bridge","object":"b","loops":[0,1]}));
+    assert_eq!(e["field"], "loops");
+    let e = err(&mut s, json!({"op":"bridge","object":"b","cuts":65}));
+    assert_eq!(e["field"], "cuts");
+    let r = ok(&mut s, full(json!({"op":"bridge","object":"b","cuts":2})));
+    assert_eq!(r["selection"]["count"], 24, "{r}");
+    assert_eq!(query(&mut s, "b")["closed"], true);
+    let e = err(&mut s, json!({"op":"bridge","object":"b"}));
+    assert_eq!(e["field"], "loops");
+}
+
+#[test]
+fn dissolve_and_limited_dissolve_through_commands() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"grid","name":"g","nx":4,"ny":4,"size_x":4,"size_y":4}),
+    );
+    let r = ok(
+        &mut s,
+        full(json!({"op":"dissolve","object":"g","faces":[5,6,9,10]})),
+    );
+    assert_eq!(r["selection"]["count"], 1, "{r}");
+    assert_eq!(r["counts"]["faces"], 13, "{r}");
+    let e = err(
+        &mut s,
+        json!({"op":"dissolve","object":"g","faces":[0],"vertices":[0]}),
+    );
+    assert_eq!(e["code"], "invalid_argument");
+    let e = err(
+        &mut s,
+        json!({"op":"dissolve","object":"g","edges":[[0,24]]}),
+    );
+    assert_eq!(e["code"], "edge_not_found");
+    let r = ok(
+        &mut s,
+        json!({"op":"dissolve","object":"g","edges":[[1,6]]}),
+    );
+    assert!(r["warnings"].as_array().is_none_or(|w| w.is_empty()), "{r}");
+    let r = ok(&mut s, full(json!({"op":"limited_dissolve","object":"g"})));
+    assert_eq!(
+        r["counts"],
+        json!({"vertices":4,"edges":4,"faces":1}),
+        "{r}"
+    );
+    let e = err(
+        &mut s,
+        json!({"op":"limited_dissolve","object":"g","angle_deg":200}),
+    );
+    assert_eq!(e["field"], "angle_deg");
+    ok(&mut s, json!({"op":"undo","steps":2}));
+    assert_eq!(query(&mut s, "g")["counts"]["faces"], 13);
+}

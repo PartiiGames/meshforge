@@ -1909,6 +1909,73 @@ pub const OPS: &[OpSpec] = &[
         ],
         example: r#"{"op":"hair_fur","object":"ball","layers":16,"length":0.03,"texture":{"size":128,"color":[0.4,0.28,0.16]}}"#,
     },
+    OpSpec {
+        op: "bisect",
+        summary: "Cuts the whole object along a plane (Blender's Bisect): crossing edges and faces are split on the plane. clear_inner / clear_outer delete the part behind / in front of it, and fill closes the cut with a face per loop (triangles where loops nest), tagged cap and selected. Ids stay stable; deleted faces are reported.",
+        fields: &[
+            OBJECT,
+            Field::opt("point", "number[3]", "A point on the plane.").def("[0,0,0]"),
+            Field::req("normal", "number[3]", "Plane normal (non-zero); \"outer\" is the side it points to, e.g. [0,1,0]: outer is above."),
+            Field::opt("fill", "bool", "Close the cut with faces (needs exactly one of clear_inner, clear_outer).").def("false"),
+            Field::opt("clear_inner", "bool", "Delete the part behind the plane (against the normal).").def("false"),
+            Field::opt("clear_outer", "bool", "Delete the part in front of the plane (along the normal).").def("false"),
+            Field::opt("threshold", "number", "Vertices this close to the plane count as on it (not split around).").def("0.0001").range(0.0, 1e9),
+        ],
+        example: r#"{"op":"bisect","object":"vase","point":[0,0.4,0],"normal":[0,1,0],"clear_outer":true,"fill":true}"#,
+    },
+    OpSpec {
+        op: "bridge",
+        summary: "Joins two open boundary loops with a band of faces (Blender's Bridge Edge Loops), oriented like the faces beside the first loop; equal loops get quads paired at the closest rotation (cuts adds rings between them), unequal loops quads and triangles. Selects the band.",
+        fields: &[
+            OBJECT,
+            Field::opt("loops", "int[2]", "A vertex id on each loop; default: the object's two open loops (an error if it has another number)."),
+            Field::opt("cuts", "int", "Rings added between the loops (equal vertex counts only).").def("0").range(0.0, 64.0),
+            Field::opt("twist", "int", "Extra rotation of the pairing, in vertices (fixes a twisted band)."),
+        ],
+        example: r#"{"op":"bridge","object":"sleeve","cuts":3}"#,
+    },
+    OpSpec {
+        op: "fill",
+        summary: "Closes open boundary loops with faces (Blender's Make Face / Fill): one n-gon per loop by default, or triangles (beauty: even shapes); loops inside other loops stay open as holes. Selects the new faces.",
+        fields: &[
+            OBJECT,
+            Field::opt("loops", "int[]", "A vertex id on each loop to fill; default: every open loop."),
+            Field::opt("mode", "string", "ngon (one face per loop) or triangles.").def("\"ngon\"").enums(&["ngon", "triangles"]),
+            Field::opt("beauty", "bool", "With triangles: flip diagonals towards even triangles.").def("true"),
+        ],
+        example: r#"{"op":"fill","object":"pot","loops":[0],"mode":"triangles"}"#,
+    },
+    OpSpec {
+        op: "grid_fill",
+        summary: "Fills one open loop with a grid of quads (Blender's Grid Fill): the loop (an even number of vertices) is split into four sides of span, n/2 - span, span, n/2 - span edges and the inside is a smooth patch between them. Selects the grid.",
+        fields: &[
+            OBJECT,
+            Field::opt("loop_vertex", "int", "A vertex id on the loop; default: the object's only open loop."),
+            Field::opt("span", "int", "Quads along the first side; default a quarter of the loop (a square grid on a round hole).").at_least(1.0),
+            Field::opt("offset", "int", "Shifts where the first side starts, in vertices.").def("0"),
+        ],
+        example: r#"{"op":"grid_fill","object":"pot","span":4}"#,
+    },
+    OpSpec {
+        op: "dissolve",
+        summary: "Removes edges or vertices and merges the faces around them (Blender's Dissolve): faces (default: the face selection) merge each connected group into one face over its outline; edges merge the faces on both sides; vertices merge each vertex's faces without it (a vertex with two edges is taken out of its faces' outlines). Selects the merged faces.",
+        fields: &[
+            OBJECT,
+            Field::opt("faces", "int[]", "Face ids; default: the face selection. Give one of faces, edges, vertices."),
+            Field::opt("edges", "int[2][]", "Edges as vertex-id pairs."),
+            Field::opt("vertices", "int[]", "Vertex ids (default when the selection is vertices)."),
+        ],
+        example: r#"{"op":"dissolve","object":"floor","faces":[0,1,2,3]}"#,
+    },
+    OpSpec {
+        op: "limited_dissolve",
+        summary: "Merges neighbouring faces that are flat to within angle_deg and removes straight two-edge vertices (Blender's Limited Dissolve): cleans up flat areas of scans, booleans and subdivided boxes.",
+        fields: &[
+            OBJECT,
+            Field::opt("angle_deg", "number", "Faces meeting at less than this merge; vertices within it of a straight line go.").def("5").range(0.0, 180.0),
+        ],
+        example: r#"{"op":"limited_dissolve","object":"rock","angle_deg":5}"#,
+    },
 ];
 
 /// One key of the `select` selector.

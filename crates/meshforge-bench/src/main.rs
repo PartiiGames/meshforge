@@ -38,6 +38,7 @@ mod cloth;
 mod hair;
 mod hair_cards;
 mod bake;
+mod edit;
 mod shapes;
 mod uvparity;
 
@@ -592,6 +593,7 @@ fn gen_input(input: &Value) -> Result<Input, String> {
             u(&p, "rings")?,
             f(&p, "radius", 1.0),
         )),
+        "uv_sphere_cut" => edit::gen_uv_sphere_cut(&p),
         // Shape builders: no input mesh (their input is op_params).
         "none" => Ok(Input::new()),
         // Hair: strands are built by the op's runner (hair.rs), untimed.
@@ -846,6 +848,9 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
     }
     if op == "texture" {
         return texgen::prepare(&p);
+    }
+    if let Some(r) = edit::prepare(op, &p, input) {
+        return r;
     }
     match op {
         "bake_ao" => {

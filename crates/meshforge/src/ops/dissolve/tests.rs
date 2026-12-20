@@ -1,0 +1,175 @@
+use super::*;
+use crate::attr::{AttrDomain, UV0};
+
+fn volume(m: &Mesh) -> f64 {
+    let p = m.positions();
+    m.to_triangles()
+        .iter()
+        .map(|t| {
+            let [a, b, c] = t.map(|v| p[v as usize].map(|x| x as f64));
+            (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+                + a[2] * (b[0] * c[1] - b[1] * c[0]))
+                / 6.0
+        })
+        .sum()
+}
+
+#[test]
+fn dissolve_faces_merges_a_block() {
+    let mut m = Mesh::grid(4, 4, 4.0, 4.0);
+    // The middle 2 x 2 block.
+    let fs: Vec<FaceId> = [5u32, 6, 9, 10].iter().map(|&f| FaceId(f)).collect();
+    let r = dissolve_faces(&mut m, &fs);
+    m.validate().unwrap();
+    assert_eq!(r.faces.len(), 1);
+    assert_eq!(r.removed_faces, 4);
+    assert_eq!(r.removed_vertices, 1);
+    assert_eq!(m.num_faces(), 13);
+    assert_eq!(m.face_degree(r.faces[0]), 8);
+    // UVs stay with their corners.
+    let uv = m.attr(AttrDomain::Corner, UV0).unwrap().as_vec2().unwrap();
+    for h in m.face_halfedges(r.faces[0]) {
+        let p = m.position(m.from_vertex(h));
+        let e = [(p[0] + 2.0) / 4.0, 1.0 - (p[1] + 2.0) / 4.0];
+        assert!((uv[h.index()][0] - e[0]).abs() < 1e-6 && (uv[h.index()][1] - e[1]).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn whole_open_grid_becomes_one_face_and_rings_are_skipped() {
+    let mut m = Mesh::grid(3, 3, 3.0, 3.0);
+    let all: Vec<FaceId> = m.faces().collect();
+    let r = dissolve_faces(&mut m, &all);
+    m.validate().unwrap();
+    assert_eq!(m.num_faces(), 1);
+    assert_eq!(m.num_vertices(), 12);
+    assert_eq!(r.removed_vertices, 4);
+    // A ring (all but the middle face) has two outlines: skipped.
+    let mut m = Mesh::grid(3, 3, 3.0, 3.0);
+    let ring: Vec<FaceId> = m.faces().filter(|f| f.0 != 4).collect();
+    let before = m.clone();
+    let r = dissolve_faces(&mut m, &ring);
+    assert_eq!(r.skipped, 1);
+    assert_eq!(m, before);
+}
+
+#[test]
+fn dissolve_edges_and_verts() {
+    let mut m = Mesh::grid(2, 1, 2.0, 1.0);
+    let e = m.find_halfedge(VertId(1), VertId(4)).unwrap().edge();
+    let r = dissolve_edges(&mut m, &[e]);
+    m.validate().unwrap();
+    assert_eq!(r.faces.len(), 1);
+    assert_eq!(m.num_faces(), 1);
+    assert_eq!(m.face_degree(r.faces[0]), 6);
+    // The two vertices left with two edges each can be dissolved.
+    let r = dissolve_verts(&mut m, &[VertId(1), VertId(4)]);
+    m.validate().unwrap();
+    assert_eq!(r.removed_vertices, 2);
+    assert_eq!(m.face_degree(m.faces().next().unwrap()), 4);
+    // An inner vertex merges its fan.
+    let mut m = Mesh::grid(2, 2, 2.0, 2.0);
+    let r = dissolve_verts(&mut m, &[VertId(4)]);
+    m.validate().unwrap();
+    assert_eq!(m.num_faces(), 1);
+    assert_eq!(r.removed_vertices, 1);
+}
+
+#[test]
+fn limited_dissolve_turns_a_subdivided_cube_into_a_cube() {
+    // A cube of 3 x 3 quads per side.
+    let mut c = cube_n(3);
+    let v0 = volume(&c);
+    let r = limited_dissolve(&mut c, 5f32.to_radians());
+    c.validate().unwrap();
+    assert_eq!(
+        (c.num_vertices(), c.num_edges(), c.num_faces()),
+        (8, 12, 6),
+        "{r:?}"
+    );
+    assert!((volume(&c) - v0).abs() < 1e-5);
+    assert!(c.boundary_loops().is_empty());
+}
+
+/// Cube of size 2 with n x n quads per side (welded).
+fn cube_n(n: u32) -> Mesh {
+    let mut pts: Vec<[f32; 3]> = Vec::new();
+    let mut faces: Vec<[u32; 4]> = Vec::new();
+    let mut idx = std::collections::HashMap::new();
+    let mut vid = |p: [f32; 3], pts: &mut Vec<[f32; 3]>| -> u32 {
+        let k = p.map(|x| (x * 1000.0).round() as i64);
+        *idx.entry(k).or_insert_with(|| {
+            pts.push(p);
+            pts.len() as u32 - 1
+        })
+    };
+    // Six sides: (axis, sign).
+    for ax in 0..3 {
+        for &sg in &[-1.0f32, 1.0] {
+            let (u, v) = ((ax + 1) % 3, (ax + 2) % 3);
+            for i in 0..n {
+                for j in 0..n {
+                    let corner = |a: u32, b: u32| {
+                        let mut p = [0.0f32; 3];
+                        p[ax] = sg;
+                        p[u] = -1.0 + 2.0 * a as f32 / n as f32;
+                        p[v] = -1.0 + 2.0 * b as f32 / n as f32;
+                        p
+                    };
+                    let q = [
+                        corner(i, j),
+                        corner(i + 1, j),
+                        corner(i + 1, j + 1),
+                        corner(i, j + 1),
+                    ];
+                    let mut f = q.map(|p| vid(p, &mut pts));
+                    if sg < 0.0 {
+                        f.reverse();
+                    }
+                    faces.push(f);
+                }
+            }
+        }
+    }
+    Mesh::from_polygons(&pts, &faces).unwrap()
+}
+
+use proptest::prelude::*;
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+    #[test]
+    fn random_dissolves_keep_valid_and_closed(
+        picks in proptest::collection::vec(any::<u16>(), 1..40),
+        which in 0usize..3, kind in 0usize..4,
+    ) {
+        let mut m = match which {
+            0 => Mesh::uv_sphere(1.0, 12, 6),
+            1 => Mesh::torus(1.0, 0.4, 12, 6),
+            _ => cube_n(3),
+        };
+        let closed = m.boundary_loops().is_empty();
+        match kind {
+            0 => {
+                let fs: Vec<FaceId> = picks.iter().map(|&p| FaceId(p as u32 % m.face_slots() as u32)).collect();
+                dissolve_faces(&mut m, &fs);
+            }
+            1 => {
+                let n = (m.halfedge_slots() / 2) as u32;
+                let es: Vec<EdgeId> = picks.iter().map(|&p| EdgeId(p as u32 % n)).collect();
+                dissolve_edges(&mut m, &es);
+            }
+            2 => {
+                let vs: Vec<VertId> = picks.iter().map(|&p| VertId(p as u32 % m.vertex_slots() as u32)).collect();
+                dissolve_verts(&mut m, &vs);
+            }
+            _ => {
+                limited_dissolve(&mut m, (picks[0] % 90) as f32 * 0.02);
+            }
+        }
+        m.validate().unwrap();
+        if closed {
+            prop_assert!(m.boundary_loops().is_empty());
+        }
+    }
+}

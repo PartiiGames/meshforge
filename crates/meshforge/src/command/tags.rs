@@ -425,6 +425,9 @@ pub(crate) enum TagRule {
     /// for difference and intersection they lose every built-in tag and get
     /// `cut_wall`; a union keeps the other object's tags.
     Boolean(BooleanMode),
+    /// Caps closing a cut (the new selection, e.g. bisect's fill) lose
+    /// every built-in tag and get `cap`.
+    Cap,
 }
 
 /// Applies `rule` after an edit. `new_faces`: faces that did not exist
@@ -441,6 +444,7 @@ pub(crate) fn apply(m: &mut Mesh, rule: TagRule, new_faces: &[u32], selected: &[
             update(m, new_faces, OP_TAGS, INSET_WALL);
         }
         TagRule::Bevel => update(m, selected, ALL_BUILTIN, BEVEL),
+        TagRule::Cap => update(m, selected, ALL_BUILTIN, CAP),
         TagRule::Mirror(axis) => {
             use super::types::Axis;
             let (a, b) = match axis {

@@ -7,13 +7,17 @@
 //! | op | handles |
 //! |---|---|
 //! | [`bevel_edges`], [`bevel_vertices`] | rebuilds; original faces and untouched vertices keep their ids |
+//! | [`bisect`] | in place; existing handles stay valid (cleared faces become tombstones) |
+//! | [`bridge_loops`] | in place; the band's faces (and cut rings) are appended |
 //! | [`extrude_faces`] | in place; existing handles stay valid |
 //! | [`subdivide_catmull_clark`] | replaces the mesh (result maps faces/vertices back) |
 //! | [`mirror`] | in place; mirrored elements are appended |
 //! | [`merge_by_distance`] | renumbers if anything merged (result maps vertices) |
 //! | [`loop_cut`] | in place; existing handles stay valid |
 //! | [`recompute_normals`] | writes the vertex `normal` layer |
+//! | [`fill_holes`], [`grid_fill`] | in place; new faces (and grid vertices) are appended |
 //! | [`inset_faces`] | in place; existing handles stay valid |
+//! | [`dissolve_faces`], [`dissolve_edges`], [`dissolve_verts`], [`limited_dissolve`] | in place; merged faces are appended, removed elements tombstoned |
 //! | [`displace`] | moves vertices only |
 //! | [`paint_vertex_colors`] | writes the corner `color0` layer only |
 //! | [`join_meshes`] | builds a new mesh (part ids follow each other) |
@@ -36,6 +40,8 @@
 pub mod asset;
 #[cfg(feature = "bevel")]
 pub(crate) mod bevel;
+mod bisect;
+mod bridge;
 #[cfg(feature = "boolean")]
 pub mod boolean;
 #[cfg(any(
@@ -50,7 +56,10 @@ mod corner_normals;
 #[cfg(feature = "decimate")]
 pub mod decimate;
 mod displace;
+mod dissolve;
 mod extrude;
+mod fill;
+mod fill_loops;
 #[cfg(any(
     feature = "cloth",
     feature = "weights",
@@ -92,15 +101,26 @@ pub use bevel::{
     predict_bevel_vertex_faces, region_border_edges, BevelError, BevelOptions, BevelResult,
     WidthMode, MAX_BEVEL_SEGMENTS, MAX_BEVEL_WIDTH,
 };
+pub use bisect::{
+    bisect, predict_bisect_faces, BisectError, BisectOptions, BisectResult,
+    DEFAULT_BISECT_THRESHOLD,
+};
 #[cfg(feature = "boolean")]
 pub use boolean::{
     boolean, boolean_with_report, predict_faces, BooleanError, BooleanOp, BooleanOperand,
     BooleanOptions, BooleanOutput, BooleanStats,
 };
+pub use bridge::{
+    bridge_loops, predict_bridge_faces, BridgeError, BridgeOptions, BridgeResult, MAX_BRIDGE_CUTS,
+};
 pub use corner_normals::{corner_normals, NormalMode};
 #[cfg(feature = "decimate")]
 pub use decimate::{decimate, DecimateError, DecimateOptions, DecimateResult, DecimateTarget};
+pub use dissolve::{
+    dissolve_edges, dissolve_faces, dissolve_verts, limited_dissolve, DissolveResult,
+};
 pub use displace::{displace, fbm3, noise3, NoiseParams};
+pub use fill::{fill_holes, grid_fill, FillError, FillResult};
 pub use extrude::{extrude_faces, ExtrudeResult};
 pub use inset::{inset_faces, InsetError, InsetResult};
 pub use join::{join_meshes, JoinError};

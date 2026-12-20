@@ -3194,6 +3194,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tex_bake  # noqa: E402
 
 OPS["texture"] = {"default": tex_bake.TexBake}
+# Everyday mesh-editing cases live in edit_bench.py (same driver, same rules).
+import edit_bench  # noqa: E402
+
+OPS.update(edit_bench.OPS)
 
 
 # --------------------------------------------------------------------------

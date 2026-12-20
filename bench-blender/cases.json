@@ -834,6 +834,106 @@
       }
     },
     {
+      "name": "bisect_sphere_fill",
+      "status": "active",
+      "phase": "parity-edit",
+      "input": { "generator": "uv_sphere", "params": { "segments": 512, "rings": 256, "radius": 1.0 } },
+      "op": "bisect",
+      "op_params": { "point": [0.1, 0.05, 0.07], "normal": [0.3, 0.2, 1.0], "fill": true, "clear_inner": true, "clear_outer": false, "threshold": 0.0001 },
+      "quality": { "tol_hausdorff_pct": 0.005, "note": "same plane, same threshold: same counts and the same vertex positions as Blender; the cap is one 612-gon whose snapped vertices sit up to 1e-4 off the plane, so the two files' caps triangulate differently in the checker (H within 1e-4 absolute)" },
+      "expect": { "verts": 61431, "edges": 122810, "faces": 61381 }
+    },
+    {
+      "name": "bisect_cube_cut",
+      "status": "active",
+      "phase": "parity-edit",
+      "input": { "generator": "cube", "params": { "n": 128, "size": 2.0 } },
+      "op": "bisect",
+      "op_params": { "point": [0.0123, 0.0071, 0.0031], "normal": [1.0, 0.7, 0.4], "fill": false, "clear_inner": false, "clear_outer": false, "threshold": 0.0001 },
+      "quality": { "note": "cut only: both sides kept, so the surface is unchanged and the counts show the split edges and faces" },
+      "expect": { "verts": 99074, "edges": 198144, "faces": 99072 }
+    },
+    {
+      "name": "bridge_sphere_band",
+      "status": "active",
+      "phase": "parity-edit",
+      "input": { "generator": "uv_sphere_cut", "params": { "segments": 512, "rings": 256, "radius": 1.0, "drop_rows": [124, 125, 126, 127, 128, 129, 130, 131] } },
+      "op": "bridge",
+      "op_params": { "cuts": 7, "twist": 0 },
+      "quality": { "note": "a UV sphere with 8 face rows taken out of its middle; both bridge the two 512-vertex loops with 7 straight cut rings (Blender: interpolation LINEAR, smoothness 0)" },
+      "expect": { "verts": 130562, "edges": 261632, "faces": 131072 }
+    },
+    {
+      "name": "fill_ngon_open_sphere",
+      "status": "active",
+      "phase": "parity-edit",
+      "input": { "generator": "uv_sphere_cut", "params": { "segments": 512, "rings": 256, "radius": 1.0, "drop_rows": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31] } },
+      "op": "fill_ngon",
+      "op_params": {},
+      "quality": { "note": "one 512-vertex hole (the top 32 face rows removed) closed with one n-gon (Blender: Make Face)" },
+      "expect": { "verts": 114689, "edges": 229376, "faces": 114689 }
+    },
+    {
+      "name": "fill_beauty_open_sphere",
+      "status": "active",
+      "phase": "parity-edit",
+      "input": { "generator": "uv_sphere_cut", "params": { "segments": 512, "rings": 256, "radius": 1.0, "drop_rows": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31] } },
+      "op": "fill",
+      "op_params": { "beauty": true },
+      "quality": { "note": "the same hole triangulated with beauty flips (Blender: Fill, beauty on); both are 510 triangles over the same flat loop" },
+      "expect": { "verts": 114689, "edges": 229885, "faces": 115198 }
+    },
+    {
+      "name": "grid_fill_open_sphere",
+      "status": "active",
+      "phase": "parity-edit",
+      "input": { "generator": "uv_sphere_cut", "params": { "segments": 512, "rings": 256, "radius": 1.0, "drop_rows": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31] } },
+      "op": "grid_fill",
+      "op_params": { "span": 128, "offset": 0 },
+      "quality": { "note": "the same hole as a 128 x 128 quad grid (Blender: Grid Fill span 128); the loop is flat, so both grids lie in its plane" },
+      "expect": { "verts": 130818, "edges": 261888, "faces": 131072 }
+    },
+    {
+      "name": "dissolve_faces_grid",
+      "status": "active",
+      "phase": "parity-edit",
+      "input": { "generator": "grid", "params": { "n": 512, "size": 2.0, "center": [0.0, 0.0, 0.0] } },
+      "op": "dissolve_faces",
+      "op_params": { "rule": "face_block", "lo": 128, "hi": 384 },
+      "quality": { "note": "the 256 x 256 face block (face j*512+i, 128 <= i, j < 384) becomes one face" },
+      "expect": { "verts": 198144, "edges": 394752, "faces": 196609 }
+    },
+    {
+      "name": "dissolve_edges_grid",
+      "status": "active",
+      "phase": "parity-edit",
+      "input": { "generator": "grid", "params": { "n": 512, "size": 2.0, "center": [0.0, 0.0, 0.0] } },
+      "op": "dissolve_edges",
+      "op_params": { "rule": "vertical_edges_in_block", "lo": 128, "hi": 384 },
+      "quality": { "note": "the vertical edges inside the block go: each of its 256 face rows becomes one face (two-edge vertices kept, Blender's use_verts off)" },
+      "expect": { "verts": 263169, "edges": 460032, "faces": 196864 }
+    },
+    {
+      "name": "dissolve_verts_grid",
+      "status": "active",
+      "phase": "parity-edit",
+      "input": { "generator": "grid", "params": { "n": 512, "size": 2.0, "center": [0.0, 0.0, 0.0] } },
+      "op": "dissolve_verts",
+      "op_params": { "rule": "verts_every", "every": 3 },
+      "quality": { "note": "every inner vertex with i and j multiples of 3 goes; its four quads become one octagon (the fans do not touch)" },
+      "expect": { "verts": 234269, "edges": 409712, "faces": 175444 }
+    },
+    {
+      "name": "limited_dissolve_cube",
+      "status": "active",
+      "phase": "parity-edit",
+      "input": { "generator": "cube", "params": { "n": 64, "size": 2.0 } },
+      "op": "limited_dissolve",
+      "op_params": { "angle_deg": 5.0 },
+      "quality": { "note": "a cube of 64 x 64 quads per side back to 6 faces and 8 vertices" },
+      "expect": { "verts": 8, "edges": 12, "faces": 6 }
+    },
+    {
       "name": "auto_weights",
       "status": "planned",
       "phase": "M5",

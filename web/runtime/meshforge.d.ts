@@ -2970,6 +2970,85 @@ declare module "meshforge" {
         /** Seed of the hair placement and variation. Default 0. */
         seed?: number;
       };
+  /** Cuts the whole object along a plane (Blender's Bisect): crossing edges and faces are split on the plane. clear_inner / clear_outer delete the part behind / in front of it, and fill closes the cut with a face per loop (triangles where loops nest), tagged cap and selected. Ids stay stable; deleted faces are reported.
+   *  @example {"clear_outer":true,"fill":true,"normal":[0,1,0],"object":"vase","op":"bisect","point":[0,0.4,0]} */
+  export interface BisectCommand {
+    op: "bisect";
+    /** Object name. */
+    object: string;
+    /** A point on the plane. Default [0,0,0]. */
+    point?: Vec3;
+    /** Plane normal (non-zero); "outer" is the side it points to, e.g. [0,1,0]: outer is above. */
+    normal: Vec3;
+    /** Close the cut with faces (needs exactly one of clear_inner, clear_outer). Default false. */
+    fill?: boolean;
+    /** Delete the part behind the plane (against the normal). Default false. */
+    clear_inner?: boolean;
+    /** Delete the part in front of the plane (along the normal). Default false. */
+    clear_outer?: boolean;
+    /** Vertices this close to the plane count as on it (not split around). Default 0.0001. Range >= 0, <= 1000000000. */
+    threshold?: number;
+  }
+  /** Joins two open boundary loops with a band of faces (Blender's Bridge Edge Loops), oriented like the faces beside the first loop; equal loops get quads paired at the closest rotation (cuts adds rings between them), unequal loops quads and triangles. Selects the band.
+   *  @example {"cuts":3,"object":"sleeve","op":"bridge"} */
+  export interface BridgeCommand {
+    op: "bridge";
+    /** Object name. */
+    object: string;
+    /** A vertex id on each loop; default: the object's two open loops (an error if it has another number). */
+    loops?: [number, number];
+    /** Rings added between the loops (equal vertex counts only). Default 0. Range >= 0, <= 64. */
+    cuts?: number;
+    /** Extra rotation of the pairing, in vertices (fixes a twisted band). */
+    twist?: number;
+  }
+  /** Closes open boundary loops with faces (Blender's Make Face / Fill): one n-gon per loop by default, or triangles (beauty: even shapes); loops inside other loops stay open as holes. Selects the new faces.
+   *  @example {"loops":[0],"mode":"triangles","object":"pot","op":"fill"} */
+  export interface FillCommand {
+    op: "fill";
+    /** Object name. */
+    object: string;
+    /** A vertex id on each loop to fill; default: every open loop. */
+    loops?: number[];
+    /** ngon (one face per loop) or triangles. Default "ngon". */
+    mode?: "ngon" | "triangles";
+    /** With triangles: flip diagonals towards even triangles. Default true. */
+    beauty?: boolean;
+  }
+  /** Fills one open loop with a grid of quads (Blender's Grid Fill): the loop (an even number of vertices) is split into four sides of span, n/2 - span, span, n/2 - span edges and the inside is a smooth patch between them. Selects the grid.
+   *  @example {"object":"pot","op":"grid_fill","span":4} */
+  export interface GridFillCommand {
+    op: "grid_fill";
+    /** Object name. */
+    object: string;
+    /** A vertex id on the loop; default: the object's only open loop. */
+    loop_vertex?: number;
+    /** Quads along the first side; default a quarter of the loop (a square grid on a round hole). Range >= 1. */
+    span?: number;
+    /** Shifts where the first side starts, in vertices. Default 0. */
+    offset?: number;
+  }
+  /** Removes edges or vertices and merges the faces around them (Blender's Dissolve): faces (default: the face selection) merge each connected group into one face over its outline; edges merge the faces on both sides; vertices merge each vertex's faces without it (a vertex with two edges is taken out of its faces' outlines). Selects the merged faces.
+   *  @example {"faces":[0,1,2,3],"object":"floor","op":"dissolve"} */
+  export interface DissolveCommand {
+    op: "dissolve";
+    /** Object name. */
+    object: string;
+    /** Face ids; default: the face selection. Give one of faces, edges, vertices. */
+    faces?: number[];
+    /** Edges as vertex-id pairs. */
+    edges?: Array<[number, number]>;
+    /** Vertex ids (default when the selection is vertices). */
+    vertices?: number[];
+  }
+  /** Merges neighbouring faces that are flat to within angle_deg and removes straight two-edge vertices (Blender's Limited Dissolve): cleans up flat areas of scans, booleans and subdivided boxes.
+   *  @example {"angle_deg":5,"object":"rock","op":"limited_dissolve"} */
+  export interface LimitedDissolveCommand {
+    op: "limited_dissolve";
+    /** Object name. */
+    object: string;
+    /** Faces meeting at less than this merge; vertices within it of a straight line go. Default 5. Range >= 0, <= 180. */
+    angle_deg?: number;
   }
   /** Any command (the "op" field picks the variant). */
   export type Command =
@@ -3066,6 +3145,12 @@ declare module "meshforge" {
     | HairStrokeCommand
     | HairCardsCommand
     | HairFurCommand;
+    | BisectCommand
+    | BridgeCommand
+    | FillCommand
+    | GridFillCommand
+    | DissolveCommand
+    | LimitedDissolveCommand;
   /** Every op name. */
   export type OpName = Command['op'];
   /** Catmull-Clark subdivision. */

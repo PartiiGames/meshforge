@@ -2684,6 +2684,96 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         texture: Option<HairFurTexture>,
     },
+    /// Cuts an object along a plane; optionally deletes one or both sides
+    /// and fills the cut (Blender's Bisect).
+    Bisect {
+        /// Object name.
+        object: String,
+        /// A point on the plane (default the origin).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        point: Option<[f32; 3]>,
+        /// Plane normal (non-zero); "outer" is the side it points to.
+        normal: [f32; 3],
+        /// Close the cut with faces when one side is cleared (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fill: bool,
+        /// Delete the part behind the plane (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        clear_inner: bool,
+        /// Delete the part in front of the plane (default false).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        clear_outer: bool,
+        /// Vertices this close to the plane count as on it (default 0.0001).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        threshold: Option<f32>,
+    },
+    /// Joins two open boundary loops with a band of faces (Blender's
+    /// Bridge Edge Loops).
+    Bridge {
+        /// Object name.
+        object: String,
+        /// A vertex on each loop; default: the object's two open loops.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        loops: Option<[u32; 2]>,
+        /// Rings added between the loops (default 0; equal loops only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cuts: Option<u32>,
+        /// Extra rotation of the pairing in vertices (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        twist: Option<i32>,
+    },
+    /// Closes open boundary loops with faces (Blender's Fill / Make Face).
+    Fill {
+        /// Object name.
+        object: String,
+        /// A vertex on each loop to fill; default: every open loop.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        loops: Option<Vec<u32>>,
+        /// `ngon` (default: one face per loop) or `triangles`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<FillMode>,
+        /// With triangles: flip towards even triangles (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        beauty: Option<bool>,
+    },
+    /// Fills one open loop with a grid of quads (Blender's Grid Fill).
+    GridFill {
+        /// Object name.
+        object: String,
+        /// A vertex on the loop; default: the object's only open loop.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        loop_vertex: Option<u32>,
+        /// Quads along the first side (default: a quarter of the loop).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        span: Option<u32>,
+        /// Rotates where the first side starts, in vertices (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u32>,
+    },
+    /// Removes faces' shared edges, edges or vertices, merging the faces
+    /// around them (Blender's Dissolve Faces / Edges / Vertices).
+    Dissolve {
+        /// Object name.
+        object: String,
+        /// Face ids: each connected group becomes one face.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// Edges as vertex-id pairs: the faces on both sides merge.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edges: Option<Vec<[u32; 2]>>,
+        /// Vertex ids: the faces around each merge without it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vertices: Option<Vec<u32>>,
+    },
+    /// Merges faces that meet at less than an angle and removes straight
+    /// two-edge vertices (Blender's Limited Dissolve).
+    LimitedDissolve {
+        /// Object name.
+        object: String,
+        /// Angle limit in degrees (default 5).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle_deg: Option<f32>,
+    },
 }
 
 /// `cloth_simulate` rest bending angles (`rest_bend`).
@@ -3104,6 +3194,16 @@ pub enum HairCardsAlpha {
     Union,
     /// Mean coverage of one card; material alpha-blended (blend).
     Coverage,
+}
+
+/// How `fill` closes a loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FillMode {
+    /// One n-gon per loop (loops inside others become triangulated holes).
+    Ngon,
+    /// Triangles.
+    Triangles,
 }
 
 /// `place` contact rule.
@@ -3732,6 +3832,12 @@ pub const ALL_OPS: &[&str] = &[
     "align",
     "check_contacts",
     "pose",
+    "bisect",
+    "bridge",
+    "fill",
+    "grid_fill",
+    "dissolve",
+    "limited_dissolve",
     "cloth_simulate",
     "hair_generate",
     "hair_interpolate",
@@ -3831,6 +3937,12 @@ impl Command {
             Command::Align { .. } => "align",
             Command::CheckContacts { .. } => "check_contacts",
             Command::Pose { .. } => "pose",
+            Command::Bisect { .. } => "bisect",
+            Command::Bridge { .. } => "bridge",
+            Command::Fill { .. } => "fill",
+            Command::GridFill { .. } => "grid_fill",
+            Command::Dissolve { .. } => "dissolve",
+            Command::LimitedDissolve { .. } => "limited_dissolve",
             Command::ClothSimulate { .. } => "cloth_simulate",
             Command::HairGenerate { .. } => "hair_generate",
             Command::HairInterpolate { .. } => "hair_interpolate",

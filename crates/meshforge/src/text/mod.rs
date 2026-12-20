@@ -23,7 +23,7 @@ pub mod builtin;
 #[doc(hidden)]
 pub mod fixture;
 pub mod font;
-mod geom;
+pub(crate) mod geom;
 
 pub use font::{Font, MAX_GLYPH_POINTS};
 #[cfg(feature = "ttf")]

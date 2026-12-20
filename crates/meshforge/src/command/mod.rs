@@ -23,6 +23,9 @@ mod bake_cmd;
 mod budget;
 mod checkpoints;
 mod contact_geo;
+mod edit_cut;
+mod edit_dissolve;
+mod edit_fill;
 mod edit_ops;
 pub(crate) mod cloth_cmd;
 mod fit_cmd;
@@ -57,6 +60,8 @@ mod tests_checkpoints;
 mod tests_cloth;
 #[cfg(test)]
 mod tests_cloth_moving;
+#[cfg(test)]
+mod tests_cut;
 #[cfg(test)]
 mod tests_fit;
 #[cfg(test)]
@@ -3934,6 +3939,13 @@ impl Session {
                 merge.unwrap_or(false),
                 reset.unwrap_or(false),
             ),
+            c @ Command::Bisect { .. } => self.cut_cmd(tx, op, c),
+            c @ (Command::Bridge { .. } | Command::Fill { .. } | Command::GridFill { .. }) => {
+                self.fill_cmd(tx, op, c)
+            }
+            c @ (Command::Dissolve { .. } | Command::LimitedDissolve { .. }) => {
+                self.dissolve_cmd(tx, op, c)
+            }
             Command::Undo { .. } | Command::Redo { .. } => unreachable!("handled in apply"),
         }
     }
@@ -4430,7 +4442,13 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::CheckPokeThrough { object, .. }
         | Command::ClothSimulate { object, .. }
         | Command::Place { object, .. }
-        | Command::Align { object, .. } => Some(object),
+        | Command::Align { object, .. }
+        | Command::Bisect { object, .. }
+        | Command::Bridge { object, .. }
+        | Command::Fill { object, .. }
+        | Command::GridFill { object, .. }
+        | Command::Dissolve { object, .. }
+        | Command::LimitedDissolve { object, .. } => Some(object),
         Command::Pose {
             object, skeleton, ..
         } => object.as_deref().or(skeleton.as_deref()),
