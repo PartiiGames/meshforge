@@ -2707,14 +2707,18 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         threshold: Option<f32>,
     },
-    /// Joins two open boundary loops with a band of faces (Blender's
-    /// Bridge Edge Loops).
+    /// Joins two open boundary loops, or the holes left by two face
+    /// regions, with a band of faces (Blender's Bridge Edge Loops).
     Bridge {
         /// Object name.
         object: String,
         /// A vertex on each loop; default: the object's two open loops.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         loops: Option<[u32; 2]>,
+        /// Faces forming two regions: deleted, then their holes bridged
+        /// (a tunnel, a handle). Give loops or faces, not both.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
         /// Rings added between the loops (default 0; equal loops only).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cuts: Option<u32>,
@@ -2729,7 +2733,7 @@ pub enum Command {
         /// A vertex on each loop to fill; default: every open loop.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         loops: Option<Vec<u32>>,
-        /// `ngon` (default: one face per loop) or `triangles`.
+        /// `ngon` (default: one face per loop), `triangles` or `fan`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<FillMode>,
         /// With triangles: flip towards even triangles (default true).
@@ -3204,6 +3208,8 @@ pub enum FillMode {
     Ngon,
     /// Triangles.
     Triangles,
+    /// A triangle fan around a new centre vertex per loop.
+    Fan,
 }
 
 /// `place` contact rule.

@@ -8,14 +8,14 @@
 //! |---|---|
 //! | [`bevel_edges`], [`bevel_vertices`] | rebuilds; original faces and untouched vertices keep their ids |
 //! | [`bisect`] | in place; existing handles stay valid (cleared faces become tombstones) |
-//! | [`bridge_loops`] | in place; the band's faces (and cut rings) are appended |
+//! | [`bridge_loops`], [`bridge_faces`] | in place; the band's faces (and cut rings) are appended; `bridge_faces` tombstones the two regions |
 //! | [`extrude_faces`] | in place; existing handles stay valid |
 //! | [`subdivide_catmull_clark`] | replaces the mesh (result maps faces/vertices back) |
 //! | [`mirror`] | in place; mirrored elements are appended |
 //! | [`merge_by_distance`] | renumbers if anything merged (result maps vertices) |
 //! | [`loop_cut`] | in place; existing handles stay valid |
 //! | [`recompute_normals`] | writes the vertex `normal` layer |
-//! | [`fill_holes`], [`grid_fill`] | in place; new faces (and grid vertices) are appended |
+//! | [`fill_holes`], [`fill_fan`], [`grid_fill`] | in place; new faces (and fan / grid vertices) are appended |
 //! | [`inset_faces`] | in place; existing handles stay valid |
 //! | [`dissolve_faces`], [`dissolve_edges`], [`dissolve_verts`], [`limited_dissolve`] | in place; merged faces are appended, removed elements tombstoned |
 //! | [`displace`] | moves vertices only |
@@ -41,9 +41,9 @@ pub mod asset;
 #[cfg(feature = "bevel")]
 pub(crate) mod bevel;
 mod bisect;
-mod bridge;
 #[cfg(feature = "boolean")]
 pub mod boolean;
+mod bridge;
 #[cfg(any(
     feature = "cloth",
     feature = "weights",
@@ -111,17 +111,18 @@ pub use boolean::{
     BooleanOptions, BooleanOutput, BooleanStats,
 };
 pub use bridge::{
-    bridge_loops, predict_bridge_faces, BridgeError, BridgeOptions, BridgeResult, MAX_BRIDGE_CUTS,
+    bridge_faces, bridge_loops, predict_bridge_faces, predict_bridge_faces_regions, BridgeError,
+    BridgeOptions, BridgeResult, MAX_BRIDGE_CUTS,
 };
 pub use corner_normals::{corner_normals, NormalMode};
 #[cfg(feature = "decimate")]
 pub use decimate::{decimate, DecimateError, DecimateOptions, DecimateResult, DecimateTarget};
+pub use displace::{displace, fbm3, noise3, NoiseParams};
 pub use dissolve::{
     dissolve_edges, dissolve_faces, dissolve_verts, limited_dissolve, DissolveResult,
 };
-pub use displace::{displace, fbm3, noise3, NoiseParams};
-pub use fill::{fill_holes, grid_fill, FillError, FillResult};
 pub use extrude::{extrude_faces, ExtrudeResult};
+pub use fill::{fill_fan, fill_holes, grid_fill, FillError, FillResult};
 pub use inset::{inset_faces, InsetError, InsetResult};
 pub use join::{join_meshes, JoinError};
 pub use loft::{loft, predict_loft_faces, LoftOptions, LoftSection, MAX_LOFT_POINTS};

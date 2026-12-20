@@ -1,5 +1,7 @@
-//! Chains of bisect, fill, grid fill and bridge on small primitives (open
-//! and closed, moved and scaled), with arbitrary planes and thresholds. Checks
+//! Chains of bisect, fill (n-gon, triangles, fan), grid fill, bridge (loops
+//! and face regions) and dissolve (faces, edges, vertices, limited) on
+//! small primitives (open and closed, moved and scaled), with arbitrary
+//! planes and thresholds. Checks
 //! after every op: the mesh validates and is NaN-free; a closed mesh cut
 //! without clearing stays closed with the same volume; clearing one side
 //! with fill leaves a closed mesh when every loop was filled; the face
@@ -11,10 +13,11 @@ mod common;
 use common::{any_primitive, check_mesh, is_closed, transform, volume, Bytes};
 use libfuzzer_sys::fuzz_target;
 use meshforge::ops::{
-    bisect, bridge_loops, fill_holes, grid_fill, predict_bisect_faces, predict_bridge_faces,
-    BisectOptions, BridgeOptions,
+    bisect, bridge_faces, bridge_loops, dissolve_edges, dissolve_faces, dissolve_verts, fill_fan,
+    fill_holes, grid_fill, limited_dissolve, predict_bisect_faces, predict_bridge_faces,
+    predict_bridge_faces_regions, BisectOptions, BridgeOptions,
 };
-use meshforge::FaceId;
+use meshforge::{EdgeId, FaceId, VertId};
 
 const MAX_FACES: usize = 20_000;
 
@@ -72,7 +75,7 @@ fuzz_target!(|data: &[u8]| {
             }
             let before = m.num_faces();
             let what = format!("step {step} fill-kind");
-            match b.u8() % 3 {
+            match b.u8() % 4 {
                 0 => {
                     let (tri, beauty) = (b.bool(), b.bool());
                     let n: usize = loops.iter().map(|&h| m.loop_halfedges(h).count()).sum();
@@ -82,6 +85,12 @@ fuzz_target!(|data: &[u8]| {
                         r.faces.len() <= n + 2 * loops.len(),
                         "{what}: fill made too many faces"
                     );
+                }
+                3 => {
+                    let n: usize = loops.iter().map(|&h| m.loop_halfedges(h).count()).sum();
+                    let r = fill_fan(&mut m, &loops).expect("boundary loops");
+                    assert!(r.faces.len() <= n, "{what}: fan made too many faces");
+                    assert_eq!(r.new_vertices.len() + r.unfilled, loops.len(), "{what}: fan centres");
                 }
                 1 => {
                     let span = if b.bool() { None } else { Some(1 + b.below(8)) };
@@ -108,6 +117,58 @@ fuzz_target!(|data: &[u8]| {
             }
             check_mesh(&m, &what);
             assert!(m.num_faces() >= before, "{what}: faces lost");
+        } else if b.u8() % 3 == 0 {
+            // Dissolve faces / edges / vertices, limited dissolve, or bridge
+            // two face sets: the mesh stays valid, closed stays closed.
+            let faces: Vec<FaceId> = m.faces().collect();
+            let pick = common::subset(&mut b, faces.len());
+            let what = format!("step {step} dissolve-kind");
+            let before = m.num_faces();
+            match b.u8() % 5 {
+                0 => {
+                    let fs: Vec<FaceId> = pick.iter().map(|&i| faces[i]).collect();
+                    let r = dissolve_faces(&mut m, &fs);
+                    assert!(m.num_faces() <= before, "{what}: faces added");
+                    assert!(r.faces.len() <= fs.len(), "{what}");
+                }
+                1 => {
+                    let es: Vec<EdgeId> = pick
+                        .iter()
+                        .flat_map(|&i| m.face_halfedges(faces[i]).next().map(|h| h.edge()))
+                        .collect();
+                    dissolve_edges(&mut m, &es);
+                    assert!(m.num_faces() <= before, "{what}: faces added");
+                }
+                2 => {
+                    let vs: Vec<VertId> = pick
+                        .iter()
+                        .flat_map(|&i| m.face_vertices(faces[i]).next())
+                        .collect();
+                    dissolve_verts(&mut m, &vs);
+                    assert!(m.num_faces() <= before, "{what}: faces added");
+                }
+                3 => {
+                    limited_dissolve(&mut m, b.finite_in(0.0, 3.2));
+                    assert!(m.num_faces() <= before, "{what}: faces added");
+                }
+                _ => {
+                    let fs: Vec<FaceId> = pick.iter().map(|&i| faces[i]).collect();
+                    let o = BridgeOptions {
+                        cuts: b.below(3) as u32,
+                        twist: b.below(5) as i32 - 2,
+                    };
+                    let pred = predict_bridge_faces_regions(&m, &fs, o.cuts);
+                    let snapshot = m.num_faces();
+                    match bridge_faces(&mut m, &fs, &o) {
+                        Ok(_) => assert!(m.num_faces() as u64 <= pred, "{what}: bridge_faces count"),
+                        Err(_) => assert_eq!(m.num_faces(), snapshot, "{what}: refusal changed the mesh"),
+                    }
+                }
+            }
+            check_mesh(&m, &what);
+            if closed {
+                assert!(is_closed(&m), "{what}: opened the mesh");
+            }
         } else {
             let point = pt(&mut b);
             let normal = [

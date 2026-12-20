@@ -155,6 +155,50 @@ class GridFill(_BoundaryOp):
             raise RuntimeError("fill_grid returned %r" % (r,))
 
 
+class FillFan(_BoundaryOp):
+    impl = "bpy.ops.mesh.edge_face_add then bpy.ops.mesh.poke (center_mode MEDIAN, offset 0): Make Face, then a fan"
+
+    def run(self):
+        r = bpy.ops.mesh.edge_face_add()
+        if "FINISHED" not in r:
+            raise RuntimeError("edge_face_add returned %r" % (r,))
+        r = bpy.ops.mesh.poke(offset=0.0, use_relative_offset=False, center_mode="MEDIAN")
+        if "FINISHED" not in r:
+            raise RuntimeError("poke returned %r" % (r,))
+
+
+class BridgeFaces(_EditModeOp):
+    """bridge_faces: two face blocks selected (untimed: |normal[axis]| > 0.9
+    and every other centroid coordinate within +-block, the rule edit.rs
+    uses), then Bridge Edge Loops, which deletes them and bridges the
+    holes (the manual: selected faces are removed)."""
+
+    impl = "bpy.ops.mesh.bridge_edge_loops (two face blocks selected; interpolation LINEAR, smoothness 0)"
+
+    def prepare(self, i):
+        self.obj = bb.new_object(self.case["name"], self.base.copy())
+        bpy.ops.object.mode_set(mode="EDIT")
+        bpy.ops.mesh.select_mode(type="FACE")
+        bpy.ops.mesh.select_all(action="DESELECT")
+        bm = bmesh.from_edit_mesh(self.obj.data)
+        axis, block = int(self.p.get("axis", 2)), float(self.p.get("block", 0.5))
+        n = 0
+        for f in bm.faces:
+            c, no = f.calc_center_median(), f.normal
+            if abs(no[axis]) > 0.9 and all(k == axis or abs(c[k]) < block for k in range(3)):
+                f.select_set(True)
+                n += 1
+        bm.select_flush_mode()
+        bmesh.update_edit_mesh(self.obj.data)
+        self.selected = n
+
+    def run(self):
+        r = bpy.ops.mesh.bridge_edge_loops(number_cuts=int(self.p.get("cuts", 0)), interpolation="LINEAR",
+                                           smoothness=0.0, twist_offset=int(self.p.get("twist", 0)))
+        if "FINISHED" not in r:
+            raise RuntimeError("bridge_edge_loops returned %r" % (r,))
+
+
 def grid_sets(case):
     """Element sets of the dissolve cases on `grid` inputs (ids as both
     benches number them: face j*n+i, vertex j*(n+1)+i)."""
@@ -241,6 +285,8 @@ OPS = {
     "bridge": {"default": Bridge},
     "fill": {"default": FillTriangles, "ngon": FillNgon},
     "fill_ngon": {"default": FillNgon},
+    "fill_fan": {"default": FillFan},
+    "bridge_faces": {"default": BridgeFaces},
     "grid_fill": {"default": GridFill},
     "dissolve_faces": {"default": DissolveFaces},
     "dissolve_edges": {"default": DissolveEdges},

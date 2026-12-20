@@ -202,3 +202,60 @@ fn dissolve_and_limited_dissolve_through_commands() {
     ok(&mut s, json!({"op":"undo","steps":2}));
     assert_eq!(query(&mut s, "g")["counts"]["faces"], 13);
 }
+
+#[test]
+fn bridge_faces_and_fill_fan_through_commands() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"c","size":2}),
+    );
+    ok(&mut s, json!({"op":"subdivide","object":"c","levels":2}));
+    let before = query(&mut s, "c");
+    // The centre 2 x 2 faces of the top and bottom: a tunnel along Y.
+    ok(
+        &mut s,
+        json!({"op":"select","object":"c","select":{"in_box":{"min":[-0.4,-5,-0.4],"max":[0.4,5,0.4]}}}),
+    );
+    let r = ok(&mut s, full(json!({"op":"bridge","object":"c","cuts":1})));
+    assert_eq!(r["selection"]["count"], 16, "{r}");
+    let q = query(&mut s, "c");
+    assert_eq!(q["closed"], true, "{q}");
+    assert_eq!(q["validate"]["valid"], true, "{q}");
+    assert_eq!(
+        q["counts"]["faces"].as_u64().unwrap(),
+        before["counts"]["faces"].as_u64().unwrap() - 8 + 16
+    );
+    // Undo puts the patches back.
+    ok(&mut s, json!({"op":"undo"}));
+    assert_eq!(query(&mut s, "c")["counts"], before["counts"]);
+    // Errors name their fields.
+    let e = err(
+        &mut s,
+        json!({"op":"bridge","object":"c","faces":[0],"loops":[0,1]}),
+    );
+    assert_eq!(e["field"], "faces");
+    let e = err(&mut s, json!({"op":"bridge","object":"c","faces":[0]}));
+    assert_eq!(e["field"], "faces", "{e}");
+    assert!(e.to_string().contains("1 connected region"), "{e}");
+    let e = err(&mut s, json!({"op":"bridge","object":"c","faces":[100000]}));
+    assert_eq!(e["code"], "face_not_found", "{e}");
+    ok(
+        &mut s,
+        json!({"op":"select","object":"c","select":{"none":true}}),
+    );
+    let e = err(&mut s, json!({"op":"bridge","object":"c"}));
+    assert_eq!(e["field"], "loops");
+
+    // Fan: an open tube closed with a centre vertex per end.
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cylinder","name":"t","capped":false,"segments":12}),
+    );
+    let r = ok(&mut s, full(json!({"op":"fill","object":"t","mode":"fan"})));
+    assert_eq!(r["selection"]["count"], 24, "{r}");
+    assert_eq!(r["new_vertices"].as_array().unwrap().len(), 2, "{r}");
+    let q = query(&mut s, "t");
+    assert_eq!(q["closed"], true, "{q}");
+    assert_eq!(q["validate"]["valid"], true);
+}

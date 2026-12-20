@@ -325,6 +325,31 @@ fn cloth_rest_hash_with(extra: &str) -> u64 {
     h
 }
 
+#[cfg(feature = "command")]
+/// Everyday edits through the command API (edit-a): a Catmull-Clark cube
+/// tunnelled (`bridge` of two face blocks, cut rings), bisected with a
+/// filled cap, then limited-dissolved; and a grid with a hole grid-filled,
+/// another hole fan-filled, a vertex and some faces dissolved. FNV-1a 64
+/// over both objects' flat preview buffers (positions, UVs, indices): no
+/// trigonometry in any input, so native, wasm32, rayon and no-rayon agree.
+fn edit_ops_hash() -> u64 {
+    let batch = r#"[{"op":"create_primitive","kind":"cube","name":"c","size":2},{"op":"subdivide","object":"c","levels":2},{"op":"select","object":"c","select":{"in_box":{"min":[-0.4,-5,-0.4],"max":[0.4,5,0.4]}}},{"op":"bridge","object":"c","cuts":2},{"op":"bisect","object":"c","point":[0.1,0.05,0.07],"normal":[0.3,0.2,1],"clear_outer":true,"fill":true},{"op":"limited_dissolve","object":"c","angle_deg":5},{"op":"create_primitive","kind":"grid","name":"g","nx":8,"ny":8,"size_x":2,"size_y":2},{"op":"delete_faces","object":"g","faces":[18,19,26,27]},{"op":"delete_faces","object":"g","faces":[45,53]},{"op":"grid_fill","object":"g","loop_vertex":20,"span":2},{"op":"fill","object":"g","loops":[50],"mode":"fan"},{"op":"dissolve","object":"g","vertices":[11]},{"op":"dissolve","object":"g","faces":[6,7,14,15]}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for name in ["c", "g"] {
+        let b = s.preview_buffers(name, true).unwrap();
+        for x in b.positions.iter().chain(b.uvs.iter().flatten()) {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+        for i in b.indices {
+            fnv(&mut h, &i.to_le_bytes());
+        }
+    }
+    h
+}
+
 // The pushes are cfg-gated per feature, so `vec![...]` does not fit.
 #[allow(clippy::vec_init_then_push)]
 fn cases() -> Vec<Case> {
@@ -375,6 +400,11 @@ fn cases() -> Vec<Case> {
     v.push(Case {
         name: "garment/armless".to_string(),
         run: Box::new(garment_armless_hash),
+    });
+    #[cfg(feature = "command")]
+    v.push(Case {
+        name: "edit/ops".to_string(),
+        run: Box::new(edit_ops_hash),
     });
 
     // Synthetic: a two-bone bent arm, a three-bone twist limb, a sphere on

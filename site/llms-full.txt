@@ -4906,6 +4906,189 @@ missing on the surface (unwrap it first). The size limit is read from
 the PNG's own header (IHDR, which must be its first chunk; `load_image`
 refuses a PNG where it is not) before any image data is inflated.
 Without the `png` feature the maps answer `unsupported_op`.
+### bisect
+
+Cuts the whole object along a plane, like Blender's Bisect. `normal`
+(required, non-zero) points to the "outer" side; `point` (default the
+origin) is any point on the plane. Every edge whose ends lie on opposite
+sides is split where it crosses (UVs, colours and skin weights are
+interpolated), and every face across the plane is split along it.
+`clear_inner` deletes the part behind the plane (against the normal),
+`clear_outer` the part in front; with exactly one of them, `"fill":true`
+closes each cut loop with one face (an annulus, where loops nest, is
+triangulated). Fill faces are tagged `cap` and selected. Vertices within
+`threshold` (default 0.0001, Blender's default) of the plane count as on
+it, so a plane through existing vertices splits nothing there.
+
+```json
+{"op":"bisect","object":"vase","point":[0,0.4,0],"normal":[0,1,0],"clear_outer":true,"fill":true}
+```
+
+```json
+{"op":"bisect","object":"box","normal":[0.3,1,0.2]}
+```
+
+Warnings: a plane that misses the object (nothing changed), `fill`
+without exactly one cleared side (nothing filled), faces too far from flat
+to split, and cut loops that could not be filled.
+Errors: `invalid_argument` for a zero or non-finite `normal`, a `point`
+outside ±1e9, or a `threshold` outside 0..=1e9.
+
+### bridge
+
+Joins two open boundary loops with a band of faces, like Blender's Bridge
+Edge Loops. Name the loops by a vertex on each (`"loops":[a, b]`), or leave
+it out when the object has exactly two open loops. With `faces` (or, when
+neither is given and the object does not have exactly two open loops, the
+face selection), the faces must form two separate regions, each a patch
+inside the surface with a one-loop outline: both are deleted (with their
+inner vertices) and the two holes are bridged, as Blender's Bridge Edge
+Loops does with faces selected (a tunnel through a box, a handle). The band is oriented
+like the faces beside the first loop, so a tube cut in two closes again
+with outward normals. Loops with the same vertex count get quads, paired at
+the rotation with the least summed distance (`twist` shifts it); `cuts`
+adds that many rings between them, by straight interpolation. Loops of
+different sizes are zipped by arc length into quads and triangles (no
+cuts). The band is selected. Its corners take the UVs (and other corner
+values) of the faces beside the loops, edge by edge, so each side of a UV
+seam keeps its own; corners on cut rings interpolate between the two
+loops'.
+
+```json
+[
+  {"op":"create_primitive","kind":"cylinder","name":"cuff","capped":false},
+  {"op":"bridge","object":"cuff","cuts":3}
+]
+```
+
+```json
+[
+  {"op":"create_primitive","kind":"cylinder","name":"collar","capped":false,"segments":12},
+  {"op":"bridge","object":"collar","loops":[0,12],"twist":1}
+]
+```
+
+```json
+[
+  {"op":"create_primitive","kind":"cube","name":"block","size":2},
+  {"op":"subdivide","object":"block","levels":2},
+  {"op":"select","object":"block","select":{"in_box":{"min":[-0.4,-5,-0.4],"max":[0.4,5,0.4]}}},
+  {"op":"bridge","object":"block","cuts":2}
+]
+```
+
+Errors: `invalid_argument` for `loops` (a vertex not on an open loop, both
+on one loop, or neither loops nor a face selection while the object has
+other than two open loops), `faces` (given with `loops`; not two regions;
+a region touching an open edge, ringing a hole or touching itself) and
+`cuts` (above 64, or with loops of different sizes); `face_not_found`
+for a face id that is not alive.
+
+### fill
+
+Closes open boundary loops with faces, like Blender's Make Face (one
+n-gon per loop, the default) or Fill (`"mode":"triangles"`, with `beauty`,
+default true, flipping diagonals towards even triangles), or with a fan
+of triangles around a new vertex at the mean of each loop
+(`"mode":"fan"`, Blender's Make Face then Poke). `loops` names a vertex
+on each loop to fill; without it every open loop is filled. With `ngon`
+and `triangles`, loops inside other loops (seen along their combined
+normal) stay open as holes in the face around them; `fan` fills every
+loop on its own. New faces copy the material of the face beside them and
+are selected. Their corners take the UVs (and other corner values) of the
+faces around the loop, edge by edge (as Make Face does); a fan's centre
+corners take the mean of the loop's.
+
+```json
+[
+  {"op":"create_primitive","kind":"cylinder","name":"planter","capped":false},
+  {"op":"fill","object":"planter","loops":[0],"mode":"triangles"}
+]
+```
+
+```json
+{"op":"fill","object":"planter","mode":"fan"}
+```
+
+Warnings: no open loops (nothing changed); loops that could not be
+filled. Errors: `invalid_argument` for a vertex not on an open loop.
+
+### grid_fill
+
+Fills one open loop with a grid of quads, like Blender's Grid Fill. The
+loop needs an even number of vertices `n`; it is split into four sides of
+`span`, `n/2 - span`, `span` and `n/2 - span` edges, starting `offset`
+vertices along the loop, and the inside is a smooth (Coons) patch between
+the sides: flat for a flat loop. `span` defaults to a quarter of the loop
+(a square grid on a round hole). `loop_vertex` picks the loop; without it
+the object must have exactly one open loop. The grid is selected. Corners
+on the loop take the UVs of the faces around it; inner corners blend
+them like the positions (a UV seam that crosses the hole is not kept
+inside it).
+
+```json
+{"op":"grid_fill","object":"planter","span":4}
+```
+
+Errors: `invalid_argument` for an odd loop, fewer than 4 vertices, or a
+`span` of 0 or at least half the loop, and for `loop_vertex` (not on an
+open loop, or missing while the object has several loops).
+
+### dissolve
+
+Removes edges or vertices and merges the faces around them, like
+Blender's Dissolve Faces / Edges / Vertices. Give one of:
+
+* `faces` (default: the face selection): every connected group of them
+  becomes one face over the group's outline; inner vertices go.
+* `edges` (vertex-id pairs): the faces on both sides of each edge merge.
+* `vertices` (default when the selection is vertices): the faces around
+  each vertex merge into one face without it; a vertex with only two
+  edges is taken out of its faces' outlines instead (its edges join).
+
+What happens to the layers: a merged face keeps the corners of the
+outline it is made of, so UVs, corner colours and custom normals stay as
+they were on every corner that remains (no new UVs are made, so a merged
+face that spans a UV seam keeps the seam on its outline); corners at
+removed vertices go with them. The merged face takes the face layers
+(material) of the lowest-id face of its group. Removed vertices take
+their vertex layers and skin weights with them; vertices that stay keep
+theirs. Merged faces are selected. A group whose outline is not a single
+loop (a ring around a hole) and boundary vertices are left as they were,
+with a warning.
+
+```json
+[
+  {"op":"create_primitive","kind":"grid","name":"floor","nx":4,"ny":4,"size_x":4,"size_y":4},
+  {"op":"dissolve","object":"floor","faces":[5,6,9,10]}
+]
+```
+
+```json
+{"op":"dissolve","object":"floor","vertices":[0]}
+```
+
+Errors: `invalid_argument` for more than one of faces, edges, vertices
+or an empty list; `edge_not_found` for a pair that is not an edge.
+
+### limited_dissolve
+
+Merges neighbouring faces that are flat to within `angle_deg` (default 5)
+and removes two-edge vertices that lie within that angle of a straight
+line, like Blender's Limited Dissolve: a subdivided box becomes a box of
+6 faces again, flat areas of scans and boolean results become single
+faces. Open boundary edges are never dissolved (Blender's "All
+Boundaries" off); straight two-edge vertices go wherever they are, on
+open boundaries too. Layers are kept as `dissolve` keeps them.
+
+```json
+[
+  {"op":"create_primitive","kind":"grid","name":"slab","nx":8,"ny":8,"size_x":2,"size_y":2},
+  {"op":"limited_dissolve","object":"slab","angle_deg":5}
+]
+```
+
+Errors: `invalid_argument` for an `angle_deg` outside 0..=180.
 
 ## Batches
 

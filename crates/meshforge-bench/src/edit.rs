@@ -1,12 +1,13 @@
 //! Everyday mesh-editing cases of meshforge-bench (parity-edit track):
-//! `bisect`, `bridge`, `fill`, `fill_ngon`, `grid_fill`, and
+//! `bisect`, `bridge`, `bridge_faces`, `fill`, `fill_ngon`, `fill_fan`,
+//! `grid_fill`, the dissolves, and
 //! the `uv_sphere_cut` input generator. The Blender side is
 //! `bench-blender/edit_bench.py` (README "Mesh editing").
 
 use crate::{gen_uv_sphere, timed, u, Input, Runner};
 use meshforge::ops::{
-    bisect, bridge_loops, dissolve_edges, dissolve_faces, dissolve_verts, fill_holes, grid_fill,
-    limited_dissolve, BisectOptions, BridgeOptions,
+    bisect, bridge_faces, bridge_loops, dissolve_edges, dissolve_faces, dissolve_verts, fill_fan,
+    fill_holes, grid_fill, limited_dissolve, BisectOptions, BridgeOptions,
 };
 use meshforge::{EdgeId, FaceId, VertId};
 use serde_json::{json, Value};
@@ -17,6 +18,8 @@ pub const OPS: &[&str] = &[
     "bridge",
     "fill",
     "fill_ngon",
+    "fill_fan",
+    "bridge_faces",
     "grid_fill",
     "dissolve_faces",
     "dissolve_edges",
@@ -209,6 +212,50 @@ fn prepare_inner(op: &str, p: &Value, input: &Value) -> Result<(String, Runner),
                         t,
                         m,
                         json!({ "faces": r.faces.len(), "unfilled": r.unfilled }),
+                    ))
+                }),
+            ))
+        }
+        "fill_fan" => Ok((
+            "meshforge::ops::fill_fan".into(),
+            Box::new(move |mut m| {
+                let (t, r) = timed(|| {
+                    let hs: Vec<_> = m.boundary_loops().into_iter().map(|l| l[0]).collect();
+                    fill_fan(&mut m, &hs).map_err(|e| e.to_string())
+                });
+                let r = r?;
+                Ok((
+                    t,
+                    m,
+                    json!({ "faces": r.faces.len(), "new_vertices": r.new_vertices.len() }),
+                ))
+            }),
+        )),
+        "bridge_faces" => {
+            let opts = BridgeOptions {
+                cuts: p.get("cuts").and_then(Value::as_u64).unwrap_or(0) as u32,
+                twist: p.get("twist").and_then(Value::as_i64).unwrap_or(0) as i32,
+            };
+            let block = p.get("block").and_then(Value::as_f64).unwrap_or(0.5) as f32;
+            let axis = p.get("axis").and_then(Value::as_u64).unwrap_or(2) as usize;
+            Ok((
+                "meshforge::ops::bridge_faces".into(),
+                Box::new(move |mut m| {
+                    // Untimed: the two face blocks (edit_bench.py picks the
+                    // same faces by the same rule).
+                    let fs: Vec<FaceId> = m
+                        .faces()
+                        .filter(|&f| {
+                            let (c, n) = (m.face_centroid(f), m.face_normal(f));
+                            n[axis].abs() > 0.9 && (0..3).all(|k| k == axis || c[k].abs() < block)
+                        })
+                        .collect();
+                    let (t, r) = timed(|| bridge_faces(&mut m, &fs, &opts));
+                    let r = r.map_err(|e| e.to_string())?;
+                    Ok((
+                        t,
+                        m,
+                        json!({ "faces": r.faces.len(), "removed_faces": r.removed_faces, "selected": fs.len() }),
                     ))
                 }),
             ))

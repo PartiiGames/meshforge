@@ -11,10 +11,13 @@
 //!
 //! New faces copy the face layers of the face next to their A edge; new
 //! vertices interpolate vertex layers and skin weights between the paired
-//! loop vertices.
+//! loop vertices. Corner layers (UVs, colours): a band corner on a loop
+//! takes the value the old face across that loop edge has there (each side
+//! of a UV seam keeps its own); corners on the cut rings interpolate their
+//! column's corners on the two loops.
 
-use super::fill_loops::inherit_face_layers;
-use super::util::{blend_weights, lerp_layers};
+use super::fill_loops::{inherit_face_layers, CornerSources};
+use super::util::{blend_weights, lerp_layers, lerp_value};
 use crate::handles::{FaceId, HalfEdgeId, VertId};
 use crate::math::{add, length, scale, sub, Scalar};
 use crate::mesh::Mesh;
@@ -39,6 +42,8 @@ pub struct BridgeResult {
     pub faces: Vec<FaceId>,
     /// Vertices of the cut rings.
     pub new_vertices: Vec<VertId>,
+    /// Faces deleted first ([`bridge_faces`]: the two regions).
+    pub removed_faces: usize,
 }
 
 /// Why [`bridge_loops`] refused (the mesh is unchanged).
@@ -52,6 +57,12 @@ pub enum BridgeError {
     Cuts,
     /// The loops share a vertex, or a band face could not be added.
     Topology,
+    /// [`bridge_faces`]: the faces form this many connected regions, not 2.
+    Regions(usize),
+    /// [`bridge_faces`]: a region's outline is not one simple loop of
+    /// edges between two faces (a ring around a hole, an outline touching
+    /// itself or an open boundary).
+    Outline,
 }
 
 impl fmt::Display for BridgeError {
@@ -64,6 +75,14 @@ impl fmt::Display for BridgeError {
                 "cuts need loops with the same vertex count and at most {MAX_BRIDGE_CUTS}"
             ),
             BridgeError::Topology => write!(f, "the loops touch, so no band can join them"),
+            BridgeError::Regions(n) => write!(
+                f,
+                "the faces form {n} connected region(s); bridging faces needs exactly 2"
+            ),
+            BridgeError::Outline => write!(
+                f,
+                "a region's outline is not one simple loop inside the surface (a ring, an outline touching itself, or an open boundary)"
+            ),
         }
     }
 }
@@ -115,6 +134,7 @@ pub fn bridge_loops(
         return Err(BridgeError::Cuts);
     }
     let mut res = BridgeResult::default();
+    let corners = CornerSources::from_loops(mesh, [a, b]);
     let rings: Vec<Vec<u32>> = if na == nb {
         // Best rotation of B against A.
         let n = na;
@@ -165,6 +185,7 @@ pub fn bridge_loops(
         match mesh.add_face(&ids) {
             Ok(f) => {
                 inherit_face_layers(mesh, f);
+                corners.apply(mesh, f);
                 res.faces.push(f);
                 true
             }
@@ -218,6 +239,43 @@ pub fn bridge_loops(
             }
         }
     }
+    if ok && na == nb && rings.len() > 2 && !mesh.cattrs.layers.is_empty() {
+        // Cut rings: each column's corners run linearly from its A face's
+        // corners (on loop A, from the faces beside it) to its B face's.
+        let (n, k) = (na, rings.len() - 2);
+        let corner = |mesh: &Mesh, f: FaceId, at: u32| -> usize {
+            mesh.face_halfedges(f)
+                .find(|&h| mesh.from_vertex(h).0 == at)
+                .expect("corner of a band face")
+                .index()
+        };
+        for i in 0..n {
+            let j = (i + 1) % n;
+            let (fa, fb) = (res.faces[i], res.faces[k * n + i]);
+            let (ai, aj) = (corner(mesh, fa, rings[0][i]), corner(mesh, fa, rings[0][j]));
+            let (bi, bj) = (
+                corner(mesh, fb, rings[k + 1][i]),
+                corner(mesh, fb, rings[k + 1][j]),
+            );
+            for r in 0..=k {
+                let f = res.faces[r * n + i];
+                for (ring, t) in [(r, r), (r + 1, r + 1)] {
+                    if ring == 0 || ring == k + 1 {
+                        continue;
+                    }
+                    let t = t as Scalar / (k + 1) as Scalar;
+                    let (hi, hj) = (
+                        corner(mesh, f, rings[ring][i]),
+                        corner(mesh, f, rings[ring][j]),
+                    );
+                    for (_, d) in &mut mesh.cattrs.layers {
+                        lerp_value(d, ai, bi, t, hi);
+                        lerp_value(d, aj, bj, t, hj);
+                    }
+                }
+            }
+        }
+    }
     if !ok {
         // Not expected after the checks above; undo what was added (their
         // slots stay as tombstones).
@@ -230,6 +288,182 @@ pub fn bridge_loops(
         return Err(BridgeError::Topology);
     }
     Ok(res)
+}
+
+/// The outline of each connected region of `faces` (alive, deduplicated):
+/// one half-edge list per region, regions in order of their lowest face
+/// id, each outline in loop order. Errors as [`bridge_faces`].
+fn region_outlines(
+    mesh: &Mesh,
+    faces: &[FaceId],
+) -> Result<Vec<(Vec<FaceId>, Vec<HalfEdgeId>)>, BridgeError> {
+    let mut inset = vec![u32::MAX; mesh.face_slots()];
+    let mut fs: Vec<FaceId> = faces
+        .iter()
+        .copied()
+        .filter(|&f| mesh.is_face_alive(f))
+        .collect();
+    fs.sort_unstable();
+    fs.dedup();
+    for &f in &fs {
+        inset[f.index()] = u32::MAX - 1;
+    }
+    let mut regions: Vec<(Vec<FaceId>, Vec<HalfEdgeId>)> = Vec::new();
+    for &f0 in &fs {
+        if inset[f0.index()] != u32::MAX - 1 {
+            continue;
+        }
+        let r = regions.len() as u32;
+        if r >= 2 {
+            // Count the rest for the error.
+            inset[f0.index()] = r;
+            let mut stack = vec![f0];
+            while let Some(f) = stack.pop() {
+                for h in mesh.face_halfedges(f) {
+                    if let Some(g) = mesh.face(h.twin()) {
+                        if inset[g.index()] == u32::MAX - 1 {
+                            inset[g.index()] = r;
+                            stack.push(g);
+                        }
+                    }
+                }
+            }
+            regions.push((Vec::new(), Vec::new()));
+            continue;
+        }
+        inset[f0.index()] = r;
+        let mut stack = vec![f0];
+        let mut members = Vec::new();
+        while let Some(f) = stack.pop() {
+            members.push(f);
+            for h in mesh.face_halfedges(f) {
+                if let Some(g) = mesh.face(h.twin()) {
+                    if inset[g.index()] == u32::MAX - 1 {
+                        inset[g.index()] = r;
+                        stack.push(g);
+                    }
+                }
+            }
+        }
+        members.sort_unstable();
+        regions.push((members, Vec::new()));
+    }
+    if regions.len() != 2 {
+        return Err(BridgeError::Regions(regions.len()));
+    }
+    for (r, (members, outline)) in regions.iter_mut().enumerate() {
+        // Outline half-edges: inside the region, the other side a face
+        // outside it (an open boundary is refused).
+        let mut out: Vec<HalfEdgeId> = Vec::new();
+        for &f in members.iter() {
+            for h in mesh.face_halfedges(f) {
+                match mesh.face(h.twin()) {
+                    None => return Err(BridgeError::Outline),
+                    Some(g) if inset[g.index()] == r as u32 => {}
+                    Some(_) => out.push(h),
+                }
+            }
+        }
+        if out.len() < 3 {
+            return Err(BridgeError::Outline);
+        }
+        // One loop: every outline vertex starts exactly one outline
+        // half-edge, is on no open boundary, and the walk covers them all.
+        let mut by_from: Vec<(u32, HalfEdgeId)> =
+            out.iter().map(|&h| (mesh.from_vertex(h).0, h)).collect();
+        by_from.sort_unstable_by_key(|&(v, h)| (v, h));
+        if by_from.windows(2).any(|w| w[0].0 == w[1].0) {
+            return Err(BridgeError::Outline);
+        }
+        for &(v, _) in &by_from {
+            if mesh
+                .vertex_outgoing(VertId(v))
+                .any(|h| mesh.is_boundary_halfedge(h) || mesh.is_boundary_halfedge(h.twin()))
+            {
+                return Err(BridgeError::Outline);
+            }
+        }
+        let start = by_from[0].1;
+        let mut walk = Vec::with_capacity(out.len());
+        let mut h = start;
+        loop {
+            walk.push(h);
+            let to = mesh.to_vertex(h).0;
+            let Ok(k) = by_from.binary_search_by_key(&to, |&(v, _)| v) else {
+                return Err(BridgeError::Outline);
+            };
+            h = by_from[k].1;
+            if h == start || walk.len() > out.len() {
+                break;
+            }
+        }
+        if walk.len() != out.len() {
+            return Err(BridgeError::Outline);
+        }
+        *outline = walk;
+    }
+    Ok(regions)
+}
+
+/// Deletes two face regions and bridges the holes they leave (Blender's
+/// Bridge Edge Loops with faces selected: a tunnel through a box, a handle
+/// between two patches). `faces` must form exactly two connected regions
+/// (joined across edges), each with an outline of one simple loop inside
+/// the surface; their inner vertices are deleted with them. The band is as
+/// [`bridge_loops`] makes it. Refused (mesh unchanged) on
+/// [`BridgeError::Regions`], [`BridgeError::Outline`],
+/// [`BridgeError::Topology`] (the outlines share a vertex) and
+/// [`BridgeError::Cuts`].
+pub fn bridge_faces(
+    mesh: &mut Mesh,
+    faces: &[FaceId],
+    opts: &BridgeOptions,
+) -> Result<BridgeResult, BridgeError> {
+    let regions = region_outlines(mesh, faces)?;
+    let (oa, ob) = (&regions[0].1, &regions[1].1);
+    let mut all: Vec<u32> = oa
+        .iter()
+        .chain(ob.iter())
+        .map(|&h| mesh.from_vertex(h).0)
+        .collect();
+    all.sort_unstable();
+    if all.windows(2).any(|w| w[0] == w[1]) {
+        return Err(BridgeError::Topology);
+    }
+    if opts.cuts > MAX_BRIDGE_CUTS || (opts.cuts > 0 && oa.len() != ob.len()) {
+        return Err(BridgeError::Cuts);
+    }
+    let (ha, hb) = (oa[0], ob[0]);
+    let mut removed = 0;
+    for (members, _) in &regions {
+        for &f in members {
+            mesh.delete_face(f, true).expect("alive region face");
+            removed += 1;
+        }
+    }
+    let mut r = bridge_loops(mesh, ha, hb, opts)?;
+    r.removed_faces = removed;
+    Ok(r)
+}
+
+/// Faces [`bridge_faces`] leaves at most: the mesh's faces plus
+/// `(cuts + 1)` times the outline edges of `faces` (an upper bound, cheap).
+pub fn predict_bridge_faces_regions(mesh: &Mesh, faces: &[FaceId], cuts: u32) -> u64 {
+    let mut inset = vec![false; mesh.face_slots()];
+    for &f in faces {
+        if mesh.is_face_alive(f) {
+            inset[f.index()] = true;
+        }
+    }
+    let mut outline = 0u64;
+    for (i, _) in inset.iter().enumerate().filter(|(_, &x)| x) {
+        for h in mesh.face_halfedges(FaceId(i as u32)) {
+            if !mesh.face(h.twin()).is_some_and(|g| inset[g.index()]) {
+                outline += 1;
+            }
+        }
+    }
+    (mesh.num_faces() as u64).saturating_add(outline.saturating_mul(cuts as u64 + 1))
 }
 
 /// Faces [`bridge_loops`] adds (for the face budget): `(cuts + 1) * n` for

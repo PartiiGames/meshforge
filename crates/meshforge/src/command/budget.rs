@@ -839,6 +839,17 @@ impl Session {
             Command::Dissolve { .. } | Command::LimitedDissolve { .. } => None,
             Command::Bridge {
                 object,
+                faces: Some(fs),
+                cuts,
+                ..
+            } => {
+                let m = mesh(object)?;
+                let fs: Vec<crate::FaceId> = fs.iter().map(|&f| crate::FaceId::new(f)).collect();
+                let f = crate::ops::predict_bridge_faces_regions(m, &fs, cuts.unwrap_or(0));
+                Some(Prediction::grow(m, f).field("cuts").hint("use fewer cuts"))
+            }
+            Command::Bridge {
+                object,
                 loops,
                 cuts,
                 ..
@@ -856,7 +867,15 @@ impl Session {
                     None => super::edit_fill::open_loops(m),
                 };
                 if hs.len() != 2 {
-                    return None;
+                    // No two loops: the face selection is bridged.
+                    let o = self.object(object)?;
+                    if loops.is_some() || o.selection.domain != super::Domain::Faces {
+                        return None;
+                    }
+                    let fs: Vec<crate::FaceId> =
+                        o.selection.ids.iter().map(|&f| crate::FaceId::new(f)).collect();
+                    let f = crate::ops::predict_bridge_faces_regions(m, &fs, cuts.unwrap_or(0));
+                    return Some(Prediction::grow(m, f).field("cuts").hint("use fewer cuts"));
                 }
                 let (na, nb) = (super::edit_fill::loop_len(m, hs[0]), super::edit_fill::loop_len(m, hs[1]));
                 let f = (m.num_faces() as u64)

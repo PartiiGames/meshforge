@@ -10,7 +10,7 @@
 //! the text module's exact ear clipping (hole bridges after Eberly), on an
 //! integer grid so the result is the same on every platform.
 
-use crate::handles::{FaceId, VertId};
+use crate::handles::{FaceId, HalfEdgeId, VertId};
 use crate::math::{cross, dot, normalize, Point3, Vec3};
 use crate::mesh::Mesh;
 use crate::text::geom::{self, Work, IP};
@@ -68,7 +68,8 @@ fn inside(poly: &[[f64; 2]], q: [f64; 2]) -> bool {
 
 /// Fills `loops` (vertex lists in boundary-loop order, see module docs),
 /// seen along `-fill_normal`: faces get normals close to `fill_normal`.
-/// New faces copy the face layers of the face across their first edge.
+/// New faces copy the face layers of the face across their first edge and
+/// their corner layers from the faces around ([`CornerSources`]).
 pub(crate) fn fill_loops(mesh: &mut Mesh, loops: &[Vec<VertId>], fill_normal: Vec3) -> FillOutcome {
     fill_loops_with(mesh, loops, fill_normal, FillStyle::default())
 }
@@ -94,6 +95,7 @@ pub(crate) fn fill_loops_with(
     if loops.is_empty() {
         return out;
     }
+    let corners = CornerSources::from_vertex_loops(mesh, loops);
     let (u, v) = plane_basis(normalize(fill_normal));
     let proj = |p: Point3| -> [f64; 2] { [dot(p, u) as f64, dot(p, v) as f64] };
     let pts: Vec<Vec<[f64; 2]>> = loops
@@ -131,6 +133,7 @@ pub(crate) fn fill_loops_with(
             match mesh.add_face(&loops[o]) {
                 Ok(f) => {
                     inherit_face_layers(mesh, f);
+                    corners.apply(mesh, f);
                     out.faces.push(f);
                 }
                 Err(_) => out.unfilled += 1,
@@ -198,6 +201,7 @@ pub(crate) fn fill_loops_with(
             match mesh.add_face(&t.map(VertId::new)) {
                 Ok(f) => {
                     inherit_face_layers(mesh, f);
+                    corners.apply(mesh, f);
                     out.faces.push(f);
                 }
                 Err(_) => {
@@ -214,6 +218,143 @@ pub(crate) fn fill_loops_with(
         }
     }
     out
+}
+
+/// Corner values (UVs, colours) for faces added over open boundary loops,
+/// as Blender's Make Face takes them from the faces around: a new face's
+/// corner on a loop edge gets the value the old face across that edge has
+/// at the same vertex (so each side of a UV seam keeps its side's value);
+/// other corners at a loop vertex take the old face across the loop edge
+/// leaving the vertex. New vertices (a grid's inside, a fan's centre)
+/// blend their source vertices' values with the weights their positions
+/// use. Empty, and free, when the mesh has no corner layers.
+#[derive(Debug, Default)]
+pub(crate) struct CornerSources {
+    /// `(vertex, corner half-edge)`, sorted by vertex (first source kept).
+    src: Vec<(u32, u32)>,
+    /// Faces in slots below this existed before the fill (new faces are
+    /// appended).
+    old_faces: u32,
+}
+
+impl CornerSources {
+    /// Sources for the vertices of the boundary loops through `loops`
+    /// (boundary half-edges), taken before any face is added over them.
+    pub(crate) fn from_loops(mesh: &Mesh, loops: impl IntoIterator<Item = HalfEdgeId>) -> Self {
+        let mut src = Vec::new();
+        let old_faces = mesh.face_slots() as u32;
+        if mesh.cattrs.layers.is_empty() {
+            return Self { src, old_faces };
+        }
+        for h0 in loops {
+            for h in mesh.loop_halfedges(h0) {
+                let t = h.twin();
+                if mesh.face(t).is_some() {
+                    // `next(t)` leaves `from(h)` inside the old face.
+                    src.push((mesh.from_vertex(h).0, mesh.next(t).0));
+                }
+            }
+        }
+        src.sort_by_key(|&(v, _)| v);
+        src.dedup_by_key(|&mut (v, _)| v);
+        Self { src, old_faces }
+    }
+
+    /// Sources for loops given as vertex lists in boundary-loop order.
+    pub(crate) fn from_vertex_loops(mesh: &Mesh, loops: &[Vec<VertId>]) -> Self {
+        if mesh.cattrs.layers.is_empty() {
+            return Self::default();
+        }
+        let hs = loops.iter().filter_map(|l| {
+            let (a, b) = (*l.first()?, *l.get(1)?);
+            mesh.vertex_outgoing(a)
+                .find(|&h| mesh.is_boundary_halfedge(h) && mesh.to_vertex(h) == b)
+        });
+        let hs: Vec<HalfEdgeId> = hs.collect();
+        Self::from_loops(mesh, hs)
+    }
+
+    fn get(&self, v: u32) -> Option<u32> {
+        self.src
+            .binary_search_by_key(&v, |&(x, _)| x)
+            .ok()
+            .map(|i| self.src[i].1)
+    }
+
+    fn is_old(&self, mesh: &Mesh, h: HalfEdgeId) -> bool {
+        mesh.face(h).is_some_and(|f| f.0 < self.old_faces)
+    }
+
+    /// The source of corner `h` of a new face: the old face across `h`'s
+    /// own edge, else across the edge before it (so each side of a UV seam
+    /// keeps its side's value), else the vertex's source.
+    fn source(&self, mesh: &Mesh, h: HalfEdgeId) -> Option<u32> {
+        let t = h.twin();
+        if self.is_old(mesh, t) {
+            return Some(mesh.next(t).0);
+        }
+        let p = mesh.prev(h).twin();
+        if self.is_old(mesh, p) {
+            return Some(p.0);
+        }
+        self.get(mesh.from_vertex(h).0)
+    }
+
+    /// Sets every corner of `f` whose vertex has a source.
+    pub(crate) fn apply(&self, mesh: &mut Mesh, f: FaceId) {
+        if self.src.is_empty() {
+            return;
+        }
+        let hs: Vec<HalfEdgeId> = mesh.face_halfedges(f).collect();
+        for h in hs {
+            if let Some(s) = self.source(mesh, h) {
+                for (_, d) in &mut mesh.cattrs.layers {
+                    d.copy_value(s as usize, h.index());
+                }
+            }
+        }
+    }
+
+    /// Sets the corners of `f` at new vertices: `blend(v)` gives the
+    /// source vertices and weights of vertex `v`, or `None` for vertices
+    /// that have a source of their own.
+    pub(crate) fn apply_blended(
+        &self,
+        mesh: &mut Mesh,
+        f: FaceId,
+        blend: &dyn Fn(u32) -> Option<Vec<(u32, f32)>>,
+    ) {
+        if self.src.is_empty() {
+            return;
+        }
+        let hs: Vec<HalfEdgeId> = mesh.face_halfedges(f).collect();
+        for h in hs {
+            let v = mesh.from_vertex(h).0;
+            if let Some(s) = self.source(mesh, h) {
+                for (_, d) in &mut mesh.cattrs.layers {
+                    d.copy_value(s as usize, h.index());
+                }
+                continue;
+            }
+            let Some(ws) = blend(v) else { continue };
+            let dst = h.index();
+            for (_, d) in &mut mesh.cattrs.layers {
+                let mut acc = 0.0f32;
+                for &(sv, w) in &ws {
+                    let Some(s) = self.get(sv) else { continue };
+                    if w <= 0.0 {
+                        continue;
+                    }
+                    acc += w;
+                    if acc == w {
+                        d.copy_value(s as usize, dst);
+                    } else {
+                        super::util::lerp_value(d, dst, s as usize, w / acc, dst);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Copies the face layers of the face across one of `f`'s edges (the first

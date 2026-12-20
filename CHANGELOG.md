@@ -24,22 +24,42 @@ For game code written against rc.1, the short upgrade guide is
   with a band of faces, like Blender's Bridge Edge Loops: equal loops get
   quads at the closest rotation (`twist` shifts it) and `cuts` straight
   rings between them; unequal loops are zipped by arc length into quads and
-  triangles. Bench row `bridge_sphere_band`.
-- **`fill`** (command, `ops::fill_holes`): close open loops with one n-gon
-  each (Make Face) or triangles with beauty flips (Fill); loops inside
-  others stay holes. **`grid_fill`** (command, `ops::grid_fill`): a quad
+  triangles. With `faces` (or the face selection when the object does not
+  have exactly two open loops; `ops::bridge_faces`), two face regions are
+  deleted and their holes bridged, as Blender does with faces selected (a
+  tunnel, a handle); regions that are not two one-loop patches inside the
+  surface are refused with the mesh unchanged. Band corners take the UVs
+  of the faces beside the loops edge by edge (each side of a seam keeps
+  its own), cut rings interpolate. Bench rows `bridge_sphere_band`,
+  `bridge_faces_cube`.
+- **`fill`** (command, `ops::fill_holes`, `ops::fill_fan`): close open
+  loops with one n-gon each (Make Face), triangles with beauty flips
+  (Fill; loops inside others stay holes) or `mode: "fan"`, triangles
+  around a new vertex at each loop's mean (Make Face then Poke). New
+  corners take the UVs and colours of the faces around the loop (as Make
+  Face does), also for bisect's cap and grid fill; a fan centre or grid
+  inside blends them. **`grid_fill`** (command, `ops::grid_fill`): a quad
   grid over one even loop (Coons patch between four sides of `span` and
   `n/2 - span` edges), like Blender's Grid Fill. Bench rows
   `fill_ngon_open_sphere`, `fill_beauty_open_sphere`,
-  `grid_fill_open_sphere` (input generator `uv_sphere_cut`).
+  `fill_fan_open_sphere`, `grid_fill_open_sphere` (input generator
+  `uv_sphere_cut`).
 - **`dissolve`** (command, `ops::dissolve_faces` / `dissolve_edges` /
   `dissolve_verts`): merge connected faces into one face over their
   outline, merge the faces on both sides of edges, or remove vertices
   (fans merge; two-edge vertices leave their faces' outlines); UVs stay on
   their corners. **`limited_dissolve`** (command, `ops::limited_dissolve`):
   merge faces flat to within an angle and drop straight two-edge vertices.
-  Bench rows `dissolve_faces_grid`, `dissolve_edges_grid`,
-  `dissolve_verts_grid`, `limited_dissolve_cube`.
+  Remaining corners keep their UVs and colours, merged faces the lowest
+  face's material, removed vertices take their layers and weights with
+  them (command docs, "What happens to the layers"). Bench rows
+  `dissolve_faces_grid`, `dissolve_edges_grid`, `dissolve_verts_grid`,
+  `limited_dissolve_cube`, `limited_dissolve_terrain`.
+- These edit ops have a determinism case (`edit/ops` in
+  `tests/determinism.rs` and `bench-weights --det-hash`: the same bits
+  native and wasm32, with and without rayon) and a fuzz target (`cut`:
+  bisect, fills, bridges and dissolves on small primitives; the budget
+  predictors are upper bounds, refusals leave the mesh unchanged).
 
 - **Faster, bounded rest exclusion; `self_exclusion` and `untangle` in `cloth_simulate` and the browser runtime** (the ring exclusion, the default, is unchanged bit for bit; every pinned hash, `cloth/crease` included, is unchanged). With `SelfExclusion::Rest`, self-collision now finds its candidate lists at half a contact edge of margin (`REST_MARGIN_EDGES`; two with the rings; a push is still capped at two), so the lists are short and rebuilt more often, and keeps at most 64 candidate triangles a vertex, the nearest at each build (`SELF_REST_CANDIDATES`), so memory and work are bounded on any mesh. On the crease benchmark (`bench-weights --crease`, one boat VM, native and wasm32-wasip1 paired, 1-minute load at most 1.00 at each timed start) the rest exclusion's drape took 149.3 -> 76.5 ms a frame on the dress-form T-shirt (wasm 194.9 -> 93.3; the rings 65.7 / 81.9: 1.16 / 1.14x) and 69.0 -> 34.6 on the sheet over a sphere (wasm 81.1 -> 46.3; rings 23.7 / 30.4: 1.46 / 1.52x), with the same crossings on every case (shirt and sheet 0, capsule shirt and sleeve 0, the slumped tube 21,081) and the same final positions on all but the dress-form shirt (its max strain 0.2421 -> 0.2420). Its memory: 845 to 1,045 bytes per vertex on sheets, a crushed sphere and a strap (the rings 1,045 to 2,425), 2,201 on a capped 4000-segment cone (a vertex at the cap), within `CLOTH_SELF_REST_BYTES_PER_VERTEX` now on every case measured. Where more than 64 triangles are within reach of a vertex (many layers meeting, or a mesh far finer along one direction than its contact distance) the farther ones are not contacts until the next build. Self-collision's solve also caches each triangle's normal within a substep and skips pairs well off the plane early (same bits); the cache costs memory with either exclusion, the rings included (positions unchanged): about 60 to 130 bytes per vertex more at the peak on the measured cases (rings 1,426 to 1,480 on the sheets, 2,426 on the crushed sphere, 998 on the 6000-gon, 1,045 on the strap), still within `CLOTH_SELF_BYTES_PER_VERTEX`. A pair the cap leaves out loses its side history, so a crossing made while it is out can be kept as its side at the next build. `cloth_simulate` takes `self_exclusion` (`rings` | `rest`) and `untangle: true` (after the run; reply `cloth.untangle {before, before_complete, after, complete, rounds, moved, max_move}` and a warning if crossings are left), both charged to its work and memory budgets (`budget::self_rest_work`, `self_rest_bytes`, `untangle_bytes`; a memory or work refusal names `self_exclusion`, `untangle` or `check_crossings` when theirs is the largest extra, and its hint says how to leave it off). With `untangle`, `at_rest`, `rest_frame` and `rms_speed` still describe the run before it (the untangle stops the vertices it moves, which a later run starts from), so a settled drape is not reported, or warned about, as still moving; `self_exclusion` with `self_collision` off warns that it does nothing. The browser runtime's `meshforge.cloth()` takes `selfExclusion` and its cloth has `untangle(opts)` (camelCase options, queued after the steps called before it; CPU backend only), with types. The wasm engine's `untangle` is refused (field `mesh`) when its copies would take the cloth past the memory budget. `ClothSim::untangle` now also resets `run`'s substep rest count when it moves the cloth.
 

@@ -1925,10 +1925,11 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "bridge",
-        summary: "Joins two open boundary loops with a band of faces (Blender's Bridge Edge Loops), oriented like the faces beside the first loop; equal loops get quads paired at the closest rotation (cuts adds rings between them), unequal loops quads and triangles. Selects the band.",
+        summary: "Joins two open boundary loops (or the holes left by deleting two face regions, given as faces) with a band of faces (Blender's Bridge Edge Loops), oriented like the faces beside the first loop; equal loops get quads paired at the closest rotation (cuts adds rings between them), unequal loops quads and triangles. Selects the band.",
         fields: &[
             OBJECT,
             Field::opt("loops", "int[2]", "A vertex id on each loop; default: the object's two open loops (an error if it has another number)."),
+            Field::opt("faces", "int[]", "Instead of loops: faces forming two regions, deleted and their holes bridged (a tunnel through a box)."),
             Field::opt("cuts", "int", "Rings added between the loops (equal vertex counts only).").def("0").range(0.0, 64.0),
             Field::opt("twist", "int", "Extra rotation of the pairing, in vertices (fixes a twisted band)."),
         ],
@@ -1936,11 +1937,11 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         op: "fill",
-        summary: "Closes open boundary loops with faces (Blender's Make Face / Fill): one n-gon per loop by default, or triangles (beauty: even shapes); loops inside other loops stay open as holes. Selects the new faces.",
+        summary: "Closes open boundary loops with faces (Blender's Make Face / Fill): one n-gon per loop by default, triangles (beauty: even shapes; loops inside other loops stay holes) or a fan around a new centre vertex. Corners take the UVs of the faces around. Selects the new faces.",
         fields: &[
             OBJECT,
             Field::opt("loops", "int[]", "A vertex id on each loop to fill; default: every open loop."),
-            Field::opt("mode", "string", "ngon (one face per loop) or triangles.").def("\"ngon\"").enums(&["ngon", "triangles"]),
+            Field::opt("mode", "string", "ngon (one face per loop), triangles, or fan (triangles around a new centre vertex).").def("\"ngon\"").enums(&["ngon", "triangles", "fan"]),
             Field::opt("beauty", "bool", "With triangles: flip diagonals towards even triangles.").def("true"),
         ],
         example: r#"{"op":"fill","object":"pot","loops":[0],"mode":"triangles"}"#,

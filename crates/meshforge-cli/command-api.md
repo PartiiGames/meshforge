@@ -4016,13 +4016,21 @@ outside ±1e9, or a `threshold` outside 0..=1e9.
 
 Joins two open boundary loops with a band of faces, like Blender's Bridge
 Edge Loops. Name the loops by a vertex on each (`"loops":[a, b]`), or leave
-it out when the object has exactly two open loops. The band is oriented
+it out when the object has exactly two open loops. With `faces` (or, when
+neither is given and the object does not have exactly two open loops, the
+face selection), the faces must form two separate regions, each a patch
+inside the surface with a one-loop outline: both are deleted (with their
+inner vertices) and the two holes are bridged, as Blender's Bridge Edge
+Loops does with faces selected (a tunnel through a box, a handle). The band is oriented
 like the faces beside the first loop, so a tube cut in two closes again
 with outward normals. Loops with the same vertex count get quads, paired at
 the rotation with the least summed distance (`twist` shifts it); `cuts`
 adds that many rings between them, by straight interpolation. Loops of
 different sizes are zipped by arc length into quads and triangles (no
-cuts). The band is selected.
+cuts). The band is selected. Its corners take the UVs (and other corner
+values) of the faces beside the loops, edge by edge, so each side of a UV
+seam keeps its own; corners on cut rings interpolate between the two
+loops'.
 
 ```json
 [
@@ -4038,25 +4046,46 @@ cuts). The band is selected.
 ]
 ```
 
+```json
+[
+  {"op":"create_primitive","kind":"cube","name":"block","size":2},
+  {"op":"subdivide","object":"block","levels":2},
+  {"op":"select","object":"block","select":{"in_box":{"min":[-0.4,-5,-0.4],"max":[0.4,5,0.4]}}},
+  {"op":"bridge","object":"block","cuts":2}
+]
+```
+
 Errors: `invalid_argument` for `loops` (a vertex not on an open loop, both
-on one loop, or no `loops` while the object has other than two open
-loops) and `cuts` (above 64, or with loops of different sizes).
+on one loop, or neither loops nor a face selection while the object has
+other than two open loops), `faces` (given with `loops`; not two regions;
+a region touching an open edge, ringing a hole or touching itself) and
+`cuts` (above 64, or with loops of different sizes); `face_not_found`
+for a face id that is not alive.
 
 ### fill
 
 Closes open boundary loops with faces, like Blender's Make Face (one
 n-gon per loop, the default) or Fill (`"mode":"triangles"`, with `beauty`,
-default true, flipping diagonals towards even triangles). `loops` names a
-vertex on each loop to fill; without it every open loop is filled. Loops
-inside other loops (seen along their combined normal) stay open as holes
-in the face around them. New faces copy the material of the face beside
-them and are selected.
+default true, flipping diagonals towards even triangles), or with a fan
+of triangles around a new vertex at the mean of each loop
+(`"mode":"fan"`, Blender's Make Face then Poke). `loops` names a vertex
+on each loop to fill; without it every open loop is filled. With `ngon`
+and `triangles`, loops inside other loops (seen along their combined
+normal) stay open as holes in the face around them; `fan` fills every
+loop on its own. New faces copy the material of the face beside them and
+are selected. Their corners take the UVs (and other corner values) of the
+faces around the loop, edge by edge (as Make Face does); a fan's centre
+corners take the mean of the loop's.
 
 ```json
 [
   {"op":"create_primitive","kind":"cylinder","name":"planter","capped":false},
   {"op":"fill","object":"planter","loops":[0],"mode":"triangles"}
 ]
+```
+
+```json
+{"op":"fill","object":"planter","mode":"fan"}
 ```
 
 Warnings: no open loops (nothing changed); loops that could not be
@@ -4070,7 +4099,10 @@ loop needs an even number of vertices `n`; it is split into four sides of
 vertices along the loop, and the inside is a smooth (Coons) patch between
 the sides: flat for a flat loop. `span` defaults to a quarter of the loop
 (a square grid on a round hole). `loop_vertex` picks the loop; without it
-the object must have exactly one open loop. The grid is selected.
+the object must have exactly one open loop. The grid is selected. Corners
+on the loop take the UVs of the faces around it; inner corners blend
+them like the positions (a UV seam that crosses the hole is not kept
+inside it).
 
 ```json
 {"op":"grid_fill","object":"planter","span":4}
@@ -4092,10 +4124,16 @@ Blender's Dissolve Faces / Edges / Vertices. Give one of:
   each vertex merge into one face without it; a vertex with only two
   edges is taken out of its faces' outlines instead (its edges join).
 
-UVs stay on their corners; merged faces keep the first face's material
-and are selected. A group whose outline is not a single loop (a ring
-around a hole) and boundary vertices are left as they were, with a
-warning.
+What happens to the layers: a merged face keeps the corners of the
+outline it is made of, so UVs, corner colours and custom normals stay as
+they were on every corner that remains (no new UVs are made, so a merged
+face that spans a UV seam keeps the seam on its outline); corners at
+removed vertices go with them. The merged face takes the face layers
+(material) of the lowest-id face of its group. Removed vertices take
+their vertex layers and skin weights with them; vertices that stay keep
+theirs. Merged faces are selected. A group whose outline is not a single
+loop (a ring around a hole) and boundary vertices are left as they were,
+with a warning.
 
 ```json
 [
@@ -4117,7 +4155,9 @@ Merges neighbouring faces that are flat to within `angle_deg` (default 5)
 and removes two-edge vertices that lie within that angle of a straight
 line, like Blender's Limited Dissolve: a subdivided box becomes a box of
 6 faces again, flat areas of scans and boolean results become single
-faces.
+faces. Open boundary edges are never dissolved (Blender's "All
+Boundaries" off); straight two-edge vertices go wherever they are, on
+open boundaries too. Layers are kept as `dissolve` keeps them.
 
 ```json
 [

@@ -1,6 +1,7 @@
 //! Filling open boundary loops: `fill_holes` (one n-gon per loop, or
 //! triangles with optional beauty flips, nested loops as holes; Blender's
-//! Fill / Make Face) and `grid_fill` (a quad grid over one loop; Blender's
+//! Fill / Make Face), `fill_fan` (a triangle fan around a centre vertex per
+//! loop) and `grid_fill` (a quad grid over one loop; Blender's
 //! Grid Fill), written from the Blender manual.
 //!
 //! Grid fill splits a loop of `2 (a + b)` vertices into four sides of `a`,
@@ -9,8 +10,13 @@
 //! Coons patch of the four sides, so a planar loop gives a planar grid and
 //! a curved loop a smooth patch. Vertex layers and skin weights of inner
 //! vertices blend the four side points the same way.
+//!
+//! Corner layers (UVs, colours): a new face's corner at a loop vertex takes
+//! the value of the old face across the boundary edge leaving that vertex
+//! (as Blender's Make Face copies from the faces around); corners at new
+//! vertices blend those values with the vertex's position weights.
 
-use super::fill_loops::{fill_loops_with, inherit_face_layers, FillStyle};
+use super::fill_loops::{fill_loops_with, inherit_face_layers, CornerSources, FillStyle};
 use super::util::{blend_weights, lerp_value};
 use crate::handles::{FaceId, HalfEdgeId, VertId};
 use crate::math::{add, cross, scale, sub, Point3, Vec3};
@@ -112,6 +118,85 @@ pub fn fill_holes(
     })
 }
 
+/// Closes each boundary loop through `loops` (one boundary half-edge per
+/// loop; duplicates ignored) with a triangle fan around a new centre
+/// vertex at the mean of the loop's vertices (Blender's Make Face then
+/// Poke with the median centre). Each loop is fanned on its own: loops
+/// inside others are not kept as holes. The centre's vertex layers, skin
+/// weights and corner layers are the loop's mean; loops of fewer than 3
+/// vertices are counted in `unfilled`.
+pub fn fill_fan(mesh: &mut Mesh, loops: &[HalfEdgeId]) -> Result<FillResult, FillError> {
+    let mut ls: Vec<(HalfEdgeId, Vec<VertId>)> = Vec::new();
+    for &h in loops {
+        let l = loop_of(mesh, h)?;
+        if ls
+            .iter()
+            .any(|(s, _)| mesh.loop_halfedges(h).any(|x| x == *s))
+        {
+            continue;
+        }
+        ls.push((h, l));
+    }
+    let corners = CornerSources::from_loops(mesh, ls.iter().map(|(h, _)| *h));
+    let mut res = FillResult::default();
+    for (_, l) in &ls {
+        let n = l.len();
+        if n < 3 {
+            res.unfilled += 1;
+            continue;
+        }
+        // f64 mean in loop order: the same on every target.
+        let mut c = [0.0f64; 3];
+        for &v in l {
+            let p = mesh.position(v);
+            for k in 0..3 {
+                c[k] += p[k] as f64;
+            }
+        }
+        let c = c.map(|x| (x / n as f64) as f32);
+        let w = 1.0 / n as f32;
+        let srcs: Vec<(u32, f32)> = l.iter().map(|v| (v.0, w)).collect();
+        let m = mesh.add_vertex(c).0;
+        for (_, d) in &mut mesh.vattrs.layers {
+            for (k, &(s, _)) in srcs.iter().enumerate() {
+                if k == 0 {
+                    d.copy_value(s as usize, m as usize);
+                } else {
+                    lerp_value(d, m as usize, s as usize, 1.0 / (k + 1) as f32, m as usize);
+                }
+            }
+        }
+        if let Some(sw) = &mut mesh.weights {
+            let (buf, k) = blend_weights(sw, &srcs);
+            sw.set(m as usize, &buf[..k as usize]).expect("valid blend");
+        }
+        res.new_vertices.push(VertId(m));
+        for i in 0..n {
+            let t = [l[i], l[(i + 1) % n], VertId(m)];
+            match mesh.add_face(&t) {
+                Ok(f) => {
+                    inherit_face_layers(mesh, f);
+                    corners.apply_blended(mesh, f, &|v| (v == m).then(|| srcs.clone()));
+                    res.faces.push(f);
+                }
+                Err(_) => {
+                    // Not expected (the loop is open and the centre new);
+                    // undo this loop's fan.
+                    let k = res.faces.len() - i;
+                    for f in res.faces.drain(k..) {
+                        let _ = mesh.delete_face(f, false);
+                    }
+                    let _ = mesh.delete_isolated_vertex(VertId(m));
+                    res.new_vertices.pop();
+                    res.unfilled += 1;
+                    break;
+                }
+            }
+        }
+    }
+    Ok(res)
+}
+
 /// Fills the boundary loop through `h` with an `a x b` quad grid, `a` =
 /// `span` (default: a quarter of the loop, rounded down, at least 1),
 /// sides starting `offset` vertices after `h`'s origin.
@@ -150,6 +235,9 @@ pub fn grid_fill(
         return Err(FillError::Topology);
     }
     let mut res = FillResult::default();
+    let corners = CornerSources::from_loops(mesh, [h]);
+    // Source vertices and weights of each inner vertex (for corner layers).
+    let mut inner_src: Vec<Vec<(u32, f32)>> = Vec::new();
     let mut g = vec![0u32; (a + 1) * (b + 1)];
     let p = |m: &Mesh, v: u32| -> Point3 { m.pos[v as usize] };
     for j in 0..=b {
@@ -204,6 +292,7 @@ pub fn grid_fill(
                 sw.set(m as usize, &buf[..k as usize]).expect("valid blend");
             }
             res.new_vertices.push(VertId(m));
+            inner_src.push(srcs.to_vec());
             g[j * (a + 1) + i] = m;
         }
     }
@@ -218,6 +307,11 @@ pub fn grid_fill(
             match mesh.add_face(&q.map(VertId)) {
                 Ok(f) => {
                     inherit_face_layers(mesh, f);
+                    let first = res.new_vertices.first().map_or(u32::MAX, |v| v.0);
+                    corners.apply_blended(mesh, f, &|v| {
+                        v.checked_sub(first)
+                            .and_then(|k| inner_src.get(k as usize).cloned())
+                    });
                     res.faces.push(f);
                 }
                 Err(_) => {

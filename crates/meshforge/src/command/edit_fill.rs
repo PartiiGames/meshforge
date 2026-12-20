@@ -3,8 +3,17 @@
 use super::edit_ops::{failed, OpOutcome};
 use super::types::*;
 use super::{select, Saved, Session};
-use crate::handles::{HalfEdgeId, VertId};
-use crate::ops::{bridge_loops, fill_holes, grid_fill, BridgeOptions, MAX_BRIDGE_CUTS};
+use crate::handles::{FaceId, HalfEdgeId, VertId};
+use crate::ops::{
+    bridge_faces, bridge_loops, fill_fan, fill_holes, grid_fill, BridgeError, BridgeOptions,
+    MAX_BRIDGE_CUTS,
+};
+
+/// What `bridge` joins, resolved before the edit.
+enum BridgeTarget {
+    Loops(HalfEdgeId, HalfEdgeId),
+    Faces(Vec<FaceId>),
+}
 use crate::Mesh;
 
 /// One boundary half-edge per open loop, in slot order.
@@ -44,32 +53,19 @@ impl Session {
             Command::Bridge {
                 object,
                 loops,
+                faces,
                 cuts,
                 twist,
             } => {
                 let idx = self.require(&object)?;
-                let o = &self.objects[idx];
-                let (a, b) = match loops {
-                    Some([va, vb]) => (
-                        loop_at(&o.mesh, &o.name, "loops", va)?,
-                        loop_at(&o.mesh, &o.name, "loops", vb)?,
-                    ),
-                    None => {
-                        let l = open_loops(&o.mesh);
-                        if l.len() != 2 {
-                            return Err(CommandError::invalid_with(
-                                "loops",
-                                format!(
-                                    "the object has {} open loops; say which two to join",
-                                    l.len()
-                                ),
-                                "[vertex on loop A, vertex on loop B]",
-                                "give loops: [a, b] with one vertex id on each loop",
-                            ));
-                        }
-                        (l[0], l[1])
-                    }
-                };
+                if loops.is_some() && faces.is_some() {
+                    return Err(CommandError::invalid_with(
+                        "faces",
+                        "give loops or faces, not both",
+                        "loops: [a, b], or faces: [...]",
+                        "loops joins two open boundaries; faces deletes two face regions and joins the holes",
+                    ));
+                }
                 let cuts = cuts.unwrap_or(0);
                 if cuts > MAX_BRIDGE_CUTS {
                     return Err(CommandError::invalid_with(
@@ -83,17 +79,75 @@ impl Session {
                     cuts,
                     twist: twist.unwrap_or(0),
                 };
+                let o = &self.objects[idx];
+                let target = match (loops, faces) {
+                    (Some([va, vb]), _) => BridgeTarget::Loops(
+                        loop_at(&o.mesh, &o.name, "loops", va)?,
+                        loop_at(&o.mesh, &o.name, "loops", vb)?,
+                    ),
+                    (None, Some(fs)) => BridgeTarget::Faces(
+                        self.resolve_faces(idx, Some(fs))?
+                            .into_iter()
+                            .map(FaceId::new)
+                            .collect(),
+                    ),
+                    (None, None) => {
+                        let l = open_loops(&o.mesh);
+                        let sel_faces =
+                            o.selection.domain == super::Domain::Faces && !o.selection.is_empty();
+                        if l.len() == 2 {
+                            BridgeTarget::Loops(l[0], l[1])
+                        } else if sel_faces {
+                            BridgeTarget::Faces(
+                                o.selection.ids.iter().map(|&f| FaceId::new(f)).collect(),
+                            )
+                        } else {
+                            return Err(CommandError::invalid_with(
+                                "loops",
+                                format!(
+                                    "the object has {} open loops and no face selection; say which two loops to join, or which faces to bridge",
+                                    l.len()
+                                ),
+                                "[vertex on loop A, vertex on loop B], or faces",
+                                "give loops: [a, b] with one vertex id on each loop, or faces: two regions to tunnel between",
+                            ));
+                        }
+                    }
+                };
+                let field = if matches!(target, BridgeTarget::Faces(_)) {
+                    "faces"
+                } else {
+                    "loops"
+                };
                 self.run_edit(tx, op, idx, |m| {
-                    let r = bridge_loops(m, a, b, &opts).map_err(|e| match e {
-                        crate::ops::BridgeError::Cuts => CommandError::invalid_with(
+                    let r = match &target {
+                        BridgeTarget::Loops(a, b) => bridge_loops(m, *a, *b, &opts),
+                        BridgeTarget::Faces(fs) => bridge_faces(m, fs, &opts),
+                    }
+                    .map_err(|e| match e {
+                        BridgeError::Cuts => CommandError::invalid_with(
                             "cuts",
                             "cuts need two loops with the same vertex count",
                             "0 for loops of different sizes",
                             "drop cuts, or loop_cut the band afterwards",
                         ),
-                        crate::ops::BridgeError::SameLoop => {
+                        BridgeError::SameLoop => {
                             CommandError::invalid("loops", "both vertices are on the same loop")
                         }
+                        e @ (BridgeError::Regions(_) | BridgeError::Outline) => {
+                            CommandError::invalid_with(
+                                "faces",
+                                e.to_string(),
+                                "two separate face regions, each a patch inside the surface",
+                                "select two patches that do not touch each other or an open edge (e.g. a face on each side of a box)",
+                            )
+                        }
+                        BridgeError::Topology => CommandError::invalid_with(
+                            field,
+                            e.to_string(),
+                            "two loops that share no vertex",
+                            "pick loops or regions further apart",
+                        ),
                         e => failed("bridge", e),
                     })?;
                     Ok(OpOutcome {
@@ -128,13 +182,19 @@ impl Session {
                     return Ok(res);
                 }
                 let tri = mode == Some(FillMode::Triangles);
+                let fan = mode == Some(FillMode::Fan);
                 let beauty = beauty.unwrap_or(true);
                 self.run_edit(tx, op, idx, |m| {
-                    let r = fill_holes(m, &hs, tri, tri && beauty).map_err(|e| failed("fill", e))?;
+                    let r = if fan {
+                        fill_fan(m, &hs)
+                    } else {
+                        fill_holes(m, &hs, tri, tri && beauty)
+                    }
+                    .map_err(|e| failed("fill", e))?;
                     let mut warnings = Vec::new();
                     if r.unfilled > 0 {
                         warnings.push(format!(
-                            "fill: {} loop(s) could not be filled (a loop touching itself, or a hole outside every outline)",
+                            "fill: {} loop(s) could not be filled (a loop touching itself, fewer than 3 vertices, or a hole outside every outline)",
                             r.unfilled
                         ));
                     }
