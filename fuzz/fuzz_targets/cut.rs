@@ -21,6 +21,26 @@ use meshforge::{EdgeId, FaceId, VertId};
 
 const MAX_FACES: usize = 20_000;
 
+/// The mesh as OBJ text (positions round-trip exactly).
+fn obj(m: &meshforge::Mesh) -> String {
+    use std::fmt::Write;
+    let mut t = String::new();
+    let mut idx = vec![0usize; m.vertices().map(|v| v.index() + 1).max().unwrap_or(0)];
+    for (i, v) in m.vertices().enumerate() {
+        idx[v.index()] = i + 1;
+        let p = m.position(v);
+        let _ = writeln!(t, "v {:?} {:?} {:?}", p[0], p[1], p[2]);
+    }
+    for f in m.faces() {
+        t.push('f');
+        for v in m.face_vertices(f) {
+            let _ = write!(t, " {}", idx[v.index()]);
+        }
+        t.push('\n');
+    }
+    t
+}
+
 /// True if every face lies in its own plane (within 1e-6 of the mesh size).
 fn planar(m: &meshforge::Mesh) -> bool {
     let s = m
@@ -189,6 +209,9 @@ fuzz_target!(|data: &[u8]| {
             };
             let pred = predict_bisect_faces(&m, point, normal, &o);
             let what = format!("step {step} bisect {o:?} {point:?} {normal:?}");
+            // The mesh before the cut, for the volume message (a unit test
+            // can be built from it).
+            let before = (closed && side == 0 && flat).then(|| m.clone());
             match bisect(&mut m, point, normal, &o) {
                 Ok(r) => {
                     check_mesh(&m, &what);
@@ -206,7 +229,8 @@ fuzz_target!(|data: &[u8]| {
                         let v = volume(&m);
                         assert!(
                             (v - vol).abs() <= 1e-3 * vol.abs() + 1e-4 * (s as f64).powi(3),
-                            "{what}: volume {vol} -> {v}"
+                            "{what}: volume {vol} -> {v}\nmesh before:\n{}",
+                            before.as_ref().map(obj).unwrap_or_default()
                         );
                     }
                     if closed
