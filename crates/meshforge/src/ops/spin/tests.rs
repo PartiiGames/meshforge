@@ -1,0 +1,148 @@
+use super::*;
+
+fn quad_at(x0: f32) -> Mesh {
+    // A unit quad in XY facing +Z, x from x0 to x0 + 1, y -0.5..0.5.
+    let mut m = Mesh::grid(1, 1, 1.0, 1.0);
+    for p in m.positions_mut() {
+        p[0] += x0 + 0.5;
+    }
+    m
+}
+
+fn volume(m: &Mesh) -> f64 {
+    m.to_triangles()
+        .iter()
+        .map(|t| {
+            let [a, b, c] = t.map(|v| m.positions()[v as usize].map(|x| x as f64));
+            (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+                + a[2] * (b[0] * c[1] - b[1] * c[0]))
+                / 6.0
+        })
+        .sum()
+}
+
+fn opts(angle: f32, steps: u32) -> SpinOptions {
+    SpinOptions {
+        angle_deg: angle,
+        steps,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn full_turn_of_a_loose_quad_is_a_closed_outward_ring() {
+    let mut m = quad_at(1.0);
+    let r = spin(&mut m, &[FaceId(0)], &opts(360.0, 8)).unwrap();
+    m.validate().unwrap();
+    assert!(r.joined && r.flipped && !r.start_cap);
+    assert_eq!((m.num_vertices(), m.num_faces()), (32, 32));
+    assert_eq!(r.walls, 32);
+    assert!(r.end_faces.is_empty());
+    assert!(m.boundary_loops().is_empty());
+    assert_eq!(m.euler_characteristic(), 0);
+    // An octagonal square ring around Y, major radius 1.5: area x the
+    // octagon's centroid path (1.5 x 8 sin(pi/8) ... between 8.4 and 9.5).
+    let v = volume(&m);
+    assert!(v > 8.0 && v < 9.5, "{v}");
+}
+
+#[test]
+fn partial_spin_gets_both_caps() {
+    let mut m = quad_at(1.0);
+    let r = spin(&mut m, &[FaceId(0)], &opts(90.0, 4)).unwrap();
+    m.validate().unwrap();
+    assert!(!r.joined && r.start_cap);
+    assert_eq!((m.num_vertices(), m.num_faces()), (20, 18));
+    assert!(m.boundary_loops().is_empty());
+    assert_eq!(m.euler_characteristic(), 2);
+    assert!(volume(&m) > 0.0);
+    assert_eq!(r.end_faces.len(), 1);
+    // The end cap is the quad turned 90 degrees about +Y: x -> -z.
+    let c = m.face_centroid(r.end_faces[0]);
+    assert!(c[0].abs() < 1e-5 && (c[2] + 1.5).abs() < 1e-5, "{c:?}");
+    // The other direction too.
+    let mut n = quad_at(1.0);
+    let r = spin(&mut n, &[FaceId(0)], &opts(-90.0, 4)).unwrap();
+    n.validate().unwrap();
+    assert!(!r.flipped);
+    assert!(n.boundary_loops().is_empty());
+    assert!(volume(&n) > 0.0);
+}
+
+#[test]
+fn profile_on_the_axis_closes_into_a_cylinder() {
+    let mut m = quad_at(0.0);
+    let r = spin(&mut m, &[FaceId(0)], &opts(360.0, 8)).unwrap();
+    m.validate().unwrap();
+    assert_eq!(r.on_axis, 2);
+    assert_eq!((m.num_vertices(), m.num_faces()), (18, 24));
+    assert!(m.boundary_loops().is_empty());
+    assert_eq!(m.euler_characteristic(), 2);
+    let v = volume(&m);
+    // An octagonal prism of circumradius 1, height 1: 2 sqrt 2.
+    assert!((v - 2.0 * 2f64.sqrt()).abs() < 1e-4, "{v}");
+}
+
+#[test]
+fn attached_region_stays_attached() {
+    let mut m = Mesh::grid(2, 1, 2.0, 1.0);
+    let r = spin(&mut m, &[FaceId(1)], &opts(90.0, 3)).unwrap();
+    m.validate().unwrap();
+    assert!(!r.start_cap && !r.flipped && !r.joined);
+    assert_eq!((m.num_vertices(), m.num_faces()), (12, 11));
+    assert_eq!(m.boundary_loops().len(), 1);
+    assert!(r.face_map[0].is_some());
+    assert_eq!(r.end_faces.len(), 1);
+    assert_eq!(r.face_map[1], Some(r.end_faces[0]));
+    // A full turn of an attached region does not join.
+    let mut m = Mesh::grid(2, 1, 2.0, 1.0);
+    let r = spin(&mut m, &[FaceId(1)], &opts(360.0, 6)).unwrap();
+    assert!(!r.joined);
+    m.validate().unwrap();
+}
+
+#[test]
+fn screw_climbs_by_offset_per_turn() {
+    let mut m = quad_at(1.0);
+    let o = SpinOptions {
+        angle_deg: 720.0,
+        steps: 16,
+        offset: 1.0,
+        ..Default::default()
+    };
+    let r = spin(&mut m, &[FaceId(0)], &o).unwrap();
+    m.validate().unwrap();
+    assert!(!r.joined && r.start_cap);
+    assert_eq!((m.num_vertices(), m.num_faces()), (68, 66));
+    assert!(m.boundary_loops().is_empty());
+    assert_eq!(m.euler_characteristic(), 2);
+    assert!(volume(&m) > 0.0);
+    let b = m.bounding_box().unwrap();
+    assert!((b.max[1] - 2.5).abs() < 1e-5 && (b.min[1] + 0.5).abs() < 1e-5, "{b:?}");
+}
+
+#[test]
+fn errors_and_determinism() {
+    let mut m = quad_at(1.0);
+    assert_eq!(spin(&mut m, &[], &opts(90.0, 4)), Err(SpinError::EmptyRegion));
+    assert_eq!(spin(&mut m, &[FaceId(7)], &opts(90.0, 4)), Err(SpinError::EmptyRegion));
+    assert_eq!(spin(&mut m, &[FaceId(0)], &opts(90.0, 0)), Err(SpinError::BadSteps(0)));
+    assert_eq!(spin(&mut m, &[FaceId(0)], &opts(0.0, 4)), Err(SpinError::BadAngle));
+    let o = SpinOptions {
+        axis: [0.0; 3],
+        ..Default::default()
+    };
+    assert_eq!(spin(&mut m, &[FaceId(0)], &o), Err(SpinError::BadAxis));
+    assert_eq!(m, quad_at(1.0));
+    let mut a = Mesh::uv_sphere(0.3, 8, 4);
+    for p in a.positions_mut() {
+        p[0] += 1.0;
+    }
+    let mut b = a.clone();
+    let region: Vec<FaceId> = a.faces().collect();
+    spin(&mut a, &region, &opts(180.0, 7)).unwrap();
+    spin(&mut b, &region, &opts(180.0, 7)).unwrap();
+    assert_eq!(a, b);
+    a.validate().unwrap();
+    assert!(a.attr(crate::attr::AttrDomain::Corner, "uv0").is_some());
+}

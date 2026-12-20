@@ -77,6 +77,10 @@ mod merge;
 mod mirror;
 mod normals;
 pub(crate) mod rebuild;
+mod separate;
+mod smooth;
+mod spin;
+mod symmetrize;
 pub mod revolve;
 mod self_intersect;
 pub mod shape_tags;
@@ -123,6 +127,10 @@ pub use revolve::{
     MAX_PROFILE_POINTS,
 };
 pub use self_intersect::{self_intersections, SelfIntersections};
+pub use separate::{split_by_material, split_loose, split_parts};
+pub use spin::{predict_spin_faces, spin, SpinError, SpinOptions, SpinResult, MAX_SPIN_STEPS};
+pub use symmetrize::{symmetrize, SymmetrizeOptions, SymmetrizeResult};
+pub use smooth::{signed_volume, smooth_vertices, taubin_mu, SmoothOptions, SmoothResult, MAX_SMOOTH_REPEAT};
 pub use shape_tags::{shape_tag_bits, TagRange, TAG_BITS};
 pub use subdivide::{subdivide_catmull_clark, SubdivideResult};
 pub use sweep::{sweep, SweepError, SweepOptions, SweepResult, TightTurns};

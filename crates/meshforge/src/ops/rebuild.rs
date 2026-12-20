@@ -98,6 +98,31 @@ impl Soup {
         self.fsrc.len()
     }
 
+    /// Removes vertices no corner uses, keeping the order of the rest.
+    /// Returns old soup vertex -> new (`NONE` if dropped).
+    pub(crate) fn drop_unused_vertices(&mut self) -> Vec<u32> {
+        let mut used = vec![false; self.pos.len()];
+        for &c in &self.corners {
+            used[c as usize] = true;
+        }
+        let mut map = vec![NONE; self.pos.len()];
+        let mut n = 0usize;
+        for i in 0..self.pos.len() {
+            if used[i] {
+                map[i] = n as u32;
+                self.pos[n] = self.pos[i];
+                self.vsrc[n] = self.vsrc[i];
+                n += 1;
+            }
+        }
+        self.pos.truncate(n);
+        self.vsrc.truncate(n);
+        for c in &mut self.corners {
+            *c = map[*c as usize];
+        }
+        map
+    }
+
     /// Drops the corners added since the last closed face.
     pub(crate) fn discard_open_face(&mut self) {
         let n = *self.offsets.last().expect("offsets start with 0") as usize;
