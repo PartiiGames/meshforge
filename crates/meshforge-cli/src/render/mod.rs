@@ -25,7 +25,7 @@ use crate::apidoc::nearest;
 use crate::error::{CliError, CliResult};
 use meshforge::attr::{AttrDomain, MATERIAL, NORMAL};
 use meshforge::command::{schema, Domain, Session};
-use meshforge::ops::{corner_normals, NormalMode};
+use meshforge::ops::{shaded_corner_normals as corner_normals, NormalMode};
 use meshforge::Mesh;
 use raster::{Canvas, Rgb, Sv, NO_ID};
 
@@ -196,7 +196,9 @@ impl Shading {
             .and_then(|v| v.as_f64())
             .unwrap_or(30.0) as f32;
         match default_of("normals").as_ref().and_then(|v| v.as_str()) {
-            Some("auto") => Shading::Auto(angle),
+            // `object` is `auto` on a mesh without shading state; with it,
+            // the computed modes honour its sharp edges and flat faces.
+            Some("auto") | Some("object") => Shading::Auto(angle),
             Some("flat") => Shading::Flat,
             Some("keep") => Shading::Keep,
             _ => Shading::Smooth,
@@ -241,7 +243,8 @@ impl Shading {
         }
     }
 
-    /// Unit normal per corner (half-edge slot), as the exporter computes it.
+    /// Unit normal per corner (half-edge slot), as the exporter computes it
+    /// (sharp edges and flat faces of a shaded mesh stay hard).
     fn corner_normals(self, m: &Mesh) -> Vec<[f32; 3]> {
         match self {
             Shading::Flat => corner_normals(m, NormalMode::Flat),

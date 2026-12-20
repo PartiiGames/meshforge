@@ -80,6 +80,7 @@ impl Session {
     }
 
     /// `shade_smooth` / `shade_flat`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn shade(
         &mut self,
         tx: &mut Vec<Saved>,
@@ -364,6 +365,10 @@ impl Session {
             return self.run_edit(tx, op, idx, |m| {
                 let had = m.attr(AttrDomain::Corner, NORMAL).is_some()
                     || m.attr(AttrDomain::Vertex, NORMAL).is_some();
+                // Removed here (not only by the edit's strip afterwards) so
+                // the reply's shading says so.
+                m.remove_attr(AttrDomain::Corner, NORMAL);
+                m.remove_attr(AttrDomain::Vertex, NORMAL);
                 ops::ensure_shading(m);
                 Ok(OpOutcome {
                     warnings: if had {

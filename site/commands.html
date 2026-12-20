@@ -908,10 +908,10 @@ surface point, interpolated across the nearest face: Blender's Data
 Transfer of custom normals, nearest face interpolated), or <code>"clear":true</code>
 (remove them all). Corners outside <code>faces</code> keep what they showed.</p>
 <pre><code>{"op":"set_normals","object":"box","direction":[0,1,0],"faces":[0]}</code></pre>
-<pre><code>[{"op":"create_primitive","kind":"uv_sphere","name":"probe","radius":2},
- {"op":"set_normals","object":"box","from_object":"probe"},
+<pre><code>[{"op":"create_primitive","kind":"uv_sphere","name":"normal_src","radius":2},
+ {"op":"set_normals","object":"box","from_object":"normal_src"},
  {"op":"set_normals","object":"box","clear":true},
- {"op":"delete_object","object":"probe"}]</code></pre>
+ {"op":"delete_object","object":"normal_src"}]</code></pre>
 <h3 id="uv_pin">uv_pin</h3>
 <p>(since 0.5.0) Pins UV corners of a layer (default <code>uv0</code>), or unpins them
 with <code>"clear":true</code>. <code>uv_unwrap</code> keeps pinned UVs exactly where they are

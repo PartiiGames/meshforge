@@ -106,7 +106,7 @@ fn shade_flat_smooth_faces_selection_and_undo() {
         &mut s,
         json!({"op":"shade_flat","object":"box","faces":[99]}),
     );
-    assert_eq!(e["field"], "faces", "{e}");
+    assert_eq!(e["code"], "face_not_found", "{e}");
     ok(
         &mut s,
         json!({"op":"select","object":"box","select":{"none":true}}),
@@ -241,7 +241,7 @@ fn weighted_normals_store_custom_normals_and_validate() {
     );
     assert_eq!(r["shading"]["custom_normals"], true, "{r}");
     // Weight 100: the big cap wins at every rim vertex, so the rim's cap
-    // corners point straight up or down.
+    // corners take the cap's normal.
     let m = &s.object("can").unwrap().mesh;
     let n = m
         .attr(AttrDomain::Corner, NORMAL)
@@ -251,8 +251,10 @@ fn weighted_normals_store_custom_normals_and_validate() {
     let mut caps = 0;
     for f in m.faces() {
         if m.face_degree(f) == 32 {
+            let fnrm = m.face_normal(f);
             for h in m.face_halfedges(f) {
-                assert!(n[h.index()][2].abs() > 0.9999, "{:?}", n[h.index()]);
+                let d: f32 = (0..3).map(|k| n[h.index()][k] * fnrm[k]).sum();
+                assert!(d > 0.9999, "{:?} vs {fnrm:?}", n[h.index()]);
                 caps += 1;
             }
         }

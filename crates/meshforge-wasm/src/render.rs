@@ -10,7 +10,7 @@
 
 use meshforge::attr::{AttrData, AttrDomain, MATERIAL, NORMAL, UV0};
 use meshforge::command::MaterialInfo;
-use meshforge::ops::{corner_normals, NormalMode};
+use meshforge::ops::{shaded_corner_normals as corner_normals, NormalMode};
 use meshforge::Mesh;
 use wasm_bindgen::prelude::*;
 

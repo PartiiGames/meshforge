@@ -1015,10 +1015,10 @@ Transfer of custom normals, nearest face interpolated), or `"clear":true`
 ```
 
 ```json
-[{"op":"create_primitive","kind":"uv_sphere","name":"probe","radius":2},
- {"op":"set_normals","object":"box","from_object":"probe"},
+[{"op":"create_primitive","kind":"uv_sphere","name":"normal_src","radius":2},
+ {"op":"set_normals","object":"box","from_object":"normal_src"},
  {"op":"set_normals","object":"box","clear":true},
- {"op":"delete_object","object":"probe"}]
+ {"op":"delete_object","object":"normal_src"}]
 ```
 
 ### uv_pin

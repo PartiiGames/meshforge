@@ -50,10 +50,10 @@
 //! winding agrees.
 
 use super::corner_normals::{corner_normals_with, NormalMode};
-use super::util::{acos_fast, collect};
+use super::util::{acos_fast, collect, fill_chunks};
 use crate::attr::{AttrData, AttrDomain, AttrLayers, NORMAL, SHARP_FACE, TANGENT};
 use crate::handles::{EdgeId, FaceId, HalfEdgeId, VertId};
-use crate::math::{add, dot, normalize, scale, sub, Point3, Vec3};
+use crate::math::{dot, normalize, scale, sub, Point3, Vec3};
 use crate::mesh::{Mesh, Remap, DEAD, NONE};
 
 /// True if the mesh carries shading state: the [`SHARP_FACE`] face layer
@@ -401,8 +401,8 @@ pub fn weighted_normals(m: &Mesh, o: &WeightedNormalOptions) -> Vec<Vec3> {
                 _ => v * fr,
             };
             let n = fnorm[m.he[h as usize].face as usize];
-            for j in 0..3 {
-                acc[j] += n[j] as f64 * wt;
+            for (a, &x) in acc.iter_mut().zip(&n) {
+                *a += x as f64 * wt;
             }
         }
         let l = (acc[0] * acc[0] + acc[1] * acc[1] + acc[2] * acc[2]).sqrt();
@@ -499,8 +499,8 @@ pub fn nearest_surface_normals(target: &Mesh, source: &Mesh) -> Vec<Vec3> {
         };
         let t = &tris[hit.tri as usize];
         let mut n = [0.0; 3];
-        for k in 0..3 {
-            n = add(n, scale(sn[t[k].index()], hit.bary[k]));
+        for (tk, &b) in t.iter().zip(&hit.bary) {
+            n = crate::math::add(n, scale(sn[tk.index()], b));
         }
         normalize(n)
     })
@@ -643,41 +643,50 @@ pub fn flip_faces(m: &mut Mesh, faces: Option<&[FaceId]>) -> OrientResult {
 /// corners (a face's corner at `v` is now `prev(h) ^ 1`), corner normals
 /// are negated, vertex normals and tangents dropped (as the rebuild does).
 fn flip_all_in_place(m: &mut Mesh) {
-    let old = std::mem::take(&mut m.he);
-    m.he = collect(old.len(), |g| {
-        let t = old[g ^ 1];
-        if old[g].from == DEAD {
-            return old[g];
+    // Boundary vertices keep a boundary half-edge as their outgoing one:
+    // the twin of the boundary half-edge that came into them.
+    let (he, v_he) = (&m.he, &m.v_he);
+    let new_v_he = collect(v_he.len(), |v| {
+        let h = v_he[v];
+        if h < DEAD && he[h as usize].face == NONE {
+            he[h as usize].prev ^ 1
+        } else {
+            h
         }
-        crate::mesh::HalfEdge {
-            from: old[g].from,
-            next: t.prev ^ 1,
-            prev: t.next ^ 1,
-            face: t.face,
+    });
+    m.v_he = new_v_he;
+    // A half-edge's new links come from its twin's old ones only, so each
+    // pair is rewritten in place.
+    fill_chunks(&mut m.he, 2, |_, pair| {
+        let (a, b) = (pair[0], pair[1]);
+        if a.from == DEAD || b.from == DEAD {
+            return;
         }
+        let turn =
+            |own: crate::mesh::HalfEdge, twin: crate::mesh::HalfEdge| crate::mesh::HalfEdge {
+                from: own.from,
+                next: twin.prev ^ 1,
+                prev: twin.next ^ 1,
+                face: twin.face,
+            };
+        pair[0] = turn(a, b);
+        pair[1] = turn(b, a);
     });
     for h in m.f_he.iter_mut() {
         if *h != DEAD {
             *h ^= 1;
         }
     }
-    // Boundary vertices keep a boundary half-edge as their outgoing one.
-    let mut fixed = vec![false; m.v_he.len()];
-    for (g, x) in m.he.iter().enumerate() {
-        if x.from != DEAD && x.face == NONE && !fixed[x.from as usize] {
-            fixed[x.from as usize] = true;
-            m.v_he[x.from as usize] = g as u32;
-        }
-    }
     // Corner data: the new corner g (a face half-edge) is the old corner
-    // next(g ^ 1); boundary half-edges keep theirs.
+    // next(g ^ 1), which is the new prev(g) ^ 1; boundary half-edges keep
+    // theirs.
     if !m.cattrs.layers.is_empty() {
-        let src: Vec<u32> = collect(old.len(), |g| {
+        let src: Vec<u32> = collect(m.he.len(), |g| {
             let x = m.he[g];
             if x.from == DEAD || x.face == NONE {
                 g as u32
             } else {
-                old[g ^ 1].next
+                x.prev ^ 1
             }
         });
         m.cattrs.gather(&src);
@@ -750,8 +759,8 @@ pub fn recalculate_normals(m: &mut Mesh, inside: bool, faces: Option<&[FaceId]>)
         for &f in &comp {
             for h in m.face_halfedges(FaceId::new(f)) {
                 let p = m.pos[m.he[h.index()].from as usize];
-                for j in 0..3 {
-                    c[j] += p[j] as f64;
+                for (cj, &x) in c.iter_mut().zip(&p) {
+                    *cj += x as f64;
                 }
                 k += 1;
             }
