@@ -222,7 +222,7 @@ fn degree_sum(m: &Mesh, faces: impl Iterator<Item = FaceId>) -> u64 {
 impl Session {
     /// Face ids an edit would act on (explicit, else the face selection);
     /// `None` if there are none.
-    fn predict_faces_arg(&self, object: &str, explicit: &Option<Vec<u32>>) -> Option<Vec<u32>> {
+    pub(super) fn predict_faces_arg(&self, object: &str, explicit: &Option<Vec<u32>>) -> Option<Vec<u32>> {
         let o = self.object(object)?;
         match explicit {
             Some(ids) => Some(ids.clone()),
@@ -871,9 +871,11 @@ impl Session {
                 Some(Prediction::grow(m, m.num_faces() as u64))
             }
             // Moving vertices, splitting objects or joining faces: no
-            // object grows.
+            // object grows. (separate's object count is checked in
+            // check_edit_b_work.)
             Command::Smooth { .. } | Command::Separate { .. } | Command::TrisToQuads { .. } => None,
             Command::Triangulate { object, faces, .. } => {
+                // Corner work is checked separately (check_triangulate_work).
                 let m = mesh(object)?;
                 let fs = self.predict_faces_arg(object, faces);
                 let extra = |f: FaceId| (m.face_degree(f) as u64).saturating_sub(3);
@@ -1142,6 +1144,7 @@ impl Session {
         self.check_weights_work(cmd)?;
         self.check_cloth_work(cmd)?;
         self.check_hair_points(cmd)?;
+        self.check_edit_b_work(cmd)?;
         if matches!(cmd, Command::CreateText { .. }) {
             return match self.text_prediction(cmd)? {
                 Some(p) => self.check_prediction(cmd.op_name(), p, 0),

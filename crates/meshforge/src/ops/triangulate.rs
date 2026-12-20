@@ -579,9 +579,73 @@ fn split_polygon(
         return;
     }
     ear_clip(pts, n, out);
-    if ngon == NgonMethod::Beauty {
+    if ngon == NgonMethod::Beauty && m <= MAX_FLIP_CORNERS {
         lawson_flips(pts, n, out);
     }
+}
+
+/// N-gons with more corners than this are not refined by `Beauty`'s
+/// Lawson flips (their cost grows with the square of the corners); they
+/// keep the ear-clipped (or fan) triangles.
+pub const MAX_FLIP_CORNERS: usize = 4096;
+
+/// The plane projection [`ear_clip`] works in: `(u, v, sign)`.
+fn plane_axes(n: Vec3) -> (usize, usize, f32) {
+    let ax = if n[0].abs() >= n[1].abs() && n[0].abs() >= n[2].abs() {
+        0
+    } else if n[1].abs() >= n[2].abs() {
+        1
+    } else {
+        2
+    };
+    let (u, v) = match ax {
+        0 => (1, 2),
+        1 => (2, 0),
+        _ => (0, 1),
+    };
+    (u, v, if n[ax] < 0.0 { -1.0 } else { 1.0 })
+}
+
+fn cross2(a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> f32 {
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+}
+
+/// Whether every corner of `p2` turns strictly left: a corner whose turn
+/// is within a relative 1e-6 of straight counts as collinear (not strict),
+/// so a fan from any corner never makes a zero-area triangle.
+fn strictly_convex(p2: &[[f32; 2]]) -> bool {
+    let m = p2.len();
+    (0..m).all(|i| {
+        let (a, b, c) = (p2[i], p2[(i + 1) % m], p2[(i + 2) % m]);
+        let ab = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+        let bc = ((c[0] - b[0]).powi(2) + (c[1] - b[1]).powi(2)).sqrt();
+        cross2(a, b, c) > 1e-6 * ab * bc
+    })
+}
+
+/// Rough work of triangulating face `f` with `ngon` (in corner-pair
+/// visits): `m` for triangles, quads and strictly convex polygons (a fan),
+/// `m²` for others (ear clipping), plus `m²` for `Beauty`'s flips up to
+/// [`MAX_FLIP_CORNERS`] corners. For budgets: one pass over the corners,
+/// nothing allocated per corner beyond their 2D projection.
+pub fn triangulate_work(mesh: &Mesh, f: FaceId, ngon: NgonMethod) -> u64 {
+    let m = mesh.face_degree(f) as u64;
+    if m <= 4 {
+        return m;
+    }
+    let (u, v, sign) = plane_axes(mesh.face_newell(f));
+    let p2: Vec<[f32; 2]> = mesh
+        .face_vertices(f)
+        .map(|x| {
+            let q = mesh.pos[x.index()];
+            [q[u], q[v] * sign]
+        })
+        .collect();
+    let mut w = if strictly_convex(&p2) { m } else { m.saturating_mul(m) };
+    if ngon == NgonMethod::Beauty && m as usize <= MAX_FLIP_CORNERS {
+        w = w.saturating_add(m.saturating_mul(m));
+    }
+    w
 }
 
 /// Whether quad `p` is cut along 1-3 (else 0-2).
@@ -615,29 +679,16 @@ fn quad_uses_alternate(p: &[Point3], n: Vec3, quad: QuadMethod) -> bool {
 }
 
 /// Ear clipping in the plane of `n` (a fan from corner 0 when the polygon
-/// is convex). Falls back to clipping the current corner when no ear is
+/// is strictly convex). Falls back to clipping the current corner when no ear is
 /// found in a full turn (degenerate polygons), so it always ends.
 fn ear_clip(pts: &[Point3], n: Vec3, out: &mut Vec<[u32; 3]>) {
-    let ax = if n[0].abs() >= n[1].abs() && n[0].abs() >= n[2].abs() {
-        0
-    } else if n[1].abs() >= n[2].abs() {
-        1
-    } else {
-        2
-    };
-    let (u, v) = match ax {
-        0 => (1, 2),
-        1 => (2, 0),
-        _ => (0, 1),
-    };
-    let sign = if n[ax] < 0.0 { -1.0 } else { 1.0 };
+    let (u, v, sign) = plane_axes(n);
     let p2: Vec<[f32; 2]> = pts.iter().map(|q| [q[u], q[v] * sign]).collect();
-    let cross2 = |a: [f32; 2], b: [f32; 2], c: [f32; 2]| {
-        (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-    };
     let m = pts.len();
-    let convex = (0..m).all(|i| cross2(p2[i], p2[(i + 1) % m], p2[(i + 2) % m]) >= 0.0);
-    if convex {
+    // A fan only when no corner is (nearly) straight: a straight corner
+    // next to the apex would give a zero-area triangle. Others are clipped,
+    // and a straight corner is never an ear.
+    if strictly_convex(&p2) {
         for i in 1..m as u32 - 1 {
             out.push([0, i, i + 1]);
         }

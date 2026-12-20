@@ -1999,7 +1999,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("faces", "int[]", "Face ids (default: the face selection, else all)."),
             Field::opt("axis", "number[3]", "Axis direction.").def("[0,1,0]"),
             Field::opt("center", "number[3]", "A point on the axis.").def("[0,0,0]"),
-            Field::opt("angle_deg", "number", "Sweep angle, not 0; the sign gives the direction (right hand about axis).").def("360").range(-3600.0, 3600.0),
+            Field::opt("angle_deg", "number", "Sweep angle, not 0; the sign gives the direction (right hand about axis; Blender's spin turns the other way for the same sign).").def("360").range(-3600.0, 3600.0),
             Field::opt("steps", "int", "Steps.").def("12").range(1.0, 4096.0),
             Field::opt("merge", "bool", "A loose full turn joins its last step to the first.").def("true"),
         ],

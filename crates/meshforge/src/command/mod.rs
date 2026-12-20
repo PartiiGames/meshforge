@@ -1371,6 +1371,27 @@ impl Session {
             .expect("unbounded")
     }
 
+    /// `count` distinct names not in the session, like [`Self::unique_name`]
+    /// (`base` itself first if free, then `base.1`, `base.2`, ...), in
+    /// one pass over the objects plus one step per name.
+    fn unique_names(&self, base: &str, count: usize) -> Vec<String> {
+        let taken: std::collections::HashSet<&str> =
+            self.objects.iter().map(|o| o.name.as_str()).collect();
+        let mut out = Vec::with_capacity(count);
+        if count > 0 && !taken.contains(base) {
+            out.push(base.to_string());
+        }
+        let mut i = 1usize;
+        while out.len() < count {
+            let n = format!("{base}.{i}");
+            if !taken.contains(n.as_str()) {
+                out.push(n);
+            }
+            i += 1;
+        }
+        out
+    }
+
     fn unique_skeleton_name(&self, base: &str) -> String {
         if self.find_skeleton(base).is_none() {
             return base.to_string();
@@ -1538,6 +1559,32 @@ impl Session {
         skeleton: Option<String>,
     ) {
         self.save_object(tx, &name);
+        self.objects.push(Arc::new(SessionObject {
+            name,
+            mesh,
+            skeleton,
+            selection: Selection::empty(),
+            modifiers: ModifierStack::new(),
+            uv0_generated: false,
+            pose: None,
+            hair: None,
+        }));
+    }
+
+    /// [`Self::insert_object`] for a name known not to be in the session
+    /// (no lookup: constant time).
+    fn insert_new_object(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        name: String,
+        mesh: Mesh,
+        skeleton: Option<String>,
+    ) {
+        tx.push(Saved::Object {
+            name: name.clone(),
+            index: self.objects.len(),
+            state: None,
+        });
         self.objects.push(Arc::new(SessionObject {
             name,
             mesh,

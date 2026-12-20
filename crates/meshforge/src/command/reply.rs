@@ -7,7 +7,7 @@
 //!   `warnings`, `renumbered`, `closed`, `new_tags` (when non-empty), and the payload a command exists for
 //!   (`query`, `uv`, `seams`, `pins`, `edges` (bevel), `limits`, `checkpoints`, `skeleton`, `skin` without its
 //!   `detail`, `fit`, `cloth`, `snap`, `poke_through`, `placement`, `contacts` without its `pairs`,
-//!   `pose`, export fields, `reverted` / `reapplied`).
+//!   `pose`, `hull`, export fields, `reverted` / `reapplied`).
 //! * In a batch, lines that only echo the request ([`is_echo`]: a clean
 //!   `create_primitive`, `transform`, `set_material`, `delete_object`, ...)
 //!   are dropped; the reply's `"applied"` counts the commands that ran and
@@ -97,6 +97,7 @@ const PAYLOAD: &[&str] = &[
     "placement",
     "contacts",
     "pose",
+    "hull",
 ];
 
 /// Significant digits of a float in a brief reply line (`"reply":"full"`

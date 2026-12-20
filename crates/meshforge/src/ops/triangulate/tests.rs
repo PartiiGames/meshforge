@@ -566,3 +566,84 @@ fn deterministic() {
     a.validate().unwrap();
     b.validate().unwrap();
 }
+
+#[test]
+fn collinear_corners_never_make_zero_area_triangles() {
+    // Convex outline with straight corners next to corner 0: a fan from
+    // corner 0 would give the zero-area triangle (0, 1, 2).
+    let shapes: Vec<Vec<Point3>> = vec![
+        vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 2.0, 0.0],
+            [0.0, 2.0, 0.0],
+        ],
+        vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [3.0, 1.0, 0.0],
+            [3.0, 2.0, 0.0],
+            [0.0, 2.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ],
+    ];
+    for p in &shapes {
+        let poly: Vec<u32> = (0..p.len() as u32).collect();
+        for method in [NgonMethod::Clip, NgonMethod::Beauty] {
+            let mut m = Mesh::from_polygons(p, std::slice::from_ref(&poly)).unwrap();
+            triangulate_faces(&mut m, None, QuadMethod::Beauty, method);
+            m.validate().unwrap();
+            assert_eq!(m.num_faces(), p.len() - 2);
+            // check_up_triangles asserts every triangle has positive area.
+            let area = check_up_triangles(&m);
+            assert!((area - shoelace(p)).abs() < 1e-4, "{method:?}: {area}");
+        }
+    }
+}
+
+/// A star outline with `m` corners (every other one pulled in): not convex.
+fn star(m: usize) -> Vec<Point3> {
+    (0..m)
+        .map(|i| {
+            let t = i as f64 / m as f64 * std::f64::consts::TAU;
+            let r = if i % 2 == 0 { 1.0 } else { 0.9 };
+            [(r * t.cos()) as f32, (r * t.sin()) as f32, 0.0]
+        })
+        .collect()
+}
+
+#[test]
+fn large_ngon_work_estimate() {
+    let ring = |m: usize| -> Vec<Point3> {
+        (0..m)
+            .map(|i| {
+                let t = i as f64 / m as f64 * std::f64::consts::TAU;
+                [t.cos() as f32, t.sin() as f32, 0.0]
+            })
+            .collect()
+    };
+    let one = |p: &Vec<Point3>| {
+        let poly: Vec<u32> = (0..p.len() as u32).collect();
+        Mesh::from_polygons(p, std::slice::from_ref(&poly)).unwrap()
+    };
+    // A 50k-corner convex ring is a fan: linear work, even with Beauty
+    // (no flips above MAX_FLIP_CORNERS), and it runs.
+    let mut disc = one(&ring(50_000));
+    let f = disc.faces().next().unwrap();
+    assert_eq!(triangulate_work(&disc, f, NgonMethod::Beauty), 50_000);
+    triangulate_faces(&mut disc, None, QuadMethod::Beauty, NgonMethod::Beauty);
+    disc.validate().unwrap();
+    assert_eq!(disc.num_faces(), 49_998);
+    // A 50k-corner star needs clipping: quadratic work (the command layer
+    // refuses it before running).
+    let s = one(&star(50_000));
+    let f = s.faces().next().unwrap();
+    assert_eq!(triangulate_work(&s, f, NgonMethod::Clip), 2_500_000_000);
+    // A small star gets flips on top.
+    let s = one(&star(100));
+    let f = s.faces().next().unwrap();
+    assert_eq!(triangulate_work(&s, f, NgonMethod::Beauty), 20_000);
+}

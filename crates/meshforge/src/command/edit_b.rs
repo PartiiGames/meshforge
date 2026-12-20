@@ -11,10 +11,107 @@ use crate::handles::{FaceId, VertId};
 use crate::mesh::{Mesh, Remap};
 use crate::ops::{
     convex_hull_mesh_vertices, smooth_vertices, spin, split_by_material, split_loose,
-    split_parts, symmetrize, tris_to_quads, triangulate_faces, HullError, NgonMethod,
+    split_parts, symmetrize, tris_to_quads, triangulate_faces, triangulate_work, HullError, NgonMethod,
     QuadMethod, SmoothOptions, SpinOptions, SymmetrizeOptions, TrisToQuadsOptions,
     MAX_SMOOTH_REPEAT, MAX_SPIN_STEPS,
 };
+
+/// Most objects one `separate` may create (`budget_exceeded` with
+/// `limit_kind` `objects` above it).
+pub const MAX_SEPARATE_OBJECTS: u64 = 10_000;
+
+/// Most corner work one `triangulate` may do ([`crate::ops::triangulate_work`]
+/// summed over the chosen faces: corners for fans, corners squared for
+/// non-convex n-gons, plus corners squared for `beauty` flips up to
+/// [`crate::ops::MAX_FLIP_CORNERS`] corners). About a 16k-corner non-convex
+/// n-gon; `budget_exceeded` with `limit_kind` `triangulate_work` above it.
+pub const MAX_TRIANGULATE_WORK: u64 = 1 << 28;
+
+impl Session {
+    /// The work checks of `separate` (objects it would create) and
+    /// `triangulate` (corner work on big n-gons), before anything runs.
+    /// Bad arguments pass here; the command reports them.
+    pub(super) fn check_edit_b_work(&self, cmd: &Command) -> Result<(), CommandError> {
+        match cmd {
+            Command::Separate { object, by, .. } => {
+                let Some(o) = self.object(object) else {
+                    return Ok(());
+                };
+                let m = &o.mesh;
+                let parts = match by.unwrap_or_default() {
+                    SeparateMode::Selected => return Ok(()),
+                    SeparateMode::Loose => m.shell_ids().1 as u64,
+                    SeparateMode::Material => {
+                        let mats = m
+                            .attr(crate::attr::AttrDomain::Face, crate::attr::MATERIAL)
+                            .and_then(|d| d.as_i32());
+                        let mut keys: Vec<i32> =
+                            m.faces().map(|f| mats.map_or(-1, |v| v[f.index()])).collect();
+                        keys.sort_unstable();
+                        keys.dedup();
+                        keys.len() as u64
+                    }
+                };
+                // The first part stays in the object.
+                let new = parts.saturating_sub(1);
+                if new <= MAX_SEPARATE_OBJECTS {
+                    return Ok(());
+                }
+                Err(CommandError::BudgetExceeded {
+                    op: cmd.op_name().into(),
+                    estimated_faces: new,
+                    limit: MAX_SEPARATE_OBJECTS,
+                    limit_kind: Some("objects".into()),
+                    field: Some("by".into()),
+                    hint: format!(
+                        "'{object}' would split into {parts} parts; select fewer faces and use by: selected, or merge_by_distance / join parts first"
+                    ),
+                })
+            }
+            Command::Triangulate {
+                object,
+                faces,
+                ngon_method,
+                ..
+            } => {
+                let Some(o) = self.object(object) else {
+                    return Ok(());
+                };
+                let m = &o.mesh;
+                let ngon = match ngon_method.unwrap_or_default() {
+                    NgonMethodArg::Beauty => NgonMethod::Beauty,
+                    NgonMethodArg::Clip => NgonMethod::Clip,
+                };
+                let work_of = |f: FaceId| triangulate_work(m, f, ngon);
+                let work: u64 = match self.predict_faces_arg(object, faces) {
+                    Some(ids) => {
+                        let mut ids = ids;
+                        ids.sort_unstable();
+                        ids.dedup();
+                        ids.into_iter()
+                            .map(FaceId::new)
+                            .filter(|&f| f.index() < m.face_slots() && m.is_face_alive(f))
+                            .map(work_of)
+                            .fold(0u64, u64::saturating_add)
+                    }
+                    None => m.faces().map(work_of).fold(0u64, u64::saturating_add),
+                };
+                if work <= MAX_TRIANGULATE_WORK {
+                    return Ok(());
+                }
+                Err(CommandError::BudgetExceeded {
+                    op: cmd.op_name().into(),
+                    estimated_faces: work,
+                    limit: MAX_TRIANGULATE_WORK,
+                    limit_kind: Some("triangulate_work".into()),
+                    field: Some("faces".into()),
+                    hint: "a non-convex face has too many corners to clip in one call; split it first (knife or a dissolve that keeps fewer corners), or decimate".into(),
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+}
 
 /// A [`Remap`] from per-slot vertex and face maps.
 fn remap_of(vertices: &[Option<VertId>], faces: &[Option<FaceId>]) -> Remap {
@@ -420,18 +517,20 @@ impl Session {
                         },
                     );
                 }
-                let note = format!(
-                    "convex_hull: {} hull vertices, {tris} triangles before joining; {} of the chosen points are inside or on the hull",
-                    hull.hull_vertices.len(),
-                    hull.interior_points
-                );
+                let mut info = HullInfo {
+                    object: name.clone().unwrap_or_else(|| object.clone()),
+                    hull_vertices: hull.hull_vertices.len(),
+                    triangles: tris,
+                    faces: hull.mesh.num_faces(),
+                    interior_points: hull.interior_points,
+                };
                 if let Some(n) = name {
                     self.insert_object(tx, n.clone(), hull.mesh, None);
                     let new = self.objects.len() - 1;
                     let mut res = self.base_result(op, new);
                     res.created_objects = vec![n.clone()];
                     res.changed_objects = vec![n];
-                    res.warnings.push(note);
+                    res.hull = Some(info);
                     return Ok(res);
                 }
                 let chosen: Option<Vec<bool>> = ids.as_ref().map(|v| {
@@ -475,7 +574,8 @@ impl Session {
                         ..Default::default()
                     })
                 })?;
-                res.warnings.push(note);
+                info.object = object;
+                res.hull = Some(info);
                 Ok(res)
             }
             Command::Spin {
@@ -697,10 +797,10 @@ impl Session {
             o.selection = super::Selection::empty();
         }
         let base = name.unwrap_or_else(|| object.clone());
+        let names = self.unique_names(&base, parts.len());
         let mut created = Vec::with_capacity(parts.len());
-        for mesh in parts {
-            let n = self.unique_name(&base);
-            self.insert_object(tx, n.clone(), mesh, src.skeleton.clone());
+        for (mesh, n) in parts.into_iter().zip(names) {
+            self.insert_new_object(tx, n.clone(), mesh, src.skeleton.clone());
             let new = self.objects.len() - 1;
             let o = self.obj_mut(new);
             o.uv0_generated = src.uv0_generated;

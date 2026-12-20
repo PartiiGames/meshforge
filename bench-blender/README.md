@@ -272,7 +272,7 @@ Nine cases (`"phase": "edit-b"`). The Blender side is `bench-blender/edit_b_benc
 | `tris_to_quads_grid` | `grid_tris` n 512 | `ops::tris_to_quads`, 40° / 40°, no delimits | `mesh.tris_convert_to_quads(40°, 40°)`, no delimits |
 | `symmetrize_noisy_sphere` | `uv_sphere_noisy` 512 x 256 | `ops::symmetrize`, -X to +X, 1e-4 | `mesh.symmetrize(NEGATIVE_X, 1e-4)` |
 | `convex_hull_noisy_sphere` | `uv_sphere_noisy` 256 x 128 | `ops::convex_hull_mesh_vertices` (triangles) | `mesh.convex_hull(delete_unused, join_triangles=False)` |
-| `spin_profile_half` | `profile_grid` n 64 (XZ plane, x 1..2) | `ops::spin`, axis Z, 180°, 256 steps | `mesh.spin(steps=256, angle=π, axis Z, auto merge)` |
+| `spin_profile_half` | `profile_grid` n 64 (XZ plane, x 1..2) | `ops::spin`, axis Z, 180°, 256 steps | `mesh.spin(steps=256, angle=-π, axis Z, auto merge)`: Blender turns the other way for the same signed angle, so the bench passes `-angle` |
 | `ico_sphere_8` | none | `Mesh::ico_sphere(1, 8)` (UVs on; turned to Z-up untimed) | `mesh.primitive_ico_sphere_add(subdivisions=8)` |
 | `circle_fan_64k` | none | `Mesh::circle(1, 65536, fan)` | `mesh.primitive_circle_add(vertices=65536, fill_type='TRIFAN')` |
 

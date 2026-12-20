@@ -4,6 +4,7 @@
 
 use super::*;
 use serde_json::Value;
+use super::edit_b::MAX_SEPARATE_OBJECTS;
 
 fn run(s: &mut Session, cmd: Value) -> Value {
     serde_json::from_str(&s.apply_json(&cmd.to_string())).unwrap()
@@ -348,10 +349,26 @@ fn convex_hull_replaces_or_adds() {
         full(json!({"op":"convex_hull","object":"p","name":"hull","join_triangles":false})),
     );
     assert_eq!(r["created_objects"], json!(["hull"]), "{r}");
+    // The summary is a result field, not a warning.
+    assert!(r["warnings"].as_array().is_none_or(|w| w.is_empty()), "{r}");
     let q = query(&mut s, "hull");
     assert_eq!(q["closed"], true, "{q}");
     let (hv, hf) = counts(&mut s, "hull");
     assert_eq!(hf, 2 * hv - 4);
+    assert_eq!(r["hull"]["object"], "hull", "{r}");
+    assert_eq!(r["hull"]["hull_vertices"], hv, "{r}");
+    assert_eq!(r["hull"]["triangles"], hf, "{r}");
+    assert_eq!(r["hull"]["faces"], hf, "{r}");
+    let total = r["hull"]["hull_vertices"].as_u64().unwrap()
+        + r["hull"]["interior_points"].as_u64().unwrap();
+    assert_eq!(total, counts(&mut s, "p").0, "{r}");
+    // Brief replies keep it.
+    let b = run(
+        &mut s,
+        json!({"op":"convex_hull","object":"p","name":"hull2","reply":"brief"}),
+    );
+    assert_eq!(b["result"]["hull"]["object"], "hull2", "{b}");
+    ok(&mut s, json!({"op":"undo"}));
     let vp = query(&mut s, "p")["volume"].as_f64().unwrap();
     assert!(q["volume"].as_f64().unwrap() >= vp - 1e-6);
     // Replace the whole object; quads joined by default.
@@ -481,4 +498,91 @@ fn spin_and_screw_through_commands() {
     );
     assert_eq!(e["code"], "budget_exceeded", "{e}");
     assert_eq!(e["field"], "steps", "{e}");
+}
+
+/// `k` disjoint triangles in a row: `k` loose parts.
+fn triangles(k: usize) -> Mesh {
+    let mut pos = Vec::with_capacity(3 * k);
+    let mut polys = Vec::with_capacity(k);
+    for i in 0..k {
+        let x = i as f32 * 2.0;
+        let b = pos.len() as u32;
+        pos.extend([[x, 0.0, 0.0], [x + 1.0, 0.0, 0.0], [x, 1.0, 0.0]]);
+        polys.push(vec![b, b + 1, b + 2]);
+    }
+    Mesh::from_polygons(&pos, &polys).unwrap()
+}
+
+fn session_with(name: &str, m: Mesh) -> Session {
+    let mut s = Session::new();
+    let mut tx = Vec::new();
+    s.insert_new_object(&mut tx, name.into(), m, None);
+    s
+}
+
+#[test]
+fn separate_many_loose_parts_scales_linearly() {
+    // Names skip ones already taken, in one pass.
+    let mut s = session_with("m", triangles(5));
+    let mut tx = Vec::new();
+    s.insert_new_object(&mut tx, "m.2".into(), triangles(1), None);
+    let r = ok(&mut s, full(json!({"op":"separate","object":"m","by":"loose"})));
+    assert_eq!(r["created_objects"], json!(["m.1", "m.3", "m.4", "m.5"]));
+
+    let time = |k: usize| {
+        let mut best = f64::MAX;
+        for _ in 0..2 {
+            let mut s = session_with("m", triangles(k));
+            let t = std::time::Instant::now();
+            let r = ok(&mut s, json!({"op":"separate","object":"m","by":"loose"}));
+            best = best.min(t.elapsed().as_secs_f64());
+            assert_eq!(s.objects.len(), k, "{r}");
+            assert_eq!(s.objects[k - 1].name, format!("m.{}", k - 1));
+        }
+        best
+    };
+    let (t1, t4) = (time(1000), time(4000));
+    // Linear: about 4x; the old per-part name scan was cubic (64x).
+    assert!(t4 < 10.0 * t1 + 0.05, "1000 parts {t1:.4}s, 4000 parts {t4:.4}s");
+
+    // Above the cap: refused before anything runs.
+    let k = MAX_SEPARATE_OBJECTS as usize + 2;
+    let mut s = session_with("m", triangles(k));
+    let e = err(&mut s, json!({"op":"separate","object":"m","by":"loose"}));
+    assert_eq!(e["code"], "budget_exceeded", "{e}");
+    assert_eq!(e["limit_kind"], "objects", "{e}");
+    assert_eq!(e["field"], "by", "{e}");
+    assert_eq!(e["estimated_faces"], k as u64 - 1, "{e}");
+    assert_eq!(s.objects.len(), 1);
+    assert_eq!(s.objects[0].mesh.num_faces(), k);
+}
+
+#[test]
+fn triangulate_big_ngons_fan_or_refuse() {
+    let ngon = |m: usize, inner: f64| {
+        let pts: Vec<[f32; 3]> = (0..m)
+            .map(|i| {
+                let t = i as f64 / m as f64 * std::f64::consts::TAU;
+                let r = if i % 2 == 0 { 1.0 } else { inner };
+                [(r * t.cos()) as f32, 0.0, (-r * t.sin()) as f32]
+            })
+            .collect();
+        let poly: Vec<u32> = (0..m as u32).collect();
+        Mesh::from_polygons(&pts, &[poly]).unwrap()
+    };
+    // 50k-corner convex disc: a fan, runs.
+    let mut s = session_with("d", ngon(50_000, 1.0));
+    ok(&mut s, json!({"op":"triangulate","object":"d"}));
+    assert_eq!(s.objects[0].mesh.num_faces(), 49_998);
+    // 50k-corner star: clipping would be quadratic, refused up front.
+    let mut s = session_with("st", ngon(50_000, 0.9));
+    let e = err(&mut s, json!({"op":"triangulate","object":"st","ngon_method":"clip"}));
+    assert_eq!(e["code"], "budget_exceeded", "{e}");
+    assert_eq!(e["limit_kind"], "triangulate_work", "{e}");
+    assert_eq!(e["field"], "faces", "{e}");
+    assert_eq!(s.objects[0].mesh.num_faces(), 1);
+    // A small star still triangulates.
+    let mut s = session_with("st", ngon(200, 0.9));
+    ok(&mut s, json!({"op":"triangulate","object":"st"}));
+    assert_eq!(s.objects[0].mesh.num_faces(), 198);
 }

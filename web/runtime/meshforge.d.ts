@@ -138,6 +138,8 @@ declare module "meshforge" {
     contacts?: { objects: number; ground: string; tolerance: number; contact: number; intersecting: number; gap: number; floating?: { object: string; gap?: number; below?: string; weak?: string[]; group?: string; fix?: Command | Command[] }[]; pairs?: { a: string; b: string; kind: "contact" | "intersecting" | "gap"; distance: number; support?: number; spread?: number }[] };
     /** pose: the object's pose now (rotations in Euler degrees; bbox posed, bind_bbox at rest). */
     pose?: { skeleton: string; rotations: Record<string, Vec3>; bbox?: BBox; bind_bbox?: BBox; max_offset: number; volume?: number; closed: boolean; objects?: string[] };
+    /** convex_hull: what the hull is made of (triangles before join_triangles, faces after). */
+    hull?: { object: string; hull_vertices: number; triangles: number; faces: number; interior_points: number };
     /** hair_stroke: strands inside the brush, added and removed. */
     stroke?: { touched: number; added: number; removed: number };
     /** hair_generate, hair_interpolate, query of a hair object: the hair object's summary (length [min, mean, max], radius [root, tip]). */
@@ -3093,7 +3095,7 @@ declare module "meshforge" {
     axis?: Vec3;
     /** A point on the axis. Default [0,0,0]. */
     center?: Vec3;
-    /** Sweep angle, not 0; the sign gives the direction (right hand about axis). Default 360. Range >= -3600, <= 3600. */
+    /** Sweep angle, not 0; the sign gives the direction (right hand about axis; Blender's spin turns the other way for the same sign). Default 360. Range >= -3600, <= 3600. */
     angle_deg?: number;
     /** Steps. Default 12. Range >= 1, <= 4096. */
     steps?: number;

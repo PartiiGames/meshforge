@@ -3588,6 +3588,21 @@ pub struct SnapInfo {
     pub rotation_deg: f32,
 }
 
+/// `convex_hull` result.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HullInfo {
+    /// The object the hull went into (`name`, or the source object).
+    pub object: String,
+    /// Chosen vertices on the hull (its corners).
+    pub hull_vertices: usize,
+    /// Hull triangles before `join_triangles`.
+    pub triangles: usize,
+    /// Hull faces after joining (quads and triangles).
+    pub faces: usize,
+    /// Chosen points inside or on the hull but not corners of it.
+    pub interior_points: usize,
+}
+
 /// `check_poke_through` result.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PokeInfo {
@@ -5996,6 +6011,9 @@ pub struct CommandResult {
     /// `pose`: the object's pose now.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pose: Option<PoseInfo>,
+    /// `convex_hull`: what the hull is made of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hull: Option<HullInfo>,
     /// Labels of the commands undone (`undo`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reverted: Vec<String>,
@@ -6132,8 +6150,10 @@ pub enum CommandError {
         limit: u64,
         /// Which limit was hit: `"object"` for the per-object `max_faces`,
         /// `"total"` for the session-wide `max_total_faces`; `"weights"`,
-        /// and for hair `"hair_points"` / `"hair_points_total"` (then
-        /// `estimated_faces` counts strand points).
+        /// for hair `"hair_points"` / `"hair_points_total"` (then
+        /// `estimated_faces` counts strand points), `"objects"` for
+        /// `separate` (objects it would create) and `"triangulate_work"`
+        /// (corner work of big non-convex n-gons).
         #[serde(skip_serializing_if = "Option::is_none")]
         limit_kind: Option<String>,
         /// The argument that drives the count, if one does.
@@ -6448,6 +6468,14 @@ impl fmt::Display for CommandError {
                 Some("hair_points_total") => write!(
                     f,
                     "{op} would bring the session to about {estimated_faces} strand points in all hair objects, over the session limit of {limit}; nothing was allocated or changed; {hint}"
+                ),
+                Some("objects") => write!(
+                    f,
+                    "{op} would create {estimated_faces} objects, over the limit of {limit} per call; nothing was changed; {hint}"
+                ),
+                Some("triangulate_work") => write!(
+                    f,
+                    "{op} would take about {estimated_faces} corner steps, over the limit of {limit} per call; nothing was changed; {hint}"
                 ),
                 Some("total") => write!(
                     f,

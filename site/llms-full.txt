@@ -1045,6 +1045,7 @@ through JSON commands. The same contract works natively
 | `garment` | `garment` (kinds `tshirt`, `cap`): `{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels, waist_inset, crossings, crossings_complete (only when false), neck_stretch}` (`waist_inset`, `crossings`, `crossings_complete`, `neck_stretch`: tshirt; the cap gives `crossings` and `neck_stretch` 0 and leaves `crossings_complete` out), and for `cap` `edges` (`{"panel.edge": [vertex ids]}`) and `cap {pattern_circumference, circumference, band_stretch, seam_stretch, block_height, crown_height, band_radius, band_scale, seams, ripple_rms, ripple_max, ripple_sign_changes, head_top, stand_off, head_gap_mean, head_gap_max, head_contact, back_head_contact, p95_compression, seam_turn_max, roughness_seam, roughness_off_seam, cut_lines}` |
 | `snap` | `snap_to_surface`: `{target, point, normal, translate, rotation_deg}` |
 | `poke_through` | `check_poke_through`: `{against, clean, vertices, inside, max_depth, samples, crossings, crossing_points}` |
+| `hull` | `convex_hull`: `{object, hull_vertices, triangles, faces, interior_points}` (`triangles` before `join_triangles`, `faces` after) |
 | `placement` | `place`, `align`: `{on, moved}`; `place` adds `gap_closed`, `sink`, `contact_points`, `embed_max`, `missed`, `rotation_deg` |
 | `contacts` | `check_contacts`: `{objects, ground, tolerance, contact, intersecting, gap, floating, pairs}` (brief replies leave `pairs` out) |
 | `face_groups` | `sweep`, `pipe`: face id ranges `[first, count]` by part: `side`, `inner` (a hollow pipe's inner wall), and on open paths `cap_start`, `cap_end` |
@@ -1068,7 +1069,7 @@ opting out; the Rust and JS `Session` APIs stay full by default). Then:
   non-empty), `closed`, `warnings`,
   `renumbered`, and the payload the command
   exists for: `query`, `uv`, `edges` (bevel), `limits`, `checkpoints`, `import`, `points`, `path_length`,
-  `text`, `font`, `material`, `assigned_faces`, `tagged_faces`, `fit`, `snap`, `poke_through`, `glb_bytes`, `stl_bytes`,
+  `text`, `font`, `material`, `assigned_faces`, `tagged_faces`, `fit`, `snap`, `poke_through`, `hull`, `glb_bytes`, `stl_bytes`,
   `path`, `stats` (`export_glb` only), `reverted`, `reapplied`.
   `glb_base64` and `stl_base64` read `"elided: reply full"`: ask with
   `"reply":"full"` for the bytes `face_groups` (sweep, pipe, revolve, loft) is
@@ -1502,7 +1503,9 @@ sides are copied. New objects are named `name` (default the object's
 name) made unique (`rock.1`, `rock.2`, ...) and keep the skeleton, skin
 weights, UVs, colours, seams, pose and modifiers. With nothing to split
 (one part, one material, or every face chosen) it warns and changes
-nothing.
+nothing. One call makes at most 10000 new objects: above that it fails
+with `budget_exceeded` (`limit_kind` `objects`, field `by`) before
+anything changes.
 
 ```json
 {"op":"separate","object":"tyre","by":"loose"}
@@ -1519,8 +1522,15 @@ the face selection, else all. `quad_method`: `beauty` (default: the
 diagonal giving the larger smallest angle), `fixed` (corner 0 to 2),
 `fixed_alternate` (1 to 3), `shortest_diagonal`, `longest_diagonal`.
 `ngon_method`: `beauty` (default: ear clipping, then edge flips towards
-wider angles) or `clip` (ear clipping only). UVs, colours, weights and
-seams carry over; the new triangles are selected when faces were chosen.
+wider angles; faces over 4096 corners skip the flips) or `clip` (ear
+clipping only). A strictly convex face becomes a fan; one with a straight
+(collinear) corner is clipped instead, so no triangle has zero area. UVs,
+colours, weights and seams carry over; the new triangles are selected when
+faces were chosen. Clipping a non-convex face costs about its corners
+squared: when the chosen faces add up to more than 268435456 such steps
+(one non-convex face of about 16000 corners) it fails with
+`budget_exceeded` (`limit_kind` `triangulate_work`, field `faces`) before
+anything changes.
 
 ```json
 {"op":"triangulate","object":"post","quad_method":"shortest_diagonal"}
@@ -1568,6 +1578,10 @@ chosen vertices (all of them when nothing is chosen). Flat neighbouring
 triangles are joined into quads like `tris_to_quads` (`join_triangles`
 true, `face_threshold_deg` 40, `shape_threshold_deg` 40), as Blender's
 Convex Hull does by default. Needs at least 4 points not in one plane.
+When it replaces part of an object the hull is a separate shell in it: it
+is not welded to the faces that stay (they can cross it). The result's
+`hull` field says what was made: `{object, hull_vertices, triangles,
+faces, interior_points}` (`triangles` before joining, `faces` after).
 
 ```json
 {"op":"convex_hull","object":"tyre","name":"tyre_collider"}
@@ -1577,7 +1591,8 @@ Convex Hull does by default. Needs at least 4 points not in one plane.
 
 Sweeps faces around an axis (Blender's Spin): `faces`, else the face
 selection, else all. `axis` ([0,1,0]) through `center` ([0,0,0]),
-`angle_deg` (360; the sign turns the other way, right hand about `axis`),
+`angle_deg` (360; the sign turns the other way, right hand about `axis`:
+the opposite of Blender's Spin, so Blender's `angle` is our `-angle_deg`),
 `steps` (12). Walls are built from the border of the faces in every step
 and the faces move to the end, where they stay selected. A loose profile
 also gets a start cap and its faces are flipped if needed so the solid
@@ -5078,7 +5093,7 @@ these codes with their fields, generated from the parser.
 | `edge_not_found` | the two vertices are not joined by an edge |
 | `empty_selection` | the command needs a selection (or explicit ids) |
 | `invalid_argument` | a value is out of range; `field` and `reason` say which, `valid_range` what is accepted (from the field's own bound where it has one: `set_modifier` `"set":{"count":-1}` gives `"field":"set.count","reason":"must be a whole number with count >= 1, got -1","valid_range":"count >= 1"`), `hint` what to do |
-| `budget_exceeded` | the command (or import) would make more than `max_faces` faces in one object (`"limit_kind":"object"`), or with `"limit_kind":"total"` push all objects past `max_total_faces`; `estimated_faces`, `limit`, `field` (the argument to lower) and `hint`; nothing was allocated. `auto_weights` / `transfer_weights` use `"limit_kind":"weights"`: live vertices x deforming joints over a fixed cap of 67108864 (`estimated_faces` holds that product) |
+| `budget_exceeded` | the command (or import) would make more than `max_faces` faces in one object (`"limit_kind":"object"`), or with `"limit_kind":"total"` push all objects past `max_total_faces`; `estimated_faces`, `limit`, `field` (the argument to lower) and `hint`; nothing was allocated. `auto_weights` / `transfer_weights` use `"limit_kind":"weights"`: live vertices x deforming joints over a fixed cap of 67108864 (`estimated_faces` holds that product). `separate` uses `"limit_kind":"objects"` (objects it would create, cap 10000) and `triangulate` `"limit_kind":"triangulate_work"` (corner steps of non-convex faces, cap 268435456) |
 | `not_implemented` | the op is part of the API but not in this build yet |
 | `unsupported_op` | this meshforge build was compiled without the cargo feature the op needs (`boolean` needs `boolean`, `uv_unwrap` needs `uv`, `decimate` needs `decimate`); `op`, `feature` and `hint` say which; nothing changed |
 | `op_failed` | the kernel refused the edit; `reason` says why |

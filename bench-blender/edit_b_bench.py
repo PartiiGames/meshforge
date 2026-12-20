@@ -169,8 +169,11 @@ class Spin(_EditModeOp):
     impl = "bpy.ops.mesh.spin (edit mode, all selected, auto merge)"
 
     def call(self):
+        # meshforge turns right-handed about the axis; Blender's mesh.spin
+        # turns the other way for the same signed angle, so the same sweep
+        # is -angle here.
         return bpy.ops.mesh.spin(steps=int(self.p["steps"]), dupli=False,
-                                 angle=math.radians(float(self.p.get("angle_deg", 360.0))),
+                                 angle=-math.radians(float(self.p.get("angle_deg", 360.0))),
                                  use_auto_merge=True, use_normal_flip=False,
                                  center=tuple(self.p.get("center", (0.0, 0.0, 0.0))),
                                  axis=tuple(self.p.get("axis", (0.0, 0.0, 1.0))))

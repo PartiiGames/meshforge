@@ -150,3 +150,53 @@ fn errors_and_determinism() {
     a.validate().unwrap();
     assert!(a.attr(crate::attr::AttrDomain::Corner, "uv0").is_some());
 }
+
+#[test]
+fn loose_and_attached_groups_are_decided_apart() {
+    // Face 1 of a two-quad strip (attached to face 0) plus a loose quad.
+    let strip = Mesh::grid(2, 1, 2.0, 1.0);
+    let loose = quad_at(3.0);
+    let mut m = crate::ops::join_meshes(&[&strip, &loose]).unwrap();
+    let r = spin(&mut m, &[FaceId(1), FaceId(2)], &opts(90.0, 3)).unwrap();
+    m.validate().unwrap();
+    // The loose quad got caps (and a flip, as alone); the strip did not.
+    assert!(r.start_cap && r.flipped && !r.joined);
+    assert_eq!((m.num_vertices(), m.num_faces()), (12 + 16, 11 + 14));
+    // Only the strip stays open: the loose quad is a closed solid.
+    assert_eq!(m.boundary_loops().len(), 1);
+    assert_eq!(r.end_faces.len(), 2);
+    // Same as spinning each on its own.
+    let mut a = Mesh::grid(2, 1, 2.0, 1.0);
+    spin(&mut a, &[FaceId(1)], &opts(90.0, 3)).unwrap();
+    let mut b = quad_at(3.0);
+    spin(&mut b, &[FaceId(0)], &opts(90.0, 3)).unwrap();
+    assert!((volume(&m) - volume(&a) - volume(&b)).abs() < 1e-6);
+}
+
+#[test]
+fn seams_survive_flipped_and_unflipped_sweeps() {
+    for (angle, flips) in [(90.0, true), (-90.0, false)] {
+        let mut m = quad_at(1.0);
+        let edges: Vec<_> = m.edges().collect();
+        for e in edges {
+            m.set_seam(e, true);
+        }
+        let r = spin(&mut m, &[FaceId(0)], &opts(angle, 4)).unwrap();
+        m.validate().unwrap();
+        assert_eq!(r.flipped, flips);
+        // The end cap keeps its four seams, the start cap its four.
+        let end = r.end_faces[0];
+        assert!(m.face_halfedges(end).all(|h| m.is_seam(h.edge())), "{angle}");
+        assert_eq!(m.seam_edges().len(), 8, "{angle}");
+    }
+}
+
+#[test]
+fn reverse_corners_keeps_edges() {
+    let s = Src::copy(0);
+    let mut c = vec![(10, s, 1), (11, s, 2), (12, s, 3)];
+    reverse_corners(&mut c);
+    // Edge 1 ran 10 -> 11; reversed it runs 11 -> 10, leaving corner 11.
+    let got: Vec<(u32, u32)> = c.iter().map(|x| (x.0, x.2)).collect();
+    assert_eq!(got, vec![(12, 2), (11, 1), (10, 3)]);
+}

@@ -13,7 +13,10 @@
 //! the axis per full turn.
 //!
 //! A loose region swept against its face normals would come out inside
-//! out; its new faces are flipped so the solid faces outwards. Positions
+//! out; its new faces are flipped so the solid faces outwards (seams stay
+//! on their edges). Each connected group of the region (faces sharing a
+//! vertex) is decided on its own: a selection with one loose profile and
+//! one patch attached to other faces caps and flips only the loose one. Positions
 //! are rotated in f64 with libm's `sin`/`cos` (the same bits on every
 //! target).
 
@@ -32,7 +35,8 @@ pub struct SpinOptions {
     pub center: Point3,
     /// Axis direction (normalised internally; must not be zero).
     pub axis: [Scalar; 3],
-    /// Total angle in degrees (sign = direction, right-handed about `axis`).
+    /// Total angle in degrees (sign = direction, right-handed about `axis`;
+    /// Blender's Spin turns the other way for the same sign).
     pub angle_deg: Scalar,
     /// Steps along the angle (>= 1).
     pub steps: u32,
@@ -67,8 +71,8 @@ pub enum SpinError {
     BadSteps(u32),
     /// The angle is 0 or not finite.
     BadAngle,
-    /// The faces have no border to sweep (they close up, like a whole
-    /// closed shell).
+    /// The faces (or one connected group of them) have no border to sweep:
+    /// they close up, like a whole closed shell.
     NoBorder,
 }
 
@@ -104,11 +108,12 @@ pub struct SpinResult {
     pub end_faces: Vec<FaceId>,
     /// Wall faces made.
     pub walls: usize,
-    /// The region was a loose part: it got a start cap.
+    /// A connected group of the region (faces sharing a vertex) was a
+    /// loose part: it got a start cap. Each group is decided on its own.
     pub start_cap: bool,
-    /// The last step was joined to the first (full turn).
+    /// A group's last step was joined to its first (full turn).
     pub joined: bool,
-    /// New faces were flipped so a loose solid faces outwards.
+    /// A loose group's new faces were flipped so its solid faces outwards.
     pub flipped: bool,
     /// Region vertices on the axis (not copied).
     pub on_axis: usize,
@@ -128,6 +133,22 @@ fn rotate(p: [f64; 3], c: [f64; 3], k: [f64; 3], ang: f64, shift: f64) -> Point3
         out[i] = (c[i] + v[i] * co + kv[i] * s + k[i] * kd * (1.0 - co) + k[i] * shift) as Scalar;
     }
     out
+}
+
+/// Reverses a face's corners `(vertex, source, edge)`, keeping each edge's
+/// source: the edge leaving corner i (to corner i - 1 once reversed) is
+/// the one that left corner i - 1 before.
+fn reverse_corners(c: &mut [(u32, Src, u32)]) {
+    let n = c.len();
+    if n == 0 {
+        return;
+    }
+    let last = c[n - 1].2;
+    for i in (1..n).rev() {
+        c[i].2 = c[i - 1].2;
+    }
+    c[0].2 = last;
+    c.reverse();
 }
 
 /// Spins (or screws) the region `faces` around the axis; see the module
@@ -163,28 +184,19 @@ pub fn spin(mesh: &mut Mesh, faces: &[FaceId], opts: &SpinOptions) -> Result<Spi
     let ang = (opts.angle_deg as f64).to_radians();
     let turn_shift = opts.offset as f64 * (opts.angle_deg.abs() as f64 / 360.0);
     // Region border half-edges (inside a region face; the other side is
-    // not in the region) and whether any border touches another face.
+    // not in the region).
     let mut border: Vec<u32> = Vec::new();
-    let mut attached = false;
     for &f in &region {
         for h in mesh.face_halfedges(FaceId(f)) {
             let g = mesh.he[(h.raw() ^ 1) as usize].face;
             if g == NONE || !in_region[g as usize] {
                 border.push(h.raw());
-                attached |= g != NONE;
             }
         }
     }
     if border.is_empty() {
         return Err(SpinError::NoBorder);
     }
-    // A full turn joins only a loose region: an attached one would put
-    // three faces on its border edges.
-    let joined = opts.merge_full_turn
-        && !attached
-        && opts.offset == 0.0
-        && opts.steps >= 3
-        && ((opts.angle_deg.abs() - 360.0).abs() <= 1e-4);
     let nv = mesh.vertex_slots();
     let mut in_rv = vec![false; nv];
     let mut on_border = vec![false; nv];
@@ -193,6 +205,66 @@ pub fn spin(mesh: &mut Mesh, faces: &[FaceId], opts: &SpinOptions) -> Result<Spi
             in_rv[v.index()] = true;
         }
     }
+    // Components of the region (faces sharing a vertex), each decided on
+    // its own: a loose one gets caps, a flip and a full-turn join; one
+    // attached to other faces gets none of them.
+    let mut uf: Vec<u32> = (0..nv as u32).collect();
+    fn root(uf: &mut [u32], mut v: u32) -> u32 {
+        while uf[v as usize] != v {
+            let p = uf[uf[v as usize] as usize];
+            uf[v as usize] = p;
+            v = p;
+        }
+        v
+    }
+    for &f in &region {
+        let mut vs = mesh.face_vertices(FaceId(f));
+        let first = vs.next().expect("live face").raw();
+        for v in vs {
+            let (a, b) = (root(&mut uf, first), root(&mut uf, v.raw()));
+            if a != b {
+                uf[a.max(b) as usize] = a.min(b);
+            }
+        }
+    }
+    // comp[v]: component number of region vertex v (in order of first
+    // region face), NONE elsewhere.
+    let mut comp = vec![NONE; nv];
+    let mut comp_of_root = vec![NONE; nv];
+    let mut ncomp = 0u32;
+    for &f in &region {
+        for v in mesh.face_vertices(FaceId(f)) {
+            let r = root(&mut uf, v.raw()) as usize;
+            if comp_of_root[r] == NONE {
+                comp_of_root[r] = ncomp;
+                ncomp += 1;
+            }
+            comp[v.index()] = comp_of_root[r];
+        }
+    }
+    let ncomp = ncomp as usize;
+    let face_comp = |f: u32| comp[mesh.face_vertices(FaceId(f)).next().expect("live").index()];
+    let mut c_attached = vec![false; ncomp];
+    let mut c_border = vec![false; ncomp];
+    for &h in &border {
+        let ci = comp[mesh.he[h as usize].from as usize] as usize;
+        c_border[ci] = true;
+        if mesh.he[(h ^ 1) as usize].face != NONE {
+            c_attached[ci] = true;
+        }
+    }
+    // A component with no border is a closed shell: nothing to sweep.
+    if c_border.iter().any(|&b| !b) {
+        return Err(SpinError::NoBorder);
+    }
+    // A full turn joins only a loose component: an attached one would put
+    // three faces on its border edges.
+    let full_turn = opts.merge_full_turn
+        && opts.offset == 0.0
+        && opts.steps >= 3
+        && ((opts.angle_deg.abs() - 360.0).abs() <= 1e-4);
+    let c_joined: Vec<bool> = c_attached.iter().map(|&a| full_turn && !a).collect();
+    let c_start_cap: Vec<bool> = (0..ncomp).map(|i| !c_attached[i] && !c_joined[i]).collect();
     for &h in &border {
         on_border[mesh.he[h as usize].from as usize] = true;
     }
@@ -209,31 +281,42 @@ pub fn spin(mesh: &mut Mesh, faces: &[FaceId], opts: &SpinOptions) -> Result<Spi
             r2.max(0.0).sqrt() <= 1e-6 * scale
         })
         .collect();
-    // Loose region: decide the winding from the sweep direction against
-    // the region's area normal at its centroid.
-    let start_cap = !attached && !joined;
-    let flipped = !attached && {
-        let (mut n, mut ctr, mut area) = ([0.0f64; 3], [0.0f64; 3], 0.0f64);
-        for &f in &region {
-            let fn_ = mesh.face_newell(FaceId(f)).map(|x| x as f64);
-            let fa = (fn_[0] * fn_[0] + fn_[1] * fn_[1] + fn_[2] * fn_[2]).sqrt();
-            let fc = mesh.face_centroid(FaceId(f)).map(|x| x as f64);
-            for i in 0..3 {
-                n[i] += fn_[i];
-                ctr[i] += fc[i] * fa;
-            }
-            area += fa;
+    // Loose component: decide the winding from the sweep direction against
+    // its area normal at its centroid.
+    let mut c_n = vec![[0.0f64; 3]; ncomp];
+    let mut c_ctr = vec![[0.0f64; 3]; ncomp];
+    let mut c_area = vec![0.0f64; ncomp];
+    for &f in &region {
+        let ci = face_comp(f) as usize;
+        let fn_ = mesh.face_newell(FaceId(f)).map(|x| x as f64);
+        let fa = (fn_[0] * fn_[0] + fn_[1] * fn_[1] + fn_[2] * fn_[2]).sqrt();
+        let fc = mesh.face_centroid(FaceId(f)).map(|x| x as f64);
+        for i in 0..3 {
+            c_n[ci][i] += fn_[i];
+            c_ctr[ci][i] += fc[i] * fa;
         }
-        let ctr = ctr.map(|x| x / area.max(1e-300));
-        let r = [ctr[0] - c[0], ctr[1] - c[1], ctr[2] - c[2]];
-        let dir = if ang >= 0.0 { 1.0 } else { -1.0 };
-        let sweep = [
-            dir * (k[1] * r[2] - k[2] * r[1]) + k[0] * turn_shift / ang.abs(),
-            dir * (k[2] * r[0] - k[0] * r[2]) + k[1] * turn_shift / ang.abs(),
-            dir * (k[0] * r[1] - k[1] * r[0]) + k[2] * turn_shift / ang.abs(),
-        ];
-        sweep[0] * n[0] + sweep[1] * n[1] + sweep[2] * n[2] < 0.0
-    };
+        c_area[ci] += fa;
+    }
+    let c_flipped: Vec<bool> = (0..ncomp)
+        .map(|ci| {
+            if c_attached[ci] {
+                return false;
+            }
+            let (n, area) = (c_n[ci], c_area[ci]);
+            let ctr = c_ctr[ci].map(|x| x / area.max(1e-300));
+            let r = [ctr[0] - c[0], ctr[1] - c[1], ctr[2] - c[2]];
+            let dir = if ang >= 0.0 { 1.0 } else { -1.0 };
+            let sweep = [
+                dir * (k[1] * r[2] - k[2] * r[1]) + k[0] * turn_shift / ang.abs(),
+                dir * (k[2] * r[0] - k[0] * r[2]) + k[1] * turn_shift / ang.abs(),
+                dir * (k[0] * r[1] - k[1] * r[0]) + k[2] * turn_shift / ang.abs(),
+            ];
+            sweep[0] * n[0] + sweep[1] * n[1] + sweep[2] * n[2] < 0.0
+        })
+        .collect();
+    let joined = c_joined.iter().any(|&b| b);
+    let start_cap = c_start_cap.iter().any(|&b| b);
+    let flipped = c_flipped.iter().any(|&b| b);
     let mut res = SpinResult {
         vertex_map: vec![None; nv],
         face_map: vec![None; nf],
@@ -251,15 +334,15 @@ pub fn spin(mesh: &mut Mesh, faces: &[FaceId], opts: &SpinOptions) -> Result<Spi
             ring0[v] = soup.vertex(mesh.pos[v], Src::copy(v as u32));
         }
     }
-    let last = if joined { steps - 1 } else { steps };
-    // ring[s][v] for s in 1..=last: border vertices on every step, the
-    // other region vertices on the last one only.
-    let mut ring: Vec<Vec<u32>> = vec![Vec::new(); last + 1];
+    // ring[s][v] for s in 1..=steps: border vertices on every step, the
+    // other region vertices on the last one only; a joined component's
+    // last step is step 0.
+    let mut ring: Vec<Vec<u32>> = vec![Vec::new(); steps + 1];
     for (s, r) in ring.iter_mut().enumerate().skip(1) {
         *r = vec![NONE; nv];
         let t = s as f64 / steps as f64;
         for v in 0..nv {
-            if !in_rv[v] {
+            if !in_rv[v] || (s == steps && c_joined[comp[v] as usize]) {
                 continue;
             }
             if on_axis[v] {
@@ -272,7 +355,7 @@ pub fn spin(mesh: &mut Mesh, faces: &[FaceId], opts: &SpinOptions) -> Result<Spi
         }
     }
     let at = |s: usize, v: u32| -> u32 {
-        if s == 0 || (joined && s == steps) {
+        if s == 0 || (s == steps && c_joined[comp[v as usize] as usize]) {
             ring0[v as usize]
         } else {
             ring[s][v as usize]
@@ -296,6 +379,7 @@ pub fn spin(mesh: &mut Mesh, faces: &[FaceId], opts: &SpinOptions) -> Result<Spi
         let hn = mesh.he[h as usize].next;
         let (va, vb) = (from(h), from(hn));
         let f = mesh.he[h as usize].face;
+        let flip = c_flipped[comp[va as usize] as usize];
         for s in 1..=steps {
             ids.clear();
             let bottom = if s == 1 { h } else { NONE };
@@ -316,11 +400,11 @@ pub fn spin(mesh: &mut Mesh, faces: &[FaceId], opts: &SpinOptions) -> Result<Spi
             if ids.len() < 3 {
                 continue;
             }
-            if flipped {
-                ids.reverse();
+            if flip {
+                reverse_corners(&mut ids);
             }
             for &(v, src, e) in &ids {
-                soup.corner(v, src, if flipped { NONE } else { e });
+                soup.corner(v, src, e);
             }
             soup.face(f);
             res.walls += 1;
@@ -328,40 +412,41 @@ pub fn spin(mesh: &mut Mesh, faces: &[FaceId], opts: &SpinOptions) -> Result<Spi
     }
     // End cap: the region at its last step.
     let mut end_soup_faces: Vec<usize> = Vec::new();
-    if !joined {
-        for &f in &region {
-            let mut corners: Vec<(u32, Src, u32)> = mesh
-                .face_halfedges(FaceId(f))
-                .map(|h| (at(steps, from(h.raw())), Src::copy(h.raw()), h.raw()))
-                .collect();
-            if flipped {
-                corners.reverse();
-                for c in &mut corners {
-                    c.2 = NONE;
-                }
-            }
-            for (v, src, e) in corners {
-                soup.corner(v, src, e);
-            }
-            end_soup_faces.push(soup.num_faces());
-            soup.face(f);
+    for &f in &region {
+        let ci = face_comp(f) as usize;
+        if c_joined[ci] {
+            continue;
         }
+        let mut corners: Vec<(u32, Src, u32)> = mesh
+            .face_halfedges(FaceId(f))
+            .map(|h| (at(steps, from(h.raw())), Src::copy(h.raw()), h.raw()))
+            .collect();
+        if c_flipped[ci] {
+            reverse_corners(&mut corners);
+        }
+        for (v, src, e) in corners {
+            soup.corner(v, src, e);
+        }
+        end_soup_faces.push(soup.num_faces());
+        soup.face(f);
     }
     // Start cap: a loose region, reversed (facing back along the sweep).
-    if start_cap {
-        for &f in &region {
-            let mut corners: Vec<(u32, Src)> = mesh
-                .face_halfedges(FaceId(f))
-                .map(|h| (ring0[from(h.raw()) as usize], Src::copy(h.raw())))
-                .collect();
-            if !flipped {
-                corners.reverse();
-            }
-            for (v, src) in corners {
-                soup.corner(v, src, NONE);
-            }
-            soup.face(f);
+    for &f in &region {
+        let ci = face_comp(f) as usize;
+        if !c_start_cap[ci] {
+            continue;
         }
+        let mut corners: Vec<(u32, Src, u32)> = mesh
+            .face_halfedges(FaceId(f))
+            .map(|h| (ring0[from(h.raw()) as usize], Src::copy(h.raw()), h.raw()))
+            .collect();
+        if !c_flipped[ci] {
+            reverse_corners(&mut corners);
+        }
+        for (v, src, e) in corners {
+            soup.corner(v, src, e);
+        }
+        soup.face(f);
     }
     // Step-0 vertices of a region that moved away (or of a joined turn)
     // are left unused: drop them.
