@@ -290,7 +290,7 @@ Median of each round's median (ms); speed-up = Blender / meshforge; memory = pea
 | `tris_to_quads_grid` | 976.2 | 102.5 | 9.5x | 54,868 / 79,804 | equal | identical |
 | `symmetrize_noisy_sphere` | 318.6 | 12.8 | 25x | 64,252 / 35,320 | equal | match (H 2e-6 %), closed both |
 | `convex_hull_noisy_sphere` | 59.4 | 10.9 | 5.5x | 19,764 / 4,276 | 2,698 / 2,695 vertices | H 0.005 %, volume equal to 1.7e-6; closed both. Blender keeps 3 more points (within its tolerance of the hull's faces); ours is exact |
-| `spin_profile_half` | 5750.6 | 9.66 | 595x | 86,724 / 25,988 | equal | shapes differ (H 49 %): same counts but the solids lie on opposite sides of the profile, so the two turn the other way round for the same signed angle (sign convention to pin down); Blender's own result has 256 edges with mismatched face orientation (its start cap), ours is closed and consistent |
+| `spin_profile_half` | 10009 | 16.3 | 613x (re-run with Blender at `-angle`; bracketed on the board while normals differ) | 86,988 / 26,204 | equal | same shape (H 2e-4 %, mean 3e-5 %) once Blender gets `-angle`: meshforge turns right-handed about the axis, Blender's Spin the other way. Face orientation differs: 139,264 of 147,456 triangles face opposite ways (normal mean 171°) and Blender's result has 256 misoriented edges at its start cap, while ours is closed, consistent and faces outwards (positive volume). Verdict: differs (orientation only)
 | `ico_sphere_8` | 220.9 | 55.2 | 4.0x | 226,244 / 60,376 | equal | H 5e-4 %, normals 0.18° mean: same counts and poles, slightly different vertex placement on the sphere |
 | `circle_fan_64k` | 27.4 | 5.85 | 4.7x | 53,800 / 14,168 | equal | match |
 

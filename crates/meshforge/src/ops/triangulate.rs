@@ -610,21 +610,51 @@ fn cross2(a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> f32 {
     (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
 }
 
-/// Whether every corner of `p2` turns strictly left: a corner whose turn
-/// is within a relative 1e-6 of straight counts as collinear (not strict),
-/// so a fan from any corner never makes a zero-area triangle.
-fn strictly_convex(p2: &[[f32; 2]]) -> bool {
+/// `cross2` in f64 (exact differences of the f32 inputs).
+fn cross2d(a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> f64 {
+    let d = |x: f32, y: f32| x as f64 - y as f64;
+    d(b[0], a[0]) * d(c[1], a[1]) - d(b[1], a[1]) * d(c[0], a[0])
+}
+
+/// The corner to fan the polygon `p2` (counter-clockwise) from, if a fan
+/// is a valid triangulation with no zero-area triangle: no corner turns
+/// back by more than about 0.6 degrees (f32 rounding makes the corners of
+/// a fine circle wobble around straight), and every fan triangle is
+/// strictly counter-clockwise (in f64). Corner 0 when it works (so a
+/// strictly convex polygon fans from 0), else the corner whose two
+/// neighbours turn most: a fan's thinnest triangles sit next to its apex,
+/// and a straight corner there would give zero area. O(m).
+fn fan_apex(p2: &[[f32; 2]]) -> Option<usize> {
     let m = p2.len();
-    (0..m).all(|i| {
-        let (a, b, c) = (p2[i], p2[(i + 1) % m], p2[(i + 2) % m]);
-        let ab = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
-        let bc = ((c[0] - b[0]).powi(2) + (c[1] - b[1]).powi(2)).sqrt();
-        cross2(a, b, c) > 1e-6 * ab * bc
-    })
+    let at = |i: usize| p2[i % m];
+    let len = |a: [f32; 2], b: [f32; 2]| {
+        let (x, y) = (b[0] as f64 - a[0] as f64, b[1] as f64 - a[1] as f64);
+        (x * x + y * y).sqrt()
+    };
+    let mut turn = vec![0.0f64; m];
+    for (i, t) in turn.iter_mut().enumerate() {
+        let (a, b, c) = (at(i + m - 1), at(i), at(i + 1));
+        *t = cross2d(a, b, c);
+        if *t < -1e-2 * len(a, b) * len(b, c) {
+            return None;
+        }
+    }
+    let fans_from = |k: usize| (1..m - 1).all(|i| cross2d(at(k), at(k + i), at(k + i + 1)) > 0.0);
+    if fans_from(0) {
+        return Some(0);
+    }
+    let k = (0..m)
+        .max_by(|&x, &y| {
+            let sx = turn[(x + m - 1) % m].min(turn[(x + 1) % m]);
+            let sy = turn[(y + m - 1) % m].min(turn[(y + 1) % m]);
+            sx.total_cmp(&sy).then(y.cmp(&x))
+        })
+        .expect("m >= 3");
+    fans_from(k).then_some(k)
 }
 
 /// Rough work of triangulating face `f` with `ngon` (in corner-pair
-/// visits): `m` for triangles, quads and strictly convex polygons (a fan),
+/// visits): `m` for triangles, quads and polygons that fan cleanly,
 /// `m²` for others (ear clipping), plus `m²` for `Beauty`'s flips up to
 /// [`MAX_FLIP_CORNERS`] corners. For budgets: one pass over the corners,
 /// nothing allocated per corner beyond their 2D projection.
@@ -641,7 +671,7 @@ pub fn triangulate_work(mesh: &Mesh, f: FaceId, ngon: NgonMethod) -> u64 {
             [q[u], q[v] * sign]
         })
         .collect();
-    let mut w = if strictly_convex(&p2) { m } else { m.saturating_mul(m) };
+    let mut w = if fan_apex(&p2).is_some() { m } else { m.saturating_mul(m) };
     if ngon == NgonMethod::Beauty && m as usize <= MAX_FLIP_CORNERS {
         w = w.saturating_add(m.saturating_mul(m));
     }
@@ -678,19 +708,20 @@ fn quad_uses_alternate(p: &[Point3], n: Vec3, quad: QuadMethod) -> bool {
     }
 }
 
-/// Ear clipping in the plane of `n` (a fan from corner 0 when the polygon
-/// is strictly convex). Falls back to clipping the current corner when no ear is
+/// Ear clipping in the plane of `n` (a fan when one is valid with no
+/// zero-area triangle; see `fan_apex`). Falls back to clipping the current corner when no ear is
 /// found in a full turn (degenerate polygons), so it always ends.
 fn ear_clip(pts: &[Point3], n: Vec3, out: &mut Vec<[u32; 3]>) {
     let (u, v, sign) = plane_axes(n);
     let p2: Vec<[f32; 2]> = pts.iter().map(|q| [q[u], q[v] * sign]).collect();
     let m = pts.len();
-    // A fan only when no corner is (nearly) straight: a straight corner
-    // next to the apex would give a zero-area triangle. Others are clipped,
-    // and a straight corner is never an ear.
-    if strictly_convex(&p2) {
-        for i in 1..m as u32 - 1 {
-            out.push([0, i, i + 1]);
+    // A fan only when every fan triangle has positive area (see
+    // fan_apex). Others are clipped, and a straight corner is never an ear.
+    if let Some(k) = fan_apex(&p2) {
+        let k = k as u32;
+        let mm = m as u32;
+        for i in 1..mm - 1 {
+            out.push([k, (k + i) % mm, (k + i + 1) % mm]);
         }
         return;
     }
