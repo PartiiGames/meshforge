@@ -4085,7 +4085,10 @@ corners take the mean of the loop's.
 ```
 
 ```json
-{"op":"fill","object":"planter","mode":"fan"}
+[
+  {"op":"create_primitive","kind":"cylinder","name":"jar","capped":false},
+  {"op":"fill","object":"jar","mode":"fan"}
+]
 ```
 
 Warnings: no open loops (nothing changed); loops that could not be

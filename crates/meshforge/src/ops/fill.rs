@@ -138,6 +138,8 @@ pub fn fill_fan(mesh: &mut Mesh, loops: &[HalfEdgeId]) -> Result<FillResult, Fil
         ls.push((h, l));
     }
     let corners = CornerSources::from_loops(mesh, ls.iter().map(|(h, _)| *h));
+    let total: usize = ls.iter().map(|(_, l)| l.len()).sum();
+    mesh.reserve_grow(ls.len(), total, total);
     let mut res = FillResult::default();
     for (_, l) in &ls {
         let n = l.len();
@@ -234,6 +236,7 @@ pub fn grid_fill(
     if sorted.windows(2).any(|w| w[0] == w[1]) {
         return Err(FillError::Topology);
     }
+    mesh.reserve_grow((a - 1) * (b - 1), 2 * a * b, a * b);
     let mut res = FillResult::default();
     let corners = CornerSources::from_loops(mesh, [h]);
     // Source vertices and weights of each inner vertex (for corner layers).

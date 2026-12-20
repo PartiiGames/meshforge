@@ -173,3 +173,24 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn limited_dissolve_splits_a_curved_surface_into_disks() {
+    // Neighbouring faces of a 64 x 32 sphere meet at about 5.6 degrees:
+    // at 12 degrees patches merge while their mean normals stay within 12
+    // degrees, never into one ring-shaped region (that would leave every
+    // face as it was) or one warped face.
+    let mut m = Mesh::uv_sphere(1.0, 64, 32);
+    let f0 = m.num_faces();
+    let r = limited_dissolve(&mut m, 12f32.to_radians());
+    m.validate().unwrap();
+    assert!(m.boundary_loops().is_empty(), "still closed");
+    assert_eq!(m.euler_characteristic(), 2);
+    assert!(m.num_faces() * 2 < f0, "{} of {f0} faces left", m.num_faces());
+    assert!(m.num_faces() > 40, "{} faces left", m.num_faces());
+    assert!(!r.faces.is_empty());
+    // Below the angle between neighbours nothing merges.
+    let mut m = Mesh::uv_sphere(1.0, 64, 32);
+    limited_dissolve(&mut m, 2f32.to_radians());
+    assert_eq!(m.num_faces(), f0);
+}

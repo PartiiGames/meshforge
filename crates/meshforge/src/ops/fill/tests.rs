@@ -169,7 +169,15 @@ fn filled_corners_take_the_neighbours_uvs() {
                 let t = x.twin();
                 if m.face(t).is_some_and(|g| g.raw() < f_old) {
                     assert_eq!(got, uv(&m, m.next(t)), "kind {kind}");
-                    assert_eq!(uv(&m, m.next(x)), uv(&m, t), "kind {kind}");
+                    // The far end: the old face's value there, unless the
+                    // next corner sits on a UV seam and follows its own
+                    // edge (one corner cannot hold both sides).
+                    let nx = m.next(x);
+                    let far = uv(&m, nx);
+                    assert!(
+                        far == uv(&m, t) || far == uv(&m, m.next(nx.twin())),
+                        "kind {kind}: {far:?}"
+                    );
                     on_loop += 1;
                 }
             }

@@ -3838,12 +3838,6 @@ pub const ALL_OPS: &[&str] = &[
     "align",
     "check_contacts",
     "pose",
-    "bisect",
-    "bridge",
-    "fill",
-    "grid_fill",
-    "dissolve",
-    "limited_dissolve",
     "cloth_simulate",
     "hair_generate",
     "hair_interpolate",
@@ -3858,6 +3852,12 @@ pub const ALL_OPS: &[&str] = &[
     "hair_stroke",
     "hair_cards",
     "hair_fur",
+    "bisect",
+    "bridge",
+    "fill",
+    "grid_fill",
+    "dissolve",
+    "limited_dissolve",
 ];
 
 impl Command {

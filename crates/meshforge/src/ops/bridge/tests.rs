@@ -158,13 +158,11 @@ fn bridge_faces_refuses_bad_regions_unchanged() {
         bridge_faces(&mut m, &more, &BridgeOptions::default()),
         Err(BridgeError::Regions(3))
     );
-    // A ring (outline of two loops): every face of a side but its centre.
+    // A ring (outline of two loops): the faces around the top patch.
+    let patch_v: Vec<VertId> = top.iter().flat_map(|&f| m.face_vertices(f)).collect();
     let ring: Vec<FaceId> = m
         .faces()
-        .filter(|&f| {
-            let (c, n) = (m.face_centroid(f), m.face_normal(f));
-            n[2] > 0.9 && !(c[0].abs() < 0.35 && c[1].abs() < 0.35)
-        })
+        .filter(|&f| !top.contains(&f) && m.face_vertices(f).any(|v| patch_v.contains(&v)))
         .chain(fs.iter().copied().filter(|&f| m.face_normal(f)[2] < 0.0))
         .collect();
     assert_eq!(

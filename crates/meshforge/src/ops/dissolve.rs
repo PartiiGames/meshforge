@@ -11,9 +11,10 @@
 //! * [`dissolve_verts`]: the faces around each given inner vertex merge into
 //!   one face without it; a vertex with two edges is taken out of its
 //!   faces' outlines instead (the two edges join).
-//! * [`limited_dissolve`]: dissolves the edges whose faces meet at less than
-//!   `angle` (and that are not boundaries), then the two-edge vertices
-//!   whose edges are within `angle` of a straight line.
+//! * [`limited_dissolve`]: grows regions across the edges whose faces meet
+//!   at less than `angle` (never boundaries), flattest first, keeping every
+//!   region a disk, makes each one face, then removes the two-edge
+//!   vertices whose edges are within `angle` of a straight line.
 //!
 //! Corner layers (UVs) stay with the corners they were on: merged faces
 //! reuse the outline's half-edges. Merged faces copy the face layers of the
@@ -366,19 +367,114 @@ pub fn dissolve_verts(mesh: &mut Mesh, verts: &[VertId]) -> DissolveResult {
 }
 
 /// Limited dissolve (see the module docs); `angle` in radians.
+///
+/// Faces grow into regions greedily, the flattest edges first (ties by edge
+/// id): an edge whose two faces meet at less than `angle_limit` joins their
+/// regions if the regions' area-weighted normals also differ by less than
+/// `angle_limit` (so a gently curving surface does not merge into one
+/// warped face) and the result is still a disk, that is, the two regions
+/// touch along one connected path of edges and nowhere else (the Euler
+/// characteristic of what they share is 1; no ring or pinched region,
+/// which could not become a face). Each region becomes one face; then
+/// straight two-edge vertices go.
 pub fn limited_dissolve(mesh: &mut Mesh, angle_limit: f32) -> DissolveResult {
     let fnorm = mesh.face_normals();
-    let edges: Vec<EdgeId> = mesh
-        .edges()
-        .filter(|&e| {
-            let (a, b) = (mesh.he[2 * e.index()].face, mesh.he[2 * e.index() + 1].face);
-            a != NONE
-                && b != NONE
-                && a != b
-                && angle(fnorm[a as usize], fnorm[b as usize]) < angle_limit
+    let nf = mesh.f_he.len();
+    // Area-weighted normal sum per region (f64: the same on every target).
+    let mut rnorm: Vec<[f64; 3]> = (0..nf)
+        .map(|f| {
+            if mesh.f_he[f] == DEAD {
+                return [0.0; 3];
+            }
+            let a = mesh.face_area(FaceId(f as u32)) as f64;
+            let n = fnorm[f];
+            [n[0] as f64 * a, n[1] as f64 * a, n[2] as f64 * a]
         })
         .collect();
-    let mut res = dissolve_edges(mesh, &edges);
+    let rangle = |x: [f64; 3], y: [f64; 3]| -> f64 {
+        let d = x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+        let c = [
+            x[1] * y[2] - x[2] * y[1],
+            x[2] * y[0] - x[0] * y[2],
+            x[0] * y[1] - x[1] * y[0],
+        ];
+        (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt().atan2(d)
+    };
+    let mut cand: Vec<(f32, u32)> = mesh
+        .edges()
+        .filter_map(|e| {
+            let (a, b) = (mesh.he[2 * e.index()].face, mesh.he[2 * e.index() + 1].face);
+            if a == NONE || b == NONE || a == b {
+                return None;
+            }
+            let t = angle(fnorm[a as usize], fnorm[b as usize]);
+            (t < angle_limit).then_some((t, e.raw()))
+        })
+        .collect();
+    drop(fnorm);
+    cand.sort_unstable_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+    let mut dsu = Dsu((0..nf as u32).collect());
+    // Region member lists: `next` links faces from the root (its head).
+    let mut next: Vec<u32> = vec![NONE; nf];
+    let mut tail: Vec<u32> = (0..nf as u32).collect();
+    let mut size: Vec<u32> = vec![1; nf];
+    let mut stamp: Vec<u32> = vec![0; mesh.v_he.len()];
+    let mut round = 0u32;
+    for &(_, e) in &cand {
+        let (a, b) = (mesh.he[2 * e as usize].face, mesh.he[2 * e as usize + 1].face);
+        let (ra, rb) = (dsu.find(a), dsu.find(b));
+        if ra == rb || rangle(rnorm[ra as usize], rnorm[rb as usize]) >= angle_limit as f64 {
+            continue;
+        }
+        // Scan the smaller region: shared edges (its half-edges whose twin
+        // is in the other region) and shared vertices.
+        let (small, big) = if size[ra as usize] <= size[rb as usize] {
+            (ra, rb)
+        } else {
+            (rb, ra)
+        };
+        round += 1;
+        let (mut es, mut vs) = (0i64, 0i64);
+        let mut f = small;
+        while f != NONE {
+            for h in mesh.face_halfedges(FaceId(f)) {
+                let t = mesh.he[h.index() ^ 1].face;
+                if t != NONE && dsu.find(t) == big {
+                    es += 1;
+                }
+                let v = mesh.he[h.index()].from;
+                if stamp[v as usize] != round {
+                    stamp[v as usize] = round;
+                    let touches = mesh
+                        .vertex_outgoing(VertId(v))
+                        .filter_map(|o| mesh.face(o))
+                        .any(|g| dsu.find(g.0) == big);
+                    vs += touches as i64;
+                }
+            }
+            f = next[f as usize];
+        }
+        if vs - es != 1 {
+            continue;
+        }
+        dsu.union(ra, rb);
+        let (root, other) = (ra.min(rb), ra.max(rb));
+        next[tail[root as usize] as usize] = other;
+        tail[root as usize] = tail[other as usize];
+        size[root as usize] += size[other as usize];
+        let o = rnorm[other as usize];
+        let r = &mut rnorm[root as usize];
+        for k in 0..3 {
+            r[k] += o[k];
+        }
+    }
+    drop((next, tail, size, stamp, cand, rnorm));
+    // Every face takes part (single-face regions stay as they are).
+    let member = vec![true; nf];
+    let before_dead = mesh.dead_v;
+    let mut res = DissolveResult::default();
+    merge_regions(mesh, &member, &mut dsu, &mut res);
+    res.removed_vertices = (mesh.dead_v - before_dead) as usize;
     let before_dead = mesh.dead_v;
     // Straight two-edge vertices.
     let straight: Vec<VertId> = mesh

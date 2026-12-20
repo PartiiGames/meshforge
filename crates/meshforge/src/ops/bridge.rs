@@ -133,6 +133,13 @@ pub fn bridge_loops(
     if opts.cuts > MAX_BRIDGE_CUTS || (opts.cuts > 0 && na != nb) {
         return Err(BridgeError::Cuts);
     }
+    // Grow every array once, to size (no doubling of large arrays).
+    if na == nb {
+        let (n, k) = (na, opts.cuts as usize);
+        mesh.reserve_grow(n * k, n * (2 * k + 1), n * (k + 1));
+    } else {
+        mesh.reserve_grow(0, na + nb, na + nb);
+    }
     let mut res = BridgeResult::default();
     let corners = CornerSources::from_loops(mesh, [a, b]);
     let rings: Vec<Vec<u32>> = if na == nb {

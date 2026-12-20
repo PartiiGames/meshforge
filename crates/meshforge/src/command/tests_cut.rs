@@ -156,8 +156,9 @@ fn bridge_fill_grid_fill_through_commands() {
     let r = ok(&mut s, full(json!({"op":"bridge","object":"b","cuts":2})));
     assert_eq!(r["selection"]["count"], 24, "{r}");
     assert_eq!(query(&mut s, "b")["closed"], true);
+    // Closed now, with the band selected: that one region is refused.
     let e = err(&mut s, json!({"op":"bridge","object":"b"}));
-    assert_eq!(e["field"], "loops");
+    assert_eq!(e["field"], "faces");
 }
 
 #[test]

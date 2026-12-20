@@ -3362,7 +3362,10 @@ corners take the mean of the loop's.</p>
   {"op":"create_primitive","kind":"cylinder","name":"planter","capped":false},
   {"op":"fill","object":"planter","loops":[0],"mode":"triangles"}
 ]</code></pre>
-<pre><code>{"op":"fill","object":"planter","mode":"fan"}</code></pre>
+<pre><code>[
+  {"op":"create_primitive","kind":"cylinder","name":"jar","capped":false},
+  {"op":"fill","object":"jar","mode":"fan"}
+]</code></pre>
 <p>Warnings: no open loops (nothing changed); loops that could not be
 filled. Errors: <code>invalid_argument</code> for a vertex not on an open loop.</p>
 <h3 id="grid_fill">grid_fill</h3>
