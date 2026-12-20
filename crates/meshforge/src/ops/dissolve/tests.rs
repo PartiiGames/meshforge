@@ -193,8 +193,9 @@ fn limited_dissolve_splits_a_curved_surface_into_disks() {
     );
     assert!(m.num_faces() > 40, "{} faces left", m.num_faces());
     assert!(!r.faces.is_empty());
-    // Below the angle between neighbours nothing merges.
+    // Below the angle between any two neighbours nothing merges (around
+    // the poles, neighbours in a ring meet at only about 0.27 degrees).
     let mut m = Mesh::uv_sphere(1.0, 64, 32);
-    limited_dissolve(&mut m, 2f32.to_radians());
+    limited_dissolve(&mut m, 0.1f32.to_radians());
     assert_eq!(m.num_faces(), f0);
 }
