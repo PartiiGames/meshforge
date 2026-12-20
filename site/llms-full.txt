@@ -4039,15 +4039,15 @@ vertices as offsets from its mesh (the basis). The preview, `query`,
 vertex layers, so they follow edits: vertices an edit adds get no offset.
 
 ```json
-{"op":"create_primitive","kind":"uv_sphere","name":"head","segments":16,"rings":8}
+{"op":"create_primitive","kind":"uv_sphere","name":"puppet","segments":16,"rings":8}
 ```
 
 ```json
-{"op":"duplicate","object":"head","name":"head_smile","scale":[1.2,0.9,1]}
+{"op":"duplicate","object":"puppet","name":"puppet_smile","scale":[1.2,0.9,1]}
 ```
 
 ```json
-{"op":"shape_key_add","object":"head","name":"smile","from_object":"head_smile","value":1}
+{"op":"shape_key_add","object":"puppet","name":"smile","from_object":"puppet_smile","value":1}
 ```
 
 `shape_key_add` copies the basis (`"from":"basis"`, offsets 0, the default),
@@ -4059,15 +4059,15 @@ for the basis), the slider, `mute` or the name (`rename`); a relative
 cycle is refused (field `relative_to`).
 
 ```json
-{"op":"shape_key_set","object":"head","name":"smile","value":0.5}
+{"op":"shape_key_set","object":"puppet","name":"smile","value":0.5}
 ```
 
 ```json
-{"op":"shape_key_add","object":"head","name":"blink"}
+{"op":"shape_key_add","object":"puppet","name":"blink"}
 ```
 
 ```json
-{"op":"shape_key_apply","object":"head","name":"blink"}
+{"op":"shape_key_apply","object":"puppet","name":"blink"}
 ```
 
 `shape_key_apply` without `name` bakes the current blend into the mesh and
@@ -4081,11 +4081,11 @@ of the vertex at its mirrored position (within `tolerance`, default
 offset (counted as `unmatched`, with a warning).
 
 ```json
-{"op":"shape_key_mirror","object":"head","name":"smile","new_name":"smile_right"}
+{"op":"shape_key_mirror","object":"puppet","name":"smile","new_name":"smile_right"}
 ```
 
 ```json
-{"op":"shape_key_remove","object":"head","name":"smile_right"}
+{"op":"shape_key_remove","object":"puppet","name":"smile_right"}
 ```
 
 Result: `shape_keys` `{keys: [{name, value, relative_to, slider, mute,
@@ -4110,7 +4110,7 @@ action on first use.
 ```
 
 ```json
-{"op":"keyframe","action":"nod","object":"head","time":0.5,"shape_keys":{"smile":1},"transform":{"translation":[0,0.1,0]}}
+{"op":"keyframe","action":"nod","object":"puppet","time":0.5,"shape_keys":{"smile":1},"transform":{"translation":[0,0.1,0]}}
 ```
 
 Joint keys are in pose space, as `pose` uses them: in the joint's bind

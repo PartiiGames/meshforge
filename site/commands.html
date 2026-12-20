@@ -2548,9 +2548,9 @@ vertices as offsets from its mesh (the basis). The preview, <code>query</code>,
 <code>pose</code> and export show the blend: basis + each key's value x (key - its
 <code>relative_to</code> key, default the basis), before the modifier stack. Keys are
 vertex layers, so they follow edits: vertices an edit adds get no offset.</p>
-<pre><code>{"op":"create_primitive","kind":"uv_sphere","name":"head","segments":16,"rings":8}</code></pre>
-<pre><code>{"op":"duplicate","object":"head","name":"head_smile","scale":[1.2,0.9,1]}</code></pre>
-<pre><code>{"op":"shape_key_add","object":"head","name":"smile","from_object":"head_smile","value":1}</code></pre>
+<pre><code>{"op":"create_primitive","kind":"uv_sphere","name":"puppet","segments":16,"rings":8}</code></pre>
+<pre><code>{"op":"duplicate","object":"puppet","name":"puppet_smile","scale":[1.2,0.9,1]}</code></pre>
+<pre><code>{"op":"shape_key_add","object":"puppet","name":"smile","from_object":"puppet_smile","value":1}</code></pre>
 <p><code>shape_key_add</code> copies the basis (<code>"from":"basis"</code>, offsets 0, the default),
 the current blend (<code>"from":"mix"</code>), or another object's positions
 (<code>from_object</code>: an object with the same vertices, such as an edited
@@ -2558,9 +2558,9 @@ the current blend (<code>"from":"mix"</code>), or another object's positions
 0..1, limits -10..10). <code>shape_key_set</code> changes <code>value</code>, <code>relative_to</code> (""
 for the basis), the slider, <code>mute</code> or the name (<code>rename</code>); a relative
 cycle is refused (field <code>relative_to</code>).</p>
-<pre><code>{"op":"shape_key_set","object":"head","name":"smile","value":0.5}</code></pre>
-<pre><code>{"op":"shape_key_add","object":"head","name":"blink"}</code></pre>
-<pre><code>{"op":"shape_key_apply","object":"head","name":"blink"}</code></pre>
+<pre><code>{"op":"shape_key_set","object":"puppet","name":"smile","value":0.5}</code></pre>
+<pre><code>{"op":"shape_key_add","object":"puppet","name":"blink"}</code></pre>
+<pre><code>{"op":"shape_key_apply","object":"puppet","name":"blink"}</code></pre>
 <p><code>shape_key_apply</code> without <code>name</code> bakes the current blend into the mesh and
 removes every key; with <code>name</code> it adds that key's change at value 1 to the
 basis and removes it. <code>shape_key_remove</code> removes <code>name</code> or every key
@@ -2570,8 +2570,8 @@ of the vertex at its mirrored position (within <code>tolerance</code>, default
 0.0001), the axis component negated, so a left smile becomes a right one;
 <code>new_name</code> writes it as a new key. Vertices without a partner keep their
 offset (counted as <code>unmatched</code>, with a warning).</p>
-<pre><code>{"op":"shape_key_mirror","object":"head","name":"smile","new_name":"smile_right"}</code></pre>
-<pre><code>{"op":"shape_key_remove","object":"head","name":"smile_right"}</code></pre>
+<pre><code>{"op":"shape_key_mirror","object":"puppet","name":"smile","new_name":"smile_right"}</code></pre>
+<pre><code>{"op":"shape_key_remove","object":"puppet","name":"smile_right"}</code></pre>
 <p>Result: <code>shape_keys</code> <code>{keys: [{name, value, relative_to, slider, mute,
 max_offset, moved_vertices}], blend_max_offset}</code> (plus <code>mirrored</code> and
 <code>unmatched</code> from <code>shape_key_mirror</code>). Each command is one undo step.
@@ -2584,7 +2584,7 @@ seconds (or <code>frame</code> / the action's <code>fps</code>, default 24) and 
 action on first use.</p>
 <pre><code>{"op":"keyframe","action":"wave","skeleton":"arm_rig","frame":0,"joints":{"lower":{"euler":[0,0,0]}}}</code></pre>
 <pre><code>{"op":"keyframe","action":"wave","skeleton":"arm_rig","frame":12,"joints":{"lower":{"euler":[45,0,0]}}}</code></pre>
-<pre><code>{"op":"keyframe","action":"nod","object":"head","time":0.5,"shape_keys":{"smile":1},"transform":{"translation":[0,0.1,0]}}</code></pre>
+<pre><code>{"op":"keyframe","action":"nod","object":"puppet","time":0.5,"shape_keys":{"smile":1},"transform":{"translation":[0,0.1,0]}}</code></pre>
 <p>Joint keys are in pose space, as <code>pose</code> uses them: in the joint's bind
 frame, on top of its bind (identity = bind pose). Each joint entry and
 <code>transform</code> take <code>translation</code>, <code>rotation</code> (<code>[x, y, z, w]</code>) or <code>euler</code>

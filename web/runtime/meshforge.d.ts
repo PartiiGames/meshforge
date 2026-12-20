@@ -2402,7 +2402,7 @@ declare module "meshforge" {
     all?: boolean;
   }
   /** Mirrors a shape key across the plane axis = 0: each vertex takes the offset of the vertex at its mirrored basis position (within tolerance), the axis component negated; a left smile becomes a right one. Topology-free: vertices are matched by position. Returns shape_keys with mirrored and unmatched counts.
-   *  @example {"name":"smile_left","new_name":"smile_right","object":"head","op":"shape_key_mirror"} */
+   *  @example {"name":"smile","new_name":"smile_right","object":"head","op":"shape_key_mirror"} */
   export interface ShapeKeyMirrorCommand {
     op: "shape_key_mirror";
     /** Object name (symmetric about the plane). */
@@ -2417,7 +2417,7 @@ declare module "meshforge" {
     new_name?: string;
   }
   /** Keys joints (skeleton, or object's skeleton; pose space: in the joint's bind frame on top of its bind, like pose), shape-key weights and the object's transform at time or frame in action (made on first use, fps 24). Rotations slerp; cubic is a smooth spline (glTF CUBICSPLINE). remove deletes those keys. Returns action {name, fps, duration, channels, keys, targets, actions}.
-   *  @example {"action":"wave","frame":12,"joints":{"forearm":{"euler":[0,0,45]}},"op":"keyframe","skeleton":"rig"} */
+   *  @example {"action":"wave","frame":12,"joints":{"lower":{"euler":[45,0,0]}},"op":"keyframe","skeleton":"arm_rig"} */
   export interface KeyframeCommand {
     op: "keyframe";
     /** Action (clip) name. */
