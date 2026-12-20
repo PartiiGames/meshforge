@@ -1671,7 +1671,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("tolerance", "number", "Largest distance between a mirrored position and its partner.").def("0.0001").range(0.0, 1.0),
             Field::opt("new_name", "string", "Write the result as a new key (value 0). Default: mirror in place."),
         ],
-        example: r#"{"op":"shape_key_mirror","object":"head","name":"smile_left","new_name":"smile_right"}"#,
+        example: r#"{"op":"shape_key_mirror","object":"head","name":"smile","new_name":"smile_right"}"#,
     },
     OpSpec {
         op: "keyframe",
@@ -1689,7 +1689,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("transform", "object", "The object's transform on top of its mesh.").children(TRS_FIELDS),
             Field::opt("remove", "bool", "Delete the named channels' keys at this time (joints: {} removes all three parts).").def("false"),
         ],
-        example: r#"{"op":"keyframe","action":"wave","skeleton":"rig","frame":12,"joints":{"forearm":{"euler":[0,0,45]}}}"#,
+        example: r#"{"op":"keyframe","action":"wave","skeleton":"arm_rig","frame":12,"joints":{"lower":{"euler":[45,0,0]}}}"#,
     },
     OpSpec {
         op: "sample_action",

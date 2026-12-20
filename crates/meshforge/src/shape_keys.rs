@@ -121,12 +121,12 @@ pub fn effective_offsets(mesh: &Mesh, keys: &[ShapeKey], i: usize) -> Option<Vec
     })
 }
 
+/// One key's part of the blend: `(weight, offsets, relative offsets)`.
+type Contribution<'a> = (f32, &'a [[f32; 3]], Option<&'a [[f32; 3]]>);
+
 /// The keys that move the blend: unmuted, a non-zero clamped value and an
-/// offsets layer; `(weight, offsets, relative offsets)`.
-fn contributions<'a>(
-    mesh: &'a Mesh,
-    keys: &[ShapeKey],
-) -> Vec<(f32, &'a [[f32; 3]], Option<&'a [[f32; 3]]>)> {
+/// offsets layer.
+fn contributions<'a>(mesh: &'a Mesh, keys: &[ShapeKey]) -> Vec<Contribution<'a>> {
     keys.iter()
         .filter(|k| !k.mute)
         .filter_map(|k| {

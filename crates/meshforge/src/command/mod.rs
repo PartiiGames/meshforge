@@ -4291,6 +4291,7 @@ impl Session {
             op: "query".into(),
             query: Some(QueryOutput {
                 scene: Some(rows),
+                actions: (!self.actions.is_empty()).then(|| self.action_names()),
                 ..Default::default()
             }),
             ..Default::default()

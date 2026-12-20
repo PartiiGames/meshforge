@@ -1250,6 +1250,10 @@ declare module "meshforge" {
     apply_modifiers?: boolean;
     /** Also write the current pose (see pose) as a one-key animation clip named pose, so three.js or Blender show it; the mesh and skin stay in bind pose. Needs a posed object among the exported ones. Default false. */
     pose_clip?: boolean;
+    /** Write the session's actions over the exported objects and skeletons as glTF animations (joint and object TRS, shape-key weights). Shape keys are always written, as morph targets. Default true. */
+    animations?: boolean;
+    /** Write NORMAL offsets with each morph target. Default true. */
+    morph_normals?: boolean;
   }
   /** Reverts the last recorded commands; the result lists them in reverted. The history keeps 256 steps (about 256 MB) by default.
    *  @example {"op":"undo","steps":1} */
@@ -2335,6 +2339,137 @@ declare module "meshforge" {
     /** Back to the bind pose (alone, without rotations). Default false. */
     reset?: boolean;
   }
+  /** Adds a shape key (morph target) to object: a copy of the basis (offsets 0), the current blend (from mix), or another object's positions (from_object: same vertices, e.g. an edited duplicate). Preview and query show the blend of every key, value x (key - relative key), before modifiers; export_glb writes keys as morph targets. Returns shape_keys {keys: [{name, value, relative_to, slider, mute, max_offset, moved_vertices}], blend_max_offset}.
+   *  @example {"from_object":"head_smile","name":"smile","object":"head","op":"shape_key_add","value":1} */
+  export interface ShapeKeyAddCommand {
+    op: "shape_key_add";
+    /** Object name. */
+    object: string;
+    /** Key name, unique on the object. */
+    name: string;
+    /** basis: offsets 0; mix: the current blend. Default "basis". */
+    from?: "basis" | "mix";
+    /** Instead of from: this object's vertex positions (same vertex count and order) become the key. */
+    from_object?: string;
+    /** Weight, clamped to the slider range. Default 0. */
+    value?: number;
+    /** Key it is relative to (blends value x (this - that)). Default: the basis. */
+    relative_to?: string;
+    /** Smallest value. Default 0. Range >= -10, <= 10. */
+    slider_min?: number;
+    /** Largest value. Default 1. Range >= -10, <= 10. */
+    slider_max?: number;
+  }
+  /** Changes a shape key: value (the blend weight), relative_to, slider range, mute, rename. Returns shape_keys.
+   *  @example {"name":"smile","object":"head","op":"shape_key_set","value":0.5} */
+  export interface ShapeKeySetCommand {
+    op: "shape_key_set";
+    /** Object name. */
+    object: string;
+    /** Key name. */
+    name: string;
+    /** Weight, clamped to the slider range. */
+    value?: number;
+    /** Key it is relative to; "" for the basis. */
+    relative_to?: string;
+    /** Smallest value. Range >= -10, <= 10. */
+    slider_min?: number;
+    /** Largest value. Range >= -10, <= 10. */
+    slider_max?: number;
+    /** Leave the key out of the blend. */
+    mute?: boolean;
+    /** New name (keys relative to it follow). */
+    rename?: string;
+  }
+  /** Bakes shape keys into the mesh: without name the current blend becomes the basis and every key is removed (Blender's Apply All); with name that key's change (key - relative key, at value 1) is added to the basis and the key removed. Returns shape_keys.
+   *  @example {"object":"head","op":"shape_key_apply"} */
+  export interface ShapeKeyApplyCommand {
+    op: "shape_key_apply";
+    /** Object name. */
+    object: string;
+    /** Key to apply. Default: the whole blend. */
+    name?: string;
+  }
+  /** Removes a shape key (name) or every key (all), leaving the basis as it is; keys relative to a removed key take its relative key. Returns shape_keys.
+   *  @example {"name":"smile","object":"head","op":"shape_key_remove"} */
+  export interface ShapeKeyRemoveCommand {
+    op: "shape_key_remove";
+    /** Object name. */
+    object: string;
+    /** Key to remove. */
+    name?: string;
+    /** Remove every key. */
+    all?: boolean;
+  }
+  /** Mirrors a shape key across the plane axis = 0: each vertex takes the offset of the vertex at its mirrored basis position (within tolerance), the axis component negated; a left smile becomes a right one. Topology-free: vertices are matched by position. Returns shape_keys with mirrored and unmatched counts.
+   *  @example {"name":"smile_left","new_name":"smile_right","object":"head","op":"shape_key_mirror"} */
+  export interface ShapeKeyMirrorCommand {
+    op: "shape_key_mirror";
+    /** Object name (symmetric about the plane). */
+    object: string;
+    /** Key to mirror. */
+    name: string;
+    /** Plane normal. Default "x". */
+    axis?: "x" | "y" | "z";
+    /** Largest distance between a mirrored position and its partner. Default 0.0001. Range >= 0, <= 1. */
+    tolerance?: number;
+    /** Write the result as a new key (value 0). Default: mirror in place. */
+    new_name?: string;
+  }
+  /** Keys joints (skeleton, or object's skeleton; pose space: in the joint's bind frame on top of its bind, like pose), shape-key weights and the object's transform at time or frame in action (made on first use, fps 24). Rotations slerp; cubic is a smooth spline (glTF CUBICSPLINE). remove deletes those keys. Returns action {name, fps, duration, channels, keys, targets, actions}.
+   *  @example {"action":"wave","frame":12,"joints":{"forearm":{"euler":[0,0,45]}},"op":"keyframe","skeleton":"rig"} */
+  export interface KeyframeCommand {
+    op: "keyframe";
+    /** Action (clip) name. */
+    action: string;
+    /** Object whose shape keys or transform are keyed (joints: its skeleton). */
+    object?: string;
+    /** Skeleton whose joints are keyed. */
+    skeleton?: string;
+    /** Seconds (>= 0). */
+    time?: number;
+    /** Instead of time: frame / fps. */
+    frame?: number;
+    /** Frames per second of a new action. Default 24. Range >= 0, <= 1000. */
+    fps?: number;
+    /** For new channels. Default "linear". */
+    interpolation?: "linear" | "step" | "cubic";
+    /** Joint -> {translation?, rotation? [x,y,z,w] | euler? degrees, scale?}; parts left out are not keyed. */
+    joints?: Record<string, { translation?: Vec3; rotation?: number[]; euler?: Vec3; scale?: Vec3 }>;
+    /** Shape key -> weight. */
+    shape_keys?: Record<string, number>;
+    /** The object's transform on top of its mesh. */
+    transform?: {
+        /** [x, y, z]. */
+        translation?: Vec3;
+        /** Quaternion [x, y, z, w] (normalised). */
+        rotation?: number[];
+        /** Instead of rotation: degrees about X, then Y, then Z. */
+        euler?: Vec3;
+        /** [x, y, z]. */
+        scale?: Vec3;
+      };
+    /** Delete the named channels' keys at this time (joints: {} removes all three parts). Default false. */
+    remove?: boolean;
+  }
+  /** Evaluates action at time (or frame) and poses what it drives: every skinned object bound to an animated skeleton (as pose does; joints not in the action go to bind), shape-key values, object transforms. One undo step. Returns action (time, posed) and pose for the first object posed.
+   *  @example {"action":"wave","frame":6,"op":"sample_action"} */
+  export interface SampleActionCommand {
+    op: "sample_action";
+    /** Action name. */
+    action: string;
+    /** Seconds; before the first key the first value, after the last the last. Default 0. */
+    time?: number;
+    /** Instead of time: frame / the action's fps. */
+    frame?: number;
+  }
+  /** Deletes an action. Returns action {name, actions} (actions: the ones left).
+   *  @example {"action":"wave","op":"delete_action"} */
+  export interface DeleteActionCommand {
+    op: "delete_action";
+    /** Action name. */
+    action: string;
+  }
   /** Simulates object as cloth (XPBD) under gravity onto colliders (static or collider_motion), pins held or bound to one (pin_to), for frames frames or to rest; keeps the final shape. Metres, kg, seconds; Y up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, target_distance, colliders, moving, pins_bound, pin_drift, untangle}.
    *  @example {"colliders":["table"],"frames":96,"look":{"subdivide":1,"thickness":0.003},"object":"cloth","op":"cloth_simulate","preset":"cotton"} */
   export interface ClothSimulateCommand {
@@ -3052,6 +3187,14 @@ declare module "meshforge" {
     | AlignCommand
     | CheckContactsCommand
     | PoseCommand
+    | ShapeKeyAddCommand
+    | ShapeKeySetCommand
+    | ShapeKeyApplyCommand
+    | ShapeKeyRemoveCommand
+    | ShapeKeyMirrorCommand
+    | KeyframeCommand
+    | SampleActionCommand
+    | DeleteActionCommand
     | ClothSimulateCommand
     | HairGenerateCommand
     | HairInterpolateCommand

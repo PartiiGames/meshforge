@@ -230,7 +230,7 @@ fn trs_parts(field: &str, a: &TrsArg) -> Result<TrsParts, CommandError> {
                 return Err(CommandError::invalid(&format!("{field}.rotation"), "must be finite numbers"));
             }
             let l = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-            if !(l > 1e-6) {
+            if l <= 1e-6 {
                 return Err(CommandError::invalid_with(
                     &format!("{field}.rotation"),
                     "has no length",

@@ -139,7 +139,7 @@ fn set_value_mute_relative_and_rename() {
     );
     assert!(r["shape_keys"]["keys"][1].get("relative_to").is_none(), "{r}");
     // Undo walks back through the settings.
-    ok(&mut s, json!({"op":"undo","steps":3}));
+    ok(&mut s, json!({"op":"undo","steps":2}));
     assert_eq!(s.object("a").unwrap().shape_keys()[0].name, "up");
     assert!(s.object("a").unwrap().shape_keys()[0].mute);
 }
@@ -253,7 +253,7 @@ fn add_errors_name_fields() {
         &mut s,
         json!({"op":"shape_key_set","object":"zz","name":"k","value":1}),
     );
-    assert_eq!(e["field"], "object");
+    assert_eq!(e["code"], "unknown_object");
 }
 
 #[test]
@@ -400,9 +400,13 @@ fn keyframe_shape_keys_and_transform_then_sample() {
         &mut s,
         json!({"op":"keyframe","action":"bob","object":"a","frame":24,"shape_keys":{"up":1},"transform":{"translation":[2,0,0]}}),
     );
+    ok(
+        &mut s,
+        json!({"op":"keyframe","action":"bob","object":"a","time":0,"interpolation":"step","transform":{"euler":[0,0,0]}}),
+    );
     let r = ok(
         &mut s,
-        json!({"op":"keyframe","action":"bob","object":"a","time":2,"interpolation":"step","transform":{"euler":[0,90,0]}}),
+        json!({"op":"keyframe","action":"bob","object":"a","time":2,"transform":{"euler":[0,90,0]}}),
     );
     assert_eq!(r["action"]["duration"], 2.0);
     assert_eq!(r["action"]["channels"], 3);

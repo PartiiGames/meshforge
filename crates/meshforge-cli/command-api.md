@@ -3116,6 +3116,14 @@ vertices as offsets from its mesh (the basis). The preview, `query`,
 vertex layers, so they follow edits: vertices an edit adds get no offset.
 
 ```json
+{"op":"create_primitive","kind":"uv_sphere","name":"head","segments":16,"rings":8}
+```
+
+```json
+{"op":"duplicate","object":"head","name":"head_smile","scale":[1.2,0.9,1]}
+```
+
+```json
 {"op":"shape_key_add","object":"head","name":"smile","from_object":"head_smile","value":1}
 ```
 
@@ -3131,6 +3139,14 @@ cycle is refused (field `relative_to`).
 {"op":"shape_key_set","object":"head","name":"smile","value":0.5}
 ```
 
+```json
+{"op":"shape_key_add","object":"head","name":"blink"}
+```
+
+```json
+{"op":"shape_key_apply","object":"head","name":"blink"}
+```
+
 `shape_key_apply` without `name` bakes the current blend into the mesh and
 removes every key; with `name` it adds that key's change at value 1 to the
 basis and removes it. `shape_key_remove` removes `name` or every key
@@ -3142,7 +3158,11 @@ of the vertex at its mirrored position (within `tolerance`, default
 offset (counted as `unmatched`, with a warning).
 
 ```json
-{"op":"shape_key_mirror","object":"head","name":"smile_left","new_name":"smile_right"}
+{"op":"shape_key_mirror","object":"head","name":"smile","new_name":"smile_right"}
+```
+
+```json
+{"op":"shape_key_remove","object":"head","name":"smile_right"}
 ```
 
 Result: `shape_keys` `{keys: [{name, value, relative_to, slider, mute,
@@ -3159,11 +3179,15 @@ seconds (or `frame` / the action's `fps`, default 24) and makes the
 action on first use.
 
 ```json
-{"op":"keyframe","action":"wave","skeleton":"rig","frame":12,"joints":{"forearm":{"euler":[0,0,45]}}}
+{"op":"keyframe","action":"wave","skeleton":"arm_rig","frame":0,"joints":{"lower":{"euler":[0,0,0]}}}
 ```
 
 ```json
-{"op":"keyframe","action":"wave","object":"head","time":0.5,"shape_keys":{"smile":1},"transform":{"translation":[0,0.1,0]}}
+{"op":"keyframe","action":"wave","skeleton":"arm_rig","frame":12,"joints":{"lower":{"euler":[45,0,0]}}}
+```
+
+```json
+{"op":"keyframe","action":"nod","object":"head","time":0.5,"shape_keys":{"smile":1},"transform":{"translation":[0,0.1,0]}}
 ```
 
 Joint keys are in pose space, as `pose` uses them: in the joint's bind
@@ -3186,6 +3210,10 @@ It is one undo step. `delete_action` removes an action.
 
 ```json
 {"op":"sample_action","action":"wave","frame":6}
+```
+
+```json
+{"op":"delete_action","action":"nod"}
 ```
 
 Result: `action` `{name, fps, duration, channels, keys, targets, actions}`

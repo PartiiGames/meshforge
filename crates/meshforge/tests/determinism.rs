@@ -614,9 +614,10 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // The posed leg: measured equal on native and wasm32 (bench-weights
     // --det-hash under node, and web/test/wasm-session.test.mjs).
     ("pose/leg", 0x15e3a6c22cdb4eb6, 0x15e3a6c22cdb4eb6),
-    // Shape keys and a sampled action on the leg and a grid: not pinned
-    // yet (measured on the anim branch's boat gate).
-    ("anim/sample", 0, 0),
+    // Shape keys and a sampled action on the leg and a grid: the same on
+    // native (rayon and no-rayon) and wasm32 (bench-weights --det-hash
+    // under node), boat check run c1 at aa06806.
+    ("anim/sample", 0xcbcddf5296e2a8a0, 0xcbcddf5296e2a8a0),
     // The cloth drape and a sheet hung from two pins: the same on native
     // and wasm32 (bench-weights --det-hash under node), with and without
     // rayon.

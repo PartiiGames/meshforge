@@ -120,8 +120,11 @@ fn node_to_pose(path: Path, lb: &TrsParts, v: &[f32], tangent: bool, out: &mut [
     }
 }
 
+/// Maps one value (`is_tangent` for cubic tangents) into `out`.
+type ValueMap<'a> = &'a dyn Fn(&[f32], bool, &mut [f32]);
+
 /// `curve` with every value mapped by `f(value, is_tangent, out)`.
-fn map_curve(curve: &Curve, f: &dyn Fn(&[f32], bool, &mut [f32])) -> Curve {
+fn map_curve(curve: &Curve, f: ValueMap<'_>) -> Curve {
     let w = curve.width;
     let cubic = curve.interpolation == Interpolation::CubicSpline;
     let mut values = vec![0.0; curve.values.len()];
