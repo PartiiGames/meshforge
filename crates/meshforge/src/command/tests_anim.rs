@@ -954,3 +954,42 @@ fn write_validation_samples() {
         std::fs::write(dir.join(name), b).unwrap();
     }
 }
+
+/// A key that moves a few vertices is written as a sparse accessor and
+/// reads back exactly.
+#[test]
+fn sparse_morph_targets_round_trip() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"grid","name":"g","nx":20,"ny":20}),
+    );
+    ok(&mut s, json!({"op":"duplicate","object":"g","name":"h"}));
+    ok(
+        &mut s,
+        json!({"op":"transform","object":"h","vertices":[0,5,17],"translate":[0,0,0.25]}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"shape_key_add","object":"g","name":"poke","from_object":"h","value":0.5}),
+    );
+    let r = ok(&mut s, json!({"op":"export_glb","objects":["g"],"normals":"smooth"}));
+    let j = glb_json(r["glb_base64"].as_str().unwrap());
+    let t = &j["meshes"][0]["primitives"][0]["targets"][0];
+    let acc = &j["accessors"][t["POSITION"].as_u64().unwrap() as usize];
+    assert_eq!(acc["sparse"]["count"], 3, "{acc}");
+    assert!(acc.get("bufferView").is_none());
+    assert_eq!(acc["max"][2].as_f64().unwrap(), 0.25);
+    let mut u = Session::new();
+    ok(&mut u, json!({"op":"import_gltf","data":r["glb_base64"],"name":"g"}));
+    let (p, q) = (shown(&s, "g"), shown(&u, "g"));
+    let worst = q
+        .iter()
+        .map(|x| {
+            p.iter()
+                .map(|y| (0..3).map(|k| (x[k] - y[k]).abs()).fold(0.0, f32::max))
+                .fold(f32::MAX, f32::min)
+        })
+        .fold(0.0, f32::max);
+    assert!(worst < 1e-6, "{worst}");
+}

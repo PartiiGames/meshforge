@@ -1107,7 +1107,8 @@ posed joint whose bind is scaled unevenly gets a warning: glTF applies the
 clip's rotation after that scale, so viewers show the pose only
 approximately.</p>
 <p>Shape keys are written as morph targets (<code>POSITION</code> and, unless
-<code>"morph_normals":false</code>, <code>NORMAL</code> offsets; key values as the mesh's
+<code>"morph_normals":false</code>, <code>NORMAL</code> offsets, as sparse accessors when
+only some vertices move; key values as the mesh's
 default <code>weights</code>; names in <code>extras.targetNames</code>). With modifiers applied,
 each key goes through the stack (a mirror modifier mirrors it too). The
 session's actions are written as glTF animations over the exported

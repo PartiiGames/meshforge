@@ -172,6 +172,59 @@ impl Bin {
         };
         self.accessor(view, 5126, v.len() / n, ty, extra)
     }
+
+    /// A morph target's VEC3 offsets: a sparse accessor (no base buffer
+    /// view, so zeros, plus the vertices that move) when that is smaller
+    /// than the dense list, else a dense one. Lossless: only exact zeros
+    /// are left out. `minmax` (POSITION) covers every element.
+    fn morph_deltas(&mut self, d: &[[f32; 3]], minmax: bool) -> usize {
+        let moved: Vec<u32> = (0..d.len() as u32)
+            .filter(|&i| d[i as usize].iter().any(|&x| x != 0.0))
+            .collect();
+        let small = d.len() <= 65536;
+        let entry = if small { 14 } else { 16 };
+        if moved.len() * entry >= d.len() * 12 {
+            return self.floats(d, "VEC3", Some(ARRAY_BUFFER), minmax);
+        }
+        let mut ib = Vec::with_capacity(moved.len() * 4);
+        let mut vb = Vec::with_capacity(moved.len() * 12);
+        for &i in &moved {
+            if small {
+                ib.extend_from_slice(&(i as u16).to_le_bytes());
+            } else {
+                ib.extend_from_slice(&i.to_le_bytes());
+            }
+            for x in d[i as usize] {
+                vb.extend_from_slice(&x.to_le_bytes());
+            }
+        }
+        let iv = self.view(&ib, None);
+        let vv = self.view(&vb, None);
+        let mut a = json!({
+            "componentType": 5126,
+            "count": d.len(),
+            "type": "VEC3",
+            "sparse": {
+                "count": moved.len(),
+                "indices": { "bufferView": iv, "componentType": if small { 5123 } else { 5125 } },
+                "values": { "bufferView": vv },
+            },
+        });
+        if minmax && !d.is_empty() {
+            let mut lo = [f32::INFINITY; 3];
+            let mut hi = [f32::NEG_INFINITY; 3];
+            for v in d {
+                for k in 0..3 {
+                    lo[k] = lo[k].min(v[k]);
+                    hi[k] = hi[k].max(v[k]);
+                }
+            }
+            a["min"] = json!(lo);
+            a["max"] = json!(hi);
+        }
+        self.accessors.push(a);
+        self.accessors.len() - 1
+    }
 }
 
 /// How the exporter made an object's written normals, for its morph
@@ -243,7 +296,7 @@ pub(super) fn morph_targets(
             None => vec![[0.0; 3]; n],
         };
         let mut t = Map::new();
-        t.insert("POSITION".into(), json!(bin.floats(&d, "VEC3", Some(ARRAY_BUFFER), true)));
+        t.insert("POSITION".into(), json!(bin.morph_deltas(&d, true)));
         if write_normals {
             let full = shape_keys::offsets(m, &k.name);
             let rel = k
@@ -265,7 +318,7 @@ pub(super) fn morph_targets(
                 .zip(&b)
                 .map(|(x, y)| [x[0] - y[0], x[1] - y[1], x[2] - y[2]])
                 .collect();
-            t.insert("NORMAL".into(), json!(bin.floats(&nd, "VEC3", Some(ARRAY_BUFFER), false)));
+            t.insert("NORMAL".into(), json!(bin.morph_deltas(&nd, false)));
         }
         targets.push(Value::Object(t));
         weights.push(if k.mute {

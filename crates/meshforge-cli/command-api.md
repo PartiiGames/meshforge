@@ -1267,7 +1267,8 @@ clip's rotation after that scale, so viewers show the pose only
 approximately.
 
 Shape keys are written as morph targets (`POSITION` and, unless
-`"morph_normals":false`, `NORMAL` offsets; key values as the mesh's
+`"morph_normals":false`, `NORMAL` offsets, as sparse accessors when
+only some vertices move; key values as the mesh's
 default `weights`; names in `extras.targetNames`). With modifiers applied,
 each key goes through the stack (a mirror modifier mirrors it too). The
 session's actions are written as glTF animations over the exported
