@@ -53,6 +53,8 @@ pub(crate) struct OpOutcome {
     pub edges: Option<usize>,
     /// `mark_seam` result.
     pub seams: Option<super::types::MarkInfo>,
+    /// The shading commands' result.
+    pub shading: Option<super::types::ShadingInfo>,
     /// `uv_pin` result.
     pub pins: Option<super::types::MarkInfo>,
     /// `uv_udim` result.

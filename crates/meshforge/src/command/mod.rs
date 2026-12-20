@@ -33,6 +33,7 @@ mod hair_cmd;
 mod hair_groom;
 mod hair_texture;
 pub mod hints;
+mod normals_cmd;
 mod ops_ext;
 mod place_cmd;
 mod pose_cmd;
@@ -71,6 +72,8 @@ mod tests_hair_fur;
 mod tests_followups;
 #[cfg(test)]
 mod tests_modifiers;
+#[cfg(test)]
+mod tests_normals;
 #[cfg(test)]
 mod tests_place;
 #[cfg(test)]
@@ -1676,6 +1679,7 @@ impl Session {
         res.uv = outcome.uv;
         res.edges = outcome.edges;
         res.seams = outcome.seams;
+        res.shading = outcome.shading;
         res.udim = outcome.udim;
         res.pins = outcome.pins;
         Ok(res)
@@ -2259,6 +2263,115 @@ impl Session {
             c @ Command::HairStroke { .. } => self.hair_stroke_cmd(tx, op, c),
             c @ Command::HairCards { .. } => self.hair_cards_cmd(tx, op, c),
             c @ Command::HairFur { .. } => self.hair_fur_cmd(tx, op, c),
+            Command::ShadeSmooth {
+                object,
+                faces,
+                target,
+                keep_sharp_edges,
+            } => self.shade(
+                tx,
+                op,
+                object,
+                faces,
+                target,
+                false,
+                keep_sharp_edges.unwrap_or(true),
+            ),
+            Command::ShadeFlat {
+                object,
+                faces,
+                target,
+            } => self.shade(tx, op, object, faces, target, true, true),
+            Command::ShadeAutoSmooth {
+                object,
+                angle_deg,
+                keep_sharp_edges,
+            } => {
+                self.shade_auto_smooth(tx, op, object, angle_deg, keep_sharp_edges.unwrap_or(true))
+            }
+            Command::MarkSharp {
+                object,
+                edges,
+                select,
+                from_seams,
+                angle_deg,
+                clear,
+            } => self.mark_sharp(
+                tx,
+                op,
+                object,
+                edges,
+                select,
+                from_seams.unwrap_or(false),
+                angle_deg,
+                clear.unwrap_or(false),
+                false,
+            ),
+            Command::ClearSharp {
+                object,
+                edges,
+                select,
+                from_seams,
+                angle_deg,
+                all,
+            } => self.mark_sharp(
+                tx,
+                op,
+                object,
+                edges,
+                select,
+                from_seams.unwrap_or(false),
+                angle_deg,
+                true,
+                all.unwrap_or(false),
+            ),
+            Command::WeightedNormals {
+                object,
+                mode,
+                weight,
+                threshold,
+                keep_sharp,
+                faces,
+                target,
+            } => self.weighted_normals_cmd(
+                tx,
+                op,
+                object,
+                mode,
+                weight,
+                threshold,
+                keep_sharp.unwrap_or(false),
+                faces,
+                target,
+            ),
+            Command::RecalculateNormals {
+                object,
+                inside,
+                faces,
+                target,
+            } => self.orient(tx, op, object, Some(inside.unwrap_or(false)), faces, target),
+            Command::FlipNormals {
+                object,
+                faces,
+                target,
+            } => self.orient(tx, op, object, None, faces, target),
+            Command::SetNormals {
+                object,
+                direction,
+                from_object,
+                clear,
+                faces,
+                target,
+            } => self.set_normals(
+                tx,
+                op,
+                object,
+                direction,
+                from_object,
+                clear.unwrap_or(false),
+                faces,
+                target,
+            ),
             Command::Revolve {
                 mut profile,
                 name,
@@ -4302,6 +4415,11 @@ impl Session {
                 QueryItem::Validate => q.validate = Some(ops_ext::validate_info(m)),
                 QueryItem::Modifiers => q.modifiers = Some(o.modifiers_info()),
                 QueryItem::Tags => q.tags = Some(tags::counts(m)),
+                QueryItem::Shading => {
+                    let (info, cut) = normals_cmd::query_info(m, limit);
+                    q.truncated |= cut;
+                    q.shading = Some(info);
+                }
                 QueryItem::Seams => {
                     let edges = m.seam_edges();
                     q.truncated |= edges.len() > limit;
@@ -4457,6 +4575,15 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::HairInterpolate { name, object, .. }
         | Command::HairCards { name, object, .. }
         | Command::HairFur { name, object, .. } => name.as_deref().or(Some(object)),
+        Command::ShadeSmooth { object, .. }
+        | Command::ShadeFlat { object, .. }
+        | Command::ShadeAutoSmooth { object, .. }
+        | Command::MarkSharp { object, .. }
+        | Command::ClearSharp { object, .. }
+        | Command::WeightedNormals { object, .. }
+        | Command::RecalculateNormals { object, .. }
+        | Command::FlipNormals { object, .. }
+        | Command::SetNormals { object, .. } => Some(object),
         Command::HairTrim { object, .. }
         | Command::HairSmooth { object, .. }
         | Command::HairStraighten { object, .. }

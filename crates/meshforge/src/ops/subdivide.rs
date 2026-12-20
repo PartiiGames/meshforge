@@ -586,6 +586,11 @@ fn cc_step(m: &Mesh) -> (Mesh, Vec<u32>) {
     } else {
         (0..2 * ne).map(|k| m.seam_raw(k / 2)).collect()
     };
+    let sharp: Vec<bool> = if m.sharp.is_empty() {
+        Vec::new()
+    } else {
+        (0..2 * ne).map(|k| m.sharp_raw(k / 2)).collect()
+    };
 
     let out = Mesh {
         v_he,
@@ -600,6 +605,7 @@ fn cc_step(m: &Mesh) -> (Mesh, Vec<u32>) {
         fattrs,
         weights,
         seams,
+        sharp,
     };
     (out, parent)
 }

@@ -87,6 +87,7 @@ main{overflow-wrap:break-word}
 <li class="l3"><a href="#apply_modifier">apply_modifier</a></li>
 <li class="l3"><a href="#uv_unwrap">uv_unwrap</a></li>
 <li class="l3"><a href="#mark_seam">mark_seam</a></li>
+<li class="l3"><a href="#shading-and-normals">Shading and normals</a></li>
 <li class="l3"><a href="#uv_pin">uv_pin</a></li>
 <li class="l3"><a href="#uv_stitch">uv_stitch</a></li>
 <li class="l3"><a href="#uv_align">uv_align</a></li>
@@ -190,9 +191,11 @@ Name edges with an edge selector instead of vertex pairs
 and <code>query</code> are not recorded. Undo restores the selection that went with
 the geometry.</li>
 <li>Stored normals are dropped when geometry changes. <code>export_glb</code> writes
-normals per its <code>normals</code> option (default <code>auto</code>: hard edges where faces
-meet at more than 30 degrees, so a crate stays crisp and a sphere stays
-round). <code>"normals":"keep"</code> writes the normals of an unedited import.</li>
+normals per its <code>normals</code> option (default <code>object</code>: the object's shading,
+see "Shading and normals"; for an object never shaded, <code>auto</code>: hard edges
+where faces meet at more than 30 degrees, so a crate stays crisp and a
+sphere stays round). <code>"normals":"keep"</code> writes the normals of an unedited
+import.</li>
 <li><strong>Face budget.</strong> Every command that adds faces predicts the face count of
 the object it will produce from its arguments, <em>before</em> allocating
 anything. Over the session's <code>max_faces</code> (default 200000, see
@@ -259,6 +262,7 @@ transform, a mirroring negative scale.</li>
 <tr><td><code>udim</code></td><td><code>uv_udim</code>: <code>[{tile, islands, efficiency}]</code> per tile used</td></tr>
 <tr><td><code>texel</code></td><td><code>uv_texel</code>: <code>{layer, resolution, islands, mean, min, max, cv, cv_before}</code></td></tr>
 <tr><td><code>seams</code>, <code>pins</code></td><td><code>mark_seam</code> / <code>uv_pin</code>: <code>{changed, total}</code>: edges (corners) whose flag changed, and how many the object has now</td></tr>
+<tr><td><code>shading</code></td><td>the shading commands (<code>shade_*</code>, <code>mark_sharp</code>, <code>clear_sharp</code>, <code>weighted_normals</code>, <code>set_normals</code>, <code>recalculate_normals</code>, <code>flip_normals</code>): <code>{changed, flat_faces, smooth_faces, sharp_edges, custom_normals}</code>, plus <code>flipped</code> and <code>regions</code></td></tr>
 <tr><td><code>reverted</code>, <code>reapplied</code></td><td><code>undo</code>: labels of the steps reverted; <code>redo</code>: labels of the steps re-applied</td></tr>
 <tr><td><code>history</code></td><td><code>{undo, redo}</code>: steps available</td></tr>
 <tr><td><code>new_tags</code></td><td>face tags <code>object</code> has now that it did not have before (<code>extrude</code>: <code>["extrude_wall","extruded"]</code>; a new user tag). <code>create_primitive</code> does not list its positional tags (see "Tags")</td></tr>
@@ -834,6 +838,78 @@ vertices.</li>
 <pre><code>{"op":"mark_seam","object":"box","select":{"all":true},"clear":true}</code></pre>
 <p>Result: <code>seams</code> = <code>{changed, total}</code>. A warning says when nothing matched or
 nothing changed. <code>query</code> with <code>"include":["seams"]</code> lists them.</p>
+<h3 id="shading-and-normals">Shading and normals</h3>
+<p>(since 0.6.0) Shading belongs to the object, as in Blender: faces are flat or
+smooth, edges can be marked sharp, and an object can carry custom normals.
+Normals blend across every edge except open borders, sharp edges and the
+edges of flat faces; each smooth fan takes the corner-angle-weighted mean of
+its faces' normals. <code>export_glb</code> writes the object's shading by default
+(<code>normals: "object"</code>); an object no shading command ever touched exports as
+before (<code>auto</code>, 30 degrees). Custom normals (<code>weighted_normals</code>,
+<code>set_normals</code>) are written as they are; a geometry edit drops them (the
+flags stay, so the object falls back to its flat faces and sharp edges).
+Sharp edges follow their edges like seams (session, undo, <code>loop_cut</code>,
+<code>subdivide</code>, <code>mirror</code>, <code>array</code>, <code>join</code>), are written to glTF as
+<code>mesh.extras.meshforge_sharp_edges</code> (vertex index pairs) and read back; an
+exported object also carries <code>mesh.extras.meshforge_shading</code>, so a
+re-import keeps exporting the same normals. Results carry <code>shading</code>
+<code>{changed, flat_faces, smooth_faces, sharp_edges, custom_normals}</code>;
+<code>query</code> <code>"include":["shading"]</code> adds <code>winding_conflicts</code> and the sharp
+edges.</p>
+<p>Faces: <code>faces</code> (ids), or <code>"target":"selection"</code> (the selected faces);
+default the whole object.</p>
+<ul>
+<li><code>shade_smooth</code> (Blender's Shade Smooth): faces smooth, custom normals
+dropped; <code>keep_sharp_edges</code> (default true; false clears them).</li>
+<li><code>shade_flat</code> (Shade Flat): faces flat, custom normals dropped.</li>
+<li><code>shade_auto_smooth</code> (Shade Smooth by Angle): every face smooth and every
+edge sharper than <code>angle_deg</code> (default 30) marked sharp; existing sharp
+edges stay unless <code>"keep_sharp_edges":false</code>. It marks once: run it again
+after edits.</li>
+</ul>
+<pre><code>{"op":"shade_smooth","object":"box"}</code></pre>
+<pre><code>{"op":"shade_auto_smooth","object":"box","angle_deg":30}</code></pre>
+<pre><code>{"op":"shade_flat","object":"box","faces":[0]}</code></pre>
+<p><code>mark_sharp</code> / <code>clear_sharp</code> mark or clear sharp edges (Mark Sharp / Clear
+Sharp): one of <code>edges</code> (vertex id pairs), <code>select</code> (an edge selector),
+<code>from_seams: true</code> (the marked UV seams), <code>angle_deg</code> (edges whose faces
+meet at more than this) or, for <code>clear_sharp</code>, <code>all: true</code>; none: the
+border of the selected faces or the edges between selected vertices.
+Custom normals still win over sharp edges (a warning says so).</p>
+<pre><code>{"op":"mark_sharp","object":"box","angle_deg":30}</code></pre>
+<pre><code>{"op":"clear_sharp","object":"box","all":true}</code></pre>
+<p><code>weighted_normals</code> (the Weighted Normal modifier, applied) stores custom
+normals that weigh each face around a vertex by <code>mode</code>: <code>face_area</code>
+(default), <code>corner_angle</code> or <code>face_area_angle</code>. Faces are ranked by that
+value from the largest; values within <code>threshold</code> (default 0.01) of their
+rank's first value share it. With <code>weight</code> w (1..100, default 50) a face of
+rank r weighs value * f^r, f = 50/w up to 50 and min(50/w, 2/(w-50)) above:
+50 weighs by value alone, higher makes large faces dominate (bevelled
+hard-surface models keep flat faces flat), lower favours small ones.
+<code>keep_sharp</code> (default false) stops the blending at sharp edges and flat
+faces. Measured against Blender 5.0.1's modifier as a black box.</p>
+<pre><code>{"op":"weighted_normals","object":"box","mode":"face_area","weight":50,"keep_sharp":true}</code></pre>
+<p><code>recalculate_normals</code> (Recalculate Outside; <code>"inside":true</code> for Inside)
+makes the winding consistent across each connected region and points it
+outwards: positive volume about the region's centre, which also orients
+open shells; a flat region keeps the winding most of its faces have.
+Faces that an import cut apart because their winding disagreed are joined
+again where their open borders coincide. <code>flip_normals</code> reverses faces
+(custom normals turn with them); flipping part of a mesh cuts it along the
+edges where the winding now disagrees. Both renumber when a face turns
+(<code>renumbered: true</code>) and report <code>flipped</code> (and <code>regions</code>).</p>
+<pre><code>{"op":"flip_normals","object":"box","faces":[0]}</code></pre>
+<pre><code>{"op":"recalculate_normals","object":"box"}</code></pre>
+<p><code>set_normals</code> sets custom normals on the corners of the faces: <code>direction</code>
+(one vector), or <code>from_object</code> (the other object's normals at the nearest
+surface point, interpolated across the nearest face: Blender's Data
+Transfer of custom normals, nearest face interpolated), or <code>"clear":true</code>
+(remove them all). Corners outside <code>faces</code> keep what they showed.</p>
+<pre><code>{"op":"set_normals","object":"box","direction":[0,1,0],"faces":[0]}</code></pre>
+<pre><code>[{"op":"create_primitive","kind":"uv_sphere","name":"probe","radius":2},
+ {"op":"set_normals","object":"box","from_object":"probe"},
+ {"op":"set_normals","object":"box","clear":true},
+ {"op":"delete_object","object":"probe"}]</code></pre>
 <h3 id="uv_pin">uv_pin</h3>
 <p>(since 0.5.0) Pins UV corners of a layer (default <code>uv0</code>), or unpins them
 with <code>"clear":true</code>. <code>uv_unwrap</code> keeps pinned UVs exactly where they are
@@ -1070,9 +1146,11 @@ KTX2-only textures are kept as they are. AVIF-only textures
 their modifier stacks evaluated (<code>"apply_modifiers":false</code> exports the
 cages instead).</p>
 <pre><code>{"op":"export_glb","objects":["box"]}</code></pre>
-<p>Options: <code>normals</code> <code>auto</code> (default; hard edges sharper than <code>angle_deg</code>,
-default 30), <code>flat</code> (faceted), <code>smooth</code>, or <code>keep</code> (normals stored by an
-unedited import). Vertices are split wherever normals or UVs differ, so
+<p>Options: <code>normals</code> <code>object</code> (default: each object's shading, see "Shading
+and normals"; an object never shaded writes <code>auto</code>), <code>auto</code> (hard edges
+sharper than <code>angle_deg</code>, default 30), <code>flat</code> (faceted), <code>smooth</code>, or
+<code>keep</code> (normals stored by an unedited import). <code>auto</code> and <code>smooth</code> also
+keep sharp edges and flat faces hard. Vertices are split wherever normals or UVs differ, so
 hard edges stay hard in any engine. <code>path</code> is echoed back in the result:
 the core never touches the filesystem, the CLI writes the file there.
 Faces with a material (<code>set_material</code>) export as one glTF primitive per

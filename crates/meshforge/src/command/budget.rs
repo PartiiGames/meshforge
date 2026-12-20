@@ -790,6 +790,17 @@ impl Session {
             ),
             // Seams and pins change flags only.
             Command::MarkSeam { .. } | Command::UvPin { .. } => None,
+            // Shading: flags or normals only; recalculate / flip keep the
+            // face count (a rebuild may only weld vertices).
+            Command::ShadeSmooth { .. }
+            | Command::ShadeFlat { .. }
+            | Command::ShadeAutoSmooth { .. }
+            | Command::MarkSharp { .. }
+            | Command::ClearSharp { .. }
+            | Command::WeightedNormals { .. }
+            | Command::RecalculateNormals { .. }
+            | Command::FlipNormals { .. }
+            | Command::SetNormals { .. } => None,
             // The UV edits write UVs only: the face count does not change,
             // and their work is about linear in it (like uv_unwrap), so an
             // object already over the face budget is refused.

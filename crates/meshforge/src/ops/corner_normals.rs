@@ -46,16 +46,24 @@ pub enum NormalMode {
 /// half-edge does not reach is summed once per corner, O(k²) for a ring of
 /// k corners.
 pub fn corner_normals(mesh: &Mesh, mode: NormalMode) -> Vec<Vec3> {
+    corner_normals_with(mesh, mode, &[])
+}
+
+/// [`corner_normals`] with extra hard edges: `hard[e]` true makes edge slot
+/// `e` hard whatever `mode` says (a shorter slice leaves the rest to
+/// `mode`). [`crate::ops::hard_edges`] builds it from the mesh's sharp edges
+/// and flat faces. An empty slice gives [`corner_normals`]' bits.
+pub fn corner_normals_with(mesh: &Mesh, mode: NormalMode, hard: &[bool]) -> Vec<Vec3> {
     #[cfg(feature = "rayon")]
     if rayon::current_num_threads() > 1 {
-        return corner_normals_fans(mesh, mode);
+        return corner_normals_fans(mesh, mode, hard);
     }
-    corner_normals_serial(mesh, mode)
+    corner_normals_serial(mesh, mode, hard)
 }
 
 /// The parallel version: one walk per fan (see [`corner_normals`]).
 #[cfg(any(feature = "rayon", test))]
-fn corner_normals_fans(mesh: &Mesh, mode: NormalMode) -> Vec<Vec3> {
+fn corner_normals_fans(mesh: &Mesh, mode: NormalMode, hard: &[bool]) -> Vec<Vec3> {
     use crate::ops::util::{collect, fill};
     use core::sync::atomic::{AtomicU32, Ordering};
     let nh = mesh.he.len();
@@ -78,6 +86,9 @@ fn corner_normals_fans(mesh: &Mesh, mode: NormalMode) -> Vec<Vec3> {
     // (the fan walks below read it many times).
     let mut joins = vec![false; nh / 2];
     fill(&mut joins, |e| {
+        if hard.get(e).copied().unwrap_or(false) {
+            return false;
+        }
         match (face_of(2 * e), face_of(2 * e + 1)) {
             // Within a tolerance so coplanar faces always join.
             (Some(f1), Some(f2)) => dot(fnorm[f1], fnorm[f2]) + 1e-6 >= cos_thr,
@@ -216,7 +227,7 @@ fn union(parent: &mut [u32], a: u32, b: u32) {
 
 /// The serial version: union-find over smooth edges, sums in half-edge
 /// order (also the reference the parallel fans must match).
-fn corner_normals_serial(mesh: &Mesh, mode: NormalMode) -> Vec<Vec3> {
+fn corner_normals_serial(mesh: &Mesh, mode: NormalMode, hard: &[bool]) -> Vec<Vec3> {
     let nh = mesh.he.len();
     let fnorm = mesh.face_normals();
     let mut out = vec![[0.0f32; 3]; nh];
@@ -242,6 +253,9 @@ fn corner_normals_serial(mesh: &Mesh, mode: NormalMode) -> Vec<Vec3> {
         let (Some(f1), Some(f2)) = (face_of(h), face_of(t)) else {
             continue;
         };
+        if hard.get(e).copied().unwrap_or(false) {
+            continue;
+        }
         // Within a tolerance so coplanar faces always join.
         if dot(fnorm[f1], fnorm[f2]) + 1e-6 < cos_thr {
             continue;
@@ -305,8 +319,8 @@ mod tests {
             for mode in [NormalMode::Smooth, NormalMode::Auto { angle_deg: 30.0 }] {
                 let (mut new, mut old) = (Duration::MAX, Duration::MAX);
                 for _ in 0..5 {
-                    new = new.min(one(&|| corner_normals_fans(&m, mode)));
-                    old = old.min(time(&|| corner_normals_serial(&m, mode)));
+                    new = new.min(one(&|| corner_normals_fans(&m, mode, &[])));
+                    old = old.min(time(&|| corner_normals_serial(&m, mode, &[])));
                 }
                 eprintln!("{} faces {mode:?}: fans {new:?}, serial {old:?}", m.num_faces());
                 assert!(new < old * 4 + Duration::from_millis(50), "{mode:?}: {new:?} vs serial {old:?}");
@@ -409,9 +423,9 @@ mod tests {
                 NormalMode::Auto { angle_deg: 89.0 },
                 NormalMode::Auto { angle_deg: 180.0 },
             ] {
-                let b = corner_normals_serial(m, mode);
+                let b = corner_normals_serial(m, mode, &[]);
                 let same = |a: &[Vec3]| a.iter().zip(&b).all(|(x, y)| x.map(f32::to_bits) == y.map(f32::to_bits));
-                assert!(same(&corner_normals_fans(m, mode)), "fans {mode:?}");
+                assert!(same(&corner_normals_fans(m, mode, &[])), "fans {mode:?}");
                 // The public entry on two threads, so it takes the parallel
                 // path whatever the machine's thread count.
                 #[cfg(feature = "rayon")]

@@ -16,6 +16,7 @@ pub(crate) mod edit;
 pub(crate) mod flatten;
 mod query;
 mod seam;
+mod sharp;
 mod validate;
 
 pub use build::{BuildError, BuildReport};
@@ -65,6 +66,9 @@ pub struct Mesh {
     /// when the mesh has no seams; shorter than the edge slots when edges
     /// were added after the last mark (the rest are not seams).
     pub(crate) seams: Vec<bool>,
+    /// Sharp edges, one flag per edge slot (`mesh/sharp.rs`); stored like
+    /// `seams`.
+    pub(crate) sharp: Vec<bool>,
 }
 
 impl Mesh {

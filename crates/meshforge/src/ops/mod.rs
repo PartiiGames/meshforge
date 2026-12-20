@@ -18,6 +18,9 @@
 //! | [`paint_vertex_colors`] | writes the corner `color0` layer only |
 //! | [`join_meshes`] | builds a new mesh (part ids follow each other) |
 //! | [`corner_normals`] | read-only: per-corner normals with hard edges |
+//! | [`shading_normals`], [`weighted_normals`] | read-only: normals from flat faces, sharp edges; weighted normals |
+//! | [`set_flat`], [`set_custom_normals`] | write the `sharp_face` face layer / the corner `normal` layer |
+//! | [`recalculate_normals`], [`flip_faces`] | rebuild the mesh (welds rejoined borders; result remaps) |
 //! | [`boolean`] | returns a new mesh (union / difference / intersection of two closed meshes) |
 //! | [`decimate`] | rebuilds the mesh as triangles (result maps vertices/faces) |
 //! | [`sweep`] | builds a new mesh (a profile swept along a path; pipes) |
@@ -76,6 +79,7 @@ mod mirror;
 mod normals;
 pub mod revolve;
 mod self_intersect;
+mod shading;
 pub mod shape_tags;
 mod subdivide;
 pub mod sweep;
@@ -97,7 +101,7 @@ pub use boolean::{
     boolean, boolean_with_report, predict_faces, BooleanError, BooleanOp, BooleanOperand,
     BooleanOptions, BooleanOutput, BooleanStats,
 };
-pub use corner_normals::{corner_normals, NormalMode};
+pub use corner_normals::{corner_normals, corner_normals_with, NormalMode};
 #[cfg(feature = "decimate")]
 pub use decimate::{decimate, DecimateError, DecimateOptions, DecimateResult, DecimateTarget};
 pub use displace::{displace, fbm3, noise3, NoiseParams};
@@ -118,6 +122,14 @@ pub use revolve::{
     MAX_PROFILE_POINTS,
 };
 pub use self_intersect::{self_intersections, SelfIntersections};
+#[cfg(feature = "command")]
+pub use shading::nearest_surface_normals;
+pub use shading::{
+    edges_sharper_than, effective_normals, ensure_shading, flip_faces, hard_edges, has_shading,
+    is_flat, recalculate_normals, set_custom_normals, set_flat, shaded_corner_normals,
+    shading_normals, weighted_normals, winding_conflicts, OrientResult, WeightMode,
+    WeightedNormalOptions,
+};
 pub use shape_tags::{shape_tag_bits, TagRange, TAG_BITS};
 pub use subdivide::{subdivide_catmull_clark, SubdivideResult};
 pub use sweep::{sweep, SweepError, SweepOptions, SweepResult, TightTurns};

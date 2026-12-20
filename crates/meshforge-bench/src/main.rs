@@ -38,6 +38,7 @@ mod cloth;
 mod hair;
 mod hair_cards;
 mod bake;
+mod normals;
 mod shapes;
 mod uvparity;
 
@@ -832,6 +833,9 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
     if let Some(r) = cloth::prepare(op, &p, input) {
         return r;
     }
+    if let Some(r) = normals::prepare(op, &p, input) {
+        return r;
+    }
     if let Some(r) = uvparity::prepare(op, &p) {
         return r;
     }
@@ -1351,6 +1355,9 @@ fn dump_case(
     }
     let file = match op {
         "vertex_normals" => MeshFile::from_mesh(out, Some(&vertex_normals(out)), None),
+        o if normals::CORNER_OPS.contains(&o) => {
+            MeshFile::from_mesh(out, None, None).with_corner_normals(out, meshforge::attr::NORMAL)
+        }
         "uv_lightmap_pack" => MeshFile::from_mesh(out, None, Some("uv1")).without_positions(),
         "uv_unwrap_pack" | "uv_project_pack" | "uv_seams_unwrap" | "uv_pin_reunwrap"
         | "uv_relax" | "uv_align_rotation" | "uv_texel_equalise"

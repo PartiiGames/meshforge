@@ -247,11 +247,9 @@ pub fn mirror(mesh: &mut Mesh, opts: &MirrorOptions) -> MirrorResult {
 
     // Commit topology. Mirrored edges keep their source edge's UV seam.
     let ebase = mesh.he.len() / 2;
-    if !mesh.seams.is_empty() {
+    if !mesh.seams.is_empty() || !mesh.sharp.is_empty() {
         for (k, &e) in esrc.iter().enumerate() {
-            if mesh.seam_raw(e as usize) {
-                mesh.set_seam_raw(ebase + k, true);
-            }
+            mesh.copy_edge_flags(e as usize, ebase + k);
         }
     }
     mesh.he.extend_from_slice(&new_he);

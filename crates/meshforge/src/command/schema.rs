@@ -416,6 +416,13 @@ pub const COMMON_FIELDS: &[Field] = &[Field::opt(
 .enums(&["full", "brief"])];
 
 const OBJECT: Field = Field::req("object", "string", "Object name.");
+const SHADE_TARGET: Field = Field::opt(
+    "target",
+    "string",
+    "Without faces: object (every face) or selection (the selected faces).",
+)
+.def("\"object\"")
+.enums(&["selection", "object"]);
 const FACES_SEL: Field = Field::opt(
     "faces",
     "int[]",
@@ -864,8 +871,8 @@ pub const OPS: &[OpSpec] = &[
         fields: &[
             Field::opt("object", "string", "Object name: that object's detail. Default: none (a scene table)."),
             Field::opt("objects", "string | string[]", "Scene table: \"*\" (every object, the default without object) or object names. One row per object {name, bbox [min,max], tris and shells (counts), volume, area, closed, valid (validate), tags {tag: faces}}: include takes bbox, counts, volume, area, closed, validate, tags (default [\"bbox\",\"closed\"]). [\"counts\",\"tags\"] checks every asset's parts in one call."),
-            Field::opt("include", "string[]", "What to report. Default [\"counts\",\"bbox\",\"selection\"] for one object, [\"bbox\",\"closed\"] for a scene table; [\"objects\"] (no object) lists objects and skeletons. tags maps each face tag present to its face count; faces lists each face's tags. seams: {count, edges (vertex id pairs), pinned (pinned corners per UV layer)}. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes. closed alone adds only closed; valid is validate.")
-                .enums(&["counts", "bbox", "selection", "faces", "vertices", "validate", "valid", "objects", "modifiers", "tags", "volume", "area", "closed", "seams"]),
+            Field::opt("include", "string[]", "What to report. Default [\"counts\",\"bbox\",\"selection\"] for one object, [\"bbox\",\"closed\"] for a scene table; [\"objects\"] (no object) lists objects and skeletons. tags maps each face tag present to its face count; faces lists each face's tags. seams: {count, edges (vertex id pairs), pinned (pinned corners per UV layer)}. shading: {flat_faces, smooth_faces, sharp_edges, custom_normals, winding_conflicts, edges (sharp, vertex id pairs)}. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes. closed alone adds only closed; valid is validate.")
+                .enums(&["counts", "bbox", "selection", "faces", "vertices", "validate", "valid", "objects", "modifiers", "tags", "volume", "area", "closed", "seams", "shading"]),
             Field::opt("faces", "int[]", "Faces for the faces detail. Default: the face selection, else all."),
             Field::opt("vertices", "int[]", "Vertices for the vertices detail. Default: the selection's vertices, else all."),
             Field::opt("limit", "int", "Most faces / vertices listed.").def("256"),
@@ -895,10 +902,10 @@ pub const OPS: &[OpSpec] = &[
         summary: "Exports objects (default all) with their skeletons and materials as binary glTF, returned base64 in glb_base64, with stats {tris, vertices, bbox, glb_bytes}.",
         fields: &[
             Field::opt("objects", "string[]", "Object names. Default: all objects."),
-            Field::opt("normals", "string", "Normals written: auto (hard edges sharper than angle_deg, smooth elsewhere), flat (faceted), smooth, or keep (normals stored by an unedited import, else smooth).")
-                .def("\"auto\"")
-                .enums(&["auto", "flat", "smooth", "keep"]),
-            Field::opt("angle_deg", "number", "auto only: edges whose faces meet at more than this many degrees are hard.").def("30").range(0.0, 180.0),
+            Field::opt("normals", "string", "Normals written: object (each object's shading: custom normals, else flat faces and sharp edges; auto for an object never shaded), auto (hard edges sharper than angle_deg, smooth elsewhere), flat (faceted), smooth, or keep (normals stored by an unedited import, else smooth). auto and smooth also keep sharp edges and flat faces hard.")
+                .def("\"object\"")
+                .enums(&["object", "auto", "flat", "smooth", "keep"]),
+            Field::opt("angle_deg", "number", "auto (and object, for objects without shading): edges whose faces meet at more than this many degrees are hard.").def("30").range(0.0, 180.0),
             Field::opt("path", "string", "Where to write the file. The core echoes it; the meshforge CLI writes the GLB there (and drops the base64)."),
             Field::opt("apply_modifiers", "bool", "Export the meshes with their modifier stacks evaluated (false: the cage meshes).").def("true"),
             Field::opt("pose_clip", "bool", "Also write the current pose (see pose) as a one-key animation clip named pose, so three.js or Blender show it; the mesh and skin stay in bind pose. Needs a posed object among the exported ones.").def("false"),
@@ -1908,6 +1915,111 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("texture", "object", "The generated fur textures.").children(HAIR_FUR_TEXTURE_FIELDS),
         ],
         example: r#"{"op":"hair_fur","object":"ball","layers":16,"length":0.03,"texture":{"size":128,"color":[0.4,0.28,0.16]}}"#,
+    },
+    OpSpec {
+        op: "shade_smooth",
+        summary: "Shades faces smooth (Blender's Shade Smooth): normals blend across edges, except sharp edges (mark_sharp) and the edges of flat faces. Drops custom normals. Shading is kept with the object (session, undo, glTF: export writes it, sharp edges round-trip) and is what export_glb writes by default. Result: shading {changed, flat_faces, smooth_faces, sharp_edges, custom_normals}.",
+        fields: &[
+            OBJECT,
+            Field::opt("faces", "int[]", "Faces to shade (default: target)."),
+            SHADE_TARGET,
+            Field::opt("keep_sharp_edges", "bool", "Keep the sharp edges (false clears them).").def("true"),
+        ],
+        example: r#"{"op":"shade_smooth","object":"box"}"#,
+    },
+    OpSpec {
+        op: "shade_flat",
+        summary: "Shades faces flat (Blender's Shade Flat): each face shows its own normal. Drops custom normals. Result: shading.",
+        fields: &[
+            OBJECT,
+            Field::opt("faces", "int[]", "Faces to shade (default: target)."),
+            SHADE_TARGET,
+        ],
+        example: r#"{"op":"shade_flat","object":"box","target":"selection"}"#,
+    },
+    OpSpec {
+        op: "shade_auto_smooth",
+        summary: "Auto smooth by angle (Blender's Shade Smooth by Angle): every face smooth, and edges whose faces meet at more than angle_deg marked sharp (open borders never). Drops custom normals. A later edit does not re-mark: run it again. Result: shading (changed = edges newly marked).",
+        fields: &[
+            OBJECT,
+            Field::opt("angle_deg", "number", "Threshold in degrees.").def("30").range(0.0, 180.0),
+            Field::opt("keep_sharp_edges", "bool", "Keep sharp edges already marked (false clears them first).").def("true"),
+        ],
+        example: r#"{"op":"shade_auto_smooth","object":"box","angle_deg":30}"#,
+    },
+    OpSpec {
+        op: "mark_sharp",
+        summary: "Marks edges sharp: smoothing, auto smooth, weighted_normals (keep_sharp) and export never blend across them. They stay with the object (session, undo, glTF round trip) and follow their edges through edits that keep edge ids. Give one of edges, select, from_seams or angle_deg; none: the border of the selected faces or the edges between selected vertices. Custom normals still win (a warning says so). Result: shading.",
+        fields: &[
+            OBJECT,
+            Field::opt("edges", "int[2][]", "Edges, each as two vertex ids."),
+            Field::opt("select", "edge_selector", "Edges by rule, e.g. {\"sharper_than_deg\":30}; see \"edge_selector\"."),
+            Field::opt("from_seams", "bool", "The object's marked UV seams.").def("false"),
+            Field::opt("angle_deg", "number", "Edges whose faces meet at more than this many degrees.").range(0.0, 180.0),
+            Field::opt("clear", "bool", "Clear instead of mark.").def("false"),
+        ],
+        example: r#"{"op":"mark_sharp","object":"box","angle_deg":30}"#,
+    },
+    OpSpec {
+        op: "clear_sharp",
+        summary: "Clears sharp edges: all, or edges / select / from_seams / angle_deg as in mark_sharp; none: the selection's edges. Result: shading.",
+        fields: &[
+            OBJECT,
+            Field::opt("edges", "int[2][]", "Edges, each as two vertex ids."),
+            Field::opt("select", "edge_selector", "Edges by rule; see \"edge_selector\"."),
+            Field::opt("from_seams", "bool", "The object's marked UV seams.").def("false"),
+            Field::opt("angle_deg", "number", "Edges whose faces meet at more than this many degrees.").range(0.0, 180.0),
+            Field::opt("all", "bool", "Every sharp edge.").def("false"),
+        ],
+        example: r#"{"op":"clear_sharp","object":"box","all":true}"#,
+    },
+    OpSpec {
+        op: "weighted_normals",
+        summary: "Weighted normals (Blender's Weighted Normal modifier, applied): each corner's normal mixes the faces around its vertex, weighted by face area, corner angle or both, so large flat faces stay flat on bevelled hard-surface models. Faces are ranked by value; with weight w a face of rank r weighs value * f^r (f = 50/w up to 50, then min(50/w, 2/(w-50))). Stored as custom normals (exported as they are). Result: shading (changed = corners set).",
+        fields: &[
+            OBJECT,
+            Field::opt("mode", "string", "What the weight grows with.").def("\"face_area\"").enums(&["face_area", "corner_angle", "face_area_angle"]),
+            Field::opt("weight", "int", "50 weighs by value alone; higher favours large faces/angles, lower small ones.").def("50").range(1.0, 100.0),
+            Field::opt("threshold", "number", "Values closer than this to their rank's first value share its rank.").def("0.01").at_least(0.0),
+            Field::opt("keep_sharp", "bool", "Do not blend across sharp edges and flat faces.").def("false"),
+            Field::opt("faces", "int[]", "Faces whose corners get the normals (default: target)."),
+            SHADE_TARGET,
+        ],
+        example: r#"{"op":"weighted_normals","object":"box","mode":"face_area","weight":50,"keep_sharp":true}"#,
+    },
+    OpSpec {
+        op: "recalculate_normals",
+        summary: "Makes face winding consistent and points each connected region outwards (Blender's Recalculate Outside; inside: true for Inside). Closed and open meshes: outwards = positive volume about the region's centre; a flat region keeps the winding most of its faces have. Faces cut apart by inconsistent winding (on import) are joined again at coincident open borders. Renumbers when a face turns. Result: shading with flipped and regions.",
+        fields: &[
+            OBJECT,
+            Field::opt("inside", "bool", "Point inwards instead.").def("false"),
+            Field::opt("faces", "int[]", "Faces to fix (default: target)."),
+            SHADE_TARGET,
+        ],
+        example: r#"{"op":"recalculate_normals","object":"box"}"#,
+    },
+    OpSpec {
+        op: "flip_normals",
+        summary: "Reverses face winding (Blender's Flip Normals); custom normals turn with their faces. Flipping part of a mesh cuts it where the winding disagrees (recalculate_normals joins it again). Renumbers. Result: shading with flipped.",
+        fields: &[
+            OBJECT,
+            Field::opt("faces", "int[]", "Faces to flip (default: target)."),
+            SHADE_TARGET,
+        ],
+        example: r#"{"op":"flip_normals","object":"box","target":"selection"}"#,
+    },
+    OpSpec {
+        op: "set_normals",
+        summary: "Sets custom normals on face corners, exported as they are: direction (one vector), or from_object (the other object's shading at the nearest surface point, interpolated: Blender's Data Transfer, custom normals, nearest face interpolated). clear: true removes them (back to the shading). Other corners keep what they showed. Geometry edits drop custom normals. Result: shading (changed = corners set).",
+        fields: &[
+            OBJECT,
+            Field::opt("direction", "number[3]", "Direction for every corner of the faces (normalised)."),
+            Field::opt("from_object", "string", "Copy the normals of this object's nearest surface (its modifiers applied)."),
+            Field::opt("clear", "bool", "Remove every custom normal.").def("false"),
+            Field::opt("faces", "int[]", "Faces whose corners get the normals (default: target)."),
+            SHADE_TARGET,
+        ],
+        example: r#"{"op":"set_normals","object":"leaves","from_object":"dome"}"#,
     },
 ];
 
