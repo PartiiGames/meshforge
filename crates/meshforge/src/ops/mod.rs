@@ -74,6 +74,7 @@ mod loop_cut;
 mod merge;
 mod mirror;
 mod normals;
+pub(crate) mod rebuild;
 pub mod revolve;
 mod self_intersect;
 pub mod shape_tags;
