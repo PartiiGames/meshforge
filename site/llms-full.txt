@@ -494,7 +494,7 @@ triangles) next to the cage counts; `totals` adds `evaluated_faces` and
 
 ```
 meshforge preview <file.mfs|file.glb|file.obj> -o OUT.png [--views front,side,top,iso]
-                  [--size 512] [--wireframe] [--shading auto|flat|smooth|keep [--angle-deg N]]
+                  [--size 512] [--wireframe] [--shading object|auto|flat|smooth|keep [--angle-deg N]]
                   [--highlight-selection] [--cage] [--no-depth-cue] [--no-materials] [--uv [LAYER]]
                   [--style debug|beauty] [--per-object] [--object NAME]... [--no-labels]
                   [--commands JSON] [--pose JSON] [--skeleton] [--weights JOINT]
@@ -1841,14 +1841,24 @@ Normals blend across every edge except open borders, sharp edges and the
 edges of flat faces; each smooth fan takes the corner-angle-weighted mean of
 its faces' normals. `export_glb` writes the object's shading by default
 (`normals: "object"`); an object no shading command ever touched exports as
-before (`auto`, 30 degrees). Custom normals (`weighted_normals`,
+before (`auto`, 30 degrees), byte for byte. A command that gives such an
+object shading state first marks the edges that auto smooth makes hard as
+sharp, so only what it asks for changes look; a command that changes
+nothing leaves no state. Custom normals (`weighted_normals`,
 `set_normals`) are written as they are; a geometry edit drops them (the
 flags stay, so the object falls back to its flat faces and sharp edges).
 Sharp edges follow their edges like seams (session, undo, `loop_cut`,
-`subdivide`, `mirror`, `array`, `join`), are written to glTF as
-`mesh.extras.meshforge_sharp_edges` (vertex index pairs) and read back; an
-exported object also carries `mesh.extras.meshforge_shading`, so a
-re-import keeps exporting the same normals. Results carry `shading`
+`subdivide`, `mirror`, `array`, `join`); after an op that rebuilds the
+mesh (`bevel`, `boolean`, `decimate`, `merge_by_distance`, ...) an edge
+found again at the same two positions keeps its flag, and a warning counts
+the ones lost. New edges an op creates are smooth: run
+`shade_auto_smooth` or `mark_sharp` again. Sharp edges are written to glTF
+as `mesh.extras.meshforge_sharp_edges` (vertex index pairs) and flat faces
+as `mesh.extras.meshforge_flat_faces` (`"all"` or triangle indices), and
+read back; an exported object also carries `mesh.extras.meshforge_shading`,
+so a re-import keeps exporting the same normals. The CLI preview and the
+wasm `meshData` (default `normals: "object"`) show the same normals as the
+export. Results carry `shading`
 `{changed, flat_faces, smooth_faces, sharp_edges, custom_normals}`;
 `query` `"include":["shading"]` adds `winding_conflicts` and the sharp
 edges.
@@ -1857,7 +1867,8 @@ Faces: `faces` (ids), or `"target":"selection"` (the selected faces);
 default the whole object.
 
 * `shade_smooth` (Blender's Shade Smooth): faces smooth, custom normals
-  dropped; `keep_sharp_edges` (default true; false clears them).
+  dropped; `keep_sharp_edges` (default true; false clears them, with
+  `faces` or `target` only the edges of those faces).
 * `shade_flat` (Shade Flat): faces flat, custom normals dropped.
 * `shade_auto_smooth` (Shade Smooth by Angle): every face smooth and every
   edge sharper than `angle_deg` (default 30) marked sharp; existing sharp
@@ -1881,7 +1892,11 @@ Sharp): one of `edges` (vertex id pairs), `select` (an edge selector),
 `from_seams: true` (the marked UV seams), `angle_deg` (edges whose faces
 meet at more than this) or, for `clear_sharp`, `all: true`; none: the
 border of the selected faces or the edges between selected vertices.
-Custom normals still win over sharp edges (a warning says so).
+Custom normals still win over sharp edges (a warning says so). Normals an
+import brought in without shading state are not exported (such an object
+exports `auto`), so `mark_sharp` drops them and the export follows the
+sharp edges. On an object without shading state `clear_sharp` has nothing
+to clear: its hard edges come from auto smooth (use `shade_smooth`).
 
 ```json
 {"op":"mark_sharp","object":"box","angle_deg":30}
@@ -1911,8 +1926,10 @@ makes the winding consistent across each connected region and points it
 outwards: positive volume about the region's centre, which also orients
 open shells; a flat region keeps the winding of its first face (lowest
 id), as Blender does.
-Faces that an import cut apart because their winding disagreed are joined
-again where their open borders coincide. `flip_normals` reverses faces
+Faces that an import or a partial flip cut apart because their winding
+disagreed are joined again where two open borders coincide and their
+winding conflicts; shells that only touch (consistent winding) stay
+separate, and faces dropped as degenerate are warned. `flip_normals` reverses faces
 (custom normals turn with them); flipping part of a mesh cuts it along the
 edges where the winding now disagrees. Both renumber when a face turns
 (`renumbered: true`; flipping every face keeps the numbering) and report
@@ -1927,9 +1944,10 @@ edges where the winding now disagrees. Both renumber when a face turns
 ```
 
 `set_normals` sets custom normals on the corners of the faces: `direction`
-(one vector), or `from_object` (the other object's normals at the nearest
-surface point, interpolated across the nearest face: Blender's Data
-Transfer of custom normals, nearest face interpolated), or `"clear":true`
+(one vector), or `from_object` (per corner, the other object's normals on
+its nearest face, interpolated, so its hard edges stay hard: Blender's Data
+Transfer of custom normals, nearest face interpolated; each corner looks
+from its vertex nudged a little into its own face), or `"clear":true`
 (remove them all). Corners outside `faces` keep what they showed.
 
 ```json

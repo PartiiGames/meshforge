@@ -845,14 +845,24 @@ Normals blend across every edge except open borders, sharp edges and the
 edges of flat faces; each smooth fan takes the corner-angle-weighted mean of
 its faces' normals. <code>export_glb</code> writes the object's shading by default
 (<code>normals: "object"</code>); an object no shading command ever touched exports as
-before (<code>auto</code>, 30 degrees). Custom normals (<code>weighted_normals</code>,
+before (<code>auto</code>, 30 degrees), byte for byte. A command that gives such an
+object shading state first marks the edges that auto smooth makes hard as
+sharp, so only what it asks for changes look; a command that changes
+nothing leaves no state. Custom normals (<code>weighted_normals</code>,
 <code>set_normals</code>) are written as they are; a geometry edit drops them (the
 flags stay, so the object falls back to its flat faces and sharp edges).
 Sharp edges follow their edges like seams (session, undo, <code>loop_cut</code>,
-<code>subdivide</code>, <code>mirror</code>, <code>array</code>, <code>join</code>), are written to glTF as
-<code>mesh.extras.meshforge_sharp_edges</code> (vertex index pairs) and read back; an
-exported object also carries <code>mesh.extras.meshforge_shading</code>, so a
-re-import keeps exporting the same normals. Results carry <code>shading</code>
+<code>subdivide</code>, <code>mirror</code>, <code>array</code>, <code>join</code>); after an op that rebuilds the
+mesh (<code>bevel</code>, <code>boolean</code>, <code>decimate</code>, <code>merge_by_distance</code>, ...) an edge
+found again at the same two positions keeps its flag, and a warning counts
+the ones lost. New edges an op creates are smooth: run
+<code>shade_auto_smooth</code> or <code>mark_sharp</code> again. Sharp edges are written to glTF
+as <code>mesh.extras.meshforge_sharp_edges</code> (vertex index pairs) and flat faces
+as <code>mesh.extras.meshforge_flat_faces</code> (<code>"all"</code> or triangle indices), and
+read back; an exported object also carries <code>mesh.extras.meshforge_shading</code>,
+so a re-import keeps exporting the same normals. The CLI preview and the
+wasm <code>meshData</code> (default <code>normals: "object"</code>) show the same normals as the
+export. Results carry <code>shading</code>
 <code>{changed, flat_faces, smooth_faces, sharp_edges, custom_normals}</code>;
 <code>query</code> <code>"include":["shading"]</code> adds <code>winding_conflicts</code> and the sharp
 edges.</p>
@@ -860,7 +870,8 @@ edges.</p>
 default the whole object.</p>
 <ul>
 <li><code>shade_smooth</code> (Blender's Shade Smooth): faces smooth, custom normals
-dropped; <code>keep_sharp_edges</code> (default true; false clears them).</li>
+dropped; <code>keep_sharp_edges</code> (default true; false clears them, with
+<code>faces</code> or <code>target</code> only the edges of those faces).</li>
 <li><code>shade_flat</code> (Shade Flat): faces flat, custom normals dropped.</li>
 <li><code>shade_auto_smooth</code> (Shade Smooth by Angle): every face smooth and every
 edge sharper than <code>angle_deg</code> (default 30) marked sharp; existing sharp
@@ -875,7 +886,11 @@ Sharp): one of <code>edges</code> (vertex id pairs), <code>select</code> (an edg
 <code>from_seams: true</code> (the marked UV seams), <code>angle_deg</code> (edges whose faces
 meet at more than this) or, for <code>clear_sharp</code>, <code>all: true</code>; none: the
 border of the selected faces or the edges between selected vertices.
-Custom normals still win over sharp edges (a warning says so).</p>
+Custom normals still win over sharp edges (a warning says so). Normals an
+import brought in without shading state are not exported (such an object
+exports <code>auto</code>), so <code>mark_sharp</code> drops them and the export follows the
+sharp edges. On an object without shading state <code>clear_sharp</code> has nothing
+to clear: its hard edges come from auto smooth (use <code>shade_smooth</code>).</p>
 <pre><code>{"op":"mark_sharp","object":"box","angle_deg":30}</code></pre>
 <pre><code>{"op":"clear_sharp","object":"box","all":true}</code></pre>
 <p><code>weighted_normals</code> (the Weighted Normal modifier, applied) stores custom
@@ -894,8 +909,10 @@ makes the winding consistent across each connected region and points it
 outwards: positive volume about the region's centre, which also orients
 open shells; a flat region keeps the winding of its first face (lowest
 id), as Blender does.
-Faces that an import cut apart because their winding disagreed are joined
-again where their open borders coincide. <code>flip_normals</code> reverses faces
+Faces that an import or a partial flip cut apart because their winding
+disagreed are joined again where two open borders coincide and their
+winding conflicts; shells that only touch (consistent winding) stay
+separate, and faces dropped as degenerate are warned. <code>flip_normals</code> reverses faces
 (custom normals turn with them); flipping part of a mesh cuts it along the
 edges where the winding now disagrees. Both renumber when a face turns
 (<code>renumbered: true</code>; flipping every face keeps the numbering) and report
@@ -903,9 +920,10 @@ edges where the winding now disagrees. Both renumber when a face turns
 <pre><code>{"op":"flip_normals","object":"box","faces":[0]}</code></pre>
 <pre><code>{"op":"recalculate_normals","object":"box"}</code></pre>
 <p><code>set_normals</code> sets custom normals on the corners of the faces: <code>direction</code>
-(one vector), or <code>from_object</code> (the other object's normals at the nearest
-surface point, interpolated across the nearest face: Blender's Data
-Transfer of custom normals, nearest face interpolated), or <code>"clear":true</code>
+(one vector), or <code>from_object</code> (per corner, the other object's normals on
+its nearest face, interpolated, so its hard edges stay hard: Blender's Data
+Transfer of custom normals, nearest face interpolated; each corner looks
+from its vertex nudged a little into its own face), or <code>"clear":true</code>
 (remove them all). Corners outside <code>faces</code> keep what they showed.</p>
 <pre><code>{"op":"set_normals","object":"box","direction":[0,1,0],"faces":[0]}</code></pre>
 <pre><code>[{"op":"create_primitive","kind":"uv_sphere","name":"normal_src","radius":2},
