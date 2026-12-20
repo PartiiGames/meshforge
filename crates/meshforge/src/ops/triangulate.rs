@@ -1,0 +1,764 @@
+//! Triangulate faces, and join triangle pairs back into quads.
+//!
+//! [`triangulate_faces`] splits every chosen face with more than three
+//! corners into triangles:
+//!
+//! * **Quads** ([`QuadMethod`]): `Fixed` cuts along corners 0-2,
+//!   `FixedAlternate` along 1-3, `ShortestDiagonal` / `LongestDiagonal`
+//!   pick by 3D length, and `Beauty` picks the cut whose two triangles have
+//!   the larger smallest interior angle, never one that turns a triangle
+//!   away from the quad's (Newell) normal when the other cut does not (so
+//!   a non-convex "dart" quad is always cut through its reflex corner).
+//!   Ties go to 0-2.
+//! * **N-gons** ([`NgonMethod`]): `Clip` is ear clipping in the plane of
+//!   the face's Newell normal (a fan for convex polygons); `Beauty` starts
+//!   from the clipped triangles and flips inner diagonals (Lawson flips)
+//!   while a flip keeps both triangles facing the polygon normal and raises
+//!   the pair's smallest angle, so its smallest angle is never below
+//!   `Clip`'s.
+//!
+//! Every triangle keeps the face layers of its source face and the corner
+//! layers of the source corner at each vertex. Only original polygon edges
+//! keep their seam marks; new diagonals are never seams.
+//!
+//! [`tris_to_quads`] does the opposite: it joins pairs of adjacent triangles
+//! into quads, best pairs first. A pair is a candidate when the angle
+//! between the two triangle normals is within
+//! [`TrisToQuadsOptions::face_threshold_deg`], the quad is strictly convex
+//! in its own plane, its worst corner is within
+//! [`TrisToQuadsOptions::shape_threshold_deg`] of a right angle, and no
+//! respected delimiter (seam, sharp corner normals, material, UVs, colours)
+//! separates the two triangles.
+//!
+//! Both ops leave the mesh untouched (handles stay valid) when there is
+//! nothing to do; otherwise they rebuild it with vertices in their old
+//! order and faces in source-face order, and return maps from old handles
+//! to new ones. All arithmetic is deterministic (no platform trig).
+
+use super::rebuild::{rebuild, soup_of, Soup, Src};
+use crate::attr::{AttrData, AttrDomain, COLOR0, MATERIAL, NORMAL, UV0};
+use crate::handles::{FaceId, HalfEdgeId, VertId};
+use crate::math::{cross, dot, length, sub, Point3, Vec3};
+use crate::mesh::{BuildReport, Mesh, NONE};
+use std::collections::BTreeMap;
+use std::f32::consts::{FRAC_PI_2, PI};
+
+/// How [`triangulate_faces`] splits a quad.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum QuadMethod {
+    /// The cut whose triangles have the larger smallest angle, avoiding a
+    /// cut that flips a triangle (non-convex quads); ties cut 0-2.
+    #[default]
+    Beauty,
+    /// Always cut along corners 0-2.
+    Fixed,
+    /// Always cut along corners 1-3.
+    FixedAlternate,
+    /// The shorter diagonal (3D length; ties cut 0-2).
+    ShortestDiagonal,
+    /// The longer diagonal (3D length; ties cut 0-2).
+    LongestDiagonal,
+}
+
+/// How [`triangulate_faces`] splits a polygon with five or more corners.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum NgonMethod {
+    /// Ear clipping, then edge flips inside the polygon that raise the
+    /// smallest angle.
+    #[default]
+    Beauty,
+    /// Ear clipping in the plane of the face normal.
+    Clip,
+}
+
+/// What [`triangulate_faces`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TriangulateResult {
+    /// For each old vertex slot, the vertex it became (`None` if it was
+    /// deleted before the call).
+    pub vertex_map: Vec<Option<VertId>>,
+    /// For each old face slot, the first new face made from it (the face
+    /// itself when it was not split; `None` if it was deleted before the
+    /// call or dropped as degenerate).
+    pub face_map: Vec<Option<FaceId>>,
+    /// Every triangle made from a split face, in output order.
+    pub new_faces: Vec<FaceId>,
+    /// Number of faces split.
+    pub triangulated: usize,
+}
+
+/// Settings for [`tris_to_quads`]. Thresholds are in degrees, valid
+/// `0..=180` (clamped).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrisToQuadsOptions {
+    /// Largest angle between the two triangle normals (default 40).
+    pub face_threshold_deg: f32,
+    /// Largest deviation of any quad corner from 90 degrees (default 40).
+    pub shape_threshold_deg: f32,
+    /// Keep pairs apart whose corner `uv0` values differ across the shared
+    /// edge (default false).
+    pub respect_uvs: bool,
+    /// Keep pairs apart across marked seams (default true).
+    pub respect_seams: bool,
+    /// Keep pairs apart whose corner `normal` values differ across the
+    /// shared edge, i.e. a sharp edge (default true; no effect without a
+    /// corner `normal` layer).
+    pub respect_sharp: bool,
+    /// Keep pairs apart whose face `material` differs (default true).
+    pub respect_materials: bool,
+    /// Keep pairs apart whose corner `color0` values differ across the
+    /// shared edge (default false).
+    pub respect_colors: bool,
+}
+
+impl Default for TrisToQuadsOptions {
+    fn default() -> Self {
+        TrisToQuadsOptions {
+            face_threshold_deg: 40.0,
+            shape_threshold_deg: 40.0,
+            respect_uvs: false,
+            respect_seams: true,
+            respect_sharp: true,
+            respect_materials: true,
+            respect_colors: false,
+        }
+    }
+}
+
+/// What [`tris_to_quads`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrisToQuadsResult {
+    /// For each old vertex slot, the vertex it became (`None` if it was
+    /// deleted before the call).
+    pub vertex_map: Vec<Option<VertId>>,
+    /// For each old face slot, the face it became (both triangles of a
+    /// joined pair map to their quad; `None` if deleted before the call).
+    pub face_map: Vec<Option<FaceId>>,
+    /// Number of quads made.
+    pub joined: usize,
+    /// The quads made, in output order.
+    pub new_faces: Vec<FaceId>,
+}
+
+/// Relative slack for diagonal-length ties.
+const LEN_TIE: f32 = 1e-6;
+/// Angle slack (radians) for Beauty ties.
+const ANGLE_TIE: f32 = 1e-6;
+/// Smallest gain (radians) of the pair's smallest angle for a Lawson flip.
+const FLIP_GAIN: f32 = 1e-5;
+
+/// Splits the given faces (all faces when `None`; dead or out-of-range
+/// ids are ignored) that have more than three corners into triangles; see
+/// the module docs for the methods. Other faces keep their corners as they
+/// are. The mesh is rebuilt (handles renumbered; use the result's maps)
+/// unless no face needed splitting, in which case it is untouched.
+pub fn triangulate_faces(
+    mesh: &mut Mesh,
+    faces: Option<&[FaceId]>,
+    quad: QuadMethod,
+    ngon: NgonMethod,
+) -> TriangulateResult {
+    let mut pick = selection(mesh, faces);
+    for f in mesh.faces() {
+        if pick[f.index()] && mesh.face_degree(f) <= 3 {
+            pick[f.index()] = false;
+        }
+    }
+    let triangulated = pick.iter().filter(|&&p| p).count();
+    if triangulated == 0 {
+        let (vertex_map, face_map) = identity_maps(mesh);
+        return TriangulateResult {
+            vertex_map,
+            face_map,
+            new_faces: Vec::new(),
+            triangulated: 0,
+        };
+    }
+    let (mut soup, vid) = soup_of(mesh, |_| false);
+    let mut split: Vec<bool> = Vec::with_capacity(mesh.num_faces() * 2);
+    let mut corners: Vec<u32> = Vec::new();
+    let mut pts: Vec<Point3> = Vec::new();
+    let mut tris: Vec<[u32; 3]> = Vec::new();
+    let from = |h: u32| mesh.from_vertex(HalfEdgeId::new(h)).index();
+    for f in mesh.faces() {
+        corners.clear();
+        corners.extend(mesh.face_halfedges(f).map(|h| h.raw()));
+        if !pick[f.index()] {
+            for &h in &corners {
+                soup.corner(vid[from(h)], Src::copy(h), h);
+            }
+            soup.face(f.raw());
+            split.push(false);
+            continue;
+        }
+        pts.clear();
+        pts.extend(corners.iter().map(|&h| mesh.pos[from(h)]));
+        let n = mesh.face_newell(f);
+        tris.clear();
+        split_polygon(&pts, n, quad, ngon, &mut tris);
+        let m = corners.len() as u32;
+        for t in &tris {
+            for k in 0..3 {
+                let (i, j) = (t[k], t[(k + 1) % 3]);
+                let h = corners[i as usize];
+                let edge = if j == (i + 1) % m { h } else { NONE };
+                soup.corner(vid[from(h)], Src::copy(h), edge);
+            }
+            soup.face(f.raw());
+            split.push(true);
+        }
+    }
+    let (out, rep) = rebuild(mesh, &soup);
+    let (vertex_map, face_map) = maps(mesh, &vid, &soup, &rep);
+    let new_faces = rep
+        .face_origin
+        .iter()
+        .enumerate()
+        .filter(|&(_, &sf)| split[sf as usize])
+        .map(|(nf, _)| FaceId::new(nf as u32))
+        .collect();
+    *mesh = out;
+    TriangulateResult {
+        vertex_map,
+        face_map,
+        new_faces,
+        triangulated,
+    }
+}
+
+/// A join candidate: the pair's shared edge seen from the lower face.
+struct Pair {
+    score: f32,
+    edge: u32,
+    lo: u32,
+    hi: u32,
+    /// Half-edge of the shared edge inside `lo`.
+    diag: u32,
+}
+
+/// Joins pairs of adjacent triangles among the given faces (all faces when
+/// `None`; dead or out-of-range ids are ignored) into quads, best pairs
+/// first; see the module docs and [`TrisToQuadsOptions`]. Each quad takes
+/// the place (in face order) and the face layers of the lower face id of
+/// its pair, and follows that triangle's winding. The mesh is rebuilt
+/// (handles renumbered; use the result's maps) unless nothing joined, in
+/// which case it is untouched.
+pub fn tris_to_quads(
+    mesh: &mut Mesh,
+    faces: Option<&[FaceId]>,
+    opts: &TrisToQuadsOptions,
+) -> TrisToQuadsResult {
+    let mut pick = selection(mesh, faces);
+    for f in mesh.faces() {
+        if pick[f.index()] && mesh.face_degree(f) != 3 {
+            pick[f.index()] = false;
+        }
+    }
+    let deg = |x: f32| {
+        if x.is_nan() {
+            0.0
+        } else {
+            x.clamp(0.0, 180.0) * (PI / 180.0)
+        }
+    };
+    let (thr_face, thr_shape) = (deg(opts.face_threshold_deg), deg(opts.shape_threshold_deg));
+    let corner_layer = |on: bool, name: &str| {
+        if on {
+            mesh.attr(AttrDomain::Corner, name)
+        } else {
+            None
+        }
+    };
+    let uv = corner_layer(opts.respect_uvs, UV0);
+    let col = corner_layer(opts.respect_colors, COLOR0);
+    let nrm = corner_layer(opts.respect_sharp, NORMAL);
+    let mat = if opts.respect_materials {
+        mesh.attr(AttrDomain::Face, MATERIAL)
+            .and_then(AttrData::as_i32)
+    } else {
+        None
+    };
+    let p = |h: HalfEdgeId| mesh.pos[mesh.from_vertex(h).index()];
+    let mut pairs: Vec<Pair> = Vec::new();
+    for e in mesh.edges() {
+        let h0 = HalfEdgeId::new(2 * e.raw());
+        let (Some(fa), Some(fb)) = (mesh.face(h0), mesh.face(h0.twin())) else {
+            continue;
+        };
+        if fa == fb || !pick[fa.index()] || !pick[fb.index()] {
+            continue;
+        }
+        let (lo, hi, hd) = if fa < fb {
+            (fa, fb, h0)
+        } else {
+            (fb, fa, h0.twin())
+        };
+        let t = hd.twin();
+        let (hn, tn, tp) = (mesh.next(hd), mesh.next(t), mesh.prev(t));
+        // lo = (a, b, c), hi = (b, a, d); the quad is (a, d, b, c).
+        let hc = mesh.prev(hd);
+        if mesh.from_vertex(hc) == mesh.from_vertex(tp) {
+            continue;
+        }
+        if opts.respect_seams && mesh.is_seam(e) {
+            continue;
+        }
+        if let Some(m) = mat {
+            if m[lo.index()] != m[hi.index()] {
+                continue;
+            }
+        }
+        // Corners at a: hd (lo) and tn (hi); at b: hn (lo) and t (hi).
+        let differs = |d: Option<&AttrData>, tol: f32| {
+            d.is_some_and(|d| {
+                !corner_close(d, hd.index(), tn.index(), tol)
+                    || !corner_close(d, hn.index(), t.index(), tol)
+            })
+        };
+        if differs(uv, 1e-6) || differs(col, 1e-6) || differs(nrm, 1e-4) {
+            continue;
+        }
+        let (pa, pb, pc, pd) = (p(hd), p(hn), p(hc), p(tp));
+        let n_lo = cross(sub(pb, pa), sub(pc, pa));
+        let n_hi = cross(sub(pa, pb), sub(pd, pb));
+        if length(n_lo) == 0.0 || length(n_hi) == 0.0 {
+            continue;
+        }
+        let normal_angle = angle_between(n_lo, n_hi);
+        if normal_angle > thr_face {
+            continue;
+        }
+        let Some(shape) = quad_shape_error(&[pa, pd, pb, pc]) else {
+            continue;
+        };
+        if shape > thr_shape {
+            continue;
+        }
+        let part = |x: f32, thr: f32| if thr > 0.0 { x / thr } else { 0.0 };
+        pairs.push(Pair {
+            score: part(normal_angle, thr_face) + part(shape, thr_shape),
+            edge: e.raw(),
+            lo: lo.raw(),
+            hi: hi.raw(),
+            diag: hd.raw(),
+        });
+    }
+    pairs.sort_by(|x, y| x.score.total_cmp(&y.score).then(x.edge.cmp(&y.edge)));
+    // partner[f] = the other face of f's pair; diag[f] = the lower face's
+    // shared half-edge.
+    let nf = mesh.face_slots();
+    let mut partner = vec![NONE; nf];
+    let mut diag = vec![NONE; nf];
+    let mut joined = 0usize;
+    for pr in &pairs {
+        if partner[pr.lo as usize] != NONE || partner[pr.hi as usize] != NONE {
+            continue;
+        }
+        partner[pr.lo as usize] = pr.hi;
+        partner[pr.hi as usize] = pr.lo;
+        diag[pr.lo as usize] = pr.diag;
+        joined += 1;
+    }
+    if joined == 0 {
+        let (vertex_map, face_map) = identity_maps(mesh);
+        return TrisToQuadsResult {
+            vertex_map,
+            face_map,
+            joined: 0,
+            new_faces: Vec::new(),
+        };
+    }
+    let (mut soup, vid) = soup_of(mesh, |_| false);
+    let mut is_quad: Vec<bool> = Vec::with_capacity(mesh.num_faces());
+    let from = |h: HalfEdgeId| mesh.from_vertex(h).index();
+    for f in mesh.faces() {
+        let fi = f.index();
+        let other = partner[fi];
+        if other != NONE && diag[fi] == NONE {
+            continue; // the higher face of a pair: emitted with the lower one
+        }
+        for h in mesh.face_halfedges(f) {
+            if h.raw() == diag[fi] {
+                let t = h.twin();
+                let (tn, tp) = (mesh.next(t), mesh.prev(t));
+                soup.corner(vid[from(h)], Src::copy(h.raw()), tn.raw());
+                soup.corner(vid[from(tp)], Src::copy(tp.raw()), tp.raw());
+            } else {
+                soup.corner(vid[from(h)], Src::copy(h.raw()), h.raw());
+            }
+        }
+        soup.face(f.raw());
+        is_quad.push(other != NONE);
+    }
+    let (out, rep) = rebuild(mesh, &soup);
+    let (vertex_map, mut face_map) = maps(mesh, &vid, &soup, &rep);
+    for f in 0..nf {
+        if partner[f] != NONE && diag[f] == NONE {
+            face_map[f] = face_map[partner[f] as usize];
+        }
+    }
+    let new_faces = rep
+        .face_origin
+        .iter()
+        .enumerate()
+        .filter(|&(_, &sf)| is_quad[sf as usize])
+        .map(|(nf, _)| FaceId::new(nf as u32))
+        .collect();
+    *mesh = out;
+    TrisToQuadsResult {
+        vertex_map,
+        face_map,
+        joined,
+        new_faces,
+    }
+}
+
+// ----- shared helpers ------------------------------------------------------
+
+/// Per face slot: chosen and alive.
+fn selection(mesh: &Mesh, faces: Option<&[FaceId]>) -> Vec<bool> {
+    let mut pick = vec![false; mesh.face_slots()];
+    match faces {
+        None => {
+            for f in mesh.faces() {
+                pick[f.index()] = true;
+            }
+        }
+        Some(fs) => {
+            for &f in fs {
+                if mesh.is_face_alive(f) {
+                    pick[f.index()] = true;
+                }
+            }
+        }
+    }
+    pick
+}
+
+fn identity_maps(mesh: &Mesh) -> (Vec<Option<VertId>>, Vec<Option<FaceId>>) {
+    let vm = (0..mesh.vertex_slots() as u32)
+        .map(|v| {
+            mesh.is_vertex_alive(VertId::new(v))
+                .then_some(VertId::new(v))
+        })
+        .collect();
+    let fm = (0..mesh.face_slots() as u32)
+        .map(|f| mesh.is_face_alive(FaceId::new(f)).then_some(FaceId::new(f)))
+        .collect();
+    (vm, fm)
+}
+
+/// Old vertex and face slots -> new handles through a rebuild's report
+/// (the first output element made from each).
+fn maps(
+    mesh: &Mesh,
+    vid: &[u32],
+    soup: &Soup,
+    rep: &BuildReport,
+) -> (Vec<Option<VertId>>, Vec<Option<FaceId>>) {
+    let mut first = vec![NONE; soup.pos.len()];
+    for (nv, &o) in rep.vertex_origin.iter().enumerate() {
+        if first[o as usize] == NONE {
+            first[o as usize] = nv as u32;
+        }
+    }
+    let vertex_map = vid
+        .iter()
+        .map(|&s| {
+            if s == NONE || first[s as usize] == NONE {
+                None
+            } else {
+                Some(VertId::new(first[s as usize]))
+            }
+        })
+        .collect();
+    let mut face_map = vec![None; mesh.face_slots()];
+    for (nf, &sf) in rep.face_origin.iter().enumerate() {
+        let old = soup.fsrc[sf as usize] as usize;
+        if face_map[old].is_none() {
+            face_map[old] = Some(FaceId::new(nf as u32));
+        }
+    }
+    (vertex_map, face_map)
+}
+
+/// True if corner values `a` and `b` agree within `tol` per component.
+fn corner_close(d: &AttrData, a: usize, b: usize, tol: f32) -> bool {
+    fn close<const N: usize>(x: &[f32; N], y: &[f32; N], tol: f32) -> bool {
+        x.iter().zip(y).all(|(p, q)| p == q || (p - q).abs() <= tol)
+    }
+    match d {
+        AttrData::F32(v) => close(&[v[a]], &[v[b]], tol),
+        AttrData::Vec2(v) => close(&v[a], &v[b], tol),
+        AttrData::Vec3(v) => close(&v[a], &v[b], tol),
+        AttrData::Vec4(v) => close(&v[a], &v[b], tol),
+        AttrData::I32(v) => v[a] == v[b],
+    }
+}
+
+/// Angle in radians between two vectors (portable `atan2`; 0 if either is
+/// zero).
+fn angle_between(a: Vec3, b: Vec3) -> f32 {
+    let c = length(cross(a, b));
+    let d = dot(a, b);
+    if c == 0.0 && d == 0.0 {
+        0.0
+    } else {
+        libm::atan2f(c, d)
+    }
+}
+
+/// Interior angle at `p` of the triangle (p, a, b).
+fn corner_angle(p: Point3, a: Point3, b: Point3) -> f32 {
+    angle_between(sub(a, p), sub(b, p))
+}
+
+/// Smallest interior angle of triangle (a, b, c).
+fn min_angle(a: Point3, b: Point3, c: Point3) -> f32 {
+    corner_angle(a, b, c)
+        .min(corner_angle(b, c, a))
+        .min(corner_angle(c, a, b))
+}
+
+/// True if triangle (a, b, c) faces along `n` (strictly).
+fn faces_along(a: Point3, b: Point3, c: Point3, n: Vec3) -> bool {
+    dot(cross(sub(b, a), sub(c, a)), n) > 0.0
+}
+
+/// Worst |corner angle - 90 degrees| of quad `q` (radians), or `None` if it
+/// is degenerate or not strictly convex in its own (Newell) plane.
+fn quad_shape_error(q: &[Point3; 4]) -> Option<f32> {
+    let o = q[0];
+    let mut n = [0.0f32; 3];
+    for i in 0..4 {
+        let a = sub(q[i], o);
+        let b = sub(q[(i + 1) % 4], o);
+        n[0] += (a[1] - b[1]) * (a[2] + b[2]);
+        n[1] += (a[2] - b[2]) * (a[0] + b[0]);
+        n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    if length(n) == 0.0 {
+        return None;
+    }
+    let mut worst = 0.0f32;
+    for i in 0..4 {
+        let (prev, cur, next) = (q[(i + 3) % 4], q[i], q[(i + 1) % 4]);
+        if dot(cross(sub(cur, prev), sub(next, cur)), n) <= 0.0 {
+            return None;
+        }
+        worst = worst.max((corner_angle(cur, prev, next) - FRAC_PI_2).abs());
+    }
+    Some(worst)
+}
+
+// ----- splitting one polygon -------------------------------------------------
+
+/// Triangles (local corner indices, counter-clockwise about `n`) of the
+/// polygon `pts` with Newell normal `n`.
+fn split_polygon(
+    pts: &[Point3],
+    n: Vec3,
+    quad: QuadMethod,
+    ngon: NgonMethod,
+    out: &mut Vec<[u32; 3]>,
+) {
+    let m = pts.len();
+    if m < 4 {
+        if m == 3 {
+            out.push([0, 1, 2]);
+        }
+        return;
+    }
+    if m == 4 {
+        let alt = quad_uses_alternate(pts, n, quad);
+        if alt {
+            out.extend([[1, 2, 3], [1, 3, 0]]);
+        } else {
+            out.extend([[0, 1, 2], [0, 2, 3]]);
+        }
+        return;
+    }
+    ear_clip(pts, n, out);
+    if ngon == NgonMethod::Beauty {
+        lawson_flips(pts, n, out);
+    }
+}
+
+/// Whether quad `p` is cut along 1-3 (else 0-2).
+fn quad_uses_alternate(p: &[Point3], n: Vec3, quad: QuadMethod) -> bool {
+    let (p0, p1, p2, p3) = (p[0], p[1], p[2], p[3]);
+    match quad {
+        QuadMethod::Fixed => false,
+        QuadMethod::FixedAlternate => true,
+        QuadMethod::ShortestDiagonal => {
+            let (la, lb) = (length(sub(p2, p0)), length(sub(p3, p1)));
+            lb < la * (1.0 - LEN_TIE)
+        }
+        QuadMethod::LongestDiagonal => {
+            let (la, lb) = (length(sub(p2, p0)), length(sub(p3, p1)));
+            lb > la * (1.0 + LEN_TIE)
+        }
+        QuadMethod::Beauty => {
+            let a_ok = faces_along(p0, p1, p2, n) && faces_along(p0, p2, p3, n);
+            let b_ok = faces_along(p1, p2, p3, n) && faces_along(p1, p3, p0, n);
+            match (a_ok, b_ok) {
+                (true, false) => false,
+                (false, true) => true,
+                _ => {
+                    let ma = min_angle(p0, p1, p2).min(min_angle(p0, p2, p3));
+                    let mb = min_angle(p1, p2, p3).min(min_angle(p1, p3, p0));
+                    mb > ma + ANGLE_TIE
+                }
+            }
+        }
+    }
+}
+
+/// Ear clipping in the plane of `n` (a fan from corner 0 when the polygon
+/// is convex). Falls back to clipping the current corner when no ear is
+/// found in a full turn (degenerate polygons), so it always ends.
+fn ear_clip(pts: &[Point3], n: Vec3, out: &mut Vec<[u32; 3]>) {
+    let ax = if n[0].abs() >= n[1].abs() && n[0].abs() >= n[2].abs() {
+        0
+    } else if n[1].abs() >= n[2].abs() {
+        1
+    } else {
+        2
+    };
+    let (u, v) = match ax {
+        0 => (1, 2),
+        1 => (2, 0),
+        _ => (0, 1),
+    };
+    let sign = if n[ax] < 0.0 { -1.0 } else { 1.0 };
+    let p2: Vec<[f32; 2]> = pts.iter().map(|q| [q[u], q[v] * sign]).collect();
+    let cross2 = |a: [f32; 2], b: [f32; 2], c: [f32; 2]| {
+        (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    };
+    let m = pts.len();
+    let convex = (0..m).all(|i| cross2(p2[i], p2[(i + 1) % m], p2[(i + 2) % m]) >= 0.0);
+    if convex {
+        for i in 1..m as u32 - 1 {
+            out.push([0, i, i + 1]);
+        }
+        return;
+    }
+    let mut ring: Vec<u32> = (0..m as u32).collect();
+    let mut i = 0usize;
+    let mut misses = 0usize;
+    while ring.len() > 3 {
+        let m = ring.len();
+        let (ia, ib, ic) = ((i + m - 1) % m, i % m, (i + 1) % m);
+        let (a, b, c) = (
+            p2[ring[ia] as usize],
+            p2[ring[ib] as usize],
+            p2[ring[ic] as usize],
+        );
+        let mut ear = cross2(a, b, c) > 0.0;
+        if ear {
+            for (k, &rk) in ring.iter().enumerate() {
+                if k == ia || k == ib || k == ic {
+                    continue;
+                }
+                let q = p2[rk as usize];
+                if q == a || q == b || q == c {
+                    continue;
+                }
+                if cross2(a, b, q) >= 0.0 && cross2(b, c, q) >= 0.0 && cross2(c, a, q) >= 0.0 {
+                    ear = false;
+                    break;
+                }
+            }
+        }
+        if ear || misses >= m {
+            out.push([ring[ia], ring[ib], ring[ic]]);
+            ring.remove(ib);
+            misses = 0;
+            i = if ib == 0 { 0 } else { ib - 1 };
+        } else {
+            i = (i + 1) % m;
+            misses += 1;
+        }
+    }
+    out.push([ring[0], ring[1], ring[2]]);
+}
+
+/// The corner of triangle `t` after the directed edge `a -> b`.
+fn third(t: [u32; 3], a: u32, b: u32) -> Option<u32> {
+    (0..3)
+        .find(|&k| t[k] == a && t[(k + 1) % 3] == b)
+        .map(|k| t[(k + 2) % 3])
+}
+
+/// Lawson flips of the inner diagonals of a polygon's triangulation: a
+/// diagonal flips when both new triangles face along `n` and the pair's
+/// smallest angle grows by more than [`FLIP_GAIN`]. Bounded by `m * m`
+/// flips.
+fn lawson_flips(pts: &[Point3], n: Vec3, tris: &mut [[u32; 3]]) {
+    let m = pts.len() as u32;
+    let mut owner: BTreeMap<(u32, u32), usize> = BTreeMap::new();
+    for (ti, t) in tris.iter().enumerate() {
+        for k in 0..3 {
+            owner.insert((t[k], t[(k + 1) % 3]), ti);
+        }
+    }
+    let is_diag = |a: u32, b: u32| b != (a + 1) % m && a != (b + 1) % m;
+    let mut stack: Vec<(u32, u32)> = owner
+        .keys()
+        .filter(|&&(a, b)| a < b && is_diag(a, b) && owner.contains_key(&(b, a)))
+        .copied()
+        .collect();
+    stack.reverse();
+    let max_flips = (pts.len().saturating_mul(pts.len())).max(16);
+    let mut flips = 0usize;
+    let p = |i: u32| pts[i as usize];
+    while let Some((a, b)) = stack.pop() {
+        if flips >= max_flips {
+            break;
+        }
+        let (Some(&t1), Some(&t2)) = (owner.get(&(a, b)), owner.get(&(b, a))) else {
+            continue;
+        };
+        if t1 == t2 {
+            continue;
+        }
+        let (Some(c), Some(d)) = (third(tris[t1], a, b), third(tris[t2], b, a)) else {
+            continue;
+        };
+        if c == d || owner.contains_key(&(c, d)) || owner.contains_key(&(d, c)) {
+            continue;
+        }
+        let (pa, pb, pc, pd) = (p(a), p(b), p(c), p(d));
+        if !(faces_along(pa, pd, pc, n) && faces_along(pd, pb, pc, n)) {
+            continue;
+        }
+        let old = min_angle(pa, pb, pc).min(min_angle(pb, pa, pd));
+        let new = min_angle(pa, pd, pc).min(min_angle(pd, pb, pc));
+        if new <= old + FLIP_GAIN {
+            continue;
+        }
+        owner.remove(&(a, b));
+        owner.remove(&(b, a));
+        tris[t1] = [a, d, c];
+        tris[t2] = [d, b, c];
+        for (x, y, t) in [
+            (a, d, t1),
+            (d, c, t1),
+            (c, a, t1),
+            (d, b, t2),
+            (b, c, t2),
+            (c, d, t2),
+        ] {
+            owner.insert((x, y), t);
+        }
+        flips += 1;
+        for (x, y) in [(a, d), (d, b), (b, c), (c, a)] {
+            if is_diag(x, y) {
+                stack.push((x.min(y), x.max(y)));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

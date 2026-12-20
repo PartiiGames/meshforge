@@ -82,6 +82,7 @@ mod self_intersect;
 pub mod shape_tags;
 mod subdivide;
 pub mod sweep;
+pub mod triangulate;
 pub(crate) mod util;
 mod vertex_color;
 
@@ -125,4 +126,8 @@ pub use self_intersect::{self_intersections, SelfIntersections};
 pub use shape_tags::{shape_tag_bits, TagRange, TAG_BITS};
 pub use subdivide::{subdivide_catmull_clark, SubdivideResult};
 pub use sweep::{sweep, SweepError, SweepOptions, SweepResult, TightTurns};
+pub use triangulate::{
+    triangulate_faces, tris_to_quads, NgonMethod, QuadMethod, TriangulateResult, TrisToQuadsOptions,
+    TrisToQuadsResult,
+};
 pub use vertex_color::{clear_vertex_colors, paint_vertex_colors, ColorFill, PaintRegion};
