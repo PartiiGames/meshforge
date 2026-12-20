@@ -278,6 +278,24 @@ Nine cases (`"phase": "edit-b"`). The Blender side is `bench-blender/edit_b_benc
 
 Generators: `uv_sphere_noisy` is `uv_sphere` with vertex i (its f32 position) scaled by `1 + noise·(2u - 1)`, `u = ((i·2654435761 + seed·97) mod 2³²) / 2³²`. `cube_lattice {n, size, pitch}`: n³ separate cubes of edge `size`, cube (i, j, k) centred at `pitch·(i, j, k)` (i fastest), 8 vertices each (x fastest, then y, then z) and 6 outward quads. `profile_grid {n, size, offset}`: an n x n grid in the XZ plane, x from `offset` to `offset + size`, z from `-size/2` to `size/2`, vertex `(i, j)` at `j(n+1) + i`. `grid_tris {n, size}`: `grid` with every quad `[a, b, c, d]` split into `[a, b, c]`, `[a, c, d]`. Separate's parts are joined back untimed on both sides for the counts and the quality file. `screw` has no Blender row: Blender's Screw operator takes its axis from selected edges outside the profile, which meshforge meshes (faces only) do not hold; it shares `spin`'s code path.
 
+### Results: speed, memory, quality (boat.dev default VM bx_ma6zdxpk, 4 vCPU AMD EPYC, kernel 7.0.0-44, Blender 5.0.1, 4 threads, branch `edit-b` at 281729d; 2 rounds, alternating which side runs first; 1-minute load 0.81 at timing start, 0.95 at the end)
+
+Median of each round's median (ms); speed-up = Blender / meshforge; memory = peak extra resident memory of the op (KiB, one child process per side).
+
+| case | Blender ms | meshforge ms | speed-up | memory Blender / ours (KiB) | counts | quality (ours vs Blender) |
+|---|---|---|---|---|---|---|
+| `smooth_noisy_sphere` | 279.6 | 6.34 | 44x | 18,476 / 4,932 | equal | H 0.003 %, normals 0.01° mean (2.4° max); closed both, volume equal to 6.5e-10 |
+| `separate_loose_cubes` | 215.2 | 1.09 | 198x | 48,700 / 1,408 | equal (1000 parts both) | identical |
+| `triangulate_sphere` | 136.7 | 34.0 | 4.0x | 47,508 / 48,348 | equal | match (H 3e-6 %) |
+| `tris_to_quads_grid` | 976.2 | 102.5 | 9.5x | 54,868 / 79,804 | equal | identical |
+| `symmetrize_noisy_sphere` | 318.6 | 12.8 | 25x | 64,252 / 35,320 | equal | match (H 2e-6 %), closed both |
+| `convex_hull_noisy_sphere` | 59.4 | 10.9 | 5.5x | 19,764 / 4,276 | 2,698 / 2,695 vertices | H 0.005 %, volume equal to 1.7e-6; closed both. Blender keeps 3 more points (within its tolerance of the hull's faces); ours is exact |
+| `spin_profile_half` | 5750.6 | 9.66 | 595x | 86,724 / 25,988 | equal | shapes differ (H 49 %): same counts but the solids lie on opposite sides of the profile, so the two turn the other way round for the same signed angle (sign convention to pin down); Blender's own result has 256 edges with mismatched face orientation (its start cap), ours is closed and consistent |
+| `ico_sphere_8` | 220.9 | 55.2 | 4.0x | 226,244 / 60,376 | equal | H 5e-4 %, normals 0.18° mean: same counts and poles, slightly different vertex placement on the sphere |
+| `circle_fan_64k` | 27.4 | 5.85 | 4.7x | 53,800 / 14,168 | equal | match |
+
+Memory: ours is lower on 7 of 9 rows; `triangulate_sphere` is about equal (+2 %) and `tris_to_quads_grid` is higher (+45 %: the rebuild holds a polygon soup beside the mesh).
+
 ## Cloth (parity wave): hanging, sphere drape, Cusick, table cloth
 
 `op: "cloth"`: the case input is the cloth, `op_params.colliders` lists static collider meshes (inputs in the same form as `input`), `op_params.pins` the pinned vertex ids (a list, or `{"radius_xy": r}` for every vertex within r of the z axis). Everything is Z-up with gravity `[0, 0, -9.81]` on both sides (Blender: `scene.gravity`).

@@ -142,7 +142,8 @@ fn errors_and_determinism() {
         p[0] += 1.0;
     }
     let mut b = a.clone();
-    let region: Vec<FaceId> = a.faces().collect();
+    // The upper half of the sphere (an open bowl).
+    let region: Vec<FaceId> = a.faces().take(16).collect();
     spin(&mut a, &region, &opts(180.0, 7)).unwrap();
     spin(&mut b, &region, &opts(180.0, 7)).unwrap();
     assert_eq!(a, b);
