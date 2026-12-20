@@ -209,7 +209,7 @@ fn mark_sharp_from_seams_and_selection() {
         json!({"op":"select","object":"can","select":{"tag":"bottom"}}),
     );
     let r = ok(&mut s, json!({"op":"mark_sharp","object":"can"}));
-    assert_eq!(r["shading"]["changed"], 0, "{r}");
+    assert!(warned(&r, "already sharp"), "{r}");
     assert_eq!(r["shading"]["sharp_edges"], 32, "{r}");
 }
 

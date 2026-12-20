@@ -2981,10 +2981,10 @@ declare module "meshforge" {
     faces?: number[];
     /** Without faces: object (every face) or selection (the selected faces). Default "object". */
     target?: "selection" | "object";
-    /** Keep the sharp edges (false clears them). Default true. */
+    /** Keep the sharp edges (false clears them; with faces or target only those faces' edges). Default true. */
     keep_sharp_edges?: boolean;
   }
-  /** Shades faces flat (Blender's Shade Flat): each face shows its own normal. Drops custom normals. Result: shading.
+  /** Shades faces flat (Blender's Shade Flat): each face shows its own normal. With faces, an object without shading first marks its auto-smooth hard edges sharp, so the other faces keep their look. Drops custom normals. Result: shading.
    *  @example {"object":"box","op":"shade_flat","target":"selection"} */
   export interface ShadeFlatCommand {
     op: "shade_flat";
@@ -3006,7 +3006,7 @@ declare module "meshforge" {
     /** Keep sharp edges already marked (false clears them first). Default true. */
     keep_sharp_edges?: boolean;
   }
-  /** Marks edges sharp: smoothing, auto smooth, weighted_normals (keep_sharp) and export never blend across them. They stay with the object (session, undo, glTF round trip) and follow their edges through edits that keep edge ids. Give one of edges, select, from_seams or angle_deg; none: the border of the selected faces or the edges between selected vertices. Custom normals still win (a warning says so). Result: shading.
+  /** Marks edges sharp: smoothing, auto smooth, weighted_normals (keep_sharp) and export never blend across them. They stay with the object (session, undo, glTF round trip) and follow their edges through edits (after a rebuild, by position; a warning counts the edges lost). An object without shading shows auto smooth at 30 degrees: the first change also marks those hard edges sharp, so only the asked edges change look; a no-op leaves no state. Give one of edges, select, from_seams or angle_deg; none: the border of the selected faces or the edges between selected vertices. Custom normals still win (a warning says so); an import's plain normals are dropped and recomputed. Result: shading.
    *  @example {"angle_deg":30,"object":"box","op":"mark_sharp"} */
   export interface MarkSharpCommand {
     op: "mark_sharp";
@@ -3059,7 +3059,7 @@ declare module "meshforge" {
     /** Without faces: object (every face) or selection (the selected faces). Default "object". */
     target?: "selection" | "object";
   }
-  /** Makes face winding consistent and points each connected region outwards (Blender's Recalculate Outside; inside: true for Inside). Closed and open meshes: outwards = positive volume about the region's centre; a flat region keeps the winding of its first face (lowest id). Faces cut apart by inconsistent winding (on import) are joined again at coincident open borders. Renumbers when a face turns. Result: shading with flipped and regions.
+  /** Makes face winding consistent and points each connected region outwards (Blender's Recalculate Outside; inside: true for Inside). Closed and open meshes: outwards = positive volume about the region's centre; a flat region keeps the winding of its first face (lowest id). Faces cut apart by inconsistent winding (on import or a partial flip) are joined again where two open borders coincide and their winding conflicts; shells that only touch stay separate. Renumbers when a face turns; dropped degenerate faces are warned. Result: shading with flipped and regions.
    *  @example {"object":"box","op":"recalculate_normals"} */
   export interface RecalculateNormalsCommand {
     op: "recalculate_normals";
@@ -3083,7 +3083,7 @@ declare module "meshforge" {
     /** Without faces: object (every face) or selection (the selected faces). Default "object". */
     target?: "selection" | "object";
   }
-  /** Sets custom normals on face corners, exported as they are: direction (one vector), or from_object (the other object's shading at the nearest surface point, interpolated: Blender's Data Transfer, custom normals, nearest face interpolated). clear: true removes them (back to the shading). Other corners keep what they showed. Geometry edits drop custom normals. Result: shading (changed = corners set).
+  /** Sets custom normals on face corners, exported as they are: direction (one vector), or from_object (per corner, the other object's shading on its nearest face, interpolated, its hard edges kept: Blender's Data Transfer, custom normals, nearest face interpolated). clear: true removes them (back to the shading). Other corners keep what they showed. Geometry edits drop custom normals. Result: shading (changed = corners set).
    *  @example {"from_object":"dome","object":"leaves","op":"set_normals"} */
   export interface SetNormalsCommand {
     op: "set_normals";

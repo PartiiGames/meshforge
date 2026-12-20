@@ -364,6 +364,7 @@ fn shading_normals_hash() -> u64 {
 /// (`ops::effective_normals`: smooth fans between hard edges, flat faces
 /// flat), which take the parallel fan walk with rayon and the serial
 /// union-find without.
+#[cfg(feature = "command")]
 fn shading_hard_hash() -> u64 {
     let batch = r#"[{"op":"create_primitive","kind":"cube","name":"c","size":1.2},{"op":"subdivide","object":"c","levels":2},{"op":"mark_sharp","object":"c","angle_deg":10},{"op":"shade_flat","object":"c","faces":[0,5,9,14,40]}]"#;
     let mut s = meshforge::command::Session::new();
