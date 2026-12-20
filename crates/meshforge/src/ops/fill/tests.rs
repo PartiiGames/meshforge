@@ -185,3 +185,39 @@ fn filled_corners_take_the_neighbours_uvs() {
         assert_eq!(on_loop, 16, "kind {kind}");
     }
 }
+
+#[test]
+fn open_tube_and_sphere_open_at_both_poles_get_a_cap_per_rim() {
+    // The rims' normals cancel when summed: each rim is filled along its own.
+    let tube = || Mesh::cylinder(1.0, 2.0, 16, false);
+    let poles = || {
+        let mut m = Mesh::uv_sphere(1.0, 16, 8);
+        let cut: Vec<FaceId> = m
+            .faces()
+            .filter(|&f| m.face_centroid(f)[1].abs() > 0.8)
+            .collect();
+        for f in cut {
+            m.delete_face(f, true).unwrap();
+        }
+        m
+    };
+    for make in [&tube as &dyn Fn() -> Mesh, &poles] {
+        for tri in [false, true] {
+            let mut m = make();
+            let loops: Vec<HalfEdgeId> = m.boundary_loops().into_iter().map(|l| l[0]).collect();
+            assert_eq!(loops.len(), 2);
+            let n: usize = loops.iter().map(|&h| m.loop_halfedges(h).count()).sum();
+            let r = fill_holes(&mut m, &loops, tri, false).unwrap();
+            m.validate().unwrap();
+            assert_eq!(r.unfilled, 0);
+            assert!(m.boundary_loops().is_empty(), "closed");
+            assert_eq!(m.euler_characteristic(), 2);
+            assert_eq!(r.faces.len(), if tri { n - 4 } else { 2 });
+            // Each cap faces away from the middle.
+            for &f in &r.faces {
+                let (c, nf) = (m.face_centroid(f), m.face_normal(f));
+                assert!(crate::math::dot(c, nf) > 0.0, "cap faces out");
+            }
+        }
+    }
+}

@@ -122,7 +122,7 @@ pub use dissolve::{
     dissolve_edges, dissolve_faces, dissolve_verts, limited_dissolve, DissolveResult,
 };
 pub use extrude::{extrude_faces, ExtrudeResult};
-pub use fill::{fill_fan, fill_holes, grid_fill, FillError, FillResult};
+pub use fill::{fill_fan, fill_holes, grid_fill, FillError, FillResult, MAX_TRIANGULATED_LOOP};
 pub use inset::{inset_faces, InsetError, InsetResult};
 pub use join::{join_meshes, JoinError};
 pub use loft::{loft, predict_loft_faces, LoftOptions, LoftSection, MAX_LOFT_POINTS};

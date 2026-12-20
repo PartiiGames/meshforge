@@ -17,12 +17,14 @@ For game code written against rc.1, the short upgrade guide is
   Blender's Bisect: crossing edges and faces are split on the plane (UVs,
   colours and skin weights interpolated), `clear_inner` / `clear_outer`
   delete a side, `fill` closes each cut loop with one n-gon (nested loops,
-  e.g. a cut through a ring, are triangulated), tagged `cap` and selected.
+  e.g. a cut through a ring, are triangulated), tagged `cap` and selected;
+  a cut loop that runs into a hole the mesh already had stays open.
   Vertices within `threshold` (default 0.0001, Blender's) count as on the
   plane. Bench rows `bisect_sphere_fill`, `bisect_cube_cut`.
 - **`bridge`** (command, `ops::bridge_loops`): join two open boundary loops
   with a band of faces, like Blender's Bridge Edge Loops: equal loops get
-  quads at the closest rotation (`twist` shifts it) and `cuts` straight
+  quads at the closest rotation (`twist` shifts it; loops over 512
+  vertices compare 256 sampled pairs per rotation) and `cuts` straight
   rings between them; unequal loops are zipped by arc length into quads and
   triangles. With `faces` (or the face selection when the object does not
   have exactly two open loops; `ops::bridge_faces`), two face regions are
@@ -35,7 +37,13 @@ For game code written against rc.1, the short upgrade guide is
 - **`fill`** (command, `ops::fill_holes`, `ops::fill_fan`): close open
   loops with one n-gon each (Make Face), triangles with beauty flips
   (Fill; loops inside others stay holes) or `mode: "fan"`, triangles
-  around a new vertex at each loop's mean (Make Face then Poke). New
+  around a new vertex at each loop's mean (Make Face then Poke). Loops in
+  one plane are filled together (inner ones as holes); every other loop
+  is filled along its own normal, so both rims of an open tube get a cap.
+  Triangulation has a fixed work allowance, and `mode: "triangles"` is
+  refused (field `mode`) for loops over 2048 vertices
+  (`ops::MAX_TRIANGULATED_LOOP`); the face budget counts each loop's
+  vertices plus 2. New
   corners take the UVs and colours of the faces around the loop (as Make
   Face does), also for bisect's cap and grid fill; a fan centre or grid
   inside blends them. **`grid_fill`** (command, `ops::grid_fill`): a quad
@@ -49,7 +57,9 @@ For game code written against rc.1, the short upgrade guide is
   outline, merge the faces on both sides of edges, or remove vertices
   (fans merge; two-edge vertices leave their faces' outlines); UVs stay on
   their corners. **`limited_dissolve`** (command, `ops::limited_dissolve`):
-  merge faces flat to within an angle and drop straight two-edge vertices.
+  merge faces flat to within an angle and drop straight two-edge vertices
+  (a refused merge is not rescanned until one of its regions grows; a
+  joined edge is a seam when every edge it replaces was).
   Remaining corners keep their UVs and colours, merged faces the lowest
   face's material, removed vertices take their layers and weights with
   them (command docs, "What happens to the layers"). Bench rows

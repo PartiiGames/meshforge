@@ -5,7 +5,8 @@
 //! loop B, oriented like the faces next to A, so a tube cut in two is
 //! closed again with consistent normals. With equal vertex counts the band
 //! is quads, the pairing rotated to the offset with the least summed
-//! squared distance (plus `twist`); `cuts` adds rings between the loops by
+//! squared distance (plus `twist`; loops over 512 vertices compare 256
+//! pairs spread along the loop per offset); `cuts` adds rings between the loops by
 //! linear interpolation. With unequal counts the two loops are zipped by
 //! their normalised arc length into quads and triangles (no cuts).
 //!
@@ -102,6 +103,11 @@ fn loop_verts(mesh: &Mesh, h: HalfEdgeId) -> Vec<u32> {
         .collect()
 }
 
+/// Equal loops up to this length try every rotation against every pair.
+const EXACT_ROTATION_LOOP: usize = 512;
+/// Pairs a longer loop's rotation search compares (at most).
+const ROTATION_SAMPLES: usize = 256;
+
 /// Joins the boundary loops through boundary half-edges `a` and `b` with a
 /// band of faces (see the module docs).
 pub fn bridge_loops(
@@ -143,12 +149,19 @@ pub fn bridge_loops(
     let mut res = BridgeResult::default();
     let corners = CornerSources::from_loops(mesh, [a, b]);
     let rings: Vec<Vec<u32>> = if na == nb {
-        // Best rotation of B against A.
+        // Best rotation of B against A: the sum of squared distances over
+        // every pair, or (long loops) over ROTATION_SAMPLES pairs spread
+        // along A, so the search stays O(n * samples).
         let n = na;
+        let step = if n <= EXACT_ROTATION_LOOP {
+            1
+        } else {
+            n.div_ceil(ROTATION_SAMPLES)
+        };
         let mut best = (f64::INFINITY, 0usize);
         for off in 0..n {
             let mut s = 0.0f64;
-            for i in 0..n {
+            for i in (0..n).step_by(step) {
                 let d = sub(pos(mesh, la[i]), pos(mesh, lb[(i + off) % n]));
                 s += (d[0] as f64).powi(2) + (d[1] as f64).powi(2) + (d[2] as f64).powi(2);
                 if s >= best.0 {

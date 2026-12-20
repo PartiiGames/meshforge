@@ -46,7 +46,9 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Primitives | cube, UV sphere, cylinder, cone, torus, capsule, grid | works |
 | Primitives | ico sphere, circle | missing |
 | Mesh editing | extrude, inset, bevel (edges, vertices), loop cut, subdivide, mirror, merge by distance, delete faces, solidify, displace | works |
-| Mesh editing | bisect (plane cut, clear inner/outer, fill), bridge edge loops (boundary loops, or two face regions: tunnels), fill (n-gon / beauty triangles / fan), grid fill (span, offset), dissolve faces / edges / vertices, limited dissolve; UVs carried onto new faces | works |
+| Mesh editing | bisect (plane cut, clear inner/outer, fill), fill (n-gon / beauty triangles / fan; each rim of an open tube gets its own cap), grid fill (span, offset); UVs carried onto new faces | works |
+| Mesh editing | bridge edge loops: closed boundary loops, or two face regions (tunnels), with cuts and twist. Gaps: open edge chains, merge, and the profile / smoothness options | partial |
+| Mesh editing | dissolve faces / edges / vertices, limited dissolve (angle). Gaps: dissolve_verts skips boundary vertices with 3 or more edges; no delimit options (normal, material, seam, sharp, UV) | partial |
 | Mesh editing | knife (project), edge/vertex slide, smooth / relax, separate, triangulate / tris-to-quads, symmetrize, convex hull, spin/screw, proportional editing | missing |
 | Booleans | union, difference, intersection (exact, watertight) | works |
 | Shapes | sweep, pipe, revolve (lathe), loft, helix, thread, 3D text (TTF) | works |

@@ -317,6 +317,30 @@ fn drop_two_edge_verts(mesh: &mut Mesh, cands: &[VertId], kept: &mut [FaceId]) -
             break (gone, faces, plans);
         }
     };
+    // Joined edges that stay seams: every edge of the run they replace
+    // was a marked seam.
+    let mut seam_joins: Vec<(VertId, VertId)> = Vec::new();
+    if mesh.has_seams() {
+        for (_, _, hs) in &plans {
+            for &h in hs {
+                let mut g = HalfEdgeId(h);
+                if !cand[mesh.to_vertex(g).index()] {
+                    continue;
+                }
+                let mut all = true;
+                loop {
+                    all &= mesh.is_seam(g.edge());
+                    g = mesh.next(g);
+                    if !cand[mesh.from_vertex(g).index()] {
+                        break;
+                    }
+                }
+                if all {
+                    seam_joins.push((mesh.from_vertex(HalfEdgeId(h)), mesh.from_vertex(g)));
+                }
+            }
+        }
+    }
     // The faces as they are, to put back if a rebuilt one is refused.
     let originals: Vec<(u32, Vec<VertId>, Vec<u32>)> = faces
         .iter()
@@ -359,6 +383,11 @@ fn drop_two_edge_verts(mesh: &mut Mesh, cands: &[VertId], kept: &mut [FaceId]) -
         }
     }
     remap_faces(&faces, &added, kept);
+    for (u, w) in seam_joins {
+        if let Some(h) = mesh.find_halfedge(u, w) {
+            mesh.set_seam(h.edge(), true);
+        }
+    }
     let mut n = 0;
     for v in gone {
         if mesh.is_vertex_alive(v) && mesh.vertex_halfedge(v).is_none() {
@@ -499,6 +528,12 @@ pub fn limited_dissolve(mesh: &mut Mesh, angle_limit: f32) -> DissolveResult {
     let mut size: Vec<u32> = vec![1; nf];
     let mut stamp: Vec<u32> = vec![0; mesh.v_he.len()];
     let mut round = 0u32;
+    // Region pairs the disk check refused, with both regions' versions
+    // then (a region's version goes up when it grows): the same pair is
+    // not scanned again until one of them changes.
+    let mut version: Vec<u32> = vec![0; nf];
+    let mut refused: std::collections::HashSet<(u32, u32, u32, u32)> =
+        std::collections::HashSet::new();
     for &(_, e) in &cand {
         let (a, b) = (
             mesh.he[2 * e as usize].face,
@@ -506,6 +541,11 @@ pub fn limited_dissolve(mesh: &mut Mesh, angle_limit: f32) -> DissolveResult {
         );
         let (ra, rb) = (dsu.find(a), dsu.find(b));
         if ra == rb || rangle(rnorm[ra as usize], rnorm[rb as usize]) >= angle_limit as f64 {
+            continue;
+        }
+        let (lo, hi) = (ra.min(rb), ra.max(rb));
+        let key = (lo, hi, version[lo as usize], version[hi as usize]);
+        if refused.contains(&key) {
             continue;
         }
         // Scan the smaller region: shared edges (its half-edges whose twin
@@ -537,10 +577,12 @@ pub fn limited_dissolve(mesh: &mut Mesh, angle_limit: f32) -> DissolveResult {
             f = next[f as usize];
         }
         if vs - es != 1 {
+            refused.insert(key);
             continue;
         }
         dsu.union(ra, rb);
-        let (root, other) = (ra.min(rb), ra.max(rb));
+        let (root, other) = (lo, hi);
+        version[root as usize] += 1;
         next[tail[root as usize] as usize] = other;
         tail[root as usize] = tail[other as usize];
         size[root as usize] += size[other as usize];
@@ -550,7 +592,7 @@ pub fn limited_dissolve(mesh: &mut Mesh, angle_limit: f32) -> DissolveResult {
             r[k] += o[k];
         }
     }
-    drop((next, tail, size, stamp, cand, rnorm));
+    drop((next, tail, size, stamp, cand, rnorm, version, refused));
     // Every face takes part (single-face regions stay as they are).
     let member = vec![true; nf];
     let before_dead = mesh.dead_v;

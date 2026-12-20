@@ -884,12 +884,15 @@ impl Session {
             }
             Command::Fill { object, .. } => {
                 let m = mesh(object)?;
-                // At most one face per loop vertex (triangles).
-                let n: u64 = super::edit_fill::open_loops(m)
+                // At most n + 2 per loop: a fan makes one triangle per loop
+                // vertex, triangles n - 2 per outline plus 2 per hole.
+                let ls = super::edit_fill::open_loops(m);
+                let n: u64 = ls
                     .iter()
                     .map(|&h| super::edit_fill::loop_len(m, h) as u64)
                     .sum();
-                Some(Prediction::grow(m, (m.num_faces() as u64).saturating_add(n)).hint("fill fewer loops"))
+                let add = n.saturating_add(2 * ls.len() as u64);
+                Some(Prediction::grow(m, (m.num_faces() as u64).saturating_add(add)).hint("fill fewer loops"))
             }
             Command::GridFill { object, span, .. } => {
                 let m = mesh(object)?;

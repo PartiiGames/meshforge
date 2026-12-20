@@ -42,25 +42,49 @@ fn obj(m: &meshforge::Mesh) -> String {
 }
 
 /// True if every face lies in its own plane (within 1e-6 of the mesh size).
-/// A face with a zero Newell normal (its outline's area vector cancels, as
-/// a skew outline around a symmetric shape can after dissolves) has no
-/// plane: it does not count as flat, since its triangulated volume then
-/// depends on where its outline is split.
+/// The plane is the one through three of the face's corners that are far
+/// from collinear (not the Newell normal, which cancels for a skew outline
+/// around a symmetric shape and for a flat figure-8): a skew face has no
+/// plane, and its triangulated volume depends on where its outline is
+/// split. Corners all on one line make a flat (zero-area) face.
 fn planar(m: &meshforge::Mesh) -> bool {
     let s = m
         .bounding_box()
         .map(|b| b.size().iter().fold(0f32, |a, &x| a.max(x)))
         .unwrap_or(1.0)
-        .max(1e-12);
+        .max(1e-12) as f64;
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
     m.faces().all(|f| {
-        let n = m.face_normal(f);
-        let c = m.face_centroid(f);
-        n != [0.0; 3]
-            && m.face_vertices(f).all(|v| {
-                let p = m.position(v);
-                ((p[0] - c[0]) * n[0] + (p[1] - c[1]) * n[1] + (p[2] - c[2]) * n[2]).abs()
-                    <= 1e-6 * s
-            })
+        let ps: Vec<[f64; 3]> = m
+            .face_vertices(f)
+            .map(|v| m.position(v).map(|x| x as f64))
+            .collect();
+        let p0 = ps[0];
+        let far = |q: &[f64; 3]| dot(sub(*q, p0), sub(*q, p0));
+        let p1 = *ps.iter().max_by(|a, b| far(a).total_cmp(&far(b))).unwrap();
+        let area = |q: &[f64; 3]| {
+            let c = cross(sub(p1, p0), sub(*q, p0));
+            dot(c, c)
+        };
+        let p2 = *ps
+            .iter()
+            .max_by(|a, b| area(a).total_cmp(&area(b)))
+            .unwrap();
+        let n = cross(sub(p1, p0), sub(p2, p0));
+        let len = dot(n, n).sqrt();
+        if len <= 1e-12 * s * s {
+            return true;
+        }
+        let n = n.map(|x| x / len);
+        ps.iter().all(|&q| dot(sub(q, p0), n).abs() <= 1e-6 * s)
     })
 }
 

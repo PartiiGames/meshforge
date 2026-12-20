@@ -4992,9 +4992,11 @@ default true, flipping diagonals towards even triangles), or with a fan
 of triangles around a new vertex at the mean of each loop
 (`"mode":"fan"`, Blender's Make Face then Poke). `loops` names a vertex
 on each loop to fill; without it every open loop is filled. With `ngon`
-and `triangles`, loops inside other loops (seen along their combined
-normal) stay open as holes in the face around them; `fan` fills every
-loop on its own. New faces copy the material of the face beside them and
+and `triangles`, loops lying in one plane are filled together, so loops
+inside other loops stay open as holes in the face around them; every
+other loop is filled along its own normal (each rim of an open tube gets
+its own cap). `fan` fills every loop on its own. `triangles` refuses
+(field `mode`) a loop over 2048 vertices; use `ngon` or `fan` there. New faces copy the material of the face beside them and
 are selected. Their corners take the UVs (and other corner values) of the
 faces around the loop, edge by edge (as Make Face does); a fan's centre
 corners take the mean of the loop's.
@@ -5056,7 +5058,9 @@ face that spans a UV seam keeps the seam on its outline); corners at
 removed vertices go with them. The merged face takes the face layers
 (material) of the lowest-id face of its group. Removed vertices take
 their vertex layers and skin weights with them; vertices that stay keep
-theirs. Merged faces are selected. A group whose outline is not a single
+theirs. Where a two-edge vertex goes, its two edges join into one, which
+is a marked UV seam when both were. Merged faces are selected. A group
+whose outline is not a single
 loop (a ring around a hole) and boundary vertices are left as they were,
 with a warning.
 

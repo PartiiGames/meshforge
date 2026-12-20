@@ -278,15 +278,18 @@ pub fn bisect(
             if x.from == DEAD || x.face != NONE || seen[h0] || was_boundary[h0] {
                 continue;
             }
+            // A loop running into a hole the mesh already had is left open
+            // (filling it would close that old hole too).
             let mut l = Vec::new();
-            let mut on_plane = true;
+            let (mut on_plane, mut fresh) = (true, true);
             for hh in mesh.loop_halfedges(HalfEdgeId(h0 as u32)) {
                 seen[hh.index()] = true;
+                fresh &= !was_boundary[hh.index()];
                 let v = mesh.from_vertex(hh);
                 on_plane &= s[v.index()] == 0;
                 l.push(v);
             }
-            if on_plane {
+            if on_plane && fresh {
                 loops.push(l);
             }
         }

@@ -461,3 +461,55 @@ fn cuts_through_a_concave_prism_keep_it_closed_with_its_volume() {
         );
     }
 }
+
+#[test]
+fn fill_leaves_a_cut_loop_that_runs_into_an_old_hole_open() {
+    // A 2 x 2 x 2 box of two stacked cells (outer faces only) whose upper
+    // -Y side is missing: its bottom edge lies on z = 0. Clearing above
+    // z = 0 leaves one rim loop on the plane, three new edges and that old
+    // boundary edge: filling it would close the old hole too, so it stays
+    // open, wherever the walk starts.
+    let mut p: Vec<Point3> = Vec::new();
+    for z in [-1.0f32, 0.0, 1.0] {
+        p.extend([
+            [-1.0, -1.0, z],
+            [1.0, -1.0, z],
+            [1.0, 1.0, z],
+            [-1.0, 1.0, z],
+        ]);
+    }
+    let mut faces: Vec<Vec<u32>> = vec![vec![0, 3, 2, 1], vec![8, 9, 10, 11]];
+    for i in 0..4u32 {
+        let j = (i + 1) % 4;
+        faces.push(vec![i, j, j + 4, i + 4]);
+        if i != 0 {
+            faces.push(vec![i + 4, j + 4, j + 8, i + 8]);
+        }
+    }
+    let mut m = Mesh::from_polygons(&p, &faces).unwrap();
+    assert_eq!(m.boundary_loops().len(), 1);
+    let r = bisect(
+        &mut m,
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        &opts(true, false, true),
+    )
+    .unwrap();
+    m.validate().unwrap();
+    assert!(r.fill_faces.is_empty(), "{r:?}");
+    assert_eq!(r.unfilled_loops, 0);
+    assert_eq!(m.num_faces(), 5, "bottom and the four lower sides");
+    assert_eq!(m.boundary_loops().len(), 1, "the rim stays open");
+    // Without the old hole the same cut is capped.
+    faces.push(vec![4, 5, 9, 8]);
+    let mut m = Mesh::from_polygons(&p, &faces).unwrap();
+    let r = bisect(
+        &mut m,
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        &opts(true, false, true),
+    )
+    .unwrap();
+    assert_eq!(r.fill_faces.len(), 1);
+    assert!(closed(&m));
+}

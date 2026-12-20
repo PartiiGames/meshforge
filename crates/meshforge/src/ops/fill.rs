@@ -23,6 +23,13 @@ use crate::math::{add, cross, scale, sub, Point3, Vec3};
 use crate::mesh::Mesh;
 use std::fmt;
 
+/// Longest loop the `fill` command triangulates (mode triangles): the
+/// exact ear clipping has a fixed work allowance, which loops up to this
+/// size stay well inside. Longer loops are refused there (n-gon and fan
+/// fills have no limit); [`fill_holes`] itself leaves an outline it cannot
+/// finish within the allowance unfilled.
+pub const MAX_TRIANGULATED_LOOP: usize = 2048;
+
 /// What [`fill_holes`] / [`grid_fill`] made.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FillResult {
@@ -85,8 +92,12 @@ fn newell(mesh: &Mesh, l: &[VertId]) -> Vec3 {
 }
 
 /// Fills the boundary loops through `loops` (one boundary half-edge per
-/// loop; duplicates of a loop are ignored). All loops are filled together,
-/// so loops inside others (seen along their summed normal) become holes.
+/// loop; duplicates of a loop are ignored). Loops are grouped first: loops
+/// whose planes are parallel and close together (a loop and the loops
+/// inside it, like a cut through a hollow part) are filled together along
+/// their group's summed normal, so loops inside others become holes; every
+/// other loop is filled on its own along its own normal (the two rims of an
+/// open tube each get a cap).
 pub fn fill_holes(
     mesh: &mut Mesh,
     loops: &[HalfEdgeId],
@@ -103,19 +114,99 @@ pub fn fill_holes(
         seen.push(h);
         ls.push(l);
     }
-    let mut n = [0.0f32; 3];
-    for l in &ls {
-        n = add(n, newell(mesh, l));
+    let style = FillStyle { triangles, beauty };
+    let mut res = FillResult::default();
+    for (group, n) in coplanar_groups(mesh, &ls) {
+        let gl: Vec<Vec<VertId>> = group.iter().map(|&i| ls[i].clone()).collect();
+        let o = fill_loops_with(mesh, &gl, n, style);
+        res.faces.extend(o.faces);
+        res.unfilled += o.unfilled;
     }
-    if n == [0.0; 3] {
-        n = [0.0, 0.0, 1.0];
+    Ok(res)
+}
+
+/// Groups of loops (indices, in order of their first loop) that lie in
+/// one plane, each with its summed Newell normal ([0, 0, 1] if that
+/// cancels). Two loops share a plane when their normals are parallel or
+/// opposite within about 10 degrees (a hole runs against its outline) and
+/// each one's centroid lies within 2% of the pair's size of the other's
+/// plane.
+fn coplanar_groups(mesh: &Mesh, ls: &[Vec<VertId>]) -> Vec<(Vec<usize>, Vec3)> {
+    let k = ls.len();
+    let info: Vec<(Vec3, [f64; 3], f64)> = ls
+        .iter()
+        .map(|l| {
+            let n = newell(mesh, l);
+            let (mut c, mut lo, mut hi) = ([0.0f64; 3], [f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+            for &v in l {
+                let p = mesh.position(v);
+                for a in 0..3 {
+                    c[a] += p[a] as f64;
+                    lo[a] = lo[a].min(p[a] as f64);
+                    hi[a] = hi[a].max(p[a] as f64);
+                }
+            }
+            let m = l.len().max(1) as f64;
+            let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0f64, f64::max);
+            (
+                n,
+                c.map(|x| x / m),
+                if size.is_finite() { size } else { 0.0 },
+            )
+        })
+        .collect();
+    let unit = |n: Vec3| -> Option<[f64; 3]> {
+        let l = ((n[0] as f64).powi(2) + (n[1] as f64).powi(2) + (n[2] as f64).powi(2)).sqrt();
+        (l > 0.0 && l.is_finite()).then(|| [n[0] as f64 / l, n[1] as f64 / l, n[2] as f64 / l])
+    };
+    let mut parent: Vec<usize> = (0..k).collect();
+    fn find(p: &mut [usize], mut i: usize) -> usize {
+        while p[i] != i {
+            p[i] = p[p[i]];
+            i = p[i];
+        }
+        i
     }
-    let o = fill_loops_with(mesh, &ls, n, FillStyle { triangles, beauty });
-    Ok(FillResult {
-        faces: o.faces,
-        new_vertices: Vec::new(),
-        unfilled: o.unfilled,
-    })
+    let cos_limit = 10f64.to_radians().cos();
+    for i in 0..k {
+        let Some(ni) = unit(info[i].0) else { continue };
+        for j in i + 1..k {
+            let Some(nj) = unit(info[j].0) else { continue };
+            let d = ni[0] * nj[0] + ni[1] * nj[1] + ni[2] * nj[2];
+            if d.abs() < cos_limit {
+                continue;
+            }
+            let (ci, cj) = (info[i].1, info[j].1);
+            let off = [cj[0] - ci[0], cj[1] - ci[1], cj[2] - ci[2]];
+            let tol = 0.02 * info[i].2.max(info[j].2);
+            let di = (off[0] * ni[0] + off[1] * ni[1] + off[2] * ni[2]).abs();
+            let dj = (off[0] * nj[0] + off[1] * nj[1] + off[2] * nj[2]).abs();
+            if di <= tol && dj <= tol {
+                let (a, b) = (find(&mut parent, i), find(&mut parent, j));
+                if a != b {
+                    parent[a.max(b)] = a.min(b);
+                }
+            }
+        }
+    }
+    let mut groups: Vec<(Vec<usize>, Vec3)> = Vec::new();
+    let mut slot: Vec<usize> = vec![usize::MAX; k];
+    for i in 0..k {
+        let r = find(&mut parent, i);
+        if slot[r] == usize::MAX {
+            slot[r] = groups.len();
+            groups.push((Vec::new(), [0.0; 3]));
+        }
+        let g = &mut groups[slot[r]];
+        g.0.push(i);
+        g.1 = add(g.1, info[i].0);
+    }
+    for g in &mut groups {
+        if g.1 == [0.0; 3] {
+            g.1 = [0.0, 0.0, 1.0];
+        }
+    }
+    groups
 }
 
 /// Closes each boundary loop through `loops` (one boundary half-edge per

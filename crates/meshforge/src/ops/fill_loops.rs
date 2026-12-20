@@ -25,6 +25,10 @@ pub(crate) struct FillOutcome {
     pub unfilled: usize,
 }
 
+/// Steps the exact ear clipping of one outline may take (about 64 n^2
+/// for an outline of 2048 vertices; see `ops::fill::MAX_TRIANGULATED_LOOP`).
+const FILL_WORK: u64 = 1 << 28;
+
 /// Grid size for the exact triangulation (coordinates in `0..=GRID`).
 const GRID: f64 = (1u64 << 30) as f64;
 
@@ -175,12 +179,9 @@ pub(crate) fn fill_loops_with(
         let outer = q(o);
         let hs: Vec<Vec<(IP, u32)>> = owned[k].iter().map(|&h| q(h)).collect();
         let n: usize = outer.len() + hs.iter().map(Vec::len).sum::<usize>();
-        let mut work = Work::new(
-            (n as u64)
-                .saturating_mul(n as u64)
-                .saturating_mul(64)
-                .max(1 << 20),
-        );
+        // A fixed allowance (not one growing with n squared): an outline
+        // the ear clipping cannot finish within it is left unfilled.
+        let mut work = Work::new(FILL_WORK);
         let (mut tris, _) = geom::triangulate(&outer, &hs, &mut work);
         if work.over() || tris.len() + 2 < n {
             out.unfilled += 1 + owned[k].len();

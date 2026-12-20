@@ -6,7 +6,7 @@ use super::{select, Saved, Session};
 use crate::handles::{FaceId, HalfEdgeId, VertId};
 use crate::ops::{
     bridge_faces, bridge_loops, fill_fan, fill_holes, grid_fill, BridgeError, BridgeOptions,
-    MAX_BRIDGE_CUTS,
+    MAX_BRIDGE_CUTS, MAX_TRIANGULATED_LOOP,
 };
 
 /// What `bridge` joins, resolved before the edit.
@@ -183,6 +183,19 @@ impl Session {
                 }
                 let tri = mode == Some(FillMode::Triangles);
                 let fan = mode == Some(FillMode::Fan);
+                if tri {
+                    let longest = hs.iter().map(|&h| loop_len(&o.mesh, h)).max().unwrap_or(0);
+                    if longest > MAX_TRIANGULATED_LOOP {
+                        return Err(CommandError::invalid_with(
+                            "mode",
+                            format!(
+                                "triangles: a loop of {longest} vertices is over the limit of {MAX_TRIANGULATED_LOOP}"
+                            ),
+                            "loops of at most 2048 vertices for mode triangles",
+                            "use mode ngon or fan for long loops",
+                        ));
+                    }
+                }
                 let beauty = beauty.unwrap_or(true);
                 self.run_edit(tx, op, idx, |m| {
                     let r = if fan {

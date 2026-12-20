@@ -199,3 +199,60 @@ fn limited_dissolve_splits_a_curved_surface_into_disks() {
     limited_dissolve(&mut m, 0.1f32.to_radians());
     assert_eq!(m.num_faces(), f0);
 }
+
+/// A flat 1000 x 1000 grid with a 10 x 10 hole in the middle: everything
+/// could merge, but a region may not close around the hole, so many merges
+/// are refused (the refused-pair memory keeps that from rescanning). Run
+/// by the gate with `--ignored --nocapture`; prints the time.
+#[test]
+#[ignore = "1M faces: timed in the gate"]
+fn limited_dissolve_grid_with_a_hole_timing() {
+    let mut m = Mesh::grid(1000, 1000, 1.0, 1.0);
+    let hole: Vec<FaceId> = m
+        .faces()
+        .filter(|&f| {
+            let c = m.face_centroid(f);
+            c[0].abs() < 0.005 && c[1].abs() < 0.005
+        })
+        .collect();
+    assert_eq!(hole.len(), 100);
+    for f in hole {
+        m.delete_face(f, true).unwrap();
+    }
+    let f0 = m.num_faces();
+    let t = std::time::Instant::now();
+    limited_dissolve(&mut m, 5f32.to_radians());
+    let ms = t.elapsed().as_secs_f64() * 1e3;
+    m.validate().unwrap();
+    assert_eq!(m.boundary_loops().len(), 2, "outline and hole stay");
+    assert!(m.num_faces() < 64, "{} faces left", m.num_faces());
+    println!(
+        "LIMITED_DISSOLVE_GRID_HOLE faces {f0} -> {} in {ms:.1} ms",
+        m.num_faces()
+    );
+}
+
+#[test]
+fn dropping_a_two_edge_vertex_keeps_a_seam_both_its_edges_had() {
+    // A 2 x 1 grid with its middle edge dissolved: the bottom middle
+    // vertex (1) is left with two edges, to 0 and 2.
+    for (seam01, seam12) in [(true, true), (true, false)] {
+        let mut m = Mesh::grid(2, 1, 2.0, 1.0);
+        let e = |m: &Mesh, a: u32, b: u32| {
+            m.find_halfedge(VertId::new(a), VertId::new(b))
+                .unwrap()
+                .edge()
+        };
+        let mid = e(&m, 1, 4);
+        dissolve_edges(&mut m, &[mid]);
+        assert_eq!(m.valence(VertId::new(1)), 2);
+        let (a, b) = (e(&m, 0, 1), e(&m, 1, 2));
+        m.set_seam(a, seam01);
+        m.set_seam(b, seam12);
+        let r = dissolve_verts(&mut m, &[VertId::new(1)]);
+        m.validate().unwrap();
+        assert_eq!(r.removed_vertices, 1);
+        let joined = e(&m, 0, 2);
+        assert_eq!(m.is_seam(joined), seam01 && seam12, "{seam01} {seam12}");
+    }
+}

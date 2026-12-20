@@ -260,3 +260,39 @@ fn bridge_faces_and_fill_fan_through_commands() {
     assert_eq!(q["closed"], true, "{q}");
     assert_eq!(q["validate"]["valid"], true);
 }
+
+#[test]
+fn fill_caps_each_rim_of_a_tube_within_its_budget_and_limits_triangulation() {
+    // An uncapped tube: both rims get a cap (n-gon and triangles), closed.
+    for (mode, caps) in [("ngon", 2u64), ("triangles", 2 * (24 - 2))] {
+        let mut s = Session::new();
+        ok(
+            &mut s,
+            json!({"op":"create_primitive","kind":"cylinder","name":"t","segments":24,"capped":false}),
+        );
+        // Budget: 24 faces + (48 loop vertices + 2 per loop) is allowed.
+        ok(&mut s, json!({"op":"set_limits","max_faces":24 + 48 + 4}));
+        let r = ok(&mut s, full(json!({"op":"fill","object":"t","mode":mode})));
+        assert_eq!(r["selection"]["count"], caps, "{mode}: {r}");
+        let q = query(&mut s, "t");
+        assert_eq!(q["closed"], true, "{mode}: {q}");
+        assert_eq!(q["validate"]["valid"], true, "{mode}: {q}");
+        ok(&mut s, json!({"op":"undo"}));
+        // One face fewer and the prediction is over the limit.
+        ok(&mut s, json!({"op":"set_limits","max_faces":24 + 48 + 3}));
+        let e = err(&mut s, json!({"op":"fill","object":"t","mode":mode}));
+        assert_eq!(e["code"], "budget_exceeded", "{e}");
+    }
+    // Triangulating a loop over the limit is refused, naming mode; n-gon
+    // and fan fills of the same loops are not.
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cylinder","name":"t","segments":4096,"capped":false}),
+    );
+    let e = err(&mut s, json!({"op":"fill","object":"t","mode":"triangles"}));
+    assert_eq!(e["field"], "mode", "{e}");
+    assert!(e.to_string().contains("2048"), "{e}");
+    let r = ok(&mut s, full(json!({"op":"fill","object":"t"})));
+    assert_eq!(r["selection"]["count"], 2, "{r}");
+}
