@@ -118,7 +118,8 @@ fn shade_flat_smooth_faces_selection_and_undo() {
     // Flat export: every corner of a face carries the face normal.
     let r = ok(&mut s, json!({"op":"shade_flat","object":"box"}));
     assert_eq!(r["shading"]["flat_faces"], 6);
-    assert_ne!(
+    // Flat faces bind every computed mode, `smooth` included.
+    assert_eq!(
         glb(&mut s, json!({})),
         glb(&mut s, json!({"normals":"smooth"}))
     );
@@ -352,12 +353,16 @@ fn set_normals_ways_and_errors() {
         json!({"op":"set_normals","object":"box","direction":[0,1,0],"clear":true}),
         json!({"op":"set_normals","object":"box","direction":[0,0,0]}),
         json!({"op":"set_normals","object":"box","from_object":"box"}),
-        json!({"op":"set_normals","object":"box","from_object":"nope"}),
         json!({"op":"set_normals","object":"box","clear":true,"faces":[0]}),
     ] {
         let e = err(&mut s, cmd.clone());
         assert!(e["field"].is_string(), "{cmd}: {e}");
     }
+    let e = err(
+        &mut s,
+        json!({"op":"set_normals","object":"box","from_object":"nope"}),
+    );
+    assert_eq!(e["code"], "unknown_object", "{e}");
 }
 
 #[test]

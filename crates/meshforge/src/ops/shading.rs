@@ -678,13 +678,15 @@ fn flip_all_in_place(m: &mut Mesh) {
         }
     }
     // Corner data: the new corner g (a face half-edge) is the old corner
-    // next(g ^ 1), which is the new prev(g) ^ 1; boundary half-edges keep
-    // theirs.
+    // next(g ^ 1), which is the new prev(g) ^ 1; boundary half-edges get
+    // the default value (as a built mesh's do).
     if !m.cattrs.layers.is_empty() {
         let src: Vec<u32> = collect(m.he.len(), |g| {
             let x = m.he[g];
-            if x.from == DEAD || x.face == NONE {
+            if x.from == DEAD {
                 g as u32
+            } else if x.face == NONE {
+                u32::MAX
             } else {
                 x.prev ^ 1
             }

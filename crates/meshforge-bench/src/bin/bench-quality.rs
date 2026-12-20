@@ -1595,10 +1595,9 @@ fn corner_normals_case(
     for f in 0..b.sizes.len() {
         let (b0, b1) = (ob[f] as usize, ob[f + 1] as usize);
         let (m0, m1) = (om[f] as usize, om[f + 1] as usize);
-        for i in b0..b1 {
-            let v = b.corners[i];
+        for (&v, n) in b.corners[b0..b1].iter().zip(&nb[b0..b1]) {
             match (m0..m1).find(|&j| m.corners[j] == v) {
-                Some(j) => e.push(angle_deg(f64v(&nb[i]), f64v(&nm[j]))),
+                Some(j) => e.push(angle_deg(f64v(n), f64v(&nm[j]))),
                 None => unmatched += 1,
             }
         }

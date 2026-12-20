@@ -636,6 +636,10 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // the_armless_pin_goes_through_untangle): native and wasm32 (bench-weights --det-hash under node), with
     // and without rayon.
     ("garment/armless", 0x3d39cfa1441b2837, 0x3d39cfa1441b2837),
+    // Shading commands on a subdivided cube (auto smooth, flip, recalculate,
+    // weighted normals, transfer): native and wasm32 (bench-weights
+    // --det-hash under node), with and without rayon (boat, branch normals).
+    ("shading/normals", 0xfd140ff72d9a1311, 0xfd140ff72d9a1311),
 ];
 
 fn expected(name: &str) -> Option<u64> {
