@@ -18,7 +18,7 @@ use meshforge::command::Session;
 use meshforge::io::gltf;
 use serde_json::{json, Value};
 
-/// Session `export_glb` of a cube with a material, a smooth sphere and a
+/// Session `export_glb` of a cube with a material, a sphere and a
 /// cylinder: (JSON, BIN).
 const SESSION_GLB: (u64, u64) = (0xa8828e657ac70029, 0xd1834e1adabe30cb);
 /// Library `export_glb` of the same three meshes as one scene: (JSON, BIN).

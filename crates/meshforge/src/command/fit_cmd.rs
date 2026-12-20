@@ -222,7 +222,8 @@ impl Session {
                     .to_string(),
             );
         }
-        if has_normals(&self.objects[idx].mesh) {
+        let keyed = crate::shape_keys::has_offsets(&self.objects[idx].mesh);
+        if keyed || has_normals(&self.objects[idx].mesh) {
             self.save_object(tx, &object);
         } else {
             self.save_positions(tx, idx);
@@ -236,6 +237,10 @@ impl Session {
                 q[i] += rot[i][0] * d[0] + rot[i][1] * d[1] + rot[i][2] * d[2];
             }
             mesh.set_position(v, q);
+        }
+        if keyed {
+            // Shape-key offsets turn with the object.
+            crate::shape_keys::transform_offsets(mesh, &rot, None);
         }
         strip_normals(mesh);
         let mut res = self.base_result(op, idx);

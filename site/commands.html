@@ -1075,8 +1075,12 @@ unparented, unskinned nodes. The result's <code>action</code> lists them. Channe
 that drive something not imported are dropped with a warning, and so are
 channels whose keys break the rules <code>keyframe</code> keeps (times 0..=1000000 s
 and increasing, finite values, at most 1048576 keys) and animations past
-the session's 1024 actions. A primitive with more than 256 morph targets
-is refused (<code>import_failed</code>); a target with the wrong vertex count, or
+the session's 1024 actions. Each channel's output must hold exactly what
+its path takes per key (3 floats for translation and scale, 4 for
+rotation, one per shape key for weights, x3 for cubic), and one import
+reads at most 33554432 key floats in all (more channels are left out with
+a warning). A primitive with more than 256 morph targets, or a mesh whose
+targets would pass 67108864 offsets, is refused (<code>import_failed</code>); a target with the wrong vertex count, or
 primitives with different target counts, give a warning and zero offsets.</p>
 <h3 id="import_obj">import_obj</h3>
 <p>Imports Wavefront OBJ text given as base64, as one object (default name
@@ -2558,12 +2562,17 @@ vertices as offsets from its mesh (the basis). The preview, <code>query</code>,
 <code>pose</code> and export show the blend: basis + each key's value x (key - its
 <code>relative_to</code> key, default the basis), before the modifier stack. Keys are
 vertex layers, so they follow edits: <code>subdivide</code> interpolates them,
-<code>transform</code> turns and scales the offsets of the vertices it rotates or
-scales, <code>mirror</code> reflects them on the mirrored half, <code>duplicate</code> copies the
-keys, and <code>join</code> merges keys by name (parts without a key get zero
-offsets). An object holds at most 256 keys, and <code>shape_key_add</code> /
-<code>shape_key_mirror</code> fail with <code>budget_exceeded</code> (<code>"limit_kind":"shape_keys"</code>)
-when vertex slots x keys would pass 67108864.</p>
+<code>transform</code>, <code>place</code> / <code>align</code> with surface alignment and
+<code>snap_to_surface</code> with <code>align_normal</code> turn and scale the offsets of the
+vertices they rotate or scale, <code>mirror</code> reflects them on the mirrored half
+(welded seam vertices keep no offset across the plane), <code>duplicate</code> copies
+the keys, and <code>join</code> merges keys by name (parts without a key get zero
+offsets; a key whose value, <code>relative_to</code>, mute or slider differs from the
+same-named key of an earlier part is renamed, e.g. <code>smile.001</code>, with a
+warning, so no part changes shape). An object holds at most 256 keys, and
+<code>shape_key_add</code>, <code>shape_key_mirror</code> and <code>join</code> fail with <code>budget_exceeded</code>
+(<code>"limit_kind":"shape_keys"</code>) when vertex slots x keys would pass
+67108864; <code>import_gltf</code> refuses such a mesh too.</p>
 <pre><code>{"op":"create_primitive","kind":"uv_sphere","name":"puppet","segments":16,"rings":8}</code></pre>
 <pre><code>{"op":"duplicate","object":"puppet","name":"puppet_smile","scale":[1.2,0.9,1]}</code></pre>
 <pre><code>{"op":"shape_key_add","object":"puppet","name":"smile","from_object":"puppet_smile","value":1}</code></pre>

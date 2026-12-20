@@ -31,6 +31,11 @@ pub const LAYER_PREFIX: &str = "shape_key:";
 /// Largest number of shape keys on one object.
 pub const MAX_SHAPE_KEYS: usize = 256;
 
+/// Most shape-key offsets (vertex slots x keys) on one object, 12 bytes
+/// each (768 MiB): checked before `shape_key_add`, `shape_key_mirror`,
+/// `join` and glTF import.
+pub const MAX_SHAPE_KEY_OFFSETS: u64 = 1 << 26;
+
 /// The vertex layer holding key `name`'s offsets.
 pub fn layer_name(name: &str) -> String {
     format!("{LAYER_PREFIX}{name}")
@@ -264,6 +269,40 @@ pub fn mirror_map(mesh: &Mesh, axis: usize, tolerance: f32) -> (Vec<u32>, usize)
         }
     }
     (map, unmatched)
+}
+
+/// Applies the linear map `lin` (rows; a rotation and scale, no
+/// translation) to every shape-key offset of `mesh`, for the vertex slots
+/// `verts` (`None`: all). Edits that turn or scale vertices call this so
+/// the keys turn and scale with them. Returns whether the mesh has keys.
+pub fn transform_offsets(mesh: &mut Mesh, lin: &[[f32; 3]; 3], verts: Option<&[u32]>) -> bool {
+    let mut any = false;
+    for (n, d) in &mut mesh.vattrs.layers {
+        if !n.starts_with(LAYER_PREFIX) {
+            continue;
+        }
+        let AttrData::Vec3(o) = d else { continue };
+        any = true;
+        let f = |x: [f32; 3]| -> [f32; 3] {
+            core::array::from_fn(|i| lin[i][0] * x[0] + lin[i][1] * x[1] + lin[i][2] * x[2])
+        };
+        match verts {
+            Some(vs) => {
+                for &v in vs {
+                    if let Some(x) = o.get_mut(v as usize) {
+                        *x = f(*x);
+                    }
+                }
+            }
+            None => o.iter_mut().for_each(|x| *x = f(*x)),
+        }
+    }
+    any
+}
+
+/// Whether `mesh` holds any shape-key offset layer.
+pub fn has_offsets(mesh: &Mesh) -> bool {
+    mesh.vattrs.layers.iter().any(|(n, _)| n.starts_with(LAYER_PREFIX))
 }
 
 /// Offsets mirrored across `axis`: each vertex takes its mirror partner's

@@ -1085,23 +1085,31 @@ impl Session {
                 "join: {list}{more} had no material and {verb} grey (each part keeps its own); set_material {it} before joining (set_material on the joined object without faces repaints every part)"
             )
         });
-        // Shape keys merge by name (the first part's settings win); parts
-        // without a key get zero offsets (join fills missing layers with
-        // zeros).
-        let mut keys: Vec<crate::shape_keys::ShapeKey> = Vec::new();
-        let mut dropped_keys = 0usize;
-        for n in &objects {
-            for k in &self.object(n).expect("checked").shape_keys {
-                if keys.iter().any(|x| x.name == k.name) {
-                    continue;
-                }
-                if keys.len() >= crate::shape_keys::MAX_SHAPE_KEYS {
-                    dropped_keys += 1;
-                    continue;
-                }
-                keys.push(k.clone());
-            }
-        }
+        // Shape keys merge by name; a key that differs from the
+        // same-named key of an earlier part is renamed in its part, so no
+        // part changes shape. Parts without a key get zero offsets (join
+        // fills missing layers with zeros).
+        let plan = self.plan_join_keys(&objects);
+        let renamed: Vec<Option<Mesh>> = parts
+            .iter()
+            .zip(&plan.renames)
+            .map(|(m, ren)| {
+                (!ren.is_empty()).then(|| {
+                    let mut c = (*m).clone();
+                    for (from, to) in ren {
+                        crate::shape_keys::rename_offsets(&mut c, from, to);
+                    }
+                    c
+                })
+            })
+            .collect();
+        let parts: Vec<&Mesh> = parts
+            .iter()
+            .zip(&renamed)
+            .map(|(m, r)| r.as_ref().unwrap_or(m))
+            .collect();
+        let mut keys = plan.keys;
+        let dropped_keys = plan.dropped;
         let mut mesh = crate::ops::join_meshes(&parts).map_err(|e| failed("join", e))?;
         strip_normals(&mut mesh);
         // No orphan offsets: layers of keys the joined object does not have
@@ -1129,6 +1137,7 @@ impl Session {
             ..Default::default()
         };
         res.warnings.extend(join_warning);
+        res.warnings.extend(plan.warnings);
         if dropped_keys > 0 {
             res.warnings.push(format!(
                 "join: {dropped_keys} shape key(s) were left out (an object holds at most {} keys)",

@@ -3370,7 +3370,7 @@ declare module "meshforge" {
     | "empty_selection"
     /** a value is out of range or inconsistent; field and reason say which, valid_range (from the field's own bound when it has one: "count >= 1") and hint (when present) what is accepted */
     | "invalid_argument"
-    /** the op would make more faces than the session's max_faces for one object (limit_kind "object"), or (limit_kind "total") bring all objects together over max_total_faces; checked before allocating, nothing changed; field names the driving argument, set_limits raises the limits. limit_kind "weights": auto_weights / transfer_weights over the fixed work cap (vertices x deforming joints); decimate or use fewer joints. limit_kind "shape_keys": shape_key_add / shape_key_mirror over the fixed offset cap (vertex slots x keys); remove keys or decimate */
+    /** the op would make more faces than the session's max_faces for one object (limit_kind "object"), or (limit_kind "total") bring all objects together over max_total_faces; checked before allocating, nothing changed; field names the driving argument, set_limits raises the limits. limit_kind "weights": auto_weights / transfer_weights over the fixed work cap (vertices x deforming joints); decimate or use fewer joints. limit_kind "shape_keys": shape_key_add / shape_key_mirror / join over the fixed offset cap (vertex slots x keys); remove keys or decimate */
     | "budget_exceeded"
     /** the op is part of the API but not in this build yet */
     | "not_implemented"

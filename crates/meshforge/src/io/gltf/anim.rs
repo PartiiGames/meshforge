@@ -36,7 +36,7 @@ use crate::hash::FxHashMap;
 use crate::math::MAT4_IDENTITY;
 use crate::mesh::Mesh;
 use crate::scene::Scene;
-use crate::shape_keys::{self, ShapeKey, MAX_SHAPE_KEYS};
+use crate::shape_keys::{self, ShapeKey, MAX_SHAPE_KEYS, MAX_SHAPE_KEY_OFFSETS};
 use serde_json::{json, Map, Value};
 
 /// glTF mesh extras key with meshforge's shape-key settings: a list, one
@@ -580,8 +580,14 @@ pub(super) fn write_actions(
                     };
                     // glTF ignores a skinned mesh node's transform (its
                     // joints place it), so these channels would do nothing
-                    // in a viewer: left out and counted.
-                    if scene.objects.get(o).is_some_and(|x| x.skeleton.is_some()) {
+                    // in a viewer: left out and counted. Skinned = written
+                    // with a skin (a skeleton and weights), as the mesh
+                    // export decides.
+                    if scene
+                        .objects
+                        .get(o)
+                        .is_some_and(|x| x.skeleton.is_some() && x.mesh.skin_weights().is_some())
+                    {
                         stats.skinned_object_channels += 1;
                         continue;
                     }
@@ -620,6 +626,10 @@ pub(super) fn write_actions(
     }
     Ok(out)
 }
+
+/// Most animation floats (key times plus values, every channel counted,
+/// repeated ones too) one glTF import reads: 128 MiB.
+pub const MAX_IMPORT_ANIM_FLOATS: usize = 1 << 25;
 
 /// Shape keys of an imported mesh: names from `extras.targetNames`
 /// (unique, `key{i}` when missing), values from the node's or mesh's
@@ -785,6 +795,10 @@ impl Ctx<'_> {
     ) -> Result<Vec<Action>, GltfError> {
         let nodes = super::arr(self.doc, "nodes");
         let mut out = Vec::new();
+        // Floats read over every animation, and channels left out because
+        // that would pass MAX_IMPORT_ANIM_FLOATS.
+        let mut read_floats = 0usize;
+        let mut over_budget = 0usize;
         let anims = super::arr(self.doc, "animations");
         if anims.len() > MAX_ACTIONS {
             warnings.push(format!(
@@ -841,18 +855,50 @@ impl Ctx<'_> {
                     skipped += 1;
                     continue;
                 };
-                // Bounded before reading: an untrusted count could ask for
-                // a huge allocation.
-                let count = |acc: usize| {
-                    super::arr(self.doc, "accessors")
-                        .get(acc)
-                        .and_then(|x| super::get_usize(x, "count"))
-                        .unwrap_or(0)
+                // Bounded before reading (untrusted counts could ask for
+                // huge allocations): the input is one float per key, the
+                // output exactly what the path takes per key (3 for
+                // translation and scale, 4 for rotation, one per shape key
+                // for weights; x3 for cubic), and every channel read, a
+                // repeated one too, counts against the whole import's
+                // budget.
+                let per = if interp == Interpolation::CubicSpline { 3 } else { 1 };
+                let width = match (roles.get(node).copied().unwrap_or(NodeRole::None), path) {
+                    (NodeRole::Object { object, .. }, Path::Weight) => {
+                        scene.objects[object].shape_keys.len()
+                    }
+                    (_, Path::Weight) => 0,
+                    (_, p) => p.width(),
                 };
-                if count(ia) > MAX_KEYS || count(oa) > count(ia) * 3 * MAX_SHAPE_KEYS {
+                if width == 0 {
+                    skipped += 1;
+                    continue;
+                }
+                let accs = super::arr(self.doc, "accessors");
+                let shape = |acc: usize| -> Option<(usize, usize)> {
+                    let x = accs.get(acc)?;
+                    let n = match x.get("type").and_then(Value::as_str)? {
+                        "SCALAR" => 1,
+                        "VEC3" => 3,
+                        "VEC4" => 4,
+                        _ => return None,
+                    };
+                    Some((super::get_usize(x, "count")?, n))
+                };
+                let (Some((keys, 1)), Some((outs, oc))) = (shape(ia), shape(oa)) else {
+                    bad += 1;
+                    continue;
+                };
+                let floats = keys.saturating_mul(1 + per * width);
+                if keys > MAX_KEYS || outs.saturating_mul(oc) != keys.saturating_mul(per * width) {
                     bad += 1;
                     continue;
                 }
+                if read_floats.saturating_add(floats) > MAX_IMPORT_ANIM_FLOATS {
+                    over_budget += 1;
+                    continue;
+                }
+                read_floats += floats;
                 let (times, _) = self.read_f32(ia)?;
                 let (vals, _) = self.read_f32(oa)?;
                 if times.is_empty()
@@ -866,7 +912,6 @@ impl Ctx<'_> {
                 if let Some(&t0) = times.first() {
                     first_time = first_time.min(t0);
                 }
-                let per = if interp == Interpolation::CubicSpline { 3 } else { 1 };
                 match (roles.get(node).copied().unwrap_or(NodeRole::None), path) {
                     (NodeRole::Joint { skeleton, joint }, p) if p != Path::Weight => {
                         let w = p.width();
@@ -1009,6 +1054,11 @@ impl Ctx<'_> {
             }
             out.push(action);
         }
+        if over_budget > 0 {
+            warnings.push(format!(
+                "{over_budget} animation channel(s) were left out: the file's animations hold more than {MAX_IMPORT_ANIM_FLOATS} key floats, the most one import reads"
+            ));
+        }
         Ok(out)
     }
 }
@@ -1032,6 +1082,13 @@ pub(super) fn gather_targets(
         return Err(GltfError::Invalid(format!(
             "primitive {prim_index} has {} morph targets; at most {MAX_SHAPE_KEYS} are read",
             targets.len()
+        )));
+    }
+    let keys = dst.len().max(targets.len()) as u64;
+    if ((base + n) as u64).saturating_mul(keys) > MAX_SHAPE_KEY_OFFSETS {
+        return Err(GltfError::Invalid(format!(
+            "a mesh of {} vertices with {keys} morph targets holds more than {MAX_SHAPE_KEY_OFFSETS} offsets, the most one object keeps",
+            base + n
         )));
     }
     if dst.is_empty() && !targets.is_empty() {

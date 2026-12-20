@@ -4181,7 +4181,7 @@ impl Session {
                 lin[i][j] = rot[i][j] * s[j];
             }
         }
-        let keyed = !self.objects[idx].shape_keys.is_empty();
+        let keyed = crate::shape_keys::has_offsets(&self.objects[idx].mesh);
         if keyed || has_normals(&self.objects[idx].mesh) {
             self.save_object(tx, &object);
         } else {
@@ -4200,19 +4200,7 @@ impl Session {
         if keyed {
             // Shape-key offsets turn and scale with their vertices (a
             // translation moves basis and key alike).
-            for (n, d) in &mut mesh.vattrs.layers {
-                if !n.starts_with(crate::shape_keys::LAYER_PREFIX) {
-                    continue;
-                }
-                if let crate::attr::AttrData::Vec3(o) = d {
-                    for &v in &verts {
-                        let x = o[v as usize];
-                        o[v as usize] = std::array::from_fn(|i| {
-                            lin[i][0] * x[0] + lin[i][1] * x[1] + lin[i][2] * x[2]
-                        });
-                    }
-                }
-            }
+            crate::shape_keys::transform_offsets(mesh, &lin, Some(&verts));
         }
         strip_normals(mesh);
         let mut res = self.base_result(op, idx);

@@ -1322,3 +1322,157 @@ fn shape_key_budget_allows_ordinary_objects() {
     .unwrap();
     assert!(s.check_shape_key_work(&cmd).is_ok());
 }
+
+/// Pairwise distances between the first vertices of `p` (a rigid motion
+/// keeps them).
+fn distances(p: &[Point3]) -> Vec<f32> {
+    let n = p.len().min(24);
+    let mut out = Vec::new();
+    for i in 0..n {
+        for j in i + 1..n {
+            out.push((0..3).map(|k| (p[i][k] - p[j][k]).powi(2)).sum::<f32>().sqrt());
+        }
+    }
+    out
+}
+
+/// A key that stretches the object (offsets differ per vertex) keeps its
+/// shape when `place` tilts the object onto a slope and when
+/// `snap_to_surface` turns it to a normal; undo puts the offsets back.
+#[test]
+fn place_and_snap_turn_the_keys() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"create_primitive","kind":"grid","name":"ramp","nx":4,"ny":4,"size_x":10,"size_y":10}));
+    ok(&mut s, json!({"op":"transform","object":"ramp","target":"object","rotate_deg":[-90,0,20],"pivot":"origin"}));
+    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"box","size":0.5,"center":[0,3,0]}));
+    ok(&mut s, json!({"op":"duplicate","object":"box","name":"tall","scale":[1,2,1]}));
+    ok(&mut s, json!({"op":"shape_key_add","object":"box","name":"tall","from_object":"tall","value":1}));
+    let before = distances(&shown(&s, "box"));
+    let offsets = crate::shape_keys::offsets(&s.object("box").unwrap().mesh, "tall").unwrap().to_vec();
+    let r = ok(&mut s, json!({"op":"place","object":"box","on":"ramp","align_normal":true}));
+    assert!(r["placement"]["rotation_deg"].as_f64().unwrap() > 10.0, "{r}");
+    let after = distances(&shown(&s, "box"));
+    for (a, b) in before.iter().zip(&after) {
+        assert!((a - b).abs() < 1e-4, "place: {a} {b}");
+    }
+    ok(&mut s, json!({"op":"undo"}));
+    let back = crate::shape_keys::offsets(&s.object("box").unwrap().mesh, "tall").unwrap();
+    assert_eq!(back, &offsets[..]);
+    ok(&mut s, json!({"op":"create_primitive","kind":"uv_sphere","name":"ball","radius":2,"center":[4,0,0]}));
+    let r = ok(&mut s, json!({"op":"snap_to_surface","object":"box","target":"ball","align_normal":true}));
+    assert!(r["snap"]["rotation_deg"].as_f64().unwrap() > 10.0, "{r}");
+    let after = distances(&shown(&s, "box"));
+    for (a, b) in before.iter().zip(&after) {
+        assert!((a - b).abs() < 1e-4, "snap: {a} {b}");
+    }
+    ok(&mut s, json!({"op":"undo"}));
+    let back = crate::shape_keys::offsets(&s.object("box").unwrap().mesh, "tall").unwrap();
+    assert_eq!(back, &offsets[..]);
+}
+
+/// A negative, uneven scale maps the keyed shape exactly like the basis.
+#[test]
+fn transform_scale_with_a_flip_maps_the_keys() {
+    let mut s = sphere_pair();
+    ok(&mut s, json!({"op":"duplicate","object":"a","name":"wide","scale":[1.5,1,0.5],"pivot":"origin"}));
+    ok(&mut s, json!({"op":"shape_key_add","object":"a","name":"wide","from_object":"wide","value":1}));
+    let want: Vec<Point3> = shown(&s, "a").iter().map(|p| [p[0], 2.0 * p[1], -p[2]]).collect();
+    ok(&mut s, json!({"op":"transform","object":"a","target":"object","scale":[1,2,-1],"pivot":"origin"}));
+    assert!(max_delta(&shown(&s, "a"), &want) < 1e-5);
+}
+
+/// `mirror` with a welded seam: seam vertices keep no offset across the
+/// plane, the rest are reflected, and the keyed shape is symmetric.
+#[test]
+fn mirror_with_merged_seam_keeps_keys_symmetric() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"create_primitive","kind":"grid","name":"g","nx":3,"ny":2,"size_x":1,"size_y":1,"center":[0.5,0,0]}));
+    ok(&mut s, json!({"op":"duplicate","object":"g","name":"g2","translate":[0.2,0,0.1]}));
+    ok(&mut s, json!({"op":"shape_key_add","object":"g","name":"k","from_object":"g2","value":1}));
+    let r = ok(&mut s, json!({"op":"mirror","object":"g","axis":"x"}));
+    assert!(r.to_string().contains("merged") || s.object("g").unwrap().mesh.num_vertices() < 24, "{r}");
+    let m = &s.object("g").unwrap().mesh;
+    let off = crate::shape_keys::offsets(m, "k").unwrap();
+    let mut seam = 0;
+    for v in m.vertices() {
+        let (p, d) = (m.positions()[v.index()], off[v.index()]);
+        if p[0].abs() < 1e-6 {
+            seam += 1;
+            assert_eq!(d[0], 0.0, "{p:?} {d:?}");
+        } else {
+            assert!((d[0] - 0.2 * p[0].signum()).abs() < 1e-6, "{p:?} {d:?}");
+        }
+        assert!((d[2] - 0.1).abs() < 1e-6);
+    }
+    assert_eq!(seam, 3);
+    let p = shown(&s, "g");
+    let reflected: Vec<Point3> = p.iter().map(|q| [-q[0], q[1], q[2]]).collect();
+    assert!(nearest_gap(&p, &reflected) < 1e-5);
+}
+
+/// `join` keeps every part's shape: a key whose settings differ from an
+/// earlier part's same-named key is renamed, with a warning.
+#[test]
+fn join_renames_clashing_keys() {
+    let mut s = sphere_pair();
+    ok(&mut s, json!({"op":"shape_key_add","object":"a","name":"up","from_object":"b","value":0.5}));
+    ok(&mut s, json!({"op":"shape_key_add","object":"a","name":"rel","from_object":"b","relative_to":"up","value":0.3}));
+    ok(&mut s, json!({"op":"duplicate","object":"a","name":"c","translate":[3,0,0]}));
+    ok(&mut s, json!({"op":"shape_key_set","object":"c","name":"up","value":0.2}));
+    let mut want = shown(&s, "a");
+    want.extend(shown(&s, "c"));
+    let r = ok(&mut s, json!({"op":"join","objects":["a","c"],"name":"j"}));
+    let w = r["warnings"].to_string();
+    assert!(w.contains("kept as 'up.001'"), "{r}");
+    // "rel" of c is relative to the renamed key, so it is kept apart too.
+    assert!(w.contains("kept as 'rel.001'"), "{r}");
+    let o = s.object("j").unwrap();
+    let names: Vec<&str> = o.shape_keys().iter().map(|k| k.name.as_str()).collect();
+    assert_eq!(names, ["up", "rel", "up.001", "rel.001"]);
+    assert_eq!(o.shape_keys()[3].relative_to.as_deref(), Some("up.001"));
+    assert!(nearest_gap(&want, &shown(&s, "j")) < 1e-5);
+    assert!(nearest_gap(&shown(&s, "j"), &want) < 1e-5);
+}
+
+/// Animation import checks each output against its path before reading
+/// (a rotation sampler with VEC3 output is skipped) and stops reading at
+/// the whole-import budget, repeated channels included.
+#[test]
+fn import_bounds_animation_outputs_and_total() {
+    let mut s = sphere_pair();
+    ok(&mut s, json!({"op":"keyframe","action":"x","object":"a","time":0,"transform":{"translation":[0,0,0],"euler":[0,0,0]}}));
+    ok(&mut s, json!({"op":"keyframe","action":"x","object":"a","time":1,"transform":{"translation":[0,1,0],"euler":[0,90,0]}}));
+    let r = ok(&mut s, json!({"op":"export_glb","objects":["a"]}));
+    let glb = r["glb_base64"].as_str().unwrap().to_string();
+    let sampler_of = |j: &Value, path: &str| -> usize {
+        let a = &j["animations"][0];
+        let c = a["channels"].as_array().unwrap().iter().find(|c| c["target"]["path"] == path).unwrap();
+        c["sampler"].as_u64().unwrap() as usize
+    };
+    let wrong = repack(&glb, |j| {
+        let (sr, st) = (sampler_of(j, "rotation"), sampler_of(j, "translation"));
+        let out = j["animations"][0]["samplers"][st]["output"].clone();
+        j["animations"][0]["samplers"][sr]["output"] = out;
+    });
+    let mut t = Session::new();
+    let r = ok(&mut t, json!({"op":"import_gltf","data":wrong,"name":"a"}));
+    assert!(r["warnings"].to_string().contains("1 channel(s) skipped (no keys"), "{r}");
+    assert_eq!(r["action"]["channels"], 1, "{r}");
+    // Three channels of 2^20 cubic rotation keys (zeros without buffer
+    // views; the same accessors repeated) pass the 2^25-float budget on
+    // the third.
+    let big = repack(&glb, |j| {
+        let accs = j["accessors"].as_array_mut().unwrap();
+        let k = 1u64 << 20;
+        accs.push(json!({"componentType":5126,"count":k,"type":"SCALAR"}));
+        accs.push(json!({"componentType":5126,"count":3 * k,"type":"VEC4"}));
+        let n = accs.len() as u64;
+        let a = &mut j["animations"][0];
+        a["samplers"] = json!([{"input":n - 2,"output":n - 1,"interpolation":"CUBICSPLINE"}]);
+        let ch = json!({"sampler":0,"target":{"node":0,"path":"rotation"}});
+        a["channels"] = json!([ch, ch, ch]);
+    });
+    let mut t = Session::new();
+    let r = ok(&mut t, json!({"op":"import_gltf","data":big,"name":"a"}));
+    assert!(r["warnings"].to_string().contains("1 animation channel(s) were left out"), "{r}");
+}

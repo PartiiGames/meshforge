@@ -1216,8 +1216,12 @@ unparented, unskinned nodes. The result's `action` lists them. Channels
 that drive something not imported are dropped with a warning, and so are
 channels whose keys break the rules `keyframe` keeps (times 0..=1000000 s
 and increasing, finite values, at most 1048576 keys) and animations past
-the session's 1024 actions. A primitive with more than 256 morph targets
-is refused (`import_failed`); a target with the wrong vertex count, or
+the session's 1024 actions. Each channel's output must hold exactly what
+its path takes per key (3 floats for translation and scale, 4 for
+rotation, one per shape key for weights, x3 for cubic), and one import
+reads at most 33554432 key floats in all (more channels are left out with
+a warning). A primitive with more than 256 morph targets, or a mesh whose
+targets would pass 67108864 offsets, is refused (`import_failed`); a target with the wrong vertex count, or
 primitives with different target counts, give a warning and zero offsets.
 
 ### import_obj
@@ -3125,12 +3129,17 @@ vertices as offsets from its mesh (the basis). The preview, `query`,
 `pose` and export show the blend: basis + each key's value x (key - its
 `relative_to` key, default the basis), before the modifier stack. Keys are
 vertex layers, so they follow edits: `subdivide` interpolates them,
-`transform` turns and scales the offsets of the vertices it rotates or
-scales, `mirror` reflects them on the mirrored half, `duplicate` copies the
-keys, and `join` merges keys by name (parts without a key get zero
-offsets). An object holds at most 256 keys, and `shape_key_add` /
-`shape_key_mirror` fail with `budget_exceeded` (`"limit_kind":"shape_keys"`)
-when vertex slots x keys would pass 67108864.
+`transform`, `place` / `align` with surface alignment and
+`snap_to_surface` with `align_normal` turn and scale the offsets of the
+vertices they rotate or scale, `mirror` reflects them on the mirrored half
+(welded seam vertices keep no offset across the plane), `duplicate` copies
+the keys, and `join` merges keys by name (parts without a key get zero
+offsets; a key whose value, `relative_to`, mute or slider differs from the
+same-named key of an earlier part is renamed, e.g. `smile.001`, with a
+warning, so no part changes shape). An object holds at most 256 keys, and
+`shape_key_add`, `shape_key_mirror` and `join` fail with `budget_exceeded`
+(`"limit_kind":"shape_keys"`) when vertex slots x keys would pass
+67108864; `import_gltf` refuses such a mesh too.
 
 ```json
 {"op":"create_primitive","kind":"uv_sphere","name":"puppet","segments":16,"rings":8}

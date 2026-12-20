@@ -91,7 +91,8 @@ pub struct MirrorResult {
 
 /// Mirrors the mesh across a plane, appending the reflected copy. Vector
 /// layers that are directions (normals, shape-key offsets) are reflected on
-/// the copy.
+/// the copy; welded seam vertices lose the axis component of their
+/// shape-key offsets (they stay on the plane in every key).
 pub fn mirror(mesh: &mut Mesh, opts: &MirrorOptions) -> MirrorResult {
     let ax = opts.axis.index();
     let o = opts.origin;
@@ -363,9 +364,18 @@ pub fn mirror(mesh: &mut Mesh, opts: &MirrorOptions) -> MirrorResult {
     );
     // Shape-key offsets are directions too: the mirrored half's point the
     // other way along the axis.
+    // Welded seam vertices are their own partner: they stay on the plane
+    // in every key, so the axis component of their offsets goes.
     for (n, d) in &mut mesh.vattrs.layers {
         if n.starts_with(crate::shape_keys::LAYER_PREFIX) {
-            flip(Some(d), nv..nv + vsrc.len(), &[]);
+            flip(Some(&mut *d), nv..nv + vsrc.len(), &[]);
+            if let AttrData::Vec3(o) = d {
+                for v in 0..nv {
+                    if merged[v] {
+                        o[v][ax] = 0.0;
+                    }
+                }
+            }
         }
     }
     let seam_slots: Vec<usize> = seam_corner.iter().map(|&(s, _)| s as usize).collect();

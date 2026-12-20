@@ -17,16 +17,13 @@
 use super::types::*;
 use super::{Saved, Session, SessionObject};
 use crate::anim::{quat_from_euler_xyz_degrees, quat_normalize, Curve, Interpolation, Path, Trs};
-use crate::shape_keys::{self, ShapeKey, MAX_SHAPE_KEYS};
+use crate::shape_keys::{self, ShapeKey, MAX_SHAPE_KEYS, MAX_SHAPE_KEY_OFFSETS};
 use std::collections::BTreeMap;
 
 /// Longest shape-key or action name.
 const MAX_NAME: usize = 128;
 use crate::anim::{MAX_ACTIONS, MAX_KEYS, MAX_TIME};
 
-/// Most shape-key offsets (vertex slots x keys) on one object, checked
-/// before `shape_key_add` and `shape_key_mirror` (12 bytes each: 768 MiB).
-pub const MAX_SHAPE_KEY_OFFSETS: u64 = 1 << 26;
 
 /// What a session channel drives, by name.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -47,6 +44,16 @@ impl NamedTarget {
             NamedTarget::ShapeKey { object, key } => format!("{object}:{key}"),
         }
     }
+}
+
+/// [`Session::plan_join_keys`]: the joined object's keys, the layer
+/// renames per part (old, new), warnings and keys left out.
+#[derive(Default)]
+pub(super) struct JoinKeys {
+    pub(super) keys: Vec<ShapeKey>,
+    pub(super) renames: Vec<Vec<(String, String)>>,
+    pub(super) warnings: Vec<String>,
+    pub(super) dropped: usize,
 }
 
 /// One animated property of a session action.
@@ -357,6 +364,32 @@ impl Session {
             Command::ShapeKeyMirror {
                 object, new_name, ..
             } => (object, "new_name", 0, u64::from(new_name.is_some())),
+            Command::Join { objects, .. } => {
+                let plan = self.plan_join_keys(objects);
+                let keys = plan.keys.len() as u64;
+                if keys == 0 {
+                    return Ok(());
+                }
+                let slots: u64 = objects
+                    .iter()
+                    .filter_map(|n| self.object(n))
+                    .map(|o| o.mesh.vertex_slots() as u64)
+                    .sum();
+                let work = slots.saturating_mul(keys);
+                if work <= MAX_SHAPE_KEY_OFFSETS {
+                    return Ok(());
+                }
+                return Err(CommandError::BudgetExceeded {
+                    op: cmd.op_name().into(),
+                    estimated_faces: work,
+                    limit: MAX_SHAPE_KEY_OFFSETS,
+                    limit_kind: Some("shape_keys".into()),
+                    field: Some("objects".into()),
+                    hint: format!(
+                        "the joined object would hold {slots} vertices x {keys} shape keys, more offsets than one object holds; remove or apply keys on the parts first (shape_key_remove, shape_key_apply)"
+                    ),
+                });
+            }
             _ => return Ok(()),
         };
         let Some(o) = self.object(object) else {
@@ -382,6 +415,85 @@ impl Session {
                 "{slots} vertices x {keys} shape keys is more offsets than one object holds; remove keys you no longer need (shape_key_remove, shape_key_apply) or decimate the mesh"
             ),
         })
+    }
+
+    /// How `join` merges the shape keys of `objects`: by name, in part
+    /// order. A key whose settings (value, relative key, mute, slider)
+    /// differ from the same-named key of an earlier part is renamed
+    /// (`smile.001`) in its part, so no part changes shape; past
+    /// [`MAX_SHAPE_KEYS`] keys are left out. Unknown names are skipped.
+    pub(super) fn plan_join_keys(&self, objects: &[String]) -> JoinKeys {
+        let mut plan = JoinKeys::default();
+        for n in objects {
+            let Some(o) = self.object(n) else {
+                plan.renames.push(Vec::new());
+                continue;
+            };
+            let own: Vec<&str> = o.shape_keys.iter().map(|k| k.name.as_str()).collect();
+            let mut ren: Vec<(String, String)> = Vec::new();
+            let mapped = |ren: &[(String, String)], name: &str| -> String {
+                ren.iter()
+                    .find(|r| r.0 == name)
+                    .map_or_else(|| name.to_string(), |r| r.1.clone())
+            };
+            // Rename until stable: renaming a key can make a key relative
+            // to it differ too.
+            loop {
+                let mut changed = false;
+                for k in &o.shape_keys {
+                    if ren.iter().any(|r| r.0 == k.name) {
+                        continue;
+                    }
+                    let Some(x) = plan.keys.iter().find(|x| x.name == k.name) else {
+                        continue;
+                    };
+                    let rel = k.relative_to.as_deref().map(|r| mapped(&ren, r));
+                    let same = x.value == k.value
+                        && x.mute == k.mute
+                        && x.slider_min == k.slider_min
+                        && x.slider_max == k.slider_max
+                        && x.relative_to == rel;
+                    if same {
+                        continue;
+                    }
+                    let mut i = 1;
+                    let new = loop {
+                        let c = format!("{}.{i:03}", k.name);
+                        if !plan.keys.iter().any(|x| x.name == c)
+                            && !own.contains(&c.as_str())
+                            && !ren.iter().any(|r| r.1 == c)
+                        {
+                            break c;
+                        }
+                        i += 1;
+                    };
+                    plan.warnings.push(format!(
+                        "join: shape key '{}' of '{n}' differs from the same-named key of an earlier part (value, relative_to, mute or slider), so it was kept as '{new}' and no part changes shape",
+                        k.name
+                    ));
+                    ren.push((k.name.clone(), new));
+                    changed = true;
+                }
+                if !changed {
+                    break;
+                }
+            }
+            for k in &o.shape_keys {
+                let mut k = k.clone();
+                k.name = mapped(&ren, &k.name);
+                k.relative_to = k.relative_to.as_deref().map(|r| mapped(&ren, r));
+                if plan.keys.iter().any(|x| x.name == k.name) {
+                    continue; // same name and settings: shared
+                }
+                if plan.keys.len() >= MAX_SHAPE_KEYS {
+                    plan.dropped += 1;
+                    continue;
+                }
+                plan.keys.push(k);
+            }
+            plan.renames.push(ren);
+        }
+        plan
     }
 
     /// The object a shape-key command acts on (not a hair object).
