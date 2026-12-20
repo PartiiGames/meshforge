@@ -682,9 +682,8 @@ fn weld_reps(m: &Mesh) -> Vec<u32> {
     let key = |v: u32| m.pos[v as usize].map(|x| (x + 0.0).to_bits());
     // Border edges by their two end positions (unordered): the face
     // half-edge (twin of the border half-edge) and its direction.
-    let mut by_pos: HashMap<([u32; 3], [u32; 3]), (u32, u32), crate::hash::FxBuild> =
-        HashMap::default();
     type Key = ([u32; 3], [u32; 3]);
+    let mut by_pos: HashMap<Key, (u32, u32), crate::hash::FxBuild> = HashMap::default();
     let mut pairs: Vec<(u32, u32, Key)> = Vec::new();
     for h in 0..m.he.len() {
         let x = m.he[h];

@@ -670,6 +670,10 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // weighted normals, transfer): native and wasm32 (bench-weights
     // --det-hash under node), with and without rayon (boat, branch normals).
     ("shading/normals", 0xfd140ff72d9a1311, 0xfd140ff72d9a1311),
+    // Sharp edges and flat faces together: the shown normals
+    // (effective_normals), native (rayon and not) and wasm32 measured equal
+    // (bench-weights --det-hash under node, boat bx_kebyy9bz).
+    ("shading/hard", 0xdfa02a7b81136fd5, 0xdfa02a7b81136fd5),
 ];
 
 fn expected(name: &str) -> Option<u64> {

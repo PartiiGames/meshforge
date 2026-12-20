@@ -195,17 +195,21 @@ fn mark_sharp_from_seams_and_selection() {
         &mut s,
         json!({"op":"mark_sharp","object":"can","from_seams":true}),
     );
-    assert_eq!(r["shading"]["sharp_edges"], 16, "{r}");
+    // The 16 seams, plus the bottom rim: the first change also marks the
+    // edges auto smooth showed hard, so the look elsewhere stays.
+    assert_eq!(r["shading"]["changed"], 16, "{r}");
+    assert_eq!(r["shading"]["sharp_edges"], 32, "{r}");
     // Subdivide keeps them (split in two).
     ok(&mut s, json!({"op":"subdivide","object":"can","levels":1}));
-    assert_eq!(shading(&mut s, "can")["sharp_edges"], 32);
-    // From the selection: the border of the bottom cap.
+    assert_eq!(shading(&mut s, "can")["sharp_edges"], 64);
+    // From the selection: the border of the bottom cap, already sharp.
     ok(&mut s, json!({"op":"undo"}));
     ok(
         &mut s,
         json!({"op":"select","object":"can","select":{"tag":"bottom"}}),
     );
     let r = ok(&mut s, json!({"op":"mark_sharp","object":"can"}));
+    assert_eq!(r["shading"]["changed"], 0, "{r}");
     assert_eq!(r["shading"]["sharp_edges"], 32, "{r}");
 }
 
