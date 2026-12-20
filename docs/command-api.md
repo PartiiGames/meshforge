@@ -277,7 +277,15 @@ bounding box and has UVs. `center` moves it (default origin). `name`
 defaults to the kind, made unique (`cube`, `cube.1`, ...). Passing a
 parameter the kind does not take is an error. Face counts: cube 6, grid
 nx x ny, uv_sphere segments x rings, cylinder segments + 2, cone
-segments + 1, torus segments x rings, capsule segments x (2 rings + 1).
+segments + 1, torus segments x rings, capsule segments x (2 rings + 1),
+ico_sphere 20 x 4^(subdivisions - 1), circle 1 (or segments as a fan).
+
+`ico_sphere` (`radius` 0.5, `subdivisions` 2, 1..=10; 1 is the
+icosahedron, each step splits every triangle in four and pushes the new
+vertices onto the sphere; poles on Y) and `circle` (`radius` 0.5,
+`segments` 32 vertices, in XZ facing +Y; `fill` `ngon` (one polygon,
+default) or `triangle_fan` (a centre vertex and `segments` triangles)).
+A circle is always filled: meshes here hold faces, not loose edges.
 
 ```json
 {"op":"create_primitive","kind":"cube","name":"box","size":2}
@@ -301,6 +309,14 @@ segments + 1, torus segments x rings, capsule segments x (2 rings + 1).
 
 ```json
 {"op":"create_primitive","kind":"capsule","name":"post","radius":0.1,"height":1.2,"segments":12,"rings":3}
+```
+
+```json
+{"op":"create_primitive","kind":"ico_sphere","name":"pebble","radius":0.2,"subdivisions":3}
+```
+
+```json
+{"op":"create_primitive","kind":"circle","name":"disc","radius":1,"segments":24,"fill":"triangle_fan"}
 ```
 
 Result: `{"op":"create_primitive","object":"box","created_objects":["box"],"changed_objects":["box"],"counts":{"vertices":8,"edges":12,"faces":6},"selection":{"domain":"faces","count":0,"ids":[]},"stats":{"tris":12,"vertices":8,"faces":6,"bbox":{"min":[-1,-1,-1],"max":[1,1,1],"center":[0,0,0],"size":[2,2,2]}},"history":{"undo":1,"redo":0}}`
@@ -533,6 +549,132 @@ else to the current selection's vertices, else applies to all vertices.
 
 ```json
 {"op":"merge_by_distance","object":"box","distance":0.0001}
+```
+
+### smooth
+
+Moves vertices towards the mean of their neighbours (like Blender's
+Smooth Vertices): `vertices`, or the vertices of `faces`, else the
+selection's vertices, else all. `factor` (0.5, 0..=1) is the share of the
+way per pass, `repeat` (1, up to 1000) the passes; `axes` (`"xyz"`) names
+the axes that may change. Open-border vertices move along with the rest
+unless `pin_boundary`. Plain smoothing shrinks a closed shape;
+`preserve_volume` scales the moved part back to its volume after every
+pass (like Laplacian Smooth's Preserve Volume), and `taubin` instead
+follows each pass with a step back by mu = 1 / (0.1 - 1 / factor)
+(Taubin 1995), which removes noise without shrinking. Returns
+`moved_vertices`; warns when nothing moved or the volume could not be kept.
+
+```json
+{"op":"smooth","object":"rock","factor":0.5,"repeat":10,"taubin":true}
+```
+
+### separate
+
+Moves faces into new objects (Blender's Separate). `by`: `selected`
+(default; `faces` or the face selection become one new object), `loose`
+(every connected part but the first, in face order, becomes its own
+object) or `material` (every material but the lowest index; faces without
+one count as lowest). The object keeps the rest; vertices shared by both
+sides are copied. New objects are named `name` (default the object's
+name) made unique (`rock.1`, `rock.2`, ...) and keep the skeleton, skin
+weights, UVs, colours, seams, pose and modifiers. With nothing to split
+(one part, one material, or every face chosen) it warns and changes
+nothing.
+
+```json
+{"op":"separate","object":"rock","by":"loose"}
+```
+
+```json
+{"op":"separate","object":"house","faces":[4,5],"name":"door"}
+```
+
+### triangulate
+
+Splits faces with more than three corners into triangles: `faces`, else
+the face selection, else all. `quad_method`: `beauty` (default: the
+diagonal giving the larger smallest angle), `fixed` (corner 0 to 2),
+`fixed_alternate` (1 to 3), `shortest_diagonal`, `longest_diagonal`.
+`ngon_method`: `beauty` (default: ear clipping, then edge flips towards
+wider angles) or `clip` (ear clipping only). UVs, colours, weights and
+seams carry over; the new triangles are selected when faces were chosen.
+
+```json
+{"op":"triangulate","object":"box","quad_method":"shortest_diagonal"}
+```
+
+### tris_to_quads
+
+Joins pairs of neighbouring triangles into quads, flattest and squarest
+pairs first (Blender's Tris to Quads): `faces`, else the face selection,
+else all. A pair joins when the angle between its normals is at most
+`face_threshold_deg` (40) and every corner of the quad is within
+`shape_threshold_deg` (40) of 90 degrees. Pairs are kept apart across UV
+seams (`seams`, default true), hard edges of stored normals (`sharp`,
+true), different materials (`materials`, true), and, when asked, where
+`uv0` (`uvs`, false) or vertex colours (`colors`, false) differ. Warns
+when nothing joined.
+
+```json
+{"op":"tris_to_quads","object":"scan","face_threshold_deg":20}
+```
+
+### symmetrize
+
+Cuts the object at the plane normal to `axis` (`x`) at `offset` (0),
+drops one half and replaces it with a mirror copy of the other, welded at
+the plane (Blender's Symmetrize). `keep`: `negative` (default, copies -X
+onto +X as Blender does) or `positive`. Faces crossing the plane are cut,
+their new corners interpolating UVs, colours and weights; vertices within
+`merge_distance` (0.0001) of the plane snap onto it and weld. Mirrored
+faces keep the tags of the faces they copy (unlike `mirror`, side tags
+are not swapped). Fails (field `keep`) when no face reaches into the
+kept half.
+
+```json
+{"op":"symmetrize","object":"head","axis":"x","keep":"positive"}
+```
+
+### convex_hull
+
+The exact convex hull (Quickhull with exact orientation tests, so no
+point is left outside) of `vertices`, the vertices of `faces`, the
+selection's vertices, or all. With `name` the hull goes into a new object
+and the source stays; otherwise it replaces the faces made only of the
+chosen vertices (all of them when nothing is chosen). Flat neighbouring
+triangles are joined into quads like `tris_to_quads` (`join_triangles`
+true, `face_threshold_deg` 40, `shape_threshold_deg` 40), as Blender's
+Convex Hull does by default. Needs at least 4 points not in one plane.
+
+```json
+{"op":"convex_hull","object":"rock","name":"rock_collider"}
+```
+
+### spin
+
+Sweeps faces around an axis (Blender's Spin): `faces`, else the face
+selection, else all. `axis` ([0,1,0]) through `center` ([0,0,0]),
+`angle_deg` (360; the sign turns the other way, right hand about `axis`),
+`steps` (12). Walls are built from the border of the faces in every step
+and the faces move to the end, where they stay selected. A loose profile
+also gets a start cap and its faces are flipped if needed so the solid
+faces out; a full turn of a loose profile joins its last step to the
+first (`merge`, true). Vertices on the axis are not copied, so a profile
+touching the axis closes like a lathe.
+
+```json
+{"op":"spin","object":"profile","angle_deg":180,"steps":16}
+```
+
+### screw
+
+`spin` that also moves `offset` along the axis per turn (Blender's
+Screw): `turns` (1; negative turns the other way) with `steps` (12) per
+turn, at most 4096 steps in all. Springs, threads and spiral stairs.
+
+```json
+{"op":"screw","object":"ring","offset":0.3,"turns":4,"steps":16}
 ```
 
 ### decimate

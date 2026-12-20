@@ -23,6 +23,7 @@ mod bake_cmd;
 mod budget;
 mod checkpoints;
 mod contact_geo;
+mod edit_b;
 mod edit_ops;
 pub(crate) mod cloth_cmd;
 mod fit_cmd;
@@ -67,6 +68,8 @@ mod tests_hair_texture;
 mod tests_hair_cards;
 #[cfg(test)]
 mod tests_hair_fur;
+#[cfg(test)]
+mod tests_edit_b;
 #[cfg(test)]
 mod tests_followups;
 #[cfg(test)]
@@ -1964,6 +1967,8 @@ impl Session {
                 size_x,
                 size_y,
                 center,
+                subdivisions,
+                fill,
             } => {
                 let given = [
                     ("size", size.is_some()),
@@ -1977,6 +1982,8 @@ impl Session {
                     ("ny", ny.is_some()),
                     ("size_x", size_x.is_some()),
                     ("size_y", size_y.is_some()),
+                    ("subdivisions", subdivisions.is_some()),
+                    ("fill", fill.is_some()),
                 ];
                 let allowed: &[&str] = match kind {
                     PrimitiveKind::Cube => &["size"],
@@ -1987,6 +1994,8 @@ impl Session {
                     }
                     PrimitiveKind::Torus => &["radius", "minor_radius", "segments", "rings"],
                     PrimitiveKind::Capsule => &["radius", "height", "segments", "rings"],
+                    PrimitiveKind::IcoSphere => &["radius", "subdivisions"],
+                    PrimitiveKind::Circle => &["radius", "segments", "fill"],
                 };
                 if let Some((k, _)) = given.iter().find(|(k, g)| *g && !allowed.contains(k)) {
                     return Err(CommandError::invalid(
@@ -2080,6 +2089,27 @@ impl Session {
                             in_range("rings", rings, DEF_CAPSULE_RINGS, 1, MAX_SEGMENTS)?,
                         )
                     }
+                    PrimitiveKind::IcoSphere => Mesh::ico_sphere(
+                        positive("radius", radius, 0.5)?,
+                        in_range(
+                            "subdivisions",
+                            subdivisions,
+                            budget::DEF_ICO_SUBDIVISIONS,
+                            1,
+                            10,
+                        )?,
+                    ),
+                    PrimitiveKind::Circle => Mesh::circle(
+                        positive("radius", radius, 0.5)?,
+                        in_range(
+                            "segments",
+                            segments,
+                            budget::DEF_CIRCLE_VERTICES,
+                            3,
+                            MAX_SEGMENTS,
+                        )?,
+                        fill.unwrap_or_default() == CircleFill::TriangleFan,
+                    ),
                 };
                 if let Some(c) = center {
                     let c = finite3("center", c)?;
@@ -3934,6 +3964,14 @@ impl Session {
                 merge.unwrap_or(false),
                 reset.unwrap_or(false),
             ),
+            c @ (Command::Smooth { .. }
+            | Command::Separate { .. }
+            | Command::Triangulate { .. }
+            | Command::TrisToQuads { .. }
+            | Command::Symmetrize { .. }
+            | Command::ConvexHull { .. }
+            | Command::Spin { .. }
+            | Command::Screw { .. }) => self.edit_b_cmd(tx, op, c),
             Command::Undo { .. } | Command::Redo { .. } => unreachable!("handled in apply"),
         }
     }
@@ -4430,7 +4468,15 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::CheckPokeThrough { object, .. }
         | Command::ClothSimulate { object, .. }
         | Command::Place { object, .. }
-        | Command::Align { object, .. } => Some(object),
+        | Command::Align { object, .. }
+        | Command::Smooth { object, .. }
+        | Command::Separate { object, .. }
+        | Command::Triangulate { object, .. }
+        | Command::TrisToQuads { object, .. }
+        | Command::Symmetrize { object, .. }
+        | Command::ConvexHull { object, .. }
+        | Command::Spin { object, .. }
+        | Command::Screw { object, .. } => Some(object),
         Command::Pose {
             object, skeleton, ..
         } => object.as_deref().or(skeleton.as_deref()),
