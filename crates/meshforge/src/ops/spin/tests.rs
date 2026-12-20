@@ -134,6 +134,9 @@ fn errors_and_determinism() {
     };
     assert_eq!(spin(&mut m, &[FaceId(0)], &o), Err(SpinError::BadAxis));
     assert_eq!(m, quad_at(1.0));
+    let mut c = Mesh::cube(1.0);
+    let all: Vec<FaceId> = c.faces().collect();
+    assert_eq!(spin(&mut c, &all, &opts(90.0, 4)), Err(SpinError::NoBorder));
     let mut a = Mesh::uv_sphere(0.3, 8, 4);
     for p in a.positions_mut() {
         p[0] += 1.0;

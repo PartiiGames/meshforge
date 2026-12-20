@@ -566,7 +566,7 @@ follows each pass with a step back by mu = 1 / (0.1 - 1 / factor)
 `moved_vertices`; warns when nothing moved or the volume could not be kept.
 
 ```json
-{"op":"smooth","object":"rock","factor":0.5,"repeat":10,"taubin":true}
+{"op":"smooth","object":"pebble","factor":0.5,"repeat":10,"taubin":true}
 ```
 
 ### separate
@@ -583,11 +583,11 @@ weights, UVs, colours, seams, pose and modifiers. With nothing to split
 nothing.
 
 ```json
-{"op":"separate","object":"rock","by":"loose"}
+{"op":"separate","object":"tyre","by":"loose"}
 ```
 
 ```json
-{"op":"separate","object":"house","faces":[4,5],"name":"door"}
+{"op":"separate","object":"disc","faces":[0,1],"name":"slice"}
 ```
 
 ### triangulate
@@ -601,7 +601,7 @@ wider angles) or `clip` (ear clipping only). UVs, colours, weights and
 seams carry over; the new triangles are selected when faces were chosen.
 
 ```json
-{"op":"triangulate","object":"box","quad_method":"shortest_diagonal"}
+{"op":"triangulate","object":"post","quad_method":"shortest_diagonal"}
 ```
 
 ### tris_to_quads
@@ -617,7 +617,7 @@ true), different materials (`materials`, true), and, when asked, where
 when nothing joined.
 
 ```json
-{"op":"tris_to_quads","object":"scan","face_threshold_deg":20}
+{"op":"tris_to_quads","object":"post","face_threshold_deg":20}
 ```
 
 ### symmetrize
@@ -633,7 +633,7 @@ are not swapped). Fails (field `keep`) when no face reaches into the
 kept half.
 
 ```json
-{"op":"symmetrize","object":"head","axis":"x","keep":"positive"}
+{"op":"symmetrize","object":"pebble","axis":"x","keep":"positive"}
 ```
 
 ### convex_hull
@@ -648,7 +648,7 @@ true, `face_threshold_deg` 40, `shape_threshold_deg` 40), as Blender's
 Convex Hull does by default. Needs at least 4 points not in one plane.
 
 ```json
-{"op":"convex_hull","object":"rock","name":"rock_collider"}
+{"op":"convex_hull","object":"tyre","name":"tyre_collider"}
 ```
 
 ### spin
@@ -664,7 +664,7 @@ first (`merge`, true). Vertices on the axis are not copied, so a profile
 touching the axis closes like a lathe.
 
 ```json
-{"op":"spin","object":"profile","angle_deg":180,"steps":16}
+{"op":"spin","object":"slice","axis":[1,0,0],"center":[0,0,-2],"angle_deg":180,"steps":16}
 ```
 
 ### screw
@@ -674,7 +674,11 @@ Screw): `turns` (1; negative turns the other way) with `steps` (12) per
 turn, at most 4096 steps in all. Springs, threads and spiral stairs.
 
 ```json
-{"op":"screw","object":"ring","offset":0.3,"turns":4,"steps":16}
+{"op":"create_primitive","kind":"circle","name":"coil","radius":0.1,"segments":12}
+```
+
+```json
+{"op":"screw","object":"coil","offset":0.3,"axis":[0,0,1],"center":[-0.5,0,0],"turns":4,"steps":16}
 ```
 
 ### decimate

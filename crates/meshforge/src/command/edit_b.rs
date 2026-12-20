@@ -386,8 +386,12 @@ impl Session {
                 if let Some(n) = &name {
                     self.check_new_name(n)?;
                 }
+                let field = match (&vertices, &faces) {
+                    (Some(_), _) => "vertices",
+                    (None, Some(_)) => "faces",
+                    _ => "object",
+                };
                 let ids = self.eb_vertices(idx, vertices, faces)?;
-                let field = if ids.is_some() { "vertices" } else { "object" };
                 let mut hull = convex_hull_mesh_vertices(&self.objects[idx].mesh, ids.as_deref())
                     .map_err(|e| match e {
                         HullError::TooFewPoints { points } => CommandError::invalid_with(
@@ -593,7 +597,15 @@ impl Session {
         }
         let mut notes = Vec::new();
         let mut res = self.run_edit(tx, op, idx, |m| {
-            let r = spin(m, &fs, opts).map_err(|e| failed(op, e))?;
+            let r = spin(m, &fs, opts).map_err(|e| match e {
+                crate::ops::SpinError::NoBorder => CommandError::invalid_with(
+                    "faces",
+                    e.to_string(),
+                    "faces with an open border",
+                    "spin a flat profile (a grid or circle), or select part of the object",
+                ),
+                e => failed(op, e),
+            })?;
             if r.on_axis > 0 {
                 notes.push(format!(
                     "{op}: {} vertices on the axis were not copied (their walls are triangles)",

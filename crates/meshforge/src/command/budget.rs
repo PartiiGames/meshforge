@@ -125,6 +125,7 @@ impl Prediction {
 }
 
 /// Faces of a primitive, from its arguments (defaults as in dispatch).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn primitive_faces(
     kind: PrimitiveKind,
     segments: Option<u32>,

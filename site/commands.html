@@ -592,7 +592,7 @@ pass (like Laplacian Smooth's Preserve Volume), and <code>taubin</code> instead
 follows each pass with a step back by mu = 1 / (0.1 - 1 / factor)
 (Taubin 1995), which removes noise without shrinking. Returns
 <code>moved_vertices</code>; warns when nothing moved or the volume could not be kept.</p>
-<pre><code>{"op":"smooth","object":"rock","factor":0.5,"repeat":10,"taubin":true}</code></pre>
+<pre><code>{"op":"smooth","object":"pebble","factor":0.5,"repeat":10,"taubin":true}</code></pre>
 <h3 id="separate">separate</h3>
 <p>Moves faces into new objects (Blender's Separate). <code>by</code>: <code>selected</code>
 (default; <code>faces</code> or the face selection become one new object), <code>loose</code>
@@ -604,8 +604,8 @@ name) made unique (<code>rock.1</code>, <code>rock.2</code>, ...) and keep the s
 weights, UVs, colours, seams, pose and modifiers. With nothing to split
 (one part, one material, or every face chosen) it warns and changes
 nothing.</p>
-<pre><code>{"op":"separate","object":"rock","by":"loose"}</code></pre>
-<pre><code>{"op":"separate","object":"house","faces":[4,5],"name":"door"}</code></pre>
+<pre><code>{"op":"separate","object":"tyre","by":"loose"}</code></pre>
+<pre><code>{"op":"separate","object":"disc","faces":[0,1],"name":"slice"}</code></pre>
 <h3 id="triangulate">triangulate</h3>
 <p>Splits faces with more than three corners into triangles: <code>faces</code>, else
 the face selection, else all. <code>quad_method</code>: <code>beauty</code> (default: the
@@ -614,7 +614,7 @@ diagonal giving the larger smallest angle), <code>fixed</code> (corner 0 to 2),
 <code>ngon_method</code>: <code>beauty</code> (default: ear clipping, then edge flips towards
 wider angles) or <code>clip</code> (ear clipping only). UVs, colours, weights and
 seams carry over; the new triangles are selected when faces were chosen.</p>
-<pre><code>{"op":"triangulate","object":"box","quad_method":"shortest_diagonal"}</code></pre>
+<pre><code>{"op":"triangulate","object":"post","quad_method":"shortest_diagonal"}</code></pre>
 <h3 id="tris_to_quads">tris_to_quads</h3>
 <p>Joins pairs of neighbouring triangles into quads, flattest and squarest
 pairs first (Blender's Tris to Quads): <code>faces</code>, else the face selection,
@@ -625,7 +625,7 @@ seams (<code>seams</code>, default true), hard edges of stored normals (<code>sh
 true), different materials (<code>materials</code>, true), and, when asked, where
 <code>uv0</code> (<code>uvs</code>, false) or vertex colours (<code>colors</code>, false) differ. Warns
 when nothing joined.</p>
-<pre><code>{"op":"tris_to_quads","object":"scan","face_threshold_deg":20}</code></pre>
+<pre><code>{"op":"tris_to_quads","object":"post","face_threshold_deg":20}</code></pre>
 <h3 id="symmetrize">symmetrize</h3>
 <p>Cuts the object at the plane normal to <code>axis</code> (<code>x</code>) at <code>offset</code> (0),
 drops one half and replaces it with a mirror copy of the other, welded at
@@ -636,7 +636,7 @@ their new corners interpolating UVs, colours and weights; vertices within
 faces keep the tags of the faces they copy (unlike <code>mirror</code>, side tags
 are not swapped). Fails (field <code>keep</code>) when no face reaches into the
 kept half.</p>
-<pre><code>{"op":"symmetrize","object":"head","axis":"x","keep":"positive"}</code></pre>
+<pre><code>{"op":"symmetrize","object":"pebble","axis":"x","keep":"positive"}</code></pre>
 <h3 id="convex_hull">convex_hull</h3>
 <p>The exact convex hull (Quickhull with exact orientation tests, so no
 point is left outside) of <code>vertices</code>, the vertices of <code>faces</code>, the
@@ -646,7 +646,7 @@ chosen vertices (all of them when nothing is chosen). Flat neighbouring
 triangles are joined into quads like <code>tris_to_quads</code> (<code>join_triangles</code>
 true, <code>face_threshold_deg</code> 40, <code>shape_threshold_deg</code> 40), as Blender's
 Convex Hull does by default. Needs at least 4 points not in one plane.</p>
-<pre><code>{"op":"convex_hull","object":"rock","name":"rock_collider"}</code></pre>
+<pre><code>{"op":"convex_hull","object":"tyre","name":"tyre_collider"}</code></pre>
 <h3 id="spin">spin</h3>
 <p>Sweeps faces around an axis (Blender's Spin): <code>faces</code>, else the face
 selection, else all. <code>axis</code> ([0,1,0]) through <code>center</code> ([0,0,0]),
@@ -657,12 +657,13 @@ also gets a start cap and its faces are flipped if needed so the solid
 faces out; a full turn of a loose profile joins its last step to the
 first (<code>merge</code>, true). Vertices on the axis are not copied, so a profile
 touching the axis closes like a lathe.</p>
-<pre><code>{"op":"spin","object":"profile","angle_deg":180,"steps":16}</code></pre>
+<pre><code>{"op":"spin","object":"slice","axis":[1,0,0],"center":[0,0,-2],"angle_deg":180,"steps":16}</code></pre>
 <h3 id="screw">screw</h3>
 <p><code>spin</code> that also moves <code>offset</code> along the axis per turn (Blender's
 Screw): <code>turns</code> (1; negative turns the other way) with <code>steps</code> (12) per
 turn, at most 4096 steps in all. Springs, threads and spiral stairs.</p>
-<pre><code>{"op":"screw","object":"ring","offset":0.3,"turns":4,"steps":16}</code></pre>
+<pre><code>{"op":"create_primitive","kind":"circle","name":"coil","radius":0.1,"segments":12}</code></pre>
+<pre><code>{"op":"screw","object":"coil","offset":0.3,"axis":[0,0,1],"center":[-0.5,0,0],"turns":4,"steps":16}</code></pre>
 <h3 id="decimate">decimate</h3>
 <p>Simplifies the object by quadric edge collapse (<code>meshforge::ops::decimate</code>).
 Give exactly one target: <code>ratio</code> (fraction of the triangles to keep, in

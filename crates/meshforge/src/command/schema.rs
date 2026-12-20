@@ -1925,7 +1925,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("pin_boundary", "bool", "Keep open-border vertices in place.").def("false"),
             Field::opt("taubin", "bool", "Taubin lambda/mu: each pass smooths, then steps back by mu = 1/(0.1 - 1/factor), so noise goes without shrinking.").def("false"),
         ],
-        example: r#"{"op":"smooth","object":"rock","factor":0.5,"repeat":10,"taubin":true}"#,
+        example: r#"{"op":"smooth","object":"pebble","factor":0.5,"repeat":10,"taubin":true}"#,
     },
     OpSpec {
         op: "separate",
@@ -1936,7 +1936,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("faces", "int[]", "by selected: face ids (default: the face selection)."),
             Field::opt("name", "string", "Base name of the new objects (default: the object's name)."),
         ],
-        example: r#"{"op":"separate","object":"rock","by":"loose"}"#,
+        example: r#"{"op":"separate","object":"tyre","by":"loose"}"#,
     },
     OpSpec {
         op: "triangulate",
@@ -1947,7 +1947,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("quad_method", "string", "Quads: beauty (larger smallest angle), fixed (corner 0-2), fixed_alternate (1-3), shortest_diagonal, longest_diagonal.").def("\"beauty\"").enums(&["beauty", "fixed", "fixed_alternate", "shortest_diagonal", "longest_diagonal"]),
             Field::opt("ngon_method", "string", "Larger polygons: beauty (ear clipping, then flips to wider angles) or clip (ear clipping).").def("\"beauty\"").enums(&["beauty", "clip"]),
         ],
-        example: r#"{"op":"triangulate","object":"box","quad_method":"shortest_diagonal"}"#,
+        example: r#"{"op":"triangulate","object":"post","quad_method":"shortest_diagonal"}"#,
     },
     OpSpec {
         op: "tris_to_quads",
@@ -1963,7 +1963,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("uvs", "bool", "Do not join where uv0 differs across the edge.").def("false"),
             Field::opt("colors", "bool", "Do not join where vertex colours differ across the edge.").def("false"),
         ],
-        example: r#"{"op":"tris_to_quads","object":"scan","face_threshold_deg":20}"#,
+        example: r#"{"op":"tris_to_quads","object":"post","face_threshold_deg":20}"#,
     },
     OpSpec {
         op: "symmetrize",
@@ -1975,7 +1975,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("offset", "number", "Plane position along the axis.").def("0"),
             Field::opt("merge_distance", "number", "Vertices this close to the plane snap onto it and weld.").def("0.0001").at_least(0.0),
         ],
-        example: r#"{"op":"symmetrize","object":"head","axis":"x","keep":"positive"}"#,
+        example: r#"{"op":"symmetrize","object":"pebble","axis":"x","keep":"positive"}"#,
     },
     OpSpec {
         op: "convex_hull",
@@ -1989,7 +1989,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("face_threshold_deg", "number", "Joining: largest angle between normals.").def("40").range(0.0, 180.0),
             Field::opt("shape_threshold_deg", "number", "Joining: largest corner deviation from 90 degrees.").def("40").range(0.0, 180.0),
         ],
-        example: r#"{"op":"convex_hull","object":"rock","name":"rock_collider"}"#,
+        example: r#"{"op":"convex_hull","object":"tyre","name":"tyre_collider"}"#,
     },
     OpSpec {
         op: "spin",
@@ -2003,7 +2003,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("steps", "int", "Steps.").def("12").range(1.0, 4096.0),
             Field::opt("merge", "bool", "A loose full turn joins its last step to the first.").def("true"),
         ],
-        example: r#"{"op":"spin","object":"profile","angle_deg":180,"steps":16}"#,
+        example: r#"{"op":"spin","object":"slice","axis":[1,0,0],"center":[0,0,-2],"angle_deg":180,"steps":16}"#,
     },
     OpSpec {
         op: "screw",
@@ -2017,7 +2017,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("turns", "number", "Turns; negative turns the other way.").def("1").range(-100.0, 100.0),
             Field::opt("steps", "int", "Steps per turn (at most 4096 in all).").def("12").range(1.0, 4096.0),
         ],
-        example: r#"{"op":"screw","object":"ring","offset":0.3,"turns":4,"steps":16}"#,
+        example: r#"{"op":"screw","object":"coil","offset":0.3,"axis":[0,0,1],"center":[-0.5,0,0],"turns":4,"steps":16}"#,
     },
 ];
 

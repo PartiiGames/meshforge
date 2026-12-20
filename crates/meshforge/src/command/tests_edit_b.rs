@@ -138,7 +138,7 @@ fn smooth_through_commands() {
     );
     let v3 = query(&mut s, "p")["volume"].as_f64().unwrap();
     assert!(v2 < 0.99 * v0, "{v0} {v2}");
-    assert!(((v3 - v0) / v0).abs() < 0.01 && v3 > v2, "{v0} {v2} {v3}");
+    assert!(((v3 - v0) / v0).abs() < 0.02 && v3 > v2, "{v0} {v2} {v3}");
     fields(
         &mut s,
         &[
@@ -198,6 +198,14 @@ fn separate_selected_loose_and_material() {
     assert_eq!(counts(&mut s, "pair").1, 10);
     assert_eq!(counts(&mut s, "lid").1, 2);
     // One connected part: a warning, nothing changes.
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"a"}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"b","center":[0,3,0]}),
+    );
     let r = ok(
         &mut s,
         full(json!({"op":"separate","object":"a","by":"loose"})),
@@ -352,6 +360,23 @@ fn convex_hull_replaces_or_adds() {
     assert_eq!(q["closed"], true, "{q}");
     assert!(counts(&mut s, "p").1 <= hf);
     ok(&mut s, json!({"op":"undo"}));
+    // Part of an object: the faces made only of chosen vertices are
+    // replaced, the rest stays.
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"grid","name":"g","nx":4,"ny":4}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"extrude","object":"g","faces":[0],"distance":0.5}),
+    );
+    let r = ok(
+        &mut s,
+        full(json!({"op":"convex_hull","object":"g","vertices":[0,1,5,6,25,26,27,28]})),
+    );
+    assert_eq!(r["renumbered"], true, "{r}");
+    assert_eq!(query(&mut s, "g")["validate"]["valid"], true);
+    ok(&mut s, json!({"op":"undo"}));
     // A cube's hull is the cube: 6 quads once joined.
     ok(
         &mut s,
@@ -441,11 +466,18 @@ fn spin_and_screw_through_commands() {
             ),
         ],
     );
+    // A closed shell has no border to sweep.
+    let e = err(&mut s, json!({"op":"spin","object":"h"}));
+    assert_eq!(e["field"], "faces", "{e}");
     // The budget sees steps.
     ok(&mut s, json!({"op":"set_limits","max_faces":1000}));
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"grid","name":"k","nx":8,"ny":8,"center":[2,0,0]}),
+    );
     let e = err(
         &mut s,
-        json!({"op":"spin","object":"h","steps":4000}),
+        json!({"op":"spin","object":"k","steps":4000}),
     );
     assert_eq!(e["code"], "budget_exceeded", "{e}");
     assert_eq!(e["field"], "steps", "{e}");

@@ -67,6 +67,9 @@ pub enum SpinError {
     BadSteps(u32),
     /// The angle is 0 or not finite.
     BadAngle,
+    /// The faces have no border to sweep (they close up, like a whole
+    /// closed shell).
+    NoBorder,
 }
 
 impl std::fmt::Display for SpinError {
@@ -78,6 +81,10 @@ impl std::fmt::Display for SpinError {
                 write!(f, "steps must be in 1..={MAX_SPIN_STEPS}, got {s}")
             }
             SpinError::BadAngle => write!(f, "the angle must be finite and not 0"),
+            SpinError::NoBorder => write!(
+                f,
+                "the faces have no open border to sweep (they form a closed shell); spin a profile, or some of the faces"
+            ),
         }
     }
 }
@@ -167,6 +174,9 @@ pub fn spin(mesh: &mut Mesh, faces: &[FaceId], opts: &SpinOptions) -> Result<Spi
                 attached |= g != NONE;
             }
         }
+    }
+    if border.is_empty() {
+        return Err(SpinError::NoBorder);
     }
     // A full turn joins only a loose region: an attached one would put
     // three faces on its border edges.

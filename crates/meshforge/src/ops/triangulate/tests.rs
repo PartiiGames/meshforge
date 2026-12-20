@@ -229,7 +229,7 @@ fn concave_ngons_keep_orientation_and_area() {
     for p in [&l_shape, &arrow] {
         let poly: Vec<u32> = (0..p.len() as u32).collect();
         for method in [NgonMethod::Clip, NgonMethod::Beauty] {
-            let mut m = Mesh::from_polygons(p, &[poly.clone()]).unwrap();
+            let mut m = Mesh::from_polygons(p, std::slice::from_ref(&poly)).unwrap();
             let r = triangulate_faces(&mut m, None, QuadMethod::Beauty, method);
             m.validate().unwrap();
             assert_eq!(m.num_faces(), p.len() - 2);
