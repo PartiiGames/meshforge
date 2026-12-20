@@ -21,7 +21,7 @@
 //! region's first face (lowest id). Existing handles of untouched elements
 //! stay valid; removed ones become tombstones.
 
-use crate::handles::{EdgeId, FaceId, VertId};
+use crate::handles::{EdgeId, FaceId, HalfEdgeId, VertId};
 use crate::math::{angle, dot, length, sub};
 use crate::mesh::{Mesh, DEAD, NONE};
 
@@ -261,26 +261,66 @@ fn drop_two_edge_verts(mesh: &mut Mesh, cands: &[VertId]) -> usize {
             break;
         }
     }
-    let gone: Vec<VertId> = cands.iter().copied().filter(|v| cand[v.index()]).collect();
-    if gone.is_empty() {
-        return 0;
-    }
-    let mut faces: Vec<u32> = gone
-        .iter()
-        .flat_map(|&v| mesh.vertex_faces(v).map(|f| f.0).collect::<Vec<_>>())
-        .collect();
-    faces.sort_unstable();
-    faces.dedup();
     // Each face: its loop minus the dropped vertices, and the corner
-    // half-edge of every kept vertex (for its corner values).
-    let plans: Vec<(u32, Vec<VertId>, Vec<u32>)> = faces
+    // half-edge of every kept vertex (for its corner values). A joined
+    // edge (across a run of dropped vertices) must not exist already nor be
+    // made twice in one direction (two runs between the same two vertices):
+    // the run's first vertex stays then, and the plans are made again.
+    let (gone, faces, plans) = loop {
+        let gone: Vec<VertId> = cands.iter().copied().filter(|v| cand[v.index()]).collect();
+        if gone.is_empty() {
+            return 0;
+        }
+        let mut faces: Vec<u32> = gone
+            .iter()
+            .flat_map(|&v| mesh.vertex_faces(v).map(|f| f.0).collect::<Vec<_>>())
+            .collect();
+        faces.sort_unstable();
+        faces.dedup();
+        let plans: Vec<(u32, Vec<VertId>, Vec<u32>)> = faces
+            .iter()
+            .map(|&f| {
+                let hs: Vec<u32> = mesh
+                    .face_halfedges(FaceId(f))
+                    .map(|h| h.0)
+                    .filter(|&h| !cand[mesh.he[h as usize].from as usize])
+                    .collect();
+                let vs = hs
+                    .iter()
+                    .map(|&h| VertId(mesh.he[h as usize].from))
+                    .collect();
+                (f, vs, hs)
+            })
+            .collect();
+        // (from, to, first dropped vertex) of every joined edge.
+        let mut joined: Vec<(u32, u32, u32)> = Vec::new();
+        for (_, _, hs) in &plans {
+            for (i, &h) in hs.iter().enumerate() {
+                let to = mesh.to_vertex(HalfEdgeId(h));
+                if cand[to.index()] {
+                    let w = mesh.he[hs[(i + 1) % hs.len()] as usize].from;
+                    joined.push((mesh.he[h as usize].from, w, to.0));
+                }
+            }
+        }
+        joined.sort_unstable();
+        let mut clash = false;
+        for (i, &(u, w, d)) in joined.iter().enumerate() {
+            let twice = i > 0 && joined[i - 1].0 == u && joined[i - 1].1 == w;
+            if twice || mesh.find_halfedge(VertId(u), VertId(w)).is_some() {
+                cand[d as usize] = false;
+                clash = true;
+            }
+        }
+        if !clash {
+            break (gone, faces, plans);
+        }
+    };
+    // The faces as they are, to put back if a rebuilt one is refused.
+    let originals: Vec<(u32, Vec<VertId>, Vec<u32>)> = faces
         .iter()
         .map(|&f| {
-            let hs: Vec<u32> = mesh
-                .face_halfedges(FaceId(f))
-                .map(|h| h.0)
-                .filter(|&h| !cand[mesh.he[h as usize].from as usize])
-                .collect();
+            let hs: Vec<u32> = mesh.face_halfedges(FaceId(f)).map(|h| h.0).collect();
             let vs = hs
                 .iter()
                 .map(|&h| VertId(mesh.he[h as usize].from))
@@ -291,18 +331,24 @@ fn drop_two_edge_verts(mesh: &mut Mesh, cands: &[VertId]) -> usize {
     for &f in &faces {
         mesh.delete_face(FaceId(f), false).expect("live face");
     }
-    for (f, vs, src) in plans {
-        let nf = mesh.add_face(&vs).expect("outline of kept vertices");
-        for (_, d) in &mut mesh.fattrs.layers {
-            d.copy_value(f as usize, nf.index());
-        }
-        let hs: Vec<u32> = mesh.face_halfedges(nf).map(|h| h.0).collect();
-        // add_face starts the loop at vs[0], like src.
-        for (h, s) in hs.into_iter().zip(src) {
-            if h != s {
-                for (_, d) in &mut mesh.cattrs.layers {
-                    d.copy_value(s as usize, h as usize);
+    let mut added = Vec::with_capacity(plans.len());
+    for (f, vs, src) in &plans {
+        match mesh.add_face(vs) {
+            Ok(nf) => {
+                copy_face_values(mesh, *f, nf, src);
+                added.push(nf);
+            }
+            Err(_) => {
+                // Not expected after the checks above: put the faces back
+                // as they were (new ids, same values) and drop nothing.
+                for nf in added {
+                    mesh.delete_face(nf, false).expect("just added");
                 }
+                for (f, vs, src) in &originals {
+                    let nf = mesh.add_face(vs).expect("the original outline");
+                    copy_face_values(mesh, *f, nf, src);
+                }
+                return 0;
             }
         }
     }
@@ -314,6 +360,22 @@ fn drop_two_edge_verts(mesh: &mut Mesh, cands: &[VertId]) -> usize {
         }
     }
     n
+}
+
+/// Copies face `f`'s face values onto `nf` and the corner values of the
+/// half-edges `src` onto `nf`'s corners (`nf`'s loop starts like `src`).
+fn copy_face_values(mesh: &mut Mesh, f: u32, nf: FaceId, src: &[u32]) {
+    for (_, d) in &mut mesh.fattrs.layers {
+        d.copy_value(f as usize, nf.index());
+    }
+    let hs: Vec<u32> = mesh.face_halfedges(nf).map(|h| h.0).collect();
+    for (h, &s) in hs.into_iter().zip(src) {
+        if h != s {
+            for (_, d) in &mut mesh.cattrs.layers {
+                d.copy_value(s as usize, h as usize);
+            }
+        }
+    }
 }
 
 /// Dissolves `verts` (see the module docs).

@@ -441,16 +441,52 @@ pub fn bridge_faces(
         return Err(BridgeError::Cuts);
     }
     let (ha, hb) = (oa[0], ob[0]);
-    let mut removed = 0;
-    for (members, _) in &regions {
-        for &f in members {
-            mesh.delete_face(f, true).expect("alive region face");
-            removed += 1;
+    // The region faces as they are (loop, corner half-edges), to put back
+    // if the band is refused; their inner vertices go only on success.
+    let saved: Vec<(FaceId, Vec<VertId>, Vec<HalfEdgeId>)> = regions
+        .iter()
+        .flat_map(|(members, _)| members.iter())
+        .map(|&f| {
+            let hs: Vec<HalfEdgeId> = mesh.face_halfedges(f).collect();
+            let vs = hs.iter().map(|&h| mesh.from_vertex(h)).collect();
+            (f, vs, hs)
+        })
+        .collect();
+    for (f, _, _) in &saved {
+        mesh.delete_face(*f, false).expect("alive region face");
+    }
+    match bridge_loops(mesh, ha, hb, opts) {
+        Ok(mut r) => {
+            for (_, vs, _) in &saved {
+                for &v in vs {
+                    if mesh.is_vertex_alive(v) && mesh.vertex_halfedge(v).is_none() {
+                        mesh.delete_isolated_vertex(v).expect("isolated");
+                    }
+                }
+            }
+            r.removed_faces = saved.len();
+            Ok(r)
+        }
+        Err(e) => {
+            // bridge_loops took back what it added: put the regions back
+            // (new face ids, the same values).
+            for (f, vs, hs) in &saved {
+                let nf = mesh.add_face(vs).expect("the original region face");
+                for (_, d) in &mut mesh.fattrs.layers {
+                    d.copy_value(f.index(), nf.index());
+                }
+                let nhs: Vec<HalfEdgeId> = mesh.face_halfedges(nf).collect();
+                for (h, s) in nhs.into_iter().zip(hs) {
+                    if h != *s {
+                        for (_, d) in &mut mesh.cattrs.layers {
+                            d.copy_value(s.index(), h.index());
+                        }
+                    }
+                }
+            }
+            Err(e)
         }
     }
-    let mut r = bridge_loops(mesh, ha, hb, opts)?;
-    r.removed_faces = removed;
-    Ok(r)
 }
 
 /// Faces [`bridge_faces`] leaves at most: the mesh's faces plus
