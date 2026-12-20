@@ -100,6 +100,9 @@ ttf-parser = { version = "0.25", default-features = false, features = ["std"], o
 # platform libm, whose last bits differ between native and wasm32
 # (determinism, §13).
 libm = "0.2"
+# Shewchuk's exact adaptive orientation predicates for ops::convex_hull
+# (MIT OR Apache-2.0, no dependencies).
+robust = "1.2"
 # MikkTSpace tangents for tangent-space normal bakes (Zlib AND (MIT OR
 # Apache-2.0)), the convention glTF and Blender use.
 bevy_mikktspace = { version = "1", default-features = false, features = ["std"], optional = true }

@@ -22,6 +22,7 @@
 //! | [`decimate`] | rebuilds the mesh as triangles (result maps vertices/faces) |
 //! | [`sweep`] | builds a new mesh (a profile swept along a path; pipes) |
 //! | [`revolve`] | builds a new mesh from a 2D profile (lathe), faces tagged |
+//! | [`convex_hull`] | builds a new mesh: the exact convex hull of points (Quickhull) |
 //! | [`loft`] | builds a new mesh skinning 2D cross-sections, faces tagged |
 //! | [`fit::shrinkwrap`] | moves vertices onto another surface (topology kept) |
 //! | [`fit::poke_through`] | read-only: where a garment and a body pass through each other |
@@ -67,6 +68,7 @@ pub mod fit;
     feature = "decimate"
 ))]
 pub mod garment;
+pub mod hull;
 mod inset;
 mod join;
 pub mod loft;
@@ -103,6 +105,7 @@ pub use corner_normals::{corner_normals, NormalMode};
 pub use decimate::{decimate, DecimateError, DecimateOptions, DecimateResult, DecimateTarget};
 pub use displace::{displace, fbm3, noise3, NoiseParams};
 pub use extrude::{extrude_faces, ExtrudeResult};
+pub use hull::{convex_hull, convex_hull_mesh_vertices, HullError, HullResult};
 pub use inset::{inset_faces, InsetError, InsetResult};
 pub use join::{join_meshes, JoinError};
 pub use loft::{loft, predict_loft_faces, LoftOptions, LoftSection, MAX_LOFT_POINTS};
