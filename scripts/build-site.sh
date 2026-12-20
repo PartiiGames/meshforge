@@ -7,7 +7,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 site=site
-board=bench-results/blender-568f752   # the board the numbers on index.html come from
+board=bench-results/blender-d298a96   # the board the numbers on index.html come from
 
 for f in docs/command-api.md docs/cli.md AGENTS.md SKILL.md docs/partii-runtime.md "$board/board.png"; do
   [ -f "$f" ] || { echo "build-site: missing $f" >&2; exit 1; }
