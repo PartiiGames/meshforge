@@ -29,7 +29,7 @@ def _input_path(params):
     d = os.environ.get("MESHFORGE_BENCH_INPUTS")
     if not d:
         raise RuntimeError("MESHFORGE_BENCH_INPUTS is not set: run meshforge-bench --write-inputs DIR first")
-    path = os.path.join(d, "weights_body_%s.mfw" % params.get("tier", "full"))
+    path = os.path.join(d, "weights_body_%s_s%d.mfw" % (params.get("tier", "full"), int(params.get("subdivide", 0))))
     if not os.path.exists(path):
         raise RuntimeError("%s not found (meshforge-bench --write-inputs)" % path)
     return path
@@ -69,8 +69,8 @@ def read_input(params):
     return pos, sizes, corners, names, rows
 
 
-def gen_weights_body(tier="full"):
-    pos, sizes, corners, _, _ = read_input({"tier": tier})
+def gen_weights_body(tier="full", subdivide=0):
+    pos, sizes, corners, _, _ = read_input({"tier": tier, "subdivide": subdivide})
     return pos, sizes, corners
 
 
@@ -164,7 +164,25 @@ class Clean(_WeightsOp):
 
 
 class Smooth(_WeightsOp):
-    impl = "bpy.ops.object.vertex_group_smooth (group_select_mode ALL, expand 0)"
+    """vertex_group_smooth acts on selected vertices and needs edit or
+    weight-paint mode: edit mode, every vertex selected (untimed)."""
+
+    impl = "bpy.ops.object.vertex_group_smooth (edit mode, all selected, group_select_mode ALL, expand 0)"
+
+    def prepare(self, i):
+        super().prepare(i)
+        bpy.ops.object.mode_set(mode="EDIT")
+        bpy.ops.mesh.select_mode(type="VERT")
+        bpy.ops.mesh.select_all(action="SELECT")
+
+    def dump(self, path):
+        bpy.ops.object.mode_set(mode="OBJECT")
+        super().dump(path)
+
+    def finish(self):
+        if self.obj.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        return super().finish()
 
     def call(self):
         return bpy.ops.object.vertex_group_smooth(group_select_mode="ALL",

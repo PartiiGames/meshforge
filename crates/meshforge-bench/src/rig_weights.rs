@@ -4,9 +4,11 @@
 //!
 //! `weights_body`: the CC0 MakeHuman body (`testdata/cc0/makehuman`, tier
 //! `body_<tier>.obj`) joined with its base layer (`shorts.obj`,
-//! `top.obj`), built into one mesh, weighted by `auto_weights` against
-//! `skeleton.txt` (default options), then every weight scaled by a
-//! per-(vertex, slot) factor in 0.6..1.4 so the sums are no longer 1.
+//! `top.obj`), built into one mesh, Catmull-Clark subdivided `subdivide`
+//! times (default 0), weighted by `auto_weights` against `skeleton.txt`
+//! (default options), then every weight scaled by a per-(vertex, slot)
+//! factor in 0.5..1.0 so the sums are no longer 1 (and no weight exceeds 1,
+//! which Blender's vertex groups would clamp).
 //! `--write-inputs` writes it once (`weights_body_<tier>.mfw`, untimed);
 //! both sides read that file. Numbers only: never rendered.
 
@@ -14,6 +16,7 @@ use crate::{timed, Input, Runner};
 use meshforge::skin_edit::{
     clean_weights, limit_weights, normalize_weights, smooth_weights, WeightEditReport,
 };
+use meshforge::ops::subdivide_catmull_clark;
 use meshforge::weights::{auto_weights_with, AutoWeightsOptions, TriMeshRef};
 use meshforge::{Influence, Mesh, Point3, Skeleton, SkinWeights};
 use serde_json::{json, Value};
@@ -32,7 +35,11 @@ const WEIGHTS_MAGIC: &[u8; 4] = b"MFWW";
 
 /// The input file's name for these params.
 pub fn input_name(p: &Value) -> String {
-    format!("weights_body_{}.mfw", p["tier"].as_str().unwrap_or("full"))
+    format!(
+        "weights_body_{}_s{}.mfw",
+        p["tier"].as_str().unwrap_or("full"),
+        p["subdivide"].as_u64().unwrap_or(0)
+    )
 }
 
 fn input_path(p: &Value) -> Result<PathBuf, String> {
@@ -117,6 +124,11 @@ fn build_body(root: &Path, p: &Value) -> Result<(Mesh, Vec<String>), String> {
     }
     let (mut m, _) = Mesh::from_triangles_with_report(&pos, &tri).map_err(|e| e.to_string())?;
     m.compact();
+    let levels = p["subdivide"].as_u64().unwrap_or(0) as u32;
+    if levels > 0 {
+        subdivide_catmull_clark(&mut m, levels);
+        m.compact();
+    }
     let skel_text = std::fs::read_to_string(d.join("skeleton.txt"))
         .map_err(|e| format!("{}: {e}", d.display()))?;
     let skel = load_skeleton(&skel_text)?;
@@ -136,9 +148,9 @@ fn build_body(root: &Path, p: &Value) -> Result<(Mesh, Vec<String>), String> {
         let mut row = Vec::with_capacity(4);
         for k in 0..4 {
             if wt[k] > 0.0 {
-                // A fixed factor in 0.6..1.4 per (vertex, slot).
+                // A fixed factor in 0.5..1.0 per (vertex, slot).
                 let h = ((v as u64 * 4 + k as u64).wrapping_mul(2654435761)) % (1 << 32);
-                let s = 0.6 + 0.8 * (h as f64 / 4294967296.0);
+                let s = 0.5 + 0.5 * (h as f64 / 4294967296.0);
                 row.push(Influence {
                     bone: j[k],
                     weight: (wt[k] as f64 * s) as f32,

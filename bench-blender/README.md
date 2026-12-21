@@ -1330,6 +1330,31 @@ crowd tiers).
 
 `machine.json` (written by the runner through Blender's Python): `hostname`, `os`, `kernel`, `os_release`, `machine`, `cpu_model`, `physical_cores`, `logical_cpus`, `performance_cores` (Mac), `ram_bytes`, `blender_version`, `blender_build_hash`, `python`.
 
+## Weight editing (`rig_weights_bench.py`, phase `rig-weights`)
+
+`weights_normalize_body`, `weights_limit_body`, `weights_clean_body` and
+`weights_smooth_body` time Blender's vertex-group operators
+(`bpy.ops.object.vertex_group_normalize_all`, `vertex_group_limit_total`,
+`vertex_group_clean`, `vertex_group_smooth`; every group, every vertex)
+against `meshforge::skin_edit` on the same weights. The input file
+(`weights_body_full_s1.mfw`, written once by `meshforge-bench
+--write-inputs`): the CC0 MakeHuman body joined with its base layer (shorts
+and top) as one mesh, Catmull-Clark subdivided once, weighted by
+`auto_weights` against `skeleton.txt`, every weight then scaled by a fixed
+factor in 0.5..1 so the sums are off 1 (no weight above 1: Blender's groups
+clamp). Blender builds its vertex groups from the file untimed (one group
+per joint, joint order); smooth runs in edit mode with every vertex
+selected (the operator's poll needs edit or weight-paint mode). Numbers
+only: the body is never rendered.
+
+Quality (`bench-quality`, from `<case>.weights.bin` on both sides): the
+largest and mean |weight difference| per (vertex, joint), a missing weight
+counting 0; per side the vertices whose weights do not sum to 1 (1e-4),
+influences per vertex and vertices whose joint sets differ. Normalize,
+limit and clean follow rules both sides document, so they are judged
+(match: 1e-5); smooth uses different formulas (ours: `(1 - factor) x own +
+factor x neighbour mean` per pass), so its difference is reported.
+
 ## Peak memory (every case, both sides)
 
 Memory is measured in a **separate, untimed pass**: after a case is timed,

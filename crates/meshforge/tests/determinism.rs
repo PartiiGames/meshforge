@@ -802,9 +802,9 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // native (rayon and no-rayon) and wasm32 (bench-weights --det-hash
     // under node), boat check run c1 at aa06806.
     ("anim/sample", 0xcbcddf5296e2a8a0, 0xcbcddf5296e2a8a0),
-    // Weight editing on the auto-weighted leg, then posed (pending: recorded
-    // from the boat run).
-    ("rig/weights", 0, 0),
+    // Weight editing on the auto-weighted leg, then posed (rig-weights;
+    // native with and without rayon and wasm32 agree).
+    ("rig/weights", 0xaf76120fcaffdc45, 0xaf76120fcaffdc45),
     // The cloth drape and a sheet hung from two pins: the same on native
     // and wasm32 (bench-weights --det-hash under node), with and without
     // rayon.

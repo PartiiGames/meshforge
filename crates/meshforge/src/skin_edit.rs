@@ -91,6 +91,13 @@ fn same_set(a: &[Influence], b: &[Influence]) -> bool {
     if a.len() != b.len() {
         return false;
     }
+    // Most edits keep the order: compare in place first.
+    if a.iter().zip(b).all(|(p, q)| p.bone == q.bone) {
+        return a
+            .iter()
+            .zip(b)
+            .all(|(p, q)| p.weight.to_bits() == q.weight.to_bits());
+    }
     let mut x = [Influence::default(); MAX_INFLUENCES];
     let mut y = [Influence::default(); MAX_INFLUENCES];
     x[..a.len()].copy_from_slice(a);
