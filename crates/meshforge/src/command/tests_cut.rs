@@ -393,3 +393,48 @@ fn bisect_and_dissolve_carry_a_shape_key_and_keep_sharp_edges() {
     check(&s, "joined", 2);
     assert!(half(&s, 0.0, 0.5));
 }
+
+#[test]
+fn dissolving_the_corner_of_a_sharp_triangle_reports_its_two_creases() {
+    // A triangulated 2 x 2 grid; one triangle at the centre vertex has all
+    // three edges sharp. Dissolving the centre merges its fan: the third
+    // side stays sharp, but the two creases through the centre are gone,
+    // and that side is not their join (it was an edge already).
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"grid","name":"g","nx":2,"ny":2,"size_x":2,"size_y":2}),
+    );
+    ok(&mut s, json!({"op":"triangulate","object":"g"}));
+    let (mid, c, d) = {
+        let m = &s.object("g").unwrap().mesh;
+        let mid = m
+            .vertices()
+            .find(|&v| m.position(v)[0] == 0.0 && m.position(v)[1] == 0.0)
+            .unwrap();
+        let f = m
+            .faces()
+            .find(|&f| m.face_vertices(f).any(|v| v == mid))
+            .unwrap();
+        let o: Vec<VertId> = m.face_vertices(f).filter(|&v| v != mid).collect();
+        assert_eq!(o.len(), 2, "a triangle");
+        (mid.index() as u32, o[0].index() as u32, o[1].index() as u32)
+    };
+    ok(
+        &mut s,
+        json!({"op":"mark_sharp","object":"g","edges":[[mid,c],[mid,d],[c,d]]}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"dissolve","object":"g","vertices":[mid]}),
+    );
+    let w = r["warnings"].to_string();
+    assert!(w.contains("dropped 2 of the 3 sharp edges"), "{r}");
+    let m = &s.object("g").unwrap().mesh;
+    assert_eq!(m.num_sharp(), 1);
+    let e = m
+        .find_halfedge(VertId::new(c), VertId::new(d))
+        .unwrap()
+        .edge();
+    assert!(m.is_sharp(e));
+}

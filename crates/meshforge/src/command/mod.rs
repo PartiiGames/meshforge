@@ -696,6 +696,10 @@ struct EditSnapshot {
     seam_pairs: Vec<(VertId, VertId)>,
     /// Sharp edges as vertex pairs with their end positions.
     sharp: Vec<SharpPair>,
+    /// Vertex pairs (lower id first) that were already joined by an edge
+    /// while both were sharp neighbours of one vertex: removing that
+    /// vertex does not make a new sharp edge between them.
+    sharp_spans: Vec<(VertId, VertId)>,
 }
 
 /// A sharp edge before an edit: its vertices and their positions.
@@ -703,7 +707,26 @@ type SharpPair = (VertId, VertId, Point3, Point3);
 
 impl EditSnapshot {
     fn capture(mesh: &Mesh) -> Self {
+        // For each vertex with exactly two sharp edges, whether its two
+        // sharp neighbours already share an edge.
+        let mut sharp_spans = Vec::new();
+        if mesh.has_sharp() {
+            for v in mesh.vertices() {
+                let mut ends = mesh
+                    .vertex_outgoing(v)
+                    .filter(|h| mesh.is_sharp(h.edge()))
+                    .map(|h| mesh.to_vertex(h));
+                if let (Some(x), Some(y), None) = (ends.next(), ends.next(), ends.next()) {
+                    if mesh.find_halfedge(x, y).is_some() {
+                        sharp_spans.push((x.min(y), x.max(y)));
+                    }
+                }
+            }
+            sharp_spans.sort_unstable();
+            sharp_spans.dedup();
+        }
         Self {
+            sharp_spans,
             slots: SlotSnapshot::capture(mesh),
             tags: tags::counts(mesh),
             seam_pairs: mesh.seam_edges().into_iter().map(|e| mesh.edge_vertices(e)).collect(),
@@ -1745,13 +1768,14 @@ impl Session {
         rule: tags::TagRule,
         mut outcome: edit_ops::OpOutcome,
     ) -> Result<CommandResult, CommandError> {
-        let EditSnapshot { slots: before, tags: tags_before, seam_pairs, sharp } = snapshot;
+        let EditSnapshot { slots: before, tags: tags_before, seam_pairs, sharp, sharp_spans } = snapshot;
         let o = self.obj_mut(idx);
         if !sharp.is_empty() && outcome.shading.is_none() {
             outcome.warnings.extend(carry_sharp(
                 op,
                 &mut o.mesh,
                 &sharp,
+                &sharp_spans,
                 &before.verts,
                 outcome.remap.as_ref(),
             ));
@@ -5027,12 +5051,14 @@ fn seam_drop_warning(
 /// op (loop cut, subdivide, bisect), whose ends are now joined by a chain
 /// of sharp edges through vertices the op added; and two sharp edges
 /// a-m, m-b whose middle vertex m the op removed (dissolve), now one
-/// sharp edge (or such a chain) a-b. `old_verts` is the vertex alive
-/// bitmap before the op.
+/// sharp edge (or such a chain) a-b that was not an edge before (`spans`
+/// lists the pairs that were). `old_verts` is the vertex alive bitmap
+/// before the op.
 fn carry_sharp(
     op: &str,
     m: &mut Mesh,
     before: &[SharpPair],
+    spans: &[(VertId, VertId)],
     old_verts: &[bool],
     remap: Option<&crate::mesh::Remap>,
 ) -> Option<String> {
@@ -5099,6 +5125,9 @@ fn carry_sharp(
     }
     for ends in lost_mid.values() {
         let joined = match ends.as_slice() {
+            // Not when the two ends were already an edge (a triangle's
+            // third side): that edge is not the join.
+            [x, y] if spans.binary_search(&((*x).min(*y), (*x).max(*y))).is_ok() => false,
             [x, y] => match (map(m, *x), map(m, *y)) {
                 (Some(x), Some(y)) => {
                     m.find_halfedge(x, y).is_some_and(|h| m.is_sharp(h.edge()))

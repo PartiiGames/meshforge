@@ -289,9 +289,9 @@ pub fn grid_fill(
                 (s0, (1.0 - u) * 0.5),
                 (s1, u * 0.5),
             ];
-            // Float vertex layers (shape-key offsets among them): the same
-            // Coons weights as the position, so a key that moves the
-            // boundary moves the inside with it.
+            // Shape-key offsets: the same Coons weights as the position,
+            // so a key that moves the rim moves the inside with it. Other
+            // layers keep the convex blend (a mask stays in 0..=1).
             let coons = [
                 (b0, 1.0 - w),
                 (b1, w),
@@ -302,8 +302,10 @@ pub fn grid_fill(
                 (c01, -(1.0 - u) * w),
                 (c11, -u * w),
             ];
-            for (_, d) in &mut mesh.vattrs.layers {
-                if coons_value(d, &coons, m as usize) {
+            for (name, d) in &mut mesh.vattrs.layers {
+                if name.starts_with(crate::shape_keys::LAYER_PREFIX)
+                    && coons_value(d, &coons, m as usize)
+                {
                     continue;
                 }
                 let mut acc = 0.0f32;
