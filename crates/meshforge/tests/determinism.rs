@@ -819,8 +819,10 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // without rayon.
     ("edit/ops", 0x855cd7057845b523, 0x855cd7057845b523),
     // Live boolean modifiers (bevel, boolean with an arrayed operand,
-    // subdivide; union, mirror, subdivide), operands moved after adding.
-    ("modifiers/boolean", 0, 0),
+    // subdivide; union, mirror, subdivide), operands moved after adding:
+    // native (rayon and no-rayon) and wasm32 measured equal (bench-weights
+    // --det-hash under node, boat bx_6jtv8yvu at 6aaecce).
+    ("modifiers/boolean", 0x59bc394f3e4e0e24, 0x59bc394f3e4e0e24),
 ];
 
 fn expected(name: &str) -> Option<u64> {

@@ -330,7 +330,16 @@ Two cases (`"phase": "mod-boolean"`, op `modifier_stack`). The Blender side is `
 
 Quality: the default geometry check (Hausdorff and mean distance, normals, closed/manifold, volume) on the evaluated host mesh. Tolerances fixed before the first run: Hausdorff 0.1 % of the bounding-box diagonal, normal mean 1°. Face counts differ where the two booleans triangulate cut faces differently.
 
-RESULTS_PLACEHOLDER
+### Results (boat.dev default VM bx_pg3kstfz, 4 vCPU AMD EPYC, kernel 7.0.0-44, Blender 5.0.1, 4 threads, branch `mod-boolean` at 6aaecce; 3 rounds, alternating which side runs first; 1-minute load 0.88 at timing start, 1.24 at the end)
+
+Median of the three round medians (ms); speed-up = Blender / meshforge; memory = peak extra resident memory of the evaluation (KiB, median of the rounds, one child process per side).
+
+| case | Blender ms | meshforge ms | speed-up | memory Blender / ours (KiB) | faces Blender / ours | quality (ours vs Blender) |
+|---|---|---|---|---|---|---|
+| `modstack_sheet_16` | 128.4 | 26.7 | 4.8x | 66,080 / 27,704 | 18,204 / 19,620 | match: H 1.3e-5 %, mean 3.1e-7 %, normals 0.01° mean (0.04° max), no flipped faces; closed both, volume equal to 3e-8 |
+| `modstack_sheet_40` | 493.5 | 113.2 | 4.4x | 267,488 / 120,336 | 89,281 / 91,804 | match: H 1.3e-5 %, mean 3.2e-7 %, normals 0.01° mean (0.04° max), no flipped faces; closed both, volume equal to 3e-8 |
+
+The shapes are the same to float precision; the counts differ only in how the two booleans split the cut faces (ours triangulates cut faces, Blender's Exact solver keeps n-gons). Per-round medians: `modstack_sheet_16` ours 28.5 / 26.7 / 22.3, Blender 128.4 / 138.6 / 125.4; `modstack_sheet_40` ours 113.2 / 111.4 / 124.9, Blender 534.3 / 484.7 / 493.5. Logs: modelii workspace `bench-runs/wave3/mod-boolean/b1.log`.
 
 ## Cloth (parity wave): hanging, sphere drape, Cusick, table cloth
 

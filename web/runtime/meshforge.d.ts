@@ -3699,6 +3699,16 @@ declare module "meshforge" {
     /** Close boundaries with rim quads. Default true. */
     fill_rim?: boolean;
   }
+  /** Live boolean with another object, read as it is now (its own modifiers applied); both closed. A missing or open operand: the stage passes its input through with an error. */
+  export interface BooleanModifier {
+    type: "boolean";
+    /** Run this modifier. Default true. */
+    enabled?: boolean;
+    /** The operand object (not this one; no cycles). Renaming it updates this. */
+    with: string;
+    /** union, difference (this minus with) or intersection. */
+    mode: "union" | "difference" | "intersection";
+  }
   /** A modifier object (see add_modifier). */
   export type Modifier =
     | SubdivideModifier
@@ -3707,7 +3717,8 @@ declare module "meshforge" {
     | MergeModifier
     | TransformModifier
     | ArrayModifier
-    | SolidifyModifier;
+    | SolidifyModifier
+    | BooleanModifier;
   /** Some keys of a modifier (set_modifier): its type's fields and "enabled". */
   export type ModifierKeys = { enabled?: boolean; [key: string]: unknown };
   /** The value of select's "select": exactly one key plus that key's options. */
