@@ -27,7 +27,7 @@
 //! [`TrisToQuadsOptions::face_threshold_deg`], the quad is strictly convex
 //! in its own plane, its worst corner is within
 //! [`TrisToQuadsOptions::shape_threshold_deg`] of a right angle, and no
-//! respected delimiter (seam, sharp corner normals, material, UVs, colours)
+//! respected delimiter (seam, sharp corner normals or sharp edge, material, UVs, colours)
 //! separates the two triangles.
 //!
 //! Both ops leave the mesh untouched (handles stay valid) when there is
@@ -100,9 +100,9 @@ pub struct TrisToQuadsOptions {
     pub respect_uvs: bool,
     /// Keep pairs apart across marked seams (default true).
     pub respect_seams: bool,
-    /// Keep pairs apart whose corner `normal` values differ across the
-    /// shared edge, i.e. a sharp edge (default true; no effect without a
-    /// corner `normal` layer).
+    /// Keep pairs apart across a hard shading edge (default true): a
+    /// marked sharp edge, a flat face next to a smooth one, or corner
+    /// `normal` values that differ across the shared edge.
     pub respect_sharp: bool,
     /// Keep pairs apart whose face `material` differs (default true).
     pub respect_materials: bool,
@@ -301,6 +301,12 @@ pub fn tris_to_quads(
             continue;
         }
         if opts.respect_seams && mesh.is_seam(e) {
+            continue;
+        }
+        // Sharp edges and flat-vs-smooth faces are hard shading edges too.
+        if opts.respect_sharp
+            && (mesh.is_sharp(e) || crate::ops::is_flat(mesh, lo) != crate::ops::is_flat(mesh, hi))
+        {
             continue;
         }
         if let Some(m) = mat {

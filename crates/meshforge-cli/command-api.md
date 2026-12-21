@@ -150,7 +150,7 @@ opting out; the Rust and JS `Session` APIs stay full by default). Then:
   non-empty), `closed`, `warnings`,
   `renumbered`, and the payload the command
   exists for: `query`, `uv`, `edges` (bevel), `limits`, `checkpoints`, `import`, `points`, `path_length`,
-  `text`, `font`, `material`, `assigned_faces`, `tagged_faces`, `fit`, `snap`, `poke_through`, `hull`, `glb_bytes`, `stl_bytes`,
+  `text`, `font`, `material`, `assigned_faces`, `tagged_faces`, `fit`, `snap`, `poke_through`, `hull`, `shading`, `glb_bytes`, `stl_bytes`,
   `path`, `stats` (`export_glb` only), `reverted`, `reapplied`.
   `glb_base64` and `stl_base64` read `"elided: reply full"`: ask with
   `"reply":"full"` for the bytes `face_groups` (sweep, pipe, revolve, loft) is
@@ -625,8 +625,8 @@ pairs first (Blender's Tris to Quads): `faces`, else the face selection,
 else all. A pair joins when the angle between its normals is at most
 `face_threshold_deg` (40) and every corner of the quad is within
 `shape_threshold_deg` (40) of 90 degrees. Pairs are kept apart across UV
-seams (`seams`, default true), hard edges of stored normals (`sharp`,
-true), different materials (`materials`, true), and, when asked, where
+seams (`seams`, default true), hard shading edges (`sharp`, true: marked
+sharp edges, flat next to smooth faces, hard edges of stored normals), different materials (`materials`, true), and, when asked, where
 `uv0` (`uvs`, false) or vertex colours (`colors`, false) differ. Warns
 when nothing joined.
 

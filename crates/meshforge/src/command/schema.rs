@@ -2070,7 +2070,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("face_threshold_deg", "number", "Largest angle between the two normals.").def("40").range(0.0, 180.0),
             Field::opt("shape_threshold_deg", "number", "Largest quad corner deviation from 90 degrees.").def("40").range(0.0, 180.0),
             Field::opt("seams", "bool", "Do not join across UV seams.").def("true"),
-            Field::opt("sharp", "bool", "Do not join across hard edges of stored normals.").def("true"),
+            Field::opt("sharp", "bool", "Do not join across hard shading edges: sharp edges, flat next to smooth faces, hard edges of stored normals.").def("true"),
             Field::opt("materials", "bool", "Do not join faces of different materials.").def("true"),
             Field::opt("uvs", "bool", "Do not join where uv0 differs across the edge.").def("false"),
             Field::opt("colors", "bool", "Do not join where vertex colours differ across the edge.").def("false"),

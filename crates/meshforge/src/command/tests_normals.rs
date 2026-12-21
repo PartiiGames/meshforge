@@ -810,3 +810,91 @@ fn transfer_and_recalculate_have_budget_arms() {
     // Recalculate keeps the count: never refused, even over the limit.
     ok(&mut s, json!({"op":"recalculate_normals","object":"big"}));
 }
+
+/// `separate` rebuilds its parts outside the edit path: each part keeps
+/// its sharp edges.
+#[test]
+fn separate_keeps_sharp_edges() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"a"}));
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"b","center":[3,0,0]}),
+    );
+    ok(&mut s, json!({"op":"join","objects":["a","b"],"name":"pair"}));
+    ok(&mut s, json!({"op":"shade_smooth","object":"pair"}));
+    let r = ok(&mut s, json!({"op":"mark_sharp","object":"pair","angle_deg":30}));
+    assert_eq!(r["shading"]["sharp_edges"], 24, "{r}");
+    ok(&mut s, json!({"op":"separate","object":"pair","by":"loose"}));
+    assert_eq!(mesh_of(&s, "pair").num_sharp(), 12);
+    assert_eq!(mesh_of(&s, "pair.1").num_sharp(), 12);
+}
+
+/// `tris_to_quads` (`sharp`, default true) keeps pairs apart across sharp
+/// edges and between a flat and a smooth face; `sharp: false` joins them.
+#[test]
+fn tris_to_quads_respects_sharp_edges_and_flat_faces() {
+    let tri_grid = |s: &mut Session| {
+        ok(
+            s,
+            json!({"op":"create_primitive","kind":"grid","name":"g","nx":4,"ny":4}),
+        );
+        ok(s, json!({"op":"triangulate","object":"g"}));
+        ok(s, json!({"op":"shade_smooth","object":"g"}));
+        assert_eq!(mesh_of(s, "g").num_faces(), 32);
+    };
+    // Every interior edge sharp: nothing joins.
+    let mut s = Session::new();
+    tri_grid(&mut s);
+    let m = mesh_of(&s, "g");
+    let pairs: Vec<[u32; 2]> = m
+        .edges()
+        .filter(|&e| m.face(e.halfedge(0)).is_some() && m.face(e.halfedge(1)).is_some())
+        .map(|e| {
+            let (a, b) = m.edge_vertices(e);
+            [a.raw(), b.raw()]
+        })
+        .collect();
+    ok(&mut s, json!({"op":"mark_sharp","object":"g","edges":pairs}));
+    ok(&mut s, json!({"op":"tris_to_quads","object":"g"}));
+    assert_eq!(mesh_of(&s, "g").num_faces(), 32, "sharp edges kept apart");
+    ok(&mut s, json!({"op":"undo"}));
+    ok(&mut s, json!({"op":"tris_to_quads","object":"g","sharp":false}));
+    assert_eq!(mesh_of(&s, "g").num_faces(), 16, "joined when asked");
+    // Flat and smooth faces in a checkerboard (the triangle adjacency is
+    // two-coloured): every neighbouring pair differs, nothing joins.
+    let mut s = Session::new();
+    tri_grid(&mut s);
+    let m = mesh_of(&s, "g");
+    let mut colour = vec![u8::MAX; m.face_slots()];
+    let f0 = m.faces().next().unwrap();
+    colour[f0.index()] = 0;
+    let mut stack = vec![f0];
+    while let Some(f) = stack.pop() {
+        for h in m.face_halfedges(f) {
+            if let Some(g) = m.face(h.twin()) {
+                if colour[g.index()] == u8::MAX {
+                    colour[g.index()] = 1 - colour[f.index()];
+                    stack.push(g);
+                }
+                assert_ne!(colour[g.index()], colour[f.index()], "two-coloured");
+            }
+        }
+    }
+    let flat: Vec<u32> = m.faces().filter(|f| colour[f.index()] == 0).map(|f| f.raw()).collect();
+    ok(&mut s, json!({"op":"shade_flat","object":"g","faces":flat}));
+    ok(&mut s, json!({"op":"tris_to_quads","object":"g"}));
+    assert_eq!(mesh_of(&s, "g").num_faces(), 32, "flat and smooth kept apart");
+}
+
+/// Brief replies keep the shading result.
+#[test]
+fn brief_reply_keeps_shading() {
+    let mut s = Session::new();
+    boxed(&mut s);
+    let out: Value = serde_json::from_str(
+        &s.apply_json(&json!({"op":"shade_flat","object":"box","reply":"brief"}).to_string()),
+    )
+    .unwrap();
+    assert!(out.to_string().contains("flat_faces"), "{out}");
+}

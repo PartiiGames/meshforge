@@ -3169,7 +3169,7 @@ declare module "meshforge" {
     shape_threshold_deg?: number;
     /** Do not join across UV seams. Default true. */
     seams?: boolean;
-    /** Do not join across hard edges of stored normals. Default true. */
+    /** Do not join across hard shading edges: sharp edges, flat next to smooth faces, hard edges of stored normals. Default true. */
     sharp?: boolean;
     /** Do not join faces of different materials. Default true. */
     materials?: boolean;

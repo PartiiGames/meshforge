@@ -301,7 +301,7 @@ opting out; the Rust and JS <code>Session</code> APIs stay full by default). The
 non-empty), <code>closed</code>, <code>warnings</code>,
 <code>renumbered</code>, and the payload the command
 exists for: <code>query</code>, <code>uv</code>, <code>edges</code> (bevel), <code>limits</code>, <code>checkpoints</code>, <code>import</code>, <code>points</code>, <code>path_length</code>,
-<code>text</code>, <code>font</code>, <code>material</code>, <code>assigned_faces</code>, <code>tagged_faces</code>, <code>fit</code>, <code>snap</code>, <code>poke_through</code>, <code>hull</code>, <code>glb_bytes</code>, <code>stl_bytes</code>,
+<code>text</code>, <code>font</code>, <code>material</code>, <code>assigned_faces</code>, <code>tagged_faces</code>, <code>fit</code>, <code>snap</code>, <code>poke_through</code>, <code>hull</code>, <code>shading</code>, <code>glb_bytes</code>, <code>stl_bytes</code>,
 <code>path</code>, <code>stats</code> (<code>export_glb</code> only), <code>reverted</code>, <code>reapplied</code>.
 <code>glb_base64</code> and <code>stl_base64</code> read <code>"elided: reply full"</code>: ask with
 <code>"reply":"full"</code> for the bytes <code>face_groups</code> (sweep, pipe, revolve, loft) is
@@ -636,8 +636,8 @@ pairs first (Blender's Tris to Quads): <code>faces</code>, else the face selecti
 else all. A pair joins when the angle between its normals is at most
 <code>face_threshold_deg</code> (40) and every corner of the quad is within
 <code>shape_threshold_deg</code> (40) of 90 degrees. Pairs are kept apart across UV
-seams (<code>seams</code>, default true), hard edges of stored normals (<code>sharp</code>,
-true), different materials (<code>materials</code>, true), and, when asked, where
+seams (<code>seams</code>, default true), hard shading edges (<code>sharp</code>, true: marked
+sharp edges, flat next to smooth faces, hard edges of stored normals), different materials (<code>materials</code>, true), and, when asked, where
 <code>uv0</code> (<code>uvs</code>, false) or vertex colours (<code>colors</code>, false) differ. Warns
 when nothing joined.</p>
 <pre><code>{"op":"tris_to_quads","object":"post","face_threshold_deg":20}</code></pre>
