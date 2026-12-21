@@ -13,6 +13,23 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- **UV memory** (`uv::unwrap`, `uv::lightmap_pack`): less peak memory, the
+  same UVs bit for bit (17 UV bench cases compared with main at 1 and 4
+  threads). The packer writes packed UVs into the charts' own arrays (no
+  second copy per chart); `lightmap_pack` with `faces: true` packs from flat
+  per-face arrays with shared triangle fans and boundary rings (no small
+  vectors per face); a chart frees its wedge positions and boundary loops
+  once it is laid out (positions are rebuilt from the mesh for the flip
+  count; charts that pinned corners will re-flatten keep them); wedge
+  positions are allocated to their exact count; project mode keeps the
+  per-triangle normals only while it makes the charts; patch segmentation
+  keeps no per-face perimeters or centroids; and the box packer keeps its
+  best width instead of a copy of its placements. Bench memory (extra peak
+  RSS during the op, one default boat VM, 4 threads, main 8a0a8fc to
+  6a964ff): `uv_lightmap_pack_faces` 32.0 to 10.5 MiB, `uv_project_pack`
+  10.2 to 8.7 MiB, `uv_project_body` 5.3 to 4.1 MiB; the auto-unwrap rows
+  are within noise (their peak is the concurrent LSCM factorizations and
+  the segmentation, unchanged).
 - **`bisect`** (command, `ops::bisect`): cut an object along a plane, like
   Blender's Bisect: crossing edges and faces are split on the plane (UVs,
   colours and skin weights interpolated), `clear_inner` / `clear_outer`
