@@ -1295,12 +1295,43 @@ fn par_map_owned<T, R>(v: Vec<T>, f: impl Fn(T) -> R) -> Vec<R> {
 pub(crate) fn par_map<T, R>(v: &[T], f: impl Fn(&T) -> R) -> Vec<R> {
     v.iter().map(f).collect()
 }
-/// `par_map` with one task per item (for few, uneven items: the pool
-/// takes them in order instead of splitting the slice in halves).
+/// `par_map` with one task per item, for few, uneven items: each pool
+/// thread takes the next item in slice order as soon as it is free (so
+/// items sorted largest first start largest first; splitting the slice
+/// in halves could leave the two largest to one thread, one after the
+/// other). Results come back in slice order.
 #[cfg(feature = "rayon")]
 fn par_map_each<T: Sync, R: Send>(v: &[T], f: impl Fn(&T) -> R + Sync + Send) -> Vec<R> {
     use rayon::prelude::*;
-    v.par_iter().with_max_len(1).map(f).collect()
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let n = v.len();
+    let workers = rayon::current_num_threads().min(n);
+    if workers <= 1 {
+        return v.iter().map(f).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let parts: Vec<Vec<(usize, R)>> = (0..workers)
+        .into_par_iter()
+        .with_max_len(1)
+        .map(|_| {
+            let mut out = Vec::new();
+            loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                if i >= n {
+                    break out;
+                }
+                out.push((i, f(&v[i])));
+            }
+        })
+        .collect();
+    let mut slots: Vec<Option<R>> = (0..n).map(|_| None).collect();
+    for (i, r) in parts.into_iter().flatten() {
+        slots[i] = Some(r);
+    }
+    slots
+        .into_iter()
+        .map(|r| r.expect("every item mapped once"))
+        .collect()
 }
 #[cfg(not(feature = "rayon"))]
 fn par_map_each<T, R>(v: &[T], f: impl Fn(&T) -> R) -> Vec<R> {
