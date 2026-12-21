@@ -247,6 +247,19 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
     ),
     ("place", &["place", "align", "check_contacts"]),
     (
+        "anim",
+        &[
+            "shape_key_add",
+            "shape_key_set",
+            "shape_key_apply",
+            "shape_key_remove",
+            "shape_key_mirror",
+            "keyframe",
+            "sample_action",
+            "delete_action",
+        ],
+    ),
+    (
         "modifiers",
         &[
             "add_modifier",

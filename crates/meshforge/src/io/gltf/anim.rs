@@ -273,7 +273,7 @@ pub(super) fn morph_targets(
         }
         match source {
             NormalSource::Mode(md) => {
-                let c = crate::ops::corner_normals(&sm, *md);
+                let c = crate::ops::shaded_corner_normals(&sm, *md);
                 (0..n)
                     .map(|o| {
                         let h = corner_src[o];

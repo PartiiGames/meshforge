@@ -575,6 +575,29 @@ impl Session {
                         ..Default::default()
                     })
                 })?;
+                // Shape keys: the hull's vertices are new, so the whole hull
+                // drops the object's keys; a partial hull keeps them on the
+                // rest (the hull part gets zero offsets).
+                let ob = self.obj_mut(idx);
+                if !ob.shape_keys.is_empty() {
+                    if chosen.is_none() {
+                        let names: Vec<String> =
+                            ob.shape_keys.drain(..).map(|k| k.name).collect();
+                        for n in &names {
+                            crate::shape_keys::remove_offsets(&mut ob.mesh, n);
+                        }
+                        res.warnings.push(format!(
+                            "convex_hull: the hull replaced every vertex, so the object's {} shape key(s) were removed ({})",
+                            names.len(),
+                            names.join(", ")
+                        ));
+                    } else {
+                        res.warnings.push(
+                            "convex_hull: the hull part does not follow the object's shape keys (its offsets are zero); the rest keeps them"
+                                .to_string(),
+                        );
+                    }
+                }
                 info.object = object;
                 res.hull = Some(info);
                 Ok(res)

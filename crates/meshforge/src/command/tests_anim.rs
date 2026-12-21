@@ -1564,3 +1564,85 @@ fn join_and_separate_keep_keys_and_sharp_edges() {
     check(&s, "j", 1);
     check(&s, "j.1", 1);
 }
+
+/// A zero key on an object with sharp edges or flat faces writes zero
+/// NORMAL deltas: the key's normals use the same shading as the basis.
+#[test]
+fn zero_key_on_shaded_object_has_zero_normal_deltas() {
+    for flat in [false, true] {
+        let mut s = Session::new();
+        ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"a"}));
+        ok(&mut s, json!({"op":"subdivide","object":"a","levels":1}));
+        ok(&mut s, json!({"op":"shade_smooth","object":"a"}));
+        if flat {
+            ok(&mut s, json!({"op":"shade_flat","object":"a","faces":[0,1,2]}));
+        } else {
+            ok(&mut s, json!({"op":"mark_sharp","object":"a","angle_deg":30}));
+        }
+        ok(&mut s, json!({"op":"shape_key_add","object":"a","name":"zero"}));
+        for normals in ["object", "smooth", "auto"] {
+            let r = ok(&mut s, json!({"op":"export_glb","objects":["a"],"normals":normals}));
+            let j = glb_json(r["glb_base64"].as_str().unwrap());
+            for p in j["meshes"][0]["primitives"].as_array().unwrap() {
+                let acc = &j["accessors"][p["targets"][0]["NORMAL"].as_u64().unwrap() as usize];
+                assert!(
+                    acc.get("bufferView").is_none() && acc.get("sparse").is_none(),
+                    "flat {flat} normals {normals}: {acc}"
+                );
+            }
+        }
+    }
+}
+
+/// Spin turns each copy's shape-key offsets with it: a radial key on the
+/// profile stays radial on every ring, so the far ring of a half turn
+/// points the other way.
+#[test]
+fn spin_turns_shape_key_offsets() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"create_primitive","kind":"grid","name":"g","center":[1.5,0,0]}));
+    ok(&mut s, json!({"op":"duplicate","object":"g","name":"t","translate":[0.25,0,0]}));
+    ok(&mut s, json!({"op":"shape_key_add","object":"g","name":"out","from_object":"t"}));
+    ok(&mut s, json!({"op":"spin","object":"g","angle_deg":180,"steps":6}));
+    let o = s.object("g").unwrap();
+    let d = crate::shape_keys::offsets(&o.mesh, "out").unwrap();
+    let mut far = 0;
+    for v in o.mesh.vertices() {
+        let p = o.mesh.position(v);
+        let r = (p[0] * p[0] + p[2] * p[2]).sqrt();
+        let want = [0.25 * p[0] / r, 0.0, 0.25 * p[2] / r];
+        assert!(max_delta(&[d[v.index()]], &[want]) < 1e-5, "{p:?}: {:?}", d[v.index()]);
+        if p[0] < -0.5 {
+            far += 1;
+            assert!(d[v.index()][0] < -0.24, "{p:?}: {:?}", d[v.index()]);
+        }
+    }
+    assert!(far >= 4, "{far}");
+}
+
+/// convex_hull: replacing the whole object drops its shape keys with a
+/// warning (undo brings them back); a partial hull keeps them and warns
+/// that the hull part has zero offsets.
+#[test]
+fn convex_hull_and_shape_keys() {
+    let mut s = sphere_pair();
+    ok(&mut s, json!({"op":"shape_key_add","object":"a","name":"up","from_object":"b"}));
+    let r = ok(&mut s, json!({"op":"convex_hull","object":"a","reply":"full"}));
+    assert!(r["warnings"].to_string().contains("were removed"), "{r}");
+    let o = s.object("a").unwrap();
+    assert!(o.shape_keys().is_empty());
+    assert!(!crate::shape_keys::has_offsets(&o.mesh));
+    ok(&mut s, json!({"op":"undo"}));
+    assert_eq!(s.object("a").unwrap().shape_keys().len(), 1);
+    let ids: Vec<u32> = (0..30).collect();
+    let r = ok(
+        &mut s,
+        json!({"op":"convex_hull","object":"a","vertices":ids,"reply":"full"}),
+    );
+    assert!(r["warnings"].to_string().contains("does not follow"), "{r}");
+    let o = s.object("a").unwrap();
+    assert_eq!(o.shape_keys().len(), 1);
+    let d = crate::shape_keys::offsets(&o.mesh, "up").unwrap();
+    assert_eq!(d.len(), o.mesh.vertex_slots());
+    assert!(d.iter().any(|x| *x != [0.0; 3]));
+}
