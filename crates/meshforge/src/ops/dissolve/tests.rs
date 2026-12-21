@@ -280,11 +280,13 @@ fn half_the_corners_of_a_huge_ngon_dissolve_in_linear_time() {
     m.validate().unwrap();
     assert_eq!(r.removed_vertices, 25_000);
     assert_eq!(r.skipped, 0);
-    assert_eq!(r.faces.len(), 1);
+    // Only merged fans are listed in `faces`; the rebuilt n-gon is not.
+    assert!(r.faces.is_empty());
     assert_eq!(m.num_faces(), 1);
     assert_eq!(m.num_vertices(), 25_000);
     // The kept loop is the even vertices in their old order.
-    let mut vs: Vec<u32> = m.face_vertices(r.faces[0]).map(|v| v.0).collect();
+    let f = m.faces().next().unwrap();
+    let mut vs: Vec<u32> = m.face_vertices(f).map(|v| v.0).collect();
     let at = vs.iter().position(|&v| v == 0).unwrap();
     vs.rotate_left(at);
     assert!(vs.iter().copied().eq((0..n).step_by(2)));

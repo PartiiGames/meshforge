@@ -13,6 +13,26 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- **Dissolve of many two-edge vertices is linear** (`dissolve` with
+  vertices, `ops::dissolve_verts`, the straight-vertex step of
+  `limited_dissolve`): the check that every face keeps 3 corners visited
+  a face once per candidate vertex on it and walked the whole face each
+  time, so dissolving half the corners of a 50000-gon took about 1.25e9
+  corner visits. Each face around the candidates is now checked once (one
+  pass, which gives the same result as the old repeat-until-stable
+  loop). `Mesh::add_face` checks loops over 32 corners for a repeated
+  vertex by sorting a copy instead of scanning every earlier corner (the
+  same error, and the same first repeat, as before). Results are the same
+  bit for bit: element ids, loop order, positions and the counts in
+  `DissolveResult` match main on every timed case, and the pinned edit
+  hashes hold. Paired timing, both builds in one default 4 vCPU boat VM
+  (main 0d8d3ab against this change, median of 3 runs, two rounds): half
+  the corners of a 20000 / 50000 / 100000-gon 387 / 2399 / 9882 ms to
+  0.7 / 1.7 / 3.3 ms; a 20000-gon down to a triangle 742 to 0.6 ms;
+  every corner of a 50000-gon asked for (nothing can go) 4749 to 1.0 ms;
+  9279 two-edge vertices between merged 8 x 8 blocks of a 400 x 400 grid
+  11.7 to 6.5 ms; `limited_dissolve` of a flat 500 x 500 grid 57.0 to
+  48.4 ms.
 - **UV segmentation memory** (`uv::unwrap` auto charts, `uv::lightmap_pack`
   with auto islands): slimmer segmentation tables, the same UVs bit for bit
   (17 UV bench cases compared with main at 1 and 4 threads, native). Face
