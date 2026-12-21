@@ -333,14 +333,14 @@ fn boolean_modifier_budget_counts_the_operand() {
 fn doc_example_runs() {
     let mut s = Session::new();
     let out = s.apply_json(r#"[
-  {"op":"create_primitive","kind":"cube","name":"plate","size":[2,0.2,1]},
-  {"op":"create_primitive","kind":"cylinder","name":"drill","radius":0.15,"height":1,"center":[0.5,0,0]},
-  {"op":"add_modifier","object":"plate","modifier":{"type":"boolean","with":"drill","mode":"difference"}},
-  {"op":"add_modifier","object":"plate","modifier":{"type":"bevel","width":0.02,"angle_deg":30}},
-  {"op":"transform","object":"drill","target":"object","translate":[0.2,0,0]}
+  {"op":"create_primitive","kind":"cube","name":"bracket","size":[2,0.2,1]},
+  {"op":"create_primitive","kind":"cylinder","name":"bore","radius":0.15,"height":1,"center":[0.5,0,0]},
+  {"op":"add_modifier","object":"bracket","modifier":{"type":"boolean","with":"bore","mode":"difference"}},
+  {"op":"add_modifier","object":"bracket","modifier":{"type":"bevel","width":0.02,"angle_deg":30}},
+  {"op":"transform","object":"bore","target":"object","translate":[0.2,0,0]}
 ]"#);
     assert!(out.contains(r#""ok":true"#), "{out}");
-    let p = s.object("plate").unwrap();
+    let p = s.object("bracket").unwrap();
     let info = p.modifiers_info();
     assert!(info.stages.iter().all(|st| st.error.is_none()), "{:?}", info.stages);
     let ev = p.evaluated();

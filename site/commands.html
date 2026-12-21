@@ -860,11 +860,11 @@ with <code>export_glb</code>'s <code>objects</code>.</li>
 the <code>boolean</code> command.</li>
 </ul>
 <pre><code>[
-  {"op":"create_primitive","kind":"cube","name":"plate","size":[2,0.2,1]},
-  {"op":"create_primitive","kind":"cylinder","name":"drill","radius":0.15,"height":1,"center":[0.5,0,0]},
-  {"op":"add_modifier","object":"plate","modifier":{"type":"boolean","with":"drill","mode":"difference"}},
-  {"op":"add_modifier","object":"plate","modifier":{"type":"bevel","width":0.02,"angle_deg":30}},
-  {"op":"transform","object":"drill","target":"object","translate":[0.2,0,0]}
+  {"op":"create_primitive","kind":"cube","name":"bracket","size":[2,0.2,1]},
+  {"op":"create_primitive","kind":"cylinder","name":"bore","radius":0.15,"height":1,"center":[0.5,0,0]},
+  {"op":"add_modifier","object":"bracket","modifier":{"type":"boolean","with":"bore","mode":"difference"}},
+  {"op":"add_modifier","object":"bracket","modifier":{"type":"bevel","width":0.02,"angle_deg":30}},
+  {"op":"transform","object":"bore","target":"object","translate":[0.2,0,0]}
 ]</code></pre>
 <p>Modifier commands return <code>modifiers</code>: <code>stack</code> (the definitions; pass them
 to <code>set_modifiers</code> to restore the stack later), <code>stages</code> (per modifier:

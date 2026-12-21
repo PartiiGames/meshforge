@@ -318,6 +318,20 @@ Median of each round's median (ms); speed-up = Blender / meshforge; memory = pea
 
 Memory: ours is lower on 7 of 9 rows; `triangulate_sphere` is about equal (+2 %) and `tris_to_quads_grid` is higher (+45 %: the rebuild holds a polygon soup beside the mesh).
 
+## Modifier stack with a live boolean (mod-boolean): `modstack_sheet_16`, `modstack_sheet_40`
+
+Two cases (`"phase": "mod-boolean"`, op `modifier_stack`). The Blender side is `bench-blender/modstack_bench.py` (imported by `blender_bench.py`), the meshforge side `crates/meshforge-bench/src/modstack.rs`. Each repeat builds fresh objects with their modifiers (untimed) and times the evaluation of the whole stack, the operand's stack included:
+
+- input `half_sheet {n, amp 0.2}`: an n x n grid over x in [0, 1], y in [-0.5, 0.5], z = amp (1 - x²), open, its x = 0 edge on the mirror plane;
+- the stack, in order: Mirror X (merge 1e-4), Solidify (thickness 0.08, offset -1, simple, rim on), Bevel (offset 0.02, 2 segments, edges sharper than 30°, clamp), Array (3, constant offset [0, 1.3, 0]), Catmull-Clark subdivision (1 level; Blender `use_limit_surface=False`), Boolean difference with a second object;
+- the operand: `cylinder {32, r 0.15, h 1, center [0.5, 0, 0.1]}` along z with its own Array (3, [0, 1.3, 0]), so the cut reads the operand's evaluated mesh: one hole through each copy.
+- meshforge (timed): `ModifierStack::evaluate` of the cutter's stack, `set_operand`, then `evaluate` of the host's stack, fresh stacks (no cache);
+- Blender (timed): `bpy.context.evaluated_depsgraph_get()` after adding the modifiers (Boolean: Exact solver, self and hole-tolerant off); the result is read untimed with `evaluated_get(...).to_mesh()`.
+
+Quality: the default geometry check (Hausdorff and mean distance, normals, closed/manifold, volume) on the evaluated host mesh. Tolerances fixed before the first run: Hausdorff 0.1 % of the bounding-box diagonal, normal mean 1°. Face counts differ where the two booleans triangulate cut faces differently.
+
+RESULTS_PLACEHOLDER
+
 ## Cloth (parity wave): hanging, sphere drape, Cusick, table cloth
 
 `op: "cloth"`: the case input is the cloth, `op_params.colliders` lists static collider meshes (inputs in the same form as `input`), `op_params.pins` the pinned vertex ids (a list, or `{"radius_xy": r}` for every vertex within r of the z axis). Everything is Z-up with gravity `[0, 0, -9.81]` on both sides (Blender: `scene.gravity`).

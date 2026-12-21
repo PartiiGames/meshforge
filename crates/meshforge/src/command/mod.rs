@@ -1870,11 +1870,17 @@ impl Session {
     }
 
     fn modifier_result(&self, op: &str, idx: usize) -> CommandResult {
-        // A new or changed boolean entry reads its operand now.
-        self.bind_operands();
+        // A new or changed boolean entry reads its operand now; objects
+        // that use this one as an operand change with it.
+        let users = self.bind_operands();
         let o = &self.objects[idx];
         let mut res = self.base_result(op, idx);
         res.changed_objects = vec![o.name.clone()];
+        for n in users {
+            if !res.changed_objects.contains(&n) {
+                res.changed_objects.push(n);
+            }
+        }
         let info = o.modifiers_info();
         for (i, st) in info.stages.iter().enumerate() {
             if let Some(e) = &st.error {
