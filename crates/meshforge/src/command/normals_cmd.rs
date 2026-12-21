@@ -127,13 +127,17 @@ impl Session {
         let idx = self.require(&object)?;
         let fs = self.shading_faces(idx, faces, target)?;
         if let Some(fs) = &fs {
-            // Only some faces: the others keep their look. Checked only when
-            // a named face changes (a no-op stays one, also in a batch).
+            // Only some faces: the others keep their look. Checked when a
+            // named face's flag changes, or when their edges may be cleared
+            // (on an object without shading state the freeze marks edges
+            // first, so the flags read here do not tell); a no-op stays one,
+            // also in a batch.
             let m = &self.objects[idx].mesh;
-            let changes = fs.iter().filter(|&&f| m.is_face_alive(f)).any(|&f| {
-                ops::is_flat(m, f) != flat
-                    || (!keep_sharp_edges && m.face_halfedges(f).any(|h| m.is_sharp(h.edge())))
-            });
+            let changes = !keep_sharp_edges
+                || fs
+                    .iter()
+                    .filter(|&&f| m.is_face_alive(f))
+                    .any(|&f| ops::is_flat(m, f) != flat);
             if changes {
                 self.check_shading_start(idx, op)?;
             }

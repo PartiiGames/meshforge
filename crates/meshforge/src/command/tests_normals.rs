@@ -568,6 +568,14 @@ fn shading_start_on_modifiers_keeps_the_look_or_refuses() {
     );
     assert!(out.starts_with(r#"{"ok":true"#), "{out}");
     assert!(!ops::has_shading(mesh_of(&s, "nop")));
+    // Clearing the named faces' edges would freeze a look subdivide does
+    // not keep: refused.
+    let e = err(
+        &mut s,
+        json!({"op":"shade_smooth","object":"nop","faces":[0],"keep_sharp_edges":false}),
+    );
+    assert_eq!(e["field"], "object", "{e}");
+    assert!(!ops::has_shading(mesh_of(&s, "nop")));
     // An import that stores normals, with a modifier that keeps its edges:
     // the stored normals are dropped by the edit, so they must not fail the
     // check.
