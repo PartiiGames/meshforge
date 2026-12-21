@@ -1090,14 +1090,26 @@ impl Session {
         // part changes shape. Parts without a key get zero offsets (join
         // fills missing layers with zeros).
         let plan = self.plan_join_keys(&objects);
-        let renamed: Vec<Option<Mesh>> = parts
+        // Each part keeps only the offset layers of its kept keys, under
+        // their joined names: join_meshes zero-fills every layer of every
+        // part, so dropped and stray layers go first (the budget check
+        // counts exactly these).
+        let stripped: Vec<Option<Mesh>> = parts
             .iter()
-            .zip(&plan.renames)
-            .map(|(m, ren)| {
-                (!ren.is_empty()).then(|| {
+            .zip(&plan.parts)
+            .map(|(m, kept)| {
+                crate::shape_keys::has_offsets(m).then(|| {
+                    let keep: crate::hash::FxHashSet<&str> =
+                        kept.iter().map(|x| x.0.as_str()).collect();
                     let mut c = (*m).clone();
-                    for (from, to) in ren {
-                        crate::shape_keys::rename_offsets(&mut c, from, to);
+                    c.vattrs.layers.retain(|(n, _)| {
+                        n.strip_prefix(crate::shape_keys::LAYER_PREFIX)
+                            .is_none_or(|k| keep.contains(k))
+                    });
+                    for (from, to) in kept {
+                        if from != to {
+                            crate::shape_keys::rename_offsets(&mut c, from, to);
+                        }
                     }
                     c
                 })
@@ -1105,7 +1117,7 @@ impl Session {
             .collect();
         let parts: Vec<&Mesh> = parts
             .iter()
-            .zip(&renamed)
+            .zip(&stripped)
             .map(|(m, r)| r.as_ref().unwrap_or(m))
             .collect();
         let mut keys = plan.keys;

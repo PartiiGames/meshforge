@@ -46,14 +46,34 @@ impl NamedTarget {
     }
 }
 
-/// [`Session::plan_join_keys`]: the joined object's keys, the layer
-/// renames per part (old, new), warnings and keys left out.
+/// [`Session::plan_join_keys`]: the joined object's keys; per part, the
+/// keys it keeps as (its name, the joined name) (every other offset layer
+/// of the part is stripped before joining); warnings and keys left out.
 #[derive(Default)]
 pub(super) struct JoinKeys {
     pub(super) keys: Vec<ShapeKey>,
-    pub(super) renames: Vec<Vec<(String, String)>>,
+    pub(super) parts: Vec<Vec<(String, String)>>,
     pub(super) warnings: Vec<String>,
     pub(super) dropped: usize,
+}
+
+/// `base.001`, `base.002`, ... : the first that `taken` refuses not, with
+/// `base` shortened (at a character boundary) so the result stays within
+/// [`MAX_NAME`] bytes.
+fn unique_suffixed(base: &str, taken: impl Fn(&str) -> bool) -> String {
+    let mut i = 1u32;
+    loop {
+        let suffix = format!(".{i:03}");
+        let mut cut = MAX_NAME.saturating_sub(suffix.len()).min(base.len());
+        while !base.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let c = format!("{}{suffix}", &base[..cut]);
+        if !taken(&c) {
+            return c;
+        }
+        i += 1;
+    }
 }
 
 /// One animated property of a session action.
@@ -365,6 +385,9 @@ impl Session {
                 object, new_name, ..
             } => (object, "new_name", 0, u64::from(new_name.is_some())),
             Command::Join { objects, .. } => {
+                // join keeps only these keys' layers on each part (dropped
+                // and stray ones are stripped first), so the joined mesh
+                // holds exactly slots x keys offsets.
                 let plan = self.plan_join_keys(objects);
                 let keys = plan.keys.len() as u64;
                 if keys == 0 {
@@ -419,79 +442,104 @@ impl Session {
 
     /// How `join` merges the shape keys of `objects`: by name, in part
     /// order. A key whose settings (value, relative key, mute, slider)
-    /// differ from the same-named key of an earlier part is renamed
-    /// (`smile.001`) in its part, so no part changes shape; past
-    /// [`MAX_SHAPE_KEYS`] keys are left out. Unknown names are skipped.
+    /// differ from the same-named key of an earlier part, or whose relative
+    /// key was renamed, is renamed (`smile.001`) in its part, so no part
+    /// changes shape; past [`MAX_SHAPE_KEYS`] keys are left out. Unknown
+    /// names are skipped. Linear in the keys (name maps, one pass per part
+    /// in relative-key order).
     pub(super) fn plan_join_keys(&self, objects: &[String]) -> JoinKeys {
+        use crate::hash::{FxHashMap, FxHashSet};
         let mut plan = JoinKeys::default();
+        // Final name -> index into plan.keys.
+        let mut merged: FxHashMap<String, usize> = FxHashMap::default();
         for n in objects {
             let Some(o) = self.object(n) else {
-                plan.renames.push(Vec::new());
+                plan.parts.push(Vec::new());
                 continue;
             };
-            let own: Vec<&str> = o.shape_keys.iter().map(|k| k.name.as_str()).collect();
-            let mut ren: Vec<(String, String)> = Vec::new();
-            let mapped = |ren: &[(String, String)], name: &str| -> String {
-                ren.iter()
-                    .find(|r| r.0 == name)
-                    .map_or_else(|| name.to_string(), |r| r.1.clone())
-            };
-            // Rename until stable: renaming a key can make a key relative
-            // to it differ too.
-            loop {
-                let mut changed = false;
-                for k in &o.shape_keys {
-                    if ren.iter().any(|r| r.0 == k.name) {
+            let keys = &o.shape_keys;
+            let own: FxHashMap<&str, usize> =
+                keys.iter().enumerate().map(|(i, k)| (k.name.as_str(), i)).collect();
+            // Final name per key of this part, decided in relative-key
+            // order (a key after its relative key; references are acyclic).
+            let mut fin: Vec<Option<String>> = vec![None; keys.len()];
+            let mut on_stack = vec![false; keys.len()];
+            let mut taken: FxHashSet<String> = FxHashSet::default();
+            for start in 0..keys.len() {
+                let mut stack = vec![start];
+                on_stack[start] = true;
+                while let Some(&i) = stack.last() {
+                    if fin[i].is_some() {
+                        on_stack[i] = false;
+                        stack.pop();
                         continue;
                     }
-                    let Some(x) = plan.keys.iter().find(|x| x.name == k.name) else {
-                        continue;
-                    };
-                    let rel = k.relative_to.as_deref().map(|r| mapped(&ren, r));
-                    let same = x.value == k.value
-                        && x.mute == k.mute
-                        && x.slider_min == k.slider_min
-                        && x.slider_max == k.slider_max
-                        && x.relative_to == rel;
-                    if same {
-                        continue;
-                    }
-                    let mut i = 1;
-                    let new = loop {
-                        let c = format!("{}.{i:03}", k.name);
-                        if !plan.keys.iter().any(|x| x.name == c)
-                            && !own.contains(&c.as_str())
-                            && !ren.iter().any(|r| r.1 == c)
-                        {
-                            break c;
+                    let rel_idx = keys[i]
+                        .relative_to
+                        .as_deref()
+                        .and_then(|r| own.get(r).copied())
+                        .filter(|&j| j != i);
+                    if let Some(j) = rel_idx {
+                        if fin[j].is_none() && !on_stack[j] {
+                            on_stack[j] = true;
+                            stack.push(j);
+                            continue;
                         }
-                        i += 1;
+                    }
+                    let k = &keys[i];
+                    let rel = match rel_idx {
+                        Some(j) => fin[j].clone().or_else(|| k.relative_to.clone()),
+                        None => k.relative_to.clone(),
                     };
-                    plan.warnings.push(format!(
-                        "join: shape key '{}' of '{n}' differs from the same-named key of an earlier part (value, relative_to, mute or slider), so it was kept as '{new}' and no part changes shape",
-                        k.name
-                    ));
-                    ren.push((k.name.clone(), new));
-                    changed = true;
-                }
-                if !changed {
-                    break;
+                    let same = merged.get(&k.name).is_none_or(|&m| {
+                        let x = &plan.keys[m];
+                        x.value == k.value
+                            && x.mute == k.mute
+                            && x.slider_min == k.slider_min
+                            && x.slider_max == k.slider_max
+                            && x.relative_to == rel
+                    });
+                    let name = if same {
+                        k.name.clone()
+                    } else {
+                        let new = unique_suffixed(&k.name, |c| {
+                            merged.contains_key(c) || own.contains_key(c) || taken.contains(c)
+                        });
+                        plan.warnings.push(format!(
+                            "join: shape key '{}' of '{n}' differs from the same-named key of an earlier part (value, relative_to, mute or slider, or its relative key was renamed), so it was kept as '{new}' and no part changes shape",
+                            k.name
+                        ));
+                        new
+                    };
+                    taken.insert(name.clone());
+                    fin[i] = Some(name);
+                    on_stack[i] = false;
+                    stack.pop();
                 }
             }
-            for k in &o.shape_keys {
-                let mut k = k.clone();
-                k.name = mapped(&ren, &k.name);
-                k.relative_to = k.relative_to.as_deref().map(|r| mapped(&ren, r));
-                if plan.keys.iter().any(|x| x.name == k.name) {
-                    continue; // same name and settings: shared
+            let mut kept = Vec::new();
+            for (i, k) in keys.iter().enumerate() {
+                let name = fin[i].clone().expect("every key decided");
+                if merged.contains_key(&name) {
+                    // Same name and settings: shared.
+                    kept.push((k.name.clone(), name));
+                    continue;
                 }
                 if plan.keys.len() >= MAX_SHAPE_KEYS {
                     plan.dropped += 1;
                     continue;
                 }
-                plan.keys.push(k);
+                let mut nk = k.clone();
+                nk.relative_to = match k.relative_to.as_deref().and_then(|r| own.get(r)) {
+                    Some(&j) => fin[j].clone(),
+                    None => k.relative_to.clone(),
+                };
+                nk.name = name.clone();
+                merged.insert(name.clone(), plan.keys.len());
+                plan.keys.push(nk);
+                kept.push((k.name.clone(), name));
             }
-            plan.renames.push(ren);
+            plan.parts.push(kept);
         }
         plan
     }

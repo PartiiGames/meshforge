@@ -1476,3 +1476,57 @@ fn import_bounds_animation_outputs_and_total() {
     let r = ok(&mut t, json!({"op":"import_gltf","data":big,"name":"a"}));
     assert!(r["warnings"].to_string().contains("1 animation channel(s) were left out"), "{r}");
 }
+
+/// Joining parts with more than 256 distinct keys in all keeps the first
+/// 256 and strips every other offset layer (dropped keys, a stray layer
+/// with no key) before the parts are joined, so the joined mesh holds
+/// exactly vertex slots x 256 offsets.
+#[test]
+fn join_over_256_keys_strips_dropped_and_stray_layers() {
+    let mut s = Session::new();
+    for p in 0..3 {
+        let name = format!("p{p}");
+        ok(&mut s, json!({"op":"create_primitive","kind":"grid","name":name,"nx":1,"ny":1,"center":[p * 2,0,0]}));
+        for k in 0..100 {
+            ok(&mut s, json!({"op":"shape_key_add","object":name,"name":format!("p{p}_k{k}")}));
+        }
+    }
+    let i = s.find("p2").unwrap();
+    let slots = s.objects[i].mesh.vertex_slots();
+    crate::shape_keys::set_offsets(&mut s.obj_mut(i).mesh, "ghost", vec![[1.0, 0.0, 0.0]; slots]);
+    let cmd: Command = serde_json::from_value(json!({"op":"join","objects":["p0","p1","p2"],"name":"j"})).unwrap();
+    assert!(s.check_shape_key_work(&cmd).is_ok());
+    let r = ok(&mut s, json!({"op":"join","objects":["p0","p1","p2"],"name":"j"}));
+    assert!(r["warnings"].to_string().contains("44 shape key(s) were left out"), "{r}");
+    let o = s.object("j").unwrap();
+    assert_eq!(o.shape_keys().len(), 256);
+    let layers: Vec<&String> = o
+        .mesh
+        .vattrs
+        .layers
+        .iter()
+        .map(|(n, _)| n)
+        .filter(|n| n.starts_with(crate::shape_keys::LAYER_PREFIX))
+        .collect();
+    assert_eq!(layers.len(), 256, "{layers:?}");
+    assert!(!layers.iter().any(|n| n.ends_with("ghost") || n.ends_with("p2_k56")));
+    for k in o.shape_keys() {
+        assert!(crate::shape_keys::offsets(&o.mesh, &k.name).is_some(), "{}", k.name);
+    }
+}
+
+/// A renamed clashing key stays within the 128-byte name limit.
+#[test]
+fn join_rename_keeps_names_within_the_limit() {
+    let mut s = sphere_pair();
+    let long = "ä".repeat(64); // 128 bytes
+    ok(&mut s, json!({"op":"shape_key_add","object":"a","name":long,"value":0.5}));
+    ok(&mut s, json!({"op":"duplicate","object":"a","name":"c","translate":[3,0,0]}));
+    ok(&mut s, json!({"op":"shape_key_set","object":"c","name":long,"value":0.2}));
+    ok(&mut s, json!({"op":"join","objects":["a","c"],"name":"j"}));
+    let o = s.object("j").unwrap();
+    let n = o.shape_keys()[1].name.clone();
+    assert!(n.len() <= 128 && n.ends_with(".001"), "{n} ({} bytes)", n.len());
+    // The name is usable in later commands.
+    ok(&mut s, json!({"op":"shape_key_set","object":"j","name":n,"value":1}));
+}
