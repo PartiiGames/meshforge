@@ -157,11 +157,9 @@ struct Limits {
 /// Per-face tables of the segmentation (read-only once built), shared by
 /// the segmentation states of all regions.
 struct Tables {
-    /// Non-cut face adjacency (CSR): neighbour face, and in `adj_len` the
-    /// shared edge length (two arrays, no padding).
+    /// Non-cut face adjacency (CSR): neighbour face and shared edge length.
     adj_start: Vec<u32>,
-    adj: Vec<u32>,
-    adj_len: Vec<f64>,
+    adj: Vec<Adj>,
     /// Per face (face-level growth only; empty with patches).
     perim: Vec<f64>,
     centroid: Vec<V3>,
@@ -176,6 +174,15 @@ struct Tables {
     /// has an angle defect over its limit, so [`Seg::interior_gain`] is never
     /// `None` for it (whatever the labels).
     safe: Vec<bool>,
+}
+
+/// One face adjacency: the neighbour face and the shared edge length,
+/// packed to 12 bytes (a `(u32, f64)` pair takes 16).
+#[derive(Clone, Copy)]
+#[repr(C, packed(4))]
+struct Adj {
+    face: u32,
+    len: f64,
 }
 
 /// Segmentation state.
@@ -366,20 +373,19 @@ impl Tables {
         let pos = |v: crate::VertId| v3(m.position(v));
         // Per-face tables, built in parallel chunks and concatenated in face
         // order (the same contents as one sequential pass).
-        let (adj_start, adj, adj_len) =
-            par_csr2(nf, |fi, out: &mut Vec<u32>, len: &mut Vec<f64>| {
-                let f = FaceId::new(fi as u32);
-                if m.is_face_alive(f) {
-                    for h in m.face_halfedges(f) {
-                        if !ctx.cut[h.edge().index()] {
-                            if let Some(o) = m.face(h.twin()) {
-                                out.push(o.raw());
-                                len.push(len3(sub3(pos(m.from_vertex(h)), pos(m.to_vertex(h)))));
-                            }
+        let (adj_start, adj) = par_csr(nf, |fi, out: &mut Vec<Adj>| {
+            let f = FaceId::new(fi as u32);
+            if m.is_face_alive(f) {
+                for h in m.face_halfedges(f) {
+                    if !ctx.cut[h.edge().index()] {
+                        if let Some(o) = m.face(h.twin()) {
+                            let len = len3(sub3(pos(m.from_vertex(h)), pos(m.to_vertex(h))));
+                            out.push(Adj { face: o.raw(), len });
                         }
                     }
                 }
-            });
+            }
+        });
         let fidx: Vec<u32> = (0..nf as u32).collect();
         // (Only the face-level growth reads these per face; patches add
         // them up once, in `Patches::build`.)
@@ -429,7 +435,6 @@ impl Tables {
         Tables {
             adj_start,
             adj,
-            adj_len,
             perim,
             centroid,
             on_cut,
@@ -462,18 +467,19 @@ impl<'c, 'a> Seg<'c, 'a> {
 
     /// Neighbour faces of `f` across uncut edges.
     #[inline]
-    fn nbrs(&self, f: usize) -> &[u32] {
-        &self.adj[self.adj_start[f] as usize..self.adj_start[f + 1] as usize]
+    fn nbrs(&self, f: usize) -> impl Iterator<Item = u32> + '_ {
+        self.adj_row(f).iter().map(|a| a.face)
     }
 
     /// [`Seg::nbrs`] with the shared edge lengths, in the same order.
     #[inline]
     fn nbrs_len(&self, f: usize) -> impl Iterator<Item = (u32, f64)> + '_ {
-        let r = self.adj_start[f] as usize..self.adj_start[f + 1] as usize;
-        self.adj[r.clone()]
-            .iter()
-            .copied()
-            .zip(self.adj_len[r].iter().copied())
+        self.adj_row(f).iter().map(|a| (a.face, a.len))
+    }
+
+    #[inline]
+    fn adj_row(&self, f: usize) -> &[Adj] {
+        &self.adj[self.adj_start[f] as usize..self.adj_start[f + 1] as usize]
     }
 
     #[inline]
@@ -492,8 +498,7 @@ impl<'c, 'a> Seg<'c, 'a> {
             let n = self.g.normal[f as usize];
             let flat = self
                 .nbrs(f as usize)
-                .iter()
-                .map(|&o| dot3(n, self.g.normal[o as usize]))
+                .map(|o| dot3(n, self.g.normal[o as usize]))
                 .fold(1.0f64, f64::min);
             let b = (-flat).to_bits();
             (if b >> 63 == 1 { !b } else { b | (1 << 63) }, f)
@@ -573,7 +578,7 @@ impl<'c, 'a> Seg<'c, 'a> {
                 s.dev(f, fit) / lim.tol.max(1e-6) + 0.7 * (1.0 - 2.0 * shared / s.perim[f])
             };
             heap.clear();
-            for &o in self.nbrs(seed) {
+            for o in self.nbrs(seed) {
                 if self.label[o as usize] == NOLABEL {
                     heap.push(HeapItem(cost(self, o as usize, &fit), o));
                 }
@@ -610,7 +615,7 @@ impl<'c, 'a> Seg<'c, 'a> {
                 faces.push(FaceId::new(fr));
                 st = st2;
                 fit = fit2;
-                for &o in self.nbrs(f) {
+                for o in self.nbrs(f) {
                     if self.label[o as usize] == NOLABEL && rejected[o as usize] != c {
                         heap.push(HeapItem(cost(self, o as usize, &fit), o));
                     }
@@ -638,8 +643,7 @@ impl<'c, 'a> Seg<'c, 'a> {
                 let deg = self.ctx.mesh.face_degree(f);
                 let inner = self
                     .nbrs(fi)
-                    .iter()
-                    .filter(|&&o| self.label[o as usize] == l)
+                    .filter(|&o| self.label[o as usize] == l)
                     .count();
                 if inner < deg {
                     depth[fi] = 0;
@@ -648,7 +652,7 @@ impl<'c, 'a> Seg<'c, 'a> {
             }
         }
         while let Some(f) = q.pop_front() {
-            for &o in self.nbrs(f) {
+            for o in self.nbrs(f) {
                 let o = o as usize;
                 if depth[o] == u32::MAX && self.label[o] == self.label[f] {
                     depth[o] = depth[f] + 1;
@@ -703,7 +707,7 @@ impl<'c, 'a> Seg<'c, 'a> {
                 }
             }
             self.label[f] = chart;
-            for &o in self.nbrs(f) {
+            for o in self.nbrs(f) {
                 let o = o as usize;
                 if self.label[o] != NOLABEL {
                     continue;
@@ -1023,48 +1027,31 @@ fn par_csr<T: Send + Sync + Copy>(
     n: usize,
     row: impl Fn(usize, &mut Vec<T>) + Sync + Send,
 ) -> (Vec<u32>, Vec<T>) {
-    let (start, data, _) = par_csr2(n, |i, out: &mut Vec<T>, _: &mut Vec<()>| row(i, out));
-    (start, data)
-}
-
-/// [`par_csr`] with two parallel data arrays (`row(i, a, b)` appends the
-/// same number of items to both): a pair of arrays instead of one array of
-/// pairs, so mixed-size items (`u32` and `f64`) carry no padding.
-fn par_csr2<A: Send + Sync + Copy, B: Send + Sync + Copy>(
-    n: usize,
-    row: impl Fn(usize, &mut Vec<A>, &mut Vec<B>) + Sync + Send,
-) -> (Vec<u32>, Vec<A>, Vec<B>) {
     const CHUNK: usize = 1024;
     let chunks: Vec<usize> = (0..n.div_ceil(CHUNK)).collect();
-    type Part<A, B> = (Vec<u32>, Vec<A>, Vec<B>);
-    let parts: Vec<Part<A, B>> = super::par_map(&chunks, |&c| {
+    let parts: Vec<(Vec<u32>, Vec<T>)> = super::par_map(&chunks, |&c| {
         let (a, b) = (c * CHUNK, ((c + 1) * CHUNK).min(n));
         let mut lens = Vec::with_capacity(b - a);
-        let mut da = Vec::new();
-        let mut db = Vec::new();
+        let mut data = Vec::new();
         for i in a..b {
-            let before = da.len();
-            row(i, &mut da, &mut db);
-            debug_assert!(core::mem::size_of::<B>() == 0 || db.len() == da.len());
-            lens.push((da.len() - before) as u32);
+            let before = data.len();
+            row(i, &mut data);
+            lens.push((data.len() - before) as u32);
         }
-        (lens, da, db)
+        (lens, data)
     });
     let total: usize = parts.iter().map(|p| p.1.len()).sum();
-    let total_b: usize = parts.iter().map(|p| p.2.len()).sum();
     let mut start = Vec::with_capacity(n + 1);
     start.push(0u32);
-    let mut da = Vec::with_capacity(total);
-    let mut db = Vec::with_capacity(total_b);
-    for (lens, a, b) in parts {
+    let mut data = Vec::with_capacity(total);
+    for (lens, d) in parts {
         for l in lens {
             let s = *start.last().expect("non-empty");
             start.push(s + l);
         }
-        da.extend_from_slice(&a);
-        db.extend_from_slice(&b);
+        data.extend_from_slice(&d);
     }
-    (start, da, db)
+    (start, data)
 }
 
 /// Lloyd growth queue item (smallest key first, then smallest face, then
@@ -1186,7 +1173,7 @@ mod region_tests {
         let mut touched = std::collections::BTreeSet::new();
         for f in mesh.faces() {
             let f = f.index();
-            for &x in seg.nbrs(f) {
+            for x in seg.nbrs(f) {
                 let x = x as usize;
                 if x <= f || region[f] == region[x] {
                     continue;
@@ -1302,7 +1289,7 @@ mod region_tests {
             let mut seen = std::collections::HashSet::from([c[0].index()]);
             let mut stack = vec![c[0].index()];
             while let Some(f) = stack.pop() {
-                for &o in seg.nbrs(f) {
+                for o in seg.nbrs(f) {
                     let o = o as usize;
                     if ctx.label[o] == l && seen.insert(o) {
                         stack.push(o);

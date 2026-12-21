@@ -94,11 +94,7 @@ fn patch_cos(seg: &Seg<'_, '_>) -> f64 {
     let mut c: Vec<f64> = Vec::with_capacity(seg.adj.len());
     for f in 0..seg.label.len() {
         let n = seg.g.normal[f];
-        c.extend(
-            seg.nbrs(f)
-                .iter()
-                .map(|&o| dot3(n, seg.g.normal[o as usize])),
-        );
+        c.extend(seg.nbrs(f).map(|o| dot3(n, seg.g.normal[o as usize])));
     }
     if c.is_empty() {
         return PATCH_COS;
@@ -377,7 +373,7 @@ impl Patches<'_> {
             'grow: while qi < faces.len() {
                 let f = faces[qi] as usize;
                 qi += 1;
-                for &o in seg.nbrs(f) {
+                for o in seg.nbrs(f) {
                     if faces.len() - first >= k {
                         break 'grow;
                     }
