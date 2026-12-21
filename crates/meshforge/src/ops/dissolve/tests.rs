@@ -256,3 +256,48 @@ fn dropping_a_two_edge_vertex_keeps_a_seam_both_its_edges_had() {
         assert_eq!(m.is_seam(joined), seam01 && seam12, "{seam01} {seam12}");
     }
 }
+
+#[test]
+fn half_the_corners_of_a_huge_ngon_dissolve_in_linear_time() {
+    // One 50000-gon (every vertex has two edges); every odd vertex goes,
+    // fed in falling order. Each face around the candidates is checked once
+    // and the rebuilt 25000-gon's repeat check is not quadratic, so this is
+    // quick even in a debug build (it was ~1.25e9 corner visits before).
+    let n = 50_000u32;
+    let p: Vec<[f32; 3]> = (0..n)
+        .map(|i| {
+            let t = std::f32::consts::TAU * i as f32 / n as f32;
+            [t.cos(), t.sin(), 0.0]
+        })
+        .collect();
+    let face: Vec<u32> = (0..n).collect();
+    let mut m = Mesh::from_polygons(&p, &[face]).unwrap();
+    let gone: Vec<VertId> = (1..n).rev().step_by(2).map(VertId::new).collect();
+    assert_eq!(gone.len(), 25_000);
+    let t = std::time::Instant::now();
+    let r = dissolve_verts(&mut m, &gone);
+    let took = t.elapsed();
+    m.validate().unwrap();
+    assert_eq!(r.removed_vertices, 25_000);
+    assert_eq!(r.skipped, 0);
+    assert_eq!(r.faces.len(), 1);
+    assert_eq!(m.num_faces(), 1);
+    assert_eq!(m.num_vertices(), 25_000);
+    // The kept loop is the even vertices in their old order.
+    let mut vs: Vec<u32> = m.face_vertices(r.faces[0]).map(|v| v.0).collect();
+    let at = vs.iter().position(|&v| v == 0).unwrap();
+    vs.rotate_left(at);
+    assert!(vs.iter().copied().eq((0..n).step_by(2)));
+    assert!(took.as_secs_f64() < 5.0, "dissolve_verts took {took:?}");
+
+    // Asking for every vertex: the face would drop below 3 corners, so
+    // nothing goes (one check of the face, not one per candidate).
+    let all: Vec<VertId> = m.vertices().collect();
+    let t = std::time::Instant::now();
+    let r = dissolve_verts(&mut m, &all);
+    let took = t.elapsed();
+    assert_eq!(r.removed_vertices, 0);
+    assert_eq!(r.skipped, 25_000);
+    assert_eq!(m.num_vertices(), 25_000);
+    assert!(took.as_secs_f64() < 5.0, "dissolve_verts took {took:?}");
+}

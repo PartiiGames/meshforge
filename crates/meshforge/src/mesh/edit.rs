@@ -167,11 +167,30 @@ impl Mesh {
         if n < 3 {
             return Err(TopologyError::TooFewVertices);
         }
+        // The first place a vertex repeats (n if none). Short loops scan
+        // directly; long ones (an n-gon of thousands, e.g. after a
+        // dissolve) sort a copy, so the check stays O(n log n).
+        let first_repeat = if n <= 32 {
+            (0..n).find(|&i| verts[..i].contains(&verts[i])).unwrap_or(n)
+        } else {
+            let mut by_vert: Vec<(u32, u32)> = verts
+                .iter()
+                .enumerate()
+                .map(|(i, v)| (v.0, i as u32))
+                .collect();
+            by_vert.sort_unstable();
+            by_vert
+                .windows(2)
+                .filter(|w| w[0].0 == w[1].0)
+                .map(|w| w[1].1 as usize)
+                .min()
+                .unwrap_or(n)
+        };
         for (i, &v) in verts.iter().enumerate() {
             if !self.is_vertex_alive(v) {
                 return Err(TopologyError::DeadElement);
             }
-            if verts[..i].contains(&v) {
+            if i == first_repeat {
                 return Err(TopologyError::RepeatedVertex(v));
             }
         }
@@ -544,6 +563,31 @@ mod tests {
             m.add_face(&[v[0], v[1]]),
             Err(TopologyError::TooFewVertices)
         );
+        m.validate().unwrap();
+    }
+
+    #[test]
+    fn long_loops_report_the_first_repeat_and_dead_vertices_in_order() {
+        // Loops over 32 corners take the sorted check: the same error as
+        // the direct scan (the first corner whose vertex came earlier, a
+        // dead vertex before it wins), and the mesh is unchanged.
+        let mut m = Mesh::new();
+        let v: Vec<VertId> = (0..100)
+            .map(|i| {
+                let t = i as f32 * 0.0628;
+                m.add_vertex([t.cos(), t.sin(), 0.0])
+            })
+            .collect();
+        let mut l: Vec<VertId> = v[..60].to_vec();
+        l[50] = v[7];
+        l[40] = v[9];
+        assert_eq!(m.add_face(&l), Err(TopologyError::RepeatedVertex(v[9])));
+        m.delete_isolated_vertex(v[30]).unwrap();
+        l[20] = v[30];
+        assert_eq!(m.add_face(&l), Err(TopologyError::DeadElement));
+        assert_eq!(m.num_faces(), 0);
+        let ok: Vec<VertId> = v[31..100].to_vec();
+        m.add_face(&ok).unwrap();
         m.validate().unwrap();
     }
 
