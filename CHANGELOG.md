@@ -37,7 +37,10 @@ For game code written against rc.1, the short upgrade guide is
   determinism case `modifiers/boolean` (native, wasm32, with and without
   rayon). Bench rows `modstack_*`: the stack mirror, solidify, bevel,
   array, subdivide, boolean difference against Blender's modifiers on the
-  evaluated depsgraph (bench-blender/README.md).
+  evaluated depsgraph (bench-blender/README.md): one default boat VM, 4
+  threads, 4.8x and 4.4x faster than Blender 5.0.1, less than half its
+  peak memory, the same shape (Hausdorff 1.3e-5 % of the diagonal, closed
+  both).
 
 - **UV segmentation memory** (`uv::unwrap` auto charts, `uv::lightmap_pack`
   with auto islands): slimmer segmentation tables, the same UVs bit for bit
