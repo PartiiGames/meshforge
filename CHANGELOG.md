@@ -22,7 +22,9 @@ For game code written against rc.1, the short upgrade guide is
   downloads them, checks them with `sha256sum -c` and prints the
   `MESHFORGE_BENCH_REFS` line; `run_farm.sh` and `run_mac.sh` call it for
   the references the selected rows need (`BENCH_FETCH_REFS=0` turns it
-  off), so boards judge the AO rows without the 37-minute rebuild. Rebuild
+  off), so boards judge the AO rows without the 37-minute rebuild.
+  `bake_ao_terrain_1k_ref` is now `"status": "reference"` like the 2k one,
+  so a full `cases-bake.json` sweep no longer rebuilds it. Rebuild
   only when the case input, the Blender version or the sample count
   changes (`bench-blender/refs/README.md`).
 

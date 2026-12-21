@@ -292,7 +292,8 @@ class FullRunSelection(unittest.TestCase):
         with open(os.path.join(here, "cases-bake.json")) as fh:
             spec = json.load(fh)
         names = {c["name"] for c in cases_select.full_run_cases(spec)}
-        for n in ("bake_lightmap_room_1k_ref16k", "bake_lightmap_room_1k_ref16k_s2", "bake_lightmap_room_1k_ref"):
+        for n in ("bake_lightmap_room_1k_ref16k", "bake_lightmap_room_1k_ref16k_s2", "bake_lightmap_room_1k_ref",
+                  "bake_ao_terrain_1k_ref", "bake_ao_terrain_2k_ref"):
             self.assertNotIn(n, names)
         self.assertIn("bake_lightmap_room_1k_s8", names)
 

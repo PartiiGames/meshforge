@@ -6,7 +6,9 @@
 # bench-quality reads them (<dir>/<side>/<case>.f32), checks every file with
 # `sha256sum -c` against bench-blender/refs/SHA256SUMS, and prints
 #   export MESHFORGE_BENCH_REFS=<dir>
-# on stdout (logs go to stderr). Files already present with the right sum are
+# on stdout, shell-quoted with printf %q (logs go to stderr), so
+#   eval "$(bench-blender/refs/fetch.sh)"
+# sets it even for a path with spaces. Files already present with the right sum are
 # not downloaded again. Exits non-zero if any download or check fails.
 #
 # Usage: bench-blender/refs/fetch.sh [--dir DIR] [--list] [CASE...]
@@ -77,8 +79,14 @@ for h in "${HOSTED[@]}"; do
     else
       log "fetch $tag/$s-$rc.f32 -> $DIR/$rel"
       curl -fL --retry 3 --retry-delay 5 --connect-timeout 20 -sS -A "meshforge-bench/1 (curl)" \
-        -o "$DIR/$rel.part" "$BASE_URL/$tag/$s-$rc.f32" || die "download failed: $BASE_URL/$tag/$s-$rc.f32"
-      mv "$DIR/$rel.part" "$DIR/$rel"
+        -o "$DIR/$rel.part" "$BASE_URL/$tag/$s-$rc.f32" || { rm -f "$DIR/$rel.part"; die "download failed: $BASE_URL/$tag/$s-$rc.f32"; }
+      # Check the download before it takes the final name; a bad one is deleted.
+      if (cd "$DIR" && printf '%s\n' "${line/%.f32/.f32.part}" | "${SHA[@]}" -c --status); then
+        mv "$DIR/$rel.part" "$DIR/$rel"
+      else
+        rm -f "$DIR/$rel.part"
+        die "sha256 of the downloaded $rel does not match $SUMS (deleted; bench-blender/refs/README.md)"
+      fi
     fi
     n=$((n + 1))
   done
@@ -88,4 +96,4 @@ if ((n == 0)); then
   exit 0
 fi
 (cd "$DIR" && "${SHA[@]}" -c "$check" >&2) || die "sha256 check failed in $DIR (bench-blender/refs/README.md)"
-echo "export MESHFORGE_BENCH_REFS=$DIR"
+printf 'export MESHFORGE_BENCH_REFS=%q\n' "$DIR"

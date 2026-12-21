@@ -155,7 +155,8 @@ PY
       # shellcheck disable=SC2086  # case names are words
       if refs_line="$("$BENCH_DIR/refs/fetch.sh" $refcases)"; then
         if [[ "$refs_line" == "export MESHFORGE_BENCH_REFS="* ]]; then
-          export MESHFORGE_BENCH_REFS="${refs_line#export MESHFORGE_BENCH_REFS=}"
+          # fetch.sh quotes the path with printf %q; eval only that one line.
+          eval "$refs_line"
           log "bench refs: MESHFORGE_BENCH_REFS=$MESHFORGE_BENCH_REFS"
         fi
       else
