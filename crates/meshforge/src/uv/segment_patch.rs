@@ -396,9 +396,10 @@ impl Patches {
                     let fi = f as usize;
                     let af = seg.area(fi);
                     st.add(seg.g.normal[fi], af);
-                    c = add3(c, scale3(seg.centroid[fi], af));
+                    let (fp, fc) = super::face_perim_centroid(seg.ctx.mesh, f);
+                    c = add3(c, scale3(fc, af));
                     a += af;
-                    per += seg.perim[fi];
+                    per += fp;
                     safe &= seg.safe[fi];
                     let deg = seg.face_verts(fi).len() as u32;
                     let mut inner_sides = 0u32;

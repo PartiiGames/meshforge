@@ -160,6 +160,7 @@ struct Tables {
     /// Non-cut face adjacency (CSR): neighbour face and shared edge length.
     adj_start: Vec<u32>,
     adj: Vec<(u32, f64)>,
+    /// Per face (face-level growth only; empty with patches).
     perim: Vec<f64>,
     centroid: Vec<V3>,
     on_cut: Vec<bool>,
@@ -241,14 +242,14 @@ fn auto_charts_lim(
     regions: Option<usize>,
 ) -> Vec<Vec<FaceId>> {
     let charts = {
-        let t = Tables::new(ctx, g, lim);
-        let mut seg = Seg::new(ctx, g, lim, &t);
-        let order = seg.seed_order();
         let k = if patches {
             patch::patch_size(ctx.mesh.num_faces())
         } else {
             1
         };
+        let t = Tables::new(ctx, g, lim, k <= 1);
+        let mut seg = Seg::new(ctx, g, lim, &t);
+        let order = seg.seed_order();
         if k > 1 {
             // Large mesh: growth and Lloyd on patches of about k faces.
             let pt = patch::Patches::build(&seg, &order, k);
@@ -332,8 +333,30 @@ impl<'c, 'a> Seg<'c, 'a> {
     }
 }
 
+/// Perimeter (at least 1e-300) and vertex centroid of face slot `fi`
+/// (1 and the origin for a dead face).
+pub(super) fn face_perim_centroid(m: &crate::mesh::Mesh, fi: u32) -> (f64, V3) {
+    let f = FaceId::new(fi);
+    if !m.is_face_alive(f) {
+        return (1.0, [0.0; 3]);
+    }
+    let pos = |v: crate::VertId| v3(m.position(v));
+    let mut p = 0.0;
+    let mut c = [0.0; 3];
+    let mut k = 0.0;
+    for h in m.face_halfedges(f) {
+        let a = pos(m.from_vertex(h));
+        p += len3(sub3(a, pos(m.to_vertex(h))));
+        c = add3(c, a);
+        k += 1.0;
+    }
+    (p.max(1e-300), scale3(c, 1.0 / k))
+}
+
 impl Tables {
-    fn new(ctx: &Ctx<'_>, g: &FaceGeom, lim: Limits) -> Self {
+    /// `face_level`: the face-level growth runs (not patches), so the
+    /// per-face perimeters and centroids are kept.
+    fn new(ctx: &Ctx<'_>, g: &FaceGeom, lim: Limits, face_level: bool) -> Self {
         let m = ctx.mesh;
         let nf = m.face_slots();
         let pos = |v: crate::VertId| v3(m.position(v));
@@ -353,23 +376,14 @@ impl Tables {
             }
         });
         let fidx: Vec<u32> = (0..nf as u32).collect();
-        let pc: Vec<(f64, V3)> = super::par_map(&fidx, |&fi| {
-            let f = FaceId::new(fi);
-            if !m.is_face_alive(f) {
-                return (1.0, [0.0; 3]);
-            }
-            let mut p = 0.0;
-            let mut c = [0.0; 3];
-            let mut k = 0.0;
-            for h in m.face_halfedges(f) {
-                let a = pos(m.from_vertex(h));
-                p += len3(sub3(a, pos(m.to_vertex(h))));
-                c = add3(c, a);
-                k += 1.0;
-            }
-            (p.max(1e-300), scale3(c, 1.0 / k))
-        });
-        let (perim, centroid): (Vec<f64>, Vec<V3>) = pc.into_iter().unzip();
+        // (Only the face-level growth reads these per face; patches add
+        // them up once, in `Patches::build`.)
+        let (perim, centroid): (Vec<f64>, Vec<V3>) = if face_level {
+            let pc: Vec<(f64, V3)> = super::par_map(&fidx, |&fi| face_perim_centroid(m, fi));
+            pc.into_iter().unzip()
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let mut on_cut = vec![false; m.vertex_slots()];
         for e in m.edges() {
             if ctx.cut[e.index()] {
@@ -1122,7 +1136,7 @@ mod region_tests {
         let (with, without) = (run(None), run(Some(1)));
         let ctx = Ctx::new(mesh);
         let g = face_geometry(&ctx);
-        let t = Tables::new(&ctx, &g, limits(tol));
+        let t = Tables::new(&ctx, &g, limits(tol), true);
         let seg = Seg::new(&ctx, &g, limits(tol), &t);
         let k = patch::patch_size(nf);
         let mut region = vec![u32::MAX; mesh.face_slots()];
@@ -1240,7 +1254,7 @@ mod region_tests {
         let g = face_geometry(&ctx);
         assert!(mesh.num_faces() >= 2048, "{name}: patch path");
         let charts = auto_charts_lim(&mut ctx, &g, lim, true, Some(regions));
-        let t = Tables::new(&ctx, &g, lim);
+        let t = Tables::new(&ctx, &g, lim, true);
         let seg = Seg::new(&ctx, &g, lim, &t);
         for f in mesh.faces() {
             assert_ne!(
