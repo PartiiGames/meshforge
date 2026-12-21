@@ -489,6 +489,51 @@ fn a_hole_touching_its_outline_is_left_unfilled() {
 }
 
 #[test]
+fn a_loop_touching_an_outline_only_through_its_vertices_is_placed() {
+    // A square outline with a vertex in the middle of each side. Loops
+    // whose every vertex is on the outline, with no proper crossing:
+    // a diamond through the four side vertices lies inside (its cap would
+    // overlap the outline's); a triangle with one side along the bottom
+    // edge (collinear through the side vertex) has its diagonal inside; a
+    // copy of the outline lies all along it (the caps would coincide). All
+    // three leave both loops open. A rectangle beside the right side,
+    // touching it along part of an edge, and one meeting it only at the
+    // right side's middle vertex, are faces of their own.
+    let sq: [[f32; 2]; 8] = [
+        [0.0, 0.0],
+        [2.0, 0.0],
+        [4.0, 0.0],
+        [4.0, 2.0],
+        [4.0, 4.0],
+        [2.0, 4.0],
+        [0.0, 4.0],
+        [0.0, 2.0],
+    ];
+    let diamond: [[f32; 2]; 4] = [[2.0, 0.0], [0.0, 2.0], [2.0, 4.0], [4.0, 2.0]];
+    let tri: [[f32; 2]; 3] = [[0.0, 0.0], [4.0, 4.0], [4.0, 0.0]];
+    let copy: Vec<[f32; 2]> = sq.iter().rev().copied().collect();
+    for (what, l) in [
+        ("diamond", &diamond[..]),
+        ("triangle", &tri[..]),
+        ("copy", &copy[..]),
+    ] {
+        let (g, t) = group_2d(&[&sq, l]);
+        assert!(g.is_empty(), "{what}: {g:?}");
+        assert_eq!(t, vec![0, 1], "{what}");
+    }
+    // Beside: collinear contact along x = 4 from y = 1 to 3 (through the
+    // side vertex at y = 2), from outside.
+    let beside: [[f32; 2]; 4] = [[4.0, 1.0], [6.0, 1.0], [6.0, 3.0], [4.0, 3.0]];
+    // Touching only at (4, 2), from outside.
+    let wedge: [[f32; 2]; 3] = [[4.0, 2.0], [6.0, 1.0], [6.0, 3.0]];
+    for (what, l) in [("beside", &beside[..]), ("wedge", &wedge[..])] {
+        let (g, t) = group_2d(&[&sq, l]);
+        assert_eq!(g.len(), 2, "{what}: {g:?}");
+        assert!(t.is_empty(), "{what}");
+    }
+}
+
+#[test]
 fn a_bisected_pipe_gets_one_cap_with_a_hole() {
     // A thick pipe along Z (outer radius 1, inner 0.5) cut at z = 0.3 with
     // the top cleared and no fill, the inner rim then nudged a rounding
@@ -602,5 +647,75 @@ fn grid_fill_moves_a_shape_key_inside_like_the_positions() {
                 "{v:?}: offset {o:?} position {p:?}"
             );
         }
+    }
+}
+
+#[test]
+fn grid_fill_keeps_other_float_layers_a_convex_blend() {
+    // The 4 x 2 hole of a 6 x 6 grid; a mask layer that is 1 on the rim
+    // except 0 at the hole's four corners, and a key with the same values
+    // in x. The key gets the Coons weights (ruled 1 + ruled 1 - corners 0
+    // = 2 inside); the mask stays a convex blend of the rim, so within
+    // its 0..=1 (here exactly 1).
+    let mut m = Mesh::grid(6, 6, 3.0, 3.0);
+    let gone: Vec<FaceId> = m
+        .faces()
+        .filter(|&f| {
+            let c = m.face_centroid(f);
+            c[0].abs() < 1.0 && c[1].abs() < 0.5
+        })
+        .collect();
+    assert_eq!(gone.len(), 8);
+    for f in gone {
+        m.delete_face(f, false).unwrap();
+    }
+    let mask: Vec<f32> = (0..m.vertex_slots() as u32)
+        .map(|i| {
+            let p = m.position(VertId::new(i));
+            let corner = (p[0].abs() - 1.0).abs() < 1e-6 && (p[1].abs() - 0.5).abs() < 1e-6;
+            if corner {
+                0.0
+            } else {
+                1.0
+            }
+        })
+        .collect();
+    let key: Vec<[f32; 3]> = mask.iter().map(|&x| [x, 0.0, 0.0]).collect();
+    m.set_attr(
+        crate::attr::AttrDomain::Vertex,
+        "mask",
+        crate::attr::AttrData::F32(mask),
+    )
+    .unwrap();
+    assert!(crate::shape_keys::set_offsets(&mut m, "k", key));
+    let hole = m
+        .boundary_loops()
+        .into_iter()
+        .find(|l| l.len() == 12)
+        .expect("the hole")[0];
+    let r = grid_fill(&mut m, hole, Some(4), 0).unwrap();
+    m.validate().unwrap();
+    assert_eq!(r.new_vertices.len(), 3);
+    let k = crate::shape_keys::offsets(&m, "k").unwrap();
+    let Some(crate::attr::AttrData::F32(mask)) = m.attr(crate::attr::AttrDomain::Vertex, "mask")
+    else {
+        panic!("the mask layer");
+    };
+    assert_eq!(mask.len(), m.vertex_slots());
+    for &v in &r.new_vertices {
+        let x = mask[v.index()];
+        assert!(
+            (0.0..=1.0).contains(&x),
+            "{v:?}: mask {x} outside the rim's 0..=1"
+        );
+        assert!(
+            (x - 1.0).abs() < 1e-6,
+            "{v:?}: mask {x}, the convex blend is 1"
+        );
+        assert!(
+            (k[v.index()][0] - 2.0).abs() < 1e-5,
+            "{v:?}: key {:?}, Coons gives 2",
+            k[v.index()]
+        );
     }
 }

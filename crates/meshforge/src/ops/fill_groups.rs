@@ -24,10 +24,13 @@
 //! is fine. Otherwise it seeds a group of its own, filled along its own
 //! normal.
 //!
-//! Limitation: a loop that touches the outline only through outline
-//! vertices (including collinear contact along an outline edge through
-//! them), with no vertex strictly inside and no proper crossing, is not
-//! seen as a conflict.
+//! A loop that touches the outline only through the outline itself (its
+//! vertices, or along its edges, collinear contact included), with no
+//! vertex strictly inside and no proper crossing, is split at the outline
+//! vertices on its edges and the middle of each piece is placed: a piece
+//! strictly inside the outline (a chord or a run through its vertices)
+//! conflicts, and so does a loop with every piece on the outline (the two
+//! caps would coincide). Pieces outside or along the outline are fine.
 //! Comparing with the seed (not with any member) keeps loops spread around
 //! a curved surface apart, and the seed's normal never cancels.
 //!
@@ -202,6 +205,69 @@ impl Outline {
         inside
     }
 
+    /// `q` within `eps` of an edge of the outline.
+    fn on_edge(&self, q: P2, work: &mut u64) -> bool {
+        let (qc, qr) = self.cell_of(q);
+        for r in qr.saturating_sub(1)..=(qr + 1).min(self.ny - 1) {
+            for c in qc.saturating_sub(1)..=(qc + 1).min(self.nx - 1) {
+                *work = work.saturating_sub(1);
+                for &e in &self.cells[r * self.nx + c] {
+                    *work = work.saturating_sub(1);
+                    let (a, b) = self.edge(e);
+                    if seg_dist(a, b, q) <= self.eps {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Where `q` lies: strictly inside, on the outline (within `eps`), or
+    /// outside.
+    fn classify(&self, q: P2, work: &mut u64) -> Side {
+        if self.strictly_inside(q, work) {
+            Side::Inside
+        } else if self.on_edge(q, work) {
+            Side::On
+        } else {
+            Side::Outside
+        }
+    }
+
+    /// Where along `a`-`b` (0 < t < 1) the outline's vertices lie on it
+    /// (within `eps`), sorted.
+    fn vertices_on(&self, a: P2, b: P2, work: &mut u64) -> Vec<f64> {
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let l2 = dx * dx + dy * dy;
+        let mut ts = Vec::new();
+        if l2 <= 0.0 || !l2.is_finite() {
+            return ts;
+        }
+        let (c0, r0) = self.cell_of([a[0].min(b[0]) - self.eps, a[1].min(b[1]) - self.eps]);
+        let (c1, r1) = self.cell_of([a[0].max(b[0]) + self.eps, a[1].max(b[1]) + self.eps]);
+        for r in r0..=r1 {
+            for c in c0..=c1 {
+                *work = work.saturating_sub(1);
+                for &e in &self.cells[r * self.nx + c] {
+                    *work = work.saturating_sub(1);
+                    let (p, q) = self.edge(e);
+                    for v in [p, q] {
+                        if seg_dist(a, b, v) <= self.eps {
+                            let t = ((v[0] - a[0]) * dx + (v[1] - a[1]) * dy) / l2;
+                            if t > 0.0 && t < 1.0 {
+                                ts.push(t);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ts.sort_by(f64::total_cmp);
+        ts.dedup();
+        ts
+    }
+
     /// Segment `a`-`b` crosses an edge of the outline, or with `near`
     /// also comes within eps of one.
     fn touches(&self, a: P2, b: P2, near: bool, work: &mut u64) -> bool {
@@ -221,6 +287,14 @@ impl Outline {
         }
         false
     }
+}
+
+/// Where a point lies against an outline.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Side {
+    Inside,
+    On,
+    Outside,
 }
 
 fn seg_dist(a: P2, b: P2, q: P2) -> f64 {
@@ -449,6 +523,17 @@ pub(crate) fn groups(mesh: &Mesh, ls: &[Vec<VertId>]) -> Grouping {
                         return Grouping::TooMany;
                     }
                 }
+                if !hit
+                    && !inside
+                    && (0..m).any(|e| o.touches(q[e], q[(e + 1) % m], true, &mut work))
+                {
+                    // Contact only through the outline (its vertices, or
+                    // along its edges): split each edge where an outline
+                    // vertex lies on it and see where the pieces run. Into
+                    // the outline (through its vertices, or a chord between
+                    // them) the caps overlap; all along it, they coincide.
+                    hit = touches_inside(o, &q, &mut work);
+                }
                 if work == 0 {
                     return Grouping::TooMany;
                 }
@@ -511,6 +596,35 @@ pub(crate) fn groups(mesh: &Mesh, ls: &[Vec<VertId>]) -> Grouping {
     }
     open.sort_unstable();
     Grouping::Groups { groups, open }
+}
+
+/// For a loop `q` with no vertex strictly inside the outline and no proper
+/// crossing: whether a piece of it runs strictly inside the outline, or
+/// none runs outside (it lies along the outline). Each edge is split at the
+/// outline's vertices on it, and the middle of each piece is classified.
+fn touches_inside(o: &Outline, q: &[P2], work: &mut u64) -> bool {
+    let m = q.len();
+    let mut outside = false;
+    for e in 0..m {
+        let (a, b) = (q[e], q[(e + 1) % m]);
+        let mut ts = o.vertices_on(a, b, work);
+        ts.insert(0, 0.0);
+        ts.push(1.0);
+        for w in ts.windows(2) {
+            *work = work.saturating_sub(1);
+            if *work == 0 {
+                return false;
+            }
+            let t = 0.5 * (w[0] + w[1]);
+            let p = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+            match o.classify(p, work) {
+                Side::Inside => return true,
+                Side::Outside => outside = true,
+                Side::On => {}
+            }
+        }
+    }
+    !outside
 }
 
 /// Grid cells in the box of cells `a..=b`, saturating.

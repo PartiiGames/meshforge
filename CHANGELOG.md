@@ -13,6 +13,23 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- **Edit follow-ups** (`fill`, `dissolve`, `grid_fill`):
+  - `fill` grouping now catches a loop that touches a coplanar outline
+    only through the outline's vertices or along its edges (collinear
+    contact) with no vertex strictly inside and no proper crossing: each
+    edge is split at the outline vertices on it and the middle of each
+    piece is placed. A piece inside the outline (a chord between its
+    vertices, say), or a loop lying all along it (a copy), leaves both
+    loops and the outline's group open with the overlap warning; contact
+    from outside stays fine. This was the documented limitation.
+  - Sharp edges: dissolving two or more neighbouring vertices of a sharp
+    chain together (each with just the chain's two sharp edges) now counts
+    the joined sharp edge as carried, with no false "dropped sharp edges"
+    warning; the chain's creases are still reported when its two ends
+    already shared an edge (that edge is not their join).
+  - Test: `grid_fill` keeps non-key float layers a convex blend of the rim
+    (a mask stays in its range) while `shape_key:*` layers get the Coons
+    weights.
 - **UV memory** (`uv::unwrap`, `uv::lightmap_pack`): less peak memory, the
   same UVs bit for bit (17 UV bench cases compared with main at 1 and 4
   threads). The packer writes packed UVs into the charts' own arrays (no
@@ -59,8 +76,9 @@ For game code written against rc.1, the short upgrade guide is
   inside it (one vertex strictly inside, no edge touching its outline) is
   filled with it as a hole; one in its plane crossing it, or inside it
   touching it, is left open with that outline's whole group (a warning:
-  the caps would overlap; not yet caught: a loop that touches the outline
-  only through outline vertices, including collinear contact); every
+  the caps would overlap; also a loop that touches the outline only
+  through its vertices or along its edges but runs inside it, and a copy
+  of the outline); every
   other loop is filled along its own
   normal, so both rims of an open tube, both faces of an opening through
   a thin panel (tapered or not) and holes spread around a curved surface

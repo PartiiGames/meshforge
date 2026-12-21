@@ -438,3 +438,83 @@ fn dissolving_the_corner_of_a_sharp_triangle_reports_its_two_creases() {
         .edge();
     assert!(m.is_sharp(e));
 }
+
+/// The vertex of object `o` at `(x, y)`.
+fn vert_at(s: &Session, o: &str, p: [f32; 2]) -> u32 {
+    let m = &s.object(o).unwrap().mesh;
+    m.vertices()
+        .find(|&v| {
+            let q = m.position(v);
+            (q[0] - p[0]).abs() < 1e-6 && (q[1] - p[1]).abs() < 1e-6
+        })
+        .unwrap_or_else(|| panic!("no vertex at {p:?}"))
+        .index() as u32
+}
+
+#[test]
+fn dissolving_two_neighbouring_sharp_vertices_joins_their_chain() {
+    // A 3 x 1 grid with its two inner edges dissolved: one face whose
+    // bottom row a-m1-m2-b is a sharp chain through two two-edge vertices.
+    // Dissolving m1 and m2 together leaves one sharp edge a-b (not an edge
+    // before): the chain is carried, no warning.
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"grid","name":"g","nx":3,"ny":1,"size_x":3,"size_y":1}),
+    );
+    let inner = |s: &Session, x: f32| [vert_at(s, "g", [x, -0.5]), vert_at(s, "g", [x, 0.5])];
+    let e = [inner(&s, -0.5), inner(&s, 0.5)];
+    ok(&mut s, json!({"op":"dissolve","object":"g","edges":e}));
+    assert_eq!(s.object("g").unwrap().mesh.num_faces(), 1);
+    let [a, m1, m2, b] = [-1.5, -0.5, 0.5, 1.5].map(|x| vert_at(&s, "g", [x, -0.5]));
+    ok(
+        &mut s,
+        json!({"op":"mark_sharp","object":"g","edges":[[a,m1],[m1,m2],[m2,b]]}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"dissolve","object":"g","vertices":[m1,m2]}),
+    );
+    assert!(r["warnings"].as_array().is_none_or(|w| w.is_empty()), "{r}");
+    let m = &s.object("g").unwrap().mesh;
+    m.validate().unwrap();
+    assert_eq!(m.num_sharp(), 1);
+    let h = m
+        .find_halfedge(VertId::new(a), VertId::new(b))
+        .expect("a-b");
+    assert!(m.is_sharp(h.edge()));
+}
+
+#[test]
+fn dissolving_two_sharp_vertices_whose_chain_ends_share_an_edge_warns() {
+    // A triangulated 3 x 2 grid; the sharp loop c-m1-m2-d-c runs through
+    // the two inner vertices m1, m2 and along the bottom edge c-d.
+    // Dissolving m1 and m2 merges every face: c-d stays sharp, but it was
+    // an edge already, so it is not the chain's join: the three creases
+    // through m1 and m2 are reported.
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"grid","name":"g","nx":3,"ny":2,"size_x":3,"size_y":2}),
+    );
+    ok(&mut s, json!({"op":"triangulate","object":"g"}));
+    let [c, d] = [-0.5, 0.5].map(|x| vert_at(&s, "g", [x, -1.0]));
+    let [m1, m2] = [-0.5, 0.5].map(|x| vert_at(&s, "g", [x, 0.0]));
+    ok(
+        &mut s,
+        json!({"op":"mark_sharp","object":"g","edges":[[c,m1],[m1,m2],[m2,d],[c,d]]}),
+    );
+    let r = ok(
+        &mut s,
+        json!({"op":"dissolve","object":"g","vertices":[m1,m2]}),
+    );
+    let w = r["warnings"].to_string();
+    assert!(w.contains("dropped 3 of the 4 sharp edges"), "{r}");
+    let m = &s.object("g").unwrap().mesh;
+    m.validate().unwrap();
+    assert_eq!(m.num_sharp(), 1);
+    let h = m
+        .find_halfedge(VertId::new(c), VertId::new(d))
+        .expect("c-d");
+    assert!(m.is_sharp(h.edge()));
+}
