@@ -412,7 +412,7 @@ fn group_2d(loops: &[&[[f32; 2]]]) -> (Vec<(Vec<usize>, crate::math::Vec3)>, Vec
         .map(|l| l.iter().map(|q| m.add_vertex([q[0], q[1], 0.0])).collect())
         .collect();
     match crate::ops::fill_groups::groups(&m, &ls) {
-        crate::ops::fill_groups::Grouping::Groups { groups, touching } => (groups, touching),
+        crate::ops::fill_groups::Grouping::Groups { groups, open } => (groups, open),
         crate::ops::fill_groups::Grouping::TooMany => panic!("a few loops"),
     }
 }
@@ -426,9 +426,10 @@ fn cw_rect(r: [f32; 4]) -> Vec<[f32; 2]> {
 #[test]
 fn a_loop_crossing_a_concave_outline_is_not_its_hole() {
     // A U-shaped outline (two prongs). A rectangle inside one prong is its
-    // hole. One whose corners lie in both prongs crosses the notch: it is
-    // neither a hole of the U nor a face of its own (that would overlap
-    // the U's), so it is reported (left unfilled).
+    // hole. One crossing the notch (corners in both prongs), one sticking
+    // out past the right prong (its box not inside the U's) and one across
+    // the U's base with every corner outside it all cross the outline: the
+    // caps would overlap, so both loops are left open.
     let u: [[f32; 2]; 8] = [
         [0.0, 0.0],
         [5.0, 0.0],
@@ -444,18 +445,24 @@ fn a_loop_crossing_a_concave_outline_is_not_its_hole() {
     assert_eq!(g[0].0, vec![0, 1]);
     assert!(t.is_empty());
     assert!(g[0].1[2] > 0.99, "the outline's normal");
-    let (g, t) = group_2d(&[&u, &cw_rect([0.5, 2.0, 4.5, 2.5])]);
-    assert_eq!(g.len(), 1);
-    assert_eq!(g[0].0, vec![0]);
-    assert_eq!(t, vec![1]);
+    for r in [
+        [0.5, 2.0, 4.5, 2.5],
+        [0.5, 2.0, 5.5, 2.5],
+        [-1.0, 0.4, 6.0, 0.6],
+    ] {
+        let (g, t) = group_2d(&[&u, &cw_rect(r)]);
+        assert!(g.is_empty(), "{r:?}: {g:?}");
+        assert_eq!(t, vec![0, 1], "{r:?}");
+    }
 }
 
 #[test]
 fn a_hole_touching_its_outline_is_left_unfilled() {
     // A square outline and a diamond inside it with one corner on the
-    // outline's bottom edge: not a clean hole, and capping it on its own
-    // would overlap the outline's cap. A diamond clear of the outline is a
-    // hole; one beside the outline (outside it) is a face of its own.
+    // outline's bottom edge: not a clean hole, and either cap would overlap
+    // the other, so both are left open. A diamond clear of the outline is
+    // a hole; one beside the outline, or a square sharing only a corner
+    // with it from outside, is a face of its own.
     let sq: [[f32; 2]; 4] = [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]];
     let diamond = |cx: f32, cy: f32| {
         vec![
@@ -466,12 +473,17 @@ fn a_hole_touching_its_outline_is_left_unfilled() {
         ]
     };
     let (g, t) = group_2d(&[&sq, &diamond(2.0, 1.0)]);
-    assert_eq!((g.len(), t.clone()), (1, vec![1]), "{g:?}");
+    assert!(g.is_empty(), "{g:?}");
+    assert_eq!(t, vec![0, 1]);
     let (g, t) = group_2d(&[&sq, &diamond(2.0, 2.0)]);
     assert_eq!(g.len(), 1);
     assert_eq!(g[0].0, vec![0, 1]);
     assert!(t.is_empty());
     let (g, t) = group_2d(&[&sq, &diamond(6.0, 2.0)]);
+    assert_eq!(g.len(), 2);
+    assert!(t.is_empty());
+    let corner: [[f32; 2]; 4] = [[4.0, 4.0], [6.0, 4.0], [6.0, 6.0], [4.0, 6.0]];
+    let (g, t) = group_2d(&[&sq, &corner]);
     assert_eq!(g.len(), 2);
     assert!(t.is_empty());
 }

@@ -109,10 +109,10 @@ pub fn fill_holes(
     let style = FillStyle { triangles, beauty };
     let mut res = FillResult::default();
     let groups = match super::fill_groups::groups(mesh, &ls) {
-        super::fill_groups::Grouping::Groups { groups, touching } => {
-            // A loop touching an outline it lies partly inside is neither
-            // its hole nor a face of its own.
-            res.unfilled += touching.len();
+        super::fill_groups::Grouping::Groups { groups, open } => {
+            // Loops crossing or touching a coplanar outline, with that
+            // outline's group: their caps would overlap.
+            res.unfilled += open.len();
             groups
         }
         super::fill_groups::Grouping::TooMany => {
