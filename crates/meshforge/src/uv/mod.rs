@@ -426,12 +426,20 @@ fn compute(
     lightmap: bool,
 ) -> (Vec<[f32; 2]>, UnwrapReport) {
     let mut report = UnwrapReport::default();
-    let mut ctx = Ctx::new(mesh);
+    // The triangulation and the sharp edges (both from the mesh alone) at
+    // the same time.
+    let (mut ctx, sharp) = join(
+        || Ctx::new(mesh),
+        || {
+            (opts.charts == ChartMode::Auto && opts.quality == UvQuality::Standard)
+                .then(|| sharp_edges(mesh))
+        },
+    );
     for e in opts.seams.iter().chain(existing) {
         ctx.cut[e.index()] = true;
     }
-    if opts.charts == ChartMode::Auto && opts.quality == UvQuality::Standard {
-        cut_sharp_edges(mesh, &mut ctx);
+    for e in sharp.into_iter().flatten() {
+        ctx.cut[e.index()] = true;
     }
     // Laid-out auto and seam charts free their wedge positions (rebuilt
     // from the mesh where needed) unless pinned corners re-flatten them
@@ -1094,13 +1102,13 @@ const AUTO_FAST_MIN_CHARTS: usize = 512;
 /// normalised worst-triangle stretch above this.
 const SLIM_ABOVE: f64 = 2.0;
 
-/// Cuts every interior edge whose two faces' normals differ by more than
-/// 60 degrees ([`UvQuality::Standard`] auto charts). Developable segmentation
+/// The interior edges whose two faces' normals differ by more than
+/// 60 degrees, cut for [`UvQuality::Standard`] auto charts. Developable segmentation
 /// would otherwise keep straight folds inside a chart, and the unfolded box
 /// nets pack poorly (`mechanical`: 69% vs Blender's 77%; 78% with the cuts).
 /// Face normals are Newell normals (no libm), so the cuts are identical on
 /// every target.
-fn cut_sharp_edges(mesh: &Mesh, ctx: &mut Ctx) {
+fn sharp_edges(mesh: &Mesh) -> Vec<EdgeId> {
     let fidx: Vec<u32> = (0..mesh.face_slots() as u32).collect();
     let normal: Vec<V3> = par_map(&fidx, |&fi| {
         let f = crate::handles::FaceId::new(fi);
@@ -1110,23 +1118,23 @@ fn cut_sharp_edges(mesh: &Mesh, ctx: &mut Ctx) {
         let n = mesh.face_newell(f);
         [n[0] as f64, n[1] as f64, n[2] as f64]
     });
-    for e in mesh.edges() {
-        let h = e.halfedge(0);
-        let (Some(f), Some(g)) = (mesh.face(h), mesh.face(h.twin())) else {
-            continue;
-        };
-        let (a, b) = (normal[f.index()], normal[g.index()]);
-        let (la, lb) = (geom::dot3(a, a), geom::dot3(b, b));
-        if la <= 0.0 || lb <= 0.0 {
-            continue;
-        }
-        // cos(angle) < cos(60°) = 1/2, without a square root:
-        // dot < 0 or 4·dot² < |a|²·|b|².
-        let d = geom::dot3(a, b);
-        if d < 0.0 || 4.0 * d * d < la * lb {
-            ctx.cut[e.index()] = true;
-        }
-    }
+    mesh.edges()
+        .filter(|&e| {
+            let h = e.halfedge(0);
+            let (Some(f), Some(g)) = (mesh.face(h), mesh.face(h.twin())) else {
+                return false;
+            };
+            let (a, b) = (normal[f.index()], normal[g.index()]);
+            let (la, lb) = (geom::dot3(a, a), geom::dot3(b, b));
+            if la <= 0.0 || lb <= 0.0 {
+                return false;
+            }
+            // cos(angle) < cos(60°) = 1/2, without a square root:
+            // dot < 0 or 4·dot² < |a|²·|b|².
+            let d = geom::dot3(a, b);
+            d < 0.0 || 4.0 * d * d < la * lb
+        })
+        .collect()
 }
 
 /// Packs the flattened charts and builds the corner values and the report.
@@ -1268,6 +1276,16 @@ pub(crate) fn par_map<T: Sync, R: Send>(v: &[T], f: impl Fn(&T) -> R + Sync + Se
     use rayon::prelude::*;
     v.par_iter().map(f).collect()
 }
+/// `rayon::join` (both closures in turn without rayon).
+#[cfg(feature = "rayon")]
+fn join<A: Send, B: Send>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B + Send) -> (A, B) {
+    rayon::join(a, b)
+}
+#[cfg(not(feature = "rayon"))]
+fn join<A, B>(a: impl FnOnce() -> A, b: impl FnOnce() -> B) -> (A, B) {
+    (a(), b())
+}
+
 /// `par_map` with mutable access to each item.
 #[cfg(feature = "rayon")]
 pub(crate) fn par_map_mut<T: Send, R: Send>(
