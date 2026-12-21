@@ -1550,9 +1550,253 @@ fn roundtrip_case(
     Ok((metrics, summary, v.into(), notes))
 }
 
+/// `anim_export`: each side's GLB read back by meshforge's importer and
+/// posed at several times (every action sampled), against the input file
+/// posed the same way: the largest distance between the posed vertex sets
+/// (each point to its nearest in the other, both ways).
+fn anim_export_case(
+    dir: &Path,
+    name: &str,
+    bdir: &Path,
+    mdir: &Path,
+) -> Result<(Value, String, String, Vec<String>), String> {
+    use meshforge_bench::anim_quality::{glb_anim_summary, live_positions, max_nearest, posed_at};
+    let rd = |p: PathBuf| std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()));
+    let inp = rd(mdir.join(format!("{name}.input.glb")))?;
+    let (bb, mb) = (
+        rd(bdir.join(format!("{name}.glb")))?,
+        rd(mdir.join(format!("{name}.glb")))?,
+    );
+    let times = [0.0f32, 0.3, 0.75, 1.0, 1.6, 2.0];
+    let mut worst = [0.0f64; 2];
+    let mut per_time = Vec::new();
+    let mut diag = 0.0f64;
+    for &t in &times {
+        let pi = live_positions(&posed_at(&inp, t)?);
+        let mut lo = [f64::MAX; 3];
+        let mut hi = [f64::MIN; 3];
+        for p in &pi {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k] as f64);
+                hi[k] = hi[k].max(p[k] as f64);
+            }
+        }
+        diag = diag.max((0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt());
+        let mut row = json!({ "time": t });
+        for (i, (side, bytes)) in [("blender", &bb), ("meshforge", &mb)].into_iter().enumerate() {
+            let e = match posed_at(bytes, t) {
+                Ok(m) => {
+                    let ps = live_positions(&m);
+                    max_nearest(&ps, &pi).max(max_nearest(&pi, &ps))
+                }
+                Err(_) => f64::INFINITY,
+            };
+            worst[i] = worst[i].max(e);
+            row[side] = json!(if e.is_finite() { json!(e) } else { json!("unreadable") });
+        }
+        per_time.push(row);
+    }
+    let (sb, sm) = (glb_anim_summary(&bb), glb_anim_summary(&mb));
+    let metrics = json!({
+        "input": { "bytes": inp.len(), "glb": glb_anim_summary(&inp), "bbox_diagonal": diag },
+        "blender": { "bytes": bb.len(), "glb": sb, "max_error": worst[0] },
+        "meshforge": { "bytes": mb.len(), "glb": sm, "max_error": worst[1] },
+        "per_time": per_time,
+    });
+    let (same, note) = same_input_note(dir, name);
+    let mut notes = vec![note];
+    let tol = 1e-4 * diag.max(1e-9);
+    let v = if !same {
+        "differs"
+    } else if worst[1] <= tol && worst[0] <= tol {
+        "match"
+    } else if worst[1] <= worst[0].max(tol) {
+        notes.push(format!(
+            "Blender's file is {:.2e} from the input at worst (ours {:.2e})",
+            worst[0], worst[1]
+        ));
+        "within tolerance"
+    } else {
+        notes.push("meshforge's round trip moves the posed mesh more than Blender's".into());
+        "differs"
+    };
+    let summary = format!(
+        "posed round-trip error max {:.2e} / {:.2e} (ours / Blender; diag {:.2}) · targets {} / {} · channels {} / {} · size {:.2} / {:.2} MB",
+        worst[1], worst[0], diag,
+        sm["morph_targets"], sb["morph_targets"], sm["channels"], sb["channels"],
+        mb.len() as f64 / 1e6, bb.len() as f64 / 1e6,
+    );
+    Ok((metrics, summary, v.into(), notes))
+}
+
 // ---------------------------------------------------------------------------
 // Driver
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Shading and normals (bench-blender/normals_bench.py)
+// ---------------------------------------------------------------------------
+
+/// mean, p95, max of a list of angles.
+fn stats95(mut v: Vec<f64>) -> Value {
+    if v.is_empty() {
+        return json!(null);
+    }
+    v.sort_by(|a, b| a.total_cmp(b));
+    let mean = v.iter().sum::<f64>() / v.len() as f64;
+    let p95 = v[(v.len() * 95 / 100).min(v.len() - 1)];
+    json!({ "mean_deg": r(mean), "p95_deg": r(p95), "max_deg": r(v[v.len() - 1]), "n": v.len() })
+}
+
+/// Per-corner normal angle, ours vs Blender's, on the same polygons: the
+/// corner of each face at the same vertex (both files number the input's
+/// vertices the same way).
+fn corner_normals_case(
+    case: &Value,
+    b: &MeshFile,
+    m: &MeshFile,
+) -> Result<(Value, String, String, Vec<String>), String> {
+    if b.sizes != m.sizes || b.pos.len() != m.pos.len() {
+        return Err("corner normals: the two meshes have different faces or vertex counts".into());
+    }
+    let nb = b
+        .corner_normals
+        .as_ref()
+        .ok_or("Blender file has no corner normals")?;
+    let nm = m
+        .corner_normals
+        .as_ref()
+        .ok_or("meshforge file has no corner normals")?;
+    let f64v = |n: &[f32; 3]| n.map(|x| x as f64);
+    let (ob, om) = (b.offsets(), m.offsets());
+    let mut e = Vec::with_capacity(nb.len());
+    let mut unmatched = 0usize;
+    for f in 0..b.sizes.len() {
+        let (b0, b1) = (ob[f] as usize, ob[f + 1] as usize);
+        let (m0, m1) = (om[f] as usize, om[f + 1] as usize);
+        for (&v, n) in b.corners[b0..b1].iter().zip(&nb[b0..b1]) {
+            match (m0..m1).find(|&j| m.corners[j] == v) {
+                Some(j) => e.push(angle_deg(f64v(n), f64v(&nm[j]))),
+                None => unmatched += 1,
+            }
+        }
+    }
+    if unmatched > 0 {
+        return Err(format!(
+            "corner normals: {unmatched} corners have no counterpart"
+        ));
+    }
+    let st = stats95(e);
+    let q = case.get("quality").cloned().unwrap_or(json!({}));
+    let g = |k: &str, d: f64| q.get(k).and_then(Value::as_f64).unwrap_or(d);
+    let (mm, mp) = (
+        g("match_corner_mean_deg", 0.01),
+        g("match_corner_p95_deg", 0.05),
+    );
+    let (tm, tp) = (g("tol_corner_mean_deg", 0.5), g("tol_corner_p95_deg", 2.0));
+    let v = |k: &str| st[k].as_f64().unwrap_or(f64::NAN);
+    let summary = format!(
+        "per-corner normal angle ours vs Blender: mean {:.2e}° p95 {:.2e}° max {:.2e}° over {} corners",
+        v("mean_deg"),
+        v("p95_deg"),
+        v("max_deg"),
+        st["n"]
+    );
+    let mut notes = Vec::new();
+    let verdict = if v("mean_deg") <= mm && v("p95_deg") <= mp {
+        "match"
+    } else if v("mean_deg") <= tm && v("p95_deg") <= tp {
+        notes.push(format!("within mean {tm}° / p95 {tp}°"));
+        "within tolerance"
+    } else {
+        "differs"
+    };
+    Ok((
+        json!({ "corner_normal_angle": st, "same_faces": true }),
+        summary,
+        verdict.into(),
+        notes,
+    ))
+}
+
+/// The file with vertices at exactly the same position merged (so a mesh
+/// cut along inconsistently wound edges is measured as one surface).
+fn welded(f: &MeshFile) -> MeshFile {
+    let mut map = std::collections::HashMap::new();
+    let mut id = Vec::with_capacity(f.pos.len());
+    for p in &f.pos {
+        let k = p.map(|x| (x + 0.0).to_bits());
+        let n = map.len() as u32;
+        id.push(*map.entry(k).or_insert(n));
+    }
+    MeshFile {
+        pos: f.pos.clone(),
+        sizes: f.sizes.clone(),
+        corners: f.corners.iter().map(|&c| id[c as usize]).collect(),
+        ..Default::default()
+    }
+}
+
+fn newell(f: &MeshFile, face: &[u32]) -> [f64; 3] {
+    let mut n = [0.0f64; 3];
+    for k in 0..face.len() {
+        let a = f.pos[face[k] as usize].map(|x| x as f64);
+        let b = f.pos[face[(k + 1) % face.len()] as usize].map(|x| x as f64);
+        n[0] += (a[1] - b[1]) * (a[2] + b[2]);
+        n[1] += (a[2] - b[2]) * (a[0] + b[0]);
+        n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    n
+}
+
+/// Winding rows: faces whose orientation differs from Blender's (same face
+/// order on both sides), inconsistently wound edges on each side (welded by
+/// position), and the signed volume of each.
+fn winding_case(
+    b: &MeshFile,
+    m: &MeshFile,
+) -> Result<(Value, String, String, Vec<String>), String> {
+    if b.sizes != m.sizes {
+        return Err("winding: the two meshes have different faces".into());
+    }
+    let differ = b
+        .faces()
+        .zip(m.faces())
+        .filter(|(fb, fm)| dot(newell(b, fb), newell(m, fm)) < 0.0)
+        .count();
+    let (tb, tm) = (Topology::of(&welded(b)), Topology::of(&welded(m)));
+    let (vb, vm) = (signed_volume(&b.pos, b), signed_volume(&m.pos, m));
+    let summary = format!(
+        "faces wound unlike Blender: {differ} of {}; inconsistent edges ours {} / Blender {}; volume ours {:.6} / Blender {:.6}",
+        b.sizes.len(),
+        tm.misoriented_edges,
+        tb.misoriented_edges,
+        vm,
+        vb
+    );
+    let mut notes = Vec::new();
+    let verdict = if differ == 0 && tm.misoriented_edges <= tb.misoriented_edges {
+        "match"
+    } else if tm.misoriented_edges <= tb.misoriented_edges && differ * 100 <= b.sizes.len() {
+        notes.push(
+            "at most 1% of the faces wound unlike Blender's, no more inconsistent edges".into(),
+        );
+        "within tolerance"
+    } else {
+        "differs"
+    };
+    Ok((
+        json!({
+            "faces": b.sizes.len(),
+            "faces_wound_unlike_blender": differ,
+            "inconsistent_edges": { "meshforge": tm.misoriented_edges, "blender": tb.misoriented_edges },
+            "volume": { "meshforge": r(vm), "blender": r(vb) },
+        }),
+        summary,
+        verdict.into(),
+        notes,
+    ))
+}
 
 fn checked_for(op: &str) -> &'static str {
     match op {
@@ -1566,6 +1810,11 @@ fn checked_for(op: &str) -> &'static str {
         "uv_lightmap_pack" => "overlap (0), packing, smallest chart gap in texels, stretch, flips",
         "uv_relax" => "UV stretch (L2, max) after vs Blender, flips vs the input, overlap",
         "vertex_normals" => "per-vertex angle vs f64 reference and vs Blender",
+        "shade" | "shade_auto_smooth" | "mark_sharp" | "weighted_normals" | "transfer_normals"
+        | "set_normals" => "per-corner normal angle ours vs Blender (mean, p95, max)",
+        "recalculate_normals" | "flip_normals" => {
+            "faces wound unlike Blender, inconsistently wound edges (welded by position), signed volume"
+        }
         "gltf_export" => {
             "both .glb read back: positions, normals, triangles vs input; meshforge import; size"
         }
@@ -1601,6 +1850,13 @@ fn checked_for(op: &str) -> &'static str {
         "hair_interpolate" => {
             "children of both: root distance to the surface, density evenness, child-to-guide deviation (own guides), lengths"
         }
+        "anim_import" => {
+            "both sides' imports posed at op_params.pose_time (every action sampled; Blender's evaluated mesh, converted to Y-up): ours vs Blender, Hausdorff and vertex delta"
+        }
+        "anim_export" => {
+            "both .glb read back by meshforge's importer and posed (every action sampled) at 6 times vs the input file posed the same way: largest distance to the nearest input vertex, both ways; morph targets, channels, size"
+        }
+        "shape_key_blend" => "the blended positions: ours vs Blender (same vertex order), largest vertex difference",
         "gltf_roundtrip" => {
             "both .glb read back vs the input file: material factors, texture maps (UV set, transform, wrap), image bytes, geometry (Hausdorff), same input sha256"
         }
@@ -1751,6 +2007,9 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
             )?
         }
         "vertex_normals" => normals_case(&b, &m, &tol)?,
+        "shade" | "shade_auto_smooth" | "mark_sharp" | "weighted_normals" | "transfer_normals"
+        | "set_normals" => corner_normals_case(case, &b, &m)?,
+        "recalculate_normals" | "flip_normals" => winding_case(&b, &m)?,
         "gltf_export" => gltf_case(
             name,
             &bdir,
@@ -1807,6 +2066,7 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
         }
         "cloth" => cloth_quality::cloth_case(case, dir, &input(case, &mdir, root)?, &b, &m, samples)?,
         "gltf_roundtrip" => roundtrip_case(dir, name, &bdir, &mdir, samples)?,
+        "anim_export" => anim_export_case(dir, name, &bdir, &mdir)?,
         "stl_export" => stl_case(
             name,
             &bdir,
@@ -1847,7 +2107,7 @@ fn run(case: &Value, dir: &Path, root: &Path, samples: usize) -> Result<Value, S
                     }
                 }
             }
-            if op == "stl_import" {
+            if op == "stl_import" || op == "anim_import" {
                 let (same, note) = same_input_note(dir, name);
                 if !same {
                     v = "differs".into();
@@ -3470,6 +3730,7 @@ mod tests {
             normals: None,
             uvs: Some(quads.iter().flat_map(|q| q.1).collect()),
             no_positions: true,
+            corner_normals: None,
         };
         // Stored v down: v = 1 - y.
         let apart = file(vec![
@@ -3499,6 +3760,7 @@ mod tests {
                 [0.3, 0.6],
             ]),
             no_positions: true,
+            corner_normals: None,
         };
         assert_eq!(island_overlap(&folded, 64).0, 0);
     }

@@ -46,9 +46,11 @@ through JSON commands. The same contract works natively
   and `query` are not recorded. Undo restores the selection that went with
   the geometry.
 * Stored normals are dropped when geometry changes. `export_glb` writes
-  normals per its `normals` option (default `auto`: hard edges where faces
-  meet at more than 30 degrees, so a crate stays crisp and a sphere stays
-  round). `"normals":"keep"` writes the normals of an unedited import.
+  normals per its `normals` option (default `object`: the object's shading,
+  see "Shading and normals"; for an object never shaded, `auto`: hard edges
+  where faces meet at more than 30 degrees, so a crate stays crisp and a
+  sphere stays round). `"normals":"keep"` writes the normals of an unedited
+  import.
 * **Face budget.** Every command that adds faces predicts the face count of
   the object it will produce from its arguments, *before* allocating
   anything. Over the session's `max_faces` (default 200000, see
@@ -115,12 +117,15 @@ through JSON commands. The same contract works natively
 | `udim` | `uv_udim`: `[{tile, islands, efficiency}]` per tile used |
 | `texel` | `uv_texel`: `{layer, resolution, islands, mean, min, max, cv, cv_before}` |
 | `seams`, `pins` | `mark_seam` / `uv_pin`: `{changed, total}`: edges (corners) whose flag changed, and how many the object has now |
+| `shading` | the shading commands (`shade_*`, `mark_sharp`, `clear_sharp`, `weighted_normals`, `set_normals`, `recalculate_normals`, `flip_normals`): `{changed, flat_faces, smooth_faces, sharp_edges, custom_normals}`, plus `flipped` and `regions` |
 | `reverted`, `reapplied` | `undo`: labels of the steps reverted; `redo`: labels of the steps re-applied |
 | `history` | `{undo, redo}`: steps available |
 | `new_tags` | face tags `object` has now that it did not have before (`extrude`: `["extrude_wall","extruded"]`; a new user tag). `create_primitive` does not list its positional tags (see "Tags") |
 | `fit` | `shrinkwrap`: `{target, moved, max_displacement, flipped, flipped_faces, missed}` |
 | `cloth` | `cloth_simulate`: `{material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, target_distance, colliders, moving, pins_bound, pin_drift}` |
 | `garment` | `garment` (kinds `tshirt`, `cap`): `{kind, vertices, triangles, pins, spacing, p95_strain, max_strain, panels, waist_inset, crossings, crossings_complete (only when false), neck_stretch}` (`waist_inset`, `crossings`, `crossings_complete`, `neck_stretch`: tshirt; the cap gives `crossings` and `neck_stretch` 0 and leaves `crossings_complete` out), and for `cap` `edges` (`{"panel.edge": [vertex ids]}`) and `cap {pattern_circumference, circumference, band_stretch, seam_stretch, block_height, crown_height, band_radius, band_scale, seams, ripple_rms, ripple_max, ripple_sign_changes, head_top, stand_off, head_gap_mean, head_gap_max, head_contact, back_head_contact, p95_compression, seam_turn_max, roughness_seam, roughness_off_seam, cut_lines}` |
+| `shape_keys` | `shape_key_*`: `{keys: [{name, value, relative_to, slider, mute, max_offset, moved_vertices}], blend_max_offset}` (`shape_key_mirror` adds `mirrored`, `unmatched`) |
+| `action` | `keyframe`, `sample_action`, `delete_action`, `import_gltf`: `{name, fps, duration, channels, keys, targets, actions}` (`sample_action` adds `time`, `posed`) |
 | `snap` | `snap_to_surface`: `{target, point, normal, translate, rotation_deg}` |
 | `poke_through` | `check_poke_through`: `{against, clean, vertices, inside, max_depth, samples, crossings, crossing_points}` |
 | `hull` | `convex_hull`: `{object, hull_vertices, triangles, faces, interior_points}` (`triangles` before `join_triangles`, `faces` after) |
@@ -147,7 +152,7 @@ opting out; the Rust and JS `Session` APIs stay full by default). Then:
   non-empty), `closed`, `warnings`,
   `renumbered`, and the payload the command
   exists for: `query`, `uv`, `edges` (bevel), `limits`, `checkpoints`, `import`, `points`, `path_length`,
-  `text`, `font`, `material`, `assigned_faces`, `tagged_faces`, `fit`, `snap`, `poke_through`, `hull`, `glb_bytes`, `stl_bytes`,
+  `text`, `font`, `material`, `assigned_faces`, `tagged_faces`, `fit`, `snap`, `poke_through`, `hull`, `shading`, `glb_bytes`, `stl_bytes`,
   `path`, `stats` (`export_glb` only), `reverted`, `reapplied`.
   `glb_base64` and `stl_base64` read `"elided: reply full"`: ask with
   `"reply":"full"` for the bytes `face_groups` (sweep, pipe, revolve, loft) is
@@ -622,8 +627,8 @@ pairs first (Blender's Tris to Quads): `faces`, else the face selection,
 else all. A pair joins when the angle between its normals is at most
 `face_threshold_deg` (40) and every corner of the quad is within
 `shape_threshold_deg` (40) of 90 degrees. Pairs are kept apart across UV
-seams (`seams`, default true), hard edges of stored normals (`sharp`,
-true), different materials (`materials`, true), and, when asked, where
+seams (`seams`, default true), hard shading edges (`sharp`, true: marked
+sharp edges, flat next to smooth faces, hard edges of stored normals), different materials (`materials`, true), and, when asked, where
 `uv0` (`uvs`, false) or vertex colours (`colors`, false) differ. Warns
 when nothing joined.
 
@@ -1070,6 +1075,143 @@ Give one of:
 Result: `seams` = `{changed, total}`. A warning says when nothing matched or
 nothing changed. `query` with `"include":["seams"]` lists them.
 
+### Shading and normals
+
+(since 0.6.0) Shading belongs to the object, as in Blender: faces are flat or
+smooth, edges can be marked sharp, and an object can carry custom normals.
+Normals blend across every edge except open borders, sharp edges and the
+edges of flat faces; each smooth fan takes the corner-angle-weighted mean of
+its faces' normals. `export_glb` writes the object's shading by default
+(`normals: "object"`); an object no shading command ever touched exports as
+before (`auto`, 30 degrees), byte for byte. A command that gives such an
+object shading state first marks the edges that auto smooth makes hard as
+sharp, so only what it asks for changes look; a command that changes
+nothing leaves no state. That freeze is made on the cage: on an object
+with modifiers whose evaluated mesh would then look different (a bevel
+modifier replaces the frozen edges, subdivide creases them) a partial
+change (`mark_sharp`, `shade_*` with `faces`) is refused with a hint; set
+every face first (`shade_auto_smooth`, `shade_smooth`, `shade_flat`).
+Custom normals (`weighted_normals`,
+`set_normals`) are written as they are; a geometry edit drops them (the
+flags stay, so the object falls back to its flat faces and sharp edges).
+Sharp edges follow their edges like seams (session, undo, `loop_cut`,
+`subdivide`, `mirror`, `array`, `join`; `bevel`, `solidify` and a
+merged `array` keep the parts of sharp edges they do not replace, as ops
+and as modifiers); after an op that rebuilds the
+mesh (`bevel`, `boolean`, `decimate`, `merge_by_distance`, ...) an edge
+found again at the same two positions keeps its flag, and a warning counts
+the ones lost. New edges an op creates are smooth: run
+`shade_auto_smooth` or `mark_sharp` again. Sharp edges are written to glTF
+as `mesh.extras.meshforge_sharp_edges` (vertex index pairs) and flat faces
+as `mesh.extras.meshforge_flat_faces` (`"all"` or triangle indices), and
+read back; an exported object also carries `mesh.extras.meshforge_shading`,
+so a re-import keeps exporting the same normals. The CLI preview and the
+wasm `meshData` (default `normals: "object"`) show the same normals as the
+export. Results carry `shading`
+`{changed, flat_faces, smooth_faces, sharp_edges, custom_normals}`;
+`query` `"include":["shading"]` adds `winding_conflicts` and the sharp
+edges.
+
+Faces: `faces` (ids), or `"target":"selection"` (the selected faces);
+default the whole object.
+
+* `shade_smooth` (Blender's Shade Smooth): faces smooth, custom normals
+  dropped; `keep_sharp_edges` (default true; false clears them, with
+  `faces` or `target` only the edges of those faces).
+* `shade_flat` (Shade Flat): faces flat, custom normals dropped.
+* `shade_auto_smooth` (Shade Smooth by Angle): every face smooth and every
+  edge sharper than `angle_deg` (default 30) marked sharp; existing sharp
+  edges stay unless `"keep_sharp_edges":false`. It marks once: run it again
+  after edits.
+
+```json
+{"op":"shade_smooth","object":"box"}
+```
+
+```json
+{"op":"shade_auto_smooth","object":"box","angle_deg":30}
+```
+
+```json
+{"op":"shade_flat","object":"box","faces":[0]}
+```
+
+`mark_sharp` / `clear_sharp` mark or clear sharp edges (Mark Sharp / Clear
+Sharp): one of `edges` (vertex id pairs), `select` (an edge selector),
+`from_seams: true` (the marked UV seams), `angle_deg` (edges whose faces
+meet at more than this) or, for `clear_sharp`, `all: true`; none: the
+border of the selected faces or the edges between selected vertices.
+Custom normals still win over sharp edges (a warning says so). Normals an
+import brought in without shading state are not exported (such an object
+exports `auto`), so `mark_sharp` drops them and the export follows the
+sharp edges. On an object without shading state, marking an edge that
+auto smooth already shows hard changes nothing, and `clear_sharp` has
+nothing to clear: its hard edges come from auto smooth (use
+`shade_smooth`).
+
+```json
+{"op":"mark_sharp","object":"box","angle_deg":30}
+```
+
+```json
+{"op":"clear_sharp","object":"box","all":true}
+```
+
+`weighted_normals` (the Weighted Normal modifier, applied) stores custom
+normals that weigh each face around a vertex by `mode`: `face_area`
+(default), `corner_angle` or `face_area_angle`. Faces are ranked by that
+value from the largest; values within `threshold` (default 0.01) of their
+rank's first value share it. With `weight` w (1..100, default 50) a face of
+rank r weighs value * f^r, f = 50/w up to 50 and min(50/w, 2/(w-50)) above:
+50 weighs by value alone, higher makes large faces dominate (bevelled
+hard-surface models keep flat faces flat), lower favours small ones.
+`keep_sharp` (default false) stops the blending at sharp edges and flat
+faces. Measured against Blender 5.0.1's modifier as a black box.
+
+```json
+{"op":"weighted_normals","object":"box","mode":"face_area","weight":50,"keep_sharp":true}
+```
+
+`recalculate_normals` (Recalculate Outside; `"inside":true` for Inside)
+makes the winding consistent across each connected region and points it
+outwards: positive volume about the region's centre, which also orients
+open shells; a flat region keeps the winding of its first face (lowest
+id), as Blender does.
+Faces that an import or a partial flip cut apart because their winding
+disagreed are joined again where two open borders coincide and their
+winding conflicts; shells that only touch (consistent winding) stay
+separate, and faces dropped as degenerate are warned. `flip_normals` reverses faces
+(custom normals turn with them); flipping part of a mesh cuts it along the
+edges where the winding now disagrees. Both renumber when a face turns
+(`renumbered: true`; flipping every face keeps the numbering) and report
+`flipped` (and `regions`).
+
+```json
+{"op":"flip_normals","object":"box","faces":[0]}
+```
+
+```json
+{"op":"recalculate_normals","object":"box"}
+```
+
+`set_normals` sets custom normals on the corners of the faces: `direction`
+(one vector), or `from_object` (per corner, the other object's normals on
+its nearest face, interpolated, so its hard edges stay hard: Blender's Data
+Transfer of custom normals, nearest face interpolated; each corner looks
+from its vertex nudged a little into its own face), or `"clear":true`
+(remove them all). Corners outside `faces` keep what they showed.
+
+```json
+{"op":"set_normals","object":"box","direction":[0,1,0],"faces":[0]}
+```
+
+```json
+[{"op":"create_primitive","kind":"uv_sphere","name":"normal_src","radius":2},
+ {"op":"set_normals","object":"box","from_object":"normal_src"},
+ {"op":"set_normals","object":"box","clear":true},
+ {"op":"delete_object","object":"normal_src"}]
+```
+
 ### uv_pin
 
 (since 0.5.0) Pins UV corners of a layer (default `uv0`), or unpins them
@@ -1366,6 +1508,24 @@ image, the file's own fallback, so a re-export writes only that; WebP- or
 KTX2-only textures are kept as they are. AVIF-only textures
 (`EXT_texture_avif`) are dropped with a warning.
 
+Morph targets come in as shape keys (names from the mesh's
+`extras.targetNames`, values from the node's or mesh's `weights`; the
+settings meshforge writes in `extras.meshforge_shape_keys`, a muted key's
+value among them, are restored),
+and animations as actions (see `keyframe`): joint channels in pose space,
+`weights` channels as shape-key channels, and transform channels of
+unparented, unskinned nodes. The result's `action` lists them. Channels
+that drive something not imported are dropped with a warning, and so are
+channels whose keys break the rules `keyframe` keeps (times 0..=1000000 s
+and increasing, finite values, at most 1048576 keys) and animations past
+the session's 1024 actions. Each channel's output must hold exactly what
+its path takes per key (3 floats for translation and scale, 4 for
+rotation, one per shape key for weights, x3 for cubic), and one import
+reads at most 33554432 key floats in all (more channels are left out with
+a warning). A primitive with more than 256 morph targets, or a mesh whose
+targets would pass 67108864 offsets, is refused (`import_failed`); a target with the wrong vertex count, or
+primitives with different target counts, give a warning and zero offsets.
+
 ### import_obj
 
 Imports Wavefront OBJ text given as base64, as one object (default name
@@ -1385,9 +1545,11 @@ cages instead).
 {"op":"export_glb","objects":["box"]}
 ```
 
-Options: `normals` `auto` (default; hard edges sharper than `angle_deg`,
-default 30), `flat` (faceted), `smooth`, or `keep` (normals stored by an
-unedited import). Vertices are split wherever normals or UVs differ, so
+Options: `normals` `object` (default: each object's shading, see "Shading
+and normals"; an object never shaded writes `auto`), `auto` (hard edges
+sharper than `angle_deg`, default 30), `flat` (faceted), `smooth`, or
+`keep` (normals stored by an unedited import). `auto` and `smooth` also
+keep sharp edges and flat faces hard. Vertices are split wherever normals or UVs differ, so
 hard edges stay hard in any engine. `path` is echoed back in the result:
 the core never touches the filesystem, the CLI writes the file there.
 Faces with a material (`set_material`) export as one glTF primitive per
@@ -1417,6 +1579,22 @@ warning, and the clip uses the first one's (example under `pose`). A
 posed joint whose bind is scaled unevenly gets a warning: glTF applies the
 clip's rotation after that scale, so viewers show the pose only
 approximately.
+
+Shape keys are written as morph targets (`POSITION` and, unless
+`"morph_normals":false`, `NORMAL` offsets, as sparse accessors when
+only some vertices move; key values as the mesh's
+default `weights`; names in `extras.targetNames`). With modifiers applied,
+each key goes through the stack (a mirror modifier mirrors it too). The
+session's actions are written as glTF animations over the exported
+objects and skeletons (`"animations":false` leaves them out): joint and
+object `translation` / `rotation` / `scale` channels and one `weights`
+channel per object with keyed shape keys (glTF allows one; keys with
+different interpolations are merged into a linear channel, with a
+warning). LINEAR, STEP and CUBICSPLINE samplers are kept as they are; a
+cubic channel with one key is written as STEP. Transform channels of a
+skinned object are left out with a warning: glTF ignores a skinned mesh's
+own transform, so key its skeleton's joints instead. A muted key is
+written with weight 0 and keeps its value in `extras.meshforge_shape_keys`.
 
 Hair objects export as `LINES` primitives (see `hair_generate`); the
 result's `stats.line_segments` counts their segments.
@@ -3248,6 +3426,134 @@ Errors: `invalid_argument` with a hint: field `object` (not skinned: run
 the hint lists the joints and the nearest names; no joints given; a
 non-finite angle), `reset` (with rotations or merge).
 
+### shape_key_add / shape_key_set / shape_key_apply / shape_key_remove / shape_key_mirror
+
+Shape keys (morph targets, blend shapes) store other shapes of an object's
+vertices as offsets from its mesh (the basis). The preview, `query`,
+`pose` and export show the blend: basis + each key's value x (key - its
+`relative_to` key, default the basis), before the modifier stack. Keys are
+vertex layers, so they follow edits: `subdivide` interpolates them,
+`transform`, `place` / `align` with surface alignment and
+`snap_to_surface` with `align_normal` turn and scale the offsets of the
+vertices they rotate or scale, `mirror` reflects them on the mirrored half
+(welded seam vertices keep no offset across the plane), `duplicate` copies
+the keys, and `join` merges keys by name (parts without a key get zero
+offsets; a key whose value, `relative_to`, mute or slider differs from the
+same-named key of an earlier part is renamed, e.g. `smile.001`, with a
+warning, so no part changes shape). An object holds at most 256 keys, and
+`shape_key_add`, `shape_key_mirror` and `join` fail with `budget_exceeded`
+(`"limit_kind":"shape_keys"`) when vertex slots x keys would pass
+67108864; `import_gltf` refuses such a mesh too.
+
+```json
+{"op":"create_primitive","kind":"uv_sphere","name":"puppet","segments":16,"rings":8}
+```
+
+```json
+{"op":"duplicate","object":"puppet","name":"puppet_smile","scale":[1.2,0.9,1]}
+```
+
+```json
+{"op":"shape_key_add","object":"puppet","name":"smile","from_object":"puppet_smile","value":1}
+```
+
+`shape_key_add` copies the basis (`"from":"basis"`, offsets 0, the default),
+the current blend (`"from":"mix"`), or another object's positions
+(`from_object`: an object with the same vertices, such as an edited
+`duplicate`). `value` is clamped to `slider_min`..`slider_max` (default
+0..1, limits -10..10). `shape_key_set` changes `value`, `relative_to` (""
+for the basis), the slider, `mute` or the name (`rename`); a relative
+cycle is refused (field `relative_to`).
+
+```json
+{"op":"shape_key_set","object":"puppet","name":"smile","value":0.5}
+```
+
+```json
+{"op":"shape_key_add","object":"puppet","name":"blink"}
+```
+
+```json
+{"op":"shape_key_apply","object":"puppet","name":"blink"}
+```
+
+`shape_key_apply` without `name` bakes the current blend into the mesh and
+removes every key; with `name` it adds that key's change at value 1 to the
+basis and removes it. `shape_key_remove` removes `name` or every key
+(`"all":true`) and leaves the basis as it is. `shape_key_mirror` mirrors a
+key across the plane `axis` = 0 (default x): each vertex takes the offset
+of the vertex at its mirrored position (within `tolerance`, an absolute
+distance in scene units, not scaled by the object's size; default
+0.0001), the axis component negated, so a left smile becomes a right one;
+`new_name` writes it as a new key. Vertices without a partner keep their
+offset (counted as `unmatched`, with a warning).
+
+```json
+{"op":"shape_key_mirror","object":"puppet","name":"smile","new_name":"smile_right"}
+```
+
+```json
+{"op":"shape_key_remove","object":"puppet","name":"smile_right"}
+```
+
+Result: `shape_keys` `{keys: [{name, value, relative_to, slider, mute,
+max_offset, moved_vertices}], blend_max_offset}` (plus `mirrored` and
+`unmatched` from `shape_key_mirror`). Each command is one undo step.
+Hair objects have no shape keys.
+
+### keyframe / sample_action / delete_action
+
+An action is a named clip of channels, each one property keyed over time:
+a joint's `translation`, `rotation` (quaternion) or `scale`, an object's
+transform, or a shape key's weight. `keyframe` keys them at `time`
+seconds (or `frame` / the action's `fps`, default 24) and makes the
+action on first use.
+
+```json
+{"op":"keyframe","action":"wave","skeleton":"arm_rig","frame":0,"joints":{"lower":{"euler":[0,0,0]}}}
+```
+
+```json
+{"op":"keyframe","action":"wave","skeleton":"arm_rig","frame":12,"joints":{"lower":{"euler":[45,0,0]}}}
+```
+
+```json
+{"op":"keyframe","action":"nod","object":"puppet","time":0.5,"shape_keys":{"smile":1},"transform":{"translation":[0,0.1,0]}}
+```
+
+Joint keys are in pose space, as `pose` uses them: in the joint's bind
+frame, on top of its bind (identity = bind pose). Each joint entry and
+`transform` take `translation`, `rotation` (`[x, y, z, w]`) or `euler`
+(degrees, X then Y then Z) and `scale`; parts left out are not keyed.
+`object` keys its shape keys and transform (a transform on top of its
+mesh), and its skeleton's joints when `skeleton` is not given.
+`interpolation` (`linear`, `step` or `cubic`, a smooth spline with
+automatic tangents, glTF's CUBICSPLINE) applies to new channels; a key on
+an existing channel with another one is refused. Rotations slerp the
+short way. `"remove":true` deletes the named keys at that time
+(`"joints":{"knee":{}}` all three parts, `"transform":{}` the transform).
+
+`sample_action` evaluates the action at `time` (or `frame`): every skinned
+object bound to an animated skeleton is posed (joints the action does not
+key go to bind), shape-key values and object transforms are set. Before
+the first key a channel holds its first value, after the last its last.
+It is one undo step. `delete_action` removes an action.
+
+```json
+{"op":"sample_action","action":"wave","frame":6}
+```
+
+```json
+{"op":"delete_action","action":"nod"}
+```
+
+Result: `action` `{name, fps, duration, channels, keys, targets, actions}`
+(`time` and `posed` from `sample_action`; `actions` lists every action),
+and `pose` for the first posed object. `query` without `object` lists
+`actions`. Renaming an object or shape key moves its channels with it;
+channels on deleted objects are skipped with a warning when sampled.
+`export_glb` writes actions as glTF animations, `import_gltf` reads them.
+
 ### cloth_simulate
 
 `cloth_simulate` (since 0.5.0) simulates `object` as cloth falling under gravity onto
@@ -4307,8 +4613,9 @@ face that spans a UV seam keeps the seam on its outline); corners at
 removed vertices go with them. The merged face takes the face layers
 (material) of the lowest-id face of its group. Removed vertices take
 their vertex layers and skin weights with them; vertices that stay keep
-theirs. Where a two-edge vertex goes, its two edges join into one, which
-is a marked UV seam when both were. Merged faces are selected. A group
+theirs (shape-key offsets included). Where a two-edge vertex goes, its
+two edges join into one, which is a marked UV seam (a sharp edge) when
+both were; sharp edges that remain stay sharp. Merged faces are selected. A group
 whose outline is not a single
 loop (a ring around a hole) and boundary vertices are left as they were,
 with a warning.

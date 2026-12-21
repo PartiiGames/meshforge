@@ -121,6 +121,47 @@ fn pose_leg_hash() -> u64 {
     h
 }
 
+/// Shape keys and an action (`keyframe`, `sample_action`): the leg of
+/// `pose/leg` keyed with cubic joint rotations and a translation, and a
+/// trig-free grid with a mirrored shape key and a cubic object transform,
+/// sampled between keys. FNV-1a 64 over both previews as f32 bits. Slerp
+/// and Euler use libm, so native and wasm32 agree.
+#[cfg(feature = "command")]
+fn anim_sample_hash() -> u64 {
+    const LEG_OBJ: &str = include_str!("../../..//testdata/synth/arm.obj");
+    fn b64(data: &[u8]) -> String {
+        const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut s = String::new();
+        for c in data.chunks(3) {
+            let n = ((c[0] as u32) << 16)
+                | ((*c.get(1).unwrap_or(&0) as u32) << 8)
+                | *c.get(2).unwrap_or(&0) as u32;
+            for k in 0..4 {
+                if k <= c.len() {
+                    s.push(A[((n >> (18 - 6 * k)) & 63) as usize] as char);
+                } else {
+                    s.push('=');
+                }
+            }
+        }
+        s
+    }
+    let batch = format!(
+        r#"[{{"op":"import_obj","name":"leg","data":"{}"}},{{"op":"auto_weights","objects":["leg"],"skeleton":"rig","joints":[{{"name":"hip","head":[0,0,0]}},{{"name":"knee","parent":"hip","head":[0,1,0],"tail":[0,2,0]}}]}},{{"op":"keyframe","action":"a","skeleton":"rig","time":0,"interpolation":"cubic","joints":{{"knee":{{"euler":[0,0,0]}},"hip":{{"translation":[0,0,0]}}}}}},{{"op":"keyframe","action":"a","skeleton":"rig","time":0.5,"joints":{{"knee":{{"euler":[50,10,0]}},"hip":{{"translation":[0,0.1,0.05]}}}}}},{{"op":"keyframe","action":"a","skeleton":"rig","time":1,"joints":{{"knee":{{"euler":[90,0,-20]}},"hip":{{"translation":[0,0,0]}}}}}},{{"op":"create_primitive","kind":"grid","name":"g","nx":16,"ny":16,"size_x":2,"size_y":1}},{{"op":"duplicate","object":"g","name":"g2"}},{{"op":"transform","object":"g2","vertices":[0,1,2,3,20,21,40,41],"translate":[0.1,0.05,0.3]}},{{"op":"shape_key_add","object":"g","name":"k","from_object":"g2"}},{{"op":"shape_key_mirror","object":"g","name":"k","new_name":"m"}},{{"op":"keyframe","action":"a","object":"g","time":0,"interpolation":"cubic","shape_keys":{{"k":0,"m":1}},"transform":{{"euler":[0,0,0],"translation":[0,0,0]}}}},{{"op":"keyframe","action":"a","object":"g","time":1,"shape_keys":{{"k":1,"m":0.25}},"transform":{{"euler":[20,70,10],"translation":[1,0,0]}}}},{{"op":"sample_action","action":"a","time":0.37}}]"#,
+        b64(LEG_OBJ.as_bytes())
+    );
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(&batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for o in ["leg", "g"] {
+        for x in s.preview_buffers(o, false).unwrap().positions {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+    }
+    h
+}
+
 #[cfg(feature = "command")]
 /// The wave-2 edit commands on libm/IEEE-only inputs (an ico sphere, grids
 /// and cubes): `smooth` (plain and Taubin), `symmetrize`, `convex_hull`,
@@ -345,6 +386,65 @@ fn cloth_rest_hash_with(extra: &str) -> u64 {
 }
 
 #[cfg(feature = "command")]
+/// Shading commands on a subdivided cube (no trig in the input): auto
+/// smooth, part flipped and recalculated, weighted normals kept at sharp
+/// edges, and normals transferred onto a second cube from the first.
+/// Hashes both objects' positions and corner normals.
+fn shading_normals_hash() -> u64 {
+    let batch = r#"[{"op":"create_primitive","kind":"cube","name":"a"},{"op":"subdivide","object":"a","levels":2},{"op":"shade_auto_smooth","object":"a","angle_deg":40},{"op":"flip_normals","object":"a","faces":[1,7,20,33]},{"op":"recalculate_normals","object":"a"},{"op":"weighted_normals","object":"a","mode":"face_area_angle","weight":70,"keep_sharp":true},{"op":"create_primitive","kind":"cube","name":"b","size":1.5},{"op":"subdivide","object":"b","levels":1},{"op":"set_normals","object":"b","from_object":"a"}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for name in ["a", "b"] {
+        let m = &s.object(name).unwrap().mesh;
+        for v in m.vertices() {
+            for c in m.position(v) {
+                fnv(&mut h, &c.to_bits().to_le_bytes());
+            }
+        }
+        let n = m
+            .attr(meshforge::attr::AttrDomain::Corner, meshforge::attr::NORMAL)
+            .and_then(|a| a.as_vec3())
+            .expect("custom normals");
+        for f in m.faces() {
+            for e in m.face_halfedges(f) {
+                for c in n[e.index()] {
+                    fnv(&mut h, &c.to_bits().to_le_bytes());
+                }
+            }
+        }
+    }
+    h
+}
+
+/// Shading state with both kinds of hard edge on a subdivided cube (no trig
+/// in the input): edges sharper than 10 degrees marked sharp and five faces
+/// flat, then the per-corner normals the object shows
+/// (`ops::effective_normals`: smooth fans between hard edges, flat faces
+/// flat), which take the parallel fan walk with rayon and the serial
+/// union-find without.
+#[cfg(feature = "command")]
+fn shading_hard_hash() -> u64 {
+    let batch = r#"[{"op":"create_primitive","kind":"cube","name":"c","size":1.2},{"op":"subdivide","object":"c","levels":2},{"op":"mark_sharp","object":"c","angle_deg":10},{"op":"shade_flat","object":"c","faces":[0,5,9,14,40]}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let m = &s.object("c").unwrap().mesh;
+    assert!(m.num_sharp() > 0, "sharp edges");
+    let n = meshforge::ops::effective_normals(m);
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for f in m.faces() {
+        for e in m.face_halfedges(f) {
+            for c in n[e.index()] {
+                fnv(&mut h, &c.to_bits().to_le_bytes());
+            }
+        }
+    }
+    h
+}
+
+#[cfg(feature = "command")]
 /// Everyday edits through the command API (edit-a): a Catmull-Clark cube
 /// tunnelled (`bridge` of two face blocks, cut rings), bisected with a
 /// filled cap, then limited-dissolved; and a grid with a hole grid-filled,
@@ -379,6 +479,21 @@ fn cases() -> Vec<Case> {
     v.push(Case {
         name: "pose/leg".to_string(),
         run: Box::new(pose_leg_hash),
+    });
+    #[cfg(feature = "command")]
+    v.push(Case {
+        name: "anim/sample".to_string(),
+        run: Box::new(anim_sample_hash),
+    });
+    #[cfg(feature = "command")]
+    v.push(Case {
+        name: "shading/normals".to_string(),
+        run: Box::new(shading_normals_hash),
+    });
+    #[cfg(feature = "command")]
+    v.push(Case {
+        name: "shading/hard".to_string(),
+        run: Box::new(shading_hard_hash),
     });
     #[cfg(feature = "command")]
     v.push(Case {
@@ -622,6 +737,10 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // The posed leg: measured equal on native and wasm32 (bench-weights
     // --det-hash under node, and web/test/wasm-session.test.mjs).
     ("pose/leg", 0x15e3a6c22cdb4eb6, 0x15e3a6c22cdb4eb6),
+    // Shape keys and a sampled action on the leg and a grid: the same on
+    // native (rayon and no-rayon) and wasm32 (bench-weights --det-hash
+    // under node), boat check run c1 at aa06806.
+    ("anim/sample", 0xcbcddf5296e2a8a0, 0xcbcddf5296e2a8a0),
     // The cloth drape and a sheet hung from two pins: the same on native
     // and wasm32 (bench-weights --det-hash under node), with and without
     // rayon.
@@ -647,20 +766,28 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // same on native and wasm32 (bench-weights --det-hash under node, boat
     // bx_hw2hx4ru at cc18094), with and without rayon.
     ("cloth/crease", 0x5ea8435aad159abc, 0x5ea8435aad159abc),
-    // The edit batch (bridge, bisect, limited dissolve, grid fill, fill fan,
-    // dissolve): native and wasm32 (boat bx_p3caqk23 at 33ca100), with and
-    // without rayon.
-    ("edit/ops", 0x855cd7057845b523, 0x855cd7057845b523),
     // The default shirt on the armless dress form (the untangle step moves
     // it: it crosses before, none after; tshirt.rs
     // the_armless_pin_goes_through_untangle): native and wasm32 (bench-weights --det-hash under node), with
     // and without rayon.
     ("garment/armless", 0x3d39cfa1441b2837, 0x3d39cfa1441b2837),
+    // Shading commands on a subdivided cube (auto smooth, flip, recalculate,
+    // weighted normals, transfer): native and wasm32 (bench-weights
+    // --det-hash under node), with and without rayon (boat, branch normals).
+    ("shading/normals", 0xfd140ff72d9a1311, 0xfd140ff72d9a1311),
+    // Sharp edges and flat faces together: the shown normals
+    // (effective_normals), native (rayon and not) and wasm32 measured equal
+    // (bench-weights --det-hash under node, boat bx_kebyy9bz).
+    ("shading/hard", 0xdfa02a7b81136fd5, 0xdfa02a7b81136fd5),
     // The wave-2 edit commands (smooth, symmetrize, convex_hull, spin,
     // screw, triangulate, tris_to_quads, separate) on libm/IEEE-only
     // inputs: native and wasm32 (bench-weights --det-hash under node, boat
     // bx_ntz29yud at 9f66fd4), with and without rayon.
     ("edit/wave2", 0xcff83ca6cc540fdd, 0xcff83ca6cc540fdd),
+    // The edit batch (bridge, bisect, limited dissolve, grid fill, fill fan,
+    // dissolve): native and wasm32 (boat bx_p3caqk23 at 33ca100), with and
+    // without rayon.
+    ("edit/ops", 0x855cd7057845b523, 0x855cd7057845b523),
 ];
 
 fn expected(name: &str) -> Option<u64> {

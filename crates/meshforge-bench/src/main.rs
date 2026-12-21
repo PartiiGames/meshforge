@@ -33,12 +33,14 @@ use std::time::Instant;
 /// The shipped CLI's allocator policy: the same source file as the CLI.
 #[path = "../../meshforge-cli/src/alloc.rs"]
 mod alloc;
+mod anim;
 
 mod cloth;
 mod hair;
 mod hair_cards;
 mod bake;
 mod edit;
+mod normals;
 mod edit_b;
 mod shapes;
 mod uvparity;
@@ -615,6 +617,13 @@ fn gen_input(input: &Value) -> Result<Input, String> {
         }
         // gltf_roundtrip: the file comes from --write-inputs; its mesh is this sphere.
         "pbr_glb" => Ok(gen_uv_sphere(u(&p, "segments")?, u(&p, "rings")?, 1.0)),
+        // anim_import / anim_export: the file comes from --write-inputs; its mesh is this tube.
+        "anim_glb" => Ok(anim::gen_tube(
+            u(&p, "around")?,
+            u(&p, "rings")?,
+            f(&p, "length", 4.0),
+            f(&p, "radius", 0.25),
+        )),
         // stl_import: the inner mesh, fan-triangulated (the file is written by the op).
         "stl_file" => Ok(shapes::stl_input(&gen_input(&p["mesh"])?)),
         // Boolean inputs: the first operand is a UV sphere (gen_input_b builds B).
@@ -841,6 +850,9 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
     if let Some(r) = cloth::prepare(op, &p, input) {
         return r;
     }
+    if let Some(r) = normals::prepare(op, &p, input) {
+        return r;
+    }
     if let Some(r) = uvparity::prepare(op, &p) {
         return r;
     }
@@ -852,6 +864,9 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
     }
     if op == "gltf_roundtrip" {
         return gltf_roundtrip(case);
+    }
+    if let Some(r) = anim::prepare(op, case, &p) {
+        return r;
     }
     if op == "texture" {
         return texgen::prepare(&p);
@@ -1363,6 +1378,9 @@ fn dump_case(
     }
     let file = match op {
         "vertex_normals" => MeshFile::from_mesh(out, Some(&vertex_normals(out)), None),
+        o if normals::CORNER_OPS.contains(&o) => {
+            MeshFile::from_mesh(out, None, None).with_corner_normals(out, meshforge::attr::NORMAL)
+        }
         "uv_lightmap_pack" => MeshFile::from_mesh(out, None, Some("uv1")).without_positions(),
         "uv_unwrap_pack" | "uv_project_pack" | "uv_seams_unwrap" | "uv_pin_reunwrap"
         | "uv_relax" | "uv_align_rotation" | "uv_texel_equalise"
@@ -1394,6 +1412,9 @@ fn dump_case(
         )
         .map_err(io)?;
         std::fs::copy(roundtrip_output(), dir.join(format!("{name}.glb"))).map_err(io)?;
+    }
+    if anim::OPS.contains(&op) {
+        anim::dump(dir, case)?;
     }
     if op == "stl_export" {
         let bytes = shapes::stl_export_bytes(out)?;
@@ -1466,7 +1487,7 @@ fn dump_case(
 }
 
 /// The input file of a `gltf_roundtrip` case: `$MESHFORGE_BENCH_INPUTS/<case>.glb`.
-fn roundtrip_input(case: &Value) -> Result<std::path::PathBuf, String> {
+pub(crate) fn roundtrip_input(case: &Value) -> Result<std::path::PathBuf, String> {
     let dir = std::env::var("MESHFORGE_BENCH_INPUTS").map_err(|_| {
         "MESHFORGE_BENCH_INPUTS is not set: run meshforge-bench --write-inputs DIR first (run_farm.sh does)"
             .to_string()
@@ -1482,7 +1503,7 @@ fn roundtrip_input(case: &Value) -> Result<std::path::PathBuf, String> {
     Ok(p)
 }
 
-fn roundtrip_output() -> std::path::PathBuf {
+pub(crate) fn roundtrip_output() -> std::path::PathBuf {
     std::env::temp_dir().join(format!("meshforge-bench-rt-{}.glb", std::process::id()))
 }
 
@@ -1770,6 +1791,8 @@ fn main() -> ExitCode {
                 hair_cards::input_glb(c)
             } else if c["input"]["generator"].as_str() == Some("pbr_glb") {
                 meshforge_bench::pbr::pbr_glb(&c["input"]["params"])
+            } else if c["input"]["generator"].as_str() == Some("anim_glb") {
+                anim::anim_glb(&c["input"]["params"])
             } else {
                 continue;
             };

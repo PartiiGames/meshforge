@@ -29,8 +29,9 @@
 //!   including on `wasm32-unknown-unknown`.
 //!
 //! The mesh core (`Mesh`, `Scene`, `Skeleton`, `TriMesh`, primitives, OBJ
-//! import and the light edit ops in [`ops`]) is always built, and so is
-//! [`hair_cards`] (cards from strands).
+//! import and the light edit ops in [`ops`]) is always built, and so are
+//! [`hair_cards`] (cards from strands), [`shape_keys`] (morph targets) and
+//! [`anim`] (keyframes and actions).
 //!
 //! The library never touches the filesystem: all I/O takes and returns bytes.
 #![forbid(unsafe_code)]
@@ -39,6 +40,7 @@
 // rewrites of those loops are less clear, not faster.
 #![allow(clippy::needless_range_loop)]
 
+pub mod anim;
 pub mod attr;
 #[cfg(feature = "bake")]
 pub mod bake;
@@ -62,6 +64,7 @@ pub mod modifiers;
 pub mod ops;
 mod primitives;
 pub mod scene;
+pub mod shape_keys;
 pub mod skin;
 pub mod strands;
 pub mod text;

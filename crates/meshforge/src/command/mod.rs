@@ -18,6 +18,7 @@
 //! merge_by_distance, loop_cut) are dispatched through `command/edit_ops.rs`,
 //! the single integration point for them.
 
+mod anim_cmd;
 mod asset_cmd;
 mod bake_cmd;
 mod budget;
@@ -55,6 +56,7 @@ mod hair_cmd;
 mod hair_groom;
 mod hair_texture;
 pub mod hints;
+mod normals_cmd;
 mod ops_ext;
 mod place_cmd;
 mod pose_cmd;
@@ -69,6 +71,8 @@ mod sweep_cmd;
 mod tags;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_anim;
 #[cfg(test)]
 mod tests_asset;
 #[cfg(test)]
@@ -97,6 +101,8 @@ mod tests_edit_b;
 mod tests_followups;
 #[cfg(test)]
 mod tests_modifiers;
+#[cfg(test)]
+mod tests_normals;
 #[cfg(test)]
 mod tests_place;
 #[cfg(test)]
@@ -129,6 +135,7 @@ mod texture_cmd;
 mod types;
 mod uv_cmd;
 
+pub use anim_cmd::SessionAction;
 pub use budget::{
     DEFAULT_MAX_FACES, DEFAULT_MAX_TOTAL_FACES, MAX_FACES_CEILING, MAX_TOTAL_FACES_CEILING,
 };
@@ -230,9 +237,17 @@ pub struct SessionObject {
     /// A hair object (`hair_generate`, `hair_interpolate`): its strands.
     /// Its `mesh` is then empty and mesh commands refuse it.
     pub hair: Option<Arc<HairObject>>,
+    /// Shape keys in order (their offsets are vertex layers of `mesh`, see
+    /// [`crate::shape_keys`]).
+    pub(crate) shape_keys: Vec<crate::shape_keys::ShapeKey>,
 }
 
 impl SessionObject {
+    /// The object's shape keys (settings; offsets are in `mesh`).
+    pub fn shape_keys(&self) -> &[crate::shape_keys::ShapeKey] {
+        &self.shape_keys
+    }
+
     /// The mesh with the modifier stack evaluated (cached per stage).
     pub fn evaluated(&self) -> Arc<Mesh> {
         if self.modifiers.is_empty() {
@@ -289,6 +304,13 @@ enum Saved {
         name: String,
         pose: Option<ObjectPose>,
     },
+    /// An object's shape-key settings only (values, sliders, ...).
+    ShapeKeys {
+        name: String,
+        keys: Vec<crate::shape_keys::ShapeKey>,
+    },
+    /// The whole action list.
+    Actions(Vec<SessionAction>),
     /// The whole material list.
     Materials(Vec<MaterialInfo>),
     /// A rename (`rename_object`): the object now called `to` is called
@@ -307,6 +329,7 @@ enum Saved {
         objects: Vec<Arc<SessionObject>>,
         skeletons: Vec<NamedSkeleton>,
         materials: Vec<MaterialInfo>,
+        actions: Vec<SessionAction>,
         bytes: usize,
     },
 }
@@ -344,6 +367,8 @@ pub struct Session {
     images: Vec<texture_cmd::SessionImage>,
     /// Named checkpoints, oldest first.
     checkpoints: Vec<checkpoints::Checkpoint>,
+    /// Actions (keyframed clips), in creation order.
+    actions: Vec<SessionAction>,
 }
 
 const MAX_SEGMENTS: u32 = 4096;
@@ -384,7 +409,11 @@ fn saved_bytes(s: &Saved) -> usize {
         Saved::Skeleton { state, .. } => state.as_ref().map_or(64, |s| s.len() * 96 + 64),
         Saved::Modifiers { entries, .. } => entries.len() * 128 + 64,
         Saved::Materials(m) => m.len() * 64 + 64,
-        Saved::Pose { pose, .. } => pose.as_ref().map_or(64, |p| p.rotations.len() * 48 + 64),
+        Saved::Pose { pose, .. } => pose
+            .as_ref()
+            .map_or(64, |p| (p.rotations.len() + p.joints.len()) * 64 + 64),
+        Saved::ShapeKeys { keys, .. } => keys.len() * 96 + 64,
+        Saved::Actions(a) => a.iter().map(SessionAction::approx_bytes).sum::<usize>() + 64,
         Saved::Scene { bytes, .. } => *bytes,
         Saved::Rename { from, to, copied } => from.len() + to.len() + 64 + copied,
     }
@@ -665,7 +694,12 @@ struct EditSnapshot {
     slots: SlotSnapshot,
     tags: std::collections::BTreeMap<String, usize>,
     seam_pairs: Vec<(VertId, VertId)>,
+    /// Sharp edges as vertex pairs with their end positions.
+    sharp: Vec<SharpPair>,
 }
+
+/// A sharp edge before an edit: its vertices and their positions.
+type SharpPair = (VertId, VertId, Point3, Point3);
 
 impl EditSnapshot {
     fn capture(mesh: &Mesh) -> Self {
@@ -673,6 +707,14 @@ impl EditSnapshot {
             slots: SlotSnapshot::capture(mesh),
             tags: tags::counts(mesh),
             seam_pairs: mesh.seam_edges().into_iter().map(|e| mesh.edge_vertices(e)).collect(),
+            sharp: mesh
+                .sharp_edges()
+                .into_iter()
+                .map(|e| {
+                    let (a, b) = mesh.edge_vertices(e);
+                    (a, b, mesh.position(a), mesh.position(b))
+                })
+                .collect(),
         }
     }
 }
@@ -1107,10 +1149,11 @@ impl Session {
             Saved::Object { name, .. }
             | Saved::Positions { name, .. }
             | Saved::Modifiers { name, .. }
-            | Saved::Pose { name, .. } => vec![name.clone()],
+            | Saved::Pose { name, .. }
+            | Saved::ShapeKeys { name, .. } => vec![name.clone()],
             Saved::Scene { objects, .. } => checkpoints::differing(objects, &self.objects),
             Saved::Rename { from, to, .. } => vec![to.clone(), from.clone()],
-            Saved::Skeleton { .. } | Saved::Materials(_) => Vec::new(),
+            Saved::Skeleton { .. } | Saved::Materials(_) | Saved::Actions(_) => Vec::new(),
         }
     }
 
@@ -1218,20 +1261,29 @@ impl Session {
                 let cur = std::mem::replace(&mut self.obj_mut(i).pose, pose);
                 Saved::Pose { name, pose: cur }
             }
+            Saved::ShapeKeys { name, keys } => {
+                let i = self.find(&name).expect("history is linear: object exists");
+                let cur = std::mem::replace(&mut self.obj_mut(i).shape_keys, keys);
+                Saved::ShapeKeys { name, keys: cur }
+            }
+            Saved::Actions(a) => Saved::Actions(std::mem::replace(&mut self.actions, a)),
             Saved::Scene {
                 objects,
                 skeletons,
                 materials,
+                actions,
                 ..
             } => {
                 let objects = std::mem::replace(&mut self.objects, objects);
                 let skeletons = std::mem::replace(&mut self.skeletons, skeletons);
                 let materials = std::mem::replace(&mut self.materials, materials);
+                let actions = std::mem::replace(&mut self.actions, actions);
                 let bytes = checkpoints::unshared_bytes(&objects, &self.objects);
                 Saved::Scene {
                     objects,
                     skeletons,
                     materials,
+                    actions,
                     bytes,
                 }
             }
@@ -1516,6 +1568,10 @@ impl Session {
             return Ok(res);
         }
         self.check_new_name(&name)?;
+        // Actions follow the object (undo restores them with the name).
+        if let Some(renamed) = anim_cmd::rename_targets(&self.actions, &object, &name) {
+            tx.push(Saved::Actions(std::mem::replace(&mut self.actions, renamed)));
+        }
         let copied = self.rename_at(idx, &name);
         tx.push(Saved::Rename {
             from: object.clone(),
@@ -1612,6 +1668,7 @@ impl Session {
             uv0_generated: false,
             pose: None,
             hair: None,
+            shape_keys: Vec::new(),
         }));
     }
 
@@ -1638,6 +1695,7 @@ impl Session {
             uv0_generated: false,
             pose: None,
             hair: None,
+            shape_keys: Vec::new(),
         }));
     }
 
@@ -1687,8 +1745,16 @@ impl Session {
         rule: tags::TagRule,
         mut outcome: edit_ops::OpOutcome,
     ) -> Result<CommandResult, CommandError> {
-        let EditSnapshot { slots: before, tags: tags_before, seam_pairs } = snapshot;
+        let EditSnapshot { slots: before, tags: tags_before, seam_pairs, sharp } = snapshot;
         let o = self.obj_mut(idx);
+        if !sharp.is_empty() && outcome.shading.is_none() {
+            outcome.warnings.extend(carry_sharp(
+                op,
+                &mut o.mesh,
+                &sharp,
+                outcome.remap.as_ref(),
+            ));
+        }
         if !seam_pairs.is_empty() && outcome.seams.is_none() {
             outcome.warnings.extend(seam_drop_warning(
                 op,
@@ -1770,6 +1836,7 @@ impl Session {
         res.uv = outcome.uv;
         res.edges = outcome.edges;
         res.seams = outcome.seams;
+        res.shading = outcome.shading;
         res.udim = outcome.udim;
         res.pins = outcome.pins;
         Ok(res)
@@ -2380,6 +2447,115 @@ impl Session {
             c @ Command::HairStroke { .. } => self.hair_stroke_cmd(tx, op, c),
             c @ Command::HairCards { .. } => self.hair_cards_cmd(tx, op, c),
             c @ Command::HairFur { .. } => self.hair_fur_cmd(tx, op, c),
+            Command::ShadeSmooth {
+                object,
+                faces,
+                target,
+                keep_sharp_edges,
+            } => self.shade(
+                tx,
+                op,
+                object,
+                faces,
+                target,
+                false,
+                keep_sharp_edges.unwrap_or(true),
+            ),
+            Command::ShadeFlat {
+                object,
+                faces,
+                target,
+            } => self.shade(tx, op, object, faces, target, true, true),
+            Command::ShadeAutoSmooth {
+                object,
+                angle_deg,
+                keep_sharp_edges,
+            } => {
+                self.shade_auto_smooth(tx, op, object, angle_deg, keep_sharp_edges.unwrap_or(true))
+            }
+            Command::MarkSharp {
+                object,
+                edges,
+                select,
+                from_seams,
+                angle_deg,
+                clear,
+            } => self.mark_sharp(
+                tx,
+                op,
+                object,
+                edges,
+                select,
+                from_seams.unwrap_or(false),
+                angle_deg,
+                clear.unwrap_or(false),
+                false,
+            ),
+            Command::ClearSharp {
+                object,
+                edges,
+                select,
+                from_seams,
+                angle_deg,
+                all,
+            } => self.mark_sharp(
+                tx,
+                op,
+                object,
+                edges,
+                select,
+                from_seams.unwrap_or(false),
+                angle_deg,
+                true,
+                all.unwrap_or(false),
+            ),
+            Command::WeightedNormals {
+                object,
+                mode,
+                weight,
+                threshold,
+                keep_sharp,
+                faces,
+                target,
+            } => self.weighted_normals_cmd(
+                tx,
+                op,
+                object,
+                mode,
+                weight,
+                threshold,
+                keep_sharp.unwrap_or(false),
+                faces,
+                target,
+            ),
+            Command::RecalculateNormals {
+                object,
+                inside,
+                faces,
+                target,
+            } => self.orient(tx, op, object, Some(inside.unwrap_or(false)), faces, target),
+            Command::FlipNormals {
+                object,
+                faces,
+                target,
+            } => self.orient(tx, op, object, None, faces, target),
+            Command::SetNormals {
+                object,
+                direction,
+                from_object,
+                clear,
+                faces,
+                target,
+            } => self.set_normals(
+                tx,
+                op,
+                object,
+                direction,
+                from_object,
+                clear.unwrap_or(false),
+                faces,
+                target,
+            ),
             Command::Revolve {
                 mut profile,
                 name,
@@ -3138,8 +3314,8 @@ impl Session {
                         "the file is too large for this session; decimate it first",
                     )?;
                 }
-                let (scene, stats) =
-                    gltf::import_with(&bytes, &gltf::ImportOptions::default(), None).map_err(
+                let (scene, stats, import_warnings) =
+                    gltf::import_full(&bytes, &gltf::ImportOptions::default(), None).map_err(
                         |e| CommandError::Import {
                             format: "gltf".into(),
                             reason: e.to_string(),
@@ -3184,6 +3360,10 @@ impl Session {
                 };
                 res.warnings.extend(file_set.warnings.iter().cloned());
                 res.warnings.extend(set_error);
+                res.warnings.extend(import_warnings);
+                let scene_actions = scene.actions;
+                // Scene object -> session name and shape key names.
+                let mut imported: Vec<(String, Vec<String>)> = Vec::new();
                 // File image index -> session image name (interned on first use).
                 let mut file_images: Vec<Option<Option<String>>> =
                     vec![None; file_set.images.len()];
@@ -3217,8 +3397,19 @@ impl Session {
                         &mut res.warnings,
                     );
                     self.insert_object(tx, n.clone(), mesh, sk);
+                    imported.push((
+                        n.clone(),
+                        o.shape_keys.iter().map(|k| k.name.clone()).collect(),
+                    ));
+                    if !o.shape_keys.is_empty() {
+                        let last = self.objects.len() - 1;
+                        self.obj_mut(last).shape_keys = o.shape_keys;
+                    }
                     res.created_objects.push(n);
                 }
+                let added =
+                    self.add_imported_actions(tx, scene_actions, &skel_names, &imported, &mut res.warnings);
+                res.action = self.imported_actions_info(&added);
                 res.changed_objects = res.created_objects.clone();
                 if single {
                     let r = self.base_result(op, self.objects.len() - 1);
@@ -3457,6 +3648,8 @@ impl Session {
                 angle_deg,
                 path,
                 pose_clip,
+                animations,
+                morph_normals,
             } => self.export(
                 op,
                 objects,
@@ -3465,6 +3658,8 @@ impl Session {
                 path,
                 apply_modifiers.unwrap_or(true),
                 pose_clip.unwrap_or(false),
+                animations.unwrap_or(true),
+                morph_normals.unwrap_or(true),
             ),
             Command::SetLimits {
                 max_faces,
@@ -4062,6 +4257,92 @@ impl Session {
             c @ (Command::Dissolve { .. } | Command::LimitedDissolve { .. }) => {
                 self.dissolve_cmd(tx, op, c)
             }
+            Command::ShapeKeyAdd {
+                object,
+                name,
+                from,
+                from_object,
+                value,
+                relative_to,
+                slider_min,
+                slider_max,
+            } => self.shape_key_add(
+                tx,
+                op,
+                object,
+                name,
+                from,
+                from_object,
+                value,
+                relative_to,
+                slider_min,
+                slider_max,
+            ),
+            Command::ShapeKeySet {
+                object,
+                name,
+                value,
+                relative_to,
+                slider_min,
+                slider_max,
+                mute,
+                rename,
+            } => self.shape_key_set(
+                tx,
+                op,
+                object,
+                name,
+                value,
+                relative_to,
+                slider_min,
+                slider_max,
+                mute,
+                rename,
+            ),
+            Command::ShapeKeyApply { object, name } => self.shape_key_apply(tx, op, object, name),
+            Command::ShapeKeyRemove { object, name, all } => {
+                self.shape_key_remove(tx, op, object, name, all.unwrap_or(false))
+            }
+            Command::ShapeKeyMirror {
+                object,
+                name,
+                axis,
+                tolerance,
+                new_name,
+            } => self.shape_key_mirror(tx, op, object, name, axis, tolerance, new_name),
+            Command::Keyframe {
+                action,
+                object,
+                skeleton,
+                time,
+                frame,
+                fps,
+                interpolation,
+                joints,
+                shape_keys,
+                transform,
+                remove,
+            } => self.keyframe(
+                tx,
+                op,
+                action,
+                object,
+                skeleton,
+                time,
+                frame,
+                fps,
+                interpolation,
+                joints,
+                shape_keys,
+                transform,
+                remove.unwrap_or(false),
+            ),
+            Command::SampleAction {
+                action,
+                time,
+                frame,
+            } => self.sample_action(tx, op, action, time, frame),
+            Command::DeleteAction { action } => self.delete_action(tx, op, action),
             c @ (Command::Smooth { .. }
             | Command::Separate { .. }
             | Command::Triangulate { .. }
@@ -4171,7 +4452,8 @@ impl Session {
                 lin[i][j] = rot[i][j] * s[j];
             }
         }
-        if has_normals(&self.objects[idx].mesh) {
+        let keyed = crate::shape_keys::has_offsets(&self.objects[idx].mesh);
+        if keyed || has_normals(&self.objects[idx].mesh) {
             self.save_object(tx, &object);
         } else {
             self.save_positions(tx, idx);
@@ -4185,6 +4467,11 @@ impl Session {
                 q[i] = pv[i] + lin[i][0] * d[0] + lin[i][1] * d[1] + lin[i][2] * d[2] + t[i];
             }
             pos[v as usize] = q;
+        }
+        if keyed {
+            // Shape-key offsets turn and scale with their vertices (a
+            // translation moves basis and key alike).
+            crate::shape_keys::transform_offsets(mesh, &lin, Some(&verts));
         }
         strip_normals(mesh);
         let mut res = self.base_result(op, idx);
@@ -4282,6 +4569,7 @@ impl Session {
             op: "query".into(),
             query: Some(QueryOutput {
                 scene: Some(rows),
+                actions: (!self.actions.is_empty()).then(|| self.action_names()),
                 ..Default::default()
             }),
             ..Default::default()
@@ -4355,6 +4643,9 @@ impl Session {
                         })
                         .collect(),
                 );
+                if !self.actions.is_empty() {
+                    q.actions = Some(self.action_names());
+                }
                 continue;
             }
             let Some(i) = idx else {
@@ -4382,6 +4673,7 @@ impl Session {
                 QueryItem::Bbox => {
                     (q.bbox, q.cage_bbox) = object_bboxes(o);
                     q.pose = self.pose_info(o);
+                    q.shape_keys = self.shape_keys_info(o);
                     res.warnings.extend(self.pose_unshown_warning(o));
                 }
                 QueryItem::Selection => q.selection = Some(o.selection.info()),
@@ -4438,6 +4730,11 @@ impl Session {
                 QueryItem::Validate => q.validate = Some(ops_ext::validate_info(m)),
                 QueryItem::Modifiers => q.modifiers = Some(o.modifiers_info()),
                 QueryItem::Tags => q.tags = Some(tags::counts(m)),
+                QueryItem::Shading => {
+                    let (info, cut) = normals_cmd::query_info(m, limit);
+                    q.truncated |= cut;
+                    q.shading = Some(info);
+                }
                 QueryItem::Seams => {
                     let edges = m.seam_edges();
                     q.truncated |= edges.len() > limit;
@@ -4584,6 +4881,14 @@ fn command_object(cmd: &Command) -> Option<&str> {
         Command::Pose {
             object, skeleton, ..
         } => object.as_deref().or(skeleton.as_deref()),
+        Command::ShapeKeyAdd { object, .. }
+        | Command::ShapeKeySet { object, .. }
+        | Command::ShapeKeyApply { object, .. }
+        | Command::ShapeKeyRemove { object, .. }
+        | Command::ShapeKeyMirror { object, .. } => Some(object),
+        Command::Keyframe { action, .. }
+        | Command::SampleAction { action, .. }
+        | Command::DeleteAction { action } => Some(action),
         Command::GenerateTexture { object, .. } => object.as_deref(),
         Command::AutoWeights { objects, .. } => objects.first().map(|s| s.as_str()),
         Command::CreateSkeleton { name, .. } => Some(name),
@@ -4607,6 +4912,15 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::HairInterpolate { name, object, .. }
         | Command::HairCards { name, object, .. }
         | Command::HairFur { name, object, .. } => name.as_deref().or(Some(object)),
+        Command::ShadeSmooth { object, .. }
+        | Command::ShadeFlat { object, .. }
+        | Command::ShadeAutoSmooth { object, .. }
+        | Command::MarkSharp { object, .. }
+        | Command::ClearSharp { object, .. }
+        | Command::WeightedNormals { object, .. }
+        | Command::RecalculateNormals { object, .. }
+        | Command::FlipNormals { object, .. }
+        | Command::SetNormals { object, .. } => Some(object),
         Command::HairTrim { object, .. }
         | Command::HairSmooth { object, .. }
         | Command::HairStraighten { object, .. }
@@ -4702,6 +5016,62 @@ fn seam_drop_warning(
     } else {
         None
     }
+}
+
+/// Carries the sharp edges `before` through an op that did not manage
+/// them (the shading commands do): an edge that is still there (its
+/// vertices followed through the remap, or, for a rebuilt mesh, found again
+/// at exactly the same two positions) gets its flag back; the rest are
+/// reported. Split edges (loop cut, subdivide) carry their flag and are not
+/// counted.
+fn carry_sharp(
+    op: &str,
+    m: &mut Mesh,
+    before: &[SharpPair],
+    remap: Option<&crate::mesh::Remap>,
+) -> Option<String> {
+    let total = before.len();
+    let key = |p: Point3| p.map(|x| (x + 0.0).to_bits());
+    let mut at: Option<std::collections::HashMap<[u32; 3], VertId, crate::hash::FxBuild>> = None;
+    let mut missing = 0usize;
+    for &(a, b, pa, pb) in before {
+        let map = |v: VertId| match remap {
+            Some(r) => r.vertex(v),
+            None => m.is_vertex_alive(v).then_some(v),
+        };
+        let mut edge = match (map(a), map(b)) {
+            (Some(a), Some(b)) => m.find_halfedge(a, b).map(|h| h.edge()),
+            _ => None,
+        };
+        if edge.is_none() {
+            // Moved or renumbered: look for an edge at the same positions.
+            let at = at.get_or_insert_with(|| {
+                let mut h = std::collections::HashMap::default();
+                for v in m.vertices() {
+                    h.entry(key(m.position(v))).or_insert(v);
+                }
+                h
+            });
+            if let (Some(&a), Some(&b)) = (at.get(&key(pa)), at.get(&key(pb))) {
+                edge = m.find_halfedge(a, b).map(|h| h.edge());
+            }
+        }
+        match edge {
+            Some(e) => {
+                m.set_sharp(e, true);
+            }
+            None => missing += 1,
+        }
+    }
+    // The lost ones, counted directly (an op that splits an edge may leave
+    // more sharp edges than it had, and still lose some).
+    if missing == 0 {
+        return None;
+    }
+    let left = m.num_sharp();
+    Some(format!(
+        "{op} dropped {missing} of the {total} sharp edges (their edges are gone or moved; {left} remain); mark them again (mark_sharp, e.g. with angle_deg) to keep those edges hard"
+    ))
 }
 
 /// Edges whose two ends are both in `vs`.

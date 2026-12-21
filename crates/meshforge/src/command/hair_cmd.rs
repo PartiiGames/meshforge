@@ -326,6 +326,7 @@ impl Session {
             uv0_generated: false,
             pose: None,
             hair: Some(Arc::new(hair)),
+            shape_keys: Vec::new(),
         }));
         self.objects.len() - 1
     }

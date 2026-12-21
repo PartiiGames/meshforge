@@ -99,8 +99,9 @@ impl Session {
         vec![h.undo as u32, h.redo as u32]
     }
 
-    /// Indexed render data for `object` (normals as `export_glb`: `"auto"`
-    /// with `angle_deg`, `"flat"`, `"smooth"` or `"keep"`), triangles grouped
+    /// Indexed render data for `object` (normals as `export_glb`:
+    /// `"object"` (the default), `"auto"` with `angle_deg`, `"flat"`,
+    /// `"smooth"` or `"keep"`), triangles grouped
     /// by material. `cage`: the object's own mesh instead of its evaluated
     /// modifier stack (and pose). `undefined` if the object does not exist;
     /// throws on a bad `normals` / `angle_deg`.

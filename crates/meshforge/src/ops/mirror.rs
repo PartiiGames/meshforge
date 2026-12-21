@@ -89,7 +89,10 @@ pub struct MirrorResult {
     pub merged_vertices: usize,
 }
 
-/// Mirrors the mesh across a plane, appending the reflected copy.
+/// Mirrors the mesh across a plane, appending the reflected copy. Vector
+/// layers that are directions (normals, shape-key offsets) are reflected on
+/// the copy; welded seam vertices lose the axis component of their
+/// shape-key offsets (they stay on the plane in every key).
 pub fn mirror(mesh: &mut Mesh, opts: &MirrorOptions) -> MirrorResult {
     let ax = opts.axis.index();
     let o = opts.origin;
@@ -247,11 +250,9 @@ pub fn mirror(mesh: &mut Mesh, opts: &MirrorOptions) -> MirrorResult {
 
     // Commit topology. Mirrored edges keep their source edge's UV seam.
     let ebase = mesh.he.len() / 2;
-    if !mesh.seams.is_empty() {
+    if !mesh.seams.is_empty() || !mesh.sharp.is_empty() {
         for (k, &e) in esrc.iter().enumerate() {
-            if mesh.seam_raw(e as usize) {
-                mesh.set_seam_raw(ebase + k, true);
-            }
+            mesh.copy_edge_flags(e as usize, ebase + k);
         }
     }
     mesh.he.extend_from_slice(&new_he);
@@ -359,6 +360,22 @@ pub fn mirror(mesh: &mut Mesh, opts: &MirrorOptions) -> MirrorResult {
         nv..nv + vsrc.len(),
         &[],
     );
+    // Shape-key offsets are directions too: the mirrored half's point the
+    // other way along the axis.
+    // Welded seam vertices are their own partner: they stay on the plane
+    // in every key, so the axis component of their offsets goes.
+    for (n, d) in &mut mesh.vattrs.layers {
+        if n.starts_with(crate::shape_keys::LAYER_PREFIX) {
+            flip(Some(&mut *d), nv..nv + vsrc.len(), &[]);
+            if let AttrData::Vec3(o) = d {
+                for v in 0..nv {
+                    if merged[v] {
+                        o[v][ax] = 0.0;
+                    }
+                }
+            }
+        }
+    }
     let seam_slots: Vec<usize> = seam_corner.iter().map(|&(s, _)| s as usize).collect();
     flip(
         mesh.attr_mut(AttrDomain::Corner, NORMAL),

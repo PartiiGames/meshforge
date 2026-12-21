@@ -331,6 +331,8 @@ impl Session {
         path: Option<String>,
         apply_modifiers: bool,
         pose_clip: bool,
+        animations: bool,
+        morph_normals: bool,
     ) -> Result<CommandResult, CommandError> {
         let idxs: Vec<usize> = match objects {
             Some(names) => {
@@ -352,11 +354,13 @@ impl Session {
                 reason: "the session has no objects".into(),
             });
         }
-        let normals = normals.unwrap_or(NormalsArg::Auto);
-        if angle_deg.is_some() && normals != NormalsArg::Auto {
+        // Default `object`: objects without shading state export as
+        // `auto` did before (the same bits).
+        let normals = normals.unwrap_or(NormalsArg::Object);
+        if angle_deg.is_some() && !matches!(normals, NormalsArg::Auto | NormalsArg::Object) {
             return Err(CommandError::invalid_with(
                 "angle_deg",
-                "only applies to normals: \"auto\"",
+                "only applies to normals: \"auto\" (and \"object\", for objects without shading)",
                 "0..=180 with normals \"auto\"",
                 "drop angle_deg, or set normals to \"auto\"",
             ));
@@ -386,6 +390,9 @@ impl Session {
         let mut bbox: Option<crate::Aabb> = None;
         let idxs_for_clip = idxs.clone();
         let mut lines = Vec::new();
+        let mut warnings = Vec::new();
+        // Session name and shape keys of each scene object, in scene order.
+        let mut scene_objs: Vec<(String, Vec<crate::shape_keys::ShapeKey>)> = Vec::new();
         for i in idxs {
             let o = &self.objects[i];
             if let Some(h) = &o.hair {
@@ -445,9 +452,20 @@ impl Session {
                     },
                 });
             }
-            scene.add_object(&o.name, mesh, sk);
+            let keys = self.export_shape_keys(o, &mut mesh, apply_modifiers, &mut warnings);
+            let k = scene.add_object(&o.name, mesh, sk);
+            scene.objects[k].shape_keys = keys.clone();
+            scene_objs.push((o.name.clone(), keys));
         }
-        let mut warnings = Vec::new();
+        if animations && !self.actions.is_empty() {
+            let (actions, skipped) = self.scene_actions(&skel_map, &scene_objs);
+            if skipped > 0 {
+                warnings.push(format!(
+                    "{skipped} action channel(s) drive objects, skeletons or shape keys that are not exported and were left out"
+                ));
+            }
+            scene.actions = actions;
+        }
         let clip = if pose_clip {
             Some(self.pose_clip(&idxs_for_clip, &skel_map, &mut warnings)?)
         } else {
@@ -460,11 +478,13 @@ impl Session {
                 NormalsArg::Flat => gltf::ExportNormals::Flat,
                 NormalsArg::Smooth => gltf::ExportNormals::Smooth,
                 NormalsArg::Keep => gltf::ExportNormals::Keep,
+                NormalsArg::Object => gltf::ExportNormals::Object(angle),
             },
             materials,
             images,
             pose_clip: clip,
             lines,
+            morph_normals,
             ..Default::default()
         };
         let (glb, st) =
@@ -475,6 +495,24 @@ impl Session {
             warnings.push(format!(
                 "{} vertex tangent(s) were parallel to their normal (or missing): written as an arbitrary direction across the normal; re-run the op that made them after editing normals",
                 st.fallback_tangents
+            ));
+        }
+        if st.nonuniform_animated_joints > 0 {
+            warnings.push(format!(
+                "{} animated joint(s) have a non-uniformly scaled bind: glTF applies their keys after that scale, so viewers show them only approximately",
+                st.nonuniform_animated_joints
+            ));
+        }
+        if st.skinned_object_channels > 0 {
+            warnings.push(format!(
+                "{} object transform channel(s) drive skinned objects and were left out: glTF ignores a skinned mesh's own transform (key the skeleton's joints instead)",
+                st.skinned_object_channels
+            ));
+        }
+        if st.resampled_weight_channels > 0 {
+            warnings.push(format!(
+                "{} object(s) key shape-key weights with mixed interpolations: written as one linear weights channel per object (glTF allows one), exact at the keys",
+                st.resampled_weight_channels
             ));
         }
         if st.nonuniform_pose_joints > 0 {
@@ -500,6 +538,58 @@ impl Session {
             warnings,
             ..Default::default()
         })
+    }
+
+    /// The shape keys `o` exports with `mesh` (what export writes): their
+    /// offset layers on `mesh`. With modifiers applied, each key's offsets
+    /// are the stack evaluated on the key's shape minus the stack on the
+    /// basis (so a mirror modifier mirrors them too); a key whose shape
+    /// changes the evaluated vertex count keeps the offsets the stack
+    /// carried, and one without any is dropped (warned).
+    pub(super) fn export_shape_keys(
+        &self,
+        o: &SessionObject,
+        mesh: &mut crate::Mesh,
+        apply_modifiers: bool,
+        warnings: &mut Vec<String>,
+    ) -> Vec<crate::shape_keys::ShapeKey> {
+        use crate::shape_keys as sk;
+        if o.shape_keys.is_empty() {
+            return Vec::new();
+        }
+        let mut keys = Vec::with_capacity(o.shape_keys.len());
+        let evaluate = apply_modifiers && !o.modifiers.is_empty();
+        for k in &o.shape_keys {
+            if evaluate {
+                if let Some(d) = sk::offsets(&o.mesh, &k.name) {
+                    let mut shaped = o.mesh.clone();
+                    for (p, x) in shaped.positions_mut().iter_mut().zip(d) {
+                        *p = [p[0] + x[0], p[1] + x[1], p[2] + x[2]];
+                    }
+                    let ev = o.modifiers.evaluate(&shaped).mesh;
+                    if ev.vertex_slots() == mesh.vertex_slots() {
+                        let off = sk::offsets_to(mesh, ev.positions());
+                        sk::set_offsets(mesh, &k.name, off);
+                    }
+                }
+            }
+            if sk::offsets(mesh, &k.name).is_some() {
+                keys.push(k.clone());
+            } else {
+                warnings.push(format!(
+                    "shape key '{}' of '{}' has no offsets on the exported mesh (an edit or modifier dropped them) and was left out",
+                    k.name, o.name
+                ));
+            }
+        }
+        // Relative keys that were left out: relative to the basis.
+        let names: Vec<String> = keys.iter().map(|k| k.name.clone()).collect();
+        for k in keys.iter_mut() {
+            if k.relative_to.as_ref().is_some_and(|r| !names.contains(r)) {
+                k.relative_to = None;
+            }
+        }
+        keys
     }
 
     /// `export_stl`: one binary STL of the objects (default all).
@@ -892,6 +982,7 @@ impl Session {
         let new = self.objects.len() - 1;
         self.obj_mut(new).selection = src.selection;
         self.obj_mut(new).uv0_generated = src.uv0_generated;
+        self.obj_mut(new).shape_keys = src.shape_keys;
         let mut res = if translate.is_some() || rotate_deg.is_some() || scl.is_some() {
             self.transform(
                 tx,
@@ -997,13 +1088,77 @@ impl Session {
                 "join: {list}{more} had no material and {verb} grey (each part keeps its own); set_material {it} before joining (set_material on the joined object without faces repaints every part)"
             )
         });
+        // Shape keys merge by name; a key that differs from the
+        // same-named key of an earlier part is renamed in its part, so no
+        // part changes shape. Parts without a key get zero offsets (join
+        // fills missing layers with zeros).
+        let plan = self.plan_join_keys(&objects);
+        // Each part keeps only the offset layers of its kept keys, under
+        // their joined names: join_meshes zero-fills every layer of every
+        // part, so dropped and stray layers go first (the budget check
+        // counts exactly these).
+        let stripped: Vec<Option<Mesh>> = parts
+            .iter()
+            .zip(&plan.parts)
+            .map(|(m, kept)| {
+                crate::shape_keys::has_offsets(m).then(|| {
+                    let keep: crate::hash::FxHashSet<&str> =
+                        kept.iter().map(|x| x.0.as_str()).collect();
+                    let mut c = (*m).clone();
+                    c.vattrs.layers.retain(|(n, _)| {
+                        n.strip_prefix(crate::shape_keys::LAYER_PREFIX)
+                            .is_none_or(|k| keep.contains(k))
+                    });
+                    for (from, to) in kept {
+                        if from != to {
+                            crate::shape_keys::rename_offsets(&mut c, from, to);
+                        }
+                    }
+                    c
+                })
+            })
+            .collect();
+        let parts: Vec<&Mesh> = parts
+            .iter()
+            .zip(&stripped)
+            .map(|(m, r)| r.as_ref().unwrap_or(m))
+            .collect();
+        let mut keys = plan.keys;
+        let dropped_keys = plan.dropped;
         let mut mesh = crate::ops::join_meshes(&parts).map_err(|e| failed("join", e))?;
         strip_normals(&mut mesh);
+        // No orphan offsets: layers of keys the joined object does not have
+        // (a part's stray layer, keys over the limit) go.
+        let stray: Vec<String> = mesh
+            .vattrs
+            .layers
+            .iter()
+            .filter_map(|(n, _)| {
+                let k = n.strip_prefix(crate::shape_keys::LAYER_PREFIX)?;
+                (!keys.iter().any(|x| x.name == k)).then(|| n.clone())
+            })
+            .collect();
+        for n in stray {
+            mesh.remove_attr(AttrDomain::Vertex, &n);
+        }
+        let names: Vec<String> = keys.iter().map(|k| k.name.clone()).collect();
+        for k in keys.iter_mut() {
+            if k.relative_to.as_ref().is_some_and(|r| !names.contains(r)) {
+                k.relative_to = None;
+            }
+        }
         let mut res = CommandResult {
             op: op.into(),
             ..Default::default()
         };
         res.warnings.extend(join_warning);
+        res.warnings.extend(plan.warnings);
+        if dropped_keys > 0 {
+            res.warnings.push(format!(
+                "join: {dropped_keys} shape key(s) were left out (an object holds at most {} keys)",
+                crate::shape_keys::MAX_SHAPE_KEYS
+            ));
+        }
         // A pose carries over when every part (all on one skeleton) has the
         // same one; otherwise the joined object starts in bind pose.
         let poses: Vec<Option<super::ObjectPose>> = objects
@@ -1035,6 +1190,7 @@ impl Session {
         let new = self.objects.len() - 1;
         self.obj_mut(new).uv0_generated = generated;
         self.obj_mut(new).pose = pose;
+        self.obj_mut(new).shape_keys = keys;
         let base = self.base_result(op, new);
         res.object = base.object;
         res.counts = base.counts;

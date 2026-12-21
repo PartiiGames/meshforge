@@ -138,6 +138,10 @@ declare module "meshforge" {
     contacts?: { objects: number; ground: string; tolerance: number; contact: number; intersecting: number; gap: number; floating?: { object: string; gap?: number; below?: string; weak?: string[]; group?: string; fix?: Command | Command[] }[]; pairs?: { a: string; b: string; kind: "contact" | "intersecting" | "gap"; distance: number; support?: number; spread?: number }[] };
     /** pose: the object's pose now (rotations in Euler degrees; bbox posed, bind_bbox at rest). */
     pose?: { skeleton: string; rotations: Record<string, Vec3>; bbox?: BBox; bind_bbox?: BBox; max_offset: number; volume?: number; closed: boolean; objects?: string[] };
+    /** shape_key_add, shape_key_set, shape_key_apply, shape_key_remove, shape_key_mirror: the object's shape keys now (mirrored / unmatched from shape_key_mirror). */
+    shape_keys?: { keys: { name: string; value: number; relative_to?: string; slider: [number, number]; mute?: true; max_offset: number; moved_vertices: number }[]; blend_max_offset: number; mirrored?: number; unmatched?: number };
+    /** keyframe, sample_action, delete_action, import_gltf: the action (time and posed from sample_action; actions lists every action). */
+    action?: { name: string; fps: number; duration: number; channels: number; keys: number; targets: string[]; time?: number; posed?: string[]; actions: string[] };
     /** convex_hull: what the hull is made of (triangles before join_triangles, faces after). */
     hull?: { object: string; hull_vertices: number; triangles: number; faces: number; interior_points: number };
     /** hair_stroke: strands inside the brush, added and removed. */
@@ -161,8 +165,8 @@ declare module "meshforge" {
   }
 
   export interface MeshDataOptions {
-    /** "auto" (hard edges over angleDeg; default), "flat", "smooth", "keep". */
-    normals?: "auto" | "flat" | "smooth" | "keep";
+    /** "object" (default: the object's own shading, as export_glb writes it; auto smooth at angleDeg without shading), "auto" (hard edges over angleDeg), "flat", "smooth", "keep". */
+    normals?: "object" | "auto" | "flat" | "smooth" | "keep";
     /** Auto-smooth angle in degrees (0..=180, default 30). */
     angleDeg?: number;
     /** Ignore the modifier stack (the mesh that face ids refer to). Default false. */
@@ -191,7 +195,7 @@ declare module "meshforge" {
   }
 
   export interface ExportOptions {
-    normals?: "auto" | "flat" | "smooth" | "keep";
+    normals?: "object" | "auto" | "flat" | "smooth" | "keep";
     angleDeg?: number;
     applyModifiers?: boolean;
   }
@@ -1213,8 +1217,8 @@ declare module "meshforge" {
     object?: string;
     /** Scene table: "*" (every object, the default without object) or object names. One row per object {name, bbox [min,max], tris and shells (counts), volume, area, closed, valid (validate), tags {tag: faces}}: include takes bbox, counts, volume, area, closed, validate, tags (default ["bbox","closed"]). ["counts","tags"] checks every asset's parts in one call. */
     objects?: string | string[];
-    /** What to report. Default ["counts","bbox","selection"] for one object, ["bbox","closed"] for a scene table; ["objects"] (no object) lists objects and skeletons. tags maps each face tag present to its face count; faces lists each face's tags. seams: {count, edges (vertex id pairs), pinned (pinned corners per UV layer)}. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes. closed alone adds only closed; valid is validate. */
-    include?: Array<"counts" | "bbox" | "selection" | "faces" | "vertices" | "validate" | "valid" | "objects" | "modifiers" | "tags" | "volume" | "area" | "closed" | "seams">;
+    /** What to report. Default ["counts","bbox","selection"] for one object, ["bbox","closed"] for a scene table; ["objects"] (no object) lists objects and skeletons. tags maps each face tag present to its face count; faces lists each face's tags. seams: {count, edges (vertex id pairs), pinned (pinned corners per UV layer)}. shading: {flat_faces, smooth_faces, sharp_edges, custom_normals, winding_conflicts, edges (sharp, vertex id pairs)}. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes. closed alone adds only closed; valid is validate. */
+    include?: Array<"counts" | "bbox" | "selection" | "faces" | "vertices" | "validate" | "valid" | "objects" | "modifiers" | "tags" | "volume" | "area" | "closed" | "seams" | "shading">;
     /** Faces for the faces detail. Default: the face selection, else all. */
     faces?: number[];
     /** Vertices for the vertices detail. Default: the selection's vertices, else all. */
@@ -1246,9 +1250,9 @@ declare module "meshforge" {
     op: "export_glb";
     /** Object names. Default: all objects. */
     objects?: string[];
-    /** Normals written: auto (hard edges sharper than angle_deg, smooth elsewhere), flat (faceted), smooth, or keep (normals stored by an unedited import, else smooth). Default "auto". */
-    normals?: "auto" | "flat" | "smooth" | "keep";
-    /** auto only: edges whose faces meet at more than this many degrees are hard. Default 30. Range >= 0, <= 180. */
+    /** Normals written: object (each object's shading: custom normals, else flat faces and sharp edges; auto for an object never shaded), auto (hard edges sharper than angle_deg, smooth elsewhere), flat (faceted), smooth, or keep (normals stored by an unedited import, else smooth). auto and smooth also keep sharp edges and flat faces hard. Default "object". */
+    normals?: "object" | "auto" | "flat" | "smooth" | "keep";
+    /** auto (and object, for objects without shading): edges whose faces meet at more than this many degrees are hard. Default 30. Range >= 0, <= 180. */
     angle_deg?: number;
     /** Where to write the file. The core echoes it; the meshforge CLI writes the GLB there (and drops the base64). */
     path?: string;
@@ -1256,6 +1260,10 @@ declare module "meshforge" {
     apply_modifiers?: boolean;
     /** Also write the current pose (see pose) as a one-key animation clip named pose, so three.js or Blender show it; the mesh and skin stay in bind pose. Needs a posed object among the exported ones. Default false. */
     pose_clip?: boolean;
+    /** Write the session's actions over the exported objects and skeletons as glTF animations (joint and object TRS, shape-key weights). Shape keys are always written, as morph targets. Default true. */
+    animations?: boolean;
+    /** Write NORMAL offsets with each morph target. Default true. */
+    morph_normals?: boolean;
   }
   /** Reverts the last recorded commands; the result lists them in reverted. The history keeps 256 steps (about 256 MB) by default.
    *  @example {"op":"undo","steps":1} */
@@ -2341,6 +2349,137 @@ declare module "meshforge" {
     /** Back to the bind pose (alone, without rotations). Default false. */
     reset?: boolean;
   }
+  /** Adds a shape key (morph target) to object: a copy of the basis (offsets 0), the current blend (from mix), or another object's positions (from_object: same vertices, e.g. an edited duplicate). Preview and query show the blend of every key, value x (key - relative key), before modifiers; export_glb writes keys as morph targets. Returns shape_keys {keys: [{name, value, relative_to, slider, mute, max_offset, moved_vertices}], blend_max_offset}.
+   *  @example {"from_object":"head_smile","name":"smile","object":"head","op":"shape_key_add","value":1} */
+  export interface ShapeKeyAddCommand {
+    op: "shape_key_add";
+    /** Object name. */
+    object: string;
+    /** Key name, unique on the object. */
+    name: string;
+    /** basis: offsets 0; mix: the current blend. Default "basis". */
+    from?: "basis" | "mix";
+    /** Instead of from: this object's vertex positions (same vertex count and order) become the key. */
+    from_object?: string;
+    /** Weight, clamped to the slider range. Default 0. */
+    value?: number;
+    /** Key it is relative to (blends value x (this - that)). Default: the basis. */
+    relative_to?: string;
+    /** Smallest value. Default 0. Range >= -10, <= 10. */
+    slider_min?: number;
+    /** Largest value. Default 1. Range >= -10, <= 10. */
+    slider_max?: number;
+  }
+  /** Changes a shape key: value (the blend weight), relative_to, slider range, mute, rename. Returns shape_keys.
+   *  @example {"name":"smile","object":"head","op":"shape_key_set","value":0.5} */
+  export interface ShapeKeySetCommand {
+    op: "shape_key_set";
+    /** Object name. */
+    object: string;
+    /** Key name. */
+    name: string;
+    /** Weight, clamped to the slider range. */
+    value?: number;
+    /** Key it is relative to; "" for the basis. */
+    relative_to?: string;
+    /** Smallest value. Range >= -10, <= 10. */
+    slider_min?: number;
+    /** Largest value. Range >= -10, <= 10. */
+    slider_max?: number;
+    /** Leave the key out of the blend. */
+    mute?: boolean;
+    /** New name (keys relative to it follow). */
+    rename?: string;
+  }
+  /** Bakes shape keys into the mesh: without name the current blend becomes the basis and every key is removed (Blender's Apply All); with name that key's change (key - relative key, at value 1) is added to the basis and the key removed. Returns shape_keys.
+   *  @example {"object":"head","op":"shape_key_apply"} */
+  export interface ShapeKeyApplyCommand {
+    op: "shape_key_apply";
+    /** Object name. */
+    object: string;
+    /** Key to apply. Default: the whole blend. */
+    name?: string;
+  }
+  /** Removes a shape key (name) or every key (all), leaving the basis as it is; keys relative to a removed key take its relative key. Returns shape_keys.
+   *  @example {"name":"smile","object":"head","op":"shape_key_remove"} */
+  export interface ShapeKeyRemoveCommand {
+    op: "shape_key_remove";
+    /** Object name. */
+    object: string;
+    /** Key to remove. */
+    name?: string;
+    /** Remove every key. */
+    all?: boolean;
+  }
+  /** Mirrors a shape key across the plane axis = 0: each vertex takes the offset of the vertex at its mirrored basis position (within tolerance), the axis component negated; a left smile becomes a right one. Topology-free: vertices are matched by position. Returns shape_keys with mirrored and unmatched counts.
+   *  @example {"name":"smile","new_name":"smile_right","object":"head","op":"shape_key_mirror"} */
+  export interface ShapeKeyMirrorCommand {
+    op: "shape_key_mirror";
+    /** Object name (symmetric about the plane). */
+    object: string;
+    /** Key to mirror. */
+    name: string;
+    /** Plane normal. Default "x". */
+    axis?: "x" | "y" | "z";
+    /** Largest distance between a mirrored position and its partner, absolute (scene units, not scaled by the object). Default 0.0001. Range >= 0, <= 1. */
+    tolerance?: number;
+    /** Write the result as a new key (value 0). Default: mirror in place. */
+    new_name?: string;
+  }
+  /** Keys joints (skeleton, or object's skeleton; pose space: in the joint's bind frame on top of its bind, like pose), shape-key weights and the object's transform at time or frame in action (made on first use, fps 24). Rotations slerp; cubic is a smooth spline (glTF CUBICSPLINE). remove deletes those keys. Returns action {name, fps, duration, channels, keys, targets, actions}.
+   *  @example {"action":"wave","frame":12,"joints":{"lower":{"euler":[45,0,0]}},"op":"keyframe","skeleton":"arm_rig"} */
+  export interface KeyframeCommand {
+    op: "keyframe";
+    /** Action (clip) name. */
+    action: string;
+    /** Object whose shape keys or transform are keyed (joints: its skeleton). */
+    object?: string;
+    /** Skeleton whose joints are keyed. */
+    skeleton?: string;
+    /** Seconds (>= 0). */
+    time?: number;
+    /** Instead of time: frame / fps. */
+    frame?: number;
+    /** Frames per second of a new action. Default 24. Range >= 0, <= 1000. */
+    fps?: number;
+    /** For new channels. Default "linear". */
+    interpolation?: "linear" | "step" | "cubic";
+    /** Joint -> {translation?, rotation? [x,y,z,w] | euler? degrees, scale?}; parts left out are not keyed. */
+    joints?: Record<string, { translation?: Vec3; rotation?: number[]; euler?: Vec3; scale?: Vec3 }>;
+    /** Shape key -> weight. */
+    shape_keys?: Record<string, number>;
+    /** The object's transform on top of its mesh. */
+    transform?: {
+        /** [x, y, z]. */
+        translation?: Vec3;
+        /** Quaternion [x, y, z, w] (normalised). */
+        rotation?: number[];
+        /** Instead of rotation: degrees about X, then Y, then Z. */
+        euler?: Vec3;
+        /** [x, y, z]. */
+        scale?: Vec3;
+      };
+    /** Delete the named channels' keys at this time (joints: {} removes all three parts). Default false. */
+    remove?: boolean;
+  }
+  /** Evaluates action at time (or frame) and poses what it drives: every skinned object bound to an animated skeleton (as pose does; joints not in the action go to bind), shape-key values, object transforms. One undo step. Returns action (time, posed) and pose for the first object posed.
+   *  @example {"action":"wave","frame":6,"op":"sample_action"} */
+  export interface SampleActionCommand {
+    op: "sample_action";
+    /** Action name. */
+    action: string;
+    /** Seconds; before the first key the first value, after the last the last. Default 0. */
+    time?: number;
+    /** Instead of time: frame / the action's fps. */
+    frame?: number;
+  }
+  /** Deletes an action. Returns action {name, actions} (actions: the ones left).
+   *  @example {"action":"wave","op":"delete_action"} */
+  export interface DeleteActionCommand {
+    op: "delete_action";
+    /** Action name. */
+    action: string;
+  }
   /** Simulates object as cloth (XPBD) under gravity onto colliders (static or collider_motion), pins held or bound to one (pin_to), for frames frames or to rest; keeps the final shape. Metres, kg, seconds; Y up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, target_distance, colliders, moving, pins_bound, pin_drift, untangle}.
    *  @example {"colliders":["table"],"frames":96,"look":{"subdivide":1,"thickness":0.003},"object":"cloth","op":"cloth_simulate","preset":"cotton"} */
   export interface ClothSimulateCommand {
@@ -3059,6 +3198,135 @@ declare module "meshforge" {
     /** Faces meeting at less than this merge; vertices within it of a straight line go. Default 5. Range >= 0, <= 180. */
     angle_deg?: number;
   }
+  /** Shades faces smooth (Blender's Shade Smooth): normals blend across edges, except sharp edges (mark_sharp) and the edges of flat faces. Drops custom normals. Shading is kept with the object (session, undo, glTF: export writes it, sharp edges round-trip) and is what export_glb writes by default. Result: shading {changed, flat_faces, smooth_faces, sharp_edges, custom_normals}.
+   *  @example {"object":"box","op":"shade_smooth"} */
+  export interface ShadeSmoothCommand {
+    op: "shade_smooth";
+    /** Object name. */
+    object: string;
+    /** Faces to shade (default: target). */
+    faces?: number[];
+    /** Without faces: object (every face) or selection (the selected faces). Default "object". */
+    target?: "selection" | "object";
+    /** Keep the sharp edges (false clears them; with faces or target only those faces' edges). Default true. */
+    keep_sharp_edges?: boolean;
+  }
+  /** Shades faces flat (Blender's Shade Flat): each face shows its own normal. With faces, an object without shading first marks its auto-smooth hard edges sharp, so the other faces keep their look. Drops custom normals. Result: shading.
+   *  @example {"object":"box","op":"shade_flat","target":"selection"} */
+  export interface ShadeFlatCommand {
+    op: "shade_flat";
+    /** Object name. */
+    object: string;
+    /** Faces to shade (default: target). */
+    faces?: number[];
+    /** Without faces: object (every face) or selection (the selected faces). Default "object". */
+    target?: "selection" | "object";
+  }
+  /** Auto smooth by angle (Blender's Shade Smooth by Angle): every face smooth, and edges whose faces meet at more than angle_deg marked sharp (open borders never). Drops custom normals. A later edit does not re-mark: run it again. Result: shading (changed = edges newly marked).
+   *  @example {"angle_deg":30,"object":"box","op":"shade_auto_smooth"} */
+  export interface ShadeAutoSmoothCommand {
+    op: "shade_auto_smooth";
+    /** Object name. */
+    object: string;
+    /** Threshold in degrees. Default 30. Range >= 0, <= 180. */
+    angle_deg?: number;
+    /** Keep sharp edges already marked (false clears them first). Default true. */
+    keep_sharp_edges?: boolean;
+  }
+  /** Marks edges sharp: smoothing, auto smooth, weighted_normals (keep_sharp) and export never blend across them. They stay with the object (session, undo, glTF round trip) and follow their edges through edits (after a rebuild, by position; a warning counts the edges lost). An object without shading shows auto smooth at 30 degrees: the first change also marks those hard edges sharp, so only the asked edges change look; a no-op leaves no state. Give one of edges, select, from_seams or angle_deg; none: the border of the selected faces or the edges between selected vertices. Custom normals still win (a warning says so); an import's plain normals are dropped and recomputed. Result: shading.
+   *  @example {"angle_deg":30,"object":"box","op":"mark_sharp"} */
+  export interface MarkSharpCommand {
+    op: "mark_sharp";
+    /** Object name. */
+    object: string;
+    /** Edges, each as two vertex ids. */
+    edges?: Array<[number, number]>;
+    /** Edges by rule, e.g. {"sharper_than_deg":30}; see "edge_selector". */
+    select?: EdgeSelector;
+    /** The object's marked UV seams. Default false. */
+    from_seams?: boolean;
+    /** Edges whose faces meet at more than this many degrees. Range >= 0, <= 180. */
+    angle_deg?: number;
+    /** Clear instead of mark. Default false. */
+    clear?: boolean;
+  }
+  /** Clears sharp edges: all, or edges / select / from_seams / angle_deg as in mark_sharp; none: the selection's edges. Result: shading.
+   *  @example {"all":true,"object":"box","op":"clear_sharp"} */
+  export interface ClearSharpCommand {
+    op: "clear_sharp";
+    /** Object name. */
+    object: string;
+    /** Edges, each as two vertex ids. */
+    edges?: Array<[number, number]>;
+    /** Edges by rule; see "edge_selector". */
+    select?: EdgeSelector;
+    /** The object's marked UV seams. Default false. */
+    from_seams?: boolean;
+    /** Edges whose faces meet at more than this many degrees. Range >= 0, <= 180. */
+    angle_deg?: number;
+    /** Every sharp edge. Default false. */
+    all?: boolean;
+  }
+  /** Weighted normals (Blender's Weighted Normal modifier, applied): each corner's normal mixes the faces around its vertex, weighted by face area, corner angle or both, so large flat faces stay flat on bevelled hard-surface models. Faces are ranked by value; with weight w a face of rank r weighs value * f^r (f = 50/w up to 50, then min(50/w, 2/(w-50))). Stored as custom normals (exported as they are). Result: shading (changed = corners set).
+   *  @example {"keep_sharp":true,"mode":"face_area","object":"box","op":"weighted_normals","weight":50} */
+  export interface WeightedNormalsCommand {
+    op: "weighted_normals";
+    /** Object name. */
+    object: string;
+    /** What the weight grows with. Default "face_area". */
+    mode?: "face_area" | "corner_angle" | "face_area_angle";
+    /** 50 weighs by value alone; higher favours large faces/angles, lower small ones. Default 50. Range >= 1, <= 100. */
+    weight?: number;
+    /** Values closer than this to their rank's first value share its rank. Default 0.01. Range >= 0. */
+    threshold?: number;
+    /** Do not blend across sharp edges and flat faces. Default false. */
+    keep_sharp?: boolean;
+    /** Faces whose corners get the normals (default: target). */
+    faces?: number[];
+    /** Without faces: object (every face) or selection (the selected faces). Default "object". */
+    target?: "selection" | "object";
+  }
+  /** Makes face winding consistent and points each connected region outwards (Blender's Recalculate Outside; inside: true for Inside). Closed and open meshes: outwards = positive volume about the region's centre; a flat region keeps the winding of its first face (lowest id). Faces cut apart by inconsistent winding (on import or a partial flip) are joined again where two open borders coincide and their winding conflicts; shells that only touch stay separate. Renumbers when a face turns; dropped degenerate faces are warned. Result: shading with flipped and regions.
+   *  @example {"object":"box","op":"recalculate_normals"} */
+  export interface RecalculateNormalsCommand {
+    op: "recalculate_normals";
+    /** Object name. */
+    object: string;
+    /** Point inwards instead. Default false. */
+    inside?: boolean;
+    /** Faces to fix (default: target). */
+    faces?: number[];
+    /** Without faces: object (every face) or selection (the selected faces). Default "object". */
+    target?: "selection" | "object";
+  }
+  /** Reverses face winding (Blender's Flip Normals); custom normals turn with their faces. Flipping part of a mesh cuts it where the winding disagrees (recalculate_normals joins it again). Renumbers, unless every face turns. Result: shading with flipped.
+   *  @example {"object":"box","op":"flip_normals","target":"selection"} */
+  export interface FlipNormalsCommand {
+    op: "flip_normals";
+    /** Object name. */
+    object: string;
+    /** Faces to flip (default: target). */
+    faces?: number[];
+    /** Without faces: object (every face) or selection (the selected faces). Default "object". */
+    target?: "selection" | "object";
+  }
+  /** Sets custom normals on face corners, exported as they are: direction (one vector), or from_object (per corner, the other object's shading on its nearest face, interpolated, its hard edges kept: Blender's Data Transfer, custom normals, nearest face interpolated). clear: true removes them (back to the shading). Other corners keep what they showed. Geometry edits drop custom normals. Result: shading (changed = corners set).
+   *  @example {"from_object":"dome","object":"leaves","op":"set_normals"} */
+  export interface SetNormalsCommand {
+    op: "set_normals";
+    /** Object name. */
+    object: string;
+    /** Direction for every corner of the faces (normalised). */
+    direction?: Vec3;
+    /** Copy the normals of this object's nearest surface (its modifiers applied). */
+    from_object?: string;
+    /** Remove every custom normal. Default false. */
+    clear?: boolean;
+    /** Faces whose corners get the normals (default: target). */
+    faces?: number[];
+    /** Without faces: object (every face) or selection (the selected faces). Default "object". */
+    target?: "selection" | "object";
+  }
   /** Moves vertices towards the mean of their neighbours (Blender's Smooth Vertices): the given vertices, the vertices of faces, else the selection's, else all.
    *  @example {"factor":0.5,"object":"pebble","op":"smooth","repeat":10,"taubin":true} */
   export interface SmoothCommand {
@@ -3122,7 +3390,7 @@ declare module "meshforge" {
     shape_threshold_deg?: number;
     /** Do not join across UV seams. Default true. */
     seams?: boolean;
-    /** Do not join across hard edges of stored normals. Default true. */
+    /** Do not join across hard shading edges: sharp edges, flat next to smooth faces, hard edges of stored normals. Default true. */
     sharp?: boolean;
     /** Do not join faces of different materials. Default true. */
     materials?: boolean;
@@ -3284,6 +3552,14 @@ declare module "meshforge" {
     | AlignCommand
     | CheckContactsCommand
     | PoseCommand
+    | ShapeKeyAddCommand
+    | ShapeKeySetCommand
+    | ShapeKeyApplyCommand
+    | ShapeKeyRemoveCommand
+    | ShapeKeyMirrorCommand
+    | KeyframeCommand
+    | SampleActionCommand
+    | DeleteActionCommand
     | ClothSimulateCommand
     | HairGenerateCommand
     | HairInterpolateCommand
@@ -3304,6 +3580,15 @@ declare module "meshforge" {
     | GridFillCommand
     | DissolveCommand
     | LimitedDissolveCommand
+    | ShadeSmoothCommand
+    | ShadeFlatCommand
+    | ShadeAutoSmoothCommand
+    | MarkSharpCommand
+    | ClearSharpCommand
+    | WeightedNormalsCommand
+    | RecalculateNormalsCommand
+    | FlipNormalsCommand
+    | SetNormalsCommand
     | SmoothCommand
     | SeparateCommand
     | TriangulateCommand
@@ -3473,7 +3758,7 @@ declare module "meshforge" {
     | "empty_selection"
     /** a value is out of range or inconsistent; field and reason say which, valid_range (from the field's own bound when it has one: "count >= 1") and hint (when present) what is accepted */
     | "invalid_argument"
-    /** the op would make more faces than the session's max_faces for one object (limit_kind "object"), or (limit_kind "total") bring all objects together over max_total_faces; checked before allocating, nothing changed; field names the driving argument, set_limits raises the limits. limit_kind "weights": auto_weights / transfer_weights over the fixed work cap (vertices x deforming joints); decimate or use fewer joints */
+    /** the op would make more faces than the session's max_faces for one object (limit_kind "object"), or (limit_kind "total") bring all objects together over max_total_faces; checked before allocating, nothing changed; field names the driving argument, set_limits raises the limits. limit_kind "weights": auto_weights / transfer_weights over the fixed work cap (vertices x deforming joints); decimate or use fewer joints. limit_kind "shape_keys": shape_key_add / shape_key_mirror / join over the fixed offset cap (vertex slots x keys); remove keys or decimate */
     | "budget_exceeded"
     /** the op is part of the API but not in this build yet */
     | "not_implemented"

@@ -296,3 +296,97 @@ fn fill_caps_each_rim_of_a_tube_within_its_budget_and_limits_triangulation() {
     let r = ok(&mut s, full(json!({"op":"fill","object":"t"})));
     assert_eq!(r["selection"]["count"], 2, "{r}");
 }
+
+#[test]
+fn bisect_and_dissolve_carry_a_shape_key_and_keep_sharp_edges() {
+    // A 4 x 4 grid (2 m, z = 0) with one key whose offsets are a linear
+    // field (half the position: the copy scaled 1.5 about the origin), so
+    // every vertex an op interpolates must still read 0.5 * position, and
+    // two sharp edges on the bottom row: one the cut splits, one it misses.
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"grid","name":"g","nx":4,"ny":4,"size_x":2,"size_y":2}),
+    );
+    ok(&mut s, json!({"op":"duplicate","object":"g","name":"t"}));
+    ok(
+        &mut s,
+        json!({"op":"transform","object":"t","target":"object","scale":1.5,"pivot":"origin"}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"shape_key_add","object":"g","name":"k","from_object":"t","value":1}),
+    );
+    let id = |s: &Session, p: [f32; 2]| -> u32 {
+        let m = &s.object("g").unwrap().mesh;
+        m.vertices()
+            .find(|&v| {
+                let q = m.position(v);
+                (q[0] - p[0]).abs() < 1e-6 && (q[1] - p[1]).abs() < 1e-6
+            })
+            .unwrap_or_else(|| panic!("no vertex at {p:?}"))
+            .index() as u32
+    };
+    let (a, b, c, d) = (
+        id(&s, [-1.0, -1.0]),
+        id(&s, [-0.5, -1.0]),
+        id(&s, [0.0, -1.0]),
+        id(&s, [0.5, -1.0]),
+    );
+    ok(
+        &mut s,
+        json!({"op":"mark_sharp","object":"g","edges":[[a,b],[c,d]]}),
+    );
+    let check = |s: &Session, what: &str, sharp: usize| {
+        let m = &s.object("g").unwrap().mesh;
+        m.validate().unwrap();
+        let k = crate::shape_keys::offsets(m, "k").expect("the key's layer");
+        assert_eq!(k.len(), m.vertex_slots(), "{what}: one offset per slot");
+        for v in m.vertices() {
+            let (p, o) = (m.position(v), k[v.index()]);
+            for x in 0..3 {
+                assert!(
+                    (o[x] - 0.5 * p[x]).abs() < 1e-5,
+                    "{what}: vertex {v:?} at {p:?} has {o:?}"
+                );
+            }
+        }
+        assert_eq!(m.num_sharp(), sharp, "{what}");
+    };
+    check(&s, "before", 2);
+    // The cut at x = 0.25 splits c-d (both halves stay sharp) and adds a
+    // vertex on every crossing edge.
+    let r = ok(
+        &mut s,
+        json!({"op":"bisect","object":"g","point":[0.25,0,0],"normal":[1,0,0]}),
+    );
+    assert!(r["warnings"].as_array().is_none_or(|w| w.is_empty()), "{r}");
+    check(&s, "bisect", 3);
+    let half = |s: &Session, x0: f32, x1: f32| {
+        let (u, w) = (id(s, [x0, -1.0]), id(s, [x1, -1.0]));
+        let m = &s.object("g").unwrap().mesh;
+        m.is_sharp(
+            m.find_halfedge(VertId::new(u), VertId::new(w))
+                .unwrap()
+                .edge(),
+        )
+    };
+    assert!(half(&s, 0.0, 0.25) && half(&s, 0.25, 0.5) && half(&s, -1.0, -0.5));
+    // Dissolving an inner vertex merges its four faces; the sharp edges
+    // are elsewhere and stay, the key stays aligned.
+    let v = id(&s, [-0.5, -0.5]);
+    let r = ok(&mut s, json!({"op":"dissolve","object":"g","vertices":[v]}));
+    assert!(r["warnings"].as_array().is_none_or(|w| w.is_empty()), "{r}");
+    check(&s, "dissolve", 3);
+    // Bottom row: dissolving the vertex between the two sharp halves joins
+    // them into one sharp edge (it has only those two edges once the cut
+    // edge above it is dissolved).
+    let (u, w) = (id(&s, [0.25, -1.0]), id(&s, [0.25, -0.5]));
+    ok(
+        &mut s,
+        json!({"op":"dissolve","object":"g","edges":[[u,w]]}),
+    );
+    ok(&mut s, json!({"op":"dissolve","object":"g","vertices":[u]}));
+    check(&s, "joined", 2);
+    assert!(half(&s, 0.0, 0.5));
+}

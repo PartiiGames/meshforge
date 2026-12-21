@@ -455,6 +455,18 @@ impl Mesh {
                 Vec::new()
             };
         }
+        if !self.sharp.is_empty() {
+            let sharp: Vec<bool> = hsrc
+                .iter()
+                .step_by(2)
+                .map(|&h| self.sharp_raw(h as usize / 2))
+                .collect();
+            self.sharp = if sharp.iter().any(|&b| b) {
+                sharp
+            } else {
+                Vec::new()
+            };
+        }
         self.he = he;
         self.v_he = v_he;
         self.pos = pos;

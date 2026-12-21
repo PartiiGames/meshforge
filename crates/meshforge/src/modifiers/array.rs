@@ -495,6 +495,12 @@ fn repeat_tiles(m: &Mesh, n0: &Mesh, xf: &[Rigid]) -> Option<Mesh> {
             let ne = nh / 2;
             (0..ne * t).map(|k| n0.seam_raw(k % ne)).collect()
         },
+        sharp: if n0.sharp.is_empty() {
+            Vec::new()
+        } else {
+            let ne = nh / 2;
+            (0..ne * t).map(|k| n0.sharp_raw(k % ne)).collect()
+        },
     })
 }
 

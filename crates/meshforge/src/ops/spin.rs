@@ -135,6 +135,19 @@ fn rotate(p: [f64; 3], c: [f64; 3], k: [f64; 3], ang: f64, shift: f64) -> Point3
     out
 }
 
+/// The rotation [`rotate`] applies about the unit axis `k`, as a matrix
+/// (Rodrigues), for offsets.
+fn rotation_matrix(k: [f64; 3], ang: f64) -> [[f32; 3]; 3] {
+    let (s, co) = (libm::sin(ang), libm::cos(ang));
+    let cross = [[0.0, -k[2], k[1]], [k[2], 0.0, -k[0]], [-k[1], k[0], 0.0]];
+    core::array::from_fn(|i| {
+        core::array::from_fn(|j| {
+            let id = if i == j { 1.0 } else { 0.0 };
+            (co * id + s * cross[i][j] + (1.0 - co) * k[i] * k[j]) as f32
+        })
+    })
+}
+
 /// Reverses a face's corners `(vertex, source, edge)`, keeping each edge's
 /// source: the edge leaving corner i (to corner i - 1 once reversed) is
 /// the one that left corner i - 1 before.
@@ -338,6 +351,8 @@ pub fn spin(mesh: &mut Mesh, faces: &[FaceId], opts: &SpinOptions) -> Result<Spi
     // other region vertices on the last one only; a joined component's
     // last step is step 0.
     let mut ring: Vec<Vec<u32>> = vec![Vec::new(); steps + 1];
+    // (soup vertex, step) of every rotated copy, to turn shape-key offsets.
+    let mut moved: Vec<(u32, usize)> = Vec::new();
     for (s, r) in ring.iter_mut().enumerate().skip(1) {
         *r = vec![NONE; nv];
         let t = s as f64 / steps as f64;
@@ -351,6 +366,7 @@ pub fn spin(mesh: &mut Mesh, faces: &[FaceId], opts: &SpinOptions) -> Result<Spi
                 let p = mesh.pos[v].map(|x| x as f64);
                 let q = rotate(p, c, k, ang * t, turn_shift * t);
                 r[v] = soup.vertex(q, Src::copy(v as u32));
+                moved.push((r[v], s));
             }
         }
     }
@@ -451,7 +467,31 @@ pub fn spin(mesh: &mut Mesh, faces: &[FaceId], opts: &SpinOptions) -> Result<Spi
     // Step-0 vertices of a region that moved away (or of a joined turn)
     // are left unused: drop them.
     let vmap = soup.drop_unused_vertices();
-    let (out, rep) = rebuild(mesh, &soup);
+    let (mut out, rep) = rebuild(mesh, &soup);
+    // Shape-key offsets turn with their copies (the axis shift moves
+    // positions only).
+    if crate::shape_keys::has_offsets(&out) && !moved.is_empty() {
+        let mut step_of = vec![0usize; soup.pos.len()];
+        for &(sv, st) in &moved {
+            let n = vmap[sv as usize];
+            if n != NONE {
+                step_of[n as usize] = st;
+            }
+        }
+        let mut by_step: Vec<Vec<u32>> = vec![Vec::new(); steps + 1];
+        for (o, &sv) in rep.vertex_origin.iter().enumerate() {
+            let st = step_of[sv as usize];
+            if st > 0 {
+                by_step[st].push(o as u32);
+            }
+        }
+        for (st, vs) in by_step.iter().enumerate().skip(1) {
+            if !vs.is_empty() {
+                let lin = rotation_matrix(k, ang * st as f64 / steps as f64);
+                crate::shape_keys::transform_offsets(&mut out, &lin, Some(vs));
+            }
+        }
+    }
     // Maps.
     let mut soup_v_src = vec![NONE; soup.pos.len()];
     for v in 0..nv {

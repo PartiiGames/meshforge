@@ -317,26 +317,32 @@ fn drop_two_edge_verts(mesh: &mut Mesh, cands: &[VertId], kept: &mut [FaceId]) -
             break (gone, faces, plans);
         }
     };
-    // Joined edges that stay seams: every edge of the run they replace
-    // was a marked seam.
+    // Joined edges that stay seams (sharp): every edge of the run they
+    // replace was a marked seam (sharp).
     let mut seam_joins: Vec<(VertId, VertId)> = Vec::new();
-    if mesh.has_seams() {
+    let mut sharp_joins: Vec<(VertId, VertId)> = Vec::new();
+    if mesh.has_seams() || mesh.has_sharp() {
         for (_, _, hs) in &plans {
             for &h in hs {
                 let mut g = HalfEdgeId(h);
                 if !cand[mesh.to_vertex(g).index()] {
                     continue;
                 }
-                let mut all = true;
+                let (mut seam, mut sharp) = (true, true);
                 loop {
-                    all &= mesh.is_seam(g.edge());
+                    seam &= mesh.is_seam(g.edge());
+                    sharp &= mesh.is_sharp(g.edge());
                     g = mesh.next(g);
                     if !cand[mesh.from_vertex(g).index()] {
                         break;
                     }
                 }
-                if all {
-                    seam_joins.push((mesh.from_vertex(HalfEdgeId(h)), mesh.from_vertex(g)));
+                let pair = (mesh.from_vertex(HalfEdgeId(h)), mesh.from_vertex(g));
+                if seam {
+                    seam_joins.push(pair);
+                }
+                if sharp {
+                    sharp_joins.push(pair);
                 }
             }
         }
@@ -386,6 +392,11 @@ fn drop_two_edge_verts(mesh: &mut Mesh, cands: &[VertId], kept: &mut [FaceId]) -
     for (u, w) in seam_joins {
         if let Some(h) = mesh.find_halfedge(u, w) {
             mesh.set_seam(h.edge(), true);
+        }
+    }
+    for (u, w) in sharp_joins {
+        if let Some(h) = mesh.find_halfedge(u, w) {
+            mesh.set_sharp(h.edge(), true);
         }
     }
     let mut n = 0;

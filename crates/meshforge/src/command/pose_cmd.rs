@@ -14,6 +14,7 @@
 
 use super::types::*;
 use super::{bbox_info, object_bboxes, strip_normals, Saved, Session, SessionObject};
+use crate::anim::Trs;
 use crate::math::Mat4;
 use crate::skin::{euler_xyz_degrees, skin_positions};
 use crate::{Mesh, Skeleton};
@@ -23,25 +24,51 @@ use std::sync::Arc;
 /// Most joint names an unknown-joint error lists.
 const MAX_LISTED_JOINTS: usize = 64;
 
-/// The pose stored on an object: joint name -> Euler degrees.
+/// The pose stored on an object: joint name -> Euler degrees (`pose`),
+/// joint transforms and an object transform (`sample_action`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ObjectPose {
     /// Posed joints: `[rx, ry, rz]` degrees (X, then Y, then Z, in the
     /// joint's bind frame).
     pub rotations: BTreeMap<String, [f32; 3]>,
+    /// Keyed joints: translation, rotation and scale in the joint's bind
+    /// frame on top of its bind (an action sampled by `sample_action`).
+    /// A joint in both maps gets this transform, then the Euler rotation.
+    pub joints: BTreeMap<String, Trs>,
+    /// The object's transform on top of its mesh (and its skinning).
+    pub transform: Option<Trs>,
 }
 
 impl ObjectPose {
-    /// Per bone of `skel`: its local rotation, or `None` (bind). Names
-    /// `skel` does not have are ignored.
+    /// Per bone of `skel`: its local pose, or `None` (bind). Names `skel`
+    /// does not have are ignored.
     pub fn local_rotations(&self, skel: &Skeleton) -> Vec<Option<Mat4>> {
-        let mut out = vec![None; skel.len()];
+        let mut out: Vec<Option<Mat4>> = vec![None; skel.len()];
+        for (name, t) in &self.joints {
+            if let Some(j) = skel.find(name) {
+                out[j as usize] = Some(t.to_mat4());
+            }
+        }
         for (name, r) in &self.rotations {
             if let Some(j) = skel.find(name) {
-                out[j as usize] = Some(euler_xyz_degrees(*r));
+                let e = euler_xyz_degrees(*r);
+                out[j as usize] = Some(match out[j as usize] {
+                    Some(m) => crate::math::mat4_mul(&m, &e),
+                    None => e,
+                });
             }
         }
         out
+    }
+
+    /// Whether the pose poses joints.
+    pub fn has_joints(&self) -> bool {
+        !self.rotations.is_empty() || !self.joints.is_empty()
+    }
+
+    /// Nothing posed at all.
+    pub fn is_empty(&self) -> bool {
+        !self.has_joints() && self.transform.is_none()
     }
 }
 
@@ -80,17 +107,59 @@ impl Session {
         }
     }
 
-    /// The evaluated mesh in `o`'s pose (`None`: no pose, or not skinned).
+    /// The mesh `o` shows: its shape keys blended (before the modifier
+    /// stack), the stack evaluated, skinned into its pose and moved by its
+    /// pose transform. `None` when that is just the evaluated mesh (no
+    /// active shape keys, no pose), or when the pose poses joints the
+    /// object cannot show (not skinned) and nothing else changes it.
     fn posed_of(&self, o: &SessionObject) -> Option<Mesh> {
-        let pose = o.pose.as_ref()?;
-        let skel = self.skeleton(o.skeleton.as_deref()?)?;
-        let mut m = (*o.evaluated()).clone();
-        let skin = skel.skin_matrices(&pose.local_rotations(skel));
-        let mut pos = m.positions().to_vec();
-        skin_positions(&mut pos, m.skin_weights()?, &skin);
-        m.positions_mut().copy_from_slice(&pos);
+        let keyed = crate::shape_keys::is_active(&o.mesh, &o.shape_keys);
+        let pose = o.pose.as_ref();
+        if pose.is_none_or(|p| p.is_empty()) && !keyed {
+            return None;
+        }
+        let mut m = if keyed {
+            let mut b = o.mesh.clone();
+            let pos = crate::shape_keys::blend(&o.mesh, &o.shape_keys);
+            b.positions_mut().copy_from_slice(&pos);
+            if o.modifiers.is_empty() {
+                b
+            } else {
+                (*o.modifiers.evaluate(&b).mesh).clone()
+            }
+        } else {
+            (*o.evaluated()).clone()
+        };
+        if let Some(pose) = pose {
+            if pose.has_joints() {
+                let skel = o.skeleton.as_deref().and_then(|s| self.skeleton(s));
+                match skel.filter(|_| m.skin_weights().is_some()) {
+                    Some(skel) => {
+                        let skin = skel.skin_matrices(&pose.local_rotations(skel));
+                        let mut pos = m.positions().to_vec();
+                        skin_positions(&mut pos, m.skin_weights().expect("checked"), &skin);
+                        m.positions_mut().copy_from_slice(&pos);
+                    }
+                    None if !keyed && pose.transform.is_none() => return None,
+                    None => {}
+                }
+            }
+            if let Some(t) = pose.transform {
+                let x = t.to_mat4();
+                for p in m.positions_mut() {
+                    *p = crate::math::mat4_transform_point(&x, *p);
+                }
+            }
+        }
         strip_normals(&mut m);
         Some(m)
+    }
+
+    /// Whether `o`'s pose poses joints it can show (skeleton present,
+    /// evaluated mesh skinned).
+    fn joints_shown(&self, o: &SessionObject) -> bool {
+        o.skeleton.as_deref().and_then(|s| self.skeleton(s)).is_some()
+            && o.evaluated().skin_weights().is_some()
     }
 
     /// `o`'s pose with its posed and bind boxes (`None` without a pose).
@@ -102,6 +171,7 @@ impl Session {
         Some(PoseInfo {
             skeleton: o.skeleton.clone().unwrap_or_default(),
             rotations: pose.rotations.clone(),
+            keyed_joints: Vec::new(),
             bbox: posed.bounding_box().map(bbox_info),
             bind_bbox: object_bboxes(o).0,
             max_offset: max_offset(&bind, &posed),
@@ -115,8 +185,7 @@ impl Session {
     /// lost the skin weights (a modifier dropped them) or its skeleton is
     /// gone.
     pub(super) fn pose_unshown_warning(&self, o: &SessionObject) -> Option<String> {
-        o.pose.as_ref()?;
-        if self.posed_of(o).is_some() {
+        if !o.pose.as_ref()?.has_joints() || self.joints_shown(o) {
             return None;
         }
         Some(format!(
@@ -251,6 +320,10 @@ impl Session {
                 }
                 if merge {
                     new = o.pose.clone().unwrap_or_default();
+                } else {
+                    // New rotations replace the joints; an object transform
+                    // (sample_action) stays.
+                    new.transform = o.pose.as_ref().and_then(|p| p.transform);
                 }
                 for (name, r) in &rotations {
                     let deg = if degrees {
@@ -261,7 +334,7 @@ impl Session {
                     new.rotations.insert(name.clone(), deg);
                 }
             }
-            plans.push((i, skel_name, (!new.rotations.is_empty()).then_some(new)));
+            plans.push((i, skel_name, (!new.is_empty()).then_some(new)));
         }
         let mut res = CommandResult {
             op: op.into(),
@@ -416,6 +489,16 @@ impl Session {
 }
 
 fn unknown_joint(name: &str, skel_name: &str, skel: &Skeleton) -> CommandError {
+    unknown_joint_in("rotations", name, skel_name, skel)
+}
+
+/// An unknown-joint error on `field`, with the nearest names and the list.
+pub(super) fn unknown_joint_in(
+    field: &str,
+    name: &str,
+    skel_name: &str,
+    skel: &Skeleton,
+) -> CommandError {
     let names: Vec<&str> = skel.bones.iter().map(|b| b.name.as_str()).collect();
     let near = super::hints::nearest(name, names.iter().copied(), 3);
     let mut hint = String::new();
@@ -428,7 +511,7 @@ fn unknown_joint(name: &str, skel_name: &str, skel: &Skeleton) -> CommandError {
         hint.push_str(&format!(" ... ({} more)", names.len() - listed.len()));
     }
     CommandError::invalid_with(
-        "rotations",
+        field,
         format!("'{name}' is not a joint of skeleton '{skel_name}'"),
         "joint names of the object's skeleton",
         hint,

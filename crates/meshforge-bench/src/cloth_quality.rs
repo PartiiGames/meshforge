@@ -721,6 +721,7 @@ mod verdict_tests {
             normals: None,
             uvs: None,
             no_positions: false,
+            corner_normals: None,
         }
     }
 

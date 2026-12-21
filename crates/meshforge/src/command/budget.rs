@@ -790,6 +790,18 @@ impl Session {
             Command::Place { .. } | Command::Align { .. } | Command::CheckContacts { .. } => None,
             // A pose moves vertices only (in the preview, never the mesh).
             Command::Pose { .. } => None,
+            // Shape keys add offset layers, never faces: their memory
+            // (vertex slots x keys) is bounded by `check_shape_key_work`
+            // (anim_cmd.rs) instead, like weights.
+            Command::ShapeKeyAdd { .. } | Command::ShapeKeyMirror { .. } => None,
+            // These move vertices or drop keys; actions hold keys (bounded
+            // per channel and per session in anim_cmd.rs). No faces.
+            Command::ShapeKeySet { .. }
+            | Command::ShapeKeyApply { .. }
+            | Command::ShapeKeyRemove { .. }
+            | Command::Keyframe { .. }
+            | Command::SampleAction { .. }
+            | Command::DeleteAction { .. } => None,
             // A look adds subdivide and solidify modifiers: predicted like
             // `add_modifier`.
             Command::ClothSimulate {
@@ -843,6 +855,39 @@ impl Session {
             ),
             // Seams and pins change flags only.
             Command::MarkSeam { .. } | Command::UvPin { .. } => None,
+            // Shading: flags or normals only.
+            Command::ShadeSmooth { .. }
+            | Command::ShadeFlat { .. }
+            | Command::ShadeAutoSmooth { .. }
+            | Command::MarkSharp { .. }
+            | Command::ClearSharp { .. }
+            | Command::WeightedNormals { .. } => None,
+            // Recalculate / flip keep the face count (a partial flip or a
+            // fix rebuilds the mesh, about linear in it, and may only drop
+            // degenerate faces): predicted as the current count, like the
+            // UV edits, so they never fail the budget.
+            Command::RecalculateNormals { object, .. } | Command::FlipNormals { object, .. } => {
+                let m = mesh(object)?;
+                Some(Prediction::grow(m, m.num_faces() as u64))
+            }
+            // A transfer builds a search tree over the source and queries
+            // it once per corner: its work follows the larger of the two
+            // meshes, so a source over the face budget (and larger than the
+            // target) is refused.
+            Command::SetNormals {
+                object,
+                from_object: Some(src),
+                ..
+            } => {
+                let m = mesh(object)?;
+                let s = mesh(src)?;
+                Some(
+                    Prediction::grow(m, m.num_faces().max(s.num_faces()) as u64)
+                        .field("from_object")
+                        .hint("decimate the source object first"),
+                )
+            }
+            Command::SetNormals { .. } => None,
             // The UV edits write UVs only: the face count does not change,
             // and their work is about linear in it (like uv_unwrap), so an
             // object already over the face budget is refused.
@@ -1240,6 +1285,7 @@ impl Session {
     /// Runs the budget check for `cmd` (before dispatch).
     pub(crate) fn check_budget(&self, cmd: &Command) -> Result<(), CommandError> {
         self.check_weights_work(cmd)?;
+        self.check_shape_key_work(cmd)?;
         self.check_cloth_work(cmd)?;
         self.check_hair_points(cmd)?;
         self.check_edit_b_work(cmd)?;

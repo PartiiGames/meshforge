@@ -998,6 +998,47 @@ both keep everything; `within tolerance` when ours keeps everything and
 is no worse than Blender on every count (e.g. Blender re-encodes images);
 `differs` when ours keeps less.
 
+## Animation: shape keys, skins and animations in glTF (`anim_gltf_import`, `anim_gltf_export`, `shape_key_blend`)
+
+Input of the two glTF rows: a GLB that `meshforge-bench --write-inputs DIR`
+writes once per run, untimed, with meshforge's exporter
+(`crates/meshforge-bench/src/anim.rs`, generator `anim_glb`): a tube
+creature along +Y (96 vertices round, 1,025 rings, 98,400 vertices, open
+ends) skinned to a chain of 32 joints (linear weights between the two
+nearest), with 8 morph targets (a radial bulge each, `POSITION` and
+`NORMAL` offsets) and one 2 s action `swim` (32 joint rotation channels on
+a travelling sine wave, 8 morph weight channels, 17 linear keys each).
+Both sides read the same file and record its sha256.
+
+* `anim_gltf_import`, timed: Blender `bpy.ops.import_scene.gltf`; meshforge
+  `std::fs::read` + `io::gltf::import_full` (mesh, skin, shape keys,
+  actions). Quality: each side's import posed at `op_params.pose_time`
+  (1 s): Blender sets the scene frame to the imported action's first frame
+  plus time x fps and dumps the evaluated mesh in world space, converted
+  back to Y-up; meshforge samples every action through `sample_action`.
+  `bench-quality` compares the two posed meshes (Hausdorff, vertex delta).
+* `anim_gltf_export`: the file imported once, untimed; timed: Blender
+  `bpy.ops.export_scene.gltf` (GLB; skins, morph targets with normals,
+  animations, `export_force_sampling` off so keys stay keys); meshforge
+  `export_glb_with` + `std::fs::write`. Quality: both output files and the
+  input are read with meshforge's importer and posed at 0, 0.3, 0.75, 1,
+  1.6 and 2 s (every action sampled); the round-trip error is the largest
+  distance from a posed vertex to the nearest posed input vertex, both
+  ways. Verdict `match` under 1e-4 of the bounding-box diagonal on both
+  sides; also reported: morph targets, channels, samplers, file size.
+* `shape_key_blend`: 32 shape keys on a 512 x 256 UV sphere (130,562
+  vertices; key k's offset at p is `a_k (c_k * p) + b_k (yz, xz, xy)`,
+  `a_k = 0.01 (k mod 5 + 1)`, `b_k = 0.005 (k mod 7)`, `c_k` the bits of
+  k; added untimed). Timed: every value set to `((7k) mod 11) / 10` and
+  the blend evaluated: Blender `ShapeKey.value` for each key, then the
+  evaluated depsgraph's mesh read with `foreach_get("co")`; meshforge
+  `shape_keys::blend_into` into a positions buffer. Quality: the blended
+  positions, same vertex order (largest vertex difference).
+
+The glTF validator (Khronos `gltf-validator`, Apache-2.0, npm) is run on
+both exported files when the anim run has node (`anim-validate.mjs` in the
+run's folder); its counts go in the run's notes.
+
 ## Procedural textures (`tex_*` rows, op `texture`)
 
 Input: a recipe (crates/meshforge/src/texture, JSON), inline in
@@ -1031,6 +1072,66 @@ wave, brick) Blender's ~90 ms is mostly the bake's own overhead (scene
 sync, BVH, image setup), not pattern evaluation, so their 20-30x ratios
 measure call overhead, not how fast the patterns are. The noise, Voronoi
 and preset rows (4-7x) are the ones that compare pattern work.
+
+## Shading and normals (`parity-normals` rows)
+
+meshforge side: `crates/meshforge-bench/src/normals.rs`; Blender side:
+`normals_bench.py` (public `bpy` API only). Both write their result with
+per-corner normals (`.mfbq` flag 8, corner order) and `bench-quality`
+measures the angle between ours and Blender's at every corner of the same
+faces (mean, p95, max). The winding rows (`recalculate_normals`,
+`flip_normals`) are judged instead on faces wound unlike Blender's,
+inconsistently wound edges on each side (welded by position) and signed
+volume. Blender computes corner normals lazily, so its timed part includes
+the first read of `Mesh.corner_normals`; ours includes computing them.
+The `shade_*_sphere` rows time only the shading change on both sides:
+Blender keeps the vertex and face normals of the input cached, so its
+read after Shade Smooth / Shade Flat costs nothing, and meshforge computes
+corner normals on export (timed in the glTF rows), so neither side's row
+includes them. `flip_normals` flips every face, which meshforge does in
+place (a partial flip rebuilds the mesh).
+
+| case | input | meshforge (timed) | Blender (timed) |
+|---|---|---|---|
+| `shade_smooth_sphere`, `shade_flat_sphere` | UV sphere 1024 x 512 | `set_flat` | `object.shade_smooth(keep_sharp_edges=True)` / `object.shade_flat()` + a read of the cached normals |
+| `shade_auto_smooth_cube` | cube, 256 cuts a side | `shade_auto_smooth_normals(30, keep sharp)`: smooth, edges over 30° marked, corner normals (one face-normal pass) | `object.shade_smooth_by_angle(angle=30°)` + corner normals |
+| `mark_sharp_cube` | the same cube, shaded smooth (untimed) | `edges_sharper_than(30)` + `set_sharp` | edit mode: `mesh.edges_select_sharp(30°)` + `mesh.mark_sharp()` |
+| `weighted_normals_cube_area` | the same cube, edges over 30° sharp (untimed) | `weighted_normals` (face area, 50, 0.01, keep sharp) + `set_custom_normals` | Weighted Normal modifier, same settings, applied + corner normals |
+| `weighted_normals_cylinder_area` | cylinder, 65,536 segments (two 65,536-gon caps) | as above, no keep sharp | as above |
+| `weighted_normals_sphere_area_angle` | UV sphere 512 x 256 | face area with angle, weight 75 | as above |
+| `recalculate_normals_sphere` | UV sphere 512 x 256, every 7th face wound the other way | `recalculate_normals` (rebuild included) | edit mode, all: `mesh.normals_make_consistent(inside=False)` |
+| `recalculate_normals_grid_open` | grid 512 x 512 (open), every 5th face reversed | as above | as above |
+| `flip_normals_sphere` | UV sphere 512 x 256 | `flip_faces` (every face, in place) | `Mesh.flip_normals()` |
+| `transfer_normals_cube` | cube, 64 cuts; source: triangulated UV sphere 256 x 128, radius 1.5 | `nearest_surface_normals` (per corner, BVH build included) + `set_custom_normals` | Data Transfer modifier (custom normals, nearest face interpolated), applied + corner normals |
+| `set_normals_sphere` | UV sphere 512 x 256 | `set_custom_normals` (+z) | `Mesh.normals_split_custom_set` (+z) + corner normals |
+
+### Results (boat `bx_4f4yevqe`, one default VM, 4 threads, sha aa37c76)
+
+Blender 5.0.1 headless on the same VM, three rounds with the order
+alternating; medians of each side's times and peak memory (memory ratio =
+Blender / ours). 1-minute load 0.93 at the start of timing, 1.52 at the
+end. Quality is ours against Blender's result on the same input.
+
+| row | ours ms | Blender ms | speed-up | quality (ours vs Blender) | verdict | ours MiB | Blender MiB | memory ratio |
+|---|---|---|---|---|---|---|---|---|
+| shade_smooth_sphere | 0.225 | 0.211 | 0.94x | mean 4.01e-4° p95 1.10e-3° max 6.42e-2° over 2095104 corners | match | 2.56 | 46.1 | 18.01x |
+| shade_flat_sphere | 0.221 | 2.54 | 11.50x | mean 1.10e-3° p95 2.93e-3° max 2.14e-1° over 2095104 corners | match | 2.56 | 30.7 | 11.99x |
+| shade_auto_smooth_cube | 17.9 | 17.4 | 0.97x | mean 0.00e0° p95 0.00e0° max 0.00e0° over 1572864 corners | match | 57.8 | 41.6 | 0.72x |
+| mark_sharp_cube | 3.37 | 58.5 | 17.34x | mean 0.00e0° p95 0.00e0° max 0.00e0° over 1572864 corners | match | 4.72 | 0 | 0.00x |
+| weighted_normals_cube_area | 41.1 | 292 | 7.10x | mean 0.00e0° p95 0.00e0° max 0.00e0° over 1572864 corners | match | 77.7 | 239 | 3.08x |
+| weighted_normals_cylinder_area | 9.94 | 1.66e+03 | 167.27x | mean 5.14e-3° p95 1.21e-2° max 2.74e-2° over 393216 corners | match | 19.8 | 65.7 | 3.32x |
+| weighted_normals_sphere_area_angle | 15.3 | 144 | 9.41x | mean 3.32e-3° p95 1.14e-2° max 3.07e-2° over 523264 corners | match | 26.8 | 69.2 | 2.58x |
+| recalculate_normals_sphere | 29 | 94.6 | 3.26x | 0 of 131072; inconsistent edges ours 0 / Blender 0; volume ours 4.188527 / Blender 4.188527 | match | 23.3 | 19.8 | 0.85x |
+| recalculate_normals_grid_open | 117 | 272 | 2.32x | 0 of 262144; inconsistent edges ours 0 / Blender 0; volume ours 0.000000 / Blender 0.000000 | match | 51.8 | 36.7 | 0.71x |
+| flip_normals_sphere | 0.583 | 0.267 | 0.46x | 0 of 131072; inconsistent edges ours 0 / Blender 0; volume ours -4.188527 / Blender -4.188527 | match | 0.82 | 4.12 | 5.02x |
+| transfer_normals_cube | 60.1 | 752 | 12.51x | mean 7.60e-3° p95 5.94e-3° max 6.62e-1° over 98304 corners | match | 14.7 | 31.7 | 2.16x |
+| set_normals_sphere | 5.9 | 46.1 | 7.81x | mean 2.09e-3° p95 5.02e-3° max 1.03e-2° over 523264 corners | match | 19.4 | 52.8 | 2.72x |
+
+The sub-millisecond rows swing with the machine: per round, `shade_smooth_sphere`
+1.84x / 0.91x / 0.94x, `flip_normals_sphere` 0.44x / 1.36x / 1.09x and
+`shade_auto_smooth_cube` (18 ms) 0.97x / 1.43x / 0.80x, so their medians
+above sit at about 1x either way. `mark_sharp_cube` has no Blender memory
+figure (edit mode does it in place).
 
 ## Hair score (`bench-hair-look/`): measured against Blender on the same grooms
 

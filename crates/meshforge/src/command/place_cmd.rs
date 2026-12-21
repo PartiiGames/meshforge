@@ -405,7 +405,8 @@ impl Session {
         let mut moved = 0;
         for &i in idxs {
             let turn = m.r.is_some();
-            if turn && has_normals(&self.objects[i].mesh) {
+            let keyed = turn && crate::shape_keys::has_offsets(&self.objects[i].mesh);
+            if turn && (keyed || has_normals(&self.objects[i].mesh)) {
                 let name = self.objects[i].name.clone();
                 self.save_object(tx, &name);
             } else {
@@ -424,6 +425,11 @@ impl Session {
                     Some(_) => f3(m.apply(d3(p))),
                 };
                 mesh.set_position(vtx, q);
+            }
+            if let (true, Some(r)) = (keyed, m.r) {
+                // Shape-key offsets turn with the object.
+                let lin: [[f32; 3]; 3] = core::array::from_fn(|a| core::array::from_fn(|b| r[a][b] as f32));
+                crate::shape_keys::transform_offsets(mesh, &lin, None);
             }
             if turn {
                 strip_normals(mesh);

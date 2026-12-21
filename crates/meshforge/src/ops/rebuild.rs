@@ -171,7 +171,7 @@ fn layers_from(l: &AttrLayers, n: usize, at: impl Fn(usize) -> Src + Copy) -> At
 
 /// Builds the soup into a mesh (the batch builder's repair policy applies:
 /// see [`Mesh::from_polygons`]) and fills its vertex, corner and face
-/// layers, skin weights and seams from `src` through the soup's sources.
+/// layers, skin weights, seams and sharp edges from `src` through the soup's sources.
 /// The report's maps index the soup (vertices, corners, faces).
 pub(crate) fn rebuild(src: &Mesh, soup: &Soup) -> (Mesh, BuildReport) {
     let (mut out, rep) = Mesh::from_flat_polygons(&soup.pos, &soup.corners, &soup.offsets)
@@ -224,6 +224,21 @@ pub(crate) fn rebuild(src: &Mesh, soup: &Soup) -> (Mesh, BuildReport) {
         }
         if any {
             out.seams = seams;
+        }
+    }
+    // Sharp edges, the same way.
+    if src.has_sharp() {
+        for e in 0..out.halfedge_slots() / 2 {
+            for h in [2 * e, 2 * e + 1] {
+                let c = rep.corner_origin[h];
+                if c == NONE {
+                    continue;
+                }
+                let se = soup.cedge[c as usize];
+                if se != NONE && src.sharp_raw(se as usize / 2) {
+                    out.set_sharp_raw(e, true);
+                }
+            }
         }
     }
     (out, rep)

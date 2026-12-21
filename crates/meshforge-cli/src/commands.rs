@@ -221,6 +221,15 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
             "spin",
             "screw",
             "decimate",
+            "shade_smooth",
+            "shade_flat",
+            "shade_auto_smooth",
+            "mark_sharp",
+            "clear_sharp",
+            "weighted_normals",
+            "recalculate_normals",
+            "flip_normals",
+            "set_normals",
             "uv_unwrap",
             "mark_seam",
             "uv_pin",
@@ -243,6 +252,19 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     ("place", &["place", "align", "check_contacts"]),
+    (
+        "anim",
+        &[
+            "shape_key_add",
+            "shape_key_set",
+            "shape_key_apply",
+            "shape_key_remove",
+            "shape_key_mirror",
+            "keyframe",
+            "sample_action",
+            "delete_action",
+        ],
+    ),
     (
         "modifiers",
         &[
@@ -280,7 +302,7 @@ const INDEX_GROUPS: &[(&str, &[&str])] = &[
 ];
 
 /// The usage line of the index.
-const INDEX_USAGE: &str = "meshforge ops OP: short (summary, fields, defaults, an example); ops OP1 OP2 ...: one line of fields per op; --long: in full; --sig: signatures (alone: every op); --all: the whole API (JSON); --format json-schema|gbnf: grammars";
+const INDEX_USAGE: &str = "meshforge ops OP: one op, short; OP1 OP2: a line each; --long: in full; --sig: signatures; --all: whole API; --format json-schema|gbnf";
 
 /// `(group, ops)` for every op in [`ALL_OPS`], in [`INDEX_GROUPS`] order;
 /// ops no group names come last under "other".

@@ -123,6 +123,12 @@ pub fn join_meshes(parts: &[&Mesh]) -> Result<Mesh, JoinError> {
                 out.set_seam_raw(ho as usize / 2 + e, true);
             }
         }
+        // Sharp edges likewise.
+        for (e, &sharp) in m.sharp.iter().enumerate() {
+            if sharp {
+                out.set_sharp_raw(ho as usize / 2 + e, true);
+            }
+        }
         out.dead_v += m.dead_v;
         out.dead_e += m.dead_e;
         out.dead_f += m.dead_f;

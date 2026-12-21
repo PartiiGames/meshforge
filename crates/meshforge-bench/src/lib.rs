@@ -7,4 +7,5 @@ pub mod tailfile;
 pub mod sha256;
 pub mod curvefile;
 pub mod pbr;
+pub mod anim_quality;
 pub mod fur;

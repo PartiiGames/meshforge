@@ -22,6 +22,9 @@
 //! | [`paint_vertex_colors`] | writes the corner `color0` layer only |
 //! | [`join_meshes`] | builds a new mesh (part ids follow each other) |
 //! | [`corner_normals`] | read-only: per-corner normals with hard edges |
+//! | [`shading_normals`], [`weighted_normals`] | read-only: normals from flat faces, sharp edges; weighted normals |
+//! | [`set_flat`], [`set_custom_normals`] | write the `sharp_face` face layer / the corner `normal` layer |
+//! | [`recalculate_normals`], [`flip_faces`] | rebuild the mesh (welds rejoined borders; result remaps) |
 //! | [`boolean`] | returns a new mesh (union / difference / intersection of two closed meshes) |
 //! | [`decimate`] | rebuilds the mesh as triangles (result maps vertices/faces) |
 //! | [`sweep`] | builds a new mesh (a profile swept along a path; pipes) |
@@ -93,6 +96,7 @@ mod spin;
 mod symmetrize;
 pub mod revolve;
 mod self_intersect;
+mod shading;
 pub mod shape_tags;
 mod subdivide;
 pub mod sweep;
@@ -123,7 +127,7 @@ pub use bridge::{
     bridge_faces, bridge_loops, predict_bridge_faces, predict_bridge_faces_regions, BridgeError,
     BridgeOptions, BridgeResult, MAX_BRIDGE_CUTS,
 };
-pub use corner_normals::{corner_normals, NormalMode};
+pub use corner_normals::{corner_normals, corner_normals_with, NormalMode};
 #[cfg(feature = "decimate")]
 pub use decimate::{decimate, DecimateError, DecimateOptions, DecimateResult, DecimateTarget};
 pub use displace::{displace, fbm3, noise3, NoiseParams};
@@ -149,6 +153,15 @@ pub use revolve::{
     MAX_PROFILE_POINTS,
 };
 pub use self_intersect::{self_intersections, SelfIntersections};
+#[cfg(feature = "command")]
+pub use shading::nearest_surface_normals;
+pub use shading::{
+    add_shading_layer, auto_hard_edges, clear_shading, edges_sharper_than, effective_normals,
+    ensure_shading, flip_faces, hard_edges, has_shading, is_flat, recalculate_normals,
+    set_custom_normals, set_flat, shade_auto_smooth, shade_auto_smooth_normals,
+    shaded_corner_normals, shading_normals, weighted_normals, winding_conflicts, OrientResult,
+    WeightMode, WeightedNormalOptions, DEFAULT_AUTO_SMOOTH_DEG,
+};
 pub use separate::{split_by_material, split_loose, split_parts};
 pub use spin::{predict_spin_faces, spin, SpinError, SpinOptions, SpinResult, MAX_SPIN_STEPS};
 pub use symmetrize::{symmetrize, SymmetrizeOptions, SymmetrizeResult};

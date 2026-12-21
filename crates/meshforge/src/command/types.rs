@@ -673,6 +673,14 @@ pub enum Command {
         /// clip named `pose`, so a glTF viewer can show it (default false).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pose_clip: Option<bool>,
+        /// Write the session's actions over the exported objects and
+        /// skeletons as glTF animations (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        animations: Option<bool>,
+        /// Write normal offsets with the shape keys' morph targets (default
+        /// true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        morph_normals: Option<bool>,
     },
     /// Sets session limits; without fields, reports them. Not recorded in
     /// undo history.
@@ -1897,6 +1905,160 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reset: Option<bool>,
     },
+    /// Adds a shape key (morph target) to an object: a copy of the basis
+    /// (`from` `basis`, the default), the current blend (`mix`), or the
+    /// shape of another object with the same vertices (`from_object`).
+    ShapeKeyAdd {
+        /// Object name.
+        object: String,
+        /// Key name (unique on the object).
+        name: String,
+        /// `basis` (offsets 0, default) or `mix` (the current blend).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<ShapeKeySource>,
+        /// Instead of `from`: this object's positions become the key (same
+        /// vertex count and order; e.g. a duplicate you edited).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_object: Option<String>,
+        /// Weight (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<f32>,
+        /// Key this one is relative to (default: the basis).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relative_to: Option<String>,
+        /// Smallest value (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slider_min: Option<f32>,
+        /// Largest value (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slider_max: Option<f32>,
+    },
+    /// Changes a shape key's settings: value, relative key, slider range,
+    /// mute, name.
+    ShapeKeySet {
+        /// Object name.
+        object: String,
+        /// Key name.
+        name: String,
+        /// Weight (clamped to the slider range).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<f32>,
+        /// Key this one is relative to; `""` = the basis.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relative_to: Option<String>,
+        /// Smallest value.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slider_min: Option<f32>,
+        /// Largest value.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slider_max: Option<f32>,
+        /// Leave the key out of the blend.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mute: Option<bool>,
+        /// New name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rename: Option<String>,
+    },
+    /// Bakes shape keys into the mesh: without `name`, the current blend
+    /// becomes the basis and every key is removed; with `name`, that key's
+    /// change (key minus its relative key, at value 1) is added to the
+    /// basis and the key removed.
+    ShapeKeyApply {
+        /// Object name.
+        object: String,
+        /// Key to apply (default: the whole blend).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// Removes a shape key (or all), leaving the basis as it is.
+    ShapeKeyRemove {
+        /// Object name.
+        object: String,
+        /// Key to remove.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Remove every key.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        all: Option<bool>,
+    },
+    /// Mirrors a shape key across an axis plane through the origin: each
+    /// vertex takes the offset of the vertex at its mirrored basis position
+    /// (matched within `tolerance`), with the axis component negated.
+    ShapeKeyMirror {
+        /// Object name.
+        object: String,
+        /// Key to mirror.
+        name: String,
+        /// Plane `axis = 0` (default x).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        axis: Option<Axis>,
+        /// Largest distance between a vertex's mirrored position and its
+        /// partner, absolute in scene units, not scaled by the object
+        /// (default 1e-4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tolerance: Option<f32>,
+        /// Write the mirrored key as a new key with this name (default:
+        /// mirror in place).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new_name: Option<String>,
+    },
+    /// Sets keyframes in an action (created on first use): joint
+    /// transforms (pose space), shape-key weights and an object transform
+    /// at one time or frame.
+    Keyframe {
+        /// Action name.
+        action: String,
+        /// Object whose shape keys or transform are keyed, or whose
+        /// skeleton's joints are.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        object: Option<String>,
+        /// Skeleton whose joints are keyed (instead of an object's).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skeleton: Option<String>,
+        /// Time in seconds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        time: Option<f32>,
+        /// Frame (time = frame / fps).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame: Option<f32>,
+        /// Frames per second of a new action (default 24).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fps: Option<f32>,
+        /// Interpolation of new channels (default linear).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        interpolation: Option<InterpolationArg>,
+        /// Joint name -> transform in the joint's bind frame on top of its
+        /// bind: translation, rotation (quaternion) or euler, scale.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        joints: Option<std::collections::BTreeMap<String, TrsArg>>,
+        /// Shape key name -> weight.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shape_keys: Option<std::collections::BTreeMap<String, f32>>,
+        /// The object's transform on top of its mesh.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transform: Option<TrsArg>,
+        /// Delete the named channels' keys at this time instead.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remove: Option<bool>,
+    },
+    /// Samples an action at a time and poses what it drives: joints of
+    /// every object bound to an animated skeleton, shape-key values and
+    /// object transforms.
+    SampleAction {
+        /// Action name.
+        action: String,
+        /// Time in seconds (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        time: Option<f32>,
+        /// Frame (time = frame / the action's fps).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame: Option<f32>,
+    },
+    /// Deletes an action.
+    DeleteAction {
+        /// Action name.
+        action: String,
+    },
     /// Simulates the object as cloth (XPBD) falling under gravity onto
     /// static colliders, with `pin` vertices held in place, for `frames`
     /// frames or until it comes to rest; keeps the settled shape (vertices
@@ -2783,6 +2945,160 @@ pub enum Command {
         /// Angle limit in degrees (default 5).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         angle_deg: Option<f32>,
+    },
+    /// Shades faces smooth (Blender's Shade Smooth): clears their flat
+    /// flag and drops custom normals. `faces`, or `target: "selection"`;
+    /// default the whole object.
+    ShadeSmooth {
+        /// Object name.
+        object: String,
+        /// Faces to shade (default: `target`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// `object` (default) or `selection` (the selected faces).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<Target>,
+        /// Keep the sharp edges (default true); false clears them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep_sharp_edges: Option<bool>,
+    },
+    /// Shades faces flat (Blender's Shade Flat) and drops custom normals.
+    ShadeFlat {
+        /// Object name.
+        object: String,
+        /// Faces to shade (default: `target`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// `object` (default) or `selection` (the selected faces).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<Target>,
+    },
+    /// Auto smooth by angle (Blender's Shade Smooth by Angle): every face
+    /// smooth, edges sharper than `angle_deg` marked sharp.
+    ShadeAutoSmooth {
+        /// Object name.
+        object: String,
+        /// Threshold in degrees, 0..=180 (default 30).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle_deg: Option<f32>,
+        /// Keep sharp edges already marked (default true); false clears
+        /// them first.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep_sharp_edges: Option<bool>,
+    },
+    /// Marks edges sharp (hard shading edges). Exactly one of `edges`,
+    /// `select`, `from_seams` or `angle_deg`; none: the selection's edges.
+    MarkSharp {
+        /// Object name.
+        object: String,
+        /// Edges, each named by its two vertex ids.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edges: Option<Vec<[u32; 2]>>,
+        /// Edges by rule, e.g. `{"sharper_than_deg":30}`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        select: Option<EdgeSelect>,
+        /// The object's marked UV seams.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_seams: Option<bool>,
+        /// Edges whose faces meet at more than this many degrees.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle_deg: Option<f32>,
+        /// Clear instead of mark (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clear: Option<bool>,
+    },
+    /// Clears sharp edges: `all`, `edges`, `select`, `from_seams` or
+    /// `angle_deg` (as in `mark_sharp`); none: the selection's edges.
+    ClearSharp {
+        /// Object name.
+        object: String,
+        /// Edges, each named by its two vertex ids.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edges: Option<Vec<[u32; 2]>>,
+        /// Edges by rule.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        select: Option<EdgeSelect>,
+        /// The object's marked UV seams.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_seams: Option<bool>,
+        /// Edges whose faces meet at more than this many degrees.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle_deg: Option<f32>,
+        /// Every sharp edge (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        all: Option<bool>,
+    },
+    /// Weighted normals (Blender's Weighted Normal modifier, applied): stores
+    /// custom normals weighted by face area, corner angle or both.
+    WeightedNormals {
+        /// Object name.
+        object: String,
+        /// `face_area` (default), `corner_angle` or `face_area_angle`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<WeightModeArg>,
+        /// 1..=100 (default 50: weight by value alone; higher favours large
+        /// faces/angles more).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        weight: Option<u32>,
+        /// Values closer than this share a weight rank (default 0.01).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        threshold: Option<f32>,
+        /// Do not smooth across sharp edges and flat faces (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep_sharp: Option<bool>,
+        /// Faces whose corners get the normals (default: `target`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// `object` (default) or `selection`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<Target>,
+    },
+    /// Makes face winding consistent and points it outwards (Blender's
+    /// Recalculate Outside / Inside).
+    RecalculateNormals {
+        /// Object name.
+        object: String,
+        /// Point inwards instead (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inside: Option<bool>,
+        /// Faces to fix (default: `target`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// `object` (default) or `selection`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<Target>,
+    },
+    /// Reverses face winding (Blender's Flip Normals).
+    FlipNormals {
+        /// Object name.
+        object: String,
+        /// Faces to flip (default: `target`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// `object` (default) or `selection`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<Target>,
+    },
+    /// Sets custom normals: one `direction`, or copied from the nearest
+    /// face of `from_object` (interpolated); `clear` removes them.
+    SetNormals {
+        /// Object name.
+        object: String,
+        /// Unit direction for every corner of the faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        direction: Option<[f32; 3]>,
+        /// Copy the normals of this object's nearest surface point.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_object: Option<String>,
+        /// Remove the custom normals instead (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clear: Option<bool>,
+        /// Faces whose corners get the normals (default: `target`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// `object` (default) or `selection`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<Target>,
     },
     /// Smooths vertices towards their neighbours (Blender's Smooth
     /// Vertices; `preserve_volume` keeps the volume like Laplacian Smooth;
@@ -3893,6 +4209,9 @@ pub struct PoseInfo {
     /// `pose` with `skeleton`: every object posed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub objects: Vec<String>,
+    /// Joints posed by `sample_action` (translation, rotation, scale keys).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub keyed_joints: Vec<String>,
 }
 
 /// `load_font` output.
@@ -4103,6 +4422,14 @@ pub const ALL_OPS: &[&str] = &[
     "align",
     "check_contacts",
     "pose",
+    "shape_key_add",
+    "shape_key_set",
+    "shape_key_apply",
+    "shape_key_remove",
+    "shape_key_mirror",
+    "keyframe",
+    "sample_action",
+    "delete_action",
     "cloth_simulate",
     "hair_generate",
     "hair_interpolate",
@@ -4123,6 +4450,15 @@ pub const ALL_OPS: &[&str] = &[
     "grid_fill",
     "dissolve",
     "limited_dissolve",
+    "shade_smooth",
+    "shade_flat",
+    "shade_auto_smooth",
+    "mark_sharp",
+    "clear_sharp",
+    "weighted_normals",
+    "recalculate_normals",
+    "flip_normals",
+    "set_normals",
     "smooth",
     "separate",
     "triangulate",
@@ -4222,6 +4558,14 @@ impl Command {
             Command::GridFill { .. } => "grid_fill",
             Command::Dissolve { .. } => "dissolve",
             Command::LimitedDissolve { .. } => "limited_dissolve",
+            Command::ShapeKeyAdd { .. } => "shape_key_add",
+            Command::ShapeKeySet { .. } => "shape_key_set",
+            Command::ShapeKeyApply { .. } => "shape_key_apply",
+            Command::ShapeKeyRemove { .. } => "shape_key_remove",
+            Command::ShapeKeyMirror { .. } => "shape_key_mirror",
+            Command::Keyframe { .. } => "keyframe",
+            Command::SampleAction { .. } => "sample_action",
+            Command::DeleteAction { .. } => "delete_action",
             Command::ClothSimulate { .. } => "cloth_simulate",
             Command::HairGenerate { .. } => "hair_generate",
             Command::HairInterpolate { .. } => "hair_interpolate",
@@ -4236,6 +4580,15 @@ impl Command {
             Command::HairStroke { .. } => "hair_stroke",
             Command::HairCards { .. } => "hair_cards",
             Command::HairFur { .. } => "hair_fur",
+            Command::ShadeSmooth { .. } => "shade_smooth",
+            Command::ShadeFlat { .. } => "shade_flat",
+            Command::ShadeAutoSmooth { .. } => "shade_auto_smooth",
+            Command::MarkSharp { .. } => "mark_sharp",
+            Command::ClearSharp { .. } => "clear_sharp",
+            Command::WeightedNormals { .. } => "weighted_normals",
+            Command::RecalculateNormals { .. } => "recalculate_normals",
+            Command::FlipNormals { .. } => "flip_normals",
+            Command::SetNormals { .. } => "set_normals",
             Command::Smooth { .. } => "smooth",
             Command::Separate { .. } => "separate",
             Command::Triangulate { .. } => "triangulate",
@@ -4456,6 +4809,35 @@ pub struct SeamsInfo {
     pub pinned: std::collections::BTreeMap<String, usize>,
 }
 
+/// Shading state of an object, after a shading command or in `query`
+/// `shading`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct ShadingInfo {
+    /// Faces, edges or corners the command changed (0 in `query`).
+    #[serde(skip_serializing_if = "is_zero_usize")]
+    pub changed: usize,
+    /// Flat-shaded faces.
+    pub flat_faces: usize,
+    /// Smooth-shaded faces.
+    pub smooth_faces: usize,
+    /// Sharp edges.
+    pub sharp_edges: usize,
+    /// The object has custom normals (exported as they are).
+    pub custom_normals: bool,
+    /// `recalculate_normals`, `flip_normals`: faces turned over.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flipped: Option<usize>,
+    /// `recalculate_normals`: connected regions looked at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub regions: Option<usize>,
+    /// `query`: edges whose two faces wind the same way (0 when consistent).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub winding_conflicts: Option<usize>,
+    /// `query`: sharp edges as vertex id pairs (at most `limit`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub edges: Vec<[u32; 2]>,
+}
+
 /// What `mark_seam` / `uv_pin` changed.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct MarkInfo {
@@ -4517,6 +4899,21 @@ pub enum NormalsArg {
     Smooth,
     /// Normals stored on the mesh (from an unedited import), else smooth.
     Keep,
+    /// Each object's own shading (`shade_*`, `mark_sharp`, custom
+    /// normals); `auto` for an object that has none. The default.
+    Object,
+}
+
+/// `weighted_normals` weighting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WeightModeArg {
+    /// Face area.
+    FaceArea,
+    /// Corner angle at the vertex.
+    CornerAngle,
+    /// Area times corner angle.
+    FaceAreaAngle,
 }
 
 /// Fractal noise settings for `displace`.
@@ -4751,6 +5148,110 @@ pub enum RoofArg {
     Hip,
     /// Flat slab.
     Flat,
+}
+
+/// Where `shape_key_add` takes the new key's shape from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShapeKeySource {
+    /// The basis: every offset 0 (edit it later through `from_object`).
+    Basis,
+    /// The current blend of the object's keys.
+    Mix,
+}
+
+/// Keyframe interpolation (glTF's three).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InterpolationArg {
+    /// Straight lines (rotations: slerp).
+    Linear,
+    /// Hold each key until the next.
+    Step,
+    /// Smooth cubic spline through the keys (glTF CUBICSPLINE), tangents
+    /// set from the neighbouring keys.
+    Cubic,
+}
+
+/// A transform key: translation, rotation (a quaternion `[x, y, z, w]`,
+/// or `euler` degrees about X, then Y, then Z) and scale; parts left out
+/// are not keyed.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrsArg {
+    /// `[x, y, z]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation: Option<[f32; 3]>,
+    /// Quaternion `[x, y, z, w]` (4 numbers, normalised).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<Vec<f32>>,
+    /// Instead of `rotation`: Euler degrees about X, then Y, then Z.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub euler: Option<[f32; 3]>,
+    /// `[x, y, z]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<[f32; 3]>,
+}
+
+/// One shape key in a reply.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct ShapeKeyInfo {
+    /// Name.
+    pub name: String,
+    /// Weight.
+    pub value: f32,
+    /// Relative key (absent: the basis).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relative_to: Option<String>,
+    /// Slider range `[min, max]`.
+    pub slider: [f32; 2],
+    /// Left out of the blend.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mute: bool,
+    /// Largest offset of a vertex from the basis in this key.
+    pub max_offset: f32,
+    /// Vertices this key moves (offset above 1e-6).
+    pub moved_vertices: usize,
+}
+
+/// An object's shape keys after a shape-key command (and in `query`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct ShapeKeysInfo {
+    /// Keys in order.
+    pub keys: Vec<ShapeKeyInfo>,
+    /// Largest distance a vertex of the current blend is from the basis.
+    pub blend_max_offset: f32,
+    /// `shape_key_mirror`: vertices matched to a mirror partner.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mirrored: Option<usize>,
+    /// `shape_key_mirror`: vertices with no partner (kept their offset).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unmatched: Option<usize>,
+}
+
+/// An action in a reply.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct ActionInfo {
+    /// Name.
+    pub name: String,
+    /// Frames per second (for `frame`).
+    pub fps: f32,
+    /// Time of the last key, seconds.
+    pub duration: f32,
+    /// Channels (one per animated property).
+    pub channels: usize,
+    /// Keys over all channels.
+    pub keys: usize,
+    /// What it drives: `skeleton:joint`, `object` and `object:key` names.
+    pub targets: Vec<String>,
+    /// `sample_action`: the time sampled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time: Option<f32>,
+    /// `sample_action`: objects posed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub posed: Vec<String>,
+    /// Every action in the session.
+    pub actions: Vec<String>,
 }
 
 /// A coordinate axis.
@@ -5323,6 +5824,8 @@ pub enum QueryItem {
     Closed,
     /// Marked UV seams (`mark_seam`) and pinned UV corners (`uv_pin`).
     Seams,
+    /// Shading: flat faces, sharp edges, custom normals, winding conflicts.
+    Shading,
 }
 
 // ---------------------------------------------------------------------------
@@ -5865,6 +6368,12 @@ pub struct QueryOutput {
     /// `closed` (`bbox` above stays the bind pose's).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pose: Option<PoseInfo>,
+    /// The object's shape keys (only when it has some).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shape_keys: Option<ShapeKeysInfo>,
+    /// Actions in the session (scene query, only when there are some).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actions: Option<Vec<String>>,
     /// Current selection.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selection: Option<SelectionInfo>,
@@ -5886,6 +6395,9 @@ pub struct QueryOutput {
     /// Marked UV seams and pins (`"include":["seams"]`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seams: Option<SeamsInfo>,
+    /// Shading state (`"include":["shading"]`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shading: Option<ShadingInfo>,
     /// `volume` / `area`: enclosed volume, of what export writes, only when
     /// `closed`. Signed: negative when the faces point inwards. Shells are
     /// summed, so overlapping shells count their shared space twice.
@@ -6028,6 +6540,11 @@ pub struct CommandResult {
     /// `mark_seam`: seams changed and marked afterwards.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seams: Option<MarkInfo>,
+    /// The shading commands (`shade_*`, `mark_sharp`, `clear_sharp`,
+    /// `weighted_normals`, `set_normals`, `recalculate_normals`,
+    /// `flip_normals`): the object's shading afterwards.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shading: Option<ShadingInfo>,
     /// `uv_pin`: corners changed and pinned afterwards.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pins: Option<MarkInfo>,
@@ -6129,6 +6646,13 @@ pub struct CommandResult {
     /// `pose`: the object's pose now.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pose: Option<PoseInfo>,
+    /// Shape-key commands: the object's shape keys now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shape_keys: Option<ShapeKeysInfo>,
+    /// `keyframe`, `sample_action`, `delete_action`, `import_gltf`: the
+    /// action (`delete_action`: what is left in `actions`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<ActionInfo>,
     /// `convex_hull`: what the hull is made of.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hull: Option<HullInfo>,

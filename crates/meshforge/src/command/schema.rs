@@ -259,6 +259,14 @@ pub const TYPES: &[(&str, &str)] = &[
         "object of joint name -> [rx, ry, rz] Euler angles, e.g. {\"knee\": [60, 0, 0]}",
     ),
     (
+        "joint transforms",
+        "object of joint name -> {translation?: [x,y,z], rotation?: [x,y,z,w] quaternion, euler?: [rx,ry,rz] degrees, scale?: [x,y,z]}, e.g. {\"knee\": {\"euler\": [60, 0, 0]}}",
+    ),
+    (
+        "name weights",
+        "object of name -> number, e.g. {\"smile\": 0.5}",
+    ),
+    (
         "modifier",
         "a modifier object {\"type\":..., params..., \"enabled\"?}; see \"modifier\"",
     ),
@@ -383,6 +391,15 @@ pub const MOTION_KEY_FIELDS: &[Field] = &[
     Field::opt("translate", "number[3]", "Rigid move after the turn."),
 ];
 
+/// The keys of a transform key (`keyframe`'s `transform` and each entry
+/// of `joints`): parts left out are not keyed.
+pub const TRS_FIELDS: &[Field] = &[
+    Field::opt("translation", "number[3]", "[x, y, z]."),
+    Field::opt("rotation", "number[]", "Quaternion [x, y, z, w] (normalised)."),
+    Field::opt("euler", "number[3]", "Instead of rotation: degrees about X, then Y, then Z."),
+    Field::opt("scale", "number[3]", "[x, y, z]."),
+];
+
 /// The keys of one surface point (the `surface_point[]` type).
 pub const SURFACE_POINT_FIELDS: &[Field] = &[
     Field::req("face", "int", "Face id."),
@@ -416,6 +433,13 @@ pub const COMMON_FIELDS: &[Field] = &[Field::opt(
 .enums(&["full", "brief"])];
 
 const OBJECT: Field = Field::req("object", "string", "Object name.");
+const SHADE_TARGET: Field = Field::opt(
+    "target",
+    "string",
+    "Without faces: object (every face) or selection (the selected faces).",
+)
+.def("\"object\"")
+.enums(&["selection", "object"]);
 const FACES_SEL: Field = Field::opt(
     "faces",
     "int[]",
@@ -866,8 +890,8 @@ pub const OPS: &[OpSpec] = &[
         fields: &[
             Field::opt("object", "string", "Object name: that object's detail. Default: none (a scene table)."),
             Field::opt("objects", "string | string[]", "Scene table: \"*\" (every object, the default without object) or object names. One row per object {name, bbox [min,max], tris and shells (counts), volume, area, closed, valid (validate), tags {tag: faces}}: include takes bbox, counts, volume, area, closed, validate, tags (default [\"bbox\",\"closed\"]). [\"counts\",\"tags\"] checks every asset's parts in one call."),
-            Field::opt("include", "string[]", "What to report. Default [\"counts\",\"bbox\",\"selection\"] for one object, [\"bbox\",\"closed\"] for a scene table; [\"objects\"] (no object) lists objects and skeletons. tags maps each face tag present to its face count; faces lists each face's tags. seams: {count, edges (vertex id pairs), pinned (pinned corners per UV layer)}. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes. closed alone adds only closed; valid is validate.")
-                .enums(&["counts", "bbox", "selection", "faces", "vertices", "validate", "valid", "objects", "modifiers", "tags", "volume", "area", "closed", "seams"]),
+            Field::opt("include", "string[]", "What to report. Default [\"counts\",\"bbox\",\"selection\"] for one object, [\"bbox\",\"closed\"] for a scene table; [\"objects\"] (no object) lists objects and skeletons. tags maps each face tag present to its face count; faces lists each face's tags. seams: {count, edges (vertex id pairs), pinned (pinned corners per UV layer)}. shading: {flat_faces, smooth_faces, sharp_edges, custom_normals, winding_conflicts, edges (sharp, vertex id pairs)}. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes. closed alone adds only closed; valid is validate.")
+                .enums(&["counts", "bbox", "selection", "faces", "vertices", "validate", "valid", "objects", "modifiers", "tags", "volume", "area", "closed", "seams", "shading"]),
             Field::opt("faces", "int[]", "Faces for the faces detail. Default: the face selection, else all."),
             Field::opt("vertices", "int[]", "Vertices for the vertices detail. Default: the selection's vertices, else all."),
             Field::opt("limit", "int", "Most faces / vertices listed.").def("256"),
@@ -897,13 +921,15 @@ pub const OPS: &[OpSpec] = &[
         summary: "Exports objects (default all) with their skeletons and materials as binary glTF, returned base64 in glb_base64, with stats {tris, vertices, bbox, glb_bytes}.",
         fields: &[
             Field::opt("objects", "string[]", "Object names. Default: all objects."),
-            Field::opt("normals", "string", "Normals written: auto (hard edges sharper than angle_deg, smooth elsewhere), flat (faceted), smooth, or keep (normals stored by an unedited import, else smooth).")
-                .def("\"auto\"")
-                .enums(&["auto", "flat", "smooth", "keep"]),
-            Field::opt("angle_deg", "number", "auto only: edges whose faces meet at more than this many degrees are hard.").def("30").range(0.0, 180.0),
+            Field::opt("normals", "string", "Normals written: object (each object's shading: custom normals, else flat faces and sharp edges; auto for an object never shaded), auto (hard edges sharper than angle_deg, smooth elsewhere), flat (faceted), smooth, or keep (normals stored by an unedited import, else smooth). auto and smooth also keep sharp edges and flat faces hard.")
+                .def("\"object\"")
+                .enums(&["object", "auto", "flat", "smooth", "keep"]),
+            Field::opt("angle_deg", "number", "auto (and object, for objects without shading): edges whose faces meet at more than this many degrees are hard.").def("30").range(0.0, 180.0),
             Field::opt("path", "string", "Where to write the file. The core echoes it; the meshforge CLI writes the GLB there (and drops the base64)."),
             Field::opt("apply_modifiers", "bool", "Export the meshes with their modifier stacks evaluated (false: the cage meshes).").def("true"),
             Field::opt("pose_clip", "bool", "Also write the current pose (see pose) as a one-key animation clip named pose, so three.js or Blender show it; the mesh and skin stay in bind pose. Needs a posed object among the exported ones.").def("false"),
+            Field::opt("animations", "bool", "Write the session's actions over the exported objects and skeletons as glTF animations (joint and object TRS, shape-key weights). Shape keys are always written, as morph targets.").def("true"),
+            Field::opt("morph_normals", "bool", "Write NORMAL offsets with each morph target.").def("true"),
         ],
         example: r#"{"op":"export_glb","objects":["box"],"normals":"auto","path":"out/box.glb"}"#,
     },
@@ -1596,6 +1622,101 @@ pub const OPS: &[OpSpec] = &[
         example: r#"{"op":"pose","object":"arm","rotations":{"lower":[60,0,0]}}"#,
     },
     OpSpec {
+        op: "shape_key_add",
+        summary: "Adds a shape key (morph target) to object: a copy of the basis (offsets 0), the current blend (from mix), or another object's positions (from_object: same vertices, e.g. an edited duplicate). Preview and query show the blend of every key, value x (key - relative key), before modifiers; export_glb writes keys as morph targets. Returns shape_keys {keys: [{name, value, relative_to, slider, mute, max_offset, moved_vertices}], blend_max_offset}.",
+        fields: &[
+            Field::req("object", "string", "Object name."),
+            Field::req("name", "string", "Key name, unique on the object."),
+            Field::opt("from", "string", "basis: offsets 0; mix: the current blend.").def("\"basis\"").enums(&["basis", "mix"]),
+            Field::opt("from_object", "string", "Instead of from: this object's vertex positions (same vertex count and order) become the key."),
+            Field::opt("value", "number", "Weight, clamped to the slider range.").def("0"),
+            Field::opt("relative_to", "string", "Key it is relative to (blends value x (this - that)). Default: the basis."),
+            Field::opt("slider_min", "number", "Smallest value.").def("0").range(-10.0, 10.0),
+            Field::opt("slider_max", "number", "Largest value.").def("1").range(-10.0, 10.0),
+        ],
+        example: r#"{"op":"shape_key_add","object":"head","name":"smile","from_object":"head_smile","value":1}"#,
+    },
+    OpSpec {
+        op: "shape_key_set",
+        summary: "Changes a shape key: value (the blend weight), relative_to, slider range, mute, rename. Returns shape_keys.",
+        fields: &[
+            Field::req("object", "string", "Object name."),
+            Field::req("name", "string", "Key name."),
+            Field::opt("value", "number", "Weight, clamped to the slider range."),
+            Field::opt("relative_to", "string", "Key it is relative to; \"\" for the basis."),
+            Field::opt("slider_min", "number", "Smallest value.").range(-10.0, 10.0),
+            Field::opt("slider_max", "number", "Largest value.").range(-10.0, 10.0),
+            Field::opt("mute", "bool", "Leave the key out of the blend."),
+            Field::opt("rename", "string", "New name (keys relative to it follow)."),
+        ],
+        example: r#"{"op":"shape_key_set","object":"head","name":"smile","value":0.5}"#,
+    },
+    OpSpec {
+        op: "shape_key_apply",
+        summary: "Bakes shape keys into the mesh: without name the current blend becomes the basis and every key is removed (Blender's Apply All); with name that key's change (key - relative key, at value 1) is added to the basis and the key removed. Returns shape_keys.",
+        fields: &[
+            Field::req("object", "string", "Object name."),
+            Field::opt("name", "string", "Key to apply. Default: the whole blend."),
+        ],
+        example: r#"{"op":"shape_key_apply","object":"head"}"#,
+    },
+    OpSpec {
+        op: "shape_key_remove",
+        summary: "Removes a shape key (name) or every key (all), leaving the basis as it is; keys relative to a removed key take its relative key. Returns shape_keys.",
+        fields: &[
+            Field::req("object", "string", "Object name."),
+            Field::opt("name", "string", "Key to remove."),
+            Field::opt("all", "bool", "Remove every key."),
+        ],
+        example: r#"{"op":"shape_key_remove","object":"head","name":"smile"}"#,
+    },
+    OpSpec {
+        op: "shape_key_mirror",
+        summary: "Mirrors a shape key across the plane axis = 0: each vertex takes the offset of the vertex at its mirrored basis position (within tolerance), the axis component negated; a left smile becomes a right one. Topology-free: vertices are matched by position. Returns shape_keys with mirrored and unmatched counts.",
+        fields: &[
+            Field::req("object", "string", "Object name (symmetric about the plane)."),
+            Field::req("name", "string", "Key to mirror."),
+            Field::opt("axis", "string", "Plane normal.").def("\"x\"").enums(&["x", "y", "z"]),
+            Field::opt("tolerance", "number", "Largest distance between a mirrored position and its partner, absolute (scene units, not scaled by the object).").def("0.0001").range(0.0, 1.0),
+            Field::opt("new_name", "string", "Write the result as a new key (value 0). Default: mirror in place."),
+        ],
+        example: r#"{"op":"shape_key_mirror","object":"head","name":"smile","new_name":"smile_right"}"#,
+    },
+    OpSpec {
+        op: "keyframe",
+        summary: "Keys joints (skeleton, or object's skeleton; pose space: in the joint's bind frame on top of its bind, like pose), shape-key weights and the object's transform at time or frame in action (made on first use, fps 24). Rotations slerp; cubic is a smooth spline (glTF CUBICSPLINE). remove deletes those keys. Returns action {name, fps, duration, channels, keys, targets, actions}.",
+        fields: &[
+            Field::req("action", "string", "Action (clip) name."),
+            Field::opt("object", "string", "Object whose shape keys or transform are keyed (joints: its skeleton)."),
+            Field::opt("skeleton", "string", "Skeleton whose joints are keyed."),
+            Field::opt("time", "number", "Seconds (>= 0)."),
+            Field::opt("frame", "number", "Instead of time: frame / fps."),
+            Field::opt("fps", "number", "Frames per second of a new action.").def("24").range(0.0, 1000.0),
+            Field::opt("interpolation", "string", "For new channels.").def("\"linear\"").enums(&["linear", "step", "cubic"]),
+            Field::opt("joints", "joint transforms", "Joint -> {translation?, rotation? [x,y,z,w] | euler? degrees, scale?}; parts left out are not keyed."),
+            Field::opt("shape_keys", "name weights", "Shape key -> weight."),
+            Field::opt("transform", "object", "The object's transform on top of its mesh.").children(TRS_FIELDS),
+            Field::opt("remove", "bool", "Delete the named channels' keys at this time (joints: {} removes all three parts).").def("false"),
+        ],
+        example: r#"{"op":"keyframe","action":"wave","skeleton":"arm_rig","frame":12,"joints":{"lower":{"euler":[45,0,0]}}}"#,
+    },
+    OpSpec {
+        op: "sample_action",
+        summary: "Evaluates action at time (or frame) and poses what it drives: every skinned object bound to an animated skeleton (as pose does; joints not in the action go to bind), shape-key values, object transforms. One undo step. Returns action (time, posed) and pose for the first object posed.",
+        fields: &[
+            Field::req("action", "string", "Action name."),
+            Field::opt("time", "number", "Seconds; before the first key the first value, after the last the last.").def("0"),
+            Field::opt("frame", "number", "Instead of time: frame / the action's fps."),
+        ],
+        example: r#"{"op":"sample_action","action":"wave","frame":6}"#,
+    },
+    OpSpec {
+        op: "delete_action",
+        summary: "Deletes an action. Returns action {name, actions} (actions: the ones left).",
+        fields: &[Field::req("action", "string", "Action name.")],
+        example: r#"{"op":"delete_action","action":"wave"}"#,
+    },
+    OpSpec {
         op: "cloth_simulate",
         summary: "Simulates object as cloth (XPBD) under gravity onto colliders (static or collider_motion), pins held or bound to one (pin_to), for frames frames or to rest; keeps the final shape. Metres, kg, seconds; Y up. Returns cloth {material, frames, seconds, at_rest, rest_frame, rms_speed, max_strain, p95_strain, max_stretch, max_compression, worst_edges, crossings, pinned, penetrations, max_penetration, target_distance, colliders, moving, pins_bound, pin_drift, untangle}.",
         fields: &[
@@ -1980,6 +2101,111 @@ pub const OPS: &[OpSpec] = &[
         example: r#"{"op":"limited_dissolve","object":"rock","angle_deg":5}"#,
     },
     OpSpec {
+        op: "shade_smooth",
+        summary: "Shades faces smooth (Blender's Shade Smooth): normals blend across edges, except sharp edges (mark_sharp) and the edges of flat faces. Drops custom normals. Shading is kept with the object (session, undo, glTF: export writes it, sharp edges round-trip) and is what export_glb writes by default. Result: shading {changed, flat_faces, smooth_faces, sharp_edges, custom_normals}.",
+        fields: &[
+            OBJECT,
+            Field::opt("faces", "int[]", "Faces to shade (default: target)."),
+            SHADE_TARGET,
+            Field::opt("keep_sharp_edges", "bool", "Keep the sharp edges (false clears them; with faces or target only those faces' edges).").def("true"),
+        ],
+        example: r#"{"op":"shade_smooth","object":"box"}"#,
+    },
+    OpSpec {
+        op: "shade_flat",
+        summary: "Shades faces flat (Blender's Shade Flat): each face shows its own normal. With faces, an object without shading first marks its auto-smooth hard edges sharp, so the other faces keep their look. Drops custom normals. Result: shading.",
+        fields: &[
+            OBJECT,
+            Field::opt("faces", "int[]", "Faces to shade (default: target)."),
+            SHADE_TARGET,
+        ],
+        example: r#"{"op":"shade_flat","object":"box","target":"selection"}"#,
+    },
+    OpSpec {
+        op: "shade_auto_smooth",
+        summary: "Auto smooth by angle (Blender's Shade Smooth by Angle): every face smooth, and edges whose faces meet at more than angle_deg marked sharp (open borders never). Drops custom normals. A later edit does not re-mark: run it again. Result: shading (changed = edges newly marked).",
+        fields: &[
+            OBJECT,
+            Field::opt("angle_deg", "number", "Threshold in degrees.").def("30").range(0.0, 180.0),
+            Field::opt("keep_sharp_edges", "bool", "Keep sharp edges already marked (false clears them first).").def("true"),
+        ],
+        example: r#"{"op":"shade_auto_smooth","object":"box","angle_deg":30}"#,
+    },
+    OpSpec {
+        op: "mark_sharp",
+        summary: "Marks edges sharp: smoothing, auto smooth, weighted_normals (keep_sharp) and export never blend across them. They stay with the object (session, undo, glTF round trip) and follow their edges through edits (after a rebuild, by position; a warning counts the edges lost). An object without shading shows auto smooth at 30 degrees: the first change also marks those hard edges sharp, so only the asked edges change look; a no-op leaves no state. Give one of edges, select, from_seams or angle_deg; none: the border of the selected faces or the edges between selected vertices. Custom normals still win (a warning says so); an import's plain normals are dropped and recomputed. Result: shading.",
+        fields: &[
+            OBJECT,
+            Field::opt("edges", "int[2][]", "Edges, each as two vertex ids."),
+            Field::opt("select", "edge_selector", "Edges by rule, e.g. {\"sharper_than_deg\":30}; see \"edge_selector\"."),
+            Field::opt("from_seams", "bool", "The object's marked UV seams.").def("false"),
+            Field::opt("angle_deg", "number", "Edges whose faces meet at more than this many degrees.").range(0.0, 180.0),
+            Field::opt("clear", "bool", "Clear instead of mark.").def("false"),
+        ],
+        example: r#"{"op":"mark_sharp","object":"box","angle_deg":30}"#,
+    },
+    OpSpec {
+        op: "clear_sharp",
+        summary: "Clears sharp edges: all, or edges / select / from_seams / angle_deg as in mark_sharp; none: the selection's edges. Result: shading.",
+        fields: &[
+            OBJECT,
+            Field::opt("edges", "int[2][]", "Edges, each as two vertex ids."),
+            Field::opt("select", "edge_selector", "Edges by rule; see \"edge_selector\"."),
+            Field::opt("from_seams", "bool", "The object's marked UV seams.").def("false"),
+            Field::opt("angle_deg", "number", "Edges whose faces meet at more than this many degrees.").range(0.0, 180.0),
+            Field::opt("all", "bool", "Every sharp edge.").def("false"),
+        ],
+        example: r#"{"op":"clear_sharp","object":"box","all":true}"#,
+    },
+    OpSpec {
+        op: "weighted_normals",
+        summary: "Weighted normals (Blender's Weighted Normal modifier, applied): each corner's normal mixes the faces around its vertex, weighted by face area, corner angle or both, so large flat faces stay flat on bevelled hard-surface models. Faces are ranked by value; with weight w a face of rank r weighs value * f^r (f = 50/w up to 50, then min(50/w, 2/(w-50))). Stored as custom normals (exported as they are). Result: shading (changed = corners set).",
+        fields: &[
+            OBJECT,
+            Field::opt("mode", "string", "What the weight grows with.").def("\"face_area\"").enums(&["face_area", "corner_angle", "face_area_angle"]),
+            Field::opt("weight", "int", "50 weighs by value alone; higher favours large faces/angles, lower small ones.").def("50").range(1.0, 100.0),
+            Field::opt("threshold", "number", "Values closer than this to their rank's first value share its rank.").def("0.01").at_least(0.0),
+            Field::opt("keep_sharp", "bool", "Do not blend across sharp edges and flat faces.").def("false"),
+            Field::opt("faces", "int[]", "Faces whose corners get the normals (default: target)."),
+            SHADE_TARGET,
+        ],
+        example: r#"{"op":"weighted_normals","object":"box","mode":"face_area","weight":50,"keep_sharp":true}"#,
+    },
+    OpSpec {
+        op: "recalculate_normals",
+        summary: "Makes face winding consistent and points each connected region outwards (Blender's Recalculate Outside; inside: true for Inside). Closed and open meshes: outwards = positive volume about the region's centre; a flat region keeps the winding of its first face (lowest id). Faces cut apart by inconsistent winding (on import or a partial flip) are joined again where two open borders coincide and their winding conflicts; shells that only touch stay separate. Renumbers when a face turns; dropped degenerate faces are warned. Result: shading with flipped and regions.",
+        fields: &[
+            OBJECT,
+            Field::opt("inside", "bool", "Point inwards instead.").def("false"),
+            Field::opt("faces", "int[]", "Faces to fix (default: target)."),
+            SHADE_TARGET,
+        ],
+        example: r#"{"op":"recalculate_normals","object":"box"}"#,
+    },
+    OpSpec {
+        op: "flip_normals",
+        summary: "Reverses face winding (Blender's Flip Normals); custom normals turn with their faces. Flipping part of a mesh cuts it where the winding disagrees (recalculate_normals joins it again). Renumbers, unless every face turns. Result: shading with flipped.",
+        fields: &[
+            OBJECT,
+            Field::opt("faces", "int[]", "Faces to flip (default: target)."),
+            SHADE_TARGET,
+        ],
+        example: r#"{"op":"flip_normals","object":"box","target":"selection"}"#,
+    },
+    OpSpec {
+        op: "set_normals",
+        summary: "Sets custom normals on face corners, exported as they are: direction (one vector), or from_object (per corner, the other object's shading on its nearest face, interpolated, its hard edges kept: Blender's Data Transfer, custom normals, nearest face interpolated). clear: true removes them (back to the shading). Other corners keep what they showed. Geometry edits drop custom normals. Result: shading (changed = corners set).",
+        fields: &[
+            OBJECT,
+            Field::opt("direction", "number[3]", "Direction for every corner of the faces (normalised)."),
+            Field::opt("from_object", "string", "Copy the normals of this object's nearest surface (its modifiers applied)."),
+            Field::opt("clear", "bool", "Remove every custom normal.").def("false"),
+            Field::opt("faces", "int[]", "Faces whose corners get the normals (default: target)."),
+            SHADE_TARGET,
+        ],
+        example: r#"{"op":"set_normals","object":"leaves","from_object":"dome"}"#,
+    },
+    OpSpec {
         op: "smooth",
         summary: "Moves vertices towards the mean of their neighbours (Blender's Smooth Vertices): the given vertices, the vertices of faces, else the selection's, else all.",
         fields: &[
@@ -2026,7 +2252,7 @@ pub const OPS: &[OpSpec] = &[
             Field::opt("face_threshold_deg", "number", "Largest angle between the two normals.").def("40").range(0.0, 180.0),
             Field::opt("shape_threshold_deg", "number", "Largest quad corner deviation from 90 degrees.").def("40").range(0.0, 180.0),
             Field::opt("seams", "bool", "Do not join across UV seams.").def("true"),
-            Field::opt("sharp", "bool", "Do not join across hard edges of stored normals.").def("true"),
+            Field::opt("sharp", "bool", "Do not join across hard shading edges: sharp edges, flat next to smooth faces, hard edges of stored normals.").def("true"),
             Field::opt("materials", "bool", "Do not join faces of different materials.").def("true"),
             Field::opt("uvs", "bool", "Do not join where uv0 differs across the edge.").def("false"),
             Field::opt("colors", "bool", "Do not join where vertex colours differ across the edge.").def("false"),
@@ -2426,7 +2652,7 @@ errors! {
     InvalidArgument { field: String::new(), reason: String::new(), valid_range: Some(String::new()), hint: Some(String::new()) } =>
         "a value is out of range or inconsistent; field and reason say which, valid_range (from the field's own bound when it has one: \"count >= 1\") and hint (when present) what is accepted";
     BudgetExceeded { op: String::new(), estimated_faces: 0, limit: 0, limit_kind: Some(String::new()), field: Some(String::new()), hint: String::new() } =>
-        "the op would make more faces than the session's max_faces for one object (limit_kind \"object\"), or (limit_kind \"total\") bring all objects together over max_total_faces; checked before allocating, nothing changed; field names the driving argument, set_limits raises the limits. limit_kind \"weights\": auto_weights / transfer_weights over the fixed work cap (vertices x deforming joints); decimate or use fewer joints";
+        "the op would make more faces than the session's max_faces for one object (limit_kind \"object\"), or (limit_kind \"total\") bring all objects together over max_total_faces; checked before allocating, nothing changed; field names the driving argument, set_limits raises the limits. limit_kind \"weights\": auto_weights / transfer_weights over the fixed work cap (vertices x deforming joints); decimate or use fewer joints. limit_kind \"shape_keys\": shape_key_add / shape_key_mirror / join over the fixed offset cap (vertex slots x keys); remove keys or decimate";
     NotImplemented { op: String::new() } =>
         "the op is part of the API but not in this build yet";
     UnsupportedOp { op: String::new(), feature: String::new(), hint: String::new() } =>
@@ -2852,6 +3078,8 @@ fn value_has_type(ty: &str, v: &Value) -> bool {
         "joint rotations" => v
             .as_object()
             .is_some_and(|m| m.values().all(|x| arr(x, Some(3), &num))),
+        "joint transforms" => v.as_object().is_some_and(|m| m.values().all(|x| x.is_object())),
+        "name weights" => v.as_object().is_some_and(|m| m.values().all(num)),
         "number | number[3]" => num(v) || arr(v, Some(3), &num),
         "string | number[3]" => v.is_string() || arr(v, Some(3), &num),
         "object" | "modifier" | "selector" | "edge_selector" | "modifier keys" | "recipe" => {
@@ -3036,6 +3264,8 @@ mod tests {
             "modifier keys" => json!({"enabled": true}),
             "recipe" => json!({"size": 8}),
             "joint rotations" => json!({"a": [0.0, 0.0, 30.0]}),
+            "joint transforms" => json!({"a": {"euler": [0.0, 0.0, 30.0], "translation": [0.0, 0.1, 0.0]}}),
+            "name weights" => json!({"a": 0.5}),
             "selector" => json!({"all": true}),
             "edge_selector" => json!({"edges": "boundary"}),
             "band_shape" => json!({"oval": [0.095, 0.11]}),

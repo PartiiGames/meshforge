@@ -9,12 +9,14 @@
 //! u32    version (1)
 //! u32    V, F, C          vertices, faces, face corners
 //! u32    flags            1 = vertex normals, 2 = corner UVs,
-//!                         4 = no positions (V = 0; the corners index the case input)
+//!                         4 = no positions (V = 0; the corners index the case input),
+//!                         8 = corner normals
 //! f32    positions [V][3]
 //! u32    face sizes [F]
 //! u32    corners [C]      vertex index per corner, face 0's corners first
 //! f32    normals [V][3]   if flags & 1
 //! f32    uvs [C][2]       if flags & 2; glTF convention (v down)
+//! f32    normals [C][3]   if flags & 8: per corner, in corner order
 //! ```
 //!
 //! Flag 4 is used for the UV cases: they do not change the geometry, so only
@@ -34,6 +36,8 @@ pub const F_NORMALS: u32 = 1;
 pub const F_UVS: u32 = 2;
 /// Flag: no positions; the corners index the case input's vertices.
 pub const F_NO_POSITIONS: u32 = 4;
+/// Flag: corner normals follow (after the UVs).
+pub const F_CORNER_NORMALS: u32 = 8;
 
 /// One result mesh as polygons.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -50,6 +54,8 @@ pub struct MeshFile {
     pub uvs: Option<Vec<[f32; 2]>>,
     /// True if the file carries no positions.
     pub no_positions: bool,
+    /// Per-corner normals, if written.
+    pub corner_normals: Option<Vec<Vec3>>,
 }
 
 fn rd_u32(r: &mut impl Read) -> std::io::Result<u32> {
@@ -113,6 +119,20 @@ impl MeshFile {
         out
     }
 
+    /// Adds the corner layer `layer` (`Vec3`, e.g. `normal`) of `m` as corner
+    /// normals, in the order [`MeshFile::from_mesh`] wrote the corners.
+    pub fn with_corner_normals(mut self, m: &Mesh, layer: &str) -> MeshFile {
+        if let Some(n) = m.attr(AttrDomain::Corner, layer).and_then(|a| a.as_vec3()) {
+            self.corner_normals = Some(
+                m.faces()
+                    .flat_map(|f| m.face_halfedges(f))
+                    .map(|h| n[h.index()])
+                    .collect(),
+            );
+        }
+        self
+    }
+
     /// Drops the positions and normals (see [`F_NO_POSITIONS`]).
     pub fn without_positions(mut self) -> MeshFile {
         self.pos.clear();
@@ -132,6 +152,9 @@ impl MeshFile {
         }
         if self.no_positions {
             flags |= F_NO_POSITIONS;
+        }
+        if self.corner_normals.is_some() {
+            flags |= F_CORNER_NORMALS;
         }
         let mut b: Vec<u8> = Vec::with_capacity(
             24 + self.pos.len() * 24 + self.sizes.len() * 4 + self.corners.len() * 12,
@@ -161,6 +184,11 @@ impl MeshFile {
         }
         for t in self.uvs.iter().flatten() {
             for x in t {
+                b.extend_from_slice(&x.to_le_bytes());
+            }
+        }
+        for n in self.corner_normals.iter().flatten() {
+            for x in n {
                 b.extend_from_slice(&x.to_le_bytes());
             }
         }
@@ -219,6 +247,16 @@ impl MeshFile {
         } else {
             None
         };
+        let corner_normals = if flags & F_CORNER_NORMALS != 0 {
+            Some(
+                rd_f32s(&mut r, nc * 3)?
+                    .chunks_exact(3)
+                    .map(|c| [c[0], c[1], c[2]])
+                    .collect(),
+            )
+        } else {
+            None
+        };
         Ok(MeshFile {
             pos,
             sizes,
@@ -226,6 +264,7 @@ impl MeshFile {
             normals,
             uvs,
             no_positions: flags & F_NO_POSITIONS != 0,
+            corner_normals,
         })
     }
 

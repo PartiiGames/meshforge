@@ -46,6 +46,8 @@ function tsType(f, indent) {
     case 'section[]': return 'Array<{ points?: Array<[number, number]>; y?: number; offset?: Vec3; scale?: number | [number, number]; rotate_deg?: number | Vec3 }>';
     case 'joint[]': return 'Array<{ name: string; parent?: string; head: Vec3; tail?: Vec3 }>';
     case 'joint rotations': return 'Record<string, Vec3>';
+    case 'joint transforms': return 'Record<string, { translation?: Vec3; rotation?: number[]; euler?: Vec3; scale?: Vec3 }>';
+    case 'name weights': return 'Record<string, number>';
     case 'collider_motion[]': return 'Array<{ object: string; keys: Array<{ frame: number; rotations?: Record<string, Vec3>; rotate?: Vec3; translate?: Vec3 }>; pivot?: Vec3 }>';
     case 'cloth_region[]': return 'Array<{ select: Selector; bend_scale?: number; stretch_scale?: number; shape_stiffness?: number }>';
     case 'cloth_target_region[]': return 'Array<{ select: Selector; weight: number }>';
@@ -287,6 +289,10 @@ const API = `declare module "meshforge" {
     contacts?: { objects: number; ground: string; tolerance: number; contact: number; intersecting: number; gap: number; floating?: { object: string; gap?: number; below?: string; weak?: string[]; group?: string; fix?: Command | Command[] }[]; pairs?: { a: string; b: string; kind: "contact" | "intersecting" | "gap"; distance: number; support?: number; spread?: number }[] };
     /** pose: the object's pose now (rotations in Euler degrees; bbox posed, bind_bbox at rest). */
     pose?: { skeleton: string; rotations: Record<string, Vec3>; bbox?: BBox; bind_bbox?: BBox; max_offset: number; volume?: number; closed: boolean; objects?: string[] };
+    /** shape_key_add, shape_key_set, shape_key_apply, shape_key_remove, shape_key_mirror: the object's shape keys now (mirrored / unmatched from shape_key_mirror). */
+    shape_keys?: { keys: { name: string; value: number; relative_to?: string; slider: [number, number]; mute?: true; max_offset: number; moved_vertices: number }[]; blend_max_offset: number; mirrored?: number; unmatched?: number };
+    /** keyframe, sample_action, delete_action, import_gltf: the action (time and posed from sample_action; actions lists every action). */
+    action?: { name: string; fps: number; duration: number; channels: number; keys: number; targets: string[]; time?: number; posed?: string[]; actions: string[] };
     /** convex_hull: what the hull is made of (triangles before join_triangles, faces after). */
     hull?: { object: string; hull_vertices: number; triangles: number; faces: number; interior_points: number };
     /** hair_stroke: strands inside the brush, added and removed. */
@@ -310,8 +316,8 @@ const API = `declare module "meshforge" {
   }
 
   export interface MeshDataOptions {
-    /** "auto" (hard edges over angleDeg; default), "flat", "smooth", "keep". */
-    normals?: "auto" | "flat" | "smooth" | "keep";
+    /** "object" (default: the object's own shading, as export_glb writes it; auto smooth at angleDeg without shading), "auto" (hard edges over angleDeg), "flat", "smooth", "keep". */
+    normals?: "object" | "auto" | "flat" | "smooth" | "keep";
     /** Auto-smooth angle in degrees (0..=180, default 30). */
     angleDeg?: number;
     /** Ignore the modifier stack (the mesh that face ids refer to). Default false. */
@@ -340,7 +346,7 @@ const API = `declare module "meshforge" {
   }
 
   export interface ExportOptions {
-    normals?: "auto" | "flat" | "smooth" | "keep";
+    normals?: "object" | "auto" | "flat" | "smooth" | "keep";
     angleDeg?: number;
     applyModifiers?: boolean;
   }
