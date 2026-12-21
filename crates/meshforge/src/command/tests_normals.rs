@@ -549,6 +549,43 @@ fn shading_start_on_modifiers_keeps_the_look_or_refuses() {
         ok(&mut s, json!({"op":"shade_smooth","object":name}));
         ok(&mut s, json!({"op":"shade_flat","object":name,"faces":[0]}));
     }
+    // A partial shade that changes no face stays a no-op (no check, no
+    // refusal), also inside a batch.
+    ok(
+        &mut s,
+        json!({"op":"create_primitive","kind":"cube","name":"nop"}),
+    );
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"nop","modifier":{"type":"subdivide","levels":1}}),
+    );
+    let out = s.apply_json(
+        &json!([
+            {"op":"shade_smooth","object":"nop","faces":[0]},
+            {"op":"query","object":"nop","include":["shading"]}
+        ])
+        .to_string(),
+    );
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    assert!(!ops::has_shading(mesh_of(&s, "nop")));
+    // An import that stores normals, with a modifier that keeps its edges:
+    // the stored normals are dropped by the edit, so they must not fail the
+    // check.
+    let b64 = ok(
+        &mut s,
+        json!({"op":"export_glb","objects":["nop"],"normals":"smooth"}),
+    )["glb_base64"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ok(&mut s, json!({"op":"import_gltf","data":b64,"name":"imp"}));
+    assert!(mesh_of(&s, "imp").attr(AttrDomain::Corner, NORMAL).is_some());
+    ok(
+        &mut s,
+        json!({"op":"add_modifier","object":"imp","modifier":{"type":"transform","translate":[1,0,0]}}),
+    );
+    let r = ok(&mut s, json!({"op":"shade_flat","object":"imp","faces":[0]}));
+    assert_eq!(r["shading"]["changed"], 1, "{r}");
     // A modifier that keeps the cage's edges keeps the frozen look exact.
     ok(
         &mut s,

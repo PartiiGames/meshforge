@@ -90,6 +90,9 @@ impl Session {
         }
         let before = o.modifiers.evaluate(&o.mesh).mesh;
         let mut frozen = o.mesh.clone();
+        // As the edit would: stored normals (an import's) do not survive
+        // the first shading change.
+        super::strip_normals(&mut frozen);
         ops::ensure_shading(&mut frozen);
         let after = o.modifiers.evaluate(&frozen).mesh;
         let same = before.he.len() == after.he.len()
@@ -123,9 +126,17 @@ impl Session {
     ) -> Result<CommandResult, CommandError> {
         let idx = self.require(&object)?;
         let fs = self.shading_faces(idx, faces, target)?;
-        if fs.is_some() {
-            // Only some faces: the others keep their look.
-            self.check_shading_start(idx, op)?;
+        if let Some(fs) = &fs {
+            // Only some faces: the others keep their look. Checked only when
+            // a named face changes (a no-op stays one, also in a batch).
+            let m = &self.objects[idx].mesh;
+            let changes = fs.iter().filter(|&&f| m.is_face_alive(f)).any(|&f| {
+                ops::is_flat(m, f) != flat
+                    || (!keep_sharp_edges && m.face_halfedges(f).any(|h| m.is_sharp(h.edge())))
+            });
+            if changes {
+                self.check_shading_start(idx, op)?;
+            }
         }
         let res = self.run_edit(tx, op, idx, move |m| {
             let fresh = !ops::has_shading(m);
