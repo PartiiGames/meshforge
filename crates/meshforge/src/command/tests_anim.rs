@@ -1612,7 +1612,8 @@ fn spin_turns_shape_key_offsets() {
         let r = (p[0] * p[0] + p[2] * p[2]).sqrt();
         let want = [0.25 * p[0] / r, 0.0, 0.25 * p[2] / r];
         assert!(max_delta(&[d[v.index()]], &[want]) < 1e-5, "{p:?}: {:?}", d[v.index()]);
-        if p[0] < -0.5 {
+        // The far ring: turned by 180 degrees, back in the XY plane.
+        if p[0] < 0.0 && p[2].abs() < 1e-3 {
             far += 1;
             assert!(d[v.index()][0] < -0.24, "{p:?}: {:?}", d[v.index()]);
         }
