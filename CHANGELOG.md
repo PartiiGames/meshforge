@@ -13,6 +13,21 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- **UV segmentation memory** (`uv::unwrap` auto charts, `uv::lightmap_pack`
+  with auto islands): slimmer segmentation tables, the same UVs bit for bit
+  (17 UV bench cases compared with main at 1 and 4 threads, native). Face
+  adjacency entries are packed to 12 bytes (neighbour face and shared edge
+  length; a `(u32, f64)` pair took 16); the per-region patch subsets of
+  large meshes share the whole mesh's face-to-patch map instead of one
+  face-sized array each; the seed order is freed once the patches are
+  built. Live heap at the peak, one default boat VM, main 13553c4 against
+  this change: `uv_lightmap_pack` 16.2 to 14.7 MiB at 1 thread (16.9 to
+  15.4 at 4), `uv_unwrap_pack` 10.3 to 9.2 MiB at 1 thread; bench memory
+  (extra peak RSS) `uv_lightmap_pack` 21.2 to 20.1 MiB at 4 threads. Rows
+  whose peak is the LSCM solve (`uv_unwrap_pack_high`, the 4k and 8k
+  spheres) move by 0.1 MiB or less in live heap; their RSS moves within
+  run-to-run noise (about 0.3 MiB). Speed unchanged within run-to-run
+  noise (paired main vs branch rounds on default boat VMs).
 - **UV memory** (`uv::unwrap`, `uv::lightmap_pack`): less peak memory, the
   same UVs bit for bit (17 UV bench cases compared with main at 1 and 4
   threads). The packer writes packed UVs into the charts' own arrays (no
