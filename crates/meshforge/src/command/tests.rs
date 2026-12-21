@@ -682,6 +682,8 @@ fn command_json_roundtrip() {
             size_x: None,
             size_y: None,
             center: Some([1.0, 2.0, 3.0]),
+            subdivisions: None,
+            fill: None,
         },
         Command::Select {
             object: "p".into(),

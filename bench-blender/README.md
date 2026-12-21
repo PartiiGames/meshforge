@@ -260,6 +260,42 @@ Blender 5.0.1 (official tarball, sha256 8019580e...0b09 checked), `-t 16` / `--t
 
 Not covered yet: `screw_thread` (`helix::screw_thread`). Blender has no like-for-like op: the usual way is a Screw modifier on one thread tooth, which leaves unwelded seams between turns, so a fair case needs a merge step and a definition of the tooth that both sides share. Follow-up.
 
+## Wave-2 edit ops (edit-b): smooth, separate, triangulate, tris to quads, symmetrize, convex hull, spin, ico sphere, circle
+
+Nine cases (`"phase": "edit-b"`). The Blender side is `bench-blender/edit_b_bench.py` (imported by `blender_bench.py`), the meshforge side `crates/meshforge-bench/src/edit_b.rs`. Edit-mode operators run on a fresh object per repeat with every face selected (untimed); only the operator call is timed. Quality: the default geometry check (counts, Hausdorff, normals, closed, volume).
+
+| case | input | meshforge (timed) | Blender (timed) |
+|---|---|---|---|
+| `smooth_noisy_sphere` | `uv_sphere_noisy` 512 x 256, noise 0.02, seed 1 | `ops::smooth_vertices`, factor 0.5, 10 passes | `mesh.vertices_smooth(factor=0.5, repeat=10)` |
+| `separate_loose_cubes` | `cube_lattice` n 10 (1000 cubes) | `ops::split_loose` (1000 meshes) | `mesh.separate(type='LOOSE')` (1000 objects) |
+| `triangulate_sphere` | `uv_sphere` 512 x 256 | `ops::triangulate_faces`, beauty / beauty | `mesh.quads_convert_to_tris(BEAUTY, BEAUTY)` |
+| `tris_to_quads_grid` | `grid_tris` n 512 | `ops::tris_to_quads`, 40° / 40°, no delimits | `mesh.tris_convert_to_quads(40°, 40°)`, no delimits |
+| `symmetrize_noisy_sphere` | `uv_sphere_noisy` 512 x 256 | `ops::symmetrize`, -X to +X, 1e-4 | `mesh.symmetrize(NEGATIVE_X, 1e-4)` |
+| `convex_hull_noisy_sphere` | `uv_sphere_noisy` 256 x 128 | `ops::convex_hull_mesh_vertices` (triangles) | `mesh.convex_hull(delete_unused, join_triangles=False)` |
+| `spin_profile_half` | `profile_grid` n 64 (XZ plane, x 1..2) | `ops::spin`, axis Z, 180°, 256 steps | `mesh.spin(steps=256, angle=-π, axis Z, auto merge)`: Blender turns the other way for the same signed angle, so the bench passes `-angle` |
+| `ico_sphere_8` | none | `Mesh::ico_sphere(1, 8)` (UVs on; turned to Z-up untimed) | `mesh.primitive_ico_sphere_add(subdivisions=8)` |
+| `circle_fan_64k` | none | `Mesh::circle(1, 65536, fan)` | `mesh.primitive_circle_add(vertices=65536, fill_type='TRIFAN')` |
+
+Generators: `uv_sphere_noisy` is `uv_sphere` with vertex i (its f32 position) scaled by `1 + noise·(2u - 1)`, `u = ((i·2654435761 + seed·97) mod 2³²) / 2³²`. `cube_lattice {n, size, pitch}`: n³ separate cubes of edge `size`, cube (i, j, k) centred at `pitch·(i, j, k)` (i fastest), 8 vertices each (x fastest, then y, then z) and 6 outward quads. `profile_grid {n, size, offset}`: an n x n grid in the XZ plane, x from `offset` to `offset + size`, z from `-size/2` to `size/2`, vertex `(i, j)` at `j(n+1) + i`. `grid_tris {n, size}`: `grid` with every quad `[a, b, c, d]` split into `[a, b, c]`, `[a, c, d]`. Separate's parts are joined back untimed on both sides for the counts and the quality file. `screw` has no Blender row: Blender's Screw operator takes its axis from selected edges outside the profile, which meshforge meshes (faces only) do not hold; it shares `spin`'s code path.
+
+### Results: speed, memory, quality (boat.dev default VM bx_ma6zdxpk, 4 vCPU AMD EPYC, kernel 7.0.0-44, Blender 5.0.1, 4 threads, branch `edit-b` at 281729d; 2 rounds, alternating which side runs first; 1-minute load 0.81 at timing start, 0.95 at the end)
+
+Median of each round's median (ms); speed-up = Blender / meshforge; memory = peak extra resident memory of the op (KiB, one child process per side).
+
+| case | Blender ms | meshforge ms | speed-up | memory Blender / ours (KiB) | counts | quality (ours vs Blender) |
+|---|---|---|---|---|---|---|
+| `smooth_noisy_sphere` | 279.6 | 6.34 | 44x | 18,476 / 4,932 | equal | H 0.003 %, normals 0.01° mean (2.4° max); closed both, volume equal to 6.5e-10 |
+| `separate_loose_cubes` | 215.2 | 1.09 | 198x | 48,700 / 1,408 | equal (1000 parts both) | identical |
+| `triangulate_sphere` | 136.7 | 34.0 | 4.0x | 47,508 / 48,348 | equal | match (H 3e-6 %) |
+| `tris_to_quads_grid` | 976.2 | 102.5 | 9.5x | 54,868 / 79,804 | equal | identical |
+| `symmetrize_noisy_sphere` | 318.6 | 12.8 | 25x | 64,252 / 35,320 | equal | match (H 2e-6 %), closed both |
+| `convex_hull_noisy_sphere` | 59.4 | 10.9 | 5.5x | 19,764 / 4,276 | 2,698 / 2,695 vertices | H 0.005 %, volume equal to 1.7e-6; closed both. Blender keeps 3 more points (within its tolerance of the hull's faces); ours is exact |
+| `spin_profile_half` | 10009 | 16.3 | 613x (re-run with Blender at `-angle`; bracketed on the board while normals differ) | 86,988 / 26,204 | equal | same shape (H 2e-4 %, mean 3e-5 %) once Blender gets `-angle`: meshforge turns right-handed about the axis, Blender's Spin the other way. Face orientation differs: 139,264 of 147,456 triangles face opposite ways (normal mean 171°) and Blender's result has 256 misoriented edges at its start cap, while ours is closed, consistent and faces outwards (positive volume). Verdict: differs (orientation only)
+| `ico_sphere_8` | 220.9 | 55.2 | 4.0x | 226,244 / 60,376 | equal | H 5e-4 %, normals 0.18° mean: same counts and poles, slightly different vertex placement on the sphere |
+| `circle_fan_64k` | 27.4 | 5.85 | 4.7x | 53,800 / 14,168 | equal | match |
+
+Memory: ours is lower on 7 of 9 rows; `triangulate_sphere` is about equal (+2 %) and `tris_to_quads_grid` is higher (+45 %: the rebuild holds a polygon soup beside the mesh).
+
 ## Cloth (parity wave): hanging, sphere drape, Cusick, table cloth
 
 `op: "cloth"`: the case input is the cloth, `op_params.colliders` lists static collider meshes (inputs in the same form as `input`), `op_params.pins` the pinned vertex ids (a list, or `{"radius_xy": r}` for every vertex within r of the z axis). Everything is Z-up with gravity `[0, 0, -9.81]` on both sides (Blender: `scene.gravity`).
