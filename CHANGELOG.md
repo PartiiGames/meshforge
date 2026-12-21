@@ -77,8 +77,12 @@ For game code written against rc.1, the short upgrade guide is
   `limited_dissolve_cube`, `limited_dissolve_terrain`.
 - New vertices of these edit ops (bisect's cut, bridge rings, a fan
   centre, a grid fill's inside) interpolate the vertex layers, so
-  shape-key offsets stay aligned; split edges stay sharp and surviving
-  sharp edges keep their flag.
+  shape-key offsets stay aligned (a grid fill's inside takes the same
+  Coons weights as its positions for float layers); split edges stay sharp
+  and surviving sharp edges keep their flag. The sharp-edge carry no
+  longer warns about an edge an op split (its ends joined by sharp edges
+  through new vertices: bisect, loop cut, subdivide) or two sharp edges a
+  dissolve joined into one.
 - These edit ops have a determinism case (`edit/ops` in
   `tests/determinism.rs` and `bench-weights --det-hash`: the same bits
   native and wasm32, with and without rayon) and a fuzz target (`cut`:

@@ -382,11 +382,14 @@ fn bisect_and_dissolve_carry_a_shape_key_and_keep_sharp_edges() {
     // them into one sharp edge (it has only those two edges once the cut
     // edge above it is dissolved).
     let (u, w) = (id(&s, [0.25, -1.0]), id(&s, [0.25, -0.5]));
-    ok(
+    let r = ok(
         &mut s,
         json!({"op":"dissolve","object":"g","edges":[[u,w]]}),
     );
-    ok(&mut s, json!({"op":"dissolve","object":"g","vertices":[u]}));
+    assert!(r["warnings"].as_array().is_none_or(|w| w.is_empty()), "{r}");
+    // The two sharp halves become one sharp edge: carried, no warning.
+    let r = ok(&mut s, json!({"op":"dissolve","object":"g","vertices":[u]}));
+    assert!(r["warnings"].as_array().is_none_or(|w| w.is_empty()), "{r}");
     check(&s, "joined", 2);
     assert!(half(&s, 0.0, 0.5));
 }

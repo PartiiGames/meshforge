@@ -555,3 +555,52 @@ fn a_bisected_pipe_gets_one_cap_with_a_hole() {
         }
     }
 }
+
+#[test]
+fn grid_fill_moves_a_shape_key_inside_like_the_positions() {
+    // A curved 6 x 6 grid (z = x^2 + y^2) with a 4 x 2 hole, and a key whose
+    // offsets equal the positions: the grid fill's inside is a Coons patch
+    // of the rim, so its offsets must be the same patch of the rim's
+    // offsets, i.e. equal to the new positions (a 50/50 ruled blend would
+    // miss the corner correction on a curved rim).
+    let mut m = Mesh::grid(6, 6, 3.0, 3.0);
+    let vs: Vec<VertId> = m.vertices().collect();
+    for &v in &vs {
+        let p = m.position(v);
+        m.set_position(v, [p[0], p[1], p[0] * p[0] + 0.5 * p[1] * p[1]]);
+    }
+    let gone: Vec<FaceId> = m
+        .faces()
+        .filter(|&f| {
+            let c = m.face_centroid(f);
+            c[0].abs() < 1.0 && c[1].abs() < 0.5
+        })
+        .collect();
+    assert_eq!(gone.len(), 8);
+    for f in gone {
+        m.delete_face(f, false).unwrap();
+    }
+    let pos: Vec<[f32; 3]> = (0..m.vertex_slots() as u32)
+        .map(|i| m.position(VertId::new(i)))
+        .collect();
+    assert!(crate::shape_keys::set_offsets(&mut m, "k", pos));
+    let hole = m
+        .boundary_loops()
+        .into_iter()
+        .find(|l| l.len() == 12)
+        .expect("the hole")[0];
+    let r = grid_fill(&mut m, hole, Some(4), 0).unwrap();
+    m.validate().unwrap();
+    assert_eq!(r.new_vertices.len(), 3);
+    let k = crate::shape_keys::offsets(&m, "k").unwrap();
+    assert_eq!(k.len(), m.vertex_slots());
+    for &v in &r.new_vertices {
+        let (p, o) = (m.position(v), k[v.index()]);
+        for x in 0..3 {
+            assert!(
+                (o[x] - p[x]).abs() < 1e-5,
+                "{v:?}: offset {o:?} position {p:?}"
+            );
+        }
+    }
+}

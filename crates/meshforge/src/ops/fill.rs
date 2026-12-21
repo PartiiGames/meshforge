@@ -281,14 +281,31 @@ pub fn grid_fill(
             );
             let q = sub(add(ruled_w, ruled_u), bil);
             let m = mesh.add_vertex(q).0;
-            // Layers: blend the two ruled pairs equally.
+            // Skin weights and corner layers: the two ruled pairs blended
+            // equally (convex weights).
             let srcs = [
                 (b0, (1.0 - w) * 0.5),
                 (b1, w * 0.5),
                 (s0, (1.0 - u) * 0.5),
                 (s1, u * 0.5),
             ];
+            // Float vertex layers (shape-key offsets among them): the same
+            // Coons weights as the position, so a key that moves the
+            // boundary moves the inside with it.
+            let coons = [
+                (b0, 1.0 - w),
+                (b1, w),
+                (s0, 1.0 - u),
+                (s1, u),
+                (c00, -(1.0 - u) * (1.0 - w)),
+                (c10, -u * (1.0 - w)),
+                (c01, -(1.0 - u) * w),
+                (c11, -u * w),
+            ];
             for (_, d) in &mut mesh.vattrs.layers {
+                if coons_value(d, &coons, m as usize) {
+                    continue;
+                }
                 let mut acc = 0.0f32;
                 for &(s, wt) in &srcs {
                     if wt <= 0.0 {
@@ -344,6 +361,39 @@ pub fn grid_fill(
         }
     }
     Ok(res)
+}
+
+/// Sets `d[dst]` to the weighted sum of `ws` (weights may be negative, as
+/// in a Coons patch) for float layers; false for integer layers (left to
+/// the caller).
+fn coons_value(d: &mut crate::attr::AttrData, ws: &[(u32, f32)], dst: usize) -> bool {
+    use crate::attr::AttrData;
+    macro_rules! sum {
+        ($v:ident, $n:expr) => {{
+            let mut out = [0.0f32; $n];
+            for &(s, wt) in ws {
+                let x = $v[s as usize];
+                for k in 0..$n {
+                    out[k] += wt * x[k];
+                }
+            }
+            out
+        }};
+    }
+    match d {
+        AttrData::F32(v) => {
+            let mut out = 0.0f32;
+            for &(s, wt) in ws {
+                out += wt * v[s as usize];
+            }
+            v[dst] = out;
+        }
+        AttrData::Vec2(v) => v[dst] = sum!(v, 2),
+        AttrData::Vec3(v) => v[dst] = sum!(v, 3),
+        AttrData::Vec4(v) => v[dst] = sum!(v, 4),
+        AttrData::I32(_) => return false,
+    }
+    true
 }
 
 #[cfg(test)]

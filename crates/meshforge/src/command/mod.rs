@@ -1752,6 +1752,7 @@ impl Session {
                 op,
                 &mut o.mesh,
                 &sharp,
+                &before.verts,
                 outcome.remap.as_ref(),
             ));
         }
@@ -5022,24 +5023,52 @@ fn seam_drop_warning(
 /// them (the shading commands do): an edge that is still there (its
 /// vertices followed through the remap, or, for a rebuilt mesh, found again
 /// at exactly the same two positions) gets its flag back; the rest are
-/// reported. Split edges (loop cut, subdivide) carry their flag and are not
-/// counted.
+/// reported. Two cases count as carried, not lost: an edge split by the
+/// op (loop cut, subdivide, bisect), whose ends are now joined by a chain
+/// of sharp edges through vertices the op added; and two sharp edges
+/// a-m, m-b whose middle vertex m the op removed (dissolve), now one
+/// sharp edge (or such a chain) a-b. `old_verts` is the vertex alive
+/// bitmap before the op.
 fn carry_sharp(
     op: &str,
     m: &mut Mesh,
     before: &[SharpPair],
+    old_verts: &[bool],
     remap: Option<&crate::mesh::Remap>,
 ) -> Option<String> {
     let total = before.len();
     let key = |p: Point3| p.map(|x| (x + 0.0).to_bits());
     let mut at: Option<std::collections::HashMap<[u32; 3], VertId, crate::hash::FxBuild>> = None;
+    // Vertices that existed before the op (images through the remap).
+    let old: Vec<bool> = match remap {
+        None => (0..m.vertex_slots())
+            .map(|i| old_verts.get(i).copied().unwrap_or(false))
+            .collect(),
+        Some(r) => {
+            let mut o = vec![false; m.vertex_slots()];
+            for (i, &was) in old_verts.iter().enumerate() {
+                if was {
+                    if let Some(v) = r.vertex(VertId::new(i as u32)) {
+                        if let Some(x) = o.get_mut(v.index()) {
+                            *x = true;
+                        }
+                    }
+                }
+            }
+            o
+        }
+    };
+    let map = |m: &Mesh, v: VertId| match remap {
+        Some(r) => r.vertex(v).filter(|&v| m.is_vertex_alive(v)),
+        None => m.is_vertex_alive(v).then_some(v),
+    };
     let mut missing = 0usize;
+    // Sharp edges that lost one end: the removed (old) vertex -> the other
+    // ends (old ids).
+    let mut lost_mid: std::collections::BTreeMap<u32, Vec<VertId>> = Default::default();
     for &(a, b, pa, pb) in before {
-        let map = |v: VertId| match remap {
-            Some(r) => r.vertex(v),
-            None => m.is_vertex_alive(v).then_some(v),
-        };
-        let mut edge = match (map(a), map(b)) {
+        let (ma, mb) = (map(m, a), map(m, b));
+        let mut edge = match (ma, mb) {
             (Some(a), Some(b)) => m.find_halfedge(a, b).map(|h| h.edge()),
             _ => None,
         };
@@ -5060,7 +5089,27 @@ fn carry_sharp(
             Some(e) => {
                 m.set_sharp(e, true);
             }
-            None => missing += 1,
+            None => match (ma, mb) {
+                (Some(x), Some(y)) if sharp_chain(m, x, y, &old) => {}
+                (Some(_), None) => lost_mid.entry(b.0).or_default().push(a),
+                (None, Some(_)) => lost_mid.entry(a.0).or_default().push(b),
+                _ => missing += 1,
+            },
+        }
+    }
+    for ends in lost_mid.values() {
+        let joined = match ends.as_slice() {
+            [x, y] => match (map(m, *x), map(m, *y)) {
+                (Some(x), Some(y)) => {
+                    m.find_halfedge(x, y).is_some_and(|h| m.is_sharp(h.edge()))
+                        || sharp_chain(m, x, y, &old)
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+        if !joined {
+            missing += ends.len();
         }
     }
     // The lost ones, counted directly (an op that splits an edge may leave
@@ -5072,6 +5121,30 @@ fn carry_sharp(
     Some(format!(
         "{op} dropped {missing} of the {total} sharp edges (their edges are gone or moved; {left} remain); mark them again (mark_sharp, e.g. with angle_deg) to keep those edges hard"
     ))
+}
+
+/// A path of sharp edges from `a` to `b` whose inner vertices are all new
+/// (not in `old`): what an edge split by the op leaves.
+fn sharp_chain(m: &Mesh, a: VertId, b: VertId, old: &[bool]) -> bool {
+    let is_new = |v: VertId| !old.get(v.index()).copied().unwrap_or(false);
+    let mut stack = vec![a];
+    let mut seen = std::collections::HashSet::new();
+    seen.insert(a);
+    while let Some(v) = stack.pop() {
+        for h in m.vertex_outgoing(v) {
+            if !m.is_sharp(h.edge()) {
+                continue;
+            }
+            let w = m.to_vertex(h);
+            if w == b {
+                return true;
+            }
+            if is_new(w) && seen.insert(w) {
+                stack.push(w);
+            }
+        }
+    }
+    false
 }
 
 /// Edges whose two ends are both in `vs`.
