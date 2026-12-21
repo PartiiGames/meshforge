@@ -332,6 +332,29 @@
       "max_warmup": 0
     },
     {
+      "input": {
+        "generator": "terrain",
+        "params": {
+          "n": 512,
+          "size": 2.0,
+          "amp": 0.3
+        }
+      },
+      "op": "bake_ao",
+      "status": "reference",
+      "phase": "parity",
+      "name": "bake_ao_terrain_2k_ref",
+      "op_params": {
+        "size": 2048,
+        "samples": 1024,
+        "distance": 0.5,
+        "margin": 16,
+        "seed": 1
+      },
+      "max_repeat": 1,
+      "max_warmup": 0
+    },
+    {
       "name": "bake_lightmap_room_1k_dn3_s4",
       "board": "denoised_matched_psnr",
       "status": "active",
