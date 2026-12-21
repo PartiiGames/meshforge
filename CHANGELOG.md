@@ -13,6 +13,17 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- **AO bake rows judged again** (bench harness): `bake_ao_terrain_2k` is now
+  judged like the 1k rows, by PSNR against Blender's converged bake of the
+  same input (`bake_ao_terrain_2k_ref` in `cases-bake.json`: 2048², 1024
+  samples, seed 1, `"status": "reference"`, run only when named). One
+  default boat VM (4 vCPU, 4 threads each side, Blender 5.0.1), both
+  references rebuilt in the same job: ours / Blender's PSNR against the
+  reference 35.48 / 35.25 dB (`bake_ao_terrain_1k`), 39.55 / 35.25 dB
+  (`bake_ao_terrain_1k_denoised`, ours 8 samples + denoise), 35.41 / 35.19
+  dB (`bake_ao_terrain_2k`), all within tolerance; the two sides' references
+  agree 58.93 dB (1k, 4096 samples) and 50.13 dB (2k).
+
 - **UV segmentation memory** (`uv::unwrap` auto charts, `uv::lightmap_pack`
   with auto islands): slimmer segmentation tables, the same UVs bit for bit
   (17 UV bench cases compared with main at 1 and 4 threads, native). Face
