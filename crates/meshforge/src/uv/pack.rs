@@ -41,7 +41,8 @@ pub enum PackRotation {
 }
 
 pub(crate) struct PackChart<'a> {
-    pub uv: Vec<V2>,
+    /// The chart's UVs; [`pack`] replaces them with the packed ones.
+    pub uv: &'a mut [V2],
     pub tris: &'a [[u32; 3]],
     /// Boundary edges `[from, to]` (empty: rasterise the triangles).
     pub boundary: &'a [[u32; 2]],
@@ -70,9 +71,9 @@ pub(crate) enum PackEffort {
     FastRaster,
 }
 
+/// What [`pack`] reports; the packed UVs (counter-clockwise = front,
+/// inside `[0, 1]²`) replace each chart's `uv` in place.
 pub(crate) struct PackOutput {
-    /// Final UVs per chart (counter-clockwise = front), inside `[0, 1]²`.
-    pub uvs: Vec<Vec<V2>>,
     /// True if the requested margin could not be honoured.
     pub margin_reduced: bool,
     /// The margin every pair of charts (and every chart and the border)
@@ -157,7 +158,6 @@ pub(crate) fn pack(
     let nc = charts.len();
     if nc == 0 {
         return PackOutput {
-            uvs: Vec::new(),
             margin_reduced: false,
             margin,
             work: 0,
@@ -183,28 +183,28 @@ pub(crate) fn pack(
         } else {
             1.0
         };
-        for p in &mut c.uv {
+        for p in c.uv.iter_mut() {
             p[0] *= s;
             p[1] *= s;
         }
         if rotation == PackRotation::Arbitrary {
             // Rotate by minus the rectangle's angle (no platform trig, so
             // the layout is bit-identical on every target).
-            let [cs, sn] = min_area_rect_dir(&c.uv);
+            let [cs, sn] = min_area_rect_dir(c.uv);
             let sn = -sn;
-            for p in &mut c.uv {
+            for p in c.uv.iter_mut() {
                 *p = [cs * p[0] - sn * p[1], sn * p[0] + cs * p[1]];
             }
         }
         let mut lo = [f64::INFINITY; 2];
         let mut hi = [f64::NEG_INFINITY; 2];
-        for p in &c.uv {
+        for p in c.uv.iter() {
             for k in 0..2 {
                 lo[k] = lo[k].min(p[k]);
                 hi[k] = hi[k].max(p[k]);
             }
         }
-        for p in &mut c.uv {
+        for p in c.uv.iter_mut() {
             p[0] -= lo[0];
             p[1] -= lo[1];
         }
@@ -244,7 +244,7 @@ pub(crate) fn pack(
             let big = sz[0].max(sz[1]);
             if deg && big > cap {
                 let f = cap / big;
-                for p in &mut c.uv {
+                for p in c.uv.iter_mut() {
                     p[0] *= f;
                     p[1] *= f;
                 }
@@ -265,31 +265,23 @@ pub(crate) fn pack(
     if effort == PackEffort::Fast && nc >= BOX_MIN_CHARTS {
         if let Some(l) = super::boxpack::pack_boxes(&size, mu, rotation != PackRotation::None) {
             let s = l.side;
-            let uvs = charts
-                .iter()
-                .zip(&size)
-                .zip(&l.place)
-                .map(|((c, sz), p)| {
-                    c.uv.iter()
-                        .map(|q| {
-                            let q = if p.rot { [sz[1] - q[1], q[0]] } else { *q };
-                            [
-                                ((q[0] + p.x) / s).clamp(0.0, 1.0),
-                                ((q[1] + p.y) / s).clamp(0.0, 1.0),
-                            ]
-                        })
-                        .collect()
-                })
-                .collect();
+            for ((c, sz), p) in charts.iter_mut().zip(&size).zip(&l.place) {
+                for q in c.uv.iter_mut() {
+                    let r = if p.rot { [sz[1] - q[1], q[0]] } else { *q };
+                    *q = [
+                        ((r[0] + p.x) / s).clamp(0.0, 1.0),
+                        ((r[1] + p.y) / s).clamp(0.0, 1.0),
+                    ];
+                }
+            }
             return PackOutput {
-                uvs,
                 margin_reduced: reduced,
                 margin: mu,
                 work: 0,
             };
         }
     }
-    let charts: &[PackChart<'_>] = charts;
+    let shared: &[PackChart<'_>] = charts;
     let rots: &[u8] = if rotation == PackRotation::None {
         &[0]
     } else {
@@ -333,7 +325,7 @@ pub(crate) fn pack(
     let mut found = None;
     for attempt in 0..MARGIN_ATTEMPTS {
         let last = attempt + 1 == MARGIN_ATTEMPTS;
-        let (r, ok, w) = search(charts, k, try_mu, rots, effort, last);
+        let (r, ok, w) = search(shared, k, try_mu, rots, effort, last);
         work += w;
         if ok || try_mu <= 0.0 || last {
             found = r.map(|r| (r, ok, try_mu));
@@ -729,28 +721,27 @@ struct Layout {
     work: u64,
 }
 
-fn finish(charts: &[PackChart<'_>], l: Layout, k: f64, reduced: bool, margin: f64) -> PackOutput {
+fn finish(
+    charts: &mut [PackChart<'_>],
+    l: Layout,
+    k: f64,
+    reduced: bool,
+    margin: f64,
+) -> PackOutput {
     let s = l.side.max(1) as f64;
-    let uvs = charts
-        .iter()
-        .enumerate()
-        .map(|(i, c)| {
-            let (r, x, y) = l.place[i];
-            let (w, h) = (l.dims[i].0 as f64, l.dims[i].1 as f64);
-            c.uv.iter()
-                .map(|p| {
-                    let q = [p[0] * k, p[1] * k];
-                    let q = rotate_cont(q, r, w, h);
-                    [
-                        ((q[0] + x as f64) / s).clamp(0.0, 1.0),
-                        ((q[1] + y as f64) / s).clamp(0.0, 1.0),
-                    ]
-                })
-                .collect()
-        })
-        .collect();
+    for (i, c) in charts.iter_mut().enumerate() {
+        let (r, x, y) = l.place[i];
+        let (w, h) = (l.dims[i].0 as f64, l.dims[i].1 as f64);
+        for p in c.uv.iter_mut() {
+            let q = [p[0] * k, p[1] * k];
+            let q = rotate_cont(q, r, w, h);
+            *p = [
+                ((q[0] + x as f64) / s).clamp(0.0, 1.0),
+                ((q[1] + y as f64) / s).clamp(0.0, 1.0),
+            ];
+        }
+    }
     PackOutput {
-        uvs,
         margin_reduced: reduced,
         margin,
         work: 0,
@@ -772,7 +763,7 @@ fn rotate_cont(q: V2, r: u8, w: f64, h: f64) -> V2 {
 fn raster(c: &PackChart<'_>, k: f64) -> (usize, usize, [Vec<i32>; 4]) {
     let mut wq = 0.0f64;
     let mut hq = 0.0f64;
-    for p in &c.uv {
+    for p in c.uv.iter() {
         wq = wq.max(p[0] * k);
         hq = hq.max(p[1] * k);
     }
@@ -1233,30 +1224,54 @@ mod tests {
         assert!(!(1e-9..=1.0 - 1e-9).contains(&diff), "{got}");
     }
 
-    fn square(at: V2, s: f64) -> PackChart<'static> {
-        PackChart {
-            uv: vec![
+    /// A square chart's UVs and 3D area.
+    fn square(at: V2, s: f64) -> (Vec<V2>, f64) {
+        (
+            vec![
                 at,
                 [at[0] + s, at[1]],
                 [at[0] + s, at[1] + s],
                 [at[0], at[1] + s],
             ],
-            tris: &[[0, 1, 2], [0, 2, 3]],
-            boundary: &[[0, 1], [1, 2], [2, 3], [3, 0]],
-            area3d: s * s,
-        }
+            s * s,
+        )
+    }
+
+    /// Pack charts over these UVs (one-triangle charts if `tri`, else
+    /// squares); the packed UVs replace `uvs`.
+    fn pack_uvs(
+        uvs: &mut [(Vec<V2>, f64)],
+        tri: bool,
+        margin: f64,
+        effort: PackEffort,
+    ) -> PackOutput {
+        let (tris, boundary): (&[[u32; 3]], &[[u32; 2]]) = if tri {
+            (&[[0, 1, 2]], &[[0, 1], [1, 2], [2, 0]])
+        } else {
+            (&[[0, 1, 2], [0, 2, 3]], &[[0, 1], [1, 2], [2, 3], [3, 0]])
+        };
+        let mut cs: Vec<PackChart> = uvs
+            .iter_mut()
+            .map(|(uv, a)| PackChart {
+                uv,
+                tris,
+                boundary,
+                area3d: *a,
+            })
+            .collect();
+        pack(&mut cs, margin, PackRotation::Arbitrary, effort)
     }
 
     #[test]
     fn packs_squares_with_margin() {
-        let mut cs: Vec<PackChart> = (0..20)
+        let mut uvs: Vec<(Vec<V2>, f64)> = (0..20)
             .map(|i| square([0.0, 0.0], 1.0 + (i % 3) as f64))
             .collect();
-        let out = pack(&mut cs, 0.01, PackRotation::Arbitrary, PackEffort::Full);
+        let out = pack_uvs(&mut uvs, false, 0.01, PackEffort::Full);
         assert!(!out.margin_reduced);
-        let boxes: Vec<[f64; 4]> = out
-            .uvs
+        let boxes: Vec<[f64; 4]> = uvs
             .iter()
+            .map(|(u, _)| u)
             .map(|u| {
                 let mut b = [
                     f64::INFINITY,
@@ -1295,7 +1310,7 @@ mod tests {
     }
 
     /// `n` one-triangle charts of mixed size and shape (counter-clockwise).
-    fn triangles(n: usize) -> Vec<PackChart<'static>> {
+    fn triangles(n: usize) -> Vec<(Vec<V2>, f64)> {
         let mut seed = 7u64;
         let mut rnd = move || {
             seed = seed
@@ -1315,12 +1330,7 @@ mod tests {
                     uv.swap(1, 2);
                 }
                 let area3d = 0.5 * orient2(uv[0], uv[1], uv[2]);
-                PackChart {
-                    uv,
-                    tris: &[[0, 1, 2]],
-                    boundary: &[[0, 1], [1, 2], [2, 0]],
-                    area3d,
-                }
+                (uv, area3d)
             })
             .collect()
     }
@@ -1333,12 +1343,12 @@ mod tests {
         // at any margin, and a margin this packer cannot keep is lowered up front.
         let work = |n: usize, margin: f64, effort: PackEffort| {
             let mut cs = triangles(n);
-            let out = pack(&mut cs, margin, PackRotation::Arbitrary, effort);
+            let out = pack_uvs(&mut cs, true, margin, effort);
             assert_eq!(out.margin_reduced, out.margin < margin);
             if margin >= max_margin(n) {
                 assert!(out.margin_reduced && out.margin <= fallback_margin(n));
             }
-            for u in &out.uvs {
+            for (u, _) in &cs {
                 for p in u {
                     assert!(p.iter().all(|x| (0.0..=1.0).contains(x)));
                 }
@@ -1401,14 +1411,15 @@ mod tests {
             let boundary: Vec<[u32; 2]> = (0..n as u32)
                 .map(|i| [1 + i, 1 + (i + 1) % n as u32])
                 .collect();
+            let mut uv2 = uv.clone();
             let with_b = PackChart {
-                uv: uv.clone(),
+                uv: &mut uv2,
                 tris: &tris,
                 boundary: &boundary,
                 area3d: 1.0,
             };
             let without = PackChart {
-                uv,
+                uv: &mut uv,
                 tris: &tris,
                 boundary: &[],
                 area3d: 1.0,

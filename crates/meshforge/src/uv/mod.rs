@@ -1124,17 +1124,20 @@ fn finish(
     let (mut done, fixed): (Vec<(ChartMesh, Vec<V2>)>, Vec<bool>) = both.into_iter().unzip();
     report.pinned_charts = fixed.iter().filter(|&&f| f).count();
 
-    // The packer takes each free chart's UVs (replaced by `packed.uvs`) and
-    // borrows its triangles and boundary; pinned charts stay where they are.
+    // The packer replaces each free chart's UVs in place and borrows its
+    // triangles and boundary; pinned charts stay where they are.
     let mut pcs: Vec<pack::PackChart> = done
         .iter_mut()
         .zip(&fixed)
         .filter(|(_, &f)| !f)
-        .map(|((cm, uv), _)| pack::PackChart {
-            uv: std::mem::take(uv),
-            tris: &cm.tris,
-            boundary: &cm.boundary,
-            area3d: cm.area3d(),
+        .map(|((cm, uv), _)| {
+            let cm: &ChartMesh = cm;
+            pack::PackChart {
+                uv,
+                tris: &cm.tris,
+                boundary: &cm.boundary,
+                area3d: cm.area3d(),
+            }
         })
         .collect();
     let effort = if opts.charts == ChartMode::Project {
@@ -1166,7 +1169,6 @@ fn finish(
     let n_free = pcs.len();
     let packed = if n_free == 0 {
         pack::PackOutput {
-            uvs: Vec::new(),
             margin_reduced: false,
             margin: opts.margin as f64,
             work: 0,
@@ -1175,19 +1177,8 @@ fn finish(
         pack::pack(&mut pcs, opts.margin as f64, opts.rotation, effort)
     };
     drop(pcs);
-    // Final UVs per chart: packed for free charts, as pinned otherwise.
-    let mut free_uvs = packed.uvs.into_iter();
-    let uvs: Vec<Vec<V2>> = done
-        .iter_mut()
-        .zip(&fixed)
-        .map(|((_, uv), &f)| {
-            if f {
-                std::mem::take(uv)
-            } else {
-                free_uvs.next().expect("one packed layout per free chart")
-            }
-        })
-        .collect();
+    // Final UVs per chart (`done[i].1`): packed for free charts, as pinned
+    // otherwise.
     if packed.margin_reduced {
         let n = n_free;
         // Floored, so the printed margin is one the layout keeps.
@@ -1202,8 +1193,7 @@ fn finish(
     // values, and UV area.
     let idx: Vec<usize> = (0..done.len()).collect();
     let per_chart: Vec<(usize, f64)> = par_map(&idx, |&i| {
-        let cm = &done[i].0;
-        let uv = &uvs[i];
+        let (cm, uv) = &done[i];
         let mut flipped = 0;
         for t in &cm.tris {
             let q = t.map(|w| {
@@ -1243,7 +1233,7 @@ fn finish(
         .attr(AttrDomain::Corner, &opts.layer)
         .and_then(|a| a.as_vec2())
         .map_or_else(|| vec![[0.0; 2]; mesh.halfedge_slots()], |old| old.to_vec());
-    for ((cm, _), uv) in done.into_iter().zip(uvs) {
+    for (cm, uv) in done {
         for (h, w) in cm.corners {
             let p = uv[w as usize];
             out[h as usize] = [p[0] as f32, (1.0 - p[1]) as f32];

@@ -78,7 +78,7 @@ fn faces_pack(
 ) -> Result<LightmapReport, UvError> {
     use super::geom::*;
     use super::pack;
-    use crate::attr::{AttrDomain, AttrKind};
+    use crate::attr::{AttrData, AttrDomain, AttrKind};
     if opts.layer.is_empty() {
         return Err(UvError::InvalidOption("layer name is empty".into()));
     }
@@ -87,111 +87,127 @@ fn faces_pack(
             return Err(UvError::LayerKind(opts.layer.clone()));
         }
     }
-    struct Flat {
-        corners: Vec<crate::handles::HalfEdgeId>,
-        uv: Vec<V2>,
-        tris: Vec<[u32; 3]>,
-        boundary: Vec<[u32; 2]>,
-        area3d: f64,
-    }
-    let flat: Vec<Flat> = mesh
-        .faces()
-        .map(|f| {
-            let corners: Vec<_> = mesh.face_halfedges(f).collect();
-            let pts: Vec<V3> = corners
-                .iter()
-                .map(|&h| v3(mesh.position(mesh.from_vertex(h))))
-                .collect();
-            let nw = mesh.face_newell(f);
-            let n = norm3([nw[0] as f64, nw[1] as f64, nw[2] as f64]);
-            // Basis: x along the first edge (in the plane), y = n x x.
-            let e0 = sub3(pts[1 % pts.len()], pts[0]);
-            let mut x = sub3(e0, scale3(n, dot3(e0, n)));
-            if len3(x) == 0.0 {
-                x = cross3(
-                    n,
-                    if n[0].abs() < 0.9 {
-                        [1.0, 0.0, 0.0]
-                    } else {
-                        [0.0, 1.0, 0.0]
-                    },
-                );
-            }
-            let x = norm3(x);
-            let y = cross3(n, x);
-            let uv: Vec<V2> = pts
-                .iter()
-                .map(|p| {
-                    let d = sub3(*p, pts[0]);
-                    [dot3(d, x), dot3(d, y)]
-                })
-                .collect();
-            let k = uv.len() as u32;
-            let tris: Vec<[u32; 3]> = (1..k.saturating_sub(1)).map(|i| [0, i, i + 1]).collect();
-            let boundary: Vec<[u32; 2]> = (0..k).map(|i| [i, (i + 1) % k]).collect();
-            let area3d = tris
-                .iter()
-                .map(|t| {
+    // Every live face laid flat, in `mesh.faces()` order, in flat arrays
+    // (one chart per face, often tens of thousands: no allocation per
+    // face): face `j`'s corner UVs are `uv[start[j]..start[j + 1]]`, in
+    // `face_halfedges` order, triangulated as a fan from corner 0.
+    let n_live = mesh.num_faces();
+    let mut start: Vec<u32> = Vec::with_capacity(n_live + 1);
+    let mut uv: Vec<V2> = Vec::new();
+    let mut area3d: Vec<f64> = Vec::with_capacity(n_live);
+    let mut pts: Vec<V3> = Vec::new();
+    start.push(0);
+    for f in mesh.faces() {
+        pts.clear();
+        pts.extend(
+            mesh.face_halfedges(f)
+                .map(|h| v3(mesh.position(mesh.from_vertex(h)))),
+        );
+        let nw = mesh.face_newell(f);
+        let n = norm3([nw[0] as f64, nw[1] as f64, nw[2] as f64]);
+        // Basis: x along the first edge (in the plane), y = n x x.
+        let e0 = sub3(pts[1 % pts.len()], pts[0]);
+        let mut x = sub3(e0, scale3(n, dot3(e0, n)));
+        if len3(x) == 0.0 {
+            x = cross3(
+                n,
+                if n[0].abs() < 0.9 {
+                    [1.0, 0.0, 0.0]
+                } else {
+                    [0.0, 1.0, 0.0]
+                },
+            );
+        }
+        let x = norm3(x);
+        let y = cross3(n, x);
+        uv.extend(pts.iter().map(|p| {
+            let d = sub3(*p, pts[0]);
+            [dot3(d, x), dot3(d, y)]
+        }));
+        start.push(uv.len() as u32);
+        let k = pts.len() as u32;
+        area3d.push(
+            (1..k.saturating_sub(1))
+                .map(|i| {
+                    let t = [0, i, i + 1];
                     0.5 * len3(cross3(
                         sub3(pts[t[1] as usize], pts[t[0] as usize]),
                         sub3(pts[t[2] as usize], pts[t[0] as usize]),
                     ))
                 })
-                .sum();
-            Flat {
-                corners,
-                uv,
-                tris,
-                boundary,
-                area3d,
-            }
-        })
+                .sum(),
+        );
+    }
+    drop(pts);
+    // The fan triangles of a k-gon are the first k - 2 of the largest
+    // face's; its boundary (closing edge last) is shared per corner count.
+    let max_k = start.windows(2).map(|w| w[1] - w[0]).max().unwrap_or(0);
+    let fan: Vec<[u32; 3]> = (1..max_k.saturating_sub(1))
+        .map(|i| [0, i, i + 1])
         .collect();
+    let mut rings: Vec<(u32, Vec<[u32; 2]>)> = Vec::new();
+    for w in start.windows(2) {
+        let k = w[1] - w[0];
+        if !rings.iter().any(|r| r.0 == k) {
+            rings.push((k, (0..k).map(|i| [i, (i + 1) % k]).collect()));
+        }
+    }
+    let shape = |k: u32| -> (&[[u32; 3]], &[[u32; 2]]) {
+        let ring = &rings
+            .iter()
+            .find(|r| r.0 == k)
+            .expect("every corner count")
+            .1;
+        (&fan[..k.saturating_sub(2) as usize], ring)
+    };
     let mut report = UnwrapReport {
-        charts: flat.len(),
+        charts: n_live,
         margin: margin as f64,
         ..Default::default()
     };
-    let mut writes: Vec<(crate::handles::HalfEdgeId, [f32; 2])> = Vec::new();
-    if !flat.is_empty() {
-        let mut pcs: Vec<pack::PackChart> = flat
-            .iter()
-            .map(|c| pack::PackChart {
-                uv: c.uv.clone(),
-                tris: &c.tris,
-                boundary: &c.boundary,
-                area3d: c.area3d,
-            })
-            .collect();
+    if n_live > 0 {
+        let mut pcs: Vec<pack::PackChart> = Vec::with_capacity(n_live);
+        let mut rest: &mut [V2] = &mut uv;
+        for (w, &a) in start.windows(2).zip(&area3d) {
+            let k = w[1] - w[0];
+            let (c, r) = std::mem::take(&mut rest).split_at_mut(k as usize);
+            rest = r;
+            let (tris, boundary) = shape(k);
+            pcs.push(pack::PackChart {
+                uv: c,
+                tris,
+                boundary,
+                area3d: a,
+            });
+        }
         let out = pack::pack(
             &mut pcs,
             margin as f64,
             PackRotation::Arbitrary,
             pack::PackEffort::Fast,
         );
+        drop(pcs);
         report.margin = out.margin;
         if out.margin_reduced {
             report.warnings.push(format!(
                 "margin {margin} is too wide for {} one-face charts; packed with margin {:.5} instead",
-                flat.len(),
-                out.margin
+                n_live, out.margin
             ));
         }
         // A non-planar face laid flat can fold: count its flipped
         // triangles (the mesh's triangulation, as `measure` and `finish`
         // count them).
-        let (mut tri, mut scratch) = (Vec::new(), Vec::new());
-        for (c, puv) in flat.iter().zip(&out.uvs) {
-            let Some(f) = c.corners.first().and_then(|&h| mesh.face(h)) else {
-                continue;
-            };
+        let (mut tri, mut scratch, mut corners) = (Vec::new(), Vec::new(), Vec::new());
+        for (f, w) in mesh.faces().zip(start.windows(2)) {
+            let puv = &uv[w[0] as usize..w[1] as usize];
+            corners.clear();
+            corners.extend(mesh.face_halfedges(f));
             tri.clear();
             mesh.triangulate_face_into(f, &mut tri, &mut scratch);
             // Through the stored f32 (v down) and back, as `finish` does,
             // so the count matches what `measure` reads.
             let at = |h: crate::handles::HalfEdgeId| -> V2 {
-                let p = c
-                    .corners
+                let p = corners
                     .iter()
                     .position(|&k| k == h)
                     .map(|i| puv[i])
@@ -213,26 +229,32 @@ fn faces_pack(
                 .warnings
                 .push(format!("{} triangles flipped", report.flipped));
         }
-        for (c, puv) in flat.iter().zip(&out.uvs) {
-            report.pack_efficiency += c
-                .tris
+        for w in start.windows(2) {
+            let puv = &uv[w[0] as usize..w[1] as usize];
+            report.pack_efficiency += shape(w[1] - w[0])
+                .0
                 .iter()
                 .map(|t| {
                     0.5 * orient2(puv[t[0] as usize], puv[t[1] as usize], puv[t[2] as usize]).abs()
                 })
                 .sum::<f64>();
-            for (&h, p) in c.corners.iter().zip(puv) {
-                writes.push((h, [p[0] as f32, (1.0 - p[1]) as f32]));
-            }
         }
     }
-    let data = mesh
-        .add_attr(AttrDomain::Corner, &opts.layer, AttrKind::Vec2)
-        .as_vec2_mut()
-        .expect("Vec2 layer");
-    for (h, p) in writes {
-        data[h.index()] = p;
+    // The layer's values are moved out while the mesh is read (the layer
+    // keeps its place among the corner layers).
+    let slot = mesh.add_attr(AttrDomain::Corner, &opts.layer, AttrKind::Vec2);
+    let AttrData::Vec2(mut data) = std::mem::replace(slot, AttrData::Vec2(Vec::new())) else {
+        unreachable!("add_attr made a Vec2 layer")
+    };
+    for (f, w) in mesh.faces().zip(start.windows(2)) {
+        let puv = &uv[w[0] as usize..w[1] as usize];
+        for (h, p) in mesh.face_halfedges(f).zip(puv) {
+            data[h.index()] = [p[0] as f32, (1.0 - p[1]) as f32];
+        }
     }
+    *mesh
+        .attr_mut(AttrDomain::Corner, &opts.layer)
+        .expect("added above") = AttrData::Vec2(data);
     let padding_px = report.margin * opts.resolution as f64;
     Ok(LightmapReport {
         unwrap: report,

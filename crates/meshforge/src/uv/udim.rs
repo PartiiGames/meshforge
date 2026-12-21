@@ -178,11 +178,19 @@ pub fn pack_udim(mesh: &mut Mesh, opts: &UdimOptions) -> Result<UdimReport, UvEr
                     .sum()
             })
             .collect();
-        let run = |members: &[usize], margin: f64| -> pack::PackOutput {
+        // A packed tile: what `pack` reports and the members' packed UVs.
+        struct Tile {
+            margin_reduced: bool,
+            margin: f64,
+            uvs: Vec<Vec<V2>>,
+        }
+        let run = |members: &[usize], margin: f64| -> Tile {
+            let mut uvs: Vec<Vec<V2>> = members.iter().map(|&i| wuv[i].clone()).collect();
             let mut pcs: Vec<pack::PackChart> = members
                 .iter()
-                .map(|&i| pack::PackChart {
-                    uv: wuv[i].clone(),
+                .zip(&mut uvs)
+                .map(|(&i, uv)| pack::PackChart {
+                    uv,
                     tris: &charts[i].tris,
                     boundary: &charts[i].boundary,
                     area3d: a_uv[i],
@@ -193,11 +201,17 @@ pub fn pack_udim(mesh: &mut Mesh, opts: &UdimOptions) -> Result<UdimReport, UvEr
             } else {
                 pack::PackEffort::Thorough
             };
-            pack::pack(&mut pcs, margin, opts.rotation, effort)
+            let out = pack::pack(&mut pcs, margin, opts.rotation, effort);
+            drop(pcs);
+            Tile {
+                margin_reduced: out.margin_reduced,
+                margin: out.margin,
+                uvs,
+            }
         };
         // UV area of a packed tile, and its scale (packed UV size over the
         // islands' size before; infinite when there is no area to measure).
-        let uv_area = |members: &[usize], out: &pack::PackOutput| -> f64 {
+        let uv_area = |members: &[usize], out: &Tile| -> f64 {
             members
                 .iter()
                 .zip(&out.uvs)
@@ -217,7 +231,7 @@ pub fn pack_udim(mesh: &mut Mesh, opts: &UdimOptions) -> Result<UdimReport, UvEr
                 })
                 .sum()
         };
-        let density = |members: &[usize], out: &pack::PackOutput| -> f64 {
+        let density = |members: &[usize], out: &Tile| -> f64 {
             let a0: f64 = members.iter().map(|&i| a_uv[i]).sum();
             let auv = uv_area(members, out);
             if a0 > 0.0 && auv > 0.0 {
@@ -233,7 +247,7 @@ pub fn pack_udim(mesh: &mut Mesh, opts: &UdimOptions) -> Result<UdimReport, UvEr
         // repacked with the margin divided by f first, and that layout is
         // used when it still reaches the shared density.
         let margin = opts.margin as f64;
-        let first: Vec<pack::PackOutput> = members_of.iter().map(|ms| run(ms, margin)).collect();
+        let first: Vec<Tile> = members_of.iter().map(|ms| run(ms, margin)).collect();
         let dens: Vec<f64> = members_of
             .iter()
             .zip(&first)
