@@ -181,6 +181,31 @@ fn edit_wave2_hash() -> u64 {
     h
 }
 
+#[cfg(all(feature = "command", feature = "boolean"))]
+/// Live boolean modifiers (operands by name, with their own modifiers,
+/// moved after the modifier was added) on cubes and an ico sphere:
+/// FNV-1a 64 over the evaluated positions as f32 bits.
+fn modifiers_boolean_hash() -> u64 {
+    let batch = r#"[{"op":"create_primitive","kind":"cube","name":"plate","size":[2,0.4,1]},{"op":"create_primitive","kind":"cube","name":"slot","size":[0.2,1,0.4],"center":[-0.6,0,0]},{"op":"add_modifier","object":"slot","modifier":{"type":"array","count":4,"offset":[0.4,0,0]}},{"op":"set_modifiers","object":"plate","modifiers":[{"type":"bevel","width":0.05,"segments":2,"angle_deg":30},{"type":"boolean","with":"slot","mode":"difference"},{"type":"subdivide","levels":1}]},{"op":"create_primitive","kind":"cube","name":"u","center":[1.5,2,0]},{"op":"create_primitive","kind":"ico_sphere","name":"ball","subdivisions":2,"center":[2,2.3,0.2]},{"op":"set_modifiers","object":"u","modifiers":[{"type":"boolean","with":"ball","mode":"union"},{"type":"mirror","axis":"x"},{"type":"subdivide","levels":1}]},{"op":"transform","object":"slot","target":"object","translate":[0.05,0,0.1]},{"op":"transform","object":"ball","target":"object","translate":[0,0,-0.1]}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for name in ["plate", "u"] {
+        let o = s.object(name).unwrap();
+        let info = o.modifiers_info();
+        assert!(
+            info.stages.iter().all(|st| st.error.is_none()),
+            "{name}: {:?}",
+            info.stages
+        );
+        for x in s.preview_buffers(name, false).unwrap().positions {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+    }
+    h
+}
+
 /// A 25x25 grid dropped onto a box and another hung from two corners
 /// (`cloth_simulate`, trig-free inputs):
 /// FNV-1a 64 over the cloth's positions as f32 bits. The solver uses libm
@@ -545,6 +570,11 @@ fn cases() -> Vec<Case> {
         name: "edit/wave2".to_string(),
         run: Box::new(edit_wave2_hash),
     });
+    #[cfg(all(feature = "command", feature = "boolean"))]
+    v.push(Case {
+        name: "modifiers/boolean".to_string(),
+        run: Box::new(modifiers_boolean_hash),
+    });
 
     // Synthetic: a two-bone bent arm, a three-bone twist limb, a sphere on
     // a short chain (heat with a lot of ties), a jittered grid.
@@ -788,6 +818,9 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // dissolve): native and wasm32 (boat bx_p3caqk23 at 33ca100), with and
     // without rayon.
     ("edit/ops", 0x855cd7057845b523, 0x855cd7057845b523),
+    // Live boolean modifiers (bevel, boolean with an arrayed operand,
+    // subdivide; union, mirror, subdivide), operands moved after adding.
+    ("modifiers/boolean", 0, 0),
 ];
 
 fn expected(name: &str) -> Option<u64> {

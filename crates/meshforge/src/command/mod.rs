@@ -101,6 +101,8 @@ mod tests_edit_b;
 mod tests_followups;
 #[cfg(test)]
 mod tests_modifiers;
+#[cfg(all(test, feature = "boolean"))]
+mod tests_mod_boolean;
 #[cfg(test)]
 mod tests_normals;
 #[cfg(test)]
@@ -127,6 +129,7 @@ mod tests_text;
 mod tests_uv_edit;
 #[cfg(test)]
 mod tests_texture;
+mod operands;
 mod texgen_cmd;
 #[cfg(all(test, feature = "bake"))]
 mod tests_bake;
@@ -416,51 +419,6 @@ fn saved_bytes(s: &Saved) -> usize {
         Saved::Actions(a) => a.iter().map(SessionAction::approx_bytes).sum::<usize>() + 64,
         Saved::Scene { bytes, .. } => *bytes,
         Saved::Rename { from, to, copied } => from.len() + to.len() + 64 + copied,
-    }
-}
-
-/// A boolean cutter's faces with no material (`-1`, or no material layer)
-/// take the target's most used material, so a drilled hole's walls match
-/// the object it was drilled into. Faces with their own material keep it.
-/// The cutter object itself is not changed (this runs on a copy).
-#[cfg(feature = "boolean")]
-fn cutter_takes_target_material(target: &Mesh, cutter: &mut Mesh) {
-    use crate::attr::MATERIAL;
-    let Some(t) = target
-        .attr(AttrDomain::Face, MATERIAL)
-        .and_then(|a| a.as_i32())
-    else {
-        return;
-    };
-    let mut tally: Vec<(i32, usize)> = Vec::new();
-    for f in target.faces() {
-        let m = t[f.raw() as usize];
-        if m < 0 {
-            continue;
-        }
-        match tally.iter_mut().find(|(k, _)| *k == m) {
-            Some((_, n)) => *n += 1,
-            None => tally.push((m, 1)),
-        }
-    }
-    // Most used; ties go to the lowest material index.
-    let Some(&(main, _)) = tally
-        .iter()
-        .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))
-    else {
-        return;
-    };
-    let n = cutter.face_slots();
-    if cutter.attr(AttrDomain::Face, MATERIAL).is_none() {
-        let _ = cutter.set_attr(AttrDomain::Face, MATERIAL, AttrData::I32(vec![-1; n]));
-    }
-    if let Some(layer) = cutter
-        .attr_mut(AttrDomain::Face, MATERIAL)
-        .and_then(|a| a.as_i32_mut())
-    {
-        for m in layer.iter_mut().filter(|m| **m < 0) {
-            *m = main;
-        }
     }
 }
 
@@ -1100,10 +1058,16 @@ impl Session {
                 self.check_budget(&cmd)?;
                 let mut tx = Vec::new();
                 let op = cmd.op_name();
-                match self
-                    .dispatch(cmd, &mut tx)
-                    .and_then(|r| self.check_coordinates(op, &tx).map(|()| r))
-                {
+                // Boolean modifier operands are rebound before the
+                // coordinate check reads evaluated meshes.
+                match self.dispatch(cmd, &mut tx).and_then(|mut r| {
+                    for n in self.bind_operands() {
+                        if !r.changed_objects.contains(&n) {
+                            r.changed_objects.push(n);
+                        }
+                    }
+                    self.check_coordinates(op, &tx).map(|()| r)
+                }) {
                     Ok(r) => {
                         if !tx.is_empty() {
                             self.push_undo(label, tx);
@@ -1114,6 +1078,7 @@ impl Session {
                         for item in tx.into_iter().rev() {
                             self.swap(item);
                         }
+                        self.bind_operands();
                         return Err(e);
                     }
                 }
@@ -1472,6 +1437,11 @@ impl Session {
             res.warnings
                 .push(format!("only {available} step(s) could be {action}ne"));
         }
+        for n in self.bind_operands() {
+            if !res.changed_objects.contains(&n) {
+                res.changed_objects.push(n);
+            }
+        }
         for n in &res.changed_objects {
             if self.find(n).is_none() {
                 res.deleted_objects.push(n.clone());
@@ -1574,11 +1544,13 @@ impl Session {
                 .any(|c| c.objects.iter().any(|a| Arc::ptr_eq(a, o)))
     }
 
-    /// `rename_object`: only the name changes. Nothing else in a session
-    /// holds an object's name: modifiers, materials, tags, selections and
-    /// skins live on the object itself, a skin names its skeleton (not the
-    /// other way round), and ops that take a second object (`boolean`'s
-    /// `with`, `transfer_weights`' `from`, `join`) read it when they run.
+    /// `rename_object`: the name changes, and so does every `boolean`
+    /// modifier's `with` that named it (the one place another object holds
+    /// a name; recorded for undo). Materials, tags, selections and skins
+    /// live on the object itself, a skin names its skeleton (not the other
+    /// way round), and ops that take a second object (the `boolean`
+    /// command's `with`, `transfer_weights`' `from`, `join`) read it when
+    /// they run.
     /// Checkpoints keep the name the object had when they were made (a
     /// `restore` brings that name back), and older undo steps are reached
     /// only after this rename is undone.
@@ -1608,6 +1580,8 @@ impl Session {
             to: name.clone(),
             copied,
         });
+        // Boolean modifiers follow their operand.
+        self.rename_operands(tx, &object, &name);
         let mut res = self.base_result(op, idx);
         // Under the old name the object is gone, under the new one it is
         // new: a viewer drops the old mesh and draws the new one.
@@ -1896,6 +1870,8 @@ impl Session {
     }
 
     fn modifier_result(&self, op: &str, idx: usize) -> CommandResult {
+        // A new or changed boolean entry reads its operand now.
+        self.bind_operands();
         let o = &self.objects[idx];
         let mut res = self.base_result(op, idx);
         res.changed_objects = vec![o.name.clone()];
@@ -2333,6 +2309,7 @@ impl Session {
                 Ok(CommandResult {
                     op: op.into(),
                     object: Some(object.clone()),
+                    warnings: self.operand_users(&object),
                     deleted_objects: vec![object.clone()],
                     changed_objects: vec![object],
                     ..Default::default()
@@ -2630,7 +2607,7 @@ impl Session {
                 let idx = self.require(&object)?;
                 let widx = self.require(&with)?;
                 let mut other = self.objects[widx].mesh.clone();
-                cutter_takes_target_material(&self.objects[idx].mesh, &mut other);
+                crate::ops::boolean::cutter_takes_target_material(&self.objects[idx].mesh, &mut other);
                 tags::mark_cutter(&mut other, mode);
                 let other_generated = self.objects[widx].uv0_generated;
                 let limit = usize::try_from(self.max_faces()).unwrap_or(usize::MAX);
@@ -2889,6 +2866,17 @@ impl Session {
                         format!("{at} is past the end of the stack ({n} modifiers)"),
                     ));
                 }
+                {
+                    let mut st = self.objects[idx].modifiers.entries().to_vec();
+                    st.insert(at, modifier.clone());
+                    self.check_boolean_entries(idx, &st, &|k| {
+                        if k == at {
+                            "modifier".into()
+                        } else {
+                            format!("modifiers[{k}]")
+                        }
+                    })?;
+                }
                 self.save_modifiers(tx, idx);
                 self.obj_mut(idx)
                     .modifiers
@@ -2944,6 +2932,16 @@ impl Session {
                         },
                         e => e,
                     })?;
+                    let mut st = self.objects[idx].modifiers.entries().to_vec();
+                    st[index] = m.clone();
+                    let key = if partial { "set" } else { "modifier" };
+                    self.check_boolean_entries(idx, &st, &|k| {
+                        if k == index {
+                            key.into()
+                        } else {
+                            format!("modifiers[{k}]")
+                        }
+                    })?;
                 }
                 self.save_modifiers(tx, idx);
                 let e = &mut self.obj_mut(idx).modifiers.entries_mut()[index];
@@ -2988,6 +2986,7 @@ impl Session {
                         e => e,
                     })?;
                 }
+                self.check_boolean_entries(idx, &modifiers, &|k| format!("modifiers[{k}]"))?;
                 self.save_modifiers(tx, idx);
                 *self.obj_mut(idx).modifiers.entries_mut() = modifiers;
                 Ok(self.modifier_result(op, idx))

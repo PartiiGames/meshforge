@@ -673,7 +673,7 @@ impl Session {
                 let o = self.object(object)?;
                 let mut st = o.modifiers.entries().to_vec();
                 st.insert(index.unwrap_or(st.len()).min(st.len()), modifier.clone());
-                Some(stack_prediction(&o.mesh, &st))
+                Some(self.stack_prediction(&o.mesh, &st))
             }
             Command::SetModifier {
                 object,
@@ -693,11 +693,11 @@ impl Session {
                 if let Some(b) = enabled {
                     e.enabled = *b;
                 }
-                Some(stack_prediction(&o.mesh, &st))
+                Some(self.stack_prediction(&o.mesh, &st))
             }
             Command::SetModifiers { object, modifiers } => {
                 let o = self.object(object)?;
-                Some(stack_prediction(&o.mesh, modifiers))
+                Some(self.stack_prediction(&o.mesh, modifiers))
             }
             Command::ApplyModifier { object, index, all } => {
                 let o = self.object(object)?;
@@ -707,7 +707,7 @@ impl Session {
                 } else {
                     st.get(index.unwrap_or(0)).cloned().into_iter().collect()
                 };
-                Some(stack_prediction(&o.mesh, &sel))
+                Some(self.stack_prediction(&o.mesh, &sel))
             }
             Command::RemoveModifier { .. } | Command::MoveModifier { .. } => None,
             // Checked in dispatch after base64 decoding, before mesh decoding.
@@ -812,7 +812,7 @@ impl Session {
                 let o = self.object(object)?;
                 let look = super::cloth_cmd::cloth_look(l).ok()?;
                 let st = super::cloth_cmd::look_stack(o.modifiers.entries(), &look);
-                Some(stack_prediction(&o.mesh, &st))
+                Some(self.stack_prediction(&o.mesh, &st))
             }
             // Cloth moves vertices only; its work is bounded by
             // `check_cloth_work` (cloth_cmd.rs) instead.
@@ -1175,13 +1175,46 @@ impl Session {
         Ok(())
     }
 
+    /// Estimated faces after the enabled modifiers of `stack` run on `m`:
+    /// each stage's growth factor on the base mesh, chained (an estimate;
+    /// stages see the base mesh, not their real input). A boolean stage
+    /// reads its operand's evaluated mesh from the session.
+    fn stack_prediction(&self, m: &Mesh, stack: &[crate::modifiers::ModifierEntry]) -> Prediction {
+        use crate::modifiers::{Modifier, ModifierKind};
+        let base = (m.num_faces() as u64).max(1);
+        let mut f = m.num_faces() as u64;
+        for e in stack
+            .iter()
+            .filter(|e| e.enabled && e.kind.validate().is_ok())
+        {
+            let p = match &e.kind {
+                ModifierKind::Boolean { with, .. } => self
+                    .operand_mesh(with)
+                    .map(|b| crate::modifiers::predict_boolean_faces(m, &b)),
+                k => k.predict_faces(m),
+            };
+            if let Some(p) = p {
+                let g = p as u64;
+                f = if g >= base {
+                    f.saturating_mul(g / base)
+                        .saturating_add(f.saturating_mul(g % base) / base)
+                } else {
+                    f
+                };
+            }
+        }
+        Prediction::grow(m, f)
+            .field("modifier")
+            .hint("lower the modifier's segments/count/levels, or disable it")
+    }
+
     /// Faces of one object for the session total: its own faces, or the
     /// predicted size of its evaluated modifier stack.
     fn object_total_faces(&self, o: &super::SessionObject) -> u64 {
         if o.modifiers.is_empty() {
             o.mesh.num_faces() as u64
         } else {
-            stack_prediction(&o.mesh, o.modifiers.entries()).faces
+            self.stack_prediction(&o.mesh, o.modifiers.entries()).faces
         }
     }
 
@@ -1363,32 +1396,6 @@ impl Session {
         }
         Ok(())
     }
-}
-
-/// Estimated faces after the enabled modifiers of `stack` run on `m`: each
-/// stage's growth factor on the base mesh, chained (an estimate; stages see
-/// the base mesh, not their real input).
-fn stack_prediction(m: &Mesh, stack: &[crate::modifiers::ModifierEntry]) -> Prediction {
-    use crate::modifiers::Modifier;
-    let base = (m.num_faces() as u64).max(1);
-    let mut f = m.num_faces() as u64;
-    for e in stack
-        .iter()
-        .filter(|e| e.enabled && e.kind.validate().is_ok())
-    {
-        if let Some(p) = e.kind.predict_faces(m) {
-            let g = p as u64;
-            f = if g >= base {
-                f.saturating_mul(g / base)
-                    .saturating_add(f.saturating_mul(g % base) / base)
-            } else {
-                f
-            };
-        }
-    }
-    Prediction::grow(m, f)
-        .field("modifier")
-        .hint("lower the modifier's segments/count/levels, or disable it")
 }
 
 /// Faces after cutting `cuts` loops through each ring of `reps` (one edge

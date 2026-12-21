@@ -3457,6 +3457,12 @@ import edit_b_bench  # noqa: E402
 OPS.update(edit_b_bench.OPS)
 GENERATORS.update(edit_b_bench.GENERATORS)
 
+# Modifier-stack rows (bench-blender/modstack_bench.py).
+import modstack_bench  # noqa: E402
+
+OPS.update(modstack_bench.OPS)
+GENERATORS.update(modstack_bench.GENERATORS)
+
 
 # --------------------------------------------------------------------------
 # Driver

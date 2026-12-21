@@ -831,7 +831,41 @@ optional <code>"enabled"</code> (default true):</p>
 <tr><td><code>transform</code></td><td><code>translate</code> ([0,0,0]), <code>rotate_deg</code> ([0,0,0], X then Y then Z), <code>scale</code> ([1,1,1]); about the origin</td></tr>
 <tr><td><code>array</code></td><td><code>count</code>; linear <code>offset</code> ([1,0,0]) or radial <code>axis</code>, <code>angle_deg</code> (360), <code>center</code> ([0,0,0]), <code>rotate_copies</code> (true); grid <code>count2</code>+<code>offset2</code>, <code>count3</code>+<code>offset3</code>; <code>merge_distance</code> (0)</td></tr>
 <tr><td><code>solidify</code></td><td><code>thickness</code>; <code>offset</code> (-1), <code>even_thickness</code> (false), <code>fill_rim</code> (true)</td></tr>
+<tr><td><code>boolean</code></td><td><code>with</code> (another object), <code>mode</code> (<code>union</code>, <code>difference</code>, <code>intersection</code>)</td></tr>
 </tbody></table></div>
+<p>A <code>boolean</code> modifier is a live boolean: it reads the <code>with</code> object as it is
+now, after that object's own modifiers, every time the stack is evaluated.
+Move, edit or re-stack the operand and the result follows (the reply of a
+command that changes an operand lists the objects that use it in
+<code>changed_objects</code>); the cage and the operand stay editable, and
+<code>apply_modifier</code> bakes the result. Stages run in stack order, so a mirror
+before the boolean mirrors the input only, and a mirror after it mirrors
+the cut too. Both meshes must be closed, as for the <code>boolean</code> command, and
+the result's ids are new. Rules:</p>
+<ul>
+<li><code>with</code> must name another existing mesh object, and no cycle is allowed
+(<code>a</code> cutting with <code>b</code> while <code>b</code> cuts with <code>a</code>, at any depth; disabled
+modifiers count): <code>add_modifier</code>, <code>set_modifier</code> and <code>set_modifiers</code>
+refuse it with an <code>invalid_argument</code> naming <code>modifier.with</code>.</li>
+<li><code>rename_object</code> renames the operand in every stack that uses it.</li>
+<li>If the operand is deleted, or is open (has boundary edges), or the
+stage's input is open, the stage passes its input through and
+<code>modifiers.stages[i].error</code> says why (<code>delete_object</code> warns about each
+stage that used the object). An operand with no faces leaves the input
+unchanged (<code>union</code>, <code>difference</code>) or empty (<code>intersection</code>), with a
+warning.</li>
+<li>The operand object stays in the scene and in <code>export_glb</code>; leave it out
+with <code>export_glb</code>'s <code>objects</code>.</li>
+<li>Cutter faces with no material take the input's main material, as with
+the <code>boolean</code> command.</li>
+</ul>
+<pre><code>[
+  {"op":"create_primitive","kind":"cube","name":"plate","size":[2,0.2,1]},
+  {"op":"create_primitive","kind":"cylinder","name":"drill","radius":0.15,"height":1,"center":[0.5,0,0]},
+  {"op":"add_modifier","object":"plate","modifier":{"type":"boolean","with":"drill","mode":"difference"}},
+  {"op":"add_modifier","object":"plate","modifier":{"type":"bevel","width":0.02,"angle_deg":30}},
+  {"op":"transform","object":"drill","target":"object","translate":[0.2,0,0]}
+]</code></pre>
 <p>Modifier commands return <code>modifiers</code>: <code>stack</code> (the definitions; pass them
 to <code>set_modifiers</code> to restore the stack later), <code>stages</code> (per modifier:
 <code>type</code>, <code>enabled</code>, <code>faces</code>, <code>vertices</code> after it, and any <code>error</code> or

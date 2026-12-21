@@ -255,6 +255,50 @@ pub fn boolean(
     boolean_with_report(a, b, op, opts).map(|o| o.mesh)
 }
 
+/// A boolean cutter's faces with no material (`-1`, or no material layer)
+/// take the target's most used material, so a drilled hole's walls match
+/// the object it was drilled into. Faces with their own material keep it.
+/// The cutter object itself is not changed (this runs on a copy).
+pub(crate) fn cutter_takes_target_material(target: &Mesh, cutter: &mut Mesh) {
+    use crate::attr::{AttrData, AttrDomain, MATERIAL};
+    let Some(t) = target
+        .attr(AttrDomain::Face, MATERIAL)
+        .and_then(|a| a.as_i32())
+    else {
+        return;
+    };
+    let mut tally: Vec<(i32, usize)> = Vec::new();
+    for f in target.faces() {
+        let m = t[f.raw() as usize];
+        if m < 0 {
+            continue;
+        }
+        match tally.iter_mut().find(|(k, _)| *k == m) {
+            Some((_, n)) => *n += 1,
+            None => tally.push((m, 1)),
+        }
+    }
+    // Most used; ties go to the lowest material index.
+    let Some(&(main, _)) = tally
+        .iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))
+    else {
+        return;
+    };
+    let n = cutter.face_slots();
+    if cutter.attr(AttrDomain::Face, MATERIAL).is_none() {
+        let _ = cutter.set_attr(AttrDomain::Face, MATERIAL, AttrData::I32(vec![-1; n]));
+    }
+    if let Some(layer) = cutter
+        .attr_mut(AttrDomain::Face, MATERIAL)
+        .and_then(|a| a.as_i32_mut())
+    {
+        for m in layer.iter_mut().filter(|m| **m < 0) {
+            *m = main;
+        }
+    }
+}
+
 /// Inserted points and constraints of one triangle.
 #[derive(Default)]
 struct TriWork {

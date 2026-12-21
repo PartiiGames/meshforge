@@ -2595,6 +2595,16 @@ pub const MODIFIER_TYPES: &[ModifierSpec] = &[
         ],
         example: r#"{"type":"solidify","thickness":0.02}"#,
     },
+    ModifierSpec {
+        ty: "boolean",
+        summary: "Live boolean with another object, read as it is now (its own modifiers applied); both closed. A missing or open operand: the stage passes its input through with an error.",
+        fields: &[
+            Field::req("with", "string", "The operand object (not this one; no cycles). Renaming it updates this."),
+            Field::req("mode", "string", "union, difference (this minus with) or intersection.")
+                .enums(&["union", "difference", "intersection"]),
+        ],
+        example: r#"{"type":"boolean","with":"cutter","mode":"difference"}"#,
+    },
 ];
 
 /// The modifier object schema (`"modifier"` / `"modifier[]"` field types).

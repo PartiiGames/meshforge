@@ -13,6 +13,32 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- **Live boolean modifier** (`{"type":"boolean","with":"cutter","mode":"difference"}`
+  in `add_modifier`, `set_modifier`, `set_modifiers`): a non-destructive
+  union, difference or intersection with another object, read as it is
+  now (its own modifiers applied), evaluated in stack order like the other
+  modifiers (a mirror before it mirrors the input only, after it the cut
+  too). Moving or editing the operand re-evaluates the object on the next
+  command, from the boolean stage on (the operand's content is part of the
+  stage cache key), and the reply lists the object in `changed_objects`;
+  undo and redo do the same. `rename_object` renames the operand in every
+  stack (undoable). Refused with `invalid_argument` on `modifier.with`
+  (`set.with`, `modifiers[i].with`): the object itself, a missing or hair
+  object, and cycles at any depth (disabled entries count). A deleted or
+  open operand, or an open stage input, makes the stage pass its input
+  through with the reason in `modifiers.stages[i].error`; `delete_object`
+  warns about each stage that used the object. An empty operand leaves the
+  input as it is (union, difference) or empty (intersection). Face
+  budgets count the operand. Library: `ModifierKind::Boolean`,
+  `BooleanModifierMode`, `ModifierStack::set_operand` / `Operand` (bindings
+  are derived state like the stage cache); `ModifierKind::apply` alone
+  refuses a boolean (no operand). Exact and watertight, as the `boolean`
+  command; the stage strips stored normals like subdivide. New
+  determinism case `modifiers/boolean` (native, wasm32, with and without
+  rayon). Bench rows `modstack_*`: the stack mirror, solidify, bevel,
+  array, subdivide, boolean difference against Blender's modifiers on the
+  evaluated depsgraph (bench-blender/README.md).
+
 - **UV segmentation memory** (`uv::unwrap` auto charts, `uv::lightmap_pack`
   with auto islands): slimmer segmentation tables, the same UVs bit for bit
   (17 UV bench cases compared with main at 1 and 4 threads, native). Face

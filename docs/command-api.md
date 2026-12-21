@@ -885,6 +885,43 @@ optional `"enabled"` (default true):
 | `transform` | `translate` ([0,0,0]), `rotate_deg` ([0,0,0], X then Y then Z), `scale` ([1,1,1]); about the origin |
 | `array` | `count`; linear `offset` ([1,0,0]) or radial `axis`, `angle_deg` (360), `center` ([0,0,0]), `rotate_copies` (true); grid `count2`+`offset2`, `count3`+`offset3`; `merge_distance` (0) |
 | `solidify` | `thickness`; `offset` (-1), `even_thickness` (false), `fill_rim` (true) |
+| `boolean` | `with` (another object), `mode` (`union`, `difference`, `intersection`) |
+
+A `boolean` modifier is a live boolean: it reads the `with` object as it is
+now, after that object's own modifiers, every time the stack is evaluated.
+Move, edit or re-stack the operand and the result follows (the reply of a
+command that changes an operand lists the objects that use it in
+`changed_objects`); the cage and the operand stay editable, and
+`apply_modifier` bakes the result. Stages run in stack order, so a mirror
+before the boolean mirrors the input only, and a mirror after it mirrors
+the cut too. Both meshes must be closed, as for the `boolean` command, and
+the result's ids are new. Rules:
+
+- `with` must name another existing mesh object, and no cycle is allowed
+  (`a` cutting with `b` while `b` cuts with `a`, at any depth; disabled
+  modifiers count): `add_modifier`, `set_modifier` and `set_modifiers`
+  refuse it with an `invalid_argument` naming `modifier.with`.
+- `rename_object` renames the operand in every stack that uses it.
+- If the operand is deleted, or is open (has boundary edges), or the
+  stage's input is open, the stage passes its input through and
+  `modifiers.stages[i].error` says why (`delete_object` warns about each
+  stage that used the object). An operand with no faces leaves the input
+  unchanged (`union`, `difference`) or empty (`intersection`), with a
+  warning.
+- The operand object stays in the scene and in `export_glb`; leave it out
+  with `export_glb`'s `objects`.
+- Cutter faces with no material take the input's main material, as with
+  the `boolean` command.
+
+```json
+[
+  {"op":"create_primitive","kind":"cube","name":"plate","size":[2,0.2,1]},
+  {"op":"create_primitive","kind":"cylinder","name":"drill","radius":0.15,"height":1,"center":[0.5,0,0]},
+  {"op":"add_modifier","object":"plate","modifier":{"type":"boolean","with":"drill","mode":"difference"}},
+  {"op":"add_modifier","object":"plate","modifier":{"type":"bevel","width":0.02,"angle_deg":30}},
+  {"op":"transform","object":"drill","target":"object","translate":[0.2,0,0]}
+]
+```
 
 Modifier commands return `modifiers`: `stack` (the definitions; pass them
 to `set_modifiers` to restore the stack later), `stages` (per modifier:

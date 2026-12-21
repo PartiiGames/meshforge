@@ -13,6 +13,14 @@
 //! New kinds plug in through the small [`Modifier`] trait: wrap an op in a
 //! struct, implement `apply` (and `cache_key`), and add it with
 //! [`ModifierKind::Custom`].
+//!
+//! [`ModifierKind::Boolean`] reads a second mesh, its operand, named by
+//! `with`. The stack holds the operand's mesh for that name
+//! ([`ModifierStack::set_operand`]); the owner (the command session binds
+//! each name to that object's evaluated mesh after every command) sets it
+//! again when the operand changes. The operand's content is part of the
+//! stage's cache key, so a changed operand recomputes the boolean stage and
+//! the stages after it.
 
 use super::{array, solidify, ArrayMode, ArrayOptions, SolidifyOptions};
 use crate::attr::{AttrData, AttrDomain, NORMAL};
@@ -131,6 +139,45 @@ fn default_thickness_offset() -> f32 {
 #[cfg(feature = "command")]
 fn default_scale() -> [f32; 3] {
     [1.0; 3]
+}
+
+/// Which boolean a [`ModifierKind::Boolean`] computes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "command",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
+pub enum BooleanModifierMode {
+    /// Everything in the stage's input or the operand.
+    Union,
+    /// The stage's input minus the operand.
+    Difference,
+    /// Everything in both.
+    Intersection,
+}
+
+impl BooleanModifierMode {
+    /// `"union"`, `"difference"` or `"intersection"`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BooleanModifierMode::Union => "union",
+            BooleanModifierMode::Difference => "difference",
+            BooleanModifierMode::Intersection => "intersection",
+        }
+    }
+}
+
+/// What a boolean modifier's operand name stands for, set with
+/// [`ModifierStack::set_operand`].
+#[derive(Clone, Debug)]
+pub enum Operand {
+    /// The operand's mesh, in the same space as the stack's mesh.
+    Mesh(Arc<Mesh>),
+    /// No usable mesh; the text says why (e.g. "no object named 'cutter'").
+    /// The boolean stage reports it as its error and passes its input
+    /// through.
+    Unavailable(String),
 }
 
 /// The built-in modifier kinds. On the wire (feature `command`) each is a
@@ -278,6 +325,16 @@ pub enum ModifierKind {
         #[cfg_attr(feature = "command", serde(default = "default_true"))]
         fill_rim: bool,
     },
+    /// Boolean with another mesh, the operand (by name; see
+    /// [`ModifierStack::set_operand`]). Both must be closed; an open or
+    /// missing operand makes the stage pass its input through with an error.
+    Boolean {
+        /// The operand's name (in a session: another object; its evaluated
+        /// mesh, modifiers included).
+        with: String,
+        /// `union`, `difference` (input minus operand) or `intersection`.
+        mode: BooleanModifierMode,
+    },
     /// A modifier supplied by code (not serializable).
     #[cfg_attr(feature = "command", serde(skip))]
     Custom(Arc<dyn Modifier>),
@@ -384,6 +441,11 @@ impl ModifierKind {
                 }
                 if !(offset.is_finite() && (-1.0..=1.0).contains(offset)) {
                     return Err(bad("offset", "must be in [-1, 1]"));
+                }
+            }
+            ModifierKind::Boolean { with, .. } => {
+                if with.trim().is_empty() {
+                    return Err(bad("with", "must name the operand object"));
                 }
             }
             ModifierKind::Custom(_) => {}
@@ -637,6 +699,7 @@ impl Modifier for ModifierKind {
             ModifierKind::Transform { .. } => "transform",
             ModifierKind::Array { .. } => "array",
             ModifierKind::Solidify { .. } => "solidify",
+            ModifierKind::Boolean { .. } => "boolean",
             ModifierKind::Custom(c) => c.type_name(),
         }
     }
@@ -683,6 +746,8 @@ impl Modifier for ModifierKind {
                 let b: usize = mesh.boundary_loops().iter().map(|l| l.len()).sum();
                 Some(super::predict_solidify_faces(f, b, *fill_rim))
             }
+            // Depends on the operand: see `predict_boolean_faces`.
+            ModifierKind::Boolean { .. } => None,
             ModifierKind::Custom(c) => c.predict_faces(mesh),
         }
     }
@@ -827,10 +892,141 @@ impl Modifier for ModifierKind {
                 strip_normals(mesh);
                 out.renumbered = r.remap.is_some();
             }
+            ModifierKind::Boolean { with, .. } => {
+                return Err(format!(
+                    "with: a boolean modifier reads its operand '{with}' from its stack; evaluate it in a ModifierStack after set_operand"
+                ))
+            }
             ModifierKind::Custom(c) => return c.apply(mesh),
         }
         Ok(out)
     }
+}
+
+/// Estimated faces of a boolean of `mesh` with `operand`
+/// ([`crate::ops::predict_faces`]; without the `boolean` feature the input's
+/// count).
+pub fn predict_boolean_faces(mesh: &Mesh, operand: &Mesh) -> usize {
+    #[cfg(feature = "boolean")]
+    {
+        ops::predict_faces(mesh, operand)
+    }
+    #[cfg(not(feature = "boolean"))]
+    {
+        let _ = operand;
+        mesh.num_faces()
+    }
+}
+
+/// Runs a boolean stage: `mesh <mode> operand`.
+fn apply_boolean(
+    mesh: &mut Mesh,
+    with: &str,
+    mode: BooleanModifierMode,
+    operand: &Operand,
+) -> Result<ModifierOutput, String> {
+    let b = match operand {
+        Operand::Mesh(b) => b,
+        Operand::Unavailable(why) => return Err(format!("with: {why}")),
+    };
+    let mut out = ModifierOutput::default();
+    if b.num_faces() == 0 {
+        out.warnings.push(format!(
+            "operand '{with}' has no faces; {}",
+            match mode {
+                BooleanModifierMode::Intersection => "the intersection is empty",
+                _ => "nothing changed",
+            }
+        ));
+        if mode == BooleanModifierMode::Intersection {
+            *mesh = Mesh::new();
+            out.renumbered = true;
+        }
+        return Ok(out);
+    }
+    if mesh.num_faces() == 0 {
+        out.warnings.push(format!(
+            "the stage's input has no faces; {}",
+            match mode {
+                BooleanModifierMode::Union => "the result is the operand",
+                _ => "the result is empty",
+            }
+        ));
+        if mode == BooleanModifierMode::Union {
+            *mesh = (**b).clone();
+            strip_normals(mesh);
+            out.renumbered = true;
+        }
+        return Ok(out);
+    }
+    apply_boolean_meshes(mesh, with, mode, b, &mut out)?;
+    Ok(out)
+}
+
+#[cfg(feature = "boolean")]
+fn apply_boolean_meshes(
+    mesh: &mut Mesh,
+    with: &str,
+    mode: BooleanModifierMode,
+    b: &Mesh,
+    out: &mut ModifierOutput,
+) -> Result<(), String> {
+    use crate::ops::{BooleanError, BooleanOp, BooleanOperand};
+    let op = match mode {
+        BooleanModifierMode::Union => BooleanOp::Union,
+        BooleanModifierMode::Difference => BooleanOp::Difference,
+        BooleanModifierMode::Intersection => BooleanOp::Intersection,
+    };
+    // Unmaterialled cutter faces take the input's main material (as the
+    // `boolean` command does), on a copy only when there is one to give.
+    let has_material = mesh
+        .attr(AttrDomain::Face, crate::attr::MATERIAL)
+        .is_some();
+    let copy;
+    let other = if has_material {
+        let mut c = b.clone();
+        crate::ops::boolean::cutter_takes_target_material(mesh, &mut c);
+        copy = c;
+        &copy
+    } else {
+        b
+    };
+    let r = ops::boolean_with_report(mesh, other, op, &ops::BooleanOptions::default()).map_err(
+        |e| match e {
+            BooleanError::NotClosed {
+                operand: BooleanOperand::A,
+                boundary_edges,
+            } => format!(
+                "the stage's input is open ({boundary_edges} boundary edges); booleans need closed meshes: close the cage or put a modifier that closes it (solidify) before this one"
+            ),
+            BooleanError::NotClosed {
+                operand: BooleanOperand::B,
+                boundary_edges,
+            } => format!(
+                "with: operand '{with}' is open ({boundary_edges} boundary edges); booleans need closed (watertight) meshes"
+            ),
+            BooleanError::NonFinite {
+                operand: BooleanOperand::B,
+            } => format!("with: operand '{with}' has a non-finite vertex position"),
+            e => e.to_string(),
+        },
+    )?;
+    *mesh = r.mesh;
+    strip_normals(mesh);
+    out.renumbered = true;
+    out.warnings.extend(r.warnings);
+    Ok(())
+}
+
+#[cfg(not(feature = "boolean"))]
+fn apply_boolean_meshes(
+    _mesh: &mut Mesh,
+    _with: &str,
+    _mode: BooleanModifierMode,
+    _b: &Mesh,
+    _out: &mut ModifierOutput,
+) -> Result<(), String> {
+    Err("boolean modifiers need meshforge's `boolean` feature".into())
 }
 
 /// One entry of a stack.
@@ -926,6 +1122,24 @@ struct Cached {
 pub struct ModifierStack {
     entries: Vec<ModifierEntry>,
     cache: Mutex<Vec<Cached>>,
+    /// Boolean operands by name (derived state, like the cache).
+    operands: Mutex<Vec<Bound>>,
+}
+
+/// An operand binding: the name, what it stands for, and its key (the
+/// mesh's content hash, or a hash of the reason it is unavailable).
+#[derive(Clone, Debug)]
+struct Bound {
+    name: String,
+    operand: Operand,
+    key: u64,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    match m.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    }
 }
 
 impl Clone for ModifierStack {
@@ -933,6 +1147,7 @@ impl Clone for ModifierStack {
         ModifierStack {
             entries: self.entries.clone(),
             cache: Mutex::new(self.cache.lock().map(|c| c.clone()).unwrap_or_default()),
+            operands: Mutex::new(lock(&self.operands).clone()),
         }
     }
 }
@@ -1006,6 +1221,18 @@ pub fn mesh_content_hash(m: &Mesh) -> u64 {
     h.finish()
 }
 
+fn operand_key(o: &Operand) -> u64 {
+    match o {
+        Operand::Mesh(m) => mesh_content_hash(m),
+        Operand::Unavailable(why) => {
+            let mut h = FxHasher::default();
+            h.write_u8(0xfb);
+            h.write(why.as_bytes());
+            h.finish()
+        }
+    }
+}
+
 fn chain(prev: u64, key: u64) -> u64 {
     let mut h = FxHasher::default();
     h.write_u64(prev);
@@ -1024,6 +1251,111 @@ impl ModifierStack {
         ModifierStack {
             entries,
             cache: Mutex::default(),
+            operands: Mutex::default(),
+        }
+    }
+
+    /// The operand names of the boolean entries (enabled or not), each once,
+    /// in stack order.
+    pub fn operand_names(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for e in &self.entries {
+            if let ModifierKind::Boolean { with, .. } = &e.kind {
+                if !out.contains(&with.as_str()) {
+                    out.push(with);
+                }
+            }
+        }
+        out
+    }
+
+    /// True if any entry is a boolean (it then reads an operand).
+    pub fn has_operands(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|e| matches!(e.kind, ModifierKind::Boolean { .. }))
+    }
+
+    /// Sets what operand `name` stands for. Takes `&self`: bindings are
+    /// derived state, like the stage cache, and the next
+    /// [`evaluate`](Self::evaluate) picks them up (a changed operand
+    /// recomputes its boolean stage and every stage after it). Returns true
+    /// if the binding changed (a new mesh content or a new reason). A name
+    /// never set is unavailable ("no operand 'name' is set").
+    pub fn set_operand(&self, name: &str, operand: Operand) -> bool {
+        let mut b = lock(&self.operands);
+        let old = b.iter().position(|x| x.name == name);
+        if let (Some(i), Operand::Mesh(m)) = (old, &operand) {
+            if let Operand::Mesh(prev) = &b[i].operand {
+                if Arc::ptr_eq(prev, m) {
+                    return false;
+                }
+            }
+        }
+        let key = operand_key(&operand);
+        match old {
+            Some(i) => {
+                let changed = b[i].key != key;
+                b[i] = Bound {
+                    name: name.to_string(),
+                    operand,
+                    key,
+                };
+                changed
+            }
+            None => {
+                b.push(Bound {
+                    name: name.to_string(),
+                    operand,
+                    key,
+                });
+                true
+            }
+        }
+    }
+
+    /// The content key of operand `name`'s binding (see
+    /// [`set_operand`](Self::set_operand)), `None` if it is not set. Lets
+    /// an owner skip rebinding an unchanged mesh.
+    pub fn operand_key(&self, name: &str) -> Option<u64> {
+        lock(&self.operands)
+            .iter()
+            .find(|x| x.name == name)
+            .map(|x| x.key)
+    }
+
+    /// Drops every operand binding not named by an entry.
+    pub fn retain_operands(&self) {
+        let names: Vec<String> = self
+            .operand_names()
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        lock(&self.operands).retain(|b| names.contains(&b.name));
+    }
+
+    /// The binding of `name` and its key.
+    fn operand(&self, name: &str) -> (Operand, u64) {
+        lock(&self.operands)
+            .iter()
+            .find(|x| x.name == name)
+            .map(|x| (x.operand.clone(), x.key))
+            .unwrap_or_else(|| {
+                let o = Operand::Unavailable(format!("no operand '{name}' is set"));
+                let k = operand_key(&o);
+                (o, k)
+            })
+    }
+
+    /// Applies `kind` to `m`, reading its operand when it is a boolean.
+    fn apply_kind(&self, kind: &ModifierKind, m: &mut Mesh) -> Result<ModifierOutput, String> {
+        match kind {
+            ModifierKind::Boolean { with, mode } => {
+                kind.validate()
+                    .map_err(|e| format!("{}: {}", e.field, e.reason))?;
+                apply_boolean(m, with, *mode, &self.operand(with).0)
+            }
+            k => k.apply(m),
         }
     }
 
@@ -1114,6 +1446,9 @@ impl ModifierStack {
                 continue;
             }
             key = chain(key, e.kind.cache_key());
+            if let ModifierKind::Boolean { with, .. } = &e.kind {
+                key = chain(key, self.operand(with).1);
+            }
             let hit = cache.iter().find(|c| c.key == key).cloned();
             let (c, cached) = match hit {
                 Some(c) => (c, true),
@@ -1121,7 +1456,7 @@ impl ModifierStack {
                     let input = cur.as_deref().unwrap_or(base);
                     let mut m = input.clone();
                     let pass = || cur.clone().unwrap_or_else(|| Arc::new(base.clone()));
-                    let (mesh, out) = match e.kind.apply(&mut m) {
+                    let (mesh, out) = match self.apply_kind(&e.kind, &mut m) {
                         Ok(o) => match m.validate() {
                             Ok(()) => (Arc::new(m), Ok(o)),
                             Err(errs) => (
@@ -1174,7 +1509,7 @@ impl ModifierStack {
     pub fn apply_entry(&mut self, base: &mut Mesh, index: usize) -> Result<ModifierOutput, String> {
         let e = self.entries.get(index).ok_or("no such modifier")?;
         let mut m = base.clone();
-        let out = e.kind.apply(&mut m)?;
+        let out = self.apply_kind(&e.kind, &mut m)?;
         m.validate()
             .map_err(|errs| format!("left an invalid mesh: {:?}", &errs[..errs.len().min(4)]))?;
         *base = m;
@@ -1195,3 +1530,5 @@ impl ModifierStack {
 
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, feature = "boolean"))]
+mod tests_boolean;

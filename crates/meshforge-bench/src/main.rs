@@ -42,6 +42,7 @@ mod bake;
 mod edit;
 mod normals;
 mod edit_b;
+mod modstack;
 mod shapes;
 mod uvparity;
 
@@ -544,6 +545,9 @@ fn gen_input(input: &Value) -> Result<Input, String> {
     if let Some(r) = edit_b::gen(gen, &p) {
         return r;
     }
+    if let Some(r) = modstack::gen(gen, &p) {
+        return r;
+    }
     match gen {
         "param_set" => uvparity::param_set(&p, &REPO_ROOT.get().cloned().unwrap_or_default()),
         "obj_file" => gen_obj_file(
@@ -845,6 +849,9 @@ fn prepare(case: &Value, input: &Value) -> Result<(String, Runner), String> {
         return r;
     }
     if let Some(r) = edit_b::prepare(op, &p) {
+        return r;
+    }
+    if let Some(r) = modstack::prepare(op, &p) {
         return r;
     }
     if let Some(r) = cloth::prepare(op, &p, input) {
