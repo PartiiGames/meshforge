@@ -62,37 +62,13 @@ pub(crate) struct Normals {
     pub face: Vec<V3>,
     /// Per face slot: area.
     pub area: Vec<f64>,
-    /// Per triangle of `Ctx::tris`: unit normal (zero if degenerate), or
-    /// empty once `release_tri` freed it (then recomputed where needed:
-    /// the same values).
-    tri: Vec<V3>,
-}
-
-/// Unit normal of a triangle of `Ctx::tris` (zero if degenerate), computed
-/// as `Normals::new` does.
-#[inline]
-fn tri_normal(ctx: &Ctx, t: &[crate::handles::HalfEdgeId; 3]) -> V3 {
-    let m = ctx.mesh;
-    let p = t.map(|h| v3(m.position(m.from_vertex(h))));
-    norm3(cross3(sub3(p[1], p[0]), sub3(p[2], p[0])))
-}
-
-/// Smallest cosine between `d` and any of these triangle normals that is
-/// not degenerate (`+inf` if none).
-#[inline]
-fn worst_of(normals: &[V3], d: V3) -> f64 {
-    let mut w = f64::INFINITY;
-    for n in normals {
-        if dot3(*n, *n) > 0.5 {
-            w = w.min(dot3(*n, d));
-        }
-    }
-    w
+    /// Per triangle of `Ctx::tris`: unit normal (zero if degenerate).
+    pub tri: Vec<V3>,
+    /// `tri[tri_start[f]..tri_start[f + 1]]` belong to face slot `f`.
+    tri_start: Vec<u32>,
 }
 
 impl Normals {
-    /// The face normals and areas, plus per triangle of `Ctx::tris` its
-    /// unit normal and area (for the direction histogram only).
     fn new(ctx: &Ctx) -> (Self, Vec<f64>) {
         let m = ctx.mesh;
         let n = m.face_slots();
@@ -113,47 +89,35 @@ impl Normals {
             area[f.index()] = 0.5 * len3(s);
             face[f.index()] = norm3(s);
         }
-        (Normals { face, area, tri }, tri_area)
+        (
+            Normals {
+                face,
+                area,
+                tri,
+                tri_start: ctx.tri_start.clone(),
+            },
+            tri_area,
+        )
+    }
+
+    /// Triangle indices of face `f`.
+    #[inline]
+    fn tris_of(&self, f: FaceId) -> std::ops::Range<usize> {
+        self.tri_start[f.index()] as usize..self.tri_start[f.index() + 1] as usize
     }
 
     /// Smallest cosine between `d` and the normal of any non-degenerate
     /// triangle of face `f` (`+inf` if it has none).
     #[inline]
-    pub fn worst(&self, ctx: &Ctx, f: FaceId, d: V3) -> f64 {
-        if !self.tri.is_empty() {
-            return worst_of(&self.tri[tris_of(ctx, f)], d);
-        }
+    pub fn worst(&self, f: FaceId, d: V3) -> f64 {
         let mut w = f64::INFINITY;
-        for t in ctx.face_tris(f) {
-            let n = tri_normal(ctx, t);
-            if dot3(n, n) > 0.5 {
-                w = w.min(dot3(n, d));
+        for t in self.tris_of(f) {
+            if dot3(self.tri[t], self.tri[t]) > 0.5 {
+                w = w.min(dot3(self.tri[t], d));
             }
         }
         w
     }
-
-    /// Unit normal of triangle `t` (index into `Ctx::tris`).
-    #[inline]
-    fn tri_n(&self, ctx: &Ctx, t: usize) -> V3 {
-        if self.tri.is_empty() {
-            tri_normal(ctx, &ctx.tris[t])
-        } else {
-            self.tri[t]
-        }
-    }
-
-    /// Frees the stored triangle normals (after the first projection
-    /// round, which reads all of them; later rounds see few faces).
-    pub fn release_tri(&mut self) {
-        self.tri = Vec::new();
-    }
-}
-
-/// Triangle indices (into `Ctx::tris`) of face `f`.
-#[inline]
-fn tris_of(ctx: &Ctx, f: FaceId) -> std::ops::Range<usize> {
-    ctx.tri_start[f.index()] as usize..ctx.tri_start[f.index() + 1] as usize
 }
 
 /// Chooses projection directions (unit vectors). See the module docs.
@@ -284,7 +248,7 @@ pub(crate) fn project_charts(
         } else {
             1.0
         };
-        let ts = tris_of(ctx, f);
+        let ts = nm.tris_of(f);
         let sum: f64 = weight[ts.clone()].iter().sum();
         if sum > 0.0 {
             for t in ts {
@@ -296,7 +260,6 @@ pub(crate) fn project_charts(
     }
     let dirs = directions(&nm.tri, &weight, cos_half);
     drop(weight);
-    let worst = |f: FaceId, d: V3| nm.worst(ctx, f, d);
     // Per face: the direction that keeps its most tilted triangle flattest
     // (faces without a normal get their own chart).
     const NODIR: u32 = u32::MAX;
@@ -306,11 +269,11 @@ pub(crate) fn project_charts(
         if dot3(n, n) < 0.5 {
             return NODIR;
         }
-        let planar = ctx.face_tris(f).len() == 1;
+        let planar = nm.tris_of(f).len() == 1;
         let mut bi = 0u32;
         let mut bd = f64::NEG_INFINITY;
         for (k, d) in dirs.iter().enumerate() {
-            let v = if planar { dot3(n, *d) } else { worst(f, *d) };
+            let v = if planar { dot3(n, *d) } else { nm.worst(f, *d) };
             if v > bd {
                 bd = v;
                 bi = k as u32;
@@ -399,7 +362,7 @@ pub(crate) fn project_charts(
         border.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         for (gc, _) in border {
             let d = dirs[comp_dir[gc as usize] as usize];
-            if comps[c].iter().all(|&f| worst(f, d) >= cos_merge) {
+            if comps[c].iter().all(|&f| nm.worst(f, d) >= cos_merge) {
                 let rc = root(&mut parent, c as u32);
                 parent[rc as usize] = gc;
                 break;
@@ -434,17 +397,16 @@ pub(crate) fn project_charts(
 /// `cluster` if that keeps the most tilted triangle flatter, followed by a
 /// few steps that tip the direction towards the most tilted triangle while
 /// that improves it (a cheap minimax refinement).
-pub(crate) fn chart_direction(ctx: &Ctx, faces: &[FaceId], nm: &Normals, cluster: V3) -> V3 {
+pub(crate) fn chart_direction(faces: &[FaceId], nm: &Normals, cluster: V3) -> V3 {
     let mut s = [0.0; 3];
     // The chart's triangle normals, gathered once (the loop below scans them
     // up to ten times).
     let mut tn: Vec<V3> = Vec::with_capacity(faces.len() * 2);
     for f in faces {
         s = add3(s, scale3(nm.face[f.index()], nm.area[f.index()]));
-        for t in tris_of(ctx, *f) {
-            let n = nm.tri_n(ctx, t);
-            if dot3(n, n) > 0.5 {
-                tn.push(n);
+        for t in nm.tris_of(*f) {
+            if dot3(nm.tri[t], nm.tri[t]) > 0.5 {
+                tn.push(nm.tri[t]);
             }
         }
     }
@@ -499,10 +461,7 @@ pub(crate) fn peel_steep(
     if faces.len() < 2 {
         return None;
     }
-    let steep: Vec<bool> = faces
-        .iter()
-        .map(|&f| nm.worst(ctx, f, d) < cos_cap)
-        .collect();
+    let steep: Vec<bool> = faces.iter().map(|&f| nm.worst(f, d) < cos_cap).collect();
     let n_steep = steep.iter().filter(|&&b| b).count();
     if n_steep == 0 || n_steep == faces.len() {
         return None;

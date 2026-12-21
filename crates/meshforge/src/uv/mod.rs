@@ -433,8 +433,10 @@ fn compute(
     if opts.charts == ChartMode::Auto && opts.quality == UvQuality::Standard {
         cut_sharp_edges(mesh, &mut ctx);
     }
-    // Laid-out charts free their wedge positions (rebuilt from the mesh
-    // where needed) unless pinned corners re-flatten them (`apply_pins`).
+    // Laid-out auto and seam charts free their wedge positions (rebuilt
+    // from the mesh where needed) unless pinned corners re-flatten them
+    // (`apply_pins`). Project mode keeps them: rebuilding a few large
+    // charts' positions for the flip count cost more time than it saved.
     let release = !(opts.use_pins
         && mesh
             .attr(AttrDomain::Corner, &pin_layer(&opts.layer))
@@ -445,7 +447,7 @@ fn compute(
             .and_then(|a| a.as_vec2())
             .is_some());
     let mut done = match opts.charts {
-        ChartMode::Project => project_and_split(&mut ctx, opts, &mut report, release),
+        ChartMode::Project => project_and_split(&mut ctx, opts, &mut report),
         ChartMode::Auto | ChartMode::Seams => flatten_charts(&mut ctx, opts, &mut report, release),
     };
     report.seam_edges = mesh
@@ -721,9 +723,8 @@ fn project_and_split(
     ctx: &mut Ctx,
     opts: &UnwrapOptions,
     report: &mut UnwrapReport,
-    release: bool,
 ) -> Vec<(ChartMesh, Vec<V2>)> {
-    let (mut nm, charts) =
+    let (nm, charts) =
         project::project_charts(ctx, opts.angle_limit_deg as f64, opts.area_weight as f64);
     // Faces tilted further than this from their chart's direction are
     // peeled off into their own charts (bounds the worst stretch).
@@ -734,9 +735,8 @@ fn project_and_split(
     while !pending.is_empty() {
         // Directions (parallel), then peel steep faces (sequential: labels).
         let batch = std::mem::take(&mut pending);
-        let c: &Ctx = ctx;
         let dirs: Vec<V3> = par_map(&batch, |(faces, cluster)| {
-            project::chart_direction(c, faces, &nm, *cluster)
+            project::chart_direction(faces, &nm, *cluster)
         });
         let mut keep: Vec<(Vec<FaceId>, V3)> = Vec::with_capacity(batch.len());
         for ((faces, _), d) in batch.into_iter().zip(dirs) {
@@ -748,17 +748,11 @@ fn project_and_split(
                 None => keep.push((faces, d)),
             }
         }
-        // The first round read every triangle normal; free them before
-        // the charts are built (later rounds recompute the few they need).
-        nm.release_tri();
         // Build and project (parallel).
         let c: &Ctx = ctx;
         let results: Vec<(ChartMesh, V3, Option<Vec<V2>>)> = par_map_owned(keep, |(faces, d)| {
-            let mut cm = c.build(faces);
+            let cm = c.build(faces);
             let uv = project::project(&cm, d);
-            if release && uv.is_some() {
-                cm.release_pos();
-            }
             (cm, d, uv)
         });
         for (cm, d, r) in results {

@@ -18,18 +18,18 @@ For game code written against rc.1, the short upgrade guide is
   threads). The packer writes packed UVs into the charts' own arrays (no
   second copy per chart); `lightmap_pack` with `faces: true` packs from flat
   per-face arrays with shared triangle fans and boundary rings (no small
-  vectors per face); a chart frees its wedge positions and boundary loops
-  once it is laid out (positions are rebuilt from the mesh for the flip
-  count; charts that pinned corners will re-flatten keep them); wedge
-  positions are allocated to their exact count; project mode keeps the
-  per-triangle normals only while it makes the charts; patch segmentation
-  keeps no per-face perimeters or centroids; and the box packer keeps its
-  best width instead of a copy of its placements. Bench memory (extra peak
-  RSS during the op, one default boat VM, 4 threads, main 8a0a8fc to
-  6a964ff): `uv_lightmap_pack_faces` 32.0 to 10.5 MiB, `uv_project_pack`
-  10.2 to 8.7 MiB, `uv_project_body` 5.3 to 4.1 MiB; the auto-unwrap rows
-  are within noise (their peak is the concurrent LSCM factorizations and
-  the segmentation, unchanged).
+  vectors per face); an auto or seam chart frees its wedge positions and
+  boundary loops once it is laid out (positions are rebuilt from the mesh
+  for the flip count; charts that pinned corners will re-flatten keep
+  them); wedge positions are allocated to their exact count; patch
+  segmentation keeps no per-face perimeters or centroids; and the box
+  packer keeps its best width instead of a copy of its placements. Bench
+  memory (extra peak RSS during the op, one default boat VM, 4 threads,
+  main 8a0a8fc against this change): `uv_lightmap_pack_faces` 31.4 to
+  10.1 MiB (Blender 12.1-12.6 on the same VMs), `uv_lightmap_pack` 23.5 to
+  21 MiB, `uv_unwrap_pack` 25.1 to 23.9 MiB; the other auto-unwrap rows
+  move by 0.1-0.5 MiB (their peak is the concurrent LSCM factorizations
+  and the segmentation, unchanged). Project mode is unchanged.
 - **`bisect`** (command, `ops::bisect`): cut an object along a plane, like
   Blender's Bisect: crossing edges and faces are split on the plane (UVs,
   colours and skin weights interpolated), `clear_inner` / `clear_outer`
