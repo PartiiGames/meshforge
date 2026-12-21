@@ -180,6 +180,7 @@ fn faces_pack(
                 area3d: a,
             });
         }
+        drop(area3d);
         let out = pack::pack(
             &mut pcs,
             margin as f64,

@@ -217,24 +217,27 @@ pub(crate) fn pack_boxes(size: &[[f64; 2]], margin: f64, rotate: bool) -> Option
     order.sort_by(|&a, &b| long(b).total_cmp(&long(a)).then(a.cmp(&b)));
     // One order at one gap: iterate the strip width towards a square and
     // keep the smallest side that honours the margin.
-    let run = |gap: f64| -> (Option<BoxLayout>, f64) {
-        let mut place = vec![Placed::default(); n];
+    // (The best width's layout is made again at the end rather than kept
+    // as a copy: `skyline` depends only on its arguments, and one more
+    // layout costs less than a second placement array for many charts.)
+    let mut place = vec![Placed::default(); n];
+    let mut run = |gap: f64| -> (Option<BoxLayout>, f64) {
         let pad_area: f64 = size.iter().map(|s| (s[0] + gap) * (s[1] + gap)).sum();
         let mut w = ((pad_area / 0.88).sqrt()).max(min_fit + 2.0 * gap);
-        let mut best: Option<BoxLayout> = None;
+        // (strip width, side) of the best layout so far.
+        let mut best: Option<(f64, f64)> = None;
+        let mut last = f64::NAN;
         let mut smallest = f64::INFINITY;
         for _ in 0..3 {
             let (uw, h) = skyline(size, &order, w - gap, gap, rotate, &mut place);
+            last = w;
             let side = uw.max(h);
             // The height jumps with the width: stop once a step got worse.
             let worse = side > smallest;
             smallest = smallest.min(side);
             let ok = margin <= 0.0 || gap >= margin * side * (1.0 - 1e-9);
-            if ok && best.as_ref().is_none_or(|b| side < b.side) {
-                best = Some(BoxLayout {
-                    place: place.clone(),
-                    side,
-                });
+            if ok && best.is_none_or(|b| side < b.1) {
+                best = Some((w, side));
             }
             let adj = (h / uw.max(1e-300)).sqrt();
             if worse || (adj - 1.0).abs() < 0.02 {
@@ -242,6 +245,16 @@ pub(crate) fn pack_boxes(size: &[[f64; 2]], margin: f64, rotate: bool) -> Option
             }
             w = (w * adj).max(min_fit + 2.0 * gap);
         }
+        let best = best.map(|(bw, side)| {
+            if bw.to_bits() != last.to_bits() {
+                skyline(size, &order, bw - gap, gap, rotate, &mut place);
+            }
+            BoxLayout {
+                place: std::mem::take(&mut place),
+                side,
+            }
+        });
+        // (A layout ends the search, so `place` is not needed again.)
         (best, smallest)
     };
     // The gap depends on the final side: start from an estimate of it and

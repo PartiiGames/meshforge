@@ -215,6 +215,7 @@ pub(crate) fn pack(
     });
     let mut size: Vec<V2> = norm.iter().map(|n| n.0).collect();
     let mut area_tot: f64 = norm.iter().map(|n| n.1).sum();
+    drop(norm);
     if super::geom::not_gt(area_tot, 0.0) {
         area_tot = size
             .iter()
