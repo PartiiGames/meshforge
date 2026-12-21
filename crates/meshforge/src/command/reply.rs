@@ -6,7 +6,7 @@
 //!   `{"op","object","ok":true}` plus `new` / `deleted` object names,
 //!   `warnings`, `renumbered`, `closed`, `new_tags` (when non-empty), and the payload a command exists for
 //!   (`query`, `uv`, `seams`, `pins`, `edges` (bevel), `limits`, `checkpoints`, `skeleton`, `skin` without its
-//!   `detail`, `fit`, `cloth`, `snap`, `poke_through`, `placement`, `contacts` without its `pairs`,
+//!   `detail`, `weights`, `fit`, `cloth`, `snap`, `poke_through`, `placement`, `contacts` without its `pairs`,
 //!   `pose`, `hull`, `shading`, export fields, `reverted` / `reapplied`).
 //! * In a batch, lines that only echo the request ([`is_echo`]: a clean
 //!   `create_primitive`, `transform`, `set_material`, `delete_object`, ...)
@@ -90,6 +90,7 @@ const PAYLOAD: &[&str] = &[
     "tagged_faces",
     "skeleton",
     "skin",
+    "weights",
     "fit",
     "cloth",
     "snap",

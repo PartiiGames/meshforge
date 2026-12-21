@@ -13,6 +13,30 @@ For game code written against rc.1, the short upgrade guide is
 
 ## [Unreleased]
 
+- **Weight editing** (`weights_normalize`, `weights_limit`,
+  `weights_clean`, `weights_smooth`, `vertex_group_add`,
+  `vertex_group_rename`, `vertex_group_remove`, `vertex_group_assign`,
+  `vertex_group_remove_from`; library `meshforge::skin_edit`): Blender's
+  vertex-group tools on skin weights, so a body weighted by `auto_weights`
+  can be cleaned up and an object rigged by hand without Blender.
+  Normalize All with locked joints (a vertex whose weight is all locked,
+  or locked over 1, stays and is warned about), Limit Total (default 4,
+  renormalized unless `"normalize":false`; ties keep the lower joint),
+  Clean (at or below a threshold, `keep_single`, one group or all,
+  optional renormalize), Smooth (`(1 - factor) x own + factor x
+  neighbour mean` per pass, every joint or one group, within a selection;
+  more than 8 joints on a vertex keep the 8 largest with their sum).
+  A group is a joint of the object's skeleton or a weight layer (a float
+  vertex layer no joint deforms, also read by the hair masks).
+  `vertex_group_assign` replaces, adds or subtracts a weight and, with
+  `skeleton`, binds an unskinned prop to a joint. Every op takes a
+  `select` selector, is one undo step, and replies `weights` (changed,
+  removed, added, and the object's `max_influences`, `unnormalized`,
+  `unweighted` afterwards; kept in brief replies). Serial, fixed-order f64
+  sums: the same bits native, wasm32, with and without rayon (pinned
+  determinism case `rig/weights`). Blender rows `weights_*` on the bench
+  (`bench-blender/rig_weights_bench.py`). The CLI's ops index has a `rig`
+  group.
 - **UV segmentation memory** (`uv::unwrap` auto charts, `uv::lightmap_pack`
   with auto islands): slimmer segmentation tables, the same UVs bit for bit
   (17 UV bench cases compared with main at 1 and 4 threads, native). Face

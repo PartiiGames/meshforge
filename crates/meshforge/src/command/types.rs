@@ -1905,6 +1905,130 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reset: Option<bool>,
     },
+    /// Scales each vertex's skin weights to sum to 1, keeping `lock`ed
+    /// joints as they are (Blender's Normalize All).
+    WeightsNormalize {
+        /// The skinned object.
+        object: String,
+        /// Joints whose weights stay as they are.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lock: Option<Vec<String>>,
+        /// Only these vertices (default: every vertex).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        select: Option<Selector>,
+    },
+    /// Keeps each vertex's `limit` largest influences (Blender's Limit
+    /// Total), then renormalizes.
+    WeightsLimit {
+        /// The skinned object.
+        object: String,
+        /// Influences kept per vertex, 1..=8 (default 4, what glTF holds).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+        /// Scale each vertex's weights to sum to 1 afterwards (default true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        normalize: Option<bool>,
+        /// Only these vertices (default: every vertex).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        select: Option<Selector>,
+    },
+    /// Removes weights at or below `threshold` (Blender's Clean).
+    WeightsClean {
+        /// The object.
+        object: String,
+        /// Weights at or below this go, 0..=1.
+        threshold: f32,
+        /// A vertex that would lose every influence keeps its largest
+        /// (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep_single: Option<bool>,
+        /// Only this group (a joint, or a weight layer); default every joint.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
+        /// Scale each vertex's weights to sum to 1 afterwards (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        normalize: Option<bool>,
+        /// Only these vertices (default: every vertex).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        select: Option<Selector>,
+    },
+    /// Blends each vertex's weights towards the mean of its edge
+    /// neighbours' (Blender's Smooth on vertex groups).
+    WeightsSmooth {
+        /// The object.
+        object: String,
+        /// Only this group (a joint, or a weight layer); default every joint.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
+        /// How far each pass moves towards the neighbour mean, 0..=1
+        /// (default 0.5).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        factor: Option<f32>,
+        /// Passes, 1..=1000 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repeat: Option<u32>,
+        /// Only these vertices change (default: every vertex).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        select: Option<Selector>,
+    },
+    /// Adds a weight layer: a vertex group no joint deforms (a mask for
+    /// hair, cloth or a smooth), every weight 0.
+    VertexGroupAdd {
+        /// The object.
+        object: String,
+        /// The new group's name.
+        group: String,
+    },
+    /// Renames a weight layer.
+    VertexGroupRename {
+        /// The object.
+        object: String,
+        /// The weight layer.
+        group: String,
+        /// Its new name.
+        to: String,
+    },
+    /// Removes a group: a weight layer, or a joint's weights on this object.
+    VertexGroupRemove {
+        /// The object.
+        object: String,
+        /// The group (a weight layer, or a joint).
+        group: String,
+    },
+    /// Sets a group's weight on vertices (Blender's Assign).
+    VertexGroupAssign {
+        /// The object.
+        object: String,
+        /// A joint of the object's skeleton, or a weight layer.
+        group: String,
+        /// The weight, 0..=1 (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        weight: Option<f32>,
+        /// `replace` (default), `add` or `subtract`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<AssignModeArg>,
+        /// These vertices (default: every vertex).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        select: Option<Selector>,
+        /// Bind an unskinned object to this skeleton first.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skeleton: Option<String>,
+    },
+    /// Removes vertices from a group, or from every group (Blender's
+    /// Remove from group).
+    VertexGroupRemoveFrom {
+        /// The object.
+        object: String,
+        /// The group (a joint, or a weight layer).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
+        /// Every joint instead of `group`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        all: Option<bool>,
+        /// These vertices (default: every vertex).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        select: Option<Selector>,
+    },
     /// Adds a shape key (morph target) to an object: a copy of the basis
     /// (`from` `basis`, the default), the current blend (`mix`), or the
     /// shape of another object with the same vertices (`from_object`).
@@ -3933,6 +4057,18 @@ pub struct CheckFailure {
     pub fix: Option<serde_json::Value>,
 }
 
+/// `vertex_group_assign` mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssignModeArg {
+    /// The weight replaces the old one.
+    Replace,
+    /// Added to the old weight (at most 1).
+    Add,
+    /// Subtracted from the old weight (at 0 the vertex leaves the group).
+    Subtract,
+}
+
 /// `shrinkwrap` mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -4147,6 +4283,42 @@ pub struct SkinInfo {
     /// Full replies only: per-joint and per-object detail.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<SkinDetail>,
+}
+
+/// Result of the weight-editing commands (`weights_*`, `vertex_group_*`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct WeightsInfo {
+    /// The group acted on, if one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// `joint` (skin weights) or `layer` (a weight layer).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Vertices chosen.
+    pub vertices: usize,
+    /// Vertices whose weights changed.
+    pub changed: usize,
+    /// Influences removed.
+    pub removed: usize,
+    /// Influences added.
+    pub added: usize,
+    /// Vertices left as they were (normalize: nothing unlocked to scale,
+    /// or locked weights over 1; assign: 8 larger influences already).
+    #[serde(skip_serializing_if = "is_zero_usize")]
+    pub skipped: usize,
+    /// Influences dropped to stay within 8 per vertex.
+    #[serde(skip_serializing_if = "is_zero_usize")]
+    pub capped: usize,
+    /// Skin weights afterwards, whole object: most influences on a vertex.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_influences: Option<usize>,
+    /// Skin weights afterwards: weighted vertices whose weights do not sum
+    /// to 1 (within 1e-4).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unnormalized: Option<usize>,
+    /// Skin weights afterwards: vertices without any influence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unweighted: Option<usize>,
 }
 
 /// `skin.detail` (full replies).
@@ -4422,6 +4594,15 @@ pub const ALL_OPS: &[&str] = &[
     "align",
     "check_contacts",
     "pose",
+    "weights_normalize",
+    "weights_limit",
+    "weights_clean",
+    "weights_smooth",
+    "vertex_group_add",
+    "vertex_group_rename",
+    "vertex_group_remove",
+    "vertex_group_assign",
+    "vertex_group_remove_from",
     "shape_key_add",
     "shape_key_set",
     "shape_key_apply",
@@ -4563,6 +4744,15 @@ impl Command {
             Command::ShapeKeyApply { .. } => "shape_key_apply",
             Command::ShapeKeyRemove { .. } => "shape_key_remove",
             Command::ShapeKeyMirror { .. } => "shape_key_mirror",
+            Command::WeightsNormalize { .. } => "weights_normalize",
+            Command::WeightsLimit { .. } => "weights_limit",
+            Command::WeightsClean { .. } => "weights_clean",
+            Command::WeightsSmooth { .. } => "weights_smooth",
+            Command::VertexGroupAdd { .. } => "vertex_group_add",
+            Command::VertexGroupRename { .. } => "vertex_group_rename",
+            Command::VertexGroupRemove { .. } => "vertex_group_remove",
+            Command::VertexGroupAssign { .. } => "vertex_group_assign",
+            Command::VertexGroupRemoveFrom { .. } => "vertex_group_remove_from",
             Command::Keyframe { .. } => "keyframe",
             Command::SampleAction { .. } => "sample_action",
             Command::DeleteAction { .. } => "delete_action",
@@ -6622,6 +6812,9 @@ pub struct CommandResult {
     /// `auto_weights` / `transfer_weights`: what was weighted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skin: Option<SkinInfo>,
+    /// Weight-editing commands (`weights_*`, `vertex_group_*`): what changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weights: Option<WeightsInfo>,
     /// `shrinkwrap`: what moved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fit: Option<FitInfo>,

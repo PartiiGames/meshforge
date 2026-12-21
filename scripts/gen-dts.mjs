@@ -275,6 +275,8 @@ const API = `declare module "meshforge" {
     skeleton?: { name: string; joints: number; tips?: string[] };
     /** auto_weights, transfer_weights: what was weighted (detail in full replies only). */
     skin?: { skeleton: string; objects: number; vertices: number; weighted: number; unweighted: number; max_influences: number; joints: number; joints_used: number; detail?: { dominant: { joint: string; vertices: number }[]; objects: { name: string; vertices: number; matched?: number; inpainted?: number }[]; fallback_used: boolean } };
+    /** weights_normalize, weights_limit, weights_clean, weights_smooth, vertex_group_*: what changed; max_influences, unnormalized and unweighted describe the whole object's skin weights afterwards. */
+    weights?: { group?: string; kind?: "joint" | "layer"; vertices: number; changed: number; removed: number; added: number; skipped?: number; capped?: number; max_influences?: number; unnormalized?: number; unweighted?: number };
     /** shrinkwrap: what moved (flipped: faces turned over; missed: project-mode vertices whose normal line missed). */
     fit?: { target: string; moved: number; max_displacement: number; flipped: number; flipped_faces?: number[]; missed?: number; degenerate?: number; self_intersections?: number };
     /** cloth_simulate: how the simulation went (strain: stretch past rest length, 0.01 = 1 %; penetrations: cloth vertices left inside a collider). */

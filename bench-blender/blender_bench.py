@@ -3457,6 +3457,12 @@ import edit_b_bench  # noqa: E402
 OPS.update(edit_b_bench.OPS)
 GENERATORS.update(edit_b_bench.GENERATORS)
 
+# Weight editing rows (bench-blender/rig_weights_bench.py).
+import rig_weights_bench  # noqa: E402
+
+OPS.update(rig_weights_bench.OPS)
+GENERATORS.update(rig_weights_bench.GENERATORS)
+
 
 # --------------------------------------------------------------------------
 # Driver

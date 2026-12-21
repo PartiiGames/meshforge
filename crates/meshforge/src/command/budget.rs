@@ -790,6 +790,18 @@ impl Session {
             Command::Place { .. } | Command::Align { .. } | Command::CheckContacts { .. } => None,
             // A pose moves vertices only (in the preview, never the mesh).
             Command::Pose { .. } => None,
+            // Weight edits change skin weights or a weight layer, never
+            // faces; their work is linear in the vertices (smooth: times
+            // `repeat`, at most 1000 passes, like `smooth`).
+            Command::WeightsNormalize { .. }
+            | Command::WeightsLimit { .. }
+            | Command::WeightsClean { .. }
+            | Command::WeightsSmooth { .. }
+            | Command::VertexGroupAdd { .. }
+            | Command::VertexGroupRename { .. }
+            | Command::VertexGroupRemove { .. }
+            | Command::VertexGroupAssign { .. }
+            | Command::VertexGroupRemoveFrom { .. } => None,
             // Shape keys add offset layers, never faces: their memory
             // (vertex slots x keys) is bounded by `check_shape_key_work`
             // (anim_cmd.rs) instead, like weights.
