@@ -24,8 +24,10 @@
 //! is fine. Otherwise it seeds a group of its own, filled along its own
 //! normal.
 //!
-//! Limitation: a loop with every vertex on the outline (none strictly
-//! inside) and no proper crossing is not seen as a conflict.
+//! Limitation: a loop that touches the outline only through outline
+//! vertices (including collinear contact along an outline edge through
+//! them), with no vertex strictly inside and no proper crossing, is not
+//! seen as a conflict.
 //! Comparing with the seed (not with any member) keeps loops spread around
 //! a curved surface apart, and the seed's normal never cancels.
 //!

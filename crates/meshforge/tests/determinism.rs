@@ -121,6 +121,25 @@ fn pose_leg_hash() -> u64 {
     h
 }
 
+#[cfg(feature = "command")]
+/// The wave-2 edit commands on libm/IEEE-only inputs (an ico sphere, grids
+/// and cubes): `smooth` (plain and Taubin), `symmetrize`, `convex_hull`,
+/// `spin`, `screw`, `triangulate`, `tris_to_quads` and `separate`. FNV-1a
+/// 64 over the resulting objects' positions as f32 bits.
+fn edit_wave2_hash() -> u64 {
+    let batch = r#"[{"op":"create_primitive","kind":"ico_sphere","name":"i","subdivisions":3},{"op":"smooth","object":"i","repeat":3,"taubin":true},{"op":"smooth","object":"i","factor":0.3,"repeat":2,"preserve_volume":true},{"op":"symmetrize","object":"i","axis":"x","keep":"positive","offset":0.05},{"op":"convex_hull","object":"i","name":"h"},{"op":"create_primitive","kind":"grid","name":"g","nx":3,"ny":2,"center":[1.5,0,0]},{"op":"spin","object":"g","angle_deg":270,"steps":9},{"op":"triangulate","object":"g"},{"op":"tris_to_quads","object":"g"},{"op":"create_primitive","kind":"circle","name":"c","segments":8,"center":[1,0,0]},{"op":"screw","object":"c","axis":[0,0,1],"offset":0.5,"turns":2,"steps":6},{"op":"create_primitive","kind":"cube","name":"a"},{"op":"create_primitive","kind":"cube","name":"b","center":[3,0,0]},{"op":"join","objects":["a","b"],"name":"pair"},{"op":"separate","object":"pair","by":"loose"}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for name in ["i", "h", "g", "c", "pair", "pair.1"] {
+        for x in s.preview_buffers(name, false).unwrap().positions {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+    }
+    h
+}
+
 /// A 25x25 grid dropped onto a box and another hung from two corners
 /// (`cloth_simulate`, trig-free inputs):
 /// FNV-1a 64 over the cloth's positions as f32 bits. The solver uses libm
@@ -406,6 +425,11 @@ fn cases() -> Vec<Case> {
         name: "edit/ops".to_string(),
         run: Box::new(edit_ops_hash),
     });
+    #[cfg(feature = "command")]
+    v.push(Case {
+        name: "edit/wave2".to_string(),
+        run: Box::new(edit_wave2_hash),
+    });
 
     // Synthetic: a two-bone bent arm, a three-bone twist limb, a sphere on
     // a short chain (heat with a lot of ties), a jittered grid.
@@ -632,6 +656,11 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     // the_armless_pin_goes_through_untangle): native and wasm32 (bench-weights --det-hash under node), with
     // and without rayon.
     ("garment/armless", 0x3d39cfa1441b2837, 0x3d39cfa1441b2837),
+    // The wave-2 edit commands (smooth, symmetrize, convex_hull, spin,
+    // screw, triangulate, tris_to_quads, separate) on libm/IEEE-only
+    // inputs: native and wasm32 (bench-weights --det-hash under node, boat
+    // bx_ntz29yud at 9f66fd4), with and without rayon.
+    ("edit/wave2", 0xcff83ca6cc540fdd, 0xcff83ca6cc540fdd),
 ];
 
 fn expected(name: &str) -> Option<u64> {

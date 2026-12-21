@@ -26,6 +26,25 @@ mod contact_geo;
 mod edit_cut;
 mod edit_dissolve;
 mod edit_fill;
+mod edit_b;
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only count of object-name steps: objects scanned by `find`,
+    /// names probed by `unique_names`, map entries built.
+    static NAME_STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn count_name_steps(n: usize) {
+    NAME_STEPS.with(|c| c.set(c.get() + n as u64));
+}
+
+/// Test-only: name steps counted on this thread so far.
+#[cfg(test)]
+fn name_steps() -> u64 {
+    NAME_STEPS.with(|c| c.get())
+}
 mod edit_ops;
 pub(crate) mod cloth_cmd;
 mod fit_cmd;
@@ -72,6 +91,8 @@ mod tests_hair_texture;
 mod tests_hair_cards;
 #[cfg(test)]
 mod tests_hair_fur;
+#[cfg(test)]
+mod tests_edit_b;
 #[cfg(test)]
 mod tests_followups;
 #[cfg(test)]
@@ -1035,9 +1056,24 @@ impl Session {
     /// Catches what no single argument check can (a scale applied twice,
     /// an array of many copies far apart, noise on a huge grid).
     fn check_coordinates(&self, op: &str, tx: &[Saved]) -> Result<(), CommandError> {
+        // Many items (a separate into thousands of parts): look names up
+        // in a map built once, not one scan per item.
+        let map: Option<std::collections::HashMap<&str, usize>> = (tx.len() > 8).then(|| {
+            #[cfg(test)]
+            count_name_steps(self.objects.len());
+            self.objects
+                .iter()
+                .enumerate()
+                .map(|(i, o)| (o.name.as_str(), i))
+                .collect()
+        });
         for item in tx {
             for name in self.saved_names(item) {
-                let Some(i) = self.find(&name) else { continue };
+                let found = match &map {
+                    Some(m) => m.get(name.as_str()).copied(),
+                    None => self.find(&name),
+                };
+                let Some(i) = found else { continue };
                 let o = &self.objects[i];
                 let hair_bad = o.hair.as_ref().and_then(|h| {
                     h.curves
@@ -1095,6 +1131,8 @@ impl Session {
     }
 
     fn find(&self, name: &str) -> Option<usize> {
+        #[cfg(test)]
+        count_name_steps(self.objects.len());
         self.objects.iter().position(|o| o.name == name)
     }
 
@@ -1373,6 +1411,31 @@ impl Session {
             .expect("unbounded")
     }
 
+    /// `count` distinct names not in the session, like [`Self::unique_name`]
+    /// (`base` itself first if free, then `base.1`, `base.2`, ...), in
+    /// one pass over the objects plus one step per name.
+    fn unique_names(&self, base: &str, count: usize) -> Vec<String> {
+        #[cfg(test)]
+        count_name_steps(self.objects.len());
+        let taken: std::collections::HashSet<&str> =
+            self.objects.iter().map(|o| o.name.as_str()).collect();
+        let mut out = Vec::with_capacity(count);
+        if count > 0 && !taken.contains(base) {
+            out.push(base.to_string());
+        }
+        let mut i = 1usize;
+        while out.len() < count {
+            #[cfg(test)]
+            count_name_steps(1);
+            let n = format!("{base}.{i}");
+            if !taken.contains(n.as_str()) {
+                out.push(n);
+            }
+            i += 1;
+        }
+        out
+    }
+
     fn unique_skeleton_name(&self, base: &str) -> String {
         if self.find_skeleton(base).is_none() {
             return base.to_string();
@@ -1540,6 +1603,32 @@ impl Session {
         skeleton: Option<String>,
     ) {
         self.save_object(tx, &name);
+        self.objects.push(Arc::new(SessionObject {
+            name,
+            mesh,
+            skeleton,
+            selection: Selection::empty(),
+            modifiers: ModifierStack::new(),
+            uv0_generated: false,
+            pose: None,
+            hair: None,
+        }));
+    }
+
+    /// [`Self::insert_object`] for a name known not to be in the session
+    /// (no lookup: constant time).
+    fn insert_new_object(
+        &mut self,
+        tx: &mut Vec<Saved>,
+        name: String,
+        mesh: Mesh,
+        skeleton: Option<String>,
+    ) {
+        tx.push(Saved::Object {
+            name: name.clone(),
+            index: self.objects.len(),
+            state: None,
+        });
         self.objects.push(Arc::new(SessionObject {
             name,
             mesh,
@@ -1969,6 +2058,8 @@ impl Session {
                 size_x,
                 size_y,
                 center,
+                subdivisions,
+                fill,
             } => {
                 let given = [
                     ("size", size.is_some()),
@@ -1982,6 +2073,8 @@ impl Session {
                     ("ny", ny.is_some()),
                     ("size_x", size_x.is_some()),
                     ("size_y", size_y.is_some()),
+                    ("subdivisions", subdivisions.is_some()),
+                    ("fill", fill.is_some()),
                 ];
                 let allowed: &[&str] = match kind {
                     PrimitiveKind::Cube => &["size"],
@@ -1992,6 +2085,8 @@ impl Session {
                     }
                     PrimitiveKind::Torus => &["radius", "minor_radius", "segments", "rings"],
                     PrimitiveKind::Capsule => &["radius", "height", "segments", "rings"],
+                    PrimitiveKind::IcoSphere => &["radius", "subdivisions"],
+                    PrimitiveKind::Circle => &["radius", "segments", "fill"],
                 };
                 if let Some((k, _)) = given.iter().find(|(k, g)| *g && !allowed.contains(k)) {
                     return Err(CommandError::invalid(
@@ -2085,6 +2180,27 @@ impl Session {
                             in_range("rings", rings, DEF_CAPSULE_RINGS, 1, MAX_SEGMENTS)?,
                         )
                     }
+                    PrimitiveKind::IcoSphere => Mesh::ico_sphere(
+                        positive("radius", radius, 0.5)?,
+                        in_range(
+                            "subdivisions",
+                            subdivisions,
+                            budget::DEF_ICO_SUBDIVISIONS,
+                            1,
+                            10,
+                        )?,
+                    ),
+                    PrimitiveKind::Circle => Mesh::circle(
+                        positive("radius", radius, 0.5)?,
+                        in_range(
+                            "segments",
+                            segments,
+                            budget::DEF_CIRCLE_VERTICES,
+                            3,
+                            MAX_SEGMENTS,
+                        )?,
+                        fill.unwrap_or_default() == CircleFill::TriangleFan,
+                    ),
                 };
                 if let Some(c) = center {
                     let c = finite3("center", c)?;
@@ -3946,6 +4062,14 @@ impl Session {
             c @ (Command::Dissolve { .. } | Command::LimitedDissolve { .. }) => {
                 self.dissolve_cmd(tx, op, c)
             }
+            c @ (Command::Smooth { .. }
+            | Command::Separate { .. }
+            | Command::Triangulate { .. }
+            | Command::TrisToQuads { .. }
+            | Command::Symmetrize { .. }
+            | Command::ConvexHull { .. }
+            | Command::Spin { .. }
+            | Command::Screw { .. }) => self.edit_b_cmd(tx, op, c),
             Command::Undo { .. } | Command::Redo { .. } => unreachable!("handled in apply"),
         }
     }
@@ -4448,7 +4572,15 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::Fill { object, .. }
         | Command::GridFill { object, .. }
         | Command::Dissolve { object, .. }
-        | Command::LimitedDissolve { object, .. } => Some(object),
+        | Command::LimitedDissolve { object, .. }
+        | Command::Smooth { object, .. }
+        | Command::Separate { object, .. }
+        | Command::Triangulate { object, .. }
+        | Command::TrisToQuads { object, .. }
+        | Command::Symmetrize { object, .. }
+        | Command::ConvexHull { object, .. }
+        | Command::Spin { object, .. }
+        | Command::Screw { object, .. } => Some(object),
         Command::Pose {
             object, skeleton, ..
         } => object.as_deref().or(skeleton.as_deref()),

@@ -136,6 +136,24 @@ fn pose_leg_hash() -> u64 {
     h
 }
 
+/// The wave-2 edit commands on libm/IEEE-only inputs (an ico sphere, grids
+/// and cubes): `smooth` (plain and Taubin), `symmetrize`, `convex_hull`,
+/// `spin`, `screw`, `triangulate`, `tris_to_quads` and `separate`. FNV-1a
+/// 64 over the resulting objects' positions as f32 bits.
+fn edit_wave2_hash() -> u64 {
+    let batch = r#"[{"op":"create_primitive","kind":"ico_sphere","name":"i","subdivisions":3},{"op":"smooth","object":"i","repeat":3,"taubin":true},{"op":"smooth","object":"i","factor":0.3,"repeat":2,"preserve_volume":true},{"op":"symmetrize","object":"i","axis":"x","keep":"positive","offset":0.05},{"op":"convex_hull","object":"i","name":"h"},{"op":"create_primitive","kind":"grid","name":"g","nx":3,"ny":2,"center":[1.5,0,0]},{"op":"spin","object":"g","angle_deg":270,"steps":9},{"op":"triangulate","object":"g"},{"op":"tris_to_quads","object":"g"},{"op":"create_primitive","kind":"circle","name":"c","segments":8,"center":[1,0,0]},{"op":"screw","object":"c","axis":[0,0,1],"offset":0.5,"turns":2,"steps":6},{"op":"create_primitive","kind":"cube","name":"a"},{"op":"create_primitive","kind":"cube","name":"b","center":[3,0,0]},{"op":"join","objects":["a","b"],"name":"pair"},{"op":"separate","object":"pair","by":"loose"}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for name in ["i", "h", "g", "c", "pair", "pair.1"] {
+        for x in s.preview_buffers(name, false).unwrap().positions {
+            fnv(&mut h, &x.to_bits().to_le_bytes());
+        }
+    }
+    h
+}
+
 /// A 25x25 grid dropped onto a box and another hung from two corners
 /// (`cloth_simulate`, trig-free inputs):
 /// FNV-1a 64 over the cloth's positions as f32 bits. The solver uses libm
@@ -348,6 +366,7 @@ pub fn run() {
     println!("    (\"cloth/crease\", 0x{:016x}),", cloth_crease_hash());
     println!("    (\"garment/armless\", 0x{:016x}),", garment_armless_hash());
     println!("    (\"edit/ops\", 0x{:016x}),", edit_ops_hash());
+    println!("    (\"edit/wave2\", 0x{:016x}),", edit_wave2_hash());
     let Some(d) = dir() else {
         println!("SKIP: testdata/cc0 not found");
         return;

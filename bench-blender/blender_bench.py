@@ -3199,6 +3199,12 @@ import edit_bench  # noqa: E402
 
 OPS.update(edit_bench.OPS)
 
+# Wave-2 edit rows (bench-blender/edit_b_bench.py).
+import edit_b_bench  # noqa: E402
+
+OPS.update(edit_b_bench.OPS)
+GENERATORS.update(edit_b_bench.GENERATORS)
+
 
 # --------------------------------------------------------------------------
 # Driver

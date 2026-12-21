@@ -81,6 +81,8 @@ pub(crate) const DEF_SPHERE_RINGS: u32 = 8;
 pub(crate) const DEF_TORUS_SEGMENTS: u32 = 24;
 pub(crate) const DEF_TORUS_RINGS: u32 = 12;
 pub(crate) const DEF_CAPSULE_RINGS: u32 = 4;
+pub(crate) const DEF_ICO_SUBDIVISIONS: u32 = 2;
+pub(crate) const DEF_CIRCLE_VERTICES: u32 = 32;
 
 /// A predicted output face count.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -123,6 +125,7 @@ impl Prediction {
 }
 
 /// Faces of a primitive, from its arguments (defaults as in dispatch).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn primitive_faces(
     kind: PrimitiveKind,
     segments: Option<u32>,
@@ -131,6 +134,8 @@ pub(crate) fn primitive_faces(
     nx: Option<u32>,
     ny: Option<u32>,
     capsule_has_cylinder: bool,
+    subdivisions: Option<u32>,
+    fill: Option<super::types::CircleFill>,
 ) -> u64 {
     let m = |a: u64, b: u64| a.saturating_mul(b);
     let seg = |d: u32| segments.unwrap_or(d) as u64;
@@ -152,6 +157,14 @@ pub(crate) fn primitive_faces(
                 m(2, r).saturating_add(capsule_has_cylinder as u64),
             )
         }
+        PrimitiveKind::IcoSphere => {
+            let s = subdivisions.unwrap_or(DEF_ICO_SUBDIVISIONS).clamp(1, 32) as u64;
+            4u64.checked_pow((s - 1) as u32).map_or(u64::MAX, |k| k.saturating_mul(20))
+        }
+        PrimitiveKind::Circle => match fill.unwrap_or_default() {
+            super::types::CircleFill::Ngon => 1,
+            super::types::CircleFill::TriangleFan => seg(DEF_CIRCLE_VERTICES),
+        },
     }
 }
 
@@ -179,6 +192,29 @@ pub(crate) fn region_border_edges(m: &Mesh, faces: &[u32]) -> u64 {
     n
 }
 
+/// `spin` / `screw` of `faces` (else the selection, else every face).
+fn spin_prediction(
+    s: &Session,
+    m: &Mesh,
+    object: &str,
+    faces: &Option<Vec<u32>>,
+    steps: u64,
+) -> Prediction {
+    let fs: Vec<u32> = s
+        .predict_faces_arg(object, faces)
+        .unwrap_or_else(|| m.faces().map(|f| f.raw()).collect());
+    let region = fs
+        .iter()
+        .filter(|&&f| m.is_face_alive(FaceId::new(f)))
+        .count() as u64;
+    let border = region_border_edges(m, &fs);
+    let others = (m.num_faces() as u64).saturating_sub(region);
+    Prediction::grow(
+        m,
+        crate::ops::predict_spin_faces(others, region, border, steps),
+    )
+}
+
 fn degree_sum(m: &Mesh, faces: impl Iterator<Item = FaceId>) -> u64 {
     faces.map(|f| m.face_degree(f) as u64).sum()
 }
@@ -186,7 +222,7 @@ fn degree_sum(m: &Mesh, faces: impl Iterator<Item = FaceId>) -> u64 {
 impl Session {
     /// Face ids an edit would act on (explicit, else the face selection);
     /// `None` if there are none.
-    fn predict_faces_arg(&self, object: &str, explicit: &Option<Vec<u32>>) -> Option<Vec<u32>> {
+    pub(super) fn predict_faces_arg(&self, object: &str, explicit: &Option<Vec<u32>>) -> Option<Vec<u32>> {
         let o = self.object(object)?;
         match explicit {
             Some(ids) => Some(ids.clone()),
@@ -212,6 +248,8 @@ impl Session {
                 ny,
                 radius,
                 height,
+                subdivisions,
+                fill,
                 ..
             } => {
                 let cyl = match kind {
@@ -221,7 +259,17 @@ impl Session {
                     }
                     _ => false,
                 };
-                let faces = primitive_faces(*kind, *segments, *rings, *capped, *nx, *ny, cyl);
+                let faces = primitive_faces(
+                    *kind,
+                    *segments,
+                    *rings,
+                    *capped,
+                    *nx,
+                    *ny,
+                    cyl,
+                    *subdivisions,
+                    *fill,
+                );
                 let (field, hint) = match kind {
                     PrimitiveKind::Cube => ("size", "a cube has 6 faces"),
                     PrimitiveKind::Grid => ("nx", "lower nx/ny"),
@@ -229,6 +277,11 @@ impl Session {
                     PrimitiveKind::UvSphere | PrimitiveKind::Torus | PrimitiveKind::Capsule => {
                         ("segments", "lower segments/rings")
                     }
+                    PrimitiveKind::IcoSphere => (
+                        "subdivisions",
+                        "lower subdivisions (each one multiplies the faces by 4)",
+                    ),
+                    PrimitiveKind::Circle => ("segments", "lower segments"),
                 };
                 Some(Prediction::new_object(faces).field(field).hint(hint))
             }
@@ -915,6 +968,99 @@ impl Session {
                 let m = mesh(object)?;
                 Some(Prediction::grow(m, m.num_faces() as u64))
             }
+            // Moving vertices, splitting objects or joining faces: no
+            // object grows. (separate's object count is checked in
+            // check_edit_b_work.)
+            Command::Smooth { .. } | Command::Separate { .. } | Command::TrisToQuads { .. } => None,
+            Command::Triangulate { object, faces, .. } => {
+                // Corner work is checked separately (check_triangulate_work).
+                let m = mesh(object)?;
+                let fs = self.predict_faces_arg(object, faces);
+                let extra = |f: FaceId| (m.face_degree(f) as u64).saturating_sub(3);
+                let add: u64 = match fs {
+                    Some(ids) => ids
+                        .iter()
+                        .map(|&f| FaceId::new(f))
+                        .filter(|&f| m.is_face_alive(f))
+                        .map(extra)
+                        .sum(),
+                    None => m.faces().map(extra).sum(),
+                };
+                Some(
+                    Prediction::grow(m, (m.num_faces() as u64).saturating_add(add))
+                        .field("faces")
+                        .hint("triangulate fewer faces, or decimate first"),
+                )
+            }
+            // Each kept face is clipped to at most one face, then mirrored.
+            Command::Symmetrize { object, .. } => {
+                let m = mesh(object)?;
+                Some(
+                    Prediction::grow(m, (m.num_faces() as u64).saturating_mul(2))
+                        .hint("decimate the object first"),
+                )
+            }
+            // A hull of n points has at most 2n - 4 triangles.
+            Command::ConvexHull {
+                object,
+                vertices,
+                faces,
+                name,
+                ..
+            } => {
+                let m = mesh(object)?;
+                let n = match (vertices, faces) {
+                    (Some(v), _) => v.len() as u64,
+                    (None, Some(f)) => degree_sum(
+                        m,
+                        f.iter()
+                            .map(|&x| FaceId::new(x))
+                            .filter(|&x| m.is_face_alive(x)),
+                    ),
+                    (None, None) => m.num_vertices() as u64,
+                };
+                let hull = n.saturating_mul(2);
+                Some(if name.is_some() {
+                    Prediction::new_object(hull).hint("hull fewer vertices")
+                } else {
+                    Prediction::grow(m, (m.num_faces() as u64).saturating_add(hull))
+                        .hint("hull fewer vertices")
+                })
+            }
+            Command::Spin {
+                object,
+                faces,
+                steps,
+                ..
+            } => {
+                let m = mesh(object)?;
+                let steps = steps.unwrap_or(12) as u64;
+                Some(
+                    spin_prediction(self, m, object, faces, steps)
+                        .field("steps")
+                        .hint("lower steps, or spin fewer faces"),
+                )
+            }
+            Command::Screw {
+                object,
+                faces,
+                steps,
+                turns,
+                ..
+            } => {
+                let m = mesh(object)?;
+                let t = turns.unwrap_or(1.0).abs();
+                if !t.is_finite() {
+                    return None;
+                }
+                let steps = ((steps.unwrap_or(12) as f64) * (t as f64)).ceil().max(1.0);
+                let steps = if steps >= u64::MAX as f64 { u64::MAX } else { steps as u64 };
+                Some(
+                    spin_prediction(self, m, object, faces, steps)
+                        .field("steps")
+                        .hint("lower steps or turns, or screw fewer faces"),
+                )
+            }
             Command::DeleteObject { .. }
             | Command::RenameObject { .. }
             | Command::MergeByDistance { .. }
@@ -1028,6 +1174,7 @@ impl Session {
             | Command::HairCards { .. }
             | Command::HairFur { .. }
             | Command::CreateText { .. } => 0,
+            Command::ConvexHull { name: Some(_), .. } => 0,
             Command::Join {
                 objects,
                 keep_sources,
@@ -1095,6 +1242,7 @@ impl Session {
         self.check_weights_work(cmd)?;
         self.check_cloth_work(cmd)?;
         self.check_hair_points(cmd)?;
+        self.check_edit_b_work(cmd)?;
         if matches!(cmd, Command::CreateText { .. }) {
             return match self.text_prediction(cmd)? {
                 Some(p) => self.check_prediction(cmd.op_name(), p, 0),

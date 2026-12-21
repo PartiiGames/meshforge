@@ -44,12 +44,13 @@ Status key: **works** (shipped, on the board or tested), **partial** (some of it
 | Area | Feature | Status |
 |---|---|---|
 | Primitives | cube, UV sphere, cylinder, cone, torus, capsule, grid | works |
-| Primitives | ico sphere, circle | missing |
+| Primitives | ico sphere (subdivisions), circle (n-gon or triangle fan fill; no wire-only circle: meshes hold faces) | works |
 | Mesh editing | extrude, inset, bevel (edges, vertices), loop cut, subdivide, mirror, merge by distance, delete faces, solidify, displace | works |
 | Mesh editing | bisect (plane cut, clear inner/outer, fill), fill (n-gon / beauty triangles / fan; each rim of an open tube gets its own cap), grid fill (span, offset); UVs carried onto new faces | works |
 | Mesh editing | bridge edge loops: closed boundary loops, or two face regions (tunnels), with cuts and twist. Gaps: open edge chains, merge, and the profile / smoothness options | partial |
 | Mesh editing | dissolve faces / edges / vertices, limited dissolve (angle). Gaps: dissolve_verts skips boundary vertices with 3 or more edges; no delimit options (normal, material, seam, sharp, UV) | partial |
-| Mesh editing | knife (project), edge/vertex slide, smooth / relax, separate, triangulate / tris-to-quads, symmetrize, convex hull, spin/screw, proportional editing | missing |
+| Mesh editing | smooth vertices (factor, repeat, axes, pin boundary, preserve volume, Taubin), separate (selected, loose parts, material), triangulate (quad and n-gon methods) / tris to quads (thresholds, seam / sharp / material / UV / colour delimits), symmetrize, convex hull (exact), spin / screw (on faces; no wire-edge profiles; right-handed angle, the opposite sign of Blender's Spin) | works |
+| Mesh editing | knife (project), edge/vertex slide, proportional editing | missing |
 | Booleans | union, difference, intersection (exact, watertight) | works |
 | Shapes | sweep, pipe, revolve (lathe), loft, helix, thread, 3D text (TTF) | works |
 | Curves | Bezier / NURBS curves with bevel and extrude; text on curve | missing |
