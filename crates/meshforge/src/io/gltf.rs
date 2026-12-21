@@ -270,6 +270,12 @@ pub enum ExportNormals {
     /// Hard edges where faces meet at more than this many degrees, smooth
     /// elsewhere ("auto smooth").
     Auto(f32),
+    /// Each object's own shading: a mesh with shading state
+    /// ([`crate::ops::has_shading`]) writes its stored custom normals if it
+    /// has them, else its flat faces and sharp edges
+    /// ([`crate::ops::shading_normals`]); a mesh without shading state writes
+    /// `Auto` with this angle (the same bits as `Auto`).
+    Object(f32),
 }
 
 /// A PBR metallic-roughness material, with optional texture maps.
@@ -734,13 +740,26 @@ fn build_document(
         };
 
         // Attribute sources.
+        // Sharp edges and flat faces (shading state) bind every computed
+        // mode; a mesh without them gets the plain modes' bits.
+        let stored = m.attr(AttrDomain::Corner, attr::NORMAL).is_some()
+            || m.attr(AttrDomain::Vertex, attr::NORMAL).is_some();
         let mode = match opts.normals {
             ExportNormals::Keep => None,
             ExportNormals::Smooth => Some(crate::ops::NormalMode::Smooth),
             ExportNormals::Flat => Some(crate::ops::NormalMode::Flat),
             ExportNormals::Auto(a) => Some(crate::ops::NormalMode::Auto { angle_deg: a }),
+            ExportNormals::Object(a) => {
+                if !crate::ops::has_shading(m) {
+                    Some(crate::ops::NormalMode::Auto { angle_deg: a })
+                } else if stored {
+                    None
+                } else {
+                    Some(crate::ops::NormalMode::Smooth)
+                }
+            }
         };
-        let computed = mode.map(|md| AttrData::Vec3(crate::ops::corner_normals(m, md)));
+        let computed = mode.map(|md| AttrData::Vec3(crate::ops::shaded_corner_normals(m, md)));
         let normal = match &computed {
             Some(c) => Some(Src::Corner(c)),
             None => find_layer(m, attr::NORMAL).filter(|s| {
@@ -1021,10 +1040,41 @@ fn build_document(
             prims.push(prim);
         }
         let mut mesh_json = json!({ "name": obj.name, "primitives": prims });
-        let mut extras = Map::new();
-        let seams = seam_pairs(m, &flat.vert_src, &flat.tris);
+        let seams = edge_pairs(m, m.seam_edges(), &flat.vert_src, &flat.tris);
+        let sharp = edge_pairs(m, m.sharp_edges(), &flat.vert_src, &flat.tris);
+        let mut extras = serde_json::Map::new();
         if !seams.is_empty() {
             extras.insert(SEAMS_EXTRA.into(), json!(seams));
+        }
+        if !sharp.is_empty() {
+            extras.insert(SHARP_EXTRA.into(), json!(sharp));
+        }
+        if crate::ops::has_shading(m) {
+            extras.insert(SHADING_EXTRA.into(), json!(1));
+        }
+        if let Some(l) = m
+            .attr(AttrDomain::Face, attr::SHARP_FACE)
+            .and_then(|a| a.as_i32())
+        {
+            let is_flat = |t: usize| l[flat.tri_face[t] as usize] != 0;
+            let nt = flat.tris.len();
+            if nt > 0 && (0..nt).all(is_flat) {
+                extras.insert(FLAT_EXTRA.into(), json!("all"));
+            } else if (0..nt).any(is_flat) {
+                // Triangle indices in written order: primitives by material
+                // key, each in triangle order (a stable sort by key).
+                let mut order: Vec<usize> = (0..nt).collect();
+                if let Some(mat) = mat {
+                    order.sort_by_key(|&t| mat[flat.tri_face[t] as usize]);
+                }
+                let list: Vec<usize> = order
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &t)| is_flat(t))
+                    .map(|(i, _)| i)
+                    .collect();
+                extras.insert(FLAT_EXTRA.into(), json!(list));
+            }
         }
         if !targets.is_empty() {
             mesh_json["weights"] = json!(target_weights);
@@ -1193,14 +1243,33 @@ fn build_document(
 /// accessors), and reads them back on import. Other tools ignore it.
 pub const SEAMS_EXTRA: &str = "meshforge_seams";
 
-/// One exported vertex pair per marked seam edge (each pair is an edge of
+/// Sharp edges (`mark_sharp`), written like [`SEAMS_EXTRA`] as
+/// `mesh.extras.meshforge_sharp_edges` and read back on import.
+pub const SHARP_EXTRA: &str = "meshforge_sharp_edges";
+
+/// `mesh.extras.meshforge_shading: 1` marks a mesh that carried shading
+/// state ([`crate::ops::has_shading`]); import restores the state (the
+/// written normals kept as custom normals, flat faces from
+/// [`FLAT_EXTRA`]), so a re-export writes the same normals.
+pub const SHADING_EXTRA: &str = "meshforge_shading";
+
+/// Flat-shaded faces (`shade_flat`): `mesh.extras.meshforge_flat_faces`,
+/// either `"all"` or the indices of the flat triangles counted across the
+/// mesh's primitives in order; import marks the faces they become flat.
+pub const FLAT_EXTRA: &str = "meshforge_flat_faces";
+
+/// One exported vertex pair per edge in `edges` (each pair is an edge of
 /// some exported triangle), in triangle order.
-fn seam_pairs(m: &Mesh, vert_src: &[u32], tris: &[[u32; 3]]) -> Vec<u32> {
-    if !m.has_seams() {
+fn edge_pairs(
+    m: &Mesh,
+    edges: Vec<crate::handles::EdgeId>,
+    vert_src: &[u32],
+    tris: &[[u32; 3]],
+) -> Vec<u32> {
+    if edges.is_empty() {
         return Vec::new();
     }
-    let mut want: FxHashSet<(u32, u32)> = m
-        .seam_edges()
+    let mut want: FxHashSet<(u32, u32)> = edges
         .into_iter()
         .map(|e| {
             let (a, b) = m.edge_vertices(e);
@@ -2411,39 +2480,74 @@ impl<'a> Ctx<'a> {
             m.set_attr(AttrDomain::Face, attr::MATERIAL, AttrData::I32(layer))
                 .expect("len");
         }
-        // Marked seams (see `SEAMS_EXTRA`): glTF vertex pairs of the first
-        // primitive's vertex range, matched to mesh edges through the weld.
-        let seam_idx: Vec<u32> = mesh
+        // Marked seams (see `SEAMS_EXTRA`) and sharp edges (`SHARP_EXTRA`):
+        // glTF vertex pairs of the first primitive's vertex range, matched
+        // to mesh edges through the weld.
+        for (key, seam) in [(SEAMS_EXTRA, true), (SHARP_EXTRA, false)] {
+            let seam_idx: Vec<u32> = mesh
+                .get("extras")
+                .and_then(|x| x.get(key))
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_u64())
+                        .map(|v| v.min(u32::MAX as u64) as u32)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !seam_idx.is_empty() {
+                let n0 = g.first_prim_vertices;
+                let pairs: FxHashSet<(u32, u32)> = seam_idx
+                    .chunks_exact(2)
+                    .filter(|p| (p[0] as usize) < n0 && (p[1] as usize) < n0 && p[0] != p[1])
+                    .map(|p| {
+                        let (a, b) = (uniq_of[p[0] as usize], uniq_of[p[1] as usize]);
+                        (a.min(b), a.max(b))
+                    })
+                    .collect();
+                let edges: Vec<crate::handles::EdgeId> = m
+                    .edges()
+                    .filter(|&e| {
+                        let (a, b) = m.edge_vertices(e);
+                        let (a, b) = (rep.vertex_origin[a.index()], rep.vertex_origin[b.index()]);
+                        pairs.contains(&(a.min(b), a.max(b)))
+                    })
+                    .collect();
+                for e in edges {
+                    if seam {
+                        m.set_seam(e, true);
+                    } else {
+                        m.set_sharp(e, true);
+                    }
+                }
+            }
+        }
+        if mesh
             .get("extras")
-            .and_then(|x| x.get(SEAMS_EXTRA))
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_u64())
-                    .map(|v| v.min(u32::MAX as u64) as u32)
-                    .collect()
-            })
-            .unwrap_or_default();
-        if !seam_idx.is_empty() {
-            let n0 = g.first_prim_vertices;
-            let pairs: FxHashSet<(u32, u32)> = seam_idx
-                .chunks_exact(2)
-                .filter(|p| (p[0] as usize) < n0 && (p[1] as usize) < n0 && p[0] != p[1])
-                .map(|p| {
-                    let (a, b) = (uniq_of[p[0] as usize], uniq_of[p[1] as usize]);
-                    (a.min(b), a.max(b))
+            .and_then(|x| x.get(SHADING_EXTRA))
+            .is_some_and(|v| v.as_u64() == Some(1))
+        {
+            // The state as written: no edges frozen (`ensure_shading`).
+            crate::ops::add_shading_layer(&mut m);
+            let flat = mesh.get("extras").and_then(|x| x.get(FLAT_EXTRA));
+            let all = flat.and_then(Value::as_str) == Some("all");
+            let tris: FxHashSet<u32> = flat
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_u64())
+                        .map(|v| v.min(u32::MAX as u64) as u32)
+                        .collect()
                 })
-                .collect();
-            let edges: Vec<crate::handles::EdgeId> = m
-                .edges()
-                .filter(|&e| {
-                    let (a, b) = m.edge_vertices(e);
-                    let (a, b) = (rep.vertex_origin[a.index()], rep.vertex_origin[b.index()]);
-                    pairs.contains(&(a.min(b), a.max(b)))
-                })
-                .collect();
-            for e in edges {
-                m.set_seam(e, true);
+                .unwrap_or_default();
+            if all || !tris.is_empty() {
+                let l: Vec<i32> = rep
+                    .face_origin
+                    .iter()
+                    .map(|f| (all || tris.contains(f)) as i32)
+                    .collect();
+                m.set_attr(AttrDomain::Face, attr::SHARP_FACE, AttrData::I32(l))
+                    .expect("len");
             }
         }
         if let Some(sk) = &g.skin {

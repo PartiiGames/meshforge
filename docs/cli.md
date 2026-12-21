@@ -203,7 +203,7 @@ triangles) next to the cage counts; `totals` adds `evaluated_faces` and
 
 ```
 meshforge preview <file.mfs|file.glb|file.obj> -o OUT.png [--views front,side,top,iso]
-                  [--size 512] [--wireframe] [--shading auto|flat|smooth|keep [--angle-deg N]]
+                  [--size 512] [--wireframe] [--shading object|auto|flat|smooth|keep [--angle-deg N]]
                   [--highlight-selection] [--cage] [--no-depth-cue] [--no-materials] [--uv [LAYER]]
                   [--style debug|beauty] [--per-object] [--object NAME]... [--no-labels]
                   [--commands JSON] [--pose JSON] [--skeleton] [--weights JOINT]

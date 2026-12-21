@@ -165,8 +165,8 @@ declare module "meshforge" {
   }
 
   export interface MeshDataOptions {
-    /** "auto" (hard edges over angleDeg; default), "flat", "smooth", "keep". */
-    normals?: "auto" | "flat" | "smooth" | "keep";
+    /** "object" (default: the object's own shading, as export_glb writes it; auto smooth at angleDeg without shading), "auto" (hard edges over angleDeg), "flat", "smooth", "keep". */
+    normals?: "object" | "auto" | "flat" | "smooth" | "keep";
     /** Auto-smooth angle in degrees (0..=180, default 30). */
     angleDeg?: number;
     /** Ignore the modifier stack (the mesh that face ids refer to). Default false. */
@@ -195,7 +195,7 @@ declare module "meshforge" {
   }
 
   export interface ExportOptions {
-    normals?: "auto" | "flat" | "smooth" | "keep";
+    normals?: "object" | "auto" | "flat" | "smooth" | "keep";
     angleDeg?: number;
     applyModifiers?: boolean;
   }
@@ -1217,8 +1217,8 @@ declare module "meshforge" {
     object?: string;
     /** Scene table: "*" (every object, the default without object) or object names. One row per object {name, bbox [min,max], tris and shells (counts), volume, area, closed, valid (validate), tags {tag: faces}}: include takes bbox, counts, volume, area, closed, validate, tags (default ["bbox","closed"]). ["counts","tags"] checks every asset's parts in one call. */
     objects?: string | string[];
-    /** What to report. Default ["counts","bbox","selection"] for one object, ["bbox","closed"] for a scene table; ["objects"] (no object) lists objects and skeletons. tags maps each face tag present to its face count; faces lists each face's tags. seams: {count, edges (vertex id pairs), pinned (pinned corners per UV layer)}. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes. closed alone adds only closed; valid is validate. */
-    include?: Array<"counts" | "bbox" | "selection" | "faces" | "vertices" | "validate" | "valid" | "objects" | "modifiers" | "tags" | "volume" | "area" | "closed" | "seams">;
+    /** What to report. Default ["counts","bbox","selection"] for one object, ["bbox","closed"] for a scene table; ["objects"] (no object) lists objects and skeletons. tags maps each face tag present to its face count; faces lists each face's tags. seams: {count, edges (vertex id pairs), pinned (pinned corners per UV layer)}. shading: {flat_faces, smooth_faces, sharp_edges, custom_normals, winding_conflicts, edges (sharp, vertex id pairs)}. bbox is what export writes: for an object with modifiers the evaluated stack, plus cage_bbox for its own mesh (the cage, which edits and selectors act on). counts are the cage's (ids index it), plus counts.evaluated {vertices, edges, faces, triangles} of the stack when there is one. volume (or area) adds area, closed (no boundary loops) and, when closed, volume (signed: negative when faces point inwards; shells are summed, so overlapping shells count twice), of what export writes. closed alone adds only closed; valid is validate. */
+    include?: Array<"counts" | "bbox" | "selection" | "faces" | "vertices" | "validate" | "valid" | "objects" | "modifiers" | "tags" | "volume" | "area" | "closed" | "seams" | "shading">;
     /** Faces for the faces detail. Default: the face selection, else all. */
     faces?: number[];
     /** Vertices for the vertices detail. Default: the selection's vertices, else all. */
@@ -1250,9 +1250,9 @@ declare module "meshforge" {
     op: "export_glb";
     /** Object names. Default: all objects. */
     objects?: string[];
-    /** Normals written: auto (hard edges sharper than angle_deg, smooth elsewhere), flat (faceted), smooth, or keep (normals stored by an unedited import, else smooth). Default "auto". */
-    normals?: "auto" | "flat" | "smooth" | "keep";
-    /** auto only: edges whose faces meet at more than this many degrees are hard. Default 30. Range >= 0, <= 180. */
+    /** Normals written: object (each object's shading: custom normals, else flat faces and sharp edges; auto for an object never shaded), auto (hard edges sharper than angle_deg, smooth elsewhere), flat (faceted), smooth, or keep (normals stored by an unedited import, else smooth). auto and smooth also keep sharp edges and flat faces hard. Default "object". */
+    normals?: "object" | "auto" | "flat" | "smooth" | "keep";
+    /** auto (and object, for objects without shading): edges whose faces meet at more than this many degrees are hard. Default 30. Range >= 0, <= 180. */
     angle_deg?: number;
     /** Where to write the file. The core echoes it; the meshforge CLI writes the GLB there (and drops the base64). */
     path?: string;
@@ -3116,6 +3116,135 @@ declare module "meshforge" {
         seed?: number;
       };
   }
+  /** Shades faces smooth (Blender's Shade Smooth): normals blend across edges, except sharp edges (mark_sharp) and the edges of flat faces. Drops custom normals. Shading is kept with the object (session, undo, glTF: export writes it, sharp edges round-trip) and is what export_glb writes by default. Result: shading {changed, flat_faces, smooth_faces, sharp_edges, custom_normals}.
+   *  @example {"object":"box","op":"shade_smooth"} */
+  export interface ShadeSmoothCommand {
+    op: "shade_smooth";
+    /** Object name. */
+    object: string;
+    /** Faces to shade (default: target). */
+    faces?: number[];
+    /** Without faces: object (every face) or selection (the selected faces). Default "object". */
+    target?: "selection" | "object";
+    /** Keep the sharp edges (false clears them; with faces or target only those faces' edges). Default true. */
+    keep_sharp_edges?: boolean;
+  }
+  /** Shades faces flat (Blender's Shade Flat): each face shows its own normal. With faces, an object without shading first marks its auto-smooth hard edges sharp, so the other faces keep their look. Drops custom normals. Result: shading.
+   *  @example {"object":"box","op":"shade_flat","target":"selection"} */
+  export interface ShadeFlatCommand {
+    op: "shade_flat";
+    /** Object name. */
+    object: string;
+    /** Faces to shade (default: target). */
+    faces?: number[];
+    /** Without faces: object (every face) or selection (the selected faces). Default "object". */
+    target?: "selection" | "object";
+  }
+  /** Auto smooth by angle (Blender's Shade Smooth by Angle): every face smooth, and edges whose faces meet at more than angle_deg marked sharp (open borders never). Drops custom normals. A later edit does not re-mark: run it again. Result: shading (changed = edges newly marked).
+   *  @example {"angle_deg":30,"object":"box","op":"shade_auto_smooth"} */
+  export interface ShadeAutoSmoothCommand {
+    op: "shade_auto_smooth";
+    /** Object name. */
+    object: string;
+    /** Threshold in degrees. Default 30. Range >= 0, <= 180. */
+    angle_deg?: number;
+    /** Keep sharp edges already marked (false clears them first). Default true. */
+    keep_sharp_edges?: boolean;
+  }
+  /** Marks edges sharp: smoothing, auto smooth, weighted_normals (keep_sharp) and export never blend across them. They stay with the object (session, undo, glTF round trip) and follow their edges through edits (after a rebuild, by position; a warning counts the edges lost). An object without shading shows auto smooth at 30 degrees: the first change also marks those hard edges sharp, so only the asked edges change look; a no-op leaves no state. Give one of edges, select, from_seams or angle_deg; none: the border of the selected faces or the edges between selected vertices. Custom normals still win (a warning says so); an import's plain normals are dropped and recomputed. Result: shading.
+   *  @example {"angle_deg":30,"object":"box","op":"mark_sharp"} */
+  export interface MarkSharpCommand {
+    op: "mark_sharp";
+    /** Object name. */
+    object: string;
+    /** Edges, each as two vertex ids. */
+    edges?: Array<[number, number]>;
+    /** Edges by rule, e.g. {"sharper_than_deg":30}; see "edge_selector". */
+    select?: EdgeSelector;
+    /** The object's marked UV seams. Default false. */
+    from_seams?: boolean;
+    /** Edges whose faces meet at more than this many degrees. Range >= 0, <= 180. */
+    angle_deg?: number;
+    /** Clear instead of mark. Default false. */
+    clear?: boolean;
+  }
+  /** Clears sharp edges: all, or edges / select / from_seams / angle_deg as in mark_sharp; none: the selection's edges. Result: shading.
+   *  @example {"all":true,"object":"box","op":"clear_sharp"} */
+  export interface ClearSharpCommand {
+    op: "clear_sharp";
+    /** Object name. */
+    object: string;
+    /** Edges, each as two vertex ids. */
+    edges?: Array<[number, number]>;
+    /** Edges by rule; see "edge_selector". */
+    select?: EdgeSelector;
+    /** The object's marked UV seams. Default false. */
+    from_seams?: boolean;
+    /** Edges whose faces meet at more than this many degrees. Range >= 0, <= 180. */
+    angle_deg?: number;
+    /** Every sharp edge. Default false. */
+    all?: boolean;
+  }
+  /** Weighted normals (Blender's Weighted Normal modifier, applied): each corner's normal mixes the faces around its vertex, weighted by face area, corner angle or both, so large flat faces stay flat on bevelled hard-surface models. Faces are ranked by value; with weight w a face of rank r weighs value * f^r (f = 50/w up to 50, then min(50/w, 2/(w-50))). Stored as custom normals (exported as they are). Result: shading (changed = corners set).
+   *  @example {"keep_sharp":true,"mode":"face_area","object":"box","op":"weighted_normals","weight":50} */
+  export interface WeightedNormalsCommand {
+    op: "weighted_normals";
+    /** Object name. */
+    object: string;
+    /** What the weight grows with. Default "face_area". */
+    mode?: "face_area" | "corner_angle" | "face_area_angle";
+    /** 50 weighs by value alone; higher favours large faces/angles, lower small ones. Default 50. Range >= 1, <= 100. */
+    weight?: number;
+    /** Values closer than this to their rank's first value share its rank. Default 0.01. Range >= 0. */
+    threshold?: number;
+    /** Do not blend across sharp edges and flat faces. Default false. */
+    keep_sharp?: boolean;
+    /** Faces whose corners get the normals (default: target). */
+    faces?: number[];
+    /** Without faces: object (every face) or selection (the selected faces). Default "object". */
+    target?: "selection" | "object";
+  }
+  /** Makes face winding consistent and points each connected region outwards (Blender's Recalculate Outside; inside: true for Inside). Closed and open meshes: outwards = positive volume about the region's centre; a flat region keeps the winding of its first face (lowest id). Faces cut apart by inconsistent winding (on import or a partial flip) are joined again where two open borders coincide and their winding conflicts; shells that only touch stay separate. Renumbers when a face turns; dropped degenerate faces are warned. Result: shading with flipped and regions.
+   *  @example {"object":"box","op":"recalculate_normals"} */
+  export interface RecalculateNormalsCommand {
+    op: "recalculate_normals";
+    /** Object name. */
+    object: string;
+    /** Point inwards instead. Default false. */
+    inside?: boolean;
+    /** Faces to fix (default: target). */
+    faces?: number[];
+    /** Without faces: object (every face) or selection (the selected faces). Default "object". */
+    target?: "selection" | "object";
+  }
+  /** Reverses face winding (Blender's Flip Normals); custom normals turn with their faces. Flipping part of a mesh cuts it where the winding disagrees (recalculate_normals joins it again). Renumbers, unless every face turns. Result: shading with flipped.
+   *  @example {"object":"box","op":"flip_normals","target":"selection"} */
+  export interface FlipNormalsCommand {
+    op: "flip_normals";
+    /** Object name. */
+    object: string;
+    /** Faces to flip (default: target). */
+    faces?: number[];
+    /** Without faces: object (every face) or selection (the selected faces). Default "object". */
+    target?: "selection" | "object";
+  }
+  /** Sets custom normals on face corners, exported as they are: direction (one vector), or from_object (per corner, the other object's shading on its nearest face, interpolated, its hard edges kept: Blender's Data Transfer, custom normals, nearest face interpolated). clear: true removes them (back to the shading). Other corners keep what they showed. Geometry edits drop custom normals. Result: shading (changed = corners set).
+   *  @example {"from_object":"dome","object":"leaves","op":"set_normals"} */
+  export interface SetNormalsCommand {
+    op: "set_normals";
+    /** Object name. */
+    object: string;
+    /** Direction for every corner of the faces (normalised). */
+    direction?: Vec3;
+    /** Copy the normals of this object's nearest surface (its modifiers applied). */
+    from_object?: string;
+    /** Remove every custom normal. Default false. */
+    clear?: boolean;
+    /** Faces whose corners get the normals (default: target). */
+    faces?: number[];
+    /** Without faces: object (every face) or selection (the selected faces). Default "object". */
+    target?: "selection" | "object";
+  }
   /** Moves vertices towards the mean of their neighbours (Blender's Smooth Vertices): the given vertices, the vertices of faces, else the selection's, else all.
    *  @example {"factor":0.5,"object":"pebble","op":"smooth","repeat":10,"taubin":true} */
   export interface SmoothCommand {
@@ -3179,7 +3308,7 @@ declare module "meshforge" {
     shape_threshold_deg?: number;
     /** Do not join across UV seams. Default true. */
     seams?: boolean;
-    /** Do not join across hard edges of stored normals. Default true. */
+    /** Do not join across hard shading edges: sharp edges, flat next to smooth faces, hard edges of stored normals. Default true. */
     sharp?: boolean;
     /** Do not join faces of different materials. Default true. */
     materials?: boolean;
@@ -3363,6 +3492,15 @@ declare module "meshforge" {
     | HairStrokeCommand
     | HairCardsCommand
     | HairFurCommand
+    | ShadeSmoothCommand
+    | ShadeFlatCommand
+    | ShadeAutoSmoothCommand
+    | MarkSharpCommand
+    | ClearSharpCommand
+    | WeightedNormalsCommand
+    | RecalculateNormalsCommand
+    | FlipNormalsCommand
+    | SetNormalsCommand
     | SmoothCommand
     | SeparateCommand
     | TriangulateCommand

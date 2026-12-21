@@ -354,11 +354,13 @@ impl Session {
                 reason: "the session has no objects".into(),
             });
         }
-        let normals = normals.unwrap_or(NormalsArg::Auto);
-        if angle_deg.is_some() && normals != NormalsArg::Auto {
+        // Default `object`: objects without shading state export as
+        // `auto` did before (the same bits).
+        let normals = normals.unwrap_or(NormalsArg::Object);
+        if angle_deg.is_some() && !matches!(normals, NormalsArg::Auto | NormalsArg::Object) {
             return Err(CommandError::invalid_with(
                 "angle_deg",
-                "only applies to normals: \"auto\"",
+                "only applies to normals: \"auto\" (and \"object\", for objects without shading)",
                 "0..=180 with normals \"auto\"",
                 "drop angle_deg, or set normals to \"auto\"",
             ));
@@ -476,6 +478,7 @@ impl Session {
                 NormalsArg::Flat => gltf::ExportNormals::Flat,
                 NormalsArg::Smooth => gltf::ExportNormals::Smooth,
                 NormalsArg::Keep => gltf::ExportNormals::Keep,
+                NormalsArg::Object => gltf::ExportNormals::Object(angle),
             },
             materials,
             images,

@@ -819,7 +819,7 @@ fn uv_info(m: &Mesh, layer: &str, extra: impl FnOnce(&mut UvInfo)) -> UvInfo {
 
 /// Edges of the selection: the border of a face selection, or the edges
 /// with both ends in a vertex selection.
-fn selection_edges(m: &Mesh, sel: &super::select::Selection) -> Vec<EdgeId> {
+pub(super) fn selection_edges(m: &Mesh, sel: &super::select::Selection) -> Vec<EdgeId> {
     match sel.domain {
         Domain::Faces => {
             let mut inside = vec![false; m.face_slots()];

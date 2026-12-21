@@ -1,27 +1,77 @@
-//! Golden GLB output for a scene without shape keys or actions: adding
-//! shape keys, animations and morph targets to the exporter must not
-//! change what it writes for such scenes.
+//! Golden glTF export: changes to the exporter must not change what it
+//! writes for content they do not touch. Two pins, both FNV-1a 64 of the
+//! BIN chunk's bytes and of the JSON chunk parsed and written back with
+//! sorted keys:
 //!
-//! Through the command API (`export_glb`) and the library
-//! (`gltf::export_glb`), two FNV-1a 64 hashes per file: the BIN chunk's
-//! bytes exactly, and the JSON chunk parsed as `serde_json::Value` and
-//! written back with sorted keys. Key order is left out on purpose: the
-//! workspace build turns on serde_json's `preserve_order` (meshforge-cli),
-//! which changes the order the exporter's JSON keys come out in, and
-//! nothing else. So the test is on in every build. The pinned values came
-//! from main 81e7986 (the same test run there, crate and workspace builds)
-//! and are native only. A change to them must be deliberate: rerun with
+//! - `default_export_is_unchanged` (shading commands): a curved mesh with
+//!   UV seams and UVs, exported with the default normals, writes what
+//!   origin/main 81e79863 wrote (where the default was `auto` at 30
+//!   degrees). Pins measured there, crate and workspace builds alike (boat
+//!   bx_cbyeyss2).
+//! - `glb_without_keys_or_actions_is_unchanged` (shape keys and animation):
+//!   a scene without shape keys or actions, through the command API and the
+//!   library, writes what main 81e7986 wrote (crate and workspace builds,
+//!   boat bx_8cbkpcb3). Native only.
+//!
+//! The JSON chunk is compared as parsed JSON (keys sorted), not as bytes:
+//! meshforge-cli turns on serde_json's `preserve_order`, and in a workspace
+//! build that feature unification changes the key order of the written JSON
+//! (on main too). The BIN chunk is compared byte for byte. Both hold in
+//! every build. A change to a pin must be deliberate: rerun with
 //! `MESHFORGE_PRINT_HASHES=1 -- --nocapture` and paste.
-#![cfg(all(feature = "command", not(target_arch = "wasm32")))]
+#![cfg(feature = "command")]
 
 use meshforge::command::Session;
-use meshforge::io::gltf;
 use serde_json::{json, Value};
+
+#[test]
+#[cfg(feature = "uv")]
+fn default_export_is_unchanged() {
+    // FNV-1a 64 of the BIN chunk's bytes, and of the JSON chunk written
+    // back with sorted keys (serde_json's compact form).
+    const WANT_BIN: u64 = 0x64c4_9dfe_72ac_b6d6;
+    const WANT_JSON: u64 = 0x4b8b_9bb2_2cca_ddc5;
+    let batch = r#"[{"op":"create_primitive","kind":"cylinder","name":"can","segments":24},{"op":"mark_seam","object":"can","select":{"edges":"border","of":{"tag":"top"}}},{"op":"subdivide","object":"can","levels":1},{"op":"uv_unwrap","object":"can"},{"op":"create_primitive","kind":"uv_sphere","name":"ball","segments":20,"rings":10,"center":[3,0,0]},{"op":"export_glb","objects":["can","ball"]}]"#;
+    let mut s = Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    let results = v["results"].as_array().expect("batch results");
+    let glb = results
+        .last()
+        .and_then(|r| r["glb_base64"].as_str())
+        .expect("export reply");
+    let bytes = b64_decode(glb);
+    assert_eq!(&bytes[..4], b"glTF");
+    let chunk = |at: usize| -> (&[u8], &[u8]) {
+        let len = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        (&bytes[at + 4..at + 8], &bytes[at + 8..at + 8 + len])
+    };
+    let (kind, json) = chunk(12);
+    assert_eq!(kind, b"JSON");
+    let (kind, bin) = chunk(20 + json.len());
+    assert_eq!(kind, b"BIN\0");
+    let doc: Value = serde_json::from_slice(json).unwrap();
+    let mut canon = String::new();
+    canonical(&doc, &mut canon);
+    let (hb, hj) = (fnv(bin), fnv(canon.as_bytes()));
+    if std::env::var_os("MESHFORGE_PRINT_HASHES").is_some() {
+        println!(
+            "EXPORT_GOLDEN bin 0x{hb:016x} ({} bytes) json 0x{hj:016x} ({} bytes sorted)",
+            bin.len(),
+            canon.len()
+        );
+    }
+    assert_eq!(hb, WANT_BIN, "default export BIN chunk changed: 0x{hb:016x}");
+    assert_eq!(hj, WANT_JSON, "default export glTF JSON changed: 0x{hj:016x}");
+}
 
 /// Session `export_glb` of a cube with a material, a sphere and a
 /// cylinder: (JSON, BIN).
+#[cfg(not(target_arch = "wasm32"))]
 const SESSION_GLB: (u64, u64) = (0xa8828e657ac70029, 0xd1834e1adabe30cb);
 /// Library `export_glb` of the same three meshes as one scene: (JSON, BIN).
+#[cfg(not(target_arch = "wasm32"))]
 const SCENE_GLB: (u64, u64) = (0xd8fd5bb798d2ffd8, 0x06e2bfa3d06d0d3d);
 
 fn fnv(bytes: &[u8]) -> u64 {
@@ -64,6 +114,7 @@ fn canonical(v: &Value, out: &mut String) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// (hash of the JSON chunk with sorted keys, hash of the BIN chunk bytes).
 fn glb_hashes(glb: &[u8]) -> (u64, u64) {
     let word = |o: usize| u32::from_le_bytes(glb[o..o + 4].try_into().unwrap()) as usize;
@@ -108,12 +159,14 @@ fn b64_decode(s: &str) -> Vec<u8> {
     out
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn ok(s: &mut Session, cmd: Value) -> Value {
     let out: Value = serde_json::from_str(&s.apply_json(&cmd.to_string())).unwrap();
     assert_eq!(out["ok"], true, "command {cmd} failed: {out}");
     out["result"].clone()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn session() -> Session {
     let mut s = Session::new();
     ok(
@@ -136,6 +189,7 @@ fn session() -> Session {
 }
 
 #[test]
+#[cfg(not(target_arch = "wasm32"))]
 fn glb_without_keys_or_actions_is_unchanged() {
     let mut s = session();
     let r = ok(&mut s, json!({"op":"export_glb"}));
@@ -146,7 +200,7 @@ fn glb_without_keys_or_actions_is_unchanged() {
     for n in ["crate", "ball", "pillar"] {
         scene.add_object(n, s.object(n).unwrap().mesh.clone(), None);
     }
-    let lib = glb_hashes(&gltf::export_glb(&scene).unwrap());
+    let lib = glb_hashes(&meshforge::io::gltf::export_glb(&scene).unwrap());
 
     if std::env::var_os("MESHFORGE_PRINT_HASHES").is_some() {
         println!(

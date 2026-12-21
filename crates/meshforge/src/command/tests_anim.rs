@@ -1530,3 +1530,37 @@ fn join_rename_keeps_names_within_the_limit() {
     // The name is usable in later commands.
     ok(&mut s, json!({"op":"shape_key_set","object":"j","name":n,"value":1}));
 }
+
+/// Shape keys and sharp edges together through `join` and `separate`: the
+/// parts keep both (the rebuild copies sharp edges, the keys ride along as
+/// vertex layers).
+#[test]
+fn join_and_separate_keep_keys_and_sharp_edges() {
+    let mut s = Session::new();
+    ok(&mut s, json!({"op":"create_primitive","kind":"cube","name":"a"}));
+    ok(&mut s, json!({"op":"duplicate","object":"a","name":"t","translate":[0,2,0]}));
+    ok(&mut s, json!({"op":"shape_key_add","object":"a","name":"lift","from_object":"t","value":0.25}));
+    ok(&mut s, json!({"op":"shade_smooth","object":"a"}));
+    ok(&mut s, json!({"op":"mark_sharp","object":"a","angle_deg":30}));
+    let sharp0 = s.object("a").unwrap().mesh.sharp_edges().len();
+    assert!(sharp0 > 0);
+    ok(&mut s, json!({"op":"duplicate","object":"a","name":"c","translate":[3,0,0]}));
+    let check = |s: &Session, n: &str, parts: usize| {
+        let o = s.object(n).unwrap();
+        assert_eq!(o.mesh.sharp_edges().len(), sharp0 * parts, "{n}");
+        let names: Vec<&str> = o.shape_keys().iter().map(|k| k.name.as_str()).collect();
+        assert_eq!(names, ["lift"], "{n}");
+        assert_eq!(o.shape_keys()[0].value, 0.25, "{n}");
+        let d = crate::shape_keys::offsets(&o.mesh, "lift").unwrap();
+        assert_eq!(d.len(), o.mesh.num_vertices(), "{n}");
+        for v in d {
+            assert!(max_delta(&[*v], &[[0.0, 2.0, 0.0]]) < 1e-5, "{n}: {v:?}");
+        }
+    };
+    ok(&mut s, json!({"op":"join","objects":["a","c"],"name":"j"}));
+    check(&s, "j", 2);
+    let r = ok(&mut s, json!({"op":"separate","object":"j","by":"loose"}));
+    assert_eq!(r["created_objects"], json!(["j.1"]), "{r}");
+    check(&s, "j", 1);
+    check(&s, "j.1", 1);
+}

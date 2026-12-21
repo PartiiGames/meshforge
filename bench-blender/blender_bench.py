@@ -556,14 +556,15 @@ def remove_object(obj):
 # last repeat. Format: crates/meshforge-bench/src/meshfile.rs.
 # --------------------------------------------------------------------------
 
-MFBQ_NORMALS, MFBQ_UVS, MFBQ_NO_POSITIONS = 1, 2, 4
+MFBQ_NORMALS, MFBQ_UVS, MFBQ_NO_POSITIONS, MFBQ_CORNER_NORMALS = 1, 2, 4, 8
 
 
-def write_meshfile(path, me, normals=False, uvs=False, positions=True):
+def write_meshfile(path, me, normals=False, uvs=False, positions=True, corner_normals=False):
     """Writes Blender mesh `me` as polygons (corners in polygon order).
     normals: Blender's own vertex normals. uvs: the active UV layer, stored
     v-down (glTF convention, as meshforge stores them). positions=False: only
-    topology and corner data (UV cases; the geometry is the input's)."""
+    topology and corner data (UV cases; the geometry is the input's).
+    corner_normals: Mesh.corner_normals, polygon by polygon (normals rows)."""
     nv, nf, nc = len(me.vertices), len(me.polygons), len(me.loops)
     sizes = np.empty(nf, dtype=np.int32)
     starts = np.empty(nf, dtype=np.int32)
@@ -600,6 +601,11 @@ def write_meshfile(path, me, normals=False, uvs=False, positions=True):
         uv[:, 1] = 1.0 - uv[:, 1]
         chunks.append(uv.ravel())
         flags |= MFBQ_UVS
+    if corner_normals:
+        cn = np.empty(nc * 3, dtype=np.float32)
+        me.corner_normals.foreach_get("vector", cn)
+        chunks.append(cn.reshape(-1, 3)[order].ravel())
+        flags |= MFBQ_CORNER_NORMALS
     with open(path, "wb") as f:
         f.write(b"MFBQ" + struct.pack("<5I", 1, nv, nf, int(sizes.sum()), flags))
         for c in chunks:
@@ -3435,6 +3441,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tex_bake  # noqa: E402
 
 OPS["texture"] = {"default": tex_bake.TexBake}
+
+# Shading / normals rows (bench-blender/normals_bench.py).
+import normals_bench  # noqa: E402
+
+OPS.update(normals_bench.OPS)
 
 # Wave-2 edit rows (bench-blender/edit_b_bench.py).
 import edit_b_bench  # noqa: E402

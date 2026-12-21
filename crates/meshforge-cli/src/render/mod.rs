@@ -25,7 +25,7 @@ use crate::apidoc::nearest;
 use crate::error::{CliError, CliResult};
 use meshforge::attr::{AttrDomain, MATERIAL, NORMAL};
 use meshforge::command::{schema, Domain, Session};
-use meshforge::ops::{corner_normals, NormalMode};
+use meshforge::ops::{shaded_corner_normals as corner_normals, NormalMode};
 use meshforge::Mesh;
 use raster::{Canvas, Rgb, Sv, NO_ID};
 
@@ -158,9 +158,13 @@ pub enum Shading {
     Auto(f32),
     /// Normals stored on the mesh (unedited import), else smooth.
     Keep,
+    /// Each object's own shading, exactly as the default export writes it:
+    /// its custom normals, flat faces and sharp edges, or auto smooth at
+    /// this angle for an object without shading state.
+    Object(f32),
 }
 
-pub const SHADING_NAMES: &[&str] = &["auto", "flat", "smooth", "keep"];
+pub const SHADING_NAMES: &[&str] = &["object", "auto", "flat", "smooth", "keep"];
 
 impl Shading {
     pub fn name(self) -> &'static str {
@@ -169,12 +173,13 @@ impl Shading {
             Shading::Smooth => "smooth",
             Shading::Auto(_) => "auto",
             Shading::Keep => "keep",
+            Shading::Object(_) => "object",
         }
     }
 
     pub fn angle_deg(self) -> Option<f32> {
         match self {
-            Shading::Auto(a) => Some(a),
+            Shading::Auto(a) | Shading::Object(a) => Some(a),
             _ => None,
         }
     }
@@ -196,6 +201,7 @@ impl Shading {
             .and_then(|v| v.as_f64())
             .unwrap_or(30.0) as f32;
         match default_of("normals").as_ref().and_then(|v| v.as_str()) {
+            Some("object") => Shading::Object(angle),
             Some("auto") => Shading::Auto(angle),
             Some("flat") => Shading::Flat,
             Some("keep") => Shading::Keep,
@@ -218,6 +224,7 @@ impl Shading {
                 "smooth" => Shading::Smooth,
                 "keep" => Shading::Keep,
                 "auto" => Shading::Auto(30.0),
+                "object" => Shading::Object(30.0),
                 other => {
                     let near = nearest(other, SHADING_NAMES.iter().copied(), 1);
                     let mut h = format!("valid: {}", SHADING_NAMES.join(", "));
@@ -233,20 +240,33 @@ impl Shading {
             (Shading::Auto(_), None) => Ok(Shading::Auto(
                 Shading::export_default().angle_deg().unwrap_or(30.0),
             )),
+            (Shading::Object(_), Some(a)) => Ok(Shading::Object(a)),
+            (Shading::Object(_), None) => Ok(Shading::Object(
+                Shading::export_default().angle_deg().unwrap_or(30.0),
+            )),
             (_, Some(_)) => Err(
-                CliError::usage("--angle-deg only applies to --shading auto")
+                CliError::usage("--angle-deg only applies to --shading auto or object")
                     .hint("drop --angle-deg, or pass --shading auto"),
             ),
             (s, None) => Ok(s),
         }
     }
 
-    /// Unit normal per corner (half-edge slot), as the exporter computes it.
+    /// Unit normal per corner (half-edge slot), as the exporter computes it
+    /// (sharp edges and flat faces of a shaded mesh stay hard).
     fn corner_normals(self, m: &Mesh) -> Vec<[f32; 3]> {
         match self {
             Shading::Flat => corner_normals(m, NormalMode::Flat),
             Shading::Smooth => corner_normals(m, NormalMode::Smooth),
             Shading::Auto(a) => corner_normals(m, NormalMode::Auto { angle_deg: a }),
+            // The exporter's `object` normals (`ExportNormals::Object`).
+            Shading::Object(a) => {
+                if meshforge::ops::has_shading(m) {
+                    meshforge::ops::effective_normals(m)
+                } else {
+                    corner_normals(m, NormalMode::Auto { angle_deg: a })
+                }
+            }
             Shading::Keep => match stored_normals(m) {
                 Stored::Usable(n) => n,
                 // Broken file normals (NaN or zero length) would shade

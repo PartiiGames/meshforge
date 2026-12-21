@@ -197,11 +197,12 @@ export function createApi(glue, cfg) {
     }
     /**
      * Indexed triangle data for three.js, modifiers applied (cage:true skips
-     * them). Normals as export_glb: "auto" (hard edges over angleDeg),
-     * "flat", "smooth", "keep". Throws MeshforgeError `unknown_object` if
+     * them). Normals as export_glb: "object" (default: the object's own
+     * shading, auto smooth at angleDeg without it), "auto" (hard edges over
+     * angleDeg), "flat", "smooth", "keep". Throws MeshforgeError `unknown_object` if
      * the object does not exist.
      */
-    meshData(name, { normals = 'auto', angleDeg = 30, cage = false } = {}) {
+    meshData(name, { normals = 'object', angleDeg = 30, cage = false } = {}) {
       const s = this._s;
       let d;
       try {
@@ -209,7 +210,7 @@ export function createApi(glue, cfg) {
       } catch (e) {
         const msg = String(e?.message ?? e);
         const field = /angle/.test(msg) ? 'angleDeg' : 'normals';
-        throw fail('invalid_argument', msg, { field, hint: 'normals is "auto", "flat", "smooth" or "keep"; angleDeg is 0..180, e.g. s.meshData(name, { normals: "auto", angleDeg: 30 })' });
+        throw fail('invalid_argument', msg, { field, hint: 'normals is "object", "auto", "flat", "smooth" or "keep"; angleDeg is 0..180, e.g. s.meshData(name, { normals: "auto", angleDeg: 30 })' });
       }
       if (!d) {
         const available = Array.from(s.object_names());

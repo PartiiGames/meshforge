@@ -327,6 +327,63 @@ fn cloth_crease_hash() -> u64 {
     h
 }
 
+/// Shading commands on a subdivided cube (no trig in the input): auto
+/// smooth, part flipped and recalculated, weighted normals kept at sharp
+/// edges, and normals transferred onto a second cube from the first.
+/// Hashes both objects' positions and corner normals.
+fn shading_normals_hash() -> u64 {
+    let batch = r#"[{"op":"create_primitive","kind":"cube","name":"a"},{"op":"subdivide","object":"a","levels":2},{"op":"shade_auto_smooth","object":"a","angle_deg":40},{"op":"flip_normals","object":"a","faces":[1,7,20,33]},{"op":"recalculate_normals","object":"a"},{"op":"weighted_normals","object":"a","mode":"face_area_angle","weight":70,"keep_sharp":true},{"op":"create_primitive","kind":"cube","name":"b","size":1.5},{"op":"subdivide","object":"b","levels":1},{"op":"set_normals","object":"b","from_object":"a"}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for name in ["a", "b"] {
+        let m = &s.object(name).unwrap().mesh;
+        for v in m.vertices() {
+            for c in m.position(v) {
+                fnv(&mut h, &c.to_bits().to_le_bytes());
+            }
+        }
+        let n = m
+            .attr(meshforge::attr::AttrDomain::Corner, meshforge::attr::NORMAL)
+            .and_then(|a| a.as_vec3())
+            .expect("custom normals");
+        for f in m.faces() {
+            for e in m.face_halfedges(f) {
+                for c in n[e.index()] {
+                    fnv(&mut h, &c.to_bits().to_le_bytes());
+                }
+            }
+        }
+    }
+    h
+}
+
+/// Shading state with both kinds of hard edge on a subdivided cube (no trig
+/// in the input): edges sharper than 10 degrees marked sharp and five faces
+/// flat, then the per-corner normals the object shows
+/// (`ops::effective_normals`: smooth fans between hard edges, flat faces
+/// flat), which take the parallel fan walk with rayon and the serial
+/// union-find without.
+fn shading_hard_hash() -> u64 {
+    let batch = r#"[{"op":"create_primitive","kind":"cube","name":"c","size":1.2},{"op":"subdivide","object":"c","levels":2},{"op":"mark_sharp","object":"c","angle_deg":10},{"op":"shade_flat","object":"c","faces":[0,5,9,14,40]}]"#;
+    let mut s = meshforge::command::Session::new();
+    let out = s.apply_json(batch);
+    assert!(out.starts_with(r#"{"ok":true"#), "{out}");
+    let m = &s.object("c").unwrap().mesh;
+    assert!(m.num_sharp() > 0, "sharp edges");
+    let n = meshforge::ops::effective_normals(m);
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for f in m.faces() {
+        for e in m.face_halfedges(f) {
+            for c in n[e.index()] {
+                fnv(&mut h, &c.to_bits().to_le_bytes());
+            }
+        }
+    }
+    h
+}
+
 fn cloth_self_hash() -> u64 {
     cloth_self_hash_with(true)
 }
@@ -382,6 +439,8 @@ pub fn run() {
     println!("    (\"cloth/rest_start\", 0x{:016x}),", cloth_rest_start_hash());
     println!("    (\"cloth/crease\", 0x{:016x}),", cloth_crease_hash());
     println!("    (\"garment/armless\", 0x{:016x}),", garment_armless_hash());
+    println!("    (\"shading/normals\", 0x{:016x}),", shading_normals_hash());
+    println!("    (\"shading/hard\", 0x{:016x}),", shading_hard_hash());
     println!("    (\"edit/wave2\", 0x{:016x}),", edit_wave2_hash());
     let Some(d) = dir() else {
         println!("SKIP: testdata/cc0 not found");

@@ -53,6 +53,7 @@ mod hair_cmd;
 mod hair_groom;
 mod hair_texture;
 pub mod hints;
+mod normals_cmd;
 mod ops_ext;
 mod place_cmd;
 mod pose_cmd;
@@ -95,6 +96,8 @@ mod tests_edit_b;
 mod tests_followups;
 #[cfg(test)]
 mod tests_modifiers;
+#[cfg(test)]
+mod tests_normals;
 #[cfg(test)]
 mod tests_place;
 #[cfg(test)]
@@ -686,7 +689,12 @@ struct EditSnapshot {
     slots: SlotSnapshot,
     tags: std::collections::BTreeMap<String, usize>,
     seam_pairs: Vec<(VertId, VertId)>,
+    /// Sharp edges as vertex pairs with their end positions.
+    sharp: Vec<SharpPair>,
 }
+
+/// A sharp edge before an edit: its vertices and their positions.
+type SharpPair = (VertId, VertId, Point3, Point3);
 
 impl EditSnapshot {
     fn capture(mesh: &Mesh) -> Self {
@@ -694,6 +702,14 @@ impl EditSnapshot {
             slots: SlotSnapshot::capture(mesh),
             tags: tags::counts(mesh),
             seam_pairs: mesh.seam_edges().into_iter().map(|e| mesh.edge_vertices(e)).collect(),
+            sharp: mesh
+                .sharp_edges()
+                .into_iter()
+                .map(|e| {
+                    let (a, b) = mesh.edge_vertices(e);
+                    (a, b, mesh.position(a), mesh.position(b))
+                })
+                .collect(),
         }
     }
 }
@@ -1724,8 +1740,16 @@ impl Session {
         rule: tags::TagRule,
         mut outcome: edit_ops::OpOutcome,
     ) -> Result<CommandResult, CommandError> {
-        let EditSnapshot { slots: before, tags: tags_before, seam_pairs } = snapshot;
+        let EditSnapshot { slots: before, tags: tags_before, seam_pairs, sharp } = snapshot;
         let o = self.obj_mut(idx);
+        if !sharp.is_empty() && outcome.shading.is_none() {
+            outcome.warnings.extend(carry_sharp(
+                op,
+                &mut o.mesh,
+                &sharp,
+                outcome.remap.as_ref(),
+            ));
+        }
         if !seam_pairs.is_empty() && outcome.seams.is_none() {
             outcome.warnings.extend(seam_drop_warning(
                 op,
@@ -1807,6 +1831,7 @@ impl Session {
         res.uv = outcome.uv;
         res.edges = outcome.edges;
         res.seams = outcome.seams;
+        res.shading = outcome.shading;
         res.udim = outcome.udim;
         res.pins = outcome.pins;
         Ok(res)
@@ -2417,6 +2442,115 @@ impl Session {
             c @ Command::HairStroke { .. } => self.hair_stroke_cmd(tx, op, c),
             c @ Command::HairCards { .. } => self.hair_cards_cmd(tx, op, c),
             c @ Command::HairFur { .. } => self.hair_fur_cmd(tx, op, c),
+            Command::ShadeSmooth {
+                object,
+                faces,
+                target,
+                keep_sharp_edges,
+            } => self.shade(
+                tx,
+                op,
+                object,
+                faces,
+                target,
+                false,
+                keep_sharp_edges.unwrap_or(true),
+            ),
+            Command::ShadeFlat {
+                object,
+                faces,
+                target,
+            } => self.shade(tx, op, object, faces, target, true, true),
+            Command::ShadeAutoSmooth {
+                object,
+                angle_deg,
+                keep_sharp_edges,
+            } => {
+                self.shade_auto_smooth(tx, op, object, angle_deg, keep_sharp_edges.unwrap_or(true))
+            }
+            Command::MarkSharp {
+                object,
+                edges,
+                select,
+                from_seams,
+                angle_deg,
+                clear,
+            } => self.mark_sharp(
+                tx,
+                op,
+                object,
+                edges,
+                select,
+                from_seams.unwrap_or(false),
+                angle_deg,
+                clear.unwrap_or(false),
+                false,
+            ),
+            Command::ClearSharp {
+                object,
+                edges,
+                select,
+                from_seams,
+                angle_deg,
+                all,
+            } => self.mark_sharp(
+                tx,
+                op,
+                object,
+                edges,
+                select,
+                from_seams.unwrap_or(false),
+                angle_deg,
+                true,
+                all.unwrap_or(false),
+            ),
+            Command::WeightedNormals {
+                object,
+                mode,
+                weight,
+                threshold,
+                keep_sharp,
+                faces,
+                target,
+            } => self.weighted_normals_cmd(
+                tx,
+                op,
+                object,
+                mode,
+                weight,
+                threshold,
+                keep_sharp.unwrap_or(false),
+                faces,
+                target,
+            ),
+            Command::RecalculateNormals {
+                object,
+                inside,
+                faces,
+                target,
+            } => self.orient(tx, op, object, Some(inside.unwrap_or(false)), faces, target),
+            Command::FlipNormals {
+                object,
+                faces,
+                target,
+            } => self.orient(tx, op, object, None, faces, target),
+            Command::SetNormals {
+                object,
+                direction,
+                from_object,
+                clear,
+                faces,
+                target,
+            } => self.set_normals(
+                tx,
+                op,
+                object,
+                direction,
+                from_object,
+                clear.unwrap_or(false),
+                faces,
+                target,
+            ),
             Command::Revolve {
                 mut profile,
                 name,
@@ -4584,6 +4718,11 @@ impl Session {
                 QueryItem::Validate => q.validate = Some(ops_ext::validate_info(m)),
                 QueryItem::Modifiers => q.modifiers = Some(o.modifiers_info()),
                 QueryItem::Tags => q.tags = Some(tags::counts(m)),
+                QueryItem::Shading => {
+                    let (info, cut) = normals_cmd::query_info(m, limit);
+                    q.truncated |= cut;
+                    q.shading = Some(info);
+                }
                 QueryItem::Seams => {
                     let edges = m.seam_edges();
                     q.truncated |= edges.len() > limit;
@@ -4755,6 +4894,15 @@ fn command_object(cmd: &Command) -> Option<&str> {
         | Command::HairInterpolate { name, object, .. }
         | Command::HairCards { name, object, .. }
         | Command::HairFur { name, object, .. } => name.as_deref().or(Some(object)),
+        Command::ShadeSmooth { object, .. }
+        | Command::ShadeFlat { object, .. }
+        | Command::ShadeAutoSmooth { object, .. }
+        | Command::MarkSharp { object, .. }
+        | Command::ClearSharp { object, .. }
+        | Command::WeightedNormals { object, .. }
+        | Command::RecalculateNormals { object, .. }
+        | Command::FlipNormals { object, .. }
+        | Command::SetNormals { object, .. } => Some(object),
         Command::HairTrim { object, .. }
         | Command::HairSmooth { object, .. }
         | Command::HairStraighten { object, .. }
@@ -4850,6 +4998,62 @@ fn seam_drop_warning(
     } else {
         None
     }
+}
+
+/// Carries the sharp edges `before` through an op that did not manage
+/// them (the shading commands do): an edge that is still there (its
+/// vertices followed through the remap, or, for a rebuilt mesh, found again
+/// at exactly the same two positions) gets its flag back; the rest are
+/// reported. Split edges (loop cut, subdivide) carry their flag and are not
+/// counted.
+fn carry_sharp(
+    op: &str,
+    m: &mut Mesh,
+    before: &[SharpPair],
+    remap: Option<&crate::mesh::Remap>,
+) -> Option<String> {
+    let total = before.len();
+    let key = |p: Point3| p.map(|x| (x + 0.0).to_bits());
+    let mut at: Option<std::collections::HashMap<[u32; 3], VertId, crate::hash::FxBuild>> = None;
+    let mut missing = 0usize;
+    for &(a, b, pa, pb) in before {
+        let map = |v: VertId| match remap {
+            Some(r) => r.vertex(v),
+            None => m.is_vertex_alive(v).then_some(v),
+        };
+        let mut edge = match (map(a), map(b)) {
+            (Some(a), Some(b)) => m.find_halfedge(a, b).map(|h| h.edge()),
+            _ => None,
+        };
+        if edge.is_none() {
+            // Moved or renumbered: look for an edge at the same positions.
+            let at = at.get_or_insert_with(|| {
+                let mut h = std::collections::HashMap::default();
+                for v in m.vertices() {
+                    h.entry(key(m.position(v))).or_insert(v);
+                }
+                h
+            });
+            if let (Some(&a), Some(&b)) = (at.get(&key(pa)), at.get(&key(pb))) {
+                edge = m.find_halfedge(a, b).map(|h| h.edge());
+            }
+        }
+        match edge {
+            Some(e) => {
+                m.set_sharp(e, true);
+            }
+            None => missing += 1,
+        }
+    }
+    // The lost ones, counted directly (an op that splits an edge may leave
+    // more sharp edges than it had, and still lose some).
+    if missing == 0 {
+        return None;
+    }
+    let left = m.num_sharp();
+    Some(format!(
+        "{op} dropped {missing} of the {total} sharp edges (their edges are gone or moved; {left} remain); mark them again (mark_sharp, e.g. with angle_deg) to keep those edges hard"
+    ))
 }
 
 /// Edges whose two ends are both in `vs`.

@@ -46,9 +46,11 @@ through JSON commands. The same contract works natively
   and `query` are not recorded. Undo restores the selection that went with
   the geometry.
 * Stored normals are dropped when geometry changes. `export_glb` writes
-  normals per its `normals` option (default `auto`: hard edges where faces
-  meet at more than 30 degrees, so a crate stays crisp and a sphere stays
-  round). `"normals":"keep"` writes the normals of an unedited import.
+  normals per its `normals` option (default `object`: the object's shading,
+  see "Shading and normals"; for an object never shaded, `auto`: hard edges
+  where faces meet at more than 30 degrees, so a crate stays crisp and a
+  sphere stays round). `"normals":"keep"` writes the normals of an unedited
+  import.
 * **Face budget.** Every command that adds faces predicts the face count of
   the object it will produce from its arguments, *before* allocating
   anything. Over the session's `max_faces` (default 200000, see
@@ -115,6 +117,7 @@ through JSON commands. The same contract works natively
 | `udim` | `uv_udim`: `[{tile, islands, efficiency}]` per tile used |
 | `texel` | `uv_texel`: `{layer, resolution, islands, mean, min, max, cv, cv_before}` |
 | `seams`, `pins` | `mark_seam` / `uv_pin`: `{changed, total}`: edges (corners) whose flag changed, and how many the object has now |
+| `shading` | the shading commands (`shade_*`, `mark_sharp`, `clear_sharp`, `weighted_normals`, `set_normals`, `recalculate_normals`, `flip_normals`): `{changed, flat_faces, smooth_faces, sharp_edges, custom_normals}`, plus `flipped` and `regions` |
 | `reverted`, `reapplied` | `undo`: labels of the steps reverted; `redo`: labels of the steps re-applied |
 | `history` | `{undo, redo}`: steps available |
 | `new_tags` | face tags `object` has now that it did not have before (`extrude`: `["extrude_wall","extruded"]`; a new user tag). `create_primitive` does not list its positional tags (see "Tags") |
@@ -149,7 +152,7 @@ opting out; the Rust and JS `Session` APIs stay full by default). Then:
   non-empty), `closed`, `warnings`,
   `renumbered`, and the payload the command
   exists for: `query`, `uv`, `edges` (bevel), `limits`, `checkpoints`, `import`, `points`, `path_length`,
-  `text`, `font`, `material`, `assigned_faces`, `tagged_faces`, `fit`, `snap`, `poke_through`, `hull`, `glb_bytes`, `stl_bytes`,
+  `text`, `font`, `material`, `assigned_faces`, `tagged_faces`, `fit`, `snap`, `poke_through`, `hull`, `shading`, `glb_bytes`, `stl_bytes`,
   `path`, `stats` (`export_glb` only), `reverted`, `reapplied`.
   `glb_base64` and `stl_base64` read `"elided: reply full"`: ask with
   `"reply":"full"` for the bytes `face_groups` (sweep, pipe, revolve, loft) is
@@ -624,8 +627,8 @@ pairs first (Blender's Tris to Quads): `faces`, else the face selection,
 else all. A pair joins when the angle between its normals is at most
 `face_threshold_deg` (40) and every corner of the quad is within
 `shape_threshold_deg` (40) of 90 degrees. Pairs are kept apart across UV
-seams (`seams`, default true), hard edges of stored normals (`sharp`,
-true), different materials (`materials`, true), and, when asked, where
+seams (`seams`, default true), hard shading edges (`sharp`, true: marked
+sharp edges, flat next to smooth faces, hard edges of stored normals), different materials (`materials`, true), and, when asked, where
 `uv0` (`uvs`, false) or vertex colours (`colors`, false) differ. Warns
 when nothing joined.
 
@@ -1072,6 +1075,143 @@ Give one of:
 Result: `seams` = `{changed, total}`. A warning says when nothing matched or
 nothing changed. `query` with `"include":["seams"]` lists them.
 
+### Shading and normals
+
+(since 0.6.0) Shading belongs to the object, as in Blender: faces are flat or
+smooth, edges can be marked sharp, and an object can carry custom normals.
+Normals blend across every edge except open borders, sharp edges and the
+edges of flat faces; each smooth fan takes the corner-angle-weighted mean of
+its faces' normals. `export_glb` writes the object's shading by default
+(`normals: "object"`); an object no shading command ever touched exports as
+before (`auto`, 30 degrees), byte for byte. A command that gives such an
+object shading state first marks the edges that auto smooth makes hard as
+sharp, so only what it asks for changes look; a command that changes
+nothing leaves no state. That freeze is made on the cage: on an object
+with modifiers whose evaluated mesh would then look different (a bevel
+modifier replaces the frozen edges, subdivide creases them) a partial
+change (`mark_sharp`, `shade_*` with `faces`) is refused with a hint; set
+every face first (`shade_auto_smooth`, `shade_smooth`, `shade_flat`).
+Custom normals (`weighted_normals`,
+`set_normals`) are written as they are; a geometry edit drops them (the
+flags stay, so the object falls back to its flat faces and sharp edges).
+Sharp edges follow their edges like seams (session, undo, `loop_cut`,
+`subdivide`, `mirror`, `array`, `join`; `bevel`, `solidify` and a
+merged `array` keep the parts of sharp edges they do not replace, as ops
+and as modifiers); after an op that rebuilds the
+mesh (`bevel`, `boolean`, `decimate`, `merge_by_distance`, ...) an edge
+found again at the same two positions keeps its flag, and a warning counts
+the ones lost. New edges an op creates are smooth: run
+`shade_auto_smooth` or `mark_sharp` again. Sharp edges are written to glTF
+as `mesh.extras.meshforge_sharp_edges` (vertex index pairs) and flat faces
+as `mesh.extras.meshforge_flat_faces` (`"all"` or triangle indices), and
+read back; an exported object also carries `mesh.extras.meshforge_shading`,
+so a re-import keeps exporting the same normals. The CLI preview and the
+wasm `meshData` (default `normals: "object"`) show the same normals as the
+export. Results carry `shading`
+`{changed, flat_faces, smooth_faces, sharp_edges, custom_normals}`;
+`query` `"include":["shading"]` adds `winding_conflicts` and the sharp
+edges.
+
+Faces: `faces` (ids), or `"target":"selection"` (the selected faces);
+default the whole object.
+
+* `shade_smooth` (Blender's Shade Smooth): faces smooth, custom normals
+  dropped; `keep_sharp_edges` (default true; false clears them, with
+  `faces` or `target` only the edges of those faces).
+* `shade_flat` (Shade Flat): faces flat, custom normals dropped.
+* `shade_auto_smooth` (Shade Smooth by Angle): every face smooth and every
+  edge sharper than `angle_deg` (default 30) marked sharp; existing sharp
+  edges stay unless `"keep_sharp_edges":false`. It marks once: run it again
+  after edits.
+
+```json
+{"op":"shade_smooth","object":"box"}
+```
+
+```json
+{"op":"shade_auto_smooth","object":"box","angle_deg":30}
+```
+
+```json
+{"op":"shade_flat","object":"box","faces":[0]}
+```
+
+`mark_sharp` / `clear_sharp` mark or clear sharp edges (Mark Sharp / Clear
+Sharp): one of `edges` (vertex id pairs), `select` (an edge selector),
+`from_seams: true` (the marked UV seams), `angle_deg` (edges whose faces
+meet at more than this) or, for `clear_sharp`, `all: true`; none: the
+border of the selected faces or the edges between selected vertices.
+Custom normals still win over sharp edges (a warning says so). Normals an
+import brought in without shading state are not exported (such an object
+exports `auto`), so `mark_sharp` drops them and the export follows the
+sharp edges. On an object without shading state, marking an edge that
+auto smooth already shows hard changes nothing, and `clear_sharp` has
+nothing to clear: its hard edges come from auto smooth (use
+`shade_smooth`).
+
+```json
+{"op":"mark_sharp","object":"box","angle_deg":30}
+```
+
+```json
+{"op":"clear_sharp","object":"box","all":true}
+```
+
+`weighted_normals` (the Weighted Normal modifier, applied) stores custom
+normals that weigh each face around a vertex by `mode`: `face_area`
+(default), `corner_angle` or `face_area_angle`. Faces are ranked by that
+value from the largest; values within `threshold` (default 0.01) of their
+rank's first value share it. With `weight` w (1..100, default 50) a face of
+rank r weighs value * f^r, f = 50/w up to 50 and min(50/w, 2/(w-50)) above:
+50 weighs by value alone, higher makes large faces dominate (bevelled
+hard-surface models keep flat faces flat), lower favours small ones.
+`keep_sharp` (default false) stops the blending at sharp edges and flat
+faces. Measured against Blender 5.0.1's modifier as a black box.
+
+```json
+{"op":"weighted_normals","object":"box","mode":"face_area","weight":50,"keep_sharp":true}
+```
+
+`recalculate_normals` (Recalculate Outside; `"inside":true` for Inside)
+makes the winding consistent across each connected region and points it
+outwards: positive volume about the region's centre, which also orients
+open shells; a flat region keeps the winding of its first face (lowest
+id), as Blender does.
+Faces that an import or a partial flip cut apart because their winding
+disagreed are joined again where two open borders coincide and their
+winding conflicts; shells that only touch (consistent winding) stay
+separate, and faces dropped as degenerate are warned. `flip_normals` reverses faces
+(custom normals turn with them); flipping part of a mesh cuts it along the
+edges where the winding now disagrees. Both renumber when a face turns
+(`renumbered: true`; flipping every face keeps the numbering) and report
+`flipped` (and `regions`).
+
+```json
+{"op":"flip_normals","object":"box","faces":[0]}
+```
+
+```json
+{"op":"recalculate_normals","object":"box"}
+```
+
+`set_normals` sets custom normals on the corners of the faces: `direction`
+(one vector), or `from_object` (per corner, the other object's normals on
+its nearest face, interpolated, so its hard edges stay hard: Blender's Data
+Transfer of custom normals, nearest face interpolated; each corner looks
+from its vertex nudged a little into its own face), or `"clear":true`
+(remove them all). Corners outside `faces` keep what they showed.
+
+```json
+{"op":"set_normals","object":"box","direction":[0,1,0],"faces":[0]}
+```
+
+```json
+[{"op":"create_primitive","kind":"uv_sphere","name":"normal_src","radius":2},
+ {"op":"set_normals","object":"box","from_object":"normal_src"},
+ {"op":"set_normals","object":"box","clear":true},
+ {"op":"delete_object","object":"normal_src"}]
+```
+
 ### uv_pin
 
 (since 0.5.0) Pins UV corners of a layer (default `uv0`), or unpins them
@@ -1405,9 +1545,11 @@ cages instead).
 {"op":"export_glb","objects":["box"]}
 ```
 
-Options: `normals` `auto` (default; hard edges sharper than `angle_deg`,
-default 30), `flat` (faceted), `smooth`, or `keep` (normals stored by an
-unedited import). Vertices are split wherever normals or UVs differ, so
+Options: `normals` `object` (default: each object's shading, see "Shading
+and normals"; an object never shaded writes `auto`), `auto` (hard edges
+sharper than `angle_deg`, default 30), `flat` (faceted), `smooth`, or
+`keep` (normals stored by an unedited import). `auto` and `smooth` also
+keep sharp edges and flat faces hard. Vertices are split wherever normals or UVs differ, so
 hard edges stay hard in any engine. `path` is echoed back in the result:
 the core never touches the filesystem, the CLI writes the file there.
 Faces with a material (`set_material`) export as one glTF primitive per

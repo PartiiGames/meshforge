@@ -10,7 +10,7 @@
 
 use meshforge::attr::{AttrData, AttrDomain, MATERIAL, NORMAL, UV0};
 use meshforge::command::MaterialInfo;
-use meshforge::ops::{corner_normals, NormalMode};
+use meshforge::ops::{shaded_corner_normals as corner_normals, NormalMode};
 use meshforge::Mesh;
 use wasm_bindgen::prelude::*;
 
@@ -21,23 +21,32 @@ pub(crate) enum Normals {
     Mode(NormalMode),
     /// The mesh's stored `normal` layer (an unedited import), else smooth.
     Keep,
+    /// The object's own shading, as the default export writes it: custom
+    /// normals, flat faces and sharp edges, or auto smooth at this angle
+    /// without shading state.
+    Object(f32),
 }
 
-/// Parses `"auto" | "flat" | "smooth" | "keep"` plus the auto angle.
+/// Parses `"object" | "auto" | "flat" | "smooth" | "keep"` plus the auto
+/// angle (`""` = `"object"`, the export default).
 pub(crate) fn parse_normals(mode: &str, angle_deg: f32) -> Result<Normals, String> {
-    match mode {
-        "" | "auto" => {
-            if angle_deg.is_finite() && (0.0..=180.0).contains(&angle_deg) {
-                Ok(Normals::Mode(NormalMode::Auto { angle_deg }))
-            } else {
-                Err(format!("angleDeg must be in 0..=180, got {angle_deg}"))
-            }
+    let checked = || {
+        if angle_deg.is_finite() && (0.0..=180.0).contains(&angle_deg) {
+            Ok(angle_deg)
+        } else {
+            Err(format!("angleDeg must be in 0..=180, got {angle_deg}"))
         }
+    };
+    match mode {
+        "" | "object" => Ok(Normals::Object(checked()?)),
+        "auto" => Ok(Normals::Mode(NormalMode::Auto {
+            angle_deg: checked()?,
+        })),
         "flat" => Ok(Normals::Mode(NormalMode::Flat)),
         "smooth" => Ok(Normals::Mode(NormalMode::Smooth)),
         "keep" => Ok(Normals::Keep),
         other => Err(format!(
-            "normals must be \"auto\", \"flat\", \"smooth\" or \"keep\", got \"{other}\""
+            "normals must be \"object\", \"auto\", \"flat\", \"smooth\" or \"keep\", got \"{other}\""
         )),
     }
 }
@@ -126,6 +135,11 @@ pub(crate) fn render_data(mesh: &Mesh, mats: &[MaterialInfo], normals: Normals) 
         Normals::Mode(m) => Some(corner_normals(mesh, m)),
         Normals::Keep if stored_corner.is_some() || stored_vertex.is_some() => None,
         Normals::Keep => Some(corner_normals(mesh, NormalMode::Smooth)),
+        // The exporter's `object` normals (`ExportNormals::Object`).
+        Normals::Object(_) if meshforge::ops::has_shading(mesh) => {
+            Some(meshforge::ops::effective_normals(mesh))
+        }
+        Normals::Object(a) => Some(corner_normals(mesh, NormalMode::Auto { angle_deg: a })),
     };
     let normal_at = |h: meshforge::HalfEdgeId, v: usize| -> [f32; 3] {
         match (&computed, stored_corner, stored_vertex) {
@@ -276,6 +290,22 @@ mod tests {
         assert!(sm.uvs().is_some());
         let n = sm.positions().len() / 3;
         assert!((8..24).contains(&n), "{n}");
+    }
+
+    #[test]
+    fn object_mode_shows_what_the_export_writes() {
+        let mut s = cube_session();
+        // No shading state: `object` (the default) is `auto`.
+        let mut d = s.render_data("a", "", 30.0, false).unwrap().unwrap();
+        let mut a = s.render_data("a", "auto", 30.0, false).unwrap().unwrap();
+        assert_eq!(d.normals(), a.normals());
+        // Every face smooth: `object` now blends like `smooth`.
+        let r = s.apply_json(r#"{"op":"shade_smooth","object":"a"}"#);
+        assert!(r.contains(r#""ok":true"#), "{r}");
+        let mut o = s.render_data("a", "object", 30.0, false).unwrap().unwrap();
+        let mut sm = s.render_data("a", "smooth", 30.0, false).unwrap().unwrap();
+        assert_eq!(o.normals(), sm.normals());
+        assert_ne!(o.positions().len(), 24 * 3, "welded across the box's edges");
     }
 
     #[test]

@@ -29,6 +29,10 @@ pub const MATERIAL: &str = "material";
 /// Conventional layer name for tangents (corner or vertex domain, `Vec4`:
 /// `xyz` along `+u`, `w` the bitangent sign), exported as glTF `TANGENT`.
 pub const TANGENT: &str = "tangent";
+/// Conventional face layer holding flat shading (`I32`, non-zero = the face
+/// is flat-shaded; Blender's `sharp_face`). Its presence marks a mesh that
+/// carries shading state (see [`crate::ops::has_shading`]).
+pub const SHARP_FACE: &str = "sharp_face";
 
 /// Name of UV set `n` (`uv0`, `uv1`, ...).
 pub fn uv_name(n: usize) -> String {

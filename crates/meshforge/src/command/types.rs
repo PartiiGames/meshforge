@@ -2852,6 +2852,160 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         texture: Option<HairFurTexture>,
     },
+    /// Shades faces smooth (Blender's Shade Smooth): clears their flat
+    /// flag and drops custom normals. `faces`, or `target: "selection"`;
+    /// default the whole object.
+    ShadeSmooth {
+        /// Object name.
+        object: String,
+        /// Faces to shade (default: `target`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// `object` (default) or `selection` (the selected faces).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<Target>,
+        /// Keep the sharp edges (default true); false clears them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep_sharp_edges: Option<bool>,
+    },
+    /// Shades faces flat (Blender's Shade Flat) and drops custom normals.
+    ShadeFlat {
+        /// Object name.
+        object: String,
+        /// Faces to shade (default: `target`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// `object` (default) or `selection` (the selected faces).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<Target>,
+    },
+    /// Auto smooth by angle (Blender's Shade Smooth by Angle): every face
+    /// smooth, edges sharper than `angle_deg` marked sharp.
+    ShadeAutoSmooth {
+        /// Object name.
+        object: String,
+        /// Threshold in degrees, 0..=180 (default 30).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle_deg: Option<f32>,
+        /// Keep sharp edges already marked (default true); false clears
+        /// them first.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep_sharp_edges: Option<bool>,
+    },
+    /// Marks edges sharp (hard shading edges). Exactly one of `edges`,
+    /// `select`, `from_seams` or `angle_deg`; none: the selection's edges.
+    MarkSharp {
+        /// Object name.
+        object: String,
+        /// Edges, each named by its two vertex ids.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edges: Option<Vec<[u32; 2]>>,
+        /// Edges by rule, e.g. `{"sharper_than_deg":30}`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        select: Option<EdgeSelect>,
+        /// The object's marked UV seams.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_seams: Option<bool>,
+        /// Edges whose faces meet at more than this many degrees.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle_deg: Option<f32>,
+        /// Clear instead of mark (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clear: Option<bool>,
+    },
+    /// Clears sharp edges: `all`, `edges`, `select`, `from_seams` or
+    /// `angle_deg` (as in `mark_sharp`); none: the selection's edges.
+    ClearSharp {
+        /// Object name.
+        object: String,
+        /// Edges, each named by its two vertex ids.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edges: Option<Vec<[u32; 2]>>,
+        /// Edges by rule.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        select: Option<EdgeSelect>,
+        /// The object's marked UV seams.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_seams: Option<bool>,
+        /// Edges whose faces meet at more than this many degrees.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle_deg: Option<f32>,
+        /// Every sharp edge (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        all: Option<bool>,
+    },
+    /// Weighted normals (Blender's Weighted Normal modifier, applied): stores
+    /// custom normals weighted by face area, corner angle or both.
+    WeightedNormals {
+        /// Object name.
+        object: String,
+        /// `face_area` (default), `corner_angle` or `face_area_angle`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<WeightModeArg>,
+        /// 1..=100 (default 50: weight by value alone; higher favours large
+        /// faces/angles more).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        weight: Option<u32>,
+        /// Values closer than this share a weight rank (default 0.01).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        threshold: Option<f32>,
+        /// Do not smooth across sharp edges and flat faces (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep_sharp: Option<bool>,
+        /// Faces whose corners get the normals (default: `target`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// `object` (default) or `selection`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<Target>,
+    },
+    /// Makes face winding consistent and points it outwards (Blender's
+    /// Recalculate Outside / Inside).
+    RecalculateNormals {
+        /// Object name.
+        object: String,
+        /// Point inwards instead (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inside: Option<bool>,
+        /// Faces to fix (default: `target`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// `object` (default) or `selection`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<Target>,
+    },
+    /// Reverses face winding (Blender's Flip Normals).
+    FlipNormals {
+        /// Object name.
+        object: String,
+        /// Faces to flip (default: `target`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// `object` (default) or `selection`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<Target>,
+    },
+    /// Sets custom normals: one `direction`, or copied from the nearest
+    /// face of `from_object` (interpolated); `clear` removes them.
+    SetNormals {
+        /// Object name.
+        object: String,
+        /// Unit direction for every corner of the faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        direction: Option<[f32; 3]>,
+        /// Copy the normals of this object's nearest surface point.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_object: Option<String>,
+        /// Remove the custom normals instead (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clear: Option<bool>,
+        /// Faces whose corners get the normals (default: `target`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<u32>>,
+        /// `object` (default) or `selection`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<Target>,
+    },
     /// Smooths vertices towards their neighbours (Blender's Smooth
     /// Vertices; `preserve_volume` keeps the volume like Laplacian Smooth;
     /// `taubin` smooths without shrinking).
@@ -4184,6 +4338,15 @@ pub const ALL_OPS: &[&str] = &[
     "hair_stroke",
     "hair_cards",
     "hair_fur",
+    "shade_smooth",
+    "shade_flat",
+    "shade_auto_smooth",
+    "mark_sharp",
+    "clear_sharp",
+    "weighted_normals",
+    "recalculate_normals",
+    "flip_normals",
+    "set_normals",
     "smooth",
     "separate",
     "triangulate",
@@ -4299,6 +4462,15 @@ impl Command {
             Command::HairStroke { .. } => "hair_stroke",
             Command::HairCards { .. } => "hair_cards",
             Command::HairFur { .. } => "hair_fur",
+            Command::ShadeSmooth { .. } => "shade_smooth",
+            Command::ShadeFlat { .. } => "shade_flat",
+            Command::ShadeAutoSmooth { .. } => "shade_auto_smooth",
+            Command::MarkSharp { .. } => "mark_sharp",
+            Command::ClearSharp { .. } => "clear_sharp",
+            Command::WeightedNormals { .. } => "weighted_normals",
+            Command::RecalculateNormals { .. } => "recalculate_normals",
+            Command::FlipNormals { .. } => "flip_normals",
+            Command::SetNormals { .. } => "set_normals",
             Command::Smooth { .. } => "smooth",
             Command::Separate { .. } => "separate",
             Command::Triangulate { .. } => "triangulate",
@@ -4519,6 +4691,35 @@ pub struct SeamsInfo {
     pub pinned: std::collections::BTreeMap<String, usize>,
 }
 
+/// Shading state of an object, after a shading command or in `query`
+/// `shading`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct ShadingInfo {
+    /// Faces, edges or corners the command changed (0 in `query`).
+    #[serde(skip_serializing_if = "is_zero_usize")]
+    pub changed: usize,
+    /// Flat-shaded faces.
+    pub flat_faces: usize,
+    /// Smooth-shaded faces.
+    pub smooth_faces: usize,
+    /// Sharp edges.
+    pub sharp_edges: usize,
+    /// The object has custom normals (exported as they are).
+    pub custom_normals: bool,
+    /// `recalculate_normals`, `flip_normals`: faces turned over.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flipped: Option<usize>,
+    /// `recalculate_normals`: connected regions looked at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub regions: Option<usize>,
+    /// `query`: edges whose two faces wind the same way (0 when consistent).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub winding_conflicts: Option<usize>,
+    /// `query`: sharp edges as vertex id pairs (at most `limit`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub edges: Vec<[u32; 2]>,
+}
+
 /// What `mark_seam` / `uv_pin` changed.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct MarkInfo {
@@ -4580,6 +4781,21 @@ pub enum NormalsArg {
     Smooth,
     /// Normals stored on the mesh (from an unedited import), else smooth.
     Keep,
+    /// Each object's own shading (`shade_*`, `mark_sharp`, custom
+    /// normals); `auto` for an object that has none. The default.
+    Object,
+}
+
+/// `weighted_normals` weighting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WeightModeArg {
+    /// Face area.
+    FaceArea,
+    /// Corner angle at the vertex.
+    CornerAngle,
+    /// Area times corner angle.
+    FaceAreaAngle,
 }
 
 /// Fractal noise settings for `displace`.
@@ -5490,6 +5706,8 @@ pub enum QueryItem {
     Closed,
     /// Marked UV seams (`mark_seam`) and pinned UV corners (`uv_pin`).
     Seams,
+    /// Shading: flat faces, sharp edges, custom normals, winding conflicts.
+    Shading,
 }
 
 // ---------------------------------------------------------------------------
@@ -6059,6 +6277,9 @@ pub struct QueryOutput {
     /// Marked UV seams and pins (`"include":["seams"]`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seams: Option<SeamsInfo>,
+    /// Shading state (`"include":["shading"]`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shading: Option<ShadingInfo>,
     /// `volume` / `area`: enclosed volume, of what export writes, only when
     /// `closed`. Signed: negative when the faces point inwards. Shells are
     /// summed, so overlapping shells count their shared space twice.
@@ -6201,6 +6422,11 @@ pub struct CommandResult {
     /// `mark_seam`: seams changed and marked afterwards.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seams: Option<MarkInfo>,
+    /// The shading commands (`shade_*`, `mark_sharp`, `clear_sharp`,
+    /// `weighted_normals`, `set_normals`, `recalculate_normals`,
+    /// `flip_normals`): the object's shading afterwards.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shading: Option<ShadingInfo>,
     /// `uv_pin`: corners changed and pinned afterwards.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pins: Option<MarkInfo>,

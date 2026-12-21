@@ -1296,7 +1296,7 @@ fn apply_preview_uses_preview_defaults() {
     let j = r.json();
     assert_eq!(j["preview"]["highlight"], false, "{j}");
     assert_eq!(j["preview"]["wireframe"], false);
-    assert_eq!(j["preview"]["shading"], "auto");
+    assert_eq!(j["preview"]["shading"], "object");
     let (w, _, rgb) = decode_png(&std::fs::read(d.join("p.png")).unwrap());
     let orange = rgb
         .chunks_exact(3)
@@ -3098,7 +3098,7 @@ fn preview_falls_back_to_auto_on_broken_file_normals() {
         (r.json(), std::fs::read(d.join(out)).unwrap())
     };
     let (j, def) = shot("def.png", &[]);
-    assert_eq!(j["shading"], "auto", "broken normals are not kept: {j}");
+    assert_eq!(j["shading"], "object", "broken normals are not kept: {j}");
     let (_, keep) = shot("keep.png", &["--shading", "keep"]);
     let (_, auto) = shot("auto.png", &["--shading", "auto"]);
     assert_eq!(fnv(&keep), fnv(&auto), "keep falls back to auto");
