@@ -986,7 +986,7 @@ nothing to clear: its hard edges come from auto smooth (use
 `shade_smooth`).
 
 ```json
-{"op":"mark_sharp","object":"can","angle_deg":10}
+{"op":"mark_sharp","object":"box","angle_deg":30}
 ```
 
 ```json

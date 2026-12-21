@@ -274,10 +274,11 @@ impl Session {
         // they are dropped once the sharp edges take effect.
         let custom = stored && ops::has_shading(m);
         // Edges whose look changes; none is a no-op, which leaves no state.
-        // An object without shading state shows auto smooth, so there an
-        // edge is hard when auto smooth makes it hard.
+        // An object without shading state shows auto smooth, so there
+        // marking an edge auto smooth makes hard changes nothing (and, with
+        // nothing marked, clearing changes nothing either).
         let fresh = !ops::has_shading(m);
-        let changed = if fresh {
+        let changed = if fresh && !clear {
             let mut hard = vec![false; m.halfedge_slots() / 2];
             for e in ops::auto_hard_edges(m, ops::DEFAULT_AUTO_SMOOTH_DEG) {
                 hard[e.index()] = true;
